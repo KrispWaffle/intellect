@@ -46,7 +46,6 @@ class Relay:
         self.proc = subprocess.Popen([cli, "relay", "--host", "127.0.0.1", "--port", "0",
                                       "--dir", self.directory, *options], env=env,
                                      stderr=subprocess.PIPE, stdout=subprocess.DEVNULL, text=True)
-        # The log, read to its end so the relay never blocks writing it.
         self.log = []
         threading.Thread(target=lambda: self.log.extend(iter(self.proc.stderr.readline, "")),
                          daemon=True).start()
@@ -97,13 +96,11 @@ def merged(chunks):
     trace = {"kernels": [], "events": [], "metrics": {}, "rollups": {}}
     for chunk in chunks:
         if chunk.get("reset"):
-            # A checkpoint: the whole trace again.
             trace = {"kernels": [], "events": [], "metrics": {}, "rollups": {}}
         for kernel in chunk.get("kernels", []):
             trace["kernels"] = [k for k in trace["kernels"] if k["id"] != kernel["id"]] + [kernel]
         trace["events"] += chunk.get("events", [])
         for name, metric in chunk.get("metrics", {}).items():
-            # A metric's buckets from `from` on.
             points = trace["metrics"].setdefault(name, [])
             del points[metric["from"]:]
             points.extend(metric["points"])
@@ -111,7 +108,6 @@ def merged(chunks):
             for rollup in trace["rollups"].values():
                 rollup["bins"] = {}
         for rollup in chunk.get("rollups", []):
-            # A rollup's numbers as they are now, and its changed bins.
             key = (rollup["cat"], rollup["lane"], rollup.get("kernel", 0), rollup.get("label", ""))
             bins = trace["rollups"].get(key, {"bins": {}})["bins"]
             bins.update({b[0]: b for b in rollup["bins"]})
@@ -182,8 +178,6 @@ def check_upload(cli, exe):
         status, _, page = get(relay.url + "/")
         check(status == 200 and 'action="open"' in page and '<div class="source">remote</div>' in page,
               "the relay asks for a code on a page labeled remote")
-        # The viewer's Theme button stores its choice under this name. Both pages
-        # read it in their head, so neither draws a frame in the other theme.
         for name, text in (("list", page), ("run", get(f"{relay.url}/{code}")[2])):
             head = text.split("<body", 1)[0]
             check("localStorage.getItem('intellect-viz-theme')" in head and "dataset.theme" in head,
@@ -195,7 +189,6 @@ def check_upload(cli, exe):
         status, _, page = get(relay.url + "/open?code=nope")
         check(status == 404 and "is not a code" in page, f"malformed codes are 404: {status}")
 
-        # An upload cannot close the viewer's script element.
         hostile = {"kernels": [], "events": [], "note": "</script><script>window.pwned=1</script>"}
         status, code = post(relay.url + "/traces", json.dumps(hostile).encode())
         check(status == 201, f"the relay stores JSON: {status}")
@@ -203,7 +196,6 @@ def check_upload(cli, exe):
         check("window.pwned=1</script>" not in page, "uploads cannot inject markup")
         trace = embedded_trace(page)
         check(trace is not None and trace["note"] == hostile["note"], "escaping keeps the text")
-        # That upload sent no summary; the next one sends markup in its summary.
         summary = {"kernels": 2, "events": 3, "roots": 1, "program": "<script>window.pwned=2</script>",
                    "command": "intellect <i>x</i>.cpp", "commit": "<u>0123456", "branch": "<s>main",
                    "device": "<em>GPU</em>", "seconds": 125, "finished": True,
@@ -219,7 +211,6 @@ def check_upload(cli, exe):
         check("window.pwned=2" not in page.replace("&lt;script&gt;window.pwned=2", "") and "<b>bold</b>" not in page
               and not any(tag in page for tag in ("<i>", "<u>", "<s>", "<em>")),
               "a summary cannot inject markup into the list")
-        # The compare page is one run's viewer, which then asks for the other's chunks.
         status, _, compared = get(f"{relay.url}/compare?a={summarized.lower()}&b={code}")
         check(status == 200 and '"note"' not in compared and embedded_trace(compared) is not None and 'data-do="compare"' in page,
               f"the compare page shows the first run it names, and the list offers it: {status}")
@@ -229,7 +220,6 @@ def check_upload(cli, exe):
               and "took 2 min 5 s &middot;" in page,
               "the list shows a run's command line, commit, branch, device and how long it took")
 
-        # viz::serve() returns after uploading, and VIZ=1 does not upload again.
         result = run_exit_upload(exe, relay.url, "--serve")
         check(result is not None and result.returncode == 0, "viz::serve() returns after uploading")
         if result is not None:
@@ -289,7 +279,6 @@ class LiveProgram:
         self.scratch = tempfile.TemporaryDirectory()
         self.gate = os.path.join(self.scratch.name, "gate")
         self.base = base
-        # With checkpoint_every, the program also waits for finish() before it ends.
         words = [str(checkpoint_every)] if checkpoint_every else []
         self.proc = subprocess.Popen([exe, "--live", self.gate, *words], env=program_env(base, extra),
                                      stderr=subprocess.PIPE, stdout=subprocess.DEVNULL, text=True)
@@ -362,7 +351,6 @@ def check_live_run(cli, exe):
               f"each metric point reaches the relay once: {whole['metrics']}")
         check(whole.get("run", {}).get("ended") == "finished", f"a run that exits says it finished: {whole.get('run')}")
         if sys.platform == "linux":
-            # The run lasts over a second, and its memory is sampled each second.
             last = [c for c in after["chunks"] if "host memory (MiB)" in c.get("metrics", {})]
             memory = whole["metrics"].get("host memory (MiB)", [])
             check(last and last[-1]["metrics"]["host memory (MiB)"]["kind"] == "sample" and memory
@@ -409,7 +397,6 @@ def check_checkpoint(cli, exe):
             check(post(f"{relay.url}/traces/{code}", json.dumps(c).encode(), {"X-Viz-Token": token, "X-Viz-Seq": "4"})[0] == 200
                   and chunks(relay, code)["next"] == 5, "and takes the next chunk under its number")
 
-    # A real program: it sends a checkpoint after one chunk, about five seconds in.
     with Relay(cli) as relay, LiveProgram(exe, relay.url, checkpoint_every=1) as program:
         code = program.code()
         check(code is not None, f"the program announces its live run: {program.lines}")
@@ -480,10 +467,8 @@ def check_notify(cli, exe):
             code, token = text.split()
             return code, lambda **headers: post(f"{relay.url}/traces/{code}", b"", {"X-Viz-Token": token, **headers})[0]
 
-        # A run of a few seconds ends without a word.
         short, more = begin(program="short.cpp", seconds=1)
         check(more(**{"X-Viz-Done": "1"}, **said(program="short.cpp", seconds=3)) == 200, "a short run ends")
-        # A longer one is announced, and a line break in its name stays in the title.
         long, more = begin(program="long.cpp\r\nX-Evil: 1", seconds=2, command="intellect long.cpp --viz")
         more(**{"X-Viz-Done": "1"}, **said(program="long.cpp\r\nX-Evil: 1", seconds=75, command="intellect long.cpp --viz"))
         check(sink.titles(1) == ["finished: long.cpp  X-Evil: 1"], f"a run of ten seconds or more is announced once it ends: {sink.titles()}")
@@ -493,22 +478,18 @@ def check_notify(cli, exe):
                   and "x-viz-key" not in first["headers"]
                   and first["body"] == f"Run {long} finished after 1 min 15 s.\nintellect long.cpp --viz",
                   f"the notice is text for the URL given, with no header of the run's making: {first}")
-        # A value that is not finite is announced once, however often the summary repeats it.
         sick, more = begin(program="sick.cpp", seconds=4, bad="#3 kernel_stage_1_log_4")
         more(**said(program="sick.cpp", seconds=6, bad="#3 kernel_stage_1_log_4"))
         check(sink.titles(2)[1:] == ["not finite: sick.cpp"] and "first in #3 kernel_stage_1_log_4" in sink.posts[-1]["body"],
               f"a run with a value that is not finite is announced: {sink.titles()}")
         check('class="state bad"' in get(relay.url + "/")[2], "the list marks that run")
-        # It then goes quiet, as a crashed program does.
         check(sink.titles(3)[2:] == ["stopped: sick.cpp"] and "without finishing" in sink.posts[-1]["body"],
               f"a live run that goes quiet is announced as stopped: {sink.titles()}")
         time.sleep(2.5)
         check(len(sink.titles()) == 3, f"each is said once: {sink.titles()}")
-        # A run uploaded whole has finished.
         post(relay.url + "/traces", b"{}", said(program="whole.cpp", seconds=40))
         check(sink.titles(4)[3:] == ["finished: whole.cpp"], f"a run uploaded at its end is announced: {sink.titles()}")
 
-    # A real program: its summary names what it checked and found not finite.
     with Sink() as sink, Relay(cli, "--notify", sink.url) as relay, LiveProgram(exe, relay.url) as program:
         code = program.code()
         status, _ = program.finish()
@@ -633,7 +614,6 @@ def check_restart(cli, exe):
                 said = "it kept running"
             check("another relay is using" in said, f"a second relay on the same directory does not start: {said!r}")
 
-        # The relay stopped while it was writing a chunk: half of its record is there.
         body = json.dumps(third).encode()
         with open(os.path.join(directory, "runs", live, "chunks"), "ab") as file:
             file.write(str(len(body)).encode() + b"\n" + body[:len(body) // 2])
@@ -678,7 +658,6 @@ def check_live_run_restart(cli, exe):
             check(code is not None, f"a running program announces its live run: {program.lines}")
             if not code:
                 return
-            # The same address, as a relay restarted in place has.
             with Relay(cli, "--port", str(relay.port), directory=directory) as again:
                 check(chunks(again, code)["state"] == "stopped", "the restarted relay has the run, stopped")
                 status, output = program.finish()
@@ -715,7 +694,6 @@ def check_expiry(cli):
             check("kept 30 days" in get(relay.url + "/")[2], "the list says how long runs are kept")
         age(directory, recent, 400)
         with Relay(cli, "--keep-days", "0", directory=directory) as relay:
-            # The list's own words, not any "kept" in the page's script.
             check(get(f"{relay.url}/{recent}")[0] == 200 and not re.search(r"kept \d+ days?", get(relay.url + "/")[2]),
                   "--keep-days 0 keeps a run however old, and the list names no limit")
         with Relay(cli, "--keep-days", "500", directory=directory) as relay:
@@ -783,7 +761,6 @@ def check_key(cli, exe):
         check("asks for its key" in log and "VIZ_RELAY_KEY" in log and "can be read on the network" in log,
               f"a relay with a key says so, and that plain HTTP shows the key: {log!r}")
 
-        # Programs.
         status, why = post(relay.url + "/traces", b"{}")
         check(status == 401 and "VIZ_RELAY_KEY" in why, f"an upload without the key is refused: {status} {why!r}")
         started = time.monotonic()
@@ -809,7 +786,6 @@ def check_key(cli, exe):
         saved_instead(run_exit_upload(exe, relay.url, VIZ_RELAY_KEY="not the key at all"),
                       "did not accept VIZ_RELAY_KEY", "a program with a wrong key says so and saves the viewer")
 
-        # Browsers.
         for path, action, next in (("/", "login", ""), (f"/{code}", "login", code),
                                    (f"/{code}/chunks?from=0", "../login", f"{code}/chunks?from=0")):
             status, _, page = get(relay.url + path)
@@ -849,7 +825,6 @@ def check_key(cli, exe):
             check(headers["Location"] == "." and headers["X-Injected"] is None,
                   f"a login goes on to this relay's pages only: {elsewhere!r} -> {headers['Location']!r}")
 
-        # The cookie comes from the key alone: another relay with the key takes it, one with another key does not.
         with Relay(cli, key=KEY) as same:
             check(get(same.url + "/", browser)[0] == 200, "a session outlasts the relay that began it")
         with tempfile.TemporaryDirectory() as scratch:
@@ -860,7 +835,6 @@ def check_key(cli, exe):
                 check(get(other.url + "/", browser)[0] == 401, "a cookie from another key is refused")
                 check(get(other.url + "/", session(other, "another key, from a file"))[0] == 200,
                       "--key-file takes the key from the file's first line")
-            # A key anyone could guess does not start a relay.
             with open(path, "w", encoding="utf-8") as file:
                 file.write("fifteen chars..\n")
             for options, env in ((["--key-file", path], {}), ([], {"INTELLECT_RELAY_KEY": "fifteen chars.."})):
@@ -930,7 +904,6 @@ class TlsProxy:
 def check_https(cli, exe):
     """An https:// VIZ_RELAY goes through curl to a proxy that ends TLS in front of the relay."""
     with tempfile.TemporaryDirectory() as scratch:
-        # No curl to run: the program says so. A directory with nothing in it stands in for PATH.
         saved_instead(run_exit_upload(exe, "https://127.0.0.1:9", PATH=scratch), "curl",
                       "without curl an https relay names it and the run saves the viewer")
 
@@ -977,7 +950,6 @@ def check_https(cli, exe):
                 check(f"viz: uploaded 2 kernels and 2 events; open {base}/{code}\n" in output,
                       f"the program reports the run under the same code: {output!r}")
 
-            # A browser that logs in through the proxy gets a cookie for HTTPS only.
             tls = ssl.create_default_context(cafile=certificate)
             status, headers, _ = login(proxy.port, KEY, tls=tls)
             check(status == 303 and (headers["Set-Cookie"] or "").endswith("; Secure"),

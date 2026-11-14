@@ -224,7 +224,6 @@ def build_provenance(build, config, exe, paths, target='cuda_bench'):
         files.update(include / name for name in ('cuda.h', 'nvrtc.h'))
     inputs.update(files)
     newest = max(inputs, key=lambda p: p.stat().st_mtime_ns)
-    # A reconfigure can leave an unchanged archive behind. Relink both targets before claiming its settings.
     for artifact in (exe, library):
         if artifact.stat().st_mtime_ns <= newest.stat().st_mtime_ns:
             raise RuntimeError(f'stale build: {artifact} is not newer than {newest}; clean rebuild/relink example_{target} and intellect_core')
@@ -308,7 +307,6 @@ def cuda_metadata(bin_dir, device, runtime_dir=None):
         name, identity = ctypes.create_string_buffer(256), ctypes.create_string_buffer(16)
         call(driver, 'cuDeviceGetName', name, len(name), dev)
         call(driver, 'cuDeviceGetUuid', identity, dev)
-        # Attribute numbers are read from the SDK used to build this target.
         header = (bin_dir.parent / 'include/cuda.h').read_text(encoding='utf-8')
         compute = []
         for part in ('MAJOR', 'MINOR'):
@@ -404,12 +402,10 @@ def main():
             shutil.copyfile(path, target)
             manifest.setdefault('build_files', {})[str(path.relative_to(ROOT))] = digest(path)
     for filename in ('cl.command.1.tlog', 'link.command.1.tlog'):
-        # The generated tlog directory name is not stable across CMake versions.
         found = list((build / 'examples').glob(f'**/{args.config}/**/{filename}'))
         found = [p for p in found if f'example_{args.target}.dir' in p.as_posix()]
         for index, path in enumerate(found):
             shutil.copyfile(path, output / f'{index}-{filename}')
-    # Corpus verification compiles every case once per schedule, optimize setting and mode.
     result = subprocess.run(command, cwd=ROOT, env=environment, text=True, capture_output=True, timeout=3600)
     (output / 'stdout.csv').write_text(result.stdout)
     (output / 'stderr.txt').write_text(result.stderr)

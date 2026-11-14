@@ -34,8 +34,6 @@ bool process_cpus(cpu_set_t &cpus) {
   return sched_getaffinity(getpid(), sizeof cpus, &cpus) == 0;
 }
 
-// The tightest cgroup v2 CPU quota on this process's cgroup or an ancestor,
-// rounded up to whole CPUs; 0 when none applies or none can be read.
 unsigned cgroup_cpu_quota() {
   std::ifstream groups("/proc/self/cgroup");
   std::string line;
@@ -62,8 +60,6 @@ unsigned cgroup_cpu_quota() {
 }
 #endif
 
-// The CPUs this process may run on: its affinity mask, capped on Linux by a
-// cgroup v2 CPU quota such as docker --cpus.
 unsigned available_cpus() {
 #if defined(__linux__)
   if (cpu_set_t cpus; process_cpus(cpus)) {
@@ -80,11 +76,6 @@ unsigned available_cpus() {
   return std::max(1u, std::thread::hardware_concurrency());
 }
 
-// Smallest estimated work, in scalar instructions, worth a range of its own,
-// and ranges per thread. Threads that finish early claim more ranges, so a
-// slow core (an efficiency core or a busy hyperthread) delays a stage by one
-// small range instead of a 1/threads share. docs/performance.md has the
-// measurements behind both.
 constexpr double min_range_work = 20000;
 constexpr unsigned ranges_per_thread = 8;
 
@@ -94,18 +85,12 @@ struct Job {
   cpu_detail::RangeEntry entry;
   float **arguments;
   std::uint64_t count;
-  std::uint64_t ranges; // equal contiguous parts of [0, count)
-  unsigned threads;     // that claim them, the caller included
+  std::uint64_t ranges;
+  unsigned threads;
 };
 
-// Each worker sleeps on its own epoch, so a job wakes only the workers it
-// asks for. A woken worker joins only while the job is open. The caller
-// closes it once every range is claimed and then waits only for workers that
-// joined, so a worker that wakes late (from a deep idle state, or behind
-// another process) costs the stage nothing.
 class Pool {
 public:
-  // False when another caller's job is running.
   bool try_run(const Job &job) {
     if (busy.exchange(true, std::memory_order_acquire))
       return false;
@@ -139,11 +124,10 @@ public:
 
 private:
   struct alignas(64) Worker {
-    std::atomic<std::uint32_t> epoch{0}; // the latest job it was asked to join
+    std::atomic<std::uint32_t> epoch{0};
     std::thread thread;
   };
 
-  // state holds the job's generation, whether it is open, and how many workers joined.
   static constexpr std::uint64_t open = std::uint64_t{1} << 31, joined = open - 1;
 
   void start_worker() {
@@ -164,7 +148,6 @@ private:
 
   void claim() {
     const Job &job = current;
-    // count fits in int, so every bound does.
     for (std::uint64_t r; (r = next.fetch_add(1, std::memory_order_relaxed)) < job.ranges;)
       job.entry(job.arguments, static_cast<int>(job.count * r / job.ranges),
                 static_cast<int>(job.count * (r + 1) / job.ranges));
@@ -180,8 +163,6 @@ private:
     return true;
   }
 
-  // Only a joined worker reads current and next, and the caller changes
-  // neither until every joined worker has left.
   void serve(Worker &self) {
     for (std::uint32_t seen = 0;;) {
       self.epoch.wait(seen, std::memory_order_acquire);
@@ -189,7 +170,6 @@ private:
       if (!join(seen))
         continue;
       claim();
-      // The last worker to leave a closed job wakes the caller.
       if (state.fetch_sub(1, std::memory_order_acq_rel) == (std::uint64_t{seen} << 32 | 1))
         state.notify_one();
     }
@@ -200,8 +180,8 @@ private:
   Job current{};
   std::atomic<std::uint64_t> next{0};
   std::atomic<std::uint64_t> state{0};
-  std::deque<Worker> workers; // grows only while busy; never shrinks
-  bool can_grow = true;        // false once a worker failed to start
+  std::deque<Worker> workers;
+  bool can_grow = true;
 };
 
 // Never destroyed: exit needs no join, and a kernel run from a static
@@ -227,7 +207,7 @@ Pool &pool() {
   }
   return *current;
 }
-} // namespace
+}
 
 void set_cpu_threads(unsigned threads) {
   requested_threads.store(threads ? std::min(threads, available_cpus()) : 0, std::memory_order_relaxed);

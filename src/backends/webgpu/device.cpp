@@ -194,7 +194,7 @@ std::vector<Adapter> request_adapters() {
   return adapters;
 }
 
-} // namespace
+}
 
 const Procs &procs() {
   const Loaded &l = loaded();
@@ -299,7 +299,7 @@ std::shared_ptr<DeviceState> device(int ordinal) {
   return state;
 }
 
-} // namespace webgpu_detail
+}
 
 WebGpuLibrary webgpu_library() { return webgpu_detail::loaded().library; }
 

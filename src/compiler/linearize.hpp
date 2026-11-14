@@ -103,28 +103,19 @@ public:
 private:
   friend std::vector<const StagePlan *> lowered_stages(const KernelPlan &,
                                                        const Linearizer &);
-  // An integer in [0, cuts.back()): a loop variable, or an opaque value with
-  // cuts {1, bound}. nest[k] == (V / cuts[k]) % (cuts[k + 1] / cuts[k]),
-  // innermost first: a LOOP, or the value itself if opaque. Each cut divides
-  // the next.
   struct Var {
     std::vector<int> cuts;
     std::vector<IOpPtr> nest;
-    int ordinal; // loop variables the stage opened before this one; -1 if opaque
+    int ordinal;
   };
-  // coef * ((vars[var] / stride) % extent); stride * extent divides the var's
-  // last cut.
   struct Term {
     long long coef;
     int var, stride, extent;
   };
-  // offset + the sum of terms, sorted by var, so the part of an index that a
-  // reduction step does not change lowers first.
   struct Index {
     std::vector<Term> terms;
     long long offset = 0;
   };
-  // Indexed by Var::ordinal.
   using StageCuts = std::vector<std::vector<int>>;
   struct VarProbe {
     int extent;
@@ -134,32 +125,26 @@ private:
   std::vector<IOpPtr> lowered_iops;
   std::vector<std::tuple<IOpPtr, int, std::string>> lowered_sources;
   int next_id = 0;
-  std::unordered_map<IOp *, IOpPtr> cache;        // ARRAY → DEFINE_GLOBAL
-  std::unordered_map<IOp *, IOpPtr> stage_global; // stage node → DEFINE_GLOBAL
-  // Caches are local to a stage because index maps depend on its destination.
+  std::unordered_map<IOp *, IOpPtr> cache;
+  std::unordered_map<IOp *, IOpPtr> stage_global;
   std::unordered_map<IOp *, IOpPtr> expr_cache;
-  // A CUDA row stage's reductions, computed once at the top of each element.
   std::unordered_map<const IOp *, IOpPtr> row_reductions;
-  std::map<std::vector<int>, Index> index_cache; // source shape → flat index
-  std::vector<std::optional<Index>> coords;      // destination coordinates
+  std::map<std::vector<int>, Index> index_cache;
+  std::vector<std::optional<Index>> coords;
   std::vector<int> dest_shape;
-  Index flat; // the flat index into dest_shape
+  Index flat;
   std::vector<Var> vars;
   int next_ordinal = 0;
   const StageCuts *stage_cuts = nullptr;
   bool probing = false;
   genType backend = genType::C;
-  // Whether the stage's Group partials are threads, not accumulators.
   bool deals_steps(const StagePlan &stage) const {
     return (backend == genType::CUDA || backend == genType::WGSL) &&
            groups_steps(stage.schedule);
   }
-  std::vector<std::vector<VarProbe>> probes; // by plan stage, then ordinal
-  // CONST INT values visible in each open lexical scope, outermost first.
+  std::vector<std::vector<VarProbe>> probes;
   std::vector<std::unordered_map<int, IOpPtr>> int_scopes;
   std::vector<std::map<std::tuple<Op, int, int>, IOpPtr>> index_scopes;
-  // The index context above, as saved while a remap or a reduction prologue
-  // step indexes another shape. Outermost first.
   struct IndexContext {
     std::vector<int> shape;
     Index index;
@@ -178,7 +163,7 @@ private:
 
   IOpPtr iconst(int value);
   IOpPtr ibinary(Op op, IOpPtr lhs, IOpPtr rhs);
-  IOpPtr add_term(IOpPtr sum, IOpPtr term); // sum may be null
+  IOpPtr add_term(IOpPtr sum, IOpPtr term);
   IOpPtr scale(IOpPtr value, int factor);
   IOpPtr open_loop(int start, int end);
   void close_loop(const IOpPtr &loop);
@@ -205,27 +190,15 @@ private:
   void accumulate(Op op, const IOpPtr &acc, const IOpPtr &value);
   void emit_stage(const StagePlan &stage, const IOpPtr &global);
   void emit_scatter_stage(const StagePlan &stage, const IOpPtr &global);
-  // Records the stage whose nests iops[begin, end) holds. It runs the
-  // iterations of loops, then those of tail.
   void finish_stage(std::vector<IOpPtr> loops, std::vector<IOpPtr> tail, const IOpPtr &global,
                     int numel, size_t begin);
   Index reduce_base(const IOp &node);
   std::vector<IOpPtr> emit_reduce(const IOpPtr &node, const std::vector<Index> &bases,
                                   int partials = 1);
-  // pads are the padded digits of the positions `lanes` index, when those
-  // are positions of the padded nest: a shared matmul's.
   std::vector<IOpPtr> emit_matmul(const IOpPtr &node, std::vector<IndexContext> &lanes,
                                   int share = 0, const std::vector<PaddedDigit> &pads = {});
-  // The outputs of an unfused REDUCE over trailing axes whose steps run in
-  // chunks of `share` (see emit_shared), one per lane. positions are the
-  // lanes' positions in the stage's nest, which pads may pad.
   std::vector<IOpPtr> emit_shared_reduce(const IOpPtr &node, const std::vector<Index> &positions,
                                          int share, const std::vector<PaddedDigit> &pads);
-  // One operand of a stage whose steps run in shared chunks: lane l reads it
-  // at at[l] plus `step` times the step. For an operand read along a padded
-  // axis, padded is not real: at[l] is then rest plus unit times digit[l],
-  // the lane's digit along that axis, whose values below `real` are
-  // positions of the operand.
   struct SharedOperand {
     IOpPtr source;
     long long step;
@@ -234,35 +207,14 @@ private:
     long long unit;
     int real, padded;
   };
-  // Runs `steps` steps in chunks of `share` (see AxisKind::Shared), the last
-  // of them short when share does not divide steps. For each operand, the
-  // elements a block reads in a chunk are a tile: its coordinates are the
-  // block's Local digits and lanes that the operand's index depends on, and
-  // the chunk's step, ordered by falling stride in the operand, so the tile's
-  // neighbors are the operand's. Before a chunk, a loop the block's threads
-  // deal among themselves copies each tile into a DEFINE_SHARED array, and
-  // after a BARRIER each step calls body(lane, terms) for every lane with
-  // the operands' terms, which it reads there.
   void emit_shared(const std::vector<SharedOperand> &operands, int steps, int share,
                    const std::function<void(size_t, const std::vector<IOpPtr> &)> &body);
-  // The output position of position `at` of a padded nest: each padded digit
-  // goes through an INDEX that keeps it where it is a position of the output
-  // and selects 0 elsewhere, so the result always is one. `inside` gets those
-  // INDEXes: the result is at's own position where none changed its digit.
   Index crop(const Index &at, const LoopNest &nest, std::vector<IOpPtr> &inside);
-  // The INDEX of each padded digit the stage has selected, by the digit's
-  // instruction and real extent, so lanes in one row or column share it and
-  // every read it leads to.
   std::map<std::pair<int, int>, std::pair<IOpPtr, Index>> stage_selects;
-  // While a stage with Local axes is emitted: their loop variables, the
-  // thread's index in its block (the Local digits, the first the highest)
-  // and the block's thread count, the loops its threads deal among
-  // themselves, and its shared floats so far.
   std::unordered_set<int> block_vars;
-  int block_low_var = -1; // the last Local axis's: the thread index's lowest digit
+  int block_low_var = -1;
   Index block_thread;
   long long block_threads = 0;
-  // Above this many copies of a tile per thread, its threads loop.
   static constexpr long long max_thread_copies = 64;
   std::vector<IOpPtr> stage_dealt, stage_shared_steps;
   size_t stage_shared = 0;

@@ -1,4 +1,3 @@
-// Emit a shape-specialized C kernel for the ahead-of-time benchmark build.
 #include "intellect.hpp"
 #include <charconv>
 #include <fstream>
@@ -21,7 +20,6 @@ int main(int argc, char **argv) {
     GenerateOptions options;
     options.kernel_name = "matmul_aot";
     auto kernel = generate(matmul(a, b), options);
-    // Reject ABI changes before the benchmark calls the function directly.
     if (kernel.bindings.size() != 3 || kernel.bindings[0].input != a ||
         kernel.bindings[1].input != b || kernel.bindings[2].role != BufferRole::Output)
       throw std::runtime_error("unexpected matmul buffer bindings");

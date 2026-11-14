@@ -23,8 +23,6 @@ struct NativeProgram {
   std::vector<std::vector<std::vector<float>>> scratch;
   std::vector<std::pair<ValueId, ValueId>> swaps;
   bool ready = false;
-  // Borrowed inputs have no entry in values; each run(inputs) sets these.
-  // A run with results also points them at the caller's spans while it runs.
   bool borrowed;
   std::vector<float *> borrowed_data;
 
@@ -109,12 +107,9 @@ struct NativeProgram {
     for (const auto &input : inputs) {
       validate_upload(input.value, input.data);
       if (initialized[input.value]) reject("run inputs contain a duplicate input");
-      // Stages read their inputs and write only produced values.
       borrowed_data[input.value] = const_cast<float *>(input.data.data());
       initialized[input.value] = true;
     }
-    // Validate every result before binding any, so a rejected run leaves no
-    // caller span bound.
     for (size_t i = 0; i < results.size(); ++i) {
       const auto [id, data] = results[i];
       if (id >= values.size() || plan.values[id].input)
@@ -134,7 +129,6 @@ struct NativeProgram {
     }
     unbind(results);
   }
-  // The results went to caller spans, so executor storage holds none of them.
   void unbind(std::span<const ProgramDownload> results) noexcept {
     for (const auto &result : results) {
       borrowed_data[result.value] = nullptr;
@@ -198,7 +192,7 @@ struct NativeProgram {
     ready = false;
   }
 };
-} // namespace
+}
 
 GenerateOptions generate_options(const CompileOptions &options) {
   const Device device = options.device.value_or(Device::cpu());
@@ -247,7 +241,6 @@ struct ProgramExecutor::Impl {
   std::unique_ptr<webgpu_detail::ProgramExecutor> webgpu;
   std::uint64_t first_id = 0, last_id = 0;
   std::uint64_t viz_id = 0;
-  // The timeline row Kernel uses for this device.
   std::string lane;
 };
 ProgramExecutor::ProgramExecutor(ProgramPlan plan, const CompileOptions &options,
@@ -335,7 +328,6 @@ void ProgramExecutor::download(std::span<const ProgramDownload> outputs) const {
   const auto &self = checked();
   if (self.webgpu) return self.webgpu->download(outputs);
   if (!self.native) return self.cuda->download(outputs);
-  // A host copy cannot fail once every entry is valid.
   for (const auto &[id, data] : outputs) self.native->validate_download(id, data);
   for (const auto &[id, data] : outputs) self.native->download(id, data);
 }
@@ -381,4 +373,4 @@ const CudaGraphInfo &ProgramExecutor::cuda_graphs() const {
   if (!self.cuda) throw std::logic_error("program: CPU has no CUDA graphs");
   return self.cuda->graphs();
 }
-} // namespace program_detail
+}

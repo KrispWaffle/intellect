@@ -1,8 +1,3 @@
-// Compare scheduling, scratch reuse, and host/device-resident execution.
-// kernel_analysis [--cuda] [--require]
-//                 [--case all|matmul|norm|attention|attention_exp_log_softmax|loss|
-//                         embedding|embedding_onehot]
-//                 [--size N] [--heads N] [--samples N] [--out DIRECTORY]
 #include "intellect.hpp"
 #include <algorithm>
 #include <charconv>
@@ -29,8 +24,6 @@ using T = std::shared_ptr<Tensor>;
 using Clock = std::chrono::steady_clock;
 struct Options {
   bool cuda = false, required = false;
-  // Below about N=256 CUDA calls are launch-bound, and fewer samples leave
-  // schedule differences inside run-to-run noise.
   int size = 256, heads = 1, samples = 100;
   std::string selected = "all";
   std::filesystem::path out;
@@ -106,8 +99,6 @@ Workload workload(const std::string &name, int n, int heads) {
   } else if (attention) {
     auto keys = input(w, "key", {n, n}), values = input(w, "value", {n, n});
     const int d = n / heads;
-    // Splits features into [heads, N, d] as MultiheadAttention splits its
-    // projections, so the matmuls are batched over heads.
     auto split = [&](const T &t) {
       return heads == 1 ? t : permute(reshape(t, {n, heads, d}), {1, 0, 2});
     };
@@ -173,7 +164,6 @@ Workload workload(const std::string &name, int n, int heads) {
   return w;
 }
 
-// Double-precision host calculations are independent of intellect's graph.
 double verify(const std::vector<float> &actual, const std::vector<double> &expected,
               const std::string &what) {
   if (actual.size() != expected.size()) throw std::runtime_error(what + ": reference size mismatch");
@@ -187,29 +177,21 @@ double verify(const std::vector<float> &actual, const std::vector<double> &expec
   return max_error;
 }
 
-// Nearest rank.
 double percentile(std::vector<double> values, double p) {
   std::sort(values.begin(), values.end());
   return values[static_cast<size_t>(std::ceil(p * values.size())) - 1];
 }
 struct Measurements {
-  // gpu holds CUDA event time for the launch sequence. It excludes host
-  // launch overhead and synchronization wake-up, the noisiest parts of wall.
   std::vector<double> wall, gpu;
   double allocation = 0, upload = 0, execution = 0, download = 0;
   double percentile(double p) const { return ::percentile(wall, p); }
 };
-// One timed call. CUDA paths also accumulate the executor's breakdown, and
-// stage-timed paths collect CudaTimings::stage_ms per launch.
 struct Path {
   std::function<void()> run;
   const CudaJitKernel *cuda = nullptr;
   Measurements m;
   std::vector<std::vector<double>> stage_ms;
 };
-// Samples all paths round-robin, rotating which goes first each round. Bursts
-// of interference and clock changes then hit every variant alike instead of
-// whichever one happened to be measured at the time.
 void measure(const std::vector<Path *> &paths, int samples) {
   for (int i = 0; i < 2; ++i)
     for (auto *p : paths) p->run();
@@ -280,8 +262,6 @@ Memory describe(std::ostream &out, const GeneratedKernel &g, const Workload &w) 
       << "not actual memory traffic.\n";
   for (size_t i = 0; i < g.plan.stages.size(); ++i) {
     const auto &s = g.plan.stages[i];
-    // compute identifies a matmul/reduction boundary; elementwise stages
-    // intentionally leave it empty and describe their expression in value.
     const auto &operation = s.compute ? s.compute : s.value;
     size_t used = s.read_buffers.size() + 1;
     size_t footprint = g.bindings.at(s.destination_buffer).byte_size;
@@ -327,7 +307,6 @@ Memory describe(std::ostream &out, const GeneratedKernel &g, const Workload &w) 
 }
 
 struct Stage { size_t index; double median, p95; };
-// Returns stages slowest first.
 std::vector<Stage> stage_summary(const std::vector<std::vector<double>> &samples) {
   std::vector<Stage> stages;
   for (size_t i = 0; i < samples.size(); ++i)
@@ -351,8 +330,6 @@ void stage_report(std::ostream &out, const GeneratedKernel &g, const std::vector
         << std::setprecision(6) << '\n';
 }
 
-// Everything one schedule variant needs to be sampled alongside the others.
-// Paths capture references into the variant, so it must not move.
 struct Variant {
   std::string name;
   Kernel kernel;
@@ -360,8 +337,6 @@ struct Variant {
   std::vector<float> result;
   double error = 0;
   Path host, resident, staged;
-  // CUDA only. The resident and stage-timed paths share input buffers but
-  // write separate outputs, so each path's results are validated on their own.
   std::optional<Kernel> profiled;
   std::vector<CudaDeviceBuffer> buffers;
   std::vector<CudaDeviceInput> inputs;
@@ -372,7 +347,6 @@ struct Variant {
 std::string label(const Workload &w, const Variant &v, const std::string &path) {
   return w.name + " / " + v.name + " / " + path;
 }
-// NaN everywhere, so validation catches a path that left its output unwritten.
 void poison(CudaDeviceBuffer &output, size_t size) {
   output.upload(std::vector<float>(size, std::numeric_limits<float>::quiet_NaN()));
 }
@@ -399,12 +373,9 @@ void prepare(const Options &o, const Workload &w, Variant &v, const std::optiona
   v.result = v.kernel.run();
   v.error = verify(v.result, w.expected, label(w, v, "host run()"));
   v.host.run = [&v] { v.kernel.run_into(v.result); };
-  // Reset before sampling, so the final check covers the sampled calls.
   std::fill(v.result.begin(), v.result.end(), std::numeric_limits<float>::quiet_NaN());
   if (!o.cuda) return;
   v.host.cuda = &v.kernel.cuda();
-  // A second build with an event after each launch, so the event overhead
-  // stays out of the whole-call samples.
   auto options = variant_options(o, v.name, context);
   options.cuda.stage_timing = true;
   v.profiled = Kernel::compile(w.expression, options);
@@ -426,8 +397,6 @@ void prepare(const Options &o, const Workload &w, Variant &v, const std::optiona
   v.resident.run = [&v] { v.kernel.cuda().run_device(v.inputs, *v.output); };
   v.staged.cuda = &v.profiled->cuda();
   v.staged.run = [&v] { v.profiled->cuda().run_device(v.inputs, *v.staged_output); };
-  // Check each path's first call, then poison again so the final check
-  // covers only the sampled calls.
   for (auto [path, output, name] : {std::tuple{&v.resident, &*v.output, "resident run_device()"},
                                     std::tuple{&v.staged, &*v.staged_output, "stage-timed run_device()"}}) {
     poison(*output, v.result.size());
@@ -439,7 +408,6 @@ void prepare(const Options &o, const Workload &w, Variant &v, const std::optiona
 
 void report_variant(const Options &o, const Workload &w, Variant &v, const std::string *baseline_source,
                     std::ostream &out, std::ostream &csv, std::ostream &stage_csv) {
-  // Validation transfers are outside the timed samples.
   v.error = std::max(v.error, verify(v.result, w.expected, label(w, v, "sampled host run_into()")));
   const auto &g = v.kernel.generated();
   out << "\n=== " << w.name << " / " << v.name << " / " << (o.cuda ? "CUDA" : "CPU") << " ===\n"
@@ -449,7 +417,6 @@ void report_variant(const Options &o, const Workload &w, Variant &v, const std::
     out << "NVRTC ms=" << t.nvrtc_ms << " module load ms=" << t.module_load_ms << '\n';
   }
   auto memory = describe(out, g, w);
-  // Identical code can still time differently; that difference is the noise floor.
   bool same_source = baseline_source && *baseline_source == g.source;
   if (same_source)
     out << "Generated source is identical to baseline"
@@ -526,7 +493,7 @@ void analyze(const Options &o, const Workload &w, const std::vector<std::string>
     report_variant(o, w, v, &v == &variants.front() ? nullptr : &variants.front().kernel.generated().source,
                    out, csv, stage_csv);
 }
-} // namespace
+}
 
 int main(int argc, char **argv) try {
   Options o;

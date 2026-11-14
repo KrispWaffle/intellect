@@ -48,8 +48,6 @@ class Calibration:
                     reason = (f"A/A pilot baseline median {baseline_median:.9g} ms is below the "
                               f"configured {config['metric_floor_ms']:.9g} ms floor; resolution is not claimed")
                 else:
-                    # Recompute every look from the raw per-process medians. Stored
-                    # conclusions are report output, not calibration input authority.
                     decisions = [FixedCheckpointStopping.evaluate(candidate[:n], baseline[:n], stopping,
                                                                   metric_count=len(keys))
                                  for n in stopping.checkpoints]
@@ -74,8 +72,6 @@ class Calibration:
         if resolution_counts:
             checkpoints = sorted(resolution_counts | {stopping.max_reps})
             recommendation["stopping"].update(checkpoints=checkpoints, min_reps=checkpoints[0])
-        # A subset pilot must not silently remove exclusions for unmeasured cases
-        # or for other schedule comparisons from the supplied policy.
         retained = [entry for entry in recommendation["unresolvable_metrics"]
                     if (entry["case"], entry["mode"], entry["metric"], entry["baseline_schedule"],
                         entry["candidate_schedule"]) not in measured_metrics]

@@ -1,9 +1,3 @@
-// Generates a complete C program: the kernel followed by a main() that fills
-// every input from the kernel's bindings, calls it and prints the output.
-//
-//   emit_program program.c
-//   gcc -std=c11 program.c -o program
-//   ./program
 #include "intellect.hpp"
 #include <cstdio>
 #include <fstream>
@@ -51,8 +45,6 @@ int main(int argc, char **argv) {
     return 2;
   }
 
-  // Standardize x with a fixed mean and scale, then apply a per-element
-  // scale and shift.
   auto x = tensor({5}, {0.0f, 1.25f, 2.5f, 3.75f, 5.0f});
   auto gamma = tensor({5}, {1.0f, 2.0f, 3.0f, 4.0f, 5.0f});
   auto beta = tensor({5}, {0.0f, 0.0f, 10.0f, 0.0f, 0.0f});

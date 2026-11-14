@@ -1,6 +1,5 @@
 cmake_minimum_required(VERSION 3.21)
 
-# Keep generated files away from the sources, even when invoked by an IDE.
 file(REAL_PATH "${CMAKE_CURRENT_SOURCE_DIR}" intellect_source_dir)
 file(REAL_PATH "${CMAKE_CURRENT_BINARY_DIR}" intellect_binary_dir)
 if(intellect_source_dir STREQUAL intellect_binary_dir)
@@ -85,7 +84,6 @@ add_library(intellect_core STATIC
 add_library(intellect::intellect ALIAS intellect_core)
 target_include_directories(intellect_core PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}/src")
 
-# The VIZ=1 viewer is one HTML page compiled into the library.
 set(viz_viewer_header "${CMAKE_CURRENT_BINARY_DIR}/generated/viz_viewer.hpp")
 add_custom_command(OUTPUT "${viz_viewer_header}"
     COMMAND "${CMAKE_COMMAND}" "-DINPUT=${CMAKE_CURRENT_SOURCE_DIR}/src/viz/viewer.html"
@@ -105,18 +103,16 @@ add_custom_command(OUTPUT "${webgpu_runtime_header}"
 target_sources(intellect_core PRIVATE "${viz_viewer_header}" "${webgpu_runtime_header}")
 target_include_directories(intellect_core PRIVATE "${CMAKE_CURRENT_BINARY_DIR}/generated")
 if(WIN32)
-    target_link_libraries(intellect_core PUBLIC ws2_32) # the viewer's local server
+    target_link_libraries(intellect_core PUBLIC ws2_32)
 endif()
 target_compile_features(intellect_core PUBLIC cxx_std_20)
-find_package(Threads REQUIRED) # the CPU kernel worker pool
+find_package(Threads REQUIRED)
 target_link_libraries(intellect_core PUBLIC ${CMAKE_DL_LIBS} Threads::Threads)
 target_compile_definitions(intellect_core PUBLIC INTELLECT_ENABLE_CUDA=$<BOOL:${INTELLECT_ENABLE_CUDA}>)
 if(INTELLECT_ENABLE_CUDA)
     target_link_libraries(intellect_core PUBLIC CUDA::nvrtc CUDA::cuda_driver)
 endif()
 set_target_properties(intellect_core PROPERTIES CXX_EXTENSIONS OFF)
-# An enum switch without a default must name every enumerator; adding a default
-# disables the check. MSVC's C4062 is off by default.
 set(intellect_exhaustive_switch $<IF:$<CXX_COMPILER_ID:MSVC>,/we4062,-Werror=switch>)
 target_compile_options(intellect_core PRIVATE ${intellect_exhaustive_switch})
 
@@ -126,9 +122,6 @@ intellect_enable_sanitizers(intellect_core)
 set_property(SOURCE src/runtime/jit.cpp src/runtime/schedule_search.cpp src/viz/viz.cpp APPEND PROPERTY
     COMPILE_DEFINITIONS "INTELLECT_VERSION=\"${PROJECT_VERSION}\"")
 
-# Default compilers for JitKernel when JitOptions::compiler is empty. They are
-# baked into the library, independent of BUILD_TESTING. Set one to OFF to
-# leave it unconfigured, so the JIT searches PATH at run time instead.
 include(cmake/Compilers.cmake)
 foreach(variable INTELLECT_JIT_CC INTELLECT_JIT_CLANG)
     if(${variable})
@@ -141,8 +134,6 @@ foreach(variable INTELLECT_JIT_CC INTELLECT_JIT_CLANG)
     endif()
 endforeach()
 
-# The command-line tool, with the libraries it links into the C++ files it runs.
-# Projects that add intellect with add_subdirectory() get only the library.
 option(INTELLECT_BUILD_CLI "Build the intellect command-line tool" ${PROJECT_IS_TOP_LEVEL})
 if(INTELLECT_BUILD_CLI)
     add_library(intellect_cli_kernel STATIC src/cli/kernel.cpp)
@@ -157,9 +148,7 @@ if(INTELLECT_BUILD_CLI)
         src/cli/object.cpp src/cli/process.cpp)
     target_link_libraries(intellect PRIVATE intellect::intellect intellect_cli_kernel)
     target_compile_definitions(intellect PRIVATE "INTELLECT_VERSION=\"${PROJECT_VERSION}\"")
-    # It compiles user files against these, so building the CLI builds them.
     add_dependencies(intellect intellect_kernel_driver intellect_source_capture)
-    # UTF-8 arguments and file names, and long paths where Windows enables them.
     if(MINGW)
         enable_language(RC)
         target_sources(intellect PRIVATE src/cli/intellect.rc)
@@ -174,7 +163,6 @@ endif()
 option(INTELLECT_BUILD_EXAMPLES "Build the benchmark programs in examples/benchmarks and test the examples" ${PROJECT_IS_TOP_LEVEL})
 include(cmake/Testing.cmake)
 include(CTest)
-# The tests drive the CLI.
 if(BUILD_TESTING AND INTELLECT_BUILD_CLI)
     target_compile_definitions(intellect_core PRIVATE INTELLECT_CUDA_TEST_HOOKS=1)
     add_subdirectory(tests)

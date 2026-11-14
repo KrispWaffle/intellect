@@ -258,7 +258,6 @@ static void selection_and_cache() {
     }
     no_leaks(tune.counters(),d.counters(),"selection"); caller.preserved("selection destruction");
   }
-  // Names, values and context handles are deliberately different, but the key is the same.
   for (auto budget : {0ms,5000ms}) {
     ScopedTuneProbe tune; ScopedDriverProbe d;
     {
@@ -358,9 +357,6 @@ static Fixture mixed(int tag) {
       [tag](const Hosts &h) { return host_binary('+',host_binary('+',
           host_reduce(host_matmul(host_matmul(h[0],h[1]),h[2]),ReduceKind::Sum,{1},true),
           host_reduce(h[3],ReduceKind::Mean,{1},true)),host_scalar(static_cast<float>(tag))); }};
-  // This fixture exercises fixed unfused reductions while only matmuls are
-  // tuned: the sum in the reduction tile and the mean's three outputs in one block
-  // of the scalar path. Start from Baseline so row epilogues remain separate.
   Fixture f(std::move(c), ScheduleMode::Baseline); size_t mm = 0;
   for (auto &s : f.generated.plan.stages) {
     if (s.compute && s.compute->op == Op::MATMUL && ++mm == 2) s.schedule = shared_tile(s, 1);
@@ -390,7 +386,6 @@ static void mixed_fallback() {
         check(tune.counters().candidate_compiles == 2 && tune.counters().peak_modules == 3,
               "mixed fallback needs exactly two extra compiles and three live modules");
       }
-      // The tuner replaces only matmul schedules.
       for (size_t i = 0; i < f.generated.launches.size(); ++i) {
         const auto &launch = f.generated.launches[i];
         const auto &stages = f.generated.plan.stages;
@@ -474,7 +469,6 @@ static void budget_boundaries() {
       if (p == TuneCheckpoint::AfterSample)
         check(c.samples == occurrence,"post-sample budget counts drained sample");
       terminal(k,tune,f.expected(),"over budget"); caller.preserved("budget checkpoint");
-      // An unsuccessful attempt must not leave a decision for a future compilation.
       auto fresh = CudaJitKernel::compile(f.generated,options());
       check(fresh.tuning().state == CudaTuneState::Pending,"budget did not cache partial result");
     }
@@ -580,7 +574,6 @@ static void resident_snapshot_and_isolation() {
     }
     no_leaks(tune.counters(),d.counters(),"resident snapshot destruction");
   }
-  // A first-validation drain failure occurs before the final submission can touch caller output.
   {
     ScopedTuneProbe tune; ScopedDriverProbe d;
     {
@@ -606,7 +599,6 @@ static void resident_snapshot_and_isolation() {
     }
     no_leaks(tune.counters(),d.counters(),"fatal tuning destruction"); caller.preserved("poisoned owner destruction");
   }
-  // Force final scratch allocation to fail only after private trials have been skipped.
   {
     ScopedTuneProbe tune; ScopedDriverProbe d;
     {
@@ -634,7 +626,6 @@ static void numeric_candidates() {
   for (const auto &test : schedule_cases()) {
     if (std::find(names.begin(),names.end(),test.numeric.name) == names.end()) continue;
     auto c = test.numeric;
-    // Separate otherwise identical numeric graphs without changing their strict results.
     auto build = c.build; auto ref = c.ref; const size_t zeros = ++cases;
     c.build = [build,zeros](const Tensors &t) {
       auto v = build(t); for (size_t i = 0; i < zeros; ++i) v = v - tensor(0.0f); return v;
@@ -642,7 +633,6 @@ static void numeric_candidates() {
     c.ref = [ref,zeros](const Hosts &h) {
       auto v = ref(h); for (size_t i = 0; i < zeros; ++i) v = host_binary('-',v,host_scalar(0.0f)); return v;
     };
-    // Noncanonical NaN payloads make input-preservation comparisons stricter than output comparisons.
     if (c.name == "schedule_nonfinite") c.inputs[0].values[30 + 14] = std::bit_cast<float>(0x7fc12345u);
     ScopedTuneProbe tune; ScopedDriverProbe d;
     {
@@ -720,7 +710,6 @@ static void final_submission_failure() {
   Fixture f(basic(130)); auto k = CudaJitKernel::compile(f.generated,options());
   check(f.generated.launches.size() == 1,"single launch final-failure fixture");
   tune.sample_durations({1,2,2,1,1,2});
-  // Two distinct validations plus eight drained warmup/sample launches precede the final call.
   d.fail_on(FaultPoint::Launch,11);
   std::vector<float> output(f.generated.bindings.back().numel,117);
   rejects<std::runtime_error>([&] { k.run_into(output); },"final submission after successful tuning");
@@ -740,7 +729,6 @@ static void release_failure() {
     check(k.tuning().state == CudaTuneState::Pending,"release fixture uses new semantic key");
     const auto requested = k.generated().source;
     tune.sample_durations({1,2,2,1,1,2});
-    // The tuned run's first free is a private workspace slot; host buffers stay retained.
     d.fail_on(FaultPoint::Free); auto before = d.counters();
     std::vector<float> output(f.generated.bindings.back().numel,131);
     rejects<std::runtime_error>([&] { k.run_into(output); },"failed trial workspace release");
@@ -801,7 +789,6 @@ static void retained_release_admission() {
       std::optional<CudaJitKernel> failed;
       {
         Fixture f(basic(base + 2)); failed.emplace(CudaJitKernel::compile(f.generated,o));
-        // Scalar wins, so the losing tile module is unloaded before commit.
         tune.sample_durations({2,1,1,2,2,1}); d.fail_on(point);
         std::vector<float> output(f.generated.bindings.back().numel,131);
         rejects<std::runtime_error>([&] { failed->run_into(output); },name + " failed release");
@@ -819,7 +806,6 @@ static void retained_release_admission() {
       equal_bits(late.run(),late_f.expected(),name + " pending kernel output");
       check(late.tuning().state == CudaTuneState::Fallback &&
             late.tuning().reason == "unreleased CUDA resources on context",name + " pending kernel blocked at run");
-      // A live owner keeps a failed module on its deferred list.
       for (int i = 0; i < 3; ++i) blocked(base + 3 + i,name + " live owner attempt " + std::to_string(i));
       failed.reset();
       blocked(base + 6,name + " destroyed owner");

@@ -1,6 +1,4 @@
 #include "intellect.hpp"
-// Every public header is included a second time on purpose: a missing include
-// guard is a redefinition error here.
 #include "compiler/graph.hpp"
 #include "intellect.hpp"
 #include "compiler/kernel.hpp"
@@ -32,14 +30,6 @@
 #include <string>
 #include <unordered_set>
 #include <vector>
-
-// Usage: intellect_tests [--artifacts DIR]
-//        intellect_tests --deep CASE DEPTH
-// Runs in-process assertions. With --artifacts, also writes every numeric
-// case as generated kernels plus a self-checking C driver per backend group
-// into DIR/<group>/, with the driver's check count in driver-checks.txt;
-// tools/run_tests.py compiles and runs those. --deep runs one
-// deep-graph case alone (see deep_cases).
 
 static int checks = 0;
 static int failures = 0;
@@ -134,8 +124,6 @@ static bool has_split_sum(const KernelPlan &plan) {
   });
 }
 
-// A case's host reference with sequential sums, and with the split sums that
-// Default gives C and LLVM; a kernel's plan says which one it computes.
 struct References {
   HostTensor sequential, split;
   const HostTensor &of(const KernelPlan &plan) const {
@@ -164,16 +152,6 @@ static GenerateOptions options_for(genType backend, const std::string &name,
   return options;
 }
 
-// ---------------------------------------------------------------------------
-// Numeric cases: each is compiled per backend group, optimized and not, and
-// checked bit-exactly (any NaN matches NaN) against a host reference from
-// reference.hpp that adds in the kernel's order (References). The unit group
-// also interprets every case's IR.
-
-// ---------------------------------------------------------------------------
-// Driver generation. Each group gets one C driver that calls its kernels in
-// the order given by GeneratedKernel::bindings.
-
 struct Group {
   std::string dir;
   genType backend;
@@ -183,12 +161,10 @@ struct Group {
   std::ostringstream body;
   std::set<size_t> harness_arities;
   int kernels = 0;
-  int records = 0; // record() calls in the driver, each one passing check
+  int records = 0;
 };
 
 static const uint32_t guard_bits = 0xdeadbeef;
-// ih_a's length in the asm harness: a kernel takes its inputs, scratch
-// buffers and output as arguments.
 static constexpr size_t max_kernel_args = 64;
 
 static std::string hex_list(const std::vector<float> &values) {
@@ -223,8 +199,6 @@ static std::vector<std::string> callee_saved(X86ABI abi) {
   return {"rbx", "rbp", "r12", "r13", "r14", "r15"};
 }
 
-// Calls ih_k with ih_a[0..nargs) using the raw target ABI, after seeding every
-// callee-saved register with a known value, then records what came back.
 static std::string harness_function(X86ABI abi, size_t nargs) {
   bool win = abi == X86ABI::Windows;
   std::vector<std::string> arg_regs =
@@ -398,8 +372,6 @@ static bool write_text(const std::filesystem::path &path, const std::string &tex
   return true;
 }
 
-// Returns false when the bindings cannot drive a call (wrong count, or an
-// input that is not one of the case's tensors).
 static bool check_bindings(const NumericCase &c, const HostTensor &expected,
                            const Tensors &inputs, const Tensors &built,
                            const GeneratedKernel &k, const std::string &tag) {
@@ -459,9 +431,6 @@ static void check_assembly_rejects_math(const NumericCase &c, const Tensors &inp
   }
 }
 
-// The ARRAYs reachable from root that are not case inputs, such as the
-// positions argmax builds. Found by walking the graph, not from the bindings,
-// so a stray binding cannot vouch for itself.
 static Tensors built_arrays(const TensorPtr &root, const Tensors &inputs) {
   std::unordered_set<const Tensor *> seen;
   for (const auto &input : inputs)
@@ -481,9 +450,6 @@ static Tensors built_arrays(const TensorPtr &root, const Tensors &inputs) {
   return found;
 }
 
-// width > 0 forces an output block of that width on matmuls, or with lanes
-// that many lanes along an axis, wherever legal and emits nothing if no stage
-// qualifies.
 static void emit_kernel(Group &g, const NumericCase &c, const References &references,
                         bool optimize, const std::filesystem::path &root, int width,
                         bool lanes = false) {
@@ -539,8 +505,6 @@ static void emit_kernel(Group &g, const NumericCase &c, const References &refere
     const auto &binding = k.bindings[i];
     std::string bit = "0";
     if (binding.role == BufferRole::Input) {
-      // A case input takes the case's own host values, independent of the
-      // tensor the case built; an array the case built has no other copy.
       std::vector<float> values;
       bool case_input = false;
       for (size_t j = 0; j < inputs.size(); j++)
@@ -587,8 +551,6 @@ static void emit_kernel(Group &g, const NumericCase &c, const References &refere
   b << "    record(\"" << name << "[repeat]\", " << verify_call << ");\n";
   g.records++;
   if (g.backend == genType::C) {
-    // Each stage runs as three uneven ranges of its iterations, last first;
-    // one may be empty, and none needs to be a multiple of an output block.
     const auto &out = k.bindings.back();
     b << "    static float full[" << out.numel + 1 << "];\n";
     b << "    memcpy(full, storage[" << nargs - 1 << "] + 1, " << out.numel << "ul * 4);\n";
@@ -610,7 +572,6 @@ static void emit_kernel(Group &g, const NumericCase &c, const References &refere
     b << "    record(\"" << name << "[ranges]\", " << verify_call << " + same_output(\"" << name
       << "[ranges]\", storage, sizes, " << nargs << ", full));\n";
     g.records++;
-    // Ranges of 7 start and end inside the blocks of every loop of a nest.
     b << "    prepare(storage, bits, sizes, " << nargs << ");\n";
     for (size_t j = 0; j < k.cpu_stages.size(); j++) {
       const size_t n = k.cpu_stages[j].iterations;
@@ -667,7 +628,6 @@ static void write_driver(Group &g, const std::filesystem::path &root) {
   d << "  printf(\"%d passed, %d failed\\n\", passed, failed);\n"
        "  return failed != 0;\n}\n";
   write_text(root / g.dir / "driver.c", d.str());
-  // tools/run_tests.py requires exactly this many passes from the driver.
   write_text(root / g.dir / "driver-checks.txt", std::to_string(g.records) + "\n");
 }
 
@@ -706,9 +666,6 @@ static void write_artifacts(const std::filesystem::path &root) {
   }
 }
 
-// ---------------------------------------------------------------------------
-// In-process tests.
-
 static void test_binding_metadata() {
   auto a = tensor({2, 3}, {1, 2, 3, 4, 5, 6});
   auto b = tensor({2, 3}, {6, 5, 4, 3, 2, 1});
@@ -735,8 +692,6 @@ static void test_binding_metadata() {
   }
 }
 
-// A stage function takes only the buffers it reads and writes, so a chain's
-// source grows with its stages and not with stages times buffers.
 static void test_stage_buffers() {
   auto chain = [](int layers) {
     auto h = tensor({2, 4}, std::vector<float>(8, 0.5f));
@@ -850,7 +805,6 @@ static void test_kernel_names() {
       expect_throw([&] { generate(a + a, options_for(backend, bad)); },
                    "names: " + backend_name(backend) + " rejects '" + bad + "'");
     }
-    // Names that match renderer-internal identifiers are still valid C.
     for (const char *good : {"_k1", "forward_pass", "K", "output", "tmp0", "i5"}) {
       try {
         auto k = generate(a + a, options_for(backend, good));
@@ -889,9 +843,7 @@ static void test_invalid_shapes() {
       {"negative dims [-1,-1]", [] { return tensor({-1, -1}, {7}); }},
       {"negative dim [-1]", [] { return tensor({-1}, {}); }},
       {"data size mismatch", [] { return tensor({2}, {1}); }},
-      // A 32-bit product of 65536*65536 wraps to 0 and would accept no data.
       {"count overflow [65536,65536]", [] { return tensor({65536, 65536}, {}); }},
-      // A 64-bit product wraps to 0 here.
       {"count overflow [65536]*4",
        [] { return tensor({65536, 65536, 65536, 65536}, {}); }},
       {"count overflow with zero dim [0,65536,65536]",
@@ -980,7 +932,6 @@ static void test_constructors() {
   expect_error<invalid_argument>([] { full({2, -1}, 1); }, "full rejects a negative dimension");
 }
 
-// A shape may hold more than INT_MAX elements while nothing stores it.
 static void test_element_limits() {
   using std::overflow_error;
   auto wide = expand(tensor({1}, {1.0f}), {65536, 65536});
@@ -998,7 +949,6 @@ static void test_element_limits() {
                                       "reshape infers a dimension past INT_MAX");
   expect_error<overflow_error>([&] { reshape(wide, {INT_MAX, INT_MAX, INT_MAX, -1}); },
                                "reshape's known dimensions past INT64_MAX");
-  // An input is a stored buffer, even in IR built without a Tensor.
   auto input = std::make_shared<IOp>();
   input->op = Op::ARRAY;
   input->shape = {65536, 65536};
@@ -1096,8 +1046,6 @@ static void test_unsupported_tensor_graphs() {
   }
 }
 
-// The single-loop program for a + b over shape [4], freshly built so each
-// mutation starts from valid IR.
 static Linearizer valid_program() {
   return linearize_tensor(tensor({4}, {1, 2, 3, 4}) + tensor({4}, {5, 6, 7, 8}),
                           false);
@@ -1323,8 +1271,6 @@ static void test_ir_validation() {
        }},
   };
   for (auto &[name, mutate] : mutations) {
-    // The C renderer also checks stage_specs, which a mutation of the
-    // instructions alone leaves stale, so only the verifier pins each rule.
     std::vector<std::pair<std::string, std::function<void(const Linearizer &)>>>
         renderers = {
             {"verifier", [](const Linearizer &l) { validate_kernel(l, "k"); }},
@@ -1434,7 +1380,6 @@ static void test_renderer_op_coverage() {
     const std::string division = r.render(add_replaced_by(Op::DIV, 2));
     check(contains(division, r.division),
           "coverage: " + r.name + " renders DIV as " + r.division);
-    // Op is numbered from 0 without gaps, so the first nullopt is past the end.
     for (int i = 0; auto arity = value_arity(static_cast<Op>(i)); i++) {
       Op op = static_cast<Op>(i);
       bool needs_math = r.x86 && (op == Op::EXP || op == Op::LOG || op == Op::TANH ||
@@ -1503,9 +1448,6 @@ static void test_lowering_lifetime() {
   }
 }
 
-// Each Tensor below dies before the next is made, so the allocator hands its
-// address to the next one. A lowering cache keyed by address alone returns
-// the dead Tensor's IR.
 static void test_lowering_address_reuse() {
   ComputationGraph cg;
   for (int i = 0; i < 10000; i++) {
@@ -1534,8 +1476,6 @@ static void test_lowering_address_reuse() {
 
 static std::vector<float> interpret(const Linearizer &lin, size_t numel);
 
-// Tensor::src is public, so whether a scalar broadcasts must follow its
-// current sources, not the ones it was built from.
 static void test_rewired_constness() {
   for (bool left : {true, false}) {
     std::string tag = std::string("rewire ") + (left ? "s+x" : "x+s") + ": ";
@@ -1657,16 +1597,6 @@ static void test_source_hygiene() {
   check(!contains(asm_empty, "movss"), "empty: asm kernel has no float moves");
 }
 
-// ---------------------------------------------------------------------------
-// Deep graphs. CTest runs each case in its own process (--deep CASE DEPTH):
-// a recursive walk or teardown overflows the stack and kills the process,
-// which must not take the other suites with it. Results are checked by
-// interpreting the linearized IR; the numeric suite already compiles every
-// backend, so the 10k-operation sources are not compiled here.
-
-// Executes lexical loops, index arithmetic, mutable accumulators and staged
-// buffers. Bounds checks and poison initialization make missing scratch writes
-// visible even when the final result happens to be zero.
 static std::vector<float> interpret(const Linearizer &lin, size_t numel) {
   std::unordered_map<const IOp *, size_t> slot;
   std::vector<size_t> end(lin.iops.size()), stack;
@@ -1776,8 +1706,6 @@ static bool same_float(float got, float want) {
   return std::isnan(want) ? std::isnan(got) : bits_of(got) == bits_of(want);
 }
 
-// The benchmark validator counts CUDA corpus coverage against this checked-in
-// inventory, so it must not drift from numeric_cases().
 static void test_numeric_case_inventory() {
   std::ifstream file(INTELLECT_NUMERIC_CASE_NAMES);
   check(file.good(), "inventory: cannot read " INTELLECT_NUMERIC_CASE_NAMES);
@@ -1813,16 +1741,11 @@ static void test_numeric_ir() {
                 tag + ": value " + std::to_string(i));
       }
   }
-  // Exact inventory over the case corpus, optimized and not: a case that
-  // stops splitting its sums fails here. Update it when the corpus changes.
   const size_t expected_split = test_schedule == ScheduleMode::Default ? 32 : 0;
   check(split == expected_split, "IR: " + std::to_string(split) +
         " plans split a sum, expected " + std::to_string(expected_split));
 }
 
-// CPU stages that read through views run a loop per dimension, so their index
-// math has no division; CUDA's flat lowering keeps it. The movement_* numeric
-// cases check the values.
 static void test_loop_nests() {
   auto x3 = zeros({3, 3, 10}), x4 = zeros({3, 2, 3, 5}), bias = zeros({10});
   auto heads = permute(reshape(x3, {3, 3, 2, 5}), {0, 2, 1, 3});
@@ -1835,7 +1758,6 @@ static void test_loop_nests() {
       {"split_heads", heads * tensor(0.5f), 4},
       {"merge_heads", reshape(permute(x4, {0, 2, 1, 3}), {3, 3, 10}) + bias, 4},
       {"bias", x3 + bias, 2},
-      // The permutes cancel, so even the flat lowering reads x3 at the loop index.
       {"round_trip", reshape(permute(heads, {0, 2, 1, 3}), {3, 3, 10}) * tensor(0.5f), 1},
   };
   auto divisions = [](const Linearizer &lin) {
@@ -1892,9 +1814,6 @@ static void test_loop_nests() {
   check(divisions(fused("movement_regrouped_transpose", true)) > 0,
         "loop nests/regrouped: a cut that no loop serves divides");
 
-  // The flat lowering keeps a single step loop, which CUDA tree reductions
-  // need.
-  // C stores the padded input first, so the sum is the second stage.
   auto pool = fused("conv2d_pool_view", true);
   const auto &sum_stage = pool.stage_specs.at(1);
   check(sum_stage.loops.size() == 4 && inner_loops(pool, sum_stage) == 3,
@@ -1915,7 +1834,6 @@ static void test_loop_nests() {
   check(!contains(generate(pool_out, pool_options(genType::ASM)).source, "divq"),
         "loop nests/pool_view: assembly divides an index");
 
-  // The renderers trust the nest, so the validator pins it.
   auto lin = linearize_tensor(cases[0].out, true, true);
   auto &loops = lin.stage_specs[0].loops;
   auto store = find_op(lin, Op::STORE);
@@ -1935,9 +1853,6 @@ static void test_loop_nests() {
   CodegenC().generate(lin, "k");
 }
 
-// A laned stage runs output_numel / lanes iterations and stores each lane at
-// its own position, so the verifier checks every lane's store and the stage
-// still computes the scalar plan's values.
 static void test_output_lanes() {
   HostRandom rng(31);
   auto host_x = host_random(rng, {8, 5, 3}), host_w = host_random(rng, {1, 5, 1});
@@ -1971,8 +1886,6 @@ static void test_output_lanes() {
   CodegenC().generate(lin, "k");
   CodegenLLVM().generate(lin, "k");
 
-  // Lane l of iteration p stores (p / 3) * 12 + l * 3 + p % 3; anything else
-  // leaves an output unwritten or writes one twice.
   using Mutation = std::function<void(Linearizer &)>;
   const std::pair<const char *, Mutation> mutations[] = {
     {"a missing lane store", [](Linearizer &l) {
@@ -1999,12 +1912,6 @@ static void test_output_lanes() {
                "lanes: C rejects stage_specs that count outputs as iterations");
 }
 
-// A WGSL output block (#90) runs output_numel / (m * n) iterations, each
-// storing m x n outputs: lanes along two output axes. Every output still adds
-// its terms in the scalar order, so the blocked stage computes the scalar
-// plan's bits, here through the interpreter, which poisons unwritten outputs.
-// Lanes that do not divide the output: the stage's nest writes the whole
-// groups and a second nest, its tail, the outputs left over.
 static void test_unroll_tail() {
   HostRandom rng(93);
   auto host_a = host_random(rng, {3, 5}), host_b = host_random(rng, {5, 5}), host_c = host_random(rng, {5});
@@ -2038,7 +1945,6 @@ static void test_unroll_tail() {
       check(host_matches(got[i], expected.values[i], 0.0f), "tail: value " + std::to_string(i));
     check(got == interpret(scalar, expected.values.size()), "tail: the scalar stage's values");
   }
-  // STOREs 0 to 3 are the nest's lanes and 4 to 6 the tail's, at 12, 13 and 14.
   using Mutation = std::function<void(Linearizer &)>;
   const std::pair<const char *, Mutation> mutations[] = {
     {"a missing tail store", [](Linearizer &l) {
@@ -2065,10 +1971,6 @@ static void test_unroll_tail() {
     mutate(bad);
     expect_throw([&] { validate_kernel(bad, "k"); }, std::string("tail: verifier rejects ") + name);
   }
-  // Only a nest that writes its whole buffer may read and rewrite its slices
-  // (a CPU scatter). Here a 2x2 nest writes 4 of 6 scratch elements, then
-  // reads element 3 * o + 2 and rewrites 3 * o, and a tail writes the last
-  // two: iteration 1 would read element 5 before the tail wrote it.
   for (bool rewrites : {false, true}) {
     Linearizer hand;
     hand.buffer_specs = {{BufferRole::Scratch, {6}, nullptr}, {BufferRole::Output, {6}, nullptr}};
@@ -2115,7 +2017,6 @@ static void test_unroll_tail() {
       validate_kernel(hand, "k");
   }
 
-  // The stage records must name both nests of the stage.
   Linearizer lin;
   lin.linearize(plan, genType::C, true);
   auto records = lin;
@@ -2148,7 +2049,6 @@ static void test_wgsl_output_blocks() {
                      Op::MATMUL, wgsl_block_schedule(1, 2, 0, 1)});
   }
   {
-    // Broadcast batches, a transposed right operand and a fused bias.
     auto a = host({2, 1, 4, 3}), b = host({3, 6, 3}), bias = host({6});
     cases.push_back({"batched matmul with an epilogue",
                      matmul(input(a), permute(input(b), {0, 2, 1})) + input(bias),
@@ -2167,7 +2067,6 @@ static void test_wgsl_output_blocks() {
   }
   {
     auto x = host({1, 4, 9, 8}), w = host({6, 2, 3, 3});
-    // The sum of a grouped convolution is [N, groups, out / groups, OH, OW].
     cases.push_back({"strided grouped conv2d", nn::conv2d(input(x), input(w), nullptr, 2, 1, 1, 2),
                      host_conv2d(x, w, nullptr, {3, 2, 1}, {3, 2, 1}, 2), Op::REDUCE,
                      wgsl_block_schedule(2, 4, 1, 4)});
@@ -2203,7 +2102,7 @@ static void test_wgsl_output_blocks() {
       Linearizer lin;
       lin.linearize(blocked, genType::WGSL, nests);
       validate_stages(lin, "k");
-      size_t at = 0; // the stage's descriptor: empty stages have none
+      size_t at = 0;
       for (size_t i = 0; i < stage; i++)
         at += host_count(plan.stages[i].value->shape) != 0;
       const auto &spec = lin.stage_specs.at(at);
@@ -2222,9 +2121,6 @@ static void test_wgsl_output_blocks() {
     }
   }
 
-  // Lane g * 4 + l of iteration p stores ((p / 2) * 4 + g) * 8 + (p % 2) * 4 + l
-  // in a [2, 8, 8] result: any other position leaves an output unwritten or
-  // writes one twice.
   auto a = host({2, 8, 3}), b = host({2, 3, 8});
   ComputationGraph cg;
   auto root = cg.lower(matmul(input(a), input(b)));
@@ -2253,11 +2149,6 @@ static void test_wgsl_output_blocks() {
   }
 }
 
-// One schedule, {Group, 1, 32} on a sum, lowers by backend: C keeps the 32
-// partials in accumulators of one iteration, so the linearizer unrolls the
-// sum across them. CUDA and WGSL keep one in each thread of a block, so the
-// stage is the scalar sum, whose step loop the descriptor names for the
-// renderer to deal among the threads.
 static void test_group_placement() {
   auto ones = [](std::vector<int> shape) {
     return array(shape, std::vector<float>(static_cast<size_t>(checked_numel(shape)), 1.0f));
@@ -2299,9 +2190,6 @@ static void test_group_placement() {
             cuda.stage_specs[0].loops[0] != dealt->loop,
         "groups: the descriptor names the step loop, its accumulator and its update");
 
-  // With loop nests, a scalar sum over [4, 25] steps whose second factor
-  // changes every 25 steps runs two step loops; a stage that deals its steps
-  // keeps one.
   auto grid = cg.lower(sum(ones({4, 4, 25}) * ones({4, 1}), {1, 2}));
   Linearizer nested, wgsl;
   nested.linearize(planned(grid, genType::WGSL, {}), genType::WGSL, true);
@@ -2312,7 +2200,6 @@ static void test_group_placement() {
             bound(wgsl.stage_specs[0].reduction->loop) == 100,
         "groups: a grouped WGSL sum keeps one step loop");
 
-  // A min over one term is its accumulator's first value: no steps to deal.
   Linearizer one, maxima, elementwise;
   one.linearize(planned(cg.lower((min)(ones({4, 1}), {1})), genType::CUDA, {}), genType::CUDA);
   check(one.stage_specs[0].reduction && !one.stage_specs[0].reduction->loop &&
@@ -2325,7 +2212,6 @@ static void test_group_placement() {
                         genType::CUDA);
   check(!elementwise.stage_specs[0].reduction, "groups: an elementwise stage has no reduction");
 
-  // The groups a backend does not take are rejected before it lowers them.
   expect_error<std::invalid_argument>(
       [&] {
         Linearizer l;
@@ -2346,10 +2232,6 @@ static void test_group_placement() {
       "groups: partial maxima on C");
 }
 
-// A CPU scatter stage (#41) runs one iteration per slice before the scatter
-// axis: it copies the slice, then rewrites the rows its ids name. The verifier
-// lets it read and rewrite its destination only inside the slice the
-// iteration has written.
 static void test_cpu_scatter() {
   const float nan = std::numeric_limits<float>::quiet_NaN();
   HostTensor table{{3, 5, 2}, {}}, values{{3, 6, 2}, {}};
@@ -2388,8 +2270,6 @@ static void test_cpu_scatter() {
   expect_throw([&] { CodegenCUDA().generate(lin, "k"); },
                "cpu scatter: CUDA rejects a stage whose LOOP runs slices");
 
-  // STORE 0 copies the slice; LOAD 2 reads it back, LOAD 3 reads the values
-  // and STORE 1 rewrites the row.
   using Mutation = std::function<void(Linearizer &)>;
   const std::pair<const char *, Mutation> mutations[] = {
     {"a row index past the slice", [](Linearizer &l) { find_op(l, Op::INDEX)->arg = 6; }},
@@ -2399,8 +2279,6 @@ static void test_cpu_scatter() {
     {"a rewrite at the values' index, which spans other slices", [](Linearizer &l) {
        find_op(l, Op::STORE, 1)->src[1] = find_op(l, Op::LOAD, 3)->src[1];
      }},
-    // Copy position t of slice o to 3 * t + o: every element is still
-    // written once, but an iteration's rows are no longer in its own slice.
     {"a copy that interleaves the slices", [](Linearizer &l) {
        auto make = [](Op op, std::vector<IOpPtr> src) {
          auto u = std::make_shared<IOp>();
@@ -2433,10 +2311,6 @@ static void test_cpu_scatter() {
   expect_throw([&] { CodegenC().generate(two_loops, "k"); },
                "cpu scatter: C rejects a rewriting stage split over two loops");
 
-  // Rows of 2 with 6 ids are below the CUDA scatter threshold, so CUDA keeps
-  // the per-element stage. Forced, a warp runs each of the 15 table rows,
-  // eight to a block, from the plan; the linearized stage stays the
-  // per-element program.
   ComputationGraph cuda_graph;
   auto cuda_per_element = plan_stages(cuda_graph.lower(out), genType::CUDA);
   check(cuda_per_element.stages.size() == 1 &&
@@ -2491,9 +2365,6 @@ static bool strict_llvm_arithmetic(const std::string &src) {
   return true;
 }
 
-// Plan-aware C/LLVM rendering: all-scalar plans reproduce the legacy scalar source, forced blocks
-// and lanes change it without relaxed arithmetic, and their scalar lowering still matches the
-// reference.
 static void test_cpu_schedules() {
   size_t blocked = 0, laned = 0, scattered = 0;
   for (const auto &c : all_numeric_cases()) {
@@ -2514,8 +2385,6 @@ static void test_cpu_schedules() {
         auto legacy = backend == genType::C ? CodegenC().generate(lin, "blk")
                                             : CodegenLLVM().generate(lin, "blk");
         check(scalar.source == legacy, tag + ": scalar plan keeps legacy source");
-        // A CPU scatter (#41) applies ids by position. Flat and nested, its IR
-        // gives the scalar per-element form's bits and the reference.
         if (std::any_of(k.plan.stages.begin(), k.plan.stages.end(), [](const StagePlan &stage) {
               return stage.schedule.kind == ScheduleKind::CpuScatter;
             })) {
@@ -2543,7 +2412,6 @@ static void test_cpu_schedules() {
           ++blocked;
           check(forced.source != legacy, wtag + ": output blocks change the source");
           if (backend == genType::C) {
-            // One iteration per group of lanes, and one more for a tail.
             size_t next = 0;
             for (const auto &stage : forced.plan.stages)
               if (const size_t numel = checked_numel(stage.value->shape)) {
@@ -2603,22 +2471,12 @@ static void test_cpu_schedules() {
       check(force_test_blocks(native_asm, 4) == 0, c.name + ": ASM stays scalar");
     }
   }
-  // Exact inventory over the case corpus: a case that disappears or stops
-  // blocking or taking lanes fails here. Update the counts when the corpus
-  // changes. Only matmuls block, and a block runs its matmul's epilogue, so
-  // Default blocks as many kernels as Baseline. Batched and broadcast matmuls
-  // block too: the matmul_batch_*, schedule_batch_* and strict batched cases,
-  // schedule_view_batch_permute and composed_batched_attention_like at both
-  // widths, and random_10_matmul, with four outputs, at width 4.
   const size_t expected_blocked = 780;
   check(blocked == expected_blocked, "blocks: " + std::to_string(blocked) +
         " forced kernels with full blocks, expected " + std::to_string(expected_blocked));
-  // A matmul or reduction with an output axis that the width divides takes
-  // lanes: 280 kernels of reductions and 104 of matmuls.
   const size_t expected_laned = 384;
   check(laned == expected_laned, "lanes: " + std::to_string(laned) + " forced kernels with lanes, expected " +
         std::to_string(expected_laned));
-  // Every scatter case, optimized or not, on C and LLVM.
   const size_t expected_scattered = 88;
   check(scattered == expected_scattered, "scatter: " + std::to_string(scattered) +
         " kernels with CPU scatters, expected " + std::to_string(expected_scattered));
@@ -2632,8 +2490,6 @@ static size_t arithmetic_ops(const Linearizer &lin) {
   return n;
 }
 
-// One chain step: + 0.5, * 0.75, - 0.25, / 1.25 in turn. No optimizer rule
-// applies to these constants, and the values stay finite.
 static TensorPtr chain_step(const TensorPtr &t, int i) {
   static const float c[] = {0.5f, 0.75f, 0.25f, 1.25f};
   switch (i % 4) {
@@ -2682,7 +2538,6 @@ static void check_deep(const std::string &tag, const TensorPtr &out,
               contains(k.source, "deep"),
           tag + mode + ": " + backend_name(backend) + " kernel metadata");
     if (backend == genType::C) {
-      // One "float tmpN = a OP b;" line per arithmetic op.
       size_t lines = 0;
       std::istringstream src(k.source);
       for (std::string line; std::getline(src, line);)
@@ -2728,15 +2583,12 @@ static void deep_scalar_chain(int depth) {
     for (int i = 0; i < depth; i++)
       s = chain_step(s, i);
     deep_progress("built");
-    // Optimized, the whole chain folds to one constant.
     check_deep("scalar_chain", s, 0, true, 0, {expect});
     check_deep("scalar_chain", s, 0, false, depth, {expect});
   }
   deep_progress("destroyed");
 }
 
-// Every node uses the two before it (b_{n+1} = b_n - b_{n-1}), so a walk
-// without memoization visits exponentially many paths.
 static TensorPtr fibonacci_dag(const TensorPtr &p, const TensorPtr &q,
                                int depth) {
   TensorPtr a = p, b = q;
@@ -2778,8 +2630,6 @@ static std::vector<float> transposed_2x2(const std::vector<float> &v) {
   return {v[0], v[2], v[1], v[3]};
 }
 
-// Every link reads the previous one through a transpose, so lowering nests
-// one index remap per link.
 static void deep_remap_chain(int depth) {
   std::vector<float> x = {1.5f, -2.0f, 0.25f, 3000.0f}, expect = x;
   for (int i = 0; i < depth; i++) {
@@ -2797,9 +2647,6 @@ static void deep_remap_chain(int depth) {
   deep_progress("destroyed");
 }
 
-// Every link reads the previous one directly and through a transpose. Fused,
-// each path would recompute everything below it: 2^depth operations. Each
-// link below the output is stored once instead.
 static void deep_shared_remap(int depth) {
   std::vector<float> x = {1.5f, -2.0f, 0.25f, 3000.0f}, expect = x;
   for (int i = 0; i < depth; i++) {
@@ -2818,7 +2665,6 @@ static void deep_shared_remap(int depth) {
   deep_progress("destroyed");
 }
 
-// Builds and drops graphs that were never generated.
 static void deep_tensor_teardown(int depth) {
   std::weak_ptr<Tensor> leaf;
   {
@@ -2861,7 +2707,6 @@ static IOpPtr raw_iop(Op op, std::vector<IOpPtr> src = {}) {
   return u;
 }
 
-// IOp graphs built by hand, the shapes lowering and linearizing produce.
 static void deep_iop_teardown(int depth) {
   std::weak_ptr<IOp> leaf;
   {
@@ -2875,8 +2720,6 @@ static void deep_iop_teardown(int depth) {
   check(leaf.expired(), "iop_teardown: chain freed");
   deep_progress("destroyed chain");
   {
-    // A flat program: the vector releases its elements first to last, so
-    // the last op's operands are the only owners left of everything before.
     std::vector<IOpPtr> program{raw_iop(Op::CONST)};
     leaf = program[0];
     for (int i = 0; i < depth; i++)

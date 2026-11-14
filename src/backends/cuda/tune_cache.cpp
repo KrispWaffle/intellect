@@ -50,8 +50,6 @@ struct CudaTuneCache::Impl {
   uint64_t clock = 0, next_token = 0;
   bool constant_hash = false;
 
-  // Fixed arrays include all slots and bookkeeping. Keys own exact-size arrays;
-  // each active reservation also charges its separate lease Impl allocation.
   size_t bytes() const {
     size_t n = sizeof(CudaTuneCache) + sizeof(Impl);
     for (const auto &e : entries) n += e.size;
@@ -94,7 +92,6 @@ void CudaTuneLease::Impl::dispose(std::unique_ptr<Impl> &lease) noexcept {
   std::lock_guard lock(owner->mutex);
   auto &r = owner->reservations[lease->slot];
   if (r.key && r.token == lease->token) r = CudaTuneCache::Impl::Reservation{};
-  // Delete before unlocking so another reservation cannot spend its charge.
   lease.reset();
 }
 CudaTuneLease::CudaTuneLease(std::unique_ptr<Impl> p) : impl(std::move(p)) {}

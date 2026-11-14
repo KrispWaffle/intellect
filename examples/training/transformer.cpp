@@ -1,6 +1,3 @@
-// A small character-level transformer. No dataset download is needed.
-// transformer [--cpu|--cuda] [--steps N] [--lr X] [--context N] [--width N] [--heads N]
-//             [--layers N] [--inspect] [--source]
 #include "intellect.hpp"
 #include <algorithm>
 #include <cmath>
@@ -30,7 +27,6 @@ namespace
 
   void inspect_kernel(const char *name, Kernel &kernel, bool source)
   {
-    // Warm up once; measure synchronous run(), including host transfers.
     kernel.run();
     constexpr int samples = 10;
     double wall_ms = 0, allocation_ms = 0, upload_ms = 0;
@@ -148,13 +144,12 @@ namespace
       return output->forward(norm->forward(x));
     }
   };
-} // namespace
+}
 
 int main(int argc, char **argv)
 {
   try
   {
-    // Use the GPU when CUDA is available, otherwise the CPU, unless a flag picks one.
     bool cuda = CudaJitKernel::availability().available;
     bool inspect = false, source = false;
     int steps = 2000;
@@ -216,8 +211,6 @@ int main(int argc, char **argv)
     std::sort(vocabulary.begin(), vocabulary.end());
     vocabulary.erase(std::unique(vocabulary.begin(), vocabulary.end()), vocabulary.end());
     int vocab = static_cast<int>(vocabulary.size());
-    // Window i holds the context characters from corpus[i], wrapping at the
-    // end, and the character after each as its target.
     const int windows = int(corpus.size());
     std::vector<float> inputs, targets;
     for (int start = 0; start < windows; ++start)
@@ -228,14 +221,12 @@ int main(int argc, char **argv)
       }
     auto x = zeros({1, context});
     auto y = zeros({1, context});
-    // Unshuffled, so every run of `windows` next() calls visits each window once.
     nn::Batches text({tensor({windows, context}, inputs), tensor({windows, context}, targets)},
                      {x, y}, false);
     Transformer model(vocab, config);
     auto logits = model.forward(reshape(x, {context}));
     auto loss = nn::sparse_categorical_crossentropy(logits, reshape(y, {context}));
     CompileOptions options{cuda ? Device::cuda(0) : Device::cpu()};
-    // Share one context across loss, gradients, updates, and inference.
     if (cuda)
       options.cuda.context = CudaContext::create(0);
     std::cout << "Transformer: " << (cuda ? "CUDA" : "CPU") << ", context " << context
@@ -244,7 +235,6 @@ int main(int argc, char **argv)
               << nn::parameter_count(model.parameters()) << " parameters\nCompiling kernels..." << std::endl;
     auto predict = Kernel::compile(logits, options);
     auto measure = Kernel::compile(loss, options);
-    // Changing the last token must not affect any earlier position.
     text.next();
     if (inspect) {
       std::cout << "Inspecting forward prediction and loss only; optimizer/gradient kernels are excluded.\n";
@@ -289,7 +279,6 @@ int main(int argc, char **argv)
     if (!std::isfinite(final) || !(final < initial))
       throw std::runtime_error("training loss did not decrease");
 
-    // Greedy next-character generation, using a rolling context window.
     std::string generated = corpus.substr(0, context);
     for (int i = 0; i < 120; ++i)
     {

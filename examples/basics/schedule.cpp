@@ -1,4 +1,3 @@
-// A schedule chooses how to run an expression. The math stays the same.
 #include "intellect.hpp"
 #include <chrono>
 #include <iomanip>
@@ -14,23 +13,20 @@ int main(int argc, char **argv) try {
     std::cerr << "usage: schedule [--require]\n";
     return 2;
   }
-  constexpr int n = 4096; // Change this to try another matrix size.
+  constexpr int n = 4096;
   auto a = tensor({n, n}, std::vector<float>(n * n, 1.0f));
   auto b = tensor({n, n}, std::vector<float>(n * n, 2.0f));
   auto bias = tensor({n}, std::vector<float>(n, 10.0f));
   auto expr = matmul(a, b) + bias;
 
-  // Print both plans, then execute them on the GPU.
   GenerateOptions options{genType::CUDA};
   std::cout << n << "x" << n << " matmul + bias, CUDA plans\n\n";
 
-  // Baseline: compute matmul, then add bias in a separate stage.
   options.schedule = ScheduleMode::Baseline;
   auto baseline = generate(expr, options);
   std::cout << "Baseline: separate matmul and bias\n"
             << pretty_print_plan(baseline.plan);
 
-  // Default: tile this larger matmul and add bias inside the same stage.
   options.schedule = ScheduleMode::Default;
   auto optimized = generate(expr, options);
   std::cout << "\nDefault: matmul and bias in one stage\n"
@@ -42,7 +38,6 @@ int main(int argc, char **argv) try {
     return required ? 1 : 77;
   }
 
-  // Every output is n copies of (1 * 2), plus the bias of 10.
   const float expected = 2.0f * n + 10.0f;
   constexpr int runs = 20;
   double baseline_ms = 0;
@@ -53,10 +48,10 @@ int main(int argc, char **argv) try {
     CompileOptions execution{Device::cuda(0)};
     execution.graph.emplace().schedule = mode;
     auto kernel = Kernel::compile(expr, execution);
-    auto result = kernel.run(); // Warm up before timing.
+    auto result = kernel.run();
     const auto start = std::chrono::steady_clock::now();
     for (int i = 0; i < runs; ++i)
-      result = kernel.run(); // Compare unchanged inputs, execute, and download output.
+      result = kernel.run();
     const double ms = std::chrono::duration<double, std::milli>(
                           std::chrono::steady_clock::now() - start).count() / runs;
     if (result.size() != static_cast<size_t>(n) * n)

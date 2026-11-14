@@ -248,7 +248,6 @@ std::optional<CudaSemanticKey> make_key(const KernelPlan &plan,
     admit(s.read_buffers.size(), word_limit - words);
     words += s.read_buffers.size();
   }
-  // Admission precedes the shared validator's temporary graph/partition tables.
   validate_plan(plan, genType::CUDA);
   std::unordered_map<const IOp *, uint32_t> inputs;
   for (size_t n = 0; n < bindings.size(); ++n) {
@@ -270,7 +269,7 @@ std::optional<CudaSemanticKey> make_key(const KernelPlan &plan,
   for (const auto *node : graph.order) {
     Writer record;
     record.u8(op_tag(node->op));
-    record.u8(1); // float32
+    record.u8(1);
     record.shape(node->shape);
     record.count(node->src.size());
     for (const auto &child : node->src)
@@ -306,7 +305,6 @@ std::optional<CudaSemanticKey> make_key(const KernelPlan &plan,
     uint32_t id = static_cast<uint32_t>(canonical.size());
     records.count(record.bytes.size()); records.raw(record.bytes);
     graph.state.at(node).canonical = id;
-    // Copy exact size, not the checked writer's reserved capacity.
     std::vector<uint8_t> exact(record.bytes.begin(), record.bytes.end());
     canonical.emplace(std::move(exact), id);
   }

@@ -1,8 +1,5 @@
 include_guard(GLOBAL)
-# Helpers for tests/ and the benchmark examples. Defining them configures nothing.
 
-# tests/support/numeric_cases.cpp is shared with benchmark examples. Each target
-# compiles it itself, so the host references follow that target's float flags.
 function(intellect_use_numeric_cases target)
     target_sources(${target} PRIVATE "${PROJECT_SOURCE_DIR}/tests/support/numeric_cases.cpp")
     target_include_directories(${target} PRIVATE "${PROJECT_SOURCE_DIR}/tests")
@@ -10,16 +7,10 @@ function(intellect_use_numeric_cases target)
         INTELLECT_NUMERIC_CASE_NAMES="${PROJECT_SOURCE_DIR}/tests/support/numeric_case_names.txt")
 endfunction()
 
-# Sets <var> to a per-configuration directory under the build tree, so Debug and
-# Release never overwrite each other's generated files.
 function(intellect_test_work_dir var relative)
     set(${var} "${PROJECT_BINARY_DIR}/${relative}/$<CONFIG>" PARENT_SCOPE)
 endfunction()
 
-# intellect_add_test_program(<target> SOURCES <files>... [NUMERIC_CASES] [STRICT_FP]
-#     [CUDA_TEST_HOOKS] [STANDALONE] [LIBRARIES <libs>...])
-# Builds a test executable that includes from tests/ and is a dependency of
-# `check`. STANDALONE skips linking intellect_core.
 function(intellect_add_test_program target)
     cmake_parse_arguments(PARSE_ARGV 1 program
         "NUMERIC_CASES;STRICT_FP;CUDA_TEST_HOOKS;STANDALONE" "" "SOURCES;LIBRARIES")
@@ -52,18 +43,6 @@ function(intellect_add_test_program target)
     add_dependencies(check ${target})
 endfunction()
 
-# intellect_add_test(<name> COMMAND <command>... TIMEOUT <seconds> LABELS <labels>...
-#     [GPU | GPU_EXCLUSIVE] [WORKING_DIRECTORY <dir>] [EXPECT_OUTPUT <regex>]
-#     [PROPERTIES <property> <value>...])
-# Every test states its timeout and labels; labels must be listed in
-# INTELLECT_TEST_LABELS and include one of INTELLECT_TEST_SUITES. GPU and
-# GPU_EXCLUSIVE add the `hardware` label. tests/gpu_resources.json gives the
-# GPU two slots. A GPU test takes one, so it may share the device with another
-# GPU test. GPU_EXCLUSIVE takes both and has the device alone; use it when a
-# check can fail because of GPU timing. Tests run from the build directory
-# unless WORKING_DIRECTORY says otherwise. EXPECT_OUTPUT passes only when the
-# command exits 0 and its output matches the Python regex; PASS_REGULAR_EXPRESSION
-# is rejected because CTest then ignores the exit code.
 function(intellect_add_test name)
     cmake_parse_arguments(PARSE_ARGV 1 test "GPU;GPU_EXCLUSIVE" "TIMEOUT;WORKING_DIRECTORY;EXPECT_OUTPUT"
         "COMMAND;LABELS;PROPERTIES")
@@ -128,13 +107,6 @@ function(intellect_add_test name)
         TIMEOUT "${test_TIMEOUT}" LABELS "${test_LABELS}" ${test_PROPERTIES})
 endfunction()
 
-# intellect_add_cuda_test(<name> <target> [COMPILE_ONLY | GPU_EXCLUSIVE] [ARGS <args>...]
-#     <intellect_add_test options>)
-# Runs <target> through tools/run_cuda_test.py, which puts the toolkit's DLLs
-# on PATH and checks prerequisites first. Unless COMPILE_ONLY, the test is a GPU
-# test (GPU_EXCLUSIVE passes through): it skips with 77 when the driver is
-# missing, and with INTELLECT_REQUIRE_CUDA_TESTS fails instead (--require is
-# passed to both, after ARGS so that an `intellect` run passes it to the program).
 function(intellect_add_cuda_test name target)
     cmake_parse_arguments(PARSE_ARGV 2 cuda "COMPILE_ONLY;GPU_EXCLUSIVE" "TIMEOUT;WORKING_DIRECTORY;EXPECT_OUTPUT"
         "ARGS;LABELS;PROPERTIES")

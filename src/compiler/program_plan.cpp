@@ -23,9 +23,6 @@ bool leaf(const IOp &node) {
   return node.op == Op::ARRAY || node.op == Op::CONST;
 }
 
-// Ordinary input binding metadata, without allocating host array storage.
-// Only program executors may use these leaves: their bindings are redirected
-// to produced ValueIds rather than read through Tensor::values().
 IOpPtr materialization(const std::vector<int> &shape) {
   auto placeholder = std::make_shared<Tensor>(Op::ARRAY, shape);
   auto array = std::make_shared<IOp>();
@@ -37,11 +34,6 @@ IOpPtr materialization(const std::vector<int> &shape) {
   return array;
 }
 
-// A stage owns a cloned expression. Prior materializations become ordinary
-// ARRAY leaves, so existing renderers and validators need no special cases.
-// A leaf stays itself even when it is a materialized root: the forest
-// partition reads constants in place, and a gather or scatter stage inlines a
-// broadcast constant only while its source is still a CONST.
 IOpPtr cut_stage(const IOpPtr &root,
                  const std::unordered_map<const IOp *, IOpPtr> &materialized) {
   std::unordered_map<const IOp *, IOpPtr> cloned;
@@ -83,7 +75,7 @@ std::string program_stage_name(const std::string &prefix, size_t k,
     throw std::logic_error("program partition did not produce one ordinary stage");
   return stage_name(prefix, k) + '_' + stage_summary(local.stages[0]);
 }
-} // namespace
+}
 
 std::string stage_summary(const StagePlan &stage) {
   const IOp &node = stage.compute ? *stage.compute : *stage.value;
@@ -281,4 +273,4 @@ ValueId append_program_copy(ProgramPlan &plan, ValueId source,
   plan.stages.push_back(std::move(stage));
   return destination;
 }
-} // namespace program_detail
+}

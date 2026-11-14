@@ -127,7 +127,6 @@ static void defaults(bool reuse) {
     check(k.cuda().context().device() == 0, "executor context ordinal");
     equal_bits(k.run(), {3, 4, 5}, "CUDA default run");
   }
-  // Baseline stays scalar for a matmul the Default policy tiles, even with optimize=false.
   auto x = std::make_shared<Tensor>(std::vector<int>{512, 512}, std::vector<float>(512 * 512, 1.0f));
   auto y = std::make_shared<Tensor>(std::vector<int>{512, 512}, std::vector<float>(512 * 512, 1.0f));
   auto bias = std::make_shared<Tensor>(std::vector<int>{512}, std::vector<float>(512, -0.5f));
@@ -148,7 +147,6 @@ static void defaults(bool reuse) {
   direct.kernel_name = "tiled_forward";
   auto k = Kernel::compile(big, o);
   same_generated(k.generated(), generate(big, direct), "Default schedule with optimize=false");
-  // 512x512 outputs are whole 64x64 tiles, written as transformations.
   check(k.generated().launches.size() == 1 && block_local(k.generated().launches[0].schedule) &&
             k.generated().launches[0].block_x == 256 && k.generated().launches[0].grid_x == 64 &&
             k.generated().launches[0].shared_bytes == 2 * 1024 * sizeof(float),
@@ -231,7 +229,6 @@ static void artifacts(bool reuse) {
     same_generated(k.generated(), tiled, "forced tile preserved");
     equal_bits(k.run(), std::vector<float>(17 * 17, 34.5f), "forced tile values"); }
   auto planless = force_test_tiles(generate(matmul(m, m) + tensor(0.5f), {genType::CUDA}));
-  // A tile's blocks and threads follow its stage's nest, so it needs its plan.
   planless.plan = {};
   rejects_exactly<std::invalid_argument>([&] { Kernel::compile(planless, on_gpu(reuse)); }, "planless tiled metadata", "cuda jit:");
   size_t reductions = 0;
@@ -249,7 +246,6 @@ static void artifacts(bool reuse) {
     ++reductions;
   }
   check(reductions == 1, "forced reduction case found");
-  // A changed valid source must run as supplied, with or without opt-in tuning.
   auto altered = g;
   auto at = altered.source.find("__fadd_rn");
   check(at != std::string::npos, "altered source anchor");
@@ -320,7 +316,6 @@ static void invalid() {
     rejects_exactly<std::invalid_argument>([&] { Kernel::compile(g, o); }, "tuning budget validation", "cuda jit:");
     no_runtime_work(probe, "tuning budget validation"); caller.preserved("tuning budget validation");
   }
-  // A missing ordinal is the executor's error, never permission to fall back to device 0.
   rejects_exactly<std::invalid_argument>([&] { Kernel::compile(graph, Device::cuda(count)); }, "unavailable ordinal", "cuda jit:");
   rejects_exactly<std::invalid_argument>([&] { Kernel::compile(g, Device::cuda(count)); }, "unavailable artifact ordinal", "cuda jit:");
   no_runtime_work(probe, "unavailable ordinal"); caller.preserved("unavailable ordinal");
@@ -356,7 +351,6 @@ static void contexts(bool reuse) {
   check(current_context() == nullptr, "context test leaves no current context");
 }
 
-// Resident chaining and every advanced control go through the const executor view.
 static void resident() {
   CallerContexts caller;
   auto context = CudaContext::create(0);
@@ -386,7 +380,6 @@ static void resident() {
   auto copied = producer.cuda().context().allocate({3});
   producer.cuda().run_device(first, copied);
   equal_bits(download(copied), {2, 4, 6}, "kernel context accepts shared buffers");
-  // Without the shared context the executor owns another one and rejects these buffers.
   auto isolated = Kernel::compile(x * tensor(2.0f), Device::cuda(0));
   rejects_exactly<std::invalid_argument>([&] { isolated.cuda().run_device(first, mid); }, "foreign context buffers");
   caller.preserved("foreign rejection");
@@ -471,7 +464,6 @@ static std::shared_ptr<Tensor> ramp(std::vector<int> shape, float scale) {
   return std::make_shared<Tensor>(std::move(shape), std::move(v));
 }
 
-// Graph replay must match direct launches bit for bit and skip cuLaunchKernel.
 static void graphs() {
   CallerContexts caller;
   auto x = ramp({4, 8}, 0.25f);
@@ -493,7 +485,6 @@ static void graphs() {
     check(calls(c, DriverCall::GraphCapture) == g.captures && g.captures >= 1 && g.updates < g.captures,
           "captures counted");
     if (reuse) check(g.captures == 1 && !g.updates, "retained buffers capture once");
-    // New host values reach the retained device inputs without recapturing.
     auto idx = input_index(k.generated(), x);
     auto y = ramp({4, 8}, -0.5f);
     k.bind_input(idx, y);
@@ -503,7 +494,6 @@ static void graphs() {
     caller.preserved("graph replay");
   }
 
-  // Resident runs recapture when an argument moves and update the graph in place.
   auto context = CudaContext::create(0);
   CompileOptions o{Device::cuda(0)}; o.cuda.context = context; o.cuda.graphs = true;
   auto k = Kernel::compile(expr, o);
@@ -521,7 +511,6 @@ static void graphs() {
   check(k.cuda().graphs().captures == 3 && k.cuda().graphs().updates == 2, "moving back updates again");
   caller.preserved("resident graphs");
 
-  // A failed capture leaves no graph; the next run captures cleanly.
   auto failing = Kernel::compile(expr, [] { auto f = on_gpu(true); f.cuda.graphs = true; return f; }());
   {
     ScopedDriverProbe probe; probe.fail_on(FaultPoint::Launch);
@@ -537,7 +526,6 @@ static void graphs() {
     check(failing.cuda().graphs().captures == 1, "a failed launch keeps the graph");
   }
 
-  // Tuning trials launch directly; the selected program then replays as a graph.
   auto l = ramp({5, 19}, 0.125f), r = ramp({19, 7}, -0.25f);
   auto mm = matmul(l, r) + tensor(0.375f);
   CompileOptions t{Device::cuda(0)};
@@ -553,7 +541,6 @@ static void graphs() {
   check(tuned.cuda().graphs().captures == 1 && tuned.cuda().graphs().replays == 2, "selected program replays");
 }
 
-// Stage timing splits execution_ms per launch without changing results.
 static void stage_timing() {
   CallerContexts caller;
   auto x = ramp({4, 8}, 0.25f);
@@ -587,7 +574,6 @@ static void stage_timing() {
   caller.preserved("stage timing");
 }
 
-// The function JIT on CUDA: each specialization replays one program graph.
 static void function_graphs() {
   CallerContexts caller;
   auto w = ramp({8}, 0.5f);
@@ -615,7 +601,6 @@ static void function_graphs() {
         "each specialization owns its graph");
   caller.preserved("function graphs");
 
-  // The README example.
   auto wr = nn::kaiming_uniform({16, 4});
   FunctionOptions options{Device::cuda(0)};
   options.compile.cuda.graphs = true;
@@ -633,9 +618,6 @@ static std::vector<float> values_of(const std::shared_ptr<Tensor> &t) {
   auto v = t->values(); return std::vector<float>(v.begin(), v.end());
 }
 
-// A CUDA function shares work between outputs and uploads each external value
-// at most once per call. Every value here changes on every call; the 512 KiB
-// input copies through the pinned snapshot and the 4 KiB one directly.
 static void function_program() {
   CallerContexts caller;
   auto w = ramp({16, 64}, 0.125f);
@@ -698,11 +680,7 @@ static void function_program() {
   caller.preserved("function program");
 }
 
-// Kernel::run and CUDA jit() keep an unchanged input on the device and upload
-// one whose host bytes changed, however the caller changed them. Each step
-// compares with a kernel that holds no copies, so it uploads every input.
 static void changed_inputs() {
-  // w is above the 64 KiB at which jit() copies through its pinned snapshot.
   auto x = ramp({8, 256}, 0.25f), w = ramp({256, 128}, 0.125f), b = ramp({128}, 1.0f);
   const uint64_t x_bytes = 8 * 256 * sizeof(float), w_bytes = 256 * 128 * sizeof(float),
                  b_bytes = 128 * sizeof(float);
@@ -767,8 +745,6 @@ static void changed_inputs() {
   call(x, x_bytes, "edited input");
 }
 
-// download_ms covers every output of a call. A trailing scalar must not hide
-// the large readback before it. Minimums over interleaved calls damp noise.
 static void function_download_timing() {
   auto both = jit([](const TensorList &in) -> TensorList {
     return {in.at(0) * tensor(2.0f), sum(in.at(0))};

@@ -124,7 +124,6 @@ static CudaJitKernel compile(const Workload &w, const std::string &name,
 }
 
 static void selected(const CudaJitKernel &kernel) {
-  // The opt-in first run may replace this metadata. Fetch it after that run.
   const auto &generated = kernel.generated();
   const auto &scratch = kernel.scratch_info();
   std::cout << generated.kernel_name << " selected plan:\n"

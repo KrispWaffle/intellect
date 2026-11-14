@@ -100,8 +100,6 @@ class ComparisonTests(unittest.TestCase):
         config = report.read_json(directory / "config.json")
         config["special_configurations"] = len(rows)
         (directory / "config.json").write_text(json.dumps(config))
-        # Even a self-consistent total and updated capture hashes cannot turn
-        # missing correctness evidence into a reportable capture.
         fixture.save_manifest(directory)
         with self.assertRaisesRegex(AssertionError, "special configuration coverage"):
             report.load_capture(directory.parent.parent, "cpu", {})

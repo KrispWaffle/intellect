@@ -10,7 +10,7 @@ namespace {
 [[noreturn]] void reject(const std::string &message) {
   throw std::invalid_argument("webgpu: " + message);
 }
-} // namespace
+}
 
 Ref<WGPUBuffer> create_buffer(DeviceState &state, size_t bytes, WGPUBufferUsage usage) {
   const Procs &p = procs();
@@ -118,4 +118,4 @@ void read_back(DeviceState &state, WGPUBuffer readback, size_t bytes, void *out,
   p.BufferUnmap(readback);
 }
 
-} // namespace webgpu_detail
+}

@@ -25,4 +25,4 @@
 #include "viz/viz.hpp"
 
 
-#endif // INTELLECT_HPP
+#endif

@@ -1,4 +1,3 @@
-// Train a linear regression model with full-batch gradient descent.
 #include "intellect.hpp"
 #include <cmath>
 #include <cstdio>
@@ -42,7 +41,7 @@ std::shared_ptr<Tensor> mse(const std::shared_ptr<Tensor> &prediction,
   auto error = prediction - target;
   return mean(error * error);
 }
-} // namespace
+}
 
 int main() {
   try {
@@ -50,7 +49,6 @@ int main() {
     Dataset train = make_dataset(train_rows, rng);
     Dataset test = make_dataset(test_rows, rng);
 
-    // Use the GPU when CUDA is available, otherwise the CPU.
     auto device = CudaJitKernel::availability().available ? Device::cuda() : Device::cpu();
 
     auto w = zeros({features, 1});
@@ -60,8 +58,6 @@ int main() {
     auto test_x = tensor({test_rows, features}, test.x);
     auto test_y = tensor({test_rows, 1}, test.y);
 
-    // Each step computes the gradients of the training loss and updates w and
-    // b in place. The test loss reads their current values on every run.
     nn::SGD sgd({w, b}, learning_rate);
     auto step = sgd.compile(mse(matmul(x, w) + b, y), device);
     auto test_loss = Kernel::compile(mse(matmul(test_x, w) + b, test_y), device);
@@ -69,7 +65,7 @@ int main() {
     std::cout << "Training on " << train_rows << " rows, " << features << " features ("
               << (device == Device::cpu() ? "CPU" : "CUDA") << ")\n";
     for (int i = 0; i < steps; ++i) {
-      float loss = step(); // The loss before this step's update.
+      float loss = step();
       if (i % 30 == 0 || i == steps - 1)
         std::printf("step %4d  train mse %.6f\n", i, loss);
     }

@@ -1,8 +1,3 @@
-// Optimizer trajectories on the ReLU MLP with softmax cross-entropy that the
-// examples train. By default it runs exact checks (tolerance 0): runs that must
-// agree bit for bit, and a linear model against a scalar formula reference.
-// --trajectory writes every step's loss, learning rate, parameters and
-// optimizer state for test_pytorch_optimizers.py.
 #include "intellect.hpp"
 #include "support/check.hpp"
 #include <algorithm>
@@ -30,24 +25,18 @@ constexpr int rows = 8, features = 6, hidden = 12, classes = 3, updates = 20;
 struct Config {
   std::string name, optimizer = "sgd";
   float lr = 0.1f;
-  // With a second rate, the first half of the parameters is group 0 at lr and
-  // the second half group 1 at lr2, both on the same schedule.
   std::optional<float> lr2;
   float b1 = 0.9f, b2 = 0.999f, alpha = 0.99f, eps = 1e-8f, weight_decay = 0.0f,
         momentum = 0.0f;
   bool nesterov = false, centered = false;
-  // Linear warmup over `warmup` updates, then cosine annealing, when t_max > 0.
   int warmup = 0, t_max = 0;
   float start_factor = 1.0f, eta_min = 0.0f;
-  // Multiply the rate by gamma every step_size updates, when step_size > 0.
   int step_size = 0;
   float gamma = 0.1f;
   float max_grad_norm = std::numeric_limits<float>::infinity();
-  // Calls per update; a run makes `updates` updates.
   int accumulation = 1;
 };
 
-// Cases the PyTorch cross-check replays; the exact checks also use them.
 std::vector<Config> cases() {
   return {
       {.name = "sgd", .optimizer = "sgd", .lr = 0.1f},
@@ -80,13 +69,10 @@ std::vector<Config> cases() {
       {.name = "adam-step-accumulate-2", .optimizer = "adam", .lr = 0.02f, .step_size = 5,
        .gamma = 0.3f, .accumulation = 2},
       {.name = "rmsprop", .optimizer = "rmsprop", .lr = 0.01f},
-      // An eps near sqrt(v) checks where it is added, and keeps elements with
-      // tiny gradients from scaling their relative error up to a step near 1.
       {.name = "rmsprop-centered-momentum-weight-decay", .optimizer = "rmsprop", .lr = 0.005f,
        .eps = 1e-3f, .weight_decay = 0.01f, .momentum = 0.9f, .centered = true},
       {.name = "rmsprop-step-clip-accumulate-2", .optimizer = "rmsprop", .lr = 0.01f,
        .step_size = 6, .gamma = 0.5f, .max_grad_norm = 0.5f, .accumulation = 2},
-      // A nonzero eta_min makes per-group cosine rates differ from a scaled rate.
       {.name = "sgd-momentum-weight-decay-groups-warmup-cosine", .optimizer = "sgd", .lr = 0.1f,
        .lr2 = 0.03f, .weight_decay = 0.01f, .momentum = 0.9f, .warmup = 4, .t_max = 16,
        .start_factor = 0.25f, .eta_min = 0.01f},
@@ -129,7 +115,6 @@ std::vector<float> learning_rates(const Config &c, int step) {
   return rates;
 }
 
-// The single-group constructor without lr2, the grouped one with it.
 template <class Optimizer, class... Hyperparameters>
 std::unique_ptr<Optimizer> create(const Config &c, const std::vector<TensorPtr> &parameters,
                                   Hyperparameters... hyperparameters) {
@@ -140,8 +125,6 @@ std::unique_ptr<Optimizer> create(const Config &c, const std::vector<TensorPtr> 
       std::vector<float>{c.lr, *c.lr2}, hyperparameters...);
 }
 
-// Independent plain SGD with a constant rate. Custom optimizers run on host
-// steps only.
 class ReferenceSGD : public nn::Optimizer {
 public:
   ReferenceSGD(std::vector<TensorPtr> parameters, float lr)
@@ -168,27 +151,18 @@ std::vector<float> uniform(std::uint32_t seed, size_t count, float scale) {
 
 struct Run {
   bool resident = false;
-  // Before this call, export a host checkpoint, discard the step and compile
-  // a new one, on the other path when switch_path is set.
   int checkpoint_at = -1;
   bool switch_path = false;
-  // Download and record state after every call instead of only at the end.
   bool every_step = false;
-  // Train linear_model() instead of the MLP.
   bool linear = false;
-  // Resident only: export a checkpoint before this call, run three calls, then
-  // upload_state() to discard them and continue from the checkpoint.
   int rewind_at = -1;
 };
 
-// sum(p * xp) + sum(q * xq): each gradient is its input exactly, so formula()
-// can replay the optimizers on the host.
 constexpr int linear_p = 5, linear_q = 3;
 std::vector<float> linear_inputs(int calls) {
   return uniform(0x99u, size_t(calls) * (linear_p + linear_q), 1.0f);
 }
 
-// Named series in a fixed order; each row is one recorded call.
 struct Trajectory {
   struct Series {
     std::string name;
@@ -307,7 +281,6 @@ public:
         result.at("microsteps", {}).rows.push_back({static_cast<float>(optimizer->microsteps())});
     };
     bool on_resident = run.resident;
-    // Compiling fixes the accumulation count and creates its gradient sums.
     enter(on_resident);
     for (size_t i = 0; i < optimizer->accumulated_gradients().size(); ++i)
       state.emplace_back("grad." + names[i], optimizer->accumulated_gradients()[i]);
@@ -346,7 +319,6 @@ public:
   static void write(const fs::path &path, std::span<const float> values) {
     std::ofstream file(path, std::ios::binary | std::ios::trunc);
     file.exceptions(std::ios::failbit | std::ios::badbit);
-    // Little-endian IEEE float32, the interchange format of examples/pytorch_bench.
     for (float value : values) {
       const auto bits = std::bit_cast<std::uint32_t>(value);
       const char bytes[]{static_cast<char>(bits), static_cast<char>(bits >> 8),
@@ -376,15 +348,12 @@ void same_bits(const Trajectory &actual, const Trajectory &expected, const std::
   }
 }
 
-// torch.optim's documented update, one float32 operation at a time in the
-// graph's order, on linear_model(). Strict floating point keeps it unfused.
 Trajectory formula(const Config &c) {
   const int calls = updates * c.accumulation;
   const auto inputs = linear_inputs(calls);
   const std::vector<std::string> names{"p", "q"};
   std::vector<std::vector<float>> p{uniform(0x61u, linear_p, 0.5f),
                                     uniform(0x62u, linear_q, 0.5f)};
-  // RMSprop keeps its square average in v and its centered average in m.
   auto m = p, v = p, b = p, sums = p;
   for (auto *moments : {&m, &v, &b, &sums})
     for (auto &values : *moments) std::fill(values.begin(), values.end(), 0.0f);
@@ -421,7 +390,6 @@ Trajectory formula(const Config &c) {
     const auto input = inputs.begin() + size_t(call) * (linear_p + linear_q);
     std::vector<std::vector<float>> g{{input, input + linear_p},
                                       {input + linear_p, input + linear_p + linear_q}};
-    // The update sees the earlier sum plus this call's gradient.
     for (size_t k = 0; k < g.size(); ++k)
       for (size_t i = 0; i < g[k].size(); ++i) g[k][i] = sums[k][i] + g[k][i];
     const auto rates = learning_rates(c, call / c.accumulation);
@@ -432,7 +400,6 @@ Trajectory formula(const Config &c) {
     }
     for (auto &values : sums) std::fill(values.begin(), values.end(), 0.0f);
     if (c.max_grad_norm != std::numeric_limits<float>::infinity()) {
-      // One sum per parameter, then their sum, as the graph reduces.
       float squares = 0.0f;
       for (size_t k = 0; k < g.size(); ++k) {
         float sum = 0.0f;
@@ -440,7 +407,6 @@ Trajectory formula(const Config &c) {
         squares = k ? squares + sum : sum;
       }
       const float coefficient = c.max_grad_norm / (std::sqrt(squares) + 1e-6f);
-      // minimum(): a NaN left operand wins, ties pick the right one.
       const float scale = std::isnan(coefficient) || coefficient < 1.0f ? coefficient : 1.0f;
       for (auto &values : g)
         for (float &value : values) value = value * scale;
@@ -450,15 +416,12 @@ Trajectory formula(const Config &c) {
     const float c2 = static_cast<float>(1.0 / (1.0 - std::pow(double(c.b2), t)));
     for (size_t k = 0; k < p.size(); ++k)
       for (size_t i = 0; i < p[k].size(); ++i) {
-        // With lr2, p and q are groups 0 and 1.
         const float lr = rates[c.lr2 ? k : 0];
-        // SGD and RMSprop add coupled weight decay to the gradient.
         const float d = !adam && c.weight_decay != 0.0f ? g[k][i] + p[k][i] * c.weight_decay
                                                         : g[k][i];
         if (adam) {
           m[k][i] = m[k][i] * c.b1 + g[k][i] * (1.0f - c.b1);
           v[k][i] = v[k][i] * c.b2 + g[k][i] * g[k][i] * (1.0f - c.b2);
-          // AdamW decays first: p * (1 - lr * weight_decay).
           const float decayed = c.optimizer == "adamw" && c.weight_decay != 0.0f
                                     ? p[k][i] * (1.0f - lr * c.weight_decay) : p[k][i];
           p[k][i] = decayed - lr * (m[k][i] * c1) / (std::sqrt(v[k][i] * c2) + c.eps);
@@ -477,7 +440,6 @@ Trajectory formula(const Config &c) {
             p[k][i] = p[k][i] - lr * d / denominator;
           }
         } else {
-          // torch.optim.SGD: b = mu * b + d; d = b, or d + mu * b.
           float step = d;
           if (c.momentum != 0.0f) {
             b[k][i] = b[k][i] * c.momentum + d;
@@ -491,7 +453,6 @@ Trajectory formula(const Config &c) {
   return result;
 }
 
-// Every series of `expected`, bit for bit; the formula has no loss series.
 void same_state(const Trajectory &actual, const Trajectory &expected, const std::string &what) {
   for (const auto &e : expected.series) {
     const auto found = std::find_if(actual.series.begin(), actual.series.end(),
@@ -562,12 +523,10 @@ void exact_clipping(const Trainer &trainer, const std::string &device) {
 void exact_adamw(const Trainer &trainer, const std::string &device) {
   for (bool resident : {false, true}) {
     const std::string label = device + (resident ? " resident" : " host");
-    // An infinite rate makes lr * 0 NaN, so a zero decay must not be applied.
     for (float lr : {0.01f, std::numeric_limits<float>::infinity()}) {
       const Config adam{.name = "adam", .optimizer = "adam", .lr = lr};
       Config adamw = adam;
       adamw.optimizer = "adamw";
-      // Every step: by the second, both runs are NaN throughout.
       const Run run{.resident = resident, .every_step = true};
       same_bits(trainer.train(adamw, run), trainer.train(adam, run),
                 label + " AdamW with weight_decay 0 equals Adam at lr " + std::to_string(lr));
@@ -678,8 +637,6 @@ void exact_accumulation(const Trainer &trainer, const std::string &device) {
         check(series.rows[1][0] == 0.0f && series.rows[2][0] == 1.0f,
               label + " Adam's step advances only on the update");
   }
-  // One microstep is the default and compiles a normal step: no gradient sums,
-  // no update selection and the same step inputs.
   for (bool one : {false, true}) {
     auto p = tensor({2}, {0.5f, -1.0f});
     nn::Adam adam({p}, 0.01f);
@@ -702,7 +659,6 @@ void exact_accumulation(const Trainer &trainer, const std::string &device) {
   sgd.accumulation_steps = 3;
   rejects<std::logic_error>([&] { sgd.compile(sum(p[0]), Device::cpu()); },
                             "accumulation_steps changed after the first compile");
-  // A compile that fails after the recipe is built must not fix the count.
   CompileOptions broken{Device::cpu()};
   broken.native.compiler = "intellect-missing-compiler-for-optimizer-tests.exe";
   for (bool resident : {false, true}) {
@@ -774,7 +730,7 @@ int trajectory(const Trainer &trainer, const std::string &name, bool resident, i
   std::cout << "]}" << std::endl;
   return 0;
 }
-} // namespace
+}
 
 int main(int argc, char **argv) {
   try {

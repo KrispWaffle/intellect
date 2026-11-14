@@ -70,7 +70,6 @@ void apply(LoopNest &nest, const Transform &t) {
     const long long padded = (axis.extent / t.amount + 1LL) * t.amount;
     if (nest.positions / axis.extent * padded > std::numeric_limits<int>::max())
       reject("pads the nest beyond the int index range");
-    // Every digit above the axis moves up with it.
     auto above = [&](int stride) { return static_cast<int>(stride / axis.extent * padded); };
     for (auto outer = nest.axes.begin(); outer != at; ++outer)
       outer->stride = above(outer->stride);
@@ -99,7 +98,6 @@ void apply(LoopNest &nest, const Transform &t) {
       reject("needs a loop axis over output positions");
     if (t.axis == 0 && nest.tail)
       reject("the first axis of a nest with a tail holds whole groups only");
-    // Only the stage's whole output can end in a short group: its last one.
     const bool whole = t.axis == 0 && axis.stride == 1 && axis.extent == nest.outputs;
     if (t.amount > axis.extent)
       reject("asks for more than the axis's " + std::to_string(axis.extent) + " positions");
@@ -137,7 +135,7 @@ void apply(LoopNest &nest, const Transform &t) {
   }
   reject("unknown loop transformation");
 }
-} // namespace
+}
 
 int LoopNest::lanes() const {
   int count = 1;

@@ -34,14 +34,12 @@ void CodegenX86::emit_label(const std::string &label) {
   out << label << ":\n";
 }
 
-// Immediate for an INT CONST, otherwise the value's 8-byte slot.
 std::string CodegenX86::int_operand(const IOp &u) {
   if (u.op == Op::CONST)
     return "$" + std::to_string(std::get<int>(u.arg));
   return slot(slots.at(u.id));
 }
 
-// Loads the buffer pointer and index; returns the element operand.
 std::string CodegenX86::element(const IOp &buffer, const IOp &index) {
   emit("movq " + slot(buffer_slots[std::get<int>(buffer.arg)]) + ", %rax");
   emit("movq " + int_operand(index) + ", %rcx");
@@ -114,7 +112,6 @@ std::string CodegenX86::generate(const Linearizer &lin, const std::string &kerne
       buffer_slots.push_back(16 + 8 * (arg - 6));
     }
   }
-  // 8-byte integer slots first so they stay aligned, then 4-byte floats.
   auto add_slot = [&](const IOp &u, long long size) {
     frame += size;
     if (frame > max_frame)
@@ -166,8 +163,6 @@ std::string CodegenX86::generate(const Linearizer &lin, const std::string &kerne
   if (win)
     emit(".seh_endprologue");
 
-  // Labels carry the kernel name and the IOp id, so they are unique within
-  // and across kernels assembled together.
   auto label = [&](const char *what, int id) {
     return ".L" + kernel_name + "_" + what + std::to_string(id);
   };
@@ -175,7 +170,7 @@ std::string CodegenX86::generate(const Linearizer &lin, const std::string &kerne
     emit("movl " + from + ", %edx");
     emit("movl %edx, " + to);
   };
-  std::vector<int> loops; // ids of the open LOOPs
+  std::vector<int> loops;
 
   for (auto &u : lin.iops) {
     switch (u->op) {
@@ -217,7 +212,6 @@ std::string CodegenX86::generate(const Linearizer &lin, const std::string &kerne
 
     case Op::IDIV:
     case Op::IREM:
-      // Operands are nonnegative, so the unsigned divide matches C.
       emit("movq " + int_operand(*u->src[0]) + ", %rax");
       emit("movq " + int_operand(*u->src[1]) + ", %rcx");
       emit("xorl %edx, %edx");
@@ -303,7 +297,6 @@ std::string CodegenX86::generate(const Linearizer &lin, const std::string &kerne
     }
 
     case Op::WHERE:
-      // Only the two signed zeros are false; copy the selected float's bits.
       emit("movl " + slot(slots.at(u->src[0]->id)) + ", %eax");
       emit("andl $0x7fffffff, %eax");
       emit("movl " + slot(slots.at(u->src[2]->id)) + ", %edx");
@@ -332,7 +325,7 @@ std::string CodegenX86::generate(const Linearizer &lin, const std::string &kerne
       } else if (u->op == Op::CMPLT) {
         emit("movss " + slot(slots.at(u->src[1]->id)) + ", %xmm0");
         emit("ucomiss " + slot(slots.at(u->src[0]->id)) + ", %xmm0");
-        emit("seta %al"); // rhs > lhs
+        emit("seta %al");
       } else {
         emit("movss " + slot(slots.at(u->src[0]->id)) + ", %xmm0");
         emit("ucomiss " + slot(slots.at(u->src[1]->id)) + ", %xmm0");
@@ -371,8 +364,6 @@ std::string CodegenX86::generate(const Linearizer &lin, const std::string &kerne
     }
 
     case Op::RAND: {
-      // mix on eax with edx as scratch. imul's low 32 bits are the same signed
-      // or unsigned.
       auto mix = [&] {
         for (int k = 0; k < 3; k++) {
           emit("movl %eax, %edx");
@@ -391,7 +382,6 @@ std::string CodegenX86::generate(const Linearizer &lin, const std::string &kerne
       mix();
       emit("xorl %ecx, %eax");
       mix();
-      // Below 2^24, so the signed conversion and the scaling are exact.
       emit("shrl $8, %eax");
       emit("cvtsi2ssl %eax, %xmm0");
       emit("movl $" + hex32(float_bits(0x1p-24f)) + ", %edx");

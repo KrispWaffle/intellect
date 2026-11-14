@@ -19,9 +19,6 @@
 #include <vector>
 
 namespace cuda_detail {
-// The filename hash is only an index. Every hit checks the complete identity,
-// including source bytes, before returning PTX. The checksum detects damaged
-// records; this cache is local build data, not an untrusted artifact format.
 class NvrtcCache {
 public:
   static std::string identity(std::string_view source, std::span<const std::string> options,
@@ -79,8 +76,6 @@ public:
     if (ptx.empty() || ptx.back() != '\0')
       throw std::invalid_argument("NVRTC cache: PTX must have a trailing NUL");
     std::filesystem::create_directories(directory);
-    // Claim a private directory atomically, including when multiple processes
-    // compile the same entry. Readers never see the unfinished record.
     static std::atomic<uint64_t> serial{0};
     std::filesystem::path temporary;
     do {
@@ -107,8 +102,6 @@ public:
     if (!output) fail("cannot write", pending);
     std::error_code error;
     std::filesystem::rename(pending, destination, error);
-    // Windows does not replace an existing file. A concurrent winner must be
-    // a complete, valid entry for this identity before its result is accepted.
     if (error && !load(directory, key)) fail("cannot publish", destination);
   }
 

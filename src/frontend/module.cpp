@@ -90,8 +90,6 @@ IncompatibleKeys Module::load_state_dict(const StateDict &dict, bool strict) {
     throw std::invalid_argument("Module::load_state_dict: missing keys " + join(keys.missing_keys) +
                                 "; unexpected keys " + join(keys.unexpected_keys));
   }
-  // A source that shares storage with another target, as when two layers
-  // swap, would be read after that target is overwritten, so copy it first.
   std::vector<std::vector<float>> staged;
   staged.reserve(copies.size());
   for (size_t i = 0; i < copies.size(); ++i)
@@ -114,12 +112,10 @@ void Module::train(bool mode) {
 }
 
 namespace {
-// What PyTorch's kaiming_uniform_(weight, a=sqrt(5)) reduces to; it also
-// bounds the bias.
 float bound(int in_features) {
   return in_features > 0 ? 1.0f / std::sqrt(static_cast<float>(in_features)) : 0.0f;
 }
-} // namespace
+}
 
 Linear::Linear(int in_features, int out_features, bool bias)
     : weight(uniform({out_features, in_features}, -bound(in_features), bound(in_features))),
@@ -149,7 +145,7 @@ TensorPtr conv_uniform(std::vector<int> shape, int in_channels, int groups, Size
   const float b = bound(checked_numel({in_channels / groups, kernel.height, kernel.width}));
   return uniform(std::move(shape), -b, b);
 }
-} // namespace
+}
 
 Conv2d::Conv2d(int in_channels, int out_channels, Size2 kernel_size, Size2 stride, Size2 padding,
                Size2 dilation, int groups, bool bias)
@@ -182,7 +178,7 @@ namespace {
 TensorPtr filled(const std::vector<int> &shape, float value) {
   return tensor(shape, std::vector<float>(checked_numel(shape), value));
 }
-} // namespace
+}
 
 LayerNorm::LayerNorm(std::vector<int> normalized_shape, float eps, bool elementwise_affine, bool bias)
     : normalized_shape(std::move(normalized_shape)), eps(eps),
@@ -232,11 +228,6 @@ int checked_embed_dim(int embed_dim, int num_heads, float dropout) {
   return embed_dim;
 }
 
-// Softmax over the last axis, except that a row of scores that are all -inf
-// gets zero weights where nn::softmax gives NaN, as PyTorch's
-// scaled_dot_product_attention. Adding the all -inf indicator to the sum keeps
-// that row's division, and so its gradient, finite; other rows add +0 and
-// match nn::softmax bit for bit.
 TensorPtr attention_weights(const TensorPtr &scores) {
   if (scores->shape.back() == 0)
     return scores;
@@ -246,13 +237,11 @@ TensorPtr attention_weights(const TensorPtr &scores) {
   return e / (sum(e, {-1}, true) + all_masked);
 }
 
-// Built from index vectors so the kernel computes it, and no [L, S] tensor is
-// uploaded. Key j is masked from query i where i < j.
 TensorPtr causal_mask(int queries, int keys) {
   return where(less(reshape(arange(queries), {queries, 1}), arange(keys)),
                tensor(-std::numeric_limits<float>::infinity()), tensor(0.0f));
 }
-} // namespace
+}
 
 MultiheadAttention::MultiheadAttention(int embed_dim, int num_heads, float dropout, bool bias, bool batch_first)
     : embed_dim(checked_embed_dim(embed_dim, num_heads, dropout)), num_heads(num_heads), dropout(dropout),
@@ -275,7 +264,6 @@ TensorPtr MultiheadAttention::forward(const TensorPtr &query, const TensorPtr &k
     throw std::invalid_argument("MultiheadAttention: query, key and value must not be null");
   const auto rank = query->shape.size();
   const bool batched = rank == 3;
-  // The sequence axis; a batched input has its batch axis at 1 - seq.
   const int seq = batched && batch_first ? 1 : 0;
   if ((rank != 2 && rank != 3) || key->shape.size() != rank || key->shape != value->shape ||
       query->shape.back() != embed_dim || key->shape.back() != embed_dim ||
@@ -288,8 +276,6 @@ TensorPtr MultiheadAttention::forward(const TensorPtr &query, const TensorPtr &k
   if (attn_mask && attn_mask->shape != std::vector<int>{queries, keys})
     throw std::invalid_argument("MultiheadAttention: attn_mask " + shape_to_str(attn_mask->shape) +
                                 " must be [L, S] = " + shape_to_str({queries, keys}));
-  // From the input's layout split into [..., heads, head_dim] to
-  // [N, heads, L, head_dim], or [heads, L, head_dim] unbatched, and back.
   const auto to_heads = batched ? std::vector<int>{1 - seq, 2, seq, 3} : std::vector<int>{1, 0, 2};
   std::vector<int> from_heads(to_heads.size());
   for (size_t axis = 0; axis < to_heads.size(); ++axis)
@@ -329,4 +315,4 @@ TensorPtr Sequential::forward(const TensorPtr &x) const {
     y = layer(y);
   return y;
 }
-} // namespace nn
+}

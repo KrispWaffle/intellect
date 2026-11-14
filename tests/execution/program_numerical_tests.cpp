@@ -27,8 +27,6 @@ void same(const std::vector<float> &actual, const std::vector<float> &expected,
           context + " element " + std::to_string(i));
 }
 
-// Compare each exported root against the unchanged single-output compiler,
-// including new data on the same compiled program and live captured ARRAYs.
 void differential(const Tensors &roots, const std::function<void(int)> &update,
                   const std::string &name,
                   const std::function<void(const ProgramPlan &, ScheduleMode)> &inspect = {}) {
@@ -90,7 +88,6 @@ void nonlinear_branches() {
   auto restored = exp(logged);
   auto denominator = sum(restored, {1}, true) + tensor(0.25f);
   auto normalized = restored / denominator + bias;
-  // Both exact and structurally equal producers cross output boundaries.
   Tensors roots{sum(normalized), normalized, logged, restored, exp(log(x)),
                 sum(restored, {0}, true), sqrt(x)};
   const float tiny = std::numeric_limits<float>::denorm_min();
@@ -130,7 +127,6 @@ void shared_blocked_matmul() {
         bias->values()[i] = static_cast<float>(static_cast<int>(i) - iteration) / 3.0f;
     }, roots.size() == 2 ? "shared blocked matmul" : "blocked matmul bias",
     [separate = roots.size() == 2](const ProgramPlan &plan, ScheduleMode mode) {
-      // Only an unshared matmul fuses its add, into the same automatic block.
       const bool fused = !separate && mode != ScheduleMode::Baseline;
       check(plan.stages.size() == (fused ? 1u : 2u), "matmul and bias each execute once");
       size_t matmuls = 0;
@@ -140,7 +136,7 @@ void shared_blocked_matmul() {
           if (!stage.compute || stage.compute->op != Op::MATMUL) continue;
           ++matmuls;
           check((stage.value != stage.compute) == fused, "only an unshared matmul fuses");
-          const int width = mode == ScheduleMode::Baseline ? 0 : 4; // 33 columns
+          const int width = mode == ScheduleMode::Baseline ? 0 : 4;
           check(stage.schedule == (width ? unroll_flat(width) : StageSchedule{}),
                 "shared matmul selects the automatic block");
         }
@@ -148,7 +144,7 @@ void shared_blocked_matmul() {
       check(matmuls == 1, "matmul executes once");
     });
 }
-} // namespace
+}
 
 int main(int argc, char **argv) {
   try {

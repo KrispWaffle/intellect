@@ -1,5 +1,3 @@
-// Emits one expression with every backend, with and without optimization.
-// The expression is a vector dot product. Each backend uses the same math.
 #include "intellect.hpp"
 #include <iostream>
 

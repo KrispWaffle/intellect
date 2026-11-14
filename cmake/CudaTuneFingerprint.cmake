@@ -11,7 +11,7 @@ file(SHA256 "${CMAKE_CXX_COMPILER}" tune_compiler_hash)
 string(APPEND tune_build_record ";${tune_compiler_hash}")
 # nvrtcVersion reports only major/minor. Include the selected toolkit's actual
 # compiler/builtins bytes so a patch upgrade invalidates persistent PTX after
-# reconfiguration. A runtime replaced after building still requires a rebuild.
+# reconfiguration.
 if(INTELLECT_ENABLE_CUDA)
     set(tune_nvrtc_inputs ${cuda_runtime_dlls})
     foreach(target CUDA::nvrtc CUDA::nvrtc_builtins)

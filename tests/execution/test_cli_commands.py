@@ -97,7 +97,6 @@ def main():
         for flag in ("--viz=", "--viz=1", "--viz=true", "--no-viz=0"):
             run(flag, "emit", "matmul", code=2, error="take no value")
             run("emit", "matmul", flag, code=2, error="take no value")
-        # Without VIZ_PATH, commands publish their output, then serve the viewer.
         viewer = subprocess.Popen([args.cli, "inspect", "matmul", "--viz"], cwd=directory,
                                   env={**environment, "VIZ_PATH": "", "VIZ_PORT": "0", "VIZ_BROWSER": "0"},
                                   stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
@@ -122,10 +121,8 @@ def main():
         run("--device", "cuda", "--emit", "c", "emit", "matmul", code=2, error="conflicts")
         run("--device", "cuda:-1", "emit", "matmul", code=2, error="nonnegative")
         run("emit", "--name", "demo", "neuron", output="void demo(")
-        # An option's value is never read as an option.
         run("--device", "cpu", "--name", "--emit", "run", "matmul", code=1, error="kernel name '--emit'")
         run("--device", "cuda", "--name", "--emit", "emit", "matmul", code=1, error="kernel name '--emit'")
-        # Examples are standalone programs; the CLI runs them from their source files.
         for argv in (("run", "basic"), ("basic",), ("bench", "cpu_schedule")):
             run(*argv, code=2, error="unknown target")
         run("bench", "--compiler", args.cc, "--samples", "2", "--warmups", "0", "reduction",

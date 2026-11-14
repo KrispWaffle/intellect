@@ -18,7 +18,6 @@ from pathlib import Path
 failures = 0
 
 
-# The viewer's source language for each backend.
 LANGUAGES = {"C": "c", "LLVM": "llvm", "ASM": "asm", "CUDA": "cuda", "WGSL": "wgsl"}
 
 
@@ -75,7 +74,6 @@ def validate_kernel(k):
             check(len(listed) == len(st["nodes"]), f"{where}: nodes listed once")
             for i in st["nodes"]:
                 check(set(nodes[i]["src"]) <= listed, f"{where}: node {i} sources are in the graph")
-            # Listed in post-order: sources before users.
             seen = set()
             for i in st["nodes"]:
                 check(set(nodes[i]["src"]) <= seen, f"{where}: node {i} listed after its sources")
@@ -91,11 +89,9 @@ def validate_kernel(k):
             for stage in st["stages"]:
                 check(set(stage["nodes"]) <= listed, f"{where}: stage {stage['index']} nodes in graph")
                 check(stage["value"] in stage["nodes"], f"{where}: stage {stage['index']} computes its value")
-            # What fusion made of it: a kernel's schedule, a program's stages.
             fused = next((s for s in k["steps"] if s["kind"] == "schedule" or (s["kind"], s["name"]) == ("partition", "stages")), None)
             check(fused is not None and (st["root"], st["nodes"]) == (fused["root"], fused["nodes"]),
                   f"{where}: the partition and the stages made of it are of one graph")
-            # Every node some stage computes, before fusion as after it.
             computed = lambda step: set().union(set(), *(set(stage["nodes"]) for stage in step["stages"]))
             check(fused is not None and computed(st) == computed(fused), f"{where}: fusion moves nodes between stages and loses none")
         if st["kind"] == "schedule":
@@ -139,7 +135,6 @@ def check_run(run, args):
     check(abs(run.get("started", 0) - time.time()) < 3600, f"the run says when it started: {run.get('started')}")
     check(run.get("directory") == os.getcwd(), f"the run names its directory: {run.get('directory')}")
     check(run.get("version", "").count(".") == 2 and run.get("built_with"), f"the build is named: {run.get('version')}, {run.get('built_with')}")
-    # The recorder reads the repository's files; git itself is the reference.
     git = lambda *words: subprocess.run(["git", *words], capture_output=True, text=True)
     head = git("rev-parse", "HEAD")
     if head.returncode == 0:
@@ -237,7 +232,6 @@ def check_rollups(trace):
         check(r["count"] == len(mine), f"{where}: counts its events")
         if not mine:
             continue
-        # Times are written to a thousandth of a microsecond.
         close = lambda a, b, slack=0.002: abs(a - b) <= slack * max(1, len(mine))
         check(close(r["total"], sum(durs)) and close(r["min"], min(durs)) and close(r["max"], max(durs)),
               f"{where}: total, shortest and longest")
@@ -290,8 +284,6 @@ def check_programs(kernels, events, backends):
         children = [k for k in kernels if k.get("parent") == p["id"]]
         names = [s["name"] for s in p["steps"]]
         check(names[:1] == ["program graph"], f"{where}: opens on its program graph: {names}")
-        # A plan's first entry has the passes plan_program recorded; an entry
-        # made of the same plan again has the graph alone.
         if len(names) > 1:
             rewrites = [s["name"] for s in p["steps"] if s["kind"] == "rewrite"]
             check(names == ["program graph", "tensor graph", "lowered", *rewrites, "partition", "stages"],
@@ -371,11 +363,9 @@ def main():
         rewrites = [s for s in k["steps"] if s["kind"] == "rewrite"]
         check(k["rewrites"] == 2 and all("root" in s and "focus" in s for s in rewrites),
               "every rewrite has a snapshot and a focus node")
-        # The last snapshot is the optimized graph, node for node.
         check(rewrites[-1]["root"] == steps["schedule"]["root"] and
               set(rewrites[-1]["nodes"]) == set(steps["schedule"]["nodes"]),
               "the last rewrite snapshot equals the scheduled graph")
-        # Each rewrite's focus is what its rule produced.
         folds = [k["nodes"][s["focus"]] for s in rewrites]
         check([(n["op"], n.get("arg")) for n in folds] == [("CONST", "1"), ("CONST", "2")],
               f"const_fold produced {folds}")
@@ -386,7 +376,6 @@ def main():
         check([name for name, _ in passes] == ["lower", "optimize", "plan", "render"], f"compiler passes in order: {passes}")
         check(all(us >= 0 for _, us in passes) and 0 < sum(us for _, us in passes) <= k["dur"],
               f"pass times fit in the kernel's {k['dur']}: {passes}")
-        # 0.5 is built three times and lowered once.
         merged = [(c["rule"], k["nodes"][c["node"]].get("arg"), k["nodes"][c["into"]].get("arg"))
                   for c in steps["lowered"]["changes"]]
         check(merged == [("duplicate", "0.5", "0.5")] * 2, f"lowering merged the repeated constants: {merged}")
@@ -422,7 +411,6 @@ def main():
     check(len(cuda) == 1, "one CUDA kernel")
     if cuda:
         sched = next(s for s in cuda[0]["steps"] if s["kind"] == "schedule")
-        # The tiled matmul's nest, before any transformation and after each.
         tiled = sched["stages"][0]
         names, nests = tiled.get("transforms", []), [n.splitlines() for n in tiled.get("nests", [])]
         check("+".join(names) == tiled["schedule"] and len(nests) == len(names) + 1,
@@ -436,7 +424,6 @@ def main():
               "each transformation of the tile adds one axis")
         check(any(line.startswith("shared") for line in nests[-1]) and not any(line.startswith("shared") for line in nests[-2]),
               f"the last nest is the stage's own, with its shared axis: {nests[-1]}")
-        # 512x512 outputs are whole 64x64 tiles, so the tile is its transformations.
         check(any(s["schedule"].startswith("split(0,512)+local(0,16)+unroll(0,4)") and
                   s["schedule"].endswith("share(6,16)") and
                   s["reason"].startswith("strict 64x64x16 register-tiled matmul")
@@ -447,8 +434,6 @@ def main():
     wgsl = by_scope.get("wgsl", [])
     check(len(wgsl) == 1 and wgsl[0]["backend"] == "WGSL", "one WGSL kernel")
 
-    # The IR step says when a renderer adds what the scalar program leaves out:
-    # a tile, or the fold of a tree's groups. Lanes are in the program itself.
     def note(kernels):
         return next(s for s in kernels[0]["steps"] if s["kind"] == "linear").get("note", "")
     tree = by_scope.get("cuda tree", [])

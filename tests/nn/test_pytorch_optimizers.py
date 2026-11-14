@@ -16,13 +16,10 @@ import subprocess
 import sys
 import warnings
 
-# Tighter than the mlp workload's bar in examples/benchmarks/compare_pytorch.py (rtol 2e-4,
-# atol 2e-6, loss atol 2e-4); see docs/resident-training.md.
 RTOL, ATOL, LOSS_ATOL = 1e-5, 5e-7, 5e-7
 
 
 def float32(value):
-    # The worker prints float32 hyperparameters with 9 digits; recover their exact values.
     return struct.unpack("<f", struct.pack("<f", value))[0]
 
 
@@ -48,7 +45,6 @@ def configure(torch):
 
 def optimizer(torch, config, parameters):
     if config["lr2"] is not None:
-        # The first half of the parameters trains at lr, the second half at lr2.
         half = len(parameters) // 2
         parameters = [{"params": parameters[:half]}, {"params": parameters[half:], "lr": float32(config["lr2"])}]
     if config["optimizer"] == "sgd":
@@ -104,7 +100,6 @@ def reference(torch, meta, directory):
         for call in range(calls):
             logits = torch.relu(batches[call] @ w1 + b1) @ w2 + b2
             loss = torch.nn.functional.cross_entropy(logits, labels[call])
-            # Gradients sum over microsteps until the update.
             loss.backward()
             expected["loss"].append(loss.detach().clone())
             expected["lr"].append(torch.tensor(optim.param_groups[0]["lr"], dtype=torch.float32))
@@ -135,7 +130,6 @@ def reference(torch, meta, directory):
             if "step" in expected:
                 state = optim.state[parameters[0]]
                 expected["step"].append(state["step"].float().clone() if "step" in state else torch.tensor(0.0))
-    # A clipping case must exercise both outcomes, or it does not check the scale.
     updates = calls // accumulation
     if config["max_grad_norm"] is not None and not 0 < clipped < updates:
         raise ValueError(f"clipping engaged on {clipped} of {updates} updates; pick a max_grad_norm that splits them")
@@ -156,15 +150,12 @@ def compare(torch, meta, directory, rtol, atol, loss_atol):
             raise ValueError(f"{name}: nonfinite intellect values")
         error = (actual.double() - reference_rows.double()).abs()
         magnitude = reference_rows.double().abs()
-        # atol is relative to a series of magnitude at most 1. RMSprop's momentum
-        # buffers sum normalized steps near 10, whose float32 spacing alone exceeds it.
         tolerance = loss_atol if name == "loss" else atol * max(1.0, magnitude.max().item())
         for step in range(meta["calls"]):
             e, m = error[step].reshape(-1), magnitude[step].reshape(-1)
             row = per_step[step]
             bar = (e / (tolerance + rtol * m)).max().item()
             row["abs"] = max(row["abs"], e.max().item())
-            # Below atol / rtol an element is governed by atol, so relative error is not reported.
             significant = m > atol / rtol
             if significant.any():
                 row["rel"] = max(row["rel"], (e[significant] / m[significant]).max().item())

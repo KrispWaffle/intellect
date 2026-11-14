@@ -18,11 +18,9 @@ import sys
 from collections import defaultdict
 from pathlib import Path, PurePath
 
-# RESOURCE_GROUPS as CTest reports "gpu:1" and "gpu:2". tests/gpu_resources.json
-# gives the GPU two slots, so a larger request never runs.
+# RESOURCE_GROUPS as CTest reports "gpu:1" and "gpu:2".
 GPU_REQUESTS = [[{"requirements": [{".type": "gpu", "slots": slots}]}] for slots in (1, 2)]
 SKIP = 77
-# Options whose value is a directory the test writes generated files into.
 WORK_OPTIONS = ("--artifacts", "--work-root", "--scratch", "--out", "--work-dir")
 SCRIPTS = (".py", ".cjs", ".cmake")
 
@@ -90,7 +88,6 @@ def check(tests, suites, config):
         for arg in command[1:]:
             if arg.endswith(SCRIPTS) and not Path(arg).is_file():
                 problems.append(f"{name}: script {arg} does not exist")
-    # Tests may share a work directory only through a fixture that orders them.
     for directory, sharing in users.items():
         if len(sharing) > 1 and not frozenset.intersection(*(f for _, f in sharing)):
             names = ", ".join(sorted(n for n, _ in sharing))

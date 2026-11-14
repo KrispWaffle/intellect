@@ -1,18 +1,14 @@
-# Code generation: in-process checks of the API, IR and renderers, deep-graph
-# cases, and every numeric case compiled and run natively per backend group.
 intellect_add_test_program(intellect_tests NUMERIC_CASES SOURCES codegen_tests.cpp)
 target_compile_options(intellect_tests PRIVATE ${intellect_exhaustive_switch})
 intellect_test_work_dir(artifacts test-artifacts)
 intellect_add_kernel_tests("" intellect_tests kernels "${artifacts}" codegen)
 
-# The setup owns the artifact directory, so CLI work starts after it finishes.
 intellect_add_test(cli TIMEOUT 120 LABELS codegen cli
     COMMAND Python3::Interpreter "${intellect_kernel_runner}" cli
         --cli "$<TARGET_FILE:intellect>" --artifacts "${artifacts}"
         --cc "${INTELLECT_TEST_CC}" ${intellect_llvm_args}
     PROPERTIES FIXTURES_REQUIRED kernels)
 
-# One process per case, so a stack overflow fails only that case.
 foreach(case array_chain:20000 scalar_chain:20000 shared_dag:20000
         remap_chain:20000 shared_remap:2000
         tensor_teardown:200000 iop_teardown:200000)
@@ -23,7 +19,6 @@ foreach(case array_chain:20000 scalar_chain:20000 shared_dag:20000
         COMMAND intellect_tests --deep ${name} ${depth})
 endforeach()
 
-# One seed describes one graph. Increase the budget locally without changing CI.
 set(INTELLECT_FUZZ_CASES 16 CACHE STRING "Number of deterministic graph fuzz cases (1..128)")
 set(INTELLECT_FUZZ_STEPS 8 CACHE STRING "Graph fuzz operation steps per case (1..16)")
 foreach(option INTELLECT_FUZZ_CASES INTELLECT_FUZZ_STEPS)

@@ -65,7 +65,6 @@ class AaNoiseAdvisory:
                 batch, case, gpu, wall, median = match.groups()
                 measurement = "batched_per_launch" if batch else "single_call"
                 rows.append(AaNoiseAdvisory.entry(section, case, "gpu_ms", gpu, measurement, median))
-                # The single supplied CUDA median is GPU time; no wall median was supplied.
                 rows.append(AaNoiseAdvisory.entry(section, case, "wall_ms", wall, measurement))
             elif section in ("cpu_schedule", "cuda_residency"):
                 case, separator, values = line.partition(": ")
@@ -214,9 +213,6 @@ class AaNoiseAdvisory:
                 document.get("active") is not False or document.get("gates_pass_fail") is not False):
             raise ValueError("expected an inactive A/A advisory document")
         AaNoiseAdvisory.validate_rows(document.get("thresholds"))
-        # This importer describes one fixed historical run, not arbitrary floors
-        # carrying its provenance. Validate every value and metadata field against
-        # the pinned supplied source, including missing columns and known names.
         if document != AaNoiseAdvisory.generate():
             raise ValueError("advisory document differs from the pinned supplied run; regenerate it")
         return document

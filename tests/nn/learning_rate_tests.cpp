@@ -17,9 +17,6 @@ namespace fs = std::filesystem;
 using nn::TensorPtr;
 
 namespace {
-// Independent reference for the old constant-LR graphs, with one rate per
-// parameter. Recompiling changes only the LR constants; the same moments and
-// correction arrays retain history.
 class ConstantOptimizer : public nn::Optimizer {
 public:
   ConstantOptimizer(std::vector<TensorPtr> parameters, bool adam, std::vector<float> rates)
@@ -89,15 +86,12 @@ public:
 
   void run() {
     const std::vector<float> fixed{0.03f, 0.03f, 0.03f};
-    // Initial zero must remain an input; unit/zero/repeated rates must not
-    // specialize the compiled graph. The final edit is made before destruction.
     const std::vector<float> schedule{0, 0.03125f, 0.03125f, 0, 1, 0.0078125f};
     for (bool resident : {false, true}) {
       parity<nn::SGD>(resident, fixed, false, false);
       parity<nn::Adam>(resident, fixed, false, false);
       parity<nn::SGD>(resident, schedule, true, false);
       parity<nn::Adam>(resident, schedule, true, false);
-      // p and q as two groups, q on the schedule reversed.
       parity<nn::SGD>(resident, schedule, true, true);
       parity<nn::Adam>(resident, schedule, true, true);
     }
@@ -140,7 +134,6 @@ private:
     const std::string name = std::string(adam ? "Adam " : "SGD ") +
                              (resident ? "resident " : "host ") +
                              (retire_owner ? "scheduled" : "fixed") + (grouped ? " groups" : "");
-    // Each parameter's rate per step: p, then q.
     const std::vector<float> reversed(rates.rbegin(), rates.rend());
     auto rates_at = [&](size_t step) {
       return std::vector<float>{rates[step], grouped ? reversed[step] : rates[step]};
@@ -213,7 +206,7 @@ private:
   size_t cases = 0;
   std::unique_ptr<cuda_detail::test::ScopedDriverProbe> probe;
 };
-} // namespace
+}
 
 int main(int argc, char **argv) {
   try {

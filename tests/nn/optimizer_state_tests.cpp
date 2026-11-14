@@ -115,10 +115,6 @@ void shared_recipes_and_steps() {
   check(owner.steps() == 5, "recompile does not reset counter");
 }
 
-// Every array is checked before prepare(), so a changed correction or
-// parameter is rejected before the corrections advance or any kernel runs.
-// Changing an array cannot reach a failure between update kernels, so this
-// checks the rejection, not the rollback after one.
 void transactional_failure(const CompileOptions &selected) {
   auto p = tensor({2}, {0.5f, -1.25f}), q = tensor({2}, {0.5f, -1.25f});
   nn::Adam owner({p}, 0.05f), reference({q}, 0.05f);
@@ -131,7 +127,6 @@ void transactional_failure(const CompileOptions &selected) {
   const auto correction1 = values(recipe.step_inputs[0]);
   const auto correction2 = values(recipe.step_inputs[1]);
 
-  // Only the parameter update reads the first correction.
   recipe.step_inputs[0]->shape = {1};
   rejects_exactly<std::invalid_argument>([&] { step(); }, "changed Adam correction", "Optimizer:");
   recipe.step_inputs[0]->shape.clear();
@@ -160,7 +155,6 @@ void empty_target_storage() {
   equal_bits({step()}, {0}, "zero-size targets do not require a storage pointer");
 }
 
-// Resident memory now, in bytes, or -1 without /proc/self/statm.
 long long resident_bytes() {
 #ifdef __linux__
   std::ifstream statm("/proc/self/statm");
@@ -171,8 +165,6 @@ long long resident_bytes() {
   return -1;
 }
 
-// A CPU/C step reads its inputs in place, so gathering two rows of a large
-// table must not copy the table.
 void inputs_read_in_place() {
   if (resident_bytes() < 0) {
     std::cout << "in-place input check skipped (no /proc/self/statm)\n";
@@ -278,8 +270,6 @@ void legacy_hooks() {
              "an RMSprop subclass counts its updates");
 }
 
-// Adam's before_update() advances the step count and both corrections, so a
-// step rejected for a changed input must not have run it.
 void rejected_input_runs_no_hook(const CompileOptions &selected) {
   auto p = tensor({2}, {0.5f, -1.25f}), x = tensor({2}, {1, 2});
   auto q = tensor({2}, {0.5f, -1.25f}), y = tensor({2}, {1, 2});
@@ -296,8 +286,6 @@ void rejected_input_runs_no_hook(const CompileOptions &selected) {
   equal_bits(values(p), values(q), "the retry uses the corrections of step 2");
 }
 
-// A refused nested call must not roll back the outer update, or a second
-// nested call would run a whole step inside it.
 void reentrant_hook() {
   auto p = tensor({1}, {1});
   nn::TrainStep *self = nullptr;
@@ -317,8 +305,6 @@ void reentrant_hook() {
   equal_bits(values(p), {0.75f}, "only the outer update is applied");
 }
 
-// Device work is exercised by the resident tests. These checks isolate shared
-// metadata ownership and the checkpoint protocol used by both executors.
 void resident_checkpoint_protocol() {
   auto p = tensor({1}, {1});
   nn::Adam owner({p});
@@ -364,7 +350,7 @@ void resident_checkpoint_protocol() {
   state.check();
   rejects_exactly<std::logic_error>([&] { state.prepare_resident(); }, "resident preparation without lease", "Optimizer:");
 }
-} // namespace
+}
 
 int main(int argc, char **argv) {
   try {
@@ -393,7 +379,6 @@ int main(int argc, char **argv) {
     rejected_input_runs_no_hook(options);
     reentrant_hook();
     resident_checkpoint_protocol();
-    // LLVM host steps run a kernel per output instead of one program.
     if (!clang.empty()) {
       CompileOptions llvm = options;
       llvm.backend = Backend::LLVM;

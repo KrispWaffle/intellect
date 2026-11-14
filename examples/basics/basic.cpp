@@ -1,5 +1,3 @@
-// Builds out = x * w + b, then prints the generated C kernel and the order in
-// which a caller must pass its buffers.
 #include "intellect.hpp"
 #include <iostream>
 #include <string>

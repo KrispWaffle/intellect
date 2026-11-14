@@ -215,7 +215,6 @@ int intellect_kernel_command(int argc, char **argv, TensorPtr user_kernel) {
   const bool table_output = cli_report::table_output(report_format);
   auto print_report = [&](std::string_view command, const std::ostringstream &report) {
     std::cout << (table_output ? cli_report::table(command, report.str(), warmups) : report.str());
-    // With --viz, the viewer blocks at exit; show the report first.
     std::cout.flush();
     return std::cout ? 0 : 1;
   };

@@ -40,7 +40,6 @@ static void check_bindings(const GeneratedKernel &g, const std::string &name) {
       check(launch.grid_x == launch.output_numel, stage + " one workgroup per output");
       check(launch.source.find("workgroupBarrier();") != std::string::npos, stage + " combines in a tree");
     } else {
-      // An invocation writes one output per lane.
       size_t lanes = 1;
       for (const Transform &t : launch.schedule.transforms)
         if (t.kind == TransformKind::Unroll) lanes *= static_cast<size_t>(t.amount);
@@ -72,8 +71,6 @@ static void numeric_corpus() {
   }
 }
 
-// Default gives long contiguous reductions a workgroup each; short or strided
-// ones keep scalar loops, and Baseline keeps every stage scalar.
 static void tree_schedules() {
   auto kind = [](const TensorPtr &out, ScheduleMode mode) {
     GenerateOptions options{genType::WGSL};
@@ -94,8 +91,6 @@ static void tree_schedules() {
         "very long rows use 256");
 }
 
-// stage's schedule with m lanes along output axis axis_m and n along axis_n
-// instead; 1 for no lanes along an axis.
 static StageSchedule block(StagePlan stage, int m, int n, int axis_m, int axis_n) {
   stage.schedule = {};
   if (m != 1) stage.schedule = unroll_axis(stage, axis_m, m);
@@ -109,9 +104,6 @@ static TensorPtr filled(std::vector<int> shape) {
   return tensor(shape, std::vector<float>(n, 1.0f));
 }
 
-// Default gives a matmul or a sum of a product an output block: 8 lanes along
-// the outer axis by 4 along the inner, fewer where the lanes do not divide an
-// axis or would leave under 2^14 invocations. Baseline keeps scalar loops.
 static void block_schedules() {
   auto plan = [](const TensorPtr &out, ScheduleMode mode = ScheduleMode::Default) {
     GenerateOptions options{genType::WGSL};
@@ -125,7 +117,6 @@ static void block_schedules() {
       if (g.plan.stages[k].compute && g.plan.stages[k].compute->op == op) return g.plan.stages[k];
     throw std::runtime_error("plan has no " + op_to_str(op) + " stage");
   };
-  // m lanes along output axis axis_m times n along axis_n; 1 for no lanes.
   auto is = [](const StagePlan &stage, int m, int n, int axis_m, int axis_n) {
     return stage.schedule == block(stage, m, n, axis_m, axis_n);
   };
@@ -138,7 +129,6 @@ static void block_schedules() {
   check(is(mm({1022, 8}, {8, 1026}), 2, 2, 0, 1), "lanes halve until they divide each axis");
   check(is(mm({1023, 8}, {8, 1024}), 1, 4, 0, 1), "an odd axis takes no lanes");
   check(scalar(mm({1023, 8}, {8, 1025})), "two odd axes stay scalar");
-  // 2^17 outputs: 8x4 would leave 2^12 invocations, 2x4 leaves 2^14.
   check(is(mm({512, 8}, {8, 256}), 2, 4, 0, 1), "a small matmul takes fewer lanes");
   check(scalar(mm({64, 8}, {8, 64})), "a matmul under 2^15 outputs stays scalar");
   check(scalar(mm({1024}, {1024, 1024})), "a vector matmul stays scalar");
@@ -151,7 +141,6 @@ static void block_schedules() {
         "a small convolution takes fewer lanes");
   check(scalar(compute(plan(nn::conv2d(x, w, nullptr, 1, 1), ScheduleMode::Baseline), Op::REDUCE)),
         "Baseline keeps a scalar convolution");
-  // Rows of 2048 terms are contiguous, so they keep the workgroup tree.
   check(groups_steps(compute(plan(sum(filled({64, 2048}) * filled({64, 2048}), {1})), Op::REDUCE).schedule),
         "a contiguous sum of a product keeps its tree");
   check(scalar(compute(plan((max)(filled({512, 4, 512}) * filled({1, 4, 512}), {1})), Op::REDUCE)),
@@ -160,9 +149,6 @@ static void block_schedules() {
         "a sum sharing one factor takes lanes along one axis");
 }
 
-// A reduction's factor that is broadcast over the outputs is read once per
-// output, so WGSL plans store an elementwise value or permute under it; the
-// other backends keep their own prologue rules.
 static void reread_values() {
   auto stored = [](const TensorPtr &out, genType backend) {
     GenerateOptions options{backend};
@@ -185,11 +171,8 @@ static void reread_values() {
   check(stored(sum(x * x, {1}), genType::WGSL).empty(), "a product read once stays fused");
 }
 
-// An explicit plan may unroll lanes on a matmul or reduction stage; every
-// other use is rejected, by validate_plan and by the renderer.
 static void block_plans() {
   GenerateOptions options{genType::WGSL};
-  // One stage of [3, 12, 8] outputs.
   auto fixture = [&] { return generate(matmul(filled({3, 12, 5}), filled({5, 8})) + filled({8}), options); };
   auto with = [&](const StageSchedule &schedule) {
     auto g = fixture();
@@ -205,7 +188,6 @@ static void block_plans() {
   const Good good[] = {
       {block(stage, 4, 8, 1, 2), 32}, {block(stage, 1, 2, 0, 2), 2},  {block(stage, 2, 1, 1, 0), 2},
       {block(stage, 1, 4, 0, 1), 4},  {block(stage, 2, 2, 1, 2), 4},  {block(stage, 3, 8, 0, 2), 24},
-      // 6 lanes across the batch and row axes, and a split no lanes use.
       {{ScheduleKind::Scalar, 0, {{T::Split, 0, 48}, {T::Unroll, 0, 6}}}, 6},
       {{ScheduleKind::Scalar, 0, {{T::Split, 0, 8}}}, 1},
   };
@@ -253,11 +235,9 @@ static void block_plans() {
                                          std::tuple{"a negative axis", -1, 2},
                                          std::tuple{"one lane", 1, 1}})
     rejects<std::invalid_argument>([&] { unroll_axis(stage, axis, lanes); }, std::string("unroll_axis with ") + name);
-  // An axis holds one set of lanes.
   StagePlan unrolled = stage;
   unrolled.schedule = unroll_axis(stage, 2, 4);
   rejects<std::invalid_argument>([&] { unroll_axis(unrolled, 2, 2); }, "unroll_axis on an unrolled axis");
-  // Only a matmul or a reduction has an accumulation for lanes to share.
   auto ids = tensor({4}, {0, 1, 2, 3});
   for (const auto &out : {filled({8, 8}) * filled({8, 8}), gather(filled({8, 8}), ids, 0)}) {
     auto g = generate(out, options);

@@ -1,24 +1,3 @@
-// Chat with GPT-2 in the terminal.
-//
-// gpt2_chat MODEL_DIR [--cpu|--cuda|--webgpu] [--context N] [--temperature T]
-//                     [--top-k K] [--max-tokens N] [--seed S]
-//
-// Each line you type joins a running transcript as "User: <line>", and GPT-2
-// continues it after "GPT-2:" one sampled token at a time, streaming each as
-// it arrives, until it starts a new line or reaches --max-tokens. GPT-2 is a
-// completion model, so this is autocomplete dressed as a chat. An empty line
-// or the end of input quits.
-//
-// The forward pass is compiled once for a fixed context of N tokens (default
-// 256) and returns the logits after the last real token; shorter transcripts
-// are padded at the end and longer ones keep their last N tokens. Without a
-// device flag it uses WebGPU when Dawn loads, else CUDA when available, else
-// the CPU. MODEL_DIR is as for gpt2.cpp.
-//
-// `intellect export examples/webgpu/gpt2_chat.cpp MODEL_DIR -o examples/webgpu/out/gpt2-chat`
-// writes the same forward pass for the browser instead, with the chat page in
-// examples/webgpu/gpt2_chat/; serve the folder (python -m http.server) and
-// open it.
 #include "gpt2.hpp"
 #include <chrono>
 #include <cstdio>
@@ -110,7 +89,6 @@ int main(int argc, char **argv)
     {
       if (!line.empty() && line.back() == '\r')
         line.pop_back();
-      // PowerShell starts piped text with a UTF-8 byte order mark.
       if (line.starts_with("\xEF\xBB\xBF"))
         line.erase(0, 3);
       if (line.empty())

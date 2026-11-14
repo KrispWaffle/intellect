@@ -32,7 +32,7 @@ const float *storage(const BufferBinding &b, const std::shared_ptr<const Tensor>
   return t->values().data();
 }
 
-} // namespace
+}
 
 struct WebGpuKernel::Impl {
   GeneratedKernel kernel;
@@ -44,15 +44,12 @@ struct WebGpuKernel::Impl {
   using Replacement = std::variant<std::span<const float>, std::shared_ptr<const Tensor>>;
   std::vector<std::optional<Replacement>> replacements;
   mutable source_capture::Token capture;
-  // What each input buffer last received: its tensor and that tensor's
-  // version. Borrowed spans have no version, so they upload on every run.
   struct Upload {
     const Tensor *tensor = nullptr;
     std::uint64_t version = 0;
   };
   mutable std::vector<Upload> uploads;
 
-  // The input's tensor when it is a tensor, else null.
   const Tensor *input_tensor(size_t i) const {
     const auto &r = replacements[i];
     if (!r) return kernel.bindings[i].input.get();

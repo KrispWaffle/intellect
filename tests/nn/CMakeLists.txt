@@ -1,5 +1,3 @@
-# Math and shape ops, autograd and nn modules through the native JIT
-# (C, plus LLVM when clang is found).
 intellect_add_test_program(intellect_nn_tests SOURCES nn_tests.cpp)
 intellect_test_work_dir(work nn-work)
 set(nn_clang)
@@ -63,8 +61,6 @@ intellect_add_test_program(intellect_resident_training_tests STRICT_FP SOURCES r
 intellect_test_work_dir(resident_training_work resident-training-work)
 intellect_add_test(nn.resident_training TIMEOUT 300 LABELS nn jit residency
     COMMAND intellect_resident_training_tests --work-root "${resident_training_work}" --cc "${INTELLECT_TEST_CC}")
-# Exact optimizer checks (tolerance 0) on CPU/C and CUDA, the resident backends,
-# and a float32 PyTorch cross-check that skips with 77 when torch is missing.
 intellect_add_test_program(intellect_optimizer_trajectory_tests STRICT_FP
     SOURCES optimizer_trajectory_tests.cpp)
 intellect_test_work_dir(optimizer_trajectory_work optimizer-trajectory-work)
@@ -83,12 +79,10 @@ intellect_add_test(nn.pytorch_optimizers TIMEOUT 900 LABELS nn jit residency
         --cc "${INTELLECT_TEST_CC}"
     PROPERTIES SKIP_RETURN_CODE 77)
 if(INTELLECT_ENABLE_CUDA)
-    # A ResNet layer's convolution, [64, 512, 28, 28] by [512, 512, 3, 3].
     intellect_add_cuda_test(nn.cuda intellect_nn_tests
         ARGS --cuda TIMEOUT 600 LABELS nn cuda PROPERTIES FIXTURES_REQUIRED cuda_driver)
     intellect_add_cuda_test(nn.optimizer_exact.cuda intellect_optimizer_trajectory_tests
         ARGS --cuda TIMEOUT 1200 LABELS nn cuda residency PROPERTIES FIXTURES_REQUIRED cuda_driver)
-    # --require goes to the script, so a missing PyTorch still skips where CUDA is required.
     set(pytorch_optimizers_required)
     if(INTELLECT_REQUIRE_CUDA_TESTS)
         set(pytorch_optimizers_required --require)

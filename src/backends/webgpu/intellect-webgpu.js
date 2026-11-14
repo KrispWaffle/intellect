@@ -81,7 +81,6 @@ function readSafetensors(bytes) {
     if (name === '__metadata__') continue;
     const [begin, end] = info.data_offsets;
     const at = bytes.byteOffset + data + begin;
-    // A view when aligned, so a 1.7 GB file is not held twice.
     const view = (Type) => at % Type.BYTES_PER_ELEMENT === 0
       ? new Type(bytes.buffer, at, (end - begin) / Type.BYTES_PER_ELEMENT)
       : new Type(bytes.slice(data + begin, data + end).buffer);
@@ -136,12 +135,9 @@ export async function loadKernel(name, { device, meta, scratch, base = location.
 
   device.pushErrorScope('validation');
   device.pushErrorScope('out-of-memory');
-  // A program's output may be an input or a state's new value, so every
-  // buffer but scratch can be copied both ways.
   const copied = GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_SRC | GPUBufferUsage.COPY_DST;
   const usage = { input: copied, output: copied, state: copied, scratch: GPUBufferUsage.STORAGE };
   const shared = scratch?.layouts.get(meta.kernel);
-  // A binding is a whole buffer, or a range of a shared scratch buffer.
   const bindings = meta.buffers.map((b, i) => {
     const slot = shared?.get(i);
     return slot ? { buffer: scratch.bins[slot.bin], offset: slot.offset, size: slot.size }
@@ -198,8 +194,6 @@ export async function loadKernel(name, { device, meta, scratch, base = location.
     // values: input name -> Float32Array of that input's element count.
     // Resolves to the output; a program's state then holds its new values.
     async run(values) {
-      // A GPU short of memory can fail mid-run; report it instead of
-      // returning whatever the output buffer held.
       device.pushErrorScope('validation');
       device.pushErrorScope('out-of-memory');
       device.pushErrorScope('internal');

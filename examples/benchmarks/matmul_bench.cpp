@@ -1,4 +1,3 @@
-// Shared benchmark driver for JIT and ahead-of-time generated C kernels.
 #ifndef MATMUL_BENCH_AOT_SIZE
 #include "intellect.hpp"
 #endif
@@ -47,7 +46,7 @@ int number(std::string_view text, int minimum, int maximum) {
     throw std::invalid_argument("invalid numeric argument: " + std::string(text));
   return value;
 }
-} // namespace
+}
 
 int main(int argc, char **argv) {
 #ifdef MATMUL_BENCH_AOT_SIZE
@@ -60,7 +59,6 @@ int main(int argc, char **argv) {
 #ifndef MATMUL_BENCH_AOT_SIZE
   CompileOptions jit{Device::cpu()};
   jit.native.work_root = "build/matmul-bench-jit";
-  // Workers measure independent calls, so by default each runs on its own thread.
   int kernel_threads = 1;
 #endif
   try {
@@ -90,7 +88,7 @@ int main(int argc, char **argv) {
       if (++i == argc)
         throw std::invalid_argument("missing value for " + std::string(option));
       if (option == "--size")
-        size = number(argv[i], 1, 46340); // Tensor element counts fit in int.
+        size = number(argv[i], 1, 46340);
       else if (option == "--reports")
         reports = number(argv[i], 0, 2147483647);
       else if (option == "--threads")
@@ -142,7 +140,6 @@ int main(int argc, char **argv) {
 #else
       auto a = tensor({size, size}, std::vector<float>(count, 0.5f));
       auto b = tensor({size, size}, std::vector<float>(count, 0.25f));
-      // A Kernel does not support concurrent calls on one instance.
       kernels.push_back(Kernel::compile(matmul(a, b), jit));
 #endif
       outputs.emplace_back(count);
@@ -152,7 +149,6 @@ int main(int argc, char **argv) {
         return 0;
       if (!correct(outputs.back()))
         throw std::runtime_error("warm-up matmul produced an incorrect result");
-      // NaN makes the check after the timed run fail if no timed call writes.
       std::fill(outputs.back().begin(), outputs.back().end(), std::numeric_limits<float>::quiet_NaN());
     }
     if (stopped)

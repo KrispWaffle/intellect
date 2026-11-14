@@ -28,7 +28,6 @@ def digest(path):
 
 def sources():
     paths = [ROOT / "CMakeLists.txt"]
-    # tests/ holds the host references and numeric corpus the benchmarks compile.
     for directory in ("src", "examples", "cmake", "tests"):
         paths += [p for p in (ROOT / directory).rglob("*")
                   if p.suffix in (".cpp", ".hpp", ".cmake", ".txt")]

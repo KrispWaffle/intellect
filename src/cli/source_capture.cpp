@@ -36,14 +36,14 @@ struct Compiled {
   genType backend = genType::C;
   std::vector<std::vector<int>> inputs;
   std::vector<int> output;
-  std::string source; // file:line of the compile call, or empty
+  std::string source;
   std::array<Stats, kind_names.size()> stats;
 };
 
 struct Session {
   Mode mode = Mode::None;
   std::string path;
-  std::string trace; // profile only: viz trace with the profile attached
+  std::string trace;
   int warmups = 3, samples = 15;
   std::uint64_t selected = 0;
   std::uint64_t count = 0;
@@ -86,8 +86,6 @@ template <class F> void record(F body) {
   }
 }
 
-// Relative to the working directory when the file is below it, so a program
-// in the current directory reads as "train.cpp:12".
 std::string call_site() {
   if (!has_site) return {};
   const std::filesystem::path file(site.file_name());
@@ -236,8 +234,6 @@ void profile(Kind kind, std::uint64_t first, std::uint64_t last, double ms,
   ++stats.calls;
 }
 
-// Calls f(kind, id, entry, stats) for each kind and first ID that has calls or
-// failures, in report order.
 template <class F> void each_profiled(const std::vector<Compiled> &kernels, F f) {
   for (size_t kind = 0; kind < kind_names.size(); ++kind)
     for (size_t index = 0; index < kernels.size(); ++index) {
@@ -389,7 +385,6 @@ void initialize() {
     }
   }
   if (state.mode != Mode::None) std::atexit(finish);
-  // Child processes must not append to this process's capture report.
   for (const char *variable : {"INTELLECT_CAPTURE_MODE", "INTELLECT_CAPTURE_REPORT",
                                "INTELLECT_CAPTURE_WARMUPS", "INTELLECT_CAPTURE_SAMPLES",
                                "INTELLECT_CAPTURE_KERNEL", "INTELLECT_CAPTURE_FORMAT",

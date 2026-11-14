@@ -114,7 +114,6 @@ bool fault(FaultPoint point) noexcept {
   ++probe->impl->counts.injected_failures;
   return true;
 }
-// A handle whose injected release failed keeps failing while retained releases are held.
 RetainedRelease release_fault(FaultPoint point, uint64_t handle) noexcept {
   if (!probe) return RetainedRelease::Succeed;
   auto &p = *probe->impl;
@@ -156,7 +155,6 @@ ContextOperation::ContextOperation(std::shared_ptr<ContextState> state, bool cle
     test::record_call(test::DriverCall::ContextCreate);
 #endif
     check(cuda_detail::create_context(&owner->context, 0, owner->device), "cuCtxCreate", owner.get());
-    // The run's details name the hardware behind each profiler lane.
     if (char name[256]{}; viz::enabled() && cuDeviceGetName(name, sizeof name, owner->device) == CUDA_SUCCESS)
       viz::run_detail("devices", "CUDA device " + std::to_string(owner->ordinal), name);
   } else {
@@ -168,7 +166,6 @@ ContextOperation::ContextOperation(std::shared_ptr<ContextState> state, bool cle
   active = true;
   release_retained();
   if (cleanup || !owner->poisoned) return;
-  // A fatal retained-release retry poisons after admission; unwind before any work.
   active = false;
 #ifdef INTELLECT_CUDA_TEST_HOOKS
   test::record_call(test::DriverCall::ContextPop);
@@ -288,7 +285,6 @@ CUresult DeviceAllocation::clear(ContextOperation &operation) noexcept {
   }
   auto result = free_memory(value, *owner);
   if (result != CUDA_SUCCESS) {
-    // Only host allocation failure can lose it here; cuCtxDestroy still reclaims it.
     try { owner->unreleased_memory.push_back(value); } catch (...) {}
   }
   value = 0;

@@ -23,7 +23,6 @@ ROOT = Path(__file__).resolve().parent.parent
 RELEASE = "v20261016.190333"
 COMMIT = "67d4d6e64b0755d638f76549794692badfdbc8ab"
 REPOSITORY = "https://github.com/KrispWaffle/dawn-prebuilt"
-# (sys.platform, platform.machine()) -> (archive suffix, SHA-256, library).
 BUILDS = {
     ("linux", "x86_64"): ("linux-x64", "f4792f6d67c2b20057193a2dd727647e11cae239b0b83aa93426744eacd4b722",
                           "libwebgpu_dawn.so"),

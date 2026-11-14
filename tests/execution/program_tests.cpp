@@ -92,7 +92,7 @@ void transaction() {
   ProgramExecutor program(std::move(plan), options,
                           {{p_id, results[0]}, {q_id, results[1]}});
   upload_inputs(program);
-  program.commit(); // no successful run yet
+  program.commit();
   same(read(program, p_id), {1, 2}, "premature commit no-op");
   program.run();
   same(read(program, p_id), {1, 2}, "run does not publish current parameter");
@@ -158,8 +158,6 @@ void edges() {
                                  "cannot upload produced value");
   rejects<std::logic_error>([&] { program.cuda_timings(); }, "CPU timing query");
 }
-// Borrowed inputs are read from the caller's spans in place, so every run
-// names each input once and no input can be uploaded or downloaded.
 void borrowed_inputs() {
   auto p = tensor({2}, {1, 2}), q = tensor({2}, {10, 20});
   auto plan = plan_program({p * q, sum(p)}, generate_options(options));
@@ -205,8 +203,6 @@ void borrowed_inputs() {
   rejects<std::invalid_argument>([&] { owned.run(owned_inputs, owned_results); },
                                  "owned inputs write no caller results");
 }
-// A run with results writes them straight into the caller's spans. A later
-// stage reads a result from there, and executor storage holds none of them.
 void borrowed_results() {
   auto p = tensor({2}, {1, 2}), q = tensor({2}, {10, 20});
   auto y = p * q;
@@ -237,7 +233,6 @@ void borrowed_results() {
   same(product, {poison, poison}, "a rejected run writes no result");
   same(extra, {poison, poison}, "a rejected run writes no later result");
 
-  // Neither the rejected run nor the last good one leaves a span bound.
   first[0] = -1;
   program.run(inputs);
   same(product, {poison, poison}, "a run without results leaves earlier spans alone");
@@ -316,7 +311,6 @@ void combined_module() {
     same(read(program, plan.results[0]), {25}, "combined module reuses code with new inputs");
   }
   check(fs::is_empty(options.native.work_root), "shared module unload cleans its directory");
-  // Every symbol a stage's source defines starts with its kernel name.
   auto rename = [](GeneratedKernel &kernel, const std::string &name) {
     check(kernel.source.find("void " + kernel.kernel_name + "(") != std::string::npos,
           "renamed fixture locates stage definition");
@@ -326,8 +320,6 @@ void combined_module() {
     kernel.kernel_name = name;
   };
   {
-    // The program's adapters take args, begin and end, which must not
-    // shadow a stage's entry or be renamed with it.
     auto named = plan;
     rename(named.stages[1].kernel, "end");
     named.stages[1].kernel.cpu_stages.clear();
@@ -343,8 +335,6 @@ void combined_module() {
     same(read(program, plan.results[0]), {25}, "duplicate stage names retain separate definitions");
     same(read(program, plan.results[1]), {20, 12}, "duplicate stage names preserve producer mapping");
   }
-  // Without cpu_stages each entry runs whole, but both sources still define
-  // the same stage function names.
   for (auto &stage : duplicate.stages) stage.kernel.cpu_stages.clear();
   {
     ProgramExecutor program(duplicate, options);
@@ -352,8 +342,6 @@ void combined_module() {
     same(read(program, plan.results[0]), {25}, "duplicate names without cpu_stages keep their code");
     same(read(program, plan.results[1]), {20, 12}, "duplicate names without cpu_stages keep their mapping");
   }
-  // Without cpu_stages the module calls each entry by name and fails to load;
-  // with them, the missing generated entry rejects the kernel before compiling.
   for (bool listed : {false, true}) {
     auto rejected = [&](const ProgramPlan &bad, const std::string &what) {
       if (listed)
@@ -434,14 +422,12 @@ void cached_module() {
   fs::remove_all(cached.native.work_root);
   fs::remove_all(cached.native.compile_cache_directory);
 }
-// Program stages split across threads like JitKernel stages, with the same bits.
 void parallel_stages() {
   auto x = tensor({128, 300}, pattern(128 * 300, 3));
   auto a = tensor({90, 70}, pattern(90 * 70, 5)), b = tensor({70, 80}, pattern(70 * 80, 7));
   auto plan = plan_program({nn::softmax(x, 1), matmul(a, b) + tensor({80}, pattern(80, 11)),
                             sum(x)},
                            generate_options(options));
-  // Beside the work root, which the suite checks is left empty.
   const auto log = fs::absolute(options.native.work_root).parent_path() / "program-stage-log.txt";
   auto logged = plan;
   std::vector<std::pair<std::string, size_t>> names;
@@ -474,7 +460,7 @@ void parallel_stages() {
   fs::remove(log);
   set_cpu_threads(0);
 }
-} // namespace
+}
 int main(int argc, char **argv) {
   try {
     for (int i = 1; i < argc; ++i) {

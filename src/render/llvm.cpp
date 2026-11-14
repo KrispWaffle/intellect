@@ -54,10 +54,6 @@ void CodegenLLVM::emit_label(const std::string &label) {
   out << label << ":\n";
 }
 
-// Each LOOP n becomes loop<n> (header with the index phi), body<n>, latch<n>
-// (the only back edge, so the phi has exactly two predecessors however the
-// body branches) and exit<n>. Accumulators are entry-block allocas that
-// mem2reg can promote.
 std::string CodegenLLVM::generate(const Linearizer &lin, const std::string &kernel_name) {
   KernelInfo info = validate_kernel(lin, kernel_name);
   return render(lin, info, kernel_name);
@@ -151,7 +147,6 @@ void CodegenLLVM::emit_op(const KernelInfo &info, const IOp &u) {
     case Op::IMUL:
     case Op::IDIV:
     case Op::IREM: {
-      // The verifier proved every index nonnegative and within int range.
       const char *inst = u.op == Op::IADD   ? "add nuw nsw"
                          : u.op == Op::IMUL ? "mul nuw nsw"
                          : u.op == Op::IDIV ? "udiv"
@@ -220,7 +215,6 @@ void CodegenLLVM::emit_op(const KernelInfo &info, const IOp &u) {
 
     case Op::MINIMUM:
     case Op::MAXIMUM: {
-      // A NaN lhs wins, a NaN rhs fails the compare and wins, ties pick rhs.
       std::string a = get_val(*u.src[0]), b = get_val(*u.src[1]);
       emit(res + ".lt = fcmp " + (u.op == Op::MINIMUM ? "olt" : "ogt") +
            " float " + a + ", " + b);

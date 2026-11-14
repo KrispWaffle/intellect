@@ -20,8 +20,6 @@ struct ResidentProgramInfo {
 // optimizer's targets, plus the optimizer metadata that must match that state.
 // Calls are not concurrent. Supports exact SGD/Adam/AdamW/RMSprop instances with C
 // or CUDA.
-// Default is the default schedule; Baseline is an explicit choice.
-// Existing Tensor::values() continues to expose host data.
 //
 // Construction uploads the host checkpoint. Each call reads fresh batch inputs
 // and returns the pre-update loss, then commits every parameter/state update
@@ -68,6 +66,6 @@ ResidentTrainStep compile_resident(
     Optimizer &, const TensorPtr &loss,
     const CompileOptions &options = Device::cpu(),
     std::source_location where = std::source_location::current());
-} // namespace nn
+}
 
 #endif

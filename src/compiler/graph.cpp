@@ -131,8 +131,6 @@ IOp::~IOp() {
   while (!pending.empty()) {
     IOpPtr n = std::move(pending.back());
     pending.pop_back();
-    // Last owner: take its sources so its destructor has nothing to recurse
-    // into. Shared nodes are left to their remaining owners.
     if (n.use_count() == 1) {
       for (auto &s : n->src)
         pending.push_back(std::move(s));
@@ -236,7 +234,6 @@ bool is_constant_expr(const IOpPtr &root,
                       std::unordered_map<const IOp *, bool> &memo) {
   if (!root)
     return true;
-  // Post-order; second marks a node whose sources are already resolved.
   std::vector<std::pair<const IOp *, bool>> stack{{root.get(), false}};
   while (!stack.empty()) {
     auto [n, resolved] = stack.back();
@@ -254,7 +251,6 @@ bool is_constant_expr(const IOpPtr &root,
       memo[n] = false;
       continue;
     }
-    // Provisional entry, so a cycle terminates instead of looping.
     memo[n] = true;
     stack.push_back({n, true});
     for (auto &s : n->src)
@@ -263,10 +259,6 @@ bool is_constant_expr(const IOpPtr &root,
   return memo.at(root.get());
 }
 
-// Structural identity for CSE. Floats are keyed by bit pattern so +0 and -0
-// stay distinct, each ARRAY by the Tensor it reads, so two inputs never merge
-// even when their contents are equal, and each REDUCE by its full spec.
-// Sources must already be interned.
 std::string intern_key(const IOpPtr &node) {
   std::ostringstream oss;
   oss << static_cast<int>(node->op) << ':' << static_cast<int>(node->dtype)
@@ -302,8 +294,6 @@ IOpPtr intern(IOpPtr node, std::unordered_map<std::string, IOpPtr> &table) {
   return table.emplace(intern_key(node), node).first->second;
 }
 
-// Sources a Tensor op is lowered from; 0 for leaves and unsupported ops,
-// which lower_node checks itself.
 static size_t source_count(Op op) {
   switch (op) {
   case Op::WHERE:
@@ -344,13 +334,10 @@ static size_t source_count(Op op) {
   }
 }
 
-// from tensor to IOp. Uses an explicit stack (sources lowered left to right
-// before their user) so expression depth is not bounded by the call stack.
 IOpPtr ComputationGraph::lower(const std::shared_ptr<Tensor> &root) {
   if (!root)
     throw std::invalid_argument("cannot lower a null Tensor");
   std::unordered_set<const Tensor *> visiting;
-  // second marks a Tensor whose sources have been lowered.
   std::vector<std::pair<std::shared_ptr<Tensor>, bool>> stack{{root, false}};
   while (!stack.empty()) {
     auto [t, resolved] = std::move(stack.back());
@@ -391,8 +378,6 @@ static void check_recorded_shape(const std::shared_ptr<Tensor> &t,
                                 shape_to_str(shape));
 }
 
-// Builds and interns the IOp for t; its sources must already be lowered.
-// Every public field is re-checked here because Tensors are mutable.
 IOpPtr ComputationGraph::lower_node(const std::shared_ptr<Tensor> &t,
                                     const std::string &where) {
   auto node = std::make_shared<IOp>();
@@ -481,8 +466,6 @@ IOpPtr ComputationGraph::lower_node(const std::shared_ptr<Tensor> &t,
     node->shape = reduction_shape(operand->shape, node->reduction.axes,
                                   node->reduction.keepdims);
     check_recorded_shape(t, node->shape, where);
-    // Reducing no axes is the identity, so later stages only ever see
-    // REDUCE nodes that combine something.
     if (node->reduction.axes.empty())
       return operand;
     node->src = {operand};
@@ -558,7 +541,6 @@ IOpPtr ComputationGraph::lower_node(const std::shared_ptr<Tensor> &t,
     } catch (const std::invalid_argument &e) {
       throw std::invalid_argument(where + ": " + e.what());
     }
-    // A window as large as its operand is the operand.
     if (t->shape == operand->shape)
       return operand;
     node->shape = t->shape;
@@ -602,8 +584,6 @@ apply_optimizations_forest(const std::vector<IOpPtr> &roots,
   std::unordered_set<IOp *> visiting;
   std::unordered_map<std::string, IOpPtr> table;
 
-  // Explicit post-order stack, sources left to right; second marks a node
-  // whose sources are already rewritten.
   std::vector<std::pair<IOpPtr, bool>> stack;
   for (auto it = roots.rbegin(); it != roots.rend(); ++it)
     stack.push_back({*it, false});
@@ -645,7 +625,6 @@ apply_optimizations_forest(const std::vector<IOpPtr> &roots,
         break;
       }
     }
-    // A shape change anywhere would silently corrupt a REDUCE or MATMUL user.
     if (result->shape != node->shape)
       throw std::logic_error("optimizer changed the shape of " +
                              op_to_str(node->op) + " id " +
@@ -796,7 +775,6 @@ std::string ComputationGraph::pretty_print(
 }
 
 std::string ComputationGraph::pretty_print(IOp *root) {
-  // node -> (display id, reference count, already printed)
   std::unordered_map<IOp *, std::tuple<int, int, bool>> cache;
   analyze_graph(root, cache);
   return pretty_print(root, cache, 0);

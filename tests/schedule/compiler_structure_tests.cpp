@@ -1,5 +1,3 @@
-// Small performance contracts expressed as stage/scratch budgets, independent
-// of generated text and machine timing. Improvements below a budget are fine.
 #include "intellect.hpp"
 #include "support/check.hpp"
 #include <algorithm>
@@ -34,7 +32,7 @@ void within_budget(const GeneratedKernel &kernel, Budget budget, const std::stri
     check(kernel.launches.size() <= budget.stages, context + ": CUDA launch budget exceeded");
   }
 }
-} // namespace
+}
 
 int main() {
   try {
@@ -53,8 +51,6 @@ int main() {
         auto r = sum(input({2, 3}), {1});
         return r + r;
       }, {2, 8}, {2, 8}, Op::REDUCE},
-      // The upstream gradient and scatter's +0 values are broadcast constants,
-      // which a gather or scatter stage reads without a buffer.
       {"scatter_table_gradient", [] {
         auto table = input({4, 3});
         return gradients(sum(scatter(table, input({2}), input({2, 3}))), {table})[0];
@@ -99,8 +95,6 @@ int main() {
               context + ": singleton mean gradient adds no division stage");
       }
     }
-    // 2^24 + 1 classes is the largest count whose float class IDs are all
-    // distinct, so its loss still sums each row before the batch.
     for (const auto &[rows, classes] :
          std::vector<std::pair<int, int>>{{64, 512}, {512, 7}, {2, (1 << 24) + 1}}) {
       for (auto schedule : {ScheduleMode::Baseline, ScheduleMode::Default}) {
@@ -141,11 +135,6 @@ int main() {
       check(mask_input_bytes <= 2 * L * sizeof(float),
             context + ": mask input bytes exceed the index-vector budget");
     }
-    // Embedding backward (#41): on CPU backends a scatter applies each id to
-    // its row, so the C work estimate grows with V*D + N*D. The scalar form
-    // compares every id with every table element, V*D*N. CUDA runs one warp
-    // per table row, eight to a block, which compares each id with its row
-    // once. Each backend family rejects the other's form.
     {
       constexpr int V = 2000, D = 64, N = 256;
       auto table = input({V, D});
@@ -173,7 +162,6 @@ int main() {
             }
           check(scatters == 1, context + ": one scatter stage");
           if (backend == genType::CUDA)
-            // The scatter is the output, so its launch is the last.
             check(generated.launches.back().grid_x == (V + 7) / 8 &&
                       generated.launches.back().block_x == 256,
                   context + ": one warp per table row");
@@ -181,8 +169,6 @@ int main() {
             check(work(generate_c(generated.plan, "k")) <= budget, context + ": scatter work exceeds V*D + N*D budget");
         }
       }
-      // Negative controls: the scalar form exceeds the budget, GPU backends
-      // reject a forced CPU scatter, and other backends a forced CUDA one.
       auto scalar = generate(grad, GenerateOptions{genType::C}).plan;
       for (auto &stage : scalar.stages) stage.schedule = {};
       check(work(generate_c(scalar, "k")) > budget, "embedding backward: scalar scatter exceeds the budget");
@@ -205,10 +191,6 @@ int main() {
               "CUDA scatter rejection names the backend: " + message);
       }
     }
-    // CUDA takes a scatter as warps over row chunks from rows of 8 elements, or
-    // from width * ids of 256 on rows of 2 to 7; narrower or sparser rows keep
-    // the per-element stage. The width is the product of the axes after the
-    // scatter axis.
     {
       struct Boundary { std::vector<int> table; int axis, ids; bool rows; };
       const Boundary boundaries[] = {
@@ -244,7 +226,6 @@ int main() {
         }
       }
     }
-    // Check that the budgets actually reject both kinds of regression.
     GenerateOptions baseline;
     baseline.schedule = ScheduleMode::Baseline;
     auto kernel = generate(cases[2].build(), baseline);

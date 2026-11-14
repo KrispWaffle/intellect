@@ -1,12 +1,6 @@
 #ifndef INTELLECT_TESTS_STAGE_LOG_HPP
 #define INTELLECT_TESTS_STAGE_LOG_HPP
 
-// Observes how the native runtime calls a C kernel's stage functions, from
-// inside the kernel. log_stages wraps each stage function so every call
-// appends one line, "name begin end thread start stop", to a file. Threads are
-// numbered in first-call order, and start and stop are ticks of one counter
-// that every logged call in the module shares. Needs a GCC-compatible JIT
-// compiler for __atomic builtins and _Thread_local, and C11 timespec_get.
 #include "compiler/kernel.hpp"
 #include <algorithm>
 #include <filesystem>
@@ -18,15 +12,12 @@
 #include <utility>
 #include <vector>
 
-// n deterministic test values in [-5.5, 6.35) that vary with salt.
 inline std::vector<float> pattern(size_t n, unsigned salt) {
   std::vector<float> v(n);
   for (size_t i = 0; i < n; ++i) v[i] = float((i * salt + 7) % 1013) * 0.0117f - 5.5f;
   return v;
 }
 
-// k's stage functions with their iteration counts, in execution order, as
-// check_stage_log takes them.
 inline std::vector<std::pair<std::string, size_t>> stage_names(const GeneratedKernel &k) {
   std::vector<std::pair<std::string, size_t>> names;
   for (const auto &stage : k.cpu_stages)
@@ -40,19 +31,11 @@ struct StageCall {
   unsigned long start, stop;
 };
 
-// With rendezvous_seconds > 0, the call that runs the first range of a split
-// stage waits, up to that long, until a call on another thread has entered the
-// same run of the stage. A working pool always lets a worker in, because the
-// stage stays open while ranges remain unclaimed. A pool that runs every range
-// on its caller makes the call give up, and the log then shows one thread.
 inline void log_stages(GeneratedKernel &k, const std::filesystem::path &log,
                        int rendezvous_seconds = 0) {
   const std::string path = log.generic_string();
   if (k.backend != genType::C || path.find_first_of("\"\\") != std::string::npos)
     throw std::invalid_argument("log_stages needs C source and a plain log path");
-  // Several logged kernels may share one translation unit in a program module.
-  // stage_log_wait returns once *entered moves past alone, the count of
-  // iterations entered while only the waiting call had entered its run.
   std::string head =
       "#include <stdio.h>\n#include <time.h>\n#ifndef STAGE_LOG\n#define STAGE_LOG\n"
       "static unsigned long stage_log_clock;\nstatic int stage_log_threads, stage_log_lock;\n"
@@ -91,8 +74,6 @@ inline void log_stages(GeneratedKernel &k, const std::filesystem::path &log,
             "  if (!stage_log_thread)\n"
             "    stage_log_thread = __atomic_add_fetch(&stage_log_threads, 1, __ATOMIC_SEQ_CST);\n";
     if (rendezvous_seconds > 0) {
-      // Runs of a stage never overlap, so earlier runs entered whole
-      // multiples of its iterations.
       const std::string n = std::to_string(iterations) + "ull";
       tail += "  unsigned long long before = __atomic_fetch_add(&" + entered +
               ", (unsigned long long)(end - begin), __ATOMIC_SEQ_CST);\n"
@@ -122,14 +103,10 @@ inline std::vector<StageCall> read_stage_log(const std::filesystem::path &log) {
 }
 
 struct StageSplit {
-  size_t ranges = 0; // of the stage that used the most
+  size_t ranges = 0;
   size_t threads = 0;
 };
 
-// Throws unless every stage in stages, named with its iteration count in
-// execution order, ran its iterations exactly once over disjoint ranges, and
-// every range of a stage stopped before any range of the next one started.
-// Reports the widest split any stage used.
 inline StageSplit check_stage_log(const std::vector<StageCall> &calls,
                                   const std::vector<std::pair<std::string, size_t>> &stages,
                                   const std::string &what) {

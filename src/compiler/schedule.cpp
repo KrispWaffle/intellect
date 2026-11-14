@@ -61,46 +61,32 @@ StageSchedule thread_blocks(int threads) {
   schedule.transforms.push_back({TransformKind::Local, 0, threads});
   return schedule;
 }
-} // namespace schedule_detail
+}
 
 namespace {
 using namespace schedule_detail;
 
-// RESHAPE and PERMUTE are index remaps that fuse into their consumer.
 bool needs_stage(const IOp &node) {
   return node.op == Op::MATMUL || has_axis(node.op) ||
          (node.op == Op::REDUCE && !node.reduction.axes.empty());
 }
 
-// A gather or scatter stage is always scalar and reads each operand element
-// through Linearizer::read, so a broadcast constant operand needs no buffer.
-// Matmul and reduction schedules address their operand buffers directly.
 bool inline_operand(const IOp &compute, const IOp &operand) {
   return has_axis(compute.op) && broadcast_constant(operand);
 }
 
-// A chain of these is a strided view of its source (see strided_view).
 bool is_movement(const IOp &node) {
   return node.op == Op::RESHAPE || node.op == Op::PERMUTE;
 }
 
-// Reads its source at another index, so the linearizer evaluates the source in
-// a context of its own.
 bool is_remap(const IOp &node) {
   return is_movement(node) || node.op == Op::SLICE || node.op == Op::PAD;
 }
 
-// An unmeasured envelope around the prototype, which measured one block per
-// row only at 256 and 512 columns. Below a warp most threads idle; the static
-// shared row buffer stays at 16 KiB or less.
 constexpr int cuda_row_min_columns = 32;
 constexpr int cuda_row_max_columns = 4096;
-// Each reduction's pass evaluates its operand again from the stage's inputs,
-// so a group's work and source grow with the square of its reductions. Norm,
-// softmax, log-softmax and logsumexp need 2.
 constexpr size_t cuda_row_max_reductions = 4;
 
-// A keepdims reduction over the last axis of a nonempty rank >= 2 operand.
 bool row_reduction(const IOp &node) {
   if (node.op != Op::REDUCE || !node.reduction.keepdims)
     return false;
@@ -111,9 +97,6 @@ bool row_reduction(const IOp &node) {
          element_count(shape) > 0;
 }
 
-// Reductions that CUDA row stages evaluate in place. Unlike other reductions,
-// they do not materialize their operand, and they own a stage only when they
-// are a root or shared between stages.
 using RowReductions = std::unordered_set<const IOp *>;
 
 struct GraphInfo {
@@ -122,8 +105,6 @@ struct GraphInfo {
   std::unordered_map<const IOp *, size_t> consumers;
 };
 
-// node's operands, each once. A node that reads a value twice, as d * d does,
-// evaluates it once in its context, so it is one consumer.
 std::vector<const IOp *> distinct_sources(const IOp &node) {
   std::vector<const IOp *> sources;
   for (const auto &s : node.src)
@@ -132,9 +113,6 @@ std::vector<const IOp *> distinct_sources(const IOp &node) {
   return sources;
 }
 
-// How many distinct nodes read each value, plus one per returned root, so
-// fusion never swallows a result the program exposes, even one that also
-// feeds another output.
 std::unordered_map<const IOp *, size_t> count_consumers(std::span<const IOpPtr> roots,
                                                         const std::vector<IOpPtr> &order) {
   std::unordered_map<const IOp *, size_t> consumers;
@@ -327,33 +305,22 @@ GraphInfo validate_graph(std::span<const IOpPtr> roots) {
 
 using Fusions = std::unordered_map<const IOp *, IOpPtr>;
 using Prologues = std::unordered_set<const IOp *>;
-// Matmul operand read in place -> the matmul that reads it.
 using Views = std::unordered_map<const IOp *, IOpPtr>;
 constexpr std::uint64_t cuda_scalar_prologue_output_cutoff = 4096;
 constexpr std::uint64_t cuda_scalar_prologue_min_terms = 256;
 constexpr std::uint64_t cuda_minmax_scalar_prologue_output_cutoff = 1024;
 
-// Reshapes, permutes, slices and broadcasts of a leaf, a compute result or a
-// value that partition stores: a shared pad or one of `reread`. Reading such a
-// view costs index math and one load, so every consumer reads it in place. A
-// pad also tests each padded coordinate, so a shared pad is stored once
-// instead.
 bool view_of_stored(const IOp &node,
                     const std::unordered_map<const IOp *, size_t> &consumers,
                     const std::unordered_set<const IOp *> &reread) {
   const IOp *source = &node;
   while (is_movement(*source) || source->op == Op::SLICE || source->op == Op::EXPAND)
     source = source->src[0].get();
-  // find, not at: MSVC 14.44 crashes (C1001) compiling consumers.at here. A
-  // source below node is an operand, so it has a count.
   return is_leaf(*source) || needs_stage(*source) ||
          (source != &node && (reread.count(source) ||
                               (source->op == Op::PAD && consumers.find(source)->second > 1)));
 }
 
-// `reread` are values stored in addition to what partition stores itself: the
-// pads, elementwise values and permutes a reduction reads more than once per
-// element.
 std::vector<IOpPtr> partition(std::span<const IOpPtr> roots,
                              const std::vector<IOpPtr> &order,
                              const Fusions &fusions,
@@ -361,9 +328,6 @@ std::vector<IOpPtr> partition(std::span<const IOpPtr> roots,
                              const Views &views = {},
                              const RowReductions &rows = {},
                              const std::unordered_set<const IOp *> &reread = {}) {
-  // A fused remap reads its source at another index, so a value below it with
-  // another consumer would be evaluated once per path, exponentially often in
-  // chains. Store such a value instead, unless it is a view of stored data.
   auto consumers = count_consumers(roots, order);
   std::unordered_set<const IOp *> stored = reread, seen;
   std::vector<const IOp *> pending;
@@ -385,28 +349,20 @@ std::vector<IOpPtr> partition(std::span<const IOpPtr> roots,
   std::unordered_map<const IOp *, const IOp *> fused_owner;
   for (const auto &[value, compute] : fusions)
     fused_owner[compute.get()] = value;
-  // Propagate ownership through each epilogue. Nothing outside a legal
-  // epilogue reads its matmul or nodes before the endpoint, so this claims
-  // exactly those nodes.
   for (const auto &node : order)
     for (const auto &source : node->src)
       if (auto fused = fused_owner.find(source.get());
           fused != fused_owner.end() && node.get() != fused->second)
         fused_owner[node.get()] = fused->second;
-  // A prologue belongs to its reduction's final stage, including an epilogue.
-  // Do this after forward propagation: its operands keep their own boundaries.
   for (const auto *reduce : prologues) {
     auto epilogue = fused_owner.find(reduce);
     fused_owner[reduce->src[0].get()] =
         epilogue == fused_owner.end() ? reduce : epilogue->second;
   }
-  // Likewise a view joins its matmul's stage; the chain's source stays a
-  // leaf or its own compute stage.
   for (const auto &[operand, matmul] : views) {
     auto epilogue = fused_owner.find(matmul.get());
     fused_owner[operand] = epilogue == fused_owner.end() ? matmul.get() : epilogue->second;
   }
-  // Like a root, a stored value owns its stage and fuses its own operands.
   std::unordered_map<const IOp *, const IOp *> owner;
   for (const auto &root : roots)
     owner.emplace(root.get(), root.get());
@@ -421,8 +377,6 @@ std::vector<IOpPtr> partition(std::span<const IOpPtr> roots,
       owner[node] = fused->second;
     else if (own)
       owner[node] = node;
-    // A matmul epilogue's endpoint, like any other node, evaluates the operands
-    // no other stage reads. Computes and reduction epilogues store them.
     const bool stores = own && !(fusions.count(node) && fusions.at(node)->op == Op::MATMUL);
     const IOp *stage = owner.at(node);
     for (const auto &s : node->src) {
@@ -433,8 +387,6 @@ std::vector<IOpPtr> partition(std::span<const IOpPtr> roots,
         owner[s.get()] = stage;
         continue;
       }
-      // A value two stages evaluate owns a stage of its own, unless it is a
-      // view of stored data, which each reads in place.
       const bool separate = stores && !inline_operand(*node, *s);
       auto [entry, fresh] = owner.try_emplace(s.get(), separate ? s.get() : stage);
       if (!fresh && (separate || (entry->second != stage &&
@@ -458,8 +410,6 @@ std::unordered_set<const IOp *> boundary_set(const std::vector<IOpPtr> &baseline
   return result;
 }
 
-// Reduction epilogues: single-consumer chains of elementwise operations of the
-// reduction's shape whose side inputs are leaves or Baseline boundaries.
 Fusions select_fusions(const GraphInfo &graph,
                         const std::vector<IOpPtr> &baseline,
                         bool include_prefixes = false) {
@@ -495,8 +445,6 @@ Fusions select_fusions(const GraphInfo &graph,
   }
   if (include_prefixes)
     return result;
-  // Keep only the endpoint of each chain. Prefixes remain available above so
-  // validation can also accept an explicitly chosen shorter epilogue.
   auto endpoints = result;
   for (const auto &[value, compute] : result)
     for (const auto &source : value->src)
@@ -506,16 +454,6 @@ Fusions select_fusions(const GraphInfo &graph,
   return endpoints;
 }
 
-// Every endpoint -> matmul at which the matmul's stage may end, for the
-// matmuls in owners. The stage evaluates the matmul, its epilogue up to the
-// endpoint and the inline values those read. An epilogue node is elementwise,
-// has the matmul's shape and reads the matmul or a non-boundary epilogue node,
-// so a Baseline boundary can only end an epilogue. An inline value is any other
-// non-leaf, non-boundary operand, built from leaves, boundaries and inline
-// values. Each node joins at most one matmul's stage, and RAND never joins. A
-// matmul outside owners is stored, so a stage reads it as an operand. An
-// endpoint is legal when nothing outside its stage, a returned program output
-// included, reads the matmul or any other node of the stage.
 Fusions legal_epilogues(const GraphInfo &graph, const std::vector<IOpPtr> &baseline,
                         const std::unordered_set<const IOp *> &owners) {
   const auto boundaries = boundary_set(baseline);
@@ -523,26 +461,18 @@ Fusions legal_epilogues(const GraphInfo &graph, const std::vector<IOpPtr> &basel
     auto it = graph.consumers.find(node);
     return it == graph.consumers.end() ? size_t(0) : it->second;
   };
-  // A matmul or epilogue node -> its matmul, an inline value -> the matmul
-  // whose stage reads it, and a matmul -> the reader edges into its stage that
-  // come from nodes not seen yet.
   std::unordered_map<const IOp *, IOpPtr> region, inlined;
   std::unordered_map<const IOp *, size_t> unread;
-  // The inline values node would add to matmul's stage, the reader edges into
-  // the stage it consumes and the edges those values add, or nullopt when node
-  // cannot join that stage.
   struct Join {
     std::vector<const IOp *> added;
     size_t inside = 0, added_uses = 0;
   };
   auto join = [&](const IOp &node, const IOpPtr &matmul) -> std::optional<Join> {
-    // node's operands, then those of each inline value it adds; true marks node's.
     std::vector<std::pair<const IOp *, bool>> pending;
     for (const auto *s : distinct_sources(node))
       pending.emplace_back(s, true);
     Join result;
     for (size_t i = 0; i < pending.size(); i++) {
-      // MSVC 14.44 crashes compiling a structured binding here.
       const IOp *s = pending[i].first;
       const bool direct = pending[i].second;
       const auto r = region.find(s);
@@ -555,8 +485,6 @@ Fusions legal_epilogues(const GraphInfo &graph, const std::vector<IOpPtr> &basel
       } else if (s == matmul.get() ||
                  (r != region.end() && r->second.get() != s && !boundaries.count(s)) ||
                  in != inlined.end() || s->op == Op::RAND) {
-        // An inline value that reads the matmul, or another stage's node.
-        // Another matmul is stored: this stage reading it keeps it unfused.
         return std::nullopt;
       } else if (!is_leaf(*s) && !boundaries.count(s)) {
         result.added.push_back(s);
@@ -579,9 +507,6 @@ Fusions legal_epilogues(const GraphInfo &graph, const std::vector<IOpPtr> &basel
     }
     if (!is_elementwise(*node) || node->op == Op::RAND)
       continue;
-    // Of the stages node could join, prefer one it ends legally. In m1 + m2
-    // where m1 has another reader, m1's stage never becomes legal but m2's
-    // does.
     const size_t closed = uses(node.get());
     IOpPtr matmul;
     std::optional<Join> joined;
@@ -616,8 +541,6 @@ Fusions legal_epilogues(const GraphInfo &graph, const std::vector<IOpPtr> &basel
   return legal;
 }
 
-// Each matmul's latest legal endpoint in graph order. Every later legal
-// endpoint reads an earlier one, so this is the largest stage.
 Fusions longest_epilogues(const GraphInfo &graph, const Fusions &legal) {
   std::unordered_map<const IOp *, const IOp *> latest;
   for (const auto &node : graph.order)
@@ -680,7 +603,6 @@ std::vector<size_t> stage_reads(const StagePlan &stage,
         (node->op == Op::GATHER && node->src[0]->shape[node->axis] == 0) ||
         (node->op == Op::PAD && element_count(node->src[0]->shape) == 0))
       continue;
-    // With no ids, a scatter reads only its table.
     if ((node->op == Op::SCATTER || node->op == Op::SCATTER_ADD) &&
         element_count(node->src[0]->shape) == 0) {
       stack.push_back(node->src[2]);
@@ -694,8 +616,6 @@ std::vector<size_t> stage_reads(const StagePlan &stage,
   return result;
 }
 
-// Group transformations on the reduce axis of an untransformed nest: axis 1,
-// after the loop over outputs. Each later one groups the groups before it.
 StageSchedule grouped(std::initializer_list<int> amounts) {
   StageSchedule schedule;
   for (int amount : amounts)
@@ -703,9 +623,6 @@ StageSchedule grouped(std::initializer_list<int> amounts) {
   return schedule;
 }
 
-// A matmul re-reads each operand element once per output row or column, so it
-// reads a RESHAPE/PERMUTE chain in place only over stored data: an input or a
-// compute result, never an expression it would recompute.
 bool view_operand(const IOpPtr &operand, const GraphInfo &graph) {
   if (!is_movement(*operand))
     return false;
@@ -716,8 +633,6 @@ bool view_operand(const IOpPtr &operand, const GraphInfo &graph) {
   return (node->op == Op::ARRAY || needs_stage(*node)) && strided_view(operand);
 }
 
-// Every eligible view the stages leave unmaterialized; with no stages, the
-// automatic choice.
 Views select_views(const GraphInfo &graph, const std::vector<StagePlan> &stages = {}) {
   std::unordered_set<const IOp *> materialized;
   for (const auto &stage : stages)
@@ -731,10 +646,6 @@ Views select_views(const GraphInfo &graph, const std::vector<StagePlan> &stages 
   return result;
 }
 
-// An untiled CUDA reduction gives neighboring outputs to neighboring threads.
-// True when a PERMUTE in its prologue, above the stored `pads`, spreads their
-// loads further apart than reading the prologue's result would. A permute
-// below a broadcast or another remap counts as spreading.
 bool permute_spreads_loads(const IOp &reduce, const std::unordered_set<const IOp *> &pads) {
   const auto &shape = reduce.src[0]->shape;
   std::vector<bool> reduced(shape.size(), false);
@@ -764,8 +675,6 @@ bool permute_spreads_loads(const IOp &reduce, const std::unordered_set<const IOp
   return false;
 }
 
-// True when a reduction's unstored operand expression, above the stored
-// `pads`, draws random numbers.
 bool draws_random(const IOp &reduce, const std::unordered_set<const IOp *> &pads) {
   std::vector<const IOp *> pending{reduce.src[0].get()};
   std::unordered_set<const IOp *> seen;
@@ -787,14 +696,10 @@ class ReductionPrologue {
     if (node.op != Op::REDUCE || node.reduction.axes.empty())
       return false;
     const auto &source = node.src[0];
-    // Compute boundaries remain materialized. The remaining validated
-    // operations are elementwise or index remaps.
     return !is_leaf(*source) && !needs_stage(*source) &&
            graph.consumers.at(source.get()) == 1;
   }
 
-  // `stored` are the values the plan stores without any fusion, the
-  // reduction's operand among them.
   static bool profitable(const IOpPtr &node, genType backend, ScheduleMode mode,
                          const std::unordered_set<const IOp *> &pads,
                          const std::unordered_set<const IOp *> &stored) {
@@ -808,35 +713,19 @@ class ReductionPrologue {
     StagePlan stage{};
     stage.value = stage.compute = node;
     std::string reason;
-    // The reduction's own schedule: fusing its producer never makes or
-    // unmakes a tree.
     const auto layout = mode == ScheduleMode::Baseline
                             ? StageSchedule{}
                             : default_recipe(stage, backend, stored, reason);
-    // Measured on an RTX 5070: a fused sum(transpose(d*d),{0}), d=[256,16384],
-    // took 1.49 ms against 0.30 ms copied first. Tree lanes walk the reduced
-    // axis instead: fused permuted trees measured up to 13x faster than
-    // copying, and no slower beyond run-to-run noise.
     if (!groups_steps(layout) && permute_spreads_loads(*node, pads))
       return false;
     const auto outputs = checked_numel(node->shape);
     const bool long_terms = reduction_size(node->src[0]->shape, node->reduction.axes) >=
                             cuda_scalar_prologue_min_terms;
-    // Baseline gives each output one thread that adds all its terms, fused or
-    // not, so fusion moves the producer from a parallel stage into those
-    // loops: on an RTX 5070, mean((p-t)^2) over 4M elements took 57 ms fused
-    // against 29 ms stored. A sum of 4,096 or fewer outputs over other axes
-    // also lost fused, as sum(a*b,{0}) over [4096,64] took 0.094 against
-    // 0.060 ms, but storing it would store a convolution's products, which no
-    // schedule may.
     if (mode == ScheduleMode::Baseline)
       return !contiguous_reduction(*node) || !long_terms ||
              outputs > cuda_scalar_prologue_output_cutoff;
-    // A long sum over trailing axes is a tree, whose lanes evaluate the
-    // producer in parallel.
     if (node->reduction.kind == ReduceKind::Sum || node->reduction.kind == ReduceKind::Mean)
       return true;
-    // The fusion sweep covered sums. Preserve the existing min/max policy.
     return groups_steps(layout) ||
            (layout.kind == ScheduleKind::Scalar &&
             outputs > cuda_minmax_scalar_prologue_output_cutoff);
@@ -859,8 +748,6 @@ public:
         if (node->op == Op::MATMUL)
           matmuls.insert(node.get());
       result.epilogues = longest_epilogues(graph, legal_epilogues(graph, baseline, matmuls));
-      // A reduction epilogue that would evaluate a node of a matmul epilogue
-      // yields to it.
       std::unordered_set<const IOp *> taken;
       for (const auto &[value, compute] : result.epilogues)
         for (const auto *node : fused_nodes(value, boundaries))
@@ -877,8 +764,6 @@ public:
         continue;
       auto epilogue = result.epilogues.find(node->src[0].get());
       if (epilogue != result.epilogues.end()) {
-        // Retain a matmul epilogue. A reduction epilogue can move to this
-        // loop, but its earlier reduction must become a boundary again.
         if (epilogue->second->op != Op::REDUCE)
           continue;
         result.epilogues.erase(epilogue);
@@ -889,8 +774,6 @@ public:
   }
 
   static Prologues infer(const GraphInfo &graph, const std::vector<StagePlan> &stages) {
-    // Legality is independent of automatic cost policy. Explicit plans may
-    // retain any materialization or choose a shorter epilogue.
     std::unordered_set<const IOp *> materialized;
     for (const auto &stage : stages)
       materialized.insert(stage.value.get());
@@ -902,14 +785,6 @@ public:
   }
 };
 
-// Every schedule reads a contiguous reshape in place. Only a CUDA tile, which
-// loads a transposed operand coalesced, reads a transposed view in place. A
-// view stays in place only where the default recipe tiles the matmul that
-// reads it so: an ordinary 2D CUDA matmul of at least 32 output rows and
-// columns, which saves the copy's launch, or any matmul from its size
-// threshold. An LLVM output-block matmul with a transposed left operand
-// measured 26-42% slower than copying it first at n=512-1024.
-// Baseline never tiles, so it copies every transposed view on every backend.
 Views automatic_views(const GraphInfo &graph, genType backend, ScheduleMode mode) {
   auto views = select_views(graph);
   std::erase_if(views, [&](const auto &view) {
@@ -917,7 +792,6 @@ Views automatic_views(const GraphInfo &graph, genType backend, ScheduleMode mode
     const auto &node = matmul->src[0].get() == operand ? matmul->src[0] : matmul->src[1];
     if (!transposed_view(node))
       return false;
-    // The matmul's stage with the view read in place: nothing is stored.
     StagePlan stage{};
     stage.value = stage.compute = matmul;
     std::string reason;
@@ -927,7 +801,6 @@ Views automatic_views(const GraphInfo &graph, genType backend, ScheduleMode mode
   return views;
 }
 
-// Where a backend keeps a reduction's partials decides the groups it takes.
 void validate_groups(const StagePlan &stage, const LoopNest &nest, genType backend) {
   const std::vector<int> groups = nest.groups();
   if (backend == genType::C || backend == genType::LLVM) {
@@ -940,18 +813,15 @@ void validate_groups(const StagePlan &stage, const LoopNest &nest, genType backe
     return;
   }
   if (backend == genType::WGSL) {
-    // The invocations of one workgroup.
     if (groups.size() != 1 || groups[0] < 64 || groups[0] > 256)
       throw std::invalid_argument("WGSL takes one group of 64 to 256 partials");
     return;
   }
-  // The lanes of a warp, inside a block's warps, inside the blocks.
   const size_t n = groups.size();
   const int blocks = n > 2 ? groups[0] : 1;
   if (groups[n - 1] != 32 || (n > 1 && groups[n - 2] > 32) || blocks > 32)
     throw std::invalid_argument(
         "CUDA groups 32 partials, then up to 32 of those, then up to 32 of those");
-  // Split partials live in module memory sized by the output count.
   if (blocks > 1 && nest.outputs > 65536 / blocks)
     throw std::invalid_argument("CUDA reduction split across blocks has too many outputs");
 }
@@ -964,7 +834,6 @@ void validate_schedule(const StagePlan &stage, genType backend) {
     if (backend == genType::ASM)
       throw std::invalid_argument("loop transformations need the C, LLVM, CUDA or WGSL backend");
     const LoopNest nest = loop_nest(stage);
-    // Every GPU thread or invocation runs the same iteration of one nest.
     if (nest.tail && !cpu)
       throw std::invalid_argument("lanes that do not divide the output need the C or LLVM backend");
     if (nest.partials() > 1)
@@ -972,16 +841,10 @@ void validate_schedule(const StagePlan &stage, genType backend) {
     if ((nest.threads() || nest.shared_steps() || !nest.pads.empty()) && backend != genType::CUDA)
       throw std::invalid_argument(
           "block-local axes, shared chunks and padded axes need the CUDA backend");
-    // A tree's threads are the partials of one output each.
     if (!nest.pads.empty() && nest.partials() > 1)
       throw std::invalid_argument("a grouped reduction takes no padded axis");
-    // A grouped reduction's block is its partials' threads.
     if (nest.threads() && nest.partials() > 1)
       throw std::invalid_argument("a grouped reduction takes no block-local axes");
-    // A chunk's tiles are shared by the threads of a block. They are copied
-    // from a matmul's operands, or from a reduction's operand where the stage
-    // stores the reduction itself and the operand holds each output's terms
-    // side by side: an output's position then is its row of the operand.
     if (nest.shared_steps()) {
       const IOp &compute = *stage.compute;
       const bool rows = compute.op == Op::REDUCE && stage.compute == stage.value &&
@@ -990,8 +853,6 @@ void validate_schedule(const StagePlan &stage, genType backend) {
         throw std::invalid_argument(
             "a shared chunk needs block-local axes and a matmul, or an unfused reduction over "
             "trailing axes with at most one padded axis");
-      // A copy of a reduction's tile rebuilds an element's padded digit from
-      // the block's threads and lanes, so every lane lies inside that digit.
       if (rows && !nest.pads.empty())
         for (const Axis &axis : nest.axes) {
           const PaddedDigit &pad = nest.pads[0];
@@ -1039,8 +900,6 @@ void validate_schedule(const StagePlan &stage, genType backend) {
     throw std::invalid_argument("unknown stage schedule kind");
 }
 
-// The members of nodes that value's stage evaluates: those reached from value
-// without crossing another materialized node.
 std::vector<const IOp *> reached(const IOpPtr &value,
                                  const std::unordered_set<const IOp *> &materialized,
                                  const std::unordered_set<const IOp *> &nodes) {
@@ -1061,18 +920,6 @@ std::vector<const IOp *> reached(const IOpPtr &value,
   return result;
 }
 
-// The pads a reduction reads more than once per element, which every plan
-// stores: on each path from a reduction's operand through values that are
-// neither leaves nor computes, the first pad, when it has fewer elements than
-// the operand. A convolution reads each padded element once per kernel tap and
-// output channel. Stored, the pad leaves the sum's terms no padding test, and
-// CPU output lanes can go along its columns: at x [8,32,32,32], 3x3, a window
-// sum took 1.93 ms over a stored padded input against 3.85 ms with lanes along
-// output channels over the pad read in place (C, 16 threads, Ryzen 7 7800X3D),
-// and at x [1,64,56,56] nn::conv2d took 0.140 ms against 0.357 ms on an RTX
-// 5070. A pad read once stays fused: storing the two pads of
-// sum(concat({a * b, a - b}, 1), {1}), a and b [4096,1024], made it 7.5 to 10.7
-// times slower with C.
 std::unordered_set<const IOp *> reread_pads(const GraphInfo &graph) {
   std::unordered_set<const IOp *> pads;
   for (const auto &reduce : graph.order) {
@@ -1098,19 +945,6 @@ std::unordered_set<const IOp *> reread_pads(const GraphInfo &graph) {
   return pads;
 }
 
-// The values a reduction evaluates more than once per element: on each path
-// from a reduction's operand through values that are neither leaves, computes
-// nor pads, the first elementwise value or permute with fewer elements than
-// the operand. A convolution without padding reads each input element once per
-// output channel and kernel tap, so a fused producer runs that often: a 1x1
-// convolution of 320 channels over a group norm's result, [2,320,64,64], took
-// 13.7 ms with the norm's division in every term and 0.98 ms over a stored
-// input, one invocation per output. Read through a permute, neighboring
-// invocations load addresses a stride apart: the same convolution over a
-// stored [2,4096,320] permuted to channels first took 4.0 ms in output blocks
-// against 0.62 ms with the permute stored, its copy included (WGSL, RTX 5070).
-// WGSL plans store these values. C and CUDA plans keep their measured prologue
-// rules, and any plan may store one.
 std::unordered_set<const IOp *> reread_values(const GraphInfo &graph) {
   std::unordered_set<const IOp *> values;
   for (const auto &reduce : graph.order) {
@@ -1145,13 +979,6 @@ struct Partition {
   Views views;
 };
 
-// Outside Baseline, every CUDA row reduction starts inline. A legal group above
-// cuda_row_max_reductions stores its earliest reduction. A stage that
-// evaluates some but is not a legal row group either stores a prologue's
-// operand, when that operand alone is a row group of two or more reductions,
-// or materializes the reductions whose operand shape differs from that of
-// its latest reduction in graph order, or all of them when none differs. The
-// graph is partitioned again until every stage passes; both sets only shrink.
 Partition select_partition(std::span<const IOpPtr> roots, const GraphInfo &graph,
                            genType backend, ScheduleMode mode,
                            const PartitionObserver &observer = {}) {
@@ -1164,7 +991,7 @@ Partition select_partition(std::span<const IOpPtr> roots, const GraphInfo &graph
     observer(result.stages);
   const auto fusions = ReductionPrologue::select(graph, result.stages, backend, mode, reread);
   auto prologues = fusions.prologues;
-  std::unordered_map<const IOp *, size_t> position; // a row reduction's graph order
+  std::unordered_map<const IOp *, size_t> position;
   if (backend == genType::CUDA && mode != ScheduleMode::Baseline)
     for (size_t i = 0; i < graph.order.size(); i++)
       if (row_reduction(*graph.order[i])) {
@@ -1193,7 +1020,6 @@ Partition select_partition(std::span<const IOpPtr> roots, const GraphInfo &graph
       const auto rows = reached(value, materialized, result.rows);
       if (rows.empty())
         continue;
-      // A reduction outside rows is an epilogue or prologue compute here.
       const auto group = row_group(value, materialized);
       if (group && inline_rows(*group)) {
         if (group->reductions.size() > cuda_row_max_reductions) {
@@ -1202,10 +1028,6 @@ Partition select_partition(std::span<const IOpPtr> roots, const GraphInfo &graph
         }
         continue;
       }
-      // A prologue yields to a row group of two or more reductions in its
-      // operand: storing those reductions costs more launches than the
-      // prologue saves. With one, both cost the same and the prologue stores
-      // only per-row values.
       bool yielded = false;
       for (const auto *reduce : reached(value, materialized, result.prologues)) {
         auto stored = materialized;
@@ -1237,10 +1059,9 @@ Partition select_partition(std::span<const IOpPtr> roots, const GraphInfo &graph
   }
 }
 
-} // namespace
+}
 
 SumOrder sum_order(ScheduleMode mode, genType backend) {
-  // No assembly schedule reorders a sum.
   return mode == ScheduleMode::Default && backend != genType::ASM ? SumOrder::Reordered
                                                                  : SumOrder::Strict;
 }
@@ -1270,11 +1091,9 @@ StageSchedule unroll_axis(const StagePlan &stage, int axis, int lanes) {
     throw std::invalid_argument("unroll: the stage has no output axis " + std::to_string(axis));
   if (checked_numel(shape) == 0)
     throw std::invalid_argument("unroll: an empty output has no lanes");
-  // A digit of the flat index may span two axes; lanes along one must not.
   if (lanes < 2 || shape[static_cast<size_t>(axis)] % lanes)
     throw std::invalid_argument("unroll: " + std::to_string(lanes) + " lanes do not divide output axis " +
                                 std::to_string(axis));
-  // The lanes are digit (index / stride) % lanes of the flat output index.
   long long stride = 1;
   for (size_t d = static_cast<size_t>(axis) + 1; d < shape.size(); d++)
     stride *= shape[d];
@@ -1313,7 +1132,6 @@ StageSchedule shared_tile(const StagePlan &stage, int lanes, int steps) {
                       stage.compute->src[0]->shape.size() >= 2 &&
                       stage.compute->src[1]->shape.size() >= 2;
   const int tile = 16 * lanes;
-  // A matrix of one row or column has no axis along it to pad and block.
   if (!matmul || lanes < 1 || lanes > 8 || shape.size() < 2 || shape.back() < 2 ||
       shape[shape.size() - 2] < 2 || checked_numel(shape) == 0 ||
       stage.compute->src[0]->shape.back() == 0)
@@ -1322,7 +1140,6 @@ StageSchedule shared_tile(const StagePlan &stage, int lanes, int steps) {
   const int m = shape[shape.size() - 2], n = shape.back();
   StagePlan staged = stage;
   staged.schedule = {};
-  // The Loop axis that runs the digit of this stride.
   auto loop_at = [&](long long stride) {
     const LoopNest nest = loop_nest(staged);
     for (size_t a = 0; a < nest.axes.size(); a++)
@@ -1333,13 +1150,10 @@ StageSchedule shared_tile(const StagePlan &stage, int lanes, int steps) {
   auto apply = [&](TransformKind kind, long long stride, int amount) {
     staged.schedule.transforms.push_back({kind, loop_at(stride), amount});
   };
-  // Matrices, then rows, then columns.
   const long long matrix = static_cast<long long>(m) * n;
   if (checked_numel(shape) > matrix)
     apply(TransformKind::Split, 1, static_cast<int>(matrix));
   apply(TransformKind::Split, 1, n);
-  // The tile divides the padded rows and columns. Padding the columns first
-  // leaves the row axis at the stride of the padded columns.
   const long long columns = (n + tile - 1LL) / tile * tile;
   if (n % tile)
     apply(TransformKind::Pad, 1, tile);
@@ -1470,7 +1284,6 @@ std::optional<RowGroup> row_group(const IOpPtr &value,
                                   const std::unordered_set<const IOp *> &materialized) {
   RowGroup group{};
   std::unordered_set<const IOp *> seen;
-  // Post-order, so each reduction follows the reductions in its operand.
   std::vector<std::pair<IOpPtr, bool>> pending{{value, false}};
   while (!pending.empty()) {
     auto [node, expanded] = std::move(pending.back());
@@ -1486,8 +1299,6 @@ std::optional<RowGroup> row_group(const IOpPtr &value,
       if (is_leaf(*node) || materialized.count(node.get()))
         continue;
       if (is_movement(*node)) {
-        // A view reads its source buffer directly, so no remap inside it may
-        // be a buffer the plan reads instead.
         for (auto link = node->src[0]; is_movement(*link); link = link->src[0])
           if (materialized.count(link.get()))
             return std::nullopt;
@@ -1512,9 +1323,6 @@ std::optional<RowGroup> row_group(const IOpPtr &value,
   for (const auto &reduce : group.reductions)
     if (reduce->src[0]->shape != group.shape)
       return std::nullopt;
-  // Every operand of an elementwise node broadcasts into its result, and each
-  // reduction keeps the per-row shape of its operand, so a result of shape or
-  // per_row leaves every other node broadcastable into shape.
   if (value->shape != group.shape && (value->shape != per_row || group.reductions.size() < 2))
     return std::nullopt;
   group.columns = group.shape.back();
@@ -1529,7 +1337,6 @@ std::vector<MatmulTerm> matmul_terms(const IOp &compute, int side,
   const size_t rank = shape.size(), lead = out.size() - rank;
   std::vector<MatmulTerm> terms;
   for (size_t d = 0; d < rank; d++) {
-    // The lhs skips its last axis and the rhs its second to last: K.
     if (shape[d] == 1 || d == rank - 1 - side)
       continue;
     const size_t axis = side && d == rank - 1 ? out.size() - 1 : lead + d;
@@ -1604,7 +1411,6 @@ KernelPlan plan_stages(const IOpPtr &root, genType backend, ScheduleMode mode,
     plan.buffer_specs.push_back({value == root ? BufferRole::Output
                                                : BufferRole::Scratch,
                                  value->shape, value});
-    // A row group evaluates its reductions itself and has no compute.
     const bool rows = !selected.rows.empty() && !reached(value, materialized, selected.rows).empty();
     if (!rows) {
       stage.compute = needs_stage(*value) ? value : nullptr;
@@ -1636,7 +1442,6 @@ void validate_plan(const KernelPlan &plan, genType backend, SumOrder order) {
     members.insert(node.get());
   const auto baseline = partition({&plan.root, 1}, graph.order, {});
   const auto candidates = select_fusions(graph, baseline, true);
-  // Only the plan's fused matmuls start a stage; every other matmul is stored.
   std::unordered_set<const IOp *> owners;
   for (const auto &stage : plan.stages)
     if (stage.compute && stage.compute != stage.value && stage.compute->op == Op::MATMUL)
@@ -1681,8 +1486,6 @@ void validate_plan(const KernelPlan &plan, genType backend, SumOrder order) {
     if (!fusions.emplace(value.get(), compute).second)
       throw std::invalid_argument("duplicate fused stage");
   }
-  // A fused stage evaluates its compute and reads every other boundary from a
-  // stage, so a reduction and a matmul epilogue never claim the same node.
   auto stops = boundary_set(baseline);
   stops.insert(materialized.begin(), materialized.end());
   for (const auto &stage : plan.stages) {
@@ -1705,8 +1508,6 @@ void validate_plan(const KernelPlan &plan, genType backend, SumOrder order) {
   auto prologues = ReductionPrologue::infer(graph, plan.stages);
   std::erase_if(prologues, [&](const IOp *reduce) { return rows.count(reduce) != 0; });
   const auto views = select_views(graph, plan.stages);
-  // Any pad may be stored, as plans store those a reduction re-reads, and any
-  // other value a reduction re-reads.
   const auto values = reread_values(graph);
   std::unordered_set<const IOp *> reread;
   for (const auto &stage : plan.stages)
@@ -1749,7 +1550,6 @@ void validate_plan(const KernelPlan &plan, genType backend, SumOrder order) {
             !inline_operand(*stage.compute, *s))
           throw std::invalid_argument("compute operand has no preceding materialization");
       }
-      // A shared chunk copies stored elements; it evaluates no producer.
       if (prologues.count(stage.compute.get()) &&
           std::any_of(stage.schedule.transforms.begin(), stage.schedule.transforms.end(),
                       [](const Transform &t) { return t.kind == TransformKind::Share; }))
@@ -1795,7 +1595,6 @@ std::uint64_t reordered_terms(const KernelPlan &plan, size_t index) {
   for (const auto &other : plan.stages)
     materialized.insert(other.value.get());
   const auto rows = row_group(stage.value, materialized);
-  // A row group of only minima and maxima folds nothing in another order.
   const bool sums = rows && std::any_of(rows->reductions.begin(), rows->reductions.end(),
                                         [](const IOpPtr &r) {
                                           return r->reduction.kind == ReduceKind::Sum ||
@@ -1805,10 +1604,6 @@ std::uint64_t reordered_terms(const KernelPlan &plan, size_t index) {
 }
 
 CudaScatterChunks cuda_scatter_chunks(const IOp &scatter) {
-  // At most 512 columns, 16 registers a lane. On an RTX 3060 Ti the gradient
-  // of a [50257, 768] gather with 1024 ids took 0.42 ms as two chunks a row
-  // and 0.75 ms as three of 256, and 2^20-element tables of rows from 1024 to
-  // 262144 wide with 16 ids ran 16-26% slower in chunks of 1024 than of 256.
   constexpr std::uint64_t max_columns = 512;
   const auto &shape = scatter.shape;
   const auto axis = shape.begin() + scatter.axis + 1;

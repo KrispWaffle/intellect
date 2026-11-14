@@ -67,6 +67,6 @@ private:
   double start_us = 0;
 };
 
-} // namespace viz
+}
 
 #endif

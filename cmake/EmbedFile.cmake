@@ -1,5 +1,3 @@
-# Writes INPUT as a C++ byte array named NAME into the header OUTPUT.
-# Usage: cmake -DINPUT=file -DOUTPUT=header.hpp -DNAME=symbol -P EmbedFile.cmake
 # A byte array rather than a string literal, because MSVC limits literal size.
 foreach(variable INPUT OUTPUT NAME)
     if(NOT DEFINED ${variable})
@@ -18,7 +16,6 @@ cmake_path(GET INPUT FILENAME input_name)
 
 set(header "// Generated from ${input_name} by cmake/EmbedFile.cmake; do not edit.\n")
 string(APPEND header "#pragma once\n\nstatic const unsigned char ${NAME}[] = {\n${bytes}\n};\n")
-# Only touch OUTPUT when it changes, so dependents do not rebuild needlessly.
 file(WRITE "${OUTPUT}.tmp" "${header}")
 file(COPY_FILE "${OUTPUT}.tmp" "${OUTPUT}" ONLY_IF_DIFFERENT)
 file(REMOVE "${OUTPUT}.tmp")

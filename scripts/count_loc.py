@@ -29,9 +29,6 @@ LANGUAGES = {
 }
 FILENAMES = {"CMakeLists.txt": "CMake", "Makefile": "Make"}
 
-# Each pattern matches comments (group "comment") and string literals, so that
-# finditer skips comment markers inside strings. Unterminated literals and block
-# comments end at the line or file end instead of swallowing the rest.
 C_SYNTAX = re.compile(r"""
     (?P<comment> //(?:[^\n\\]|\\.)* | /\*.*?(?:\*/|\Z) )
   | \b(?:u8|[uUL])?R"(?P<delim>[^()\\\s]{0,16})\(.*?(?:\)(?P=delim)"|\Z)
@@ -78,7 +75,6 @@ def source_files(paths):
 
 def count_lines(text, syntax):
     """Return (lines, blank, comment, code) counts for one file's text."""
-    # Replace each comment with its newlines so line numbers stay aligned.
     pieces, last = [], 0
     for match in syntax.finditer(text):
         if match.group("comment") is not None:

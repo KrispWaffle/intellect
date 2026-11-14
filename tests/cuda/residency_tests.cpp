@@ -59,14 +59,12 @@ static GeneratedKernel chain() {
   GenerateOptions o{genType::CUDA}; o.optimize = false;
   return generate(v,o);
 }
-// Hardware coverage for the diagnostic API, excluded from GPU-free test runs.
 static void batched_host_launches() {
   ScopedDriverProbe probe;
   auto generated = chain();
   auto kernel = CudaJitKernel::compile(generated);
   auto expected = kernel.run();
   std::vector<float> output(expected.size());
-  // Each batch reads new bytes with the same row sums, so it must upload.
   std::vector<float> input(148, 1.0f);
   for (const auto &b : generated.bindings)
     if (b.role == BufferRole::Input) kernel.bind_input(b.argument_index, std::span<const float>(input));
@@ -498,8 +496,6 @@ static void chaining_and_lifetime() {
 static void numeric_residency(bool retain, bool sharing) {
   auto c = CudaContext::create(); CudaJitOptions o; o.context = c;
   o.reuse_device_buffers = retain; o.reuse_scratch = sharing;
-  // Independent inventory: runs per case, so a case that is renamed, removed or
-  // skipped fails here instead of shrinking the matrix.
   std::map<std::string,size_t> expected;
   for (const char *kind : {"sum","mean","min","max"})
     for (const char *layout : {"suffix","prefix","middle_keepdims"})
@@ -519,7 +515,6 @@ static void numeric_residency(bool retain, bool sharing) {
   };
   for (const auto &test : strict_schedule_cases()) {
     if (!expected.count(test.numeric.name)) continue;
-    // Baseline's scalar stages, then the reduction tile wherever it is legal.
     for (bool tile : {false, true}) {
       auto tensors = host_inputs(test.numeric);
       GenerateOptions scalar{genType::CUDA}; scalar.schedule = ScheduleMode::Baseline;
@@ -539,7 +534,6 @@ static void numeric_residency(bool retain, bool sharing) {
   for (const auto &[name,runs] : expected)
     check(ran[name] == runs,name + " resident runs: " + std::to_string(ran[name]) + " of " + std::to_string(runs));
 }
-// Independent inventory: a renamed or skipped case fails here.
 static void one_output_residency() {
   auto c = CudaContext::create(); CudaJitOptions o; o.context = c;
   std::map<std::string,size_t> expected;
@@ -572,14 +566,12 @@ static void one_output_residency() {
           selected.launches.back().output_numel == 1,name + " Default folds 32 or more terms as a tree");
     const auto want = run(baseline,name + " Baseline");
     equal_bits(want,test.numeric.ref(test.numeric.inputs).values,name + " Baseline host reference");
-    // Default's partition and fusion with the terms back in index order.
     equal_bits(run(strict_sums(selected),name + " strict sums"),want,name + " strict sums versus Baseline");
     const auto got = run(selected,name + " Default");
     check(got.size() == 1 && want.size() == 1,name + " one output");
     if (test.reorder == 0 || !std::isfinite(want[0]))
       equal_bits(got,want,name + " Default versus Baseline");
     else
-      // 4 ulp for the division and epilogue rounding of the moved sum.
       check(std::fabs(double(got[0]) - want[0]) <= test.reorder + 4 * 0x1p-24 * std::fabs(double(want[0])),
             name + " Default within its reordering bound of Baseline");
     ++ran[name];
@@ -654,8 +646,6 @@ static void contexts() {
   }
   check(current_context() == nullptr,"context tests restore empty caller stack");
 }
-// Use the same device allocation for distinct input bindings, including tiled
-// operands. A repeated Tensor operand also exercises one binding loaded twice.
 static void qualified_inputs(bool retain, bool sharing) {
   HostTensor h{{17,17}, std::vector<float>(17 * 17)};
   for (size_t i = 0; i < h.values.size(); ++i) h.values[i] = float(i % 7) - 3.0f;
@@ -670,7 +660,6 @@ static void qualified_inputs(bool retain, bool sharing) {
                     path == 1 || path == 4 ? host_matmul(h,h) :
                     host_reduce(path == 2 ? h : host_binary('+',h,h),ReduceKind::Sum,{1},false);
     auto g = generate(graph,{genType::CUDA});
-    // The tile reads a stored a + b, not a fused prologue.
     if (path == 3) g = kernel_detail::render_plan(unfused(g.plan,genType::CUDA),{genType::CUDA});
     if (path == 1 || path == 4) g = force_test_tiles(std::move(g));
     if (path == 2 || path == 3)
@@ -692,9 +681,6 @@ static void qualified_inputs(bool retain, bool sharing) {
 static std::vector<float> values(const std::shared_ptr<Tensor> &t) {
   return {t->values().begin(), t->values().end()};
 }
-// One host step computes the loss, gradients and updates together, so each
-// array it reads crosses to the GPU at most once per call. The batch and the
-// updated parameters change every call; the learning rate uploads only once.
 static void host_train_step() {
   struct Model {
     std::shared_ptr<Tensor> x = zeros({64,256}), w = zeros({256,4}), b = zeros({4});
@@ -731,8 +717,6 @@ static void host_train_step() {
   }
   check(losses.back() < losses.front(),"host step trains");
   {
-    // The batch download copies the loss, then w's update, then b's: failing
-    // the third follows a successful weight copy.
     Model failing, fresh;
     auto failing_step = failing.sgd.compile(failing.loss,options);
     auto fresh_step = fresh.sgd.compile(fresh.loss,options);

@@ -27,9 +27,7 @@
 //    amount of that step would be. A Local of the whole untransformed output
 //    pads it first where its amount does not divide.
 //  - Seeds, from the schedule without transformations only: the recipe
-//    ScheduleMode::Default gives the stage, then the named builders'. A tile
-//    is several transformations that are slow or illegal one at a time, so a
-//    search that could only add one would not get through them.
+//    ScheduleMode::Default gives the stage, then the named builders'.
 //    C and LLVM matmuls: unroll_flat of 32, 16, 8 and 4 lanes.
 //    CUDA matmuls: shared_tile of 4, 1, 2, 8, 3, 6, 5 and 7 lanes.
 //    CUDA reductions: reduction_tile of 64x32, 64x64, 128x32 and 32x32
@@ -47,14 +45,11 @@
 // bits. Under SumOrder::Reordered a sum or mean may be grouped, a grouped one
 // regrouped or returned to the scalar order, and a row group resized.
 //
-// The order is the order to try them in, since a budget can end a search
-// before the list does. Seeds come first: they are the recipes with
-// measurements behind them, the stage's own recipe before the builders',
-// each builder starting with the arguments Default uses. Then the steps:
-// Share, which completes a tile; Group; Unroll, innermost dimension first;
-// Local, which without a Share only reshapes blocks. Amounts start with the
-// ones the recipe's rules pick. Last the two moves back, which pay off only
-// when the schedule they leave was a mistake.
+// The order is the order to try them in. Seeds come first, the stage's own
+// recipe before the builders', each builder starting with the arguments
+// Default uses. Then the steps: Share; Group; Unroll, innermost dimension
+// first; Local. Amounts start with the ones the recipe's rules pick. Last the
+// two moves back.
 std::vector<StageSchedule>
 schedule_moves(const KernelPlan &plan, size_t stage, genType backend,
                SumOrder sums = SumOrder::Strict,

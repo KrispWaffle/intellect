@@ -97,10 +97,8 @@ class SuitePolicy(unittest.TestCase):
                           "not separated by configuration")
 
     def test_shared_work_dir_needs_a_common_fixture(self):
-        # unit and c share the artifacts through the kernels fixture; jit does not.
         problems = self.broken("jit", command=["prog", "--work-root", "/build/test-artifacts/Debug"])
         self.assertCaught(problems, "shared by c, jit, unit without a common fixture")
-        # The CUDA cache is shared on purpose and is not a work directory.
         self.assertEqual(self.problems(sound()), [])
 
     def test_missing_script_is_reported(self):

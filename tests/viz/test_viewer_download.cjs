@@ -1,5 +1,3 @@
-// Exercises download round trips and profiler selection without a browser.
-// Usage: node test_viewer_download.cjs [viewer.html]
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const path = require('node:path');
@@ -13,14 +11,10 @@ function section(from, to) {
   return html.slice(start, end);
 }
 
-// The tests here and beside this file run sections of the viewer's script, so
-// a syntax error elsewhere in it would pass them all. Parse the whole script.
 const scripts = [...html.matchAll(/<script>([\s\S]*?)<\/script>/g)].map(m => m[1]);
 assert(scripts.length > 0, 'the viewer has a script');
 for (const script of scripts) new vm.Script(script, { filename: 'viewer.html' });
 
-// The theme is chosen in the head. The main script follows the trace, so the
-// frames a browser draws while the trace arrives come before it runs.
 {
   const head = html.slice(0, html.indexOf('<body>'));
   const early = [...head.matchAll(/<script>([\s\S]*?)<\/script>/g)].map(m => m[1]);
@@ -42,8 +36,6 @@ for (const script of scripts) new vm.Script(script, { filename: 'viewer.html' })
   }
   assert.equal(themeFor(() => { throw new Error('blocked'); }, 'dark'), 'dark', 'a browser that blocks storage follows the system');
 
-  // The Theme button's label is the same script's, through CSS: text written
-  // into the button would say "auto" until the main script ran.
   assert(/<button[^>]* id="theme"[^>]*>Theme: <\/button>/.test(html), 'the Theme button names no choice in its markup');
   assert(html.includes('#theme::after { content: var(--theme-choice, "auto"); }'), 'the Theme button draws the choice the head script set');
   assert.equal(paintedFor(() => 'dark', 'light').label, '"dark"', 'the button says dark from the first frame');
@@ -56,7 +48,6 @@ const savedPage = {
   querySelector: () => traceSlot,
   get outerHTML() { return `<html><script id="trace" type="application/json">${traceSlot.textContent}</script></html>`; },
 };
-// Enough of an element for showSource: attributes, dataset and children.
 function element() {
   const attributes = {};
   return {
@@ -87,16 +78,16 @@ const context = vm.createContext({
   },
   setTimeout: callback => cleanup.push(callback),
 });
-const code = section('// ---------------------------------------------------------------- trace',
-                     '// ---------------------------------------------------------------- state') +
+const code = section('let T = null;',
+                     'const S = {') +
   section('const S = {', 'function writeHash') +
   section('function fmtUs', 'function fmtBytes') +
-  section('// What the recorder noted about the run', 'function showRun') +
+  section('function runFacts(', 'function showRun') +
   section('const compareKey', 'function diffBox') + section('function lineDiff', 'function rewriteCard') +
-  section('function previousGraph', '// What a rewrite changed') +
-  section('// A reshape\'s or an expand\'s argument', '// Appends now') + section('// The stages of a partition or schedule step as code', '// A step') +
-  section('// A line of the linearized IR as the viewer writes it', 'function visibleRoots') +
-  section('// The plans a schedule search measured, once each', 'function renderSearch') +
+  section('function previousGraph', 'function rewriteDiff(') +
+  section('const SHAPE_ARG =', 'function appendMarked(') + section('function stageCode(', 'function stageListing(') +
+  section('const linearText =', 'function visibleRoots') +
+  section('function searchPlans(', 'function renderSearch') +
   section('function load(trace)', 'function openFile') +
   '\n({ load, downloadViewer, parseTraceText, mergeChunk, showSource, runFacts, matchKernels, sourceOf, scheduleOf, diffHunks, changeText, graphCode, baseGraph, stageCode, basePartition, codeHits, matchesFilter, searchPlans, searchBatches, S })';
 const { load, downloadViewer, parseTraceText, mergeChunk, showSource, runFacts, matchKernels, sourceOf, scheduleOf, diffHunks, changeText, graphCode, baseGraph, stageCode, basePartition, codeHits, matchesFilter, searchPlans, searchBatches, S } =
@@ -147,7 +138,6 @@ async function download(expected) {
   assert.equal(prof.view, 'timeline', 'traces without profiles use Timeline');
   await download(next);
 
-  // The source pill, and the name as a link back to a relay's runs.
   const pill = elements['#source'], brand = elements['#brand'];
   showSource('remote', 'K7F2-29QX');
   assert.equal(pill.hidden, false);
@@ -173,7 +163,6 @@ async function download(expected) {
   assert(!('state' in pill.dataset), 'a finished run is not marked');
   assert.deepEqual(pill.children.map(c => c.text || c), ['remote', 'K7F2-29QX']);
 
-  // A live run's chunks add up to its trace.
   const run = [
     { version: 1, now: 10, dropped_events: 0, kernels: [{ id: 1, name: 'a' }, { id: 2, name: 'b' }], events: [{ ts: 0 }],
       metrics: { loss: { stride: 1, steps: 2, from: 0, points: [[1, 0.9], [2, 0.5]] } },
@@ -181,7 +170,6 @@ async function download(expected) {
         { cat: 'run', lane: 'CPU', kernel: 1, count: 3, total: 30, min: 5, max: 15, end: 2100, bins: [[0, 2, 20, 15], [2, 1, 10, 10]] }] },
     { version: 1, now: 20, dropped_events: 3, kernels: [{ id: 1, name: 'a', compiled_ids: [7] }, { id: 3, name: 'c' }],
       events: [{ ts: 12 }, { ts: 15 }], profile: [{ id: 7 }],
-      // The last bucket of "loss" comes again with its final value, and a new one follows.
       metrics: { loss: { stride: 1, steps: 3, from: 1, points: [[2, 0.7], [3, null]] }, accuracy: { stride: 1, steps: 1, from: 0, points: [[3, 0.5]] } },
       bin_us: 1000, event_count: 3, rollups: [
         { cat: 'run', lane: 'CPU', kernel: 1, count: 5, total: 52, min: 5, max: 15, end: 3300, bins: [[2, 2, 20, 10], [3, 1, 12, 12]] },
@@ -196,27 +184,22 @@ async function download(expected) {
       { cat: 'run', lane: 'CPU', kernel: 1, count: 5, total: 52, min: 5, max: 15, end: 3300, bins: [[0, 2, 20, 15], [2, 2, 20, 10], [3, 1, 12, 12]] },
       { cat: 'scope', lane: 'host', label: 'step', count: 1, total: 9, min: 9, max: 9, end: 9, bins: [[0, 1, 9, 9]] }],
   }, 'a kernel sent again replaces itself in place; events append; a metric and a rollup take their changed buckets and bins');
-  // prepare() summarizes each metric; a value that was not finite is skipped.
   load(JSON.parse(JSON.stringify(run)));
   const series = Object.fromEntries(vm.runInContext('T', context).series.map(s => [s.name, s]));
   assert.deepEqual([series.loss.min, series.loss.max, series.loss.minAt, series.loss.first, series.loss.last, series.loss.bad],
     [0.7, 0.9, 1, 0.9, 0.7, 1]);
   assert.deepEqual([series.accuracy.buckets.length, series.accuracy.min], [1, 0.5]);
-  // Totals come from the rollups, which count every event: five runs, though the trace lists none of them one by one.
   const merged = vm.runInContext('T', context);
   assert.deepEqual([merged.kernels[0].runCount, merged.kernels[0].runTotal, merged.kernels[0].runMax, merged.kernels[0].runMean],
     [5, 52, 15, 10.4]);
   assert.equal(merged.rollups.find(r => r.cat === 'scope').name, 'step');
-  // Wider bins: a chunk then brings every bin again, and the old ones go.
   mergeChunk(run, { bin_us: 2000, event_count: 6, rollups: [
     { cat: 'run', lane: 'CPU', kernel: 1, count: 6, total: 60, min: 5, max: 15, end: 5000, bins: [[0, 2, 20, 15], [1, 3, 32, 12], [2, 1, 8, 8]] }] });
   assert.deepEqual(JSON.parse(JSON.stringify(run.rollups.map(r => r.bins))), [[[0, 2, 20, 15], [1, 3, 32, 12], [2, 1, 8, 8]], []]);
-  // Wide buckets of a metric: mean, lowest, highest and steps that were not finite.
   mergeChunk(run, { metrics: { loss: { stride: 2, steps: 5, from: 0, points: [[1, 0.8, 0.7, 0.9, 0], [3, 0.4, 0.4, 0.4, 1], [5, 0.3, 0.3, 0.3, 0]] } } });
   load(JSON.parse(JSON.stringify(run)));
   const wide = vm.runInContext('T', context).series.find(s => s.name === 'loss');
   assert.deepEqual([wide.stride, wide.steps, wide.min, wide.minAt, wide.max, wide.first, wide.last, wide.bad], [2, 5, 0.3, 4, 0.9, 0.8, 0.3, 1]);
-  // Steps per second come from when a loss's buckets began; the last bucket has no end, so no rate.
   load({ version: 1, kernels: [], events: [], metrics: {
     loss: { kind: 'loss', stride: 2, steps: 8, from: 0, points: [[0, 1, 1, 1, 0], [1e6, 1, 1, 1, 0], [1.5e6, 1, 1, 1, 0], [3.5e6, 1, 1, 1, 0]] },
     accuracy: { kind: 'value', stride: 1, steps: 2, from: 0, points: [[1, 0.5], [2, 0.6]] },
@@ -227,7 +210,6 @@ async function download(expected) {
     ['accuracy', 'value'], ['host memory (MiB)', 'sample']], 'a loss is followed by its rate; the program\'s own metrics have none');
   assert.deepEqual(shown[1].buckets.map(b => b.mean), [2, 4, 1], 'two steps in 1 s, in 0.5 s and in 2 s');
   assert.deepEqual([shown[1].stride, shown[1].min, shown[1].max, shown[1].last], [2, 1, 4, 1]);
-  // A schedule search: plans count once, and each batch compares against its own requested plan.
   const plan = (schedules, ms, kept) => ({ schedules, ms, ...(kept ? { kept: true } : {}) });
   const search = { done: true, batches: [
     { round: 1, stage: 0, plans: [plan(['scalar'], 10), plan(['unroll 4'], 4, true), plan(['unroll 8'], null)] },
@@ -240,13 +222,11 @@ async function download(expected) {
     'a change is against the requested plan of the same batch, though the second batch ran twice as slow');
   const flat = JSON.parse(JSON.stringify(searchBatches({ done: true, batches: [{ round: 1, stage: 0, plans: [plan(['scalar'], 10, true), plan(['unroll 4'], 9.9)] }] })));
   assert.deepEqual(flat[0].plans.map(p => p.result), ['selected', 'dropped'], 'a gain under 2% keeps the requested plan');
-  // The step and its merge: a chunk brings a search whole.
   const live1 = [{ kernels: [{ id: 1, name: 'k', steps: [], compiled_ids: [] }], events: [], searches: [{ id: 1, kernel: 1, done: false, batches: [search.batches[0]] }] },
     { searches: [{ ...search, id: 1, kernel: 1 }] }].reduce(mergeChunk, { kernels: [], events: [] });
   load(JSON.parse(JSON.stringify(live1)));
   const stepped = vm.runInContext('T', context).kernels[0].steps;
   assert.deepEqual([stepped.length, stepped[0].kind, stepped[0].search.batches.length], [1, 'search', 2]);
-  // The filter finds text in generated source and linearized IR, by step and line.
   const searched = { search: '7 relu c add', steps: [
     { kind: 'graph', name: 'tensor graph', nodes: [] },
     { kind: 'linear', name: 'linearized IR', lines: [{ id: 0, op: 'DEFINE_GLOBAL', arg: 0, src: [] }, { id: 4, op: 'MAX', src: [2, 3] }, { id: 5, op: 'STORE', src: [0, 4] }] },
@@ -258,7 +238,6 @@ async function download(expected) {
   assert.deepEqual([hits('v'), hits('nothing like it')], [[], []], 'one character is too little to search code for');
   assert.deepEqual([matchesFilter(searched, 'relu'), matchesFilter(searched, 'fmaxf'), matchesFilter(searched, 'sqrt')], [true, true, false],
     'the filter keeps a kernel named by the text or with it in its code');
-  // A graph as code: a line per node, sources first, named by IR id; a rewrite's lines line up with the graph before it.
   const graphed = { nodes: [
     { op: 'ARRAY', shape: [2, 3], id: 14, src: [] }, { op: 'CONST', arg: '0.5', shape: [], id: 22, src: [] },
     { op: 'ADD', shape: [], id: 23, src: [1, 1] }, { op: 'MUL', shape: [2, 3], id: 25, src: [0, 2] },
@@ -276,7 +255,6 @@ async function download(expected) {
   assert.deepEqual(JSON.parse(JSON.stringify(graphCode(graphed, { nodes: [0, 8, 6, 7] }))).map(line => line.text.replace(/ +\/\//, ' //')),
     ['%14 = ARRAY() // [2,3]', '%14.2 = BUFFER(buf0) // [2,3]', 'S0 = STAGE(%14, S0 scalar) // [2,3]', 'n7 = RESHAPE(%14, [6]) // [6]'],
     'a second node with an IR id is told apart; a stage is named by its number; a node without an id by its place; a reshape takes its shape as its argument');
-  // What a line is drawn from: its sources as node ids to link, its argument, its shape, and the gap that puts the shape where the text has it.
   const drawn = JSON.parse(JSON.stringify(graphCode(graphed, { nodes: [0, 1, 2, 3] })));
   assert.deepEqual(drawn[3], { id: 3, name: '%25', op: 'MUL', tint: 'MUL', srcs: [{ id: 0, name: '%14' }, { id: 2, name: '%23' }], arg: '', shape: '[2,3]', pad: 13,
     text: pad('%25 = MUL(%14, %23)') + '[2,3]' });
@@ -285,7 +263,6 @@ async function download(expected) {
   for (const line of drawn)
     assert.equal(`${line.name} = ${line.op}(${[...line.srcs.map(src => src.name), ...(line.arg ? [line.arg] : [])].join(', ')})${' '.repeat(line.pad)}// ${line.shape}`, line.text,
       'a line drawn from its parts reads as its text');
-  // What a step's code is compared with: lowering against the Tensor graph, a rewrite against the graph before it.
   const passes = { steps: [
     { kind: 'graph', name: 'tensor graph', root: 3, nodes: [0, 1, 2, 3] }, { kind: 'graph', name: 'lowered', root: 3, nodes: [0, 1, 2, 3] },
     { kind: 'rewrite', name: 'const_fold', root: 5, nodes: [0, 4, 5] }, { kind: 'rewrite', name: 'const_fold', nodes: [] },
@@ -293,7 +270,6 @@ async function download(expected) {
   assert.deepEqual(passes.steps.map(st => passes.steps.indexOf(baseGraph(passes, st))), [-1, 0, 1, -1, -1, -1],
     'lowering is compared with the Tensor graph, a rewrite with the graph before it, and a rewrite without a snapshot or any other step with nothing');
   assert.equal(baseGraph({ steps: [passes.steps[1]] }, passes.steps[1]), null, 'a program stage has no Tensor graph to compare with');
-  // Stages as code: a stage is named by the value it stores, so the stage fusion left alone keeps its line.
   const planned = { nodes: [
     { op: 'ARRAY', shape: [8, 4], id: 1, src: [] }, { op: 'MATMUL', shape: [8, 2], id: 4, src: [0, 0] },
     { op: 'ADD', shape: [8, 2], id: 5, src: [1, 0] }, { op: 'REDUCE', arg: 'Sum axes=[1]', shape: [8], id: 6, src: [2] }] };
@@ -306,13 +282,11 @@ async function download(expected) {
   assert.deepEqual(stageLines(fused), ['%5 = STAGE(MATMUL %4, ADD %5) // [8,2]', '%6 = STAGE(REDUCE %6) // [8]'],
     'a fused stage lists its nodes in graph order; the stage after it has another number and the same line; a stage without a value has none');
   assert.deepEqual(stageCode(planned, fused).map(line => line.value), [2, 3], 'a line carries the node its stage stores');
-  // What fusion's stages are compared with: the planner's first partition, for a kernel's schedule and a program's stages.
   const ran = { kind: 'partition', name: 'stages', nodes: [0, 1, 2, 3], stages: [] }, drawn0 = { kind: 'graph', name: 'program graph', nodes: [] };
   assert.deepEqual([unfused, fused, ran, drawn0].map(st => basePartition({ steps: [drawn0, unfused, fused, ran] }, st)), [null, unfused, unfused, null]);
   assert.equal(basePartition({ steps: [fused] }, fused), null, 'a program stage, planned alone, has no partition to compare with');
   assert.deepEqual(JSON.parse(JSON.stringify(stageCode(planned, fused)[0].srcs)), [{ id: 1, op: 'MATMUL', name: '%4' }, { id: 2, op: 'ADD', name: '%5' }],
     'and the nodes it computes, each with its op, to colour and link');
-  // Comparing two runs: kernels pair by path, what they compute, backend and shape, in order.
   const entry = (id, title, shape, extra = {}) => ({ id, title, path: 'train', backend: 'C', shape, steps: [], ...extra });
   const mine = [entry(1, 'matmul', [4, 4]), entry(2, 'matmul', [4, 4]), entry(3, 'add', [4]), entry(9, 'S0 x', [1], { derived: true }),
     entry(4, 'kernel_stage_7_exp_4', [4], { summary: 'exp_4' })];
@@ -327,7 +301,6 @@ async function download(expected) {
     [['…', 5], [' ', 'f'], ['-', 'g'], ['+', 'X'], [' ', 'h']], 'a diff keeps its changes, the lines around them, and how many it left out');
   assert.deepEqual([changeText(90, 100), changeText(110, 100), changeText(100, 100), changeText(5, 0), changeText(null, 100)],
     ['▼ 10.0%', '▲ 10.0%', 'same', '–', '–']);
-  // Checked values: a chunk brings an entry as it stands; the first to hold a value not finite is where it began.
   const checked = [
     { kernels: [{ id: 1, name: 'mul', steps: [], compiled_ids: [] }, { id: 2, name: 'log', steps: [], compiled_ids: [] }], events: [],
       values: [{ kernel: 1, checks: 1, bad: 0, min: 1, max: 2, mean: 1.5 }, { name: 'weights', checks: 1, bad: 0, min: 0, max: 1, mean: 0.5 }] },
@@ -339,7 +312,6 @@ async function download(expected) {
   const seen = vm.runInContext('T', context);
   assert.deepEqual([seen.firstBad.label, seen.kernels[0].badValues, seen.kernels[1].badValues, seen.kernels[1].values.checks],
     ['#2 log', true, true, 2], 'the log kernel was first, though the mul kernel is listed first');
-  // Run details: a chunk replaces them whole, and the run's end reads from them and the relay's state.
   assert.equal(elements['#run-info'].hidden, true, 'a trace without run details has no Run button');
   const started = { started: 1794634849, command: 'intellect train.cpp --viz', host: 'box', commit: 'feae785b0c647323999b961b4e0c5c15b74362ed',
     branch: 'main', version: '0.4.0', built_with: 'GCC 13.3.0', devices: { CPU: 'Some CPU' } };
@@ -353,7 +325,6 @@ async function download(expected) {
   assert.equal(Object.fromEntries(runFacts({ now: 2e6, run: started }, 'live')).Duration, '2.00 s · still running');
   assert.equal(Object.fromEntries(runFacts({ now: 2e6, run: started }, 'stopped')).Duration, '2.00 s · stopped without finishing');
   assert.equal(Object.fromEntries(runFacts({ now: 2e6, run: started }, null)).Duration, '2.00 s · not finished when this was saved');
-  // A trace recorded before rollups gets them from its events.
   load({ version: 1, kernels: [{ id: 1, name: 'a', steps: [], compiled_ids: [] }], events: [
     { cat: 'run', lane: 'CPU', kernel: 1, ts: 100, dur: 300 }, { cat: 'run', lane: 'CPU', kernel: 1, ts: 900, dur: 400, details: { execution: 2 } },
     { cat: 'scope', lane: 'host', label: 'all', ts: 0, dur: 600000 }] });

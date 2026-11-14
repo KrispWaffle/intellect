@@ -152,7 +152,6 @@ namespace gpt2
             end = run(j, [](unsigned char x) { return !space(x) && !letter_or_non_ascii(x) && !digit(x); });
           else
           {
-            // Whitespace: leave the last character of a run for the next word.
             end = run(i, space);
             if (end < s.size() && end - i > 1)
               --end;
@@ -196,8 +195,6 @@ namespace gpt2
     }
   };
 
-  // One of the top_k most likely tokens, drawn with weights exp(logit / temperature);
-  // the most likely one when temperature is 0.
   inline int sample(const std::vector<float> &logits, float temperature, int top_k, std::mt19937 &rng)
   {
     std::vector<int> order(logits.size());
@@ -275,6 +272,6 @@ namespace gpt2
     auto final = gather(norm(h, "ln_f"), last);
     return matmul(final, transpose(wte));
   }
-} // namespace gpt2
+}
 
 #endif

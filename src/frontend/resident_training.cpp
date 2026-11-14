@@ -22,10 +22,8 @@ struct ResidentLease {
   }
   ~ResidentLease() noexcept { state->release_resident(); }
 };
-} // namespace
+}
 
-// A resident jit() of the step, plus the optimizer metadata that must match
-// the state it holds.
 struct ResidentTrainStep::Impl {
   detail::TrainingRecipe recipe;
   ResidentLease lease;
@@ -34,7 +32,6 @@ struct ResidentTrainStep::Impl {
   Device selected_device;
   ResidentProgramInfo summary;
   std::uint64_t first_id = 0, last_id = 0;
-  // The viz metric the loss is recorded under, named at the first traced call.
   std::string loss_series;
 
   Impl(detail::TrainingRecipe prepared, const CompileOptions &options)
@@ -48,8 +45,6 @@ struct ResidentTrainStep::Impl {
         invalid("optimizer state byte count overflows");
       summary.state_bytes += bytes;
     }
-    // Compiles and uploads the host checkpoint now, as the session's contract
-    // promises, rather than on the first step.
     const auto before = source_capture::last_id;
     function.compile({});
     first_id = before + 1;
@@ -64,7 +59,6 @@ struct ResidentTrainStep::Impl {
   void upload_state() {
     lease.state->check_resident();
     function.upload_state();
-    // Only after the upload: the metadata must describe the state it holds.
     lease.state->restore_host_checkpoint();
   }
 
@@ -127,7 +121,6 @@ const CudaGraphInfo &ResidentTrainStep::cuda_graphs() const {
 ResidentTrainStep compile_resident(Optimizer &optimizer, const TensorPtr &loss,
                                    const CompileOptions &options, std::source_location where) {
   source_capture::Site site(where);
-  // Reject unusable options before building the gradient graph.
   program_detail::generate_options(options);
   if (options.device && options.device->kind() == Device::Kind::WebGPU)
     invalid("resident training needs C on the CPU or CUDA");
@@ -139,4 +132,4 @@ ResidentTrainStep compile_resident(Optimizer &optimizer, const TensorPtr &loss,
   detail::recipe_compiled(impl->recipe);
   return ResidentTrainStep(std::move(impl));
 }
-} // namespace nn
+}

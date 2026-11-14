@@ -1,6 +1,3 @@
-// Checks how the viewer opens program stages as child entries and merges
-// identical ones, on synthetic traces and on a trace the `viz` test wrote.
-// Usage: node test_viewer_stages.cjs TRACE.json [viewer.html]
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const path = require('node:path');
@@ -20,10 +17,10 @@ let redraws = 0;
 const context = vm.createContext({ location, URLSearchParams, prof: {},
   shapeText: shape => '[' + (shape || []).join(',') + ']', renderSidebar() { redraws++; }, renderStep() {},
   updateSidebarSteps() {} });
-const code = section('// ---------------------------------------------------------------- trace',
-                     '// ---------------------------------------------------------------- state') +
+const code = section('let T = null;',
+                     'const S = {') +
   section('const S = {', 'function writeHash') +
-  section('function selectKernel', '// ---------------------------------------------------------------- sidebar') +
+  section('function selectKernel', 'function stepLabel(') +
   '\n({ prepare, S, readHash, visibleKernels, visibleRoots, visibleGroups, clickCard, selectKernel, selectStep, setTrace: t => { T = t; } })';
 const { prepare, S, readHash, visibleKernels, visibleRoots, visibleGroups, clickCard, selectKernel, selectStep, setTrace } =
   vm.runInContext(code, context);
@@ -31,8 +28,6 @@ const copy = value => JSON.parse(JSON.stringify(value));
 // Values the viewer builds come from the vm's realm; compare them as data.
 const eq = (actual, expected, message) => assert.deepEqual(copy(actual), expected, message);
 
-// S0 = exp(x * 2) and S1 = exp(y * 2) are the same code on other buffers;
-// S2 adds them into the output.
 const source = [
   '__device__ float twice(float v) {',
   '  return v * 2.0f;',
@@ -103,7 +98,6 @@ eq(groupsOf(parent), [[0, 1], [2]], 'stages with the same code on other buffers 
 eq(parent.groups.map(g => g.label), ['exp_4x8', 'add_4x8'], 'groups are labeled by summary');
 assert.equal(trace.recorded, 1, 'derived children are not counted as recorded kernels');
 
-// Each mutation makes S1 differ from S0 in one way the key must see.
 function split(what, mutate) {
   const t = copy(layers);
   mutate(t, t.steps[1].stages[1]);
@@ -132,7 +126,6 @@ const reads = (s0, s1) => (t, r) => {
 split('x*x against x*y', reads([0, 4], [4, 4]));
 const xy = prepare({ kernels: [(t => { reads([0, 4], [4, 0])(t, t.steps[1].stages[1]); return t; })(copy(layers))], events: [] }).kernels[0];
 eq(groupsOf(xy), [[0, 1], [2]], 'x*y and y*x read two values each and merge');
-// Both read x and y; only which one the product reads again differs.
 const wiring = again => (t, r) => {
   const sub0 = t.nodes.push(node('SUB', [0, 4])) - 1, mul0 = t.nodes.push(node('MUL', [sub0, 0])) - 1;
   const sub1 = t.nodes.push(node('SUB', [0, 4])) - 1, mul1 = t.nodes.push(node('MUL', [sub1, again])) - 1;
@@ -205,7 +198,6 @@ location.hash = '#k=7.9&s=0';
 readHash();
 assert.equal(S.kernel, 0, 'an unknown id falls back to the first entry');
 
-// Closing a card hides its steps and stages in the list and keeps the selection.
 const at = () => [S.kernel, S.step, S.closed];
 selectKernel(parent.index, 1);
 redraws = 0;
@@ -232,12 +224,10 @@ eq(at(), [1, 0, false], 'a click on another card selects and opens it');
 setTrace(trace);
 S.kernel = 0; S.step = 0;
 
-// A program graph is a forest, so its output, the last stage, can sit left of
-// its rightmost node; a readable fit still opens with the output on screen.
 const { graph, layoutGraph } = vm.runInContext(
-  section('const graph = {', '// ---------------------------------------------------------------- layout') +
-  section('// ---------------------------------------------------------------- layout',
-          '// ---------------------------------------------------------------- linear IR') +
+  section('const graph = {', 'function basisPath(') +
+  section('function basisPath(',
+          'function renderLinear(') +
   '\n({ graph, layoutGraph })', context);
 const chain = Array.from({ length: 10 }, (_, i) => ({ id: i, w: 120, h: 38, src: i ? [i - 1] : [] }));
 const forest = layoutGraph([...chain, { id: 10, w: 120, h: 38, src: [] }, { id: 11, w: 120, h: 38, src: [10] }]);
@@ -264,8 +254,6 @@ for (const g of programGroups) {
   const texts = g.members.map(c => sourceOf(c).split(c.name).join('NAME'));
   assert(texts.every(t => t === texts[0]), `program stages ${g.members.map(c => c.name)} merge with identical source`);
 }
-// A derived excerpt's body, past its signature, with numbered identifiers
-// (tmp26, scratch3, tmp30_bits) renamed by first appearance.
 function body(c) {
   const names = new Map();
   const rename = id => names.get(id) || names.set(id, '#' + names.size).get(id);

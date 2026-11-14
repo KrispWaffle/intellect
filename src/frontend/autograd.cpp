@@ -10,7 +10,6 @@
 namespace {
 using TensorPtr = std::shared_ptr<Tensor>;
 
-// Sums g over the axes that broadcasting added or stretched.
 TensorPtr fit(TensorPtr g, const std::vector<int> &shape) {
   if (g->shape == shape)
     return g;
@@ -35,21 +34,16 @@ TensorPtr fit(TensorPtr g, const std::vector<int> &shape) {
   return g;
 }
 
-// The reduction result with its reduced axes kept as 1.
 TensorPtr keep_axes(const TensorPtr &t, const std::vector<int> &kept) {
   return t->numel() == 1 ? t : reshape(t, kept);
 }
 
-// The source-shaped gradient of a SLICE: g[c] at starts + steps * c on each
-// axis, +0 elsewhere.
 TensorPtr unslice(TensorPtr g, const std::vector<int> &starts, const std::vector<int> &steps,
                   const std::vector<int> &shape) {
   std::vector<std::pair<int, int>> widths;
   for (size_t d = 0; d < shape.size(); d++) {
     int count = g->shape[d];
     if (count > 1 && steps[d] > 1) {
-      // step - 1 zeros after each element: [count, 1] padded to [count, step]
-      // reads as [count * step], then the zeros past the source are dropped.
       auto split = g->shape;
       split.insert(split.begin() + static_cast<long>(d) + 1, 1);
       std::vector<std::pair<int, int>> spread(split.size(), {0, 0});
@@ -65,7 +59,6 @@ TensorPtr unslice(TensorPtr g, const std::vector<int> &starts, const std::vector
   return pad(g, widths);
 }
 
-// The source-shaped gradient of a PAD: g without the fill.
 TensorPtr unpad(TensorPtr g, const std::vector<int> &starts, const std::vector<int> &shape) {
   for (size_t d = 0; d < shape.size(); d++)
     g = slice(g, static_cast<int>(d), starts[d], starts[d] + shape[d]);
@@ -90,7 +83,6 @@ std::vector<Tensor *> topological_order(const TensorPtr &root) {
     if (!visiting.insert(t).second)
       throw std::invalid_argument("gradients: Tensor graph has a cycle");
     stack.push_back({t, true});
-    // A detached expression is a leaf for differentiation, not for lowering.
     if (t->op == Op::DETACH)
       continue;
     for (auto it = t->src.rbegin(); it != t->src.rend(); ++it) {
@@ -103,7 +95,7 @@ std::vector<Tensor *> topological_order(const TensorPtr &root) {
   }
   return order;
 }
-} // namespace
+}
 
 std::vector<TensorPtr> gradients(const TensorPtr &output,
                                  const std::vector<TensorPtr> &parameters) {
@@ -123,7 +115,6 @@ std::vector<TensorPtr> gradients(const TensorPtr &output,
   std::unordered_set<const Tensor *> needs;
   for (Tensor *t : order) {
     bool need = wanted.count(t) > 0;
-    // The source may also be reachable along a differentiable path.
     if (t->op != Op::DETACH)
       for (const auto &s : t->src)
         need = need || needs.count(s.get());
@@ -174,7 +165,6 @@ std::vector<TensorPtr> gradients(const TensorPtr &output,
       break;
     case Op::MAXIMUM:
     case Op::MINIMUM: {
-      // 1 where the lhs was selected; ties and NaN rhs select the rhs.
       auto lhs = t->op == Op::MAXIMUM ? less(b, a) : less(a, b);
       contribute(a, where(lhs, g, tensor(0.0f)));
       contribute(b, where(lhs, tensor(0.0f), g));

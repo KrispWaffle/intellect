@@ -24,7 +24,6 @@ public:
         for (auto mode : {ScheduleMode::Baseline, ScheduleMode::Default}) {
           auto generated = CudaDivisionCases::division(divisor, optimize, mode);
           arithmetic(generated.source, divisor.multiply, divisor.name);
-          // The low-level emitter must use the same rule as plan-aware generation.
           Linearizer lin;
           lin.linearize(generated.plan, genType::CUDA);
           arithmetic(CodegenCUDA().generate(lin), divisor.multiply,
@@ -148,14 +147,11 @@ static void reduction_sources() {
       GenerateOptions options{genType::CUDA};
       options.optimize = optimize; options.schedule = mode; options.kernel_name = "r";
       auto base = generate(c.numeric.build(inputs), options);
-      // The comparisons below are against scalar reduction source.
       scalar_reductions(base);
       auto g = base;
       size_t forced = force_test_schedule(g, tile);
       input_qualifiers(g);
       size_t expected = c.cuda_tiles;
-      // The independent corpus inventory describes Baseline. Default can
-      // fuse prologues and epilogues, which the tile does not take.
       for (const auto &actual : base.plan.stages)
         if (actual.compute && actual.compute->op == Op::REDUCE) {
           auto stage = actual;
@@ -192,8 +188,6 @@ static void reduction_sources() {
               body.find("__shfl") == std::string::npos, name + " no fused or reassociated arithmetic");
         ++tiled;
         check(body.find("extern __shared__ float shared[]") != std::string::npos, name + " dynamic tile");
-        // One barrier after a chunk's copies and one after its steps, for
-        // the loop over whole chunks of 32 terms and for a last short chunk.
         const auto &reduce = *launched[i]->compute;
         const int terms = reduction_size(reduce.src[0]->shape, reduce.reduction.axes);
         check(occurrences(body, "__syncthreads();") == 2u * ((terms >= 32) + (terms % 32 != 0)),
@@ -204,9 +198,6 @@ static void reduction_sources() {
     }
   check(tiled > 50, "reduction sources exercised");
 }
-// A row stage sums across the block, each thread from +0 over its strided
-// columns, and folds min/max across the block with the exact tree combine. It
-// keeps every thread on the path to each barrier.
 static void row_sources() {
   auto ramp = [](std::vector<int> shape) {
     std::vector<float> values(checked_numel(shape));
@@ -234,7 +225,6 @@ static void row_sources() {
             body.find("__shared__ float row_stats[" + std::to_string(sums + selections) + "];") !=
                 std::string::npos, name + " static row buffers");
       const size_t block_folds = sums + selections;
-      // Two barriers per reduction, plus the combine's own past one warp.
       check(occurrences(body, "__syncthreads();") ==
                 2 * (sums + selections) + (threads > 32 ? block_folds : 0), name + " barriers");
       check(occurrences(body, "__shared__ float tree_value[") == (threads > 32 ? block_folds : 0),
@@ -251,7 +241,6 @@ static void row_sources() {
       check(occurrences(body, "acc = __fadd_rn(acc, row_terms[j]);") == sums &&
             occurrences(body, "float acc = __uint_as_float(0u);") == sums, name + " sums from +0");
       if (label == "norm") {
-        // Mean divides by its count exactly as the scalar stage does.
         const char *division = columns == 32   ? "__fmul_rn(acc, __uint_as_float(0x3d000000u))"
                                : columns == 64 ? "__fmul_rn(acc, __uint_as_float(0x3c800000u))"
                                                : "__fdiv_rn(acc, __uint_as_float(0x42040000u))";
@@ -264,9 +253,6 @@ static void row_sources() {
     }
   }
 }
-// row_group's elementwise inventory, probed with every Op value over a row sum,
-// must equal the ops of one generated row group. An op that the row predicate
-// starts accepting fails here until a case below makes a row stage render it.
 static void row_elementwise_ops() {
   auto node = [](Op op, std::vector<IOpPtr> sources, std::vector<int> shape) {
     auto n = std::make_shared<IOp>();
@@ -339,7 +325,6 @@ int main() {
       rejects([&]{ validate_stages(bad,"test"); },"missing read buffer"); }
     { auto bad=stages(); bad.stage_specs.clear();
       rejects([&]{ validate_stages(bad,"test"); },"missing stages"); }
-    // Reclassifying an input as scratch leaves its first LOAD without a producer.
     { auto bad=stages(); bad.buffer_specs[0].role=BufferRole::Scratch;
       rejects([&]{ validate_stages(bad,"test"); },"scratch before producer"); }
     { auto bad=stages(); IOpPtr future;
@@ -362,7 +347,6 @@ int main() {
     GenerateOptions options{genType::CUDA};
     auto generated=generate(tensor(2.0f),options);
     check(generated.backend==genType::CUDA && generated.launches.size()==1,"CUDA selection");
-    // Shape-only IR avoids allocating INT_MAX host elements.
     ComputationGraph huge_graph; Linearizer huge; huge.linearize(huge_graph.lower(tensor(1.0f)));
     huge.buffer_specs.back().shape={INT_MAX};
     auto &huge_stage=huge.stage_specs[0];

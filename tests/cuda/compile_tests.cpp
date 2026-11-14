@@ -75,7 +75,6 @@ int main(int argc, char **argv) {
     size_t shared = 0;
     std::vector<NumericCase> reductions;
     for (auto &c : strict_schedule_cases()) reductions.push_back(std::move(c.numeric));
-    // The strict cases must reach each forced path on their own, as under --schedule-only.
     const size_t strict = reductions.size();
     if (!schedule_only) for (auto &c : numeric_cases()) reductions.push_back(std::move(c));
     {
@@ -104,8 +103,6 @@ int main(int argc, char **argv) {
       if (!strict_entries)
         throw std::runtime_error("no tiled reductions compiled for strict cases");
     }
-    // 32-thread blocks of the scalar path, as Default plans them, with and
-    // without a fused epilogue.
     size_t blocks = 0;
     for (const auto &[shape, axis] : {std::pair{std::vector<int>{1024, 16}, 1}, {{64, 2048}, 0}})
       for (auto kind : {ReduceKind::Sum, ReduceKind::Mean}) for (bool epilogue : {false, true}) {
@@ -121,7 +118,6 @@ int main(int argc, char **argv) {
         ++blocks;
         ++count;
       }
-    // A tree's lanes step past INT_MAX in 64 bits.
     for (auto kind : {ReduceKind::Sum, ReduceKind::Min}) {
       GenerateOptions options{genType::CUDA};
       options.optimize = false; options.kernel_name = "huge";
@@ -131,7 +127,6 @@ int main(int argc, char **argv) {
       compile_source(generated);
       ++count;
     }
-    // Tree entries: one warp, a block of 1024 lanes and a split, for every reduction kind.
     size_t trees = 0, strict_trees = 0;
     for (size_t i = 0; i < reductions.size(); ++i) for (const auto &s : {tree_reduction_schedule(32),
                                                                          tree_reduction_schedule(1024),

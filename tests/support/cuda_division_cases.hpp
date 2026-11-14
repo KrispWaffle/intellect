@@ -63,8 +63,6 @@ public:
     auto data = values();
     auto input = tensor({static_cast<int>(data.size())}, data);
     float value = std::bit_cast<float>(divisor.bits);
-    // An ARRAY divisor cannot be rewritten or folded. Baseline therefore
-    // supplies an independent scalar division reference, even after codegen changes.
     auto denominator = reference ? tensor({1}, {value}) : tensor(value);
     GenerateOptions options{genType::CUDA};
     options.optimize = optimize;
@@ -82,8 +80,6 @@ public:
                               bool reference = false) {
     auto data = values();
     std::vector<float> rows(data.size() * columns, 0.0f);
-    // One nonzero term per row makes the sum independent of tree association.
-    // 35 rows leave the reduction tile's one block padded.
     for (size_t row = 0; row < data.size(); ++row)
       if (columns) rows[row * columns + row % columns] = data[row];
     auto input = tensor({static_cast<int>(data.size()), columns}, rows);
@@ -97,7 +93,6 @@ public:
     auto generated = generate(result, options);
     if (!reference && schedule != StageSchedule{}) {
       if (epilogue) {
-        // force_test_schedule intentionally accepts only unfused reductions.
         check(groups_steps(schedule) &&
               generated.plan.stages.size() == 1 &&
               generated.plan.stages[0].compute->op == Op::REDUCE &&

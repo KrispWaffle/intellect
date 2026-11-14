@@ -76,7 +76,6 @@ std::string shapes(std::string_view value) {
   return result;
 }
 
-// A nonnegative finite duration; empty means no successful calls.
 double duration(const std::string &text) {
   double value = 0;
   const auto parsed = std::from_chars(text.data(), text.data() + text.size(), value);
@@ -143,8 +142,6 @@ std::string table(std::string_view command, std::string_view csv, int warmups) {
   const auto rows = read_rows(csv, header);
   std::ostringstream out;
   out.imbue(std::locale::classic());
-  // Source is the third display column. Built-in graphs have no source, so
-  // their reports drop it.
   const bool sourced = std::any_of(rows.begin(), rows.end(),
                                    [](const Row &row) { return !row.back().empty(); });
   auto write = [&](Row head, std::vector<Row> display, size_t numeric_start) {
@@ -187,7 +184,6 @@ std::string table(std::string_view command, std::string_view csv, int warmups) {
       std::vector<std::pair<double, Row>> ranked;
       for (const auto &row : rows)
         if (row[0] == kinds[kind]) {
-          // Rows with only failures have no total; they sort last.
           ranked.push_back({row[6].empty() ? -1 : duration(row[6]),
                             {row[1], row[2], row[10], backend_label(row[3]), row[4], row[5],
                              milliseconds(row[6]), milliseconds(row[7])}});

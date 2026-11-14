@@ -6,7 +6,7 @@
 #include "compiler/program_plan.hpp"
 #include "compiler/schedule.hpp"
 #include "support/json.hpp"
-#include "viz_viewer.hpp" // generated from viewer.html by cmake/EmbedFile.cmake
+#include "viz_viewer.hpp"
 #include <algorithm>
 #include <atomic>
 #include <bit>
@@ -43,17 +43,12 @@ namespace {
 
 constexpr size_t max_kernels = 2000;
 constexpr size_t max_events = 250000;
-// A metric keeps this many buckets of steps, each twice as wide whenever it
-// fills them, so a run of any length keeps its whole curve.
 constexpr size_t max_metric_buckets = 4096;
 constexpr size_t max_metric_names = 256;
-// Events kept one by one per series; the rest of a series is only summarized.
 constexpr size_t max_series_events = 500;
 constexpr size_t max_series = 4096;
 constexpr size_t max_checked = 4096;
 constexpr std::uint32_t max_bins = 512;
-// Node entries all rewrite snapshots of one kernel may write; later rewrites
-// are listed without a graph.
 constexpr size_t snapshot_budget = 400000;
 constexpr std::string_view placeholder = "__INTELLECT_VIZ_TRACE__";
 #if defined(__clang__)
@@ -69,11 +64,9 @@ constexpr const char *built_with = "";
 #endif
 constexpr std::string_view source_placeholder = "__INTELLECT_VIZ_SOURCE__";
 
-// One box in a graph view. Graph steps list node indices, so a node shared by
-// several snapshots is written once.
 struct Node {
   std::string op, arg, detail;
-  std::string tint; // op whose color to use, for STAGE nodes
+  std::string tint;
   std::vector<int> shape;
   int id = -1;
   std::vector<int> src;
@@ -83,7 +76,7 @@ struct Step {
   std::string kind, name;
   int root = -1;
   std::vector<int> nodes;
-  std::string extra; // further JSON members, each starting with ','
+  std::string extra;
 };
 
 struct Event {
@@ -94,29 +87,23 @@ struct Event {
   std::vector<std::pair<std::string, double>> details;
 };
 
-// Every event of one kind: one category, lane, kernel and label, such as one
-// kernel's runs. It counts all of them, however many are kept one by one, and
-// places them in time: bin i covers [i, i + 1) * State::bin_us.
 struct Series {
   std::string category, lane, label;
   std::uint64_t kernel = 0;
   std::uint64_t count = 0, failed = 0;
   double total = 0, min = 0, max = 0, end = 0;
-  std::vector<std::pair<std::string, double>> details; // summed over events
+  std::vector<std::pair<std::string, double>> details;
   struct Bin {
     std::uint32_t index;
-    std::uint32_t count; // events that start in the bin
-    double busy;         // time events spend in the bin
-    double max;          // longest event that starts in the bin
+    std::uint32_t count;
+    double busy;
+    double max;
   };
-  std::vector<Bin> bins; // by index; a bin nothing touched is left out
-  // A live run's relay lacks the numbers above, and the bins from
-  // first_unsent on, as they are now.
+  std::vector<Bin> bins;
   bool dirty = true;
   std::uint32_t first_unsent = 0;
 
   Bin &bin(std::uint32_t index) {
-    // Events arrive nearly in order, so the bin is usually the last.
     auto at = bins.end();
     while (at != bins.begin() && std::prev(at)->index >= index)
       --at;
@@ -126,7 +113,6 @@ struct Series {
   }
 };
 
-// What stays the same for the whole run, read once.
 struct RunFacts {
   std::string command, directory, host, commit, branch, cpu;
 };
@@ -184,8 +170,6 @@ RunFacts read_run_facts() {
   RunFacts f;
   std::error_code ec;
   f.directory = std::filesystem::current_path(ec).string();
-  // The intellect command sets this for the program it compiles and runs,
-  // whose own command line is a cache path.
   if (const char *command = std::getenv("INTELLECT_VIZ_COMMAND"); command && *command) {
     f.command = command;
   } else if (std::ifstream file("/proc/self/cmdline", std::ios::binary); file) {
@@ -257,8 +241,6 @@ void put_string(std::string &out, std::string_view s) {
   out += '"';
 }
 
-// A metric's value to seven significant digits, so a small loss keeps its
-// digits; null when it is not finite, which JSON has no number for.
 void put_metric(std::string &out, double value) {
   if (!std::isfinite(value)) {
     out += "null";
@@ -338,7 +320,6 @@ std::string backend_text(genType backend) {
   return "unknown";
 }
 
-// The viewer's name for a backend's source language.
 const char *lang_text(genType backend) {
   switch (backend) {
   case genType::C:
@@ -393,7 +374,6 @@ std::string iop_arg(const IOp &n) {
   return s == "NONE" ? "" : s;
 }
 
-// "compiler/graph.cpp:710": a place in this library's source, from src/ on.
 std::string source_text(const std::source_location &where) {
   std::string file = where.file_name();
   std::replace(file.begin(), file.end(), '\\', '/');
@@ -404,9 +384,6 @@ std::string source_text(const std::source_location &where) {
   return file + ':' + std::to_string(where.line());
 }
 
-// A loop nest as text, an axis to a line, outermost first:
-// "loop    extent 8  stride 8". Axes are not numbered or indented, so an axis
-// a transformation left alone keeps its line.
 std::string nest_text(const LoopNest &nest) {
   auto name = [](AxisKind kind) {
     switch (kind) {
@@ -437,7 +414,6 @@ std::string nest_text(const LoopNest &nest) {
   return out;
 }
 
-// A few levels of the expression under n, one node per line.
 void describe(std::string &out, const IOp &n, int depth, int indent = 0) {
   out.append(indent * 2, ' ');
   out += op_to_str(n.op);
@@ -456,7 +432,7 @@ void describe(std::string &out, const IOp &n, int depth, int indent = 0) {
   }
 }
 
-} // namespace
+}
 
 struct KernelRecord {
   std::uint64_t id = 0;
@@ -466,16 +442,15 @@ struct KernelRecord {
   std::vector<int> shape;
   double start_us = 0, dur_us = 0;
   int rewrites = 0, stages = 0;
-  // The compiler's passes in order, with the time each took.
   std::vector<std::pair<std::string, double>> passes;
   std::uint64_t parent = 0;
   std::vector<Node> nodes;
-  std::unordered_map<std::string, int> index; // content key -> node
+  std::unordered_map<std::string, int> index;
   std::vector<Step> steps;
   size_t snapshot_nodes = 0;
   std::vector<std::uint64_t> compiled_ids;
-  std::vector<std::string> compiled_sources; // parallel to compiled_ids
-  bool sent = false; // a live run's relay holds the record as it is now
+  std::vector<std::string> compiled_sources;
+  bool sent = false;
 
   int intern(Node node, const std::string &key) {
     auto [it, added] = index.emplace(key, static_cast<int>(nodes.size()));
@@ -484,9 +459,6 @@ struct KernelRecord {
     return it->second;
   }
 
-  // Interns the DAG below root in post-order and appends the nodes not yet in
-  // order. children(h) lists the handles of h's sources; make(h, srcs) builds
-  // h's Node and content key. Returns root's node index.
   template <class H, class Children, class Make>
   int serialize(H root, Children children, Make make,
                 std::unordered_map<H, int> &memo, std::vector<int> &order) {
@@ -520,8 +492,6 @@ struct KernelRecord {
     return memo.at(root);
   }
 
-  // Interns an IOp graph whose node handles are pointers tagged in bit 0;
-  // resolve maps a tagged handle to its IOp and source handles.
   template <class Resolve>
   int serialize_iops(std::uintptr_t root, Resolve resolve,
                      std::unordered_map<std::uintptr_t, int> &memo,
@@ -550,7 +520,6 @@ struct KernelRecord {
     return serialize<std::uintptr_t>(root, children, make, memo, order);
   }
 
-  // Plain IOp graph; memo maps each IOp to its node.
   int serialize_graph(const IOpPtr &root,
                       std::unordered_map<std::uintptr_t, int> &memo,
                       std::vector<int> &order) {
@@ -565,8 +534,6 @@ struct KernelRecord {
                           resolve, memo, order);
   }
 
-  // The IOp graphs under roots as one, shared nodes once. Returns the last
-  // root's node, or -1 without roots.
   int serialize_roots(std::span<const IOpPtr> roots,
                       std::unordered_map<std::uintptr_t, int> &memo, std::vector<int> &order) {
     int last = -1;
@@ -575,7 +542,6 @@ struct KernelRecord {
     return last;
   }
 
-  // memo receives each Tensor's node.
   void add_tensor_graph(std::span<const std::shared_ptr<Tensor>> outputs,
                         std::unordered_map<const Tensor *, int> &memo) {
     Step step{"graph", "tensor graph"};
@@ -606,7 +572,6 @@ struct KernelRecord {
       node.shape = t->shape;
       node.id = t->id;
       node.src = std::move(srcs);
-      // Distinct Tensors stay distinct, as the user built them.
       std::string key =
           "T" + std::to_string(reinterpret_cast<std::uintptr_t>(t));
       return std::pair{std::move(node), std::move(key)};
@@ -616,11 +581,6 @@ struct KernelRecord {
     steps.push_back(std::move(step));
   }
 
-  // The Tensor graph and the graph it lowered to, which lists what lowering
-  // changed: each Tensor whose node is another's. Lowering returns a
-  // Tensor's operand for an operation that does nothing, and the node of an
-  // earlier Tensor for the same expression built twice. A program's outputs
-  // make one graph.
   void add_lowered(const ComputationGraph &graph,
                    std::span<const std::shared_ptr<Tensor>> outputs,
                    std::span<const IOpPtr> roots) {
@@ -633,7 +593,6 @@ struct KernelRecord {
     put_key(out, "changes");
     out += '[';
     bool first = true;
-    // graph.computation is in lowering order, sources before users.
     for (const auto &t : graph.computation) {
       const auto node = tensors.find(t.get());
       const auto lowered = graph.lowered.find(t.get());
@@ -664,8 +623,6 @@ struct KernelRecord {
     steps.push_back(std::move(step));
   }
 
-  // The nodes the stage storing value computes: everything under value up to
-  // inputs and the other stored values. memo maps the graph's IOps to nodes.
   static std::vector<int> stage_members(const IOp *value,
                                         const std::unordered_set<const IOp *> &stored,
                                         const std::unordered_map<std::uintptr_t, int> &memo) {
@@ -687,9 +644,6 @@ struct KernelRecord {
     return members;
   }
 
-  // How a stage's schedule built its loop nest: "transforms" names each
-  // transformation and "nests" has the nest before any and after each.
-  // Nothing for a stage without transformations.
   static void put_nests(std::string &out, const StagePlan &stage) {
     const auto &transforms = stage.schedule.transforms;
     if (transforms.empty() || !stage.value)
@@ -707,7 +661,6 @@ struct KernelRecord {
         }
       }
     } catch (const std::exception &) {
-      // A schedule whose nest loop_nest rejects: the stage's row says so.
       return;
     }
     put_key(out, "transforms");
@@ -716,9 +669,6 @@ struct KernelRecord {
     out += '[' + nests + ']';
   }
 
-  // The stages a set of stored values makes of the graph under roots: the
-  // nodes each would compute. "partition" is the planner's before fusion,
-  // "stages" the ones a program runs.
   void add_partition(const char *name, std::span<const IOpPtr> roots,
                      const std::vector<IOpPtr> &stored) {
     Step step{"partition", name};
@@ -757,8 +707,6 @@ struct KernelRecord {
     std::unordered_set<const IOp *> boundaries;
     for (const auto &s : plan.stages)
       boundaries.insert(s.value.get());
-    // The C, CUDA and WGSL renderers give each nonempty stage its own entry,
-    // numbered among the nonempty ones.
     const bool entries = backend == genType::C || backend == genType::CUDA ||
                          backend == genType::WGSL;
     size_t emitted = 0;
@@ -822,12 +770,11 @@ struct KernelRecord {
     add_stage_graph(plan);
   }
 
-  // Stages and input buffers as one DAG: an edge per buffer a stage reads.
   void add_stage_graph(const KernelPlan &plan) {
     if (plan.stages.empty())
       return;
     Step step{"graph", "stage graph"};
-    std::unordered_map<size_t, int> writer; // buffer -> node
+    std::unordered_map<size_t, int> writer;
     for (size_t b = 0; b < plan.buffer_specs.size(); b++) {
       const auto &spec = plan.buffer_specs[b];
       if (spec.role != BufferRole::Input)
@@ -963,8 +910,6 @@ struct KernelRecord {
         depth++;
     }
     out += ']';
-    // A GPU renderer deals a grouped reduction's steps among a block's
-    // threads and folds their partials, which the scalar program leaves out.
     const bool threads = backend == genType::CUDA || backend == genType::WGSL;
     bool scalar = std::all_of(plan.stages.begin(), plan.stages.end(),
                               [&](const StagePlan &s) {
@@ -1157,23 +1102,16 @@ bool browser_setting() {
   return !text || std::strcmp(text, "0") != 0;
 }
 
-// What a relay lists for a run, gathered from the chunks sent to it: its
-// counts, the program's file and its first top-level entries, titled as the
-// viewer titles them.
 struct RunSummary {
   std::unordered_set<long long> kernels;
   size_t events = 0, roots = 0;
   std::string program, entries;
-  // From the run's details: its command line, commit and branch, the GPUs it
-  // used (or its CPU), how long it has run, and whether it finished.
   std::string command, commit, branch, device;
   double seconds = 0;
   bool finished = false;
-  // The first checked output or name to hold a value that was not finite, or
-  // the loss that was not: what a relay warns about. bad_ts orders them.
   std::string bad;
   double bad_ts = std::numeric_limits<double>::infinity();
-  std::unordered_map<long long, std::string> names; // every kernel's, by id
+  std::unordered_map<long long, std::string> names;
 
   void add(const std::string &chunk);
   std::string json() const;
@@ -1181,23 +1119,18 @@ struct RunSummary {
 
 struct State;
 
-// A run sent to VIZ_RELAY while the program runs, a chunk at a time.
 struct Live {
   std::string base;
   RelayRun run;
-  bool open = false;   // the relay has the run
-  bool failed = false; // the relay refused; the whole trace uploads at exit
+  bool open = false;
+  bool failed = false;
   bool warned = false;
   RunSummary summary;
-  // Chunks the relay does not hold yet, oldest first.
   struct Chunk {
     std::string json;
     bool checkpoint = false;
   };
   std::deque<Chunk> pending;
-  // Chunks sent since the run began or since its last checkpoint. Each
-  // repeats the summaries that changed, so they add up on the relay until a
-  // checkpoint replaces them.
   size_t since_checkpoint = 0;
   std::mutex mutex;
   std::condition_variable wake;
@@ -1218,7 +1151,6 @@ struct Live {
 
 void stream(State &s, Live &live);
 
-// VIZ=1: a thread that samples the system each second for the Metrics tab.
 struct Sampler {
   SystemSampler system;
   std::mutex mutex;
@@ -1239,7 +1171,6 @@ struct Sampler {
 
 void sample_loop(State &s, Sampler &sampler);
 
-// VIZ_RELAY without trailing slashes, or empty.
 std::string relay_setting() {
   const char *text = std::getenv("VIZ_RELAY");
   std::string base = text ? text : "";
@@ -1257,25 +1188,20 @@ struct State {
   std::vector<std::unique_ptr<KernelRecord>> kernels;
   std::vector<Event> events;
   std::vector<ProfileRow> profile;
-  // A training metric: its steps in buckets of `stride` consecutive ones.
   struct Metric {
     std::string name;
-    // "value" for viz::metric, "loss" for a training step's own, and "sample"
-    // for what the sampler reads each second, which is plotted against time.
     const char *kind = "value";
     std::uint64_t stride = 1, steps = 0;
     struct Bucket {
-      double ts;                   // when its first step was recorded
+      double ts;
       double sum = 0, min = 0, max = 0;
-      std::uint32_t finite = 0, bad = 0; // steps with and without a finite value
+      std::uint32_t finite = 0, bad = 0;
     };
     std::vector<Bucket> buckets;
-    // A live run's relay lacks the buckets from first_unsent on.
     size_t first_unsent = 0;
 
     void add(double ts, double value) {
       if (steps / stride == max_metric_buckets) {
-        // Full: each bucket takes the two it replaces.
         for (size_t i = 0; i < buckets.size() / 2; i++) {
           Bucket merged = buckets[2 * i];
           const Bucket &second = buckets[2 * i + 1];
@@ -1308,26 +1234,20 @@ struct State {
   };
   std::vector<Metric> metrics;
   std::unordered_map<std::string, size_t> metric_index;
-  int loss_series = 0; // training steps that named a loss curve
-  // Values checked: a kernel's output after each run when `checks` is on, or
-  // what the program handed to viz::check under a name.
+  int loss_series = 0;
   struct Checked {
     std::uint64_t kernel = 0;
     std::string name;
-    std::uint64_t checks = 0, bad = 0; // checks made; values not finite, in all
-    // Of the finite values: the lowest and highest of every check, and the
-    // mean of the latest. `any` is false until a check had a finite value.
+    std::uint64_t checks = 0, bad = 0;
     double min = 0, max = 0, mean = 0;
     bool any = false;
-    // The first check that had a value not finite: its number, from 1, and time.
     std::uint64_t first_bad = 0;
     double first_bad_ts = 0;
     bool sent = false;
   };
   std::vector<Checked> checked;
   std::unordered_map<std::string, size_t> checked_index;
-  std::atomic<bool> checks{false}; // VIZ_CHECK=1 or viz::check_values()
-  // Schedule searches: what each measured, batch by batch.
+  std::atomic<bool> checks{false};
   struct Search {
     std::uint64_t kernel = 0;
     struct Batch {
@@ -1341,9 +1261,7 @@ struct State {
     int rounds = 0;
     bool complete = true, cache_hit = false, done = false, sent = false;
   };
-  std::vector<Search> searches; // a search's number is its place here, from 1
-  // What the program and the runtime noted about the run, by group: devices,
-  // compilers and params. finished is set when the program exits normally.
+  std::vector<Search> searches;
   std::map<std::string, std::map<std::string, std::string>> run_details;
   const double started_unix = std::chrono::duration<double>(
                                   std::chrono::system_clock::now().time_since_epoch())
@@ -1353,34 +1271,21 @@ struct State {
   // own: the trace is written once more as the program exits, after statics
   // made later than this one are gone.
   std::optional<RunFacts> facts;
-  // A summary of every event recorded, by series, and the width of their
-  // time bins, which doubles whenever the run outgrows max_bins of them.
   std::vector<Series> series;
   std::unordered_map<std::string, size_t> series_index;
   double bin_us = 1000;
   std::uint64_t recorded_events = 0;
-  // dropped_events counts events neither kept nor summarized.
   size_t dropped_kernels = 0, dropped_events = 0, dropped_metrics = 0;
-  // What a live run's relay holds: the first sent_events events, the profile
-  // if profile_sent, each kernel marked sent, and the series and metrics up
-  // to their own marks. cleared tells it to drop what it has, after clear().
   size_t sent_events = 0;
   bool profile_sent = true, cleared = false;
-  // VIZ=1: at exit, serve the page (like tinygrad) or, with VIZ_PATH, write it.
   bool at_exit = false;
   std::filesystem::path exit_path;
   int port = 8000;
   bool browser = true;
-  // VIZ=1 with VIZ_RELAY: the run streams there from its first second on.
   std::unique_ptr<Live> live;
-  // VIZ=1: memory and GPU use, sampled each second.
   std::unique_ptr<Sampler> sampler;
-  // A live run sends a checkpoint after this many chunks: at two seconds or
-  // more a chunk, every ten minutes or so.
   std::atomic<size_t> checkpoint_every{300};
 
-  // Marks everything as unknown to a live run's relay, so the next chunk is a
-  // checkpoint: the whole trace, telling a viewer to drop what it has.
   void forget_sent() {
     std::lock_guard lock(mutex);
     cleared = true;
@@ -1423,7 +1328,6 @@ struct State {
   }
   ~State();
 
-  // Bins twice as wide: each takes the two it replaces.
   void widen() {
     bin_us *= 2;
     for (Series &s : series) {
@@ -1444,8 +1348,6 @@ struct State {
     }
   }
 
-  // Adds the event to its series, or returns null when there are already
-  // max_series others.
   Series *summarize(const Event &event) {
     std::string key = event.category;
     key += '\x1f';
@@ -1503,9 +1405,6 @@ struct State {
     std::lock_guard lock(mutex);
     recorded_events++;
     const Series *summary = summarize(event);
-    // A series keeps its first events one by one, and compiles and other
-    // rare events never reach the limit, so a long run keeps its detail
-    // where there is something to tell apart.
     if (summary && summary->count > max_series_events)
       return;
     if (events.size() >= max_events) {
@@ -1536,8 +1435,6 @@ std::string scope_path() {
   return path;
 }
 
-// The whole trace, or with delta only what a live run's relay lacks, which is
-// then marked as sent; empty if it lacks nothing.
 std::string trace_json(State &s, bool delta = false) {
   std::lock_guard lock(s.mutex);
   const size_t first_event = delta ? s.sent_events : 0;
@@ -1558,7 +1455,6 @@ std::string trace_json(State &s, bool delta = false) {
                       std::chrono::steady_clock::now() - s.epoch)
                       .count());
   if (!delta || !s.run_sent) {
-    // The run's details. A viewer works out its duration from "now".
     if (!s.facts)
       s.facts = read_run_facts();
     const RunFacts &facts = *s.facts;
@@ -1735,7 +1631,6 @@ std::string trace_json(State &s, bool delta = false) {
       }
       out += '}';
     }
-    // [index, events, busy time, longest event]
     put_key(out, "bins");
     out += '[';
     bool first_bin = true;
@@ -1757,10 +1652,6 @@ std::string trace_json(State &s, bool delta = false) {
     }
   }
   out += ']';
-  // {"loss":{"stride":1,"steps":3,"from":0,"points":[[ts,value],...]}}: from
-  // `from` on, each bucket of `stride` steps. A bucket of one step is
-  // [time, value]; a wider one is [time, mean, lowest, highest, steps that
-  // were not finite]. A value or mean with nothing finite behind it is null.
   bool first_metric = true;
   for (State::Metric &m : s.metrics) {
     const size_t from = delta ? m.first_unsent : 0;
@@ -1791,13 +1682,11 @@ std::string trace_json(State &s, bool delta = false) {
       out += ']';
     }
     out += "]}";
-    // The last bucket may still gain steps, so it is sent again.
     if (delta)
       m.first_unsent = m.buckets.size();
   }
   if (!first_metric)
     out += '}';
-  // "values": each checked output or name, as it stands now.
   bool first_checked = true;
   for (State::Checked &c : s.checked) {
     if (delta && c.sent)
@@ -1832,7 +1721,6 @@ std::string trace_json(State &s, bool delta = false) {
   }
   if (!first_checked)
     out += ']';
-  // "searches": each schedule search, whole, as it stands now.
   bool first_search = true;
   for (size_t at = 0; at < s.searches.size(); at++) {
     State::Search &q = s.searches[at];
@@ -1891,8 +1779,7 @@ std::string trace_json(State &s, bool delta = false) {
   return out;
 }
 
-// The viewer with json in its trace slot.
-} // namespace
+}
 
 std::string page_of(const std::string &json, std::string_view source) {
   std::string_view viewer(reinterpret_cast<const char *>(intellect_viz_viewer),
@@ -1916,7 +1803,6 @@ void RunSummary::add(const std::string &chunk) try {
   const json::Value root = json::parse(chunk);
   if (const json::Value *reset = root.find("reset"); reset && reset->boolean)
     *this = {};
-  // A chunk counts every event recorded so far, listed one by one or not.
   if (const json::Value *count = root.find("event_count"); count)
     events = static_cast<size_t>(count->number);
   else if (const json::Value *list = root.find("events"); list)
@@ -1957,14 +1843,12 @@ void RunSummary::add(const std::string &chunk) try {
                          names[static_cast<long long>(kernel->number)]
                    : text(v, "name");
     }
-  // Without checks, a loss that is not finite is all there is to go on.
   if (const json::Value *metrics = root.find("metrics"); metrics && bad.empty())
     for (const json::Member &metric : metrics->members) {
       const json::Value *points = metric.value.find("points");
       if (text(metric.value, "kind") != "loss" || !points)
         continue;
       for (const json::Value &point : points->items)
-        // A step's value, or a wider bucket's count of steps not finite.
         if (point.items.size() > 1 &&
             (point.items[1].is(json::Value::Kind::Null) || (point.items.size() > 4 && point.items[4].number > 0)))
           bad = metric.name;
@@ -1974,8 +1858,6 @@ void RunSummary::add(const std::string &chunk) try {
     return;
   constexpr size_t listed = 8;
   for (const json::Value &k : list->items) {
-    // A kernel is sent again once it is compiled, and only then names the
-    // line that compiled it, such as "train.cpp:12".
     if (program.empty())
       if (const json::Value *sources = k.find("compiled_sources");
           sources && sources->is(json::Value::Kind::Array))
@@ -2005,7 +1887,6 @@ void RunSummary::add(const std::string &chunk) try {
                ",\"backend\":" + json::quote(text(k, "backend")) + "}";
   }
 } catch (const std::exception &) {
-  // An unreadable chunk only leaves the list without its details.
 }
 
 std::string RunSummary::json() const {
@@ -2024,8 +1905,6 @@ void announce(std::string_view how, const std::string &what, const std::string &
             << "\n     or enter " << code << " at " << base << "/\n";
 }
 
-// Sends the chunks the relay lacks, oldest first, starting the run with the
-// first of them. Throws as the relay calls do, with the unsent chunks kept.
 void send_pending(Live &live) {
   while (!live.pending.empty()) {
     if (!live.open) {
@@ -2043,7 +1922,6 @@ void send_pending(Live &live) {
   }
 }
 
-// The live run's thread: every few seconds, sends what was recorded since.
 void stream(State &s, Live &live) {
   using namespace std::chrono;
   auto pause = milliseconds(1000);
@@ -2056,7 +1934,6 @@ void stream(State &s, Live &live) {
     }
     const auto started = steady_clock::now();
     try {
-      // Time for a checkpoint: the next chunk is the whole trace again.
       const bool checkpoint = live.open && live.pending.empty() &&
                               live.since_checkpoint >= s.checkpoint_every;
       if (checkpoint)
@@ -2069,7 +1946,6 @@ void stream(State &s, Live &live) {
         send_pending(live);
         last_sent = started;
       } else if (live.open && started - last_sent > seconds(10)) {
-        // The relay takes a run that goes quiet for 30 seconds as stopped.
         relay_append(live.base, live.run, {}, {}, false);
         last_sent = started;
       }
@@ -2085,15 +1961,11 @@ void stream(State &s, Live &live) {
                   << std::endl;
       live.warned = true;
     }
-    // Recording waits on the trace's lock while a chunk is written, so a
-    // large or slow chunk makes the next one wait longer.
     pause = std::clamp(duration_cast<milliseconds>(10 * (steady_clock::now() - started)),
                        milliseconds(2000), milliseconds(30000));
   }
 }
 
-// Ends the live run with what was recorded last. False if the relay does not
-// hold the whole run, which then uploads as a new one.
 bool finish_live(State &s, const std::string &what) {
   std::unique_ptr<Live> live = std::move(s.live);
   live->halt();
@@ -2114,8 +1986,6 @@ bool finish_live(State &s, const std::string &what) {
   }
 }
 
-// Uploads to VIZ_RELAY when it is set, and otherwise serves here until the
-// process is stopped. A failed upload saves the page so the run is not lost.
 void publish(const std::string &json, const std::string &what, int port,
              bool browser) {
   const std::string base = relay_setting();
@@ -2182,7 +2052,7 @@ State::~State() {
     } else if (kernels.empty() && events.empty()) {
       std::cerr << "viz: nothing was recorded\n";
     } else {
-      serve_trace(*this, port, browser); // until the process is stopped
+      serve_trace(*this, port, browser);
     }
   } catch (const std::exception &e) {
     std::cerr << e.what() << "\n";
@@ -2208,7 +2078,7 @@ void commit(std::unique_ptr<KernelRecord> record) {
   s.add(std::move(event));
 }
 
-} // namespace
+}
 
 bool enabled() { return state().on.load(std::memory_order_relaxed); }
 
@@ -2219,8 +2089,6 @@ void save(const std::filesystem::path &path) { write_trace(state(), path); }
 void serve(int port, bool open_browser) {
   State &s = state();
   serve_trace(s, port, open_browser);
-  // Only an upload to VIZ_RELAY returns. The program has published its trace,
-  // so VIZ=1 does not upload it again at exit.
   s.at_exit = false;
 }
 
@@ -2260,8 +2128,6 @@ void run_detail(std::string_view group, std::string_view key, std::string_view v
 void param(std::string_view name, std::string_view value) { run_detail("params", name, value); }
 
 void param(std::string_view name, double value) {
-  // Seven significant digits show a float setting as it was written (0.01,
-  // not 0.009999999776); a whole number keeps all of its digits.
   char buf[32];
   const bool whole = std::isfinite(value) && value == std::trunc(value) && std::abs(value) < 1e15;
   const char *end = whole ? std::to_chars(buf, buf + sizeof buf, value, std::chars_format::fixed, 0).ptr
@@ -2288,8 +2154,6 @@ void record_metric(State &s, std::string_view name, double value, const char *ki
   s.metrics[found->second].add(ts, value);
 }
 
-// The sampler's thread: each second, the process's memory, and each GPU's
-// memory and utilization once the run has used CUDA.
 void sample_loop(State &s, Sampler &sampler) {
   for (;;) {
     {
@@ -2315,12 +2179,10 @@ void sample_loop(State &s, Sampler &sampler) {
   }
 }
 
-} // namespace
+}
 
 namespace {
 
-// Scans values once and adds what it finds to their entry: by kernel, or by
-// name when kernel is 0.
 void record_check(State &s, std::uint64_t kernel, std::string_view name, std::span<const float> values) {
   double low = 0, high = 0, sum = 0;
   std::uint64_t finite = 0;
@@ -2362,7 +2224,7 @@ void record_check(State &s, std::uint64_t kernel, std::string_view name, std::sp
   c.sent = false;
 }
 
-} // namespace
+}
 
 std::uint64_t search_begin(std::uint64_t kernel) {
   if (!enabled() || !kernel)
@@ -2378,7 +2240,6 @@ void search_batch(std::uint64_t search, int round, std::size_t stage, std::vecto
     return;
   State &s = state();
   std::lock_guard lock(s.mutex);
-  // A search that outlived a clear() has no entry to add to.
   if (search > s.searches.size())
     return;
   State::Search &q = s.searches[search - 1];
@@ -2463,12 +2324,9 @@ Scope::~Scope() {
 }
 
 struct KernelTrace::Rewrites {
-  // Latest replacement of each rewritten node of the lowered graph.
   std::unordered_map<const IOp *, const IOp *> current;
 };
 
-// Tracing must never change what generate() returns, so a recording error is
-// noted on the kernel instead of propagating.
 template <class F> static void guarded(std::unique_ptr<KernelRecord> &r, F f) {
   if (!r)
     return;
@@ -2499,9 +2357,6 @@ KernelTrace::KernelTrace(const GenerateOptions &options) {
   }
 }
 
-// The next pass starts when its caller returns: the hooks call this before
-// they record, and note the time again once they have, so that a pass's time
-// leaves out the recording.
 void KernelTrace::pass(const char *name) {
   if (record)
     record->passes.emplace_back(name, now_us() - pass_start_us);
@@ -2523,7 +2378,6 @@ void KernelTrace::lowered(const ComputationGraph &graph,
                           std::span<const IOpPtr> roots) {
   pass("lower");
   guarded(record, [&](KernelRecord &r) {
-    // An empty program has nothing to draw.
     if (roots.empty())
       return;
     lowered_roots = roots;
@@ -2535,8 +2389,6 @@ void KernelTrace::lowered(const ComputationGraph &graph,
 }
 
 void KernelTrace::optimized() {
-  // The observer records while the optimizer runs, so with rewrites this
-  // time includes their snapshots.
   pass("optimize");
   pass_start_us = now_us();
 }
@@ -2564,8 +2416,6 @@ RewriteObserver KernelTrace::rewrites() {
       put_key(step.extra, "after");
       put_string(step.extra, after);
       if (r.snapshot_nodes < snapshot_budget) {
-        // The lowered graph with every rewrite so far applied. Bit 0 marks a
-        // node of the lowered graph, whose sources may have been replaced.
         const auto &current = rewriting->current;
         auto handle = [&](const IOp *n, bool original) {
           if (original) {
@@ -2584,8 +2434,6 @@ RewriteObserver KernelTrace::rewrites() {
           return std::pair{n, std::move(srcs)};
         };
         std::unordered_map<std::uintptr_t, int> memo;
-        // The optimizer replaces the roots once it is done, so they are
-        // still the lowered graph's.
         for (const IOpPtr &root : lowered_roots)
           step.root = r.serialize_iops(handle(root.get(), true), resolve, memo, step.nodes);
         r.snapshot_nodes += step.nodes.size();
@@ -2603,7 +2451,6 @@ PartitionObserver KernelTrace::partitions(std::span<const IOpPtr> roots) {
   if (!record || roots.empty())
     return {};
   return [this, roots](const std::vector<IOpPtr> &unfused) {
-    // The planner is mid-pass: leave the time recording takes out of its own.
     const double began = now_us();
     guarded(record, [&](KernelRecord &r) { r.add_partition("partition", roots, unfused); });
     pass_start_us += now_us() - began;
@@ -2620,7 +2467,6 @@ void KernelTrace::partitioned(std::span<const IOpPtr> roots, const std::vector<I
 }
 
 void KernelTrace::finish(program_detail::ProgramPlan &plan) {
-  // Planning and rendering each stage's kernel.
   pass("stages");
   if (!record)
     return;
@@ -2655,8 +2501,6 @@ std::uint64_t program(program_detail::ProgramPlan &plan, const GenerateOptions &
   if (!enabled() || plan.stages.empty())
     return 0;
   try {
-    // The first entry of a plan takes the passes plan_program recorded, and
-    // the number it was given then.
     auto parent = plan.recorded ? std::make_unique<KernelRecord>(*plan.recorded)
                                 : new_record(options, options.kernel_name);
     plan.recorded.reset();
@@ -2666,7 +2510,6 @@ std::uint64_t program(program_detail::ProgramPlan &plan, const GenerateOptions &
     parent->stages = static_cast<int>(plan.stages.size());
     guarded(parent, [&](KernelRecord &r) {
       r.add_program_graph(plan);
-      // The program graph stays the entry's first step, the one it opens on.
       std::rotate(r.steps.begin(), r.steps.end() - 1, r.steps.end());
     });
     std::vector<std::unique_ptr<KernelRecord>> children;
@@ -2684,7 +2527,6 @@ std::uint64_t program(program_detail::ProgramPlan &plan, const GenerateOptions &
       guarded(child, [&](KernelRecord &r) { r.add_source(kernel); });
       children.push_back(std::move(child));
     }
-    // Past the limit, stages drop like any entry, but never outlive their program.
     State &s = state();
     std::lock_guard lock(s.mutex);
     const bool kept = s.kernels.size() < max_kernels;
@@ -2722,7 +2564,7 @@ void compiled(const GeneratedKernel &kernel, std::uint64_t id,
           (*it)->sent = false;
           return;
         }
-      return; // dropped or cleared
+      return;
     }
     auto record = std::make_unique<KernelRecord>();
     record->id = s.next_kernel++;
@@ -2791,4 +2633,4 @@ void Span::detail(std::string name, double ms) {
     details.emplace_back(std::move(name), ms);
 }
 
-} // namespace viz
+}

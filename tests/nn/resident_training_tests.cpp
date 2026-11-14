@@ -111,9 +111,6 @@ void parity(bool adam) {
   }
 }
 
-// An embedding's gradient is a scatter-add (#41), which CUDA runs one thread
-// per table row and the CPU by id position. Resident steps, replayed as a CUDA
-// graph with --graphs, match host steps bit for bit, repeated ids included.
 void embedding_training() {
   std::vector<float> initial(20);
   for (size_t i = 0; i < initial.size(); ++i)
@@ -142,10 +139,6 @@ void embedding_training() {
 }
 
 void scheduled_training(ScheduleMode schedule, bool adam) {
-  // Both the scalar loss and each broadcast parameter gradient reduce at least
-  // 32 terms, so CUDA Default exercises tree reductions in forward and backward
-  // work. CPU Default splits the loss's sum; the gradients sum over rows, not
-  // trailing axes, so they stay sequential.
   constexpr int rows = 33, columns = 65;
   auto x = zeros({rows, columns}), target = zeros({rows, columns});
   auto p = zeros({columns}), q = zeros({columns});
@@ -174,14 +167,7 @@ void scheduled_training(ScheduleMode schedule, bool adam) {
   baseline.graph->schedule = ScheduleMode::Baseline;
   auto expected = reference->compile(reference_loss, baseline);
   auto actual = nn::compile_resident(*optimizer, loss, selected);
-  // The loss is a mean of 2,145 squares and stays below 0.105, so two orders
-  // of its sum differ by at most 2 n u of it, 2.7e-5 (u = 2^-24).
   const float loss_tolerance = schedule == ScheduleMode::Baseline ? 0 : 3e-5f;
-  // Each gradient sums 33 terms of both signs and stays above 1.5e-3 through
-  // the five steps here, so another order moves it by a fraction r of at
-  // most 1.2e-5 (2 n u of the sum of magnitudes). An Adam step then moves a
-  // parameter by about 2 r lr, 1.2e-6 over the five steps, and an SGD step
-  // by far less; 3e-6 leaves room for the parameters' own drift.
   const float state_tolerance = schedule == ScheduleMode::Baseline ? 0 : 3e-6f;
   const auto initial = copy(p);
   for (int step = 0; step < 4; ++step) {
@@ -197,8 +183,6 @@ void scheduled_training(ScheduleMode schedule, bool adam) {
     check(actual.cuda_graphs().captures == 2 && actual.cuda_graphs().replays == 4,
           "scheduled training replays both state parities");
   }
-  // A checkpoint/restart must retain the selected schedule and the optimizer
-  // moments when a previously compiled program is reused.
   p->values()[0] = q->values()[0] = -0.25f;
   actual.upload_state();
   check(same(actual(), expected(), loss_tolerance), "scheduled training resumes checkpoint");
@@ -206,9 +190,6 @@ void scheduled_training(ScheduleMode schedule, bool adam) {
   compare(p->values(), q->values(), "scheduled checkpoint update parity", state_tolerance);
 }
 
-// Each step call draws a new dropout mask that its loss and gradient share,
-// and every schedule draws the same masks on the host and resident paths. The
-// terms are integers, so the loss is exact in any summation order.
 void dropout_masks() {
   constexpr int count = 64 * 64;
   std::vector<std::vector<float>> first;
@@ -280,7 +261,6 @@ void checkpoints_and_lease() {
     resident();
     resident();
     check(optimizer.steps() == 4, "resident tentative steps visible");
-    // Host edits and upload restore both moment checkpoint and step metadata.
     assign(p, {0.7f, -0.1f});
     assign(q, {0.7f, -0.1f});
     resident.upload_state();
@@ -452,7 +432,7 @@ void unsupported() {
     rejects([&] { nn::compile_resident(optimizer, sum(p), bad); }, "unsupported backend");
   }
 }
-} // namespace
+}
 
 int main(int argc, char **argv) {
   try {

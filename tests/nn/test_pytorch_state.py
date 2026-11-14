@@ -190,7 +190,6 @@ def compare(label, actual, expected, report, slack=None):
         if not torch.isfinite(a).all():
             report["failures"].append(f"{name}: nonfinite intellect values")
             continue
-        # A NaN or infinite reference makes the bar NaN, which bar > 1 lets pass.
         if not torch.isfinite(e).all():
             report["failures"].append(f"{name}: nonfinite PyTorch values")
             continue

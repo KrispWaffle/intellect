@@ -61,8 +61,6 @@ SystemSample SystemSampler::sample(bool gpus) {
     };
     int (*init)() = nullptr;
     unsigned found = 0;
-    // shutdown is looked up last: it stays null, and is not called, unless
-    // init succeeded.
     if (find(init, "nvmlInit_v2") && find(loaded->count, "nvmlDeviceGetCount_v2") &&
         find(loaded->handle, "nvmlDeviceGetHandleByIndex_v2") && find(loaded->name, "nvmlDeviceGetName") &&
         find(loaded->memory, "nvmlDeviceGetMemoryInfo") &&
@@ -95,4 +93,4 @@ SystemSample SystemSampler::sample(bool gpus) {
   return out;
 }
 
-} // namespace viz
+}

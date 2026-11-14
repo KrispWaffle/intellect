@@ -42,7 +42,7 @@ public:
   // flushes or canonicalizes. A seed repeats only after 2^31 - 2^24 draws.
   float key() {
     constexpr std::uint64_t keys = 0x7f800000u - 0x00800000u;
-    std::uint64_t shift = generator.seed + 0x9e3779b97f4a7c15u; // splitmix64 of the seed
+    std::uint64_t shift = generator.seed + 0x9e3779b97f4a7c15u;
     shift = (shift ^ shift >> 30) * 0xbf58476d1ce4e5b9u;
     shift = (shift ^ shift >> 27) * 0x94d049bb133111ebu;
     shift ^= shift >> 31;
@@ -55,7 +55,7 @@ private:
   std::lock_guard<std::mutex> lock;
   Generator &generator;
 };
-} // namespace detail
+}
 
 namespace {
 using detail::Draws;
@@ -64,7 +64,6 @@ TensorPtr scalar_array(float value) {
   return tensor(std::vector<int>{}, std::vector<float>{value});
 }
 
-// The values of exactly the keys in shapes, each with its shape.
 std::map<std::string, std::span<const float>> exact_entries(const std::string &who, const StateDict &dict,
                                                             const std::map<std::string, std::vector<int>> &shapes) {
   for (const auto &entry : dict)
@@ -129,7 +128,7 @@ std::vector<int> checked_normalized_axes(const char *op, const TensorPtr &x,
 float bias_correction(float b, std::int64_t t) {
   return t == 0 ? 1.0f : static_cast<float>(1.0 / (1.0 - std::pow(double(b), t)));
 }
-} // namespace
+}
 
 void Generator::manual_seed(std::uint64_t seed) {
   std::lock_guard lock(mutex);
@@ -196,7 +195,6 @@ struct Fans {
   double in, out;
 };
 
-// torch.nn.init's fans, except that a rank-2 weight is [in, out].
 Fans fans(const char *op, const std::vector<int> &shape) {
   if (shape.size() < 2)
     throw std::invalid_argument(std::string(op) + ": shape needs at least two dimensions, not " +
@@ -210,7 +208,6 @@ Fans fans(const char *op, const std::vector<int> &shape) {
   return {shape[1] * kernel, shape[0] * kernel};
 }
 
-// fan_in * (1 + a^2) / 2, the variance divisor of torch.nn.init's leaky_relu gain.
 double kaiming_fan(const char *op, const std::vector<int> &shape, float a) {
   const double fan_in = fans(op, shape).in;
   if (!(fan_in > 0))
@@ -224,7 +221,7 @@ double xavier_fan(const char *op, const std::vector<int> &shape) {
     throw std::invalid_argument(std::string(op) + ": fan_in + fan_out must be positive");
   return (f.in + f.out) / 2.0;
 }
-} // namespace
+}
 
 TensorPtr kaiming_uniform(std::vector<int> shape, float a, Generator &generator) {
   const auto bound = static_cast<float>(std::sqrt(3.0 / kaiming_fan("kaiming_uniform", shape, a)));
@@ -289,7 +286,6 @@ void Batches::next() {
   if (position == batches)
     position = 0;
   if (position == 0 && shuffle) {
-    // Fisher-Yates; the modulo's bias is below rows / 2^64.
     Draws draws(*generator);
     for (size_t i = order.size() - 1; i > 0; i--)
       std::swap(order[i], order[draws.next() % (i + 1)]);
@@ -398,7 +394,6 @@ TensorPtr logsumexp(const TensorPtr &x, int axis, bool keepdims) {
   if (x->shape[axes[0]] == 0)
     return expand(tensor(-inf), reduction_shape(x->shape, axes, keepdims));
   auto m = detach(max(x, {axis}, true));
-  // Cap +inf so finite neighbors cannot overflow exp during backward.
   auto finite_max = minimum(m, tensor(std::numeric_limits<float>::max()));
   auto shift = where(equal(m, tensor(-inf)), tensor(0.0f), finite_max);
   auto total = sum(exp(x - shift), {axis}, keepdims);
@@ -409,7 +404,6 @@ TensorPtr sigmoid(const TensorPtr &x) {
   if (!x)
     throw std::invalid_argument("sigmoid: input is null");
   auto negative = less(x, tensor(0.0f));
-  // -|x|. -abs(x) would have gradient 0 at x = 0, where sigmoid's is 0.25.
   auto e = exp(where(negative, x, -x));
   auto denominator = tensor(1.0f) + e;
   return where(negative, e / denominator, tensor(1.0f) / denominator);
@@ -440,20 +434,12 @@ TensorPtr gelu_tanh(const TensorPtr &x) {
 TensorPtr leaky_relu(const TensorPtr &x, float negative_slope) {
   if (!x)
     throw std::invalid_argument("leaky_relu: input is null");
-  // Scaling by the selected factor makes the gradient upstream * negative_slope,
-  // as in PyTorch. where(x > 0, x, negative_slope * x) would add the +0 that the
-  // unselected branch receives, which loses a -0 gradient.
   return x * where(less(tensor(0.0f), x), tensor(1.0f), tensor(negative_slope));
 }
 
 TensorPtr layer_norm(const TensorPtr &x, const std::vector<int> &normalized_shape,
                      const TensorPtr &weight, const TensorPtr &bias, float eps) {
   const auto axes = checked_normalized_axes("layer_norm", x, normalized_shape, {weight, bias});
-  // Shifting by an element of the row first makes a constant row center to
-  // exactly 0, as PyTorch's kernel does, where x - mean(x) would leave its
-  // rounding times 1/sqrt(eps). The result does not depend on the shift. A row
-  // whose range overflows is not shifted, since x - max would overflow too. max
-  // rejects an empty row, and an empty x needs no shift.
   TensorPtr shifted = x;
   if (x->numel() != 0) {
     const auto top = detach(max(x, axes, true));
@@ -488,8 +474,6 @@ TensorPtr dropout(const TensorPtr &x, float p, bool training) {
   // PyTorch divides its float32 Bernoulli noise by 1 - p, which rounds to
   // float32 first.
   const float scale = 1.0f / static_cast<float>(1.0 - p);
-  // Every seed is a new draw's key, so no two calls or steps share a mask, and
-  // the generator's state is all a checkpoint needs to continue them.
   auto seed = scalar_array(Draws(default_generator()).key());
   seed->resample = [](std::span<float> values) { values[0] = Draws(default_generator()).key(); };
   const auto dropped = less(stateless_uniform(seed, x->shape), tensor(p));
@@ -497,12 +481,8 @@ TensorPtr dropout(const TensorPtr &x, float p, bool training) {
 }
 
 namespace {
-// One spatial axis of a 2D window op. Output o reads the padded axis at
-// o * stride + j * dilation for j < kernel; the input sits at
-// [padding, padding + size).
 struct WindowAxis {
   int size, kernel, stride, padding, dilation, out;
-  // One past the last padded position any window reads.
   int reach() const { return (out - 1) * stride + (kernel - 1) * dilation + 1; }
 };
 
@@ -531,20 +511,16 @@ WindowAxis window_axis(const std::string &op, const std::string &axis, int size,
   return {size, kernel, stride, padding, dilation, static_cast<int>(out)};
 }
 
-// x [N, C, H, W] surrounded by value, wide enough for every window.
 TensorPtr pad_windows(const TensorPtr &x, const WindowAxis &h, const WindowAxis &w, float value) {
   auto after = [](const WindowAxis &a) { return std::max(0, a.reach() - a.padding - a.size); };
   return pad(x, {{0, 0}, {0, 0}, {h.padding, after(h)}, {w.padding, after(w)}}, value);
 }
 
-// Kernel position (i, j) of every window: [N, C, OH, OW].
 TensorPtr window(const TensorPtr &padded, const WindowAxis &h, const WindowAxis &w, int i, int j) {
   auto rows = slice(padded, 2, i * h.dilation, i * h.dilation + (h.out - 1) * h.stride + 1, h.stride);
   return slice(rows, 3, j * w.dilation, j * w.dilation + (w.out - 1) * w.stride + 1, w.stride);
 }
 
-// PyTorch's checks for the 2D pools: an empty batch is fine, but not an empty
-// channel or spatial axis, and padding is at most half the kernel.
 std::pair<WindowAxis, WindowAxis> pool_axes(const std::string &op, const TensorPtr &x, Size2 kernel,
                                             Size2 stride, Size2 padding, Size2 dilation,
                                             bool ceil_mode) {
@@ -561,10 +537,6 @@ std::pair<WindowAxis, WindowAxis> pool_axes(const std::string &op, const TensorP
                       dilation.width, ceil_mode)};
 }
 
-// How many positions of each window avg_pool2d divides by along one axis:
-// those in the input, or in the padded input with count_include_pad, but
-// never a ceil_mode window's overhang. Null when every window counts all
-// kernel positions.
 TensorPtr window_counts(const WindowAxis &a, bool count_include_pad) {
   const int lo = count_include_pad ? 0 : a.padding;
   const int hi = count_include_pad ? a.size + 2 * a.padding : a.padding + a.size;
@@ -579,7 +551,6 @@ TensorPtr window_counts(const WindowAxis &a, bool count_include_pad) {
   return count;
 }
 
-// The length of an axis a convolution's views need, which must fit in int.
 int view_length(long long length) {
   if (length > std::numeric_limits<int>::max())
     throw std::overflow_error("conv2d: a window view needs an axis of " + std::to_string(length) +
@@ -597,13 +568,9 @@ std::vector<int> resized(std::vector<int> shape, int axis, int length) {
   return shape;
 }
 
-// t's axis, at least a.reach() long, as [a.kernel, a.out]: element (j, o) is t
-// at o * stride + j * dilation. Copies of the axis read as rows one dilation
-// longer than it, so row j starts j * dilation further on. No read passes the
-// end of the axis, so its index folds to loop indices with no division.
 TensorPtr unfold(const TensorPtr &t, int axis, const WindowAxis &a) {
   const auto shape = t->shape;
-  if (a.out == 0) // the input gradient of an empty input axis
+  if (a.out == 0)
     return reshape(slice(t, axis, 0, 0), inserted(resized(shape, axis, 0), axis, a.kernel));
   const int length = shape[axis];
   const long long row = static_cast<long long>(length) + a.dilation;
@@ -615,12 +582,10 @@ TensorPtr unfold(const TensorPtr &t, int axis, const WindowAxis &a) {
   return slice(rows, axis + 1, 0, (a.out - 1) * a.stride + 1, a.stride);
 }
 
-// padded [N, C, Ph, Pw] as [N, C, kH, OH, kW, OW].
 TensorPtr window_view(const TensorPtr &padded, const WindowAxis &h, const WindowAxis &w) {
   return unfold(unfold(padded, 2, h), 4, w);
 }
 
-// step - 1 zeros between neighbors along axis.
 TensorPtr dilate(const TensorPtr &t, int axis, int step) {
   const int n = t->shape[axis];
   if (step == 1 || n <= 1)
@@ -632,8 +597,6 @@ TensorPtr dilate(const TensorPtr &t, int axis, int step) {
                axis, 0, (n - 1) * step + 1);
 }
 
-// t's axis moved offset positions along a zero axis of this length; what falls
-// outside that axis is cut off.
 TensorPtr place(const TensorPtr &t, int axis, int offset, int length) {
   const int n = t->shape[axis];
   const int first = std::clamp(-offset, 0, n), last = std::clamp(length - offset, first, n);
@@ -643,9 +606,6 @@ TensorPtr place(const TensorPtr &t, int axis, int offset, int length) {
   return pad(slice(t, axis, first, last), widths);
 }
 
-// t reversed along axis, as a view: k copies of the axis read as one axis of
-// k * k, whose element (q + 1)(k - 1) is t[k - 1 - q]. Each read takes one
-// remainder by k.
 TensorPtr flip(const TensorPtr &t, int axis) {
   const int k = t->shape[axis];
   if (k <= 1)
@@ -655,34 +615,21 @@ TensorPtr flip(const TensorPtr &t, int axis) {
                axis, k - 1, k * (k - 1) + 1, k - 1);
 }
 
-// The axis of a window sum's input gradient: a window at stride 1, without
-// padding, for each input position, over the upstream gradient spread to
-// size + (kernel - 1) * dilation positions.
 WindowAxis adjoint(const WindowAxis &a) {
   return {view_length(a.size + static_cast<long long>(a.kernel - 1) * a.dilation), a.kernel, 1, 0,
           a.dilation, a.size};
 }
 
-// A window sum's shapes hold the group axis at 1. One group drops it, so a
-// convolution's sum is already [N, out, OH, OW], and returning it takes no
-// stage of its own to reshape it.
 std::vector<int> grouped(std::vector<int> shape, int groups) {
   if (groups == 1)
     shape.erase(shape.begin() + 1);
   return shape;
 }
 
-// One sum from +0, over the summed channel, then the kernel row, then the
-// kernel column, of window(x) * taps, which is never stored. Forward, x
-// [N, G*B, H, W] and taps [G*A, B, kH, kW] give [N, G*A, OH, OW], summed over
-// the group's B input channels. Transposed, x [N, G*A, H, W] gives
-// [N, G*B, OH, OW], summed over the group's A channels: the forward's input
-// gradient. The result carries the sum's gradient rule, whose input gradient
-// is the other form.
 TensorPtr window_sum(const TensorPtr &x, const TensorPtr &taps, const WindowAxis &h,
                      const WindowAxis &w, int groups, bool transposed) {
   const int n = x->shape[0], a = taps->shape[0] / groups, b = taps->shape[1];
-  const int g = groups > 1; // how far the group axis moves the axes after it
+  const int g = groups > 1;
   const auto window_shape =
       grouped(transposed ? std::vector<int>{n, groups, a, 1, h.kernel, h.out, w.kernel, w.out}
                          : std::vector<int>{n, groups, 1, b, h.kernel, h.out, w.kernel, w.out},
@@ -696,26 +643,16 @@ TensorPtr window_sum(const TensorPtr &x, const TensorPtr &taps, const WindowAxis
                   reshape(taps, grouped({1, groups, a, b, h.kernel, 1, w.kernel, 1}, groups));
   auto y = reshape(sum(products, {(transposed ? 1 : 2) + g, 3 + g, 5 + g}),
                    {n, groups * (transposed ? b : a), h.out, w.out});
-  // y reaches x, padded and taps through src, so they are alive whenever the
-  // rule runs. Owning them would make ~Tensor recurse once per convolution of
-  // a chain.
   std::weak_ptr<Tensor> weak_x = x, weak_padded = padded, weak_taps = taps;
   y->gradient = [weak_x, weak_padded, weak_taps, h, w, groups, transposed, g, window_shape,
                  upstream_shape](const TensorPtr &dy) {
     const auto input = weak_x.lock(), padded_input = weak_padded.lock(), weight = weak_taps.lock();
     if (!input || !padded_input || !weight)
       throw std::logic_error("conv2d: gradient rule of a convolution whose operands are gone");
-    // The taps': one sum from +0 over (n, oh, ow) of window(x) * dy. Its view
-    // unfolds columns first, so it shares only the forward's padded x, which
-    // a training graph then stores once. The same view would be one node after
-    // lowering, which the plan would store: kH * kW times the input.
     auto view = unfold(unfold(padded_input, 3, w), 2, h);
     auto d_taps = reshape(sum(reshape(view, window_shape) * reshape(dy, upstream_shape),
                               {0, 4 + g, 6 + g}),
                           weight->shape);
-    // The input's: dy spread to input positions, stride - 1 zeros between
-    // neighbors and shifted by (kernel - 1) * dilation - padding, then summed
-    // in gather form with the taps flipped.
     const auto ah = adjoint(h), aw = adjoint(w);
     auto spread = place(dilate(dy, 2, h.stride), 2, ah.size - h.size - h.padding, ah.size);
     spread = place(dilate(spread, 3, w.stride), 3, aw.size - w.size - w.padding, aw.size);
@@ -724,7 +661,7 @@ TensorPtr window_sum(const TensorPtr &x, const TensorPtr &taps, const WindowAxis
   };
   return y;
 }
-} // namespace
+}
 
 TensorPtr conv2d(const TensorPtr &x, const TensorPtr &weight, const TensorPtr &bias, Size2 stride,
                  Size2 padding, Size2 dilation, int groups) {
@@ -774,8 +711,6 @@ TensorPtr max_pool2d(const TensorPtr &x, Size2 kernel_size, Size2 stride, Size2 
     top = where(takes, v, top);
     chosen = where(takes, tensor(static_cast<float>(k)), chosen);
   }
-  // Selecting by position sends the gradient to the chosen element alone.
-  // The other positions add -0, which keeps its bits.
   TensorPtr y;
   for (size_t k = 0; k < windows.size(); k++) {
     auto pick = where(equal(chosen, tensor(static_cast<float>(k))), windows[k], tensor(-0.0f));
@@ -837,7 +772,6 @@ void check_class_labels(const char *name, const TensorPtr &scores, const TensorP
                                 shape_to_str(labels->shape));
 }
 
-// nll_loss after check_class_labels.
 TensorPtr negative_log_likelihood(const TensorPtr &log_probs, const TensorPtr &labels,
                                   Reduction reduction, std::optional<int> ignore_index) {
   int rows = log_probs->shape[0], classes = log_probs->shape[1];
@@ -846,11 +780,7 @@ TensorPtr negative_log_likelihood(const TensorPtr &log_probs, const TensorPtr &l
     indices[c] = static_cast<float>(c);
   auto column = reshape(labels, {rows, 1});
   auto one_hot = equal(column, tensor({classes}, indices));
-  // Select instead of multiplying: a masked-out -inf must not become 0 * -inf.
   auto picked = where(one_hot, log_probs, tensor(0.0f));
-  // +0 for a row whose label names a class, NaN for one whose label does not,
-  // such as -1, 2.5 or C. gather reads one value per row, where a match count
-  // adds a pass over [N, C], but its table holds at most 2^24 rows.
   auto check = classes <= max_gather_rows
                    ? reshape(gather(zeros({classes}), labels), {rows, 1})
                    : where((max)(one_hot, {1}, true), tensor(0.0f),
@@ -860,11 +790,6 @@ TensorPtr negative_log_likelihood(const TensorPtr &log_probs, const TensorPtr &l
     ignored = equal(column, tensor(static_cast<float>(*ignore_index)));
     check = where(ignored, tensor(0.0f), check);
   }
-  // Floats hold every integer up to 2^24, so up to 2^24 + 1 classes the IDs
-  // are distinct and each row has at most one nonzero term. Summing rows first
-  // then equals one full sum bit for bit, and a strict schedule adds N terms on
-  // one thread instead of N * C. Past that, IDs repeat, one label can select
-  // several terms in a row, and only the full sum keeps their rounding.
   TensorPtr total;
   if (classes <= (1 << 24) + 1 || reduction == Reduction::None) {
     auto row = sum(picked, {1}, true) + check;
@@ -880,11 +805,9 @@ TensorPtr negative_log_likelihood(const TensorPtr &log_probs, const TensorPtr &l
     return -total;
   if (!ignored)
     return total / tensor(-static_cast<float>(rows));
-  // As in PyTorch, the mean is over the rows that are not ignored, so it is
-  // NaN when every row is.
   return total / -sum(where(ignored, tensor(0.0f), tensor(1.0f)));
 }
-} // namespace
+}
 
 TensorPtr mse_loss(const TensorPtr &input, const TensorPtr &target, Reduction reduction) {
   check_same_shape("mse_loss", input, target);
@@ -912,8 +835,6 @@ TensorPtr huber_loss(const TensorPtr &input, const TensorPtr &target, Reduction 
 TensorPtr binary_cross_entropy_with_logits(const TensorPtr &logits, const TensorPtr &target,
                                            Reduction reduction) {
   check_same_shape("binary_cross_entropy_with_logits", logits, target);
-  // max(x, 0) - x y + log(1 + exp(-|x|)). As in sigmoid, -|x| and max(x, 0)
-  // are wheres, so the gradient at x = 0 is sigmoid(0) - y, not -y.
   auto negative = less(logits, tensor(0.0f));
   auto loss = where(negative, tensor(0.0f), logits) - logits * target +
               log(tensor(1.0f) + exp(where(negative, logits, -logits)));
@@ -1070,9 +991,6 @@ void StepState::release_resident() noexcept {
   host_current_ = true;
 }
 
-// Learning rates, gradient accumulation and the update count shared by the
-// built-in optimizers. Compiled steps share this state, so they keep the last
-// rates after their optimizer is destroyed.
 class BuiltinState : public StepState {
 public:
   BuiltinState(const std::vector<std::vector<TensorPtr>> &groups, std::vector<float> lr)
@@ -1094,8 +1012,6 @@ public:
   const TensorPtr &learning_rate(size_t parameter) const {
     return learning_rates[group_of[parameter]];
   }
-  // The first successfully compiled step fixes the count, because all steps
-  // share one microstep counter and one set of accumulated gradients.
   void check_accumulation(int steps) const {
     if (steps < 1)
       throw std::invalid_argument("Optimizer: accumulation_steps must be positive");
@@ -1108,10 +1024,7 @@ public:
         accumulated.push_back(zeros(p->shape));
     return accumulated;
   }
-  // Whether the pending call applies the update rather than only accumulating.
   bool updating() const noexcept { return next_microsteps == 0; }
-  // State dicts hold the state between updates. Accumulated gradients are not
-  // part of it, as PyTorch keeps them in .grad.
   void check_saveable() const {
     check_host_readable();
     check_one_group();
@@ -1125,7 +1038,6 @@ public:
     check_one_group();
     check_between_updates();
   }
-  // The dict format has one param_groups entry, so it cannot hold per-group rates.
   void check_one_group() const {
     if (rates.size() != 1)
       throw std::logic_error("Optimizer: state dicts support one parameter group, not " +
@@ -1138,12 +1050,9 @@ public:
                              " accumulation steps");
   }
   std::vector<float> rates;
-  // 1 on the call that updates, 0 on calls that only accumulate.
   TensorPtr apply = scalar_array(1.0f);
   std::vector<TensorPtr> accumulated;
   int accumulation = 0, microsteps = 0;
-  // Applied updates, torch.optim's state.<i>.step. 64 bits, so no realistic
-  // run overflows it.
   std::int64_t updates = 0;
 
 protected:
@@ -1167,13 +1076,12 @@ protected:
 
 private:
   std::vector<TensorPtr> learning_rates;
-  // Group index of each parameter, in parameters() order.
   std::vector<size_t> group_of;
   float *apply_value = apply->values().data();
   int next_microsteps = 0, checkpoint_microsteps = 0;
   std::int64_t next_updates = 0, checkpoint_updates = 0;
 };
-} // namespace detail
+}
 
 namespace {
 class LegacyStepState : public detail::StepState {
@@ -1210,8 +1118,6 @@ std::string format(std::span<const float> values) {
   return values.size() == 1 ? out.str() : "[" + out.str() + "]";
 }
 
-// PyTorch's param_groups[0]["params"], which records how many parameters a
-// dict covers even before any state exists.
 TensorPtr parameter_indices(size_t count) {
   std::vector<float> indices(count);
   for (size_t i = 0; i < count; ++i)
@@ -1255,8 +1161,6 @@ LoadedOptimizer load_optimizer(const OptimizerLayout &layout, const std::vector<
       values[key] = detail::checked_entry_values(who, key, found->second, shape);
     }
   };
-  // The hyperparameters decide which state keys exist, so a dict saved with
-  // other settings is reported by the setting, not by a state key.
   std::map<std::string, std::vector<int>> shapes{{group_key + "lr", {}},
                                                  {group_key + "params", {static_cast<int>(parameters.size())}}};
   for (const auto &[key, value] : layout.compiled_hyperparameters)
@@ -1294,9 +1198,6 @@ LoadedOptimizer load_optimizer(const OptimizerLayout &layout, const std::vector<
       throw std::invalid_argument(who + ": step " + format({&first, 1}) + " is not a nonnegative integer");
     steps = static_cast<std::int64_t>(first);
   }
-  // A dict may hold this optimizer's own arrays from its accessors, under any
-  // keys, so lr and every source that overlaps a state array are read before
-  // the first write.
   const float lr = values[group_key + "lr"][0];
   std::vector<std::span<float>> targets;
   for (const auto &[name, arrays] : layout.arrays)
@@ -1348,9 +1249,8 @@ struct PendingUpdate {
   detail::StepState &state;
   ~PendingUpdate() { state.rollback(); }
 };
-} // namespace
+}
 
-// The distinct ARRAY tensors the roots read.
 static std::vector<TensorPtr> arrays(std::vector<TensorPtr> pending) {
   std::vector<TensorPtr> found;
   std::unordered_set<const Tensor *> seen;
@@ -1378,7 +1278,6 @@ bool detail::overlaps(std::span<const float> a, std::span<const float> b) {
     return false;
   const auto x = reinterpret_cast<std::uintptr_t>(a.data());
   const auto y = reinterpret_cast<std::uintptr_t>(b.data());
-  // Subtraction avoids overflowing an address when validating public metadata.
   return x <= y ? y - x < a.size_bytes() : x - y < b.size_bytes();
 }
 
@@ -1388,8 +1287,6 @@ struct TrainStep::Impl {
     std::vector<int> shape;
   };
   using Spans = std::span<const std::span<float>>;
-  // CPU/C and CUDA: jit() of the loss and updates, which writes each update
-  // back to its target. They are one program, so they share one forward pass.
   struct Function {
     CompiledFunction function;
     TensorPtr loss = zeros({});
@@ -1398,13 +1295,10 @@ struct TrainStep::Impl {
       return loss->values()[0];
     }
   };
-  // LLVM and assembly: a kernel per output. Each gradient kernel recomputes
-  // the forward pass it needs.
   struct Kernels {
     Kernel loss;
     std::vector<std::pair<TensorPtr, Kernel>> materialized;
     std::vector<Kernel> updates;
-    // Each new value, held until every update kernel has read the old state.
     std::vector<std::vector<float>> next;
     float run(Spans destinations) {
       const float value = loss.run().at(0);
@@ -1418,15 +1312,11 @@ struct TrainStep::Impl {
     }
   };
   std::shared_ptr<detail::StepState> state;
-  // Every ARRAY the step reads: the function's, or every kernel's.
   std::vector<Array<const Tensor>> reads;
-  // Every ARRAY it writes, in recipe order.
   std::vector<Array<Tensor>> targets;
   std::variant<Function, Kernels> executor;
   std::vector<TensorPtr> resampled;
-  // The captured IDs of the step's kernels or stages, for its profile row.
   std::uint64_t first_id = 0, last_id = 0;
-  // The viz metric its loss is recorded under, named at the first traced call.
   std::string loss_series = {};
 };
 
@@ -1440,8 +1330,6 @@ float TrainStep::operator()() {
   if (!impl)
     throw std::logic_error("Optimizer: TrainStep was moved from");
   auto &[state, reads, targets, executor, resampled, first_id, last_id, loss_series] = *impl;
-  // Before PendingUpdate exists: a nested call from a hook must not roll back
-  // the outer call's pending update.
   state->check();
   auto check = [&] {
     for (const auto &array : reads)
@@ -1449,18 +1337,12 @@ float TrainStep::operator()() {
     for (const auto &array : targets)
       detail::check_storage(*array.tensor, array.shape);
   };
-  // Checked before prepare(), so a step rejected for a changed array has not
-  // run before_update(), and again after it, because a hook may change any.
   check();
   PendingUpdate pending{*state};
   state->prepare();
-  // After before_update() and before anything runs, so the whole call reads
-  // one fresh draw, which the arrays keep afterwards.
   for (const auto &array : resampled)
     array->resample(array->values());
   check();
-  // Optimizer state writes step inputs, such as Adam's bias corrections,
-  // through pointers kept from values(), so every read counts as changed.
   for (const auto &array : reads)
     ++array.tensor->version;
   std::vector<std::span<float>> destinations;
@@ -1507,8 +1389,6 @@ detail::TrainingRecipe detail::prepare_recipe(Optimizer &optimizer,
     if (optimizer.accumulation_steps != 1)
       throw std::invalid_argument(
           "Optimizer: gradient accumulation requires a built-in SGD, Adam, AdamW or RMSprop");
-    // Built-in subclasses may override before_update(), so only exact built-in
-    // types bypass the legacy virtual hook. No callback owns a dangling owner.
     recipe.state = std::make_shared<LegacyStepState>(optimizer.lifetime,
         [&optimizer] {
           optimizer.before_update();
@@ -1525,7 +1405,6 @@ detail::TrainingRecipe detail::prepare_recipe(Optimizer &optimizer,
       used[i] = zeros(recipe.parameters[i]->shape);
       recipe.materialized.push_back({used[i], recipe.gradients[i]});
     }
-  // Updates see the sum of earlier microsteps' gradients and this call's.
   const bool accumulating = builtin && optimizer.accumulation_steps > 1;
   if (accumulating)
     for (size_t i = 0; i < used.size(); ++i)
@@ -1535,8 +1414,6 @@ detail::TrainingRecipe detail::prepare_recipe(Optimizer &optimizer,
   if (std::isnan(max_norm) || max_norm < 0)
     throw std::invalid_argument("Optimizer: max_grad_norm must be nonnegative");
   if (max_norm != std::numeric_limits<float>::infinity() && !used.empty()) {
-    // torch.nn.utils.clip_grad_norm_ with its epsilon; minimum keeps a NaN
-    // coefficient, as clamp does. The norm is computed once for all updates.
     TensorPtr squares;
     for (const auto &gradient : used)
       squares = squares ? squares + sum(gradient * gradient) : sum(gradient * gradient);
@@ -1555,7 +1432,6 @@ detail::TrainingRecipe detail::prepare_recipe(Optimizer &optimizer,
       if (!assignment.target || assignment.target->op != Op::ARRAY ||
           !assignment.value || assignment.value->shape != assignment.target->shape)
         throw std::logic_error("Optimizer: assignment does not match its target");
-      // Calls that only accumulate keep every optimizer target unchanged.
       if (accumulating)
         assignment.value = where(builtin->apply, assignment.value, assignment.target);
       recipe.updates.push_back(std::move(assignment));
@@ -1601,7 +1477,6 @@ TrainStep Optimizer::compile(const TensorPtr &loss,
   const Device device = options.device.value_or(Device::cpu());
   const bool cpu = device.kind() == Device::Kind::CPU;
   const Backend backend = options.backend.value_or(default_backend(device));
-  // Programs run only C stages on the CPU and CUDA stages on a GPU.
   const bool program = cpu ? backend == Backend::C : backend == Backend::CUDA;
   using Impl = TrainStep::Impl;
   std::vector<Impl::Array<const Tensor>> reads;
@@ -1615,7 +1490,6 @@ TrainStep Optimizer::compile(const TensorPtr &loss,
         reads.push_back({binding.input, binding.shape});
     return kernel;
   };
-  // Reject unusable options before building the gradient graph.
   std::optional<Kernel> loss_kernel;
   if (program) program_detail::generate_options(options);
   else loss_kernel.emplace(compile(loss, "loss"));
@@ -1701,8 +1575,6 @@ std::vector<Optimizer::Assignment> SGD::assignments(const TensorPtr &parameter,
   if (momentum == 0.0f)
     return {{parameter, parameter - direction * rate}};
   const auto &buffer = buffers[i];
-  // A zero buffer makes the first step b = 0 * momentum + d, PyTorch's initial
-  // clone of d except that a -0 becomes +0.
   auto next = buffer * tensor(momentum) + direction;
   direction = nesterov ? direction + next * tensor(momentum) : next;
   return {{buffer, next}, {parameter, parameter - direction * rate}};
@@ -1750,7 +1622,7 @@ OptimizerLayout rmsprop_layout(float alpha, float eps, float weight_decay, float
                   {group_key + "centered", scalar_array(centered ? 1.0f : 0.0f)}};
   return layout;
 }
-} // namespace
+}
 
 StateDict RMSprop::state_dict() const {
   state->check_saveable();
@@ -1767,7 +1639,6 @@ void RMSprop::load_state_dict(const StateDict &dict) {
 }
 
 void RMSprop::before_update() {
-  // As Adam's: subclasses step through the legacy hook, which counts updates here.
   state->prepare();
   state->commit();
 }
@@ -1777,9 +1648,6 @@ std::vector<Optimizer::Assignment> RMSprop::assignments(const TensorPtr &paramet
   const size_t i = index_of(parameters(), parameter);
   const auto &rate = state->learning_rate(i);
   const auto d = weight_decay != 0.0f ? gradient + parameter * tensor(weight_decay) : gradient;
-  // PyTorch's addcmul and addcdiv orders: ((1 - alpha) * d) * d and
-  // (lr * d) / s. Its weight decay, centered lerp and momentum step use FMA,
-  // which strict paths avoid, so those follow SGD's and Adam's orders.
   auto v = square_avgs[i] * tensor(alpha) + tensor(1.0f - alpha) * d * d;
   std::vector<Assignment> result{{square_avgs[i], v}};
   if (centered) {
@@ -1800,8 +1668,6 @@ std::vector<Optimizer::Assignment> RMSprop::assignments(const TensorPtr &paramet
 
 struct Adam::State : detail::BuiltinState {
   float b1, b2;
-  // 1 / (1 - b^t) for t updates, scalar inputs so steps never recompile. They
-  // follow updates, and the pending update's count while one is prepared.
   TensorPtr correction1 = scalar_array(1.0f), correction2 = scalar_array(1.0f);
   std::vector<TensorPtr> m, v;
   float *c1 = correction1->values().data(), *c2 = correction2->values().data();
@@ -1885,7 +1751,7 @@ OptimizerLayout adam_layout(float b1, float b2, float eps, float weight_decay,
                   {group_key + "weight_decay", scalar_array(weight_decay)}};
   return layout;
 }
-} // namespace
+}
 
 StateDict Adam::state_dict() const {
   state->check_saveable();
@@ -1914,7 +1780,6 @@ Adam::assignments(const TensorPtr &parameter, const TensorPtr &gradient) {
   const auto &rate = state->learning_rate(i);
   auto next_m = state->m[i] * tensor(b1) + gradient * tensor(1.0f - b1);
   auto next_v = state->v[i] * tensor(b2) + gradient * gradient * tensor(1.0f - b2);
-  // PyTorch decays the parameter first, then applies Adam's step to the result.
   const auto decayed = weight_decay != 0.0f
       ? parameter * (tensor(1.0f) - rate * tensor(weight_decay))
       : parameter;
@@ -1924,9 +1789,7 @@ Adam::assignments(const TensorPtr &parameter, const TensorPtr &gradient) {
 }
 
 void Adam::before_update() {
-  // Legacy subclasses retain the immediate virtual-hook behavior. Exact Adam
-  // steps use this same shared state transactionally through their recipe.
   state->prepare();
   state->commit();
 }
-} // namespace nn
+}

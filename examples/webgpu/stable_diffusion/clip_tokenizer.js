@@ -1,7 +1,3 @@
-// CLIP's byte-level BPE, ported from ClipTokenizer in stable_diffusion.cpp so
-// the page tokenizes exactly as the C++ example does: lowercased UTF-8 bytes,
-// every non-ASCII byte counted as a letter, and "</w>" ending each word.
-
 const START = 49406, END = 49407, LENGTH = 77;
 const CONTRACTIONS = ["'s", "'t", "'re", "'ve", "'m", "'ll", "'d"].map((c) => new TextEncoder().encode(c));
 const isSpace = (c) => c === 32 || (c >= 9 && c <= 13);
@@ -69,7 +65,6 @@ export class ClipTokenizer {
     return parts.map((p) => this.encoder.get(p));
   }
 
-  // START, the prompt's tokens (at most 75), END, then END as padding.
   encode(text) {
     const ids = new Float32Array(LENGTH).fill(END);
     ids[0] = START;

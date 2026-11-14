@@ -4,11 +4,6 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>intellect viz</title>
-<!-- The VIZ=1 viewer. viz.cpp writes the trace JSON into the script tag at
-     the end and where the page comes from (local, remote or file) into the
-     html element's data-source; everything else here is static. No network
-     access, except that a relay's page asks the relay for what a live run
-     recorded since. -->
 <style>
 :root {
   color-scheme: light;
@@ -94,11 +89,9 @@ header {
 }
 .brand { font-weight: 650; letter-spacing: .2px; color: inherit; text-decoration: none; border-radius: 6px; }
 .brand span { color: var(--text-3); font-weight: 500; }
-/* A link only on a relay's page, where it leads back to the runs. */
 .brand[href] { margin: -3px -7px; padding: 3px 7px; }
 .brand[href]:hover { background: var(--wash); }
 .brand[href]:focus-visible { outline: 2px solid var(--text-1); outline-offset: 1px; }
-/* Where the page comes from: the program's own server, a relay, or a file. */
 .source {
   display: inline-flex; align-items: center; gap: 6px; margin-left: -8px; padding: 1px 9px 1px 8px;
   border: 1px solid var(--border); border-radius: 999px; background: var(--surface-2);
@@ -113,8 +106,6 @@ header {
 }
 .source[data-kind="remote"]::before { background: var(--s1); }
 .source code { color: inherit; font-weight: 500; letter-spacing: .3px; opacity: .85; }
-/* The dot tells a relay's runs apart: green and pulsing while a run is still
-   recording, red when it went quiet without ending. */
 .source[data-state="live"]::before { background: var(--s3); animation: live-pulse 1.6s ease-in-out infinite; }
 .source[data-state="stopped"]::before { background: var(--critical); }
 @keyframes live-pulse { 50% { opacity: .25; } }
@@ -129,7 +120,6 @@ main { min-height: 0; min-width: 0; }
 #kernels-view { display: grid; grid-template-columns: 290px minmax(0, 1fr) 380px; }
 #kernels-view[hidden], #profiler-view[hidden], #prof-switch[hidden], #timeline-view[hidden], #hotspots-view[hidden] { display: none; }
 
-/* sidebar */
 #sidebar { border-right: 1px solid var(--border); display: flex; flex-direction: column; min-height: 0; background: var(--surface-1); }
 #filter { margin: 10px; padding: 5px 9px; border: 1px solid var(--border-strong); border-radius: 6px; background: var(--surface-1); color: var(--text-1); font: inherit; }
 #kernel-list { overflow-y: auto; flex: 1; padding: 0 6px 12px; }
@@ -164,7 +154,6 @@ main { min-height: 0; min-width: 0; }
 .sg-same { display: flex; flex-wrap: wrap; gap: 4px; align-items: center; padding: 0 0 6px 22px; color: var(--text-3); font-size: 11px; }
 .empty-note { color: var(--text-2); padding: 14px; }
 
-/* center */
 #stage { display: grid; grid-template-rows: auto 1fr; min-width: 0; min-height: 0; }
 #crumbs { display: flex; align-items: center; gap: 10px; padding: 7px 12px; border-bottom: 1px solid var(--border); background: var(--surface-1); min-height: 41px; }
 #crumbs .where { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
@@ -175,7 +164,6 @@ main { min-height: 0; min-width: 0; }
 .notice { position: absolute; inset: 0; display: grid; place-items: center; color: var(--text-2); text-align: center; padding: 30px; }
 .notice > div { max-width: 460px; }
 
-/* graph */
 svg.graph { width: 100%; height: 100%; display: block; cursor: grab; user-select: none; }
 svg.graph.panning { cursor: grabbing; }
 .edge { fill: none; stroke: var(--edge); stroke-width: 1.25; }
@@ -211,7 +199,6 @@ svg.graph.emphasis .edge:not(.in-focus) { opacity: .2; }
 .hint { color: var(--text-3); }
 .muted { color: var(--text-2); }
 
-/* linear and code */
 .listing .row.hit { background: color-mix(in srgb, var(--s2) 22%, transparent); box-shadow: inset 3px 0 0 var(--s2); }
 .search-view { position: absolute; inset: 0; overflow: auto; padding: 14px 16px 40px; }
 .search-view table { width: 100%; }
@@ -245,7 +232,6 @@ svg.graph.emphasis .edge:not(.in-focus) { opacity: .2; }
 .tok-var { color: var(--syn-var); }
 .tok-dir { color: var(--syn-dir); }
 
-/* details */
 #details { border-left: 1px solid var(--border); overflow-y: auto; background: var(--surface-1); padding: 12px 14px 30px; min-height: 0; }
 .card-block { margin-bottom: 18px; }
 h2 { font-size: 14px; margin: 0 0 2px; display: flex; gap: 8px; align-items: baseline; }
@@ -270,7 +256,6 @@ tr.clickable:hover td, tr.on td { background: var(--wash); }
 .graph-code { max-height: 340px; margin-bottom: 10px; position: relative; }
 .graph-code div[data-id] { cursor: pointer; }
 .graph-code div[data-id]:hover { background-image: linear-gradient(var(--wash), var(--wash)); }
-/* Leaves the title of the card below in view. */
 .graph-code.fill { max-height: calc(100vh - 150px); }
 .graph-code .def { color: var(--text-2); }
 .graph-code .opn { font-weight: 650; color: color-mix(in srgb, var(--cat) 80%, var(--text-1)); }
@@ -278,7 +263,6 @@ tr.clickable:hover td, tr.on td { background: var(--wash); }
 .graph-code .ref { color: var(--syn-var); }
 .graph-code .ref:hover { text-decoration: underline; }
 .graph-code .note { color: var(--text-3); }
-/* Bars, not the linearized IR's backgrounds: those are a diff's here. */
 .graph-code .is-src { box-shadow: inset 3px 0 0 var(--add-line); }
 .graph-code .is-use { box-shadow: inset 3px 0 0 var(--del-line); }
 .diff.changes { max-height: 340px; }
@@ -290,7 +274,6 @@ tr.clickable:hover td, tr.on td { background: var(--wash); }
 .para { color: var(--text-2); margin: 6px 0; }
 .link { background: none; border: 0; padding: 0; color: var(--text-1); text-decoration: underline; cursor: pointer; font: inherit; }
 
-/* profiler */
 #profiler-view { display: flex; flex-direction: column; min-height: 0; }
 #prof-switch { display: flex; padding: 10px 14px 0; }
 #timeline-view { flex: 1; display: grid; grid-template-rows: auto auto auto minmax(0, 1fr); min-height: 0; }
@@ -298,11 +281,9 @@ tr.clickable:hover td, tr.on td { background: var(--wash); }
 .tile { background: var(--surface-1); border: 1px solid var(--border); border-radius: 8px; padding: 6px 12px; min-width: 120px; }
 .tile .label { color: var(--text-2); font-size: 12px; }
 .tile .value { font-size: 18px; font-weight: 600; }
-/* metrics */
 #metrics-view { overflow-y: auto; padding: 12px 14px 28px; }
 #metrics-view[hidden], #tab-metrics[hidden], #compare-view[hidden], #tab-compare[hidden], .metric-table[hidden] { display: none; }
 .metric-table h3 { margin-top: 2px; }
-/* compare */
 #compare-view { overflow-y: auto; padding: 12px 14px 28px; }
 .compare-head { display: flex; align-items: center; gap: 16px; flex-wrap: wrap; color: var(--text-2); font-size: 12px; }
 .compare-head .key { display: inline-flex; align-items: center; gap: 6px; color: var(--text-1); font-weight: 600; }
@@ -342,7 +323,6 @@ th.sortable { cursor: pointer; }
 th.sortable:hover { color: var(--text-1); }
 #prof-details { overflow-y: auto; min-height: 0; border: 1px solid var(--border); border-radius: 8px; background: var(--surface-1); padding: 10px 12px; }
 
-/* hotspots */
 #hotspots-view { flex: 1; overflow: auto; min-height: 0; }
 .hot-wrap { max-width: 1280px; margin: 0 auto; padding: 12px 14px 30px; }
 .hot-wrap > .para { margin: 0 0 10px; }
@@ -383,7 +363,6 @@ function paintTheme(pref) {
   const dark = pref === 'dark' || (pref === 'auto' && darkScheme.matches);
   const root = document.documentElement;
   root.dataset.theme = dark ? 'dark' : 'light';
-  // The Theme button does not exist yet; its label is drawn from this.
   root.style.setProperty('--theme-choice', `"${pref}"`);
 }
 paintTheme(storedTheme());
@@ -488,16 +467,12 @@ paintTheme(storedTheme());
 (() => {
 'use strict';
 
-// Keep the unrendered page so downloads do not include generated UI or caches.
 const savedPage = document.documentElement.cloneNode(true);
 savedPage.dataset.source = 'file';
 
-// ---------------------------------------------------------------- helpers
 const $ = (sel, root = document) => root.querySelector(sel);
 const SVG = 'http://www.w3.org/2000/svg';
 
-// Builds an element. Text always goes through text nodes, never innerHTML:
-// names and sources in a trace are program data.
 function h(tag, props, ...children) {
   const e = document.createElement(tag);
   for (const [k, v] of Object.entries(props || {})) {
@@ -572,9 +547,6 @@ function fitText(text, font, width) {
   return lo ? text.slice(0, lo) + '…' : '';
 }
 
-// Op categories. Only three get a hue, so any two can sit side by side and
-// stay distinguishable (validated all-pairs, both themes); every node also
-// prints its op, so color is never the only cue.
 const CATEGORY = {};
 for (const op of ['ARRAY', 'BUFFER', 'DEFINE_GLOBAL', 'LOAD', 'STORE']) CATEGORY[op] = 'memory';
 for (const op of ['REDUCE', 'MATMUL', 'DEFINE_ACC', 'READ_ACC', 'WRITE_ACC']) CATEGORY[op] = 'reduce';
@@ -587,10 +559,8 @@ const CATEGORIES = [
 ];
 const catOf = op => CATEGORY[op] || 'other';
 
-// ---------------------------------------------------------------- trace
 let T = null;
 
-// Profile rows of these kinds span a whole program and overlap its stage rows.
 const SPANS_STAGES = new Set(['program', 'resident', 'function', 'step']);
 
 function prepare(trace) {
@@ -618,7 +588,6 @@ function prepare(trace) {
       addEntry(trace, c);
     }
   }
-  // Profile rows name compiled instances, so map them back to viewer entries.
   trace.profile = trace.profile || [];
   const byCompiled = new Map();
   for (const k of trace.kernels) for (const id of k.compiled_ids) byCompiled.set(id, k);
@@ -634,9 +603,6 @@ function prepare(trace) {
     return e.cat === 'scope' ? (e.label || 'scope') : k ? `#${k.id} ${k.title}` : e.kernel ? `kernel #${e.kernel}` : e.cat;
   };
   for (const e of trace.events) e.name = nameOf(e);
-  // A rollup counts every event of one kind, however many of them are listed
-  // one by one, so counts and times come from rollups. A trace recorded
-  // before rollups lists every event it kept, and gets them from those.
   if (!trace.rollups) Object.assign(trace, rollupsOf(trace.events));
   for (const r of trace.rollups) {
     r.name = nameOf(r);
@@ -649,15 +615,9 @@ function prepare(trace) {
     else if (r.cat === 'codegen') k.codegenCount += r.count;
   }
   for (const k of trace.kernels) k.runMean = k.runCount ? k.runTotal / k.runCount : 0;
-  // Training metrics: each name's steps in buckets of `stride`. A bucket of
-  // one step is [time, value]; a wider one is [time, mean, lowest, highest,
-  // steps that were not finite]. A mean with nothing finite behind it is null.
-  // kind is "loss" for a training step's own metric, "sample" for what the
-  // recorder reads of the system each second, which is drawn against time,
-  // and "value" for the program's own. Each loss is followed by its rate.
   trace.series = [];
   for (let [name, m] of Object.entries(trace.metrics || {})) {
-    if (Array.isArray(m)) m = { stride: 1, steps: m.length, points: m }; // recorded before buckets
+    if (Array.isArray(m)) m = { stride: 1, steps: m.length, points: m };
     const s = { name, kind: m.kind || 'value', stride: m.stride, steps: m.steps, buckets: m.points.map(p => {
       const wide = p.length > 2;
       return { ts: p[0], mean: p[1], lo: wide ? p[2] : p[1], hi: wide ? p[3] : p[1], bad: wide ? p[4] : p[1] == null ? 1 : 0 };
@@ -666,14 +626,10 @@ function prepare(trace) {
     const rate = s.kind === 'loss' && rateOf(s);
     if (rate) trace.series.push(rate);
   }
-  // A schedule search is a step of the kernel it searched, after its others.
   for (const q of trace.searches || []) {
     const k = trace.byId.get(String(q.kernel));
     if (k) k.steps.push({ kind: 'search', name: 'schedule search', search: q });
   }
-  // Checked values: a kernel's output after each run, or what the program
-  // checked under a name. firstBad is the first of them to hold a value that
-  // was not finite, which is where to look when a loss turns NaN.
   trace.values = trace.values || [];
   trace.firstBad = null;
   for (const v of trace.values) {
@@ -730,7 +686,6 @@ function postOrder(nodes, root, inside) {
   return out;
 }
 
-// Needs each schedule row's summary, which older traces lack.
 function deriveStages(k) {
   const sched = k.steps.find(st => st.kind === 'schedule');
   if (!sched || sched.stages.length < 2 || !sched.stages.every(row => row.summary)) return [];
@@ -765,9 +720,6 @@ function deriveStages(k) {
   });
 }
 
-// The text that defines each entry: from its definition line, with any
-// attribute or binding lines right above it (WGSL), to the next line that is
-// exactly "}".
 function stageSources(source, entries) {
   const wanted = new Set(entries), out = new Map();
   const lines = source.split('\n');
@@ -783,9 +735,6 @@ function stageSources(source, entries) {
   return out;
 }
 
-// Equal keys mean the same code on other buffers. Built from structure, not
-// names or source text; each value read from outside is listed once and
-// referenced by position, so x*x and x*y differ.
 function stageKey(child) {
   const sched = child.steps.find(st => st.kind === 'schedule');
   const row = sched && sched.stages.length === 1 ? sched.stages[0] : null;
@@ -819,8 +768,6 @@ function mergeStages(children) {
   return groups;
 }
 
-// A metric's lowest and highest values, where the lowest is, and its first
-// and latest.
 function summarize(s) {
   Object.assign(s, { min: Infinity, max: -Infinity, minAt: -1, first: null, last: null, bad: 0 });
   s.buckets.forEach((b, i) => {
@@ -834,11 +781,6 @@ function summarize(s) {
   return s;
 }
 
-// How fast a training step ran: steps per second, from when each bucket of
-// its loss began. At most 512 points, each over several buckets when there
-// are more, since the time between two steps alone is mostly noise. A point's
-// range is the slowest and fastest of its buckets. Nothing says when the last
-// bucket ended, so the rate stops where that bucket begins.
 function rateOf(loss) {
   const b = loss.buckets, per = Math.max(1, Math.ceil(b.length / 512));
   const steps = (from, to) => (to - from) * loss.stride;
@@ -858,11 +800,6 @@ function rateOf(loss) {
 
 const rollupKey = r => [r.cat, r.lane, r.kernel || 0, r.label || ''].join('\u001f');
 
-// The rollups a recorder writes, worked out from events: per kind of event,
-// its count and times, and when the events happened. Bin i covers
-// [i, i + 1) * bin_us and holds [i, events starting in it, time events spend
-// in it, longest event starting in it]; bins double in width until 512 cover
-// the run.
 function rollupsOf(events) {
   let end = 0;
   for (const e of events) end = Math.max(end, e.ts + e.dur);
@@ -889,15 +826,11 @@ function rollupsOf(events) {
     rollups: [...found.values()].map(r => ({ ...r, bins: [...r.bins.values()].sort((a, b) => a[0] - b[0]) })) };
 }
 
-// A relay hands out a run's trace in chunks. Each holds what was recorded
-// since the one before, laid out as a trace.
 function mergeChunk(trace, chunk) {
   if (chunk.reset) { trace.kernels = []; trace.events = []; for (const key of ['profile', 'metrics', 'rollups', 'bin_us', 'values', 'searches']) delete trace[key]; }
   for (const key of ['version', 'now', 'run', 'dropped_kernels', 'dropped_events', 'dropped_metrics', 'event_count', 'profile'])
     if (key in chunk) trace[key] = chunk[key];
   if (chunk.rollups) {
-    // A chunk brings each changed rollup's numbers as they are now, and its
-    // changed bins. After the bins widen, it brings every bin of every rollup.
     if (chunk.bin_us !== trace.bin_us) for (const r of trace.rollups || []) r.bins = [];
     trace.bin_us = chunk.bin_us;
     trace.rollups = trace.rollups || [];
@@ -916,25 +849,21 @@ function mergeChunk(trace, chunk) {
   }
   const at = new Map(trace.kernels.map((k, i) => [k.id, i]));
   for (const k of chunk.kernels || []) {
-    // A kernel comes again when it changes, as when it is compiled.
     if (at.has(k.id)) trace.kernels[at.get(k.id)] = k;
     else at.set(k.id, trace.kernels.push(k) - 1);
   }
   for (const e of chunk.events || []) trace.events.push(e);
   for (const q of chunk.searches || []) {
-    // A schedule search, whole, as it stands now.
     trace.searches = trace.searches || [];
     const at = trace.searches.findIndex(old => old.id === q.id);
     if (at < 0) trace.searches.push(q); else trace.searches[at] = q;
   }
   for (const v of chunk.values || []) {
-    // A checked output or name, as it stands now.
     trace.values = trace.values || [];
     const at = trace.values.findIndex(old => old.kernel === v.kernel && old.name === v.name);
     if (at < 0) trace.values.push(v); else trace.values[at] = v;
   }
   for (const [name, m] of Object.entries(chunk.metrics || {})) {
-    // A metric's buckets from `from` on. A new stride is the whole metric.
     trace.metrics = trace.metrics || {};
     const old = trace.metrics[name];
     if (!old || old.stride !== m.stride || !m.from) { trace.metrics[name] = { stride: m.stride, steps: m.steps, points: m.points.slice() }; continue; }
@@ -945,7 +874,6 @@ function mergeChunk(trace, chunk) {
   return trace;
 }
 
-// A relay's page holds a run as chunks; anything else holds the trace itself.
 const traceOf = parsed => parsed.chunks ? parsed.chunks.reduce(mergeChunk, { kernels: [], events: [] }) : parsed;
 
 function parseTraceText(text) {
@@ -958,12 +886,11 @@ function parseTraceText(text) {
   return JSON.parse(text);
 }
 
-// ---------------------------------------------------------------- state
 const S = {
   tab: 'kernels', kernel: 0, step: 0, filter: '',
-  closed: false,             // the selected card hides its steps and stages
-  node: null, stage: null,   // selection in the current step
-  view: null,                // graph transform {kernel, k, x, y}
+  closed: false,
+  node: null, stage: null,
+  view: null,
 };
 const kernel = () => T.kernels[S.kernel];
 const step = () => kernel() && kernel().steps[S.step];
@@ -1025,8 +952,6 @@ function moveKernel(delta) {
   if (other) selectKernel(other.index, 0);
 }
 const familyOf = k => k.parentEntry || k;
-// A click on a card's head. The selected card closes and reopens, keeping the
-// selection; with one of its stages selected, the click first returns to it.
 function clickCard(k) {
   const current = kernel();
   if (k !== familyOf(current) || (k !== current && !S.closed)) return selectKernel(k.index, 0);
@@ -1035,14 +960,9 @@ function clickCard(k) {
 }
 const filterText = () => S.filter.trim().toLowerCase();
 
-// A line of the linearized IR as the viewer writes it, for searching.
 const linearText = line => `%${line.id} = ${line.op}${line.arg != null ? ' ' + line.arg : ''}${line.src.length ? ` (${line.src.map(ref => '%' + ref).join(', ')})` : ''}`;
-// The lines of a step that hold generated source or linearized IR.
 const searchLines = st => st.kind === 'code' ? st.source.replace(/\n$/, '').split('\n') : st.kind === 'linear' ? st.lines.map(linearText) : [];
 
-// Where text is in a kernel's generated source and linearized IR: for each
-// step that has it, the step's index and the indexes of its lines with it.
-// One character would match nearly every line, so it takes two.
 function codeHits(k, text) {
   if (text.length < 2) return [];
   if (!k.searchLines) k.searchLines = k.steps.map(st => searchLines(st).map(line => line.toLowerCase()));
@@ -1054,7 +974,6 @@ function codeHits(k, text) {
   });
   return hits;
 }
-// The filter keeps a kernel named by it, or with it in its source or IR.
 const matchesFilter = (k, f) => k.search.includes(f) || codeHits(k, f).length > 0;
 
 function visibleRoots() {
@@ -1066,8 +985,6 @@ function visibleGroups(root) {
   const matched = f ? groups.filter(g => g.members.some(c => matchesFilter(c, f))) : [];
   return matched.length ? groups.filter(g => matched.includes(g) || g.members.includes(kernel())) : groups;
 }
-// What [ ] and the arrows walk: the roots in sidebar order, with the selected
-// family's groups after its root, each by its selected or first member.
 function visibleKernels() {
   const active = kernel(), family = active && familyOf(active), out = [];
   for (const r of visibleRoots()) {
@@ -1077,7 +994,6 @@ function visibleKernels() {
   return out;
 }
 
-// ---------------------------------------------------------------- sidebar
 function stepLabel(k, st, i) {
   if (st.kind === 'rewrite') {
     const n = k.steps.slice(0, i + 1).filter(x => x.kind === 'rewrite').length;
@@ -1117,8 +1033,6 @@ function renderSidebar() {
       k.path ? h('div', { class: 'ksub', text: k.path }) : null,
       k.where ? h('div', { class: 'ksub mono', text: k.where }) : null,
       h('div', { class: 'ksub', text: sub.join(' · ') })));
-    // Where the filter's text is in this kernel's source and IR, and in its
-    // stages': each a link to the step, which marks the lines.
     const f = filterText(), found = f ? [k, ...(k.children || [])].flatMap(c => codeHits(c, f).map(hit => ({ c, ...hit }))) : [];
     if (found.length) item.append(h('div', { class: 'khits' }, found.slice(0, 6).map(hit =>
       h('button', { class: 'link', title: 'Open this step at the lines found',
@@ -1167,7 +1081,6 @@ function updateSidebarSteps() {
   if (b) b.scrollIntoView({ block: 'nearest' });
 }
 
-// ---------------------------------------------------------------- steps
 function renderStep() {
   writeHash();
   hideTip();
@@ -1196,10 +1109,8 @@ function renderStep() {
   renderDetails();
 }
 
-// Graph steps: lowered graphs, rewrites and schedules. Returns what to draw.
 function graphOf(k, st) {
   if (st.root != null) return st;
-  // A rewrite past the snapshot budget: show the final graph instead.
   return k.steps.find(x => x.kind === 'schedule' && x.root != null) || null;
 }
 function previousGraph(k, i) {
@@ -1210,17 +1121,12 @@ function previousGraph(k, i) {
   return null;
 }
 
-// The graph a step's code is compared with: the one before a rewrite, and
-// for lowering the Tensor graph.
 function baseGraph(k, st) {
   if (st.kind === 'rewrite') return st.root != null ? previousGraph(k, k.steps.indexOf(st)) : null;
   if (st.kind === 'graph' && st.name === 'lowered') return k.steps.find(x => x.kind === 'graph' && x.name === 'tensor graph' && x.root != null) || null;
   return null;
 }
 
-// What a rewrite changed relative to the graph before it. Hash-consing gives
-// every ancestor of a replaced node a new identity too; those keep their op,
-// argument and IR id, so they count as rebuilt rather than new.
 function rewriteDiff(k, st) {
   const prev = previousGraph(k, k.steps.indexOf(st));
   if (!prev || st.root == null) return null;
@@ -1235,34 +1141,22 @@ function rewriteDiff(k, st) {
   };
 }
 
-// A reshape's or an expand's argument is the shape it produces, which a
-// node records as its shape alone.
 const SHAPE_ARG = new Set(['RESHAPE', 'EXPAND']);
 
-// A listing's line: its text, which two listings are compared by, and the
-// parts codeRow draws it from. call is the line up to its comment.
 function codeLine(parts, call, shape) {
   return { ...parts, shape: shapeText(shape), pad: Math.max(0, 30 - call.length) + 2, text: `${call.padEnd(30)}  // ${shapeText(shape)}` };
 }
 
-// The graph of a step as code: a line per node, sources before users, such
-// as "%8 = MATMUL(%0, %1)  // [2,2]", with the node's argument after its
-// sources. A node is named by its IR id, which a node rebuilt above a rewrite
-// keeps, so the lines of two steps line up and differ only where the graph
-// does. Returns a codeLine per node; id and each source's id index k.nodes.
 function graphCode(k, g) {
   const names = new Map(), taken = new Map();
   for (const id of g.nodes) {
     const n = k.nodes[id];
     let name = n.op === 'STAGE' ? `S${n.id}` : n.id != null ? `%${n.id}` : `n${id}`;
-    // Two nodes of one graph can share an IR id, as a buffer and what fills it.
     const seen = taken.get(name) || 0;
     taken.set(name, seen + 1);
     if (seen) name += `.${seen + 1}`;
     names.set(id, name);
   }
-  // Shapes start at one column whatever the graph, so that a line reads the
-  // same in the graph before a rewrite and after it.
   return g.nodes.map(id => {
     const n = k.nodes[id];
     const srcs = (n.src || []).map(src => ({ id: src, name: names.get(src) || `n${src}` }));
@@ -1272,11 +1166,8 @@ function graphCode(k, g) {
   });
 }
 
-// Appends now's entries to box as lines, marked against before's when it is
-// given. row(tag, entry) makes an entry's line; tag is '-', '+' or ' '.
 function appendMarked(box, before, now, row) {
   if (!before) { for (const entry of now) box.append(row(' ', entry)); return; }
-  // The diff works on text; each of its lines takes the next entry of its side.
   let a = 0, b = 0;
   for (const [tag] of orderedDiff(before.map(e => e.text), now.map(e => e.text))) {
     if (tag === '-') { box.append(row('-', before[a++])); continue; }
@@ -1285,12 +1176,6 @@ function appendMarked(box, before, now, row) {
   }
 }
 
-// The stages of a partition or schedule step as code, a line per stage:
-// "%11 = STAGE(MUL %8, ADD %10, REDUCE %11)  // [2]", the value it stores and
-// the nodes it computes. A stage is named by its value, not its number, so
-// it keeps its line while it computes the same nodes, and the lines before
-// fusion and after it differ only where stages did. Returns a codeLine per
-// stage, with the node it stores as value.
 function stageCode(k, st) {
   const at = new Map(st.nodes.map((id, i) => [id, i]));
   return st.stages.filter(stage => k.nodes[stage.value]).map(stage => {
@@ -1301,16 +1186,11 @@ function stageCode(k, st) {
   });
 }
 
-// The partition a step's stages are compared with: the planner's first, for
-// the schedule of a kernel and for the stages of a program made from it.
 function basePartition(k, st) {
   const first = k.steps.find(x => x.kind === 'partition');
   return first && first !== st && (st.kind === 'schedule' || st.kind === 'partition') ? first : null;
 }
 
-// A step's stages as code for the details panel, marked against the partition
-// the planner started from when the step is what fusion made of it. Click a
-// line to select the node its stage stores.
 function stageListing(k, st) {
   const now = stageCode(k, st);
   const first = basePartition(k, st);
@@ -1324,8 +1204,6 @@ function stageListing(k, st) {
   return box;
 }
 
-// Selects a node from a listing: in the diagram, brought into view, and in
-// the panel.
 function pickNode(id) {
   S.node = id;
   graph.applySelection();
@@ -1333,10 +1211,6 @@ function pickNode(id) {
   renderDetails();
 }
 
-// One line of a listing as elements: the op in the colour its node has in the
-// diagram, the shape as a comment, and each %ref of a node in shown, the
-// diagram's nodes, as a link. tag is '-', '+' or ' '; a removed line is of
-// no node on screen, so only the others carry their node as data-id.
 function codeRow(tag, entry, shown) {
   const row = h('div', { class: tag === '+' ? 'add' : tag === '-' ? 'del' : null }, `${tag} `,
     h('span', { class: 'def', text: `${entry.name} = ` }), h('span', { class: `opn cat-${catOf(entry.tint)}`, text: entry.op }), '(');
@@ -1351,10 +1225,6 @@ function codeRow(tag, entry, shown) {
   return row;
 }
 
-// Makes a listing follow the pointer as the linearized IR does. The line
-// under it marks the lines of its sources and of its users, and its node is
-// outlined in the diagram; over a %ref, that node is. A click picks the
-// node. entries are the lines of the graph on screen.
 function wireCode(box, entries, pick) {
   const rows = new Map([...box.querySelectorAll('div[data-id]')].map(row => [Number(row.dataset.id), row]));
   const sources = new Map(entries.map(entry => [entry.id, entry.srcs.map(src => src.id)])), users = new Map();
@@ -1382,17 +1252,11 @@ function wireCode(box, entries, pick) {
   });
 }
 
-// The code of a graph step for the details panel. Hover a line to see its
-// node, sources and users; click it, or a %ref, to select the node in the
-// diagram. For a rewrite and for lowering, the lines the step removed and
-// added are marked against the graph before it (see baseGraph). With fill,
-// the listing may grow as tall as the panel.
 function codeListing(k, st, fill = false) {
   const g = graphOf(k, st);
   if (!g) return null;
   const now = graphCode(k, g), prev = baseGraph(k, st);
   const before = prev ? graphCode(k, prev) : null;
-  // The diff's table grows with the product of the two lengths.
   const compared = before && before.length * now.length <= 4e6;
   const box = h('div', { class: 'diff graph-code' + (fill ? ' fill' : '') }, h('div', { class: 'lbl', text: compared
     ? `${plural(now.length, 'node')} as code · ${st.kind === 'rewrite' ? '- before, + after' : '- tensor graph, + lowered'}`
@@ -1404,7 +1268,6 @@ function codeListing(k, st, fill = false) {
     return row;
   });
   wireCode(box, now, pickNode);
-  // The panel is drawn again at each selection; keep the place in the listing.
   const key = `${k.id}/${k.steps.indexOf(st)}`;
   box.addEventListener('scroll', () => { codeListing.at = { key, top: box.scrollTop, left: box.scrollLeft }; });
   requestAnimationFrame(() => {
@@ -1415,14 +1278,12 @@ function codeListing(k, st, fill = false) {
   return box;
 }
 
-// Badges a schedule step puts on its nodes: the stages computing them.
 function stageBadges(st) {
   const badges = new Map();
   if (st.kind !== 'schedule' && st.kind !== 'partition') return badges;
   for (const stage of st.stages) {
     for (const id of stage.nodes) {
       const b = badges.get(id) || [];
-      // A partition's stages have no buffers yet.
       b.push(stage.value === id && stage.buffer != null ? `S${stage.index}→buf${stage.buffer}` : `S${stage.index}`);
       badges.set(id, b);
     }
@@ -1502,8 +1363,6 @@ function renderGraphStep(k, st, view, crumbs) {
     }
     (preds.get(e.to) || preds.set(e.to, []).get(e.to)).push(e.from);
     (users.get(e.from) || users.set(e.from, []).get(e.from)).push(e.to);
-    // Like tinygrad: a count when one source feeds the node more than once,
-    // otherwise the operand index, shown while the edge is highlighted.
     if (e.count > 1 || e.ports > 1) {
       const [x, y] = e.end;
       const tag = s('g', { class: `etag ${e.count > 1 ? 'count' : 'port'}`,
@@ -1526,7 +1385,6 @@ function renderGraphStep(k, st, view, crumbs) {
     const body = s('g', { 'clip-path': `url(#${clipId})` });
     body.append(s('rect', { class: 'body', ...bounds }),
       s('rect', { class: 'stripe', width: 5, height: n.h }));
-    // Keep the stripe inside the rounded card, with its outline above the fill.
     el.append(body, s('rect', { class: 'card', ...bounds }));
     const op = s('text', { class: 'op', x: 13, y: 16 });
     op.append(s('tspan', {}, t.op));
@@ -1546,8 +1404,6 @@ function renderGraphStep(k, st, view, crumbs) {
   view.append(graphLegend(layout.nodes.map(n => k.nodes[n.id])));
 
   graph.attach({ svg, root, layout, nodeEls, edgesOf, preds, users, kernel: k.index, step: st, output: g.root });
-  // Lowered, rewritten and scheduled graphs share most nodes, so stepping
-  // through them keeps the zoom; other graphs start fitted.
   const family = st.kind === 'rewrite' || st.kind === 'schedule' || st.kind === 'partition' || st.name === 'lowered' ? 'iop' : st.name;
   if (S.view && S.view.kernel === k.index && S.view.family === family) graph.setTransform(S.view.t);
   else graph.fit(true);
@@ -1565,7 +1421,6 @@ function graphLegend(nodes) {
   return legend;
 }
 
-// Pan, zoom and selection for the graph on screen.
 const graph = {
   ctx: null, t: { k: 1, x: 0, y: 0 },
   attach(ctx) {
@@ -1616,8 +1471,6 @@ const graph = {
     const r = this.ctx.svg.getBoundingClientRect();
     return [r.width || 800, r.height || 600];
   },
-  // The whole graph; readable=true keeps text legible instead and, when the
-  // graph is then wider or taller than the view, opens on the output.
   fit(readable = false) {
     if (!this.ctx) return;
     this.needsFit = !this.ctx.svg.getBoundingClientRect().width;
@@ -1627,7 +1480,6 @@ const graph = {
     if (readable && k < 0.85) {
       k = 0.85;
       const out = L.nodes.find(n => n.id === this.ctx.output) || L.nodes[L.nodes.length - 1];
-      // A program graph's output, its last stage, need not be the rightmost node.
       const x = L.width * k <= w - 40 ? (w - L.width * k) / 2 : w - 30 - (out.x + out.w) * k;
       const y = L.height * k <= view ? (view - L.height * k) / 2 + 10 : view / 2 + 10 - (out.y + out.h / 2) * k;
       this.setTransform({ k, x, y });
@@ -1641,7 +1493,6 @@ const graph = {
     this.setTransform({ k, x: cx - (cx - this.t.x) * r, y: cy - (cy - this.t.y) * r });
   },
   zoomBy(f) { const [w, hgt] = this.size(); this.zoomAt(f, w / 2, hgt / 2); },
-  // Pans so node id is on screen, keeping the zoom.
   reveal(id) {
     const n = this.ctx && this.ctx.layout.nodes.find(x => x.id === id);
     if (!n) return;
@@ -1651,8 +1502,6 @@ const graph = {
     if (sx >= 0 && sy >= 0 && sx + n.w * k <= w && sy + n.h * k <= hgt - 50) return;
     this.setTransform({ k, x: w / 2 - (n.x + n.w / 2) * k, y: (hgt - 50) / 2 - (n.y + n.h / 2) * k });
   },
-  // Outlines the node of the listing line or %ref under the pointer; null
-  // for none.
   hover(id) {
     const c = this.ctx;
     if (!c) return;
@@ -1688,13 +1537,6 @@ const graph = {
   },
 };
 
-// ---------------------------------------------------------------- layout
-// Built-in layered DAG layout: rank, reduce crossings, align and compact
-// blocks, then draw B-splines through the routing points. Like tinygrad's
-// viewer, repeated operands use one counted edge and paths meet box borders.
-
-// A clamped uniform cubic B-spline through the routing points: it
-// starts and ends on the end points and only approaches the ones between.
 function basisPath(points) {
   const r1 = n => Math.round(n * 10) / 10;
   const [first, ...rest] = points;
@@ -1737,7 +1579,6 @@ function layoutGraph(items) {
     if (m - 1 > layer[v]) layer[v] = m - 1;
   }
 
-  // Virtual graph: real nodes, then one dummy per layer an edge skips.
   const vl = layer.slice(), vw = items.map(n => n.w), vh = items.map(n => n.h);
   const vp = items.map(() => []), vs = items.map(() => []);
   const link = (a, b) => { vs[a].push(b); vp[b].push(a); };
@@ -1763,8 +1604,6 @@ function layoutGraph(items) {
   for (const l of vl) L = Math.max(L, l + 1);
   const layers = Array.from({ length: L }, () => []);
 
-  // Initial order: follow consumers from each input so paths that converge
-  // near an output stay together through the ranks.
   const key = new Float64Array(VN).fill(-1);
   const onStack = new Uint8Array(VN);
   let counter = 0;
@@ -1842,10 +1681,6 @@ function layoutGraph(items) {
   }
   for (let l = 0; l < L; l++) { layers[l] = best[l]; layers[l].forEach((v, i) => pos[v] = i); }
 
-  // Align median neighbors into blocks, protecting long-edge segments from
-  // crossing alignments. A block has one shared y coordinate across ranks;
-  // compacting blocks keeps long wires straight instead of relaxing each
-  // routing point independently. Run in four directions to remove bias.
   const compact = (backward, upward) => {
     const rows = layers.map(row => upward ? row.slice().reverse() : row.slice());
     if (backward) rows.reverse();
@@ -1930,8 +1765,6 @@ function layoutGraph(items) {
     const p = center(v);
     return { id: n.id, x: p.x - n.w / 2, y: p.y - n.h / 2, w: n.w, h: n.h };
   });
-  // Give distinct connections separate attachment points in their lane
-  // order. Repeated operands still share the single counted connection.
   const outgoing = items.map(() => []), incoming = items.map(() => []);
   for (const e of edges) { outgoing[e.u].push(e); incoming[e.v].push(e); }
   for (let v = 0; v < N; v++) {
@@ -1946,8 +1779,6 @@ function layoutGraph(items) {
     const end = { x: to.x - to.width / 2, y: e.endY };
     const r1 = n => Math.round(n * 10) / 10;
     let d = `M${r1(start.x)},${r1(start.y)}`;
-    // Keep bends in the gaps between columns. A dummy's straight lane spans
-    // the full column width, so smoothing cannot cut through a nearby card.
     for (let i = 1; i < e.chain.length; i++) {
       const a = e.chain[i - 1], b = e.chain[i];
       const p = { x: colX[vl[a]] + colW[vl[a]], y: i === 1 ? start.y : Y[a] };
@@ -1962,8 +1793,6 @@ function layoutGraph(items) {
   return { nodes, edges: out, width, height: maxY - minY };
 }
 
-
-// ---------------------------------------------------------------- linear IR
 function renderLinear(k, st, view) {
   const schedule = k.steps.find(x => x.kind === 'schedule');
   const code = k.steps.find(x => x.kind === 'code');
@@ -2036,7 +1865,6 @@ function globalName(b) {
   return b.role === 'output' ? 'output' : b.role === 'scratch' ? 'scratch' + b.index : 'buf' + b.index;
 }
 
-// ---------------------------------------------------------------- source
 const KEYWORDS = {
   c: 'void float int unsigned long char const static extern return for while do if else break continue sizeof struct typedef restrict __restrict__ __restrict __global__ __device__ __shared__ __syncthreads __forceinline__ inline signed size_t uint32_t uint64_t int32_t int64_t blockIdx threadIdx blockDim gridDim',
   llvm: 'define declare ret br label float double half i1 i8 i16 i32 i64 ptr void align getelementptr inbounds load store fadd fsub fmul fdiv frem fneg fcmp icmp add sub mul sdiv srem udiv urem shl lshr ashr and or xor phi select call tail to nsw nuw exact olt ole ogt oge oeq one ord uno ult ule ugt uge ueq une slt sle sgt sge eq ne true false zeroinitializer noalias nocapture readonly writeonly local_unnamed_addr dso_local nounwind attributes sitofp fptosi zext sext trunc bitcast',
@@ -2093,25 +1921,15 @@ function renderCode(k, st, view) {
   showFirstHit(box);
 }
 
-// Brings the first line the filter found into view.
 function showFirstHit(box) {
   const first = box.querySelector('.row.hit');
   if (first) requestAnimationFrame(() => first.scrollIntoView({ block: 'center' }));
 }
 
-// ---------------------------------------------------------------- schedule search
-// The plans a schedule search measured, once each: a plan the search keeps is
-// timed again with every batch.
 function searchPlans(search) {
   return [...new Set(search.batches.flatMap(batch => batch.plans.map(plan => plan.schedules.join('\n'))))];
 }
 
-// A search's batches as the viewer lists them. Times of two batches do not
-// compare: the machine drifts between them, which is why the search times the
-// requested plan again in each. So a plan's change is against the requested
-// plan's time in its own batch. Each plan is { schedules, ms, requested,
-// isNew, result, change }; result is 'selected' for the plan the search ended
-// with, else 'kept', 'dropped' or 'rejected'.
 function searchBatches(search) {
   const seen = new Set();
   const batches = search.batches.map(batch => {
@@ -2124,8 +1942,6 @@ function searchBatches(search) {
         change: i === 0 || plan.ms == null || reference.ms == null ? null : (plan.ms - reference.ms) / reference.ms };
     }) };
   });
-  // The search ends with the fastest plan of its last batch, unless that
-  // gained less than 2% on the requested plan.
   const last = batches[batches.length - 1];
   if (search.done && last) {
     const fastest = last.plans.filter(plan => plan.ms != null).sort((a, b) => a.ms - b.ms)[0];
@@ -2153,7 +1969,6 @@ function renderSearch(k, st, view) {
   box.append(h('p', { class: 'para', text: 'The search measures plans in batches: the requested plan, the plans kept so far, and a few new ones, each one move of a stage away from a kept plan. It times a batch together and keeps the fastest. A change is against the requested plan in the same batch; times of two batches do not compare.' }));
   const requested = q.batches[0].plans[0].schedules;
   batches.forEach((batch, at) => {
-    // A bar per plan, on the scale of its batch.
     const slowest = Math.max(...batch.plans.map(plan => plan.ms || 0));
     const rows = [...batch.plans].sort((a, b) => (a.ms == null) - (b.ms == null) || a.ms - b.ms).map(plan => {
       const differs = plan.schedules.map((text, i) => [i, text]).filter(([i, text]) => requested[i] !== text);
@@ -2172,20 +1987,16 @@ function renderSearch(k, st, view) {
   });
 }
 
-// ---------------------------------------------------------------- details
 function renderDetails() {
   const d = $('#details');
-  // The listing whose line outlined a node goes with the panel.
   graph.hover(null);
   d.replaceChildren();
   const k = kernel();
   if (!k) return;
   const st = step();
   const lowering = st && st.kind === 'graph' && st.name === 'lowered';
-  // What a step changed leads the panel, above the kernel's own details.
   if (st && st.kind === 'rewrite') d.append(rewriteCard(k, st));
   if (lowering) d.append(loweringCard(k, st));
-  // A graph step that changed nothing leads with its code, as tall as the panel.
   const plain = st && st.kind === 'graph' && !lowering;
   if (plain) {
     const code = codeListing(k, st, true);
@@ -2195,7 +2006,6 @@ function renderDetails() {
   else if (st && st.kind === 'partition') d.append(partitionCard(k, st));
   d.append(kernelCard(k));
   if (!st) return;
-  // Every other graph step lists its graph as code too.
   if (st.kind === 'search') return;
   if (st.kind !== 'rewrite' && !lowering && !plain && st.kind !== 'linear' && st.kind !== 'code') {
     const code = codeListing(k, st);
@@ -2245,8 +2055,6 @@ function kernelCard(k) {
   return box;
 }
 
-// Where generate() spent its time: the compiler's passes in order. They add
-// up to less than Codegen, which also counts recording the trace.
 function passTable(k) {
   const total = k.passes.reduce((sum, [, us]) => sum + us, 0);
   const notes = { optimize: k.rewrites ? plural(k.rewrites, 'rewrite') : '', plan: k.stages ? plural(k.stages, 'stage') : '' };
@@ -2321,7 +2129,6 @@ function nodeCard(k, st) {
 }
 
 function lineDiff(a, b) {
-  // Longest common subsequence over lines; small inputs only.
   const n = a.length, m = b.length;
   const dp = Array.from({ length: n + 1 }, () => new Int32Array(m + 1));
   for (let i = n - 1; i >= 0; i--) for (let j = m - 1; j >= 0; j--)
@@ -2361,8 +2168,6 @@ function rewriteCard(k, st) {
   return box;
 }
 
-// What lowering did to the Tensor graph: its code against the Tensor graph's,
-// then each Tensor that got another's node, under the reason.
 function loweringCard(k, st) {
   const box = h('div', { class: 'card-block' });
   box.append(h('h3', { text: 'Lowering' }));
@@ -2390,7 +2195,6 @@ function loweringCard(k, st) {
   box.append(lines);
   return box;
 }
-// A training graph can repeat one constant thousands of times.
 loweringCard.limit = 200;
 
 function partitionCard(k, st) {
@@ -2401,7 +2205,6 @@ function partitionCard(k, st) {
   return box;
 }
 
-// What fusion made of the partition, for a step that has one to compare with.
 function fusionCard(k, st) {
   const first = basePartition(k, st);
   const box = h('div', { class: 'card-block' });
@@ -2411,8 +2214,6 @@ function fusionCard(k, st) {
   return box;
 }
 
-// How each stage's schedule built its loop nest: the untransformed nest, then
-// every transformation with the axes it replaced. Null when no stage has one.
 function nestSteps(stages) {
   const built = stages.filter(stage => stage.nests && stage.nests.length > 1);
   if (!built.length) return null;
@@ -2503,7 +2304,6 @@ function codeCard(k, st) {
   return box;
 }
 
-// ---------------------------------------------------------------- tooltip
 const tip = $('#tooltip');
 function placeTip(e) {
   const pad = 14, r = tip.getBoundingClientRect();
@@ -2527,7 +2327,6 @@ function showNodeTip(id, e) {
   showTip(lines, e);
 }
 
-// ---------------------------------------------------------------- profiler
 const ROW_H = 20, LANE_GAP = 14, GUTTER = 128;
 const prof = { view: 'timeline', ready: false, lanes: [], rows: [], height: 0, min: 0, max: 1, t0: 0, t1: 1, hover: null, selected: null, focusKernel: null, sort: { key: 'runTotal', dir: -1 } };
 const CAT_VAR = { codegen: '--s1', compile: '--s2', run: '--s3' };
@@ -2545,8 +2344,6 @@ function prepareProfiler() {
     if (!byLane.has(e.lane)) byLane.set(e.lane, []);
     byLane.get(e.lane).push(e);
   }
-  // A kind of event with more events than the lane lists one by one gets a
-  // strip: how busy the lane was with it, bin by bin, over the whole run.
   const kinds = new Map();
   for (const r of T.rollups) {
     max = Math.max(max, r.end);
@@ -2565,7 +2362,7 @@ function prepareProfiler() {
     const ends = [], rows = [];
     for (const e of list) {
       let r = 0;
-      while (r < ends.length && ends[r] > e.ts + 1e-3) r++; // back-to-back at clock resolution
+      while (r < ends.length && ends[r] > e.ts + 1e-3) r++;
       if (r === ends.length) { ends.push(0); rows.push([]); }
       ends[r] = e.ts + e.dur;
       rows[r].push(e);
@@ -2609,7 +2406,6 @@ function niceStep(range, px) {
   return 10 * p;
 }
 function firstVisible(events, t) {
-  // Events in a row never overlap, so their ends are sorted too.
   let lo = 0, hi = events.length;
   while (lo < hi) { const mid = (lo + hi) >> 1; if (events[mid].ts + events[mid].dur < t) lo = mid + 1; else hi = mid; }
   return lo;
@@ -2667,7 +2463,6 @@ function paintTimeline() {
   const labelFont = '11px ' + cssVar('--sans');
   for (const row of prof.rows) {
     if (row.strip) {
-      // A bar per bin, as tall as the share of the bin the lane was busy.
       const { cat, count, busy } = row.strip, W = T.bin_us;
       ctx.fillStyle = cat === 'scope' ? col.text2 : fill[cat] || col.text2;
       ctx.globalAlpha = 0.8;
@@ -2700,7 +2495,7 @@ function paintTimeline() {
         continue;
       }
       lastPx = Math.floor(x1);
-      const bw = w > 4 ? w - 2 : w;  // 2px surface gap between neighbors
+      const bw = w > 4 ? w - 2 : w;
       ctx.fillRect(x0, row.y + 2, bw, ROW_H - 4);
       if (scope) { ctx.strokeStyle = col.border; ctx.lineWidth = 1; ctx.strokeRect(x0 + 0.5, row.y + 2.5, bw - 1, ROW_H - 5); }
       if (e.failed) { ctx.strokeStyle = col.critical; ctx.lineWidth = 2; ctx.strokeRect(x0 + 1, row.y + 3, bw - 2, ROW_H - 6); }
@@ -2729,7 +2524,6 @@ function eventAt(px, py) {
   const scale = (width - GUTTER) / (prof.t1 - prof.t0);
   const t = prof.t0 + (px - GUTTER) / scale, tol = 3 / scale;
   if (row.strip) {
-    // One stand-in per bin, so hovering within a bin stays one target.
     const { strip } = row, at = Math.floor(t / T.bin_us);
     if (px < GUTTER || !(strip.count[at] || strip.busy[at])) return null;
     if (!strip.slots.has(at)) strip.slots.set(at, { strip, bin: at, row, cat: strip.cat, lane: strip.lane, ts: at * T.bin_us, dur: T.bin_us });
@@ -2744,7 +2538,6 @@ function eventAt(px, py) {
   return best;
 }
 
-// The rollups of a strip's bin, busiest first: [rollup, events, busy time, longest].
 function binParts(slot) {
   const parts = [];
   for (const r of slot.strip.rollups) {
@@ -2932,7 +2725,6 @@ function renderProfDetails() {
     return;
   }
   if (e.strip) {
-    // A strip's bin: what ran in it, busiest first.
     const noun = STRIP_NOUN[e.strip.cat] || e.strip.cat;
     box.append(h('h3', { text: `${e.lane}: ${noun}s` }), h('h2', { text: `${fmtUs(e.ts)} to ${fmtUs(e.ts + e.dur)}` }));
     box.append(kv([['Events', (e.strip.count[e.bin] || 0).toLocaleString()],
@@ -2964,15 +2756,12 @@ function openKernel(k, kind = 'schedule') {
   selectKernel(k.index, at >= 0 ? at : 0);
 }
 
-// ---------------------------------------------------------------- hotspots
 const KIND_TITLES = { kernel: 'Kernels', stage: 'Native stages', program: 'Programs', resident: 'Resident steps', function: 'Functions', step: 'Training steps' };
 function profileLabel(r) {
   const what = { kernel: 'Kernel', stage: 'Stage', program: 'Program', resident: 'Resident step', function: 'Function', step: 'Training step' }[r.kind] || r.kind;
   return SPANS_STAGES.has(r.kind) ? `${what}, ${r.kernel}` : `${what} ${r.id}`;
 }
 
-// One kind's rows, slowest first; rows with only failures go last. share is
-// the row's fraction of the kind's measured time.
 function rankedProfile(profile, kind) {
   const rows = profile.filter(r => r.kind === kind)
     .sort((a, b) => (b.calls ? b.total : -1) - (a.calls ? a.total : -1) || a.id - b.id);
@@ -3016,11 +2805,7 @@ function renderHotspots() {
   }
 }
 
-// ---------------------------------------------------------------- shell
-// ---------------------------------------------------------------- metrics
-// One chart per training metric: its values against its steps.
 const metrics = { log: false, charts: [] };
-// The Metrics tab holds a run's metrics and its checked values.
 const hasMetrics = () => T.series.length > 0 || T.values.length > 0;
 const METRIC_PAD = { left: 56, right: 14, top: 8, bottom: 24 };
 
@@ -3031,7 +2816,6 @@ function fmtMetric(v) {
   return a >= 1e6 || a < 1e-3 ? v.toExponential(2) : String(Number(v.toPrecision(4)));
 }
 
-// Round tick values across [lo, hi], about one per 44px.
 function metricTicks(lo, hi, px) {
   const raw = (hi - lo) / Math.max(2, Math.floor(px / 44));
   const p = Math.pow(10, Math.floor(Math.log10(raw)));
@@ -3041,8 +2825,6 @@ function metricTicks(lo, hi, px) {
   return ticks;
 }
 
-// Where bucket i of a metric sits along its chart: at its first step, or for
-// a system sample at its time.
 function metricAxis(series) {
   const b = series.buckets;
   return series.kind === 'sample'
@@ -3069,13 +2851,10 @@ function renderMetrics() {
       h('div', { class: 'value', text: fmtMetric(series.last) }), h('div', { class: 'sub', text: sub.join(' · ') }), canvas);
     return chart;
   });
-  // Training metrics first, then what was sampled of the system, each under
-  // its name when a run has both.
   const groups = [['Training', metrics.charts.filter(c => c.series.kind !== 'sample')], ['System', metrics.charts.filter(c => c.series.kind === 'sample')]]
     .filter(([, charts]) => charts.length);
   $('#metric-charts').replaceChildren(...groups.flatMap(([title, charts]) =>
     [...(groups.length > 1 ? [h('div', { class: 'metric-section', text: title })] : []), ...charts.map(c => c.card)]));
-  // The same numbers without hovering.
   const cell = v => h('td', { class: 'num', text: v });
   renderValues();
   $('#metric-table').hidden = !T.series.length;
@@ -3087,8 +2866,6 @@ function renderMetrics() {
   metrics.charts.forEach(drawMetric);
 }
 
-// The checked values, those that held something not finite first, in the
-// order they first did: the first row is where it began.
 function renderValues() {
   const box = $('#metric-values');
   box.hidden = !T.values.length;
@@ -3108,9 +2885,6 @@ function renderValues() {
     ...(rows.length > 500 ? [h('p', { class: 'para', text: `The first 500 of ${rows.length}.` })] : []));
 }
 
-// Draws a chart's metric, and under it the same metric of the other run of a
-// comparison when the chart has one: both on one value axis and one step (or
-// time) axis, this run in the first series color and the other in the second.
 function drawMetric(chart) {
   const { canvas, series } = chart, { left, right, top, bottom } = METRIC_PAD;
   const w = canvas.clientWidth, height = canvas.clientHeight, dpr = devicePixelRatio || 1;
@@ -3137,15 +2911,12 @@ function drawMetric(chart) {
   g.textBaseline = 'top';
   g.textAlign = 'center';
   g.fillStyle = cssVar('--text-3');
-  // Step or time axis.
   const every = axis.time ? niceStep(span, pw) : Math.max(1, Math.round(niceStep(span, pw)));
   for (let at = axis.time ? every : 0; at <= span; at += every)
     g.fillText(axis.time ? fmtUs(at) : at.toLocaleString(), x(at), top + ph + 7);
   g.textAlign = 'right';
   g.fillText(axis.time ? 'time' : 'step', left - 8, top + ph + 7);
   if (!drawn.length) return;
-  // Value axis: gridlines with their values. A log axis marks powers of ten,
-  // and 2 and 5 times them when few powers are in view.
   let ticks;
   if (log) {
     ticks = [];
@@ -3169,7 +2940,6 @@ function drawMetric(chart) {
     g.lineWidth = 2;
     g.lineJoin = g.lineCap = 'round';
     if (one.stride === 1 && buckets.length <= columns) {
-      // Every step, with a gap where a value was not finite.
       let open = false;
       g.beginPath();
       buckets.forEach((bucket, i) => {
@@ -3182,8 +2952,6 @@ function drawMetric(chart) {
       if (finite.length === 1) { g.beginPath(); g.arc(x(where.at(buckets.indexOf(finite[0]))), y(finite[0].mean), 4, 0, 7); g.fill(); }
       return;
     }
-    // More steps than pixels, or buckets of several steps: per pixel column,
-    // a band from the lowest to the highest value and a line through the mean.
     const cols = Array.from({ length: columns }, () => null);
     buckets.forEach((bucket, i) => {
       if (bucket.mean == null) return;
@@ -3195,8 +2963,6 @@ function drawMetric(chart) {
     const filled = cols.map((col, c) => col && { ...col, px: left + (c + 0.5) * pw / columns }).filter(Boolean);
     const yScaled = v => top + (1 - (v - lo) / (hi - lo)) * ph;
     if (band) {
-      // Buckets wider than a pixel leave empty columns, so the band joins the
-      // filled ones instead of standing as separate bars.
       g.globalAlpha = 0.22;
       g.beginPath();
       filled.forEach((col, i) => { if (i) g.lineTo(col.px, y(col.max)); else g.moveTo(col.px, y(col.max)); });
@@ -3208,11 +2974,9 @@ function drawMetric(chart) {
     filled.forEach((col, i) => { if (i) g.lineTo(col.px, yScaled(col.sum / col.count)); else g.moveTo(col.px, yScaled(col.sum / col.count)); });
     g.stroke();
   };
-  // Two bands would hide each other, so a comparison draws lines only.
   if (chart.other && chart.other.minAt >= 0) plot(chart.other, cssVar('--s2'), false);
   if (series.minAt >= 0) plot(series, cssVar('--s1'), !chart.other);
   if (chart.hover == null) return;
-  // The crosshair marks the hovered place; a dot marks each run's value there.
   const hx = Math.round(x(chart.hover.at)) + 0.5;
   g.lineWidth = 1;
   g.strokeStyle = cssVar('--axis');
@@ -3226,8 +2990,6 @@ function drawMetric(chart) {
   }
 }
 
-// The bucket of a metric at a place along its axis: the one holding that
-// step, or for a system sample the one nearest that time.
 function bucketAt(series, at) {
   const buckets = series.buckets;
   if (!buckets.length) return -1;
@@ -3246,7 +3008,6 @@ function hoverMetric(chart, e) {
   let slot = bucketAt(series, pointed);
   const there = theirs ? bucketAt(theirs, pointed) : -1;
   if (slot < 0 && there < 0) return;
-  // The crosshair sits on this run's bucket, or on the pointer past its end.
   const at = slot >= 0 ? axis.at(slot) : pointed;
   chart.hover = { at, mine: series.buckets[slot], theirs: theirs && theirs.buckets[there] };
   drawMetric(chart);
@@ -3259,7 +3020,6 @@ function hoverMetric(chart, e) {
     if (one.kind === 'sample') lines.push(h('div', { class: 'muted', text: `${one.stride > 1 ? `mean of ${last - first + 1} samples from` : 'at'} ${fmtUs(bucket.ts)}` }));
     else if (one.stride === 1) lines.push(h('div', { class: 'muted', text: `step ${first.toLocaleString()} · at ${fmtUs(bucket.ts)}` }));
     else lines.push(h('div', { class: 'muted', text: `${one.kind === 'rate' ? 'over' : 'mean of'} steps ${first.toLocaleString()} to ${last.toLocaleString()} · from ${fmtUs(bucket.ts)}` }));
-    // A bucket of several steps has a range under its mean.
     if (one.stride > 1 && bucket.mean != null) lines.push(h('div', { class: 'muted', text: `lowest ${fmtMetric(bucket.lo)} · highest ${fmtMetric(bucket.hi)}` }));
   };
   say(series, slot, theirs ? `${series.name} · this run` : series.name);
@@ -3267,15 +3027,10 @@ function hoverMetric(chart, e) {
   showTip(lines, e);
 }
 
-// ---------------------------------------------------------------- compare
-// The other run of a comparison, prepared like T, and what to call it.
 const other = { trace: null, name: '', charts: [] };
 
 const compareKey = k => [k.path, k.summary || k.title, k.backend, shapeText(k.shape)].join('\u001f');
 
-// Pairs each kernel of this run with its counterpart in the other: the same
-// path, title (or what a stage computes), backend and shape, taken in order
-// when several share them. A kernel only one run has is paired with null.
 function matchKernels(mine, theirs) {
   const waiting = new Map();
   for (const k of theirs) if (!k.derived) {
@@ -3288,8 +3043,6 @@ function matchKernels(mine, theirs) {
   return pairs;
 }
 
-// A kernel's generated source and its schedule, as text that stays the same
-// when only the numbers of its stages change.
 function sourceOf(k) {
   const code = k.steps.find(st => st.kind === 'code');
   return code ? code.source.replace(/_stage_\d+/g, '_stage_N') : '';
@@ -3299,8 +3052,6 @@ function scheduleOf(k) {
   return sched ? sched.stages.map(row => [row.summary, row.schedule, row.block, row.chunk, row.reason].filter(v => v != null && v !== '').join(' · ')) : [];
 }
 
-// lineDiff with, in each changed stretch, the lines taken out before the
-// lines put in.
 function orderedDiff(a, b) {
   const lines = [];
   let added = [];
@@ -3312,8 +3063,6 @@ function orderedDiff(a, b) {
   return lines;
 }
 
-// A line diff cut down to its changes: each changed stretch with `context`
-// lines around it, and ['…', n] where n unchanged lines are left out.
 function diffHunks(a, b, context = 2) {
   const lines = orderedDiff(a, b), keep = lines.map(() => false);
   lines.forEach(([tag], i) => {
@@ -3331,7 +3080,6 @@ function diffHunks(a, b, context = 2) {
   return out;
 }
 
-// How this run's value compares with the other's: "▼ 12.3%" when it is lower.
 function changeText(mine, theirs) {
   if (!(theirs > 0) || mine == null) return '–';
   const percent = (mine - theirs) / theirs * 100;
@@ -3340,7 +3088,6 @@ function changeText(mine, theirs) {
 
 function diffBox(label, a, b) {
   const box = h('div', { class: 'diff' }, h('div', { class: 'lbl', text: label }));
-  // The diff's table grows with the product of the two lengths.
   if (a.length * b.length > 4e6) return box.append(h('div', { text: `Too long to line up: ${a.length} and ${b.length} lines.` })), box;
   for (const [tag, text] of diffHunks(a, b))
     box.append(tag === '…' ? h('div', { class: 'gap', text: `  ⋯ ${plural(text, 'unchanged line')}` })
@@ -3366,7 +3113,6 @@ function renderCompare() {
       onclick: () => { metrics.log = !metrics.log; renderCompare(); } }),
     h('button', { class: 'btn small', text: 'Stop comparing', onclick: () => setOther(null, '') })));
 
-  // What the two runs were: every fact either has, the ones that differ first in weight.
   const facts = [new Map(runFacts(T, live.state)), new Map(runFacts(B, 'done'))];
   for (const [i, trace] of [T, B].entries()) {
     for (const [name, value] of Object.entries(trace.run && trace.run.params || {})) facts[i].set(`setting: ${name}`, value);
@@ -3380,14 +3126,12 @@ function renderCompare() {
       return h('tr', { class: mine === theirs ? 'same' : null }, h('td', { class: 'what', text: label }), h('td', { text: mine }), h('td', { text: theirs }));
     }))));
 
-  // Times, from each run's rollups.
   const sum = (trace, cat) => trace.rollups.reduce((a, r) => a + (r.cat === cat ? r.total : 0), 0);
   const times = [['Run time', 'run'], ['Compile time', 'compile'], ['Codegen time', 'codegen']].map(([label, cat]) => [label, sum(T, cat), sum(B, cat)]);
   box.append(h('div', { class: 'tiles', style: 'padding:12px 0 0' }, times.map(([label, mine, theirs]) =>
     h('div', { class: 'tile' }, h('div', { class: 'label', text: label }), h('div', { class: 'value', text: fmtUs(mine) }),
       h('div', { class: 'label', text: `other ${fmtUs(theirs)} · ${changeText(mine, theirs)}` })))));
 
-  // Each metric both runs have, on one chart.
   other.charts = [];
   for (const series of T.series) {
     const theirs = B.series.find(s => s.name === series.name && s.kind === series.kind);
@@ -3403,7 +3147,6 @@ function renderCompare() {
   }
   if (other.charts.length) box.append(h('div', { class: 'metric-grid', style: 'margin-top:12px' }, other.charts.map(c => c.card)));
 
-  // Kernels side by side, the largest change in total run time first.
   const pairs = matchKernels(T.kernels, B.kernels);
   const both = pairs.filter(([a, b]) => a && b);
   const timed = both.filter(([a, b]) => a.runCount || b.runCount).sort((p, q) => Math.abs(q[0].runTotal - q[1].runTotal) - Math.abs(p[0].runTotal - p[1].runTotal));
@@ -3424,7 +3167,6 @@ function renderCompare() {
       : h('p', { class: 'para', text: 'Neither run timed a kernel that the other has.' }),
     timed.length > 200 ? h('p', { class: 'para', text: `The 200 largest changes of ${timed.length}.` }) : null));
 
-  // What the compiler did differently.
   const only = [pairs.filter(([a, b]) => a && !b).map(([a]) => a), pairs.filter(([a, b]) => !a && b).map(([, b]) => b)];
   const card = h('div', { class: 'compare-card' }, h('h3', { text: 'Schedules and generated code' }),
     h('p', { class: 'para', text: changed.length ? `${plural(changed.length, 'kernel')} of ${both.length} in both runs changed. Lines marked - are the other run's, + this run's.`
@@ -3432,7 +3174,6 @@ function renderCompare() {
   for (const c of changed.slice(0, 100)) {
     const body = h('div');
     card.append(h('details', { ontoggle: e => {
-      // Diffs are worked out when opened: a run can have hundreds.
       if (!e.target.open || body.childNodes.length) return;
       if (c.schedule) body.append(diffBox('Schedule: each stage and how it runs', c.schedule[1], c.schedule[0]));
       if (c.code) body.append(diffBox('Generated source', c.code[1].split('\n'), c.code[0].split('\n')));
@@ -3446,7 +3187,6 @@ function renderCompare() {
 }
 
 function switchTab(tab) {
-  // The Metrics tab exists only for a trace with metrics.
   $('#tab-metrics').hidden = !hasMetrics();
   if (tab === 'metrics' && !hasMetrics()) tab = 'kernels';
   S.tab = tab;
@@ -3473,9 +3213,6 @@ function applyTheme() {
 }
 darkScheme.addEventListener('change', applyTheme);
 
-// What the recorder noted about the run, as label and value pairs: its
-// command, when it started and how it ended, where it ran and from which
-// commit, and the devices and compilers it used.
 function runFacts(trace, state) {
   const run = trace.run;
   if (!run) return [];
@@ -3500,8 +3237,6 @@ function showRun() {
   $('#run-close').focus();
 }
 
-// What a check found: the range and latest mean of the finite values, and
-// how many were not finite and since when.
 function valuesText(v) {
   const range = v.min == null ? 'no finite value' : `${fmtMetric(v.min)} to ${fmtMetric(v.max)} · mean ${fmtMetric(v.mean)}`;
   return v.bad ? `${range} · ${v.bad.toLocaleString()} not finite, first in check ${v.first_bad.check.toLocaleString()} at ${fmtUs(v.first_bad.ts)}` : range;
@@ -3516,7 +3251,6 @@ function summaryText() {
 }
 
 function load(trace) {
-  // prepare() adds circular links between kernels, profile rows and events.
   savedPage.querySelector('#trace').textContent = JSON.stringify(trace).replace(/</g, '\\u003c');
   T = prepare(trace);
   S.kernel = 0; S.step = 0; S.node = S.stage = null; S.view = null; S.closed = false;
@@ -3546,11 +3280,8 @@ const SOURCES = {
   file: { label: 'saved file', title: 'A saved viewer or trace. It works offline.' },
 };
 
-// Shows where the trace on screen comes from, with the relay code or file
-// name, and whether a relay's run is live or stopped.
 function showSource(kind, detail, state) {
   const source = SOURCES[kind], pill = $('#source'), brand = $('#brand');
-  // A relay serves each run beside its page of runs.
   if (kind === 'remote') { brand.setAttribute('href', '.'); brand.title = 'Back to the runs'; }
   else { brand.removeAttribute('href'); brand.removeAttribute('title'); }
   pill.hidden = !source;
@@ -3565,11 +3296,8 @@ function showSource(kind, detail, state) {
   document.title = `intellect viz · ${source.label}${detail ? ' ' + detail : ''}${ongoing ? ' · ' + state : ''}`;
 }
 
-// A relay's live run: its trace so far, unprepared, and how many chunks made it.
 const live = { raw: null, count: 0, state: null, code: '' };
 
-// Shows the live run's trace as it stands, keeping the selection and the
-// timeline's view. The step on screen is redrawn only if its kernel changed.
 function refreshLive() {
   const text = JSON.stringify(live.raw);
   savedPage.querySelector('#trace').textContent = text.replace(/</g, '\\u003c');
@@ -3592,7 +3320,6 @@ function refreshLive() {
   prof.ready = false;
   if (wasReady) {
     prepareProfiler();
-    // A view of the whole run follows it; a zoomed one stays where it is.
     if (!whole) { prof.t0 = t0; prof.t1 = t1; }
   }
   $('#summary').textContent = summaryText();
@@ -3610,22 +3337,20 @@ async function pollLive() {
   let took = 0;
   try {
     const response = await fetch(`${live.code}/chunks?from=${live.count}`, { cache: 'no-store' });
-    if (live.state !== 'live') return; // a file was opened meanwhile
+    if (live.state !== 'live') return;
     if (response.ok) {
       const update = await response.json();
       const started = performance.now();
       for (const chunk of update.chunks) mergeChunk(live.raw, chunk);
-      // After a checkpoint the relay's chunk numbers skip the ones it replaced.
       live.count = update.next ?? live.count + update.chunks.length;
       live.state = update.state;
       if (update.chunks.length) refreshLive();
       took = performance.now() - started;
     } else if (response.status === 404) {
-      live.state = 'stopped'; // the relay no longer has the run
+      live.state = 'stopped';
     }
     showSource('remote', live.code, live.state);
-  } catch {} // the relay may be back by the next poll
-  // A large trace takes long to redraw, so it is redrawn less often.
+  } catch {}
   if (live.state === 'live') setTimeout(pollLive, Math.max(2000, 10 * took));
   else live.raw = null;
 }
@@ -3634,7 +3359,6 @@ function openFile(file) {
   file.text().then(text => { load(traceOf(parseTraceText(text))); live.state = live.raw = null; showSource('file', file.name); }).catch(err => alert('Could not read ' + file.name + ': ' + err.message));
 }
 
-// Loads the other run of a comparison from a file.
 function compareFile(file) {
   file.text().then(text => setOther(prepare(traceOf(parseTraceText(text))), file.name)).catch(err => alert('Could not read ' + file.name + ': ' + err.message));
 }
@@ -3650,7 +3374,6 @@ for (const view of ['hotspots', 'timeline'])
 $('#filter').addEventListener('input', e => {
   S.filter = e.target.value;
   renderSidebar();
-  // The source or IR on screen marks the lines found as the text changes.
   const st = step();
   if (S.tab === 'kernels' && st && (st.kind === 'code' || st.kind === 'linear')) renderStep();
 });
@@ -3728,8 +3451,6 @@ try {
   if (text.startsWith('{')) embedded = JSON.parse(text);
 } catch (err) { console.error(err); }
 if (embedded && embedded.chunks) {
-  // A relay's page: the run's chunks so far, at a path that ends in its code.
-  // Its compare page names two runs, ?a= for this one and ?b= for the other.
   const asked = new URLSearchParams(location.search);
   const comparing = /\/compare$/.test(location.pathname) && asked.get('a') && asked.get('b');
   live.code = comparing ? asked.get('a') : (location.pathname.match(/([2-9A-Z]{4}-[2-9A-Z]{4})$/) || [])[1] || '';

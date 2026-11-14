@@ -56,9 +56,6 @@ constexpr const char *helper_source[HelperCount] = {
     "  }\n"
     "  return select(r, -r, abs(y) < 16777216.0 && fract(y * 0.5) != 0.0);\n"
     "}\n",
-    // sin(x + shift * pi / 2): reduces by pi / 2 = A + B + C (Cody-Waite) and
-    // evaluates Cephes' minimax polynomials on [-pi/4, pi/4]. Within 2 ulp
-    // for |x| up to 1e5; beyond that the builtins return some value in [-1, 1].
     "fn trig_f32(x: f32, shift: i32) -> f32 {\n"
     "  if (abs(x) > 1e5) { return select(sin(x), cos(x), shift == 1); }\n"
     "  if (x == 0.0 && shift == 0) { return x; }\n"
@@ -90,7 +87,6 @@ public:
 
   void render() {
     if (groups_steps(launch.schedule)) {
-      // A min or max over one term has no steps to deal.
       if (!spec.reduction || !spec.reduction->loop)
         throw std::invalid_argument(
             "WGSL: a grouped reduction needs one step loop that updates one accumulator");
@@ -145,17 +141,12 @@ private:
   std::ostringstream &out;
   bool (&used)[HelperCount];
   std::unordered_map<size_t, std::string> globals;
-  // The step loop a workgroup's invocations deal among themselves when the
-  // stage's nest has a Group axis, the accumulator each keeps, and the
-  // operation that folds a term in.
   IOpPtr tree_loop, tree_acc;
   Op tree_op = Op::ADD;
 
   std::string partial() const { return "s" + std::to_string(index) + "_partial"; }
   static int bound(const IOpPtr &loop) { return std::get<int>(loop->src[0]->arg); }
 
-  // Each invocation stored its partial; halve the live partials until slot 0
-  // holds the whole reduction, which every invocation then reads.
   void tree_combine(const std::string &acc) {
     const std::string slot = partial() + "[lid]", other = partial() + "[lid + offset]";
     emit(slot, " = ", acc, ";");
@@ -286,8 +277,6 @@ private:
       val_map[u->id] = i;
       if (const auto own = std::find(spec.loops.begin(), spec.loops.end(), u);
           own != spec.loops.end()) {
-        // An invocation runs one iteration of the stage's loop nest: the
-        // digits of its index, the outermost loop's first.
         size_t inner = 1;
         for (auto loop = own + 1; loop != spec.loops.end(); ++loop)
           inner *= static_cast<size_t>(bound(*loop));
@@ -400,7 +389,7 @@ private:
   }
 };
 
-} // namespace
+}
 
 std::vector<size_t> wgsl_stage_bindings(const KernelLaunch &launch) {
   std::vector<size_t> bindings = launch.read_buffers;
@@ -434,7 +423,6 @@ WgslCode generate_wgsl(const KernelPlan &plan, const std::string &kernel_name) {
     if (stage.schedule.kind != ScheduleKind::Scalar)
       throw std::invalid_argument("WGSL: unsupported stage schedule " +
                                   schedule_name(stage.schedule.kind));
-    // A workgroup holds an output's partials, one to an invocation.
     const bool tree = groups_steps(stage.schedule);
     const std::uint32_t size = tree ? static_cast<std::uint32_t>(loop_nest(stage).partials())
                                     : wgsl_workgroup_size;

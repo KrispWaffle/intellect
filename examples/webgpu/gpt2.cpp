@@ -1,15 +1,6 @@
-// Show GPT-2's next-token probabilities for a prompt.
-//
-// gpt2 MODEL_DIR [--cpu|--cuda|--webgpu] [--context N] [--top K] [PROMPT...]
-//
 // MODEL_DIR holds model.safetensors, vocab.json and merges.txt from
 // https://huggingface.co/openai-community/gpt2 (gpt2-medium, -large and -xl
-// load too). Without a prompt, each line read from stdin is one prompt, until
-// an empty line or the end of input.
-//
-// The graph is compiled once for a fixed context of N tokens (default 64). A
-// shorter prompt is padded at the end, which causal attention keeps out of the
-// earlier positions; a longer one keeps its last N tokens.
+// load too).
 #include "gpt2.hpp"
 #include <cstdio>
 #include <iostream>
@@ -38,7 +29,7 @@ namespace
     }
     return out + "\"";
   }
-} // namespace
+}
 
 int main(int argc, char **argv)
 {
@@ -147,7 +138,6 @@ int main(int argc, char **argv)
       {
         if (!line.empty() && line.back() == '\r')
           line.pop_back();
-        // PowerShell starts piped text with a UTF-8 byte order mark.
         if (line.starts_with("\xEF\xBB\xBF"))
           line.erase(0, 3);
         if (line.empty())

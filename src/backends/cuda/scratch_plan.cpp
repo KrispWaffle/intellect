@@ -81,7 +81,7 @@ lifetimes(std::span<const BufferBinding> bindings,
       reject("nonempty scratch has no producer");
   return result;
 }
-} // namespace
+}
 
 ScratchAllocationPlan plan_scratch(std::span<const BufferBinding> bindings,
                                    ScratchAccesses accesses) {
@@ -99,9 +99,6 @@ ScratchAllocationPlan plan_scratch(std::span<const BufferBinding> bindings,
   } else {
     std::vector<size_t> last_reads;
     for (const auto &life : lifetimes(bindings, *accesses)) {
-      // Best fit: the smallest free slot that already holds the buffer, else
-      // the largest free slot, which grows least. First fit grew every early
-      // slot to the largest buffer it ever held.
       size_t slot = last_reads.size();
       for (size_t s = 0; s < last_reads.size(); ++s) {
         if (!(last_reads[s] < life.producer)) continue;
@@ -169,4 +166,4 @@ void validate_scratch_plan(std::span<const BufferBinding> bindings,
     }
   }
 }
-} // namespace cuda_detail
+}

@@ -1,8 +1,6 @@
 #ifndef INTELLECT_TESTS_REFERENCE_HPP
 #define INTELLECT_TESTS_REFERENCE_HPP
 
-// Independent numeric reference: computes shapes and indices without library helpers.
-
 #include "frontend/tensor.hpp"
 #include <algorithm>
 #include <bit>
@@ -27,7 +25,6 @@ inline size_t host_count(const std::vector<int> &shape) {
   return n;
 }
 
-// Advances coord through shape in row-major order; false after the last one.
 inline bool host_next(std::vector<int> &coord, const std::vector<int> &shape) {
   for (size_t i = coord.size(); i-- > 0;) {
     if (++coord[i] < shape[i])
@@ -37,7 +34,6 @@ inline bool host_next(std::vector<int> &coord, const std::vector<int> &shape) {
   return false;
 }
 
-// Visits every coordinate of shape, none when it has a zero dimension.
 template <class F>
 inline void host_each(const std::vector<int> &shape, F &&visit) {
   if (host_count(shape) == 0)
@@ -57,8 +53,6 @@ inline size_t host_offset(const std::vector<int> &coord,
   return offset;
 }
 
-// Offset in t of the trailing dimensions of a (possibly longer) coordinate,
-// reading index 0 along t's size-1 dimensions.
 inline size_t host_broadcast_offset(const HostTensor &t,
                                     const std::vector<int> &coord) {
   size_t skip = coord.size() - t.shape.size();
@@ -98,7 +92,6 @@ inline HostTensor host_binary(char op, const HostTensor &a, const HostTensor &b)
     case '-': r = x - y; break;
     case '*': r = x * y; break;
     case '/': r = x / y; break;
-    // MAXIMUM keeps x when it is greater or NaN and otherwise takes y.
     case 'M': r = x > y || x != x ? x : y; break;
     case '<': r = x < y ? 1.0f : 0.0f; break;
     default: throw std::invalid_argument("host reference: unknown op");
@@ -130,8 +123,6 @@ inline bool host_matches(float got, float want, float tolerance) {
   return std::fabs(static_cast<double>(got) - want) <= tolerance * scale;
 }
 
-// NaN in either operand gives NaN; on a tie the right-hand value wins, so
-// min(+0, -0) is -0 and min(-0, +0) is +0.
 inline float host_min(float acc, float value) {
   if (std::isnan(acc) || std::isnan(value))
     return std::numeric_limits<float>::quiet_NaN();
@@ -144,11 +135,6 @@ inline float host_max(float acc, float value) {
   return acc > value ? acc : value;
 }
 
-// Default adds a C or LLVM sum or mean of at least 32 terms over
-// trailing axes in 8 lanes, unless its terms call the math library, which the
-// cases that call it cover with their tolerance. Written out rather than read
-// from the planner, so tests compare two answers. host_reduce adds that way
-// while a HostSplitSums is alive.
 inline bool host_split_sums = false;
 struct HostSplitSums {
   bool saved = host_split_sums;
@@ -158,12 +144,6 @@ struct HostSplitSums {
   HostSplitSums &operator=(const HostSplitSums &) = delete;
 };
 
-// A sum whose steps Group transformations of these amounts deal across
-// partials (docs/performance.md#groups): with P the product of groups, term r
-// adds into partial r % P from +0. The partials then fold along one group
-// after another, the first given first: among each n neighbors, partial
-// j + half adds into partial j for half = n / 2, ..., 2 and 1, and the first
-// neighbor carries on. Each group is a power of two.
 inline float host_group_sum(const std::vector<float> &terms, const std::vector<size_t> &groups) {
   size_t total = 1;
   for (size_t n : groups)
@@ -184,16 +164,10 @@ inline float host_group_sum(const std::vector<float> &terms, const std::vector<s
   return partials[0];
 }
 
-// One group (docs/operations.md#reductions): a C or LLVM split sum.
 inline float host_split_sum(const std::vector<float> &terms, size_t partials = 8) {
   return host_group_sum(terms, {partials});
 }
 
-// axes must be sorted, unique and nonnegative. The reduced coordinates are
-// visited in row-major order; Sum starts from +0, Mean divides the final sum
-// by float(R), and Min/Max start from the first element. Under HostSplitSums,
-// a sum or mean of at least 32 terms over a run of axes followed only by axes
-// of 1 adds them as host_split_sum does.
 inline HostTensor host_reduce(const HostTensor &a, ReduceKind kind,
                               const std::vector<int> &axes, bool keepdims) {
   if (axes.empty())
@@ -267,8 +241,6 @@ inline HostTensor host_reduce_all(const HostTensor &a, ReduceKind kind,
   return host_reduce(a, kind, axes, keepdims);
 }
 
-// NumPy matmul: K products summed from +0 in increasing k, each product
-// rounded to float before the add.
 inline HostTensor host_matmul(const HostTensor &a, const HostTensor &b) {
   if (a.shape.empty() || b.shape.empty())
     throw std::invalid_argument("host reference: matmul of a scalar");
@@ -291,7 +263,6 @@ inline HostTensor host_matmul(const HostTensor &a, const HostTensor &b) {
   HostTensor av{as, a.values}, bv{bs, b.values};
   size_t next = 0;
   host_each(batch, [&](const std::vector<int> &bc) {
-    // Only batch dimensions broadcast, so each matrix is contiguous from its origin.
     std::vector<int> origin = bc;
     origin.insert(origin.end(), {0, 0});
     const float *ab = av.values.data() + host_broadcast_offset(av, origin);
@@ -309,7 +280,6 @@ inline HostTensor host_matmul(const HostTensor &a, const HostTensor &b) {
   return out;
 }
 
-// Output axis d is input axis order[d].
 inline HostTensor host_permute(const HostTensor &a, const std::vector<int> &order) {
   HostTensor out{std::vector<int>(order.size()), {}};
   for (size_t d = 0; d < order.size(); d++)
@@ -323,7 +293,6 @@ inline HostTensor host_permute(const HostTensor &a, const std::vector<int> &orde
   return out;
 }
 
-// a[start:stop:step] on axis with Python's negative-index and clamping rules.
 inline HostTensor host_slice(const HostTensor &a, int axis, int start, int stop, int step) {
   const long long n = a.shape[axis];
   auto bound = [n](long long i) { return std::min(std::max(i < 0 ? i + n : i, 0LL), n); };
@@ -340,7 +309,6 @@ inline HostTensor host_slice(const HostTensor &a, int axis, int start, int stop,
   return out;
 }
 
-// A slice's gradient: upstream where the slice read shape, +0 elsewhere.
 inline HostTensor host_unslice(const HostTensor &upstream, const std::vector<int> &shape,
                                int axis, int start, int stop, int step) {
   HostTensor offsets{shape, {}};
@@ -353,7 +321,6 @@ inline HostTensor host_unslice(const HostTensor &upstream, const std::vector<int
   return out;
 }
 
-// widths[d] = {before, after} copies of fill around axis d.
 inline HostTensor host_pad(const HostTensor &a, const std::vector<std::pair<int, int>> &widths,
                            float fill) {
   HostTensor out{a.shape, {}};
@@ -371,7 +338,6 @@ inline HostTensor host_pad(const HostTensor &a, const std::vector<std::pair<int,
   return out;
 }
 
-// The parts laid end to end along axis, copied bit for bit.
 inline HostTensor host_concat(const std::vector<HostTensor> &parts, int axis) {
   HostTensor out{parts.at(0).shape, {}};
   out.shape[axis] = 0;
@@ -412,8 +378,6 @@ inline HostTensor host_gather(const HostTensor &table, const HostTensor &ids, in
   return out;
 }
 
-// Applies the positions one after another in row-major order over ids, rather
-// than per table element as the kernels do.
 inline HostTensor host_scatter(HostTensor table, const HostTensor &ids,
                                const HostTensor &values, int axis, bool add) {
   const size_t a = static_cast<size_t>(axis), rank = ids.shape.size();
@@ -432,8 +396,6 @@ inline HostTensor host_scatter(HostTensor table, const HostTensor &ids,
   return table;
 }
 
-// Skips an id that differs from the row instead of adding +0, so a kernel that
-// matches it shows the dense where+sum form equals the owner-computes sum.
 inline HostTensor host_scatter_add(const HostTensor &ids, const HostTensor &values,
                                    int axis, int rows) {
   const size_t a = static_cast<size_t>(axis), rank = ids.shape.size();
@@ -456,7 +418,6 @@ inline HostTensor host_scatter_add(const HostTensor &ids, const HostTensor &valu
   return out;
 }
 
-// Row r holds the flat offsets that output r of a reduction over axis combines.
 inline std::vector<std::vector<size_t>> host_rows(const std::vector<int> &shape, int axis) {
   size_t outer = 1, inner = 1, n = static_cast<size_t>(shape[axis]);
   for (int d = 0; d < axis; d++)
@@ -545,8 +506,6 @@ inline HostTensor host_logsumexp_grad(const HostTensor &x, const HostTensor &w, 
   return out;
 }
 
-// One spatial axis of a 2D window op as PyTorch describes it: output o reads
-// input index o * stride - padding + j * dilation for j < kernel.
 struct HostAxis {
   int kernel, stride = 1, padding = 0, dilation = 1;
   bool ceil_mode = false;
@@ -561,10 +520,6 @@ struct HostAxis {
   }
 };
 
-// conv2d's order: each output sums input times weight from +0 over the
-// group's input channels, then kernel rows, then kernel columns, then adds the
-// bias. Padding reads +0 and takes part in the products. The axes' kernels are
-// the weight's [kH, kW].
 inline HostTensor host_conv2d(const HostTensor &x, const HostTensor &w, const HostTensor *bias,
                               const HostAxis &ah, const HostAxis &aw, int groups) {
   const int n = x.shape[0], c = x.shape[1], h = x.shape[2], wd = x.shape[3];
@@ -601,8 +556,6 @@ inline HostTensor host_narrow(std::vector<int> shape, const std::vector<double> 
   return t;
 }
 
-// Gradients of sum(conv2d(x, w, b) * g), accumulated in double. The cases
-// that use them hold values whose sums are exact in float32 in any order.
 struct HostConvGrads {
   HostTensor input, weight, bias;
 };
@@ -634,9 +587,6 @@ inline HostConvGrads host_conv2d_grads(const HostTensor &x, const HostTensor &w,
   return {host_narrow(x.shape, dx), host_narrow(w.shape, dw), host_narrow({o}, db)};
 }
 
-// PyTorch's max_pool2d: each window starts at -inf on its first input
-// position, and a greater value or a NaN takes over. Padding is never read.
-// Returns the output and the flat input index each window chose.
 inline std::pair<HostTensor, std::vector<size_t>> host_max_pool2d(const HostTensor &x, HostAxis ah,
                                                                   HostAxis aw) {
   const int n = x.shape[0] * x.shape[1], h = x.shape[2], wd = x.shape[3];
@@ -678,9 +628,6 @@ inline HostTensor host_max_pool2d_grad(const HostTensor &x, const HostTensor &g,
   return dx;
 }
 
-// PyTorch's avg_pool2d: a float sum from +0 over the window's input positions
-// in row-major order, divided by the window's size within the padded input
-// (count_include_pad) or within the input.
 struct HostAvgWindow {
   int h0, h1, w0, w1, divisor;
 };
@@ -714,8 +661,6 @@ inline HostTensor host_avg_pool2d(const HostTensor &x, HostAxis ah, HostAxis aw,
   return out;
 }
 
-// Each input position adds g / divisor for every window that averages it, in
-// double. The cases that use it make every quotient and sum exact in float32.
 inline HostTensor host_avg_pool2d_grad(const HostTensor &x, const HostTensor &g, HostAxis ah,
                                        HostAxis aw, bool count_include_pad) {
   const int n = x.shape[0] * x.shape[1], h = x.shape[2], wd = x.shape[3];
@@ -733,7 +678,6 @@ inline HostTensor host_avg_pool2d_grad(const HostTensor &x, const HostTensor &g,
   return host_narrow(x.shape, dx);
 }
 
-// Deterministic generator for the randomized cases (64-bit LCG).
 struct HostRandom {
   uint64_t state;
   explicit HostRandom(uint64_t seed) : state(seed) {}
@@ -742,7 +686,6 @@ struct HostRandom {
     return static_cast<uint32_t>(state >> 33);
   }
   int below(int n) { return static_cast<int>(next() % static_cast<uint32_t>(n)); }
-  // Values that make sums order-sensitive: k / 7 is inexact in binary.
   float value() { return static_cast<float>(below(2001) - 1000) / 7.0f; }
 };
 
@@ -764,7 +707,6 @@ inline uint32_t host_lowbias32(uint32_t x) {
   return x;
 }
 
-// stateless_uniform's element at a flat index.
 inline float host_uniform_at(float seed, uint32_t stream, uint32_t index) {
   const uint32_t key = host_lowbias32(host_lowbias32(std::bit_cast<uint32_t>(seed)) ^ stream);
   return static_cast<float>(host_lowbias32(host_lowbias32(index) ^ key) >> 8) * 0x1p-24f;
@@ -778,7 +720,6 @@ inline HostTensor host_uniform(float seed, uint32_t stream, std::vector<int> sha
   return t;
 }
 
-// The RAND tensors an expression reads.
 inline std::vector<std::shared_ptr<Tensor>> host_draws(const std::shared_ptr<Tensor> &root) {
   std::vector<std::shared_ptr<Tensor>> found, pending{root};
   std::vector<const Tensor *> seen;
@@ -795,8 +736,6 @@ inline std::vector<std::shared_ptr<Tensor>> host_draws(const std::shared_ptr<Ten
   return found;
 }
 
-// nn::dropout(x, p)'s mask for the draw it reads, at the seed's current value:
-// 0 where the draw is below p, else PyTorch's float32 1 / (1 - p).
 inline std::vector<float> host_dropout_mask(const Tensor &draw, float p) {
   const float seed = draw.src.at(0)->values()[0];
   const float scale = 1.0f / static_cast<float>(1.0 - p);

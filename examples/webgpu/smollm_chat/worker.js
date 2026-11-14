@@ -1,18 +1,10 @@
-// Runs SmolLM2 off the page's thread, as smollm_chat.cpp does: each message
-// becomes a user turn in SmolLM2's chat template, and the reply streams one
-// sampled token at a time until <|im_end|>. The model runs one token per call
-// and keeps every layer's keys and values on the GPU, so each token of the
-// conversation runs once. Messages in: {message}, {reset}.
-// Messages out: {status}, {progress}, {ready}, {token}, {done}, {error}.
 import { fetchFile, loadKernel } from './intellect-webgpu.js';
 import { Tokenizer } from './tokenizer.js';
 
-// SmolLM2's model card suggests a low temperature.
 const temperature = 0.2, topK = 40, maxTokens = 256;
 const system = 'You are a helpful AI assistant named SmolLM, trained by Hugging Face';
 let kernel, tokenizer, context, imStart, imEnd, endOfText, newline, systemTurn;
 let turns = [];
-// The ids at positions 0, 1, ... of the GPU's key and value caches.
 let cached = [];
 
 function sample(logits) {
@@ -48,14 +40,11 @@ async function load() {
     base: new URL('./', self.location.href),
     onProgress: (received, total) => postMessage({ progress: received / total }),
   });
-  // Each cache is [kv_heads, context, head_dim].
   context = kernel.state[0].shape[1];
   const info = kernel.device.adapterInfo;
   postMessage({ ready: [info?.vendor, info?.architecture].filter(Boolean).join(' ') || 'WebGPU' });
 }
 
-// The logits after the last of ids. Runs the ids after the longest prefix the
-// cache holds, one per call; the last one runs even when the cache holds it.
 async function next(ids) {
   let kept = 0;
   while (kept < cached.length && kept < ids.length && cached[kept] === ids[kept]) kept++;
@@ -76,7 +65,6 @@ async function reply(message) {
   const start = performance.now();
   let generated = 0;
   for (; generated < maxTokens; generated++) {
-    // Drop whole old turns, never the system prompt or the reply in progress.
     while (length() > context && turns.length > 2) turns.shift();
     if (length() > context) break;
     const id = sample(await next(systemTurn.concat(...turns)));

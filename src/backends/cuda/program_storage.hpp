@@ -16,14 +16,9 @@ namespace cuda_detail {
 struct ProgramStoragePlan {
   std::vector<size_t> value_slots;
   std::vector<size_t> slot_bytes;
-  // Only the final occupant of a slot can be downloaded after a run. Inputs,
-  // requested results and both sides of every state swap are always retained.
   std::vector<bool> readable;
 };
 
-// The caller validates the completed program and state swaps before planning
-// storage. Closed lifetimes include the producing stage and every consuming
-// stage: a stage output can never alias one of that stage's input buffers.
 inline ProgramStoragePlan plan_program_storage(
     const program_detail::ProgramPlan &program,
     std::span<const std::pair<program_detail::ValueId,
@@ -62,9 +57,6 @@ inline ProgramStoragePlan plan_program_storage(
   for (ValueId id = 0; id < count; ++id)
     if (retained[id]) allocate(id);
 
-  // Expire slots in consumer order, then prefer the smallest available slot
-  // that fits. If none fits, grow the largest free slot. Graph capture uses
-  // the final capacities, so both replay parities keep stable addresses.
   using Expiration = std::pair<size_t, size_t>;
   std::priority_queue<Expiration, std::vector<Expiration>,
                       std::greater<Expiration>> active;
@@ -104,6 +96,6 @@ inline ProgramStoragePlan plan_program_storage(
   }
   return result;
 }
-} // namespace cuda_detail
+}
 
 #endif

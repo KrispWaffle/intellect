@@ -1,6 +1,3 @@
-// Train a two-layer MLP on MNIST with Adam.
-//   examples/mnist DIR   one epoch on the uncompressed MNIST IDX files in DIR
-//   examples/mnist       10 steps on one random batch
 #include "intellect.hpp"
 #include <cstdint>
 #include <cstdio>
@@ -14,7 +11,6 @@
 namespace {
 using TensorPtr = std::shared_ptr<Tensor>;
 
-// 784 pixels -> 128 hidden units -> 10 classes.
 nn::Sequential mlp() {
   return {std::make_shared<nn::Linear>(784, 128), relu, std::make_shared<nn::Linear>(128, 10)};
 }
@@ -126,7 +122,7 @@ int train(const std::string &dir, Device device) {
   std::printf("test accuracy %.2f%% (%d images)\n", 100.0f * right / seen, seen);
   return 0;
 }
-} // namespace
+}
 
 int main(int argc, char **argv) {
   try {
@@ -135,7 +131,6 @@ int main(int argc, char **argv) {
       std::cerr << "usage: mnist [MNIST_DIR]\n";
       return 2;
     }
-    // Use the GPU when CUDA is available, otherwise the CPU.
     auto device = CudaJitKernel::availability().available ? Device::cuda() : Device::cpu();
     return argc == 2 ? train(argv[1], device) : random_batch(device);
   } catch (const std::exception &e) {

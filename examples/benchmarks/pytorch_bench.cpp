@@ -1,5 +1,3 @@
-// Persistent native worker for examples/benchmarks/compare_pytorch.py. PyTorch is optional
-// and lives only in the Python driver; this executable uses intellect alone.
 #include "intellect.hpp"
 #include <algorithm>
 #include <bit>
@@ -144,7 +142,6 @@ class PytorchBenchmark {
     static_assert(sizeof(float) == 4 && std::numeric_limits<float>::is_iec559);
     std::ofstream file(path, std::ios::binary | std::ios::trunc);
     file.exceptions(std::ios::failbit | std::ios::badbit);
-    // The interchange format is explicitly little-endian IEEE float32.
     for (float value : values) {
       const auto bits = std::bit_cast<std::uint32_t>(value);
       const char bytes[]{static_cast<char>(bits), static_cast<char>(bits >> 8),
@@ -156,8 +153,6 @@ class PytorchBenchmark {
 
   static TensorPtr input(State &state, const std::string &name, std::vector<int> dimensions,
                          float scale = 0.5f, float offset = 0.0f) {
-    // A separate reproducible stream per input. The driver reads the actual
-    // float32 files, so cross-language PRNG differences cannot affect a match.
     std::uint32_t seed = 0x9e3779b9u;
     for (unsigned char c : name) seed = (seed ^ c) * 16777619u;
     std::vector<float> values(checked_numel(dimensions));
@@ -251,8 +246,6 @@ class PytorchBenchmark {
     state.result.resize(expression->numel(), std::numeric_limits<float>::quiet_NaN());
     state.kernel.emplace(Kernel::compile(expression, options));
     if (!state.context) return;
-    // Same resident execution path as kernel_analysis: upload every binding
-    // once, retain buffers, and leave readback outside measured calls.
     const auto &generated = state.kernel->generated();
     state.buffers.reserve(generated.bindings.size());
     for (const auto &binding : generated.bindings) {
@@ -355,7 +348,6 @@ public:
       std::cout << ']' << std::endl;
       return 0;
     }
-    // PyTorch runs with one intra-op thread, so intellect's CPU kernels do too.
     set_cpu_threads(1);
     State state;
     state.options = options;
@@ -394,7 +386,7 @@ public:
     return 0;
   }
 };
-} // namespace
+}
 
 int main(int argc, char **argv) try {
   return PytorchBenchmark::main(argc, argv);

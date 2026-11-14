@@ -4,7 +4,6 @@ intellect_add_test(webgpu.source TIMEOUT 120 LABELS webgpu source unit
 intellect_add_test_program(intellect_webgpu_tests NUMERIC_CASES SOURCES hardware_tests.cpp)
 intellect_add_test(webgpu.hardware GPU TIMEOUT 600 LABELS webgpu
     COMMAND intellect_webgpu_tests PROPERTIES SKIP_RETURN_CODE 77)
-# smollm_chat's cache against its whole-context pass, through the example's header.
 intellect_add_test_program(intellect_smollm_cache_tests SOURCES smollm_cache_tests.cpp)
 target_include_directories(intellect_smollm_cache_tests PRIVATE "${PROJECT_SOURCE_DIR}/examples/webgpu")
 intellect_add_test(webgpu.smollm_cache GPU TIMEOUT 300 LABELS webgpu

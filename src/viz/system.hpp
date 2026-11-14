@@ -9,18 +9,15 @@ namespace viz {
 
 struct GpuSample {
   std::string name;
-  double memory_mib = 0;  // in use on the device, by every process
-  double utilization = 0; // percent of the last sample period it was busy
+  double memory_mib = 0;
+  double utilization = 0;
 };
 
 struct SystemSample {
-  double host_mib = -1; // this process's resident memory; negative if unknown
+  double host_mib = -1;
   std::vector<GpuSample> gpus;
 };
 
-// Reads what a run's memory and GPU charts are made of. GPUs are read through
-// NVML, the library NVIDIA's driver installs, loaded on first use; without it
-// there are none. Linux only: elsewhere a sample is empty.
 class SystemSampler {
 public:
   SystemSampler();
@@ -36,6 +33,6 @@ private:
   bool looked = false;
 };
 
-} // namespace viz
+}
 
 #endif

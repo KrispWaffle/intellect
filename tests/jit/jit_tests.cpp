@@ -69,8 +69,6 @@ void backend(genType type, const JitOptions &opts) {
       host_binary('+', {{2,3},{1,2,3,4,5,6}}, host_scalar(1)),
       {{3,2},{2,1,3,2,4,3}}), ReduceKind::Sum, {1}, false), host_scalar(2));
   equal(mixed.run(), ref.values);
-  // Runs reuse scratch, so each result must come from its own input, not a
-  // previous run's intermediates.
   std::vector<float> other{-3, 0.5f, 8, 2, -7, 1};
   auto other_ref = host_binary('+', host_reduce(host_matmul(
       host_binary('+', {{2,3},other}, host_scalar(1)),
@@ -107,9 +105,9 @@ void backend(genType type, const JitOptions &opts) {
 struct ParallelCase {
   std::string name;
   std::shared_ptr<Tensor> graph;
-  std::optional<HostTensor> reference; // exact unless tolerance > 0
+  std::optional<HostTensor> reference;
   float tolerance = 0;
-  bool splits = true; // some stage is large enough to run as several ranges
+  bool splits = true;
 };
 
 std::vector<ParallelCase> parallel_cases() {
@@ -154,8 +152,6 @@ std::vector<ParallelCase> parallel_cases() {
                      host_gather(table, ids, 0)});
   }
   {
-    // A CPU scatter runs one iteration per slice before its axis, so the
-    // ranges rewrite disjoint slices of the output.
     HostTensor table{{16, 300, 32}, pattern(16 * 300 * 32, 61)}, ids{{400}, {}},
         values{{16, 400, 32}, pattern(16 * 400 * 32, 43)};
     for (int i = 0; i < 400; ++i) ids.values.push_back(float((i * 7) % 300));
@@ -165,8 +161,6 @@ std::vector<ParallelCase> parallel_cases() {
                      host_scatter(table, ids, values, 1, true)});
   }
   {
-    // Default computes 8 neighbouring outputs per iteration of the sum, so its
-    // stage splits into ranges of iterations, not of outputs.
     HostTensor a{{8, 96, 64, 1}, pattern(8 * 96 * 64, 53)}, b{{8, 1, 64, 72}, pattern(8 * 64 * 72, 59)};
     cases.push_back({"sum of products in output lanes",
                      sum(tensor(a.shape, a.values) * tensor(b.shape, b.values), {2}),
@@ -181,14 +175,10 @@ std::vector<ParallelCase> parallel_cases() {
   return cases;
 }
 
-// Splitting stages across threads leaves each output's arithmetic alone, so
-// every schedule gives the bits of a single-threaded run. The stage log shows
-// that the large stages really ran as several ranges.
 void parallel_kernels(const JitOptions &opts, const fs::path &root) {
   const auto log = root / "stage-log.txt";
   const unsigned default_threads = cpu_threads();
   const auto cases = parallel_cases();
-  // References for plans that split long sums, as Default does.
   const auto split_cases = [] {
     HostSplitSums split;
     return parallel_cases();
@@ -238,9 +228,6 @@ void parallel_kernels(const JitOptions &opts, const fs::path &root) {
   set_cpu_threads(0);
   check(cpu_threads() == default_threads, "0 restores the default thread count");
 
-  // With several threads allowed, more than one thread runs a large stage,
-  // unless the process may run on one CPU only. Its first range waits for a
-  // second thread, so the check does not depend on how fast the workers wake.
   auto big = generate(matmul(tensor({192, 192}, pattern(192 * 192, 3)),
                              tensor({192, 192}, pattern(192 * 192, 5))));
   log_stages(big, log, 60);
@@ -252,8 +239,6 @@ void parallel_kernels(const JitOptions &opts, const fs::path &root) {
   check(check_stage_log(calls, stage_names(big), "large stage").threads >= 2 || cpu_threads() == 1,
         "a large stage runs on several threads");
 #ifndef _WIN32
-  // A child forked after the workers started has none of them, and still
-  // runs a large stage on several threads.
   if (const pid_t child = fork(); child == 0) {
     bool several = false;
     try {
@@ -271,15 +256,12 @@ void parallel_kernels(const JitOptions &opts, const fs::path &root) {
           "a forked child runs a large stage on several threads");
   }
 #endif
-  // A count above the CPUs, such as the unsigned -1, runs on at most all of them.
   set_cpu_threads(std::numeric_limits<unsigned>::max());
   fs::remove(log);
   k.run();
   check(check_stage_log(read_stage_log(log), stage_names(big), "-1 threads").threads <= default_threads,
         "set_cpu_threads(-1) runs a stage on at most every CPU");
   check(cpu_threads() == default_threads, "set_cpu_threads(-1) means every CPU");
-  // Kernels called from several threads at once. One caller holds the workers
-  // and the others run their stages alone, all with the single-threaded bits.
   {
     auto plain = generate(matmul(tensor({192, 192}, pattern(192 * 192, 3)),
                                  tensor({192, 192}, pattern(192 * 192, 5))));
@@ -298,7 +280,6 @@ void parallel_kernels(const JitOptions &opts, const fs::path &root) {
     }
     for (const auto &r : results) equal(r, expected);
   }
-  // The log check rejects a missing range and a stage that overlaps the next.
   auto missing = calls;
   missing.pop_back();
   rejects([&] { check_stage_log(missing, stage_names(big), "missing range"); }, "missing range");
@@ -373,7 +354,6 @@ void reaped_compiler(const JitOptions &opts, const fs::path &clang) {
   }
 
   check(sigaction(SIGCHLD, &reap, nullptr) == 0, "reap children in a SIGCHLD handler");
-  // The handler usually wins the race for the exit status; retry until it has.
   reaped = 0;
   for (int attempt = 0; attempt < 5 && reaped == 0; ++attempt)
     equal(run_poisoned(JitKernel::compile(plus, opts), "compiled beside a reaping handler"), {3, 4, 5});
@@ -385,8 +365,6 @@ void reaped_compiler(const JitOptions &opts, const fs::path &clang) {
 #endif
 
 #if defined(__GLIBC__) && (__GLIBC__ > 2 || __GLIBC_MINOR__ >= 34)
-// Only the standard descriptors reach the compiler, so a pipe the host left
-// inheritable does not stay open for as long as the compiler runs.
 void inherited_descriptors(JitOptions opts, const fs::path &root) {
   struct Pipe {
     int fds[2]{-1, -1};
@@ -617,8 +595,6 @@ int main(int argc, char **argv) {
     if (!clang.empty()) { auto llvm=opts; llvm.compiler=clang; backend(genType::LLVM,llvm); }
     else check(!required, "required LLVM compiler absent");
     {
-      // The JIT's adapter takes args, begin and end; a kernel of the same name
-      // must still be the function it calls.
       auto graph=tensor({3},{1,2,3})+tensor(2.0f);
       for (const char *name : {"args", "end"}) {
         GenerateOptions named; named.kernel_name=name;
@@ -635,8 +611,6 @@ int main(int argc, char **argv) {
     }
     check(entries(opts.work_root)==0, "backend module unload cleanup");
     {
-      // Negative control: run() reports the expected zero for a kernel that
-      // writes nothing; run_poisoned must reject it.
       auto noop = generate(matmul(tensor({0}, {}), tensor({0}, {})));
       std::string params;
       for (size_t i = 0; i < noop.bindings.size(); ++i) params += (i ? ", float *a" : "float *a") + std::to_string(i);
@@ -647,7 +621,6 @@ int main(int argc, char **argv) {
       rejects([&] { run_poisoned(k, "no-op kernel"); }, "no-op kernel output poison");
     }
     {
-      // C source supplied without cpu_stages must still run its entry.
       auto whole = generate(tensor({3}, {1, 2, 3}) + tensor(2.0f));
       check(whole.bindings.size() == 2, "whole-entry kernel has one input");
       whole.cpu_stages.clear();
@@ -696,15 +669,12 @@ int main(int argc, char **argv) {
     if (default_cc) { auto d=opts; d.compiler.clear(); auto k=JitKernel::compile(graph,go,d); equal(k.run(),{3,4,5}); }
     if (default_clang) { auto d=opts; d.compiler.clear(); auto lg=go; lg.backend=genType::LLVM; auto k=JitKernel::compile(graph,lg,d); equal(k.run(),{3,4,5}); }
     auto generated=generate(graph);
-    // The numeric oracle must reject a natively compiled wrong implementation.
     auto mutant=generated;
     mutant.source="void " + mutant.kernel_name + "(float *a, float *out) { for(int i=0;i<3;++i) out[i]=a[i]-2.0f; }";
     mutant.cpu_stages.clear();
     { auto wrong=JitKernel::compile(mutant,opts);
       rejects([&]{ equal(wrong.run(),{3,4,5}); },"numeric negative control"); }
     {
-      // With cpu_stages listed the JIT calls the stage functions, so it
-      // rejects a source whose entry differs from the generated one.
       auto edited=generated;
       edited.source.insert(edited.source.rfind('}'), "  output[0] = 99.0f;\n");
       auto message=rejects_exactly<std::invalid_argument>([&]{ JitKernel::compile(edited,opts); },
@@ -736,9 +706,7 @@ int main(int argc, char **argv) {
       if (mutation==9) g.cpu_stages[0].work=-1;
       if (mutation==10) g.cpu_stages[0].iterations=0;
       if (mutation==11) g.cpu_stages[0].iterations=2;
-      // Divides the outputs, but the entry runs the stage over 3.
       if (mutation==12) g.cpu_stages[0].iterations=1;
-      // Ends at the output, but the entry passes the stage its input too.
       if (mutation==13) g.cpu_stages[0].buffers={1};
       if (mutation==14) g.cpu_stages[0].buffers={0,0,1};
       if (mutation==15) g.cpu_stages[0].buffers={0};

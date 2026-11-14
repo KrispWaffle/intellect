@@ -24,8 +24,6 @@ try:
 except ImportError as error:
     print(f"skipped: PyTorch is not importable ({error})")
     sys.exit(77)
-# Before 2.14, torch gives clamp a gradient of 1 at a value equal to a bound;
-# intellect, like torch 2.14 and later, gives 0.
 if tuple(int(part) for part in torch.__version__.split(".")[:2]) < (2, 14):
     print(f"skipped: torch {torch.__version__} is older than 2.14, whose clamp gradient these cases expect")
     sys.exit(77)
@@ -62,13 +60,11 @@ def float32(value):
 
 
 def leaky_relu(negative_slope):
-    # PyTorch's float32 kernel rounds the slope to float32. Each value is then
-    # one float32 product, which a correct rounding keeps within half an ulp.
+    # PyTorch's float32 kernel rounds the slope to float32.
     return Op(lambda x: torch.nn.functional.leaky_relu(x, float32(negative_slope)),
               forward_tolerance=FLOAT32_ULP_AT_1 / 2, gradient_tolerance=FLOAT32_ULP_AT_1 / 2)
 
 
-# The float64 reference would default to float64's epsilon.
 FLOAT32_EPS = torch.finfo(torch.float32).eps
 
 
@@ -78,48 +74,31 @@ def norm(reference):
 
 
 def constant_rows(reference):
-    # The input gradient of a row whose variance is 0 or far below eps is about
-    # (g - mean(g)) / sqrt(eps), so the float32 rounding of g, about an ulp at
-    # 1, is amplified by 1 / sqrt(eps).
     return Op(reference, forward_tolerance=4 * FLOAT32_ULP_AT_1,
               gradient_tolerance=FLOAT32_ULP_AT_1 / math.sqrt(1e-5))
 
 
 def running_sum(reference):
-    # intellect adds in float32 from the first element; the gradient adds the
-    # upstream gradient in ascending order where PyTorch's runs from the end.
-    # Partial sums stay below 4, so each of a row's at most 7 float32
-    # additions rounds by at most half of 2^-22.
     return Op(reference, forward_tolerance=8 * FLOAT32_ULP_AT_1,
               gradient_tolerance=8 * FLOAT32_ULP_AT_1)
 
 
 def indexed_add(axis):
-    # intellect adds each value to the float32 table element in turn. Every
-    # element takes at most 3 additions and its partial sums stay below 4, so
-    # each rounds by at most half of 2^-22. The gradients are copies.
     return Op(lambda table, ids, values: put(table, ids, values, axis, True),
               forward_tolerance=4 * FLOAT32_ULP_AT_1, gradient_tolerance=0.0)
 
 
 def convolution(reference):
-    # Each value is one float32 sum from +0: over 27, 12 and 9 products for the
-    # three cases' outputs, 36, 18 and 9 for their input gradients and 60, 24
-    # and 9, one per batch element and output position, for their weight
-    # gradients.
     return Op(reference, forward_tolerance=4 * FLOAT32_ULP_AT_1,
               gradient_tolerance=8 * FLOAT32_ULP_AT_1)
 
 
 def pooling(reference, forward_tolerance):
-    # A max is exact. Gradients add the upstream values of overlapping windows
-    # in float32, and averages round a float32 sum and a division.
     return Op(reference, forward_tolerance=forward_tolerance,
               gradient_tolerance=2 * FLOAT32_ULP_AT_1)
 
 
 def loss(reference):
-    # float32 sums of up to 24 terms, a division and a log or exp.
     return Op(reference, forward_tolerance=4 * FLOAT32_ULP_AT_1,
               gradient_tolerance=4 * FLOAT32_ULP_AT_1)
 

@@ -282,7 +282,6 @@ struct Executable {
   CUmodule module = nullptr;
   std::vector<CUfunction> functions;
   Allocations retained_scratch;
-  // Replay graph of functions, valid for the arguments it captured.
   CUgraphExec graph = nullptr;
   std::vector<CUdeviceptr> graph_arguments;
   Executable(GeneratedKernel k, std::shared_ptr<const cuda_detail::CudaAccessPlan> a)
@@ -295,7 +294,6 @@ struct Executable {
   }
   CUresult clear(ContextOperation &op) noexcept {
     auto released = retained_scratch.clear(op);
-    // The graph references module functions, so it goes first.
     drop_graph(op);
     if (module) {
       auto result = cuda_detail::unload_module(module, op.state());
@@ -351,21 +349,15 @@ struct CudaJitKernel::Impl {
   mutable std::array<std::unique_ptr<Executable>, 2> deferred_cleanup;
   CUstream stream = nullptr;
   CUevent start = nullptr, stop = nullptr;
-  // Boundaries between launches for stage_timing, created on first use.
   mutable std::vector<CUevent> stage_events;
   cuda_detail::CudaTuneIdentity identity{};
   std::vector<std::string> compiler_options;
   std::optional<cuda_detail::CudaSemanticKey> key;
   std::vector<size_t> host_sizes;
   mutable Allocations retained_host;
-  // With retained buffers: per binding, the host bytes of the input's last
-  // completed upload, or empty. A run copies only inputs whose bytes differ,
-  // so it sees every host edit, however it was made, and unchanged weights stay
-  // on the device.
   mutable std::vector<std::vector<float>> uploaded;
   void compile_executable(ContextOperation &, Executable &, Budget *, CudaTimings *) const;
   void prepare_graph(ContextOperation &, Executable &, std::vector<void *> &) const;
-  // Tuning trials (budget set) always launch directly.
   double execute(ContextOperation &, Executable &, std::vector<void *> &, Budget * = nullptr,
                  size_t repetitions = 1) const;
   void maybe_tune(ContextOperation &, const std::vector<CUdeviceptr> &) const;
@@ -505,10 +497,6 @@ void CudaJitKernel::Impl::compile_executable(ContextOperation &op, Executable &e
   }
   if (budget) TUNE_POINT(*budget, AfterCompile);
 }
-// Captures e's launches when it has no graph or args point elsewhere than at
-// the last capture. A changed capture updates the executable graph in place
-// and reinstantiates only if the update is refused. On failure e keeps either
-// its previous consistent graph or none.
 void CudaJitKernel::Impl::prepare_graph(ContextOperation &op, Executable &e,
                                         std::vector<void *> &args) const {
   std::vector<CUdeviceptr> pointers(args.size());
@@ -553,7 +541,6 @@ double CudaJitKernel::Impl::execute(ContextOperation &op, Executable &e,
   auto point = [&] { if (budget && budget->expired()) throw BudgetExpired{}; };
   bool graph = options.graphs && !budget;
   bool stages = options.stage_timing && !budget;
-  // Capture before the start event so execution_ms times only the replay.
   if (graph) prepare_graph(op, e, args);
   while (stages && stage_events.size() + 1 < e.functions.size()) {
     CUevent event = nullptr;
@@ -656,8 +643,6 @@ CudaJitKernel CudaJitKernel::compile_impl(GeneratedKernel kernel, const CudaJitO
     throw std::logic_error("cuda jit: explicit context was moved from");
   auto access = cuda_detail::prepare_cuda_access(kernel,
       cuda_detail::CudaAccessRequest{options.reuse_scratch, options.tune.enabled});
-  // Program stages bind executor-owned device storage, including intermediate
-  // ARRAY metadata with no host allocation. Standalone kernels read the host.
   if (standalone_resources)
     for (const auto &b : kernel.bindings) if (b.role == BufferRole::Input) storage(b, b.input);
   auto context = options.context ? *options.context : CudaContext::create(options.device);
@@ -714,7 +699,6 @@ CudaJitKernel CudaJitKernel::compile_impl(GeneratedKernel kernel, const CudaJitO
   }
   bool compiled = false;
   if (p->key && op.state().unresolved()) {
-    // A cached selection loads another optional module; wait until older releases succeed.
     p->tune.state = CudaTuneState::Fallback; p->tune.reason = unresolved_cleanup;
   } else if (p->key) {
     TUNE_COUNT(cache_lookups);
@@ -778,9 +762,6 @@ const ScratchAllocationPlan &ProgramAccess::scratch(const CudaJitKernel &kernel)
   return kernel.checked().executable->access->allocation();
 }
 void ProgramAccess::abandon(CudaJitKernel &kernel) noexcept {
-  // Only compile_stage modules use this bridge: no owned stream, graph,
-  // scratch, or deferred tuning modules. Keep the context owner alive while
-  // dropping the local handle; cuCtxDestroy performs final reclamation.
   if (kernel.impl && kernel.impl->executable)
     kernel.impl->executable->module = nullptr;
 }
@@ -904,7 +885,6 @@ void CudaJitKernel::Impl::maybe_tune(ContextOperation &op,
   if (!options.tune.budget.count()) {
     tune.reason = "zero tuning budget"; return;
   }
-  // Unreleased handles stay bounded to the attempt that failed; no further trial may add more.
   if (op.state().unresolved()) {
     tune.reason = unresolved_cleanup; return;
   }
@@ -945,7 +925,6 @@ void CudaJitKernel::Impl::maybe_tune(ContextOperation &op,
     TUNE_COUNT(reservations);
     auto distinct = plan_scratch(bindings, std::nullopt);
     validate_scratch_plan(bindings, std::nullopt, distinct);
-    // Preflight a conservative simultaneous set before emitting candidates.
     size_t pre_device = 0, pre_host = 0, max_staging = 0;
     for (const auto &b : bindings) {
       if (b.role == BufferRole::Input) {
@@ -1005,7 +984,6 @@ void CudaJitKernel::Impl::maybe_tune(ContextOperation &op,
     TUNE_POINT(budget, AfterAllocate);
     std::vector<size_t> allocation_sizes;
     for (size_t n : workspace.sizes) allocation_sizes.push_back(guarded_size(n));
-    // Allocate one slot at a time so each blocking allocation has a budget check.
     workspace.allocations.slots.reserve(allocation_sizes.size());
     TUNE_HOST(workspace.host_bytes);
     for (size_t n : allocation_sizes) {
@@ -1116,7 +1094,6 @@ void CudaJitKernel::Impl::maybe_tune(ContextOperation &op,
   } catch (const BudgetExpired &) { tune.reason = "tuning budget exceeded"; }
     catch (const std::exception &e) { tune.reason = e.what(); }
     catch (...) { tune.reason = "optional tuning failure"; }
-  // Cleanup is unconditional and cannot be cancelled by the cooperative budget.
 #ifdef INTELLECT_CUDA_TEST_HOOKS
   cuda_detail::test::TuneProbeAccess::checkpoint(cuda_detail::test::TuneCheckpoint::BeforeCleanup);
 #endif
@@ -1129,7 +1106,6 @@ void CudaJitKernel::Impl::maybe_tune(ContextOperation &op,
   if (released != CUDA_SUCCESS) tune.reason = "trial workspace release failed";
   if (drained != CUDA_SUCCESS || dma != CUDA_SUCCESS || released != CUDA_SUCCESS ||
       op.state().poisoned || budget.expired()) completed = false;
-  // Keep the requested module alive through cleanup and the last budget check.
   CUresult unload_result = CUDA_SUCCESS;
   for (size_t i = 0; i < candidates.size(); ++i)
     if (candidates[i] && (!completed || i != winner)) {
@@ -1162,7 +1138,6 @@ void CudaJitKernel::Impl::maybe_tune(ContextOperation &op,
 #ifdef INTELLECT_CUDA_TEST_HOOKS
     cuda_detail::test::TuneProbeAccess::checkpoint(cuda_detail::test::TuneCheckpoint::BeforeRetirement);
 #endif
-    // The old requested module is obsolete only after the no-throw commit.
     for (auto &candidate : candidates) if (candidate) {
       check(candidate->clear(op), "cuModuleUnload requested fallback", &op.state());
       candidate.reset();

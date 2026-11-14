@@ -21,7 +21,6 @@ public:
     for (int i = size - 1; i >= 0; --i) value = value << 8 | data[offset + i];
     return value;
   }
-  // A NUL-terminated name, or a fixed field padded with NULs.
   std::string_view name(uint64_t offset, uint64_t limit = UINT64_MAX) const {
     if (offset >= data.size()) fail();
     auto start = reinterpret_cast<const char *>(data.data() + offset);
@@ -62,8 +61,8 @@ bool coff(const Bytes &obj) {
     const auto storage = obj.read(symbol + (big ? 18 : 16), 1);
     const auto name = obj.read(symbol, 4) == 0 ? obj.name(strings + obj.read(symbol + 4, 4))
                                                : obj.name(symbol, 8);
-    if (storage == 2 /* external */ && section > 0 && (name == "main" || name == "_main")) return true;
-    i += obj.read(symbol + (big ? 19 : 17), 1); // auxiliary records
+    if (storage == 2 && section > 0 && (name == "main" || name == "_main")) return true;
+    i += obj.read(symbol + (big ? 19 : 17), 1);
   }
   return false;
 }
@@ -79,7 +78,7 @@ bool elf(const Bytes &obj) {
     return obj.read(sections + section * entry + (wide ? offset64 : offset32), wide ? 8 : 4);
   };
   for (uint64_t s = 0; s < count; ++s) {
-    if (obj.read(sections + s * entry + 4, 4) != 2 /* SHT_SYMTAB */) continue;
+    if (obj.read(sections + s * entry + 4, 4) != 2) continue;
     const uint64_t offset = field(s, 0x18, 0x10), size = field(s, 0x20, 0x14);
     const uint64_t link = obj.read(sections + s * entry + (wide ? 0x28 : 0x18), 4);
     const uint64_t strings = field(link, 0x18, 0x10);
@@ -102,7 +101,7 @@ bool macho(const Bytes &obj) {
   for (uint64_t c = 0; c < commands; ++c) {
     const uint64_t command = obj.read(at, 4), size = obj.read(at + 4, 4);
     if (size < 8) Bytes::fail();
-    if (command == 2 /* LC_SYMTAB */) {
+    if (command == 2) {
       const uint64_t symbols = obj.read(at + 8, 4), count = obj.read(at + 12, 4);
       const uint64_t strings = obj.read(at + 16, 4);
       for (uint64_t i = 0; i < count; ++i) {
@@ -117,7 +116,7 @@ bool macho(const Bytes &obj) {
   }
   return false;
 }
-} // namespace
+}
 
 bool object_defines_main(const std::filesystem::path &path) {
   std::ifstream in(path, std::ios::binary);

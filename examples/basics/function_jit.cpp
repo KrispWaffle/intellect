@@ -1,7 +1,3 @@
-// Function-level JIT: trace a function once per input-shape signature, then
-// replay the compiled plan with new inputs, on the GPU when CUDA is available
-// and otherwise on the CPU. With --cuda, also compares direct kernel launches
-// against CUDA graph replay on device-resident buffers.
 #include "intellect.hpp"
 #include <charconv>
 #include <cmath>
@@ -13,7 +9,6 @@
 
 static const char *usage = "usage: function_jit [--cuda] [--device INDEX] [--iterations N] [--require]\n";
 
-// A layer norm followed by log-softmax: several small launches per call on CUDA.
 static TensorList layer(const TensorList &in, const std::shared_ptr<Tensor> &gain) {
   auto x = in.at(0);
   auto centered = x - mean(x, {-1}, true);
@@ -40,7 +35,6 @@ static void traced(Device device) {
   std::printf("%s traces %zu, specializations %zu\n", name, f.traces(), f.specializations());
 }
 
-// Microseconds per resident call, direct launches versus graph replay.
 static double resident_us(int ordinal, bool graphs, int iterations, size_t &launches) {
   auto context = CudaContext::create(ordinal);
   CompileOptions o{Device::cuda(ordinal)};
@@ -98,7 +92,6 @@ int main(int argc, char **argv) {
     }
   }
   try {
-    // Use the GPU when CUDA is available, otherwise the CPU.
     traced(CudaJitKernel::availability().available ? Device::cuda() : Device::cpu());
     if (!use_cuda)
       return 0;

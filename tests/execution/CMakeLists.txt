@@ -1,5 +1,3 @@
-# Device-first Kernel wrapper. The configured unit proves execution.hpp stands
-# alone and keeps CUDA SDK headers out of its interface.
 file(CONFIGURE OUTPUT "${CMAKE_CURRENT_BINARY_DIR}/execution_header.cpp" CONTENT [[
 #include "runtime/execution.hpp"
 #include "frontend/resident_training.hpp"
@@ -9,7 +7,6 @@ file(CONFIGURE OUTPUT "${CMAKE_CURRENT_BINARY_DIR}/execution_header.cpp" CONTENT
 ]])
 intellect_add_test_program(intellect_execution_tests STRICT_FP
     SOURCES execution_tests.cpp "${CMAKE_CURRENT_BINARY_DIR}/execution_header.cpp")
-# The test moves into its work root, so omitted native options stay in the build tree.
 intellect_test_work_dir(work execution-work)
 intellect_add_test(execution TIMEOUT 600 LABELS execution jit
     COMMAND intellect_execution_tests --work-root "${work}" --cc "${INTELLECT_TEST_CC}"

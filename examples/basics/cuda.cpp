@@ -1,4 +1,3 @@
-// Compile matmul + broadcast bias + row sum once, then reuse its CUDA code.
 #include "intellect.hpp"
 #include <bit>
 #include <cmath>
@@ -38,7 +37,7 @@ int main(int argc, char **argv) {
     auto rows = sum(matmul(a, b) + bias, {-1});
     auto context = CudaContext::create(0);
     CompileOptions options{Device::cuda(0)};
-    options.cuda.context = context; // Both kernels share device buffers below.
+    options.cuda.context = context;
     auto executable = Kernel::compile(rows, options);
     check(executable.run(), {80, 143});
     check(executable.run(), {80, 143});
@@ -53,9 +52,9 @@ int main(int argc, char **argv) {
     std::vector<float> replacement{0, 0};
     executable.bind_input(bias_argument, std::span<const float>(replacement));
     check(executable.run(), {50, 113});
-    replacement[0] = 1; // Borrowed spans expose subsequent writes.
+    replacement[0] = 1;
     check(executable.run(), {51, 114});
-    executable.reset_inputs(); // End the borrow before replacement is destroyed.
+    executable.reset_inputs();
     check(executable.run(), {80, 143});
     executable.bind_input(bias_argument, tensor({2}, {2, 3}));
     std::vector<float> output(2);
@@ -81,7 +80,7 @@ int main(int argc, char **argv) {
     }
     final.download(output);
     check(output, {160, 286});
-    check(executable.run(), {55, 118}); // Resident calls do not reset host bindings.
+    check(executable.run(), {55, 118});
   } catch (const std::exception &e) {
     std::cerr << "cuda: " << e.what() << "\n";
     return 1;

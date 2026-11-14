@@ -1,7 +1,3 @@
-// Stands in for a compiler that hangs, so the JIT tests can check that a
-// compile timeout ends the whole process tree. Unless started with --child,
-// it first starts a copy of itself that inherits its stdout/stderr, so a JIT
-// that kills only its direct child and then waits for end of output hangs.
 #include <chrono>
 #include <cstdlib>
 #include <string>

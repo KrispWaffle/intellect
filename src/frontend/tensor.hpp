@@ -153,7 +153,6 @@ struct Tensor : std::enable_shared_from_this<Tensor> {
   mutable std::uint64_t version = 0;
   // Prints generate()'s source; NOOPT=TRUE disables optimization only.
   void render(genType type = genType::C);
-  // A Tensor is a graph node: a copy would duplicate its id.
   Tensor(const Tensor &other) = delete;
   Tensor &operator=(const Tensor &other) = delete;
 
@@ -162,8 +161,6 @@ struct Tensor : std::enable_shared_from_this<Tensor> {
   ~Tensor();
 
 private:
-  // ARRAY only. Set once by the ARRAY constructor and never resized, so its
-  // address is fixed for the Tensor's life.
   std::vector<float> storage;
 };
 

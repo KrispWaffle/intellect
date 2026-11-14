@@ -155,7 +155,6 @@ class DriverTests(unittest.TestCase):
                 self.assertTrue(all(value == 0 for value in errors.values()))
                 self.assertEqual(workload.torch.assertions, count)
                 worker.request.assert_called_once_with("check")
-                # Mutate the final element of the final output, beyond any checksum/loss-only check.
                 last = worker.metadata["outputs"][-1]
                 path = self.directory / last["file"]
                 data = bytearray(path.read_bytes())

@@ -87,7 +87,6 @@ bool valid_utf8(std::string_view text) {
   return true;
 }
 
-// Bytes outside printable ASCII as \xNN, so an error can name any key.
 std::string escaped(std::string_view text) {
   std::string out;
   for (const unsigned char c : text) {
@@ -102,9 +101,6 @@ std::string escaped(std::string_view text) {
   return out;
 }
 
-// widen turns one element, read little-endian, into float32 bits, or describes
-// in bad a value that float32 cannot hold exactly. F32 has no widen: its bytes
-// move straight into storage.
 struct Dtype {
   std::string_view name;
   int size;
@@ -129,7 +125,6 @@ std::uint32_t widen_bool(std::uint64_t raw, std::string &bad) {
   return std::bit_cast<std::uint32_t>(static_cast<float>(raw));
 }
 
-// Past 2^24 float32 skips integers, so a larger id would load rounded.
 template <class T> std::uint32_t widen_integer(std::uint64_t raw, std::string &bad) {
   constexpr std::int64_t limit = 1 << 24;
   const T value = static_cast<T>(raw);
@@ -160,8 +155,6 @@ struct Entry {
   std::uint64_t begin, end;
 };
 
-// Reads the header, checks the layout against the file size, then reads each
-// tensor straight into its new storage, in data order.
 class Reader {
 public:
   Reader(const fs::path &path, std::ifstream &in, std::uint64_t size) : path(path), in(in), size(size) {}
@@ -190,8 +183,6 @@ public:
     for (const auto &[name, info] : root.members)
       if (name != "__metadata__")
         entries.push_back(entry(name, info));
-    // Header order need not be data order; sorted, the tensors must tile the
-    // data exactly, which rules out overlaps, holes and polyglot files.
     std::sort(entries.begin(), entries.end(), [](const Entry &a, const Entry &b) {
       return std::tie(a.begin, a.end) < std::tie(b.begin, b.end);
     });
@@ -311,7 +302,7 @@ private:
     return e;
   }
 };
-} // namespace
+}
 
 std::span<const float> detail::checked_entry_values(const std::string &who, const std::string &key,
                                             const std::shared_ptr<Tensor> &value,
@@ -351,8 +342,6 @@ void save(const StateDict &dict, const fs::path &path) {
   header.append((8 - header.size() % 8) % 8, ' ');
   char prefix[8];
   put_le(prefix, header.size(), 8);
-  // Written beside the target and renamed over it only once complete, so a
-  // failed save leaves any previous checkpoint whole.
   std::random_device random;
   char suffix[24];
   std::snprintf(suffix, sizeof suffix, ".%08x%08x.tmp", random(), random());
@@ -386,4 +375,4 @@ StateDict load(const fs::path &path) {
     throw std::runtime_error("load: cannot open " + path.string());
   return Reader(path, in, static_cast<std::uint64_t>(size)).read();
 }
-} // namespace nn
+}

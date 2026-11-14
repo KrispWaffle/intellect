@@ -21,7 +21,6 @@ def main():
     cli = str(args.cli.resolve())
     args.scratch.mkdir(parents=True, exist_ok=True)
     with tempfile.TemporaryDirectory(dir=args.scratch) as directory:
-        # Discovery must not compile or execute a program, even with tracing enabled.
         env = dict(os.environ, PATH="", VIZ="1", VIZ_PATH=str(Path(directory, "unexpected.html")))
 
         # Dawn and the Vulkan drivers it loads print their own warnings, so stderr
@@ -73,7 +72,6 @@ def main():
         assert run("devices", "auto") == run("devices", "csv")
         assert not list(Path(directory).iterdir()), "listing must not create traces or artifacts"
 
-        # Derive the expected coverage independently, with the PATH used by probes.
         temporary = Path(directory, "probe-temp")
         temporary.mkdir()
         # GPU drivers keep shader caches of their own beside intellect's.
