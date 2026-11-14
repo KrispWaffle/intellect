@@ -22,6 +22,7 @@ struct RelayOptions {
   std::size_t max_bytes = std::size_t{1024} << 20;
   int keep_days = 30; // 0 keeps a run until it is deleted or space runs out
   bool listed = true;
+  std::string key; // empty leaves the relay open
 };
 
 // The relay: keeps uploaded runs under codes like K7F2-29QX in directory, as
@@ -30,7 +31,9 @@ struct RelayOptions {
 // max_bytes in all; pinned runs stay through both. POST /traces stores the
 // JSON body and answers its code; GET / asks for a code and, when listed,
 // shows every stored run and lets the page rename, pin and delete them;
-// GET /K7F2-29QX shows that trace in the viewer. Listens until the process is
+// GET /K7F2-29QX shows that trace in the viewer. With a key, an upload must
+// carry it in X-Viz-Key, and a browser logs in with it at POST /login for a
+// cookie that every other request needs. Listens until the process is
 // stopped; throws std::runtime_error if it cannot listen or another relay
 // holds the directory.
 void serve_relay(const RelayOptions &options);
@@ -49,10 +52,11 @@ struct RelayRefused : std::runtime_error {
   using std::runtime_error::runtime_error;
 };
 
-// Starts a run on the relay at url (http://host[:port][/path]) with its first
-// chunk, a trace as JSON. A live run takes more chunks with relay_append;
-// otherwise the run is complete. summary is the one-line JSON the relay lists
-// the run by, or empty.
+// Starts a run on the relay at url (http://host[:port][/path], or https://,
+// which is sent by running the curl command) with its first chunk, a trace as
+// JSON. A live run takes more chunks with relay_append; otherwise the run is
+// complete. summary is the one-line JSON the relay lists the run by, or
+// empty. VIZ_RELAY_KEY in the environment is sent as the relay's key.
 RelayRun relay_begin(const std::string &url, const std::string &chunk,
                      const std::string &summary, bool live);
 

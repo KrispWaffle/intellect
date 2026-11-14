@@ -157,8 +157,14 @@ or follow the link. On that page a run can be renamed, pinned or deleted.
 Runs are kept on disk, so they are still there after the relay restarts, and
 a program that is still running goes on with its live run. A run stays
 --keep-days after its last chunk, or until newer runs need the space; a
-pinned run stays through both. Anyone who can reach the relay can upload,
-view and manage every run; the connection is plain HTTP.
+pinned run stays through both.
+
+Without a key, anyone who can reach the relay can upload, view and manage
+every run. With one, programs send it from VIZ_RELAY_KEY and browsers log in
+with it. The relay speaks plain HTTP, where the key can be read on the
+network: across the internet, run it on --host 127.0.0.1 behind a reverse
+proxy that adds HTTPS, and set VIZ_RELAY to the proxy's https:// address,
+which programs reach with the curl command.
 
 Options:
   --host ADDR      IPv4 address to listen on (default 0.0.0.0, every interface)
@@ -170,6 +176,8 @@ Options:
   --max-mb MB      disk space for runs in all (default 1024)
   --private        do not list runs; a run opens only by its code or link,
                    and none can be renamed, pinned or deleted
+  --key-file FILE  ask for the key on FILE's first line, of 16 characters or
+                   more; INTELLECT_RELAY_KEY in the environment sets it too
 )";
     return;
   }
@@ -397,6 +405,7 @@ int list_contents(const std::string &subject, const std::vector<std::string> &op
 int relay_command(int argc, char **argv) {
   viz::RelayOptions options;
   long max_mb = 1024;
+  std::string key_file;
   for (int i = 2; i < argc; ++i) {
     std::string_view arg = argv[i];
     if (arg == "--help" || arg == "-h") {
@@ -408,7 +417,7 @@ int relay_command(int argc, char **argv) {
       continue;
     }
     if (arg != "--host" && arg != "--port" && arg != "--dir" && arg != "--keep-days" &&
-        arg != "--max-mb")
+        arg != "--max-mb" && arg != "--key-file")
       return usage_error("unexpected argument to relay: " + std::string(arg));
     if (++i == argc) return usage_error(std::string(arg) + " needs a value");
     std::string_view value = argv[i];
@@ -419,6 +428,11 @@ int relay_command(int argc, char **argv) {
     if (arg == "--dir") {
       if (value.empty()) return usage_error("--dir needs a directory");
       options.directory = value;
+      continue;
+    }
+    if (arg == "--key-file") {
+      if (value.empty()) return usage_error("--key-file needs a file");
+      key_file = value;
       continue;
     }
     long number = -1;
@@ -440,6 +454,19 @@ int relay_command(int argc, char **argv) {
     options.directory = cache / "relay";
   }
   options.max_bytes = static_cast<size_t>(max_mb) << 20;
+  // The key comes from a file or the environment, never an argument, which
+  // every user of the machine could read from the process list.
+  const char *key = std::getenv("INTELLECT_RELAY_KEY");
+  if (!key_file.empty()) {
+    std::ifstream file(key_file);
+    if (!std::getline(file, options.key))
+      return usage_error("cannot read the relay's key from " + key_file);
+    if (options.key.ends_with('\r')) options.key.pop_back();
+  } else if (key) {
+    options.key = key;
+  }
+  if ((!key_file.empty() || (key && *key)) && options.key.size() < 16)
+    return usage_error("the relay's key must be at least 16 characters");
   viz::serve_relay(options);
   return 0;
 }

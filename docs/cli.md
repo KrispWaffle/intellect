@@ -35,7 +35,7 @@ no arguments and reject trailing options or arguments.
 records the program's kernels and opens the viewer after a successful exit.
 `--no-viz` disables tracing even when the inherited `VIZ` environment variable
 enables it. The last flag wins if repeated. `VIZ_PATH`, `VIZ_PORT`,
-`VIZ_BROWSER` and `VIZ_RELAY` still apply. On a remote machine, `intellect relay`
+`VIZ_BROWSER`, `VIZ_RELAY` and `VIZ_RELAY_KEY` still apply. On a remote machine, `intellect relay`
 lets you open the viewer from your own browser by code; see
 [view from another computer](viz.md#view-from-another-computer).
 

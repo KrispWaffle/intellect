@@ -4,9 +4,13 @@ Every relay gets a directory of its own, so no run outlives the test.
 Usage: test_relay.py --cli intellect --exe intellect_viz_tests
 """
 import argparse
+import http.client
 import json
 import os
 import re
+import shutil
+import socket
+import ssl
 import subprocess
 import sys
 import tempfile
@@ -31,11 +35,15 @@ class Relay:
     """An `intellect relay` on loopback, stopped on exit. It keeps its runs in
     `directory`, or in a directory of its own that goes with it."""
 
-    def __init__(self, cli, *options, directory=None):
+    def __init__(self, cli, *options, directory=None, key=None):
         self.scratch = None if directory else tempfile.TemporaryDirectory()
         self.directory = directory or self.scratch.name
+        env = dict(os.environ)
+        env.pop("INTELLECT_RELAY_KEY", None)
+        if key:
+            env["INTELLECT_RELAY_KEY"] = key
         self.proc = subprocess.Popen([cli, "relay", "--host", "127.0.0.1", "--port", "0",
-                                      "--dir", self.directory, *options],
+                                      "--dir", self.directory, *options], env=env,
                                      stderr=subprocess.PIPE, stdout=subprocess.DEVNULL, text=True)
         # The log, read to its end so the relay never blocks writing it.
         self.log = []
@@ -49,7 +57,8 @@ class Relay:
         if not match:
             self.stop()
             raise SystemExit(f"FAIL the relay announces its port: {self.log}")
-        self.url = f"http://127.0.0.1:{match.group(1)}"
+        self.port = int(match.group(1))
+        self.url = f"http://127.0.0.1:{self.port}"
 
     def stop(self):
         self.proc.kill()
@@ -64,10 +73,10 @@ class Relay:
             self.scratch.cleanup()
 
 
-def get(url):
+def get(url, headers={}):
     """(status, final URL, body) for a GET, following redirects."""
     try:
-        with urllib.request.urlopen(url, timeout=10) as response:
+        with urllib.request.urlopen(urllib.request.Request(url, headers=headers), timeout=10) as response:
             return response.status, response.url, response.read().decode("utf-8")
     except urllib.error.HTTPError as e:
         return e.code, url, e.read().decode("utf-8")
@@ -117,17 +126,25 @@ def embedded_trace(page):
     return merged(data["chunks"]) if "chunks" in data else data
 
 
-def chunks(relay, code, first=0):
-    status, _, text = get(f"{relay.url}/{code}/chunks?from={first}")
+def chunks(relay, code, first=0, headers={}):
+    status, _, text = get(f"{relay.url}/{code}/chunks?from={first}", headers)
     try:
         return json.loads(text) if status == 200 else {"state": status, "chunks": []}
     except ValueError:
         return {"state": "not JSON", "chunks": []}
 
 
-def run_exit_upload(exe, relay_url, mode="--exit-serve"):
+def program_env(relay_url, extra):
+    """The environment of a program that sends its trace to a relay."""
     env = dict(os.environ, VIZ="1", VIZ_RELAY=relay_url, VIZ_BROWSER="0")
-    env.pop("VIZ_PATH", None)
+    for name in ("VIZ_PATH", "VIZ_RELAY_KEY", "CURL_CA_BUNDLE", "SSL_CERT_FILE"):
+        env.pop(name, None)
+    env.update(extra)
+    return env
+
+
+def run_exit_upload(exe, relay_url, mode="--exit-serve", **extra):
+    env = program_env(relay_url, extra)
     try:
         return subprocess.run([exe, mode], env=env, stderr=subprocess.PIPE,
                               stdout=subprocess.DEVNULL, text=True, timeout=60)
@@ -239,63 +256,84 @@ def check_live_protocol(cli):
               "a run has no other pages")
 
 
+class LiveProgram:
+    """`intellect_viz_tests --live` sending to the relay at base: it records one
+    kernel, then a second once finish() opens its gate. Killed on exit."""
+
+    def __init__(self, exe, base, **extra):
+        self.scratch = tempfile.TemporaryDirectory()
+        self.gate = os.path.join(self.scratch.name, "gate")
+        self.base = base
+        self.proc = subprocess.Popen([exe, "--live", self.gate], env=program_env(base, extra),
+                                     stderr=subprocess.PIPE, stdout=subprocess.DEVNULL, text=True)
+        self.lines = []
+        self.reader = threading.Thread(target=lambda: self.lines.extend(iter(self.proc.stderr.readline, "")),
+                                       daemon=True)
+        self.reader.start()
+
+    def code(self):
+        """The code of the live run, once the program announces it; None if it does not."""
+        deadline = time.monotonic() + 30
+        while time.monotonic() < deadline:
+            match = re.search(r"viz: live at " + re.escape(self.base) + r"/([2-9A-Z]{4}-[2-9A-Z]{4})\n",
+                              "".join(self.lines))
+            if match:
+                return match.group(1)
+            time.sleep(0.05)
+        return None
+
+    def finish(self):
+        """Lets the program record its second kernel and end; its exit code and output."""
+        open(self.gate, "w").close()
+        status = self.proc.wait(60)
+        self.reader.join(10)
+        return status, "".join(self.lines)
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *exc):
+        self.proc.kill()
+        self.proc.wait()
+        self.scratch.cleanup()
+
+
 def check_live_run(cli, exe):
     """VIZ=1 with VIZ_RELAY shows a run on the relay while it is still going."""
-    with Relay(cli) as relay, tempfile.TemporaryDirectory() as scratch:
-        gate = os.path.join(scratch, "gate")
-        env = dict(os.environ, VIZ="1", VIZ_RELAY=relay.url, VIZ_BROWSER="0",
-                   INTELLECT_VIZ_COMMAND="intellect train.cpp --viz")
-        env.pop("VIZ_PATH", None)
-        proc = subprocess.Popen([exe, "--live", gate], env=env, stderr=subprocess.PIPE,
-                                stdout=subprocess.DEVNULL, text=True)
-        try:
-            lines = []
-            reader = threading.Thread(target=lambda: lines.extend(iter(proc.stderr.readline, "")), daemon=True)
-            reader.start()
-            deadline = time.monotonic() + 30
-            match = None
-            while not match and time.monotonic() < deadline:
-                match = re.search(r"viz: live at " + re.escape(relay.url) + r"/([2-9A-Z]{4}-[2-9A-Z]{4})\n",
-                                  "".join(lines))
-                time.sleep(0.05)
-            check(match is not None, f"a running program announces its live run: {lines}")
-            if not match:
-                return
-            code = match.group(1)
-            during = chunks(relay, code)
-            so_far = merged(during["chunks"])
-            check(during["state"] == "live" and len(so_far["kernels"]) == 1,
-                  f"the relay shows the run while it is going: {during['state']}")
-            check([v for _, v in so_far["metrics"].get("progress", [])] == [1],
-                  f"the relay has the run's metrics so far: {so_far['metrics']}")
-            check(so_far.get("run", {}).get("command") == "intellect train.cpp --viz" and "ended" not in so_far.get("run", {}),
-                  f"a live run has its details and has not ended: {so_far.get('run')}")
-            listing = get(relay.url + "/")[2]
-            check('class="state live"' in listing and "1 kernel &middot;" in listing,
-                  "the list shows the live run with what it has so far")
-            open(gate, "w").close()
-            check(proc.wait(60) == 0, "the program ends normally")
-            reader.join(10)
-            after = chunks(relay, code)
-            whole = merged(after["chunks"])
-            ids = [k["id"] for k in whole["kernels"]]
-            check(after["state"] == "done" and len(ids) == 2 and len(whole["events"]) == 2,
-                  f"the run ends on the relay with each kernel and event once: {after['state']} {ids} "
-                  f"{len(whole['events'])} events")
-            check([v for _, v in whole["metrics"].get("progress", [])] == [1, 2],
-                  f"each metric point reaches the relay once: {whole['metrics']}")
-            check(whole.get("run", {}).get("ended") == "finished", f"a run that exits says it finished: {whole.get('run')}")
-            counts = [r["count"] for r in whole["rollups"].values()]
-            binned = [sum(b[1] for b in r["bins"].values()) for r in whole["rollups"].values()]
-            check(sum(counts) == whole.get("event_count") == 2 and binned == counts,
-                  f"the rollups on the relay count each event once: {counts}, {binned}, {whole.get('event_count')}")
-            output = "".join(lines)
-            check(f"viz: uploaded 2 kernels and 2 events; open {relay.url}/{code}\n" in output,
-                  f"the program reports the finished run under the same code: {output!r}")
-            check("2 kernels &middot;" in get(relay.url + "/")[2], "the list shows the finished run's counts")
-        finally:
-            proc.kill()
-            proc.wait()
+    with Relay(cli) as relay, LiveProgram(exe, relay.url, INTELLECT_VIZ_COMMAND="intellect train.cpp --viz") as program:
+        code = program.code()
+        check(code is not None, f"a running program announces its live run: {program.lines}")
+        if not code:
+            return
+        during = chunks(relay, code)
+        so_far = merged(during["chunks"])
+        check(during["state"] == "live" and len(so_far["kernels"]) == 1,
+              f"the relay shows the run while it is going: {during['state']}")
+        check([v for _, v in so_far["metrics"].get("progress", [])] == [1],
+              f"the relay has the run's metrics so far: {so_far['metrics']}")
+        check(so_far.get("run", {}).get("command") == "intellect train.cpp --viz" and "ended" not in so_far.get("run", {}),
+              f"a live run has its details and has not ended: {so_far.get('run')}")
+        listing = get(relay.url + "/")[2]
+        check('class="state live"' in listing and "1 kernel &middot;" in listing,
+              "the list shows the live run with what it has so far")
+        status, output = program.finish()
+        check(status == 0, "the program ends normally")
+        after = chunks(relay, code)
+        whole = merged(after["chunks"])
+        ids = [k["id"] for k in whole["kernels"]]
+        check(after["state"] == "done" and len(ids) == 2 and len(whole["events"]) == 2,
+              f"the run ends on the relay with each kernel and event once: {after['state']} {ids} "
+              f"{len(whole['events'])} events")
+        check([v for _, v in whole["metrics"].get("progress", [])] == [1, 2],
+              f"each metric point reaches the relay once: {whole['metrics']}")
+        check(whole.get("run", {}).get("ended") == "finished", f"a run that exits says it finished: {whole.get('run')}")
+        counts = [r["count"] for r in whole["rollups"].values()]
+        binned = [sum(b[1] for b in r["bins"].values()) for r in whole["rollups"].values()]
+        check(sum(counts) == whole.get("event_count") == 2 and binned == counts,
+              f"the rollups on the relay count each event once: {counts}, {binned}, {whole.get('event_count')}")
+        check(f"viz: uploaded 2 kernels and 2 events; open {relay.url}/{code}\n" in output,
+              f"the program reports the finished run under the same code: {output!r}")
+        check("2 kernels &middot;" in get(relay.url + "/")[2], "the list shows the finished run's counts")
 
 
 def check_limits(cli):
@@ -453,41 +491,24 @@ def check_restart(cli, exe):
 def check_live_run_restart(cli, exe):
     """A running program goes on with its live run when the relay comes back."""
     with tempfile.TemporaryDirectory() as directory:
-        gate = os.path.join(directory, "gate")
         with Relay(cli, directory=directory) as relay:
-            env = dict(os.environ, VIZ="1", VIZ_RELAY=relay.url, VIZ_BROWSER="0")
-            env.pop("VIZ_PATH", None)
-            proc = subprocess.Popen([exe, "--live", gate], env=env, stderr=subprocess.PIPE,
-                                    stdout=subprocess.DEVNULL, text=True)
-            lines = []
-            reader = threading.Thread(target=lambda: lines.extend(iter(proc.stderr.readline, "")), daemon=True)
-            reader.start()
-            deadline = time.monotonic() + 30
-            match = None
-            while not match and time.monotonic() < deadline:
-                match = re.search(r"viz: live at \S+/([2-9A-Z]{4}-[2-9A-Z]{4})\n", "".join(lines))
-                time.sleep(0.05)
-        try:
-            check(match is not None, f"a running program announces its live run: {lines}")
-            if not match:
+            program = LiveProgram(exe, relay.url)
+            code = program.code()
+        with program:
+            check(code is not None, f"a running program announces its live run: {program.lines}")
+            if not code:
                 return
-            code = match.group(1)
             # The same address, as a relay restarted in place has.
-            with Relay(cli, "--port", relay.url.rsplit(":", 1)[1], directory=directory) as again:
+            with Relay(cli, "--port", str(relay.port), directory=directory) as again:
                 check(chunks(again, code)["state"] == "stopped", "the restarted relay has the run, stopped")
-                open(gate, "w").close()
-                check(proc.wait(60) == 0, "the program ends normally")
-                reader.join(10)
+                status, output = program.finish()
+                check(status == 0, "the program ends normally")
                 after = chunks(again, code)
                 ids = [k["id"] for k in merged(after["chunks"])["kernels"]]
                 check(after["state"] == "done" and len(ids) == 2,
                       f"the run ends on the restarted relay with both kernels: {after['state']} {ids}")
-                output = "".join(lines)
                 check(f"viz: uploaded 2 kernels and 2 events; open {again.url}/{code}\n" in output,
                       f"the program reports the run under the same code: {output!r}")
-        finally:
-            proc.kill()
-            proc.wait()
 
 
 def check_expiry(cli):
@@ -523,21 +544,263 @@ def check_expiry(cli):
                   "a run older than --keep-days goes")
 
 
-def check_unreachable(cli, exe):
-    with Relay(cli) as relay:
-        closed = relay.url
-    result = run_exit_upload(exe, closed)
-    check(result is not None and result.returncode == 0, "an unreachable relay does not hang the run")
+def saved_instead(result, why, what):
+    """Checks that a run whose upload failed said `why` and saved its viewer with the trace."""
+    check(result is not None and result.returncode == 0, f"{what}: the run does not hang or fail")
     if result is None:
         return
     match = re.search(r"saved the viewer to (.+) instead", result.stderr)
-    check("cannot connect to the relay" in result.stderr and match is not None,
-          f"a failed upload saves the viewer: {result.stderr!r}")
+    check(why in result.stderr and match is not None, f"{what}: {result.stderr!r}")
     if match:
         path = match.group(1).strip()
         with open(path, encoding="utf-8") as file:
-            check(embedded_trace(file.read()) is not None, "the saved viewer has the trace")
+            check(embedded_trace(file.read()) is not None, f"{what}: the saved viewer has the trace")
         os.remove(path)
+
+
+def check_unreachable(cli, exe):
+    with Relay(cli) as relay:
+        closed = relay.url
+    saved_instead(run_exit_upload(exe, closed), "cannot connect to the relay", "a failed upload saves the viewer")
+
+
+KEY = "correct horse battery staple"
+FORM = {"Content-Type": "application/x-www-form-urlencoded"}
+
+
+def request(port, method, path, body=None, headers={}, tls=None):
+    """One request to a loopback port, redirects not followed: (status, headers, body)."""
+    if tls:
+        connection = http.client.HTTPSConnection("127.0.0.1", port, timeout=30, context=tls)
+    else:
+        connection = http.client.HTTPConnection("127.0.0.1", port, timeout=30)
+    try:
+        connection.request(method, path, body=body, headers=headers)
+        response = connection.getresponse()
+        return response.status, response.headers, response.read().decode("utf-8")
+    finally:
+        connection.close()
+
+
+def login(port, key, next="", headers={}, tls=None):
+    """Posts the login form as a browser does."""
+    return request(port, "POST", "/login", urllib.parse.urlencode({"key": key, "next": next}),
+                   {**FORM, **headers}, tls)
+
+
+def session(relay, key=KEY):
+    """The Cookie header of a browser that logged in with the key."""
+    _, headers, _ = login(relay.port, key)
+    return {"Cookie": (headers["Set-Cookie"] or "").split(";")[0]}
+
+
+def check_key(cli, exe):
+    """A relay with a key takes uploads that carry it and shows pages to browsers that logged in with it."""
+    first = {"version": 1, "kernels": [{"id": 1, "name": "a"}], "events": []}
+    with Relay(cli, key=KEY) as relay:
+        log = "".join(relay.log)
+        check("asks for its key" in log and "VIZ_RELAY_KEY" in log and "can be read on the network" in log,
+              f"a relay with a key says so, and that plain HTTP shows the key: {log!r}")
+
+        # Programs.
+        status, why = post(relay.url + "/traces", b"{}")
+        check(status == 401 and "VIZ_RELAY_KEY" in why, f"an upload without the key is refused: {status} {why!r}")
+        started = time.monotonic()
+        status, why = post(relay.url + "/traces", b"{}", {"X-Viz-Key": KEY[:-1] + "x"})
+        check(status == 401 and time.monotonic() - started > 0.9,
+              f"an upload with a wrong key is refused after a second: {status} in {time.monotonic() - started:.2f} s")
+        status, text = post(relay.url + "/traces", json.dumps(first).encode(), {"X-Viz-Key": KEY, "X-Viz-Live": "1"})
+        check(status == 201 and len(text.split()) == 2, f"an upload with the key is stored: {status} {text!r}")
+        if status != 201:
+            return
+        code, token = text.split()
+        chunk = {"X-Viz-Token": token, "X-Viz-Seq": "1"}
+        check(post(f"{relay.url}/traces/{code}", b"{}", chunk)[0] == 401, "a chunk needs the key as well as its token")
+        check(post(f"{relay.url}/traces/{code}", b"{}", {**chunk, "X-Viz-Key": KEY})[0] == 200,
+              "a chunk with both is stored")
+
+        result = run_exit_upload(exe, relay.url, VIZ_RELAY_KEY=KEY)
+        match = re.search(r"viz: uploaded .*; open " + re.escape(relay.url) + r"/([2-9A-Z]{4}-[2-9A-Z]{4})\n",
+                          result.stderr if result else "")
+        check(match is not None, f"a program with VIZ_RELAY_KEY uploads: {result and result.stderr!r}")
+        saved_instead(run_exit_upload(exe, relay.url), "needs its key; set VIZ_RELAY_KEY",
+                      "a program without the key names VIZ_RELAY_KEY and saves the viewer")
+        saved_instead(run_exit_upload(exe, relay.url, VIZ_RELAY_KEY="not the key at all"),
+                      "did not accept VIZ_RELAY_KEY", "a program with a wrong key says so and saves the viewer")
+
+        # Browsers.
+        for path, action, next in (("/", "login", ""), (f"/{code}", "login", code),
+                                   (f"/{code}/chunks?from=0", "../login", f"{code}/chunks?from=0")):
+            status, _, page = get(relay.url + path)
+            check(status == 401 and 'type="password" name="key"' in page and f'<form action="{action}"' in page
+                  and f'name="next" value="{next}"' in page and '"kernels"' not in page and 'id="runs"' not in page,
+                  f"{path} shows only the login page without a cookie: {status}")
+        check(get(relay.url + "/", {"X-Viz-Key": KEY})[0] == 401, "the key as a header opens no page")
+        check(manage(relay, code, "delete")[0] == 401, "an action needs the cookie")
+        check(get(relay.url + "/login")[0] == 200, "the login page itself is not an error")
+
+        started = time.monotonic()
+        status, headers, page = login(relay.port, KEY + "x", code)
+        check(status == 401 and headers["Set-Cookie"] is None and "not this relay's key" in page
+              and f'name="next" value="{code}"' in page and time.monotonic() - started > 0.9,
+              f"a wrong key logs nobody in, after a second: {status} {headers['Set-Cookie']}")
+        status, headers, _ = login(relay.port, KEY, code + "#k=1")
+        cookie = headers["Set-Cookie"] or ""
+        check(status == 303 and headers["Location"] == code + "#k=1", f"the key logs in and goes on: {status} {headers['Location']}")
+        check(re.fullmatch(r"viz_session=[0-9a-f]{64}; Path=/; Max-Age=2592000; HttpOnly; SameSite=Strict", cookie)
+              is not None, f"logging in sets the session cookie: {cookie!r}")
+        browser = {"Cookie": cookie.split(";")[0]}
+        status, _, page = get(relay.url + "/", browser)
+        check(status == 200 and f'href="{code}"' in page, "the cookie opens the list")
+        status, _, page = get(f"{relay.url}/{code}", {"Cookie": "theme=dark; " + browser["Cookie"] + "; other=1"})
+        check(status == 200 and embedded_trace(page) is not None, "the cookie opens a run, among other cookies")
+        check(chunks(relay, code, headers=browser)["chunks"] == [first, {}], "the cookie reads a run's chunks")
+        check(manage(relay, code, "pin", headers=browser)[0] == 403
+              and manage(relay, code, "pin", headers={**browser, "X-Viz-Action": "1"})[0] == 200,
+              "an action needs the cookie and X-Viz-Action")
+        check(post(relay.url + "/traces", b"{}", browser)[0] == 401, "the cookie does not upload")
+
+        _, headers, _ = login(relay.port, KEY, headers={"X-Forwarded-Proto": "https"})
+        check((headers["Set-Cookie"] or "").endswith("; Secure"),
+              f"the cookie is Secure when a proxy took the login over HTTPS: {headers['Set-Cookie']}")
+        for elsewhere in ("//example.com", "https://example.com/", "/\\example.com", "a\r\nX-Injected: 1", "../x"):
+            _, headers, _ = login(relay.port, KEY, elsewhere)
+            check(headers["Location"] == "." and headers["X-Injected"] is None,
+                  f"a login goes on to this relay's pages only: {elsewhere!r} -> {headers['Location']!r}")
+
+        # The cookie comes from the key alone: another relay with the key takes it, one with another key does not.
+        with Relay(cli, key=KEY) as same:
+            check(get(same.url + "/", browser)[0] == 200, "a session outlasts the relay that began it")
+        with tempfile.TemporaryDirectory() as scratch:
+            path = os.path.join(scratch, "key")
+            with open(path, "w", encoding="utf-8") as file:
+                file.write("another key, from a file\nand a second line\n")
+            with Relay(cli, "--key-file", path) as other:
+                check(get(other.url + "/", browser)[0] == 401, "a cookie from another key is refused")
+                check(get(other.url + "/", session(other, "another key, from a file"))[0] == 200,
+                      "--key-file takes the key from the file's first line")
+            # A key anyone could guess does not start a relay.
+            with open(path, "w", encoding="utf-8") as file:
+                file.write("fifteen chars..\n")
+            for options, env in ((["--key-file", path], {}), ([], {"INTELLECT_RELAY_KEY": "fifteen chars.."})):
+                try:
+                    result = subprocess.run([cli, "relay", "--host", "127.0.0.1", "--port", "0", "--dir", scratch,
+                                             *options], env=dict(os.environ, **env), stderr=subprocess.PIPE,
+                                            stdout=subprocess.DEVNULL, text=True, timeout=10)
+                    said = f"{result.returncode} {result.stderr}"
+                except subprocess.TimeoutExpired:
+                    said = "it kept running"
+                check(said.startswith("2 ") and "at least 16 characters" in said,
+                      f"a key under 16 characters does not start a relay: {said!r}")
+    with Relay(cli) as relay:
+        check("open to anyone who can reach it" in "".join(relay.log), "a relay without a key says it is open")
+
+
+class TlsProxy:
+    """A reverse proxy as one stands in front of a relay: it ends TLS on a
+    loopback port, passes each request to `port` with X-Forwarded-Proto, and
+    the answer back."""
+
+    def __init__(self, port, certificate, key):
+        self.target = port
+        self.context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+        self.context.load_cert_chain(certificate, key)
+        self.listener = socket.create_server(("127.0.0.1", 0))
+        self.port = self.listener.getsockname()[1]
+        self.requests = 0
+        threading.Thread(target=self.accept, daemon=True).start()
+
+    def accept(self):
+        while True:
+            try:
+                raw, _ = self.listener.accept()
+            except OSError:
+                return
+            threading.Thread(target=self.carry, args=(raw,), daemon=True).start()
+
+    def carry(self, raw):
+        try:
+            with self.context.wrap_socket(raw, server_side=True) as client:
+                data = b""
+                while b"\r\n\r\n" not in data:
+                    data += client.recv(65536) or b"\r\n\r\n"
+                head, _, body = data.partition(b"\r\n\r\n")
+                length = re.search(rb"(?i)\r\ncontent-length: *(\d+)", head)
+                while length and len(body) < int(length.group(1)):
+                    more = client.recv(65536)
+                    if not more:
+                        return
+                    body += more
+                with socket.create_connection(("127.0.0.1", self.target)) as relay:
+                    relay.sendall(head + b"\r\nX-Forwarded-Proto: https\r\n\r\n" + body)
+                    self.requests += 1
+                    while answer := relay.recv(65536):
+                        client.sendall(answer)
+        except (OSError, ssl.SSLError):
+            pass
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *exc):
+        self.listener.close()
+
+
+def check_https(cli, exe):
+    """An https:// VIZ_RELAY goes through curl to a proxy that ends TLS in front of the relay."""
+    with tempfile.TemporaryDirectory() as scratch:
+        # No curl to run: the program says so. A directory with nothing in it stands in for PATH.
+        saved_instead(run_exit_upload(exe, "https://127.0.0.1:9", PATH=scratch), "curl",
+                      "without curl an https relay names it and the run saves the viewer")
+
+        certificate, key = os.path.join(scratch, "cert.pem"), os.path.join(scratch, "key.pem")
+        missing = [tool for tool in ("openssl", "curl") if not shutil.which(tool)]
+        made = None if missing else subprocess.run(
+            ["openssl", "req", "-x509", "-newkey", "rsa:2048", "-nodes", "-keyout", key, "-out", certificate,
+             "-days", "2", "-subj", "/CN=127.0.0.1", "-addext", "subjectAltName=IP:127.0.0.1"],
+            capture_output=True, text=True)
+        if missing or made.returncode != 0:
+            print("SKIP uploads over HTTPS:", f"no {' or '.join(missing)}" if missing else
+                  f"openssl made no certificate: {made.stderr.strip()[-200:]}")
+            return
+        with Relay(cli, key=KEY) as relay, TlsProxy(relay.port, certificate, key) as proxy:
+            base = f"https://127.0.0.1:{proxy.port}"
+            trusted = dict(VIZ_RELAY_KEY=KEY, CURL_CA_BUNDLE=certificate)
+            browser = session(relay)
+
+            result = run_exit_upload(exe, base + "/", **trusted)
+            match = re.search(r"viz: uploaded .*; open " + re.escape(base) + r"/([2-9A-Z]{4}-[2-9A-Z]{4})\n",
+                              result.stderr if result else "")
+            check(match is not None, f"a program uploads to an https relay: {result and result.stderr!r}")
+            if not match:
+                return
+            trace = merged(chunks(relay, match.group(1), headers=browser)["chunks"])
+            check(proxy.requests == 1 and len(trace["kernels"]) == 1,
+                  f"the upload reached the relay through the proxy: {proxy.requests} requests")
+
+            saved_instead(run_exit_upload(exe, base, VIZ_RELAY_KEY=KEY), "did not answer: curl:",
+                          "a certificate that is not trusted stops the upload")
+            check(proxy.requests == 1, "and nothing is sent to it")
+
+            with LiveProgram(exe, base, **trusted) as program:
+                code = program.code()
+                check(code is not None, f"a running program announces its live run over HTTPS: {program.lines}")
+                if not code:
+                    return
+                check(chunks(relay, code, headers=browser)["state"] == "live", "the run is live on the relay")
+                status, output = program.finish()
+                after = chunks(relay, code, headers=browser)
+                ids = [k["id"] for k in merged(after["chunks"])["kernels"]]
+                check(status == 0 and after["state"] == "done" and len(ids) == 2,
+                      f"the live run ends over HTTPS with both kernels: {status} {after['state']} {ids}")
+                check(f"viz: uploaded 2 kernels and 2 events; open {base}/{code}\n" in output,
+                      f"the program reports the run under the same code: {output!r}")
+
+            # A browser that logs in through the proxy gets a cookie for HTTPS only.
+            tls = ssl.create_default_context(cafile=certificate)
+            status, headers, _ = login(proxy.port, KEY, tls=tls)
+            check(status == 303 and (headers["Set-Cookie"] or "").endswith("; Secure"),
+                  f"a login through the proxy sets a Secure cookie: {status} {headers['Set-Cookie']}")
 
 
 def main():
@@ -553,6 +816,8 @@ def main():
     check_restart(args.cli, args.exe)
     check_live_run_restart(args.cli, args.exe)
     check_expiry(args.cli)
+    check_key(args.cli, args.exe)
+    check_https(args.cli, args.exe)
     check_unreachable(args.cli, args.exe)
     if failures:
         print(f"{failures} failure(s)")

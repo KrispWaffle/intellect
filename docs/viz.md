@@ -39,7 +39,8 @@ adjust it:
 | --- | --- |
 | `VIZ_PORT` | Port to try first (default 8000). If it is taken, the next free one of the following 19 is used; `0` lets the system pick. |
 | `VIZ_BROWSER=0` | Do not open a browser; visit the printed URL yourself. |
-| `VIZ_RELAY` | Send the trace to this [relay](#view-from-another-computer), such as `http://relay-host:8800`, instead of serving it: [live](#live-runs) while the program runs, and complete when it exits. |
+| `VIZ_RELAY` | Send the trace to this [relay](#view-from-another-computer), such as `http://relay-host:8800` or `https://relay.example.com`, instead of serving it: [live](#live-runs) while the program runs, and complete when it exits. |
+| `VIZ_RELAY_KEY` | The key of a relay that [asks for one](#access-and-https). |
 | `VIZ_PATH` | Write the page to this file and exit instead of serving. A path ending in `.json` writes the raw trace, which the viewer's **Open trace** button (or drag and drop) can load later. |
 
 `VIZ=0` or an unset `VIZ` leaves tracing off. The server also answers
@@ -152,15 +153,76 @@ newline, the chunk and a newline. The relay only appends to `chunks`; if it
 stops in the middle of writing one, the incomplete chunk is cut off when it
 next starts, and the program sends it again.
 
-The relay speaks plain HTTP, and anyone who can reach it can upload traces,
-view every run, including your kernels' generated source, and rename, pin
-and delete runs. Run it where only your machines can reach it, or behind a
-reverse proxy that adds HTTPS and a login. `intellect relay --private` lists
+The list shows what each upload says about itself, so another uploader can
+mislabel its own run. Only the program that started a live run can add to it.
+`VIZ_RELAY` may carry a path prefix, such as a proxy that forwards
+`https://proxy/viz` to the relay; open the relay's page there with a trailing
+slash, `https://proxy/viz/`.
+
+#### Access and HTTPS
+
+Without a key a relay is open: anyone who can reach it can upload traces,
+view every run, including your kernels' generated source, and rename, pin and
+delete runs. It says so when it starts. Run an open relay only where every
+machine that can reach it is yours. `intellect relay --private` lists
 nothing: a run then opens only by its code or link, and none can be renamed,
-pinned or deleted from the page. The list shows what each upload says about itself, so
-another uploader can mislabel its own run. Only the program that started a
-live run can add to it. `VIZ_RELAY` accepts only `http://` URLs, optionally with a
-path prefix, such as a proxy that forwards `http://proxy/viz` to the relay.
+pinned or deleted from the page.
+
+To make the relay ask for a key, give it one of 16 characters or more, on the
+first line of a file or in its environment. There is no option that takes the
+key itself, because other users of the machine can read a command line:
+
+```sh
+head -c 24 /dev/urandom | base64 > relay.key && chmod 600 relay.key
+intellect relay --key-file relay.key
+# or: INTELLECT_RELAY_KEY="$(cat relay.key)" intellect relay
+```
+
+- **Programs** send the key from `VIZ_RELAY_KEY`, so set it beside
+  `VIZ_RELAY`. An upload without the key, or with a wrong one, is refused: the
+  program says that the relay needs `VIZ_RELAY_KEY` or did not accept it, and
+  saves its viewer to a file as for any failed upload.
+- **Browsers** get a page that asks for the key in place of every page and
+  run. Entering it sets a cookie that lasts 30 days, and the browser goes on
+  to the page it asked for. The cookie is made from the key, so it still works
+  after the relay restarts, and giving the relay another key logs every
+  browser out. It is not sent when a link is followed from another website,
+  so such a link asks for the key again.
+- A wrong key is answered a second late, and the relay's log names the
+  address that sent it.
+
+The relay itself speaks plain HTTP, where the key, the cookie and every trace
+can be read on the network between the machines. Across the internet, let the
+relay listen only on its own machine and put a reverse proxy that adds HTTPS
+in front of it. With [Caddy](https://caddyserver.com/), which gets the
+certificate for a public name itself, this `Caddyfile` is enough:
+
+```
+relay.example.com {
+	reverse_proxy 127.0.0.1:8800
+}
+```
+
+```sh
+intellect relay --host 127.0.0.1 --key-file relay.key
+caddy run --config Caddyfile
+```
+
+Then the programs use the proxy's address:
+
+```sh
+export VIZ_RELAY=https://relay.example.com
+export VIZ_RELAY_KEY="$(cat relay.key)"
+```
+
+A proxy that sets `X-Forwarded-Proto: https`, as Caddy does, makes the login
+cookie one that browsers send over HTTPS only. intellect links no TLS library:
+for an `https://` relay the program runs the `curl` command for each upload,
+so `curl` must be installed where the program runs, and the program says so
+if it is not. The key and the trace reach `curl` in files only you can read,
+not on its command line. `curl`'s environment variables apply, such as
+`CURL_CA_BUNDLE` for a certificate your own authority signed and
+`https_proxy`; `~/.curlrc` is not read. `http://` relays need no `curl`.
 
 Click **Download** in the viewer to save the loaded trace and viewer together
 as `intellect-viz.html`. Open that file in your browser later to inspect the run
