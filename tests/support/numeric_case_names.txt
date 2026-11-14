@@ -60,6 +60,8 @@ composed_same_input_both_sides
 composed_scalar_results
 composed_shared_elementwise
 composed_shared_matmul
+composed_square_of_sum
+composed_square_under_permute
 concat_all_empty
 concat_empty_part
 concat_expressions

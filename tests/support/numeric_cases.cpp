@@ -654,6 +654,24 @@ static void composed_cases(std::vector<NumericCase> &cases) {
   add("same_input_both_sides", {r({3, 3})},
       [](const Tensors &t) { return matmul(t[0], t[0]) - t[0]; },
       [](const Hosts &h) { return host_binary('-', host_matmul(h[0], h[0]), h[0]); });
+  add("square_of_sum", {r({3, 4})},
+      [](const Tensors &t) {
+        auto s = sum(t[0], {1});
+        return s * s;
+      },
+      [](const Hosts &h) {
+        auto s = host_reduce(h[0], K::Sum, {1}, false);
+        return host_binary('*', s, s);
+      });
+  add("square_under_permute", {r({3, 4}), r({3, 4})},
+      [](const Tensors &t) {
+        auto d = t[0] - t[1];
+        return transpose(d * d);
+      },
+      [](const Hosts &h) {
+        auto d = host_binary('-', h[0], h[1]);
+        return host_permute(host_binary('*', d, d), {1, 0});
+      });
   add("intern_axes", {r({2, 2})},
       [](const Tensors &t) { return sum(t[0], {0}) - sum(t[0], {1}); },
       [](const Hosts &h) {
