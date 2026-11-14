@@ -349,18 +349,25 @@ th.sortable:hover { color: var(--text-1); }
 #run-overlay h3 { margin: 14px 0 4px; }
 kbd { font: 11px var(--mono); border: 1px solid var(--border-strong); border-bottom-width: 2px; border-radius: 4px; padding: 0 5px; background: var(--surface-2); }
 body.dragging::after { content: "Drop a trace .json or viewer .html"; position: fixed; inset: 12px; border: 2px dashed var(--text-2); border-radius: 12px; display: grid; place-items: center; font-size: 18px; background: color-mix(in srgb, var(--page) 80%, transparent); z-index: 30; }
+#theme::after { content: var(--theme-choice, "auto"); }
 </style>
 <script>
 // Chooses the colours before the first paint. The page's main script runs
 // only once the browser has read the whole trace, and a frame drawn before
 // then would use the light colours whatever the theme is.
+const THEMES = ['auto', 'light', 'dark'];
 const darkScheme = matchMedia('(prefers-color-scheme: dark)');
 function storedTheme() {
-  try { return localStorage.getItem('intellect-viz-theme') || 'auto'; } catch { return 'auto'; }
+  let pref = null;
+  try { pref = localStorage.getItem('intellect-viz-theme'); } catch {}
+  return THEMES.includes(pref) ? pref : 'auto';
 }
 function paintTheme(pref) {
   const dark = pref === 'dark' || (pref === 'auto' && darkScheme.matches);
-  document.documentElement.dataset.theme = dark ? 'dark' : 'light';
+  const root = document.documentElement;
+  root.dataset.theme = dark ? 'dark' : 'light';
+  // The Theme button does not exist yet; its label is drawn from this.
+  root.style.setProperty('--theme-choice', `"${pref}"`);
 }
 paintTheme(storedTheme());
 </script>
@@ -381,7 +388,7 @@ paintTheme(storedTheme());
     <label class="btn" title="Compare this run with another: a trace .json or a saved viewer .html">Compare<input id="compare-file" type="file" accept=".json,.html,.htm" hidden></label>
     <button class="btn" id="run-info" title="The command, commit, devices and settings of this run" hidden>Run</button>
     <button class="btn" id="download" title="Download this viewer and trace as a self-contained HTML file" disabled>Download</button>
-    <button class="btn" id="theme" title="Switch between automatic, light and dark themes">Theme: auto</button>
+    <button class="btn" id="theme" title="Switch between automatic, light and dark themes">Theme: </button>
     <button class="btn" id="help" title="Keyboard shortcuts (?)">?</button>
   </div>
 </header>
@@ -3205,11 +3212,9 @@ function switchTab(tab) {
   writeHash();
 }
 
-const THEMES = ['auto', 'light', 'dark'];
 let themePref = storedTheme();
 function applyTheme() {
   paintTheme(themePref);
-  $('#theme').textContent = 'Theme: ' + themePref;
   if (S.tab === 'profiler') drawTimeline();
   if (S.tab === 'metrics') metrics.charts.forEach(drawMetric);
   if (S.tab === 'compare') other.charts.forEach(drawMetric);
