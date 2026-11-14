@@ -251,6 +251,26 @@ void parallel_kernels(const JitOptions &opts, const fs::path &root) {
   const auto calls = read_stage_log(log);
   check(check_stage_log(calls, stage_names(big), "large stage").threads >= 2 || cpu_threads() == 1,
         "a large stage runs on several threads");
+#ifndef _WIN32
+  // A child forked after the workers started has none of them, and still
+  // runs a large stage on several threads.
+  if (const pid_t child = fork(); child == 0) {
+    bool several = false;
+    try {
+      fs::remove(log);
+      k.run();
+      several = check_stage_log(read_stage_log(log), stage_names(big), "forked child").threads >= 2 ||
+                cpu_threads() == 1;
+    } catch (...) {
+    }
+    std::_Exit(several ? 0 : 1);
+  } else {
+    int status = 0;
+    check(child > 0 && waitpid(child, &status, 0) == child && WIFEXITED(status) &&
+              WEXITSTATUS(status) == 0,
+          "a forked child runs a large stage on several threads");
+  }
+#endif
   // A count above the CPUs, such as the unsigned -1, runs on at most all of them.
   set_cpu_threads(std::numeric_limits<unsigned>::max());
   fs::remove(log);
