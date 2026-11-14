@@ -538,12 +538,11 @@ parameter's shape. Nothing runs: compile a gradient like any other expression.
 A parameter the output does not depend on gets zeros. `less` and `equal` have
 zero gradient, and `stateless_uniform` sends none to its seed. `maximum`,
 `minimum` and `relu` send the gradient to the operand
-they selected (the rhs on ties, so `relu` has gradient 0 at 0), and max/min
+they selected (the rhs on ties, so `relu` has gradient 0 at 0) and +0 to the
+other, even for an infinite upstream gradient, as in PyTorch. Max/min
 reductions split it evenly between tied elements. `clamp(x, lo, hi)` is built
 from them, so its gradient is 1 strictly inside `(lo, hi)` and 0 at a bound,
-outside it and for NaN, which matches PyTorch's `clamp` with scalar bounds for
-a finite upstream gradient. As with `relu`, an infinite upstream gradient times
-the 0 mask gives NaN, where PyTorch gives 0.
+outside it and for NaN, which matches PyTorch's `clamp` with scalar bounds.
 `abs` has gradient `sign(x)`, which is 0 at both zeros and at NaN, as in
 PyTorch, `tanh` has gradient `1 - tanh(x)^2`, and `erf` has gradient
 `2/sqrt(pi) exp(-x^2)`, which is 0 at both infinities, as in PyTorch.

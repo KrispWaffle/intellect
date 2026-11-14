@@ -176,8 +176,8 @@ std::vector<TensorPtr> gradients(const TensorPtr &output,
     case Op::MINIMUM: {
       // 1 where the lhs was selected; ties and NaN rhs select the rhs.
       auto lhs = t->op == Op::MAXIMUM ? less(b, a) : less(a, b);
-      contribute(a, g * lhs);
-      contribute(b, g - g * lhs);
+      contribute(a, where(lhs, g, tensor(0.0f)));
+      contribute(b, where(lhs, tensor(0.0f), g));
       break;
     }
     case Op::CMPLT:
