@@ -27,6 +27,7 @@
 #include <mutex>
 #include <optional>
 #include <random>
+#include <span>
 #include <stdexcept>
 #include <string_view>
 #include <thread>
@@ -49,6 +50,7 @@ constexpr size_t max_metric_names = 256;
 // Events kept one by one per series; the rest of a series is only summarized.
 constexpr size_t max_series_events = 500;
 constexpr size_t max_series = 4096;
+constexpr size_t max_checked = 4096;
 constexpr std::uint32_t max_bins = 512;
 // Node entries all rewrite snapshots of one kernel may write; later rewrites
 // are listed without a graph.
@@ -1127,6 +1129,24 @@ struct State {
   std::vector<Metric> metrics;
   std::unordered_map<std::string, size_t> metric_index;
   int loss_series = 0; // training steps that named a loss curve
+  // Values checked: a kernel's output after each run when `checks` is on, or
+  // what the program handed to viz::check under a name.
+  struct Checked {
+    std::uint64_t kernel = 0;
+    std::string name;
+    std::uint64_t checks = 0, bad = 0; // checks made; values not finite, in all
+    // Of the finite values: the lowest and highest of every check, and the
+    // mean of the latest. `any` is false until a check had a finite value.
+    double min = 0, max = 0, mean = 0;
+    bool any = false;
+    // The first check that had a value not finite: its number, from 1, and time.
+    std::uint64_t first_bad = 0;
+    double first_bad_ts = 0;
+    bool sent = false;
+  };
+  std::vector<Checked> checked;
+  std::unordered_map<std::string, size_t> checked_index;
+  std::atomic<bool> checks{false}; // VIZ_CHECK=1 or viz::check_values()
   // What the program and the runtime noted about the run, by group: devices,
   // compilers and params. finished is set when the program exits normally.
   std::map<std::string, std::map<std::string, std::string>> run_details;
@@ -1180,6 +1200,8 @@ struct State {
     }
     for (Metric &m : metrics)
       m.first_unsent = 0;
+    for (Checked &c : checked)
+      c.sent = false;
   }
 
   State() {
@@ -1188,6 +1210,8 @@ struct State {
       return;
     on = true;
     at_exit = true;
+    if (const char *check = std::getenv("VIZ_CHECK"); check && *check && std::strcmp(check, "0") != 0)
+      checks = true;
     if (const char *path = std::getenv("VIZ_PATH"); path && *path)
       exit_path = path;
     port = port_setting();
@@ -1322,6 +1346,7 @@ std::string trace_json(State &s, bool delta = false) {
   const size_t first_event = delta ? s.sent_events : 0;
   const bool with_profile = delta ? !s.profile_sent : !s.profile.empty();
   if (delta && s.run_sent && !s.cleared && !with_profile && first_event == s.events.size() &&
+      std::all_of(s.checked.begin(), s.checked.end(), [](const State::Checked &c) { return c.sent; }) &&
       std::none_of(s.metrics.begin(), s.metrics.end(),
                    [](const State::Metric &m) { return m.first_unsent < m.buckets.size(); }) &&
       std::none_of(s.series.begin(), s.series.end(), [](const Series &r) { return r.dirty; }) &&
@@ -1574,6 +1599,41 @@ std::string trace_json(State &s, bool delta = false) {
   }
   if (!first_metric)
     out += '}';
+  // "values": each checked output or name, as it stands now.
+  bool first_checked = true;
+  for (State::Checked &c : s.checked) {
+    if (delta && c.sent)
+      continue;
+    if (first_checked)
+      put_key(out, "values");
+    out += first_checked ? "[{" : ",{";
+    first_checked = false;
+    if (c.kernel) {
+      out += "\"kernel\":" + std::to_string(c.kernel);
+    } else {
+      out += "\"name\":";
+      put_string(out, c.name);
+    }
+    out += ",\"checks\":" + std::to_string(c.checks) + ",\"bad\":" + std::to_string(c.bad);
+    if (c.any) {
+      put_key(out, "min");
+      put_metric(out, c.min);
+      put_key(out, "max");
+      put_metric(out, c.max);
+      put_key(out, "mean");
+      put_metric(out, c.mean);
+    }
+    if (c.first_bad) {
+      out += ",\"first_bad\":{\"check\":" + std::to_string(c.first_bad) + ",\"ts\":";
+      put_number(out, c.first_bad_ts);
+      out += '}';
+    }
+    out += '}';
+    if (delta)
+      c.sent = true;
+  }
+  if (!first_checked)
+    out += ']';
   if (s.dropped_metrics) {
     put_key(out, "dropped_metrics");
     out += std::to_string(s.dropped_metrics);
@@ -1899,6 +1959,8 @@ void clear() {
   s.profile.clear();
   s.metrics.clear();
   s.metric_index.clear();
+  s.checked.clear();
+  s.checked_index.clear();
   s.series.clear();
   s.series_index.clear();
   s.bin_us = 1000;
@@ -1980,6 +2042,67 @@ void sample_loop(State &s, Sampler &sampler) {
 }
 
 } // namespace
+
+namespace {
+
+// Scans values once and adds what it finds to their entry: by kernel, or by
+// name when kernel is 0.
+void record_check(State &s, std::uint64_t kernel, std::string_view name, std::span<const float> values) {
+  double low = 0, high = 0, sum = 0;
+  std::uint64_t finite = 0;
+  for (const float value : values) {
+    if (!std::isfinite(value))
+      continue;
+    low = finite ? std::min<double>(low, value) : value;
+    high = finite ? std::max<double>(high, value) : value;
+    sum += value;
+    finite++;
+  }
+  const double ts =
+      std::chrono::duration<double, std::micro>(std::chrono::steady_clock::now() - s.epoch).count();
+  std::lock_guard lock(s.mutex);
+  const std::string key = kernel ? "#" + std::to_string(kernel) : std::string(name);
+  auto found = s.checked_index.find(key);
+  if (found == s.checked_index.end()) {
+    if (s.checked.size() >= max_checked)
+      return;
+    found = s.checked_index.emplace(key, s.checked.size()).first;
+    s.checked.emplace_back().kernel = kernel;
+    s.checked.back().name = name;
+  }
+  State::Checked &c = s.checked[found->second];
+  c.checks++;
+  if (finite) {
+    c.min = c.any ? std::min(c.min, low) : low;
+    c.max = c.any ? std::max(c.max, high) : high;
+    c.mean = sum / static_cast<double>(finite);
+    c.any = true;
+  }
+  if (finite != values.size()) {
+    c.bad += values.size() - finite;
+    if (!c.first_bad) {
+      c.first_bad = c.checks;
+      c.first_bad_ts = ts;
+    }
+  }
+  c.sent = false;
+}
+
+} // namespace
+
+bool checking() { return enabled() && state().checks.load(std::memory_order_relaxed); }
+
+void check_output(std::uint64_t kernel, std::span<const float> values) {
+  if (kernel && checking())
+    record_check(state(), kernel, {}, values);
+}
+
+void check_values(bool on) { state().checks = on; }
+
+void check(std::string_view name, std::span<const float> values) {
+  if (enabled() && !name.empty())
+    record_check(state(), 0, name, values);
+}
 
 void metric(std::string_view name, double value) {
   if (enabled())
