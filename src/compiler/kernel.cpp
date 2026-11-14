@@ -44,7 +44,7 @@ GeneratedKernel generate(const std::shared_ptr<Tensor> &output,
   viz::KernelTrace trace(options);
   ComputationGraph cg;
   IOpPtr root = cg.lower(output);
-  trace.lowered(output, root);
+  trace.lowered(cg, output, root);
   const auto output_shape = root->shape;
   if (options.optimize)
     cg.optimize(root, trace.rewrites());

@@ -264,8 +264,11 @@ tr.clickable:hover td, tr.on td { background: var(--wash); }
 .diff .add { background: var(--add); }
 .diff .del { background: var(--del); }
 .graph-code { max-height: 340px; margin-bottom: 10px; position: relative; }
-.graph-code div[data-id] { cursor: pointer; }
+.graph-code div[data-id], .diff.changes div[data-id] { cursor: pointer; }
 .graph-code div[data-id]:hover { background: var(--wash); }
+.diff.changes { max-height: 340px; }
+.diff.changes .lbl { position: sticky; top: 0; left: 0; }
+.diff.changes .rule { font: 600 11px var(--sans); color: var(--text-2); padding-top: 6px; }
 .graph-code .sel { box-shadow: inset 3px 0 0 var(--text-1); font-weight: 600; }
 .graph-code .lbl { position: sticky; top: 0; left: 0; }
 .diff .lbl { font: 600 11px var(--sans); color: var(--text-2); padding: 4px 8px; border-bottom: 1px solid var(--border); background: var(--surface-2); }
@@ -1192,6 +1195,14 @@ function previousGraph(k, i) {
   return null;
 }
 
+// The graph a step's code is compared with: the one before a rewrite, and
+// for lowering the Tensor graph.
+function baseGraph(k, st) {
+  if (st.kind === 'rewrite') return st.root != null ? previousGraph(k, k.steps.indexOf(st)) : null;
+  if (st.kind === 'graph' && st.name === 'lowered') return k.steps.find(x => x.kind === 'graph' && x.name === 'tensor graph' && x.root != null) || null;
+  return null;
+}
+
 // What a rewrite changed relative to the graph before it. Hash-consing gives
 // every ancestor of a replaced node a new identity too; those keep their op,
 // argument and IR id, so they count as rebuilt rather than new.
@@ -1234,19 +1245,19 @@ function graphCode(k, g) {
   return g.nodes.map((id, i) => ({ id, text: `${calls[i].padEnd(30)}  // ${shapeText(k.nodes[id].shape)}` }));
 }
 
-// The code of a graph step for the details panel, above a rewrite's own diff.
-// Click a line to select its node in the diagram. For a rewrite, lines the
-// rewrite removed and added are marked against the graph before it.
+// The code of a graph step for the details panel. Click a line to select its
+// node in the diagram. For a rewrite and for lowering, the lines the step
+// removed and added are marked against the graph before it (see baseGraph).
 function codeListing(k, st) {
   const g = graphOf(k, st);
   if (!g) return null;
-  const now = graphCode(k, g), prev = st.kind === 'rewrite' && st.root != null ? previousGraph(k, k.steps.indexOf(st)) : null;
+  const now = graphCode(k, g), prev = baseGraph(k, st);
   const before = prev ? graphCode(k, prev) : null;
   // The diff's table grows with the product of the two lengths.
   const compared = before && before.length * now.length <= 4e6;
   const box = h('div', { class: 'diff graph-code' }, h('div', { class: 'lbl', text: compared
-    ? `The graph as code · ${plural(now.length, 'node')} · - before this rewrite, + after it`
-    : `The graph as code · ${plural(now.length, 'node')}` }));
+    ? `${plural(now.length, 'node')} as code · ${st.kind === 'rewrite' ? '- before, + after' : '- tensor graph, + lowered'}`
+    : `${plural(now.length, 'node')} as code` }));
   const line = (tag, entry) => {
     const row = h('div', { class: [tag === '+' ? 'add' : tag === '-' ? 'del' : '', entry && entry.id === S.node ? 'sel' : ''].join(' ').trim() || null, text: `${tag} ${entry.text}` });
     if (tag !== '-') {
@@ -2029,13 +2040,16 @@ function renderDetails() {
   d.replaceChildren();
   const k = kernel();
   if (!k) return;
-  d.append(kernelCard(k));
   const st = step();
+  const lowering = st && st.kind === 'graph' && st.name === 'lowered';
+  // What a step changed leads the panel, above the kernel's own details.
+  if (st && st.kind === 'rewrite') d.append(rewriteCard(k, st));
+  if (lowering) d.append(loweringCard(k, st));
+  d.append(kernelCard(k));
   if (!st) return;
-  if (st.kind === 'rewrite') d.append(rewriteCard(k, st));
   // Every other graph step lists its graph as code too.
   if (st.kind === 'search') return;
-  if (st.kind !== 'rewrite' && st.kind !== 'linear' && st.kind !== 'code') {
+  if (st.kind !== 'rewrite' && !lowering && st.kind !== 'linear' && st.kind !== 'code') {
     const code = codeListing(k, st);
     if (code) d.append(h('div', { class: 'card-block' }, code));
   }
@@ -2184,6 +2198,40 @@ function rewriteCard(k, st) {
   box.append(lines);
   return box;
 }
+
+// What lowering did to the Tensor graph: its code against the Tensor graph's,
+// then each Tensor that got another's node, under the reason.
+function loweringCard(k, st) {
+  const box = h('div', { class: 'card-block' });
+  box.append(h('h3', { text: 'Lowering' }));
+  const changes = st.changes;
+  if (changes) {
+    const merged = changes.filter(c => c.rule === 'duplicate').length, dropped = changes.length - merged;
+    box.append(h('p', { class: 'para', text: changes.length
+      ? `Lowering dropped ${plural(dropped, 'node')} that did nothing and merged ${plural(merged, 'duplicate')} into the node built first.`
+      : 'Lowering changed nothing: every Tensor kept a node of its own.' }));
+  }
+  const code = codeListing(k, st);
+  if (code) box.append(code);
+  const base = baseGraph(k, st);
+  if (!changes || !changes.length || !base) return box;
+  const before = new Map(graphCode(k, base).map(e => [e.id, e.text])), after = new Map(graphCode(k, st).map(e => [e.id, e.text]));
+  const shown = changes.slice(0, loweringCard.limit);
+  const lines = h('div', { class: 'diff changes' }, h('div', { class: 'lbl', text: `Tensor → the node it lowered to · ${shown.length < changes.length ? `first ${shown.length} of ${changes.length}` : changes.length}` }));
+  for (const c of shown) {
+    lines.append(h('div', { class: 'rule', text: c.rule }), h('div', { class: 'del', text: `- ${before.get(c.node) || ''}` }));
+    const into = h('div', { class: 'add', text: `+ ${after.get(c.into) || ''}` });
+    if (after.has(c.into)) {
+      into.dataset.id = c.into;
+      into.addEventListener('click', () => { S.node = c.into; graph.applySelection(); graph.reveal(c.into); renderDetails(); });
+    }
+    lines.append(into);
+  }
+  box.append(lines);
+  return box;
+}
+// A training graph can repeat one constant thousands of times.
+loweringCard.limit = 200;
 
 function scheduleCard(k, st) {
   const box = h('div', { class: 'card-block' });
