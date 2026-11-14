@@ -7,7 +7,8 @@
 <!-- The VIZ=1 viewer. viz.cpp writes the trace JSON into the script tag at
      the end and where the page comes from (local, remote or file) into the
      html element's data-source; everything else here is static. No network
-     access. -->
+     access, except that a relay's page asks the relay for what a live run
+     recorded since. -->
 <style>
 :root {
   color-scheme: light;
@@ -110,6 +111,12 @@ header {
 }
 .source[data-kind="remote"]::before { background: var(--s1); }
 .source code { color: inherit; font-weight: 500; letter-spacing: .3px; opacity: .85; }
+/* A live run is still recording; a stopped one went quiet without ending. */
+.source .state { padding-left: 7px; border-left: 1px solid color-mix(in srgb, currentColor 35%, transparent); color: var(--text-3); }
+.source[data-state="live"] .state { color: var(--s3); }
+.source[data-state="live"]::before { background: var(--s3); animation: live-pulse 1.6s ease-in-out infinite; }
+@keyframes live-pulse { 50% { opacity: .25; } }
+@media (prefers-reduced-motion: reduce) { .source[data-state="live"]::before { animation: none; } }
 .tabs { display: flex; gap: 2px; background: var(--surface-2); padding: 2px; border-radius: 8px; }
 .tabs button { border: 0; background: none; padding: 3px 12px; border-radius: 6px; cursor: pointer; color: var(--text-2); }
 .tabs button[aria-selected="true"] { background: var(--surface-1); color: var(--text-1); box-shadow: 0 0 0 1px var(--border); }
@@ -667,6 +674,22 @@ function mergeStages(children) {
     c.group = g;
   }
   return groups;
+}
+
+// A relay hands out a run's trace in chunks. Each holds what was recorded
+// since the one before, laid out as a trace.
+function mergeChunk(trace, chunk) {
+  if (chunk.reset) { trace.kernels = []; trace.events = []; delete trace.profile; }
+  for (const key of ['version', 'now', 'dropped_kernels', 'dropped_events', 'profile'])
+    if (key in chunk) trace[key] = chunk[key];
+  const at = new Map(trace.kernels.map((k, i) => [k.id, i]));
+  for (const k of chunk.kernels || []) {
+    // A kernel comes again when it changes, as when it is compiled.
+    if (at.has(k.id)) trace.kernels[at.get(k.id)] = k;
+    else at.set(k.id, trace.kernels.push(k) - 1);
+  }
+  for (const e of chunk.events || []) trace.events.push(e);
+  return trace;
 }
 
 function parseTraceText(text) {
@@ -2288,8 +2311,9 @@ const SOURCES = {
   file: { label: 'saved file', title: 'A saved viewer or trace. It works offline.' },
 };
 
-// Shows where the trace on screen comes from, with the relay code or file name.
-function showSource(kind, detail) {
+// Shows where the trace on screen comes from, with the relay code or file
+// name, and whether a relay's run is live or stopped.
+function showSource(kind, detail, state) {
   const source = SOURCES[kind], pill = $('#source'), brand = $('#brand');
   // A relay serves each run beside its page of runs.
   if (kind === 'remote') { brand.setAttribute('href', '.'); brand.title = 'Back to the runs'; }
@@ -2298,12 +2322,77 @@ function showSource(kind, detail) {
   if (!source) return;
   pill.dataset.kind = kind;
   pill.title = source.title;
-  pill.replaceChildren(source.label, ...(detail ? [h('code', { text: detail })] : []));
-  document.title = `intellect viz · ${source.label}${detail ? ' ' + detail : ''}`;
+  const ongoing = state === 'live' || state === 'stopped';
+  if (ongoing) pill.dataset.state = state; else delete pill.dataset.state;
+  if (state === 'live') pill.title = 'This run is still going. New kernels and events appear here as it records them.';
+  if (state === 'stopped') pill.title = 'This run stopped sending without ending, as after a crash. This is what it recorded.';
+  pill.replaceChildren(source.label, ...(detail ? [h('code', { text: detail })] : []),
+    ...(ongoing ? [h('span', { class: 'state', text: state })] : []));
+  document.title = `intellect viz · ${source.label}${detail ? ' ' + detail : ''}${ongoing ? ' · ' + state : ''}`;
+}
+
+// A relay's live run: its trace so far, unprepared, and how many chunks made it.
+const live = { raw: null, count: 0, state: null, code: '' };
+
+// Shows the live run's trace as it stands, keeping the selection and the
+// timeline's view. The step on screen is redrawn only if its kernel changed.
+function refreshLive() {
+  const text = JSON.stringify(live.raw);
+  savedPage.querySelector('#trace').textContent = text.replace(/</g, '\\u003c');
+  const old = kernel(), focus = prof.focusKernel, picked = prof.selected;
+  const wasReady = prof.ready, t0 = prof.t0, t1 = prof.t1;
+  const whole = t0 === prof.min && t1 === prof.max;
+  T = prepare(JSON.parse(text));
+  const now = old ? T.byId.get(String(old.id)) : null;
+  const same = !!now && now.steps.length === old.steps.length;
+  S.kernel = now ? now.index : 0;
+  if (same) {
+    if (S.view) S.view.kernel = now.index;
+  } else {
+    S.step = Math.max(0, Math.min(S.step, (kernel() ? kernel().steps.length : 1) - 1));
+    S.node = S.stage = null; S.view = null;
+  }
+  prof.hover = null;
+  prof.focusKernel = focus ? T.byId.get(String(focus.id)) || null : null;
+  prof.selected = picked ? T.events.find(e => e.ts === picked.ts && e.dur === picked.dur && e.lane === picked.lane && e.cat === picked.cat) || null : null;
+  prof.ready = false;
+  if (wasReady) {
+    prepareProfiler();
+    // A view of the whole run follows it; a zoomed one stays where it is.
+    if (!whole) { prof.t0 = t0; prof.t1 = t1; }
+  }
+  $('#summary').textContent = summaryText();
+  renderSidebar();
+  if (same) renderDetails(); else renderStep();
+  if (S.tab === 'profiler') renderProfiler();
+}
+
+async function pollLive() {
+  if (live.state !== 'live') return;
+  let took = 0;
+  try {
+    const response = await fetch(`${live.code}/chunks?from=${live.count}`, { cache: 'no-store' });
+    if (live.state !== 'live') return; // a file was opened meanwhile
+    if (response.ok) {
+      const update = await response.json();
+      const started = performance.now();
+      for (const chunk of update.chunks) mergeChunk(live.raw, chunk);
+      live.count += update.chunks.length;
+      live.state = update.state;
+      if (update.chunks.length) refreshLive();
+      took = performance.now() - started;
+    } else if (response.status === 404) {
+      live.state = 'stopped'; // the relay no longer has the run
+    }
+    showSource('remote', live.code, live.state);
+  } catch {} // the relay may be back by the next poll
+  // A large trace takes long to redraw, so it is redrawn less often.
+  if (live.state === 'live') setTimeout(pollLive, Math.max(2000, 10 * took));
+  else live.raw = null;
 }
 
 function openFile(file) {
-  file.text().then(text => { load(parseTraceText(text)); showSource('file', file.name); }).catch(err => alert('Could not read ' + file.name + ': ' + err.message));
+  file.text().then(text => { load(parseTraceText(text)); live.state = live.raw = null; showSource('file', file.name); }).catch(err => alert('Could not read ' + file.name + ': ' + err.message));
 }
 
 $('#tab-kernels').addEventListener('click', () => switchTab('kernels'));
@@ -2367,15 +2456,22 @@ addEventListener('keydown', e => {
 
 applyTheme();
 setupTimeline();
-// A relay serves each trace at a path that ends in its code.
-showSource(document.documentElement.dataset.source,
-  document.documentElement.dataset.source === 'remote'
-    ? (location.pathname.match(/([2-9A-Z]{4}-[2-9A-Z]{4})\/?$/) || [])[1] : '');
 let embedded = null;
 try {
   const text = document.getElementById('trace').textContent.trim();
   if (text.startsWith('{')) embedded = JSON.parse(text);
 } catch (err) { console.error(err); }
+if (embedded && embedded.chunks) {
+  // A relay's page: the run's chunks so far, at a path that ends in its code.
+  live.code = (location.pathname.match(/([2-9A-Z]{4}-[2-9A-Z]{4})$/) || [])[1] || '';
+  live.count = embedded.chunks.length;
+  live.state = embedded.state;
+  live.raw = embedded.chunks.reduce(mergeChunk, { kernels: [], events: [] });
+  embedded = JSON.parse(JSON.stringify(live.raw));
+  if (live.state === 'live' && live.code) setTimeout(pollLive, 2000);
+  else live.raw = null;
+}
+showSource(document.documentElement.dataset.source, live.code, live.state);
 if (embedded) load(embedded);
 else {
   T = prepare({ kernels: [], events: [] });

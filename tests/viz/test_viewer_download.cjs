@@ -53,8 +53,8 @@ const code = section('// -------------------------------------------------------
                      '// ---------------------------------------------------------------- state') +
   section('const S = {', 'function writeHash') +
   section('function load(trace)', 'function openFile') +
-  '\n({ load, downloadViewer, parseTraceText, showSource, S })';
-const { load, downloadViewer, parseTraceText, showSource, S } = vm.runInContext(code, context);
+  '\n({ load, downloadViewer, parseTraceText, mergeChunk, showSource, S })';
+const { load, downloadViewer, parseTraceText, mergeChunk, showSource, S } = vm.runInContext(code, context);
 
 async function download(expected) {
   const count = downloads.length;
@@ -116,6 +116,28 @@ async function download(expected) {
   showSource('local', '');
   assert.deepEqual(pill.children, ['local']);
   assert(!('href' in brand.attributes), 'the local viewer has no runs page');
+  showSource('remote', 'K7F2-29QX', 'live');
+  assert.equal(pill.dataset.state, 'live');
+  assert.deepEqual(pill.children.map(c => c.text || c), ['remote', 'K7F2-29QX', 'live']);
+  assert.equal(doc.title, 'intellect viz · remote K7F2-29QX · live');
+  showSource('remote', 'K7F2-29QX', 'done');
+  assert(!('state' in pill.dataset), 'a finished run is not marked');
+  assert.deepEqual(pill.children.map(c => c.text || c), ['remote', 'K7F2-29QX']);
+
+  // A live run's chunks add up to its trace.
+  const run = [
+    { version: 1, now: 10, dropped_events: 0, kernels: [{ id: 1, name: 'a' }, { id: 2, name: 'b' }], events: [{ ts: 0 }] },
+    { version: 1, now: 20, dropped_events: 3, kernels: [{ id: 1, name: 'a', compiled_ids: [7] }, { id: 3, name: 'c' }],
+      events: [{ ts: 12 }, { ts: 15 }], profile: [{ id: 7 }] },
+  ].reduce(mergeChunk, { kernels: [], events: [] });
+  assert.deepEqual(JSON.parse(JSON.stringify(run)), {
+    version: 1, now: 20, dropped_events: 3, profile: [{ id: 7 }],
+    kernels: [{ id: 1, name: 'a', compiled_ids: [7] }, { id: 2, name: 'b' }, { id: 3, name: 'c' }],
+    events: [{ ts: 0 }, { ts: 12 }, { ts: 15 }],
+  }, 'a kernel sent again replaces itself in place, and events append');
+  mergeChunk(run, { reset: true, version: 1, now: 30, kernels: [{ id: 4, name: 'd' }], events: [] });
+  assert.deepEqual([run.kernels.map(k => k.id).join(), run.events.length, 'profile' in run], ['4', 0, false],
+    'a reset drops what came before it');
   showSource('__INTELLECT_VIZ_SOURCE__', '');
   assert.equal(pill.hidden, true, 'a viewer without a source shows no pill');
   console.log('viewer download, profiler selection and source checks passed');

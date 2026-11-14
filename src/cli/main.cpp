@@ -147,9 +147,10 @@ On those machines, set VIZ_RELAY to the address it prints:
 
   export VIZ_RELAY=http://relay-host:8800
 
-Then --viz (or VIZ=1) uploads the trace at exit and prints a code such as
-K7F2-29QX and a link. Open the relay's address to see every stored run and
-its kernels, or enter the code there, or follow the link. Traces stay 24
+Then --viz (or VIZ=1) prints a code such as K7F2-29QX and a link, and sends
+the trace while the program runs, so the viewer shows a run live. Open the
+relay's address to see every run and its kernels, or enter the code there,
+or follow the link. Traces stay 24
 hours, until the relay stops, or until newer traces need the space. Anyone
 who can reach the relay can upload and view every run; the connection is
 plain HTTP.

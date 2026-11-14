@@ -8,7 +8,9 @@ import os
 import re
 import subprocess
 import sys
+import tempfile
 import threading
+import time
 import urllib.error
 import urllib.parse
 import urllib.request
@@ -68,12 +70,30 @@ def post(url, body, headers={}):
         return e.code, e.read().decode("utf-8").strip()
 
 
+def merged(chunks):
+    """The trace a run's chunks add up to, as the viewer merges them."""
+    trace = {"kernels": [], "events": []}
+    for chunk in chunks:
+        for kernel in chunk.get("kernels", []):
+            trace["kernels"] = [k for k in trace["kernels"] if k["id"] != kernel["id"]] + [kernel]
+        trace["events"] += chunk.get("events", [])
+        trace.update({k: v for k, v in chunk.items() if k not in ("kernels", "events")})
+    return trace
+
+
 def embedded_trace(page):
+    """The trace in a viewer page; a relay's page holds it as chunks."""
     start = page.find(TRACE_TAG)
     if start < 0:
         return None
     start += len(TRACE_TAG)
-    return json.loads(page[start:page.find("</script>", start)])
+    data = json.loads(page[start:page.find("</script>", start)])
+    return merged(data["chunks"]) if "chunks" in data else data
+
+
+def chunks(relay, code, first=0):
+    status, _, text = get(f"{relay.url}/{code}/chunks?from={first}")
+    return json.loads(text) if status == 200 else {"state": status, "chunks": []}
 
 
 def run_exit_upload(exe, relay_url, mode="--exit-serve"):
@@ -146,6 +166,96 @@ def check_upload(cli, exe):
             check(uploads == 1, f"viz::serve() with VIZ=1 uploads once, not {uploads} times: {result.stderr!r}")
 
 
+def check_live_protocol(cli):
+    """A live run takes chunks from its token's holder until it is done."""
+    with Relay(cli) as relay:
+        first = {"version": 1, "kernels": [{"id": 1, "name": "a"}], "events": [{"cat": "run", "ts": 0}]}
+        second = {"version": 1, "kernels": [{"id": 1, "name": "a2"}, {"id": 2, "name": "b"}],
+                  "events": [{"cat": "run", "ts": 5}]}
+        status, text = post(relay.url + "/traces", json.dumps(first).encode(), {"X-Viz-Live": "1"})
+        check(status == 201 and len(text.split()) == 2, f"a live run answers its code and token: {status} {text!r}")
+        if status != 201 or len(text.split()) != 2:
+            return
+        code, token = text.split()
+        add = lambda body, **headers: post(f"{relay.url}/traces/{code}", body,
+                                           {"X-Viz-Token": token, **headers})
+        check(chunks(relay, code) == {"state": "live", "chunks": [first]}, "a live run starts with its first chunk")
+        check('class="state live"' in get(relay.url + "/")[2], "the list marks a live run")
+        page = get(f"{relay.url}/{code}")[2]
+        check(embedded_trace(page) is not None and '"state":"live"' in page, "a live run's page says it is live")
+
+        body = json.dumps(second).encode()
+        status, _ = post(f"{relay.url}/traces/{code}", body, {"X-Viz-Token": "wrong", "X-Viz-Seq": "1"})
+        check(status == 403, f"a chunk needs the run's token: {status}")
+        check(add(body)[0] == 400, "a chunk needs its number")
+        check(add(body, **{"X-Viz-Seq": "3"})[0] == 409, "a chunk cannot skip ahead")
+        check(add(body, **{"X-Viz-Seq": "1"})[0] == 200, "the next chunk is stored")
+        check(add(body, **{"X-Viz-Seq": "1"})[0] == 200, "a repeated chunk is accepted")
+        check(chunks(relay, code, 1) == {"state": "live", "chunks": [second]},
+              "a repeated chunk is stored once, and chunks are served from a number on")
+        trace = embedded_trace(get(f"{relay.url}/{code}")[2])
+        check([k["name"] for k in trace["kernels"]] == ["a2", "b"] and len(trace["events"]) == 2,
+              f"the chunks add up to the trace: {trace}")
+        check(add(b"")[0] == 200 and len(chunks(relay, code)["chunks"]) == 2, "an empty chunk stores nothing")
+
+        check(add(b"", **{"X-Viz-Done": "1"})[0] == 200, "the sender ends the run")
+        check(chunks(relay, code)["state"] == "done", "an ended run is done")
+        check('class="state live"' not in get(relay.url + "/")[2], "the list stops marking an ended run")
+        check(add(body, **{"X-Viz-Seq": "2"})[0] == 409, "an ended run takes no more chunks")
+
+        _, plain = post(relay.url + "/traces", b"{}")
+        status, _ = post(f"{relay.url}/traces/{plain}", b"{}", {"X-Viz-Token": "", "X-Viz-Seq": "1"})
+        check(status == 403, f"a run uploaded whole takes no chunks: {status}")
+        check(get(f"{relay.url}/{code}/")[0] == 404 and get(f"{relay.url}/{code}/other")[0] == 404,
+              "a run has no other pages")
+
+
+def check_live_run(cli, exe):
+    """VIZ=1 with VIZ_RELAY shows a run on the relay while it is still going."""
+    with Relay(cli) as relay, tempfile.TemporaryDirectory() as scratch:
+        gate = os.path.join(scratch, "gate")
+        env = dict(os.environ, VIZ="1", VIZ_RELAY=relay.url, VIZ_BROWSER="0")
+        env.pop("VIZ_PATH", None)
+        proc = subprocess.Popen([exe, "--live", gate], env=env, stderr=subprocess.PIPE,
+                                stdout=subprocess.DEVNULL, text=True)
+        try:
+            lines = []
+            reader = threading.Thread(target=lambda: lines.extend(iter(proc.stderr.readline, "")), daemon=True)
+            reader.start()
+            deadline = time.monotonic() + 30
+            match = None
+            while not match and time.monotonic() < deadline:
+                match = re.search(r"viz: live at " + re.escape(relay.url) + r"/([2-9A-Z]{4}-[2-9A-Z]{4})\n",
+                                  "".join(lines))
+                time.sleep(0.05)
+            check(match is not None, f"a running program announces its live run: {lines}")
+            if not match:
+                return
+            code = match.group(1)
+            during = chunks(relay, code)
+            check(during["state"] == "live" and len(merged(during["chunks"])["kernels"]) == 1,
+                  f"the relay shows the run while it is going: {during['state']}")
+            listing = get(relay.url + "/")[2]
+            check('class="state live"' in listing and "1 kernel &middot;" in listing,
+                  "the list shows the live run with what it has so far")
+            open(gate, "w").close()
+            check(proc.wait(60) == 0, "the program ends normally")
+            reader.join(10)
+            after = chunks(relay, code)
+            whole = merged(after["chunks"])
+            ids = [k["id"] for k in whole["kernels"]]
+            check(after["state"] == "done" and len(ids) == 2 and len(whole["events"]) == 2,
+                  f"the run ends on the relay with each kernel and event once: {after['state']} {ids} "
+                  f"{len(whole['events'])} events")
+            output = "".join(lines)
+            check(f"viz: uploaded 2 kernels and 2 events; open {relay.url}/{code}\n" in output,
+                  f"the program reports the finished run under the same code: {output!r}")
+            check("2 kernels &middot;" in get(relay.url + "/")[2], "the list shows the finished run's counts")
+        finally:
+            proc.kill()
+            proc.wait()
+
+
 def check_limits(cli):
     with Relay(cli, "--max-mb", "1") as relay:
         status, _ = post(relay.url + "/traces", b'"' + b"x" * (3 << 19) + b'"')
@@ -188,6 +298,8 @@ def main():
     parser.add_argument("--exe", required=True)
     args = parser.parse_args()
     check_upload(args.cli, args.exe)
+    check_live_protocol(args.cli)
+    check_live_run(args.cli, args.exe)
     check_limits(args.cli)
     check_unreachable(args.cli, args.exe)
     if failures:

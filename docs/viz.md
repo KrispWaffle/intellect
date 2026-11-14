@@ -39,7 +39,7 @@ adjust it:
 | --- | --- |
 | `VIZ_PORT` | Port to try first (default 8000). If it is taken, the next free one of the following 19 is used; `0` lets the system pick. |
 | `VIZ_BROWSER=0` | Do not open a browser; visit the printed URL yourself. |
-| `VIZ_RELAY` | Upload the trace to this [relay](#view-from-another-computer), such as `http://relay-host:8800`, instead of serving it, and exit. |
+| `VIZ_RELAY` | Send the trace to this [relay](#view-from-another-computer), such as `http://relay-host:8800`, instead of serving it: [live](#live-runs) while the program runs, and complete when it exits. |
 | `VIZ_PATH` | Write the page to this file and exit instead of serving. A path ending in `.json` writes the raw trace, which the viewer's **Open trace** button (or drag and drop) can load later. |
 
 `VIZ=0` or an unset `VIZ` leaves tracing off. The server also answers
@@ -64,11 +64,18 @@ On the server that runs your programs, set `VIZ_RELAY` once, for example in
 ```sh
 export VIZ_RELAY=http://relay-host:8800
 intellect train.cpp --viz
+# viz: live at http://relay-host:8800/K7F2-29QX
+#      or enter K7F2-29QX at http://relay-host:8800/
+# ...
 # viz: uploaded 26 kernels and 24080 events; open http://relay-host:8800/K7F2-29QX
 #      or enter K7F2-29QX at http://relay-host:8800/
 ```
 
-The program uploads its trace at exit and returns instead of serving it.
+The program sends its trace to the relay and returns at exit instead of
+serving it. A run that lasts more than a second is **live**: the link is
+printed while the program runs, and the viewer adds kernels, runs and
+timeline events as they are recorded, every two seconds or so. See
+[live runs](#live-runs). A shorter run uploads once, at exit.
 Follow the link, or open the relay's address: its page lists every stored
 run, newest first, with the program's file, its kernel and event counts, its
 size, age and the address that uploaded it, and its first eight top-level
@@ -78,6 +85,32 @@ in any case and with or without the dash. With `emit`, `bench`, `inspect` or `pr
 CLI uploads after printing the command's output. If the upload fails, the run
 saves the viewer to a temporary file and prints its path, so the trace is not
 lost.
+
+#### Live runs
+
+While a live run is going, its viewer's pill and its row in the relay's list
+say **live**. The viewer keeps the selected kernel, step and node as updates
+arrive, and redraws the step on screen only when its kernel changes. A
+timeline showing the whole run grows with it; a zoomed or panned timeline
+stays where it is. When the program exits normally, the run ends under the
+same code and link.
+
+- **Crashes:** a live run keeps what it had sent. If the program stops
+  without ending the run, as after a crash or `std::quick_exit`, the relay
+  marks it **stopped** 30 seconds later.
+- **Network trouble:** if the relay cannot be reached, the program keeps
+  recording, says so once, and sends what the relay lacks when it answers
+  again.
+- **A lost run:** if the relay no longer has the run, as after a restart, or
+  has no room for it, live viewing ends and the whole trace uploads at exit
+  under a new code.
+- **What is not live:** `emit`, `bench`, `inspect` and `profile` with `--viz`
+  upload once, after the command's output. `viz::serve()` ends a live run, so
+  what the program records after it is not sent.
+- **Cost:** one background thread sends only what was recorded since its last
+  send. Recording waits while that is written, so a send that takes long
+  makes the next one wait longer, up to 30 seconds. A large trace is redrawn
+  less often in the browser.
 
 The relay keeps traces in memory, so they disappear when it stops. Each trace
 stays 24 hours, and when traces pass `--max-mb` (default 1024) in all, the
@@ -89,7 +122,8 @@ and view every run, including your kernels' generated source. Run it where
 only your machines can reach it, or behind a reverse proxy that adds HTTPS
 and a login. `intellect relay --private` lists nothing: a run then opens only
 by its code or link. The list shows what each upload says about itself, so
-another uploader can mislabel its own run. `VIZ_RELAY` accepts only `http://` URLs, optionally with a
+another uploader can mislabel its own run. Only the program that started a
+live run can add to it. `VIZ_RELAY` accepts only `http://` URLs, optionally with a
 path prefix, such as a proxy that forwards `http://proxy/viz` to the relay.
 
 Click **Download** in the viewer to save the loaded trace and viewer together
@@ -245,7 +279,8 @@ step, so reloading keeps your place.
   [ir.cpp](https://github.com/KrispWaffle/intellect/blob/main/examples/codegen/ir.cpp), are not recorded; only `generate()` is.
 - The exit-time server (or file) comes from a static destructor, so a program
   that crashes or calls `std::quick_exit` shows nothing. Call `viz::serve()` or
-  `viz::save()` yourself to be sure.
+  `viz::save()` yourself to be sure. A [live run](#live-runs) on a relay keeps
+  what it sent before the crash.
 - With `VIZ=1`, a program does not exit until you stop the server, so use
   `VIZ_PATH` or `VIZ_RELAY` in scripts and CI.
 

@@ -11,10 +11,12 @@
 #include <bit>
 #include <charconv>
 #include <chrono>
+#include <condition_variable>
 #include <cmath>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <deque>
 #include <exception>
 #include <fstream>
 #include <iostream>
@@ -22,6 +24,7 @@
 #include <random>
 #include <stdexcept>
 #include <string_view>
+#include <thread>
 #include <unordered_map>
 #include <unordered_set>
 
@@ -270,6 +273,7 @@ struct KernelRecord {
   size_t snapshot_nodes = 0;
   std::vector<std::uint64_t> compiled_ids;
   std::vector<std::string> compiled_sources; // parallel to compiled_ids
+  bool sent = false; // a live run's relay holds the record as it is now
 
   int intern(Node node, const std::string &key) {
     auto [it, added] = index.emplace(key, static_cast<int>(nodes.size()));
@@ -822,6 +826,57 @@ bool browser_setting() {
   return !text || std::strcmp(text, "0") != 0;
 }
 
+// What a relay lists for a run, gathered from the chunks sent to it: its
+// counts, the program's file and its first top-level entries, titled as the
+// viewer titles them.
+struct RunSummary {
+  std::unordered_set<long long> kernels;
+  size_t events = 0, roots = 0;
+  std::string program, entries;
+
+  void add(const std::string &chunk);
+  std::string json() const;
+};
+
+struct State;
+
+// A run sent to VIZ_RELAY while the program runs, a chunk at a time.
+struct Live {
+  std::string base;
+  RelayRun run;
+  bool open = false;   // the relay has the run
+  bool failed = false; // the relay refused; the whole trace uploads at exit
+  bool warned = false;
+  RunSummary summary;
+  std::deque<std::string> pending; // chunks the relay does not hold yet
+  std::mutex mutex;
+  std::condition_variable wake;
+  bool stop = false;
+  std::thread thread;
+
+  void halt() {
+    {
+      std::lock_guard lock(mutex);
+      stop = true;
+    }
+    wake.notify_all();
+    if (thread.joinable())
+      thread.join();
+  }
+  ~Live() { halt(); }
+};
+
+void stream(State &s, Live &live);
+
+// VIZ_RELAY without trailing slashes, or empty.
+std::string relay_setting() {
+  const char *text = std::getenv("VIZ_RELAY");
+  std::string base = text ? text : "";
+  while (base.ends_with('/'))
+    base.pop_back();
+  return base;
+}
+
 struct State {
   std::atomic<bool> on{false};
   std::atomic<std::uint64_t> next_kernel{1};
@@ -832,11 +887,18 @@ struct State {
   std::vector<Event> events;
   std::vector<ProfileRow> profile;
   size_t dropped_kernels = 0, dropped_events = 0;
+  // What a live run's relay holds: the first sent_events events, the profile
+  // if profile_sent, and each kernel marked sent. cleared tells it to drop
+  // what it has, after clear().
+  size_t sent_events = 0;
+  bool profile_sent = true, cleared = false;
   // VIZ=1: at exit, serve the page (like tinygrad) or, with VIZ_PATH, write it.
   bool at_exit = false;
   std::filesystem::path exit_path;
   int port = 8000;
   bool browser = true;
+  // VIZ=1 with VIZ_RELAY: the run streams there from its first second on.
+  std::unique_ptr<Live> live;
 
   State() {
     const char *flag = std::getenv("VIZ");
@@ -848,6 +910,11 @@ struct State {
       exit_path = path;
     port = port_setting();
     browser = browser_setting();
+    if (std::string relay = relay_setting(); exit_path.empty() && !relay.empty()) {
+      live = std::make_unique<Live>();
+      live->base = std::move(relay);
+      live->thread = std::thread(stream, std::ref(*this), std::ref(*live));
+    }
   }
   ~State();
 
@@ -881,9 +948,18 @@ std::string scope_path() {
   return path;
 }
 
-std::string trace_json(State &s) {
+// The whole trace, or with delta only what a live run's relay lacks, which is
+// then marked as sent; empty if it lacks nothing.
+std::string trace_json(State &s, bool delta = false) {
   std::lock_guard lock(s.mutex);
+  const size_t first_event = delta ? s.sent_events : 0;
+  const bool with_profile = delta ? !s.profile_sent : !s.profile.empty();
+  if (delta && !s.cleared && !with_profile && first_event == s.events.size() &&
+      std::all_of(s.kernels.begin(), s.kernels.end(), [](const auto &k) { return k->sent; }))
+    return {};
   std::string out = "{\"version\":1";
+  if (delta && s.cleared)
+    out += ",\"reset\":true";
   put_key(out, "now");
   put_number(out, std::chrono::duration<double, std::micro>(
                       std::chrono::steady_clock::now() - s.epoch)
@@ -894,13 +970,19 @@ std::string trace_json(State &s) {
   out += std::to_string(s.dropped_events);
   put_key(out, "kernels");
   out += '[';
-  for (size_t i = 0; i < s.kernels.size(); i++) {
-    if (i)
+  bool first = true;
+  for (const auto &kernel : s.kernels) {
+    if (delta && kernel->sent)
+      continue;
+    if (!first)
       out += ',';
-    s.kernels[i]->write(out);
+    first = false;
+    kernel->write(out);
+    if (delta)
+      kernel->sent = true;
   }
   out += ']';
-  if (!s.profile.empty()) {
+  if (with_profile) {
     put_key(out, "profile");
     out += '[';
     for (size_t i = 0; i < s.profile.size(); i++) {
@@ -933,9 +1015,9 @@ std::string trace_json(State &s) {
   }
   put_key(out, "events");
   out += '[';
-  for (size_t i = 0; i < s.events.size(); i++) {
+  for (size_t i = first_event; i < s.events.size(); i++) {
     const Event &e = s.events[i];
-    out += i ? ",{\"cat\":" : "{\"cat\":";
+    out += i > first_event ? ",{\"cat\":" : "{\"cat\":";
     put_string(out, e.category);
     put_key(out, "lane");
     put_string(out, e.lane);
@@ -968,6 +1050,11 @@ std::string trace_json(State &s) {
     out += '}';
   }
   out += "]}";
+  if (delta) {
+    s.sent_events = s.events.size();
+    s.profile_sent = true;
+    s.cleared = false;
+  }
   return out;
 }
 
@@ -992,33 +1079,34 @@ std::string page_of(const std::string &json, std::string_view source) {
 
 namespace {
 
-// What a relay lists for a trace: its counts, the program's file and its first
-// top-level entries, titled as the viewer titles them. Empty if the trace
-// cannot be read.
-std::string summary_of(const std::string &trace) try {
-  const json::Value root = json::parse(trace);
-  const json::Value *kernels = root.find("kernels");
-  const json::Value *events = root.find("events");
-  if (!kernels || !kernels->is(json::Value::Kind::Array))
-    return {};
+void RunSummary::add(const std::string &chunk) try {
+  const json::Value root = json::parse(chunk);
+  if (const json::Value *reset = root.find("reset"); reset && reset->boolean)
+    *this = {};
+  if (const json::Value *list = root.find("events"); list)
+    events += list->items.size();
+  const json::Value *list = root.find("kernels");
+  if (!list || !list->is(json::Value::Kind::Array))
+    return;
   auto text = [](const json::Value &object, std::string_view key) {
     const json::Value *value = object.find(key);
     return value && value->is(json::Value::Kind::String) ? value->text : std::string();
   };
   constexpr size_t listed = 8;
-  std::string program, entries;
-  size_t roots = 0;
-  for (const json::Value &k : kernels->items) {
+  for (const json::Value &k : list->items) {
+    // A kernel is sent again once it is compiled, and only then names the
+    // line that compiled it, such as "train.cpp:12".
     if (program.empty())
       if (const json::Value *sources = k.find("compiled_sources");
           sources && sources->is(json::Value::Kind::Array))
         for (const json::Value &source : sources->items) {
-          // "train.cpp:12" names the line that compiled the kernel.
           program = source.text.substr(0, source.text.rfind(':'));
           if (!program.empty())
             break;
         }
-    if (k.find("parent") || ++roots > listed)
+    const json::Value *id = k.find("id");
+    const long long number = id ? static_cast<long long>(id->number) : 0;
+    if (!kernels.insert(number).second || k.find("parent") || ++roots > listed)
       continue;
     std::string scope = text(k, "scope"), name = text(k, "name"), title;
     if (!scope.empty()) {
@@ -1032,36 +1120,121 @@ std::string summary_of(const std::string &trace) try {
           title += (i ? "," : "") + std::to_string(static_cast<long long>(shape->items[i].number));
       title += "]";
     }
-    const json::Value *id = k.find("id");
     entries += entries.empty() ? "" : ",";
-    entries += "{\"id\":" + std::to_string(id ? static_cast<long long>(id->number) : 0) +
-               ",\"title\":" + json::quote(title) + ",\"backend\":" +
-               json::quote(text(k, "backend")) + "}";
+    entries += "{\"id\":" + std::to_string(number) + ",\"title\":" + json::quote(title) +
+               ",\"backend\":" + json::quote(text(k, "backend")) + "}";
   }
-  return "{\"kernels\":" + std::to_string(kernels->items.size()) + ",\"events\":" +
-         std::to_string(events ? events->items.size() : 0) + ",\"roots\":" +
-         std::to_string(roots) + ",\"program\":" + json::quote(program) +
-         ",\"entries\":[" + entries + "]}";
 } catch (const std::exception &) {
-  return {};
+  // An unreadable chunk only leaves the list without its details.
+}
+
+std::string RunSummary::json() const {
+  return "{\"kernels\":" + std::to_string(kernels.size()) + ",\"events\":" +
+         std::to_string(events) + ",\"roots\":" + std::to_string(roots) + ",\"program\":" +
+         json::quote(program) + ",\"entries\":[" + entries + "]}";
+}
+
+void announce(std::string_view how, const std::string &what, const std::string &base,
+              const std::string &code) {
+  std::cerr << "viz: " << how << " " << what << "; open " << base << "/" << code
+            << "\n     or enter " << code << " at " << base << "/\n";
+}
+
+// Sends the chunks the relay lacks, oldest first, starting the run with the
+// first of them. Throws as the relay calls do, with the unsent chunks kept.
+void send_pending(Live &live) {
+  while (!live.pending.empty()) {
+    if (!live.open) {
+      live.run = relay_begin(live.base, live.pending.front(), live.summary.json(), true);
+      live.open = true;
+      std::cerr << "viz: live at " << live.base << "/" << live.run.code << "\n     or enter "
+                << live.run.code << " at " << live.base << "/" << std::endl;
+    } else {
+      relay_append(live.base, live.run, live.pending.front(), live.summary.json(), false);
+    }
+    live.pending.pop_front();
+  }
+}
+
+// The live run's thread: every few seconds, sends what was recorded since.
+void stream(State &s, Live &live) {
+  using namespace std::chrono;
+  auto pause = milliseconds(1000);
+  auto last_sent = steady_clock::now();
+  for (;;) {
+    {
+      std::unique_lock lock(live.mutex);
+      if (live.wake.wait_for(lock, pause, [&live] { return live.stop; }))
+        return;
+    }
+    const auto started = steady_clock::now();
+    try {
+      if (std::string chunk = trace_json(s, true); !chunk.empty()) {
+        live.summary.add(chunk);
+        live.pending.push_back(std::move(chunk));
+      }
+      if (!live.pending.empty()) {
+        send_pending(live);
+        last_sent = started;
+      } else if (live.open && started - last_sent > seconds(10)) {
+        // The relay takes a run that goes quiet for 30 seconds as stopped.
+        relay_append(live.base, live.run, {}, {}, false);
+        last_sent = started;
+      }
+      live.warned = false;
+    } catch (const RelayRefused &e) {
+      std::cerr << e.what() << "\nviz: live viewing ended; the whole trace uploads at exit"
+                << std::endl;
+      live.failed = true;
+      return;
+    } catch (const std::exception &e) {
+      if (!live.warned)
+        std::cerr << e.what() << "\nviz: live viewing will resume when the relay answers"
+                  << std::endl;
+      live.warned = true;
+    }
+    // Recording waits on the trace's lock while a chunk is written, so a
+    // large or slow chunk makes the next one wait longer.
+    pause = std::clamp(duration_cast<milliseconds>(10 * (steady_clock::now() - started)),
+                       milliseconds(2000), milliseconds(30000));
+  }
+}
+
+// Ends the live run with what was recorded last. False if the relay does not
+// hold the whole run, which then uploads as a new one.
+bool finish_live(State &s, const std::string &what) {
+  std::unique_ptr<Live> live = std::move(s.live);
+  live->halt();
+  if (live->failed || (!live->open && live->pending.empty()))
+    return false;
+  try {
+    if (std::string chunk = trace_json(s, true); !chunk.empty()) {
+      live->summary.add(chunk);
+      live->pending.push_back(std::move(chunk));
+    }
+    send_pending(*live);
+    relay_append(live->base, live->run, {}, live->summary.json(), true);
+    announce("uploaded", what, live->base, live->run.code);
+    return true;
+  } catch (const std::exception &e) {
+    std::cerr << e.what() << "\n";
+    return false;
+  }
 }
 
 // Uploads to VIZ_RELAY when it is set, and otherwise serves here until the
 // process is stopped. A failed upload saves the page so the run is not lost.
 void publish(const std::string &json, const std::string &what, int port,
              bool browser) {
-  const char *relay = std::getenv("VIZ_RELAY");
-  if (!relay || !*relay) {
+  const std::string base = relay_setting();
+  if (base.empty()) {
     serve_http(page_of(json, "local"), json, port, browser, what);
     return;
   }
-  std::string base = relay;
-  while (base.ends_with('/'))
-    base.pop_back();
   try {
-    std::string code = upload_trace(base, json, summary_of(json));
-    std::cerr << "viz: uploaded " << what << "; open " << base << "/" << code
-              << "\n     or enter " << code << " at " << base << "/\n";
+    RunSummary summary;
+    summary.add(json);
+    announce("uploaded", what, base, relay_begin(base, json, summary.json(), false).code);
   } catch (const std::exception &e) {
     std::cerr << e.what() << "\n";
     std::random_device random;
@@ -1089,14 +1262,15 @@ void write_trace(State &s, const std::filesystem::path &path) {
 }
 
 void serve_trace(State &s, int port, bool browser) {
-  std::string json = trace_json(s);
   std::string what;
   {
     std::lock_guard lock(s.mutex);
     what = std::to_string(s.kernels.size()) + " kernels and " +
            std::to_string(s.events.size()) + " events";
   }
-  publish(json, what, port, browser);
+  if (s.live && finish_live(s, what))
+    return;
+  publish(trace_json(s), what, port, browser);
 }
 
 State::~State() {
@@ -1160,6 +1334,9 @@ void clear() {
   s.events.clear();
   s.profile.clear();
   s.dropped_kernels = s.dropped_events = 0;
+  s.sent_events = 0;
+  s.profile_sent = true;
+  s.cleared = true;
 }
 
 Scope::Scope(std::string name) : active(enabled()) {
@@ -1370,6 +1547,7 @@ void compiled(const GeneratedKernel &kernel, std::uint64_t id,
         if ((*it)->id == kernel.viz_id) {
           (*it)->compiled_ids.push_back(id);
           (*it)->compiled_sources.emplace_back(source);
+          (*it)->sent = false;
           return;
         }
       return; // dropped or cleared
@@ -1400,6 +1578,7 @@ void profiled(std::vector<ProfileRow> rows) {
   State &s = state();
   std::lock_guard lock(s.mutex);
   s.profile = std::move(rows);
+  s.profile_sent = false;
 }
 
 void serve_saved(const std::string &json) {

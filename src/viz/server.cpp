@@ -11,8 +11,8 @@
 #include <chrono>
 #include <cstdio>
 #include <cstdlib>
-#include <deque>
 #include <iostream>
+#include <list>
 #include <memory>
 #include <mutex>
 #include <random>
@@ -340,20 +340,36 @@ Summary parse_summary(const std::string &text) try {
   return {};
 }
 
+// How long a live run may go without a chunk before it counts as stopped.
+// Senders add an empty chunk at least every 10 seconds.
+constexpr auto relay_quiet = std::chrono::seconds(30);
+
+// A run: the chunks of its trace in the order they arrived, each a JSON
+// object with '<' escaped. A live run takes more chunks from whoever holds
+// its token, until that sender says it is done.
 struct Stored {
-  std::string code;
-  std::shared_ptr<const std::string> page;
-  std::chrono::steady_clock::time_point stored;
-  size_t trace_bytes = 0;
+  std::string code, token;
+  std::vector<std::shared_ptr<const std::string>> chunks;
+  size_t bytes = 0;
+  bool done = true;
+  std::chrono::steady_clock::time_point updated;
   std::string peer;
   Summary summary;
+
+  // "stopped" is a live run whose sender went quiet without ending it, as
+  // after a crash.
+  const char *state(std::chrono::steady_clock::time_point now) const {
+    return done ? "done" : now - updated < relay_quiet ? "live" : "stopped";
+  }
 };
 
-// Traces in upload order, so the oldest go first when they expire or space
-// runs out.
+enum class Appended { Ok, Unknown, Forbidden, Finished, OutOfOrder, TooLarge };
+
+// Runs in upload order, so the oldest go first when space runs out. A list,
+// so dropping one run leaves references to the others valid.
 struct Store {
   std::mutex mutex;
-  std::deque<Stored> traces;
+  std::list<Stored> traces;
   size_t bytes = 0;
   size_t max_bytes = 0;
   bool listed = true; // the page at / shows every run
@@ -361,20 +377,39 @@ struct Store {
 
   void expire() {
     auto now = std::chrono::steady_clock::now();
-    while (!traces.empty() && now - traces.front().stored > relay_lifetime)
-      drop_oldest();
+    for (auto it = traces.begin(); it != traces.end();)
+      if (now - it->updated > relay_lifetime) {
+        bytes -= it->bytes;
+        it = traces.erase(it);
+      } else {
+        ++it;
+      }
   }
-  void drop_oldest() {
-    bytes -= traces.front().page->size();
-    traces.pop_front();
+  // Drops the oldest runs other than keep until extra more bytes fit.
+  bool make_room(size_t extra, const Stored *keep) {
+    while (bytes + extra > max_bytes) {
+      auto oldest = std::find_if(traces.begin(), traces.end(),
+                                 [keep](const Stored &t) { return &t != keep; });
+      if (oldest == traces.end())
+        return false;
+      bytes -= oldest->bytes;
+      traces.erase(oldest);
+    }
+    return true;
   }
-  std::shared_ptr<const std::string> find(const std::string &code) {
+  Stored *locate(const std::string &code) {
+    for (Stored &trace : traces)
+      if (trace.code == code)
+        return &trace;
+    return nullptr;
+  }
+  bool find(const std::string &code, Stored &out) {
     std::lock_guard lock(mutex);
     expire();
-    for (const auto &trace : traces)
-      if (trace.code == code)
-        return trace.page;
-    return nullptr;
+    const Stored *trace = locate(code);
+    if (trace)
+      out = *trace;
+    return trace != nullptr;
   }
   // Newest first.
   std::vector<Stored> list() {
@@ -382,27 +417,75 @@ struct Store {
     expire();
     return {traces.rbegin(), traces.rend()};
   }
-  std::string add(Stored trace) {
+  // Stores a run that holds its first chunk and returns it with its code,
+  // and its token if it is live.
+  Stored add(Stored trace) {
     std::lock_guard lock(mutex);
     expire();
-    while (!traces.empty() && bytes + trace.page->size() > max_bytes)
-      drop_oldest();
-    std::string code;
+    make_room(trace.bytes, nullptr);
     do {
       std::string raw;
       std::uniform_int_distribution<size_t> pick(0, code_alphabet.size() - 1);
       for (size_t i = 0; i < code_length; i++)
         raw += code_alphabet[pick(random)];
-      code = canonical_code(raw);
-    } while (std::any_of(traces.begin(), traces.end(),
-                         [&](const Stored &t) { return t.code == code; }));
-    bytes += trace.page->size();
-    trace.code = code;
-    trace.stored = std::chrono::steady_clock::now();
-    traces.push_back(std::move(trace));
-    return code;
+      trace.code = canonical_code(raw);
+    } while (locate(trace.code));
+    if (!trace.done) {
+      std::random_device device;
+      char word[9];
+      for (int i = 0; i < 4; i++) {
+        std::snprintf(word, sizeof word, "%08x", static_cast<unsigned>(device()));
+        trace.token += word;
+      }
+    }
+    trace.updated = std::chrono::steady_clock::now();
+    bytes += trace.bytes;
+    traces.push_back(trace);
+    return trace;
+  }
+  // Adds chunk number seq (null for none, which only shows the sender is
+  // alive) to a live run. A chunk the run already holds is accepted again
+  // without being stored, so a sender may repeat one whose answer it lost.
+  Appended append(const std::string &code, const std::string &token, size_t seq,
+                  std::shared_ptr<const std::string> chunk, const Summary *summary, bool done) {
+    std::lock_guard lock(mutex);
+    expire();
+    Stored *trace = locate(code);
+    if (!trace)
+      return Appended::Unknown;
+    if (trace->token.empty() || trace->token != token)
+      return Appended::Forbidden;
+    if (trace->done)
+      return Appended::Finished;
+    if (chunk && seq > trace->chunks.size())
+      return Appended::OutOfOrder;
+    if (chunk && seq == trace->chunks.size()) {
+      if (!make_room(chunk->size(), trace))
+        return Appended::TooLarge;
+      bytes += chunk->size();
+      trace->bytes += chunk->size();
+      trace->chunks.push_back(std::move(chunk));
+    }
+    if (summary)
+      trace->summary = *summary;
+    trace->done = done;
+    trace->updated = std::chrono::steady_clock::now();
+    return Appended::Ok;
   }
 };
+
+// What a viewer needs of a run from chunk `from` on: its state and chunks.
+std::string chunks_json(const Stored &run, size_t from) {
+  std::string out = "{\"state\":\"";
+  out += run.state(std::chrono::steady_clock::now());
+  out += "\",\"chunks\":[";
+  for (size_t i = from; i < run.chunks.size(); i++) {
+    if (i > from)
+      out += ',';
+    out += *run.chunks[i];
+  }
+  return out + "]}";
+}
 
 std::string html_escape(std::string_view text) {
   std::string out;
@@ -448,13 +531,17 @@ std::string run_row(const Stored &run, std::chrono::steady_clock::time_point now
   std::string title = !summary.program.empty()   ? summary.program
                       : !summary.entries.empty() ? summary.entries.front().title
                                                  : "Trace";
+  const std::string state = run.state(now);
   std::string row = "<li class=\"run\"><a class=\"run-main\" href=\"" + run.code +
-                    "\"><span class=\"run-title\">" + html_escape(title) +
-                    "</span><code class=\"run-code\">" + run.code + "</code></a>\n<div class=\"run-meta\">";
+                    "\"><span class=\"run-title\">" + html_escape(title) + "</span>";
+  if (state != "done")
+    row += "<span class=\"state " + state + "\">" + state + "</span>";
+  row += "<code class=\"run-code\">" + run.code + "</code></a>\n<div class=\"run-meta\">";
   if (summary.known)
     row += plural(summary.kernels, "kernel") + " &middot; " + plural(summary.events, "event") +
            " &middot; ";
-  row += size_text(run.trace_bytes) + " &middot; " + age_text(now - run.stored) + " &middot; from " +
+  row += size_text(run.bytes) + " &middot; " +
+         (state == "live" ? "running now" : age_text(now - run.updated)) + " &middot; from " +
          html_escape(run.peer) + "</div>\n";
   if (!summary.entries.empty()) {
     row += "<div class=\"chips\">";
@@ -484,14 +571,14 @@ std::string landing_page(Store &store, std::string_view message) {
 :root { color-scheme: light dark; --page: #f9f9f7; --surface-1: #fcfcfb; --surface-2: #f3f2ee;
   --surface-3: #e7e6e0; --text-1: #0b0b0b; --text-2: #52514e; --text-3: #6f6e69;
   --border: rgba(11, 11, 11, 0.10); --border-strong: rgba(11, 11, 11, 0.22);
-  --wash: rgba(11, 11, 11, 0.04); --s1: #2a78d6; --critical: #d03b3b;
+  --wash: rgba(11, 11, 11, 0.04); --s1: #2a78d6; --live: #12855c; --critical: #d03b3b;
   --sans: system-ui, -apple-system, "Segoe UI", sans-serif;
   --mono: ui-monospace, "Cascadia Mono", "SF Mono", Consolas, Menlo, monospace; }
 @media (prefers-color-scheme: dark) { :root { --page: #0d0d0d; --surface-1: #1a1a19;
   --surface-2: #222221; --surface-3: #2e2e2c; --text-1: #f0efec; --text-2: #c3c2b7;
   --text-3: #93928b; --border: rgba(255, 255, 255, 0.10);
   --border-strong: rgba(255, 255, 255, 0.24); --wash: rgba(255, 255, 255, 0.05);
-  --s1: #3987e5; --critical: #e66767; } }
+  --s1: #3987e5; --live: #2fbf8a; --critical: #e66767; } }
 * { box-sizing: border-box; }
 html, body { min-height: 100%; margin: 0; }
 body { background: var(--page); color: var(--text-1); font: 13px/1.45 var(--sans); }
@@ -536,10 +623,19 @@ ul { list-style: none; margin: 0; padding: 0; display: grid; gap: 8px; }
 .run { padding: 12px 16px 13px; background: var(--surface-1); border: 1px solid var(--border);
   border-radius: 12px; }
 .run:hover { border-color: var(--border-strong); }
-.run-main { display: flex; align-items: baseline; justify-content: space-between; gap: 12px;
+.run-main { display: flex; align-items: baseline; gap: 10px;
   color: inherit; text-decoration: none; }
-.run-title { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
-  font-size: 15px; font-weight: 650; }
+.run-title { flex: 0 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis;
+  white-space: nowrap; font-size: 15px; font-weight: 650; }
+.run-code { margin-left: auto; }
+.state { flex: none; display: inline-flex; align-items: center; gap: 5px; align-self: center;
+  padding: 0 8px; border-radius: 999px; font-size: 11px; font-weight: 650; letter-spacing: .4px;
+  line-height: 18px; text-transform: uppercase; color: var(--text-3); background: var(--surface-2); }
+.state::before { content: ""; width: 6px; height: 6px; border-radius: 50%; background: currentColor; }
+.state.live { color: var(--live); background: color-mix(in srgb, var(--live) 13%, transparent); }
+.state.live::before { animation: pulse 1.6s ease-in-out infinite; }
+@keyframes pulse { 50% { opacity: .25; } }
+@media (prefers-reduced-motion: reduce) { .state.live::before { animation: none; } }
 .run-main:hover .run-title { text-decoration: underline; text-underline-offset: 3px; }
 .run-code { flex: none; padding: 1px 8px; border-radius: 999px; color: var(--s1);
   background: color-mix(in srgb, var(--s1) 11%, transparent); font-weight: 600; letter-spacing: .5px; }
@@ -578,7 +674,7 @@ ul { list-style: none; margin: 0; padding: 0; display: grid; gap: 8px; }
   std::vector<Stored> runs = store.list();
   size_t bytes = 0;
   for (const Stored &run : runs)
-    bytes += run.page->size();
+    bytes += run.bytes;
   page += "<div class=\"runs-head\"><h2>Runs</h2><span class=\"usage\">";
   if (!runs.empty())
     page += plural(runs.size(), "run") + " &middot; " + size_text(bytes) + " of " +
@@ -610,7 +706,7 @@ setInterval(async () => {
     const fresh = new DOMParser().parseFromString(await response.text(), 'text/html').getElementById('runs');
     if (fresh) document.getElementById('runs').replaceWith(fresh);
   } catch {}
-}, 10000);
+}, 5000);
 </script>
 </body></html>
 )";
@@ -642,6 +738,52 @@ std::string query_value(std::string_view query, std::string_view key) {
   return {};
 }
 
+// Reads a POST's body of at most max_bytes into body. Answers the sender and
+// returns false when it has no length or is too large.
+bool read_body(socket_t client, const Request &request, size_t max_bytes, std::string &body) {
+  std::string length = header(request, "Content-Length");
+  if (length.empty() || length.find_first_not_of("0123456789") != std::string::npos ||
+      length.size() > 15) {
+    respond(client, "411 Length Required", "text/plain", "Content-Length required\n", false);
+    return false;
+  }
+  size_t size = std::stoull(length);
+  char buffer[65536];
+  if (size > max_bytes) {
+    respond(client, "413 Content Too Large", "text/plain",
+            "the trace is larger than this relay keeps (--max-mb)\n", false);
+    // Closing with the upload unread would reset the connection before the
+    // sender reads why.
+    size_t left = size - std::min(size, request.data.size() - request.body_at);
+    int got;
+    while (left > 0 && (got = static_cast<int>(recv(client, buffer, sizeof buffer, 0))) > 0)
+      left -= std::min(left, static_cast<size_t>(got));
+    return false;
+  }
+  body = request.data.substr(request.body_at);
+  while (body.size() < size) {
+    int got = static_cast<int>(recv(client, buffer, sizeof buffer, 0));
+    if (got <= 0)
+      return false;
+    body.append(buffer, static_cast<size_t>(got));
+  }
+  body.resize(size);
+  return true;
+}
+
+// Outside its strings, JSON has no '<', and inside them < reads the
+// same, so an upload cannot close the viewer's script element.
+std::shared_ptr<const std::string> escaped_chunk(const std::string &json) {
+  auto safe = std::make_shared<std::string>();
+  safe->reserve(json.size());
+  for (char c : json)
+    if (c == '<')
+      *safe += "\\u003c";
+    else
+      *safe += c;
+  return safe;
+}
+
 void handle_relay(socket_t client, Store &store, const std::string &peer) {
   set_timeout(client, 60);
   Request request;
@@ -649,53 +791,65 @@ void handle_relay(socket_t client, Store &store, const std::string &peer) {
     return;
   bool head = request.method == "HEAD";
   const std::string html = "text/html; charset=utf-8";
-  if (request.method == "POST" && request.path == "/traces") {
-    std::string length = header(request, "Content-Length");
-    if (length.empty() || length.find_first_not_of("0123456789") != std::string::npos ||
-        length.size() > 15) {
-      respond(client, "411 Length Required", "text/plain", "Content-Length required\n", false);
+  constexpr std::string_view traces = "/traces";
+  if (request.method == "POST" && request.path == traces) {
+    std::string json;
+    if (!read_body(client, request, store.max_bytes, json))
       return;
-    }
-    size_t size = std::stoull(length);
-    if (size > store.max_bytes) {
-      respond(client, "413 Content Too Large", "text/plain",
-              "the trace is larger than this relay keeps (--max-mb)\n", false);
-      // Closing with the upload unread would reset the connection before the
-      // sender reads why.
-      size_t left = size - std::min(size, request.data.size() - request.body_at);
-      char buffer[65536];
-      int got;
-      while (left > 0 && (got = static_cast<int>(recv(client, buffer, sizeof buffer, 0))) > 0)
-        left -= std::min(left, static_cast<size_t>(got));
-      return;
-    }
-    std::string json = request.data.substr(request.body_at);
-    char buffer[65536];
-    while (json.size() < size) {
-      int got = static_cast<int>(recv(client, buffer, sizeof buffer, 0));
-      if (got <= 0)
-        return;
-      json.append(buffer, static_cast<size_t>(got));
-    }
-    json.resize(size);
-    // Outside its strings, JSON has no '<', and inside them < reads the
-    // same, so an upload cannot close the viewer's script element.
-    std::string safe;
-    safe.reserve(json.size());
-    for (char c : json)
-      if (c == '<')
-        safe += "\\u003c";
-      else
-        safe += c;
     Stored trace;
-    trace.page = std::make_shared<const std::string>(page_of(safe, "remote"));
-    trace.trace_bytes = size;
+    trace.chunks.push_back(escaped_chunk(json));
+    trace.bytes = trace.chunks.front()->size();
+    trace.done = header(request, "X-Viz-Live") != "1";
     trace.peer = peer;
     trace.summary = parse_summary(header(request, "X-Viz-Summary"));
-    std::string code = store.add(std::move(trace));
-    std::cerr << "relay: stored " << code << " (" << (size + 1023) / 1024 << " KiB) from "
-              << peer << std::endl;
-    respond(client, "201 Created", "text/plain", code + "\n", false);
+    trace = store.add(std::move(trace));
+    std::cerr << "relay: " << (trace.done ? "stored " : "live ") << trace.code << " ("
+              << (json.size() + 1023) / 1024 << " KiB) from " << peer << std::endl;
+    respond(client, "201 Created", "text/plain",
+            trace.code + (trace.done ? "" : " " + trace.token) + "\n", false);
+  } else if (request.method == "POST" && request.path.starts_with(traces) &&
+             request.path.size() > traces.size() && request.path[traces.size()] == '/') {
+    std::string json;
+    if (!read_body(client, request, store.max_bytes, json))
+      return;
+    std::string code = canonical_code(request.path.substr(traces.size() + 1));
+    std::string number = header(request, "X-Viz-Seq");
+    bool numbered = !number.empty() && number.size() <= 15 &&
+                    number.find_first_not_of("0123456789") == std::string::npos;
+    if (!json.empty() && !numbered) {
+      respond(client, "400 Bad Request", "text/plain", "a chunk needs X-Viz-Seq\n", false);
+      return;
+    }
+    std::string said = header(request, "X-Viz-Summary");
+    Summary summary = parse_summary(said);
+    bool done = header(request, "X-Viz-Done") == "1";
+    Appended result =
+        store.append(code, header(request, "X-Viz-Token"), numbered ? std::stoull(number) : 0,
+                     json.empty() ? nullptr : escaped_chunk(json), said.empty() ? nullptr : &summary,
+                     done);
+    switch (result) {
+    case Appended::Ok:
+      if (done)
+        std::cerr << "relay: finished " << code << std::endl;
+      respond(client, "200 OK", "text/plain", "ok\n", false);
+      break;
+    case Appended::Unknown:
+      respond(client, "404 Not Found", "text/plain", "the relay no longer has this run\n", false);
+      break;
+    case Appended::Forbidden:
+      respond(client, "403 Forbidden", "text/plain", "wrong token for this run\n", false);
+      break;
+    case Appended::Finished:
+      respond(client, "409 Conflict", "text/plain", "this run has ended\n", false);
+      break;
+    case Appended::OutOfOrder:
+      respond(client, "409 Conflict", "text/plain", "a chunk before this one is missing\n", false);
+      break;
+    case Appended::TooLarge:
+      respond(client, "413 Content Too Large", "text/plain",
+              "the run is larger than this relay keeps (--max-mb)\n", false);
+      break;
+    }
   } else if (request.method != "GET" && !head) {
     respond(client, "405 Method Not Allowed", "text/plain", "GET, HEAD or POST /traces\n", head);
   } else if (request.path == "/" || request.path == "/index.html") {
@@ -710,19 +864,33 @@ void handle_relay(socket_t client, Store &store, const std::string &peer) {
     else
       respond(client, "303 See Other", "text/plain", "", head, "Location: " + code + "\r\n");
   } else {
-    std::string typed = request.path.substr(1);
-    std::string code = canonical_code(typed);
-    auto page = code.empty() ? nullptr : store.find(code);
-    if (page)
-      respond(client, "200 OK", html, *page, head);
-    else if (code.empty())
+    // /CODE is the viewer; /CODE/chunks?from=N is what a viewer of a live
+    // run asks for, to add the chunks it does not have yet.
+    std::string_view rest = std::string_view(request.path).substr(1);
+    size_t slash = rest.find('/');
+    std::string code = canonical_code(rest.substr(0, slash));
+    std::string_view part = slash == std::string_view::npos ? "" : rest.substr(slash + 1);
+    Stored run;
+    bool found = !code.empty() && (slash == std::string_view::npos || part == "chunks") &&
+                 store.find(code, run);
+    if (found && part == "chunks") {
+      std::string from = query_value(request.query, "from");
+      bool valid_from = !from.empty() && from.size() <= 15 &&
+                        from.find_first_not_of("0123456789") == std::string::npos;
+      size_t first = std::min(valid_from ? static_cast<size_t>(std::stoull(from)) : 0,
+                              run.chunks.size());
+      respond(client, "200 OK", "application/json", chunks_json(run, first), head);
+    } else if (found) {
+      respond(client, "200 OK", html, page_of(chunks_json(run, 0), "remote"), head);
+    } else if (code.empty() || slash != std::string_view::npos) {
       respond(client, "404 Not Found", "text/plain", "not found\n", head);
-    else
+    } else {
       respond(client, "404 Not Found", html,
               landing_page(store, "No trace has code " + code +
-                           ". Traces stay 24 hours, until the relay restarts or "
-                           "newer ones need the space."),
+                                      ". Traces stay 24 hours, until the relay restarts or "
+                                      "newer ones need the space."),
               head);
+    }
   }
 }
 
@@ -873,11 +1041,21 @@ void serve_relay(const std::string &host, int port, size_t max_bytes, bool liste
   }
 }
 
-std::string upload_trace(const std::string &url, const std::string &json,
-                         const std::string &summary) {
+namespace {
+
+struct Answer {
+  int status = 0;
+  std::string text; // the first line of the body
+};
+
+// POSTs body to the relay at url (http://host[:port][/path]) plus suffix.
+// Throws std::runtime_error when the relay cannot be reached or does not
+// answer; what it answers is the caller's to judge.
+Answer relay_post(const std::string &url, const std::string &suffix, const std::string &headers,
+                  const std::string &body) {
   constexpr std::string_view scheme = "http://";
   if (!url.starts_with(scheme))
-    throw std::runtime_error("viz: VIZ_RELAY must be an http:// URL, not '" + url + "'");
+    throw RelayRefused("viz: VIZ_RELAY must be an http:// URL, not '" + url + "'");
   std::string rest = url.substr(scheme.size());
   std::string authority = rest.substr(0, rest.find('/'));
   std::string path = rest.substr(authority.size());
@@ -893,18 +1071,16 @@ std::string upload_trace(const std::string &url, const std::string &json,
   if (host.size() > 1 && host.front() == '[' && host.back() == ']')
     host = host.substr(1, host.size() - 2);
   if (host.empty())
-    throw std::runtime_error("viz: VIZ_RELAY has no host: '" + url + "'");
+    throw RelayRefused("viz: VIZ_RELAY has no host: '" + url + "'");
 
   start_sockets();
   socket_t s = connect_to(host, port, 10);
   set_timeout(s, 120);
-  std::string request = "POST " + path + "/traces HTTP/1.0\r\nHost: " + authority +
+  std::string request = "POST " + path + suffix + " HTTP/1.0\r\nHost: " + authority +
                         "\r\nContent-Type: application/json\r\nContent-Length: " +
-                        std::to_string(json.size()) + "\r\nConnection: close\r\n";
-  if (!summary.empty())
-    request += "X-Viz-Summary: " + summary + "\r\n";
-  request += "\r\n";
-  bool sent = send_all(s, request) && send_all(s, json);
+                        std::to_string(body.size()) + "\r\nConnection: close\r\n" + headers +
+                        "\r\n";
+  bool sent = send_all(s, request) && send_all(s, body);
   std::string response;
   char buffer[4096];
   int got;
@@ -915,21 +1091,59 @@ std::string upload_trace(const std::string &url, const std::string &json,
   if (response.empty())
     throw std::runtime_error(sent ? "viz: the relay at " + url + " did not answer"
                                   : "viz: the relay at " + url + " closed the connection");
+  Answer answer;
   std::string_view status(response);
   status = status.substr(0, status.find("\r\n"));
-  size_t body = response.find("\r\n\r\n");
-  std::string_view text =
-      body == std::string::npos ? std::string_view{} : std::string_view(response).substr(body + 4);
-  text = text.substr(0, text.find('\n'));
-  if (status.find(" 201 ") == std::string_view::npos) {
-    throw std::runtime_error("viz: the relay at " + url + " answered " +
-                             std::string(status.substr(std::min(status.find(' ') + 1, status.size()))) +
-                             (text.empty() ? "" : ": " + std::string(text)));
+  size_t space = status.find(' ');
+  if (space != std::string_view::npos)
+    answer.status = std::atoi(std::string(status.substr(space + 1, 3)).c_str());
+  size_t at = response.find("\r\n\r\n");
+  if (at != std::string::npos) {
+    std::string_view text = std::string_view(response).substr(at + 4);
+    answer.text = text.substr(0, text.find('\n'));
   }
-  std::string code = canonical_code(text);
-  if (code.empty())
-    throw std::runtime_error("viz: the relay at " + url + " sent no code");
-  return code;
+  return answer;
+}
+
+std::string refusal(const std::string &url, const Answer &answer) {
+  return "viz: the relay at " + url + " answered " + std::to_string(answer.status) +
+         (answer.text.empty() ? "" : ": " + answer.text);
+}
+
+} // namespace
+
+RelayRun relay_begin(const std::string &url, const std::string &chunk,
+                     const std::string &summary, bool live) {
+  std::string headers = live ? "X-Viz-Live: 1\r\n" : "";
+  if (!summary.empty())
+    headers += "X-Viz-Summary: " + summary + "\r\n";
+  Answer answer = relay_post(url, "/traces", headers, chunk);
+  if (answer.status != 201)
+    throw RelayRefused(refusal(url, answer));
+  RelayRun run;
+  run.code = canonical_code(std::string_view(answer.text).substr(0, answer.text.find(' ')));
+  if (live && answer.text.find(' ') != std::string::npos)
+    run.token = answer.text.substr(answer.text.find(' ') + 1);
+  if (run.code.empty() || (live && run.token.empty()))
+    throw RelayRefused("viz: the relay at " + url + " sent no code");
+  run.sent = 1;
+  return run;
+}
+
+void relay_append(const std::string &url, RelayRun &run, const std::string &chunk,
+                  const std::string &summary, bool done) {
+  std::string headers = "X-Viz-Token: " + run.token + "\r\n";
+  if (!chunk.empty())
+    headers += "X-Viz-Seq: " + std::to_string(run.sent) + "\r\n";
+  if (done)
+    headers += "X-Viz-Done: 1\r\n";
+  if (!summary.empty())
+    headers += "X-Viz-Summary: " + summary + "\r\n";
+  Answer answer = relay_post(url, "/traces/" + run.code, headers, chunk);
+  if (answer.status != 200)
+    throw RelayRefused(refusal(url, answer));
+  if (!chunk.empty())
+    run.sent++;
 }
 
 } // namespace viz

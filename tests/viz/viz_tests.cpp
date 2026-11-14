@@ -2,18 +2,21 @@
 // Usage: intellect_viz_tests --out DIR [--work-root DIR --cc CC]
 //        intellect_viz_tests --exit-serve   (run with VIZ=1)
 //        intellect_viz_tests --serve        (calls viz::serve())
+//        intellect_viz_tests --live GATE    (run with VIZ=1 and VIZ_RELAY)
 // With --cc it also compiles and runs a kernel, so the trace has run events.
 #include "intellect.hpp"
 #include "compiler/program_plan.hpp"
 #include "viz/trace.hpp"
 #include <algorithm>
 #include <bit>
+#include <chrono>
 #include <cstdio>
 #include <filesystem>
 #include <fstream>
 #include <limits>
 #include <sstream>
 #include <string>
+#include <thread>
 
 namespace fs = std::filesystem;
 
@@ -57,6 +60,15 @@ int main(int argc, char **argv) {
   if (argc == 2 && std::string(argv[1]) == "--exit-serve") {
     generate(two_const_folds());
     return viz::enabled() ? 0 : 1;
+  }
+  // A live run: one kernel, then a second once the file GATE exists, so the
+  // test can look at the relay while the run is still going.
+  if (argc == 3 && std::string(argv[1]) == "--live") {
+    generate(two_const_folds());
+    for (int i = 0; i < 1200 && !fs::exists(argv[2]); i++)
+      std::this_thread::sleep_for(std::chrono::milliseconds(50));
+    generate(two_const_folds());
+    return viz::enabled() && fs::exists(argv[2]) ? 0 : 1;
   }
   if (argc == 2 && std::string(argv[1]) == "--serve") {
     viz::enable();
