@@ -328,8 +328,9 @@ struct Entry {
 // does not check it against the trace.
 struct Summary {
   bool known = false;
-  size_t kernels = 0, events = 0, roots = 0;
-  std::string program;
+  size_t kernels = 0, events = 0, roots = 0, seconds = 0;
+  std::string program, command, commit, branch, device;
+  bool finished = false;
   std::vector<Entry> entries;
 };
 
@@ -346,12 +347,21 @@ Summary parse_summary(const std::string &text) try {
   };
   auto string = [](const json::Value &object, std::string_view key) {
     const json::Value *value = object.find(key);
-    return value && value->is(json::Value::Kind::String) ? clip(value->text, 80) : std::string();
+    return value && value->is(json::Value::Kind::String)
+               ? clip(value->text, key == "command" ? 240 : 80)
+               : std::string();
   };
   summary.kernels = count("kernels");
   summary.events = count("events");
   summary.roots = count("roots");
+  summary.seconds = count("seconds");
   summary.program = string(root, "program");
+  summary.command = string(root, "command");
+  summary.commit = string(root, "commit");
+  summary.branch = string(root, "branch");
+  summary.device = string(root, "device");
+  if (const json::Value *finished = root.find("finished"); finished)
+    summary.finished = finished->boolean;
   if (const json::Value *entries = root.find("entries");
       entries && entries->is(json::Value::Kind::Array))
     for (const json::Value &item : entries->items) {
@@ -805,6 +815,15 @@ std::string age_text(long long seconds) {
 // One run in the list: a link to its viewer, what it holds, what the page
 // can do to it, and a link to each of its first kernels. Links are relative,
 // so a path prefix still works.
+// "42 s", "3 min 5 s" or "2 h 10 min".
+std::string duration_text(size_t seconds) {
+  if (seconds < 60)
+    return std::to_string(seconds) + " s";
+  if (seconds < 3600)
+    return std::to_string(seconds / 60) + " min " + std::to_string(seconds % 60) + " s";
+  return std::to_string(seconds / 3600) + " h " + std::to_string(seconds % 3600 / 60) + " min";
+}
+
 std::string run_row(const Run &run, std::chrono::steady_clock::time_point now, long long clock) {
   const Summary &summary = run.summary;
   std::string title = !run.name.empty()          ? run.name
@@ -825,13 +844,29 @@ std::string run_row(const Run &run, std::chrono::steady_clock::time_point now, l
   if (summary.known)
     row += plural(summary.kernels, "kernel") + " &middot; " + plural(summary.events, "event") +
            " &middot; ";
+  if (summary.known && state != "live")
+    row += (summary.finished ? "took " : "ran ") + duration_text(summary.seconds) + " &middot; ";
   row += size_text(run.bytes()) + " &middot; " +
-         (state == "live" ? "running now" : age_text(clock - run.updated)) + " &middot; from " +
-         html_escape(run.peer) + "</span><span class=\"run-actions\">";
+         (state == "live" ? "running for " + duration_text(summary.seconds)
+                          : age_text(clock - run.updated)) +
+         " &middot; from " + html_escape(run.peer) + "</span><span class=\"run-actions\">";
   row += run.pinned ? "<button type=\"button\" data-do=\"unpin\">Unpin</button>"
                     : "<button type=\"button\" data-do=\"pin\">Pin</button>";
   row += "<button type=\"button\" data-do=\"rename\">Rename</button>"
          "<button type=\"button\" data-do=\"delete\">Delete</button></span></div>\n";
+  // What tells this run from another of the same program: its command line,
+  // the commit it ran from and its device.
+  std::string detail = summary.command.empty() ? "" : "<code>" + html_escape(summary.command) + "</code>";
+  auto more = [&detail](const std::string &text) {
+    if (!text.empty())
+      detail += (detail.empty() ? "" : " &middot; ") + text;
+  };
+  more(summary.commit.empty() ? html_escape(summary.branch)
+                              : html_escape(summary.commit.substr(0, 8)) +
+                                    (summary.branch.empty() ? "" : " on " + html_escape(summary.branch)));
+  more(html_escape(summary.device));
+  if (!detail.empty())
+    row += "<div class=\"run-detail\">" + detail + "</div>\n";
   if (!summary.entries.empty()) {
     row += "<div class=\"chips\">";
     for (const Entry &entry : summary.entries) {
@@ -931,6 +966,9 @@ ul { list-style: none; margin: 0; padding: 0; display: grid; gap: 8px; }
 .run-meta { display: flex; align-items: baseline; gap: 12px; margin-top: 2px; color: var(--text-3);
   font-size: 12px; font-variant-numeric: tabular-nums; }
 .run-meta > :first-child { flex: 1; min-width: 0; }
+.run-detail { margin-top: 3px; color: var(--text-3); font-size: 12px; overflow: hidden;
+  text-overflow: ellipsis; white-space: nowrap; }
+.run-detail code { color: var(--text-2); }
 .state.pinned::before { content: none; }
 .failed { color: var(--critical); }
 .run-actions, .confirm { flex: none; display: inline-flex; align-items: baseline; gap: 2px;

@@ -195,14 +195,20 @@ def check_upload(cli, exe):
         check(trace is not None and trace["note"] == hostile["note"], "escaping keeps the text")
         # That upload sent no summary; the next one sends markup in its summary.
         summary = {"kernels": 2, "events": 3, "roots": 1, "program": "<script>window.pwned=2</script>",
+                   "command": "intellect <i>x</i>.cpp", "commit": "<u>0123456", "branch": "<s>main",
+                   "device": "<em>GPU</em>", "seconds": 125, "finished": True,
                    "entries": [{"id": 7, "title": "<b>bold</b>", "backend": "C"}]}
         _, summarized = post(relay.url + "/traces", b"{}", {"X-Viz-Summary": json.dumps(summary)})
         _, _, page = get(relay.url + "/")
         check(f'href="{code}"' in page, "a run uploaded without a summary is listed by its code")
         check(f'href="{summarized}#k=7"' in page and "2 kernels &middot; 3 events" in page,
               "the relay lists what the summary says")
-        check("window.pwned=2" not in page.replace("&lt;script&gt;window.pwned=2", "") and "<b>bold</b>" not in page,
+        check("window.pwned=2" not in page.replace("&lt;script&gt;window.pwned=2", "") and "<b>bold</b>" not in page
+              and not any(tag in page for tag in ("<i>", "<u>", "<s>", "<em>")),
               "a summary cannot inject markup into the list")
+        check("<code>intellect &lt;i&gt;x&lt;/i&gt;.cpp</code> &middot; &lt;u&gt;01234 on &lt;s&gt;main &middot; &lt;em&gt;GPU&lt;/em&gt;" in page
+              and "took 2 min 5 s &middot;" in page,
+              "the list shows a run's command line, commit, branch, device and how long it took")
 
         # viz::serve() returns after uploading, and VIZ=1 does not upload again.
         result = run_exit_upload(exe, relay.url, "--serve")
@@ -313,6 +319,8 @@ def check_live_run(cli, exe):
               f"the relay has the run's metrics so far: {so_far['metrics']}")
         check(so_far.get("run", {}).get("command") == "intellect train.cpp --viz" and "ended" not in so_far.get("run", {}),
               f"a live run has its details and has not ended: {so_far.get('run')}")
+        check("<code>intellect train.cpp --viz</code>" in get(relay.url + "/")[2],
+              "the list shows the live run's command line")
         listing = get(relay.url + "/")[2]
         check('class="state live"' in listing and "1 kernel &middot;" in listing,
               "the list shows the live run with what it has so far")
