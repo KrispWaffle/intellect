@@ -2,6 +2,7 @@
 #define VIZ_HPP
 
 #include <filesystem>
+#include <span>
 #include <string>
 #include <string_view>
 
@@ -38,6 +39,15 @@ void clear();
 // "loss", or "loss 2" and so on for further steps compiled in one program.
 // Costs one flag check when tracing is off.
 void metric(std::string_view name, double value);
+// Checks values, such as a layer's weights or gradients: records their lowest,
+// highest and mean, and how many are not finite, under name. The viewer's
+// Metrics tab lists each name, and when it first held a value not finite.
+// One pass over values; free when tracing is off.
+void check(std::string_view name, std::span<const float> values);
+// Checks every kernel's output after each run, and each stage's of a CPU
+// program, the same way, as VIZ_CHECK=1 does. The viewer then names the first
+// kernel whose output was not finite. Costs a pass over each output.
+void check_values(bool on = true);
 // Records a setting of this run, such as a learning rate or a batch size. The
 // viewer lists it with the run's details. A name keeps its latest value.
 void param(std::string_view name, std::string_view value);

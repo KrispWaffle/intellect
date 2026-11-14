@@ -39,6 +39,7 @@ adjust it:
 | --- | --- |
 | `VIZ_PORT` | Port to try first (default 8000). If it is taken, the next free one of the following 19 is used; `0` lets the system pick. |
 | `VIZ_BROWSER=0` | Do not open a browser; visit the printed URL yourself. |
+| `VIZ_CHECK=1` | Also check every kernel's and CPU stage's output for values that are not finite; see [checked values](#checked-values). |
 | `VIZ_RELAY` | Send the trace to this [relay](#view-from-another-computer), such as `http://relay-host:8800` or `https://relay.example.com`, instead of serving it: [live](#live-runs) while the program runs, and complete when it exits. |
 | `VIZ_RELAY_KEY` | The key of a relay that [asks for one](#access-and-https). |
 | `VIZ_PATH` | Write the page to this file and exit instead of serving. A path ending in `.json` writes the raw trace, which the viewer's **Open trace** button (or drag and drop) can load later. |
@@ -444,6 +445,36 @@ are read through NVML, the library NVIDIA's driver installs, and are numbered
 as it numbers them. A program that enables tracing with `viz::enable()`
 instead of `VIZ=1` is not sampled.
 
+### Checked values
+
+When a loss turns NaN, the question is which kernel produced the first value
+that was not finite. Run with `VIZ_CHECK=1` beside `VIZ=1`, or call
+`viz::check_values()`, and the trace checks every kernel's output after each
+run, and each stage's output of a CPU program: its lowest, highest and mean,
+and how many of its values are not finite.
+
+```sh
+VIZ_CHECK=1 intellect train.cpp --viz
+```
+
+The Metrics tab then has a **Checked values** table, with the outputs that
+held a value not finite first, in the order they first did. The first row is
+where it began, and the page's summary line names it too. A kernel with such
+an output is marked **not finite** in the kernel list, and its details give
+its output's range.
+
+`viz::check` does the same for values the program chooses, such as a
+layer's weights after each step, whether or not `VIZ_CHECK` is set:
+
+```cpp
+viz::check("layer 1 weights", l1->values());
+```
+
+Each check is one pass over the values, so `VIZ_CHECK=1` slows a program by
+about as much as reading every output once more. On CUDA, only what a kernel
+or program hands back to the host is checked: the stages of a CUDA program
+keep their outputs on the device.
+
 ### Compare two runs
 
 To see what a change did, compare the run after it with the run before:
@@ -496,6 +527,8 @@ step, so reloading keeps your place.
 - On, each event, each training step call and each `viz::metric` call takes
   the trace's lock to add itself to its summary.
 - With `VIZ=1`, one more thread wakes each second to sample memory and GPUs.
+- `VIZ_CHECK=1` reads every kernel and CPU stage output once more after it is
+  written. At most 4,096 outputs and names are kept.
 - `intellect profile FILE` is a separate aggregate report of actual execution.
   It does not use the viewer's event log, so these event limits do not
   truncate its call counts or the Hotspots ranking. See

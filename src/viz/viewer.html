@@ -123,7 +123,7 @@ header {
 #summary { color: var(--text-2); flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .actions { display: flex; gap: 6px; }
 
-main { min-height: 0; }
+main { min-height: 0; min-width: 0; }
 #kernels-view { display: grid; grid-template-columns: 290px minmax(0, 1fr) 380px; }
 #kernels-view[hidden], #profiler-view[hidden], #prof-switch[hidden], #timeline-view[hidden], #hotspots-view[hidden] { display: none; }
 
@@ -267,7 +267,8 @@ tr.clickable:hover td, tr.on td { background: var(--wash); }
 .tile .value { font-size: 18px; font-weight: 600; }
 /* metrics */
 #metrics-view { overflow-y: auto; padding: 12px 14px 28px; }
-#metrics-view[hidden], #tab-metrics[hidden], #compare-view[hidden], #tab-compare[hidden] { display: none; }
+#metrics-view[hidden], #tab-metrics[hidden], #compare-view[hidden], #tab-compare[hidden], .metric-table[hidden] { display: none; }
+.metric-table h3 { margin-top: 2px; }
 /* compare */
 #compare-view { overflow-y: auto; padding: 12px 14px 28px; }
 #compare-body { max-width: 1280px; }
@@ -374,6 +375,7 @@ body.dragging::after { content: "Drop a trace .json or viewer .html"; position: 
     <span id="metrics-note"></span>
   </div>
   <div class="metric-grid" id="metric-charts"></div>
+  <div class="metric-table" id="metric-values" hidden></div>
   <div class="metric-table" id="metric-table"></div>
 </main>
 
@@ -611,6 +613,19 @@ function prepare(trace) {
     const rate = s.kind === 'loss' && rateOf(s);
     if (rate) trace.series.push(rate);
   }
+  // Checked values: a kernel's output after each run, or what the program
+  // checked under a name. firstBad is the first of them to hold a value that
+  // was not finite, which is where to look when a loss turns NaN.
+  trace.values = trace.values || [];
+  trace.firstBad = null;
+  for (const v of trace.values) {
+    const k = v.kernel ? trace.byId.get(String(v.kernel)) : null;
+    v.label = k ? `#${k.id} ${k.title}` : v.name || `kernel #${v.kernel}`;
+    v.k = k || null;
+    if (k) k.values = v;
+    if (v.first_bad && (!trace.firstBad || v.first_bad.ts < trace.firstBad.first_bad.ts)) trace.firstBad = v;
+  }
+  for (const v of trace.values) if (v.bad && v.k) (v.k.parentEntry || v.k).badValues = true;
   const timeOf = c => trace.profile.length ? c.profileTotal : c.runCount ? c.runTotal : null;
   for (const root of trace.roots) {
     if (!root.children) continue;
@@ -819,7 +834,7 @@ function rollupsOf(events) {
 // A relay hands out a run's trace in chunks. Each holds what was recorded
 // since the one before, laid out as a trace.
 function mergeChunk(trace, chunk) {
-  if (chunk.reset) { trace.kernels = []; trace.events = []; for (const key of ['profile', 'metrics', 'rollups', 'bin_us']) delete trace[key]; }
+  if (chunk.reset) { trace.kernels = []; trace.events = []; for (const key of ['profile', 'metrics', 'rollups', 'bin_us', 'values']) delete trace[key]; }
   for (const key of ['version', 'now', 'run', 'dropped_kernels', 'dropped_events', 'dropped_metrics', 'event_count', 'profile'])
     if (key in chunk) trace[key] = chunk[key];
   if (chunk.rollups) {
@@ -848,6 +863,12 @@ function mergeChunk(trace, chunk) {
     else at.set(k.id, trace.kernels.push(k) - 1);
   }
   for (const e of chunk.events || []) trace.events.push(e);
+  for (const v of chunk.values || []) {
+    // A checked output or name, as it stands now.
+    trace.values = trace.values || [];
+    const at = trace.values.findIndex(old => old.kernel === v.kernel && old.name === v.name);
+    if (at < 0) trace.values.push(v); else trace.values[at] = v;
+  }
   for (const [name, m] of Object.entries(chunk.metrics || {})) {
     // A metric's buckets from `from` on. A new stride is the whole metric.
     trace.metrics = trace.metrics || {};
@@ -886,7 +907,7 @@ const step = () => kernel() && kernel().steps[S.step];
 function readHash() {
   const p = new URLSearchParams(location.hash.slice(1));
   const tab = p.get('tab');
-  if (tab === 'kernels' || tab === 'profiler' || (tab === 'metrics' && T.series.length)) S.tab = tab;
+  if (tab === 'kernels' || tab === 'profiler' || (tab === 'metrics' && hasMetrics())) S.tab = tab;
   else if (!tab && T.profile.length) S.tab = 'profiler';
   prof.view = p.get('view') === 'hotspots' && T.profile.length ? 'hotspots' : 'timeline';
   const k = T.byId.get(p.get('k'));
@@ -1002,6 +1023,7 @@ function renderSidebar() {
         h('span', { class: 'kid', text: '#' + k.id }),
         h('span', { class: 'ktitle', text: k.title }),
         k.status !== 'ok' ? h('span', { class: 'pill failed', text: k.status }) : null,
+        k.badValues ? h('span', { class: 'pill failed', title: 'An output of this kernel, or of one of its stages, held a value that was not finite', text: 'not finite' }) : null,
         k.profileTotal != null ? h('span', { class: 'pill time', title: 'Profiled time', text: fmtUs(k.profileTotal) }) : null,
         k === family ? h('span', { class: 'ktoggle', title: open ? 'Close' : 'Open', text: open ? '▾' : '▸' }) : null),
       k.path ? h('div', { class: 'ksub', text: k.path }) : null,
@@ -1808,6 +1830,7 @@ function kernelCard(k) {
     pairs.push(['Runs', `${k.runCount.toLocaleString()} · total ${fmtUs(k.runTotal)} · mean ${fmtUs(k.runMean)}`]);
     if (k.gpuExec != null) pairs.push(['GPU execution', fmtMs(k.gpuExec)]);
   }
+  if (k.values) pairs.push(['Output values', valuesText(k.values)]);
   if (k.error) pairs.push(['Note', k.error]);
   box.append(kv(pairs));
   if (k.parentEntry) box.append(siblingsCard(k));
@@ -2507,6 +2530,8 @@ function renderHotspots() {
 // ---------------------------------------------------------------- metrics
 // One chart per training metric: its values against its steps.
 const metrics = { log: false, charts: [] };
+// The Metrics tab holds a run's metrics and its checked values.
+const hasMetrics = () => T.series.length > 0 || T.values.length > 0;
 const METRIC_PAD = { left: 56, right: 14, top: 8, bottom: 24 };
 
 function fmtMetric(v) {
@@ -2562,12 +2587,35 @@ function renderMetrics() {
     [...(groups.length > 1 ? [h('div', { class: 'metric-section', text: title })] : []), ...charts.map(c => c.card)]));
   // The same numbers without hovering.
   const cell = v => h('td', { class: 'num', text: v });
+  renderValues();
+  $('#metric-table').hidden = !T.series.length;
   $('#metric-table').replaceChildren(table(
     ['Metric', { label: 'Points', num: true }, { label: 'First', num: true }, { label: 'Last', num: true }, { label: 'Lowest', num: true }, { label: 'Highest', num: true }],
     T.series.map(s => h('tr', {}, h('td', { text: s.name }), cell(s.steps.toLocaleString()),
       cell(fmtMetric(s.first)), cell(fmtMetric(s.last)),
       cell(fmtMetric(s.minAt < 0 ? null : s.min)), cell(fmtMetric(s.minAt < 0 ? null : s.max))))));
   metrics.charts.forEach(drawMetric);
+}
+
+// The checked values, those that held something not finite first, in the
+// order they first did: the first row is where it began.
+function renderValues() {
+  const box = $('#metric-values');
+  box.hidden = !T.values.length;
+  if (!T.values.length) return;
+  const rows = [...T.values].sort((a, b) => (a.first_bad ? a.first_bad.ts : Infinity) - (b.first_bad ? b.first_bad.ts : Infinity));
+  const bad = rows.filter(v => v.bad).length;
+  const cell = text => h('td', { class: 'num', text });
+  box.replaceChildren(h('h3', { text: 'Checked values' }),
+    h('p', { class: 'para', text: T.firstBad
+      ? `${bad.toLocaleString()} of the ${rows.length.toLocaleString()} outputs and names checked held values that were not finite. The first was ${T.firstBad.label}, in its check ${T.firstBad.first_bad.check.toLocaleString()} at ${fmtUs(T.firstBad.first_bad.ts)}.`
+      : `Every value was finite in all ${rows.length.toLocaleString()} of the outputs and names checked.` }),
+    table(['What', { label: 'Checks', num: true }, { label: 'Lowest', num: true }, { label: 'Highest', num: true }, { label: 'Latest mean', num: true },
+      { label: 'Not finite', num: true }, { label: 'First in check', num: true }, { label: 'At', num: true }],
+      rows.slice(0, 500).map(v => h('tr', {}, h('td', {}, v.k ? h('button', { class: 'link', text: v.label, onclick: () => openKernel(v.k) }) : v.label),
+        cell(v.checks.toLocaleString()), ...[v.min, v.max, v.mean].map(n => cell(n == null ? '–' : fmtMetric(n))),
+        cell(v.bad ? v.bad.toLocaleString() : '0'), cell(v.first_bad ? v.first_bad.check.toLocaleString() : '–'), cell(v.first_bad ? fmtUs(v.first_bad.ts) : '–')))),
+    ...(rows.length > 500 ? [h('p', { class: 'para', text: `The first 500 of ${rows.length}.` })] : []));
 }
 
 // Draws a chart's metric, and under it the same metric of the other run of a
@@ -2904,8 +2952,8 @@ function renderCompare() {
 
 function switchTab(tab) {
   // The Metrics tab exists only for a trace with metrics.
-  $('#tab-metrics').hidden = !T.series.length;
-  if (tab === 'metrics' && !T.series.length) tab = 'kernels';
+  $('#tab-metrics').hidden = !hasMetrics();
+  if (tab === 'metrics' && !hasMetrics()) tab = 'kernels';
   S.tab = tab;
   $('#tab-compare').hidden = !other.trace;
   if (tab === 'compare' && !other.trace) tab = 'kernels';
@@ -2962,10 +3010,18 @@ function showRun() {
   $('#run-close').focus();
 }
 
+// What a check found: the range and latest mean of the finite values, and
+// how many were not finite and since when.
+function valuesText(v) {
+  const range = v.min == null ? 'no finite value' : `${fmtMetric(v.min)} to ${fmtMetric(v.max)} · mean ${fmtMetric(v.mean)}`;
+  return v.bad ? `${range} · ${v.bad.toLocaleString()} not finite, first in check ${v.first_bad.check.toLocaleString()} at ${fmtUs(v.first_bad.ts)}` : range;
+}
+
 function summaryText() {
   const parts = [plural(T.recorded, 'kernel'), plural(T.event_count, 'event')];
   if (T.dropped_kernels) parts.push(`${T.dropped_kernels} kernels dropped`);
   if (T.dropped_events) parts.push(`${T.dropped_events} events dropped`);
+  if (T.firstBad) parts.push(`first value not finite: ${T.firstBad.label}`);
   return parts.join(' · ');
 }
 
@@ -3052,7 +3108,7 @@ function refreshLive() {
   $('#summary').textContent = summaryText();
   renderSidebar();
   if (same) renderDetails(); else renderStep();
-  $('#tab-metrics').hidden = !T.series.length;
+  $('#tab-metrics').hidden = !hasMetrics();
   $('#run-info').hidden = !T.run;
   if (S.tab === 'profiler') renderProfiler();
   else if (S.tab === 'metrics') renderMetrics();

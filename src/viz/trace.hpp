@@ -4,6 +4,7 @@
 // Recording hooks for generate() and Kernel; not part of intellect.hpp.
 #include "compiler/kernel.hpp"
 #include "viz/viz.hpp"
+#include <span>
 #include <cstdint>
 #include <memory>
 #include <string>
@@ -63,6 +64,11 @@ struct ProfileRow {
 };
 // Replaces the trace's profile, which the viewer's Hotspots view ranks.
 void profiled(std::vector<ProfileRow> rows);
+
+// True while outputs are checked: tracing is on with VIZ_CHECK=1 or
+// viz::check_values(). check_output then records a kernel's output values.
+bool checking();
+void check_output(std::uint64_t kernel, std::span<const float> values);
 
 // Notes a fact about the run for the viewer's run details. group is "devices"
 // (a profiler lane and the hardware behind it), "compilers" (a backend and

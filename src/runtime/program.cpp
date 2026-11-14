@@ -169,8 +169,13 @@ struct NativeProgram {
           if (binding.role != BufferRole::Scratch)
             arguments[index][binding.argument_index] = storage(id);
         }
-        viz::Span span("run", stage.kernel.viz_id, "CPU");
-        module->run(index, arguments[index].data());
+        {
+          viz::Span span("run", stage.kernel.viz_id, "CPU");
+          module->run(index, arguments[index].data());
+        }
+        if (viz::checking() && output != no_value && storage(output))
+          viz::check_output(stage.kernel.viz_id,
+                            {storage(output), static_cast<size_t>(checked_numel(plan.values[output].shape))});
         initialized[output] = true;
       }
       ready = true;

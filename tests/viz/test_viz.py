@@ -138,6 +138,27 @@ def check_run(run, args):
         check(run.get("compilers", {}).get("C") == args.cc, f"the compiler the JIT ran is named: {run.get('compilers')}")
 
 
+def check_values(trace, args):
+    """viz::check under a name, and with --cc every stage's output of two training steps (viz_tests.cpp)."""
+    values = trace.get("values", [])
+    named = [v for v in values if v.get("name") == "some values"]
+    check(len(named) == 1 and {k: named[0].get(k) for k in ("checks", "bad", "min", "max", "mean")} ==
+          {"checks": 2, "bad": 2, "min": -4, "max": 3, "mean": -2} and named[0].get("first_bad", {}).get("check") == 1,
+          f"a named check keeps its range, its latest mean and when it first was not finite: {named}")
+    outputs = [v for v in values if "kernel" in v]
+    if not args.cc:
+        check(not outputs, "kernel outputs are checked only when asked")
+        return
+    names = {k["id"]: k["name"] for k in trace["kernels"]}
+    check(outputs and all(v["kernel"] in names and v["checks"] == 3 for v in outputs),
+          f"each stage's output is checked at each of its three runs: {[(names.get(v['kernel']), v['checks']) for v in outputs]}")
+    bad = sorted((v for v in outputs if v["bad"]), key=lambda v: v["first_bad"]["ts"])
+    fine = [v for v in outputs if not v["bad"]]
+    check(fine and all(v["min"] <= v["mean"] <= v["max"] for v in fine), "finite outputs have a range around their mean")
+    check(bad and "_log_" in names[bad[0]["kernel"]] and bad[0]["first_bad"]["check"] == 2,
+          f"the first output that is not finite is the log stage's, at its second run: {[names[v['kernel']] for v in bad]}")
+
+
 def series_key(e):
     return (e["cat"], e["lane"], e.get("kernel", 0), e.get("label", ""))
 
@@ -409,8 +430,9 @@ def main():
         losses = [v for _, v in metrics.get("loss", {}).get("points", [])]
         check(len(losses) == 3 and all(abs(a - b) < 1e-4 for a, b in zip(losses, [5, 3.2, 2.048])),
               f"a training step records its loss at each call: {losses}")
-    check(sorted(metrics) == (["accuracy", "loss", "tiny"] if args.cc else ["accuracy", "tiny"]),
+    check(sorted(metrics) == (["accuracy", "loss", "loss 2", "tiny"] if args.cc else ["accuracy", "tiny"]),
           f"one series per metric name: {sorted(metrics)}")
+    check_values(json.loads((out / "metrics.json").read_text(encoding="utf-8")), args)
 
     check_rollups(trace)
     check_run(trace.get("run", {}), args)

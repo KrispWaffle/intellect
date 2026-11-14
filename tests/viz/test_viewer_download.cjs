@@ -206,6 +206,18 @@ async function download(expected) {
     [['…', 5], [' ', 'f'], ['-', 'g'], ['+', 'X'], [' ', 'h']], 'a diff keeps its changes, the lines around them, and how many it left out');
   assert.deepEqual([changeText(90, 100), changeText(110, 100), changeText(100, 100), changeText(5, 0), changeText(null, 100)],
     ['▼ 10.0%', '▲ 10.0%', 'same', '–', '–']);
+  // Checked values: a chunk brings an entry as it stands; the first to hold a value not finite is where it began.
+  const checked = [
+    { kernels: [{ id: 1, name: 'mul', steps: [], compiled_ids: [] }, { id: 2, name: 'log', steps: [], compiled_ids: [] }], events: [],
+      values: [{ kernel: 1, checks: 1, bad: 0, min: 1, max: 2, mean: 1.5 }, { name: 'weights', checks: 1, bad: 0, min: 0, max: 1, mean: 0.5 }] },
+    { values: [{ kernel: 1, checks: 3, bad: 4, min: -8, max: 2, mean: -3, first_bad: { check: 3, ts: 900 } },
+      { kernel: 2, checks: 2, bad: 4, first_bad: { check: 2, ts: 500 } }] },
+  ].reduce(mergeChunk, { kernels: [], events: [] });
+  assert.deepEqual(JSON.parse(JSON.stringify(checked.values.map(v => [v.kernel || v.name, v.checks, v.bad]))), [[1, 3, 4], ['weights', 1, 0], [2, 2, 4]]);
+  load(JSON.parse(JSON.stringify(checked)));
+  const seen = vm.runInContext('T', context);
+  assert.deepEqual([seen.firstBad.label, seen.kernels[0].badValues, seen.kernels[1].badValues, seen.kernels[1].values.checks],
+    ['#2 log', true, true, 2], 'the log kernel was first, though the mul kernel is listed first');
   // Run details: a chunk replaces them whole, and the run's end reads from them and the relay's state.
   assert.equal(elements['#run-info'].hidden, true, 'a trace without run details has no Run button');
   const started = { started: 1794634849, command: 'intellect train.cpp --viz', host: 'box', commit: 'feae785b0c647323999b961b4e0c5c15b74362ed',

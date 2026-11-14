@@ -285,10 +285,25 @@ int main(int argc, char **argv) {
         auto w = tensor({2}, {1, 2});
         nn::SGD optim({w}, 0.1f);
         auto step = optim.compile(sum(w * w), options);
+        viz::check_values(true);
         const float losses[]{step(), step(), step()};
         check(std::abs(losses[0] - 5.0f) < 1e-4f && std::abs(losses[2] - 2.048f) < 1e-4f,
               "the traced training step computes");
+        // A step that goes wrong: at 5.0 the weights turn negative after one
+        // update, and the logarithm of a negative number is NaN. The log
+        // stage is then the first whose output is not finite.
+        auto bad = tensor({4}, {1, 2, 3, 4});
+        nn::SGD diverging({bad}, 5.0f);
+        auto scaled = bad * tensor(2.0f);
+        auto wrong = diverging.compile(sum(log(scaled) * scaled), options);
+        const float went[]{wrong(), wrong(), wrong()};
+        check(std::isfinite(went[0]) && std::isnan(went[1]), "the diverging step turns NaN at its second call");
+        viz::check_values(false);
       }
+      const std::vector<float> some{1, std::numeric_limits<float>::quiet_NaN(), 3,
+                                    std::numeric_limits<float>::infinity()};
+      viz::check("some values", some);
+      viz::check("some values", std::vector<float>{-4, 0});
       viz::save(out / "metrics.json");
       viz::clear();
       viz::save(out / "cleared.json");

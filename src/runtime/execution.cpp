@@ -297,13 +297,16 @@ void Kernel::run_into(std::span<float> output) const {
   self.traced_run([&] {
     std::visit([&](const auto &e) { e.run_into(output); }, self.executor);
   });
+  viz::check_output(self.viz_id, output);
 }
 
 std::vector<float> Kernel::run() const {
   const Impl &self = checked();
-  return self.traced_run([&] {
+  std::vector<float> output = self.traced_run([&] {
     return std::visit([](const auto &e) { return e.run(); }, self.executor);
   });
+  viz::check_output(self.viz_id, output);
+  return output;
 }
 
 const CudaJitKernel &Kernel::cuda() const {
