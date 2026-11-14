@@ -1,6 +1,8 @@
 #include "backends/cuda/device.hpp"
 #include "backends/cuda/jit.hpp"
 #include "backends/cuda/runtime_internal.hpp"
+#include "viz/trace.hpp"
+#include "viz/viz.hpp"
 #include <algorithm>
 #include <atomic>
 #include <limits>
@@ -154,6 +156,9 @@ ContextOperation::ContextOperation(std::shared_ptr<ContextState> state, bool cle
     test::record_call(test::DriverCall::ContextCreate);
 #endif
     check(cuda_detail::create_context(&owner->context, 0, owner->device), "cuCtxCreate", owner.get());
+    // The run's details name the hardware behind each profiler lane.
+    if (char name[256]{}; viz::enabled() && cuDeviceGetName(name, sizeof name, owner->device) == CUDA_SUCCESS)
+      viz::run_detail("devices", "CUDA device " + std::to_string(owner->ordinal), name);
   } else {
 #ifdef INTELLECT_CUDA_TEST_HOOKS
     test::record_call(test::DriverCall::ContextPush);

@@ -38,6 +38,10 @@ void clear();
 // "loss", or "loss 2" and so on for further steps compiled in one program.
 // Costs one flag check when tracing is off.
 void metric(std::string_view name, double value);
+// Records a setting of this run, such as a learning rate or a batch size. The
+// viewer lists it with the run's details. A name keeps its latest value.
+void param(std::string_view name, std::string_view value);
+void param(std::string_view name, double value);
 
 // Labels the kernels generated while it is alive and records its lifetime on
 // the profiler timeline. Nested scopes on one thread join with '/'.

@@ -64,6 +64,12 @@ struct ProfileRow {
 // Replaces the trace's profile, which the viewer's Hotspots view ranks.
 void profiled(std::vector<ProfileRow> rows);
 
+// Notes a fact about the run for the viewer's run details. group is "devices"
+// (a profiler lane and the hardware behind it), "compilers" (a backend and
+// the compiler it ran) or "params". A key keeps its latest value. Costs one
+// flag check when tracing is off.
+void run_detail(std::string_view group, std::string_view key, std::string_view value);
+
 // Records a training step's loss as a metric when tracing is on. series is
 // the step's own, initially empty: its first recorded call names its curve
 // "loss", or "loss 2" and so on when other steps already have one, so two

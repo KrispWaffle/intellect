@@ -307,9 +307,12 @@ th.sortable:hover { color: var(--text-1); }
 #tooltip .big { font-weight: 650; font-size: 13px; }
 #tooltip .muted { color: var(--text-2); }
 #tooltip .mono { overflow-wrap: anywhere; }
-#overlay { position: fixed; inset: 0; background: rgba(0,0,0,.45); display: grid; place-items: center; z-index: 20; }
-#overlay[hidden] { display: none; }
-#overlay .panel { background: var(--surface-1); border: 1px solid var(--border-strong); border-radius: 10px; padding: 16px 20px; width: min(520px, 92vw); }
+#overlay, #run-overlay { position: fixed; inset: 0; background: rgba(0,0,0,.45); display: grid; place-items: center; z-index: 20; }
+#overlay[hidden], #run-overlay[hidden], #run-info[hidden] { display: none; }
+#overlay .panel, #run-overlay .panel { background: var(--surface-1); border: 1px solid var(--border-strong); border-radius: 10px; padding: 16px 20px; width: min(520px, 92vw); }
+#run-overlay .panel { width: min(680px, 92vw); max-height: 88vh; overflow-y: auto; }
+#run-overlay dd { overflow-wrap: anywhere; }
+#run-overlay h3 { margin: 14px 0 4px; }
 kbd { font: 11px var(--mono); border: 1px solid var(--border-strong); border-bottom-width: 2px; border-radius: 4px; padding: 0 5px; background: var(--surface-2); }
 body.dragging::after { content: "Drop a trace .json or viewer .html"; position: fixed; inset: 12px; border: 2px dashed var(--text-2); border-radius: 12px; display: grid; place-items: center; font-size: 18px; background: color-mix(in srgb, var(--page) 80%, transparent); z-index: 30; }
 </style>
@@ -326,6 +329,7 @@ body.dragging::after { content: "Drop a trace .json or viewer .html"; position: 
   <div id="summary"></div>
   <div class="actions">
     <label class="btn" title="Open a trace .json or a saved viewer .html">Open trace<input id="file" type="file" accept=".json,.html,.htm" hidden></label>
+    <button class="btn" id="run-info" title="The command, commit, devices and settings of this run" hidden>Run</button>
     <button class="btn" id="download" title="Download this viewer and trace as a self-contained HTML file" disabled>Download</button>
     <button class="btn" id="theme" title="Switch between automatic, light and dark themes">Theme: auto</button>
     <button class="btn" id="help" title="Keyboard shortcuts (?)">?</button>
@@ -377,6 +381,13 @@ body.dragging::after { content: "Drop a trace .json or viewer .html"; position: 
 </main>
 
 <div id="tooltip" hidden></div>
+<div id="run-overlay" hidden>
+  <div class="panel" role="dialog" aria-label="Run details">
+    <h2>Run details</h2>
+    <div id="run-details"></div>
+    <div style="text-align:right;margin-top:12px"><button class="btn" id="run-close">Close</button></div>
+  </div>
+</div>
 <div id="overlay" hidden>
   <div class="panel" role="dialog" aria-label="Keyboard shortcuts">
     <h2>Keyboard shortcuts</h2>
@@ -752,7 +763,7 @@ function rollupsOf(events) {
 // since the one before, laid out as a trace.
 function mergeChunk(trace, chunk) {
   if (chunk.reset) { trace.kernels = []; trace.events = []; for (const key of ['profile', 'metrics', 'rollups', 'bin_us']) delete trace[key]; }
-  for (const key of ['version', 'now', 'dropped_kernels', 'dropped_events', 'dropped_metrics', 'event_count', 'profile'])
+  for (const key of ['version', 'now', 'run', 'dropped_kernels', 'dropped_events', 'dropped_metrics', 'event_count', 'profile'])
     if (key in chunk) trace[key] = chunk[key];
   if (chunk.rollups) {
     // A chunk brings each changed rollup's numbers as they are now, and its
@@ -2635,6 +2646,33 @@ function applyTheme() {
 }
 media.addEventListener('change', applyTheme);
 
+// What the recorder noted about the run, as label and value pairs: its
+// command, when it started and how it ended, where it ran and from which
+// commit, and the devices and compilers it used.
+function runFacts(trace, state) {
+  const run = trace.run;
+  if (!run) return [];
+  const ended = run.ended === 'finished' ? 'finished' : state === 'live' ? 'still running'
+    : state === 'stopped' ? 'stopped without finishing' : 'not finished when this was saved';
+  const facts = [['Command', run.command], ['Started', new Date(run.started * 1000).toLocaleString()],
+    ['Duration', trace.now != null ? `${fmtUs(trace.now)} · ${ended}` : ended],
+    ['Host', run.host], ['Directory', run.directory],
+    ['Commit', run.commit ? run.commit.slice(0, 12) + (run.branch ? ` on ${run.branch}` : '') : run.branch],
+    ['intellect', [run.version, run.built_with && `built with ${run.built_with}`].filter(Boolean).join(' · ')]];
+  for (const [lane, name] of Object.entries(run.devices || {})) facts.push([lane, name]);
+  for (const [backend, path] of Object.entries(run.compilers || {})) facts.push([`${backend} compiler`, path]);
+  return facts.filter(([, value]) => value);
+}
+
+function showRun() {
+  const box = $('#run-details');
+  box.replaceChildren(kv(runFacts(T, live.state)));
+  const params = Object.entries(T.run.params || {});
+  if (params.length) box.append(h('h3', { text: 'Settings' }), kv(params));
+  $('#run-overlay').hidden = false;
+  $('#run-close').focus();
+}
+
 function summaryText() {
   const parts = [plural(T.recorded, 'kernel'), plural(T.event_count, 'event')];
   if (T.dropped_kernels) parts.push(`${T.dropped_kernels} kernels dropped`);
@@ -2655,6 +2693,7 @@ function load(trace) {
   renderSidebar();
   renderStep();
   $('#download').disabled = false;
+  $('#run-info').hidden = !T.run;
 }
 
 function downloadViewer() {
@@ -2725,6 +2764,7 @@ function refreshLive() {
   renderSidebar();
   if (same) renderDetails(); else renderStep();
   $('#tab-metrics').hidden = !T.series.length;
+  $('#run-info').hidden = !T.run;
   if (S.tab === 'profiler') renderProfiler();
   else if (S.tab === 'metrics') renderMetrics();
 }
@@ -2775,6 +2815,10 @@ const overlay = $('#overlay');
 $('#help').addEventListener('click', () => { overlay.hidden = false; $('#overlay-close').focus(); });
 $('#overlay-close').addEventListener('click', () => overlay.hidden = true);
 overlay.addEventListener('click', e => { if (e.target === overlay) overlay.hidden = true; });
+const runOverlay = $('#run-overlay');
+$('#run-info').addEventListener('click', showRun);
+$('#run-close').addEventListener('click', () => runOverlay.hidden = true);
+runOverlay.addEventListener('click', e => { if (e.target === runOverlay) runOverlay.hidden = true; });
 addEventListener('dragover', e => { e.preventDefault(); document.body.classList.add('dragging'); });
 addEventListener('dragleave', e => { if (!e.relatedTarget) document.body.classList.remove('dragging'); });
 addEventListener('drop', e => {
@@ -2794,6 +2838,7 @@ addEventListener('keydown', e => {
   }
   if (e.ctrlKey || e.metaKey || e.altKey) return;
   if (!overlay.hidden) { if (e.key === 'Escape' || e.key === '?') overlay.hidden = true; return; }
+  if (!runOverlay.hidden) { if (e.key === 'Escape') runOverlay.hidden = true; return; }
   const k = e.key;
   if (k === '?') { overlay.hidden = false; return; }
   if (k === '1') return switchTab('kernels');
