@@ -21,3 +21,10 @@ intellect_test_work_dir(cpu_affinity_work cpu-affinity-work)
 intellect_add_test(jit.cpu_affinity TIMEOUT 120 LABELS jit
     COMMAND intellect_cpu_affinity_tests --work-root "${cpu_affinity_work}" --cc "${INTELLECT_TEST_CC}"
     PROPERTIES SKIP_RETURN_CODE 77)
+# A child forked while another thread holds the allocator's lock returns from
+# fork. Skips with 77 on Windows and on one CPU.
+intellect_add_test_program(intellect_fork_tests SOURCES fork_tests.cpp)
+intellect_test_work_dir(fork_work fork-work)
+intellect_add_test(jit.fork TIMEOUT 120 LABELS jit
+    COMMAND intellect_fork_tests --work-root "${fork_work}" --cc "${INTELLECT_TEST_CC}"
+    PROPERTIES SKIP_RETURN_CODE 77)
