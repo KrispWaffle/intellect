@@ -384,7 +384,14 @@ follow the text as you type.
 
 Beside each graph, the side panel lists **the graph as code**: a line per
 node, sources before users, such as `%8 = MATMUL(%0, %1)  // [2,2]`, with the
-names the diagram shows. Click a line to select its node in the diagram. On a
+names the diagram shows. A node's argument follows its sources, as in
+`%4 = REDUCE(%3, Sum axes=[0] keepdims)`, and a reshape or an expand takes the
+shape it produces. Each op has the color of its node in the diagram. Hover a
+line to outline its node in the diagram and to mark the lines of its sources
+(green bar) and of its users (red bar); hover a `%ref` to outline that node
+instead. Click a line or a `%ref` to select the node. On a step that changes
+nothing, such as the tensor graph, the listing leads the panel and grows as
+tall as the panel allows. On a
 rewrite step the listing is the whole graph with the rewrite's change in
 place: lines it removed are marked `-` and lines it added `+`. A node rebuilt
 above a rewrite keeps its name, so only what the rewrite touched is marked.

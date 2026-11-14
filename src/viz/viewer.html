@@ -31,6 +31,8 @@
   --edge: #b3b2aa;
   --critical: #d03b3b;
   --add: rgba(12, 163, 12, 0.14);
+  --add-line: rgb(12, 163, 12);
+  --del-line: rgb(208, 59, 59);
   --del: rgba(208, 59, 59, 0.14);
   --syn-kw: #8250df;
   --syn-num: #0550ae;
@@ -194,8 +196,10 @@ svg.graph.panning { cursor: grabbing; }
 .node .tag { fill: var(--text-1); font: 600 9px var(--sans); letter-spacing: .4px; }
 .node .tag-bg { fill: var(--surface-1); stroke: var(--text-1); stroke-width: 1; }
 .node.selected .card { stroke: var(--text-1); stroke-width: 2.5; }
+.node.hovered .card { stroke: var(--syn-var); stroke-width: 2.5; }
 .node.nbr .card { stroke: var(--text-1); }
 svg.graph.emphasis .node:not(.in-focus) { opacity: .28; }
+svg.graph.emphasis .node.hovered:not(.in-focus) { opacity: 1; }
 svg.graph.emphasis .edge:not(.in-focus) { opacity: .2; }
 .cat-memory { --cat: var(--s1); }
 .cat-reduce { --cat: var(--s2); }
@@ -264,10 +268,20 @@ tr.clickable:hover td, tr.on td { background: var(--wash); }
 .diff .add { background: var(--add); }
 .diff .del { background: var(--del); }
 .graph-code { max-height: 340px; margin-bottom: 10px; position: relative; }
-.graph-code div[data-id], .diff.changes div[data-id] { cursor: pointer; }
-.graph-code div[data-id]:hover { background: var(--wash); }
+.graph-code div[data-id] { cursor: pointer; }
+.graph-code div[data-id]:hover { background-image: linear-gradient(var(--wash), var(--wash)); }
+/* Leaves the title of the card below in view. */
+.graph-code.fill { max-height: calc(100vh - 150px); }
+.graph-code .def { color: var(--text-2); }
+.graph-code .opn { font-weight: 650; color: color-mix(in srgb, var(--cat) 80%, var(--text-1)); }
+.graph-code .opn.cat-other { color: var(--text-1); }
+.graph-code .ref { color: var(--syn-var); }
+.graph-code .ref:hover { text-decoration: underline; }
+.graph-code .note { color: var(--text-3); }
+/* Bars, not the linearized IR's backgrounds: those are a diff's here. */
+.graph-code .is-src { box-shadow: inset 3px 0 0 var(--add-line); }
+.graph-code .is-use { box-shadow: inset 3px 0 0 var(--del-line); }
 .diff.changes { max-height: 340px; }
-.diff.changes .lbl { position: sticky; top: 0; left: 0; }
 .diff.changes .rule, .diff.nests .rule { font: 600 11px var(--sans); color: var(--text-2); padding-top: 6px; }
 .diff.nests { margin-bottom: 10px; }
 .graph-code .sel { box-shadow: inset 3px 0 0 var(--text-1); font-weight: 600; }
@@ -1221,10 +1235,21 @@ function rewriteDiff(k, st) {
   };
 }
 
+// A reshape's or an expand's argument is the shape it produces, which a
+// node records as its shape alone.
+const SHAPE_ARG = new Set(['RESHAPE', 'EXPAND']);
+
+// A listing's line: its text, which two listings are compared by, and the
+// parts codeRow draws it from. call is the line up to its comment.
+function codeLine(parts, call, shape) {
+  return { ...parts, shape: shapeText(shape), pad: Math.max(0, 30 - call.length) + 2, text: `${call.padEnd(30)}  // ${shapeText(shape)}` };
+}
+
 // The graph of a step as code: a line per node, sources before users, such
-// as "%8 = MATMUL(%0, %1)  // [2,2]". A node is named by its IR id, which a
-// node rebuilt above a rewrite keeps, so the lines of two steps line up and
-// differ only where the graph does. Returns [{ id, text }], id indexing k.nodes.
+// as "%8 = MATMUL(%0, %1)  // [2,2]", with the node's argument after its
+// sources. A node is named by its IR id, which a node rebuilt above a rewrite
+// keeps, so the lines of two steps line up and differ only where the graph
+// does. Returns a codeLine per node; id and each source's id index k.nodes.
 function graphCode(k, g) {
   const names = new Map(), taken = new Map();
   for (const id of g.nodes) {
@@ -1236,14 +1261,15 @@ function graphCode(k, g) {
     if (seen) name += `.${seen + 1}`;
     names.set(id, name);
   }
-  const calls = g.nodes.map(id => {
-    const n = k.nodes[id];
-    const inside = [...(n.src || []).map(src => names.get(src) || `n${src}`), ...(n.arg ? [n.arg] : [])];
-    return `${names.get(id)} = ${n.op}(${inside.join(', ')})`;
-  });
   // Shapes start at one column whatever the graph, so that a line reads the
   // same in the graph before a rewrite and after it.
-  return g.nodes.map((id, i) => ({ id, text: `${calls[i].padEnd(30)}  // ${shapeText(k.nodes[id].shape)}` }));
+  return g.nodes.map(id => {
+    const n = k.nodes[id];
+    const srcs = (n.src || []).map(src => ({ id: src, name: names.get(src) || `n${src}` }));
+    const arg = n.arg || (SHAPE_ARG.has(n.op) ? shapeText(n.shape) : '');
+    const call = `${names.get(id)} = ${n.op}(${[...srcs.map(src => src.name), ...(arg ? [arg] : [])].join(', ')})`;
+    return codeLine({ id, name: names.get(id), op: n.op, tint: n.tint || n.op, srcs, arg }, call, n.shape);
+  });
 }
 
 // Appends now's entries to box as lines, marked against before's when it is
@@ -1263,14 +1289,15 @@ function appendMarked(box, before, now, row) {
 // "%11 = STAGE(MUL %8, ADD %10, REDUCE %11)  // [2]", the value it stores and
 // the nodes it computes. A stage is named by its value, not its number, so
 // it keeps its line while it computes the same nodes, and the lines before
-// fusion and after it differ only where stages did. Returns [{ value, text }].
+// fusion and after it differ only where stages did. Returns a codeLine per
+// stage, with the node it stores as value.
 function stageCode(k, st) {
   const at = new Map(st.nodes.map((id, i) => [id, i]));
-  const name = id => `${k.nodes[id].op} %${k.nodes[id].id}`;
   return st.stages.filter(stage => k.nodes[stage.value]).map(stage => {
     const value = k.nodes[stage.value];
-    const members = [...stage.nodes].sort((a, b) => at.get(a) - at.get(b)).map(name);
-    return { value: stage.value, text: `${`%${value.id} = STAGE(${members.join(', ')})`.padEnd(30)}  // ${shapeText(value.shape)}` };
+    const srcs = [...stage.nodes].sort((a, b) => at.get(a) - at.get(b)).map(id => ({ id, op: k.nodes[id].op, name: `%${k.nodes[id].id}` }));
+    const call = `%${value.id} = STAGE(${srcs.map(src => `${src.op} ${src.name}`).join(', ')})`;
+    return codeLine({ id: stage.value, value: stage.value, name: `%${value.id}`, op: 'STAGE', tint: value.op, srcs, arg: '' }, call, value.shape);
   });
 }
 
@@ -1284,39 +1311,92 @@ function stageListing(k, st) {
   const box = h('div', { class: 'diff graph-code' }, h('div', { class: 'lbl', text: before
     ? `${plural(now.length, 'stage')} as code · - before fusion, + after`
     : `${plural(now.length, 'stage')} as code` }));
-  appendMarked(box, before, now, (tag, entry) => {
-    const row = h('div', { class: tag === '+' ? 'add' : tag === '-' ? 'del' : null, text: `${tag} ${entry.text}` });
-    if (tag !== '-') {
-      row.dataset.id = entry.value;
-      row.addEventListener('click', () => { S.stage = null; S.node = entry.value; graph.applySelection(); graph.reveal(entry.value); renderDetails(); });
-    }
-    return row;
-  });
+  const shown = new Set(st.nodes);
+  appendMarked(box, before, now, (tag, entry) => codeRow(tag, entry, shown));
+  wireCode(box, now, id => { S.stage = null; pickNode(id); });
   return box;
 }
 
-// The code of a graph step for the details panel. Click a line to select its
-// node in the diagram. For a rewrite and for lowering, the lines the step
-// removed and added are marked against the graph before it (see baseGraph).
-function codeListing(k, st) {
+// Selects a node from a listing: in the diagram, brought into view, and in
+// the panel.
+function pickNode(id) {
+  S.node = id;
+  graph.applySelection();
+  graph.reveal(id);
+  renderDetails();
+}
+
+// One line of a listing as elements: the op in the colour its node has in the
+// diagram, the shape as a comment, and each %ref of a node in shown, the
+// diagram's nodes, as a link. tag is '-', '+' or ' '; a removed line is of
+// no node on screen, so only the others carry their node as data-id.
+function codeRow(tag, entry, shown) {
+  const row = h('div', { class: tag === '+' ? 'add' : tag === '-' ? 'del' : null }, `${tag} `,
+    h('span', { class: 'def', text: `${entry.name} = ` }), h('span', { class: `opn cat-${catOf(entry.tint)}`, text: entry.op }), '(');
+  entry.srcs.forEach((src, i) => {
+    if (i) row.append(', ');
+    if (src.op) row.append(h('span', { class: `opn cat-${catOf(src.op)}`, text: src.op }), ' ');
+    row.append(shown.has(src.id) ? h('a', { class: 'ref', 'data-ref': src.id, text: src.name }) : src.name);
+  });
+  if (entry.arg) row.append((entry.srcs.length ? ', ' : '') + entry.arg);
+  row.append(')' + ' '.repeat(entry.pad), h('span', { class: 'note', text: `// ${entry.shape}` }));
+  if (tag !== '-') row.dataset.id = entry.id;
+  return row;
+}
+
+// Makes a listing follow the pointer as the linearized IR does. The line
+// under it marks the lines of its sources and of its users, and its node is
+// outlined in the diagram; over a %ref, that node is. A click picks the
+// node. entries are the lines of the graph on screen.
+function wireCode(box, entries, pick) {
+  const rows = new Map([...box.querySelectorAll('div[data-id]')].map(row => [Number(row.dataset.id), row]));
+  const sources = new Map(entries.map(entry => [entry.id, entry.srcs.map(src => src.id)])), users = new Map();
+  for (const entry of entries) for (const src of entry.srcs) (users.get(src.id) || users.set(src.id, []).get(src.id)).push(entry.id);
+  let lit = [];
+  const clear = () => { for (const row of lit) row.classList.remove('is-src', 'is-use'); lit = []; graph.hover(null); };
+  box.addEventListener('mouseover', e => {
+    clear();
+    const ref = e.target.closest('.ref'), row = e.target.closest('div[data-id]');
+    if (ref) { graph.hover(Number(ref.dataset.ref)); return; }
+    if (!row) return;
+    const id = Number(row.dataset.id);
+    graph.hover(id);
+    for (const [ids, mark] of [[sources.get(id) || [], 'is-src'], [users.get(id) || [], 'is-use']])
+      for (const other of ids) {
+        const line = other !== id && rows.get(other);
+        if (line) { line.classList.add(mark); lit.push(line); }
+      }
+  });
+  box.addEventListener('mouseleave', clear);
+  box.addEventListener('click', e => {
+    const ref = e.target.closest('.ref'), row = e.target.closest('div[data-id]');
+    if (ref) pick(Number(ref.dataset.ref));
+    else if (row) pick(Number(row.dataset.id));
+  });
+}
+
+// The code of a graph step for the details panel. Hover a line to see its
+// node, sources and users; click it, or a %ref, to select the node in the
+// diagram. For a rewrite and for lowering, the lines the step removed and
+// added are marked against the graph before it (see baseGraph). With fill,
+// the listing may grow as tall as the panel.
+function codeListing(k, st, fill = false) {
   const g = graphOf(k, st);
   if (!g) return null;
   const now = graphCode(k, g), prev = baseGraph(k, st);
   const before = prev ? graphCode(k, prev) : null;
   // The diff's table grows with the product of the two lengths.
   const compared = before && before.length * now.length <= 4e6;
-  const box = h('div', { class: 'diff graph-code' }, h('div', { class: 'lbl', text: compared
+  const box = h('div', { class: 'diff graph-code' + (fill ? ' fill' : '') }, h('div', { class: 'lbl', text: compared
     ? `${plural(now.length, 'node')} as code · ${st.kind === 'rewrite' ? '- before, + after' : '- tensor graph, + lowered'}`
     : `${plural(now.length, 'node')} as code` }));
-  const line = (tag, entry) => {
-    const row = h('div', { class: [tag === '+' ? 'add' : tag === '-' ? 'del' : '', entry && entry.id === S.node ? 'sel' : ''].join(' ').trim() || null, text: `${tag} ${entry.text}` });
-    if (tag !== '-') {
-      row.dataset.id = entry.id;
-      row.addEventListener('click', () => { S.node = entry.id; graph.applySelection(); graph.reveal(entry.id); renderDetails(); });
-    }
+  const shown = new Set(g.nodes);
+  appendMarked(box, compared ? before : null, now, (tag, entry) => {
+    const row = codeRow(tag, entry, shown);
+    if (tag !== '-' && entry.id === S.node) row.classList.add('sel');
     return row;
-  };
-  appendMarked(box, compared ? before : null, now, line);
+  });
+  wireCode(box, now, pickNode);
   // The panel is drawn again at each selection; keep the place in the listing.
   const key = `${k.id}/${k.steps.indexOf(st)}`;
   box.addEventListener('scroll', () => { codeListing.at = { key, top: box.scrollTop, left: box.scrollLeft }; });
@@ -1563,6 +1643,15 @@ const graph = {
     const sx = n.x * k + x, sy = n.y * k + y;
     if (sx >= 0 && sy >= 0 && sx + n.w * k <= w && sy + n.h * k <= hgt - 50) return;
     this.setTransform({ k, x: w / 2 - (n.x + n.w / 2) * k, y: (hgt - 50) / 2 - (n.y + n.h / 2) * k });
+  },
+  // Outlines the node of the listing line or %ref under the pointer; null
+  // for none.
+  hover(id) {
+    const c = this.ctx;
+    if (!c) return;
+    for (const el of c.svg.querySelectorAll('.hovered')) el.classList.remove('hovered');
+    const el = id == null ? null : c.nodeEls.get(id);
+    if (el) el.classList.add('hovered');
   },
   applySelection(stageIndex = S.stage) {
     const c = this.ctx;
@@ -2079,6 +2168,8 @@ function renderSearch(k, st, view) {
 // ---------------------------------------------------------------- details
 function renderDetails() {
   const d = $('#details');
+  // The listing whose line outlined a node goes with the panel.
+  graph.hover(null);
   d.replaceChildren();
   const k = kernel();
   if (!k) return;
@@ -2087,13 +2178,19 @@ function renderDetails() {
   // What a step changed leads the panel, above the kernel's own details.
   if (st && st.kind === 'rewrite') d.append(rewriteCard(k, st));
   if (lowering) d.append(loweringCard(k, st));
+  // A graph step that changed nothing leads with its code, as tall as the panel.
+  const plain = st && st.kind === 'graph' && !lowering;
+  if (plain) {
+    const code = codeListing(k, st, true);
+    if (code) d.append(h('div', { class: 'card-block' }, code));
+  }
   if (st && st.kind === 'partition') d.append(partitionCard(k, st));
   if (st && st.kind === 'schedule' && k.steps.some(x => x.kind === 'partition')) d.append(fusionCard(k, st));
   d.append(kernelCard(k));
   if (!st) return;
   // Every other graph step lists its graph as code too.
   if (st.kind === 'search') return;
-  if (st.kind !== 'rewrite' && !lowering && st.kind !== 'linear' && st.kind !== 'code') {
+  if (st.kind !== 'rewrite' && !lowering && !plain && st.kind !== 'linear' && st.kind !== 'code') {
     const code = codeListing(k, st);
     if (code) d.append(h('div', { class: 'card-block' }, code));
   }
@@ -2273,18 +2370,16 @@ function loweringCard(k, st) {
   if (code) box.append(code);
   const base = baseGraph(k, st);
   if (!changes || !changes.length || !base) return box;
-  const before = new Map(graphCode(k, base).map(e => [e.id, e.text])), after = new Map(graphCode(k, st).map(e => [e.id, e.text]));
-  const shown = changes.slice(0, loweringCard.limit);
-  const lines = h('div', { class: 'diff changes' }, h('div', { class: 'lbl', text: `Tensor → the node it lowered to · ${shown.length < changes.length ? `first ${shown.length} of ${changes.length}` : changes.length}` }));
-  for (const c of shown) {
-    lines.append(h('div', { class: 'rule', text: c.rule }), h('div', { class: 'del', text: `- ${before.get(c.node) || ''}` }));
-    const into = h('div', { class: 'add', text: `+ ${after.get(c.into) || ''}` });
-    if (after.has(c.into)) {
-      into.dataset.id = c.into;
-      into.addEventListener('click', () => { S.node = c.into; graph.applySelection(); graph.reveal(c.into); renderDetails(); });
-    }
-    lines.append(into);
+  const before = new Map(graphCode(k, base).map(e => [e.id, e])), after = new Map(graphCode(k, st).map(e => [e.id, e]));
+  const shown = new Set(st.nodes);
+  const listed = changes.slice(0, loweringCard.limit);
+  const lines = h('div', { class: 'diff changes graph-code' }, h('div', { class: 'lbl', text: `Tensor → the node it lowered to · ${listed.length < changes.length ? `first ${listed.length} of ${changes.length}` : changes.length}` }));
+  for (const c of listed) {
+    lines.append(h('div', { class: 'rule', text: c.rule }));
+    if (before.has(c.node)) lines.append(codeRow('-', before.get(c.node), shown));
+    if (after.has(c.into)) lines.append(codeRow('+', after.get(c.into), shown));
   }
+  wireCode(lines, [], pickNode);
   box.append(lines);
   return box;
 }
