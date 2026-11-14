@@ -361,16 +361,19 @@ void forward_pass(float *buf0, float *buf1, ..., float *output);
 ```
 
 C source also defines one function per stage, which that entry calls in order
-over each stage's full range:
+over each stage's full range. A stage function takes only the buffers the stage
+reads and writes, so the source grows with the number of stages rather than
+with stages times buffers:
 
 ```c
-void forward_pass_stage_0(float *buf0, float *buf1, ..., float *output, int begin, int end);
+void forward_pass_stage_0(float *buf1, float *scratch3, int begin, int end);
 ```
 
 `k.cpu_stages[k]` describes stage `k`, named `stage_name("forward_pass", k)`.
-Stage `k` writes the `k`-th scratch or output binding that has elements, and
-`cpu_stage_outputs(k.bindings)[k]` is that binding's `numel`, `n`. The stage's
-function runs iterations `[begin, end)` of the stage, for
+Its pointer parameter `i` is binding `k.cpu_stages[k].buffers[i]`. The list
+ascends and ends with the binding the stage writes: the `k`-th scratch or output
+binding that has elements. `cpu_stage_outputs(k.bindings)[k]` is that binding's
+`numel`, `n`. The stage's function runs iterations `[begin, end)` of the stage, for
 `0 <= begin <= end <= k.cpu_stages[k].iterations`. Each iteration writes
 outputs of that binding that no other iteration writes: one, or one per lane
 of a stage in [output lanes](performance.md#cpu-output-lanes), whose last

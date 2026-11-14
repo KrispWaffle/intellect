@@ -49,10 +49,9 @@ inline std::string stage_name(const std::string &kernel_name, size_t stage) {
 // One stage of a C kernel, in execution order. Stage k writes the k-th
 // nonempty scratch or output binding, whose numel n cpu_stage_outputs gives.
 // Its source defines
-//   void stage_name(kernel_name, k)(float *buf0, ..., float *output,
-//                                   int begin, int end)
-// which runs iterations [begin, end) of the stage, for
-// 0 <= begin <= end <= iterations. Each iteration writes its own outputs: one,
+//   void stage_name(kernel_name, k)(float *p0, ..., float *pm, int begin, int end)
+// whose pointer parameter i is binding buffers[i]. It runs iterations
+// [begin, end) of the stage, for 0 <= begin <= end <= iterations. Each iteration writes its own outputs: one,
 // or one per lane of its Unroll axes, with the outputs left over in a last
 // iteration when the lanes do not divide n (a loop nest's tail). Calls on
 // disjoint ranges of one stage may run concurrently. A stage reads earlier
@@ -64,6 +63,9 @@ struct CpuStage {
   // iterations of its nest.
   double work;
   size_t iterations;
+  // Binding indices of the stage function's pointer parameters, ascending:
+  // the bindings it reads, then the one it writes.
+  std::vector<size_t> buffers;
 };
 
 // The output count n of each C stage, in execution order: the numel of each

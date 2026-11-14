@@ -695,7 +695,7 @@ int main(int argc, char **argv) {
     foreign.x86_abi=native_x86_abi==X86ABI::Windows ? X86ABI::SystemV : X86ABI::Windows;
     rejects([&]{ JitKernel::compile(graph,foreign,opts); },"foreign ASM ABI");
     check(generated.cpu_stages.size()==1 && generated.cpu_stages[0].iterations==3,"one stage of 3 iterations");
-    for (int mutation=0;mutation<13;++mutation) {
+    for (int mutation=0;mutation<16;++mutation) {
       auto g=generated;
       if (mutation==0) g.bindings[0].numel++;
       if (mutation==1) g.bindings[0].byte_size++;
@@ -711,6 +711,10 @@ int main(int argc, char **argv) {
       if (mutation==11) g.cpu_stages[0].iterations=2;
       // Divides the outputs, but the entry runs the stage over 3.
       if (mutation==12) g.cpu_stages[0].iterations=1;
+      // Ends at the output, but the entry passes the stage its input too.
+      if (mutation==13) g.cpu_stages[0].buffers={1};
+      if (mutation==14) g.cpu_stages[0].buffers={0,0,1};
+      if (mutation==15) g.cpu_stages[0].buffers={0};
       rejects_exactly<std::invalid_argument>([&]{ JitKernel::compile(g,opts); },
                                              "malformed metadata " + std::to_string(mutation), "jit:");
     }

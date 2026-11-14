@@ -18,15 +18,18 @@ CCode generate_c(const KernelPlan &plan,
 
 // The entry the C renderer emits after the stage functions, for parameters
 // with these roles: void kernel_name(float *buf0, ..., float *output), which
-// calls stage k over [0, stage_iterations[k]), in order. With no stages it only
-// casts each parameter to void. The JIT calls a kernel's stage functions
-// itself, so it requires this exact text in C source that lists cpu_stages.
+// calls stage k with its buffers over [0, stages[k].iterations), in order, and
+// casts each parameter no stage takes to void. The JIT calls a kernel's stage
+// functions itself, so it requires this exact text in C source that lists
+// cpu_stages.
 std::string c_entry_source(const std::string &kernel_name, const std::vector<BufferRole> &roles,
-                           const std::vector<size_t> &stage_iterations);
+                           const std::vector<CpuStage> &stages);
 
 // Generates standalone C with no includes: one range function per stage,
-// stage_name(name, k)(float *buf0, ..., float *output, int begin, int end),
-// then void name(float *buf0, ..., float *scratchK, ..., float *output), which
+// stage_name(name, k)(float *buf2, float *scratch5, int begin, int end), taking
+// only the buffers the stage reads and writes, so the source grows with the
+// stages and not with stages times buffers. Then
+// void name(float *buf0, ..., float *scratchK, ..., float *output), which
 // calls every stage over its full range. Like CUDA, it renders per stage, so it
 // rejects IR whose stage_specs, which Linearizer::linearize always fills, are
 // missing or do not match the instructions.
@@ -44,10 +47,9 @@ private:
   static std::string int_literal(int val);
   std::string alloc_tmp();
   void emit_float_const(const std::string &name, float val);
-  std::string render(const Linearizer &lin, const KernelInfo &info,
-                     const std::string &kernel_name);
+  CCode render(const Linearizer &lin, const KernelInfo &info, const std::string &kernel_name);
   void emit_stage(const Linearizer &lin, const KernelInfo &info, const std::string &name,
-                  const StageDescriptor &spec);
+                  const StageDescriptor &spec, const std::vector<size_t> &buffers);
   void emit_op(const KernelInfo &info, const IOp &u);
 
   friend CCode generate_c(const KernelPlan &, const std::string &);

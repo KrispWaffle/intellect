@@ -16,6 +16,7 @@
 #include <cstdint>
 #include <cstdlib>
 #include <fstream>
+#include <functional>
 #include <optional>
 #include <random>
 #include <sstream>
@@ -757,6 +758,7 @@ struct StageCall {
   bool ranged; // a stage function; else the whole entry, which takes no range
   size_t iterations;
   double work;
+  std::vector<size_t> buffers; // the bindings it takes, in parameter order
 };
 } // namespace
 
@@ -765,8 +767,12 @@ struct StageCall {
 // function over ranges of its iterations. Any other kernel runs its whole
 // entry once, as one call that never splits.
 static std::vector<StageCall> stage_calls(const GeneratedKernel &k) {
-  if (k.cpu_stages.empty())
-    return {{k.kernel_name, false, 1, 0}};
+  if (k.cpu_stages.empty()) {
+    StageCall whole{k.kernel_name, false, 1, 0, {}};
+    for (size_t b = 0; b < k.bindings.size(); b++)
+      whole.buffers.push_back(b);
+    return {whole};
+  }
   if (k.backend != genType::C)
     reject(backend_name(k.backend) + " kernels have no CPU stages");
   const auto outputs = cpu_stage_outputs(k.bindings);
@@ -774,8 +780,11 @@ static std::vector<StageCall> stage_calls(const GeneratedKernel &k) {
     reject("kernel lists " + std::to_string(k.cpu_stages.size()) +
            " CPU stages, but its bindings have " + std::to_string(outputs.size()) +
            " nonempty scratch or output buffers");
+  std::vector<size_t> destinations;
+  for (size_t b = 0; b < k.bindings.size(); b++)
+    if (k.bindings[b].role != BufferRole::Input && k.bindings[b].numel)
+      destinations.push_back(b);
   std::vector<StageCall> calls;
-  std::vector<size_t> iterations;
   for (size_t s = 0; s < outputs.size(); s++) {
     const auto &stage = k.cpu_stages[s];
     if (!(std::isfinite(stage.work) && stage.work >= 0))
@@ -785,15 +794,22 @@ static std::vector<StageCall> stage_calls(const GeneratedKernel &k) {
     if (!stage.iterations || stage.iterations > outputs[s])
       reject("CPU stage " + std::to_string(s) + " runs " + std::to_string(stage.iterations) +
              " iterations for its " + std::to_string(outputs[s]) + " outputs");
-    iterations.push_back(stage.iterations);
-    calls.push_back({stage_name(k.kernel_name, s), true, stage.iterations, stage.work});
+    const auto &buffers = stage.buffers;
+    if (buffers.empty() || buffers.back() != destinations[s] ||
+        std::adjacent_find(buffers.begin(), buffers.end(), std::greater_equal<size_t>()) !=
+            buffers.end())
+      reject("CPU stage " + std::to_string(s) + " must take ascending binding indices ending at "
+             "the binding it writes, " + std::to_string(destinations[s]));
+    calls.push_back(
+        {stage_name(k.kernel_name, s), true, stage.iterations, stage.work, buffers});
   }
   std::vector<BufferRole> roles;
   for (const auto &b : k.bindings)
     roles.push_back(b.role);
   // An edited entry would never run, because the stage functions are called
-  // directly. The entry also pins each stage's iterations to its source.
-  if (k.source.find(c_entry_source(k.kernel_name, roles, iterations)) == std::string::npos)
+  // directly. The entry also pins each stage's iterations and buffers to its
+  // source.
+  if (k.source.find(c_entry_source(k.kernel_name, roles, k.cpu_stages)) == std::string::npos)
     reject("C kernel '" + k.kernel_name +
            "' lists cpu_stages, so the JIT calls its stage functions and not its entry, "
            "but the source does not contain the generated entry; clear cpu_stages to run "
@@ -828,14 +844,14 @@ static std::string entry_source(const GeneratedKernel &k, const std::vector<Stag
     return name;
   };
   const auto args = local("args"), begin = local("begin"), end = local("end");
-  std::string pointers, arguments;
-  for (size_t i = 0; i < k.bindings.size(); i++) {
-    pointers += std::string(i ? ", " : "") + "float *";
-    arguments += std::string(i ? ", " : "") + args + "[" + std::to_string(i) + "]";
-  }
   std::ostringstream out;
   for (size_t s = 0; s < calls.size(); s++) {
     const auto &call = calls[s];
+    std::string pointers, arguments;
+    for (size_t i = 0; i < call.buffers.size(); i++) {
+      pointers += std::string(i ? ", " : "") + "float *";
+      arguments += std::string(i ? ", " : "") + args + "[" + std::to_string(call.buffers[i]) + "]";
+    }
     out << "void " << call.callee << "(" << pointers << (call.ranged ? ", int, int" : "")
         << ");\n"
         << "#if defined(_WIN32)\n"
