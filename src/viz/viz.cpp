@@ -986,6 +986,11 @@ struct RunSummary {
   std::unordered_set<long long> kernels;
   size_t events = 0, roots = 0;
   std::string program, entries;
+  // From the run's details: its command line, commit and branch, the GPUs it
+  // used (or its CPU), how long it has run, and whether it finished.
+  std::string command, commit, branch, device;
+  double seconds = 0;
+  bool finished = false;
 
   void add(const std::string &chunk);
   std::string json() const;
@@ -1552,13 +1557,29 @@ void RunSummary::add(const std::string &chunk) try {
     events = static_cast<size_t>(count->number);
   else if (const json::Value *list = root.find("events"); list)
     events += list->items.size();
-  const json::Value *list = root.find("kernels");
-  if (!list || !list->is(json::Value::Kind::Array))
-    return;
   auto text = [](const json::Value &object, std::string_view key) {
     const json::Value *value = object.find(key);
     return value && value->is(json::Value::Kind::String) ? value->text : std::string();
   };
+  if (const json::Value *now = root.find("now"); now)
+    seconds = now->number / 1e6;
+  if (const json::Value *run = root.find("run"); run) {
+    command = text(*run, "command").substr(0, 240);
+    commit = text(*run, "commit");
+    branch = text(*run, "branch");
+    finished = text(*run, "ended") == "finished";
+    std::string gpus, cpu;
+    if (const json::Value *devices = run->find("devices"); devices)
+      for (const json::Member &member : devices->members)
+        if (member.name == "CPU")
+          cpu = member.value.text;
+        else
+          gpus += (gpus.empty() ? "" : ", ") + member.value.text;
+    device = gpus.empty() ? cpu : gpus;
+  }
+  const json::Value *list = root.find("kernels");
+  if (!list || !list->is(json::Value::Kind::Array))
+    return;
   constexpr size_t listed = 8;
   for (const json::Value &k : list->items) {
     // A kernel is sent again once it is compiled, and only then names the
@@ -1598,7 +1619,10 @@ void RunSummary::add(const std::string &chunk) try {
 std::string RunSummary::json() const {
   return "{\"kernels\":" + std::to_string(kernels.size()) + ",\"events\":" +
          std::to_string(events) + ",\"roots\":" + std::to_string(roots) + ",\"program\":" +
-         json::quote(program) + ",\"entries\":[" + entries + "]}";
+         json::quote(program) + ",\"command\":" + json::quote(command) + ",\"commit\":" +
+         json::quote(commit) + ",\"branch\":" + json::quote(branch) + ",\"device\":" +
+         json::quote(device) + ",\"seconds\":" + std::to_string(static_cast<long long>(seconds)) +
+         (finished ? ",\"finished\":true" : "") + ",\"entries\":[" + entries + "]}";
 }
 
 void announce(std::string_view how, const std::string &what, const std::string &base,
