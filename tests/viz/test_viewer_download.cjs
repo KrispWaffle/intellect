@@ -98,8 +98,8 @@ const code = section('// -------------------------------------------------------
   section('// A line of the linearized IR as the viewer writes it', 'function visibleRoots') +
   section('// The plans a schedule search measured, once each', 'function renderSearch') +
   section('function load(trace)', 'function openFile') +
-  '\n({ load, downloadViewer, parseTraceText, mergeChunk, showSource, runFacts, matchKernels, sourceOf, scheduleOf, diffHunks, changeText, graphCode, baseGraph, stageCode, codeHits, matchesFilter, searchPlans, searchBatches, S })';
-const { load, downloadViewer, parseTraceText, mergeChunk, showSource, runFacts, matchKernels, sourceOf, scheduleOf, diffHunks, changeText, graphCode, baseGraph, stageCode, codeHits, matchesFilter, searchPlans, searchBatches, S } =
+  '\n({ load, downloadViewer, parseTraceText, mergeChunk, showSource, runFacts, matchKernels, sourceOf, scheduleOf, diffHunks, changeText, graphCode, baseGraph, stageCode, basePartition, codeHits, matchesFilter, searchPlans, searchBatches, S })';
+const { load, downloadViewer, parseTraceText, mergeChunk, showSource, runFacts, matchKernels, sourceOf, scheduleOf, diffHunks, changeText, graphCode, baseGraph, stageCode, basePartition, codeHits, matchesFilter, searchPlans, searchBatches, S } =
   vm.runInContext(code, context);
 
 async function download(expected) {
@@ -306,6 +306,10 @@ async function download(expected) {
   assert.deepEqual(stageLines(fused), ['%5 = STAGE(MATMUL %4, ADD %5) // [8,2]', '%6 = STAGE(REDUCE %6) // [8]'],
     'a fused stage lists its nodes in graph order; the stage after it has another number and the same line; a stage without a value has none');
   assert.deepEqual(stageCode(planned, fused).map(line => line.value), [2, 3], 'a line carries the node its stage stores');
+  // What fusion's stages are compared with: the planner's first partition, for a kernel's schedule and a program's stages.
+  const ran = { kind: 'partition', name: 'stages', nodes: [0, 1, 2, 3], stages: [] }, drawn0 = { kind: 'graph', name: 'program graph', nodes: [] };
+  assert.deepEqual([unfused, fused, ran, drawn0].map(st => basePartition({ steps: [drawn0, unfused, fused, ran] }, st)), [null, unfused, unfused, null]);
+  assert.equal(basePartition({ steps: [fused] }, fused), null, 'a program stage, planned alone, has no partition to compare with');
   assert.deepEqual(JSON.parse(JSON.stringify(stageCode(planned, fused)[0].srcs)), [{ id: 1, op: 'MATMUL', name: '%4' }, { id: 2, op: 'ADD', name: '%5' }],
     'and the nodes it computes, each with its op, to colour and link');
   // Comparing two runs: kernels pair by path, what they compute, backend and shape, in order.

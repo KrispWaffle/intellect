@@ -1545,7 +1545,7 @@ std::vector<IOpPtr> schedule_detail::validate_forest(std::span<const IOpPtr> roo
 
 std::vector<IOpPtr> schedule_detail::partition_forest(
     std::span<const IOpPtr> roots, const std::vector<IOpPtr> &order,
-    genType backend, ScheduleMode mode) {
+    genType backend, ScheduleMode mode, const PartitionObserver &observer) {
   check_backend(backend);
   if (mode != ScheduleMode::Baseline && mode != ScheduleMode::Default)
     throw std::invalid_argument("unknown schedule mode");
@@ -1558,9 +1558,14 @@ std::vector<IOpPtr> schedule_detail::partition_forest(
   // that the program exposes, even if it also feeds another output.
   for (const auto &root : roots)
     ++graph.consumers[root.get()];
-  auto stages = select_partition(roots, graph, backend, mode).stages;
-  std::erase_if(stages, [](const IOpPtr &node) { return node->op == Op::ARRAY; });
-  return stages;
+  const auto computed = [](std::vector<IOpPtr> stages) {
+    std::erase_if(stages, [](const IOpPtr &node) { return node->op == Op::ARRAY; });
+    return stages;
+  };
+  PartitionObserver unfused;
+  if (observer)
+    unfused = [&](const std::vector<IOpPtr> &stages) { observer(computed(stages)); };
+  return computed(select_partition(roots, graph, backend, mode, unfused).stages);
 }
 
 KernelPlan plan_stages(const IOpPtr &root, genType backend, ScheduleMode mode,

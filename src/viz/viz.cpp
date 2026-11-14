@@ -565,8 +565,18 @@ struct KernelRecord {
                           resolve, memo, order);
   }
 
+  // The IOp graphs under roots as one, shared nodes once. Returns the last
+  // root's node, or -1 without roots.
+  int serialize_roots(std::span<const IOpPtr> roots,
+                      std::unordered_map<std::uintptr_t, int> &memo, std::vector<int> &order) {
+    int last = -1;
+    for (const IOpPtr &root : roots)
+      last = serialize_graph(root, memo, order);
+    return last;
+  }
+
   // memo receives each Tensor's node.
-  void add_tensor_graph(const std::shared_ptr<Tensor> &output,
+  void add_tensor_graph(std::span<const std::shared_ptr<Tensor>> outputs,
                         std::unordered_map<const Tensor *, int> &memo) {
     Step step{"graph", "tensor graph"};
     auto children = [](const Tensor *t) {
@@ -601,22 +611,24 @@ struct KernelRecord {
           "T" + std::to_string(reinterpret_cast<std::uintptr_t>(t));
       return std::pair{std::move(node), std::move(key)};
     };
-    step.root = serialize<const Tensor *>(output.get(), children, make, memo,
-                                          step.nodes);
+    for (const auto &output : outputs)
+      step.root = serialize<const Tensor *>(output.get(), children, make, memo, step.nodes);
     steps.push_back(std::move(step));
   }
 
   // The Tensor graph and the graph it lowered to, which lists what lowering
   // changed: each Tensor whose node is another's. Lowering returns a
   // Tensor's operand for an operation that does nothing, and the node of an
-  // earlier Tensor for the same expression built twice.
-  void add_lowered(const ComputationGraph &graph, const std::shared_ptr<Tensor> &output,
-                   const IOpPtr &root) {
+  // earlier Tensor for the same expression built twice. A program's outputs
+  // make one graph.
+  void add_lowered(const ComputationGraph &graph,
+                   std::span<const std::shared_ptr<Tensor>> outputs,
+                   std::span<const IOpPtr> roots) {
     std::unordered_map<const Tensor *, int> tensors;
-    add_tensor_graph(output, tensors);
+    add_tensor_graph(outputs, tensors);
     Step step{"graph", "lowered"};
     std::unordered_map<std::uintptr_t, int> memo;
-    step.root = serialize_graph(root, memo, step.nodes);
+    step.root = serialize_roots(roots, memo, step.nodes);
     std::string &out = step.extra;
     put_key(out, "changes");
     out += '[';
@@ -704,12 +716,14 @@ struct KernelRecord {
     out += '[' + nests + ']';
   }
 
-  // The planner's stages before fusion: the graph under root with the nodes
-  // each of the stored values would compute.
-  void add_partition(const IOpPtr &root, const std::vector<IOpPtr> &stored) {
-    Step step{"partition", "partition"};
+  // The stages a set of stored values makes of the graph under roots: the
+  // nodes each would compute. "partition" is the planner's before fusion,
+  // "stages" the ones a program runs.
+  void add_partition(const char *name, std::span<const IOpPtr> roots,
+                     const std::vector<IOpPtr> &stored) {
+    Step step{"partition", name};
     std::unordered_map<std::uintptr_t, int> memo;
-    step.root = serialize_graph(root, memo, step.nodes);
+    step.root = serialize_roots(roots, memo, step.nodes);
     std::unordered_set<const IOp *> boundaries;
     for (const auto &value : stored)
       boundaries.insert(value.get());
@@ -2504,14 +2518,18 @@ KernelTrace::~KernelTrace() {
   }
 }
 
-void KernelTrace::lowered(const ComputationGraph &graph, const std::shared_ptr<Tensor> &output,
-                          const IOpPtr &root) {
+void KernelTrace::lowered(const ComputationGraph &graph,
+                          std::span<const std::shared_ptr<Tensor>> outputs,
+                          std::span<const IOpPtr> roots) {
   pass("lower");
   guarded(record, [&](KernelRecord &r) {
-    lowered_root = root;
-    r.root_op = op_to_str(root->op);
-    r.shape = root->shape;
-    r.add_lowered(graph, output, root);
+    // An empty program has nothing to draw.
+    if (roots.empty())
+      return;
+    lowered_roots = roots;
+    r.root_op = op_to_str(roots.back()->op);
+    r.shape = roots.back()->shape;
+    r.add_lowered(graph, outputs, roots);
   });
   pass_start_us = now_us();
 }
@@ -2524,7 +2542,7 @@ void KernelTrace::optimized() {
 }
 
 RewriteObserver KernelTrace::rewrites() {
-  if (!record || !lowered_root)
+  if (!record || lowered_roots.empty())
     return {};
   rewriting = std::make_unique<Rewrites>();
   return [this](const RewriteEvent &e) {
@@ -2566,8 +2584,10 @@ RewriteObserver KernelTrace::rewrites() {
           return std::pair{n, std::move(srcs)};
         };
         std::unordered_map<std::uintptr_t, int> memo;
-        step.root = r.serialize_iops(handle(lowered_root.get(), true), resolve,
-                                     memo, step.nodes);
+        // The optimizer replaces the roots once it is done, so they are
+        // still the lowered graph's.
+        for (const IOpPtr &root : lowered_roots)
+          step.root = r.serialize_iops(handle(root.get(), true), resolve, memo, step.nodes);
         r.snapshot_nodes += step.nodes.size();
         if (auto it = memo.find(handle(&e.original, true)); it != memo.end()) {
           put_key(step.extra, "focus");
@@ -2579,21 +2599,39 @@ RewriteObserver KernelTrace::rewrites() {
   };
 }
 
-PartitionObserver KernelTrace::partitions(const IOpPtr &root) {
-  if (!record)
+PartitionObserver KernelTrace::partitions(std::span<const IOpPtr> roots) {
+  if (!record || roots.empty())
     return {};
-  return [this, &root](const std::vector<IOpPtr> &unfused) {
+  return [this, roots](const std::vector<IOpPtr> &unfused) {
     // The planner is mid-pass: leave the time recording takes out of its own.
     const double began = now_us();
-    guarded(record, [&](KernelRecord &r) { r.add_partition(root, unfused); });
+    guarded(record, [&](KernelRecord &r) { r.add_partition("partition", roots, unfused); });
     pass_start_us += now_us() - began;
   };
+}
+
+void KernelTrace::partitioned(std::span<const IOpPtr> roots, const std::vector<IOpPtr> &stages) {
+  pass("plan");
+  rewriting.reset();
+  lowered_roots = {};
+  if (!roots.empty())
+    guarded(record, [&](KernelRecord &r) { r.add_partition("stages", roots, stages); });
+  pass_start_us = now_us();
+}
+
+void KernelTrace::finish(program_detail::ProgramPlan &plan) {
+  // Planning and rendering each stage's kernel.
+  pass("stages");
+  if (!record)
+    return;
+  record->dur_us = now_us() - record->start_us;
+  plan.recorded = std::move(record);
 }
 
 void KernelTrace::planned(const KernelPlan &plan) {
   pass("plan");
   rewriting.reset();
-  lowered_root.reset();
+  lowered_roots = {};
   guarded(record, [&](KernelRecord &r) { r.add_plan(plan); });
   guarded(record, [&](KernelRecord &r) { r.add_linear(plan); });
   pass_start_us = now_us();
@@ -2617,10 +2655,20 @@ std::uint64_t program(program_detail::ProgramPlan &plan, const GenerateOptions &
   if (!enabled() || plan.stages.empty())
     return 0;
   try {
-    auto parent = new_record(options, options.kernel_name);
+    // The first entry of a plan takes the passes plan_program recorded, and
+    // the number it was given then.
+    auto parent = plan.recorded ? std::make_unique<KernelRecord>(*plan.recorded)
+                                : new_record(options, options.kernel_name);
+    plan.recorded.reset();
+    parent->scope = scope_path();
     parent->root_op = "program";
+    parent->shape.clear();
     parent->stages = static_cast<int>(plan.stages.size());
-    guarded(parent, [&](KernelRecord &r) { r.add_program_graph(plan); });
+    guarded(parent, [&](KernelRecord &r) {
+      r.add_program_graph(plan);
+      // The program graph stays the entry's first step, the one it opens on.
+      std::rotate(r.steps.begin(), r.steps.end() - 1, r.steps.end());
+    });
     std::vector<std::unique_ptr<KernelRecord>> children;
     for (const auto &stage : plan.stages) {
       const auto &kernel = stage.kernel;

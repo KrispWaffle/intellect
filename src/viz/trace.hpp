@@ -21,9 +21,9 @@ namespace viz {
 
 struct KernelRecord;
 
-// Follows one generate() call. Every method is a no-op unless tracing was on
-// at construction. A trace destroyed before finish() keeps its steps and is
-// marked failed.
+// Follows one generate() or plan_program() call. Every method is a no-op
+// unless tracing was on at construction. A trace destroyed before finish()
+// keeps its steps and is marked failed.
 class KernelTrace {
 public:
   explicit KernelTrace(const GenerateOptions &options);
@@ -31,26 +31,31 @@ public:
   KernelTrace(const KernelTrace &) = delete;
   KernelTrace &operator=(const KernelTrace &) = delete;
 
-  // graph is the one that lowered output to root.
-  void lowered(const ComputationGraph &graph, const std::shared_ptr<Tensor> &output,
-               const IOpPtr &root);
+  // graph is the one that lowered each output to its root. The roots must
+  // stay where they are until finish(): optimizing them in place is fine.
+  void lowered(const ComputationGraph &graph, std::span<const std::shared_ptr<Tensor>> outputs,
+               std::span<const IOpPtr> roots);
   // Empty when not tracing. Valid until the next call on this trace; the
   // graph passed to lowered() must stay alive while it is used.
   RewriteObserver rewrites();
   // Call after optimizing, so that its time is told from planning's.
   void optimized();
-  // For plan_stages of root. Empty when not tracing; valid while this trace
-  // and root are.
-  PartitionObserver partitions(const IOpPtr &root);
+  // For planning roots. Empty when not tracing; valid while this trace and
+  // roots are.
+  PartitionObserver partitions(std::span<const IOpPtr> roots);
+  // The stages a program was cut into: the values partition_forest stores.
+  void partitioned(std::span<const IOpPtr> roots, const std::vector<IOpPtr> &stages);
   void planned(const KernelPlan &plan);
   // Records the source and launches, and stamps kernel.viz_id.
   void finish(GeneratedKernel &kernel);
+  // Hands the program's steps to plan, for viz::program to give its entry.
+  void finish(program_detail::ProgramPlan &plan);
 
 private:
   struct Rewrites;
   std::unique_ptr<KernelRecord> record;
   std::unique_ptr<Rewrites> rewriting;
-  IOpPtr lowered_root;
+  std::span<const IOpPtr> lowered_roots;
   // Ends the compiler pass that ran since the last one ended.
   void pass(const char *name);
   double pass_start_us = 0;
