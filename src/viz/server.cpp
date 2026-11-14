@@ -18,6 +18,7 @@
 #include <filesystem>
 #include <fstream>
 #include <iostream>
+#include <limits>
 #include <list>
 #include <memory>
 #include <mutex>
@@ -852,6 +853,8 @@ std::string age_text(long long seconds) {
 // so a path prefix still works.
 // "42 s", "3 min 5 s" or "2 h 10 min".
 std::string duration_text(size_t seconds) {
+  if (seconds == 0)
+    return "under 1 s";
   if (seconds < 60)
     return std::to_string(seconds) + " s";
   if (seconds < 3600)
@@ -887,7 +890,8 @@ std::string run_row(const Run &run, std::chrono::steady_clock::time_point now, l
          " &middot; from " + html_escape(run.peer) + "</span><span class=\"run-actions\">";
   row += run.pinned ? "<button type=\"button\" data-do=\"unpin\">Unpin</button>"
                     : "<button type=\"button\" data-do=\"pin\">Pin</button>";
-  row += "<button type=\"button\" data-do=\"rename\">Rename</button>"
+  row += "<button type=\"button\" data-do=\"compare\">Compare</button>"
+         "<button type=\"button\" data-do=\"rename\">Rename</button>"
          "<button type=\"button\" data-do=\"delete\">Delete</button></span></div>\n";
   // What tells this run from another of the same program: its command line,
   // the commit it ran from and its device.
@@ -1009,7 +1013,8 @@ ul { list-style: none; margin: 0; padding: 0; display: grid; gap: 8px; }
 .run-actions, .confirm { flex: none; display: inline-flex; align-items: baseline; gap: 2px;
   margin: -2px -7px -2px 0; }
 .run-actions { opacity: 0; transition: opacity .12s; }
-.run:hover .run-actions, .run:focus-within .run-actions { opacity: 1; }
+.run:hover .run-actions, .run:focus-within .run-actions, .picking .run-actions { opacity: 1; }
+.run.picked { border-color: var(--s1); box-shadow: 0 0 0 1px var(--s1); }
 @media (hover: none) { .run-actions { opacity: 1; } }
 .run button { padding: 2px 7px; border-radius: 6px; background: none; color: var(--text-3);
   font: 500 12px var(--sans); }
@@ -1135,12 +1140,25 @@ async function refresh() {
     const focused = document.activeElement.closest('#runs .run');
     const place = focused ? [...focused.querySelectorAll(controls)].indexOf(document.activeElement) : -1;
     document.getElementById('runs').replaceWith(fresh);
+    mark();
     if (!focused) return;
     const row = [...fresh.querySelectorAll('.run')].find(run => run.dataset.code === focused.dataset.code);
     if (row) (row.querySelectorAll(controls)[place] || row.querySelector(controls)).focus();
   } catch {}
 }
 setInterval(refresh, 5000);
+
+// Comparing takes two runs. The first one picked waits, outlined, until a
+// second is: that one opens as the run compared, against the first.
+let picked = '';
+function mark() {
+  document.body.classList.toggle('picking', picked !== '');
+  for (const row of document.querySelectorAll('#runs .run')) {
+    const on = row.dataset.code === picked;
+    row.classList.toggle('picked', on);
+    row.querySelector('[data-do=compare]').textContent = on ? 'Cancel compare' : picked ? 'Compare with it' : 'Compare';
+  }
+}
 
 // Does one thing to a row's run; says why in the row if the relay refuses.
 async function act(row, action, body) {
@@ -1209,7 +1227,11 @@ document.addEventListener('click', async event => {
   const button = event.target.closest('#runs button[data-do]');
   if (!button) return;
   const row = button.closest('.run'), what = button.dataset.do;
-  if (what === 'rename') rename(row);
+  if (what === 'compare') {
+    if (picked && picked !== row.dataset.code) location.href = 'compare?a=' + row.dataset.code + '&b=' + picked;
+    else picked = picked ? '' : row.dataset.code;
+    mark();
+  } else if (what === 'rename') rename(row);
   else if (what === 'delete') ask(row);
   else if (await act(row, what)) refresh();
 });
@@ -1522,6 +1544,17 @@ void handle_relay(socket_t client, Store &store, const Access &access, const std
     respond(client, "405 Method Not Allowed", "text/plain", "GET, HEAD or POST /traces\n", head);
   } else if (request.path == "/" || request.path == "/index.html") {
     respond(client, "200 OK", html, landing_page(store, {}), head);
+  } else if (request.path == "/compare") {
+    // The viewer of run a, which then asks for run b's chunks to compare.
+    std::string a = canonical_code(query_value(request.query, "a"));
+    std::string b = canonical_code(query_value(request.query, "b"));
+    std::string json, unused;
+    if (!a.empty() && !b.empty() && store.chunks_json(a, 0, json) &&
+        store.chunks_json(b, std::numeric_limits<size_t>::max(), unused))
+      respond(client, "200 OK", html, page_of(json, "remote"), head);
+    else
+      respond(client, "404 Not Found", html,
+              landing_page(store, "Comparing takes two runs this relay has."), head);
   } else if (request.path == "/open") {
     std::string typed = query_value(request.query, "code");
     std::string code = canonical_code(typed);
