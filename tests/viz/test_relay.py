@@ -709,8 +709,9 @@ def check_expiry(cli):
             check("kept 30 days" in get(relay.url + "/")[2], "the list says how long runs are kept")
         age(directory, recent, 400)
         with Relay(cli, "--keep-days", "0", directory=directory) as relay:
-            check(get(f"{relay.url}/{recent}")[0] == 200 and "kept" not in get(relay.url + "/")[2],
-                  "--keep-days 0 keeps a run however old")
+            # The list's own words, not any "kept" in the page's script.
+            check(get(f"{relay.url}/{recent}")[0] == 200 and not re.search(r"kept \d+ days?", get(relay.url + "/")[2]),
+                  "--keep-days 0 keeps a run however old, and the list names no limit")
         with Relay(cli, "--keep-days", "500", directory=directory) as relay:
             check(get(f"{relay.url}/{recent}")[0] == 200, "--keep-days sets how long a run stays")
         with Relay(cli, "--keep-days", "399", directory=directory) as relay:
