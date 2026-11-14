@@ -253,6 +253,11 @@ tr.clickable:hover td, tr.on td { background: var(--wash); }
 .diff div { white-space: pre; padding: 0 8px; }
 .diff .add { background: var(--add); }
 .diff .del { background: var(--del); }
+.graph-code { max-height: 340px; margin-bottom: 10px; position: relative; }
+.graph-code div[data-id] { cursor: pointer; }
+.graph-code div[data-id]:hover { background: var(--wash); }
+.graph-code .sel { box-shadow: inset 3px 0 0 var(--text-1); font-weight: 600; }
+.graph-code .lbl { position: sticky; top: 0; left: 0; }
 .diff .lbl { font: 600 11px var(--sans); color: var(--text-2); padding: 4px 8px; border-bottom: 1px solid var(--border); background: var(--surface-2); }
 .para { color: var(--text-2); margin: 6px 0; }
 .link { background: none; border: 0; padding: 0; color: var(--text-1); text-decoration: underline; cursor: pointer; font: inherit; }
@@ -1130,6 +1135,73 @@ function rewriteDiff(k, st) {
   };
 }
 
+// The graph of a step as code: a line per node, sources before users, such
+// as "%8 = MATMUL(%0, %1)  // [2,2]". A node is named by its IR id, which a
+// node rebuilt above a rewrite keeps, so the lines of two steps line up and
+// differ only where the graph does. Returns [{ id, text }], id indexing k.nodes.
+function graphCode(k, g) {
+  const names = new Map(), taken = new Map();
+  for (const id of g.nodes) {
+    const n = k.nodes[id];
+    let name = n.op === 'STAGE' ? `S${n.id}` : n.id != null ? `%${n.id}` : `n${id}`;
+    // Two nodes of one graph can share an IR id, as a buffer and what fills it.
+    const seen = taken.get(name) || 0;
+    taken.set(name, seen + 1);
+    if (seen) name += `.${seen + 1}`;
+    names.set(id, name);
+  }
+  const calls = g.nodes.map(id => {
+    const n = k.nodes[id];
+    const inside = [...(n.src || []).map(src => names.get(src) || `n${src}`), ...(n.arg ? [n.arg] : [])];
+    return `${names.get(id)} = ${n.op}(${inside.join(', ')})`;
+  });
+  // Shapes start at one column whatever the graph, so that a line reads the
+  // same in the graph before a rewrite and after it.
+  return g.nodes.map((id, i) => ({ id, text: `${calls[i].padEnd(30)}  // ${shapeText(k.nodes[id].shape)}` }));
+}
+
+// The code of a graph step for the details panel, above a rewrite's own diff.
+// Click a line to select its node in the diagram. For a rewrite, lines the
+// rewrite removed and added are marked against the graph before it.
+function codeListing(k, st) {
+  const g = graphOf(k, st);
+  if (!g) return null;
+  const now = graphCode(k, g), prev = st.kind === 'rewrite' && st.root != null ? previousGraph(k, k.steps.indexOf(st)) : null;
+  const before = prev ? graphCode(k, prev) : null;
+  // The diff's table grows with the product of the two lengths.
+  const compared = before && before.length * now.length <= 4e6;
+  const box = h('div', { class: 'diff graph-code' }, h('div', { class: 'lbl', text: compared
+    ? `The graph as code · ${plural(now.length, 'node')} · - before this rewrite, + after it`
+    : `The graph as code · ${plural(now.length, 'node')}` }));
+  const line = (tag, entry) => {
+    const row = h('div', { class: [tag === '+' ? 'add' : tag === '-' ? 'del' : '', entry && entry.id === S.node ? 'sel' : ''].join(' ').trim() || null, text: `${tag} ${entry.text}` });
+    if (tag !== '-') {
+      row.dataset.id = entry.id;
+      row.addEventListener('click', () => { S.node = entry.id; graph.applySelection(); graph.reveal(entry.id); renderDetails(); });
+    }
+    return row;
+  };
+  if (!compared) for (const entry of now) box.append(line(' ', entry));
+  else {
+    // lineDiff works on text; each of its lines takes the next entry of its side.
+    let a = 0, b = 0;
+    for (const [tag] of orderedDiff(before.map(e => e.text), now.map(e => e.text))) {
+      if (tag === '-') { box.append(line('-', before[a++])); continue; }
+      if (tag === ' ') a++;
+      box.append(line(tag, now[b++]));
+    }
+  }
+  // The panel is drawn again at each selection; keep the place in the listing.
+  const key = `${k.id}/${k.steps.indexOf(st)}`;
+  box.addEventListener('scroll', () => { codeListing.at = { key, top: box.scrollTop, left: box.scrollLeft }; });
+  requestAnimationFrame(() => {
+    if (codeListing.at && codeListing.at.key === key) { box.scrollTop = codeListing.at.top; box.scrollLeft = codeListing.at.left; }
+    const chosen = box.querySelector('.sel');
+    if (chosen && (chosen.offsetTop < box.scrollTop || chosen.offsetTop > box.scrollTop + box.clientHeight - 20)) box.scrollTop = chosen.offsetTop - box.clientHeight / 2;
+  });
+  return box;
+}
+
 // Badges a schedule step puts on its nodes: the stages computing them.
 function stageBadges(st) {
   const badges = new Map();
@@ -1804,6 +1876,11 @@ function renderDetails() {
   const st = step();
   if (!st) return;
   if (st.kind === 'rewrite') d.append(rewriteCard(k, st));
+  // Every other graph step lists its graph as code too.
+  if (st.kind !== 'rewrite' && st.kind !== 'linear' && st.kind !== 'code') {
+    const code = codeListing(k, st);
+    if (code) d.append(h('div', { class: 'card-block' }, code));
+  }
   if (st.kind === 'schedule') d.append(scheduleCard(k, st));
   if (st.kind === 'linear') d.append(linearCard(k, st));
   if (st.kind === 'code') d.append(codeCard(k, st));
@@ -1940,6 +2017,8 @@ function rewriteCard(k, st) {
   } else if (st.root == null) {
     box.append(h('p', { class: 'para', text: 'No snapshot was kept for this rewrite (trace size budget), so the view shows the final graph.' }));
   }
+  const code = codeListing(k, st);
+  if (code) box.append(code);
   const lines = h('div', { class: 'diff' }, h('div', { class: 'lbl', text: 'Matched node → replacement (two levels deep)' }));
   const a = st.before.replace(/\n$/, '').split('\n'), b = st.after.replace(/\n$/, '').split('\n');
   for (const [tag, text] of lineDiff(a, b))
@@ -2809,18 +2888,23 @@ function scheduleOf(k) {
   return sched ? sched.stages.map(row => [row.summary, row.schedule, row.block, row.chunk, row.reason].filter(v => v != null && v !== '').join(' · ')) : [];
 }
 
-// A line diff cut down to its changes: each changed stretch with `context`
-// lines around it, and ['…', n] where n unchanged lines are left out.
-function diffHunks(a, b, context = 2) {
-  const lines = [], keep = [];
-  // Within a changed stretch, the lines taken out come before the ones put in.
+// lineDiff with, in each changed stretch, the lines taken out before the
+// lines put in.
+function orderedDiff(a, b) {
+  const lines = [];
   let added = [];
   for (const line of [...lineDiff(a, b), [' ', null]]) {
     if (line[0] === '+') { added.push(line); continue; }
     if (line[0] === ' ') { lines.push(...added); added = []; }
     if (line[1] !== null) lines.push(line);
   }
-  lines.forEach(() => keep.push(false));
+  return lines;
+}
+
+// A line diff cut down to its changes: each changed stretch with `context`
+// lines around it, and ['…', n] where n unchanged lines are left out.
+function diffHunks(a, b, context = 2) {
+  const lines = orderedDiff(a, b), keep = lines.map(() => false);
   lines.forEach(([tag], i) => {
     if (tag !== ' ') for (let j = Math.max(0, i - context); j <= Math.min(lines.length - 1, i + context); j++) keep[j] = true;
   });
