@@ -1092,7 +1092,9 @@ ul { list-style: none; margin: 0; padding: 0; display: grid; gap: 8px;
 .run-actions, .confirm { flex: none; display: inline-flex; align-items: baseline; gap: 2px;
   margin: -2px -7px -2px 0; }
 .run-actions { opacity: 0; transition: opacity .12s; }
-.run:hover .run-actions, .run:focus-within .run-actions, .picking .run-actions { opacity: 1; }
+.run:hover .run-actions, .run:focus-within .run-actions, .picking .run-actions,
+.run.hot .run-actions { opacity: 1; }
+.run.hot { border-color: var(--border-strong); }
 .run.picked { border-color: var(--s1); box-shadow: 0 0 0 1px var(--s1); }
 @media (hover: none) { .run-actions { opacity: 1; } }
 .run button { padding: 2px 7px; border-radius: 6px; background: none; color: var(--text-3);
@@ -1228,6 +1230,12 @@ if (relay && location.protocol === 'http:') {
 }
 const held = () => document.querySelector('.run.renaming, .run.asking');
 const controls = 'a, button';
+// Each row as the relay sent it, by code, before this script changes it. A
+// refresh puts in only the rows the relay now sends differently: a row drawn
+// again under the pointer would show its controls fading in for no reason.
+const sent = new Map();
+const rowsOf = root => [...root.querySelectorAll('.run')];
+for (const row of rowsOf(document)) sent.set(row.dataset.code, row.outerHTML);
 async function refresh() {
   if (held()) return;
   try {
@@ -1237,11 +1245,38 @@ async function refresh() {
     if (!fresh || held()) return;
     const focused = document.activeElement.closest('#runs .run');
     const place = focused ? [...focused.querySelectorAll(controls)].indexOf(document.activeElement) : -1;
-    document.getElementById('runs').replaceWith(fresh);
+    const shown = document.getElementById('runs'), list = shown.querySelector('ul'), next = fresh.querySelector('ul');
+    // What the relay sends now, read before a row is changed here.
+    const now = new Map(rowsOf(fresh).map(row => [row.dataset.code, row.outerHTML]));
+    if (!list || !next) {
+      // To or from "No runs yet."
+      shown.replaceWith(fresh);
+    } else {
+      const usage = shown.querySelector('.usage'), said = fresh.querySelector('.usage');
+      if (usage.textContent !== said.textContent) usage.textContent = said.textContent;
+      const old = new Map(rowsOf(list).map(row => [row.dataset.code, row]));
+      const rows = rowsOf(next).map(row => {
+        const kept = old.get(row.dataset.code);
+        if (kept && sent.get(row.dataset.code) === now.get(row.dataset.code)) return kept;
+        // A new row under the pointer starts as the old one was: controls shown.
+        if (kept && kept.matches(':hover')) {
+          row.classList.add('hot');
+          row.addEventListener('mouseleave', () => row.classList.remove('hot'), { once: true });
+        }
+        return row;
+      });
+      const before = rowsOf(list);
+      if (rows.length !== before.length || before.some((row, i) => row.dataset.code !== rows[i].dataset.code))
+        list.replaceChildren(...rows); // a run came, went or moved
+      else
+        before.forEach((row, i) => { if (row !== rows[i]) row.replaceWith(rows[i]); });
+    }
+    sent.clear();
+    for (const [code, text] of now) sent.set(code, text);
     mark();
     fit();
-    if (!focused) return;
-    const row = [...fresh.querySelectorAll('.run')].find(run => run.dataset.code === focused.dataset.code);
+    if (!focused || document.activeElement.closest('#runs .run')) return;
+    const row = rowsOf(document.getElementById('runs')).find(run => run.dataset.code === focused.dataset.code);
     if (row) (row.querySelectorAll(controls)[place] || row.querySelector(controls)).focus();
   } catch {}
 }
