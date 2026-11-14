@@ -9,6 +9,7 @@
 #include <iostream>
 #include <iterator>
 #include <memory>
+#include <source_location>
 #include <thread>
 #include <tuple>
 #include <unordered_map>
@@ -50,6 +51,10 @@ struct IOp {
 struct OptimizationRule {
   std::string name;
   std::function<IOpPtr(const IOpPtr &)> rewrite;
+  // For a reader: what the rule matches and what it puts there. The viz
+  // viewer shows it, and where the rule is written, with each rewrite.
+  std::string pattern = {};
+  std::source_location where = std::source_location::current();
 };
 // One rule application during optimize(). original is the node of the input
 // graph being rewritten; before and after belong to the graph being built.

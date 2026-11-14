@@ -37,6 +37,8 @@ public:
   // Empty when not tracing. Valid until the next call on this trace; the
   // graph passed to lowered() must stay alive while it is used.
   RewriteObserver rewrites();
+  // Call after optimizing, so that its time is told from planning's.
+  void optimized();
   void planned(const KernelPlan &plan);
   // Records the source and launches, and stamps kernel.viz_id.
   void finish(GeneratedKernel &kernel);
@@ -46,6 +48,9 @@ private:
   std::unique_ptr<KernelRecord> record;
   std::unique_ptr<Rewrites> rewriting;
   IOpPtr lowered_root;
+  // Ends the compiler pass that ran since the last one ended.
+  void pass(const char *name);
+  double pass_start_us = 0;
 };
 
 // Records a program as an entry and each stage as a child entry, and stamps
