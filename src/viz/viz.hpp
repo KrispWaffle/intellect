@@ -3,6 +3,7 @@
 
 #include <filesystem>
 #include <string>
+#include <string_view>
 
 // Records how each kernel is compiled (tensor graph, lowering, every
 // optimization rewrite, stage plan, linearized IR and source) and when
@@ -31,6 +32,12 @@ void save(const std::filesystem::path &path);
 // run, and VIZ=1 then publishes nothing more at exit.
 void serve(int port = 8000, bool open_browser = true);
 void clear();
+// Records one point of a training metric, such as an accuracy or a learning
+// rate. The viewer's Metrics tab plots each name against its step: the first
+// call for a name is step 0. Training steps record their loss themselves, as
+// "loss", or "loss 2" and so on for further steps compiled in one program.
+// Costs one flag check when tracing is off.
+void metric(std::string_view name, double value);
 
 // Labels the kernels generated while it is alive and records its lifetime on
 // the profiler timeline. Nested scopes on one thread join with '/'.

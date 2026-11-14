@@ -3,6 +3,7 @@
 #include "compiler/graph.hpp"
 #include "runtime/program.hpp"
 #include "cli/source_capture.hpp"
+#include "viz/trace.hpp"
 #include "viz/viz.hpp"
 #include <algorithm>
 #include <bit>
@@ -1425,6 +1426,8 @@ struct TrainStep::Impl {
   std::vector<TensorPtr> resampled;
   // The captured IDs of the step's kernels or stages, for its profile row.
   std::uint64_t first_id = 0, last_id = 0;
+  // The viz metric its loss is recorded under, named at the first traced call.
+  std::string loss_series = {};
 };
 
 TrainStep::TrainStep(std::unique_ptr<Impl> impl) noexcept : impl(std::move(impl)) {}
@@ -1436,7 +1439,7 @@ float TrainStep::operator()() {
   viz::Scope scope("train step");
   if (!impl)
     throw std::logic_error("Optimizer: TrainStep was moved from");
-  auto &[state, reads, targets, executor, resampled, first_id, last_id] = *impl;
+  auto &[state, reads, targets, executor, resampled, first_id, last_id, loss_series] = *impl;
   // Before PendingUpdate exists: a nested call from a hook must not roll back
   // the outer call's pending update.
   state->check();
@@ -1468,6 +1471,7 @@ float TrainStep::operator()() {
     return std::visit([&](auto &compiled) { return compiled.run(destinations); }, executor);
   }();
   state->commit();
+  viz::loss(loss_series, loss);
   return loss;
 }
 

@@ -34,6 +34,7 @@ namespace {
 
 constexpr size_t max_kernels = 2000;
 constexpr size_t max_events = 250000;
+constexpr size_t max_metrics = 1000000;
 // Node entries all rewrite snapshots of one kernel may write; later rewrites
 // are listed without a graph.
 constexpr size_t snapshot_budget = 400000;
@@ -110,6 +111,17 @@ void put_string(std::string &out, std::string_view s) {
     }
   }
   out += '"';
+}
+
+// A metric's value to seven significant digits, so a small loss keeps its
+// digits; null when it is not finite, which JSON has no number for.
+void put_metric(std::string &out, double value) {
+  if (!std::isfinite(value)) {
+    out += "null";
+    return;
+  }
+  char buf[32];
+  out.append(buf, std::to_chars(buf, buf + sizeof buf, value, std::chars_format::general, 7).ptr);
 }
 
 void put_number(std::string &out, double value) {
@@ -886,11 +898,20 @@ struct State {
   std::vector<std::unique_ptr<KernelRecord>> kernels;
   std::vector<Event> events;
   std::vector<ProfileRow> profile;
-  size_t dropped_kernels = 0, dropped_events = 0;
-  // What a live run's relay holds: the first sent_events events, the profile
-  // if profile_sent, and each kernel marked sent. cleared tells it to drop
-  // what it has, after clear().
-  size_t sent_events = 0;
+  // Training metrics in the order recorded; name indexes metric_names.
+  struct Metric {
+    std::uint32_t name;
+    double ts, value;
+  };
+  std::vector<std::string> metric_names;
+  std::unordered_map<std::string, std::uint32_t> metric_index;
+  std::vector<Metric> metrics;
+  int loss_series = 0; // training steps that named a loss curve
+  size_t dropped_kernels = 0, dropped_events = 0, dropped_metrics = 0;
+  // What a live run's relay holds: the first sent_events events and
+  // sent_metrics metrics, the profile if profile_sent, and each kernel marked
+  // sent. cleared tells it to drop what it has, after clear().
+  size_t sent_events = 0, sent_metrics = 0;
   bool profile_sent = true, cleared = false;
   // VIZ=1: at exit, serve the page (like tinygrad) or, with VIZ_PATH, write it.
   bool at_exit = false;
@@ -953,8 +974,10 @@ std::string scope_path() {
 std::string trace_json(State &s, bool delta = false) {
   std::lock_guard lock(s.mutex);
   const size_t first_event = delta ? s.sent_events : 0;
+  const size_t first_metric = delta ? s.sent_metrics : 0;
   const bool with_profile = delta ? !s.profile_sent : !s.profile.empty();
   if (delta && !s.cleared && !with_profile && first_event == s.events.size() &&
+      first_metric == s.metrics.size() &&
       std::all_of(s.kernels.begin(), s.kernels.end(), [](const auto &k) { return k->sent; }))
     return {};
   std::string out = "{\"version\":1";
@@ -1049,9 +1072,41 @@ std::string trace_json(State &s, bool delta = false) {
     }
     out += '}';
   }
-  out += "]}";
+  out += ']';
+  if (first_metric < s.metrics.size()) {
+    // {"loss":[[ts,value],...]}: each name's points in the order recorded.
+    std::vector<std::string> series(s.metric_names.size());
+    for (size_t i = first_metric; i < s.metrics.size(); i++) {
+      const State::Metric &m = s.metrics[i];
+      std::string &points = series[m.name];
+      points += points.empty() ? "[" : ",[";
+      put_number(points, m.ts);
+      points += ',';
+      put_metric(points, m.value);
+      points += ']';
+    }
+    put_key(out, "metrics");
+    out += '{';
+    bool first_series = true;
+    for (size_t n = 0; n < series.size(); n++) {
+      if (series[n].empty())
+        continue;
+      if (!first_series)
+        out += ',';
+      first_series = false;
+      put_string(out, s.metric_names[n]);
+      out += ":[" + series[n] + ']';
+    }
+    out += '}';
+  }
+  if (s.dropped_metrics) {
+    put_key(out, "dropped_metrics");
+    out += std::to_string(s.dropped_metrics);
+  }
+  out += '}';
   if (delta) {
     s.sent_events = s.events.size();
+    s.sent_metrics = s.metrics.size();
     s.profile_sent = true;
     s.cleared = false;
   }
@@ -1333,10 +1388,40 @@ void clear() {
   s.kernels.clear();
   s.events.clear();
   s.profile.clear();
-  s.dropped_kernels = s.dropped_events = 0;
-  s.sent_events = 0;
+  s.metrics.clear();
+  s.dropped_kernels = s.dropped_events = s.dropped_metrics = 0;
+  s.sent_events = s.sent_metrics = 0;
   s.profile_sent = true;
   s.cleared = true;
+}
+
+void metric(std::string_view name, double value) {
+  if (!enabled())
+    return;
+  State &s = state();
+  const double ts = now_us();
+  std::lock_guard lock(s.mutex);
+  if (s.metrics.size() >= max_metrics) {
+    s.dropped_metrics++;
+    return;
+  }
+  auto [it, added] = s.metric_index.try_emplace(
+      std::string(name), static_cast<std::uint32_t>(s.metric_names.size()));
+  if (added)
+    s.metric_names.emplace_back(name);
+  s.metrics.push_back({it->second, ts, value});
+}
+
+void loss(std::string &series, double value) {
+  if (!enabled())
+    return;
+  if (series.empty()) {
+    State &s = state();
+    std::lock_guard lock(s.mutex);
+    const int number = ++s.loss_series;
+    series = number == 1 ? "loss" : "loss " + std::to_string(number);
+  }
+  metric(series, value);
 }
 
 Scope::Scope(std::string name) : active(enabled()) {

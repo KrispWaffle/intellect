@@ -64,6 +64,12 @@ struct ProfileRow {
 // Replaces the trace's profile, which the viewer's Hotspots view ranks.
 void profiled(std::vector<ProfileRow> rows);
 
+// Records a training step's loss as a metric when tracing is on. series is
+// the step's own, initially empty: its first recorded call names its curve
+// "loss", or "loss 2" and so on when other steps already have one, so two
+// optimizers' curves stay apart.
+void loss(std::string &series, double value);
+
 // Serves a trace saved as JSON, using VIZ_PORT and VIZ_BROWSER like the
 // exit-time server, until the process is stopped; or, with VIZ_RELAY set,
 // uploads it there and returns.

@@ -88,8 +88,9 @@ lost.
 
 #### Live runs
 
-While a live run is going, its viewer's pill and its row in the relay's list
-say **live**. The viewer keeps the selected kernel, step and node as updates
+While a live run is going, the dot in its viewer's pill is green and pulses,
+and its row in the relay's list says **live**. The dot is red for a stopped
+run and blue for one that ended. The viewer keeps the selected kernel, step and node as updates
 arrive, and redraws the step on screen only when its kernel changes. A
 timeline showing the whole run grows with it; a zoomed or panned timeline
 stays where it is. When the program exits normally, the run ends under the
@@ -143,6 +144,7 @@ viz::enable();                     // start recording
   auto kernel = Kernel::compile(model_output, Device::cpu());
   kernel.run();
 }
+viz::metric("accuracy", 0.93);     // a point on the Metrics tab's "accuracy" chart
 viz::save("forward.html");         // or "forward.json"
 viz::serve();                      // or serve it: 127.0.0.1:8000 until Ctrl+C
 ```
@@ -251,8 +253,38 @@ for its details. CUDA kernel runs list their allocation, upload, execution and
 download times, and CUDA program runs list their execution time. Below the
 timeline, a sortable table totals codegen, compile and run time per kernel, which is the quickest way to find the slowest one.
 
+### Training metrics
+
+A trace with metrics has a **Metrics** tab: one chart per metric, its values
+against its steps, with the latest value, the number of steps and the lowest
+value above each chart, and a table of every metric below them.
+
+Training steps record their loss themselves, so a program that trains needs
+no changes: each `TrainStep` or `ResidentTrainStep` call adds a point to
+`loss`. A second step compiled in the same program records `loss 2`, and so
+on, in the order the steps are first called, so two optimizers' curves stay
+apart. Record anything else with `viz::metric`:
+
+```cpp
+for (int epoch = 0; epoch < epochs; epoch++) {
+  for (auto &batch : batches)
+    step();                               // records "loss"
+  viz::metric("accuracy", evaluate());    // one point per epoch
+}
+```
+
+A metric's step is the count of its own points, starting at 0, so metrics
+recorded at different rates each have their own step axis. Hover a chart for
+the value, step and time of a point. With more points than pixels, a chart
+draws a line through the mean of each pixel column over a band from its
+lowest to its highest value. **Scale** switches every chart between a linear
+and a logarithmic value axis; a metric with a value at or below zero stays
+linear. A value that is NaN or infinite leaves a gap, and the chart says how
+many there were. On a [live run](#live-runs) the charts grow as the run
+records.
+
 Keyboard: `↑`/`↓` (or `k`/`j`) move between steps and continue into the next
-row of the kernel list, `[`/`]` move between rows, `/` filters the list, `1`/`2` switch
+row of the kernel list, `[`/`]` move between rows, `/` filters the list, `1`/`2`/`3` switch
 tabs and `?` lists every shortcut. The URL remembers the selected kernel and
 step, so reloading keeps your place.
 
@@ -264,8 +296,10 @@ step, so reloading keeps your place.
   linearizes the plan once more for the trace. Rewrite snapshots stop after
   400,000 node entries per kernel; later rewrites are still listed, and their
   step shows the final graph.
-- At most 2,000 kernels and 250,000 profiler events are kept; the page reports
-  how many were dropped.
+- At most 2,000 kernels, 250,000 profiler events and 1,000,000 metric points
+  are kept; the page reports how many were dropped.
+- On, each training step call and each `viz::metric` call takes the trace's
+  lock to add a point.
 - `intellect profile FILE` is a separate aggregate report of actual execution.
   It does not use the viewer's event log, so these event limits do not
   truncate its call counts or the Hotspots ranking. See

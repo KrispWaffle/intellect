@@ -72,12 +72,14 @@ def post(url, body, headers={}):
 
 def merged(chunks):
     """The trace a run's chunks add up to, as the viewer merges them."""
-    trace = {"kernels": [], "events": []}
+    trace = {"kernels": [], "events": [], "metrics": {}}
     for chunk in chunks:
         for kernel in chunk.get("kernels", []):
             trace["kernels"] = [k for k in trace["kernels"] if k["id"] != kernel["id"]] + [kernel]
         trace["events"] += chunk.get("events", [])
-        trace.update({k: v for k, v in chunk.items() if k not in ("kernels", "events")})
+        for name, points in chunk.get("metrics", {}).items():
+            trace["metrics"].setdefault(name, []).extend(points)
+        trace.update({k: v for k, v in chunk.items() if k not in ("kernels", "events", "metrics")})
     return trace
 
 
@@ -233,8 +235,11 @@ def check_live_run(cli, exe):
                 return
             code = match.group(1)
             during = chunks(relay, code)
-            check(during["state"] == "live" and len(merged(during["chunks"])["kernels"]) == 1,
+            so_far = merged(during["chunks"])
+            check(during["state"] == "live" and len(so_far["kernels"]) == 1,
                   f"the relay shows the run while it is going: {during['state']}")
+            check([v for _, v in so_far["metrics"].get("progress", [])] == [1],
+                  f"the relay has the run's metrics so far: {so_far['metrics']}")
             listing = get(relay.url + "/")[2]
             check('class="state live"' in listing and "1 kernel &middot;" in listing,
                   "the list shows the live run with what it has so far")
@@ -247,6 +252,8 @@ def check_live_run(cli, exe):
             check(after["state"] == "done" and len(ids) == 2 and len(whole["events"]) == 2,
                   f"the run ends on the relay with each kernel and event once: {after['state']} {ids} "
                   f"{len(whole['events'])} events")
+            check([v for _, v in whole["metrics"].get("progress", [])] == [1, 2],
+                  f"each metric point reaches the relay once: {whole['metrics']}")
             output = "".join(lines)
             check(f"viz: uploaded 2 kernels and 2 events; open {relay.url}/{code}\n" in output,
                   f"the program reports the finished run under the same code: {output!r}")

@@ -111,10 +111,10 @@ header {
 }
 .source[data-kind="remote"]::before { background: var(--s1); }
 .source code { color: inherit; font-weight: 500; letter-spacing: .3px; opacity: .85; }
-/* A live run is still recording; a stopped one went quiet without ending. */
-.source .state { padding-left: 7px; border-left: 1px solid color-mix(in srgb, currentColor 35%, transparent); color: var(--text-3); }
-.source[data-state="live"] .state { color: var(--s3); }
+/* The dot tells a relay's runs apart: green and pulsing while a run is still
+   recording, red when it went quiet without ending. */
 .source[data-state="live"]::before { background: var(--s3); animation: live-pulse 1.6s ease-in-out infinite; }
+.source[data-state="stopped"]::before { background: var(--critical); }
 @keyframes live-pulse { 50% { opacity: .25; } }
 @media (prefers-reduced-motion: reduce) { .source[data-state="live"]::before { animation: none; } }
 .tabs { display: flex; gap: 2px; background: var(--surface-2); padding: 2px; border-radius: 8px; }
@@ -265,6 +265,17 @@ tr.clickable:hover td, tr.on td { background: var(--wash); }
 .tile { background: var(--surface-1); border: 1px solid var(--border); border-radius: 8px; padding: 6px 12px; min-width: 120px; }
 .tile .label { color: var(--text-2); font-size: 12px; }
 .tile .value { font-size: 18px; font-weight: 600; }
+/* metrics */
+#metrics-view { overflow-y: auto; padding: 12px 14px 28px; }
+#metrics-view[hidden], #tab-metrics[hidden] { display: none; }
+.metrics-bar { display: flex; align-items: center; gap: 12px; margin-bottom: 12px; color: var(--text-2); font-size: 12px; }
+.metric-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 460px), 1fr)); gap: 12px; }
+.metric-card { min-width: 0; padding: 12px 14px 8px; background: var(--surface-1); border: 1px solid var(--border); border-radius: 10px; }
+.metric-card .name { color: var(--text-2); font-size: 12px; font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.metric-card .value { font-size: 24px; font-weight: 650; line-height: 1.25; font-variant-numeric: tabular-nums; }
+.metric-card .sub { color: var(--text-3); font-size: 12px; }
+.metric-card canvas { display: block; width: 100%; height: 220px; margin-top: 8px; cursor: crosshair; }
+.metric-table { margin-top: 16px; padding: 10px 14px; background: var(--surface-1); border: 1px solid var(--border); border-radius: 10px; overflow-x: auto; }
 .prof-bar { display: flex; align-items: center; gap: 14px; padding: 6px 14px; color: var(--text-2); font-size: 12px; flex-wrap: wrap; }
 .prof-bar .legend-inline { display: flex; gap: 12px; }
 .scope-swatch { --cat: var(--surface-3); box-shadow: inset 0 0 0 1px var(--border-strong); }
@@ -310,6 +321,7 @@ body.dragging::after { content: "Drop a trace .json or viewer .html"; position: 
   <div class="tabs" role="tablist">
     <button role="tab" id="tab-kernels" aria-selected="true">Kernels</button>
     <button role="tab" id="tab-profiler" aria-selected="false">Profiler</button>
+    <button role="tab" id="tab-metrics" aria-selected="false" hidden>Metrics</button>
   </div>
   <div id="summary"></div>
   <div class="actions">
@@ -330,6 +342,15 @@ body.dragging::after { content: "Drop a trace .json or viewer .html"; position: 
     <div id="view"></div>
   </section>
   <aside id="details"></aside>
+</main>
+
+<main id="metrics-view" hidden>
+  <div class="metrics-bar">
+    <button class="btn" id="metrics-scale" title="Switch the value axis between linear and logarithmic. Metrics with values at or below zero stay linear."></button>
+    <span id="metrics-note"></span>
+  </div>
+  <div class="metric-grid" id="metric-charts"></div>
+  <div class="metric-table" id="metric-table"></div>
 </main>
 
 <main id="profiler-view" hidden>
@@ -365,7 +386,7 @@ body.dragging::after { content: "Drop a trace .json or viewer .html"; position: 
       <dt><kbd>f</kbd></dt><dd>Fit the graph to the view</dd>
       <dt><kbd>/</kbd></dt><dd>Filter kernels</dd>
       <dt><kbd>Esc</kbd></dt><dd>Clear the selection</dd>
-      <dt><kbd>1</kbd> <kbd>2</kbd></dt><dd>Kernels / Profiler tab</dd>
+      <dt><kbd>1</kbd> <kbd>2</kbd> <kbd>3</kbd></dt><dd>Kernels / Profiler / Metrics tab</dd>
       <dt><kbd>W</kbd> <kbd>S</kbd> <kbd>A</kbd> <kbd>D</kbd></dt><dd>Zoom and pan the profiler timeline</dd>
       <dt><kbd>?</kbd></dt><dd>Show this help</dd>
     </dl>
@@ -542,6 +563,18 @@ function prepare(trace) {
     k.compileTotal = k.compiles.reduce((a, e) => a + e.dur, 0);
     k.gpuExec = hasGpu ? gpu : null;
   }
+  // Training metrics: each name's [time, value] points; a point's step is its
+  // index. A value that was not finite arrives as null.
+  trace.series = Object.entries(trace.metrics || {}).map(([name, points]) => {
+    const s = { name, points, min: Infinity, max: -Infinity, minAt: -1, last: -1, bad: 0 };
+    points.forEach(([, v], i) => {
+      if (v == null) { s.bad++; return; }
+      if (v < s.min) { s.min = v; s.minAt = i; }
+      if (v > s.max) s.max = v;
+      s.last = i;
+    });
+    return s;
+  });
   const timeOf = c => trace.profile.length ? c.profileTotal : c.runs.length ? c.runTotal : null;
   for (const root of trace.roots) {
     if (!root.children) continue;
@@ -679,8 +712,8 @@ function mergeStages(children) {
 // A relay hands out a run's trace in chunks. Each holds what was recorded
 // since the one before, laid out as a trace.
 function mergeChunk(trace, chunk) {
-  if (chunk.reset) { trace.kernels = []; trace.events = []; delete trace.profile; }
-  for (const key of ['version', 'now', 'dropped_kernels', 'dropped_events', 'profile'])
+  if (chunk.reset) { trace.kernels = []; trace.events = []; delete trace.profile; delete trace.metrics; }
+  for (const key of ['version', 'now', 'dropped_kernels', 'dropped_events', 'dropped_metrics', 'profile'])
     if (key in chunk) trace[key] = chunk[key];
   const at = new Map(trace.kernels.map((k, i) => [k.id, i]));
   for (const k of chunk.kernels || []) {
@@ -689,6 +722,11 @@ function mergeChunk(trace, chunk) {
     else at.set(k.id, trace.kernels.push(k) - 1);
   }
   for (const e of chunk.events || []) trace.events.push(e);
+  for (const [name, points] of Object.entries(chunk.metrics || {})) {
+    trace.metrics = trace.metrics || {};
+    const all = trace.metrics[name] = trace.metrics[name] || [];
+    for (const point of points) all.push(point);
+  }
   return trace;
 }
 
@@ -715,7 +753,7 @@ const step = () => kernel() && kernel().steps[S.step];
 function readHash() {
   const p = new URLSearchParams(location.hash.slice(1));
   const tab = p.get('tab');
-  if (tab === 'kernels' || tab === 'profiler') S.tab = tab;
+  if (tab === 'kernels' || tab === 'profiler' || (tab === 'metrics' && T.series.length)) S.tab = tab;
   else if (!tab && T.profile.length) S.tab = 'profiler';
   prof.view = p.get('view') === 'hotspots' && T.profile.length ? 'hotspots' : 'timeline';
   const k = T.byId.get(p.get('k'));
@@ -2250,14 +2288,185 @@ function renderHotspots() {
 }
 
 // ---------------------------------------------------------------- shell
+// ---------------------------------------------------------------- metrics
+// One chart per training metric: its values against its steps.
+const metrics = { log: false, charts: [] };
+const METRIC_PAD = { left: 56, right: 14, top: 8, bottom: 24 };
+
+function fmtMetric(v) {
+  if (v == null) return 'not finite';
+  const a = Math.abs(v);
+  if (a === 0) return '0';
+  return a >= 1e6 || a < 1e-3 ? v.toExponential(2) : String(Number(v.toPrecision(4)));
+}
+
+// Round tick values across [lo, hi], about one per 44px.
+function metricTicks(lo, hi, px) {
+  const raw = (hi - lo) / Math.max(2, Math.floor(px / 44));
+  const p = Math.pow(10, Math.floor(Math.log10(raw)));
+  const step = [1, 2, 5, 10].map(m => m * p).find(s => s >= raw) || 10 * p;
+  const ticks = [];
+  for (let v = Math.ceil(lo / step) * step; v <= hi + step * 1e-9; v += step) ticks.push(Math.abs(v) < step * 1e-9 ? 0 : v);
+  return ticks;
+}
+
+function renderMetrics() {
+  $('#metrics-scale').textContent = 'Scale: ' + (metrics.log ? 'log' : 'linear');
+  $('#metrics-note').textContent = T.dropped_metrics ? `${T.dropped_metrics.toLocaleString()} points dropped past the limit` : '';
+  metrics.charts = T.series.map(series => {
+    const canvas = h('canvas', { role: 'img', 'aria-label': `${series.name} against its step` });
+    const chart = { series, canvas, hover: null };
+    canvas.addEventListener('pointermove', e => hoverMetric(chart, e));
+    canvas.addEventListener('pointerleave', () => { chart.hover = null; hideTip(); drawMetric(chart); });
+    const last = series.last < 0 ? null : series.points[series.last][1];
+    const sub = [plural(series.points.length, 'step')];
+    if (series.minAt >= 0) sub.push(`lowest ${fmtMetric(series.min)} at step ${series.minAt.toLocaleString()}`);
+    if (series.bad) sub.push(`${plural(series.bad, 'value')} not finite`);
+    chart.card = h('div', { class: 'metric-card' }, h('div', { class: 'name', text: series.name }),
+      h('div', { class: 'value', text: fmtMetric(last) }), h('div', { class: 'sub', text: sub.join(' · ') }), canvas);
+    return chart;
+  });
+  $('#metric-charts').replaceChildren(...metrics.charts.map(c => c.card));
+  // The same numbers without hovering.
+  const cell = v => h('td', { class: 'num', text: v });
+  $('#metric-table').replaceChildren(table(
+    ['Metric', { label: 'Steps', num: true }, { label: 'First', num: true }, { label: 'Last', num: true }, { label: 'Lowest', num: true }, { label: 'Highest', num: true }],
+    T.series.map(s => h('tr', {}, h('td', { text: s.name }), cell(s.points.length.toLocaleString()),
+      cell(fmtMetric(s.points.length ? s.points[0][1] : null)), cell(fmtMetric(s.last < 0 ? null : s.points[s.last][1])),
+      cell(fmtMetric(s.minAt < 0 ? null : s.min)), cell(fmtMetric(s.minAt < 0 ? null : s.max))))));
+  metrics.charts.forEach(drawMetric);
+}
+
+function drawMetric(chart) {
+  const { canvas, series } = chart, { left, right, top, bottom } = METRIC_PAD;
+  const w = canvas.clientWidth, height = canvas.clientHeight, dpr = devicePixelRatio || 1;
+  if (!w) return;
+  canvas.width = Math.round(w * dpr);
+  canvas.height = Math.round(height * dpr);
+  const g = canvas.getContext('2d');
+  g.scale(dpr, dpr);
+  const pw = w - left - right, ph = height - top - bottom, n = series.points.length;
+  const log = metrics.log && series.min > 0;
+  const scale = v => log ? Math.log10(v) : v;
+  let lo = scale(series.min), hi = scale(series.max);
+  if (!(hi > lo)) { const pad = Math.abs(lo) / 2 || 1; lo -= pad; hi += pad; }
+  else { const pad = (hi - lo) * 0.06; lo = !log && series.min >= 0 ? Math.max(0, lo - pad) : lo - pad; hi += pad; }
+  const x = i => left + (n > 1 ? i / (n - 1) : 0.5) * pw;
+  const y = v => top + (1 - (scale(v) - lo) / (hi - lo)) * ph;
+  chart.x = x; chart.y = y;
+  g.font = `11px ${cssVar('--sans')}`;
+  g.textBaseline = 'middle';
+  g.lineWidth = 1;
+  // Value axis: gridlines with their values. A log axis marks powers of ten,
+  // and 2 and 5 times them when few powers are in view.
+  let ticks;
+  if (log) {
+    ticks = [];
+    const dense = hi - lo < 2.5;
+    for (let p = Math.floor(lo); p <= Math.ceil(hi); p++)
+      for (const m of dense ? [1, 2, 5] : [1]) if (p + Math.log10(m) >= lo && p + Math.log10(m) <= hi) ticks.push(m * Math.pow(10, p));
+  } else ticks = metricTicks(lo, hi, ph);
+  g.textAlign = 'right';
+  for (const v of ticks) {
+    const py = Math.round(y(v)) + 0.5;
+    g.strokeStyle = cssVar('--grid');
+    g.beginPath(); g.moveTo(left, py); g.lineTo(left + pw, py); g.stroke();
+    g.fillStyle = cssVar('--text-3');
+    g.fillText(fmtMetric(v), left - 8, py);
+  }
+  // Step axis.
+  g.textBaseline = 'top';
+  g.textAlign = 'center';
+  g.fillStyle = cssVar('--text-3');
+  const stepEvery = Math.max(1, Math.round(niceStep(Math.max(1, n - 1), pw)));
+  for (let i = 0; i < n; i += stepEvery) g.fillText(i.toLocaleString(), x(i), top + ph + 7);
+  g.textAlign = 'right';
+  g.fillText('step', left - 8, top + ph + 7);
+  if (!n || series.minAt < 0) return;
+  const color = cssVar('--s1');
+  g.strokeStyle = color;
+  g.fillStyle = color;
+  g.lineWidth = 2;
+  g.lineJoin = g.lineCap = 'round';
+  const columns = Math.max(1, Math.floor(pw));
+  if (n <= columns) {
+    // Every point, with a gap where a value was not finite.
+    let open = false;
+    g.beginPath();
+    series.points.forEach(([, v], i) => {
+      if (v == null) { open = false; return; }
+      if (open) g.lineTo(x(i), y(v)); else g.moveTo(x(i), y(v));
+      open = true;
+    });
+    g.stroke();
+    if (n === 1 || series.points.length - series.bad === 1) { g.beginPath(); g.arc(x(series.last), y(series.points[series.last][1]), 4, 0, 7); g.fill(); }
+  } else {
+    // More points than pixels: per pixel column, a band from the lowest to
+    // the highest value and a line through the mean.
+    const cols = [];
+    for (let c = 0; c < columns; c++) {
+      const from = Math.floor(c * n / columns), to = Math.max(from + 1, Math.floor((c + 1) * n / columns));
+      let min = Infinity, max = -Infinity, sum = 0, count = 0;
+      for (let i = from; i < to; i++) {
+        const v = series.points[i][1];
+        if (v == null) continue;
+        if (v < min) min = v;
+        if (v > max) max = v;
+        sum += scale(v); count++;
+      }
+      cols.push(count ? { px: left + (c + 0.5) * pw / columns, min, max, mean: sum / count } : null);
+    }
+    const yScaled = s => top + (1 - (s - lo) / (hi - lo)) * ph;
+    g.globalAlpha = 0.22;
+    for (const c of cols) if (c) g.fillRect(c.px - pw / columns / 2, y(c.max), pw / columns + 0.5, Math.max(1, y(c.min) - y(c.max)));
+    g.globalAlpha = 1;
+    let open = false;
+    g.beginPath();
+    for (const c of cols) {
+      if (!c) { open = false; continue; }
+      if (open) g.lineTo(c.px, yScaled(c.mean)); else g.moveTo(c.px, yScaled(c.mean));
+      open = true;
+    }
+    g.stroke();
+  }
+  if (chart.hover == null) return;
+  // The crosshair marks the hovered step; the dot marks its value.
+  const hx = Math.round(x(chart.hover)) + 0.5, value = series.points[chart.hover][1];
+  g.lineWidth = 1;
+  g.strokeStyle = cssVar('--axis');
+  g.beginPath(); g.moveTo(hx, top); g.lineTo(hx, top + ph); g.stroke();
+  if (value == null) return;
+  g.fillStyle = cssVar('--surface-1');
+  g.beginPath(); g.arc(x(chart.hover), y(value), 6, 0, 7); g.fill();
+  g.fillStyle = color;
+  g.beginPath(); g.arc(x(chart.hover), y(value), 4, 0, 7); g.fill();
+}
+
+function hoverMetric(chart, e) {
+  const n = chart.series.points.length;
+  if (!n) return;
+  const rect = chart.canvas.getBoundingClientRect();
+  const pw = rect.width - METRIC_PAD.left - METRIC_PAD.right;
+  const at = (e.clientX - rect.left - METRIC_PAD.left) / pw;
+  chart.hover = Math.max(0, Math.min(n - 1, Math.round(at * (n - 1))));
+  drawMetric(chart);
+  const [ts, value] = chart.series.points[chart.hover];
+  showTip([h('div', { class: 'big', text: fmtMetric(value) }), h('div', { text: chart.series.name }),
+    h('div', { class: 'muted', text: `step ${chart.hover.toLocaleString()} · at ${fmtUs(ts)}` })], e);
+}
+
 function switchTab(tab) {
+  // The Metrics tab exists only for a trace with metrics.
+  $('#tab-metrics').hidden = !T.series.length;
+  if (tab === 'metrics' && !T.series.length) tab = 'kernels';
   S.tab = tab;
-  $('#tab-kernels').setAttribute('aria-selected', tab === 'kernels');
-  $('#tab-profiler').setAttribute('aria-selected', tab === 'profiler');
-  $('#kernels-view').hidden = tab !== 'kernels';
-  $('#profiler-view').hidden = tab !== 'profiler';
+  for (const name of ['kernels', 'profiler', 'metrics']) {
+    $('#tab-' + name).setAttribute('aria-selected', tab === name);
+    $(`#${name}-view`).hidden = tab !== name;
+  }
   hideTip();
   if (tab === 'profiler') renderProfiler();
+  else if (tab === 'metrics') renderMetrics();
   else if (graph.needsFit && graph.ctx && graph.ctx.svg.isConnected) requestAnimationFrame(() => graph.fit(true));
   writeHash();
 }
@@ -2271,6 +2480,7 @@ function applyTheme() {
   document.documentElement.dataset.theme = dark ? 'dark' : 'light';
   $('#theme').textContent = 'Theme: ' + themePref;
   if (S.tab === 'profiler') drawTimeline();
+  if (S.tab === 'metrics') metrics.charts.forEach(drawMetric);
 }
 media.addEventListener('change', applyTheme);
 
@@ -2326,8 +2536,7 @@ function showSource(kind, detail, state) {
   if (ongoing) pill.dataset.state = state; else delete pill.dataset.state;
   if (state === 'live') pill.title = 'This run is still going. New kernels and events appear here as it records them.';
   if (state === 'stopped') pill.title = 'This run stopped sending without ending, as after a crash. This is what it recorded.';
-  pill.replaceChildren(source.label, ...(detail ? [h('code', { text: detail })] : []),
-    ...(ongoing ? [h('span', { class: 'state', text: state })] : []));
+  pill.replaceChildren(source.label, ...(detail ? [h('code', { text: detail })] : []));
   document.title = `intellect viz · ${source.label}${detail ? ' ' + detail : ''}${ongoing ? ' · ' + state : ''}`;
 }
 
@@ -2364,7 +2573,9 @@ function refreshLive() {
   $('#summary').textContent = summaryText();
   renderSidebar();
   if (same) renderDetails(); else renderStep();
+  $('#tab-metrics').hidden = !T.series.length;
   if (S.tab === 'profiler') renderProfiler();
+  else if (S.tab === 'metrics') renderMetrics();
 }
 
 async function pollLive() {
@@ -2397,6 +2608,8 @@ function openFile(file) {
 
 $('#tab-kernels').addEventListener('click', () => switchTab('kernels'));
 $('#tab-profiler').addEventListener('click', () => switchTab('profiler'));
+$('#tab-metrics').addEventListener('click', () => switchTab('metrics'));
+$('#metrics-scale').addEventListener('click', () => { metrics.log = !metrics.log; renderMetrics(); });
 for (const view of ['hotspots', 'timeline'])
   $('#view-' + view).addEventListener('click', () => { prof.view = view; hideTip(); renderProfiler(); writeHash(); });
 $('#filter').addEventListener('input', e => { S.filter = e.target.value; renderSidebar(); });
@@ -2418,7 +2631,10 @@ addEventListener('drop', e => {
   document.body.classList.remove('dragging');
   if (e.dataTransfer.files[0]) openFile(e.dataTransfer.files[0]);
 });
-addEventListener('resize', () => { if (S.tab === 'profiler') drawTimeline(); });
+addEventListener('resize', () => {
+  if (S.tab === 'profiler') drawTimeline();
+  if (S.tab === 'metrics') metrics.charts.forEach(drawMetric);
+});
 
 addEventListener('keydown', e => {
   if (e.target.matches('input, textarea')) {
@@ -2431,6 +2647,8 @@ addEventListener('keydown', e => {
   if (k === '?') { overlay.hidden = false; return; }
   if (k === '1') return switchTab('kernels');
   if (k === '2') return switchTab('profiler');
+  if (k === '3') return switchTab('metrics');
+  if (S.tab === 'metrics') return;
   if (S.tab === 'profiler') {
     if (prof.view !== 'timeline') return;
     const width = $('#timeline').clientWidth;

@@ -118,25 +118,36 @@ async function download(expected) {
   assert(!('href' in brand.attributes), 'the local viewer has no runs page');
   showSource('remote', 'K7F2-29QX', 'live');
   assert.equal(pill.dataset.state, 'live');
-  assert.deepEqual(pill.children.map(c => c.text || c), ['remote', 'K7F2-29QX', 'live']);
+  assert.deepEqual(pill.children.map(c => c.text || c), ['remote', 'K7F2-29QX'],
+    'only the dot and the tab title tell a live run apart');
   assert.equal(doc.title, 'intellect viz · remote K7F2-29QX · live');
+  showSource('remote', 'K7F2-29QX', 'stopped');
+  assert.equal(pill.dataset.state, 'stopped');
   showSource('remote', 'K7F2-29QX', 'done');
   assert(!('state' in pill.dataset), 'a finished run is not marked');
   assert.deepEqual(pill.children.map(c => c.text || c), ['remote', 'K7F2-29QX']);
 
   // A live run's chunks add up to its trace.
   const run = [
-    { version: 1, now: 10, dropped_events: 0, kernels: [{ id: 1, name: 'a' }, { id: 2, name: 'b' }], events: [{ ts: 0 }] },
+    { version: 1, now: 10, dropped_events: 0, kernels: [{ id: 1, name: 'a' }, { id: 2, name: 'b' }], events: [{ ts: 0 }],
+      metrics: { loss: [[1, 0.9], [2, 0.7]] } },
     { version: 1, now: 20, dropped_events: 3, kernels: [{ id: 1, name: 'a', compiled_ids: [7] }, { id: 3, name: 'c' }],
-      events: [{ ts: 12 }, { ts: 15 }], profile: [{ id: 7 }] },
+      events: [{ ts: 12 }, { ts: 15 }], profile: [{ id: 7 }], metrics: { loss: [[3, null]], accuracy: [[3, 0.5]] } },
   ].reduce(mergeChunk, { kernels: [], events: [] });
   assert.deepEqual(JSON.parse(JSON.stringify(run)), {
     version: 1, now: 20, dropped_events: 3, profile: [{ id: 7 }],
     kernels: [{ id: 1, name: 'a', compiled_ids: [7] }, { id: 2, name: 'b' }, { id: 3, name: 'c' }],
     events: [{ ts: 0 }, { ts: 12 }, { ts: 15 }],
-  }, 'a kernel sent again replaces itself in place, and events append');
+    metrics: { loss: [[1, 0.9], [2, 0.7], [3, null]], accuracy: [[3, 0.5]] },
+  }, 'a kernel sent again replaces itself in place, and events and metric points append');
+  // prepare() summarizes each metric; a value that was not finite is skipped.
+  load(JSON.parse(JSON.stringify(run)));
+  const series = Object.fromEntries(vm.runInContext('T', context).series.map(s => [s.name, s]));
+  assert.deepEqual([series.loss.min, series.loss.max, series.loss.minAt, series.loss.last, series.loss.bad],
+    [0.7, 0.9, 1, 1, 1]);
+  assert.deepEqual([series.accuracy.points.length, series.accuracy.min], [1, 0.5]);
   mergeChunk(run, { reset: true, version: 1, now: 30, kernels: [{ id: 4, name: 'd' }], events: [] });
-  assert.deepEqual([run.kernels.map(k => k.id).join(), run.events.length, 'profile' in run], ['4', 0, false],
+  assert.deepEqual([run.kernels.map(k => k.id).join(), run.events.length, 'profile' in run, 'metrics' in run], ['4', 0, false, false],
     'a reset drops what came before it');
   showSource('__INTELLECT_VIZ_SOURCE__', '');
   assert.equal(pill.hidden, true, 'a viewer without a source shows no pill');
