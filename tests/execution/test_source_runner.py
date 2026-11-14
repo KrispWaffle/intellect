@@ -353,11 +353,16 @@ int main(int argc, char **argv) {
         gate.unlink()
         leftovers = list(cache.glob("compile-*"))
         assert leftovers, "the killed build's scratch directory remains"
+        # --cache-dir may name a directory that holds the user's files too.
+        user_files = [cache / "compile-fail", cache / "index-old.html"]
+        user_files[0].mkdir()
+        user_files[1].write_text("<html></html>\n")
         old = time.time() - 2 * 3600
-        for leftover in leftovers:
-            os.utime(leftover, (old, old))
+        for path in leftovers + user_files:
+            os.utime(path, (old, old))
         run(interrupted_source, error="cache miss")
         assert not any(path.exists() for path in leftovers), list(cache.iterdir())
+        assert all(path.exists() for path in user_files), "eviction removed a file the runner did not create"
 
         # Each new build of a file replaces the earlier builds of that file.
         def indexes_for(source):
@@ -467,6 +472,7 @@ int main(int argc, char **argv) {
                                  capture_output=True, text=True, timeout=180)
         assert cleaned.returncode == 0 and "Removed" in cleaned.stdout, cleaned
         assert not [path for path in cache.iterdir() if path.suffix == ".json" or re.fullmatch("[0-9a-f]{64}", path.name)]
+        assert all(path.exists() for path in user_files), "cache clean removed a file the runner did not create"
         run(first, error="cache miss")
     print("source runner checks passed")
 

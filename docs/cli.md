@@ -394,6 +394,8 @@ same manifest. Once the cache exceeds `INTELLECT_CACHE_MAX_MB` (default 2048;
 `0` turns the limit off), each new build also removes the least recently used
 programs. `intellect cache clean` removes every cached program; `--cache-dir DIR`
 selects the cache to clean. Programs that are running stay until a later run.
+Eviction and `cache clean` remove only names the CLI creates, so other files in
+the cache directory stay.
 
 The JIT's [module cache](api.md#module-cache) is the `jit` directory in the
 default cache directory, whatever `--cache-dir` says. `intellect list cache`
