@@ -63,9 +63,10 @@ const code = section('// -------------------------------------------------------
   section('const compareKey', 'function diffBox') + section('function lineDiff', 'function rewriteCard') +
   section('// The graph of a step as code', '// The code of a graph step for the details panel') +
   section('// A line of the linearized IR as the viewer writes it', 'function visibleRoots') +
+  section('// The plans a schedule search measured, once each', 'function renderSearch') +
   section('function load(trace)', 'function openFile') +
-  '\n({ load, downloadViewer, parseTraceText, mergeChunk, showSource, runFacts, matchKernels, sourceOf, scheduleOf, diffHunks, changeText, graphCode, codeHits, matchesFilter, S })';
-const { load, downloadViewer, parseTraceText, mergeChunk, showSource, runFacts, matchKernels, sourceOf, scheduleOf, diffHunks, changeText, graphCode, codeHits, matchesFilter, S } =
+  '\n({ load, downloadViewer, parseTraceText, mergeChunk, showSource, runFacts, matchKernels, sourceOf, scheduleOf, diffHunks, changeText, graphCode, codeHits, matchesFilter, searchPlans, searchBatches, S })';
+const { load, downloadViewer, parseTraceText, mergeChunk, showSource, runFacts, matchKernels, sourceOf, scheduleOf, diffHunks, changeText, graphCode, codeHits, matchesFilter, searchPlans, searchBatches, S } =
   vm.runInContext(code, context);
 
 async function download(expected) {
@@ -193,6 +194,25 @@ async function download(expected) {
     ['accuracy', 'value'], ['host memory (MiB)', 'sample']], 'a loss is followed by its rate; the program\'s own metrics have none');
   assert.deepEqual(shown[1].buckets.map(b => b.mean), [2, 4, 1], 'two steps in 1 s, in 0.5 s and in 2 s');
   assert.deepEqual([shown[1].stride, shown[1].min, shown[1].max, shown[1].last], [2, 1, 4, 1]);
+  // A schedule search: plans count once, and each batch compares against its own requested plan.
+  const plan = (schedules, ms, kept) => ({ schedules, ms, ...(kept ? { kept: true } : {}) });
+  const search = { done: true, batches: [
+    { round: 1, stage: 0, plans: [plan(['scalar'], 10), plan(['unroll 4'], 4, true), plan(['unroll 8'], null)] },
+    { round: 2, stage: 0, plans: [plan(['scalar'], 20), plan(['unroll 4'], 8), plan(['unroll 4 split'], 6, true)] }] };
+  assert.equal(searchPlans(search).length, 4, 'a plan timed in two batches is one plan');
+  const grouped = JSON.parse(JSON.stringify(searchBatches(search)));
+  assert.deepEqual(grouped.map(b => b.plans.map(p => [p.schedules[0], p.result, p.isNew, p.change])), [
+    [['scalar', 'dropped', false, null], ['unroll 4', 'kept', true, -0.6], ['unroll 8', 'rejected', true, null]],
+    [['scalar', 'dropped', false, null], ['unroll 4', 'dropped', false, -0.6], ['unroll 4 split', 'selected', true, -0.7]]],
+    'a change is against the requested plan of the same batch, though the second batch ran twice as slow');
+  const flat = JSON.parse(JSON.stringify(searchBatches({ done: true, batches: [{ round: 1, stage: 0, plans: [plan(['scalar'], 10, true), plan(['unroll 4'], 9.9)] }] })));
+  assert.deepEqual(flat[0].plans.map(p => p.result), ['selected', 'dropped'], 'a gain under 2% keeps the requested plan');
+  // The step and its merge: a chunk brings a search whole.
+  const live1 = [{ kernels: [{ id: 1, name: 'k', steps: [], compiled_ids: [] }], events: [], searches: [{ id: 1, kernel: 1, done: false, batches: [search.batches[0]] }] },
+    { searches: [{ ...search, id: 1, kernel: 1 }] }].reduce(mergeChunk, { kernels: [], events: [] });
+  load(JSON.parse(JSON.stringify(live1)));
+  const stepped = vm.runInContext('T', context).kernels[0].steps;
+  assert.deepEqual([stepped.length, stepped[0].kind, stepped[0].search.batches.length], [1, 'search', 2]);
   // The filter finds text in generated source and linearized IR, by step and line.
   const searched = { search: '7 relu c add', steps: [
     { kind: 'graph', name: 'tensor graph', nodes: [] },

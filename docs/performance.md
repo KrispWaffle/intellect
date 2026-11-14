@@ -2691,6 +2691,9 @@ runs a search on the CPU and needs no GPU:
 intellect examples/basics/schedule_search.cpp
 ```
 
+Add `--viz`, and the viewer lists every plan the search measured, batch by
+batch, in the kernel's [schedule search](viz.md#schedule-search) step.
+
 The search starts from the plan it is given. It keeps that plan's stages, the
 fusion among them and the buffers, and changes only each stage's
 `StageSchedule`. To search from fused stages and let sums and means reorder,

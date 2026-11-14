@@ -582,6 +582,36 @@ void search() {
   check(found.plan.stages[0].reason == "schedule search" && found.plan.root == requested.root,
         "a changed stage says why");
 
+  // An observer is told of every batch as the search measured and ranked it.
+  bench = script(additive);
+  struct Batch {
+    int round;
+    size_t stage;
+    std::vector<KernelPlan> plans;
+    std::vector<std::optional<double>> times;
+    std::vector<size_t> kept;
+  };
+  std::vector<Batch> seen;
+  found = beam_search(requested, Backend::C, 1, bench.measure(), never, SumOrder::Strict,
+                      [&](int round, size_t stage, const std::vector<KernelPlan> &plans,
+                          const std::vector<std::optional<double>> &times, const std::vector<size_t> &kept) {
+                        seen.push_back({round, stage, plans, times, kept});
+                      });
+  check(!seen.empty() && seen.front().round == 1 && seen.back().round == found.rounds,
+        "batches are numbered by round, from 1");
+  bool consistent = true;
+  for (const Batch &batch : seen) {
+    consistent = consistent && batch.plans.size() == batch.times.size() && batch.kept.size() == 1 &&
+                 widths(batch.plans[0]) == widths(requested) && batch.stage < 2;
+    // The one plan kept is the fastest of the batch.
+    for (const auto &time : batch.times)
+      consistent = consistent && time && *batch.times[batch.kept[0]] <= *time;
+  }
+  check(consistent, "each batch starts with the requested plan and keeps its fastest");
+  check(!seen.empty() && widths(seen.back().plans[seen.back().kept[0]]) == widths(found.plan) &&
+            *seen.back().times[seen.back().kept[0]] == found.selected_ms,
+        "the last batch's kept plan is the search's selection");
+
   // Stage 0's best schedule alone is not the best plan's: width 8 pays off
   // only with width 8 in stage 1.
   Cost coupled = [](int x, int y) {

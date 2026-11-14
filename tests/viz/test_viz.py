@@ -138,6 +138,43 @@ def check_run(run, args):
         check(run.get("compilers", {}).get("C") == args.cc, f"the compiler the JIT ran is named: {run.get('compilers')}")
 
 
+def check_search(trace, said):
+    """The schedule search viz_tests.cpp ran, against what search_schedule returned (search.txt)."""
+    measured, rejected, rounds, requested_ms, selected_ms, complete = (float(word) for word in said)
+    searches = trace.get("searches", [])
+    check(len(searches) == 1, f"one schedule search is recorded: {len(searches)}")
+    if len(searches) != 1:
+        return
+    q = searches[0]
+    names = {k["id"]: k for k in trace["kernels"]}
+    check(q["kernel"] in names and q["done"] and not q["cache_hit"], "the search names its kernel and has ended")
+    check((q["measured"], q["rejected"], q["rounds"], q["complete"]) == (measured, rejected, rounds, bool(complete)),
+          f"its counts are the search's: {q['measured']}, {q['rejected']}, {q['rounds']}")
+    close = lambda a, b: abs(a - b) <= 1e-5 * max(abs(a), abs(b), 1e-9)
+    check(close(q["requested_ms"], requested_ms) and close(q["selected_ms"], selected_ms),
+          f"its times are the search's: {q['requested_ms']}, {q['selected_ms']}")
+    batches = q["batches"]
+    first = batches[0]["plans"][0]["schedules"]
+    stages = names[q["kernel"]]["stages"]
+    plans = {tuple(p["schedules"]) for b in batches for p in b["plans"]}
+    check(batches and all(b["plans"][0]["schedules"] == first and b["plans"][0]["ms"] is not None for b in batches),
+          "every batch starts with the requested plan, timed")
+    check(all(len(p["schedules"]) == stages for b in batches for p in b["plans"]) and all(0 <= b["stage"] < stages for b in batches),
+          "a plan has a schedule per stage")
+    check(len(plans) == measured + rejected, f"each plan compiled is listed: {len(plans)} of {measured + rejected}")
+    check([b["round"] for b in batches] == sorted(b["round"] for b in batches) and batches[0]["round"] == 1
+          and batches[-1]["round"] == rounds, "batches are in round order")
+    for b in batches:
+        kept = [p for p in b["plans"] if p.get("kept")]
+        timed = sorted(p["ms"] for p in b["plans"] if p["ms"] is not None)
+        check(kept and all(p["ms"] is not None for p in kept) and max(p["ms"] for p in kept) <= timed[len(kept) - 1],
+              "a batch keeps its fastest plans")
+    last = batches[-1]["plans"]
+    best = min(p["ms"] for p in last if p["ms"] is not None)
+    check(close(last[0]["ms"], requested_ms) and close(best if best <= 0.98 * last[0]["ms"] else last[0]["ms"], selected_ms),
+          "the selection is the last batch's fastest, or the requested plan when that gained under 2%")
+
+
 def check_values(trace, args):
     """viz::check under a name, and with --cc every stage's output of two training steps (viz_tests.cpp)."""
     values = trace.get("values", [])
@@ -433,6 +470,8 @@ def main():
     check(sorted(metrics) == (["accuracy", "loss", "loss 2", "tiny"] if args.cc else ["accuracy", "tiny"]),
           f"one series per metric name: {sorted(metrics)}")
     check_values(json.loads((out / "metrics.json").read_text(encoding="utf-8")), args)
+    if args.cc:
+        check_search(json.loads((out / "metrics.json").read_text(encoding="utf-8")), (out / "search.txt").read_text().split())
 
     check_rollups(trace)
     check_run(trace.get("run", {}), args)

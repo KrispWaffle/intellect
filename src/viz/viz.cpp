@@ -1147,6 +1147,21 @@ struct State {
   std::vector<Checked> checked;
   std::unordered_map<std::string, size_t> checked_index;
   std::atomic<bool> checks{false}; // VIZ_CHECK=1 or viz::check_values()
+  // Schedule searches: what each measured, batch by batch.
+  struct Search {
+    std::uint64_t kernel = 0;
+    struct Batch {
+      int round = 0;
+      size_t stage = 0;
+      std::vector<SearchPlan> plans;
+    };
+    std::vector<Batch> batches;
+    double requested_ms = 0, selected_ms = 0;
+    size_t measured = 0, rejected = 0;
+    int rounds = 0;
+    bool complete = true, cache_hit = false, done = false, sent = false;
+  };
+  std::vector<Search> searches; // a search's number is its place here, from 1
   // What the program and the runtime noted about the run, by group: devices,
   // compilers and params. finished is set when the program exits normally.
   std::map<std::string, std::map<std::string, std::string>> run_details;
@@ -1202,6 +1217,8 @@ struct State {
       m.first_unsent = 0;
     for (Checked &c : checked)
       c.sent = false;
+    for (Search &q : searches)
+      q.sent = false;
   }
 
   State() {
@@ -1347,6 +1364,7 @@ std::string trace_json(State &s, bool delta = false) {
   const bool with_profile = delta ? !s.profile_sent : !s.profile.empty();
   if (delta && s.run_sent && !s.cleared && !with_profile && first_event == s.events.size() &&
       std::all_of(s.checked.begin(), s.checked.end(), [](const State::Checked &c) { return c.sent; }) &&
+      std::all_of(s.searches.begin(), s.searches.end(), [](const State::Search &q) { return q.sent; }) &&
       std::none_of(s.metrics.begin(), s.metrics.end(),
                    [](const State::Metric &m) { return m.first_unsent < m.buckets.size(); }) &&
       std::none_of(s.series.begin(), s.series.end(), [](const Series &r) { return r.dirty; }) &&
@@ -1633,6 +1651,52 @@ std::string trace_json(State &s, bool delta = false) {
       c.sent = true;
   }
   if (!first_checked)
+    out += ']';
+  // "searches": each schedule search, whole, as it stands now.
+  bool first_search = true;
+  for (size_t at = 0; at < s.searches.size(); at++) {
+    State::Search &q = s.searches[at];
+    if (delta && q.sent)
+      continue;
+    if (first_search)
+      put_key(out, "searches");
+    out += first_search ? "[{" : ",{";
+    first_search = false;
+    out += "\"id\":" + std::to_string(at + 1) + ",\"kernel\":" + std::to_string(q.kernel) +
+           ",\"done\":" + (q.done ? "true" : "false") + ",\"complete\":" + (q.complete ? "true" : "false") +
+           ",\"cache_hit\":" + (q.cache_hit ? "true" : "false") + ",\"measured\":" +
+           std::to_string(q.measured) + ",\"rejected\":" + std::to_string(q.rejected) + ",\"rounds\":" +
+           std::to_string(q.rounds);
+    put_key(out, "requested_ms");
+    put_metric(out, q.requested_ms);
+    put_key(out, "selected_ms");
+    put_metric(out, q.selected_ms);
+    put_key(out, "batches");
+    out += '[';
+    for (size_t b = 0; b < q.batches.size(); b++) {
+      const State::Search::Batch &batch = q.batches[b];
+      out += b ? ",{" : "{";
+      out += "\"round\":" + std::to_string(batch.round) + ",\"stage\":" + std::to_string(batch.stage) +
+             ",\"plans\":[";
+      for (size_t i = 0; i < batch.plans.size(); i++) {
+        const SearchPlan &plan = batch.plans[i];
+        out += i ? ",{\"schedules\":[" : "{\"schedules\":[";
+        for (size_t j = 0; j < plan.schedules.size(); j++) {
+          if (j)
+            out += ',';
+          put_string(out, plan.schedules[j]);
+        }
+        out += "],\"ms\":";
+        put_metric(out, plan.ms.value_or(std::numeric_limits<double>::quiet_NaN()));
+        out += plan.kept ? ",\"kept\":true}" : "}";
+      }
+      out += "]}";
+    }
+    out += "]}";
+    if (delta)
+      q.sent = true;
+  }
+  if (!first_search)
     out += ']';
   if (s.dropped_metrics) {
     put_key(out, "dropped_metrics");
@@ -1961,6 +2025,7 @@ void clear() {
   s.metric_index.clear();
   s.checked.clear();
   s.checked_index.clear();
+  s.searches.clear();
   s.series.clear();
   s.series_index.clear();
   s.bin_us = 1000;
@@ -2089,6 +2154,48 @@ void record_check(State &s, std::uint64_t kernel, std::string_view name, std::sp
 }
 
 } // namespace
+
+std::uint64_t search_begin(std::uint64_t kernel) {
+  if (!enabled() || !kernel)
+    return 0;
+  State &s = state();
+  std::lock_guard lock(s.mutex);
+  s.searches.emplace_back().kernel = kernel;
+  return s.searches.size();
+}
+
+void search_batch(std::uint64_t search, int round, std::size_t stage, std::vector<SearchPlan> plans) {
+  if (!search)
+    return;
+  State &s = state();
+  std::lock_guard lock(s.mutex);
+  // A search that outlived a clear() has no entry to add to.
+  if (search > s.searches.size())
+    return;
+  State::Search &q = s.searches[search - 1];
+  q.batches.push_back({round, stage, std::move(plans)});
+  q.sent = false;
+}
+
+void search_end(std::uint64_t search, double requested_ms, double selected_ms, std::size_t measured,
+                std::size_t rejected, int rounds, bool complete, bool cache_hit) {
+  if (!search)
+    return;
+  State &s = state();
+  std::lock_guard lock(s.mutex);
+  if (search > s.searches.size())
+    return;
+  State::Search &q = s.searches[search - 1];
+  q.requested_ms = requested_ms;
+  q.selected_ms = selected_ms;
+  q.measured = measured;
+  q.rejected = rejected;
+  q.rounds = rounds;
+  q.complete = complete;
+  q.cache_hit = cache_hit;
+  q.done = true;
+  q.sent = false;
+}
 
 bool checking() { return enabled() && state().checks.load(std::memory_order_relaxed); }
 

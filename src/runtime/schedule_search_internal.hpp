@@ -14,6 +14,13 @@ namespace schedule_search_detail {
 using Measure =
     std::function<std::vector<std::optional<double>>(const std::vector<KernelPlan> &)>;
 
+// Told of each batch a search measured: the round, from 1, and the stage
+// whose moves the batch holds; its plans; each plan's time, nullopt for a
+// rejected one; and the indexes of the plans the search kept from it.
+using Observe = std::function<void(int round, size_t stage, const std::vector<KernelPlan> &plans,
+                                   const std::vector<std::optional<double>> &times,
+                                   const std::vector<size_t> &kept)>;
+
 struct Selection {
   KernelPlan plan;
   double requested_ms = 0, selected_ms = 0;
@@ -44,10 +51,10 @@ inline constexpr size_t batch_moves = 4;
 // that had no new plan, after search_rounds rounds, or when measure returns
 // nothing. It returns the fastest plan of the last measured batch if it took
 // at most 98% of the requested plan's time in that batch, else the requested
-// plan.
+// plan. observe, if given, is told of each measured batch.
 Selection beam_search(const KernelPlan &requested, Backend backend, int beam,
                       const Measure &measure, const std::function<bool()> &expired,
-                      SumOrder sums = SumOrder::Strict);
+                      SumOrder sums = SumOrder::Strict, const Observe &observe = {});
 
 // Compiles, checks and times plans of one kernel on one device.
 class Bench {
