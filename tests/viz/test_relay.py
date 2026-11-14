@@ -75,11 +75,11 @@ def embedded_trace(page):
     return json.loads(page[start:page.find("</script>", start)])
 
 
-def run_exit_upload(exe, relay_url):
+def run_exit_upload(exe, relay_url, mode="--exit-serve"):
     env = dict(os.environ, VIZ="1", VIZ_RELAY=relay_url, VIZ_BROWSER="0")
     env.pop("VIZ_PATH", None)
     try:
-        return subprocess.run([exe, "--exit-serve"], env=env, stderr=subprocess.PIPE,
+        return subprocess.run([exe, mode], env=env, stderr=subprocess.PIPE,
                               stdout=subprocess.DEVNULL, text=True, timeout=60)
     except subprocess.TimeoutExpired:
         return None
@@ -122,6 +122,13 @@ def check_upload(cli, exe):
         check("window.pwned=1</script>" not in page, "uploads cannot inject markup")
         trace = embedded_trace(page)
         check(trace is not None and trace["note"] == hostile["note"], "escaping keeps the text")
+
+        # viz::serve() returns after uploading, and VIZ=1 does not upload again.
+        result = run_exit_upload(exe, relay.url, "--serve")
+        check(result is not None and result.returncode == 0, "viz::serve() returns after uploading")
+        if result is not None:
+            uploads = result.stderr.count("viz: uploaded")
+            check(uploads == 1, f"viz::serve() with VIZ=1 uploads once, not {uploads} times: {result.stderr!r}")
 
 
 def check_limits(cli):

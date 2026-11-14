@@ -1086,7 +1086,11 @@ void enable(bool on) { state().on = on; }
 void save(const std::filesystem::path &path) { write_trace(state(), path); }
 
 void serve(int port, bool open_browser) {
-  serve_trace(state(), port, open_browser);
+  State &s = state();
+  serve_trace(s, port, open_browser);
+  // Only an upload to VIZ_RELAY returns. The program has published its trace,
+  // so VIZ=1 does not upload it again at exit.
+  s.at_exit = false;
 }
 
 void clear() {

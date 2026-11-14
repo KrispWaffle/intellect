@@ -1,6 +1,7 @@
 // Writes viz traces for test_viz.py to validate, after in-process checks.
 // Usage: intellect_viz_tests --out DIR [--work-root DIR --cc CC]
 //        intellect_viz_tests --exit-serve   (run with VIZ=1)
+//        intellect_viz_tests --serve        (calls viz::serve())
 // With --cc it also compiles and runs a kernel, so the trace has run events.
 #include "intellect.hpp"
 #include "compiler/program_plan.hpp"
@@ -56,6 +57,12 @@ int main(int argc, char **argv) {
   if (argc == 2 && std::string(argv[1]) == "--exit-serve") {
     generate(two_const_folds());
     return viz::enabled() ? 0 : 1;
+  }
+  if (argc == 2 && std::string(argv[1]) == "--serve") {
+    viz::enable();
+    generate(two_const_folds());
+    viz::serve(0, false);
+    return 0;
   }
   fs::path out, work_root;
   std::string cc;
