@@ -363,6 +363,37 @@ void convolution_plans() {
   }
 }
 
+// With stride 1 and padding k / 2, a pool takes 2 stages forward on every
+// backend and schedule: the padded input, then the windows read from it.
+// Backward through sum(y * y), whose upstream gradient 2y evaluates the pool
+// again, avg_pool2d takes k + 3 stages and max_pool2d k * k + 4: the padded
+// input, the chosen positions, each position's mask `chosen == i`, which the
+// upstream gradient and the input gradient both read, the upstream gradient
+// and the result. A max_pool2d backward that does not read y, as through
+// sum(y), takes 3.
+void pool_plans() {
+  auto x = full({2, 3, 16, 16}, 0.5f);
+  for (int k : {3, 7}) {
+    auto max = nn::max_pool2d(x, k, 1, k / 2), avg = nn::avg_pool2d(x, k, 1, k / 2);
+    const std::tuple<const char *, TensorPtr, size_t> roots[] = {
+        {"max_pool2d", max, 2},
+        {"avg_pool2d", avg, 2},
+        {"max_pool2d backward", gradients(sum(max * max), {x})[0], size_t(k * k + 4)},
+        {"avg_pool2d backward", gradients(sum(avg * avg), {x})[0], size_t(k + 3)},
+        {"max_pool2d backward without y", gradients(sum(max), {x})[0], 3}};
+    for (auto backend : {genType::C, genType::LLVM, genType::ASM, genType::CUDA, genType::WGSL})
+      for (auto mode : {ScheduleMode::Baseline, ScheduleMode::Default})
+        for (const auto &[name, root, stages] : roots) {
+          GenerateOptions options{backend};
+          options.schedule = mode;
+          const std::string tag = std::string(name) + " " + std::to_string(k) + "x" + std::to_string(k) +
+                                  ", backend " + std::to_string(static_cast<int>(backend)) +
+                                  ", schedule " + std::to_string(static_cast<int>(mode));
+          check(generate(root, options).plan.stages.size() == stages, tag + " stage count");
+        }
+  }
+}
+
 // A ResNet layer: its products, [64, 512, 512, 3, 28, 3, 28], are 1.2e11
 // elements that no plan stores.
 const std::vector<int> resnet_x{64, 512, 28, 28}, resnet_w{512, 512, 3, 3};
@@ -1232,6 +1263,7 @@ int main(int argc, char **argv) {
     }
     source_only();
     convolution_plans();
+    pool_plans();
     resnet_layer_plans();
     errors();
     autograd();
