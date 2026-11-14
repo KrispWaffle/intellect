@@ -395,7 +395,11 @@ long long unix_now() {
 // from whoever holds its token, until that sender says it is done.
 struct Run {
   std::string code, token;
+  // Where each chunk the relay holds ends in the chunks file. The first of
+  // them is chunk number `first`: a checkpoint takes the place of every
+  // chunk before it, and later chunks keep their numbers.
   std::vector<std::uint64_t> ends;
+  std::uint64_t first = 0;
   bool done = true;
   long long created = 0, updated = 0; // unix seconds; updated is the last chunk's
   std::string peer;
@@ -534,6 +538,7 @@ struct Store {
         run.code = code;
         run.token = text("token");
         run.done = flag("done");
+        run.first = static_cast<std::uint64_t>(number("first"));
         run.created = number("created");
         run.updated = number("updated");
         run.peer = text("peer");
@@ -566,7 +571,8 @@ struct Store {
     {
       std::ofstream file(partial, std::ios::binary | std::ios::trunc);
       file << "{\"code\":" << json::quote(run.code) << ",\"token\":" << json::quote(run.token)
-           << ",\"done\":" << (run.done ? "true" : "false") << ",\"created\":" << run.created
+           << ",\"done\":" << (run.done ? "true" : "false") << ",\"first\":" << run.first
+           << ",\"created\":" << run.created
            << ",\"updated\":" << run.updated << ",\"peer\":" << json::quote(run.peer)
            << ",\"summary\":" << json::quote(run.said) << ",\"name\":" << json::quote(run.name)
            << ",\"pinned\":" << (run.pinned ? "true" : "false") << "}\n";
@@ -595,6 +601,25 @@ struct Store {
     bytes += size;
   }
 
+  // Makes chunk the run's only one: a checkpoint, which holds the whole trace
+  // and so replaces every chunk before it. Written beside the old file and
+  // renamed over it, so a crash leaves one or the other.
+  void write_checkpoint(Run &run, const std::string &chunk, std::uint64_t number) {
+    const fs::path path = directory(run) / "chunks", partial = directory(run) / "chunks.new";
+    {
+      std::ofstream file(partial, std::ios::binary | std::ios::trunc);
+      file << chunk.size() << '\n' << chunk << '\n';
+      file.flush();
+      if (!file)
+        throw std::runtime_error("cannot write " + partial.string());
+    }
+    fs::rename(partial, path);
+    bytes -= run.bytes();
+    run.ends = {record_size(chunk.size())};
+    run.first = number;
+    bytes += run.bytes();
+  }
+
   std::list<Run>::iterator drop(std::list<Run>::iterator run) {
     std::error_code failed;
     fs::remove_all(directory(*run), failed);
@@ -615,14 +640,15 @@ struct Store {
 
   // Drops the oldest runs until extra more bytes fit. Pinned runs and keep,
   // the run being added to, stay, so nothing is dropped unless that is enough.
-  Appended make_room(std::uint64_t extra, const Run *keep) {
+  // freed is how much of keep the new bytes replace.
+  Appended make_room(std::uint64_t extra, const Run *keep, std::uint64_t freed = 0) {
     std::uint64_t pinned = 0;
     for (const Run &run : runs)
       if (&run != keep && run.pinned)
         pinned += run.bytes();
-    if ((keep ? keep->bytes() : 0) + pinned + extra > max_bytes)
+    if ((keep ? keep->bytes() - freed : 0) + pinned + extra > max_bytes)
       return pinned ? Appended::Pinned : Appended::TooLarge;
-    while (bytes + extra > max_bytes)
+    while (bytes - freed + extra > max_bytes)
       drop(std::find_if(runs.begin(), runs.end(),
                         [keep](const Run &run) { return &run != keep && !run.pinned; }));
     return Appended::Ok;
@@ -643,9 +669,12 @@ struct Store {
     const Run *run = locate(code);
     if (!run)
       return false;
+    // A viewer that asks from before a checkpoint gets the checkpoint, which
+    // tells it to drop what it has. "next" is the number to ask from next.
+    first = first > run->first ? static_cast<size_t>(first - run->first) : 0;
     out = "{\"state\":\"";
     out += run->state(std::chrono::steady_clock::now());
-    out += "\",\"chunks\":[";
+    out += "\",\"next\":" + std::to_string(run->first + run->ends.size()) + ",\"chunks\":[";
     if (first < run->ends.size()) {
       const std::uint64_t start = first ? run->ends[first - 1] : 0;
       std::string records(static_cast<size_t>(run->bytes() - start), '\0');
@@ -719,8 +748,9 @@ struct Store {
   // Adds chunk number seq (null for none, which only shows the sender is
   // alive) to a live run. A chunk the run already holds is accepted again
   // without being stored, so a sender may repeat one whose answer it lost.
-  Appended append(const std::string &code, const std::string &token, size_t seq,
-                  const std::string *chunk, const std::string &said, bool done) {
+  // A checkpoint replaces the chunks before it.
+  Appended append(const std::string &code, const std::string &token, std::uint64_t seq,
+                  const std::string *chunk, const std::string &said, bool done, bool checkpoint) {
     std::lock_guard lock(mutex);
     expire();
     Run *run = locate(code);
@@ -730,13 +760,18 @@ struct Store {
       return Appended::Forbidden;
     if (run->done)
       return Appended::Finished;
-    if (chunk && seq > run->ends.size())
+    const std::uint64_t next = run->first + run->ends.size();
+    if (chunk && seq > next)
       return Appended::OutOfOrder;
-    const bool stored = chunk && seq == run->ends.size();
+    const bool stored = chunk && seq == next;
     if (stored) {
-      if (Appended room = make_room(record_size(chunk->size()), run); room != Appended::Ok)
+      const std::uint64_t size = record_size(chunk->size());
+      if (Appended room = make_room(size, run, checkpoint ? run->bytes() : 0); room != Appended::Ok)
         return room;
-      write_chunk(*run, *chunk);
+      if (checkpoint)
+        write_checkpoint(*run, *chunk, seq);
+      else
+        write_chunk(*run, *chunk);
       run->updated = unix_now();
     }
     const bool described = !said.empty() && said != run->said;
@@ -1434,7 +1469,8 @@ void handle_relay(socket_t client, Store &store, const Access &access, const std
     std::string chunk = escaped_chunk(json);
     Appended result =
         store.append(code, header(request, "X-Viz-Token"), numbered ? std::stoull(number) : 0,
-                     json.empty() ? nullptr : &chunk, header(request, "X-Viz-Summary"), done);
+                     json.empty() ? nullptr : &chunk, header(request, "X-Viz-Summary"), done,
+                     header(request, "X-Viz-Checkpoint") == "1");
     switch (result) {
     case Appended::Ok:
       if (done)
@@ -1915,10 +1951,12 @@ RelayRun relay_begin(const std::string &url, const std::string &chunk,
 }
 
 void relay_append(const std::string &url, RelayRun &run, const std::string &chunk,
-                  const std::string &summary, bool done) {
+                  const std::string &summary, bool done, bool checkpoint) {
   std::string headers = "X-Viz-Token: " + run.token + "\r\n";
   if (!chunk.empty())
     headers += "X-Viz-Seq: " + std::to_string(run.sent) + "\r\n";
+  if (checkpoint)
+    headers += "X-Viz-Checkpoint: 1\r\n";
   if (done)
     headers += "X-Viz-Done: 1\r\n";
   if (!summary.empty())

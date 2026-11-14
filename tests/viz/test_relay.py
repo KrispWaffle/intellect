@@ -95,6 +95,9 @@ def merged(chunks):
     """The trace a run's chunks add up to, as the viewer merges them."""
     trace = {"kernels": [], "events": [], "metrics": {}, "rollups": {}}
     for chunk in chunks:
+        if chunk.get("reset"):
+            # A checkpoint: the whole trace again.
+            trace = {"kernels": [], "events": [], "metrics": {}, "rollups": {}}
         for kernel in chunk.get("kernels", []):
             trace["kernels"] = [k for k in trace["kernels"] if k["id"] != kernel["id"]] + [kernel]
         trace["events"] += chunk.get("events", [])
@@ -231,7 +234,7 @@ def check_live_protocol(cli):
         code, token = text.split()
         add = lambda body, **headers: post(f"{relay.url}/traces/{code}", body,
                                            {"X-Viz-Token": token, **headers})
-        check(chunks(relay, code) == {"state": "live", "chunks": [first]}, "a live run starts with its first chunk")
+        check(chunks(relay, code) == {"state": "live", "next": 1, "chunks": [first]}, "a live run starts with its first chunk")
         check('class="state live"' in get(relay.url + "/")[2], "the list marks a live run")
         page = get(f"{relay.url}/{code}")[2]
         check(embedded_trace(page) is not None and '"state":"live"' in page, "a live run's page says it is live")
@@ -243,7 +246,7 @@ def check_live_protocol(cli):
         check(add(body, **{"X-Viz-Seq": "3"})[0] == 409, "a chunk cannot skip ahead")
         check(add(body, **{"X-Viz-Seq": "1"})[0] == 200, "the next chunk is stored")
         check(add(body, **{"X-Viz-Seq": "1"})[0] == 200, "a repeated chunk is accepted")
-        check(chunks(relay, code, 1) == {"state": "live", "chunks": [second]},
+        check(chunks(relay, code, 1) == {"state": "live", "next": 2, "chunks": [second]},
               "a repeated chunk is stored once, and chunks are served from a number on")
         trace = embedded_trace(get(f"{relay.url}/{code}")[2])
         check([k["name"] for k in trace["kernels"]] == ["a2", "b"] and len(trace["events"]) == 2,
@@ -266,11 +269,13 @@ class LiveProgram:
     """`intellect_viz_tests --live` sending to the relay at base: it records one
     kernel, then a second once finish() opens its gate. Killed on exit."""
 
-    def __init__(self, exe, base, **extra):
+    def __init__(self, exe, base, checkpoint_every=None, **extra):
         self.scratch = tempfile.TemporaryDirectory()
         self.gate = os.path.join(self.scratch.name, "gate")
         self.base = base
-        self.proc = subprocess.Popen([exe, "--live", self.gate], env=program_env(base, extra),
+        # With checkpoint_every, the program also waits for finish() before it ends.
+        words = [str(checkpoint_every)] if checkpoint_every else []
+        self.proc = subprocess.Popen([exe, "--live", self.gate, *words], env=program_env(base, extra),
                                      stderr=subprocess.PIPE, stdout=subprocess.DEVNULL, text=True)
         self.lines = []
         self.reader = threading.Thread(target=lambda: self.lines.extend(iter(self.proc.stderr.readline, "")),
@@ -288,9 +293,14 @@ class LiveProgram:
             time.sleep(0.05)
         return None
 
+    def second_kernel(self):
+        """Lets the program record its second kernel."""
+        open(self.gate, "w").close()
+
     def finish(self):
         """Lets the program record its second kernel and end; its exit code and output."""
-        open(self.gate, "w").close()
+        self.second_kernel()
+        open(self.gate + ".end", "w").close()
         status = self.proc.wait(60)
         self.reader.join(10)
         return status, "".join(self.lines)
@@ -342,6 +352,64 @@ def check_live_run(cli, exe):
         check(f"viz: uploaded 2 kernels and 2 events; open {relay.url}/{code}\n" in output,
               f"the program reports the finished run under the same code: {output!r}")
         check("2 kernels &middot;" in get(relay.url + "/")[2], "the list shows the finished run's counts")
+
+
+def check_checkpoint(cli, exe):
+    """A checkpoint takes the place of a live run's earlier chunks, and later chunks keep their numbers."""
+    a = {"version": 1, "kernels": [{"id": 1, "name": "a"}], "events": []}
+    b = {"version": 1, "kernels": [{"id": 2, "name": "b"}], "events": []}
+    whole = {"reset": True, "version": 1, "kernels": [{"id": 1, "name": "a"}, {"id": 2, "name": "b"}], "events": []}
+    c = {"version": 1, "kernels": [{"id": 3, "name": "c"}], "events": []}
+    record = lambda chunk: len(json.dumps(chunk).encode()) + len(str(len(json.dumps(chunk).encode()))) + 2
+    with tempfile.TemporaryDirectory() as directory:
+        with Relay(cli, directory=directory) as relay:
+            _, text = post(relay.url + "/traces", json.dumps(a).encode(), {"X-Viz-Live": "1"})
+            code, token = text.split()
+            add = lambda body, seq, **headers: post(f"{relay.url}/traces/{code}", json.dumps(body).encode(),
+                                                    {"X-Viz-Token": token, "X-Viz-Seq": str(seq), **headers})[0]
+            point = {"X-Viz-Checkpoint": "1"}
+            check(add(b, 1) == 200 and add(whole, 2, **point) == 200, "a checkpoint is stored like a chunk")
+            now = {"state": "live", "next": 3, "chunks": [whole]}
+            check(chunks(relay, code) == now, f"a checkpoint replaces the chunks before it: {chunks(relay, code)}")
+            check(chunks(relay, code, 1) == now and chunks(relay, code, 2) == now,
+                  "a viewer that has earlier chunks gets the checkpoint, which tells it to start over")
+            check(chunks(relay, code, 3) == {"state": "live", "next": 3, "chunks": []}, "a viewer that has it gets nothing new")
+            check(add(whole, 2, **point) == 200 and chunks(relay, code) == now, "a repeated checkpoint is stored once")
+            check(add(c, 3) == 200 and chunks(relay, code, 3) == {"state": "live", "next": 4, "chunks": [c]},
+                  "chunks after a checkpoint keep their numbers")
+            size = os.path.getsize(os.path.join(directory, "runs", code, "chunks"))
+            check(size == record(whole) + record(c), f"the chunks before a checkpoint leave the disk: {size} bytes")
+            check([k["name"] for k in merged(chunks(relay, code)["chunks"])["kernels"]] == ["a", "b", "c"],
+                  "the checkpoint and what follows add up to the trace")
+        with Relay(cli, directory=directory) as relay:
+            check(chunks(relay, code) == {"state": "stopped", "next": 4, "chunks": [whole, c]},
+                  f"a restarted relay keeps the numbers: {chunks(relay, code)}")
+            check(post(f"{relay.url}/traces/{code}", json.dumps(c).encode(), {"X-Viz-Token": token, "X-Viz-Seq": "4"})[0] == 200
+                  and chunks(relay, code)["next"] == 5, "and takes the next chunk under its number")
+
+    # A real program: it sends a checkpoint after one chunk, about five seconds in.
+    with Relay(cli) as relay, LiveProgram(exe, relay.url, checkpoint_every=1) as program:
+        code = program.code()
+        check(code is not None, f"the program announces its live run: {program.lines}")
+        if not code:
+            return
+        program.second_kernel()
+        deadline = time.monotonic() + 30
+        held = chunks(relay, code)
+        while not (held["chunks"] and held["chunks"][0].get("reset")) and time.monotonic() < deadline:
+            time.sleep(0.2)
+            held = chunks(relay, code)
+        check(held["chunks"][0].get("reset") is True and held["next"] > len(held["chunks"]),
+              f"a live run replaces its chunks with a checkpoint: next {held['next']}, {len(held['chunks'])} held")
+        status, output = program.finish()
+        whole = merged(chunks(relay, code)["chunks"])
+        check(status == 0 and [k["id"] for k in whole["kernels"]] == [1, 2] and len(whole["events"]) == 2
+              and [v for _, v in whole["metrics"].get("progress", [])] == [1, 2]
+              and sum(r["count"] for r in whole["rollups"].values()) == 2 and whole.get("run", {}).get("ended") == "finished",
+              f"after a checkpoint the run still adds up to the whole trace: {status}, "
+              f"{[k['id'] for k in whole['kernels']]}, {whole['metrics']}")
+        listing = get(relay.url + "/")[2]
+        check("2 kernels &middot; 2 events" in listing, "the list still counts the run once")
 
 
 def check_limits(cli):
@@ -478,13 +546,13 @@ def check_restart(cli, exe):
             check(embedded_trace(get(f"{relay.url}/{code}")[2]) == merged(before["chunks"]),
                   "its page has the trace")
 
-            check(chunks(relay, live) == {"state": "stopped", "chunks": [first, second]},
+            check(chunks(relay, live) == {"state": "stopped", "next": 2, "chunks": [first, second]},
                   f"a live run is stopped after a restart, without the chunk that was cut short: {chunks(relay, live)}")
             add = lambda body, seq, token=token: post(f"{relay.url}/traces/{live}", json.dumps(body).encode(),
                                                       {"X-Viz-Token": token, "X-Viz-Seq": str(seq)})
             check(add(third, 2, "0" * 32)[0] == 403, "a restarted relay still asks for the run's token")
             check(add(second, 1)[0] == 200 and add(third, 2)[0] == 200, "the program goes on with its run")
-            check(chunks(relay, live) == {"state": "live", "chunks": [first, second, third]},
+            check(chunks(relay, live) == {"state": "live", "next": 3, "chunks": [first, second, third]},
                   f"the run is live again with every chunk once: {chunks(relay, live)}")
 
         with Relay(cli, directory=directory) as relay:
@@ -819,6 +887,7 @@ def main():
     check_upload(args.cli, args.exe)
     check_live_protocol(args.cli)
     check_live_run(args.cli, args.exe)
+    check_checkpoint(args.cli, args.exe)
     check_limits(args.cli)
     check_manage(args.cli)
     check_restart(args.cli, args.exe)

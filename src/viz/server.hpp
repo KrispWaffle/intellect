@@ -61,10 +61,12 @@ RelayRun relay_begin(const std::string &url, const std::string &chunk,
                      const std::string &summary, bool live);
 
 // Adds a chunk to a live run: what its trace gained since the last one. An
-// empty chunk only shows the run is alive; done ends the run. After a
-// std::runtime_error that is not RelayRefused, the same call may be repeated.
+// empty chunk only shows the run is alive; done ends the run. A checkpoint is
+// a chunk that holds the whole trace and tells a viewer to drop what it has;
+// the relay then drops the chunks before it. After a std::runtime_error that
+// is not RelayRefused, the same call may be repeated.
 void relay_append(const std::string &url, RelayRun &run, const std::string &chunk,
-                  const std::string &summary, bool done);
+                  const std::string &summary, bool done, bool checkpoint = false);
 
 } // namespace viz
 
