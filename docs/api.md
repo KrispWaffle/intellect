@@ -728,7 +728,7 @@ Kernel::compile(dw, Device::cpu()).run(); // 2 * w * x^2 = {1, 4}
   defaults to none, not PyTorch's -100, so a -100 label is NaN unless you pass
   `-100`.
 - `SGD(params, lr, momentum = 0, weight_decay = 0, nesterov = false)` and
-  `Adam(params, lr = 0.001, b1 = 0.9, b2 = 0.999, eps = 1e-8)`.
+  `Adam(params, lr = 0.001, betas = {0.9, 0.999}, eps = 1e-8)`.
   Parameters must be distinct ARRAY tensors. SGD follows `torch.optim.SGD` with
   `dampening=0` and has no dampening parameter, so its positional order differs
   from PyTorch's, which puts `dampening` before `weight_decay`. Momentum and
@@ -736,18 +736,18 @@ Kernel::compile(dw, Device::cpu()).run(); // 2 * w * x^2 = {1, 4}
   `weight_decay * p` to the gradient. Momentum keeps one buffer per parameter,
   `b = momentum * b + d`, and steps by `b`, or by `d + momentum * b` with
   `nesterov`. `sgd.momentum_buffer()` returns the buffers, empty without
-  momentum. Momentum 0 and weight decay 0 keep plain SGD's graph. Adam's `b1`
-  and `b2` must be in `[0, 1)`, as in PyTorch, and `eps` must be finite and
-  nonnegative. `adam.exp_avg()` and
+  momentum. Momentum 0 and weight decay 0 keep plain SGD's graph. Adam's
+  `betas` is the pair `{b1, b2}`, one argument as in PyTorch, and both must be
+  in `[0, 1)`. `eps` must be finite and nonnegative. `adam.exp_avg()` and
   `adam.exp_avg_sq()` return the moment arrays in parameter order.
-- `AdamW(params, lr = 0.001, b1 = 0.9, b2 = 0.999, eps = 1e-8, weight_decay = 0.01)`
+- `AdamW(params, lr = 0.001, betas = {0.9, 0.999}, eps = 1e-8, weight_decay = 0.01)`
   is Adam with PyTorch's decoupled weight decay. Each step first multiplies the
   parameter by `1 - lr * weight_decay`, using the step's `lr` for the
   parameter's group, then applies Adam's update to the decayed value. As in
   PyTorch, `weight_decay` 0 skips the factor and steps exactly like Adam. It shares Adam's moments, step count,
   `steps()` and accessors. `weight_decay` must be finite and nonnegative.
-  The betas are two arguments, not PyTorch's `betas` pair, so
-  `AdamW(params, 3e-4, 0.01)` sets `b1` to 0.01, not the weight decay.
+  Its arguments are in PyTorch's order, so `AdamW(params, 3e-4, 0.01)`, which
+  would pass a weight decay where the betas go, does not compile.
 - `RMSprop(params, lr = 0.01, alpha = 0.99, eps = 1e-8, weight_decay = 0, momentum = 0, centered = false)`
   follows `torch.optim.RMSprop`, with the same defaults and order. Weight decay
   adds `weight_decay * p` to the gradient, giving `d`. The square average is

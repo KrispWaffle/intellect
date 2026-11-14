@@ -374,7 +374,7 @@ void optimized_and_empty() {
 
   auto unused_a = tensor({2}, {2, 3}), unused_b = tensor({2}, {4, 5});
   auto batch = tensor({2}, {0.5f, 0.25f});
-  nn::Adam zeros_optimizer({unused_a, unused_b}, 0.1f, 0.0f, 0.0f);
+  nn::Adam zeros_optimizer({unused_a, unused_b}, 0.1f, {0.0f, 0.0f});
   auto shared = nn::compile_resident(zeros_optimizer, sum(batch), options);
   check(same(shared(), 0.75f), "optimized shared zero moment results");
   check(same(shared(), 0.75f), "shared results survive parity swap");
