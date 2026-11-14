@@ -54,7 +54,8 @@ desktop with a forwarded port or a small VPS:
 
 ```sh
 intellect relay
-# relay: listening on 0.0.0.0:8800; traces stay 24 hours, 1024 MiB in all (Ctrl+C to stop)
+# relay: listening on 0.0.0.0:8800 (Ctrl+C to stop)
+# relay: 0 runs in /home/you/.cache/intellect/relay; a run stays 30 days after its last chunk, 1024 MiB in all
 # relay: on the machines that run intellect, set VIZ_RELAY to http://192.168.1.20:8800
 ```
 
@@ -77,14 +78,24 @@ printed while the program runs, and the viewer adds kernels, runs and
 timeline events as they are recorded, every two seconds or so. See
 [live runs](#live-runs). A shorter run uploads once, at exit.
 Follow the link, or open the relay's address: its page lists every stored
-run, newest first, with the program's file, its kernel and event counts, its
-size, age and the address that uploaded it, and its first eight top-level
-kernels. Click a run to open its viewer, or a kernel to open the viewer on
-that kernel. In the viewer, click **intellect viz** to return to the runs. The list updates every ten seconds. The page also takes a code,
-in any case and with or without the dash. With `emit`, `bench`, `inspect` or `profile`, the
-CLI uploads after printing the command's output. If the upload fails, the run
-saves the viewer to a temporary file and prints its path, so the trace is not
-lost.
+run, pinned runs first and then the rest, each newest first, with the
+program's file, its kernel and event counts, its size, age and the address
+that uploaded it, and its first eight top-level kernels. Click a run to open
+its viewer, or a kernel to open the viewer on that kernel. In the viewer,
+click **intellect viz** to return to the runs. The list updates every five
+seconds. The page also takes a code, in any case and with or without the
+dash. With `emit`, `bench`, `inspect` or `profile`, the CLI uploads after
+printing the command's output. If the upload fails, the run saves the viewer
+to a temporary file and prints its path, so the trace is not lost.
+
+Each run in the list has three actions, shown when the pointer is over the
+run or the keyboard's focus is in it:
+
+- **Pin** keeps a run: a pinned run is listed first, never expires and is
+  never dropped to make room. **Unpin** undoes it.
+- **Rename** gives a run a name of up to 80 bytes, which becomes its title;
+  the program's file moves to the line below. Saving an empty name removes it.
+- **Delete** removes a run and its files from the relay, after asking once.
 
 #### Live runs
 
@@ -102,9 +113,13 @@ same code and link.
 - **Network trouble:** if the relay cannot be reached, the program keeps
   recording, says so once, and sends what the relay lacks when it answers
   again.
-- **A lost run:** if the relay no longer has the run, as after a restart, or
-  has no room for it, live viewing ends and the whole trace uploads at exit
-  under a new code.
+- **A relay restart:** the relay keeps a live run and its token on disk, so
+  a program that is still running goes on with the same run, code and link
+  when the relay is back. Until the program sends again the run shows as
+  stopped.
+- **A lost run:** if the relay no longer has the run, because it was deleted
+  or expired, or has no room for it, live viewing ends and the whole trace
+  uploads at exit under a new code.
 - **What is not live:** `emit`, `bench`, `inspect` and `profile` with `--viz`
   upload once, after the command's output. `viz::serve()` ends a live run, so
   what the program records after it is not sent.
@@ -114,16 +129,35 @@ same code and link.
   makes the next one wait longer, up to 30 seconds. A large trace is redrawn
   less often in the browser.
 
-The relay keeps traces in memory, so they disappear when it stops. Each trace
-stays 24 hours, and when traces pass `--max-mb` (default 1024) in all, the
-oldest go first. `--host` and `--port` (default `0.0.0.0` and 8800) choose where
-it listens.
+The relay keeps runs on disk, so they are still there after it restarts.
+These options set where and for how long:
 
-The relay speaks plain HTTP, and anyone who can reach it can upload traces
-and view every run, including your kernels' generated source. Run it where
-only your machines can reach it, or behind a reverse proxy that adds HTTPS
-and a login. `intellect relay --private` lists nothing: a run then opens only
-by its code or link. The list shows what each upload says about itself, so
+| Option | Effect |
+| --- | --- |
+| `--dir DIR` | Where runs are kept. The default is `relay` in the user cache directory: `~/.cache/intellect/relay` on Linux (or under `$XDG_CACHE_HOME`), `~/Library/Caches/intellect/relay` on macOS, `%LOCALAPPDATA%\intellect\cache\relay` on Windows. One relay uses a directory at a time; a second one refuses to start. |
+| `--keep-days N` | A run is removed N days after its last chunk (default 30). `0` keeps runs until they are deleted or space runs out. |
+| `--max-mb MB` | Disk space for every run's chunks together (default 1024). When a new chunk would pass it, the oldest runs go first. |
+| `--host`, `--port` | Where the relay listens (default `0.0.0.0` and 8800). |
+
+Pinned runs are never removed for age or space. If the pinned runs and the
+run being written leave no room for a chunk, the relay refuses the upload
+with a message that says so, and the program saves its viewer to a file as
+for any failed upload.
+
+Each run is a directory `runs/CODE` under `--dir` with two files.
+`meta.json` holds the run's code, the token of a live run, its times, the
+uploader's address and summary, and its name and pin. `chunks` holds the
+trace as the chunks that arrived, each written as its length in bytes, a
+newline, the chunk and a newline. The relay only appends to `chunks`; if it
+stops in the middle of writing one, the incomplete chunk is cut off when it
+next starts, and the program sends it again.
+
+The relay speaks plain HTTP, and anyone who can reach it can upload traces,
+view every run, including your kernels' generated source, and rename, pin
+and delete runs. Run it where only your machines can reach it, or behind a
+reverse proxy that adds HTTPS and a login. `intellect relay --private` lists
+nothing: a run then opens only by its code or link, and none can be renamed,
+pinned or deleted from the page. The list shows what each upload says about itself, so
 another uploader can mislabel its own run. Only the program that started a
 live run can add to it. `VIZ_RELAY` accepts only `http://` URLs, optionally with a
 path prefix, such as a proxy that forwards `http://proxy/viz` to the relay.

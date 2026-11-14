@@ -4,6 +4,7 @@
 #include "cli/source_capture.hpp"
 #include "cli/source_runner.hpp"
 #include "backends/webgpu/device.hpp"
+#include "support/cache_directory.hpp"
 #include "viz/server.hpp"
 #include "viz/trace.hpp"
 #include <algorithm>
@@ -141,25 +142,33 @@ Options:
   if (command == "relay") {
     std::cout << R"(Usage: intellect relay [options]
 
-Keep viz traces in memory for other machines to open in a browser. Run it on a
-machine that both the machines running programs and your browser can reach.
-On those machines, set VIZ_RELAY to the address it prints:
+Keep viz runs for other machines to open in a browser. Run it on a machine
+that both the machines running programs and your browser can reach. On those
+machines, set VIZ_RELAY to the address it prints:
 
   export VIZ_RELAY=http://relay-host:8800
 
 Then --viz (or VIZ=1) prints a code such as K7F2-29QX and a link, and sends
 the trace while the program runs, so the viewer shows a run live. Open the
 relay's address to see every run and its kernels, or enter the code there,
-or follow the link. Traces stay 24
-hours, until the relay stops, or until newer traces need the space. Anyone
-who can reach the relay can upload and view every run; the connection is
-plain HTTP.
+or follow the link. On that page a run can be renamed, pinned or deleted.
+
+Runs are kept on disk, so they are still there after the relay restarts, and
+a program that is still running goes on with its live run. A run stays
+--keep-days after its last chunk, or until newer runs need the space; a
+pinned run stays through both. Anyone who can reach the relay can upload,
+view and manage every run; the connection is plain HTTP.
 
 Options:
   --host ADDR      IPv4 address to listen on (default 0.0.0.0, every interface)
   --port PORT      port to listen on (default 8800; 0 lets the system pick)
-  --max-mb MB      memory for traces in all (default 1024)
-  --private        do not list runs; a run opens only by its code or link
+  --dir DIR        where runs are kept (default: relay in the user cache
+                   directory, such as ~/.cache/intellect/relay)
+  --keep-days N    days a run stays after its last chunk (default 30; 0 keeps
+                   it until it is deleted or space runs out)
+  --max-mb MB      disk space for runs in all (default 1024)
+  --private        do not list runs; a run opens only by its code or link,
+                   and none can be renamed, pinned or deleted
 )";
     return;
   }
@@ -385,9 +394,8 @@ int list_contents(const std::string &subject, const std::vector<std::string> &op
 }
 
 int relay_command(int argc, char **argv) {
-  std::string host = "0.0.0.0";
-  long port = 8800, max_mb = 1024;
-  bool listed = true;
+  viz::RelayOptions options;
+  long max_mb = 1024;
   for (int i = 2; i < argc; ++i) {
     std::string_view arg = argv[i];
     if (arg == "--help" || arg == "-h") {
@@ -395,15 +403,21 @@ int relay_command(int argc, char **argv) {
       return 0;
     }
     if (arg == "--private") {
-      listed = false;
+      options.listed = false;
       continue;
     }
-    if (arg != "--host" && arg != "--port" && arg != "--max-mb")
+    if (arg != "--host" && arg != "--port" && arg != "--dir" && arg != "--keep-days" &&
+        arg != "--max-mb")
       return usage_error("unexpected argument to relay: " + std::string(arg));
     if (++i == argc) return usage_error(std::string(arg) + " needs a value");
     std::string_view value = argv[i];
     if (arg == "--host") {
-      host = value;
+      options.host = value;
+      continue;
+    }
+    if (arg == "--dir") {
+      if (value.empty()) return usage_error("--dir needs a directory");
+      options.directory = value;
       continue;
     }
     long number = -1;
@@ -411,11 +425,21 @@ int relay_command(int argc, char **argv) {
     const bool whole = parsed.ec == std::errc{} && parsed.ptr == value.data() + value.size();
     if (arg == "--port" && (!whole || number < 0 || number > 65535))
       return usage_error("--port must be 0 to 65535");
+    if (arg == "--keep-days" && (!whole || number < 0 || number > 36500))
+      return usage_error("--keep-days must be 0 to 36500");
     if (arg == "--max-mb" && (!whole || number < 1 || number > (1L << 20)))
       return usage_error("--max-mb must be 1 to 1048576");
-    (arg == "--port" ? port : max_mb) = number;
+    if (arg == "--port") options.port = static_cast<int>(number);
+    else if (arg == "--keep-days") options.keep_days = static_cast<int>(number);
+    else max_mb = number;
   }
-  viz::serve_relay(host, static_cast<int>(port), static_cast<size_t>(max_mb) << 20, listed);
+  if (options.directory.empty()) {
+    const std::filesystem::path cache = user_cache_directory();
+    if (cache.empty()) return usage_error("no user cache directory to keep runs in; pass --dir");
+    options.directory = cache / "relay";
+  }
+  options.max_bytes = static_cast<size_t>(max_mb) << 20;
+  viz::serve_relay(options);
   return 0;
 }
 
