@@ -1262,6 +1262,7 @@ struct State {
     bool complete = true, cache_hit = false, done = false, sent = false;
   };
   std::vector<Search> searches;
+  std::uint64_t cleared_searches = 0;
   std::map<std::string, std::map<std::string, std::string>> run_details;
   const double started_unix = std::chrono::duration<double>(
                                   std::chrono::system_clock::now().time_since_epoch())
@@ -1730,7 +1731,7 @@ std::string trace_json(State &s, bool delta = false) {
       put_key(out, "searches");
     out += first_search ? "[{" : ",{";
     first_search = false;
-    out += "\"id\":" + std::to_string(at + 1) + ",\"kernel\":" + std::to_string(q.kernel) +
+    out += "\"id\":" + std::to_string(s.cleared_searches + at + 1) + ",\"kernel\":" + std::to_string(q.kernel) +
            ",\"done\":" + (q.done ? "true" : "false") + ",\"complete\":" + (q.complete ? "true" : "false") +
            ",\"cache_hit\":" + (q.cache_hit ? "true" : "false") + ",\"measured\":" +
            std::to_string(q.measured) + ",\"rejected\":" + std::to_string(q.rejected) + ",\"rounds\":" +
@@ -2102,6 +2103,7 @@ void clear() {
   s.metric_index.clear();
   s.checked.clear();
   s.checked_index.clear();
+  s.cleared_searches += s.searches.size();
   s.searches.clear();
   s.series.clear();
   s.series_index.clear();
@@ -2232,7 +2234,13 @@ std::uint64_t search_begin(std::uint64_t kernel) {
   State &s = state();
   std::lock_guard lock(s.mutex);
   s.searches.emplace_back().kernel = kernel;
-  return s.searches.size();
+  return s.cleared_searches + s.searches.size();
+}
+
+static State::Search *find_search(State &s, std::uint64_t search) {
+  if (search <= s.cleared_searches || search - s.cleared_searches > s.searches.size())
+    return nullptr;
+  return &s.searches[search - s.cleared_searches - 1];
 }
 
 void search_batch(std::uint64_t search, int round, std::size_t stage, std::vector<SearchPlan> plans) {
@@ -2240,9 +2248,10 @@ void search_batch(std::uint64_t search, int round, std::size_t stage, std::vecto
     return;
   State &s = state();
   std::lock_guard lock(s.mutex);
-  if (search > s.searches.size())
+  State::Search *found = find_search(s, search);
+  if (!found)
     return;
-  State::Search &q = s.searches[search - 1];
+  State::Search &q = *found;
   q.batches.push_back({round, stage, std::move(plans)});
   q.sent = false;
 }
@@ -2253,9 +2262,10 @@ void search_end(std::uint64_t search, double requested_ms, double selected_ms, s
     return;
   State &s = state();
   std::lock_guard lock(s.mutex);
-  if (search > s.searches.size())
+  State::Search *found = find_search(s, search);
+  if (!found)
     return;
-  State::Search &q = s.searches[search - 1];
+  State::Search &q = *found;
   q.requested_ms = requested_ms;
   q.selected_ms = selected_ms;
   q.measured = measured;

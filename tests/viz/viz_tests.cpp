@@ -257,6 +257,19 @@ int main(int argc, char **argv) {
     check(read(out / "cleared.json").find("\"kernels\":[]") != std::string::npos,
           "clear() drops recorded kernels");
     {
+      const std::uint64_t stale = viz::search_begin(1);
+      viz::clear();
+      const std::uint64_t fresh = viz::search_begin(1);
+      viz::search_batch(stale, 1, 0, {viz::SearchPlan{{"stale"}, 1.0, true}});
+      viz::search_end(stale, 9, 9, 9, 9, 9, false, true);
+      viz::save(out / "searches.json");
+      const std::string searches = read(out / "searches.json");
+      check(fresh != stale && searches.find("\"stale\"") == std::string::npos &&
+                searches.find("\"measured\":9") == std::string::npos,
+            "a search begun before clear() cannot write into a later search");
+      viz::clear();
+    }
+    {
       viz::metric("accuracy", 0.25);
       viz::metric("accuracy", std::numeric_limits<double>::quiet_NaN());
       viz::metric("accuracy", 0.75);
