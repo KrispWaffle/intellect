@@ -4072,6 +4072,28 @@ static void shared_views() {
     }
 }
 
+// A node that reads a value twice evaluates it once, so it is one consumer:
+// d * d under a permute stores nothing, and s * s ends s's reduction stage.
+static void distinct_consumers() {
+  auto x = std::make_shared<Tensor>(std::vector<int>{4, 6}, std::vector<float>(24, 1.0f));
+  auto d = x - tensor(2.0f);
+  auto s = sum(std::make_shared<Tensor>(std::vector<int>{4, 5, 6}, std::vector<float>(120, 1.0f)),
+               std::vector<int>{1});
+  for (auto backend : {genType::C, genType::LLVM, genType::ASM, genType::CUDA, genType::WGSL})
+    for (auto mode : {ScheduleMode::Baseline, ScheduleMode::Default}) {
+      const std::string tag = std::to_string(int(backend)) + "/" + std::to_string(int(mode));
+      ComputationGraph graph;
+      check(plan_stages(graph.lower(transpose(d * d)), backend, mode).stages.size() == 1,
+            tag + " d * d under a permute is one stage");
+      const auto square = plan_stages(graph.lower(s * s), backend, mode);
+      const auto &last = square.stages.back();
+      const bool epilogue = mode == ScheduleMode::Default;
+      check(square.stages.size() == (epilogue ? 1u : 2u) &&
+                (last.compute && last.compute != last.value) == epilogue,
+            tag + " s * s is an epilogue of s's reduction in Default");
+    }
+}
+
 int main(int argc, char **argv) {
   try {
     bool native_only = false, require_llvm = false;
@@ -4127,6 +4149,7 @@ int main(int argc, char **argv) {
       padded_plans();
       matmul_views();
       shared_views();
+      distinct_consumers();
     }
     std::cout << "Schedules: " << checks << " checks passed\n";
     return 0;

@@ -50,11 +50,6 @@ inline void log_stages(GeneratedKernel &k, const std::filesystem::path &log,
   const std::string path = log.generic_string();
   if (k.backend != genType::C || path.find_first_of("\"\\") != std::string::npos)
     throw std::invalid_argument("log_stages needs C source and a plain log path");
-  std::string params, args;
-  for (size_t i = 0; i < k.bindings.size(); ++i) {
-    params += "float *a" + std::to_string(i) + ", ";
-    args += "a" + std::to_string(i) + ", ";
-  }
   // Several logged kernels may share one translation unit in a program module.
   // stage_log_wait returns once *entered moves past alone, the count of
   // iterations entered while only the waiting call had entered its run.
@@ -75,8 +70,15 @@ inline void log_stages(GeneratedKernel &k, const std::filesystem::path &log,
       "  }\n"
       "}\n#endif\n";
   std::string tail;
-  for (const auto &[name, iterations] : stage_names(k)) {
+  const auto names = stage_names(k);
+  for (size_t s = 0; s < names.size(); ++s) {
+    const auto &[name, iterations] = names[s];
     const std::string inner = name + "_logged", entered = name + "_entered";
+    std::string params, args;
+    for (size_t b : k.cpu_stages[s].buffers) {
+      params += "float *a" + std::to_string(b) + ", ";
+      args += "a" + std::to_string(b) + ", ";
+    }
     const auto at = k.source.find("void " + name + "(");
     if (at == std::string::npos)
       throw std::invalid_argument("log_stages: no definition of " + name);

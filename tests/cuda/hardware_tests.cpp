@@ -1561,6 +1561,17 @@ static void automatic_view_tiles(bool reuse) {
       auto kernel = CudaJitKernel::compile(std::move(generated), options);
       equal_bits(kernel.run(), expected, tag);
     }
+  // One transposed view as both operands has one consumer, so it too is read
+  // in place.
+  const auto square = host_random(rng, {m, m});
+  const auto stored = host_permute(square, {1, 0});
+  auto view = transpose(std::make_shared<Tensor>(stored.shape, stored.values));
+  GenerateOptions go{genType::CUDA}; go.schedule = ScheduleMode::Default;
+  auto generated = generate(matmul(view, view), go);
+  check(generated.launches.size() == 1 && tiled_schedule(generated.launches[0].schedule) &&
+        generated.launches[0].grid_x == 81, "automatic view tile of one view on both sides reads in place");
+  auto kernel = CudaJitKernel::compile(std::move(generated), shared_options(reuse));
+  equal_bits(kernel.run(), host_matmul(square, square).values, "automatic view tile of one view on both sides");
 }
 // Default tiles batched matmuls from 2^24 products, unforced. Attention's QK^T
 // and PV read their head views in place; T = 260 leaves partial tiles. QK^T

@@ -256,7 +256,7 @@ void upload_bit_snapshots() {
 void resident_upload_counts(bool graphs) {
   auto w = tensor({2}, {1, 2}), x = tensor({2}, {2, -1}), target = tensor({2}, {1, 0});
   auto residual = w * x - target;
-  nn::Adam optimizer({w}, 0.125f, 0.5f, 0.5f, 0.25f);
+  nn::Adam optimizer({w}, 0.125f, {0.5f, 0.5f}, 0.25f);
   CompileOptions options = Device::cuda(0);
   options.cuda.graphs = graphs;
   auto session = nn::compile_resident(optimizer, sum(residual * residual), options);
@@ -529,8 +529,8 @@ void adam_transaction(bool graphs) {
   auto x = tensor({2}, {2, -1}), target = tensor({2}, {1, 0});
   auto residual = w * x - target, reference_residual = reference_w * x - target;
   auto loss = sum(residual * residual), reference_loss = sum(reference_residual * reference_residual);
-  nn::Adam optimizer({w}, 0.125f, 0.5f, 0.5f, 0.25f);
-  nn::Adam reference({reference_w}, 0.125f, 0.5f, 0.5f, 0.25f);
+  nn::Adam optimizer({w}, 0.125f, {0.5f, 0.5f}, 0.25f);
+  nn::Adam reference({reference_w}, 0.125f, {0.5f, 0.5f}, 0.25f);
   const auto recipe = nn::detail::prepare_recipe(optimizer, loss, false);
   const auto reference_recipe = nn::detail::prepare_recipe(reference, reference_loss, false);
   CompileOptions options = Device::cuda(0);

@@ -49,10 +49,11 @@ inline std::string stage_name(const std::string &kernel_name, size_t stage) {
 // One stage of a C kernel, in execution order. Stage k writes the k-th
 // nonempty scratch or output binding, whose numel n cpu_stage_outputs gives.
 // Its source defines
-//   void stage_name(kernel_name, k)(float *buf0, ..., float *output,
+//   void stage_name(kernel_name, k)(float *restrict p0, ..., float *restrict pm,
 //                                   int begin, int end)
-// which runs iterations [begin, end) of the stage, for
-// 0 <= begin <= end <= iterations. Each iteration writes its own outputs: one,
+// whose pointer parameter i is binding buffers[i]. A stage that calls powf
+// omits restrict. It runs iterations
+// [begin, end) of the stage, for 0 <= begin <= end <= iterations. Each iteration writes its own outputs: one,
 // or one per lane of its Unroll axes, with the outputs left over in a last
 // iteration when the lanes do not divide n (a loop nest's tail). Calls on
 // disjoint ranges of one stage may run concurrently. A stage reads earlier
@@ -64,6 +65,9 @@ struct CpuStage {
   // iterations of its nest.
   double work;
   size_t iterations;
+  // Binding indices of the stage function's pointer parameters, ascending:
+  // the bindings it reads, then the one it writes.
+  std::vector<size_t> buffers;
 };
 
 // The output count n of each C stage, in execution order: the numel of each
@@ -73,7 +77,8 @@ std::vector<size_t> cpu_stage_outputs(const std::vector<BufferBinding> &bindings
 // Parameters follow binding order: surviving inputs, scratch, then output.
 // Pointer ABI: void kernel_name(float *buf0, ..., float *output).
 // In C source that function calls each stage over its full range.
-// CUDA source qualifies input pointers as const float *__restrict__.
+// CUDA source qualifies input pointers as const float *__restrict__, and C
+// stage functions qualify their pointers restrict unless they call powf.
 // Callers allocate byte_size bytes per scratch/output buffer; initialization
 // is unnecessary. These buffers must not overlap each other or any input.
 // Inputs are read-only and may alias each other.

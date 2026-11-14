@@ -363,6 +363,37 @@ void convolution_plans() {
   }
 }
 
+// With stride 1 and padding k / 2, a pool takes 2 stages forward on every
+// backend and schedule: the padded input, then the windows read from it.
+// Backward through sum(y * y), whose upstream gradient 2y evaluates the pool
+// again, avg_pool2d takes k + 3 stages and max_pool2d k * k + 4: the padded
+// input, the chosen positions, each position's mask `chosen == i`, which the
+// upstream gradient and the input gradient both read, the upstream gradient
+// and the result. A max_pool2d backward that does not read y, as through
+// sum(y), takes 3.
+void pool_plans() {
+  auto x = full({2, 3, 16, 16}, 0.5f);
+  for (int k : {3, 7}) {
+    auto max = nn::max_pool2d(x, k, 1, k / 2), avg = nn::avg_pool2d(x, k, 1, k / 2);
+    const std::tuple<const char *, TensorPtr, size_t> roots[] = {
+        {"max_pool2d", max, 2},
+        {"avg_pool2d", avg, 2},
+        {"max_pool2d backward", gradients(sum(max * max), {x})[0], size_t(k * k + 4)},
+        {"avg_pool2d backward", gradients(sum(avg * avg), {x})[0], size_t(k + 3)},
+        {"max_pool2d backward without y", gradients(sum(max), {x})[0], 3}};
+    for (auto backend : {genType::C, genType::LLVM, genType::ASM, genType::CUDA, genType::WGSL})
+      for (auto mode : {ScheduleMode::Baseline, ScheduleMode::Default})
+        for (const auto &[name, root, stages] : roots) {
+          GenerateOptions options{backend};
+          options.schedule = mode;
+          const std::string tag = std::string(name) + " " + std::to_string(k) + "x" + std::to_string(k) +
+                                  ", backend " + std::to_string(static_cast<int>(backend)) +
+                                  ", schedule " + std::to_string(static_cast<int>(mode));
+          check(generate(root, options).plan.stages.size() == stages, tag + " stage count");
+        }
+  }
+}
+
 // A ResNet layer: its products, [64, 512, 512, 3, 28, 3, 28], are 1.2e11
 // elements that no plan stores.
 const std::vector<int> resnet_x{64, 512, 28, 28}, resnet_w{512, 512, 3, 3};
@@ -846,6 +877,24 @@ void nn_module() {
   auto p = tensor({2}, {1, 1});
   expect_throw([&] { nn::SGD({p + p}); }, "optimizer over an expression");
   expect_throw([&] { nn::SGD({p, p}); }, "optimizer listing a parameter twice");
+  const float inf = std::numeric_limits<float>::infinity(), nan = std::numeric_limits<float>::quiet_NaN();
+  for (float beta : {-0.1f, 1.0f, nan}) {
+    const auto shown = std::to_string(beta);
+    expect_throw([&] { nn::Adam({p}, 0.1f, {beta, 0.999f}); }, "Adam with b1 " + shown);
+    expect_throw([&] { nn::Adam({p}, 0.1f, {0.9f, beta}); }, "Adam with b2 " + shown);
+    expect_throw([&] { nn::AdamW({p}, 0.1f, {beta, 0.999f}); }, "AdamW with b1 " + shown);
+  }
+  for (float bad : {-1.0f, inf, nan}) {
+    const auto shown = std::to_string(bad);
+    expect_throw([&] { nn::Adam({p}, 0.1f, {0.9f, 0.999f}, bad); }, "Adam with eps " + shown);
+    expect_throw([&] { nn::AdamW({p}, 0.1f, {0.9f, 0.999f}, 1e-8f, bad); },
+                 "AdamW with weight_decay " + shown);
+  }
+  nn::AdamW closed_ends({p}, 0.1f, {0.0f, 0.0f}, 0.0f, 0.0f);
+  // PyTorch's AdamW(params, lr, weight_decay=wd), written positionally, would
+  // pass wd as b1.
+  static_assert(!std::is_constructible_v<nn::AdamW, std::vector<TensorPtr>, float, float>);
+  static_assert(!std::is_constructible_v<nn::Adam, std::vector<TensorPtr>, float, float>);
 
   auto x = tensor({2}, {1, 2});
   auto y = tensor({2}, {3, -1});
@@ -862,7 +911,7 @@ void nn_module() {
   {
     auto w = tensor({2}, {0.5f, 0.5f});
     float lr = 0.05f, b1 = 0.9f, b2 = 0.999f, eps = 1e-8f;
-    nn::Adam adam({w}, lr, b1, b2, eps);
+    nn::Adam adam({w}, lr, {b1, b2}, eps);
     auto d = w * x - y;
     auto step = adam.compile(sum(d * d), base_options);
     double hw[2] = {0.5, 0.5}, m[2] = {0, 0}, v[2] = {0, 0};
@@ -1232,6 +1281,7 @@ int main(int argc, char **argv) {
     }
     source_only();
     convolution_plans();
+    pool_plans();
     resnet_layer_plans();
     errors();
     autograd();

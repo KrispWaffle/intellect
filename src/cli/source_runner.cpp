@@ -65,6 +65,14 @@ bool is_hex(std::string_view text, size_t size) {
   return text.size() == size && text.find_first_not_of("0123456789abcdef") == text.npos;
 }
 
+// A build's scratch directory or staged index, named with random_hex(8).
+// --cache-dir may name a directory that holds the user's files too, so cleanup
+// matches these exact names rather than their prefixes.
+bool is_scratch(std::string_view name) {
+  return (name.starts_with("compile-") && is_hex(name.substr(8), 16)) ||
+         (name.starts_with("index-") && is_hex(name.substr(6), 16));
+}
+
 std::optional<std::string> environment(const char *name) {
   if (const char *value = std::getenv(name)) return std::string(value);
   return std::nullopt;
@@ -420,7 +428,7 @@ void evict(const fs::path &root, const Record &kept, const std::string &replaced
       }
     } else if (is_hex(name, 64)) {
       entries.push_back(item.path());
-    } else if ((name.starts_with("compile-") || name.starts_with("index-")) && older_than(item.path(), stale_after)) {
+    } else if (is_scratch(name) && older_than(item.path(), stale_after)) {
       fs::remove_all(item.path(), error);
     }
   }
@@ -1093,7 +1101,7 @@ int clean_cache(const Settings &settings) {
     for (const auto &item : fs::directory_iterator(root)) {
       const auto name = item.path().filename().string();
       const bool ours = is_hex(name, 64) || (item.path().extension() == ".json" && is_hex(item.path().stem().string(), 64)) ||
-                        name.starts_with("compile-") || name.starts_with("index-");
+                        is_scratch(name);
       if (!ours) continue;
       const bool entry = is_hex(name, 64);
       const auto size = entry ? directory_size(item.path()) : 0;

@@ -361,16 +361,19 @@ void forward_pass(float *buf0, float *buf1, ..., float *output);
 ```
 
 C source also defines one function per stage, which that entry calls in order
-over each stage's full range:
+over each stage's full range. A stage function takes only the buffers the stage
+reads and writes, so the source grows with the number of stages rather than
+with stages times buffers:
 
 ```c
-void forward_pass_stage_0(float *buf0, float *buf1, ..., float *output, int begin, int end);
+void forward_pass_stage_0(float *restrict buf1, float *restrict scratch3, int begin, int end);
 ```
 
 `k.cpu_stages[k]` describes stage `k`, named `stage_name("forward_pass", k)`.
-Stage `k` writes the `k`-th scratch or output binding that has elements, and
-`cpu_stage_outputs(k.bindings)[k]` is that binding's `numel`, `n`. The stage's
-function runs iterations `[begin, end)` of the stage, for
+Its pointer parameter `i` is binding `k.cpu_stages[k].buffers[i]`. The list
+ascends and ends with the binding the stage writes: the `k`-th scratch or output
+binding that has elements. `cpu_stage_outputs(k.bindings)[k]` is that binding's
+`numel`, `n`. The stage's function runs iterations `[begin, end)` of the stage, for
 `0 <= begin <= end <= k.cpu_stages[k].iterations`. Each iteration writes
 outputs of that binding that no other iteration writes: one, or one per lane
 of a stage in [output lanes](performance.md#cpu-output-lanes), whose last
@@ -396,8 +399,16 @@ When calling generated code yourself, allocate each scratch and output buffer
 separately using its exact `byte_size`. Pass every pointer in binding order. Scratch contents
 need not be initialized. Scratch and output buffers must not overlap each other or any input. Inputs
 may overlap each other. Elementwise kernels without scratch take the inputs
-followed by the output. `generate()` allocates no
-runtime buffers and never invokes a compiler.
+followed by the output. C stage functions declare their pointers `restrict`,
+which lets the C compiler vectorize their loops without checking for overlap,
+so passing an output that overlaps an input there is undefined behavior, not
+only a wrong result. A stage that calls `powf` keeps plain pointers: GCC
+vectorizes `powf(x, 0.5f)` as a square root, which gives NaN for `-inf`. Inputs may still alias each other, because a stage only
+reads them. `Kernel`, `JitKernel`, programs and `jit()` functions keep their
+buffers apart. Their `run_into` and `call_into` reject an output that
+overlaps an input, each scratch buffer has its own allocation, and a program
+writes each new state value to its own buffer, never over the state it reads.
+`generate()` allocates no runtime buffers and never invokes a compiler.
 
 ## Native JIT execution
 
@@ -458,10 +469,14 @@ unsigned n = cpu_threads();
 The default counts the CPUs in the process's affinity mask, as `taskset` or a
 cpuset sets it; on Linux that is the main thread's mask. On Linux a cgroup v2
 CPU quota, such as `docker --cpus 2.5`, caps it at the quota rounded up to
-whole CPUs. The default is fixed at its first use.
+whole CPUs. The default is fixed at its first use. `set_cpu_threads` caps a
+larger count at the CPUs the process may run on at the time of the call,
+counted the same way, so `set_cpu_threads(-1)` means all of them and
+`cpu_threads()` reports the capped count.
 
 The workers start on first use and stay for the life of the process. They run
 on the process's CPUs even when the thread that starts them is pinned to fewer.
+A child process created by `fork` starts workers of its own.
 If the process cannot start another thread, stages split across the workers it
 already has, or run on the caller alone. One stage at a time uses the workers.
 A kernel that finds them busy, for example one called from another thread,
@@ -538,12 +553,11 @@ parameter's shape. Nothing runs: compile a gradient like any other expression.
 A parameter the output does not depend on gets zeros. `less` and `equal` have
 zero gradient, and `stateless_uniform` sends none to its seed. `maximum`,
 `minimum` and `relu` send the gradient to the operand
-they selected (the rhs on ties, so `relu` has gradient 0 at 0), and max/min
+they selected (the rhs on ties, so `relu` has gradient 0 at 0) and +0 to the
+other, even for an infinite upstream gradient, as in PyTorch. Max/min
 reductions split it evenly between tied elements. `clamp(x, lo, hi)` is built
 from them, so its gradient is 1 strictly inside `(lo, hi)` and 0 at a bound,
-outside it and for NaN, which matches PyTorch's `clamp` with scalar bounds for
-a finite upstream gradient. As with `relu`, an infinite upstream gradient times
-the 0 mask gives NaN, where PyTorch gives 0.
+outside it and for NaN, which matches PyTorch's `clamp` with scalar bounds.
 `abs` has gradient `sign(x)`, which is 0 at both zeros and at NaN, as in
 PyTorch, `tanh` has gradient `1 - tanh(x)^2`, and `erf` has gradient
 `2/sqrt(pi) exp(-x^2)`, which is 0 at both infinities, as in PyTorch.
@@ -714,7 +728,7 @@ Kernel::compile(dw, Device::cpu()).run(); // 2 * w * x^2 = {1, 4}
   defaults to none, not PyTorch's -100, so a -100 label is NaN unless you pass
   `-100`.
 - `SGD(params, lr, momentum = 0, weight_decay = 0, nesterov = false)` and
-  `Adam(params, lr = 0.001, b1 = 0.9, b2 = 0.999, eps = 1e-8)`.
+  `Adam(params, lr = 0.001, betas = {0.9, 0.999}, eps = 1e-8)`.
   Parameters must be distinct ARRAY tensors. SGD follows `torch.optim.SGD` with
   `dampening=0` and has no dampening parameter, so its positional order differs
   from PyTorch's, which puts `dampening` before `weight_decay`. Momentum and
@@ -722,14 +736,18 @@ Kernel::compile(dw, Device::cpu()).run(); // 2 * w * x^2 = {1, 4}
   `weight_decay * p` to the gradient. Momentum keeps one buffer per parameter,
   `b = momentum * b + d`, and steps by `b`, or by `d + momentum * b` with
   `nesterov`. `sgd.momentum_buffer()` returns the buffers, empty without
-  momentum. Momentum 0 and weight decay 0 keep plain SGD's graph. `adam.exp_avg()` and
+  momentum. Momentum 0 and weight decay 0 keep plain SGD's graph. Adam's
+  `betas` is the pair `{b1, b2}`, one argument as in PyTorch, and both must be
+  in `[0, 1)`. `eps` must be finite and nonnegative. `adam.exp_avg()` and
   `adam.exp_avg_sq()` return the moment arrays in parameter order.
-- `AdamW(params, lr = 0.001, b1 = 0.9, b2 = 0.999, eps = 1e-8, weight_decay = 0.01)`
+- `AdamW(params, lr = 0.001, betas = {0.9, 0.999}, eps = 1e-8, weight_decay = 0.01)`
   is Adam with PyTorch's decoupled weight decay. Each step first multiplies the
   parameter by `1 - lr * weight_decay`, using the step's `lr` for the
   parameter's group, then applies Adam's update to the decayed value. As in
   PyTorch, `weight_decay` 0 skips the factor and steps exactly like Adam. It shares Adam's moments, step count,
-  `steps()` and accessors. `weight_decay` must be nonnegative.
+  `steps()` and accessors. `weight_decay` must be finite and nonnegative.
+  Its arguments are in PyTorch's order, so `AdamW(params, 3e-4, 0.01)`, which
+  would pass a weight decay where the betas go, does not compile.
 - `RMSprop(params, lr = 0.01, alpha = 0.99, eps = 1e-8, weight_decay = 0, momentum = 0, centered = false)`
   follows `torch.optim.RMSprop`, with the same defaults and order. Weight decay
   adds `weight_decay * p` to the gradient, giving `d`. The square average is

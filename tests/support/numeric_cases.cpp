@@ -654,6 +654,24 @@ static void composed_cases(std::vector<NumericCase> &cases) {
   add("same_input_both_sides", {r({3, 3})},
       [](const Tensors &t) { return matmul(t[0], t[0]) - t[0]; },
       [](const Hosts &h) { return host_binary('-', host_matmul(h[0], h[0]), h[0]); });
+  add("square_of_sum", {r({3, 4})},
+      [](const Tensors &t) {
+        auto s = sum(t[0], {1});
+        return s * s;
+      },
+      [](const Hosts &h) {
+        auto s = host_reduce(h[0], K::Sum, {1}, false);
+        return host_binary('*', s, s);
+      });
+  add("square_under_permute", {r({3, 4}), r({3, 4})},
+      [](const Tensors &t) {
+        auto d = t[0] - t[1];
+        return transpose(d * d);
+      },
+      [](const Hosts &h) {
+        auto d = host_binary('-', h[0], h[1]);
+        return host_permute(host_binary('*', d, d), {1, 0});
+      });
   add("intern_axes", {r({2, 2})},
       [](const Tensors &t) { return sum(t[0], {0}) - sum(t[0], {1}); },
       [](const Hosts &h) {
@@ -1330,15 +1348,23 @@ static void activation_cases(std::vector<NumericCase> &cases) {
     const char *name;
     float lo, hi;
   };
+  HostTensor infinite_upstream{{17}, {}};
+  for (int i = 0; i < 17; i++)
+    infinite_upstream.values.push_back(i % 2 ? -inf : inf);
   for (auto [name, lo, hi] : {Bounds{"clamp_grad", -1.0f, 1.0f},
                               Bounds{"clamp_grad_zero_bound", 0.0f, 1.0f},
                               Bounds{"clamp_grad_unbounded", -inf, inf}}) {
-    add(name, {bounds, bound_upstream},
-        [lo, hi](const Tensors &t) {
-          return gradients(sum(clamp(t[0], lo, hi) * t[1]), {t[0]})[0];
-        },
-        each([lo, hi](double x, double w) { return lo < x && x < hi ? w : w * 0.0; }), false);
+    for (auto [suffix, upstream] : {std::pair{"", &bound_upstream},
+                                    std::pair{"_infinite_upstream", &infinite_upstream}})
+      add(std::string(name) + suffix, {bounds, *upstream},
+          [lo, hi](const Tensors &t) {
+            return gradients(sum(clamp(t[0], lo, hi) * t[1]), {t[0]})[0];
+          },
+          each([lo, hi](double x, double w) { return lo < x && x < hi ? w : 0.0; }), false);
   }
+  add("relu_grad_infinite_upstream", {bounds, infinite_upstream},
+      [](const Tensors &t) { return gradients(sum(relu(t[0]) * t[1]), {t[0]})[0]; },
+      each([](double x, double w) { return 0 < x ? w : 0.0; }), false);
   add("clamp_empty", {empty}, [](const Tensors &t) { return clamp(t[0], -1.0f, 1.0f); },
       each([](double x, double) { return x; }), false);
 

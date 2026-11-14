@@ -643,7 +643,7 @@ std::shared_ptr<Tensor> reshape(const std::shared_ptr<Tensor> &a,
   const auto &shape = operand(a, "RESHAPE")->shape;
   const std::int64_t numel = a->numel();
   int inferred = -1;
-  long long known = 1;
+  std::vector<int> known_dims;
   for (size_t i = 0; i < new_shape.size(); i++) {
     if (new_shape[i] == -1) {
       if (inferred >= 0)
@@ -654,10 +654,11 @@ std::shared_ptr<Tensor> reshape(const std::shared_ptr<Tensor> &a,
       if (new_shape[i] < 0)
         throw std::invalid_argument("reshape to " + shape_to_str(new_shape) +
                                     " has a negative dimension");
-      known *= new_shape[i];
+      known_dims.push_back(new_shape[i]);
     }
   }
   if (inferred >= 0) {
+    const std::int64_t known = element_count(known_dims);
     if (known == 0 || numel % known != 0 || numel / known > INT_MAX)
       throw std::invalid_argument("cannot reshape " + shape_to_str(shape) +
                                   " to " + shape_to_str(new_shape));

@@ -122,6 +122,30 @@ struct GraphInfo {
   std::unordered_map<const IOp *, size_t> consumers;
 };
 
+// node's operands, each once. A node that reads a value twice, as d * d does,
+// evaluates it once in its context, so it is one consumer.
+std::vector<const IOp *> distinct_sources(const IOp &node) {
+  std::vector<const IOp *> sources;
+  for (const auto &s : node.src)
+    if (std::find(sources.begin(), sources.end(), s.get()) == sources.end())
+      sources.push_back(s.get());
+  return sources;
+}
+
+// How many distinct nodes read each value, plus one per returned root, so
+// fusion never swallows a result the program exposes, even one that also
+// feeds another output.
+std::unordered_map<const IOp *, size_t> count_consumers(std::span<const IOpPtr> roots,
+                                                        const std::vector<IOpPtr> &order) {
+  std::unordered_map<const IOp *, size_t> consumers;
+  for (const auto &node : order)
+    for (const auto *source : distinct_sources(*node))
+      ++consumers[source];
+  for (const auto &root : roots)
+    ++consumers[root.get()];
+  return consumers;
+}
+
 void check_backend(genType backend) {
   if (backend != genType::C && backend != genType::LLVM &&
       backend != genType::ASM && backend != genType::CUDA && backend != genType::WGSL)
@@ -287,8 +311,6 @@ GraphInfo validate_graph(std::span<const IOpPtr> roots) {
       validate_node(*node, where);
       if (node->op == Op::ARRAY)
         info.inputs.push_back(node);
-      for (const auto &s : node->src)
-        info.consumers[s.get()]++;
       if (is_leaf(*node)) {
         state[node.get()] = true;
         info.order.push_back(node);
@@ -299,6 +321,7 @@ GraphInfo validate_graph(std::span<const IOpPtr> roots) {
         stack.push_back({*it, false});
     }
   }
+  info.consumers = count_consumers(roots, info.order);
   return info;
 }
 
@@ -341,12 +364,7 @@ std::vector<IOpPtr> partition(std::span<const IOpPtr> roots,
   // A fused remap reads its source at another index, so a value below it with
   // another consumer would be evaluated once per path, exponentially often in
   // chains. Store such a value instead, unless it is a view of stored data.
-  std::unordered_map<const IOp *, size_t> consumers;
-  for (const auto &node : order)
-    for (const auto &source : node->src)
-      ++consumers[source.get()];
-  for (const auto &root : roots)
-    ++consumers[root.get()];
+  auto consumers = count_consumers(roots, order);
   std::unordered_set<const IOp *> stored = reread, seen;
   std::vector<const IOp *> pending;
   for (const auto &node : order)
@@ -520,8 +538,8 @@ Fusions legal_epilogues(const GraphInfo &graph, const std::vector<IOpPtr> &basel
   auto join = [&](const IOp &node, const IOpPtr &matmul) -> std::optional<Join> {
     // node's operands, then those of each inline value it adds; true marks node's.
     std::vector<std::pair<const IOp *, bool>> pending;
-    for (const auto &s : node.src)
-      pending.emplace_back(s.get(), true);
+    for (const auto *s : distinct_sources(node))
+      pending.emplace_back(s, true);
     Join result;
     for (size_t i = 0; i < pending.size(); i++) {
       // MSVC 14.44 crashes compiling a structured binding here.
@@ -544,8 +562,8 @@ Fusions legal_epilogues(const GraphInfo &graph, const std::vector<IOpPtr> &basel
         result.added.push_back(s);
         result.added_uses += uses(s);
         ++result.inside;
-        for (const auto &source : s->src)
-          pending.emplace_back(source.get(), false);
+        for (const auto *source : distinct_sources(*s))
+          pending.emplace_back(source, false);
       }
     }
     return result;
@@ -1549,15 +1567,7 @@ std::vector<IOpPtr> schedule_detail::partition_forest(
   check_backend(backend);
   if (mode != ScheduleMode::Baseline && mode != ScheduleMode::Default)
     throw std::invalid_argument("unknown schedule mode");
-  GraphInfo graph;
-  graph.order = order;
-  for (const auto &node : order)
-    for (const auto &source : node->src)
-      ++graph.consumers[source.get()];
-  // Returning a value is another consumer: fusion must not swallow a result
-  // that the program exposes, even if it also feeds another output.
-  for (const auto &root : roots)
-    ++graph.consumers[root.get()];
+  GraphInfo graph{order, {}, count_consumers(roots, order)};
   const auto computed = [](std::vector<IOpPtr> stages) {
     std::erase_if(stages, [](const IOpPtr &node) { return node->op == Op::ARRAY; });
     return stages;

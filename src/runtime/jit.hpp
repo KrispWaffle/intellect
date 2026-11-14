@@ -13,9 +13,10 @@
 // Threads, the calling thread included, that may split one stage of a C
 // kernel run by JitKernel, Kernel or a CPU program. Process-wide; 0 restores
 // the default, the CPUs the process may run on: its affinity mask (on Linux,
-// the main thread's), capped on Linux by a cgroup v2 CPU quota. 1 runs every
-// kernel on its caller's thread. Results do not depend on the count, apart
-// from NaN payloads.
+// the main thread's), capped on Linux by a cgroup v2 CPU quota. A larger count,
+// such as the unsigned -1, means the CPUs the process may run on when it is
+// set. 1 runs every kernel on its caller's thread. Results do not depend on
+// the count, apart from NaN payloads.
 void set_cpu_threads(unsigned threads);
 unsigned cpu_threads();
 

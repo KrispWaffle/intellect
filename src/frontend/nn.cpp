@@ -1834,30 +1834,33 @@ struct Adam::State : detail::BuiltinState {
   }
 };
 
-Adam::Adam(std::vector<TensorPtr> parameters, float lr, float b1, float b2,
-           float eps)
-    : Adam(Groups{std::move(parameters)}, std::vector<float>{lr}, b1, b2, eps, 0.0f) {}
+Adam::Adam(std::vector<TensorPtr> parameters, float lr, std::pair<float, float> betas, float eps)
+    : Adam(Groups{std::move(parameters)}, std::vector<float>{lr}, betas, eps, 0.0f) {}
 
-Adam::Adam(Groups groups, std::vector<float> lr, float b1, float b2, float eps)
-    : Adam(std::move(groups), std::move(lr), b1, b2, eps, 0.0f) {}
+Adam::Adam(Groups groups, std::vector<float> lr, std::pair<float, float> betas, float eps)
+    : Adam(std::move(groups), std::move(lr), betas, eps, 0.0f) {}
 
-Adam::Adam(Groups groups, std::vector<float> lr, float b1, float b2, float eps,
+Adam::Adam(Groups groups, std::vector<float> lr, std::pair<float, float> betas, float eps,
            float weight_decay)
     : Optimizer(join(groups)),
-      state(std::make_shared<State>(groups, std::move(lr), parameters(), b1, b2)),
-      lr(state->rates[0]), b1(b1), b2(b2), eps(eps), weight_decay(weight_decay) {
+      state(std::make_shared<State>(groups, std::move(lr), parameters(), betas.first, betas.second)),
+      lr(state->rates[0]), b1(betas.first), b2(betas.second), eps(eps), weight_decay(weight_decay) {
+  if (!(b1 >= 0.0f && b1 < 1.0f) || !(b2 >= 0.0f && b2 < 1.0f))
+    throw std::invalid_argument("Adam: b1 and b2 must be in [0, 1)");
+  if (!(std::isfinite(eps) && eps >= 0.0f))
+    throw std::invalid_argument("Adam: eps must be finite and nonnegative");
   execution_state = state;
 }
 
-AdamW::AdamW(std::vector<TensorPtr> parameters, float lr, float b1, float b2, float eps,
+AdamW::AdamW(std::vector<TensorPtr> parameters, float lr, std::pair<float, float> betas, float eps,
              float weight_decay)
-    : AdamW(Groups{std::move(parameters)}, std::vector<float>{lr}, b1, b2, eps, weight_decay) {}
+    : AdamW(Groups{std::move(parameters)}, std::vector<float>{lr}, betas, eps, weight_decay) {}
 
-AdamW::AdamW(Groups groups, std::vector<float> lr, float b1, float b2, float eps,
+AdamW::AdamW(Groups groups, std::vector<float> lr, std::pair<float, float> betas, float eps,
              float weight_decay)
-    : Adam(std::move(groups), std::move(lr), b1, b2, eps, weight_decay) {
-  if (!(weight_decay >= 0.0f))
-    throw std::invalid_argument("AdamW: weight_decay must be nonnegative");
+    : Adam(std::move(groups), std::move(lr), betas, eps, weight_decay) {
+  if (!(std::isfinite(weight_decay) && weight_decay >= 0.0f))
+    throw std::invalid_argument("AdamW: weight_decay must be finite and nonnegative");
 }
 
 const std::vector<TensorPtr> &Optimizer::accumulated_gradients() const {

@@ -377,13 +377,16 @@ without colliding. `--verbose` reports cache hits and compiler commands on stder
 
 Cache keys include the source file's path and contents, the manifest, and the
 size and modification time of each linked library. A hit also checks the contents
-of every file the compiler read, so header changes invalidate it even when their
-size and timestamp stay unchanged. A hit launches the cached executable without
-compiler setup or identity checks. A miss prepares the toolchain, verifies its
-identity, and compiles. Reconfigure when changing the toolchain or include search
-paths; hits validate the recorded dependencies rather than resolving includes again.
+of every file the compiler reported reading, so header changes invalidate it even
+when their size and timestamp stay unchanged. GCC and Clang leave out headers in
+system include directories, such as the standard library's, so changes there keep
+the hit; run `intellect cache clean` after updating them. A hit launches the
+cached executable without compiler setup or identity checks. A miss prepares the
+toolchain, verifies its identity, and compiles. Reconfigure when changing the
+toolchain or include search paths; hits validate the recorded dependencies rather
+than resolving includes again.
 
-Before compiling, the CLI runs the preprocessor and hashes every file it reads,
+Before compiling, the CLI runs the preprocessor and hashes every file it reports,
 then hashes them again after compiling. If any changed in between, the build
 fails with an error to rerun it rather than caching a mixed result. Published
 executables are immutable, so concurrent invocations never overwrite a running
@@ -396,6 +399,8 @@ same manifest. Once the cache exceeds `INTELLECT_CACHE_MAX_MB` (default 2048;
 `0` turns the limit off), each new build also removes the least recently used
 programs. `intellect cache clean` removes every cached program; `--cache-dir DIR`
 selects the cache to clean. Programs that are running stay until a later run.
+Eviction and `cache clean` remove only names the CLI creates, so other files in
+the cache directory stay.
 
 The JIT's [module cache](api.md#module-cache) is the `jit` directory in the
 default cache directory, whatever `--cache-dir` says. `intellect list cache`

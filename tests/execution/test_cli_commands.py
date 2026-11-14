@@ -122,6 +122,9 @@ def main():
         run("--device", "cuda", "--emit", "c", "emit", "matmul", code=2, error="conflicts")
         run("--device", "cuda:-1", "emit", "matmul", code=2, error="nonnegative")
         run("emit", "--name", "demo", "neuron", output="void demo(")
+        # An option's value is never read as an option.
+        run("--device", "cpu", "--name", "--emit", "run", "matmul", code=1, error="kernel name '--emit'")
+        run("--device", "cuda", "--name", "--emit", "emit", "matmul", code=1, error="kernel name '--emit'")
         # Examples are standalone programs; the CLI runs them from their source files.
         for argv in (("run", "basic"), ("basic",), ("bench", "cpu_schedule")):
             run(*argv, code=2, error="unknown target")

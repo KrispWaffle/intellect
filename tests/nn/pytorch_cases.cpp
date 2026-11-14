@@ -148,6 +148,7 @@ std::vector<Case> cases() {
   const std::vector<float> gelu_large = {-inf, -1e4f, -88.8f, -20.0f, -5.15625f, -0.0f, 0.0f,
                                          1e-8f, 20.0f, 88.8f, 1e4f, inf, nan};
   const std::vector<float> at_bounds = {-inf, -1.0f, -0.5f, -0.0f, 0.0f, 1.0f, 2.0f, inf, nan};
+  const std::vector<float> at_bounds_without_nan(at_bounds.begin(), at_bounds.end() - 1);
   // Without values whose float32 cube or square overflows.
   const std::vector<float> cube_safe = {-inf, -2.0f, -0.0f, 0.0f, 1e-8f, 3.0f, 1e4f, inf, nan};
   // The reference reads inputs back from 9 significant digits, which moves a
@@ -195,6 +196,10 @@ std::vector<Case> cases() {
       {"clamp", {spread(at_bounds, 24, 12, 2.0f)}, [](const auto &t) { return clamp(t[0], -0.5f, 1.0f); }},
       {"clamp_zero_bound", {spread(at_bounds, 24, 13, 2.0f)},
        [](const auto &t) { return clamp(t[0], 0.0f, 1.0f); }},
+      {"relu_infinite_gradient", {spread(at_bounds_without_nan, 24, 63, 2.0f)},
+       [](const auto &t) { return sqrt(relu(t[0])); }},
+      {"clamp_infinite_gradient", {spread(at_bounds, 24, 64, 2.0f)},
+       [](const auto &t) { return sqrt(tensor(1.0f) - clamp(t[0], 0.0f, 1.0f)); }},
       {"tanh", {spread(large, 40, 14, 6.0f)}, [](const auto &t) { return tanh(t[0]); }},
       {"erf", {spread(large, 40, 18, 4.0f)}, [](const auto &t) { return erf(t[0]); }},
       {"pow", powers(), [](const auto &t) { return pow(t[0], t[1]); }},

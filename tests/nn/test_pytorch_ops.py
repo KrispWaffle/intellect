@@ -158,6 +158,8 @@ OPS = {
                 gradient_tolerance=0.0),
     "clamp_zero_bound": Op(lambda x: torch.clamp(x, 0.0, 1.0), forward_tolerance=0.0,
                            gradient_tolerance=0.0),
+    "relu_infinite_gradient": math_library(lambda x: torch.sqrt(torch.relu(x))),
+    "clamp_infinite_gradient": math_library(lambda x: torch.sqrt(1 - torch.clamp(x, 0.0, 1.0))),
     "tanh": math_library(torch.tanh, ulps=1),
     "erf": math_library(torch.erf, ulps=1),
     "pow": math_library(torch.pow),

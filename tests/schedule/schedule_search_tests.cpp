@@ -1495,13 +1495,14 @@ void native(const JitOptions &cc, const JitOptions &clang) {
   check(found.measured >= 3 && captured == 0 && restored, "trial kernels are not captured");
 
   // The key covers the thread count: a search on one thread says nothing
-  // about sixteen.
+  // about sixteen. On one CPU a request for two threads gets one.
   search.cache_directory = cc.work_root / "schedule-cache";
   fs::remove_all(search.cache_directory);
   set_cpu_threads(1);
   check(!search_schedule(kernel, compile, search).cache_hit, "first search on one thread");
   set_cpu_threads(2);
-  check(!search_schedule(kernel, compile, search).cache_hit, "two threads are another device");
+  check(search_schedule(kernel, compile, search).cache_hit == (cpu_threads() == 1),
+        "two threads are another device");
   check(search_schedule(kernel, compile, search).cache_hit, "which is cached too");
   const auto other = generate(matmul(random(rng, {64, 64}), random(rng, {64, 32})),
                               options(Backend::C, ScheduleMode::Baseline));

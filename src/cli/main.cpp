@@ -17,6 +17,7 @@
 #include <fstream>
 #include <iostream>
 #include <iterator>
+#include <optional>
 #include <string>
 #include <vector>
 #ifdef _WIN32
@@ -529,6 +530,7 @@ int main(int argc, char **argv) try {
   bool verbose_option = false;
   bool kernel_selection = false;
   bool report_format = false;
+  std::optional<std::string> emit_backend;
   int i = 1;
   for (; i < argc; ++i) {
     std::string arg = argv[i];
@@ -558,6 +560,7 @@ int main(int argc, char **argv) try {
       if (takes_value(arg)) {
         if (++i == argc) return usage_error(arg + " needs a value");
         kernel_args.emplace_back(argv[i]);
+        if (arg == "--emit") emit_backend = kernel_args.back();
         if (arg == "--format") {
           report_format = true;
           const auto &value = kernel_args.back();
@@ -658,13 +661,10 @@ int main(int argc, char **argv) try {
     if (kernel_args[n] != "--device") continue;
     const auto device = kernel_args[n + 1];
     if (device == "cpu") {
-      auto backend = std::find(kernel_args.begin(), kernel_args.end(), "--emit");
-      if (backend != kernel_args.end() && *std::next(backend) == "cuda")
-        return usage_error("--device cpu conflicts with --emit cuda");
+      if (emit_backend == "cuda") return usage_error("--device cpu conflicts with --emit cuda");
       kernel_args.erase(kernel_args.begin() + n, kernel_args.begin() + n + 2);
     } else {
-      auto backend = std::find(kernel_args.begin(), kernel_args.end(), "--emit");
-      if (backend != kernel_args.end() && *std::next(backend) != "cuda")
+      if (emit_backend && *emit_backend != "cuda")
         return usage_error("a CUDA device conflicts with a non-CUDA --emit backend");
       kernel_args[n + 1] = device == "cuda" ? "0" :
           device.starts_with("cuda:") ? device.substr(5) : device;
@@ -675,8 +675,7 @@ int main(int argc, char **argv) try {
         return usage_error("--device must be cpu, cuda, cuda:N, or a nonnegative integer");
       if (command == "emit" || command == "inspect")
         kernel_args.erase(kernel_args.begin() + n, kernel_args.begin() + n + 2);
-      if (std::find(kernel_args.begin(), kernel_args.end(), "--emit") == kernel_args.end())
-        kernel_args.insert(kernel_args.end(), {"--emit", "cuda"});
+      if (!emit_backend) kernel_args.insert(kernel_args.end(), {"--emit", "cuda"});
     }
     break;
   }

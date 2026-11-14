@@ -593,19 +593,17 @@ static void emit_kernel(Group &g, const NumericCase &c, const References &refere
     b << "    static float full[" << out.numel + 1 << "];\n";
     b << "    memcpy(full, storage[" << nargs - 1 << "] + 1, " << out.numel << "ul * 4);\n";
     b << "    prepare(storage, bits, sizes, " << nargs << ");\n";
-    std::vector<size_t> iterations;
-    for (const auto &stage : k.cpu_stages)
-      iterations.push_back(stage.iterations);
-    for (size_t j = 0; j < iterations.size(); j++) {
+    for (size_t j = 0; j < k.cpu_stages.size(); j++) {
       const std::string stage = stage_name(name, j);
+      const auto &buffers = k.cpu_stages[j].buffers;
       g.decls << "void " << stage << "(";
-      for (size_t i = 0; i < nargs; i++) g.decls << "float *, ";
+      for (size_t i = 0; i < buffers.size(); i++) g.decls << "float *, ";
       g.decls << "int, int);\n";
-      const size_t n = iterations[j];
+      const size_t n = k.cpu_stages[j].iterations;
       const size_t cuts[] = {0, n / 3, n - n / 5, n};
       for (size_t piece = 3; piece-- > 0;) {
         b << "    " << stage << "(";
-        for (size_t i = 0; i < nargs; i++) b << "args[" << i << "], ";
+        for (size_t i : buffers) b << "args[" << i << "], ";
         b << cuts[piece] << ", " << cuts[piece + 1] << ");\n";
       }
     }
@@ -614,11 +612,11 @@ static void emit_kernel(Group &g, const NumericCase &c, const References &refere
     g.records++;
     // Ranges of 7 start and end inside the blocks of every loop of a nest.
     b << "    prepare(storage, bits, sizes, " << nargs << ");\n";
-    for (size_t j = 0; j < iterations.size(); j++) {
-      b << "    for (int at = 0; at < " << iterations[j] << "; at += 7)\n      "
-        << stage_name(name, j) << "(";
-      for (size_t i = 0; i < nargs; i++) b << "args[" << i << "], ";
-      b << "at, at + 7 < " << iterations[j] << " ? at + 7 : " << iterations[j] << ");\n";
+    for (size_t j = 0; j < k.cpu_stages.size(); j++) {
+      const size_t n = k.cpu_stages[j].iterations;
+      b << "    for (int at = 0; at < " << n << "; at += 7)\n      " << stage_name(name, j) << "(";
+      for (size_t i : k.cpu_stages[j].buffers) b << "args[" << i << "], ";
+      b << "at, at + 7 < " << n << " ? at + 7 : " << n << ");\n";
     }
     b << "    record(\"" << name << "[chunks]\", " << verify_call << " + same_output(\"" << name
       << "[chunks]\", storage, sizes, " << nargs << ", full));\n";
@@ -735,6 +733,39 @@ static void test_binding_metadata() {
             tag + ": output binding");
     }
   }
+}
+
+// A stage function takes only the buffers it reads and writes, so a chain's
+// source grows with its stages and not with stages times buffers.
+static void test_stage_buffers() {
+  auto chain = [](int layers) {
+    auto h = tensor({2, 4}, std::vector<float>(8, 0.5f));
+    for (int i = 0; i < layers; i++) {
+      const float v = 1.0f / static_cast<float>(i + 2);
+      h = tanh(matmul(h, tensor({4, 4}, std::vector<float>(16, v))) +
+               tensor({4}, std::vector<float>(4, v)));
+    }
+    return generate(h);
+  };
+  const auto small = chain(32), large = chain(64);
+  check(large.cpu_stages.size() == 2 * small.cpu_stages.size(), "stage buffers: stages double");
+  for (const auto &stage : large.cpu_stages)
+    check(stage.buffers.size() <= 4, "stage buffers: a layer reads h, w and b");
+  check(static_cast<double>(large.source.size()) < 2.2 * static_cast<double>(small.source.size()),
+        "stage buffers: source grows linearly with stages");
+}
+
+// restrict lets GCC vectorize an elementwise stage at -O2. A stage that calls
+// powf omits it: GCC vectorizes powf(x, 0.5f) as a sqrt, which the c suite's
+// pow_half cases reject.
+static void test_stage_restrict() {
+  auto a = tensor({4}, {1, 2, 3, 4}), b = tensor({4}, {4, 3, 2, 1});
+  check(contains(generate(a + b).source,
+                 "void kernel_stage_0(float *restrict buf0, float *restrict buf1, "
+                 "float *restrict output, int begin, int end)"),
+        "stage restrict: elementwise stage pointers");
+  check(!contains(generate(pow(a, 0.5f) + b).source, "restrict"),
+        "stage restrict: a powf stage keeps plain pointers");
 }
 
 static void test_binding_ownership() {
@@ -965,6 +996,8 @@ static void test_element_limits() {
   expect_error<overflow_error>([&] { flatten(wide); }, "flatten into a dimension past INT_MAX");
   expect_error<std::invalid_argument>([&] { reshape(wide, {-1}); },
                                       "reshape infers a dimension past INT_MAX");
+  expect_error<overflow_error>([&] { reshape(wide, {INT_MAX, INT_MAX, INT_MAX, -1}); },
+                               "reshape's known dimensions past INT64_MAX");
   // An input is a stored buffer, even in IR built without a Tensor.
   auto input = std::make_shared<IOp>();
   input->op = Op::ARRAY;
@@ -2913,6 +2946,8 @@ int main(int argc, char **argv) {
 
   const TestCase tests[] = {
       {"binding_metadata", test_binding_metadata},
+      {"stage_buffers", test_stage_buffers},
+      {"stage_restrict", test_stage_restrict},
       {"binding_ownership", test_binding_ownership},
       {"generator_reuse", test_generator_reuse},
       {"kernel_names", test_kernel_names},
