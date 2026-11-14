@@ -34,6 +34,7 @@ constexpr size_t max_events = 250000;
 // are listed without a graph.
 constexpr size_t snapshot_budget = 400000;
 constexpr std::string_view placeholder = "__INTELLECT_VIZ_TRACE__";
+constexpr std::string_view source_placeholder = "__INTELLECT_VIZ_SOURCE__";
 
 // One box in a graph view. Graph steps list node indices, so a node shared by
 // several snapshots is written once.
@@ -972,13 +973,17 @@ std::string trace_json(State &s) {
 // The viewer with json in its trace slot.
 } // namespace
 
-std::string page_of(const std::string &json) {
+std::string page_of(const std::string &json, std::string_view source) {
   std::string_view viewer(reinterpret_cast<const char *>(intellect_viz_viewer),
                           sizeof intellect_viz_viewer);
+  size_t slot = viewer.find(source_placeholder);
   size_t at = viewer.find(placeholder);
-  if (at == std::string_view::npos)
-    throw std::logic_error("viz: the embedded viewer has no trace slot");
-  std::string page(viewer.substr(0, at));
+  if (slot == std::string_view::npos || at == std::string_view::npos || slot > at)
+    throw std::logic_error("viz: the embedded viewer has no source or trace slot");
+  std::string page(viewer.substr(0, slot));
+  page += source;
+  page += viewer.substr(slot + source_placeholder.size(),
+                        at - slot - source_placeholder.size());
   page += json;
   page += viewer.substr(at + placeholder.size());
   return page;
@@ -992,7 +997,7 @@ void publish(const std::string &json, const std::string &what, int port,
              bool browser) {
   const char *relay = std::getenv("VIZ_RELAY");
   if (!relay || !*relay) {
-    serve_http(page_of(json), json, port, browser, what);
+    serve_http(page_of(json, "local"), json, port, browser, what);
     return;
   }
   std::string base = relay;
@@ -1008,7 +1013,7 @@ void publish(const std::string &json, const std::string &what, int port,
     auto path = std::filesystem::temp_directory_path() /
                 ("intellect-viz-" + std::to_string(random()) + ".html");
     std::ofstream file(path, std::ios::binary);
-    file << page_of(json);
+    file << page_of(json, "file");
     file.close();
     if (!file)
       throw std::runtime_error("viz: cannot save the viewer to " + path.string());
@@ -1022,7 +1027,7 @@ void write_trace(State &s, const std::filesystem::path &path) {
   if (!file)
     throw std::runtime_error("viz: cannot open '" + path.string() +
                              "' for writing");
-  file << (path.extension() == ".json" ? json : page_of(json));
+  file << (path.extension() == ".json" ? json : page_of(json, "file"));
   file.close();
   if (!file)
     throw std::runtime_error("viz: failed to write '" + path.string() + "'");

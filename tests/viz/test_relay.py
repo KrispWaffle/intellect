@@ -101,6 +101,7 @@ def check_upload(cli, exe):
         trace = embedded_trace(page) if status == 200 else None
         check(trace is not None and len(trace["kernels"]) == 1,
               f"the link shows the uploaded trace (status {status})")
+        check('<html lang="en" data-source="remote">' in page, "a relay labels its viewer remote")
 
         typed = code.lower().replace("-", " ")
         status, final, page = get(relay.url + "/open?code=" + urllib.parse.quote_plus(typed))
@@ -108,7 +109,8 @@ def check_upload(cli, exe):
               f"a typed code in any case opens the trace: {status} {final}")
 
         status, _, page = get(relay.url + "/")
-        check(status == 200 and 'action="open"' in page, "the relay asks for a code")
+        check(status == 200 and 'action="open"' in page and '<div class="source">remote</div>' in page,
+              "the relay asks for a code on a page labeled remote")
         status, _, page = get(relay.url + "/ZZZZ-ZZZZ")
         check(status == 404 and "No trace has code ZZZZ-ZZZZ" in page, f"unknown codes are 404: {status}")
         status, _, page = get(relay.url + "/open?code=nope")

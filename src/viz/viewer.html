@@ -1,11 +1,13 @@
 <!doctype html>
-<html lang="en">
+<html lang="en" data-source="__INTELLECT_VIZ_SOURCE__">
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>intellect viz</title>
 <!-- The VIZ=1 viewer. viz.cpp writes the trace JSON into the script tag at
-     the end; everything else here is static. No network access. -->
+     the end and where the page comes from (local, remote or file) into the
+     html element's data-source; everything else here is static. No network
+     access. -->
 <style>
 :root {
   color-scheme: light;
@@ -89,6 +91,21 @@ header {
 }
 .brand { font-weight: 650; letter-spacing: .2px; }
 .brand span { color: var(--text-3); font-weight: 500; }
+/* Where the page comes from: the program's own server, a relay, or a file. */
+.source {
+  display: inline-flex; align-items: center; gap: 6px; margin-left: -8px; padding: 1px 9px 1px 8px;
+  border: 1px solid var(--border); border-radius: 999px; background: var(--surface-2);
+  color: var(--text-2); font-size: 12px; font-weight: 550; line-height: 18px; white-space: nowrap;
+}
+.source[hidden] { display: none; }
+.source::before { content: ""; width: 7px; height: 7px; border-radius: 50%; background: var(--neutral); }
+.source[data-kind="local"]::before { background: var(--s3); }
+.source[data-kind="remote"] {
+  color: var(--s1); border-color: color-mix(in srgb, var(--s1) 38%, transparent);
+  background: color-mix(in srgb, var(--s1) 11%, transparent);
+}
+.source[data-kind="remote"]::before { background: var(--s1); }
+.source code { color: inherit; font-weight: 500; letter-spacing: .3px; opacity: .85; }
 .tabs { display: flex; gap: 2px; background: var(--surface-2); padding: 2px; border-radius: 8px; }
 .tabs button { border: 0; background: none; padding: 3px 12px; border-radius: 6px; cursor: pointer; color: var(--text-2); }
 .tabs button[aria-selected="true"] { background: var(--surface-1); color: var(--text-1); box-shadow: 0 0 0 1px var(--border); }
@@ -278,6 +295,7 @@ body.dragging::after { content: "Drop a trace .json or viewer .html"; position: 
 <body>
 <header>
   <div class="brand">intellect <span>viz</span></div>
+  <div class="source" id="source" hidden></div>
   <div class="tabs" role="tablist">
     <button role="tab" id="tab-kernels" aria-selected="true">Kernels</button>
     <button role="tab" id="tab-profiler" aria-selected="false">Profiler</button>
@@ -352,6 +370,7 @@ body.dragging::after { content: "Drop a trace .json or viewer .html"; position: 
 
 // Keep the unrendered page so downloads do not include generated UI or caches.
 const savedPage = document.documentElement.cloneNode(true);
+savedPage.dataset.source = 'file';
 
 // ---------------------------------------------------------------- helpers
 const $ = (sel, root = document) => root.querySelector(sel);
@@ -2259,8 +2278,25 @@ function downloadViewer() {
   setTimeout(() => URL.revokeObjectURL(url), 1000);
 }
 
+const SOURCES = {
+  local: { label: 'local', title: 'Served by the program on this machine. The page closes when the program stops.' },
+  remote: { label: 'remote', title: 'Served by an intellect relay. Open this link, or enter the code at the relay, from any machine that reaches it.' },
+  file: { label: 'saved file', title: 'A saved viewer or trace. It works offline.' },
+};
+
+// Shows where the trace on screen comes from, with the relay code or file name.
+function showSource(kind, detail) {
+  const source = SOURCES[kind], pill = $('#source');
+  pill.hidden = !source;
+  if (!source) return;
+  pill.dataset.kind = kind;
+  pill.title = source.title;
+  pill.replaceChildren(source.label, ...(detail ? [h('code', { text: detail })] : []));
+  document.title = `intellect viz · ${source.label}${detail ? ' ' + detail : ''}`;
+}
+
 function openFile(file) {
-  file.text().then(text => load(parseTraceText(text))).catch(err => alert('Could not read ' + file.name + ': ' + err.message));
+  file.text().then(text => { load(parseTraceText(text)); showSource('file', file.name); }).catch(err => alert('Could not read ' + file.name + ': ' + err.message));
 }
 
 $('#tab-kernels').addEventListener('click', () => switchTab('kernels'));
@@ -2324,6 +2360,10 @@ addEventListener('keydown', e => {
 
 applyTheme();
 setupTimeline();
+// A relay serves each trace at a path that ends in its code.
+showSource(document.documentElement.dataset.source,
+  document.documentElement.dataset.source === 'remote'
+    ? (location.pathname.match(/([2-9A-Z]{4}-[2-9A-Z]{4})\/?$/) || [])[1] : '');
 let embedded = null;
 try {
   const text = document.getElementById('trace').textContent.trim();

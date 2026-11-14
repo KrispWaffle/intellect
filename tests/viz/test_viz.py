@@ -39,6 +39,7 @@ def check_exit_server(exe):
         url = match.group(0)
         page = urllib.request.urlopen(url, timeout=10).read().decode("utf-8")
         check('<script id="trace" type="application/json">{' in page, "the server sends the page with its trace")
+        check('<html lang="en" data-source="local">' in page, "the program's own server labels its viewer local")
         trace = json.loads(urllib.request.urlopen(url + "trace.json", timeout=10).read())
         check(len(trace["kernels"]) == 1, "the server sends the trace as JSON")
         try:

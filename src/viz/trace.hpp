@@ -69,8 +69,10 @@ void profiled(std::vector<ProfileRow> rows);
 // uploads it there and returns.
 void serve_saved(const std::string &json);
 
-// The viewer page with json as its trace. json must contain no "</script".
-std::string page_of(const std::string &json);
+// The viewer page with json as its trace, labeled by where it comes from:
+// "local" (this program's server), "remote" (a relay) or "file". json must
+// contain no "</script".
+std::string page_of(const std::string &json, std::string_view source);
 
 // One compile or run on the profiler timeline, from construction to
 // destruction. Inactive (and free) when tracing is off.

@@ -123,6 +123,11 @@ and serves the page, or writes it with `viz FILE`.
 
 ## What the page shows
 
+A pill beside the page's name says where the page comes from, and the browser
+tab's title repeats it: **local** for the program's own server, **remote** with
+its code for a [relay](#view-from-another-computer), and **saved file** for a
+saved or downloaded viewer, or a trace loaded with **Open trace**.
+
 The **Kernels** tab lists one entry per `generate()` call, including those made
 by `Kernel::compile`, `JitKernel::compile` and `CudaJitKernel::compile`, and
 one per [program](#stages-and-programs). Select a kernel to see its steps:

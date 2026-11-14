@@ -229,6 +229,8 @@ int main(int argc, char **argv) {
     std::string page = read(out / "trace.html");
     check(page.find("__INTELLECT_VIZ_TRACE__") == std::string::npos,
           "the trace replaces the viewer's placeholder");
+    check(page.find("<html lang=\"en\" data-source=\"file\">") != std::string::npos,
+          "a saved viewer is labeled as a file");
     check(page.find("</script><b>") == std::string::npos,
           "names cannot close the trace's script tag");
     check(page.find("\\u003c/script>\\u003cb>") != std::string::npos,

@@ -344,39 +344,70 @@ std::string html_escape(std::string_view text) {
   return out;
 }
 
+// The page that asks for a code, in the viewer's colors and header.
 std::string landing_page(std::string_view message) {
   std::string page = R"(<!doctype html>
 <html lang="en"><head><meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>intellect viz relay</title>
+<title>intellect viz · remote</title>
 <style>
-:root { color-scheme: light dark; --bg: #fafafa; --fg: #1d1d1f; --muted: #6e6e73;
-  --line: #d2d2d7; --accent: #0a66d8; }
-@media (prefers-color-scheme: dark) { :root { --bg: #141416; --fg: #f2f2f4;
-  --muted: #9a9aa0; --line: #3a3a3e; --accent: #5b9cf5; } }
-body { margin: 0; min-height: 100vh; display: grid; place-items: center;
-  background: var(--bg); color: var(--fg); font: 16px/1.5 system-ui, sans-serif; }
-main { width: min(420px, calc(100% - 32px)); }
-h1 { font-size: 20px; font-weight: 600; margin: 0 0 4px; }
-p { color: var(--muted); margin: 0 0 20px; }
-form { display: flex; gap: 8px; }
-input { flex: 1; min-width: 0; padding: 10px 12px; font: 600 18px ui-monospace, monospace;
-  letter-spacing: 0.08em; text-transform: uppercase; background: transparent;
-  color: var(--fg); border: 1px solid var(--line); border-radius: 8px; }
-button { padding: 10px 16px; font: inherit; color: #fff; background: var(--accent);
-  border: 0; border-radius: 8px; cursor: pointer; }
-.message { color: var(--fg); margin-top: 16px; }
-</style></head><body><main>
-<h1>intellect viz</h1>
-<p>Enter the code a run printed to open its kernels and timeline.</p>
+:root { color-scheme: light dark; --page: #f9f9f7; --surface-1: #fcfcfb; --surface-2: #f3f2ee;
+  --text-1: #0b0b0b; --text-2: #52514e; --text-3: #6f6e69; --border: rgba(11, 11, 11, 0.10);
+  --border-strong: rgba(11, 11, 11, 0.22); --s1: #2a78d6; --critical: #d03b3b;
+  --sans: system-ui, -apple-system, "Segoe UI", sans-serif;
+  --mono: ui-monospace, "Cascadia Mono", "SF Mono", Consolas, Menlo, monospace; }
+@media (prefers-color-scheme: dark) { :root { --page: #0d0d0d; --surface-1: #1a1a19;
+  --surface-2: #222221; --text-1: #f0efec; --text-2: #c3c2b7; --text-3: #93928b;
+  --border: rgba(255, 255, 255, 0.10); --border-strong: rgba(255, 255, 255, 0.24);
+  --s1: #3987e5; --critical: #e66767; } }
+* { box-sizing: border-box; }
+html, body { height: 100%; margin: 0; }
+body { display: grid; grid-template-rows: auto 1fr; background: var(--page);
+  color: var(--text-1); font: 13px/1.45 var(--sans); }
+header { display: flex; align-items: center; gap: 8px; padding: 8px 14px;
+  background: var(--surface-1); border-bottom: 1px solid var(--border); }
+.brand { font-weight: 650; letter-spacing: .2px; }
+.brand span { color: var(--text-3); font-weight: 500; }
+.source { display: inline-flex; align-items: center; gap: 6px; padding: 1px 9px 1px 8px;
+  border: 1px solid color-mix(in srgb, var(--s1) 38%, transparent); border-radius: 999px;
+  background: color-mix(in srgb, var(--s1) 11%, transparent); color: var(--s1);
+  font-size: 12px; font-weight: 550; line-height: 18px; }
+.source::before { content: ""; width: 7px; height: 7px; border-radius: 50%; background: var(--s1); }
+main { display: grid; place-items: center; padding: 16px; }
+.card { width: min(440px, 100%); margin-bottom: 12vh; padding: 28px; background: var(--surface-1);
+  border: 1px solid var(--border); border-radius: 14px;
+  box-shadow: 0 1px 2px rgba(0, 0, 0, .04), 0 12px 32px rgba(0, 0, 0, .06); }
+h1 { margin: 0 0 6px; font-size: 20px; font-weight: 650; letter-spacing: -.2px; }
+p { margin: 0; color: var(--text-2); font-size: 14px; }
+form { display: flex; gap: 8px; margin-top: 22px; }
+input { flex: 1; min-width: 0; padding: 10px 12px; background: var(--page); color: var(--text-1);
+  border: 1px solid var(--border-strong); border-radius: 8px; font: 600 20px/1.3 var(--mono);
+  letter-spacing: .14em; text-align: center; text-transform: uppercase; }
+input::placeholder { color: var(--text-3); opacity: .55; font-weight: 400; }
+input:focus-visible { outline: 2px solid var(--s1); outline-offset: 1px; }
+button { padding: 0 20px; background: var(--s1); color: #fff; border: 0; border-radius: 8px;
+  font: 600 14px var(--sans); cursor: pointer; }
+button:hover { filter: brightness(1.08); }
+button:focus-visible { outline: 2px solid var(--text-1); outline-offset: 2px; }
+.message { margin-top: 14px; color: var(--critical); font-size: 13px; }
+.note { margin-top: 22px; padding-top: 16px; border-top: 1px solid var(--border);
+  color: var(--text-3); font-size: 12px; }
+.note code { padding: 1px 5px; border-radius: 4px; background: var(--surface-2);
+  color: var(--text-2); font: 12px var(--mono); }
+</style></head><body>
+<header><div class="brand">intellect <span>viz</span></div><div class="source">remote</div></header>
+<main><div class="card">
+<h1>Open a run</h1>
+<p>Enter the code the run printed to see its kernels and timeline.</p>
 <form action="open" method="get">
-<input name="code" placeholder="XXXX-XXXX" autocomplete="off" autocapitalize="characters" spellcheck="false" autofocus required>
+<input name="code" placeholder="K7F2-29QX" aria-label="Code" maxlength="12" autocomplete="off" autocapitalize="characters" spellcheck="false" autofocus required>
 <button>Open</button>
 </form>
 )";
   if (!message.empty())
     page += "<p class=\"message\">" + html_escape(message) + "</p>\n";
-  page += "</main></body></html>\n";
+  page += "<p class=\"note\">Runs with <code>--viz</code> upload here when <code>VIZ_RELAY</code> "
+          "names this relay. A trace stays 24 hours.</p>\n</div></main></body></html>\n";
   return page;
 }
 
@@ -450,7 +481,7 @@ void handle_relay(socket_t client, Store &store, const std::string &peer) {
         safe += "\\u003c";
       else
         safe += c;
-    auto page = std::make_shared<const std::string>(page_of(safe));
+    auto page = std::make_shared<const std::string>(page_of(safe, "remote"));
     std::string code = store.add(page);
     std::cerr << "relay: stored " << code << " (" << (size + 1023) / 1024 << " KiB) from "
               << peer << std::endl;
