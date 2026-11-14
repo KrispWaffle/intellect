@@ -336,6 +336,14 @@ stages, and the view keeps showing the selected step. Click it again, or move
 to another step, to reopen it. With one of its stages selected, the first
 click returns to the entry's own steps.
 
+Beside each graph, the side panel lists **the graph as code**: a line per
+node, sources before users, such as `%8 = MATMUL(%0, %1)  // [2,2]`, with the
+names the diagram shows. Click a line to select its node in the diagram. On a
+rewrite step the listing is the whole graph with the rewrite's change in
+place: lines it removed are marked `-` and lines it added `+`. A node rebuilt
+above a rewrite keeps its name, so only what the rewrite touched is marked.
+The matched node and its replacement follow below it.
+
 Graphs flow left to right, from inputs to the output. Node colors group ops:
 memory (inputs, buffers, loads, stores), reductions and matmuls, and movement
 (reshape, permute, expand); everything else is gray. Click a node for its

@@ -61,9 +61,10 @@ const code = section('// -------------------------------------------------------
   section('function fmtUs', 'function fmtBytes') +
   section('// What the recorder noted about the run', 'function showRun') +
   section('const compareKey', 'function diffBox') + section('function lineDiff', 'function rewriteCard') +
+  section('// The graph of a step as code', '// The code of a graph step for the details panel') +
   section('function load(trace)', 'function openFile') +
-  '\n({ load, downloadViewer, parseTraceText, mergeChunk, showSource, runFacts, matchKernels, sourceOf, scheduleOf, diffHunks, changeText, S })';
-const { load, downloadViewer, parseTraceText, mergeChunk, showSource, runFacts, matchKernels, sourceOf, scheduleOf, diffHunks, changeText, S } =
+  '\n({ load, downloadViewer, parseTraceText, mergeChunk, showSource, runFacts, matchKernels, sourceOf, scheduleOf, diffHunks, changeText, graphCode, S })';
+const { load, downloadViewer, parseTraceText, mergeChunk, showSource, runFacts, matchKernels, sourceOf, scheduleOf, diffHunks, changeText, graphCode, S } =
   vm.runInContext(code, context);
 
 async function download(expected) {
@@ -191,6 +192,24 @@ async function download(expected) {
     ['accuracy', 'value'], ['host memory (MiB)', 'sample']], 'a loss is followed by its rate; the program\'s own metrics have none');
   assert.deepEqual(shown[1].buckets.map(b => b.mean), [2, 4, 1], 'two steps in 1 s, in 0.5 s and in 2 s');
   assert.deepEqual([shown[1].stride, shown[1].min, shown[1].max, shown[1].last], [2, 1, 4, 1]);
+  // A graph as code: a line per node, sources first, named by IR id; a rewrite's lines line up with the graph before it.
+  const graphed = { nodes: [
+    { op: 'ARRAY', shape: [2, 3], id: 14, src: [] }, { op: 'CONST', arg: '0.5', shape: [], id: 22, src: [] },
+    { op: 'ADD', shape: [], id: 23, src: [1, 1] }, { op: 'MUL', shape: [2, 3], id: 25, src: [0, 2] },
+    { op: 'CONST', arg: '1', shape: [], id: 23, src: [] }, { op: 'MUL', shape: [2, 3], id: 25, src: [0, 4] },
+    { op: 'STAGE', arg: 'S0 scalar', shape: [2, 3], id: 0, src: [0] }, { op: 'RESHAPE', shape: [6], src: [0] },
+    { op: 'BUFFER', arg: 'buf0', shape: [2, 3], id: 14, src: [] }] };
+  const lowered = graphCode(graphed, { nodes: [0, 1, 2, 3] }).map(line => line.text);
+  const folded = graphCode(graphed, { nodes: [0, 4, 5] }).map(line => line.text);
+  const pad = call => call.padEnd(30) + '  // ';
+  assert.deepEqual(JSON.parse(JSON.stringify(lowered)),
+    [pad('%14 = ARRAY()') + '[2,3]', pad('%22 = CONST(0.5)') + '[]', pad('%23 = ADD(%22, %22)') + '[]', pad('%25 = MUL(%14, %23)') + '[2,3]']);
+  assert.deepEqual([folded[0], folded[2]], [lowered[0], lowered[3]],
+    'the node rebuilt above the fold keeps its name, so its line and every untouched line read the same after it');
+  assert.equal(folded[1], pad('%23 = CONST(1)') + '[]');
+  assert.deepEqual(JSON.parse(JSON.stringify(graphCode(graphed, { nodes: [0, 8, 6, 7] }))).map(line => line.text.replace(/ +\/\//, ' //')),
+    ['%14 = ARRAY() // [2,3]', '%14.2 = BUFFER(buf0) // [2,3]', 'S0 = STAGE(%14, S0 scalar) // [2,3]', 'n7 = RESHAPE(%14) // [6]'],
+    'a second node with an IR id is told apart; a stage is named by its number; a node without an id by its place');
   // Comparing two runs: kernels pair by path, what they compute, backend and shape, in order.
   const entry = (id, title, shape, extra = {}) => ({ id, title, path: 'train', backend: 'C', shape, steps: [], ...extra });
   const mine = [entry(1, 'matmul', [4, 4]), entry(2, 'matmul', [4, 4]), entry(3, 'add', [4]), entry(9, 'S0 x', [1], { derived: true }),
