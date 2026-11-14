@@ -275,6 +275,7 @@ tr.clickable:hover td, tr.on td { background: var(--wash); }
 .metric-card .value { font-size: 24px; font-weight: 650; line-height: 1.25; font-variant-numeric: tabular-nums; }
 .metric-card .sub { color: var(--text-3); font-size: 12px; }
 .metric-card canvas { display: block; width: 100%; height: 220px; margin-top: 8px; cursor: crosshair; }
+.metric-section { grid-column: 1 / -1; margin: 6px 2px -2px; font-size: 12px; font-weight: 650; letter-spacing: .6px; text-transform: uppercase; color: var(--text-2); }
 .metric-table { margin-top: 16px; padding: 10px 14px; background: var(--surface-1); border: 1px solid var(--border); border-radius: 10px; overflow-x: auto; }
 .prof-bar { display: flex; align-items: center; gap: 14px; padding: 6px 14px; color: var(--text-2); font-size: 12px; flex-wrap: wrap; }
 .prof-bar .legend-inline { display: flex; gap: 12px; }
@@ -575,22 +576,20 @@ function prepare(trace) {
   // Training metrics: each name's steps in buckets of `stride`. A bucket of
   // one step is [time, value]; a wider one is [time, mean, lowest, highest,
   // steps that were not finite]. A mean with nothing finite behind it is null.
-  trace.series = Object.entries(trace.metrics || {}).map(([name, m]) => {
+  // kind is "loss" for a training step's own metric, "sample" for what the
+  // recorder reads of the system each second, which is drawn against time,
+  // and "value" for the program's own. Each loss is followed by its rate.
+  trace.series = [];
+  for (let [name, m] of Object.entries(trace.metrics || {})) {
     if (Array.isArray(m)) m = { stride: 1, steps: m.length, points: m }; // recorded before buckets
-    const s = { name, stride: m.stride, steps: m.steps, buckets: [], min: Infinity, max: -Infinity, minAt: -1, first: null, last: null, bad: 0 };
-    m.points.forEach((p, i) => {
+    const s = { name, kind: m.kind || 'value', stride: m.stride, steps: m.steps, buckets: m.points.map(p => {
       const wide = p.length > 2;
-      const b = { ts: p[0], mean: p[1], lo: wide ? p[2] : p[1], hi: wide ? p[3] : p[1], bad: wide ? p[4] : p[1] == null ? 1 : 0 };
-      s.buckets.push(b);
-      s.bad += b.bad;
-      if (b.mean == null) return;
-      if (b.lo < s.min) { s.min = b.lo; s.minAt = i * s.stride; }
-      if (b.hi > s.max) s.max = b.hi;
-      if (s.first == null) s.first = b.mean;
-      s.last = b.mean;
-    });
-    return s;
-  });
+      return { ts: p[0], mean: p[1], lo: wide ? p[2] : p[1], hi: wide ? p[3] : p[1], bad: wide ? p[4] : p[1] == null ? 1 : 0 };
+    }) };
+    trace.series.push(summarize(s));
+    const rate = s.kind === 'loss' && rateOf(s);
+    if (rate) trace.series.push(rate);
+  }
   const timeOf = c => trace.profile.length ? c.profileTotal : c.runCount ? c.runTotal : null;
   for (const root of trace.roots) {
     if (!root.children) continue;
@@ -724,6 +723,43 @@ function mergeStages(children) {
     c.group = g;
   }
   return groups;
+}
+
+// A metric's lowest and highest values, where the lowest is, and its first
+// and latest.
+function summarize(s) {
+  Object.assign(s, { min: Infinity, max: -Infinity, minAt: -1, first: null, last: null, bad: 0 });
+  s.buckets.forEach((b, i) => {
+    s.bad += b.bad;
+    if (b.mean == null) return;
+    if (b.lo < s.min) { s.min = b.lo; s.minAt = i * s.stride; }
+    if (b.hi > s.max) s.max = b.hi;
+    if (s.first == null) s.first = b.mean;
+    s.last = b.mean;
+  });
+  return s;
+}
+
+// How fast a training step ran: steps per second, from when each bucket of
+// its loss began. At most 512 points, each over several buckets when there
+// are more, since the time between two steps alone is mostly noise. A point's
+// range is the slowest and fastest of its buckets. Nothing says when the last
+// bucket ended, so the rate stops where that bucket begins.
+function rateOf(loss) {
+  const b = loss.buckets, per = Math.max(1, Math.ceil(b.length / 512));
+  const steps = (from, to) => (to - from) * loss.stride;
+  const rate = { name: `${loss.name} · steps per second`, kind: 'rate', stride: loss.stride * per, steps: loss.steps, buckets: [] };
+  for (let from = 0; from + 1 < b.length; from += per) {
+    const to = Math.min(b.length - 1, from + per), seconds = (b[to].ts - b[from].ts) / 1e6;
+    let lo = Infinity, hi = -Infinity;
+    for (let i = from; i < to; i++) {
+      const each = (b[i + 1].ts - b[i].ts) / 1e6;
+      if (each > 0) { lo = Math.min(lo, steps(i, i + 1) / each); hi = Math.max(hi, steps(i, i + 1) / each); }
+    }
+    const mean = seconds > 0 ? steps(from, to) / seconds : null;
+    rate.buckets.push({ ts: b[from].ts, mean, lo: mean == null ? null : Math.min(lo, mean), hi: mean == null ? null : Math.max(hi, mean), bad: 0 });
+  }
+  return rate.buckets.some(bucket => bucket.mean != null) ? summarize(rate) : null;
 }
 
 const rollupKey = r => [r.cat, r.lane, r.kernel || 0, r.label || ''].join('\u001f');
@@ -2466,27 +2502,44 @@ function metricTicks(lo, hi, px) {
   return ticks;
 }
 
+// Where bucket i of a metric sits along its chart: at its first step, or for
+// a system sample at its time.
+function metricAxis(series) {
+  const b = series.buckets;
+  return series.kind === 'sample'
+    ? { time: true, span: Math.max(1, b.length ? b[b.length - 1].ts : 1), at: i => b[i].ts }
+    : { time: false, span: Math.max(1, series.steps - 1), at: i => i * series.stride };
+}
+
 function renderMetrics() {
   $('#metrics-scale').textContent = 'Scale: ' + (metrics.log ? 'log' : 'linear');
   $('#metrics-note').textContent = T.dropped_metrics ? `${T.dropped_metrics.toLocaleString()} points dropped past the limit` : '';
   metrics.charts = T.series.map(series => {
-    const canvas = h('canvas', { role: 'img', 'aria-label': `${series.name} against its step` });
+    const sampled = series.kind === 'sample';
+    const canvas = h('canvas', { role: 'img', 'aria-label': `${series.name} against ${sampled ? 'time' : 'its step'}` });
     const chart = { series, canvas, hover: null };
     canvas.addEventListener('pointermove', e => hoverMetric(chart, e));
     canvas.addEventListener('pointerleave', () => { chart.hover = null; hideTip(); drawMetric(chart); });
-    const sub = [plural(series.steps, 'step')];
-    if (series.minAt >= 0) sub.push(`lowest ${fmtMetric(series.min)} ${series.stride > 1 ? 'near' : 'at'} step ${series.minAt.toLocaleString()}`);
+    const sub = [plural(series.steps, sampled ? 'sample' : 'step')];
+    if (series.minAt >= 0) sub.push(series.kind === 'loss' || series.kind === 'value'
+      ? `lowest ${fmtMetric(series.min)} ${series.stride > 1 ? 'near' : 'at'} step ${series.minAt.toLocaleString()}`
+      : `lowest ${fmtMetric(series.min)} · highest ${fmtMetric(series.max)}`);
     if (series.bad) sub.push(`${plural(series.bad, 'value')} not finite`);
-    if (series.stride > 1) sub.push(`kept per ${series.stride.toLocaleString()} steps`);
+    if (series.stride > 1) sub.push(`${series.kind === 'rate' ? 'measured' : 'kept'} per ${series.stride.toLocaleString()} ${sampled ? 'samples' : 'steps'}`);
     chart.card = h('div', { class: 'metric-card' }, h('div', { class: 'name', text: series.name }),
       h('div', { class: 'value', text: fmtMetric(series.last) }), h('div', { class: 'sub', text: sub.join(' · ') }), canvas);
     return chart;
   });
-  $('#metric-charts').replaceChildren(...metrics.charts.map(c => c.card));
+  // Training metrics first, then what was sampled of the system, each under
+  // its name when a run has both.
+  const groups = [['Training', metrics.charts.filter(c => c.series.kind !== 'sample')], ['System', metrics.charts.filter(c => c.series.kind === 'sample')]]
+    .filter(([, charts]) => charts.length);
+  $('#metric-charts').replaceChildren(...groups.flatMap(([title, charts]) =>
+    [...(groups.length > 1 ? [h('div', { class: 'metric-section', text: title })] : []), ...charts.map(c => c.card)]));
   // The same numbers without hovering.
   const cell = v => h('td', { class: 'num', text: v });
   $('#metric-table').replaceChildren(table(
-    ['Metric', { label: 'Steps', num: true }, { label: 'First', num: true }, { label: 'Last', num: true }, { label: 'Lowest', num: true }, { label: 'Highest', num: true }],
+    ['Metric', { label: 'Points', num: true }, { label: 'First', num: true }, { label: 'Last', num: true }, { label: 'Lowest', num: true }, { label: 'Highest', num: true }],
     T.series.map(s => h('tr', {}, h('td', { text: s.name }), cell(s.steps.toLocaleString()),
       cell(fmtMetric(s.first)), cell(fmtMetric(s.last)),
       cell(fmtMetric(s.minAt < 0 ? null : s.min)), cell(fmtMetric(s.minAt < 0 ? null : s.max))))));
@@ -2507,9 +2560,9 @@ function drawMetric(chart) {
   let lo = scale(series.min), hi = scale(series.max);
   if (!(hi > lo)) { const pad = Math.abs(lo) / 2 || 1; lo -= pad; hi += pad; }
   else { const pad = (hi - lo) * 0.06; lo = !log && series.min >= 0 ? Math.max(0, lo - pad) : lo - pad; hi += pad; }
-  const x = i => left + (n > 1 ? i / (n - 1) : 0.5) * pw;
+  const axis = metricAxis(series);
+  const x = at => left + (axis.time || n > 1 ? at / axis.span : 0.5) * pw;
   const y = v => top + (1 - (scale(v) - lo) / (hi - lo)) * ph;
-  chart.x = x; chart.y = y;
   g.font = `11px ${cssVar('--sans')}`;
   g.textBaseline = 'middle';
   g.lineWidth = 1;
@@ -2530,14 +2583,15 @@ function drawMetric(chart) {
     g.fillStyle = cssVar('--text-3');
     g.fillText(fmtMetric(v), left - 8, py);
   }
-  // Step axis.
+  // Step or time axis.
   g.textBaseline = 'top';
   g.textAlign = 'center';
   g.fillStyle = cssVar('--text-3');
-  const stepEvery = Math.max(1, Math.round(niceStep(Math.max(1, n - 1), pw)));
-  for (let i = 0; i < n; i += stepEvery) g.fillText(i.toLocaleString(), x(i), top + ph + 7);
+  const every = axis.time ? niceStep(axis.span, pw) : Math.max(1, Math.round(niceStep(axis.span, pw)));
+  for (let at = axis.time ? every : 0; at <= axis.span; at += every)
+    g.fillText(axis.time ? fmtUs(at) : at.toLocaleString(), x(at), top + ph + 7);
   g.textAlign = 'right';
-  g.fillText('step', left - 8, top + ph + 7);
+  g.fillText(axis.time ? 'time' : 'step', left - 8, top + ph + 7);
   if (!n || series.minAt < 0) return;
   const color = cssVar('--s1');
   g.strokeStyle = color;
@@ -2545,25 +2599,25 @@ function drawMetric(chart) {
   g.lineWidth = 2;
   g.lineJoin = g.lineCap = 'round';
   const columns = Math.max(1, Math.floor(pw));
-  if (series.stride === 1 && n <= columns) {
+  if (series.stride === 1 && buckets.length <= columns) {
     // Every step, with a gap where a value was not finite.
     let open = false;
     g.beginPath();
     buckets.forEach((bucket, i) => {
       if (bucket.mean == null) { open = false; return; }
-      if (open) g.lineTo(x(i), y(bucket.mean)); else g.moveTo(x(i), y(bucket.mean));
+      if (open) g.lineTo(x(axis.at(i)), y(bucket.mean)); else g.moveTo(x(axis.at(i)), y(bucket.mean));
       open = true;
     });
     g.stroke();
     const finite = buckets.filter(bucket => bucket.mean != null);
-    if (finite.length === 1) { g.beginPath(); g.arc(x(buckets.indexOf(finite[0])), y(finite[0].mean), 4, 0, 7); g.fill(); }
+    if (finite.length === 1) { g.beginPath(); g.arc(x(axis.at(buckets.indexOf(finite[0]))), y(finite[0].mean), 4, 0, 7); g.fill(); }
   } else {
     // More steps than pixels, or buckets of several steps: per pixel column,
     // a band from the lowest to the highest value and a line through the mean.
     const cols = Array.from({ length: columns }, () => null);
     buckets.forEach((bucket, i) => {
       if (bucket.mean == null) return;
-      const c = Math.min(columns - 1, Math.floor((x(i * series.stride) - left) / pw * columns));
+      const c = Math.min(columns - 1, Math.floor((x(axis.at(i)) - left) / pw * columns));
       const col = cols[c] || (cols[c] = { min: Infinity, max: -Infinity, sum: 0, count: 0 });
       col.min = Math.min(col.min, bucket.lo); col.max = Math.max(col.max, bucket.hi);
       col.sum += scale(bucket.mean); col.count++;
@@ -2583,37 +2637,40 @@ function drawMetric(chart) {
     g.stroke();
   }
   if (chart.hover == null) return;
-  // The crosshair marks the hovered step; the dot marks its value.
-  const hovered = buckets[Math.floor(chart.hover / series.stride)];
-  const hx = Math.round(x(chart.hover)) + 0.5, value = hovered ? hovered.mean : null;
+  // The crosshair marks the hovered bucket; the dot marks its value.
+  const hovered = buckets[chart.hover], where = hovered ? x(axis.at(chart.hover)) : left;
+  const hx = Math.round(where) + 0.5, value = hovered ? hovered.mean : null;
   g.lineWidth = 1;
   g.strokeStyle = cssVar('--axis');
   g.beginPath(); g.moveTo(hx, top); g.lineTo(hx, top + ph); g.stroke();
   if (value == null) return;
   g.fillStyle = cssVar('--surface-1');
-  g.beginPath(); g.arc(x(chart.hover), y(value), 6, 0, 7); g.fill();
+  g.beginPath(); g.arc(where, y(value), 6, 0, 7); g.fill();
   g.fillStyle = color;
-  g.beginPath(); g.arc(x(chart.hover), y(value), 4, 0, 7); g.fill();
+  g.beginPath(); g.arc(where, y(value), 4, 0, 7); g.fill();
 }
 
 function hoverMetric(chart, e) {
-  const { series } = chart, n = series.steps;
-  if (!n) return;
-  const rect = chart.canvas.getBoundingClientRect();
+  const { series } = chart, n = series.steps, buckets = series.buckets;
+  if (!buckets.length) return;
+  const rect = chart.canvas.getBoundingClientRect(), axis = metricAxis(series);
   const pw = rect.width - METRIC_PAD.left - METRIC_PAD.right;
-  const at = (e.clientX - rect.left - METRIC_PAD.left) / pw;
-  chart.hover = Math.max(0, Math.min(n - 1, Math.round(at * (n - 1))));
-  drawMetric(chart);
-  const slot = Math.floor(chart.hover / series.stride), bucket = series.buckets[slot];
-  if (!bucket) return;
-  const lines = [h('div', { class: 'big', text: fmtMetric(bucket.mean) }), h('div', { text: series.name })];
-  if (series.stride === 1) lines.push(h('div', { class: 'muted', text: `step ${chart.hover.toLocaleString()} · at ${fmtUs(bucket.ts)}` }));
-  else {
-    // A bucket of several steps: its mean above, and its range here.
-    const first = slot * series.stride, last = Math.min(n, first + series.stride) - 1;
-    lines.push(h('div', { class: 'muted', text: `mean of steps ${first.toLocaleString()} to ${last.toLocaleString()} · from ${fmtUs(bucket.ts)}` }));
-    if (bucket.mean != null) lines.push(h('div', { class: 'muted', text: `lowest ${fmtMetric(bucket.lo)} · highest ${fmtMetric(bucket.hi)}` }));
+  const at = Math.max(0, Math.min(1, (e.clientX - rect.left - METRIC_PAD.left) / pw)) * axis.span;
+  // The bucket under the pointer: the one holding that step, or the sample nearest that time.
+  let slot = Math.min(buckets.length - 1, Math.floor(Math.round(at) / series.stride));
+  if (axis.time) {
+    slot = 0;
+    for (let i = 1; i < buckets.length; i++) if (Math.abs(buckets[i].ts - at) < Math.abs(buckets[slot].ts - at)) slot = i;
   }
+  chart.hover = slot;
+  drawMetric(chart);
+  const bucket = buckets[slot], first = slot * series.stride, last = Math.min(n, first + series.stride) - 1;
+  const lines = [h('div', { class: 'big', text: fmtMetric(bucket.mean) }), h('div', { text: series.name })];
+  if (axis.time) lines.push(h('div', { class: 'muted', text: `${series.stride > 1 ? `mean of ${last - first + 1} samples from` : 'at'} ${fmtUs(bucket.ts)}` }));
+  else if (series.stride === 1) lines.push(h('div', { class: 'muted', text: `step ${first.toLocaleString()} · at ${fmtUs(bucket.ts)}` }));
+  else lines.push(h('div', { class: 'muted', text: `${series.kind === 'rate' ? 'over' : 'mean of'} steps ${first.toLocaleString()} to ${last.toLocaleString()} · from ${fmtUs(bucket.ts)}` }));
+  // A bucket of several steps has a range under its mean.
+  if (series.stride > 1 && bucket.mean != null) lines.push(h('div', { class: 'muted', text: `lowest ${fmtMetric(bucket.lo)} · highest ${fmtMetric(bucket.hi)}` }));
   showTip(lines, e);
 }
 

@@ -345,6 +345,12 @@ def check_live_run(cli, exe):
         check([v for _, v in whole["metrics"].get("progress", [])] == [1, 2],
               f"each metric point reaches the relay once: {whole['metrics']}")
         check(whole.get("run", {}).get("ended") == "finished", f"a run that exits says it finished: {whole.get('run')}")
+        if sys.platform == "linux":
+            # The run lasts over a second, and its memory is sampled each second.
+            last = [c for c in after["chunks"] if "host memory (MiB)" in c.get("metrics", {})]
+            memory = whole["metrics"].get("host memory (MiB)", [])
+            check(last and last[-1]["metrics"]["host memory (MiB)"]["kind"] == "sample" and memory
+                  and all(1 < mib < 1 << 20 for _, mib in memory), f"a run's memory is sampled: {memory}")
         counts = [r["count"] for r in whole["rollups"].values()]
         binned = [sum(b[1] for b in r["bins"].values()) for r in whole["rollups"].values()]
         check(sum(counts) == whole.get("event_count") == 2 and binned == counts,

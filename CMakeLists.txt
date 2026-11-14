@@ -77,6 +77,7 @@ add_library(intellect_core STATIC
     src/backends/webgpu/render.cpp
     src/viz/viz.cpp
     src/viz/server.cpp
+    src/viz/system.cpp
     src/support/cache_directory.cpp
     src/support/json.cpp
     src/support/sha256.cpp
