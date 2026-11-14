@@ -708,7 +708,8 @@ static IOpPtr const_fold(const IOpPtr &n) {
 }
 
 static const std::vector<OptimizationRule> optimization_rules = {
-    {"const_fold", const_fold},
+    {"const_fold", const_fold,
+     "ADD, SUB, MUL or DIV of two float CONSTs -> the CONST of their result"},
 };
 void ComputationGraph::optimize(IOpPtr &root, const RewriteObserver &observer) {
   if (!root)

@@ -46,8 +46,10 @@ GeneratedKernel generate(const std::shared_ptr<Tensor> &output,
   IOpPtr root = cg.lower(output);
   trace.lowered(cg, output, root);
   const auto output_shape = root->shape;
-  if (options.optimize)
+  if (options.optimize) {
     cg.optimize(root, trace.rewrites());
+    trace.optimized();
+  }
   KernelPlan plan = plan_stages(root, options.backend, options.schedule);
   trace.planned(plan);
 

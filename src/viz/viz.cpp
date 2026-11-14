@@ -393,6 +393,17 @@ std::string iop_arg(const IOp &n) {
   return s == "NONE" ? "" : s;
 }
 
+// "compiler/graph.cpp:710": a place in this library's source, from src/ on.
+std::string source_text(const std::source_location &where) {
+  std::string file = where.file_name();
+  std::replace(file.begin(), file.end(), '\\', '/');
+  if (const auto src = file.rfind("/src/"); src != std::string::npos)
+    file.erase(0, src + 5);
+  else if (const auto slash = file.rfind('/'); slash != std::string::npos)
+    file.erase(0, slash + 1);
+  return file + ':' + std::to_string(where.line());
+}
+
 // A few levels of the expression under n, one node per line.
 void describe(std::string &out, const IOp &n, int depth, int indent = 0) {
   out.append(indent * 2, ' ');
@@ -422,6 +433,8 @@ struct KernelRecord {
   std::vector<int> shape;
   double start_us = 0, dur_us = 0;
   int rewrites = 0, stages = 0;
+  // The compiler's passes in order, with the time each took.
+  std::vector<std::pair<std::string, double>> passes;
   std::uint64_t parent = 0;
   std::vector<Node> nodes;
   std::unordered_map<std::string, int> index; // content key -> node
@@ -936,6 +949,18 @@ struct KernelRecord {
     put_number(out, dur_us);
     put_key(out, "rewrites");
     out += std::to_string(rewrites);
+    if (!passes.empty()) {
+      put_key(out, "passes");
+      out += '[';
+      for (size_t i = 0; i < passes.size(); i++) {
+        out += i ? ",[" : "[";
+        put_string(out, passes[i].first);
+        out += ',';
+        put_number(out, passes[i].second);
+        out += ']';
+      }
+      out += ']';
+    }
     put_key(out, "stages");
     out += std::to_string(stages);
     if (parent) {
@@ -2358,8 +2383,18 @@ static std::unique_ptr<KernelRecord> new_record(const GenerateOptions &options,
 }
 
 KernelTrace::KernelTrace(const GenerateOptions &options) {
-  if (enabled())
+  if (enabled()) {
     record = new_record(options, options.kernel_name);
+    pass_start_us = record->start_us;
+  }
+}
+
+// The next pass starts when its caller returns: the hooks call this before
+// they record, and note the time again once they have, so that a pass's time
+// leaves out the recording.
+void KernelTrace::pass(const char *name) {
+  if (record)
+    record->passes.emplace_back(name, now_us() - pass_start_us);
 }
 
 KernelTrace::~KernelTrace() {
@@ -2375,12 +2410,21 @@ KernelTrace::~KernelTrace() {
 
 void KernelTrace::lowered(const ComputationGraph &graph, const std::shared_ptr<Tensor> &output,
                           const IOpPtr &root) {
+  pass("lower");
   guarded(record, [&](KernelRecord &r) {
     lowered_root = root;
     r.root_op = op_to_str(root->op);
     r.shape = root->shape;
     r.add_lowered(graph, output, root);
   });
+  pass_start_us = now_us();
+}
+
+void KernelTrace::optimized() {
+  // The observer records while the optimizer runs, so with rewrites this
+  // time includes their snapshots.
+  pass("optimize");
+  pass_start_us = now_us();
 }
 
 RewriteObserver KernelTrace::rewrites() {
@@ -2392,6 +2436,12 @@ RewriteObserver KernelTrace::rewrites() {
       rewriting->current[&e.original] = e.after.get();
       r.rewrites++;
       Step step{"rewrite", e.rule.name};
+      if (!e.rule.pattern.empty()) {
+        put_key(step.extra, "pattern");
+        put_string(step.extra, e.rule.pattern);
+      }
+      put_key(step.extra, "where");
+      put_string(step.extra, source_text(e.rule.where));
       std::string before, after;
       describe(before, *e.before, 2);
       describe(after, *e.after, 2);
@@ -2434,13 +2484,16 @@ RewriteObserver KernelTrace::rewrites() {
 }
 
 void KernelTrace::planned(const KernelPlan &plan) {
+  pass("plan");
   rewriting.reset();
   lowered_root.reset();
   guarded(record, [&](KernelRecord &r) { r.add_plan(plan); });
   guarded(record, [&](KernelRecord &r) { r.add_linear(plan); });
+  pass_start_us = now_us();
 }
 
 void KernelTrace::finish(GeneratedKernel &kernel) {
+  pass("render");
   guarded(record, [&](KernelRecord &r) { r.add_source(kernel); });
   if (!record)
     return;

@@ -315,12 +315,17 @@ one per [program](#stages-and-programs). Select a kernel to see its steps:
 | --- | --- |
 | tensor graph | The `Tensor` expression as you built it, one node per `Tensor`. |
 | lowered | The IR graph after lowering: identical subexpressions are merged, and `detach`, identity reshapes, permutes, expands and windows, and reductions over no axes disappear. The side panel lists the graph as code, with the Tensor graph's lines that lowering removed marked `-` and the lines it wrote instead marked `+`, and then each Tensor that lost its node with the node it lowered to. |
-| *rule name* | One step per optimization rewrite, such as `const_fold`, showing the whole graph after that rewrite. Nodes the rule produced are tagged NEW. The side panel lists the graph as code with the rewrite's lines marked, and the matched node and its replacement as a diff. |
+| *rule name* | One step per optimization rewrite, such as `const_fold`, showing the whole graph after that rewrite. Nodes the rule produced are tagged NEW. The side panel names what the rule matches and where it is written, such as `compiler/graph.cpp:713`, lists the graph as code with the rewrite's lines marked, and shows the matched node and its replacement as a diff. |
 | schedule | The optimized graph with each node labeled by the stage that computes it (`S2`, or `S2→buf5` for the node a stage writes), plus tables of stages, their schedules and reasons, and buffers. |
 | stage graph | Stages and input buffers as one graph, an edge per buffer a stage reads. |
 | linearized IR | The scalar program the renderers consume, grouped by stage. Hover an instruction to tint its operands and users; click a `%ref` to jump to it. |
 | *backend* source | The generated C, LLVM IR, assembly or CUDA, with argument bindings and CUDA launch dimensions. |
 | schedule search | For a kernel given to `search_schedule`: every plan the search measured. See [schedule search](#schedule-search). |
+
+A `generate()` entry's side panel has a **Compiler passes** table: the time
+lowering, optimization, planning and rendering each took. They add up to less
+than the entry's codegen time, which also counts recording the trace; with
+rewrites, the optimize row includes recording their snapshots.
 
 When run through the CLI, entries also show **Kernel IDs** from `intellect inspect`
 and the **Source** line that compiled them, such as `train.cpp:12`; the kernel

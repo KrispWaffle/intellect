@@ -2082,6 +2082,7 @@ function kernelCard(k) {
   if (k.values) pairs.push(['Output values', valuesText(k.values)]);
   if (k.error) pairs.push(['Note', k.error]);
   box.append(kv(pairs));
+  if (k.passes && k.passes.length) box.append(passTable(k));
   if (k.parentEntry) box.append(siblingsCard(k));
   if (k.groups) box.append(stageTable(k));
   if (k.profile.length) {
@@ -2094,6 +2095,17 @@ function kernelCard(k) {
   if (k.runCount || k.compileCount)
     box.append(h('p', {}, h('button', { class: 'link', text: 'Show its runs in the profiler', onclick: () => { prof.focusKernel = k.id; prof.view = 'timeline'; switchTab('profiler'); } })));
   return box;
+}
+
+// Where generate() spent its time: the compiler's passes in order. They add
+// up to less than Codegen, which also counts recording the trace.
+function passTable(k) {
+  const total = k.passes.reduce((sum, [, us]) => sum + us, 0);
+  const notes = { optimize: k.rewrites ? plural(k.rewrites, 'rewrite') : '', plan: k.stages ? plural(k.stages, 'stage') : '' };
+  return h('div', {}, h('h3', { text: 'Compiler passes' }),
+    table(['Pass', '', { label: 'Time', num: true }, { label: 'Share', num: true }], k.passes.map(([name, us]) =>
+      h('tr', {}, h('td', { text: name }), h('td', { class: 'muted', text: notes[name] || '' }), h('td', { class: 'num', text: fmtUs(us) }),
+        h('td', { class: 'num', text: total > 0 ? `${Math.round(us / total * 100)}%` : '' })))));
 }
 
 const stagesText = (g, max) => g.members.slice(0, max).map(c => 'S' + c.stage).join(' ') +
@@ -2181,6 +2193,8 @@ function rewriteCard(k, st) {
   const all = k.steps.filter(x => x.kind === 'rewrite');
   box.append(h('h3', { text: `Rewrite ${all.indexOf(st) + 1} of ${all.length}` }));
   box.append(h('h2', {}, h('span', { class: 'mono', text: st.name })));
+  if (st.pattern) box.append(h('p', { class: 'para', text: st.pattern }));
+  if (st.where) box.append(h('p', { class: 'para muted' }, 'Rule at ', h('span', { class: 'mono', text: st.where })));
   const diff = rewriteDiff(k, st);
   if (diff) {
     const parts = [`removed ${plural(diff.removed, 'node')}`, diff.fresh.size ? `added ${diff.fresh.size} (outlined, tagged NEW)` : 'added none'];

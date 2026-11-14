@@ -355,6 +355,12 @@ def main():
         check([(n["op"], n.get("arg")) for n in folds] == [("CONST", "1"), ("CONST", "2")],
               f"const_fold produced {folds}")
         check(k["status"] == "ok" and k["backend"] == "C", "kernel metadata")
+        check(all(re.fullmatch(r"compiler/graph\.cpp:\d+", s.get("where", "")) and "CONST" in s.get("pattern", "")
+                  for s in rewrites), f"a rewrite names its rule's place and pattern: {rewrites[0].get('where')}")
+        passes = k.get("passes", [])
+        check([name for name, _ in passes] == ["lower", "optimize", "plan", "render"], f"compiler passes in order: {passes}")
+        check(all(us >= 0 for _, us in passes) and 0 < sum(us for _, us in passes) <= k["dur"],
+              f"pass times fit in the kernel's {k['dur']}: {passes}")
         # 0.5 is built three times and lowered once.
         merged = [(c["rule"], k["nodes"][c["node"]].get("arg"), k["nodes"][c["into"]].get("arg"))
                   for c in steps["lowered"]["changes"]]
@@ -412,6 +418,8 @@ def main():
     empty = by_scope.get("empty stage", [])
     check(len(empty) == 1, "one kernel with an empty stage")
     if empty:
+        check([name for name, _ in empty[0].get("passes", [])] == ["lower", "plan", "render"],
+              f"an unoptimized kernel has no optimize pass: {empty[0].get('passes')}")
         sched = next(s for s in empty[0]["steps"] if s["kind"] == "schedule")
         check([s.get("entry") for s in sched["stages"]] ==
               ["kernel_stage_0", None, "kernel_stage_1", "kernel_stage_2"],
