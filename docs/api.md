@@ -366,7 +366,7 @@ reads and writes, so the source grows with the number of stages rather than
 with stages times buffers:
 
 ```c
-void forward_pass_stage_0(float *buf1, float *scratch3, int begin, int end);
+void forward_pass_stage_0(float *restrict buf1, float *restrict scratch3, int begin, int end);
 ```
 
 `k.cpu_stages[k]` describes stage `k`, named `stage_name("forward_pass", k)`.
@@ -399,8 +399,16 @@ When calling generated code yourself, allocate each scratch and output buffer
 separately using its exact `byte_size`. Pass every pointer in binding order. Scratch contents
 need not be initialized. Scratch and output buffers must not overlap each other or any input. Inputs
 may overlap each other. Elementwise kernels without scratch take the inputs
-followed by the output. `generate()` allocates no
-runtime buffers and never invokes a compiler.
+followed by the output. C stage functions declare their pointers `restrict`,
+which lets the C compiler vectorize their loops without checking for overlap,
+so passing an output that overlaps an input there is undefined behavior, not
+only a wrong result. A stage that calls `powf` keeps plain pointers: GCC
+vectorizes `powf(x, 0.5f)` as a square root, which gives NaN for `-inf`. Inputs may still alias each other, because a stage only
+reads them. `Kernel`, `JitKernel`, programs and `jit()` functions keep their
+buffers apart. Their `run_into` and `call_into` reject an output that
+overlaps an input, each scratch buffer has its own allocation, and a program
+writes each new state value to its own buffer, never over the state it reads.
+`generate()` allocates no runtime buffers and never invokes a compiler.
 
 ## Native JIT execution
 

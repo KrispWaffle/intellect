@@ -26,9 +26,11 @@ std::string c_entry_source(const std::string &kernel_name, const std::vector<Buf
                            const std::vector<CpuStage> &stages);
 
 // Generates standalone C with no includes: one range function per stage,
-// stage_name(name, k)(float *buf2, float *scratch5, int begin, int end), taking
-// only the buffers the stage reads and writes, so the source grows with the
-// stages and not with stages times buffers. Then
+// stage_name(name, k)(float *restrict buf2, float *restrict scratch5, int begin,
+// int end), taking only the buffers the stage reads and writes, so the source
+// grows with the stages and not with stages times buffers. restrict lets GCC
+// vectorize an elementwise stage at -O2, whose cost model adds no runtime
+// alias checks; a stage that calls powf omits it. Then
 // void name(float *buf0, ..., float *scratchK, ..., float *output), which
 // calls every stage over its full range. Like CUDA, it renders per stage, so it
 // rejects IR whose stage_specs, which Linearizer::linearize always fills, are

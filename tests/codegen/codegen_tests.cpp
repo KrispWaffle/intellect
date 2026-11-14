@@ -755,6 +755,19 @@ static void test_stage_buffers() {
         "stage buffers: source grows linearly with stages");
 }
 
+// restrict lets GCC vectorize an elementwise stage at -O2. A stage that calls
+// powf omits it: GCC vectorizes powf(x, 0.5f) as a sqrt, which the c suite's
+// pow_half cases reject.
+static void test_stage_restrict() {
+  auto a = tensor({4}, {1, 2, 3, 4}), b = tensor({4}, {4, 3, 2, 1});
+  check(contains(generate(a + b).source,
+                 "void kernel_stage_0(float *restrict buf0, float *restrict buf1, "
+                 "float *restrict output, int begin, int end)"),
+        "stage restrict: elementwise stage pointers");
+  check(!contains(generate(pow(a, 0.5f) + b).source, "restrict"),
+        "stage restrict: a powf stage keeps plain pointers");
+}
+
 static void test_binding_ownership() {
   std::weak_ptr<Tensor> weak_a, weak_out;
   GeneratedKernel k;
@@ -2932,6 +2945,7 @@ int main(int argc, char **argv) {
   const TestCase tests[] = {
       {"binding_metadata", test_binding_metadata},
       {"stage_buffers", test_stage_buffers},
+      {"stage_restrict", test_stage_restrict},
       {"binding_ownership", test_binding_ownership},
       {"generator_reuse", test_generator_reuse},
       {"kernel_names", test_kernel_names},

@@ -185,9 +185,18 @@ std::string c_entry_source(const std::string &kernel_name, const std::vector<Buf
 void CodegenC::emit_stage(const Linearizer &lin, const KernelInfo &info,
                           const std::string &name, const StageDescriptor &spec,
                           const std::vector<size_t> &buffers) {
+  // GCC 15 at -O2 vectorizes powf(x, 0.5f) in a restrict loop as a vector
+  // sqrt, even without -funsafe-math-optimizations: -inf gives NaN instead of
+  // +inf, and the result can round differently from the scalar remainder's
+  // powf. Any other powf stays a scalar call that keeps the loop scalar, so a
+  // stage that calls powf loses nothing without restrict.
+  const bool calls_pow =
+      std::any_of(lin.iops.begin() + static_cast<std::ptrdiff_t>(spec.instruction_begin),
+                  lin.iops.begin() + static_cast<std::ptrdiff_t>(spec.instruction_end),
+                  [](const IOpPtr &u) { return u->op == Op::POW; });
   out << "void " << name << "(";
   for (size_t b : buffers)
-    out << "float *" << param_name(info, b) << ", ";
+    out << (calls_pow ? "float *" : "float *restrict ") << param_name(info, b) << ", ";
   out << "int begin, int end) {\n";
   indent_level = 1;
   for (const auto &u : spec.external_dependencies)
