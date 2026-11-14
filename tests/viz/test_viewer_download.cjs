@@ -93,12 +93,13 @@ const code = section('// -------------------------------------------------------
   section('function fmtUs', 'function fmtBytes') +
   section('// What the recorder noted about the run', 'function showRun') +
   section('const compareKey', 'function diffBox') + section('function lineDiff', 'function rewriteCard') +
+  section('function previousGraph', '// What a rewrite changed') +
   section('// The graph of a step as code', '// The code of a graph step for the details panel') +
   section('// A line of the linearized IR as the viewer writes it', 'function visibleRoots') +
   section('// The plans a schedule search measured, once each', 'function renderSearch') +
   section('function load(trace)', 'function openFile') +
-  '\n({ load, downloadViewer, parseTraceText, mergeChunk, showSource, runFacts, matchKernels, sourceOf, scheduleOf, diffHunks, changeText, graphCode, codeHits, matchesFilter, searchPlans, searchBatches, S })';
-const { load, downloadViewer, parseTraceText, mergeChunk, showSource, runFacts, matchKernels, sourceOf, scheduleOf, diffHunks, changeText, graphCode, codeHits, matchesFilter, searchPlans, searchBatches, S } =
+  '\n({ load, downloadViewer, parseTraceText, mergeChunk, showSource, runFacts, matchKernels, sourceOf, scheduleOf, diffHunks, changeText, graphCode, baseGraph, codeHits, matchesFilter, searchPlans, searchBatches, S })';
+const { load, downloadViewer, parseTraceText, mergeChunk, showSource, runFacts, matchKernels, sourceOf, scheduleOf, diffHunks, changeText, graphCode, baseGraph, codeHits, matchesFilter, searchPlans, searchBatches, S } =
   vm.runInContext(code, context);
 
 async function download(expected) {
@@ -275,6 +276,14 @@ async function download(expected) {
   assert.deepEqual(JSON.parse(JSON.stringify(graphCode(graphed, { nodes: [0, 8, 6, 7] }))).map(line => line.text.replace(/ +\/\//, ' //')),
     ['%14 = ARRAY() // [2,3]', '%14.2 = BUFFER(buf0) // [2,3]', 'S0 = STAGE(%14, S0 scalar) // [2,3]', 'n7 = RESHAPE(%14) // [6]'],
     'a second node with an IR id is told apart; a stage is named by its number; a node without an id by its place');
+  // What a step's code is compared with: lowering against the Tensor graph, a rewrite against the graph before it.
+  const passes = { steps: [
+    { kind: 'graph', name: 'tensor graph', root: 3, nodes: [0, 1, 2, 3] }, { kind: 'graph', name: 'lowered', root: 3, nodes: [0, 1, 2, 3] },
+    { kind: 'rewrite', name: 'const_fold', root: 5, nodes: [0, 4, 5] }, { kind: 'rewrite', name: 'const_fold', nodes: [] },
+    { kind: 'schedule', name: 'schedule', root: 5, nodes: [0, 4, 5] }, { kind: 'graph', name: 'stage graph', root: 6, nodes: [6] }] };
+  assert.deepEqual(passes.steps.map(st => passes.steps.indexOf(baseGraph(passes, st))), [-1, 0, 1, -1, -1, -1],
+    'lowering is compared with the Tensor graph, a rewrite with the graph before it, and a rewrite without a snapshot or any other step with nothing');
+  assert.equal(baseGraph({ steps: [passes.steps[1]] }, passes.steps[1]), null, 'a program stage has no Tensor graph to compare with');
   // Comparing two runs: kernels pair by path, what they compute, backend and shape, in order.
   const entry = (id, title, shape, extra = {}) => ({ id, title, path: 'train', backend: 'C', shape, steps: [], ...extra });
   const mine = [entry(1, 'matmul', [4, 4]), entry(2, 'matmul', [4, 4]), entry(3, 'add', [4]), entry(9, 'S0 x', [1], { derived: true }),

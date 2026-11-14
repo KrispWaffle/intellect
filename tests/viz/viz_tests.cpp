@@ -220,6 +220,15 @@ int main(int argc, char **argv) {
       generate(matmul(tensor({1, 0}, {}), empty) + sum(a, std::vector<int>{0}, true), options);
     }
     {
+      // Lowering gives the detach its operand's node and the second matmul
+      // the first one's.
+      viz::Scope scope("lowering");
+      auto a = tensor({2, 3}, {1, 2, 3, 4, 5, 6});
+      auto b = tensor({3, 2}, {1, 2, 3, 4, 5, 6});
+      auto product = matmul(a, b);
+      generate(detach(product) + matmul(a, b));
+    }
+    {
       // Thousands of rewrites: snapshots stop at the size budget.
       viz::Scope scope("deep");
       auto chain = tensor(0.0f);

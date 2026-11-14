@@ -519,9 +519,10 @@ struct KernelRecord {
                           resolve, memo, order);
   }
 
-  void add_tensor_graph(const std::shared_ptr<Tensor> &output) {
+  // memo receives each Tensor's node.
+  void add_tensor_graph(const std::shared_ptr<Tensor> &output,
+                        std::unordered_map<const Tensor *, int> &memo) {
     Step step{"graph", "tensor graph"};
-    std::unordered_map<const Tensor *, int> memo;
     auto children = [](const Tensor *t) {
       std::vector<const Tensor *> srcs;
       for (const auto &s : t->src)
@@ -559,10 +560,49 @@ struct KernelRecord {
     steps.push_back(std::move(step));
   }
 
-  void add_iop_graph(const std::string &name, const IOpPtr &root) {
-    Step step{"graph", name};
+  // The Tensor graph and the graph it lowered to, which lists what lowering
+  // changed: each Tensor whose node is another's. Lowering returns a
+  // Tensor's operand for an operation that does nothing, and the node of an
+  // earlier Tensor for the same expression built twice.
+  void add_lowered(const ComputationGraph &graph, const std::shared_ptr<Tensor> &output,
+                   const IOpPtr &root) {
+    std::unordered_map<const Tensor *, int> tensors;
+    add_tensor_graph(output, tensors);
+    Step step{"graph", "lowered"};
     std::unordered_map<std::uintptr_t, int> memo;
     step.root = serialize_graph(root, memo, step.nodes);
+    std::string &out = step.extra;
+    put_key(out, "changes");
+    out += '[';
+    bool first = true;
+    // graph.computation is in lowering order, sources before users.
+    for (const auto &t : graph.computation) {
+      const auto node = tensors.find(t.get());
+      const auto lowered = graph.lowered.find(t.get());
+      if (node == tensors.end() || lowered == graph.lowered.end() || lowered->second->id == t->id)
+        continue;
+      const IOpPtr &into = lowered->second;
+      const auto operand = t->src.empty() ? graph.lowered.end() : graph.lowered.find(t->src[0].get());
+      std::string rule = "duplicate";
+      if (operand != graph.lowered.end() && operand->second == into) {
+        std::string op = op_to_str(t->op);
+        // std::tolower follows the C locale, which can map 'I' outside ASCII.
+        for (char &c : op)
+          if (c >= 'A' && c <= 'Z') c = static_cast<char>(c - 'A' + 'a');
+        rule = t->op == Op::DETACH ? op : t->op == Op::REDUCE ? "reduce of no axes" : "identity " + op;
+      }
+      out += first ? "{" : ",{";
+      first = false;
+      out += "\"rule\":";
+      put_string(out, rule);
+      put_key(out, "node");
+      out += std::to_string(node->second);
+      const auto at = memo.find(reinterpret_cast<std::uintptr_t>(into.get()));
+      put_key(out, "into");
+      out += std::to_string(at == memo.end() ? -1 : at->second);
+      out += '}';
+    }
+    out += ']';
     steps.push_back(std::move(step));
   }
 
@@ -2333,14 +2373,13 @@ KernelTrace::~KernelTrace() {
   }
 }
 
-void KernelTrace::lowered(const std::shared_ptr<Tensor> &output,
+void KernelTrace::lowered(const ComputationGraph &graph, const std::shared_ptr<Tensor> &output,
                           const IOpPtr &root) {
   guarded(record, [&](KernelRecord &r) {
     lowered_root = root;
     r.root_op = op_to_str(root->op);
     r.shape = root->shape;
-    r.add_tensor_graph(output);
-    r.add_iop_graph("lowered", root);
+    r.add_lowered(graph, output, root);
   });
 }
 

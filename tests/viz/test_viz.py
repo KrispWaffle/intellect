@@ -80,6 +80,12 @@ def validate_kernel(k):
             for i in st["nodes"]:
                 check(set(nodes[i]["src"]) <= seen, f"{where}: node {i} listed after its sources")
                 seen.add(i)
+        if st["name"] == "lowered":
+            tensors = next((set(s["nodes"]) for s in k["steps"] if s["name"] == "tensor graph"), set())
+            check(isinstance(st.get("changes"), list), f"{where}: lists what lowering changed")
+            for change in st.get("changes", []):
+                check(change["rule"] and change["node"] in tensors and change["into"] in set(st["nodes"]),
+                      f"{where}: {change} names a Tensor and the node it lowered to")
         if st["kind"] == "schedule":
             listed = set(st["nodes"])
             for stage in st["stages"]:
@@ -349,6 +355,23 @@ def main():
         check([(n["op"], n.get("arg")) for n in folds] == [("CONST", "1"), ("CONST", "2")],
               f"const_fold produced {folds}")
         check(k["status"] == "ok" and k["backend"] == "C", "kernel metadata")
+        # 0.5 is built three times and lowered once.
+        merged = [(c["rule"], k["nodes"][c["node"]].get("arg"), k["nodes"][c["into"]].get("arg"))
+                  for c in steps["lowered"]["changes"]]
+        check(merged == [("duplicate", "0.5", "0.5")] * 2, f"lowering merged the repeated constants: {merged}")
+
+    lowering = by_scope.get("lowering", [])
+    check(len(lowering) == 1, "one kernel for lowering")
+    if lowering:
+        k = lowering[0]
+        lowered = next(s for s in k["steps"] if s["name"] == "lowered")
+        changes = [(c["rule"], k["nodes"][c["node"]]["op"], k["nodes"][c["into"]]["op"]) for c in lowered["changes"]]
+        check(sorted(changes) == [("detach", "DETACH", "MATMUL"), ("duplicate", "MATMUL", "MATMUL")],
+              f"lowering drops the detach and merges the second matmul: {changes}")
+        check(len({c["into"] for c in lowered["changes"]}) == 1, "both lowered to the first matmul's node")
+        kept = {k["nodes"][i]["id"] for i in lowered["nodes"]}
+        check(all(k["nodes"][c["node"]]["id"] not in kept for c in lowered["changes"]),
+              "a Tensor lowering changed has no node of its own in the lowered graph")
 
     cuda = by_scope.get("cuda", [])
     check(len(cuda) == 1, "one CUDA kernel")

@@ -31,7 +31,9 @@ public:
   KernelTrace(const KernelTrace &) = delete;
   KernelTrace &operator=(const KernelTrace &) = delete;
 
-  void lowered(const std::shared_ptr<Tensor> &output, const IOpPtr &root);
+  // graph is the one that lowered output to root.
+  void lowered(const ComputationGraph &graph, const std::shared_ptr<Tensor> &output,
+               const IOpPtr &root);
   // Empty when not tracing. Valid until the next call on this trace; the
   // graph passed to lowered() must stay alive while it is used.
   RewriteObserver rewrites();
