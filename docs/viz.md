@@ -73,7 +73,7 @@ Follow the link, or open the relay's address: its page lists every stored
 run, newest first, with the program's file, its kernel and event counts, its
 size, age and the address that uploaded it, and its first eight top-level
 kernels. Click a run to open its viewer, or a kernel to open the viewer on
-that kernel. The list updates every ten seconds. The page also takes a code,
+that kernel. In the viewer, click **intellect viz** to return to the runs. The list updates every ten seconds. The page also takes a code,
 in any case and with or without the dash. With `emit`, `bench`, `inspect` or `profile`, the
 CLI uploads after printing the command's output. If the upload fails, the run
 saves the viewer to a temporary file and prints its path, so the trace is not

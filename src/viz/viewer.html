@@ -89,8 +89,12 @@ header {
   display: flex; align-items: center; gap: 16px; padding: 8px 14px;
   background: var(--surface-1); border-bottom: 1px solid var(--border);
 }
-.brand { font-weight: 650; letter-spacing: .2px; }
+.brand { font-weight: 650; letter-spacing: .2px; color: inherit; text-decoration: none; border-radius: 6px; }
 .brand span { color: var(--text-3); font-weight: 500; }
+/* A link only on a relay's page, where it leads back to the runs. */
+.brand[href] { margin: -3px -7px; padding: 3px 7px; }
+.brand[href]:hover { background: var(--wash); }
+.brand[href]:focus-visible { outline: 2px solid var(--text-1); outline-offset: 1px; }
 /* Where the page comes from: the program's own server, a relay, or a file. */
 .source {
   display: inline-flex; align-items: center; gap: 6px; margin-left: -8px; padding: 1px 9px 1px 8px;
@@ -294,7 +298,7 @@ body.dragging::after { content: "Drop a trace .json or viewer .html"; position: 
 </head>
 <body>
 <header>
-  <div class="brand">intellect <span>viz</span></div>
+  <a class="brand" id="brand">intellect <span>viz</span></a>
   <div class="source" id="source" hidden></div>
   <div class="tabs" role="tablist">
     <button role="tab" id="tab-kernels" aria-selected="true">Kernels</button>
@@ -2286,7 +2290,10 @@ const SOURCES = {
 
 // Shows where the trace on screen comes from, with the relay code or file name.
 function showSource(kind, detail) {
-  const source = SOURCES[kind], pill = $('#source');
+  const source = SOURCES[kind], pill = $('#source'), brand = $('#brand');
+  // A relay serves each run beside its page of runs.
+  if (kind === 'remote') { brand.setAttribute('href', '.'); brand.title = 'Back to the runs'; }
+  else { brand.removeAttribute('href'); brand.removeAttribute('title'); }
   pill.hidden = !source;
   if (!source) return;
   pill.dataset.kind = kind;

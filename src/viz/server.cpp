@@ -497,7 +497,9 @@ html, body { min-height: 100%; margin: 0; }
 body { background: var(--page); color: var(--text-1); font: 13px/1.45 var(--sans); }
 header { display: flex; align-items: center; gap: 8px; padding: 8px 14px;
   background: var(--surface-1); border-bottom: 1px solid var(--border); }
-.brand { font-weight: 650; letter-spacing: .2px; }
+.brand { margin: -3px -7px; padding: 3px 7px; border-radius: 6px; color: inherit;
+  font-weight: 650; letter-spacing: .2px; text-decoration: none; }
+.brand:hover { background: var(--wash); }
 .brand span { color: var(--text-3); font-weight: 500; }
 .source { display: inline-flex; align-items: center; gap: 6px; padding: 1px 9px 1px 8px;
   border: 1px solid color-mix(in srgb, var(--s1) 38%, transparent); border-radius: 999px;
@@ -554,7 +556,7 @@ ul { list-style: none; margin: 0; padding: 0; display: grid; gap: 8px; }
   color: var(--text-2); text-align: center; }
 .empty p + p { margin-top: 6px; color: var(--text-3); font-size: 13px; }
 </style></head><body>
-<header><div class="brand">intellect <span>viz</span></div><div class="source">remote</div></header>
+<header><a class="brand" href="." title="All runs">intellect <span>viz</span></a><div class="source">remote</div></header>
 )";
   page += store.listed ? "<main>" : "<main class=\"alone\">";
   page += R"(<div class="card">

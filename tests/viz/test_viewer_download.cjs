@@ -18,7 +18,18 @@ const savedPage = {
   querySelector: () => traceSlot,
   get outerHTML() { return `<html><script id="trace" type="application/json">${traceSlot.textContent}</script></html>`; },
 };
-const elements = { '#summary': {}, '#download': { disabled: true } };
+// Enough of an element for showSource: attributes, dataset and children.
+function element() {
+  const attributes = {};
+  return {
+    attributes, dataset: {}, children: [], hidden: true,
+    setAttribute(name, value) { attributes[name] = value; },
+    removeAttribute(name) { delete attributes[name]; delete this[name]; },
+    replaceChildren(...nodes) { this.children = nodes; },
+  };
+}
+const elements = { '#summary': {}, '#download': { disabled: true }, '#source': element(), '#brand': element() };
+const doc = { body: { append() {} }, title: 'intellect viz' };
 const downloads = [], cleanup = [], urls = new Map();
 const location = { hash: '' }, prof = { view: 'hotspots' };
 const context = vm.createContext({
@@ -26,8 +37,9 @@ const context = vm.createContext({
   shapeText: shape => '[' + (shape || []).join(',') + ']',
   $: selector => elements[selector],
   summaryText: () => '', switchTab() {}, renderSidebar() {}, renderStep() {},
-  document: { body: { append() {} } },
+  document: doc,
   h: (tag, props) => ({
+    tag, ...props,
     click() { assert.equal(tag, 'a'); downloads.push({ ...props, blob: urls.get(props.href) }); },
     remove() {},
   }),
@@ -41,8 +53,8 @@ const code = section('// -------------------------------------------------------
                      '// ---------------------------------------------------------------- state') +
   section('const S = {', 'function writeHash') +
   section('function load(trace)', 'function openFile') +
-  '\n({ load, downloadViewer, parseTraceText, S })';
-const { load, downloadViewer, parseTraceText, S } = vm.runInContext(code, context);
+  '\n({ load, downloadViewer, parseTraceText, showSource, S })';
+const { load, downloadViewer, parseTraceText, showSource, S } = vm.runInContext(code, context);
 
 async function download(expected) {
   const count = downloads.length;
@@ -88,5 +100,23 @@ async function download(expected) {
   load(JSON.parse(JSON.stringify(next)));
   assert.equal(prof.view, 'timeline', 'traces without profiles use Timeline');
   await download(next);
-  console.log('viewer download and profiler selection checks passed');
+
+  // The source pill, and the name as a link back to a relay's runs.
+  const pill = elements['#source'], brand = elements['#brand'];
+  showSource('remote', 'K7F2-29QX');
+  assert.equal(pill.hidden, false);
+  assert.equal(pill.dataset.kind, 'remote');
+  assert.deepEqual(pill.children.map(c => c.text || c), ['remote', 'K7F2-29QX']);
+  assert.equal(doc.title, 'intellect viz · remote K7F2-29QX');
+  assert.equal(brand.attributes.href, '.', 'on a relay the name links back to the runs');
+  showSource('file', 'capture.html');
+  assert.equal(pill.dataset.kind, 'file');
+  assert.equal(doc.title, 'intellect viz · saved file capture.html');
+  assert(!('href' in brand.attributes), 'a file loaded into a relay page has no runs to go back to');
+  showSource('local', '');
+  assert.deepEqual(pill.children, ['local']);
+  assert(!('href' in brand.attributes), 'the local viewer has no runs page');
+  showSource('__INTELLECT_VIZ_SOURCE__', '');
+  assert.equal(pill.hidden, true, 'a viewer without a source shows no pill');
+  console.log('viewer download, profiler selection and source checks passed');
 })().catch(error => { console.error(error); process.exitCode = 1; });
