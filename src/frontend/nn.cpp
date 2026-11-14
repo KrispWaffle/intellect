@@ -1842,6 +1842,10 @@ Adam::Adam(Groups groups, std::vector<float> lr, float b1, float b2, float eps,
     : Optimizer(join(groups)),
       state(std::make_shared<State>(groups, std::move(lr), parameters(), b1, b2)),
       lr(state->rates[0]), b1(b1), b2(b2), eps(eps), weight_decay(weight_decay) {
+  if (!(b1 >= 0.0f && b1 < 1.0f) || !(b2 >= 0.0f && b2 < 1.0f))
+    throw std::invalid_argument("Adam: b1 and b2 must be in [0, 1)");
+  if (!(std::isfinite(eps) && eps >= 0.0f))
+    throw std::invalid_argument("Adam: eps must be finite and nonnegative");
   execution_state = state;
 }
 
@@ -1852,8 +1856,8 @@ AdamW::AdamW(std::vector<TensorPtr> parameters, float lr, float b1, float b2, fl
 AdamW::AdamW(Groups groups, std::vector<float> lr, float b1, float b2, float eps,
              float weight_decay)
     : Adam(std::move(groups), std::move(lr), b1, b2, eps, weight_decay) {
-  if (!(weight_decay >= 0.0f))
-    throw std::invalid_argument("AdamW: weight_decay must be nonnegative");
+  if (!(std::isfinite(weight_decay) && weight_decay >= 0.0f))
+    throw std::invalid_argument("AdamW: weight_decay must be finite and nonnegative");
 }
 
 const std::vector<TensorPtr> &Optimizer::accumulated_gradients() const {
