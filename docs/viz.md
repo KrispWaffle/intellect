@@ -444,8 +444,38 @@ are read through NVML, the library NVIDIA's driver installs, and are numbered
 as it numbers them. A program that enables tracing with `viz::enable()`
 instead of `VIZ=1` is not sampled.
 
+### Compare two runs
+
+To see what a change did, compare the run after it with the run before:
+
+- on a [relay](#view-from-another-computer), click **Compare** on the run
+  from before, then **Compare with it** on the run from after;
+- in any viewer, click **Compare** in the header and choose the other run's
+  saved `.html` or `.json`.
+
+The **Compare** tab then shows this run against the other:
+
+- **The two runs:** their run details and settings side by side, the ones
+  that are the same grayed.
+- **Times:** total run, compile and codegen time of each, and the change.
+- **Metrics:** each metric both runs have on one chart, this run in blue and
+  the other in orange, such as the two loss curves or the two steps per
+  second. Hover for both values at a step.
+- **Kernels by change in run time:** each kernel both runs have, with its
+  runs, mean and total in each and the change, the largest change in total
+  first. This answers where a run got faster or slower.
+- **Schedules and generated code:** the kernels whose schedule or generated
+  source differs, each with a diff. Lines marked `-` are the other run's and
+  `+` this run's. Kernels only one run has are listed under it.
+
+A change reads as this run against the other: ▼ is lower and ▲ is higher. A
+kernel in one run is paired with the kernel in the other that has the same
+scope, title (or, for a program's stage, what it computes), backend and
+shape, in order when several do. A stage that only changed its number is not
+a change.
+
 Keyboard: `↑`/`↓` (or `k`/`j`) move between steps and continue into the next
-row of the kernel list, `[`/`]` move between rows, `/` filters the list, `1`/`2`/`3` switch
+row of the kernel list, `[`/`]` move between rows, `/` filters the list, `1` to `4` switch
 tabs and `?` lists every shortcut. The URL remembers the selected kernel and
 step, so reloading keeps your place.
 

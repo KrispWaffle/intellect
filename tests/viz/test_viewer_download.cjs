@@ -60,9 +60,11 @@ const code = section('// -------------------------------------------------------
   section('const S = {', 'function writeHash') +
   section('function fmtUs', 'function fmtBytes') +
   section('// What the recorder noted about the run', 'function showRun') +
+  section('const compareKey', 'function diffBox') + section('function lineDiff', 'function rewriteCard') +
   section('function load(trace)', 'function openFile') +
-  '\n({ load, downloadViewer, parseTraceText, mergeChunk, showSource, runFacts, S })';
-const { load, downloadViewer, parseTraceText, mergeChunk, showSource, runFacts, S } = vm.runInContext(code, context);
+  '\n({ load, downloadViewer, parseTraceText, mergeChunk, showSource, runFacts, matchKernels, sourceOf, scheduleOf, diffHunks, changeText, S })';
+const { load, downloadViewer, parseTraceText, mergeChunk, showSource, runFacts, matchKernels, sourceOf, scheduleOf, diffHunks, changeText, S } =
+  vm.runInContext(code, context);
 
 async function download(expected) {
   const count = downloads.length;
@@ -189,6 +191,21 @@ async function download(expected) {
     ['accuracy', 'value'], ['host memory (MiB)', 'sample']], 'a loss is followed by its rate; the program\'s own metrics have none');
   assert.deepEqual(shown[1].buckets.map(b => b.mean), [2, 4, 1], 'two steps in 1 s, in 0.5 s and in 2 s');
   assert.deepEqual([shown[1].stride, shown[1].min, shown[1].max, shown[1].last], [2, 1, 4, 1]);
+  // Comparing two runs: kernels pair by path, what they compute, backend and shape, in order.
+  const entry = (id, title, shape, extra = {}) => ({ id, title, path: 'train', backend: 'C', shape, steps: [], ...extra });
+  const mine = [entry(1, 'matmul', [4, 4]), entry(2, 'matmul', [4, 4]), entry(3, 'add', [4]), entry(9, 'S0 x', [1], { derived: true }),
+    entry(4, 'kernel_stage_7_exp_4', [4], { summary: 'exp_4' })];
+  const theirs = [entry(11, 'matmul', [4, 4]), entry(12, 'add', [8]), entry(13, 'kernel_stage_5_exp_4', [4], { summary: 'exp_4' })];
+  assert.deepEqual(JSON.parse(JSON.stringify(matchKernels(mine, theirs))).map(([a, b]) => [a && a.id, b && b.id]),
+    [[1, 11], [2, null], [3, null], [4, 13], [null, 12]],
+    'the second of two alike has no partner; another shape is another kernel; a stage pairs by what it computes; cut-out stages are skipped');
+  const coded = source => ({ steps: [{ kind: 'code', source }, { kind: 'schedule', stages: [{ summary: 'matmul_4x4', schedule: 'tile(0,4)', reason: 'fits' }] }] });
+  assert.equal(sourceOf(coded('void k_stage_3(){ k_stage_12(); }')), 'void k_stage_N(){ k_stage_N(); }', 'a stage renumbered is not a change');
+  assert.deepEqual(JSON.parse(JSON.stringify(scheduleOf(coded('')))), ['matmul_4x4 · tile(0,4) · fits']);
+  assert.deepEqual(JSON.parse(JSON.stringify(diffHunks(['a', 'b', 'c', 'd', 'e', 'f', 'g', 'h'], ['a', 'b', 'c', 'd', 'e', 'f', 'X', 'h'], 1))),
+    [['…', 5], [' ', 'f'], ['-', 'g'], ['+', 'X'], [' ', 'h']], 'a diff keeps its changes, the lines around them, and how many it left out');
+  assert.deepEqual([changeText(90, 100), changeText(110, 100), changeText(100, 100), changeText(5, 0), changeText(null, 100)],
+    ['▼ 10.0%', '▲ 10.0%', 'same', '–', '–']);
   // Run details: a chunk replaces them whole, and the run's end reads from them and the relay's state.
   assert.equal(elements['#run-info'].hidden, true, 'a trace without run details has no Run button');
   const started = { started: 1794634849, command: 'intellect train.cpp --viz', host: 'box', commit: 'feae785b0c647323999b961b4e0c5c15b74362ed',

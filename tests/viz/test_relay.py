@@ -209,6 +209,12 @@ def check_upload(cli, exe):
         check("window.pwned=2" not in page.replace("&lt;script&gt;window.pwned=2", "") and "<b>bold</b>" not in page
               and not any(tag in page for tag in ("<i>", "<u>", "<s>", "<em>")),
               "a summary cannot inject markup into the list")
+        # The compare page is one run's viewer, which then asks for the other's chunks.
+        status, _, compared = get(f"{relay.url}/compare?a={summarized.lower()}&b={code}")
+        check(status == 200 and '"note"' not in compared and embedded_trace(compared) is not None and 'data-do="compare"' in page,
+              f"the compare page shows the first run it names, and the list offers it: {status}")
+        check(get(f"{relay.url}/compare?a={summarized}&b=ZZZZ-ZZZZ")[0] == 404 and get(f"{relay.url}/compare?a={code}")[0] == 404,
+              "comparing takes two runs the relay has")
         check("<code>intellect &lt;i&gt;x&lt;/i&gt;.cpp</code> &middot; &lt;u&gt;01234 on &lt;s&gt;main &middot; &lt;em&gt;GPU&lt;/em&gt;" in page
               and "took 2 min 5 s &middot;" in page,
               "the list shows a run's command line, commit, branch, device and how long it took")

@@ -267,7 +267,24 @@ tr.clickable:hover td, tr.on td { background: var(--wash); }
 .tile .value { font-size: 18px; font-weight: 600; }
 /* metrics */
 #metrics-view { overflow-y: auto; padding: 12px 14px 28px; }
-#metrics-view[hidden], #tab-metrics[hidden] { display: none; }
+#metrics-view[hidden], #tab-metrics[hidden], #compare-view[hidden], #tab-compare[hidden] { display: none; }
+/* compare */
+#compare-view { overflow-y: auto; padding: 12px 14px 28px; }
+#compare-body { max-width: 1280px; }
+.compare-head { display: flex; align-items: center; gap: 16px; flex-wrap: wrap; color: var(--text-2); font-size: 12px; }
+.compare-head .key { display: inline-flex; align-items: center; gap: 6px; color: var(--text-1); font-weight: 600; }
+.compare-head .key::before { content: ""; width: 14px; height: 3px; border-radius: 2px; background: var(--s1); }
+.compare-head .key.other::before { background: var(--s2); }
+.compare-card { margin-top: 12px; padding: 10px 14px; background: var(--surface-1); border: 1px solid var(--border); border-radius: 10px; overflow-x: auto; }
+.compare-card h3 { margin-top: 2px; }
+.compare-card tr.same td { color: var(--text-3); }
+.compare-card td.what { color: var(--text-2); white-space: nowrap; }
+.compare-card td.change { white-space: nowrap; font-variant-numeric: tabular-nums; }
+.compare-card .flag { display: inline-block; margin-left: 6px; padding: 0 6px; border: 1px solid var(--border-strong); border-radius: 999px; font-size: 11px; color: var(--text-2); }
+.compare-card details { margin: 6px 0; }
+.compare-card summary { cursor: pointer; }
+.compare-card .diff { margin: 6px 0 10px; max-height: 420px; }
+.compare-card .diff .gap { color: var(--text-3); background: var(--surface-2); }
 .metrics-bar { display: flex; align-items: center; gap: 12px; margin-bottom: 12px; color: var(--text-2); font-size: 12px; }
 .metric-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 460px), 1fr)); gap: 12px; }
 .metric-card { min-width: 0; padding: 12px 14px 8px; background: var(--surface-1); border: 1px solid var(--border); border-radius: 10px; }
@@ -326,10 +343,12 @@ body.dragging::after { content: "Drop a trace .json or viewer .html"; position: 
     <button role="tab" id="tab-kernels" aria-selected="true">Kernels</button>
     <button role="tab" id="tab-profiler" aria-selected="false">Profiler</button>
     <button role="tab" id="tab-metrics" aria-selected="false" hidden>Metrics</button>
+    <button role="tab" id="tab-compare" aria-selected="false" hidden>Compare</button>
   </div>
   <div id="summary"></div>
   <div class="actions">
     <label class="btn" title="Open a trace .json or a saved viewer .html">Open trace<input id="file" type="file" accept=".json,.html,.htm" hidden></label>
+    <label class="btn" title="Compare this run with another: a trace .json or a saved viewer .html">Compare<input id="compare-file" type="file" accept=".json,.html,.htm" hidden></label>
     <button class="btn" id="run-info" title="The command, commit, devices and settings of this run" hidden>Run</button>
     <button class="btn" id="download" title="Download this viewer and trace as a self-contained HTML file" disabled>Download</button>
     <button class="btn" id="theme" title="Switch between automatic, light and dark themes">Theme: auto</button>
@@ -357,6 +376,8 @@ body.dragging::after { content: "Drop a trace .json or viewer .html"; position: 
   <div class="metric-grid" id="metric-charts"></div>
   <div class="metric-table" id="metric-table"></div>
 </main>
+
+<main id="compare-view" hidden><div id="compare-body"></div></main>
 
 <main id="profiler-view" hidden>
   <div id="prof-switch" hidden><div class="tabs" role="tablist">
@@ -398,7 +419,7 @@ body.dragging::after { content: "Drop a trace .json or viewer .html"; position: 
       <dt><kbd>f</kbd></dt><dd>Fit the graph to the view</dd>
       <dt><kbd>/</kbd></dt><dd>Filter kernels</dd>
       <dt><kbd>Esc</kbd></dt><dd>Clear the selection</dd>
-      <dt><kbd>1</kbd> <kbd>2</kbd> <kbd>3</kbd></dt><dd>Kernels / Profiler / Metrics tab</dd>
+      <dt><kbd>1</kbd> <kbd>2</kbd> <kbd>3</kbd> <kbd>4</kbd></dt><dd>Kernels / Profiler / Metrics / Compare tab</dd>
       <dt><kbd>W</kbd> <kbd>S</kbd> <kbd>A</kbd> <kbd>D</kbd></dt><dd>Zoom and pan the profiler timeline</dd>
       <dt><kbd>?</kbd></dt><dd>Show this help</dd>
     </dl>
@@ -838,6 +859,9 @@ function mergeChunk(trace, chunk) {
   }
   return trace;
 }
+
+// A relay's page holds a run as chunks; anything else holds the trace itself.
+const traceOf = parsed => parsed.chunks ? parsed.chunks.reduce(mergeChunk, { kernels: [], events: [] }) : parsed;
 
 function parseTraceText(text) {
   text = text.trim();
@@ -2546,6 +2570,9 @@ function renderMetrics() {
   metrics.charts.forEach(drawMetric);
 }
 
+// Draws a chart's metric, and under it the same metric of the other run of a
+// comparison when the chart has one: both on one value axis and one step (or
+// time) axis, this run in the first series color and the other in the second.
 function drawMetric(chart) {
   const { canvas, series } = chart, { left, right, top, bottom } = METRIC_PAD;
   const w = canvas.clientWidth, height = canvas.clientHeight, dpr = devicePixelRatio || 1;
@@ -2554,18 +2581,31 @@ function drawMetric(chart) {
   canvas.height = Math.round(height * dpr);
   const g = canvas.getContext('2d');
   g.scale(dpr, dpr);
-  const pw = w - left - right, ph = height - top - bottom, n = series.steps, buckets = series.buckets;
-  const log = metrics.log && series.min > 0;
+  const drawn = [chart.other, series].filter(s => s && s.minAt >= 0);
+  const pw = w - left - right, ph = height - top - bottom;
+  const least = Math.min(...drawn.map(s => s.min)), most = Math.max(...drawn.map(s => s.max));
+  const log = metrics.log && least > 0;
   const scale = v => log ? Math.log10(v) : v;
-  let lo = scale(series.min), hi = scale(series.max);
+  let lo = scale(least), hi = scale(most);
   if (!(hi > lo)) { const pad = Math.abs(lo) / 2 || 1; lo -= pad; hi += pad; }
-  else { const pad = (hi - lo) * 0.06; lo = !log && series.min >= 0 ? Math.max(0, lo - pad) : lo - pad; hi += pad; }
-  const axis = metricAxis(series);
-  const x = at => left + (axis.time || n > 1 ? at / axis.span : 0.5) * pw;
+  else { const pad = (hi - lo) * 0.06; lo = !log && least >= 0 ? Math.max(0, lo - pad) : lo - pad; hi += pad; }
+  const axis = metricAxis(series), points = Math.max(series.steps, chart.other ? chart.other.steps : 0);
+  const span = Math.max(axis.span, chart.other ? metricAxis(chart.other).span : 0);
+  const x = at => left + (axis.time || points > 1 ? at / span : 0.5) * pw;
   const y = v => top + (1 - (scale(v) - lo) / (hi - lo)) * ph;
   g.font = `11px ${cssVar('--sans')}`;
   g.textBaseline = 'middle';
   g.lineWidth = 1;
+  g.textBaseline = 'top';
+  g.textAlign = 'center';
+  g.fillStyle = cssVar('--text-3');
+  // Step or time axis.
+  const every = axis.time ? niceStep(span, pw) : Math.max(1, Math.round(niceStep(span, pw)));
+  for (let at = axis.time ? every : 0; at <= span; at += every)
+    g.fillText(axis.time ? fmtUs(at) : at.toLocaleString(), x(at), top + ph + 7);
+  g.textAlign = 'right';
+  g.fillText(axis.time ? 'time' : 'step', left - 8, top + ph + 7);
+  if (!drawn.length) return;
   // Value axis: gridlines with their values. A log axis marks powers of ten,
   // and 2 and 5 times them when few powers are in view.
   let ticks;
@@ -2575,7 +2615,7 @@ function drawMetric(chart) {
     for (let p = Math.floor(lo); p <= Math.ceil(hi); p++)
       for (const m of dense ? [1, 2, 5] : [1]) if (p + Math.log10(m) >= lo && p + Math.log10(m) <= hi) ticks.push(m * Math.pow(10, p));
   } else ticks = metricTicks(lo, hi, ph);
-  g.textAlign = 'right';
+  g.textBaseline = 'middle';
   for (const v of ticks) {
     const py = Math.round(y(v)) + 0.5;
     g.strokeStyle = cssVar('--grid');
@@ -2583,95 +2623,283 @@ function drawMetric(chart) {
     g.fillStyle = cssVar('--text-3');
     g.fillText(fmtMetric(v), left - 8, py);
   }
-  // Step or time axis.
-  g.textBaseline = 'top';
-  g.textAlign = 'center';
-  g.fillStyle = cssVar('--text-3');
-  const every = axis.time ? niceStep(axis.span, pw) : Math.max(1, Math.round(niceStep(axis.span, pw)));
-  for (let at = axis.time ? every : 0; at <= axis.span; at += every)
-    g.fillText(axis.time ? fmtUs(at) : at.toLocaleString(), x(at), top + ph + 7);
-  g.textAlign = 'right';
-  g.fillText(axis.time ? 'time' : 'step', left - 8, top + ph + 7);
-  if (!n || series.minAt < 0) return;
-  const color = cssVar('--s1');
-  g.strokeStyle = color;
-  g.fillStyle = color;
-  g.lineWidth = 2;
-  g.lineJoin = g.lineCap = 'round';
   const columns = Math.max(1, Math.floor(pw));
-  if (series.stride === 1 && buckets.length <= columns) {
-    // Every step, with a gap where a value was not finite.
-    let open = false;
-    g.beginPath();
-    buckets.forEach((bucket, i) => {
-      if (bucket.mean == null) { open = false; return; }
-      if (open) g.lineTo(x(axis.at(i)), y(bucket.mean)); else g.moveTo(x(axis.at(i)), y(bucket.mean));
-      open = true;
-    });
-    g.stroke();
-    const finite = buckets.filter(bucket => bucket.mean != null);
-    if (finite.length === 1) { g.beginPath(); g.arc(x(axis.at(buckets.indexOf(finite[0]))), y(finite[0].mean), 4, 0, 7); g.fill(); }
-  } else {
+  const plot = (one, color, band) => {
+    const where = metricAxis(one), buckets = one.buckets;
+    g.strokeStyle = color;
+    g.fillStyle = color;
+    g.lineWidth = 2;
+    g.lineJoin = g.lineCap = 'round';
+    if (one.stride === 1 && buckets.length <= columns) {
+      // Every step, with a gap where a value was not finite.
+      let open = false;
+      g.beginPath();
+      buckets.forEach((bucket, i) => {
+        if (bucket.mean == null) { open = false; return; }
+        if (open) g.lineTo(x(where.at(i)), y(bucket.mean)); else g.moveTo(x(where.at(i)), y(bucket.mean));
+        open = true;
+      });
+      g.stroke();
+      const finite = buckets.filter(bucket => bucket.mean != null);
+      if (finite.length === 1) { g.beginPath(); g.arc(x(where.at(buckets.indexOf(finite[0]))), y(finite[0].mean), 4, 0, 7); g.fill(); }
+      return;
+    }
     // More steps than pixels, or buckets of several steps: per pixel column,
     // a band from the lowest to the highest value and a line through the mean.
     const cols = Array.from({ length: columns }, () => null);
     buckets.forEach((bucket, i) => {
       if (bucket.mean == null) return;
-      const c = Math.min(columns - 1, Math.floor((x(axis.at(i)) - left) / pw * columns));
+      const c = Math.min(columns - 1, Math.floor((x(where.at(i)) - left) / pw * columns));
       const col = cols[c] || (cols[c] = { min: Infinity, max: -Infinity, sum: 0, count: 0 });
       col.min = Math.min(col.min, bucket.lo); col.max = Math.max(col.max, bucket.hi);
       col.sum += scale(bucket.mean); col.count++;
     });
     const filled = cols.map((col, c) => col && { ...col, px: left + (c + 0.5) * pw / columns }).filter(Boolean);
     const yScaled = v => top + (1 - (v - lo) / (hi - lo)) * ph;
-    // Buckets wider than a pixel leave empty columns, so the band joins the
-    // filled ones instead of standing as separate bars.
-    g.globalAlpha = 0.22;
-    g.beginPath();
-    filled.forEach((col, i) => { if (i) g.lineTo(col.px, y(col.max)); else g.moveTo(col.px, y(col.max)); });
-    for (let i = filled.length - 1; i >= 0; i--) g.lineTo(filled[i].px, y(filled[i].min));
-    g.closePath(); g.fill();
-    g.globalAlpha = 1;
+    if (band) {
+      // Buckets wider than a pixel leave empty columns, so the band joins the
+      // filled ones instead of standing as separate bars.
+      g.globalAlpha = 0.22;
+      g.beginPath();
+      filled.forEach((col, i) => { if (i) g.lineTo(col.px, y(col.max)); else g.moveTo(col.px, y(col.max)); });
+      for (let i = filled.length - 1; i >= 0; i--) g.lineTo(filled[i].px, y(filled[i].min));
+      g.closePath(); g.fill();
+      g.globalAlpha = 1;
+    }
     g.beginPath();
     filled.forEach((col, i) => { if (i) g.lineTo(col.px, yScaled(col.sum / col.count)); else g.moveTo(col.px, yScaled(col.sum / col.count)); });
     g.stroke();
-  }
+  };
+  // Two bands would hide each other, so a comparison draws lines only.
+  if (chart.other && chart.other.minAt >= 0) plot(chart.other, cssVar('--s2'), false);
+  if (series.minAt >= 0) plot(series, cssVar('--s1'), !chart.other);
   if (chart.hover == null) return;
-  // The crosshair marks the hovered bucket; the dot marks its value.
-  const hovered = buckets[chart.hover], where = hovered ? x(axis.at(chart.hover)) : left;
-  const hx = Math.round(where) + 0.5, value = hovered ? hovered.mean : null;
+  // The crosshair marks the hovered place; a dot marks each run's value there.
+  const hx = Math.round(x(chart.hover.at)) + 0.5;
   g.lineWidth = 1;
   g.strokeStyle = cssVar('--axis');
   g.beginPath(); g.moveTo(hx, top); g.lineTo(hx, top + ph); g.stroke();
-  if (value == null) return;
-  g.fillStyle = cssVar('--surface-1');
-  g.beginPath(); g.arc(where, y(value), 6, 0, 7); g.fill();
-  g.fillStyle = color;
-  g.beginPath(); g.arc(where, y(value), 4, 0, 7); g.fill();
+  for (const [bucket, color] of [[chart.hover.theirs, cssVar('--s2')], [chart.hover.mine, cssVar('--s1')]]) {
+    if (!bucket || bucket.mean == null) continue;
+    g.fillStyle = cssVar('--surface-1');
+    g.beginPath(); g.arc(x(chart.hover.at), y(bucket.mean), 6, 0, 7); g.fill();
+    g.fillStyle = color;
+    g.beginPath(); g.arc(x(chart.hover.at), y(bucket.mean), 4, 0, 7); g.fill();
+  }
+}
+
+// The bucket of a metric at a place along its axis: the one holding that
+// step, or for a system sample the one nearest that time.
+function bucketAt(series, at) {
+  const buckets = series.buckets;
+  if (!buckets.length) return -1;
+  if (series.kind !== 'sample') { const slot = Math.floor(Math.round(at) / series.stride); return slot < buckets.length ? slot : -1; }
+  let slot = 0;
+  for (let i = 1; i < buckets.length; i++) if (Math.abs(buckets[i].ts - at) < Math.abs(buckets[slot].ts - at)) slot = i;
+  return slot;
 }
 
 function hoverMetric(chart, e) {
-  const { series } = chart, n = series.steps, buckets = series.buckets;
-  if (!buckets.length) return;
+  const { series } = chart, theirs = chart.other;
   const rect = chart.canvas.getBoundingClientRect(), axis = metricAxis(series);
+  const span = Math.max(axis.span, theirs ? metricAxis(theirs).span : 0);
   const pw = rect.width - METRIC_PAD.left - METRIC_PAD.right;
-  const at = Math.max(0, Math.min(1, (e.clientX - rect.left - METRIC_PAD.left) / pw)) * axis.span;
-  // The bucket under the pointer: the one holding that step, or the sample nearest that time.
-  let slot = Math.min(buckets.length - 1, Math.floor(Math.round(at) / series.stride));
-  if (axis.time) {
-    slot = 0;
-    for (let i = 1; i < buckets.length; i++) if (Math.abs(buckets[i].ts - at) < Math.abs(buckets[slot].ts - at)) slot = i;
-  }
-  chart.hover = slot;
+  const pointed = Math.max(0, Math.min(1, (e.clientX - rect.left - METRIC_PAD.left) / pw)) * span;
+  let slot = bucketAt(series, pointed);
+  const there = theirs ? bucketAt(theirs, pointed) : -1;
+  if (slot < 0 && there < 0) return;
+  // The crosshair sits on this run's bucket, or on the pointer past its end.
+  const at = slot >= 0 ? axis.at(slot) : pointed;
+  chart.hover = { at, mine: series.buckets[slot], theirs: theirs && theirs.buckets[there] };
   drawMetric(chart);
-  const bucket = buckets[slot], first = slot * series.stride, last = Math.min(n, first + series.stride) - 1;
-  const lines = [h('div', { class: 'big', text: fmtMetric(bucket.mean) }), h('div', { text: series.name })];
-  if (axis.time) lines.push(h('div', { class: 'muted', text: `${series.stride > 1 ? `mean of ${last - first + 1} samples from` : 'at'} ${fmtUs(bucket.ts)}` }));
-  else if (series.stride === 1) lines.push(h('div', { class: 'muted', text: `step ${first.toLocaleString()} · at ${fmtUs(bucket.ts)}` }));
-  else lines.push(h('div', { class: 'muted', text: `${series.kind === 'rate' ? 'over' : 'mean of'} steps ${first.toLocaleString()} to ${last.toLocaleString()} · from ${fmtUs(bucket.ts)}` }));
-  // A bucket of several steps has a range under its mean.
-  if (series.stride > 1 && bucket.mean != null) lines.push(h('div', { class: 'muted', text: `lowest ${fmtMetric(bucket.lo)} · highest ${fmtMetric(bucket.hi)}` }));
+  const lines = [];
+  const say = (one, index, label) => {
+    const bucket = one.buckets[index], n = one.steps;
+    if (!bucket) return;
+    const first = index * one.stride, last = Math.min(n, first + one.stride) - 1;
+    lines.push(h('div', { class: 'big', text: fmtMetric(bucket.mean) }), h('div', { text: label }));
+    if (one.kind === 'sample') lines.push(h('div', { class: 'muted', text: `${one.stride > 1 ? `mean of ${last - first + 1} samples from` : 'at'} ${fmtUs(bucket.ts)}` }));
+    else if (one.stride === 1) lines.push(h('div', { class: 'muted', text: `step ${first.toLocaleString()} · at ${fmtUs(bucket.ts)}` }));
+    else lines.push(h('div', { class: 'muted', text: `${one.kind === 'rate' ? 'over' : 'mean of'} steps ${first.toLocaleString()} to ${last.toLocaleString()} · from ${fmtUs(bucket.ts)}` }));
+    // A bucket of several steps has a range under its mean.
+    if (one.stride > 1 && bucket.mean != null) lines.push(h('div', { class: 'muted', text: `lowest ${fmtMetric(bucket.lo)} · highest ${fmtMetric(bucket.hi)}` }));
+  };
+  say(series, slot, theirs ? `${series.name} · this run` : series.name);
+  if (theirs) say(theirs, there, `${theirs.name} · other run`);
   showTip(lines, e);
+}
+
+// ---------------------------------------------------------------- compare
+// The other run of a comparison, prepared like T, and what to call it.
+const other = { trace: null, name: '', charts: [] };
+
+const compareKey = k => [k.path, k.summary || k.title, k.backend, shapeText(k.shape)].join('\u001f');
+
+// Pairs each kernel of this run with its counterpart in the other: the same
+// path, title (or what a stage computes), backend and shape, taken in order
+// when several share them. A kernel only one run has is paired with null.
+function matchKernels(mine, theirs) {
+  const waiting = new Map();
+  for (const k of theirs) if (!k.derived) {
+    if (!waiting.has(compareKey(k))) waiting.set(compareKey(k), []);
+    waiting.get(compareKey(k)).push(k);
+  }
+  const pairs = [];
+  for (const k of mine) if (!k.derived) pairs.push([k, (waiting.get(compareKey(k)) || []).shift() || null]);
+  for (const left of waiting.values()) for (const k of left) pairs.push([null, k]);
+  return pairs;
+}
+
+// A kernel's generated source and its schedule, as text that stays the same
+// when only the numbers of its stages change.
+function sourceOf(k) {
+  const code = k.steps.find(st => st.kind === 'code');
+  return code ? code.source.replace(/_stage_\d+/g, '_stage_N') : '';
+}
+function scheduleOf(k) {
+  const sched = k.steps.find(st => st.kind === 'schedule');
+  return sched ? sched.stages.map(row => [row.summary, row.schedule, row.block, row.chunk, row.reason].filter(v => v != null && v !== '').join(' · ')) : [];
+}
+
+// A line diff cut down to its changes: each changed stretch with `context`
+// lines around it, and ['…', n] where n unchanged lines are left out.
+function diffHunks(a, b, context = 2) {
+  const lines = [], keep = [];
+  // Within a changed stretch, the lines taken out come before the ones put in.
+  let added = [];
+  for (const line of [...lineDiff(a, b), [' ', null]]) {
+    if (line[0] === '+') { added.push(line); continue; }
+    if (line[0] === ' ') { lines.push(...added); added = []; }
+    if (line[1] !== null) lines.push(line);
+  }
+  lines.forEach(() => keep.push(false));
+  lines.forEach(([tag], i) => {
+    if (tag !== ' ') for (let j = Math.max(0, i - context); j <= Math.min(lines.length - 1, i + context); j++) keep[j] = true;
+  });
+  const out = [];
+  let skipped = 0;
+  lines.forEach((line, i) => {
+    if (!keep[i]) { skipped++; return; }
+    if (skipped) out.push(['…', skipped]);
+    skipped = 0;
+    out.push(line);
+  });
+  if (skipped) out.push(['…', skipped]);
+  return out;
+}
+
+// How this run's value compares with the other's: "▼ 12.3%" when it is lower.
+function changeText(mine, theirs) {
+  if (!(theirs > 0) || mine == null) return '–';
+  const percent = (mine - theirs) / theirs * 100;
+  return Math.abs(percent) < 0.05 ? 'same' : `${percent < 0 ? '▼' : '▲'} ${Math.abs(percent).toFixed(1)}%`;
+}
+
+function diffBox(label, a, b) {
+  const box = h('div', { class: 'diff' }, h('div', { class: 'lbl', text: label }));
+  // The diff's table grows with the product of the two lengths.
+  if (a.length * b.length > 4e6) return box.append(h('div', { text: `Too long to line up: ${a.length} and ${b.length} lines.` })), box;
+  for (const [tag, text] of diffHunks(a, b))
+    box.append(tag === '…' ? h('div', { class: 'gap', text: `  ⋯ ${plural(text, 'unchanged line')}` })
+      : h('div', { class: tag === '+' ? 'add' : tag === '-' ? 'del' : null, text: `${tag} ${text}` }));
+  return box;
+}
+
+function setOther(trace, name) {
+  other.trace = trace;
+  other.name = name;
+  $('#tab-compare').hidden = !trace;
+  switchTab(trace ? 'compare' : 'kernels');
+}
+
+function renderCompare() {
+  const box = $('#compare-body'), B = other.trace;
+  box.replaceChildren();
+  if (!B) return;
+  box.append(h('div', { class: 'compare-head' }, h('span', { class: 'key', text: 'this run' }),
+    h('span', { class: 'key other', text: `other run: ${other.name}` }),
+    h('span', { text: 'Changes are this run against the other: ▼ is lower, ▲ is higher.' }),
+    h('button', { class: 'btn small', text: 'Scale: ' + (metrics.log ? 'log' : 'linear'), title: 'Switch the charts\' value axis between linear and logarithmic',
+      onclick: () => { metrics.log = !metrics.log; renderCompare(); } }),
+    h('button', { class: 'btn small', text: 'Stop comparing', onclick: () => setOther(null, '') })));
+
+  // What the two runs were: every fact either has, the ones that differ first in weight.
+  const facts = [new Map(runFacts(T, live.state)), new Map(runFacts(B, 'done'))];
+  for (const [i, trace] of [T, B].entries()) {
+    for (const [name, value] of Object.entries(trace.run && trace.run.params || {})) facts[i].set(`setting: ${name}`, value);
+    facts[i].set('Kernels', trace.recorded.toLocaleString());
+    facts[i].set('Events', trace.event_count.toLocaleString());
+  }
+  const labels = [...new Set([...facts[0].keys(), ...facts[1].keys()])].filter(label => label !== 'Started');
+  box.append(h('div', { class: 'compare-card' }, h('h3', { text: 'The two runs' }),
+    table(['', 'This run', 'Other run'], labels.map(label => {
+      const [mine, theirs] = facts.map(f => f.get(label) ?? '–');
+      return h('tr', { class: mine === theirs ? 'same' : null }, h('td', { class: 'what', text: label }), h('td', { text: mine }), h('td', { text: theirs }));
+    }))));
+
+  // Times, from each run's rollups.
+  const sum = (trace, cat) => trace.rollups.reduce((a, r) => a + (r.cat === cat ? r.total : 0), 0);
+  const times = [['Run time', 'run'], ['Compile time', 'compile'], ['Codegen time', 'codegen']].map(([label, cat]) => [label, sum(T, cat), sum(B, cat)]);
+  box.append(h('div', { class: 'tiles', style: 'padding:12px 0 0' }, times.map(([label, mine, theirs]) =>
+    h('div', { class: 'tile' }, h('div', { class: 'label', text: label }), h('div', { class: 'value', text: fmtUs(mine) }),
+      h('div', { class: 'label', text: `other ${fmtUs(theirs)} · ${changeText(mine, theirs)}` })))));
+
+  // Each metric both runs have, on one chart.
+  other.charts = [];
+  for (const series of T.series) {
+    const theirs = B.series.find(s => s.name === series.name && s.kind === series.kind);
+    if (!theirs) continue;
+    const canvas = h('canvas', { role: 'img', 'aria-label': `${series.name} of both runs` });
+    const chart = { series, other: theirs, canvas, hover: null };
+    canvas.addEventListener('pointermove', e => hoverMetric(chart, e));
+    canvas.addEventListener('pointerleave', () => { chart.hover = null; hideTip(); drawMetric(chart); });
+    chart.card = h('div', { class: 'metric-card' }, h('div', { class: 'name', text: series.name }),
+      h('div', { class: 'value', text: fmtMetric(series.last) }),
+      h('div', { class: 'sub', text: `other ${fmtMetric(theirs.last)} · ${changeText(series.last, theirs.last)} · ${plural(series.steps, 'step')} and ${theirs.steps.toLocaleString()}` }), canvas);
+    other.charts.push(chart);
+  }
+  if (other.charts.length) box.append(h('div', { class: 'metric-grid', style: 'margin-top:12px' }, other.charts.map(c => c.card)));
+
+  // Kernels side by side, the largest change in total run time first.
+  const pairs = matchKernels(T.kernels, B.kernels);
+  const both = pairs.filter(([a, b]) => a && b);
+  const timed = both.filter(([a, b]) => a.runCount || b.runCount).sort((p, q) => Math.abs(q[0].runTotal - q[1].runTotal) - Math.abs(p[0].runTotal - p[1].runTotal));
+  const changed = both.map(([a, b]) => {
+    const code = [sourceOf(a), sourceOf(b)], schedule = [scheduleOf(a), scheduleOf(b)];
+    return { a, b, code: code[0] !== code[1] && code, schedule: schedule[0].join('\n') !== schedule[1].join('\n') && schedule };
+  }).filter(c => c.code || c.schedule);
+  const flags = new Map(changed.map(c => [c.a, [c.schedule && 'schedule', c.code && 'code'].filter(Boolean)]));
+  const num = text => h('td', { class: 'num', text });
+  const kernelCell = k => h('td', {}, h('button', { class: 'link', text: `#${k.id} ${k.title}`, title: k.path || k.name, onclick: () => openKernel(k) }),
+    (flags.get(k) || []).map(flag => h('span', { class: 'flag', text: `${flag} changed` })));
+  box.append(h('div', { class: 'compare-card' }, h('h3', { text: 'Kernels by change in run time' }),
+    timed.length ? table(['Kernel', { label: 'Runs', num: true }, { label: 'Other', num: true }, { label: 'Mean', num: true }, { label: 'Other', num: true }, { label: 'Change', num: true },
+      { label: 'Total', num: true }, { label: 'Other', num: true }, { label: 'Change', num: true }],
+      timed.slice(0, 200).map(([a, b]) => h('tr', {}, kernelCell(a), num(a.runCount.toLocaleString()), num(b.runCount.toLocaleString()),
+        num(a.runCount ? fmtUs(a.runMean) : '–'), num(b.runCount ? fmtUs(b.runMean) : '–'), h('td', { class: 'num change', text: changeText(a.runCount ? a.runMean : null, b.runMean) }),
+        num(fmtUs(a.runTotal)), num(fmtUs(b.runTotal)), h('td', { class: 'num change', text: changeText(a.runTotal, b.runTotal) }))))
+      : h('p', { class: 'para', text: 'Neither run timed a kernel that the other has.' }),
+    timed.length > 200 ? h('p', { class: 'para', text: `The 200 largest changes of ${timed.length}.` }) : null));
+
+  // What the compiler did differently.
+  const only = [pairs.filter(([a, b]) => a && !b).map(([a]) => a), pairs.filter(([a, b]) => !a && b).map(([, b]) => b)];
+  const card = h('div', { class: 'compare-card' }, h('h3', { text: 'Schedules and generated code' }),
+    h('p', { class: 'para', text: changed.length ? `${plural(changed.length, 'kernel')} of ${both.length} in both runs changed. Lines marked - are the other run's, + this run's.`
+      : `The ${plural(both.length, 'kernel')} in both runs have the same schedules and generated code.` }));
+  for (const c of changed.slice(0, 100)) {
+    const body = h('div');
+    card.append(h('details', { ontoggle: e => {
+      // Diffs are worked out when opened: a run can have hundreds.
+      if (!e.target.open || body.childNodes.length) return;
+      if (c.schedule) body.append(diffBox('Schedule: each stage and how it runs', c.schedule[1], c.schedule[0]));
+      if (c.code) body.append(diffBox('Generated source', c.code[1].split('\n'), c.code[0].split('\n')));
+    } }, h('summary', {}, `#${c.a.id} ${c.a.title}`, [c.schedule && 'schedule', c.code && 'code'].filter(Boolean).map(flag => h('span', { class: 'flag', text: `${flag} changed` }))), body));
+  }
+  if (changed.length > 100) card.append(h('p', { class: 'para', text: `The first 100 of ${changed.length}.` }));
+  for (const [label, list] of [['Only in this run', only[0]], ['Only in the other run', only[1]]])
+    if (list.length) card.append(h('h3', { text: `${label} (${list.length})` }), h('p', { class: 'para', text: list.slice(0, 40).map(k => `#${k.id} ${k.title}`).join(', ') + (list.length > 40 ? ', …' : '') }));
+  box.append(card);
+  other.charts.forEach(drawMetric);
 }
 
 function switchTab(tab) {
@@ -2679,13 +2907,16 @@ function switchTab(tab) {
   $('#tab-metrics').hidden = !T.series.length;
   if (tab === 'metrics' && !T.series.length) tab = 'kernels';
   S.tab = tab;
-  for (const name of ['kernels', 'profiler', 'metrics']) {
+  $('#tab-compare').hidden = !other.trace;
+  if (tab === 'compare' && !other.trace) tab = 'kernels';
+  for (const name of ['kernels', 'profiler', 'metrics', 'compare']) {
     $('#tab-' + name).setAttribute('aria-selected', tab === name);
     $(`#${name}-view`).hidden = tab !== name;
   }
   hideTip();
   if (tab === 'profiler') renderProfiler();
   else if (tab === 'metrics') renderMetrics();
+  else if (tab === 'compare') renderCompare();
   else if (graph.needsFit && graph.ctx && graph.ctx.svg.isConnected) requestAnimationFrame(() => graph.fit(true));
   writeHash();
 }
@@ -2700,6 +2931,7 @@ function applyTheme() {
   $('#theme').textContent = 'Theme: ' + themePref;
   if (S.tab === 'profiler') drawTimeline();
   if (S.tab === 'metrics') metrics.charts.forEach(drawMetric);
+  if (S.tab === 'compare') other.charts.forEach(drawMetric);
 }
 media.addEventListener('change', applyTheme);
 
@@ -2824,6 +3056,7 @@ function refreshLive() {
   $('#run-info').hidden = !T.run;
   if (S.tab === 'profiler') renderProfiler();
   else if (S.tab === 'metrics') renderMetrics();
+  else if (S.tab === 'compare') renderCompare();
 }
 
 async function pollLive() {
@@ -2852,12 +3085,19 @@ async function pollLive() {
 }
 
 function openFile(file) {
-  file.text().then(text => { load(parseTraceText(text)); live.state = live.raw = null; showSource('file', file.name); }).catch(err => alert('Could not read ' + file.name + ': ' + err.message));
+  file.text().then(text => { load(traceOf(parseTraceText(text))); live.state = live.raw = null; showSource('file', file.name); }).catch(err => alert('Could not read ' + file.name + ': ' + err.message));
+}
+
+// Loads the other run of a comparison from a file.
+function compareFile(file) {
+  file.text().then(text => setOther(prepare(traceOf(parseTraceText(text))), file.name)).catch(err => alert('Could not read ' + file.name + ': ' + err.message));
 }
 
 $('#tab-kernels').addEventListener('click', () => switchTab('kernels'));
 $('#tab-profiler').addEventListener('click', () => switchTab('profiler'));
 $('#tab-metrics').addEventListener('click', () => switchTab('metrics'));
+$('#tab-compare').addEventListener('click', () => switchTab('compare'));
+$('#compare-file').addEventListener('change', e => { if (e.target.files[0]) compareFile(e.target.files[0]); e.target.value = ''; });
 $('#metrics-scale').addEventListener('click', () => { metrics.log = !metrics.log; renderMetrics(); });
 for (const view of ['hotspots', 'timeline'])
   $('#view-' + view).addEventListener('click', () => { prof.view = view; hideTip(); renderProfiler(); writeHash(); });
@@ -2887,6 +3127,7 @@ addEventListener('drop', e => {
 addEventListener('resize', () => {
   if (S.tab === 'profiler') drawTimeline();
   if (S.tab === 'metrics') metrics.charts.forEach(drawMetric);
+  if (S.tab === 'compare') other.charts.forEach(drawMetric);
 });
 
 addEventListener('keydown', e => {
@@ -2902,7 +3143,8 @@ addEventListener('keydown', e => {
   if (k === '1') return switchTab('kernels');
   if (k === '2') return switchTab('profiler');
   if (k === '3') return switchTab('metrics');
-  if (S.tab === 'metrics') return;
+  if (k === '4') return switchTab('compare');
+  if (S.tab === 'metrics' || S.tab === 'compare') return;
   if (S.tab === 'profiler') {
     if (prof.view !== 'timeline') return;
     const width = $('#timeline').clientWidth;
@@ -2935,7 +3177,12 @@ try {
 } catch (err) { console.error(err); }
 if (embedded && embedded.chunks) {
   // A relay's page: the run's chunks so far, at a path that ends in its code.
-  live.code = (location.pathname.match(/([2-9A-Z]{4}-[2-9A-Z]{4})$/) || [])[1] || '';
+  // Its compare page names two runs, ?a= for this one and ?b= for the other.
+  const asked = new URLSearchParams(location.search);
+  const comparing = /\/compare$/.test(location.pathname) && asked.get('a') && asked.get('b');
+  live.code = comparing ? asked.get('a') : (location.pathname.match(/([2-9A-Z]{4}-[2-9A-Z]{4})$/) || [])[1] || '';
+  if (comparing) fetch(`${asked.get('b')}/chunks?from=0`, { cache: 'no-store' }).then(response => response.json())
+    .then(page => setOther(prepare(traceOf(page)), asked.get('b'))).catch(err => console.error(err));
   live.count = embedded.next ?? embedded.chunks.length;
   live.state = embedded.state;
   live.raw = embedded.chunks.reduce(mergeChunk, { kernels: [], events: [] });
