@@ -2,7 +2,7 @@
 // Usage: intellect_viz_tests --out DIR [--work-root DIR --cc CC]
 //        intellect_viz_tests --exit-serve   (run with VIZ=1)
 //        intellect_viz_tests --serve        (calls viz::serve())
-//        intellect_viz_tests --live GATE    (run with VIZ=1 and VIZ_RELAY)
+//        intellect_viz_tests --live GATE [EVERY]   (run with VIZ=1 and VIZ_RELAY)
 // With --cc it also compiles and runs a kernel, so the trace has run events.
 #include "intellect.hpp"
 #include "compiler/program_plan.hpp"
@@ -63,15 +63,25 @@ int main(int argc, char **argv) {
     return viz::enabled() ? 0 : 1;
   }
   // A live run: one kernel, then a second once the file GATE exists, so the
-  // test can look at the relay while the run is still going.
-  if (argc == 3 && std::string(argv[1]) == "--live") {
+  // test can look at the relay while the run is still going. With EVERY, the
+  // run sends a checkpoint after that many chunks, and stays until GATE.end
+  // exists, so the test can wait for one.
+  if ((argc == 3 || argc == 4) && std::string(argv[1]) == "--live") {
+    auto wait_for = [](const fs::path &gate) {
+      for (int i = 0; i < 1200 && !fs::exists(gate); i++)
+        std::this_thread::sleep_for(std::chrono::milliseconds(50));
+      return fs::exists(gate);
+    };
+    if (argc == 4)
+      viz::checkpoint_every(static_cast<size_t>(std::stoul(argv[3])));
     generate(two_const_folds());
     viz::metric("progress", 1);
-    for (int i = 0; i < 1200 && !fs::exists(argv[2]); i++)
-      std::this_thread::sleep_for(std::chrono::milliseconds(50));
+    bool opened = wait_for(argv[2]);
     generate(two_const_folds());
     viz::metric("progress", 2);
-    return viz::enabled() && fs::exists(argv[2]) ? 0 : 1;
+    if (argc == 4)
+      opened = wait_for(std::string(argv[2]) + ".end") && opened;
+    return viz::enabled() && opened ? 0 : 1;
   }
   if (argc == 2 && std::string(argv[1]) == "--serve") {
     viz::enable();

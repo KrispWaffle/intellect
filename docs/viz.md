@@ -131,6 +131,11 @@ same code and link.
   that changed. Recording waits while that is written, so a send that takes long
   makes the next one wait longer, up to 30 seconds. A large trace is redrawn
   less often in the browser.
+- **Space on the relay:** the changed summaries a long run keeps sending would
+  add up there, so every 300 sends (ten minutes or more) the program sends its
+  whole trace as a checkpoint and the relay drops what it held of the run
+  before. A run's space on the relay stays near a few times its trace's size
+  however long it lasts.
 
 The relay keeps runs on disk, so they are still there after it restarts.
 These options set where and for how long:

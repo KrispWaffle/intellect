@@ -1006,7 +1006,16 @@ struct Live {
   bool failed = false; // the relay refused; the whole trace uploads at exit
   bool warned = false;
   RunSummary summary;
-  std::deque<std::string> pending; // chunks the relay does not hold yet
+  // Chunks the relay does not hold yet, oldest first.
+  struct Chunk {
+    std::string json;
+    bool checkpoint = false;
+  };
+  std::deque<Chunk> pending;
+  // Chunks sent since the run began or since its last checkpoint. Each
+  // repeats the summaries that changed, so they add up on the relay until a
+  // checkpoint replaces them.
+  size_t since_checkpoint = 0;
   std::mutex mutex;
   std::condition_variable wake;
   bool stop = false;
@@ -1124,6 +1133,27 @@ struct State {
   bool browser = true;
   // VIZ=1 with VIZ_RELAY: the run streams there from its first second on.
   std::unique_ptr<Live> live;
+  // A live run sends a checkpoint after this many chunks: at two seconds or
+  // more a chunk, every ten minutes or so.
+  std::atomic<size_t> checkpoint_every{300};
+
+  // Marks everything as unknown to a live run's relay, so the next chunk is a
+  // checkpoint: the whole trace, telling a viewer to drop what it has.
+  void forget_sent() {
+    std::lock_guard lock(mutex);
+    cleared = true;
+    sent_events = 0;
+    profile_sent = profile.empty();
+    run_sent = false;
+    for (auto &kernel : kernels)
+      kernel->sent = false;
+    for (Series &r : series) {
+      r.dirty = true;
+      r.first_unsent = 0;
+    }
+    for (Metric &m : metrics)
+      m.first_unsent = 0;
+  }
 
   State() {
     const char *flag = std::getenv("VIZ");
@@ -1636,12 +1666,15 @@ void announce(std::string_view how, const std::string &what, const std::string &
 void send_pending(Live &live) {
   while (!live.pending.empty()) {
     if (!live.open) {
-      live.run = relay_begin(live.base, live.pending.front(), live.summary.json(), true);
+      live.run = relay_begin(live.base, live.pending.front().json, live.summary.json(), true);
       live.open = true;
       std::cerr << "viz: live at " << live.base << "/" << live.run.code << "\n     or enter "
                 << live.run.code << " at " << live.base << "/" << std::endl;
+      live.since_checkpoint = 0;
     } else {
-      relay_append(live.base, live.run, live.pending.front(), live.summary.json(), false);
+      relay_append(live.base, live.run, live.pending.front().json, live.summary.json(), false,
+                   live.pending.front().checkpoint);
+      live.since_checkpoint = live.pending.front().checkpoint ? 0 : live.since_checkpoint + 1;
     }
     live.pending.pop_front();
   }
@@ -1660,9 +1693,14 @@ void stream(State &s, Live &live) {
     }
     const auto started = steady_clock::now();
     try {
+      // Time for a checkpoint: the next chunk is the whole trace again.
+      const bool checkpoint = live.open && live.pending.empty() &&
+                              live.since_checkpoint >= s.checkpoint_every;
+      if (checkpoint)
+        s.forget_sent();
       if (std::string chunk = trace_json(s, true); !chunk.empty()) {
         live.summary.add(chunk);
-        live.pending.push_back(std::move(chunk));
+        live.pending.push_back({std::move(chunk), checkpoint});
       }
       if (!live.pending.empty()) {
         send_pending(live);
@@ -1701,7 +1739,7 @@ bool finish_live(State &s, const std::string &what) {
   try {
     if (std::string chunk = trace_json(s, true); !chunk.empty()) {
       live->summary.add(chunk);
-      live->pending.push_back(std::move(chunk));
+      live->pending.push_back({std::move(chunk)});
     }
     send_pending(*live);
     relay_append(live->base, live->run, {}, live->summary.json(), true);
@@ -1882,6 +1920,8 @@ void metric(std::string_view name, double value) {
   }
   s.metrics[found->second].add(ts, value);
 }
+
+void checkpoint_every(size_t chunks) { state().checkpoint_every = chunks; }
 
 void loss(std::string &series, double value) {
   if (!enabled())

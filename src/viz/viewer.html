@@ -2779,7 +2779,8 @@ async function pollLive() {
       const update = await response.json();
       const started = performance.now();
       for (const chunk of update.chunks) mergeChunk(live.raw, chunk);
-      live.count += update.chunks.length;
+      // After a checkpoint the relay's chunk numbers skip the ones it replaced.
+      live.count = update.next ?? live.count + update.chunks.length;
       live.state = update.state;
       if (update.chunks.length) refreshLive();
       took = performance.now() - started;
@@ -2878,7 +2879,7 @@ try {
 if (embedded && embedded.chunks) {
   // A relay's page: the run's chunks so far, at a path that ends in its code.
   live.code = (location.pathname.match(/([2-9A-Z]{4}-[2-9A-Z]{4})$/) || [])[1] || '';
-  live.count = embedded.chunks.length;
+  live.count = embedded.next ?? embedded.chunks.length;
   live.state = embedded.state;
   live.raw = embedded.chunks.reduce(mergeChunk, { kernels: [], events: [] });
   embedded = JSON.parse(JSON.stringify(live.raw));

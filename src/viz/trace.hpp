@@ -70,6 +70,9 @@ void profiled(std::vector<ProfileRow> rows);
 // flag check when tracing is off.
 void run_detail(std::string_view group, std::string_view key, std::string_view value);
 
+// For tests: a live run sends a checkpoint after this many chunks.
+void checkpoint_every(std::size_t chunks);
+
 // Records a training step's loss as a metric when tracing is on. series is
 // the step's own, initially empty: its first recorded call names its curve
 // "loss", or "loss 2" and so on when other steps already have one, so two
