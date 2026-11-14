@@ -168,8 +168,14 @@ struct CudaScatterChunks {
 };
 CudaScatterChunks cuda_scatter_chunks(const IOp &scatter);
 
+// Sees the planner's first partition, made before it fuses an epilogue or a
+// prologue into a matmul or a reduction: the values it would store then, in
+// graph order like the plan's stages. The plan stores fewer where stages
+// fused, and more where a value read again and again got a buffer.
+using PartitionObserver = std::function<void(const std::vector<IOpPtr> &unfused)>;
 KernelPlan plan_stages(const IOpPtr &root, genType backend,
-                       ScheduleMode mode = ScheduleMode::Default);
+                       ScheduleMode mode = ScheduleMode::Default,
+                       const PartitionObserver &observer = {});
 // Throws std::invalid_argument for a plan the backend cannot run, or that
 // reorders a sum (see reassociates) under SumOrder::Strict. An explicit plan
 // may reorder any sum, so that is the default.

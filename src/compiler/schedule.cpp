@@ -1153,12 +1153,15 @@ struct Partition {
 // its latest reduction in graph order, or all of them when none differs. The
 // graph is partitioned again until every stage passes; both sets only shrink.
 Partition select_partition(std::span<const IOpPtr> roots, const GraphInfo &graph,
-                           genType backend, ScheduleMode mode) {
+                           genType backend, ScheduleMode mode,
+                           const PartitionObserver &observer = {}) {
   const auto views = automatic_views(graph, backend, mode);
   auto reread = reread_pads(graph);
   if (backend == genType::WGSL)
     reread.merge(reread_values(graph));
   Partition result{partition(roots, graph.order, {}, {}, views), {}, {}, {}, views};
+  if (observer)
+    observer(result.stages);
   const auto fusions = ReductionPrologue::select(graph, result.stages, backend, mode, reread);
   auto prologues = fusions.prologues;
   std::unordered_map<const IOp *, size_t> position; // a row reduction's graph order
@@ -1570,12 +1573,13 @@ std::vector<IOpPtr> schedule_detail::partition_forest(
   return stages;
 }
 
-KernelPlan plan_stages(const IOpPtr &root, genType backend, ScheduleMode mode) {
+KernelPlan plan_stages(const IOpPtr &root, genType backend, ScheduleMode mode,
+                       const PartitionObserver &observer) {
   check_backend(backend);
   if (mode != ScheduleMode::Baseline && mode != ScheduleMode::Default)
     throw std::invalid_argument("unknown schedule mode");
   GraphInfo graph = validate_graph({&root, 1});
-  const auto selected = select_partition({&root, 1}, graph, backend, mode);
+  const auto selected = select_partition({&root, 1}, graph, backend, mode, observer);
   std::unordered_set<const IOp *> materialized;
   for (const auto &value : selected.stages)
     materialized.insert(value.get());

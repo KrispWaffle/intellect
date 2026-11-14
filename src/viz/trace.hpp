@@ -39,6 +39,9 @@ public:
   RewriteObserver rewrites();
   // Call after optimizing, so that its time is told from planning's.
   void optimized();
+  // For plan_stages of root. Empty when not tracing; valid while this trace
+  // and root are.
+  PartitionObserver partitions(const IOpPtr &root);
   void planned(const KernelPlan &plan);
   // Records the source and launches, and stamps kernel.viz_id.
   void finish(GeneratedKernel &kernel);

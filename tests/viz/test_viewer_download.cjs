@@ -94,12 +94,12 @@ const code = section('// -------------------------------------------------------
   section('// What the recorder noted about the run', 'function showRun') +
   section('const compareKey', 'function diffBox') + section('function lineDiff', 'function rewriteCard') +
   section('function previousGraph', '// What a rewrite changed') +
-  section('// The graph of a step as code', '// The code of a graph step for the details panel') +
+  section('// The graph of a step as code', '// Appends now') + section('// The stages of a partition or schedule step as code', '// A step') +
   section('// A line of the linearized IR as the viewer writes it', 'function visibleRoots') +
   section('// The plans a schedule search measured, once each', 'function renderSearch') +
   section('function load(trace)', 'function openFile') +
-  '\n({ load, downloadViewer, parseTraceText, mergeChunk, showSource, runFacts, matchKernels, sourceOf, scheduleOf, diffHunks, changeText, graphCode, baseGraph, codeHits, matchesFilter, searchPlans, searchBatches, S })';
-const { load, downloadViewer, parseTraceText, mergeChunk, showSource, runFacts, matchKernels, sourceOf, scheduleOf, diffHunks, changeText, graphCode, baseGraph, codeHits, matchesFilter, searchPlans, searchBatches, S } =
+  '\n({ load, downloadViewer, parseTraceText, mergeChunk, showSource, runFacts, matchKernels, sourceOf, scheduleOf, diffHunks, changeText, graphCode, baseGraph, stageCode, codeHits, matchesFilter, searchPlans, searchBatches, S })';
+const { load, downloadViewer, parseTraceText, mergeChunk, showSource, runFacts, matchKernels, sourceOf, scheduleOf, diffHunks, changeText, graphCode, baseGraph, stageCode, codeHits, matchesFilter, searchPlans, searchBatches, S } =
   vm.runInContext(code, context);
 
 async function download(expected) {
@@ -284,6 +284,19 @@ async function download(expected) {
   assert.deepEqual(passes.steps.map(st => passes.steps.indexOf(baseGraph(passes, st))), [-1, 0, 1, -1, -1, -1],
     'lowering is compared with the Tensor graph, a rewrite with the graph before it, and a rewrite without a snapshot or any other step with nothing');
   assert.equal(baseGraph({ steps: [passes.steps[1]] }, passes.steps[1]), null, 'a program stage has no Tensor graph to compare with');
+  // Stages as code: a stage is named by the value it stores, so the stage fusion left alone keeps its line.
+  const planned = { nodes: [
+    { op: 'ARRAY', shape: [8, 4], id: 1, src: [] }, { op: 'MATMUL', shape: [8, 2], id: 4, src: [0, 0] },
+    { op: 'ADD', shape: [8, 2], id: 5, src: [1, 0] }, { op: 'REDUCE', arg: 'Sum axes=[1]', shape: [8], id: 6, src: [2] }] };
+  const unfused = { kind: 'partition', nodes: [0, 1, 2, 3], stages: [
+    { index: 0, value: 1, nodes: [1] }, { index: 1, value: 2, nodes: [2] }, { index: 2, value: 3, nodes: [3] }] };
+  const fused = { kind: 'schedule', nodes: [0, 1, 2, 3], stages: [
+    { index: 0, value: 2, nodes: [2, 1], buffer: 1 }, { index: 1, value: 3, nodes: [3], buffer: 2 }, { index: 2, value: -1, nodes: [] }] };
+  const stageLines = step => JSON.parse(JSON.stringify(stageCode(planned, step))).map(line => line.text.replace(/ +\/\//, ' //'));
+  assert.deepEqual(stageLines(unfused), ['%4 = STAGE(MATMUL %4) // [8,2]', '%5 = STAGE(ADD %5) // [8,2]', '%6 = STAGE(REDUCE %6) // [8]']);
+  assert.deepEqual(stageLines(fused), ['%5 = STAGE(MATMUL %4, ADD %5) // [8,2]', '%6 = STAGE(REDUCE %6) // [8]'],
+    'a fused stage lists its nodes in graph order; the stage after it has another number and the same line; a stage without a value has none');
+  assert.deepEqual(stageCode(planned, fused).map(line => line.value), [2, 3], 'a line carries the node its stage stores');
   // Comparing two runs: kernels pair by path, what they compute, backend and shape, in order.
   const entry = (id, title, shape, extra = {}) => ({ id, title, path: 'train', backend: 'C', shape, steps: [], ...extra });
   const mine = [entry(1, 'matmul', [4, 4]), entry(2, 'matmul', [4, 4]), entry(3, 'add', [4]), entry(9, 'S0 x', [1], { derived: true }),

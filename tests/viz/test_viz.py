@@ -86,6 +86,17 @@ def validate_kernel(k):
             for change in st.get("changes", []):
                 check(change["rule"] and change["node"] in tensors and change["into"] in set(st["nodes"]),
                       f"{where}: {change} names a Tensor and the node it lowered to")
+        if st["kind"] == "partition":
+            listed = set(st["nodes"])
+            for stage in st["stages"]:
+                check(set(stage["nodes"]) <= listed, f"{where}: stage {stage['index']} nodes in graph")
+                check(stage["value"] in stage["nodes"], f"{where}: stage {stage['index']} computes its value")
+            sched = next((s for s in k["steps"] if s["kind"] == "schedule"), None)
+            check(sched is not None and (st["root"], st["nodes"]) == (sched["root"], sched["nodes"]),
+                  f"{where}: the partition and the schedule are of one graph")
+            # Every node some stage computes, before fusion as after it.
+            computed = lambda step: set().union(*(set(stage["nodes"]) for stage in step["stages"]))
+            check(sched is not None and computed(st) == computed(sched), f"{where}: fusion moves nodes between stages and loses none")
         if st["kind"] == "schedule":
             listed = set(st["nodes"])
             for stage in st["stages"]:
@@ -340,7 +351,7 @@ def main():
         k = traced[0]
         names = [s["name"] for s in k["steps"]]
         check(names == ["tensor graph", "lowered", "const_fold", "const_fold",
-                        "schedule", "stage graph", "linearized IR", "C source"],
+                        "partition", "schedule", "stage graph", "linearized IR", "C source"],
               f"step sequence: {names}")
         steps = {s["name"]: s for s in k["steps"]}
         rewrites = [s for s in k["steps"] if s["kind"] == "rewrite"]
@@ -365,6 +376,17 @@ def main():
         merged = [(c["rule"], k["nodes"][c["node"]].get("arg"), k["nodes"][c["into"]].get("arg"))
                   for c in steps["lowered"]["changes"]]
         check(merged == [("duplicate", "0.5", "0.5")] * 2, f"lowering merged the repeated constants: {merged}")
+
+    fusion = by_scope.get("fusion", [])
+    check(len(fusion) == 1, "one kernel for fusion")
+    if fusion:
+        k = fusion[0]
+        stages = lambda kind: [sorted(k["nodes"][i]["op"] for i in stage["nodes"])
+                               for stage in next(s for s in k["steps"] if s["kind"] == kind)["stages"]]
+        check(stages("partition") == [["MATMUL"], ["ADD", "CONST", "MAXIMUM"]],
+              f"the planner starts from the matmul and its epilogue apart: {stages('partition')}")
+        check(stages("schedule") == [["ADD", "CONST", "MATMUL", "MAXIMUM"]],
+              f"and fuses them into one stage: {stages('schedule')}")
 
     lowering = by_scope.get("lowering", [])
     check(len(lowering) == 1, "one kernel for lowering")

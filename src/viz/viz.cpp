@@ -619,6 +619,55 @@ struct KernelRecord {
     steps.push_back(std::move(step));
   }
 
+  // The nodes the stage storing value computes: everything under value up to
+  // inputs and the other stored values. memo maps the graph's IOps to nodes.
+  static std::vector<int> stage_members(const IOp *value,
+                                        const std::unordered_set<const IOp *> &stored,
+                                        const std::unordered_map<std::uintptr_t, int> &memo) {
+    std::vector<int> members;
+    std::unordered_set<const IOp *> seen;
+    std::vector<const IOp *> pending{value};
+    while (!pending.empty()) {
+      const IOp *n = pending.back();
+      pending.pop_back();
+      if (!n || !seen.insert(n).second)
+        continue;
+      auto it = memo.find(reinterpret_cast<std::uintptr_t>(n));
+      if (it != memo.end())
+        members.push_back(it->second);
+      for (const auto &src : n->src)
+        if (src && src->op != Op::ARRAY && !stored.count(src.get()))
+          pending.push_back(src.get());
+    }
+    return members;
+  }
+
+  // The planner's stages before fusion: the graph under root with the nodes
+  // each of the stored values would compute.
+  void add_partition(const IOpPtr &root, const std::vector<IOpPtr> &stored) {
+    Step step{"partition", "partition"};
+    std::unordered_map<std::uintptr_t, int> memo;
+    step.root = serialize_graph(root, memo, step.nodes);
+    std::unordered_set<const IOp *> boundaries;
+    for (const auto &value : stored)
+      boundaries.insert(value.get());
+    std::string &out = step.extra;
+    put_key(out, "stages");
+    out += '[';
+    for (size_t i = 0; i < stored.size(); i++) {
+      const auto value = memo.find(reinterpret_cast<std::uintptr_t>(stored[i].get()));
+      out += i ? ",{" : "{";
+      out += "\"index\":" + std::to_string(i);
+      put_key(out, "value");
+      out += std::to_string(value == memo.end() ? -1 : value->second);
+      put_key(out, "nodes");
+      put_ints(out, stage_members(stored[i].get(), boundaries, memo));
+      out += '}';
+    }
+    out += ']';
+    steps.push_back(std::move(step));
+  }
+
   void add_plan(const KernelPlan &plan) {
     stages = static_cast<int>(plan.stages.size());
     Step step{"schedule", "schedule"};
@@ -642,23 +691,7 @@ struct KernelRecord {
     out += '[';
     for (size_t i = 0; i < plan.stages.size(); i++) {
       const auto &s = plan.stages[i];
-      // Nodes this stage computes: everything under its value up to inputs
-      // and other stages' buffers.
-      std::vector<int> members;
-      std::unordered_set<const IOp *> seen;
-      std::vector<const IOp *> pending{s.value.get()};
-      while (!pending.empty()) {
-        const IOp *n = pending.back();
-        pending.pop_back();
-        if (!n || !seen.insert(n).second)
-          continue;
-        auto it = memo.find(reinterpret_cast<std::uintptr_t>(n));
-        if (it != memo.end())
-          members.push_back(it->second);
-        for (const auto &src : n->src)
-          if (src && src->op != Op::ARRAY && !boundaries.count(src.get()))
-            pending.push_back(src.get());
-      }
+      const std::vector<int> members = stage_members(s.value.get(), boundaries, memo);
       out += i ? ",{" : "{";
       out += "\"index\":" + std::to_string(i);
       put_key(out, "buffer");
@@ -2480,6 +2513,17 @@ RewriteObserver KernelTrace::rewrites() {
       }
       r.steps.push_back(std::move(step));
     });
+  };
+}
+
+PartitionObserver KernelTrace::partitions(const IOpPtr &root) {
+  if (!record)
+    return {};
+  return [this, &root](const std::vector<IOpPtr> &unfused) {
+    // The planner is mid-pass: leave the time recording takes out of its own.
+    const double began = now_us();
+    guarded(record, [&](KernelRecord &r) { r.add_partition(root, unfused); });
+    pass_start_us += now_us() - began;
   };
 }
 
