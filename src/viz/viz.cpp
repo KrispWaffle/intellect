@@ -1,5 +1,6 @@
 #include "viz/trace.hpp"
 #include "viz/server.hpp"
+#include "viz/system.hpp"
 #include "compiler/graph.hpp"
 #include "compiler/linearize.hpp"
 #include "compiler/program_plan.hpp"
@@ -1035,6 +1036,27 @@ struct Live {
 
 void stream(State &s, Live &live);
 
+// VIZ=1: a thread that samples the system each second for the Metrics tab.
+struct Sampler {
+  SystemSampler system;
+  std::mutex mutex;
+  std::condition_variable wake;
+  bool stop = false;
+  std::thread thread;
+
+  ~Sampler() {
+    {
+      std::lock_guard lock(mutex);
+      stop = true;
+    }
+    wake.notify_all();
+    if (thread.joinable())
+      thread.join();
+  }
+};
+
+void sample_loop(State &s, Sampler &sampler);
+
 // VIZ_RELAY without trailing slashes, or empty.
 std::string relay_setting() {
   const char *text = std::getenv("VIZ_RELAY");
@@ -1056,6 +1078,9 @@ struct State {
   // A training metric: its steps in buckets of `stride` consecutive ones.
   struct Metric {
     std::string name;
+    // "value" for viz::metric, "loss" for a training step's own, and "sample"
+    // for what the sampler reads each second, which is plotted against time.
+    const char *kind = "value";
     std::uint64_t stride = 1, steps = 0;
     struct Bucket {
       double ts;                   // when its first step was recorded
@@ -1133,6 +1158,8 @@ struct State {
   bool browser = true;
   // VIZ=1 with VIZ_RELAY: the run streams there from its first second on.
   std::unique_ptr<Live> live;
+  // VIZ=1: memory and GPU use, sampled each second.
+  std::unique_ptr<Sampler> sampler;
   // A live run sends a checkpoint after this many chunks: at two seconds or
   // more a chunk, every ten minutes or so.
   std::atomic<size_t> checkpoint_every{300};
@@ -1165,6 +1192,8 @@ struct State {
       exit_path = path;
     port = port_setting();
     browser = browser_setting();
+    sampler = std::make_unique<Sampler>();
+    sampler->thread = std::thread(sample_loop, std::ref(*this), std::ref(*sampler));
     if (std::string relay = relay_setting(); exit_path.empty() && !relay.empty()) {
       live = std::make_unique<Live>();
       live->base = std::move(relay);
@@ -1519,7 +1548,8 @@ std::string trace_json(State &s, bool delta = false) {
     out += first_metric ? '{' : ',';
     first_metric = false;
     put_string(out, m.name);
-    out += ":{\"stride\":" + std::to_string(m.stride) + ",\"steps\":" + std::to_string(m.steps) +
+    out += ":{\"kind\":\"" + std::string(m.kind) + "\",\"stride\":" + std::to_string(m.stride) +
+           ",\"steps\":" + std::to_string(m.steps) +
            ",\"from\":" + std::to_string(from) + ",\"points\":[";
     for (size_t i = from; i < m.buckets.size(); i++) {
       const State::Metric::Bucket &bucket = m.buckets[i];
@@ -1903,11 +1933,11 @@ void param(std::string_view name, double value) {
   run_detail("params", name, std::string_view(buf, end - buf));
 }
 
-void metric(std::string_view name, double value) {
-  if (!enabled())
-    return;
-  State &s = state();
-  const double ts = now_us();
+namespace {
+
+void record_metric(State &s, std::string_view name, double value, const char *kind) {
+  const double ts =
+      std::chrono::duration<double, std::micro>(std::chrono::steady_clock::now() - s.epoch).count();
   std::lock_guard lock(s.mutex);
   auto found = s.metric_index.find(std::string(name));
   if (found == s.metric_index.end()) {
@@ -1917,8 +1947,43 @@ void metric(std::string_view name, double value) {
     }
     found = s.metric_index.emplace(std::string(name), s.metrics.size()).first;
     s.metrics.emplace_back().name = name;
+    s.metrics.back().kind = kind;
   }
   s.metrics[found->second].add(ts, value);
+}
+
+// The sampler's thread: each second, the process's memory, and each GPU's
+// memory and utilization once the run has used CUDA.
+void sample_loop(State &s, Sampler &sampler) {
+  for (;;) {
+    {
+      std::unique_lock lock(sampler.mutex);
+      if (sampler.wake.wait_for(lock, std::chrono::seconds(1), [&sampler] { return sampler.stop; }))
+        return;
+    }
+    bool cuda = false;
+    {
+      std::lock_guard lock(s.mutex);
+      if (auto devices = s.run_details.find("devices"); devices != s.run_details.end())
+        for (const auto &[lane, name] : devices->second)
+          cuda = cuda || lane.starts_with("CUDA device");
+    }
+    const SystemSample now = sampler.system.sample(cuda);
+    if (now.host_mib >= 0)
+      record_metric(s, "host memory (MiB)", now.host_mib, "sample");
+    for (size_t i = 0; i < now.gpus.size(); i++) {
+      const std::string gpu = "GPU " + std::to_string(i);
+      record_metric(s, gpu + " memory (MiB)", now.gpus[i].memory_mib, "sample");
+      record_metric(s, gpu + " utilization (%)", now.gpus[i].utilization, "sample");
+    }
+  }
+}
+
+} // namespace
+
+void metric(std::string_view name, double value) {
+  if (enabled())
+    record_metric(state(), name, value, "value");
 }
 
 void checkpoint_every(size_t chunks) { state().checkpoint_every = chunks; }
@@ -1932,7 +1997,7 @@ void loss(std::string &series, double value) {
     const int number = ++s.loss_series;
     series = number == 1 ? "loss" : "loss " + std::to_string(number);
   }
-  metric(series, value);
+  record_metric(state(), series, value, "loss");
 }
 
 Scope::Scope(std::string name) : active(enabled()) {

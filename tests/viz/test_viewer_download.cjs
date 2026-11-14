@@ -178,6 +178,17 @@ async function download(expected) {
   load(JSON.parse(JSON.stringify(run)));
   const wide = vm.runInContext('T', context).series.find(s => s.name === 'loss');
   assert.deepEqual([wide.stride, wide.steps, wide.min, wide.minAt, wide.max, wide.first, wide.last, wide.bad], [2, 5, 0.3, 4, 0.9, 0.8, 0.3, 1]);
+  // Steps per second come from when a loss's buckets began; the last bucket has no end, so no rate.
+  load({ version: 1, kernels: [], events: [], metrics: {
+    loss: { kind: 'loss', stride: 2, steps: 8, from: 0, points: [[0, 1, 1, 1, 0], [1e6, 1, 1, 1, 0], [1.5e6, 1, 1, 1, 0], [3.5e6, 1, 1, 1, 0]] },
+    accuracy: { kind: 'value', stride: 1, steps: 2, from: 0, points: [[1, 0.5], [2, 0.6]] },
+    'host memory (MiB)': { kind: 'sample', stride: 1, steps: 2, from: 0, points: [[1e6, 100], [2e6, 120]] } } });
+  // Through JSON: the viewer's arrays are another context's, which deepEqual tells apart.
+  const shown = JSON.parse(JSON.stringify(vm.runInContext('T', context).series));
+  assert.deepEqual(shown.map(s => [s.name, s.kind]), [['loss', 'loss'], ['loss · steps per second', 'rate'],
+    ['accuracy', 'value'], ['host memory (MiB)', 'sample']], 'a loss is followed by its rate; the program\'s own metrics have none');
+  assert.deepEqual(shown[1].buckets.map(b => b.mean), [2, 4, 1], 'two steps in 1 s, in 0.5 s and in 2 s');
+  assert.deepEqual([shown[1].stride, shown[1].min, shown[1].max, shown[1].last], [2, 1, 4, 1]);
   // Run details: a chunk replaces them whole, and the run's end reads from them and the relay's state.
   assert.equal(elements['#run-info'].hidden, true, 'a trace without run details has no Run button');
   const started = { started: 1794634849, command: 'intellect train.cpp --viz', host: 'box', commit: 'feae785b0c647323999b961b4e0c5c15b74362ed',

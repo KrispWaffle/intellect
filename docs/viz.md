@@ -425,6 +425,25 @@ linear. A value that is NaN or infinite leaves a gap, and the chart says how
 many there were. On a [live run](#live-runs) the charts grow as the run
 records.
 
+Beside each training step's loss, the tab charts its **steps per second**,
+worked out from when its steps were recorded, so a slowdown shows next to
+the loss it belongs to. With more than 512 points it measures over several
+steps at a time; the time between two steps alone is mostly noise.
+
+Under **System**, the tab charts what the recorder samples once a second
+while a program runs with `VIZ=1`, against time:
+
+- `host memory (MiB)`: the process's resident memory;
+- `GPU N memory (MiB)` and `GPU N utilization (%)`, once the run has used
+  CUDA: each NVIDIA GPU's memory in use, by every process on it, and how
+  much of the last second it was busy.
+
+A leak shows as memory that keeps climbing, and a starved GPU as utilization
+that drops while steps per second does. These are read on Linux only; GPUs
+are read through NVML, the library NVIDIA's driver installs, and are numbered
+as it numbers them. A program that enables tracing with `viz::enable()`
+instead of `VIZ=1` is not sampled.
+
 Keyboard: `↑`/`↓` (or `k`/`j`) move between steps and continue into the next
 row of the kernel list, `[`/`]` move between rows, `/` filters the list, `1`/`2`/`3` switch
 tabs and `?` lists every shortcut. The URL remembers the selected kernel and
@@ -446,6 +465,7 @@ step, so reloading keeps your place.
   only events and metrics past those are dropped, and reported.
 - On, each event, each training step call and each `viz::metric` call takes
   the trace's lock to add itself to its summary.
+- With `VIZ=1`, one more thread wakes each second to sample memory and GPUs.
 - `intellect profile FILE` is a separate aggregate report of actual execution.
   It does not use the viewer's event log, so these event limits do not
   truncate its call counts or the Hotspots ranking. See
