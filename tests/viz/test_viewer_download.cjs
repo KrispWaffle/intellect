@@ -62,9 +62,10 @@ const code = section('// -------------------------------------------------------
   section('// What the recorder noted about the run', 'function showRun') +
   section('const compareKey', 'function diffBox') + section('function lineDiff', 'function rewriteCard') +
   section('// The graph of a step as code', '// The code of a graph step for the details panel') +
+  section('// A line of the linearized IR as the viewer writes it', 'function visibleRoots') +
   section('function load(trace)', 'function openFile') +
-  '\n({ load, downloadViewer, parseTraceText, mergeChunk, showSource, runFacts, matchKernels, sourceOf, scheduleOf, diffHunks, changeText, graphCode, S })';
-const { load, downloadViewer, parseTraceText, mergeChunk, showSource, runFacts, matchKernels, sourceOf, scheduleOf, diffHunks, changeText, graphCode, S } =
+  '\n({ load, downloadViewer, parseTraceText, mergeChunk, showSource, runFacts, matchKernels, sourceOf, scheduleOf, diffHunks, changeText, graphCode, codeHits, matchesFilter, S })';
+const { load, downloadViewer, parseTraceText, mergeChunk, showSource, runFacts, matchKernels, sourceOf, scheduleOf, diffHunks, changeText, graphCode, codeHits, matchesFilter, S } =
   vm.runInContext(code, context);
 
 async function download(expected) {
@@ -192,6 +193,18 @@ async function download(expected) {
     ['accuracy', 'value'], ['host memory (MiB)', 'sample']], 'a loss is followed by its rate; the program\'s own metrics have none');
   assert.deepEqual(shown[1].buckets.map(b => b.mean), [2, 4, 1], 'two steps in 1 s, in 0.5 s and in 2 s');
   assert.deepEqual([shown[1].stride, shown[1].min, shown[1].max, shown[1].last], [2, 1, 4, 1]);
+  // The filter finds text in generated source and linearized IR, by step and line.
+  const searched = { search: '7 relu c add', steps: [
+    { kind: 'graph', name: 'tensor graph', nodes: [] },
+    { kind: 'linear', name: 'linearized IR', lines: [{ id: 0, op: 'DEFINE_GLOBAL', arg: 0, src: [] }, { id: 4, op: 'MAX', src: [2, 3] }, { id: 5, op: 'STORE', src: [0, 4] }] },
+    { kind: 'code', name: 'C source', source: 'void k(float *buf0) {\n  float v4 = fmaxf(v2, v3);\n  buf0[i] = v4;\n}\n' }] };
+  const hits = (text) => JSON.parse(JSON.stringify(codeHits(searched, text)));
+  assert.deepEqual(hits('fmaxf'), [{ step: 2, lines: [1] }], 'source is searched by line');
+  assert.deepEqual(hits('= max (%2, %3)'), [{ step: 1, lines: [1] }], 'IR is searched as the viewer writes it');
+  assert.deepEqual(hits('buf0'), [{ step: 2, lines: [0, 2] }]);
+  assert.deepEqual([hits('v'), hits('nothing like it')], [[], []], 'one character is too little to search code for');
+  assert.deepEqual([matchesFilter(searched, 'relu'), matchesFilter(searched, 'fmaxf'), matchesFilter(searched, 'sqrt')], [true, true, false],
+    'the filter keeps a kernel named by the text or with it in its code');
   // A graph as code: a line per node, sources first, named by IR id; a rewrite's lines line up with the graph before it.
   const graphed = { nodes: [
     { op: 'ARRAY', shape: [2, 3], id: 14, src: [] }, { op: 'CONST', arg: '0.5', shape: [], id: 22, src: [] },
