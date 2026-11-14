@@ -483,7 +483,9 @@ index for `expand`, the same flat index for `reshape`, and the permuted index
 for `permute`. An operand that is an expression is evaluated at that index.
 On the CPU, those indices are sums of [loop indices](performance.md#cpu-loop-nests). A
 value below a fused `reshape` or `permute` that also has another consumer is
-stored once, so no value is evaluated once per path. A fused `slice` reads its
+stored once, so no value is evaluated once per path. A node that reads a value
+twice, as `d * d` does, evaluates it once and counts as one consumer, so
+`transpose(d * d)` is one stage. A fused `slice` reads its
 operand at `start + step * c` on each axis, and a fused `pad` at `c - before`,
 selecting `value` where that falls outside the operand. Index arithmetic has no
 signed values, so `pad` tests `c - before` as an unsigned int and reads a

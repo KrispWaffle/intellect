@@ -926,7 +926,9 @@ does not specify their payload bits.
 above a reduction while each operation retains the reduction's exact shape.
 Unary math and binary arithmetic/comparisons are supported; a binary side
 input must be a leaf or an existing materialized boundary. Fusion stops before
-broadcast expansion, another reduction/movement, or a shared intermediate.
+broadcast expansion, another reduction/movement, or a shared intermediate. An
+operation that reads a value twice is one consumer of it, so `s * s` ends the
+stage of its reduction `s`.
 Returned program outputs remain materialized even when another output uses them.
 
 For example, `sqrt(mean(x, {-1}, true) + eps)` computes the mean, adds epsilon
