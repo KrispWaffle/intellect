@@ -177,6 +177,12 @@ Options:
                    and none can be renamed, pinned or deleted
   --key-file FILE  ask for the key on FILE's first line, of 16 characters or
                    more; INTELLECT_RELAY_KEY in the environment sets it too
+  --notify URL     POST a line of text there, with a Title header, when a run
+                   of ten seconds or more finishes, when a live run stops
+                   without finishing, and when a run first has a value that is
+                   not finite; an ntfy.sh topic URL works as it is
+  --stop-after SEC seconds without a chunk before a live run counts as
+                   stopped (default 30; programs send at least every 10)
 )";
     return;
   }
@@ -416,7 +422,7 @@ int relay_command(int argc, char **argv) {
       continue;
     }
     if (arg != "--host" && arg != "--port" && arg != "--dir" && arg != "--keep-days" &&
-        arg != "--max-mb" && arg != "--key-file")
+        arg != "--max-mb" && arg != "--key-file" && arg != "--notify" && arg != "--stop-after")
       return usage_error("unexpected argument to relay: " + std::string(arg));
     if (++i == argc) return usage_error(std::string(arg) + " needs a value");
     std::string_view value = argv[i];
@@ -434,6 +440,12 @@ int relay_command(int argc, char **argv) {
       key_file = value;
       continue;
     }
+    if (arg == "--notify") {
+      if (!value.starts_with("http://") && !value.starts_with("https://"))
+        return usage_error("--notify takes an http:// or https:// URL");
+      options.notify = value;
+      continue;
+    }
     long number = -1;
     const auto parsed = std::from_chars(value.data(), value.data() + value.size(), number);
     const bool whole = parsed.ec == std::errc{} && parsed.ptr == value.data() + value.size();
@@ -443,8 +455,11 @@ int relay_command(int argc, char **argv) {
       return usage_error("--keep-days must be 0 to 36500");
     if (arg == "--max-mb" && (!whole || number < 1 || number > (1L << 20)))
       return usage_error("--max-mb must be 1 to 1048576");
+    if (arg == "--stop-after" && (!whole || number < 1 || number > 86400))
+      return usage_error("--stop-after must be 1 to 86400");
     if (arg == "--port") options.port = static_cast<int>(number);
     else if (arg == "--keep-days") options.keep_days = static_cast<int>(number);
+    else if (arg == "--stop-after") options.stop_after = static_cast<int>(number);
     else max_mb = number;
   }
   if (options.directory.empty()) {

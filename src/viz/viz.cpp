@@ -994,6 +994,11 @@ struct RunSummary {
   std::string command, commit, branch, device;
   double seconds = 0;
   bool finished = false;
+  // The first checked output or name to hold a value that was not finite, or
+  // the loss that was not: what a relay warns about. bad_ts orders them.
+  std::string bad;
+  double bad_ts = std::numeric_limits<double>::infinity();
+  std::unordered_map<long long, std::string> names; // every kernel's, by id
 
   void add(const std::string &chunk);
   std::string json() const;
@@ -1761,6 +1766,34 @@ void RunSummary::add(const std::string &chunk) try {
           gpus += (gpus.empty() ? "" : ", ") + member.value.text;
     device = gpus.empty() ? cpu : gpus;
   }
+  if (const json::Value *kernels = root.find("kernels"); kernels)
+    for (const json::Value &k : kernels->items)
+      if (const json::Value *id = k.find("id"); id)
+        names[static_cast<long long>(id->number)] = text(k, "name");
+  if (const json::Value *values = root.find("values"); values)
+    for (const json::Value &v : values->items) {
+      const json::Value *first = v.find("first_bad");
+      const json::Value *at = first ? first->find("ts") : nullptr;
+      if (!at || at->number >= bad_ts)
+        continue;
+      bad_ts = at->number;
+      const json::Value *kernel = v.find("kernel");
+      bad = kernel ? "#" + std::to_string(static_cast<long long>(kernel->number)) + " " +
+                         names[static_cast<long long>(kernel->number)]
+                   : text(v, "name");
+    }
+  // Without checks, a loss that is not finite is all there is to go on.
+  if (const json::Value *metrics = root.find("metrics"); metrics && bad.empty())
+    for (const json::Member &metric : metrics->members) {
+      const json::Value *points = metric.value.find("points");
+      if (text(metric.value, "kind") != "loss" || !points)
+        continue;
+      for (const json::Value &point : points->items)
+        // A step's value, or a wider bucket's count of steps not finite.
+        if (point.items.size() > 1 &&
+            (point.items[1].is(json::Value::Kind::Null) || (point.items.size() > 4 && point.items[4].number > 0)))
+          bad = metric.name;
+    }
   const json::Value *list = root.find("kernels");
   if (!list || !list->is(json::Value::Kind::Array))
     return;
@@ -1806,7 +1839,8 @@ std::string RunSummary::json() const {
          json::quote(program) + ",\"command\":" + json::quote(command) + ",\"commit\":" +
          json::quote(commit) + ",\"branch\":" + json::quote(branch) + ",\"device\":" +
          json::quote(device) + ",\"seconds\":" + std::to_string(static_cast<long long>(seconds)) +
-         (finished ? ",\"finished\":true" : "") + ",\"entries\":[" + entries + "]}";
+         (finished ? ",\"finished\":true" : "") + ",\"bad\":" + json::quote(bad.substr(0, 120)) +
+         ",\"entries\":[" + entries + "]}";
 }
 
 void announce(std::string_view how, const std::string &what, const std::string &base,
