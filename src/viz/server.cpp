@@ -4,10 +4,12 @@
 // out of the other sources.
 #include "viz/server.hpp"
 #include "support/json.hpp"
+#include "support/sha256.hpp"
 #include "viz/trace.hpp"
 #include <algorithm>
 #include <atomic>
 #include <cctype>
+#include <cerrno>
 #include <charconv>
 #include <chrono>
 #include <cstdint>
@@ -36,6 +38,7 @@
 #endif
 #include <winsock2.h>
 #include <ws2tcpip.h>
+#include <process.h>
 using socket_t = SOCKET;
 static void close_socket(socket_t s) { closesocket(s); }
 static bool valid(socket_t s) { return s != INVALID_SOCKET; }
@@ -50,12 +53,14 @@ static bool connect_pending() { return WSAGetLastError() == WSAEWOULDBLOCK; }
 #include <ifaddrs.h>
 #include <netdb.h>
 #include <netinet/in.h>
+#include <spawn.h>
 #include <sys/file.h>
 #include <sys/select.h>
 #include <sys/socket.h>
 #include <sys/time.h>
+#include <sys/wait.h>
 #include <unistd.h>
-#include <cerrno>
+extern char **environ;
 using socket_t = int;
 static void close_socket(socket_t s) { close(s); }
 static bool valid(socket_t s) { return s >= 0; }
@@ -844,9 +849,9 @@ std::string run_row(const Run &run, std::chrono::steady_clock::time_point now, l
   return row + "</li>\n";
 }
 
-// The relay's page, in the viewer's colors and header: a box for a code and,
-// when the relay lists them, every stored run.
-std::string landing_page(Store &store, std::string_view message) {
+// The start of the relay's own pages, in the viewer's colors and header. The
+// name links to the list of runs, which root leads to from this page.
+std::string page_top(std::string_view root) {
   std::string page = R"(<!doctype html>
 <html lang="en"><head><meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
@@ -946,6 +951,7 @@ ul { list-style: none; margin: 0; padding: 0; display: grid; gap: 8px; }
 .rename input { padding: 2px 7px; border-radius: 6px; font: 650 15px/1.45 var(--sans);
   letter-spacing: 0; text-align: left; text-transform: none; }
 .rename button { flex: none; margin-left: 4px; }
+input.key { font-size: 15px; letter-spacing: .1em; text-transform: none; }
 .run.asking .run-actions, .run.renaming .run-actions, .run.renaming .run-main { display: none; }
 .chips { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; margin-top: 10px; }
 .chip { display: inline-flex; align-items: baseline; gap: 6px; max-width: 100%; padding: 2px 9px;
@@ -959,8 +965,38 @@ ul { list-style: none; margin: 0; padding: 0; display: grid; gap: 8px; }
   color: var(--text-2); text-align: center; }
 .empty p + p { margin-top: 6px; color: var(--text-3); font-size: 13px; }
 </style></head><body>
-<header><a class="brand" href="." title="All runs">intellect <span>viz</span></a><div class="source">remote</div></header>
+<header><a class="brand" href=")";
+  page += root.empty() ? "." : root;
+  page += R"(" title="All runs">intellect <span>viz</span></a><div class="source">remote</div></header>
 )";
+  return page;
+}
+
+// What a browser without the relay's key gets in place of any page. The form
+// posts to login at the relay's root, which root leads to, and next is the
+// page to open afterwards, relative to that root.
+std::string login_page(std::string_view root, std::string_view next, std::string_view message) {
+  std::string page = page_top(root);
+  page += "<main class=\"alone\"><div class=\"card\">\n<h1>Enter the relay's key</h1>\n"
+          "<p>This relay shows its runs to those who have its key.</p>\n<form action=\"";
+  page += root;
+  page += "login\" method=\"post\">\n<input type=\"hidden\" name=\"next\" value=\"" +
+          html_escape(next) +
+          "\">\n<input class=\"key\" type=\"password\" name=\"key\" aria-label=\"Key\" "
+          "autocomplete=\"current-password\" required autofocus>\n<button>Log in</button>\n</form>\n";
+  if (!message.empty())
+    page += "<p class=\"message\">" + html_escape(message) + "</p>\n";
+  // The part of the address after '#' never reaches the relay, so the page
+  // adds it, and a link to one kernel still opens on it.
+  page += "</div></main>\n<script>document.querySelector('[name=next]').value += location.hash;"
+          "</script>\n</body></html>\n";
+  return page;
+}
+
+// The relay's page: a box for a code and, when the relay lists them, every
+// stored run.
+std::string landing_page(Store &store, std::string_view message) {
+  std::string page = page_top({});
   page += store.listed ? "<main>" : "<main class=\"alone\">";
   page += R"(<div class="card">
 <h1>Open a run</h1>
@@ -1135,26 +1171,42 @@ std::string query_value(std::string_view query, std::string_view key) {
   return {};
 }
 
+// The length a POST states for its body, if it states one.
+std::optional<size_t> body_length(const Request &request) {
+  std::string length = header(request, "Content-Length");
+  if (length.empty() || length.find_first_not_of("0123456789") != std::string::npos ||
+      length.size() > 15)
+    return std::nullopt;
+  return static_cast<size_t>(std::stoull(length));
+}
+
+// Answers a POST whose body is not wanted, then reads the body off the
+// socket: closing with it unread would reset the connection before the
+// sender reads why.
+void refuse(socket_t client, const Request &request, std::string_view status,
+            std::string_view why) {
+  respond(client, status, "text/plain", why, false);
+  size_t size = body_length(request).value_or(0);
+  size_t left = size - std::min(size, request.data.size() - request.body_at);
+  char buffer[65536];
+  int got;
+  while (left > 0 && (got = static_cast<int>(recv(client, buffer, sizeof buffer, 0))) > 0)
+    left -= std::min(left, static_cast<size_t>(got));
+}
+
 // Reads a POST's body of at most max_bytes into body. Answers the sender and
 // returns false when it has no length or is too large, which too_large says.
 bool read_body(socket_t client, const Request &request, std::uint64_t max_bytes,
                std::string_view too_large, std::string &body) {
-  std::string length = header(request, "Content-Length");
-  if (length.empty() || length.find_first_not_of("0123456789") != std::string::npos ||
-      length.size() > 15) {
+  std::optional<size_t> length = body_length(request);
+  if (!length) {
     respond(client, "411 Length Required", "text/plain", "Content-Length required\n", false);
     return false;
   }
-  size_t size = std::stoull(length);
+  size_t size = *length;
   char buffer[65536];
   if (size > max_bytes) {
-    respond(client, "413 Content Too Large", "text/plain", too_large, false);
-    // Closing with the upload unread would reset the connection before the
-    // sender reads why.
-    size_t left = size - std::min(size, request.data.size() - request.body_at);
-    int got;
-    while (left > 0 && (got = static_cast<int>(recv(client, buffer, sizeof buffer, 0))) > 0)
-      left -= std::min(left, static_cast<size_t>(got));
+    refuse(client, request, "413 Content Too Large", too_large);
     return false;
   }
   body = request.data.substr(request.body_at);
@@ -1189,7 +1241,117 @@ std::string_view no_room(Appended result) {
              : "the run is larger than this relay keeps (--max-mb)\n";
 }
 
-void handle_relay(socket_t client, Store &store, const std::string &peer) {
+// The relay's key, and the cookie of a browser that logged in with it. The
+// cookie is a hash of the key, so the relay keeps no list of sessions: a
+// restart ends none, and a new key ends them all.
+struct Access {
+  std::string key; // empty for a relay open to anyone who can reach it
+  std::string session;
+  explicit Access(std::string secret)
+      : key(std::move(secret)),
+        session(key.empty() ? "" : sha256::text("intellect relay session\n" + key)) {}
+};
+
+// Whether a is b, in a time that does not tell how much of it is right. The
+// hashes hide the lengths too.
+bool same_secret(std::string_view a, std::string_view b) {
+  const std::string left = sha256::text(a), right = sha256::text(b);
+  unsigned char differ = 0;
+  for (size_t i = 0; i < left.size(); i++)
+    differ |= static_cast<unsigned char>(left[i] ^ right[i]);
+  return differ == 0;
+}
+
+std::string cookie_value(const Request &request, std::string_view name) {
+  const std::string cookies = header(request, "Cookie");
+  std::string_view rest = cookies;
+  while (!rest.empty()) {
+    std::string_view pair = rest.substr(0, rest.find(';'));
+    rest.remove_prefix(std::min(rest.size(), pair.size() + 1));
+    pair.remove_prefix(std::min(pair.size(), pair.find_first_not_of(' ')));
+    if (pair.size() > name.size() && pair.starts_with(name) && pair[name.size()] == '=')
+      return std::string(pair.substr(name.size() + 1));
+  }
+  return {};
+}
+
+// Where a login goes on to: next if it is a page of this relay, relative to
+// the relay's root, and otherwise the list. Not anything that could name
+// another site or start a header of its own.
+std::string local_target(const std::string &next) {
+  bool local = !next.empty() && next.front() != '/' && next.find("//") == std::string::npos &&
+               next.find("..") == std::string::npos && next.find(':') == std::string::npos &&
+               next.find('\\') == std::string::npos;
+  for (unsigned char c : next)
+    local = local && c > 0x20 && c < 0x7F;
+  return local ? next : ".";
+}
+
+// A guess at the key costs a second, and the relay's log shows it.
+void wrong_key(const std::string &peer) {
+  std::cerr << "relay: wrong key from " << peer << std::endl;
+  std::this_thread::sleep_for(std::chrono::seconds(1));
+}
+
+// For a relay with a key: whether the request may go on. A program's upload
+// carries the key itself; a browser carries the cookie that logging in with
+// the key set. Everything else is answered here: the login, and a request
+// with neither, which gets the login page if it asked for a page.
+bool admit(socket_t client, const Request &request, const Access &access, bool upload,
+           const std::string &peer) {
+  const bool head = request.method == "HEAD";
+  const std::string html = "text/html; charset=utf-8";
+  if (upload) {
+    const std::string key = header(request, "X-Viz-Key");
+    if (same_secret(key, access.key))
+      return true;
+    if (!key.empty())
+      wrong_key(peer);
+    refuse(client, request, "401 Unauthorized",
+           key.empty() ? "this relay needs its key; set VIZ_RELAY_KEY where the program runs\n"
+                       : "VIZ_RELAY_KEY is not this relay's key\n");
+    return false;
+  }
+  if (request.path == "/login" && request.method == "POST") {
+    std::string form;
+    if (!read_body(client, request, 4096, "a login is a key and where to go next\n", form))
+      return false;
+    const std::string next = query_value(form, "next");
+    if (!same_secret(query_value(form, "key"), access.key)) {
+      wrong_key(peer);
+      respond(client, "401 Unauthorized", html,
+              login_page({}, next, "That is not this relay's key."), false);
+      return false;
+    }
+    // Secure when a proxy says the browser came over HTTPS, so the cookie is
+    // never sent to this relay in the clear afterwards.
+    respond(client, "303 See Other", "text/plain", "", false,
+            "Location: " + local_target(next) + "\r\nSet-Cookie: viz_session=" + access.session +
+                "; Path=/; Max-Age=2592000; HttpOnly; SameSite=Strict" +
+                (header(request, "X-Forwarded-Proto") == "https" ? "; Secure" : "") + "\r\n");
+    return false;
+  }
+  if (same_secret(cookie_value(request, "viz_session"), access.session))
+    return true;
+  if (request.method != "GET" && !head) {
+    refuse(client, request, "401 Unauthorized", "log in on the relay's page first\n");
+    return false;
+  }
+  // The login form posts to the relay's root, which is as many levels up as
+  // this path is deep, and comes back to this path.
+  std::string root;
+  for (size_t i = 1; i < request.path.size(); i++)
+    if (request.path[i] == '/')
+      root += "../";
+  std::string next = request.path.substr(1);
+  if (!request.query.empty())
+    next += "?" + request.query;
+  respond(client, request.path == "/login" ? "200 OK" : "401 Unauthorized", html,
+          login_page(root, request.path == "/login" ? "" : next, {}), head);
+  return false;
+}
+
+void handle_relay(socket_t client, Store &store, const Access &access, const std::string &peer) {
   set_timeout(client, 60);
   Request request;
   if (!read_head(client, request))
@@ -1197,6 +1359,10 @@ void handle_relay(socket_t client, Store &store, const std::string &peer) {
   bool head = request.method == "HEAD";
   const std::string html = "text/html; charset=utf-8";
   constexpr std::string_view traces = "/traces", managed = "/runs/";
+  const bool upload = request.method == "POST" && request.path.starts_with(traces) &&
+                      (request.path.size() == traces.size() || request.path[traces.size()] == '/');
+  if (!access.key.empty() && !admit(client, request, access, upload, peer))
+    return;
   if (request.method == "POST" && request.path == traces) {
     std::string json;
     if (!read_body(client, request, store.max_bytes, no_room(Appended::TooLarge), json))
@@ -1214,8 +1380,7 @@ void handle_relay(socket_t client, Store &store, const std::string &peer) {
               << (json.size() + 1023) / 1024 << " KiB) from " << peer << std::endl;
     respond(client, "201 Created", "text/plain",
             run.code + (run.done ? "" : " " + run.token) + "\n", false);
-  } else if (request.method == "POST" && request.path.starts_with(traces) &&
-             request.path.size() > traces.size() && request.path[traces.size()] == '/') {
+  } else if (upload) {
     std::string json;
     if (!read_body(client, request, store.max_bytes, no_room(Appended::TooLarge), json))
       return;
@@ -1434,6 +1599,7 @@ void serve_relay(const RelayOptions &options) {
   store->keep_days = options.keep_days;
   store->listed = options.listed;
   store->load();
+  auto access = std::make_shared<const Access>(options.key);
   std::cerr << "relay: listening on " << host << ":" << bound << " (Ctrl+C to stop)\n"
             << "relay: " << plural(store->runs.size(), "run") << " in " << store->root.string()
             << "; a run stays "
@@ -1447,10 +1613,16 @@ void serve_relay(const RelayOptions &options) {
     std::cerr << (i ? " or " : " ") << "http://" << hosts[i] << ":" << bound;
   if (hosts.empty())
     std::cerr << " http://<this machine's address>:" << bound;
-  std::cerr << (options.listed
-                    ? "\nrelay: its page lists every run to anyone who can open it, and lets "
-                      "them rename, pin and delete runs; --private asks for a code instead"
-                    : "\nrelay: private; a run opens only by its code or link")
+  std::cerr << (access->key.empty()
+                    ? "\nrelay: open to anyone who can reach it; --key-file or "
+                      "INTELLECT_RELAY_KEY sets a key to ask for"
+                    : "\nrelay: asks for its key: set VIZ_RELAY_KEY to it where programs run, "
+                      "and log in with it in a browser\nrelay: this is plain HTTP, where the "
+                      "key can be read on the network; across the internet, put the relay "
+                      "behind HTTPS (docs/viz.md)")
+            << (options.listed ? "\nrelay: its page lists every run, and renames, pins and "
+                                 "deletes them; --private asks for a code instead"
+                               : "\nrelay: private; a run opens only by its code or link")
             << std::endl;
   auto active = std::make_shared<std::atomic<int>>(0);
   for (;;) {
@@ -1470,9 +1642,9 @@ void serve_relay(const RelayOptions &options) {
       close_socket(client);
       continue;
     }
-    std::thread([client, store, active, peer = std::string(text)] {
+    std::thread([client, store, access, active, peer = std::string(text)] {
       try {
-        handle_relay(client, *store, peer);
+        handle_relay(client, *store, *access, peer);
       } catch (const std::exception &e) {
         // Storage failed before an answer was sent, as when the disk is full.
         std::cerr << "relay: " << e.what() << std::endl;
@@ -1492,14 +1664,139 @@ struct Answer {
   std::string text; // the first line of the body
 };
 
-// POSTs body to the relay at url (http://host[:port][/path]) plus suffix.
-// Throws std::runtime_error when the relay cannot be reached or does not
-// answer; what it answers is the caller's to judge.
-Answer relay_post(const std::string &url, const std::string &suffix, const std::string &headers,
+// A new directory only this user can read, for one request's files.
+fs::path private_directory() {
+#ifdef _WIN32
+  std::random_device random;
+  for (int tries = 0; tries < 16; tries++) {
+    char name[40];
+    std::snprintf(name, sizeof name, "intellect-relay-%08x%08x", static_cast<unsigned>(random()),
+                  static_cast<unsigned>(random()));
+    // The user's own temporary folder; a name already there is not ours.
+    std::error_code failed;
+    if (fs::path made = fs::temp_directory_path() / name; fs::create_directory(made, failed))
+      return made;
+  }
+#else
+  std::string pattern = (fs::temp_directory_path() / "intellect-relay-XXXXXX").string();
+  if (mkdtemp(pattern.data()))
+    return pattern;
+#endif
+  throw std::runtime_error("viz: cannot create a temporary directory for curl");
+}
+
+// text as a quoted value in a curl config file.
+std::string curl_quote(std::string_view text) {
+  std::string out = "\"";
+  for (char c : text) {
+    if (c == '"' || c == '\\')
+      out += '\\';
+    out += c;
+  }
+  return out + '"';
+}
+
+// Runs `curl --config file` without a shell and waits for it; what it did is
+// in the files the config names. RelayRefused if there is no curl to run.
+void run_curl(const fs::path &config) {
+#ifdef _WIN32
+  // _wspawnvp joins its arguments unquoted, and the path may hold spaces.
+  const std::wstring quoted = L"\"" + config.wstring() + L"\"";
+  const wchar_t *const arguments[] = {L"curl", L"--disable", L"--config", quoted.c_str(), nullptr};
+  const bool missing = _wspawnvp(_P_WAIT, L"curl", arguments) == -1 && errno == ENOENT;
+#else
+  std::string program = "curl", disable = "--disable", option = "--config", file = config.string();
+  char *const arguments[] = {program.data(), disable.data(), option.data(), file.data(), nullptr};
+  pid_t child = 0;
+  int status = 0;
+  const int failed = posix_spawnp(&child, "curl", nullptr, nullptr, arguments, environ);
+  // A host that ignores SIGCHLD leaves no status to read once curl is done.
+  while (failed == 0 && waitpid(child, &status, 0) < 0 && errno == EINTR) {
+  }
+  const bool missing = failed == ENOENT || (WIFEXITED(status) && WEXITSTATUS(status) == 127);
+#endif
+  if (missing)
+    throw RelayRefused("viz: an https:// VIZ_RELAY is sent with the curl command, which was not "
+                       "found; install curl or use an http:// relay");
+}
+
+// relay_post for an https:// URL, through the curl command so that no TLS
+// library is linked. The headers hold the relay's key and the run's token,
+// so they and the body go to curl in files only this user can read, not on
+// its command line. curl's environment applies, such as CURL_CA_BUNDLE and
+// https_proxy; --disable keeps ~/.curlrc from changing what the files hold.
+Answer curl_post(const std::string &url, const std::string &suffix, std::string_view headers,
+                 const std::string &body) {
+  struct Scratch {
+    fs::path directory = private_directory();
+    ~Scratch() {
+      std::error_code ignored;
+      fs::remove_all(directory, ignored);
+    }
+  } scratch;
+  const fs::path dir = scratch.directory;
+  std::string config = "silent\nshow-error\nconnect-timeout = 10\nmax-time = 130\nurl = " +
+                       curl_quote(url + suffix) + "\ndata-binary = " + curl_quote("@" + (dir / "body").string()) +
+                       "\noutput = " + curl_quote((dir / "answer").string()) +
+                       "\ndump-header = " + curl_quote((dir / "head").string()) +
+                       "\nstderr = " + curl_quote((dir / "error").string()) +
+                       // curl would wait a second for a 100 Continue that the relay never sends.
+                       "\nheader = \"Content-Type: application/json\"\nheader = \"Expect:\"\n";
+  while (!headers.empty()) {
+    config += "header = " + curl_quote(headers.substr(0, headers.find("\r\n"))) + "\n";
+    headers.remove_prefix(std::min(headers.size(), headers.find("\r\n") + 2));
+  }
+  {
+    std::ofstream(dir / "body", std::ios::binary) << body;
+    std::ofstream file(dir / "config", std::ios::binary);
+    file << config;
+    file.close();
+    if (!file)
+      throw std::runtime_error("viz: cannot write curl's files in " + dir.string());
+  }
+  run_curl(dir / "config");
+
+  auto lines = [&dir](const char *name) {
+    std::vector<std::string> out;
+    std::ifstream file(dir / name, std::ios::binary);
+    for (std::string line; std::getline(file, line);) {
+      if (line.ends_with('\r'))
+        line.pop_back();
+      out.push_back(std::move(line));
+    }
+    return out;
+  };
+  Answer answer;
+  // The last status line: a proxy's own answer may come before the relay's.
+  for (const std::string &line : lines("head"))
+    if (line.starts_with("HTTP/") && line.find(' ') != std::string::npos)
+      answer.status = std::atoi(line.c_str() + line.find(' ') + 1);
+  if (answer.status == 0) {
+    std::vector<std::string> said = lines("error");
+    throw std::runtime_error("viz: the relay at " + url + " did not answer" +
+                             (said.empty() ? "" : ": " + said.front()));
+  }
+  if (std::vector<std::string> text = lines("answer"); !text.empty())
+    answer.text = text.front();
+  return answer;
+}
+
+// POSTs body to the relay at url (http://host[:port][/path], or https://)
+// plus suffix, with VIZ_RELAY_KEY as the relay's key when it is set. Throws
+// std::runtime_error when the relay cannot be reached or does not answer;
+// what it answers is the caller's to judge.
+Answer relay_post(std::string url, const std::string &suffix, std::string headers,
                   const std::string &body) {
+  if (const char *key = std::getenv("VIZ_RELAY_KEY"); key && *key)
+    headers += "X-Viz-Key: " + std::string(key) + "\r\n";
+  if (url.starts_with("https://")) {
+    while (url.ends_with('/'))
+      url.pop_back();
+    return curl_post(url, suffix, headers, body);
+  }
   constexpr std::string_view scheme = "http://";
   if (!url.starts_with(scheme))
-    throw RelayRefused("viz: VIZ_RELAY must be an http:// URL, not '" + url + "'");
+    throw RelayRefused("viz: VIZ_RELAY must be an http:// or https:// URL, not '" + url + "'");
   std::string rest = url.substr(scheme.size());
   std::string authority = rest.substr(0, rest.find('/'));
   std::string path = rest.substr(authority.size());
@@ -1550,6 +1847,11 @@ Answer relay_post(const std::string &url, const std::string &suffix, const std::
 }
 
 std::string refusal(const std::string &url, const Answer &answer) {
+  if (answer.status == 401) {
+    const char *key = std::getenv("VIZ_RELAY_KEY");
+    return "viz: the relay at " + url +
+           (key && *key ? " did not accept VIZ_RELAY_KEY" : " needs its key; set VIZ_RELAY_KEY to it");
+  }
   return "viz: the relay at " + url + " answered " + std::to_string(answer.status) +
          (answer.text.empty() ? "" : ": " + answer.text);
 }
