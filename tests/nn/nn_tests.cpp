@@ -849,17 +849,21 @@ void nn_module() {
   const float inf = std::numeric_limits<float>::infinity(), nan = std::numeric_limits<float>::quiet_NaN();
   for (float beta : {-0.1f, 1.0f, nan}) {
     const auto shown = std::to_string(beta);
-    expect_throw([&] { nn::Adam({p}, 0.1f, beta); }, "Adam with b1 " + shown);
-    expect_throw([&] { nn::Adam({p}, 0.1f, 0.9f, beta); }, "Adam with b2 " + shown);
-    expect_throw([&] { nn::AdamW({p}, 0.1f, beta); }, "AdamW with b1 " + shown);
+    expect_throw([&] { nn::Adam({p}, 0.1f, {beta, 0.999f}); }, "Adam with b1 " + shown);
+    expect_throw([&] { nn::Adam({p}, 0.1f, {0.9f, beta}); }, "Adam with b2 " + shown);
+    expect_throw([&] { nn::AdamW({p}, 0.1f, {beta, 0.999f}); }, "AdamW with b1 " + shown);
   }
   for (float bad : {-1.0f, inf, nan}) {
     const auto shown = std::to_string(bad);
-    expect_throw([&] { nn::Adam({p}, 0.1f, 0.9f, 0.999f, bad); }, "Adam with eps " + shown);
-    expect_throw([&] { nn::AdamW({p}, 0.1f, 0.9f, 0.999f, 1e-8f, bad); },
+    expect_throw([&] { nn::Adam({p}, 0.1f, {0.9f, 0.999f}, bad); }, "Adam with eps " + shown);
+    expect_throw([&] { nn::AdamW({p}, 0.1f, {0.9f, 0.999f}, 1e-8f, bad); },
                  "AdamW with weight_decay " + shown);
   }
-  nn::AdamW closed_ends({p}, 0.1f, 0.0f, 0.0f, 0.0f, 0.0f);
+  nn::AdamW closed_ends({p}, 0.1f, {0.0f, 0.0f}, 0.0f, 0.0f);
+  // PyTorch's AdamW(params, lr, weight_decay=wd), written positionally, would
+  // pass wd as b1.
+  static_assert(!std::is_constructible_v<nn::AdamW, std::vector<TensorPtr>, float, float>);
+  static_assert(!std::is_constructible_v<nn::Adam, std::vector<TensorPtr>, float, float>);
 
   auto x = tensor({2}, {1, 2});
   auto y = tensor({2}, {3, -1});
@@ -876,7 +880,7 @@ void nn_module() {
   {
     auto w = tensor({2}, {0.5f, 0.5f});
     float lr = 0.05f, b1 = 0.9f, b2 = 0.999f, eps = 1e-8f;
-    nn::Adam adam({w}, lr, b1, b2, eps);
+    nn::Adam adam({w}, lr, {b1, b2}, eps);
     auto d = w * x - y;
     auto step = adam.compile(sum(d * d), base_options);
     double hw[2] = {0.5, 0.5}, m[2] = {0, 0}, v[2] = {0, 0};

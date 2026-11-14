@@ -255,8 +255,8 @@ public:
       optimizer = std::move(created);
     } else if (c.optimizer == "adam" || c.optimizer == "adamw") {
       std::unique_ptr<nn::Adam> created;
-      if (c.optimizer == "adam") created = create<nn::Adam>(c, parameters, c.b1, c.b2, c.eps);
-      else created = create<nn::AdamW>(c, parameters, c.b1, c.b2, c.eps, c.weight_decay);
+      if (c.optimizer == "adam") created = create<nn::Adam>(c, parameters, std::pair{c.b1, c.b2}, c.eps);
+      else created = create<nn::AdamW>(c, parameters, std::pair{c.b1, c.b2}, c.eps, c.weight_decay);
       lrs = created->lrs();
       adam = created.get();
       optimizer = std::move(created);
@@ -573,7 +573,7 @@ void exact_adamw(const Trainer &trainer, const std::string &device) {
                 label + " AdamW with weight_decay 0 equals Adam at lr " + std::to_string(lr));
     }
   }
-  rejects<std::invalid_argument>([] { nn::AdamW({tensor({1}, {1.0f})}, 0.1f, 0.9f, 0.999f, 1e-8f, -1.0f); },
+  rejects<std::invalid_argument>([] { nn::AdamW({tensor({1}, {1.0f})}, 0.1f, {0.9f, 0.999f}, 1e-8f, -1.0f); },
                                  "negative AdamW weight_decay");
 }
 

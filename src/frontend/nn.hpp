@@ -430,10 +430,12 @@ class Adam : public Optimizer {
   std::shared_ptr<State> state;
 
 public:
+  // betas is {b1, b2}, one argument as in torch.optim, so that a weight decay
+  // written in PyTorch's position does not compile as b1.
   explicit Adam(std::vector<TensorPtr> parameters, float lr = 0.001f,
-                float b1 = 0.9f, float b2 = 0.999f, float eps = 1e-8f);
-  Adam(std::vector<std::vector<TensorPtr>> groups, std::vector<float> lr, float b1 = 0.9f,
-       float b2 = 0.999f, float eps = 1e-8f);
+                std::pair<float, float> betas = {0.9f, 0.999f}, float eps = 1e-8f);
+  Adam(std::vector<std::vector<TensorPtr>> groups, std::vector<float> lr,
+       std::pair<float, float> betas = {0.9f, 0.999f}, float eps = 1e-8f);
   // As SGD's.
   float &lr;
   std::span<float> lrs();
@@ -450,8 +452,8 @@ public:
   void load_state_dict(const StateDict &) override;
 
 protected:
-  Adam(std::vector<std::vector<TensorPtr>> groups, std::vector<float> lr, float b1, float b2,
-       float eps, float weight_decay);
+  Adam(std::vector<std::vector<TensorPtr>> groups, std::vector<float> lr,
+       std::pair<float, float> betas, float eps, float weight_decay);
   std::vector<Assignment> assignments(const TensorPtr &parameter,
                                       const TensorPtr &gradient) override;
   void before_update() override;
@@ -467,10 +469,12 @@ private:
 // weight_decay 0 skips the factor, so the step is Adam's.
 class AdamW : public Adam {
 public:
-  explicit AdamW(std::vector<TensorPtr> parameters, float lr = 0.001f, float b1 = 0.9f,
-                 float b2 = 0.999f, float eps = 1e-8f, float weight_decay = 0.01f);
-  AdamW(std::vector<std::vector<TensorPtr>> groups, std::vector<float> lr, float b1 = 0.9f,
-        float b2 = 0.999f, float eps = 1e-8f, float weight_decay = 0.01f);
+  explicit AdamW(std::vector<TensorPtr> parameters, float lr = 0.001f,
+                 std::pair<float, float> betas = {0.9f, 0.999f}, float eps = 1e-8f,
+                 float weight_decay = 0.01f);
+  AdamW(std::vector<std::vector<TensorPtr>> groups, std::vector<float> lr,
+        std::pair<float, float> betas = {0.9f, 0.999f}, float eps = 1e-8f,
+        float weight_decay = 0.01f);
 };
 
 // torch.optim.RMSprop: d = g + weight_decay * p, v = alpha * v + (1 - alpha) * d^2,

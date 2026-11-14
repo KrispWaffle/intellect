@@ -1247,11 +1247,11 @@ std::unique_ptr<nn::Optimizer> make(const Config &c, std::vector<TensorPtr> para
   if (c.optimizer == "sgd")
     return std::make_unique<nn::SGD>(std::move(parameters), c.lr, c.momentum, c.weight_decay, c.nesterov);
   if (c.optimizer == "adam")
-    return std::make_unique<nn::Adam>(std::move(parameters), c.lr, c.b1, c.b2, c.eps);
+    return std::make_unique<nn::Adam>(std::move(parameters), c.lr, std::pair{c.b1, c.b2}, c.eps);
   if (c.optimizer == "rmsprop")
     return std::make_unique<nn::RMSprop>(std::move(parameters), c.lr, c.alpha, c.eps, c.weight_decay, c.momentum,
                                          c.centered);
-  return std::make_unique<nn::AdamW>(std::move(parameters), c.lr, c.b1, c.b2, c.eps, c.weight_decay);
+  return std::make_unique<nn::AdamW>(std::move(parameters), c.lr, std::pair{c.b1, c.b2}, c.eps, c.weight_decay);
 }
 
 struct Session {
