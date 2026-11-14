@@ -1,4 +1,5 @@
 #include "runtime/jit.hpp"
+#include "viz/trace.hpp"
 #include "cli/source_capture.hpp"
 #include "runtime/cpu_pool.hpp"
 #include "runtime/jit_internal.hpp"
@@ -1033,6 +1034,7 @@ jit_detail::ProgramModule::ProgramModule(
     calls.push_back(stage_calls(*kernel));
   }
   const auto compiler = compiler_path(options, genType::C);
+  viz::run_detail("compilers", "C", compiler.string());
   auto root = options.work_root.empty() ? fs::current_path() / ".intellect-jit"
                                        : fs::absolute(options.work_root);
   root.make_preferred();
@@ -1133,6 +1135,9 @@ JitKernel JitKernel::compile(GeneratedKernel kernel, const JitOptions &options,
   if (options.compile_timeout.count() <= 0)
     reject("compile_timeout must be positive");
   fs::path compiler = jit_detail::compiler_path(options, kernel.backend);
+  viz::run_detail("compilers",
+                  kernel.backend == genType::C ? "C" : kernel.backend == genType::LLVM ? "LLVM" : "ASM",
+                  compiler.string());
   fs::path root = options.work_root.empty()
                       ? fs::current_path() / ".intellect-jit"
                       : fs::absolute(options.work_root);

@@ -239,6 +239,10 @@ int main(int argc, char **argv) {
       std::puts("JIT checks skipped (no --cc)");
     }
 
+    viz::param("lr", 0.01f);
+    viz::param("steps", 123456789);
+    viz::param("optimizer", "adam");
+    viz::param("optimizer", "sgd");
     viz::save(out / "trace.json");
     viz::save(out / "trace.html");
     std::string page = read(out / "trace.html");

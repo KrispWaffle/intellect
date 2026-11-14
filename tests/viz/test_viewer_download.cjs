@@ -34,7 +34,7 @@ function element() {
     replaceChildren(...nodes) { this.children = nodes; },
   };
 }
-const elements = { '#summary': {}, '#download': { disabled: true }, '#source': element(), '#brand': element() };
+const elements = { '#summary': {}, '#download': { disabled: true }, '#run-info': { hidden: true }, '#source': element(), '#brand': element() };
 const doc = { body: { append() {} }, title: 'intellect viz' };
 const downloads = [], cleanup = [], urls = new Map();
 const location = { hash: '' }, prof = { view: 'hotspots' };
@@ -58,9 +58,11 @@ const context = vm.createContext({
 const code = section('// ---------------------------------------------------------------- trace',
                      '// ---------------------------------------------------------------- state') +
   section('const S = {', 'function writeHash') +
+  section('function fmtUs', 'function fmtBytes') +
+  section('// What the recorder noted about the run', 'function showRun') +
   section('function load(trace)', 'function openFile') +
-  '\n({ load, downloadViewer, parseTraceText, mergeChunk, showSource, S })';
-const { load, downloadViewer, parseTraceText, mergeChunk, showSource, S } = vm.runInContext(code, context);
+  '\n({ load, downloadViewer, parseTraceText, mergeChunk, showSource, runFacts, S })';
+const { load, downloadViewer, parseTraceText, mergeChunk, showSource, runFacts, S } = vm.runInContext(code, context);
 
 async function download(expected) {
   const count = downloads.length;
@@ -176,6 +178,20 @@ async function download(expected) {
   load(JSON.parse(JSON.stringify(run)));
   const wide = vm.runInContext('T', context).series.find(s => s.name === 'loss');
   assert.deepEqual([wide.stride, wide.steps, wide.min, wide.minAt, wide.max, wide.first, wide.last, wide.bad], [2, 5, 0.3, 4, 0.9, 0.8, 0.3, 1]);
+  // Run details: a chunk replaces them whole, and the run's end reads from them and the relay's state.
+  assert.equal(elements['#run-info'].hidden, true, 'a trace without run details has no Run button');
+  const started = { started: 1794634849, command: 'intellect train.cpp --viz', host: 'box', commit: 'feae785b0c647323999b961b4e0c5c15b74362ed',
+    branch: 'main', version: '0.4.0', built_with: 'GCC 13.3.0', devices: { CPU: 'Some CPU' } };
+  mergeChunk(run, { now: 2e6, run: started });
+  mergeChunk(run, { now: 5e6, run: { ...started, ended: 'finished', compilers: { C: '/usr/bin/gcc' } } });
+  load(JSON.parse(JSON.stringify(run)));
+  assert.equal(elements['#run-info'].hidden, false);
+  const facts = Object.fromEntries(runFacts(run, 'done'));
+  assert.deepEqual([facts.Command, facts.Duration, facts.Commit, facts.intellect, facts.CPU, facts['C compiler'], 'Directory' in facts],
+    ['intellect train.cpp --viz', '5.00 s · finished', 'feae785b0c64 on main', '0.4.0 · built with GCC 13.3.0', 'Some CPU', '/usr/bin/gcc', false]);
+  assert.equal(Object.fromEntries(runFacts({ now: 2e6, run: started }, 'live')).Duration, '2.00 s · still running');
+  assert.equal(Object.fromEntries(runFacts({ now: 2e6, run: started }, 'stopped')).Duration, '2.00 s · stopped without finishing');
+  assert.equal(Object.fromEntries(runFacts({ now: 2e6, run: started }, null)).Duration, '2.00 s · not finished when this was saved');
   // A trace recorded before rollups gets them from its events.
   load({ version: 1, kernels: [{ id: 1, name: 'a', steps: [], compiled_ids: [] }], events: [
     { cat: 'run', lane: 'CPU', kernel: 1, ts: 100, dur: 300 }, { cat: 'run', lane: 'CPU', kernel: 1, ts: 900, dur: 400, details: { execution: 2 } },

@@ -10,6 +10,7 @@ import re
 import subprocess
 import sys
 import threading
+import time
 import urllib.error
 import urllib.request
 from pathlib import Path
@@ -110,6 +111,31 @@ def validate_kernel(k):
             check(st["source"] and st["bindings"], f"{where}: source and bindings")
             check(st["lang"] == LANGUAGES[k["backend"]],
                   f"{where}: {k['backend']} source is labeled {st['lang']}")
+
+
+def check_run(run, args):
+    """The run's details: what viz_tests.cpp set, and what git and the system say."""
+    check(run.get("params") == {"lr": "0.01", "steps": "123456789", "optimizer": "sgd"},
+          f"params keep their latest value, and numbers read as written: {run.get('params')}")
+    check("ended" not in run, "a trace saved while the program runs is not finished")
+    check(abs(run.get("started", 0) - time.time()) < 3600, f"the run says when it started: {run.get('started')}")
+    check(run.get("directory") == os.getcwd(), f"the run names its directory: {run.get('directory')}")
+    check(run.get("version", "").count(".") == 2 and run.get("built_with"), f"the build is named: {run.get('version')}, {run.get('built_with')}")
+    # The recorder reads the repository's files; git itself is the reference.
+    git = lambda *words: subprocess.run(["git", *words], capture_output=True, text=True)
+    head = git("rev-parse", "HEAD")
+    if head.returncode == 0:
+        branch = git("symbolic-ref", "--short", "-q", "HEAD").stdout.strip()
+        check(run.get("commit") == head.stdout.strip() and run.get("branch", "") == branch,
+              f"the commit and branch are git's: {run.get('commit')} on {run.get('branch')}")
+    else:
+        check("commit" not in run, "outside a repository there is no commit")
+    if sys.platform == "linux":
+        check("intellect_viz_tests" in run.get("command", "") and "--out" in run.get("command", ""),
+              f"the command line is the program's: {run.get('command')}")
+        check(run.get("devices", {}).get("CPU"), f"the CPU is named: {run.get('devices')}")
+    if args.cc:
+        check(run.get("compilers", {}).get("C") == args.cc, f"the compiler the JIT ran is named: {run.get('compilers')}")
 
 
 def series_key(e):
@@ -387,6 +413,7 @@ def main():
           f"one series per metric name: {sorted(metrics)}")
 
     check_rollups(trace)
+    check_run(trace.get("run", {}), args)
     check_long_run(json.loads((out / "long.json").read_text(encoding="utf-8")))
 
     for name in ("empty.json", "cleared.json"):

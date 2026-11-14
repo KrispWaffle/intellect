@@ -22,11 +22,16 @@
 #include <iostream>
 #include <iterator>
 #include <limits>
+#include <map>
 #include <mutex>
+#include <optional>
 #include <random>
 #include <stdexcept>
 #include <string_view>
 #include <thread>
+#ifndef _WIN32
+#include <unistd.h>
+#endif
 #include <unordered_map>
 #include <unordered_set>
 
@@ -48,6 +53,17 @@ constexpr std::uint32_t max_bins = 512;
 // are listed without a graph.
 constexpr size_t snapshot_budget = 400000;
 constexpr std::string_view placeholder = "__INTELLECT_VIZ_TRACE__";
+#if defined(__clang__)
+constexpr const char *built_with = "Clang " __clang_version__;
+#elif defined(__GNUC__)
+constexpr const char *built_with = "GCC " __VERSION__;
+#elif defined(_MSC_VER)
+#define INTELLECT_TEXT_(x) #x
+#define INTELLECT_TEXT(x) INTELLECT_TEXT_(x)
+constexpr const char *built_with = "MSVC " INTELLECT_TEXT(_MSC_FULL_VER);
+#else
+constexpr const char *built_with = "";
+#endif
 constexpr std::string_view source_placeholder = "__INTELLECT_VIZ_SOURCE__";
 
 // One box in a graph view. Graph steps list node indices, so a node shared by
@@ -106,6 +122,90 @@ struct Series {
     return *at;
   }
 };
+
+// What stays the same for the whole run, read once.
+struct RunFacts {
+  std::string command, directory, host, commit, branch, cpu;
+};
+
+// The commit and branch checked out in the repository around `from`, read
+// from its files so no git is needed: HEAD names a branch or a commit, and a
+// branch's commit is a loose ref or a line of packed-refs. A worktree's .git
+// is a file that names its own directory, whose commondir holds the refs.
+void read_git(std::filesystem::path from, RunFacts &facts) {
+  namespace fs = std::filesystem;
+  auto first_line = [](const fs::path &path) {
+    std::ifstream file(path);
+    std::string line;
+    std::getline(file, line);
+    while (!line.empty() && (line.back() == '\r' || line.back() == ' '))
+      line.pop_back();
+    return line;
+  };
+  std::error_code ec;
+  fs::path git;
+  for (;; from = from.parent_path()) {
+    if (fs::exists(from / ".git", ec)) {
+      git = from / ".git";
+      break;
+    }
+    if (!from.has_parent_path() || from == from.parent_path())
+      return;
+  }
+  if (fs::is_regular_file(git, ec)) {
+    const std::string line = first_line(git);
+    if (!line.starts_with("gitdir: "))
+      return;
+    git = (git.parent_path() / line.substr(8)).lexically_normal();
+  }
+  fs::path common = git;
+  if (const std::string line = first_line(git / "commondir"); !line.empty())
+    common = (git / line).lexically_normal();
+  const std::string head = first_line(git / "HEAD");
+  if (!head.starts_with("ref: ")) {
+    facts.commit = head;
+    return;
+  }
+  const std::string ref = head.substr(5);
+  facts.branch = ref.starts_with("refs/heads/") ? ref.substr(11) : ref;
+  for (const fs::path &base : {git, common})
+    if (facts.commit.empty())
+      facts.commit = first_line(base / ref);
+  std::ifstream packed(common / "packed-refs");
+  for (std::string line; facts.commit.empty() && std::getline(packed, line);)
+    if (line.size() > 41 && line.compare(41, std::string::npos, ref) == 0)
+      facts.commit = line.substr(0, 40);
+}
+
+RunFacts read_run_facts() {
+  RunFacts f;
+  std::error_code ec;
+  f.directory = std::filesystem::current_path(ec).string();
+  // The intellect command sets this for the program it compiles and runs,
+  // whose own command line is a cache path.
+  if (const char *command = std::getenv("INTELLECT_VIZ_COMMAND"); command && *command) {
+    f.command = command;
+  } else if (std::ifstream file("/proc/self/cmdline", std::ios::binary); file) {
+    std::string all((std::istreambuf_iterator<char>(file)), {});
+    for (size_t at = 0; at < all.size(); at += std::strlen(all.c_str() + at) + 1)
+      f.command += (at ? " " : "") + std::string(all.c_str() + at);
+  }
+#ifdef _WIN32
+  if (const char *name = std::getenv("COMPUTERNAME"))
+    f.host = name;
+#else
+  char name[256]{};
+  if (gethostname(name, sizeof name - 1) == 0)
+    f.host = name;
+#endif
+  std::ifstream cpuinfo("/proc/cpuinfo");
+  for (std::string line; f.cpu.empty() && std::getline(cpuinfo, line);)
+    if (line.starts_with("model name") && line.find(':') != std::string::npos)
+      f.cpu = line.substr(line.find_first_not_of(" \t", line.find(':') + 1));
+  if (!f.directory.empty())
+    read_git(f.directory, f);
+  return f;
+}
 
 std::string float_text(float value) {
   char buf[32];
@@ -988,6 +1088,17 @@ struct State {
   std::vector<Metric> metrics;
   std::unordered_map<std::string, size_t> metric_index;
   int loss_series = 0; // training steps that named a loss curve
+  // What the program and the runtime noted about the run, by group: devices,
+  // compilers and params. finished is set when the program exits normally.
+  std::map<std::string, std::map<std::string, std::string>> run_details;
+  const double started_unix = std::chrono::duration<double>(
+                                  std::chrono::system_clock::now().time_since_epoch())
+                                  .count();
+  bool finished = false, run_sent = false;
+  // Read when the trace is first written. Kept here, not in a static of its
+  // own: the trace is written once more as the program exits, after statics
+  // made later than this one are gone.
+  std::optional<RunFacts> facts;
   // A summary of every event recorded, by series, and the width of their
   // time bins, which doubles whenever the run outgrows max_bins of them.
   std::vector<Series> series;
@@ -1146,7 +1257,7 @@ std::string trace_json(State &s, bool delta = false) {
   std::lock_guard lock(s.mutex);
   const size_t first_event = delta ? s.sent_events : 0;
   const bool with_profile = delta ? !s.profile_sent : !s.profile.empty();
-  if (delta && !s.cleared && !with_profile && first_event == s.events.size() &&
+  if (delta && s.run_sent && !s.cleared && !with_profile && first_event == s.events.size() &&
       std::none_of(s.metrics.begin(), s.metrics.end(),
                    [](const State::Metric &m) { return m.first_unsent < m.buckets.size(); }) &&
       std::none_of(s.series.begin(), s.series.end(), [](const Series &r) { return r.dirty; }) &&
@@ -1159,6 +1270,49 @@ std::string trace_json(State &s, bool delta = false) {
   put_number(out, std::chrono::duration<double, std::micro>(
                       std::chrono::steady_clock::now() - s.epoch)
                       .count());
+  if (!delta || !s.run_sent) {
+    // The run's details. A viewer works out its duration from "now".
+    if (!s.facts)
+      s.facts = read_run_facts();
+    const RunFacts &facts = *s.facts;
+    out += ",\"run\":{\"started\":";
+    put_number(out, s.started_unix);
+    auto text = [&out](const char *key, const std::string &value) {
+      if (value.empty())
+        return;
+      put_key(out, key);
+      put_string(out, value);
+    };
+    text("command", facts.command);
+    text("directory", facts.directory);
+    text("host", facts.host);
+    text("commit", facts.commit);
+    text("branch", facts.branch);
+    text("version", INTELLECT_VERSION);
+    text("built_with", built_with);
+    if (s.finished)
+      text("ended", "finished");
+    auto details = s.run_details;
+    if (!facts.cpu.empty())
+      details["devices"].emplace("CPU", facts.cpu);
+    for (const auto &[group, values] : details) {
+      put_key(out, group.c_str());
+      out += '{';
+      bool first_value = true;
+      for (const auto &[key, value] : values) {
+        if (!first_value)
+          out += ',';
+        first_value = false;
+        put_string(out, key);
+        out += ':';
+        put_string(out, value);
+      }
+      out += '}';
+    }
+    out += '}';
+    if (delta)
+      s.run_sent = true;
+  }
   put_key(out, "dropped_kernels");
   out += std::to_string(s.dropped_kernels);
   put_key(out, "dropped_events");
@@ -1589,6 +1743,11 @@ void serve_trace(State &s, int port, bool browser) {
 State::~State() {
   if (!at_exit)
     return;
+  {
+    std::lock_guard lock(mutex);
+    finished = true;
+    run_sent = false;
+  }
   try {
     if (!exit_path.empty()) {
       write_trace(*this, exit_path);
@@ -1656,6 +1815,30 @@ void clear() {
   s.sent_events = 0;
   s.profile_sent = true;
   s.cleared = true;
+}
+
+void run_detail(std::string_view group, std::string_view key, std::string_view value) {
+  if (!enabled())
+    return;
+  State &s = state();
+  std::lock_guard lock(s.mutex);
+  std::string &held = s.run_details[std::string(group)][std::string(key)];
+  if (held == value)
+    return;
+  held = value;
+  s.run_sent = false;
+}
+
+void param(std::string_view name, std::string_view value) { run_detail("params", name, value); }
+
+void param(std::string_view name, double value) {
+  // Seven significant digits show a float setting as it was written (0.01,
+  // not 0.009999999776); a whole number keeps all of its digits.
+  char buf[32];
+  const bool whole = std::isfinite(value) && value == std::trunc(value) && std::abs(value) < 1e15;
+  const char *end = whole ? std::to_chars(buf, buf + sizeof buf, value, std::chars_format::fixed, 0).ptr
+                          : std::to_chars(buf, buf + sizeof buf, value, std::chars_format::general, 7).ptr;
+  run_detail("params", name, std::string_view(buf, end - buf));
 }
 
 void metric(std::string_view name, double value) {

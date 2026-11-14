@@ -146,6 +146,7 @@ viz::enable();                     // start recording
   kernel.run();
 }
 viz::metric("accuracy", 0.93);     // a point on the Metrics tab's "accuracy" chart
+viz::param("lr", 0.002);           // a setting listed in the run's details
 viz::save("forward.html");         // or "forward.json"
 viz::serve();                      // or serve it: 127.0.0.1:8000 until Ctrl+C
 ```
@@ -264,6 +265,29 @@ across the whole run: a bar per stretch of time, as tall as the share of that
 time the lane was busy. Hover a bar for what ran in it, and click it for the
 kernels behind it. A run has at most 512 such stretches, each twice as long
 whenever the run outgrows them: 1 ms at first, 8 s for an hour.
+
+### Run details
+
+**Run** in the page's header lists what the trace knows about the run that
+made it:
+
+- the command line, when the run started, how long it took, and whether it
+  finished, is still running, or stopped without finishing;
+- the host and directory it ran in, and the commit and branch checked out
+  there, read from the repository's files;
+- the intellect version and the compiler it was built with;
+- the hardware behind each profiler lane, such as the CPU's and each CUDA
+  device's name, and the compiler each JIT backend ran;
+- the settings the program recorded with `viz::param`:
+
+```cpp
+viz::param("lr", 0.002);
+viz::param("optimizer", "Adam");
+```
+
+A name keeps its latest value. The command line is the `intellect` command
+as typed when the program runs through it; otherwise it is the program's own,
+on Linux. The CPU's name is read on Linux only.
 
 ### Training metrics
 

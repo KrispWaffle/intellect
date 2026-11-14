@@ -228,7 +228,8 @@ def check_live_run(cli, exe):
     """VIZ=1 with VIZ_RELAY shows a run on the relay while it is still going."""
     with Relay(cli) as relay, tempfile.TemporaryDirectory() as scratch:
         gate = os.path.join(scratch, "gate")
-        env = dict(os.environ, VIZ="1", VIZ_RELAY=relay.url, VIZ_BROWSER="0")
+        env = dict(os.environ, VIZ="1", VIZ_RELAY=relay.url, VIZ_BROWSER="0",
+                   INTELLECT_VIZ_COMMAND="intellect train.cpp --viz")
         env.pop("VIZ_PATH", None)
         proc = subprocess.Popen([exe, "--live", gate], env=env, stderr=subprocess.PIPE,
                                 stdout=subprocess.DEVNULL, text=True)
@@ -252,6 +253,8 @@ def check_live_run(cli, exe):
                   f"the relay shows the run while it is going: {during['state']}")
             check([v for _, v in so_far["metrics"].get("progress", [])] == [1],
                   f"the relay has the run's metrics so far: {so_far['metrics']}")
+            check(so_far.get("run", {}).get("command") == "intellect train.cpp --viz" and "ended" not in so_far.get("run", {}),
+                  f"a live run has its details and has not ended: {so_far.get('run')}")
             listing = get(relay.url + "/")[2]
             check('class="state live"' in listing and "1 kernel &middot;" in listing,
                   "the list shows the live run with what it has so far")
@@ -266,6 +269,7 @@ def check_live_run(cli, exe):
                   f"{len(whole['events'])} events")
             check([v for _, v in whole["metrics"].get("progress", [])] == [1, 2],
                   f"each metric point reaches the relay once: {whole['metrics']}")
+            check(whole.get("run", {}).get("ended") == "finished", f"a run that exits says it finished: {whole.get('run')}")
             counts = [r["count"] for r in whole["rollups"].values()]
             binned = [sum(b[1] for b in r["bins"].values()) for r in whole["rollups"].values()]
             check(sum(counts) == whole.get("event_count") == 2 and binned == counts,

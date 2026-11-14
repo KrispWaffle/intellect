@@ -621,6 +621,15 @@ int main(int argc, char **argv) try {
   fs::path path(target);
   const auto ext = path.extension().string();
   if (ext == ".cpp" || ext == ".cc" || ext == ".cxx") {
+    // A viz trace names the command that made it. The program this runs has a
+    // cache path for a command line, so hand it this one.
+    std::string typed = "intellect";
+    for (int n = 1; n < argc; ++n) {
+      const std::string_view word = argv[n];
+      const bool plain = !word.empty() && word.find_first_of(" \t\"'\\$") == std::string_view::npos;
+      typed += plain ? " " + std::string(word) : " '" + std::string(word) + "'";
+    }
+    set_environment("INTELLECT_VIZ_COMMAND", typed);
     auto run_file = [&] {
       return source_runner::run(settings, command, path, program_options, kernel_args, tail);
     };
