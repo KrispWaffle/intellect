@@ -182,6 +182,12 @@ def check_upload(cli, exe):
         status, _, page = get(relay.url + "/")
         check(status == 200 and 'action="open"' in page and '<div class="source">remote</div>' in page,
               "the relay asks for a code on a page labeled remote")
+        # The viewer's Theme button stores its choice under this name. Both pages
+        # read it in their head, so neither draws a frame in the other theme.
+        for name, text in (("list", page), ("run", get(f"{relay.url}/{code}")[2])):
+            head = text.split("<body", 1)[0]
+            check("localStorage.getItem('intellect-viz-theme')" in head and "dataset.theme" in head,
+                  f"the relay's {name} page picks its theme before its body")
         check(f'href="{code}"' in page and f'href="{code}#k=1"' in page and "1 kernel &middot;" in page,
               "the relay lists the run with its counts and a link to its kernel")
         status, _, page = get(relay.url + "/ZZZZ-ZZZZ")

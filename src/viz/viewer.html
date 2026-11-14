@@ -350,6 +350,20 @@ th.sortable:hover { color: var(--text-1); }
 kbd { font: 11px var(--mono); border: 1px solid var(--border-strong); border-bottom-width: 2px; border-radius: 4px; padding: 0 5px; background: var(--surface-2); }
 body.dragging::after { content: "Drop a trace .json or viewer .html"; position: fixed; inset: 12px; border: 2px dashed var(--text-2); border-radius: 12px; display: grid; place-items: center; font-size: 18px; background: color-mix(in srgb, var(--page) 80%, transparent); z-index: 30; }
 </style>
+<script>
+// Chooses the colours before the first paint. The page's main script runs
+// only once the browser has read the whole trace, and a frame drawn before
+// then would use the light colours whatever the theme is.
+const darkScheme = matchMedia('(prefers-color-scheme: dark)');
+function storedTheme() {
+  try { return localStorage.getItem('intellect-viz-theme') || 'auto'; } catch { return 'auto'; }
+}
+function paintTheme(pref) {
+  const dark = pref === 'dark' || (pref === 'auto' && darkScheme.matches);
+  document.documentElement.dataset.theme = dark ? 'dark' : 'light';
+}
+paintTheme(storedTheme());
+</script>
 </head>
 <body>
 <header>
@@ -3192,18 +3206,15 @@ function switchTab(tab) {
 }
 
 const THEMES = ['auto', 'light', 'dark'];
-let themePref = 'auto';
-try { themePref = localStorage.getItem('intellect-viz-theme') || 'auto'; } catch {}
-const media = matchMedia('(prefers-color-scheme: dark)');
+let themePref = storedTheme();
 function applyTheme() {
-  const dark = themePref === 'dark' || (themePref === 'auto' && media.matches);
-  document.documentElement.dataset.theme = dark ? 'dark' : 'light';
+  paintTheme(themePref);
   $('#theme').textContent = 'Theme: ' + themePref;
   if (S.tab === 'profiler') drawTimeline();
   if (S.tab === 'metrics') metrics.charts.forEach(drawMetric);
   if (S.tab === 'compare') other.charts.forEach(drawMetric);
 }
-media.addEventListener('change', applyTheme);
+darkScheme.addEventListener('change', applyTheme);
 
 // What the recorder noted about the run, as label and value pairs: its
 // command, when it started and how it ended, where it ran and from which

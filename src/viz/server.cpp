@@ -1006,18 +1006,32 @@ std::string page_top(std::string_view root) {
 <html lang="en"><head><meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>intellect viz &middot; remote</title>
+<script>
+// The theme the viewer's Theme button stored, so the list and a run opened
+// from it use the same colours.
+(() => {
+  let pref = 'auto';
+  try { pref = localStorage.getItem('intellect-viz-theme') || 'auto'; } catch {}
+  const system = matchMedia('(prefers-color-scheme: dark)');
+  const paint = () => {
+    document.documentElement.dataset.theme = pref === 'dark' || (pref === 'auto' && system.matches) ? 'dark' : 'light';
+  };
+  system.addEventListener('change', paint);
+  paint();
+})();
+</script>
 <style>
-:root { color-scheme: light dark; --page: #f9f9f7; --surface-1: #fcfcfb; --surface-2: #f3f2ee;
+:root { color-scheme: light; --page: #f9f9f7; --surface-1: #fcfcfb; --surface-2: #f3f2ee;
   --surface-3: #e7e6e0; --text-1: #0b0b0b; --text-2: #52514e; --text-3: #6f6e69;
   --border: rgba(11, 11, 11, 0.10); --border-strong: rgba(11, 11, 11, 0.22);
   --wash: rgba(11, 11, 11, 0.04); --s1: #2a78d6; --live: #12855c; --critical: #d03b3b;
   --sans: system-ui, -apple-system, "Segoe UI", sans-serif;
   --mono: ui-monospace, "Cascadia Mono", "SF Mono", Consolas, Menlo, monospace; }
-@media (prefers-color-scheme: dark) { :root { --page: #0d0d0d; --surface-1: #1a1a19;
+:root[data-theme="dark"] { color-scheme: dark; --page: #0d0d0d; --surface-1: #1a1a19;
   --surface-2: #222221; --surface-3: #2e2e2c; --text-1: #f0efec; --text-2: #c3c2b7;
   --text-3: #93928b; --border: rgba(255, 255, 255, 0.10);
   --border-strong: rgba(255, 255, 255, 0.24); --wash: rgba(255, 255, 255, 0.05);
-  --s1: #3987e5; --live: #2fbf8a; --critical: #e66767; } }
+  --s1: #3987e5; --live: #2fbf8a; --critical: #e66767; }
 * { box-sizing: border-box; }
 html, body { min-height: 100%; margin: 0; }
 body { background: var(--page); color: var(--text-1); font: 13px/1.45 var(--sans); }
