@@ -123,7 +123,10 @@ int main(int argc, char **argv) {
 #else
     std::vector<Kernel> kernels;
     set_cpu_threads(static_cast<unsigned>(kernel_threads));
-    std::cout << "Each call may use " << cpu_threads() << " kernel threads.\n";
+    std::cout << "Each call may use " << cpu_threads() << " kernel threads"
+              << (cpu_threads() < static_cast<unsigned>(kernel_threads)
+                      ? ", every CPU this process may run on.\n"
+                      : ".\n");
 #endif
     std::vector<std::vector<float>> outputs;
     // These binary fractions accumulate exactly for every supported size.

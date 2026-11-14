@@ -725,7 +725,7 @@ Use `--compiler FILE` to select a GCC-compatible compiler and `--work-root DIR`
 to change the default artifact directory, `build/matmul-bench-jit`.
 
 `--kernel-threads N` calls `set_cpu_threads(N)`, so each call may split across
-N threads; 0 uses the library's default, every CPU the process may run on. The benchmark
+N threads, or every CPU the process may run on when there are fewer; 0 uses the library's default, every CPU the process may run on. The benchmark
 defaults to 1, so each call runs on its worker's thread and the commands and
 captures above keep measuring independent single-threaded calls. Use
 `--threads 1 --kernel-threads 0` to measure one call split across the machine.
