@@ -2,6 +2,7 @@
 #define VIZ_SERVER_HPP
 
 #include <cstddef>
+#include <filesystem>
 #include <stdexcept>
 #include <string>
 
@@ -14,13 +15,25 @@ namespace viz {
 void serve_http(const std::string &page, const std::string &json, int port,
                 bool open_browser, const std::string &what);
 
-// The relay: keeps uploaded traces in memory for 24 hours under codes like
-// K7F2-29QX, dropping the oldest when they pass max_bytes in all. POST /traces
-// stores the JSON body and answers its code; GET / asks for a code and, when
-// listed, shows every stored run; GET /K7F2-29QX shows that trace in the
-// viewer. Listens on the IPv4 address host at port (0 lets the system pick)
-// until the process is stopped.
-void serve_relay(const std::string &host, int port, std::size_t max_bytes, bool listed);
+struct RelayOptions {
+  std::string host = "0.0.0.0"; // an IPv4 address
+  int port = 8800;              // 0 lets the system pick
+  std::filesystem::path directory;
+  std::size_t max_bytes = std::size_t{1024} << 20;
+  int keep_days = 30; // 0 keeps a run until it is deleted or space runs out
+  bool listed = true;
+};
+
+// The relay: keeps uploaded runs under codes like K7F2-29QX in directory, as
+// runs/CODE/meta.json and runs/CODE/chunks, so they outlast the process. A run
+// goes keep_days after its last chunk, and the oldest go when the chunks pass
+// max_bytes in all; pinned runs stay through both. POST /traces stores the
+// JSON body and answers its code; GET / asks for a code and, when listed,
+// shows every stored run and lets the page rename, pin and delete them;
+// GET /K7F2-29QX shows that trace in the viewer. Listens until the process is
+// stopped; throws std::runtime_error if it cannot listen or another relay
+// holds the directory.
+void serve_relay(const RelayOptions &options);
 
 // A run on a relay: its code, for a live run the token that adds chunks to
 // it, and how many chunks the relay holds.

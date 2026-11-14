@@ -1,20 +1,25 @@
 // Minimal HTTP/1.0 for the viz page: the loopback server for one trace, the
-// relay that keeps traces under codes for other machines to open, and the
-// client that uploads a trace to a relay. Kept apart so windows.h stays out of
-// the other sources.
+// relay that keeps runs on disk under codes for other machines to open, and
+// the client that uploads a trace to a relay. Kept apart so windows.h stays
+// out of the other sources.
 #include "viz/server.hpp"
 #include "support/json.hpp"
 #include "viz/trace.hpp"
 #include <algorithm>
 #include <atomic>
 #include <cctype>
+#include <charconv>
 #include <chrono>
+#include <cstdint>
 #include <cstdio>
 #include <cstdlib>
+#include <filesystem>
+#include <fstream>
 #include <iostream>
 #include <list>
 #include <memory>
 #include <mutex>
+#include <optional>
 #include <random>
 #include <stdexcept>
 #include <string>
@@ -45,6 +50,7 @@ static bool connect_pending() { return WSAGetLastError() == WSAEWOULDBLOCK; }
 #include <ifaddrs.h>
 #include <netdb.h>
 #include <netinet/in.h>
+#include <sys/file.h>
 #include <sys/select.h>
 #include <sys/socket.h>
 #include <sys/time.h>
@@ -63,6 +69,8 @@ static bool connect_pending() { return errno == EINPROGRESS; }
 namespace viz {
 
 namespace {
+
+namespace fs = std::filesystem;
 
 void start_sockets() {
 #ifdef _WIN32
@@ -259,7 +267,6 @@ void open_url(const std::string &url) {
 // Codes skip 0, 1, I, L and O, which read alike.
 constexpr std::string_view code_alphabet = "23456789ABCDEFGHJKMNPQRSTUVWXYZ";
 constexpr size_t code_length = 8;
-constexpr auto relay_lifetime = std::chrono::hours(24);
 constexpr int relay_connections = 64;
 
 // Canonical XXXX-XXXX for a typed code in any case, with or without spaces
@@ -281,13 +288,30 @@ std::string canonical_code(std::string_view text) {
 }
 
 // At most bytes of text, cut between UTF-8 characters.
-std::string clip(std::string text, size_t bytes) {
+std::string utf8_prefix(std::string text, size_t bytes) {
   if (text.size() <= bytes)
     return text;
   while (bytes > 0 && (static_cast<unsigned char>(text[bytes]) & 0xC0) == 0x80)
     bytes--;
   text.resize(bytes);
-  return text + "\xE2\x80\xA6"; // an ellipsis, in UTF-8
+  return text;
+}
+
+// The same, with an ellipsis where text was cut.
+std::string clip(std::string text, size_t bytes) {
+  const bool cut = text.size() > bytes;
+  return utf8_prefix(std::move(text), bytes) + (cut ? "\xE2\x80\xA6" : "");
+}
+
+// A run's name as typed: one line of at most 80 bytes.
+std::string clean_name(std::string text) {
+  for (char &c : text)
+    if (static_cast<unsigned char>(c) < 0x20 || c == 0x7F)
+      c = ' ';
+  text.erase(0, text.find_first_not_of(' '));
+  text = utf8_prefix(std::move(text), 80);
+  text.erase(text.find_last_not_of(' ') + 1);
+  return text;
 }
 
 struct Entry {
@@ -344,148 +368,395 @@ Summary parse_summary(const std::string &text) try {
 // Senders add an empty chunk at least every 10 seconds.
 constexpr auto relay_quiet = std::chrono::seconds(30);
 
-// A run: the chunks of its trace in the order they arrived, each a JSON
-// object with '<' escaped. A live run takes more chunks from whoever holds
-// its token, until that sender says it is done.
-struct Stored {
-  std::string code, token;
-  std::vector<std::shared_ptr<const std::string>> chunks;
-  size_t bytes = 0;
-  bool done = true;
-  std::chrono::steady_clock::time_point updated;
-  std::string peer;
-  Summary summary;
+// Stored times are on the wall clock, so they mean the same after a restart.
+long long unix_now() {
+  return std::chrono::duration_cast<std::chrono::seconds>(
+             std::chrono::system_clock::now().time_since_epoch())
+      .count();
+}
 
+// A run as the relay's index holds it: what meta.json stores, and where each
+// chunk of its trace ends in its chunks file. A live run takes more chunks
+// from whoever holds its token, until that sender says it is done.
+struct Run {
+  std::string code, token;
+  std::vector<std::uint64_t> ends;
+  bool done = true;
+  long long created = 0, updated = 0; // unix seconds; updated is the last chunk's
+  std::string peer;
+  std::string said; // the summary as the uploader sent it
+  Summary summary;
+  std::string name;
+  bool pinned = false;
+  // When this relay last heard from the run's sender. Not stored, so a run
+  // that was live when the relay stopped is stopped until its program adds
+  // to it again.
+  std::optional<std::chrono::steady_clock::time_point> heard;
+
+  std::uint64_t bytes() const { return ends.empty() ? 0 : ends.back(); }
   // "stopped" is a live run whose sender went quiet without ending it, as
   // after a crash.
   const char *state(std::chrono::steady_clock::time_point now) const {
-    return done ? "done" : now - updated < relay_quiet ? "live" : "stopped";
+    return done ? "done" : heard && now - *heard < relay_quiet ? "live" : "stopped";
   }
 };
 
-enum class Appended { Ok, Unknown, Forbidden, Finished, OutOfOrder, TooLarge };
+// A chunks file is a run's chunks in the order they arrived, each a JSON
+// object with '<' escaped, written as a record: its length in decimal, a
+// newline, the chunk, a newline. Only ever appended to, so a crash can damage
+// no more than the last record.
+std::uint64_t record_size(std::uint64_t chunk) {
+  return std::to_string(chunk).size() + 1 + chunk + 1;
+}
 
-// Runs in upload order, so the oldest go first when space runs out. A list,
-// so dropping one run leaves references to the others valid.
+// Where each complete record of a chunks file ends.
+std::vector<std::uint64_t> record_ends(const fs::path &path) {
+  std::vector<std::uint64_t> ends;
+  std::error_code failed;
+  const std::uint64_t size = fs::file_size(path, failed);
+  std::ifstream file(path, std::ios::binary);
+  if (failed || !file)
+    return ends;
+  for (std::uint64_t at = 0;;) {
+    char head[24];
+    file.clear();
+    file.seekg(static_cast<std::streamoff>(at));
+    file.read(head, sizeof head);
+    const std::string_view text(head, static_cast<size_t>(file.gcount()));
+    const size_t newline = text.find('\n');
+    if (newline == std::string_view::npos)
+      break;
+    std::uint64_t length = 0;
+    const auto parsed = std::from_chars(text.data(), text.data() + newline, length);
+    if (parsed.ec != std::errc{} || parsed.ptr != text.data() + newline || length > size)
+      break;
+    // The record's last byte, which a record cut short does not have.
+    const std::uint64_t end = at + newline + 1 + length + 1;
+    file.clear();
+    file.seekg(static_cast<std::streamoff>(end - 1));
+    if (file.get() != '\n')
+      break;
+    ends.push_back(end);
+    at = end;
+  }
+  return ends;
+}
+
+std::string read_file(const fs::path &path) {
+  std::ifstream file(path, std::ios::binary);
+  std::string text((std::istreambuf_iterator<char>(file)), std::istreambuf_iterator<char>());
+  if (!file)
+    throw std::runtime_error("cannot read " + path.string());
+  return text;
+}
+
+// Keeps DIR/lock held until the process ends. Two relays on one directory
+// would each drop and truncate what the other is writing.
+void lock_directory(const fs::path &root) {
+  const fs::path path = root / "lock";
+#ifdef _WIN32
+  const bool taken = CreateFileW(path.c_str(), GENERIC_WRITE, 0, nullptr, OPEN_ALWAYS,
+                                 FILE_ATTRIBUTE_NORMAL, nullptr) == INVALID_HANDLE_VALUE &&
+                     GetLastError() == ERROR_SHARING_VIOLATION;
+#else
+  const int fd = open(path.c_str(), O_RDWR | O_CREAT | O_CLOEXEC, 0600);
+  const bool taken = fd >= 0 && flock(fd, LOCK_EX | LOCK_NB) != 0 && errno == EWOULDBLOCK;
+#endif
+  if (taken)
+    throw std::runtime_error("relay: another relay is using " + root.string() +
+                             "; give this one its own --dir");
+}
+
+enum class Appended { Ok, Unknown, Forbidden, Finished, OutOfOrder, TooLarge, Pinned };
+
+// The runs under root: runs/CODE/meta.json and runs/CODE/chunks. The index
+// holds every run's metadata in upload order, so the oldest go first when
+// space runs out; chunks are read from disk when a viewer asks. A list, so
+// dropping one run leaves references to the others valid. One mutex covers
+// the index and the files, so a run is never read while it is removed.
 struct Store {
   std::mutex mutex;
-  std::list<Stored> traces;
-  size_t bytes = 0;
-  size_t max_bytes = 0;
-  bool listed = true; // the page at / shows every run
+  fs::path root;
+  std::list<Run> runs;
+  std::uint64_t bytes = 0; // of every run's chunks file
+  std::uint64_t max_bytes = 0;
+  int keep_days = 0;  // a run goes this long after its last chunk; 0 keeps it
+  bool listed = true; // the page at / shows every run and manages them
   std::mt19937_64 random{std::random_device{}()};
 
-  void expire() {
-    auto now = std::chrono::steady_clock::now();
-    for (auto it = traces.begin(); it != traces.end();)
-      if (now - it->updated > relay_lifetime) {
-        bytes -= it->bytes;
-        it = traces.erase(it);
-      } else {
-        ++it;
-      }
-  }
-  // Drops the oldest runs other than keep until extra more bytes fit.
-  bool make_room(size_t extra, const Stored *keep) {
-    while (bytes + extra > max_bytes) {
-      auto oldest = std::find_if(traces.begin(), traces.end(),
-                                 [keep](const Stored &t) { return &t != keep; });
-      if (oldest == traces.end())
-        return false;
-      bytes -= oldest->bytes;
-      traces.erase(oldest);
+  fs::path directory(const Run &run) const { return root / "runs" / run.code; }
+
+  // Reads every run under root, cutting a record a crash left incomplete off
+  // the end of its chunks file so that the next one lands after a whole one.
+  void load() {
+    if (fs::create_directories(root / "runs")) {
+      // Runs hold generated source, and live runs their tokens.
+      std::error_code ignored;
+      fs::permissions(root / "runs", fs::perms::owner_all, ignored);
     }
-    return true;
+    lock_directory(root);
+    for (const fs::directory_entry &entry : fs::directory_iterator(root / "runs")) {
+      const std::string code = entry.path().filename().string();
+      if (!entry.is_directory() || canonical_code(code) != code)
+        continue;
+      try {
+        const json::Value meta = json::parse(read_file(entry.path() / "meta.json"));
+        auto text = [&meta](std::string_view key) {
+          const json::Value *value = meta.find(key);
+          return value && value->is(json::Value::Kind::String) ? value->text : std::string();
+        };
+        auto number = [&meta](std::string_view key) {
+          const json::Value *value = meta.find(key);
+          return value && value->is(json::Value::Kind::Number)
+                     ? static_cast<long long>(value->number)
+                     : 0LL;
+        };
+        auto flag = [&meta](std::string_view key) {
+          const json::Value *value = meta.find(key);
+          return value && value->boolean;
+        };
+        Run run;
+        run.code = code;
+        run.token = text("token");
+        run.done = flag("done");
+        run.created = number("created");
+        run.updated = number("updated");
+        run.peer = text("peer");
+        run.said = text("summary");
+        run.summary = parse_summary(run.said);
+        run.name = text("name");
+        run.pinned = flag("pinned");
+        const fs::path chunks = entry.path() / "chunks";
+        run.ends = record_ends(chunks);
+        if (run.ends.empty())
+          throw std::runtime_error("it has no complete chunk");
+        if (fs::file_size(chunks) != run.bytes())
+          fs::resize_file(chunks, run.bytes());
+        bytes += run.bytes();
+        runs.push_back(std::move(run));
+      } catch (const std::exception &e) {
+        std::cerr << "relay: skipping " << entry.path().string() << ": " << e.what() << std::endl;
+      }
+    }
+    runs.sort([](const Run &a, const Run &b) {
+      return a.created != b.created ? a.created < b.created : a.code < b.code;
+    });
+    expire();
   }
-  Stored *locate(const std::string &code) {
-    for (Stored &trace : traces)
-      if (trace.code == code)
-        return &trace;
+
+  // Written whole under another name and renamed over the old file, so a
+  // crash leaves one or the other.
+  void write_meta(const Run &run) const {
+    const fs::path path = directory(run) / "meta.json", partial = directory(run) / "meta.json.new";
+    {
+      std::ofstream file(partial, std::ios::binary | std::ios::trunc);
+      file << "{\"code\":" << json::quote(run.code) << ",\"token\":" << json::quote(run.token)
+           << ",\"done\":" << (run.done ? "true" : "false") << ",\"created\":" << run.created
+           << ",\"updated\":" << run.updated << ",\"peer\":" << json::quote(run.peer)
+           << ",\"summary\":" << json::quote(run.said) << ",\"name\":" << json::quote(run.name)
+           << ",\"pinned\":" << (run.pinned ? "true" : "false") << "}\n";
+      file.flush();
+      if (!file)
+        throw std::runtime_error("cannot write " + partial.string());
+    }
+    fs::rename(partial, path);
+  }
+
+  // Appends chunk to the run's file as its next record.
+  void write_chunk(Run &run, const std::string &chunk) {
+    const fs::path path = directory(run) / "chunks";
+    std::ofstream file(path, std::ios::binary | std::ios::app);
+    file << chunk.size() << '\n' << chunk << '\n';
+    file.flush();
+    if (!file) {
+      // Part of a record would put every later one out of place.
+      file.close();
+      std::error_code ignored;
+      fs::resize_file(path, run.bytes(), ignored);
+      throw std::runtime_error("cannot write " + path.string());
+    }
+    const std::uint64_t size = record_size(chunk.size());
+    run.ends.push_back(run.bytes() + size);
+    bytes += size;
+  }
+
+  std::list<Run>::iterator drop(std::list<Run>::iterator run) {
+    std::error_code failed;
+    fs::remove_all(directory(*run), failed);
+    if (failed)
+      std::cerr << "relay: cannot remove " << directory(*run).string() << ": " << failed.message()
+                << std::endl;
+    bytes -= run->bytes();
+    return runs.erase(run);
+  }
+
+  void expire() {
+    if (keep_days == 0)
+      return;
+    const long long oldest = unix_now() - keep_days * 86400LL;
+    for (auto it = runs.begin(); it != runs.end();)
+      it = !it->pinned && it->updated < oldest ? drop(it) : std::next(it);
+  }
+
+  // Drops the oldest runs until extra more bytes fit. Pinned runs and keep,
+  // the run being added to, stay, so nothing is dropped unless that is enough.
+  Appended make_room(std::uint64_t extra, const Run *keep) {
+    std::uint64_t pinned = 0;
+    for (const Run &run : runs)
+      if (&run != keep && run.pinned)
+        pinned += run.bytes();
+    if ((keep ? keep->bytes() : 0) + pinned + extra > max_bytes)
+      return pinned ? Appended::Pinned : Appended::TooLarge;
+    while (bytes + extra > max_bytes)
+      drop(std::find_if(runs.begin(), runs.end(),
+                        [keep](const Run &run) { return &run != keep && !run.pinned; }));
+    return Appended::Ok;
+  }
+
+  Run *locate(const std::string &code) {
+    for (Run &run : runs)
+      if (run.code == code)
+        return &run;
     return nullptr;
   }
-  bool find(const std::string &code, Stored &out) {
+
+  // What a viewer needs of a run from chunk `first` on: its state and those
+  // chunks, as JSON. False if the relay has no such run.
+  bool chunks_json(const std::string &code, size_t first, std::string &out) {
     std::lock_guard lock(mutex);
     expire();
-    const Stored *trace = locate(code);
-    if (trace)
-      out = *trace;
-    return trace != nullptr;
+    const Run *run = locate(code);
+    if (!run)
+      return false;
+    out = "{\"state\":\"";
+    out += run->state(std::chrono::steady_clock::now());
+    out += "\",\"chunks\":[";
+    if (first < run->ends.size()) {
+      const std::uint64_t start = first ? run->ends[first - 1] : 0;
+      std::string records(static_cast<size_t>(run->bytes() - start), '\0');
+      const fs::path path = directory(*run) / "chunks";
+      std::ifstream file(path, std::ios::binary);
+      file.seekg(static_cast<std::streamoff>(start));
+      if (!file.read(records.data(), static_cast<std::streamsize>(records.size())))
+        throw std::runtime_error("cannot read " + path.string());
+      out.reserve(out.size() + records.size() + 2);
+      size_t at = 0;
+      for (size_t i = first; i < run->ends.size(); i++) {
+        const size_t end = static_cast<size_t>(run->ends[i] - start);
+        const size_t chunk = records.find('\n', at) + 1;
+        if (i > first)
+          out += ',';
+        out.append(records, chunk, end - 1 - chunk);
+        at = end;
+      }
+    }
+    out += "]}";
+    return true;
   }
-  // Newest first.
-  std::vector<Stored> list() {
+
+  // Pinned runs first, then the rest, each newest first.
+  std::vector<Run> list() {
     std::lock_guard lock(mutex);
     expire();
-    return {traces.rbegin(), traces.rend()};
+    std::vector<Run> out(runs.rbegin(), runs.rend());
+    std::stable_partition(out.begin(), out.end(), [](const Run &run) { return run.pinned; });
+    return out;
   }
-  // Stores a run that holds its first chunk and returns it with its code,
-  // and its token if it is live.
-  Stored add(Stored trace) {
+
+  // Stores a new run with its first chunk and gives it its code, and its
+  // token if it is live.
+  Appended add(Run &run, const std::string &chunk) {
     std::lock_guard lock(mutex);
     expire();
-    make_room(trace.bytes, nullptr);
+    if (Appended room = make_room(record_size(chunk.size()), nullptr); room != Appended::Ok)
+      return room;
     do {
       std::string raw;
       std::uniform_int_distribution<size_t> pick(0, code_alphabet.size() - 1);
       for (size_t i = 0; i < code_length; i++)
         raw += code_alphabet[pick(random)];
-      trace.code = canonical_code(raw);
-    } while (locate(trace.code));
-    if (!trace.done) {
+      run.code = canonical_code(raw);
+    } while (locate(run.code));
+    if (!run.done) {
       std::random_device device;
       char word[9];
       for (int i = 0; i < 4; i++) {
         std::snprintf(word, sizeof word, "%08x", static_cast<unsigned>(device()));
-        trace.token += word;
+        run.token += word;
       }
+      run.heard = std::chrono::steady_clock::now();
     }
-    trace.updated = std::chrono::steady_clock::now();
-    bytes += trace.bytes;
-    traces.push_back(trace);
-    return trace;
+    run.created = run.updated = unix_now();
+    fs::create_directories(directory(run));
+    try {
+      write_chunk(run, chunk);
+      write_meta(run);
+    } catch (...) {
+      bytes -= run.bytes();
+      std::error_code ignored;
+      fs::remove_all(directory(run), ignored);
+      throw;
+    }
+    runs.push_back(run);
+    return Appended::Ok;
   }
+
   // Adds chunk number seq (null for none, which only shows the sender is
   // alive) to a live run. A chunk the run already holds is accepted again
   // without being stored, so a sender may repeat one whose answer it lost.
   Appended append(const std::string &code, const std::string &token, size_t seq,
-                  std::shared_ptr<const std::string> chunk, const Summary *summary, bool done) {
+                  const std::string *chunk, const std::string &said, bool done) {
     std::lock_guard lock(mutex);
     expire();
-    Stored *trace = locate(code);
-    if (!trace)
+    Run *run = locate(code);
+    if (!run)
       return Appended::Unknown;
-    if (trace->token.empty() || trace->token != token)
+    if (run->token.empty() || run->token != token)
       return Appended::Forbidden;
-    if (trace->done)
+    if (run->done)
       return Appended::Finished;
-    if (chunk && seq > trace->chunks.size())
+    if (chunk && seq > run->ends.size())
       return Appended::OutOfOrder;
-    if (chunk && seq == trace->chunks.size()) {
-      if (!make_room(chunk->size(), trace))
-        return Appended::TooLarge;
-      bytes += chunk->size();
-      trace->bytes += chunk->size();
-      trace->chunks.push_back(std::move(chunk));
+    const bool stored = chunk && seq == run->ends.size();
+    if (stored) {
+      if (Appended room = make_room(record_size(chunk->size()), run); room != Appended::Ok)
+        return room;
+      write_chunk(*run, *chunk);
+      run->updated = unix_now();
     }
-    if (summary)
-      trace->summary = *summary;
-    trace->done = done;
-    trace->updated = std::chrono::steady_clock::now();
+    const bool described = !said.empty() && said != run->said;
+    if (described) {
+      run->said = said;
+      run->summary = parse_summary(said);
+    }
+    run->done = done;
+    run->heard = std::chrono::steady_clock::now();
+    if (stored || described || done)
+      write_meta(*run);
     return Appended::Ok;
   }
-};
 
-// What a viewer needs of a run from chunk `from` on: its state and chunks.
-std::string chunks_json(const Stored &run, size_t from) {
-  std::string out = "{\"state\":\"";
-  out += run.state(std::chrono::steady_clock::now());
-  out += "\",\"chunks\":[";
-  for (size_t i = from; i < run.chunks.size(); i++) {
-    if (i > from)
-      out += ',';
-    out += *run.chunks[i];
+  // What the relay's page does to a run: "pin", "unpin", "name" (to name,
+  // or to nothing) or "delete". False if the relay has no such run.
+  bool manage(const std::string &code, std::string_view action, const std::string &name) {
+    std::lock_guard lock(mutex);
+    expire();
+    auto run = std::find_if(runs.begin(), runs.end(),
+                            [&code](const Run &run) { return run.code == code; });
+    if (run == runs.end())
+      return false;
+    if (action == "delete") {
+      drop(run);
+      return true;
+    }
+    if (action == "name")
+      run->name = name;
+    else
+      run->pinned = action == "pin";
+    write_meta(*run);
+    return true;
   }
-  return out + "]}";
-}
+};
 
 std::string html_escape(std::string_view text) {
   std::string out;
@@ -505,44 +776,57 @@ std::string plural(size_t n, std::string_view word) {
   return std::to_string(n) + " " + std::string(word) + (n == 1 ? "" : "s");
 }
 
-std::string size_text(size_t bytes) {
+std::string size_text(std::uint64_t bytes) {
   char text[32];
-  if (bytes < (size_t{1} << 20))
-    std::snprintf(text, sizeof text, "%zu KiB", (bytes + 1023) >> 10);
+  if (bytes < (std::uint64_t{1} << 20))
+    std::snprintf(text, sizeof text, "%d KiB", static_cast<int>((bytes + 1023) >> 10));
   else
-    std::snprintf(text, sizeof text, bytes % (size_t{1} << 20) ? "%.1f MiB" : "%.0f MiB",
+    std::snprintf(text, sizeof text, bytes % (std::uint64_t{1} << 20) ? "%.1f MiB" : "%.0f MiB",
                   static_cast<double>(bytes) / (1 << 20));
   return text;
 }
 
-std::string age_text(std::chrono::steady_clock::duration age) {
-  auto minutes = std::chrono::duration_cast<std::chrono::minutes>(age).count();
+std::string age_text(long long seconds) {
+  const long long minutes = seconds / 60;
   if (minutes < 1)
     return "just now";
   if (minutes < 60)
     return std::to_string(minutes) + " min ago";
-  return std::to_string(minutes / 60) + " h ago";
+  if (minutes < 48 * 60)
+    return std::to_string(minutes / 60) + " h ago";
+  return std::to_string(minutes / (24 * 60)) + " d ago";
 }
 
-// One run in the list: a link to its viewer, what it holds, and a link to
-// each of its first kernels. Links are relative, so a path prefix still works.
-std::string run_row(const Stored &run, std::chrono::steady_clock::time_point now) {
+// One run in the list: a link to its viewer, what it holds, what the page
+// can do to it, and a link to each of its first kernels. Links are relative,
+// so a path prefix still works.
+std::string run_row(const Run &run, std::chrono::steady_clock::time_point now, long long clock) {
   const Summary &summary = run.summary;
-  std::string title = !summary.program.empty()   ? summary.program
+  std::string title = !run.name.empty()          ? run.name
+                      : !summary.program.empty() ? summary.program
                       : !summary.entries.empty() ? summary.entries.front().title
                                                  : "Trace";
   const std::string state = run.state(now);
-  std::string row = "<li class=\"run\"><a class=\"run-main\" href=\"" + run.code +
+  std::string row = "<li class=\"run\" data-code=\"" + run.code + "\" data-name=\"" +
+                    html_escape(run.name) + "\"><a class=\"run-main\" href=\"" + run.code +
                     "\"><span class=\"run-title\">" + html_escape(title) + "</span>";
+  if (run.pinned)
+    row += "<span class=\"state pinned\">pinned</span>";
   if (state != "done")
     row += "<span class=\"state " + state + "\">" + state + "</span>";
-  row += "<code class=\"run-code\">" + run.code + "</code></a>\n<div class=\"run-meta\">";
+  row += "<code class=\"run-code\">" + run.code + "</code></a>\n<div class=\"run-meta\"><span>";
+  if (!run.name.empty() && !summary.program.empty())
+    row += html_escape(summary.program) + " &middot; ";
   if (summary.known)
     row += plural(summary.kernels, "kernel") + " &middot; " + plural(summary.events, "event") +
            " &middot; ";
-  row += size_text(run.bytes) + " &middot; " +
-         (state == "live" ? "running now" : age_text(now - run.updated)) + " &middot; from " +
-         html_escape(run.peer) + "</div>\n";
+  row += size_text(run.bytes()) + " &middot; " +
+         (state == "live" ? "running now" : age_text(clock - run.updated)) + " &middot; from " +
+         html_escape(run.peer) + "</span><span class=\"run-actions\">";
+  row += run.pinned ? "<button type=\"button\" data-do=\"unpin\">Unpin</button>"
+                    : "<button type=\"button\" data-do=\"pin\">Pin</button>";
+  row += "<button type=\"button\" data-do=\"rename\">Rename</button>"
+         "<button type=\"button\" data-do=\"delete\">Delete</button></span></div>\n";
   if (!summary.entries.empty()) {
     row += "<div class=\"chips\">";
     for (const Entry &entry : summary.entries) {
@@ -639,7 +923,30 @@ ul { list-style: none; margin: 0; padding: 0; display: grid; gap: 8px; }
 .run-main:hover .run-title { text-decoration: underline; text-underline-offset: 3px; }
 .run-code { flex: none; padding: 1px 8px; border-radius: 999px; color: var(--s1);
   background: color-mix(in srgb, var(--s1) 11%, transparent); font-weight: 600; letter-spacing: .5px; }
-.run-meta { margin-top: 2px; color: var(--text-3); font-size: 12px; font-variant-numeric: tabular-nums; }
+.run-meta { display: flex; align-items: baseline; gap: 12px; margin-top: 2px; color: var(--text-3);
+  font-size: 12px; font-variant-numeric: tabular-nums; }
+.run-meta > :first-child { flex: 1; min-width: 0; }
+.state.pinned::before { content: none; }
+.failed { color: var(--critical); }
+.run-actions, .confirm { flex: none; display: inline-flex; align-items: baseline; gap: 2px;
+  margin: -2px -7px -2px 0; }
+.run-actions { opacity: 0; transition: opacity .12s; }
+.run:hover .run-actions, .run:focus-within .run-actions { opacity: 1; }
+@media (hover: none) { .run-actions { opacity: 1; } }
+.run button { padding: 2px 7px; border-radius: 6px; background: none; color: var(--text-3);
+  font: 500 12px var(--sans); }
+.run button:hover { background: var(--wash); color: var(--text-1); filter: none; }
+.run button:focus-visible { outline: 2px solid var(--s1); outline-offset: 0; }
+.run button[data-do="delete"]:hover, .run button.danger { color: var(--critical); }
+.run button.danger:hover { background: color-mix(in srgb, var(--critical) 12%, transparent);
+  color: var(--critical); }
+.confirm { color: var(--text-2); }
+.confirm button:first-child { margin-left: 6px; }
+.rename { margin: -3px -8px 2px; gap: 2px; align-items: center; }
+.rename input { padding: 2px 7px; border-radius: 6px; font: 650 15px/1.45 var(--sans);
+  letter-spacing: 0; text-align: left; text-transform: none; }
+.rename button { flex: none; margin-left: 4px; }
+.run.asking .run-actions, .run.renaming .run-actions, .run.renaming .run-main { display: none; }
 .chips { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; margin-top: 10px; }
 .chip { display: inline-flex; align-items: baseline; gap: 6px; max-width: 100%; padding: 2px 9px;
   border: 1px solid var(--border); border-radius: 7px; background: var(--surface-2);
@@ -665,20 +972,23 @@ ul { list-style: none; margin: 0; padding: 0; display: grid; gap: 8px; }
 )";
   if (!message.empty())
     page += "<p class=\"message\">" + html_escape(message) + "</p>\n";
+  const std::string kept = store.keep_days ? plural(store.keep_days, "day") : "";
   if (!store.listed) {
     page += "<p class=\"note\">Runs with <code>--viz</code> upload here when <code>VIZ_RELAY</code> "
-            "names this relay. A trace stays 24 hours.</p>\n</div></main></body></html>\n";
+            "names this relay." +
+            (kept.empty() ? "" : " A run stays " + kept + ".") +
+            "</p>\n</div></main></body></html>\n";
     return page;
   }
   page += "</div>\n<section id=\"runs\">\n";
-  std::vector<Stored> runs = store.list();
-  size_t bytes = 0;
-  for (const Stored &run : runs)
-    bytes += run.bytes;
+  std::vector<Run> runs = store.list();
+  std::uint64_t bytes = 0;
+  for (const Run &run : runs)
+    bytes += run.bytes();
   page += "<div class=\"runs-head\"><h2>Runs</h2><span class=\"usage\">";
   if (!runs.empty())
     page += plural(runs.size(), "run") + " &middot; " + size_text(bytes) + " of " +
-            size_text(store.max_bytes) + " &middot; kept 24 hours";
+            size_text(store.max_bytes) + (kept.empty() ? "" : " &middot; kept " + kept);
   page += "</span></div>\n";
   if (runs.empty()) {
     page += "<div class=\"empty\"><p>No runs yet.</p><p>On the machine that runs intellect, set "
@@ -686,12 +996,17 @@ ul { list-style: none; margin: 0; padding: 0; display: grid; gap: 8px; }
             "address</span> and run with <code>--viz</code>.</p></div>\n";
   } else {
     auto now = std::chrono::steady_clock::now();
+    const long long clock = unix_now();
     page += "<ul>\n";
-    for (const Stored &run : runs)
-      page += run_row(run, now);
+    for (const Run &run : runs)
+      page += run_row(run, now, clock);
     page += "</ul>\n";
   }
-  // New runs appear without a reload, which would clear a code being typed.
+  // The list is fetched again rather than the page reloaded, which would
+  // clear a code being typed. A row being renamed or asked about holds the
+  // list still, and the keyboard's place survives a new list. Every request
+  // is relative, so the page works behind a path prefix. X-Viz-Action is
+  // what a form on another site cannot send.
   page += R"(</section></main>
 <script>
 const relay = document.getElementById('relay');
@@ -699,14 +1014,96 @@ if (relay && location.protocol === 'http:') {
   relay.textContent = 'VIZ_RELAY=' + location.origin;
   document.getElementById('relay-rest').remove();
 }
-setInterval(async () => {
+const held = () => document.querySelector('.run.renaming, .run.asking');
+const controls = 'a, button';
+async function refresh() {
+  if (held()) return;
   try {
     const response = await fetch('.', { cache: 'no-store' });
     if (!response.ok) return;
     const fresh = new DOMParser().parseFromString(await response.text(), 'text/html').getElementById('runs');
-    if (fresh) document.getElementById('runs').replaceWith(fresh);
+    if (!fresh || held()) return;
+    const focused = document.activeElement.closest('#runs .run');
+    const place = focused ? [...focused.querySelectorAll(controls)].indexOf(document.activeElement) : -1;
+    document.getElementById('runs').replaceWith(fresh);
+    if (!focused) return;
+    const row = [...fresh.querySelectorAll('.run')].find(run => run.dataset.code === focused.dataset.code);
+    if (row) (row.querySelectorAll(controls)[place] || row.querySelector(controls)).focus();
   } catch {}
-}, 5000);
+}
+setInterval(refresh, 5000);
+
+// Does one thing to a row's run; says why in the row if the relay refuses.
+async function act(row, action, body) {
+  let failure = '';
+  try {
+    const response = await fetch('runs/' + row.dataset.code + '/' + action,
+                                 { method: 'POST', headers: { 'X-Viz-Action': '1' }, body });
+    if (!response.ok) failure = (await response.text()).trim() || 'The relay answered ' + response.status + '.';
+  } catch {
+    failure = 'The relay did not answer.';
+  }
+  if (failure) {
+    const note = row.querySelector('.run-meta > :first-child');
+    note.textContent = failure;
+    note.className = 'failed';
+  }
+  return !failure;
+}
+function close(row, editor, focus) {
+  editor.remove();
+  row.classList.remove('renaming', 'asking');
+  row.querySelector(focus).focus();
+}
+function rename(row) {
+  const form = document.createElement('form');
+  form.className = 'rename';
+  form.innerHTML = '<input aria-label="Name" maxlength="80" autocomplete="off" spellcheck="false">' +
+                   '<button>Save</button><button type="button">Cancel</button>';
+  const input = form.firstChild;
+  input.value = row.dataset.name;
+  input.placeholder = row.dataset.name ? 'No name' : row.querySelector('.run-title').textContent;
+  const done = () => close(row, form, '[data-do=rename]');
+  form.lastChild.onclick = done;
+  form.onkeydown = event => { if (event.key === 'Escape') done(); };
+  form.onsubmit = async event => {
+    event.preventDefault();
+    const saved = await act(row, 'name', input.value);
+    done();
+    if (saved) refresh();
+  };
+  row.classList.add('renaming');
+  row.prepend(form);
+  input.select();
+}
+function ask(row) {
+  const question = document.createElement('span');
+  question.className = 'confirm';
+  question.innerHTML = 'Delete this run?<button type="button" class="danger">Delete</button>' +
+                       '<button type="button">Cancel</button>';
+  const done = () => close(row, question, '[data-do=delete]');
+  question.lastChild.onclick = done;
+  question.onkeydown = event => { if (event.key === 'Escape') done(); };
+  question.querySelector('.danger').onclick = async () => {
+    const next = row.nextElementSibling || row.previousElementSibling;
+    const deleted = await act(row, 'delete');
+    done();
+    if (!deleted) return;
+    if (next) next.querySelector(controls).focus();
+    refresh();
+  };
+  row.classList.add('asking');
+  row.querySelector('.run-meta').append(question);
+  question.lastChild.focus();
+}
+document.addEventListener('click', async event => {
+  const button = event.target.closest('#runs button[data-do]');
+  if (!button) return;
+  const row = button.closest('.run'), what = button.dataset.do;
+  if (what === 'rename') rename(row);
+  else if (what === 'delete') ask(row);
+  else if (await act(row, what)) refresh();
+});
 </script>
 </body></html>
 )";
@@ -739,8 +1136,9 @@ std::string query_value(std::string_view query, std::string_view key) {
 }
 
 // Reads a POST's body of at most max_bytes into body. Answers the sender and
-// returns false when it has no length or is too large.
-bool read_body(socket_t client, const Request &request, size_t max_bytes, std::string &body) {
+// returns false when it has no length or is too large, which too_large says.
+bool read_body(socket_t client, const Request &request, std::uint64_t max_bytes,
+               std::string_view too_large, std::string &body) {
   std::string length = header(request, "Content-Length");
   if (length.empty() || length.find_first_not_of("0123456789") != std::string::npos ||
       length.size() > 15) {
@@ -750,8 +1148,7 @@ bool read_body(socket_t client, const Request &request, size_t max_bytes, std::s
   size_t size = std::stoull(length);
   char buffer[65536];
   if (size > max_bytes) {
-    respond(client, "413 Content Too Large", "text/plain",
-            "the trace is larger than this relay keeps (--max-mb)\n", false);
+    respond(client, "413 Content Too Large", "text/plain", too_large, false);
     // Closing with the upload unread would reset the connection before the
     // sender reads why.
     size_t left = size - std::min(size, request.data.size() - request.body_at);
@@ -773,15 +1170,23 @@ bool read_body(socket_t client, const Request &request, size_t max_bytes, std::s
 
 // Outside its strings, JSON has no '<', and inside them < reads the
 // same, so an upload cannot close the viewer's script element.
-std::shared_ptr<const std::string> escaped_chunk(const std::string &json) {
-  auto safe = std::make_shared<std::string>();
-  safe->reserve(json.size());
+std::string escaped_chunk(const std::string &json) {
+  std::string safe;
+  safe.reserve(json.size());
   for (char c : json)
     if (c == '<')
-      *safe += "\\u003c";
+      safe += "\\u003c";
     else
-      *safe += c;
+      safe += c;
   return safe;
+}
+
+// Why a run that needs more room than the relay can free is refused.
+std::string_view no_room(Appended result) {
+  return result == Appended::Pinned
+             ? "pinned runs leave no room for this one (--max-mb); unpin or delete a run on the "
+               "relay's page\n"
+             : "the run is larger than this relay keeps (--max-mb)\n";
 }
 
 void handle_relay(socket_t client, Store &store, const std::string &peer) {
@@ -791,26 +1196,28 @@ void handle_relay(socket_t client, Store &store, const std::string &peer) {
     return;
   bool head = request.method == "HEAD";
   const std::string html = "text/html; charset=utf-8";
-  constexpr std::string_view traces = "/traces";
+  constexpr std::string_view traces = "/traces", managed = "/runs/";
   if (request.method == "POST" && request.path == traces) {
     std::string json;
-    if (!read_body(client, request, store.max_bytes, json))
+    if (!read_body(client, request, store.max_bytes, no_room(Appended::TooLarge), json))
       return;
-    Stored trace;
-    trace.chunks.push_back(escaped_chunk(json));
-    trace.bytes = trace.chunks.front()->size();
-    trace.done = header(request, "X-Viz-Live") != "1";
-    trace.peer = peer;
-    trace.summary = parse_summary(header(request, "X-Viz-Summary"));
-    trace = store.add(std::move(trace));
-    std::cerr << "relay: " << (trace.done ? "stored " : "live ") << trace.code << " ("
+    Run run;
+    run.done = header(request, "X-Viz-Live") != "1";
+    run.peer = peer;
+    run.said = header(request, "X-Viz-Summary");
+    run.summary = parse_summary(run.said);
+    if (Appended result = store.add(run, escaped_chunk(json)); result != Appended::Ok) {
+      respond(client, "413 Content Too Large", "text/plain", no_room(result), false);
+      return;
+    }
+    std::cerr << "relay: " << (run.done ? "stored " : "live ") << run.code << " ("
               << (json.size() + 1023) / 1024 << " KiB) from " << peer << std::endl;
     respond(client, "201 Created", "text/plain",
-            trace.code + (trace.done ? "" : " " + trace.token) + "\n", false);
+            run.code + (run.done ? "" : " " + run.token) + "\n", false);
   } else if (request.method == "POST" && request.path.starts_with(traces) &&
              request.path.size() > traces.size() && request.path[traces.size()] == '/') {
     std::string json;
-    if (!read_body(client, request, store.max_bytes, json))
+    if (!read_body(client, request, store.max_bytes, no_room(Appended::TooLarge), json))
       return;
     std::string code = canonical_code(request.path.substr(traces.size() + 1));
     std::string number = header(request, "X-Viz-Seq");
@@ -820,13 +1227,11 @@ void handle_relay(socket_t client, Store &store, const std::string &peer) {
       respond(client, "400 Bad Request", "text/plain", "a chunk needs X-Viz-Seq\n", false);
       return;
     }
-    std::string said = header(request, "X-Viz-Summary");
-    Summary summary = parse_summary(said);
     bool done = header(request, "X-Viz-Done") == "1";
+    std::string chunk = escaped_chunk(json);
     Appended result =
         store.append(code, header(request, "X-Viz-Token"), numbered ? std::stoull(number) : 0,
-                     json.empty() ? nullptr : escaped_chunk(json), said.empty() ? nullptr : &summary,
-                     done);
+                     json.empty() ? nullptr : &chunk, header(request, "X-Viz-Summary"), done);
     switch (result) {
     case Appended::Ok:
       if (done)
@@ -846,9 +1251,33 @@ void handle_relay(socket_t client, Store &store, const std::string &peer) {
       respond(client, "409 Conflict", "text/plain", "a chunk before this one is missing\n", false);
       break;
     case Appended::TooLarge:
-      respond(client, "413 Content Too Large", "text/plain",
-              "the run is larger than this relay keeps (--max-mb)\n", false);
+    case Appended::Pinned:
+      respond(client, "413 Content Too Large", "text/plain", no_room(result), false);
       break;
+    }
+  } else if (request.method == "POST" && request.path.starts_with(managed)) {
+    // /runs/CODE/pin, unpin, delete or name: what the relay's page does to a
+    // run. Its script sends X-Viz-Action; a form on another site cannot, and
+    // a script there would have to ask first, with a request this server
+    // refuses.
+    std::string name;
+    if (!read_body(client, request, 4096, "a name is at most 80 bytes\n", name))
+      return;
+    std::string_view rest = std::string_view(request.path).substr(managed.size());
+    size_t slash = rest.find('/');
+    std::string code = canonical_code(rest.substr(0, slash));
+    std::string_view action = slash == std::string_view::npos ? "" : rest.substr(slash + 1);
+    bool known = action == "pin" || action == "unpin" || action == "delete" || action == "name";
+    if (!store.listed)
+      respond(client, "403 Forbidden", "text/plain", "a private relay's runs are not managed\n",
+              false);
+    else if (header(request, "X-Viz-Action") != "1")
+      respond(client, "403 Forbidden", "text/plain", "X-Viz-Action: 1 is required\n", false);
+    else if (!known || code.empty() || !store.manage(code, action, clean_name(std::move(name))))
+      respond(client, "404 Not Found", "text/plain", "the relay has no such run\n", false);
+    else {
+      std::cerr << "relay: " << action << " " << code << " from " << peer << std::endl;
+      respond(client, "200 OK", "text/plain", "ok\n", false);
     }
   } else if (request.method != "GET" && !head) {
     respond(client, "405 Method Not Allowed", "text/plain", "GET, HEAD or POST /traces\n", head);
@@ -870,25 +1299,26 @@ void handle_relay(socket_t client, Store &store, const std::string &peer) {
     size_t slash = rest.find('/');
     std::string code = canonical_code(rest.substr(0, slash));
     std::string_view part = slash == std::string_view::npos ? "" : rest.substr(slash + 1);
-    Stored run;
+    std::string from = query_value(request.query, "from");
+    bool valid_from = part == "chunks" && !from.empty() && from.size() <= 15 &&
+                      from.find_first_not_of("0123456789") == std::string::npos;
+    std::string json;
     bool found = !code.empty() && (slash == std::string_view::npos || part == "chunks") &&
-                 store.find(code, run);
+                 store.chunks_json(code, valid_from ? static_cast<size_t>(std::stoull(from)) : 0,
+                                   json);
     if (found && part == "chunks") {
-      std::string from = query_value(request.query, "from");
-      bool valid_from = !from.empty() && from.size() <= 15 &&
-                        from.find_first_not_of("0123456789") == std::string::npos;
-      size_t first = std::min(valid_from ? static_cast<size_t>(std::stoull(from)) : 0,
-                              run.chunks.size());
-      respond(client, "200 OK", "application/json", chunks_json(run, first), head);
+      respond(client, "200 OK", "application/json", json, head);
     } else if (found) {
-      respond(client, "200 OK", html, page_of(chunks_json(run, 0), "remote"), head);
+      respond(client, "200 OK", html, page_of(json, "remote"), head);
     } else if (code.empty() || slash != std::string_view::npos) {
       respond(client, "404 Not Found", "text/plain", "not found\n", head);
     } else {
       respond(client, "404 Not Found", html,
-              landing_page(store, "No trace has code " + code +
-                                      ". Traces stay 24 hours, until the relay restarts or "
-                                      "newer ones need the space."),
+              landing_page(store, "No trace has code " + code + ". A run stays " +
+                                      (store.keep_days
+                                           ? plural(store.keep_days, "day") + " after its last chunk, or"
+                                           : std::string()) +
+                                      " until it is deleted or newer ones need the space."),
               head);
     }
   }
@@ -991,15 +1421,25 @@ void serve_http(const std::string &page, const std::string &json, int port,
   }
 }
 
-void serve_relay(const std::string &host, int port, size_t max_bytes, bool listed) {
+void serve_relay(const RelayOptions &options) {
   start_sockets();
+  // Listen before touching the directory: a second relay started by mistake
+  // on the same port stops here.
   Listener server;
-  int bound = listen_on(server.socket, host, port, 1);
+  const std::string &host = options.host;
+  int bound = listen_on(server.socket, host, options.port, 1);
   auto store = std::make_shared<Store>();
-  store->max_bytes = max_bytes;
-  store->listed = listed;
-  std::cerr << "relay: listening on " << host << ":" << bound << "; traces stay 24 hours, "
-            << (max_bytes >> 20) << " MiB in all (Ctrl+C to stop)\n";
+  store->root = options.directory;
+  store->max_bytes = options.max_bytes;
+  store->keep_days = options.keep_days;
+  store->listed = options.listed;
+  store->load();
+  std::cerr << "relay: listening on " << host << ":" << bound << " (Ctrl+C to stop)\n"
+            << "relay: " << plural(store->runs.size(), "run") << " in " << store->root.string()
+            << "; a run stays "
+            << (options.keep_days ? plural(options.keep_days, "day") + " after its last chunk"
+                                  : "until it is deleted")
+            << ", " << (options.max_bytes >> 20) << " MiB in all\n";
   std::vector<std::string> hosts =
       host == "0.0.0.0" ? interface_addresses() : std::vector<std::string>{host};
   std::cerr << "relay: on the machines that run intellect, set VIZ_RELAY to";
@@ -1007,9 +1447,10 @@ void serve_relay(const std::string &host, int port, size_t max_bytes, bool liste
     std::cerr << (i ? " or " : " ") << "http://" << hosts[i] << ":" << bound;
   if (hosts.empty())
     std::cerr << " http://<this machine's address>:" << bound;
-  std::cerr << (listed ? "\nrelay: its page lists every run to anyone who can open it; "
-                         "--private asks for a code instead"
-                       : "\nrelay: private; a run opens only by its code or link")
+  std::cerr << (options.listed
+                    ? "\nrelay: its page lists every run to anyone who can open it, and lets "
+                      "them rename, pin and delete runs; --private asks for a code instead"
+                    : "\nrelay: private; a run opens only by its code or link")
             << std::endl;
   auto active = std::make_shared<std::atomic<int>>(0);
   for (;;) {
@@ -1033,7 +1474,10 @@ void serve_relay(const std::string &host, int port, size_t max_bytes, bool liste
       try {
         handle_relay(client, *store, peer);
       } catch (const std::exception &e) {
+        // Storage failed before an answer was sent, as when the disk is full.
         std::cerr << "relay: " << e.what() << std::endl;
+        respond(client, "500 Internal Server Error", "text/plain", std::string(e.what()) + "\n",
+                false);
       }
       close_socket(client);
       --*active;
