@@ -24,13 +24,26 @@ def main():
         # Discovery must not compile or execute a program, even with tracing enabled.
         env = dict(os.environ, PATH="", VIZ="1", VIZ_PATH=str(Path(directory, "unexpected.html")))
 
+        # Dawn and the Vulkan drivers it loads print their own warnings, so stderr
+        # can be required empty only when Dawn cannot load. The loader searches for
+        # a bare name, so only a missing absolute path surely hides Dawn.
+        dawn = Path(os.environ.get("INTELLECT_DAWN", ""))
+        dawn_hidden = dawn.is_absolute() and not dawn.exists()
+
+        def own_lines(stderr):
+            return [line for line in stderr.splitlines() if line.startswith(("intellect:", "viz:"))]
+
         def run(subject, format="csv", before=(), after=(), environment=env, code=0):
             argv = [cli, "list", "--format", format, *before, subject, *after]
             result = subprocess.run(argv, cwd=directory, env=environment,
                                     capture_output=True, text=True, timeout=120)
             assert result.returncode == code, (argv, result.returncode, result.stdout, result.stderr)
-            assert not result.stderr, (argv, result.stderr)
+            assert not (result.stderr if dawn_hidden else own_lines(result.stderr)), (argv, result.stderr)
             return result.stdout
+
+        error = subprocess.run([cli, "list", "nothing"], cwd=directory, env=env,
+                               capture_output=True, text=True, timeout=120)
+        assert error.returncode and own_lines(error.stderr), "the stderr check must catch the CLI's errors"
 
         devices = list(csv.DictReader(io.StringIO(run("devices"))))
         cpu = [row for row in devices if row["device"] == "cpu"]
