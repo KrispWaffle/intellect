@@ -331,6 +331,7 @@ struct Summary {
   bool known = false;
   size_t kernels = 0, events = 0, roots = 0, seconds = 0;
   std::string program, command, commit, branch, device;
+  std::string bad; // what first held a value that was not finite, if anything did
   bool finished = false;
   std::vector<Entry> entries;
 };
@@ -361,6 +362,7 @@ Summary parse_summary(const std::string &text) try {
   summary.commit = string(root, "commit");
   summary.branch = string(root, "branch");
   summary.device = string(root, "device");
+  summary.bad = string(root, "bad");
   if (const json::Value *finished = root.find("finished"); finished)
     summary.finished = finished->boolean;
   if (const json::Value *entries = root.find("entries");
@@ -382,7 +384,15 @@ Summary parse_summary(const std::string &text) try {
 
 // How long a live run may go without a chunk before it counts as stopped.
 // Senders add an empty chunk at least every 10 seconds.
-constexpr auto relay_quiet = std::chrono::seconds(30);
+std::string duration_text(size_t seconds);
+
+// A message for the URL a relay was started with --notify: what happened to
+// a run. The title is one line; the body says more.
+struct Notice {
+  std::string title, body;
+};
+// Defined with the client below, whose POST it uses.
+void post_notice(const std::string &url, const Notice &notice);
 
 // Stored times are on the wall clock, so they mean the same after a restart.
 long long unix_now() {
@@ -412,12 +422,14 @@ struct Run {
   // that was live when the relay stopped is stopped until its program adds
   // to it again.
   std::optional<std::chrono::steady_clock::time_point> heard;
+  // What a notice already said of this run, so it is said once.
+  bool told_done = false, told_bad = false, told_stopped = false;
 
   std::uint64_t bytes() const { return ends.empty() ? 0 : ends.back(); }
   // "stopped" is a live run whose sender went quiet without ending it, as
   // after a crash.
-  const char *state(std::chrono::steady_clock::time_point now) const {
-    return done ? "done" : heard && now - *heard < relay_quiet ? "live" : "stopped";
+  const char *state(std::chrono::steady_clock::time_point now, std::chrono::seconds quiet) const {
+    return done ? "done" : heard && now - *heard < quiet ? "live" : "stopped";
   }
 };
 
@@ -502,7 +514,60 @@ struct Store {
   std::uint64_t max_bytes = 0;
   int keep_days = 0;  // a run goes this long after its last chunk; 0 keeps it
   bool listed = true; // the page at / shows every run and manages them
+  // How long a live run may go without a chunk before it counts as stopped.
+  // Senders add an empty chunk at least every 10 seconds.
+  std::chrono::seconds quiet{30};
+  // Where notices go, and those waiting to be sent. Empty for none.
+  std::string notify;
+  std::vector<Notice> notices;
   std::mt19937_64 random{std::random_device{}()};
+
+  // A notice about run: what happened and, below it, the run's command line.
+  static Notice notice_of(const Run &run, std::string_view what, const std::string &more) {
+    const std::string name = !run.name.empty()              ? run.name
+                             : !run.summary.program.empty() ? run.summary.program
+                                                            : "run " + run.code;
+    std::string title = std::string(what) + ": " + name;
+    // The title travels as a header, where a line break would start another.
+    for (char &c : title)
+      if (static_cast<unsigned char>(c) < 0x20 || c == 0x7F)
+        c = ' ';
+    return {clip(title, 120), "Run " + run.code + " " + more +
+                                  (run.summary.command.empty() ? "" : "\n" + run.summary.command)};
+  }
+
+  // Queues what there is to say of run that no notice said yet: that it holds
+  // a value that is not finite, or that it finished. A run of under ten
+  // seconds finishes without a notice; those are not waited for.
+  void announce(Run &run) {
+    if (notify.empty())
+      return;
+    if (!run.summary.bad.empty() && !run.told_bad) {
+      run.told_bad = true;
+      notices.push_back(notice_of(run, "not finite", "has a value that is not finite, first in " +
+                                                         run.summary.bad + "."));
+    }
+    if (run.done && !run.told_done) {
+      run.told_done = true;
+      if (run.summary.seconds >= 10)
+        notices.push_back(notice_of(run, "finished", "finished after " + duration_text(run.summary.seconds) + "."));
+    }
+  }
+
+  // The notices waiting, with one for each live run that just went quiet for
+  // longer than `quiet` without finishing, as after a crash.
+  std::vector<Notice> take_notices() {
+    std::lock_guard lock(mutex);
+    const auto now = std::chrono::steady_clock::now();
+    for (Run &run : runs) {
+      const bool stopped = !run.done && run.heard && now - *run.heard >= quiet;
+      if (stopped && !run.told_stopped)
+        notices.push_back(notice_of(run, "stopped", "stopped sending without finishing, after running " +
+                                                        duration_text(run.summary.seconds) + "."));
+      run.told_stopped = stopped;
+    }
+    return std::exchange(notices, {});
+  }
 
   fs::path directory(const Run &run) const { return root / "runs" / run.code; }
 
@@ -547,6 +612,9 @@ struct Store {
         run.summary = parse_summary(run.said);
         run.name = text("name");
         run.pinned = flag("pinned");
+        // What a run had come to before this relay started is not news.
+        run.told_done = run.done;
+        run.told_bad = !run.summary.bad.empty();
         const fs::path chunks = entry.path() / "chunks";
         run.ends = record_ends(chunks);
         if (run.ends.empty())
@@ -674,7 +742,7 @@ struct Store {
     // tells it to drop what it has. "next" is the number to ask from next.
     first = first > run->first ? static_cast<size_t>(first - run->first) : 0;
     out = "{\"state\":\"";
-    out += run->state(std::chrono::steady_clock::now());
+    out += run->state(std::chrono::steady_clock::now(), quiet);
     out += "\",\"next\":" + std::to_string(run->first + run->ends.size()) + ",\"chunks\":[";
     if (first < run->ends.size()) {
       const std::uint64_t start = first ? run->ends[first - 1] : 0;
@@ -742,6 +810,7 @@ struct Store {
       fs::remove_all(directory(run), ignored);
       throw;
     }
+    announce(run);
     runs.push_back(run);
     return Appended::Ok;
   }
@@ -784,6 +853,7 @@ struct Store {
     run->heard = std::chrono::steady_clock::now();
     if (stored || described || done)
       write_meta(*run);
+    announce(*run);
     return Appended::Ok;
   }
 
@@ -862,13 +932,14 @@ std::string duration_text(size_t seconds) {
   return std::to_string(seconds / 3600) + " h " + std::to_string(seconds % 3600 / 60) + " min";
 }
 
-std::string run_row(const Run &run, std::chrono::steady_clock::time_point now, long long clock) {
+std::string run_row(const Run &run, std::chrono::steady_clock::time_point now, long long clock,
+                    std::chrono::seconds quiet) {
   const Summary &summary = run.summary;
   std::string title = !run.name.empty()          ? run.name
                       : !summary.program.empty() ? summary.program
                       : !summary.entries.empty() ? summary.entries.front().title
                                                  : "Trace";
-  const std::string state = run.state(now);
+  const std::string state = run.state(now, quiet);
   std::string row = "<li class=\"run\" data-code=\"" + run.code + "\" data-name=\"" +
                     html_escape(run.name) + "\"><a class=\"run-main\" href=\"" + run.code +
                     "\"><span class=\"run-title\">" + html_escape(title) + "</span>";
@@ -876,6 +947,9 @@ std::string run_row(const Run &run, std::chrono::steady_clock::time_point now, l
     row += "<span class=\"state pinned\">pinned</span>";
   if (state != "done")
     row += "<span class=\"state " + state + "\">" + state + "</span>";
+  if (!summary.bad.empty())
+    row += "<span class=\"state bad\" title=\"First in " + html_escape(summary.bad) +
+           "\">not finite</span>";
   row += "<code class=\"run-code\">" + run.code + "</code></a>\n<div class=\"run-meta\"><span>";
   if (!run.name.empty() && !summary.program.empty())
     row += html_escape(summary.program) + " &middot; ";
@@ -904,6 +978,7 @@ std::string run_row(const Run &run, std::chrono::steady_clock::time_point now, l
                               : html_escape(summary.commit.substr(0, 8)) +
                                     (summary.branch.empty() ? "" : " on " + html_escape(summary.branch)));
   more(html_escape(summary.device));
+  more(summary.bad.empty() ? "" : "first value not finite in " + html_escape(summary.bad));
   if (!detail.empty())
     row += "<div class=\"run-detail\">" + detail + "</div>\n";
   if (!summary.entries.empty()) {
@@ -1009,6 +1084,7 @@ ul { list-style: none; margin: 0; padding: 0; display: grid; gap: 8px; }
   text-overflow: ellipsis; white-space: nowrap; }
 .run-detail code { color: var(--text-2); }
 .state.pinned::before { content: none; }
+.state.bad { color: var(--critical); background: color-mix(in srgb, var(--critical) 12%, transparent); }
 .failed { color: var(--critical); }
 .run-actions, .confirm { flex: none; display: inline-flex; align-items: baseline; gap: 2px;
   margin: -2px -7px -2px 0; }
@@ -1113,7 +1189,7 @@ std::string landing_page(Store &store, std::string_view message) {
     const long long clock = unix_now();
     page += "<ul>\n";
     for (const Run &run : runs)
-      page += run_row(run, now, clock);
+      page += run_row(run, now, clock, store.quiet);
     page += "</ul>\n";
   }
   // The list is fetched again rather than the page reloaded, which would
@@ -1705,6 +1781,11 @@ void serve_relay(const RelayOptions &options) {
   store->max_bytes = options.max_bytes;
   store->keep_days = options.keep_days;
   store->listed = options.listed;
+  store->quiet = std::chrono::seconds(options.stop_after);
+  store->notify = options.notify;
+  if (!options.notify.empty() && !options.notify.starts_with("http://") &&
+      !options.notify.starts_with("https://"))
+    throw std::runtime_error("relay: --notify takes an http:// or https:// URL");
   store->load();
   auto access = std::make_shared<const Access>(options.key);
   std::cerr << "relay: listening on " << host << ":" << bound << " (Ctrl+C to stop)\n"
@@ -1731,6 +1812,20 @@ void serve_relay(const RelayOptions &options) {
                                  "deletes them; --private asks for a code instead"
                                : "\nrelay: private; a run opens only by its code or link")
             << std::endl;
+  if (!options.notify.empty()) {
+    std::cerr << "relay: tells " << options.notify
+              << " when a run finishes, stops without finishing, or has a value that is not finite"
+              << std::endl;
+    // One thread sends the notices, so a slow listener holds up no request,
+    // and looks each second for runs that went quiet.
+    std::thread([store] {
+      for (;;) {
+        std::this_thread::sleep_for(std::chrono::seconds(1));
+        for (const Notice &notice : store->take_notices())
+          post_notice(store->notify, notice);
+      }
+    }).detach();
+  }
   auto active = std::make_shared<std::atomic<int>>(0);
   for (;;) {
     sockaddr_storage address{};
@@ -1833,7 +1928,7 @@ void run_curl(const fs::path &config) {
 // its command line. curl's environment applies, such as CURL_CA_BUNDLE and
 // https_proxy; --disable keeps ~/.curlrc from changing what the files hold.
 Answer curl_post(const std::string &url, const std::string &suffix, std::string_view headers,
-                 const std::string &body) {
+                 const std::string &body, std::string_view type) {
   struct Scratch {
     fs::path directory = private_directory();
     ~Scratch() {
@@ -1848,7 +1943,8 @@ Answer curl_post(const std::string &url, const std::string &suffix, std::string_
                        "\ndump-header = " + curl_quote((dir / "head").string()) +
                        "\nstderr = " + curl_quote((dir / "error").string()) +
                        // curl would wait a second for a 100 Continue that the relay never sends.
-                       "\nheader = \"Content-Type: application/json\"\nheader = \"Expect:\"\n";
+                       "\nheader = " + curl_quote("Content-Type: " + std::string(type)) +
+                       "\nheader = \"Expect:\"\n";
   while (!headers.empty()) {
     config += "header = " + curl_quote(headers.substr(0, headers.find("\r\n"))) + "\n";
     headers.remove_prefix(std::min(headers.size(), headers.find("\r\n") + 2));
@@ -1888,18 +1984,16 @@ Answer curl_post(const std::string &url, const std::string &suffix, std::string_
   return answer;
 }
 
-// POSTs body to the relay at url (http://host[:port][/path], or https://)
-// plus suffix, with VIZ_RELAY_KEY as the relay's key when it is set. Throws
-// std::runtime_error when the relay cannot be reached or does not answer;
-// what it answers is the caller's to judge.
-Answer relay_post(std::string url, const std::string &suffix, std::string headers,
-                  const std::string &body) {
-  if (const char *key = std::getenv("VIZ_RELAY_KEY"); key && *key)
-    headers += "X-Viz-Key: " + std::string(key) + "\r\n";
+// POSTs body, of the given content type, to url (http://host[:port][/path],
+// or https://) plus suffix. Throws std::runtime_error when nothing can be
+// reached there or it does not answer; what it answers is the caller's to
+// judge.
+Answer http_post(std::string url, const std::string &suffix, const std::string &headers,
+                 const std::string &body, std::string_view type) {
   if (url.starts_with("https://")) {
     while (url.ends_with('/'))
       url.pop_back();
-    return curl_post(url, suffix, headers, body);
+    return curl_post(url, suffix, headers, body, type);
   }
   constexpr std::string_view scheme = "http://";
   if (!url.starts_with(scheme))
@@ -1925,7 +2019,7 @@ Answer relay_post(std::string url, const std::string &suffix, std::string header
   socket_t s = connect_to(host, port, 10);
   set_timeout(s, 120);
   std::string request = "POST " + path + suffix + " HTTP/1.0\r\nHost: " + authority +
-                        "\r\nContent-Type: application/json\r\nContent-Length: " +
+                        "\r\nContent-Type: " + std::string(type) + "\r\nContent-Length: " +
                         std::to_string(body.size()) + "\r\nConnection: close\r\n" + headers +
                         "\r\n";
   bool sent = send_all(s, request) && send_all(s, body);
@@ -1951,6 +2045,28 @@ Answer relay_post(std::string url, const std::string &suffix, std::string header
     answer.text = text.substr(0, text.find('\n'));
   }
   return answer;
+}
+
+// http_post to a relay, with VIZ_RELAY_KEY as the relay's key when it is set.
+Answer relay_post(const std::string &url, const std::string &suffix, std::string headers,
+                  const std::string &body) {
+  if (const char *key = std::getenv("VIZ_RELAY_KEY"); key && *key)
+    headers += "X-Viz-Key: " + std::string(key) + "\r\n";
+  return http_post(url, suffix, headers, body, "application/json");
+}
+
+// Sends a notice to the URL a relay was started with --notify: its body as
+// text and its title in a Title header, which is what ntfy.sh takes.
+void post_notice(const std::string &url, const Notice &notice) {
+  try {
+    const Answer answer = http_post(url, "", "Title: " + notice.title + "\r\n", notice.body,
+                                    "text/plain; charset=utf-8");
+    if (answer.status < 200 || answer.status >= 300)
+      std::cerr << "relay: the --notify URL answered " << answer.status << " to \"" << notice.title
+                << "\"" << std::endl;
+  } catch (const std::exception &e) {
+    std::cerr << "relay: could not send \"" << notice.title << "\": " << e.what() << std::endl;
+  }
 }
 
 std::string refusal(const std::string &url, const Answer &answer) {

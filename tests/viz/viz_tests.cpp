@@ -79,6 +79,9 @@ int main(int argc, char **argv) {
     bool opened = wait_for(argv[2]);
     generate(two_const_folds());
     viz::metric("progress", 2);
+    // A value that is not finite, which the run's summary must name.
+    const std::vector<float> probe{1, std::numeric_limits<float>::quiet_NaN()};
+    viz::check("probe", probe);
     if (argc == 4)
       opened = wait_for(std::string(argv[2]) + ".end") && opened;
     return viz::enabled() && opened ? 0 : 1;

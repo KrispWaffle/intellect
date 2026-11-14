@@ -23,6 +23,13 @@ struct RelayOptions {
   int keep_days = 30; // 0 keeps a run until it is deleted or space runs out
   bool listed = true;
   std::string key; // empty leaves the relay open
+  // Seconds a live run may go without a chunk before it counts as stopped.
+  int stop_after = 30;
+  // An http:// or https:// URL to POST a line of text to, with a Title
+  // header, when a run of ten seconds or more finishes, when a live run stops
+  // without finishing, and when a run first has a value that is not finite.
+  // Empty for none.
+  std::string notify;
 };
 
 // The relay: keeps uploaded runs under codes like K7F2-29QX in directory, as

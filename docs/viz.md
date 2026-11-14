@@ -147,11 +147,40 @@ These options set where and for how long:
 | `--keep-days N` | A run is removed N days after its last chunk (default 30). `0` keeps runs until they are deleted or space runs out. |
 | `--max-mb MB` | Disk space for every run's chunks together (default 1024). When a new chunk would pass it, the oldest runs go first. |
 | `--host`, `--port` | Where the relay listens (default `0.0.0.0` and 8800). |
+| `--stop-after SEC` | How long a live run may send nothing before it counts as stopped (default 30). A running program sends at least every 10 seconds. |
+| `--notify URL` | Where to send a [notice](#notices) about a run. |
 
 Pinned runs are never removed for age or space. If the pinned runs and the
 run being written leave no room for a chunk, the relay refuses the upload
 with a message that says so, and the program saves its viewer to a file as
 for any failed upload.
+
+#### Notices
+
+Start the relay with `--notify URL` and it tells that URL when:
+
+- a run that took ten seconds or more **finishes**. Shorter runs end without
+  a word;
+- a live run **stops** without finishing: its program sent nothing for
+  `--stop-after` seconds, as after a crash or a lost machine;
+- a run first has a value that is **not finite**: an output or a name that a
+  [check](#checked-values) found one in, or else a training step's loss.
+
+Each is one `POST` whose body is a line or two of text (what happened, the
+run's code, and its command line) and whose `Title` header is a short
+subject such as `finished: train.cpp`. That is the form
+[ntfy](https://ntfy.sh) takes, so a topic URL works as it is and reaches a
+phone:
+
+```sh
+intellect relay --notify https://ntfy.sh/my-topic-name
+```
+
+Each is said once per run, and what a run had come to before the relay
+started is not said again. The run's list also marks a run with a value
+that is not finite. A notice names the program and its command line, so send
+it only where those may be read: an ntfy topic is open to anyone who knows
+its name. `https://` URLs are sent with the `curl` command.
 
 Each run is a directory `runs/CODE` under `--dir` with two files.
 `meta.json` holds the run's code, the token of a live run, its times, the

@@ -5,6 +5,7 @@ Usage: test_relay.py --cli intellect --exe intellect_viz_tests
 """
 import argparse
 import http.client
+import http.server
 import json
 import os
 import re
@@ -422,6 +423,88 @@ def check_checkpoint(cli, exe):
               f"{[k['id'] for k in whole['kernels']]}, {whole['metrics']}")
         listing = get(relay.url + "/")[2]
         check("2 kernels &middot; 2 events" in listing, "the list still counts the run once")
+
+
+class Sink:
+    """A local HTTP listener that keeps what is POSTed to it: the URL a relay is given as --notify."""
+
+    def __init__(self):
+        posts = self.posts = []
+
+        class Handler(http.server.BaseHTTPRequestHandler):
+            def do_POST(self):
+                body = self.rfile.read(int(self.headers.get("Content-Length", 0))).decode("utf-8")
+                posts.append({"path": self.path, "title": self.headers.get("Title"), "body": body,
+                              "type": self.headers.get("Content-Type"), "headers": {k.lower() for k in self.headers}})
+                self.send_response(200)
+                self.send_header("Content-Length", "0")
+                self.end_headers()
+
+            def log_message(self, *args):
+                pass
+
+        self.server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+        self.url = f"http://127.0.0.1:{self.server.server_address[1]}/topic"
+        threading.Thread(target=self.server.serve_forever, daemon=True).start()
+
+    def titles(self, wait_for=0):
+        """The titles POSTed so far, after waiting up to ten seconds for wait_for of them."""
+        deadline = time.monotonic() + 10
+        while len(self.posts) < wait_for and time.monotonic() < deadline:
+            time.sleep(0.1)
+        return [post["title"] for post in self.posts]
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *exc):
+        self.server.shutdown()
+        self.server.server_close()
+
+
+def check_notify(cli, exe):
+    """--notify is told when a run finishes, stops without finishing, or has a value that is not finite."""
+    said = lambda **summary: {"X-Viz-Summary": json.dumps({"kernels": 1, "events": 1, "roots": 1, **summary})}
+    with Sink() as sink, Relay(cli, "--notify", sink.url, "--stop-after", "2") as relay:
+        def begin(**summary):
+            _, text = post(relay.url + "/traces", b"{}", {"X-Viz-Live": "1", **said(**summary)})
+            code, token = text.split()
+            return code, lambda **headers: post(f"{relay.url}/traces/{code}", b"", {"X-Viz-Token": token, **headers})[0]
+
+        # A run of a few seconds ends without a word.
+        short, more = begin(program="short.cpp", seconds=1)
+        check(more(**{"X-Viz-Done": "1"}, **said(program="short.cpp", seconds=3)) == 200, "a short run ends")
+        # A longer one is announced, and a line break in its name stays in the title.
+        long, more = begin(program="long.cpp\r\nX-Evil: 1", seconds=2, command="intellect long.cpp --viz")
+        more(**{"X-Viz-Done": "1"}, **said(program="long.cpp\r\nX-Evil: 1", seconds=75, command="intellect long.cpp --viz"))
+        check(sink.titles(1) == ["finished: long.cpp  X-Evil: 1"], f"a run of ten seconds or more is announced once it ends: {sink.titles()}")
+        if sink.posts:
+            first = sink.posts[0]
+            check(first["path"] == "/topic" and first["type"].startswith("text/plain") and "x-evil" not in first["headers"]
+                  and "x-viz-key" not in first["headers"]
+                  and first["body"] == f"Run {long} finished after 1 min 15 s.\nintellect long.cpp --viz",
+                  f"the notice is text for the URL given, with no header of the run's making: {first}")
+        # A value that is not finite is announced once, however often the summary repeats it.
+        sick, more = begin(program="sick.cpp", seconds=4, bad="#3 kernel_stage_1_log_4")
+        more(**said(program="sick.cpp", seconds=6, bad="#3 kernel_stage_1_log_4"))
+        check(sink.titles(2)[1:] == ["not finite: sick.cpp"] and "first in #3 kernel_stage_1_log_4" in sink.posts[-1]["body"],
+              f"a run with a value that is not finite is announced: {sink.titles()}")
+        check('class="state bad"' in get(relay.url + "/")[2], "the list marks that run")
+        # It then goes quiet, as a crashed program does.
+        check(sink.titles(3)[2:] == ["stopped: sick.cpp"] and "without finishing" in sink.posts[-1]["body"],
+              f"a live run that goes quiet is announced as stopped: {sink.titles()}")
+        time.sleep(2.5)
+        check(len(sink.titles()) == 3, f"each is said once: {sink.titles()}")
+        # A run uploaded whole has finished.
+        post(relay.url + "/traces", b"{}", said(program="whole.cpp", seconds=40))
+        check(sink.titles(4)[3:] == ["finished: whole.cpp"], f"a run uploaded at its end is announced: {sink.titles()}")
+
+    # A real program: its summary names what it checked and found not finite.
+    with Sink() as sink, Relay(cli, "--notify", sink.url) as relay, LiveProgram(exe, relay.url) as program:
+        code = program.code()
+        status, _ = program.finish()
+        check(code is not None and status == 0 and sink.titles(1) == ["not finite: run " + (code or "")]
+              and "first in probe" in sink.posts[0]["body"], f"a program's own check reaches the notice: {sink.titles()}")
 
 
 def check_limits(cli):
@@ -900,6 +983,7 @@ def main():
     check_live_protocol(args.cli)
     check_live_run(args.cli, args.exe)
     check_checkpoint(args.cli, args.exe)
+    check_notify(args.cli, args.exe)
     check_limits(args.cli)
     check_manage(args.cli)
     check_restart(args.cli, args.exe)
