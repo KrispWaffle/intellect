@@ -553,12 +553,11 @@ parameter's shape. Nothing runs: compile a gradient like any other expression.
 A parameter the output does not depend on gets zeros. `less` and `equal` have
 zero gradient, and `stateless_uniform` sends none to its seed. `maximum`,
 `minimum` and `relu` send the gradient to the operand
-they selected (the rhs on ties, so `relu` has gradient 0 at 0), and max/min
+they selected (the rhs on ties, so `relu` has gradient 0 at 0) and +0 to the
+other, even for an infinite upstream gradient, as in PyTorch. Max/min
 reductions split it evenly between tied elements. `clamp(x, lo, hi)` is built
 from them, so its gradient is 1 strictly inside `(lo, hi)` and 0 at a bound,
-outside it and for NaN, which matches PyTorch's `clamp` with scalar bounds for
-a finite upstream gradient. As with `relu`, an infinite upstream gradient times
-the 0 mask gives NaN, where PyTorch gives 0.
+outside it and for NaN, which matches PyTorch's `clamp` with scalar bounds.
 `abs` has gradient `sign(x)`, which is 0 at both zeros and at NaN, as in
 PyTorch, `tanh` has gradient `1 - tanh(x)^2`, and `erf` has gradient
 `2/sqrt(pi) exp(-x^2)`, which is 0 at both infinities, as in PyTorch.
@@ -737,14 +736,18 @@ Kernel::compile(dw, Device::cpu()).run(); // 2 * w * x^2 = {1, 4}
   `weight_decay * p` to the gradient. Momentum keeps one buffer per parameter,
   `b = momentum * b + d`, and steps by `b`, or by `d + momentum * b` with
   `nesterov`. `sgd.momentum_buffer()` returns the buffers, empty without
-  momentum. Momentum 0 and weight decay 0 keep plain SGD's graph. `adam.exp_avg()` and
+  momentum. Momentum 0 and weight decay 0 keep plain SGD's graph. Adam's `b1`
+  and `b2` must be in `[0, 1)`, as in PyTorch, and `eps` must be finite and
+  nonnegative. `adam.exp_avg()` and
   `adam.exp_avg_sq()` return the moment arrays in parameter order.
 - `AdamW(params, lr = 0.001, b1 = 0.9, b2 = 0.999, eps = 1e-8, weight_decay = 0.01)`
   is Adam with PyTorch's decoupled weight decay. Each step first multiplies the
   parameter by `1 - lr * weight_decay`, using the step's `lr` for the
   parameter's group, then applies Adam's update to the decayed value. As in
   PyTorch, `weight_decay` 0 skips the factor and steps exactly like Adam. It shares Adam's moments, step count,
-  `steps()` and accessors. `weight_decay` must be nonnegative.
+  `steps()` and accessors. `weight_decay` must be finite and nonnegative.
+  The betas are two arguments, not PyTorch's `betas` pair, so
+  `AdamW(params, 3e-4, 0.01)` sets `b1` to 0.01, not the weight decay.
 - `RMSprop(params, lr = 0.01, alpha = 0.99, eps = 1e-8, weight_decay = 0, momentum = 0, centered = false)`
   follows `torch.optim.RMSprop`, with the same defaults and order. Weight decay
   adds `weight_decay * p` to the gradient, giving `d`. The square average is

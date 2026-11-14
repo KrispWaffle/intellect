@@ -36,8 +36,11 @@ bcast_zero_with_one
 bcast_zero_with_rank0
 clamp_empty
 clamp_grad
+clamp_grad_infinite_upstream
 clamp_grad_unbounded
+clamp_grad_unbounded_infinite_upstream
 clamp_grad_zero_bound
+clamp_grad_zero_bound_infinite_upstream
 clamp_nan_bound
 clamp_relu
 clamp_reversed_bounds
@@ -385,6 +388,7 @@ reduce_sum_rank0
 reduce_sum_rank0_keepdims
 reduce_sum_signed_zero_columns
 reduce_sum_specials
+relu_grad_infinite_upstream
 relu_specials
 reshape_of_slice
 scalar_add

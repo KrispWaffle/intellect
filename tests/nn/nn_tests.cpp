@@ -877,6 +877,20 @@ void nn_module() {
   auto p = tensor({2}, {1, 1});
   expect_throw([&] { nn::SGD({p + p}); }, "optimizer over an expression");
   expect_throw([&] { nn::SGD({p, p}); }, "optimizer listing a parameter twice");
+  const float inf = std::numeric_limits<float>::infinity(), nan = std::numeric_limits<float>::quiet_NaN();
+  for (float beta : {-0.1f, 1.0f, nan}) {
+    const auto shown = std::to_string(beta);
+    expect_throw([&] { nn::Adam({p}, 0.1f, beta); }, "Adam with b1 " + shown);
+    expect_throw([&] { nn::Adam({p}, 0.1f, 0.9f, beta); }, "Adam with b2 " + shown);
+    expect_throw([&] { nn::AdamW({p}, 0.1f, beta); }, "AdamW with b1 " + shown);
+  }
+  for (float bad : {-1.0f, inf, nan}) {
+    const auto shown = std::to_string(bad);
+    expect_throw([&] { nn::Adam({p}, 0.1f, 0.9f, 0.999f, bad); }, "Adam with eps " + shown);
+    expect_throw([&] { nn::AdamW({p}, 0.1f, 0.9f, 0.999f, 1e-8f, bad); },
+                 "AdamW with weight_decay " + shown);
+  }
+  nn::AdamW closed_ends({p}, 0.1f, 0.0f, 0.0f, 0.0f, 0.0f);
 
   auto x = tensor({2}, {1, 2});
   auto y = tensor({2}, {3, -1});
