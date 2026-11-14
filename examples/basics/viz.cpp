@@ -2,7 +2,8 @@
 // kernel's graph rewrites, stage plan, linearized IR and source, and see when
 // kernels compiled and ran.
 //
-// viz          serve the viewer at http://127.0.0.1:8000/ until Ctrl+C
+// viz          serve the viewer at http://127.0.0.1:8000/ until Ctrl+C, or
+//              upload it to the relay VIZ_RELAY names and print its code
 // viz FILE     write it to FILE instead (FILE.json writes the raw trace)
 //
 // Any program gets the same viewer at exit when run with VIZ=1.
@@ -73,7 +74,8 @@ int main(int argc, char **argv) {
 
     if (path.empty()) {
       std::fflush(stdout);
-      viz::serve(); // http://127.0.0.1:8000/ until Ctrl+C
+      viz::serve(); // http://127.0.0.1:8000/ until Ctrl+C, or to VIZ_RELAY
+      return 0;
     }
     viz::save(path);
   } catch (const std::exception &e) {

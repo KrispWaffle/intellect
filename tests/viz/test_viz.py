@@ -39,6 +39,7 @@ def check_exit_server(exe):
         url = match.group(0)
         page = urllib.request.urlopen(url, timeout=10).read().decode("utf-8")
         check('<script id="trace" type="application/json">{' in page, "the server sends the page with its trace")
+        check('<html lang="en" data-source="local">' in page, "the program's own server labels its viewer local")
         trace = json.loads(urllib.request.urlopen(url + "trace.json", timeout=10).read())
         check(len(trace["kernels"]) == 1, "the server sends the trace as JSON")
         try:
@@ -302,6 +303,19 @@ def main():
     kept = [k for k in limit["kernels"] if k.get("parent") == last["id"]]
     check(len(kept) == 1 and kept[0]["compiled_ids"] == [1],
           f"a compile lands on the stage the limit kept: {[k['compiled_ids'] for k in kept]}")
+
+    metrics = json.loads((out / "metrics.json").read_text(encoding="utf-8")).get("metrics", {})
+    accuracy = metrics.get("accuracy", [])
+    check([v for _, v in accuracy] == [0.25, None, 0.75], f"metric points keep their order, and NaN is null: {accuracy}")
+    check([t for t, _ in accuracy] == sorted(t for t, _ in accuracy) and all(t > 0 for t, _ in accuracy),
+          "metric points carry the time they were recorded")
+    check([v for _, v in metrics.get("tiny", [])] == [1.25e-06], f"a small value keeps its digits: {metrics.get('tiny')}")
+    if args.cc:
+        losses = [v for _, v in metrics.get("loss", [])]
+        check(len(losses) == 3 and all(abs(a - b) < 1e-4 for a, b in zip(losses, [5, 3.2, 2.048])),
+              f"a training step records its loss at each call: {losses}")
+    check(sorted(metrics) == (["accuracy", "loss", "tiny"] if args.cc else ["accuracy", "tiny"]),
+          f"one series per metric name: {sorted(metrics)}")
 
     for name in ("empty.json", "cleared.json"):
         check(json.loads((out / name).read_text(encoding="utf-8"))["kernels"] == [], f"{name} has no kernels")

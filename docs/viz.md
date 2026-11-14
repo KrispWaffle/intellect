@@ -31,16 +31,101 @@ VIZ=1 intellect examples/training/mnist.cpp
 ```
 
 In PowerShell, set `$env:VIZ = "1"` first. The program keeps serving until you
-press Ctrl+C. The server only listens on 127.0.0.1. These variables adjust it:
+press Ctrl+C. The server only listens on 127.0.0.1; to open the viewer from
+another computer, use a [relay](#view-from-another-computer). These variables
+adjust it:
 
 | Variable | Effect |
 | --- | --- |
 | `VIZ_PORT` | Port to try first (default 8000). If it is taken, the next free one of the following 19 is used; `0` lets the system pick. |
 | `VIZ_BROWSER=0` | Do not open a browser; visit the printed URL yourself. |
+| `VIZ_RELAY` | Send the trace to this [relay](#view-from-another-computer), such as `http://relay-host:8800`, instead of serving it: [live](#live-runs) while the program runs, and complete when it exits. |
 | `VIZ_PATH` | Write the page to this file and exit instead of serving. A path ending in `.json` writes the raw trace, which the viewer's **Open trace** button (or drag and drop) can load later. |
 
 `VIZ=0` or an unset `VIZ` leaves tracing off. The server also answers
 `/trace.json` with the raw trace.
+
+### View from another computer
+
+When a program runs on a remote server, a relay lets you open its viewer in
+your own browser by typing a code. Start one with `intellect relay` on any
+machine that both the server and your browser can reach, such as your
+desktop with a forwarded port or a small VPS:
+
+```sh
+intellect relay
+# relay: listening on 0.0.0.0:8800; traces stay 24 hours, 1024 MiB in all (Ctrl+C to stop)
+# relay: on the machines that run intellect, set VIZ_RELAY to http://192.168.1.20:8800
+```
+
+On the server that runs your programs, set `VIZ_RELAY` once, for example in
+`~/.bashrc`, and use `--viz` as usual:
+
+```sh
+export VIZ_RELAY=http://relay-host:8800
+intellect train.cpp --viz
+# viz: live at http://relay-host:8800/K7F2-29QX
+#      or enter K7F2-29QX at http://relay-host:8800/
+# ...
+# viz: uploaded 26 kernels and 24080 events; open http://relay-host:8800/K7F2-29QX
+#      or enter K7F2-29QX at http://relay-host:8800/
+```
+
+The program sends its trace to the relay and returns at exit instead of
+serving it. A run that lasts more than a second is **live**: the link is
+printed while the program runs, and the viewer adds kernels, runs and
+timeline events as they are recorded, every two seconds or so. See
+[live runs](#live-runs). A shorter run uploads once, at exit.
+Follow the link, or open the relay's address: its page lists every stored
+run, newest first, with the program's file, its kernel and event counts, its
+size, age and the address that uploaded it, and its first eight top-level
+kernels. Click a run to open its viewer, or a kernel to open the viewer on
+that kernel. In the viewer, click **intellect viz** to return to the runs. The list updates every ten seconds. The page also takes a code,
+in any case and with or without the dash. With `emit`, `bench`, `inspect` or `profile`, the
+CLI uploads after printing the command's output. If the upload fails, the run
+saves the viewer to a temporary file and prints its path, so the trace is not
+lost.
+
+#### Live runs
+
+While a live run is going, the dot in its viewer's pill is green and pulses,
+and its row in the relay's list says **live**. The dot is red for a stopped
+run and blue for one that ended. The viewer keeps the selected kernel, step and node as updates
+arrive, and redraws the step on screen only when its kernel changes. A
+timeline showing the whole run grows with it; a zoomed or panned timeline
+stays where it is. When the program exits normally, the run ends under the
+same code and link.
+
+- **Crashes:** a live run keeps what it had sent. If the program stops
+  without ending the run, as after a crash or `std::quick_exit`, the relay
+  marks it **stopped** 30 seconds later.
+- **Network trouble:** if the relay cannot be reached, the program keeps
+  recording, says so once, and sends what the relay lacks when it answers
+  again.
+- **A lost run:** if the relay no longer has the run, as after a restart, or
+  has no room for it, live viewing ends and the whole trace uploads at exit
+  under a new code.
+- **What is not live:** `emit`, `bench`, `inspect` and `profile` with `--viz`
+  upload once, after the command's output. `viz::serve()` ends a live run, so
+  what the program records after it is not sent.
+- **Cost:** one background thread sends only what was recorded since its last
+  send. Recording waits while that is written, so a send that takes long
+  makes the next one wait longer, up to 30 seconds. A large trace is redrawn
+  less often in the browser.
+
+The relay keeps traces in memory, so they disappear when it stops. Each trace
+stays 24 hours, and when traces pass `--max-mb` (default 1024) in all, the
+oldest go first. `--host` and `--port` (default `0.0.0.0` and 8800) choose where
+it listens.
+
+The relay speaks plain HTTP, and anyone who can reach it can upload traces
+and view every run, including your kernels' generated source. Run it where
+only your machines can reach it, or behind a reverse proxy that adds HTTPS
+and a login. `intellect relay --private` lists nothing: a run then opens only
+by its code or link. The list shows what each upload says about itself, so
+another uploader can mislabel its own run. Only the program that started a
+live run can add to it. `VIZ_RELAY` accepts only `http://` URLs, optionally with a
+path prefix, such as a proxy that forwards `http://proxy/viz` to the relay.
 
 Click **Download** in the viewer to save the loaded trace and viewer together
 as `intellect-viz.html`. Open that file in your browser later to inspect the run
@@ -59,6 +144,7 @@ viz::enable();                     // start recording
   auto kernel = Kernel::compile(model_output, Device::cpu());
   kernel.run();
 }
+viz::metric("accuracy", 0.93);     // a point on the Metrics tab's "accuracy" chart
 viz::save("forward.html");         // or "forward.json"
 viz::serve();                      // or serve it: 127.0.0.1:8000 until Ctrl+C
 ```
@@ -78,6 +164,11 @@ runs. [viz.cpp](https://github.com/KrispWaffle/intellect/blob/main/examples/basi
 and serves the page, or writes it with `viz FILE`.
 
 ## What the page shows
+
+A pill beside the page's name says where the page comes from, and the browser
+tab's title repeats it: **local** for the program's own server, **remote** with
+its code for a [relay](#view-from-another-computer), and **saved file** for a
+saved or downloaded viewer, or a trace loaded with **Open trace**.
 
 The **Kernels** tab lists one entry per `generate()` call, including those made
 by `Kernel::compile`, `JitKernel::compile` and `CudaJitKernel::compile`, and
@@ -162,8 +253,38 @@ for its details. CUDA kernel runs list their allocation, upload, execution and
 download times, and CUDA program runs list their execution time. Below the
 timeline, a sortable table totals codegen, compile and run time per kernel, which is the quickest way to find the slowest one.
 
+### Training metrics
+
+A trace with metrics has a **Metrics** tab: one chart per metric, its values
+against its steps, with the latest value, the number of steps and the lowest
+value above each chart, and a table of every metric below them.
+
+Training steps record their loss themselves, so a program that trains needs
+no changes: each `TrainStep` or `ResidentTrainStep` call adds a point to
+`loss`. A second step compiled in the same program records `loss 2`, and so
+on, in the order the steps are first called, so two optimizers' curves stay
+apart. Record anything else with `viz::metric`:
+
+```cpp
+for (int epoch = 0; epoch < epochs; epoch++) {
+  for (auto &batch : batches)
+    step();                               // records "loss"
+  viz::metric("accuracy", evaluate());    // one point per epoch
+}
+```
+
+A metric's step is the count of its own points, starting at 0, so metrics
+recorded at different rates each have their own step axis. Hover a chart for
+the value, step and time of a point. With more points than pixels, a chart
+draws a line through the mean of each pixel column over a band from its
+lowest to its highest value. **Scale** switches every chart between a linear
+and a logarithmic value axis; a metric with a value at or below zero stays
+linear. A value that is NaN or infinite leaves a gap, and the chart says how
+many there were. On a [live run](#live-runs) the charts grow as the run
+records.
+
 Keyboard: `↑`/`↓` (or `k`/`j`) move between steps and continue into the next
-row of the kernel list, `[`/`]` move between rows, `/` filters the list, `1`/`2` switch
+row of the kernel list, `[`/`]` move between rows, `/` filters the list, `1`/`2`/`3` switch
 tabs and `?` lists every shortcut. The URL remembers the selected kernel and
 step, so reloading keeps your place.
 
@@ -175,8 +296,10 @@ step, so reloading keeps your place.
   linearizes the plan once more for the trace. Rewrite snapshots stop after
   400,000 node entries per kernel; later rewrites are still listed, and their
   step shows the final graph.
-- At most 2,000 kernels and 250,000 profiler events are kept; the page reports
-  how many were dropped.
+- At most 2,000 kernels, 250,000 profiler events and 1,000,000 metric points
+  are kept; the page reports how many were dropped.
+- On, each training step call and each `viz::metric` call takes the trace's
+  lock to add a point.
 - `intellect profile FILE` is a separate aggregate report of actual execution.
   It does not use the viewer's event log, so these event limits do not
   truncate its call counts or the Hotspots ranking. See
@@ -190,8 +313,9 @@ step, so reloading keeps your place.
   [ir.cpp](https://github.com/KrispWaffle/intellect/blob/main/examples/codegen/ir.cpp), are not recorded; only `generate()` is.
 - The exit-time server (or file) comes from a static destructor, so a program
   that crashes or calls `std::quick_exit` shows nothing. Call `viz::serve()` or
-  `viz::save()` yourself to be sure.
+  `viz::save()` yourself to be sure. A [live run](#live-runs) on a relay keeps
+  what it sent before the crash.
 - With `VIZ=1`, a program does not exit until you stop the server, so use
-  `VIZ_PATH` in scripts and CI.
+  `VIZ_PATH` or `VIZ_RELAY` in scripts and CI.
 
 [Documentation home](index.md)

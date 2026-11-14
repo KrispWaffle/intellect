@@ -34,8 +34,10 @@ no arguments and reject trailing options or arguments.
 `--viz` and `--no-viz` also work after the target and take no value. `--viz`
 records the program's kernels and opens the viewer after a successful exit.
 `--no-viz` disables tracing even when the inherited `VIZ` environment variable
-enables it. The last flag wins if repeated. `VIZ_PATH`, `VIZ_PORT`, and
-`VIZ_BROWSER` still apply.
+enables it. The last flag wins if repeated. `VIZ_PATH`, `VIZ_PORT`,
+`VIZ_BROWSER` and `VIZ_RELAY` still apply. On a remote machine, `intellect relay`
+lets you open the viewer from your own browser by code; see
+[view from another computer](viz.md#view-from-another-computer).
 
 ```sh
 intellect examples/basics/program_kernel.cpp --viz

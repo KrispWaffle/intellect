@@ -1,18 +1,23 @@
 // Writes viz traces for test_viz.py to validate, after in-process checks.
 // Usage: intellect_viz_tests --out DIR [--work-root DIR --cc CC]
 //        intellect_viz_tests --exit-serve   (run with VIZ=1)
+//        intellect_viz_tests --serve        (calls viz::serve())
+//        intellect_viz_tests --live GATE    (run with VIZ=1 and VIZ_RELAY)
 // With --cc it also compiles and runs a kernel, so the trace has run events.
 #include "intellect.hpp"
 #include "compiler/program_plan.hpp"
 #include "viz/trace.hpp"
 #include <algorithm>
 #include <bit>
+#include <chrono>
+#include <cmath>
 #include <cstdio>
 #include <filesystem>
 #include <fstream>
 #include <limits>
 #include <sstream>
 #include <string>
+#include <thread>
 
 namespace fs = std::filesystem;
 
@@ -56,6 +61,23 @@ int main(int argc, char **argv) {
   if (argc == 2 && std::string(argv[1]) == "--exit-serve") {
     generate(two_const_folds());
     return viz::enabled() ? 0 : 1;
+  }
+  // A live run: one kernel, then a second once the file GATE exists, so the
+  // test can look at the relay while the run is still going.
+  if (argc == 3 && std::string(argv[1]) == "--live") {
+    generate(two_const_folds());
+    viz::metric("progress", 1);
+    for (int i = 0; i < 1200 && !fs::exists(argv[2]); i++)
+      std::this_thread::sleep_for(std::chrono::milliseconds(50));
+    generate(two_const_folds());
+    viz::metric("progress", 2);
+    return viz::enabled() && fs::exists(argv[2]) ? 0 : 1;
+  }
+  if (argc == 2 && std::string(argv[1]) == "--serve") {
+    viz::enable();
+    generate(two_const_folds());
+    viz::serve(0, false);
+    return 0;
   }
   fs::path out, work_root;
   std::string cc;
@@ -222,6 +244,8 @@ int main(int argc, char **argv) {
     std::string page = read(out / "trace.html");
     check(page.find("__INTELLECT_VIZ_TRACE__") == std::string::npos,
           "the trace replaces the viewer's placeholder");
+    check(page.find("<html lang=\"en\" data-source=\"file\">") != std::string::npos,
+          "a saved viewer is labeled as a file");
     check(page.find("</script><b>") == std::string::npos,
           "names cannot close the trace's script tag");
     check(page.find("\\u003c/script>\\u003cb>") != std::string::npos,
@@ -231,6 +255,32 @@ int main(int argc, char **argv) {
     viz::save(out / "cleared.json");
     check(read(out / "cleared.json").find("\"kernels\":[]") != std::string::npos,
           "clear() drops recorded kernels");
+    {
+      // Metrics: named points, a value JSON has no number for, one too small
+      // for three decimals, and a training step's own loss.
+      viz::metric("accuracy", 0.25);
+      viz::metric("accuracy", std::numeric_limits<double>::quiet_NaN());
+      viz::metric("accuracy", 0.75);
+      viz::metric("tiny", 1.25e-6);
+      if (!cc.empty()) {
+        CompileOptions options{Device::cpu()};
+        options.native.compiler = cc;
+        options.native.work_root = work_root.empty() ? out / "jit" : work_root;
+        // loss = |w|^2 with w = (1, 2): each SGD step at 0.1 scales w by 0.8,
+        // so the losses are 5, 3.2 and 2.048.
+        auto w = tensor({2}, {1, 2});
+        nn::SGD optim({w}, 0.1f);
+        auto step = optim.compile(sum(w * w), options);
+        const float losses[]{step(), step(), step()};
+        check(std::abs(losses[0] - 5.0f) < 1e-4f && std::abs(losses[2] - 2.048f) < 1e-4f,
+              "the traced training step computes");
+      }
+      viz::save(out / "metrics.json");
+      viz::clear();
+      viz::save(out / "cleared.json");
+      check(read(out / "cleared.json").find("\"metrics\"") == std::string::npos,
+            "clear() drops recorded metrics");
+    }
     {
       // 2,000 entries are kept (docs/viz.md). Programs of 9 entries fill
       // 1,998; the next keeps its entry and one stage, the one after nothing.

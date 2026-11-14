@@ -1,6 +1,7 @@
 #include "frontend/resident_training.hpp"
 #include "runtime/program.hpp"
 #include "cli/source_capture.hpp"
+#include "viz/trace.hpp"
 #include "viz/viz.hpp"
 #include <cstdint>
 #include <limits>
@@ -33,6 +34,8 @@ struct ResidentTrainStep::Impl {
   Device selected_device;
   ResidentProgramInfo summary;
   std::uint64_t first_id = 0, last_id = 0;
+  // The viz metric the loss is recorded under, named at the first traced call.
+  std::string loss_series;
 
   Impl(detail::TrainingRecipe prepared, const CompileOptions &options)
       : recipe(std::move(prepared)), lease(recipe.state),
@@ -80,7 +83,9 @@ struct ResidentTrainStep::Impl {
         array->resample(array->values());
       function.call_into({}, {loss});
       lease.state->commit();
-      return loss->values()[0];
+      const float value = loss->values()[0];
+      viz::loss(loss_series, value);
+      return value;
     } catch (...) {
       lease.state->rollback();
       throw;

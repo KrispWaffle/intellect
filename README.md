@@ -313,7 +313,11 @@ intellect examples/basics/program_kernel.cpp --viz
 
 Click **Download** to save the viewer and trace for later, or press Ctrl+C to
 stop the server. Set `VIZ_PATH=out.html` to write the page to a file
-instead. `viz::enable()`, `viz::Scope`, `viz::serve()` and `viz::save()` do the
+instead. On a remote server, run `intellect relay` on a machine you can reach
+and set `VIZ_RELAY` to its address: each run then prints a code to open its
+viewer in your own browser, live while the program runs. Training steps
+record their loss, which the viewer's **Metrics** tab plots; `viz::metric()`
+adds your own. `viz::enable()`, `viz::Scope`, `viz::serve()` and `viz::save()` do the
 same from code. See [visualizing compilation](docs/viz.md).
 
 ## Try the included examples
