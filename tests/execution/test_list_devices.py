@@ -76,9 +76,12 @@ def main():
         # Derive the expected coverage independently, with the PATH used by probes.
         temporary = Path(directory, "probe-temp")
         temporary.mkdir()
+        # GPU drivers keep shader caches of their own beside intellect's.
+        cache = Path(directory, "cache")
+        cache.mkdir()
         normal = dict(os.environ, VIZ="1", VIZ_PATH=str(Path(directory, "unexpected.html")),
                       TMP=str(temporary), TEMP=str(temporary), TMPDIR=str(temporary),
-                      XDG_CACHE_HOME=str(temporary))
+                      XDG_CACHE_HOME=str(cache))
         inventory = list(csv.DictReader(io.StringIO(run("devices", environment=normal))))
         expected = {(row["device"], row["backend"]): row for row in inventory}
         available = {key for key, row in expected.items() if row["status"] != "unavailable"}
@@ -98,6 +101,7 @@ def main():
                     assert row["status"] in {"probe passed", "probe failed"}, row
                     assert "execution not probed" not in row["details"], row
             assert not list(temporary.iterdir()), "probes must remove their temporary native artifacts"
+            assert not Path(cache, "intellect").exists(), "probes must not use the module cache"
             assert not Path(directory, "unexpected.html").exists(), "probes must suppress inherited tracing"
             return keyed
 
@@ -105,7 +109,7 @@ def main():
                               (("--p",), ()), ((), ("--p",))):
             probed = probe_rows(before, after)
             assert all(probed[key]["status"] == "probe passed" for key in available), probed
-        assert {p.name for p in Path(directory).iterdir()} == {"probe-temp"}, "probes must not write to cwd"
+        assert {p.name for p in Path(directory).iterdir()} == {"probe-temp", "cache"}, "probes must not write to cwd"
 
         blocked = Path(directory, "not-a-directory")
         blocked.write_text("unchanged", encoding="utf-8")
@@ -114,7 +118,7 @@ def main():
         assert all(failed[key]["status"] == "probe failed" for key in native), failed
         assert all(re.search("temp|directory", failed[key]["details"], re.IGNORECASE) for key in native), failed
         assert blocked.read_text(encoding="utf-8") == "unchanged"
-        assert {p.name for p in Path(directory).iterdir()} == {"probe-temp", "not-a-directory"}
+        assert {p.name for p in Path(directory).iterdir()} == {"probe-temp", "cache", "not-a-directory"}
     print("device discovery and execution probe checks passed")
 
 
