@@ -148,15 +148,17 @@ On those machines, set VIZ_RELAY to the address it prints:
   export VIZ_RELAY=http://relay-host:8800
 
 Then --viz (or VIZ=1) uploads the trace at exit and prints a code such as
-K7F2-29QX and a link. Open the relay's address and enter the code, or follow
-the link. Traces stay 24 hours, until the relay stops, or until newer traces
-need the space. Anyone who can reach the relay can upload and, with a code,
-view; the connection is plain HTTP.
+K7F2-29QX and a link. Open the relay's address to see every stored run and
+its kernels, or enter the code there, or follow the link. Traces stay 24
+hours, until the relay stops, or until newer traces need the space. Anyone
+who can reach the relay can upload and view every run; the connection is
+plain HTTP.
 
 Options:
   --host ADDR      IPv4 address to listen on (default 0.0.0.0, every interface)
   --port PORT      port to listen on (default 8800; 0 lets the system pick)
   --max-mb MB      memory for traces in all (default 1024)
+  --private        do not list runs; a run opens only by its code or link
 )";
     return;
   }
@@ -384,11 +386,16 @@ int list_contents(const std::string &subject, const std::vector<std::string> &op
 int relay_command(int argc, char **argv) {
   std::string host = "0.0.0.0";
   long port = 8800, max_mb = 1024;
+  bool listed = true;
   for (int i = 2; i < argc; ++i) {
     std::string_view arg = argv[i];
     if (arg == "--help" || arg == "-h") {
       print_help("relay");
       return 0;
+    }
+    if (arg == "--private") {
+      listed = false;
+      continue;
     }
     if (arg != "--host" && arg != "--port" && arg != "--max-mb")
       return usage_error("unexpected argument to relay: " + std::string(arg));
@@ -407,7 +414,7 @@ int relay_command(int argc, char **argv) {
       return usage_error("--max-mb must be 1 to 1048576");
     (arg == "--port" ? port : max_mb) = number;
   }
-  viz::serve_relay(host, static_cast<int>(port), static_cast<size_t>(max_mb) << 20);
+  viz::serve_relay(host, static_cast<int>(port), static_cast<size_t>(max_mb) << 20, listed);
   return 0;
 }
 

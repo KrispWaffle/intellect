@@ -3,11 +3,13 @@
 // client that uploads a trace to a relay. Kept apart so windows.h stays out of
 // the other sources.
 #include "viz/server.hpp"
+#include "support/json.hpp"
 #include "viz/trace.hpp"
 #include <algorithm>
 #include <atomic>
 #include <cctype>
 #include <chrono>
+#include <cstdio>
 #include <cstdlib>
 #include <deque>
 #include <iostream>
@@ -278,10 +280,73 @@ std::string canonical_code(std::string_view text) {
   return code;
 }
 
+// At most bytes of text, cut between UTF-8 characters.
+std::string clip(std::string text, size_t bytes) {
+  if (text.size() <= bytes)
+    return text;
+  while (bytes > 0 && (static_cast<unsigned char>(text[bytes]) & 0xC0) == 0x80)
+    bytes--;
+  text.resize(bytes);
+  return text + "\xE2\x80\xA6"; // an ellipsis, in UTF-8
+}
+
+struct Entry {
+  long long id = 0;
+  std::string title, backend;
+};
+
+// What the uploader says its trace holds. The relay shows it as text and
+// does not check it against the trace.
+struct Summary {
+  bool known = false;
+  size_t kernels = 0, events = 0, roots = 0;
+  std::string program;
+  std::vector<Entry> entries;
+};
+
+Summary parse_summary(const std::string &text) try {
+  Summary summary;
+  if (text.empty())
+    return summary;
+  const json::Value root = json::parse(text);
+  auto count = [&root](std::string_view key) {
+    const json::Value *value = root.find(key);
+    bool ok = value && value->is(json::Value::Kind::Number) && value->number >= 0 &&
+              value->number < 1e12;
+    return ok ? static_cast<size_t>(value->number) : size_t{0};
+  };
+  auto string = [](const json::Value &object, std::string_view key) {
+    const json::Value *value = object.find(key);
+    return value && value->is(json::Value::Kind::String) ? clip(value->text, 80) : std::string();
+  };
+  summary.kernels = count("kernels");
+  summary.events = count("events");
+  summary.roots = count("roots");
+  summary.program = string(root, "program");
+  if (const json::Value *entries = root.find("entries");
+      entries && entries->is(json::Value::Kind::Array))
+    for (const json::Value &item : entries->items) {
+      if (summary.entries.size() == 8)
+        break;
+      const json::Value *id = item.find("id");
+      if (!id || !id->is(json::Value::Kind::Number) || id->number < 0 || id->number > 1e12)
+        continue;
+      summary.entries.push_back(
+          {static_cast<long long>(id->number), string(item, "title"), string(item, "backend")});
+    }
+  summary.known = true;
+  return summary;
+} catch (const std::exception &) {
+  return {};
+}
+
 struct Stored {
   std::string code;
   std::shared_ptr<const std::string> page;
   std::chrono::steady_clock::time_point stored;
+  size_t trace_bytes = 0;
+  std::string peer;
+  Summary summary;
 };
 
 // Traces in upload order, so the oldest go first when they expire or space
@@ -291,6 +356,7 @@ struct Store {
   std::deque<Stored> traces;
   size_t bytes = 0;
   size_t max_bytes = 0;
+  bool listed = true; // the page at / shows every run
   std::mt19937_64 random{std::random_device{}()};
 
   void expire() {
@@ -310,10 +376,16 @@ struct Store {
         return trace.page;
     return nullptr;
   }
-  std::string add(std::shared_ptr<const std::string> page) {
+  // Newest first.
+  std::vector<Stored> list() {
     std::lock_guard lock(mutex);
     expire();
-    while (!traces.empty() && bytes + page->size() > max_bytes)
+    return {traces.rbegin(), traces.rend()};
+  }
+  std::string add(Stored trace) {
+    std::lock_guard lock(mutex);
+    expire();
+    while (!traces.empty() && bytes + trace.page->size() > max_bytes)
       drop_oldest();
     std::string code;
     do {
@@ -324,8 +396,10 @@ struct Store {
       code = canonical_code(raw);
     } while (std::any_of(traces.begin(), traces.end(),
                          [&](const Stored &t) { return t.code == code; }));
-    bytes += page->size();
-    traces.push_back({code, std::move(page), std::chrono::steady_clock::now()});
+    bytes += trace.page->size();
+    trace.code = code;
+    trace.stored = std::chrono::steady_clock::now();
+    traces.push_back(std::move(trace));
     return code;
   }
 };
@@ -344,26 +418,83 @@ std::string html_escape(std::string_view text) {
   return out;
 }
 
-// The page that asks for a code, in the viewer's colors and header.
-std::string landing_page(std::string_view message) {
+std::string plural(size_t n, std::string_view word) {
+  return std::to_string(n) + " " + std::string(word) + (n == 1 ? "" : "s");
+}
+
+std::string size_text(size_t bytes) {
+  char text[32];
+  if (bytes < (size_t{1} << 20))
+    std::snprintf(text, sizeof text, "%zu KiB", (bytes + 1023) >> 10);
+  else
+    std::snprintf(text, sizeof text, bytes % (size_t{1} << 20) ? "%.1f MiB" : "%.0f MiB",
+                  static_cast<double>(bytes) / (1 << 20));
+  return text;
+}
+
+std::string age_text(std::chrono::steady_clock::duration age) {
+  auto minutes = std::chrono::duration_cast<std::chrono::minutes>(age).count();
+  if (minutes < 1)
+    return "just now";
+  if (minutes < 60)
+    return std::to_string(minutes) + " min ago";
+  return std::to_string(minutes / 60) + " h ago";
+}
+
+// One run in the list: a link to its viewer, what it holds, and a link to
+// each of its first kernels. Links are relative, so a path prefix still works.
+std::string run_row(const Stored &run, std::chrono::steady_clock::time_point now) {
+  const Summary &summary = run.summary;
+  std::string title = !summary.program.empty()   ? summary.program
+                      : !summary.entries.empty() ? summary.entries.front().title
+                                                 : "Trace";
+  std::string row = "<li class=\"run\"><a class=\"run-main\" href=\"" + run.code +
+                    "\"><span class=\"run-title\">" + html_escape(title) +
+                    "</span><code class=\"run-code\">" + run.code + "</code></a>\n<div class=\"run-meta\">";
+  if (summary.known)
+    row += plural(summary.kernels, "kernel") + " &middot; " + plural(summary.events, "event") +
+           " &middot; ";
+  row += size_text(run.trace_bytes) + " &middot; " + age_text(now - run.stored) + " &middot; from " +
+         html_escape(run.peer) + "</div>\n";
+  if (!summary.entries.empty()) {
+    row += "<div class=\"chips\">";
+    for (const Entry &entry : summary.entries) {
+      row += "<a class=\"chip\" href=\"" + run.code + "#k=" + std::to_string(entry.id) +
+             "\"><b>#" + std::to_string(entry.id) + "</b>" + html_escape(entry.title);
+      if (!entry.backend.empty())
+        row += "<span>" + html_escape(entry.backend) + "</span>";
+      row += "</a>";
+    }
+    if (summary.roots > summary.entries.size())
+      row += "<span class=\"more\">+" + std::to_string(summary.roots - summary.entries.size()) +
+             " more</span>";
+    row += "</div>\n";
+  }
+  return row + "</li>\n";
+}
+
+// The relay's page, in the viewer's colors and header: a box for a code and,
+// when the relay lists them, every stored run.
+std::string landing_page(Store &store, std::string_view message) {
   std::string page = R"(<!doctype html>
 <html lang="en"><head><meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>intellect viz · remote</title>
+<title>intellect viz &middot; remote</title>
 <style>
 :root { color-scheme: light dark; --page: #f9f9f7; --surface-1: #fcfcfb; --surface-2: #f3f2ee;
-  --text-1: #0b0b0b; --text-2: #52514e; --text-3: #6f6e69; --border: rgba(11, 11, 11, 0.10);
-  --border-strong: rgba(11, 11, 11, 0.22); --s1: #2a78d6; --critical: #d03b3b;
+  --surface-3: #e7e6e0; --text-1: #0b0b0b; --text-2: #52514e; --text-3: #6f6e69;
+  --border: rgba(11, 11, 11, 0.10); --border-strong: rgba(11, 11, 11, 0.22);
+  --wash: rgba(11, 11, 11, 0.04); --s1: #2a78d6; --critical: #d03b3b;
   --sans: system-ui, -apple-system, "Segoe UI", sans-serif;
   --mono: ui-monospace, "Cascadia Mono", "SF Mono", Consolas, Menlo, monospace; }
 @media (prefers-color-scheme: dark) { :root { --page: #0d0d0d; --surface-1: #1a1a19;
-  --surface-2: #222221; --text-1: #f0efec; --text-2: #c3c2b7; --text-3: #93928b;
-  --border: rgba(255, 255, 255, 0.10); --border-strong: rgba(255, 255, 255, 0.24);
+  --surface-2: #222221; --surface-3: #2e2e2c; --text-1: #f0efec; --text-2: #c3c2b7;
+  --text-3: #93928b; --border: rgba(255, 255, 255, 0.10);
+  --border-strong: rgba(255, 255, 255, 0.24); --wash: rgba(255, 255, 255, 0.05);
   --s1: #3987e5; --critical: #e66767; } }
 * { box-sizing: border-box; }
-html, body { height: 100%; margin: 0; }
-body { display: grid; grid-template-rows: auto 1fr; background: var(--page);
-  color: var(--text-1); font: 13px/1.45 var(--sans); }
+html, body { min-height: 100%; margin: 0; }
+body { background: var(--page); color: var(--text-1); font: 13px/1.45 var(--sans); }
 header { display: flex; align-items: center; gap: 8px; padding: 8px 14px;
   background: var(--surface-1); border-bottom: 1px solid var(--border); }
 .brand { font-weight: 650; letter-spacing: .2px; }
@@ -373,15 +504,15 @@ header { display: flex; align-items: center; gap: 8px; padding: 8px 14px;
   background: color-mix(in srgb, var(--s1) 11%, transparent); color: var(--s1);
   font-size: 12px; font-weight: 550; line-height: 18px; }
 .source::before { content: ""; width: 7px; height: 7px; border-radius: 50%; background: var(--s1); }
-main { display: grid; place-items: center; padding: 16px; }
-.card { width: min(440px, 100%); margin-bottom: 12vh; padding: 28px; background: var(--surface-1);
-  border: 1px solid var(--border); border-radius: 14px;
-  box-shadow: 0 1px 2px rgba(0, 0, 0, .04), 0 12px 32px rgba(0, 0, 0, .06); }
-h1 { margin: 0 0 6px; font-size: 20px; font-weight: 650; letter-spacing: -.2px; }
+main { width: min(760px, 100%); margin: 0 auto; padding: 32px 16px 64px; }
+main.alone { width: min(472px, 100%); padding-top: 14vh; }
+.card { padding: 22px 24px; background: var(--surface-1); border: 1px solid var(--border);
+  border-radius: 14px; box-shadow: 0 1px 2px rgba(0, 0, 0, .04), 0 12px 32px rgba(0, 0, 0, .05); }
+h1 { margin: 0 0 4px; font-size: 18px; font-weight: 650; letter-spacing: -.2px; }
 p { margin: 0; color: var(--text-2); font-size: 14px; }
-form { display: flex; gap: 8px; margin-top: 22px; }
-input { flex: 1; min-width: 0; padding: 10px 12px; background: var(--page); color: var(--text-1);
-  border: 1px solid var(--border-strong); border-radius: 8px; font: 600 20px/1.3 var(--mono);
+form { display: flex; gap: 8px; margin-top: 16px; }
+input { flex: 1; min-width: 0; padding: 9px 12px; background: var(--page); color: var(--text-1);
+  border: 1px solid var(--border-strong); border-radius: 8px; font: 600 18px/1.3 var(--mono);
   letter-spacing: .14em; text-align: center; text-transform: uppercase; }
 input::placeholder { color: var(--text-3); opacity: .55; font-weight: 400; }
 input:focus-visible { outline: 2px solid var(--s1); outline-offset: 1px; }
@@ -389,25 +520,98 @@ button { padding: 0 20px; background: var(--s1); color: #fff; border: 0; border-
   font: 600 14px var(--sans); cursor: pointer; }
 button:hover { filter: brightness(1.08); }
 button:focus-visible { outline: 2px solid var(--text-1); outline-offset: 2px; }
-.message { margin-top: 14px; color: var(--critical); font-size: 13px; }
-.note { margin-top: 22px; padding-top: 16px; border-top: 1px solid var(--border);
-  color: var(--text-3); font-size: 12px; }
-.note code { padding: 1px 5px; border-radius: 4px; background: var(--surface-2);
-  color: var(--text-2); font: 12px var(--mono); }
+.message { margin-top: 12px; color: var(--critical); font-size: 13px; }
+.note { margin-top: 16px; color: var(--text-3); font-size: 12px; }
+code { font: 12px var(--mono); }
+.note code, .empty code { padding: 1px 5px; border-radius: 4px; background: var(--surface-2);
+  color: var(--text-2); }
+.runs-head { display: flex; align-items: baseline; justify-content: space-between; gap: 12px;
+  margin: 32px 4px 10px; }
+h2 { margin: 0; font-size: 12px; font-weight: 650; letter-spacing: .6px; text-transform: uppercase;
+  color: var(--text-2); }
+.usage { color: var(--text-3); font-size: 12px; font-variant-numeric: tabular-nums; }
+ul { list-style: none; margin: 0; padding: 0; display: grid; gap: 8px; }
+.run { padding: 12px 16px 13px; background: var(--surface-1); border: 1px solid var(--border);
+  border-radius: 12px; }
+.run:hover { border-color: var(--border-strong); }
+.run-main { display: flex; align-items: baseline; justify-content: space-between; gap: 12px;
+  color: inherit; text-decoration: none; }
+.run-title { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+  font-size: 15px; font-weight: 650; }
+.run-main:hover .run-title { text-decoration: underline; text-underline-offset: 3px; }
+.run-code { flex: none; padding: 1px 8px; border-radius: 999px; color: var(--s1);
+  background: color-mix(in srgb, var(--s1) 11%, transparent); font-weight: 600; letter-spacing: .5px; }
+.run-meta { margin-top: 2px; color: var(--text-3); font-size: 12px; font-variant-numeric: tabular-nums; }
+.chips { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; margin-top: 10px; }
+.chip { display: inline-flex; align-items: baseline; gap: 6px; max-width: 100%; padding: 2px 9px;
+  border: 1px solid var(--border); border-radius: 7px; background: var(--surface-2);
+  color: var(--text-1); font-size: 12px; text-decoration: none; white-space: nowrap; }
+.chip:hover { border-color: var(--border-strong); background: var(--surface-3); }
+.chip b { color: var(--text-3); font: 500 11px var(--mono); }
+.chip span { color: var(--text-3); font-size: 10px; font-weight: 650; letter-spacing: .4px; }
+.more { color: var(--text-3); font-size: 12px; }
+.empty { padding: 28px 20px; border: 1px dashed var(--border-strong); border-radius: 12px;
+  color: var(--text-2); text-align: center; }
+.empty p + p { margin-top: 6px; color: var(--text-3); font-size: 13px; }
 </style></head><body>
 <header><div class="brand">intellect <span>viz</span></div><div class="source">remote</div></header>
-<main><div class="card">
+)";
+  page += store.listed ? "<main>" : "<main class=\"alone\">";
+  page += R"(<div class="card">
 <h1>Open a run</h1>
 <p>Enter the code the run printed to see its kernels and timeline.</p>
 <form action="open" method="get">
-<input name="code" placeholder="K7F2-29QX" aria-label="Code" maxlength="12" autocomplete="off" autocapitalize="characters" spellcheck="false" autofocus required>
+<input name="code" placeholder="K7F2-29QX" aria-label="Code" maxlength="12" autocomplete="off" autocapitalize="characters" spellcheck="false" required>
 <button>Open</button>
 </form>
 )";
   if (!message.empty())
     page += "<p class=\"message\">" + html_escape(message) + "</p>\n";
-  page += "<p class=\"note\">Runs with <code>--viz</code> upload here when <code>VIZ_RELAY</code> "
-          "names this relay. A trace stays 24 hours.</p>\n</div></main></body></html>\n";
+  if (!store.listed) {
+    page += "<p class=\"note\">Runs with <code>--viz</code> upload here when <code>VIZ_RELAY</code> "
+            "names this relay. A trace stays 24 hours.</p>\n</div></main></body></html>\n";
+    return page;
+  }
+  page += "</div>\n<section id=\"runs\">\n";
+  std::vector<Stored> runs = store.list();
+  size_t bytes = 0;
+  for (const Stored &run : runs)
+    bytes += run.page->size();
+  page += "<div class=\"runs-head\"><h2>Runs</h2><span class=\"usage\">";
+  if (!runs.empty())
+    page += plural(runs.size(), "run") + " &middot; " + size_text(bytes) + " of " +
+            size_text(store.max_bytes) + " &middot; kept 24 hours";
+  page += "</span></div>\n";
+  if (runs.empty()) {
+    page += "<div class=\"empty\"><p>No runs yet.</p><p>On the machine that runs intellect, set "
+            "<code id=\"relay\">VIZ_RELAY</code><span id=\"relay-rest\"> to this relay's "
+            "address</span> and run with <code>--viz</code>.</p></div>\n";
+  } else {
+    auto now = std::chrono::steady_clock::now();
+    page += "<ul>\n";
+    for (const Stored &run : runs)
+      page += run_row(run, now);
+    page += "</ul>\n";
+  }
+  // New runs appear without a reload, which would clear a code being typed.
+  page += R"(</section></main>
+<script>
+const relay = document.getElementById('relay');
+if (relay && location.protocol === 'http:') {
+  relay.textContent = 'VIZ_RELAY=' + location.origin;
+  document.getElementById('relay-rest').remove();
+}
+setInterval(async () => {
+  try {
+    const response = await fetch('.', { cache: 'no-store' });
+    if (!response.ok) return;
+    const fresh = new DOMParser().parseFromString(await response.text(), 'text/html').getElementById('runs');
+    if (fresh) document.getElementById('runs').replaceWith(fresh);
+  } catch {}
+}, 10000);
+</script>
+</body></html>
+)";
   return page;
 }
 
@@ -481,21 +685,26 @@ void handle_relay(socket_t client, Store &store, const std::string &peer) {
         safe += "\\u003c";
       else
         safe += c;
-    auto page = std::make_shared<const std::string>(page_of(safe, "remote"));
-    std::string code = store.add(page);
+    Stored trace;
+    trace.page = std::make_shared<const std::string>(page_of(safe, "remote"));
+    trace.trace_bytes = size;
+    trace.peer = peer;
+    trace.summary = parse_summary(header(request, "X-Viz-Summary"));
+    std::string code = store.add(std::move(trace));
     std::cerr << "relay: stored " << code << " (" << (size + 1023) / 1024 << " KiB) from "
               << peer << std::endl;
     respond(client, "201 Created", "text/plain", code + "\n", false);
   } else if (request.method != "GET" && !head) {
     respond(client, "405 Method Not Allowed", "text/plain", "GET, HEAD or POST /traces\n", head);
   } else if (request.path == "/" || request.path == "/index.html") {
-    respond(client, "200 OK", html, landing_page({}), head);
+    respond(client, "200 OK", html, landing_page(store, {}), head);
   } else if (request.path == "/open") {
     std::string typed = query_value(request.query, "code");
     std::string code = canonical_code(typed);
     if (code.empty())
       respond(client, "404 Not Found", html,
-              landing_page("\"" + typed + "\" is not a code; codes look like K7F2-29QX."), head);
+              landing_page(store, "\"" + typed + "\" is not a code; codes look like K7F2-29QX."),
+              head);
     else
       respond(client, "303 See Other", "text/plain", "", head, "Location: " + code + "\r\n");
   } else {
@@ -508,7 +717,7 @@ void handle_relay(socket_t client, Store &store, const std::string &peer) {
       respond(client, "404 Not Found", "text/plain", "not found\n", head);
     else
       respond(client, "404 Not Found", html,
-              landing_page("No trace has code " + code +
+              landing_page(store, "No trace has code " + code +
                            ". Traces stay 24 hours, until the relay restarts or "
                            "newer ones need the space."),
               head);
@@ -612,12 +821,13 @@ void serve_http(const std::string &page, const std::string &json, int port,
   }
 }
 
-void serve_relay(const std::string &host, int port, size_t max_bytes) {
+void serve_relay(const std::string &host, int port, size_t max_bytes, bool listed) {
   start_sockets();
   Listener server;
   int bound = listen_on(server.socket, host, port, 1);
   auto store = std::make_shared<Store>();
   store->max_bytes = max_bytes;
+  store->listed = listed;
   std::cerr << "relay: listening on " << host << ":" << bound << "; traces stay 24 hours, "
             << (max_bytes >> 20) << " MiB in all (Ctrl+C to stop)\n";
   std::vector<std::string> hosts =
@@ -627,7 +837,10 @@ void serve_relay(const std::string &host, int port, size_t max_bytes) {
     std::cerr << (i ? " or " : " ") << "http://" << hosts[i] << ":" << bound;
   if (hosts.empty())
     std::cerr << " http://<this machine's address>:" << bound;
-  std::cerr << std::endl;
+  std::cerr << (listed ? "\nrelay: its page lists every run to anyone who can open it; "
+                         "--private asks for a code instead"
+                       : "\nrelay: private; a run opens only by its code or link")
+            << std::endl;
   auto active = std::make_shared<std::atomic<int>>(0);
   for (;;) {
     sockaddr_storage address{};
@@ -658,7 +871,8 @@ void serve_relay(const std::string &host, int port, size_t max_bytes) {
   }
 }
 
-std::string upload_trace(const std::string &url, const std::string &json) {
+std::string upload_trace(const std::string &url, const std::string &json,
+                         const std::string &summary) {
   constexpr std::string_view scheme = "http://";
   if (!url.starts_with(scheme))
     throw std::runtime_error("viz: VIZ_RELAY must be an http:// URL, not '" + url + "'");
@@ -684,7 +898,10 @@ std::string upload_trace(const std::string &url, const std::string &json) {
   set_timeout(s, 120);
   std::string request = "POST " + path + "/traces HTTP/1.0\r\nHost: " + authority +
                         "\r\nContent-Type: application/json\r\nContent-Length: " +
-                        std::to_string(json.size()) + "\r\nConnection: close\r\n\r\n";
+                        std::to_string(json.size()) + "\r\nConnection: close\r\n";
+  if (!summary.empty())
+    request += "X-Viz-Summary: " + summary + "\r\n";
+  request += "\r\n";
   bool sent = send_all(s, request) && send_all(s, json);
   std::string response;
   char buffer[4096];

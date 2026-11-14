@@ -69,8 +69,12 @@ intellect train.cpp --viz
 ```
 
 The program uploads its trace at exit and returns instead of serving it.
-Follow the link, or open the relay's address and enter the code in any case,
-with or without the dash. With `emit`, `bench`, `inspect` or `profile`, the
+Follow the link, or open the relay's address: its page lists every stored
+run, newest first, with the program's file, its kernel and event counts, its
+size, age and the address that uploaded it, and its first eight top-level
+kernels. Click a run to open its viewer, or a kernel to open the viewer on
+that kernel. The list updates every ten seconds. The page also takes a code,
+in any case and with or without the dash. With `emit`, `bench`, `inspect` or `profile`, the
 CLI uploads after printing the command's output. If the upload fails, the run
 saves the viewer to a temporary file and prints its path, so the trace is not
 lost.
@@ -81,9 +85,11 @@ oldest go first. `--host` and `--port` (default `0.0.0.0` and 8800) choose where
 it listens.
 
 The relay speaks plain HTTP, and anyone who can reach it can upload traces
-and, with a code, view them, including your kernels' generated source. Run it
-where only your machines can reach it, or behind a reverse proxy that adds
-HTTPS and a login. `VIZ_RELAY` accepts only `http://` URLs, optionally with a
+and view every run, including your kernels' generated source. Run it where
+only your machines can reach it, or behind a reverse proxy that adds HTTPS
+and a login. `intellect relay --private` lists nothing: a run then opens only
+by its code or link. The list shows what each upload says about itself, so
+another uploader can mislabel its own run. `VIZ_RELAY` accepts only `http://` URLs, optionally with a
 path prefix, such as a proxy that forwards `http://proxy/viz` to the relay.
 
 Click **Download** in the viewer to save the loaded trace and viewer together

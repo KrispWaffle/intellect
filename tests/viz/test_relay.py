@@ -59,9 +59,10 @@ def get(url):
         return e.code, url, e.read().decode("utf-8")
 
 
-def post(url, body):
+def post(url, body, headers={}):
     try:
-        with urllib.request.urlopen(urllib.request.Request(url, data=body, method="POST"), timeout=30) as r:
+        request = urllib.request.Request(url, data=body, method="POST", headers=headers)
+        with urllib.request.urlopen(request, timeout=30) as r:
             return r.status, r.read().decode("utf-8").strip()
     except urllib.error.HTTPError as e:
         return e.code, e.read().decode("utf-8").strip()
@@ -111,6 +112,8 @@ def check_upload(cli, exe):
         status, _, page = get(relay.url + "/")
         check(status == 200 and 'action="open"' in page and '<div class="source">remote</div>' in page,
               "the relay asks for a code on a page labeled remote")
+        check(f'href="{code}"' in page and f'href="{code}#k=1"' in page and "1 kernel &middot;" in page,
+              "the relay lists the run with its counts and a link to its kernel")
         status, _, page = get(relay.url + "/ZZZZ-ZZZZ")
         check(status == 404 and "No trace has code ZZZZ-ZZZZ" in page, f"unknown codes are 404: {status}")
         status, _, page = get(relay.url + "/open?code=nope")
@@ -124,6 +127,16 @@ def check_upload(cli, exe):
         check("window.pwned=1</script>" not in page, "uploads cannot inject markup")
         trace = embedded_trace(page)
         check(trace is not None and trace["note"] == hostile["note"], "escaping keeps the text")
+        # That upload sent no summary; the next one sends markup in its summary.
+        summary = {"kernels": 2, "events": 3, "roots": 1, "program": "<script>window.pwned=2</script>",
+                   "entries": [{"id": 7, "title": "<b>bold</b>", "backend": "C"}]}
+        _, summarized = post(relay.url + "/traces", b"{}", {"X-Viz-Summary": json.dumps(summary)})
+        _, _, page = get(relay.url + "/")
+        check(f'href="{code}"' in page, "a run uploaded without a summary is listed by its code")
+        check(f'href="{summarized}#k=7"' in page and "2 kernels &middot; 3 events" in page,
+              "the relay lists what the summary says")
+        check("window.pwned=2" not in page.replace("&lt;script&gt;window.pwned=2", "") and "<b>bold</b>" not in page,
+              "a summary cannot inject markup into the list")
 
         # viz::serve() returns after uploading, and VIZ=1 does not upload again.
         result = run_exit_upload(exe, relay.url, "--serve")
@@ -142,6 +155,14 @@ def check_limits(cli):
         _, second = post(relay.url + "/traces", piece)
         check(get(f"{relay.url}/{first}")[0] == 404, "the oldest trace goes when space runs out")
         check(get(f"{relay.url}/{second}")[0] == 200, "the newest trace stays")
+        listing = get(relay.url + "/")[2]
+        check(f'href="{second}"' in listing and first not in listing, "the list drops a trace with it")
+    with Relay(cli, "--private") as relay:
+        _, code = post(relay.url + "/traces", b"{}")
+        status, _, page = get(relay.url + "/")
+        check(status == 200 and code not in page and 'id="runs"' not in page and 'action="open"' in page,
+              "a private relay asks for a code and lists nothing")
+        check(get(f"{relay.url}/{code}")[0] == 200, "a private relay still opens a run by its code")
 
 
 def check_unreachable(cli, exe):

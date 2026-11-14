@@ -4,6 +4,7 @@
 #include "compiler/linearize.hpp"
 #include "compiler/program_plan.hpp"
 #include "compiler/schedule.hpp"
+#include "support/json.hpp"
 #include "viz_viewer.hpp" // generated from viewer.html by cmake/EmbedFile.cmake
 #include <algorithm>
 #include <atomic>
@@ -991,6 +992,60 @@ std::string page_of(const std::string &json, std::string_view source) {
 
 namespace {
 
+// What a relay lists for a trace: its counts, the program's file and its first
+// top-level entries, titled as the viewer titles them. Empty if the trace
+// cannot be read.
+std::string summary_of(const std::string &trace) try {
+  const json::Value root = json::parse(trace);
+  const json::Value *kernels = root.find("kernels");
+  const json::Value *events = root.find("events");
+  if (!kernels || !kernels->is(json::Value::Kind::Array))
+    return {};
+  auto text = [](const json::Value &object, std::string_view key) {
+    const json::Value *value = object.find(key);
+    return value && value->is(json::Value::Kind::String) ? value->text : std::string();
+  };
+  constexpr size_t listed = 8;
+  std::string program, entries;
+  size_t roots = 0;
+  for (const json::Value &k : kernels->items) {
+    if (program.empty())
+      if (const json::Value *sources = k.find("compiled_sources");
+          sources && sources->is(json::Value::Kind::Array))
+        for (const json::Value &source : sources->items) {
+          // "train.cpp:12" names the line that compiled the kernel.
+          program = source.text.substr(0, source.text.rfind(':'));
+          if (!program.empty())
+            break;
+        }
+    if (k.find("parent") || ++roots > listed)
+      continue;
+    std::string scope = text(k, "scope"), name = text(k, "name"), title;
+    if (!scope.empty()) {
+      title = scope.substr(scope.rfind('/') + 1);
+    } else if (!name.empty() && name != "kernel") {
+      title = name;
+    } else {
+      title = text(k, "root_op") + " [";
+      if (const json::Value *shape = k.find("shape"); shape)
+        for (size_t i = 0; i < shape->items.size(); i++)
+          title += (i ? "," : "") + std::to_string(static_cast<long long>(shape->items[i].number));
+      title += "]";
+    }
+    const json::Value *id = k.find("id");
+    entries += entries.empty() ? "" : ",";
+    entries += "{\"id\":" + std::to_string(id ? static_cast<long long>(id->number) : 0) +
+               ",\"title\":" + json::quote(title) + ",\"backend\":" +
+               json::quote(text(k, "backend")) + "}";
+  }
+  return "{\"kernels\":" + std::to_string(kernels->items.size()) + ",\"events\":" +
+         std::to_string(events ? events->items.size() : 0) + ",\"roots\":" +
+         std::to_string(roots) + ",\"program\":" + json::quote(program) +
+         ",\"entries\":[" + entries + "]}";
+} catch (const std::exception &) {
+  return {};
+}
+
 // Uploads to VIZ_RELAY when it is set, and otherwise serves here until the
 // process is stopped. A failed upload saves the page so the run is not lost.
 void publish(const std::string &json, const std::string &what, int port,
@@ -1004,7 +1059,7 @@ void publish(const std::string &json, const std::string &what, int port,
   while (base.ends_with('/'))
     base.pop_back();
   try {
-    std::string code = upload_trace(base, json);
+    std::string code = upload_trace(base, json, summary_of(json));
     std::cerr << "viz: uploaded " << what << "; open " << base << "/" << code
               << "\n     or enter " << code << " at " << base << "/\n";
   } catch (const std::exception &e) {
