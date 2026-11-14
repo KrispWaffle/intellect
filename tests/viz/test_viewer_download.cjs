@@ -94,7 +94,7 @@ const code = section('// -------------------------------------------------------
   section('// What the recorder noted about the run', 'function showRun') +
   section('const compareKey', 'function diffBox') + section('function lineDiff', 'function rewriteCard') +
   section('function previousGraph', '// What a rewrite changed') +
-  section('// The graph of a step as code', '// Appends now') + section('// The stages of a partition or schedule step as code', '// A step') +
+  section('// A reshape\'s or an expand\'s argument', '// Appends now') + section('// The stages of a partition or schedule step as code', '// A step') +
   section('// A line of the linearized IR as the viewer writes it', 'function visibleRoots') +
   section('// The plans a schedule search measured, once each', 'function renderSearch') +
   section('function load(trace)', 'function openFile') +
@@ -274,8 +274,17 @@ async function download(expected) {
     'the node rebuilt above the fold keeps its name, so its line and every untouched line read the same after it');
   assert.equal(folded[1], pad('%23 = CONST(1)') + '[]');
   assert.deepEqual(JSON.parse(JSON.stringify(graphCode(graphed, { nodes: [0, 8, 6, 7] }))).map(line => line.text.replace(/ +\/\//, ' //')),
-    ['%14 = ARRAY() // [2,3]', '%14.2 = BUFFER(buf0) // [2,3]', 'S0 = STAGE(%14, S0 scalar) // [2,3]', 'n7 = RESHAPE(%14) // [6]'],
-    'a second node with an IR id is told apart; a stage is named by its number; a node without an id by its place');
+    ['%14 = ARRAY() // [2,3]', '%14.2 = BUFFER(buf0) // [2,3]', 'S0 = STAGE(%14, S0 scalar) // [2,3]', 'n7 = RESHAPE(%14, [6]) // [6]'],
+    'a second node with an IR id is told apart; a stage is named by its number; a node without an id by its place; a reshape takes its shape as its argument');
+  // What a line is drawn from: its sources as node ids to link, its argument, its shape, and the gap that puts the shape where the text has it.
+  const drawn = JSON.parse(JSON.stringify(graphCode(graphed, { nodes: [0, 1, 2, 3] })));
+  assert.deepEqual(drawn[3], { id: 3, name: '%25', op: 'MUL', tint: 'MUL', srcs: [{ id: 0, name: '%14' }, { id: 2, name: '%23' }], arg: '', shape: '[2,3]', pad: 13,
+    text: pad('%25 = MUL(%14, %23)') + '[2,3]' });
+  assert.deepEqual([drawn[1].arg, drawn[1].srcs], ['0.5', []], 'a constant has its value as its argument and no sources');
+  assert.equal(JSON.parse(JSON.stringify(graphCode(graphed, { nodes: [0, 6] })))[1].tint, 'STAGE');
+  for (const line of drawn)
+    assert.equal(`${line.name} = ${line.op}(${[...line.srcs.map(src => src.name), ...(line.arg ? [line.arg] : [])].join(', ')})${' '.repeat(line.pad)}// ${line.shape}`, line.text,
+      'a line drawn from its parts reads as its text');
   // What a step's code is compared with: lowering against the Tensor graph, a rewrite against the graph before it.
   const passes = { steps: [
     { kind: 'graph', name: 'tensor graph', root: 3, nodes: [0, 1, 2, 3] }, { kind: 'graph', name: 'lowered', root: 3, nodes: [0, 1, 2, 3] },
@@ -297,6 +306,8 @@ async function download(expected) {
   assert.deepEqual(stageLines(fused), ['%5 = STAGE(MATMUL %4, ADD %5) // [8,2]', '%6 = STAGE(REDUCE %6) // [8]'],
     'a fused stage lists its nodes in graph order; the stage after it has another number and the same line; a stage without a value has none');
   assert.deepEqual(stageCode(planned, fused).map(line => line.value), [2, 3], 'a line carries the node its stage stores');
+  assert.deepEqual(JSON.parse(JSON.stringify(stageCode(planned, fused)[0].srcs)), [{ id: 1, op: 'MATMUL', name: '%4' }, { id: 2, op: 'ADD', name: '%5' }],
+    'and the nodes it computes, each with its op, to colour and link');
   // Comparing two runs: kernels pair by path, what they compute, backend and shape, in order.
   const entry = (id, title, shape, extra = {}) => ({ id, title, path: 'train', backend: 'C', shape, steps: [], ...extra });
   const mine = [entry(1, 'matmul', [4, 4]), entry(2, 'matmul', [4, 4]), entry(3, 'add', [4]), entry(9, 'S0 x', [1], { derived: true }),
