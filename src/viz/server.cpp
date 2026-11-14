@@ -995,7 +995,8 @@ std::string run_row(const Run &run, std::chrono::steady_clock::time_point now, l
              " more</span>";
     row += "</div>\n";
   }
-  return row + "</li>\n";
+  // Shown by the page's script when a line of the row is cut.
+  return row + "<button type=\"button\" class=\"expand\" data-do=\"more\" hidden>Show more</button></li>\n";
 }
 
 // The start of the relay's own pages, in the viewer's colors and header. The
@@ -1057,7 +1058,8 @@ code { font: 12px var(--mono); }
 h2 { margin: 0; font-size: 12px; font-weight: 650; letter-spacing: .6px; text-transform: uppercase;
   color: var(--text-2); }
 .usage { color: var(--text-3); font-size: 12px; font-variant-numeric: tabular-nums; }
-ul { list-style: none; margin: 0; padding: 0; display: grid; gap: 8px; }
+ul { list-style: none; margin: 0; padding: 0; display: grid; gap: 8px;
+  grid-template-columns: minmax(0, 1fr); }
 .run { padding: 12px 16px 13px; background: var(--surface-1); border: 1px solid var(--border);
   border-radius: 12px; }
 .run:hover { border-color: var(--border-strong); }
@@ -1079,7 +1081,8 @@ ul { list-style: none; margin: 0; padding: 0; display: grid; gap: 8px; }
   background: color-mix(in srgb, var(--s1) 11%, transparent); font-weight: 600; letter-spacing: .5px; }
 .run-meta { display: flex; align-items: baseline; gap: 12px; margin-top: 2px; color: var(--text-3);
   font-size: 12px; font-variant-numeric: tabular-nums; }
-.run-meta > :first-child { flex: 1; min-width: 0; }
+.run-meta > :first-child { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis;
+  white-space: nowrap; }
 .run-detail { margin-top: 3px; color: var(--text-3); font-size: 12px; overflow: hidden;
   text-overflow: ellipsis; white-space: nowrap; }
 .run-detail code { color: var(--text-2); }
@@ -1096,6 +1099,16 @@ ul { list-style: none; margin: 0; padding: 0; display: grid; gap: 8px; }
   font: 500 12px var(--sans); }
 .run button:hover { background: var(--wash); color: var(--text-1); filter: none; }
 .run button:focus-visible { outline: 2px solid var(--s1); outline-offset: 0; }
+/* Show more sits over the end of the row's last line, which fades under it. */
+.run button.expand { position: absolute; right: 1px; bottom: 9px; height: 26px;
+  padding: 0 15px 0 36px; border-radius: 0; color: var(--text-2); font-weight: 600;
+  background: linear-gradient(to right, transparent, var(--surface-1) 28px); }
+.run button.expand:hover { color: var(--text-1); text-decoration: underline;
+  background: linear-gradient(to right, transparent, var(--surface-1) 28px); }
+.run button.expand[hidden] { display: none; }
+.run.open button.expand { position: static; display: block; height: auto; margin: 8px 0 0 auto;
+  padding: 2px 0; background: none; }
+.run.asking button.expand, .run.renaming button.expand { display: none; }
 .run button[data-do="delete"]:hover, .run button.danger { color: var(--critical); }
 .run button.danger:hover { background: color-mix(in srgb, var(--critical) 12%, transparent);
   color: var(--critical); }
@@ -1107,7 +1120,16 @@ ul { list-style: none; margin: 0; padding: 0; display: grid; gap: 8px; }
 .rename button { flex: none; margin-left: 4px; }
 input.key { font-size: 15px; letter-spacing: .1em; text-transform: none; }
 .run.asking .run-actions, .run.renaming .run-actions, .run.renaming .run-main { display: none; }
-.chips { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; margin-top: 10px; }
+.chips { display: flex; flex-wrap: nowrap; overflow: hidden; align-items: center; gap: 6px;
+  margin-top: 10px; }
+.chips > * { flex: none; }
+/* Every row is one size: a line longer than the row is cut at its edge, and
+   Show more opens the row to all of it. */
+.run { position: relative; }
+.run.open .chips { flex-wrap: wrap; }
+.run.open .run-detail, .run.open .run-meta > :first-child { white-space: normal;
+  overflow-wrap: anywhere; }
+
 .chip { display: inline-flex; align-items: baseline; gap: 6px; max-width: 100%; padding: 2px 9px;
   border: 1px solid var(--border); border-radius: 7px; background: var(--surface-2);
   color: var(--text-1); font-size: 12px; text-decoration: none; white-space: nowrap; }
@@ -1217,12 +1239,30 @@ async function refresh() {
     const place = focused ? [...focused.querySelectorAll(controls)].indexOf(document.activeElement) : -1;
     document.getElementById('runs').replaceWith(fresh);
     mark();
+    fit();
     if (!focused) return;
     const row = [...fresh.querySelectorAll('.run')].find(run => run.dataset.code === focused.dataset.code);
     if (row) (row.querySelectorAll(controls)[place] || row.querySelector(controls)).focus();
   } catch {}
 }
 setInterval(refresh, 5000);
+
+// Rows are one size. Where a row's command line, counts or kernels are
+// longer than the row, Show more opens that row, and it stays open as the
+// list is drawn again.
+const opened = new Set();
+function fit() {
+  for (const row of document.querySelectorAll('#runs .run')) {
+    const open = opened.has(row.dataset.code), button = row.querySelector('.expand');
+    row.classList.toggle('open', open);
+    const cut = [...row.querySelectorAll('.run-meta > :first-child, .run-detail, .chips')].some(line => line.scrollWidth > line.clientWidth + 1);
+    button.hidden = !open && !cut;
+    button.textContent = open ? 'Show less' : 'Show more';
+    button.setAttribute('aria-expanded', open);
+  }
+}
+fit();
+addEventListener('resize', fit);
 
 // Comparing takes two runs. The first one picked waits, outlined, until a
 // second is: that one opens as the run compared, against the first.
@@ -1303,7 +1343,10 @@ document.addEventListener('click', async event => {
   const button = event.target.closest('#runs button[data-do]');
   if (!button) return;
   const row = button.closest('.run'), what = button.dataset.do;
-  if (what === 'compare') {
+  if (what === 'more') {
+    if (!opened.delete(row.dataset.code)) opened.add(row.dataset.code);
+    fit();
+  } else if (what === 'compare') {
     if (picked && picked !== row.dataset.code) location.href = 'compare?a=' + row.dataset.code + '&b=' + picked;
     else picked = picked ? '' : row.dataset.code;
     mark();

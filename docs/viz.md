@@ -84,7 +84,9 @@ run, pinned runs first and then the rest, each newest first, with the
 program's file, its kernel and event counts, how long it took, its size, age
 and the address that uploaded it, its command line, commit, branch and GPU
 (or CPU), and its first eight top-level kernels. The command line, commit and
-device are what tell two runs of one program apart. Click a run to open
+device are what tell two runs of one program apart. Every row is one size: a
+command line or a list of kernels longer than the row is cut at its edge,
+and **Show more** opens that row to all of it. Click a run to open
 its viewer, or a kernel to open the viewer on that kernel. In the viewer,
 click **intellect viz** to return to the runs. The list updates every five
 seconds. The page also takes a code, in any case and with or without the

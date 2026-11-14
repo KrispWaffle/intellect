@@ -207,6 +207,9 @@ def check_upload(cli, exe):
         check(f'href="{code}"' in page, "a run uploaded without a summary is listed by its code")
         check(f'href="{summarized}#k=7"' in page and "2 kernels &middot; 3 events" in page,
               "the relay lists what the summary says")
+        check(page.count('<li class="run"') == page.count('class="expand" data-do="more" hidden>Show more</button>')
+              and "grid-template-columns: minmax(0, 1fr)" in page,
+              "every row has a Show more for the page to offer when a line of it is cut, and none can widen the list")
         check("window.pwned=2" not in page.replace("&lt;script&gt;window.pwned=2", "") and "<b>bold</b>" not in page
               and not any(tag in page for tag in ("<i>", "<u>", "<s>", "<em>")),
               "a summary cannot inject markup into the list")
