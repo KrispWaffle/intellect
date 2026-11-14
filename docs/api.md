@@ -465,6 +465,7 @@ counted the same way, so `set_cpu_threads(-1)` means all of them and
 
 The workers start on first use and stay for the life of the process. They run
 on the process's CPUs even when the thread that starts them is pinned to fewer.
+A child process created by `fork` starts workers of its own.
 If the process cannot start another thread, stages split across the workers it
 already has, or run on the caller alone. One stage at a time uses the workers.
 A kernel that finds them busy, for example one called from another thread,

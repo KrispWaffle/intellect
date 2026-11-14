@@ -6,10 +6,12 @@
 #include <deque>
 #include <thread>
 
+#if !defined(_WIN32)
+#include <pthread.h>
+#endif
 #if defined(__linux__)
 #include <cmath>
 #include <fstream>
-#include <pthread.h>
 #include <sched.h>
 #include <string>
 #include <unistd.h>
@@ -204,8 +206,14 @@ private:
 
 Pool &pool() {
   // Never destroyed: exit needs no join, and a kernel run from a static
-  // destructor still finds a live pool.
-  static Pool *instance = new Pool;
+  // destructor still finds a live pool. A forked child has none of the
+  // workers, so it starts a pool of its own.
+  static Pool *instance = [] {
+#if !defined(_WIN32)
+    pthread_atfork(nullptr, nullptr, [] { instance = new Pool; });
+#endif
+    return new Pool;
+  }();
   return *instance;
 }
 } // namespace
