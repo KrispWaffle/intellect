@@ -6,10 +6,12 @@
 #include <deque>
 #include <thread>
 
+#if !defined(_WIN32)
+#include <pthread.h>
+#endif
 #if defined(__linux__)
 #include <cmath>
 #include <fstream>
-#include <pthread.h>
 #include <sched.h>
 #include <string>
 #include <unistd.h>
@@ -202,16 +204,33 @@ private:
   bool can_grow = true;        // false once a worker failed to start
 };
 
+// Never destroyed: exit needs no join, and a kernel run from a static
+// destructor still finds a live pool.
+std::atomic<Pool *> instance{nullptr};
+
 Pool &pool() {
-  // Never destroyed: exit needs no join, and a kernel run from a static
-  // destructor still finds a live pool.
-  static Pool *instance = new Pool;
-  return *instance;
+#if !defined(_WIN32)
+  // A forked child has none of the workers, so it starts a pool of its own.
+  // The handler runs before fork returns, where allocating can deadlock on a
+  // lock another thread held, so it only drops the pointer.
+  static const int forks =
+      pthread_atfork(nullptr, nullptr, [] { instance.store(nullptr, std::memory_order_relaxed); });
+  (void)forks;
+#endif
+  Pool *current = instance.load(std::memory_order_acquire);
+  if (!current) {
+    auto *fresh = new Pool;
+    if (instance.compare_exchange_strong(current, fresh, std::memory_order_acq_rel))
+      current = fresh;
+    else
+      delete fresh;
+  }
+  return *current;
 }
 } // namespace
 
 void set_cpu_threads(unsigned threads) {
-  requested_threads.store(threads, std::memory_order_relaxed);
+  requested_threads.store(threads ? std::min(threads, available_cpus()) : 0, std::memory_order_relaxed);
 }
 
 unsigned cpu_threads() {

@@ -228,7 +228,7 @@ void parallel_kernels(const JitOptions &opts, const fs::path &root) {
         fs::remove(log);
         equal(observed.run(), serial);
         auto split = check_stage_log(read_stage_log(log), stage_names(g), tag);
-        if (threads == 1 || !c.splits)
+        if (cpu_threads() == 1 || !c.splits)
           check(split.ranges == 1 && split.threads == 1, tag + ": runs whole on one thread");
         else
           check(split.ranges >= 2, tag + ": a large stage runs as several ranges");
@@ -238,9 +238,9 @@ void parallel_kernels(const JitOptions &opts, const fs::path &root) {
   set_cpu_threads(0);
   check(cpu_threads() == default_threads, "0 restores the default thread count");
 
-  // With several threads allowed, more than one thread runs a large stage.
-  // Its first range waits for a second thread, so the check does not depend
-  // on how fast the workers wake.
+  // With several threads allowed, more than one thread runs a large stage,
+  // unless the process may run on one CPU only. Its first range waits for a
+  // second thread, so the check does not depend on how fast the workers wake.
   auto big = generate(matmul(tensor({192, 192}, pattern(192 * 192, 3)),
                              tensor({192, 192}, pattern(192 * 192, 5))));
   log_stages(big, log, 60);
@@ -249,8 +249,35 @@ void parallel_kernels(const JitOptions &opts, const fs::path &root) {
   fs::remove(log);
   k.run();
   const auto calls = read_stage_log(log);
-  check(check_stage_log(calls, stage_names(big), "large stage").threads >= 2,
+  check(check_stage_log(calls, stage_names(big), "large stage").threads >= 2 || cpu_threads() == 1,
         "a large stage runs on several threads");
+#ifndef _WIN32
+  // A child forked after the workers started has none of them, and still
+  // runs a large stage on several threads.
+  if (const pid_t child = fork(); child == 0) {
+    bool several = false;
+    try {
+      fs::remove(log);
+      k.run();
+      several = check_stage_log(read_stage_log(log), stage_names(big), "forked child").threads >= 2 ||
+                cpu_threads() == 1;
+    } catch (...) {
+    }
+    std::_Exit(several ? 0 : 1);
+  } else {
+    int status = 0;
+    check(child > 0 && waitpid(child, &status, 0) == child && WIFEXITED(status) &&
+              WEXITSTATUS(status) == 0,
+          "a forked child runs a large stage on several threads");
+  }
+#endif
+  // A count above the CPUs, such as the unsigned -1, runs on at most all of them.
+  set_cpu_threads(std::numeric_limits<unsigned>::max());
+  fs::remove(log);
+  k.run();
+  check(check_stage_log(read_stage_log(log), stage_names(big), "-1 threads").threads <= default_threads,
+        "set_cpu_threads(-1) runs a stage on at most every CPU");
+  check(cpu_threads() == default_threads, "set_cpu_threads(-1) means every CPU");
   // Kernels called from several threads at once. One caller holds the workers
   // and the others run their stages alone, all with the single-threaded bits.
   {

@@ -100,6 +100,11 @@ int main(int argc, char **argv) {
 
     const auto process = only({cpus[0], cpus[1]});
     check(sched_setaffinity(0, sizeof process, &process) == 0, "widen the process to two CPUs");
+    set_cpu_threads(2);
+    if (cpu_threads() < 2) {
+      std::cout << "skipped: a CPU quota allows only one CPU\n";
+      return 77;
+    }
     std::filesystem::create_directories(root);
     JitOptions options;
     options.work_root = root;
