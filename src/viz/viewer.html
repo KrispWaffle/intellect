@@ -268,7 +268,8 @@ tr.clickable:hover td, tr.on td { background: var(--wash); }
 .graph-code div[data-id]:hover { background: var(--wash); }
 .diff.changes { max-height: 340px; }
 .diff.changes .lbl { position: sticky; top: 0; left: 0; }
-.diff.changes .rule { font: 600 11px var(--sans); color: var(--text-2); padding-top: 6px; }
+.diff.changes .rule, .diff.nests .rule { font: 600 11px var(--sans); color: var(--text-2); padding-top: 6px; }
+.diff.nests { margin-bottom: 10px; }
 .graph-code .sel { box-shadow: inset 3px 0 0 var(--text-1); font-weight: 600; }
 .graph-code .lbl { position: sticky; top: 0; left: 0; }
 .diff .lbl { font: 600 11px var(--sans); color: var(--text-2); padding: 4px 8px; border-bottom: 1px solid var(--border); background: var(--surface-2); }
@@ -2308,6 +2309,31 @@ function fusionCard(k, st) {
   return box;
 }
 
+// How each stage's schedule built its loop nest: the untransformed nest, then
+// every transformation with the axes it replaced. Null when no stage has one.
+function nestSteps(stages) {
+  const built = stages.filter(stage => stage.nests && stage.nests.length > 1);
+  if (!built.length) return null;
+  const shown = built.slice(0, nestSteps.limit);
+  const box = h('div', {}, h('h3', { text: 'Loop transformations' }),
+    h('p', { class: 'para', text: 'A nest lists its axes outermost first. An axis runs extent values of the output index (loop, local, unroll) or of the step (reduce, group, shared), stride apart. Each transformation is marked against the nest before it.'
+      + (shown.length < built.length ? ` Showing ${shown.length} of ${built.length} stages; select one in the table for its own.` : '') }));
+  const lines = text => text.replace(/\n$/, '').split('\n');
+  for (const stage of shown) {
+    const steps = h('div', { class: 'diff nests' }, h('div', { class: 'lbl', text: `S${stage.index} · ${stage.schedule}` }));
+    steps.append(h('div', { class: 'rule', text: 'untransformed' }));
+    for (const line of lines(stage.nests[0])) steps.append(h('div', { text: `  ${line}` }));
+    for (let i = 1; i < stage.nests.length; i++) {
+      steps.append(h('div', { class: 'rule', text: stage.transforms[i - 1] }));
+      for (const [tag, line] of orderedDiff(lines(stage.nests[i - 1]), lines(stage.nests[i])))
+        steps.append(h('div', { class: tag === '+' ? 'add' : tag === '-' ? 'del' : null, text: `${tag} ${line}` }));
+    }
+    box.append(steps);
+  }
+  return box;
+}
+nestSteps.limit = 8;
+
 function scheduleCard(k, st) {
   const box = h('div', { class: 'card-block' });
   box.append(h('h3', { text: 'Stages' }));
@@ -2328,6 +2354,8 @@ function scheduleCard(k, st) {
   box.append(table(['Stage', 'Value', 'Schedule', 'Buffers'], rows));
   const chosen = st.stages.find(x => x.index === S.stage);
   if (chosen) box.append(h('p', { class: 'para', text: `S${S.stage}: ${chosen.reason}` }));
+  const nests = nestSteps(chosen ? [chosen] : st.stages);
+  if (nests) box.append(nests);
   box.append(h('h3', { text: 'Buffers' }));
   box.append(table(['Buffer', 'Role', 'Shape', { label: 'Bytes', num: true }], st.buffers.map(b =>
     h('tr', {}, h('td', { class: 'mono', text: 'buf' + b.index }), h('td', { text: b.role }), h('td', { class: 'mono', text: shapeText(b.shape) }), h('td', { class: 'num', text: fmtBytes(b.bytes) })))));

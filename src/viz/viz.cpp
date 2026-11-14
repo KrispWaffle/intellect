@@ -404,6 +404,39 @@ std::string source_text(const std::source_location &where) {
   return file + ':' + std::to_string(where.line());
 }
 
+// A loop nest as text, an axis to a line, outermost first:
+// "loop    extent 8  stride 8". Axes are not numbered or indented, so an axis
+// a transformation left alone keeps its line.
+std::string nest_text(const LoopNest &nest) {
+  auto name = [](AxisKind kind) {
+    switch (kind) {
+    case AxisKind::Loop:
+      return "loop  ";
+    case AxisKind::Local:
+      return "local ";
+    case AxisKind::Unroll:
+      return "unroll";
+    case AxisKind::Reduce:
+      return "reduce";
+    case AxisKind::Group:
+      return "group ";
+    case AxisKind::Shared:
+      return "shared";
+    }
+    return "axis  ";
+  };
+  std::string out;
+  for (const Axis &axis : nest.axes)
+    out += std::string(name(axis.kind)) + "  extent " + std::to_string(axis.extent) +
+           "  stride " + std::to_string(axis.stride) + "\n";
+  if (nest.tail)
+    out += "tail    the last " + std::to_string(nest.tail) + " outputs\n";
+  for (const PaddedDigit &pad : nest.pads)
+    out += "padded  extent " + std::to_string(pad.extent) + "  stride " + std::to_string(pad.stride) +
+           "  of which " + std::to_string(pad.real) + " are outputs\n";
+  return out;
+}
+
 // A few levels of the expression under n, one node per line.
 void describe(std::string &out, const IOp &n, int depth, int indent = 0) {
   out.append(indent * 2, ' ');
@@ -642,6 +675,35 @@ struct KernelRecord {
     return members;
   }
 
+  // How a stage's schedule built its loop nest: "transforms" names each
+  // transformation and "nests" has the nest before any and after each.
+  // Nothing for a stage without transformations.
+  static void put_nests(std::string &out, const StagePlan &stage) {
+    const auto &transforms = stage.schedule.transforms;
+    if (transforms.empty() || !stage.value)
+      return;
+    std::string names, nests;
+    try {
+      StagePlan prefix = stage;
+      for (size_t applied = 0; applied <= transforms.size(); applied++) {
+        prefix.schedule.transforms.assign(transforms.begin(), transforms.begin() + applied);
+        nests += applied ? "," : "";
+        put_string(nests, nest_text(loop_nest(prefix)));
+        if (applied < transforms.size()) {
+          names += applied ? "," : "";
+          put_string(names, transforms_text({transforms[applied]}));
+        }
+      }
+    } catch (const std::exception &) {
+      // A schedule whose nest loop_nest rejects: the stage's row says so.
+      return;
+    }
+    put_key(out, "transforms");
+    out += '[' + names + ']';
+    put_key(out, "nests");
+    out += '[' + nests + ']';
+  }
+
   // The planner's stages before fusion: the graph under root with the nodes
   // each of the stored values would compute.
   void add_partition(const IOpPtr &root, const std::vector<IOpPtr> &stored) {
@@ -706,6 +768,7 @@ struct KernelRecord {
         put_key(out, "chunk");
         out += std::to_string(s.schedule.reduction_chunk);
       }
+      put_nests(out, s);
       put_key(out, "reads");
       put_ints(out, s.read_buffers);
       put_key(out, "reason");

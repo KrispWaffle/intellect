@@ -387,6 +387,9 @@ def main():
               f"the planner starts from the matmul and its epilogue apart: {stages('partition')}")
         check(stages("schedule") == [["ADD", "CONST", "MATMUL", "MAXIMUM"]],
               f"and fuses them into one stage: {stages('schedule')}")
+        scalar = [stage for stage in next(s for s in k["steps"] if s["kind"] == "schedule")["stages"] if stage["schedule"] == "scalar"]
+        check(all("nests" not in stage and "transforms" not in stage for stage in scalar),
+              "a stage without transformations lists no nests")
 
     lowering = by_scope.get("lowering", [])
     check(len(lowering) == 1, "one kernel for lowering")
@@ -405,6 +408,20 @@ def main():
     check(len(cuda) == 1, "one CUDA kernel")
     if cuda:
         sched = next(s for s in cuda[0]["steps"] if s["kind"] == "schedule")
+        # The tiled matmul's nest, before any transformation and after each.
+        tiled = sched["stages"][0]
+        names, nests = tiled.get("transforms", []), [n.splitlines() for n in tiled.get("nests", [])]
+        check("+".join(names) == tiled["schedule"] and len(nests) == len(names) + 1,
+              f"a stage lists its transformations and a nest for each: {names}, {len(nests)} nests")
+        check(nests[:1] == [["loop    extent 262144  stride 1", "reduce  extent 512  stride 1"]],
+              f"the untransformed nest is one loop over outputs and one over steps: {nests[:1]}")
+        check(names[:1] == ["split(0,512)"] and nests[1:2] == [["loop    extent 512  stride 512", "loop    extent 512  stride 1",
+                                                                "reduce  extent 512  stride 1"]],
+              f"a split cuts the loop in two and leaves the reduce axis its line: {nests[1:2]}")
+        check(all(len(after) == len(before) + 1 for before, after in zip(nests, nests[1:])),
+              "each transformation of the tile adds one axis")
+        check(any(line.startswith("shared") for line in nests[-1]) and not any(line.startswith("shared") for line in nests[-2]),
+              f"the last nest is the stage's own, with its shared axis: {nests[-1]}")
         # 512x512 outputs are whole 64x64 tiles, so the tile is its transformations.
         check(any(s["schedule"].startswith("split(0,512)+local(0,16)+unroll(0,4)") and
                   s["schedule"].endswith("share(6,16)") and
