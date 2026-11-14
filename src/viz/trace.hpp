@@ -65,8 +65,12 @@ struct ProfileRow {
 void profiled(std::vector<ProfileRow> rows);
 
 // Serves a trace saved as JSON, using VIZ_PORT and VIZ_BROWSER like the
-// exit-time server. Blocks until the process is stopped.
+// exit-time server, until the process is stopped; or, with VIZ_RELAY set,
+// uploads it there and returns.
 void serve_saved(const std::string &json);
+
+// The viewer page with json as its trace. json must contain no "</script".
+std::string page_of(const std::string &json);
 
 // One compile or run on the profiler timeline, from construction to
 // destruction. Inactive (and free) when tracing is off.

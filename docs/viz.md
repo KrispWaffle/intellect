@@ -31,16 +31,60 @@ VIZ=1 intellect examples/training/mnist.cpp
 ```
 
 In PowerShell, set `$env:VIZ = "1"` first. The program keeps serving until you
-press Ctrl+C. The server only listens on 127.0.0.1. These variables adjust it:
+press Ctrl+C. The server only listens on 127.0.0.1; to open the viewer from
+another computer, use a [relay](#view-from-another-computer). These variables
+adjust it:
 
 | Variable | Effect |
 | --- | --- |
 | `VIZ_PORT` | Port to try first (default 8000). If it is taken, the next free one of the following 19 is used; `0` lets the system pick. |
 | `VIZ_BROWSER=0` | Do not open a browser; visit the printed URL yourself. |
+| `VIZ_RELAY` | Upload the trace to this [relay](#view-from-another-computer), such as `http://relay-host:8800`, instead of serving it, and exit. |
 | `VIZ_PATH` | Write the page to this file and exit instead of serving. A path ending in `.json` writes the raw trace, which the viewer's **Open trace** button (or drag and drop) can load later. |
 
 `VIZ=0` or an unset `VIZ` leaves tracing off. The server also answers
 `/trace.json` with the raw trace.
+
+### View from another computer
+
+When a program runs on a remote server, a relay lets you open its viewer in
+your own browser by typing a code. Start one with `intellect relay` on any
+machine that both the server and your browser can reach, such as your
+desktop with a forwarded port or a small VPS:
+
+```sh
+intellect relay
+# relay: listening on 0.0.0.0:8800; traces stay 24 hours, 1024 MiB in all (Ctrl+C to stop)
+# relay: on the machines that run intellect, set VIZ_RELAY to http://192.168.1.20:8800
+```
+
+On the server that runs your programs, set `VIZ_RELAY` once, for example in
+`~/.bashrc`, and use `--viz` as usual:
+
+```sh
+export VIZ_RELAY=http://relay-host:8800
+intellect train.cpp --viz
+# viz: uploaded 26 kernels and 24080 events; open http://relay-host:8800/K7F2-29QX
+#      or enter K7F2-29QX at http://relay-host:8800/
+```
+
+The program uploads its trace at exit and returns instead of serving it.
+Follow the link, or open the relay's address and enter the code in any case,
+with or without the dash. With `emit`, `bench`, `inspect` or `profile`, the
+CLI uploads after printing the command's output. If the upload fails, the run
+saves the viewer to a temporary file and prints its path, so the trace is not
+lost.
+
+The relay keeps traces in memory, so they disappear when it stops. Each trace
+stays 24 hours, and when traces pass `--max-mb` (default 1024) in all, the
+oldest go first. `--host` and `--port` (default `0.0.0.0` and 8800) choose where
+it listens.
+
+The relay speaks plain HTTP, and anyone who can reach it can upload traces
+and, with a code, view them, including your kernels' generated source. Run it
+where only your machines can reach it, or behind a reverse proxy that adds
+HTTPS and a login. `VIZ_RELAY` accepts only `http://` URLs, optionally with a
+path prefix, such as a proxy that forwards `http://proxy/viz` to the relay.
 
 Click **Download** in the viewer to save the loaded trace and viewer together
 as `intellect-viz.html`. Open that file in your browser later to inspect the run
@@ -192,6 +236,6 @@ step, so reloading keeps your place.
   that crashes or calls `std::quick_exit` shows nothing. Call `viz::serve()` or
   `viz::save()` yourself to be sure.
 - With `VIZ=1`, a program does not exit until you stop the server, so use
-  `VIZ_PATH` in scripts and CI.
+  `VIZ_PATH` or `VIZ_RELAY` in scripts and CI.
 
 [Documentation home](index.md)

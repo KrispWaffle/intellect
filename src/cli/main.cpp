@@ -4,6 +4,7 @@
 #include "cli/source_capture.hpp"
 #include "cli/source_runner.hpp"
 #include "backends/webgpu/device.hpp"
+#include "viz/server.hpp"
 #include "viz/trace.hpp"
 #include <algorithm>
 #include <cerrno>
@@ -40,6 +41,7 @@ Commands:
   export FILE      write a program's WebGPU kernels and page for the browser
   doctor           check the local compiler, runtime, and source runner
   list SUBJECT     discover cache entries, devices, or saved traces
+  relay            keep --viz traces for other machines to open by code
   cache clean      delete every cached program
 
 Examples:
@@ -133,6 +135,28 @@ This command does not compile a program or create cache entries.
 Options:
   --config FILE    build-generated intellect.toml
   --cache-dir DIR  report this cache location
+)";
+    return;
+  }
+  if (command == "relay") {
+    std::cout << R"(Usage: intellect relay [options]
+
+Keep viz traces in memory for other machines to open in a browser. Run it on a
+machine that both the machines running programs and your browser can reach.
+On those machines, set VIZ_RELAY to the address it prints:
+
+  export VIZ_RELAY=http://relay-host:8800
+
+Then --viz (or VIZ=1) uploads the trace at exit and prints a code such as
+K7F2-29QX and a link. Open the relay's address and enter the code, or follow
+the link. Traces stay 24 hours, until the relay stops, or until newer traces
+need the space. Anyone who can reach the relay can upload and, with a code,
+view; the connection is plain HTTP.
+
+Options:
+  --host ADDR      IPv4 address to listen on (default 0.0.0.0, every interface)
+  --port PORT      port to listen on (default 8800; 0 lets the system pick)
+  --max-mb MB      memory for traces in all (default 1024)
 )";
     return;
   }
@@ -357,6 +381,36 @@ int list_contents(const std::string &subject, const std::vector<std::string> &op
   return source_runner::list_cache(settings, format);
 }
 
+int relay_command(int argc, char **argv) {
+  std::string host = "0.0.0.0";
+  long port = 8800, max_mb = 1024;
+  for (int i = 2; i < argc; ++i) {
+    std::string_view arg = argv[i];
+    if (arg == "--help" || arg == "-h") {
+      print_help("relay");
+      return 0;
+    }
+    if (arg != "--host" && arg != "--port" && arg != "--max-mb")
+      return usage_error("unexpected argument to relay: " + std::string(arg));
+    if (++i == argc) return usage_error(std::string(arg) + " needs a value");
+    std::string_view value = argv[i];
+    if (arg == "--host") {
+      host = value;
+      continue;
+    }
+    long number = -1;
+    const auto parsed = std::from_chars(value.data(), value.data() + value.size(), number);
+    const bool whole = parsed.ec == std::errc{} && parsed.ptr == value.data() + value.size();
+    if (arg == "--port" && (!whole || number < 0 || number > 65535))
+      return usage_error("--port must be 0 to 65535");
+    if (arg == "--max-mb" && (!whole || number < 1 || number > (1L << 20)))
+      return usage_error("--max-mb must be 1 to 1048576");
+    (arg == "--port" ? port : max_mb) = number;
+  }
+  viz::serve_relay(host, static_cast<int>(port), static_cast<size_t>(max_mb) << 20);
+  return 0;
+}
+
 int cache_command(const std::string &subject, const std::vector<std::string> &options) {
   source_runner::Settings settings;
   for (size_t i = 0; i < options.size(); ++i) {
@@ -386,6 +440,7 @@ int main(int argc, char **argv) try {
     std::cout << "intellect " INTELLECT_VERSION "\n";
     return 0;
   }
+  if (std::string_view(argv[1]) == "relay") return relay_command(argc, argv);
   std::string command, target;
   std::vector<std::string> kernel_args, runner_args, tail;
   source_runner::Settings settings;

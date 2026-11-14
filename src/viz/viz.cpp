@@ -18,6 +18,7 @@
 #include <fstream>
 #include <iostream>
 #include <mutex>
+#include <random>
 #include <stdexcept>
 #include <string_view>
 #include <unordered_map>
@@ -969,6 +970,8 @@ std::string trace_json(State &s) {
 }
 
 // The viewer with json in its trace slot.
+} // namespace
+
 std::string page_of(const std::string &json) {
   std::string_view viewer(reinterpret_cast<const char *>(intellect_viz_viewer),
                           sizeof intellect_viz_viewer);
@@ -979,6 +982,38 @@ std::string page_of(const std::string &json) {
   page += json;
   page += viewer.substr(at + placeholder.size());
   return page;
+}
+
+namespace {
+
+// Uploads to VIZ_RELAY when it is set, and otherwise serves here until the
+// process is stopped. A failed upload saves the page so the run is not lost.
+void publish(const std::string &json, const std::string &what, int port,
+             bool browser) {
+  const char *relay = std::getenv("VIZ_RELAY");
+  if (!relay || !*relay) {
+    serve_http(page_of(json), json, port, browser, what);
+    return;
+  }
+  std::string base = relay;
+  while (base.ends_with('/'))
+    base.pop_back();
+  try {
+    std::string code = upload_trace(base, json);
+    std::cerr << "viz: uploaded " << what << "; open " << base << "/" << code
+              << "\n     or enter " << code << " at " << base << "/\n";
+  } catch (const std::exception &e) {
+    std::cerr << e.what() << "\n";
+    std::random_device random;
+    auto path = std::filesystem::temp_directory_path() /
+                ("intellect-viz-" + std::to_string(random()) + ".html");
+    std::ofstream file(path, std::ios::binary);
+    file << page_of(json);
+    file.close();
+    if (!file)
+      throw std::runtime_error("viz: cannot save the viewer to " + path.string());
+    std::cerr << "viz: saved the viewer to " << path.string() << " instead\n";
+  }
 }
 
 void write_trace(State &s, const std::filesystem::path &path) {
@@ -1001,7 +1036,7 @@ void serve_trace(State &s, int port, bool browser) {
     what = std::to_string(s.kernels.size()) + " kernels and " +
            std::to_string(s.events.size()) + " events";
   }
-  serve_http(page_of(json), json, port, browser, what);
+  publish(json, what, port, browser);
 }
 
 State::~State() {
@@ -1304,8 +1339,7 @@ void profiled(std::vector<ProfileRow> rows) {
 }
 
 void serve_saved(const std::string &json) {
-  serve_http(page_of(json), json, port_setting(), browser_setting(),
-             "the trace");
+  publish(json, "the trace", port_setting(), browser_setting());
 }
 
 Span::Span(std::string_view category, std::uint64_t kernel,

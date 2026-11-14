@@ -11,8 +11,10 @@
 // Run any program with VIZ=1 and, like tinygrad, it serves the viewer at
 // http://127.0.0.1:8000/ when it exits and opens a browser, until Ctrl+C.
 // VIZ_PORT picks the port, VIZ_BROWSER=0 skips the browser, and VIZ_PATH
-// writes that file instead of serving. Tracing is off otherwise and costs one
-// flag check per generate(), Kernel::compile() and run.
+// writes that file instead of serving. VIZ_RELAY=http://host:port uploads the
+// trace to an `intellect relay` instead, which shows it to other machines.
+// Tracing is off otherwise and costs one flag check per generate(),
+// Kernel::compile() and run.
 namespace viz {
 
 bool enabled();
@@ -24,6 +26,7 @@ void save(const std::filesystem::path &path);
 // Serves everything recorded so far on 127.0.0.1 at port, or the next free
 // one (0 lets the system pick), and opens a browser on it if asked. Blocks
 // until the process is stopped; throws std::runtime_error if it cannot listen.
+// With VIZ_RELAY set, it uploads there instead and returns.
 void serve(int port = 8000, bool open_browser = true);
 void clear();
 
