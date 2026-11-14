@@ -19,6 +19,38 @@ const scripts = [...html.matchAll(/<script>([\s\S]*?)<\/script>/g)].map(m => m[1
 assert(scripts.length > 0, 'the viewer has a script');
 for (const script of scripts) new vm.Script(script, { filename: 'viewer.html' });
 
+// The theme is chosen in the head. The main script follows the trace, so the
+// frames a browser draws while the trace arrives come before it runs.
+{
+  const head = html.slice(0, html.indexOf('<body>'));
+  const early = [...head.matchAll(/<script>([\s\S]*?)<\/script>/g)].map(m => m[1]);
+  assert.equal(early.length, 1, 'the viewer sets its theme before its body');
+  const paintedFor = (getItem, system) => {
+    const root = { dataset: {}, style: { setProperty(name, value) { this[name] = value; } } };
+    vm.runInNewContext(early[0], {
+      document: { documentElement: root },
+      localStorage: { getItem },
+      matchMedia: query => ({ matches: query === '(prefers-color-scheme: dark)' && system === 'dark' }),
+    });
+    return { theme: root.dataset.theme, label: root.style['--theme-choice'] };
+  };
+  const themeFor = (getItem, system) => paintedFor(getItem, system).theme;
+  for (const [stored, system, want] of [[null, 'light', 'light'], [null, 'dark', 'dark'], ['auto', 'dark', 'dark'],
+    ['dark', 'light', 'dark'], ['light', 'dark', 'light']]) {
+    assert.equal(themeFor(key => key === 'intellect-viz-theme' ? stored : null, system), want,
+      `Theme: ${stored || 'unset'} on a ${system} system is ${want} from the first frame`);
+  }
+  assert.equal(themeFor(() => { throw new Error('blocked'); }, 'dark'), 'dark', 'a browser that blocks storage follows the system');
+
+  // The Theme button's label is the same script's, through CSS: text written
+  // into the button would say "auto" until the main script ran.
+  assert(/<button[^>]* id="theme"[^>]*>Theme: <\/button>/.test(html), 'the Theme button names no choice in its markup');
+  assert(html.includes('#theme::after { content: var(--theme-choice, "auto"); }'), 'the Theme button draws the choice the head script set');
+  assert.equal(paintedFor(() => 'dark', 'light').label, '"dark"', 'the button says dark from the first frame');
+  assert.equal(paintedFor(() => null, 'dark').label, '"auto"', 'no stored choice is auto');
+  assert.deepEqual(paintedFor(() => 'x"; }', 'dark'), { theme: 'dark', label: '"auto"' }, 'a stored value that is no theme is auto');
+}
+
 const traceSlot = { textContent: '' };
 const savedPage = {
   querySelector: () => traceSlot,
