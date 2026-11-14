@@ -72,14 +72,26 @@ def post(url, body, headers={}):
 
 def merged(chunks):
     """The trace a run's chunks add up to, as the viewer merges them."""
-    trace = {"kernels": [], "events": [], "metrics": {}}
+    trace = {"kernels": [], "events": [], "metrics": {}, "rollups": {}}
     for chunk in chunks:
         for kernel in chunk.get("kernels", []):
             trace["kernels"] = [k for k in trace["kernels"] if k["id"] != kernel["id"]] + [kernel]
         trace["events"] += chunk.get("events", [])
-        for name, points in chunk.get("metrics", {}).items():
-            trace["metrics"].setdefault(name, []).extend(points)
-        trace.update({k: v for k, v in chunk.items() if k not in ("kernels", "events", "metrics")})
+        for name, metric in chunk.get("metrics", {}).items():
+            # A metric's buckets from `from` on.
+            points = trace["metrics"].setdefault(name, [])
+            del points[metric["from"]:]
+            points.extend(metric["points"])
+        if chunk.get("bin_us") != trace.get("bin_us"):
+            for rollup in trace["rollups"].values():
+                rollup["bins"] = {}
+        for rollup in chunk.get("rollups", []):
+            # A rollup's numbers as they are now, and its changed bins.
+            key = (rollup["cat"], rollup["lane"], rollup.get("kernel", 0), rollup.get("label", ""))
+            bins = trace["rollups"].get(key, {"bins": {}})["bins"]
+            bins.update({b[0]: b for b in rollup["bins"]})
+            trace["rollups"][key] = {**rollup, "bins": bins}
+        trace.update({k: v for k, v in chunk.items() if k not in ("kernels", "events", "metrics", "rollups")})
     return trace
 
 
@@ -254,6 +266,10 @@ def check_live_run(cli, exe):
                   f"{len(whole['events'])} events")
             check([v for _, v in whole["metrics"].get("progress", [])] == [1, 2],
                   f"each metric point reaches the relay once: {whole['metrics']}")
+            counts = [r["count"] for r in whole["rollups"].values()]
+            binned = [sum(b[1] for b in r["bins"].values()) for r in whole["rollups"].values()]
+            check(sum(counts) == whole.get("event_count") == 2 and binned == counts,
+                  f"the rollups on the relay count each event once: {counts}, {binned}, {whole.get('event_count')}")
             output = "".join(lines)
             check(f"viz: uploaded 2 kernels and 2 events; open {relay.url}/{code}\n" in output,
                   f"the program reports the finished run under the same code: {output!r}")

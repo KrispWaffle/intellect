@@ -112,6 +112,72 @@ def validate_kernel(k):
                   f"{where}: {k['backend']} source is labeled {st['lang']}")
 
 
+def series_key(e):
+    return (e["cat"], e["lane"], e.get("kernel", 0), e.get("label", ""))
+
+
+def check_rollups(trace):
+    """While every event is listed, the rollups must be what the events add up to."""
+    events, rollups, width = trace["events"], trace["rollups"], trace["bin_us"]
+    check(trace["event_count"] == len(events) and trace["dropped_events"] == 0,
+          f"this trace lists every event it recorded: {trace['event_count']} of {len(events)}")
+    by_key = {}
+    for e in events:
+        by_key.setdefault(series_key(e), []).append(e)
+    check(sorted(by_key) == sorted(series_key(r) for r in rollups), "one rollup per kind of event")
+    end = max((e["ts"] + e["dur"] for e in events), default=0)
+    check(end < width * 512 and (width == 1000 or end >= width * 256),
+          f"bins are as narrow as 512 of them covering the run allow: {width} for {end}")
+    for r in rollups:
+        mine = by_key.get(series_key(r), [])
+        durs = [e["dur"] for e in mine]
+        where = f"rollup {series_key(r)}"
+        check(r["count"] == len(mine), f"{where}: counts its events")
+        if not mine:
+            continue
+        # Times are written to a thousandth of a microsecond.
+        close = lambda a, b, slack=0.002: abs(a - b) <= slack * max(1, len(mine))
+        check(close(r["total"], sum(durs)) and close(r["min"], min(durs)) and close(r["max"], max(durs)),
+              f"{where}: total, shortest and longest")
+        check(close(r["end"], max(e["ts"] + e["dur"] for e in mine)), f"{where}: its last event's end")
+        check(r.get("failed", 0) == sum(e.get("failed", False) for e in mine), f"{where}: failures")
+        bins = r["bins"]
+        check([b[0] for b in bins] == sorted({b[0] for b in bins}) and all(0 <= b[0] < 512 for b in bins),
+              f"{where}: bins in order, each once")
+        check(sum(b[1] for b in bins) == len(mine), f"{where}: every event starts in one bin")
+        check(close(sum(b[2] for b in bins), sum(durs), 0.002 * max(1, len(bins))), f"{where}: busy time adds up to its total")
+        starts = {}
+        for e in mine:
+            starts.setdefault(int(e["ts"] // width), []).append(e["dur"])
+        check({b[0]: b[1] for b in bins if b[1]} == {i: len(d) for i, d in starts.items()},
+              f"{where}: each event counted in the bin it starts in")
+        check(all(close(b[3], max(starts[b[0]])) for b in bins if b[1]), f"{where}: a bin's longest event")
+        for name, value in r.get("details", {}).items():
+            check(close(value, sum(e.get("details", {}).get(name, 0) for e in mine)), f"{where}: {name} adds up")
+
+
+def check_long_run(trace):
+    """1,200 "tick" scopes, 3 "rare" ones and 10,000 steps of "ramp" (viz_tests.cpp)."""
+    kept = {}
+    for e in trace["events"]:
+        kept[e.get("label")] = kept.get(e.get("label"), 0) + 1
+    check(kept == {"tick": 500, "rare": 3}, f"a kind of event keeps its first 500 one by one: {kept}")
+    check(trace["event_count"] == 1203 and trace["dropped_events"] == 0,
+          f"every event is counted and none is dropped: {trace['event_count']}, {trace['dropped_events']}")
+    rollups = {r.get("label"): r for r in trace["rollups"]}
+    tick = rollups.get("tick", {"count": 0, "bins": [], "total": 0, "min": 0, "max": 0})
+    check(tick["count"] == 1200 and rollups.get("rare", {}).get("count") == 3, "rollups count every event")
+    check(sum(b[1] for b in tick["bins"]) == 1200, "the bins hold every event, kept or not")
+    check(0 <= tick["min"] <= tick["max"] <= tick["total"] and
+          abs(sum(b[2] for b in tick["bins"]) - tick["total"]) <= 0.002 * max(1, len(tick["bins"])),
+          "the rollup's times cover every event")
+    ramp = trace.get("metrics", {}).get("ramp", {})
+    check((ramp.get("stride"), ramp.get("steps"), len(ramp.get("points", []))) == (4, 10000, 2500),
+          f"a metric past 4,096 steps keeps buckets of several steps: {ramp.get('stride')}, {ramp.get('steps')}")
+    check(all(p[1:] == [4 * i + 1.5, 4 * i, 4 * i + 3, 0] for i, p in enumerate(ramp.get("points", []))),
+          "each bucket holds the mean, lowest and highest of its steps")
+
+
 def check_programs(kernels, events, backends):
     programs = [k for k in kernels if k["root_op"] == "program"]
     check(sorted(p["backend"] for p in programs) == backends,
@@ -305,17 +371,23 @@ def main():
           f"a compile lands on the stage the limit kept: {[k['compiled_ids'] for k in kept]}")
 
     metrics = json.loads((out / "metrics.json").read_text(encoding="utf-8")).get("metrics", {})
-    accuracy = metrics.get("accuracy", [])
+    accuracy = metrics.get("accuracy", {}).get("points", [])
     check([v for _, v in accuracy] == [0.25, None, 0.75], f"metric points keep their order, and NaN is null: {accuracy}")
     check([t for t, _ in accuracy] == sorted(t for t, _ in accuracy) and all(t > 0 for t, _ in accuracy),
           "metric points carry the time they were recorded")
-    check([v for _, v in metrics.get("tiny", [])] == [1.25e-06], f"a small value keeps its digits: {metrics.get('tiny')}")
+    check({k: metrics.get("accuracy", {}).get(k) for k in ("stride", "steps", "from")} == {"stride": 1, "steps": 3, "from": 0},
+          f"a short metric keeps every step: {metrics.get('accuracy')}")
+    check([v for _, v in metrics.get("tiny", {}).get("points", [])] == [1.25e-06],
+          f"a small value keeps its digits: {metrics.get('tiny')}")
     if args.cc:
-        losses = [v for _, v in metrics.get("loss", [])]
+        losses = [v for _, v in metrics.get("loss", {}).get("points", [])]
         check(len(losses) == 3 and all(abs(a - b) < 1e-4 for a, b in zip(losses, [5, 3.2, 2.048])),
               f"a training step records its loss at each call: {losses}")
     check(sorted(metrics) == (["accuracy", "loss", "tiny"] if args.cc else ["accuracy", "tiny"]),
           f"one series per metric name: {sorted(metrics)}")
+
+    check_rollups(trace)
+    check_long_run(json.loads((out / "long.json").read_text(encoding="utf-8")))
 
     for name in ("empty.json", "cleared.json"):
         check(json.loads((out / name).read_text(encoding="utf-8"))["kernels"] == [], f"{name} has no kernels")

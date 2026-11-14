@@ -180,7 +180,7 @@ assert.equal(rowOf('program').k, entry, 'a program row opens the program');
 assert.equal(rowOf('step').k, entry, 'a step row opens the program');
 eq(entry.groups.map(g => g.total), [8, 7], 'a group sums its stages\' profiled time');
 assert.equal(entry.profileTotal, 15, 'the program sums its stages, not the rows spanning them');
-assert.equal(p1.runs.length, 1, 'a stage run lands on its stage');
+assert.equal(p1.runCount, 1, 'a stage run lands on its stage');
 
 setTrace(program);
 S.kernel = entry.index; S.filter = '';

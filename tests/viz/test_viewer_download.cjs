@@ -13,6 +13,12 @@ function section(from, to) {
   return html.slice(start, end);
 }
 
+// The tests here and beside this file run sections of the viewer's script, so
+// a syntax error elsewhere in it would pass them all. Parse the whole script.
+const scripts = [...html.matchAll(/<script>([\s\S]*?)<\/script>/g)].map(m => m[1]);
+assert(scripts.length > 0, 'the viewer has a script');
+for (const script of scripts) new vm.Script(script, { filename: 'viewer.html' });
+
 const traceSlot = { textContent: '' };
 const savedPage = {
   querySelector: () => traceSlot,
@@ -130,22 +136,57 @@ async function download(expected) {
   // A live run's chunks add up to its trace.
   const run = [
     { version: 1, now: 10, dropped_events: 0, kernels: [{ id: 1, name: 'a' }, { id: 2, name: 'b' }], events: [{ ts: 0 }],
-      metrics: { loss: [[1, 0.9], [2, 0.7]] } },
+      metrics: { loss: { stride: 1, steps: 2, from: 0, points: [[1, 0.9], [2, 0.5]] } },
+      bin_us: 1000, event_count: 1, rollups: [
+        { cat: 'run', lane: 'CPU', kernel: 1, count: 3, total: 30, min: 5, max: 15, end: 2100, bins: [[0, 2, 20, 15], [2, 1, 10, 10]] }] },
     { version: 1, now: 20, dropped_events: 3, kernels: [{ id: 1, name: 'a', compiled_ids: [7] }, { id: 3, name: 'c' }],
-      events: [{ ts: 12 }, { ts: 15 }], profile: [{ id: 7 }], metrics: { loss: [[3, null]], accuracy: [[3, 0.5]] } },
+      events: [{ ts: 12 }, { ts: 15 }], profile: [{ id: 7 }],
+      // The last bucket of "loss" comes again with its final value, and a new one follows.
+      metrics: { loss: { stride: 1, steps: 3, from: 1, points: [[2, 0.7], [3, null]] }, accuracy: { stride: 1, steps: 1, from: 0, points: [[3, 0.5]] } },
+      bin_us: 1000, event_count: 3, rollups: [
+        { cat: 'run', lane: 'CPU', kernel: 1, count: 5, total: 52, min: 5, max: 15, end: 3300, bins: [[2, 2, 20, 10], [3, 1, 12, 12]] },
+        { cat: 'scope', lane: 'host', label: 'step', count: 1, total: 9, min: 9, max: 9, end: 9, bins: [[0, 1, 9, 9]] }] },
   ].reduce(mergeChunk, { kernels: [], events: [] });
   assert.deepEqual(JSON.parse(JSON.stringify(run)), {
     version: 1, now: 20, dropped_events: 3, profile: [{ id: 7 }],
     kernels: [{ id: 1, name: 'a', compiled_ids: [7] }, { id: 2, name: 'b' }, { id: 3, name: 'c' }],
     events: [{ ts: 0 }, { ts: 12 }, { ts: 15 }],
-    metrics: { loss: [[1, 0.9], [2, 0.7], [3, null]], accuracy: [[3, 0.5]] },
-  }, 'a kernel sent again replaces itself in place, and events and metric points append');
+    metrics: { loss: { stride: 1, steps: 3, points: [[1, 0.9], [2, 0.7], [3, null]] }, accuracy: { stride: 1, steps: 1, points: [[3, 0.5]] } },
+    bin_us: 1000, event_count: 3, rollups: [
+      { cat: 'run', lane: 'CPU', kernel: 1, count: 5, total: 52, min: 5, max: 15, end: 3300, bins: [[0, 2, 20, 15], [2, 2, 20, 10], [3, 1, 12, 12]] },
+      { cat: 'scope', lane: 'host', label: 'step', count: 1, total: 9, min: 9, max: 9, end: 9, bins: [[0, 1, 9, 9]] }],
+  }, 'a kernel sent again replaces itself in place; events append; a metric and a rollup take their changed buckets and bins');
   // prepare() summarizes each metric; a value that was not finite is skipped.
   load(JSON.parse(JSON.stringify(run)));
   const series = Object.fromEntries(vm.runInContext('T', context).series.map(s => [s.name, s]));
-  assert.deepEqual([series.loss.min, series.loss.max, series.loss.minAt, series.loss.last, series.loss.bad],
-    [0.7, 0.9, 1, 1, 1]);
-  assert.deepEqual([series.accuracy.points.length, series.accuracy.min], [1, 0.5]);
+  assert.deepEqual([series.loss.min, series.loss.max, series.loss.minAt, series.loss.first, series.loss.last, series.loss.bad],
+    [0.7, 0.9, 1, 0.9, 0.7, 1]);
+  assert.deepEqual([series.accuracy.buckets.length, series.accuracy.min], [1, 0.5]);
+  // Totals come from the rollups, which count every event: five runs, though the trace lists none of them one by one.
+  const merged = vm.runInContext('T', context);
+  assert.deepEqual([merged.kernels[0].runCount, merged.kernels[0].runTotal, merged.kernels[0].runMax, merged.kernels[0].runMean],
+    [5, 52, 15, 10.4]);
+  assert.equal(merged.rollups.find(r => r.cat === 'scope').name, 'step');
+  // Wider bins: a chunk then brings every bin again, and the old ones go.
+  mergeChunk(run, { bin_us: 2000, event_count: 6, rollups: [
+    { cat: 'run', lane: 'CPU', kernel: 1, count: 6, total: 60, min: 5, max: 15, end: 5000, bins: [[0, 2, 20, 15], [1, 3, 32, 12], [2, 1, 8, 8]] }] });
+  assert.deepEqual(JSON.parse(JSON.stringify(run.rollups.map(r => r.bins))), [[[0, 2, 20, 15], [1, 3, 32, 12], [2, 1, 8, 8]], []]);
+  // Wide buckets of a metric: mean, lowest, highest and steps that were not finite.
+  mergeChunk(run, { metrics: { loss: { stride: 2, steps: 5, from: 0, points: [[1, 0.8, 0.7, 0.9, 0], [3, 0.4, 0.4, 0.4, 1], [5, 0.3, 0.3, 0.3, 0]] } } });
+  load(JSON.parse(JSON.stringify(run)));
+  const wide = vm.runInContext('T', context).series.find(s => s.name === 'loss');
+  assert.deepEqual([wide.stride, wide.steps, wide.min, wide.minAt, wide.max, wide.first, wide.last, wide.bad], [2, 5, 0.3, 4, 0.9, 0.8, 0.3, 1]);
+  // A trace recorded before rollups gets them from its events.
+  load({ version: 1, kernels: [{ id: 1, name: 'a', steps: [], compiled_ids: [] }], events: [
+    { cat: 'run', lane: 'CPU', kernel: 1, ts: 100, dur: 300 }, { cat: 'run', lane: 'CPU', kernel: 1, ts: 900, dur: 400, details: { execution: 2 } },
+    { cat: 'scope', lane: 'host', label: 'all', ts: 0, dur: 600000 }] });
+  const old = vm.runInContext('T', context);
+  assert.deepEqual([old.bin_us, old.event_count, old.kernels[0].runCount, old.kernels[0].runTotal, old.kernels[0].gpuExec], [2000, 3, 2, 700, 2]);
+  assert.deepEqual(JSON.parse(JSON.stringify(old.rollups.find(r => r.cat === 'run').bins)), [[0, 2, 700, 400]],
+    'a run from 900 to 1,300 lies in the first 2,000 µs bin');
+  const all = old.rollups.find(r => r.cat === 'scope').bins;
+  assert.deepEqual([all.length, all[0], all[299], all.reduce((a, b) => a + b[2], 0)].map(v => JSON.stringify(v)),
+    ['300', '[0,1,2000,600000]', '[299,0,2000,0]', '600000'], 'a long event is busy in every bin it spans and counted where it starts');
   mergeChunk(run, { reset: true, version: 1, now: 30, kernels: [{ id: 4, name: 'd' }], events: [] });
   assert.deepEqual([run.kernels.map(k => k.id).join(), run.events.length, 'profile' in run, 'metrics' in run], ['4', 0, false, false],
     'a reset drops what came before it');

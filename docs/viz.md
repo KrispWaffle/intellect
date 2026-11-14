@@ -109,7 +109,8 @@ same code and link.
   upload once, after the command's output. `viz::serve()` ends a live run, so
   what the program records after it is not sent.
 - **Cost:** one background thread sends only what was recorded since its last
-  send. Recording waits while that is written, so a send that takes long
+  send: new kernels and listed events, and the summaries and metric buckets
+  that changed. Recording waits while that is written, so a send that takes long
   makes the next one wait longer, up to 30 seconds. A large trace is redrawn
   less often in the browser.
 
@@ -253,6 +254,17 @@ for its details. CUDA kernel runs list their allocation, upload, execution and
 download times, and CUDA program runs list their execution time. Below the
 timeline, a sortable table totals codegen, compile and run time per kernel, which is the quickest way to find the slowest one.
 
+A run of any length stays whole. The trace counts every event of each kind
+(one kernel's runs, one scope's passes) with its total, shortest and longest
+time, so the tiles, the table and each kernel's details are exact however long
+the run is. It lists the first 500 events of each kind one by one; compiles
+and other rare events never reach that, so they keep their detail. A lane
+with more events than it lists gets a strip per kind, such as `60,000 runs`,
+across the whole run: a bar per stretch of time, as tall as the share of that
+time the lane was busy. Hover a bar for what ran in it, and click it for the
+kernels behind it. A run has at most 512 such stretches, each twice as long
+whenever the run outgrows them: 1 ms at first, 8 s for an hour.
+
 ### Training metrics
 
 A trace with metrics has a **Metrics** tab: one chart per metric, its values
@@ -277,7 +289,10 @@ A metric's step is the count of its own points, starting at 0, so metrics
 recorded at different rates each have their own step axis. Hover a chart for
 the value, step and time of a point. With more points than pixels, a chart
 draws a line through the mean of each pixel column over a band from its
-lowest to its highest value. **Scale** switches every chart between a linear
+lowest to its highest value. A metric keeps every step up to 4,096. Past
+that it keeps the mean, lowest and highest of each 2 steps, then of each 4,
+and so on, so a run of any length keeps its whole curve; the chart says how
+many steps a point covers. **Scale** switches every chart between a linear
 and a logarithmic value axis; a metric with a value at or below zero stays
 linear. A value that is NaN or infinite leaves a gap, and the chart says how
 many there were. On a [live run](#live-runs) the charts grow as the run
@@ -296,10 +311,14 @@ step, so reloading keeps your place.
   linearizes the plan once more for the trace. Rewrite snapshots stop after
   400,000 node entries per kernel; later rewrites are still listed, and their
   step shows the final graph.
-- At most 2,000 kernels, 250,000 profiler events and 1,000,000 metric points
-  are kept; the page reports how many were dropped.
-- On, each training step call and each `viz::metric` call takes the trace's
-  lock to add a point.
+- At most 2,000 kernels are kept; the page reports how many were dropped.
+  Events and metric steps are never dropped from the counts and curves, only
+  summarized: see the [profiler](#what-the-page-shows) and
+  [training metrics](#training-metrics). The limits behind that are 4,096
+  kinds of event, 250,000 events listed one by one and 256 metric names;
+  only events and metrics past those are dropped, and reported.
+- On, each event, each training step call and each `viz::metric` call takes
+  the trace's lock to add itself to its summary.
 - `intellect profile FILE` is a separate aggregate report of actual execution.
   It does not use the viewer's event log, so these event limits do not
   truncate its call counts or the Hotspots ranking. See

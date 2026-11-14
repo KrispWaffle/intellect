@@ -282,6 +282,23 @@ int main(int argc, char **argv) {
             "clear() drops recorded metrics");
     }
     {
+      // A long run: more events of one kind than are kept one by one, beside
+      // a rare kind, and more steps of a metric than it has buckets.
+      for (int i = 0; i < 1200; i++)
+        viz::Scope tick("tick");
+      for (int i = 0; i < 3; i++)
+        viz::Scope rare("rare");
+      for (int i = 0; i < 10000; i++)
+        viz::metric("ramp", i);
+      viz::save(out / "long.json");
+      viz::clear();
+      viz::save(out / "cleared.json");
+      const std::string cleared = read(out / "cleared.json");
+      check(cleared.find("\"rollups\":[]") != std::string::npos &&
+                cleared.find("\"event_count\":0") != std::string::npos,
+            "clear() drops the rollups");
+    }
+    {
       // 2,000 entries are kept (docs/viz.md). Programs of 9 entries fill
       // 1,998; the next keeps its entry and one stage, the one after nothing.
       GenerateOptions options;

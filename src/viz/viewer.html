@@ -541,41 +541,46 @@ function prepare(trace) {
     r.k.profile.push(r);
     if (r.calls && !SPANS_STAGES.has(r.kind)) r.k.profileTotal = (r.k.profileTotal || 0) + r.total;
   }
-  for (const e of trace.events) {
+  const nameOf = e => {
     const k = trace.byId.get(String(e.kernel));
-    e.name = e.cat === 'scope' ? (e.label || 'scope')
-      : k ? `#${k.id} ${k.title}` : e.kernel ? `kernel #${e.kernel}` : e.cat;
+    return e.cat === 'scope' ? (e.label || 'scope') : k ? `#${k.id} ${k.title}` : e.kernel ? `kernel #${e.kernel}` : e.cat;
+  };
+  for (const e of trace.events) e.name = nameOf(e);
+  // A rollup counts every event of one kind, however many of them are listed
+  // one by one, so counts and times come from rollups. A trace recorded
+  // before rollups lists every event it kept, and gets them from those.
+  if (!trace.rollups) Object.assign(trace, rollupsOf(trace.events));
+  for (const r of trace.rollups) {
+    r.name = nameOf(r);
+    const k = trace.byId.get(String(r.kernel));
     if (!k) continue;
-    if (e.cat === 'run') k.runs.push(e);
-    else if (e.cat === 'compile') k.compiles.push(e);
-    else if (e.cat === 'codegen') k.codegens.push(e);
+    if (r.cat === 'run') {
+      k.runCount += r.count; k.runTotal += r.total; k.runMax = Math.max(k.runMax, r.max);
+      if (r.details && r.details.execution != null) k.gpuExec = (k.gpuExec || 0) + r.details.execution;
+    } else if (r.cat === 'compile') { k.compileCount += r.count; k.compileTotal += r.total; }
+    else if (r.cat === 'codegen') k.codegenCount += r.count;
   }
-  for (const k of trace.kernels) {
-    let total = 0, max = 0, gpu = 0, hasGpu = false;
-    for (const e of k.runs) {
-      total += e.dur;
-      max = Math.max(max, e.dur);
-      if (e.details && e.details.execution != null) { gpu += e.details.execution; hasGpu = true; }
-    }
-    k.runTotal = total;
-    k.runMax = max;
-    k.runMean = k.runs.length ? total / k.runs.length : 0;
-    k.compileTotal = k.compiles.reduce((a, e) => a + e.dur, 0);
-    k.gpuExec = hasGpu ? gpu : null;
-  }
-  // Training metrics: each name's [time, value] points; a point's step is its
-  // index. A value that was not finite arrives as null.
-  trace.series = Object.entries(trace.metrics || {}).map(([name, points]) => {
-    const s = { name, points, min: Infinity, max: -Infinity, minAt: -1, last: -1, bad: 0 };
-    points.forEach(([, v], i) => {
-      if (v == null) { s.bad++; return; }
-      if (v < s.min) { s.min = v; s.minAt = i; }
-      if (v > s.max) s.max = v;
-      s.last = i;
+  for (const k of trace.kernels) k.runMean = k.runCount ? k.runTotal / k.runCount : 0;
+  // Training metrics: each name's steps in buckets of `stride`. A bucket of
+  // one step is [time, value]; a wider one is [time, mean, lowest, highest,
+  // steps that were not finite]. A mean with nothing finite behind it is null.
+  trace.series = Object.entries(trace.metrics || {}).map(([name, m]) => {
+    if (Array.isArray(m)) m = { stride: 1, steps: m.length, points: m }; // recorded before buckets
+    const s = { name, stride: m.stride, steps: m.steps, buckets: [], min: Infinity, max: -Infinity, minAt: -1, first: null, last: null, bad: 0 };
+    m.points.forEach((p, i) => {
+      const wide = p.length > 2;
+      const b = { ts: p[0], mean: p[1], lo: wide ? p[2] : p[1], hi: wide ? p[3] : p[1], bad: wide ? p[4] : p[1] == null ? 1 : 0 };
+      s.buckets.push(b);
+      s.bad += b.bad;
+      if (b.mean == null) return;
+      if (b.lo < s.min) { s.min = b.lo; s.minAt = i * s.stride; }
+      if (b.hi > s.max) s.max = b.hi;
+      if (s.first == null) s.first = b.mean;
+      s.last = b.mean;
     });
     return s;
   });
-  const timeOf = c => trace.profile.length ? c.profileTotal : c.runs.length ? c.runTotal : null;
+  const timeOf = c => trace.profile.length ? c.profileTotal : c.runCount ? c.runTotal : null;
   for (const root of trace.roots) {
     if (!root.children) continue;
     root.groups = mergeStages(root.children);
@@ -600,7 +605,8 @@ function addEntry(trace, k) {
   k.search = [k.id, k.title, k.scope, k.name, k.backend, k.root_op, shapeText(k.shape), k.status, k.where,
     ...k.compiled_ids.map(id => `kernel ${id}`)].join(' ').toLowerCase();
   k.profile = []; k.profileTotal = null;
-  k.runs = []; k.compiles = []; k.codegens = [];
+  k.runCount = k.runTotal = k.runMax = k.compileCount = k.compileTotal = k.codegenCount = 0;
+  k.gpuExec = null;
   k.layouts = new Map();
   trace.byId.set(String(k.id), k);
 }
@@ -709,12 +715,64 @@ function mergeStages(children) {
   return groups;
 }
 
+const rollupKey = r => [r.cat, r.lane, r.kernel || 0, r.label || ''].join('\u001f');
+
+// The rollups a recorder writes, worked out from events: per kind of event,
+// its count and times, and when the events happened. Bin i covers
+// [i, i + 1) * bin_us and holds [i, events starting in it, time events spend
+// in it, longest event starting in it]; bins double in width until 512 cover
+// the run.
+function rollupsOf(events) {
+  let end = 0;
+  for (const e of events) end = Math.max(end, e.ts + e.dur);
+  let bin_us = 1000;
+  while (end >= bin_us * 512) bin_us *= 2;
+  const found = new Map();
+  for (const e of events) {
+    let r = found.get(rollupKey(e));
+    if (!r) found.set(rollupKey(e), r = { cat: e.cat, lane: e.lane, label: e.label, kernel: e.kernel, count: 0, failed: 0, total: 0, min: e.dur, max: 0, end: 0, bins: new Map() });
+    r.count++; r.total += e.dur; r.failed += e.failed ? 1 : 0;
+    r.min = Math.min(r.min, e.dur); r.max = Math.max(r.max, e.dur); r.end = Math.max(r.end, e.ts + e.dur);
+    for (const [name, v] of Object.entries(e.details || {})) (r.details = r.details || {})[name] = (r.details[name] || 0) + v;
+    const first = Math.floor(e.ts / bin_us), last = Math.max(first, Math.floor((e.ts + e.dur) / bin_us));
+    for (let i = first; i <= last; i++) {
+      const busy = Math.min(e.ts + e.dur, (i + 1) * bin_us) - Math.max(e.ts, i * bin_us);
+      if (busy <= 0 && i !== first) continue;
+      const bin = r.bins.get(i) || [i, 0, 0, 0];
+      bin[2] += Math.max(0, busy);
+      if (i === first) { bin[1]++; bin[3] = Math.max(bin[3], e.dur); }
+      r.bins.set(i, bin);
+    }
+  }
+  return { bin_us, event_count: events.length,
+    rollups: [...found.values()].map(r => ({ ...r, bins: [...r.bins.values()].sort((a, b) => a[0] - b[0]) })) };
+}
+
 // A relay hands out a run's trace in chunks. Each holds what was recorded
 // since the one before, laid out as a trace.
 function mergeChunk(trace, chunk) {
-  if (chunk.reset) { trace.kernels = []; trace.events = []; delete trace.profile; delete trace.metrics; }
-  for (const key of ['version', 'now', 'dropped_kernels', 'dropped_events', 'dropped_metrics', 'profile'])
+  if (chunk.reset) { trace.kernels = []; trace.events = []; for (const key of ['profile', 'metrics', 'rollups', 'bin_us']) delete trace[key]; }
+  for (const key of ['version', 'now', 'dropped_kernels', 'dropped_events', 'dropped_metrics', 'event_count', 'profile'])
     if (key in chunk) trace[key] = chunk[key];
+  if (chunk.rollups) {
+    // A chunk brings each changed rollup's numbers as they are now, and its
+    // changed bins. After the bins widen, it brings every bin of every rollup.
+    if (chunk.bin_us !== trace.bin_us) for (const r of trace.rollups || []) r.bins = [];
+    trace.bin_us = chunk.bin_us;
+    trace.rollups = trace.rollups || [];
+    const have = new Map(trace.rollups.map(r => [rollupKey(r), r]));
+    for (const r of chunk.rollups) {
+      const old = have.get(rollupKey(r));
+      if (!old) { trace.rollups.push({ ...r, bins: r.bins.slice() }); continue; }
+      const bins = old.bins;
+      for (const bin of r.bins) {
+        let at = bins.length;
+        while (at > 0 && bins[at - 1][0] >= bin[0]) at--;
+        if (at < bins.length && bins[at][0] === bin[0]) bins[at] = bin; else bins.splice(at, 0, bin);
+      }
+      Object.assign(old, r, { bins });
+    }
+  }
   const at = new Map(trace.kernels.map((k, i) => [k.id, i]));
   for (const k of chunk.kernels || []) {
     // A kernel comes again when it changes, as when it is compiled.
@@ -722,10 +780,14 @@ function mergeChunk(trace, chunk) {
     else at.set(k.id, trace.kernels.push(k) - 1);
   }
   for (const e of chunk.events || []) trace.events.push(e);
-  for (const [name, points] of Object.entries(chunk.metrics || {})) {
+  for (const [name, m] of Object.entries(chunk.metrics || {})) {
+    // A metric's buckets from `from` on. A new stride is the whole metric.
     trace.metrics = trace.metrics || {};
-    const all = trace.metrics[name] = trace.metrics[name] || [];
-    for (const point of points) all.push(point);
+    const old = trace.metrics[name];
+    if (!old || old.stride !== m.stride || !m.from) { trace.metrics[name] = { stride: m.stride, steps: m.steps, points: m.points.slice() }; continue; }
+    old.points.length = Math.min(old.points.length, m.from);
+    for (const point of m.points) old.points.push(point);
+    old.steps = m.steps;
   }
   return trace;
 }
@@ -1668,11 +1730,11 @@ function kernelCard(k) {
     ['Source', k.where],
     ['Stages', k.stages ? String(k.stages) : null],
     ['Rewrites', String(k.rewrites)],
-    ['Codegen', k.codegens.length ? fmtUs(k.dur) : null],
+    ['Codegen', k.codegenCount ? fmtUs(k.dur) : null],
   ];
-  if (k.compiles.length) pairs.push(['Compile', fmtUs(k.compileTotal)]);
-  if (k.runs.length) {
-    pairs.push(['Runs', `${k.runs.length.toLocaleString()} · total ${fmtUs(k.runTotal)} · mean ${fmtUs(k.runMean)}`]);
+  if (k.compileCount) pairs.push(['Compile', fmtUs(k.compileTotal)]);
+  if (k.runCount) {
+    pairs.push(['Runs', `${k.runCount.toLocaleString()} · total ${fmtUs(k.runTotal)} · mean ${fmtUs(k.runMean)}`]);
     if (k.gpuExec != null) pairs.push(['GPU execution', fmtMs(k.gpuExec)]);
   }
   if (k.error) pairs.push(['Note', k.error]);
@@ -1686,7 +1748,7 @@ function kernelCard(k) {
         h('td', { class: 'num', text: r.calls ? fmtUs(r.total) : '–' }), h('td', { class: 'num', text: r.calls ? fmtUs(r.total / r.calls) : '–' })))));
     box.append(h('p', {}, h('button', { class: 'link', text: 'Back to hotspots', onclick: () => { prof.view = 'hotspots'; switchTab('profiler'); } })));
   }
-  if (k.runs.length || k.compiles.length)
+  if (k.runCount || k.compileCount)
     box.append(h('p', {}, h('button', { class: 'link', text: 'Show its runs in the profiler', onclick: () => { prof.focusKernel = k.id; prof.view = 'timeline'; switchTab('profiler'); } })));
   return box;
 }
@@ -1888,6 +1950,8 @@ const CAT_VAR = { codegen: '--s1', compile: '--s2', run: '--s3' };
 const CAT_LABEL = { codegen: 'Codegen: generate()', compile: 'Compile: JIT or NVRTC', run: 'Run', scope: 'Scope' };
 
 function laneRank(name) { return name === 'host' ? 0 : name === 'CPU' ? 1 : 2; }
+const STRIP_NOUN = { run: 'run', scope: 'scope', compile: 'compile', codegen: 'codegen' };
+
 function prepareProfiler() {
   prof.ready = true;
   const byLane = new Map();
@@ -1896,6 +1960,18 @@ function prepareProfiler() {
     max = Math.max(max, e.ts + e.dur);
     if (!byLane.has(e.lane)) byLane.set(e.lane, []);
     byLane.get(e.lane).push(e);
+  }
+  // A kind of event with more events than the lane lists one by one gets a
+  // strip: how busy the lane was with it, bin by bin, over the whole run.
+  const kinds = new Map();
+  for (const r of T.rollups) {
+    max = Math.max(max, r.end);
+    if (!byLane.has(r.lane)) byLane.set(r.lane, []);
+    const key = r.lane + '\u001f' + r.cat;
+    if (!kinds.has(key)) kinds.set(key, { lane: r.lane, cat: r.cat, total: 0, rollups: [] });
+    const kind = kinds.get(key);
+    kind.total += r.count;
+    kind.rollups.push(r);
   }
   const names = [...byLane.keys()].sort((a, b) => laneRank(a) - laneRank(b) || a.localeCompare(b));
   prof.lanes = []; prof.rows = [];
@@ -1910,10 +1986,24 @@ function prepareProfiler() {
       ends[r] = e.ts + e.dur;
       rows[r].push(e);
     }
-    const lane = { name, y, rows: [], h: Math.max(1, rows.length) * ROW_H, count: list.length };
+    const strips = [...kinds.values()].filter(kind => kind.lane === name &&
+      kind.total > list.reduce((n, e) => n + (e.cat === kind.cat), 0));
+    const listed = Math.max(1, rows.length);
+    const lane = { name, y, rows: [], listed, h: (listed + strips.length) * ROW_H,
+      count: [...kinds.values()].reduce((n, kind) => n + (kind.lane === name ? kind.total : 0), 0) };
     rows.forEach((events, i) => {
       const row = { lane, events, y: y + i * ROW_H };
       for (const e of events) e.row = row;
+      lane.rows.push(row);
+      prof.rows.push(row);
+    });
+    strips.sort((a, b) => a.cat.localeCompare(b.cat)).forEach((kind, i) => {
+      const count = [], busy = [];
+      for (const r of kind.rollups) for (const [at, n, time] of r.bins) {
+        count[at] = (count[at] || 0) + n;
+        busy[at] = (busy[at] || 0) + time;
+      }
+      const row = { lane, events: [], y: y + (listed + i) * ROW_H, strip: { ...kind, count, busy, slots: new Map() } };
       lane.rows.push(row);
       prof.rows.push(row);
     });
@@ -1984,12 +2074,29 @@ function paintTimeline() {
     ctx.fillText(fitText(lane.name, '600 12px ' + cssVar('--sans'), GUTTER - 20), 8, lane.y + 10);
     ctx.font = '11px ' + cssVar('--sans');
     ctx.fillStyle = col.text2;
-    if (lane.h > ROW_H) ctx.fillText(plural(lane.count, 'event'), 8, lane.y + 28);
+    if (lane.listed > 1) ctx.fillText(plural(lane.count, 'event'), 8, lane.y + 28);
+    for (const row of lane.rows) if (row.strip)
+      ctx.fillText(fitText(plural(row.strip.total, STRIP_NOUN[row.strip.cat] || row.strip.cat), '11px ' + cssVar('--sans'), GUTTER - 20), 8, row.y + ROW_H / 2);
   }
   ctx.save();
   ctx.beginPath(); ctx.rect(GUTTER, 0, plotW, prof.height); ctx.clip();
   const labelFont = '11px ' + cssVar('--sans');
   for (const row of prof.rows) {
+    if (row.strip) {
+      // A bar per bin, as tall as the share of the bin the lane was busy.
+      const { cat, count, busy } = row.strip, W = T.bin_us;
+      ctx.fillStyle = cat === 'scope' ? col.text2 : fill[cat] || col.text2;
+      ctx.globalAlpha = 0.8;
+      const last = Math.min(count.length - 1, Math.floor(prof.t1 / W));
+      for (let i = Math.max(0, Math.floor(prof.t0 / W)); i <= last; i++) {
+        if (!count[i] && !busy[i]) continue;
+        const x0 = Math.max(GUTTER, X(i * W)), x1 = Math.min(width, X((i + 1) * W));
+        const tall = Math.max(2, Math.min(1, (busy[i] || 0) / W) * (ROW_H - 4));
+        ctx.fillRect(x0, row.y + ROW_H - 2 - tall, Math.max(1, x1 - x0 - (x1 - x0 > 3 ? 1 : 0)), tall);
+      }
+      ctx.globalAlpha = 1;
+      continue;
+    }
     const evs = row.events;
     let lastPx = -1;
     for (let i = firstVisible(evs, prof.t0); i < evs.length; i++) {
@@ -2037,6 +2144,13 @@ function eventAt(px, py) {
   const width = $('#timeline').clientWidth;
   const scale = (width - GUTTER) / (prof.t1 - prof.t0);
   const t = prof.t0 + (px - GUTTER) / scale, tol = 3 / scale;
+  if (row.strip) {
+    // One stand-in per bin, so hovering within a bin stays one target.
+    const { strip } = row, at = Math.floor(t / T.bin_us);
+    if (px < GUTTER || !(strip.count[at] || strip.busy[at])) return null;
+    if (!strip.slots.has(at)) strip.slots.set(at, { strip, bin: at, row, cat: strip.cat, lane: strip.lane, ts: at * T.bin_us, dur: T.bin_us });
+    return strip.slots.get(at);
+  }
   const evs = row.events;
   let best = null;
   for (let i = firstVisible(evs, t - tol); i < evs.length && evs[i].ts <= t + tol; i++) {
@@ -2046,7 +2160,25 @@ function eventAt(px, py) {
   return best;
 }
 
+// The rollups of a strip's bin, busiest first: [rollup, events, busy time, longest].
+function binParts(slot) {
+  const parts = [];
+  for (const r of slot.strip.rollups) {
+    const bin = r.bins.find(b => b[0] === slot.bin);
+    if (bin) parts.push([r, bin[1], bin[2], bin[3]]);
+  }
+  return parts.sort((a, b) => b[2] - a[2]);
+}
+
 function eventTip(e) {
+  if (e.strip) {
+    const { strip, bin } = e, noun = STRIP_NOUN[strip.cat] || strip.cat, parts = binParts(e);
+    const lines = [h('div', { class: 'big', text: plural(strip.count[bin] || 0, noun) }),
+      h('div', { text: `busy ${Math.min(100, (strip.busy[bin] || 0) / T.bin_us * 100).toFixed(0)}% of ${fmtUs(e.ts)} to ${fmtUs(e.ts + e.dur)}` })];
+    for (const [r, n, busy] of parts.slice(0, 3)) lines.push(h('div', { class: 'muted', text: `${r.name} · ${n.toLocaleString()} · ${fmtUs(busy)}` }));
+    if (parts.length > 3) lines.push(h('div', { class: 'muted', text: `and ${parts.length - 3} more; click for all` }));
+    return lines;
+  }
   const lines = [h('div', { class: 'big', text: fmtUs(e.dur) }), h('div', { text: e.name }),
     h('div', { class: 'muted', text: `${CAT_LABEL[e.cat] || e.cat} · ${e.lane} · at ${fmtUs(e.ts)}` })];
   if (e.details) for (const [k, v] of Object.entries(e.details)) lines.push(h('div', { class: 'muted', text: `${k}: ${fmtMs(v)}` }));
@@ -2133,11 +2265,10 @@ function renderProfiler() {
   if (!prof.ready) prepareProfiler();
   const tiles = $('#tiles');
   tiles.replaceChildren();
-  const runs = T.events.filter(e => e.cat === 'run');
-  const sum = cat => T.events.filter(e => e.cat === cat).reduce((a, e) => a + e.dur, 0);
+  const sum = (cat, field = 'total') => T.rollups.reduce((a, r) => a + (r.cat === cat ? r[field] : 0), 0);
   const tile = (label, value) => h('div', { class: 'tile' }, h('div', { class: 'label', text: label }), h('div', { class: 'value', text: value }));
   tiles.append(tile('Trace span', fmtUs(prof.max)), tile('Kernels', T.recorded.toLocaleString()),
-    tile('Runs', runs.length.toLocaleString()), tile('Run time', fmtUs(sum('run'))),
+    tile('Runs', sum('run', 'count').toLocaleString()), tile('Run time', fmtUs(sum('run'))),
     tile('Compile time', fmtUs(sum('compile'))), tile('Codegen time', fmtUs(sum('codegen'))));
   if (T.dropped_events || T.dropped_kernels)
     tiles.append(tile('Dropped', `${T.dropped_kernels} kernels, ${T.dropped_events} events`));
@@ -2154,20 +2285,20 @@ function renderProfiler() {
 function renderProfTables() {
   const box = $('#prof-tables');
   box.replaceChildren();
-  const used = T.kernels.filter(k => k.runs.length || k.compiles.length || k.codegens.length);
+  const used = T.kernels.filter(k => k.runCount || k.compileCount || k.codegenCount);
   const gpu = used.some(k => k.gpuExec != null);
   const cols = [
     { key: 'id', label: 'Kernel', get: k => k.id },
     { key: 'codegen', label: 'Codegen', num: true, get: k => k.dur, fmt: fmtUs },
-    { key: 'compileTotal', label: 'Compile', num: true, get: k => k.compileTotal, fmt: (v, k) => k.compiles.length ? fmtUs(v) : '–' },
-    { key: 'runs', label: 'Runs', num: true, get: k => k.runs.length, fmt: n => n.toLocaleString() },
-    { key: 'runTotal', label: 'Run total', num: true, get: k => k.runTotal, fmt: (v, k) => k.runs.length ? fmtUs(v) : '–' },
-    { key: 'runMean', label: 'Mean', num: true, get: k => k.runMean, fmt: (v, k) => k.runs.length ? fmtUs(v) : '–' },
-    { key: 'runMax', label: 'Max', num: true, get: k => k.runMax, fmt: (v, k) => k.runs.length ? fmtUs(v) : '–' },
+    { key: 'compileTotal', label: 'Compile', num: true, get: k => k.compileTotal, fmt: (v, k) => k.compileCount ? fmtUs(v) : '–' },
+    { key: 'runs', label: 'Runs', num: true, get: k => k.runCount, fmt: n => n.toLocaleString() },
+    { key: 'runTotal', label: 'Run total', num: true, get: k => k.runTotal, fmt: (v, k) => k.runCount ? fmtUs(v) : '–' },
+    { key: 'runMean', label: 'Mean', num: true, get: k => k.runMean, fmt: (v, k) => k.runCount ? fmtUs(v) : '–' },
+    { key: 'runMax', label: 'Max', num: true, get: k => k.runMax, fmt: (v, k) => k.runCount ? fmtUs(v) : '–' },
   ];
   if (gpu) cols.push({ key: 'gpuExec', label: 'GPU exec', num: true, get: k => k.gpuExec || 0, fmt: (v, k) => k.gpuExec != null ? fmtMs(v) : '–' });
   const runTotal = used.reduce((a, k) => a + k.runTotal, 0);
-  cols.push({ key: 'share', label: 'Share', num: true, get: k => runTotal ? k.runTotal / runTotal : 0, fmt: (v, k) => k.runs.length ? (v * 100).toFixed(1) + '%' : '–' });
+  cols.push({ key: 'share', label: 'Share', num: true, get: k => runTotal ? k.runTotal / runTotal : 0, fmt: (v, k) => k.runCount ? (v * 100).toFixed(1) + '%' : '–' });
   const col = cols.find(c => c.key === prof.sort.key) || cols[4];
   const sorted = used.slice().sort((a, b) => (col.get(a) - col.get(b)) * prof.sort.dir || a.id - b.id);
   box.append(h('h3', { text: 'Kernels: the timeline as a table' }));
@@ -2191,10 +2322,10 @@ function renderProfTables() {
   box.append(used.length ? t : h('p', { class: 'para', style: 'margin:10px', text: 'No kernel events were recorded.' }));
 
   const scopes = new Map();
-  for (const e of T.events) if (e.cat === 'scope') {
-    const s0 = scopes.get(e.name) || { n: 0, total: 0, max: 0 };
-    s0.n++; s0.total += e.dur; s0.max = Math.max(s0.max, e.dur);
-    scopes.set(e.name, s0);
+  for (const r of T.rollups) if (r.cat === 'scope') {
+    const s0 = scopes.get(r.name) || { n: 0, total: 0, max: 0 };
+    s0.n += r.count; s0.total += r.total; s0.max = Math.max(s0.max, r.max);
+    scopes.set(r.name, s0);
   }
   if (scopes.size) {
     box.append(h('h3', { text: 'Scopes' }));
@@ -2211,9 +2342,23 @@ function renderProfDetails() {
     const k = prof.focusKernel != null && T.byId.get(String(prof.focusKernel));
     if (k) {
       box.append(h('h3', { text: 'Highlighted kernel' }), h('h2', { text: `#${k.id} ${k.title}` }));
-      box.append(kv([['Runs', k.runs.length.toLocaleString()], ['Run total', fmtUs(k.runTotal)], ['Mean run', fmtUs(k.runMean)], ['Compile', fmtUs(k.compileTotal)]]));
+      box.append(kv([['Runs', k.runCount.toLocaleString()], ['Run total', fmtUs(k.runTotal)], ['Mean run', fmtUs(k.runMean)], ['Compile', fmtUs(k.compileTotal)]]));
       box.append(h('p', {}, h('button', { class: 'link', text: 'Open this kernel', onclick: () => openKernel(k) }), '  ', h('button', { class: 'link', text: 'Clear highlight', onclick: () => { prof.focusKernel = null; renderProfTables(); renderProfDetails(); drawTimeline(); } })));
     } else box.append(h('p', { class: 'para', text: 'Click an event on the timeline, or a kernel row to highlight its events.' }));
+    return;
+  }
+  if (e.strip) {
+    // A strip's bin: what ran in it, busiest first.
+    const noun = STRIP_NOUN[e.strip.cat] || e.strip.cat;
+    box.append(h('h3', { text: `${e.lane}: ${noun}s` }), h('h2', { text: `${fmtUs(e.ts)} to ${fmtUs(e.ts + e.dur)}` }));
+    box.append(kv([['Events', (e.strip.count[e.bin] || 0).toLocaleString()],
+      ['Busy', `${fmtUs(e.strip.busy[e.bin] || 0)} · ${Math.min(100, (e.strip.busy[e.bin] || 0) / T.bin_us * 100).toFixed(0)}%`]]));
+    box.append(table(['What', { label: 'Events', num: true }, { label: 'Time', num: true }, { label: 'Longest', num: true }],
+      binParts(e).map(([r, n, busy, longest]) => {
+        const k = T.byId.get(String(r.kernel));
+        return h('tr', {}, h('td', {}, k ? h('button', { class: 'link', text: r.name, onclick: () => openKernel(k) }) : r.name),
+          h('td', { class: 'num', text: n.toLocaleString() }), h('td', { class: 'num', text: fmtUs(busy) }), h('td', { class: 'num', text: n ? fmtUs(longest) : '–' }));
+      })));
     return;
   }
   box.append(h('h3', { text: CAT_LABEL[e.cat] || e.cat }), h('h2', { text: e.name }));
@@ -2318,12 +2463,12 @@ function renderMetrics() {
     const chart = { series, canvas, hover: null };
     canvas.addEventListener('pointermove', e => hoverMetric(chart, e));
     canvas.addEventListener('pointerleave', () => { chart.hover = null; hideTip(); drawMetric(chart); });
-    const last = series.last < 0 ? null : series.points[series.last][1];
-    const sub = [plural(series.points.length, 'step')];
-    if (series.minAt >= 0) sub.push(`lowest ${fmtMetric(series.min)} at step ${series.minAt.toLocaleString()}`);
+    const sub = [plural(series.steps, 'step')];
+    if (series.minAt >= 0) sub.push(`lowest ${fmtMetric(series.min)} ${series.stride > 1 ? 'near' : 'at'} step ${series.minAt.toLocaleString()}`);
     if (series.bad) sub.push(`${plural(series.bad, 'value')} not finite`);
+    if (series.stride > 1) sub.push(`kept per ${series.stride.toLocaleString()} steps`);
     chart.card = h('div', { class: 'metric-card' }, h('div', { class: 'name', text: series.name }),
-      h('div', { class: 'value', text: fmtMetric(last) }), h('div', { class: 'sub', text: sub.join(' · ') }), canvas);
+      h('div', { class: 'value', text: fmtMetric(series.last) }), h('div', { class: 'sub', text: sub.join(' · ') }), canvas);
     return chart;
   });
   $('#metric-charts').replaceChildren(...metrics.charts.map(c => c.card));
@@ -2331,8 +2476,8 @@ function renderMetrics() {
   const cell = v => h('td', { class: 'num', text: v });
   $('#metric-table').replaceChildren(table(
     ['Metric', { label: 'Steps', num: true }, { label: 'First', num: true }, { label: 'Last', num: true }, { label: 'Lowest', num: true }, { label: 'Highest', num: true }],
-    T.series.map(s => h('tr', {}, h('td', { text: s.name }), cell(s.points.length.toLocaleString()),
-      cell(fmtMetric(s.points.length ? s.points[0][1] : null)), cell(fmtMetric(s.last < 0 ? null : s.points[s.last][1])),
+    T.series.map(s => h('tr', {}, h('td', { text: s.name }), cell(s.steps.toLocaleString()),
+      cell(fmtMetric(s.first)), cell(fmtMetric(s.last)),
       cell(fmtMetric(s.minAt < 0 ? null : s.min)), cell(fmtMetric(s.minAt < 0 ? null : s.max))))));
   metrics.charts.forEach(drawMetric);
 }
@@ -2345,7 +2490,7 @@ function drawMetric(chart) {
   canvas.height = Math.round(height * dpr);
   const g = canvas.getContext('2d');
   g.scale(dpr, dpr);
-  const pw = w - left - right, ph = height - top - bottom, n = series.points.length;
+  const pw = w - left - right, ph = height - top - bottom, n = series.steps, buckets = series.buckets;
   const log = metrics.log && series.min > 0;
   const scale = v => log ? Math.log10(v) : v;
   let lo = scale(series.min), hi = scale(series.max);
@@ -2389,49 +2534,47 @@ function drawMetric(chart) {
   g.lineWidth = 2;
   g.lineJoin = g.lineCap = 'round';
   const columns = Math.max(1, Math.floor(pw));
-  if (n <= columns) {
-    // Every point, with a gap where a value was not finite.
+  if (series.stride === 1 && n <= columns) {
+    // Every step, with a gap where a value was not finite.
     let open = false;
     g.beginPath();
-    series.points.forEach(([, v], i) => {
-      if (v == null) { open = false; return; }
-      if (open) g.lineTo(x(i), y(v)); else g.moveTo(x(i), y(v));
+    buckets.forEach((bucket, i) => {
+      if (bucket.mean == null) { open = false; return; }
+      if (open) g.lineTo(x(i), y(bucket.mean)); else g.moveTo(x(i), y(bucket.mean));
       open = true;
     });
     g.stroke();
-    if (n === 1 || series.points.length - series.bad === 1) { g.beginPath(); g.arc(x(series.last), y(series.points[series.last][1]), 4, 0, 7); g.fill(); }
+    const finite = buckets.filter(bucket => bucket.mean != null);
+    if (finite.length === 1) { g.beginPath(); g.arc(x(buckets.indexOf(finite[0])), y(finite[0].mean), 4, 0, 7); g.fill(); }
   } else {
-    // More points than pixels: per pixel column, a band from the lowest to
-    // the highest value and a line through the mean.
-    const cols = [];
-    for (let c = 0; c < columns; c++) {
-      const from = Math.floor(c * n / columns), to = Math.max(from + 1, Math.floor((c + 1) * n / columns));
-      let min = Infinity, max = -Infinity, sum = 0, count = 0;
-      for (let i = from; i < to; i++) {
-        const v = series.points[i][1];
-        if (v == null) continue;
-        if (v < min) min = v;
-        if (v > max) max = v;
-        sum += scale(v); count++;
-      }
-      cols.push(count ? { px: left + (c + 0.5) * pw / columns, min, max, mean: sum / count } : null);
-    }
-    const yScaled = s => top + (1 - (s - lo) / (hi - lo)) * ph;
+    // More steps than pixels, or buckets of several steps: per pixel column,
+    // a band from the lowest to the highest value and a line through the mean.
+    const cols = Array.from({ length: columns }, () => null);
+    buckets.forEach((bucket, i) => {
+      if (bucket.mean == null) return;
+      const c = Math.min(columns - 1, Math.floor((x(i * series.stride) - left) / pw * columns));
+      const col = cols[c] || (cols[c] = { min: Infinity, max: -Infinity, sum: 0, count: 0 });
+      col.min = Math.min(col.min, bucket.lo); col.max = Math.max(col.max, bucket.hi);
+      col.sum += scale(bucket.mean); col.count++;
+    });
+    const filled = cols.map((col, c) => col && { ...col, px: left + (c + 0.5) * pw / columns }).filter(Boolean);
+    const yScaled = v => top + (1 - (v - lo) / (hi - lo)) * ph;
+    // Buckets wider than a pixel leave empty columns, so the band joins the
+    // filled ones instead of standing as separate bars.
     g.globalAlpha = 0.22;
-    for (const c of cols) if (c) g.fillRect(c.px - pw / columns / 2, y(c.max), pw / columns + 0.5, Math.max(1, y(c.min) - y(c.max)));
-    g.globalAlpha = 1;
-    let open = false;
     g.beginPath();
-    for (const c of cols) {
-      if (!c) { open = false; continue; }
-      if (open) g.lineTo(c.px, yScaled(c.mean)); else g.moveTo(c.px, yScaled(c.mean));
-      open = true;
-    }
+    filled.forEach((col, i) => { if (i) g.lineTo(col.px, y(col.max)); else g.moveTo(col.px, y(col.max)); });
+    for (let i = filled.length - 1; i >= 0; i--) g.lineTo(filled[i].px, y(filled[i].min));
+    g.closePath(); g.fill();
+    g.globalAlpha = 1;
+    g.beginPath();
+    filled.forEach((col, i) => { if (i) g.lineTo(col.px, yScaled(col.sum / col.count)); else g.moveTo(col.px, yScaled(col.sum / col.count)); });
     g.stroke();
   }
   if (chart.hover == null) return;
   // The crosshair marks the hovered step; the dot marks its value.
-  const hx = Math.round(x(chart.hover)) + 0.5, value = series.points[chart.hover][1];
+  const hovered = buckets[Math.floor(chart.hover / series.stride)];
+  const hx = Math.round(x(chart.hover)) + 0.5, value = hovered ? hovered.mean : null;
   g.lineWidth = 1;
   g.strokeStyle = cssVar('--axis');
   g.beginPath(); g.moveTo(hx, top); g.lineTo(hx, top + ph); g.stroke();
@@ -2443,16 +2586,24 @@ function drawMetric(chart) {
 }
 
 function hoverMetric(chart, e) {
-  const n = chart.series.points.length;
+  const { series } = chart, n = series.steps;
   if (!n) return;
   const rect = chart.canvas.getBoundingClientRect();
   const pw = rect.width - METRIC_PAD.left - METRIC_PAD.right;
   const at = (e.clientX - rect.left - METRIC_PAD.left) / pw;
   chart.hover = Math.max(0, Math.min(n - 1, Math.round(at * (n - 1))));
   drawMetric(chart);
-  const [ts, value] = chart.series.points[chart.hover];
-  showTip([h('div', { class: 'big', text: fmtMetric(value) }), h('div', { text: chart.series.name }),
-    h('div', { class: 'muted', text: `step ${chart.hover.toLocaleString()} · at ${fmtUs(ts)}` })], e);
+  const slot = Math.floor(chart.hover / series.stride), bucket = series.buckets[slot];
+  if (!bucket) return;
+  const lines = [h('div', { class: 'big', text: fmtMetric(bucket.mean) }), h('div', { text: series.name })];
+  if (series.stride === 1) lines.push(h('div', { class: 'muted', text: `step ${chart.hover.toLocaleString()} · at ${fmtUs(bucket.ts)}` }));
+  else {
+    // A bucket of several steps: its mean above, and its range here.
+    const first = slot * series.stride, last = Math.min(n, first + series.stride) - 1;
+    lines.push(h('div', { class: 'muted', text: `mean of steps ${first.toLocaleString()} to ${last.toLocaleString()} · from ${fmtUs(bucket.ts)}` }));
+    if (bucket.mean != null) lines.push(h('div', { class: 'muted', text: `lowest ${fmtMetric(bucket.lo)} · highest ${fmtMetric(bucket.hi)}` }));
+  }
+  showTip(lines, e);
 }
 
 function switchTab(tab) {
@@ -2485,7 +2636,7 @@ function applyTheme() {
 media.addEventListener('change', applyTheme);
 
 function summaryText() {
-  const parts = [plural(T.recorded, 'kernel'), plural(T.events.length, 'event')];
+  const parts = [plural(T.recorded, 'kernel'), plural(T.event_count, 'event')];
   if (T.dropped_kernels) parts.push(`${T.dropped_kernels} kernels dropped`);
   if (T.dropped_events) parts.push(`${T.dropped_events} events dropped`);
   return parts.join(' · ');
@@ -2548,7 +2699,7 @@ const live = { raw: null, count: 0, state: null, code: '' };
 function refreshLive() {
   const text = JSON.stringify(live.raw);
   savedPage.querySelector('#trace').textContent = text.replace(/</g, '\\u003c');
-  const old = kernel(), focus = prof.focusKernel, picked = prof.selected;
+  const old = kernel(), picked = prof.selected;
   const wasReady = prof.ready, t0 = prof.t0, t1 = prof.t1;
   const whole = t0 === prof.min && t1 === prof.max;
   T = prepare(JSON.parse(text));
@@ -2562,8 +2713,8 @@ function refreshLive() {
     S.node = S.stage = null; S.view = null;
   }
   prof.hover = null;
-  prof.focusKernel = focus ? T.byId.get(String(focus.id)) || null : null;
-  prof.selected = picked ? T.events.find(e => e.ts === picked.ts && e.dur === picked.dur && e.lane === picked.lane && e.cat === picked.cat) || null : null;
+  if (prof.focusKernel != null && !T.byId.has(String(prof.focusKernel))) prof.focusKernel = null;
+  prof.selected = picked && !picked.strip ? T.events.find(e => e.ts === picked.ts && e.dur === picked.dur && e.lane === picked.lane && e.cat === picked.cat) || null : null;
   prof.ready = false;
   if (wasReady) {
     prepareProfiler();
