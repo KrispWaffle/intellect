@@ -22,9 +22,12 @@ StageSchedule thread_blocks(int threads);
 std::vector<IOpPtr> validate_forest(std::span<const IOpPtr> roots);
 // Shares ordinary kernel partitioning/fusion across program outputs. The order
 // must come from validate_forest; all requested roots remain available results.
+// observer sees the first partition as plan_stages' does, without the roots
+// that are inputs, which get no stage here.
 std::vector<IOpPtr> partition_forest(std::span<const IOpPtr> roots,
                                     const std::vector<IOpPtr> &order,
-                                    genType backend, ScheduleMode mode);
+                                    genType backend, ScheduleMode mode,
+                                    const PartitionObserver &observer = {});
 } // namespace schedule_detail
 
 #endif

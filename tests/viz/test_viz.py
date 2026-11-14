@@ -91,12 +91,13 @@ def validate_kernel(k):
             for stage in st["stages"]:
                 check(set(stage["nodes"]) <= listed, f"{where}: stage {stage['index']} nodes in graph")
                 check(stage["value"] in stage["nodes"], f"{where}: stage {stage['index']} computes its value")
-            sched = next((s for s in k["steps"] if s["kind"] == "schedule"), None)
-            check(sched is not None and (st["root"], st["nodes"]) == (sched["root"], sched["nodes"]),
-                  f"{where}: the partition and the schedule are of one graph")
+            # What fusion made of it: a kernel's schedule, a program's stages.
+            fused = next((s for s in k["steps"] if s["kind"] == "schedule" or (s["kind"], s["name"]) == ("partition", "stages")), None)
+            check(fused is not None and (st["root"], st["nodes"]) == (fused["root"], fused["nodes"]),
+                  f"{where}: the partition and the stages made of it are of one graph")
             # Every node some stage computes, before fusion as after it.
-            computed = lambda step: set().union(*(set(stage["nodes"]) for stage in step["stages"]))
-            check(sched is not None and computed(st) == computed(sched), f"{where}: fusion moves nodes between stages and loses none")
+            computed = lambda step: set().union(set(), *(set(stage["nodes"]) for stage in step["stages"]))
+            check(fused is not None and computed(st) == computed(fused), f"{where}: fusion moves nodes between stages and loses none")
         if st["kind"] == "schedule":
             listed = set(st["nodes"])
             for stage in st["stages"]:
@@ -283,10 +284,23 @@ def check_programs(kernels, events, backends):
     programs = [k for k in kernels if k["root_op"] == "program"]
     check(sorted(p["backend"] for p in programs) == backends,
           f"one entry per program: {[p['backend'] for p in programs]}")
+    check(any(len(p["steps"]) > 1 for p in programs), "a planned program records its passes")
     for p in programs:
         where = f"program #{p['id']} ({p['backend']})"
         children = [k for k in kernels if k.get("parent") == p["id"]]
-        check([s["name"] for s in p["steps"]] == ["program graph"], f"{where}: steps")
+        names = [s["name"] for s in p["steps"]]
+        check(names[:1] == ["program graph"], f"{where}: opens on its program graph: {names}")
+        # A plan's first entry has the passes plan_program recorded; an entry
+        # made of the same plan again has the graph alone.
+        if len(names) > 1:
+            rewrites = [s["name"] for s in p["steps"] if s["kind"] == "rewrite"]
+            check(names == ["program graph", "tensor graph", "lowered", *rewrites, "partition", "stages"],
+                  f"{where}: the program's passes in order: {names}")
+            check([name for name, _ in p.get("passes", [])] == ["lower", "optimize", "plan", "stages"],
+                  f"{where}: compiler passes: {p.get('passes')}")
+            first, fused = (next(s for s in p["steps"] if s["name"] == name) for name in ("partition", "stages"))
+            check(len(first["stages"]) >= len(fused["stages"]) > 0 and len(fused["stages"]) <= p["stages"],
+                  f"{where}: {len(first['stages'])} stages before fusion, {len(fused['stages'])} after, {p['stages']} kernels")
         graph = p["steps"][0] if p["steps"] else {"nodes": []}
         stages = [p["nodes"][i] for i in graph["nodes"] if p["nodes"][i]["op"] == "STAGE"]
         check(p["stages"] == len(children) == len(stages) > 0,

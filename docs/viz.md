@@ -343,6 +343,12 @@ A C or CUDA `jit()` function, a training step and a resident training step
 each compile one program: several stage kernels that run in order and pass
 values to each other. A program gets an entry whose **program graph** step
 shows its inputs and stages as one graph, an edge per value a stage reads.
+Its other steps are the passes that made the program, over all of its outputs
+as one graph: the **tensor graph**, **lowered** with what lowering changed,
+a step per rewrite, the **partition** the planner started from, and
+**stages**, the values the program stores, whose side panel starts with what
+fusion did. Its **Compiler passes** table has the time of lowering,
+optimization, planning, and of planning and rendering every stage.
 Each stage is recorded as its own entry, titled by what it computes, such as
 `kernel_stage_17_matmul_16x32`, with its own schedule, stage graph,
 linearized IR and source, and its compilation IDs.

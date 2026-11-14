@@ -1301,12 +1301,19 @@ function stageCode(k, st) {
   });
 }
 
-// A step's stages as code for the details panel; a schedule's are marked
-// against the partition the planner started from. Click a line to select the
-// node its stage stores.
+// The partition a step's stages are compared with: the planner's first, for
+// the schedule of a kernel and for the stages of a program made from it.
+function basePartition(k, st) {
+  const first = k.steps.find(x => x.kind === 'partition');
+  return first && first !== st && (st.kind === 'schedule' || st.kind === 'partition') ? first : null;
+}
+
+// A step's stages as code for the details panel, marked against the partition
+// the planner started from when the step is what fusion made of it. Click a
+// line to select the node its stage stores.
 function stageListing(k, st) {
   const now = stageCode(k, st);
-  const first = st.kind === 'schedule' ? k.steps.find(x => x.kind === 'partition') : null;
+  const first = basePartition(k, st);
   const before = first ? stageCode(k, first) : null;
   const box = h('div', { class: 'diff graph-code' }, h('div', { class: 'lbl', text: before
     ? `${plural(now.length, 'stage')} as code · - before fusion, + after`
@@ -2184,8 +2191,8 @@ function renderDetails() {
     const code = codeListing(k, st, true);
     if (code) d.append(h('div', { class: 'card-block' }, code));
   }
-  if (st && st.kind === 'partition') d.append(partitionCard(k, st));
-  if (st && st.kind === 'schedule' && k.steps.some(x => x.kind === 'partition')) d.append(fusionCard(k, st));
+  if (st && basePartition(k, st)) d.append(fusionCard(k, st));
+  else if (st && st.kind === 'partition') d.append(partitionCard(k, st));
   d.append(kernelCard(k));
   if (!st) return;
   // Every other graph step lists its graph as code too.
@@ -2394,9 +2401,9 @@ function partitionCard(k, st) {
   return box;
 }
 
-// What fusion made of the partition, for a schedule step that has one.
+// What fusion made of the partition, for a step that has one to compare with.
 function fusionCard(k, st) {
-  const first = k.steps.find(x => x.kind === 'partition');
+  const first = basePartition(k, st);
   const box = h('div', { class: 'card-block' });
   box.append(h('h3', { text: 'Fusion' }));
   box.append(h('p', { class: 'para', text: `The planner started from ${plural(first.stages.length, 'stage')} and stores ${st.stages.length} after fusion.` }));

@@ -10,6 +10,10 @@
 // Internal representation for an ordered forest of outputs. Each stage is an
 // ordinary single-output kernel; this map connects its bindings to persistent
 // program values without changing GeneratedKernel's public pointer ABI.
+namespace viz {
+struct KernelRecord;
+}
+
 namespace program_detail {
 using ValueId = size_t;
 inline constexpr ValueId no_value = static_cast<ValueId>(-1);
@@ -33,6 +37,9 @@ struct ProgramPlan {
   std::vector<ProgramStage> stages;
   // Caller order, including repeated roots and direct external ARRAY results.
   std::vector<ValueId> results;
+  // What a traced plan_program recorded of its passes, for the entry
+  // viz::program gives the plan; null when it was not traced.
+  std::shared_ptr<const viz::KernelRecord> recorded;
 };
 
 // C, CUDA and WGSL. Shared lowering/optimization retains the selected schedule's

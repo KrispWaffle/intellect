@@ -44,13 +44,13 @@ GeneratedKernel generate(const std::shared_ptr<Tensor> &output,
   viz::KernelTrace trace(options);
   ComputationGraph cg;
   IOpPtr root = cg.lower(output);
-  trace.lowered(cg, output, root);
+  trace.lowered(cg, {&output, 1}, {&root, 1});
   const auto output_shape = root->shape;
   if (options.optimize) {
     cg.optimize(root, trace.rewrites());
     trace.optimized();
   }
-  KernelPlan plan = plan_stages(root, options.backend, options.schedule, trace.partitions(root));
+  KernelPlan plan = plan_stages(root, options.backend, options.schedule, trace.partitions({&root, 1}));
   trace.planned(plan);
 
   auto kernel = kernel_detail::render_plan(std::move(plan), options);

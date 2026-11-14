@@ -2,6 +2,7 @@
 #include "compiler/kernel_internal.hpp"
 #include "compiler/schedule_internal.hpp"
 #include "render/cstyle.hpp"
+#include "viz/trace.hpp"
 #include <stdexcept>
 #include <string>
 #include <unordered_map>
@@ -109,6 +110,7 @@ ProgramPlan plan_program(const std::vector<std::shared_ptr<Tensor>> &outputs,
     invalid("unsupported x86 ABI");
   validate_kernel_name(options.kernel_name);
 
+  viz::KernelTrace trace(options);
   ComputationGraph graph;
   std::vector<IOpPtr> roots;
   roots.reserve(outputs.size());
@@ -117,11 +119,15 @@ ProgramPlan plan_program(const std::vector<std::shared_ptr<Tensor>> &outputs,
       invalid("cannot lower a null output");
     roots.push_back(graph.lower(output));
   }
-  if (options.optimize)
-    graph.optimize_forest(roots);
+  trace.lowered(graph, outputs, roots);
+  if (options.optimize) {
+    graph.optimize_forest(roots, trace.rewrites());
+    trace.optimized();
+  }
   const auto order = schedule_detail::validate_forest(roots);
   const auto stages = schedule_detail::partition_forest(
-      roots, order, options.backend, options.schedule);
+      roots, order, options.backend, options.schedule, trace.partitions(roots));
+  trace.partitioned(roots, stages);
 
   ProgramPlan result;
   std::unordered_map<const IOp *, ValueId> values;
@@ -165,6 +171,7 @@ ProgramPlan plan_program(const std::vector<std::shared_ptr<Tensor>> &outputs,
   }
   for (const auto &root : roots)
     result.results.push_back(values.at(root.get()));
+  trace.finish(result);
   return result;
 }
 
