@@ -208,6 +208,9 @@ svg.graph.emphasis .edge:not(.in-focus) { opacity: .2; }
 .muted { color: var(--text-2); }
 
 /* linear and code */
+.listing .row.hit { background: color-mix(in srgb, var(--s2) 22%, transparent); box-shadow: inset 3px 0 0 var(--s2); }
+.khits { display: flex; flex-direction: column; align-items: flex-start; gap: 1px; padding: 0 8px 6px 46px; font-size: 12px; }
+.khits .link { color: var(--text-2); text-align: left; }
 .listing { position: absolute; inset: 0; overflow: auto; font: 12px/1.6 var(--mono); padding: 8px 0 40px; }
 .row { display: flex; white-space: pre; padding-right: 20px; }
 .row:hover { background: var(--wash); }
@@ -364,7 +367,7 @@ body.dragging::after { content: "Drop a trace .json or viewer .html"; position: 
 
 <main id="kernels-view">
   <aside id="sidebar">
-    <input id="filter" type="search" placeholder="Filter kernels   /" aria-label="Filter kernels">
+    <input id="filter" type="search" placeholder="Filter kernels, source, IR   /" aria-label="Filter kernels by name, generated source or IR" title="Keeps kernels named by the text, or with it in their generated source or linearized IR">
     <div id="kernel-list"></div>
   </aside>
   <section id="stage">
@@ -975,13 +978,36 @@ function clickCard(k) {
   renderSidebar();
 }
 const filterText = () => S.filter.trim().toLowerCase();
+
+// A line of the linearized IR as the viewer writes it, for searching.
+const linearText = line => `%${line.id} = ${line.op}${line.arg != null ? ' ' + line.arg : ''}${line.src.length ? ` (${line.src.map(ref => '%' + ref).join(', ')})` : ''}`;
+// The lines of a step that hold generated source or linearized IR.
+const searchLines = st => st.kind === 'code' ? st.source.replace(/\n$/, '').split('\n') : st.kind === 'linear' ? st.lines.map(linearText) : [];
+
+// Where text is in a kernel's generated source and linearized IR: for each
+// step that has it, the step's index and the indexes of its lines with it.
+// One character would match nearly every line, so it takes two.
+function codeHits(k, text) {
+  if (text.length < 2) return [];
+  if (!k.searchLines) k.searchLines = k.steps.map(st => searchLines(st).map(line => line.toLowerCase()));
+  const hits = [];
+  k.searchLines.forEach((lines, step) => {
+    const found = [];
+    lines.forEach((line, i) => { if (line.includes(text)) found.push(i); });
+    if (found.length) hits.push({ step, lines: found });
+  });
+  return hits;
+}
+// The filter keeps a kernel named by it, or with it in its source or IR.
+const matchesFilter = (k, f) => k.search.includes(f) || codeHits(k, f).length > 0;
+
 function visibleRoots() {
   const f = filterText();
-  return f ? T.roots.filter(r => r.search.includes(f) || (r.children || []).some(c => c.search.includes(f))) : T.roots;
+  return f ? T.roots.filter(r => matchesFilter(r, f) || (r.children || []).some(c => matchesFilter(c, f))) : T.roots;
 }
 function visibleGroups(root) {
   const f = filterText(), groups = root.groups || [];
-  const matched = f ? groups.filter(g => g.members.some(c => c.search.includes(f))) : [];
+  const matched = f ? groups.filter(g => g.members.some(c => matchesFilter(c, f))) : [];
   return matched.length ? groups.filter(g => matched.includes(g) || g.members.includes(kernel())) : groups;
 }
 // What [ ] and the arrows walk: the roots in sidebar order, with the selected
@@ -1034,6 +1060,14 @@ function renderSidebar() {
       k.path ? h('div', { class: 'ksub', text: k.path }) : null,
       k.where ? h('div', { class: 'ksub mono', text: k.where }) : null,
       h('div', { class: 'ksub', text: sub.join(' · ') })));
+    // Where the filter's text is in this kernel's source and IR, and in its
+    // stages': each a link to the step, which marks the lines.
+    const f = filterText(), found = f ? [k, ...(k.children || [])].flatMap(c => codeHits(c, f).map(hit => ({ c, ...hit }))) : [];
+    if (found.length) item.append(h('div', { class: 'khits' }, found.slice(0, 6).map(hit =>
+      h('button', { class: 'link', title: 'Open this step at the lines found',
+        text: `${hit.c === k ? '' : hit.c.title + ' · '}${hit.c.steps[hit.step].name}: ${plural(hit.lines.length, 'line')}`,
+        onclick: () => selectKernel(hit.c.index, hit.step) })),
+      found.length > 6 ? h('span', { class: 'muted', text: `and ${found.length - 6} more steps` }) : null));
     if (active && open) item.append(stepList(k));
     if (open && k.groups) item.append(groupList(k, visibleGroups(k)));
     list.append(item);
@@ -1746,6 +1780,7 @@ function renderLinear(k, st, view) {
   const code = k.steps.find(x => x.kind === 'code');
   const bindings = code ? code.bindings : [];
   const box = h('div', { class: 'listing lin', tabindex: 0 });
+  const found = new Set((codeHits(k, filterText()).find(hit => hit.step === k.steps.indexOf(st)) || { lines: [] }).lines);
   const rows = new Map(), users = new Map();
   const lineById = new Map(st.lines.map(l => [l.id, l]));
   for (const line of st.lines) for (const s of line.src) (users.get(s) || users.set(s, []).get(s)).push(line.id);
@@ -1779,10 +1814,11 @@ function renderLinear(k, st, view) {
       const b = bindings[Number(line.arg)];
       if (b) body.append(h('span', { class: 'note', text: `  // ${globalName(b)}${b.role === 'input' ? ' input' : ''} ${shapeText(b.shape)}` }));
     }
-    const row = h('div', { class: 'row', 'data-id': line.id }, h('span', { class: 'ln', text: i }), body);
+    const row = h('div', { class: found.has(i) ? 'row hit' : 'row', 'data-id': line.id }, h('span', { class: 'ln', text: i }), body);
     rows.set(line.id, row);
     box.append(row);
   });
+  showFirstHit(box);
   let lit = [];
   const clear = () => { for (const r of lit) r.classList.remove('is-src', 'is-use'); lit = []; };
   box.addEventListener('mouseover', e => {
@@ -1862,8 +1898,16 @@ function renderCode(k, st, view) {
   const box = h('div', { class: 'listing' });
   const state = { comment: false };
   const lines = st.source.replace(/\n$/, '').split('\n');
-  lines.forEach((line, i) => box.append(h('div', { class: 'row' }, h('span', { class: 'ln', text: i + 1 }), h('span', {}, highlightLine(line, st.lang, state)))));
+  const hits = new Set((codeHits(k, filterText()).find(hit => hit.step === k.steps.indexOf(st)) || { lines: [] }).lines);
+  lines.forEach((line, i) => box.append(h('div', { class: hits.has(i) ? 'row hit' : 'row' }, h('span', { class: 'ln', text: i + 1 }), h('span', {}, highlightLine(line, st.lang, state)))));
   view.append(box);
+  showFirstHit(box);
+}
+
+// Brings the first line the filter found into view.
+function showFirstHit(box) {
+  const first = box.querySelector('.row.hit');
+  if (first) requestAnimationFrame(() => first.scrollIntoView({ block: 'center' }));
 }
 
 // ---------------------------------------------------------------- details
@@ -3241,7 +3285,13 @@ $('#compare-file').addEventListener('change', e => { if (e.target.files[0]) comp
 $('#metrics-scale').addEventListener('click', () => { metrics.log = !metrics.log; renderMetrics(); });
 for (const view of ['hotspots', 'timeline'])
   $('#view-' + view).addEventListener('click', () => { prof.view = view; hideTip(); renderProfiler(); writeHash(); });
-$('#filter').addEventListener('input', e => { S.filter = e.target.value; renderSidebar(); });
+$('#filter').addEventListener('input', e => {
+  S.filter = e.target.value;
+  renderSidebar();
+  // The source or IR on screen marks the lines found as the text changes.
+  const st = step();
+  if (S.tab === 'kernels' && st && (st.kind === 'code' || st.kind === 'linear')) renderStep();
+});
 $('#file').addEventListener('change', e => { if (e.target.files[0]) openFile(e.target.files[0]); e.target.value = ''; });
 $('#download').addEventListener('click', downloadViewer);
 $('#theme').addEventListener('click', () => {

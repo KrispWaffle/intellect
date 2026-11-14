@@ -336,6 +336,14 @@ stages, and the view keeps showing the selected step. Click it again, or move
 to another step, to reopen it. With one of its stages selected, the first
 click returns to the entry's own steps.
 
+The filter above the kernel list searches more than names. It keeps a kernel
+whose title, scope, backend, shape, source location or ID has the text, and,
+from two characters on, any kernel with the text in its generated source or
+linearized IR, in any case. Such a kernel lists where: `C source: 3 lines`,
+and the same for its stages. Click that to open the step with the lines
+marked and the first one in view. With a source or IR step open, the marks
+follow the text as you type.
+
 Beside each graph, the side panel lists **the graph as code**: a line per
 node, sources before users, such as `%8 = MATMUL(%0, %1)  // [2,2]`, with the
 names the diagram shows. Click a line to select its node in the diagram. On a
