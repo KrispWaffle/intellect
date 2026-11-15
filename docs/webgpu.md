@@ -253,7 +253,9 @@ into a folder:
 
 `runtime_inputs` names the inputs a page sets on each run, such as token ids.
 Every other input is stored as float16 unless a finite value would overflow
-float16 or an integer value would change; those inputs stay float32. An input
+float16, an integer value would change, or a value would round by more than
+2^-11 of the input's largest magnitude, as an epsilon of `1e-8` alone would
+round to 0; those inputs stay float32. An input
 whose values are all +0 is not stored, since a new WebGPU buffer starts
 zeroed. The runtime widens float16 back to float32 when it loads.
 

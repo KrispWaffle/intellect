@@ -2,6 +2,7 @@
 #include "backends/webgpu/render.hpp"
 #include "support/check.hpp"
 #include "support/json.hpp"
+#include <algorithm>
 #include <bit>
 #include <cmath>
 #include <cstdint>
@@ -130,6 +131,23 @@ int main() {
         check(v[0] == 4097.0f || v[0] == 1e5f, "float32 values are exact");
       }
     }
+
+    auto eps = tensor({1}, {1e-8f}), small = tensor({2}, {3e-6f, -1e-6f}), mixed = tensor({2}, {0.5f, 1e-8f});
+    auto v = zeros({2});
+    export_webgpu(generate(v / (sqrt(v) + eps) + small + mixed, {genType::WGSL, "small"}), dir, {{"v", v}});
+    const auto small_meta = json::parse(read(dir / "small.json"));
+    const auto small_tensors = parse_safetensors(read(dir / "small.safetensors"));
+    std::map<std::vector<float>, std::string> stored_as;
+    for (const auto &b : member(small_meta, "buffers").items)
+      if (const auto *weight = b.find("weight"))
+        stored_as[small_tensors.values(weight->text)] = member(member(small_tensors.header, weight->text), "dtype").text;
+    check(stored_as.size() == 3, "three small-value weights");
+    check(stored_as.count({1e-8f}) && stored_as.at({1e-8f}) == "F32", "an epsilon float16 would make 0 keeps float32");
+    check(stored_as.count({3e-6f, -1e-6f}) && stored_as.at({3e-6f, -1e-6f}) == "F32",
+          "values below float16's normal range keep float32");
+    check(stored_as.size() == 3 && std::any_of(stored_as.begin(), stored_as.end(), [](const auto &entry) {
+            return entry.second == "F16" && entry.first.size() == 2 && entry.first[0] == 0.5f && entry.first[1] == 0.0f;
+          }), "a tiny value beside a large one rounds as float16 rounds the large one");
 
     rejects<std::invalid_argument>([&] { export_webgpu(generate(out, {genType::C}), dir); }, "a C kernel");
     rejects<std::invalid_argument>([&] { export_webgpu(kernel, dir, {{"x", zeros({8})}}); },

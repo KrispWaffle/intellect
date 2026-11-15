@@ -45,11 +45,19 @@ float from_half(std::uint16_t half) {
   return sign * std::ldexp(static_cast<float>(fraction + 1024), exponent - 25);
 }
 
+// float16 rounds a normal value by at most 2^-11 of itself, but a value
+// below 2^-14 by up to 2^-25 absolute, so an epsilon of 1e-8 becomes 0.
+// Values may round only as far as the tensor's largest one could.
 bool fits_half(std::span<const float> values) {
+  float largest = 0;
+  for (float v : values)
+    if (std::isfinite(v)) largest = std::max(largest, std::fabs(v));
+  if (largest >= 65520.0f) return false;
   for (float v : values) {
     if (!std::isfinite(v)) continue;
-    if (std::fabs(v) >= 65520.0f) return false;
-    if (v == std::trunc(v) && from_half(to_half(v)) != v) return false;
+    const float rounded = from_half(to_half(v));
+    if (v == std::trunc(v) && rounded != v) return false;
+    if (std::fabs(rounded - v) > largest * 0x1p-11f) return false;
   }
   return true;
 }
