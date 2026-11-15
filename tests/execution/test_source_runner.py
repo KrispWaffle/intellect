@@ -188,6 +188,11 @@ def main():
                            'int main() { for (auto v : early.run()) std::cout << v << " "; }\n')
         run(program, output="2 4 6")
         assert run("emit", program).stdout.count("// Captured kernel") == 1
+        # Configuration macros at the top of the file must precede every standard header.
+        program.write_text('#define _GLIBCXX_DEBUG\n#define _USE_MATH_DEFINES\n'
+                           '#include <cmath>\n#include <cstdio>\n#include <vector>\n'
+                           'int main() { std::vector<double> v{M_PI}; std::printf("%.2f\\n", v.at(0)); }\n')
+        run(program, output="3.14")
 
         fixture = Path(__file__).resolve().parent
         lifecycle = fixture / "source_capture_lifecycle.cpp"
