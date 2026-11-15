@@ -108,10 +108,9 @@ Zen 4 runs multiplies and adds on separate pipes, so splitting them costs no
 throughput, while FMA's latency is 4 cycles to an add's 3 (AMD's published
 latencies). One more cycle per k step predicts 1.14x the time at 256^3 on one
 thread; it measured 1.125. That is also why GCC's own tuning avoids these
-chains. LLVM's matmul is not bound by the chain: it runs 6 to 8 times slower
-than C at 16 threads, because LLVM kernels run whole on the calling thread.
-FMA left it within 1.5%; what limits its single-threaded loop was not
-measured.
+chains. LLVM's matmul runs 6 to 8 times slower than C at 16 threads, because
+LLVM kernels run whole on the calling thread. FMA left it within 1.5%; what
+limits its loop was not measured.
 
 ## `-march=native` on its own
 
