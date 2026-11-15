@@ -8,6 +8,7 @@
 #include <cstdlib>
 #include <filesystem>
 #include <fstream>
+#include <iterator>
 #include <iostream>
 #include <optional>
 
@@ -100,8 +101,8 @@ void switch_spelling() {
 
 // WGSL stages have no moves, so the switch leaves WebGPU kernels and programs
 // as generated, without compiling or measuring anything.
-void webgpu_is_not_searched() {
-  search_with(fs::temp_directory_path() / "intellect-compile-search-wgsl");
+void webgpu_is_not_searched(const fs::path &cache) {
+  search_with(cache);
   const Searches searches;
   nn::manual_seed(7);
   auto x = uniform({16, 32}), w = uniform({32, 32}), b = uniform({32});
@@ -116,6 +117,12 @@ void webgpu_is_not_searched() {
   for (size_t i = 0; i < program.stages.size(); ++i)
     check(program.stages[i].kernel.source == before.stages[i].kernel.source, "a WGSL program is not searched");
   check(searches.since().searched == 0, "nothing on WebGPU counts as searched");
+  auto f = jit([w, b](const TensorList &in) { return layer(in, w, b); }, Device::webgpu(0));
+  try {
+    f.compile({{16, 32}});
+  } catch (const std::exception &) {
+  }
+  check(f.traces() == 1, "compile(shapes) of a WebGPU function traces at once with the switch on");
   set_compile_search(std::nullopt);
 }
 
@@ -308,6 +315,83 @@ void broken_plans_in_a_program(const JitOptions &cc) {
 #endif
 }
 
+// A Kernel::compile of several stages is searched a stage at a time, so each
+// stage counts as a search of its own, and the stages' selections are checked
+// together once more. A compiler that breaks every module holding a second
+// stage and unrolled lanes, as only the kernel of several moved stages does,
+// makes that check fail: the requested kernel is compiled instead.
+void staged_expression(const JitOptions &cc, const fs::path &work) {
+  nn::manual_seed(19);
+  auto a = uniform({128, 128}), b = uniform({128, 128}), bias = uniform({128});
+  auto expression = sum(relu(matmul(a, b) + bias), {1});
+  CompileOptions options = baseline(Device::cpu());
+  options.native = cc;
+  options.native.compile_cache_directory.clear();
+  set_compile_search(std::nullopt);
+  const Kernel plain = Kernel::compile(expression, options);
+  const auto reference = run_poisoned(plain, "staged");
+  check(plain.generated().plan.stages.size() >= 2, "the expression is a kernel of several stages");
+
+  search_with(work / "staged-cache");
+  const Searches searches;
+  const Kernel found = Kernel::compile(expression, options);
+  const auto first = searches.since();
+  const std::string lanes = "(long long)";
+  check(first.searched >= 2 && first.measured > 2 && searched(found.generated().plan) &&
+            found.generated().source.find(lanes) != std::string::npos,
+        "a kernel of several stages is searched a stage at a time and takes their lanes");
+  check(same_bits(run_poisoned(found, "staged searched"), reference), "and keeps every bit");
+  const Searches again;
+  const Kernel cached = Kernel::compile(expression, options);
+  const auto hits = again.since();
+  check(cached.generated().source == found.generated().source && hits.cache_hits == hits.searched &&
+            hits.searched == first.searched && hits.measured == 0,
+        "the same kernel again finds every stage in the cache");
+
+#ifndef _WIN32
+  const fs::path dir = work / "breaking-kernels";
+  fs::remove_all(dir);
+  fs::create_directories(dir);
+  const fs::path compiler = dir / "cc";
+  std::ofstream(compiler) << "#!/bin/sh\nfor a in \"$@\"; do case \"$a\" in *.c) grep -qF '_stage_1(' \"$a\" && "
+                          << "grep -qF '" << lanes << "' \"$a\" && sed -i 's/output\\[/if (0) output[/g' \"$a\";; "
+                          << "esac; done\nexec '" << cc.compiler.string() << "' \"$@\"\n";
+  fs::permissions(compiler, fs::perms::owner_all);
+  CompileOptions breaking = options;
+  breaking.native.compiler = compiler;
+  search_with(work / "staged-broken-cache");
+  const Kernel kept = Kernel::compile(expression, breaking);
+  check(kept.generated().source == plain.generated().source &&
+            same_bits(run_poisoned(kept, "staged kept"), reference),
+        "stages whose kernel together writes nothing are not selected");
+  fs::remove_all(dir);
+#endif
+  set_compile_search(std::nullopt);
+}
+
+// The kernel the search selects keeps the trace of the kernel generate() gave.
+void traced(const JitOptions &cc, const fs::path &work) {
+  nn::manual_seed(23);
+  auto a = uniform({128, 128}), b = uniform({128, 128});
+  CompileOptions options = baseline(Device::cpu());
+  options.native = cc;
+  viz::clear();
+  viz::enable();
+  search_with(work / "traced-cache");
+  const Kernel found = Kernel::compile(matmul(a, b), options);
+  found.run();
+  const fs::path trace = work / "trace.json";
+  viz::save(trace);
+  viz::enable(false);
+  viz::clear();
+  std::ifstream in(trace);
+  const std::string json((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
+  check(searched(found.generated().plan) && found.generated().viz_id != 0 &&
+            json.find("compiled without a generate() trace") == std::string::npos,
+        "a searched kernel keeps its generate() trace");
+  set_compile_search(std::nullopt);
+}
+
 void native(const JitOptions &cc, const JitOptions &clang) {
   // One thread, so that each kernel takes long enough for its plans' times to
   // tell them apart on a busy machine.
@@ -318,6 +402,8 @@ void native(const JitOptions &cc, const JitOptions &clang) {
   jit_function(c, 128, cc.work_root / "jit-c", "C");
   training(c, cc.work_root / "training-c", "C", true);
   broken_plans_in_a_program(cc);
+  staged_expression(cc, cc.work_root);
+  traced(cc, cc.work_root);
   if (clang.compiler.empty())
     return;
   CompileOptions llvm = Device::cpu();
@@ -385,8 +471,9 @@ int main(int argc, char **argv) {
       fs::create_directories(cc.work_root);
       native(cc, clang);
     } else {
+      check(!cc.work_root.empty(), "plan mode requires --work-root");
       switch_spelling();
-      webgpu_is_not_searched();
+      webgpu_is_not_searched(cc.work_root / "wgsl");
     }
     std::cout << "Compile search: " << checks << " checks passed\n";
     return 0;

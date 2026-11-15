@@ -718,7 +718,11 @@ ScheduleSearch search_schedule(GeneratedKernel requested, const CompileOptions &
   const auto expired = [deadline] { return deadline && Clock::now() >= *deadline; };
   Bench bench(requested, options, expired, search.compile_timeout);
   const auto selected = [&](const KernelPlan &plan) {
-    return same_schedules(plan, requested.plan) ? requested : bench.render(plan);
+    if (same_schedules(plan, requested.plan))
+      return requested;
+    GeneratedKernel kernel = bench.render(plan);
+    kernel.viz_id = requested.viz_id;
+    return kernel;
   };
 
   const auto key = search.cache_directory.empty() ? std::nullopt
@@ -823,11 +827,60 @@ CompileSearchTally compile_search_tally() {
 }
 
 namespace schedule_search_detail {
+// A kernel of several stages is searched a stage at a time, as a program's
+// stages are: a whole-kernel trial would recompile and time every stage for
+// one stage's move, and a microsecond stage's gain would vanish in the time
+// of the rest. The stages' selections are then checked together, once,
+// against the requested kernel.
+GeneratedKernel search_stages(GeneratedKernel kernel, program_detail::ProgramPlan &stages,
+                              CompileOptions trial, const ScheduleSearchOptions &search) {
+  search_program(stages, trial, search);
+  const SumOrder sums = sum_order(kernel.schedule, kernel.backend);
+  KernelPlan plan = kernel.plan;
+  for (size_t s = 0; s < plan.stages.size(); ++s) {
+    const StageSchedule &chosen = stages.stages[s].kernel.plan.stages[0].schedule;
+    if (chosen == plan.stages[s].schedule)
+      continue;
+    KernelPlan moved = plan;
+    moved.stages[s].schedule = chosen;
+    moved.stages[s].reason = "schedule search";
+    try {
+      validate_plan(moved, kernel.backend, sums);
+      plan = std::move(moved);
+    } catch (const std::invalid_argument &) {
+    }
+  }
+  if (same_schedules(plan, kernel.plan))
+    return kernel;
+  QuietCapture quiet;
+  Bench bench(kernel, trial, [] { return false; }, search.compile_timeout);
+  const auto times = bench.measure({kernel.plan, plan});
+  if (times.size() != 2 || !times[1])
+    return kernel;
+  GeneratedKernel selected = bench.render(plan);
+  selected.viz_id = kernel.viz_id;
+  return selected;
+}
+
 GeneratedKernel search_compiled(GeneratedKernel kernel, CompileOptions &options,
                                 const ScheduleSearchOptions &search) {
   if (kernel.backend == Backend::WGSL)
     return kernel;
   const CompileOptions trial = trial_options(options, kernel.backend);
+  if (kernel.plan.stages.size() > 1) {
+    GenerateOptions generate;
+    generate.backend = kernel.backend;
+    generate.kernel_name = kernel.kernel_name;
+    generate.x86_abi = kernel.x86_abi;
+    generate.schedule = kernel.schedule;
+    std::optional<program_detail::ProgramPlan> stages;
+    try {
+      stages = program_detail::kernel_program(kernel.plan, generate);
+    } catch (const std::exception &) {
+    }
+    if (stages)
+      return search_stages(std::move(kernel), *stages, trial, search);
+  }
   ScheduleSearch found = search_schedule(std::move(kernel), trial, search);
   count(found);
   return std::move(found.kernel);

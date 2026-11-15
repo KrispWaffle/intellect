@@ -3,6 +3,7 @@
 #include "compiler/schedule_internal.hpp"
 #include "render/cstyle.hpp"
 #include "viz/trace.hpp"
+#include <functional>
 #include <stdexcept>
 #include <string>
 #include <unordered_map>
@@ -75,6 +76,45 @@ std::string program_stage_name(const std::string &prefix, size_t k,
     throw std::logic_error("program partition did not produce one ordinary stage");
   return stage_name(prefix, k) + '_' + stage_summary(local.stages[0]);
 }
+
+// One stage per root, in order; each reads the earlier roots through
+// placeholders. adjust may change a root's one-stage plan before it renders.
+void append_stages(ProgramPlan &result, const std::vector<IOpPtr> &roots,
+                   std::unordered_map<const Tensor *, ValueId> &inputs,
+                   std::unordered_map<const IOp *, ValueId> &values,
+                   const GenerateOptions &options,
+                   const std::function<void(size_t, StagePlan &)> &adjust = {}) {
+  std::unordered_map<const IOp *, IOpPtr> materialized;
+  for (const auto &root : roots) {
+    auto cut = cut_stage(root, materialized);
+    auto local = plan_stages(cut, options.backend, options.schedule);
+    GenerateOptions stage_options = options;
+    stage_options.kernel_name =
+        program_stage_name(options.kernel_name, result.stages.size(), local);
+    if (adjust) {
+      adjust(result.stages.size(), local.stages[0]);
+      validate_plan(local, options.backend, sum_order(options.schedule, options.backend));
+    }
+    auto kernel = kernel_detail::render_plan(std::move(local), stage_options);
+    const ValueId destination = result.values.size();
+    result.values.push_back({root->shape, {}});
+    values.emplace(root.get(), destination);
+    ProgramStage stage{std::move(kernel), {}};
+    for (const auto &binding : stage.kernel.bindings) {
+      if (binding.role == BufferRole::Input)
+        stage.binding_values.push_back(inputs.at(binding.input.get()));
+      else if (binding.role == BufferRole::Output)
+        stage.binding_values.push_back(destination);
+      else
+        stage.binding_values.push_back(no_value);
+    }
+    result.stages.push_back(std::move(stage));
+
+    auto array = materialization(root->shape);
+    inputs.emplace(array->tensor.get(), destination);
+    materialized.emplace(root.get(), std::move(array));
+  }
+}
 }
 
 std::string stage_summary(const StagePlan &stage) {
@@ -124,7 +164,6 @@ ProgramPlan plan_program(const std::vector<std::shared_ptr<Tensor>> &outputs,
   ProgramPlan result;
   std::unordered_map<const IOp *, ValueId> values;
   std::unordered_map<const Tensor *, ValueId> inputs;
-  std::unordered_map<const IOp *, IOpPtr> materialized;
   for (const auto &node : order) {
     if (node->op != Op::ARRAY)
       continue;
@@ -136,34 +175,38 @@ ProgramPlan plan_program(const std::vector<std::shared_ptr<Tensor>> &outputs,
     values.emplace(node.get(), entry->second);
   }
 
-  for (const auto &root : stages) {
-    auto cut = cut_stage(root, materialized);
-    auto local = plan_stages(cut, options.backend, options.schedule);
-    GenerateOptions stage_options = options;
-    stage_options.kernel_name =
-        program_stage_name(options.kernel_name, result.stages.size(), local);
-    auto kernel = kernel_detail::render_plan(std::move(local), stage_options);
-    const ValueId destination = result.values.size();
-    result.values.push_back({root->shape, {}});
-    values.emplace(root.get(), destination);
-    ProgramStage stage{std::move(kernel), {}};
-    for (const auto &binding : stage.kernel.bindings) {
-      if (binding.role == BufferRole::Input)
-        stage.binding_values.push_back(inputs.at(binding.input.get()));
-      else if (binding.role == BufferRole::Output)
-        stage.binding_values.push_back(destination);
-      else
-        stage.binding_values.push_back(no_value);
-    }
-    result.stages.push_back(std::move(stage));
-
-    auto array = materialization(root->shape);
-    inputs.emplace(array->tensor.get(), destination);
-    materialized.emplace(root.get(), std::move(array));
-  }
+  append_stages(result, stages, inputs, values, options);
   for (const auto &root : roots)
     result.results.push_back(values.at(root.get()));
   trace.finish(result);
+  return result;
+}
+
+ProgramPlan kernel_program(const KernelPlan &kernel, const GenerateOptions &options) {
+  ProgramPlan result;
+  std::unordered_map<const Tensor *, ValueId> inputs;
+  std::unordered_map<const IOp *, ValueId> values;
+  for (const auto &spec : kernel.buffer_specs)
+    if (spec.role == BufferRole::Input) {
+      auto [entry, fresh] = inputs.emplace(spec.source->tensor.get(), result.values.size());
+      if (fresh)
+        result.values.push_back({spec.shape, spec.source->tensor});
+    }
+  std::vector<IOpPtr> roots;
+  for (const auto &stage : kernel.stages)
+    roots.push_back(stage.value);
+  append_stages(result, roots, inputs, values, options, [&](size_t s, StagePlan &local) {
+    const StagePlan &own = kernel.stages[s];
+    const auto same = [](const IOpPtr &a, const IOpPtr &b) {
+      return !a == !b && (!a || (a->op == b->op && a->shape == b->shape));
+    };
+    if (!same(local.compute, own.compute) || !same(local.value, own.value))
+      throw std::invalid_argument("kernel stage " + std::to_string(s) +
+                                  " is another stage on its own");
+    local.schedule = own.schedule;
+    local.reason = own.reason;
+  });
+  result.results.push_back(values.at(kernel.stages.back().value.get()));
   return result;
 }
 

@@ -3207,8 +3207,11 @@ compile throw `std::invalid_argument`. A call to `set_compile_search` takes prec
 `BEAM`, and `compile_search()` returns the setting in force. While it is on:
 
 - `Kernel::compile` of an expression searches the kernel `generate` gives it
-  and compiles the selection. A requested `options.cuda.tune` then tunes the
-  selected kernel as before.
+  and compiles the selection. A kernel of several stages is searched a stage
+  at a time, as a program is (below), and the kernel with the stages'
+  selections must then pass the same two poisoned runs against the requested
+  kernel, or the requested kernel is compiled. A requested `options.cuda.tune`
+  then tunes the selected kernel as before.
 - A `jit()` function searches when it traces for a call, with the placeholders
   of the trace holding that call's inputs, so the search checks and times its
   plans on real values, and `fn` sees those values instead of zeros. A
@@ -3216,14 +3219,16 @@ compile throw `std::invalid_argument`. A call to `set_compile_search` takes prec
   program; one that compiles a kernel per output (LLVM, assembly) searches
   each kernel. `compile(shapes)` of a function that takes inputs does nothing
   while the switch is on, since there is no call to take values from; the
-  first call traces and searches.
+  first call traces and searches. A WebGPU function traces and compiles as it
+  does with the switch off.
 - `Optimizer::compile` and `nn::compile_resident` take no inputs, so they
   search when they compile, on the parameters, data and optimizer state they
   read then. They search programs on C and CUDA and a kernel per output on
   LLVM; `compile_resident` takes no LLVM.
 - WebGPU kernels and programs are not searched: WGSL stages have no moves.
 
-A program's stage is searched as a kernel of its own, with the
+A program's stage, or a stage of a kernel of several, is searched as a kernel
+of its own, with the
 [checks](#search-checks-and-timing) of any other kernel, on the values its
 inputs hold: the program's inputs, and the results of the stages before it.
 Those results are computed by running the earlier stages as kernels of their

@@ -362,14 +362,18 @@ that the helpers reject bad registrations and set the documented properties.
   generated. The native and CUDA runs compile with the switch off and on:
   `Kernel::compile` of an expression, a `jit()` function, an
   `Optimizer::compile` step and, on C and CUDA, a resident step. Off, nothing
-  is searched and the generated source is the plan's own; on, each searches,
+  is searched and the generated source is the plan's own; on, each searches
+  (a kernel of several stages a stage at a time),
   selects another plan for the expression and the function, and gives every
   bit the switch-off run gives, for each loss and parameter of three
   `Baseline` training steps. `compile(shapes)` waits for a call, and the same
   function or expression compiled again finds every kernel in the cache and
   measures nothing. A compiler that breaks every C module with unrolled lanes,
   so that those plans write nothing or another result, must leave the
-  program's selection without them and its output unchanged.
+  program's selection without them and its output unchanged; one that breaks
+  only a kernel of several stages with lanes must leave the requested kernel.
+  A searched kernel keeps its `generate()` trace, and `compile(shapes)` of a
+  WebGPU function traces at once.
 - `schedule.plan`, `schedule.native`: kernel plans, and forced CPU blocks and
   output lanes through the native JIT with input rebinding and source mutants. A
   laned C stage must hold one accumulator and one store per lane, and the

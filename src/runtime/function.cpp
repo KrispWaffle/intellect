@@ -87,11 +87,18 @@ struct CompiledFunction::Impl {
   size_t traces = 0;
   std::uint64_t clock = 0;
 
+  // WGSL kernels have no moves, so a WebGPU function is never searched.
+  bool searched() const {
+    const Device device = options.compile.device.value_or(Device::cpu());
+    return options.compile.backend.value_or(default_backend(device)) != Backend::WGSL &&
+           compile_search();
+  }
+
   // With the compile search on, a trace for a call fills the placeholders with
   // that call's inputs: the search checks and times each plan on them.
   Plan trace(std::vector<std::vector<int>> shapes, const TensorList *call = nullptr) {
     viz::Scope scope("jit trace");
-    const bool call_values = call && compile_search();
+    const bool call_values = call && searched();
     TensorList placeholders;
     for (size_t i = 0; i < shapes.size(); ++i) {
       const auto values =
@@ -501,7 +508,7 @@ void CompiledFunction::compile(const std::vector<std::vector<int>> &input_shapes
   source_capture::Site site(where);
   auto &self = checked();
   // The compile search needs the values of a call to check and time plans on.
-  if (!input_shapes.empty() && compile_search())
+  if (!input_shapes.empty() && self.searched())
     return;
   self.plan_for(input_shapes);
 }
