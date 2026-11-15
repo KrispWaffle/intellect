@@ -377,7 +377,7 @@ StageSchedule cpu_reduction(const StagePlan &stage, const Stored &stored, std::s
 
 constexpr std::uint64_t cpu_narrow_lanes_min_k = 32;
 
-StageSchedule cpu_matmul(const StagePlan &stage, std::string &reason) {
+StageSchedule cpu_matmul(const StagePlan &stage, genType backend, std::string &reason) {
   if (const char *why = no_matmul_nest(stage))
     return scalar(reason, why);
   const Matmul mm(*stage.compute);
@@ -385,7 +385,13 @@ StageSchedule cpu_matmul(const StagePlan &stage, std::string &reason) {
   if (lanes == 4 && (mm.k < cpu_narrow_lanes_min_k || mm.batches * mm.m * mm.n < 4))
     return scalar(reason, "matmul too small for 4 CPU lanes");
   reason = "CPU matmul output block";
-  return unroll_flat(lanes);
+  StagePlan laned = stage;
+  laned.schedule = unroll_flat(lanes);
+  // Two rows share each load of the right operand. GCC ran them faster on
+  // every such C shape measured; clang lost on most LLVM ones (#95).
+  if (backend == genType::C && lanes >= 8 && std::uint64_t(lanes) < mm.n && mm.m % 2 == 0)
+    return unroll_axis(laned, static_cast<int>(stage.value->shape.size()) - 2, 2);
+  return laned.schedule;
 }
 
 std::optional<StageSchedule> wgsl_matmul(const StagePlan &stage) {
@@ -425,7 +431,7 @@ StageSchedule default_recipe(const StagePlan &stage, genType backend, const Stor
     if (backend == genType::CUDA)
       return cuda_matmul(stage, stored, reason);
     if (cpu)
-      return cpu_matmul(stage, reason);
+      return cpu_matmul(stage, backend, reason);
     if (backend == genType::ASM)
       return scalar(reason, "scalar backend");
     if (auto block = wgsl_matmul(stage)) {

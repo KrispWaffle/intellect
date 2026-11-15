@@ -184,7 +184,7 @@ why a stage has its schedule:
 | `strict 16x16x16 matmul reads a transposed operand in place` | ordinary 2D with M, N >= 32, tiled to read a transpose in place |
 | `strict 64x64x16 register-tiled matmul reads a transposed operand in place` | the same, with at least 24 tiles of 64x64 outputs |
 | `matmul too small for 4 CPU lanes` | a C or LLVM matmul whose N 8 does not divide, with K below 32 or fewer than 4 outputs |
-| `CPU matmul output block` | a C or LLVM [output block](#cpu-matmul-selection) of 4 to 32 lanes, selected automatically: `unroll(0,N)` |
+| `CPU matmul output block` | a C or LLVM [output block](#cpu-matmul-selection) of 4 to 32 lanes, selected automatically: `unroll(0,N)`, on C also in two rows, `unroll(0,N)+split(0,M)+unroll(0,2)` |
 | `split CPU sum` | a C or LLVM [split sum](#cpu-split-sums): `group(1,8)`, `group(1,16)` from 128 terms, `group(1,32)` from 1,024 |
 | `CPU output lanes` | a C or LLVM sum in [output lanes](#cpu-output-lanes): an `unroll` |
 | `WGSL output block` | a WebGPU matmul or sum of a product in [output blocks](webgpu.md#output-blocks): one or two `unroll`s |
@@ -713,7 +713,7 @@ a nonempty output and K of at least 1. On C and LLVM:
 
 | # | Condition | Transformations | Measured in |
 |---|---|---|---|
-| 1 | 8 divides N | `{Unroll, 0, L}`, L the widest of 32, 16 and 8 that divides N | [CPU matmul selection](#cpu-matmul-selection) |
+| 1 | 8 divides N | `{Unroll, 0, L}`, L the widest of 32, 16 and 8 that divides N; on C, where L is below N and 2 divides M, those lanes in two rows: `unroll_axis` of 2 along M after them | [CPU matmul selection](#cpu-matmul-selection) |
 | 2 | K of 32 or more, and 4 or more outputs | `{Unroll, 0, 4}` | [CPU matmul selection](#cpu-matmul-selection) |
 
 A CUDA reduction:
@@ -1401,7 +1401,10 @@ K and N of one of its matrices ([batched CPU blocks](#batched-cpu-blocks)):
 
 - Where 8 divides N, the block has the widest of 32, 16 and 8 lanes that
   divides N. Its lanes lie along one output row, share that row's element of
-  the left operand and read neighboring elements of the right one.
+  the left operand and read neighboring elements of the right one. On C,
+  where those lanes are fewer than N and 2 divides M, the block takes them in
+  two rows, which share each element of the right operand they read
+  ([lanes in two rows](#lanes-in-two-rows)).
 - Elsewhere it has 4 lanes, from K = 32 (`cpu_narrow_lanes_min_k`) and 4
   outputs: a group of 4 may cross into the next row, where each lane reads its
   own operands, and a [tail](#loop-transformations) computes the outputs left
@@ -1484,6 +1487,22 @@ same source fastest, half the lanes costing a median 1.19 times. A plan
 cannot depend on the compiler that will run it, so `Default` keeps the rule.
 The times and scores are in
 [benchmarks/2026-11-14-cpu-matmul-lanes](https://github.com/KrispWaffle/intellect/tree/main/benchmarks/2026-11-14-cpu-matmul-lanes).
+
+### Lanes in two rows
+
+The schedule search of #93 found C's and LLVM's 512^3 matmuls faster with 2
+more lanes along a column after the 32 lanes of a row,
+`unroll(0,32)+split(0,16)+unroll(0,2)`. The i7-12700 sweep above timed that
+move, `unroll_axis` of 2 along M after the rule's lanes, on every shape: on
+the 105 per backend whose lanes are 8 or more and fewer than N, with M even,
+it took 0.63 to 0.99 of the lanes' time on C (median 0.96, none slower), and
+0.65 to 1.60 on LLVM (median 1.16, 93 slower by more than 3%). The Ryzen 7
+7800X3D sweep timed the same move on 5 of those C shapes, 2 rows of 8 lanes
+against 8 lanes, at 0.73 to 0.79, and its search found 0.84 on C's 512^3; on
+LLVM it timed 0.81 to 0.88 and 0.95. So `Default` takes the two rows on C,
+where both machines ran them faster, and not on LLVM, where clang 18 lost on
+most shapes. Results keep `Baseline`'s bits: each lane still adds its
+products in ascending K.
 
 ### Lanes against the block kernels
 

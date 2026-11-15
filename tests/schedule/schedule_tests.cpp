@@ -200,7 +200,8 @@ static void structure() {
   }
   for (auto backend : {genType::C, genType::LLVM}) {
     const auto plan = plan_stages(root, backend, ScheduleMode::Default);
-    check(plan.stages[0].schedule == cpu_block_schedule(32), "large CPU matmul selects 32 lanes");
+    check(plan.stages[0].schedule == cpu_matmul_lanes(plan.stages[0], backend, 32),
+          "large CPU matmul selects 32 lanes, on C in two rows");
   }
   check(plan_stages(root, genType::ASM, ScheduleMode::Default).stages[0].schedule == StageSchedule{},
         "ASM policy stays scalar");
@@ -635,7 +636,7 @@ static void cpu_matmul_policy() {
           const int width = mode == ScheduleMode::Baseline || !cpu ? 0 : s.width;
           const bool cuda_tile = backend == genType::CUDA && mode == ScheduleMode::Default &&
                                  cuda_tile_of(stage) != 0;
-          check((cuda_tile || stage.schedule == (width ? unroll_flat(width) : StageSchedule{})) &&
+          check((cuda_tile || stage.schedule == cpu_matmul_lanes(stage, backend, width)) &&
                     !stage.schedule.reduction_chunk,
                 tag + " lanes selection");
           check(!stage.reason.empty(), tag + " selection reason");
@@ -763,7 +764,7 @@ static void cpu_matmul_epilogue_policy() {
               const auto &mm = plan.stages.front();
               check(mm.compute && mm.compute->op == Op::MATMUL &&
                     (mm.compute == mm.value) == separate, tag + " matmul fusion choice");
-              check(mm.schedule == (width ? unroll_flat(width) : StageSchedule{}), tag + " matmul width");
+              check(mm.schedule == cpu_matmul_lanes(mm, backend, width), tag + " matmul width");
               if (separate)
                 check(plan.stages.back().value->op == Op::ADD && !plan.stages.back().compute &&
                       plan.stages.back().schedule.kind == ScheduleKind::Scalar, tag + " separate add");
@@ -1610,7 +1611,8 @@ static void native_cpu_matmul(const JitOptions &cc, const JitOptions &clang) {
         std::string tag = c.name + " " + backend_label(backend) + (optimize ? " opt" : " noopt") +
                           " Default";
         check(generated.plan.stages.size() == 1 &&
-              generated.plan.stages[0].schedule == (width ? unroll_flat(width) : StageSchedule{}), tag + " automatic schedule");
+              generated.plan.stages[0].schedule == cpu_matmul_lanes(generated.plan.stages[0], backend, width),
+              tag + " automatic schedule");
         if (!compiled_sources.insert(generated.source).second) continue;
         for (size_t j = 0; j < inputs.size(); ++j)
           std::copy(c.inputs[j].values.begin(), c.inputs[j].values.end(), inputs[j]->values().begin());
@@ -1751,7 +1753,7 @@ static void native_cpu_matmul_epilogue(const JitOptions &cc, const JitOptions &c
                                   backend_label(backend);
           check(generated.plan.stages.size() == 1 &&
                 stage.compute && stage.compute->op == Op::MATMUL && stage.compute != stage.value &&
-                stage.schedule == (width ? cpu_block_schedule(width) : StageSchedule{}),
+                stage.schedule == cpu_matmul_lanes(stage, backend, width),
                 tag + " fused plan keeps its block");
           if (!compiled_sources.insert(generated.source).second) continue;
           auto mutated = generated;
