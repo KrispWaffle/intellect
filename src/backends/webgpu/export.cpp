@@ -47,7 +47,8 @@ float from_half(std::uint16_t half) {
 
 // float16 rounds a normal value by at most 2^-11 of itself, but a value
 // below 2^-14 by up to 2^-25 absolute, so an epsilon of 1e-8 becomes 0.
-// Values may round only as far as the tensor's largest one could.
+constexpr float half_relative_rounding = 0x1p-11f;
+
 bool fits_half(std::span<const float> values) {
   float largest = 0;
   for (float v : values)
@@ -57,7 +58,7 @@ bool fits_half(std::span<const float> values) {
     if (!std::isfinite(v)) continue;
     const float rounded = from_half(to_half(v));
     if (v == std::trunc(v) && rounded != v) return false;
-    if (std::fabs(rounded - v) > largest * 0x1p-11f) return false;
+    if (std::fabs(rounded - v) > largest * half_relative_rounding) return false;
   }
   return true;
 }

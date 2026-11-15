@@ -359,8 +359,6 @@ void pool_plans() {
   auto x = full({2, 3, 16, 16}, 0.5f);
   for (int k : {3, 7}) {
     auto max = nn::max_pool2d(x, k, 1, k / 2), avg = nn::avg_pool2d(x, k, 1, k / 2);
-    // The max_pool2d backward's last stage adds k * k stored terms; WGSL
-    // splits it so each stage binds at most 8 buffers.
     const std::tuple<const char *, TensorPtr, size_t, size_t> roots[] = {
         {"max_pool2d", max, 2, 2},
         {"avg_pool2d", avg, 2, 2},

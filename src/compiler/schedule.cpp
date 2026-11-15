@@ -1031,11 +1031,8 @@ std::unordered_set<const IOp *> value_reads(const IOp *value,
   return reads;
 }
 
-// The elementwise value to store so that a stage over the limit reads fewer
-// buffers: the one inside the stage that reads the most buffers a stage of
-// its own can still bind. Null when every stage fits or nothing is left to try.
-const IOp *wgsl_split(const std::vector<IOpPtr> &stages,
-                      const std::unordered_set<const IOp *> &tried) {
+const IOp *widest_fitting_value(const std::vector<IOpPtr> &stages,
+                                const std::unordered_set<const IOp *> &tried) {
   std::unordered_set<const IOp *> materialized;
   for (const auto &stage : stages)
     materialized.insert(stage.get());
@@ -1069,8 +1066,6 @@ const IOp *wgsl_split(const std::vector<IOpPtr> &stages,
   return nullptr;
 }
 
-// A fused epilogue keeps every value between its compute and its stage's
-// value in one stage, so a stage over the limit gives up its epilogue.
 bool drop_wide_epilogues(const std::vector<IOpPtr> &stages, Fusions &epilogues) {
   std::unordered_set<const IOp *> materialized;
   for (const auto &stage : stages)
@@ -1085,14 +1080,11 @@ bool drop_wide_epilogues(const std::vector<IOpPtr> &stages, Fusions &epilogues) 
   return dropped;
 }
 
-// Stores values until every stage reads at most wgsl_max_stage_reads
-// buffers. A value that repartition() still fuses into another stage stays
-// out of stored.
 void cap_wgsl_reads(std::vector<IOpPtr> &stages, std::unordered_set<const IOp *> &stored,
                     const std::function<std::vector<IOpPtr>(
                         const std::unordered_set<const IOp *> &)> &repartition) {
   std::unordered_set<const IOp *> tried;
-  while (const IOp *split = wgsl_split(stages, tried)) {
+  while (const IOp *split = widest_fitting_value(stages, tried)) {
     tried.insert(split);
     if (!stored.insert(split).second)
       continue;

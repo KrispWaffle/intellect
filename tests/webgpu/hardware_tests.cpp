@@ -285,8 +285,7 @@ static void computed_constants() {
   }
 }
 
-// Stages split to fit WebGPU's 8 storage buffers compute what one stage did.
-static void binding_limit() {
+static void split_stages_match_cpu() {
   HostRandom rng(73);
   // Positive values, so no sum cancels and a fused multiply-add stays within tolerance.
   auto input = [&](std::vector<int> shape) {
@@ -590,7 +589,7 @@ int main(int argc, char **argv) {
   try {
     numeric_corpus(report);
     computed_constants();
-    binding_limit();
+    split_stages_match_cpu();
     trig_range();
     tree_reductions();
     output_blocks();
