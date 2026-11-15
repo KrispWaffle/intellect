@@ -155,9 +155,13 @@ bound, where intellect gives 0.
    over the host buffer, so CUDA tests poison the device output with
    `poisoned()` and `run_device`. A test built with `CUDA_TEST_HOOKS` can
    instead call `cuda_detail::test::poison_allocations(true)`, which fills
-   every device allocation with a value no check expects. `cuda.hardware` does
-   this, because its kernels share one context and could otherwise read an
-   earlier kernel's output from recycled memory. When a loop skips cases or
+   every device allocation with a value no check expects. A test that compiles
+   many kernels shares one context, because creating and destroying one per
+   kernel is slow, and a kernel on a shared context could read an earlier
+   kernel's output from recycled memory, so it needs the hook. `cuda.hardware` turns it on in `main`. Other
+   tests call `poison_allocations_and_share_context()` from
+   `tests/support/cuda_poison.hpp`, which turns it on and returns one context
+   for the whole run. When a loop skips cases or
    counts what it ran, compare the count with an exact inventory (case names
    or a literal total), not a lower bound, so losing cases fails.
 3. Register it in the area's `CMakeLists.txt`:

@@ -27,7 +27,11 @@ schedule policy. Host CUDA calls upload the inputs whose bytes changed and
 download their output on every run. The explicit synchronous resident API does
 not change that host behavior.
 
-FMA and Tensor Cores are outside this work. `Default` picks matmul tiles of
+Tensor Cores are outside this work, and no mode enables FMA. Measured on
+`Default`'s plans, FMA made CUDA matmuls at most 6.5% faster and no C or LLVM
+kernel more than 3.6% faster
+([benchmarks/2026-11-15-fma](https://github.com/KrispWaffle/intellect/tree/main/benchmarks/2026-11-15-fma)).
+`Default` picks matmul tiles of
 16x16, 32x32 and 64x64 outputs and the [reduction tile](#explicit-cuda-reduction-schedules)
 of 64 outputs by 32 terms; other tiles are explicit plans or
 [seeds of the search](#moves). Reassociated reductions exist only as CUDA
@@ -924,6 +928,16 @@ reorders sums and means as its
 [contract](#graph-optimization-versus-schedules) says. Arithmetic NaNs follow the
 existing [floating-point contract](operations.md#floating-point-behavior), which
 does not specify their payload bits.
+
+When the CUDA rules for random draws and spreading permutes would store a
+reduction's whole operand, the plan stores instead the values nearest the
+operand, through its views, that have fewer elements than the operand, and the
+reduction fuses over them if the rules then pass. A convolution without padding
+of `nn::dropout(x)` stores the dropout's output, and one of a permuted input
+stores the permute: at `x` [1,64,8,8] and `w` [64,64,3,3] that is 4,096 floats
+instead of 2,359,296 products, and at `x` [8,256,64,64] and `w` [256,256,3,3],
+whose 18,138,267,648 products no buffer holds, planning no longer throws. A
+reduction these rules accept keeps its plan.
 
 ## Reduction epilogues
 

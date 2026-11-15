@@ -12,6 +12,7 @@
 #include <limits>
 #include <map>
 #include <string>
+#include <utility>
 
 // WGSL does not promise correctly rounded arithmetic: division may be off by
 // 2.5 ulp and exp, log, sin and the other builtins by more, so results are
@@ -412,6 +413,42 @@ static void input_updates() {
   expect({50, 40, 90}, "the retained input after reset");
 }
 
+// Every scalar an Adam step reads changes between calls: the bias corrections
+// on each update, the accumulation flag on each call, the learning rate when
+// set, and the batch. A WebGPU kernel that keeps a stale copy of one of them
+// leaves the WebGPU trajectory from the CPU one.
+static void optimizer_inputs() {
+  struct Run {
+    TensorPtr p = tensor({2}, {1.0f, -2.0f}), x = tensor({2}, {0.0f, 0.0f});
+    nn::Adam adam{{p}, 0.1f};
+    nn::TrainStep step;
+    explicit Run(Device device) : step(compiled(device)) {}
+    nn::TrainStep compiled(Device device) {
+      adam.accumulation_steps = 2;
+      auto d = p - x;
+      return adam.compile(sum(d * d), device);
+    }
+    float operator()(int call) {
+      if (call == 4) adam.lr = 0.05f;
+      x->values()[0] = 0.25f * call;
+      return step();
+    }
+  };
+  Run cpu(Device::cpu()), gpu(Device::webgpu());
+  for (int call = 0; call < 6; ++call) {
+    const std::string what = "Adam step " + std::to_string(call) + " on WebGPU equals the CPU";
+    const float want = cpu(call), got = gpu(call);
+    const auto loss = mismatch({got}, {want}, 1e-5f);
+    check(loss.empty(), what + ": loss " + loss);
+    const auto parameter = [](const Run &run) {
+      const auto values = std::as_const(*run.p).values();
+      return std::vector<float>(values.begin(), values.end());
+    };
+    const auto error = mismatch(parameter(gpu), parameter(cpu), 1e-5f);
+    check(error.empty(), what + ": parameter " + error);
+  }
+}
+
 static void resident_function() {
   auto w = tensor({3}, {1, 2, 3}), m = tensor({3}, {0, 0, 0});
   FunctionOptions options = Device::webgpu();
@@ -524,6 +561,7 @@ int main(int argc, char **argv) {
     tree_reductions();
     output_blocks();
     input_updates();
+    optimizer_inputs();
     resident_function();
     resident_program_storage();
     resident_uploads();

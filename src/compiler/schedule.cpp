@@ -681,14 +681,39 @@ bool draws_random(const IOp &reduce, const std::unordered_set<const IOp *> &pads
   while (!pending.empty()) {
     const auto *node = pending.back();
     pending.pop_back();
+    if (pads.count(node))
+      continue;
     if (node->op == Op::RAND)
       return true;
-    if (is_leaf(*node) || needs_stage(*node) || pads.count(node) || !seen.insert(node).second)
+    if (is_leaf(*node) || needs_stage(*node) || !seen.insert(node).second)
       continue;
     for (const auto &source : node->src)
       pending.push_back(source.get());
   }
   return false;
+}
+
+// The values nearest a reduction's operand, through its views, that hold fewer
+// elements than the operand, so the reduction reads each one several times.
+std::unordered_set<const IOp *> smaller_inputs(const IOp &reduce,
+                                               const std::unordered_set<const IOp *> &stops) {
+  const auto reads = element_count(reduce.src[0]->shape);
+  std::unordered_set<const IOp *> result, seen;
+  std::vector<const IOp *> pending{reduce.src[0].get()};
+  while (!pending.empty()) {
+    const IOp *node = pending.back();
+    pending.pop_back();
+    if (is_leaf(*node) || needs_stage(*node) || stops.count(node) || !seen.insert(node).second)
+      continue;
+    if ((is_elementwise(*node) || node->op == Op::PERMUTE || node->op == Op::PAD) &&
+        element_count(node->shape) < reads) {
+      result.insert(node);
+      continue;
+    }
+    for (const auto &source : node->src)
+      pending.push_back(source.get());
+  }
+  return result;
 }
 
 class ReductionPrologue {
@@ -735,6 +760,7 @@ public:
   struct Selection {
     Fusions epilogues;
     Prologues prologues;
+    std::unordered_set<const IOp *> stored;
   };
 
   static Selection select(const GraphInfo &graph, const std::vector<IOpPtr> &baseline,
@@ -760,8 +786,18 @@ public:
       }
     }
     for (const auto &node : graph.order) {
-      if (!eligible(*node, graph) || !profitable(node, backend, mode, pads, boundaries))
+      if (!eligible(*node, graph))
         continue;
+      if (!profitable(node, backend, mode, pads, boundaries)) {
+        // A guard that rejects the whole operand may accept it over stored
+        // inputs, which cost less than storing the operand.
+        const auto inputs = smaller_inputs(*node, pads);
+        auto stops = pads;
+        stops.insert(inputs.begin(), inputs.end());
+        if (inputs.empty() || !profitable(node, backend, mode, stops, boundaries))
+          continue;
+        result.stored.insert(inputs.begin(), inputs.end());
+      }
       auto epilogue = result.epilogues.find(node->src[0].get());
       if (epilogue != result.epilogues.end()) {
         if (epilogue->second->op != Op::REDUCE)
@@ -990,6 +1026,7 @@ Partition select_partition(std::span<const IOpPtr> roots, const GraphInfo &graph
   if (observer)
     observer(result.stages);
   const auto fusions = ReductionPrologue::select(graph, result.stages, backend, mode, reread);
+  reread.insert(fusions.stored.begin(), fusions.stored.end());
   auto prologues = fusions.prologues;
   std::unordered_map<const IOp *, size_t> position;
   if (backend == genType::CUDA && mode != ScheduleMode::Baseline)
@@ -1508,7 +1545,11 @@ void validate_plan(const KernelPlan &plan, genType backend, SumOrder order) {
   auto prologues = ReductionPrologue::infer(graph, plan.stages);
   std::erase_if(prologues, [&](const IOp *reduce) { return rows.count(reduce) != 0; });
   const auto views = select_views(graph, plan.stages);
-  const auto values = reread_values(graph);
+  auto values = reread_values(graph);
+  const auto pads = reread_pads(graph);
+  for (const auto &node : graph.order)
+    if (node->op == Op::REDUCE && needs_stage(*node))
+      values.merge(smaller_inputs(*node, pads));
   std::unordered_set<const IOp *> reread;
   for (const auto &stage : plan.stages)
     if (stage.value->op == Op::PAD || values.count(stage.value.get()))

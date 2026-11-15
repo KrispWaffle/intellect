@@ -2,6 +2,7 @@
 #define INTELLECT_TESTS_CUDA_POISON_HPP
 
 #include "backends/cuda/jit.hpp"
+#include "backends/cuda/runtime_test.hpp"
 #include "poison.hpp"
 #include <span>
 #include <string>
@@ -26,5 +27,13 @@ inline std::vector<float> run_cuda_poisoned(const CudaJitKernel &kernel, const s
     output.download(out);
   });
 }
+
+#ifdef INTELLECT_CUDA_TEST_HOOKS
+inline CudaContext poison_allocations_and_share_context() {
+  cuda_detail::test::poison_allocations(true);
+  static const CudaContext context = CudaContext::create();
+  return context;
+}
+#endif
 
 #endif
