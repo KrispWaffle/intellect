@@ -16,7 +16,9 @@ intellect is built against the `webgpu.h` of one Dawn release
 (`src/backends/webgpu/dawn/webgpu.h`), which `webgpu_dawn_release` names and
 `intellect doctor` prints, and loads a library built from that release. Dawn's
 C interface changes between releases, so a library from another release can
-fail to load or misbehave.
+fail to load or misbehave. `scripts/fetch_dawn.py` writes `dawn-release.json`
+beside the library it unpacks, and intellect refuses a library whose
+`dawn-release.json` names another release.
 
 `scripts/fetch_dawn.py` downloads that library, prebuilt from the release by
 [dawn-prebuilt](https://github.com/KrispWaffle/dawn-prebuilt), and checks its

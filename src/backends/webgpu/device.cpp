@@ -1,9 +1,13 @@
 #include "backends/webgpu/device.hpp"
 #include "backends/webgpu/dawn.hpp"
+#include "support/json.hpp"
 #include <cstdint>
 #include <cstdlib>
 #include <cstring>
+#include <filesystem>
+#include <fstream>
 #include <map>
+#include <sstream>
 #include <stdexcept>
 
 #ifdef _WIN32
@@ -50,6 +54,29 @@ std::string narrow(const std::wstring &wide) {
 }
 #endif
 
+// scripts/fetch_dawn.py writes dawn-release.json beside the library. A
+// library from another release can lay out structs such as WGPULimits
+// differently, so it is refused before any call writes one.
+std::string other_release(const std::string &library) {
+  const std::filesystem::path path(std::u8string(library.begin(), library.end()));
+  if (!path.has_parent_path()) return {};
+  std::ifstream file(path.parent_path() / "dawn-release.json", std::ios::binary);
+  if (!file) return {};
+  std::ostringstream text;
+  text << file.rdbuf();
+  std::string release;
+  try {
+    const json::Value value = json::parse(text.str());
+    if (const json::Value *found = value.find("release"); found && found->is(json::Value::Kind::String))
+      release = found->text;
+  } catch (const std::exception &) {
+  }
+  if (release == webgpu_dawn_release) return {};
+  return "dawn-release.json beside " + library + " names " +
+         (release.empty() ? std::string("no release") : "Dawn " + release) + ", but intellect needs " +
+         webgpu_dawn_release + "; run scripts/fetch_dawn.py";
+}
+
 Loaded load() {
   Loaded loaded;
   WebGpuLibrary &library = loaded.library;
@@ -81,6 +108,10 @@ Loaded load() {
   if (void *create = symbol("wgpuCreateInstance"); create && dladdr(create, &info) && info.dli_fname)
     library.path = info.dli_fname;
 #endif
+  if (std::string other = other_release(library.path); !other.empty()) {
+    library.error = other;
+    return loaded;
+  }
   std::string missing;
 #define INTELLECT_WEBGPU_LOAD(name)                                                                \
   loaded.procs.name = reinterpret_cast<WGPUProc##name>(symbol("wgpu" #name));                      \

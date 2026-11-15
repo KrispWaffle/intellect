@@ -16,3 +16,9 @@ intellect_add_test(webgpu.export_cli TIMEOUT 600 LABELS webgpu cli
     COMMAND Python3::Interpreter "${CMAKE_CURRENT_SOURCE_DIR}/test_export_cli.py"
         --cli "$<TARGET_FILE:intellect>" --config "$<TARGET_FILE_DIR:intellect>/intellect.toml"
         --scratch "${webgpu_export_work}")
+intellect_test_work_dir(webgpu_dawn_work webgpu-dawn)
+intellect_add_test(webgpu.dawn_release GPU TIMEOUT 300 LABELS webgpu cli
+    COMMAND Python3::Interpreter "${CMAKE_CURRENT_SOURCE_DIR}/test_dawn_release.py"
+        --cli "$<TARGET_FILE:intellect>" --config "$<TARGET_FILE_DIR:intellect>/intellect.toml"
+        --scratch "${webgpu_dawn_work}"
+    PROPERTIES SKIP_RETURN_CODE 77)
