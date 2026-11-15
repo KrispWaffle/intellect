@@ -6,6 +6,7 @@
 #include <chrono>
 #include <cstring>
 #include <limits>
+#include <memory>
 #include <stdexcept>
 #include <string>
 
@@ -35,8 +36,6 @@ struct ProgramExecutor::Impl {
   std::vector<size_t> bytes;
   std::vector<bool> ready;
   std::vector<bool> readable;
-  std::vector<size_t> upload_offsets;
-  size_t upload_bytes = 0;
   std::vector<bool> uploaded;
   std::vector<ValueId> state_inputs;
   unsigned parity = 0;
@@ -60,14 +59,17 @@ struct ProgramExecutor::Impl {
   std::vector<CUevent> launch_ends;
   std::array<CUgraphExec, 2> graph{};
   size_t launch_count = 0;
-  void *upload_staging = nullptr;
+  // Copies of the inputs that skip-checked uploads compare, by value id. Only
+  // copies above direct_copy_bytes are upload sources, so only those are pinned.
+  std::vector<std::unique_ptr<char[]>> pageable;
+  std::vector<void *> pinned;
   std::vector<char> download_staging;
 
   void abandon_staging() noexcept {
     // cuCtxDestroy reclaims cuMemAllocHost allocations as well as device
     // allocations. Do not free pages while DMA completion is uncertain, or
     // call any API on their addresses after their context has been destroyed.
-    upload_staging = nullptr;
+    pinned.assign(pinned.size(), nullptr);
   }
   ~Impl() noexcept {
     if (!state) return;
@@ -86,9 +88,11 @@ struct ProgramExecutor::Impl {
       for (auto &slots : scratch) for (auto &s : slots) {
         if (drained == CUDA_SUCCESS) s.clear(op); else s.abandon();
       }
-      if (upload_staging && drained == CUDA_SUCCESS)
-        cleanup_result(cuMemFreeHost(upload_staging), op.state());
-      upload_staging = nullptr;
+      for (auto &snapshot : pinned) {
+        if (snapshot && drained == CUDA_SUCCESS)
+          cleanup_result(cuMemFreeHost(snapshot), op.state());
+        snapshot = nullptr;
+      }
       for (auto e : stage_events) cleanup_result(cuEventDestroy(e), op.state());
       if (start) cleanup_result(cuEventDestroy(start), op.state());
       if (stop) cleanup_result(cuEventDestroy(stop), op.state());
@@ -158,6 +162,11 @@ struct ProgramExecutor::Impl {
   void healthy() const {
     if (!usable) throw std::runtime_error("cuda program: earlier work could not be drained");
   }
+#if INTELLECT_ENABLE_CUDA
+  char *snapshot(ValueId id) const {
+    return pinned[id] ? static_cast<char *>(pinned[id]) : pageable[id].get();
+  }
+#endif
   size_t download_slot(ValueId id, std::span<float> output) const {
     const size_t s = slot(id), size = bytes[id];
     if (output.size() != size / sizeof(float) || (size && !output.data()))
@@ -214,15 +223,9 @@ ProgramExecutor::ProgramExecutor(program_detail::ProgramPlan plan, CudaJitOption
   p.ready.resize(storage.slot_bytes.size(), false);
   p.readable = storage.readable;
   p.uploaded.resize(p.plan.values.size(), false);
-  p.upload_offsets.resize(p.plan.values.size());
-  for (ValueId id = 0; id < p.plan.values.size(); ++id) {
-    if (!p.plan.values[id].input) continue;
-    p.upload_offsets[id] = p.upload_bytes;
-    if (p.bytes[id] > std::numeric_limits<size_t>::max() - p.upload_bytes)
-      reject("upload staging size overflows");
-    p.upload_bytes += p.bytes[id];
-  }
 #if INTELLECT_ENABLE_CUDA
+  p.pageable.resize(p.plan.values.size());
+  p.pinned.resize(p.plan.values.size(), nullptr);
   auto context = p.options.context ? *p.options.context : CudaContext::create(p.options.device);
   p.state = ProgramAccess::state(context);
   auto module_options = p.options;
@@ -324,19 +327,26 @@ void ProgramExecutor::upload_inputs(std::span<const program_detail::ProgramUploa
 #if INTELLECT_ENABLE_CUDA
   const auto started = Clock::now();
   ContextOperation op(p.state);
-  if (skip_unchanged && !p.upload_staging && p.upload_bytes) {
-    void *staging = nullptr;
-    check(cuMemAllocHost(&staging, p.upload_bytes), "cuMemAllocHost program inputs", &op.state());
-    p.upload_staging = staging;
-  }
+  if (skip_unchanged)
+    for (const auto &[id, input] : inputs) {
+      if (p.snapshot(id) || !p.bytes[id]) continue;
+      if (p.bytes[id] <= direct_copy_bytes) {
+        p.pageable[id] = std::make_unique_for_overwrite<char[]>(p.bytes[id]);
+        continue;
+      }
+      check(cuMemAllocHost(&p.pinned[id], p.bytes[id]), "cuMemAllocHost program input",
+            &op.state());
+#ifdef INTELLECT_CUDA_TEST_HOOKS
+      test::record_transfer(test::DriverCall::HostAllocate, p.bytes[id]);
+#endif
+    }
   std::vector<program_detail::ProgramUpload> changed;
   changed.reserve(inputs.size());
   for (const auto &entry : inputs) {
     const auto id = entry.value;
     const size_t bytes = p.bytes[id];
     if (skip_unchanged && p.uploaded[id] && p.ready[p.slot(id)] &&
-        (!bytes || std::memcmp(static_cast<const char *>(p.upload_staging) + p.upload_offsets[id],
-                               entry.data.data(), bytes) == 0)) continue;
+        (!bytes || std::memcmp(p.snapshot(id), entry.data.data(), bytes) == 0)) continue;
     changed.push_back(entry);
   }
   if (!changed.empty()) {
@@ -352,9 +362,8 @@ void ProgramExecutor::upload_inputs(std::span<const program_detail::ProgramUploa
         // The driver stages a pageable async source before the call returns.
         const void *source = input.data();
         if (skip_unchanged) {
-          auto *snapshot = static_cast<char *>(p.upload_staging) + p.upload_offsets[id];
-          std::memcpy(snapshot, input.data(), bytes);
-          if (bytes > direct_copy_bytes) source = snapshot;
+          std::memcpy(p.snapshot(id), input.data(), bytes);
+          if (bytes > direct_copy_bytes) source = p.snapshot(id);
         }
 #ifdef INTELLECT_CUDA_TEST_HOOKS
         test::record_call(test::DriverCall::HtoD);

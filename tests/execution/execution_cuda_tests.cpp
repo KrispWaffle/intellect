@@ -747,6 +747,22 @@ static void changed_inputs() {
   call(x, x_bytes, "edited input");
 }
 
+static void pinned_snapshots() {
+  auto w = ramp({256, 1024}, 0.5f), x = ramp({128, 1024}, 0.25f), b = ramp({64}, 1.0f);
+  FunctionOptions options{Device::cuda(0)};
+  options.write_back = {w};
+  auto step = jit([&](const TensorList &in) -> TensorList {
+    auto total = sum(in.at(0)) + sum(in.at(1));
+    return {total, w + total};
+  }, options);
+  ScopedDriverProbe probe;
+  step({x, b});
+  check(probe.counters().pinned_bytes == 128 * 1024 * sizeof(float),
+        "only the large compared input is pinned, not small inputs or write_back state");
+  step({x, b});
+  check(probe.counters().pinned_bytes == 128 * 1024 * sizeof(float), "later calls reuse the snapshots");
+}
+
 static void ptx_cache(const std::filesystem::path &root) {
   namespace fs = std::filesystem;
   const auto directory = root / "ptx";
@@ -841,6 +857,7 @@ int main(int argc, char **argv) {
     function_program();
     changed_inputs();
     function_download_timing();
+    pinned_snapshots();
     if (work.empty()) throw std::runtime_error("missing --work-root");
     ptx_cache(work);
     std::cout << "Execution CUDA: " << checks << " checks passed\n";
