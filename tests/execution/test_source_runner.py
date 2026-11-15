@@ -47,7 +47,7 @@ def main():
         header = root / "factor #$.hpp"
         header.write_text("constexpr float factor = 2;\n")
         kernel = root / "kernel with spaces.cpp"
-        kernel.write_text('#include "intellect.hpp"\n#include "factor #$.hpp"\n'
+        kernel.write_text('#include "intellect.hpp"\n#include "cli/kernel_entry.hpp"\n#include "factor #$.hpp"\n'
                           '// int main() is deliberately only a comment.\n'
                           'TensorPtr intellect_kernel() { return tensor({3}, {1,2,3}) * tensor(factor); }\n')
         native = ["--compiler", args.cc]
@@ -181,7 +181,22 @@ def main():
         bad_config.write_text("\n".join(lines))
         run("--config", bad_config, program, code=1, error="compiler identity changed")
         program.write_text('int intellect_kernel() { return 0; }\n')
-        run(program, code=1, error="compiler failed")
+        assert "intellect_kernel" in run(program, code=1, error="compiler failed").stderr
+        program.write_text('#include "intellect.hpp"\n#include "cli/kernel_entry.hpp"\n'
+                           'std::vector<float> intellect_kernel() { return {}; }\n')
+        assert "intellect_kernel" in run(program, code=1, error="compiler failed").stderr
+        program.write_text('#include <cstdio>\n#define max(a, b) ((a) > (b) ? (a) : (b))\n'
+                           'int main() { std::printf("%d\\n", max(2, 5)); }\n')
+        run(program, output="5")
+        program.write_text('#include "intellect.hpp"\n#include <iostream>\n'
+                           'static JitKernel early = JitKernel::compile(tensor({3}, {1,2,3}) * tensor(2.0f));\n'
+                           'int main() { for (auto v : early.run()) std::cout << v << " "; }\n')
+        run(program, output="2 4 6")
+        assert run("emit", program).stdout.count("// Captured kernel") == 1
+        program.write_text('#define _GLIBCXX_DEBUG\n#define _USE_MATH_DEFINES\n'
+                           '#include <cmath>\n#include <cstdio>\n#include <vector>\n'
+                           'int main() { std::vector<double> v{M_PI}; std::printf("%.2f\\n", v.at(0)); }\n')
+        run(program, output="3.14")
 
         fixture = Path(__file__).resolve().parent
         lifecycle = fixture / "source_capture_lifecycle.cpp"

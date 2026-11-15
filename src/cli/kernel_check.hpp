@@ -1,0 +1,9 @@
+#ifndef INTELLECT_KERNEL_CHECK_HPP
+#define INTELLECT_KERNEL_CHECK_HPP
+
+#ifndef INTELLECT_KERNEL_ENTRY_HPP
+struct intellect_kernel_requires_cli_kernel_entry_hpp;
+intellect_kernel_requires_cli_kernel_entry_hpp intellect_kernel();
+#endif
+
+#endif
