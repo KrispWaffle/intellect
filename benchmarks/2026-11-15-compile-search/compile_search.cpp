@@ -1,9 +1,10 @@
 // What the compile search (#97) costs and gains on a transformer: one row per
 // process, for an Adam training step (Optimizer::compile) or an inference
-// program (jit() of the logits), on the CPU or CUDA, with the switch off or
-// on. The model is examples/training/transformer.cpp's at context 64, width
+// program (jit() of the logits), on the CPU with C or LLVM or on CUDA, with
+// the switch off or on. With C and CUDA each is one program; with LLVM each
+// output is a kernel of many stages. The model is examples/training/transformer.cpp's at context 64, width
 // 128, 4 heads and 2 layers.
-//   intellect compile_search.cpp cpu|cuda train|infer off|on <cache-dir>
+//   intellect compile_search.cpp cpu|llvm|cuda train|infer off|on <cache-dir>
 // <cache-dir> holds the JIT's module cache and, with the switch on, the
 // schedule cache, so a second process given the same directory is a later
 // run. compile_s is the time from building the step to its first result,
@@ -81,9 +82,9 @@ template <class Step> double step_ms(Step &&step) {
 
 int main(int argc, char **argv) try {
   const std::vector<std::string> args(argv + 1, argv + argc);
-  if (args.size() != 4 || (args[0] != "cpu" && args[0] != "cuda") ||
+  if (args.size() != 4 || (args[0] != "cpu" && args[0] != "llvm" && args[0] != "cuda") ||
       (args[1] != "train" && args[1] != "infer") || (args[2] != "off" && args[2] != "on")) {
-    std::cerr << "usage: compile_search cpu|cuda train|infer off|on <cache-dir>\n";
+    std::cerr << "usage: compile_search cpu|llvm|cuda train|infer off|on <cache-dir>\n";
     return 2;
   }
   const bool cuda = args[0] == "cuda", train = args[1] == "train";
@@ -100,6 +101,8 @@ int main(int argc, char **argv) try {
     options.cuda.context = CudaContext::create(0);
   else
     options.native.compile_cache_directory = cache / "modules";
+  if (args[0] == "llvm")
+    options.backend = Backend::LLVM;
 
   constexpr int vocab = 64, context = 64;
   nn::manual_seed(7);

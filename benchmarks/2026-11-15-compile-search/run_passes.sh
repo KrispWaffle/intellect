@@ -1,5 +1,5 @@
 #!/bin/sh
-# run_passes.sh: compile_search.cpp on the CPU and on CUDA, for the training
+# run_passes.sh: compile_search.cpp on the CPU with C and LLVM and on CUDA, for the training
 # step and the inference program, two passes. Each pass runs every case four
 # times, each in a process of its own: off in a fresh cache directory (cold),
 # off again in it (warm: the JIT finds its modules), on in a fresh directory
@@ -17,7 +17,7 @@ rm -f compile.log
 echo "pass,device,program,switch,run,compile_s,step_ms,searched,cache_hits,measured" > results.csv
 failed=0
 for pass in 1 2; do
-  for device in cpu cuda; do
+  for device in cpu llvm cuda; do
     for program in train infer; do
       for run in off-cold off-warm on-first on-later; do
         switch=${run%%-*}
