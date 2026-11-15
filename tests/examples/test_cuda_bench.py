@@ -18,6 +18,9 @@ import tempfile
 import unittest
 from unittest.mock import patch
 
+if not __debug__:
+    raise SystemExit("this script checks with assert; run it without python -O or PYTHONOPTIMIZE")
+
 ROOT = Path(__file__).resolve().parents[2]
 _capture_spec = importlib.util.spec_from_file_location('capture_bench', ROOT / 'examples/benchmarks/capture_cuda_bench.py')
 _capture = importlib.util.module_from_spec(_capture_spec)

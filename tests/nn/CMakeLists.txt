@@ -9,13 +9,18 @@ intellect_add_test(nn TIMEOUT 300 LABELS nn jit
 
 set(INTELLECT_TORCH_PYTHON "${Python3_EXECUTABLE}" CACHE FILEPATH
     "Python interpreter with PyTorch for the nn.pytorch* cross-checks")
+option(INTELLECT_REQUIRE_TORCH "Fail the nn.pytorch* CPU tests when they would skip" OFF)
+set(torch_skip SKIP_RETURN_CODE 77)
+if(INTELLECT_REQUIRE_TORCH)
+    set(torch_skip)
+endif()
 intellect_add_test_program(intellect_pytorch_cases SOURCES pytorch_cases.cpp)
 intellect_test_work_dir(pytorch_work pytorch-work)
 intellect_add_test(nn.pytorch TIMEOUT 300 LABELS nn jit
     COMMAND "${INTELLECT_TORCH_PYTHON}" "${CMAKE_CURRENT_SOURCE_DIR}/test_pytorch_ops.py"
         --cases "$<TARGET_FILE:intellect_pytorch_cases>" --work-root "${pytorch_work}"
         --cc "${INTELLECT_TEST_CC}"
-    PROPERTIES SKIP_RETURN_CODE 77)
+    PROPERTIES ${torch_skip})
 
 intellect_add_test_program(intellect_detach_tests STRICT_FP SOURCES detach_tests.cpp)
 intellect_test_work_dir(detach_work detach-work)
@@ -42,20 +47,20 @@ intellect_add_test(nn.pytorch_state TIMEOUT 600 LABELS nn jit
     COMMAND "${INTELLECT_TORCH_PYTHON}" "${CMAKE_CURRENT_SOURCE_DIR}/test_pytorch_state.py"
         --exe "$<TARGET_FILE:intellect_module_tests>" --work-dir "${pytorch_state_work}"
         --cc "${INTELLECT_TEST_CC}"
-    PROPERTIES SKIP_RETURN_CODE 77)
+    PROPERTIES ${torch_skip})
 intellect_test_work_dir(pytorch_modules_work pytorch-modules-work)
 intellect_add_test(nn.pytorch_modules TIMEOUT 600 LABELS nn jit
     COMMAND "${INTELLECT_TORCH_PYTHON}" "${CMAKE_CURRENT_SOURCE_DIR}/test_pytorch_modules.py"
         --exe "$<TARGET_FILE:intellect_module_tests>" --work-dir "${pytorch_modules_work}"
         --cc "${INTELLECT_TEST_CC}"
-    PROPERTIES SKIP_RETURN_CODE 77)
+    PROPERTIES ${torch_skip})
 
 intellect_test_work_dir(pytorch_dropout_work pytorch-dropout-work)
 intellect_add_test(nn.pytorch_dropout TIMEOUT 600 LABELS nn jit
     COMMAND "${INTELLECT_TORCH_PYTHON}" "${CMAKE_CURRENT_SOURCE_DIR}/test_pytorch_dropout.py"
         --exe "$<TARGET_FILE:intellect_module_tests>" --work-dir "${pytorch_dropout_work}"
         --cc "${INTELLECT_TEST_CC}"
-    PROPERTIES SKIP_RETURN_CODE 77)
+    PROPERTIES ${torch_skip})
 
 intellect_add_test_program(intellect_resident_training_tests STRICT_FP SOURCES resident_training_tests.cpp)
 intellect_test_work_dir(resident_training_work resident-training-work)
@@ -77,12 +82,14 @@ set(pytorch_optimizers "${CMAKE_CURRENT_SOURCE_DIR}/test_pytorch_optimizers.py"
 intellect_add_test(nn.pytorch_optimizers TIMEOUT 900 LABELS nn jit residency
     COMMAND "${INTELLECT_TORCH_PYTHON}" ${pytorch_optimizers} --work-dir "${pytorch_optimizers_work}/cpu"
         --cc "${INTELLECT_TEST_CC}"
-    PROPERTIES SKIP_RETURN_CODE 77)
+    PROPERTIES ${torch_skip})
 if(INTELLECT_ENABLE_CUDA)
     intellect_add_cuda_test(nn.cuda intellect_nn_tests
         ARGS --cuda TIMEOUT 600 LABELS nn cuda PROPERTIES FIXTURES_REQUIRED cuda_driver)
+    intellect_test_work_dir(optimizer_trajectory_cuda_work optimizer-trajectory-cuda-work)
     intellect_add_cuda_test(nn.optimizer_exact.cuda intellect_optimizer_trajectory_tests
-        ARGS --cuda TIMEOUT 1200 LABELS nn cuda residency PROPERTIES FIXTURES_REQUIRED cuda_driver)
+        ARGS --cuda --work-root "${optimizer_trajectory_cuda_work}"
+        TIMEOUT 1200 LABELS nn cuda residency PROPERTIES FIXTURES_REQUIRED cuda_driver)
     set(pytorch_optimizers_required)
     if(INTELLECT_REQUIRE_CUDA_TESTS)
         set(pytorch_optimizers_required --require)

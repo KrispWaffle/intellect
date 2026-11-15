@@ -26,6 +26,7 @@ ctest --preset debug -R '^deep\.'            # by name
 | `tests/schedule/` | Kernel plans, forced CPU blocks and lanes, numeric cases under the default schedule, schedule candidates and search | `schedule.*` |
 | `tests/execution/` | The device-first `Kernel` API and the CLI on top of it | `execution`, `execution.cli`, `execution.cuda` |
 | `tests/cuda/` | CUDA source, metadata and tuning keys; NVRTC; GPU hardware | `cuda.*` |
+| `tests/webgpu/` | WGSL source, browser export and `intellect export`; Dawn hardware runs | `webgpu.*` |
 | `tests/tools/` | `tools/` scripts, and the policy check of the suite itself | `tools.*` |
 | `tests/examples/` | The programs in `examples/`, run through the CLI, the benchmark workers, and the benchmark artifact validator | `example.*` |
 
@@ -79,7 +80,7 @@ Linux point `XDG_CACHE_HOME` at an absolute directory of its own.
 ## Labels and selection
 
 Every test has a *suite* label naming the area that owns it (`codegen`, `jit`,
-`nn`, `viz`, `schedule`, `execution`, `cuda`, `tools`, `examples`). Tests that
+`nn`, `viz`, `schedule`, `execution`, `cuda`, `webgpu`, `tools`, `examples`). Tests that
 cross areas carry the other area's label too: `execution.cuda` is labeled
 `execution` and `cuda`, and `nn` is also labeled `jit`. The other labels
 describe what a test needs or does:
@@ -88,10 +89,10 @@ describe what a test needs or does:
 |---|---|
 | `unit` | In-process checks, including the setups that generate artifacts |
 | `deep` | One deep-graph case per process |
-| `fuzz` | Bounded graph generation with reproducible seeds and numerical comparisons |
+| `fuzz` | Bounded graph generation with reproducible seeds and bitwise comparisons |
 | `backend`, `c`, `asm`, `asm-windows`, `asm-sysv`, `llvm` | Generated code compiled and run by a native compiler |
 | `cli` | Runs the `intellect` executable |
-| `source` | CUDA source and metadata checks that need no CUDA toolkit |
+| `source` | CUDA and WebGPU source and metadata checks that need no CUDA toolkit or Dawn |
 | `compile` | NVRTC compilation without a GPU |
 | `hardware` | Needs a GPU and takes one or both of its two CTest slots |
 | `residency`, `tuning` | CUDA residency and tuning subsets |
@@ -125,9 +126,14 @@ reserved for missing prerequisites: an assembly target the C compiler cannot
 build, a missing optional clang, or no CUDA driver or device. Compilation and
 numerical failures always fail. `-DINTELLECT_REQUIRE_LLVM=ON` turns the missing
 clang skip into a configuration error, and `-DINTELLECT_REQUIRE_CUDA_TESTS=ON`
-turns CUDA prerequisite skips into failures. `nn.pytorch_optimizers` also skips
-when the configured Python (`-DINTELLECT_TORCH_PYTHON`) cannot import PyTorch,
-even with that option. Verbose output
+turns CUDA prerequisite skips into failures. The `nn.pytorch*` tests skip when
+the configured Python (`-DINTELLECT_TORCH_PYTHON`) cannot import PyTorch or
+safetensors or has an older torch than they need (below).
+`-DINTELLECT_REQUIRE_TORCH=ON` turns those skips into failures for all of them
+but `nn.pytorch_optimizers.cuda`, which runs in the same interpreter as
+`nn.pytorch_optimizers`. `webgpu.hardware` and
+`webgpu.smollm_cache` skip without Dawn or a WebGPU adapter, and
+`-DINTELLECT_REQUIRE_WEBGPU_TESTS=ON` makes them fail instead. Verbose output
 (`ctest --preset debug -V`) shows skip reasons.
 
 The PyTorch checks need a minimum torch version and exit 77 with a message on
@@ -220,7 +226,10 @@ label goes in `INTELLECT_TEST_LABELS` and the table above.
 - passes `--artifacts`, `--work-root`, `--scratch`, `--out`, `--work-dir` or
   `-DWORK_DIR=` a directory without the configuration in its path, or shares
   one with a test outside its fixture;
-- names a `.py`, `.cjs` or `.cmake` script that does not exist.
+- names a `.py`, `.cjs` or `.cmake` script that does not exist;
+- runs a Python script with `assert` statements that does not exit at the top
+  under `python -O` or `PYTHONOPTIMIZE`, which remove every `assert`. Such a
+  script starts with `if not __debug__: raise SystemExit(...)`.
 
 `tools.suite_policy_rules` checks each of those rules against a known-bad
 inventory, and `tools.cmake_helpers` configures throwaway projects to check
@@ -241,15 +250,18 @@ that the helpers reject bad registrations and set the documented properties.
   benchmark validator counts CUDA corpus coverage against that list. This also
   generates the numeric test inputs as a CTest setup fixture.
 - `deep.array_chain`, `deep.scalar_chain`, `deep.shared_dag`,
-  `deep.tensor_teardown`, `deep.iop_teardown`: isolated processes with
-  300-second timeouts. Generation cases use 20000-step graphs, emit all three
-  backends and interpret the linearized IR to check every output. Teardown
-  cases destroy 200000-step graphs. A crash fails its individual test.
+  `deep.remap_chain`, `deep.shared_remap`, `deep.tensor_teardown`,
+  `deep.iop_teardown`: isolated processes with 300-second timeouts. Generation
+  cases emit all three backends and interpret the linearized IR to check every
+  output. They use 20000-step graphs, except `shared_remap`, whose 2000 steps
+  each add the previous step to its transpose. Teardown cases destroy
+  200000-step graphs. A crash fails its individual test.
 - `c`, `asm-windows`, `asm-sysv`, `llvm`: numeric cases, each generated
-  with and without optimization. Each group compiles its kernels at `-O2` and
-  links them with the generated C driver, compiled at `-O0` because it only
-  compares outputs. It compares every output bit-for-bit against a host reference
-  (any NaN matches NaN). Cases that call `exp`, `log`, `tanh`, `erf`, `pow`,
+  with and without optimization. Each group compiles its kernels at `-O2`
+  with the JIT's `-fno-fast-math -ffp-contract=off` and links them with the
+  generated C driver, compiled at `-O0` because it only compares outputs. It
+  compares every output bit-for-bit against a host reference (any NaN matches
+  NaN). Cases that call `exp`, `log`, `tanh`, `erf`, `pow`,
   `sin` or `cos` match a float64 reference within `1e-6 * max(1, |reference|)`
   instead, with NaN and infinities still exact, because each math library rounds
   those functions its own way; the assembly groups check that the assembly backend rejects them
@@ -461,10 +473,14 @@ For a shorter CUDA loop, append `--schedule-only` to the `cuda.hardware` or
 `codegen.fuzz` generates 16 small graphs from consecutive seeds starting at
 20261023. Each graph has eight operation steps, with at most 64 elements in
 any tensor. It combines arithmetic, broadcasting, reductions, matmul,
-reshape/transpose, ReLU and shared subexpressions. Inputs and graph choices
-come from the existing fixed integer PRNG, so each seed can be rerun alone.
-The first operation cycles through the eight families across consecutive
-seeds; later operations and operands are randomized.
+reshape/transpose, ReLU, shared subexpressions, `less` and `equal` masks
+under `where`, `maximum` and `minimum`, gather, scatter and scatter-add with
+repeated and invalid ids, slices with a stride or a negative start, padding,
+and `stateless_uniform` draws. Invalid gather ids give NaN rows, which later
+steps carry. Inputs and graph choices come from the existing fixed integer
+PRNG, so each seed can be rerun alone. The first operation cycles through the
+15 families across consecutive seeds; later operations and operands are
+randomized.
 
 One extra case multiplies `[9,65]` by `[65,8]` with inputs seeded by `--seed`
 to exercise an automatic output block of 8 lanes on C and LLVM. It keeps the small random
@@ -473,13 +489,17 @@ walks unchanged and writes its trace, sources and plans to
 585 elements. The printed `--seed S --cases 1` command also reruns this case.
 
 Each graph runs through C, native assembly and LLVM, with optimization on
-and off and both Baseline and Default scheduling. Results are compared with
-the independent host reference and with the first backend's result, using
-an absolute plus relative tolerance of `2e-5 + 2e-5 * abs(expected)`. A size
-mismatch or nonfinite result fails. LLVM is optional locally and required by
-the CI presets. This covers finite, small CPU graphs; existing numeric cases
-retain coverage of empty tensors, special values and strict floating-point
-semantics.
+and off and both Baseline and Default scheduling. Every result must match
+the independent host reference bit for bit, with any NaN matching NaN. Under
+Default the C and LLVM references add sums of 32 or more trailing terms in
+the split order those backends use (`HostSplitSums`). A quarter of the graphs
+start from a row of 32 to 64 elements so that such sums occur. Inputs are
+`k / 7 / 64` in float32 for integers `k` from -1000 to 1000, enough distinct
+mantissa bits that adding in another order changes the result's bits. The families draw no
+`exp` or other math-library call, whose rounding may differ by a few ulps
+between backends. A size mismatch fails. LLVM is optional locally and
+required by the CI presets. This covers small CPU graphs; existing numeric
+cases retain coverage of empty tensors, special values and math functions.
 
 The test prints the seed and backend variant before running it and writes
 `graph.txt`, generated sources and plans to
@@ -562,9 +582,9 @@ show the Run workflow button.
 | `clang-18-asan-ubsan` | `ci-sanitize` | `clang++-18` | `clang-18` | `clang-18` |
 
 The `ci-*` presets use Ninja, set `INTELLECT_REQUIRE_LLVM=ON` so the `llvm`
-groups cannot skip, and turn examples off. Each configuration runs the whole registered
-suite, including `deep.*`, the CUDA source checks and the viewer's Node.js tests (the job
-fails if Node.js is not found). CUDA hardware and NVRTC tests are not
+groups cannot skip, and turn examples on. Each configuration runs the whole registered
+suite, including `deep.*`, the examples, the CUDA source checks and the viewer's
+Node.js tests (the job fails if Node.js is not found). CUDA hardware and NVRTC tests are not
 registered without `INTELLECT_ENABLE_CUDA`, and `asm-windows` skips on Linux.
 Test presets print output on failure and fail when no tests match.
 
@@ -605,17 +625,21 @@ The split rests on measured step times. In CI runs 41978357186 and
 497 and 484 s against 440 and 376 s for the other three groups together. The
 Release and GCC Debug jobs' two shards finished within 60 s of each other. The extra build took 2 to
 13 s with a warm cache. A cold build takes 104 to 306 s per job, and both
-shards pay it in parallel. Rebalance `SHARDS` when the step times in a run's
-job summaries drift apart.
+shards pay it in parallel. Those runs had examples off. With examples on, each
+job also builds the benchmark workers and runs the examples, which no
+CI run has measured yet. Rebalance `SHARDS` when the step times in a run's job
+summaries drift apart.
 
 `tests/tools/run_ci_group.py` owns the label filters. Its `--check` mode asks
 CTest for each group's actual inventory, including automatically selected
-fixtures, and fails unless every registered test runs in exactly one group
-and every group belongs to exactly one shard. `tools.ci_groups` also checks
-that the workflow matrix lists each shard in `SHARDS`.
+fixtures, and fails unless every registered test runs in exactly one group,
+every group belongs to exactly one shard, and every suite label the filters
+name has at least one test. `tools.ci_groups` also checks that the workflow
+matrix lists each shard in `SHARDS` and that the filters name every suite in
+`INTELLECT_TEST_SUITES`.
 The configuration step runs this check, so a newly added suite cannot silently
-lose CI coverage. The filters also cover the `debug` preset, whose examples
-run in the execution group unless another of their labels places them; a
+lose CI coverage. Examples run in the execution group unless another of their
+labels places them; a
 configuration with CUDA hardware tests may need different groups. Later groups
 still run after a test failure, provided the build succeeded and the job was
 not cancelled. Any failed group fails the job.

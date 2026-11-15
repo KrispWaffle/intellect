@@ -29,11 +29,11 @@
     {
       "name": "ci",
       "hidden": true,
-      "description": "Ninja, LLVM tests required, examples off. Compilers come from the command line.",
+      "description": "Ninja, LLVM tests required, examples on. Compilers come from the command line.",
       "generator": "Ninja",
       "cacheVariables": {
         "INTELLECT_REQUIRE_LLVM": true,
-        "INTELLECT_BUILD_EXAMPLES": false
+        "INTELLECT_BUILD_EXAMPLES": true
       }
     },
     {

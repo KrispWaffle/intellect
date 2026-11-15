@@ -13,6 +13,9 @@ from types import SimpleNamespace
 import unittest
 from unittest import mock
 
+if not __debug__:
+    raise SystemExit("this script checks with assert; run it without python -O or PYTHONOPTIMIZE")
+
 ROOT = Path(__file__).resolve().parents[2]
 SPEC = importlib.util.spec_from_file_location("pytorch_comparison", ROOT / "examples/benchmarks/compare_pytorch.py")
 DRIVER = importlib.util.module_from_spec(SPEC)

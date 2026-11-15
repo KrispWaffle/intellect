@@ -1102,8 +1102,8 @@ struct Partition {
   std::vector<IOpPtr> stages;
   Fusions epilogues;
   Prologues prologues;
-  RowReductions rows;
   Views views;
+  std::unordered_map<const IOp *, RowGroup> row_groups;
 };
 
 Partition select_partition(std::span<const IOpPtr> roots, const GraphInfo &graph,
@@ -1113,7 +1113,8 @@ Partition select_partition(std::span<const IOpPtr> roots, const GraphInfo &graph
   auto reread = reread_pads(graph);
   if (backend == genType::WGSL)
     reread.merge(reread_values(graph));
-  Partition result{partition(roots, graph.order, {}, {}, views), {}, {}, {}, views};
+  Partition result{partition(roots, graph.order, {}, {}, views), {}, {}, views, {}};
+  RowReductions row_reductions;
   if (observer)
     observer(result.stages);
   const auto fusions = ReductionPrologue::select(graph, result.stages, backend, mode, reread);
@@ -1123,46 +1124,48 @@ Partition select_partition(std::span<const IOpPtr> roots, const GraphInfo &graph
   if (backend == genType::CUDA && mode != ScheduleMode::Baseline)
     for (size_t i = 0; i < graph.order.size(); i++)
       if (row_reduction(*graph.order[i])) {
-        result.rows.insert(graph.order[i].get());
+        row_reductions.insert(graph.order[i].get());
         position.emplace(graph.order[i].get(), i);
       }
   auto inline_rows = [&](const RowGroup &group) {
     return std::all_of(group.reductions.begin(), group.reductions.end(),
-                       [&](const IOpPtr &reduce) { return result.rows.count(reduce.get()) != 0; });
+                       [&](const IOpPtr &reduce) { return row_reductions.count(reduce.get()) != 0; });
   };
   for (;;) {
     result.epilogues = fusions.epilogues;
     result.prologues = prologues;
     std::erase_if(result.epilogues, [&](const auto &fusion) {
-      return result.rows.count(fusion.second.get()) != 0;
+      return row_reductions.count(fusion.second.get()) != 0;
     });
     std::erase_if(result.prologues,
-                  [&](const IOp *reduce) { return result.rows.count(reduce) != 0; });
+                  [&](const IOp *reduce) { return row_reductions.count(reduce) != 0; });
     result.stages = partition(roots, graph.order, result.epilogues, result.prologues,
-                              views, result.rows, reread);
+                              views, row_reductions, reread);
     if (backend == genType::WGSL) {
       auto repartition = [&](const std::unordered_set<const IOp *> &stored) {
         return partition(roots, graph.order, result.epilogues, result.prologues, views,
-                         result.rows, stored);
+                         row_reductions, stored);
       };
       if (drop_wide_epilogues(result.stages, result.epilogues))
         result.stages = repartition(reread);
       cap_wgsl_reads(result.stages, reread, repartition);
     }
+    result.row_groups.clear();
     std::unordered_set<const IOp *> materialized;
     for (const auto &value : result.stages)
       materialized.insert(value.get());
     bool changed = false;
     for (const auto &value : result.stages) {
-      const auto rows = reached(value, materialized, result.rows);
+      const auto rows = reached(value, materialized, row_reductions);
       if (rows.empty())
         continue;
       const auto group = row_group(value, materialized);
       if (group && inline_rows(*group)) {
         if (group->reductions.size() > cuda_row_max_reductions) {
-          result.rows.erase(group->reductions.front().get());
+          row_reductions.erase(group->reductions.front().get());
           changed = true;
         }
+        result.row_groups.emplace(value.get(), *group);
         continue;
       }
       bool yielded = false;
@@ -1182,12 +1185,12 @@ Partition select_partition(std::span<const IOpPtr> roots, const GraphInfo &graph
         bool differs = false;
         for (const auto *reduce : rows)
           if (reduce->src[0]->shape != latest->src[0]->shape) {
-            result.rows.erase(reduce);
+            row_reductions.erase(reduce);
             differs = true;
           }
         if (!differs)
           for (const auto *reduce : rows)
-            result.rows.erase(reduce);
+            row_reductions.erase(reduce);
       }
       changed = true;
     }
@@ -1417,8 +1420,8 @@ std::optional<StridedView> strided_view(const IOpPtr &node) {
   return StridedView{source, std::move(strides)};
 }
 
-std::optional<RowGroup> row_group(const IOpPtr &value,
-                                  const std::unordered_set<const IOp *> &materialized) {
+std::optional<RowGroup> schedule_detail::row_group(
+    const IOpPtr &value, const std::unordered_set<const IOp *> &materialized) {
   RowGroup group{};
   std::unordered_set<const IOp *> seen;
   std::vector<std::pair<IOpPtr, bool>> pending{{value, false}};
@@ -1548,15 +1551,16 @@ KernelPlan plan_stages(const IOpPtr &root, genType backend, ScheduleMode mode,
     plan.buffer_specs.push_back({value == root ? BufferRole::Output
                                                : BufferRole::Scratch,
                                  value->shape, value});
-    const bool rows = !selected.rows.empty() && !reached(value, materialized, selected.rows).empty();
-    if (!rows) {
+    if (auto group = selected.row_groups.find(value.get()); group != selected.row_groups.end()) {
+      stage.schedule = cuda_row_group(group->second.columns, stage.reason);
+    } else {
       stage.compute = needs_stage(*value) ? value : nullptr;
       if (auto fused = selected.epilogues.find(value.get()); fused != selected.epilogues.end())
         stage.compute = fused->second;
+      stage.schedule = mode == ScheduleMode::Baseline
+                           ? baseline_recipe(stage, backend, stage.reason)
+                           : default_recipe(stage, backend, materialized, stage.reason);
     }
-    stage.schedule = mode == ScheduleMode::Baseline
-                         ? baseline_recipe(stage, backend, stage.reason)
-                         : default_recipe(stage, backend, materialized, stage.reason);
     if (stage.compute && stage.compute != stage.value)
       stage.reason += stage.compute->op == Op::REDUCE
                           ? "; fused reduction epilogue" : "; fused matmul epilogue";
@@ -1736,16 +1740,25 @@ std::uint64_t reordered_terms(const KernelPlan &plan, size_t index) {
     return 0;
   if (stage.compute && stage.compute->op == Op::REDUCE)
     return reduction_size(stage.compute->src[0]->shape, stage.compute->reduction.axes);
-  std::unordered_set<const IOp *> materialized;
-  for (const auto &other : plan.stages)
-    materialized.insert(other.value.get());
-  const auto rows = row_group(stage.value, materialized);
+  const auto rows = row_groups(plan)[index];
   const bool sums = rows && std::any_of(rows->reductions.begin(), rows->reductions.end(),
                                         [](const IOpPtr &r) {
                                           return r->reduction.kind == ReduceKind::Sum ||
                                                  r->reduction.kind == ReduceKind::Mean;
                                         });
   return sums ? static_cast<std::uint64_t>(rows->columns) : 0;
+}
+
+std::vector<std::optional<RowGroup>> row_groups(const KernelPlan &plan) {
+  std::unordered_set<const IOp *> materialized;
+  for (const auto &stage : plan.stages)
+    materialized.insert(stage.value.get());
+  std::vector<std::optional<RowGroup>> groups;
+  for (const auto &stage : plan.stages)
+    groups.push_back(stage.schedule.kind == ScheduleKind::CudaTreeRow
+                         ? row_group(stage.value, materialized)
+                         : std::nullopt);
+  return groups;
 }
 
 CudaScatterChunks cuda_scatter_chunks(const IOp &scatter) {

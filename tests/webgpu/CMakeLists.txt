@@ -1,13 +1,18 @@
 intellect_add_test_program(intellect_webgpu_source_tests NUMERIC_CASES SOURCES source_tests.cpp)
 intellect_add_test(webgpu.source TIMEOUT 120 LABELS webgpu source unit
     COMMAND intellect_webgpu_source_tests)
+option(INTELLECT_REQUIRE_WEBGPU_TESTS "Fail WebGPU hardware tests when Dawn or an adapter is unavailable" OFF)
+set(webgpu_required)
+if(INTELLECT_REQUIRE_WEBGPU_TESTS)
+    set(webgpu_required --require)
+endif()
 intellect_add_test_program(intellect_webgpu_tests NUMERIC_CASES SOURCES hardware_tests.cpp)
 intellect_add_test(webgpu.hardware GPU TIMEOUT 600 LABELS webgpu
-    COMMAND intellect_webgpu_tests PROPERTIES SKIP_RETURN_CODE 77)
+    COMMAND intellect_webgpu_tests ${webgpu_required} PROPERTIES SKIP_RETURN_CODE 77)
 intellect_add_test_program(intellect_smollm_cache_tests SOURCES smollm_cache_tests.cpp)
 target_include_directories(intellect_smollm_cache_tests PRIVATE "${PROJECT_SOURCE_DIR}/examples/webgpu")
 intellect_add_test(webgpu.smollm_cache GPU TIMEOUT 300 LABELS webgpu
-    COMMAND intellect_smollm_cache_tests PROPERTIES SKIP_RETURN_CODE 77)
+    COMMAND intellect_smollm_cache_tests ${webgpu_required} PROPERTIES SKIP_RETURN_CODE 77)
 intellect_add_test_program(intellect_webgpu_export_tests SOURCES export_tests.cpp)
 intellect_add_test(webgpu.export TIMEOUT 120 LABELS webgpu source unit
     COMMAND intellect_webgpu_export_tests)

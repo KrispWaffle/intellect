@@ -107,10 +107,11 @@ private:
 // f(x - step)) / (2 step) of the one-element loss, element by element, and
 // throws std::runtime_error naming the first element where they differ by more
 // than tolerance * max(1, |numeric|). inputs are ARRAY tensors; their values
-// are restored afterwards.
+// are restored afterwards. The default step balances the differences'
+// truncation error against float32 rounding, which grows as the step shrinks.
 void gradcheck(const TensorPtr &loss, const std::vector<TensorPtr> &inputs,
-               const CompileOptions &options = {}, float step = 1e-2f,
-               float tolerance = 2e-2f);
+               const CompileOptions &options = {}, float step = 3e-3f,
+               float tolerance = 2e-3f);
 
 // Shift by the detached max along axis, so large inputs cannot overflow exp. As
 // in PyTorch, a row whose max is infinite or NaN gives NaN, and an empty axis

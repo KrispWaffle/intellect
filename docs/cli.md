@@ -151,7 +151,7 @@ Nonzero exit codes pass through without publishing partial results.
 terminal. Program output has a separate label on stderr. Redirecting or piping
 stdout produces CSV, without headings or explanatory text.
 Choose explicitly with `--format table`, `--format csv`, or `--format auto`
-before the target. Named benchmark tasks retain their own output options.
+before the target.
 
 ```sh
 intellect inspect simple.cpp
@@ -353,9 +353,21 @@ calls. CUDA calls include synchronous transfers. Repeated-output checks do
 not provide an independent numerical reference for a user-supplied kernel.
 Use the existing benchmark targets for controlled performance comparisons.
 
-The CLI force-includes a capture bootstrap and `cli/kernel_entry.hpp`, so an
-incompatible hook signature fails to compile. It reads the compiled object's symbol
-table to select the program or kernel path. A file defining both uses `main()`.
+The CLI compiles a file the way the compiler would on its own, so a macro
+defined before the first `#include`, such as `_GLIBCXX_DEBUG` or
+`_USE_MATH_DEFINES`, takes effect. The CLI adds two pieces around the file:
+
+- **Before the file**, it adds a capture bootstrap that includes no header.
+  Capture therefore starts before the file's own static objects.
+- **After the file**, it adds a check that includes no header. It rejects an
+  `intellect_kernel` that the file defines without including
+  `cli/kernel_entry.hpp`.
+
+The CLI declares nothing for the file. A kernel file includes
+`cli/kernel_entry.hpp`, which declares the hook and `TensorPtr`. With that
+header included, a hook with the wrong signature fails to compile. The CLI
+reads the compiled object's symbol table to select the program or kernel path.
+A file defining both uses `main()`.
 
 `--device cpu`, `--device cuda`, and `--device cuda:N` select execution.
 CUDA selects CUDA source generation as well. `emit --device cuda` works without

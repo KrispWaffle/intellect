@@ -982,8 +982,9 @@ normalization, softmax, log-softmax, `logsumexp` or the row part of a
 cross-entropy loss in one launch. A row group is a stage that evaluates its
 per-row reductions itself instead of reading them from buffers. Its schedule
 kind is `ScheduleKind::CudaTreeRow`, whose sums and means fold across the
-row's block. `row_group` in `compiler/schedule.hpp` decides
-legality for selection, validation and rendering alike:
+row's block. The planner gives a group this schedule when it forms it, and
+`row_groups(plan)` in `compiler/schedule.hpp` returns the group of each such
+stage. Selection, validation and rendering apply one legality rule:
 
 - Every reduction in the group reduces the last axis of one operand shape
   `[lead..., C]` with `keepdims`, at rank 2 or more, with at least one row and

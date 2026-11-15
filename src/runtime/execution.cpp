@@ -96,6 +96,8 @@ static void check_options(Device device, const CompileOptions &options) {
       reject("options.cuda.graphs requires a CUDA device");
     if (cuda.stage_timing != defaults.stage_timing)
       reject("options.cuda.stage_timing requires a CUDA device");
+    if (cuda.compile_cache_directory != defaults.compile_cache_directory)
+      reject("options.cuda.compile_cache_directory requires a CUDA device");
   }
   if (device.kind() == Device::Kind::CPU)
     return;
@@ -160,6 +162,7 @@ struct Kernel::Impl {
       cuda.tune = options.cuda.tune;
       cuda.graphs = options.cuda.graphs;
       cuda.stage_timing = options.cuda.stage_timing;
+      cuda.compile_cache_directory = options.cuda.compile_cache_directory;
       impl = std::make_unique<Impl>(
           device, CudaJitKernel::compile(std::move(kernel), cuda));
     }
