@@ -58,8 +58,10 @@ them. NVRTC has no such cache, so both CUDA runs compare.
 
 - **The stop rule stays relative.** tinygrad stops when the best time improves
   by less than 0.01 us. Every search here ended by the 2% rule within three
-  rounds, on kernels from 0.0007 to 40 ms; an absolute 0.01 us would be
-  below the noise of the long ones and above the whole time of the shortest.
+  rounds, on kernels from 0.0007 to 40 ms. An absolute 0.01 us is 1.4% of
+  the shortest kernel's time but 0.00003% of the longest's, far below the
+  noise of its timing, so a search of a long kernel would go on for gains
+  it cannot measure.
 - **No total budget by default.** It only ever stopped a kernel of several
   stages inside its first round, and that kernel's full search costs 15 to
   31 s on CUDA. A caller that wants a bound can still set `budget`.
