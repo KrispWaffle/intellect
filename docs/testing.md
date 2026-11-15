@@ -47,7 +47,8 @@ call after a caught failure without double counting.
 output, scalar shapes, nested profile sections, and failed-only timing fields.
 `execution.list_files` checks read-only cache inspection, invalidation, malformed
 metadata recovery, and JSON/HTML trace inspection without execution.
-`execution.list_devices` checks device discovery, report formats, and optional
+`execution.list_devices` checks device discovery, report formats, the wrapped
+terminal view at three widths, and optional
 compile-and-run probes with the GPU hidden (`CUDA_VISIBLE_DEVICES=-1`), so it
 requests no GPU slot; in CUDA builds the hardware test
 `execution.list_devices.cuda` repeats it with a CUDA device discovered and

@@ -91,6 +91,14 @@ damaged indexes are `invalid`. Entries without build metadata are `unknown`.
 An artifact whose inputs match but which no index selects is `unindexed`; the
 next build removes it once it is an hour old. An absent cache is an empty list.
 
+The terminal view of `list devices` puts each device's details beside its row,
+or below it in a terminal too narrow for that. A GPU's name and memory lead its
+details. Use `--format csv` for the memory in bytes and for the loader's error
+when Dawn does not load, which `intellect doctor` prints too.
+
+Both terminal views wrap to the terminal's width, or to `COLUMNS` when it is
+set, between 40 and 100 columns.
+
 Device discovery checks prerequisites without compiling a probe. The labels
 `compiler found` and `device found` report what it found. Use `doctor` for
 diagnostics.
