@@ -13,9 +13,6 @@ bool contiguous_reduction(const IOp &reduce);
 bool transposed_view(const IOpPtr &operand);
 bool is_scatter_stage(const StagePlan &stage);
 StageSchedule thread_blocks(int threads);
-// nullopt unless value's expression, down to the materialized nodes, is a row
-// group with at least one reduction whose value writes the full row shape, or
-// one element per row when the group holds two reductions or more.
 std::optional<RowGroup> row_group(const IOpPtr &value,
                                   const std::unordered_set<const IOp *> &materialized);
 
