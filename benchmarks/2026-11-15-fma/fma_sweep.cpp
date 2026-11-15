@@ -16,7 +16,8 @@
 // each sample: wall time of `reps` run_into calls on the CPU, one GPU-event pair
 // around run_batched_into on CUDA. Every batch alternates two input sets into a
 // NaN-poisoned output and is compared bit for bit with that variant's first
-// output for the set. native must equal today bit for bit; a case marked
+// output for the set, which must be finite, so a kernel that writes nothing
+// fails. native must equal today bit for bit; a case marked
 // `fusable` must change some bits under fma, or FMA never ran, except on the
 // backends it lists as `unfused`, where it must change none. Errors are
 // against a float64 host reference, for the cases that have one.
@@ -289,6 +290,8 @@ int main(int argc, char **argv) try {
           r.bind(set);
           std::fill(output.begin(), output.end(), std::numeric_limits<float>::quiet_NaN());
           r.time(output, 1);
+          if (!std::all_of(output.begin(), output.end(), [](float x) { return std::isfinite(x); }))
+            throw std::runtime_error(c.name + ": " + r.name + " left an output unwritten or nonfinite");
           expected[set].push_back(output);
         }
       const std::vector<float> &today = expected[0].front(), &fma = expected[0].back();

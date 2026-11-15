@@ -52,7 +52,8 @@ Each variant compiles the same generated source.
   - On CUDA, every `__fadd_rn` of a `__fmul_rn` product becomes `__fmaf_rn`.
 
 Every timed batch alternates two input sets into a NaN-poisoned output and
-must equal that variant's first output for its set bit for bit. `native` must
+must equal that variant's first output for its set bit for bit. Every first
+output must be finite, so a kernel that writes nothing fails. `native` must
 equal `today` bit for bit, and it does on every case. A fusable case must
 change some outputs under `fma`, or the program fails, except the C row dot,
 which must change none.
@@ -84,7 +85,7 @@ the numbers above, but not past 7%.
 FMA changed 72% to 89% of matmul outputs. It did not make them measurably
 more accurate. Against a float64 reference, the largest error of the 1024^3
 matmul fell from 7.87e-5 to 6.75e-5 and that of the 2048^3 matmul rose from
-1.60e-4 to 1.68e-4. Mean errors moved by 4% or less.
+1.60e-4 to 1.68e-4. Mean errors moved by 4.3% or less.
 
 ## What limits it
 
@@ -108,13 +109,14 @@ throughput, while FMA's latency is 4 cycles to an add's 3 (AMD's published
 latencies). One more cycle per k step predicts 1.14x the time at 256^3 on one
 thread; it measured 1.125. That is also why GCC's own tuning avoids these
 chains. LLVM's matmul is not bound by the chain: it runs 6 to 8 times slower
-than C at 16 threads, because LLVM kernels run whole on the calling thread,
-and FMA left it within 1.5%.
+than C at 16 threads, because LLVM kernels run whole on the calling thread.
+FMA left it within 1.5%; what limits its single-threaded loop was not
+measured.
 
 ## `-march=native` on its own
 
 `native/today` is not FMA, but the sweep measured it, and it gives the same
-bits. It is no free win either: it took 0.69 to 0.78 of today's time on the C
+bits. It is no free win either: it took 0.68 to 0.78 of today's time on the C
 256^3 matmul, attention PV and MLP layer, and 1.2 to 2.9 times today's time on
 the C 1024^3 matmul, the C row sum, the C row dot at one thread, and the LLVM
 512^3 and 1024^3 matmuls and MLP layer. One case also moved between sessions: the C attention
