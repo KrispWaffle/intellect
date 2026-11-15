@@ -102,7 +102,9 @@ def reduction_schedule(stage, policy):
     if policy in ('baseline', 'scalar-reduction'):
         return SCALAR, scalar, None
     summed, trailing = stage['reduce_kind'] in (0, 1), suffix_reduction(stage)
-    if outputs and terms >= 32 and (trailing or outputs <= 1024):
+    blocks32 = summed and outputs and terms and outputs <= 4096 and outputs % 32 == 0
+    strided_blocks32 = blocks32 and not stage['prologue'] and terms < 128
+    if outputs and terms >= 32 and (trailing or (outputs <= 1024 and not strided_blocks32)):
         lanes = 32
         while (trailing or outputs < 256) and lanes < 1024 and outputs * lanes * 2 <= 65536 and lanes * 16 <= terms:
             lanes *= 2
@@ -114,7 +116,7 @@ def reduction_schedule(stage, policy):
         return (('cuda_tree_reduction', per_block, lanes, blocks),
                 (per_block * lanes, -(-outputs // per_block) * blocks, 0),
                 'reassociated tree sum' if summed else 'exact tree min/max')
-    if summed and outputs and terms and outputs <= 4096 and outputs % 32 == 0:
+    if blocks32:
         if stage['prologue']:
             return SCALAR, scalar, 'scalar reduction of a fused producer'
         return SCALAR, (32, outputs // 32, 0), ', in 32-thread blocks'
@@ -141,7 +143,9 @@ def must_tile(stage, policy):
     m, k, n = a[-2], a[-1], b[-1]
     if policy == 'tile16':
         return m >= 2 and n >= 2
-    return m >= 16 and n >= 16 and elements(stage['output_shape']) * k >= 2 ** 24
+    batches = elements(stage['output_shape']) // (m * n)
+    blocks = batches * -(-m // 64) * -(-n // 64)
+    return m >= 16 and n >= 16 and (elements(stage['output_shape']) * k >= 2 ** 24 or blocks >= 24)
 
 
 def validate_plan(plan, policy, version=2):
@@ -162,7 +166,7 @@ def validate_plan(plan, policy, version=2):
         known = ('scalar', 'cuda_matmul', 'cuda_tree_reduction', 'cuda_tree_row') \
             if version >= 6 else ('scalar', 'cuda_matmul')
         assert schedule in known, 'unknown stage schedule'
-        tiles = [[16, 16, 16]] if policy == 'tile16' else [[16, 16, 16], [64, 64, 16]]
+        tiles = [[16, 16, 16]] if policy == 'tile16' else [[16, 16, 16], [32, 32, 16], [64, 64, 16]]
         assert (stage['tile'] in tiles) if tiled else stage['tile'] == [0, 0, 0], 'tile does not match schedule'
         if version >= 6:
             fields = tuple(stage.get(k) for k in REDUCTION_FIELDS)
@@ -1169,7 +1173,9 @@ class ScheduleArtifactTests(ArtifactTests):
 
     def test_default_policy_tiles_batched_matmuls(self):
         for a, b, out, tiled in (([4, 256, 64], [4, 64, 256], [4, 256, 256], True),
-                                 ([4, 256, 63], [4, 63, 256], [4, 256, 256], False),
+                                 ([4, 256, 63], [4, 63, 256], [4, 256, 256], True),
+                                 ([5, 128, 32], [5, 32, 128], [5, 128, 128], False),
+                                 ([12, 128, 32], [12, 32, 128], [12, 128, 128], True),
                                  ([256, 256], [256, 256], [256, 256], True),
                                  ([256, 255], [255, 256], [256, 256], False),
                                  ([4096, 64], [64, 4096], [4096, 4096], True),
@@ -1308,6 +1314,11 @@ class ReductionArtifactTests(ScheduleArtifactTests):
                 ([2048, 512], [0], {'kind': 2}, (tree, 8, 32, 1), (256, 64, 0)),
                 ([2048, 1024], [0], {}, (tree, 8, 32, 1), (256, 128, 0)),
                 ([2048, 1056], [0], {}, scalar, (32, 33, 0)),
+                ([64, 1024], [0], {}, scalar, (32, 32, 0)),
+                ([127, 512], [0], {'kind': 1}, scalar, (32, 16, 0)),
+                ([128, 1024], [0], {}, (tree, 8, 32, 1), (256, 128, 0)),
+                ([64, 1024], [0], {'prologue': True}, (tree, 8, 32, 1), (256, 128, 0)),
+                ([64, 1024], [0], {'kind': 2}, (tree, 8, 32, 1), (256, 128, 0)),
                 ([16, 256, 128], [1], {}, scalar, (32, 64, 0)),
                 ([64, 16], [1], {}, scalar, (32, 2, 0)),
                 ([64, 31], [1], {'kind': 1, 'epilogue': 'SQRT'}, scalar, (32, 2, 0)),

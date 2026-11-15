@@ -1,0 +1,427 @@
+family,b,m,k,n,reps,scalar_ms,shared16_ms,shared32_ms,shared64_ms,shared128_ms,default_schedule,default_reason,other_cpus
+qk,4,32,32,32,976,0.00237,0.00225,0.00289,0.00289,0.00314,"scalar","matmul below measured tile threshold",0.00
+qk,4,64,32,64,585,0.00317,0.00289,0.00304,0.00430,0.00461,"scalar","matmul below measured tile threshold",0.00
+pv,4,64,64,32,732,0.00345,0.00290,0.00430,0.00536,0.00574,"scalar","matmul below measured tile threshold",0.00
+qk,4,128,32,128,438,0.00678,0.00518,0.00410,0.00439,0.00969,"scalar","matmul below measured tile threshold",0.06
+pv,4,128,128,32,325,0.00739,0.00680,0.00699,0.00904,0.01260,"scalar","matmul below measured tile threshold",0.01
+qk,4,256,32,256,292,0.01965,0.01521,0.00910,0.00720,0.00979,"scalar","matmul below measured tile threshold",0.01
+pv,4,256,256,32,153,0.02267,0.01922,0.01240,0.01632,0.02353,"scalar","matmul below measured tile threshold",0.09
+qk,4,512,32,512,133,0.07180,0.05597,0.02973,0.01924,0.02178,"split(0,262144)+split(1,512)+local(1,16)+unroll(1,4)+local(4,16)+unroll(4,4)+share(7,16)","strict 64x64x16 register-tiled matmul",0.04
+pv,4,512,512,32,71,0.08459,0.06706,0.04142,0.03877,0.05390,"split(0,16384)+split(1,32)+pad(2,64)+local(1,16)+unroll(1,4)+local(4,16)+unroll(4,4)+share(6,16)","strict 64x64x16 register-tiled matmul",0.04
+qk,4,1024,32,1024,43,0.27774,0.21594,0.11026,0.06487,0.06877,"split(0,1048576)+split(1,1024)+local(1,16)+unroll(1,4)+local(4,16)+unroll(4,4)+share(7,16)","strict 64x64x16 register-tiled matmul",0.02
+pv,4,1024,1024,32,28,0.28537,0.22824,0.14021,0.10222,0.10690,"split(0,32768)+split(1,32)+pad(2,64)+local(1,16)+unroll(1,4)+local(4,16)+unroll(4,4)+share(6,16)","strict 64x64x16 register-tiled matmul",0.04
+qk,4,2048,32,2048,12,1.18204,0.85369,0.42942,0.24475,0.22690,"split(0,4194304)+split(1,2048)+local(1,16)+unroll(1,4)+local(4,16)+unroll(4,4)+share(7,16)","strict 64x64x16 register-tiled matmul",0.06
+pv,4,2048,2048,32,9,1.08146,0.84685,0.45773,0.36887,0.32518,"split(0,65536)+split(1,32)+pad(2,64)+local(1,16)+unroll(1,4)+local(4,16)+unroll(4,4)+share(6,16)","strict 64x64x16 register-tiled matmul",0.04
+qk,4,32,64,32,732,0.00338,0.00274,0.00430,0.00435,0.00461,"scalar","matmul below measured tile threshold",0.01
+pv,4,32,32,64,762,0.00240,0.00229,0.00289,0.00383,0.00379,"scalar","matmul below measured tile threshold",0.02
+qk,4,64,64,64,545,0.00457,0.00386,0.00431,0.00687,0.00731,"scalar","matmul below measured tile threshold",0.05
+qk,4,128,64,128,292,0.01096,0.00860,0.00623,0.00701,0.01650,"scalar","matmul below measured tile threshold",0.00
+pv,4,128,128,64,244,0.01219,0.01062,0.00707,0.01192,0.01856,"scalar","matmul below measured tile threshold",0.03
+qk,4,256,64,256,209,0.03684,0.02815,0.01587,0.01149,0.01669,"split(0,65536)+split(1,256)+local(1,16)+unroll(1,4)+local(4,16)+unroll(4,4)+share(7,16)","strict 64x64x16 register-tiled matmul",0.10
+pv,4,256,256,64,117,0.03763,0.03061,0.01905,0.02217,0.03490,"split(0,16384)+split(1,64)+local(1,16)+local(3,16)+share(5,16)","strict 16x16x16 matmul",0.06
+qk,4,512,64,512,83,0.13831,0.10754,0.05543,0.03313,0.03532,"split(0,262144)+split(1,512)+local(1,16)+unroll(1,4)+local(4,16)+unroll(4,4)+share(7,16)","strict 64x64x16 register-tiled matmul",0.02
+pv,4,512,512,64,57,0.14331,0.11521,0.07137,0.04998,0.07508,"split(0,32768)+split(1,64)+local(1,16)+unroll(1,4)+local(4,16)+unroll(4,4)+share(6,16)","strict 64x64x16 register-tiled matmul",0.15
+qk,4,1024,64,1024,25,0.57831,0.42009,0.21119,0.11559,0.11121,"split(0,1048576)+split(1,1024)+local(1,16)+unroll(1,4)+local(4,16)+unroll(4,4)+share(7,16)","strict 64x64x16 register-tiled matmul",0.08
+pv,4,1024,1024,64,19,0.54213,0.42491,0.22868,0.14686,0.14789,"split(0,65536)+split(1,64)+local(1,16)+unroll(1,4)+local(4,16)+unroll(4,4)+share(6,16)","strict 64x64x16 register-tiled matmul",0.40
+qk,4,2048,64,2048,7,3.04567,1.66473,0.83076,0.44310,0.38927,"split(0,4194304)+split(1,2048)+local(1,16)+unroll(1,4)+local(4,16)+unroll(4,4)+share(7,16)","strict 64x64x16 register-tiled matmul",0.02
+pv,4,2048,2048,64,6,2.14460,1.66400,0.87433,0.53847,0.48389,"split(0,131072)+split(1,64)+local(1,16)+unroll(1,4)+local(4,16)+unroll(4,4)+share(6,16)","strict 64x64x16 register-tiled matmul",0.22
+qk,4,32,128,32,480,0.00514,0.00507,0.00683,0.00707,0.00755,"scalar","matmul below measured tile threshold",0.02
+pv,4,32,32,128,732,0.00319,0.00288,0.00299,0.00384,0.00542,"scalar","matmul below measured tile threshold",0.15
+qk,4,64,128,64,333,0.00731,0.00666,0.00699,0.01188,0.01235,"scalar","matmul below measured tile threshold",0.00
+pv,4,64,64,128,366,0.00707,0.00581,0.00446,0.00694,0.01161,"scalar","matmul below measured tile threshold",0.00
+qk,4,128,128,128,205,0.02001,0.01634,0.01049,0.01206,0.02996,"scalar","matmul below measured tile threshold",0.03
+qk,4,256,128,256,122,0.07174,0.05499,0.02965,0.01987,0.03050,"split(0,65536)+split(1,256)+local(1,16)+unroll(1,4)+local(4,16)+unroll(4,4)+share(7,16)","strict 64x64x16 register-tiled matmul",0.03
+pv,4,256,256,128,101,0.07146,0.05734,0.03430,0.02273,0.05754,"split(0,32768)+split(1,128)+local(1,16)+unroll(1,4)+local(4,16)+unroll(4,4)+share(7,16)","strict 64x64x16 register-tiled matmul",0.02
+qk,4,512,128,512,47,0.31818,0.21136,0.10658,0.06066,0.05922,"split(0,262144)+split(1,512)+local(1,16)+unroll(1,4)+local(4,16)+unroll(4,4)+share(7,16)","strict 64x64x16 register-tiled matmul",0.00
+pv,4,512,512,128,35,0.27241,0.21413,0.11513,0.07449,0.12048,"split(0,65536)+split(1,128)+local(1,16)+unroll(1,4)+local(4,16)+unroll(4,4)+share(7,16)","strict 64x64x16 register-tiled matmul",0.04
+qk,4,1024,128,1024,14,1.54288,0.83090,0.41457,0.22001,0.19697,"split(0,1048576)+split(1,1024)+local(1,16)+unroll(1,4)+local(4,16)+unroll(4,4)+share(7,16)","strict 64x64x16 register-tiled matmul",0.01
+pv,4,1024,1024,128,12,1.07418,0.83430,0.43700,0.27017,0.23817,"split(0,131072)+split(1,128)+local(1,16)+unroll(1,4)+local(4,16)+unroll(4,4)+share(7,16)","strict 64x64x16 register-tiled matmul",0.26
+qk,4,2048,128,2048,4,6.74458,3.29427,1.64045,0.86247,0.72968,"split(0,4194304)+split(1,2048)+local(1,16)+unroll(1,4)+local(4,16)+unroll(4,4)+share(7,16)","strict 64x64x16 register-tiled matmul",0.01
+pv,4,2048,2048,128,3,4.27383,3.30240,1.65342,0.90624,0.84582,"split(0,262144)+split(1,128)+local(1,16)+unroll(1,4)+local(4,16)+unroll(4,4)+share(7,16)","strict 64x64x16 register-tiled matmul",0.02
+qk,8,32,32,32,901,0.00246,0.00240,0.00289,0.00289,0.00314,"scalar","matmul below measured tile threshold",0.05
+qk,8,64,32,64,585,0.00441,0.00385,0.00306,0.00430,0.00461,"scalar","matmul below measured tile threshold",0.09
+pv,8,64,64,32,512,0.00455,0.00386,0.00431,0.00541,0.00574,"scalar","matmul below measured tile threshold",0.06
+qk,8,128,32,128,418,0.01065,0.00871,0.00594,0.00482,0.00967,"scalar","matmul below measured tile threshold",0.00
+pv,8,128,128,32,244,0.01229,0.01056,0.00703,0.00906,0.01261,"scalar","matmul below measured tile threshold",0.09
+qk,8,256,32,256,209,0.03686,0.02865,0.01608,0.01129,0.01129,"split(0,65536)+split(1,256)+local(1,16)+unroll(1,4)+local(4,16)+unroll(4,4)+share(7,16)","strict 64x64x16 register-tiled matmul",0.00
+pv,8,256,256,32,127,0.03831,0.03065,0.01905,0.01667,0.02362,"split(0,8192)+split(1,32)+pad(2,64)+local(1,16)+unroll(1,4)+local(4,16)+unroll(4,4)+share(6,16)","strict 64x64x16 register-tiled matmul",0.00
+qk,8,512,32,512,77,0.14075,0.10944,0.05660,0.03475,0.04149,"split(0,262144)+split(1,512)+local(1,16)+unroll(1,4)+local(4,16)+unroll(4,4)+share(7,16)","strict 64x64x16 register-tiled matmul",0.06
+pv,8,512,512,32,52,0.14385,0.11595,0.07166,0.05301,0.05563,"split(0,16384)+split(1,32)+pad(2,64)+local(1,16)+unroll(1,4)+local(4,16)+unroll(4,4)+share(6,16)","strict 64x64x16 register-tiled matmul",0.03
+qk,8,1024,32,1024,23,0.55278,0.42910,0.21727,0.12497,0.12577,"split(0,1048576)+split(1,1024)+local(1,16)+unroll(1,4)+local(4,16)+unroll(4,4)+share(7,16)","strict 64x64x16 register-tiled matmul",0.01
+pv,8,1024,1024,32,17,0.54206,0.42606,0.23070,0.18709,0.16595,"split(0,32768)+split(1,32)+pad(2,64)+local(1,16)+unroll(1,4)+local(4,16)+unroll(4,4)+share(6,16)","strict 64x64x16 register-tiled matmul",0.05
+qk,8,2048,32,2048,6,2.36117,1.70462,0.85556,0.48098,0.43145,"split(0,4194304)+split(1,2048)+local(1,16)+unroll(1,4)+local(4,16)+unroll(4,4)+share(7,16)","strict 64x64x16 register-tiled matmul",0.02
+pv,8,2048,2048,32,4,2.14758,1.66605,0.87731,0.64384,0.61747,"split(0,65536)+split(1,32)+pad(2,64)+local(1,16)+unroll(1,4)+local(4,16)+unroll(4,4)+share(6,16)","strict 64x64x16 register-tiled matmul",0.03
+qk,8,32,64,32,585,0.00343,0.00289,0.00430,0.00437,0.00461,"scalar","matmul below measured tile threshold",0.03
+pv,8,32,32,64,608,0.00315,0.00288,0.00297,0.00383,0.00379,"scalar","matmul below measured tile threshold",0.04
+qk,8,64,64,64,366,0.00704,0.00577,0.00433,0.00686,0.00736,"scalar","matmul below measured tile threshold",0.01
+qk,8,128,64,128,266,0.01935,0.01542,0.01004,0.00748,0.01652,"scalar","matmul below measured tile threshold",0.00
+pv,8,128,128,64,206,0.02009,0.01638,0.01050,0.01205,0.01859,"scalar","matmul below measured tile threshold",0.07
+qk,8,256,64,256,127,0.07050,0.05468,0.02975,0.01994,0.01897,"split(0,65536)+split(1,256)+local(1,16)+unroll(1,4)+local(4,16)+unroll(4,4)+share(7,16)","strict 64x64x16 register-tiled matmul",0.09
+pv,8,256,256,64,101,0.07184,0.05768,0.03606,0.02340,0.03667,"split(0,16384)+split(1,64)+local(1,16)+unroll(1,4)+local(4,16)+unroll(4,4)+share(6,16)","strict 64x64x16 register-tiled matmul",0.00
+qk,8,512,64,512,45,0.27368,0.21233,0.10768,0.06176,0.06531,"split(0,262144)+split(1,512)+local(1,16)+unroll(1,4)+local(4,16)+unroll(4,4)+share(7,16)","strict 64x64x16 register-tiled matmul",0.15
+pv,8,512,512,64,37,0.27230,0.21449,0.11574,0.07562,0.07691,"split(0,32768)+split(1,64)+local(1,16)+unroll(1,4)+local(4,16)+unroll(4,4)+share(6,16)","strict 64x64x16 register-tiled matmul",0.05
+qk,8,1024,64,1024,14,1.15580,0.83675,0.41904,0.22550,0.20495,"split(0,1048576)+split(1,1024)+local(1,16)+unroll(1,4)+local(4,16)+unroll(4,4)+share(7,16)","strict 64x64x16 register-tiled matmul",0.02
+pv,8,1024,1024,64,11,1.07436,0.83568,0.43958,0.27220,0.24567,"split(0,65536)+split(1,64)+local(1,16)+unroll(1,4)+local(4,16)+unroll(4,4)+share(6,16)","strict 64x64x16 register-tiled matmul",0.08
+qk,8,2048,64,2048,3,6.08973,3.32564,1.65751,0.87962,0.75776,"split(0,4194304)+split(1,2048)+local(1,16)+unroll(1,4)+local(4,16)+unroll(4,4)+share(7,16)","strict 64x64x16 register-tiled matmul",0.09
+pv,8,2048,2048,64,3,4.27145,3.30445,1.65581,0.90931,0.91716,"split(0,131072)+split(1,64)+local(1,16)+unroll(1,4)+local(4,16)+unroll(4,4)+share(6,16)","strict 64x64x16 register-tiled matmul",0.03
+qk,8,32,128,32,488,0.00515,0.00508,0.00683,0.00707,0.00756,"scalar","matmul below measured tile threshold",0.00
+pv,8,32,32,128,496,0.00443,0.00372,0.00306,0.00384,0.00542,"scalar","matmul below measured tile threshold",0.02
+qk,8,64,128,64,244,0.01222,0.01060,0.00702,0.01189,0.01241,"scalar","matmul below measured tile threshold",0.00
+pv,8,64,64,128,292,0.01102,0.00863,0.00625,0.00702,0.01164,"scalar","matmul below measured tile threshold",0.23
+qk,8,128,128,128,172,0.03659,0.02984,0.01813,0.01259,0.03001,"split(0,16384)+split(1,128)+local(1,16)+unroll(1,4)+local(4,16)+unroll(4,4)+share(7,16)","strict 64x64x16 register-tiled matmul",0.00
+qk,8,256,128,256,79,0.13972,0.10756,0.05719,0.03654,0.03505,"split(0,65536)+split(1,256)+local(1,16)+unroll(1,4)+local(4,16)+unroll(4,4)+share(7,16)","strict 64x64x16 register-tiled matmul",0.01
+pv,8,256,256,128,71,0.13817,0.10834,0.05892,0.03909,0.06262,"split(0,32768)+split(1,128)+local(1,16)+unroll(1,4)+local(4,16)+unroll(4,4)+share(7,16)","strict 64x64x16 register-tiled matmul",0.04
+qk,8,512,128,512,25,0.63382,0.41906,0.20931,0.11547,0.11412,"split(0,262144)+split(1,512)+local(1,16)+unroll(1,4)+local(4,16)+unroll(4,4)+share(7,16)","strict 64x64x16 register-tiled matmul",0.05
+pv,8,512,512,128,23,0.53876,0.42037,0.22078,0.13753,0.12337,"split(0,65536)+split(1,128)+local(1,16)+unroll(1,4)+local(4,16)+unroll(4,4)+share(7,16)","strict 64x64x16 register-tiled matmul",0.06
+qk,8,1024,128,1024,7,3.08546,1.65683,0.82505,0.43432,0.38371,"split(0,1048576)+split(1,1024)+local(1,16)+unroll(1,4)+local(4,16)+unroll(4,4)+share(7,16)","strict 64x64x16 register-tiled matmul",0.02
+pv,8,1024,1024,128,6,2.13862,1.65632,0.82995,0.45619,0.42826,"split(0,131072)+split(1,128)+local(1,16)+unroll(1,4)+local(4,16)+unroll(4,4)+share(7,16)","strict 64x64x16 register-tiled matmul",0.08
+qk,8,2048,128,2048,2,13.50144,6.58282,3.27475,1.71571,1.44026,"split(0,4194304)+split(1,2048)+local(1,16)+unroll(1,4)+local(4,16)+unroll(4,4)+share(7,16)","strict 64x64x16 register-tiled matmul",0.08
+pv,8,2048,2048,128,1,8.52611,6.58147,3.27373,1.77152,1.66605,"split(0,262144)+split(1,128)+local(1,16)+unroll(1,4)+local(4,16)+unroll(4,4)+share(7,16)","strict 64x64x16 register-tiled matmul",0.04
+qk,12,32,32,32,732,0.00314,0.00289,0.00290,0.00289,0.00314,"scalar","matmul below measured tile threshold",0.07
+qk,12,64,32,64,485,0.00565,0.00465,0.00402,0.00431,0.00461,"scalar","matmul below measured tile threshold",0.02
+pv,12,64,64,32,426,0.00594,0.00484,0.00432,0.00541,0.00575,"scalar","matmul below measured tile threshold",0.00
+qk,12,128,32,128,313,0.01513,0.01212,0.00797,0.00682,0.00971,"scalar","matmul below measured tile threshold",0.04
+pv,12,128,128,32,207,0.01684,0.01428,0.01048,0.00923,0.01263,"scalar","matmul below measured tile threshold",0.67
+qk,12,256,32,256,154,0.05436,0.04259,0.02350,0.01631,0.02107,"split(0,65536)+split(1,256)+local(1,16)+unroll(1,4)+local(4,16)+unroll(4,4)+share(7,16)","strict 64x64x16 register-tiled matmul",0.03
+pv,12,256,256,32,96,0.05834,0.04754,0.02939,0.02763,0.02959,"split(0,8192)+split(1,32)+pad(2,64)+local(1,16)+unroll(1,4)+local(4,16)+unroll(4,4)+share(6,16)","strict 64x64x16 register-tiled matmul",0.00
+qk,12,512,32,512,54,0.20956,0.16291,0.08351,0.04983,0.05374,"split(0,262144)+split(1,512)+local(1,16)+unroll(1,4)+local(4,16)+unroll(4,4)+share(7,16)","strict 64x64x16 register-tiled matmul",0.03
+pv,12,512,512,32,38,0.21267,0.16945,0.10151,0.07408,0.08440,"split(0,16384)+split(1,32)+pad(2,64)+local(1,16)+unroll(1,4)+local(4,16)+unroll(4,4)+share(6,16)","strict 64x64x16 register-tiled matmul",0.03
+qk,12,1024,32,1024,16,0.82771,0.64230,0.32403,0.18490,0.17779,"split(0,1048576)+split(1,1024)+local(1,16)+unroll(1,4)+local(4,16)+unroll(4,4)+share(7,16)","strict 64x64x16 register-tiled matmul",0.04
+pv,12,1024,1024,32,12,0.81783,0.63915,0.35046,0.27010,0.24055,"split(0,32768)+split(1,32)+pad(2,64)+local(1,16)+unroll(1,4)+local(4,16)+unroll(4,4)+share(6,16)","strict 64x64x16 register-tiled matmul",0.03
+qk,12,2048,32,2048,4,3.54355,2.55590,1.28102,0.71552,0.63283,"split(0,4194304)+split(1,2048)+local(1,16)+unroll(1,4)+local(4,16)+unroll(4,4)+share(7,16)","strict 64x64x16 register-tiled matmul",0.04
+pv,12,2048,2048,32,3,3.21297,2.48457,1.29673,0.95573,0.90419,"split(0,65536)+split(1,32)+pad(2,64)+local(1,16)+unroll(1,4)+local(4,16)+unroll(4,4)+share(6,16)","strict 64x64x16 register-tiled matmul",0.08
+qk,12,32,64,32,551,0.00454,0.00385,0.00431,0.00438,0.00461,"scalar","matmul below measured tile threshold",0.08
+pv,12,32,32,64,624,0.00378,0.00337,0.00305,0.00383,0.00380,"scalar","matmul below measured tile threshold",0.16
+qk,12,64,64,64,325,0.00941,0.00753,0.00623,0.00689,0.00737,"scalar","matmul below measured tile threshold",0.00
+qk,12,128,64,128,209,0.02807,0.02218,0.01385,0.01116,0.01659,"scalar","matmul below measured tile threshold",0.00
+pv,12,128,128,64,172,0.02938,0.02398,0.01444,0.01240,0.01863,"scalar","matmul below measured tile threshold",0.00
+qk,12,256,64,256,97,0.10479,0.08118,0.04364,0.02809,0.03270,"split(0,65536)+split(1,256)+local(1,16)+unroll(1,4)+local(4,16)+unroll(4,4)+share(7,16)","strict 64x64x16 register-tiled matmul",0.00
+pv,12,256,256,64,70,0.10772,0.08566,0.05173,0.03915,0.04080,"split(0,16384)+split(1,64)+local(1,16)+unroll(1,4)+local(4,16)+unroll(4,4)+share(6,16)","strict 64x64x16 register-tiled matmul",0.08
+qk,12,512,64,512,32,0.40899,0.31712,0.15998,0.09011,0.09028,"split(0,262144)+split(1,512)+local(1,16)+unroll(1,4)+local(4,16)+unroll(4,4)+share(7,16)","strict 64x64x16 register-tiled matmul",0.05
+pv,12,512,512,64,27,0.40983,0.32150,0.17548,0.10657,0.12554,"split(0,32768)+split(1,64)+local(1,16)+unroll(1,4)+local(4,16)+unroll(4,4)+share(6,16)","strict 64x64x16 register-tiled matmul",0.01
+qk,12,1024,64,1024,9,1.73375,1.25361,0.62635,0.33451,0.29855,"split(0,1048576)+split(1,1024)+local(1,16)+unroll(1,4)+local(4,16)+unroll(4,4)+share(7,16)","strict 64x64x16 register-tiled matmul",0.03
+pv,12,1024,1024,64,8,1.60666,1.24672,0.64998,0.39565,0.35098,"split(0,65536)+split(1,64)+local(1,16)+unroll(1,4)+local(4,16)+unroll(4,4)+share(6,16)","strict 64x64x16 register-tiled matmul",0.03
+qk,12,2048,64,2048,2,9.13869,4.98688,2.48422,1.31584,1.12282,"split(0,4194304)+split(1,2048)+local(1,16)+unroll(1,4)+local(4,16)+unroll(4,4)+share(7,16)","strict 64x64x16 register-tiled matmul",0.17
+pv,12,2048,2048,64,2,6.39898,4.94285,2.49613,1.40254,1.34211,"split(0,131072)+split(1,64)+local(1,16)+unroll(1,4)+local(4,16)+unroll(4,4)+share(6,16)","strict 64x64x16 register-tiled matmul",0.10
+qk,12,32,128,32,325,0.00743,0.00658,0.00684,0.00710,0.00762,"scalar","matmul below measured tile threshold",0.00
+pv,12,32,32,128,466,0.00566,0.00457,0.00402,0.00400,0.00543,"scalar","matmul below measured tile threshold",0.04
+qk,12,64,128,64,195,0.01688,0.01423,0.01049,0.01190,0.01244,"scalar","matmul below measured tile threshold",0.05
+pv,12,64,64,128,266,0.01573,0.01241,0.00825,0.00733,0.01165,"scalar","matmul below measured tile threshold",0.00
+qk,12,128,128,128,127,0.05399,0.04330,0.02566,0.01968,0.03007,"split(0,16384)+split(1,128)+local(1,16)+unroll(1,4)+local(4,16)+unroll(4,4)+share(7,16)","strict 64x64x16 register-tiled matmul",0.16
+qk,12,256,128,256,53,0.20687,0.15953,0.08360,0.05215,0.05843,"split(0,65536)+split(1,256)+local(1,16)+unroll(1,4)+local(4,16)+unroll(4,4)+share(7,16)","strict 64x64x16 register-tiled matmul",0.01
+pv,12,256,256,128,51,0.20649,0.16187,0.08893,0.05458,0.06443,"split(0,32768)+split(1,128)+local(1,16)+unroll(1,4)+local(4,16)+unroll(4,4)+share(7,16)","strict 64x64x16 register-tiled matmul",0.00
+qk,12,512,128,512,17,0.94600,0.62681,0.31196,0.17167,0.16637,"split(0,262144)+split(1,512)+local(1,16)+unroll(1,4)+local(4,16)+unroll(4,4)+share(7,16)","strict 64x64x16 register-tiled matmul",0.01
+pv,12,512,512,128,14,0.80501,0.62654,0.32622,0.19975,0.21840,"split(0,65536)+split(1,128)+local(1,16)+unroll(1,4)+local(4,16)+unroll(4,4)+share(7,16)","strict 64x64x16 register-tiled matmul",0.01
+qk,12,1024,128,1024,5,4.62930,2.48279,1.23474,0.64840,0.56676,"split(0,1048576)+split(1,1024)+local(1,16)+unroll(1,4)+local(4,16)+unroll(4,4)+share(7,16)","strict 64x64x16 register-tiled matmul",0.05
+pv,12,1024,1024,128,4,3.20239,2.47757,1.25056,0.70374,0.64033,"split(0,131072)+split(1,128)+local(1,16)+unroll(1,4)+local(4,16)+unroll(4,4)+share(7,16)","strict 64x64x16 register-tiled matmul",0.01
+qk,12,2048,128,2048,1,20.24858,9.87136,4.90803,2.56922,2.14835,"split(0,4194304)+split(1,2048)+local(1,16)+unroll(1,4)+local(4,16)+unroll(4,4)+share(7,16)","strict 64x64x16 register-tiled matmul",0.07
+pv,12,2048,2048,128,1,12.77971,9.85395,4.89472,2.63203,2.47398,"split(0,262144)+split(1,128)+local(1,16)+unroll(1,4)+local(4,16)+unroll(4,4)+share(7,16)","strict 64x64x16 register-tiled matmul",0.06
+qk,16,32,32,32,593,0.00314,0.00290,0.00289,0.00289,0.00315,"scalar","matmul below measured tile threshold",0.04
+qk,16,64,32,64,418,0.00644,0.00522,0.00411,0.00433,0.00463,"scalar","matmul below measured tile threshold",0.00
+pv,16,64,64,32,366,0.00707,0.00581,0.00444,0.00542,0.00576,"scalar","matmul below measured tile threshold",0.20
+qk,16,128,32,128,266,0.01911,0.01524,0.00910,0.00723,0.00972,"scalar","matmul below measured tile threshold",0.03
+pv,16,128,128,32,209,0.02002,0.01637,0.01049,0.00932,0.01269,"scalar","matmul below measured tile threshold",0.00
+qk,16,256,32,256,133,0.07153,0.05595,0.02974,0.01932,0.02312,"split(0,65536)+split(1,256)+local(1,16)+unroll(1,4)+local(4,16)+unroll(4,4)+share(7,16)","strict 64x64x16 register-tiled matmul",0.00
+pv,16,256,256,32,94,0.07334,0.05915,0.03697,0.02800,0.03024,"split(0,8192)+split(1,32)+pad(2,64)+local(1,16)+unroll(1,4)+local(4,16)+unroll(4,4)+share(6,16)","strict 64x64x16 register-tiled matmul",0.00
+qk,16,512,32,512,42,0.27831,0.21636,0.11031,0.06490,0.06766,"split(0,262144)+split(1,512)+local(1,16)+unroll(1,4)+local(4,16)+unroll(4,4)+share(7,16)","strict 64x64x16 register-tiled matmul",0.04
+pv,16,512,512,32,33,0.27254,0.21523,0.11714,0.09548,0.08527,"split(0,16384)+split(1,32)+pad(2,64)+local(1,16)+unroll(1,4)+local(4,16)+unroll(4,4)+share(6,16)","strict 64x64x16 register-tiled matmul",0.04
+qk,16,1024,32,1024,12,1.10259,0.85547,0.43102,0.24550,0.23253,"split(0,1048576)+split(1,1024)+local(1,16)+unroll(1,4)+local(4,16)+unroll(4,4)+share(7,16)","strict 64x64x16 register-tiled matmul",0.03
+pv,16,1024,1024,32,9,1.07497,0.83718,0.44112,0.31243,0.31505,"split(0,32768)+split(1,32)+pad(2,64)+local(1,16)+unroll(1,4)+local(4,16)+unroll(4,4)+share(6,16)","strict 64x64x16 register-tiled matmul",0.04
+qk,16,2048,32,2048,3,4.72678,3.40651,1.70701,0.94891,0.84139,"split(0,4194304)+split(1,2048)+local(1,16)+unroll(1,4)+local(4,16)+unroll(4,4)+share(7,16)","strict 64x64x16 register-tiled matmul",0.06
+pv,16,2048,2048,32,2,4.27776,3.30394,1.65939,1.22163,1.05728,"split(0,65536)+split(1,32)+pad(2,64)+local(1,16)+unroll(1,4)+local(4,16)+unroll(4,4)+share(6,16)","strict 64x64x16 register-tiled matmul",0.04
+qk,16,32,64,32,490,0.00454,0.00386,0.00431,0.00442,0.00461,"scalar","matmul below measured tile threshold",0.00
+pv,16,32,32,64,501,0.00441,0.00370,0.00306,0.00384,0.00380,"scalar","matmul below measured tile threshold",0.00
+qk,16,64,64,64,292,0.01099,0.00861,0.00622,0.00699,0.00739,"scalar","matmul below measured tile threshold",0.06
+qk,16,128,64,128,183,0.03593,0.02817,0.01590,0.01153,0.01669,"split(0,16384)+split(1,128)+local(1,16)+unroll(1,4)+local(4,16)+unroll(4,4)+share(7,16)","strict 64x64x16 register-tiled matmul",0.00
+pv,16,128,128,64,172,0.03712,0.02986,0.01816,0.01257,0.01866,"split(0,8192)+split(1,64)+local(1,16)+unroll(1,4)+local(4,16)+unroll(4,4)+share(6,16)","strict 64x64x16 register-tiled matmul",0.00
+qk,16,256,64,256,79,0.13867,0.10736,0.05548,0.03352,0.03627,"split(0,65536)+split(1,256)+local(1,16)+unroll(1,4)+local(4,16)+unroll(4,4)+share(7,16)","strict 64x64x16 register-tiled matmul",0.12
+pv,16,256,256,64,69,0.13766,0.10857,0.05922,0.03971,0.04192,"split(0,16384)+split(1,64)+local(1,16)+unroll(1,4)+local(4,16)+unroll(4,4)+share(6,16)","strict 64x64x16 register-tiled matmul",0.00
+qk,16,512,64,512,26,0.54386,0.42177,0.21189,0.11607,0.11055,"split(0,262144)+split(1,512)+local(1,16)+unroll(1,4)+local(4,16)+unroll(4,4)+share(7,16)","strict 64x64x16 register-tiled matmul",0.26
+pv,16,512,512,64,23,0.53862,0.42069,0.22136,0.13655,0.12600,"split(0,32768)+split(1,64)+local(1,16)+unroll(1,4)+local(4,16)+unroll(4,4)+share(6,16)","strict 64x64x16 register-tiled matmul",0.04
+qk,16,1024,64,1024,7,2.30985,1.67058,0.83310,0.44339,0.38853,"split(0,1048576)+split(1,1024)+local(1,16)+unroll(1,4)+local(4,16)+unroll(4,4)+share(7,16)","strict 64x64x16 register-tiled matmul",0.01
+pv,16,1024,1024,64,6,2.13828,1.65734,0.83098,0.45807,0.46370,"split(0,65536)+split(1,64)+local(1,16)+unroll(1,4)+local(4,16)+unroll(4,4)+share(6,16)","strict 64x64x16 register-tiled matmul",0.02
+qk,16,2048,64,2048,2,12.18099,6.64730,3.30974,1.75104,1.48480,"split(0,4194304)+split(1,2048)+local(1,16)+unroll(1,4)+local(4,16)+unroll(4,4)+share(7,16)","strict 64x64x16 register-tiled matmul",0.02
+pv,16,2048,2048,64,1,8.52582,6.58022,3.27885,1.77459,1.56365,"split(0,131072)+split(1,64)+local(1,16)+unroll(1,4)+local(4,16)+unroll(4,4)+share(6,16)","strict 64x64x16 register-tiled matmul",0.41
+qk,16,32,128,32,325,0.00748,0.00667,0.00684,0.00714,0.00760,"scalar","matmul below measured tile threshold",0.00
+pv,16,32,32,128,430,0.00645,0.00517,0.00411,0.00404,0.00544,"scalar","matmul below measured tile threshold",0.05
+qk,16,64,128,64,209,0.02000,0.01637,0.01049,0.01192,0.01245,"scalar","matmul below measured tile threshold",0.00
+pv,16,64,64,128,266,0.01963,0.01541,0.01004,0.00747,0.01176,"scalar","matmul below measured tile threshold",0.19
+qk,16,128,128,128,122,0.06973,0.05515,0.03029,0.02009,0.03088,"split(0,16384)+split(1,128)+local(1,16)+unroll(1,4)+local(4,16)+unroll(4,4)+share(7,16)","strict 64x64x16 register-tiled matmul",0.09
+qk,16,256,128,256,46,0.27394,0.21150,0.10687,0.06084,0.06077,"split(0,65536)+split(1,256)+local(1,16)+unroll(1,4)+local(4,16)+unroll(4,4)+share(7,16)","strict 64x64x16 register-tiled matmul",0.00
+pv,16,256,256,128,43,0.27155,0.21154,0.11202,0.07042,0.06539,"split(0,32768)+split(1,128)+local(1,16)+unroll(1,4)+local(4,16)+unroll(4,4)+share(7,16)","strict 64x64x16 register-tiled matmul",0.00
+qk,16,512,128,512,14,1.25755,0.83434,0.41472,0.22024,0.19736,"split(0,262144)+split(1,512)+local(1,16)+unroll(1,4)+local(4,16)+unroll(4,4)+share(7,16)","strict 64x64x16 register-tiled matmul",0.03
+pv,16,512,512,128,13,1.07103,0.83267,0.41693,0.23032,0.21906,"split(0,65536)+split(1,128)+local(1,16)+unroll(1,4)+local(4,16)+unroll(4,4)+share(7,16)","strict 64x64x16 register-tiled matmul",0.02
+qk,16,1024,128,1024,4,6.17600,3.30861,1.64326,0.86195,0.72934,"split(0,1048576)+split(1,1024)+local(1,16)+unroll(1,4)+local(4,16)+unroll(4,4)+share(7,16)","strict 64x64x16 register-tiled matmul",0.02
+pv,16,1024,1024,128,3,4.26667,3.29910,1.64284,0.88951,0.83980,"split(0,131072)+split(1,128)+local(1,16)+unroll(1,4)+local(4,16)+unroll(4,4)+share(7,16)","strict 64x64x16 register-tiled matmul",0.01
+qk,16,2048,128,2048,1,26.98858,13.15942,6.54029,3.41818,2.84570,"split(0,4194304)+split(1,2048)+local(1,16)+unroll(1,4)+local(4,16)+unroll(4,4)+share(7,16)","strict 64x64x16 register-tiled matmul",0.09
+pv,16,2048,2048,128,1,17.03322,13.12602,6.51674,3.38022,2.88563,"split(0,262144)+split(1,128)+local(1,16)+unroll(1,4)+local(4,16)+unroll(4,4)+share(7,16)","strict 64x64x16 register-tiled matmul",0.14
+square,1,16,16,16,976,0.00191,0.00193,0.00194,0.00194,0.00200,"scalar","matmul below measured tile threshold",0.00
+square,1,32,32,32,732,0.00243,0.00224,0.00288,0.00273,0.00313,"scalar","matmul below measured tile threshold",0.21
+square,1,48,48,48,732,0.00282,0.00256,0.00351,0.00461,0.00476,"scalar","matmul below measured tile threshold",0.00
+square,1,64,64,64,585,0.00439,0.00274,0.00430,0.00663,0.00721,"scalar","matmul below measured tile threshold",0.00
+square,1,96,96,96,468,0.00569,0.00352,0.00557,0.00935,0.01575,"scalar","matmul below measured tile threshold",0.00
+square,1,127,127,127,332,0.00704,0.00683,0.00746,0.01219,0.03118,"scalar","matmul below measured tile threshold",0.01
+square,1,128,128,128,326,0.00796,0.00667,0.00698,0.01193,0.02976,"scalar","matmul below measured tile threshold",0.05
+square,1,192,192,192,195,0.01806,0.01485,0.00986,0.01699,0.04500,"scalar","matmul below measured tile threshold",0.11
+square,1,256,256,256,122,0.04405,0.03058,0.01889,0.02202,0.05782,"split(0,256)+local(0,16)+local(2,16)+share(4,16)","strict 16x16x16 matmul",0.00
+square,1,384,384,384,71,0.14578,0.09598,0.05025,0.03296,0.08532,"split(0,384)+local(0,16)+unroll(0,4)+local(3,16)+unroll(3,4)+share(6,16)","strict 64x64x16 register-tiled matmul",0.00
+square,1,512,512,512,38,0.33773,0.21184,0.11380,0.07155,0.11569,"split(0,512)+local(0,16)+unroll(0,4)+local(3,16)+unroll(3,4)+share(6,16)","strict 64x64x16 register-tiled matmul",0.01
+square,2,16,16,16,774,0.00191,0.00193,0.00194,0.00195,0.00201,"scalar","matmul below measured tile threshold",0.08
+square,2,32,32,32,749,0.00237,0.00225,0.00288,0.00288,0.00314,"scalar","matmul below measured tile threshold",0.00
+square,2,48,48,48,732,0.00283,0.00256,0.00352,0.00462,0.00478,"scalar","matmul below measured tile threshold",0.00
+square,2,64,64,64,585,0.00361,0.00289,0.00430,0.00682,0.00721,"scalar","matmul below measured tile threshold",0.00
+square,2,96,96,96,369,0.00617,0.00495,0.00568,0.00933,0.01584,"scalar","matmul below measured tile threshold",0.00
+square,2,127,127,127,266,0.01175,0.01060,0.00737,0.01251,0.03132,"scalar","matmul below measured tile threshold",0.04
+square,2,128,128,128,266,0.01174,0.01055,0.00701,0.01200,0.02985,"scalar","matmul below measured tile threshold",0.07
+square,2,192,192,192,153,0.03213,0.02628,0.01492,0.01707,0.04469,"scalar","matmul below measured tile threshold",0.00
+square,2,256,256,256,104,0.08165,0.05734,0.03419,0.02258,0.05773,"split(0,65536)+split(1,256)+local(1,16)+unroll(1,4)+local(4,16)+unroll(4,4)+share(7,16)","strict 64x64x16 register-tiled matmul",0.00
+square,2,384,384,384,49,0.34022,0.18215,0.09708,0.05576,0.09022,"split(0,147456)+split(1,384)+local(1,16)+unroll(1,4)+local(4,16)+unroll(4,4)+share(7,16)","strict 64x64x16 register-tiled matmul",0.04
+square,2,512,512,512,24,0.84267,0.41749,0.21887,0.13453,0.12092,"split(0,262144)+split(1,512)+local(1,16)+unroll(1,4)+local(4,16)+unroll(4,4)+share(7,16)","strict 64x64x16 register-tiled matmul",0.03
+square,4,16,16,16,976,0.00205,0.00194,0.00194,0.00208,0.00216,"scalar","matmul below measured tile threshold",0.07
+square,4,48,48,48,589,0.00289,0.00264,0.00367,0.00464,0.00493,"scalar","matmul below measured tile threshold",0.00
+square,4,96,96,96,292,0.00996,0.00768,0.00586,0.00936,0.01589,"scalar","matmul below measured tile threshold",0.00
+square,4,127,127,127,172,0.01940,0.01637,0.01094,0.01254,0.03144,"scalar","matmul below measured tile threshold",0.04
+square,4,192,192,192,127,0.06186,0.04914,0.02630,0.01767,0.04485,"split(0,36864)+split(1,192)+local(1,16)+unroll(1,4)+local(4,16)+unroll(4,4)+share(7,16)","strict 64x64x16 register-tiled matmul",0.04
+square,4,256,256,256,71,0.15188,0.10738,0.05817,0.03727,0.05961,"split(0,65536)+split(1,256)+local(1,16)+unroll(1,4)+local(4,16)+unroll(4,4)+share(7,16)","strict 64x64x16 register-tiled matmul",0.00
+square,4,384,384,384,30,0.70950,0.35425,0.18644,0.10299,0.09295,"split(0,147456)+split(1,384)+local(1,16)+unroll(1,4)+local(4,16)+unroll(4,4)+share(7,16)","strict 64x64x16 register-tiled matmul",0.04
+square,4,512,512,512,13,1.76223,0.82920,0.41574,0.22882,0.21417,"split(0,262144)+split(1,512)+local(1,16)+unroll(1,4)+local(4,16)+unroll(4,4)+share(7,16)","strict 64x64x16 register-tiled matmul",0.00
+square,8,16,16,16,768,0.00205,0.00194,0.00195,0.00204,0.00216,"scalar","matmul below measured tile threshold",0.00
+square,8,48,48,48,585,0.00378,0.00337,0.00368,0.00466,0.00493,"scalar","matmul below measured tile threshold",0.00
+square,8,96,96,96,244,0.01722,0.01336,0.00852,0.00956,0.01589,"scalar","matmul below measured tile threshold",0.02
+square,8,127,127,127,162,0.03647,0.02978,0.01861,0.01327,0.03148,"scalar","matmul below measured tile threshold",0.03
+square,8,192,192,192,90,0.11873,0.09339,0.05019,0.03016,0.04866,"split(0,36864)+split(1,192)+local(1,16)+unroll(1,4)+local(4,16)+unroll(4,4)+share(7,16)","strict 64x64x16 register-tiled matmul",0.04
+square,8,256,256,256,43,0.30508,0.21130,0.11143,0.07013,0.06432,"split(0,65536)+split(1,256)+local(1,16)+unroll(1,4)+local(4,16)+unroll(4,4)+share(7,16)","strict 64x64x16 register-tiled matmul",0.03
+square,8,384,384,384,17,1.43017,0.70060,0.35738,0.19595,0.16414,"split(0,147456)+split(1,384)+local(1,16)+unroll(1,4)+local(4,16)+unroll(4,4)+share(7,16)","strict 64x64x16 register-tiled matmul",0.00
+square,8,512,512,512,7,3.56191,1.65127,0.82215,0.44617,0.41940,"split(0,262144)+split(1,512)+local(1,16)+unroll(1,4)+local(4,16)+unroll(4,4)+share(7,16)","strict 64x64x16 register-tiled matmul",0.04
+square,16,16,16,16,976,0.00205,0.00194,0.00195,0.00208,0.00216,"scalar","matmul below measured tile threshold",0.07
+square,16,48,48,48,418,0.00563,0.00468,0.00511,0.00477,0.00494,"scalar","matmul below measured tile threshold",0.00
+square,16,96,96,96,159,0.03180,0.02481,0.01423,0.01521,0.01604,"scalar","matmul below measured tile threshold",0.02
+square,16,127,127,127,116,0.06885,0.05500,0.03050,0.02140,0.03196,"split(0,16129)+split(1,127)+pad(2,64)+pad(1,64)+local(1,16)+unroll(1,4)+local(4,16)+unroll(4,4)+share(7,16)","strict 64x64x16 register-tiled matmul",0.00
+square,16,192,192,192,51,0.23020,0.17896,0.09559,0.05383,0.08234,"split(0,36864)+split(1,192)+local(1,16)+unroll(1,4)+local(4,16)+unroll(4,4)+share(7,16)","strict 64x64x16 register-tiled matmul",0.37
+square,16,256,256,256,25,0.61604,0.41685,0.20906,0.11594,0.11272,"split(0,65536)+split(1,256)+local(1,16)+unroll(1,4)+local(4,16)+unroll(4,4)+share(7,16)","strict 64x64x16 register-tiled matmul",0.03
+square,16,384,384,384,9,2.97973,1.39162,0.69634,0.38218,0.31778,"split(0,147456)+split(1,384)+local(1,16)+unroll(1,4)+local(4,16)+unroll(4,4)+share(7,16)","strict 64x64x16 register-tiled matmul",0.02
+square,16,512,512,512,4,7.14701,3.29449,1.63533,0.84992,0.72474,"split(0,262144)+split(1,512)+local(1,16)+unroll(1,4)+local(4,16)+unroll(4,4)+share(7,16)","strict 64x64x16 register-tiled matmul",0.03
+irregular,1,127,129,65,444,0.00545,0.00684,0.00730,0.01250,0.02221,"scalar","matmul below measured tile threshold",0.01
+irregular,1,63,127,95,488,0.00489,0.00522,0.00698,0.01186,0.01595,"scalar","matmul below measured tile threshold",0.50
+irregular,1,65,97,81,585,0.00403,0.00445,0.00594,0.01045,0.01437,"scalar","matmul below measured tile threshold",0.06
+irregular,1,31,47,29,787,0.00281,0.00256,0.00352,0.00336,0.00379,"scalar","matmul below measured tile threshold",0.04
+irregular,1,23,37,19,976,0.00243,0.00240,0.00320,0.00319,0.00347,"scalar","matmul below measured tile threshold",0.01
+irregular,1,129,65,127,506,0.00437,0.00409,0.00462,0.00752,0.01766,"scalar","matmul below measured tile threshold",0.00
+irregular,1,200,300,100,144,0.01958,0.01770,0.01412,0.02640,0.06083,"scalar","matmul below measured tile threshold",0.02
+irregular,1,7,13,11,976,0.00174,0.00192,0.00193,0.00194,0.00200,"scalar","matmul below measured tile threshold",0.02
+irregular,1,1,512,512,211,0.01311,nan,nan,nan,nan,"scalar","matmul below measured tile threshold",0.00
+irregular,1,512,512,1,34,0.08505,nan,nan,nan,nan,"scalar","matmul below measured tile threshold",0.22
+irregular,1,64,784,256,83,0.03822,0.03192,0.03393,0.06324,0.11232,"scalar","matmul below measured tile threshold",0.02
+irregular,1,300,17,300,488,0.00518,0.00495,0.00387,0.00389,0.00759,"scalar","matmul below measured tile threshold",0.11
+irregular,2,127,129,65,334,0.00711,0.00904,0.00741,0.01235,0.02218,"scalar","matmul below measured tile threshold",0.00
+irregular,2,63,127,95,381,0.00693,0.00682,0.00714,0.01193,0.01599,"scalar","matmul below measured tile threshold",0.00
+irregular,2,65,97,81,488,0.00567,0.00581,0.00595,0.01045,0.01516,"scalar","matmul below measured tile threshold",0.04
+irregular,2,31,47,29,732,0.00282,0.00256,0.00352,0.00351,0.00379,"scalar","matmul below measured tile threshold",0.00
+irregular,2,23,37,19,732,0.00251,0.00240,0.00320,0.00320,0.00346,"scalar","matmul below measured tile threshold",0.00
+irregular,2,129,65,127,366,0.00683,0.00600,0.00622,0.00793,0.01799,"scalar","matmul below measured tile threshold",0.01
+irregular,2,200,300,100,108,0.03127,0.02691,0.02226,0.02578,0.06080,"scalar","matmul below measured tile threshold",0.00
+irregular,2,7,13,11,976,0.00176,0.00192,0.00193,0.00194,0.00200,"scalar","matmul below measured tile threshold",0.01
+irregular,2,1,512,512,195,0.01354,nan,nan,nan,nan,"scalar","matmul below measured tile threshold",0.00
+irregular,2,512,512,1,34,0.08442,nan,nan,nan,nan,"scalar","matmul below measured tile threshold",0.17
+irregular,2,64,784,256,63,0.06569,0.05473,0.03418,0.06352,0.11664,"split(0,16384)+split(1,256)+local(1,16)+local(3,16)+share(5,16)","strict 16x16x16 matmul",0.07
+irregular,2,300,17,300,418,0.00839,0.00795,0.00579,0.00529,0.00771,"scalar","matmul below measured tile threshold",0.01
+irregular,4,127,129,65,221,0.01207,0.01292,0.01101,0.01238,0.02224,"scalar","matmul below measured tile threshold",0.05
+irregular,4,63,127,95,275,0.00946,0.00874,0.00732,0.01189,0.01617,"scalar","matmul below measured tile threshold",0.04
+irregular,4,65,97,81,326,0.00773,0.00873,0.00622,0.01051,0.01521,"scalar","matmul below measured tile threshold",0.13
+irregular,4,31,47,29,732,0.00282,0.00256,0.00367,0.00352,0.00395,"scalar","matmul below measured tile threshold",0.08
+irregular,4,23,37,19,976,0.00252,0.00240,0.00335,0.00322,0.00347,"scalar","matmul below measured tile threshold",0.00
+irregular,4,129,65,127,244,0.01205,0.01013,0.00846,0.00828,0.01797,"scalar","matmul below measured tile threshold",0.00
+irregular,4,200,300,100,90,0.05443,0.04913,0.03141,0.02610,0.06081,"split(0,20000)+split(1,100)+pad(2,64)+pad(1,64)+local(1,16)+unroll(1,4)+local(4,16)+unroll(4,4)+share(7,16)","strict 64x64x16 register-tiled matmul",0.13
+irregular,4,7,13,11,919,0.00190,0.00193,0.00194,0.00195,0.00208,"scalar","matmul below measured tile threshold",0.05
+irregular,4,1,512,512,112,0.02654,nan,nan,nan,nan,"scalar","matmul below measured tile threshold",0.03
+irregular,4,512,512,1,34,0.08432,nan,nan,nan,nan,"scalar","matmul below measured tile threshold",0.06
+irregular,4,64,784,256,46,0.15338,0.09240,0.06108,0.07224,0.12528,"split(0,16384)+split(1,256)+local(1,16)+local(3,16)+share(5,16)","strict 16x16x16 matmul",0.08
+irregular,4,300,17,300,292,0.01480,0.01407,0.00912,0.00693,0.00890,"scalar","matmul below measured tile threshold",0.03
+irregular,8,127,129,65,172,0.01975,0.02086,0.01502,0.01267,0.02230,"scalar","matmul below measured tile threshold",0.02
+irregular,8,63,127,95,209,0.01474,0.01429,0.01080,0.01205,0.01617,"scalar","matmul below measured tile threshold",0.13
+irregular,8,65,97,81,244,0.01147,0.01314,0.00893,0.01064,0.01521,"scalar","matmul below measured tile threshold",0.05
+irregular,8,31,47,29,774,0.00283,0.00258,0.00367,0.00352,0.00395,"scalar","matmul below measured tile threshold",0.02
+irregular,8,23,37,19,756,0.00252,0.00241,0.00335,0.00320,0.00347,"scalar","matmul below measured tile threshold",0.05
+irregular,8,129,65,127,195,0.01967,0.01834,0.01269,0.01203,0.01812,"scalar","matmul below measured tile threshold",0.00
+irregular,8,200,300,100,59,0.10280,0.09424,0.06045,0.04603,0.06529,"split(0,20000)+split(1,100)+pad(2,64)+pad(1,64)+local(1,16)+unroll(1,4)+local(4,16)+unroll(4,4)+share(7,16)","strict 64x64x16 register-tiled matmul",0.02
+irregular,8,7,13,11,976,0.00191,0.00193,0.00194,0.00195,0.00209,"scalar","matmul below measured tile threshold",0.21
+irregular,8,1,512,512,94,0.02987,nan,nan,nan,nan,"scalar","matmul below measured tile threshold",0.00
+irregular,8,512,512,1,35,0.08487,nan,nan,nan,nan,"scalar","matmul below measured tile threshold",0.00
+irregular,8,64,784,256,39,0.28444,0.17253,0.10665,0.07354,0.12614,"split(0,16384)+split(1,256)+local(1,16)+unroll(1,4)+local(3,16)+unroll(3,4)+share(6,16)","strict 64x64x16 register-tiled matmul",0.03
+irregular,8,300,17,300,209,0.02819,0.02652,0.01641,0.01169,0.01378,"scalar","matmul below measured tile threshold",0.13
+irregular,16,127,129,65,117,0.03713,0.03688,0.02673,0.02091,0.02241,"split(0,8255)+split(1,65)+pad(2,64)+pad(1,64)+local(1,16)+unroll(1,4)+local(4,16)+unroll(4,4)+share(7,16)","strict 64x64x16 register-tiled matmul",0.04
+irregular,16,63,127,95,172,0.02692,0.02389,0.01480,0.01238,0.01621,"scalar","matmul below measured tile threshold",0.03
+irregular,16,65,97,81,154,0.01907,0.02229,0.01485,0.01588,0.01529,"scalar","matmul below measured tile threshold",0.00
+irregular,16,31,47,29,593,0.00362,0.00337,0.00368,0.00352,0.00396,"scalar","matmul below measured tile threshold",0.00
+irregular,16,23,37,19,762,0.00253,0.00305,0.00335,0.00320,0.00347,"scalar","matmul below measured tile threshold",0.00
+irregular,16,129,65,127,151,0.03639,0.03396,0.02101,0.01710,0.01838,"split(0,16383)+split(1,127)+pad(2,64)+pad(1,64)+local(1,16)+unroll(1,4)+local(4,16)+unroll(4,4)+share(7,16)","strict 64x64x16 register-tiled matmul",0.03
+irregular,16,200,300,100,41,0.19553,0.18007,0.11366,0.08402,0.06773,"split(0,20000)+split(1,100)+pad(2,64)+pad(1,64)+local(1,16)+unroll(1,4)+local(4,16)+unroll(4,4)+share(7,16)","strict 64x64x16 register-tiled matmul",0.00
+irregular,16,7,13,11,976,0.00205,0.00193,0.00194,0.00195,0.00209,"scalar","matmul below measured tile threshold",0.10
+irregular,16,1,512,512,66,0.04332,nan,nan,nan,nan,"scalar","matmul below measured tile threshold",0.03
+irregular,16,512,512,1,34,0.08568,nan,nan,nan,nan,"scalar","matmul below measured tile threshold",0.21
+irregular,16,64,784,256,25,0.58614,0.32227,0.17547,0.11235,0.12792,"split(0,16384)+split(1,256)+local(1,16)+unroll(1,4)+local(3,16)+unroll(3,4)+share(6,16)","strict 64x64x16 register-tiled matmul",0.03
+irregular,16,300,17,300,133,0.05436,0.05128,0.03035,0.02013,0.02582,"split(0,90000)+split(1,300)+pad(2,64)+pad(1,64)+local(1,16)+unroll(1,4)+local(4,16)+unroll(4,4)+share(7,16)","strict 64x64x16 register-tiled matmul",0.01
+2d,1,256,256,256,122,0.04403,0.03058,0.01889,0.02202,0.05782,"split(0,256)+local(0,16)+local(2,16)+share(4,16)","strict 16x16x16 matmul",0.00
+2d,1,512,512,512,38,0.33663,0.21178,0.11377,0.07155,0.11569,"split(0,512)+local(0,16)+unroll(0,4)+local(3,16)+unroll(3,4)+share(6,16)","strict 64x64x16 register-tiled matmul",0.01
+2d,1,1024,1024,1024,7,3.13446,1.65332,0.82646,0.45261,0.41955,"split(0,1024)+local(0,16)+unroll(0,4)+local(3,16)+unroll(3,4)+share(6,16)","strict 64x64x16 register-tiled matmul",0.02
+2d,1,2048,2048,2048,1,40.39782,13.11027,6.51878,3.36589,2.84979,"split(0,2048)+local(0,16)+unroll(0,4)+local(3,16)+unroll(3,4)+share(6,16)","strict 64x64x16 register-tiled matmul",0.01
+2d,1,1024,128,1024,48,0.35290,0.21062,0.10647,0.06059,0.05993,"split(0,1024)+local(0,16)+unroll(0,4)+local(3,16)+unroll(3,4)+share(6,16)","strict 64x64x16 register-tiled matmul",0.05
+2d,1,4096,64,4096,7,3.29787,1.66268,0.82944,0.44237,0.39541,"split(0,4096)+local(0,16)+unroll(0,4)+local(3,16)+unroll(3,4)+share(6,16)","strict 64x64x16 register-tiled matmul",0.03
+2d,1,512,1024,512,20,0.68608,0.42363,0.22610,0.14316,0.23261,"split(0,512)+local(0,16)+unroll(0,4)+local(3,16)+unroll(3,4)+share(6,16)","strict 64x64x16 register-tiled matmul",0.06
+2d,1,1024,4096,1024,1,13.16454,6.61197,3.31091,1.80557,1.66403,"split(0,1024)+local(0,16)+unroll(0,4)+local(3,16)+unroll(3,4)+share(6,16)","strict 64x64x16 register-tiled matmul",0.05
+small-2d,1,17,64,17,512,0.00453,0.00272,0.00399,0.00415,0.00444,"scalar","matmul below measured tile threshold",0.05
+small-2d,1,33,64,33,585,0.00468,0.00287,0.00415,0.00541,0.00574,"scalar","matmul below measured tile threshold",0.00
+small-2d,1,100,100,100,424,0.00551,0.00504,0.00604,0.00999,0.02038,"scalar","matmul below measured tile threshold",0.00
+small-2d,1,127,129,65,488,0.00545,0.00683,0.00730,0.01249,0.02221,"scalar","matmul below measured tile threshold",0.06
+small-2d,1,65,97,81,585,0.00403,0.00445,0.00593,0.01045,0.01437,"scalar","matmul below measured tile threshold",0.06
+small-2d,1,63,127,95,493,0.00489,0.00523,0.00698,0.01186,0.01595,"scalar","matmul below measured tile threshold",0.04
+small-2d,1,31,47,29,616,0.00281,0.00256,0.00352,0.00336,0.00379,"scalar","matmul below measured tile threshold",0.00
+small-2d,1,23,37,19,787,0.00250,0.00240,0.00320,0.00320,0.00347,"scalar","matmul below measured tile threshold",0.03
+small-2d,1,129,65,127,585,0.00436,0.00409,0.00462,0.00752,0.01765,"scalar","matmul below measured tile threshold",0.08
+small-2d,1,200,300,100,144,0.01972,0.01776,0.01414,0.02640,0.06083,"scalar","matmul below measured tile threshold",0.01
+small-2d,1,7,13,11,976,0.00174,0.00192,0.00193,0.00194,0.00200,"scalar","matmul below measured tile threshold",0.02
+small-2d,1,300,17,300,488,0.00518,0.00495,0.00388,0.00389,0.00759,"scalar","matmul below measured tile threshold",0.00
+small-2d,1,127,127,127,363,0.00704,0.00683,0.00747,0.01219,0.03118,"scalar","matmul below measured tile threshold",0.00
+small-2d,1,127,65,129,517,0.00440,0.00417,0.00468,0.00746,0.01795,"scalar","matmul below measured tile threshold",0.21
+small-2d,1,50,200,70,325,0.01274,0.00727,0.00982,0.01707,0.02099,"scalar","matmul below measured tile threshold",0.04
+small-2d,1,90,33,150,732,0.00345,0.00306,0.00336,0.00493,0.00931,"scalar","matmul below measured tile threshold",0.00
+small,4,17,64,17,732,0.00326,0.00287,0.00414,0.00430,0.00460,"scalar","matmul below measured tile threshold",0.00
+small,4,33,64,33,732,0.00313,0.00289,0.00427,0.00556,0.00591,"scalar","matmul below measured tile threshold",0.06
+small,4,100,100,100,225,0.01162,0.01102,0.00891,0.00999,0.02090,"scalar","matmul below measured tile threshold",0.00
+small,4,127,65,129,244,0.01097,0.01013,0.00882,0.00796,0.01830,"scalar","matmul below measured tile threshold",0.00
+small,4,50,200,70,266,0.01012,0.01271,0.01000,0.01728,0.02058,"scalar","matmul below measured tile threshold",0.01
+small,4,90,33,150,418,0.00600,0.00563,0.00449,0.00544,0.00965,"scalar","matmul below measured tile threshold",0.00
+small,16,17,64,17,629,0.00329,0.00377,0.00415,0.00430,0.00461,"scalar","matmul below measured tile threshold",0.00
+small,16,33,64,33,493,0.00455,0.00565,0.00614,0.00557,0.00593,"scalar","matmul below measured tile threshold",0.03
+small,16,100,100,100,146,0.03499,0.03397,0.02445,0.01637,0.02094,"scalar","matmul below measured tile threshold",0.00
+small,16,127,65,129,145,0.03640,0.03409,0.02129,0.01709,0.01873,"split(0,16383)+split(1,129)+pad(2,64)+pad(1,64)+local(1,16)+unroll(1,4)+local(4,16)+unroll(4,4)+share(7,16)","strict 64x64x16 register-tiled matmul",0.00
+small,16,50,200,70,127,0.02568,0.03062,0.02162,0.01762,0.02069,"scalar","matmul below measured tile threshold",0.19
+small,16,90,33,150,225,0.01697,0.01622,0.01036,0.01060,0.01009,"scalar","matmul below measured tile threshold",0.00
+m-2d,1,257,256,256,126,0.04403,0.03412,0.01904,0.02170,0.05903,"split(0,256)+pad(0,16)+local(0,16)+local(2,16)+share(4,16)","strict 16x16x16 matmul",0.05
+n-2d,1,256,256,257,127,0.04306,0.03436,0.01956,0.02187,0.05885,"split(0,257)+pad(1,16)+local(0,16)+local(2,16)+share(4,16)","strict 16x16x16 matmul",0.00
+both-2d,1,257,256,257,107,0.04314,0.03431,0.02616,0.02235,0.06051,"split(0,257)+pad(1,16)+pad(0,16)+local(0,16)+local(2,16)+share(4,16)","strict 16x16x16 matmul",0.06
+m-2d,1,264,256,256,127,0.04398,0.03417,0.01904,0.02170,0.05901,"split(0,256)+pad(0,16)+local(0,16)+local(2,16)+share(4,16)","strict 16x16x16 matmul",0.05
+n-2d,1,256,256,264,127,0.04356,0.03428,0.01939,0.02157,0.05813,"split(0,264)+pad(1,16)+local(0,16)+local(2,16)+share(4,16)","strict 16x16x16 matmul",0.00
+both-2d,1,264,256,264,104,0.04364,0.03435,0.02616,0.02214,0.05988,"split(0,264)+pad(1,16)+pad(0,16)+local(0,16)+local(2,16)+share(4,16)","strict 16x16x16 matmul",0.03
+m-2d,1,273,256,256,127,0.04481,0.03424,0.01904,0.02171,0.05905,"split(0,256)+pad(0,16)+local(0,16)+local(2,16)+share(4,16)","strict 16x16x16 matmul",0.09
+n-2d,1,256,256,273,122,0.04388,0.03440,0.01955,0.02190,0.05899,"split(0,273)+pad(1,16)+local(0,16)+local(2,16)+share(4,16)","strict 16x16x16 matmul",0.03
+both-2d,1,273,256,273,104,0.04427,0.03802,0.02645,0.02245,0.06069,"split(0,273)+pad(1,16)+pad(0,16)+local(0,16)+local(2,16)+share(4,16)","strict 16x16x16 matmul",0.05
+m-2d,1,319,256,256,108,0.04946,0.03820,0.02691,0.02185,0.05905,"split(0,256)+pad(0,16)+local(0,16)+local(2,16)+share(4,16)","strict 16x16x16 matmul",0.00
+n-2d,1,256,256,319,108,0.05086,0.03832,0.02709,0.02222,0.05904,"split(0,319)+pad(1,16)+local(0,16)+local(2,16)+share(4,16)","strict 16x16x16 matmul",0.00
+both-2d,1,319,256,319,104,0.06351,0.04590,0.02689,0.02299,0.06076,"split(0,319)+pad(1,16)+pad(0,16)+local(0,16)+local(2,16)+share(4,16)","strict 16x16x16 matmul",0.02
+m-2d,1,513,512,512,38,0.34703,0.21897,0.12628,0.07446,0.11983,"split(0,512)+pad(0,64)+local(0,16)+unroll(0,4)+local(3,16)+unroll(3,4)+share(6,16)","strict 64x64x16 register-tiled matmul",0.01
+n-2d,1,512,512,513,38,0.36347,0.21930,0.12768,0.07351,0.11612,"split(0,513)+pad(1,64)+local(0,16)+unroll(0,4)+local(3,16)+unroll(3,4)+share(6,16)","strict 64x64x16 register-tiled matmul",0.00
+both-2d,1,513,512,513,27,0.36504,0.22634,0.12751,0.10449,0.11992,"split(0,513)+pad(1,64)+pad(0,64)+local(0,16)+unroll(0,4)+local(3,16)+unroll(3,4)+share(6,16)","strict 64x64x16 register-tiled matmul",0.00
+m-2d,1,520,512,512,38,0.34829,0.21914,0.12638,0.07456,0.12011,"split(0,512)+pad(0,64)+local(0,16)+unroll(0,4)+local(3,16)+unroll(3,4)+share(6,16)","strict 64x64x16 register-tiled matmul",0.05
+n-2d,1,512,512,520,38,0.35999,0.21978,0.12735,0.07276,0.11555,"split(0,520)+pad(1,64)+local(0,16)+unroll(0,4)+local(3,16)+unroll(3,4)+share(6,16)","strict 64x64x16 register-tiled matmul",0.00
+both-2d,1,520,512,520,27,0.36253,0.22740,0.12815,0.10388,0.11985,"split(0,520)+pad(1,64)+pad(0,64)+local(0,16)+unroll(0,4)+local(3,16)+unroll(3,4)+share(6,16)","strict 64x64x16 register-tiled matmul",0.00
+m-2d,1,529,512,512,38,0.34404,0.22665,0.12649,0.07449,0.12040,"split(0,512)+pad(0,64)+local(0,16)+unroll(0,4)+local(3,16)+unroll(3,4)+share(6,16)","strict 64x64x16 register-tiled matmul",0.03
+n-2d,1,512,512,529,38,0.36541,0.22638,0.12698,0.07327,0.11645,"split(0,529)+pad(1,64)+local(0,16)+unroll(0,4)+local(3,16)+unroll(3,4)+share(6,16)","strict 64x64x16 register-tiled matmul",0.83
+both-2d,1,529,512,529,27,0.37858,0.24132,0.12865,0.10468,0.12087,"split(0,529)+pad(1,64)+pad(0,64)+local(0,16)+unroll(0,4)+local(3,16)+unroll(3,4)+share(6,16)","strict 64x64x16 register-tiled matmul",0.05
+m-2d,1,575,512,512,38,0.38203,0.24185,0.12921,0.07543,0.12081,"split(0,512)+pad(0,64)+local(0,16)+unroll(0,4)+local(3,16)+unroll(3,4)+share(6,16)","strict 64x64x16 register-tiled matmul",0.03
+n-2d,1,512,512,575,38,0.41596,0.24188,0.12929,0.07381,0.11798,"split(0,575)+pad(1,64)+local(0,16)+unroll(0,4)+local(3,16)+unroll(3,4)+share(6,16)","strict 64x64x16 register-tiled matmul",0.00
+both-2d,1,575,512,575,27,0.45519,0.27216,0.14450,0.10650,0.12326,"split(0,575)+pad(1,64)+pad(0,64)+local(0,16)+unroll(0,4)+local(3,16)+unroll(3,4)+share(6,16)","strict 64x64x16 register-tiled matmul",0.04
+m-2d,1,1025,1024,1024,7,3.31220,1.68199,0.85423,0.51720,0.41823,"split(0,1024)+pad(0,64)+local(0,16)+unroll(0,4)+local(3,16)+unroll(3,4)+share(6,16)","strict 64x64x16 register-tiled matmul",0.02
+n-2d,1,1024,1024,1025,7,3.67806,1.68126,0.85636,0.51595,0.41618,"split(0,1025)+pad(1,64)+local(0,16)+unroll(0,4)+local(3,16)+unroll(3,4)+share(6,16)","strict 64x64x16 register-tiled matmul",0.04
+both-2d,1,1025,1024,1025,5,3.66019,1.70660,0.88166,0.52838,0.63119,"split(0,1025)+pad(1,64)+pad(0,64)+local(0,16)+unroll(0,4)+local(3,16)+unroll(3,4)+share(6,16)","strict 64x64x16 register-tiled matmul",0.01
+m-2d,1,1032,1024,1024,7,3.19239,1.68183,0.85431,0.51796,0.41852,"split(0,1024)+pad(0,64)+local(0,16)+unroll(0,4)+local(3,16)+unroll(3,4)+share(6,16)","strict 64x64x16 register-tiled matmul",0.06
+n-2d,1,1024,1024,1032,7,3.12934,1.68229,0.85573,0.51447,0.41238,"split(0,1032)+pad(1,64)+local(0,16)+unroll(0,4)+local(3,16)+unroll(3,4)+share(6,16)","strict 64x64x16 register-tiled matmul",0.02
+both-2d,1,1032,1024,1032,5,3.32643,1.70707,0.88084,0.52470,0.63037,"split(0,1032)+pad(1,64)+pad(0,64)+local(0,16)+unroll(0,4)+local(3,16)+unroll(3,4)+share(6,16)","strict 64x64x16 register-tiled matmul",0.03
+m-2d,1,1041,1024,1024,7,3.37028,1.71053,0.85650,0.52165,0.41823,"split(0,1024)+pad(0,64)+local(0,16)+unroll(0,4)+local(3,16)+unroll(3,4)+share(6,16)","strict 64x64x16 register-tiled matmul",0.00
+n-2d,1,1024,1024,1041,7,3.60287,1.70734,0.85665,0.51873,0.41618,"split(0,1041)+pad(1,64)+local(0,16)+unroll(0,4)+local(3,16)+unroll(3,4)+share(6,16)","strict 64x64x16 register-tiled matmul",0.04
+both-2d,1,1041,1024,1041,5,3.67432,1.75309,0.88248,0.52920,0.63043,"split(0,1041)+pad(1,64)+pad(0,64)+local(0,16)+unroll(0,4)+local(3,16)+unroll(3,4)+share(6,16)","strict 64x64x16 register-tiled matmul",0.04
+m-2d,1,1087,1024,1024,7,3.35331,1.75792,0.88400,0.52005,0.41735,"split(0,1024)+pad(0,64)+local(0,16)+unroll(0,4)+local(3,16)+unroll(3,4)+share(6,16)","strict 64x64x16 register-tiled matmul",0.01
+n-2d,1,1024,1024,1087,7,3.69043,1.75578,0.88576,0.51726,0.41589,"split(0,1087)+pad(1,64)+local(0,16)+unroll(0,4)+local(3,16)+unroll(3,4)+share(6,16)","strict 64x64x16 register-tiled matmul",0.03
+both-2d,1,1087,1024,1087,5,4.15887,1.86081,0.94102,0.52922,0.62982,"split(0,1087)+pad(1,64)+pad(0,64)+local(0,16)+unroll(0,4)+local(3,16)+unroll(3,4)+share(6,16)","strict 64x64x16 register-tiled matmul",0.00
+large-2d,1,520,500,517,27,0.49933,0.22244,0.12622,0.10323,0.11401,"split(0,517)+pad(1,64)+pad(0,64)+local(0,16)+unroll(0,4)+local(3,16)+unroll(3,4)+share(6,16)","strict 64x64x16 register-tiled matmul",0.00
+large-2d,1,1000,1000,1000,7,3.03952,1.56687,0.80969,0.45369,0.42235,"split(0,1000)+pad(1,64)+pad(0,64)+local(0,16)+unroll(0,4)+local(3,16)+unroll(3,4)+share(6,16)","strict 64x64x16 register-tiled matmul",0.01
+large-2d,1,1030,512,1030,11,1.67666,0.85296,0.44113,0.26373,0.31967,"split(0,1030)+pad(1,64)+pad(0,64)+local(0,16)+unroll(0,4)+local(3,16)+unroll(3,4)+share(6,16)","strict 64x64x16 register-tiled matmul",0.01
+large-2d,1,1000,64,1000,79,0.13935,0.10405,0.05518,0.03380,0.03921,"split(0,1000)+pad(1,64)+pad(0,64)+local(0,16)+unroll(0,4)+local(3,16)+unroll(3,4)+share(6,16)","strict 64x64x16 register-tiled matmul",0.00
+large-2d,1,2000,2000,2000,1,55.62880,12.13030,6.13683,3.33824,2.72691,"split(0,2000)+pad(1,64)+pad(0,64)+local(0,16)+unroll(0,4)+local(3,16)+unroll(3,4)+share(6,16)","strict 64x64x16 register-tiled matmul",0.02
+large-2d,1,1500,300,700,22,1.08800,0.49166,0.25512,0.13852,0.13023,"split(0,700)+pad(1,64)+pad(0,64)+local(0,16)+unroll(0,4)+local(3,16)+unroll(3,4)+share(6,16)","strict 64x64x16 register-tiled matmul",0.02
+large-2d,1,700,300,1500,22,1.10252,0.49022,0.25414,0.13833,0.12986,"split(0,1500)+pad(1,64)+pad(0,64)+local(0,16)+unroll(0,4)+local(3,16)+unroll(3,4)+share(6,16)","strict 64x64x16 register-tiled matmul",0.13
+large-2d,1,4000,64,4000,7,3.12686,1.58369,0.79155,0.44105,0.39468,"split(0,4000)+pad(1,64)+pad(0,64)+local(0,16)+unroll(0,4)+local(3,16)+unroll(3,4)+share(6,16)","strict 64x64x16 register-tiled matmul",0.02
+large-2d,1,300,3000,300,10,0.74721,0.48620,0.31263,0.27433,0.68403,"split(0,300)+pad(1,16)+pad(0,16)+local(0,16)+local(2,16)+share(4,16)","strict 16x16x16 matmul",0.02
+large-2d,1,777,777,777,11,1.74927,0.74389,0.39871,0.25609,0.33057,"split(0,777)+pad(1,64)+pad(0,64)+local(0,16)+unroll(0,4)+local(3,16)+unroll(3,4)+share(6,16)","strict 64x64x16 register-tiled matmul",0.00
+qk,4,100,32,100,488,0.00512,0.00476,0.00417,0.00462,0.00902,"scalar","matmul below measured tile threshold",0.05
+pv,4,100,100,32,418,0.00568,0.00511,0.00604,0.00746,0.01030,"scalar","matmul below measured tile threshold",0.00
+qk,4,200,32,200,325,0.01252,0.01071,0.00813,0.00723,0.01038,"scalar","matmul below measured tile threshold",0.22
+pv,4,200,200,32,183,0.01447,0.01272,0.01030,0.01271,0.01946,"scalar","matmul below measured tile threshold",0.00
+qk,4,300,32,300,222,0.02568,0.02072,0.01357,0.01025,0.01267,"scalar","matmul below measured tile threshold",0.02
+pv,4,300,300,32,117,0.02643,0.02238,0.02222,0.01819,0.02787,"scalar","matmul below measured tile threshold",0.04
+qk,4,500,32,500,122,0.06847,0.05588,0.03064,0.02063,0.02179,"split(0,250000)+split(1,500)+pad(2,64)+pad(1,64)+local(1,16)+unroll(1,4)+local(4,16)+unroll(4,4)+share(7,16)","strict 64x64x16 register-tiled matmul",0.05
+pv,4,500,500,32,75,0.08237,0.06436,0.04089,0.03718,0.05300,"split(0,16000)+split(1,32)+pad(2,64)+pad(1,64)+local(1,16)+unroll(1,4)+local(4,16)+unroll(4,4)+share(6,16)","strict 64x64x16 register-tiled matmul",0.00
+qk,4,1000,32,1000,41,0.26634,0.20907,0.11069,0.06707,0.07138,"split(0,1000000)+split(1,1000)+pad(2,64)+pad(1,64)+local(1,16)+unroll(1,4)+local(4,16)+unroll(4,4)+share(7,16)","strict 64x64x16 register-tiled matmul",0.05
+pv,4,1000,1000,32,27,0.27618,0.22414,0.13767,0.10597,0.10374,"split(0,32000)+split(1,32)+pad(2,64)+pad(1,64)+local(1,16)+unroll(1,4)+local(4,16)+unroll(4,4)+share(6,16)","strict 64x64x16 register-tiled matmul",0.06
+qk,4,100,64,100,325,0.00820,0.00768,0.00630,0.00715,0.01547,"scalar","matmul below measured tile threshold",0.13
+pv,4,100,100,64,325,0.00803,0.00656,0.00607,0.01043,0.01431,"scalar","matmul below measured tile threshold",0.04
+qk,4,200,64,200,209,0.02313,0.01935,0.01382,0.01108,0.01757,"scalar","matmul below measured tile threshold",0.00
+pv,4,200,200,64,139,0.02510,0.02163,0.01560,0.01842,0.02791,"scalar","matmul below measured tile threshold",0.00
+qk,4,300,64,300,154,0.04877,0.03901,0.02367,0.01616,0.01998,"split(0,90000)+split(1,300)+pad(2,64)+pad(1,64)+local(1,16)+unroll(1,4)+local(4,16)+unroll(4,4)+share(7,16)","strict 64x64x16 register-tiled matmul",0.13
+pv,4,300,300,64,88,0.04819,0.04018,0.03110,0.02648,0.04095,"split(0,19200)+split(1,64)+pad(1,16)+local(1,16)+local(3,16)+share(5,16)","strict 16x16x16 matmul",0.00
+qk,4,500,64,500,77,0.13227,0.10776,0.05591,0.03482,0.03475,"split(0,250000)+split(1,500)+pad(2,64)+pad(1,64)+local(1,16)+unroll(1,4)+local(4,16)+unroll(4,4)+share(7,16)","strict 64x64x16 register-tiled matmul",0.02
+pv,4,500,500,64,55,0.14018,0.11309,0.07006,0.05142,0.07429,"split(0,32000)+split(1,64)+pad(1,64)+local(1,16)+unroll(1,4)+local(4,16)+unroll(4,4)+share(6,16)","strict 64x64x16 register-tiled matmul",0.00
+qk,4,1000,64,1000,25,0.60015,0.40747,0.21111,0.11776,0.11579,"split(0,1000000)+split(1,1000)+pad(2,64)+pad(1,64)+local(1,16)+unroll(1,4)+local(4,16)+unroll(4,4)+share(7,16)","strict 64x64x16 register-tiled matmul",0.03
+pv,4,1000,1000,64,20,0.52797,0.41615,0.22451,0.14418,0.14470,"split(0,64000)+split(1,64)+pad(1,64)+local(1,16)+unroll(1,4)+local(4,16)+unroll(4,4)+share(6,16)","strict 64x64x16 register-tiled matmul",0.00
+qk,12,100,32,100,319,0.01013,0.00976,0.00801,0.00688,0.00909,"scalar","matmul below measured tile threshold",0.00
+pv,12,100,100,32,266,0.00980,0.00955,0.00875,0.00748,0.01032,"scalar","matmul below measured tile threshold",0.00
+qk,12,200,32,200,154,0.03371,0.02859,0.01820,0.01553,0.01712,"scalar","matmul below measured tile threshold",0.09
+pv,12,200,200,32,112,0.03360,0.03061,0.02155,0.02070,0.01965,"scalar","matmul below measured tile threshold",0.04
+qk,12,300,32,300,108,0.07357,0.05888,0.03537,0.02394,0.03503,"split(0,90000)+split(1,300)+pad(2,64)+pad(1,64)+local(1,16)+unroll(1,4)+local(4,16)+unroll(4,4)+share(7,16)","strict 64x64x16 register-tiled matmul",0.01
+pv,12,300,300,32,79,0.07339,0.06030,0.04346,0.03390,0.03432,"split(0,9600)+split(1,32)+pad(2,64)+pad(1,64)+local(1,16)+unroll(1,4)+local(4,16)+unroll(4,4)+share(6,16)","strict 64x64x16 register-tiled matmul",0.00
+qk,12,500,32,500,52,0.20015,0.16250,0.08527,0.05343,0.05998,"split(0,250000)+split(1,500)+pad(2,64)+pad(1,64)+local(1,16)+unroll(1,4)+local(4,16)+unroll(4,4)+share(7,16)","strict 64x64x16 register-tiled matmul",0.00
+pv,12,500,500,32,37,0.19799,0.16575,0.09958,0.07572,0.08353,"split(0,16000)+split(1,32)+pad(2,64)+pad(1,64)+local(1,16)+unroll(1,4)+local(4,16)+unroll(4,4)+share(6,16)","strict 64x64x16 register-tiled matmul",0.02
+qk,12,1000,32,1000,15,0.79196,0.62164,0.32536,0.18992,0.18814,"split(0,1000000)+split(1,1000)+pad(2,64)+pad(1,64)+local(1,16)+unroll(1,4)+local(4,16)+unroll(4,4)+share(7,16)","strict 64x64x16 register-tiled matmul",0.02
+pv,12,1000,1000,32,12,0.77687,0.60979,0.34295,0.27221,0.23253,"split(0,32000)+split(1,32)+pad(2,64)+pad(1,64)+local(1,16)+unroll(1,4)+local(4,16)+unroll(4,4)+share(6,16)","strict 64x64x16 register-tiled matmul",0.00
+qk,12,100,64,100,207,0.01817,0.01744,0.01369,0.01100,0.01552,"scalar","matmul below measured tile threshold",0.08
+pv,12,100,100,64,209,0.01765,0.01555,0.01193,0.01052,0.01434,"scalar","matmul below measured tile threshold",0.01
+qk,12,200,64,200,97,0.06493,0.05480,0.03333,0.02734,0.03083,"split(0,40000)+split(1,200)+pad(2,64)+pad(1,64)+local(1,16)+unroll(1,4)+local(4,16)+unroll(4,4)+share(7,16)","strict 64x64x16 register-tiled matmul",0.00
+pv,12,200,200,64,86,0.06531,0.05597,0.03493,0.03028,0.03005,"split(0,12800)+split(1,64)+pad(1,64)+local(1,16)+unroll(1,4)+local(4,16)+unroll(4,4)+share(6,16)","strict 64x64x16 register-tiled matmul",0.02
+qk,12,300,64,300,69,0.14257,0.11329,0.06522,0.03870,0.05098,"split(0,90000)+split(1,300)+pad(2,64)+pad(1,64)+local(1,16)+unroll(1,4)+local(4,16)+unroll(4,4)+share(7,16)","strict 64x64x16 register-tiled matmul",0.05
+pv,12,300,300,64,59,0.14270,0.11344,0.06928,0.04676,0.04773,"split(0,19200)+split(1,64)+pad(1,64)+local(1,16)+unroll(1,4)+local(4,16)+unroll(4,4)+share(6,16)","strict 64x64x16 register-tiled matmul",0.03
+qk,12,500,64,500,30,0.39093,0.31741,0.16114,0.09431,0.09274,"split(0,250000)+split(1,500)+pad(2,64)+pad(1,64)+local(1,16)+unroll(1,4)+local(4,16)+unroll(4,4)+share(7,16)","strict 64x64x16 register-tiled matmul",0.01
+pv,12,500,500,64,26,0.39085,0.31470,0.17313,0.10705,0.12603,"split(0,32000)+split(1,64)+pad(1,64)+local(1,16)+unroll(1,4)+local(4,16)+unroll(4,4)+share(6,16)","strict 64x64x16 register-tiled matmul",0.02
+qk,12,1000,64,1000,9,1.78017,1.21572,0.62635,0.34258,0.30663,"split(0,1000000)+split(1,1000)+pad(2,64)+pad(1,64)+local(1,16)+unroll(1,4)+local(4,16)+unroll(4,4)+share(7,16)","strict 64x64x16 register-tiled matmul",0.01
+pv,12,1000,1000,64,8,1.52960,1.20269,0.63542,0.39027,0.36634,"split(0,64000)+split(1,64)+pad(1,64)+local(1,16)+unroll(1,4)+local(4,16)+unroll(4,4)+share(6,16)","strict 64x64x16 register-tiled matmul",0.00
+batched,2,520,500,517,17,1.00713,0.43924,0.24371,0.16486,0.24709,"split(0,268840)+split(1,517)+pad(2,64)+pad(1,64)+local(1,16)+unroll(1,4)+local(4,16)+unroll(4,4)+share(7,16)","strict 64x64x16 register-tiled matmul",0.01
+batched,2,250,784,250,39,0.28551,0.17361,0.10458,0.07184,0.18479,"split(0,62500)+split(1,250)+pad(2,64)+pad(1,64)+local(1,16)+unroll(1,4)+local(4,16)+unroll(4,4)+share(7,16)","strict 64x64x16 register-tiled matmul",0.05
+batched,2,65,784,256,50,0.06581,0.06588,0.05349,0.06253,0.12925,"split(0,16640)+split(1,256)+pad(1,16)+local(1,16)+local(3,16)+share(5,16)","strict 16x16x16 matmul",0.06
+batched,2,64,784,250,63,0.06577,0.05508,0.03480,0.06108,0.11428,"split(0,16000)+split(1,250)+pad(2,16)+local(1,16)+local(3,16)+share(5,16)","strict 16x16x16 matmul",0.03
+batched,2,300,300,300,59,0.17774,0.08956,0.05780,0.04355,0.07309,"split(0,90000)+split(1,300)+pad(2,64)+pad(1,64)+local(1,16)+unroll(1,4)+local(4,16)+unroll(4,4)+share(7,16)","strict 64x64x16 register-tiled matmul",0.00
+batched,2,513,64,513,104,0.07094,0.05846,0.03342,0.02463,0.03270,"split(0,263169)+split(1,513)+pad(2,64)+pad(1,64)+local(1,16)+unroll(1,4)+local(4,16)+unroll(4,4)+share(7,16)","strict 64x64x16 register-tiled matmul",0.05
+batched,8,520,500,517,5,4.09866,1.72052,0.91218,0.57160,0.72893,"split(0,268840)+split(1,517)+pad(2,64)+pad(1,64)+local(1,16)+unroll(1,4)+local(4,16)+unroll(4,4)+share(7,16)","strict 64x64x16 register-tiled matmul",0.02
+batched,8,250,784,250,15,1.33345,0.63377,0.33280,0.20815,0.18801,"split(0,62500)+split(1,250)+pad(2,64)+pad(1,64)+local(1,16)+unroll(1,4)+local(4,16)+unroll(4,4)+share(7,16)","strict 64x64x16 register-tiled matmul",0.05
+batched,8,65,784,256,25,0.28815,0.20701,0.14610,0.11379,0.13935,"split(0,16640)+split(1,256)+pad(1,64)+local(1,16)+unroll(1,4)+local(4,16)+unroll(4,4)+share(7,16)","strict 64x64x16 register-tiled matmul",0.03
+batched,8,64,784,250,39,0.30983,0.17282,0.10655,0.07115,0.12411,"split(0,16000)+split(1,250)+pad(2,64)+local(1,16)+unroll(1,4)+local(3,16)+unroll(3,4)+share(6,16)","strict 64x64x16 register-tiled matmul",0.01
+batched,8,300,300,300,23,0.72829,0.34520,0.20026,0.12069,0.15276,"split(0,90000)+split(1,300)+pad(2,64)+pad(1,64)+local(1,16)+unroll(1,4)+local(4,16)+unroll(4,4)+share(7,16)","strict 64x64x16 register-tiled matmul",0.02
+batched,8,513,64,513,35,0.27546,0.22633,0.12244,0.07990,0.08885,"split(0,263169)+split(1,513)+pad(2,64)+pad(1,64)+local(1,16)+unroll(1,4)+local(4,16)+unroll(4,4)+share(7,16)","strict 64x64x16 register-tiled matmul",0.00
+cited-2d,1,300,300,300,91,0.07317,0.04901,0.03135,0.02536,0.07198,"split(0,300)+pad(1,16)+pad(0,16)+local(0,16)+local(2,16)+share(4,16)","strict 16x16x16 matmul",0.03
+chunks-2d,1,64,64,80,520,0.00469,0.00287,0.00430,0.00686,0.00802,"scalar","matmul below measured tile threshold",0.04
+chunks-2d,1,65,64,81,490,0.00469,0.00290,0.00430,0.00697,0.01026,"scalar","matmul below measured tile threshold",0.01
+chunks-2d,1,64,65,80,608,0.00330,0.00288,0.00456,0.00698,0.00867,"scalar","matmul below measured tile threshold",0.12
+chunks-2d,1,65,65,81,612,0.00329,0.00304,0.00462,0.00777,0.01040,"scalar","matmul below measured tile threshold",0.02
+chunks-2d,1,64,80,80,488,0.00483,0.00305,0.00494,0.00809,0.00933,"scalar","matmul below measured tile threshold",0.00
+chunks-2d,1,65,80,81,504,0.00468,0.00320,0.00494,0.00813,0.01223,"scalar","matmul below measured tile threshold",0.01
+chunks-2d,1,64,81,80,515,0.00382,0.00319,0.00514,0.00824,0.01014,"scalar","matmul below measured tile threshold",0.00
+chunks-2d,1,65,81,81,585,0.00368,0.00321,0.00525,0.00858,0.01276,"scalar","matmul below measured tile threshold",0.05
+chunks-2d,1,64,96,80,488,0.00514,0.00335,0.00557,0.00935,0.01081,"scalar","matmul below measured tile threshold",0.01
+chunks-2d,1,65,96,81,488,0.00522,0.00350,0.00562,0.00935,0.01418,"scalar","matmul below measured tile threshold",0.00
+chunks-2d,1,64,97,80,585,0.00387,0.00366,0.00588,0.00944,0.01175,"scalar","matmul below measured tile threshold",0.02
+chunks-2d,1,64,112,80,488,0.00569,0.00460,0.00620,0.01061,0.01228,"scalar","matmul below measured tile threshold",0.00
+chunks-2d,1,65,112,81,400,0.00576,0.00477,0.00635,0.01060,0.01615,"scalar","matmul below measured tile threshold",0.04
+chunks-2d,1,64,113,80,585,0.00424,0.00477,0.00651,0.01061,0.01322,"scalar","matmul below measured tile threshold",0.00
+chunks-2d,1,65,113,81,488,0.00435,0.00492,0.00661,0.01171,0.01632,"scalar","matmul below measured tile threshold",0.02
+chunks-2d,1,64,128,80,418,0.00623,0.00507,0.00698,0.01187,0.01399,"scalar","matmul below measured tile threshold",0.05
+chunks-2d,1,65,128,81,418,0.00634,0.00523,0.00690,0.01171,0.01816,"scalar","matmul below measured tile threshold",0.02
+chunks-2d,1,64,129,80,442,0.00502,0.00523,0.00714,0.01187,0.01488,"scalar","matmul below measured tile threshold",0.43
+chunks-2d,1,65,129,81,434,0.00515,0.00539,0.00730,0.01301,0.01817,"scalar","matmul below measured tile threshold",0.08
+chunks-2d,1,65,1,81,976,0.00175,0.00178,0.00194,0.00241,0.00263,"scalar","matmul below measured tile threshold",0.00
+chunks-2d,1,65,2,81,808,0.00189,0.00181,0.00195,0.00256,0.00269,"scalar","matmul below measured tile threshold",0.07
+chunks-2d,1,65,5,81,986,0.00190,0.00193,0.00209,0.00273,0.00298,"scalar","matmul below measured tile threshold",0.04
+chunks-2d,1,65,13,81,976,0.00207,0.00201,0.00236,0.00306,0.00380,"scalar","matmul below measured tile threshold",0.01
+chunks-2d,1,65,17,81,762,0.00221,0.00210,0.00256,0.00367,0.00454,"scalar","matmul below measured tile threshold",0.04
+chunks-2d,1,65,18,81,976,0.00220,0.00224,0.00257,0.00367,0.00447,"scalar","matmul below measured tile threshold",0.00
+chunks-2d,1,65,24,81,781,0.00237,0.00225,0.00271,0.00383,0.00525,"scalar","matmul below measured tile threshold",0.00
+chunks-2d,1,65,31,81,808,0.00239,0.00241,0.00289,0.00431,0.00612,"scalar","matmul below measured tile threshold",0.00
+chunks-2d,1,65,66,81,732,0.00334,0.00304,0.00462,0.00778,0.01069,"scalar","matmul below measured tile threshold",0.00
+chunks-2d,1,65,72,81,585,0.00345,0.00304,0.00479,0.00793,0.01128,"scalar","matmul below measured tile threshold",0.02

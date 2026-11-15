@@ -32,8 +32,9 @@ Tensor Cores are outside this work, and no mode enables FMA. Measured on
 kernel more than 3.6% faster
 ([benchmarks/2026-11-15-fma](https://github.com/KrispWaffle/intellect/tree/main/benchmarks/2026-11-15-fma)).
 `Default` picks matmul tiles of
-16x16 and 64x64 outputs and no reduction tile; other tiles are explicit plans
-or [seeds of the search](#moves). Reassociated reductions exist only as CUDA
+16x16, 32x32 and 64x64 outputs and the [reduction tile](#explicit-cuda-reduction-schedules)
+of 64 outputs by 32 terms; other tiles are explicit plans or
+[seeds of the search](#moves). Reassociated reductions exist only as CUDA
 tree sum/mean stages, the sums of CUDA row groups, CPU split sums and WebGPU
 workgroup sums.
 
@@ -180,15 +181,16 @@ why a stage has its schedule:
 | `scalar backend` | assembly |
 | `vector matmul uses scalar promotion` | a rank-1 operand |
 | `empty output or zero K` | nothing to tile |
-| `matmul below measured tile threshold` | a CUDA matmul of fewer than 2^24 products, or of fewer than 16 output rows or columns |
+| `matmul below measured tile threshold` | a CUDA matmul of fewer than 2^24 products and fewer than 24 tiles of 64x64 outputs, or of fewer than 16 output rows or columns |
 | `strict 16x16x16 matmul` | tiled automatically: [`shared_tile(stage, 1)`](#blocks-and-shared-tiles) |
-| `strict 64x64x16 register-tiled matmul` | tiled automatically, with at least 32 tiles of 64x64 outputs across all batches: `shared_tile(stage, 4)` |
+| `strict 64x64x16 register-tiled matmul` | tiled automatically, with at least 24 tiles of 64x64 outputs across all batches: `shared_tile(stage, 4)` |
+| `strict 32x32x16 register-tiled matmul` | tiled automatically, with fewer, M and N of 32 or more and no operand read in place through a view: `shared_tile(stage, 2)` |
 | `matmul whose padded tiles exceed the int index range` | a matmul above its tile threshold whose output, padded to whole 16x16 tiles, has more than 2^31 - 1 positions; scalar |
 | `strict 16x16x16 matmul reads a transposed operand in place` | ordinary 2D with M, N >= 32, tiled to read a transpose in place |
-| `strict 64x64x16 register-tiled matmul reads a transposed operand in place` | the same, with at least 32 tiles of 64x64 outputs |
+| `strict 64x64x16 register-tiled matmul reads a transposed operand in place` | the same, with at least 24 tiles of 64x64 outputs |
 | `matmul too small for 4 CPU lanes` | a C or LLVM matmul whose N 8 does not divide, with K below 32 or fewer than 4 outputs |
-| `CPU matmul output block` | a C or LLVM [output block](#cpu-matmul-selection) of 4 to 32 lanes, selected automatically: `unroll(0,N)` |
-| `split CPU sum` | a C or LLVM [split sum](#cpu-split-sums): `group(1,8)` |
+| `CPU matmul output block` | a C or LLVM [output block](#cpu-matmul-selection) of 4 to 32 lanes, selected automatically: `unroll(0,N)`, on C also in two rows, `unroll(0,N)+split(0,M)+unroll(0,2)` |
+| `split CPU sum` | a C or LLVM [split sum](#cpu-split-sums): `group(1,8)`, `group(1,16)` from 128 terms, `group(1,32)` from 1,024 |
 | `CPU output lanes` | a C or LLVM sum in [output lanes](#cpu-output-lanes): an `unroll` |
 | `WGSL output block` | a WebGPU matmul or sum of a product in [output blocks](webgpu.md#output-blocks): one or two `unroll`s |
 | `CUDA output block` | a CUDA sum of a product in an [output block](#cuda-output-blocks): one or two `unroll`s |
@@ -705,7 +707,7 @@ output; min and max stay scalar:
 
 | # | Condition | Transformations | Measured in |
 |---|---|---|---|
-| 1 | 32 or more terms over trailing axes | `{Group, 1, 8}`; scalar when its terms call a math library function | [CPU split sums](#cpu-split-sums) |
+| 1 | 32 or more terms over trailing axes | `{Group, 1, P}`, P 8, or 16 from 128 terms and 32 from 1,024; scalar when its terms call a math library function | [CPU split sums](#cpu-split-sums) |
 | 2 | 4 or more terms over other axes, and an output axis that 8 or 4 divides along which part of the operand is broadcast | an `Unroll` of 8 lanes, else 4, along the innermost such axis, preferring one whose lanes call no math library function | [CPU output lanes](#cpu-output-lanes) |
 
 "Over trailing axes" means adjacent reduction axes followed only by
@@ -716,28 +718,31 @@ a nonempty output and K of at least 1. On C and LLVM:
 
 | # | Condition | Transformations | Measured in |
 |---|---|---|---|
-| 1 | 8 divides N | `{Unroll, 0, L}`, L the widest of 32, 16 and 8 that divides N | [CPU matmul selection](#cpu-matmul-selection) |
+| 1 | 8 divides N | `{Unroll, 0, L}`, L the widest of 32, 16 and 8 that divides N; on C, where L is below N and 2 divides M, those lanes in two rows: `unroll_axis` of 2 along M after them | [CPU matmul selection](#cpu-matmul-selection) |
 | 2 | K of 32 or more, and 4 or more outputs | `{Unroll, 0, 4}` | [CPU matmul selection](#cpu-matmul-selection) |
 
 A CUDA reduction:
 
 | # | Condition | Transformations | Measured in |
 |---|---|---|---|
-| 1 | A nonempty output and 32 or more terms, over trailing axes or with at most 1,024 outputs | a tree: `Group`s of 32 lanes, then of warps, then of blocks, sized as [launch selection](#cuda-reduction-launch-selection) describes | [CUDA reduction launch selection](#cuda-reduction-launch-selection) |
-| 2 | A sum or mean with a nonempty output and domain, at most 4,096 outputs and an output count that 32 divides | `{Local, 0, 32}`; scalar when the stage evaluates a fused producer | [CUDA reduction launch selection](#cuda-reduction-launch-selection) |
-| 3 | A sum or mean of a product over other than trailing axes | an [output block](#cuda-output-blocks) of `Unroll`s, if it has 4 or more lanes | [CUDA output blocks](#cuda-output-blocks) |
+| 1 | Over trailing axes, without a fused producer or epilogue: 32 to 256 terms that 32 divides, an output count that 64 divides, and at least 128 outputs per term | the [reduction tile](#explicit-cuda-reduction-schedules), `reduction_tile(stage)` | [The tile against the tree](#the-tile-against-the-tree) |
+| 2 | A nonempty output and 32 or more terms, over trailing axes or with at most 1,024 outputs, except a sum or mean over other axes of fewer than 128 terms that rule 3 takes | a tree: `Group`s of 32 lanes, then of warps, then of blocks, sized as [launch selection](#cuda-reduction-launch-selection) describes | [CUDA reduction launch selection](#cuda-reduction-launch-selection) |
+| 3 | A sum or mean with a nonempty output and domain, at most 4,096 outputs and an output count that 32 divides | `{Local, 0, 32}`; scalar when the stage evaluates a fused producer | [CUDA reduction launch selection](#cuda-reduction-launch-selection) |
+| 4 | A sum or mean of a product over other than trailing axes | an [output block](#cuda-output-blocks) of `Unroll`s, if it has 4 or more lanes | [CUDA output blocks](#cuda-output-blocks) |
 
 A CUDA matmul:
 
 | # | Condition | Transformations | Measured in |
 |---|---|---|---|
 | 1 | Both operands 2D, one read in place through a transposed view, and M and N of 32 or more | a tile | [Strict tiled matmul](#strict-tiled-matmul) |
-| 2 | M and N of 16 or more, and batches x M x N x K of 2^24 or more | a tile | [Strict tiled matmul](#strict-tiled-matmul) |
+| 2 | M and N of 16 or more, and batches x M x N x K of 2^24 or more or 24 or more blocks of the 64x64 tile | a tile | [Strict tiled matmul](#strict-tiled-matmul) |
 
 A tile is `shared_tile(stage, 4)`, the 64x64 register tile, where the output
-has 32 or more of its blocks, `batches * ceil(M / 64) * ceil(N / 64)`, and its
+has 24 or more of its blocks, `batches * ceil(M / 64) * ceil(N / 64)`, and its
 padding to whole 64x64 tiles has at most 2^31 - 1 positions; it is
-`shared_tile(stage, 1)`, the 16x16 tile, elsewhere. A matmul whose padding to
+`shared_tile(stage, 2)`, the 32x32 tile, elsewhere where M and N are 32 or
+more and no operand is read in place through a view, and `shared_tile(stage, 1)`,
+the 16x16 tile, otherwise. A matmul whose padding to
 whole 16x16 tiles would have more positions than that stays scalar.
 
 A WebGPU reduction:
@@ -1188,9 +1193,10 @@ transformation that stages operands there.
 
 - Both operands are ordinary 2D matrices, M >= 32, N >= 32, and the matmul
   can read a transposed operand in place.
-- M >= 16, N >= 16 and batches*M*N*K >= 2^24 (`cuda_tile_min_products`), where
-  batches is the number of M x N matrices in the broadcast output, 1 for 2D
-  operands. There is no minimum K. See
+- M >= 16, N >= 16, and batches*M*N*K >= 2^24 (`cuda_tile_min_products`) or
+  an output of 24 or more 64x64 tiles, where batches is the number of M x N
+  matrices in the broadcast output, 1 for 2D operands. There is no minimum K.
+  See
   [the tile size threshold](#the-tile-size-threshold) and
   [batched matmuls](#batched-matmuls).
 
@@ -1206,9 +1212,19 @@ outputs, which are unmeasured, on the copy. K beyond N is also unmeasured. A
 transpose that is copied anyway, such as one with two consumers, leaves its
 matmul under the size threshold. A 2D matmul of fewer than 32 output rows or
 columns, and a batched matmul such as attention's per-head `QK^T`, read a
-transposed or permuted view in place only from the size threshold. No sweep
-times a tile over a view in place against a copy for outputs of 16 to 31 rows
-or columns.
+transposed or permuted view in place only from the size threshold.
+
+Card #95 timed the tile over a 2D transposed view in place against copying
+the view and tiling the copy, on an RTX 3060 Ti (CUDA 12.9), with M of 16 to
+64, N of 16 to 1,024 and K of 256 to 16,384, two passes; every plan matched
+the scalar stage bit for bit. A right operand read in place took 0.60 to
+1.00 of the copy's time where M or N is 16 to 31 (median 0.82) and 0.63 to
+0.99 where both are 32 or more, so `Default` keeps reading it in place. A
+left operand read in place took 1.09 to 1.42 of the copy's time (median
+1.17) and 1.08 to 1.42 (median 1.18): there the copy wins on this GPU, but
+no other GPU has timed it, and `Default` still reads a left view in place.
+The sweep is the `transposed` set of
+[benchmarks/2026-11-14-cuda-matmuls](https://github.com/KrispWaffle/intellect/tree/main/benchmarks/2026-11-14-cuda-matmuls).
 
 The tile is [`shared_tile`'s transformations](#blocks-and-shared-tiles),
 padded where it does not divide M or N. The measurements in the rest of this
@@ -1217,8 +1233,10 @@ the transformations take a median 0.83 of the 64x64 tile's time and 1.00 of
 the 16x16 tile's.
 
 A tiled matmul uses the 64x64x16 register tile when its output covers at least
-32 tiles of 64x64 (`cuda_register_tile_min_blocks`), counting every batch,
-and the 16x16x16 tile otherwise. Each of the 64x64 tile's 256 threads keeps a 4x4 block of outputs in
+24 tiles of 64x64 (`cuda_register_tile_min_blocks`), counting every batch;
+below that, the 32x32x16 tile where M and N are 32 or more
+(`cuda_wide_tile_min_extent`) and it reads no view in place, and the
+16x16x16 tile otherwise ([the 32x32 tile](#the-tile-size-threshold), card #95). Each of the 64x64 tile's 256 threads keeps a 4x4 block of outputs in
 registers, so one shared-memory read feeds four products. On an RTX 5070
 (48 SMs, NVRTC 13.3) it measured, against the 16x16 tile in GPU-event medians:
 
@@ -1278,11 +1296,11 @@ device over alternating input sets.
 
 A batched matmul, such as the `[heads, T, d]` products in
 `nn::MultiheadAttention`, tiles from batches*M*N*K >= 2^24
-(`cuda_tile_min_products`) with at least 16 output rows and columns.
-There is no minimum K: attention's `QK^T` has K equal to the head width. The
-64x64 tile's block count includes the batches, so 2x64x784x256, with 8 blocks,
-takes the 16x16 tile. A sweep of 283 batched shapes on an RTX 5070, run twice,
-set the threshold. Each sample alternates two input sets and compares every tiled
+(`cuda_tile_min_products`), or from 24 blocks of the 64x64 tile, with at
+least 16 output rows and columns. There is no minimum K: attention's `QK^T`
+has K equal to the head width. The 64x64 tile's block count includes the
+batches, so 2x64x784x256, with 8 blocks, takes the 32x32 tile. A sweep of 283
+batched shapes on an RTX 5070, run twice, set the 2^24 threshold. Each sample alternates two input sets and compares every tiled
 output bit for bit with the scalar result for its set. The shapes below are
 batches x M x K x N, with GPU-event times in ms, the mean of the two runs'
 medians. The sweep program, its data and `analyze.py`, which counts for a
@@ -1290,7 +1308,7 @@ candidate rule the tiled shapes slower than scalar in any run and in every run,
 are in
 [benchmarks/2026-11-09-batched-tiles](https://github.com/KrispWaffle/intellect/tree/main/benchmarks/2026-11-09-batched-tiles).
 
-| Shape | Products / 2^24 | Default | Scalar | 16x16 tile | 64x64 tile |
+| Shape | Products / 2^24 | `Default` when measured | Scalar | 16x16 tile | 64x64 tile |
 |---|---:|---|---:|---:|---:|
 | 12x512x64x512 (`QK^T`) | 12 | 64x64 tile | 0.2239 | 0.1748 | 0.0555 |
 | 12x512x512x64 (PV) | 12 | 64x64 tile | 0.2172 | 0.1667 | 0.0561 |
@@ -1306,7 +1324,8 @@ tiles all ran 2.5-7x slower than in the first, a sign of other work on the
 GPU. Attention shapes from T = 512 gained 1.7-5x. Below 2^24, a tile could win
 in one run and lose in the next: 4x64x64x64 on the 16x16 tile ran at 0.73x
 scalar's speed in one run and 1.25x in the other. The threshold is conservative:
-8x127x127x127, just under it, gains 1.7x on the 64x64 tile.
+8x127x127x127, just under it, gains 1.7x on the 64x64 tile, and since #95
+takes it with its 32 blocks: see [the tile size threshold](#the-tile-size-threshold).
 Outputs of one row ran about 3x slower on either tile, hence the 16-row and
 16-column floor.
 
@@ -1356,7 +1375,7 @@ The other ten are outputs of 256 to 319 rows and columns at K = 256, at 0.74
 to 0.84. On the 14 that take the 16x16 tile, by their block count, the 64x64
 tile was faster still.
 
-Neither wider rule is taken. Below 2^24, over the 165 shapes of 16 or more
+Neither wider rule was taken then. Below 2^24, over the 165 shapes of 16 or more
 rows and columns in the two sweeps, the 16x16 tile took 0.49 to 1.14 of the
 scalar stage's time, and more than 1.05 on 8 of them, seven at K of 100 to
 129, past the [latency step](#padded-tiles-against-the-handwritten-tiles). The last rule
@@ -1367,6 +1386,30 @@ outputs fill a third of their four tiles, the handwritten 64x64 tile took
 1.39 times the scalar stage's time. `cuda_matmul_rule.py` and its output for
 both sweeps, with every changed shape, are in
 [benchmarks/2026-11-13-default-recipe](https://github.com/KrispWaffle/intellect/tree/main/benchmarks/2026-11-13-default-recipe).
+
+Card #95 timed all 426 shapes of both sweeps on an RTX 3060 Ti (CUDA 12.9),
+every tile padded where it does not divide, two passes within 5.7% of each
+other, and scored rules against the one above. The 64x64 tile from 24 of
+its blocks at any size, and below that the 16x16 tile from 2^24, changes 47
+shapes there, each to 0.36 to 0.93 of its time under the rule above; on the
+RTX 5070 sweeps it changes 35 timed shapes, to 0.33 to 1.02. Most of them are
+batches below 2^24 that stayed scalar, such as 12x128x64x128 at 0.40 and
+0.33; the rest are 2D outputs of 256 to 319 rows and columns at 25 blocks,
+which move from the 16x16 to the 64x64 tile, at 0.50 to 0.65 and 0.64 to
+0.80. From 16 blocks the 64x64 tile lost, by 1.36 and 1.89 at 4x65x97x81,
+and #93's rule of 32 blocks below 2^24 changes fewer shapes for the same
+gains, so `Default` takes 24 (`cuda_register_tile_min_blocks`). Where it
+still took the 16x16 tile, at 2^24 products and fewer than 24 blocks with M
+and N of 32 or more, the 32x32 tile, `shared_tile(stage, 2)`, ran 0.56 to
+0.81 of its time on the 16 such shapes of the RTX 3060 Ti sweep and 0.72 to
+0.83 on the 5 the RTX 5070 shared sweep timed, among them 256^3, which the
+schedule search of #93 found faster in larger tiles; `Default` takes it
+there, and keeps the 16x16 tile over a view read in place, which no sweep
+timed in the 32x32 tile. Twelve of the
+changed shapes have no 64x64 time on the RTX 5070, among them 8x65x97x81,
+which took 0.93 of the scalar stage's time on the RTX 3060 Ti. The sweep and
+the scoring are in
+[benchmarks/2026-11-14-cuda-matmuls](https://github.com/KrispWaffle/intellect/tree/main/benchmarks/2026-11-14-cuda-matmuls).
 
 ## CPU matmul selection
 
@@ -1384,7 +1427,10 @@ K and N of one of its matrices ([batched CPU blocks](#batched-cpu-blocks)):
 
 - Where 8 divides N, the block has the widest of 32, 16 and 8 lanes that
   divides N. Its lanes lie along one output row, share that row's element of
-  the left operand and read neighboring elements of the right one.
+  the left operand and read neighboring elements of the right one. On C,
+  where those lanes are fewer than N and 2 divides M, the block takes them in
+  two rows, which share each element of the right operand they read
+  ([lanes in two rows](#lanes-in-two-rows)).
 - Elsewhere it has 4 lanes, from K = 32 (`cpu_narrow_lanes_min_k`) and 4
   outputs: a group of 4 may cross into the next row, where each lane reads its
   own operands, and a [tail](#loop-transformations) computes the outputs left
@@ -1452,6 +1498,37 @@ picks the faster on more shapes and still loses to the tables on those. The
 sweep has no K below 4. `cpu_matmul_rule.py` and its output, with every
 changed shape and its times, are in
 [benchmarks/2026-11-13-default-recipe](https://github.com/KrispWaffle/intellect/tree/main/benchmarks/2026-11-13-default-recipe).
+
+Card #95 timed the same 220 shapes per backend on an Intel Core i7-12700,
+one thread, GCC 13.3.0 and clang 18.1.3, three passes. The rule still picks
+the faster of scalar and lanes on more shapes than the tables, 63 slower
+picks against 99 on C and 34 against 60 on LLVM, but 27 of the C shapes it
+changed and 10 of the LLVM ones ran slower than under the tables, LLVM's by
+at most 5% and C's by up to 1.35. Every such C shape has lanes equal to N,
+16 or 32, and there the two machines disagree by their compilers: GCC 13.3
+ran a group of lanes that spans the whole row 5 to 8 times slower than half
+as many lanes (0.0107 against 0.0014 ms on 32x32x32), where its code for the
+row's constant column offset spills the accumulators, while GCC 15.2 ran the
+same source fastest, half the lanes costing a median 1.19 times. A plan
+cannot depend on the compiler that will run it, so `Default` keeps the rule.
+The times and scores are in
+[benchmarks/2026-11-14-cpu-matmul-lanes](https://github.com/KrispWaffle/intellect/tree/main/benchmarks/2026-11-14-cpu-matmul-lanes).
+
+### Lanes in two rows
+
+The schedule search of #93 found C's and LLVM's 512^3 matmuls faster with 2
+more lanes along a column after the 32 lanes of a row,
+`unroll(0,32)+split(0,16)+unroll(0,2)`. The i7-12700 sweep above timed that
+move, `unroll_axis` of 2 along M after the rule's lanes, on every shape: on
+the 105 per backend whose lanes are 8 or more and fewer than N, with M even,
+it took 0.63 to 0.99 of the lanes' time on C (median 0.96, none slower), and
+0.65 to 1.60 on LLVM (median 1.16, 93 slower by more than 3%). The Ryzen 7
+7800X3D sweep timed the same move on 5 of those C shapes, 2 rows of 8 lanes
+against 8 lanes, at 0.73 to 0.79, and its search found 0.84 on C's 512^3; on
+LLVM it timed 0.81 to 0.88 and 0.95. So `Default` takes the two rows on C,
+where both machines ran them faster, and not on LLVM, where clang 18 lost on
+most shapes. Results keep `Baseline`'s bits: each lane still adds its
+products in ascending K.
 
 ### Lanes against the block kernels
 
@@ -1645,9 +1722,11 @@ A sequential sum waits for each addition before starting the next, and the
 native compiler may not reorder float additions to use vector registers.
 `Default` therefore gives a C or LLVM sum or mean stage of 32 or more
 terms over a run of trailing axes, such as a row sum, the
-[transformation](#loop-transformations) `{TransformKind::Group, 1, 8}`, which
-adds the terms into 8 partial sums and combines them in the fixed order given
-under [reductions](operations.md#reductions). On x86-64, GCC keeps the partial sums in
+[transformation](#loop-transformations) `{TransformKind::Group, 1, P}`, which
+adds the terms into P partial sums and combines them in the fixed order given
+under [reductions](operations.md#reductions): 8, 16 from 128 terms and 32 from
+1,024 (`cpu_split_sum_partials` in `recipe.cpp`, measured
+[below](#how-many-partials)). On x86-64, GCC keeps the partial sums in
 two SSE registers of four floats, and clang in four of two. The split is part of the stage's scalar lowering, so the
 renderers need nothing new, and a split stage still nests its loops and splits
 its outputs across [CPU threads](#cpu-threads). Prologues and epilogues fuse as
@@ -1678,7 +1757,8 @@ nonempty sum or mean, of any length and with or without a fused prologue or
 epilogue: `stage.schedule = group_sum(stage)`, or with another power of two
 from 2 to 64 partial sums, `group_sum(stage, 16)`. Validation rejects partial
 sums on other backends, on min, max and matmul stages, on empty outputs or
-domains, and together with lanes. Only 8 partial sums are measured below.
+domains, and together with lanes. The measurements below are of 8 partial
+sums; [how many partials](#how-many-partials) compares 4 to 64.
 
 ### Split sum measurements
 
@@ -1745,6 +1825,25 @@ A 1024x1024x1024 matmul takes 402 ms in C and 282 ms in LLVM on one core
 ran at 1.0 GFLOP/s, as fast as the `Baseline` loop and 5 times slower than
 block8. PyTorch was not installed on this machine, so there is no comparison
 with it here.
+
+### How many partials
+
+Card #95 timed row sums of 32 to 4,096 terms, at 2^18 and 2^22 elements, in
+4 to 64 partial sums on the same i7-12700, one thread pinned to a
+performance core, GCC 13.3 for C and clang 18.1.3 for LLVM, three passes,
+the median of each case's three. Each grouped variant repeated its own bits
+and stayed within `2 n u sum|x|` of the sequential sum. Against 8 partials,
+the rule above was never more than 1% slower on any of the 23 cases per
+backend, with a geometric mean of 0.925 of 8's time on C and 0.942 on LLVM.
+From 1,024 terms 32 partials took 0.75 to 0.97 of 8's time on C and 0.85 to
+0.96 on LLVM; at 128 to 512 terms 16 took 0.83 to 1.01 and 0.87 to 0.95.
+Below 128 terms GCC ran 16 or more partials slower, up to 2.97 times 8's
+time at 32 terms, so 8 stays there although LLVM ran 43,690 rows of 96
+terms in 0.77 of the time with 16. The schedule search of #93 found the same
+direction on a Ryzen 7 7800X3D, 32 partials at 0.57 of 8 on C and 16 at 0.80
+on LLVM for 4,096 rows of 1,024 terms; no sweep there covers the other row
+lengths. The program, the passes and the scoring are in
+[benchmarks/2026-11-14-cpu-split-sums](https://github.com/KrispWaffle/intellect/tree/main/benchmarks/2026-11-14-cpu-split-sums).
 
 ## CPU output lanes
 
@@ -2201,14 +2300,15 @@ median moved by 2x between sessions, so they show no measurable difference.
 ## CUDA reduction launch selection
 
 Under `Default`, the CUDA reduction rules of
-[the default recipe](#the-default-recipe) give each reduction one of three
+[the default recipe](#the-default-recipe) give each reduction one of four
 launches. `Baseline` keeps one thread per output
 in 256-thread blocks.
 
 | Reduction | Launch |
 |---|---|
-| A nonempty output and 32 or more terms, over trailing axes or with at most 1,024 outputs | a [tree](#cuda-tree-reductions): `reassociated tree sum` for a sum or mean, `exact tree min/max` for a min or max |
-| Any other sum or mean with a nonempty output and domain, at most 4,096 outputs, and an output count that 32 divides | the scalar path in 32-thread blocks, `local(0,32)` |
+| Over trailing axes, unfused, 32 to 256 terms that 32 divides, an output count that 64 divides and at least 128 outputs per term | the [reduction tile](#explicit-cuda-reduction-schedules), `CUDA reduction tile`: 64 outputs to a block, chunks of 32 terms, each output added in the scalar order |
+| Any other reduction with a nonempty output and 32 or more terms, over trailing axes or with at most 1,024 outputs, except a sum or mean over other axes of fewer than 128 terms that the next row takes | a [tree](#cuda-tree-reductions): `reassociated tree sum` for a sum or mean, `exact tree min/max` for a min or max |
+| Any other sum or mean with a nonempty output and domain, at most 4,096 outputs, and an output count that 32 divides | the scalar path in 32-thread blocks, `local(0,32)`; over other than trailing axes this takes sums of fewer than 128 terms from the tree, unless they evaluate a fused producer |
 | Everything else | the scalar path in 256-thread blocks |
 
 "Over trailing axes" means adjacent reduction axes followed only by
@@ -2278,8 +2378,8 @@ other at the cost of one launch, 1.2. Over trailing axes the tree took 0.02 to
 of scalar32 on 1,024 sums of 32 and 63 terms. The 32x32 tile beat the tree on
 the two 64-term sums of 65,536 and 131,072 outputs, ran within 4% of it at 32
 terms and on the 64-term one-output sum, and lost elsewhere. The reduction
-tile is an explicit schedule and a [seed of the schedule search](#moves), and
-no mode selects it.
+tile of transformations that replaced it is measured against the tree
+[below](#the-tile-against-the-tree).
 
 The largest difference between a tree and the strict sum was 0.205 of the
 bound `2 n u sum|x|`. The 1,048,575-term sum differed by 1,423 ulps of its
@@ -2342,9 +2442,23 @@ and such a reduction keeps it. The sweep covered sums and maxima of 32 to
 
 Two of the 70 sums measured against the strict layouts are more than 5% slower
 under this selection than under the layout it replaced: 1,024 sums of 63 and
-of 64 terms over the leading axis take 1.45 as 32-lane trees, against 1.26 and
+of 64 terms over the leading axis took 1.45 as 32-lane trees, against 1.26 and
 1.25 in scalar32 and 1.69 and 1.70 in 256-thread blocks. From 128 terms the
-tree wins there, 1.99 against 2.15.
+tree won there, 1.99 against 2.15.
+
+Card #95 timed `local(0,32)` against the 32-lane tree on an RTX 3060 Ti, for
+sums over axis 0 of 16 to 1,024 terms at 256 to 4,096 outputs, two passes
+that agree within 15%. Below 128 terms the 32-thread blocks took 0.60 to 1.00
+of the tree's time on all 19 sums the tree took, and 0.62 to 0.67 on 1,024
+sums of 63 and 64 terms, so such sums take them again
+(`cuda_strided_tree_min_terms`), unless they evaluate a fused producer,
+which 32-thread blocks leave scalar. From 128 terms the two GPUs disagree:
+the RTX 3060 Ti still ran 512 and 1,024 outputs faster in 32-thread blocks,
+0.54 to 0.96 of the tree's time, and 256 outputs of 256 and 1,024 terms
+slower, 1.19 and 1.52, while the tree led on the RTX 5070; those keep the
+tree. Min and max keep it too: 32-thread blocks are measured only for sums.
+The times are in
+[benchmarks/2026-11-14-cuda-reductions](https://github.com/KrispWaffle/intellect/tree/main/benchmarks/2026-11-14-cuda-reductions).
 
 ## Explicit CUDA reduction schedules
 
@@ -2357,8 +2471,10 @@ element once and a warp loading neighbors. After a barrier each thread adds
 its own output's terms from the tile, and a second barrier ends the chunk.
 Where `outputs` does not divide the output count, `{Pad, 0, outputs}` comes
 first: the threads past the last output copy and add as the others, from the
-operand's first row, and store nothing. No mode selects the tile; it is an
-explicit choice and a [seed of the schedule search](#moves).
+operand's first row, and store nothing. `Default` selects the tile for the
+long runs of short reductions that [launch selection](#cuda-reduction-launch-selection)
+names; elsewhere it is an explicit choice and a
+[seed of the schedule search](#moves).
 
 ```cpp
 #include "intellect.hpp"
@@ -2497,6 +2613,33 @@ of the 93 reductions it plans one for: sums and means of 32 terms from 4,096
 outputs and of 33 to 100 terms from 8,192, and min and max. The programs, both passes
 and their analysis are in
 [benchmarks/2026-11-13-cuda-reduction-tile](https://github.com/KrispWaffle/intellect/tree/main/benchmarks/2026-11-13-cuda-reduction-tile).
+
+### The tile against the tree
+
+Card #95 timed the tile against the tree `Default` plans again on an RTX 3060
+Ti (CUDA 12.9), with the same 119 reductions and checks, two passes that
+agree within 15%. On the 85 reductions where `Default` planned a tree and the
+tile applies, a rule's pick was more than 3% slower than the other on:
+
+| Rule | RTX 3060 Ti: reductions, largest loss | RTX 5070: reductions, largest loss |
+|---|---|---|
+| always the tree | 28, 1.61 | 47, 3.58 |
+| the tile for min and max only | 14, 1.50 | 35, 3.20 |
+| the tile from 4,096 outputs that 64 divides | 14, 1.48 | 21, 3.01 |
+| the tile where 64 divides the outputs, 32 divides the terms, the terms are at most 256 and the outputs at least 128 per term (`Default`) | 8, 1.24 | 15, 3.01 |
+
+The last rule moves 33 reductions to the tile, which runs them in 0.62 to
+1.03 of the tree's time on the RTX 3060 Ti (median 0.86) and 0.28 to 1.00 on
+the RTX 5070 (median 0.49). Its losses in the table are reductions it leaves
+on the tree, where the GPUs disagree: on the RTX 3060 Ti the tile ran 1.16 to
+1.30 times the tree's time on 65,536 sums of 63, 65 and 100 terms, whose last
+chunk is short, and 1.14 on 65,537 sums of 64 terms, whose block is padded;
+the RTX 5070 ran the same at 0.48 to 0.74. At 65,536 sums of 64 terms the
+two tie on the RTX 3060 Ti, each reading the operand at about 390 GB/s of the
+card's 448, and the tile gains on minima and maxima (0.62 to 0.97) and on
+sums of 32 terms (0.67 to 0.91). The tile keeps `Baseline`'s bits, so a sum
+it takes no longer reassociates. Times, both passes and the analysis are in
+[benchmarks/2026-11-14-cuda-reductions](https://github.com/KrispWaffle/intellect/tree/main/benchmarks/2026-11-14-cuda-reductions).
 
 ## CUDA tree reductions
 
@@ -2961,8 +3104,9 @@ operand; a convolution's lanes along two of its output axes; and a tree of 64
 threads, where the seeds have 32, 256 and 1024.
 
 The `Default` rows are measurements against
-[the default recipe](#the-default-recipe), whose rules they leave as they
-are. Its pick was the fastest plan the search found for LLVM's 300x17x300, for
+[the default recipe](#the-default-recipe) as it was before card #95, which
+re-measured these findings on a second machine and changed the rules that
+recipe's tables name. Its pick was the fastest plan the search found for LLVM's 300x17x300, for
 C's convolution and for the CUDA batches and convolution that keep their
 plans. Elsewhere the search found a faster one: 2 more lanes along a column
 on the 512^3 matmuls, at 0.80 to 0.95 of the 32 lanes' time; lanes for the

@@ -114,12 +114,17 @@ static void structure() {
         "measured large matmul selects tiled CUDA");
   const char *tile64 = "split(0,256)+local(0,16)+unroll(0,4)+local(3,16)+unroll(3,4)+share(6,16)";
   const char *tile16 = "split(0,256)+local(0,16)+local(2,16)+share(4,16)";
+  const char *tile32 = "split(0,256)+local(0,16)+unroll(0,2)+local(3,16)+unroll(3,2)+share(6,16)";
   for (auto [m, k, n, transposed, tile, schedule] :
        std::vector<std::tuple<int, int, int, bool, int, const char *>>{
-           {512, 1024, 256, false, 64, tile64}, {448, 2048, 256, false, 16, tile16},
-           {256, 2048, 256, false, 16, tile16}, {512, 64, 256, true, 64, tile64},
-           {448, 64, 256, true, 16, tile16},
-           {256, 256, 256, false, 16, tile16}, {256, 255, 256, false, 0, "scalar"},
+           {512, 1024, 256, false, 64, tile64}, {384, 2048, 256, false, 64, tile64},
+           {320, 2048, 256, false, 32, tile32}, {256, 2048, 256, false, 32, tile32},
+           {512, 64, 256, true, 64, tile64}, {384, 64, 256, true, 64, tile64},
+           {320, 64, 256, true, 16, tile16},
+           {300, 17, 300, false, 64,
+            "split(0,300)+pad(1,64)+pad(0,64)+local(0,16)+unroll(0,4)+local(3,16)+unroll(3,4)+share(6,16)"},
+           {256, 200, 320, false, 0, "scalar"},
+           {256, 256, 256, false, 32, tile32}, {256, 255, 256, false, 0, "scalar"},
            {4096, 64, 4096, false, 64,
             "split(0,4096)+local(0,16)+unroll(0,4)+local(3,16)+unroll(3,4)+share(6,16)"},
            {1000, 64, 1000, false, 64,
@@ -144,8 +149,9 @@ static void structure() {
     check(cuda_tile_of(plan.stages.back()) == tile && schedule_text(s) == schedule,
           name + " selects the " + (tile ? std::to_string(tile) + " tile" : "scalar schedule") + ": " +
               schedule_text(s));
-    check(tile ? plan.stages.back().reason.starts_with(tile == 64 ? "strict 64x64x16 register-tiled matmul"
-                                                                  : "strict 16x16x16 matmul")
+    check(tile ? plan.stages.back().reason.starts_with(tile == 64   ? "strict 64x64x16 register-tiled matmul"
+                                                                  : tile == 32 ? "strict 32x32x16 register-tiled matmul"
+                                                                               : "strict 16x16x16 matmul")
                : plan.stages.back().reason == "matmul below measured tile threshold",
           name + " tile reason");
     check(plan.stages.size() == (transposed && !tile ? 2u : 1u), name + " stage count");
@@ -154,19 +160,25 @@ static void structure() {
   const char *batched64 =
       "split(0,65536)+split(1,256)+local(1,16)+unroll(1,4)+local(4,16)+unroll(4,4)+share(7,16)";
   for (const auto &[as, bs, tile, schedule] : std::vector<Batched>{
-           {{4, 256, 64}, {4, 64, 256}, 64, batched64}, {{4, 256, 63}, {4, 63, 256}, 0},
-           {{2, 64, 784}, {2, 784, 256}, 16, "split(0,16384)+split(1,256)+local(1,16)+local(3,16)+share(5,16)"},
+           {{4, 256, 64}, {4, 64, 256}, 64, batched64}, {{4, 256, 63}, {4, 63, 256}, 64, batched64},
+           {{12, 128, 32}, {12, 32, 128}, 64,
+            "split(0,16384)+split(1,128)+local(1,16)+unroll(1,4)+local(4,16)+unroll(4,4)+share(7,16)"}, {{5, 128, 32}, {5, 32, 128}, 0},
+           {{2, 64, 784}, {2, 784, 256}, 32,
+            "split(0,16384)+split(1,256)+local(1,16)+unroll(1,2)+local(4,16)+unroll(4,2)+share(7,16)"},
            {{4, 128, 64}, {4, 64, 128}, 0},
            {{1024, 16, 64}, {1024, 64, 16}, 64,
             "split(0,256)+split(1,16)+pad(2,64)+pad(1,64)+local(1,16)+unroll(1,4)+local(3,16)+unroll(3,4)+share(5,16)"},
            {{2048, 15, 64}, {2048, 64, 16}, 0},
            {{2048, 16, 64}, {2048, 64, 15}, 0}, {{64, 1, 512}, {512, 512}, 0},
            {{256, 64}, {8, 64, 256}, 64, batched64},
-           {{2, 1, 128, 256}, {3, 256, 128}, 16, "split(0,16384)+split(1,128)+local(1,16)+local(3,16)+share(5,16)"},
+           {{2, 1, 128, 256}, {3, 256, 128}, 64,
+            "split(0,16384)+split(1,128)+local(1,16)+unroll(1,4)+local(4,16)+unroll(4,4)+share(7,16)"},
+           {{2, 1, 64, 1024}, {3, 1024, 64}, 32,
+            "split(0,4096)+split(1,64)+local(1,16)+unroll(1,2)+local(4,16)+unroll(4,2)+share(7,16)"},
            {{12, 500, 64}, {12, 64, 500}, 64,
             "split(0,250000)+split(1,500)+pad(2,64)+pad(1,64)+local(1,16)+unroll(1,4)+local(4,16)+unroll(4,4)+share(7,16)"},
-           {{2, 65, 784}, {2, 784, 250}, 16,
-            "split(0,16250)+split(1,250)+pad(2,16)+pad(1,16)+local(1,16)+local(3,16)+share(5,16)"},
+           {{2, 65, 784}, {2, 784, 250}, 32,
+            "split(0,16250)+split(1,250)+pad(2,32)+pad(1,32)+local(1,16)+unroll(1,2)+local(4,16)+unroll(4,2)+share(7,16)"},
            {{1024, 1, 16, 64}, {1, 512, 64, 16}, 16, "split(0,256)+split(1,16)+local(1,16)+local(2,16)+share(3,16)"}}) {
     auto x = std::make_shared<Tensor>(as, std::vector<float>(checked_numel(as)));
     auto y = std::make_shared<Tensor>(bs, std::vector<float>(checked_numel(bs)));
@@ -183,8 +195,9 @@ static void structure() {
     check(plan.stages.size() == 1 && cuda_tile_of(stage) == tile && schedule_text(stage.schedule) == schedule,
           name + " selects the " + (tile ? std::to_string(tile) + " tile" : "scalar schedule") + ": " +
               schedule_text(stage.schedule));
-    check(tile ? stage.reason.starts_with(tile == 64 ? "strict 64x64x16 register-tiled matmul"
-                                                    : "strict 16x16x16 matmul")
+    check(tile ? stage.reason.starts_with(tile == 64   ? "strict 64x64x16 register-tiled matmul"
+                                                    : tile == 32 ? "strict 32x32x16 register-tiled matmul"
+                                                                 : "strict 16x16x16 matmul")
                : stage.reason == "matmul below measured tile threshold",
           name + " batched reason");
     check(plan_stages(product, genType::CUDA, ScheduleMode::Baseline).stages.back().schedule.kind ==
@@ -192,7 +205,8 @@ static void structure() {
   }
   for (auto backend : {genType::C, genType::LLVM}) {
     const auto plan = plan_stages(root, backend, ScheduleMode::Default);
-    check(plan.stages[0].schedule == cpu_block_schedule(32), "large CPU matmul selects 32 lanes");
+    check(plan.stages[0].schedule == cpu_matmul_lanes(plan.stages[0], backend, 32),
+          "large CPU matmul selects 32 lanes, on C in two rows");
   }
   check(plan_stages(root, genType::ASM, ScheduleMode::Default).stages[0].schedule == StageSchedule{},
         "ASM policy stays scalar");
@@ -625,7 +639,10 @@ static void cpu_matmul_policy() {
           const auto &stage = plan.stages[0];
           const bool cpu = backend == genType::C || backend == genType::LLVM;
           const int width = mode == ScheduleMode::Baseline || !cpu ? 0 : s.width;
-          check(stage.schedule == (width ? unroll_flat(width) : StageSchedule{}) && !stage.schedule.reduction_chunk,
+          const bool cuda_tile = backend == genType::CUDA && mode == ScheduleMode::Default &&
+                                 cuda_tile_of(stage) != 0;
+          check((cuda_tile || stage.schedule == cpu_matmul_lanes(stage, backend, width)) &&
+                    !stage.schedule.reduction_chunk,
                 tag + " lanes selection");
           check(!stage.reason.empty(), tag + " selection reason");
           if (cpu)
@@ -752,7 +769,7 @@ static void cpu_matmul_epilogue_policy() {
               const auto &mm = plan.stages.front();
               check(mm.compute && mm.compute->op == Op::MATMUL &&
                     (mm.compute == mm.value) == separate, tag + " matmul fusion choice");
-              check(mm.schedule == (width ? unroll_flat(width) : StageSchedule{}), tag + " matmul width");
+              check(mm.schedule == cpu_matmul_lanes(mm, backend, width), tag + " matmul width");
               if (separate)
                 check(plan.stages.back().value->op == Op::ADD && !plan.stages.back().compute &&
                       plan.stages.back().schedule.kind == ScheduleKind::Scalar, tag + " separate add");
@@ -1599,7 +1616,8 @@ static void native_cpu_matmul(const JitOptions &cc, const JitOptions &clang) {
         std::string tag = c.name + " " + backend_label(backend) + (optimize ? " opt" : " noopt") +
                           " Default";
         check(generated.plan.stages.size() == 1 &&
-              generated.plan.stages[0].schedule == (width ? unroll_flat(width) : StageSchedule{}), tag + " automatic schedule");
+              generated.plan.stages[0].schedule == cpu_matmul_lanes(generated.plan.stages[0], backend, width),
+              tag + " automatic schedule");
         if (!compiled_sources.insert(generated.source).second) continue;
         for (size_t j = 0; j < inputs.size(); ++j)
           std::copy(c.inputs[j].values.begin(), c.inputs[j].values.end(), inputs[j]->values().begin());
@@ -1740,7 +1758,7 @@ static void native_cpu_matmul_epilogue(const JitOptions &cc, const JitOptions &c
                                   backend_label(backend);
           check(generated.plan.stages.size() == 1 &&
                 stage.compute && stage.compute->op == Op::MATMUL && stage.compute != stage.value &&
-                stage.schedule == (width ? cpu_block_schedule(width) : StageSchedule{}),
+                stage.schedule == cpu_matmul_lanes(stage, backend, width),
                 tag + " fused plan keeps its block");
           if (!compiled_sources.insert(generated.source).second) continue;
           auto mutated = generated;
@@ -2137,7 +2155,7 @@ static void reordered_term_counts() {
 }
 
 static void reduction_launch_policy() {
-  enum Layout { Scalar256, Blocks32, Tree };
+  enum Layout { Scalar256, Blocks32, Tree, Tile };
   struct Case {
     std::vector<int> shape, axes;
     Layout layout;
@@ -2146,13 +2164,18 @@ static void reduction_launch_policy() {
   const Case cases[] = {
     {{1024, 1024}, {1}, Tree, 64}, {{257, 513}, {1}, Tree, 64},
     {{4095, 64}, {1}, Tree, 32}, {{4096, 64}, {1}, Tree, 32}, {{4097, 64}, {1}, Tree, 32},
-    {{65535, 64}, {1}, Tree, 32}, {{65536, 64}, {1}, Tree, 32}, {{65537, 64}, {1}, Tree, 32},
-    {{4096, 63}, {1}, Tree, 32}, {{4096, 65}, {1}, Tree, 32}, {{4096, 32}, {1}, Tree, 32},
-    {{65536, 8, 8, 1}, {1, 2}, Tree, 32}, {{33, 65, 1}, {1}, Tree, 32},
+    {{8192, 64}, {1}, Tile}, {{8128, 64}, {1}, Tree, 32}, {{32768, 256}, {1}, Tile},
+    {{32704, 256}, {1}, Tree, 32}, {{65536, 512}, {1}, Tree, 32}, {{65536, 96}, {1}, Tile},
+    {{65535, 64}, {1}, Tree, 32}, {{65536, 64}, {1}, Tile}, {{65537, 64}, {1}, Tree, 32},
+    {{4096, 63}, {1}, Tree, 32}, {{4096, 65}, {1}, Tree, 32}, {{4096, 32}, {1}, Tile},
+    {{4032, 32}, {1}, Tree, 32}, {{65536, 33}, {1}, Tree, 32},
+    {{65536, 8, 8, 1}, {1, 2}, Tile}, {{33, 65, 1}, {1}, Tree, 32},
     {{65}, {0}, Tree, 32}, {{1, 33}, {1}, Tree, 32}, {{4096}, {0}, Tree, 512}, {{4097}, {0}, Tree, 512},
     {{512, 512}, {0, 1}, Tree, 1024, 32}, {{3, 1, 4099}, {0, 2}, Tree, 1024},
     {{1024, 1024}, {0}, Tree, 32}, {{257, 513}, {0}, Tree, 32}, {{1024, 256}, {0}, Tree, 32},
-    {{1024, 255}, {0}, Tree, 128}, {{4096, 64}, {0}, Tree, 512}, {{64, 1024}, {0}, Tree, 32},
+    {{1024, 255}, {0}, Tree, 128}, {{4096, 64}, {0}, Tree, 512}, {{64, 1024}, {0}, Blocks32},
+    {{127, 1024}, {0}, Blocks32}, {{128, 1024}, {0}, Tree, 32}, {{32, 256}, {0}, Blocks32},
+    {{127, 1000}, {0}, Tree, 32},
     {{1023, 3}, {1}, Scalar256}, {{1024, 3}, {1}, Blocks32}, {{1025, 3}, {1}, Scalar256},
     {{3, 1023}, {0}, Scalar256}, {{3, 1024}, {0}, Blocks32}, {{3, 1025}, {0}, Scalar256},
     {{4096, 31}, {1}, Blocks32}, {{4128, 31}, {1}, Scalar256}, {{32, 31}, {1}, Blocks32},
@@ -2180,10 +2203,12 @@ static void reduction_launch_policy() {
         const std::string name = shape_to_str(c.shape) + " over " + shape_to_str(c.axes);
         check(stage.schedule == (c.layout == Tree       ? tree_reduction_schedule(c.threads, c.blocks)
                                  : c.layout == Blocks32 ? blocks32
+                                 : c.layout == Tile     ? reduction_tile(stage)
                                                         : StageSchedule{}),
               name + " selects " + schedule_text(stage.schedule));
         check(reassociates(stage) == (c.layout == Tree), name + ": only a tree reorders the sum");
         check((stage.reason == "reassociated tree sum") == (c.layout == Tree) &&
+                  (stage.reason == "CUDA reduction tile") == (c.layout == Tile) &&
                   stage.reason.ends_with(", in 32-thread blocks") == (c.layout == Blocks32),
               name + " reason: " + stage.reason);
         const auto outputs = checked_numel(root->shape);
@@ -2191,12 +2216,14 @@ static void reduction_launch_policy() {
         if (outputs) {
           const auto &launch = generated.launches[0];
           const unsigned threads = c.layout == Blocks32                    ? 32
+                                   : c.layout == Tile                    ? reduction_tile_outputs
                                    : c.layout == Tree && c.threads != 32 ? c.threads
                                                                          : 256;
           const size_t grid = c.layout != Tree     ? (outputs + threads - 1) / threads
                               : c.threads == 32    ? (outputs + 7) / 8
                                                    : outputs * c.blocks;
-          check(launch.block_x == threads && launch.grid_x == grid && launch.shared_bytes == 0,
+          check(launch.block_x == threads && launch.grid_x == grid &&
+                    (launch.shared_bytes != 0) == (c.layout == Tile),
                 name + " launch geometry");
         }
         options.schedule = ScheduleMode::Baseline;
@@ -2216,7 +2243,8 @@ static void reduction_launch_policy() {
           const StagePlan stage = generate(root, options).plan.stages[0];
           StagePlan scalar = stage;
           scalar.schedule = {};
-          check(stage.schedule == (split && backend != genType::ASM ? group_sum(scalar) : StageSchedule{}),
+          const int partials = terms >= 1024 ? 32 : terms >= 128 ? 16 : cpu_split_sum_lanes;
+          check(stage.schedule == (split && backend != genType::ASM ? group_sum(scalar, partials) : StageSchedule{}),
                 "CPU schedules ignore the CUDA launch and split long C and LLVM sums over "
                 "trailing axes");
         }

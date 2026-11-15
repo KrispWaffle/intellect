@@ -180,17 +180,38 @@ StageSchedule cuda_row_group(int columns, std::string &reason) {
 constexpr std::uint64_t cuda_tree_min_terms = 32;
 constexpr std::uint64_t cuda_strided_tree_output_limit = 1024;
 constexpr std::uint64_t cuda_strided_narrow_tree_outputs = 256;
+constexpr std::uint64_t cuda_strided_tree_min_terms = 128;
 constexpr std::uint64_t cuda_sum_block_output_limit = 4096;
 constexpr int cuda_block_min_lanes = 4;
+constexpr std::uint64_t cuda_reduction_tile_max_terms = 256;
+constexpr std::uint64_t cuda_reduction_tile_outputs_per_term = 128;
 
 bool fused_producer(const StagePlan &stage, const Stored &stored) {
   const auto &operand = stage.compute->src[0];
   return !is_leaf(*operand) && !stored.count(operand.get());
 }
 
+// Whole blocks and whole chunks only: on an RTX 3060 Ti a padded block or a
+// short last chunk ran a sum slower than the tree.
+bool takes_reduction_tile(const StagePlan &stage, const Reduction &r, const Stored &stored) {
+  return r.trailing && stage.value == stage.compute && !fused_producer(stage, stored) && r.terms &&
+         r.terms <= cuda_reduction_tile_max_terms && r.terms % reduction_tile_steps == 0 &&
+         r.outputs % reduction_tile_outputs == 0 &&
+         r.outputs >= cuda_reduction_tile_outputs_per_term * r.terms;
+}
+
 StageSchedule cuda_reduction(const StagePlan &stage, const Stored &stored, std::string &reason) {
   const Reduction r(stage);
-  const bool strided = !r.trailing && r.outputs > cuda_strided_tree_output_limit;
+  if (takes_reduction_tile(stage, r, stored)) {
+    reason = "CUDA reduction tile";
+    return reduction_tile(stage);
+  }
+  const bool sum_blocks = r.sums && r.outputs && r.terms &&
+                          r.outputs <= cuda_sum_block_output_limit &&
+                          r.outputs % cuda_sum_block_threads == 0;
+  const bool fused = fused_producer(stage, stored);
+  const bool strided = !r.trailing && (r.outputs > cuda_strided_tree_output_limit ||
+                                       (sum_blocks && !fused && r.terms < cuda_strided_tree_min_terms));
   if (r.outputs && r.terms >= cuda_tree_min_terms && !strided) {
     int threads = 32, blocks = 1;
     const bool narrow = !r.trailing && r.outputs >= cuda_strided_narrow_tree_outputs;
@@ -205,9 +226,8 @@ StageSchedule cuda_reduction(const StagePlan &stage, const Stored &stored, std::
   }
   reason = strided ? "strided reduction keeps coalesced scalar loads"
                    : "reduction below tree threshold";
-  if (r.sums && r.outputs && r.terms && r.outputs <= cuda_sum_block_output_limit &&
-      r.outputs % cuda_sum_block_threads == 0) {
-    if (fused_producer(stage, stored))
+  if (sum_blocks) {
+    if (fused)
       return scalar(reason, "scalar reduction of a fused producer");
     reason += ", in 32-thread blocks";
     return thread_blocks(cuda_sum_block_threads);
@@ -254,29 +274,37 @@ bool reads_transposed_view(const IOp &matmul, const Stored &stored) {
 constexpr std::uint64_t cuda_tile_min_products = std::uint64_t(1) << 24;
 constexpr std::uint64_t cuda_tile_min_extent = 16;
 constexpr std::uint64_t cuda_transposed_tile_min_extent = 32;
-constexpr std::uint64_t cuda_register_tile_min_blocks = 32;
+constexpr std::uint64_t cuda_register_tile_min_blocks = 24;
+constexpr std::uint64_t cuda_wide_tile_min_extent = 32;
 
 StageSchedule cuda_matmul(const StagePlan &stage, const Stored &stored, std::string &reason) {
   if (const char *why = no_matmul_nest(stage))
     return scalar(reason, why);
   const Matmul mm(*stage.compute);
-  const char *suffix = "";
-  if (!mm.batched && reads_transposed_view(*stage.compute, stored) &&
-      mm.m >= cuda_transposed_tile_min_extent && mm.n >= cuda_transposed_tile_min_extent)
-    suffix = " reads a transposed operand in place";
-  else if (mm.m < cuda_tile_min_extent || mm.n < cuda_tile_min_extent ||
-           mm.batches * mm.m * mm.n * mm.k < cuda_tile_min_products)
-    return scalar(reason, "matmul below measured tile threshold");
   const std::uint64_t blocks = mm.batches * ((mm.m + 63) / 64) * ((mm.n + 63) / 64);
   auto fits = [&](std::uint64_t tile) {
     auto padded = [&](std::uint64_t extent) { return (extent + tile - 1) / tile * tile; };
     return mm.batches * padded(mm.m) * padded(mm.n) <=
            static_cast<std::uint64_t>(std::numeric_limits<int>::max());
   };
-  const std::uint64_t tile = blocks >= cuda_register_tile_min_blocks && fits(64) ? 64 : 16;
+  const bool register_tile = blocks >= cuda_register_tile_min_blocks && fits(64);
+  const bool in_place = reads_transposed_view(*stage.compute, stored);
+  const char *suffix = "";
+  if (!mm.batched && in_place &&
+      mm.m >= cuda_transposed_tile_min_extent && mm.n >= cuda_transposed_tile_min_extent)
+    suffix = " reads a transposed operand in place";
+  else if (mm.m < cuda_tile_min_extent || mm.n < cuda_tile_min_extent ||
+           (mm.batches * mm.m * mm.n * mm.k < cuda_tile_min_products && !register_tile))
+    return scalar(reason, "matmul below measured tile threshold");
+  // No sweep has timed the 32x32 tile over a view read in place.
+  const bool wide_tile = !in_place && mm.m >= cuda_wide_tile_min_extent &&
+                         mm.n >= cuda_wide_tile_min_extent && fits(32);
+  const std::uint64_t tile = register_tile ? 64 : wide_tile ? 32 : 16;
   if (!fits(tile))
     return scalar(reason, "matmul whose padded tiles exceed the int index range");
-  reason = (tile == 64 ? "strict 64x64x16 register-tiled matmul" : "strict 16x16x16 matmul") +
+  reason = (tile == 64   ? "strict 64x64x16 register-tiled matmul"
+            : tile == 32 ? "strict 32x32x16 register-tiled matmul"
+                         : "strict 16x16x16 matmul") +
            std::string(suffix);
   return shared_tile(stage, static_cast<int>(tile / 16));
 }
@@ -300,6 +328,14 @@ StageSchedule wgsl_reduction(const StagePlan &stage, const Stored &stored, std::
 }
 
 constexpr int cpu_split_sum_min_terms = 32;
+constexpr std::uint64_t cpu_split_sum_16_min_terms = 128;
+constexpr std::uint64_t cpu_split_sum_32_min_terms = 1024;
+
+int cpu_split_sum_partials(std::uint64_t terms) {
+  return terms >= cpu_split_sum_32_min_terms   ? 32
+         : terms >= cpu_split_sum_16_min_terms ? 16
+                                               : cpu_split_sum_lanes;
+}
 constexpr int cpu_output_lanes_min_terms = 4;
 
 std::optional<StageSchedule> cpu_output_lanes(const StagePlan &stage, const Reduction &r,
@@ -335,7 +371,7 @@ StageSchedule cpu_reduction(const StagePlan &stage, const Stored &stored, std::s
       if (calls_math_library(r.node.src[0], stored))
         return scalar(reason, "sequential sum of math library calls");
       reason = "split CPU sum";
-      return group_sum(stage);
+      return group_sum(stage, cpu_split_sum_partials(r.terms));
     }
     if (!r.trailing && r.terms >= cpu_output_lanes_min_terms)
       if (auto lanes = cpu_output_lanes(stage, r, stored)) {
@@ -348,7 +384,7 @@ StageSchedule cpu_reduction(const StagePlan &stage, const Stored &stored, std::s
 
 constexpr std::uint64_t cpu_narrow_lanes_min_k = 32;
 
-StageSchedule cpu_matmul(const StagePlan &stage, std::string &reason) {
+StageSchedule cpu_matmul(const StagePlan &stage, genType backend, std::string &reason) {
   if (const char *why = no_matmul_nest(stage))
     return scalar(reason, why);
   const Matmul mm(*stage.compute);
@@ -356,7 +392,13 @@ StageSchedule cpu_matmul(const StagePlan &stage, std::string &reason) {
   if (lanes == 4 && (mm.k < cpu_narrow_lanes_min_k || mm.batches * mm.m * mm.n < 4))
     return scalar(reason, "matmul too small for 4 CPU lanes");
   reason = "CPU matmul output block";
-  return unroll_flat(lanes);
+  StagePlan laned = stage;
+  laned.schedule = unroll_flat(lanes);
+  // Two rows share each load of the right operand. GCC ran them faster on
+  // every such C shape measured; clang lost on most LLVM ones (#95).
+  if (backend == genType::C && lanes >= 8 && std::uint64_t(lanes) < mm.n && mm.m % 2 == 0)
+    return unroll_axis(laned, static_cast<int>(stage.value->shape.size()) - 2, 2);
+  return laned.schedule;
 }
 
 std::optional<StageSchedule> wgsl_matmul(const StagePlan &stage) {
@@ -396,7 +438,7 @@ StageSchedule default_recipe(const StagePlan &stage, genType backend, const Stor
     if (backend == genType::CUDA)
       return cuda_matmul(stage, stored, reason);
     if (cpu)
-      return cpu_matmul(stage, reason);
+      return cpu_matmul(stage, backend, reason);
     if (backend == genType::ASM)
       return scalar(reason, "scalar backend");
     if (auto block = wgsl_matmul(stage)) {

@@ -1,0 +1,213 @@
+view,m,k,n,reps,copy_scalar_ms,copy_tile_ms,inplace_tile_ms,copy_tile,default_schedule,default_reason,other_cpus
+right,16,1024,16,136,0.02043,0.01947,nan,shared16,"scalar; scalar","scalar elementwise or reduction stage; matmul below measured tile threshold",0.34
+right,16,4096,16,39,0.07724,0.07367,nan,shared16,"scalar; scalar","scalar elementwise or reduction stage; matmul below measured tile threshold",0.23
+right,16,16384,16,10,0.30534,0.29043,nan,shared16,"scalar; scalar","scalar elementwise or reduction stage; matmul below measured tile threshold",0.00
+right,16,1024,24,140,0.02062,0.01969,nan,shared16,"scalar; scalar","scalar elementwise or reduction stage; matmul below measured tile threshold",0.08
+right,16,4096,24,39,0.07812,0.07429,nan,shared16,"scalar; scalar","scalar elementwise or reduction stage; matmul below measured tile threshold",0.01
+right,16,16384,24,10,0.30775,0.29268,nan,shared16,"scalar; scalar","scalar elementwise or reduction stage; matmul below measured tile threshold",0.00
+right,16,1024,31,131,0.02068,0.02013,nan,shared16,"scalar; scalar","scalar elementwise or reduction stage; matmul below measured tile threshold",0.00
+right,16,4096,31,38,0.07792,0.07590,nan,shared16,"scalar; scalar","scalar elementwise or reduction stage; matmul below measured tile threshold",0.02
+right,16,16384,31,9,0.30736,0.29913,nan,shared16,"scalar; scalar","scalar elementwise or reduction stage; matmul below measured tile threshold",0.03
+right,16,1024,32,132,0.02080,0.01985,nan,shared16,"scalar; scalar","scalar elementwise or reduction stage; matmul below measured tile threshold",0.13
+right,16,4096,32,38,0.07863,0.07493,nan,shared16,"scalar; scalar","scalar elementwise or reduction stage; matmul below measured tile threshold",0.03
+right,16,16384,32,10,0.30967,0.29516,nan,shared16,"scalar; scalar","scalar elementwise or reduction stage; matmul below measured tile threshold",0.13
+right,16,1024,64,136,0.02013,0.02021,nan,shared16,"scalar; scalar","scalar elementwise or reduction stage; matmul below measured tile threshold",0.10
+right,16,4096,64,38,0.07551,0.07627,nan,shared16,"scalar; scalar","scalar elementwise or reduction stage; matmul below measured tile threshold",0.02
+right,16,16384,64,10,0.29701,0.30023,0.29087,shared16,"split(0,64)+local(0,16)+local(1,16)+share(3,16)","strict 16x16x16 matmul",0.23
+right,16,1024,256,115,0.02455,0.02441,nan,shared16,"scalar; scalar","scalar elementwise or reduction stage; matmul below measured tile threshold",0.00
+right,16,4096,256,39,0.09227,0.09267,0.07336,shared16,"split(0,256)+local(0,16)+local(1,16)+share(3,16)","strict 16x16x16 matmul",0.46
+right,16,16384,256,8,0.38692,0.39076,0.31928,shared16,"split(0,256)+local(0,16)+local(1,16)+share(3,16)","strict 16x16x16 matmul",1.21
+right,16,1024,1024,126,0.04677,0.04056,0.02187,shared16,"split(0,1024)+local(0,16)+local(1,16)+share(3,16)","strict 16x16x16 matmul",0.01
+right,16,4096,1024,20,0.18124,0.15973,0.08842,shared16,"split(0,1024)+local(0,16)+local(1,16)+share(3,16)","strict 16x16x16 matmul",0.64
+right,16,16384,1024,5,1.06237,0.93850,0.53879,shared16,"split(0,1024)+local(0,16)+local(1,16)+share(3,16)","strict 16x16x16 matmul",0.02
+right,24,1024,16,144,0.02054,0.01956,nan,shared16,"scalar; scalar","scalar elementwise or reduction stage; matmul below measured tile threshold",0.05
+right,24,4096,16,39,0.07755,0.07373,nan,shared16,"scalar; scalar","scalar elementwise or reduction stage; matmul below measured tile threshold",0.43
+right,24,16384,16,10,0.30539,0.29051,nan,shared16,"scalar; scalar","scalar elementwise or reduction stage; matmul below measured tile threshold",2.65
+right,24,1024,24,141,0.02069,0.01969,nan,shared16,"scalar; scalar","scalar elementwise or reduction stage; matmul below measured tile threshold",0.28
+right,24,4096,24,39,0.07821,0.07429,nan,shared16,"scalar; scalar","scalar elementwise or reduction stage; matmul below measured tile threshold",0.21
+right,24,16384,24,10,0.30804,0.29253,nan,shared16,"scalar; scalar","scalar elementwise or reduction stage; matmul below measured tile threshold",0.00
+right,24,1024,31,128,0.02076,0.02014,nan,shared16,"scalar; scalar","scalar elementwise or reduction stage; matmul below measured tile threshold",0.00
+right,24,4096,31,38,0.07821,0.07591,nan,shared16,"scalar; scalar","scalar elementwise or reduction stage; matmul below measured tile threshold",0.02
+right,24,16384,31,9,0.30815,0.29909,nan,shared16,"scalar; scalar","scalar elementwise or reduction stage; matmul below measured tile threshold",0.02
+right,24,1024,32,131,0.02082,0.01984,nan,shared16,"scalar; scalar","scalar elementwise or reduction stage; matmul below measured tile threshold",0.00
+right,24,4096,32,38,0.07861,0.07486,nan,shared16,"scalar; scalar","scalar elementwise or reduction stage; matmul below measured tile threshold",0.02
+right,24,16384,32,10,0.30965,0.29481,nan,shared16,"scalar; scalar","scalar elementwise or reduction stage; matmul below measured tile threshold",0.12
+right,24,1024,64,142,0.02019,0.02015,nan,shared16,"scalar; scalar","scalar elementwise or reduction stage; matmul below measured tile threshold",0.00
+right,24,4096,64,39,0.07551,0.07588,nan,shared16,"scalar; scalar","scalar elementwise or reduction stage; matmul below measured tile threshold",0.00
+right,24,16384,64,10,0.29700,0.29887,0.29103,shared16,"split(0,64)+pad(0,16)+local(0,16)+local(2,16)+share(4,16)","strict 16x16x16 matmul",0.00
+right,24,1024,256,116,0.02468,0.02437,nan,shared16,"scalar; scalar","scalar elementwise or reduction stage; matmul below measured tile threshold",0.04
+right,24,4096,256,39,0.09252,0.09242,0.07327,shared16,"split(0,256)+pad(0,16)+local(0,16)+local(2,16)+share(4,16)","strict 16x16x16 matmul",0.01
+right,24,16384,256,8,0.38738,0.39018,0.31616,shared16,"split(0,256)+pad(0,16)+local(0,16)+local(2,16)+share(4,16)","strict 16x16x16 matmul",0.00
+right,24,1024,1024,81,0.04782,0.05351,0.03290,shared16,"split(0,1024)+pad(0,16)+local(0,16)+local(2,16)+share(4,16)","strict 16x16x16 matmul",0.15
+right,24,4096,1024,20,0.18682,0.20881,0.12775,shared16,"split(0,1024)+pad(0,16)+local(0,16)+local(2,16)+share(4,16)","strict 16x16x16 matmul",0.00
+right,24,16384,1024,5,1.06564,0.93447,0.54648,shared16,"split(0,1024)+pad(0,16)+local(0,16)+local(2,16)+share(4,16)","strict 16x16x16 matmul",0.02
+right,31,1024,16,142,0.02052,0.01959,nan,shared16,"scalar; scalar","scalar elementwise or reduction stage; matmul below measured tile threshold",0.07
+right,31,4096,16,39,0.07757,0.07379,nan,shared16,"scalar; scalar","scalar elementwise or reduction stage; matmul below measured tile threshold",0.01
+right,31,16384,16,10,0.30566,0.29097,nan,shared16,"scalar; scalar","scalar elementwise or reduction stage; matmul below measured tile threshold",0.14
+right,31,1024,24,131,0.02069,0.01968,nan,shared16,"scalar; scalar","scalar elementwise or reduction stage; matmul below measured tile threshold",0.00
+right,31,4096,24,39,0.07816,0.07426,nan,shared16,"scalar; scalar","scalar elementwise or reduction stage; matmul below measured tile threshold",0.00
+right,31,16384,24,10,0.30798,0.29266,nan,shared16,"scalar; scalar","scalar elementwise or reduction stage; matmul below measured tile threshold",0.00
+right,31,1024,31,131,0.02078,0.02014,nan,shared16,"scalar; scalar","scalar elementwise or reduction stage; matmul below measured tile threshold",0.00
+right,31,4096,31,38,0.07820,0.07589,nan,shared16,"scalar; scalar","scalar elementwise or reduction stage; matmul below measured tile threshold",0.01
+right,31,16384,31,9,0.30805,0.29906,nan,shared16,"scalar; scalar","scalar elementwise or reduction stage; matmul below measured tile threshold",0.02
+right,31,1024,32,132,0.02084,0.01985,nan,shared16,"scalar; scalar","scalar elementwise or reduction stage; matmul below measured tile threshold",0.00
+right,31,4096,32,39,0.07866,0.07478,nan,shared16,"scalar; scalar","scalar elementwise or reduction stage; matmul below measured tile threshold",0.00
+right,31,16384,32,10,0.30974,0.29481,nan,shared16,"scalar; scalar","scalar elementwise or reduction stage; matmul below measured tile threshold",0.11
+right,31,1024,64,138,0.02016,0.02014,nan,shared16,"scalar; scalar","scalar elementwise or reduction stage; matmul below measured tile threshold",0.09
+right,31,4096,64,39,0.07551,0.07588,nan,shared16,"scalar; scalar","scalar elementwise or reduction stage; matmul below measured tile threshold",0.00
+right,31,16384,64,10,0.29703,0.29881,0.29101,shared16,"split(0,64)+pad(0,16)+local(0,16)+local(2,16)+share(4,16)","strict 16x16x16 matmul",0.00
+right,31,1024,256,112,0.02460,0.02430,nan,shared16,"scalar; scalar","scalar elementwise or reduction stage; matmul below measured tile threshold",0.29
+right,31,4096,256,39,0.09257,0.09246,0.07330,shared16,"split(0,256)+pad(0,16)+local(0,16)+local(2,16)+share(4,16)","strict 16x16x16 matmul",0.00
+right,31,16384,256,8,0.38688,0.39065,0.31676,shared16,"split(0,256)+pad(0,16)+local(0,16)+local(2,16)+share(4,16)","strict 16x16x16 matmul",1.04
+right,31,1024,1024,84,0.06083,0.05349,0.03309,shared16,"split(0,1024)+pad(0,16)+local(0,16)+local(2,16)+share(4,16)","strict 16x16x16 matmul",0.02
+right,31,4096,1024,20,0.23641,0.20811,0.12828,shared16,"split(0,1024)+pad(0,16)+local(0,16)+local(2,16)+share(4,16)","strict 16x16x16 matmul",0.00
+right,31,16384,1024,5,1.07231,0.93643,0.54744,shared16,"split(0,1024)+pad(0,16)+local(0,16)+local(2,16)+share(4,16)","strict 16x16x16 matmul",0.04
+right,32,1024,16,140,0.02053,0.01973,nan,shared16,"scalar; scalar","scalar elementwise or reduction stage; matmul below measured tile threshold",0.08
+right,32,4096,16,39,0.07759,0.07443,nan,shared16,"scalar; scalar","scalar elementwise or reduction stage; matmul below measured tile threshold",0.01
+right,32,16384,16,10,0.30584,0.29371,nan,shared16,"scalar; scalar","scalar elementwise or reduction stage; matmul below measured tile threshold",0.00
+right,32,1024,24,129,0.02067,0.01990,nan,shared16,"scalar; scalar","scalar elementwise or reduction stage; matmul below measured tile threshold",0.16
+right,32,4096,24,39,0.07818,0.07508,nan,shared16,"scalar; scalar","scalar elementwise or reduction stage; matmul below measured tile threshold",0.00
+right,32,16384,24,10,0.30803,0.29677,nan,shared16,"scalar; scalar","scalar elementwise or reduction stage; matmul below measured tile threshold",0.00
+right,32,1024,31,130,0.02075,0.02023,nan,shared16,"scalar; scalar","scalar elementwise or reduction stage; matmul below measured tile threshold",0.00
+right,32,4096,31,38,0.07817,0.07626,nan,shared16,"scalar; scalar","scalar elementwise or reduction stage; matmul below measured tile threshold",0.01
+right,32,16384,31,9,0.30796,0.30053,nan,shared16,"scalar; scalar","scalar elementwise or reduction stage; matmul below measured tile threshold",0.01
+right,32,1024,32,140,0.02079,0.02002,0.01897,shared16,"split(0,32)+local(0,16)+local(2,16)+share(4,16)","strict 16x16x16 matmul reads a transposed operand in place",0.01
+right,32,4096,32,39,0.07857,0.07539,0.07378,shared16,"split(0,32)+local(0,16)+local(2,16)+share(4,16)","strict 16x16x16 matmul reads a transposed operand in place",0.33
+right,32,16384,32,10,0.30966,0.29753,0.29296,shared16,"split(0,32)+local(0,16)+local(2,16)+share(4,16)","strict 16x16x16 matmul reads a transposed operand in place",0.23
+right,32,1024,64,147,0.02022,0.02047,0.01896,shared16,"split(0,64)+local(0,16)+local(2,16)+share(4,16)","strict 16x16x16 matmul reads a transposed operand in place",0.00
+right,32,4096,64,39,0.07562,0.07616,0.07392,shared16,"split(0,64)+local(0,16)+local(2,16)+share(4,16)","strict 16x16x16 matmul reads a transposed operand in place",0.06
+right,32,16384,64,10,0.29714,0.30229,0.29309,shared16,"split(0,64)+local(0,16)+local(2,16)+share(4,16)","strict 16x16x16 matmul reads a transposed operand in place",0.20
+right,32,1024,256,147,0.02471,0.02470,0.01905,shared16,"split(0,256)+local(0,16)+local(2,16)+share(4,16)","strict 16x16x16 matmul reads a transposed operand in place",0.06
+right,32,4096,256,39,0.09255,0.09290,0.07404,shared16,"split(0,256)+local(0,16)+local(2,16)+share(4,16)","strict 16x16x16 matmul reads a transposed operand in place",0.00
+right,32,16384,256,8,0.38730,0.39506,0.31886,shared16,"split(0,256)+local(0,16)+local(2,16)+share(4,16)","strict 16x16x16 matmul reads a transposed operand in place",0.00
+right,32,1024,1024,84,0.06016,0.05346,0.03323,shared16,"split(0,1024)+local(0,16)+local(2,16)+share(4,16)","strict 16x16x16 matmul reads a transposed operand in place",0.02
+right,32,4096,1024,20,0.23334,0.20830,0.12840,shared16,"split(0,1024)+local(0,16)+local(2,16)+share(4,16)","strict 16x16x16 matmul reads a transposed operand in place",0.40
+right,32,16384,1024,5,1.06831,0.93773,0.53924,shared16,"split(0,1024)+local(0,16)+local(2,16)+share(4,16)","strict 16x16x16 matmul reads a transposed operand in place",1.04
+right,64,1024,16,131,0.02053,0.01974,nan,shared16,"scalar; scalar","scalar elementwise or reduction stage; matmul below measured tile threshold",1.06
+right,64,4096,16,39,0.07758,0.07447,nan,shared16,"scalar; scalar","scalar elementwise or reduction stage; matmul below measured tile threshold",0.19
+right,64,16384,16,10,0.30594,0.29366,0.29285,shared16,"split(0,16)+local(0,16)+local(2,16)+share(3,16)","strict 16x16x16 matmul",0.00
+right,64,1024,24,129,0.02074,0.01989,nan,shared16,"scalar; scalar","scalar elementwise or reduction stage; matmul below measured tile threshold",0.00
+right,64,4096,24,38,0.07821,0.07508,nan,shared16,"scalar; scalar","scalar elementwise or reduction stage; matmul below measured tile threshold",1.42
+right,64,16384,24,10,0.30824,0.29676,0.29493,shared16,"split(0,24)+pad(1,16)+local(0,16)+local(2,16)+share(4,16)","strict 16x16x16 matmul",0.00
+right,64,1024,31,129,0.02079,0.02023,nan,shared16,"scalar; scalar","scalar elementwise or reduction stage; matmul below measured tile threshold",0.00
+right,64,4096,31,38,0.07826,0.07626,nan,shared16,"scalar; scalar","scalar elementwise or reduction stage; matmul below measured tile threshold",0.00
+right,64,16384,31,9,0.30816,0.30060,0.29772,shared16,"split(0,31)+pad(1,16)+local(0,16)+local(2,16)+share(4,16)","strict 16x16x16 matmul",0.04
+right,64,1024,32,144,0.02081,0.02002,0.01897,shared16,"split(0,32)+local(0,16)+local(2,16)+share(4,16)","strict 16x16x16 matmul reads a transposed operand in place",0.53
+right,64,4096,32,39,0.07867,0.07535,0.07390,shared16,"split(0,32)+local(0,16)+local(2,16)+share(4,16)","strict 16x16x16 matmul reads a transposed operand in place",0.44
+right,64,16384,32,10,0.30983,0.29740,0.29311,shared16,"split(0,32)+local(0,16)+local(2,16)+share(4,16)","strict 16x16x16 matmul reads a transposed operand in place",0.19
+right,64,1024,64,142,0.02022,0.02048,0.01898,shared16,"split(0,64)+local(0,16)+local(2,16)+share(4,16)","strict 16x16x16 matmul reads a transposed operand in place",0.00
+right,64,4096,64,39,0.07571,0.07629,0.07399,shared16,"split(0,64)+local(0,16)+local(2,16)+share(4,16)","strict 16x16x16 matmul reads a transposed operand in place",0.04
+right,64,16384,64,10,0.29728,0.30292,0.29334,shared16,"split(0,64)+local(0,16)+local(2,16)+share(4,16)","strict 16x16x16 matmul reads a transposed operand in place",0.05
+right,64,1024,256,122,0.03223,0.02585,0.02274,shared16,"split(0,256)+local(0,16)+local(2,16)+share(4,16)","strict 16x16x16 matmul reads a transposed operand in place",0.00
+right,64,4096,256,33,0.12109,0.09823,0.08856,shared16,"split(0,256)+local(0,16)+local(2,16)+share(4,16)","strict 16x16x16 matmul reads a transposed operand in place",0.00
+right,64,16384,256,6,0.49484,0.42440,0.38028,shared16,"split(0,256)+local(0,16)+local(2,16)+share(4,16)","strict 16x16x16 matmul reads a transposed operand in place",0.01
+right,64,256,1024,162,0.02501,0.02087,0.01548,shared16,"split(0,1024)+local(0,16)+local(2,16)+share(4,16)","strict 16x16x16 matmul reads a transposed operand in place",0.00
+right,64,1024,1024,48,0.10021,0.07915,0.05914,shared16,"split(0,1024)+local(0,16)+local(2,16)+share(4,16)","strict 16x16x16 matmul reads a transposed operand in place",0.09
+right,64,4096,1024,12,0.40203,0.31345,0.23503,shared16,"split(0,1024)+local(0,16)+local(2,16)+share(4,16)","strict 16x16x16 matmul reads a transposed operand in place",0.06
+right,64,16384,1024,2,1.64630,1.39413,1.01997,shared16,"split(0,1024)+local(0,16)+local(2,16)+share(4,16)","strict 16x16x16 matmul reads a transposed operand in place",0.02
+left,16,1024,16,143,0.02071,0.01969,nan,shared16,"scalar; scalar","scalar elementwise or reduction stage; matmul below measured tile threshold",0.05
+left,16,4096,16,39,0.07767,0.07385,nan,shared16,"scalar; scalar","scalar elementwise or reduction stage; matmul below measured tile threshold",0.00
+left,16,16384,16,10,0.30662,0.29154,nan,shared16,"scalar; scalar","scalar elementwise or reduction stage; matmul below measured tile threshold",0.00
+left,16,1024,24,130,0.02074,0.01973,nan,shared16,"scalar; scalar","scalar elementwise or reduction stage; matmul below measured tile threshold",0.15
+left,16,4096,24,39,0.07792,0.07408,nan,shared16,"scalar; scalar","scalar elementwise or reduction stage; matmul below measured tile threshold",0.01
+left,16,16384,24,10,0.30783,0.29254,nan,shared16,"scalar; scalar","scalar elementwise or reduction stage; matmul below measured tile threshold",0.00
+left,16,1024,31,140,0.02059,0.02004,nan,shared16,"scalar; scalar","scalar elementwise or reduction stage; matmul below measured tile threshold",0.00
+left,16,4096,31,38,0.07748,0.07535,nan,shared16,"scalar; scalar","scalar elementwise or reduction stage; matmul below measured tile threshold",0.03
+left,16,16384,31,10,0.30580,0.29753,nan,shared16,"scalar; scalar","scalar elementwise or reduction stage; matmul below measured tile threshold",0.89
+left,16,1024,32,130,0.02078,0.01978,nan,shared16,"scalar; scalar","scalar elementwise or reduction stage; matmul below measured tile threshold",0.00
+left,16,4096,32,39,0.07798,0.07425,nan,shared16,"scalar; scalar","scalar elementwise or reduction stage; matmul below measured tile threshold",0.01
+left,16,16384,32,10,0.30801,0.29333,nan,shared16,"scalar; scalar","scalar elementwise or reduction stage; matmul below measured tile threshold",0.32
+left,16,1024,64,137,0.01983,0.01983,nan,shared16,"scalar; scalar","scalar elementwise or reduction stage; matmul below measured tile threshold",0.11
+left,16,4096,64,39,0.07379,0.07446,nan,shared16,"scalar; scalar","scalar elementwise or reduction stage; matmul below measured tile threshold",0.02
+left,16,16384,64,10,0.29058,0.29369,0.35560,shared16,"split(0,64)+local(0,16)+local(1,16)+share(3,16)","strict 16x16x16 matmul",0.05
+left,16,1024,256,141,0.02001,0.01981,nan,shared16,"scalar; scalar","scalar elementwise or reduction stage; matmul below measured tile threshold",0.05
+left,16,4096,256,38,0.07469,0.07438,0.08963,shared16,"split(0,256)+local(0,16)+local(1,16)+share(3,16)","strict 16x16x16 matmul",0.00
+left,16,16384,256,10,0.29951,0.29529,0.35953,shared16,"split(0,256)+local(0,16)+local(1,16)+share(3,16)","strict 16x16x16 matmul",0.02
+left,16,1024,1024,122,0.02769,0.02151,0.03515,shared16,"split(0,1024)+local(0,16)+local(1,16)+share(3,16)","strict 16x16x16 matmul",0.00
+left,16,4096,1024,30,0.10315,0.08069,0.13846,shared16,"split(0,1024)+local(0,16)+local(1,16)+share(3,16)","strict 16x16x16 matmul",0.05
+left,16,16384,1024,5,0.63860,0.53582,0.63139,shared16,"split(0,1024)+local(0,16)+local(1,16)+share(3,16)","strict 16x16x16 matmul",0.07
+left,24,1024,16,132,0.02072,0.01977,nan,shared16,"scalar; scalar","scalar elementwise or reduction stage; matmul below measured tile threshold",0.00
+left,24,4096,16,39,0.07804,0.07429,nan,shared16,"scalar; scalar","scalar elementwise or reduction stage; matmul below measured tile threshold",0.01
+left,24,16384,16,10,0.30921,0.29441,nan,shared16,"scalar; scalar","scalar elementwise or reduction stage; matmul below measured tile threshold",0.14
+left,24,1024,24,132,0.02088,0.01985,nan,shared16,"scalar; scalar","scalar elementwise or reduction stage; matmul below measured tile threshold",0.00
+left,24,4096,24,39,0.07858,0.07452,nan,shared16,"scalar; scalar","scalar elementwise or reduction stage; matmul below measured tile threshold",0.00
+left,24,16384,24,10,0.31048,0.29508,nan,shared16,"scalar; scalar","scalar elementwise or reduction stage; matmul below measured tile threshold",0.13
+left,24,1024,31,131,0.02075,0.02016,nan,shared16,"scalar; scalar","scalar elementwise or reduction stage; matmul below measured tile threshold",0.00
+left,24,4096,31,38,0.07784,0.07573,nan,shared16,"scalar; scalar","scalar elementwise or reduction stage; matmul below measured tile threshold",0.02
+left,24,16384,31,9,0.30902,0.30002,nan,shared16,"scalar; scalar","scalar elementwise or reduction stage; matmul below measured tile threshold",0.00
+left,24,1024,32,130,0.02083,0.01986,nan,shared16,"scalar; scalar","scalar elementwise or reduction stage; matmul below measured tile threshold",0.15
+left,24,4096,32,39,0.07836,0.07458,nan,shared16,"scalar; scalar","scalar elementwise or reduction stage; matmul below measured tile threshold",0.00
+left,24,16384,32,10,0.31048,0.29548,nan,shared16,"scalar; scalar","scalar elementwise or reduction stage; matmul below measured tile threshold",0.12
+left,24,1024,64,142,0.01987,0.01980,nan,shared16,"scalar; scalar","scalar elementwise or reduction stage; matmul below measured tile threshold",0.07
+left,24,4096,64,39,0.07425,0.07441,nan,shared16,"scalar; scalar","scalar elementwise or reduction stage; matmul below measured tile threshold",0.01
+left,24,16384,64,10,0.29327,0.29493,0.35452,shared16,"split(0,64)+pad(0,16)+local(0,16)+local(2,16)+share(4,16)","strict 16x16x16 matmul",0.04
+left,24,1024,256,140,0.02020,0.01987,nan,shared16,"scalar; scalar","scalar elementwise or reduction stage; matmul below measured tile threshold",0.05
+left,24,4096,256,38,0.07517,0.07453,0.08932,shared16,"split(0,256)+pad(0,16)+local(0,16)+local(2,16)+share(4,16)","strict 16x16x16 matmul",0.10
+left,24,16384,256,9,0.29639,0.29770,0.35570,shared16,"split(0,256)+pad(0,16)+local(0,16)+local(2,16)+share(4,16)","strict 16x16x16 matmul",0.00
+left,24,1024,1024,94,0.02873,0.03442,0.04730,shared16,"split(0,1024)+pad(0,16)+local(0,16)+local(2,16)+share(4,16)","strict 16x16x16 matmul",0.09
+left,24,4096,1024,26,0.10996,0.13204,0.18671,shared16,"split(0,1024)+pad(0,16)+local(0,16)+local(2,16)+share(4,16)","strict 16x16x16 matmul",0.03
+left,24,16384,1024,5,0.64246,0.54605,0.73521,shared16,"split(0,1024)+pad(0,16)+local(0,16)+local(2,16)+share(4,16)","strict 16x16x16 matmul",0.08
+left,31,1024,16,132,0.02107,0.02012,nan,shared16,"scalar; scalar","scalar elementwise or reduction stage; matmul below measured tile threshold",0.00
+left,31,4096,16,38,0.07892,0.07527,nan,shared16,"scalar; scalar","scalar elementwise or reduction stage; matmul below measured tile threshold",0.23
+left,31,16384,16,10,0.31319,0.29834,nan,shared16,"scalar; scalar","scalar elementwise or reduction stage; matmul below measured tile threshold",0.12
+left,31,1024,24,130,0.02116,0.02017,nan,shared16,"scalar; scalar","scalar elementwise or reduction stage; matmul below measured tile threshold",0.13
+left,31,4096,24,39,0.07924,0.07536,nan,shared16,"scalar; scalar","scalar elementwise or reduction stage; matmul below measured tile threshold",0.00
+left,31,16384,24,9,0.31419,0.29868,nan,shared16,"scalar; scalar","scalar elementwise or reduction stage; matmul below measured tile threshold",0.01
+left,31,1024,31,130,0.02103,0.02042,nan,shared16,"scalar; scalar","scalar elementwise or reduction stage; matmul below measured tile threshold",0.00
+left,31,4096,31,38,0.07868,0.07649,nan,shared16,"scalar; scalar","scalar elementwise or reduction stage; matmul below measured tile threshold",0.01
+left,31,16384,31,9,0.31271,0.30361,nan,shared16,"scalar; scalar","scalar elementwise or reduction stage; matmul below measured tile threshold",0.00
+left,31,1024,32,131,0.02111,0.02012,nan,shared16,"scalar; scalar","scalar elementwise or reduction stage; matmul below measured tile threshold",1.02
+left,31,4096,32,38,0.07914,0.07540,nan,shared16,"scalar; scalar","scalar elementwise or reduction stage; matmul below measured tile threshold",0.01
+left,31,16384,32,9,0.31404,0.29904,nan,shared16,"scalar; scalar","scalar elementwise or reduction stage; matmul below measured tile threshold",0.01
+left,31,1024,64,130,0.02013,0.02015,nan,shared16,"scalar; scalar","scalar elementwise or reduction stage; matmul below measured tile threshold",0.15
+left,31,4096,64,38,0.07492,0.07527,nan,shared16,"scalar; scalar","scalar elementwise or reduction stage; matmul below measured tile threshold",0.02
+left,31,16384,64,10,0.29691,0.29855,0.35924,shared16,"split(0,64)+pad(0,16)+local(0,16)+local(2,16)+share(4,16)","strict 16x16x16 matmul",0.14
+left,31,1024,256,128,0.02077,0.02015,nan,shared16,"scalar; scalar","scalar elementwise or reduction stage; matmul below measured tile threshold",0.12
+left,31,4096,256,38,0.07596,0.07546,0.09054,shared16,"split(0,256)+pad(0,16)+local(0,16)+local(2,16)+share(4,16)","strict 16x16x16 matmul",0.00
+left,31,16384,256,9,0.30063,0.30014,0.36073,shared16,"split(0,256)+pad(0,16)+local(0,16)+local(2,16)+share(4,16)","strict 16x16x16 matmul",0.15
+left,31,1024,1024,70,0.04192,0.03476,0.04801,shared16,"split(0,1024)+pad(0,16)+local(0,16)+local(2,16)+share(4,16)","strict 16x16x16 matmul",0.02
+left,31,4096,1024,21,0.15991,0.13193,0.18951,shared16,"split(0,1024)+pad(0,16)+local(0,16)+local(2,16)+share(4,16)","strict 16x16x16 matmul",0.01
+left,31,16384,1024,5,0.65514,0.55155,0.74033,shared16,"split(0,1024)+pad(0,16)+local(0,16)+local(2,16)+share(4,16)","strict 16x16x16 matmul",0.00
+left,32,1024,16,127,0.02112,0.02033,nan,shared16,"scalar; scalar","scalar elementwise or reduction stage; matmul below measured tile threshold",0.00
+left,32,4096,16,38,0.07905,0.07589,nan,shared16,"scalar; scalar","scalar elementwise or reduction stage; matmul below measured tile threshold",0.22
+left,32,16384,16,9,0.31381,0.30164,nan,shared16,"scalar; scalar","scalar elementwise or reduction stage; matmul below measured tile threshold",0.02
+left,32,1024,24,128,0.02120,0.02040,nan,shared16,"scalar; scalar","scalar elementwise or reduction stage; matmul below measured tile threshold",0.14
+left,32,4096,24,38,0.07939,0.07627,nan,shared16,"scalar; scalar","scalar elementwise or reduction stage; matmul below measured tile threshold",0.01
+left,32,16384,24,9,0.31474,0.30320,nan,shared16,"scalar; scalar","scalar elementwise or reduction stage; matmul below measured tile threshold",0.01
+left,32,1024,31,127,0.02104,0.02057,nan,shared16,"scalar; scalar","scalar elementwise or reduction stage; matmul below measured tile threshold",0.15
+left,32,4096,31,37,0.07883,0.07702,nan,shared16,"scalar; scalar","scalar elementwise or reduction stage; matmul below measured tile threshold",0.03
+left,32,16384,31,9,0.31329,0.30571,nan,shared16,"scalar; scalar","scalar elementwise or reduction stage; matmul below measured tile threshold",0.00
+left,32,1024,32,123,0.02118,0.02031,0.02285,shared16,"split(0,32)+local(0,16)+local(2,16)+share(4,16)","strict 16x16x16 matmul reads a transposed operand in place",0.06
+left,32,4096,32,36,0.07930,0.07606,0.08931,shared16,"split(0,32)+local(0,16)+local(2,16)+share(4,16)","strict 16x16x16 matmul reads a transposed operand in place",0.07
+left,32,16384,32,9,0.31466,0.30221,0.35548,shared16,"split(0,32)+local(0,16)+local(2,16)+share(4,16)","strict 16x16x16 matmul reads a transposed operand in place",0.01
+left,32,1024,64,135,0.02031,0.02048,0.02282,shared16,"split(0,64)+local(0,16)+local(2,16)+share(4,16)","strict 16x16x16 matmul reads a transposed operand in place",0.12
+left,32,4096,64,39,0.07504,0.07578,0.08922,shared16,"split(0,64)+local(0,16)+local(2,16)+share(4,16)","strict 16x16x16 matmul reads a transposed operand in place",0.12
+left,32,16384,64,10,0.29724,0.30236,0.35477,shared16,"split(0,64)+local(0,16)+local(2,16)+share(4,16)","strict 16x16x16 matmul reads a transposed operand in place",0.02
+left,32,1024,256,127,0.02059,0.02059,0.02282,shared16,"split(0,256)+local(0,16)+local(2,16)+share(4,16)","strict 16x16x16 matmul reads a transposed operand in place",0.01
+left,32,4096,256,38,0.07608,0.07624,0.08926,shared16,"split(0,256)+local(0,16)+local(2,16)+share(4,16)","strict 16x16x16 matmul reads a transposed operand in place",0.09
+left,32,16384,256,9,0.30969,0.30617,0.35798,shared16,"split(0,256)+local(0,16)+local(2,16)+share(4,16)","strict 16x16x16 matmul reads a transposed operand in place",0.06
+left,32,1024,1024,69,0.04135,0.03479,0.04727,shared16,"split(0,1024)+local(0,16)+local(2,16)+share(4,16)","strict 16x16x16 matmul reads a transposed operand in place",0.04
+left,32,4096,1024,21,0.15655,0.13179,0.18650,shared16,"split(0,1024)+local(0,16)+local(2,16)+share(4,16)","strict 16x16x16 matmul reads a transposed operand in place",0.02
+left,32,16384,1024,5,0.65308,0.54897,0.73656,shared16,"split(0,1024)+local(0,16)+local(2,16)+share(4,16)","strict 16x16x16 matmul reads a transposed operand in place",0.07
+left,64,1024,16,129,0.02178,0.02093,nan,shared16,"scalar; scalar","scalar elementwise or reduction stage; matmul below measured tile threshold",0.00
+left,64,4096,16,37,0.08138,0.07827,nan,shared16,"scalar; scalar","scalar elementwise or reduction stage; matmul below measured tile threshold",0.00
+left,64,16384,16,9,0.32294,0.31085,0.35574,shared16,"split(0,16)+local(0,16)+local(2,16)+share(3,16)","strict 16x16x16 matmul",0.00
+left,64,1024,24,132,0.02178,0.02104,nan,shared16,"scalar; scalar","scalar elementwise or reduction stage; matmul below measured tile threshold",0.07
+left,64,4096,24,37,0.08164,0.07859,nan,shared16,"scalar; scalar","scalar elementwise or reduction stage; matmul below measured tile threshold",0.00
+left,64,16384,24,9,0.32424,0.31275,0.35549,shared16,"split(0,24)+pad(1,16)+local(0,16)+local(2,16)+share(4,16)","strict 16x16x16 matmul",0.00
+left,64,1024,31,130,0.02174,0.02122,nan,shared16,"scalar; scalar","scalar elementwise or reduction stage; matmul below measured tile threshold",0.08
+left,64,4096,31,37,0.08133,0.07934,nan,shared16,"scalar; scalar","scalar elementwise or reduction stage; matmul below measured tile threshold",0.00
+left,64,16384,31,9,0.32253,0.31513,0.36072,shared16,"split(0,31)+pad(1,16)+local(0,16)+local(2,16)+share(4,16)","strict 16x16x16 matmul",0.00
+left,64,1024,32,122,0.02179,0.02098,0.02284,shared16,"split(0,32)+local(0,16)+local(2,16)+share(4,16)","strict 16x16x16 matmul reads a transposed operand in place",0.05
+left,64,4096,32,36,0.08163,0.07840,0.08931,shared16,"split(0,32)+local(0,16)+local(2,16)+share(4,16)","strict 16x16x16 matmul reads a transposed operand in place",0.04
+left,64,16384,32,9,0.32416,0.31170,0.35525,shared16,"split(0,32)+local(0,16)+local(2,16)+share(4,16)","strict 16x16x16 matmul reads a transposed operand in place",0.00
+left,64,1024,64,131,0.02091,0.02108,0.02283,shared16,"split(0,64)+local(0,16)+local(2,16)+share(4,16)","strict 16x16x16 matmul reads a transposed operand in place",0.00
+left,64,4096,64,37,0.07737,0.07821,0.08931,shared16,"split(0,64)+local(0,16)+local(2,16)+share(4,16)","strict 16x16x16 matmul reads a transposed operand in place",0.01
+left,64,16384,64,9,0.30673,0.31283,0.35525,shared16,"split(0,64)+local(0,16)+local(2,16)+share(4,16)","strict 16x16x16 matmul reads a transposed operand in place",0.06
+left,64,1024,256,106,0.02875,0.02241,0.03521,shared16,"split(0,256)+local(0,16)+local(2,16)+share(4,16)","strict 16x16x16 matmul reads a transposed operand in place",0.02
+left,64,4096,256,33,0.10697,0.08354,0.13830,shared16,"split(0,256)+local(0,16)+local(2,16)+share(4,16)","strict 16x16x16 matmul reads a transposed operand in place",0.03
+left,64,16384,256,7,0.43697,0.34643,0.55390,shared16,"split(0,256)+local(0,16)+local(2,16)+share(4,16)","strict 16x16x16 matmul reads a transposed operand in place",0.07
+left,64,256,1024,147,0.02078,0.01661,0.02242,shared16,"split(0,1024)+local(0,16)+local(2,16)+share(4,16)","strict 16x16x16 matmul reads a transposed operand in place",0.06
+left,64,1024,1024,44,0.08256,0.06099,0.08721,shared16,"split(0,1024)+local(0,16)+local(2,16)+share(4,16)","strict 16x16x16 matmul reads a transposed operand in place",0.10
+left,64,4096,1024,12,0.32905,0.23778,0.34619,shared16,"split(0,1024)+local(0,16)+local(2,16)+share(4,16)","strict 16x16x16 matmul reads a transposed operand in place",0.10
+left,64,16384,1024,2,1.22965,1.01008,1.41370,shared16,"split(0,1024)+local(0,16)+local(2,16)+share(4,16)","strict 16x16x16 matmul reads a transposed operand in place",0.00

@@ -662,7 +662,7 @@ inline int cuda_tile_of(const StagePlan &stage) {
     return 0;
   StagePlan scalar = stage;
   scalar.schedule = {};
-  for (int lanes : {1, 4}) {
+  for (int lanes : {1, 2, 4}) {
     try {
       if (stage.schedule == shared_tile(scalar, lanes))
         return 16 * lanes;
@@ -675,11 +675,29 @@ inline int cuda_tile_of(const StagePlan &stage) {
 inline StageSchedule cpu_block_schedule(int width) {
   return {ScheduleKind::Scalar, 0, {{TransformKind::Unroll, 0, width}}};
 }
+// Lanes along the flat output, alone or, as Default gives a C matmul, in two
+// rows: unroll(0,w), or unroll(0,w)+split(0,n/w)+unroll(0,2).
 inline bool is_cpu_block(const StageSchedule &s, int width = 0) {
-  return s.kind == ScheduleKind::Scalar && s.transforms.size() == 1 &&
-         s.transforms[0].kind == TransformKind::Unroll && s.transforms[0].axis == 0 &&
-         (width ? s.transforms[0].amount == width : s.transforms[0].amount >= 2) &&
-         !s.reduction_chunk;
+  const auto &t = s.transforms;
+  const bool two_rows = t.size() == 3 && t[1].kind == TransformKind::Split && t[1].axis == 0 &&
+                        t[2].kind == TransformKind::Unroll && t[2].axis == 0 && t[2].amount == 2;
+  return s.kind == ScheduleKind::Scalar && (t.size() == 1 || two_rows) &&
+         t[0].kind == TransformKind::Unroll && t[0].axis == 0 &&
+         (width ? t[0].amount == width : t[0].amount >= 2) && !s.reduction_chunk;
+}
+// Default's schedule for a C or LLVM matmul stage that takes `width` lanes
+// (0 for none): on C, where they are 8 or more and fewer than the output's
+// columns and 2 divides its rows, two rows of them.
+inline StageSchedule cpu_matmul_lanes(const StagePlan &stage, genType backend, int width) {
+  if (!width)
+    return {};
+  StagePlan laned = stage;
+  laned.schedule = unroll_flat(width);
+  const auto &shape = stage.value->shape;
+  const int rank = static_cast<int>(shape.size());
+  if (backend == genType::C && width >= 8 && width < shape.back() && rank >= 2 && shape[rank - 2] % 2 == 0)
+    return unroll_axis(laned, rank - 2, 2);
+  return laned.schedule;
 }
 inline StageSchedule cuda_tile_transforms(int outputs) {
   StageSchedule s;
@@ -991,9 +1009,10 @@ inline bool automatic_reduction_allowed(const StagePlan &stage, genType backend,
   auto kind = c->reduction.kind;
   const bool cpu = backend == genType::C || backend == genType::LLVM;
   const bool sum = kind == ReduceKind::Sum || kind == ReduceKind::Mean;
-  if (stage.schedule == StageSchedule{ScheduleKind::Scalar, 0,
-                                      {{TransformKind::Group, 1, cpu_split_sum_lanes}}})
-    return cpu && sum;
+  if (cpu)
+    for (int partials : {cpu_split_sum_lanes, 16, 32})
+      if (stage.schedule == StageSchedule{ScheduleKind::Scalar, 0, {{TransformKind::Group, 1, partials}}})
+        return sum;
   if (backend == genType::CUDA && groups_steps(stage.schedule))
     return true;
   if (stage.schedule == cuda_thread_blocks()) {

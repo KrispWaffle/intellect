@@ -124,18 +124,18 @@ first element, propagate NaNs, and select the right operand on ties, including
 signed zeros. Operations with zero-element outputs do not read or write any buffers.
 
 Under `Default`, the default schedule, C and LLVM kernels split a sum or
-mean of 32 or more terms over a run of trailing axes, such as a row, into 8
-partial sums, which the native compiler can keep
-in vector registers. Numbering the terms in the row-major order above, term `r`
-adds into partial sum `s[r % 8]`, each partial sum adds its terms in ascending
-order from +0, and the partial sums then add as
+mean of 32 or more terms over a run of trailing axes, such as a row, into `n`
+partial sums, which the native compiler can keep in vector registers: 8, 16
+from 128 terms and 32 from 1,024. Numbering the terms in the row-major order
+above, term `r` adds into partial sum `s[r % n]`, each partial sum adds its
+terms in ascending order from +0, and `s[j + h]` then adds into `s[j]` for
+`h = n/2, n/4, ..., 1`; for 8 partial sums that is
 `((s0 + s4) + (s2 + s6)) + ((s1 + s5) + (s3 + s7))`. Mean divides that total
 by the reduction size. A sum whose terms call `exp`, `log`, `tanh`, `erf`,
 `pow`, `sin` or `cos` keeps the sequential order, because each call would spill
 the partial sums. An explicit plan may ask for another power of two `n` of
-partial sums ([loop transformations](performance.md#loop-transformations)):
-term `r` adds into `s[r % n]`, and `s[j + h]` then adds into `s[j]` for
-`h = n/2, n/4, ..., 1`. Split sums round differently from `Baseline` but give the same
+partial sums ([loop transformations](performance.md#loop-transformations)),
+added the same way. Split sums round differently from `Baseline` but give the same
 bits on every call, and a sum of `-0` terms is still +0. On CUDA `Default`
 reassociates sums and means in [tree reductions](cuda.md#tree-reductions) and
 [row groups](performance.md#cuda-row-groups), and on WebGPU in

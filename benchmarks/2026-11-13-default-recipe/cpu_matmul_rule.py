@@ -2,9 +2,11 @@
 
     python cpu_matmul_rule.py ../2026-11-12-cpu-matmul-lanes/pass[1-4].csv
     python cpu_matmul_rule.py ../2026-11-12-cpu-matmul-lanes/threads16-pass[12].csv
+    QUIET=1.5 python cpu_matmul_rule.py ../2026-11-14-cpu-matmul-lanes/pass[1-3].csv
 
 Rows and medians are read as that directory's analyze.py reads them: a row
-counts where other processes kept at most 0.5 CPUs busy, a shape needs two
+counts where other processes kept at most 0.5 CPUs busy (QUIET in the
+environment changes that, for a machine that idles busier), a shape needs two
 such rows, and its time for a variant is the median of its counted rows. Only
 ratios within a row are used.
 
@@ -16,11 +18,12 @@ the tables the shapes it decides differently and the most its choice is
 slower than theirs.
 """
 import csv
+import os
 import statistics
 import sys
 from collections import defaultdict
 
-QUIET = 0.5
+QUIET = float(os.environ.get("QUIET", "0.5"))
 rows = defaultdict(list)
 for path in sys.argv[1:]:
     with open(path, newline="") as f:
