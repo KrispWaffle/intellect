@@ -19,6 +19,7 @@
 #include <csignal>
 #include <fcntl.h>
 #include <spawn.h>
+#include <sys/ioctl.h>
 #include <sys/wait.h>
 #include <unistd.h>
 #ifdef __APPLE__
@@ -212,6 +213,17 @@ bool stdout_is_terminal() {
   return _isatty(_fileno(stdout)) != 0;
 #else
   return isatty(fileno(stdout)) != 0;
+#endif
+}
+
+size_t terminal_columns() {
+#ifdef _WIN32
+  CONSOLE_SCREEN_BUFFER_INFO info;
+  if (!GetConsoleScreenBufferInfo(GetStdHandle(STD_OUTPUT_HANDLE), &info)) return 0;
+  return static_cast<size_t>(info.srWindow.Right - info.srWindow.Left + 1);
+#else
+  winsize size{};
+  return ioctl(fileno(stdout), TIOCGWINSZ, &size) == 0 ? size.ws_col : 0;
 #endif
 }
 

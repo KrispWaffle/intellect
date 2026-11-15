@@ -68,7 +68,29 @@ def main():
                 assert row["name"] and int(row["memory_bytes"]) > 0
             if row["status"] == "adapter found":
                 assert re.fullmatch(r"webgpu:\d+", row["device"]) and row["name"]
-        assert "Execution devices" in run("devices", "table")
+        # The terminal view wraps to the width; only a single word may overflow it.
+        for width in (100, 80, 40):
+            table = run("devices", "table", environment=dict(env, COLUMNS=str(width)))
+            lines = table.splitlines()
+            assert lines[0].startswith("Execution devices"), table
+            header = next(line for line in lines if line.startswith("Device"))
+            assert ("Details" in header) == (width >= 80), "details go below the rows of a narrow table"
+            start = header.find("Details") if "Details" in header else 4
+            for line in lines:
+                assert line == line.rstrip(), (width, line)
+                assert len(line) <= width or " " not in line[start:].strip(), (width, line)
+            assert "memory_bytes" not in table and "execution not probed" not in table, table
+            flat = " ".join(table.split())
+            for row in devices:
+                assert " ".join((row["device"], row["backend"], row["status"])) in flat, (row, table)
+                if row["details"].startswith("Dawn not found"):
+                    assert "intellect doctor" in flat, "the table leaves the loader's error to doctor"
+                    continue
+                assert " ".join(row["details"].removesuffix("; execution not probed").split()) in flat, (row, table)
+                if row["status"] in {"device found", "adapter found"}:
+                    assert row["name"] in flat, (row, table)
+                if row["memory_bytes"]:
+                    assert re.search(re.escape(row["name"]) + r", \d+\.\d [KMGT]iB; ", flat), (row, table)
         assert run("devices", "auto") == run("devices", "csv")
         assert not list(Path(directory).iterdir()), "listing must not create traces or artifacts"
 

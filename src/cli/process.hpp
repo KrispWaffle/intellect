@@ -33,6 +33,7 @@ Result run(const std::vector<std::string> &args, Output output, const Environmen
 std::filesystem::path find_program(const std::string &name);
 std::filesystem::path current_executable();
 bool stdout_is_terminal();
+size_t terminal_columns(); // 0 when stdout is not a terminal
 std::string quote_command(const std::vector<std::string> &args);
 }
 

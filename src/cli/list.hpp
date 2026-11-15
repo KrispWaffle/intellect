@@ -9,6 +9,10 @@
 namespace cli_list {
 using Row = std::vector<std::string>;
 void print_rows(std::string_view title, const Row &header, const std::vector<Row> &rows, std::string_view format);
+// The width a terminal view wraps to: COLUMNS, else the terminal's, else 100; within 40 to 100.
+size_t table_width();
+std::vector<std::string> wrap(const std::string &text, size_t width);
+std::string readable_size(double bytes);
 }
 
 int run_list_devices(std::string_view format, bool probe);

@@ -1,16 +1,20 @@
 #include "cli/list.hpp"
 #include "support/json.hpp"
+#include "cli/process.hpp"
 #include "cli/report.hpp"
 #include "runtime/execution.hpp"
 #include "runtime/jit_internal.hpp"
 #include <algorithm>
 #include <array>
 #include <cctype>
+#include <cstdio>
+#include <cstdlib>
 #include <fstream>
 #include <iostream>
 #include <iterator>
 #include <optional>
 #include <limits>
+#include <sstream>
 #include <stdexcept>
 #include <string>
 #include <utility>
@@ -60,7 +64,10 @@ void probe_device(Row &row, genType backend, [[maybe_unused]] int ordinal = 0) {
   }
 }
 
-std::vector<Row> devices(bool probe) {
+// The table's title says what a listing without --probe leaves unverified, and the
+// table leaves a loader's own error to `doctor`; CSV rows carry both.
+std::vector<Row> devices(bool probe, bool table) {
+  const std::string unprobed = probe || table ? "" : "; execution not probed";
   std::vector<Row> rows;
   for (const auto &[backend, name] : {
          std::pair{genType::C, "c"}, {genType::LLVM, "llvm"}, {genType::ASM, "asm"}}) {
@@ -72,7 +79,7 @@ std::vector<Row> devices(bool probe) {
       }
 #endif
       rows.push_back({"cpu", name, "Host CPU", "", "compiler found",
-                      jit_detail::compiler_path({}, backend).string() + (probe ? "" : "; execution not probed")});
+                      jit_detail::compiler_path({}, backend).string() + unprobed});
       if (probe) probe_device(rows.back(), backend);
     } catch (const std::runtime_error &error) {
       rows.push_back({"cpu", name, "Host CPU", "", "unavailable", error.what()});
@@ -106,7 +113,7 @@ std::vector<Row> devices(bool probe) {
       rows.push_back({"cuda:" + std::to_string(index), "cuda", name, std::to_string(bytes), "device found",
                       "compute " + std::to_string(major) + "." + std::to_string(minor) +
                       "; driver " + std::to_string(driver) + "; NVRTC " + std::to_string(nvrtc_major) +
-                      "." + std::to_string(nvrtc_minor) + (probe ? "" : "; execution not probed")});
+                      "." + std::to_string(nvrtc_minor) + unprobed});
       if (probe) probe_device(rows.back(), genType::CUDA, index);
     }
   } catch (const std::runtime_error &error) {
@@ -118,7 +125,9 @@ std::vector<Row> devices(bool probe) {
   const auto dawn = webgpu_library();
   if (!dawn.loaded) {
     rows.push_back({"webgpu", "wgsl", "", "", "unavailable",
-                    "Dawn not found: " + dawn.error + "; WGSL source generation is available"});
+                    "Dawn not found: " +
+                        (table ? "cannot load " + dawn.path + " (intellect doctor prints the loader's error)" : dawn.error) +
+                        "; WGSL source generation is available"});
     return rows;
   }
   try {
@@ -129,8 +138,7 @@ std::vector<Row> devices(bool probe) {
       const auto &a = adapters[index];
       rows.push_back({"webgpu:" + std::to_string(index), "wgsl", a.name, "", "adapter found",
                       a.backend + " " + a.type + "; largest binding " +
-                      std::to_string(a.max_storage_buffer_binding_size) + " bytes; Dawn " + dawn.path +
-                      (probe ? "" : "; execution not probed")});
+                      std::to_string(a.max_storage_buffer_binding_size) + " bytes; Dawn " + dawn.path + unprobed});
       if (probe) probe_device(rows.back(), genType::WGSL, static_cast<int>(index));
     }
   } catch (const std::runtime_error &error) {
@@ -139,6 +147,81 @@ std::vector<Row> devices(bool probe) {
   return rows;
 }
 
+void print_device_table(std::string_view title, const std::vector<Row> &rows) {
+  static constexpr size_t shown[]{0, 1, 4};
+  const Row header{"Device", "Backend", "Status"};
+  const size_t width = cli_list::table_width();
+  std::vector<size_t> widths;
+  size_t left = 0;
+  for (size_t i = 0; i < header.size(); ++i) {
+    widths.push_back(header[i].size());
+    for (const auto &row : rows) widths[i] = std::max(widths[i], row[shown[i]].size());
+    left += widths[i] + 2;
+  }
+  // Details go beside a row while the terminal leaves them room, and below it otherwise.
+  const bool beside = width >= left + 30;
+  const std::string indent(beside ? left : 4, ' ');
+  std::vector<std::vector<std::string>> details;
+  size_t longest = 7;
+  for (const auto &row : rows) {
+    // "Host CPU" names nothing the device column has not, so only GPU rows show a name.
+    std::string text = row[5];
+    if (row[0] != "cpu" && !row[2].empty())
+      text = row[2] + (row[3].empty() ? "" : ", " + cli_list::readable_size(std::stod(row[3]))) + "; " + text;
+    details.push_back(cli_list::wrap(text, width - indent.size()));
+    for (const auto &line : details.back()) longest = std::max(longest, line.size());
+  }
+  auto write = [&](const Row &cells, const std::vector<std::string> &lines) {
+    std::string first;
+    for (size_t i = 0; i < cells.size(); ++i) first += cells[i] + std::string(widths[i] - cells[i].size() + 2, ' ');
+    size_t next = 0;
+    if (beside && !lines.empty()) first += lines[next++];
+    std::cout << first.substr(0, first.find_last_not_of(' ') + 1) << '\n';
+    for (; next < lines.size(); ++next) std::cout << indent << lines[next] << '\n';
+  };
+  for (const auto &line : cli_list::wrap(std::string(title), width)) std::cout << line << '\n';
+  std::cout << '\n';
+  Row divider;
+  for (auto column : widths) divider.emplace_back(column, '-');
+  write(header, beside ? std::vector<std::string>{"Details"} : std::vector<std::string>{});
+  // A word longer than the column overflows it; the divider stays inside the terminal.
+  write(divider, beside ? std::vector<std::string>{std::string(std::min(longest, width - left), '-')} :
+                          std::vector<std::string>{});
+  for (size_t i = 0; i < rows.size(); ++i) write({rows[i][0], rows[i][1], rows[i][4]}, details[i]);
+}
+
+}
+
+size_t cli_list::table_width() {
+  size_t width = cli_process::terminal_columns();
+  if (const char *columns = std::getenv("COLUMNS")) {
+    const std::string_view text = columns;
+    if (!text.empty() && text.size() < 6 && text.find_first_not_of("0123456789") == text.npos)
+      width = std::stoul(std::string(text));
+  }
+  return width ? std::clamp<size_t>(width, 40, 100) : 100;
+}
+
+std::vector<std::string> cli_list::wrap(const std::string &text, size_t width) {
+  std::vector<std::string> lines;
+  std::istringstream words(text);
+  for (std::string word; words >> word;) {
+    if (lines.empty() || lines.back().size() + 1 + word.size() > width) lines.push_back(word);
+    else lines.back() += " " + word;
+  }
+  return lines;
+}
+
+std::string cli_list::readable_size(double value) {
+  for (const char *unit : {"B", "KiB", "MiB", "GiB", "TiB"}) {
+    if (value < 1024 || std::string_view(unit) == "TiB") {
+      char text[32];
+      std::snprintf(text, sizeof text, std::string_view(unit) == "B" ? "%.0f %s" : "%.1f %s", value, unit);
+      return text;
+    }
+    value /= 1024;
+  }
+  return {};
 }
 
 void cli_list::print_rows(std::string_view title, const Row &header, const std::vector<Row> &rows,
@@ -183,10 +266,14 @@ void cli_list::print_rows(std::string_view title, const Row &header, const std::
 }
 
 int run_list_devices(std::string_view format, bool probe) {
-  const auto rows = devices(probe);
-  print_rows(probe ? "Execution devices (compile and execution probes)" :
-                 "Execution devices (discovery only; use --probe to verify execution)",
-         {"device", "backend", "name", "memory_bytes", "status", "details"}, rows, format);
+  const bool table = cli_report::table_output(format);
+  const auto rows = devices(probe, table);
+  if (table)
+    print_device_table(probe ? "Execution devices (compile and execution probes)" :
+                           "Execution devices (discovery only; use --probe to verify execution)",
+                       rows);
+  else
+    print_rows("", {"device", "backend", "name", "memory_bytes", "status", "details"}, rows, "csv");
   const bool passed = std::any_of(rows.begin(), rows.end(), [](const Row &row) { return row[4] == "probe passed"; });
   const bool failed = std::any_of(rows.begin(), rows.end(), [](const Row &row) { return row[4] == "probe failed"; });
   return probe && (!passed || failed) ? 1 : 0;

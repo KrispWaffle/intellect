@@ -722,17 +722,7 @@ int capture_program(const fs::path &executable, std::string_view command,
   return 0;
 }
 
-std::string readable_size(double value) {
-  for (const char *unit : {"B", "KiB", "MiB", "GiB", "TiB"}) {
-    if (value < 1024 || std::string_view(unit) == "TiB") {
-      char text[32];
-      std::snprintf(text, sizeof text, std::string_view(unit) == "B" ? "%.0f %s" : "%.1f %s", value, unit);
-      return text;
-    }
-    value /= 1024;
-  }
-  return {};
-}
+using cli_list::readable_size;
 
 std::string clean(std::string text) {
   std::string out;
@@ -741,16 +731,7 @@ std::string clean(std::string text) {
 }
 
 void wrapped(const std::string &text, size_t width, const std::string &indent = "") {
-  std::istringstream words(clean(text));
-  std::string line = indent;
-  for (std::string word; words >> word;) {
-    if (line.size() > indent.size() && line.size() + 1 + word.size() > width) {
-      std::cout << line << '\n';
-      line = indent;
-    }
-    line += (line.size() > indent.size() ? " " : "") + word;
-  }
-  if (line.size() > indent.size()) std::cout << line << '\n';
+  for (const auto &line : cli_list::wrap(clean(text), width - indent.size())) std::cout << indent << line << '\n';
 }
 
 struct CacheRow {
@@ -759,11 +740,7 @@ struct CacheRow {
 };
 
 void print_cache_table(const fs::path &root, const std::vector<CacheRow> &rows) {
-  size_t width = 100;
-  if (const auto columns = environment("COLUMNS"); columns && !columns->empty() &&
-                                                   columns->find_first_not_of("0123456789") == columns->npos &&
-                                                   columns->size() < 6)
-    width = std::clamp<size_t>(std::stoul(*columns), 40, 100);
+  const size_t width = cli_list::table_width();
   static constexpr const char *states[]{"valid", "stale", "missing", "invalid", "unindexed", "unknown"};
   auto rank = [](const std::string &status) {
     return std::find(std::begin(states), std::end(states), status) - std::begin(states);
