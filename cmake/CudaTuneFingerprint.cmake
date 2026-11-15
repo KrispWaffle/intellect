@@ -1,10 +1,7 @@
-# Only the CUDA caches read this fingerprint.
 if(NOT INTELLECT_ENABLE_CUDA)
     return()
 endif()
 
-# Sources are hashed at build time, so an edit regenerates one small file
-# instead of reconfiguring.
 file(GLOB_RECURSE tune_build_inputs CONFIGURE_DEPENDS
     "${PROJECT_SOURCE_DIR}/src/*.cpp" "${PROJECT_SOURCE_DIR}/src/*.hpp")
 file(GLOB tune_cmake_inputs CONFIGURE_DEPENDS "${PROJECT_SOURCE_DIR}/cmake/*.cmake")
