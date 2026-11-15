@@ -1,5 +1,5 @@
 #include "backends/cuda/jit.hpp"
-#include "cli/source_capture.hpp"
+#include "runtime/capture_hooks.hpp"
 #include "backends/cuda/access.hpp"
 #include "backends/cuda/runtime_internal.hpp"
 #include "backends/cuda/program_internal.hpp"

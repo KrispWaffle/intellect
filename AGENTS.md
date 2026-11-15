@@ -53,11 +53,13 @@ developer's explicit instructions and preferences take precedence over them.
   CUDA rendering, runtime, device memory, and tuning.
 - `src/runtime/`: native JIT, device-first execution, traced function replay,
   multi-output program execution, and the measured schedule search
-  (`schedule_search`).
+  (`schedule_search`). `capture_hooks.hpp` declares the hooks the library
+  calls on each compile and run.
 - `src/cli/`: the `intellect` command. `main.cpp` dispatches commands;
   `source_runner.*` compiles, caches, and runs C++ files with the toolchain
   CMake records in `intellect.toml` (`cmake/SourceRunner.cmake`);
-  `source_capture.*` holds the capture hooks the library calls.
+  `source_capture.*` installs those hooks for `emit`, `inspect`, `profile`,
+  and `bench`.
 - `src/viz/`: tracing and the embedded viewer. Edit `viewer.html` here;
   CMake generates its embedded header in the build tree.
 - `src/support/`: helpers the library and the CLI share, such as the JSON

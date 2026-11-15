@@ -2,7 +2,7 @@
 #include "frontend/autograd.hpp"
 #include "compiler/graph.hpp"
 #include "runtime/program.hpp"
-#include "cli/source_capture.hpp"
+#include "runtime/capture_hooks.hpp"
 #include "viz/trace.hpp"
 #include "viz/viz.hpp"
 #include <algorithm>

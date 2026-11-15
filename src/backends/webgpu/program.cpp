@@ -1,7 +1,7 @@
 #include "backends/webgpu/program.hpp"
 #include "backends/webgpu/dispatch.hpp"
 #include "backends/webgpu/render.hpp"
-#include "cli/source_capture.hpp"
+#include "runtime/capture_hooks.hpp"
 #include <algorithm>
 #include <cstring>
 #include <optional>

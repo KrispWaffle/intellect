@@ -2,7 +2,7 @@
 #include "backends/cuda/program.hpp"
 #include "backends/webgpu/program.hpp"
 #include "runtime/jit_internal.hpp"
-#include "cli/source_capture.hpp"
+#include "runtime/capture_hooks.hpp"
 #include "viz/trace.hpp"
 #include <algorithm>
 #include <stdexcept>

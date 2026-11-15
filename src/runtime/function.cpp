@@ -1,5 +1,5 @@
 #include "runtime/function.hpp"
-#include "cli/source_capture.hpp"
+#include "runtime/capture_hooks.hpp"
 #include "runtime/program.hpp"
 #include "runtime/schedule_search_internal.hpp"
 #include "viz/viz.hpp"

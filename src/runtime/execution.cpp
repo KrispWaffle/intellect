@@ -1,5 +1,5 @@
 #include "runtime/execution.hpp"
-#include "cli/source_capture.hpp"
+#include "runtime/capture_hooks.hpp"
 #include "runtime/schedule_search_internal.hpp"
 #include "viz/trace.hpp"
 #include <cstdint>

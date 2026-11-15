@@ -1,6 +1,6 @@
 #include "runtime/jit.hpp"
 #include "viz/trace.hpp"
-#include "cli/source_capture.hpp"
+#include "runtime/capture_hooks.hpp"
 #include "runtime/cpu_pool.hpp"
 #include "runtime/jit_internal.hpp"
 #include "runtime/module_cache.hpp"
