@@ -28,8 +28,9 @@ download their output on every run. The explicit synchronous resident API does
 not change that host behavior.
 
 FMA and Tensor Cores are outside this work. `Default` picks matmul tiles of
-16x16 and 64x64 outputs and no reduction tile; other tiles are explicit plans
-or [seeds of the search](#moves). Reassociated reductions exist only as CUDA
+16x16 and 64x64 outputs and the [reduction tile](#explicit-cuda-reduction-schedules)
+of 64 outputs by 32 terms; other tiles are explicit plans or
+[seeds of the search](#moves). Reassociated reductions exist only as CUDA
 tree sum/mean stages, the sums of CUDA row groups, CPU split sums and WebGPU
 workgroup sums.
 
@@ -719,9 +720,10 @@ A CUDA reduction:
 
 | # | Condition | Transformations | Measured in |
 |---|---|---|---|
-| 1 | A nonempty output and 32 or more terms, over trailing axes or with at most 1,024 outputs | a tree: `Group`s of 32 lanes, then of warps, then of blocks, sized as [launch selection](#cuda-reduction-launch-selection) describes | [CUDA reduction launch selection](#cuda-reduction-launch-selection) |
-| 2 | A sum or mean with a nonempty output and domain, at most 4,096 outputs and an output count that 32 divides | `{Local, 0, 32}`; scalar when the stage evaluates a fused producer | [CUDA reduction launch selection](#cuda-reduction-launch-selection) |
-| 3 | A sum or mean of a product over other than trailing axes | an [output block](#cuda-output-blocks) of `Unroll`s, if it has 4 or more lanes | [CUDA output blocks](#cuda-output-blocks) |
+| 1 | Over trailing axes, without a fused producer or epilogue: 32 to 256 terms that 32 divides, an output count that 64 divides, and at least 128 outputs per term | the [reduction tile](#explicit-cuda-reduction-schedules), `reduction_tile(stage)` | [The tile against the tree](#the-tile-against-the-tree) |
+| 2 | A nonempty output and 32 or more terms, over trailing axes or with at most 1,024 outputs | a tree: `Group`s of 32 lanes, then of warps, then of blocks, sized as [launch selection](#cuda-reduction-launch-selection) describes | [CUDA reduction launch selection](#cuda-reduction-launch-selection) |
+| 3 | A sum or mean with a nonempty output and domain, at most 4,096 outputs and an output count that 32 divides | `{Local, 0, 32}`; scalar when the stage evaluates a fused producer | [CUDA reduction launch selection](#cuda-reduction-launch-selection) |
+| 4 | A sum or mean of a product over other than trailing axes | an [output block](#cuda-output-blocks) of `Unroll`s, if it has 4 or more lanes | [CUDA output blocks](#cuda-output-blocks) |
 
 A CUDA matmul:
 
@@ -2187,13 +2189,14 @@ median moved by 2x between sessions, so they show no measurable difference.
 ## CUDA reduction launch selection
 
 Under `Default`, the CUDA reduction rules of
-[the default recipe](#the-default-recipe) give each reduction one of three
+[the default recipe](#the-default-recipe) give each reduction one of four
 launches. `Baseline` keeps one thread per output
 in 256-thread blocks.
 
 | Reduction | Launch |
 |---|---|
-| A nonempty output and 32 or more terms, over trailing axes or with at most 1,024 outputs | a [tree](#cuda-tree-reductions): `reassociated tree sum` for a sum or mean, `exact tree min/max` for a min or max |
+| Over trailing axes, unfused, 32 to 256 terms that 32 divides, an output count that 64 divides and at least 128 outputs per term | the [reduction tile](#explicit-cuda-reduction-schedules), `CUDA reduction tile`: 64 outputs to a block, chunks of 32 terms, each output added in the scalar order |
+| Any other reduction with a nonempty output and 32 or more terms, over trailing axes or with at most 1,024 outputs | a [tree](#cuda-tree-reductions): `reassociated tree sum` for a sum or mean, `exact tree min/max` for a min or max |
 | Any other sum or mean with a nonempty output and domain, at most 4,096 outputs, and an output count that 32 divides | the scalar path in 32-thread blocks, `local(0,32)` |
 | Everything else | the scalar path in 256-thread blocks |
 
@@ -2264,8 +2267,8 @@ other at the cost of one launch, 1.2. Over trailing axes the tree took 0.02 to
 of scalar32 on 1,024 sums of 32 and 63 terms. The 32x32 tile beat the tree on
 the two 64-term sums of 65,536 and 131,072 outputs, ran within 4% of it at 32
 terms and on the 64-term one-output sum, and lost elsewhere. The reduction
-tile is an explicit schedule and a [seed of the schedule search](#moves), and
-no mode selects it.
+tile of transformations that replaced it is measured against the tree
+[below](#the-tile-against-the-tree).
 
 The largest difference between a tree and the strict sum was 0.205 of the
 bound `2 n u sum|x|`. The 1,048,575-term sum differed by 1,423 ulps of its
@@ -2343,8 +2346,10 @@ element once and a warp loading neighbors. After a barrier each thread adds
 its own output's terms from the tile, and a second barrier ends the chunk.
 Where `outputs` does not divide the output count, `{Pad, 0, outputs}` comes
 first: the threads past the last output copy and add as the others, from the
-operand's first row, and store nothing. No mode selects the tile; it is an
-explicit choice and a [seed of the schedule search](#moves).
+operand's first row, and store nothing. `Default` selects the tile for the
+long runs of short reductions that [launch selection](#cuda-reduction-launch-selection)
+names; elsewhere it is an explicit choice and a
+[seed of the schedule search](#moves).
 
 ```cpp
 #include "intellect.hpp"
@@ -2483,6 +2488,33 @@ of the 93 reductions it plans one for: sums and means of 32 terms from 4,096
 outputs and of 33 to 100 terms from 8,192, and min and max. The programs, both passes
 and their analysis are in
 [benchmarks/2026-11-13-cuda-reduction-tile](https://github.com/KrispWaffle/intellect/tree/main/benchmarks/2026-11-13-cuda-reduction-tile).
+
+### The tile against the tree
+
+Card #95 timed the tile against the tree `Default` plans again on an RTX 3060
+Ti (CUDA 12.9), with the same 119 reductions and checks, two passes that
+agree within 15%. On the 85 reductions where `Default` planned a tree and the
+tile applies, a rule's pick was more than 3% slower than the other on:
+
+| Rule | RTX 3060 Ti: reductions, largest loss | RTX 5070: reductions, largest loss |
+|---|---|---|
+| always the tree | 28, 1.61 | 47, 3.58 |
+| the tile for min and max only | 14, 1.50 | 35, 3.20 |
+| the tile from 4,096 outputs that 64 divides | 14, 1.48 | 21, 3.01 |
+| the tile where 64 divides the outputs, 32 divides the terms, the terms are at most 256 and the outputs at least 128 per term (`Default`) | 8, 1.24 | 15, 3.01 |
+
+The last rule moves 33 reductions to the tile, which runs them in 0.62 to
+1.03 of the tree's time on the RTX 3060 Ti (median 0.86) and 0.28 to 1.00 on
+the RTX 5070 (median 0.49). Its losses in the table are reductions it leaves
+on the tree, where the GPUs disagree: on the RTX 3060 Ti the tile ran 1.16 to
+1.30 times the tree's time on 65,536 sums of 63, 65 and 100 terms, whose last
+chunk is short, and 1.14 on 65,537 sums of 64 terms, whose block is padded;
+the RTX 5070 ran the same at 0.48 to 0.74. At 65,536 sums of 64 terms the
+two tie on the RTX 3060 Ti, each reading the operand at about 390 GB/s of the
+card's 448, and the tile gains on minima and maxima (0.62 to 0.97) and on
+sums of 32 terms (0.67 to 0.91). The tile keeps `Baseline`'s bits, so a sum
+it takes no longer reassociates. Times, both passes and the analysis are in
+[benchmarks/2026-11-14-cuda-reductions](https://github.com/KrispWaffle/intellect/tree/main/benchmarks/2026-11-14-cuda-reductions).
 
 ## CUDA tree reductions
 
@@ -2947,8 +2979,9 @@ operand; a convolution's lanes along two of its output axes; and a tree of 64
 threads, where the seeds have 32, 256 and 1024.
 
 The `Default` rows are measurements against
-[the default recipe](#the-default-recipe), whose rules they leave as they
-are. Its pick was the fastest plan the search found for LLVM's 300x17x300, for
+[the default recipe](#the-default-recipe) as it was before card #95, which
+re-measured these findings on a second machine and changed the rules that
+recipe's tables name. Its pick was the fastest plan the search found for LLVM's 300x17x300, for
 C's convolution and for the CUDA batches and convolution that keep their
 plans. Elsewhere the search found a faster one: 2 more lanes along a column
 on the 512^3 matmuls, at 0.80 to 0.95 of the 32 lanes' time; lanes for the

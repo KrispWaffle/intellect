@@ -2137,7 +2137,7 @@ static void reordered_term_counts() {
 }
 
 static void reduction_launch_policy() {
-  enum Layout { Scalar256, Blocks32, Tree };
+  enum Layout { Scalar256, Blocks32, Tree, Tile };
   struct Case {
     std::vector<int> shape, axes;
     Layout layout;
@@ -2146,9 +2146,12 @@ static void reduction_launch_policy() {
   const Case cases[] = {
     {{1024, 1024}, {1}, Tree, 64}, {{257, 513}, {1}, Tree, 64},
     {{4095, 64}, {1}, Tree, 32}, {{4096, 64}, {1}, Tree, 32}, {{4097, 64}, {1}, Tree, 32},
-    {{65535, 64}, {1}, Tree, 32}, {{65536, 64}, {1}, Tree, 32}, {{65537, 64}, {1}, Tree, 32},
-    {{4096, 63}, {1}, Tree, 32}, {{4096, 65}, {1}, Tree, 32}, {{4096, 32}, {1}, Tree, 32},
-    {{65536, 8, 8, 1}, {1, 2}, Tree, 32}, {{33, 65, 1}, {1}, Tree, 32},
+    {{8192, 64}, {1}, Tile}, {{8128, 64}, {1}, Tree, 32}, {{32768, 256}, {1}, Tile},
+    {{32704, 256}, {1}, Tree, 32}, {{65536, 512}, {1}, Tree, 32}, {{65536, 96}, {1}, Tile},
+    {{65535, 64}, {1}, Tree, 32}, {{65536, 64}, {1}, Tile}, {{65537, 64}, {1}, Tree, 32},
+    {{4096, 63}, {1}, Tree, 32}, {{4096, 65}, {1}, Tree, 32}, {{4096, 32}, {1}, Tile},
+    {{4032, 32}, {1}, Tree, 32}, {{65536, 33}, {1}, Tree, 32},
+    {{65536, 8, 8, 1}, {1, 2}, Tile}, {{33, 65, 1}, {1}, Tree, 32},
     {{65}, {0}, Tree, 32}, {{1, 33}, {1}, Tree, 32}, {{4096}, {0}, Tree, 512}, {{4097}, {0}, Tree, 512},
     {{512, 512}, {0, 1}, Tree, 1024, 32}, {{3, 1, 4099}, {0, 2}, Tree, 1024},
     {{1024, 1024}, {0}, Tree, 32}, {{257, 513}, {0}, Tree, 32}, {{1024, 256}, {0}, Tree, 32},
@@ -2180,10 +2183,12 @@ static void reduction_launch_policy() {
         const std::string name = shape_to_str(c.shape) + " over " + shape_to_str(c.axes);
         check(stage.schedule == (c.layout == Tree       ? tree_reduction_schedule(c.threads, c.blocks)
                                  : c.layout == Blocks32 ? blocks32
+                                 : c.layout == Tile     ? reduction_tile(stage)
                                                         : StageSchedule{}),
               name + " selects " + schedule_text(stage.schedule));
         check(reassociates(stage) == (c.layout == Tree), name + ": only a tree reorders the sum");
         check((stage.reason == "reassociated tree sum") == (c.layout == Tree) &&
+                  (stage.reason == "CUDA reduction tile") == (c.layout == Tile) &&
                   stage.reason.ends_with(", in 32-thread blocks") == (c.layout == Blocks32),
               name + " reason: " + stage.reason);
         const auto outputs = checked_numel(root->shape);
@@ -2191,12 +2196,14 @@ static void reduction_launch_policy() {
         if (outputs) {
           const auto &launch = generated.launches[0];
           const unsigned threads = c.layout == Blocks32                    ? 32
+                                   : c.layout == Tile                    ? reduction_tile_outputs
                                    : c.layout == Tree && c.threads != 32 ? c.threads
                                                                          : 256;
           const size_t grid = c.layout != Tree     ? (outputs + threads - 1) / threads
                               : c.threads == 32    ? (outputs + 7) / 8
                                                    : outputs * c.blocks;
-          check(launch.block_x == threads && launch.grid_x == grid && launch.shared_bytes == 0,
+          check(launch.block_x == threads && launch.grid_x == grid &&
+                    (launch.shared_bytes != 0) == (c.layout == Tile),
                 name + " launch geometry");
         }
         options.schedule = ScheduleMode::Baseline;

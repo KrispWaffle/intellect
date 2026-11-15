@@ -360,7 +360,7 @@ static size_t strict_case(const StrictCase &test, bool optimize, bool reuse) {
   return forced;
 }
 struct Planned {
-  enum Layout { Scalar256, Blocks32, Tree } layout;
+  enum Layout { Scalar256, Blocks32, Tree, Tile } layout;
   int threads = 0, blocks = 1;
 };
 static std::vector<double> reorder_bound(const HostTensor &x, ReduceKind kind, const std::vector<int> &axes) {
@@ -400,15 +400,19 @@ static void automatic_reduction_case(const NumericCase &c, bool reuse, const Pla
         c.name + " reduction output shape");
   const bool tree = planned.layout == Planned::Tree;
   check(stage.schedule == (tree ? tree_reduction_schedule(planned.threads, planned.blocks)
-                           : planned.layout == Planned::Blocks32 ? cuda_thread_blocks() : StageSchedule{}) &&
+                           : planned.layout == Planned::Blocks32 ? cuda_thread_blocks()
+                           : planned.layout == Planned::Tile     ? reduction_tile(stage)
+                                                                 : StageSchedule{}) &&
         launch.schedule == stage.schedule, c.name + " Default plans " + schedule_text(stage.schedule));
+  const bool tile = planned.layout == Planned::Tile;
   const unsigned threads = planned.layout == Planned::Blocks32 ? 32u
+                           : tile                              ? unsigned(reduction_tile_outputs)
                            : tree && planned.threads != 32     ? static_cast<unsigned>(planned.threads)
                                                                : 256u;
   const size_t grid = !tree                 ? (outputs + threads - 1) / threads
                       : planned.threads == 32 ? (outputs + 7) / 8
                                               : outputs * static_cast<size_t>(planned.blocks);
-  check(launch.block_x == threads && launch.shared_bytes == 0 && launch.grid_x == grid,
+  check(launch.block_x == threads && (launch.shared_bytes != 0) == tile && launch.grid_x == grid,
         c.name + " Default actual dispatch");
   auto first = kernel.run();
   if (!tree) {
@@ -460,7 +464,10 @@ static size_t automatic_reductions(bool reuse) {
     {"square row mean", {1024, 1024}, K::Mean, {1}, true, {P::Tree, 64}},
     {"short row sum", {1023, 33}, K::Sum, {1}, false, {P::Tree, 32}},
     {"short row mean", {1025, 33}, K::Mean, {1}, true, {P::Tree, 32}},
-    {"row sum of 65,536 outputs", {65536, 64}, K::Sum, {1}, false, {P::Tree, 32}},
+    {"row sum of 65,536 outputs", {65536, 64}, K::Sum, {1}, false, {P::Tile}},
+    {"row max of 4,096 outputs", {4096, 32}, K::Max, {1}, false, {P::Tile}},
+    {"row min of 8,192 outputs keepdims", {8192, 64}, K::Min, {1}, true, {P::Tile}},
+    {"row sum of 8,128 outputs", {8128, 64}, K::Sum, {1}, false, {P::Tree, 32}},
     {"row mean of 65,537 outputs", {65537, 64}, K::Mean, {1}, true, {P::Tree, 32}},
     {"odd column sum", {257, 513}, K::Sum, {0}, false, {P::Tree, 32}},
     {"odd column mean keepdims", {257, 513}, K::Mean, {0}, true, {P::Tree, 32}},

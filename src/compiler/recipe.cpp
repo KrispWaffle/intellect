@@ -182,14 +182,29 @@ constexpr std::uint64_t cuda_strided_tree_output_limit = 1024;
 constexpr std::uint64_t cuda_strided_narrow_tree_outputs = 256;
 constexpr std::uint64_t cuda_sum_block_output_limit = 4096;
 constexpr int cuda_block_min_lanes = 4;
+constexpr std::uint64_t cuda_reduction_tile_max_terms = 256;
+constexpr std::uint64_t cuda_reduction_tile_outputs_per_term = 128;
 
 bool fused_producer(const StagePlan &stage, const Stored &stored) {
   const auto &operand = stage.compute->src[0];
   return !is_leaf(*operand) && !stored.count(operand.get());
 }
 
+// Whole blocks and whole chunks only: on an RTX 3060 Ti a padded block or a
+// short last chunk ran a sum slower than the tree.
+bool takes_reduction_tile(const StagePlan &stage, const Reduction &r, const Stored &stored) {
+  return r.trailing && stage.value == stage.compute && !fused_producer(stage, stored) && r.terms &&
+         r.terms <= cuda_reduction_tile_max_terms && r.terms % reduction_tile_steps == 0 &&
+         r.outputs % reduction_tile_outputs == 0 &&
+         r.outputs >= cuda_reduction_tile_outputs_per_term * r.terms;
+}
+
 StageSchedule cuda_reduction(const StagePlan &stage, const Stored &stored, std::string &reason) {
   const Reduction r(stage);
+  if (takes_reduction_tile(stage, r, stored)) {
+    reason = "CUDA reduction tile";
+    return reduction_tile(stage);
+  }
   const bool strided = !r.trailing && r.outputs > cuda_strided_tree_output_limit;
   if (r.outputs && r.terms >= cuda_tree_min_terms && !strided) {
     int threads = 32, blocks = 1;

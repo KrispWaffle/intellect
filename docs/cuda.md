@@ -643,7 +643,10 @@ terms cancel or n is large; see the
 `reduction_tile(stage)` from `compiler/schedule.hpp` writes a reduction's
 tile as loop transformations: blocks of 64 neighboring outputs, a thread
 each, that copy chunks of 32 terms into shared memory and add them in index
-order, so the stage does not reassociate. No mode selects it:
+order, so the stage does not reassociate. `Default` selects it for the long
+runs of short reductions that
+[launch selection](performance.md#cuda-reduction-launch-selection) names;
+elsewhere it is explicit:
 
 | Accepts | Blocks | Threads per block | Shared memory |
 |---|---|---|---|
