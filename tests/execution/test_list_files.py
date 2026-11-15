@@ -59,6 +59,13 @@ def main():
         assert rows[0]["schedule"] == "Default" and rows[0]["stages"] == "S0: cuda_matmul; S1: scalar", rows
         assert "graph_id" in run("trace", page, fmt="table").stdout
         assert not missing_config.exists(), "trace listing must not create a config"
+        hostile = {"version": 1, "kernels": [{"id": 10**30, "name": "red\x1b[31m\x07\u009b2J", "backend": "C",
+                                               "shape": [10**30], "steps": []}]}
+        raw.write_text(json.dumps(hostile), encoding="utf-8")
+        for fmt in ("csv", "table"):
+            listed = run("trace", raw, fmt=fmt).stdout
+            assert not any(c in listed for c in "\x1b\x07\u009b"), ("control characters reach the terminal", listed)
+            assert str(int(float(10**30))) in listed, ("huge integers print as their value", listed)
         for invalid in ("[]", "{}", '{"version":2,"kernels":[]}',
                         '{"version":1,"kernels":[null]}',
                         '{"version":1,"kernels":[{"id":1,"shape":"bad"}]}',
