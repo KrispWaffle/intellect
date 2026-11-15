@@ -8,7 +8,7 @@ intellect_add_test(nn TIMEOUT 300 LABELS nn jit
     COMMAND intellect_nn_tests --work-root "${work}" --cc "${INTELLECT_TEST_CC}" ${nn_clang})
 
 set(INTELLECT_TORCH_PYTHON "${Python3_EXECUTABLE}" CACHE FILEPATH
-    "Python interpreter with PyTorch for the nn.pytorch cross-check")
+    "Python interpreter with PyTorch for the nn.pytorch* cross-checks")
 intellect_add_test_program(intellect_pytorch_cases SOURCES pytorch_cases.cpp)
 intellect_test_work_dir(pytorch_work pytorch-work)
 intellect_add_test(nn.pytorch TIMEOUT 300 LABELS nn jit
@@ -75,7 +75,7 @@ intellect_test_work_dir(pytorch_optimizers_work pytorch-optimizers-work)
 set(pytorch_optimizers "${CMAKE_CURRENT_SOURCE_DIR}/test_pytorch_optimizers.py"
     --exe "$<TARGET_FILE:intellect_optimizer_trajectory_tests>")
 intellect_add_test(nn.pytorch_optimizers TIMEOUT 900 LABELS nn jit residency
-    COMMAND Python3::Interpreter ${pytorch_optimizers} --work-dir "${pytorch_optimizers_work}/cpu"
+    COMMAND "${INTELLECT_TORCH_PYTHON}" ${pytorch_optimizers} --work-dir "${pytorch_optimizers_work}/cpu"
         --cc "${INTELLECT_TEST_CC}"
     PROPERTIES SKIP_RETURN_CODE 77)
 if(INTELLECT_ENABLE_CUDA)
@@ -91,7 +91,7 @@ if(INTELLECT_ENABLE_CUDA)
     intellect_add_test(nn.pytorch_optimizers.cuda GPU TIMEOUT 900 LABELS nn cuda residency
         COMMAND Python3::Interpreter "${PROJECT_SOURCE_DIR}/tools/run_cuda_test.py"
             --bin-dir "${INTELLECT_CUDA_RUNTIME_DIR}" --cache "${pytorch_optimizers_cache}" --hardware
-            -- "${Python3_EXECUTABLE}" ${pytorch_optimizers} --work-dir "${pytorch_optimizers_work}/cuda"
+            -- "${INTELLECT_TORCH_PYTHON}" ${pytorch_optimizers} --work-dir "${pytorch_optimizers_work}/cuda"
             --cuda ${pytorch_optimizers_required}
         PROPERTIES SKIP_RETURN_CODE 77 FIXTURES_REQUIRED cuda_driver)
     intellect_add_cuda_test(nn.detach.cuda intellect_detach_tests
