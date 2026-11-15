@@ -1,0 +1,72 @@
+ 00:30:57 up  1:38,  1 user,  load average: 1.44, 2.84, 3.01
+== before run 1
+full round 0: 58.0 uploads/step, 14510316 bytes/step, 2.542 ms/step, loss 2.30231524
+full round 1: 58.0 uploads/step, 14510316 bytes/step, 2.546 ms/step, loss 2.32705712
+full round 2: 58.0 uploads/step, 14510316 bytes/step, 2.500 ms/step, loss 2.29513979
+head round 0: 24.0 uploads/step, 3036292 bytes/step, 0.640 ms/step, loss 2.33228827
+head round 1: 24.0 uploads/step, 3036292 bytes/step, 0.604 ms/step, loss 2.38250303
+head round 2: 24.0 uploads/step, 3036292 bytes/step, 0.601 ms/step, loss 2.30211806
+== after run 1
+full round 0: 53.0 uploads/step, 14510116 bytes/step, 2.481 ms/step, loss 2.30231524
+full round 1: 53.0 uploads/step, 14510116 bytes/step, 2.486 ms/step, loss 2.32705712
+full round 2: 53.0 uploads/step, 14510116 bytes/step, 2.432 ms/step, loss 2.29513979
+head round 0: 17.0 uploads/step, 906252 bytes/step, 0.467 ms/step, loss 2.33228827
+head round 1: 17.0 uploads/step, 906252 bytes/step, 0.431 ms/step, loss 2.38250303
+head round 2: 17.0 uploads/step, 906252 bytes/step, 0.431 ms/step, loss 2.30211806
+== before run 2
+full round 0: 58.0 uploads/step, 14510316 bytes/step, 2.529 ms/step, loss 2.30231524
+full round 1: 58.0 uploads/step, 14510316 bytes/step, 2.548 ms/step, loss 2.32705712
+full round 2: 58.0 uploads/step, 14510316 bytes/step, 2.490 ms/step, loss 2.29513979
+head round 0: 24.0 uploads/step, 3036292 bytes/step, 0.642 ms/step, loss 2.33228827
+head round 1: 24.0 uploads/step, 3036292 bytes/step, 0.606 ms/step, loss 2.38250303
+head round 2: 24.0 uploads/step, 3036292 bytes/step, 0.606 ms/step, loss 2.30211806
+== after run 2
+full round 0: 53.0 uploads/step, 14510116 bytes/step, 2.502 ms/step, loss 2.30231524
+full round 1: 53.0 uploads/step, 14510116 bytes/step, 2.494 ms/step, loss 2.32705712
+full round 2: 53.0 uploads/step, 14510116 bytes/step, 2.457 ms/step, loss 2.29513979
+head round 0: 17.0 uploads/step, 906252 bytes/step, 0.476 ms/step, loss 2.33228827
+head round 1: 17.0 uploads/step, 906252 bytes/step, 0.433 ms/step, loss 2.38250303
+head round 2: 17.0 uploads/step, 906252 bytes/step, 0.465 ms/step, loss 2.30211806
+== before run 3
+full round 0: 58.0 uploads/step, 14510316 bytes/step, 2.534 ms/step, loss 2.30231524
+full round 1: 58.0 uploads/step, 14510316 bytes/step, 2.535 ms/step, loss 2.32705712
+full round 2: 58.0 uploads/step, 14510316 bytes/step, 2.476 ms/step, loss 2.29513979
+head round 0: 24.0 uploads/step, 3036292 bytes/step, 0.643 ms/step, loss 2.33228827
+head round 1: 24.0 uploads/step, 3036292 bytes/step, 0.599 ms/step, loss 2.38250303
+head round 2: 24.0 uploads/step, 3036292 bytes/step, 0.603 ms/step, loss 2.30211806
+== after run 3
+full round 0: 53.0 uploads/step, 14510116 bytes/step, 2.467 ms/step, loss 2.30231524
+full round 1: 53.0 uploads/step, 14510116 bytes/step, 2.478 ms/step, loss 2.32705712
+full round 2: 53.0 uploads/step, 14510116 bytes/step, 2.424 ms/step, loss 2.29513979
+head round 0: 17.0 uploads/step, 906252 bytes/step, 0.471 ms/step, loss 2.33228827
+head round 1: 17.0 uploads/step, 906252 bytes/step, 0.430 ms/step, loss 2.38250303
+head round 2: 17.0 uploads/step, 906252 bytes/step, 0.430 ms/step, loss 2.30211806
+== before run 4
+full round 0: 58.0 uploads/step, 14510316 bytes/step, 2.531 ms/step, loss 2.30231524
+full round 1: 58.0 uploads/step, 14510316 bytes/step, 2.542 ms/step, loss 2.32705712
+full round 2: 58.0 uploads/step, 14510316 bytes/step, 2.489 ms/step, loss 2.29513979
+head round 0: 24.0 uploads/step, 3036292 bytes/step, 0.637 ms/step, loss 2.33228827
+head round 1: 24.0 uploads/step, 3036292 bytes/step, 0.602 ms/step, loss 2.38250303
+head round 2: 24.0 uploads/step, 3036292 bytes/step, 0.602 ms/step, loss 2.30211806
+== after run 4
+full round 0: 53.0 uploads/step, 14510116 bytes/step, 2.491 ms/step, loss 2.30231524
+full round 1: 53.0 uploads/step, 14510116 bytes/step, 2.502 ms/step, loss 2.32705712
+full round 2: 53.0 uploads/step, 14510116 bytes/step, 2.435 ms/step, loss 2.29513979
+head round 0: 17.0 uploads/step, 906252 bytes/step, 0.474 ms/step, loss 2.33228827
+head round 1: 17.0 uploads/step, 906252 bytes/step, 0.433 ms/step, loss 2.38250303
+head round 2: 17.0 uploads/step, 906252 bytes/step, 0.434 ms/step, loss 2.30211806
+== before run 5
+full round 0: 58.0 uploads/step, 14510316 bytes/step, 2.543 ms/step, loss 2.30231524
+full round 1: 58.0 uploads/step, 14510316 bytes/step, 2.543 ms/step, loss 2.32705712
+full round 2: 58.0 uploads/step, 14510316 bytes/step, 2.476 ms/step, loss 2.29513979
+head round 0: 24.0 uploads/step, 3036292 bytes/step, 0.636 ms/step, loss 2.33228827
+head round 1: 24.0 uploads/step, 3036292 bytes/step, 0.606 ms/step, loss 2.38250303
+head round 2: 24.0 uploads/step, 3036292 bytes/step, 0.607 ms/step, loss 2.30211806
+== after run 5
+full round 0: 53.0 uploads/step, 14510116 bytes/step, 2.498 ms/step, loss 2.30231524
+full round 1: 53.0 uploads/step, 14510116 bytes/step, 2.503 ms/step, loss 2.32705712
+full round 2: 53.0 uploads/step, 14510116 bytes/step, 2.428 ms/step, loss 2.29513979
+head round 0: 17.0 uploads/step, 906252 bytes/step, 0.470 ms/step, loss 2.33228827
+head round 1: 17.0 uploads/step, 906252 bytes/step, 0.431 ms/step, loss 2.38250303
+head round 2: 17.0 uploads/step, 906252 bytes/step, 0.433 ms/step, loss 2.30211806
+ 00:31:05 up  1:38,  1 user,  load average: 1.41, 2.81, 3.00
