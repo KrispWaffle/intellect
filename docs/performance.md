@@ -3073,7 +3073,8 @@ What the search selected on one machine, from
 [benchmarks/2026-11-13-schedule-search-moves](https://github.com/KrispWaffle/intellect/tree/main/benchmarks/2026-11-13-schedule-search-moves):
 Ryzen 7 7800X3D, RTX 5070 (driver 595.99.02, CUDA 12.8), a Release build with
 GCC 15.2.0 compiling C kernels and clang 21.1.8 compiling LLVM kernels, cache
-off, the default budget of 10 s, nothing else running. Times are the search's
+off, the limits of then (four rounds and a budget of 10 s), nothing else
+running. Times are the search's
 own medians in ms per run of the kernel, from the first of two runs. "Moves"
 is 0 where the search kept the requested plan, 1 where the selection is one
 move from the requested schedule or from the scalar stage (a seed or a single
@@ -3128,13 +3129,21 @@ matmul tiles of other shapes than 16x16 and 64x64, at 0.65 to 0.96.
 
 Every search of a kernel of one or two stages ended on its own, in 0.07 to
 6.8 s; the longest are the 512^3 matmuls searched from the scalar stage,
-which takes 0.2 s a run. A kernel of more stages reaches the budget: the loss
-of a two-layer perceptron, 4 stages under `Default` and 9 under `Baseline` on
-CUDA,
-measured 80 and 93 plans on CUDA in 10 s without finishing its first round and
-returned the fastest so far, 0.0131 against 0.0151 ms under `Default`. With
-60 s the same searches ended on their own after 211 plans and 21 to 25 s, at
-0.0113 against 0.0150 ms.
+which takes 0.2 s a run. A kernel of more stages reached the budget of then:
+the loss of a two-layer perceptron, 4 stages under `Default` and 9 under
+`Baseline` on CUDA, measured 80 and 93 plans on CUDA in 10 s without
+finishing its first round and returned the fastest so far, 0.0131 against
+0.0151 ms under `Default`. With 60 s the same searches ended on their own
+after 211 plans and 21 to 25 s, at 0.0113 against 0.0150 ms.
+
+The same kernels searched again under today's limits, beside the limits of
+then
+([benchmarks/2026-11-15-schedule-search-limits](https://github.com/KrispWaffle/intellect/tree/main/benchmarks/2026-11-15-schedule-search-limits)):
+no search took more than three rounds under either, so the round limit
+stopped none of them, and the 2% rule ended every one. The budget stopped
+only the perceptron's loss, on CUDA in both runs and on C in one; without it
+the CUDA searches ran 14.7 to 31.1 s and measured 141 to 275 plans. Every
+other selection took the same time within the noise of two runs.
 
 The search is greedy within its beam, and the LLVM 512^3 rows show it. From
 `Default`'s 32 lanes it selected 2 more lanes along a column, 9.41 ms. The

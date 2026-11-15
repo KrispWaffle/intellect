@@ -1,0 +1,25 @@
+case,backend,mode,threads,requested,selected,requested_ms,selected_ms,speedup,measured,rejected,rounds,moves,complete,search_s
+matmul 256^3,cuda,Baseline,0,"scalar","split(0,256)+pad(1,48)+pad(0,48)+local(0,16)+unroll(0,3)+local(3,16)+unroll(3,3)+share(6,16)",0.02141,0.01132,1.89,27,0,2,1,yes,1.54
+matmul 256^3,cuda,Default,0,"split(0,256)+local(0,16)+local(2,16)+share(4,16)","split(0,256)+pad(1,48)+pad(0,48)+local(0,16)+unroll(0,3)+local(3,16)+unroll(3,3)+share(6,16)",0.01719,0.01142,1.51,38,0,2,1,yes,2.31
+matmul 1024^3,cuda,Baseline,0,"scalar","split(0,1024)+pad(1,80)+pad(0,80)+local(0,16)+unroll(0,5)+local(3,16)+unroll(3,5)+share(6,16)",1.195,0.2213,5.4,27,0,2,1,yes,1.74
+matmul 1024^3,cuda,Default,0,"split(0,1024)+local(0,16)+unroll(0,4)+local(3,16)+unroll(3,4)+share(6,16)","split(0,1024)+pad(1,80)+pad(0,80)+local(0,16)+unroll(0,5)+local(3,16)+unroll(3,5)+share(6,16)",0.2304,0.2215,1.04,28,0,2,1,yes,1.78
+max rows [4096 x 1024],cuda,Baseline,0,"scalar","group(1,32)+group(1,2)",0.09538,0.009316,10.2,28,0,3,2+,yes,1.09
+max rows [4096 x 1024],cuda,Default,0,"group(1,32)","group(1,32)+group(1,2)",0.01101,0.009323,1.18,24,0,2,1,yes,0.922
+matmul [12 x 256 x 64 x 256],cuda,Baseline,0,"scalar","split(0,65536)+split(1,256)+local(1,16)+unroll(1,8)+local(4,16)+unroll(4,8)+share(7,16)",0.05012,0.01323,3.79,29,0,2,1,yes,1.66
+matmul [12 x 256 x 64 x 256],cuda,Default,0,"split(0,65536)+split(1,256)+local(1,16)+unroll(1,4)+local(4,16)+unroll(4,4)+share(7,16)","split(0,65536)+split(1,256)+local(1,16)+unroll(1,4)+local(4,16)+unroll(4,4)+share(7,16)",0.01336,0.01336,1,28,0,1,0,yes,1.57
+max rows [65536 x 64],cuda,Baseline,0,"scalar","local(0,64)+share(2,32)",0.03782,0.009583,3.95,20,0,2,1,yes,0.885
+max rows [65536 x 64],cuda,Default,0,"group(1,32)","local(0,64)+share(2,32)",0.02757,0.009719,2.84,23,0,2,1,yes,0.972
+sum rows [65536 x 64],cuda,Baseline,0,"scalar","local(0,64)+share(2,32)",0.03773,0.009222,4.09,17,0,2,1,yes,0.813
+sum rows [65536 x 64],cuda,Default,0,"group(1,32)","local(0,64)+share(2,32)",0.01882,0.009997,1.88,23,0,2,1,yes,1.06
+matmul [12 x 128 x 32 x 128],cuda,Baseline,0,"scalar","split(0,16384)+split(1,128)+local(1,16)+unroll(1,4)+local(4,16)+unroll(4,4)+share(7,16)",0.009097,0.004955,1.84,29,0,2,1,yes,1.83
+matmul [12 x 128 x 32 x 128],cuda,Default,0,"scalar","split(0,16384)+split(1,128)+local(1,16)+unroll(1,4)+local(4,16)+unroll(4,4)+share(7,16)",0.009105,0.005047,1.8,29,0,2,1,yes,1.68
+matmul [12 x 128 x 64 x 128],cuda,Baseline,0,"scalar","split(0,16384)+split(1,128)+local(1,16)+unroll(1,4)+local(4,16)+unroll(4,4)+share(7,16)",0.01593,0.006527,2.44,29,0,2,1,yes,1.74
+matmul [12 x 128 x 64 x 128],cuda,Default,0,"scalar","split(0,16384)+split(1,128)+local(1,16)+unroll(1,4)+local(4,16)+unroll(4,4)+share(7,16)",0.01531,0.005322,2.88,29,0,2,1,yes,1.76
+matmul [12 x 256 x 32 x 256],cuda,Baseline,0,"scalar","split(0,65536)+split(1,256)+local(1,16)+unroll(1,4)+local(4,16)+unroll(4,4)+share(7,16)",0.02758,0.009075,3.04,29,0,2,1,yes,1.8
+matmul [12 x 256 x 32 x 256],cuda,Default,0,"split(0,65536)+split(1,256)+local(1,16)+unroll(1,4)+local(4,16)+unroll(4,4)+share(7,16)","split(0,65536)+split(1,256)+local(1,16)+unroll(1,4)+local(4,16)+unroll(4,4)+share(7,16)",0.009189,0.009189,1,28,0,1,0,yes,1.53
+conv2d 8x16x32x32 3x3 to 32,cuda,Baseline,0,"scalar","split(0,900)+unroll(0,4)+split(2,30)+unroll(2,2)",0.03574,0.01934,1.85,44,0,2,2+,yes,1.86
+conv2d 8x16x32x32 3x3 to 32,cuda,Default,0,"split(0,900)+unroll(0,4)+unroll(2,2)","split(0,900)+unroll(0,4)+unroll(2,2)",0.01997,0.01997,1,39,0,1,0,yes,1.68
+QK^T [12 x 512 x 64 x 512],cuda,Baseline,0,"scalar | scalar","scalar | split(0,262144)+split(1,512)+local(1,16)+unroll(1,8)+local(4,16)+unroll(4,8)+share(7,16)",0.2005,0.04504,4.45,29,0,2,1,yes,1.86
+QK^T [12 x 512 x 64 x 512],cuda,Default,0,"split(0,262144)+split(1,512)+local(1,16)+unroll(1,4)+local(4,16)+unroll(4,4)+share(7,16)","split(0,262144)+split(1,512)+local(1,16)+unroll(1,8)+local(4,16)+unroll(4,8)+share(7,16)",0.04398,0.03787,1.16,29,0,2,1,yes,1.86
+perceptron loss [64 x 128 x 256 x 32],cuda,Baseline,0,"scalar | scalar | scalar | scalar | scalar | scalar | scalar | scalar | scalar","split(0,256)+unroll(0,2) | scalar | local(0,64) | scalar | local(0,16) | scalar | local(0,16) | scalar | scalar",0.03122,0.02945,1.06,116,0,1,1,no,10.1
+perceptron loss [64 x 128 x 256 x 32],cuda,Default,0,"scalar | scalar | cuda_tree_row 32 | group(1,32)+group(1,8)","split(0,256)+local(0,16)+local(2,16)+share(4,16) | local(0,16) | cuda_tree_row 32 | group(1,32)+group(1,32)",0.0152,0.01305,1.16,107,0,1,1,no,10.1
