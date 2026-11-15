@@ -8,7 +8,6 @@
 #include "backends/cuda/tune_test.hpp"
 #include "backends/cuda/render.hpp"
 #include "runtime/module_cache.hpp"
-#include "cuda_tune_build.hpp"
 #include <algorithm>
 #include <array>
 #include <bit>
@@ -22,6 +21,7 @@
 #include <variant>
 
 #if INTELLECT_ENABLE_CUDA
+#include "cuda_tune_build.hpp"
 #include <nvrtc.h>
 #endif
 
@@ -120,6 +120,12 @@ void record_module_unload() noexcept { TuneProbeAccess::module(-1); }
 #endif
 
 namespace {
+#if INTELLECT_ENABLE_CUDA
+const std::string &cache_fingerprint() {
+  static const std::string build = std::string(cuda_tune_host_build) + ';' + cuda_tune_sources;
+  return build;
+}
+#endif
 [[noreturn]] void reject(const std::string &s) { throw std::invalid_argument("cuda jit: " + s); }
 [[noreturn]] void fail(const std::string &s) { throw std::runtime_error("cuda jit: " + s); }
 const float *storage(const BufferBinding &b, const std::shared_ptr<const Tensor> &t) {
@@ -422,7 +428,7 @@ void CudaJitKernel::Impl::compile_executable(ContextOperation &op, Executable &e
     int major = 0, minor = 0;
     rtc(nvrtcVersion(&major, &minor), "nvrtcVersion");
     cache_key = cuda_detail::ptx_cache_key(e.kernel.source, compiler_options,
-                                           major, minor, cuda_tune_host_build);
+                                           major, minor, cache_fingerprint());
     cached = module_cache::load(options.compile_cache_directory, cache_key);
   }
   if (initial) {
@@ -696,7 +702,7 @@ CudaJitKernel CudaJitKernel::compile_impl(GeneratedKernel kernel, const CudaJitO
     id.versions = {cuda_detail::cuda_key_serializer_version, cuda_detail::cuda_key_numerical_version,
         cuda_detail::cuda_key_planner_version, cuda_detail::cuda_key_passes_version,
         cuda_detail::cuda_key_codegen_version, cuda_detail::cuda_key_candidates_version,
-        cuda_detail::cuda_key_allocator_version, cuda_tune_host_build};
+        cuda_detail::cuda_key_allocator_version, cache_fingerprint()};
     p->key = access->tuning_key(id);
     if (!p->key) { p->tune.state = CudaTuneState::Skipped; p->tune.reason = "semantic key admission limit"; }
   }
