@@ -286,7 +286,9 @@ arguments. Exporting does not need Dawn or a GPU.
 
 In a page, `loadKernel(name)` from `intellect-webgpu.js` fetches the two
 files, requests a device with the adapter's largest limits, and returns an
-object whose `run({input: Float32Array})` resolves to the output:
+object whose `run({input: Float32Array})` resolves to the output. Each array
+holds exactly its input's element count; `run()` rejects one of another
+length:
 
 ```js
 import { loadKernel } from './intellect-webgpu.js';
