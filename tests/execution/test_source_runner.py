@@ -181,7 +181,13 @@ def main():
         bad_config.write_text("\n".join(lines))
         run("--config", bad_config, program, code=1, error="compiler identity changed")
         program.write_text('int intellect_kernel() { return 0; }\n')
-        run(program, code=1, error="compiler failed")
+        assert "intellect_kernel" in run(program, code=1, error="compiler failed").stderr
+        # Capture must initialize before the file's own static objects.
+        program.write_text('#include "intellect.hpp"\n#include <iostream>\n'
+                           'static JitKernel early = JitKernel::compile(tensor({3}, {1,2,3}) * tensor(2.0f));\n'
+                           'int main() { for (auto v : early.run()) std::cout << v << " "; }\n')
+        run(program, output="2 4 6")
+        assert run("emit", program).stdout.count("// Captured kernel") == 1
 
         fixture = Path(__file__).resolve().parent
         lifecycle = fixture / "source_capture_lifecycle.cpp"
