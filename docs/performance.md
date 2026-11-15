@@ -185,7 +185,7 @@ why a stage has its schedule:
 | `strict 64x64x16 register-tiled matmul reads a transposed operand in place` | the same, with at least 24 tiles of 64x64 outputs |
 | `matmul too small for 4 CPU lanes` | a C or LLVM matmul whose N 8 does not divide, with K below 32 or fewer than 4 outputs |
 | `CPU matmul output block` | a C or LLVM [output block](#cpu-matmul-selection) of 4 to 32 lanes, selected automatically: `unroll(0,N)` |
-| `split CPU sum` | a C or LLVM [split sum](#cpu-split-sums): `group(1,8)` |
+| `split CPU sum` | a C or LLVM [split sum](#cpu-split-sums): `group(1,8)`, `group(1,16)` from 128 terms, `group(1,32)` from 1,024 |
 | `CPU output lanes` | a C or LLVM sum in [output lanes](#cpu-output-lanes): an `unroll` |
 | `WGSL output block` | a WebGPU matmul or sum of a product in [output blocks](webgpu.md#output-blocks): one or two `unroll`s |
 | `CUDA output block` | a CUDA sum of a product in an [output block](#cuda-output-blocks): one or two `unroll`s |
@@ -702,7 +702,7 @@ output; min and max stay scalar:
 
 | # | Condition | Transformations | Measured in |
 |---|---|---|---|
-| 1 | 32 or more terms over trailing axes | `{Group, 1, 8}`; scalar when its terms call a math library function | [CPU split sums](#cpu-split-sums) |
+| 1 | 32 or more terms over trailing axes | `{Group, 1, P}`, P 8, or 16 from 128 terms and 32 from 1,024; scalar when its terms call a math library function | [CPU split sums](#cpu-split-sums) |
 | 2 | 4 or more terms over other axes, and an output axis that 8 or 4 divides along which part of the operand is broadcast | an `Unroll` of 8 lanes, else 4, along the innermost such axis, preferring one whose lanes call no math library function | [CPU output lanes](#cpu-output-lanes) |
 
 "Over trailing axes" means adjacent reduction axes followed only by
@@ -1662,9 +1662,11 @@ A sequential sum waits for each addition before starting the next, and the
 native compiler may not reorder float additions to use vector registers.
 `Default` therefore gives a C or LLVM sum or mean stage of 32 or more
 terms over a run of trailing axes, such as a row sum, the
-[transformation](#loop-transformations) `{TransformKind::Group, 1, 8}`, which
-adds the terms into 8 partial sums and combines them in the fixed order given
-under [reductions](operations.md#reductions). On x86-64, GCC keeps the partial sums in
+[transformation](#loop-transformations) `{TransformKind::Group, 1, P}`, which
+adds the terms into P partial sums and combines them in the fixed order given
+under [reductions](operations.md#reductions): 8, 16 from 128 terms and 32 from
+1,024 (`cpu_split_sum_partials` in `recipe.cpp`, measured
+[below](#how-many-partials)). On x86-64, GCC keeps the partial sums in
 two SSE registers of four floats, and clang in four of two. The split is part of the stage's scalar lowering, so the
 renderers need nothing new, and a split stage still nests its loops and splits
 its outputs across [CPU threads](#cpu-threads). Prologues and epilogues fuse as
@@ -1695,7 +1697,8 @@ nonempty sum or mean, of any length and with or without a fused prologue or
 epilogue: `stage.schedule = group_sum(stage)`, or with another power of two
 from 2 to 64 partial sums, `group_sum(stage, 16)`. Validation rejects partial
 sums on other backends, on min, max and matmul stages, on empty outputs or
-domains, and together with lanes. Only 8 partial sums are measured below.
+domains, and together with lanes. The measurements below are of 8 partial
+sums; [how many partials](#how-many-partials) compares 4 to 64.
 
 ### Split sum measurements
 
@@ -1762,6 +1765,25 @@ A 1024x1024x1024 matmul takes 402 ms in C and 282 ms in LLVM on one core
 ran at 1.0 GFLOP/s, as fast as the `Baseline` loop and 5 times slower than
 block8. PyTorch was not installed on this machine, so there is no comparison
 with it here.
+
+### How many partials
+
+Card #95 timed row sums of 32 to 4,096 terms, at 2^18 and 2^22 elements, in
+4 to 64 partial sums on the same i7-12700, one thread pinned to a
+performance core, GCC 13.3 for C and clang 18.1.3 for LLVM, three passes,
+the median of each case's three. Each grouped variant repeated its own bits
+and stayed within `2 n u sum|x|` of the sequential sum. Against 8 partials,
+the rule above was never more than 1% slower on any of the 23 cases per
+backend, with a geometric mean of 0.925 of 8's time on C and 0.942 on LLVM.
+From 1,024 terms 32 partials took 0.75 to 0.97 of 8's time on C and 0.85 to
+0.96 on LLVM; at 128 to 512 terms 16 took 0.83 to 1.01 and 0.87 to 0.95.
+Below 128 terms GCC ran 16 or more partials slower, up to 2.97 times 8's
+time at 32 terms, so 8 stays there although LLVM ran 43,690 rows of 96
+terms in 0.77 of the time with 16. The schedule search of #93 found the same
+direction on a Ryzen 7 7800X3D, 32 partials at 0.57 of 8 on C and 16 at 0.80
+on LLVM for 4,096 rows of 1,024 terms; no sweep there covers the other row
+lengths. The program, the passes and the scoring are in
+[benchmarks/2026-11-14-cpu-split-sums](https://github.com/KrispWaffle/intellect/tree/main/benchmarks/2026-11-14-cpu-split-sums).
 
 ## CPU output lanes
 

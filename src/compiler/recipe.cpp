@@ -321,6 +321,14 @@ StageSchedule wgsl_reduction(const StagePlan &stage, const Stored &stored, std::
 }
 
 constexpr int cpu_split_sum_min_terms = 32;
+constexpr std::uint64_t cpu_split_sum_16_min_terms = 128;
+constexpr std::uint64_t cpu_split_sum_32_min_terms = 1024;
+
+int cpu_split_sum_partials(std::uint64_t terms) {
+  return terms >= cpu_split_sum_32_min_terms   ? 32
+         : terms >= cpu_split_sum_16_min_terms ? 16
+                                               : cpu_split_sum_lanes;
+}
 constexpr int cpu_output_lanes_min_terms = 4;
 
 std::optional<StageSchedule> cpu_output_lanes(const StagePlan &stage, const Reduction &r,
@@ -356,7 +364,7 @@ StageSchedule cpu_reduction(const StagePlan &stage, const Stored &stored, std::s
       if (calls_math_library(r.node.src[0], stored))
         return scalar(reason, "sequential sum of math library calls");
       reason = "split CPU sum";
-      return group_sum(stage);
+      return group_sum(stage, cpu_split_sum_partials(r.terms));
     }
     if (!r.trailing && r.terms >= cpu_output_lanes_min_terms)
       if (auto lanes = cpu_output_lanes(stage, r, stored)) {

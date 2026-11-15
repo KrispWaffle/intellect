@@ -991,9 +991,10 @@ inline bool automatic_reduction_allowed(const StagePlan &stage, genType backend,
   auto kind = c->reduction.kind;
   const bool cpu = backend == genType::C || backend == genType::LLVM;
   const bool sum = kind == ReduceKind::Sum || kind == ReduceKind::Mean;
-  if (stage.schedule == StageSchedule{ScheduleKind::Scalar, 0,
-                                      {{TransformKind::Group, 1, cpu_split_sum_lanes}}})
-    return cpu && sum;
+  if (cpu)
+    for (int partials : {cpu_split_sum_lanes, 16, 32})
+      if (stage.schedule == StageSchedule{ScheduleKind::Scalar, 0, {{TransformKind::Group, 1, partials}}})
+        return sum;
   if (backend == genType::CUDA && groups_steps(stage.schedule))
     return true;
   if (stage.schedule == cuda_thread_blocks()) {

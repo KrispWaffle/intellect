@@ -2236,7 +2236,8 @@ static void reduction_launch_policy() {
           const StagePlan stage = generate(root, options).plan.stages[0];
           StagePlan scalar = stage;
           scalar.schedule = {};
-          check(stage.schedule == (split && backend != genType::ASM ? group_sum(scalar) : StageSchedule{}),
+          const int partials = terms >= 1024 ? 32 : terms >= 128 ? 16 : cpu_split_sum_lanes;
+          check(stage.schedule == (split && backend != genType::ASM ? group_sum(scalar, partials) : StageSchedule{}),
                 "CPU schedules ignore the CUDA launch and split long C and LLVM sums over "
                 "trailing axes");
         }

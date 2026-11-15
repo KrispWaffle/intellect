@@ -223,7 +223,7 @@ inline HostTensor host_reduce(const HostTensor &a, ReduceKind kind,
     };
     host_each(reduced_shape, combine);
     if (split)
-      acc = host_split_sum(terms);
+      acc = host_split_sum(terms, r >= 1024 ? 32 : r >= 128 ? 16 : 8);
     if (kind == ReduceKind::Mean) {
       volatile float count = static_cast<float>(r);
       acc = acc / count;

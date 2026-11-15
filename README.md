@@ -165,7 +165,7 @@ and softmax in one launch, reduces 32 or more terms with parallel
 [tree kernels](docs/cuda.md#tree-reductions), and runs shorter sums and means
 with few outputs in 32-thread blocks.
 On C and LLVM, `Default` also splits sums and means of 32 or more terms over
-trailing axes into 8 partial sums ([CPU split sums](docs/performance.md#cpu-split-sums)), and computes
+trailing axes into 8 to 32 partial sums ([CPU split sums](docs/performance.md#cpu-split-sums)), and computes
 neighboring outputs of other sums of a broadcast product together in
 [output lanes](docs/performance.md#cpu-output-lanes).
 The trees, row groups and split sums add a sum's terms in another order, so
