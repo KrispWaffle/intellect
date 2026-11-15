@@ -721,7 +721,7 @@ A CUDA reduction:
 | # | Condition | Transformations | Measured in |
 |---|---|---|---|
 | 1 | Over trailing axes, without a fused producer or epilogue: 32 to 256 terms that 32 divides, an output count that 64 divides, and at least 128 outputs per term | the [reduction tile](#explicit-cuda-reduction-schedules), `reduction_tile(stage)` | [The tile against the tree](#the-tile-against-the-tree) |
-| 2 | A nonempty output and 32 or more terms, over trailing axes or with at most 1,024 outputs | a tree: `Group`s of 32 lanes, then of warps, then of blocks, sized as [launch selection](#cuda-reduction-launch-selection) describes | [CUDA reduction launch selection](#cuda-reduction-launch-selection) |
+| 2 | A nonempty output and 32 or more terms, over trailing axes or with at most 1,024 outputs, except a sum or mean over other axes of fewer than 128 terms that rule 3 takes | a tree: `Group`s of 32 lanes, then of warps, then of blocks, sized as [launch selection](#cuda-reduction-launch-selection) describes | [CUDA reduction launch selection](#cuda-reduction-launch-selection) |
 | 3 | A sum or mean with a nonempty output and domain, at most 4,096 outputs and an output count that 32 divides | `{Local, 0, 32}`; scalar when the stage evaluates a fused producer | [CUDA reduction launch selection](#cuda-reduction-launch-selection) |
 | 4 | A sum or mean of a product over other than trailing axes | an [output block](#cuda-output-blocks) of `Unroll`s, if it has 4 or more lanes | [CUDA output blocks](#cuda-output-blocks) |
 
@@ -2196,8 +2196,8 @@ in 256-thread blocks.
 | Reduction | Launch |
 |---|---|
 | Over trailing axes, unfused, 32 to 256 terms that 32 divides, an output count that 64 divides and at least 128 outputs per term | the [reduction tile](#explicit-cuda-reduction-schedules), `CUDA reduction tile`: 64 outputs to a block, chunks of 32 terms, each output added in the scalar order |
-| Any other reduction with a nonempty output and 32 or more terms, over trailing axes or with at most 1,024 outputs | a [tree](#cuda-tree-reductions): `reassociated tree sum` for a sum or mean, `exact tree min/max` for a min or max |
-| Any other sum or mean with a nonempty output and domain, at most 4,096 outputs, and an output count that 32 divides | the scalar path in 32-thread blocks, `local(0,32)` |
+| Any other reduction with a nonempty output and 32 or more terms, over trailing axes or with at most 1,024 outputs, except a sum or mean over other axes of fewer than 128 terms that the next row takes | a [tree](#cuda-tree-reductions): `reassociated tree sum` for a sum or mean, `exact tree min/max` for a min or max |
+| Any other sum or mean with a nonempty output and domain, at most 4,096 outputs, and an output count that 32 divides | the scalar path in 32-thread blocks, `local(0,32)`; over other than trailing axes this takes sums of fewer than 128 terms from the tree, unless they evaluate a fused producer |
 | Everything else | the scalar path in 256-thread blocks |
 
 "Over trailing axes" means adjacent reduction axes followed only by
@@ -2331,9 +2331,23 @@ and such a reduction keeps it. The sweep covered sums and maxima of 32 to
 
 Two of the 70 sums measured against the strict layouts are more than 5% slower
 under this selection than under the layout it replaced: 1,024 sums of 63 and
-of 64 terms over the leading axis take 1.45 as 32-lane trees, against 1.26 and
+of 64 terms over the leading axis took 1.45 as 32-lane trees, against 1.26 and
 1.25 in scalar32 and 1.69 and 1.70 in 256-thread blocks. From 128 terms the
-tree wins there, 1.99 against 2.15.
+tree won there, 1.99 against 2.15.
+
+Card #95 timed `local(0,32)` against the 32-lane tree on an RTX 3060 Ti, for
+sums over axis 0 of 16 to 1,024 terms at 256 to 4,096 outputs, two passes
+that agree within 15%. Below 128 terms the 32-thread blocks took 0.60 to 1.00
+of the tree's time on all 19 sums the tree took, and 0.62 to 0.67 on 1,024
+sums of 63 and 64 terms, so such sums take them again
+(`cuda_strided_tree_min_terms`), unless they evaluate a fused producer,
+which 32-thread blocks leave scalar. From 128 terms the two GPUs disagree:
+the RTX 3060 Ti still ran 512 and 1,024 outputs faster in 32-thread blocks,
+0.54 to 0.96 of the tree's time, and 256 outputs of 256 and 1,024 terms
+slower, 1.19 and 1.52, while the tree led on the RTX 5070; those keep the
+tree. Min and max keep it too: 32-thread blocks are measured only for sums.
+The times are in
+[benchmarks/2026-11-14-cuda-reductions](https://github.com/KrispWaffle/intellect/tree/main/benchmarks/2026-11-14-cuda-reductions).
 
 ## Explicit CUDA reduction schedules
 

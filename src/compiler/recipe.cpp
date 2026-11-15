@@ -180,6 +180,7 @@ StageSchedule cuda_row_group(int columns, std::string &reason) {
 constexpr std::uint64_t cuda_tree_min_terms = 32;
 constexpr std::uint64_t cuda_strided_tree_output_limit = 1024;
 constexpr std::uint64_t cuda_strided_narrow_tree_outputs = 256;
+constexpr std::uint64_t cuda_strided_tree_min_terms = 128;
 constexpr std::uint64_t cuda_sum_block_output_limit = 4096;
 constexpr int cuda_block_min_lanes = 4;
 constexpr std::uint64_t cuda_reduction_tile_max_terms = 256;
@@ -205,7 +206,12 @@ StageSchedule cuda_reduction(const StagePlan &stage, const Stored &stored, std::
     reason = "CUDA reduction tile";
     return reduction_tile(stage);
   }
-  const bool strided = !r.trailing && r.outputs > cuda_strided_tree_output_limit;
+  const bool sum_blocks = r.sums && r.outputs && r.terms &&
+                          r.outputs <= cuda_sum_block_output_limit &&
+                          r.outputs % cuda_sum_block_threads == 0;
+  const bool fused = fused_producer(stage, stored);
+  const bool strided = !r.trailing && (r.outputs > cuda_strided_tree_output_limit ||
+                                       (sum_blocks && !fused && r.terms < cuda_strided_tree_min_terms));
   if (r.outputs && r.terms >= cuda_tree_min_terms && !strided) {
     int threads = 32, blocks = 1;
     const bool narrow = !r.trailing && r.outputs >= cuda_strided_narrow_tree_outputs;
@@ -220,9 +226,8 @@ StageSchedule cuda_reduction(const StagePlan &stage, const Stored &stored, std::
   }
   reason = strided ? "strided reduction keeps coalesced scalar loads"
                    : "reduction below tree threshold";
-  if (r.sums && r.outputs && r.terms && r.outputs <= cuda_sum_block_output_limit &&
-      r.outputs % cuda_sum_block_threads == 0) {
-    if (fused_producer(stage, stored))
+  if (sum_blocks) {
+    if (fused)
       return scalar(reason, "scalar reduction of a fused producer");
     reason += ", in 32-thread blocks";
     return thread_blocks(cuda_sum_block_threads);
