@@ -75,3 +75,24 @@ columns. A left view read in place is slower than its copy on every shape
 here, those of 32 or more rows and columns included, which `Default` has
 read in place since #93. That rests on this GPU alone; `Default` is
 unchanged until another GPU times the same set.
+
+## The 32x32 tile below 24 blocks
+
+The schedule search of #93 found 256^3 faster than on the 16x16 tile `Default`
+picks, in larger tiles (0.65 of its time on the RTX 5070). Where the selected
+rule above still takes the 16x16 tile, at 2^24 products and fewer than 24
+blocks, with M and N of 32 or more, `shared_tile(stage, 2)`, the 32x32 tile,
+ran faster on every shape both GPUs timed (`tile-rule.txt`, last lines):
+
+| GPU | Shapes | 32x32 / 16x16 | Median |
+|---|---:|---|---:|
+| RTX 3060 Ti | 16 | 0.56 to 0.81 | 0.62 |
+| RTX 5070 (shared sweep) | 5 | 0.72 to 0.83 | 0.74 |
+
+So `Default` takes the 32x32 tile there. A matmul that reads a view in place
+keeps the 16x16 tile: no sweep has timed the 32x32 tile over a view. The
+64x64 tile also beat the 16x16 one at 16 to 20 blocks on the RTX 3060 Ti
+(0.57 to 0.78), but lost by up to 1.89 at 16 blocks on the RTX 5070, and the
+128x128 tile, `shared128`, against the 64x64 tile picked from 24 blocks, ran
+a median 1.08 of its time on the RTX 3060 Ti and faster only on outputs of
+about 1,024 by 1,024 (0.80 to 0.93).

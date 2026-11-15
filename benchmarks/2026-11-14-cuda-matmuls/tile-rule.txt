@@ -118,3 +118,7 @@ Every shape "the 64x64 tile from 24 blocks at any size" decides differently from
 319x256x319 (25 blocks, 2^24.6) shared16 -> shared64 | RTX 3060 Ti: scalar 0.06343 shared16 0.04590 shared64 0.02299 -> 0.50 | RTX 5070 sweep 1: scalar 0.03003 shared16 0.02233 shared64 0.01433 -> 0.64
 300x300x300 (25 blocks, 2^24.7) shared16 -> shared64 | RTX 3060 Ti: scalar 0.07316 shared16 0.04900 shared64 0.02536 -> 0.52 | RTX 5070 sweep 1: scalar 0.03130 shared16 0.02346 shared64 0.01557 -> 0.66
 300x3000x300 (25 blocks, 2^28.0) shared16 -> shared64 | RTX 3060 Ti: scalar 0.74782 shared16 0.48609 shared64 0.27470 -> 0.57 | RTX 5070 sweep 1: scalar 0.34744 shared16 0.22563 shared64 0.14518 -> 0.64
+
+The 32x32 tile where the selected rule takes the 16x16 one, M and N of 32 or more (shared32 / shared16):
+  RTX 3060 Ti: 16 shapes, 0.56 at 273x256x256 to 0.81 at 2x65x784x256, median 0.62
+  RTX 5070 sweep 2: 5 shapes, 0.72 at 256x256x256 to 0.83 at 2x64x784x256, median 0.74

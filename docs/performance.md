@@ -28,7 +28,7 @@ download their output on every run. The explicit synchronous resident API does
 not change that host behavior.
 
 FMA and Tensor Cores are outside this work. `Default` picks matmul tiles of
-16x16 and 64x64 outputs and the [reduction tile](#explicit-cuda-reduction-schedules)
+16x16, 32x32 and 64x64 outputs and the [reduction tile](#explicit-cuda-reduction-schedules)
 of 64 outputs by 32 terms; other tiles are explicit plans or
 [seeds of the search](#moves). Reassociated reductions exist only as CUDA
 tree sum/mean stages, the sums of CUDA row groups, CPU split sums and WebGPU
@@ -180,6 +180,7 @@ why a stage has its schedule:
 | `matmul below measured tile threshold` | a CUDA matmul of fewer than 2^24 products and fewer than 24 tiles of 64x64 outputs, or of fewer than 16 output rows or columns |
 | `strict 16x16x16 matmul` | tiled automatically: [`shared_tile(stage, 1)`](#blocks-and-shared-tiles) |
 | `strict 64x64x16 register-tiled matmul` | tiled automatically, with at least 24 tiles of 64x64 outputs across all batches: `shared_tile(stage, 4)` |
+| `strict 32x32x16 register-tiled matmul` | tiled automatically, with fewer, M and N of 32 or more and no operand read in place through a view: `shared_tile(stage, 2)` |
 | `matmul whose padded tiles exceed the int index range` | a matmul above its tile threshold whose output, padded to whole 16x16 tiles, has more than 2^31 - 1 positions; scalar |
 | `strict 16x16x16 matmul reads a transposed operand in place` | ordinary 2D with M, N >= 32, tiled to read a transpose in place |
 | `strict 64x64x16 register-tiled matmul reads a transposed operand in place` | the same, with at least 24 tiles of 64x64 outputs |
@@ -735,7 +736,9 @@ A CUDA matmul:
 A tile is `shared_tile(stage, 4)`, the 64x64 register tile, where the output
 has 24 or more of its blocks, `batches * ceil(M / 64) * ceil(N / 64)`, and its
 padding to whole 64x64 tiles has at most 2^31 - 1 positions; it is
-`shared_tile(stage, 1)`, the 16x16 tile, elsewhere. A matmul whose padding to
+`shared_tile(stage, 2)`, the 32x32 tile, elsewhere where M and N are 32 or
+more and no operand is read in place through a view, and `shared_tile(stage, 1)`,
+the 16x16 tile, otherwise. A matmul whose padding to
 whole 16x16 tiles would have more positions than that stays scalar.
 
 A WebGPU reduction:
@@ -1216,8 +1219,10 @@ the transformations take a median 0.83 of the 64x64 tile's time and 1.00 of
 the 16x16 tile's.
 
 A tiled matmul uses the 64x64x16 register tile when its output covers at least
-24 tiles of 64x64 (`cuda_register_tile_min_blocks`), counting every batch,
-and the 16x16x16 tile otherwise. Each of the 64x64 tile's 256 threads keeps a 4x4 block of outputs in
+24 tiles of 64x64 (`cuda_register_tile_min_blocks`), counting every batch;
+below that, the 32x32x16 tile where M and N are 32 or more
+(`cuda_wide_tile_min_extent`) and it reads no view in place, and the
+16x16x16 tile otherwise ([the 32x32 tile](#the-tile-size-threshold), card #95). Each of the 64x64 tile's 256 threads keeps a 4x4 block of outputs in
 registers, so one shared-memory read feeds four products. On an RTX 5070
 (48 SMs, NVRTC 13.3) it measured, against the 16x16 tile in GPU-event medians:
 
@@ -1277,11 +1282,11 @@ device over alternating input sets.
 
 A batched matmul, such as the `[heads, T, d]` products in
 `nn::MultiheadAttention`, tiles from batches*M*N*K >= 2^24
-(`cuda_tile_min_products`) with at least 16 output rows and columns.
-There is no minimum K: attention's `QK^T` has K equal to the head width. The
-64x64 tile's block count includes the batches, so 2x64x784x256, with 8 blocks,
-takes the 16x16 tile. A sweep of 283 batched shapes on an RTX 5070, run twice,
-set the threshold. Each sample alternates two input sets and compares every tiled
+(`cuda_tile_min_products`), or from 24 blocks of the 64x64 tile, with at
+least 16 output rows and columns. There is no minimum K: attention's `QK^T`
+has K equal to the head width. The 64x64 tile's block count includes the
+batches, so 2x64x784x256, with 8 blocks, takes the 32x32 tile. A sweep of 283
+batched shapes on an RTX 5070, run twice, set the 2^24 threshold. Each sample alternates two input sets and compares every tiled
 output bit for bit with the scalar result for its set. The shapes below are
 batches x M x K x N, with GPU-event times in ms, the mean of the two runs'
 medians. The sweep program, its data and `analyze.py`, which counts for a
@@ -1289,7 +1294,7 @@ candidate rule the tiled shapes slower than scalar in any run and in every run,
 are in
 [benchmarks/2026-11-09-batched-tiles](https://github.com/KrispWaffle/intellect/tree/main/benchmarks/2026-11-09-batched-tiles).
 
-| Shape | Products / 2^24 | Default | Scalar | 16x16 tile | 64x64 tile |
+| Shape | Products / 2^24 | `Default` when measured | Scalar | 16x16 tile | 64x64 tile |
 |---|---:|---|---:|---:|---:|
 | 12x512x64x512 (`QK^T`) | 12 | 64x64 tile | 0.2239 | 0.1748 | 0.0555 |
 | 12x512x512x64 (PV) | 12 | 64x64 tile | 0.2172 | 0.1667 | 0.0561 |
@@ -1379,7 +1384,14 @@ batches below 2^24 that stayed scalar, such as 12x128x64x128 at 0.40 and
 which move from the 16x16 to the 64x64 tile, at 0.50 to 0.65 and 0.64 to
 0.80. From 16 blocks the 64x64 tile lost, by 1.36 and 1.89 at 4x65x97x81,
 and #93's rule of 32 blocks below 2^24 changes fewer shapes for the same
-gains, so `Default` takes 24 (`cuda_register_tile_min_blocks`). Twelve of the
+gains, so `Default` takes 24 (`cuda_register_tile_min_blocks`). Where it
+still took the 16x16 tile, at 2^24 products and fewer than 24 blocks with M
+and N of 32 or more, the 32x32 tile, `shared_tile(stage, 2)`, ran 0.56 to
+0.81 of its time on the 16 such shapes of the RTX 3060 Ti sweep and 0.72 to
+0.83 on the 5 the RTX 5070 shared sweep timed, among them 256^3, which the
+schedule search of #93 found faster in larger tiles; `Default` takes it
+there, and keeps the 16x16 tile over a view read in place, which no sweep
+timed in the 32x32 tile. Twelve of the
 changed shapes have no 64x64 time on the RTX 5070, among them 8x65x97x81,
 which took 0.93 of the scalar stage's time on the RTX 3060 Ti. The sweep and
 the scoring are in

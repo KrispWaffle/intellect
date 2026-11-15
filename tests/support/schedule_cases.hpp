@@ -662,7 +662,7 @@ inline int cuda_tile_of(const StagePlan &stage) {
     return 0;
   StagePlan scalar = stage;
   scalar.schedule = {};
-  for (int lanes : {1, 4}) {
+  for (int lanes : {1, 2, 4}) {
     try {
       if (stage.schedule == shared_tile(scalar, lanes))
         return 16 * lanes;

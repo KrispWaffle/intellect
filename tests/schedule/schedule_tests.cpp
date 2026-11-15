@@ -114,16 +114,17 @@ static void structure() {
         "measured large matmul selects tiled CUDA");
   const char *tile64 = "split(0,256)+local(0,16)+unroll(0,4)+local(3,16)+unroll(3,4)+share(6,16)";
   const char *tile16 = "split(0,256)+local(0,16)+local(2,16)+share(4,16)";
+  const char *tile32 = "split(0,256)+local(0,16)+unroll(0,2)+local(3,16)+unroll(3,2)+share(6,16)";
   for (auto [m, k, n, transposed, tile, schedule] :
        std::vector<std::tuple<int, int, int, bool, int, const char *>>{
            {512, 1024, 256, false, 64, tile64}, {384, 2048, 256, false, 64, tile64},
-           {320, 2048, 256, false, 16, tile16}, {256, 2048, 256, false, 16, tile16},
+           {320, 2048, 256, false, 32, tile32}, {256, 2048, 256, false, 32, tile32},
            {512, 64, 256, true, 64, tile64}, {384, 64, 256, true, 64, tile64},
            {320, 64, 256, true, 16, tile16},
            {300, 17, 300, false, 64,
             "split(0,300)+pad(1,64)+pad(0,64)+local(0,16)+unroll(0,4)+local(3,16)+unroll(3,4)+share(6,16)"},
            {256, 200, 320, false, 0, "scalar"},
-           {256, 256, 256, false, 16, tile16}, {256, 255, 256, false, 0, "scalar"},
+           {256, 256, 256, false, 32, tile32}, {256, 255, 256, false, 0, "scalar"},
            {4096, 64, 4096, false, 64,
             "split(0,4096)+local(0,16)+unroll(0,4)+local(3,16)+unroll(3,4)+share(6,16)"},
            {1000, 64, 1000, false, 64,
@@ -148,8 +149,9 @@ static void structure() {
     check(cuda_tile_of(plan.stages.back()) == tile && schedule_text(s) == schedule,
           name + " selects the " + (tile ? std::to_string(tile) + " tile" : "scalar schedule") + ": " +
               schedule_text(s));
-    check(tile ? plan.stages.back().reason.starts_with(tile == 64 ? "strict 64x64x16 register-tiled matmul"
-                                                                  : "strict 16x16x16 matmul")
+    check(tile ? plan.stages.back().reason.starts_with(tile == 64   ? "strict 64x64x16 register-tiled matmul"
+                                                                  : tile == 32 ? "strict 32x32x16 register-tiled matmul"
+                                                                               : "strict 16x16x16 matmul")
                : plan.stages.back().reason == "matmul below measured tile threshold",
           name + " tile reason");
     check(plan.stages.size() == (transposed && !tile ? 2u : 1u), name + " stage count");
@@ -161,7 +163,8 @@ static void structure() {
            {{4, 256, 64}, {4, 64, 256}, 64, batched64}, {{4, 256, 63}, {4, 63, 256}, 64, batched64},
            {{12, 128, 32}, {12, 32, 128}, 64,
             "split(0,16384)+split(1,128)+local(1,16)+unroll(1,4)+local(4,16)+unroll(4,4)+share(7,16)"}, {{5, 128, 32}, {5, 32, 128}, 0},
-           {{2, 64, 784}, {2, 784, 256}, 16, "split(0,16384)+split(1,256)+local(1,16)+local(3,16)+share(5,16)"},
+           {{2, 64, 784}, {2, 784, 256}, 32,
+            "split(0,16384)+split(1,256)+local(1,16)+unroll(1,2)+local(4,16)+unroll(4,2)+share(7,16)"},
            {{4, 128, 64}, {4, 64, 128}, 0},
            {{1024, 16, 64}, {1024, 64, 16}, 64,
             "split(0,256)+split(1,16)+pad(2,64)+pad(1,64)+local(1,16)+unroll(1,4)+local(3,16)+unroll(3,4)+share(5,16)"},
@@ -170,11 +173,12 @@ static void structure() {
            {{256, 64}, {8, 64, 256}, 64, batched64},
            {{2, 1, 128, 256}, {3, 256, 128}, 64,
             "split(0,16384)+split(1,128)+local(1,16)+unroll(1,4)+local(4,16)+unroll(4,4)+share(7,16)"},
-           {{2, 1, 64, 1024}, {3, 1024, 64}, 16, "split(0,4096)+split(1,64)+local(1,16)+local(3,16)+share(5,16)"},
+           {{2, 1, 64, 1024}, {3, 1024, 64}, 32,
+            "split(0,4096)+split(1,64)+local(1,16)+unroll(1,2)+local(4,16)+unroll(4,2)+share(7,16)"},
            {{12, 500, 64}, {12, 64, 500}, 64,
             "split(0,250000)+split(1,500)+pad(2,64)+pad(1,64)+local(1,16)+unroll(1,4)+local(4,16)+unroll(4,4)+share(7,16)"},
-           {{2, 65, 784}, {2, 784, 250}, 16,
-            "split(0,16250)+split(1,250)+pad(2,16)+pad(1,16)+local(1,16)+local(3,16)+share(5,16)"},
+           {{2, 65, 784}, {2, 784, 250}, 32,
+            "split(0,16250)+split(1,250)+pad(2,32)+pad(1,32)+local(1,16)+unroll(1,2)+local(4,16)+unroll(4,2)+share(7,16)"},
            {{1024, 1, 16, 64}, {1, 512, 64, 16}, 16, "split(0,256)+split(1,16)+local(1,16)+local(2,16)+share(3,16)"}}) {
     auto x = std::make_shared<Tensor>(as, std::vector<float>(checked_numel(as)));
     auto y = std::make_shared<Tensor>(bs, std::vector<float>(checked_numel(bs)));
@@ -191,8 +195,9 @@ static void structure() {
     check(plan.stages.size() == 1 && cuda_tile_of(stage) == tile && schedule_text(stage.schedule) == schedule,
           name + " selects the " + (tile ? std::to_string(tile) + " tile" : "scalar schedule") + ": " +
               schedule_text(stage.schedule));
-    check(tile ? stage.reason.starts_with(tile == 64 ? "strict 64x64x16 register-tiled matmul"
-                                                    : "strict 16x16x16 matmul")
+    check(tile ? stage.reason.starts_with(tile == 64   ? "strict 64x64x16 register-tiled matmul"
+                                                    : tile == 32 ? "strict 32x32x16 register-tiled matmul"
+                                                                 : "strict 16x16x16 matmul")
                : stage.reason == "matmul below measured tile threshold",
           name + " batched reason");
     check(plan_stages(product, genType::CUDA, ScheduleMode::Baseline).stages.back().schedule.kind ==

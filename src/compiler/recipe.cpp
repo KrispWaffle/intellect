@@ -275,6 +275,7 @@ constexpr std::uint64_t cuda_tile_min_products = std::uint64_t(1) << 24;
 constexpr std::uint64_t cuda_tile_min_extent = 16;
 constexpr std::uint64_t cuda_transposed_tile_min_extent = 32;
 constexpr std::uint64_t cuda_register_tile_min_blocks = 24;
+constexpr std::uint64_t cuda_wide_tile_min_extent = 32;
 
 StageSchedule cuda_matmul(const StagePlan &stage, const Stored &stored, std::string &reason) {
   if (const char *why = no_matmul_nest(stage))
@@ -287,17 +288,23 @@ StageSchedule cuda_matmul(const StagePlan &stage, const Stored &stored, std::str
            static_cast<std::uint64_t>(std::numeric_limits<int>::max());
   };
   const bool register_tile = blocks >= cuda_register_tile_min_blocks && fits(64);
+  const bool in_place = reads_transposed_view(*stage.compute, stored);
   const char *suffix = "";
-  if (!mm.batched && reads_transposed_view(*stage.compute, stored) &&
+  if (!mm.batched && in_place &&
       mm.m >= cuda_transposed_tile_min_extent && mm.n >= cuda_transposed_tile_min_extent)
     suffix = " reads a transposed operand in place";
   else if (mm.m < cuda_tile_min_extent || mm.n < cuda_tile_min_extent ||
            (mm.batches * mm.m * mm.n * mm.k < cuda_tile_min_products && !register_tile))
     return scalar(reason, "matmul below measured tile threshold");
-  const std::uint64_t tile = register_tile ? 64 : 16;
+  // No sweep has timed the 32x32 tile over a view read in place.
+  const bool wide_tile = !in_place && mm.m >= cuda_wide_tile_min_extent &&
+                         mm.n >= cuda_wide_tile_min_extent && fits(32);
+  const std::uint64_t tile = register_tile ? 64 : wide_tile ? 32 : 16;
   if (!fits(tile))
     return scalar(reason, "matmul whose padded tiles exceed the int index range");
-  reason = (tile == 64 ? "strict 64x64x16 register-tiled matmul" : "strict 16x16x16 matmul") +
+  reason = (tile == 64   ? "strict 64x64x16 register-tiled matmul"
+            : tile == 32 ? "strict 32x32x16 register-tiled matmul"
+                         : "strict 16x16x16 matmul") +
            std::string(suffix);
   return shared_tile(stage, static_cast<int>(tile / 16));
 }

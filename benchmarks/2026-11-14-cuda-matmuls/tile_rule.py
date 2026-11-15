@@ -124,3 +124,33 @@ def listing(label):
 
 listing("and below 2^24 the 64x64 tile from 24 blocks")
 listing("the 64x64 tile from 24 blocks at any size")
+
+
+def wide_tiles(path_groups):
+    """The 32x32 tile (shared32) against the 16x16 tile where the selected
+    rule takes the 16x16 one with M and N of 32 or more, on the sweeps that
+    timed shared32."""
+    print("\nThe 32x32 tile where the selected rule takes the 16x16 one, M and N of 32 or more (shared32 / shared16):")
+    rule = RULES["the 64x64 tile from 24 blocks at any size"]
+    for sweep, paths in path_groups:
+        rows = defaultdict(list)
+        for path in paths:
+            with open(path, newline="") as f:
+                for r in csv.DictReader(f):
+                    if "shared32_ms" in r:
+                        rows[(r["family"].endswith("2d"), int(r["b"]), int(r["m"]), int(r["k"]), int(r["n"]))].append(r)
+        ratios = []
+        for key, rs in rows.items():
+            if len(rs) != len(paths) or rule(key) != "shared16" or key[2] < 32 or key[4] < 32:
+                continue
+            wide = statistics.mean(float(r["shared32_ms"]) for r in rs)
+            narrow = statistics.mean(float(r["shared16_ms"]) for r in rs)
+            if not math.isnan(wide) and not math.isnan(narrow):
+                ratios.append((wide / narrow, key))
+        ratios.sort()
+        if ratios:
+            print(f"  {sweep}: {len(ratios)} shapes, {ratios[0][0]:.2f} at {name(ratios[0][1])} to "
+                  f"{ratios[-1][0]:.2f} at {name(ratios[-1][1])}, median {statistics.median(r for r, _ in ratios):.2f}")
+
+
+wide_tiles([(n, p) for n, p in zip(names, groups)])
