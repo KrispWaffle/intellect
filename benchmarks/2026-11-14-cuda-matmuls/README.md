@@ -96,3 +96,36 @@ keeps the 16x16 tile: no sweep has timed the 32x32 tile over a view. The
 128x128 tile, `shared128`, against the 64x64 tile picked from 24 blocks, ran
 a median 1.08 of its time on the RTX 3060 Ti and faster only on outputs of
 about 1,024 by 1,024 (0.80 to 0.93).
+
+## The same sweep on the RTX 5070
+
+Run on 2026-11-15 to check the rules above on the GPU they did not come
+from: RTX 5070 (driver 595.99.02, NVRTC 12.8), Ryzen 7 7800X3D, Linux 7.0, a
+Release build with GCC 15.2 at `3ca1ea6`. Two passes, fixed beforehand, the
+same program and locks (`rtx5070-pass{1,2}-*.csv`, `*.log`, `passes.log`).
+
+```sh
+INTELLECT=../../build/release/intellect ./run_passes.sh rtx5070-pass1 rtx5070-pass2
+python3 selected_rule.py rtx5070-pass1-plain.csv rtx5070-pass2-plain.csv
+python3 transposed.py rtx5070-pass1-transposed.csv rtx5070-pass2-transposed.csv
+```
+
+Every tile is timed on all 426 plain shapes, so the twelve shapes listed
+above now have a 64x64 time on this GPU. `selected_rule.py` scores the rule
+`cuda_matmul` has after card #95 (the 64x64 tile from 24 blocks at any size,
+the 32x32 tile below that where M and N are 32 or more) against the rule
+before it (`rtx5070-selected-rule.txt`):
+
+| | Shapes changed | Selected / before, geometric mean | Range |
+|---|---:|---:|---|
+| RTX 5070 | 63 | 0.635 | 0.33 to 1.12 |
+| RTX 3060 Ti (`pass{1,2}-plain.csv`) | 63 | 0.570 | 0.36 to 0.93 |
+
+On the RTX 5070 one shape is more than 3% slower: 8x65x97x81 at 1.12, where
+the scalar stage takes 5.57 us, the 64x64 tile 6.23 us and the 32x32 tile
+4.86 us. 4x90x33x150 is at 1.02 and 16x65x97x81 at 1.01.
+
+The transposed rows agree with the RTX 3060 Ti (`rtx5070-transposed.txt`):
+a right operand read in place took 0.54 to 1.00 of copying it and tiling the
+copy, and a left operand read in place 1.08 to 1.71, median 1.17 where M and
+N are 32 or more.

@@ -1,2 +1,4 @@
 pass1: exit 0 rows 638 load 1.69 1.83 1.71
 pass2: exit 0 rows 638 load 1.80 1.61 1.45
+rtx5070-pass1: exit 0 rows 638 load 1.26 1.93 1.96
+rtx5070-pass2: exit 0 rows 638 load 1.36 1.80 1.89

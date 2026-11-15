@@ -57,3 +57,20 @@ it in the same register. 4,096 rows of 1,024 terms, 16 MiB, fit the
 i7-12700's 25 MiB L3 and ran at 46 GB/s with 8 partials, about two floats a
 cycle at 4.9 GHz, which is two dependent chains of 4-wide adds at a few
 cycles each; 32 partials ran the same rows in 0.86 of that time.
+
+## The same sweep on the Ryzen 7 7800X3D
+
+Run on 2026-11-15: Ryzen 7 7800X3D, Linux 7.0, a Release build at `3ca1ea6`,
+GCC 15.2 compiling C kernels and clang 21.1.8 compiling LLVM kernels, two
+passes (`ryzen-pass{1,2}.csv`, `ryzen-analysis.txt`). Another agent was
+working on the machine, so `analyze.py` counted 25 of the 41 cases.
+
+```sh
+INTELLECT=../../build/release/intellect ./run_passes.sh ryzen-pass1 ryzen-pass2
+python3 analyze.py ryzen-pass1.csv ryzen-pass2.csv
+```
+
+The selected rule, 16 partials from 128 terms and 32 from 1,024, took a
+geometric mean of 0.882 of 8 partials' time on the 12 C cases and was never
+slower than 8. On the 13 LLVM cases it took 0.958, at worst 1.02 at 256 sums
+of 1,024 terms.

@@ -1,0 +1,69 @@
+426 shapes in all 2 passes; 63 change their pick
+selected / before: geometric mean 0.635, 0.33 to 1.12, more than 3% slower on 1
+  scalar -> shared64: 41 shapes, geometric mean 0.593, at most 1.12
+  shared16 -> shared32: 16 shapes, geometric mean 0.729, at most 0.84
+  shared16 -> shared64: 6 shapes, geometric mean 0.706, at most 0.81
+
+0.33 12x128x64x128 scalar -> shared64
+0.37 12x128x32x128 scalar -> shared64
+0.42 8x300x17x300 scalar -> shared64
+0.43 12x200x32x200 scalar -> shared64
+0.44 8x127x127x127 scalar -> shared64
+0.45 4x300x32x300 scalar -> shared64
+0.45 16x64x64x128 scalar -> shared64
+0.45 4x256x32x256 scalar -> shared64
+0.45 16x128x32x128 scalar -> shared64
+0.46 8x128x64x128 scalar -> shared64
+0.47 12x200x200x32 scalar -> shared64
+0.47 12x100x64x100 scalar -> shared64
+0.48 8x129x65x127 scalar -> shared64
+0.49 16x128x128x32 scalar -> shared64
+0.50 8x128x32x128 scalar -> shared64
+0.52 4x300x17x300 scalar -> shared64
+0.54 12x100x32x100 scalar -> shared64
+0.55 16x90x33x150 scalar -> shared64
+0.55 12x128x128x64 scalar -> shared64
+0.56 16x100x100x100 scalar -> shared64
+0.57 16x63x127x95 scalar -> shared64
+0.57 4x200x64x200 scalar -> shared64
+0.59 12x64x64x128 scalar -> shared64
+0.59 16x96x96x96 scalar -> shared64
+0.61 4x300x300x64 shared16 -> shared32
+0.62 12x100x100x64 scalar -> shared64
+0.65 1x319x256x319 shared16 -> shared64
+0.65 1x300x3000x300 shared16 -> shared64
+0.65 1x319x256x256 shared16 -> shared32
+0.66 16x32x32x128 scalar -> shared64
+0.66 1x300x300x300 shared16 -> shared64
+0.67 1x256x256x319 shared16 -> shared32
+0.67 4x200x32x200 scalar -> shared64
+0.68 12x128x128x32 scalar -> shared64
+0.69 2x65x784x256 shared16 -> shared32
+0.71 8x96x96x96 scalar -> shared64
+0.73 2x300x17x300 scalar -> shared64
+0.73 1x256x256x256 shared16 -> shared32
+0.73 1x256x256x256 shared16 -> shared32
+0.73 4x64x784x256 shared16 -> shared32
+0.74 1x256x256x264 shared16 -> shared32
+0.74 1x264x256x264 shared16 -> shared64
+0.74 16x50x200x70 scalar -> shared64
+0.74 4x256x256x64 shared16 -> shared32
+0.74 1x264x256x256 shared16 -> shared32
+0.74 1x257x256x256 shared16 -> shared32
+0.74 1x273x256x256 shared16 -> shared32
+0.75 8x127x129x65 scalar -> shared64
+0.75 1x256x256x257 shared16 -> shared32
+0.75 1x257x256x257 shared16 -> shared64
+0.76 1x256x256x273 shared16 -> shared32
+0.78 12x100x100x32 scalar -> shared64
+0.81 1x273x256x273 shared16 -> shared64
+0.82 1x300x17x300 scalar -> shared64
+0.83 1x300x17x300 scalar -> shared64
+0.83 4x127x65x129 scalar -> shared64
+0.84 2x64x784x256 shared16 -> shared32
+0.84 4x129x65x127 scalar -> shared64
+0.84 2x64x784x250 shared16 -> shared32
+0.86 12x32x32x128 scalar -> shared64
+1.01 16x65x97x81 scalar -> shared64
+1.02 4x90x33x150 scalar -> shared64
+1.12 8x65x97x81 scalar -> shared64

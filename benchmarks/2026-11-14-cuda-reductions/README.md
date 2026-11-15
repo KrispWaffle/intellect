@@ -82,3 +82,18 @@ won at 512 and 1,024 outputs (0.54 to 0.96) but lost at 256 outputs of 256
 and 1,024 terms (1.19 and 1.52); the RTX 5070's sweep
 (`../2026-11-12-cuda-strict-sums`) had the tree ahead from 128 terms, 1.99
 against 2.15 at 1,024 outputs, and at 1,024 terms by 1.3 to 1.8 times.
+
+## The strided rows on the RTX 5070
+
+Run on 2026-11-15: RTX 5070 (driver 595.99.02, NVRTC 12.8), Ryzen 7 7800X3D,
+a Release build with GCC 15.2 at `3ca1ea6`, two passes of the `strided` set
+(`rtx5070-strided{1,2}.csv`, `rtx5070-strided.txt`).
+
+```sh
+INTELLECT=../../build/release/intellect SWEEP_ARGS="--set strided" ./run_passes.sh rtx5070-strided1 rtx5070-strided2
+```
+
+Below 128 terms the 32-thread blocks took 0.74 to 1.03 of the tree's time on
+the sums `Default` planned as a tree, 0.84 and 0.85 at 1,024 sums of 64 and
+63 terms. From 128 terms the tree was ahead on every one, by 1.09 to 3.30.
+So the 128-term bound of the rule holds on both GPUs.
