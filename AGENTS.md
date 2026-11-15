@@ -1,7 +1,8 @@
 # Working on intellect
 
-intellect is a C++20 tensor compiler with native execution, optional CUDA,
-reverse-mode gradients, and C, LLVM IR, x86-64 assembly, and CUDA source generation.
+intellect is a C++20 tensor compiler with native execution, optional CUDA and
+WebGPU, reverse-mode gradients, and C, LLVM IR, x86-64 assembly, CUDA, and WGSL
+source generation.
 
 ## Engineering defaults
 
@@ -50,7 +51,8 @@ developer's explicit instructions and preferences take precedence over them.
   the moves a schedule search may take from a schedule (`moves`),
   linearization, and source generation (`kernel`).
 - `src/render/`: C, LLVM IR, and assembly renderers; `src/backends/cuda/`:
-  CUDA rendering, runtime, device memory, and tuning.
+  CUDA rendering, runtime, device memory, and tuning; `src/backends/webgpu/`:
+  WGSL rendering, the Dawn runtime, and browser export.
 - `src/runtime/`: native JIT, device-first execution, traced function replay,
   multi-output program execution, and the measured schedule search
   (`schedule_search`). `capture_hooks.hpp` declares the hooks the library
@@ -89,9 +91,9 @@ ctest --preset debug --parallel 4
 - Run the full suite once per pull request, on its final head. Don't run it for
   a baseline on main, for each commit, or again after a rebase or review fix
   that the affected labels cover. In a stack, run it on the top branch only.
-- Run `hardware` tests only when the change touches a CUDA path, and in the
-  final full run. Run one GPU job at a time on a machine: the GPU lock holds
-  within one `ctest` run, so two worktrees running these tests at once slow
+- Run `hardware` tests only when the change touches a CUDA or WebGPU path, and
+  in the final full run. Run one GPU job at a time on a machine: the GPU lock
+  holds within one `ctest` run, so two worktrees running these tests at once slow
   each other and can hit the test timeouts.
 - Benchmark only while nothing else is building, testing, or using the GPU on
   the machine, and fix the number of rounds before starting. If the machine
@@ -117,8 +119,9 @@ ctest --preset debug --parallel 4
   Consult [docs/api.md](docs/api.md) before changing bindings or ownership.
 - Preserve documented empty-tensor behavior.
 - Source-only `generate()` must work without a runtime compiler, LLVM libraries,
-  CUDA toolkit, or GPU. CUDA execution is opt-in, and an explicit CUDA request
-  must not silently fall back to CPU. See [docs/cuda.md](docs/cuda.md).
+  CUDA toolkit, Dawn, or GPU. CUDA and WebGPU execution are opt-in, and an
+  explicit CUDA or WebGPU request must not silently fall back to CPU. See
+  [docs/cuda.md](docs/cuda.md) and [docs/webgpu.md](docs/webgpu.md).
 - CUDA source tests run without CUDA enabled. NVRTC compilation tests and GPU
   tests have different prerequisites. Exit code 77 is reserved for unavailable
   prerequisites; compilation errors and incorrect numerical results must fail.
@@ -138,7 +141,7 @@ nothing fails when the rule is skipped.
 
 | Rule | Enforced by | Past mistakes |
 | --- | --- | --- |
-| A benchmark or example correctness check must fail when the path it checks is skipped or writes nothing. Count coverage against an independent inventory, not a self-reported total. Give each path its own output and poison it before each checked call. | Validator rejection cases in `tests/examples/test_cuda_bench.py`; `execution.source_runner` rejects unwritten finite and NaN benchmark repeats; `jit` rejects a no-op kernel through `run_poisoned` (`tests/support/poison.hpp`); `schedule.search.native` and `schedule.search.cuda` reject a searched plan that writes nothing or another result; `tools.runner` rejects a driver that passes fewer checks than `unit` generated; `intellect_add_test` rejects `PASS_REGULAR_EXPRESSION`, which ignores the exit code, and `EXPECT_OUTPUT` requires exit 0 and the output (`tools.cmake_helpers`). New rules: review only, so add a rejection case with each one. | `25a5e55`, `78b31ea`, `a232023` |
+| A benchmark or example correctness check must fail when the path it checks is skipped or writes nothing. Count coverage against an independent inventory, not a self-reported total. Give each path its own output and poison it before each checked call. | Validator rejection cases in `tests/examples/test_cuda_bench.py`; `execution.source_runner` rejects unwritten finite and NaN benchmark repeats; `jit` rejects a no-op kernel through `run_poisoned` (`tests/support/poison.hpp`); `schedule.search.native` and `schedule.search.cuda` reject a searched plan that writes nothing or another result; `tools.runner` rejects a driver that passes fewer checks than `unit` generated, and a backend group compiled without the JIT's `-ffp-contract=off`; `run_ci_group.py --check` rejects a CI preset that registers no tests for a suite, such as the examples; `tools.suite_policy` rejects a Python test script that checks with `assert` but keeps running under `python -O`; `intellect_add_test` rejects `PASS_REGULAR_EXPRESSION`, which ignores the exit code, and `EXPECT_OUTPUT` requires exit 0 and the output (`tools.cmake_helpers`). New rules: review only, so add a rejection case with each one. | `25a5e55`, `78b31ea`, `a232023` |
 | Docs describe current, verified behavior and change in the same commit as the code. | Links: `zensical build --strict` on pushes to main. Content: review only. | `06ecd00`, `1d7b15a` |
 | Comments explain non-obvious constraints; they don't restate the code or describe removed code. | Review only. | `1d7b15a`, `a802c97` |
 

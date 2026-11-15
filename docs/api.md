@@ -1,5 +1,19 @@
 # API reference
 
+This page describes the C++ library. Include `intellect.hpp`. Training helpers
+live in `nn::` and the viewer in `viz::`; everything else is in the global
+namespace. [Operations](operations.md) describes what each tensor operation
+computes.
+
+| To | Use | Section |
+|---|---|---|
+| Build input tensors | `tensor`, `zeros`, `ones`, `full`, `arange`, `eye` | [Creating tensors](#creating-tensors) |
+| Compile an expression and run it on a device | `Kernel::compile(expression, device)` | [Execution](#execution) |
+| Trace a function once per input shape and replay it | `jit(fn, options)` | [Function JIT](#function-jit) |
+| Get source code without a compiler | `generate(expression, options)` | [Source generation](#source-generation) |
+| Set the CPU compiler, threads and module cache | `CompileOptions::native`, `set_cpu_threads` | [CPU execution](#cpu-execution) |
+| Differentiate, train and save models | `gradients`, `nn::` modules and optimizers, `nn::save` | [Gradients and training](#gradients-and-training) |
+
 ## Creating tensors
 
 Each constructor returns a new ARRAY tensor that holds its values on the host,
@@ -61,6 +75,7 @@ Constructing a `Device` does not probe hardware or find a compiler.
 | --- | --- | --- |
 | Omitted for an expression, or `Device::cpu()` | `C`, `LLVM`, `ASM` | `C` |
 | Explicit `Device::cuda(ordinal)` | `CUDA` | `CUDA` |
+| Explicit `Device::webgpu(ordinal)` | `WGSL` | `WGSL` |
 
 `Backend` names a source generator, not a device. `genType` is its former
 name and remains an alias, so `genType::C` and `Backend::C` are the same value.
@@ -81,6 +96,7 @@ runtime and the explicitly selected GPU. Negative CUDA ordinals are invalid.
 | `cuda.tune` | Disabled with a 250 ms budget; CUDA tuning is opt-in. |
 | `cuda.graphs` | False; replaying each kernel's launches as a [CUDA graph](cuda.md#cuda-graph-replay) is opt-in. |
 | `cuda.stage_timing` | False; per-launch GPU times in `timings().stage_ms` are opt-in ([stage timing](cuda.md#per-stage-timing)). Cannot be combined with `cuda.graphs`. |
+| `cuda.compile_cache_directory` | Empty, which disables the PTX cache. A directory keeps NVRTC's PTX for later compiles of the same source, by any process ([caches](benchmarks.md#caches-and-output)). |
 
 Nondefault settings for the inactive executor are rejected rather than ignored.
 For example, CPU compilation rejects CUDA tuning, and CUDA compilation rejects a
@@ -112,12 +128,14 @@ fields after construction rather than using designated initializers.
 
 ### Inputs and advanced CUDA execution
 
-`run`, `run_into`, both `bind_input` overloads, and `reset_inputs` preserve the
-legacy executors' semantics. Use an input binding's `argument_index`; original
-binding metadata remains unchanged after rebinding. Span bindings borrow storage,
-and Tensor bindings retain their owners. Host execution reads the current values
-each call, including after borrowed storage changes. Shapes are fixed at compile
-time. `reset_inputs()` restores original inputs. Output spans must have the exact
+`bind_input(argument_index, values)` replaces one input with a span or a
+Tensor; [CPU execution](#cpu-execution) gives the rules. Use an input binding's
+`argument_index`; original binding metadata remains unchanged after rebinding.
+Span bindings borrow storage, and Tensor bindings retain their owners. Host execution reads the current values
+each call, including after borrowed storage changes. On WebGPU, a write through a
+span that an earlier `values()` call returned is not seen; call `values()` again
+before writing, as [what a run does](webgpu.md#what-a-run-does) describes.
+Shapes are fixed at compile time. `reset_inputs()` restores original inputs. Output spans must have the exact
 size and must not overlap active inputs. Do not run or rebind one kernel concurrently.
 See [examples/basics/execution.cpp](https://github.com/KrispWaffle/intellect/blob/main/examples/basics/execution.cpp) for checked rebinding and
 output reuse through the common API.
@@ -130,7 +148,7 @@ replace the owned executor and does not extend the kernel's lifetime. With tunin
 enabled, fetch `generated()` and `scratch_info()` metadata after the first eligible
 run because selection can invalidate previously obtained references.
 
-### Generated artifacts and migration
+### Compile generated source
 
 `generate()` remains source-only, including CUDA in runtime-disabled builds.
 It does not find a compiler, discover devices, allocate runtime buffers, or execute
@@ -173,14 +191,6 @@ functions are not searched and compile as before. `compile_search_tally()` repor
 kernels it searched and how many came from the cache; see
 [searching every compile](performance.md#searching-every-compile).
 
-`JitKernel` and `CudaJitKernel` remain available for compatibility and low-level
-code. New code can replace their expression overloads with `Kernel::compile`, put
-graph controls in `options.graph.emplace()`, move `JitOptions` fields to
-`options.native`, and move CUDA execution settings to `options.cuda`. Select the
-CUDA ordinal through `options.device`, not through the CUDA options group. For an
-existing `GeneratedKernel`, leave `graph` unset. The CLI still emits source unless
-`--run` is supplied; its `--emit` and `--device` grammar is unchanged.
-
 ## Function JIT
 
 `jit(fn, options)` wraps a function from input tensors to output tensors, like
@@ -216,12 +226,15 @@ A program works like `Optimizer::compile` and a
 [resident training step](resident-training.md): a subexpression shared by
 several outputs, such as `y` in `{y, sum(y)}`, runs once per call, and each
 output keeps the float32 rounding and reduction order it has when compiled
-alone. Each specialization keeps storage for the program's values between
-calls.
+alone. Each specialization keeps storage between calls. On the CPU and CUDA,
+a value's storage passes to later values once its last reader has run, so a
+specialization holds the values live at once rather than every value.
 
 - On the CPU, a call reads its inputs and captured ARRAY tensors in place and
-  writes each output directly. An output that is an input, a captured tensor or
-  a repeat of an earlier output gets its own copy stage.
+  writes each output directly, so the program allocates nothing for them. New
+  values of `write_back` tensors keep their storage, because the call copies
+  them into their tensors after the last stage. An output that is an input, a
+  captured tensor or a repeat of an earlier output gets its own copy stage.
 - On CUDA, each call compares every input and captured ARRAY tensor with a
   host copy of its last upload and uploads
   [those whose bytes changed](cuda.md#unchanged-inputs), so unchanged
@@ -358,7 +371,7 @@ auto w = tensor({3}, {0.5f, 0.1f, -0.5f});
 auto b = tensor({3}, {0.1f, 0.1f, 0.1f});
 
 GenerateOptions options;            // defaults: C, "kernel", optimize = true
-options.backend = genType::C;       // or genType::LLVM, genType::ASM, genType::CUDA
+options.backend = Backend::C;
 options.kernel_name = "forward_pass";
 options.optimize = true;
 options.x86_abi = X86ABI::SystemV;  // ASM only; default native_x86_abi
@@ -424,26 +437,26 @@ overlaps an input, each scratch buffer has its own allocation, and a program
 writes each new state value to its own buffer, never over the state it reads.
 `generate()` allocates no runtime buffers and never invokes a compiler.
 
-## Native JIT execution
+## CPU execution
 
-This section documents the retained `JitKernel` compatibility API. Prefer
-[`Kernel`](#execution) for new device-independent execution code.
+A `Kernel` on the CPU compiles its source with a native compiler and loads the
+result. `options.native`, a `JitOptions`, configures that compiler. The rules
+below apply to every CPU `Kernel`, and to `JitKernel`, the
+[older CPU executor](#older-executors) that `Kernel` wraps.
 
 ```cpp
 auto a = tensor({2, 3}, {1, 2, 3, 4, 5, 6});
 auto b = tensor({3, 2}, {1, 2, 3, 4, 5, 6});
 auto bias = tensor({2}, {10, 20});
-JitOptions jit;
-jit.work_root = "build/jit-work";
-// jit.compiler = "/path/to/gcc"; // One executable, not a shell command.
-auto compiled = JitKernel::compile(
-    sum(matmul(a, b) + bias, std::vector<int>{1}), {}, jit);
-auto first = compiled.run();  // {80, 143}
-auto again = compiled.run();  // Reuses the compiled module.
+CompileOptions options{Device::cpu()};
+options.native.work_root = "build/jit-work";
+auto kernel = Kernel::compile(sum(matmul(a, b) + bias, std::vector<int>{1}), options);
+auto first = kernel.run();  // {80, 143}
+auto again = kernel.run();
 ```
 
-The same calls on `Kernel` are shown in [examples/basics/jit.cpp](https://github.com/KrispWaffle/intellect/blob/main/examples/basics/jit.cpp): replacing inputs with
-spans or Tensors, running a kernel again, and using `run_into`.
+[examples/basics/jit.cpp](https://github.com/KrispWaffle/intellect/blob/main/examples/basics/jit.cpp)
+replaces inputs with spans or Tensors, runs a kernel again, and uses `run_into`.
 
 `bind_input(argument_index, span<const float>)` borrows without copying. Keep
 that storage alive until you reset or replace the input, or finish the last
@@ -663,7 +676,7 @@ Kernel::compile(dw, Device::cpu()).run(); // 2 * w * x^2 = {1, 4}
   which float32 cannot count. An order that is not a permutation of the rows,
   a position outside `[0, size()]`, or other keys or shapes throw
   `std::invalid_argument` and leave the `Batches` unchanged.
-- `gradcheck(loss, inputs, options = {}, step = 0.01, tolerance = 0.02)`
+- `gradcheck(loss, inputs, options = {}, step = 0.003, tolerance = 0.002)`
   compares `gradients(loss, inputs)` with central differences
   `(f(x + step) - f(x - step)) / (2 step)` of the one-element `loss`, compiled
   with `options`, one input element at a time. It throws
@@ -1297,24 +1310,34 @@ build/program    # -2 -2 10 4 10
 see [Benchmarks](benchmarks.md). The workers are the only examples CMake
 builds, by default when intellect is the top-level project. Turn them off with
 `-DINTELLECT_BUILD_EXAMPLES=OFF`, which also skips the example tests. CTest runs
-each example through the CLI, and it also compiles and runs the `emit_program`
-output.
+the `basics/`, `codegen/` and `training/` examples through the CLI, apart from
+`basics/program_kernel.cpp` and `basics/user_kernel.cpp`, and it also
+compiles and runs the `emit_program` output. No test runs `examples/webgpu/`.
 
 ## Source printing shortcut
 
 `Tensor::render(type)` prints the source returned by `generate()`. Setting `NOOPT=TRUE` turns optimization off for
 `render` only. `generate()` itself never reads the environment.
 
-## CUDA execution
+## Older executors
 
-This section documents the retained `CudaJitKernel` compatibility API. New code
-can use `Kernel::compile(expression, Device::cuda(0))` and the checked const
-`kernel.cuda()` view for advanced operations.
+`JitKernel` runs a kernel on the CPU and `CudaJitKernel` on CUDA. `Kernel` wraps
+them, and they remain for older and low-level code. To move such code to
+`Kernel::compile`, put graph controls in `options.graph.emplace()`, move
+`JitOptions` fields to `options.native`, and move CUDA execution settings to
+`options.cuda`. Select the CUDA ordinal through `options.device`, not through
+the CUDA options group. For an existing `GeneratedKernel`, leave `graph` unset.
+`kernel.cuda()` gives a CUDA `Kernel`'s `CudaJitKernel` for advanced
+operations.
+
+`JitKernel::compile(expression, generate_options, jit_options)` takes the
+`JitOptions` that `options.native` holds, and [CPU execution](#cpu-execution)
+describes its calls.
 
 `CudaJitKernel` is a move-only counterpart to `JitKernel`, exposed through
 `intellect.hpp` without CUDA headers in its public API. Native `JitKernel`
 rejects CUDA source. `CudaJitKernel::compile` accepts a tensor with
-`GenerateOptions{genType::CUDA}`, or an existing CUDA `GeneratedKernel`.
+`GenerateOptions{Backend::CUDA}`, or an existing CUDA `GeneratedKernel`.
 `CudaJitOptions` selects `device` (default 0) and `reuse_device_buffers`
 (default true). The first nonempty run allocates input, scratch and output device
 buffers; the instance retains them until destruction, with a host copy of each
@@ -1330,10 +1353,11 @@ CUDA compilation needs an enabled runtime; source generation does not.
 
 | backend | output | how to build it |
 |---|---|---|
-| `genType::C` | C11 function | any C11 compiler (`gcc -std=c11 -c k.c`) |
-| `genType::LLVM` | textual LLVM IR with opaque `ptr` parameters and no target triple | clang/LLVM 15 or newer (`clang -c k.ll`), using the compiler's default target |
-| `genType::ASM` | AT&T-syntax GNU assembly for x86-64 | `gcc -c k.s` / `as` on an x86-64 target |
-| `genType::CUDA` | CUDA source with ordered stage entries | NVRTC through `CudaJitKernel`, or a caller-managed CUDA compilation and launch path |
+| `Backend::C` | C11 function | any C11 compiler (`gcc -std=c11 -c k.c`) |
+| `Backend::LLVM` | textual LLVM IR with opaque `ptr` parameters and no target triple | clang/LLVM 15 or newer (`clang -c k.ll`), using the compiler's default target |
+| `Backend::ASM` | AT&T-syntax GNU assembly for x86-64 | `gcc -c k.s` / `as` on an x86-64 target |
+| `Backend::CUDA` | CUDA source with ordered stage entries | NVRTC through `Kernel` or `CudaJitKernel`, or a caller-managed CUDA compilation and launch path |
+| `Backend::WGSL` | one WGSL module with an entry point per stage | Dawn through `Kernel` on `Device::webgpu()`, or a browser through `export_webgpu`; see [WebGPU](webgpu.md#generate-wgsl) |
 
 The assembly backend's calling convention comes from `x86_abi`. The default,
 `native_x86_abi`, is Windows when built with `_WIN32` and SystemV otherwise.
@@ -1345,13 +1369,11 @@ The assembly backend's calling convention comes from `x86_abi`. The default,
 - `X86ABI::SystemV` uses rdi..r9 with stack arguments after the sixth, and
   emits only `.text`/`.globl`/`.p2align`.
 
-On the MinGW host used for development, the tests link and run Windows-ABI
-assembly natively. SystemV assembly links and runs from C
-through a `__attribute__((sysv_abi))` declaration, compiled from the raw
-emitted file. No ELF (Linux) toolchain was available, so SystemV assembly on
-Linux has not been run. Only the test routing for ELF is checked, against a
-simulated compiler. The assembly contains no `.note.GNU-stack` section, so
-recent GNU ld may warn about an executable stack. The emitted symbol has no
+The `asm-sysv` tests link and run SystemV assembly natively on ELF targets such
+as Linux, and on COFF (MinGW) through a `__attribute__((sysv_abi))`
+declaration. The `asm-windows` tests run Windows-ABI assembly on COFF only. The
+assembly contains no `.note.GNU-stack` section, so recent GNU ld warns that it
+implies an executable stack. The emitted symbol has no
 leading underscore, so Mach-O (macOS) is not supported.
 
 [Documentation home](index.md)

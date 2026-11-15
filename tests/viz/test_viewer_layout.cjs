@@ -120,4 +120,42 @@ check(deep, 'long skip');
 assert.throws(() => layoutGraph([
   { id: 0, w: 72, h: 38, src: [1] }, { id: 1, w: 72, h: 38, src: [0] },
 ]), /acyclic/, 'invalid cyclic traces report an error');
+{
+  const from = html.indexOf('const LISTING_PAGE'), to = html.indexOf('function showFirstHit(', from);
+  assert(from >= 0 && to > from, 'viewer contains the listing pager');
+  class Node {
+    constructor(tag, props = {}) { Object.assign(this, { tag, props, children: [], parent: null }); }
+    adopt(nodes) { const list = nodes.flatMap(n => n.tag === '#fragment' ? n.children.splice(0) : [n]); list.forEach(n => n.parent = this); return list; }
+    append(...nodes) { this.children.push(...this.adopt(nodes.flat().filter(n => n != null))); }
+    before(node) { const p = this.parent; p.children.splice(p.children.indexOf(this), 0, ...p.adopt([node])); }
+    remove() { this.parent.children.splice(this.parent.children.indexOf(this), 1); }
+    replaceChildren(...nodes) { this.children = []; this.append(...nodes); }
+  }
+  const h = (tag, props, ...children) => { const n = new Node(tag, props); n.append(...children); return n; };
+  const pager = vm.runInContext(html.slice(from, to) + '\n({ appendRows, firstOf, LISTING_PAGE })',
+    vm.createContext({ h, document: { createDocumentFragment: () => new Node('#fragment') } }));
+  const { appendRows, firstOf, LISTING_PAGE: page } = pager;
+  const listing = (count, through) => {
+    const box = new Node('div');
+    appendRows(box, count, (i, part) => part.append(h('div', { line: i })), through);
+    return box;
+  };
+  const lines = box => box.children.filter(n => 'line' in n.props).map(n => n.props.line);
+  const range = n => Array.from({ length: n }, (_, i) => i);
+  const bar = box => box.children.find(n => n.props.class === 'more-rows');
+  const short = listing(10);
+  assert.deepEqual(lines(short), range(10), 'a short listing renders every line');
+  assert(!bar(short), 'a short listing has no pager');
+  const long = listing(page * 2 + 5);
+  assert.deepEqual(lines(long), range(page), 'a long listing renders its first page');
+  assert.equal(long.children.at(-1), bar(long), 'the pager follows the rendered lines');
+  bar(long).children[1].props.onclick();
+  assert.deepEqual(lines(long), range(page * 2), 'Show more renders the next page in order');
+  bar(long).children[2].props.onclick();
+  assert.deepEqual(lines(long), range(page * 2 + 5), 'Show all renders the rest');
+  assert(!bar(long), 'a complete listing drops its pager');
+  assert.deepEqual(lines(listing(page * 3, page * 2 + 7)), range(page * 2 + 8), 'a listing renders through its first hit');
+  assert.equal(firstOf(new Set([5, 9])), 5);
+  assert.equal(firstOf(new Set()), -1);
+}
 console.log(`PASS: ${edgesChecked} smooth edges with separate attachment points; no overlapping nodes or edges crossing cards`);

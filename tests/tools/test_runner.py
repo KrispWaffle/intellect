@@ -280,14 +280,14 @@ class GroupCompilation(unittest.TestCase):
 
     def driver_object(self, args, cc, flags, workdir):
         """Check an -O0 driver compile; return the object it writes."""
-        self.assertEqual(args[:-1], [cc, *flags, "-O0", "-c", "driver.c", "-o"])
+        self.assertEqual(args[:-1], [cc, *flags, *runner.JIT_FLOAT_FLAGS, "-O0", "-c", "driver.c", "-o"])
         self.assertIn(workdir, Path(args[-1]).parents)
         return args[-1]
 
     def combined_compile(self, args, cc, flags, driver, workdir, ext):
         """Check the -O2 link of the driver and one joined kernel file; return its text."""
-        combined = Path(args[len(flags) + 3])
-        self.assertEqual(args, [cc, *flags, "-O2", driver, str(combined),
+        combined = Path(args[len(flags) + len(runner.JIT_FLOAT_FLAGS) + 3])
+        self.assertEqual(args, [cc, *flags, *runner.JIT_FLOAT_FLAGS, "-O2", driver, str(combined),
                                 *runner.MATH_LIBRARY, "-o", "run" + runner.EXE])
         self.assertEqual(combined.suffix, ext)
         self.assertIn(workdir, combined.parents)
@@ -295,7 +295,7 @@ class GroupCompilation(unittest.TestCase):
 
     def test_group_compiles_every_kernel_as_one_source(self):
         compiler = str(self.scratch / "fake compiler café")
-        flags = ["-std=c11", "-ffp-contract=off"]
+        flags = ["-std=c11"]
         markers = {".c": '#line 1 "{}"', ".s": '# 1 "{}"', ".ll": "; {}"}
         for group, ext in runner.GENERATED.items():
             with self.subTest(group=group):
@@ -330,6 +330,32 @@ class GroupCompilation(unittest.TestCase):
                 self.assertEqual(joined[0], "".join(
                     markers[ext].format(name) + f"\nbody of {name}\n" for name in sources))
                 self.assertEqual(sorted(p.name for p in workdir.iterdir()), sorted([*sources, runner.CHECKS]))
+
+    def test_every_group_compiles_with_the_jits_float_flags(self):
+        for group, ext in runner.GENERATED.items():
+            with self.subTest(group=group):
+                workdir = self.scratch / group
+                workdir.mkdir()
+                (workdir / runner.CHECKS).write_text("1\n")
+                (workdir / ("kernel" + ext)).write_text("body\n")
+                compiles = []
+
+                def process(args, cwd=None, **kwargs):
+                    args = [str(a) for a in args]
+                    if args[0] == "cc":
+                        compiles.append(args)
+                        return ok()
+                    return ok("1 passed, 0 failed\n")
+
+                report = runner.Report()
+                with mock.patch.object(runner.subprocess, "run", side_effect=process), \
+                        redirect_stdout(io.StringIO()):
+                    runner.run_group(report, group, "cc", ["-std=c11"], ["kernel" + ext], workdir)
+                self.assertEqual(report.rows[0][1], "PASS")
+                self.assertEqual(len(compiles), 2)
+                for args in compiles:
+                    self.assertIn("-ffp-contract=off", args)
+                    self.assertIn("-fno-fast-math", args)
 
     def test_markers_escape_quotes_and_backslashes(self):
         names = ['double"quote.c', "back\\slash.c"]

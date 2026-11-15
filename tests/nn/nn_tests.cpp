@@ -1133,6 +1133,8 @@ void gradcheck_rejects() {
   nn::gradcheck(sum(x * x), {x}, base_options);
   expect_throw([&] { nn::gradcheck(sum(x * detach(x)), {x}, base_options); },
                "gradcheck of a wrong gradient");
+  expect_throw([&] { nn::gradcheck(sum(x * x) + tensor(0.01f) * sum(x - detach(x)), {x}, base_options); },
+               "gradcheck of a gradient 1% off");
   check(host(x) == before, "gradcheck restores its inputs after a failure");
   expect_throw([&] { nn::gradcheck(x * x, {x}, base_options); }, "gradcheck of a vector loss");
   expect_throw([&] { nn::gradcheck(sum(x * x), {x * x}, base_options); },

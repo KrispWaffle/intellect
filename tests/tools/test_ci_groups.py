@@ -4,7 +4,7 @@ import re
 import unittest
 from pathlib import Path
 
-from run_ci_group import GROUPS, SHARDS, check_coverage, check_shards
+from run_ci_group import GROUPS, SHARDS, check_coverage, check_labels, check_shards, selected_labels
 
 
 class CoverageTests(unittest.TestCase):
@@ -25,6 +25,17 @@ class CoverageTests(unittest.TestCase):
         problems = check_coverage({"a"}, {"first": {"a", "extra"}, "second": set()})
         self.assertIn("second: no tests selected", problems)
         self.assertIn("extra: absent from full inventory", problems)
+
+
+class LabelTests(unittest.TestCase):
+    def test_groups_select_every_suite(self):
+        cmake = (Path(__file__).resolve().parents[1] / "CMakeLists.txt").read_text()
+        suites = re.search(r"^set\(INTELLECT_TEST_SUITES ([^)]*)\)", cmake, re.M)
+        self.assertIsNotNone(suites, "tests/CMakeLists.txt sets INTELLECT_TEST_SUITES")
+        self.assertEqual(selected_labels(GROUPS), set(suites.group(1).split()))
+
+    def test_suite_left_out_of_the_build_is_rejected(self):
+        self.assertEqual(check_labels({"jit": 3, "examples": 0}), ["examples: no tests registered"])
 
 
 class ShardTests(unittest.TestCase):

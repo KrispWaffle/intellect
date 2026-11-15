@@ -62,11 +62,10 @@ bool validate_metadata(const GeneratedKernel &k) {
   }
   bool has_plan = k.plan.root || !k.plan.buffer_specs.empty() || !k.plan.stages.empty();
   std::vector<const StagePlan *> planned;
-  std::unordered_set<const IOp *> materialized;
+  std::vector<std::optional<RowGroup>> groups;
   if (has_plan) {
     validate_plan(k.plan, genType::CUDA);
-    for (const auto &stage : k.plan.stages)
-      materialized.insert(stage.value.get());
+    groups = row_groups(k.plan);
     if (k.plan.buffer_specs.size() != k.bindings.size())
       reject("plan and binding counts disagree");
     for (size_t i = 0; i < k.bindings.size(); ++i) {
@@ -188,7 +187,7 @@ bool validate_metadata(const GeneratedKernel &k) {
     } else if (s.kind == ScheduleKind::CudaTreeRow) {
       if (!has_plan)
         reject("CUDA row schedule requires its stage plan");
-      const auto group = row_group(planned[i]->value, materialized);
+      const auto &group = groups[static_cast<size_t>(planned[i] - k.plan.stages.data())];
       uint64_t t = s.reduction_chunk;
       if (!group || t < 32 || t > 256 || (t & (t - 1)) || l.shared_bytes || l.block_x != t ||
           l.grid_x != static_cast<uint64_t>(group->rows))

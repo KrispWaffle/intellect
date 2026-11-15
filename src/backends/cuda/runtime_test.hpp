@@ -11,7 +11,7 @@ namespace cuda_detail::test {
 enum class DriverCall {
   ContextCreate, ContextPush, ContextPop, ContextDestroy,
   ModuleLoad, ModuleUnload, Allocate, Free, HtoD, DtoH,
-  Launch, StreamSync, EventSync, Compile, DtoD, GraphCapture, GraphLaunch, Count
+  Launch, StreamSync, EventSync, Compile, DtoD, GraphCapture, GraphLaunch, HostAllocate, Count
 };
 enum class FaultPoint { Allocation, Launch, ExecutionSync, Free, Unload, ProgramDownload };
 enum class RetainedRelease { Succeed, Recoverable, Fatal };
@@ -20,6 +20,7 @@ struct DriverCounters {
   std::array<uint64_t, static_cast<size_t>(DriverCall::Count)> calls{};
   uint64_t htod_bytes = 0, dtoh_bytes = 0, injected_failures = 0;
   uint64_t dtod_bytes = 0;
+  uint64_t pinned_bytes = 0;
   uint64_t released = 0;
 };
 class ScopedDriverProbe {

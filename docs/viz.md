@@ -31,9 +31,13 @@ VIZ=1 intellect examples/training/mnist.cpp
 ```
 
 In PowerShell, set `$env:VIZ = "1"` first. The program keeps serving until you
-press Ctrl+C. The server only listens on 127.0.0.1; to open the viewer from
-another computer, use a [relay](#view-from-another-computer). These variables
-adjust it:
+press Ctrl+C. The server only listens on 127.0.0.1 and answers only requests
+addressed to `127.0.0.1` or `localhost`, so a web page cannot read the trace
+through a host name of its own. To open the viewer from another computer, use a
+[relay](#view-from-another-computer). If the server cannot start, for example
+because every port it may take is in use, the program saves the viewer to a
+file in a new temporary directory and prints its path. These variables adjust
+it:
 
 | Variable | Effect |
 | --- | --- |
@@ -624,6 +628,8 @@ step, so reloading keeps your place.
   [CLI profiling](cli.md#profiling-normal-execution).
 - Graphs with more than 2,500 nodes ask before laying out, which can take a few
   seconds in the browser.
+- The linearized IR and source listings show 2,000 lines, then offer the next
+  2,000 or the rest. A filter match further down shows the lines through it.
 - Runs are timed through `Kernel::run` and `Kernel::run_into` on the calling
   thread, so they include host transfers. Calling `JitKernel` or
   `CudaJitKernel` directly records their kernels but not their runs.
