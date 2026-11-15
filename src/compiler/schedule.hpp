@@ -130,11 +130,6 @@ struct RowGroup {
   int columns;
   std::vector<IOpPtr> reductions;
 };
-// nullopt unless value's expression, down to the materialized nodes, is a row
-// group with at least one reduction that also either holds two reductions or
-// writes the full row shape.
-std::optional<RowGroup> row_group(const IOpPtr &value,
-                                  const std::unordered_set<const IOp *> &materialized);
 // One entry per stage of plan: the row group a CudaTreeRow stage's value forms
 // over the values the plan stores, or nullopt for any other stage and for a
 // CudaTreeRow stage that forms none, which validate_plan rejects.
