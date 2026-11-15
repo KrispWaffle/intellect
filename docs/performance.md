@@ -2819,8 +2819,8 @@ stages and returns the fastest one it found. It searches
 [loop transformations](#loop-transformations): a move gives one stage one
 more transformation, and the search goes on from the fastest plans it has
 measured, so it reaches plans several transformations deep that no list
-names. It runs on the CPU (C and LLVM) and on CUDA, takes a time budget, and
-stores what it selects on disk. What a selected plan may compute follows the
+names. It runs on the CPU (C and LLVM) and on CUDA, goes on while it gains,
+takes an optional time budget, and stores what it selects on disk. What a selected plan may compute follows the
 mode the kernel was planned under, which `GeneratedKernel::schedule` records:
 a `Baseline` kernel keeps every bit, and a `Default` kernel may come back
 with its sums and means added in another order, within the
@@ -2964,22 +2964,28 @@ A beam of 1 follows only the fastest plan. A wider beam also follows plans
 that were slower so far, at the cost of more trials: with the default of 2,
 a first step that is not the fastest can still lead to the plan that is.
 
-The search ends when:
+The search has no limit on its rounds. It ends when:
 
 - a round left the fastest plan less than 2% further ahead of the requested
-  one than the round before, or had no new plan;
-- four rounds are done. That is a limit on the search, not on what is legal:
-  three steps build any tree (a nest groups at most three times) and fill a
-  stage's 64 lanes four at a time, and a seed takes one round, but a plan
-  five steps away exists and is not looked for;
-- the `budget` (10 s by default) is spent. It bounds the time spent compiling
-  and measuring and is checked before each batch, each compile and each
-  timing round, so a search overruns it by at most one of those. The
-  unfinished batch is dropped, the selection so far stands, and `complete`
-  is false. A budget of 0 returns the requested kernel without compiling
-  anything.
+  one than the round before, or had no new plan. So the search goes on only
+  while each round gains, and a kernel that has a plan many steps away gets
+  there a step a round. The rule is relative, like the selection's own 2%,
+  so it means the same for a kernel of microseconds and one of seconds;
+- a `budget`, when one is set, is spent. A search has none by default. A
+  budget bounds the time spent compiling and measuring and is checked before
+  each batch, each compile and each timing round, so a search overruns it by
+  at most one of those. The unfinished batch is dropped, the selection so far
+  stands, and `complete` is false. A budget of 0 returns the requested kernel
+  without compiling anything.
 
 `ScheduleSearch::rounds` counts the rounds that measured a plan.
+
+A trial's native compile (C and LLVM) may take `compile_timeout`, 10 s by
+default, or the `options.native.compile_timeout` the search was given if that
+is shorter. A compile that runs longer is stopped and its plan is rejected
+like one that fails to compile, and the search goes on with the next plan.
+NVRTC compiles CUDA plans inside the process and cannot be stopped, so CUDA
+trials have no compile timeout.
 
 Each new plan is rendered and compiled like any other kernel, then run twice
 on the values the kernel's input tensors hold, into an output filled with a
@@ -3001,7 +3007,12 @@ sum in another order than the requested plan:
 
 Either way the two runs must give the same bits, which catches an element the
 plan did not write: it holds another fill value in the second run. A plan that
-fails to render or compile is rejected too. Rejected plans are counted in
+fails to render, compile or launch is rejected too. A CUDA plan can fail to
+launch although its block keeps to 1024 threads: how many threads a block of
+the compiled function may have depends on its registers, which are known
+only after compilation and module loading. So a block of 1024 threads with 64 lanes each, which a search five
+rounds deep reaches on a 1024x1024 sum of products, is rejected and the search
+goes on. Rejected plans are counted in
 `ScheduleSearch::rejected` and never selected or moved on from. The requested
 kernel must pass the same two runs, or the search throws.
 
@@ -3013,10 +3024,27 @@ clock around `Kernel::run_into`, on the current
 [CPU thread count](#cpu-threads); CUDA plans by the GPU time of their launches
 on device buffers (`CudaTimings::execution_ms`), without transfers. Times are
 compared only within a batch, which is why the requested and the kept plans
-are timed again with each one. The selection is the fastest plan of the last
-measured batch if it took at most 98% of the requested plan's time in that
-same batch, and the requested kernel otherwise. `requested_ms` and
-`selected_ms` report those two times.
+are timed again with each one. The fastest plan of the last measured batch is
+then timed once more, in a batch of its own with the requested plan and seven
+samples each, since it won among several noisy times. It is selected if it
+took at most 98% of the requested plan's time there and each of its samples
+was shorter than each of the requested plan's, and the requested kernel is
+kept otherwise. Two plans of one speed give seven samples each that are all
+shorter than all of the other's once in 3,432 batches; three samples would
+give that once in 20.
+`requested_ms` and `selected_ms` report those two times. A search that the
+budget ends keeps its selection so far without that batch.
+
+The second batch is what keeps noise out of the cache. Timed the same way,
+seven copies of one compiled kernel on 16 threads gave the requested copy's
+three samples a spread of up to 7.4%, and the fastest other copy came out 2%
+faster in up to 41% of 100 batches, on a 13 us matmul. A second batch of the
+two kept up to 6% of those, and adding the condition on every sample of three
+kept none of the 600. Searched twice, the 104 stages of the transformer
+example's two kernels still differed in one stage selected by noise (1.007
+of the requested time over 20 batches) with three samples, which seven
+samples make 170 times less likely
+([aa_timing.cpp](https://github.com/KrispWaffle/intellect/blob/main/benchmarks/2026-11-15-schedule-search-limits/aa_timing.cpp)).
 
 Trials are hidden from `intellect inspect`, `profile` and `bench`; the kernel
 compiled from the selection is captured as usual.
@@ -3037,23 +3065,27 @@ compiling or running anything and reports `cache_hit`. The key covers:
 - the intellect version
 
 Input values are not part of the key. A record is text: the line
-`intellect-schedule-moves-1`, then one line per stage with the schedule's
-kind, its row group threads and its transformations.
+`intellect-schedule-moves-2`, then one line per stage with the schedules the
+search took that stage through, separated by ` > `. Each is written as the
+schedule's kind, its row group threads and its transformations. The first is
+the stage's requested schedule or the one without transformations, and each
+after it is one move from the one before.
 
 ```text
-intellect-schedule-moves-1
-scalar 0 unroll(0,32)+split(0,16)+unroll(0,2)
+intellect-schedule-moves-2
+scalar 0 > scalar 0 unroll(0,32) > scalar 0 unroll(0,32)+split(0,16)+unroll(0,2)
 scalar 0
 ```
 
 A record is applied only if the search could have measured its plan: each
-line must name the stage's requested schedule, or a schedule that at most
-four moves reach from it or from the schedule without transformations, the
-moves being `schedule_moves`' under the kernel's sum order. So a record never
-selects a schedule `validate_plan` rejects, one with a transformation or an
-amount no move makes, one more steps away than the search's rounds, or a
-reordered sum for a `Baseline` kernel. A record without the first line, a
-damaged one and one that fails this check are searched again and replaced.
+line must start at the stage's requested schedule, or at the schedule without
+transformations where the search may restart it, and each schedule after that
+must be one of `schedule_moves` of the one before, under the kernel's sum
+order. So a record never selects a schedule `validate_plan` rejects, one with
+a transformation or an amount no move makes, or a reordered sum for a
+`Baseline` kernel, and it accepts a selection however many rounds the search
+took. A record without the first line, one of the format before, a damaged
+one and one that fails this check are searched again and replaced.
 An unfinished search stores nothing. An empty `cache_directory` disables the
 cache, and cache errors never fail a search.
 
@@ -3063,7 +3095,8 @@ What the search selected on one machine, from
 [benchmarks/2026-11-13-schedule-search-moves](https://github.com/KrispWaffle/intellect/tree/main/benchmarks/2026-11-13-schedule-search-moves):
 Ryzen 7 7800X3D, RTX 5070 (driver 595.99.02, CUDA 12.8), a Release build with
 GCC 15.2.0 compiling C kernels and clang 21.1.8 compiling LLVM kernels, cache
-off, the default budget of 10 s, nothing else running. Times are the search's
+off, the limits of then (four rounds and a budget of 10 s), nothing else
+running. Times are the search's
 own medians in ms per run of the kernel, from the first of two runs. "Moves"
 is 0 where the search kept the requested plan, 1 where the selection is one
 move from the requested schedule or from the scalar stage (a seed or a single
@@ -3118,13 +3151,27 @@ matmul tiles of other shapes than 16x16 and 64x64, at 0.65 to 0.96.
 
 Every search of a kernel of one or two stages ended on its own, in 0.07 to
 6.8 s; the longest are the 512^3 matmuls searched from the scalar stage,
-which takes 0.2 s a run. A kernel of more stages reaches the budget: the loss
-of a two-layer perceptron, 4 stages under `Default` and 9 under `Baseline` on
-CUDA,
-measured 80 and 93 plans on CUDA in 10 s without finishing its first round and
-returned the fastest so far, 0.0131 against 0.0151 ms under `Default`. With
-60 s the same searches ended on their own after 211 plans and 21 to 25 s, at
-0.0113 against 0.0150 ms.
+which takes 0.2 s a run. A kernel of more stages reached the budget of then:
+the loss of a two-layer perceptron, 4 stages under `Default` and 9 under
+`Baseline` on CUDA, measured 80 and 93 plans on CUDA in 10 s without
+finishing its first round and returned the fastest so far, 0.0131 against
+0.0151 ms under `Default`. With 60 s the same searches ended on their own
+after 211 plans and 21 to 25 s, at 0.0113 against 0.0150 ms.
+
+The same kernels searched again under today's limits, beside the limits of
+then
+([benchmarks/2026-11-15-schedule-search-limits](https://github.com/KrispWaffle/intellect/tree/main/benchmarks/2026-11-15-schedule-search-limits)):
+no search took more than three rounds under either, so the round limit
+stopped none of them, and the 2% rule ended every one. The budget stopped
+only the perceptron's loss, on CUDA in both runs and on C in one; without it
+the CUDA searches ran 14.7 to 31.1 s and measured 141 to 275 plans. Every
+other selection took the same time within the noise of two runs.
+
+A search's time grows with its kernel's stages, since each round visits
+every stage and each trial compiles and times the whole kernel. The
+transformer example's two single kernels on the CPU, of 49 and 55 stages,
+took 209 to 231 s (381 plans) and 368 s (621 plans), with other builds
+running on the machine. Give such a search a `budget`.
 
 The search is greedy within its beam, and the LLVM 512^3 rows show it. From
 `Default`'s 32 lanes it selected 2 more lanes along a column, 9.41 ms. The
@@ -3152,8 +3199,8 @@ directory list every search.
   kernel whose sums cancel on the search's input values keeps its requested
   schedules for those stages.
 - The search is greedy within its beam. A plan behind two steps that each
-  lose to the kept plans is not found, and neither is one more than four
-  moves away.
+  lose to the kept plans is not found, and a round that gains under 2% ends
+  the search even if a later one would gain more.
 - A step pads only the whole untransformed output. Tiles padded along one
   dimension are reached as seeds, with the amounts the builders take.
 - Times come from the input values present at the search. A kernel whose cost

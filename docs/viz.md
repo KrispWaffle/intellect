@@ -525,7 +525,9 @@ selection:
   the requested plan, the plans kept from earlier batches, and the new ones.
   A plan lists the stages it runs differently from the requested plan, its
   time per run with a bar on the batch's scale, its change, and whether it
-  was kept, dropped, rejected or, in the last batch, selected.
+  was kept, dropped, rejected or, in the last batch, selected;
+- when the search found a faster plan, a last batch that times it against
+  the requested plan alone, and selects it or keeps the requested plan.
 
 A plan's change is against the requested plan's time in the same batch. The
 search times the requested plan again with every batch because the machine

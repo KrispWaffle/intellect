@@ -1,0 +1,8 @@
+before-cpu-run1: exit 0 rows 41 510 s load before 5.27 4.70 3.51 after 2.04 3.72 3.27
+after-cpu-run1: exit 0 rows 41 122 s load before 1.92 3.51 3.23 after 1.28 2.98 3.06
+before-cuda-run1: exit 0 rows 25 95 s load before 1.41 2.81 3.00 after 1.22 2.51 2.89
+after-cuda-run1: exit 0 rows 25 87 s load before 1.31 2.47 2.87 after 1.13 2.18 2.73
+before-cpu-run2: exit 0 rows 41 89 s load before 3.05 2.56 2.85 after 1.86 2.31 2.74
+after-cpu-run2: exit 0 rows 41 774 s load before 1.24 1.94 2.54 after 1.24 1.82 2.46
+before-cuda-run2: exit 0 rows 25 153 s load before 1.51 1.78 2.38 after 1.53 1.74 2.33
+after-cuda-run2: exit 0 rows 25 106 s load before 1.35 1.68 2.29 after 1.17 1.53 2.18

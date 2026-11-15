@@ -335,8 +335,11 @@ that the helpers reject bad registrations and set the documented properties.
   graphs so does every move two steps from a `Baseline` plan. The beam search
   runs against scripted costs: coupled stages, rejected plans, the 2% margin,
   plans two and three steps away, a first step that only a beam of 2 follows,
-  the round that gains under 2%, the cap of four rounds, a budget that ends
-  among a stage's moves or in the second round, and no plan measured twice.
+  the round that gains under 2%, more than four rounds while each one gains,
+  the path of moves each selection records, a budget that ends among a
+  stage's moves or in the second round, and no plan measured twice. A
+  compiler that hangs on every module after its first must cost each trial
+  only the search's `compile_timeout`, and the search must go on past it.
   The native and CUDA runs compile each move of the strict sum order, and each
   move after it from a `Baseline` plan, and compare its poisoned output with
   the requested plan's bit for bit. The bench must reject a plan that writes
@@ -346,9 +349,10 @@ that the helpers reject bad registrations and set the documented properties.
   end to end: a matmul; a kernel whose search must reach a second round, with a
   plan two steps from the requested one compiled, checked, timed and read back
   from its record; and one sum under both modes. The cache cases are a hit, records of
-  plans several moves away, records the search could not have written (an
-  illegal schedule, an amount no move makes, one step past the search's
-  rounds, a reordered sum under a `Baseline` key, the format without its first
+  plans five moves away, records the search could not have written (an
+  illegal schedule, an amount no move makes, a path that skips a move or
+  starts at a schedule the stage did not request, a reordered sum under a
+  `Baseline` key, the format before paths, the format without its first
   line), a damaged record, another thread count and another shape.
 - `schedule.plan`, `schedule.native`: kernel plans, and forced CPU blocks and
   output lanes through the native JIT with input rebinding and source mutants. A

@@ -17,7 +17,6 @@
 namespace fs = std::filesystem;
 using schedule_search_detail::beam_search;
 using schedule_search_detail::Bench;
-using schedule_search_detail::search_rounds;
 
 namespace {
 GenerateOptions options(Backend backend, ScheduleMode mode) {
@@ -549,6 +548,28 @@ void search() {
   found = beam_search(requested, Backend::C, 2, bench.measure(), never);
   check(widths(found.plan) == std::pair(8, 8) && found.selected_ms == 5, "a beam of 2 keeps the runner-up");
 
+  // Arbitrary costs make a stage's best schedule change with the other
+  // stage's, so a stage would be moved back to a schedule it had left.
+  auto revisits = [](const schedule_search_detail::Paths &paths) {
+    for (const auto &path : paths)
+      for (size_t i = 0; i < path.size(); ++i)
+        if (std::find(path.begin(), path.begin() + i, path[i]) != path.begin() + i)
+          return true;
+    return false;
+  };
+  for (std::uint32_t seed = 0; seed < 200; ++seed)
+    for (int beam : {1, 2}) {
+      Script tangled{&requested, [seed](const KernelPlan &plan) {
+                       std::uint32_t hash = 2166136261u ^ seed;
+                       for (char c : text(plan))
+                         hash = (hash ^ static_cast<unsigned char>(c)) * 16777619u;
+                       return std::optional(1.0 + hash % 1000);
+                     }};
+      found = beam_search(requested, Backend::C, beam, tangled.measure(), never);
+      check(!revisits(found.paths), "a stage never returns to a schedule it left, seed " +
+                                        std::to_string(seed) + ", beam " + std::to_string(beam));
+    }
+
   Cost rejecting = [](int x, int y) -> std::optional<double> {
     if (x == 8 || y)
       return std::nullopt;
@@ -666,17 +687,24 @@ void steps() {
                    return std::optional(100.0 * std::pow(0.9, depth));
                  }};
   found = beam_search(deep.plan, Backend::C, 1, falling.measure(), never);
-  check(search_rounds == 4 && found.complete && found.rounds == search_rounds &&
-            unrolls(found.plan) == search_rounds && deepest == search_rounds,
-        "the search stops after search_rounds rounds, though a fifth step would gain");
-  KernelPlan fifth = found.plan;
-  const auto onward = schedule_moves(found.plan, 0, Backend::C);
-  check(std::any_of(onward.begin(), onward.end(),
-                    [&](const StageSchedule &s) {
-                      fifth.stages[0].schedule = s;
-                      return unrolls(fifth) == search_rounds + 1 && *falling.cost(fifth) < found.selected_ms;
-                    }),
-        "a fifth step exists and would be faster");
+  check(found.complete && found.rounds > 4 && unrolls(found.plan) == deepest && deepest > 4,
+        "the search goes past four rounds while each one gains");
+  KernelPlan onward_plan = found.plan;
+  for (const auto &s : schedule_moves(found.plan, 0, Backend::C)) {
+    onward_plan.stages[0].schedule = s;
+    check(*falling.cost(onward_plan) >= found.selected_ms, "and stops at a plan no move improves on");
+  }
+  check(found.paths.size() == 1 && found.paths[0].front() == deep.plan.stages[0].schedule &&
+            found.paths[0].back() == found.plan.stages[0].schedule &&
+            found.paths[0].size() == static_cast<size_t>(deepest) + 1,
+        "the selection records the move each round took");
+  for (size_t i = 1; i < found.paths[0].size(); ++i) {
+    KernelPlan before = deep.plan;
+    before.stages[0].schedule = found.paths[0][i - 1];
+    const auto moves = schedule_moves(before, 0, Backend::C);
+    check(std::find(moves.begin(), moves.end(), found.paths[0][i]) != moves.end(),
+          "each recorded schedule is one move from the one before it");
+  }
 
   const auto treed = generate(max(random(rng, {8, 64}), {1}), options(Backend::CUDA, ScheduleMode::Default));
   check(text(treed.plan) == warp, "Default folds the maximum as a tree of one warp");
@@ -699,6 +727,12 @@ void rejected_options() {
   rejects_exactly<std::invalid_argument>([&] { search_schedule(kernel, {}, search); }, "negative budget",
                                          "schedule search: budget");
   search.budget = std::chrono::milliseconds(0);
+  search.compile_timeout = std::chrono::milliseconds(0);
+  rejects_exactly<std::invalid_argument>([&] { search_schedule(kernel, {}, search); }, "no compile time",
+                                         "schedule search: compile_timeout");
+  search.compile_timeout = std::chrono::seconds(10);
+  check(!ScheduleSearchOptions{}.budget && ScheduleSearchOptions{}.compile_timeout == std::chrono::seconds(10),
+        "a search has no budget by default and gives each compile 10 s");
   CompileOptions graph;
   graph.graph = GraphCompileOptions{};
   rejects_exactly<std::invalid_argument>([&] { search_schedule(kernel, graph, search); }, "graph options",
@@ -753,6 +787,16 @@ void bench_rejections(const GeneratedKernel &kernel, const CompileOptions &compi
     check(times.size() == 2 && times[0] && times[1] && *times[0] > 0 && *times[1] > 0 &&
               bench.measured() == 2 && bench.rejected() == 0,
           tag + ": a correct plan is measured");
+  }
+  {
+    Bench bench(kernel, compile, never);
+    const auto lanes = bench.confirm(kernel.plan, candidate);
+    const auto slower = bench.confirm(candidate, kernel.plan);
+    const auto same = bench.confirm(kernel.plan, kernel.plan);
+    check(lanes && lanes->faster && lanes->selected_ms < lanes->requested_ms,
+          tag + ": " + schedule_text(list[0]) + " is confirmed faster than the scalar stage");
+    check(slower && !slower->faster, tag + ": the scalar stage is not confirmed faster than it");
+    check(same && !same->faster, tag + ": nor is the requested plan faster than itself");
   }
   for (const auto &mutant : mutants(kernel.backend)) {
     Bench bench(kernel, compile, never);
@@ -950,10 +994,36 @@ std::vector<fs::path> records(const fs::path &directory) {
   return result;
 }
 
-const std::string record_format = "intellect-schedule-moves-1\n";
-std::string line(const StageSchedule &schedule) {
+const std::string record_format = "intellect-schedule-moves-2\n";
+std::string step(const StageSchedule &schedule) {
   return schedule_name(schedule.kind) + " " + std::to_string(schedule.reduction_chunk) +
-         (schedule.transforms.empty() ? "" : " " + transforms_text(schedule.transforms)) + "\n";
+         (schedule.transforms.empty() ? "" : " " + transforms_text(schedule.transforms));
+}
+std::string line(const StageSchedule &schedule) { return step(schedule) + "\n"; }
+std::string line(const List &path) {
+  std::string text;
+  for (const auto &schedule : path)
+    text += (text.empty() ? "" : " > ") + step(schedule);
+  return text + "\n";
+}
+
+// The moves from plan's stage to target, shortest first, as a record lists them.
+List walk(const KernelPlan &plan, size_t stage, const StageSchedule &target, Backend backend,
+          SumOrder sums = SumOrder::Strict) {
+  std::vector<List> paths{{plan.stages[stage].schedule}};
+  std::set<std::string> seen{step(plan.stages[stage].schedule)};
+  for (size_t at = 0; at < paths.size() && at < 20000; ++at) {
+    if (paths[at].back() == target)
+      return paths[at];
+    KernelPlan from = plan;
+    from.stages[stage].schedule = paths[at].back();
+    for (const auto &move : schedule_moves(from, stage, backend, sums))
+      if (seen.insert(step(move)).second) {
+        paths.push_back(paths[at]);
+        paths.back().push_back(move);
+      }
+  }
+  throw std::runtime_error("no moves reach " + schedule_text(target));
 }
 
 std::optional<GeneratedKernel> cached(const GeneratedKernel &kernel, const CompileOptions &compile,
@@ -997,7 +1067,7 @@ void end_to_end(const GeneratedKernel &kernel, const CompileOptions &compile, co
 
   const auto record = records(cache).at(0);
   const auto key = record.filename().string();
-  const std::string own = line({});
+  const std::string own = line(StageSchedule{});
   const auto requested = cached(kernel, compile, search, key, record_format + own);
   check(requested && requested->source == kernel.source,
         tag + ": a record that keeps the requested schedules returns the requested kernel");
@@ -1005,7 +1075,8 @@ void end_to_end(const GeneratedKernel &kernel, const CompileOptions &compile, co
     const auto moves = schedule_moves(kernel.plan, stage, kernel.backend);
     check(std::find(moves.begin(), moves.end(), schedule) == moves.end(),
           tag + ": " + schedule_text(schedule) + " is more than one move away");
-    const auto several = cached(kernel, compile, search, key, record_format + line(schedule));
+    const auto several = cached(kernel, compile, search, key,
+                                record_format + line(walk(kernel.plan, stage, schedule, kernel.backend)));
     check(several && several->plan.stages[stage].schedule == schedule &&
               several->plan.stages[stage].reason == "schedule search" &&
               several->source == with_schedule(kernel, stage, schedule).source,
@@ -1014,9 +1085,17 @@ void end_to_end(const GeneratedKernel &kernel, const CompileOptions &compile, co
   }
   validate_plan(with_schedule(kernel, stage, foreign).plan, kernel.backend);
   const std::pair<const char *, std::string> unusable[] = {
-      {"a record with a schedule the stage cannot take", record_format + "scalar 0 group(1,8)\n"},
-      {"a record with a transformation no move makes", record_format + line(foreign)},
+      {"a record with a schedule the stage cannot take", record_format + "scalar 0 > scalar 0 group(1,8)\n"},
+      {"a record with a transformation no move makes", record_format + line(List{{}, foreign})},
+      {"a record that starts at a schedule the stage did not request", record_format + line(foreign)},
+      {"a record that returns to a schedule it left",
+       record_format + line(List{{}, walk(kernel.plan, stage, deep.back(), kernel.backend)[1], {},
+                                 walk(kernel.plan, stage, deep.back(), kernel.backend)[1]})},
+      {"a record that leaves a move out",
+       record_format + line(List{{}, deep.back()})},
       {"a record of the format before moves", line(found.kernel.plan.stages[stage].schedule)},
+      {"a record of the format before paths",
+       "intellect-schedule-moves-1\n" + line(found.kernel.plan.stages[stage].schedule)},
       {"a record with another first line", "intellect-schedule-moves-0\n" + own},
       {"a record with an unknown schedule", record_format + "warp_drive 0\n"},
       {"a record with an unknown transformation", record_format + "scalar 0 fuse(0,8)\n"},
@@ -1112,8 +1191,7 @@ void two_steps(Backend backend, int extent, const CompileOptions &compile, const
                  }) > 1;
         }),
         tag + ": every move of the requested plan is one step");
-  check(found.complete && !found.cache_hit && found.rejected == 0 && found.rounds >= 2 &&
-            found.measured > 1 + first.size(),
+  check(found.complete && !found.cache_hit && found.rounds >= 2 && found.measured > 1 + first.size(),
         tag + ": the search measured plans of a second round");
   check(!(selected.schedule == StageSchedule{}) && found.selected_ms > 0 &&
             found.selected_ms <= found.requested_ms * 0.98,
@@ -1146,7 +1224,7 @@ void two_steps(Backend backend, int extent, const CompileOptions &compile, const
   check(same_bits(run(deep), reference), tag + ": " + schedule_text(*two) + " keeps every bit");
   std::string key;
   for (const auto &record : records(cache)) key = record.filename().string();
-  const auto taken = cached(kernel, compile, search, key, record_format + line(*two));
+  const auto taken = cached(kernel, compile, search, key, record_format + line(List{{}, *one, *two}));
   check(taken && taken->plan.stages[0].schedule == *two && taken->source == deep.source,
         tag + ": the record of " + schedule_text(*two) + " is applied");
 }
@@ -1198,21 +1276,22 @@ void record_depth(const CompileOptions &compile, const fs::path &cache, Run run)
   check(found.complete && records(cache).size() == 1, "C: the sum is searched and its record stored");
   const auto key = records(cache).at(0).filename().string();
   using T = TransformKind;
-  StageSchedule steps = recipe({{T::Unroll, 0, 2}});
+  List path{{}, recipe({{T::Unroll, 0, 2}})};
   const auto reference = run(kernel);
-  for (int depth = 2; depth <= search_rounds + 1; ++depth) {
-    const auto before = with_schedule(kernel, 0, steps);
-    steps = steps + recipe({{T::Split, 0, 2}, {T::Unroll, 0, 2}});
+  for (int depth = 2; depth <= 5; ++depth) {
+    const auto before = with_schedule(kernel, 0, path.back());
+    path.push_back(path.back() + recipe({{T::Split, 0, 2}, {T::Unroll, 0, 2}}));
     const auto moves = schedule_moves(before.plan, 0, Backend::C);
-    check(std::find(moves.begin(), moves.end(), steps) != moves.end(),
-          "C: " + schedule_text(steps) + " is one move from the plan before it");
-    const auto taken = cached(kernel, compile, search, key, record_format + line(steps));
-    if (depth <= search_rounds)
-      check(taken && taken->plan.stages[0].schedule == steps && same_bits(run(*taken), reference),
-            "C: a record " + std::to_string(depth) + " steps from the requested plan is applied");
-    else
-      check(!taken, "C: a record one step past the search's rounds is refused");
+    check(std::find(moves.begin(), moves.end(), path.back()) != moves.end(),
+          "C: " + schedule_text(path.back()) + " is one move from the plan before it");
+    const auto taken = cached(kernel, compile, search, key, record_format + line(path));
+    check(taken && taken->plan.stages[0].schedule == path.back() && same_bits(run(*taken), reference),
+          "C: a record " + std::to_string(depth) + " moves from the requested plan is applied");
   }
+  List skipped = path;
+  skipped.erase(skipped.end() - 2);
+  check(!cached(kernel, compile, search, key, record_format + line(skipped)),
+        "C: the same record without its second to last move is refused");
 }
 
 template <class Run>
@@ -1256,7 +1335,7 @@ void sum_order_searches(Backend backend, const CompileOptions &compile, const fs
     if (record.filename().string() != strict_key)
       reordered_key = record.filename().string();
 
-  const std::string split = record_format + "scalar 0 group(1,8)\n";
+  const std::string split = record_format + "scalar 0 > scalar 0 group(1,8)\n";
   module_cache::store_bytes(cache, reordered_key, split);
   const auto hit = search_schedule(selected, compile, search);
   check(hit.cache_hit && reorders(hit.kernel), tag + ": a Default search takes its cached split sum");
@@ -1271,6 +1350,37 @@ void sum_order_searches(Backend backend, const CompileOptions &compile, const fs
 
 std::uint64_t captured = 0;
 std::uint64_t count_capture(const GeneratedKernel &) { return ++captured; }
+
+void hanging_compiles(const JitOptions &cc) {
+#ifndef _WIN32
+  const fs::path dir = cc.work_root / "hanging-compiler";
+  fs::remove_all(dir);
+  fs::create_directories(dir);
+  const fs::path compiler = dir / "cc", first = dir / "compiled once";
+  std::ofstream(compiler) << "#!/bin/sh\n[ -e '" << first.string() << "' ] && exec sleep 60\n: > '"
+                          << first.string() << "'\nexec '" << cc.compiler.string() << "' \"$@\"\n";
+  fs::permissions(compiler, fs::perms::owner_all);
+  CompileOptions compile;
+  compile.native = cc;
+  compile.native.compiler = compiler;
+  compile.native.compile_cache_directory.clear();
+  HostRandom rng(20261115);
+  const auto kernel = generate(matmul(random(rng, {16, 16}), random(rng, {16, 16})),
+                               options(Backend::C, ScheduleMode::Baseline));
+  ScheduleSearchOptions search;
+  search.cache_directory.clear();
+  search.compile_timeout = std::chrono::milliseconds(300);
+  const auto start = std::chrono::steady_clock::now();
+  const auto found = search_schedule(kernel, compile, search);
+  const auto seconds = std::chrono::duration<double>(std::chrono::steady_clock::now() - start).count();
+  check(found.complete && found.measured == 1 && found.rejected >= 2 && found.kernel.source == kernel.source,
+        "a trial whose compile hangs is rejected and the search goes on to the next one");
+  check(seconds < 5 + 0.5 * double(found.rejected),
+        "each hanging compile ends at the search's compile_timeout: " + std::to_string(found.rejected) +
+            " in " + std::to_string(seconds) + " s");
+  fs::remove_all(dir);
+#endif
+}
 
 void native(const JitOptions &cc, const JitOptions &clang) {
   HostRandom rng(20261112);
@@ -1305,6 +1415,7 @@ void native(const JitOptions &cc, const JitOptions &clang) {
       record_depth(compile, jit.work_root / "depth-cache", run);
   }
   set_cpu_threads(0);
+  hanging_compiles(cc);
 
   CompileOptions compile;
   compile.native = cc;

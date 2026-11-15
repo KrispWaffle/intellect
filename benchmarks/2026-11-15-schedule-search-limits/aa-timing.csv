@@ -1,0 +1,7 @@
+case,ms,spread_pct,select_pct,confirm_pct,confirm_disjoint_pct
+matmul 16x32x32,0.00172444,0.894528,4,0,0
+matmul 16x32x128,0.0130054,7.44865,41,6,0
+sum rows 16x32,7.40363e-05,1.12394,4,0,0
+exp 16x24,0.000736356,0.645152,0,0,0
+matmul 64x128x128,0.0157784,4.41576,15,1,0
+matmul 256x256x256,0.143149,3.80377,8,0,0

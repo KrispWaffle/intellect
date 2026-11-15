@@ -63,7 +63,10 @@ struct SearchPlan {
   bool kept = false;
 };
 std::uint64_t search_begin(std::uint64_t kernel);
-void search_batch(std::uint64_t search, int round, std::size_t stage, std::vector<SearchPlan> plans);
+// confirms marks the batch that times the selection against the requested
+// plan alone; its kept plan is the one selected.
+void search_batch(std::uint64_t search, int round, std::size_t stage, std::vector<SearchPlan> plans,
+                  bool confirms = false);
 void search_end(std::uint64_t search, double requested_ms, double selected_ms, std::size_t measured,
                 std::size_t rejected, int rounds, bool complete, bool cache_hit);
 
