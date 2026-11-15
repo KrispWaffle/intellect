@@ -7,6 +7,7 @@
 #include "backends/cuda/nvrtc_cache.hpp"
 #include "backends/cuda/tune_test.hpp"
 #include "backends/cuda/render.hpp"
+#include "runtime/module_cache.hpp"
 #include "cuda_tune_build.hpp"
 #include <algorithm>
 #include <array>
@@ -416,13 +417,13 @@ void CudaJitKernel::Impl::compile_executable(ContextOperation &op, Executable &e
   }
   Program program;
   std::string cache_key;
-  std::optional<std::vector<char>> cached;
+  std::optional<std::string> cached;
   if (!options.compile_cache_directory.empty()) {
     int major = 0, minor = 0;
     rtc(nvrtcVersion(&major, &minor), "nvrtcVersion");
-    cache_key = cuda_detail::NvrtcCache::identity(e.kernel.source, compiler_options,
-                                                  major, minor, cuda_tune_host_build);
-    cached = cuda_detail::NvrtcCache::load(options.compile_cache_directory, cache_key);
+    cache_key = cuda_detail::ptx_cache_key(e.kernel.source, compiler_options,
+                                           major, minor, cuda_tune_host_build);
+    cached = module_cache::load(options.compile_cache_directory, cache_key);
   }
   if (initial) {
     initial->nvrtc_cache_hit = cached.has_value();
@@ -431,7 +432,7 @@ void CudaJitKernel::Impl::compile_executable(ContextOperation &op, Executable &e
   std::vector<char> ptx;
   auto t = Clock::now();
   if (cached) {
-    ptx = std::move(*cached);
+    ptx.assign(cached->begin(), cached->end());
   } else {
     rtc(nvrtcCreateProgram(&program.value, e.kernel.source.c_str(), "kernel.cu", 0, nullptr, nullptr),
         "nvrtcCreateProgram");
@@ -455,7 +456,9 @@ void CudaJitKernel::Impl::compile_executable(ContextOperation &op, Executable &e
     ptx.resize(size);
     point(false); rtc(nvrtcGetPTX(program.value, ptx.data()), "nvrtcGetPTX"); point(true);
     if (initial) initial->nvrtc_ms = elapsed(t);
-    cuda_detail::NvrtcCache::store(options.compile_cache_directory, cache_key, ptx);
+    if (!cache_key.empty())
+      module_cache::store_bytes(options.compile_cache_directory, cache_key,
+                                std::string_view(ptx.data(), ptx.size()));
   }
   t = Clock::now();
   char error_log[8192]{};

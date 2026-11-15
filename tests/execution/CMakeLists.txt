@@ -101,7 +101,9 @@ if(INTELLECT_ENABLE_CUDA)
         TIMEOUT 600 LABELS execution cuda residency PROPERTIES FIXTURES_REQUIRED cuda_driver)
     intellect_add_test_program(intellect_execution_cuda_tests STRICT_FP CUDA_TEST_HOOKS
         SOURCES execution_cuda_tests.cpp)
+    intellect_test_work_dir(execution_cuda_work execution-cuda-work)
     intellect_add_cuda_test(execution.cuda intellect_execution_cuda_tests GPU_EXCLUSIVE
+        ARGS --work-root "${execution_cuda_work}"
         TIMEOUT 600 LABELS execution cuda PROPERTIES FIXTURES_REQUIRED cuda_driver)
     intellect_add_test_program(intellect_row_cuda_tests STRICT_FP CUDA_TEST_HOOKS SOURCES row_cuda_tests.cpp)
     intellect_add_cuda_test(execution.row_cuda intellect_row_cuda_tests
