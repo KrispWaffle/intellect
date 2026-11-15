@@ -3237,19 +3237,27 @@ own, and only for a stage that is searched; a stage whose selection is in the
 program compiled a second time on the same device searches nothing and runs
 nothing to find its schedules. Partition and fusion are the program's.
 
-What it costs and gains, on the transformer of
-`examples/training/transformer.cpp` at context 64, width 128, 4 heads and 2
-layers
-([benchmarks/2026-11-15-compile-search](https://github.com/KrispWaffle/intellect/tree/main/benchmarks/2026-11-15-compile-search),
-Ryzen 7 7800X3D on 16 threads and RTX 5070): the first compile of an Adam
-training step searched 117 kernels in 106 to 108 s on the CPU and 107 in 131
-to 132 s on CUDA, and of the inference program 41 in 40 s and 24 in 35 to 44
-s. A later run took every selection from the cache and compiled in 0.12 s on
-the CPU against 0.07 s with the switch off, and as fast as with it off on
-CUDA. The selections took the CPU step from 2.59 to 2.65 ms to 2.51 to 2.54
-ms and the CUDA step from 1.76 to 1.73 to 1.75 ms; inference did not change
-beyond the noise of two passes. The kernels of this model take under 25 us
-each, mostly dispatch and launch, which no schedule changes.
+What it costs, measured on a Ryzen 7 7800X3D on 16 threads and an RTX 5070,
+before `Default` was retuned in #185
+([benchmarks/2026-11-15-compile-search](https://github.com/KrispWaffle/intellect/tree/main/benchmarks/2026-11-15-compile-search)):
+
+| Program | Off | On, first run | On, later run |
+|---|---:|---:|---:|
+| `BEAM=2 intellect examples/training/transformer.cpp`, CPU | 4.5 s | 141 s | 1.3 s |
+| the same, CUDA | 7.4 s | 187 s | 8.6 s |
+| Adam step of width 128, C: compile | 2.6 s | 106 to 108 s | 0.1 s |
+| the same, LLVM, a kernel per output: compile | 22 s | 417 to 419 s | 5.6 s |
+| the same, CUDA: compile | 4.5 s | 126 to 140 s | 4.6 s |
+| inference program of width 128: compile | 0.4 to 1.1 s | 31 to 40 s | 0.04 to 1.1 s |
+
+The first run searches every kernel with moves, a stage at a time, and a
+later run takes every selection from the cache. A first run on CUDA also
+waits for the driver to compile each trial's PTX, while the driver's own
+cache of compiled code is empty: 720 s instead of 98 s for the example with
+`--steps 20 --layers 1`. On these models the selections gain little: the
+width-128 step takes 3 to 6% less time on C and 4% less on LLVM, and the
+same on CUDA and in inference, within the spread of two passes. Most of their
+kernels take under 25 us, mostly dispatch and launch.
 
 `compile_search_tally()` counts what the switch has done in the process:
 kernels with moves that it searched, how many of those the cache answered,

@@ -1,0 +1,10 @@
+kernel,stage,requested,a,b,ms,a/requested,b/requested
+predict,3,scalar,"unroll(0,8)","unroll(0,2)",0.000173462,0.959467,0.932683
+predict,29,scalar,"scalar","unroll(0,2)",0.000167878,1.00179,0.953822
+predict,34,group(1,8),"group(1,4)","group(1,8)",9.07824e-05,0.977409,1.00119
+predict,40,scalar,"unroll(0,2)","scalar",0.000169733,0.962517,0.999656
+loss,8,group(1,8),"group(1,8)","group(1,4)",9.14028e-05,0.996899,0.974292
+loss,39,unroll(0,32),"split(0,32)+unroll(0,2)+unroll(2,32)","unroll(0,32)+unroll(0,2)",0.0130663,0.763947,0.732347
+loss,49,scalar,"scalar","unroll(0,2)",0.000141893,1.00207,0.950368
+loss,51,scalar,"unroll(0,16)","unroll(0,2)",0.000894636,0.783382,0.774327
+loss,54,scalar,"group(1,2)","scalar",5.8778e-05,0.962719,0.997532
