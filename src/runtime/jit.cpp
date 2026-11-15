@@ -517,6 +517,11 @@ static std::vector<fs::path> compiler_args(const ModuleSources &sources, const f
     }
 #endif
   args.emplace_back("-shared");
+#if !defined(_WIN32) && !defined(__APPLE__)
+  // On ELF a host that exports a function named like the kernel or one of its
+  // stages would otherwise receive the module's own calls to it.
+  args.emplace_back("-Wl,-Bsymbolic");
+#endif
   for (const auto &[name, text] : sources)
     args.push_back(dir / name);
   args.insert(args.end(), {"-o", module_file(dir)});
