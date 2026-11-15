@@ -690,6 +690,19 @@ ScheduleSearch search_schedule(GeneratedKernel requested, const CompileOptions &
     if (!confirmed) {
       selection.complete = false;
     } else {
+      if (traced) {
+        std::vector<viz::SearchPlan> rows;
+        for (const auto *plan : {&requested.plan, &selection.plan}) {
+          viz::SearchPlan row;
+          for (const auto &planned : plan->stages)
+            row.schedules.push_back(schedule_text(planned.schedule));
+          rows.push_back(std::move(row));
+        }
+        rows[0].ms = confirmed->requested_ms;
+        rows[1].ms = confirmed->selected_ms;
+        rows[confirmed->faster ? 1 : 0].kept = true;
+        viz::search_batch(traced, selection.rounds, 0, std::move(rows), true);
+      }
       selection.requested_ms = confirmed->requested_ms;
       selection.selected_ms = confirmed->selected_ms;
       if (!confirmed->faster) {

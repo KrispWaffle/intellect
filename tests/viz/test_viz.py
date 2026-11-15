@@ -166,7 +166,10 @@ def check_search(trace, said):
     close = lambda a, b: abs(a - b) <= 1e-5 * max(abs(a), abs(b), 1e-9)
     check(close(q["requested_ms"], requested_ms) and close(q["selected_ms"], selected_ms),
           f"its times are the search's: {q['requested_ms']}, {q['selected_ms']}")
-    batches = q["batches"]
+    batches = [b for b in q["batches"] if not b.get("confirms")]
+    confirming = [b for b in q["batches"] if b.get("confirms")]
+    check(len(confirming) == 1 and q["batches"][-1] is confirming[0],
+          "a last batch confirms the selection the search found")
     first = batches[0]["plans"][0]["schedules"]
     stages = names[q["kernel"]]["stages"]
     plans = {tuple(p["schedules"]) for b in batches for p in b["plans"]}
@@ -184,8 +187,18 @@ def check_search(trace, said):
               "a batch keeps its fastest plans")
     last = batches[-1]["plans"]
     best = min(p["ms"] for p in last if p["ms"] is not None)
-    check(close(last[0]["ms"], requested_ms) and close(best if best <= 0.98 * last[0]["ms"] else last[0]["ms"], selected_ms),
-          "the selection is the last batch's fastest, or the requested plan when that gained under 2%")
+    if confirming:
+        requested, chosen = confirming[0]["plans"]
+        check(chosen["schedules"] == min((p for p in last if p["ms"] is not None), key=lambda p: p["ms"])["schedules"]
+              and best <= 0.98 * last[0]["ms"],
+              "the confirming batch times the last batch's fastest plan, which gained 2% there")
+        kept = chosen if chosen.get("kept") else requested
+        check(close(requested["ms"], requested_ms) and close(kept["ms"] if kept is chosen else requested["ms"], selected_ms)
+              and (kept is requested or chosen["ms"] <= 0.98 * requested["ms"]),
+              "the selection is the confirmed plan, or the requested plan when the confirming batch did not confirm it")
+    else:
+        check(close(last[0]["ms"], requested_ms) and close(best if best <= 0.98 * last[0]["ms"] else last[0]["ms"], selected_ms),
+              "the selection is the last batch's fastest, or the requested plan when that gained under 2%")
 
 
 def check_values(trace, args):

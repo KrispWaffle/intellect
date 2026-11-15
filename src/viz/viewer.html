@@ -1934,7 +1934,7 @@ function searchBatches(search) {
   const seen = new Set();
   const batches = search.batches.map(batch => {
     const reference = batch.plans[0];
-    return { round: batch.round, stage: batch.stage, plans: batch.plans.map((plan, i) => {
+    return { round: batch.round, stage: batch.stage, confirms: !!batch.confirms, plans: batch.plans.map((plan, i) => {
       const key = plan.schedules.join('\n'), isNew = !seen.has(key);
       seen.add(key);
       return { schedules: plan.schedules, ms: plan.ms, requested: i === 0, isNew: isNew && i > 0,
@@ -1943,7 +1943,10 @@ function searchBatches(search) {
     }) };
   });
   const last = batches[batches.length - 1];
-  if (search.done && last) {
+  if (search.done && last && last.confirms) {
+    const chosen = last.plans.find(plan => plan.result === 'kept');
+    last.plans.forEach(plan => { if (plan.ms != null) plan.result = plan === chosen ? 'selected' : 'dropped'; });
+  } else if (search.done && last) {
     const fastest = last.plans.filter(plan => plan.ms != null).sort((a, b) => a.ms - b.ms)[0];
     const chosen = fastest && last.plans[0].ms != null && fastest.ms <= last.plans[0].ms * 0.98 ? fastest : last.plans[0];
     if (chosen) chosen.result = 'selected';
@@ -1966,7 +1969,7 @@ function renderSearch(k, st, view) {
     tile('Selected plan', q.done ? fmtMs(q.selected_ms) : best ? fmtMs(best.ms) : '–', q.done ? changeText(q.selected_ms, q.requested_ms) : 'fastest so far'),
     tile('Plans measured', (q.done ? q.measured : searchPlans(q).length).toLocaleString(), q.done ? `${q.rejected.toLocaleString()} rejected` : 'so far'),
     tile('Rounds', String(q.done ? q.rounds : last.round), !q.done ? 'still searching' : q.complete ? 'finished' : 'stopped by its budget')));
-  box.append(h('p', { class: 'para', text: 'The search measures plans in batches: the requested plan, the plans kept so far, and a few new ones, each one move of a stage away from a kept plan. It times a batch together and keeps the fastest. A change is against the requested plan in the same batch; times of two batches do not compare.' }));
+  box.append(h('p', { class: 'para', text: 'The search measures plans in batches: the requested plan, the plans kept so far, and a few new ones, each one move of a stage away from a kept plan. It times a batch together and keeps the fastest. A change is against the requested plan in the same batch; times of two batches do not compare. A last batch times the fastest plan against the requested plan alone, and selects it only if it is at least 2% faster there with every sample shorter than every sample of the requested plan.' }));
   const requested = q.batches[0].plans[0].schedules;
   batches.forEach((batch, at) => {
     const slowest = Math.max(...batch.plans.map(plan => plan.ms || 0));
@@ -1982,7 +1985,8 @@ function renderSearch(k, st, view) {
         h('td', { text: plan.requested && plan.result !== 'selected' ? '' : plan.result }));
     });
     box.append(h('div', { class: 'compare-card' },
-      h('h3', { text: `Batch ${at + 1} of ${batches.length} · round ${batch.round} · moves of ${stageName(batch.stage)}` }),
+      h('h3', { text: batch.confirms ? `Batch ${at + 1} of ${batches.length} · the fastest plan against the requested plan alone`
+        : `Batch ${at + 1} of ${batches.length} · round ${batch.round} · moves of ${stageName(batch.stage)}` }),
       table(['Plan', '', { label: 'Per run', num: true }, '', { label: 'Change', num: true }, 'Result'], rows)));
   });
 }

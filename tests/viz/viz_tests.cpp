@@ -294,11 +294,15 @@ int main(int argc, char **argv) {
         viz::check_values(false);
         GenerateOptions baseline{Backend::C};
         baseline.schedule = ScheduleMode::Baseline;
-        auto left = nn::uniform({48, 48}, -1.0f, 1.0f), right = nn::uniform({48, 48}, -1.0f, 1.0f);
+        // Large enough on one thread that lanes beat the scalar matmul beyond
+        // noise, so the search confirms a selection.
+        auto left = nn::uniform({128, 128}, -1.0f, 1.0f), right = nn::uniform({128, 128}, -1.0f, 1.0f);
         ScheduleSearchOptions search;
         search.budget = std::chrono::seconds(20);
         search.cache_directory.clear();
+        set_cpu_threads(1);
         const ScheduleSearch searched = search_schedule(generate(sum(matmul(left, right), {1}), baseline), options, search);
+        set_cpu_threads(0);
         check(searched.measured > 1 && !searched.cache_hit, "the traced schedule search measured plans");
         std::ofstream(out / "search.txt") << searched.measured << ' ' << searched.rejected << ' ' << searched.rounds << ' '
                                           << searched.requested_ms << ' ' << searched.selected_ms << ' '
