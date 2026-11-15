@@ -81,8 +81,10 @@ intellect_add_test(nn.pytorch_optimizers TIMEOUT 900 LABELS nn jit residency
 if(INTELLECT_ENABLE_CUDA)
     intellect_add_cuda_test(nn.cuda intellect_nn_tests
         ARGS --cuda TIMEOUT 600 LABELS nn cuda PROPERTIES FIXTURES_REQUIRED cuda_driver)
+    intellect_test_work_dir(optimizer_trajectory_cuda_work optimizer-trajectory-cuda-work)
     intellect_add_cuda_test(nn.optimizer_exact.cuda intellect_optimizer_trajectory_tests
-        ARGS --cuda TIMEOUT 1200 LABELS nn cuda residency PROPERTIES FIXTURES_REQUIRED cuda_driver)
+        ARGS --cuda --work-root "${optimizer_trajectory_cuda_work}"
+        TIMEOUT 1200 LABELS nn cuda residency PROPERTIES FIXTURES_REQUIRED cuda_driver)
     set(pytorch_optimizers_required)
     if(INTELLECT_REQUIRE_CUDA_TESTS)
         set(pytorch_optimizers_required --require)

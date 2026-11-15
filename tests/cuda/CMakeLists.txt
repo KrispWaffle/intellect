@@ -1,8 +1,6 @@
-intellect_add_test_program(intellect_cuda_nvrtc_cache_tests
-    SOURCES nvrtc_cache_tests.cpp LIBRARIES Threads::Threads)
-intellect_test_work_dir(nvrtc_cache_dir cuda-nvrtc-cache)
+intellect_add_test_program(intellect_cuda_nvrtc_cache_tests SOURCES nvrtc_cache_tests.cpp)
 intellect_add_test(cuda.nvrtc.cache TIMEOUT 60 LABELS cuda source unit
-    COMMAND intellect_cuda_nvrtc_cache_tests "${nvrtc_cache_dir}")
+    COMMAND intellect_cuda_nvrtc_cache_tests)
 intellect_add_test_program(intellect_cuda_source_tests SOURCES source_tests.cpp)
 intellect_add_test(cuda.source TIMEOUT 120 LABELS cuda source COMMAND intellect_cuda_source_tests)
 intellect_add_test_program(intellect_cuda_access_tests CUDA_TEST_HOOKS SOURCES access_tests.cpp)

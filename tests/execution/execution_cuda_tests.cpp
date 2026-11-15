@@ -11,6 +11,8 @@
 #include <chrono>
 #include <climits>
 #include <cmath>
+#include <filesystem>
+#include <fstream>
 #include <iostream>
 #include <optional>
 #include <stdexcept>
@@ -745,6 +747,53 @@ static void changed_inputs() {
   call(x, x_bytes, "edited input");
 }
 
+static void ptx_cache(const std::filesystem::path &root) {
+  namespace fs = std::filesystem;
+  const auto directory = root / "ptx";
+  fs::remove_all(directory);
+  fs::create_directories(root);
+  auto x = ramp({64}, 0.5f);
+  auto graph = x * x + tensor(1.0f);
+  CompileOptions cached{Device::cuda(0)};
+  cached.cuda.compile_cache_directory = directory;
+  ScopedDriverProbe probe;
+  auto compiles = [&] { return calls(probe.counters(), DriverCall::Compile); };
+  auto first = Kernel::compile(graph, cached);
+  check(!first.cuda().timings().nvrtc_cache_hit && compiles() == 1, "an empty PTX cache compiles");
+  const auto expected = first.run();
+  auto hit = Kernel::compile(graph, cached);
+  check(hit.cuda().timings().nvrtc_cache_hit && compiles() == 1,
+        "Kernel::compile reads PTX through options.cuda.compile_cache_directory");
+  equal_bits(hit.run(), expected, "cached PTX values");
+
+  for (const auto &entry : fs::directory_iterator(directory)) {
+    std::fstream damaged(entry.path(), std::ios::binary | std::ios::in | std::ios::out);
+    damaged.seekg(-2, std::ios::end);
+    const char byte = static_cast<char>(damaged.get() ^ 1);
+    damaged.seekp(-2, std::ios::end);
+    damaged.put(byte);
+  }
+  auto repaired = Kernel::compile(graph, cached);
+  check(!repaired.cuda().timings().nvrtc_cache_hit && compiles() == 2, "a damaged PTX entry compiles again");
+  equal_bits(repaired.run(), expected, "values after a damaged PTX entry");
+  check(Kernel::compile(graph, cached).cuda().timings().nvrtc_cache_hit,
+        "the compile replaces the damaged PTX entry");
+
+  CompileOptions blocked = cached;
+  blocked.cuda.compile_cache_directory = root / "ptx-is-a-file";
+  std::ofstream(blocked.cuda.compile_cache_directory) << "not a directory";
+  equal_bits(Kernel::compile(graph, blocked).run(), expected, "an unusable PTX cache directory still compiles");
+
+  auto square = [](const TensorList &in) -> TensorList { return {in.at(0) * in.at(0), sum(in.at(0))}; };
+  const auto before = compiles();
+  jit(square, cached)({x});
+  const auto programs = compiles() - before;
+  jit(square, cached)({x});
+  check(programs > 0 && compiles() - before == programs,
+        "a CUDA program reads PTX through options.cuda.compile_cache_directory");
+  fs::remove_all(directory);
+}
+
 static void function_download_timing() {
   auto both = jit([](const TensorList &in) -> TensorList {
     return {in.at(0) * tensor(2.0f), sum(in.at(0))};
@@ -768,8 +817,10 @@ static void function_download_timing() {
 int main(int argc, char **argv) {
   try {
     bool required = false;
+    std::filesystem::path work;
     for (int i = 1; i < argc; ++i) {
       if (std::string(argv[i]) == "--require") required = true;
+      else if (std::string(argv[i]) == "--work-root" && i + 1 < argc) work = argv[++i];
       else throw std::runtime_error("unknown argument: " + std::string(argv[i]));
     }
     auto available = CudaJitKernel::availability();
@@ -790,6 +841,8 @@ int main(int argc, char **argv) {
     function_program();
     changed_inputs();
     function_download_timing();
+    if (work.empty()) throw std::runtime_error("missing --work-root");
+    ptx_cache(work);
     std::cout << "Execution CUDA: " << checks << " checks passed\n";
     return 0;
   } catch (const std::exception &e) {

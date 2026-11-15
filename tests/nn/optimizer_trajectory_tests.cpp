@@ -764,6 +764,7 @@ int main(int argc, char **argv) {
     }
     check(path == "host" || path == "resident", "--path is host or resident");
     CompileOptions options{cuda ? Device::cuda() : Device::cpu()};
+    if (!root.empty()) root = fs::absolute(root);
     if (cuda) {
       const auto available = CudaJitKernel::availability();
       if (!available.available) {
@@ -771,9 +772,10 @@ int main(int argc, char **argv) {
         return required ? 1 : 77;
       }
       options.cuda.context = poison_allocations_and_share_context();
+      // Most trajectories repeat earlier kernels, so a PTX cache skips most NVRTC compiles.
+      if (!root.empty()) options.cuda.compile_cache_directory = root / "ptx";
     } else {
       check(!root.empty() && !compiler.empty(), "CPU runs need --work-root and --cc");
-      root = fs::absolute(root);
       options.native.compiler = compiler;
       options.native.work_root = root / "jit";
     }
@@ -783,7 +785,7 @@ int main(int argc, char **argv) {
       check(!out.empty(), "--trajectory needs --out");
       return trajectory(trainer, selected, path == "resident", checkpoint_at, out, device);
     }
-    if (!cuda) {
+    if (!root.empty()) {
       fs::remove_all(root);
       fs::create_directories(root);
     }
@@ -796,7 +798,7 @@ int main(int argc, char **argv) {
     exact_rmsprop();
     exact_groups(trainer, device);
     exact_accumulation(trainer, device);
-    if (!cuda) fs::remove_all(root);
+    if (!root.empty()) fs::remove_all(root);
     std::cout << "Optimizer trajectories: " << checks << " exact checks passed (" << device << ")\n";
     return 0;
   } catch (const std::exception &error) {

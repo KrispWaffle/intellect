@@ -51,8 +51,9 @@ struct CudaJitOptions {
   // launch's GPU time. The extra events add a little overhead per launch.
   // Requires direct launches, so it cannot be combined with graphs.
   bool stage_timing = false;
-  // Empty disables disk caching. Shared across independent processes; the
-  // CUDA driver keeps its own PTX-to-device-code cache via CUDA_CACHE_PATH.
+  // PTX from earlier compiles, by any process. Empty disables disk caching;
+  // cache errors never fail a compile. The CUDA driver keeps its own
+  // PTX-to-device-code cache via CUDA_CACHE_PATH.
   std::filesystem::path compile_cache_directory;
 };
 // Graph activity since compile. Direct launches leave every count at zero.

@@ -387,10 +387,12 @@ same `CUDA_CACHE_PATH` under that directory, with driver caching enabled, and
 the same native `--cache-dir` for NVRTC PTX. A cache hit skips NVRTC compilation;
 context creation and module loading still happen in each process. The PTX key
 contains the complete generated source, compiler options including architecture,
-NVRTC version, and the host/toolkit build fingerprint. Entries compare the full
-key and verify PTX checksums. Publication is atomic and damaged entries fail.
-The API is opt-in through `CudaJitOptions::compile_cache_directory`; ordinary
-library users retain the existing behavior. Reconfigure and rebuild after a
+NVRTC version, and the host/toolkit build fingerprint. Entries share the CPU
+[module cache](api.md#module-cache) format: each is named by the SHA-256 of its
+key and checks a SHA-256 of its PTX. A damaged entry compiles again, and a
+failed write never fails a compile. The cache is opt-in through
+`CudaJitOptions::compile_cache_directory`, or `cuda.compile_cache_directory` in
+`CompileOptions`. Reconfigure and rebuild after a
 toolkit upgrade; replacing runtime libraries after the build is unsupported.
 
 `report.json` records effective configuration, executable and measurement-script
@@ -418,7 +420,7 @@ The older capture scripts and PyTorch comparison remain descriptive measurements
 In particular, PyTorch's within-process p10/p90 overlap rule is not this
 sequential stopping test and must not be used to stop repeated comparisons.
 CTest registers the synthetic stopping/process tests even with examples and
-CUDA disabled, plus a CPU-only PTX cache test. No GPU timing is required for them.
+CUDA disabled, plus a CPU-only PTX cache key test. No GPU timing is required for them.
 
 ## Compare with PyTorch
 
