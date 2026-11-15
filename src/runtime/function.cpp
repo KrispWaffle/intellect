@@ -94,7 +94,8 @@ struct CompiledFunction::Impl {
     const bool call_values = call && compile_search();
     TensorList placeholders;
     for (size_t i = 0; i < shapes.size(); ++i) {
-      const auto values = call_values ? (*call)[i]->values() : std::span<const float>{};
+      const auto values =
+          call_values ? std::as_const(*(*call)[i]).values() : std::span<const float>{};
       placeholders.push_back(call_values ? tensor(shapes[i], {values.begin(), values.end()})
                                          : zeros(shapes[i]));
     }
