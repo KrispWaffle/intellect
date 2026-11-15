@@ -3024,10 +3024,21 @@ clock around `Kernel::run_into`, on the current
 [CPU thread count](#cpu-threads); CUDA plans by the GPU time of their launches
 on device buffers (`CudaTimings::execution_ms`), without transfers. Times are
 compared only within a batch, which is why the requested and the kept plans
-are timed again with each one. The selection is the fastest plan of the last
-measured batch if it took at most 98% of the requested plan's time in that
-same batch, and the requested kernel otherwise. `requested_ms` and
-`selected_ms` report those two times.
+are timed again with each one. The fastest plan of the last measured batch is
+then timed once more, in a batch of its own with the requested plan, since it
+won among several noisy times. It is selected if it took at most 98% of the
+requested plan's time there and each of its three samples was shorter than
+each of the requested plan's, and the requested kernel is kept otherwise.
+`requested_ms` and `selected_ms` report those two times. A search that the
+budget ends keeps its selection so far without that batch.
+
+The second batch is what keeps noise out of the cache. Timed the same way,
+seven copies of one compiled kernel on 16 threads gave the requested copy's
+three samples a spread of up to 7.4%, and the fastest other copy came out 2%
+faster in up to 41% of 100 batches, on a 13 us matmul. A second batch of the
+two kept up to 6% of those, and adding the condition on every sample kept
+none of the 600
+([aa_timing.cpp](https://github.com/KrispWaffle/intellect/blob/main/benchmarks/2026-11-15-schedule-search-limits/aa_timing.cpp)).
 
 Trials are hidden from `intellect inspect`, `profile` and `bench`; the kernel
 compiled from the selection is captured as usual.
@@ -3149,6 +3160,12 @@ stopped none of them, and the 2% rule ended every one. The budget stopped
 only the perceptron's loss, on CUDA in both runs and on C in one; without it
 the CUDA searches ran 14.7 to 31.1 s and measured 141 to 275 plans. Every
 other selection took the same time within the noise of two runs.
+
+A search's time grows with its kernel's stages, since each round visits
+every stage and each trial compiles and times the whole kernel. The
+transformer example's two single kernels on the CPU, of 49 and 55 stages,
+took 209 to 231 s (381 plans) and 368 s (621 plans), with other builds
+running on the machine. Give such a search a `budget`.
 
 The search is greedy within its beam, and the LLVM 512^3 rows show it. From
 `Default`'s 32 lanes it selected 2 more lanes along a column, 9.41 ms. The

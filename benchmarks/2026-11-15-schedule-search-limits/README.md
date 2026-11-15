@@ -15,6 +15,7 @@ stopped.
 | `before-*.csv`, `after-*.csv` | the runs |
 | `passes.log` | each run's exit status, row count, wall time including the wait for the lock, and load average |
 | `analyze.py`, `analysis-cpu.txt`, `analysis-cuda.txt` | run 1's searches side by side, and both runs' totals |
+| `aa_timing.cpp`, `aa-timing.csv` | an A/A of the search's timing, behind the confirmation batch (below) |
 
 Ryzen 7 7800X3D, RTX 5070, Linux, Release builds with GCC 15.2.0 compiling
 the library and C kernels and clang compiling LLVM kernels. CPU rows run on
@@ -54,6 +55,15 @@ run 1 the build that ran first (before) compiled every trial and the build
 that ran second (after) found many of them compiled; in run 2 both found
 them. NVRTC has no such cache, so both CUDA runs compare.
 
+These kernels have at most 9 stages. A search's time grows with the stages,
+since each round visits every stage and each trial compiles and times the
+whole kernel: the transformer example's two single kernels on the CPU, of 49
+and 55 stages, took 209 to 231 s (381 plans) and 368 s (621 plans), measured
+with other builds running on the machine.
+
+The runs above predate the second batch described at the end, which adds
+one batch of two plans to each search that selects another plan.
+
 ## The decisions they support
 
 - **The stop rule stays relative.** tinygrad stops when the best time improves
@@ -71,3 +81,29 @@ them. NVRTC has no such cache, so both CUDA runs compare.
   here that needs it.
 - **No early stop for slow candidates.** A sample already repeats a plan only
   until it lasts 2 ms, so a slow candidate runs a few times, not hundreds.
+
+## Noise, and the second batch
+
+A search of the transformer example's single kernels a stage at a time
+(#97) moved 10 and 13 of their stages in one run and 12 and 15 in the next:
+on stages of microseconds the fastest plan of a batch was often noise, and
+noise was cached. `aa_timing.cpp` measures how often: it compiles seven
+copies of one kernel and times them as `Bench` times a batch (each sample
+repeats a copy until it lasts 2 ms, three rotated rounds, the median), takes
+the fastest of the six other copies as the search would, and repeats that
+100 times per kernel. Run with `intellect aa_timing.cpp`, on 16 threads, on
+a machine where nothing else ran (the quiet lock held exclusively).
+
+| Kernel | ms | Spread of the requested copy's samples | Fastest copy 2% faster | And again in a batch of the two | And each sample faster |
+|---|---:|---:|---:|---:|---:|
+| matmul 16x32x32 | 0.0017 | 0.9% | 4% | 0% | 0% |
+| matmul 16x32x128 | 0.013 | 7.4% | 41% | 6% | 0% |
+| sum of rows 16x32 | 0.00007 | 1.1% | 4% | 0% | 0% |
+| exp 16x24 | 0.0007 | 0.6% | 0% | 0% | 0% |
+| matmul 64x128x128 | 0.016 | 4.4% | 15% | 1% | 0% |
+| matmul 256x256x256 | 0.14 | 3.8% | 8% | 0% | 0% |
+
+So the search now times its selection once more, in a batch of its own with
+the requested plan, and selects it only if it is 2% faster there with each
+of its three samples shorter than each of the requested plan's. Of these
+600 batches, that rule kept none.

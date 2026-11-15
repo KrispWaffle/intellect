@@ -400,7 +400,7 @@ Selection beam_search(const KernelPlan &requested, Backend backend, int beam,
       break;
     gain = now;
   }
-  if (result.selected_ms > result.requested_ms * 0.98) {
+  if (result.selected_ms > result.requested_ms * faster_than_requested) {
     result.plan = requested;
     result.selected_ms = result.requested_ms;
   }
@@ -419,6 +419,7 @@ struct Bench::Impl {
   std::vector<float> reference, output;
   double scale = 0;
   size_t measured = 0, rejected = 0;
+  std::vector<std::vector<double>> samples;
   std::vector<CudaDeviceBuffer> device_inputs;
   std::vector<CudaDeviceInput> bound;
   std::optional<CudaDeviceBuffer> device_output;
@@ -586,10 +587,27 @@ std::vector<std::optional<double>> Bench::measure(const std::vector<KernelPlan> 
     }
   }
   std::vector<std::optional<double>> times;
+  p.samples.clear();
   size_t next = 0;
-  for (const auto &trial : p.trials)
-    times.push_back(trial.second ? std::optional<double>(median(samples[next++])) : std::nullopt);
+  for (const auto &trial : p.trials) {
+    p.samples.push_back(trial.second ? samples[next++] : std::vector<double>{});
+    times.push_back(trial.second ? std::optional<double>(median(p.samples.back())) : std::nullopt);
+  }
   return times;
+}
+
+std::optional<Bench::Confirmation> Bench::confirm(const KernelPlan &requested,
+                                                  const KernelPlan &selected) {
+  const auto times = measure({requested, selected});
+  if (times.empty())
+    return std::nullopt;
+  if (!times[1])
+    return Confirmation{false, *times[0], *times[0]};
+  const auto &before = impl->samples[0], &after = impl->samples[1];
+  const bool faster = *times[1] <= *times[0] * faster_than_requested &&
+                      *std::max_element(after.begin(), after.end()) <
+                          *std::min_element(before.begin(), before.end());
+  return Confirmation{faster, *times[0], *times[1]};
 }
 }
 
@@ -647,7 +665,7 @@ ScheduleSearch search_schedule(GeneratedKernel requested, const CompileOptions &
       } catch (const std::exception &) {
       }
 
-  const auto selection = beam_search(
+  auto selection = beam_search(
       requested.plan, backend, search.beam,
       [&](const std::vector<KernelPlan> &plans) { return bench.measure(plans); }, expired, sums,
       [&](int round, size_t stage, const std::vector<KernelPlan> &plans,
@@ -665,6 +683,23 @@ ScheduleSearch search_schedule(GeneratedKernel requested, const CompileOptions &
         }
         viz::search_batch(traced, round, stage, std::move(rows));
       });
+  // The fastest plan of a batch is the fastest of several noisy times, so it
+  // is timed again against the requested plan alone before it is selected.
+  if (selection.complete && !same_schedules(selection.plan, requested.plan)) {
+    const auto confirmed = bench.confirm(requested.plan, selection.plan);
+    if (!confirmed) {
+      selection.complete = false;
+    } else {
+      selection.requested_ms = confirmed->requested_ms;
+      selection.selected_ms = confirmed->selected_ms;
+      if (!confirmed->faster) {
+        selection.plan = requested.plan;
+        selection.selected_ms = selection.requested_ms;
+        for (size_t stage = 0; stage < requested.plan.stages.size(); ++stage)
+          selection.paths[stage] = {requested.plan.stages[stage].schedule};
+      }
+    }
+  }
   result.kernel = selected(selection.plan);
   result.requested_ms = selection.requested_ms;
   result.selected_ms = selection.selected_ms;

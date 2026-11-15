@@ -788,6 +788,16 @@ void bench_rejections(const GeneratedKernel &kernel, const CompileOptions &compi
               bench.measured() == 2 && bench.rejected() == 0,
           tag + ": a correct plan is measured");
   }
+  {
+    Bench bench(kernel, compile, never);
+    const auto lanes = bench.confirm(kernel.plan, candidate);
+    const auto slower = bench.confirm(candidate, kernel.plan);
+    const auto same = bench.confirm(kernel.plan, kernel.plan);
+    check(lanes && lanes->faster && lanes->selected_ms < lanes->requested_ms,
+          tag + ": " + schedule_text(list[0]) + " is confirmed faster than the scalar stage");
+    check(slower && !slower->faster, tag + ": the scalar stage is not confirmed faster than it");
+    check(same && !same->faster, tag + ": nor is the requested plan faster than itself");
+  }
   for (const auto &mutant : mutants(kernel.backend)) {
     Bench bench(kernel, compile, never);
     const auto render = bench.render;
