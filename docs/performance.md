@@ -3025,10 +3025,13 @@ clock around `Kernel::run_into`, on the current
 on device buffers (`CudaTimings::execution_ms`), without transfers. Times are
 compared only within a batch, which is why the requested and the kept plans
 are timed again with each one. The fastest plan of the last measured batch is
-then timed once more, in a batch of its own with the requested plan, since it
-won among several noisy times. It is selected if it took at most 98% of the
-requested plan's time there and each of its three samples was shorter than
-each of the requested plan's, and the requested kernel is kept otherwise.
+then timed once more, in a batch of its own with the requested plan and seven
+samples each, since it won among several noisy times. It is selected if it
+took at most 98% of the requested plan's time there and each of its samples
+was shorter than each of the requested plan's, and the requested kernel is
+kept otherwise. Two plans of one speed give seven samples each that are all
+shorter than all of the other's once in 3,432 batches; three samples would
+give that once in 20.
 `requested_ms` and `selected_ms` report those two times. A search that the
 budget ends keeps its selection so far without that batch.
 
@@ -3036,8 +3039,11 @@ The second batch is what keeps noise out of the cache. Timed the same way,
 seven copies of one compiled kernel on 16 threads gave the requested copy's
 three samples a spread of up to 7.4%, and the fastest other copy came out 2%
 faster in up to 41% of 100 batches, on a 13 us matmul. A second batch of the
-two kept up to 6% of those, and adding the condition on every sample kept
-none of the 600
+two kept up to 6% of those, and adding the condition on every sample of three
+kept none of the 600. Searched twice, the 104 stages of the transformer
+example's two kernels still differed in one stage selected by noise (1.007
+of the requested time over 20 batches) with three samples, which seven
+samples make 170 times less likely
 ([aa_timing.cpp](https://github.com/KrispWaffle/intellect/blob/main/benchmarks/2026-11-15-schedule-search-limits/aa_timing.cpp)).
 
 Trials are hidden from `intellect inspect`, `profile` and `bench`; the kernel

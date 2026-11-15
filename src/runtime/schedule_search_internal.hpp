@@ -41,10 +41,10 @@ public:
         std::chrono::milliseconds compile_timeout = ScheduleSearchOptions{}.compile_timeout);
   ~Bench();
   std::vector<std::optional<double>> measure(const std::vector<KernelPlan> &plans);
-  // Times requested and selected again, in a batch of their own: selected is
-  // faster only if its median time is faster_than_requested of requested's
-  // and each of its samples is shorter than each of requested's. Nullopt when
-  // the budget ends the batch.
+  // Times requested and selected again, in a batch of their own with more
+  // samples than a search batch: selected is faster only if its median time
+  // is faster_than_requested of requested's and each of its samples is
+  // shorter than each of requested's. Nullopt when the budget ends the batch.
   struct Confirmation {
     bool faster;
     double requested_ms, selected_ms;
@@ -55,6 +55,7 @@ public:
   std::function<GeneratedKernel(KernelPlan)> render;
 
 private:
+  std::vector<std::optional<double>> time(const std::vector<KernelPlan> &plans, int samples);
   struct Impl;
   std::unique_ptr<Impl> impl;
 };

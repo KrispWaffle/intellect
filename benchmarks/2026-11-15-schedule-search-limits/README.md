@@ -105,5 +105,11 @@ a machine where nothing else ran (the quiet lock held exclusively).
 
 So the search now times its selection once more, in a batch of its own with
 the requested plan, and selects it only if it is 2% faster there with each
-of its three samples shorter than each of the requested plan's. Of these
-600 batches, that rule kept none.
+of its samples shorter than each of the requested plan's. Of these 600
+batches, that rule with three samples kept none. Two searches of the
+transformer example's kernels a stage at a time still disagreed on 8 of 104
+stages. Timed over 20 batches, 7 of those were ties between two faster plans
+or gains of 4 to 5% that one run confirmed and the other did not, but one
+was noise: a plan at 1.007 of the requested time, on a 13 us stage. Three
+samples each come out all shorter than all of another plan's of one speed
+once in 20 batches, so the confirming batch takes seven, once in 3,432.

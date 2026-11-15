@@ -295,6 +295,10 @@ constexpr std::uint32_t poison[] = {0xdeadbeefu, 0x5eedf00du};
 constexpr double sample_ms = 2;
 constexpr size_t max_repetitions = 10000;
 constexpr int rounds = 3;
+// Two plans of one speed give seven samples each that are all shorter than
+// all of the other's once in 3432 batches (1 / C(14, 7)); three give that
+// once in 20.
+constexpr int confirming_rounds = 7;
 }
 
 fs::path default_schedule_cache_directory() {
@@ -539,6 +543,10 @@ size_t Bench::measured() const { return impl->measured; }
 size_t Bench::rejected() const { return impl->rejected; }
 
 std::vector<std::optional<double>> Bench::measure(const std::vector<KernelPlan> &plans) {
+  return time(plans, rounds);
+}
+
+std::vector<std::optional<double>> Bench::time(const std::vector<KernelPlan> &plans, int samples_each) {
   auto &p = *impl;
   if (!p.prepared) {
     if (p.expired())
@@ -575,7 +583,7 @@ std::vector<std::optional<double>> Bench::measure(const std::vector<KernelPlan> 
     repetitions.push_back(static_cast<size_t>(
         std::clamp(sample_ms / std::max(p.time_once(*kernel), 1e-6), 1.0, double(max_repetitions))));
   std::vector<std::vector<double>> samples(live.size());
-  for (int round = 0; round < rounds; ++round) {
+  for (int round = 0; round < samples_each; ++round) {
     if (p.expired())
       return {};
     for (size_t position = 0; position < live.size(); ++position) {
@@ -598,7 +606,7 @@ std::vector<std::optional<double>> Bench::measure(const std::vector<KernelPlan> 
 
 std::optional<Bench::Confirmation> Bench::confirm(const KernelPlan &requested,
                                                   const KernelPlan &selected) {
-  const auto times = measure({requested, selected});
+  const auto times = time({requested, selected}, confirming_rounds);
   if (times.empty())
     return std::nullopt;
   if (!times[1])
