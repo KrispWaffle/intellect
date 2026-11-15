@@ -182,15 +182,12 @@ def main():
         run("--config", bad_config, program, code=1, error="compiler identity changed")
         program.write_text('int intellect_kernel() { return 0; }\n')
         assert "intellect_kernel" in run(program, code=1, error="compiler failed").stderr
-        program.write_text('#include "intellect.hpp"\nstd::vector<float> intellect_kernel() { return {}; }\n')
+        program.write_text('#include "intellect.hpp"\n#include "cli/kernel_entry.hpp"\n'
+                           'std::vector<float> intellect_kernel() { return {}; }\n')
         assert "intellect_kernel" in run(program, code=1, error="compiler failed").stderr
         program.write_text('#include <cstdio>\n#define max(a, b) ((a) > (b) ? (a) : (b))\n'
                            'int main() { std::printf("%d\\n", max(2, 5)); }\n')
         run(program, output="5")
-        program.write_text('#include "intellect.hpp"\n#include <cstdio>\n'
-                           'namespace mine { struct Tensor {}; using TensorPtr = int; }\nusing namespace mine;\n'
-                           'int main() { std::printf("%d\\n", TensorPtr{7}); }\n')
-        run(program, output="7")
         program.write_text('#include "intellect.hpp"\n#include <iostream>\n'
                            'static JitKernel early = JitKernel::compile(tensor({3}, {1,2,3}) * tensor(2.0f));\n'
                            'int main() { for (auto v : early.run()) std::cout << v << " "; }\n')

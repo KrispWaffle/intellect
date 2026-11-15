@@ -359,14 +359,15 @@ defined before the first `#include`, such as `_GLIBCXX_DEBUG` or
 
 - **Before the file**, it adds a capture bootstrap that includes no header.
   Capture therefore starts before the file's own static objects.
-- **After the file**, it adds a check that an `intellect_kernel` with the wrong
-  signature fails to compile. The check reads no standard header that the file
-  did not already read.
+- **After the file**, it adds a check that includes no header. It rejects an
+  `intellect_kernel` that the file defines without including
+  `cli/kernel_entry.hpp`.
 
-The CLI declares nothing for the file. A file that uses `TensorPtr` includes
-`cli/kernel_entry.hpp` or declares the alias itself. The CLI reads the compiled
-object's symbol table to select the program or kernel path. A file defining
-both uses `main()`.
+The CLI declares nothing for the file. A kernel file includes
+`cli/kernel_entry.hpp`, which declares the hook and `TensorPtr`. With that
+header included, a hook with the wrong signature fails to compile. The CLI
+reads the compiled object's symbol table to select the program or kernel path.
+A file defining both uses `main()`.
 
 `--device cpu`, `--device cuda`, and `--device cuda:N` select execution.
 CUDA selects CUDA source generation as well. `emit --device cuda` works without
