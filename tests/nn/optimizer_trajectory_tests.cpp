@@ -772,7 +772,6 @@ int main(int argc, char **argv) {
         return required ? 1 : 77;
       }
       options.cuda.context = poison_allocations_and_share_context();
-      // Most trajectories repeat earlier kernels, so a PTX cache skips most NVRTC compiles.
       if (!root.empty()) options.cuda.compile_cache_directory = root / "ptx";
     } else {
       check(!root.empty() && !compiler.empty(), "CPU runs need --work-root and --cc");

@@ -7,7 +7,6 @@
 #include <string_view>
 
 namespace cuda_detail {
-// The module_cache key for PTX: a digest of every input to one NVRTC compile.
 inline std::string ptx_cache_key(std::string_view source, std::span<const std::string> options,
                                  int major, int minor, std::string_view build) {
   sha256::Sha256 digest;
