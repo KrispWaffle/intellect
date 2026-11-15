@@ -1195,9 +1195,19 @@ outputs, which are unmeasured, on the copy. K beyond N is also unmeasured. A
 transpose that is copied anyway, such as one with two consumers, leaves its
 matmul under the size threshold. A 2D matmul of fewer than 32 output rows or
 columns, and a batched matmul such as attention's per-head `QK^T`, read a
-transposed or permuted view in place only from the size threshold. No sweep
-times a tile over a view in place against a copy for outputs of 16 to 31 rows
-or columns.
+transposed or permuted view in place only from the size threshold.
+
+Card #95 timed the tile over a 2D transposed view in place against copying
+the view and tiling the copy, on an RTX 3060 Ti (CUDA 12.9), with M of 16 to
+64, N of 16 to 1,024 and K of 256 to 16,384, two passes; every plan matched
+the scalar stage bit for bit. A right operand read in place took 0.60 to
+1.00 of the copy's time where M or N is 16 to 31 (median 0.82) and 0.63 to
+0.99 where both are 32 or more, so `Default` keeps reading it in place. A
+left operand read in place took 1.09 to 1.42 of the copy's time (median
+1.17) and 1.08 to 1.42 (median 1.18): there the copy wins on this GPU, but
+no other GPU has timed it, and `Default` still reads a left view in place.
+The sweep is the `transposed` set of
+[benchmarks/2026-11-14-cuda-matmuls](https://github.com/KrispWaffle/intellect/tree/main/benchmarks/2026-11-14-cuda-matmuls).
 
 The tile is [`shared_tile`'s transformations](#blocks-and-shared-tiles),
 padded where it does not divide M or N. The measurements in the rest of this

@@ -51,3 +51,27 @@ shapes the selected rule changes have no 64x64 time on the RTX 5070, so for
 them the rule rests on this GPU: 1x300x17x300, 2x300x17x300, 8x300x17x300,
 12x32x32x128, 16x32x32x128, 8x65x97x81, 8x96x96x96, 16x96x96x96,
 12x128x128x32, 16x128x128x32, 8x127x129x65 and 8x129x65x127.
+
+## A transposed view: the tile in place against a copy
+
+The transposed set times 2D `matmul(a, transpose(b))` (right) and
+`matmul(transpose(a), b)` (left), with M of 16, 24, 31, 32 and 64, N of 16 to
+1,024 and K of 256 to 16,384, as whole programs: the Baseline plan, which
+copies the view (`copy_scalar`); that plan with its matmul on the tile the
+recipe picks (`copy_tile`); and the Default plan, one stage tiling over the
+view in place (`inplace_tile`), where Default tiles. In place against copying
+the view and tiling the copy (`transposed.txt`):
+
+| View | M and N | Shapes tiled in place | In place / copy and tile | Median |
+|---|---|---:|---|---:|
+| right | M or N of 16 to 31 | 21 | 0.60 to 1.00 | 0.82 |
+| right | both 32 or more | 25 | 0.63 to 0.99 | 0.84 |
+| left | M or N of 16 to 31 | 21 | 1.09 to 1.42 | 1.17 |
+| left | both 32 or more | 25 | 1.08 to 1.42 | 1.18 |
+
+A right view read in place is faster than its copy wherever `Default` reads
+it, which settles card #95's question for outputs of 16 to 31 rows or
+columns. A left view read in place is slower than its copy on every shape
+here, those of 32 or more rows and columns included, which `Default` has
+read in place since #93. That rests on this GPU alone; `Default` is
+unchanged until another GPU times the same set.
