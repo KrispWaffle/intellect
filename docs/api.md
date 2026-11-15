@@ -117,8 +117,10 @@ fields after construction rather than using designated initializers.
 legacy executors' semantics. Use an input binding's `argument_index`; original
 binding metadata remains unchanged after rebinding. Span bindings borrow storage,
 and Tensor bindings retain their owners. Host execution reads the current values
-each call, including after borrowed storage changes. Shapes are fixed at compile
-time. `reset_inputs()` restores original inputs. Output spans must have the exact
+each call, including after borrowed storage changes. On WebGPU, a write through a
+span that an earlier `values()` call returned is not seen; call `values()` again
+before writing, as [what a run does](webgpu.md#what-a-run-does) describes.
+Shapes are fixed at compile time. `reset_inputs()` restores original inputs. Output spans must have the exact
 size and must not overlap active inputs. Do not run or rebind one kernel concurrently.
 See [examples/basics/execution.cpp](https://github.com/KrispWaffle/intellect/blob/main/examples/basics/execution.cpp) for checked rebinding and
 output reuse through the common API.
