@@ -425,14 +425,12 @@ step that also computes the output stores the padded input once and both sums
 read it in place, and the input gradient's sum reads the spread upstream
 gradient from a stored buffer when it reads it more than once. Convolutions of
 one input with the same geometry share one window view, which each reads in
-place. No schedule stores the products, with one limit: on CUDA, a
-convolution whose input draws random numbers, as `nn::dropout` does, or is
-read through a `permute` that spreads neighboring threads' loads still stores
-its products when it has no pad that it reads more than once per element:
-without padding, or when it reads each padded element at most once, as a
-depthwise convolution with a stride of at least its kernel does. In that
-second case the products are no larger than the padded input. Card #86 tracks
-both.
+place. No schedule stores the products. On CUDA, a convolution whose input
+draws random numbers, as `nn::dropout` does, or is read through a `permute`
+that spreads neighboring threads' loads, and that has no pad it reads more than
+once per element, stores that input instead, such as the dropout's output or
+the permuted input, and the sum reads it in place
+([reduction prologues](performance.md#reduction-prologues)).
 
 With stride 1, padding 1 and the default options, a 3x3 pool takes 2
 stages forward, the padded input and then the windows read from it. Backward

@@ -920,6 +920,16 @@ reorders sums and means as its
 existing [floating-point contract](operations.md#floating-point-behavior), which
 does not specify their payload bits.
 
+When the CUDA rules for random draws and spreading permutes would store a
+reduction's whole operand, the plan stores instead the values nearest the
+operand, through its views, that have fewer elements than the operand, and the
+reduction fuses over them if the rules then pass. A convolution without padding
+of `nn::dropout(x)` stores the dropout's output, and one of a permuted input
+stores the permute: at `x` [1,64,8,8] and `w` [64,64,3,3] that is 4,096 floats
+instead of 2,359,296 products, and at `x` [8,256,64,64] and `w` [256,256,3,3],
+whose 18,138,267,648 products no buffer holds, planning no longer throws. A
+reduction these rules accept keeps its plan.
+
 ## Reduction epilogues
 
 `Default` fuses a single-consumer chain of elementwise operations
