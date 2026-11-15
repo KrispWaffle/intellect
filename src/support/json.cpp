@@ -9,7 +9,7 @@ namespace json {
 namespace {
 class Parser {
 public:
-  explicit Parser(std::string_view text) : text(text) {}
+  Parser(std::string_view text, size_t max_values) : text(text), max_values(max_values) {}
 
   Value document() {
     Value value = parse_value(0);
@@ -21,6 +21,8 @@ public:
 private:
   std::string_view text;
   size_t at = 0;
+  const size_t max_values;
+  size_t values = 0;
 
   [[noreturn]] void fail(const std::string &what) const {
     throw std::runtime_error("invalid JSON at offset " + std::to_string(at) + ": " + what);
@@ -39,6 +41,8 @@ private:
 
   Value parse_value(int depth) {
     if (depth > 256) fail("nesting is too deep");
+    if (++values > max_values)
+      throw std::runtime_error("JSON holds more than " + std::to_string(max_values) + " values");
     skip_space();
     if (at == text.size()) fail("unexpected end");
     Value value;
@@ -187,7 +191,7 @@ const Value *Value::find(std::string_view key) const {
   return found;
 }
 
-Value parse(std::string_view text) { return Parser(text).document(); }
+Value parse(std::string_view text, size_t max_values) { return Parser(text, max_values).document(); }
 
 std::string quote(std::string_view text) {
   std::string out = "\"";

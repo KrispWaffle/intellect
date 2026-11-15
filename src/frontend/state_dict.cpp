@@ -148,6 +148,10 @@ constexpr Dtype dtypes[] = {
     {"I64", 8, widen_integer<std::int64_t>},
 };
 
+// safetensors' own reader rejects a longer header.
+constexpr std::uint64_t max_header_bytes = 100'000'000;
+constexpr size_t max_header_values = size_t(1) << 20;
+
 struct Entry {
   std::string name;
   const Dtype *dtype;
@@ -165,6 +169,9 @@ public:
     char prefix[8];
     take(prefix, 8);
     const std::uint64_t length = get_le(prefix, 8);
+    if (length > max_header_bytes)
+      fail("header length " + std::to_string(length) + " is past the limit of " +
+           std::to_string(max_header_bytes) + " bytes");
     if (length > size - 8)
       fail("header length " + std::to_string(length) + " runs past the end of the file");
     std::string header(length, '\0');
@@ -173,7 +180,7 @@ public:
       fail("the header is not a JSON object");
     json::Value root;
     try {
-      root = json::parse(header);
+      root = json::parse(header, max_header_values);
     } catch (const std::runtime_error &error) {
       fail(std::string("header: ") + error.what());
     }

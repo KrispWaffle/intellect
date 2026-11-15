@@ -234,6 +234,21 @@ void file_rejections() {
   check(rejected(raw_file("past_eof.safetensors", "{}", {}, 1000),
                  "a header length past the end of the file").find("header length") != std::string::npos,
         "the error names the header length");
+  check(rejected(raw_file("long_header.safetensors", "{}", {}, 100'000'001),
+                 "a header length past safetensors' limit").find("limit of 100000000 bytes") !=
+            std::string::npos,
+        "the error names the header limit");
+  const auto metadata_of_zeros = [](size_t zeros) {
+    std::string items = "0";
+    for (size_t i = 1; i < zeros; i++)
+      items += ",0";
+    return "{\"__metadata__\":{\"k\":[" + items + "]}}";
+  };
+  check(nn::load(raw_file("most_values.safetensors", metadata_of_zeros((size_t(1) << 20) - 3), {})).empty(),
+        "a header of 2^20 JSON values loads");
+  check(rejected(raw_file("many_values.safetensors", metadata_of_zeros((size_t(1) << 20) - 2), {}),
+                 "a header past 2^20 JSON values").find("more than 1048576 values") != std::string::npos,
+        "the error names the value limit");
   rejected(raw_file("not_json.safetensors", "{\"a\":", {}), "a malformed header");
   rejected(raw_file("array.safetensors", "[]", {}), "a header that is not an object");
   rejected(raw_file("fraction.safetensors", "{\"a\":" + info("F32", "[1.5]", 0, 4) + "}", {1}),
