@@ -88,7 +88,8 @@ Developer Command Prompt. CUDA libraries keep their recorded toolkit paths.
   `-DINTELLECT_JIT_CLANG=/path/to/clang` select JIT defaults independently of
   test compiler discovery, including with `BUILD_TESTING=OFF`.
 - `-DINTELLECT_TORCH_PYTHON=/path/to/python` selects the interpreter for the
-  `nn.pytorch`, `nn.pytorch_state` and `nn.pytorch_modules` tests, which
+  `nn.pytorch*` tests (`nn.pytorch`, `nn.pytorch_state`, `nn.pytorch_modules`,
+  `nn.pytorch_dropout`, `nn.pytorch_optimizers` and `nn.pytorch_optimizers.cuda`), which
   compare with PyTorch and skip when that interpreter lacks the torch version they need (see
   [testing](testing.md#exit-codes-and-skips)). It defaults to the Python CMake
   found, so a separate environment with PyTorch serves these tests alone.
