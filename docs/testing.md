@@ -571,9 +571,9 @@ show the Run workflow button.
 | `clang-18-asan-ubsan` | `ci-sanitize` | `clang++-18` | `clang-18` | `clang-18` |
 
 The `ci-*` presets use Ninja, set `INTELLECT_REQUIRE_LLVM=ON` so the `llvm`
-groups cannot skip, and turn examples off. Each configuration runs the whole registered
-suite, including `deep.*`, the CUDA source checks and the viewer's Node.js tests (the job
-fails if Node.js is not found). CUDA hardware and NVRTC tests are not
+groups cannot skip, and turn examples on. Each configuration runs the whole registered
+suite, including `deep.*`, the examples, the CUDA source checks and the viewer's
+Node.js tests (the job fails if Node.js is not found). CUDA hardware and NVRTC tests are not
 registered without `INTELLECT_ENABLE_CUDA`, and `asm-windows` skips on Linux.
 Test presets print output on failure and fail when no tests match.
 
@@ -614,17 +614,21 @@ The split rests on measured step times. In CI runs 41978357186 and
 497 and 484 s against 440 and 376 s for the other three groups together. The
 Release and GCC Debug jobs' two shards finished within 60 s of each other. The extra build took 2 to
 13 s with a warm cache. A cold build takes 104 to 306 s per job, and both
-shards pay it in parallel. Rebalance `SHARDS` when the step times in a run's
-job summaries drift apart.
+shards pay it in parallel. Those runs had examples off. With examples on, each
+job also builds the benchmark workers and runs the examples, which no
+CI run has measured yet. Rebalance `SHARDS` when the step times in a run's job
+summaries drift apart.
 
 `tests/tools/run_ci_group.py` owns the label filters. Its `--check` mode asks
 CTest for each group's actual inventory, including automatically selected
-fixtures, and fails unless every registered test runs in exactly one group
-and every group belongs to exactly one shard. `tools.ci_groups` also checks
-that the workflow matrix lists each shard in `SHARDS`.
+fixtures, and fails unless every registered test runs in exactly one group,
+every group belongs to exactly one shard, and every suite label the filters
+name has at least one test. `tools.ci_groups` also checks that the workflow
+matrix lists each shard in `SHARDS` and that the filters name every suite in
+`INTELLECT_TEST_SUITES`.
 The configuration step runs this check, so a newly added suite cannot silently
-lose CI coverage. The filters also cover the `debug` preset, whose examples
-run in the execution group unless another of their labels places them; a
+lose CI coverage. Examples run in the execution group unless another of their
+labels places them; a
 configuration with CUDA hardware tests may need different groups. Later groups
 still run after a test failure, provided the build succeeded and the job was
 not cancelled. Any failed group fails the job.
