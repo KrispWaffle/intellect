@@ -80,4 +80,23 @@ struct ScheduleSearch {
 ScheduleSearch search_schedule(GeneratedKernel requested, const CompileOptions &options = {},
                                const ScheduleSearchOptions &search = {});
 
+// The search every compile runs, as tinygrad's BEAM=N. While it is set,
+// Kernel::compile of an expression and every program a jit() function,
+// Optimizer::compile or nn::compile_resident compiles search each kernel's
+// schedules with search_schedule and these options, on the values the
+// kernel's inputs hold when it is compiled. WGSL kernels are not searched.
+// Unset by default. Before the first set_compile_search(), the environment
+// variable BEAM gives it: a positive beam width searches with that beam and
+// otherwise the defaults, and 0 or nothing leaves it unset.
+void set_compile_search(std::optional<ScheduleSearchOptions> search);
+std::optional<ScheduleSearchOptions> compile_search();
+
+// What the compile search has done in this process.
+struct CompileSearchTally {
+  size_t searched = 0;   // kernels with moves whose schedules a compile searched
+  size_t cache_hits = 0; // of those, the ones a cached selection answered
+  size_t measured = 0;   // plans those searches compiled, checked and timed
+};
+CompileSearchTally compile_search_tally();
+
 #endif

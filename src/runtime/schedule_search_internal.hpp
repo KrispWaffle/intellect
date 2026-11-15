@@ -2,6 +2,7 @@
 #define SCHEDULE_SEARCH_INTERNAL_HPP
 
 #include "runtime/schedule_search.hpp"
+#include "compiler/program_plan.hpp"
 #include <functional>
 #include <memory>
 #include <optional>
@@ -34,6 +35,17 @@ inline constexpr double faster_than_requested = 0.98;
 Selection beam_search(const KernelPlan &requested, Backend backend, int beam,
                       const Measure &measure, const std::function<bool()> &expired,
                       SumOrder sums = SumOrder::Strict, const Observe &observe = {});
+
+// The compile search's two entry points. options.device is the device the
+// kernel or program runs on; a CUDA search sets options.cuda.context to the
+// context it measured in, for the compile that follows.
+GeneratedKernel search_compiled(GeneratedKernel kernel, CompileOptions &options,
+                                const ScheduleSearchOptions &search);
+// Replaces each stage's kernel by its selection. A stage reads the values its
+// program inputs hold and the results of the stages before it, which run as
+// kernels of their own only when a stage that reads them is searched.
+void search_program(program_detail::ProgramPlan &plan, CompileOptions &options,
+                    const ScheduleSearchOptions &search);
 
 class Bench {
 public:

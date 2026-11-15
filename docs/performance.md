@@ -3186,10 +3186,68 @@ eight are the perceptron loss, whose small stages have several plans within
 noise of each other. `analysis-cpu.txt` and `analysis-cuda.txt` in the
 directory list every search.
 
+### Searching every compile
+
+One switch makes every compile search its kernels, as tinygrad's `BEAM=N`
+does. Set the environment variable `BEAM` to a beam width before the program
+starts, or call `set_compile_search` with the options to search with:
+
+```sh
+BEAM=2 intellect examples/training/transformer.cpp
+```
+
+```cpp
+ScheduleSearchOptions search;   // beam 2, no budget, the default cache
+set_compile_search(search);     // std::nullopt switches it off again
+```
+
+`BEAM` gives a search with that beam and the other defaults; `BEAM=0`, an
+empty value or none leaves the switch off, and any other value makes each
+compile throw `std::invalid_argument`. A call to `set_compile_search` takes precedence over
+`BEAM`, and `compile_search()` returns the setting in force. While it is on:
+
+- `Kernel::compile` of an expression searches the kernel `generate` gives it
+  and compiles the selection. A requested `options.cuda.tune` then tunes the
+  selected kernel as before.
+- A `jit()` function searches when it traces for a call, with the placeholders
+  of the trace holding that call's inputs, so the search checks and times its
+  plans on real values, and `fn` sees those values instead of zeros. A
+  function that runs as a program (C, CUDA) searches each stage of the
+  program; one that compiles a kernel per output (LLVM, assembly) searches
+  each kernel. `compile(shapes)` of a function that takes inputs does nothing
+  while the switch is on, since there is no call to take values from; the
+  first call traces and searches.
+- `Optimizer::compile` and `nn::compile_resident` take no inputs, so they
+  search when they compile, on the parameters, data and optimizer state they
+  read then. They search programs on C and CUDA and a kernel per output on
+  LLVM; `compile_resident` takes no LLVM.
+- WebGPU kernels and programs are not searched: WGSL stages have no moves.
+
+A program's stage is searched as a kernel of its own, with the
+[checks](#search-checks-and-timing) of any other kernel, on the values its
+inputs hold: the program's inputs, and the results of the stages before it.
+Those results are computed by running the earlier stages as kernels of their
+own, and only for a stage that is searched; a stage whose selection is in the
+[cache](#cached-selections), or that has no moves, needs no values. So a
+program compiled a second time on the same device searches nothing and runs
+nothing to find its schedules. Partition and fusion are the program's.
+
+`compile_search_tally()` counts what the switch has done in the process:
+kernels with moves that it searched, how many of those the cache answered,
+and how many plans the searches measured.
+
+The [CUDA first-run tuner](#bounded-opt-in-tuning) stays as it is. Its two
+candidates, the scalar matmul and the 16x16 tile, are among the search's
+moves, but it is an opt-in option of single kernels with its own contract (a
+budget at the first run, decisions in memory), and removing a public option
+is a change of its own. With both on, the tuner works on the kernel the
+search selected; programs reject tuning, with the switch on or off.
+
 ### Limits
 
-- The search covers one `GeneratedKernel`. Programs, `jit()` functions and
-  resident training steps are not searched.
+- Programs are searched a stage at a time. The search does not change how a
+  program is partitioned into stages, and does not time the program as a
+  whole.
 - Partition and fusion are fixed by the requested plan; the search does not
   compare `Baseline` stages with `Default` stages.
 - A `Baseline` kernel's search never tries a move that reassociates, so it

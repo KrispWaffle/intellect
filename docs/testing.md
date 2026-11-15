@@ -354,6 +354,22 @@ that the helpers reject bad registrations and set the documented properties.
   starts at a schedule the stage did not request, a reordered sum under a
   `Baseline` key, the format before paths, the format without its first
   line), a damaged record, another thread count and another shape.
+- `schedule.compile_search.plan`, `schedule.compile_search.native`,
+  `schedule.compile_search.cuda`: the
+  [switch that searches every compile](performance.md#searching-every-compile).
+  Without a compiler, `BEAM` and `set_compile_search` set it, a value that is
+  no beam width is rejected, and a WGSL kernel and program come back as
+  generated. The native and CUDA runs compile with the switch off and on:
+  `Kernel::compile` of an expression, a `jit()` function, an
+  `Optimizer::compile` step and, on C and CUDA, a resident step. Off, nothing
+  is searched and the generated source is the plan's own; on, each searches,
+  selects another plan for the expression and the function, and gives every
+  bit the switch-off run gives, for each loss and parameter of three
+  `Baseline` training steps. `compile(shapes)` waits for a call, and the same
+  function or expression compiled again finds every kernel in the cache and
+  measures nothing. A compiler that breaks every C module with unrolled lanes,
+  so that those plans write nothing or another result, must leave the
+  program's selection without them and its output unchanged.
 - `schedule.plan`, `schedule.native`: kernel plans, and forced CPU blocks and
   output lanes through the native JIT with input rebinding and source mutants. A
   laned C stage must hold one accumulator and one store per lane, and the

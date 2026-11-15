@@ -1,6 +1,7 @@
 #include "runtime/function.hpp"
 #include "cli/source_capture.hpp"
 #include "runtime/program.hpp"
+#include "runtime/schedule_search_internal.hpp"
 #include "viz/viz.hpp"
 #include <algorithm>
 #include <cstdint>
@@ -86,11 +87,17 @@ struct CompiledFunction::Impl {
   size_t traces = 0;
   std::uint64_t clock = 0;
 
-  Plan trace(std::vector<std::vector<int>> shapes) {
+  // With the compile search on, a trace for a call fills the placeholders with
+  // that call's inputs: the search checks and times each plan on them.
+  Plan trace(std::vector<std::vector<int>> shapes, const TensorList *call = nullptr) {
     viz::Scope scope("jit trace");
+    const bool call_values = call && compile_search();
     TensorList placeholders;
-    for (const auto &shape : shapes)
-      placeholders.push_back(zeros(shape));
+    for (size_t i = 0; i < shapes.size(); ++i) {
+      const auto values = call_values ? (*call)[i]->values() : std::span<const float>{};
+      placeholders.push_back(call_values ? tensor(shapes[i], {values.begin(), values.end()})
+                                         : zeros(shapes[i]));
+    }
     ++traces;
     TensorList results = fn(placeholders);
     const auto &targets = options.write_back;
@@ -176,9 +183,14 @@ struct CompiledFunction::Impl {
       for (size_t j = 0; j < placeholders.size(); j++)
         if (planned.values[id].input == placeholders[j])
           inputs[id] = j;
+    CompileOptions compile = options.compile;
+    if (const auto search = compile_search()) {
+      compile.device = compile.device.value_or(Device::cpu());
+      schedule_search_detail::search_program(planned, compile, *search);
+    }
     const auto before = source_capture::last_id;
     program_detail::ProgramExecutor executor(
-        std::move(planned), options.compile, std::move(swaps),
+        std::move(planned), compile, std::move(swaps),
         cpu && !resident ? program_detail::InputStorage::Borrowed
                          : program_detail::InputStorage::Owned);
     return {std::move(executor), std::move(inputs), std::move(writes), std::move(state),
@@ -205,7 +217,7 @@ struct CompiledFunction::Impl {
     return plan;
   }
 
-  Plan &plan_for(std::vector<std::vector<int>> shapes) {
+  Plan &plan_for(std::vector<std::vector<int>> shapes, const TensorList *call = nullptr) {
     auto found = std::find_if(plans.begin(), plans.end(), [&](const Plan &p) {
       return p.input_shapes == shapes;
     });
@@ -213,7 +225,7 @@ struct CompiledFunction::Impl {
       if (options.resident && !plans.empty())
         reject("a resident function keeps its state in one plan, traced for other input "
                "shapes");
-      Plan plan = trace(std::move(shapes));
+      Plan plan = trace(std::move(shapes), call);
       if (plans.size() >= options.max_specializations)
         plans.erase(std::min_element(
             plans.begin(), plans.end(), [](const Plan &a, const Plan &b) {
@@ -235,7 +247,7 @@ struct CompiledFunction::Impl {
       storage(*inputs[i], what);
       shapes.push_back(inputs[i]->shape);
     }
-    return plan_for(std::move(shapes));
+    return plan_for(std::move(shapes), &inputs);
   }
 
   static std::vector<Storage> reads(const Kernels &plan, const TensorList &inputs) {
@@ -486,7 +498,11 @@ void CompiledFunction::call_into(const TensorList &inputs,
 void CompiledFunction::compile(const std::vector<std::vector<int>> &input_shapes,
                                std::source_location where) {
   source_capture::Site site(where);
-  checked().plan_for(input_shapes);
+  auto &self = checked();
+  // The compile search needs the values of a call to check and time plans on.
+  if (!input_shapes.empty() && compile_search())
+    return;
+  self.plan_for(input_shapes);
 }
 
 void CompiledFunction::download_state() {

@@ -163,6 +163,15 @@ get its sums and means added in another order, within a rounding bound.
 without compiling anything; see
 [schedule search](performance.md#schedule-search).
 
+`set_compile_search(ScheduleSearchOptions)`, or the environment variable
+`BEAM=N`, makes every compile search: `Kernel::compile` of an expression,
+`jit()` functions on their first call for each input shape, `Optimizer::compile`
+and `nn::compile_resident`, on C, LLVM and CUDA. A `jit()` function traces on
+that call's input values while it is on, and `compile(shapes)` of a function
+with inputs waits for the first call. `compile_search_tally()` reports how many
+kernels it searched and how many came from the cache; see
+[searching every compile](performance.md#searching-every-compile).
+
 `JitKernel` and `CudaJitKernel` remain available for compatibility and low-level
 code. New code can replace their expression overloads with `Kernel::compile`, put
 graph controls in `options.graph.emplace()`, move `JitOptions` fields to
