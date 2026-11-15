@@ -255,9 +255,9 @@ int main() {
         return {nn::log_softmax(matmul(in.at(0), w))};
     });
 
-    forward({nn::rand({8, 16})});  // traces and compiles
-    forward({nn::rand({8, 16})});  // replays: no tracing or compiling
-    forward({nn::rand({32, 16})}); // a new shape compiles another plan
+    forward({nn::rand({8, 16})});
+    forward({nn::rand({8, 16})});
+    forward({nn::rand({32, 16})});
     std::cout << forward.traces() << " traces\n";
 }
 ```
@@ -266,6 +266,9 @@ int main() {
 intellect jit_function.cpp
 # Output: 2 traces
 ```
+
+The second call has the first call's shapes and replays its plan. The third
+has a new shape, so the function traces and compiles again.
 
 Parameters the function closes over, like `w`, are read on every call, and
 `options.write_back` lets the function update them, as a training step does.
@@ -291,7 +294,7 @@ int main() {
     auto bias = tensor({3}, {1.0f, 1.0f, 1.0f});
 
     GenerateOptions options;
-    options.backend = Backend::C; // Also LLVM, ASM, CUDA or WGSL.
+    options.backend = Backend::C;
     options.kernel_name = "forward_pass";
     auto generated = generate(x * w + bias, options);
     std::cout << generated.source;

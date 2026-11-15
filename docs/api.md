@@ -367,7 +367,7 @@ auto w = tensor({3}, {0.5f, 0.1f, -0.5f});
 auto b = tensor({3}, {0.1f, 0.1f, 0.1f});
 
 GenerateOptions options;            // defaults: C, "kernel", optimize = true
-options.backend = Backend::C;       // or LLVM, ASM, CUDA, WGSL
+options.backend = Backend::C;
 options.kernel_name = "forward_pass";
 options.optimize = true;
 options.x86_abi = X86ABI::SystemV;  // ASM only; default native_x86_abi
@@ -446,10 +446,9 @@ auto b = tensor({3, 2}, {1, 2, 3, 4, 5, 6});
 auto bias = tensor({2}, {10, 20});
 CompileOptions options{Device::cpu()};
 options.native.work_root = "build/jit-work";
-// options.native.compiler = "/path/to/gcc"; // One executable, not a shell command.
 auto kernel = Kernel::compile(sum(matmul(a, b) + bias, std::vector<int>{1}), options);
 auto first = kernel.run();  // {80, 143}
-auto again = kernel.run();  // Reuses the compiled module.
+auto again = kernel.run();
 ```
 
 [examples/basics/jit.cpp](https://github.com/KrispWaffle/intellect/blob/main/examples/basics/jit.cpp)
