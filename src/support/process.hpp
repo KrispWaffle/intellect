@@ -34,7 +34,7 @@ std::optional<std::filesystem::path> find_program(const std::filesystem::path &n
 std::string quote_command(const std::vector<std::string> &argv);
 
 enum class Output {
-  Inherit,  // our standard streams
+  Inherit,
   ToStderr, // our standard streams, with stdout on our stderr
   // stdin from the null device and stdout and stderr to Request::log, with no
   // other descriptor inherited. On Windows it runs without a console in a job
@@ -78,8 +78,8 @@ struct Exit {
   std::string describe() const;
 };
 
-// Throws std::runtime_error when argv[0] is not a program, std::system_error
-// when it cannot start, and std::invalid_argument for a timeout it cannot honor.
+// Throws std::runtime_error when argv[0] is not a program and
+// std::system_error when it cannot start.
 class Child {
 public:
   explicit Child(const Request &);
@@ -103,7 +103,8 @@ private:
   std::chrono::steady_clock::time_point started;
   std::optional<Exit> result;
 #ifdef _WIN32
-  void *process = nullptr, *job = nullptr; // HANDLEs
+  using NativeHandle = void *;
+  NativeHandle process = nullptr, job = nullptr;
 #else
   pid_t pid = 0;
   bool group = false;

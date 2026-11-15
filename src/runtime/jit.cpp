@@ -616,12 +616,11 @@ static fs::path build_module(const fs::path &compiler, const ModuleSources &sour
   request.directory = dir;
 #endif
   const auto exit = process::Child(request).wait();
-  // Unknown: the host took the compiler's exit status, so the module decides.
-  const bool ran = exit.success() || exit.kind == process::Exit::Kind::Unknown;
-  if (!ran || !fs::is_regular_file(module)) {
+  const bool status_allows_module = exit.success() || exit.kind == process::Exit::Kind::Unknown;
+  if (!status_allows_module || !fs::is_regular_file(module)) {
     const auto diagnostics = read_log(log);
     fail("compiling " + what + " with '" + compiler.string() + "' " +
-         (ran ? "produced no module" : exit.describe()) +
+         (status_allows_module ? "produced no module" : exit.describe()) +
          (diagnostics.empty() ? "" : ":\n" + diagnostics));
   }
   if (key)
@@ -629,8 +628,6 @@ static fs::path build_module(const fs::path &compiler, const ModuleSources &sour
   return module;
 }
 
-// A module built in, or copied from the module cache into, a fresh work
-// directory below JitOptions::work_root, and loaded from there.
 class CompiledModule {
 public:
   CompiledModule(genType backend, const ModuleSources &sources, const JitOptions &options,
@@ -652,7 +649,7 @@ private:
 };
 
 struct jit_detail::ProgramModule::Impl {
-  std::optional<CompiledModule> module; // none for an empty program
+  std::optional<CompiledModule> module;
   std::vector<std::vector<LoadedStage>> stages;
   std::vector<std::uint64_t> capture_ids;
 };

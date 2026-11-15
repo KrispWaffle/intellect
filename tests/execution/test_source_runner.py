@@ -290,9 +290,8 @@ int main(int argc, char **argv) {
 
         glibc = (os.confstr("CS_GNU_LIBC_VERSION")
                  if "CS_GNU_LIBC_VERSION" in getattr(os, "confstr_names", {}) else None)
-        if glibc and tuple(map(int, glibc.split()[1].split(".")[:2])) >= (2, 34):
-            # A compiler gets only the standard streams; the program the CLI
-            # runs keeps every descriptor our caller passed.
+
+        def compilers_get_only_standard_streams_and_programs_keep_ours():
             read_end, write_end = os.pipe()
             probe = root / "descriptor probe.sh"
             probe.write_text(f"#!/bin/sh\nif [ -e /proc/self/fd/{write_end} ]; then echo inherited descriptor >&2; "
@@ -306,6 +305,9 @@ int main(int argc, char **argv) {
             os.close(read_end)
             os.close(write_end)
             assert result.returncode == 0 and "cache miss" in result.stderr, result
+
+        if glibc and tuple(map(int, glibc.split()[1].split(".")[:2])) >= (2, 34):
+            compilers_get_only_standard_streams_and_programs_keep_ours()
         if os.name == "nt":
             # cmd.exe would parse a batch file's command line again, so an
             # argument holding & or % would change meaning.

@@ -8,8 +8,6 @@
 #include <source_location>
 #include <span>
 
-// Hooks the library calls on every compile and run. The CLI's `emit`,
-// `inspect`, `profile` and `bench` install them (src/cli/source_capture.cpp).
 namespace source_capture {
 struct Token {
   std::uint64_t id = 0;

@@ -232,16 +232,8 @@ static fs::path resolve(const Request &request) {
   return name;
 }
 
-static void check_timeout(const Request &request) {
-  if (!request.timeout) return;
-  if (request.output != Output::File)
-    throw std::invalid_argument("a timeout needs Output::File");
-  if (request.timeout->count() <= 0) throw std::invalid_argument("the timeout must be positive");
-}
-
 #ifdef _WIN32
 Child::Child(const Request &request) : timeout(request.timeout) {
-  check_timeout(request);
   const auto program = resolve(request);
   const std::wstring exe = program.wstring();
   std::wstring command = L"\"" + exe + L"\""; // a Windows path cannot hold a quote
@@ -401,7 +393,6 @@ Exit Child::wait() {
 }
 #else
 Child::Child(const Request &request) : timeout(request.timeout), group(request.timeout.has_value()) {
-  check_timeout(request);
   const auto program = resolve(request);
   posix_spawn_file_actions_t actions;
   posix_spawn_file_actions_init(&actions);
@@ -511,7 +502,6 @@ Exit Child::wait() {
     }
     if (timeout) std::this_thread::sleep_for(std::chrono::milliseconds(5));
   }
-  // Whatever it left running in its group.
   if (group) signal(SIGKILL);
   result = exit;
   return exit;
