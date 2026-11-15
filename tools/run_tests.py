@@ -25,6 +25,7 @@ ROOT = Path(__file__).resolve().parent.parent
 EXE = ".exe" if os.name == "nt" else ""
 # Kernels call expf and logf, which glibc keeps in libm; Windows C runtimes have no libm.
 MATH_LIBRARY = [] if os.name == "nt" else ["-lm"]
+JIT_FLOAT_FLAGS = ["-fno-fast-math", "-ffp-contract=off"]
 MARKER = ".intellect-test-artifacts"
 READY = ".intellect-tests-ready"
 CHECKS = "driver-checks.txt"
@@ -148,8 +149,8 @@ def run_group(report, group, cc, flags, sources, workdir):
         driver = scratch / "driver.o"
         combined = scratch / ("kernels" + Path(sources[0]).suffix)
         combined.write_text(source, encoding="utf-8")
-        compiled = [run([cc, *flags, "-O0", "-c", "driver.c", "-o", driver], cwd=workdir),
-                    run([cc, *flags, "-O2", driver, combined, *MATH_LIBRARY, "-o", exe.name],
+        compiled = [run([cc, *flags, *JIT_FLOAT_FLAGS, "-O0", "-c", "driver.c", "-o", driver], cwd=workdir),
+                    run([cc, *flags, *JIT_FLOAT_FLAGS, "-O2", driver, combined, *MATH_LIBRARY, "-o", exe.name],
                         cwd=workdir)]
     except (Failure, OSError) as e:
         kept = f"\njoined source kept in {scratch}" if scratch else ""

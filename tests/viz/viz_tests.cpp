@@ -251,6 +251,9 @@ int main(int argc, char **argv) {
           "names cannot close the trace's script tag");
     check(page.find("\\u003c/script>\\u003cb>") != std::string::npos,
           "names are escaped inside the page");
+    check(viz::page_of("{\"note\":\"</script><b>\"}", "file").find("</script><b>") ==
+              std::string::npos,
+          "a trace read from a file cannot close the page's script tag");
 
     viz::clear();
     viz::save(out / "cleared.json");

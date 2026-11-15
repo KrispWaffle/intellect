@@ -7,11 +7,13 @@ Reads `ctest --show-only=json-v1` and reports every test that lacks a timeout
 or suite label, requests GPU slots without the hardware label (or the reverse),
 requests anything but one or both of the GPU's two slots, requires a fixture
 nobody sets up, writes generated files outside a per-configuration directory,
-shares a work directory with an unrelated test, or names a script that does
-not exist.
+shares a work directory with an unrelated test, names a script that does
+not exist, or runs a Python script that checks with assert yet keeps running
+under `python -O`, which strips every assert.
 """
 
 import argparse
+import ast
 import json
 import subprocess
 import sys
@@ -53,6 +55,16 @@ def work_dirs(command):
     return found
 
 
+def asserts_without_guard(script):
+    tree = ast.parse(Path(script).read_text(encoding="utf-8"))
+    guarded = any(isinstance(node, ast.If) and isinstance(node.test, ast.UnaryOp)
+                  and isinstance(node.test.op, ast.Not) and isinstance(node.test.operand, ast.Name)
+                  and node.test.operand.id == "__debug__"
+                  and any(isinstance(statement, ast.Raise) for statement in node.body)
+                  for node in tree.body)
+    return not guarded and any(isinstance(node, ast.Assert) for node in ast.walk(tree))
+
+
 def check(tests, suites, config):
     """Return one message per rule violation; an empty list means the suite is sound."""
     problems = []
@@ -88,6 +100,8 @@ def check(tests, suites, config):
         for arg in command[1:]:
             if arg.endswith(SCRIPTS) and not Path(arg).is_file():
                 problems.append(f"{name}: script {arg} does not exist")
+            elif arg.endswith(".py") and asserts_without_guard(arg):
+                problems.append(f"{name}: {arg} checks with assert but runs under python -O")
     for directory, sharing in users.items():
         if len(sharing) > 1 and not frozenset.intersection(*(f for _, f in sharing)):
             names = ", ".join(sorted(n for n, _ in sharing))

@@ -188,7 +188,8 @@ private:
   IOpPtr define_acc(IOpPtr initial);
   IOpPtr read_acc(const IOpPtr &acc);
   void accumulate(Op op, const IOpPtr &acc, const IOpPtr &value);
-  void emit_stage(const StagePlan &stage, const IOpPtr &global);
+  void emit_stage(const StagePlan &stage, const IOpPtr &global,
+                  const std::optional<RowGroup> &group);
   void emit_scatter_stage(const StagePlan &stage, const IOpPtr &global);
   void finish_stage(std::vector<IOpPtr> loops, std::vector<IOpPtr> tail, const IOpPtr &global,
                     int numel, size_t begin);

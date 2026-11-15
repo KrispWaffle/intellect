@@ -219,6 +219,7 @@ svg.graph.emphasis .edge:not(.in-focus) { opacity: .2; }
 .stage-head { padding: 10px 14px 4px 4.5em; font: 600 12px var(--sans); color: var(--text-1); border-top: 1px solid var(--border); margin-top: 6px; white-space: nowrap; }
 .stage-head:first-child { border-top: 0; margin-top: 0; }
 .stage-head span { color: var(--text-2); font-weight: 400; }
+.more-rows { display: flex; align-items: center; gap: 8px; padding: 10px 0 0 4.5em; font: 12px var(--sans); color: var(--text-2); }
 .lin .sw { width: 8px; height: 8px; border-radius: 2px; background: var(--cat); display: inline-block; margin-right: 6px; vertical-align: 1px; }
 .lin .def { color: var(--text-2); }
 .lin .opn { font-weight: 650; }
@@ -1803,7 +1804,8 @@ function renderLinear(k, st, view) {
   const lineById = new Map(st.lines.map(l => [l.id, l]));
   for (const line of st.lines) for (const s of line.src) (users.get(s) || users.set(s, []).get(s)).push(line.id);
   let lastStage = -2;
-  st.lines.forEach((line, i) => {
+  appendRows(box, st.lines.length, (i, part) => {
+    const line = st.lines[i];
     if (line.stage !== lastStage && line.stage >= 0) {
       const stage = schedule && schedule.stages[line.stage];
       const bits = [];
@@ -1811,7 +1813,7 @@ function renderLinear(k, st, view) {
         bits.push(`writes buf${stage.buffer}`, stage.schedule);
         if (stage.reason) bits.push(stage.reason);
       }
-      box.append(h('div', { class: 'stage-head' }, `Stage ${line.stage} `, h('span', { text: bits.join(' · ') })));
+      part.append(h('div', { class: 'stage-head' }, `Stage ${line.stage} `, h('span', { text: bits.join(' · ') })));
     }
     lastStage = line.stage;
     const body = h('span', { style: `padding-left:${line.depth * 18}px` },
@@ -1834,8 +1836,8 @@ function renderLinear(k, st, view) {
     }
     const row = h('div', { class: found.has(i) ? 'row hit' : 'row', 'data-id': line.id }, h('span', { class: 'ln', text: i }), body);
     rows.set(line.id, row);
-    box.append(row);
-  });
+    part.append(row);
+  }, firstOf(found));
   showFirstHit(box);
   let lit = [];
   const clear = () => { for (const r of lit) r.classList.remove('is-src', 'is-use'); lit = []; };
@@ -1916,10 +1918,29 @@ function renderCode(k, st, view) {
   const state = { comment: false };
   const lines = st.source.replace(/\n$/, '').split('\n');
   const hits = new Set((codeHits(k, filterText()).find(hit => hit.step === k.steps.indexOf(st)) || { lines: [] }).lines);
-  lines.forEach((line, i) => box.append(h('div', { class: hits.has(i) ? 'row hit' : 'row' }, h('span', { class: 'ln', text: i + 1 }), h('span', {}, highlightLine(line, st.lang, state)))));
+  appendRows(box, lines.length, (i, part) => part.append(h('div', { class: hits.has(i) ? 'row hit' : 'row' },
+    h('span', { class: 'ln', text: i + 1 }), h('span', {}, highlightLine(lines[i], st.lang, state)))), firstOf(hits));
   view.append(box);
   showFirstHit(box);
 }
+
+const LISTING_PAGE = 2000;
+function appendRows(box, count, add, firstHit = -1) {
+  let shown = 0;
+  const more = h('div', { class: 'more-rows' });
+  box.append(more);
+  const grow = end => {
+    const part = document.createDocumentFragment();
+    for (end = Math.min(count, end); shown < end; shown++) add(shown, part);
+    more.before(part);
+    if (shown === count) return more.remove();
+    more.replaceChildren(h('span', { text: `Showing ${shown.toLocaleString()} of ${count.toLocaleString()} lines.` }),
+      h('button', { class: 'btn small', text: `Show ${Math.min(LISTING_PAGE, count - shown).toLocaleString()} more`, onclick: () => grow(shown + LISTING_PAGE) }),
+      h('button', { class: 'btn small', text: 'Show all', onclick: () => grow(count) }));
+  };
+  grow(Math.max(LISTING_PAGE, firstHit + 1));
+}
+const firstOf = set => set.size ? set.values().next().value : -1;
 
 function showFirstHit(box) {
   const first = box.querySelector('.row.hit');
@@ -2301,9 +2322,12 @@ function codeCard(k, st) {
   box.append(table(['Arg', 'Role', 'Shape', { label: 'Bytes', num: true }], st.bindings.map(b =>
     h('tr', {}, h('td', { class: 'mono', text: globalName(b) }), h('td', { text: b.role + (b.input != null ? ` (tensor %${b.input})` : '') }), h('td', { class: 'mono', text: shapeText(b.shape) }), h('td', { class: 'num', text: fmtBytes(b.bytes) })))));
   if (st.launches.length) {
-    box.append(h('h3', { text: 'CUDA launches' }));
-    box.append(table(['Entry', 'Schedule', { label: 'Grid', num: true }, { label: 'Block', num: true }, { label: 'Shared', num: true }], st.launches.map(l =>
-      h('tr', { title: `reads ${l.reads.map(r => 'buf' + r).join(', ')}, writes buf${l.buffer}` }, h('td', { class: 'mono', text: l.entry }), h('td', { text: l.schedule }), h('td', { class: 'num', text: l.grid.toLocaleString() }), h('td', { class: 'num', text: l.block }), h('td', { class: 'num', text: fmtBytes(l.shared) })))));
+    // WGSL declares workgroup memory in the module, so a dispatch has no shared size.
+    const wgsl = st.lang === 'wgsl';
+    box.append(h('h3', { text: wgsl ? 'WebGPU dispatches' : 'CUDA launches' }));
+    const head = ['Entry', 'Schedule', { label: wgsl ? 'Workgroups' : 'Grid', num: true }, { label: wgsl ? 'Threads' : 'Block', num: true }];
+    box.append(table(wgsl ? head : [...head, { label: 'Shared', num: true }], st.launches.map(l =>
+      h('tr', { title: `reads ${l.reads.map(r => 'buf' + r).join(', ')}, writes buf${l.buffer}` }, h('td', { class: 'mono', text: l.entry }), h('td', { text: l.schedule }), h('td', { class: 'num', text: l.grid.toLocaleString() }), h('td', { class: 'num', text: l.block }), wgsl ? null : h('td', { class: 'num', text: fmtBytes(l.shared) })))));
   }
   return box;
 }

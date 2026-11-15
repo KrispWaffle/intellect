@@ -5,6 +5,7 @@
 
 import copy
 import sys
+import tempfile
 import unittest
 from pathlib import Path
 
@@ -104,6 +105,19 @@ class SuitePolicy(unittest.TestCase):
     def test_missing_script_is_reported(self):
         missing = str(Path(SCRIPT).with_name("moved_away.py"))
         self.assertCaught(self.broken("jit", command=["python", missing]), "moved_away.py does not exist")
+
+    def test_assert_checks_must_refuse_python_O(self):
+        with tempfile.TemporaryDirectory() as directory:
+            script = Path(directory) / "checks.py"
+            script.write_text("def main():\n    assert 1 + 1 == 2, 'sum'\n")
+            self.assertCaught(self.broken("jit", command=["python", str(script)]),
+                              "checks.py checks with assert but runs under python -O")
+            script.write_text("if not __debug__:\n    pass\nassert 1 + 1 == 2, 'sum'\n")
+            self.assertCaught(self.broken("jit", command=["python", str(script)]),
+                              "checks.py checks with assert but runs under python -O")
+            script.write_text("if not __debug__:\n    raise SystemExit('run without -O')\n"
+                              "assert 1 + 1 == 2, 'sum'\n")
+            self.assertEqual(self.broken("jit", command=["python", str(script)]), [])
 
 
 if __name__ == "__main__":

@@ -169,14 +169,6 @@ std::optional<StageSchedule> gpu_reduction_block(const StagePlan &stage, const R
   return gpu_block(stage, std::min(shares[0], shares[1]), std::max(shares[0], shares[1]));
 }
 
-StageSchedule cuda_row_group(int columns, std::string &reason) {
-  int threads = 32;
-  while (threads < 256 && threads < columns)
-    threads *= 2;
-  reason = "row group with tree sums";
-  return {ScheduleKind::CudaTreeRow, threads};
-}
-
 constexpr std::uint64_t cuda_tree_min_terms = 32;
 constexpr std::uint64_t cuda_strided_tree_output_limit = 1024;
 constexpr std::uint64_t cuda_strided_narrow_tree_outputs = 256;
@@ -409,6 +401,14 @@ std::optional<StageSchedule> wgsl_matmul(const StagePlan &stage) {
 }
 }
 
+StageSchedule cuda_row_group(int columns, std::string &reason) {
+  int threads = 32;
+  while (threads < 256 && threads < columns)
+    threads *= 2;
+  reason = "row group with tree sums";
+  return {ScheduleKind::CudaTreeRow, threads};
+}
+
 StageSchedule baseline_recipe(const StagePlan &stage, genType backend, std::string &reason) {
   if (auto scatter = scatter_lowering(stage, backend, reason))
     return *scatter;
@@ -419,9 +419,6 @@ StageSchedule default_recipe(const StagePlan &stage, genType backend, const Stor
                              std::string &reason) {
   const IOp *compute = stage.compute.get();
   const bool cpu = backend == genType::C || backend == genType::LLVM;
-  if (!compute && backend == genType::CUDA)
-    if (const auto rows = row_group(stage.value, stored))
-      return cuda_row_group(rows->columns, reason);
   if (auto scatter = scatter_lowering(stage, backend, reason))
     return *scatter;
   if (compute && has_axis(compute->op))

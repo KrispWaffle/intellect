@@ -8,6 +8,8 @@
 #include <thread>
 #include <utility>
 
+using TensorPtr = std::shared_ptr<Tensor>;
+
 GeneratedKernel recorded(const TensorPtr &expression, const std::string &name) {
   GenerateOptions options;
   options.kernel_name = name;
