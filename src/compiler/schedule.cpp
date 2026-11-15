@@ -1632,16 +1632,25 @@ std::uint64_t reordered_terms(const KernelPlan &plan, size_t index) {
     return 0;
   if (stage.compute && stage.compute->op == Op::REDUCE)
     return reduction_size(stage.compute->src[0]->shape, stage.compute->reduction.axes);
-  std::unordered_set<const IOp *> materialized;
-  for (const auto &other : plan.stages)
-    materialized.insert(other.value.get());
-  const auto rows = row_group(stage.value, materialized);
+  const auto rows = row_groups(plan)[index];
   const bool sums = rows && std::any_of(rows->reductions.begin(), rows->reductions.end(),
                                         [](const IOpPtr &r) {
                                           return r->reduction.kind == ReduceKind::Sum ||
                                                  r->reduction.kind == ReduceKind::Mean;
                                         });
   return sums ? static_cast<std::uint64_t>(rows->columns) : 0;
+}
+
+std::vector<std::optional<RowGroup>> row_groups(const KernelPlan &plan) {
+  std::unordered_set<const IOp *> materialized;
+  for (const auto &stage : plan.stages)
+    materialized.insert(stage.value.get());
+  std::vector<std::optional<RowGroup>> groups;
+  for (const auto &stage : plan.stages)
+    groups.push_back(stage.schedule.kind == ScheduleKind::CudaTreeRow
+                         ? row_group(stage.value, materialized)
+                         : std::nullopt);
+  return groups;
 }
 
 CudaScatterChunks cuda_scatter_chunks(const IOp &scatter) {

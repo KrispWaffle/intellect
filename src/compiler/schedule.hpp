@@ -135,6 +135,10 @@ struct RowGroup {
 // writes the full row shape.
 std::optional<RowGroup> row_group(const IOpPtr &value,
                                   const std::unordered_set<const IOp *> &materialized);
+// One entry per stage of plan: the row group a CudaTreeRow stage's value forms
+// over the values the plan stores, or nullopt for any other stage and for a
+// CudaTreeRow stage that forms none, which validate_plan rejects.
+std::vector<std::optional<RowGroup>> row_groups(const KernelPlan &plan);
 
 // How CUDA runs a reduction whose nest has Group axes: a tree. Each output
 // gets `threads` threads, a power of two from 32 to 1024, one partial each.
