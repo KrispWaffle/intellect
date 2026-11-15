@@ -868,7 +868,9 @@ struct KernelRecord {
 
   void add_linear(const KernelPlan &plan) {
     Linearizer lin;
-    lin.linearize(plan, backend);
+    // The IR each renderer reads: CUDA runs one element per thread of a flat
+    // stage loop, and every other backend renders loop nests.
+    lin.linearize(plan, backend, backend != genType::CUDA);
     Step step{"linear", "linearized IR"};
     std::vector<int> stage_of(lin.iops.size(), -1);
     for (size_t s = 0; s < lin.stage_specs.size(); s++) {
