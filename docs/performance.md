@@ -2819,8 +2819,8 @@ stages and returns the fastest one it found. It searches
 [loop transformations](#loop-transformations): a move gives one stage one
 more transformation, and the search goes on from the fastest plans it has
 measured, so it reaches plans several transformations deep that no list
-names. It runs on the CPU (C and LLVM) and on CUDA, takes a time budget, and
-stores what it selects on disk. What a selected plan may compute follows the
+names. It runs on the CPU (C and LLVM) and on CUDA, goes on while it gains,
+takes an optional time budget, and stores what it selects on disk. What a selected plan may compute follows the
 mode the kernel was planned under, which `GeneratedKernel::schedule` records:
 a `Baseline` kernel keeps every bit, and a `Default` kernel may come back
 with its sums and means added in another order, within the
@@ -2964,22 +2964,28 @@ A beam of 1 follows only the fastest plan. A wider beam also follows plans
 that were slower so far, at the cost of more trials: with the default of 2,
 a first step that is not the fastest can still lead to the plan that is.
 
-The search ends when:
+The search has no limit on its rounds. It ends when:
 
 - a round left the fastest plan less than 2% further ahead of the requested
-  one than the round before, or had no new plan;
-- four rounds are done. That is a limit on the search, not on what is legal:
-  three steps build any tree (a nest groups at most three times) and fill a
-  stage's 64 lanes four at a time, and a seed takes one round, but a plan
-  five steps away exists and is not looked for;
-- the `budget` (10 s by default) is spent. It bounds the time spent compiling
-  and measuring and is checked before each batch, each compile and each
-  timing round, so a search overruns it by at most one of those. The
-  unfinished batch is dropped, the selection so far stands, and `complete`
-  is false. A budget of 0 returns the requested kernel without compiling
-  anything.
+  one than the round before, or had no new plan. So the search goes on only
+  while each round gains, and a kernel that has a plan many steps away gets
+  there a step a round. The rule is relative, like the selection's own 2%,
+  so it means the same for a kernel of microseconds and one of seconds;
+- a `budget`, when one is set, is spent. A search has none by default. A
+  budget bounds the time spent compiling and measuring and is checked before
+  each batch, each compile and each timing round, so a search overruns it by
+  at most one of those. The unfinished batch is dropped, the selection so far
+  stands, and `complete` is false. A budget of 0 returns the requested kernel
+  without compiling anything.
 
 `ScheduleSearch::rounds` counts the rounds that measured a plan.
+
+A trial's native compile (C and LLVM) may take `compile_timeout`, 10 s by
+default, or the `options.native.compile_timeout` the search was given if that
+is shorter. A compile that runs longer is stopped and its plan is rejected
+like one that fails to compile, and the search goes on with the next plan.
+NVRTC compiles CUDA plans inside the process and cannot be stopped, so CUDA
+trials have no compile timeout.
 
 Each new plan is rendered and compiled like any other kernel, then run twice
 on the values the kernel's input tensors hold, into an output filled with a
@@ -3037,23 +3043,27 @@ compiling or running anything and reports `cache_hit`. The key covers:
 - the intellect version
 
 Input values are not part of the key. A record is text: the line
-`intellect-schedule-moves-1`, then one line per stage with the schedule's
-kind, its row group threads and its transformations.
+`intellect-schedule-moves-2`, then one line per stage with the schedules the
+search took that stage through, separated by ` > `. Each is written as the
+schedule's kind, its row group threads and its transformations. The first is
+the stage's requested schedule or the one without transformations, and each
+after it is one move from the one before.
 
 ```text
-intellect-schedule-moves-1
-scalar 0 unroll(0,32)+split(0,16)+unroll(0,2)
+intellect-schedule-moves-2
+scalar 0 > scalar 0 unroll(0,32) > scalar 0 unroll(0,32)+split(0,16)+unroll(0,2)
 scalar 0
 ```
 
 A record is applied only if the search could have measured its plan: each
-line must name the stage's requested schedule, or a schedule that at most
-four moves reach from it or from the schedule without transformations, the
-moves being `schedule_moves`' under the kernel's sum order. So a record never
-selects a schedule `validate_plan` rejects, one with a transformation or an
-amount no move makes, one more steps away than the search's rounds, or a
-reordered sum for a `Baseline` kernel. A record without the first line, a
-damaged one and one that fails this check are searched again and replaced.
+line must start at the stage's requested schedule, or at the schedule without
+transformations where the search may restart it, and each schedule after that
+must be one of `schedule_moves` of the one before, under the kernel's sum
+order. So a record never selects a schedule `validate_plan` rejects, one with
+a transformation or an amount no move makes, or a reordered sum for a
+`Baseline` kernel, and it accepts a selection however many rounds the search
+took. A record without the first line, one of the format before, a damaged
+one and one that fails this check are searched again and replaced.
 An unfinished search stores nothing. An empty `cache_directory` disables the
 cache, and cache errors never fail a search.
 

@@ -5,16 +5,20 @@
 #include <chrono>
 #include <cstddef>
 #include <filesystem>
+#include <optional>
 
 // user cache directory/schedules, beside the JIT cache; see
 // default_jit_cache_directory(). Empty when that is.
 std::filesystem::path default_schedule_cache_directory();
 
 struct ScheduleSearchOptions {
-  // Time the search may spend compiling and measuring. It is checked before
-  // each batch of plans, each compile and each timing round, so a search
-  // overruns it by at most one of those.
-  std::chrono::milliseconds budget{10000};
+  // Time the search may spend compiling and measuring; none by default. It is
+  // checked before each batch of plans, each compile and each timing round, so
+  // a search overruns it by at most one of those.
+  std::optional<std::chrono::milliseconds> budget;
+  // Time one trial's C or LLVM compile may take before its plan is rejected.
+  // NVRTC compiles CUDA plans in this process and has no timeout.
+  std::chrono::milliseconds compile_timeout{10000};
   // Plans kept after each batch, from 1.
   int beam = 2;
   // Where finished searches store the schedules they selected. Empty disables
@@ -32,7 +36,7 @@ struct ScheduleSearch {
   size_t rejected = 0; // plans that did not compile or whose output was not accepted
   int rounds = 0;      // rounds of moves that measured a plan
   bool cache_hit = false;
-  // False when the budget ended the search. Only a complete search is cached.
+  // False when a budget ended the search. Only a complete search is cached.
   bool complete = true;
 };
 
@@ -45,8 +49,8 @@ struct ScheduleSearch {
 // without transformations. Each new plan is compiled, run on the values
 // requested's input tensors hold, and timed, and the fastest are kept, so a
 // plan several transformations from the requested one is reached a round at
-// a time. The search ends after a round that gained less than 2%, after four
-// rounds, or with the budget. Partition and fusion do not change.
+// a time. The search ends after a round that gained less than 2% or measured
+// nothing new, or with a budget. Partition and fusion do not change.
 //
 // What a plan may compute follows the mode requested was planned under
 // (GeneratedKernel::schedule):
@@ -69,10 +73,10 @@ struct ScheduleSearch {
 // options.graph and options.cuda.tune.enabled are rejected.
 //
 // A cached selection is applied without compiling or running anything, if
-// the moves reach each of its schedules. Its key covers requested's source,
-// the device (the CPU's model, thread count and JIT compiler, or the CUDA
-// device's name), the backend and the sum order, so a kernel of other shapes,
-// constants or schedules is another entry.
+// the moves it records lead from requested's schedules to each of its own. Its
+// key covers requested's source, the device (the CPU's model, thread count and
+// JIT compiler, or the CUDA device's name), the backend and the sum order, so a
+// kernel of other shapes, constants or schedules is another entry.
 ScheduleSearch search_schedule(GeneratedKernel requested, const CompileOptions &options = {},
                                const ScheduleSearchOptions &search = {});
 

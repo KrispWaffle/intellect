@@ -155,7 +155,8 @@ kernel's stages on the selected device and returns the fastest plan it found as
 another `GeneratedKernel`. It searches
 [loop transformations](performance.md#loop-transformations): each move gives
 one stage one more, or a whole named recipe, and the search goes on from the
-fastest plans it measured, within a time budget. A kernel generated under
+fastest plans it measured while each round gains, within an optional time
+budget. A kernel generated under
 `Baseline` keeps its results bit for bit; one generated under `Default` may
 get its sums and means added in another order, within a rounding bound.
 `schedule_moves(plan, stage, backend, sums)` lists the moves of one stage
