@@ -26,7 +26,6 @@
 #include <map>
 #include <mutex>
 #include <optional>
-#include <random>
 #include <span>
 #include <stdexcept>
 #include <string_view>
@@ -224,9 +223,6 @@ void put_string(std::string &out, std::string_view s) {
       break;
     case '\t':
       out += "\\t";
-      break;
-    case '<': // keeps "</script>" out of the page
-      out += "\\u003c";
       break;
     default:
       if (c < 0x20) {
@@ -868,7 +864,7 @@ struct KernelRecord {
 
   void add_linear(const KernelPlan &plan) {
     Linearizer lin;
-    lin.linearize(plan, backend);
+    lin.linearize(plan, backend, backend != genType::CUDA);
     Step step{"linear", "linearized IR"};
     std::vector<int> stage_of(lin.iops.size(), -1);
     for (size_t s = 0; s < lin.stage_specs.size(); s++) {
@@ -1794,7 +1790,16 @@ std::string page_of(const std::string &json, std::string_view source) {
   page += source;
   page += viewer.substr(slot + source_placeholder.size(),
                         at - slot - source_placeholder.size());
-  page += json;
+  // Outside its strings JSON has no '<', and inside them \u003c reads the
+  // same, so no trace can close the script element it sits in.
+  for (size_t from = 0;;) {
+    size_t lt = json.find('<', from);
+    page.append(json, from, lt - from);
+    if (lt == std::string::npos)
+      break;
+    page += "\\u003c";
+    from = lt + 1;
+  }
   page += viewer.substr(at + placeholder.size());
   return page;
 }
@@ -1991,19 +1996,15 @@ bool finish_live(State &s, const std::string &what) {
 void publish(const std::string &json, const std::string &what, int port,
              bool browser) {
   const std::string base = relay_setting();
-  if (base.empty()) {
-    serve_http(page_of(json, "local"), json, port, browser, what);
-    return;
-  }
   try {
+    if (base.empty())
+      serve_http(page_of(json, "local"), json, port, browser, what);
     RunSummary summary;
     summary.add(json);
     announce("uploaded", what, base, relay_begin(base, json, summary.json(), false).code);
   } catch (const std::exception &e) {
     std::cerr << e.what() << "\n";
-    std::random_device random;
-    auto path = std::filesystem::temp_directory_path() /
-                ("intellect-viz-" + std::to_string(random()) + ".html");
+    auto path = private_temp_directory("intellect-viz") / "trace.html";
     std::ofstream file(path, std::ios::binary);
     file << page_of(json, "file");
     file.close();
