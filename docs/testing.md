@@ -89,7 +89,7 @@ describe what a test needs or does:
 |---|---|
 | `unit` | In-process checks, including the setups that generate artifacts |
 | `deep` | One deep-graph case per process |
-| `fuzz` | Bounded graph generation with reproducible seeds and numerical comparisons |
+| `fuzz` | Bounded graph generation with reproducible seeds and bitwise comparisons |
 | `backend`, `c`, `asm`, `asm-windows`, `asm-sysv`, `llvm` | Generated code compiled and run by a native compiler |
 | `cli` | Runs the `intellect` executable |
 | `source` | CUDA and WebGPU source and metadata checks that need no CUDA toolkit or Dawn |
@@ -473,10 +473,14 @@ For a shorter CUDA loop, append `--schedule-only` to the `cuda.hardware` or
 `codegen.fuzz` generates 16 small graphs from consecutive seeds starting at
 20261023. Each graph has eight operation steps, with at most 64 elements in
 any tensor. It combines arithmetic, broadcasting, reductions, matmul,
-reshape/transpose, ReLU and shared subexpressions. Inputs and graph choices
-come from the existing fixed integer PRNG, so each seed can be rerun alone.
-The first operation cycles through the eight families across consecutive
-seeds; later operations and operands are randomized.
+reshape/transpose, ReLU, shared subexpressions, `less` and `equal` masks
+under `where`, `maximum` and `minimum`, gather, scatter and scatter-add with
+repeated and invalid ids, slices with a stride or a negative start, padding,
+and `stateless_uniform` draws. Invalid gather ids give NaN rows, which later
+steps carry. Inputs and graph choices come from the existing fixed integer
+PRNG, so each seed can be rerun alone. The first operation cycles through the
+15 families across consecutive seeds; later operations and operands are
+randomized.
 
 One extra case multiplies `[9,65]` by `[65,8]` with inputs seeded by `--seed`
 to exercise an automatic output block of 8 lanes on C and LLVM. It keeps the small random
@@ -485,13 +489,17 @@ walks unchanged and writes its trace, sources and plans to
 585 elements. The printed `--seed S --cases 1` command also reruns this case.
 
 Each graph runs through C, native assembly and LLVM, with optimization on
-and off and both Baseline and Default scheduling. Results are compared with
-the independent host reference and with the first backend's result, using
-an absolute plus relative tolerance of `2e-5 + 2e-5 * abs(expected)`. A size
-mismatch or nonfinite result fails. LLVM is optional locally and required by
-the CI presets. This covers finite, small CPU graphs; existing numeric cases
-retain coverage of empty tensors, special values and strict floating-point
-semantics.
+and off and both Baseline and Default scheduling. Every result must match
+the independent host reference bit for bit, with any NaN matching NaN. Under
+Default the C and LLVM references add sums of 32 or more trailing terms in
+the split order those backends use (`HostSplitSums`). A quarter of the graphs
+start from a row of 32 to 64 elements so that such sums occur. Inputs are
+`k / 7 / 64` in float32 for integers `k` from -1000 to 1000, enough distinct
+mantissa bits that adding in another order changes the result's bits. The families draw no
+`exp` or other math-library call, whose rounding may differ by a few ulps
+between backends. A size mismatch fails. LLVM is optional locally and
+required by the CI presets. This covers small CPU graphs; existing numeric
+cases retain coverage of empty tensors, special values and math functions.
 
 The test prints the seed and backend variant before running it and writes
 `graph.txt`, generated sources and plans to
