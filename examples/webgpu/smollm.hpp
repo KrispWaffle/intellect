@@ -1,13 +1,3 @@
-// SmolLM2's forward pass, shared by smollm_chat.cpp and its test.
-//
-// SmolLM2 is a Llama model (RMSNorm, rotary positions, grouped-query
-// attention, SwiGLU). Two runners turn a transcript of token ids into the
-// logits after its last token:
-//
-//   Recompute  compiles one pass over a fixed context and runs every position
-//              again for each token.
-//   Cached     keeps each layer's keys and values in a resident jit() function,
-//              on the device, and runs only the tokens the cache lacks.
 #ifndef INTELLECT_EXAMPLES_SMOLLM_HPP
 #define INTELLECT_EXAMPLES_SMOLLM_HPP
 #include "gpt2.hpp"
@@ -58,7 +48,6 @@ namespace smollm
     return ids;
   }
 
-  // The model's expressions over a context of `context` positions.
   class Model
   {
   public:
@@ -85,7 +74,6 @@ namespace smollm
       scale = tensor(1.0f / std::sqrt(float(d)));
     }
 
-    // Logits [1, vocab] after token `last` of `tokens` [context].
     T logits(const T &tokens, const T &last) const
     {
       const int d = c.head_dim, group = c.heads / c.kv_heads;
@@ -94,8 +82,6 @@ namespace smollm
       {
         const std::string p = prefix(layer);
         auto x = norm(h, p + "input_layernorm.weight");
-        // Each key and value head serves `group` query heads: lay those query
-        // heads end to end so one batched matmul per key head covers them.
         auto q = reshape(rotate(linear(x, p + "self_attn.q_proj.weight"), c.heads, rope_cos, rope_sin),
                          {c.kv_heads, group * context, d});
         auto k = rotate(linear(x, p + "self_attn.k_proj.weight"), c.kv_heads, rope_cos, rope_sin);
@@ -109,8 +95,6 @@ namespace smollm
       return output(gather(norm(h, "model.norm.weight"), last));
     }
 
-    // Zeroed caches: each layer's keys, then each layer's values, each
-    // [kv_heads, context, head_dim].
     TensorList caches() const
     {
       TensorList result;
@@ -119,9 +103,6 @@ namespace smollm
       return result;
     }
 
-    // One token [1] at `position` [1], given caches(). Returns the logits
-    // [1, vocab], then the caches with this position's keys and values
-    // written in, in the same order.
     TensorList step(const T &token, const T &position, const TensorList &caches) const
     {
       const int d = c.head_dim, group = c.heads / c.kv_heads;
@@ -137,7 +118,6 @@ namespace smollm
                          rotate(row(x, p + "self_attn.k_proj.weight"), c.kv_heads, cos, sin), 1);
         auto v = scatter(caches[c.layers + layer], position,
                          heads(row(x, p + "self_attn.v_proj.weight"), c.kv_heads), 1);
-        // Positions after this one are masked, so the cache past it is never read.
         auto scores = matmul(q, transpose(k)) * scale + gather(causal, position);
         auto o = reshape(matmul(nn::softmax(scores), v), {1, c.heads * d});
         h = mlp(h + row(o, p + "self_attn.o_proj.weight"), p, &Model::row);
@@ -162,21 +142,15 @@ namespace smollm
     T norm(const T &x, const std::string &name) const { return nn::rms_norm(x, {c.width}, weight(w, name), c.eps); }
     // Hugging Face stores a linear layer's weight as [out, in].
     T linear(const T &x, const std::string &name) const { return matmul(x, transpose(weight(w, name))); }
-    // linear for x [1, in], as a sum over each weight row's products, which
-    // reads the weight in place. matmul with its transpose stored a transposed
-    // copy of every weight on every token, and a 2048x8192 product took
-    // 0.83 ms against 0.25 ms this way (WGSL, RTX 5070).
     T row(const T &x, const std::string &name) const
     {
       auto weights = weight(w, name);
       return reshape(sum(weights * x, {1}), {1, weights->shape[0]});
     }
-    // [n, count * d] -> [count, n, d].
     T heads(const T &x, int count) const
     {
       return permute(reshape(x, {x->shape[0], count, c.head_dim}), {1, 0, 2});
     }
-    // heads(x), each position turned by its row of cos and sin.
     T rotate(const T &x, int count, const T &cos, const T &sin) const
     {
       const int d = c.head_dim, half = d / 2;
@@ -195,7 +169,6 @@ namespace smollm
     T output(const T &x) const { return matmul(x, transpose(weight(w, "model.embed_tokens.weight"))); }
   };
 
-  // Runs the whole context for each call.
   class Recompute
   {
   public:
@@ -205,7 +178,6 @@ namespace smollm
     {
     }
 
-    // The logits after the last of ids, which fit the context.
     std::vector<float> next(const std::vector<int> &ids)
     {
       if (ids.empty() || ids.size() > size_t(tokens->shape[0]))
@@ -222,8 +194,6 @@ namespace smollm
     Kernel kernel;
   };
 
-  // Runs one token per call and keeps every layer's keys and values on the
-  // device between calls. The model must outlive it.
   class Cached
   {
   public:
@@ -233,8 +203,6 @@ namespace smollm
       step.compile({{1}, {1}});
     }
 
-    // The logits after the last of ids, which fit the context. Runs the ids
-    // after the longest prefix the cache already holds, one at a time.
     std::vector<float> next(const std::vector<int> &ids)
     {
       if (ids.empty() || ids.size() > size_t(context))
@@ -242,7 +210,6 @@ namespace smollm
       size_t kept = 0;
       while (kept < cached.size() && kept < ids.size() && cached[kept] == ids[kept])
         ++kept;
-      // The last id runs even when the cache holds it, to give its logits.
       kept = std::min(kept, ids.size() - 1);
       cached.resize(kept);
       for (size_t at = kept; at < ids.size(); ++at)
@@ -254,7 +221,6 @@ namespace smollm
       return {values.begin(), values.end()};
     }
 
-    // Each layer's keys, then each layer's values, as the last call left them.
     TensorList download()
     {
       step.download_state();
@@ -266,7 +232,7 @@ namespace smollm
     TensorList caches;
     CompiledFunction step;
     T logits;
-    std::vector<int> cached; // the ids at positions 0, 1, ... of the cache
+    std::vector<int> cached;
 
     CompiledFunction make_step(const Model &model, const CompileOptions &options)
     {
@@ -278,6 +244,6 @@ namespace smollm
                  function);
     }
   };
-} // namespace smollm
+}
 
 #endif

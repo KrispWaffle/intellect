@@ -1,8 +1,6 @@
 include_guard(GLOBAL)
 
 function(intellect_find_cuda_runtime bin_dir output_dir output_dlls)
-    # Search only the selected toolkit, never PATH or another CUDA installation.
-    # CUDA 13.1+ uses bin/x64; earlier Windows toolkits use bin.
     foreach(directory "${bin_dir}/x64" "${bin_dir}")
         file(GLOB nvrtc "${directory}/nvrtc64_*.dll")
         file(GLOB builtins "${directory}/nvrtc-builtins64_*.dll")
@@ -71,7 +69,6 @@ if(INTELLECT_ENABLE_CUDA AND MSVC)
         "$<$<NOT:$<STREQUAL:$<TARGET_PROPERTY:MSVC_RUNTIME_LIBRARY>,MultiThreaded>>:/NODEFAULTLIB:LIBCMT>")
 endif()
 if(INTELLECT_ENABLE_CUDA)
-    # Keep CUDAToolkit_BIN_DIR unchanged: it also identifies headers/tooling.
     set(INTELLECT_CUDA_RUNTIME_DIR "${cuda_runtime_dir}" CACHE INTERNAL "CUDA runtime directory" FORCE)
     message(STATUS "CUDA runtime directory: ${INTELLECT_CUDA_RUNTIME_DIR}")
     message(STATUS "CUDA support: ON (${intellect_cuda_mode}, toolkit ${CUDAToolkit_VERSION})")
@@ -84,8 +81,7 @@ else()
 endif()
 set(INTELLECT_CUDA_ENABLED "${INTELLECT_ENABLE_CUDA}" CACHE INTERNAL "Resolved CUDA build support" FORCE)
 
-# Copies the NVRTC DLLs beside the target's executable. Targets sharing an
-# output directory share one copy step: parallel copies of the same file fail.
+# Targets sharing an output directory share one copy step: parallel copies of the same file fail.
 function(intellect_configure_cuda_target target)
     if(INTELLECT_ENABLE_CUDA AND WIN32)
         get_target_property(directory ${target} BINARY_DIR)

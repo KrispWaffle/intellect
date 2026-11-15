@@ -58,8 +58,6 @@ Input edge_rows() {
                    1000,  inf,   FLT_MAX}, true};
 }
 
-// Ties, NaN first and later in a row, and infinities; argmax and argmin have
-// no gradient. -0 is left out, since the JSON output carries it as 0.
 Input extreme_rows() {
   const float inf = std::numeric_limits<float>::infinity();
   const float nan = std::numeric_limits<float>::quiet_NaN();
@@ -92,10 +90,6 @@ Input norm_rows() {
                    -inf,   inf,     0,      1}, true};
 }
 
-// pow's special points, then positive bases with random exponents, as
-// {bases, exponents}. Values that overflow float32 but not float64 are left
-// out, since the float64 reference stays finite there, and so is -0, which the
-// JSON output carries as an integer 0 and the reference reads as +0.
 std::vector<Input> powers() {
   const float inf = std::numeric_limits<float>::infinity();
   const float nan = std::numeric_limits<float>::quiet_NaN();
@@ -114,8 +108,6 @@ std::vector<Input> powers() {
   return {x, y};
 }
 
-// Repeats from a few values, so pooling windows hold ties, signed zeros,
-// infinities and NaN.
 Input palette(std::vector<int> shape, unsigned seed) {
   const float inf = std::numeric_limits<float>::infinity();
   const float nan = std::numeric_limits<float>::quiet_NaN();
@@ -142,18 +134,11 @@ std::vector<Case> cases() {
   const float nan = std::numeric_limits<float>::quiet_NaN();
   const std::vector<float> large = {-inf, -FLT_MAX, -1e4f, -88.8f, -20.0f, -0.0f, 0.0f, 1e-8f,
                                     20.0f, 88.8f, 1e4f, FLT_MAX, inf, nan};
-  // Without +-FLT_MAX, whose float32 square overflows: gelu_tanh's gradient is
-  // NaN there and the float64 reference is finite. Its float32 gradient error
-  // peaks near -5.15625.
   const std::vector<float> gelu_large = {-inf, -1e4f, -88.8f, -20.0f, -5.15625f, -0.0f, 0.0f,
                                          1e-8f, 20.0f, 88.8f, 1e4f, inf, nan};
   const std::vector<float> at_bounds = {-inf, -1.0f, -0.5f, -0.0f, 0.0f, 1.0f, 2.0f, inf, nan};
   const std::vector<float> at_bounds_without_nan(at_bounds.begin(), at_bounds.end() - 1);
-  // Without values whose float32 cube or square overflows.
   const std::vector<float> cube_safe = {-inf, -2.0f, -0.0f, 0.0f, 1e-8f, 3.0f, 1e4f, inf, nan};
-  // The reference reads inputs back from 9 significant digits, which moves a
-  // large argument enough to change its sin and cos, so the large arguments
-  // here print exactly. The shared numeric cases cover FLT_MAX and pi multiples.
   const std::vector<float> angles = {-inf, -1e4f, -20.0f, 0.0f, 1e-8f, 20.0f, 1e4f, inf, nan};
   return {
       {"gather", {random({6, 4}, 1), ids({9}, {0, 5, 2, 2, 1, 3, -0.0f, 4, 2})},
@@ -282,14 +267,12 @@ std::vector<Case> cases() {
        [](const auto &t) { return nn::mse_loss(t[0], t[1], nn::Reduction::None); }},
       {"mse_loss_empty", {random({0, 3}, 74), random({0, 3}, 75)},
        [](const auto &t) { return nn::mse_loss(t[0], t[1]); }},
-      // Equal values, whose gradient is sign(0) = 0.
       {"l1_loss", {spread({0.25f, -0.5f}, 22, 76, 2.0f), spread({0.25f, -0.5f}, 22, 77, 2.0f)},
        [](const auto &t) { return nn::l1_loss(t[0], t[1]); }},
       {"l1_loss_none", {random({4, 6}, 78), random({4, 6}, 79)},
        [](const auto &t) { return nn::l1_loss(t[0], t[1], nn::Reduction::None); }},
       {"huber_loss", {spread({}, 24, 80, 3.0f), spread({}, 24, 81, 1.0f)},
        [](const auto &t) { return nn::huber_loss(t[0], t[1]); }},
-      // Differences at exactly +-delta and 0, then on both sides of it.
       {"huber_loss_delta", {spread({0.5f, -0.5f, 0.0f}, 21, 82, 2.0f), Input{{24}, std::vector<float>(24), true}},
        [](const auto &t) { return nn::huber_loss(t[0], t[1], nn::Reduction::Sum, 0.5f); }},
       {"binary_cross_entropy_with_logits",
@@ -305,7 +288,6 @@ std::vector<Case> cases() {
        [](const auto &t) { return nn::cross_entropy(t[0], t[1], nn::Reduction::None, 0.1f); }},
       {"nll_loss", {random({5, 4}, 93), ids({5}, {3, 0, 2, 1, 0})},
        [](const auto &t) { return nn::nll_loss(t[0], t[1]); }},
-      // An ignored class inside [0, C) and one outside it, as PyTorch's default -100.
       {"nll_loss_ignore_index", {random({5, 4}, 94), ids({5}, {3, 1, 2, 1, 0})},
        [](const auto &t) { return nn::nll_loss(t[0], t[1], nn::Reduction::Mean, 1); }},
       {"nll_loss_none_ignore_index", {random({5, 4}, 95), ids({5}, {3, -100, 2, 1, -100})},
@@ -343,7 +325,7 @@ void print(const std::vector<int> &v) {
     std::printf("%s%d", i ? ", " : "", v[i]);
   std::printf("]");
 }
-} // namespace
+}
 
 unsigned name_seed(const std::string &name) {
   std::uint32_t hash = 2166136261u;

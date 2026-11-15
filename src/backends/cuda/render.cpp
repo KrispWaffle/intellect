@@ -30,12 +30,9 @@ public:
     const uint32_t magnitude = bits & 0x7fffffffu;
     const uint32_t exponent = magnitude >> 23;
     const bool normal_power = !(magnitude & 0x007fffffu) && exponent > 0 && exponent < 254;
-    // 2^-127 is subnormal, but its reciprocal 2^127 is still normal.
     const bool half_min_normal = magnitude == 0x00400000u;
     const char *intrinsic = "__fdiv_rn";
     if (normal_power || half_min_normal) {
-      // Scaling by an exact normal reciprocal has the same single rounding as
-      // division, including underflow. Construct its bits without host arithmetic.
       bits = (bits & 0x80000000u) |
              (half_min_normal ? 0x7f000000u : (254u - exponent) << 23);
       intrinsic = "__fmul_rn";
@@ -45,7 +42,6 @@ public:
   }
 };
 
-// RAND's float from the unsigned int h that c_rand_hash declares.
 std::string rand_value(const std::string &h) {
   return "__fmul_rn(__uint2float_rn(" + h + " >> 8), " + float_literal(0x1p-24f) + ")";
 }
@@ -56,14 +52,10 @@ std::vector<std::string> rand_hash(const std::string &h, const std::string &seed
                      static_cast<uint32_t>(std::get<int>(node.arg)));
 }
 
-// MINIMUM/MAXIMUM keep a when it is better or NaN and otherwise take b, so NaN
-// propagates and a tie takes the right operand, as the scalar recurrence does.
 std::string keeps_left(Op op, const std::string &a, const std::string &b) {
   return "(" + a + (op == Op::MINIMUM ? " < " : " > ") + b + " || " + a + " != " + a + ")";
 }
 
-// The one CUDA spelling of each elementwise operation, over its operands'
-// expressions. Scalar and row stages both emit through it.
 std::string elementwise_expression(const IOp &node, const std::vector<std::string> &args) {
   auto call = [&](const char *function) {
     std::string text = std::string(function) + "(" + args[0];
@@ -201,8 +193,6 @@ void emit_instruction(const IOp &u, Names &names, Emit &emit) {
 }
 
 void parameters(const KernelInfo &info, CudaText &out) {
-  // The kernel ABI keeps inputs disjoint from writable storage. Read-only
-  // inputs may alias each other; scratch slots may be reused across stages.
   for (size_t i = 0; i < info.num_globals; ++i) {
     if (i) out << ", ";
     out << (info.roles[i] == BufferRole::Input
@@ -211,12 +201,6 @@ void parameters(const KernelInfo &info, CudaText &out) {
   }
 }
 
-// Folds each lane's partial into lane 0 of its output. Sums add in a fixed
-// shuffle tree. Min/max take the other partial when it is NaN and this one is
-// not, or when neither is NaN and it is better or ties at a later index; NaN
-// against NaN keeps the earlier index. That matches the sequential recurrence.
-// With a split, each block stores its partial and the last block to finish
-// folds all of them in block order, then rearms the completion count.
 template <class Emit>
 void tree_combine(const std::string &acc, const std::string &at, Op op, int lanes,
                   int split, const std::string &entry, Emit &emit) {
@@ -237,7 +221,6 @@ void tree_combine(const std::string &acc, const std::string &at, Op op, int lane
     }
     emit(pad, "}");
   };
-  // Lanes at or past count never feed lane 0 at these offsets.
   auto fold = [&](int count, const std::string &value, const std::string &index) {
     emit("if (lane < 32u) {");
     emit("  if (lane < ", count, "u) {");
@@ -281,12 +264,6 @@ void tree_combine(const std::string &acc, const std::string &at, Op op, int lane
   emit("if (lane == 0u) ", entry, "_done[tid] = 0u;");
 }
 
-// Scalar stages give each iteration one thread. When the stage's nest has
-// Group axes (see cuda_tree), each output gets a thread per partial: the
-// threads deal the reduction's steps among themselves, then fold their
-// partials with warp shuffles and, past one warp, shared memory.
-// Min/max lanes also track the last index of their selection, so the combine
-// reproduces the sequential result, NaN and signed-zero ties included.
 void scalar_stage(const Linearizer &lin, const KernelInfo &info,
                    const StageDescriptor &stage,
                    const std::string &entry_name, CudaText &out,
@@ -309,10 +286,9 @@ void scalar_stage(const Linearizer &lin, const KernelInfo &info,
   const Op tree_op = r.update ? r.update->op : Op::ADD;
   const int lanes = tree ? shape->threads : 1;
   const int split = tree ? shape->blocks : 1;
-  std::string at; // step index of a min/max accumulator's current selection
+  std::string at;
 
   if (split > 1) {
-    // Zeroed at module load; the folding block rearms each count it consumes.
     uint64_t slots = static_cast<uint64_t>(stage.output_numel) * split;
     out << "__device__ float " << entry_name << "_value[" << slots << "];\n";
     if (tree_op != Op::ADD)
@@ -324,7 +300,6 @@ void scalar_stage(const Linearizer &lin, const KernelInfo &info,
       << entry_name << "(";
   parameters(info, out);
   out << ") {\n";
-  // The threads of a block-local stage's block (see StageDescriptor::local).
   uint64_t block_threads = 1;
   for (size_t k = stage.loops.size() - stage.local; k < stage.loops.size(); k++)
     block_threads *= static_cast<uint64_t>(std::get<int>(stage.loops[k]->src[0]->arg));
@@ -347,8 +322,6 @@ void scalar_stage(const Linearizer &lin, const KernelInfo &info,
     emit("const unsigned lane = threadIdx.x;");
     emit("unsigned long long tid = blockIdx.x;");
   }
-  // All lanes of an output return together, so shuffles and barriers stay
-  // uniform. A block-local stage launches exactly its blocks.
   if (!stage.local)
     emit("if (tid >= ", stage.iterations, "ull) return;");
   Names val_map = bind_externals(lin, info, stage);
@@ -364,10 +337,6 @@ void scalar_stage(const Linearizer &lin, const KernelInfo &info,
       val_map[u->id] = index;
       if (const auto own = std::find(stage.loops.begin(), stage.loops.end(), u);
           own != stage.loops.end()) {
-        // A thread runs one iteration of the stage's nest: its loop indices
-        // are the digits of the thread's index, the outermost loop's first.
-        // In a block-local stage the block's index has the digits of the
-        // loops over blocks and the thread's index in its block the others'.
         const auto blocks_end = stage.loops.end() - static_cast<std::ptrdiff_t>(stage.local);
         const bool in_block = own >= blocks_end;
         const auto first = in_block ? blocks_end : stage.loops.begin();
@@ -382,27 +351,17 @@ void scalar_stage(const Linearizer &lin, const KernelInfo &info,
                   std::to_string(std::get<int>(u->src[0]->arg)) + "ull";
         emit("int ", index, " = (int)", inner == 1 && own == first ? digit : "(" + digit + ")", ";");
       } else if (std::find(stage.dealt.begin(), stage.dealt.end(), u) != stage.dealt.end()) {
-        // The block's threads share the iterations, a thread every one of
-        // them: neighbors take neighbors.
-        // Unrolled: a thread copies a few elements of a tile. With every
-        // copy of a 64x64 register tile at 1024^3 dealt so (RTX 5070, CUDA
-        // 12.8, benchmarks/2026-11-12-cuda-shared-tiles/ablation.csv) the
-        // stage took 0.288 ms, and 0.313 ms as a plain loop.
         emit("#pragma unroll");
         emit("for (int ", index, " = (int)lid; ", index, " < ", val(u->src[0]), "; ", index,
              " += ", block_threads, ") {");
         indent_level++;
       } else if (std::find(stage.shared_steps.begin(), stage.shared_steps.end(), u) !=
                  stage.shared_steps.end()) {
-        // The same stage took 0.228 ms with a chunk's 16 steps unrolled
-        // against 0.267 ms as a loop; a handwritten kernel of the tile took
-        // 0.273 ms.
         emit("#pragma unroll 16");
         emit("for (int ", index, " = ", int_literal(std::get<int>(u->arg)), "; ", index, " < ",
              val(u->src[0]), "; ", index, "++) {");
         indent_level++;
       } else if (tree && u == r.loop) {
-        // 64-bit stepping: the int bound may sit within one stride of INT_MAX.
         std::string first = split > 1 ? "(long long)(part * " + std::to_string(lanes) +
                                              "ull + lane)"
                                        : "(long long)lane";
@@ -425,14 +384,10 @@ void scalar_stage(const Linearizer &lin, const KernelInfo &info,
       }
       if (tree && u->src[0] == r.loop) {
         tree_combine(val(r.acc), at, tree_op, lanes, split, entry_name, emit);
-        // All shuffles and barriers have finished. Only the result lane runs
-        // mean's division and any row epilogue before storing the output.
         emit("if (lane != 0u) return;");
       }
       break;
     case Op::STORE: {
-      // After the combine only lane 0 holds the whole reduction. A masked
-      // STORE runs where each padded digit is a position of the output.
       std::string when = tree ? "lane == 0u" : "";
       for (size_t k = 3; k < u->src.size(); k++)
         when += (when.empty() ? "" : " && ") + val(u->src[k]->src[0]) + " < " +
@@ -452,7 +407,6 @@ void scalar_stage(const Linearizer &lin, const KernelInfo &info,
     case Op::READ_ACC:
       emit_instruction(*u, val_map, emit);
       if (tree && u == r.acc && tree_op != Op::ADD) {
-        // Every lane seeds with step 0; repeating it cannot change a min/max.
         at = name + "_at";
         emit("int ", at, " = 0;");
       }
@@ -462,7 +416,6 @@ void scalar_stage(const Linearizer &lin, const KernelInfo &info,
     case Op::MAXIMUM:
       if (!at.empty() && u == r.update) {
         const std::string a = val(u->src[0]), b = val(u->src[1]);
-        // Taking the right operand moves the selection to this step.
         emit("const bool ", name, "_keep = ", keeps_left(u->op, a, b), ";");
         emit("float ", name, " = ", name, "_keep ? ", a, " : ", b, ";");
         emit("if (!", name, "_keep) ", at, " = ", val(r.loop), ";");
@@ -501,7 +454,6 @@ size_t buffer_index(const KernelPlan &plan, const IOpPtr &node) {
   throw std::invalid_argument("CUDA: stage operand has no buffer");
 }
 
-// A scatter operand's element at index: its buffer's, or a broadcast constant.
 std::string scatter_operand(const KernelPlan &plan, const KernelInfo &info, const IOpPtr &node,
                             const std::string &index) {
   if (node->op == Op::CONST)
@@ -511,14 +463,6 @@ std::string scatter_operand(const KernelPlan &plan, const KernelInfo &info, cons
   return param_name(info, buffer_index(plan, node)) + "[" + index + "]";
 }
 
-// A CudaScatter stage: one warp per chunk of a table row (CudaScatterChunks),
-// eight to a block. Lane l keeps the chunk's columns l, l + 32, ... in
-// registers, starting from the table. The warp takes the ids 32 at a time:
-// each lane compares one id with the row as the scalar stage does, and the
-// warp applies the matching positions in ascending order, each lane to its own
-// columns: acc + value for SCATTER_ADD, value for SCATTER. So each element gets
-// the scalar stage's updates in its order, and positions that name another row
-// cost one compare per 32. Each chunk of a wide row scans the ids on its own.
 void scatter_stage(const KernelPlan &plan, const KernelInfo &info, const StagePlan &stage,
                    const KernelLaunch &launch, CudaText &out) {
   const IOp &node = *stage.compute;
@@ -528,7 +472,6 @@ void scatter_stage(const KernelPlan &plan, const KernelInfo &info, const StagePl
   const std::string k = std::to_string(node.shape[node.axis]) + "ull",
                     w = std::to_string(split.width) + "ull", n = std::to_string(count) + "ull",
                     j = std::to_string(split.per_lane);
-  // Column j of this lane, and whether it lies in the row.
   const std::string at = "column + 32ull * j", inside = "if (" + at + " < " + w + ")";
   out << "extern \"C\" __global__ void " << launch.entry_name << "(";
   parameters(info, out);
@@ -570,11 +513,6 @@ void scatter_stage(const KernelPlan &plan, const KernelInfo &info, const StagePl
       << "}\n";
 }
 
-// One block per row of group.shape. Each reduction, in dependency order,
-// stages its operand row in shared memory, then folds it with the scalar
-// stage's operations: sums and means across the block in the tree reduction's
-// order, which reassociates them, and min/max with its exact combine. Every
-// thread reaches every barrier, so no thread returns early.
 void row_stage(const KernelPlan &plan, const KernelInfo &info, const StagePlan &stage,
                const RowGroup &group, const std::unordered_set<const IOp *> &materialized,
                const KernelLaunch &launch, CudaText &out) {
@@ -584,8 +522,6 @@ void row_stage(const KernelPlan &plan, const KernelInfo &info, const StagePlan &
   per_row.back() = 1;
   const std::string columns = std::to_string(group.columns);
 
-  // Coordinate dim of the [lead..., columns] row space: the column is j, or 0
-  // for a per-row value.
   auto coordinate = [&](size_t dim, bool column) -> std::string {
     if (dim + 1 == rank)
       return column ? "j" : "0";
@@ -599,8 +535,6 @@ void row_stage(const KernelPlan &plan, const KernelInfo &info, const StagePlan &
       c += " % " + std::to_string(shape[dim]);
     return c;
   };
-  // Element index of a terminal with these dims and strides, broadcast
-  // right-aligned into the row space.
   auto index = [&](const std::vector<int> &dims, const std::vector<std::int64_t> &strides,
                    bool column) -> std::string {
     const size_t lead = rank - dims.size();
@@ -638,8 +572,6 @@ void row_stage(const KernelPlan &plan, const KernelInfo &info, const StagePlan &
   };
 
   std::unordered_map<const IOp *, std::string> stats;
-  // Per phase: scope 0 holds per-row values, which every thread evaluates
-  // before the column loop; scope 1 holds values at column j.
   std::unordered_map<const IOp *, std::string> names[2];
   std::vector<std::string> lines[2];
   size_t next = 0;
@@ -648,8 +580,6 @@ void row_stage(const KernelPlan &plan, const KernelInfo &info, const StagePlan &
            (node->op == Op::ARRAY || node->op == Op::RESHAPE || node->op == Op::PERMUTE ||
             materialized.count(node.get()));
   };
-  // A terminal is read in its consumer's scope. Any other value broadcasts
-  // into shape, so it varies with the column exactly when its last extent does.
   auto scope_of = [&](const IOpPtr &node, bool consumer) {
     return terminal(node) ? consumer : !node->shape.empty() && node->shape.back() != 1;
   };
@@ -662,8 +592,6 @@ void row_stage(const KernelPlan &plan, const KernelInfo &info, const StagePlan &
       return found->second;
     return std::nullopt;
   };
-  // Emits the values root needs, operands first, with an explicit stack so
-  // expression depth is not bounded by the native stack.
   auto eval = [&](const IOpPtr &root, bool consumer) {
     struct Frame {
       IOpPtr node;
@@ -707,7 +635,6 @@ void row_stage(const KernelPlan &plan, const KernelInfo &info, const StagePlan &
     }
     return *known(root, scope_of(root, consumer));
   };
-  // One phase: its per-row values, then a column loop or a thread 0 store.
   auto phase = [&](const IOpPtr &node, bool column, const std::string &store) {
     for (int scope : {0, 1}) {
       names[scope].clear();
@@ -747,9 +674,6 @@ void row_stage(const KernelPlan &plan, const KernelInfo &info, const StagePlan &
     const auto kind = reduce->reduction.kind;
     out << "  __syncthreads();\n";
     if (kind == ReduceKind::Min || kind == ReduceKind::Max) {
-      // Each thread folds its strided columns from term 0, as scalar tree lanes
-      // do, and tracks the column of its selection; tree_combine then picks the
-      // sequential result. The braces scope the combine's shared arrays.
       const Op op = kind == ReduceKind::Min ? Op::MINIMUM : Op::MAXIMUM;
       out << "  {\n";
       emit("float acc = row_terms[0];");
@@ -769,8 +693,6 @@ void row_stage(const KernelPlan &plan, const KernelInfo &info, const StagePlan &
           kind == ReduceKind::Mean
               ? ConstantDivision::expression("acc", static_cast<float>(group.columns))
               : std::string("acc");
-      // Reassociated: each thread sums its strided columns from +0, then the
-      // block adds the partials in tree_combine's fixed order.
       out << "  {\n";
       emit("float acc = __uint_as_float(0u);");
       emit("for (int j = (int)lane; j < ", columns, "; j += (int)blockDim.x)");
@@ -790,12 +712,11 @@ void row_stage(const KernelPlan &plan, const KernelInfo &info, const StagePlan &
     phase(stage.value, false, destination + "[row]");
   out << "}\n";
 }
-} // namespace
+}
 
 std::string CodegenCUDA::generate(const Linearizer &lin,
                                   const std::string &kernel_name) {
   auto info = validate_stages(lin, kernel_name);
-  // A CPU scatter's LOOP runs slices, not elements.
   for (const auto &stage : lin.stage_specs)
     if (stage.loops.size() != 1 || stage.iterations != stage.output_numel)
       throw std::invalid_argument("CUDA: each thread runs one element of a flat stage "
@@ -828,7 +749,6 @@ CudaCode generate_cuda(const KernelPlan &plan, const std::string &kernel_name,
     const auto &stage = *stages[emitted];
     const auto &scalar = lin.stage_specs[emitted];
     size_t count = scalar.output_numel;
-    // One thread per iteration: an output each, or one per lane.
     uint64_t grid = (static_cast<uint64_t>(scalar.iterations) + 255) / 256;
     KernelLaunch launch{stage_name(kernel_name, emitted), 0, 256, count,
                         stage.destination_buffer, stage.read_buffers};
@@ -838,8 +758,6 @@ CudaCode generate_cuda(const KernelPlan &plan, const std::string &kernel_name,
       throw std::invalid_argument("CUDA: unexpected reduction schedule fields");
     std::optional<RowGroup> group;
     if (scalar.local) {
-      // One block per iteration of the loops over blocks, of one thread per
-      // iteration of the Local loops.
       uint64_t threads = 1;
       for (size_t l = scalar.loops.size() - scalar.local; l < scalar.loops.size(); l++)
         threads *= static_cast<uint64_t>(std::get<int>(scalar.loops[l]->src[0]->arg));
@@ -849,7 +767,6 @@ CudaCode generate_cuda(const KernelPlan &plan, const std::string &kernel_name,
       launch.block_x = static_cast<uint32_t>(threads);
       launch.shared_bytes = static_cast<uint32_t>(scalar.shared_floats * sizeof(float));
     } else if (const auto tree = cuda_tree(s)) {
-      // A block holds the threads of 8 one-warp outputs, or of one wider one.
       if (stage.value->shape != stage.compute->shape)
         throw std::invalid_argument("CUDA: a grouped reduction's epilogue keeps its shape");
       const uint64_t outputs = static_cast<uint64_t>(tree->outputs_per_block());

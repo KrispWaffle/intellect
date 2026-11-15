@@ -49,7 +49,6 @@ void shared_forward() {
 void canonical_roots() {
   auto x = tensor({2}, {3.0f, 4.0f});
   auto other = tensor({2}, {3.0f, 4.0f});
-  // Separate lowering contexts intentionally have distinct ARRAY IOp objects.
   std::vector<IOpPtr> roots{
       lower(x * (tensor(1.0f) + tensor(1.0f))), lower(x * tensor(2.0f)),
       lower(other * tensor(2.0f)),
@@ -141,7 +140,6 @@ void failure_recovery() {
   cycle->op = Op::ADD;
   cycle->src = {lower(tensor(1.0f)), cycle};
   roots = {valid, cycle};
-  // Break the deliberate ownership cycle even if the assertion fails.
   struct BreakCycle {
     IOpPtr node;
     ~BreakCycle() { node->src.clear(); }
@@ -232,7 +230,7 @@ void deep_forest() {
   check(cursor->op == Op::ARRAY && cursor->tensor == leaf->tensor,
         "deep forest reaches the original ARRAY without recursion");
 }
-} // namespace
+}
 
 int main() {
   try {

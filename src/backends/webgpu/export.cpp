@@ -30,8 +30,8 @@ std::uint16_t to_half(float value) {
   const std::uint16_t sign = static_cast<std::uint16_t>((bits >> 16) & 0x8000u);
   const std::uint32_t magnitude = bits & 0x7fffffffu;
   if (magnitude > 0x7f800000u) return sign | 0x7e00u;
-  if (magnitude >= 0x477ff000u) return sign | 0x7c00u; // 65520 and up round to infinity
-  if (magnitude < 0x38800000u) // below 2^-14: a float16 subnormal, exact in units of 2^-24
+  if (magnitude >= 0x477ff000u) return sign | 0x7c00u;
+  if (magnitude < 0x38800000u)
     return sign | static_cast<std::uint16_t>(std::nearbyint(std::bit_cast<float>(magnitude) * 0x1p24f));
   const std::uint32_t rebased = magnitude - (112u << 23);
   return sign | static_cast<std::uint16_t>((rebased + 0x0fffu + ((rebased >> 13) & 1u)) >> 13);
@@ -71,12 +71,10 @@ std::uint64_t buffer_bytes(size_t bytes) { return std::max<std::uint64_t>(4, (by
 
 using RuntimeInputs = std::vector<std::pair<std::string, std::shared_ptr<const Tensor>>>;
 
-// What a page loads: buffers, the launches that bind them, which buffers the
-// page sets, reads and carries between runs, and the weights to upload.
 struct Page {
   struct Buffer {
     size_t bytes;
-    const char *role; // input, output, state (a state's new value) or scratch
+    const char *role;
     std::string weight;
   };
   struct Launch {
@@ -101,9 +99,6 @@ struct Page {
   std::vector<State> state;
   std::vector<std::pair<std::string, std::shared_ptr<const Tensor>>> weights;
 
-  // A buffer the page uploads: a runtime input when named, else a weight
-  // holding the tensor's current values. An all-zero weight is left out,
-  // since a new WebGPU buffer is zero, and the buffer gets no weight.
   void add_input(size_t buffer, const std::shared_ptr<const Tensor> &tensor, const RuntimeInputs &runtime,
                  const std::string &weight) {
     for (const auto &[input, t] : runtime)
@@ -159,7 +154,6 @@ void write_page(const Page &page, const fs::path &dir) {
   meta << "  \"limits\": {\"maxStorageBufferBindingSize\": " << largest << ", \"maxBufferSize\": " << largest
        << ", \"maxStorageBuffersPerShaderStage\": " << per_stage << "}\n}\n";
 
-  // Weights stream into the file: Stable Diffusion's UNet is 1.7 GB even as float16.
   std::vector<bool> half;
   std::string header = "{";
   size_t offset = 0;
@@ -199,7 +193,7 @@ void write_page(const Page &page, const fs::path &dir) {
   write(dir / "intellect-webgpu.js",
         std::string_view(reinterpret_cast<const char *>(intellect_webgpu_js), sizeof intellect_webgpu_js));
 }
-} // namespace
+}
 
 fs::path webgpu_export_directory() {
   const char *dir = std::getenv("INTELLECT_EXPORT_DIR");
@@ -270,8 +264,6 @@ void export_webgpu(const std::string &name, const std::shared_ptr<Tensor> &outpu
   }
   if (!output) reject("the output is null");
   auto plan = program_detail::plan_program(results, options);
-  // As a resident jit() function does: every new value gets a produced value
-  // of its own, which the page copies over its state after each run.
   std::vector<ValueId> taken{plan.results[0]};
   std::vector<std::pair<ValueId, ValueId>> swaps;
   for (size_t j = 0; j < state.size(); ++j) {
@@ -311,8 +303,6 @@ void export_webgpu(const std::string &name, const std::shared_ptr<Tensor> &outpu
   }
   page.output = buffer(plan.results[0]);
   page.output_shape = plan.values[plan.results[0]].shape;
-  // An output that is an input or a state's new value keeps that role; the
-  // page reads it back all the same.
   if (std::string(page.buffers[page.output].role) == "scratch") page.buffers[page.output].role = "output";
   for (const auto &launch : layout.launches) page.launches.push_back({launch.launch, launch.buffers});
   write_page(page, dir);

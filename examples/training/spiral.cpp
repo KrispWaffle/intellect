@@ -1,5 +1,3 @@
-// Softmax regression (SGD) vs an MLP (Adam) on a three-armed spiral, with
-// both decision regions printed side by side.
 #include "intellect.hpp"
 #include <cmath>
 #include <cstdio>
@@ -99,11 +97,10 @@ std::vector<std::string> decision_map(const Model &model, Device device) {
   }
   return lines;
 }
-} // namespace
+}
 
 int main() {
   try {
-    // Use the GPU when CUDA is available, otherwise the CPU.
     auto device = CudaJitKernel::availability().available ? Device::cuda() : Device::cpu();
     nn::manual_seed(0);
     std::mt19937 rng(0);

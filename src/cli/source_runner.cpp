@@ -26,7 +26,6 @@ using Environment = cli_process::Environment;
 
 namespace source_runner {
 namespace {
-// Bump when the compile or cache procedure changes, so older entries miss.
 constexpr std::string_view cache_format = "intellect-source-cache-2";
 constexpr auto stale_after = std::chrono::hours(1);
 constexpr const char *capture_variables[]{"INTELLECT_CAPTURE_MODE", "INTELLECT_CAPTURE_REPORT",
@@ -34,7 +33,6 @@ constexpr const char *capture_variables[]{"INTELLECT_CAPTURE_MODE", "INTELLECT_C
                                           "INTELLECT_CAPTURE_KERNEL", "INTELLECT_CAPTURE_FORMAT",
                                           "INTELLECT_CAPTURE_TRACE"};
 
-// Ctrl+C during compilation; the CLI exits as a shell would after SIGINT.
 struct Interrupted {};
 
 std::string read_file(const fs::path &path) {
@@ -65,9 +63,6 @@ bool is_hex(std::string_view text, size_t size) {
   return text.size() == size && text.find_first_not_of("0123456789abcdef") == text.npos;
 }
 
-// A build's scratch directory or staged index, named with random_hex(8).
-// --cache-dir may name a directory that holds the user's files too, so cleanup
-// matches these exact names rather than their prefixes.
 bool is_scratch(std::string_view name) {
   return (name.starts_with("compile-") && is_hex(name.substr(8), 16)) ||
          (name.starts_with("index-") && is_hex(name.substr(6), 16));
@@ -78,7 +73,6 @@ std::optional<std::string> environment(const char *name) {
   return std::nullopt;
 }
 
-// A directory removed with its contents when this goes out of scope.
 struct ScratchDirectory {
   fs::path path;
   explicit ScratchDirectory(const fs::path &parent, std::string_view prefix) {
@@ -96,8 +90,6 @@ struct ScratchDirectory {
   }
 };
 
-// --- Manifest ---------------------------------------------------------------
-
 struct Manifest {
   fs::path path;
   std::string digest;
@@ -105,7 +97,6 @@ struct Manifest {
   std::string vcvarsall, vcvars_arch, vswhere, jit_cc, jit_clang;
   std::vector<std::string> flags, link_flags, includes, definitions, links, libraries, runtime_dirs;
 
-  // MSVC, or clang-cl, which takes MSVC options.
   bool msvc_style() const { return compiler_id == "MSVC" || compiler_frontend == "MSVC"; }
 };
 
@@ -133,8 +124,6 @@ Manifest load_manifest(const fs::path &path) {
     if (!value.is(Value::Kind::String)) throw std::runtime_error(std::string("manifest ") + key + " must be a string");
     return value.text;
   };
-  // Entries beginning with ./ or ../ are relative to the manifest, so an
-  // installed tree can move.
   auto list = [&](const char *key) {
     std::vector<std::string> out;
     const auto &value = field(key);
@@ -176,8 +165,6 @@ Manifest load_manifest(const fs::path &path) {
   return m;
 }
 
-// The recorded compiler, or one with the same name on PATH for an installed
-// tree on another machine. Its identity is checked before compiling.
 fs::path compiler_path(const Manifest &m) {
   if (fs::is_regular_file(m.cxx)) return m.cxx;
   if (auto found = cli_process::find_program(fs::path(m.cxx).filename().string()); !found.empty()) return found;
@@ -209,7 +196,6 @@ std::string utf16_file(const fs::path &path) {
 }
 #endif
 
-// The recorded Developer Prompt environment for MSVC and clang-cl.
 void add_msvc_environment(const Manifest &m, Environment &env, const fs::path &scratch) {
 #ifdef _WIN32
   if (m.vcvarsall.empty()) return;
@@ -242,7 +228,6 @@ void add_msvc_environment(const Manifest &m, Environment &env, const fs::path &s
 #endif
 }
 
-// Fails unless `cxx` reports the recorded compiler family and version.
 void check_identity(const Manifest &m, const fs::path &cxx, const Environment &env, const fs::path &scratch) {
   const auto log = scratch / "identity.txt";
   const auto result = cli_process::run({cxx.string(), m.compiler_id == "MSVC" ? "/Bv" : "--version"},
@@ -265,17 +250,15 @@ void check_identity(const Manifest &m, const fs::path &cxx, const Environment &e
     throw std::runtime_error("recorded compiler identity changed; reconfigure and rebuild Intellect");
 }
 
-// --- Cache records ----------------------------------------------------------
-
 using Digests = std::map<std::string, std::string>;
 
 struct Record {
   std::string entry, kind, source, config;
   std::vector<std::string> flags;
   std::string compiler_path, compiler_id, compiler_version;
-  Digests inputs;       // content hashes of the source and manifest
-  Digests libraries;    // size and modification time of linked build outputs
-  Digests dependencies; // content hashes of the files the compiler read
+  Digests inputs;
+  Digests libraries;
+  Digests dependencies;
 };
 
 std::string to_json(const Digests &digests) {
@@ -348,7 +331,6 @@ std::string library_stamp(const fs::path &path) {
   return std::to_string(size) + ":" + std::to_string(static_cast<long long>(time.time_since_epoch().count()));
 }
 
-// The first changed or missing recorded input, or nothing when all match.
 std::optional<std::string> changed_input(const Record &r, std::map<std::string, std::string> &hashes) {
   auto hash = [&](const std::string &path) -> const std::string & {
     auto [it, inserted] = hashes.try_emplace(path);
@@ -400,16 +382,11 @@ uint64_t cache_limit() {
   return limit ? limit : UINT64_MAX;
 }
 
-// Runs after publishing `kept` in place of `replaced` (the entry its index
-// selected before, if any). Removes that entry, other builds of the same file
-// with the same manifest, interrupted builds, artifacts no index selects, and,
-// while the cache is above its limit, the least recently used entries. Files in
-// use, such as a running Windows program, stay until a later run.
 void evict(const fs::path &root, const Record &kept, const std::string &replaced, uint64_t limit) {
   const auto &keep = kept.entry;
   std::error_code error;
   if (!replaced.empty() && replaced != keep) fs::remove_all(root / replaced, error);
-  std::map<std::string, fs::path> indexed; // entry -> its index
+  std::map<std::string, fs::path> indexed;
   std::vector<fs::path> entries;
   for (const auto &item : fs::directory_iterator(root, error)) {
     const auto name = item.path().filename().string();
@@ -418,13 +395,13 @@ void evict(const fs::path &root, const Record &kept, const std::string &replaced
       try {
         const auto record = parse_record(item.path());
         if (record.entry != keep && record.source == kept.source && record.config == kept.config) {
-          fs::remove(item.path(), error); // replaced by this build
+          fs::remove(item.path(), error);
           fs::remove_all(root / record.entry, error);
           continue;
         }
         indexed[record.entry] = item.path();
       } catch (const std::exception &) {
-        fs::remove(item.path(), error); // damaged; the next build rewrites it
+        fs::remove(item.path(), error);
       }
     } else if (is_hex(name, 64)) {
       entries.push_back(item.path());
@@ -446,8 +423,6 @@ void evict(const fs::path &root, const Record &kept, const std::string &replaced
       fs::remove_all(entry, error);
       if (!fs::exists(entry)) continue;
     }
-    // Unselected artifacts still occupy the budget, even while too young to
-    // remove: one may be another invocation's build awaiting its index.
     const auto size = directory_size(entry);
     total += size;
     if (index == indexed.end()) continue;
@@ -461,8 +436,6 @@ void evict(const fs::path &root, const Record &kept, const std::string &replaced
     total -= std::min(total, item.size);
   }
 }
-
-// --- Compilation ------------------------------------------------------------
 
 std::vector<std::string> make_dependencies(const fs::path &path) {
   std::string text = read_file(path);
@@ -481,7 +454,7 @@ std::vector<std::string> make_dependencies(const fs::path &path) {
     const char c = text[i];
     if (c == '\\' && i + 1 < text.size()) {
       const char next = text[i + 1];
-      if (next == '\n' || next == '\r') { finish(); ++i; continue; } // line continuation
+      if (next == '\n' || next == '\r') { finish(); ++i; continue; }
       if (next == ' ' || next == '\t' || next == '#' || next == ':') { word += next; ++i; continue; }
       word += c;
       word += next;
@@ -566,7 +539,6 @@ struct Toolchain {
     return json_dependencies() ? msvc_dependencies(report) : make_dependencies(report);
   }
 
-  // The files the preprocessor reads, before compilation starts.
   std::vector<std::string> scan(const fs::path &source) const {
     auto args = source_options(source);
     const auto deps = scratch / (json_dependencies() ? "scan.json" : "scan.d");
@@ -627,7 +599,7 @@ Built build(const fs::path &source, const Manifest &m, const fs::path &root, con
   const auto key = sha256::text(identity);
   fs::create_directories(root);
   const auto index = root / (key + ".json");
-  std::string replaced; // the entry this key's index selects now
+  std::string replaced;
   try {
     const auto previous = parse_record(index);
     replaced = previous.entry;
@@ -636,7 +608,7 @@ Built build(const fs::path &source, const Manifest &m, const fs::path &root, con
     if (!changed_input(previous, hashes) && fs::is_regular_file(executable)) {
       if (verbose) std::cerr << "intellect: cache hit " << executable.string() << std::endl;
       std::error_code ignored;
-      fs::last_write_time(index, fs::file_time_type::clock::now(), ignored); // recency for eviction
+      fs::last_write_time(index, fs::file_time_type::clock::now(), ignored);
       return {executable, previous.kind};
     }
   } catch (const std::exception &) {
@@ -647,9 +619,6 @@ Built build(const fs::path &source, const Manifest &m, const fs::path &root, con
   Toolchain tools{m, compiler_path(m), run_env, scratch.path, verbose};
   add_msvc_environment(m, tools.env, scratch.path);
   check_identity(m, tools.cxx, tools.env, scratch.path);
-  // Snapshot every file the preprocessor reads before compiling, and compare
-  // it afterwards: an edit during compilation, even one that keeps the file's
-  // size and timestamp, fails the build instead of caching a mixed result.
   const auto before = hash_files(tools.scan(source));
   const auto obj = scratch.path / (m.msvc_style() ? "source.obj" : "source.o");
   const auto executable = executable_in(scratch.path);
@@ -668,8 +637,6 @@ Built build(const fs::path &source, const Manifest &m, const fs::path &root, con
   for (const auto &name : {"scan.i", "scan.json", "scan.d", "source.obj", "source.o"})
     fs::remove(scratch.path / name);
   write_file(scratch.path / "metadata.json", to_json(record));
-  // Each publication owns its directory, so concurrent builds of one input
-  // never replace an executable that another invocation may be running.
   const auto destination = root / record.entry;
   fs::rename(scratch.path, destination);
   scratch.path.clear();
@@ -729,8 +696,6 @@ int capture_program(const fs::path &executable, std::string_view command,
   const auto viz = env.find("VIZ"), viz_path = env.find("VIZ_PATH");
   if (command == "profile" && viz != env.end() && !viz->second.empty() && viz->second != "0" &&
       viz_path != env.end() && !viz_path->second.empty()) {
-    // The capture library writes the trace with the profile attached; VIZ=1
-    // would also make the program serve or rewrite it at exit.
     env["INTELLECT_CAPTURE_TRACE"] = fs::absolute(viz_path->second).string();
     env["VIZ"] = "0";
   }
@@ -756,8 +721,6 @@ int capture_program(const fs::path &executable, std::string_view command,
   }
   return 0;
 }
-
-// --- Listing ----------------------------------------------------------------
 
 std::string readable_size(double value) {
   for (const char *unit : {"B", "KiB", "MiB", "GiB", "TiB"}) {
@@ -871,12 +834,11 @@ void print_cache_table(const fs::path &root, const std::vector<CacheRow> &rows) 
     wrapped("Stale entries will be rebuilt when the program next runs.", width);
   wrapped("Use --format csv for full IDs, paths, compiler details, and flags.", width);
 }
-} // namespace
+}
 
 fs::path config_path(const Settings &settings) {
   if (!settings.config.empty()) return fs::weakly_canonical(fs::absolute(settings.config)).make_preferred();
   const auto directory = cli_process::current_executable().parent_path();
-  // The build tree keeps it beside the executable; an installed tree in lib/.
   for (const auto &candidate : {directory / "intellect.toml", directory / ".." / "lib" / "intellect" / "intellect.toml"})
     if (fs::is_regular_file(candidate)) return fs::weakly_canonical(candidate);
   return directory / "intellect.toml";
@@ -946,8 +908,6 @@ int export_program(const Settings &settings, const fs::path &file, const fs::pat
   fs::create_directories(destination.parent_path());
   ScratchDirectory staging(destination.parent_path(), ".intellect-export-");
   env["INTELLECT_EXPORT_DIR"] = staging.path.string();
-  // An inherited VIZ=1 would make the program serve its trace at exit and
-  // never return.
   env["VIZ"] = "0";
   std::vector<std::string> args{built.executable.string()};
   args.insert(args.end(), tail.begin(), tail.end());
@@ -1013,7 +973,7 @@ int doctor(const Settings &settings) {
 
 int list_cache(const Settings &settings, std::string_view format) {
   const auto root = cache_path(settings);
-  std::map<std::string, Record> records; // entry -> record from its index
+  std::map<std::string, Record> records;
   std::map<std::string, std::string> damaged;
   std::set<std::string> entries;
   if (fs::exists(root)) {
@@ -1121,4 +1081,4 @@ int clean_cache(const Settings &settings) {
   if (kept) std::cout << kept << (kept == 1 ? " entry is" : " entries are") << " in use and stayed\n";
   return 0;
 }
-} // namespace source_runner
+}

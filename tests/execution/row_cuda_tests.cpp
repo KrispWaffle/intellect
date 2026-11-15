@@ -1,11 +1,3 @@
-// CUDA row groups on the GPU: Default runs each row group in one launch and
-// adds its row sums across the block, in another order than Baseline. It
-// matches Baseline and host references within a tolerance derived per case and
-// repeats bit for bit, through NaN, infinities and signed zeros, partial
-// thread strides, rank-3 rows, broadcast terminals, values computed at
-// broadcast shapes, causal attention and training. Its min/max and random
-// draws keep Baseline's bits, and so does a plan without a row group once its
-// grouped sums are back on the scalar schedule.
 #include "intellect.hpp"
 #include "compiler/program_plan.hpp"
 #include "support/check.hpp"
@@ -31,8 +23,6 @@ void equal_bits(const std::vector<float> &a, const std::vector<float> &b, const 
           what + " element " + std::to_string(i));
 }
 
-// Row 0 and any row past 5 are finite. Row 1 holds a NaN, rows 2 and 3 an
-// infinity, row 4 alternating signed zeros and row 5 only -inf.
 std::vector<float> row_values(int rows, int columns, bool specials) {
   std::vector<float> v(static_cast<size_t>(rows) * columns);
   for (size_t i = 0; i < v.size(); ++i)
@@ -55,8 +45,6 @@ TensorPtr norm(const TensorPtr &x, const TensorPtr &gain, const TensorPtr &bias)
   return centered / sqrt(mean(centered * centered, {-1}, true) + tensor(1e-5f)) * gain + bias;
 }
 
-// The scalar schedule's float operations in its order: sums from +0 in index
-// order, then the row broadcast. bias_at maps (row, column) to a bias element.
 std::vector<float> host_norm(const std::vector<float> &x, int columns, const std::vector<float> &gain,
                              const std::vector<float> &bias,
                              const std::function<size_t(size_t, int)> &bias_at) {
@@ -91,18 +79,12 @@ GenerateOptions cuda(ScheduleMode mode, bool optimize) {
   return options;
 }
 
-// Two orders of a sum of n terms of one sign round at most 2 n u of the sum
-// apart, u = 2^-24. Each case scales this by how its result depends on the sum.
 float reorder(int terms, float factor = 1.0f) { return factor * 2.0f * static_cast<float>(terms) * 0x1p-24f; }
 
 struct Outputs {
   std::vector<float> baseline, selected;
 };
 
-// A plan with row groups adds each row's sums across its block, in another
-// order than Baseline, and no schedule gives them Baseline's order. Default
-// matches reference (Baseline when empty) within tolerance, as host_matches
-// scales it, and repeats bit for bit.
 Outputs compare_rows(const TensorPtr &root, size_t rows, const std::string &name, float tolerance,
                      const std::vector<float> &reference = {}) {
   Outputs out;
@@ -124,9 +106,6 @@ Outputs compare_rows(const TensorPtr &root, size_t rows, const std::string &name
   return out;
 }
 
-// A plan without a row group reorders its grouped sums only: with those on the
-// scalar schedule it matches Baseline bit for bit. Default itself repeats bit
-// for bit; a caller that knows its sums bounds selected against baseline.
 Outputs compare_strict(const TensorPtr &root, const std::string &name) {
   Outputs out;
   for (bool optimize : {false, true}) {
@@ -160,15 +139,7 @@ void rows() {
       bias_values[j] = static_cast<float>(j % 3) - 1.0f;
     }
     auto gain = tensor({columns}, gain_values), bias = tensor({columns}, bias_values);
-    // A softmax, log-softmax or logsumexp sums exp(x - max) > 0, so the sum
-    // moves by 2 n u of itself and each result by that fraction of its own
-    // magnitude; 16 u covers the exp, log and division rounding on the way.
     const float positive = reorder(columns) + 16 * 0x1p-24f;
-    // A norm's mean adds terms of both signs: it moves by 2 n u of mean|x|, at
-    // most 0.8 here, and the variance by 2 n u of itself plus what the moved
-    // mean changes. To first order y = (x - m) / s * gain moves by
-    // gain / s * (dm + |x - m| * ds / s) <= 9 * 2 n u, for a deviation s of at
-    // least 0.7, |x - m| <= 1.5 and gain <= 1.25. 16 leaves room for rounding.
     const float normed = reorder(columns, 16);
     for (bool specials : {false, true}) {
       const auto name = c + (specials ? " columns with specials" : " columns");
@@ -187,24 +158,16 @@ void rows() {
       };
       for (const auto &[label, build] : cases) {
         const auto [root, reference] = build();
-        // Specials follow the Baseline comparison; finite rows also match an
-        // independent double reference, which either order is within n u of.
         const auto out = compare_rows(root, 1, label + " " + name, positive);
         if (!specials) {
           near(out.selected, reference.values, positive, label + " " + name + " Default host reference");
           near(out.baseline, reference.values, positive, label + " " + name + " Baseline host reference");
         }
       }
-      // Broadcast terminals: a per-row [7,1] scale and reshape(labels) [7,1]
-      // against the class ids [columns].
       compare_rows(nn::softmax(x * tensor({7, 1}, scale_values)), 1, "row scale " + name, positive);
       auto labels = tensor({7}, {0, static_cast<float>(columns - 1), 5, 17, 1, 2, 3});
-      // The loss is the mean of 7 picked log-probabilities. Each is at most
-      // 2.75 + ln 300 < 8.5 in magnitude and moves by `positive` of that; the
-      // pick and the 7-term mean keep their order.
       compare_rows(nn::sparse_categorical_crossentropy(x, labels), 1, "sparse ce " + name, 8.5f * positive);
 
-      // Rank 3, with a bias [3,1] broadcast across the columns.
       const auto cube_values = row_values(6, columns, specials);
       auto cube = tensor({2, 3, columns}, cube_values);
       std::vector<float> lead_bias{0.5f, -2.0f, 0.0f};
@@ -214,17 +177,9 @@ void rows() {
                               cube_reference).baseline,
                  cube_reference, "rank 3 norm " + name + " Baseline host reference");
       compare_rows(nn::softmax(cube), 1, "rank 3 softmax " + name, positive);
-      // Three stacked norms and a softmax: eight dependent reductions, of
-      // which the row group keeps the last four and the first four are stored.
       auto stacked = x;
       for (int layer = 0; layer < 3; ++layer)
         stacked = norm(stacked, gain, bias);
-      // A worst-case bound grows about nine times per norm, as a moved input
-      // moves the mean, the deviation and the quotient, and reaches percents
-      // of a result after three: too loose to notice a wrong sum. Roundings do
-      // not all point one way, so the case is held to the bound of its last
-      // sum, the softmax's. On an RTX 5070 the difference stays below 2e-7,
-      // against 5e-6 at 33 columns.
       compare_rows(nn::softmax(stacked), 1, "stacked " + name, positive);
     }
   }
@@ -237,24 +192,15 @@ std::vector<float> varied(const std::vector<int> &shape, int salt) {
   return v;
 }
 
-// Softmax cancels terms that are constant along a row, so put the per-row and
-// scalar terms after it to make their evaluation observable.
 void broadcasts() {
   auto in = [](std::vector<int> shape, int salt) { return tensor(shape, varied(shape, salt)); };
   auto mask = where(less(reshape(arange(5), {5, 1}), arange(33)), tensor(-inf), tensor(0.0f));
   auto column = sin(permute(in({33, 5}, 1), {1, 0}));
   auto weights = nn::softmax(in({2, 3, 5, 33}, 0) * cos(in({33}, 2)) + exp(in({2, 1, 5, 33}, 3)) + column + mask);
-  // The softmax weights, at most 1, move by 2 n u of themselves over n = 33
-  // columns. The factor exp(v), v <= 1.125, scales that by at most 3.1; the
-  // terms added after it are the same in both modes.
   compare_rows(weights * exp(in({5, 1}, 4)) + exp(in({}, 5)) + column, 1, "computed broadcasts",
                4 * (reorder(33) + 16 * 0x1p-24f));
 }
 
-// Causal attention computes its [L,S] mask in the row group of its [H,L,S]
-// or [B,H,L,S] scores. Under Baseline the output and the input gradients match
-// the same module with an uploaded dense mask bit for bit. Default's output
-// comes from the row group, within a tolerance; its gradient plans hold none.
 void attention() {
   constexpr int L = 5, S = 33, E = 8, H = 2;
   std::vector<float> dense(L * S, 0.0f);
@@ -282,11 +228,6 @@ void attention() {
                 generate(references[i], cuda(ScheduleMode::Default, true)).launches.size(),
             label + " launches as many kernels as the dense mask");
       const auto reference = CudaJitKernel::compile(references[i], cuda(ScheduleMode::Baseline, true)).run();
-      // The weights of a row add up to 1 and move by 2 n u of themselves over
-      // n = S keys. A head's output is their combination of projected values:
-      // E inputs up to 1.125 through weights below 0.44 give at most 4, and
-      // E weights below 0.36 out of the head at most 2.9 times that, so the
-      // output moves by under 12 times the weights' bound.
       const float weighted = 12 * (reorder(S) + 16 * 0x1p-24f);
       const auto out = i ? compare_strict(roots[i], label) : compare_rows(roots[i], 1, label, weighted);
       equal_bits(out.baseline, reference, label + " matches the dense mask");
@@ -294,10 +235,6 @@ void attention() {
   }
 }
 
-// Min/max rows fold across the block in every mode and keep the sequential
-// fold's exact bits: the first NaN's payload, and on a tie, +0 against -0
-// included, the later column. Columns 33, 100 and 300 leave threads idle in
-// the last stride; at 300 a later NaN lands in a lower thread than the first.
 void selections() {
   constexpr int rows = 8;
   auto nan = [](uint32_t payload) { return std::bit_cast<float>(0x7fc00000u | payload); };
@@ -325,7 +262,6 @@ void selections() {
     at(5, columns - 3) = -0.0f;
     at(6, columns / 2) = inf;
     at(7, 0) = 1000.0f;
-    // The scalar recurrence: keep acc when it is better or NaN, else take the term.
     std::vector<float> expected(v.size());
     for (int r = 0; r < rows; ++r) {
       float high = at(r, 0), low = at(r, 0);
@@ -354,10 +290,6 @@ void selections() {
   }
 }
 
-// Draws in a row group: one per element, read by the max and by the
-// epilogue, and one per row. In a [2,3,64] group, smaller draws of [3,64],
-// [2,1,64] and [3,1] are indexed in their own shapes and then broadcast.
-// Every mode gives host_uniform's exact bits.
 void random_rows() {
   constexpr int rows = 4, columns = 64;
   auto seed = tensor(std::vector<int>{}, std::vector<float>{7.0f});
@@ -389,18 +321,11 @@ void random_rows() {
       }
 }
 
-// Layer norm into a softmax cross-entropy: the backward pass reuses forward
-// row reductions, which other stages then read from their buffers.
 void training() {
   constexpr int rows = 6, features = 40, classes = 36;
   struct Model {
     TensorPtr gain, bias, w, loss;
   };
-  // Adam divides each gradient by its own running magnitude, so a gradient
-  // that is zero in exact arithmetic would turn the rounding noise of a
-  // reordered sum into steps of the full learning rate. w varies along both
-  // axes: equal columns would give every class the same logit, and with it
-  // gain and bias gradients of exactly zero.
   auto model = [&] {
     std::vector<float> w_values(features * classes);
     for (size_t i = 0; i < w_values.size(); ++i)
@@ -444,18 +369,7 @@ void training() {
   for (bool resident : {false, true}) {
     const auto name = std::string(resident ? "resident" : "host") + " training";
     const auto baseline = train(ScheduleMode::Baseline, resident), selected = train(ScheduleMode::Default, resident);
-    // An Adam step is lr * m / sqrt(v), a ratio of running means of the
-    // gradient: when a gradient moves by a fraction r of its magnitude, the
-    // step moves by at most about 2 r lr, and four steps by 0.08 r. 1e-5
-    // admits r up to 1.25e-4, 26 times the 2 n u of a sum of 40 terms of one
-    // sign, which leaves room for gradient terms that cancel.
     const float parameter_tolerance = 1e-5f;
-    // A logit is 40 products y * w that keep their order. y moves by the
-    // norm's bound (see rows(), 16 * 2 n u = 7.6e-5) and by 3.1 parameter
-    // tolerances for |y| <= 2.1 under gain and bias; with |w| <= 0.17 and the
-    // moved w that is 40 * (0.17 * 1.1e-4 + 2.2 * 1e-5) = 1.6e-3 a logit, and
-    // twice that for the log-softmax the loss averages: 3.3e-3 on losses above
-    // 2, so 1.7e-3 relative.
     const float loss_tolerance = 1.7e-3f;
     near(selected.losses, baseline.losses, loss_tolerance, name + " losses");
     check(std::all_of(baseline.losses.begin(), baseline.losses.end(), [](float l) { return l > 2.0f; }),
@@ -471,8 +385,6 @@ void training() {
     if (resident)
       check(selected.stages < baseline.stages, name + " Default uses fewer stages");
   }
-  // The same loss and gradients as one program: its Default plan runs row
-  // groups, so the comparison above covers them.
   auto m = model();
   auto roots = gradients(m.loss, {m.gain, m.bias, m.w});
   roots.insert(roots.begin(), m.loss);
@@ -481,11 +393,8 @@ void training() {
   for (const auto &stage : program.stages) row_stages += row_launches(stage.kernel, ScheduleKind::CudaTreeRow);
   check(row_stages >= 2, "training program has forward and backward row groups");
 }
-} // namespace
+}
 
-// A slice is no strided view: a tiled matmul reads it from a stage of its own
-// and matches Baseline bit for bit. A reduction over a slice or pad of its
-// rows runs without a row group.
 void views() {
   const auto values = row_values(512, 600, false);
   auto wide = tensor({512, 600}, values);
@@ -494,7 +403,6 @@ void views() {
     auto root = matmul(operand, square);
     auto tiled = CudaJitKernel::compile(root, cuda(ScheduleMode::Default, true));
     const auto &launches = tiled.generated().launches;
-    // The copy is read in row-major order by a tile.
     check(launches.size() == 2 && launches[0].schedule == StageSchedule{} &&
               block_local(launches[1].schedule) &&
               launches[1].shared_bytes == 2 * 1024 * sizeof(float),
@@ -503,7 +411,6 @@ void views() {
                "tiled matmul of a slice matches Baseline");
   }
   auto x = tensor({7, 300}, row_values(7, 300, true));
-  // Both add exp(x - max) > 0 over at most 304 terms, as trees; see rows().
   const float positive = reorder(304) + 16 * 0x1p-24f;
   for (const auto &[root, name] : {std::pair{nn::softmax(slice(x, 1, 1, 300, 2)), "softmax of a strided slice"},
                                    {nn::logsumexp(pad(x, {{0, 0}, {2, 2}}, -inf), -1, true),

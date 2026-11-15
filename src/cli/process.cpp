@@ -111,7 +111,7 @@ void on_signal(int signal) {
   if ((signal == SIGTERM || signal == SIGHUP) && child > 0) kill(child, signal);
 }
 #endif
-} // namespace
+}
 
 bool NameLess::operator()(const std::string &a, const std::string &b) const {
 #ifdef _WIN32
@@ -291,7 +291,6 @@ Result run(const std::vector<std::string> &args, Output output, const Environmen
                                                      handles.size() * sizeof(HANDLE), nullptr, nullptr))
     fail("cannot restrict inherited handles");
 
-  // A compiler and anything it starts end with the CLI, even if it is killed.
   Handle job;
   if (output == Output::File) {
     job.h = CreateJobObjectW(nullptr, nullptr);
@@ -422,4 +421,4 @@ Result run(const std::vector<std::string> &args, Output output, const Environmen
   return {code, interrupted.load()};
 #endif
 }
-} // namespace cli_process
+}

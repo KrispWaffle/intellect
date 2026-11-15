@@ -1,8 +1,3 @@
-# intellect.toml records how `intellect file.cpp` compiles a user's file against
-# this build: the C++ compiler, its flags, and the usage requirements of the
-# libraries the file links. CMake writes one beside the executable for the
-# build tree and one with relative paths for `cmake --install`.
-
 function(intellect_manifest_value output value)
     string(REPLACE "\\" "\\\\" value "${value}")
     string(REPLACE "\"" "\\\"" value "${value}")
@@ -21,8 +16,6 @@ function(intellect_manifest_array output)
     set(${output} "[${items}]" PARENT_SCOPE)
 endfunction()
 
-# A JSON array from a generator-expression list. Empty items are skipped when
-# the manifest is read.
 function(intellect_manifest_genex_array output list)
     set(${output} "[\"$<JOIN:${list},\", \">\"]" PARENT_SCOPE)
 endfunction()
@@ -63,7 +56,6 @@ function(intellect_link_closure out_targets out_items)
             if(aliased)
                 set(item "${aliased}")
             endif()
-            # Seen again from a later user: move it after that user.
             list(REMOVE_ITEM targets "${item}")
             list(APPEND targets "${item}")
             get_target_property(dependencies "${item}" INTERFACE_LINK_LIBRARIES)
@@ -113,8 +105,6 @@ if(MSVC OR CMAKE_CXX_SIMULATE_ID STREQUAL "MSVC")
     endif()
 endif()
 
-# Linker inputs, for the build tree and for an installed tree (relative to
-# lib/intellect). Imported libraries, such as CUDA's, keep their location.
 set(runner_links)
 set(runner_installed_links)
 set(runner_files)
@@ -158,8 +148,6 @@ intellect_interface_genex(runner_includes INTERFACE_INCLUDE_DIRECTORIES)
 intellect_interface_genex(runner_definitions INTERFACE_COMPILE_DEFINITIONS)
 intellect_interface_genex(runner_compile_options INTERFACE_COMPILE_OPTIONS)
 intellect_interface_genex(runner_link_options INTERFACE_LINK_OPTIONS)
-# An installed tree has the library headers in include/intellect; the only
-# other include directories come from imported libraries, such as CUDA's.
 set(runner_imported_includes)
 foreach(target IN LISTS runner_targets)
     get_target_property(imported ${target} IMPORTED)
@@ -176,8 +164,6 @@ foreach(config IN LISTS configurations)
     string(TOUPPER "${config}" upper_config)
     separate_arguments(runner_flags NATIVE_COMMAND "${CMAKE_CXX_FLAGS} ${CMAKE_CXX_FLAGS_${upper_config}}")
     separate_arguments(runner_link_flags NATIVE_COMMAND "${CMAKE_EXE_LINKER_FLAGS} ${CMAKE_EXE_LINKER_FLAGS_${upper_config}}")
-    # The library's language level and strict floating point, which the
-    # source runner's numerical contract shares with the examples.
     list(APPEND runner_flags ${CMAKE_CXX20_STANDARD_COMPILE_OPTION})
     if(runner_msvc_style)
         list(APPEND runner_flags /EHsc /fp:strict)
@@ -225,16 +211,13 @@ foreach(config IN LISTS configurations)
     intellect_manifest_concat(installed_links "${installed_libraries}" "${system_links}")
     set(installed_runtime "[]")
     if(INTELLECT_CUDA_RUNTIME_DIR)
-        set(installed_runtime "[\"../../bin\"]") # the CUDA DLLs are installed beside the CLI
+        set(installed_runtime "[\"../../bin\"]")
     endif()
     file(GENERATE OUTPUT "${PROJECT_BINARY_DIR}/installed/${config}/intellect.toml"
         CONTENT "${common}includes = ${installed_includes}\nlinks = ${installed_links}\nlibraries = ${installed_libraries}\nruntime_dirs = ${installed_runtime}\n"
         CONDITION "$<CONFIG:${config}>" TARGET intellect)
 endforeach()
 
-# `cmake --install build --prefix DIR` produces a tree that can move: bin/
-# holds the CLI, lib/intellect its libraries and manifest, include/intellect
-# the headers. Compiling a file still needs the recorded compiler version.
 install(TARGETS intellect RUNTIME DESTINATION bin)
 foreach(target IN LISTS runner_targets)
     get_target_property(imported ${target} IMPORTED)

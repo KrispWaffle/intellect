@@ -266,8 +266,6 @@ void file_rejections() {
       "saving into a missing directory", "save: ");
 }
 
-// Resident memory now and its peak since reset_peak(), in bytes, read from
-// Linux's /proc/self/status; -1 elsewhere.
 long long memory(const std::string &field) {
   std::ifstream status("/proc/self/status");
   for (std::string line; std::getline(status, line);)
@@ -289,8 +287,6 @@ bool reset_peak() {
 #endif
 #endif
 
-// Save writes each tensor from its own storage and load reads each into its
-// new storage, so neither holds the file in memory.
 void files_stream_their_data() {
 #ifdef ADDRESS_SANITIZER
   std::cout << "file memory checks skipped (AddressSanitizer keeps freed memory resident)\n";
@@ -327,8 +323,6 @@ void files_stream_their_data() {
 #endif
 }
 
-// A save that fails while writing leaves the previous checkpoint and no
-// temporary file. A file size limit makes the write fail part way through.
 void failed_save_keeps_the_old_file() {
 #if defined(__unix__) || defined(__APPLE__)
   struct FileSizeLimit {
@@ -650,10 +644,7 @@ void dropout_values() {
       exact = exact && y[i] == values[i] / (1.0f - p);
     }
     const std::string what = "dropout with p " + std::to_string(p);
-    // Hoeffding: P(|dropped - n p| >= t) <= 2 exp(-2 t^2 / n), which is 2e^-72
-    // for t = 6144 and n = 2^20, so no seed fails.
     check(std::abs(dropped - static_cast<double>(n) * p) < 6144, what + " drops a fraction near p");
-    // x * float(1 / float(1 - p)) rounds three times, each within 2^-24.
     check(worst <= 0x1p-22, what + " scales survivors by 1 / (1 - p)");
     check(exact || p == 0.3f, what + " gives survivors x / (1 - p) exactly when 1 / (1 - p) is a power of two");
   }
@@ -789,7 +780,6 @@ void conv2d_values() {
       check(-bound <= value && value <= bound, "Conv2d draws within 1/sqrt(4 / 2 * 3 * 2)");
       largest = std::max(largest, std::abs(value));
     }
-  // 78 uniform draws all stay inside 0.8 of the bound with probability 0.8^78.
   check(largest > 0.8f * bound, "Conv2d's draws reach toward its bound");
   nn::manual_seed(3);
   nn::Conv2d again(4, 6, {3, 2}, 1, 0, 1, 2);
@@ -832,9 +822,6 @@ void normal_values() {
   nn::manual_seed(5);
   same_bits(nn::randn({3, 4})->values(), first->values(), "randn draws normal(shape, 0, 1)");
 
-  // A correct generator lands outside these 6-sigma bounds with probability
-  // about 2e-9 each: the mean has sd std/sqrt(n), the sample std about
-  // std/sqrt(2n), and the fraction within one std, p = 0.6827, sqrt(p(1-p)/n).
   constexpr int n = 200000;
   const float mean = 2.0f, std = 0.5f;
   const auto drawn = nn::normal({n}, mean, std);
@@ -997,7 +984,6 @@ void attention_values() {
     for (const float value : t->values()) top = std::max(top, std::abs(value));
     return top;
   };
-  // 12288 draws all stay below 0.99 of the bound with probability 0.99^12288.
   const float xavier = std::sqrt(6.0f / (64 + 192));
   check(largest(wide.in_proj_weight) <= xavier && largest(wide.in_proj_weight) > 0.99f * xavier,
         "in_proj_weight is xavier-uniform over fan_in 64 and fan_out 192");
@@ -1034,8 +1020,6 @@ void attention_values() {
   same_bits(run(mean.forward(rows_of(query, 0, 2), values, values, nullptr, true)), std::vector<float>{1.5f, 1, 2.5f, -2},
             "is_causal lets query i see keys 0 to i");
 
-  // One head per component. Scores at least 200 apart give exactly one-hot
-  // weights, so each output is one key's value projection plus its bias.
   nn::MultiheadAttention parts(2, 2);
   parts.load_state_dict({{"in_proj_weight", tensor({6, 2}, {1, 0, 0, 1, 100, 0, 0, 100, 0, 1, 1, 0})},
                          {"in_proj_bias", tensor({6}, {3, -3, 7, -7, 0.5f, -0.25f})},
@@ -1209,8 +1193,6 @@ void strict_and_atomic_loads() {
               "non-strict load copies " + key);
 }
 
-// b's dict holds a's own layers in the other order, so each source is the
-// other target and the load must swap them.
 void load_swaps_shared_storage() {
   nn::manual_seed(91);
   auto l1 = std::make_shared<nn::Linear>(3, 3), l2 = std::make_shared<nn::Linear>(3, 3);
@@ -1361,8 +1343,6 @@ void resume_resident_exactly() {
   }
 }
 
-// A classifier with dropout trained on shuffled batches of 18 rows, 3 batches
-// an epoch, so its masks and row order come from the default generator.
 struct ShuffledSession {
   std::unique_ptr<nn::Sequential> model;
   nn::Adam optim;
@@ -1410,8 +1390,6 @@ struct ShuffledSession {
   }
 };
 
-// Saved mid-epoch, after 4 of 9 steps. The resumed session is built under
-// another seed, which draws other weights, masks and shuffles until the load.
 void resume_dropout_and_shuffles_exactly() {
   for (const bool resident : {false, true}) {
     const std::string what = resident ? "resident" : "host";
@@ -1437,7 +1415,6 @@ void resume_dropout_and_shuffles_exactly() {
       resumed.load(files / ("shuffled." + what));
       rest = run(resumed, 5);
     } else {
-      // A step compiled before the load continues the loaded masks.
       auto step = resumed.optim.compile(resumed.loss, options);
       resumed.load(files / ("shuffled." + what));
       rest = resumed.train(step, 5);
@@ -2058,7 +2035,7 @@ void dropout_worker(const fs::path &dir, float p, float lr, int steps) {
     result["grad." + wanted[i].first] = computed(attention_grads[i]);
   nn::save(result, dir / "attention.safetensors");
 }
-} // namespace
+}
 
 int main(int argc, char **argv) {
   try {

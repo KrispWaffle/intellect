@@ -30,7 +30,6 @@
 #include <unistd.h>
 #endif
 
-// This telemetry is descriptive. It never supplies a performance threshold.
 class AaDiagnostics {
 public:
   struct Stamp {
@@ -158,7 +157,6 @@ public:
   }
 
   void event(const std::string &name, const char *position, const char *event) {
-    // Names come from the static benchmark catalog, never arbitrary user text.
     const auto now = stamp();
     events_ << "{\"case\":\"" << name << "\",\"position\":\"" << position
             << "\",\"event\":\"" << event << "\",\"utc\":\"" << now.utc

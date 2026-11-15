@@ -122,7 +122,6 @@ struct DetachTests {
   }
 
   static void forward(const CompileOptions &base) {
-    // Maxima tie in both axes, with large magnitudes exercising stable shifting.
     auto x = tensor({3, 4}, {1000, 1000, -1000, 999, 1000, -1000, -1000, 998,
                             -1000, -1000, -1000, -1000});
     auto labels = tensor({3}, {1, 0, 2});
@@ -148,7 +147,6 @@ struct DetachTests {
       equal_bits(run(nn::sparse_categorical_crossentropy(x, labels), options),
                  run(original_crossentropy(x, labels), options), "cross-entropy forward bits");
     }
-    // Cover WHERE-based masking on CUDA too, including bit parity.
     auto masked = tensor({1, 3}, {1, 1, std::bit_cast<float>(uint32_t{0xff800000})});
     for (int label : {0, 2}) {
       auto target = tensor({1}, {static_cast<float>(label)});
@@ -174,7 +172,6 @@ struct DetachTests {
   static void gradients_at_ties(const CompileOptions &options) {
     auto x = tensor({2, 3}, {0.5f, 0.5f, -0.3f, 0.5f, -0.4f, -0.4f});
     auto weights = tensor({2, 3}, {0.2f, -0.7f, 1.1f, -0.3f, 0.8f, 0.4f});
-    // Nonuniform upstream gradients avoid the identically-zero sum(softmax) case.
     for (int axis : {-1, 0})
       gradcheck(x, sum(nn::log_softmax(x, axis) * weights), options,
                 "log_softmax axis " + std::to_string(axis));
@@ -217,9 +214,6 @@ struct DetachTests {
                   context + ": exactly seven fewer lowered nodes");
             check(kernel.plan.stages.size() < old_kernel.plan.stages.size(),
                   context + ": fewer backward stages");
-            // Fixed budgets also catch regressions shared by both expressions.
-            // CE includes the constant zero for WHERE's false branch and the view
-            // that broadcasts its row sums' gradient.
             const size_t node_budget = crossentropy ? (optimize ? 21u : 23u) : 16u;
             check(lowered_counts.nodes <= node_budget, context + ": backward node budget: " +
                   std::to_string(old_lowered_counts.nodes) + " -> " +
@@ -245,7 +239,7 @@ struct DetachTests {
     gradients_at_ties(options);
   }
 };
-} // namespace
+}
 
 int main(int argc, char **argv) {
   fs::path root = fs::temp_directory_path() / "intellect-detach-tests";

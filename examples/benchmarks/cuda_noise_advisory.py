@@ -20,7 +20,6 @@ class CudaNoiseAdvisory:
     NAME = "2026-10-29-aa-cffc13cc54-cuda-provisional-noise-floor"
     SOURCE = ROOT / "benchmarks/calibration" / (NAME + ".csv")
     OUTPUT = SOURCE.with_suffix(".json")
-    # Digest of the supplied CSV encoded as UTF-8 with LF line endings.
     SOURCE_SHA256 = "666c100d25f399fb353e1c30785af528810070f1d25b9e62ca185d1df36866d9"
     BAND = 0.05
     PATHS = ("baseline", "default", "scalar32-reduction", "staged32-reduction", "tile16")
@@ -76,7 +75,6 @@ class CudaNoiseAdvisory:
     def entry(row):
         workload, _, mode = row["case"].split("/")
         reason = None
-        # Exclude both metrics of these cases before deriving any threshold.
         if workload in CudaNoiseAdvisory.BIASED_WORKLOADS and mode == "reuse":
             reason = "unexplained A/B bias in this tiny reuse case; no threshold derived"
         elif row["ci_frac"] > CudaNoiseAdvisory.BAND or abs(row["pct_diff"]) / 100 > CudaNoiseAdvisory.BAND:
@@ -170,7 +168,6 @@ class CudaNoiseAdvisory:
 
     @staticmethod
     def render(document):
-        # One complete row per line keeps this generated table reviewable.
         header = {key: value for key, value in document.items() if key != "thresholds"}
         prefix = json.dumps(header, indent=2, allow_nan=False)[:-2]
         rows = ["    " + json.dumps(row, allow_nan=False) for row in document["thresholds"]]

@@ -227,8 +227,6 @@ def main():
             assert result.returncode == code, (argv, result.returncode, stdout, stderr)
             return stdout, stderr
 
-        # Arguments and file names outside the system code page reach the
-        # compiler and the program intact.
         unicode_dir = root / "ünïcødé ☃ 日本"
         unicode_dir.mkdir()
         echo = unicode_dir / "écho.cpp"
@@ -277,8 +275,6 @@ int main(int argc, char **argv) {
         # Plain Windows paths cannot remove what they cannot reach.
         shutil.rmtree(("\\\\?\\" if os.name == "nt" else "") + str(root / "a-fairly-long-directory-name"))
 
-        # A compiler that waits at its compile step while `gate` exists, so the
-        # test can act during compilation.
         gate, waiting = root / "gate", root / "waiting"
         if os.name == "nt":
             gated = root / "gated.cmd"
@@ -309,8 +305,6 @@ int main(int argc, char **argv) {
                 time.sleep(0.05)
             return worker
 
-        # An edit during compilation, even one that keeps a header's size and
-        # timestamp, fails the build instead of caching a mixed result.
         snapshot_header = root / "snapshot.hpp"
         snapshot_header.write_text("constexpr int value = 1;\n")
         snapshot = root / "snapshot.cpp"
@@ -325,7 +319,6 @@ int main(int argc, char **argv) {
         assert not list(cache.glob("compile-*")), "a rejected build leaves no scratch directory"
         assert utf8_run(snapshot, config=gated_config)[0].splitlines() == ["2"]
 
-        # Ctrl+C during compilation stops the compiler and removes its work.
         interrupted_source = root / "interrupted.cpp"
         interrupted_source.write_text("int main() { return 0; }\n")
         worker = start_gated(interrupted_source)
@@ -342,8 +335,6 @@ int main(int argc, char **argv) {
             worker.kill()
             worker.communicate()
 
-        # A killed CLI leaves its scratch directory, which a later build removes
-        # once it is old enough not to belong to a running build.
         worker = start_gated(interrupted_source)
         if os.name == "nt":
             worker.kill()
@@ -353,7 +344,6 @@ int main(int argc, char **argv) {
         gate.unlink()
         leftovers = list(cache.glob("compile-*"))
         assert leftovers, "the killed build's scratch directory remains"
-        # --cache-dir may name a directory that holds the user's files too.
         user_files = [cache / "compile-fail", cache / "index-old.html"]
         user_files[0].mkdir()
         user_files[1].write_text("<html></html>\n")
@@ -364,7 +354,6 @@ int main(int argc, char **argv) {
         assert not any(path.exists() for path in leftovers), list(cache.iterdir())
         assert all(path.exists() for path in user_files), "eviction removed a file the runner did not create"
 
-        # Each new build of a file replaces the earlier builds of that file.
         def indexes_for(source):
             return [path for path in cache.glob("*.json")
                     if json.loads(path.read_text(encoding="utf-8")).get("source") == str(source.resolve())]
@@ -374,8 +363,6 @@ int main(int argc, char **argv) {
             run(edited, code=value, error="cache miss")
             assert len(indexes_for(edited)) == 1, indexes_for(edited)
 
-        # A header-only change keeps the cache key; its rebuild must still
-        # replace the earlier build instead of leaving it outside the budget.
         def builds_of(source):
             return [path for path in cache.iterdir() if (path / "metadata.json").is_file() and
                     json.loads((path / "metadata.json").read_text(encoding="utf-8"))["source"] == str(source.resolve())]
@@ -406,7 +393,6 @@ int main(int argc, char **argv) {
             assert not [flag for flag in manifest["flags"] if flag.startswith("/")], manifest["flags"]
 
         if os.name != "nt":
-            # With stdin closed, the compiler log must not take descriptor 0.
             closed = root / "closed_stdin.cpp"
             closed.write_text("int main() { return 0; }\n")
             result = subprocess.run([*prefix, str(closed)], cwd=root, env=environment, capture_output=True,
@@ -455,10 +441,8 @@ int main(int argc, char **argv) {
         cached.write_text(cached.read_text() + "\n// changed\n")
         run("--config", cached_config, cached, env=inherited, code=1, error="cache miss")
 
-        # Above INTELLECT_CACHE_MAX_MB, the least recently used builds go first.
         tiny = {"INTELLECT_CACHE_MAX_MB": "1"}
         first, second = root / "first.cpp", root / "second.cpp"
-        # 2 MiB of initialized data puts every build above the 1 MiB limit.
         for path, fill in ((first, 1), (second, 2)):
             path.write_text(f"static volatile char data[2 << 20] = {{{fill}}};\n"
                             "int main() { return data[0] == 0; }\n")

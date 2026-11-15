@@ -1,5 +1,3 @@
-// Bounded graph generation with an independent numerical oracle. Each seed
-// describes one case, independent of how many earlier cases were run.
 #include "intellect.hpp"
 #include "support/check.hpp"
 #include "support/poison.hpp"
@@ -91,8 +89,6 @@ struct Graph {
   Value build(uint64_t seed, int steps) {
     Value current = input({1 + random.below(4), 1 + random.below(4)});
     for (int step = 0; step < steps; ++step) {
-      // Consecutive seeds cover all eight operation families on their first
-      // step; the rest of the topology and all operands are randomized.
       int op = step == 0 ? static_cast<int>(seed % 8) : random.below(8);
       if (op <= 1) {
         std::vector<Value> compatible;
@@ -123,7 +119,6 @@ struct Graph {
                           std::to_string(axis) + " keepdims=" + std::to_string(keep));
       } else if (op == 4) {
         if (current.host.shape.empty()) current = reshape_to(current, {1});
-        // Flatten tall shapes before matmul, keeping every intermediate <=64 elements.
         if (current.host.shape.size() == 2 && current.host.shape[0] > 4)
           current = reshape_to(current, {static_cast<int>(current.host.values.size())});
         const auto rhs = input({current.host.shape.back(), 1 + random.below(4)});
@@ -170,7 +165,7 @@ void write(const fs::path &path, const std::string &content) {
   out << content;
   check(static_cast<bool>(out), "could not write " + path.string());
 }
-} // namespace
+}
 
 int main(int argc, char **argv) {
   try {
@@ -193,7 +188,6 @@ int main(int argc, char **argv) {
     check(!root.empty() && !cc.empty(), "--work-root and --cc are required");
     check(!require_llvm || !clang.empty(), "required LLVM compiler absent");
     root = fs::absolute(root);
-    // Prove the comparison does not silently accept bad values or non-finites.
     rejects([&] { compare({2}, {1}, "negative control"); }, "wrong value detected");
     rejects([&] { compare({std::numeric_limits<float>::quiet_NaN()}, {0}, "negative control"); }, "NaN detected");
     size_t runs = 0;
@@ -219,7 +213,6 @@ int main(int argc, char **argv) {
             name += schedule == ScheduleMode::Baseline ? "-baseline" : "-default";
             name += optimize ? "-optimized" : "-unoptimized";
             const std::string context = case_name + " " + name;
-            // Flush before generation or native execution, including failures that abort the process.
             std::cout << context << std::endl;
             GenerateOptions go;
             go.backend = backend; go.schedule = schedule; go.optimize = optimize;
@@ -227,7 +220,6 @@ int main(int argc, char **argv) {
             if (blocked) {
               check(generated.plan.stages.size() == 1, context + " one matmul stage");
               const auto &stage = generated.plan.stages[0];
-              // 8 columns take 8 lanes.
               const int width = schedule == ScheduleMode::Baseline ? 0 :
                   backend == genType::C || backend == genType::LLVM ? 8 : 0;
               check(stage.schedule == (width ? unroll_flat(width) : StageSchedule{}),

@@ -7,14 +7,13 @@
 #include <string>
 #include <string_view>
 
-// SHA-256 for cache keys and recorded input contents.
 namespace sha256 {
 class Sha256 {
 public:
   Sha256();
   void update(const void *data, size_t size);
   void update(std::string_view text) { update(text.data(), text.size()); }
-  std::string hex(); // finishes the digest
+  std::string hex();
 
 private:
   void block(const unsigned char *data);
@@ -25,7 +24,7 @@ private:
 };
 
 std::string text(std::string_view data);
-std::string file(const std::filesystem::path &path); // throws on read errors
-} // namespace sha256
+std::string file(const std::filesystem::path &path);
+}
 
 #endif

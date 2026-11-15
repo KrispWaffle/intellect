@@ -34,8 +34,6 @@ def main():
             return result
 
         resident = fixture / "source_capture_resident.cpp"
-        # Only the first CUDA call may report a missing device. Once CUDA work has
-        # succeeded, a 77 from a later fixture is a regression, not a skip.
         assert "resident training ok" in run(resident, "cuda", may_skip=True).stdout
         emitted = run("emit", resident, "cuda")
         assert "resident training ok" in emitted.stderr, emitted.stderr
@@ -52,7 +50,6 @@ def main():
         profiled = run("profile", resident, "cuda")
         assert "resident training ok" in profiled.stderr and "resident CUDA replays 3" in profiled.stderr, profiled.stderr
         profile = list(csv.DictReader(io.StringIO(profiled.stdout)))
-        # A resident step runs a jit() function, which runs the program.
         assert {r["kind"] for r in profile} == {"program", "function", "resident"}, profile
         assert all(r["calls"] == "3" and r["failures"] == "0" for r in profile), profile
         assert all(r["kernel_id"] == inventory[0]["kernel_id"] for r in profile), profile

@@ -19,7 +19,7 @@ std::string CodegenC::float_literal(float val) {
   uint32_t mag = bits & 0x7fffffffu;
   if (mag == 0)
     return sign + "0.0f";
-  if (mag < 0x4b800000u) { // below 2^24 every integer is exact
+  if (mag < 0x4b800000u) {
     float a = std::bit_cast<float>(mag);
     uint32_t whole = static_cast<uint32_t>(a);
     if (static_cast<float>(whole) == a)
@@ -77,8 +77,6 @@ static size_t nest_iterations(const std::vector<IOpPtr> &nest) {
   return count;
 }
 
-// Instructions the stage executes: each one counted once per trip of its
-// enclosing inner loops, for every iteration of its nest.
 static double stage_work(const Linearizer &lin, const StageDescriptor &stage) {
   double work = 0, iterations = 0;
   std::vector<double> trips{1};
@@ -113,8 +111,6 @@ CCode generate_c(const KernelPlan &plan, const std::string &kernel_name) {
   KernelInfo info = validate_stages(lin, kernel_name);
   CodegenC codegen;
   CCode code = codegen.render(lin, info, kernel_name);
-  // GeneratedKernel keeps no stage destinations: cpu_stage_outputs finds them in
-  // the bindings, so stage k must write the k-th nonempty scratch or output buffer.
   size_t next = 0;
   for (size_t b = 0; b < lin.buffer_specs.size(); b++) {
     const auto numel = static_cast<size_t>(checked_numel(lin.buffer_specs[b].shape));
@@ -137,7 +133,6 @@ CCode CodegenC::render(const Linearizer &lin, const KernelInfo &info,
   reset();
   next_tmp = 0;
 
-  // Declared, not included, so the source needs no headers.
   for (const auto &f : math_functions)
     if (std::any_of(lin.iops.begin(), lin.iops.end(),
                     [&](const IOpPtr &u) { return u->op == f.op; })) {
@@ -150,7 +145,6 @@ CCode CodegenC::render(const Linearizer &lin, const KernelInfo &info,
   std::vector<CpuStage> stages;
   for (size_t k = 0; k < lin.stage_specs.size(); k++) {
     const auto &spec = lin.stage_specs[k];
-    // Validation keeps every read below the destination, so this ascends.
     auto buffers = spec.read_buffers;
     buffers.push_back(spec.destination_buffer);
     stages.push_back({stage_work(lin, spec), spec.iterations, std::move(buffers)});
@@ -202,7 +196,6 @@ void CodegenC::emit_stage(const Linearizer &lin, const KernelInfo &info,
   for (const auto &u : spec.external_dependencies)
     emit_op(info, *u);
 
-  // The stage's iterations are those of its nest, then those of its tail.
   struct Nest {
     const std::vector<IOpPtr> *loops;
     std::string start, end;
@@ -218,10 +211,8 @@ void CodegenC::emit_stage(const Linearizer &lin, const KernelInfo &info,
   } else if (spec.loops.size() > 1) {
     emit("if (begin >= end) return;");
   }
-  // Each nest loop runs the blocks of its parent's block that meet
-  // [start, end); start<id> is the index where its current block begins.
   const Nest *nest = nullptr;
-  bool guarded = false; // the nest sits in an if that skips an empty range
+  bool guarded = false;
   int block = 0;
   std::string parent;
   for (size_t pos = spec.instruction_begin; pos < spec.instruction_end; pos++) {
@@ -244,7 +235,6 @@ void CodegenC::emit_stage(const Linearizer &lin, const KernelInfo &info,
       nest = owner;
       block = static_cast<int>(nest_iterations(*nest->loops));
       parent.clear();
-      // The loops below divide their range, which must not be empty.
       if (nests.size() > 1 && nest->loops->size() > 1) {
         emit("if (" + nest->start + " < " + nest->end + ") {");
         indent_level++;
@@ -361,9 +351,6 @@ void CodegenC::emit_op(const KernelInfo &info, const IOp &u) {
 
   case Op::LOAD: {
     std::string name = alloc_tmp();
-    // An int index is sign-extended after its last add, so clang cannot fold
-    // a constant term into the address. It does when that add is 64 bits
-    // wide. Output lanes read one index plus a constant per lane.
     const IOp &index = *u.src[1];
     std::string at = val(u.src[1]);
     if (index.op == Op::IADD && index.src[1]->op == Op::CONST)
@@ -400,7 +387,6 @@ void CodegenC::emit_op(const KernelInfo &info, const IOp &u) {
 
   case Op::MINIMUM:
   case Op::MAXIMUM: {
-    // A NaN lhs wins, a NaN rhs fails the compare and wins, ties pick rhs.
     std::string a = val(u.src[0]), b = val(u.src[1]);
     std::string name = alloc_tmp();
     emit("float " + name + " = (" + a +

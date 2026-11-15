@@ -151,7 +151,7 @@ static void validate_kernel(const GeneratedKernel &k) {
     reject("kernel source is empty");
   if (k.bindings.empty())
     reject("kernel has no bindings");
-  int stage = 0; // 0 inputs, 1 scratch, 2 output
+  int stage = 0;
   for (size_t i = 0; i < k.bindings.size(); i++) {
     const BufferBinding &b = k.bindings[i];
     if (b.argument_index != i)
@@ -321,8 +321,6 @@ public:
   WorkDir &operator=(const WorkDir &) = delete;
   ~WorkDir() { remove(); }
 
-  // Claims a new directory below root; only a directory this call created
-  // is ever removed.
   void create(const fs::path &root, bool keep_) {
     keep = keep_;
     fs::create_directories(root);
@@ -560,7 +558,6 @@ static ProcessResult run_process(const fs::path &program,
                                  sizeof(inherited), nullptr, nullptr))
     fail_windows("cannot restrict inherited handles");
 
-  // Closing the job kills every process the compiler started.
   Handle job(CreateJobObjectW(nullptr, nullptr));
   if (!job.valid())
     fail_windows("cannot create a job object");
@@ -679,7 +676,6 @@ static ProcessResult run_process(const fs::path &program,
   posix_spawn_file_actions_adddup2(&actions, fd, 1);
   posix_spawn_file_actions_adddup2(&actions, fd, 2);
 #if defined(__GLIBC__) && (__GLIBC__ > 2 || __GLIBC_MINOR__ >= 34)
-  // Only the standard descriptors reach the compiler, as on Windows.
   posix_spawn_file_actions_addclosefrom_np(&actions, 3);
 #endif
   posix_spawnattr_t attr;
@@ -733,7 +729,6 @@ static ProcessResult run_process(const fs::path &program,
     }
     std::this_thread::sleep_for(std::chrono::milliseconds(5));
   }
-  // Ends anything the compiler left behind in its group.
   kill(-pid, SIGKILL);
   if (reaped) {
     result.success = true;
@@ -752,21 +747,15 @@ static ProcessResult run_process(const fs::path &program,
 #endif
 
 namespace {
-// One function of a kernel's source that the module exports an adapter for,
-// in run order.
 struct StageCall {
   std::string callee;
-  bool ranged; // a stage function; else the whole entry, which takes no range
+  bool ranged;
   size_t iterations;
   double work;
-  std::vector<size_t> buffers; // the bindings it takes, in parameter order
+  std::vector<size_t> buffers;
 };
-} // namespace
+}
 
-// Checks the kernel's cpu_stages against its bindings and source and lists
-// the calls that run it. A C kernel that lists its stages runs each stage
-// function over ranges of its iterations. Any other kernel runs its whole
-// entry once, as one call that never splits.
 static std::vector<StageCall> stage_calls(const GeneratedKernel &k) {
   if (k.cpu_stages.empty()) {
     StageCall whole{k.kernel_name, false, 1, 0, {}};
@@ -791,7 +780,6 @@ static std::vector<StageCall> stage_calls(const GeneratedKernel &k) {
     if (!(std::isfinite(stage.work) && stage.work >= 0))
       reject("CPU stage " + std::to_string(s) + " has work " + std::to_string(stage.work) +
              ", not a finite nonnegative estimate");
-    // Each iteration writes at least one output of its own.
     if (!stage.iterations || stage.iterations > outputs[s])
       reject("CPU stage " + std::to_string(s) + " runs " + std::to_string(stage.iterations) +
              " iterations for its " + std::to_string(outputs[s]) + " outputs");
@@ -807,9 +795,6 @@ static std::vector<StageCall> stage_calls(const GeneratedKernel &k) {
   std::vector<BufferRole> roles;
   for (const auto &b : k.bindings)
     roles.push_back(b.role);
-  // An edited entry would never run, because the stage functions are called
-  // directly. The entry also pins each stage's iterations and buffers to its
-  // source.
   if (k.source.find(c_entry_source(k.kernel_name, roles, k.cpu_stages)) == std::string::npos)
     reject("C kernel '" + k.kernel_name +
            "' lists cpu_stages, so the JIT calls its stage functions and not its entry, "
@@ -818,25 +803,18 @@ static std::vector<StageCall> stage_calls(const GeneratedKernel &k) {
   return calls;
 }
 
-// Stage functions a kernel's generated source defines. C source defines one
-// per nonempty stage even when cpu_stages is cleared to run the entry whole.
 static size_t source_stages(const GeneratedKernel &k) {
   return k.backend == genType::C ? cpu_stage_outputs(k.bindings).size() : 0;
 }
 
-// The symbols a kernel's source defines.
 static void insert_symbols(const GeneratedKernel &k, std::unordered_set<std::string> &symbols) {
   symbols.insert(k.kernel_name);
   for (size_t s = 0; s < source_stages(k); s++)
     symbols.insert(stage_name(k.kernel_name, s));
 }
 
-// Exports entries[s] as a RangeEntry that calls calls[s] with the binding
-// pointers.
 static std::string entry_source(const GeneratedKernel &k, const std::vector<StageCall> &calls,
                                 const std::vector<std::string> &entries) {
-  // A parameter named like a callee would shadow it, and in a program module
-  // the macro that renames a kernel's symbols would rename the parameter too.
   std::unordered_set<std::string> defined;
   insert_symbols(k, defined);
   auto local = [&](std::string name) {
@@ -896,7 +874,7 @@ static fs::path module_file(const fs::path &dir) {
 }
 
 struct SourceFile {
-  std::string name; // in the work directory
+  std::string name;
   std::string text;
 };
 using ModuleSources = std::vector<SourceFile>;
@@ -944,8 +922,6 @@ static constexpr std::string_view host_architecture =
 #endif
 
 static std::optional<std::string> cache_key(const fs::path &compiler, const ModuleSources &sources) {
-  // The key cannot see a file that #include, #embed, .include or .incbin pulls
-  // in. Generated sources never name one, so any mention skips the cache.
   for (const auto &[name, text] : sources)
     for (const char *word : {"include", "incbin", "embed"})
       if (text.find(word) != std::string::npos)
@@ -1011,9 +987,9 @@ static fs::path build_module(const fs::path &compiler, const ModuleSources &sour
 }
 
 struct jit_detail::ProgramModule::Impl {
-  WorkDir dir; // Remove artifacts only after unloading the shared module.
+  WorkDir dir;
   NativeModule module;
-  std::vector<std::vector<LoadedStage>> stages; // per program stage
+  std::vector<std::vector<LoadedStage>> stages;
   std::vector<std::uint64_t> capture_ids;
 };
 
@@ -1044,9 +1020,6 @@ jit_detail::ProgramModule::ProgramModule(
   for (size_t k = 0; k < kernels.size(); k++) {
     const auto &kernel = *kernels[k];
     const auto base = "intellect_program_" + std::to_string(k);
-    // Rename every symbol the source defines, so each program stage's entries
-    // bind its own code even when generated names repeat. Missing or
-    // mismatched definitions must not bind another stage's code.
     std::vector<std::pair<std::string, std::string>> renames{
         {kernel.kernel_name, unique_symbol(base + "_kernel", symbols)}};
     for (size_t s = 0; s < source_stages(kernel); s++)
@@ -1084,7 +1057,7 @@ void jit_detail::ProgramModule::run(size_t stage, float **arguments) const {
 }
 
 struct JitKernel::Impl {
-  WorkDir dir;          // declared first: removed after the module unloads
+  WorkDir dir;
   NativeModule module;
   GeneratedKernel kernel;
   std::vector<LoadedStage> stages;
@@ -1092,8 +1065,6 @@ struct JitKernel::Impl {
   using Replacement =
       std::variant<std::span<const float>, std::shared_ptr<const Tensor>>;
   std::vector<std::optional<Replacement>> replacements;
-  // Kept across runs, which never overlap: scratch needs no initialization.
-  // Scratch entries of arguments point into scratch; each run sets the rest.
   mutable std::vector<std::vector<float>> scratch;
   mutable std::vector<float *> arguments;
 

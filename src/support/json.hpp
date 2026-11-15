@@ -13,13 +13,12 @@ struct Value {
   Kind kind = Kind::Null;
   bool boolean = false;
   double number = 0;
-  bool integer = false; // a number written without fraction or exponent
+  bool integer = false;
   std::string text;
   std::vector<Value> items;
-  std::vector<Member> members; // in document order
+  std::vector<Member> members;
 
   bool is(Kind k) const { return kind == k; }
-  // The last member with this key, as most JSON readers resolve duplicates.
   const Value *find(std::string_view key) const;
 };
 
@@ -32,6 +31,6 @@ struct Member {
 
 Value parse(std::string_view text);
 std::string quote(std::string_view text);
-} // namespace json
+}
 
 #endif

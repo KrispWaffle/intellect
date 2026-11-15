@@ -118,8 +118,6 @@ intellect_add_test(skipped TIMEOUT 9 LABELS alpha EXPECT_OUTPUT "marker"
         results = dict(re.findall(r"Test +#\d+: (\S+) \.*\s*\**(Passed|Failed|Skipped)", run.stdout))
         self.assertEqual(results, {"matched": "Passed", "failed_after_marker": "Failed",
                                    "no_marker": "Failed", "skipped": "Skipped"}, run.stdout)
-        # Whether the CUDA runner reaches its child depends on the machine's
-        # toolkit, so check only that the output check wraps it.
         tests, _ = self.inventory("""
 add_executable(prog IMPORTED)
 set_target_properties(prog PROPERTIES IMPORTED_LOCATION "${PY}")

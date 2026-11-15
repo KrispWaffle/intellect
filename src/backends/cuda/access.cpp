@@ -119,12 +119,8 @@ bool validate_metadata(const GeneratedKernel &k) {
     if (s.kind != ScheduleKind::Scalar && !s.transforms.empty())
       reject("only a scalar schedule takes loop transformations");
     if (s.kind == ScheduleKind::Scalar && groups_steps(s)) {
-      // Each thread's steps follow the plan's REDUCE loop, so the plan is required.
       if (!has_plan)
         reject("a grouped reduction requires its stage plan");
-      // A warp's 32 lanes, then up to 32 warps, then up to 32 blocks: bounded
-      // before they size the block and the grid. A split changes neither, and
-      // a grouped stage has no lanes.
       size_t groups = 0;
       bool legal = true;
       for (const Transform &t : s.transforms) {
@@ -144,7 +140,6 @@ bool validate_metadata(const GeneratedKernel &k) {
                   static_cast<uint64_t>(tree.blocks) != l.grid_x)
         reject("invalid grouped reduction schedule or grid");
     } else if (s.kind == ScheduleKind::Scalar && block_local(s)) {
-      // The blocks and their threads follow the stage's nest, so the plan is required.
       if (!has_plan)
         reject("a block-local stage requires its stage plan");
       uint64_t threads = 1, blocks = 1;
@@ -163,7 +158,6 @@ bool validate_metadata(const GeneratedKernel &k) {
           (!shares && l.shared_bytes))
         reject("invalid block-local schedule or grid");
     } else if (s.kind == ScheduleKind::Scalar) {
-      // One thread per iteration, each writing an output per lane.
       uint64_t lanes = 1;
       for (const Transform &t : s.transforms)
         if (t.kind == TransformKind::Unroll) {
@@ -171,7 +165,6 @@ bool validate_metadata(const GeneratedKernel &k) {
             reject("invalid unrolled lanes");
           lanes *= static_cast<uint64_t>(t.amount);
         }
-      // A padded nest runs the positions of its padded index.
       uint64_t positions = l.output_numel;
       if (std::any_of(s.transforms.begin(), s.transforms.end(),
                       [](const Transform &t) { return t.kind == TransformKind::Pad; })) {
@@ -187,14 +180,12 @@ bool validate_metadata(const GeneratedKernel &k) {
           (positions / lanes + 255) / 256 != l.grid_x)
         reject("invalid scalar schedule or grid");
     } else if (s.kind == ScheduleKind::CudaScatter) {
-      // One warp per chunk of a table row, eight to a block.
       if (!has_plan)
         reject("CUDA scatter schedule requires its stage plan");
       if (l.shared_bytes || l.block_x != 256 ||
           (cuda_scatter_chunks(*planned[i]->compute).warps() + 7) / 8 != l.grid_x)
         reject("invalid CUDA scatter schedule or grid");
     } else if (s.kind == ScheduleKind::CudaTreeRow) {
-      // The row count comes from the plan's row group.
       if (!has_plan)
         reject("CUDA row schedule requires its stage plan");
       const auto group = row_group(planned[i]->value, materialized);
@@ -263,8 +254,6 @@ constexpr size_t candidate_source_limit = 2 * 1024 * 1024;
 constexpr size_t candidate_launch_limit = 64;
 constexpr size_t workspace_limit = 64 * 1024 * 1024;
 
-// The 16x16 tile of a stage's matmul, where shared_tile writes one: a rank 2
-// or higher matmul of at least 2 rows, 2 columns and 1 step.
 std::optional<StageSchedule> tile16(const StagePlan &stage) {
   StagePlan scalar = stage;
   scalar.schedule = {};
@@ -289,7 +278,6 @@ bool tuning_admitted(const GeneratedKernel &k) {
     if (stage.reason.size() > 65536 - diagnostics) return false;
     diagnostics += stage.reason.size();
   }
-  // Distinct workspaces dominate either shared candidate's scratch requirement.
   size_t bytes = 0;
   for (const auto &b : k.bindings) {
     size_t copies = b.role == BufferRole::Input ? 2 : 4;
@@ -298,7 +286,6 @@ bool tuning_admitted(const GeneratedKernel &k) {
     if (copies * 256 > workspace_limit - bytes) return false;
     bytes += copies * 256;
   }
-  // Bound optional cloning before retaining any nodes, including oversized Args.
   std::unordered_set<const IOp *> seen;
   std::vector<const IOp *> pending{k.plan.root.get()};
   size_t words = 0, args = 0;
@@ -315,7 +302,6 @@ bool tuning_admitted(const GeneratedKernel &k) {
     }
     for (const auto &child : node->src) pending.push_back(child.get());
   }
-  // Actual compiler identity is checked later; this only admits graph storage.
   CudaTuneIdentity identity{{cuda_key_serializer_version, cuda_key_numerical_version,
       cuda_key_planner_version, cuda_key_passes_version, cuda_key_codegen_version,
       cuda_key_candidates_version, cuda_key_allocator_version, "admission"},
@@ -344,7 +330,7 @@ size_t add_bytes(size_t total, size_t bytes) {
     reject("scratch byte total overflows size_t");
   return total + bytes;
 }
-} // namespace
+}
 
 struct CudaAccessPlan::Impl {
   struct VerifiedCudaAccess {
@@ -423,8 +409,6 @@ CudaCandidateCode CudaAccessPlan::candidate(CudaTuneCandidate choice,
   auto plan = snapshot_plan(f.plan);
   bool schedules_match = true;
   for (auto &stage : plan.stages) if (tile_eligible(stage)) {
-    // The tiled candidate keeps the blocks a stage was requested with, a
-    // register tile among them; tile16 replaces the rest.
     auto schedule = choice == CudaTuneCandidate::Scalar ? StageSchedule{} :
                     block_local(stage.schedule) ? stage.schedule : *tile16(stage);
     if (stage.schedule != schedule) {
@@ -462,7 +446,6 @@ prepare_cuda_access(const GeneratedKernel &k, CudaAccessRequest request) {
   bool admitted = has_plan && request.tuning && tuning_admitted(k);
   if (has_plan) {
     if (admitted) snapshot = snapshot_plan(k.plan);
-    // Launch agreement remains mandatory for edited or oversized ordinary source.
     auto expected = generate_cuda(admitted ? snapshot : k.plan, k.kernel_name);
     validate_launches(k, expected);
     verified = (request.reuse_scratch || request.tuning) && k.source == expected.source;
@@ -473,4 +456,4 @@ prepare_cuda_access(const GeneratedKernel &k, CudaAccessRequest request) {
   p->allocate(k.bindings, verified ? &k.launches : nullptr, request.reuse_scratch);
   return std::shared_ptr<const CudaAccessPlan>(new CudaAccessPlan(std::move(p)));
 }
-} // namespace cuda_detail
+}

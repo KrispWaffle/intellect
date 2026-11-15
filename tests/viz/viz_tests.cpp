@@ -1,9 +1,3 @@
-// Writes viz traces for test_viz.py to validate, after in-process checks.
-// Usage: intellect_viz_tests --out DIR [--work-root DIR --cc CC]
-//        intellect_viz_tests --exit-serve   (run with VIZ=1)
-//        intellect_viz_tests --serve        (calls viz::serve())
-//        intellect_viz_tests --live GATE [EVERY]   (run with VIZ=1 and VIZ_RELAY)
-// With --cc it also compiles and runs a kernel, so the trace has run events.
 #include "intellect.hpp"
 #include "compiler/program_plan.hpp"
 #include "viz/trace.hpp"
@@ -31,7 +25,6 @@ void check(bool ok, const std::string &what) {
   }
 }
 
-// Two softmaxes of one shape: the same stages twice, on other buffers.
 std::vector<std::shared_ptr<Tensor>> layers() {
   auto a = tensor({2, 3}, {1, 2, 3, 4, 5, 6});
   auto b = tensor({2, 3}, {6, 5, 4, 3, 2, 1});
@@ -53,19 +46,13 @@ std::shared_ptr<Tensor> two_const_folds() {
                  bias * (tensor(1.5f) + tensor(0.5f)),
              std::vector<int>{1});
 }
-} // namespace
+}
 
 int main(int argc, char **argv) {
-  // With VIZ=1 in the environment: generate one kernel and return, leaving
-  // the exit-time server to test_viz.py.
   if (argc == 2 && std::string(argv[1]) == "--exit-serve") {
     generate(two_const_folds());
     return viz::enabled() ? 0 : 1;
   }
-  // A live run: one kernel, then a second once the file GATE exists, so the
-  // test can look at the relay while the run is still going. With EVERY, the
-  // run sends a checkpoint after that many chunks, and stays until GATE.end
-  // exists, so the test can wait for one.
   if ((argc == 3 || argc == 4) && std::string(argv[1]) == "--live") {
     auto wait_for = [](const fs::path &gate) {
       for (int i = 0; i < 1200 && !fs::exists(gate); i++)
@@ -79,7 +66,6 @@ int main(int argc, char **argv) {
     bool opened = wait_for(argv[2]);
     generate(two_const_folds());
     viz::metric("progress", 2);
-    // A value that is not finite, which the run's summary must name.
     const std::vector<float> probe{1, std::numeric_limits<float>::quiet_NaN()};
     viz::check("probe", probe);
     if (argc == 4)
@@ -114,7 +100,6 @@ int main(int argc, char **argv) {
   try {
     fs::create_directories(out);
 
-    // Off unless enabled: nothing is stamped or recorded.
     check(!viz::enabled(), "tracing is off by default");
     check(generate(two_const_folds()).viz_id == 0, "untraced kernel has no viz id");
     viz::save(out / "empty.json");
@@ -147,28 +132,24 @@ int main(int argc, char **argv) {
                options);
     }
     {
-      // WGSL source needs no Dawn or GPU.
       viz::Scope scope("wgsl");
       GenerateOptions options;
       options.backend = genType::WGSL;
       generate(matmul(nn::rand({64, 64}), nn::rand({64, 64})) + nn::rand({64}), options);
     }
     {
-      // 520x517 outputs are no whole tiles, so this matmul's tile pads its rows and columns.
       viz::Scope scope("cuda ragged");
       GenerateOptions options;
       options.backend = genType::CUDA;
       generate(matmul(nn::rand({520, 500}), nn::rand({500, 517})), options);
     }
     {
-      // A CUDA row sum is a tree: groups whose fold only the renderer writes.
       viz::Scope scope("cuda tree");
       GenerateOptions options;
       options.backend = genType::CUDA;
       generate(sum(nn::rand({4, 2048}), {1}), options);
     }
     {
-      // A Tensor whose metadata no longer matches its data fails to lower.
       viz::Scope scope("failing");
       auto broken = tensor({2}, {1, 2});
       broken->shape = {3};
@@ -192,8 +173,6 @@ int main(int argc, char **argv) {
                x * tensor(std::bit_cast<float>(0x7fc00002u)));
     }
     {
-      // A program viz::program records without running it: CUDA source needs
-      // no GPU.
       viz::Scope scope("program cuda");
       GenerateOptions options;
       options.backend = genType::CUDA;
@@ -208,9 +187,6 @@ int main(int argc, char **argv) {
             "each program stage gets its own viz id");
     }
     {
-      // Unoptimized under Baseline, the empty [0,4] value stays a stage of its
-      // own between others: a matmul operand, unlike a reduction's input, is
-      // never fused.
       viz::Scope scope("empty stage");
       auto a = tensor({2, 4}, {1, 2, 3, 4, 5, 6, 7, 8});
       auto empty = sum(a, std::vector<int>{0}, true) + tensor({0, 4}, {});
@@ -220,8 +196,6 @@ int main(int argc, char **argv) {
       generate(matmul(tensor({1, 0}, {}), empty) + sum(a, std::vector<int>{0}, true), options);
     }
     {
-      // Lowering gives the detach its operand's node and the second matmul
-      // the first one's.
       viz::Scope scope("lowering");
       auto a = tensor({2, 3}, {1, 2, 3, 4, 5, 6});
       auto b = tensor({3, 2}, {1, 2, 3, 4, 5, 6});
@@ -229,13 +203,10 @@ int main(int argc, char **argv) {
       generate(detach(product) + matmul(a, b));
     }
     {
-      // The planner starts from a stage for the matmul and one for the rest,
-      // and fuses them.
       viz::Scope scope("fusion");
       generate(maximum(matmul(nn::rand({8, 4}), nn::rand({4, 2})) + nn::rand({2}), tensor(0.0f)));
     }
     {
-      // Thousands of rewrites: snapshots stop at the size budget.
       viz::Scope scope("deep");
       auto chain = tensor(0.0f);
       for (int i = 0; i < 3000; i++)
@@ -249,8 +220,6 @@ int main(int argc, char **argv) {
       options.native.work_root = work_root.empty() ? out / "jit" : work_root;
       auto kernel = Kernel::compile(two_const_folds(), options);
       check(kernel.generated().viz_id != 0, "Kernel::compile stamps the viz id");
-      // sum(a @ b + 2 * bias, 1) on the host. The NaN fill fails a kernel
-      // that writes nothing, since NaN never compares equal.
       const std::vector<float> expected{110, 173};
       check(kernel.run() == expected, "traced run computes");
       std::vector<float> into(expected.size(), std::numeric_limits<float>::quiet_NaN());
@@ -288,8 +257,19 @@ int main(int argc, char **argv) {
     check(read(out / "cleared.json").find("\"kernels\":[]") != std::string::npos,
           "clear() drops recorded kernels");
     {
-      // Metrics: named points, a value JSON has no number for, one too small
-      // for three decimals, and a training step's own loss.
+      const std::uint64_t stale = viz::search_begin(1);
+      viz::clear();
+      const std::uint64_t fresh = viz::search_begin(1);
+      viz::search_batch(stale, 1, 0, {viz::SearchPlan{{"stale"}, 1.0, true}});
+      viz::search_end(stale, 9, 9, 9, 9, 9, false, true);
+      viz::save(out / "searches.json");
+      const std::string searches = read(out / "searches.json");
+      check(fresh != stale && searches.find("\"stale\"") == std::string::npos &&
+                searches.find("\"measured\":9") == std::string::npos,
+            "a search begun before clear() cannot write into a later search");
+      viz::clear();
+    }
+    {
       viz::metric("accuracy", 0.25);
       viz::metric("accuracy", std::numeric_limits<double>::quiet_NaN());
       viz::metric("accuracy", 0.75);
@@ -298,8 +278,6 @@ int main(int argc, char **argv) {
         CompileOptions options{Device::cpu()};
         options.native.compiler = cc;
         options.native.work_root = work_root.empty() ? out / "jit" : work_root;
-        // loss = |w|^2 with w = (1, 2): each SGD step at 0.1 scales w by 0.8,
-        // so the losses are 5, 3.2 and 2.048.
         auto w = tensor({2}, {1, 2});
         nn::SGD optim({w}, 0.1f);
         auto step = optim.compile(sum(w * w), options);
@@ -307,9 +285,6 @@ int main(int argc, char **argv) {
         const float losses[]{step(), step(), step()};
         check(std::abs(losses[0] - 5.0f) < 1e-4f && std::abs(losses[2] - 2.048f) < 1e-4f,
               "the traced training step computes");
-        // A step that goes wrong: at 5.0 the weights turn negative after one
-        // update, and the logarithm of a negative number is NaN. The log
-        // stage is then the first whose output is not finite.
         auto bad = tensor({4}, {1, 2, 3, 4});
         nn::SGD diverging({bad}, 5.0f);
         auto scaled = bad * tensor(2.0f);
@@ -317,7 +292,6 @@ int main(int argc, char **argv) {
         const float went[]{wrong(), wrong(), wrong()};
         check(std::isfinite(went[0]) && std::isnan(went[1]), "the diverging step turns NaN at its second call");
         viz::check_values(false);
-        // A schedule search, for the viewer's list of the plans it measured.
         GenerateOptions baseline{Backend::C};
         baseline.schedule = ScheduleMode::Baseline;
         auto left = nn::uniform({48, 48}, -1.0f, 1.0f), right = nn::uniform({48, 48}, -1.0f, 1.0f);
@@ -341,8 +315,6 @@ int main(int argc, char **argv) {
             "clear() drops recorded metrics");
     }
     {
-      // A long run: more events of one kind than are kept one by one, beside
-      // a rare kind, and more steps of a metric than it has buckets.
       for (int i = 0; i < 1200; i++)
         viz::Scope tick("tick");
       for (int i = 0; i < 3; i++)
@@ -358,8 +330,6 @@ int main(int argc, char **argv) {
             "clear() drops the rollups");
     }
     {
-      // 2,000 entries are kept (docs/viz.md). Programs of 9 entries fill
-      // 1,998; the next keeps its entry and one stage, the one after nothing.
       GenerateOptions options;
       options.backend = genType::CUDA;
       auto plan = program_detail::plan_program(layers(), options);

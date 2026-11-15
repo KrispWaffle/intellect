@@ -504,7 +504,7 @@ int cache_command(const std::string &subject, const std::vector<std::string> &op
   if (subject != "clean") return usage_error("cache needs clean");
   return source_runner::clean_cache(settings);
 }
-} // namespace
+}
 
 int main(int argc, char **argv) try {
   if (argc == 1) {
@@ -687,8 +687,6 @@ int main(int argc, char **argv) try {
   fs::path path(target);
   const auto ext = path.extension().string();
   if (ext == ".cpp" || ext == ".cc" || ext == ".cxx") {
-    // A viz trace names the command that made it. The program this runs has a
-    // cache path for a command line, so hand it this one.
     std::string typed = "intellect";
     for (int n = 1; n < argc; ++n) {
       const std::string_view word = argv[n];
@@ -699,8 +697,6 @@ int main(int argc, char **argv) try {
     auto run_file = [&] {
       return source_runner::run(settings, command, path, program_options, kernel_args, tail);
     };
-    // A program would serve its trace at exit, before the CLI could print the
-    // command's output. Collect the trace and serve it here afterwards.
     const char *tracing = std::getenv("VIZ");
     const char *trace_path = std::getenv("VIZ_PATH");
     if (command == "run" || !tracing || !*tracing || !std::strcmp(tracing, "0") ||

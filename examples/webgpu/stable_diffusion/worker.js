@@ -1,8 +1,3 @@
-// Runs Stable Diffusion off the page's thread with the three exported
-// kernels, as stable_diffusion.cpp does: CLIP embeds the prompt and the empty
-// prompt, the diffusor takes DDIM steps from seeded noise, and the decoder
-// turns the latent into pixels. Messages in: {prompt, steps, seed, guidance}.
-// Messages out: {status}, {progress}, {ready}, {step}, {image}, {error}.
 import { createScratch, fetchFile, loadKernel, loadMeta, requestDevice } from './intellect-webgpu.js';
 import { ClipTokenizer } from './clip_tokenizer.js';
 
@@ -18,8 +13,6 @@ async function load() {
   const metas = await Promise.all(names.map((name) => loadMeta(name, base)));
   const device = await requestDevice(metas);
   device.lost.then((info) => postMessage({ error: `The GPU device was lost: ${info.message || info.reason}` }));
-  // The kernels run one after another, so they share scratch buffers: about
-  // 2.6 GB instead of 5 GB of GPU memory.
   const scratch = createScratch(device, metas);
   kernels = {};
   for (const [i, name] of names.entries()) {
@@ -33,7 +26,6 @@ async function load() {
   postMessage({ ready: [info?.vendor, info?.architecture].filter(Boolean).join(' ') || 'WebGPU' });
 }
 
-// Standard normal noise from a seed (mulberry32 and Box-Muller).
 function noise(seed, count) {
   let state = seed >>> 0;
   const uniform = () => {
@@ -52,7 +44,6 @@ function noise(seed, count) {
   return out;
 }
 
-// Stops at the first non-finite result, naming the stage that produced it.
 function finite(values, where) {
   const bad = values.findIndex((v) => !Number.isFinite(v));
   if (bad >= 0)
@@ -69,8 +60,6 @@ async function generate({ prompt, steps, seed, guidance }) {
   context.set(empty);
   context.set(conditioned, empty.length);
 
-  // Scaled-linear betas from 0.00085 to 0.012 over 1000 steps, sampled at
-  // steps timesteps 1, 1 + 1000 / steps, ... as stable_diffusion.cpp does.
   const cumulative = [];
   for (let i = 0, product = 1; i < 1000; i++) {
     const beta = (Math.sqrt(0.00085) + (Math.sqrt(0.012) - Math.sqrt(0.00085)) * i / 999) ** 2;

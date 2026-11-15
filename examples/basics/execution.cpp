@@ -103,10 +103,10 @@ int main(int argc, char **argv) {
     std::vector<float> output(3);
     kernel.run_into(output);
     check(output, {9, 11, 13});
-    replacement[0] = 7; // Borrowed inputs expose later writes, including on CUDA.
+    replacement[0] = 7;
     kernel.run_into(output);
     check(output, {15, 11, 13});
-    kernel.reset_inputs(); // End the borrow before replacement is destroyed.
+    kernel.reset_inputs();
     check(kernel.run(), {3, 5, 7});
     kernel.bind_input(x_argument, tensor({3}, {9, 10, 11}));
     kernel.run_into(output);

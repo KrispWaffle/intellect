@@ -1,5 +1,3 @@
-// Runs the built-in layered layout and B-spline routing without a browser.
-// Usage: node test_viewer_layout.cjs [viewer.html]
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const path = require('node:path');
@@ -7,14 +5,13 @@ const vm = require('node:vm');
 
 const viewer = process.argv[2] || path.join(__dirname, '../../src/viz/viewer.html');
 const html = fs.readFileSync(viewer, 'utf8');
-const start = html.indexOf('// ---------------------------------------------------------------- layout');
-const end = html.indexOf('// ---------------------------------------------------------------- linear IR', start);
+const start = html.indexOf('function basisPath(');
+const end = html.indexOf('function renderLinear(', start);
 assert(start >= 0 && end > start, 'viewer contains the layout section');
 assert(!html.includes('__INTELLECT_VIZ_DAGRE__'), 'viewer contains no external layout placeholder');
 const context = vm.createContext({});
 const layoutGraph = vm.runInContext(html.slice(start, end) + '\nlayoutGraph', context);
 
-// Points along an SVG path made of M, L and C commands.
 function sample(d) {
   const points = [];
   let x = 0, y = 0;
@@ -38,8 +35,6 @@ const onBorder = (n, [x, y]) =>
   x >= n.x - .6 && x <= n.x + n.w + .6 && y >= n.y - .6 && y <= n.y + n.h + .6 &&
   Math.min(Math.abs(x - n.x), Math.abs(x - n.x - n.w), Math.abs(y - n.y), Math.abs(y - n.y - n.h)) < .6;
 
-// Intersect a line segment with the inside of a card. Sampling the curves
-// also supplies the long straight segments, which can span whole columns.
 function entersCard(a, b, n) {
   let lo = 0, hi = 1;
   for (const [axis, min, max] of [[0, n.x + .2, n.x + n.w - .2], [1, n.y + .2, n.y + n.h - .2]]) {
@@ -75,14 +70,12 @@ function check(items, name) {
     }
     for (const n of layout.nodes) {
       if (n.id === e.from || n.id === e.to || n.x > points.at(-1)[0] || n.x + n.w < points[0][0]) continue;
-      // Paths are monotone in x. Search directly for this card's column.
       let lo = 0, hi = points.length;
       while (lo < hi) { const mid = (lo + hi) >> 1; if (points[mid][0] < n.x) lo = mid + 1; else hi = mid; }
       for (let i = Math.max(1, lo); i < points.length && points[i-1][0] <= n.x + n.w; i++) {
         assert(!entersCard(points[i-1], points[i], n), `${name}: edge ${e.from}->${e.to} crosses card ${n.id}`);
       }
     }
-    // Smooth routes: the vertical direction changes at most twice.
     let turns = 0, last = 0;
     for (let i = 1; i < points.length; i++) {
       const dy = points[i][1] - points[i-1][1];
@@ -97,15 +90,12 @@ function check(items, name) {
   return layout;
 }
 
-// A long chain whose output also reads the first node four times: the
-// repeated operands are one edge with a count, as tinygrad draws them.
 const chain = Array.from({ length: 24 }, (_, id) => ({ id, w: [72, 320, 110][id % 3], h: 38, src: id ? [id - 1] : [] }));
 chain[23].src.push(0, 0, 0, 0);
 const repeated = check(chain, 'chain').edges.filter(e => e.from === 0 && e.to === 23);
 assert.equal(repeated.length, 1, 'repeated operands share one edge');
 assert.equal(repeated[0].count, 4, 'the shared edge counts its uses');
 
-// Branching DAGs with long skip edges, like gradient graphs.
 let seed = 42;
 const random = () => (seed = (Math.imul(seed, 1664525) + 1013904223) >>> 0) / 2**32;
 for (let test = 0; test < 12; test++) {

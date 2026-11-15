@@ -115,7 +115,6 @@ std::ofstream file(const std::filesystem::path &path) {
   out << std::fixed << std::setprecision(9);
   return out;
 }
-// exact also distinguishes NaN payloads: Min/Max must select the same element as scalar.
 void check(const std::vector<float> &actual, const std::vector<float> &expected,
            const std::string &name, bool exact = false, float tolerance = 0) {
   if (actual.size() != expected.size())
@@ -145,9 +144,6 @@ bool selects(const KernelPlan &plan) {
            (s.compute->reduction.kind == ReduceKind::Min || s.compute->reduction.kind == ReduceKind::Max);
   });
 }
-// The width of a stage's output block, the schedule unroll_flat(width), or 0.
-// The artifacts name such a stage "cpu_output_block", after the kernel this
-// recipe replaced.
 int block_width(const StageSchedule &s) {
   return s.kind == ScheduleKind::Scalar && s.transforms.size() == 1 &&
                  s.transforms[0] == Transform{TransformKind::Unroll, 0, s.transforms[0].amount}
@@ -157,10 +153,6 @@ int block_width(const StageSchedule &s) {
 std::string stage_schedule_name(const StageSchedule &s) {
   return block_width(s) ? "cpu_output_block" : schedule_text(s);
 }
-// Shapes this benchmark forces to an output block: ordinary 2D matmul, with or
-// without an epilogue, positive K and at least one block of outputs. The
-// contract also takes batched and broadcast matmuls and reductions; the CPU
-// check inventory in tests/examples/test_cuda_bench.py counts only these.
 const char *block_illegal(const StagePlan &s, int width) {
   const auto &m = s.compute;
   if (checked_numel(m->shape) == 0) return "empty output";
@@ -170,9 +162,6 @@ const char *block_illegal(const StagePlan &s, int width) {
   if (checked_numel(s.value->shape) < width) return "output smaller than the block";
   return a.back() == 0 ? "zero K" : nullptr;
 }
-// Forces every legal stage to an explicit output block, then renders the plan.
-// Planner or renderer rejection of a contract-legal stage is a disagreement,
-// never a silent scalar fallback.
 size_t force_block(GeneratedKernel &g, int width) {
   const std::string label = "block" + std::to_string(width);
   size_t blocked = 0;
@@ -240,7 +229,6 @@ Variant variant(const NumericCase &c, genType backend, const std::string &schedu
     const int width = block_width(s.schedule);
     if (width && s.schedule != unroll_flat(schedule == "block4" ? 4 : 8))
       throw std::runtime_error(name + ": block schedule differs from the policy");
-    // Baseline keeps CpuScatter: it matches the scalar form bit for bit.
     if (!width && s.schedule != StageSchedule{} && s.schedule != StageSchedule{ScheduleKind::CpuScatter})
       throw std::runtime_error(name + ": unexpected stage schedule");
     counted += width != 0;
@@ -319,8 +307,6 @@ std::vector<Workload> workloads(const Options &o) {
   return cases;
 }
 
-// Untimed special-value cases: block tails, NaN payload selection, signed
-// zeros, subnormals, infinities, FMA cancellation and summation order.
 std::vector<NumericCase> special_cases(bool smoke) {
   std::vector<NumericCase> cases;
   HostRandom rng(2026101805u);
@@ -332,7 +318,6 @@ std::vector<NumericCase> special_cases(bool smoke) {
       auto c = reduction(std::string("tail-") + names[int(kind)] + "-37x37-axis" + std::to_string(axis),
                          rng, {37, 37}, kind, {axis});
       auto &v = c.inputs[0].values;
-      // Infinities only in the first rows/columns so most outputs stay finite.
       for (size_t i = 0; i < v.size(); ++i) v[i] = std::bit_cast<float>(pattern[i % (i < 74 ? 9 : 7)]);
       for (auto [at, bits] : {std::pair<size_t, uint32_t>{0, 0x7fc00011u}, {18, 0x7fc00022u},
                               {2 * 37 + 18, 0x7fc00033u}, {4 * 37 + 36, 0xffc00044u}})
@@ -384,9 +369,6 @@ JitOptions jit(const Options &o, genType backend) {
   options.work_root = o.work_root;
   return options;
 }
-// Compiles scalar and every schedule that blocks a stage, runs each twice and
-// checks both results. corpus skips cases no schedule blocks: the existing
-// suites already cover their scalar kernels.
 size_t verify(const std::vector<NumericCase> &cases, const Options &o, bool corpus,
               std::ostream *report, std::vector<size_t> &blocked) {
   size_t configurations = 0;
@@ -532,8 +514,6 @@ struct Timing {
   double compile_ms = 0, first_ms = 0;
   std::vector<double> calls;
 };
-// One case and backend: compile every schedule, check one first call each,
-// then rotate warmups and samples so sample i runs schedule (i+p)%S at position p.
 void measure(const Workload &c, genType backend, const std::vector<Variant> &variants,
              const HostTensor &expected, double reference_ms, const Options &o,
              std::ostream &summary, std::ostream *raw) {
@@ -548,7 +528,6 @@ void measure(const Workload &c, genType backend, const std::vector<Variant> &var
   }
   std::vector<float> output(expected.values.size()), scalar;
   const bool exact = selects(variants.front().g.plan);
-  // Poisoned before every batch so no schedule can pass on another's output.
   auto batch = [&](size_t k, size_t calls, const char *phase) {
     std::fill(output.begin(), output.end(), std::numeric_limits<float>::quiet_NaN());
     auto start = Clock::now();
@@ -609,10 +588,9 @@ std::string host_compiler() {
   return "unknown";
 #endif
 }
-} // namespace
+}
 
 int main(int argc, char **argv) {
-  // Schedules are compared, and were calibrated, one call per thread.
   set_cpu_threads(1);
   if (argc > 1 && std::string_view(argv[1]) == "--self-test") {
     const std::string_view inject =

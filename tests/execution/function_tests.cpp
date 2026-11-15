@@ -58,8 +58,6 @@ template <class F> std::string invalid(F f, const std::string &what) {
   return rejects_exactly<std::invalid_argument>(f, what, "function jit:");
 }
 
-// Records every kernel and program stage compiled on this thread while it
-// lives. A C function exposes no kernels, so this is how tests see its stages.
 class Compiled {
 public:
   Compiled() : previous(source_capture::on_compile) {
@@ -90,7 +88,6 @@ bool reads(const GeneratedKernel &kernel, const std::shared_ptr<Tensor> &tensor)
   return false;
 }
 
-// Replays read new inputs and live parameters without calling fn again.
 void replay() {
   auto w = tensor({3}, {10, 20, 30});
   size_t calls = 0;
@@ -107,17 +104,14 @@ void replay() {
   equal_bits(values(f({tensor({3}, {4, 5, 6}), tensor({3}, {-1, 0, 1})})[0]), {96, 20, 36}, "live parameter");
   check(calls == 1 && f.traces() == 1 && f.specializations() == 1, "one trace for one signature");
 
-  // Replays bind the caller's tensors only for the duration of the call.
   auto x = tensor({3}, {1, 1, 1}), y = tensor({3}, {1, 1, 1});
   auto before = x.use_count();
   f({x, y});
   check(x.use_count() == before, "inputs are not retained after a call");
-  // One tensor may fill several parameters.
   equal_bits(values(f({x, x})[0]), {101, 21, 31}, "repeated input");
   check(calls == 1, "repeated input reuses the plan");
 }
 
-// The docs/api.md example, verbatim apart from the native options.
 void documented() {
   auto w = tensor({3}, {0.5f, 1.0f, 2.0f});
   auto f = jit([&](const TensorList &in) -> TensorList {
@@ -134,7 +128,6 @@ void documented() {
   check(f.traces() == 2 && f.specializations() == 2, "documented trace counts");
 }
 
-// New input shapes trace and compile again; old plans stay cached.
 void specialize() {
   size_t calls = 0;
   auto f = jit([&](const TensorList &in) -> TensorList {
@@ -147,7 +140,6 @@ void specialize() {
   equal_bits(values(f({tensor({2}, {5, 5})})[0]), {20}, "cached [2]");
   check(calls == 3 && f.specializations() == 3, "one trace per signature");
 
-  // Least recently called plan is evicted first.
   auto g = cpu();
   g.max_specializations = 2;
   size_t traced = 0;
@@ -181,7 +173,6 @@ void matmul_selection_boundary() {
   Compiled compiled;
   int iteration = 0;
   for (int n : {7, 8, 7, 8}) {
-    // With K = 16, 7 columns stay scalar and 8 take 8 lanes.
     auto a = zeros({8, 16}), b = zeros({16, n});
     for (size_t i = 0; i < a->values().size(); ++i)
       a->values()[i] = static_cast<float>(static_cast<int>((i + iteration) % 17) - 8) / 7.0f;
@@ -208,7 +199,6 @@ void matmul_selection_boundary() {
   }
 }
 
-// Several outputs, constants frozen at trace time, identity and unused inputs.
 void outputs() {
   float scale = 2.0f;
   auto f = jit([&](const TensorList &in) -> TensorList {
@@ -228,7 +218,6 @@ void outputs() {
   equal_bits(values(out[0]), {2, 2, 2, 2}, "host constants are frozen into the trace");
 }
 
-// Gradients built inside the function compile into the plan like any output.
 void gradients_in_plan() {
   auto w = tensor({2, 1}, {0.5f, -1.0f});
   auto f = jit([&](const TensorList &in) -> TensorList {
@@ -266,7 +255,6 @@ void into() {
   invalid([&] { f.call_into({x}, {a, x + w}); }, "lazy output");
   invalid([&] { f.call_into({x}, {x, b}); }, "output aliases an input");
   invalid([&] { f.call_into({x}, {a, w}); }, "output aliases a closed-over parameter");
-  // A failed call leaves the plan usable and the inputs unchanged.
   equal_bits(values(x), {10, 4}, "rejected call leaves inputs");
   f.call_into({x}, {a, b});
   equal_bits(values(b), {10, 4}, "plan still runs after rejections");
@@ -300,7 +288,6 @@ void rejected() {
   rejects_exactly<std::runtime_error>([&] { throwing({x}); }, "function errors propagate", "trace failure");
   check(throwing.specializations() == 0, "no plan after a failed trace");
   equal_bits(values(throwing({x})[0]), {1, 2}, "retrace after a failed trace");
-  // Signatures include the input count; fn decides whether another arity works.
   rejects_exactly<std::out_of_range>([&] { throwing({}); }, "missing argument");
 
   auto moved = std::move(f);
@@ -309,7 +296,6 @@ void rejected() {
   rejects_exactly<std::logic_error>([&] { f.traces(); }, "moved-from traces", "function jit:");
 }
 
-// CUDA is a construction-time choice; checking it does not touch the driver.
 void cuda_construction() {
   auto identity = [](const TensorList &in) { return in; };
   FunctionOptions tuned{Device::cuda(0)};
@@ -335,8 +321,6 @@ void cuda_construction() {
                                     "function jit:");
 }
 
-// Each output compiled alone on the real inputs: what a C function computed
-// before it ran as one program.
 std::vector<std::vector<float>> separately(const CompiledFunction::Function &fn,
                                            const TensorList &inputs, const FunctionOptions &options) {
   std::vector<std::vector<float>> result;
@@ -354,9 +338,6 @@ void equal_outputs(const TensorList &actual, const std::vector<std::vector<float
 
 HostTensor host(const std::shared_ptr<Tensor> &t) { return {t->shape, values(t)}; }
 
-// #37: a C function runs as one program, so a subexpression shared by several
-// outputs runs once per call. With a kernel per output, each output that
-// needs y read b to recompute it.
 void shared_subexpression() {
   auto w = tensor({3, 4}, {0.5f, -1, 2, 0.25f, 1.5f, 3, -0.5f, 1, -2, 0.75f, 1, -1.25f});
   auto b = tensor({4}, {0.1f, -0.2f, 0.3f, 1});
@@ -391,8 +372,6 @@ void shared_subexpression() {
   check(x.use_count() == x_owners, "the plan does not retain its input");
 }
 
-// LLVM and assembly keep a kernel per output: kernels() lists them, and a
-// shared subexpression runs once per output.
 void per_output_kernels() {
 #if defined(__x86_64__) || defined(_M_X64)
   auto options = cpu();
@@ -411,15 +390,12 @@ void per_output_kernels() {
   check(reads((*plan)[0].generated(), traced.at(0)) && reads((*plan)[1].generated(), traced.at(0)),
         "the ASM sum recomputes the product from the input");
   check(!assembly.kernels({{4}}), "no ASM plan for unseen shapes");
-  // A new signature adds a plan; the pointer held for the first one stays valid.
   assembly({tensor({4}, {1, 2, 3, 4})});
   check(plan->size() == 2 && plan == assembly.kernels({{3}}),
         "a new signature keeps earlier kernels() pointers");
 #endif
 }
 
-// The program writes outputs in place, so every check runs before the first
-// write. A failed call leaves the plan usable and retains nothing.
 void program_failures() {
   auto w = tensor({2}, {10, 20});
   auto f = jit([&](const TensorList &in) -> TensorList {
@@ -456,9 +432,6 @@ void program_failures() {
   equal_bits(values(failed_trace({x})[1]), {14}, "retraces after failure");
 }
 
-// The write_back example in docs/api.md, verbatim apart from the native
-// options: one SGD step of a linear model per call. Each call is checked
-// against the same expressions compiled alone on the weights before it.
 void documented_write_back() {
   auto w = tensor({2, 1}, {0.5f, -1.0f});
   auto x = tensor({4, 2}, {1, 2, 3, 4, -1, 0.5f, 2, -3});
@@ -485,9 +458,6 @@ void documented_write_back() {
   check(step.traces() == 1, "the step traced once");
 }
 
-// #51: every new value reads the old state, and the tensors change only after
-// the whole call. New w reads old m and new m reads old w, so writing either
-// during the call would change the other.
 void write_back() {
   auto w = tensor({3}, {1, 2, 3}), m = tensor({3}, {0.5f, -1, 4});
   auto x = tensor({3}, {2, 0.25f, -1});
@@ -518,8 +488,6 @@ void write_back() {
     hw = nw;
     hm = nm;
   }
-  // A rejected call writes nothing: every tensor is checked before the first
-  // is written, so a malformed m leaves w unchanged too.
   m->shape = {1, 3};
   invalid([&] { step({x}); }, "write_back tensor changed shape");
   m->shape = {3};
@@ -540,8 +508,6 @@ void write_back() {
                                     "function jit:");
 }
 
-// A new value can be its own tensor, an output, another new value or another
-// captured tensor. Each still reads the old state.
 void write_back_values() {
   auto a = tensor({2}, {1, 2}), b = tensor({2}, {3, 4}), c = tensor({2}, {5, 6});
   auto unread = tensor({2}, {7, 8});
@@ -562,7 +528,6 @@ void write_back_values() {
   equal_bits(values(b), {5, 8}, "second b");
   equal_bits(values(c), {4, 6}, "second c reads the old b");
 
-  // The new values may be all the function returns.
   auto only = cpu();
   only.write_back = {c};
   auto update = jit([&](const TensorList &) -> TensorList { return {c * tensor(2.0f)}; }, only);
@@ -596,9 +561,6 @@ void write_back_rejected() {
   invalid([&] { jit(identity, options); }, "resident needs a program");
 }
 
-// A resident function keeps its write_back tensors in the program. Calls read
-// and write only that copy; download_state() and upload_state() are the only
-// transfers, so a NaN poisoned into the host copy reaches no call.
 void resident_function() {
   auto w = tensor({3}, {1, 2, 3}), x = tensor({3}, {2, -1, 0.5f});
   auto options = cpu();
@@ -629,7 +591,6 @@ void resident_function() {
   step.download_state();
   equal_bits(values(w), state, "download_state publishes the state");
 
-  // upload_state discards updates not yet downloaded.
   expect_step("an update that is never downloaded");
   w->values()[0] = 10;
   state = values(w);
@@ -638,7 +599,6 @@ void resident_function() {
   step.download_state();
   equal_bits(values(w), state, "the uploaded state was updated");
 
-  // A rejected upload keeps the old state usable.
   w->shape = {1, 3};
   invalid([&] { step.upload_state(); }, "upload of a reshaped tensor");
   invalid([&] { step.download_state(); }, "download into a reshaped tensor");
@@ -647,7 +607,6 @@ void resident_function() {
   invalid([&] { step({tensor({2}, {1, 1})}); }, "other input shapes");
   check(step.specializations() == 1, "a resident function keeps one plan");
 
-  // clear() discards the state; the next call uploads the host's.
   step.download_state();
   state = values(w);
   expect_step("an update clear() discards");
@@ -657,7 +616,6 @@ void resident_function() {
   step.download_state();
   equal_bits(values(w), state, "download after clear");
 
-  // compile() traces and uploads without running.
   auto eager = jit([&](const TensorList &) -> TensorList { return {w * tensor(2.0f)}; }, options);
   eager.compile({});
   check(eager.traces() == 1 && eager.specializations() == 1, "compile traces once");
@@ -669,8 +627,6 @@ void resident_function() {
              "compile uploaded the state");
 }
 
-// LLVM and assembly keep a kernel per output and per new value. Every kernel
-// runs before any tensor is written, so new values still read the old state.
 void write_back_kernels() {
 #if defined(__x86_64__) || defined(_M_X64)
   auto w = tensor({2}, {1, 2}), m = tensor({2}, {3, -4});
@@ -689,8 +645,6 @@ void write_back_kernels() {
 #endif
 }
 
-// One program keeps each output's float32 rounding, reduction order and the
-// native JIT's strict arithmetic: it matches every output compiled alone.
 void program_numerics() {
   const float inf = std::numeric_limits<float>::infinity();
   const float nan = std::numeric_limits<float>::quiet_NaN();
@@ -733,7 +687,7 @@ void program_numerics() {
   equal_outputs(jit(empty_expression, cpu())(empty_inputs),
                 separately(empty_expression, empty_inputs, cpu()), "empty producer");
 }
-} // namespace
+}
 
 int main(int argc, char **argv) {
   try {

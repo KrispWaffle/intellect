@@ -6,8 +6,6 @@
 #include <limits>
 #include <numbers>
 static float bits_to_float(uint32_t bits) { return std::bit_cast<float>(bits); }
-// Every input and the output share shape; ref maps one element of each input
-// to the output element.
 struct ElementwiseCase {
   std::string name;
   std::vector<int> shape;
@@ -168,7 +166,6 @@ std::vector<NumericCase> numeric_cases() {
        [](const Tensors &t) { return t[0] * tensor(2.0f); },
        [](const float *x) { return x[0] * 2.0f; }});
 
-  // Constants: emitted alone (scalar output) and inside the loop.
   const std::vector<uint32_t> constant_bits = {
       0x3f800001, 0x3dd9cb81, 0x5d68bcf0, 0x4b800000, 0x4b189680, 0x3dcccccd,
       0x00000001, 0x007fffff, 0x7f7fffff, 0x7f800000, 0xff800000, 0x7fc00000,
@@ -192,7 +189,6 @@ std::vector<NumericCase> numeric_cases() {
          [c](const float *x) { return x[0] * c; }});
   }
 
-  // Division by zero, folded and at run time.
   add({"one_div_zero", {}, {},
        [](const Tensors &) { return tensor(1.0f) / tensor(0.0f); },
        [inf](const float *) { return inf; }});
@@ -245,7 +241,6 @@ std::vector<NumericCase> numeric_cases() {
        [](const Tensors &t) { return t[0] * tensor(0.0f) + tensor(0.0f); },
        [](const float *) { return 0.0f; }});
 
-  // Shared and duplicated subexpressions.
   std::vector<float> p4 = {1.0f, -2.0f, 0.5f, 3.0f};
   std::vector<float> q4 = {2.0f, 0.25f, -1.5f, 4.0f};
   add({"shared_square", {4}, {p4, q4},
@@ -272,7 +267,6 @@ std::vector<NumericCase> numeric_cases() {
          return u * s - s;
        }});
 
-  // Argument counts around both ABIs' register limits.
   for (int n : {4, 5, 6, 7, 9, 12}) {
     std::vector<std::vector<float>> inputs;
     for (int k = 0; k < n; k++)
@@ -305,7 +299,6 @@ std::vector<NumericCase> numeric_cases() {
          }});
   }
 
-  // Register pressure: more simultaneously live values than xmm registers.
   add({"pressure_chain", {2}, {{1.0f, 1.0f}, {2.0f, 2.0f}},
        [](const Tensors &t) {
          auto common = t[0] + t[1];
@@ -446,7 +439,6 @@ static void broadcast_cases(std::vector<NumericCase> &cases) {
                      return host_binary('-', host_binary('*', h[0], h[1]),
                                         host_binary('/', h[2], h[1]));
                    }});
-  // One input read with two different index maps in the same stage.
   cases.push_back({"bcast_self_transposed", {ramp_tensor({3, 1}, 1.0f, 1.0f),
                                                 {{1, 3}, {1.0f, 1.0f, 1.0f}}},
                    [](const Tensors &t) {
@@ -490,7 +482,6 @@ static void reduction_cases(std::vector<NumericCase> &cases) {
     add("long_rows", {3, 50}, std::vector<int>{1}, false, {1});
     add("empty_output", {0, 3}, std::vector<int>{1}, false, {1});
     if (!extremum) {
-      // R == 0: Sum gives +0 and Mean gives NaN, without reading the input.
       add("empty_domain", {0, 3}, std::vector<int>{0}, false, {0});
       add("empty_domain_all", {2, 0}, std::nullopt, true, {0, 1});
     }
@@ -501,7 +492,6 @@ static void reduction_cases(std::vector<NumericCase> &cases) {
                         {nan, 1.0f, 2.0f, 1.0f, nan, 2.0f, 1.0f, 2.0f, nan,
                          0.0f, -0.0f, -0.0f, -0.0f, 0.0f, 0.0f, inf, -inf, 3.0f,
                          -0.0f, -0.0f, -0.0f}};
-    // Rows: NaN first, middle, last; +0 -0 -0; -0 +0 +0; inf -inf 3; -0 -0 -0.
     HostTensor zeros_and_infs{{2, 3}, {0.0f, -0.0f, -0.0f, inf, -inf, 3.0f}};
     cases.push_back({"reduce_" + k + "_specials", {specials},
                      [kind](const Tensors &t) { return reduce(t[0], kind, std::vector<int>{1}); },
@@ -511,7 +501,6 @@ static void reduction_cases(std::vector<NumericCase> &cases) {
                      [kind](const Hosts &h) { return host_reduce(h[0], kind, {0}, false); }});
   }
 
-  // The convenience spellings build the same reductions.
   auto x = host_random(rng, {2, 3});
   cases.push_back({"reduce_sugar_free", {x},
                    [](const Tensors &t) {
@@ -571,7 +560,6 @@ static void matmul_cases(std::vector<NumericCase> &cases) {
   mm("vec_batch", {3}, {2, 3, 4});
   mm("batch_vec", {2, 4, 3}, {3});
   mm("long_k", {2, 40}, {40, 3});
-  // K == 0 gives +0 without reading either input (the driver passes NULL).
   mm("k0", {2, 0}, {0, 3});
   mm("k0_vec_vec", {0}, {0});
   mm("k0_batch", {2, 1, 0}, {0, 2});
@@ -579,7 +567,6 @@ static void matmul_cases(std::vector<NumericCase> &cases) {
   mm("n0", {2, 3}, {3, 0});
   mm("batch0", {0, 2, 3}, {3, 2});
 
-  // Products that round: a fused multiply-add would change the last bits.
   HostTensor a{{1, 3}, {1.0f / 3.0f, 1.0f / 7.0f, 1.0f / 11.0f}};
   HostTensor b{{3, 1}, {3.0f, 7.0f, -11.0f}};
   cases.push_back({"matmul_no_fma", {a, b},
@@ -728,8 +715,6 @@ static void composed_cases(std::vector<NumericCase> &cases) {
       });
 }
 
-// Reshape and permute in every position: fused into an elementwise consumer,
-// a reduction, a matmul operand, a shared value and the output.
 static void movement_cases(std::vector<NumericCase> &cases) {
   HostRandom rng(17);
   auto r = [&](std::vector<int> shape) { return host_random(rng, std::move(shape)); };
@@ -805,8 +790,6 @@ static void movement_cases(std::vector<NumericCase> &cases) {
   add("empty_reshape", {r({0, 3})},
       [](const Tensors &t) { return reshape(t[0] * t[0], {3, 0}); },
       [=](const Hosts &h) { return reshaped(host_binary('*', h[0], h[0]), {3, 0}); });
-  // Views that CPU stages index with a loop per dimension, in odd extents so
-  // ranges split blocks at every level.
   add("split_heads", {r({3, 3, 10})},
       [](const Tensors &t) {
         return permute(reshape(t[0], {3, 3, 2, 5}), {0, 2, 1, 3}) * tensor(0.5f);
@@ -826,7 +809,6 @@ static void movement_cases(std::vector<NumericCase> &cases) {
         return reshape(permute(heads, {0, 2, 1, 3}), {3, 3, 10}) * t[0];
       },
       [](const Hosts &h) { return host_binary('*', h[0], h[0]); });
-  // The inner transpose's 6 does not divide the reshape's 4.
   add("regrouped_transpose", {r({6, 4})},
       [](const Tensors &t) { return transpose(reshape(transpose(t[0]), {6, 4})) + tensor(1.0f); },
       [=](const Hosts &h) {
@@ -841,8 +823,6 @@ static void movement_cases(std::vector<NumericCase> &cases) {
       });
 }
 
-// Deterministic random graphs over small shapes, checked against the host
-// reference like every other case.
 static void random_cases(std::vector<NumericCase> &cases) {
   HostRandom rng(20261017);
   auto dims = [&](int rank, int lo, int hi) {
@@ -851,7 +831,6 @@ static void random_cases(std::vector<NumericCase> &cases) {
       d = lo + rng.below(hi - lo + 1);
     return s;
   };
-  // A shape that broadcasts to target: leading dims dropped, others set to 1.
   auto broadcastable = [&](const std::vector<int> &target) {
     size_t drop = static_cast<size_t>(rng.below(static_cast<int>(target.size()) + 1));
     std::vector<int> s(target.begin() + static_cast<long>(drop), target.end());
@@ -1032,9 +1011,6 @@ static void scatter_cases(std::vector<NumericCase> &cases) {
           [=](const Hosts &h) { return host_scatter(h[0], h[1], h[2], host_axis, accumulate); });
   };
 
-  // Rows 0, 2 and 4 are named more than once and rows 1 and 3 never; every
-  // other id is invalid. Row 0's middle column stays -0 under add only if it
-  // starts from the table and adds -0 twice.
   HostTensor table{{5, 3}, {1.5f,  -0.0f, nan,
                             inf,   -inf,  -0.0f,
                             -2.25f, 3.0f, tiny,
@@ -1080,17 +1056,12 @@ static void scatter_cases(std::vector<NumericCase> &cases) {
   both("empty_ids", {four, {{0}, {}}, {{0, 3}, {}}}, 0, 0);
   both("empty_table", {{{0, 3}, {}}, {{2}, {0.0f, -0.0f}}, {{2, 3}, {1, 2, 3, 4, 5, 6}}}, 0, 0);
   both("empty_width", {{{4, 0}, {}}, {{3}, {1.0f, 0.0f, 3.0f}}, {{3, 0}, {}}}, 0, 0);
-  // In position order: 2^24 + 1 + 1 rounds back to 2^24, where adding the ids'
-  // sum to the table would give 2^24 + 2, and FLT_MAX + FLT_MAX overflows
-  // before -FLT_MAX could bring it back.
   add("scatter_add_order",
       {{{6}, {16777216.0f, -0.0f, -0.0f, 5.0f, inf, FLT_MAX}},
        {{7}, {0.0f, 0.0f, 2.0f, 3.0f, 4.0f, 5.0f, 5.0f}},
        {{7}, {1.0f, 1.0f, -0.0f, -5.0f, -inf, FLT_MAX, -FLT_MAX}}},
       [](const Tensors &t) { return scatter_add(t[0], t[1], t[2]); },
       [](const Hosts &h) { return host_scatter(h[0], h[1], h[2], 0, true); });
-  // The gradients read neither the table nor the values, so both are zeros
-  // arrays outside the case inputs; the upstream gradient has the table's shape.
   auto grad = [](bool accumulate, bool of_table, std::vector<int> table_shape,
                  std::vector<int> values_shape, int axis) -> Build {
     return [=](const Tensors &t) {
@@ -1129,7 +1100,6 @@ static void scatter_cases(std::vector<NumericCase> &cases) {
       grad(false, true, {2, 4, 3}, {2, 2, 2, 3}, 1), table_grad_ref({2, 2, 2, 3}, 1));
   add("scatter_grad_values_scalar_id", {{{}, {2.0f}}, four}, grad(false, false, {4, 3}, {3}, 0),
       values_grad_ref(0));
-  // Expression operands take stages of their own, and so does the consumer.
   add("scatter_expressions", {table, ids, values},
       [](const Tensors &t) {
         return scatter(t[0] * tensor(2.0f), t[1], t[2] - tensor(1.0f)) * tensor(-1.0f);
@@ -1141,7 +1111,6 @@ static void scatter_cases(std::vector<NumericCase> &cases) {
       });
 }
 
-// f(x, upstream) in double for each element; upstream is 0 for one input.
 static std::function<HostTensor(const Hosts &)> each(std::function<double(double, double)> f) {
   return [f](const Hosts &h) {
     HostTensor out = h[0];
@@ -1312,7 +1281,6 @@ static void activation_cases(std::vector<NumericCase> &cases) {
       each([](double x, double) { return 1 / x; }), true);
   add("tanh_empty", {empty}, forward(tanh), each([](double x, double) { return x; }), false);
 
-  // A subnormal erf(x) cannot hold 2/sqrt(pi) x to relative precision, so these stay normal.
   HostTensor erf_near_zero{{8}, {1e-8f, -1e-8f, 1e-20f, 1e-30f, 3e-4f, -3e-4f, FLT_MIN, -FLT_MIN}};
   add("erf_specials", {wide}, forward(erf), each([](double x, double) { return std::erf(x); }),
       true);
@@ -1452,7 +1420,6 @@ static void power_and_trig_cases(std::vector<NumericCase> &cases) {
   };
   HostTensor empty{{2, 0}, {}};
 
-  // C99 powf's special values, overflow, underflow and subnormal results.
   Build power = [](const Tensors &t) { return pow(t[0], t[1]); };
   add("pow_specials",
       columns({{nan, 0.0f},     {nan, -0.0f},     {1.0f, nan},       {1.0f, inf},
@@ -1466,7 +1433,6 @@ static void power_and_trig_cases(std::vector<NumericCase> &cases) {
                {10.0f, 39.0f},  {10.0f, -45.0f},  {-3.0f, 2.0f},     {2.0f, -1.0f},
                {-0.5f, 1e30f},  {-2.0f, 1e30f},   {FLT_MAX, 1.0f},   {2.0f, -149.0f}}),
       power, each([](double x, double y) { return std::pow(x, y); }), true);
-  // An odd integer exponent keeps the sign of a negative base, through underflow too.
   add("pow_signed_zero",
       columns({{-0.0f, 3.0f}, {-0.0f, 2.0f}, {-0.0f, 1.0f}, {0.0f, 3.0f}, {-0.0f, 0.5f},
                {-inf, -3.0f}, {-inf, -2.0f}, {inf, -1.0f}, {-2.0f, -201.0f}, {-2.0f, -200.0f},
@@ -1498,14 +1464,12 @@ static void power_and_trig_cases(std::vector<NumericCase> &cases) {
     std::string name;
     Unary op;
     double (*host)(double);
-    double zero_at; // in multiples of pi
+    double zero_at;
   };
   const Trig trig[] = {
       {"sin", sin, [](double x) { return std::sin(x); }, 0.0},
       {"cos", cos, [](double x) { return std::cos(x); }, 0.5},
   };
-  // Scaling by 2^24 is exact and lifts the results near 0, where the
-  // tolerance is absolute, into its relative range.
   static constexpr float lift = 16777216.0f;
   for (const auto &[name, op, host, zero_at] : trig) {
     add(name + "_specials", {angles}, [o = op](const Tensors &t) { return o(t[0]); },
@@ -1530,10 +1494,6 @@ static void power_and_trig_cases(std::vector<NumericCase> &cases) {
   add("cos_grad", {angles, angle_upstream}, input_gradient(cos),
       each([](double x, double w) { return w * -static_cast<float>(std::sin(x)); }), true);
 
-  // The references round each step to float32 as the gradient expressions do,
-  // except the math library calls. PyTorch masks the base gradient to 0 where
-  // y == 0 and the exponent gradient where x == 0 and y >= 0, so an infinite
-  // upstream gradient times the exponent mask is NaN, as in PyTorch.
   struct Point {
     float x, y, w;
   };
@@ -1587,8 +1547,6 @@ static void power_and_trig_cases(std::vector<NumericCase> &cases) {
       each([](double, double) { return 0.0; }), true);
 }
 
-// PyTorch's loop: a strictly greater (smaller) value or the first NaN replaces
-// the best so far, and a NaN is never replaced.
 static HostTensor host_arg_extreme(const HostTensor &x, int axis, bool keepdims, bool largest) {
   HostTensor out{x.shape, {}};
   if (keepdims)
@@ -1607,8 +1565,6 @@ static HostTensor host_arg_extreme(const HostTensor &x, int axis, bool keepdims,
   return out;
 }
 
-// Element i of each row sums x[0..i] (from_start) or x[i..n-1], in ascending
-// order from +0 in float32.
 static HostTensor host_running_sum(const HostTensor &x, int axis, bool from_start) {
   HostTensor out{x.shape, std::vector<float>(x.values.size())};
   for (const auto &row : host_rows(x.shape, axis))
@@ -1679,7 +1635,6 @@ static void argmax_cumsum_cases(std::vector<NumericCase> &cases) {
   auto scan_ref = [](int axis) -> Ref {
     return [=](const Hosts &h) { return host_running_sum(h[0], axis, true); };
   };
-  // The gradient never reads x, so x is a zeros array outside the case inputs.
   auto scan_grad = [](int axis) -> Build {
     return [=](const Tensors &t) {
       auto unread = zeros(t[0]->shape);
@@ -1787,8 +1742,6 @@ static void view_cases(std::vector<NumericCase> &cases) {
         padded_ref({{1, 0}, {2, 1}}, fill));
   }
   add("pad_one_side", {r({4})}, padded({{0, 3}}, 1.0f), padded_ref({{0, 3}}, 1.0f));
-  // The read lands on padding at a constant coordinate, so both operands of its
-  // bound test are constants.
   add("pad_constant_coordinate", {r({1})},
       [](const Tensors &t) { return slice(pad(t[0], {{1, 0}}, -1.0f), 0, 0, 1); },
       [](const Hosts &h) { return host_slice(host_pad(h[0], {{1, 0}}, -1.0f), 0, 0, 1, 1); });
@@ -1935,8 +1888,6 @@ static void view_cases(std::vector<NumericCase> &cases) {
         return gradients(sum(concat({side, x, side}, 1) * t[0]), {x})[0];
       },
       [](const Hosts &h) { return host_slice(h[0], 1, 2, 5, 1); });
-  // Shared slices of stored data are read in place by every consumer: row
-  // slices of a shared pad, as conv2d's windows are, and of a reduction.
   add("slice_of_shared_pad", {r({3, 4})},
       [](const Tensors &t) {
         auto p = pad(t[0], {{1, 1}, {1, 1}}, -2.0f);
@@ -1976,8 +1927,6 @@ static void view_cases(std::vector<NumericCase> &cases) {
         auto e = host_binary('*', h[0], host_scalar(3.0f));
         return host_binary('+', host_slice(e, 0, 0, 2, 1), host_slice(e, 0, 2, 4, 1));
       });
-  // Views of a scatter's table, ids and values, and of its result, each read
-  // through their own index.
   add("scatter_of_views",
       {r({4, 3}), {{8}, {0.0f, 3.0f, 9.0f, 4.0f, 1.0f, -1.0f, 2.0f, 4.0f}}, r({8, 3})},
       [](const Tensors &t) {
@@ -2011,8 +1960,6 @@ static void window_cases(std::vector<NumericCase> &cases) {
   using Ref = std::function<HostTensor(const Hosts &)>;
   HostRandom rng(41);
   auto r = [&](std::vector<int> shape) { return host_random(rng, std::move(shape)); };
-  // Multiples of 1/4 in [-2, 2]: every product and sum below is exact in
-  // float32, so the gradients match a reference that adds in another order.
   auto quarters = [&](std::vector<int> shape, float scale = 0.25f) {
     HostTensor t{std::move(shape), {}};
     t.values.resize(host_count(t.shape));
@@ -2056,19 +2003,13 @@ static void window_cases(std::vector<NumericCase> &cases) {
   conv_case("1x1", {{1}, {1}}, r({2, 3, 2, 3}), r({5, 3, 1, 1}), false);
   conv_case("kernel_past_input", {{3, 1, 1}, {1}}, r({1, 2, 2, 3}), r({2, 2, 3, 1}), true);
   conv_case("empty_batch", {{1}, {2}}, r({0, 2, 3, 3}), r({2, 2, 1, 2}), true);
-  // On C and LLVM, output lanes go along the innermost output axis that 8 or
-  // 4 divides: 8 output channels, 4 per group, and columns past 6 channels.
   conv_case("lanes_8", {{3, 1, 1}, {3, 1, 1}}, r({2, 3, 5, 7}), r({8, 3, 3, 3}), true);
   conv_case("lanes_4_groups", {{3, 1, 1}, {3, 1, 1}, 2}, r({1, 4, 6, 5}), r({8, 2, 3, 3}), false);
   conv_case("lanes_6_columns", {{3, 1, 1}, {3, 1, 1}}, r({1, 2, 4, 8}), r({6, 2, 3, 3}), true);
-  // inf * +0 padding is NaN, as with an explicit zero pad.
   conv_case("specials", {{1}, {2, 1, 1}},
             {{1, 1, 3, 3}, {1.5f, nan, 2.0f, -inf, 0.5f, -0.0f, 3.0f, inf, -2.0f}},
             {{2, 1, 1, 2}, {0.5f, -1.0f, inf, -0.0f}}, false);
 
-  // Builds windows as views of the padded input, as tinygrad's _pool does. The
-  // inf weight is a top-left tap, so it meets the top and left padding, where
-  // inf * +0 is NaN.
   auto pool_view = [](const TensorPtr &x, const TensorPtr &w, int padding) {
     const int n = x->shape[0], c = x->shape[1], oc = w->shape[0], k = w->shape[2];
     const int oh = x->shape[2] + 2 * padding - k + 1, ow = x->shape[3] + 2 * padding - k + 1;
@@ -2109,8 +2050,6 @@ static void window_cases(std::vector<NumericCase> &cases) {
         return y;
       });
 
-  // A gradient reads only g and the other operand, so the array it
-  // differentiates is an unread zeros().
   auto grad_cases = [&](const std::string &prefix, Conv c, std::vector<int> xs, std::vector<int> ws,
                         bool bias) {
     const int out = ws[0];
@@ -2145,11 +2084,7 @@ static void window_cases(std::vector<NumericCase> &cases) {
           [=](const Hosts &h) { return grads(x0, w0, h[0]).bias; });
   };
   grad_cases("conv2d_grad_", {{2, 2, 1, 1}, {2, 1, 0, 2}, 2}, {2, 4, 5, 6}, {4, 2, 2, 2}, true);
-  // Stride 3 leaves two zeros between upstream values and skips input row 7.
-  // Padding 2 on columns is wider than the dilated kernel's reach before an
-  // output, so the spread upstream gradient is cut there.
   grad_cases("conv2d_strided_grad_", {{3, 3, 2, 2}, {2, 2, 2, 1}}, {1, 3, 9, 8}, {2, 3, 3, 2}, false);
-  // 8 input channels per group: lanes along them for both gradients.
   grad_cases("conv2d_lanes_grad_", {{3, 1, 1}, {3, 1, 1}}, {1, 8, 5, 5}, {4, 8, 3, 3}, false);
 
   auto max_pool = [](HostAxis h, HostAxis w) -> Build {
@@ -2165,7 +2100,6 @@ static void window_cases(std::vector<NumericCase> &cases) {
     };
   };
   const HostAxis two{2, 2};
-  // Ties, signed zeros, infinities and the odd NaN.
   const std::vector<float> ties{-inf, -1.5f, -0.0f, 0.0f, 0.75f, 0.75f, 0.75f, 2.0f, 2.0f, 2.0f,
                                 -1.5f, 0.0f, -0.0f, 1.0f, 1.0f, inf, 0.5f, 0.5f, -3.0f, nan};
   add("max_pool2d_default_stride", {r({2, 2, 5, 6})},
@@ -2184,7 +2118,6 @@ static void window_cases(std::vector<NumericCase> &cases) {
   add("avg_pool2d_default_stride", {r({2, 2, 5, 6})},
       [](const Tensors &t) { return nn::avg_pool2d(t[0], 2); },
       [=](const Hosts &h) { return host_avg_pool2d(h[0], two, two, true); });
-  // Each axis's ceil-mode last window runs past the padded input.
   const HostAxis tall{3, 2, 1, 1, true}, wide{2, 2, 0, 1, true};
   add("avg_pool2d_padded_ceil", {r({1, 2, 6, 7})}, avg_pool(tall, tall, true),
       [=](const Hosts &h) { return host_avg_pool2d(h[0], tall, tall, true); });
@@ -2192,13 +2125,11 @@ static void window_cases(std::vector<NumericCase> &cases) {
                                 -0.0f, 0.5f, -0.0f};
   add("avg_pool2d_exclude_pad", {palette({2, 1, 6, 7}, sums)}, avg_pool(tall, wide, false),
       [=](const Hosts &h) { return host_avg_pool2d(h[0], tall, wide, false); });
-  // The sum starts at +0, so a window of -0 averages to +0, as in PyTorch.
   add("avg_pool2d_negative_zero", {{{1, 2, 2, 2}, {-0.0f, -0.0f, -0.0f, -0.0f, 1.5f, -0.0f, -1.5f, -0.0f}}},
       [](const Tensors &t) { return nn::avg_pool2d(t[0], 2); },
       [=](const Hosts &h) { return host_avg_pool2d(h[0], two, two, true); });
   add("avg_pool2d_empty_batch", {r({0, 1, 3, 3})}, avg_pool({3, 1, 1}, {3, 1, 1}, false),
       [=](const Hosts &h) { return host_avg_pool2d(h[0], {3, 1, 1}, {3, 1, 1}, false); });
-  // Upstream multiples of 9/4 divide exactly by every window size up to 3 x 3.
   add("avg_pool2d_grad", {quarters({1, 2, tall.out(6), wide.out(7)}, 2.25f)},
       [=](const Tensors &t) {
         auto input = zeros({1, 2, 6, 7});
@@ -2209,8 +2140,6 @@ static void window_cases(std::vector<NumericCase> &cases) {
       });
 }
 
-// Every backend and schedule must give host_uniform's bits, however a consumer
-// reaches an element: views, broadcasts and reduction loops.
 static void uniform_cases(std::vector<NumericCase> &cases) {
   using Build = std::function<TensorPtr(const Tensors &)>;
   using Ref = std::function<HostTensor(const Hosts &)>;
@@ -2244,8 +2173,6 @@ static void uniform_cases(std::vector<NumericCase> &cases) {
       [](const Hosts &) { return host_uniform(5.0f, 2, {9}); });
   add("empty", {seed}, draw({0, 3}, 1), drawn({0, 3}, 1));
 
-  // Transposed, sliced and padded views and a broadcast each read RAND at its
-  // own flat index.
   add("transposed_plus_broadcast", {seed},
       [](const Tensors &t) {
         return transpose(stateless_uniform(t[0], {3, 5}, 1)) + stateless_uniform(t[0], {5, 1}, 2);
@@ -2276,7 +2203,6 @@ static void uniform_cases(std::vector<NumericCase> &cases) {
         return host_binary('*', row, host_uniform(h[0].values[0], 4, {3, 7}));
       });
 
-  // Reduction prologues; min and max stay exact under tree schedules.
   for (ReduceKind kind : {ReduceKind::Min, ReduceKind::Max, ReduceKind::Sum})
     for (int axis : {0, 1})
       add(kind_name(kind) + "_axis" + std::to_string(axis), {seed},
@@ -2285,8 +2211,6 @@ static void uniform_cases(std::vector<NumericCase> &cases) {
             return host_reduce(host_uniform(h[0].values[0], 5, {6, 40}), kind, {axis}, false);
           });
 
-  // One draw read by a max and by its epilogue, and a per-row draw. Rows of
-  // 32 or more would form a CUDA row group, which execution.row_cuda covers.
   add("shared_draw", {seed},
       [](const Tensors &t) {
         auto rows = stateless_uniform(t[0], {4, 24}, 6);

@@ -110,7 +110,6 @@ def main():
         assert json.loads(rows[0]["flags"]) == ["-O2"]
         assert int(rows[0]["bytes"]) == sum(p.stat().st_size for p in artifact.rglob("*") if p.is_file())
         assert snapshot() == before, "listing must not write to the cache"
-        # Libraries are build outputs, compared by an opaque size and time stamp.
         for libraries, status in (({str(library): "0:0"}, "stale"), ({}, "valid")):
             for path in (metadata, index):
                 path.write_text(json.dumps({**record, "libraries": libraries}), encoding="utf-8")

@@ -120,7 +120,6 @@ inline std::vector<ScheduleCase> schedule_cases() {
   special.values[30 + 14] = std::numeric_limits<float>::quiet_NaN();
   bias_case("nonfinite", special, {{15, 33}, std::vector<float>(15 * 33, 1.0f)},
             {{33}, std::vector<float>(33, -0.0f)});
-  // Vector promotion changes matmul coordinates but not the fused epilogue's.
   for (bool left : {false, true}) {
     struct Shapes { const char *name; std::vector<int> a, b, bias; };
     for (const auto &s : {Shapes{"vector_lhs", {31}, {31, 33}, {33}},
@@ -145,7 +144,6 @@ inline std::vector<ScheduleCase> schedule_cases() {
                    [](const Hosts &h) {
                      return host_binary('*', host_matmul(h[0], h[1]), host_scalar(-0.0f));
                    }}, 1, true});
-  // relu(x) is MAXIMUM(x, 0): NaN propagates, and a tie such as relu(-0) takes the +0.
   HostTensor specials = random({33});
   const float special_values[] = {-0.0f, 0.0f, std::bit_cast<float>(0x00000001u),
                                   std::numeric_limits<float>::infinity(),
@@ -196,7 +194,6 @@ inline std::vector<ScheduleCase> schedule_cases() {
                                                          host_scalar(4.0f)),
                                         host_where(causal, host_scalar(-1e9f), host_scalar(0.0f)));
                    }}, 1, true});
-  // P feeds the epilogue and a later, larger stage, so the matmul stays stored.
   cases.push_back({{"schedule_shared_side",
                    {random({17, 31}), random({31, 33}), random({33}), random({33}), random({2, 17, 33})},
                    [](const Tensors &t) {
@@ -236,8 +233,6 @@ inline std::vector<ScheduleCase> schedule_cases() {
                    [](const Hosts &h) {
                      return host_binary('+', host_matmul(h[0], h[1]), host_matmul(h[2], h[3]));
                    }}, 2, true});
-  // An add of two matmuls fuses into the one whose stage it can end, never a
-  // dot it broadcasts or a product that a later matmul also reads.
   for (bool left : {false, true}) {
     const std::string side = left ? "left" : "right";
     cases.push_back({{"schedule_dot_plus_matmul_" + side, {random({17, 31}), random({31, 33}), random({15})},
@@ -270,7 +265,6 @@ inline std::vector<ScheduleCase> schedule_cases() {
                      auto m = host_matmul(h[0], h[1]);
                      return host_binary('+', host_binary('+', m, h[2]), host_binary('-', m, h[2]));
                    }}, 1, true});
-  // A product of one column takes no tile.
   cases.push_back({{"schedule_shape_change", {random({17, 31}), random({31, 1}), random({17, 33})},
                    [](const Tensors &t) { return matmul(t[0], t[1]) + t[2]; },
                    [](const Hosts &h) { return host_binary('+', host_matmul(h[0], h[1]), h[2]); }}, 0});
@@ -280,7 +274,6 @@ inline std::vector<ScheduleCase> schedule_cases() {
                      return host_binary('-', h[2], host_binary('/', host_matmul(h[0], h[1]), host_scalar(3.0f)));
                    }}, 1, true});
 
-  // Reshape/permute operands that a matmul reads in place (names start with schedule_view_).
   auto view = [&](std::string name, Hosts inputs, std::function<TensorPtr(const Tensors &)> build,
                   std::function<HostTensor(const Hosts &)> ref, size_t tiled, bool fewer = false) {
     cases.push_back({{"schedule_view_" + name, std::move(inputs), std::move(build), std::move(ref)},
@@ -329,8 +322,6 @@ inline std::vector<ScheduleCase> schedule_cases() {
   return cases;
 }
 
-// The plan that reads every legal RESHAPE/PERMUTE matmul operand in place, as
-// automatic plans do only for CUDA tiles. validate_plan decides legality.
 inline KernelPlan in_place_views(KernelPlan plan) {
   size_t inputs = 0;
   for (const auto &b : plan.buffer_specs)
@@ -352,7 +343,6 @@ inline KernelPlan in_place_views(KernelPlan plan) {
       ++i;
       continue;
     }
-    // The source's producer precedes this copy, so its index stays put.
     const size_t dropped = inputs + i;
     auto candidate = plan;
     candidate.stages.erase(candidate.stages.begin() + static_cast<std::ptrdiff_t>(i));
@@ -376,7 +366,6 @@ inline KernelPlan in_place_views(KernelPlan plan) {
   return plan;
 }
 
-// The buffers a stage reads. validate_plan checks them against plan_stages' own count.
 inline std::vector<size_t> test_stage_reads(const KernelPlan &plan, const StagePlan &stage) {
   if (checked_numel(stage.value->shape) == 0)
     return {};
@@ -402,8 +391,6 @@ inline std::vector<size_t> test_stage_reads(const KernelPlan &plan, const StageP
   return {reads.begin(), reads.end()};
 }
 
-// The explicit plan that stores every fused reduction prologue's operand in
-// its own stage, just before the reduction. It shows what fusion saves.
 inline KernelPlan unfused(KernelPlan plan, genType backend) {
   size_t inputs = 0;
   for (const auto &b : plan.buffer_specs)
@@ -432,18 +419,12 @@ inline KernelPlan unfused(KernelPlan plan, genType backend) {
   return plan;
 }
 
-// Whether a stage's matmul takes a tile: operands of rank 2 or more, a
-// nonempty output of at least 2 rows and 2 columns, and at least 1 step. Written out from shared_tile's contract, so
-// tests compare two answers.
 inline bool test_tile_legal(const StagePlan &stage) {
   const auto &m = stage.compute;
   return m && m->op == Op::MATMUL && m->src[0]->shape.size() >= 2 && m->src[1]->shape.size() >= 2 &&
          m->src[0]->shape.back() > 0 && checked_numel(m->shape) > 0 && m->shape[m->shape.size() - 2] >= 2 &&
          m->shape.back() >= 2;
 }
-// Whether a schedule is a matmul tile: blocks of two Local digits, rows and
-// columns, whose chunks of K are staged in shared memory. A sum in 32-thread
-// blocks has blocks too, but no chunks, and a reduction tile one Local digit.
 inline bool tiled_schedule(const StageSchedule &s) {
   const auto count = [&](TransformKind kind) {
     return std::count_if(s.transforms.begin(), s.transforms.end(),
@@ -451,7 +432,6 @@ inline bool tiled_schedule(const StageSchedule &s) {
   };
   return count(TransformKind::Local) == 2 && count(TransformKind::Share) == 1;
 }
-// Exercise legal small and batched tiles without changing the measured auto policy.
 inline GeneratedKernel force_test_tiles(GeneratedKernel generated, int tile = 16) {
   for (auto &stage : generated.plan.stages) {
     if (test_tile_legal(stage)) {
@@ -466,16 +446,12 @@ inline GeneratedKernel force_test_tiles(GeneratedKernel generated, int tile = 16
   return generated;
 }
 
-// Expected legal stage counts are for a Baseline plan, so fused epilogues do not hide matmuls.
 struct StrictCase {
   NumericCase numeric;
   size_t cpu_blocks;
-  size_t cuda_tiles; // stages the reduction tile is legal on
+  size_t cuda_tiles;
 };
 
-// 37 values cross a 32-value chunk. Rows: a sum only ascending order cancels to +0; all -0, which
-// a -0 or first-value seed gets wrong; a signed-zero tie won by the last value (-0); NaN first,
-// at both chunk edges and last; the opposite tie (+0); opposing infinities; subnormals.
 inline std::vector<std::vector<float>> strict_special_rows() {
   const float nan = std::numeric_limits<float>::quiet_NaN();
   const float inf = std::numeric_limits<float>::infinity();
@@ -570,8 +546,6 @@ inline std::vector<StrictCase> strict_schedule_cases() {
   matmul_case("m1_wide", random({1, 33}), random({33, 37}));
   matmul_case("k1", random({4, 1}), random({1, 9}));
   matmul_case("odd", random({13, 37}), random({37, 11}));
-  // Blocks and the tail cross row and batch boundaries; broadcast batch axes
-  // read the same matrix for every index along them.
   matmul_case("batched_odd", random({3, 5, 9}), random({3, 9, 7}));
   matmul_case("broadcast_both", random({2, 1, 5, 9}), random({1, 3, 9, 6}));
   matmul_case("broadcast_lhs", random({5, 9}), random({3, 9, 8}));
@@ -627,9 +601,6 @@ inline std::vector<StrictCase> strict_schedule_cases() {
   return cases;
 }
 
-// Reductions whose outputs fill CPU output lanes, with the expected count of
-// Baseline stages that take 4 and 8 lanes. Each output is one strict special
-// row, so every lane must keep its own ascending order, +0 start and NaN.
 struct LaneCase {
   NumericCase numeric;
   size_t lanes4, lanes8;
@@ -639,7 +610,6 @@ inline std::vector<LaneCase> lane_cases() {
   using K = ReduceKind;
   const auto rows = strict_special_rows();
   const size_t picked[] = {0, 1, 2, 3, 5, 7, 8, 9, 4, 6, 1, 0};
-  // [37, n]: column o holds row picked[o]. [n, 37, 2]: (o, j) holds row picked[(o + j) % n].
   auto columns = [&](int n) {
     HostTensor x{{37, n}, std::vector<float>(37 * size_t(n))};
     for (int o = 0; o < n; ++o)
@@ -653,7 +623,6 @@ inline std::vector<LaneCase> lane_cases() {
         for (int j = 0; j < 2; ++j) x.values[(size_t(o) * 37 + r) * 2 + j] = rows[picked[(o + j) % n]][r];
     return x;
   };
-  // Exact factors, -0 and an infinity that turns one term of every lane into NaN.
   HostTensor factor{{37, 1}, std::vector<float>(37)};
   for (int r = 0; r < 37; ++r)
     factor.values[r] = r == 11   ? -0.0f
@@ -688,8 +657,6 @@ inline std::vector<LaneCase> lane_cases() {
   return cases;
 }
 
-// The edge of the CUDA matmul tile a stage runs, 16 or 64: the tile whose
-// transformations shared_tile writes for it; 0 for any other schedule.
 inline int cuda_tile_of(const StagePlan &stage) {
   if (!block_local(stage.schedule) || !stage.compute || stage.compute->op != Op::MATMUL)
     return 0;
@@ -705,8 +672,6 @@ inline int cuda_tile_of(const StagePlan &stage) {
   return 0;
 }
 
-// An output block: width neighbors of the flat output side by side, written
-// out rather than built by unroll_flat so tests compare two answers.
 inline StageSchedule cpu_block_schedule(int width) {
   return {ScheduleKind::Scalar, 0, {{TransformKind::Unroll, 0, width}}};
 }
@@ -716,32 +681,21 @@ inline bool is_cpu_block(const StageSchedule &s, int width = 0) {
          (width ? s.transforms[0].amount == width : s.transforms[0].amount >= 2) &&
          !s.reduction_chunk;
 }
-// The CUDA reduction tile of a stage with `outputs` outputs, written out
-// rather than built by reduction_tile so tests compare two answers: blocks of
-// 64 neighboring outputs, over an output count padded to a multiple of 64,
-// and shared chunks of 32 terms.
 inline StageSchedule cuda_tile_transforms(int outputs) {
   StageSchedule s;
   if (outputs % 64)
     s.transforms.push_back({TransformKind::Pad, 0, 64});
   s.transforms.push_back({TransformKind::Local, 0, 64});
-  // One block leaves no loop over blocks above its threads.
   s.transforms.push_back({TransformKind::Share, outputs <= 64 ? 1 : 2, 32});
   return s;
 }
-// A schedule to try on any stage: one that is the same for every stage, or
-// one whose transformations depend on the stage's shape, lanes along one or
-// two output axes or the CUDA reduction tile.
 struct TestSchedule {
   StageSchedule fixed;
-  // Lanes along output axis axes[0] times lanes along the later axes[1]; a
-  // count of 1 takes no lanes along its axis.
   int lanes[2] = {1, 1}, axes[2] = {0, 0};
   bool tile = false;
   TestSchedule(const StageSchedule &s) : fixed(s) {}
   TestSchedule(int m, int axis_m, int n, int axis_n) : lanes{m, n}, axes{axis_m, axis_n} {}
   bool unrolls() const { return lanes[0] != 1 || lanes[1] != 1; }
-  // Whether the lanes divide axes the stage's nonempty output has.
   bool fits(const StagePlan &stage) const {
     const auto &shape = stage.value->shape;
     if (unrolls() && checked_numel(shape) == 0)
@@ -752,8 +706,6 @@ struct TestSchedule {
         return false;
     return true;
   }
-  // The transformations, written out rather than built by unroll_axis so
-  // tests compare two answers. The lanes must divide their axes.
   StageSchedule of(const StagePlan &stage) const {
     if (tile)
       return cuda_tile_transforms(checked_numel(stage.value->shape));
@@ -761,8 +713,6 @@ struct TestSchedule {
       return fixed;
     const auto &shape = stage.value->shape;
     StageSchedule s;
-    // The nest axis that still loops over the positions inside the lanes
-    // placed so far, and how many positions it has.
     int loop = 0, extent = checked_numel(shape);
     for (int q : {0, 1}) {
       if (lanes[q] == 1)
@@ -780,13 +730,9 @@ struct TestSchedule {
   }
 };
 inline TestSchedule cpu_lanes_schedule(int width, int axis) { return {width, axis, 1, 0}; }
-// m lanes along output axis axis_m times n along axis_n; an axis without lanes is 0.
 inline TestSchedule wgsl_block_schedule(int m, int n, int axis_m, int axis_n) {
   return {m, axis_m, n, axis_n};
 }
-// The CUDA reduction tile, on whichever stage takes it, and its launch: a
-// block of 64 threads per 64 outputs, whose tile of 64 outputs by 32 terms is
-// 8,192 bytes of shared memory.
 inline TestSchedule cuda_reduction_tile() {
   TestSchedule s{StageSchedule{}};
   s.tile = true;
@@ -799,16 +745,10 @@ struct ReductionGeometry {
 inline ReductionGeometry expected_reduction_geometry(std::uint64_t outputs) {
   return {64, 64 * 32 * 4, (outputs + 63) / 64};
 }
-// The scalar path with 32 neighbouring outputs to a block.
 inline StageSchedule cuda_thread_blocks() {
   return {ScheduleKind::Scalar, 0, {{TransformKind::Local, 0, 32}}};
 }
 
-// One-output reductions. Default adds a sum or mean of 32 or more terms as a
-// tree. reorder bounds how far that moves the result from the scalar order's:
-// 2 n u times the sum of the terms' magnitudes, u = 2^-24, carried through
-// the mean's division and the epilogue. It is 0 for a min or max, whose tree
-// keeps the scalar result.
 struct OneOutputCase {
   NumericCase numeric;
   bool tree;
@@ -827,7 +767,6 @@ inline std::vector<OneOutputCase> one_output_cases() {
   auto filled = [](int n, float value) {
     return HostTensor{{n}, std::vector<float>(static_cast<size_t>(n), value)};
   };
-  // Every element of terms is a term of the one sum.
   auto reorder = [](const HostTensor &terms) {
     double magnitude = 0;
     for (float v : terms.values) magnitude += std::fabs(static_cast<double>(v));
@@ -847,7 +786,6 @@ inline std::vector<OneOutputCase> one_output_cases() {
   const float nan = std::numeric_limits<float>::quiet_NaN();
   const float inf = std::numeric_limits<float>::infinity();
   for (int n : {1, 7, 4095, 4096, 4097}) reduction("sum_" + std::to_string(n), K::Sum, random({n}));
-  // 2^24 + 1 rounds back to 2^24, so only index order gives +0.
   auto order = filled(8193, 1.0f);
   order.values.front() = 16777216.0f;
   order.values.back() = -16777216.0f;
@@ -880,7 +818,6 @@ inline std::vector<OneOutputCase> one_output_cases() {
 
   auto positive = random({4099});
   for (float &v : positive.values) v = std::fabs(v) + 0.25f;
-  // The square root's slope is below 1 from 0.25 up.
   const double positive_moved = reorder(positive) / 4099.0;
   cases.push_back({{"one_mean_sqrt_epilogue", {std::move(positive)},
                     [](const Tensors &t) { return sqrt(mean(t[0]) + tensor(0.25f)); },
@@ -892,7 +829,6 @@ inline std::vector<OneOutputCase> one_output_cases() {
                    true, positive_moved});
   {
     auto offset = random({1}), terms = random({4099});
-    // 3 / d moves by 3 e / (|d| - e)^2 when d moves by e.
     const double e = reorder(terms);
     const double d = std::fabs(static_cast<double>(offset.values[0]) -
                                host_reduce(terms, K::Sum, {0}, true).values[0]);
@@ -921,8 +857,6 @@ inline std::vector<OneOutputCase> one_output_cases() {
                           host_binary('*', host_uniform(h[0].values[0], 5, {8193}), h[1]), K::Sum);
                     }},
                    true, scaled_moved});
-  // Default fuses these producers into the tree, whose lanes evaluate each
-  // term.
   {
     auto a = random({100}), b = random({100});
     const auto d = host_binary('-', a, b);
@@ -946,30 +880,21 @@ inline std::vector<OneOutputCase> one_output_cases() {
   return cases;
 }
 
-// The step-5 contract's legality for canonical new schedules, derived here rather than asked
-// of the planner so the matrix tests compare two independent answers.
-// Without a plan this checks the original, materialized shape inventory. With
-// a plan it also checks that buffer-based schedules still have an operand.
 inline bool strict_schedule_legal(const StagePlan &stage, genType backend,
                                   const TestSchedule &choice, const KernelPlan *plan = nullptr) {
   const StageSchedule &s = choice.fixed;
   const auto &c = stage.compute;
-  // Lanes along an axis, or an output block's lanes along the flat output.
   const bool block = is_cpu_block(s);
   const bool lanes = choice.unrolls() || block;
-  // 32-thread blocks leave a stage's program as it is, so any CUDA stage
-  // whose outputs fill whole blocks takes them.
   if (s == cuda_thread_blocks()) {
     const int outputs = checked_numel(stage.value->shape);
     return backend == genType::CUDA && outputs > 0 && outputs % 32 == 0;
   }
-  // CPU lanes run a fused epilogue; the reduction tile runs none.
   if (!c || (c != stage.value && !lanes) || checked_numel(c->shape) == 0) return false;
   const auto &in = c->src[0]->shape;
   bool reduction = c->op == Op::REDUCE && reduction_size(in, c->reduction.axes) > 0;
   const auto &axes = c->reduction.axes;
   bool adjacent = reduction && axes.back() - axes.front() + 1 == static_cast<int>(axes.size());
-  // Trees and lanes evaluate a fused producer per term; the tile reads a buffer.
   if (plan && reduction && !groups_steps(s) && !lanes &&
       c->src[0]->op != Op::CONST &&
       std::none_of(plan->buffer_specs.begin(), plan->buffer_specs.end(),
@@ -982,17 +907,12 @@ inline bool strict_schedule_legal(const StagePlan &stage, genType backend,
       return false;
     if (!block)
       return choice.fits(stage);
-    // A block needs one whole group. On C and LLVM a tail takes what is left
-    // over; a CUDA thread runs whole groups only.
     const int outputs = checked_numel(stage.value->shape), width = s.transforms[0].amount;
     return width <= outputs && (cpu || outputs % width == 0);
   }
-  // Tree lanes stride the scalar reduction loop, so any layout qualifies; a split keeps its
-  // partials in module memory bounded at 65536 slots.
   if (groups_steps(s))
     return backend == genType::CUDA && reduction &&
            checked_numel(c->shape) <= 65536 / cuda_tree(s)->blocks;
-  // The reduction tile, asked for by name or as its transformations.
   const bool tile = choice.tile || s == cuda_tile_transforms(checked_numel(stage.value->shape));
   if (!tile || backend != genType::CUDA || !reduction) return false;
   int inner = 1;
@@ -1000,7 +920,6 @@ inline bool strict_schedule_legal(const StagePlan &stage, genType backend,
   return adjacent && inner == 1;
 }
 
-// Re-renders source, launches and CPU stages from generated.plan through the public plan entry points.
 inline void render_test_plan(GeneratedKernel &generated) {
   switch (generated.backend) {
   case genType::CUDA: {
@@ -1023,8 +942,6 @@ inline void render_test_plan(GeneratedKernel &generated) {
   }
 }
 
-// Explicitly selects width output lanes on every stage with an output axis that
-// width divides, along its outermost such axis.
 inline size_t force_test_lanes(GeneratedKernel &generated, int width) {
   size_t forced = 0;
   for (auto &stage : generated.plan.stages)
@@ -1040,8 +957,6 @@ inline size_t force_test_lanes(GeneratedKernel &generated, int width) {
   return forced;
 }
 
-// Explicitly selects an output block of width on every matmul stage of rank 2
-// or more operands that holds one.
 inline size_t force_test_blocks(GeneratedKernel &generated, int width) {
   size_t forced = 0;
   for (auto &stage : generated.plan.stages) {
@@ -1057,7 +972,6 @@ inline size_t force_test_blocks(GeneratedKernel &generated, int width) {
   return forced;
 }
 
-// Explicitly selects s wherever the contract allows it; automatic policy stays untouched.
 inline size_t force_test_schedule(GeneratedKernel &generated, const TestSchedule &s) {
   size_t forced = 0;
   for (auto &stage : generated.plan.stages)
@@ -1080,15 +994,12 @@ inline bool automatic_reduction_allowed(const StagePlan &stage, genType backend,
   if (stage.schedule == StageSchedule{ScheduleKind::Scalar, 0,
                                       {{TransformKind::Group, 1, cpu_split_sum_lanes}}})
     return cpu && sum;
-  // A CUDA tree: exact for min and max, reassociating for sums.
   if (backend == genType::CUDA && groups_steps(stage.schedule))
     return true;
-  // 32-thread blocks: a sum or mean of at most 4,096 outputs in whole blocks.
   if (stage.schedule == cuda_thread_blocks()) {
     const int outputs = checked_numel(stage.value->shape);
     return backend == genType::CUDA && sum && outputs > 0 && outputs <= 4096 && outputs % 32 == 0;
   }
-  // Automatic lanes are 4 or 8 along one output axis.
   if (!stage.schedule.transforms.empty()) {
     for (int width : {4, 8})
       for (int axis = 0; axis < static_cast<int>(stage.value->shape.size()); ++axis)
@@ -1116,7 +1027,6 @@ inline Tensors host_inputs(const NumericCase &c) {
   return inputs;
 }
 
-// Runs a compiled native or CUDA kernel with retained, borrowed, changed and owned inputs.
 template<class Kernel, class Equal, class Check>
 void exercise_inputs(Kernel &kernel, const NumericCase &c, const Tensors &inputs,
                      Equal equal, Check check) {

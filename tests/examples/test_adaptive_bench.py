@@ -273,7 +273,6 @@ class AdaptiveTests(unittest.TestCase):
         FakeWorker.write(directory)
         medians, _ = adaptive.Artifacts.read(directory, "small", "default", ("allocate", "reuse"), self.config, 42, 0)
         self.assertEqual(medians["reuse/gpu_ms"], 1.001)
-        # The original validator rejects a summary that disagrees with its raw samples.
         path = directory / "summary.csv"
         path.write_text(path.read_text().replace("1.001", "1.002"))
         with self.assertRaises(AssertionError):
@@ -303,7 +302,6 @@ class AdaptiveTests(unittest.TestCase):
         records = [json.loads(path.read_text()) for path in output.rglob("fake-process.json")]
         self.assertEqual(len(records), 40)
         self.assertTrue(all(record["pid"] != os.getpid() for record in records))
-        # PID reuse by the OS is allowed; every process has its own Popen and artifact directory.
         for row in report["results"]:
             self.assertEqual(row["reps"], 10)
             for rep in (output / row["case"]).glob("rep-*"):

@@ -229,11 +229,6 @@ struct Assignment {
   TensorPtr value;
 };
 
-// Shared step control for the host and resident executors. Built-in optimizers
-// retain their state; legacy subclass hooks use a checked, non-owning owner.
-// Calls using one state are not concurrent. A resident lease excludes host
-// steps until release. Its host checkpoint consists of the exported targets
-// plus optimizer metadata; releasing discards unexported device updates.
 class StepState {
 public:
   explicit StepState(bool resident_capable = true);
@@ -247,9 +242,7 @@ public:
   void rollback() noexcept;
   void acquire_resident();
   void check_resident() const;
-  // Call only after all target readbacks have succeeded and been committed.
   void mark_host_current() noexcept;
-  // Before uploading host edits, restore metadata matching the host targets.
   void restore_host_checkpoint();
   void release_resident() noexcept;
   bool host_current() const noexcept { return host_current_; }
@@ -278,11 +271,7 @@ class BuiltinState;
 struct TrainingRecipe {
   TensorPtr loss;
   std::vector<TensorPtr> parameters, gradients, step_inputs;
-  // The loss's ARRAY leaves with a resample, which every call refills before
-  // it runs anything.
   std::vector<TensorPtr> resampled;
-  // Kernel-per-output host steps compute these in order before the updates:
-  // each gradient into its buffer, then the clipping scale.
   std::vector<Assignment> materialized;
   std::vector<Assignment> updates;
   std::vector<std::string> update_labels;
@@ -291,22 +280,13 @@ struct TrainingRecipe {
   int accumulation_steps = 1;
 };
 
-// Materialized gradients feed separate kernels. Symbolic gradients let the
-// program compiler share their graph with the loss and assignments.
 TrainingRecipe prepare_recipe(Optimizer &, const TensorPtr &loss,
                               bool materialize_gradients);
-// Call once a step compiled from the recipe exists. A compile that fails
-// earlier leaves accumulation_steps free to change.
 void recipe_compiled(const TrainingRecipe &) noexcept;
-// A step compiled as one program: jit() of the loss and each update's value,
-// written back to its target, so host and resident steps run the same stages.
-// A resident step keeps the targets in the program.
 CompiledFunction step_function(const TrainingRecipe &, const CompileOptions &, bool resident);
-// Throws unless array is an ARRAY with storage and the shape it had when the
-// step compiled, because the caller may change any Tensor between calls.
 void check_storage(const Tensor &array, const std::vector<int> &shape);
 bool overlaps(std::span<const float> a, std::span<const float> b);
-} // namespace detail
+}
 
 // Returns the loss from before the update. Steps compiled from exact SGD, Adam,
 // AdamW or RMSprop instances retain the optimizer state. Custom subclass hooks require a live
@@ -393,7 +373,6 @@ private:
 // Each built-in optimizer also takes torch.optim's param groups: groups[g]
 // trains at lr[g], and parameters() is the groups joined in order.
 class SGD : public Optimizer {
-  // Constructed before lr, which refers into it.
   std::shared_ptr<detail::BuiltinState> state;
 
 public:
@@ -426,7 +405,6 @@ private:
 
 class Adam : public Optimizer {
   struct State;
-  // Constructed before lr, which refers into it.
   std::shared_ptr<State> state;
 
 public:
@@ -460,7 +438,6 @@ protected:
 
 private:
   float b1, b2, eps;
-  // AdamW's decoupled weight decay; 0 for Adam.
   float weight_decay;
 };
 
@@ -482,7 +459,6 @@ public:
 // (1 - alpha) * d. Then b = momentum * b + d / s and p -= lr * b, or without
 // momentum p -= lr * d / s. Buffers start at zero, as in PyTorch.
 class RMSprop : public Optimizer {
-  // Constructed before lr, which refers into it.
   std::shared_ptr<detail::BuiltinState> state;
 
 public:
@@ -518,6 +494,6 @@ private:
   bool centered;
   std::vector<TensorPtr> square_avgs, buffers, grad_avgs;
 };
-} // namespace nn
+}
 
 #endif

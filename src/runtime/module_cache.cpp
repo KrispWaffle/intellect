@@ -86,7 +86,7 @@ bool first_store(const fs::path &directory) {
   std::lock_guard lock(mutex);
   return stored.insert(directory).second;
 }
-} // namespace
+}
 
 std::optional<std::string> load(const fs::path &directory, std::string_view key) noexcept {
   try {
@@ -133,4 +133,4 @@ void store_bytes(const fs::path &directory, std::string_view key, std::string_vi
   } catch (...) {
   }
 }
-} // namespace module_cache
+}

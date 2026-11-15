@@ -51,9 +51,6 @@ struct Variant {
   GeneratedKernel g;
   double codegen_ms = 0;
   size_t forced = 0, tiled = 0, fused = 0, rows = 0;
-  // 0 when the plan keeps every sum's scalar order, so results must match the
-  // strict reference bit for bit. Else 2 n u for the most terms n of a sum the
-  // plan reorders (u = 2^-24): see check().
   double reorder = 0;
 };
 struct Sample {
@@ -132,11 +129,6 @@ std::ofstream file(const std::filesystem::path &path) {
   out << std::fixed << std::setprecision(9);
   return out;
 }
-// expected holds the strict host reference. With reorder, the plan adds a sum
-// in another order, and an element also passes within reorder of the larger of
-// its reference and the largest magnitude in the output: the rounding bound of
-// two orders of a sum of terms of one sign. Sums whose terms cancel throughout
-// can exceed it; no workload here does.
 void check(const std::vector<float> &actual, const std::vector<float> &expected,
            const std::string &name, float tolerance = 0, double reorder = 0) {
   if (actual.size() != expected.size())
@@ -158,8 +150,6 @@ void check(const std::vector<float> &actual, const std::vector<float> &expected,
       throw std::runtime_error(message.str());
     }
 }
-// Same order and rounding as host_matmul (+0 then ascending K, product rounded
-// before the add), but cheap enough to check 1024-cubed outputs in full.
 HostTensor strict_matmul(const HostTensor &a, const HostTensor &b) {
   if (a.shape.size() < 2 || b.shape.size() < 2 ||
       a.shape.back() != b.shape[b.shape.size() - 2])
@@ -221,8 +211,6 @@ public:
   }
 };
 
-// inject names one deliberately wrong expectation, proving that a failing
-// self-test reports its diagnostic and exits nonzero.
 void self_test(std::string_view inject) {
   if (inject == "checker")
     check({1.0f}, {std::bit_cast<float>(0x3f800001u)}, "checker injected failure");
@@ -237,7 +225,6 @@ void self_test(std::string_view inject) {
   rejects({-0.0f}, {0.0f});
   rejects({1.0f}, {std::bit_cast<float>(0x3f800001u)});
   rejects({std::numeric_limits<float>::quiet_NaN()}, {1.0f});
-  // A reordered sum of 4 terms may round 8 u = 2^-21 of the output's scale, 2.
   const double four_terms = 2.0 * 4 * 0x1p-24;
   check({1.0f + 0x1p-21f, 2.0f}, {1.0f, 2.0f}, "checker reordered sum", 0, four_terms);
   rejects({1.0f + 0x1p-19f, 2.0f}, {1.0f, 2.0f}, four_terms);
@@ -323,7 +310,6 @@ std::vector<Workload> workloads(const Options &o) {
     uint32_t seed = o.seed + ordinal++;
     if (!o.selected.empty() && name != o.selected) return;
     HostRandom rng(seed);
-    // Enumeration and one-case repetitions do not allocate unrelated inputs.
     auto numeric = o.list ? NumericCase{name, {}, {}, {}} : make(rng, name);
     if (numeric.name != name) throw std::logic_error("workload catalog name differs from generated case");
     cases.push_back({std::move(numeric), std::move(kind), std::move(size), std::move(expression),
@@ -359,7 +345,6 @@ std::vector<Workload> workloads(const Options &o) {
         [axis](auto &r, const auto &name) {
       return reduction(name, r, {17, 31}, ReduceKind::Sum, {axis});
     });
-  // Smoke changes the sampling budget in the adaptive driver, never coverage.
   for (int n : {65537, 1048576})
     add("elementwise-" + std::to_string(n), "elementwise", n == 65537 ? "medium" : "large", "a*b+a",
         [n](auto &r, const auto &name) {
@@ -406,7 +391,6 @@ std::vector<Workload> workloads(const Options &o) {
   add("sum-1023x1025-all", "reduction", "large", "sum(a,axes=[0,1])", [](auto &r, const auto &name) {
     return reduction(name, r, {1023, 1025}, ReduceKind::Sum, {0, 1});
   });
-  // Appended so the earlier workloads keep their seeds.
   strict("matmul", "medium", "matmul-127x129x65", {127, 129}, {129, 65});
   strict("matmul", "medium", "matmul-256x256x256", {256, 256}, {256, 256});
   strict("matmul", "large", "matmul-512x512x512", {512, 512}, {512, 512});
@@ -418,7 +402,6 @@ std::vector<Workload> workloads(const Options &o) {
          {2, 1, 256, 256}, {3, 256, 256});
   strict("broadcast_matmul_bias", "medium", "batch-broadcast-bias-2x3x64x96x80",
          {2, 1, 64, 96}, {1, 3, 96, 80}, {1, 3, 1, 80});
-  // Reductions over suffix, prefix and middle axes.
   const auto reduce_case = [&](std::string size, std::string expression, std::string name,
                                std::vector<int> shape, ReduceKind kind, std::vector<int> axes) {
     add(std::move(name), "reduction", std::move(size), std::move(expression), [&](auto &r, const auto &label) {
@@ -432,9 +415,6 @@ std::vector<Workload> workloads(const Options &o) {
   reduce_case("large", "min(a,axis=0)", "min-2048x512-axis0", {2048, 512}, ReduceKind::Min, {0});
   reduce_case("large", "mean(a,axis=1)", "mean-1024x1024-axis1", {1024, 1024}, ReduceKind::Mean, {1});
   reduce_case("large", "max(a,axis=1)", "max-1024x1024-axis1", {1024, 1024}, ReduceKind::Max, {1});
-  // Keep these few-output reductions in the nightly representative suite:
-  // serializing their elementwise inputs in Default can double GPU time.
-  // Append new cases so all existing workload seeds remain stable.
   add("mse-4194304-all", "reduction", "large", "mean((p-t)*(p-t))", [](auto &r, const auto &) {
     return ReductionPrologueCases::mse(r, 4194304);
   });
@@ -461,19 +441,10 @@ size_t scratch_bytes(const GeneratedKernel &g) {
 }
 bool launched(const StagePlan &s) { return checked_numel(s.value->shape) > 0; }
 bool fused(const StagePlan &s) { return s.compute && s.compute != s.value; }
-// How the report names a schedule. Its schema calls a reduction whose nest
-// has Group axes, a tree on CUDA, "cuda_tree_reduction" and gives the tree in
-// the reduction fields: outputs per block, threads per output and blocks per
-// output.
 struct ReportedSchedule {
   std::string name;
   int output_block, reduction_chunk, reduction_blocks;
 };
-// The tile of a stage whose schedule is what shared_tile writes: Local digits
-// of 16 rows and 16 columns, `edge / 16` lanes above each and shared chunks
-// of `steps`, over rows and columns padded to multiples of `edge`. The report
-// calls it "cuda_matmul" with tile [edge, edge, steps]. All 0 for any other
-// schedule, other blocks of Local axes among them.
 struct RecipeTile {
   int edge = 0, steps = 0;
 };
@@ -530,15 +501,12 @@ std::string index_text(const std::vector<size_t> &values) {
   return result + "]";
 }
 
-// Narrow copy of the test-only force_test_tiles: an explicit legal tile below
-// the measured automatic threshold, for small and batched crossover runs.
 size_t force_tile16(GeneratedKernel &g) {
   size_t forced = 0;
   for (auto &stage : g.plan.stages) {
     const auto &m = stage.compute;
     if (!m || m->op != Op::MATMUL) continue;
     const auto &a = m->src[0]->shape, &b = m->src[1]->shape;
-    // A tile blocks and pads the row and the column axis, so it needs both.
     const char *illegal = a.size() < 2 || b.size() < 2 ? "vector operand"
                           : a.back() == 0 ? "zero K"
                           : checked_numel(m->shape) == 0 ? "empty output"
@@ -557,8 +525,6 @@ size_t force_tile16(GeneratedKernel &g) {
   g.launches = std::move(code.launches);
   return forced;
 }
-// Default plan with every REDUCE stage forced to the scalar schedule. A
-// planner or renderer rejection of one is a contract disagreement, not a skip.
 class ReductionPolicy {
 public:
   static bool prologue(const KernelPlan &plan, const StagePlan &stage) {
@@ -588,8 +554,6 @@ public:
     return forced;
   }
 };
-// Launches must carry exactly the schedules the plan reports, so a tile
-// label cannot survive a silent scalar fallback.
 void launched_stages(Variant &v, const std::string &name) {
   const auto &g = v.g;
   size_t next = 0;
@@ -602,9 +566,6 @@ void launched_stages(Variant &v, const std::string &name) {
       throw std::runtime_error(name + ": launch differs from its stage schedule");
     const auto &s = stage.schedule;
     const uint64_t n = l.output_numel;
-    // A tile: a block of 256 threads per tile of the output, of its rows and
-    // columns padded to whole tiles, with both operand tiles of each chunk in
-    // shared memory.
     const RecipeTile tile = recipe_tile(stage);
     if (tile.edge) {
       const auto &out = stage.value->shape;
@@ -614,13 +575,11 @@ void launched_stages(Variant &v, const std::string &name) {
           l.shared_bytes != 2ull * tile.edge * tile.steps * sizeof(float))
         throw std::runtime_error(name + ": tile launch geometry is not canonical");
     }
-    // One thread per iteration of the stage's nest, an output per lane.
     if (s.kind == ScheduleKind::Scalar && !groups_steps(s) && !block_local(s) &&
         (l.block_x != 256 ||
          l.grid_x != (n / static_cast<uint64_t>(loop_nest(stage).lanes()) + 255) / 256 ||
          l.shared_bytes))
       throw std::runtime_error(name + ": scalar launch geometry is not canonical");
-    // The scalar path in blocks of 32 threads: Local(0, 32) on a reduction.
     if (block_local(s) && !tile.edge &&
         (s.transforms != std::vector<Transform>{{TransformKind::Local, 0, 32}} || !stage.compute ||
          stage.compute->op != Op::REDUCE || l.block_x != 32 || l.grid_x != n / 32 || n % 32 ||
@@ -632,7 +591,6 @@ void launched_stages(Variant &v, const std::string &name) {
          l.grid_x != (n + tree.output_block - 1) / tree.output_block * tree.reduction_blocks ||
          l.shared_bytes))
       throw std::runtime_error(name + ": tree reduction launch geometry is not canonical");
-    // One block per row; a row stage writes full rows or one value per row.
     if (s.kind == ScheduleKind::CudaTreeRow &&
         (l.block_x != uint64_t(s.reduction_chunk) || l.grid_x != n / stage.value->shape.back() ||
          l.shared_bytes))
@@ -686,8 +644,6 @@ void schedule_self_test(std::string_view inject) {
       schedule_list("all") != std::vector<std::string>{"baseline", "default", "tile16"})
     throw std::runtime_error("schedule self-test: schedule groups");
   {
-    // A tile of transformations is recognized by its whole recipe: other
-    // blocks of Local axes, such as 16 rows by 64 columns, are no tile.
     auto t = [](std::vector<int> shape) {
       return std::make_shared<Tensor>(shape, std::vector<float>(checked_numel(shape), 1.0f));
     };
@@ -730,7 +686,6 @@ void schedule_self_test(std::string_view inject) {
       [](const Tensors &t) { return sum(t[0], {1}) + t[1]; },
       [](const Hosts &h) { return host_binary('+', host_reduce(h[0], ReduceKind::Sum, {1}, false), h[1]); }};
   auto composed = matrix("composed", rng, {7, 13}, {13, 11}, 2);
-  // Stage index is the stage whose reason must match.
   const auto expect = [](const NumericCase &c, const std::string &policy, size_t launches,
                          size_t tiled, size_t fused, const std::string &reason, size_t index = 0) {
     auto v = variant(c, policy, true, c.ref(c.inputs));
@@ -745,7 +700,6 @@ void schedule_self_test(std::string_view inject) {
   expect(biased, "default", 1, 0, 1, "below measured");
   expect(biased, "tile16", 1, inject == "schedule" ? 0 : 1, 1, "forced strict 16x16x16");
   expect(vector, "tile16", 1, 0, 0, "tile16 not legal: vector operand");
-  // 33 sums of 70 terms are one warp each, eight to a block.
   auto automatic = expect(suffix, "default", 1, 0, 0, "reassociated tree sum");
   auto scalar256 = expect(suffix, "scalar-reduction", 1, 0, 0, "forced strict 256-thread");
   const auto &t = automatic.g.launches[0];
@@ -757,7 +711,6 @@ void schedule_self_test(std::string_view inject) {
   expect(extrema, "scalar-reduction", 1, 0, 0, "forced strict 256-thread");
   expect(middle, "default", 1, 0, 0, "reassociated tree sum");
   expect(keep, "scalar-reduction", 1, 0, 0, "forced strict 256-thread");
-  // Below 32 terms a sum keeps the scalar path, in 32-thread blocks.
   auto short_rows = reduction("short", rng, {64, 16}, ReduceKind::Sum, {1});
   auto blocks = expect(short_rows, "default", 1, 0, 0, "reduction below tree threshold, in 32-thread blocks");
   if (blocks.reorder || blocks.g.launches[0].block_x != 32 || blocks.g.launches[0].grid_x != 2)
@@ -768,12 +721,10 @@ void schedule_self_test(std::string_view inject) {
   expect(empty_domain, "scalar-reduction", 1, 0, 0, "forced strict 256-thread");
   expect(epilogue, "default", 1, 0, 1, "fused reduction epilogue");
   expect(epilogue, "scalar-reduction", 1, 0, 1, "forced strict 256-thread");
-  // Matmul fusion and partition stay those of the default plan.
   expect(composed, "scalar-reduction", 2, 0, 1, "forced strict 256-thread", 1);
   auto prologue = ReductionPrologueCases::row_product(rng, 1025, 37);
   expect(prologue, "default", 1, 0, 0, "fused reduction prologue");
   expect(prologue, "scalar-reduction", 1, 0, 0, "forced strict 256-thread");
-  // Check the actual representative inventory, not just detached fixture builders.
   auto representative = workloads(Options{});
   for (const auto &name : {"mse-4194304-all", "product-sum-64x65536-axis1"}) {
     auto found = std::find_if(representative.begin(), representative.end(), [&](const auto &c) {
@@ -787,8 +738,6 @@ void schedule_self_test(std::string_view inject) {
     if (c.inputs.size() != 2 || c.inputs[0].shape != shape || c.inputs[1].shape != shape)
       throw std::runtime_error(std::string("schedule self-test: wrong regression input shape ") + name);
     expect(c, "baseline", 2, 0, 0, "baseline scalar");
-    // Default fuses the producer into a tree of 1024 lanes: 4M terms split
-    // over 32 blocks, and each of 64 sums of 65,536 terms takes one block.
     const bool one_output = std::string_view(name) == "mse-4194304-all";
     auto automatic = expect(c, "default", 1, 0, 0, "reassociated tree sum; fused reduction prologue");
     const auto &l = automatic.g.launches.at(0);
@@ -868,8 +817,6 @@ void plan_json(std::ostream &out, const Variant &v, const std::string &source) {
         << ",\"launched\":" << (launched(s) ? "true" : "false")
         << ",\"reason\":" << json_string(s.reason) << '}';
   }
-  // A tile's launch names no operand buffers; the report gives its matmul's,
-  // and 0 for any other launch.
   std::vector<const StagePlan *> launched_stages;
   for (const auto &s : g.plan.stages)
     if (launched(s)) launched_stages.push_back(&s);
@@ -930,7 +877,6 @@ void measure(const Workload &c, const std::vector<Variant> &variants, const Host
     compile.push_back(kernels.back().timings());
   }
   std::vector<float> output(expected.values.size());
-  // Poisoned before every call so one variant cannot pass on another's output.
   auto call = [&](size_t k, const char *phase) {
     std::fill(output.begin(), output.end(), std::numeric_limits<float>::quiet_NaN());
     auto sample = run(kernels[k], output);
@@ -944,7 +890,6 @@ void measure(const Workload &c, const std::vector<Variant> &variants, const Host
     if (diagnostics) starts[k] = AaDiagnostics::stamp();
     first.push_back(call(k, "first"));
   }
-  // Rotating the order pairs each sample index across variants without a fixed position.
   for (size_t i = 0; i < size_t(o.warmups); ++i)
     for (size_t p = 0; p < count; ++p) call((i + p) % count, "warmup");
   std::vector<std::vector<Sample>> samples(count);
@@ -1057,7 +1002,7 @@ size_t verify_corpus(const Options &o, std::ostream *report) {
   std::cerr << '\n';
   return configurations;
 }
-} // namespace
+}
 
 int main(int argc, char **argv) {
   if (argc > 1 && std::string_view(argv[1]) == "--self-test") {
@@ -1286,7 +1231,6 @@ int main(int argc, char **argv) {
           measure(c, variants, expected, reference_ms, reuse, o, late_summary, &late_raw, false, diagnostics.get(), "late");
         diagnostics->event(c.numeric.name, "late", "end");
       }
-      // Batched launches run last so they cannot affect either single-launch position.
       for (const auto &c : cases) {
         if (!TinyDiagnostics::selected(c) || o.mode == "allocate") continue;
         diagnostics->event(c.numeric.name, "after_late", "start");

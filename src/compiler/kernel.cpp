@@ -26,7 +26,6 @@ std::vector<size_t> cpu_stage_outputs(const std::vector<BufferBinding> &bindings
 
 GeneratedKernel generate(const std::shared_ptr<Tensor> &output,
                          const GenerateOptions &options) {
-  // Same rule the renderers enforce; checked first so bad names fail fast.
   validate_kernel_name(options.kernel_name);
   if (options.backend != genType::C && options.backend != genType::LLVM &&
       options.backend != genType::ASM && options.backend != genType::CUDA &&

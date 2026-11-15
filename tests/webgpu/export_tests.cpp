@@ -142,8 +142,6 @@ int main() {
     rejects<std::invalid_argument>([&] { export_webgpu(unbacked, dir); }, "a weight without storage");
     fs::remove_all(dir);
 
-    // A program with state: w is read and updated, m starts at zero, and s
-    // keeps its value, so it has no new value to copy. x is set per run.
     auto w = tensor({3}, {1, 2, 3}), m = zeros({3}), s = tensor({2}, {4, 5}), x = zeros({3});
     auto total = sum(w * x) + sum(m) + sum(s);
     export_webgpu("stateful", total, {{w, w - x * tensor(0.5f)}, {m, m + w}, {s, s}}, dir, {{"x", x}});
@@ -171,8 +169,6 @@ int main() {
           "weights hold the state's current values");
     for (const auto &launch : member(program, "launches").items)
       for (const auto &b : member(launch, "buffers").items) check(b.number < pbuffers.size(), "program launch buffer exists");
-    // A new value that is another tensor, or another state's new value,
-    // gets a copy, so each state's new value has a buffer of its own.
     auto a = tensor({2}, {1, 2}), b = tensor({2}, {3, 4});
     export_webgpu("swapped", sum(a), {{a, b}, {b, a}}, dir);
     const auto swapped = json::parse(read(dir / "swapped.json"));

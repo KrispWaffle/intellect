@@ -37,8 +37,7 @@ struct KernelLaunch {
   StageSchedule schedule;
   std::uint32_t shared_bytes = 0;
   // WGSL: a module with only this stage's entry point and the helpers it
-  // calls. Compiling a pipeline from the whole kernel's module processes
-  // every stage again, which made pipeline creation quadratic.
+  // calls.
   std::string source;
 };
 

@@ -104,7 +104,6 @@ class TorchWorkload:
                        for entry in metadata["inputs"]}
         self.output = None
         if "labels" in self.inputs:
-            # intellect stores exact integer class IDs in float32 tensors.
             self.inputs["labels"] = self.inputs["labels"].long()
         x = self.inputs
         if self.kind == "mlp":
@@ -123,7 +122,6 @@ class TorchWorkload:
                 loss = cross_entropy(logits, labels, reduction="mean")
                 loss.backward()
                 step()
-                # ResidentTrainStep returns the pre-update scalar loss to the host.
                 self.output = loss.item()
         elif self.kind == "matmul":
             a, b, mm = x["a"], x["b"], torch.mm
@@ -196,7 +194,6 @@ class TorchWorkload:
             else:
                 expected = self.output.detach().cpu()
             expected = expected.reshape(actual.shape)
-            # Full outputs and ALL updated parameters, not checksums or just the loss.
             if not self.torch.isfinite(actual).all() or not self.torch.isfinite(expected).all():
                 raise ValueError(f"nonfinite {name}")
             atol = 2e-6 if self.kind == "mlp" and name != "loss" else 2e-4
@@ -293,7 +290,6 @@ class Report:
         if not samples or any(not math.isfinite(x) or x <= 0 for x in samples):
             raise ValueError("latency samples must be finite and positive")
         ordered = sorted(samples)
-        # Nearest-rank spread, as in kernel_analysis; median averages the middle pair.
         return {"median_ms": statistics.median(ordered),
                 "p10_ms": ordered[max(0, math.ceil(len(ordered) * .1) - 1)],
                 "p90_ms": ordered[math.ceil(len(ordered) * .9) - 1]}
@@ -382,7 +378,6 @@ class Comparison:
                     meta["schedule"] != "default" or meta["byte_order"] != "little"):
                 raise ValueError("worker settings do not match requested comparison")
             torch_device = torch.device(f"cuda:{args.device_index}" if device == "cuda" else "cpu")
-            # Enter inference mode once, including tensor allocation, outside all timers.
             with (nullcontext() if case["kind"] == "mlp" else torch.inference_mode()):
                 workload = TorchWorkload(torch, meta, directory, torch_device)
                 for _ in range(args.warmups):
@@ -396,7 +391,6 @@ class Comparison:
                         raise RuntimeError("timing refused after setup/warmup: " + reason)
                 samples = {"intellect": [], "pytorch": []}
                 for sample in range(args.samples):
-                    # One pipe round trip per batch; alternate which engine runs first.
                     for engine in (("intellect", "pytorch") if sample % 2 == 0 else ("pytorch", "intellect")):
                         value = (Comparison.native_batch(worker, args.batch_calls) if engine == "intellect"
                                  else workload.measure(args.batch_calls))
@@ -426,8 +420,6 @@ class Comparison:
                     raise RuntimeError("timing refused: " + reason)
             return Comparison.run_case(args, torch, case, device, directory, report, baseline)
         except Exception as error:
-            # Preserve other cases and the report even for unexpected protocol/runtime errors.
-            # KeyboardInterrupt and SystemExit deliberately propagate.
             return {"case": case["name"], "device": device, "status": "failed",
                     "batch_calls": args.batch_calls, "reason": f"{type(error).__name__}: {error}"}
 

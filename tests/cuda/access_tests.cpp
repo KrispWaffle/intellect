@@ -39,7 +39,6 @@ static void allocations() {
         "absent proof requires distinct allocations");
   validate_scratch_plan(b, std::nullopt, distinct);
   rejects([&] { validate_scratch_plan(b, std::nullopt, p); }, "sharing without proof");
-  // A legal non-first-fit assignment must pass the independent validator.
   auto alternate = p;
   std::swap(alternate.slot_bytes[0], alternate.slot_bytes[1]);
   for (auto &s : alternate.binding_slots) if (s) *s = 1 - *s;
@@ -103,7 +102,6 @@ static void allocations() {
         std::none_of(z.binding_slots.begin(),z.binding_slots.end(),[](auto s) { return s.has_value(); }),
         "verified empty mapping retains all null arguments");
   validate_scratch_plan(zero, proof(empty), z);
-  // Dead but produced buffers still own storage, with lifetime end at production.
   auto dead = a; dead[1].read_buffers = {0}; dead[2].read_buffers = {0};
   auto d = plan_scratch(b, proof(dead));
   check(d.slot_bytes == std::vector<size_t>({64}) && d.binding_slots[1] == 0 &&
@@ -168,13 +166,11 @@ static void verification() {
   fallback = prepare_cuda_access(manual,true);
   check(!fallback->verified_access() && fallback->physical_bytes() == 48,
         "planless scalar remains supported without sharing");
-  // Without a plan to validate them, a launch's lanes are bounded before they size its grid.
   for (int amount : {4, 0, -4}) {
     manual.launches[0].schedule.transforms.assign(32, {TransformKind::Unroll, 0, amount});
     rejects([&] { prepare_cuda_access(manual,true); }, "planless lanes of " + std::to_string(amount));
   }
   {
-    // A split changes no source and no launch, beside a tree's groups too.
     GenerateOptions o{genType::CUDA}; o.schedule = ScheduleMode::Baseline;
     auto tree = generate(sum(tensor({8,100},std::vector<float>(800,1.0f)),{1}),o), split = tree;
     tree.plan.stages.at(0).schedule = tree_reduction_schedule(32);
@@ -195,7 +191,6 @@ static void verification() {
     }
   }
   {
-    // A block-local stage's blocks, threads and shared memory follow its nest.
     GenerateOptions o{genType::CUDA}; o.schedule = ScheduleMode::Baseline;
     auto tile = generate(matmul(tensor({64,40},std::vector<float>(2560,1.0f)),
                                 tensor({40,128},std::vector<float>(5120,1.0f))),o);
@@ -258,8 +253,6 @@ static void verification() {
     rejects([&] { prepare_cuda_access(bad,reuse); }, "launch/binding agreement " + name);
   }
   {
-    // Four stages of four outputs: every launch is one block of the
-    // reduction tile, its 4 outputs padded to the block's 64 threads.
     auto reduction = chain();
     using T = TransformKind;
     check(force_test_schedule(reduction,cuda_reduction_tile()) == 4 && reduction.launches[1].grid_x == 1 &&
@@ -290,7 +283,6 @@ static void verification() {
     }
   }
   {
-    // A sum the scalar path runs in 32-thread blocks: 64 outputs are 2 blocks.
     auto x = std::make_shared<Tensor>(std::vector<int>{64,16},std::vector<float>(1024,1));
     auto blocks = generate(sum(x,{1}), {genType::CUDA});
     check(blocks.launches.size() == 1 && blocks.launches[0].schedule == cuda_thread_blocks() &&
@@ -334,7 +326,6 @@ static void verification() {
   }
   auto a = std::make_shared<Tensor>(std::vector<int>{17,17},std::vector<float>(289,1));
   auto b = std::make_shared<Tensor>(std::vector<int>{17,17},std::vector<float>(289,2));
-  // A 16x16 tile of a 17x17 output: 2 by 2 blocks of its rows and columns padded to 32.
   auto tile = force_test_tiles(generate(matmul(a,b),{genType::CUDA}));
   check(tile.launches.size() == 1 && tile.launches[0].grid_x == 4 && tile.launches[0].block_x == 256 &&
         tile.launches[0].shared_bytes == 2048 && tile.launches[0].output_numel == 289 &&
@@ -349,7 +340,6 @@ static void verification() {
     rejects([&] { prepare_cuda_access(bad,true); },"tiled launch agreement " + std::to_string(mutation));
   }
   {
-    // Padded lanes without blocks: 5 rows by 2 groups of 4 lanes, one block.
     GenerateOptions o{genType::CUDA}; o.schedule = ScheduleMode::Baseline;
     auto lanes = generate(matmul(tensor({5,7},std::vector<float>(35,1.0f)),tensor({7,6},std::vector<float>(42,1.0f))),o);
     lanes.plan.stages.at(0).schedule.transforms = {{TransformKind::Split,0,6},{TransformKind::Pad,1,4},
@@ -366,9 +356,6 @@ static void verification() {
   auto table = std::make_shared<Tensor>(std::vector<int>{300,8},std::vector<float>(2400,1));
   auto ids = std::make_shared<Tensor>(std::vector<int>{7},std::vector<float>{0,299,5,5,-1,2.5f,1});
   auto upstream = std::make_shared<Tensor>(std::vector<int>{7,8},std::vector<float>(56,1));
-  // A gather runs one thread per element; a scatter of rows of 8, including
-  // the gather's table gradient, one warp per table row chunk, eight to a
-  // block, which needs the plan to count them.
   for (const auto &lookup : {gather(table,ids), gradients(sum(gather(table,ids)*upstream),{table})[0],
                              scatter(table,ids,upstream), scatter_add(table,ids,upstream)}) {
     auto k = generate(lookup,{genType::CUDA});
@@ -404,12 +391,10 @@ static void verification() {
     check(prepare_cuda_access(k,true)->verified_access(), "verified slice, pad and concat source");
   }
 
-  // A tile large enough to select reads [K,M] and [N,K] inputs in place.
   auto x = std::make_shared<Tensor>(std::vector<int>{500,520},std::vector<float>(500*520,1));
   auto y = std::make_shared<Tensor>(std::vector<int>{517,500},std::vector<float>(517*500,2));
   GenerateOptions tiled_default{genType::CUDA}; tiled_default.schedule = ScheduleMode::Default;
   auto view = generate(matmul(transpose(x),transpose(y)),tiled_default);
-  // 9 by 9 tiles of 64x64 cover its 520x517 output.
   check(view.launches.size() == 1 && tiled_schedule(view.launches[0].schedule) && view.launches[0].grid_x == 81 &&
         view.launches[0].read_buffers == std::vector<size_t>{0,1}, "tiled view reads its operands in place");
   check(prepare_cuda_access(view,true)->verified_access(), "verified tiled view");

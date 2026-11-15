@@ -78,7 +78,6 @@ class WorkerTests(unittest.TestCase):
         self.directory = Path(temporary.name)
 
     def command(self, case="matmul-7x13x11", directory=None):
-        # Omitting --device also exercises the documented CPU default.
         command = [str(self.exe), "--case", case, "--work-dir", str(directory or self.directory)]
         if self.compiler:
             command.extend(["--compiler", str(self.compiler)])

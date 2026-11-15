@@ -33,9 +33,6 @@ static std::string mismatch(const std::vector<float> &got, const std::vector<flo
   return {};
 }
 
-// Cases whose WebGPU results differ from the host reference for a documented
-// reason (docs/webgpu.md#numerical-behavior), each compared under that
-// reason's condition instead.
 enum class Difference {
   FlushSubnormals, // the reference of the inputs with subnormals flushed to zero
   TrigRange,       // every output except those of first inputs beyond 1e5
@@ -95,9 +92,6 @@ static std::string documented_mismatch(const NumericCase &c, Difference differen
   return mismatch(kept, want, tolerance);
 }
 
-// Puts an output block of two lanes an axis on every matmul and reduction
-// stage that has an even output axis: its outermost and innermost even axes,
-// or the one. Returns how many stages it blocked.
 static size_t force_blocks(GeneratedKernel &g) {
   size_t forced = 0;
   for (auto &stage : g.plan.stages) {
@@ -123,9 +117,6 @@ static size_t force_blocks(GeneratedKernel &g) {
   return forced;
 }
 
-// Each case under Baseline, Default, and Default with an output block forced
-// onto every stage that can take one: the corpus is too small for Default to
-// choose blocks itself.
 static void numeric_corpus(bool report_only) {
   size_t failures = 0, runs = 0, documented = 0, blocked = 0;
   for (const auto &c : numeric_cases()) {
@@ -171,14 +162,9 @@ static void numeric_corpus(bool report_only) {
   std::cerr << "webgpu numeric corpus: " << runs - failures << " of " << runs << " runs pass, "
             << documented << " of them documented differences, " << blocked << " with forced blocks\n";
   if (!report_only) check(failures == 0, "every numeric case matches its host reference");
-  // 108 cases had a stage to block when this was written.
   check(blocked >= 100, "the corpus forces output blocks on its matmuls and reductions");
 }
 
-// Shapes large enough for Default to choose output blocks itself: 8 by 4
-// lanes, the fewer lanes of a small stage, stored re-read inputs, and fused
-// epilogues. Every output keeps the scalar order, so results are within the
-// rounding of a fused multiply-add of the host's: n ulp of the sum of |terms|.
 static void output_blocks() {
   HostRandom rng(90);
   auto host = [&](std::vector<int> shape) { return host_random(rng, std::move(shape)); };
@@ -190,7 +176,7 @@ static void output_blocks() {
   struct Case {
     std::string name;
     TensorPtr out;
-    HostTensor want, bound; // bound: the same expression over |inputs|
+    HostTensor want, bound;
     double terms;
     int lanes_m, lanes_n;
   };
@@ -221,7 +207,6 @@ static void output_blocks() {
                      host_conv2d(magnitude(x), magnitude(w), nullptr, {3, 2, 1}, {3, 2, 1}, 1), 72, 1, 2});
   }
   {
-    // The convolution reads a stored sum, then a stored permute of one.
     auto x = host({2, 8, 64, 64}), y = host({2, 8, 64, 64}), w = host({16, 8, 1, 1});
     const auto sum_xy = host_binary('+', x, y), sum_abs = host_binary('+', magnitude(x), magnitude(y));
     cases.push_back({"1x1 convolution of a sum", nn::conv2d(input(x) + input(y), input(w)),
@@ -246,7 +231,6 @@ static void output_blocks() {
     options.graph->schedule = ScheduleMode::Default;
     auto kernel = Kernel::compile(c.out, options);
     size_t found = 0;
-    // The lanes of each unrolled axis, outermost first.
     std::vector<int> want;
     for (int lanes : {c.lanes_m, c.lanes_n})
       if (lanes != 1) want.push_back(lanes);
@@ -270,7 +254,6 @@ static void output_blocks() {
       check(std::fabs(got[i] - w) <= 1e-6 * c.terms * c.bound.values[i] + 1e-6,
             c.name + " output " + std::to_string(i) + ": " + std::to_string(got[i]) + " vs " + std::to_string(w));
     }
-    // An unwritten output would read as the buffer's zero.
     check(nonzero * 10 > got.size() * 9, c.name + " reference is nonzero where a zero would pass");
   }
 }
@@ -329,10 +312,6 @@ static void trig_range() {
   }
 }
 
-// Workgroup tree reductions: rows not a multiple of the workgroup, NaN and
-// -inf in min/max, fused prologues and epilogues, and several axes. Sums
-// reassociate, so they must land within float32 rounding of the exact sum,
-// and a sum of stored terms must have the bits of its group's fold order.
 static void tree_reductions() {
   HostRandom rng(7);
   using K = ReduceKind;
@@ -350,12 +329,11 @@ static void tree_reductions() {
   for (const auto &c : cases) {
     auto host = host_random(rng, c.shape);
     if (c.kind == K::Max || c.kind == K::Min) {
-      host.values[3] = std::numeric_limits<float>::quiet_NaN();     // row 0 is NaN
+      host.values[3] = std::numeric_limits<float>::quiet_NaN();
       host.values[777 + 5] = -std::numeric_limits<float>::infinity();
     }
     auto x = std::make_shared<Tensor>(host.shape, host.values);
     for (int variant = 0; variant < 2; ++variant) {
-      // Variant 1 fuses a prologue and an epilogue: sqrt(|reduce(x * x)| + 1).
       auto input = variant ? x * x : x;
       auto out = reduce(input, c.kind, c.axes);
       if (variant) out = sqrt(abs(out) + tensor(1.0f));
@@ -370,7 +348,6 @@ static void tree_reductions() {
       if (variant) for (float &v : squared.values) v = v * v;
       auto want = host_reduce(squared, c.kind, c.axes, false);
       const auto got = run_poisoned(kernel, name);
-      // The magnitude bound for a reassociated sum: n ulp of the sum of |terms|.
       auto magnitude = squared;
       for (float &v : magnitude.values) v = std::fabs(v);
       const auto bound = host_reduce(magnitude, K::Sum, c.axes, false);
@@ -388,7 +365,6 @@ static void tree_reductions() {
       }
       // A mean's division may round by an ulp on a GPU, so only sums pin the order.
       if (variant || c.kind != K::Sum) continue;
-      // Every case reduces trailing axes, so an output's terms are one run.
       const size_t count = host.values.size() / got.size();
       const auto partials = static_cast<size_t>(kernel.generated().launches.at(0).schedule.transforms.at(0).amount);
       for (size_t i = 0; i < got.size(); ++i) {
@@ -401,8 +377,6 @@ static void tree_reductions() {
   }
 }
 
-// A run uploads an input only when it may have changed, so every way to
-// change one must reach the next run.
 static void input_updates() {
   auto x = tensor({3}, {1, 2, 3});
   auto w = tensor({3}, {10, 20, 30});
@@ -422,13 +396,12 @@ static void input_updates() {
   expect({-10, -20, -30}, "a rebound tensor");
   other->values()[2] = 2;
   expect({-10, -20, 60}, "a write to the rebound tensor");
-  // An optimizer updates parameters in place without values().
   auto p = tensor({3}, {1, 2, 3});
   auto doubled = Kernel::compile(p * tensor(2.0f), Device::webgpu());
   check(run_poisoned(doubled, "parameter before a step") == std::vector<float>{2, 4, 6}, "parameter before a step");
   nn::SGD sgd({p}, 0.25f);
   auto step = sgd.compile(sum(p * p));
-  step(); // p -= 0.25 * 2p
+  step();
   check(run_poisoned(doubled, "parameter after a step") == std::vector<float>{1, 2, 3}, "parameter after a step");
   std::vector<float> span{1, 1, 1};
   kernel.bind_input(xi, std::span<const float>(span));
@@ -439,11 +412,6 @@ static void input_updates() {
   expect({50, 40, 90}, "the retained input after reset");
 }
 
-// A resident function keeps its write_back tensors on the device. Calls read
-// and write only that copy, so a NaN poisoned into the host copy reaches no
-// call; download_state() and upload_state() are the only transfers. Values
-// are small integers and halves, exact in any order of summation, and x
-// changes every call, so a stale result or state cannot match.
 static void resident_function() {
   auto w = tensor({3}, {1, 2, 3}), m = tensor({3}, {0, 0, 0});
   FunctionOptions options = Device::webgpu();
@@ -491,10 +459,6 @@ static void resident_function() {
   check(w->values()[0] == ws[0] && m->values()[0] == ms[0], "the uploaded state was updated");
 }
 
-// A program keeps inputs, results and new state in buffers of their own and
-// lets other values share buffers whose lifetimes do not overlap. a is read
-// again after several stages, so recycling its buffer early changes the
-// result. Compared with the same resident program in C.
 static void resident_program_storage() {
   std::vector<float> xs(16 * 16);
   for (size_t i = 0; i < xs.size(); ++i) xs[i] = static_cast<float>((i * 7) % 11) / 8.0f - 0.5f;
@@ -525,8 +489,6 @@ static void resident_program_storage() {
   check(error.empty(), "resident WebGPU program against C: " + error);
 }
 
-// A resident WebGPU program uploads a captured tensor again only after its
-// version changes, so a model's weights cross to the device once.
 static void resident_uploads() {
   auto p = tensor({2}, {1, 2}), n = tensor({1}, {0});
   FunctionOptions options = Device::webgpu();

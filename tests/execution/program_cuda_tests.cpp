@@ -80,7 +80,7 @@ void resident(bool graphs) {
   check(calls(probe.counters(), DriverCall::HtoD) == 0, "constructor uploads nothing");
   rejects<std::logic_error>([&] { e.run(); }, "uninitialized program inputs");
   rejects<std::logic_error>([&] { read(e, t.weights, 3); }, "uninitialized external download");
-  e.commit(); // A failed run cannot arm the state swap.
+  e.commit();
   e.upload(t.weights, t.w->values());
   rejects<std::logic_error>([&] { e.run(); }, "every external input must be uploaded");
   std::vector<float> w{1, 2, 3}, x{4, 5, 6};
@@ -151,8 +151,6 @@ void recovery(bool graphs) {
   const auto first_upload = e.timings().upload_ms;
   e.upload(t.inputs, t.x->values());
   check(e.timings().upload_ms > first_upload, "multiple input uploads accumulate timing");
-  // Fail a later direct launch or a later captured launch, after earlier work
-  // was queued/captured. The old state stays valid and the stream is recovered.
   {
     ScopedDriverProbe probe;
     probe.fail_on(FaultPoint::Launch, 2);
@@ -205,7 +203,7 @@ void batched_uploads(bool graphs) {
   check(calls(after, DriverCall::HtoD) - calls(before, DriverCall::HtoD) == 1 &&
         calls(after, DriverCall::StreamSync) - calls(before, DriverCall::StreamSync) == 1,
         "only changed input uploads");
-  changed[0] = 99; // the upload owns its snapshot after returning
+  changed[0] = 99;
   e.run();
   equal_bits(read(e, t.loss, 1), std::vector<float>{194}, "batch snapshots caller storage");
   e.commit();
@@ -263,7 +261,6 @@ void resident_upload_counts(bool graphs) {
   ScopedDriverProbe probe;
   session();
   auto before = probe.counters();
-  // x, target, two bias-correction scalars, and the runtime learning rate.
   check(calls(before, DriverCall::HtoD) == 5 && before.htod_bytes == 28 &&
         calls(before, DriverCall::StreamSync) == 2 &&
         calls(before, DriverCall::DtoH) == 1 && before.dtoh_bytes == 4,
@@ -301,9 +298,6 @@ void resident_upload_counts(bool graphs) {
         "Adam caches the changed learning rate on the next step");
 }
 
-// A 512 KiB batch is above every platform's direct-copy limit, so a changed
-// batch uploads from its pinned snapshot. Zeros outside three elements keep
-// both losses exact in any reduction order.
 void resident_large_batch(bool graphs) {
   constexpr size_t n = 131072;
   auto w = zeros({static_cast<int>(n)}), reference_w = zeros({static_cast<int>(n)});
@@ -317,7 +311,6 @@ void resident_large_batch(bool graphs) {
   options.cuda.graphs = graphs;
   auto session = nn::compile_resident(optimizer, sum(residual * residual), options);
   ScopedDriverProbe probe;
-  // Returns the resident step's HtoD calls and bytes, excluding the reference.
   auto step = [&](const std::string &what) {
     const auto before = probe.counters();
     const float actual = session();
@@ -384,12 +377,6 @@ void scheduled_reductions(bool graphs) {
   std::vector<std::shared_ptr<Tensor>> roots{
       output, loss, gradient, log(sum(x, {1}, true)),
       max(x, {1}) + tensor(0.125f), sum(large) + tensor(0.25f)};
-  // The program and each root's own kernel may fold a sum as different trees.
-  // x and large hold multiples of 1/32 and 1/8 that add without rounding, so
-  // only the loss and the gradient depend on the order: the loss adds 33 * 65
-  // positive squares and each gradient element 33 positive products, and two
-  // orders of n positive terms round within 2 n u of the sum apart, u = 2^-24.
-  // 8 u cover the scaling that follows a moved sum.
   const double unit = 0x1p-24;
   const double moved[] = {0, (2 * 33 * 65 + 8) * unit, (2 * 33 + 8) * unit, 0, 0, 0};
   std::vector<Kernel> reference;
@@ -552,8 +539,6 @@ void adam_transaction(bool graphs) {
   const auto checkpoint = snapshot(recipe);
   {
     ScopedDriverProbe probe;
-    // Direct mode has already queued earlier updates. Graph mode is capturing
-    // parity one for the first time. Both failures occur after Adam prepare.
     probe.fail_on(FaultPoint::Launch, session.info().stages - 1);
     rejects<std::runtime_error>([&] { session(); }, "late Adam program launch failure");
     check(probe.counters().injected_failures == 1, "late Adam launch fault reached");
@@ -566,8 +551,6 @@ void adam_transaction(bool graphs) {
   const auto second_checkpoint = snapshot(recipe);
   {
     ScopedDriverProbe probe;
-    // No DtoH fault hook exists. Completion failure prevents the scalar loss
-    // readback and commit, and explicitly exercises prepare/rollback once more.
     probe.fail_on(FaultPoint::ExecutionSync);
     rejects<std::runtime_error>([&] { session(); }, "Adam completion failure before loss readback");
     check(probe.counters().injected_failures == 1, "Adam completion fault reached");
@@ -578,9 +561,6 @@ void adam_transaction(bool graphs) {
   caller.preserved("Adam transaction recovery");
 }
 
-// #51: a jit() call that fails at any point changes no output and no
-// write_back tensor, and a resident one keeps the state it had. The faults
-// hit a launch after earlier work was queued and the download.
 void function_write_back(bool graphs) {
   for (bool resident : {false, true}) {
     const std::string mode = std::string(resident ? "resident" : "host") +
@@ -595,7 +575,6 @@ void function_write_back(bool graphs) {
       return {sum(y * y), w - tensor(0.25f) * y};
     }, options);
     std::vector<float> state{1, 2, 3};
-    // The loss and the new state, from state, in the program's order.
     auto reference = [&] {
       float loss = 0;
       std::vector<float> next(3);
@@ -608,8 +587,6 @@ void function_write_back(bool graphs) {
       }
       return std::pair{loss, next};
     };
-    // The host tensor holds the state, or for a resident function the last
-    // download.
     auto host = [&] {
       if (resident) step.download_state();
       return std::vector<float>(w->values().begin(), w->values().end());
@@ -637,8 +614,6 @@ void function_write_back(bool graphs) {
     succeeds("first call");
     fails(FaultPoint::Launch, graphs ? 1 : 2, "launch failure");
     succeeds("retry after a launch failure");
-    // The host call downloads the loss, then w: failing the second copy must
-    // not leave the first written.
     fails(FaultPoint::ProgramDownload, resident ? 1 : 2, "download failure");
     x->values()[1] = -2;
     succeeds("retry after a download failure");
@@ -666,8 +641,6 @@ void context_owned_host_cleanup() {
     CudaJitOptions options; options.context = context;
     {
       auto module = cuda_detail::ProgramAccess::compile_stage(t.plan.stages.front().kernel, options);
-      // Exercise the private release primitive without fabricating pending GPU
-      // work. A real failed shared-stream drain invokes this for every module.
       cuda_detail::ProgramAccess::abandon(module);
       cuda_detail::ProgramAccess::abandon(module);
     }

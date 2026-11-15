@@ -24,7 +24,6 @@ def save_history(results, history, repository, run_id, attempt, commit, ref):
         raise ValueError("invalid run identity")
     if not re.fullmatch(r"[0-9a-f]{40}", commit):
         raise ValueError("invalid source commit")
-    # A report exists only after both captures have passed validation.
     summary = (results / "summary.md").read_text(encoding="utf-8")
     machine = read_json(results / "machine.json")
     config = read_json(results / "cpu/results/config.json")
@@ -72,7 +71,6 @@ def main():
     parser.add_argument("--history", type=Path, required=True, help="new checkout directory")
     args = parser.parse_args()
     repository = os.environ["GITHUB_REPOSITORY"]
-    # Authentication is supplied through Git's environment config, never the URL or argv.
     environment = os.environ.copy()
     auth = base64.b64encode(("x-access-token:" + os.environ["GITHUB_TOKEN"]).encode()).decode()
     environment.update(GIT_CONFIG_COUNT="1", GIT_CONFIG_KEY_0="http.https://github.com/.extraheader",
@@ -99,7 +97,6 @@ def main():
     git("config", "user.email", "41898282+github-actions[bot]@users.noreply.github.com")
     git("add", "README.md", "runs.json", "runs")
     git("commit", "-m", f"Record benchmark run {os.environ['GITHUB_RUN_ID']} attempt {os.environ['GITHUB_RUN_ATTEMPT']}")
-    # A concurrent writer fails normally instead of replacing their history.
     git("push", "origin", f"HEAD:refs/heads/{BRANCH}")
     url = f"https://github.com/{repository}/tree/{BRANCH}"
     with open(os.environ["GITHUB_STEP_SUMMARY"], "a", encoding="utf-8") as stream:

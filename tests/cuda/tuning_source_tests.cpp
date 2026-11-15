@@ -10,14 +10,10 @@
 #include <string_view>
 #include <vector>
 
-// The reduction tile of a stage with at most 64 outputs, written out: one
-// block of 64 threads over the outputs padded to 64, and chunks of 32 terms.
 static StageSchedule reduction_tile_of_one_block() {
   return {ScheduleKind::Scalar, 0,
           {{TransformKind::Pad,0,64},{TransformKind::Local,0,64},{TransformKind::Share,1,32}}};
 }
-// Tuning must keep whatever reduction schedule the plan holds: the reduction
-// tile, and the scalar path with the stage's `outputs` in one block.
 static std::vector<StageSchedule> reduction_layouts(int outputs) {
   return {reduction_tile_of_one_block(), {ScheduleKind::Scalar, 0, {{TransformKind::Local,0,outputs}}}};
 }
@@ -101,8 +97,6 @@ static void verification() {
         "requested fallback keeps its schedule-policy reason");
   for (const auto *c : {&tile, &scalar})
     check(c->generated.plan.stages[1].reason == original[1].reason, "untouched stage reason preserved");
-  // A candidate is planned under the requested kernel's mode: a search of it
-  // must know whether its sums may be reordered.
   for (auto mode : {ScheduleMode::Baseline, ScheduleMode::Default}) {
     auto requested = fused;
     requested.schedule = mode;
@@ -122,7 +116,6 @@ static void verification() {
   tiled.plan.stages[0].schedule = shared_tile(tiled.plan.stages[0], 1); render(tiled);
   auto back = prepare_cuda_access(tiled, CudaAccessRequest{false,true})->candidate(CudaTuneCandidate::Scalar,"s",false);
   check(back.generated.plan.stages[0].reason == "tuning candidate scalar", "unfused scalar candidate reason");
-  // A tile requested as transformations is the tiled candidate as it is; the scalar one drops it.
   auto recipe = kernel(matmul(input({64,40}),input({40,64})));
   recipe.plan.stages[0].schedule = shared_tile(recipe.plan.stages[0],4); render(recipe);
   auto rp = prepare_cuda_access(recipe, CudaAccessRequest{false,true});
@@ -185,7 +178,6 @@ static void frozen() {
 }
 static void legality() {
   struct Shapes { std::vector<int> a,b; bool eligible; };
-  // A tile needs at least 2 rows and 2 columns.
   for (const auto &v : {Shapes{{1,1},{1,1},false}, {{2,5},{5,2},true}, {{1,5},{5,7},false},
        {{3,5},{5,1},false}, {{4,1,5},{5,7},false}, {{3,5},{5,7},true},
        {{2,3,5},{5,7},true}, {{3,5},{4,5,7},true},
@@ -401,7 +393,6 @@ static void admission() {
   auto key_large = kernel(v);
   p = prepare_cuda_access(key_large,CudaAccessRequest{true,true});
   check(p->verified_access() && !p->tuning_eligible(), "key admission precedes frozen retention and preserves scratch verification");
-  // Source-only metadata permits this large shape without a large host allocation.
   for (auto &b : g.bindings) { b.shape = {4096,4096}; b.numel = 4096*4096; b.byte_size = b.numel*4; }
   for (auto &spec : g.plan.buffer_specs) { spec.shape = {4096,4096}; spec.source->shape = spec.shape; }
   render(g);

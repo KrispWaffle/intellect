@@ -1,6 +1,3 @@
-// Checks how the viewer maps `intellect profile` rows to kernels and ranks
-// them for the profiler's Hotspots view, without a browser.
-// Usage: node test_viewer_profile.cjs [viewer.html]
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const path = require('node:path');
@@ -13,9 +10,9 @@ function section(from, to) {
   assert(start >= 0 && end > start, `viewer contains ${from}`);
   return html.slice(start, end);
 }
-const code = section('// ---------------------------------------------------------------- trace',
-                     '// ---------------------------------------------------------------- state') +
-  section('// One kind\'s rows, slowest first', 'function renderHotspots') +
+const code = section('let T = null;',
+                     'const S = {') +
+  section('function rankedProfile(', 'function renderHotspots') +
   '\n({ prepare, rankedProfile })';
 const context = vm.createContext({ shapeText: shape => '[' + (shape || []).join(',') + ']' });
 const { prepare, rankedProfile } = vm.runInContext(code, context);

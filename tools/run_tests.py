@@ -27,8 +27,6 @@ EXE = ".exe" if os.name == "nt" else ""
 MATH_LIBRARY = [] if os.name == "nt" else ["-lm"]
 MARKER = ".intellect-test-artifacts"
 READY = ".intellect-tests-ready"
-# The unit group writes each driver's number of checks here, so a driver that
-# skips cases fails instead of reporting fewer passes.
 CHECKS = "driver-checks.txt"
 MARKER_TEXT = "created by tools/run_tests.py\n"
 PROTECTED = ("src", "tools", "tests", ".git", "cmake", "docs")
@@ -55,7 +53,6 @@ def run(args, cwd=ROOT, quiet=False):
     except OSError as e:
         raise Failure(f"cannot run {args[0]}: {e}")
     if r.returncode != 0:
-        # The full command was already printed unless quiet.
         command = show(args) if quiet else Path(args[0]).name
         raise Failure(f"{command} exited with code {r.returncode}\n" + r.stdout + r.stderr)
     return r
@@ -100,8 +97,6 @@ def undeclared_calls(name, text):
         declared = set(re.findall(r"^(?:declare|define)\b[^@\n]*@([\w.$]+)\(", text, re.M))
     elif name.endswith(".c"):
         used = set(re.findall(r"\b([A-Za-z_]\w*)\s*\(", text)) - C_STATEMENTS
-        # Generated C indents every body line, so column 0 holds only
-        # prototypes and the kernel's own definition.
         declared = set(re.findall(r"^[A-Za-z_][^(\n]*?\b([A-Za-z_]\w*)\s*\(", text, re.M))
     else:
         return set()
@@ -157,8 +152,6 @@ def run_group(report, group, cc, flags, sources, workdir):
                     run([cc, *flags, "-O2", driver, combined, *MATH_LIBRARY, "-o", exe.name],
                         cwd=workdir)]
     except (Failure, OSError) as e:
-        # LLVM IR has no line markers, so its errors cite the joined file.
-        # Keep it for that diagnosis; CI uploads it with the kernels.
         kept = f"\njoined source kept in {scratch}" if scratch else ""
         report.add(group, "FAIL", str(e) + kept)
         return
@@ -368,8 +361,6 @@ def cli_tests(report, cli, scratch, cc, target, clang=None):
         passed.append("--output file content")
     else:
         failed.append("--output file content: missing or wrong")
-    # tools/neuron_driver.c passes (x, w, b, out); prove that is the order the
-    # generator reported before relying on it.
     bindings = [l.split() for l in r.stderr.splitlines() if l.startswith("arg")]
     order = [(b[1], b[2]) for b in bindings]
     expected = [("input", "x"), ("input", "w"), ("input", "b"), ("output", "out")]
@@ -382,8 +373,6 @@ def cli_tests(report, cli, scratch, cc, target, clang=None):
     driver = ROOT / "tools" / "neuron_driver.c"
     builds = [("c", out_c)]
     skipped = []
-    # The CLI's native ABI is the generator host's; the driver needs the C
-    # compiler's, so ask for that one explicitly.
     abi, why_not = native_asm_abi(target)
     if abi:
         native_asm = scratch / "neuron.s"

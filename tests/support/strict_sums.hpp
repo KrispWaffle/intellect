@@ -3,11 +3,6 @@
 
 #include "compiler/kernel_internal.hpp"
 
-// g with every grouped sum or mean on the scalar schedule. The partition, the
-// fusion and every other schedule stay, so the result of a plan without a row
-// group must match Baseline bit for bit. A tree row group has no strict
-// schedule and keeps its own: a plan that holds one still reassociates, and
-// its caller compares by tolerance. changed counts the stages put back.
 inline GeneratedKernel strict_sums(const GeneratedKernel &g, size_t *changed = nullptr) {
   KernelPlan plan = g.plan;
   size_t count = 0;

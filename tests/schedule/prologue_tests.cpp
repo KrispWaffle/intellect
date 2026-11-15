@@ -50,7 +50,6 @@ class PrologueTests {
     return plan_stages(root, backend, mode);
   }
 
-  // The Baseline kernel with every prologue operand stored by its own stage.
   static GeneratedKernel unfused_kernel(const TensorPtr &root, genType backend, bool optimize) {
     const auto go = options(backend, ScheduleMode::Baseline, optimize);
     return kernel_detail::render_plan(unfused(generate(root, go).plan, backend), go);
@@ -61,17 +60,11 @@ class PrologueTests {
                        [&](const auto &buffer) { return buffer.source == value; });
   }
 
-  // exact = false admits a sum added in another order. The cases compared
-  // that way add at most 65 terms of magnitude up to 2, which two orders
-  // round within 2 n u = 7.7e-6 of the magnitudes' sum apart; 3e-5 leaves a
-  // factor of 4 for the norms and softmaxes that divide by such a sum.
   static void same(const std::vector<float> &actual, const std::vector<float> &expected,
                    const std::string &name, bool exact = true, bool nan_bits = false) {
     check(actual.size() == expected.size(), name + " size");
     for (size_t i = 0; i < actual.size(); ++i) {
       const bool bits = std::bit_cast<uint32_t>(actual[i]) == std::bit_cast<uint32_t>(expected[i]);
-      // docs/operations.md excludes arithmetic NaN payloads/signs from exact
-      // comparisons. Min/max order cases additionally require the selected bits.
       const bool nan = !nan_bits && std::isnan(actual[i]) && std::isnan(expected[i]);
       check(bits || nan || (!exact && std::isfinite(actual[i]) && std::isfinite(expected[i]) &&
                            std::fabs(actual[i] - expected[i]) <= 3e-5f * (1 + std::fabs(expected[i]))),
@@ -123,8 +116,6 @@ class PrologueTests {
       {"reshape_prologue", sum(reshape(x * x, {5, 39}), {1})},
       {"permute_prologue", sum(transpose(x * x), {1})},
     };
-    // NaNs straddle lane/chunk boundaries. First NaN wins; the last equal value
-    // wins finite ties, including opposite zero signs. Negation is the prologue.
     std::vector<float> special(6 * 65, 0.0f);
     special[64] = -0.0f;
     std::fill_n(special.begin() + 65, 65, -0.0f);
@@ -145,10 +136,7 @@ class PrologueTests {
     return result;
   }
 
-  // A 3x3 convolution of x [N, C, H, W] with padding 1, as one sum over
-  // (C, kH, kW) of a window view of the padded input times w [OC, C, 3, 3].
   static TensorPtr window_sum(const TensorPtr &x, const TensorPtr &w) {
-    // Axis a of length L becomes [3, L - 2]: element (i, o) reads t[i + o].
     auto unfold = [](TensorPtr t, int a) {
       const int length = t->shape[a];
       auto one = t->shape, copies = t->shape, flat = t->shape, rows = t->shape;
@@ -167,7 +155,6 @@ class PrologueTests {
                {2, 3, 5});
   }
 
-  // nn::conv2d, and the same convolution as a window sum.
   static std::vector<Case> convolutions() {
     auto x = input({2, 3, 6, 6}), w = input({4, 3, 3, 3}), b = input({4});
     return {{"conv2d", nn::conv2d(x, w, b, 1, 1)},
@@ -176,7 +163,6 @@ class PrologueTests {
 
 public:
   static void structure() {
-    // Short suffix reductions fuse their producers regardless of output count.
     auto x = input({1025, 65}), bias = input({65});
     const Tensors roots{sum(x * x, {1}), sum(exp(x - bias), {1}),
       sum(expand(input({1025, 1}), {1025, 65}) * bias, {1}),
@@ -205,7 +191,6 @@ public:
             auto fused = plan(c.root, backend, mode, optimize);
             check(fused.stages.size() < stored.stages.size(), c.name + " stage budget");
             check(scratch_bytes(fused) < scratch_bytes(stored), c.name + " scratch budget");
-            // On CUDA a row group also evaluates its reductions' producers in place.
           check(std::any_of(fused.stages.begin(), fused.stages.end(), [&](const auto &stage) {
                     return stage.schedule.kind == ScheduleKind::CudaTreeRow ||
                            (stage.compute && stage.compute->op == Op::REDUCE &&
@@ -215,9 +200,6 @@ public:
         }
       }
 
-    // The CUDA reduction tile copies its operand from a buffer, so it takes
-    // no fused producer. The lanes of a C or LLVM output block evaluate one
-    // per term.
     for (auto backend : {genType::C, genType::LLVM, genType::CUDA}) {
       const auto schedules = backend == genType::CUDA
           ? std::vector<TestSchedule>{cuda_reduction_tile()}
@@ -238,8 +220,6 @@ public:
     for (auto backend : {genType::C, genType::CUDA}) {
       ComputationGraph graph;
       auto producer = x * x;
-      // A flat sum: a keepdims row sum and its consumer would form a CUDA
-      // row group, which evaluates the producer in place.
       auto shared = graph.lower(reshape(sum(producer, {1}), {1025, 1}) + producer);
       auto plan = plan_stages(shared, backend, ScheduleMode::Default);
       check(materialized(plan, graph.lower(producer)), "multiple-consumer producer stays materialized");
@@ -283,9 +263,6 @@ public:
     unstored_product_plans();
   }
 
-  // The ResNet layer's window sum multiplies [64, 512, 512, 3, 28, 3, 28],
-  // 1.18e11 products, past INT_MAX. No plan stores them. Each first stores the
-  // padded input, which the sum reads once per kernel tap and output channel.
   static void unstored_product_plans() {
     auto y = window_sum(input({64, 512, 28, 28}), input({512, 512, 3, 3}));
     for (auto backend : {genType::C, genType::CUDA})
@@ -297,9 +274,6 @@ public:
       }
   }
 
-  // With x = w = 1/8, an output of a batch-2 ResNet window sum adds 3.7e9
-  // products in all: 72 inside, 48 on an edge and 32 at a corner, exactly. The
-  // slice reads a [3, 65536, 65536] product whose outer stride is 2^32.
   static void unstored_product_runs(const JitOptions &cc, const JitOptions &clang) {
     auto conv = window_sum(full({2, 512, 28, 28}, 0.125f), full({512, 512, 3, 3}, 0.125f));
     std::vector<float> conv_expected(2 * 512 * 28 * 28);
@@ -331,8 +305,6 @@ public:
     }
   }
 
-  // The padded input has 384 elements and the output 288. The products of
-  // both have 7776.
   static void convolution_plans() {
     for (const auto &c : convolutions())
       for (auto backend : {genType::C, genType::LLVM, genType::ASM, genType::CUDA}) {
@@ -347,7 +319,6 @@ public:
   }
 
   static void permute_policy() {
-    // 2,048 sums over the leading axis, and sums of 16 terms, keep the scalar path.
     auto spread = input({2048, 64}), adjacent = input({16, 2048});
     auto copied = generate(sum(transpose(spread * spread), {0}), options(genType::CUDA, ScheduleMode::Default));
     check(copied.plan.stages.size() == 2 && !groups_steps(copied.plan.stages.back().schedule) &&
@@ -358,7 +329,6 @@ public:
           "untiled CUDA reduction fuses a permute that keeps neighboring outputs adjacent");
     auto narrow = input({256, 16384});
     auto columns = sum(transpose(narrow * narrow), {0});
-    // Baseline stores long producers anyway, so 64 terms isolate its permute rule.
     auto tall = input({8192, 64}), wide = input({64, 8192});
     auto baseline = options(genType::CUDA, ScheduleMode::Baseline);
     check(generate(sum(transpose(tall * tall), {0}), baseline).plan.stages.size() == 2,
@@ -376,9 +346,6 @@ public:
   static void cost_policy() {
     auto p = input({64, 65536}), target = input({64, 65536});
     auto difference = p - target;
-    // Both inputs contain 4M elements, but only one or 64 CUDA threads would
-    // evaluate their producers in Baseline's sequential reductions. A tree's
-    // lanes evaluate them in parallel.
     for (const auto &root : {mean(difference * difference), sum(p * target, {1})})
       for (bool optimize : {false, true}) {
         auto baseline = generate(root, options(genType::CUDA, ScheduleMode::Baseline, optimize));
@@ -391,7 +358,6 @@ public:
               !materialized(selected.plan, selected.plan.stages.front().compute->src[0]),
               "Default fuses large few-output tree reductions");
       }
-    // One-output producers, short or over nonadjacent axes, fuse into a tree too.
     auto nonadjacent = input({3, 1, 4099});
     for (const auto &root : {mean((input({100}) - input({100})) * input({100})),
                              sum(nonadjacent * nonadjacent, {0, 2}, true)}) {
@@ -421,7 +387,6 @@ public:
         check(selected.plan.stages.size() == 1 && !materialized(selected.plan, stage.compute->src[0]) &&
               stage.compute != stage.value,
               "Default fuses every sum's producer, retaining the epilogue");
-        // Over the leading axis these sums have more outputs than a tree takes.
         check(stage.schedule == (axis == 1 ? tree_reduction_schedule(32) : StageSchedule{}) &&
               selected.launches.back().block_x == 256,
               "trailing sums are trees and a fused scalar sum keeps 256-thread blocks");
@@ -438,7 +403,6 @@ public:
         check(baseline.plan.stages.size() == (keep ? 2u : 1u),
               "Baseline stores long producers of contiguous runs with at most 4096 outputs");
       }
-    // The CUDA sources of these fused draws compile to an infinite loop; see draws_random.
     auto rows = input({6, 39});
     for (const auto &draw : {stateless_uniform(tensor({1}, {3.0f}), {6, 39}, 5), nn::dropout(rows, 0.5f)})
       for (auto kind : {ReduceKind::Sum, ReduceKind::Min})
@@ -509,7 +473,6 @@ public:
         for (auto mode : {ScheduleMode::Baseline, ScheduleMode::Default}) {
           auto kernel = JitKernel::compile(c.root, options(backend, mode, optimize), compiler);
           const auto &stages = kernel.generated().plan.stages;
-          // Split sums reassociate, as CUDA tree sums do.
           const bool split = std::any_of(stages.begin(), stages.end(), [](const auto &stage) {
             return loop_nest(stage).partials() > 1;
           });
@@ -520,7 +483,6 @@ public:
         }
       }
     }
-    // Exact inventory: a case that stops splitting its sums fails here.
     check(splits == backends * 28, "native kernels with split sums: " + std::to_string(splits));
     unstored_product_runs(cc, clang);
   }
@@ -548,17 +510,11 @@ public:
                                   host_scalar(0.25f));
       const auto name = "fusion boundary " + std::to_string(c.outputs) + "/" +
                         std::to_string(c.terms) + "/axis" + std::to_string(c.axis);
-      // Baseline stores the producer of a sum over trailing axes of at least
-      // 256 terms and at most 4,096 outputs and fuses it elsewhere; the
-      // reduction and its epilogue are a stage each.
       auto strict = CudaJitKernel::compile(root, options(genType::CUDA, ScheduleMode::Baseline));
       check(strict.generated().plan.stages.size() == (c.keep ? 3u : 2u),
             name + " Baseline producer and reduction launches");
       auto baseline = strict.run();
       same(baseline, expected.values, name + " Baseline host reference");
-      // Default fuses every producer: over the trailing axis into a 32-lane
-      // tree, and over the leading one, past 1,024 outputs, into the scalar
-      // path, which keeps Baseline's order.
       auto kernel = CudaJitKernel::compile(root, options(genType::CUDA, ScheduleMode::Default));
       const bool tree = c.axis == 1;
       check(kernel.generated().plan.stages.size() == 1 &&
@@ -567,9 +523,6 @@ public:
             name + " Default fuses the producer");
       auto first = kernel.run();
       if (tree) {
-        // Two orders of n terms x + x round within 2 n u of the sum of their
-        // magnitudes apart, u = 2^-24; a mean divides that by n. 4 ulp cover
-        // the division and the + 0.25 on the moved sum.
         auto magnitude = host_binary('+', values, values);
         for (float &v : magnitude.values) v = std::fabs(v);
         const auto total = host_reduce(magnitude, ReduceKind::Sum, axes, true);
@@ -603,8 +556,6 @@ public:
                           (optimize ? " optimized" : " unoptimized");
         same(run_cuda_poisoned(kernel, name), reference, name,
              mode == ScheduleMode::Baseline || c.exact_fast, c.nan_bits);
-        // Without a row group, a plan's sums go back on the scalar schedule
-        // and it keeps the unfused kernel's bits.
         const auto &stages = kernel.generated().plan.stages;
         if (std::none_of(stages.begin(), stages.end(), [](const StagePlan &stage) {
               return stage.schedule.kind == ScheduleKind::CudaTreeRow;
@@ -613,9 +564,6 @@ public:
                reference, name + " strict sums", true, c.nan_bits);
       }
     }
-    // Exercise the prologue inside one-warp, multi-warp and split tree loops.
-    // Repeated split launches prove that completion counters are rearmed.
-    // Trees reject empty outputs and domains; every other reduction must force.
     const std::set<std::string> unforced{"empty_output", "empty_sum", "empty_mean"};
     for (const auto &c : edge_cases()) {
       if (c.root->op != Op::REDUCE || c.name == "sum_nan") continue;
@@ -635,7 +583,6 @@ public:
       }
     }
     auto large = input({4, 65536});
-    // Squared dyadic values keep this long sum exact under either association.
     auto large_sum = sum(large * large, {1});
     auto generated = generate(large_sum, options(genType::CUDA, ScheduleMode::Default));
     check(generated.plan.stages.size() == 1 && cuda_tree(generated.plan.stages[0].schedule).value_or(CudaTree{}).blocks > 1,
@@ -649,7 +596,7 @@ public:
     return 0;
   }
 };
-} // namespace
+}
 
 int main(int argc, char **argv) {
   try {

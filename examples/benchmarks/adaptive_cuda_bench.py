@@ -43,7 +43,6 @@ class AdaptiveConfig:
         profile = data.get("smoke", {})
         if not isinstance(profile, dict) or set(profile) - (AdaptiveConfig.FIELDS - {"smoke", "description", "provenance"}):
             raise ValueError("invalid or unknown smoke configuration fields")
-        # Validate both profiles, including an unused smoke profile, before any launch.
         base = {key: value for key, value in data.items() if key not in ("description", "smoke")}
         AdaptiveConfig.validate(base)
         smoke_config = {**base, **profile}
@@ -106,7 +105,6 @@ class Artifacts:
 
     @staticmethod
     def read(directory, case, schedule, modes, config, seed, device):
-        # Keep the existing checks for every raw sample, median, plan, and source.
         Artifacts.validator().validate(directory)
         metadata = json.loads((directory / "config.json").read_text(encoding="utf-8"))
         expected = {"warmups": config["warmups"], "samples": config["samples"],
@@ -125,7 +123,6 @@ class Artifacts:
                    for row in rows for metric in ("gpu_ms", "wall_ms")}
         if any(not math.isfinite(value) or value <= 0 for value in medians.values()):
             raise ValueError("process medians must be finite and positive")
-        # Compare inputs/reference semantics across arms, while allowing plans to differ.
         workload = metadata["cases"][0]
         identity = {key: workload[key] for key in ("name", "kind", "expression", "seed", "inputs", "output", "reference")}
         return medians, identity
@@ -296,13 +293,8 @@ class AdaptiveRunner:
                     reason = "case_time_cap"
                     break
                 except Exception as error:
-                    # Malformed artifacts can raise exceptions such as IndexError
-                    # inside the existing validator. Preserve all later case rows.
-                    # KeyboardInterrupt and SystemExit deliberately propagate.
                     reason, failure = f"{type(error).__name__}: {error}", True
                     break
-                # A repetition contributes exactly one checked median per arm/metric.
-                # Incomplete pairs never enter the statistical sample.
                 for arm in pair:
                     for key in keys:
                         samples[arm][key].append(pair[arm][key])
@@ -326,8 +318,6 @@ class AdaptiveRunner:
                     result["metrics"][key] = decision
                 result["looks"].append(look)
                 statuses = [entry["status"] for entry in result["metrics"].values()]
-                # A demonstrated regression resolves the case immediately. An improvement
-                # in one metric still needs the others checked for a regression.
                 pending = set(keys) - set(suppressed) - {
                     key for key, entry in result["metrics"].items() if entry.get("status") in AdaptiveRunner.DECIDED}
                 if not calibration and ("slower" in statuses or not pending):
@@ -448,8 +438,6 @@ class AdaptiveRunner:
         if args.write_config:
             from benchmark_calibration import Calibration
             recommendation = Calibration.recommend(report)
-            # Validate the exact emitted config before publishing it. Loading it
-            # later starts a new run; this pilot is never confirmatory evidence.
             adaptive = {key: value for key, value in recommendation.items() if key not in ("description", "smoke")}
             AdaptiveConfig.validate(adaptive)
             with args.write_config.open("x", encoding="utf-8") as stream:
@@ -457,7 +445,6 @@ class AdaptiveRunner:
                 stream.write("\n")
         print(args.output_dir / "report.md")
         statuses = {case["status"] for case in report["results"]}
-        # Uncertainty is a non-success exit, distinct from a detected regression/failure.
         return 1 if statuses & {"failed", "slower"} else 2 if "unresolvable" in statuses else 0
 
 

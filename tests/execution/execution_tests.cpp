@@ -44,7 +44,6 @@ namespace {
 template<class F> std::string config_error(F f, const std::string &what) {
   return rejects_exactly<std::invalid_argument>(f, what, "execution:");
 }
-// generate and executor failures must reach the caller unchanged.
 template<class F, class G> void same_failure(F direct, G wrapped, const std::string &what) {
   auto capture = [&](auto f) {
     try { f(); } catch (const std::exception &e) {
@@ -146,7 +145,6 @@ void descriptors() {
         graph.x86_abi == go.x86_abi && graph.schedule == go.schedule, "graph defaults match generate");
 }
 
-// Omitted native options compile with the configured compiler below current_path().
 void defaults() {
   auto a = tensor({3}, {1, 2, 3});
   auto graph = a + tensor(2.0f);
@@ -211,7 +209,6 @@ void dispatch() {
       k.run_into(out);
       equal_bits(out, expected, name(backend) + " run_into");
     }
-    // The kept module directory records what the native executor actually compiled.
     const char *extension = backend == Backend::C ? "kernel.c" : backend == Backend::LLVM ? "kernel.ll" : "kernel.s";
     check(entries(o.native.work_root) == 1 && kept_sources(o.native.work_root) == std::set<std::string>{extension},
           name(backend) + " native artifact " + extension);
@@ -286,7 +283,6 @@ void graph_options() {
                "null expression");
 }
 
-// Every rejection must name the wrapper before a compiler or runtime is consulted.
 void invalid() {
   auto a = tensor({3}, {1, 2, 3});
   auto graph = a + tensor(2.0f);
@@ -375,7 +371,6 @@ void invalid() {
     artifact(c_kernel, guarded({}, static_cast<Backend>(raw)), "unknown asserted backend");
   }
 
-  // Inactive settings left at, or explicitly assigned, their defaults are harmless.
   auto defaults = native(Backend::C);
   defaults.cuda.reuse_device_buffers = true;
   defaults.cuda.reuse_scratch = false;
@@ -400,7 +395,6 @@ void artifacts() {
     same_generated(k.generated(), custom, "custom name preserved");
     equal_bits(k.run(), {3, 4, 5}, "custom name run");
   }
-  // A changed valid source must execute as supplied: no regeneration from the plan.
   auto mutant = custom;
   mutant.source = "void " + mutant.kernel_name +
                   "(float *a, float *out) { for(int i=0;i<3;++i) out[i]=a[i]-2.0f; }";
@@ -438,7 +432,6 @@ void artifacts() {
   rejects_exactly<std::invalid_argument>([&] { Kernel::compile(foreign, for_generated(Backend::ASM)); },
                                  "foreign ASM artifact", "jit:");
 
-  // A forced CPU block or lane schedule must survive, rather than the Baseline the wrapper would generate.
   std::vector<Backend> blocked{Backend::C};
   if (!config.clang.empty()) blocked.push_back(Backend::LLVM);
   std::vector<NumericCase> fixtures;
@@ -449,7 +442,6 @@ void artifacts() {
   check(fixtures.size() == 2, "forced schedule fixtures found");
   for (const auto &c : fixtures) {
     const bool lanes = c.name.starts_with("lanes_");
-    // Default gives the 13x37x11 matmul 4 lanes, so force a block of 8.
     const int width = lanes ? 4 : 8;
     for (auto backend : blocked) {
       auto inputs = host_inputs(c);
@@ -622,7 +614,6 @@ void cuda_source_only() {
   check(g.backend == Backend::CUDA && g.source.find("__global__") != std::string::npos && !g.launches.empty(),
         "CUDA generation stays source-only");
 #if !INTELLECT_ENABLE_CUDA
-  // No native fallback: the default native work root would appear below current_path().
   auto jit_dir = fs::current_path() / ".intellect-jit";
   auto before = entries(jit_dir);
   auto disabled = [&](auto f, const std::string &what) {
@@ -668,7 +659,6 @@ int main(int argc, char **argv) {
     config.root = fs::absolute(config.root);
     fs::remove_all(config.root);
     fs::create_directories(config.root / "cwd");
-    // Omitted native options write below current_path(); keep that inside the build tree.
     original = fs::current_path();
     fs::current_path(config.root / "cwd");
     descriptors();

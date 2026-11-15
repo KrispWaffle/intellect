@@ -35,8 +35,6 @@ public:
         NvrtcCache::identity("kernel source", options, 12, 9, "build-a"),
         NvrtcCache::identity("kernel source", options, 12, 8, "build-b")}) {
       check(other != key && !NvrtcCache::load(directory, other), "compile identity change misses");
-      // Simulate a filename collision: a complete record for the wrong key
-      // must never be returned, regardless of the index hash.
       std::filesystem::copy_file(NvrtcCache::path(directory, key), NvrtcCache::path(directory, other),
                                  std::filesystem::copy_options::overwrite_existing);
       check(!NvrtcCache::load(directory, other), "full identity rejects an index collision");

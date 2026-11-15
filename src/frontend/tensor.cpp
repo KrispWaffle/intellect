@@ -13,13 +13,10 @@
 #include <numeric>
 #include <sstream>
 #include <utility>
-// Atomic so threads may build tensors, as with one nn::Generator each.
 static std::atomic<int> ids = 0;
 
 static std::int64_t count_within(const std::vector<int> &shape, std::int64_t limit,
                                  const char *limit_name) {
-  // Bounding the product of max(dim, 1) keeps every stride in range too,
-  // even when a zero dimension makes the element count 0.
   std::int64_t bound = 1, numel = 1;
   for (int d : shape) {
     if (d < 0)
@@ -130,7 +127,6 @@ std::vector<int> reduction_shape(const std::vector<int> &shape,
 int reduction_size(const std::vector<int> &shape,
                    const std::vector<int> &axes) {
   check_normalized_axes(shape, axes);
-  // element_count bounds the product of the dimensions, so this cannot wrap.
   std::int64_t size = 1;
   for (int axis : axes)
     size *= shape[axis];
@@ -387,8 +383,6 @@ Tensor::~Tensor() {
   while (!pending.empty()) {
     std::shared_ptr<Tensor> t = std::move(pending.back());
     pending.pop_back();
-    // Last owner: take its sources so its destructor has nothing to recurse
-    // into. Shared Tensors are left to their remaining owners.
     if (t.use_count() == 1) {
       for (auto &s : t->src)
         pending.push_back(std::move(s));
@@ -529,7 +523,6 @@ std::shared_ptr<Tensor> scatter_add(const std::shared_ptr<Tensor> &table,
                                     const std::shared_ptr<Tensor> &values, int axis) {
   return scatter_node(Op::SCATTER_ADD, table, ids, values, axis);
 }
-// A vector shaped to broadcast along axis of a rank-`rank` tensor.
 static std::shared_ptr<Tensor> along(const std::shared_ptr<Tensor> &vector,
                                      int axis, size_t rank) {
   std::vector<int> shape(rank - static_cast<size_t>(axis), 1);
@@ -548,8 +541,6 @@ static std::shared_ptr<Tensor> arg_extreme(const std::shared_ptr<Tensor> &a,
                                 std::to_string(axis) + " of shape " +
                                 shape_to_str(a->shape) +
                                 " must hold 1 to 2^24 elements");
-  // A row holding NaN has a NaN extreme, which equals nothing, so its hits are
-  // its NaNs.
   auto extreme = reduce(a, kind, std::vector<int>{axis}, true);
   auto hit = where(equal(a, a), equal(a, extreme), tensor(1.0f));
   auto first = where(hit, along(arange(n), axis, a->shape.size()),
@@ -569,8 +560,6 @@ std::shared_ptr<Tensor> cumsum(const std::shared_ptr<Tensor> &a, int axis) {
     throw std::invalid_argument("cumsum: input is null");
   axis = normalize_axes(a->shape, std::vector<int>{axis})[0];
   const int n = a->shape[axis];
-  // out[..., i, ...] sums the copies x[..., j, ...] along a new axis j after
-  // axis i. Terms with j > i become -0, and x + (-0) is x for every x.
   std::vector<int> copies = a->shape;
   copies.insert(copies.begin() + axis, n);
   std::vector<int> one_copy = copies;
@@ -581,7 +570,6 @@ std::shared_ptr<Tensor> cumsum(const std::shared_ptr<Tensor> &a, int axis) {
   auto terms = where(later, tensor(-0.0f), expand(reshape(a, one_copy), copies));
   return sum(terms, {axis + 1});
 }
-// x * -1 is exact negation.
 std::shared_ptr<Tensor> operator-(const std::shared_ptr<Tensor> &a) {
   return a * tensor(-1.0f);
 }
@@ -754,8 +742,6 @@ std::shared_ptr<Tensor> slice(const std::shared_ptr<Tensor> &a, int axis,
   auto res = make_node(Op::SLICE, {a}, std::move(out));
   res->starts.assign(shape.size(), 0);
   res->steps.assign(shape.size(), 1);
-  // Equal windows build equal nodes: an empty axis starts at 0, and an axis
-  // with at most one element steps by 1.
   res->starts[d] = count ? static_cast<int>(first) : 0;
   res->steps[d] = count > 1 ? step : 1;
   return res;

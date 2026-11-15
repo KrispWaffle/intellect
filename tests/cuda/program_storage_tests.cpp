@@ -13,9 +13,6 @@ size_t total_bytes(const cuda_detail::ProgramStoragePlan &storage) {
   return std::accumulate(storage.slot_bytes.begin(), storage.slot_bytes.end(), size_t{0});
 }
 
-// Independently compare every pair of closed live intervals, including state
-// and caller-visible values that must survive between runs. This also checks
-// branches and differing capacities without depending on the allocator policy.
 void valid_storage(const ProgramPlan &program,
                    const cuda_detail::ProgramStoragePlan &storage,
                    const Swaps &swaps = {}) {
@@ -76,8 +73,6 @@ void long_chain() {
   check(std::count(storage.readable.begin(), storage.readable.end(), false) >= 12,
         "expired chain intermediates no longer retain readback storage");
 
-  // Pin an early intermediate as a next-state value even though it is not a
-  // declared result. Both parity allocations must survive all later stages.
   ValueId before = no_value, after = no_value;
   for (ValueId id = 0; id < program.values.size(); ++id) {
     if (program.values[id].input == input) before = id;
@@ -120,7 +115,7 @@ void empty_values() {
   check(none.value_slots.empty() && none.slot_bytes.empty() && none.readable.empty(),
         "empty program needs no storage");
 }
-} // namespace
+}
 
 int main() {
   try {

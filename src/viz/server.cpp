@@ -1,7 +1,3 @@
-// Minimal HTTP/1.0 for the viz page: the loopback server for one trace, the
-// relay that keeps runs on disk under codes for other machines to open, and
-// the client that uploads a trace to a relay. Kept apart so windows.h stays
-// out of the other sources.
 #include "viz/server.hpp"
 #include "support/json.hpp"
 #include "support/sha256.hpp"
@@ -134,11 +130,10 @@ void respond(socket_t client, std::string_view status, std::string_view type,
 
 struct Request {
   std::string method, path, query;
-  std::string data; // the header, then any body bytes read with it
+  std::string data;
   size_t body_at = 0;
 };
 
-// Reads the request line and headers, up to 64 KiB.
 bool read_head(socket_t client, Request &request) {
   char buffer[4096];
   size_t end;
@@ -164,7 +159,6 @@ bool read_head(socket_t client, Request &request) {
   return true;
 }
 
-// The value of a header, matching its name in any case; empty if absent.
 std::string header(const Request &request, std::string_view name) {
   std::string_view head(request.data.data(), request.body_at);
   size_t at = head.find("\r\n");
@@ -187,8 +181,6 @@ std::string header(const Request &request, std::string_view name) {
   return {};
 }
 
-// Binds host at port, or the next free one of the following tries - 1 (port 0
-// lets the system pick), and listens. Returns the port bound.
 int listen_on(socket_t server, const std::string &host, int port, int tries) {
   if (port < 0 || port > 65535)
     throw std::runtime_error("viz: port " + std::to_string(port) + " is out of range");
@@ -227,7 +219,6 @@ int listen_on(socket_t server, const std::string &host, int port, int tries) {
   return bound;
 }
 
-// A listening socket closed when it goes out of scope.
 struct Listener {
   socket_t socket;
   Listener() : socket(::socket(AF_INET, SOCK_STREAM, IPPROTO_TCP)) {
@@ -255,7 +246,6 @@ void handle(socket_t client, const std::string &page, const std::string &json) {
     respond(client, "404 Not Found", "text/plain", "not found\n", head);
 }
 
-// The URL is built from a number, so it is safe to hand to the shell.
 void open_url(const std::string &url) {
 #ifdef _WIN32
   std::string command = "start \"\" \"" + url + "\"";
@@ -268,15 +258,10 @@ void open_url(const std::string &url) {
     std::cerr << "viz: could not open a browser; visit " << url << "\n";
 }
 
-// ---- The relay ----
-
-// Codes skip 0, 1, I, L and O, which read alike.
 constexpr std::string_view code_alphabet = "23456789ABCDEFGHJKMNPQRSTUVWXYZ";
 constexpr size_t code_length = 8;
 constexpr int relay_connections = 64;
 
-// Canonical XXXX-XXXX for a typed code in any case, with or without spaces
-// and dashes; empty if it cannot be one.
 std::string canonical_code(std::string_view text) {
   std::string code;
   for (char c : text) {
@@ -293,7 +278,6 @@ std::string canonical_code(std::string_view text) {
   return code;
 }
 
-// At most bytes of text, cut between UTF-8 characters.
 std::string utf8_prefix(std::string text, size_t bytes) {
   if (text.size() <= bytes)
     return text;
@@ -303,13 +287,11 @@ std::string utf8_prefix(std::string text, size_t bytes) {
   return text;
 }
 
-// The same, with an ellipsis where text was cut.
 std::string clip(std::string text, size_t bytes) {
   const bool cut = text.size() > bytes;
   return utf8_prefix(std::move(text), bytes) + (cut ? "\xE2\x80\xA6" : "");
 }
 
-// A run's name as typed: one line of at most 80 bytes.
 std::string clean_name(std::string text) {
   for (char &c : text)
     if (static_cast<unsigned char>(c) < 0x20 || c == 0x7F)
@@ -325,13 +307,11 @@ struct Entry {
   std::string title, backend;
 };
 
-// What the uploader says its trace holds. The relay shows it as text and
-// does not check it against the trace.
 struct Summary {
   bool known = false;
   size_t kernels = 0, events = 0, roots = 0, seconds = 0;
   std::string program, command, commit, branch, device;
-  std::string bad; // what first held a value that was not finite, if anything did
+  std::string bad;
   bool finished = false;
   std::vector<Entry> entries;
 };
@@ -382,66 +362,43 @@ Summary parse_summary(const std::string &text) try {
   return {};
 }
 
-// How long a live run may go without a chunk before it counts as stopped.
-// Senders add an empty chunk at least every 10 seconds.
 std::string duration_text(size_t seconds);
 
-// A message for the URL a relay was started with --notify: what happened to
-// a run. The title is one line; the body says more.
 struct Notice {
   std::string title, body;
 };
-// Defined with the client below, whose POST it uses.
 void post_notice(const std::string &url, const Notice &notice);
 
-// Stored times are on the wall clock, so they mean the same after a restart.
 long long unix_now() {
   return std::chrono::duration_cast<std::chrono::seconds>(
              std::chrono::system_clock::now().time_since_epoch())
       .count();
 }
 
-// A run as the relay's index holds it: what meta.json stores, and where each
-// chunk of its trace ends in its chunks file. A live run takes more chunks
-// from whoever holds its token, until that sender says it is done.
 struct Run {
   std::string code, token;
-  // Where each chunk the relay holds ends in the chunks file. The first of
-  // them is chunk number `first`: a checkpoint takes the place of every
-  // chunk before it, and later chunks keep their numbers.
   std::vector<std::uint64_t> ends;
   std::uint64_t first = 0;
   bool done = true;
-  long long created = 0, updated = 0; // unix seconds; updated is the last chunk's
+  long long created = 0, updated = 0;
   std::string peer;
-  std::string said; // the summary as the uploader sent it
+  std::string said;
   Summary summary;
   std::string name;
   bool pinned = false;
-  // When this relay last heard from the run's sender. Not stored, so a run
-  // that was live when the relay stopped is stopped until its program adds
-  // to it again.
   std::optional<std::chrono::steady_clock::time_point> heard;
-  // What a notice already said of this run, so it is said once.
   bool told_done = false, told_bad = false, told_stopped = false;
 
   std::uint64_t bytes() const { return ends.empty() ? 0 : ends.back(); }
-  // "stopped" is a live run whose sender went quiet without ending it, as
-  // after a crash.
   const char *state(std::chrono::steady_clock::time_point now, std::chrono::seconds quiet) const {
     return done ? "done" : heard && now - *heard < quiet ? "live" : "stopped";
   }
 };
 
-// A chunks file is a run's chunks in the order they arrived, each a JSON
-// object with '<' escaped, written as a record: its length in decimal, a
-// newline, the chunk, a newline. Only ever appended to, so a crash can damage
-// no more than the last record.
 std::uint64_t record_size(std::uint64_t chunk) {
   return std::to_string(chunk).size() + 1 + chunk + 1;
 }
 
-// Where each complete record of a chunks file ends.
 std::vector<std::uint64_t> record_ends(const fs::path &path) {
   std::vector<std::uint64_t> ends;
   std::error_code failed;
@@ -462,7 +419,6 @@ std::vector<std::uint64_t> record_ends(const fs::path &path) {
     const auto parsed = std::from_chars(text.data(), text.data() + newline, length);
     if (parsed.ec != std::errc{} || parsed.ptr != text.data() + newline || length > size)
       break;
-    // The record's last byte, which a record cut short does not have.
     const std::uint64_t end = at + newline + 1 + length + 1;
     file.clear();
     file.seekg(static_cast<std::streamoff>(end - 1));
@@ -482,8 +438,6 @@ std::string read_file(const fs::path &path) {
   return text;
 }
 
-// Keeps DIR/lock held until the process ends. Two relays on one directory
-// would each drop and truncate what the other is writing.
 void lock_directory(const fs::path &root) {
   const fs::path path = root / "lock";
 #ifdef _WIN32
@@ -501,28 +455,19 @@ void lock_directory(const fs::path &root) {
 
 enum class Appended { Ok, Unknown, Forbidden, Finished, OutOfOrder, TooLarge, Pinned };
 
-// The runs under root: runs/CODE/meta.json and runs/CODE/chunks. The index
-// holds every run's metadata in upload order, so the oldest go first when
-// space runs out; chunks are read from disk when a viewer asks. A list, so
-// dropping one run leaves references to the others valid. One mutex covers
-// the index and the files, so a run is never read while it is removed.
 struct Store {
   std::mutex mutex;
   fs::path root;
   std::list<Run> runs;
-  std::uint64_t bytes = 0; // of every run's chunks file
+  std::uint64_t bytes = 0;
   std::uint64_t max_bytes = 0;
-  int keep_days = 0;  // a run goes this long after its last chunk; 0 keeps it
-  bool listed = true; // the page at / shows every run and manages them
-  // How long a live run may go without a chunk before it counts as stopped.
-  // Senders add an empty chunk at least every 10 seconds.
+  int keep_days = 0;
+  bool listed = true;
   std::chrono::seconds quiet{30};
-  // Where notices go, and those waiting to be sent. Empty for none.
   std::string notify;
   std::vector<Notice> notices;
   std::mt19937_64 random{std::random_device{}()};
 
-  // A notice about run: what happened and, below it, the run's command line.
   static Notice notice_of(const Run &run, std::string_view what, const std::string &more) {
     const std::string name = !run.name.empty()              ? run.name
                              : !run.summary.program.empty() ? run.summary.program
@@ -536,9 +481,6 @@ struct Store {
                                   (run.summary.command.empty() ? "" : "\n" + run.summary.command)};
   }
 
-  // Queues what there is to say of run that no notice said yet: that it holds
-  // a value that is not finite, or that it finished. A run of under ten
-  // seconds finishes without a notice; those are not waited for.
   void announce(Run &run) {
     if (notify.empty())
       return;
@@ -554,8 +496,6 @@ struct Store {
     }
   }
 
-  // The notices waiting, with one for each live run that just went quiet for
-  // longer than `quiet` without finishing, as after a crash.
   std::vector<Notice> take_notices() {
     std::lock_guard lock(mutex);
     const auto now = std::chrono::steady_clock::now();
@@ -571,11 +511,8 @@ struct Store {
 
   fs::path directory(const Run &run) const { return root / "runs" / run.code; }
 
-  // Reads every run under root, cutting a record a crash left incomplete off
-  // the end of its chunks file so that the next one lands after a whole one.
   void load() {
     if (fs::create_directories(root / "runs")) {
-      // Runs hold generated source, and live runs their tokens.
       std::error_code ignored;
       fs::permissions(root / "runs", fs::perms::owner_all, ignored);
     }
@@ -612,7 +549,6 @@ struct Store {
         run.summary = parse_summary(run.said);
         run.name = text("name");
         run.pinned = flag("pinned");
-        // What a run had come to before this relay started is not news.
         run.told_done = run.done;
         run.told_bad = !run.summary.bad.empty();
         const fs::path chunks = entry.path() / "chunks";
@@ -633,8 +569,6 @@ struct Store {
     expire();
   }
 
-  // Written whole under another name and renamed over the old file, so a
-  // crash leaves one or the other.
   void write_meta(const Run &run) const {
     const fs::path path = directory(run) / "meta.json", partial = directory(run) / "meta.json.new";
     {
@@ -652,14 +586,12 @@ struct Store {
     fs::rename(partial, path);
   }
 
-  // Appends chunk to the run's file as its next record.
   void write_chunk(Run &run, const std::string &chunk) {
     const fs::path path = directory(run) / "chunks";
     std::ofstream file(path, std::ios::binary | std::ios::app);
     file << chunk.size() << '\n' << chunk << '\n';
     file.flush();
     if (!file) {
-      // Part of a record would put every later one out of place.
       file.close();
       std::error_code ignored;
       fs::resize_file(path, run.bytes(), ignored);
@@ -670,9 +602,6 @@ struct Store {
     bytes += size;
   }
 
-  // Makes chunk the run's only one: a checkpoint, which holds the whole trace
-  // and so replaces every chunk before it. Written beside the old file and
-  // renamed over it, so a crash leaves one or the other.
   void write_checkpoint(Run &run, const std::string &chunk, std::uint64_t number) {
     const fs::path path = directory(run) / "chunks", partial = directory(run) / "chunks.new";
     {
@@ -707,9 +636,6 @@ struct Store {
       it = !it->pinned && it->updated < oldest ? drop(it) : std::next(it);
   }
 
-  // Drops the oldest runs until extra more bytes fit. Pinned runs and keep,
-  // the run being added to, stay, so nothing is dropped unless that is enough.
-  // freed is how much of keep the new bytes replace.
   Appended make_room(std::uint64_t extra, const Run *keep, std::uint64_t freed = 0) {
     std::uint64_t pinned = 0;
     for (const Run &run : runs)
@@ -730,16 +656,12 @@ struct Store {
     return nullptr;
   }
 
-  // What a viewer needs of a run from chunk `first` on: its state and those
-  // chunks, as JSON. False if the relay has no such run.
   bool chunks_json(const std::string &code, size_t first, std::string &out) {
     std::lock_guard lock(mutex);
     expire();
     const Run *run = locate(code);
     if (!run)
       return false;
-    // A viewer that asks from before a checkpoint gets the checkpoint, which
-    // tells it to drop what it has. "next" is the number to ask from next.
     first = first > run->first ? static_cast<size_t>(first - run->first) : 0;
     out = "{\"state\":\"";
     out += run->state(std::chrono::steady_clock::now(), quiet);
@@ -767,7 +689,6 @@ struct Store {
     return true;
   }
 
-  // Pinned runs first, then the rest, each newest first.
   std::vector<Run> list() {
     std::lock_guard lock(mutex);
     expire();
@@ -776,8 +697,6 @@ struct Store {
     return out;
   }
 
-  // Stores a new run with its first chunk and gives it its code, and its
-  // token if it is live.
   Appended add(Run &run, const std::string &chunk) {
     std::lock_guard lock(mutex);
     expire();
@@ -815,10 +734,6 @@ struct Store {
     return Appended::Ok;
   }
 
-  // Adds chunk number seq (null for none, which only shows the sender is
-  // alive) to a live run. A chunk the run already holds is accepted again
-  // without being stored, so a sender may repeat one whose answer it lost.
-  // A checkpoint replaces the chunks before it.
   Appended append(const std::string &code, const std::string &token, std::uint64_t seq,
                   const std::string *chunk, const std::string &said, bool done, bool checkpoint) {
     std::lock_guard lock(mutex);
@@ -857,8 +772,6 @@ struct Store {
     return Appended::Ok;
   }
 
-  // What the relay's page does to a run: "pin", "unpin", "name" (to name,
-  // or to nothing) or "delete". False if the relay has no such run.
   bool manage(const std::string &code, std::string_view action, const std::string &name) {
     std::lock_guard lock(mutex);
     expire();
@@ -918,10 +831,6 @@ std::string age_text(long long seconds) {
   return std::to_string(minutes / (24 * 60)) + " d ago";
 }
 
-// One run in the list: a link to its viewer, what it holds, what the page
-// can do to it, and a link to each of its first kernels. Links are relative,
-// so a path prefix still works.
-// "42 s", "3 min 5 s" or "2 h 10 min".
 std::string duration_text(size_t seconds) {
   if (seconds == 0)
     return "under 1 s";
@@ -967,8 +876,6 @@ std::string run_row(const Run &run, std::chrono::steady_clock::time_point now, l
   row += "<button type=\"button\" data-do=\"compare\">Compare</button>"
          "<button type=\"button\" data-do=\"rename\">Rename</button>"
          "<button type=\"button\" data-do=\"delete\">Delete</button></span></div>\n";
-  // What tells this run from another of the same program: its command line,
-  // the commit it ran from and its device.
   std::string detail = summary.command.empty() ? "" : "<code>" + html_escape(summary.command) + "</code>";
   auto more = [&detail](const std::string &text) {
     if (!text.empty())
@@ -995,12 +902,9 @@ std::string run_row(const Run &run, std::chrono::steady_clock::time_point now, l
              " more</span>";
     row += "</div>\n";
   }
-  // Shown by the page's script when a line of the row is cut.
   return row + "<button type=\"button\" class=\"expand\" data-do=\"more\" hidden>Show more</button></li>\n";
 }
 
-// The start of the relay's own pages, in the viewer's colors and header. The
-// name links to the list of runs, which root leads to from this page.
 std::string page_top(std::string_view root) {
   std::string page = R"(<!doctype html>
 <html lang="en"><head><meta charset="utf-8">
@@ -1164,9 +1068,6 @@ input.key { font-size: 15px; letter-spacing: .1em; text-transform: none; }
   return page;
 }
 
-// What a browser without the relay's key gets in place of any page. The form
-// posts to login at the relay's root, which root leads to, and next is the
-// page to open afterwards, relative to that root.
 std::string login_page(std::string_view root, std::string_view next, std::string_view message) {
   std::string page = page_top(root);
   page += "<main class=\"alone\"><div class=\"card\">\n<h1>Enter the relay's key</h1>\n"
@@ -1185,8 +1086,6 @@ std::string login_page(std::string_view root, std::string_view next, std::string
   return page;
 }
 
-// The relay's page: a box for a code and, when the relay lists them, every
-// stored run.
 std::string landing_page(Store &store, std::string_view message) {
   std::string page = page_top({});
   page += store.listed ? "<main>" : "<main class=\"alone\">";
@@ -1230,11 +1129,6 @@ std::string landing_page(Store &store, std::string_view message) {
       page += run_row(run, now, clock, store.quiet);
     page += "</ul>\n";
   }
-  // The list is fetched again rather than the page reloaded, which would
-  // clear a code being typed. A row being renamed or asked about holds the
-  // list still, and the keyboard's place survives a new list. Every request
-  // is relative, so the page works behind a path prefix. X-Viz-Action is
-  // what a form on another site cannot send.
   page += R"(</section></main>
 <script>
 const relay = document.getElementById('relay');
@@ -1409,7 +1303,6 @@ document.addEventListener('click', async event => {
   return page;
 }
 
-// The query value of key, with '+' and %XX decoded.
 std::string query_value(std::string_view query, std::string_view key) {
   while (!query.empty()) {
     std::string_view pair = query.substr(0, query.find('&'));
@@ -1434,7 +1327,6 @@ std::string query_value(std::string_view query, std::string_view key) {
   return {};
 }
 
-// The length a POST states for its body, if it states one.
 std::optional<size_t> body_length(const Request &request) {
   std::string length = header(request, "Content-Length");
   if (length.empty() || length.find_first_not_of("0123456789") != std::string::npos ||
@@ -1457,8 +1349,6 @@ void refuse(socket_t client, const Request &request, std::string_view status,
     left -= std::min(left, static_cast<size_t>(got));
 }
 
-// Reads a POST's body of at most max_bytes into body. Answers the sender and
-// returns false when it has no length or is too large, which too_large says.
 bool read_body(socket_t client, const Request &request, std::uint64_t max_bytes,
                std::string_view too_large, std::string &body) {
   std::optional<size_t> length = body_length(request);
@@ -1496,7 +1386,6 @@ std::string escaped_chunk(const std::string &json) {
   return safe;
 }
 
-// Why a run that needs more room than the relay can free is refused.
 std::string_view no_room(Appended result) {
   return result == Appended::Pinned
              ? "pinned runs leave no room for this one (--max-mb); unpin or delete a run on the "
@@ -1504,19 +1393,14 @@ std::string_view no_room(Appended result) {
              : "the run is larger than this relay keeps (--max-mb)\n";
 }
 
-// The relay's key, and the cookie of a browser that logged in with it. The
-// cookie is a hash of the key, so the relay keeps no list of sessions: a
-// restart ends none, and a new key ends them all.
 struct Access {
-  std::string key; // empty for a relay open to anyone who can reach it
+  std::string key;
   std::string session;
   explicit Access(std::string secret)
       : key(std::move(secret)),
         session(key.empty() ? "" : sha256::text("intellect relay session\n" + key)) {}
 };
 
-// Whether a is b, in a time that does not tell how much of it is right. The
-// hashes hide the lengths too.
 bool same_secret(std::string_view a, std::string_view b) {
   const std::string left = sha256::text(a), right = sha256::text(b);
   unsigned char differ = 0;
@@ -1538,9 +1422,6 @@ std::string cookie_value(const Request &request, std::string_view name) {
   return {};
 }
 
-// Where a login goes on to: next if it is a page of this relay, relative to
-// the relay's root, and otherwise the list. Not anything that could name
-// another site or start a header of its own.
 std::string local_target(const std::string &next) {
   bool local = !next.empty() && next.front() != '/' && next.find("//") == std::string::npos &&
                next.find("..") == std::string::npos && next.find(':') == std::string::npos &&
@@ -1550,16 +1431,11 @@ std::string local_target(const std::string &next) {
   return local ? next : ".";
 }
 
-// A guess at the key costs a second, and the relay's log shows it.
 void wrong_key(const std::string &peer) {
   std::cerr << "relay: wrong key from " << peer << std::endl;
   std::this_thread::sleep_for(std::chrono::seconds(1));
 }
 
-// For a relay with a key: whether the request may go on. A program's upload
-// carries the key itself; a browser carries the cookie that logging in with
-// the key set. Everything else is answered here: the login, and a request
-// with neither, which gets the login page if it asked for a page.
 bool admit(socket_t client, const Request &request, const Access &access, bool upload,
            const std::string &peer) {
   const bool head = request.method == "HEAD";
@@ -1600,8 +1476,6 @@ bool admit(socket_t client, const Request &request, const Access &access, bool u
     refuse(client, request, "401 Unauthorized", "log in on the relay's page first\n");
     return false;
   }
-  // The login form posts to the relay's root, which is as many levels up as
-  // this path is deep, and comes back to this path.
   std::string root;
   for (size_t i = 1; i < request.path.size(); i++)
     if (request.path[i] == '/')
@@ -1713,7 +1587,6 @@ void handle_relay(socket_t client, Store &store, const Access &access, const std
   } else if (request.path == "/" || request.path == "/index.html") {
     respond(client, "200 OK", html, landing_page(store, {}), head);
   } else if (request.path == "/compare") {
-    // The viewer of run a, which then asks for run b's chunks to compare.
     std::string a = canonical_code(query_value(request.query, "a"));
     std::string b = canonical_code(query_value(request.query, "b"));
     std::string json, unused;
@@ -1733,8 +1606,6 @@ void handle_relay(socket_t client, Store &store, const Access &access, const std
     else
       respond(client, "303 See Other", "text/plain", "", head, "Location: " + code + "\r\n");
   } else {
-    // /CODE is the viewer; /CODE/chunks?from=N is what a viewer of a live
-    // run asks for, to add the chunks it does not have yet.
     std::string_view rest = std::string_view(request.path).substr(1);
     size_t slash = rest.find('/');
     std::string code = canonical_code(rest.substr(0, slash));
@@ -1764,8 +1635,6 @@ void handle_relay(socket_t client, Store &store, const Access &access, const std
   }
 }
 
-// The non-loopback IPv4 addresses of this machine, which other machines may
-// reach a server on 0.0.0.0 by.
 std::vector<std::string> interface_addresses() {
   std::vector<std::string> out;
   auto add = [&out](in_addr address) {
@@ -1797,9 +1666,6 @@ std::vector<std::string> interface_addresses() {
   return out;
 }
 
-// ---- The client ----
-
-// Connects to host:port within seconds, trying each address it resolves to.
 socket_t connect_to(const std::string &host, const std::string &port, int seconds) {
   addrinfo hints{}, *list = nullptr;
   hints.ai_family = AF_UNSPEC;
@@ -1840,7 +1706,7 @@ socket_t connect_to(const std::string &host, const std::string &port, int second
   return connected;
 }
 
-} // namespace
+}
 
 void serve_http(const std::string &page, const std::string &json, int port,
                 bool open_browser, const std::string &what) {
@@ -1863,8 +1729,6 @@ void serve_http(const std::string &page, const std::string &json, int port,
 
 void serve_relay(const RelayOptions &options) {
   start_sockets();
-  // Listen before touching the directory: a second relay started by mistake
-  // on the same port stops here.
   Listener server;
   const std::string &host = options.host;
   int bound = listen_on(server.socket, host, options.port, 1);
@@ -1908,8 +1772,6 @@ void serve_relay(const RelayOptions &options) {
     std::cerr << "relay: tells " << options.notify
               << " when a run finishes, stops without finishing, or has a value that is not finite"
               << std::endl;
-    // One thread sends the notices, so a slow listener holds up no request,
-    // and looks each second for runs that went quiet.
     std::thread([store] {
       for (;;) {
         std::this_thread::sleep_for(std::chrono::seconds(1));
@@ -1940,7 +1802,6 @@ void serve_relay(const RelayOptions &options) {
       try {
         handle_relay(client, *store, *access, peer);
       } catch (const std::exception &e) {
-        // Storage failed before an answer was sent, as when the disk is full.
         std::cerr << "relay: " << e.what() << std::endl;
         respond(client, "500 Internal Server Error", "text/plain", std::string(e.what()) + "\n",
                 false);
@@ -1955,10 +1816,9 @@ namespace {
 
 struct Answer {
   int status = 0;
-  std::string text; // the first line of the body
+  std::string text;
 };
 
-// A new directory only this user can read, for one request's files.
 fs::path private_directory() {
 #ifdef _WIN32
   std::random_device random;
@@ -1966,7 +1826,6 @@ fs::path private_directory() {
     char name[40];
     std::snprintf(name, sizeof name, "intellect-relay-%08x%08x", static_cast<unsigned>(random()),
                   static_cast<unsigned>(random()));
-    // The user's own temporary folder; a name already there is not ours.
     std::error_code failed;
     if (fs::path made = fs::temp_directory_path() / name; fs::create_directory(made, failed))
       return made;
@@ -1979,7 +1838,6 @@ fs::path private_directory() {
   throw std::runtime_error("viz: cannot create a temporary directory for curl");
 }
 
-// text as a quoted value in a curl config file.
 std::string curl_quote(std::string_view text) {
   std::string out = "\"";
   for (char c : text) {
@@ -1990,8 +1848,6 @@ std::string curl_quote(std::string_view text) {
   return out + '"';
 }
 
-// Runs `curl --config file` without a shell and waits for it; what it did is
-// in the files the config names. RelayRefused if there is no curl to run.
 void run_curl(const fs::path &config) {
 #ifdef _WIN32
   // _wspawnvp joins its arguments unquoted, and the path may hold spaces.
@@ -2076,10 +1932,6 @@ Answer curl_post(const std::string &url, const std::string &suffix, std::string_
   return answer;
 }
 
-// POSTs body, of the given content type, to url (http://host[:port][/path],
-// or https://) plus suffix. Throws std::runtime_error when nothing can be
-// reached there or it does not answer; what it answers is the caller's to
-// judge.
 Answer http_post(std::string url, const std::string &suffix, const std::string &headers,
                  const std::string &body, std::string_view type) {
   if (url.starts_with("https://")) {
@@ -2139,7 +1991,6 @@ Answer http_post(std::string url, const std::string &suffix, const std::string &
   return answer;
 }
 
-// http_post to a relay, with VIZ_RELAY_KEY as the relay's key when it is set.
 Answer relay_post(const std::string &url, const std::string &suffix, std::string headers,
                   const std::string &body) {
   if (const char *key = std::getenv("VIZ_RELAY_KEY"); key && *key)
@@ -2171,7 +2022,7 @@ std::string refusal(const std::string &url, const Answer &answer) {
          (answer.text.empty() ? "" : ": " + answer.text);
 }
 
-} // namespace
+}
 
 RelayRun relay_begin(const std::string &url, const std::string &chunk,
                      const std::string &summary, bool live) {
@@ -2209,4 +2060,4 @@ void relay_append(const std::string &url, RelayRun &run, const std::string &chun
     run.sent++;
 }
 
-} // namespace viz
+}

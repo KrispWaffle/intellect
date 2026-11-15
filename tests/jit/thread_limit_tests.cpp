@@ -1,5 +1,3 @@
-// A process that cannot start another thread still runs a kernel whose stages
-// split, on the threads it has, with the bits of a single-threaded run.
 #include "intellect.hpp"
 #include "support/check.hpp"
 #include "support/poison.hpp"
@@ -47,7 +45,6 @@ int main(int argc, char **argv) {
     JitOptions options;
     options.work_root = root;
     options.compiler = cc;
-    // Compiling starts the compiler as a child process, so it comes first.
     const auto graph = matmul(tensor({192, 192}, pattern(192 * 192, 3)),
                               tensor({192, 192}, pattern(192 * 192, 5)));
     auto kernel = JitKernel::compile(graph, {}, options);
@@ -78,9 +75,6 @@ int main(int argc, char **argv) {
               "run " + std::to_string(run) + " output " + std::to_string(i) +
                   " matches one thread");
     }
-    // The rendezvous that jit's several-threads check relies on fails here,
-    // where no worker can join: the first range waits out its timeout and the
-    // split stage shows one thread.
     std::filesystem::remove(log);
     const auto start = std::chrono::steady_clock::now();
     observed.run();

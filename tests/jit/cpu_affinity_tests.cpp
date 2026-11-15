@@ -1,5 +1,3 @@
-// The default CPU thread count follows the process's affinity mask, and pool
-// workers run on that mask even when the caller that starts them is pinned.
 #include "intellect.hpp"
 #include "support/check.hpp"
 #include "support/stage_log.hpp"
@@ -38,7 +36,7 @@ cpu_set_t only(std::initializer_list<int> cpus) {
   for (int cpu : cpus) CPU_SET(cpu, &set);
   return set;
 }
-} // namespace
+}
 #elif defined(_WIN32)
 namespace {
 std::set<DWORD> threads_of_process() {
@@ -63,7 +61,7 @@ DWORD_PTR mask_of(DWORD id, DWORD_PTR process) {
   check(mask != 0, "read thread " + std::to_string(id) + "'s mask");
   return mask;
 }
-} // namespace
+}
 #endif
 
 int main(int argc, char **argv) {
@@ -92,7 +90,6 @@ int main(int argc, char **argv) {
       return 77;
     }
 
-    // The default is computed on first use, so this is the first call.
     auto one = only({cpus[0]});
     check(sched_setaffinity(0, sizeof one, &one) == 0, "restrict the process to one CPU");
     check(cpu_threads() == 1, "a one-CPU process defaults to one thread, not " +
@@ -115,7 +112,6 @@ int main(int argc, char **argv) {
     set_cpu_threads(1);
     const auto serial = kernel.run();
 
-    // The first split stage starts the workers on the pinned caller's thread.
     const auto before = threads_of_process();
     std::vector<float> split;
     std::thread caller([&] {
@@ -167,7 +163,6 @@ int main(int argc, char **argv) {
       return 77;
     }
 
-    // The default is computed on first use, so this is the first call.
     check(SetProcessAffinityMask(GetCurrentProcess(), cpus[0]) != 0,
           "restrict the process to one CPU");
     check(cpu_threads() == 1, "a one-CPU process defaults to one thread, not " +
@@ -186,7 +181,6 @@ int main(int argc, char **argv) {
     set_cpu_threads(1);
     const auto serial = kernel.run();
 
-    // The first split stage starts the workers on the pinned caller's thread.
     const auto before = threads_of_process();
     std::vector<float> split;
     std::thread caller([&] {

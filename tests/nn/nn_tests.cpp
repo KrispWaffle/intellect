@@ -1,4 +1,3 @@
-// New ops, autograd and nn. --clang adds LLVM; ASM and CUDA are source only.
 #include "intellect.hpp"
 #include <algorithm>
 #include <bit>
@@ -145,8 +144,6 @@ void ops(Backend be) {
          {1, 2.5f, 5.5f, 7});
 }
 
-// Slices and pads copy bits, NaN payloads included. Concat adds -0, which
-// keeps every other bit pattern and leaves a NaN a NaN.
 void view_bits(Backend be) {
   const auto bits = [](const std::vector<float> &values) {
     std::vector<uint32_t> out;
@@ -184,12 +181,6 @@ double correlation(const std::vector<float> &a, const std::vector<float> &b, siz
   return ab / std::sqrt(aa * bb);
 }
 
-// A draw of n = 2^20 values against the uniform distribution on multiples of
-// 2^-24 in [0, 1). Hoeffding bounds each check's chance to fail an ideal draw
-// by 2 exp(-2 n t^2 / range^2): below 1e-8 for the mean (t = 0.003), 1e-14 for
-// the variance (t = 0.001, range 1/4) and 1e-13 for each of 16 bucket counts
-// (t = 4096 / n). Uncorrelated draws give a correlation near 1 / sqrt(n),
-// a tenth of the 0.01 bar.
 void uniform_draws(Backend be) {
   constexpr int n = 1 << 20;
   const std::string tag = be == Backend::C ? " (C)" : " (LLVM)";
@@ -230,7 +221,6 @@ void uniform_draws(Backend be) {
     size_t equal = 0;
     for (int i = 0; i < n; i++)
       equal += u[i] == other[i];
-    // Independent 24-bit values agree about n / 2^24 = 1/16 times.
     check(equal < 8, std::string(name) + " draws anew" + tag);
     check(std::fabs(correlation(u, other)) < 0.01, std::string(name) + " is uncorrelated" + tag);
   }
@@ -295,16 +285,7 @@ bool stores_at_most(const KernelPlan &plan, long long largest) {
   return true;
 }
 
-// On every backend and schedule, conv2d takes one reduction stage, and its
-// input and weight gradients one each besides the forward's, and no buffer is
-// larger than x, padded x, y, w or the upstream gradient spread with
-// stride - 1 zeros between neighbors over at least the input's positions: no
-// product is stored.
 void convolution_plans() {
-  // How the convolution reads the parameter x: directly, through dropout,
-  // which CUDA Baseline keeps out of a sum's loop, as NHWC permuted to NCHW,
-  // which CUDA keeps out of an untiled sum's loop, or in two convolutions of
-  // one geometry, whose window views lowering merges into one node.
   enum class Input { Plain, Dropout, Nhwc, Twice };
   struct Conv {
     std::vector<int> x, w;
@@ -312,10 +293,6 @@ void convolution_plans() {
     int groups;
     Input input = Input::Plain;
   };
-  // The third and fourth have sums of 256 or more terms with at most 4,096
-  // outputs, which CUDA Baseline stores the producer of when the sum is
-  // contiguous: the forward and input gradient of the third, the weight
-  // gradient of the fourth.
   for (const auto &c : {Conv{{2, 4, 6, 7}, {8, 4, 3, 3}, 1, 1, 1, 1},
                         Conv{{2, 4, 7, 8}, {6, 2, 3, 2}, {2, 3}, {1, 2}, {2, 1}, 2},
                         Conv{{1, 64, 8, 8}, {64, 64, 3, 3}, 1, 1, 1, 1},
@@ -334,7 +311,6 @@ void convolution_plans() {
     };
     const int convs = c.input == Input::Twice ? 2 : 1;
     auto y = convs == 2 ? conv(w) + conv(full(c.w, 0.25f)) : conv(w);
-    // The upstream gradient 2y puts the forward sums into each gradient's plan.
     const auto grads = gradients(sum(y * y), {x, w});
     const long long padded = 1LL * c.x[0] * c.x[1] * (c.x[2] + 2 * c.padding.height) *
                              (c.x[3] + 2 * c.padding.width);
@@ -363,14 +339,6 @@ void convolution_plans() {
   }
 }
 
-// With stride 1 and padding k / 2, a pool takes 2 stages forward on every
-// backend and schedule: the padded input, then the windows read from it.
-// Backward through sum(y * y), whose upstream gradient 2y evaluates the pool
-// again, avg_pool2d takes k + 3 stages and max_pool2d k * k + 4: the padded
-// input, the chosen positions, each position's mask `chosen == i`, which the
-// upstream gradient and the input gradient both read, the upstream gradient
-// and the result. A max_pool2d backward that does not read y, as through
-// sum(y), takes 3.
 void pool_plans() {
   auto x = full({2, 3, 16, 16}, 0.5f);
   for (int k : {3, 7}) {
@@ -394,8 +362,6 @@ void pool_plans() {
   }
 }
 
-// A ResNet layer: its products, [64, 512, 512, 3, 28, 3, 28], are 1.2e11
-// elements that no plan stores.
 const std::vector<int> resnet_x{64, 512, 28, 28}, resnet_w{512, 512, 3, 3};
 
 void resnet_layer_plans() {
@@ -417,8 +383,6 @@ void resnet_layer_plans() {
   }
 }
 
-// x = w = 1/8, so each tap adds 1/64: an output adds 4608 taps inside, 3072
-// on an edge and 2048 in a corner, exactly 72, 48 and 32.
 void resnet_layer_cuda() {
   auto y = nn::conv2d(full(resnet_x, 0.125f), full(resnet_w, 0.125f), nullptr, 1, 1);
   const auto got = Kernel::compile(y, CompileOptions{Device::cuda()}).run();
@@ -432,7 +396,6 @@ void resnet_layer_cuda() {
         "ResNet layer on CUDA: " + std::to_string(wrong) + " wrong outputs");
 }
 
-// Copies would share ARRAY storage and free it twice.
 static_assert(!std::is_copy_constructible_v<Tensor> && !std::is_copy_assignable_v<Tensor>);
 
 void errors() {
@@ -648,7 +611,6 @@ void autograd() {
                 sum(stack({b, b * b}, -1) * w) + sum(split(a, 2, 1)[1]));
   check(run(gradients(sum(gather(a, rows)), {rows})[0]) == std::vector<float>(3, 0),
         "gather ids get a zero gradient");
-  // Row 1 is never written and 7.5 is not an id, so its values must get 0.
   auto picks = tensor({3}, {2, 7.5f, 0});
   auto v = tensor({3, 2}, {0.4f, -0.7f, 1.5f, 0.2f, -0.9f, 0.6f});
   auto c = tensor({3, 2}, {1, -2, 3, 0.5f, 2, -1});
@@ -668,8 +630,6 @@ void autograd() {
         "scatter ids get a zero gradient");
   gradcheck("gather's table gradient", {v},
             sum(gradients(sum(gather(w, picks) * v), {w})[0] * c));
-  // Distinct multiples of step; at 0.05 no window's maximum changes within
-  // the finite-difference step.
   auto distinct = [](std::vector<int> shape, int seed, float step) {
     std::vector<float> v(checked_numel(shape));
     for (size_t i = 0; i < v.size(); i++)
@@ -680,7 +640,6 @@ void autograd() {
   auto bias = distinct({6}, 11, 0.01f);
   auto conv = nn::conv2d(image, kernel, bias, {2, 1}, 1, {1, 2}, 2);
   gradcheck("conv2d", {image, kernel, bias}, sum(conv * conv));
-  // Differentiating the input gradient runs the rule of its transposed sum.
   gradcheck("conv2d input gradient", {image, kernel},
             sum(gradients(sum(conv * conv), {image})[0] * image));
   image = distinct({2, 4, 4, 5}, 3, 0.05f);
@@ -742,8 +701,6 @@ void crossentropy(Backend be) {
   expect_throw([&] { nn::sparse_categorical_crossentropy(logits, tensor({2}, {0, 1})); },
                "cross-entropy with mismatched labels");
 
-  // PyTorch rejects a label that names no class; the kernel cannot, so the
-  // row gives NaN.
   auto per_row = [](const std::vector<float> &labels, std::optional<int> ignore = std::nullopt) {
     return nn::sparse_categorical_crossentropy(tensor({3, 4}, {1, 2, 3, 4, -1, 0, 1, 0, 2, 2, 2, 2}),
                                                tensor({3}, labels), nn::Reduction::None, ignore);
@@ -759,7 +716,6 @@ void crossentropy(Backend be) {
   auto unnamed_mean = run(nn::sparse_categorical_crossentropy(logits, tensor({3}, {3, 4, 2})), be);
   check(unnamed_mean.size() == 1 && std::isnan(unnamed_mean[0]),
         "cross-entropy mean with a label that names no class is NaN");
-  // ignore_index outside [0, C) skips the row instead.
   auto ignored = run(per_row({3, -1, 2}, -1), be);
   check(close(ignored, {host_nll({1, 2, 3, 4}, 3), 0, host_nll({2, 2, 2, 2}, 2)}, 1e-6f),
         "cross-entropy ignored row gives 0:" + show(ignored));
@@ -802,7 +758,6 @@ void crossentropy(Backend be) {
   auto mixed_loss = nn::sparse_categorical_crossentropy(mixed_logits, tensor({3}, {0, 1, 2}));
   expect("cross-entropy batch with -inf and finite logits", be, mixed_loss,
          {(std::log(4.0f) + std::log(3.0f)) / 3.0f}, 1e-6f);
-  // (softmax - one_hot) / batch size, including both masked and finite classes.
   expect("cross-entropy finite batch gradients with -inf", be,
          gradients(mixed_loss, {mixed_logits})[0],
          {-0.25f, 0, 0.25f, 0, 0, 0, 1.0f / 9, 1.0f / 9, -2.0f / 9}, 1e-6f);
@@ -819,13 +774,8 @@ void crossentropy(Backend be) {
          gradients(impossible_loss, {masked_logits})[0], {1, -1});
 }
 
-// Class IDs are floats, exact only up to 2^24: with 2^24 + 2 classes, IDs
-// 2^24 and 2^24 + 1 both become 16777216, so label 2^24 selects two terms in
-// one row. The loss must still add every selected term in one flat sum.
 void crossentropy_duplicate_class_ids(Backend be) {
   const int classes = (1 << 24) + 2;
-  // Each row's max is 0 at class 0 and every other exp underflows to +0, so
-  // each log-probability equals its logit and the expected loss needs no libm.
   const float far = -33554432.0f, near = -202.0f;
   std::vector<float> values(size_t(2) * classes, -1000.0f);
   values[0] = values[classes] = 0;
@@ -848,8 +798,6 @@ void crossentropy_duplicate_class_ids(Backend be) {
               (schedule == ScheduleMode::Baseline ? ", Baseline):" : ", Default):") + show(got) +
               ", want " + std::to_string(want));
   }
-  // The flat sum also gives NaN for a label that names no class and skips an
-  // ignored row.
   CompileOptions o = base_options;
   o.backend = be;
   auto unnamed = Kernel::compile(
@@ -891,8 +839,6 @@ void nn_module() {
                  "AdamW with weight_decay " + shown);
   }
   nn::AdamW closed_ends({p}, 0.1f, {0.0f, 0.0f}, 0.0f, 0.0f);
-  // PyTorch's AdamW(params, lr, weight_decay=wd), written positionally, would
-  // pass wd as b1.
   static_assert(!std::is_constructible_v<nn::AdamW, std::vector<TensorPtr>, float, float>);
   static_assert(!std::is_constructible_v<nn::Adam, std::vector<TensorPtr>, float, float>);
 
@@ -905,7 +851,6 @@ void nn_module() {
     auto step = sgd.compile(sum(d * d), base_options);
     float first = step();
     check(close({first}, {6.25f + 4}, 1e-6f), "SGD returns the loss before the update");
-    // 0.5 - 0.1 * 2x(0.5x - y)
     check(close({w->values()[0], w->values()[1]}, {1.0f, -0.3f}, 1e-6f), "SGD update");
   }
   {
@@ -936,7 +881,6 @@ void nn_module() {
   }
 }
 
-// Losses and parameters after six clipped, accumulated MLP steps.
 std::vector<float> training_run(const CompileOptions &options, bool adam) {
   nn::manual_seed(5);
   auto x = nn::uniform({4, 3}, -1, 1);
@@ -959,8 +903,6 @@ std::vector<float> training_run(const CompileOptions &options, bool adam) {
   return result;
 }
 
-// Losses and parameters after four steps of an MLP whose stages are large
-// enough to run on several threads, with a dropout mask drawn in the kernel.
 std::vector<float> threaded_training_run(unsigned threads, bool adam, bool resident) {
   set_cpu_threads(threads);
   nn::manual_seed(9);
@@ -1022,8 +964,6 @@ void generators() {
   nn::Generator five(5);
   check(host(nn::rand({8}, five)) == from_default, "the default generator is a Generator");
 
-  // Each call holds the lock for all its draws, so threads sharing the default
-  // generator get the serial calls' runs in some order.
   constexpr int threads = 4, n = 4096;
   nn::manual_seed(9);
   std::set<std::vector<float>> serial, parallel;
@@ -1039,8 +979,6 @@ void generators() {
   parallel.insert(drawn.begin(), drawn.end());
   check(parallel == serial, "threads sharing the default generator draw whole runs");
 
-  // Threads with their own generators repeat their serial draws, and the
-  // tensors they build get distinct ids.
   constexpr int tensors = 20000;
   auto draw = [](int t, std::vector<float> &values, std::vector<int> &ids) {
     nn::Generator own(100 + t);
@@ -1078,7 +1016,6 @@ void initializers() {
           what + " std " + std::to_string(std) + ", rms " + std::to_string(r));
   };
   bounded(nn::kaiming_uniform({600, 10}, 0.0f), std::sqrt(6.0 / 600), "kaiming_uniform [in, out]");
-  // A conv weight [out, in, kH, kW] has fan_in in * kH * kW, not out * in * kH.
   bounded(nn::kaiming_uniform({20, 3, 5, 5}, 0.0f), std::sqrt(6.0 / 75), "kaiming_uniform conv");
   bounded(nn::kaiming_uniform({20, 3, 5}, 1.0f), std::sqrt(3.0 / 15), "kaiming_uniform conv1d, a = 1");
   spread(nn::kaiming_normal({300, 200}, 0.0f), std::sqrt(2.0 / 300), "kaiming_normal [in, out]");
@@ -1088,7 +1025,6 @@ void initializers() {
   spread(nn::xavier_normal({300, 500}), std::sqrt(2.0 / 800), "xavier_normal");
   spread(nn::xavier_normal({32, 16, 5, 5}, 0.5f), 0.5 * std::sqrt(2.0 / 1200), "xavier_normal conv, gain 0.5");
 
-  // MultiheadAttention's in_proj_weight keeps its draws from before xavier_uniform.
   nn::Generator g(3), h(3);
   const auto bound = static_cast<float>(std::sqrt(6.0 / (96 + 32)));
   check(host(nn::xavier_uniform({96, 32}, 1.0f, g)) == host(nn::uniform({96, 32}, -bound, bound, h)),
@@ -1113,7 +1049,6 @@ void parameter_counts() {
 }
 
 void batches() {
-  // Row r of data holds r in each of its 2 elements; labels hold 10 r.
   constexpr int rows = 10;
   std::vector<float> values, labels;
   for (int r = 0; r < rows; r++) {
@@ -1122,7 +1057,6 @@ void batches() {
   }
   auto data = tensor({rows, 1, 2}, values), label_data = tensor({rows}, labels);
   auto x = zeros({3, 1, 2}), y = zeros({3});
-  // Poison before each fill, so a skipped row cannot pass.
   auto fill = [&](nn::Batches &b) {
     for (auto &v : x->values())
       v = std::numeric_limits<float>::quiet_NaN();
@@ -1181,7 +1115,6 @@ void gradcheck_rejects() {
   auto x = tensor({3}, {0.5f, -1.0f, 2.0f});
   const auto before = host(x);
   nn::gradcheck(sum(x * x), {x}, base_options);
-  // detach drops half of x * x's gradient, so the check must fail.
   expect_throw([&] { nn::gradcheck(sum(x * detach(x)), {x}, base_options); },
                "gradcheck of a wrong gradient");
   check(host(x) == before, "gradcheck restores its inputs after a failure");
@@ -1202,7 +1135,6 @@ void threaded_training() {
   }
 }
 
-// C host steps run as one program and LLVM host steps as a kernel per output.
 void host_step_paths(const std::string &clang) {
   CompileOptions llvm = base_options;
   llvm.backend = Backend::LLVM;
@@ -1216,7 +1148,7 @@ void host_step_paths(const std::string &clang) {
                     " host steps give the same bits as a C program and as LLVM kernels");
   }
 }
-} // namespace
+}
 
 int main(int argc, char **argv) {
   fs::path root = fs::temp_directory_path() / "intellect-nn-tests";

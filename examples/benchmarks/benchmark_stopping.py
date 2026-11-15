@@ -97,8 +97,6 @@ class MedianInterval:
         if (isinstance(error_rate, bool) or not isinstance(error_rate, Real) or
                 not math.isfinite(error_rate) or not 0 < error_rate < 1):
             raise ValueError("interval error rate must be finite and strictly between zero and one")
-        # Compare integers, so rounding cannot spend more than the supplied
-        # floating-point error budget at a binomial boundary.
         budget = Fraction(error_rate)
         tail = 0
         selected = 0
@@ -159,7 +157,6 @@ class FixedCheckpointStopping:
         ratio = candidate_median / baseline_median if n else None
         if ratio is not None and not math.isfinite(ratio):
             ratio = None
-        # Round the floating budget downward if division rounded upward.
         exact_budget = Fraction(config.error_rate) / (len(config.checkpoints) * metric_count * 2)
         interval_error_rate = float(exact_budget)
         if Fraction(interval_error_rate) > exact_budget:

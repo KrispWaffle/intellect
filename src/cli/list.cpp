@@ -139,7 +139,7 @@ std::vector<Row> devices(bool probe) {
   return rows;
 }
 
-} // namespace
+}
 
 void cli_list::print_rows(std::string_view title, const Row &header, const std::vector<Row> &rows,
                           std::string_view format) {
@@ -208,7 +208,6 @@ size_t find_lower(std::string_view text, std::string_view lower, size_t from) {
   return std::string_view::npos;
 }
 
-// The JSON inside <script type="application/json" id="trace"> in a saved viewer.
 std::string embedded_trace(std::string_view html) {
   std::optional<std::string> found;
   for (size_t at = 0; (at = find_lower(html, "<script", at)) != html.npos;) {
@@ -244,7 +243,7 @@ std::string embedded_trace(std::string_view html) {
       if (name == "type") type = value;
     }
     if (at == html.size()) break;
-    ++at; // '>'
+    ++at;
     if (id != "trace" || type != "application/json") continue;
     if (found) throw std::runtime_error("multiple embedded traces");
     const size_t end = find_lower(html, "</script", at);
@@ -261,7 +260,7 @@ bool is_integer(const Value *value, bool nonnegative = false) {
 }
 
 std::string integer_text(const Value &value) { return std::to_string(static_cast<long long>(value.number)); }
-} // namespace
+}
 
 int run_list_trace(const std::filesystem::path &file, std::string_view format) {
   std::ifstream in(file, std::ios::binary);

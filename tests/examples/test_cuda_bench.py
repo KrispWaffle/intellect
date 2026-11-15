@@ -23,7 +23,6 @@ _capture_spec = importlib.util.spec_from_file_location('capture_bench', ROOT / '
 _capture = importlib.util.module_from_spec(_capture_spec)
 _capture_spec.loader.exec_module(_capture)
 
-# Every numeric_cases() name; the `unit` test keeps this file in sync with the C++ corpus.
 NUMERIC_CASES = frozenset((ROOT / 'tests/support/numeric_case_names.txt').read_text().split())
 CALL_TIMINGS = ('allocation_ms', 'upload_ms', 'gpu_ms', 'download_ms', 'wall_ms')
 SUMMARY_TIMINGS = ('reference_ms', 'codegen_ms', 'compile_wall_ms', 'nvrtc_ms', 'module_load_ms',
@@ -58,15 +57,12 @@ def invoke(exe, *args, timeout=100):
 
 
 SCHEDULES = ('baseline', 'default', 'tile16')
-# The override of Default's REDUCE stages: every one scalar.
 REDUCTION_POLICIES = ('scalar-reduction',)
 POLICIES = SCHEDULES + REDUCTION_POLICIES
-# Schema 6 gives every stage and launch a reduction layout in these fields.
 REDUCTION_FIELDS = ('output_block', 'reduction_chunk', 'reduction_blocks')
 SCALAR = ('scalar', 0, 0, 0)
 
 
-# Schema 6 fused matmul stages end at any of these operations; schema 2 fuses only a bias ADD.
 FUSED_MATMUL_OPS = ('ADD', 'SUB', 'MUL', 'DIV', 'MINIMUM', 'MAXIMUM', 'CMPLT', 'CMPEQ', 'WHERE', 'EXP', 'LOG',
                     'SQRT', 'ABS', 'TANH', 'ERF', 'POW', 'SIN', 'COS')
 
@@ -106,8 +102,6 @@ def reduction_schedule(stage, policy):
     if policy in ('baseline', 'scalar-reduction'):
         return SCALAR, scalar, None
     summed, trailing = stage['reduce_kind'] in (0, 1), suffix_reduction(stage)
-    # Over other than trailing axes a tree's lanes read addresses a row apart: none past 1,024
-    # outputs, and from 256 outputs only the 32 lanes whose block holds 8 neighbouring outputs.
     if outputs and terms >= 32 and (trailing or outputs <= 1024):
         lanes = 32
         while (trailing or outputs < 256) and lanes < 1024 and outputs * lanes * 2 <= 65536 and lanes * 16 <= terms:
@@ -120,7 +114,6 @@ def reduction_schedule(stage, policy):
         return (('cuda_tree_reduction', per_block, lanes, blocks),
                 (per_block * lanes, -(-outputs // per_block) * blocks, 0),
                 'reassociated tree sum' if summed else 'exact tree min/max')
-    # The scalar path runs a sum or mean in whole blocks of 32 threads, but only of a stored operand.
     if summed and outputs and terms and outputs <= 4096 and outputs % 32 == 0:
         if stage['prologue']:
             return SCALAR, scalar, 'scalar reduction of a fused producer'
@@ -146,10 +139,8 @@ def must_tile(stage, policy):
     if len(a) < 2 or len(b) < 2 or a[-1] == 0 or elements(stage['output_shape']) == 0:
         return False
     m, k, n = a[-2], a[-1], b[-1]
-    # A tile blocks and pads the row and the column axis, so it needs both.
     if policy == 'tile16':
         return m >= 2 and n >= 2
-    # One size threshold for 2D and batched matmuls: batches * M * N * K.
     return m >= 16 and n >= 16 and elements(stage['output_shape']) * k >= 2 ** 24
 
 
@@ -171,7 +162,6 @@ def validate_plan(plan, policy, version=2):
         known = ('scalar', 'cuda_matmul', 'cuda_tree_reduction', 'cuda_tree_row') \
             if version >= 6 else ('scalar', 'cuda_matmul')
         assert schedule in known, 'unknown stage schedule'
-        # Default picks the 64x64 register tile for large outputs; tile16 forces 16x16.
         tiles = [[16, 16, 16]] if policy == 'tile16' else [[16, 16, 16], [64, 64, 16]]
         assert (stage['tile'] in tiles) if tiled else stage['tile'] == [0, 0, 0], 'tile does not match schedule'
         if version >= 6:
@@ -189,11 +179,9 @@ def validate_plan(plan, policy, version=2):
             assert 'prologue' not in stage, 'prologue outside a reduction'
             assert not schedule.endswith('_reduction'), 'reduction schedule outside a REDUCE stage'
             if schedule == 'cuda_tree_row':
-                # Row groups evaluate their reductions without a compute node.
                 out = stage['output_shape']
                 assert policy != 'baseline' and stage['compute_op'] is None and not stage['fused'], \
                     'row group outside a non-Baseline elementwise stage'
-                # A stage that writes one value per row does not record the row's columns.
                 assert len(out) >= 2 and elements(out) and fields[0] == fields[2] == 0 and \
                     fields[1] in ((32, 64, 128, 256) if out[-1] == 1 else (row_threads(out[-1]),)), \
                     'row group fields'
@@ -259,8 +247,6 @@ def validate(directory, *, require_manifest=False):
     _capture.verify_capture_artifacts(directory, require_manifest=require_manifest)
     config = json.loads((directory / 'config.json').read_text())
     version = config['schema_version']
-    # Schema 6 plans follow the Default reduction rules of reduction_schedule and its policies; schemas 3
-    # to 5 follow others.
     assert version in (1, 2, 6), 'unsupported schema version'
     assert config['status'] == 'passed'
     assert isinstance(config['schedule'], str) and config['schedule']
@@ -360,7 +346,6 @@ def validate(directory, *, require_manifest=False):
         selected = groups[key]
         assert len(selected) == config['samples']
         assert {s['sample'] for s in selected} == {str(i) for i in range(config['samples'])}, 'duplicate or missing samples'
-        # Component medians are independent, so their sum need not equal the wall median.
         for column in CALL_TIMINGS:
             assert abs(statistics.median(float(s[column]) for s in selected) - values[column]) < 2e-9
     if config['verify_corpus']:
@@ -458,49 +443,25 @@ def expected_cpu_checks(backends, suite, corpus=False):
     """
     assert suite in ('smoke', 'representative'), 'unknown CPU correctness suite'
     kinds = ('sum', 'mean', 'min', 'max')
-    # Cases whose matmul stage writes 8 or more outputs, 4 to 7, and none.
     both, block4_only, scalar_only = set(), set(), set()
     if corpus:
-        # Only cases with a 2D matmul of positive K block. Vector, batched and
-        # K=0 matmuls are excluded, as are reduce_feeds_matmul and
-        # batched_attention_like, whose matmuls are vector and batched. The
-        # matmul outputs, M x N: mat_mat 2x4, outer_k1 3x4.
         both.update(('matmul_mat_mat', 'matmul_outer_k1'))
-        # long_k 2x3, specials 2x2.
         block4_only.update(('matmul_long_k', 'matmul_specials'))
-        # matmul_chain has a 2x4 matmul before its 2x2 one;
-        # same_input_both_sides is 3x3.
         both.update(('composed_matmul_chain', 'composed_same_input_both_sides'))
-        # linear_bias_sum and shared_matmul 3x2, expression_operands 2x2.
         block4_only.update(('composed_linear_bias_sum', 'composed_shared_matmul',
                             'composed_expression_operands'))
-        # Fixed HostRandom(20261017) corpus: matmuls 6/18/22 are 2D with K=3,
-        # of 3x2, 2x2 and 2x3 outputs; others are vector/batched or K=0. All
-        # eight random composed graphs have a positive 2D matmul: 7 is 3x3,
-        # 3 is 2x3, 23 and 27 are 2x2.
         both.add('random_7_composed_sum')
         block4_only.update(('random_6_matmul', 'random_18_matmul', 'random_22_matmul',
                             'random_3_composed_max', 'random_23_composed_max',
                             'random_27_composed_max'))
-        # Movement into or out of a 2D matmul: K is 3 for reshape, transpose and
-        # concat, 4 for slice and pad. reshape and transpose are 2x4 and
-        # slice_matmul_result has a 4x4 and a 3x3 matmul; slice_matmul_operand
-        # and concat are 3x2 and pad is 2x2.
         both.update(('movement_reshape_matmul_result', 'movement_transpose_matmul_operand',
                      'slice_matmul_result'))
         block4_only.update(('slice_matmul_operand', 'pad_matmul_operand', 'concat_matmul_operand'))
-        # Under 4 outputs, so nothing blocks and a corpus capture has no row:
-        # matmul_one_by_one and matmul_no_fma (1x1), random_11_composed_mean
-        # (3x1), random_15_composed_sum (2x1), random_19_composed_min and
-        # random_31_composed_sum (1x2).
     else:
-        # 37x37 and 1x8 outputs.
         both = {'matmul-specials-37x37x37', 'matmul-no-fma-1x2x8'}
         scalar_only = {f'tail-{kind}-37x37-axis{axis}' for kind in kinds for axis in (0, 1)}
         scalar_only.add('sum-order-8x3-axis1')
         if suite == 'representative':
-            # Outputs of 2x2 and 2x3 take block4 only; matmul_no_fma's one
-            # output takes neither.
             block4_only.update(('matmul_specials', 'matmul_long_k'))
             scalar_only.add('matmul_no_fma')
             scalar_only.update(f'reduce_{kind}_{suffix}' for kind in kinds for suffix in (
@@ -823,8 +784,6 @@ class CpuArtifactTests(unittest.TestCase):
                      'reduce_sum_empty_axes_identity', 'reduce_sum_empty_domain', 'random_13_reduce_min',
                      'reduce_sum_one_element', 'composed_batched_attention_like'):
             self.assertFalse(any(key[0] == name for key in corpus), name)
-        # A block needs one whole group of outputs: 8 of matmul_chain's, 6 of
-        # random_6_matmul's, 1 of matmul_no_fma's.
         self.assertIn(('composed_matmul_chain', 'c', 'block8', '0'), corpus)
         self.assertIn(('random_6_matmul', 'c', 'block4', '0'), corpus)
         self.assertNotIn(('random_6_matmul', 'c', 'block8', '0'), corpus)
@@ -845,7 +804,6 @@ class CpuArtifactTests(unittest.TestCase):
                             (schedule is None or (r['schedule'], r['optimize']) == (schedule, optimize)))]
                     with self.subTest(corpus=corpus, suite=suite, schedule=schedule, optimize=optimize), \
                          self.assertRaisesRegex(AssertionError, 'coverage mismatch: missing=.*' + name):
-                        # Totals are deliberately repaired, and other cases still block.
                         validate_cpu_checks(rows, ['c', 'llvm'], len(rows), suite=suite, corpus=corpus)
 
     def test_duplicate_and_unexpected_configurations(self):
@@ -894,11 +852,9 @@ class CpuArtifactTests(unittest.TestCase):
         unexpected = rows + [scalar, dict(scalar, schedule='block4', blocked_stages='1')]
         with self.assertRaisesRegex(AssertionError, r'unexpected=\[.*gather_grad.*\(2 total\)'):
             capture(unexpected)
-        # A block of 8 on a matmul of 6 outputs is not in the inventory.
         narrow = next(r for r in rows if (r['case'], r['schedule']) == ('random_6_matmul', 'block4'))
         with self.assertRaisesRegex(AssertionError, r'unexpected=\[.*random_6_matmul.*block8.*\(1 total\)'):
             capture(rows + [dict(narrow, schedule='block8')])
-        # A bench that ignores --verify-corpus writes a valid capture without one.
         self.config.update(verify_corpus=False, corpus_configurations=0)
         (self.directory / 'corpus.csv').unlink()
         self.check()
@@ -1142,7 +1098,6 @@ class ScheduleArtifactTests(ArtifactTests):
                         self.raw.append({'case': name, 'path': policy, 'mode': mode, 'sample': str(sample),
                             **{key: '0.1' for key in CALL_TIMINGS}, 'wall_ms': str(sample + 1),
                             'order': str((k - sample) % len(schedules))})
-        # The corpus checks every numeric case, not the timed workloads above.
         for name in sorted(NUMERIC_CASES):
             for policy in schedules:
                 for optimize in ('0', '1'):
@@ -1156,7 +1111,6 @@ class ScheduleArtifactTests(ArtifactTests):
     def check(self, change=None):
         corpus = copy.deepcopy(self.corpus)
         def wrapped(config, summary, raw):
-            # Inherited schema-1 controls do not touch the corpus.
             if change and change.__code__.co_argcount == 3:
                 change(config, summary, raw)
             elif change:
@@ -1302,7 +1256,6 @@ class ReductionArtifactTests(ScheduleArtifactTests):
     shapes = {**ScheduleArtifactTests.shapes, 'suffix': ('reduce', [33, 70], [1]),
               'prefix': ('reduce', [70, 33], [0]), 'short': ('reduce', [64, 16], [1]),
               'strided': ('reduce', [2, 40, 1024], [1]), 'empty': ('reduce', [0, 3], [1])}
-    # Layouts written out by hand: schedule, the reduction fields, block_x, outputs per block, shared bytes.
     SCALAR256 = ('scalar', 0, 0, 0, 256, 256, 0)
     BLOCK32 = ('scalar', 0, 0, 0, 32, 32, 0)
     TREE32 = ('cuda_tree_reduction', 8, 32, 1, 256, 8, 0)
@@ -1333,7 +1286,6 @@ class ReductionArtifactTests(ScheduleArtifactTests):
         """reduction_schedule, which builds the fixtures, against layouts and launches written out by hand."""
         tree, scalar = 'cuda_tree_reduction', ('scalar', 0, 0, 0)
         for shape, axes, options, layout, geometry in (
-                # Trees over trailing axes: 32 lanes, doubled while 64K threads and 16 terms a lane allow.
                 ([33, 70], [1], {}, (tree, 8, 32, 1), (256, 5, 0)),
                 ([64, 32], [1], {}, (tree, 8, 32, 1), (256, 8, 0)),
                 ([67, 59], [1], {'epilogue': 'ADD'}, (tree, 8, 32, 1), (256, 9, 0)),
@@ -1343,11 +1295,9 @@ class ReductionArtifactTests(ScheduleArtifactTests):
                 ([1024, 1024], [1], {'kind': 3}, (tree, 1, 64, 1), (64, 1024, 0)),
                 ([64, 8192], [1], {}, (tree, 1, 1024, 1), (1024, 64, 0)),
                 ([64, 65536], [1], {'prologue': True}, (tree, 1, 1024, 1), (1024, 64, 0)),
-                # One output splits over blocks once its tree has 1024 lanes.
                 ([4194304], [0], {'kind': 1, 'prologue': True}, (tree, 1, 1024, 32), (1024, 32, 0)),
                 ([1023, 1025], [0, 1], {}, (tree, 1, 1024, 32), (1024, 32, 0)),
                 ([1, 65536], [1], {'keep': True}, (tree, 1, 1024, 8), (1024, 8, 0)),
-                # Over other axes: any lanes below 256 outputs, 32 from there, no tree past 1,024.
                 ([70, 33], [0], {}, (tree, 8, 32, 1), (256, 5, 0)),
                 ([3, 70, 11], [1], {'kind': 1, 'keep': True}, (tree, 8, 32, 1), (256, 5, 0)),
                 ([33, 65, 17], [0, 2], {'kind': 3}, (tree, 1, 64, 1), (64, 65, 0)),
@@ -1357,13 +1307,11 @@ class ReductionArtifactTests(ScheduleArtifactTests):
                 ([2048, 512], [0], {}, (tree, 8, 32, 1), (256, 64, 0)),
                 ([2048, 512], [0], {'kind': 2}, (tree, 8, 32, 1), (256, 64, 0)),
                 ([2048, 1024], [0], {}, (tree, 8, 32, 1), (256, 128, 0)),
-                # The scalar path in 32-thread blocks: a sum or mean of at most 4,096 outputs that 32 divides.
                 ([2048, 1056], [0], {}, scalar, (32, 33, 0)),
                 ([16, 256, 128], [1], {}, scalar, (32, 64, 0)),
                 ([64, 16], [1], {}, scalar, (32, 2, 0)),
                 ([64, 31], [1], {'kind': 1, 'epilogue': 'SQRT'}, scalar, (32, 2, 0)),
                 ([4096, 16], [1], {}, scalar, (32, 128, 0)),
-                # The scalar path in 256-thread blocks.
                 ([8192, 16], [1], {}, scalar, (256, 32, 0)),
                 ([33, 16], [1], {}, scalar, (256, 1, 0)),
                 ([17, 31], [0], {}, scalar, (256, 1, 0)),
@@ -1405,7 +1353,6 @@ class ReductionArtifactTests(ScheduleArtifactTests):
             with self.subTest(name=name, policy=policy, layout=layout[:4]):
                 self.rejects(f'stage reduction does not match its policy: {policy} gives {gives}',
                              self.force(name, policy, layout))
-        # 32-thread and 256-thread blocks report the same stage, so their launches tell them apart.
         for name, policy, layout, message in (
                 ('short', 'default', self.SCALAR256, '32-thread block launch geometry'),
                 ('strided', 'tile16', self.SCALAR256, '32-thread block launch geometry'),
@@ -1451,7 +1398,6 @@ class ReductionArtifactTests(ScheduleArtifactTests):
                 plan['stage_schedules'] = stage_text(plan['stages'][0], 6)
                 with self.assertRaisesRegex(AssertionError, r"default gives \('cuda_tree_reduction', "):
                     validate_plan(plan, 'default', 6)
-        # No tree below 32 terms, or over other than trailing axes past 1,024 outputs.
         for shape, axes, kind in (([33, 31], [1], 0), ([33, 31], [1], 3), ([40, 2048], [0], 0), ([40, 2048], [0], 2),
                                   ([33, 0], [1], 0)):
             with self.subTest(shape=shape, axes=axes, kind=kind):
@@ -1485,7 +1431,6 @@ class ReductionArtifactTests(ScheduleArtifactTests):
                      ['stages'][0].__setitem__('axes', [0]))
 
     def test_invalid_reduction_fields(self):
-        # The suffix sum's tree: 8 outputs to a block, 32 lanes, 1 block an output.
         stage = lambda c: self.plan(c, 'suffix', 'default')['stages'][0]
         for key, values, message in (
                 ('output_block', (0, 16, 256, None, True, 8.0), 'reduction fields|stage reduction does not match'),
@@ -1580,7 +1525,6 @@ class ReductionArtifactTests(ScheduleArtifactTests):
                     with self.assertRaisesRegex(AssertionError, 'scalar reduction launch geometry: expected '
                                                                 rf'\(256, {-(-n // 256)}, 0\), launched \(32, '):
                         validate_plan(plan, policy, 6)
-        # A fused producer keeps the 256-thread blocks under a reason of its own.
         plan = reduction_plan('blocks', 'default', [64, 16], [1], prologue=True)
         self.assertEqual(plan['stages'][0]['reason'], 'scalar reduction of a fused producer; fused reduction prologue')
         validate_plan(plan, 'default', 6)
@@ -1594,7 +1538,6 @@ class ReductionArtifactTests(ScheduleArtifactTests):
                 validate_plan(plan, policy, 6)
 
     def test_row_group_geometry(self):
-        # x - mean(x, -1, keepdims) as one row stage: one block per row, of 128 threads for 70 columns.
         plan = reduction_plan('rows', 'default', [33, 70], [1], keep=True)
         stage, launch = plan['stages'][0], plan['launches'][0]
         for key in ('reduce_kind', 'prologue', 'input_shape', 'axes'):
@@ -1632,7 +1575,6 @@ class ReductionArtifactTests(ScheduleArtifactTests):
                 validate_plan(bad, 'default', 6)
 
     def test_prologue_flag(self):
-        # sum(a*a, {1}) has the same binding shapes as sum(a, {1}) and takes the same tree.
         plan = reduction_plan('prologue', 'default', [1025, 37], [1], prologue=True)
         self.assertEqual(plan['stage_schedules'], 'cuda_tree_reduction8x32x1')
         validate_plan(plan, 'default', 6)
@@ -1664,7 +1606,6 @@ class ReductionArtifactTests(ScheduleArtifactTests):
             with self.subTest(name=name, policy=policy, key=key, value=value):
                 self.rejects(message, lambda c, s, r, k:
                              self.plan(c, name, policy)['launches'][0].__setitem__(key, value))
-        # A split tree launches every output's blocks.
         for key, value in (('block_x', 256), ('grid_x', 1), ('grid_x', 16), ('shared_bytes', 32768)):
             plan = reduction_plan('split', 'default', [4194304], [0], prologue=True)
             plan['launches'][0][key] = value
@@ -1782,7 +1723,6 @@ class CaptureArtifactTests(unittest.TestCase):
                 content = source.read_bytes()
                 source.write_bytes(content.replace(b'+', b'-', 1) if cpu else content.replace(b'add', b'sub', 1))
                 os.utime(source, ns=(before.st_atime_ns, before.st_mtime_ns))
-                # Bare results have no saved digest to detect this same-size arithmetic edit.
                 self.assertEqual(validator(directory, require_manifest=False), counts)
                 with self.assertRaisesRegex(AssertionError, 'missing capture manifest'):
                     validator(directory, require_manifest=True)
@@ -2098,7 +2038,6 @@ class FreshnessTests(unittest.TestCase):
         cache += 'CMAKE_CONFIGURATION_TYPES:STRING=Debug;Release\n'
         self.write('build/CMakeCache.txt', cache, self.before)
         self.exe.unlink()
-        # The capture looks for the host's executable name in the config directory.
         self.exe = self.build / 'examples/Release' / self.exe.name
         self.library = self.build / 'Release/intellect_core.lib'
         self.write(self.exe.relative_to(self.project), 'binary', self.before + 3000000000)
@@ -2217,7 +2156,6 @@ def run_cpu(args):
         assert config['suite'] == 'smoke' and (rows, samples) == (len(config['cases']) * 3 * backends,
                                                                   len(config['cases']) * 6 * backends)
         plans = [p for c in config['cases'] for b in c['plans'].values() for p in b.values()]
-        # Smoke: two blockable 2D matmul stages per block schedule plus declared fallbacks.
         assert sum(p['blocked_stages'] for p in plans) == 2 * 2 * backends
         reasons = {s['reason'].split('not legal: ')[-1] for p in plans for s in p['stages'] if 'not legal' in s['reason']}
         assert reasons == {'batched or vector matmul', 'not a matmul'}, reasons
@@ -2344,7 +2282,6 @@ def main():
         DiagnosticsCliTests.run(exe)
         result = invoke(exe, '--self-test')
         assert result.returncode == 0 and 'schedule self-test passed' in result.stdout, result.stderr
-        # A failing self-test must exit 1 with its own diagnostic, not terminate or look like a usage error.
         for inject, message in (('checker', 'self-test failed: checker injected failure: bitwise mismatch at 0, '
                                             'actual=0x3f800000, expected=0x3f800001'),
                                 ('schedule', 'self-test failed: schedule self-test: bias/tile16 selected '
@@ -2395,8 +2332,6 @@ def main():
             'broadcast_matmul', 'composed', 'broadcast', 'reduction'}
         catalog = json.loads(invoke(exe, '--list', '--suite', 'representative').stdout)
         assert {c['name'] for c in config['cases']} == {c['name'] for c in catalog}, 'smoke coverage differs'
-        # Preserve every assertion for the original eight smoke cases while
-        # the artifact validator checks the complete representative catalog.
         original_smoke = {'elementwise-256', 'matmul-7x13x11', 'batched-2x5x7x3',
                           'batch-broadcast-2x3x5x7x3', 'matmul-bias-sum-7x13x11',
                           'broadcast-31x47', 'sum-17x31-axis0', 'sum-17x31-axis1'}
@@ -2405,17 +2340,13 @@ def main():
                  for policy in POLICIES}
         assert any(len(p['launches']) > 1 for p in plans['baseline'])
         assert any(b['role'] == 'scratch' for p in plans['baseline'] for b in p['bindings'])
-        # These small matmuls, batched ones included, stay scalar by default but launch the forced tile.
         assert not any(p['tiled_stages'] for p in plans['baseline'] + plans['default'])
         assert sum(p['tiled_stages'] for p in plans['tile16']) >= 4
         assert any(p['fused_stages'] for p in plans['default'])
-        # scalar-reduction keeps Default's partition and runs every reduction on the scalar path.
         assert all(s['schedule'] == 'scalar' for p in plans['scalar-reduction'] for s in p['stages']
                    if s['compute_op'] == 'REDUCE')
         assert any(s['schedule'] == 'cuda_tree_reduction' for c in config['cases']
                    for s in c['plans']['default']['stages'])
-        # Default's layouts for catalog workloads, written out by hand: trees over trailing and other axes,
-        # one of them split over 32 blocks, and scalar sums in 256-thread and 32-thread blocks.
         default = {c['name']: c['plans']['default'] for c in config['cases']}
         for name, label, block_x, grid_x in (('sum-1024x1024-axis1', 'cuda_tree_reduction1x64x1', 64, 1024),
                                              ('sum-2048x512-axis0', 'cuda_tree_reduction8x32x1', 256, 64),

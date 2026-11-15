@@ -33,7 +33,6 @@ FAKE_CLI = """import os, sys
 sys.stderr.write(os.environ["FAKE_CLI_STDERR"])
 sys.exit(1)
 """
-# Cases in each harness that expect exit 1, stdout empty and stderr with "error:".
 RUNNER_CASES = ["invalid --name", "JIT compiler failure"]
 EXECUTION_CASES = ["foreign ASM --run"]
 
@@ -68,8 +67,6 @@ class CliHarnesses(unittest.TestCase):
         report = runner.Report()
         os.environ["FAKE_CLI_STDERR"] = stderr
         try:
-            # An unrecognised target and no clang skip every native build, so
-            # only the CLI process runs.
             with redirect_stdout(io.StringIO()):
                 runner.cli_tests(report, self.cli, SCRATCH / "runner", "unused-cc",
                                  runner.Target("unknown", None, None))
@@ -90,7 +87,6 @@ class CliHarnesses(unittest.TestCase):
         return r.returncode, r.stdout + r.stderr
 
     def test_ordinary_errors_pass_expected_error_cases(self):
-        # The fake fails every other case, so only the expected-error ones are checked.
         status, detail = self.run_runner(ORDINARY)
         self.assertEqual(status, "FAIL", detail)
         self.assertEqual(failed_cases(detail, RUNNER_CASES), {}, detail)
@@ -110,7 +106,7 @@ class CliHarnesses(unittest.TestCase):
                 for line in failed.values():
                     self.assertIn("sanitizer report:", line)
                     self.assertIn(first_line, line)
-                    self.assertNotIn("exit", line)  # exit code and stderr matched
+                    self.assertNotIn("exit", line)
                 code, output = self.run_execution(stderr)
                 self.assertEqual(code, 1, output)
                 failed = failed_cases(output, EXECUTION_CASES)

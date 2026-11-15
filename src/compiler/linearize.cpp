@@ -17,20 +17,16 @@ static bool is_unary_op(Op op) {
          op == Op::TANH || op == Op::ERF || op == Op::SIN || op == Op::COS;
 }
 
-// Fused loads already broadcast.
 static bool is_expand(const IOp &node) { return node.op == Op::EXPAND; }
 
 static bool is_movement(const IOp &node) {
   return node.op == Op::RESHAPE || node.op == Op::PERMUTE || node.op == Op::SLICE;
 }
 
-// The gather output dim holding table dim d (d != axis): the ids' dims replace
-// axis. A scatter's values relate to its table-shaped output the same way.
 static int gathered_dim(int d, int axis, int ids_rank) {
   return d < axis ? d : d - 1 + ids_rank;
 }
 
-// A REDUCE over no axes is the identity and fuses like an elementwise op.
 static bool is_identity_reduce(const IOp &node) {
   return node.op == Op::REDUCE && node.reduction.axes.empty();
 }
@@ -57,8 +53,6 @@ IOpPtr Linearizer::iconst(int value) {
   return c;
 }
 
-// Index arithmetic: operands are nonnegative and every result stays below the
-// element count of the buffer it indexes, so nothing overflows an int.
 IOpPtr Linearizer::ibinary(Op op, IOpPtr lhs, IOpPtr rhs) {
   bool lc = lhs->op == Op::CONST, rc = rhs->op == Op::CONST;
   int a = lc ? std::get<int>(lhs->arg) : -1;
@@ -130,7 +124,6 @@ void Linearizer::canonicalize(Index &index) {
     Term *b = !merged.empty() && merged.back().var == t.var ? &merged.back() : nullptr;
     if (b && b->stride == t.stride && b->extent == t.extent)
       b->coef += t.coef;
-    // (V / s) % e + e * ((V / (s * e)) % e2) == (V / s) % (e * e2)
     else if (b && t.stride == b->stride * b->extent && t.coef == b->coef * b->extent)
       b->extent *= t.extent;
     else
@@ -162,8 +155,6 @@ Linearizer::Index Linearizer::digit(int var, int stride, int extent) {
   return index;
 }
 
-// Digits of one var are taken as independent, so this can exceed the true
-// maximum, never fall below it.
 long long Linearizer::max_value(const Index &index) {
   long long max = index.offset;
   for (const Term &t : index.terms)
@@ -171,8 +162,6 @@ long long Linearizer::max_value(const Index &index) {
   return max;
 }
 
-// index == q * divisor + rest, but rest can still reach divisor. A digit that
-// crosses a multiple of divisor is cut there, so its rest part stays below it.
 std::pair<Linearizer::Index, Linearizer::Index> Linearizer::split(const Index &index,
                                                                    long long divisor) {
   Index q, rest;
@@ -201,8 +190,6 @@ Linearizer::Index Linearizer::div(const Index &index, long long divisor) {
   const long long top = max_value(rest);
   if (top < divisor)
     return q;
-  // rest reaches divisor, so lower(rest) throws before a divisor past INT_MAX
-  // reaches generated code.
   IOpPtr quotient = ibinary(Op::IDIV, lower(rest), iconst(static_cast<int>(divisor)));
   return add(q, opaque(quotient, static_cast<int>(top / divisor + 1)));
 }
@@ -219,7 +206,6 @@ Linearizer::Index Linearizer::mod(const Index &index, int divisor) {
 Linearizer::Index Linearizer::crop(const Index &at, const LoopNest &nest,
                                     std::vector<IOpPtr> &inside) {
   Index real;
-  // The padded and the output stride of the next digit.
   long long below = 1, stride = 1;
   for (const PaddedDigit &pad : nest.pads) {
     const int between = static_cast<int>(pad.stride / below);
@@ -246,7 +232,6 @@ Linearizer::Index Linearizer::opaque(IOpPtr value, int bound) {
   return digit(static_cast<int>(vars.size()) - 1, 1, bound);
 }
 
-// Every nest loop starts at first, so only a loop from 0 can split at the cuts.
 int Linearizer::open_nest(int extent, int first) {
   Var var{{1, extent}, {}, next_ordinal++};
   if (probing)
@@ -292,15 +277,11 @@ IOpPtr Linearizer::lower_digit(const Term &t) {
     x = x ? add_term(scale(x, cuts[k + 1] / cuts[k]), var.nest[k]) : var.nest[k];
   if (t.stride != cuts[lo])
     x = ibinary(Op::IDIV, x, iconst(t.stride / cuts[lo]));
-  // The entries below cuts[hi] compose a value below it, so a digit that
-  // reaches a cut needs no reduction.
   if (top != cuts[hi])
     x = ibinary(Op::IREM, x, iconst(t.extent));
   return x;
 }
 
-// Terms and offset are nonnegative, so every coef and partial sum is at most
-// max_value.
 IOpPtr Linearizer::lower(const Index &index) {
   if (max_value(index) > std::numeric_limits<int>::max())
     throw std::logic_error("index reaches " + std::to_string(max_value(index)) +
@@ -313,7 +294,6 @@ IOpPtr Linearizer::lower(const Index &index) {
   return sum;
 }
 
-// The flat index into shape at the given coordinates.
 Linearizer::Index Linearizer::compose(const std::vector<Index> &coordinates,
                                       const std::vector<int> &shape) {
   const auto strides = contiguous_strides(shape);
@@ -323,7 +303,6 @@ Linearizer::Index Linearizer::compose(const std::vector<Index> &coordinates,
   return index;
 }
 
-// Coordinate along dim of dest_shape at the current flat index.
 const Linearizer::Index &Linearizer::coordinate_index(size_t dim) {
   if (coords.size() != dest_shape.size())
     coords.assign(dest_shape.size(), std::nullopt);
@@ -338,8 +317,6 @@ const Linearizer::Index &Linearizer::coordinate_index(size_t dim) {
   return c.emplace(mod(div(flat, inner), dest_shape[dim]));
 }
 
-// Flat index into a buffer of the given shape that broadcasts (right-aligned)
-// to dest_shape, at the current flat index.
 const Linearizer::Index &Linearizer::broadcast_index(const std::vector<int> &shape) {
   if (shape == dest_shape)
     return flat;
@@ -361,8 +338,6 @@ IOpPtr Linearizer::index_of(const std::vector<int> &shape) {
   return lower(broadcast_index(shape));
 }
 
-// Element of a leaf, of an already computed stage buffer or of an unstored
-// broadcast constant.
 IOpPtr Linearizer::read(const IOpPtr &node, const IOpPtr &index) {
   if (node->op == Op::CONST)
     return emit(Op::CONST, Dtype::FLOAT, node->arg);
@@ -423,13 +398,10 @@ void Linearizer::leave() {
   outer_contexts.pop_back();
 }
 
-// Retargets the current context, which indexes node, through node's chain of
-// unstored RESHAPE/PERMUTE/SLICE nodes. Returns the chain's source, which the
-// context then indexes.
 IOpPtr Linearizer::remap_source(IOpPtr node) {
   do {
     const IOpPtr x = node->src[0];
-    Index index = flat; // a RESHAPE keeps the flat index
+    Index index = flat;
     if (node->op == Op::PERMUTE) {
       std::vector<Index> coordinates(x->shape.size());
       for (size_t d = 0; d < node->shape.size(); d++)
@@ -454,11 +426,6 @@ IOpPtr Linearizer::remap_source(IOpPtr node) {
   return node;
 }
 
-// In the context indexing a PAD: the source index its element reads, clamped
-// into the source, and 1.0 where that element is the source's rather than the
-// fill. Index arithmetic has no signed values, so INDEX clamps c - start
-// without forming it, and the element is real when the clamped index plus
-// start is c again.
 std::pair<Linearizer::Index, IOpPtr> Linearizer::pad_source(const IOp &node) {
   const auto &shape = node.src[0]->shape;
   const auto strides = contiguous_strides(shape);
@@ -489,7 +456,6 @@ std::pair<Linearizer::Index, IOpPtr> Linearizer::pad_source(const IOp &node) {
   return {index, valid};
 }
 
-// value where valid, else the PAD's fill, bit for bit either way.
 IOpPtr Linearizer::pad_value(const IOp &node, IOpPtr valid, IOpPtr value) {
   auto fill = emit(Op::CONST, Dtype::FLOAT, node.arg);
   auto result = emit(Op::WHERE, Dtype::FLOAT);
@@ -497,16 +463,12 @@ IOpPtr Linearizer::pad_value(const IOp &node, IOpPtr valid, IOpPtr value) {
   return result;
 }
 
-// Post-order with an explicit stack: operands are emitted left to right before
-// their user, each node once per stage. A RESHAPE/PERMUTE/SLICE/PAD evaluates
-// its source in a context of its own, opened by its frame, so chains of them
-// use heap rather than native stack.
 IOpPtr Linearizer::emit_expr(IOpPtr root) {
   struct Frame {
     IOp *node;
-    size_t next;   // operands already visited
-    IOpPtr source; // set for a remap whose source context is open
-    IOpPtr valid;  // a PAD's validity, set with its source
+    size_t next;
+    IOpPtr source;
+    IOpPtr valid;
   };
   std::vector<Frame> frames;
   std::vector<IOpPtr> values;
@@ -596,7 +558,6 @@ IOpPtr Linearizer::emit_expr(IOpPtr root) {
       result->src = {std::move(values.back())};
       values.pop_back();
     } else if (node->op == Op::RAND) {
-      // The flat index in RAND's own shape, wherever the stage reads it from.
       IOpPtr index = index_of(node->shape);
       result = emit(Op::RAND, Dtype::FLOAT, node->arg);
       result->src = {std::move(values.back()), std::move(index)};
@@ -624,9 +585,6 @@ IOpPtr Linearizer::emit_expr(IOpPtr root) {
   return values.back();
 }
 
-// Evaluate a reduction prologue step in its input shape. Each step (including a
-// min/max seed) has its own expression/index caches; the row epilogue retains
-// the outer context. Materialized operands keep the original load lowering.
 IOpPtr Linearizer::emit_expr_at(const IOpPtr &node, const Index &index) {
   if (stored(node))
     return read(node, lower(index));
@@ -636,7 +594,6 @@ IOpPtr Linearizer::emit_expr_at(const IOpPtr &node, const Index &index) {
   return result;
 }
 
-// The index into a REDUCE's operand of step 0 of the current output.
 Linearizer::Index Linearizer::reduce_base(const IOp &node) {
   const auto &shape = node.src[0]->shape;
   const auto strides = contiguous_strides(shape);
@@ -655,14 +612,6 @@ Linearizer::Index Linearizer::reduce_base(const IOp &node) {
   return base;
 }
 
-// Output elements of a REDUCE, one per base from reduce_base, inside the outer
-// loop over its result. One step loop serves them all, each in its own
-// accumulator, and each output combines its inputs in row-major order of the
-// reduced coordinates. With partials > 1 (one base only), a sum or mean adds
-// term r into partial sum r % partials, each from +0 in ascending r, then
-// adds partial j + half into partial j for half = partials / 2, partials / 4,
-// ..., 1. With 8 partials the result is
-// ((s0 + s4) + (s2 + s6)) + ((s1 + s5) + (s3 + s7)).
 std::vector<IOpPtr> Linearizer::emit_reduce(const IOpPtr &node, const std::vector<Index> &bases,
                                             int partials) {
   const IOpPtr &x = node->src[0];
@@ -683,9 +632,6 @@ std::vector<IOpPtr> Linearizer::emit_reduce(const IOpPtr &node, const std::vecto
                            " has an empty domain and no identity");
   }
 
-  // Emitted before the step loop opens, so every step reuses this prefix of its
-  // index from the enclosing scope. A base past INT_MAX indexes an operand
-  // nobody stores, and its steps lower only the indices of what they read.
   for (const Index &base : bases)
     if (max_value(base) <= std::numeric_limits<int>::max())
       lower(base);
@@ -737,7 +683,6 @@ std::vector<IOpPtr> Linearizer::emit_reduce(const IOpPtr &node, const std::vecto
     for (const auto &acc : accs)
       values.push_back(read_acc(acc));
   } else {
-    // Seeded with the first element, so NaN and ties follow MINIMUM/MAXIMUM.
     std::vector<IOpPtr> accs;
     for (const Index &base : bases)
       accs.push_back(define_acc(emit_expr_at(x, base)));
@@ -762,16 +707,10 @@ std::vector<IOpPtr> Linearizer::emit_reduce(const IOpPtr &node, const std::vecto
   return values;
 }
 
-// Output elements of a MATMUL, one per lane context, inside the outer loop
-// over its result. One K loop serves them all: each starts from +0 and adds
-// a*b for k ascending, with separate multiply and add. With share steps to a
-// chunk, K runs in shared chunks (see emit_shared).
 std::vector<IOpPtr> Linearizer::emit_matmul(const IOpPtr &node, std::vector<IndexContext> &lanes,
                                             int share, const std::vector<PaddedDigit> &pads) {
   auto lhs = matmul_operand(buffer_specs, node->src[0]);
   auto rhs = matmul_operand(buffer_specs, node->src[1]);
-  // NumPy promotion: vector lhs is [1,K], vector rhs is [K,1]. The added axis
-  // has extent 1, so its stride is never read.
   std::vector<int> sa = node->src[0]->shape, sb = node->src[1]->shape;
   if (sa.size() == 1) {
     sa.insert(sa.begin(), 1);
@@ -787,8 +726,6 @@ std::vector<IOpPtr> Linearizer::emit_matmul(const IOpPtr &node, std::vector<Inde
   std::vector<int> batch = broadcast_shape(batch_a, batch_b);
   if (k == 0)
     return {lanes.size(), emit(Op::CONST, Dtype::FLOAT, 0.0f)};
-  // The rows and columns the lanes' positions run: M and N, or what a padded
-  // nest rounds them up to.
   int rows = m, columns = n;
   for (const PaddedDigit &pad : pads) {
     if (pad.stride == 1 && pad.real == n && columns == n)
@@ -810,14 +747,10 @@ std::vector<IOpPtr> Linearizer::emit_matmul(const IOpPtr &node, std::vector<Inde
     return offset;
   };
   const size_t ra = sa.size(), rb = sb.size();
-  // Each lane's operand indices at step 0: the batch's offset, the same for
-  // every lane of a block, plus the lane's row or column times its stride.
   SharedOperand a{lhs.source, lhs.strides[ra - 1], {}, {}, {}, lhs.strides[ra - 2], m, rows};
   SharedOperand b{rhs.source, rhs.strides[rb - 2], {}, {}, {}, rhs.strides[rb - 1], n, columns};
   for (auto &lane : lanes) {
     swap_context(lane);
-    // The dropped dimensions have extent 1, so the flat output index is the
-    // same over the unsqueezed [batch..., M, N] shape.
     dest_shape = batch;
     dest_shape.push_back(rows);
     dest_shape.push_back(columns);
@@ -827,8 +760,6 @@ std::vector<IOpPtr> Linearizer::emit_matmul(const IOpPtr &node, std::vector<Inde
       operand.rest = batch_offset(dims, strides);
       operand.digit.push_back(operand.padded != 1 ? coordinate_index(dim) : Index{});
       operand.at.push_back(add(operand.rest, times(operand.digit.back(), operand.unit)));
-      // A padded tile's positions index no operand until a copy selects
-      // them (see emit_shared's fill).
       if (pads.empty())
         lower(operand.at.back());
     };
@@ -866,9 +797,6 @@ std::vector<IOpPtr> Linearizer::emit_matmul(const IOpPtr &node, std::vector<Inde
 
 void Linearizer::emit_shared(const std::vector<SharedOperand> &operands, int steps, int share,
                              const std::function<void(size_t, const std::vector<IOpPtr> &)> &body) {
-  // One coordinate of a tile: a Local digit of the block (var), the lanes
-  // (lane_var) or the chunk's step (step_var). The operand moves by coef
-  // elements per unit of it.
   constexpr int lane_var = -1, step_var = -2;
   struct Coordinate {
     long long coef;
@@ -876,26 +804,16 @@ void Linearizer::emit_shared(const std::vector<SharedOperand> &operands, int ste
   };
   struct Tile {
     IOpPtr shared;
-    Index invariant;               // what neither the block nor the chunk changes
-    std::vector<Coordinate> layout; // in the operand's order, outermost first
-    std::vector<int> lane;          // each lane's value of the lane coordinate
-    // The coordinate the shared array keeps innermost instead of the
-    // layout's last, turned by that last one's value; -1 to keep the
-    // layout's order. The threads of a warp differ in the lowest Local digit,
-    // so when its coordinate would lie an even number of floats apart, as
-    // the columns of a transposed operand do, their reads would share banks
-    // of shared memory and conflict. Innermost, they read neighbors; and
-    // turned by the step, the copies, which neighbors make along the step,
-    // land on different banks too. A 1024x1024x1024 matmul of a transposed
-    // right operand took 0.358 ms in the operand's order and 0.235 ms so,
-    // against 0.279 ms for a handwritten kernel of the tile
-    // (benchmarks/2026-11-12-cuda-shared-tiles/ablation-transposed.csv).
+    Index invariant;
+    std::vector<Coordinate> layout;
+    std::vector<int> lane;
+    // The threads of a warp differ in the lowest Local digit, so when its
+    // coordinate would lie an even number of floats apart, as the columns of
+    // a transposed operand do, their reads would share banks of shared memory
+    // and conflict. Innermost, they read neighbors; and turned by the step,
+    // the copies, which neighbors make along the step, land on different
+    // banks too.
     int inner = -1;
-    // Set when the operand is read along a padded axis: an element's digit
-    // along it is `digit` plus weight[k] times its value of layout[k], its
-    // index in the operand `rest` plus `unit` times that digit, the step and
-    // the coordinates of weight 0, and the digit is a position of the operand
-    // below `real`.
     struct Crop {
       Index rest, digit;
       std::vector<long long> weight;
@@ -904,8 +822,6 @@ void Linearizer::emit_shared(const std::vector<SharedOperand> &operands, int ste
     };
     std::optional<Crop> crop;
   };
-  // The shared array's index of the element with these coordinate values,
-  // one per layout entry.
   auto slot = [&](const Tile &tile, const std::vector<Index> &values) {
     Index at;
     long long stride = 1;
@@ -946,9 +862,6 @@ void Linearizer::emit_shared(const std::vector<SharedOperand> &operands, int ste
       tile.lane.push_back(spacing ? static_cast<int>((offset - distinct[0]) / spacing) : 0);
     tile.invariant.offset = distinct[0];
     for (const Term &term : bases[0].terms) {
-      // A digit the index algebra could not fold, as when a block's rows
-      // cross from one matrix of a batch into the next, may change inside
-      // the block without being one of its coordinates.
       if (vars[static_cast<size_t>(term.var)].ordinal < 0)
         throw std::invalid_argument(
             "a shared chunk's blocks must divide the operand axes they run along");
@@ -996,29 +909,12 @@ void Linearizer::emit_shared(const std::vector<SharedOperand> &operands, int ste
     tile.crop = std::move(crop);
     return tile;
   };
-  // An operand that is a constant has nothing to copy.
   auto stored = [&](const IOpPtr &source) {
     return (source->op == Op::ARRAY ? cache : stage_global).count(source.get()) != 0;
   };
   std::vector<std::optional<Tile>> tiles;
   for (const SharedOperand &operand : operands)
     tiles.push_back(stored(operand.source) ? std::optional<Tile>(tile_of(operand)) : std::nullopt);
-  // Copies the tile of the `steps` steps from first_step on. The block's T
-  // threads deal its elements among themselves, thread t taking elements t,
-  // t + T, ...: when T divides their count, as the thread's own few copies,
-  // else as a dealt loop. A 64x64 register tile at 1024^3 took 0.228 ms with
-  // its own copies against 0.252 ms dealt in a loop
-  // (benchmarks/2026-11-12-cuda-shared-tiles/ablation.csv).
-  // A last chunk of fewer steps keeps the whole tile's deal where T divides
-  // that, and a copy past its steps loads the chunk's first step instead:
-  // nothing reads that element, and every thread loads next to its
-  // neighbors as in a whole chunk. With the step's coordinate cut to `steps`
-  // the few elements left fall to the first threads, one warp loading a
-  // column of the left operand, 16 rows apart: a 64x65x80 matmul's 16x16
-  // tile then took 0.00197 ms against 0.00137 for a handwritten kernel of
-  // the tile, and 0.00136 with the whole tile's deal
-  // (benchmarks/2026-11-13-cuda-ragged-tiles/short-chunks-before.csv and
-  // ragged-pass1.csv).
   auto fill = [&](const Tile &tile, const IOpPtr &source, const Index &first_step,
                   long long step_coef, int steps) {
     long long count = 1, whole = 1;
@@ -1030,7 +926,6 @@ void Linearizer::emit_shared(const std::vector<SharedOperand> &operands, int ste
         count != whole && whole % block_threads == 0 && whole / block_threads <= max_thread_copies;
     if (uncut)
       count = whole;
-    // Copies element `element`, an index below count.
     auto copy = [&](const Index &element) {
       Index from = add(tile.crop ? tile.crop->rest : tile.invariant, times(first_step, step_coef));
       Index digit = tile.crop ? tile.crop->digit : Index{};
@@ -1052,8 +947,6 @@ void Linearizer::emit_shared(const std::vector<SharedOperand> &operands, int ste
         }
         compact *= extent;
       }
-      // Past the end of the operand's padded axis the copy takes its
-      // position 0: only lanes that store nothing read that element.
       if (tile.crop) {
         const IOpPtr padded = lower(digit), zero = iconst(0);
         auto select = emit(Op::INDEX, Dtype::INT, tile.crop->real);
@@ -1083,7 +976,6 @@ void Linearizer::emit_shared(const std::vector<SharedOperand> &operands, int ste
     const int p = open_nest(steps);
     stage_shared_steps.push_back(vars[static_cast<size_t>(p)].nest[0]);
     const Index step = digit(p, 1, steps);
-    // Lanes that read one element of a tile share its LOAD.
     std::vector<std::map<int, IOpPtr>> loaded(operands.size());
     auto term = [&](size_t o, size_t l) {
       const SharedOperand &operand = operands[o];
@@ -1111,7 +1003,6 @@ void Linearizer::emit_shared(const std::vector<SharedOperand> &operands, int ste
       body(l, terms);
     }
     close_nest(p);
-    // The next chunk's copy must not overtake a thread still reading this one.
     emit(Op::BARRIER, Dtype::FLOAT);
   };
   const int chunks = steps / share, rest = steps % share;
@@ -1124,14 +1015,6 @@ void Linearizer::emit_shared(const std::vector<SharedOperand> &operands, int ste
     chunk(Index{{}, static_cast<long long>(chunks) * share}, rest);
 }
 
-// Every lane adds its terms in the order of emit_reduce's loop, so a sum or
-// mean keeps its bits. A min or max is seeded with its first term, read from
-// the operand, as emit_reduce seeds it, so a NaN keeps its bits; the first
-// chunk then folds that term once more, which changes neither a NaN nor a tie.
-// validate_plan admits the reductions whose operand holds each output's terms
-// side by side, so a lane reads it at its output position times the terms,
-// plus the step. It admits one padded digit of the position, with every lane
-// inside it, so the lanes of a block differ in that digit alone.
 std::vector<IOpPtr> Linearizer::emit_shared_reduce(const IOpPtr &node,
                                                    const std::vector<Index> &positions, int share,
                                                    const std::vector<PaddedDigit> &pads) {
@@ -1147,7 +1030,6 @@ std::vector<IOpPtr> Linearizer::emit_shared_reduce(const IOpPtr &node,
     Index digit = position, rest;
     if (!pads.empty()) {
       const PaddedDigit &pad = pads[0];
-      // The output position keeps the digits below and above the padded one.
       const long long above = static_cast<long long>(pad.stride) * pad.extent;
       digit = mod(div(position, pad.stride), pad.extent);
       rest = times(add(mod(position, pad.stride),
@@ -1168,8 +1050,6 @@ std::vector<IOpPtr> Linearizer::emit_shared_reduce(const IOpPtr &node,
     }
     Index first = operand.at[l];
     if (!pads.empty()) {
-      // A lane past the end reads position 0 of the padded digit, as its
-      // copies do, and stores nothing.
       const IOpPtr padded = lower(operand.digit[l]), zero = iconst(0);
       auto select = emit(Op::INDEX, Dtype::INT, operand.real);
       select->src = {padded, zero};
@@ -1223,10 +1103,6 @@ IOpPtr Linearizer::emit_gather(const IOpPtr &node) {
   return result;
 }
 
-// One element of a SCATTER or SCATTER_ADD: it starts at the table element and,
-// at every id position in ascending order, selects the update (the value, or
-// acc + value) where the id names its row and acc itself elsewhere, so an
-// element no id names keeps the table's bits.
 IOpPtr Linearizer::emit_scatter(const IOpPtr &node) {
   const IOpPtr &ids = node->src[0], &values = node->src[1], &table = node->src[2];
   const int axis = node->axis, rank = static_cast<int>(ids->shape.size());
@@ -1266,13 +1142,6 @@ IOpPtr Linearizer::emit_scatter(const IOpPtr &node) {
   return read_acc(acc);
 }
 
-// A CpuScatter stage: one LOOP over the table's slices along the axes before
-// axis. Each iteration copies its slice of the table to global, then walks the
-// id positions in ascending order and rewrites the row each id names with
-// acc + value (SCATTER_ADD) or value (SCATTER), where acc is the element as
-// global holds it. An id that names no row rewrites row 0 with its own bits.
-// So each element gets emit_scatter's updates in emit_scatter's order, and
-// only reads and writes its own iteration's slice.
 void Linearizer::emit_scatter_stage(const StagePlan &plan, const IOpPtr &global) {
   const IOpPtr &node = plan.compute;
   const IOpPtr &ids = node->src[0], &values = node->src[1], &table = node->src[2];
@@ -1330,11 +1199,6 @@ void Linearizer::emit_scatter_stage(const StagePlan &plan, const IOpPtr &global)
   finish_stage({loop}, {}, global, numel, begin);
 }
 
-// Writes every element of node's result to global; nothing for empty results.
-// Lowers the stage's loop nest: with Unroll axes, an iteration writes one
-// output per lane, the lanes of each axis its stride apart. Each output has a
-// context of its own, because an index that divides by an Unroll axis's
-// stride is the lane's own.
 void Linearizer::emit_stage(const StagePlan &plan, const IOpPtr &global) {
   const auto &node = plan.value;
   int numel = checked_numel(node->shape);
@@ -1345,7 +1209,6 @@ void Linearizer::emit_stage(const StagePlan &plan, const IOpPtr &global) {
   const auto &schedule = plan.schedule;
   if (schedule.kind == ScheduleKind::CpuScatter)
     return emit_scatter_stage(plan, global);
-  // The Unroll axes, outermost first: how many lanes each has and its stride.
   struct Level {
     int lanes, stride;
   };
@@ -1356,11 +1219,6 @@ void Linearizer::emit_stage(const StagePlan &plan, const IOpPtr &global) {
   for (const Axis &axis : nest.axes)
     if (axis.kind == AxisKind::Unroll)
       unrolled.push_back({axis.extent, axis.stride});
-  // Computes and stores the outputs of one iteration: lane l, in the order
-  // of `levels`, writes position positions[l], which is first_lane plus the
-  // lane's offset. In a padded nest those are positions of the padded index:
-  // the lane computes at the output position crop() selects, and stores there
-  // where its own position is one.
   auto emit_lanes = [&](const std::vector<Level> &levels, const Index &first_lane,
                         std::vector<IOpPtr> positions) {
     const int lanes = static_cast<int>(positions.size());
@@ -1389,10 +1247,6 @@ void Linearizer::emit_stage(const StagePlan &plan, const IOpPtr &global) {
     std::vector<IOpPtr> results(static_cast<size_t>(lanes));
     in_lane(0, [&] {
       if (schedule.kind == ScheduleKind::CudaTreeRow) {
-        // Every read in a row group stays in its own row, so each reduction has
-        // one value for the whole element, including inside another reduction's
-        // loop. Dependency order defines each before any use. The CUDA renderer
-        // replaces this scalar form.
         std::unordered_set<const IOp *> materialized;
         for (const auto &entry : stage_global)
           materialized.insert(entry.first);
@@ -1423,9 +1277,6 @@ void Linearizer::emit_stage(const StagePlan &plan, const IOpPtr &global) {
                                std::to_string(plan.compute->id) + " is not a compute node");
       }
     });
-    // A shared tile's coordinates are digits of the block's threads and
-    // lanes, so its matmul takes the padded positions and selects in its
-    // copies.
     if (plan.compute && plan.compute->op == Op::MATMUL)
       results = padded && nest.shared_steps()
                     ? emit_matmul(plan.compute, unselected, nest.shared_steps(), nest.pads)
@@ -1447,7 +1298,6 @@ void Linearizer::emit_stage(const StagePlan &plan, const IOpPtr &global) {
         if (!plan.compute) {
           result = emit_expr(node);
         } else if (plan.compute != node) {
-          // Vector promotion changes matmul's coordinates, not the epilogue's.
           dest_shape = node->shape;
           coords.clear();
           index_cache.clear();
@@ -1460,16 +1310,10 @@ void Linearizer::emit_stage(const StagePlan &plan, const IOpPtr &global) {
         store->src.insert(store->src.end(), selects.begin(), selects.end());
       });
   };
-  // Emits one nest that writes `count` outputs from position `base` on, in
-  // lanes of `levels`, and returns its LOOPs, outermost first.
   auto emit_nest = [&](const std::vector<Level> &levels, int count, int base) {
     int lanes = 1;
     for (const Level &l : levels)
       lanes *= l.lanes;
-    // The loop variables: one above each Unroll axis, over the Loop axes
-    // between it and the Unroll axis before, and one below the last. With W
-    // lanes a stride S apart, the variable above them counts groups of W * S
-    // elements, so every position is a sum of loop indices and lane offsets.
     std::vector<int> extents;
     int span = count;
     for (const Level &l : levels) {
@@ -1490,9 +1334,7 @@ void Linearizer::emit_stage(const StagePlan &plan, const IOpPtr &global) {
         x = x ? add_term(scale(x, std::get<int>((*it)->src[0]->arg)), *it) : *it;
       return x;
     };
-    // A variable of one position opens only when no other would.
     const bool trivial = std::all_of(extents.begin(), extents.end(), [](int e) { return e == 1; });
-    // The positions so far, one per combination of the lanes above.
     std::vector<IOpPtr> positions{nullptr};
     std::vector<int> opened;
     for (size_t q = 0; q < extents.size(); q++) {
@@ -1520,10 +1362,6 @@ void Linearizer::emit_stage(const StagePlan &plan, const IOpPtr &global) {
   };
   size_t begin = iops.size();
   if (nest.threads() || padded) {
-    // One loop variable per Loop axis, then one per Local axis: a thread's
-    // block index gives the first their digits, its index in the block the
-    // others'. A padded nest has them too, so that every padded digit is a
-    // sum of loop indices and lane offsets.
     std::vector<IOpPtr> loops;
     std::vector<int> opened;
     Index first_lane;
@@ -1572,15 +1410,12 @@ void Linearizer::emit_stage(const StagePlan &plan, const IOpPtr &global) {
   std::vector<IOpPtr> loops = emit_nest(unrolled, numel - nest.tail, 0);
   while (iops[begin] != loops[0])
     begin++;
-  // The outputs past the last whole group: one iteration, a lane each.
   std::vector<IOpPtr> tail;
   if (nest.tail)
     tail = emit_nest({{nest.tail, 1}}, nest.tail, numel - nest.tail);
   finish_stage(std::move(loops), std::move(tail), global, numel, begin);
 }
 
-// Records the stage that iops[begin, end) holds. Its own destination, which a
-// CPU scatter reads back, is not one of the buffers it reads.
 void Linearizer::finish_stage(std::vector<IOpPtr> loops, std::vector<IOpPtr> tail,
                               const IOpPtr &global, int numel, size_t begin) {
   auto trips = [](const std::vector<IOpPtr> &nest) {
@@ -1594,7 +1429,6 @@ void Linearizer::finish_stage(std::vector<IOpPtr> loops, std::vector<IOpPtr> tai
                         begin,          iops.size(), {}, {}};
   std::unordered_set<IOp *> dependencies;
   std::unordered_set<size_t> reads;
-  // Every instruction is a root; external operands are program-scope leaves.
   for (size_t i = begin; i < iops.size(); i++) {
     for (const auto &s : iops[i]->src) {
       if (s->id < loops[0]->id && dependencies.insert(s.get()).second)
@@ -1643,9 +1477,6 @@ void Linearizer::linearize(const KernelPlan &plan, genType target, bool loop_nes
   backend = target;
   if (!loop_nests)
     return lower(plan, nullptr);
-  // The nested pass opens the same loop variables in the same order as this
-  // flat probe, because folding never reads cuts. Only the linearizer's own
-  // stages nest: a renderer's kernel maps the flat loop itself.
   Linearizer probe;
   probe.probing = true;
   probe.backend = backend;
@@ -1712,7 +1543,6 @@ void Linearizer::lower(const KernelPlan &plan, const std::vector<StageCuts> *cut
   }
   stage_cuts = nullptr;
 
-  // IOp fields are public and mutable; pointer identity alone cannot detect staleness.
   std::vector<IOpPtr> stack{plan.root};
   std::unordered_set<const IOp *> seen;
   while (!stack.empty()) {

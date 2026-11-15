@@ -1,6 +1,3 @@
-# Runs the emit_program example through INTELLECT (with --cache-dir CACHE) to
-# generate its C program, then compiles and runs that program.
-# Its stdout becomes this script's stdout for CTest to check.
 file(MAKE_DIRECTORY "${WORK_DIR}")
 set(source "${WORK_DIR}/program.c")
 set(program "${WORK_DIR}/program")

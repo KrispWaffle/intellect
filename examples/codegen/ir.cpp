@@ -1,6 +1,3 @@
-// Prints the internal graph and linearized instructions before and after
-// optimization. Matmul and reduction lower to loops and accumulators.
-// The last section selects explicit CPU output blocks and CUDA reduction tiles.
 #include "intellect.hpp"
 #include "backends/cuda/render.hpp"
 #include <functional>
@@ -8,9 +5,6 @@
 #include <stdexcept>
 #include <vector>
 
-// Explicit schedules are opt-in. `schedule` writes a stage's; it is kept only
-// if validate_plan accepts it, otherwise the stage keeps its own schedule and
-// its reason records the rejection.
 static KernelPlan choose(KernelPlan plan, genType backend,
                          const std::function<StageSchedule(const StagePlan &)> &schedule) {
   for (size_t i = 0; i < plan.stages.size(); i++) {
@@ -39,7 +33,6 @@ int main() {
             << "Shapes: a=[2,3], b=[3,2], bias=[2], output=[2]\n";
 
   for (bool optimize : {false, true}) {
-    // Lower independently so each dump starts from the original expression.
     ComputationGraph graph;
     auto root = graph.lower(expr);
     if (optimize)
@@ -65,9 +58,6 @@ int main() {
     }
   }
 
-  // Suffix, prefix and nonadjacent reductions plus an ordinary matmul. A CUDA
-  // reduction tile takes only an unfused suffix reduction. A CPU output block
-  // of 4 lanes fits every stage with 4 or more outputs.
   auto x = tensor({2, 4, 3}, {1,  2,  3,  4,  5,  6,  7,  8,  9,  10, 11, 12,
                               13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24});
   auto w = tensor({4, 3}, {1, 0, -1, 2, 1, 0, 0.5f, 0.25f, 2, -1, 3, 1});

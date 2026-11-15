@@ -1,14 +1,7 @@
 include_guard(GLOBAL)
-# INTELLECT_ENABLE_SANITIZERS builds the library, the CLI, and every test and
-# example that links intellect::intellect with AddressSanitizer and
-# UndefinedBehaviorSanitizer. Any report stops the process with a failing exit
-# code. Code the JIT generates and compiles at run time is not instrumented.
 option(INTELLECT_ENABLE_SANITIZERS
     "Build with AddressSanitizer and UndefinedBehaviorSanitizer (GCC/Clang, not Windows)" OFF)
 
-# intellect_enable_sanitizers(<target>) adds the flags as PUBLIC usage
-# requirements, so consumers compile and link with the same runtime. It does
-# nothing while the option is OFF.
 function(intellect_enable_sanitizers target)
     if(NOT INTELLECT_ENABLE_SANITIZERS)
         return()

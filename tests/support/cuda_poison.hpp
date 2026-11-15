@@ -8,8 +8,6 @@
 #include <variant>
 #include <vector>
 
-// CudaJitKernel::run_into downloads the device output over the span, so
-// poison the device output itself.
 inline std::vector<float> run_cuda_poisoned(const CudaJitKernel &kernel, const std::string &what) {
   const auto &g = kernel.generated();
   const auto context = kernel.context();

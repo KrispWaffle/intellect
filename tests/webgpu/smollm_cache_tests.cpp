@@ -1,5 +1,3 @@
-// smollm_chat's key and value cache against its whole-context pass, on a
-// small random model with SmolLM2's layout (examples/webgpu/smollm.hpp).
 #include "smollm.hpp"
 #include "support/check.hpp"
 #include <cmath>
@@ -42,8 +40,6 @@ int argmax(const std::vector<float> &v) {
   return static_cast<int>(std::max_element(v.begin(), v.end()) - v.begin());
 }
 
-// The cached logits match the whole-context pass's, and so does the greedy
-// token wherever the pass's top two logits are not nearly tied.
 void same_logits(const std::vector<float> &cached, const std::vector<float> &full, const std::string &what) {
   check(cached.size() == full.size() && full.size() == vocab, what + ": logits size");
   for (size_t i = 0; i < full.size(); ++i)
@@ -55,7 +51,6 @@ void same_logits(const std::vector<float> &cached, const std::vector<float> &ful
   if (sorted[0] - sorted[1] > 1e-2f) check(argmax(cached) == argmax(full), what + ": greedy token");
 }
 
-// Row `position` of a cache [kv_heads, context, head_dim] for every head.
 bool row_is_zero(const Tensor &cache, int position) {
   const auto values = cache.values();
   for (int h = 0; h < config.kv_heads; ++h)
@@ -63,7 +58,7 @@ bool row_is_zero(const Tensor &cache, int position) {
       if (values[(static_cast<size_t>(h) * context + position) * config.head_dim + i] != 0.0f) return false;
   return true;
 }
-} // namespace
+}
 
 int main(int argc, char **argv) {
   const bool require = argc > 1 && std::strcmp(argv[1], "--require") == 0;
@@ -79,15 +74,12 @@ int main(int argc, char **argv) {
     smollm::Recompute full(model, context, options);
     smollm::Cached cached(model, context, options);
 
-    // A prompt, then greedy tokens: the cache runs the prompt one token at a
-    // time and then one token per call.
     std::vector<int> ids{3, 17, 5, 29, 11};
     for (int step = 0; step < 8; ++step) {
       const auto logits = cached.next(ids);
       same_logits(logits, full.next(ids), "generated token " + std::to_string(step));
       ids.push_back(argmax(logits));
     }
-    // The cache holds exactly the positions it ran.
     const auto caches = cached.download();
     check(caches.size() == size_t(2 * config.layers), "a key and a value cache per layer");
     for (const auto &cache : caches)
@@ -95,10 +87,8 @@ int main(int argc, char **argv) {
         check(row_is_zero(*cache, position) == (position >= int(ids.size()) - 1),
               "cache row " + std::to_string(position) + (position < int(ids.size()) - 1 ? " written" : " unwritten"));
 
-    // Dropping a turn keeps only the shared prefix; the rest runs again.
     ids.erase(ids.begin() + 2, ids.begin() + 6);
     same_logits(cached.next(ids), full.next(ids), "after the transcript lost a turn");
-    // The same ids again run only the last one; the context's last position too.
     same_logits(cached.next(ids), full.next(ids), "the same transcript again");
     while (ids.size() < size_t(context)) {
       const auto logits = cached.next(ids);

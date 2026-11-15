@@ -20,8 +20,6 @@ GROUPS = {
     "tools": ["-L", "^(tools|viz)$"],
 }
 
-# Each CI job runs one shard's groups after its own build. The workflow's
-# matrix lists shards 1..len(SHARDS); tests/tools/test_ci_groups.py checks it.
 SHARDS = (("codegen",), ("execution", "schedule", "tools"))
 
 

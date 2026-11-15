@@ -84,7 +84,6 @@ struct Transform {
   bool operator==(const Transform &) const = default;
 };
 
-// Every lane repeats the stage's body in its source.
 inline constexpr int max_unrolled_lanes = 64;
 // The partials of one Group axis: a CUDA block has at most 1024 threads.
 inline constexpr int max_group = 1024;

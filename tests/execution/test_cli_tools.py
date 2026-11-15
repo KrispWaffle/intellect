@@ -278,8 +278,6 @@ int main() {
         assert "scalar" in source("inspect", "--format", "table", readable).stdout
         assert rows(source("inspect", readable))[0]["source"] == "readable.cpp:6"
         assert "readable.cpp:6" in source("inspect", "--format", "table", readable).stdout
-        # Public compile functions that compile through other public functions
-        # report the user's call, not a library line.
         located = root / "sites.cpp"
         located.write_text('''#include "intellect.hpp"
 #include <iostream>

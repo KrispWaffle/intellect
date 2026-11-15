@@ -203,7 +203,6 @@ class CalibrationTests(unittest.TestCase):
             Calibration.recommend(report)
 
     def test_recommendation_is_accepted_by_driver_config_loader(self):
-        # Import only in the test; the calibration module has no runner import cycle.
         from adaptive_cuda_bench import AdaptiveConfig
         import json
         import tempfile

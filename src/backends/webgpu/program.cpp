@@ -14,7 +14,7 @@ using program_detail::ValueId;
 [[noreturn]] void reject(const std::string &what) {
   throw std::invalid_argument("webgpu program: " + what);
 }
-} // namespace
+}
 
 ProgramLayout lay_out(const program_detail::ProgramPlan &plan,
                       std::span<const std::pair<ValueId, ValueId>> swaps) {
@@ -27,7 +27,6 @@ ProgramLayout lay_out(const program_detail::ProgramPlan &plan,
     paired[current] = paired[next] = true;
   }
   ProgramLayout layout;
-  // Logical buffers: the values, then each stage's scratch bindings.
   std::vector<size_t> bytes;
   for (const auto &value : values)
     bytes.push_back(static_cast<size_t>(checked_numel(value.shape)) * sizeof(float));
@@ -48,7 +47,7 @@ ProgramLayout lay_out(const program_detail::ProgramPlan &plan,
       bytes.push_back(b.byte_size);
     }
   }
-  std::vector<std::vector<size_t>> uses; // per launch, its logical buffers
+  std::vector<std::vector<size_t>> uses;
   std::vector<std::optional<size_t>> first(bytes.size());
   std::vector<size_t> last(bytes.size(), 0);
   for (size_t s = 0; s < plan.stages.size(); ++s)
@@ -64,15 +63,13 @@ ProgramLayout lay_out(const program_detail::ProgramPlan &plan,
     physical[id] = layout.buffer_bytes.size();
     layout.buffer_bytes.push_back(bytes[id]);
   };
-  std::vector<std::pair<size_t, size_t>> shared; // (first write, logical buffer)
+  std::vector<std::pair<size_t, size_t>> shared;
   for (size_t id = 0; id < bytes.size(); ++id) {
     if (id < values.size() && own[id]) add(id);
     else if (first[id]) shared.emplace_back(*first[id], id);
   }
-  // Best fit: the smallest free buffer that holds this one, else the
-  // largest free one, which grows least.
   std::sort(shared.begin(), shared.end());
-  std::vector<std::pair<size_t, size_t>> free_after; // (buffer, its last use)
+  std::vector<std::pair<size_t, size_t>> free_after;
   for (auto [write, id] : shared) {
     std::optional<size_t> pick;
     const size_t need = bytes[id];
@@ -116,13 +113,11 @@ struct ProgramExecutor::Impl {
   std::shared_ptr<DeviceState> state;
   std::vector<std::pair<ValueId, ValueId>> swaps;
   ProgramLayout layout;
-  std::vector<size_t> bytes; // per value
+  std::vector<size_t> bytes;
   std::vector<Ref<WGPUBuffer>> buffers;
   std::vector<Dispatch> dispatches;
   mutable Ref<WGPUBuffer> readback;
   mutable size_t readback_bytes = 0;
-  // Per input: whether it holds an upload and, when that upload was its
-  // captured tensor's own storage, that tensor's version then.
   std::vector<bool> uploaded;
   std::vector<std::optional<std::uint64_t>> versions;
   bool ran = false, committable = false;
@@ -285,4 +280,4 @@ void ProgramExecutor::commit() noexcept {
   self.submit(encoder.get());
 }
 
-} // namespace webgpu_detail
+}

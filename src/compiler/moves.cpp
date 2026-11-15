@@ -10,10 +10,6 @@
 namespace {
 using namespace schedule_detail;
 
-// The amounts a step takes, in the order tried. Lanes and partials start
-// with the 8 and 4 the recipe's rules pick, and end at 32, half the lanes a
-// stage may have (max_unrolled_lanes). A block of 32 threads is a warp. 16
-// and 32 steps are the chunks of the matmul and the reduction tile.
 constexpr int unroll_amounts[] = {8, 4, 16, 2, 32};
 constexpr int group_amounts[] = {8, 4, 16, 2, 32};
 constexpr int local_amounts[] = {32, 64, 16};
@@ -29,8 +25,6 @@ bool loop_stage(const StagePlan &stage) {
   return steps > 0 && checked_numel(stage.value->shape) > 0;
 }
 
-// Calls add(schedule) for each schedule `make` builds without throwing: a
-// builder rejects the stages and amounts it cannot take.
 template <class Make, class Add> void attempt(Make make, Add add) {
   try {
     add(make());
@@ -38,19 +32,11 @@ template <class Make, class Add> void attempt(Make make, Add add) {
   }
 }
 
-// Where an Unroll or a Local may start in the nest's index.
 struct Digit {
   long long stride;
-  // Where an output dimension starts. A Loop axis that starts elsewhere
-  // starts above the positions an earlier step took.
   bool dimension;
 };
 
-// stage's schedule plus the transformations that turn the `amount` positions
-// from digit.stride up of its nest's index into lanes or a block's threads:
-// a Split where they start inside a Loop axis, then the Unroll or Local.
-// nullopt when no Loop axis holds them, or when they would only widen the
-// lanes or threads of the axis below, which a larger amount of that step is.
 std::optional<StageSchedule> at_digit(const StagePlan &stage, const LoopNest &nest,
                                       TransformKind kind, Digit digit, int amount) {
   const AxisKind made = kind == TransformKind::Unroll ? AxisKind::Unroll : AxisKind::Local;
@@ -73,8 +59,6 @@ std::optional<StageSchedule> at_digit(const StagePlan &stage, const LoopNest &ne
   return std::nullopt;
 }
 
-// The digits of stage's nest, innermost first: where each output dimension
-// starts, while the nest's index is the output's, and each Loop axis.
 std::vector<Digit> digits(const StagePlan &stage, const LoopNest &nest) {
   std::vector<Digit> result;
   auto add = [&](long long stride, bool dimension) {
@@ -122,7 +106,6 @@ void steps(const StagePlan &stage, genType backend, std::vector<StageSchedule> &
     for (int amount : local_amounts)
       if (auto schedule = at_digit(stage, nest, TransformKind::Local, digit, amount))
         menu.push_back(std::move(*schedule));
-  // Whole blocks of an output count the block does not divide.
   if (stage.schedule.transforms.empty())
     for (int amount : local_amounts)
       if (nest.outputs % amount)
@@ -161,11 +144,6 @@ bool has_chunk(const StageSchedule &schedule) {
                      [](const Transform &t) { return t.kind == TransformKind::Share; });
 }
 
-// Whether the backend lowers plan's shared chunks. validate_plan cannot
-// tell: whether a block's operands have tiles to copy, and how large they
-// are, is decided by the stage's index arithmetic when the linearizer lowers
-// it, and the tiles of one block must fit max_shared_floats. Throws
-// std::invalid_argument where the linearizer does.
 bool lowers_chunks(const KernelPlan &plan, genType backend) {
   Linearizer lowered;
   lowered.linearize(plan, backend);
@@ -175,8 +153,6 @@ bool lowers_chunks(const KernelPlan &plan, genType backend) {
                      });
 }
 
-// schedule without its last transformation, and without the Splits and Pads
-// then left at its end.
 StageSchedule without_last(StageSchedule schedule) {
   auto &t = schedule.transforms;
   t.pop_back();
@@ -185,7 +161,7 @@ StageSchedule without_last(StageSchedule schedule) {
     t.pop_back();
   return schedule;
 }
-} // namespace
+}
 
 std::vector<StageSchedule> schedule_moves(const KernelPlan &plan, size_t index, genType backend,
                                           SumOrder sums,
@@ -220,8 +196,6 @@ std::vector<StageSchedule> schedule_moves(const KernelPlan &plan, size_t index, 
         (wanted && !wanted(schedule)))
       continue;
     trial.stages[index].schedule = schedule;
-    // Only the moved stage has to keep its sums' order: another stage of the
-    // plan may reassociate and keeps its schedule.
     if (strict && reassociates(trial.stages[index]))
       continue;
     try {

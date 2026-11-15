@@ -113,7 +113,6 @@ class ComparisonWorker(MemoryWorker):
 
     def run(self, label, rep, directory, cases, *, prewarm=False):
         record = super().run(label, rep, directory, cases, prewarm=prewarm)
-        # A/B process medians differ fourfold while batched GPU time stays flat.
         gpu = 50 if prewarm else (.01, .02, 1)[rep - 1] * (4 if label == "b" else 1)
         raw = [{"case": case, "path": "default", "mode": "reuse", "gpu_ms": gpu, "wall_ms": 10}
                for case in cases for _ in range(self.args.samples)]

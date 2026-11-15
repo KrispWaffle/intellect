@@ -35,7 +35,6 @@ class ConfigTests(unittest.TestCase):
 
 class MedianIntervalTests(unittest.TestCase):
     def test_known_exact_order_statistics(self):
-        # P(Binomial(10,.5) < 2) = 11/1024, giving coverage 1002/1024.
         values = list(range(1, 11))
         self.assertEqual(MedianInterval.tail_probability(10, 1), 11 / 1024)
         self.assertEqual(MedianInterval.bounds(values, 0.05), (2, 9))
@@ -64,8 +63,6 @@ class MedianIntervalTests(unittest.TestCase):
         self.assertEqual(MedianInterval.median([1e308, 1e308]), 1e308)
 
     def test_exact_coverage_for_all_sign_patterns(self):
-        # Enumerate signs about a fixed median, rather than simulating coverage.
-        # Every sign pattern has mass 2^-n under a continuous median-zero law.
         for n in range(1, 11):
             for alpha in (0.05, 0.2, 0.4):
                 misses = 0

@@ -143,7 +143,7 @@ private:
   }
 
   std::string parse_string() {
-    ++at; // opening quote
+    ++at;
     std::string out;
     for (;;) {
       if (at == text.size()) fail("unterminated string");
@@ -178,7 +178,7 @@ private:
     }
   }
 };
-} // namespace
+}
 
 const Value *Value::find(std::string_view key) const {
   const Value *found = nullptr;
@@ -210,4 +210,4 @@ std::string quote(std::string_view text) {
   }
   return out + '"';
 }
-} // namespace json
+}

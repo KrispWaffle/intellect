@@ -455,7 +455,7 @@ void measure(const Workload &work, const std::string &policy, const std::vector<
       }
     }
 }
-} // namespace
+}
 
 int main(int argc, char **argv) {
   Options o;

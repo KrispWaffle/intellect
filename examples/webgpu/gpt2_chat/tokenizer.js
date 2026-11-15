@@ -42,7 +42,6 @@ export class Tokenizer {
         else if (isDigit(c)) end = run(j, isDigit);
         else if (!isSpace(c)) end = run(j, isOther);
         else {
-          // Whitespace: leave the last character of a run for the next word.
           end = run(i, isSpace);
           if (end < s.length && end - i > 1) end--;
         }

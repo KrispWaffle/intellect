@@ -1,22 +1,5 @@
 // e-means (Bessa et al., "e-means: outperforming k-means (in one-tenth the
 // epochs)", arXiv:2611.09501) against Lloyd's k-means on synthetic data.
-//
-// e-means is mini-batch k-means that keeps a count N_j and a sum S_j for each
-// cluster as exponential moving averages of a batch's counts n_j and sums s_j:
-//   N_j <- (1 - a) N_j + a n_j,   S_j <- (1 - a) S_j + a s_j,   c_j = S_j / N_j.
-// The step a follows a cosine schedule from a0 down to a0 / 10, and the
-// paper's scaling laws choose a0 and the batch size. Every five batches,
-// clusters whose count fell below a tenth of the mean are re-seeded by
-// splitting a donor, and the final centroids are the means of the points each
-// cluster took in the last epoch.
-//
-// One jitted step runs both algorithms. It assigns a batch to the nearest
-// centroids, returns each point's squared distance, moves the averages by
-// `rate` and adds the batch to the epoch's sums when `record` is 1. Lloyd's
-// k-means is that step with rate 0: it records an epoch against fixed
-// centroids, then the host replaces each centroid with its epoch mean.
-//
-// usage: emeans [--points N] [--dims N] [--clusters N] [--lloyd-epochs N]
 #include "intellect.hpp"
 #include <algorithm>
 #include <chrono>
@@ -43,7 +26,7 @@ constexpr int eval_chunk = 4096;
 constexpr std::uint32_t seed = 7;
 
 // The paper's Table 2 power laws, fit for 1e5 <= n <= 1e8 points and
-// 256 <= k <= 65536 clusters. The batch is rounded to a power of two.
+// 256 <= k <= 65536 clusters.
 int batch_law(const Config &c, int epochs) {
   double b = 0.035 * std::pow(c.clusters, 0.13) * std::pow(c.points, 0.88) *
              std::pow(epochs, 0.81);
@@ -59,8 +42,6 @@ double step_law(const Config &c, int batch, int epochs) {
                   1.0);
 }
 
-// A mixture of twice as many Gaussians as clusters, with uneven weights and
-// spreads, so a random seeding puts too many centroids in some places.
 std::vector<float> make_points(const Config &c, std::mt19937 &rng) {
   int components = 2 * c.clusters;
   std::normal_distribution<float> normal(0.0f, 1.0f);
@@ -91,10 +72,9 @@ TensorPtr rows(const std::vector<float> &data, int dims, const int *index, int c
   return tensor({count, dims}, std::move(values));
 }
 
-// The tensors a step reads and rewrites.
 struct State {
-  TensorPtr sums, counts;             // S [k, d] and N [k, 1]
-  TensorPtr epoch_sums, epoch_counts; // the batch sums and counts recorded this epoch
+  TensorPtr sums, counts;
+  TensorPtr epoch_sums, epoch_counts;
 };
 
 CompiledFunction make_step(const State &st, const Config &c, Device device) {
@@ -105,9 +85,6 @@ CompiledFunction make_step(const State &st, const Config &c, Device device) {
     const auto &x = in.at(0), &rate = in.at(1), &record = in.at(2);
     const int batch = x->shape[0];
     auto centroids = st.sums / st.counts;
-    // |x - c|^2 = |x|^2 - 2 x.c + |c|^2, and |x|^2 does not change which
-    // centroid is nearest. A cluster with count 0 has the centroid 0 / 0, so
-    // it is masked out and takes no points.
     auto scores = sum(centroids * centroids, {1}) - tensor(2.0f) * matmul(x, transpose(centroids));
     auto live = reshape(less(tensor(0.0f), st.counts), {k});
     auto nearest = argmin(where(live, scores, tensor(std::numeric_limits<float>::infinity())), 1);
@@ -124,8 +101,6 @@ CompiledFunction make_step(const State &st, const Config &c, Device device) {
   }, options);
 }
 
-// Seeds the centroids with k distinct points drawn uniformly. Counts start
-// at 1e-10, so the first batches outweigh the seeds at once.
 void seed_centroids(State &st, const std::vector<float> &data, const Config &c) {
   std::mt19937 rng(seed);
   std::vector<int> order(c.points);
@@ -142,9 +117,6 @@ void seed_centroids(State &st, const std::vector<float> &data, const Config &c) 
   std::ranges::fill(st.epoch_counts->values(), 0.0f);
 }
 
-// Moves each centroid to the mean of the points it took in the recorded epoch,
-// as Lloyd's update and e-means' last-epoch-mean finish do, then clears the
-// record. A cluster that took no points gets count 0, which the step masks out.
 void take_epoch_means(State &st) {
   std::ranges::copy(st.epoch_sums->values(), st.sums->values().begin());
   std::ranges::copy(st.epoch_counts->values(), st.counts->values().begin());
@@ -152,12 +124,8 @@ void take_epoch_means(State &st) {
   std::ranges::fill(st.epoch_counts->values(), 0.0f);
 }
 
-// Re-seeds every cluster whose count is below threshold, as the paper's
-// Appendix H.1 and Faiss do: a donor drawn in proportion to its count, each at
-// most once, splits into two centroids scaled by (1 +- delta) on alternating
-// coordinates, and both halves take half the donor's count.
 int revive(State &st, int dims, float threshold, std::mt19937 &rng) {
-  constexpr float delta = 0.0078125f; // bfloat16's machine epsilon, 2^-7
+  constexpr float delta = 0.0078125f;
   auto sums = st.sums->values(), counts = st.counts->values();
   std::vector<double> weights(counts.size());
   std::vector<size_t> dead;
@@ -186,9 +154,6 @@ int revive(State &st, int dims, float threshold, std::mt19937 &rng) {
   return revived;
 }
 
-// Assigns every point, in order, against the current centroids and returns
-// the mean squared distance to the nearest one. With record set, the points
-// are added to the epoch's sums.
 double full_pass(CompiledFunction &step, const std::vector<float> &data, const Config &c,
                  float record) {
   double total = 0;
@@ -208,7 +173,7 @@ double seconds_since(Clock::time_point start) {
 }
 
 struct LloydResult {
-  std::vector<double> mse; // mse[e] after e epochs
+  std::vector<double> mse;
   double seconds = 0;
 };
 
@@ -221,7 +186,7 @@ LloydResult run_lloyd(CompiledFunction &step, State &st, const std::vector<float
   for (int epoch = 0; epoch < c.lloyd_epochs; ++epoch) {
     result.mse.push_back(full_pass(step, data, c, 1.0f));
     take_epoch_means(st);
-    revive(st, c.dims, 0.5f, rng); // counts are whole numbers: re-seed the empty clusters
+    revive(st, c.dims, 0.5f, rng);
   }
   result.seconds = seconds_since(start);
   result.mse.push_back(full_pass(step, data, c, 0.0f));
@@ -236,8 +201,8 @@ struct EmeansResult {
 
 EmeansResult run_emeans(CompiledFunction &step, State &st, const std::vector<float> &data,
                         const Config &c, int epochs) {
-  constexpr double floor = 0.1; // the schedule ends at a tenth of the peak step
-  constexpr float tau = 0.1f;   // revive clusters below a tenth of the mean count
+  constexpr double floor = 0.1;
+  constexpr float tau = 0.1f;
   EmeansResult result;
   result.batch = batch_law(c, epochs);
   result.peak_step = step_law(c, result.batch, epochs);
@@ -277,7 +242,7 @@ int positive(const char *flag, const char *value) {
     throw std::invalid_argument(std::string(flag) + " needs a positive integer");
   return n;
 }
-} // namespace
+}
 
 int main(int argc, char **argv) {
   try {
@@ -300,7 +265,6 @@ int main(int argc, char **argv) {
     if (c.clusters > c.points)
       throw std::invalid_argument("--clusters must not exceed --points");
 
-    // Use the GPU when CUDA is available, otherwise the CPU.
     auto device = CudaJitKernel::availability().available ? Device::cuda() : Device::cpu();
     std::mt19937 rng(seed);
     const auto data = make_points(c, rng);
@@ -320,7 +284,6 @@ int main(int argc, char **argv) {
         std::printf("  %5zu  %.5f\n", e, lloyd.mse[e]);
     const double target = lloyd.mse.back();
     std::printf("  %d epochs in %.2f s\n\n", c.lloyd_epochs, lloyd.seconds);
-    // Without this, a Lloyd run that never moved its seeds would be easy to beat.
     if (!(target < lloyd.mse.front())) {
       std::printf("Lloyd's k-means did not lower the mse of its seeds\n");
       return 1;

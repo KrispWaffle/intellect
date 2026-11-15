@@ -1,12 +1,3 @@
-// Traces a few kernels and shows them in the viz viewer: step through each
-// kernel's graph rewrites, stage plan, linearized IR and source, and see when
-// kernels compiled and ran.
-//
-// viz          serve the viewer at http://127.0.0.1:8000/ until Ctrl+C, or
-//              upload it to the relay VIZ_RELAY names and print its code
-// viz FILE     write it to FILE instead (FILE.json writes the raw trace)
-//
-// Any program gets the same viewer at exit when run with VIZ=1.
 #include "intellect.hpp"
 #include <cstdio>
 #include <exception>
@@ -17,10 +8,8 @@ int main(int argc, char **argv) {
   std::string path = argc > 1 ? argv[1] : "";
   viz::enable();
   try {
-    // Use the GPU when CUDA is available, otherwise the CPU.
     auto device = CudaJitKernel::availability().available ? Device::cuda() : Device::cpu();
 
-    // (0.5 + 0.5) folds to 1 in one rewrite step.
     {
       viz::Scope scope("rewrites");
       auto a = tensor({2, 3}, {1, 2, 3, 4, 5, 6});
@@ -34,8 +23,6 @@ int main(int argc, char **argv) {
       std::printf("rewrites: %g %g\n", out[0], out[1]);
     }
 
-    // Source only, so no GPU is needed: the Default schedule fuses the bias
-    // into a tiled matmul.
     {
       viz::Scope scope("cuda schedule");
       auto x = nn::rand({512, 512});
@@ -56,7 +43,6 @@ int main(int argc, char **argv) {
       generate(x * w + tensor(0.1f), options);
     }
 
-    // A few training steps fill the profiler with compiles and runs.
     {
       nn::manual_seed(0);
       auto x = nn::rand({16, 8});
@@ -74,7 +60,7 @@ int main(int argc, char **argv) {
 
     if (path.empty()) {
       std::fflush(stdout);
-      viz::serve(); // http://127.0.0.1:8000/ until Ctrl+C, or to VIZ_RELAY
+      viz::serve();
       return 0;
     }
     viz::save(path);

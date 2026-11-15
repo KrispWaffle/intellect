@@ -1,28 +1,19 @@
-# Native JIT: compile, load and run kernels. The sleeper is a compiler that hangs.
 intellect_add_test_program(intellect_jit_tests SOURCES jit_tests.cpp)
 intellect_test_work_dir(work jit-work)
 intellect_add_test(jit TIMEOUT 600 LABELS jit
     COMMAND intellect_jit_tests --work-root "${work}" --cc "${INTELLECT_TEST_CC}"
         --sleeper "$<TARGET_FILE:intellect_jit_sleeper>"
         ${intellect_llvm_args} ${intellect_default_compiler_args})
-# A process that cannot start threads (RLIMIT_NPROC 0) still runs split
-# kernels. Skips with 77 off Linux, on one CPU, and where the limit does not
-# apply (root).
 intellect_add_test_program(intellect_thread_limit_tests SOURCES thread_limit_tests.cpp)
 intellect_test_work_dir(thread_limit_work thread-limit-work)
 intellect_add_test(jit.thread_limit TIMEOUT 120 LABELS jit
     COMMAND intellect_thread_limit_tests --work-root "${thread_limit_work}" --cc "${INTELLECT_TEST_CC}"
     PROPERTIES SKIP_RETURN_CODE 77)
-# The default thread count follows the affinity mask, and workers started by a
-# pinned caller run on the process's mask. Skips with 77 off Linux and Windows
-# and on one CPU, by mask or by quota.
 intellect_add_test_program(intellect_cpu_affinity_tests SOURCES cpu_affinity_tests.cpp)
 intellect_test_work_dir(cpu_affinity_work cpu-affinity-work)
 intellect_add_test(jit.cpu_affinity TIMEOUT 120 LABELS jit
     COMMAND intellect_cpu_affinity_tests --work-root "${cpu_affinity_work}" --cc "${INTELLECT_TEST_CC}"
     PROPERTIES SKIP_RETURN_CODE 77)
-# A child forked while another thread holds the allocator's lock returns from
-# fork. Skips with 77 on Windows and on one CPU.
 intellect_add_test_program(intellect_fork_tests SOURCES fork_tests.cpp)
 intellect_test_work_dir(fork_work fork-work)
 intellect_add_test(jit.fork TIMEOUT 120 LABELS jit

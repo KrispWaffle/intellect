@@ -1,4 +1,3 @@
-# CUDA source, metadata, tuning keys and caches: no toolkit or GPU needed.
 intellect_add_test_program(intellect_cuda_nvrtc_cache_tests
     SOURCES nvrtc_cache_tests.cpp LIBRARIES Threads::Threads)
 intellect_test_work_dir(nvrtc_cache_dir cuda-nvrtc-cache)
@@ -25,13 +24,10 @@ if(NOT INTELLECT_ENABLE_CUDA)
     return()
 endif()
 
-# NVRTC compilation without a GPU.
 intellect_add_test_program(intellect_cuda_compile_tests NUMERIC_CASES SOURCES compile_tests.cpp)
 intellect_add_cuda_test(cuda.compile intellect_cuda_compile_tests COMPILE_ONLY ARGS --compile-only
     TIMEOUT 300 LABELS cuda compile)
 
-# Hardware. cuda.smoke checks NVRTC and the driver without the library, and is
-# the setup for the other hardware tests.
 intellect_add_test_program(intellect_cuda_smoke STANDALONE SOURCES smoke.cpp
     LIBRARIES CUDA::nvrtc CUDA::cuda_driver)
 target_include_directories(intellect_cuda_smoke PRIVATE "${PROJECT_SOURCE_DIR}/src")

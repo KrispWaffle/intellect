@@ -35,7 +35,6 @@ def macho_header(cpu):
     return b"\xcf\xfa\xed\xfe" + cpu.to_bytes(4, "little") + bytes(56)
 
 
-# triple -> (object header, expected (format, arch), asm groups that must run)
 TARGETS = {
     "x86_64-w64-mingw32": (coff_header(0x8664), ("COFF", "x86-64"),
                            {"asm-windows", "asm-sysv"}),
@@ -162,7 +161,7 @@ class Routing(unittest.TestCase):
                     self.assertEqual(status, "SKIP", f"{group}: {detail}")
                     self.assertIn(triple, detail)
                 for group in runs:
-                    self.assertNotIn(group, rows)  # run_group reports, and it is stubbed
+                    self.assertNotIn(group, rows)
 
     def test_skip_reasons_name_the_cause(self):
         _, rows = self.run_test_command("x86_64-pc-linux-gnu")
@@ -209,7 +208,6 @@ class Routing(unittest.TestCase):
                 self.assertEqual(len(fake.compiled_asm()), 1)
                 ran = [a for a in fake.calls if Path(a[0]).name.startswith("neuron_asm")]
                 self.assertEqual(len(ran), 1)
-                # The fake CLI fails unrelated expectations; only asm routing matters.
                 self.assertNotIn("via asm", detail)
                 self.assertNotIn("SKIP neuron example via asm", detail)
 
@@ -538,8 +536,6 @@ class GroupResults(unittest.TestCase):
         self.assertEqual(process.call_count, 1)
 
     def test_numeric_results_must_pass_every_generated_check(self):
-        # The fixture's driver-checks.txt says 174: a driver that skips cases
-        # reports fewer passes and must fail.
         cases = [("174 passed, 0 failed\n", 0), ("173 passed, 1 failed\n", 1),
                  ("173 passed, 0 failed\n", 1), ("175 passed, 0 failed\n", 1),
                  ("0 passed, 0 failed\n", 1), ("bad passed, 0 failed\n", 1), ("", 1)]

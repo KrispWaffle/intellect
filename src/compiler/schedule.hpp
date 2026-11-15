@@ -53,7 +53,6 @@ SumOrder sum_order(ScheduleMode mode, genType backend);
 // program.
 enum class ScheduleKind { Scalar, CudaTreeRow, CpuScatter, CudaScatter };
 inline constexpr int cpu_split_sum_lanes = 8;
-// Every partial sum of a C or LLVM stage repeats the stage's body in its source.
 inline constexpr int max_cpu_partial_sums = 64;
 
 
@@ -133,8 +132,7 @@ struct RowGroup {
 };
 // nullopt unless value's expression, down to the materialized nodes, is a row
 // group with at least one reduction that also either holds two reductions or
-// writes the full row shape. One reduction with a per-row value is left to the
-// reduction epilogue schedules.
+// writes the full row shape.
 std::optional<RowGroup> row_group(const IOpPtr &value,
                                   const std::unordered_set<const IOp *> &materialized);
 
@@ -227,10 +225,6 @@ StageSchedule shared_tile(const StagePlan &stage, int lanes, int steps = 16);
 // not divide is padded up to a multiple of it (Pad). Throws
 // std::invalid_argument for another stage, an empty output or domain, or
 // fewer than 2 outputs to a block.
-// Of blocks of 32 to 256 outputs and chunks of 16 to 64 steps, 64 by 32 was
-// the fastest on eight of ten reductions of 32 to 1,024 terms and within 2%
-// on a ninth; on 4,096 sums of 64 terms a chunk of 64 steps took 0.81 of its
-// time (RTX 5070, benchmarks/2026-11-13-cuda-reduction-tile/probe.csv).
 inline constexpr int reduction_tile_outputs = 64, reduction_tile_steps = 32;
 StageSchedule reduction_tile(const StagePlan &stage, int outputs = reduction_tile_outputs,
                              int steps = reduction_tile_steps);

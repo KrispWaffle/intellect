@@ -193,8 +193,6 @@ class CudaNoiseAdvisoryTests(unittest.TestCase):
     def test_advisory_cannot_be_loaded_as_active_runtime_configuration(self):
         with self.assertRaises(ValueError):
             AdaptiveConfig.load(self.GENERATED)
-        # The A/A import must not widen the band, reduce the error control, or
-        # turn advisory exclusions into active pass/fail eligibility policies.
         normal = AdaptiveConfig.load(AdaptiveConfig.DEFAULT)
         smoke = AdaptiveConfig.load(AdaptiveConfig.DEFAULT, smoke=True)
         self.assertEqual(normal["stopping"], {"checkpoints": [10, 20], "min_reps": 10,

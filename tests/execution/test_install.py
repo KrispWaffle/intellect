@@ -19,7 +19,6 @@ def main():
         root = Path(directory)
         subprocess.run([args.cmake, "--install", args.build_dir, "--config", args.config,
                         "--prefix", str(root / "prefix")], check=True, capture_output=True, timeout=300)
-        # Nothing in the installed tree may depend on where it was installed.
         moved = root / "moved prefix"
         shutil.move(root / "prefix", moved)
         cli = moved / "bin" / ("intellect.exe" if os.name == "nt" else "intellect")
@@ -29,7 +28,7 @@ def main():
                            '  for (float value : kernel.run()) std::cout << value << " ";\n'
                            '  std::cout << "\\n";\n}\n')
         environment = dict(os.environ, VIZ="0")
-        if os.name == "nt":  # prove the CLI prepares MSVC itself
+        if os.name == "nt":
             environment = {key: value for key, value in environment.items()
                            if key.upper() not in ("INCLUDE", "LIB", "LIBPATH")}
         base = [str(cli), "--cache-dir", str(root / "cache")]

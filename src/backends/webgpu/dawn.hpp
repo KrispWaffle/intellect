@@ -108,6 +108,6 @@ auto scoped(const std::lock_guard<std::mutex> &, DeviceState &state, const std::
   }
 }
 
-} // namespace webgpu_detail
+}
 
 #endif

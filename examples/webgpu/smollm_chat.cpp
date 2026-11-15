@@ -1,37 +1,6 @@
-// Chat with SmolLM2-Instruct in the terminal.
-//
-// smollm_chat MODEL_DIR [--cpu|--cuda|--webgpu] [--context N] [--temperature T]
-//                       [--top-k K] [--max-tokens N] [--seed S] [--system TEXT]
-//                       [--no-cache]
-//
 // MODEL_DIR holds the files of a SmolLM2 instruct model, such as
 // https://huggingface.co/HuggingFaceTB/SmolLM2-360M-Instruct: config.json,
-// model.safetensors, vocab.json and merges.txt. SmolLM2 is a Llama model
-// (RMSNorm, rotary positions, grouped-query attention, SwiGLU; smollm.hpp)
-// trained to follow its chat template:
-//
-//   <|im_start|>system\nTEXT<|im_end|>\n
-//   <|im_start|>user\nMESSAGE<|im_end|>\n
-//   <|im_start|>assistant\nREPLY<|im_end|>\n ...
-//
-// Each line you type becomes a user turn, and the reply streams one sampled
-// token at a time until <|im_end|> (or <|endoftext|>) or --max-tokens. An empty line or the end
-// of input quits.
-//
-// The model keeps each layer's keys and values for a fixed context of N
-// tokens (default 512) on the device, so each token runs once: the prompt one
-// token at a time, then each reply token as it is sampled. With --no-cache it
-// instead compiles one pass over the whole context and runs it again for every
-// token. When a conversation outgrows the context,
-// its oldest turns are dropped and the system prompt stays, and the turns
-// after it run again; a reply stops early when the system prompt, the message,
-// and the reply alone fill it. Without a device flag it uses WebGPU when Dawn
-// loads, else CUDA when available, else the CPU.
-//
-// `intellect export examples/webgpu/smollm_chat.cpp MODEL_DIR -o examples/webgpu/out/smollm-chat`
-// writes the cached step for the browser instead, with the chat page in
-// examples/webgpu/smollm_chat/; serve the folder (python -m http.server) and
-// open it.
+// model.safetensors, vocab.json and merges.txt.
 #include "smollm.hpp"
 #include <chrono>
 #include <cstdio>
@@ -48,7 +17,6 @@ int main(int argc, char **argv)
     Device device = webgpu_availability().available        ? Device::webgpu()
                     : CudaJitKernel::availability().available ? Device::cuda()
                                                               : Device::cpu();
-    // SmolLM2's model card suggests a low temperature.
     int context = 512, top_k = 40, max_tokens = 256;
     float temperature = 0.2f;
     bool cache = true;
@@ -103,8 +71,6 @@ int main(int argc, char **argv)
     const smollm::Model model(weights, smollm::read_config(dir), context);
     if (const auto out = webgpu_export_directory(); !out.empty())
     {
-      // The page decodes with the cache too: one token per run, the caches
-      // kept on the GPU between runs.
       auto token = zeros({1}), position = zeros({1});
       const auto caches = model.caches();
       const auto step = model.step(token, position, caches);
@@ -116,7 +82,6 @@ int main(int argc, char **argv)
       const auto examples = fs::path(__FILE__).parent_path();
       for (const auto &page : fs::directory_iterator(examples / "smollm_chat"))
         fs::copy_file(page.path(), out / page.path().filename(), fs::copy_options::overwrite_existing);
-      // The page runs GPT-2's tokenizer, as this program does.
       fs::copy_file(examples / "gpt2_chat" / "tokenizer.js", out / "tokenizer.js", fs::copy_options::overwrite_existing);
       for (const char *file : {"vocab.json", "merges.txt"})
         fs::copy_file(dir / file, out / file, fs::copy_options::overwrite_existing);
@@ -155,7 +120,6 @@ int main(int argc, char **argv)
     {
       if (!line.empty() && line.back() == '\r')
         line.pop_back();
-      // PowerShell starts piped text with a UTF-8 byte order mark.
       if (line.starts_with("\xEF\xBB\xBF"))
         line.erase(0, 3);
       if (line.empty())
@@ -173,7 +137,6 @@ int main(int argc, char **argv)
             n += t.size();
           return n;
         };
-        // Drop whole old turns, never the system prompt or the reply in progress.
         while (length() > size_t(context) && turns.size() > 2)
           turns.pop_front();
         if (length() > size_t(context))

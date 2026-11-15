@@ -40,7 +40,6 @@ struct CudaSemanticKey {
   std::vector<uint8_t> bytes;
 };
 
-// nullopt is an admission limit, not an invalid semantic record.
 std::optional<CudaSemanticKey> make_cuda_semantic_key(
     const KernelPlan &frozen_plan, std::span<const BufferBinding> bindings,
     const CudaTuneIdentity &);

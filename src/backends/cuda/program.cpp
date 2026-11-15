@@ -19,10 +19,6 @@ using Clock = std::chrono::steady_clock;
 double elapsed(Clock::time_point start) {
   return std::chrono::duration<double, std::milli>(Clock::now() - start).count();
 }
-// A skip-checked upload copies through its pinned snapshot above this size and
-// straight from the caller at or below it. Direct pageable copies reproducibly
-// won up to 64 KiB on a Windows driver (96 KiB lost) and up to 256 KiB on a
-// Linux driver (from 1 MiB, losses or run-to-run disagreement).
 #ifdef _WIN32
 constexpr size_t direct_copy_bytes = 64 * 1024;
 #else
@@ -64,9 +60,7 @@ struct ProgramExecutor::Impl {
   std::vector<CUevent> launch_ends;
   std::array<CUgraphExec, 2> graph{};
   size_t launch_count = 0;
-  // Pinned snapshots of skip-checked inputs, allocated by the first such upload.
   void *upload_staging = nullptr;
-  // Pageable: a batch download lands here so a failure modifies no destination.
   std::vector<char> download_staging;
 
   void abandon_staging() noexcept {
@@ -105,7 +99,6 @@ struct ProgramExecutor::Impl {
       for (auto &slots : scratch) for (auto &s : slots) s.abandon();
       abandon_staging();
     }
-    // Module owners destruct after this body, outside ContextOperation's lock.
   }
 
   void failed(ContextOperation &op) noexcept {
@@ -319,8 +312,6 @@ void ProgramExecutor::upload_inputs(std::span<const program_detail::ProgramUploa
   p.committable = false;
   p.healthy();
   std::vector<bool> seen(p.plan.values.size(), false);
-  // Reject the whole batch before touching storage or queuing DMA. In
-  // particular, duplicate IDs must not overwrite staging still being read.
   for (const auto &[id, input] : inputs) {
     (void)p.slot(id);
     if (!p.plan.values[id].input) reject("upload requires an external input value");
@@ -349,7 +340,6 @@ void ProgramExecutor::upload_inputs(std::span<const program_detail::ProgramUploa
     changed.push_back(entry);
   }
   if (!changed.empty()) {
-    // A failed copy or context pop leaves every selected snapshot invalid.
     for (const auto &[id, input] : changed) {
       p.uploaded[id] = false;
       p.ready[p.slot(id)] = false;
@@ -417,8 +407,6 @@ void ProgramExecutor::download(ValueId id, std::span<float> output) const {
     op.finish();
     p.times.download_ms += elapsed(started);
   } catch (...) {
-    // Context push/pop failures also disarm commit. Do not attempt another
-    // stream operation here: a failed finish may have popped the context.
     p.committable = false;
     throw;
   }

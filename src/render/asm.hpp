@@ -27,8 +27,8 @@ public:
 
 private:
   X86ABI abi;
-  std::unordered_map<int, long long> slots; // IOp id -> rbp offset
-  std::vector<long long> buffer_slots;      // global index -> rbp offset
+  std::unordered_map<int, long long> slots;
+  std::vector<long long> buffer_slots;
 
   void emit(const std::string &instr);
   void emit_label(const std::string &label);

@@ -27,7 +27,7 @@ namespace detail {
 std::span<const float> checked_entry_values(const std::string &who, const std::string &key,
                                     const std::shared_ptr<Tensor> &value,
                                     const std::vector<int> &shape);
-} // namespace detail
-} // namespace nn
+}
+}
 
 #endif

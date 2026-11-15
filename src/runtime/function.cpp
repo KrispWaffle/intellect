@@ -45,46 +45,28 @@ bool overlaps(Storage a, Storage b) {
 }
 
 struct Kernels {
-  // Each output's kernel, then each write_back tensor's.
   std::vector<Kernel> kernels;
-  // Per kernel: (function input, binding argument_index) for each input
-  // placeholder it reads. Other input bindings are tensors fn closed over.
   std::vector<std::vector<std::pair<size_t, size_t>>> arguments;
-  // Each write_back tensor's new value, held until every kernel has read the
-  // old state.
   std::vector<std::vector<float>> next;
 };
 
 struct Program {
   program_detail::ProgramExecutor executor;
-  // Indexed by ValueId: the function input a placeholder value reads. Other
-  // external values are ARRAY tensors fn closed over.
   std::vector<std::optional<size_t>> inputs;
-  // Per write_back tensor: the value holding its new value, or no_value when
-  // fn returned the tensor itself. A resident program swaps it with state on
-  // commit; otherwise each call downloads it into the tensor.
   std::vector<ValueId> writes;
-  // Per write_back tensor: the input value holding its current value, or
-  // no_value when a host program does not read it. Calls of a resident
-  // program do not upload these.
   std::vector<ValueId> state;
-  // Resident only: false until state holds a complete upload.
   bool uploaded = false;
-  // Capture IDs of the program's stages, for the profile of a whole call.
   std::uint64_t first_id = 0, last_id = 0;
 };
 
 struct Plan {
   std::vector<std::vector<int>> input_shapes;
   std::vector<std::vector<int>> output_shapes;
-  // Each write_back tensor's shape when fn was traced.
   std::vector<std::vector<int>> write_shapes;
   std::variant<Kernels, Program> execution;
   std::uint64_t last_used = 0;
 };
 
-// Restores a kernel's traced bindings so it does not keep the caller's
-// inputs alive between calls.
 struct Unbind {
   Kernel &kernel;
   ~Unbind() {
@@ -94,16 +76,12 @@ struct Unbind {
     }
   }
 };
-} // namespace
+}
 
 struct CompiledFunction::Impl {
   Function fn;
   FunctionOptions options;
-  // Set for CPU/C, CUDA and resident WebGPU functions: each plan is then one
-  // Program for every output.
   std::optional<GenerateOptions> program;
-  // A list, so adding or evicting a plan leaves the others where inspection
-  // pointers can still reach them.
   std::list<Plan> plans;
   size_t traces = 0;
   std::uint64_t clock = 0;
@@ -158,11 +136,7 @@ struct CompiledFunction::Impl {
     auto copy = [&](ValueId id) {
       return program_detail::append_program_copy(planned, id, *program);
     };
-    // Produced values a result already owns.
     std::unordered_set<ValueId> taken;
-    // The CPU reads inputs in place and writes each output straight into its
-    // tensor, so every output needs a distinct produced value: an input, a
-    // captured tensor or a repeated result gets a copy stage.
     if (cpu && !resident)
       for (size_t i = 0; i < count; ++i) {
         auto &result = planned.results[i];
@@ -178,7 +152,6 @@ struct CompiledFunction::Impl {
       for (ValueId id = 0; id < planned.values.size(); ++id)
         if (planned.values[id].input == targets[j])
           current = id;
-      // Resident state needs storage even when the program does not read it.
       if (resident && current == no_value) {
         current = planned.values.size();
         planned.values.push_back({targets[j]->shape, targets[j]});
@@ -186,9 +159,6 @@ struct CompiledFunction::Impl {
       state.push_back(current);
       if (next == current)
         continue;
-      // A swap needs a produced destination of its own. The CPU downloads the
-      // new value from executor storage, which holds neither the inputs it
-      // reads in place nor the outputs it wrote to the caller.
       if ((resident || cpu) && (planned.values[next].input || taken.contains(next)))
         next = copy(next);
       if (resident) {
@@ -199,8 +169,6 @@ struct CompiledFunction::Impl {
       }
       writes[j] = next;
     }
-    // A resident program reads back only the outputs. Swap destinations keep
-    // their own storage; other values can be recycled.
     if (resident)
       planned.results.resize(count);
     std::vector<std::optional<size_t>> inputs(planned.values.size());
@@ -270,9 +238,6 @@ struct CompiledFunction::Impl {
     return plan_for(std::move(shapes));
   }
 
-  // Every tensor the plan reads on this call, so outputs can be checked
-  // against all kernels before any writes. Output/output overlap is checked
-  // separately.
   static std::vector<Storage> reads(const Kernels &plan, const TensorList &inputs) {
     std::vector<Storage> result;
     for (size_t k = 0; k < plan.kernels.size(); k++) {
@@ -290,8 +255,6 @@ struct CompiledFunction::Impl {
     return result;
   }
 
-  // One upload per external value: the caller's input for a placeholder, or
-  // the current values of a captured tensor, so live parameters are re-read.
   static std::vector<program_detail::ProgramUpload> uploads(const Program &program,
                                                             const TensorList &inputs) {
     const auto &values = program.executor.plan().values;
@@ -301,7 +264,6 @@ struct CompiledFunction::Impl {
         continue;
       const auto input = program.inputs[id];
       const Tensor &t = input ? *inputs[*input] : *values[id].input;
-      // The plan matched the inputs' shapes; a captured tensor can change.
       if (t.shape != values[id].shape)
         reject("a captured tensor has shape " + shape_to_str(t.shape) + ", expected " +
                shape_to_str(values[id].shape));
@@ -319,8 +281,6 @@ struct CompiledFunction::Impl {
                  " overlaps a tensor the function reads");
   }
 
-  // Each write_back tensor's storage, checked against its traced shape. The
-  // tensors must not overlap one another.
   std::vector<Storage> targets(const Plan &plan) const {
     std::vector<Storage> result;
     for (size_t j = 0; j < options.write_back.size(); ++j) {
@@ -383,14 +343,8 @@ struct CompiledFunction::Impl {
                                       program->last_id);
       if (this->program->backend == genType::C && !options.resident) {
         executor.run(uploaded, downloads);
-        // The run succeeded, so copying from executor storage cannot fail.
         return executor.download(writes);
       }
-      // Byte comparison, not tensor identity, decides what changed, so every
-      // host edit is seen and unchanged parameters stay on the device. The
-      // write_back tensors are not compared: a resident program keeps them,
-      // and a host call rewrites them, so their comparison would always fail
-      // and only add a copy.
       std::vector<program_detail::ProgramUpload> compared, rewritten;
       for (const auto &upload : uploaded)
         (std::find(program->state.begin(), program->state.end(), upload.value) ==
@@ -403,7 +357,6 @@ struct CompiledFunction::Impl {
       executor.upload_inputs(compared, true);
       executor.run();
       downloads.insert(downloads.end(), writes.begin(), writes.end());
-      // All or nothing: a failed download writes no output or tensor.
       executor.download(downloads);
       executor.commit();
       return;
@@ -445,7 +398,6 @@ struct CompiledFunction::Impl {
     std::vector<program_detail::ProgramDownload> downloads;
     for (size_t j = 0; j < targets.size(); ++j)
       downloads.push_back({program.state[j], options.write_back[j]->values()});
-    // All or nothing: a failed download writes no tensor.
     program.executor.download(downloads);
   }
 
@@ -454,7 +406,6 @@ struct CompiledFunction::Impl {
       throw std::logic_error("function jit: only a resident function keeps state");
   }
 
-  // Inspection by shape; it does not count as a call for eviction.
   const Plan *find(const std::vector<std::vector<int>> &shapes) const {
     for (const auto &plan : plans)
       if (plan.input_shapes == shapes)
@@ -483,8 +434,6 @@ CompiledFunction::CompiledFunction(Function fn, FunctionOptions options)
     if (std::find(targets.begin(), targets.begin() + j, targets[j]) != targets.begin() + j)
       reject("write_back lists a tensor twice");
   }
-  // C on the CPU, CUDA, and resident functions on WebGPU run as one program.
-  // Reject options it cannot honor here, not at the first call.
   const Device device = options.compile.device.value_or(Device::cpu());
   if (device.kind() == Device::Kind::CUDA ||
       (device.kind() == Device::Kind::WebGPU && options.resident) ||

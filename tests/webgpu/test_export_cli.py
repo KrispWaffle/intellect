@@ -65,7 +65,6 @@ def main():
         program.write_text(PROGRAM, encoding="utf-8")
         assert "not exporting" in run(program).stdout, "outside export the folder is empty"
 
-        # A shell's VIZ=1 would make the program serve its trace and never exit.
         exported = run("export", program, "hello", "-o", "out", VIZ="1", VIZ_BROWSER="0")
         assert "VIZ=0" in exported.stdout, exported.stdout
         out = root / "out"
@@ -78,7 +77,6 @@ def main():
         runtime = (out / "intellect-webgpu.js").read_text(encoding="utf-8")
         assert re.findall(r"\bfetch\([^)]*\)", runtime) == ["fetch(url, { cache: 'no-cache' })"], runtime
         examples = Path(__file__).resolve().parents[2] / "examples"
-        # Skips exported copies of the runtime, which the check above covers.
         raw = [str(p) for p in examples.rglob("*.js") if p.name != "intellect-webgpu.js"
                and re.search(r"\bfetch\(", p.read_text(encoding="utf-8"))]
         assert not raw, f"fetch through fetchFile instead: {raw}"

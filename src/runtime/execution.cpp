@@ -77,8 +77,6 @@ static void check_pair(Device device, Backend backend) {
            device_name(device));
 }
 
-// Settings for the executor that was not selected must keep their defaults,
-// so a request for CUDA reuse or a native compiler is never silently dropped.
 static void check_options(Device device, const CompileOptions &options) {
   if (device.kind() != Device::Kind::CUDA) {
     const CudaExecutionOptions defaults;
@@ -112,7 +110,6 @@ static void check_options(Device device, const CompileOptions &options) {
     reject("options.native.keep_artifacts requires the CPU device");
   if (native.compile_cache_directory != defaults.compile_cache_directory)
     reject("options.native.compile_cache_directory requires the CPU device");
-  // A moved-from context keeps CudaContext::device()'s logic_error.
   if (options.cuda.context) {
     int context_device = options.cuda.context->device();
     if (context_device != device.ordinal())
@@ -139,10 +136,8 @@ struct Kernel::Impl {
   Device device;
   std::variant<JitKernel, CudaJitKernel, WebGpuKernel> executor;
   std::uint64_t viz_id = 0;
-  std::string lane; // profiler timeline row
+  std::string lane;
 
-  // Device, backend and options are already validated; the artifact is
-  // handed to the executor untouched.
   static std::unique_ptr<Impl> create(Device device, GeneratedKernel kernel,
                                       const CompileOptions &options) {
     std::uint64_t viz_id = kernel.viz_id;
@@ -177,7 +172,6 @@ struct Kernel::Impl {
     return impl;
   }
 
-  // Runs body as one event on the profiler timeline when viz is enabled.
   template <class F> auto traced_run(F &&body) const {
     viz::Span span("run", viz_id, lane);
     if constexpr (std::is_void_v<decltype(body())>) {
@@ -190,7 +184,6 @@ struct Kernel::Impl {
     }
   }
 
-  // The CUDA executor's timings of the run that just finished.
   void add_breakdown(viz::Span &span) const {
     const auto *cuda = std::get_if<CudaJitKernel>(&executor);
     if (!cuda || !span.active())
@@ -251,7 +244,6 @@ Kernel Kernel::compile(GeneratedKernel kernel, const CompileOptions &options,
              " does not match the generated " + backend_name(kernel.backend) +
              " kernel");
   }
-  // Metadata dispatch only: no hardware is consulted.
   Device device = options.device.value_or(
       kernel.backend == Backend::CUDA   ? Device::cuda(0)
       : kernel.backend == Backend::WGSL ? Device::webgpu(0)

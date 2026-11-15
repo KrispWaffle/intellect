@@ -31,8 +31,6 @@ from test_pytorch_state import compare, configure, float32, st, torch
 
 P, LR, STEPS, ROWS = float32(0.3), float32(0.1), 4, 6
 SAMPLES = 2 ** 20
-# Hoeffding: P(|dropped - n p| >= t) <= 2 exp(-2 t^2 / n), which is 2e^-72 for
-# t = 6144 and n = 2^20, so no seed fails.
 DROPPED_BOUND = 6144
 OUTPUTS = ["initial.model", "forward", "host", "host.model", "resident", "resident.model", "eval", "attention.model",
            "attention"]
@@ -111,8 +109,6 @@ def check_attention(out, x, upstream, report):
         result.update({f"grad.{name}": parameter.grad for name, parameter in reference.named_parameters()})
         return result
 
-    # As in test_pytorch_modules.py, attention gradients may also miss by twice
-    # float32 PyTorch's own distance from float64.
     expected, exact = masked_result(torch.float32), masked_result(torch.float64)
     slack = {key: 2 * (value.double() - exact[key]).abs().max().item() for key, value in expected.items()}
     compare("attention", {key: value for key, value in out["attention"].items() if key != "mask"}, expected, report,

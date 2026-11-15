@@ -28,8 +28,6 @@ void same(const std::vector<float> &actual, const std::vector<float> &expected,
           what + " element " + std::to_string(i));
 }
 
-// Independent minimal executor for planner tests. It only follows the mapping
-// contract, so tests do not rely on the production program executor's behavior.
 struct RunPlan {
   ProgramPlan plan;
   std::vector<std::vector<float>> values;
@@ -38,9 +36,6 @@ struct RunPlan {
     validate_program(plan);
     for (const auto &value : plan.values)
       values.emplace_back(static_cast<size_t>(checked_numel(value.shape)));
-    // Ordinary JitKernel requires retained host storage. Give this independent
-    // test oracle its own backing tensors; production program plans carry only
-    // metadata for intermediate inputs and bind executor-owned storage instead.
     std::vector<std::shared_ptr<Tensor>> backing(plan.values.size());
     for (const auto &stage : plan.stages) {
       auto kernel = stage.kernel;
@@ -188,7 +183,6 @@ void scheduled_forests() {
     check(count_op(device, Op::REDUCE) == 1, "scheduled CUDA shared reduction is not duplicated");
   }
 
-  // A returned matmul cannot disappear into a separately requested epilogue.
   auto w = tensor({65, 1}, std::vector<float>(65, 0.5f));
   auto product = matmul(x, w), shifted = product + tensor(0.25f);
   GenerateOptions selected;
@@ -256,9 +250,6 @@ void numerical_edges() {
   compare({ab, ab + c, a + (b + c)}, {}, "addition order");
 }
 
-// #60: a constant root is a stage of its own, and a gather or scatter stage
-// reads an equal broadcast constant in place instead of reading that root's
-// buffer. Constants intern by value, so the two share one node.
 void constant_roots_beside_gathers() {
   auto ids = tensor({2}, {2, 0});
   auto table = tensor({4, 3}, {1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12});
@@ -266,8 +257,6 @@ void constant_roots_beside_gathers() {
   const std::vector<std::pair<TensorList, std::string>> forests{
       {{gather(expand(tensor(1.0f), {4, 3}), ids), tensor(1.0f)},
        "gather of a broadcast constant root"},
-      // The gather gradient scatters into a broadcast zero, and the gradient
-      // of an unused parameter is a zero constant.
       {gradients(sum(gather(table, ids)), {table, unused}),
        "scatter gradient beside a constant gradient"}};
   for (const auto &[outputs, what] : forests)
@@ -331,7 +320,7 @@ void forest_validation() {
   bad->src[0] = bad;
   rejects<std::invalid_argument>([&] { schedule_detail::validate_forest(roots); },
                                  "later forest root with cycle");
-  bad->src[0] = common; // break the test's owning cycle
+  bad->src[0] = common;
   roots.push_back(nullptr);
   rejects<std::invalid_argument>([&] { schedule_detail::validate_forest(roots); },
                                  "null later forest root");
@@ -405,7 +394,7 @@ void validation() {
   validate_program(valid);
   check(valid.results.size() == 2, "invalid copies do not change valid original plan");
 }
-} // namespace
+}
 
 int main(int argc, char **argv) {
   try {

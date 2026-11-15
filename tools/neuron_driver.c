@@ -1,11 +1,3 @@
-/* Example caller for the CLI's neuron kernel (out = x * w + b):
- *
- *   build/intellect --name forward_pass --bindings --output build/neuron.c
- *   gcc -std=c11 tools/neuron_driver.c build/neuron.c -o build/neuron
- *
- * Argument order follows the arg0..arg3 lines printed by --bindings; the
- * caller allocates every buffer, including the output.
- */
 #include <stdio.h>
 
 void forward_pass(float *x, float *w, float *b, float *out);

@@ -220,6 +220,6 @@ public:
 private:
   std::vector<std::function<TensorPtr(const TensorPtr &)>> layers;
 };
-} // namespace nn
+}
 
 #endif

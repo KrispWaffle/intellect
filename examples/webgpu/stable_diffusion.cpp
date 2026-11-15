@@ -1,29 +1,7 @@
-// Generate a 512x512 image with Stable Diffusion 1.5.
-//
-// stable_diffusion MODEL_DIR PROMPT... [-o FILE.png] [--steps N] [--guidance G]
-//                  [--seed S] [--cpu|--cuda|--webgpu]
-//
 // MODEL_DIR has the diffusers layout of
 // https://huggingface.co/stable-diffusion-v1-5/stable-diffusion-v1-5:
 // text_encoder/, unet/ and vae/ with their (fp16 or full) safetensors, and
-// tokenizer/vocab.json and tokenizer/merges.txt. Float16 weights widen to
-// float32 on load; everything runs in float32.
-//
-// Three fixed-shape kernels run it, with the host driving the loop:
-//   text_model  77 token ids -> CLIP's text embedding [1, 77, 768], run for
-//               the prompt and for the empty prompt;
-//   diffusor    one DDIM step: the UNet at batch 2 on both embeddings,
-//               classifier-free guidance, and the update to the next latent
-//               [1, 4, 64, 64];
-//   decoder     the VAE decoder, latent -> image [3, 512, 512] in [0, 1],
-//               which the host writes as a PNG.
-// Without a device flag it uses WebGPU when Dawn loads, else CUDA when
-// available, else the CPU.
-//
-// `intellect export examples/webgpu/stable_diffusion.cpp MODEL_DIR -o examples/webgpu/out/sd-web`
-// writes the three kernels for the browser instead, with the page in
-// examples/webgpu/stable_diffusion/; serve the folder (python -m http.server)
-// and open it to type a prompt and watch the image render.
+// tokenizer/vocab.json and tokenizer/merges.txt.
 #include "intellect.hpp"
 #include "support/json.hpp"
 #include <algorithm>
@@ -61,7 +39,6 @@ namespace
     return text.str();
   }
 
-  // The first of the diffusers file names that exists in dir.
   fs::path weights_file(const fs::path &dir, const std::string &stem)
   {
     for (const char *suffix : {".safetensors", ".fp16.safetensors"})
@@ -88,8 +65,6 @@ namespace
     fs::path file;
   };
 
-  // --- Layers, composed from intellect's operations -------------------------
-
   // x [..., in] times a PyTorch Linear weight [out, in], plus its bias.
   T linear(const Weights &w, const std::string &name, const T &x, bool bias = true)
   {
@@ -109,7 +84,6 @@ namespace
     return nn::conv2d(x, weight, w(name + ".bias"), stride, weight->shape[2] / 2);
   }
 
-  // torch.nn.GroupNorm over x [N, C, H, W].
   T group_norm(const Weights &w, const std::string &name, const T &x, float eps, int groups = 32)
   {
     const int n = x->shape[0], c = x->shape[1];
@@ -125,15 +99,12 @@ namespace
     return nn::layer_norm(x, {x->shape.back()}, w(name + ".weight"), w(name + ".bias"), eps);
   }
 
-  // Nearest-neighbor 2x upsampling of [N, C, H, W].
   T upsample(const T &x)
   {
     const int n = x->shape[0], c = x->shape[1], h = x->shape[2], wd = x->shape[3];
     return reshape(expand(reshape(x, {n, c, h, 1, wd, 1}), {n, c, h, 2, wd, 2}), {n, c, 2 * h, 2 * wd});
   }
 
-  // Multi-head attention of q [B, Tq, C] against keys and values [B, Tk, C],
-  // already projected; mask is added to the scores when not null.
   T attention(const T &q, const T &k, const T &v, int heads, const T &mask = nullptr)
   {
     const int b = q->shape[0], tq = q->shape[1], tk = k->shape[1], c = q->shape[2], d = c / heads;
@@ -145,8 +116,6 @@ namespace
     return reshape(permute(out, {0, 2, 1, 3}), {b, tq, c});
   }
 
-  // --- CLIP text encoder ----------------------------------------------------
-
   void append_utf8(std::string &out, int c)
   {
     if (c < 0x80)
@@ -157,8 +126,6 @@ namespace
       out += char(0xE0 | c >> 12), out += char(0x80 | (c >> 6 & 0x3F)), out += char(0x80 | (c & 0x3F));
   }
 
-  // CLIP's byte-level BPE: lowercased words, each ending in "</w>". Like
-  // gpt2.hpp's, it counts every non-ASCII byte as a letter.
   class ClipTokenizer
   {
   public:
@@ -185,7 +152,6 @@ namespace
       }
     }
 
-    // start, the prompt's tokens (at most 75), end, then end as padding.
     std::vector<float> encode(const std::string &text) const
     {
       std::vector<float> ids{float(start)};
@@ -273,7 +239,6 @@ namespace
     }
   };
 
-  // CLIP ViT-L/14's text transformer: ids [77] -> [1, 77, 768].
   T text_model(const Weights &w, const T &ids)
   {
     const std::string p = "text_model.";
@@ -293,13 +258,11 @@ namespace
                          linear(w, l + "self_attn.v_proj", h), 12, causal);
       x = x + linear(w, l + "self_attn.out_proj", a);
       h = linear(w, l + "mlp.fc1", layer_norm(w, l + "layer_norm2", x));
-      h = h * nn::sigmoid(h * tensor(1.702f)); // quick GELU
+      h = h * nn::sigmoid(h * tensor(1.702f));
       x = x + linear(w, l + "mlp.fc2", h);
     }
     return layer_norm(w, p + "final_layer_norm", x);
   }
-
-  // --- UNet -----------------------------------------------------------------
 
   T resnet(const Weights &w, const std::string &p, const T &x, const T &time, float eps)
   {
@@ -313,8 +276,6 @@ namespace
     return (w.contains(p + "conv_shortcut.weight") ? conv(w, p + "conv_shortcut", x) : x) + h;
   }
 
-  // Transformer2DModel with one BasicTransformerBlock: self-attention,
-  // cross-attention to context [B, 77, 768], and a GEGLU feed-forward.
   T transformer(const Weights &w, const std::string &p, const T &x, const T &context)
   {
     const int b = x->shape[0], c = x->shape[1], h = x->shape[2], wd = x->shape[3], heads = 8;
@@ -338,8 +299,6 @@ namespace
     return conv(w, p + "proj_out", t) + x;
   }
 
-  // UNet2DConditionModel's noise prediction for latents [B, 4, 64, 64] at
-  // timestep t [1], attending to context [B, 77, 768].
   T unet(const Weights &w, const T &latents, const T &t, const T &context)
   {
     const int half = 160;
@@ -388,8 +347,6 @@ namespace
     return conv(w, "conv_out", nn::silu(group_norm(w, "conv_norm_out", x, 1e-5f)));
   }
 
-  // One DDIM step (eta 0) with classifier-free guidance. contexts holds the
-  // empty prompt's embedding, then the prompt's.
   T diffusor(const Weights &w, const T &latent, const T &t, const T &contexts, const T &alpha,
              const T &alpha_prev, const T &guidance)
   {
@@ -400,9 +357,6 @@ namespace
     return sqrt(alpha_prev) * x0 + sqrt(tensor(1.0f) - alpha_prev) * e;
   }
 
-  // --- VAE decoder ----------------------------------------------------------
-
-  // The VAE's mid-block attention: one head over the 64x64 positions.
   T vae_attention(const Weights &w, const std::string &p, const T &x)
   {
     const int b = x->shape[0], c = x->shape[1], h = x->shape[2], wd = x->shape[3];
@@ -412,7 +366,6 @@ namespace
     return reshape(permute(out, {0, 2, 1}), {b, c, h, wd}) + x;
   }
 
-  // AutoencoderKL's decoder: latent [1, 4, 64, 64] -> image [3, 512, 512] in [0, 1].
   T decoder(const Weights &w, const T &latent)
   {
     auto x = conv(w, "post_quant_conv", latent * tensor(1.0f / 0.18215f));
@@ -431,8 +384,6 @@ namespace
     x = conv(w, "decoder.conv_out", nn::silu(group_norm(w, "decoder.conv_norm_out", x, 1e-6f)));
     return reshape(clamp(x * tensor(0.5f) + tensor(0.5f), 0.0f, 1.0f), {3, 512, 512});
   }
-
-  // --- PNG ------------------------------------------------------------------
 
   std::uint32_t crc32(const std::string &bytes)
   {
@@ -454,8 +405,6 @@ namespace
     return c ^ 0xFFFFFFFFu;
   }
 
-  // An 8-bit RGB PNG of planes [3, height, width] in [0, 1], stored without
-  // compression so no zlib is needed.
   void write_png(const fs::path &path, const std::vector<float> &planes, int height, int width)
   {
     auto be32 = [](std::uint32_t v) {
@@ -496,11 +445,10 @@ namespace
   {
     return std::chrono::duration<double>(std::chrono::steady_clock::now() - start).count();
   }
-} // namespace
+}
 
 int main(int argc, char **argv)
 {
-  // Progress lines appear as they happen even when output is redirected.
   std::setvbuf(stdout, nullptr, _IONBF, 0);
   try
   {
@@ -555,7 +503,6 @@ int main(int argc, char **argv)
         export_webgpu(generate(expression, {genType::WGSL, name}), out, inputs);
         std::printf("exported %s\n", name);
       };
-      // One model at a time, so only one set of float32 weights is in memory.
       {
         Weights w(weights_file(dir / "text_encoder", "model"));
         auto ids = zeros({ClipTokenizer::length});
@@ -598,7 +545,6 @@ int main(int argc, char **argv)
     std::printf("Stable Diffusion on %s: \"%s\", %d steps, guidance %.1f, seed %u\n", target, prompt.c_str(),
                 steps, guidance_scale, seed);
 
-    // Text embeddings of the empty prompt and the prompt, as the UNet's batch.
     std::vector<float> contexts;
     {
       ClipTokenizer tokenizer(dir / "tokenizer");
@@ -632,8 +578,6 @@ int main(int argc, char **argv)
       std::printf("built the diffusor graph in %.1f s\n", seconds_since(start));
       auto step = compile(graph, "diffusor");
 
-      // Scaled-linear betas from 0.00085 to 0.012 over 1000 steps, sampled at
-      // steps timesteps 1, 1 + 1000 / steps, ..., the last at most 999.
       std::vector<double> cumulative(1000);
       double product = 1;
       for (int i = 0; i < 1000; ++i)

@@ -32,7 +32,7 @@ struct IOp {
   int id{};
   std::vector<IOpPtr> src{};
   std::vector<int> shape{};
-  std::shared_ptr<const Tensor> tensor{}; // ARRAY: the input it reads
+  std::shared_ptr<const Tensor> tensor{};
   // REDUCE: axes normalized and nonempty (lower() turns an empty-axes REDUCE
   // into its source).
   ReduceSpec reduction{};
@@ -40,8 +40,6 @@ struct IOp {
   int axis = 0; // GATHER, SCATTER and SCATTER_ADD: normalized table axis
   // SLICE and PAD windows, as on Tensor. PAD keeps its fill in arg.
   std::vector<int> starts{}, steps{};
-  // Releases sole-owned sources iteratively so deep chains cannot overflow
-  // the stack through nested shared_ptr destructors.
   ~IOp();
 };
 // rewrite returns the node that replaces its argument, or nullptr when the
@@ -72,8 +70,6 @@ IOpPtr apply_optimizations(IOpPtr root,
 // after mutating any Tensor that was already lowered.
 class ComputationGraph {
 public:
-  // Every Tensor in lowered, retained so a key's address cannot be reused by
-  // a new Tensor while its entry is cached.
   std::vector<std::shared_ptr<Tensor>> computation;
   std::unordered_map<const Tensor *, IOpPtr> lowered;
   std::unordered_map<std::string, IOpPtr> interned;

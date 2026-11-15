@@ -18,8 +18,8 @@ public:
   static std::string float_constant(float f);
 
 private:
-  std::string block;              // the block being emitted into
-  std::vector<std::string> loops; // ids of the open LOOPs
+  std::string block;
+  std::vector<std::string> loops;
 
   void emit_label(const std::string &label);
   std::string get_val(const IOp &u);
