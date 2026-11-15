@@ -9,6 +9,9 @@ import re
 import subprocess
 import tempfile
 
+if not __debug__:
+    raise SystemExit("this script checks with assert; run it without python -O or PYTHONOPTIMIZE")
+
 PROGRAM = r"""
 #include "intellect.hpp"
 #include <cstdlib>

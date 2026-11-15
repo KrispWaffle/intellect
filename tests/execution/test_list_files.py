@@ -9,6 +9,9 @@ from pathlib import Path
 import subprocess
 import tempfile
 
+if not __debug__:
+    raise SystemExit("this script checks with assert; run it without python -O or PYTHONOPTIMIZE")
+
 
 def digest(path):
     return hashlib.sha256(path.read_bytes()).hexdigest()

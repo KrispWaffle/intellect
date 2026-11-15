@@ -225,7 +225,10 @@ label goes in `INTELLECT_TEST_LABELS` and the table above.
 - passes `--artifacts`, `--work-root`, `--scratch`, `--out`, `--work-dir` or
   `-DWORK_DIR=` a directory without the configuration in its path, or shares
   one with a test outside its fixture;
-- names a `.py`, `.cjs` or `.cmake` script that does not exist.
+- names a `.py`, `.cjs` or `.cmake` script that does not exist;
+- runs a Python script with `assert` statements that does not exit at the top
+  under `python -O` or `PYTHONOPTIMIZE`, which remove every `assert`. Such a
+  script starts with `if not __debug__: raise SystemExit(...)`.
 
 `tools.suite_policy_rules` checks each of those rules against a known-bad
 inventory, and `tools.cmake_helpers` configures throwaway projects to check

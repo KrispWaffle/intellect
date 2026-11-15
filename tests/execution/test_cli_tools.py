@@ -11,6 +11,9 @@ import tempfile
 import threading
 import urllib.request
 
+if not __debug__:
+    raise SystemExit("this script checks with assert; run it without python -O or PYTHONOPTIMIZE")
+
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
