@@ -34,6 +34,10 @@ struct ProgramPlan {
 
 ProgramPlan plan_program(const std::vector<std::shared_ptr<Tensor>> &outputs,
                          const GenerateOptions &options = {});
+// The stages of one kernel as a program of one-stage kernels, each keeping
+// its schedule and reading the stages before it as program values. Throws
+// when a stage planned on its own is another stage than in the kernel.
+ProgramPlan kernel_program(const KernelPlan &kernel, const GenerateOptions &options);
 void validate_program(const ProgramPlan &plan);
 ValueId append_program_copy(ProgramPlan &plan, ValueId source,
                             const GenerateOptions &options = {});

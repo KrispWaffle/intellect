@@ -1,5 +1,6 @@
 #include "runtime/execution.hpp"
 #include "cli/source_capture.hpp"
+#include "runtime/schedule_search_internal.hpp"
 #include "viz/trace.hpp"
 #include <cstdint>
 #include <memory>
@@ -229,8 +230,12 @@ Kernel Kernel::compile(const std::shared_ptr<Tensor> &output,
   generate_options.optimize = graph.optimize;
   generate_options.x86_abi = graph.x86_abi;
   generate_options.schedule = graph.schedule;
-  return Kernel(
-      Impl::create(device, generate(output, generate_options), options));
+  GeneratedKernel generated = generate(output, generate_options);
+  CompileOptions compile = options;
+  compile.device = device;
+  if (const auto search = compile_search())
+    generated = schedule_search_detail::search_compiled(std::move(generated), compile, *search);
+  return Kernel(Impl::create(device, std::move(generated), compile));
 }
 
 Kernel Kernel::compile(GeneratedKernel kernel, const CompileOptions &options,

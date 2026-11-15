@@ -26,6 +26,19 @@ if(INTELLECT_ENABLE_CUDA)
         PROPERTIES FIXTURES_REQUIRED cuda_driver)
 endif()
 
+intellect_add_test_program(intellect_compile_search_tests SOURCES compile_search_tests.cpp)
+intellect_test_work_dir(compile_search_work compile-search-work)
+intellect_add_test(schedule.compile_search.plan TIMEOUT 120 LABELS schedule unit
+    COMMAND intellect_compile_search_tests --work-root "${compile_search_work}/plan")
+intellect_add_test(schedule.compile_search.native TIMEOUT 900 LABELS schedule jit
+    COMMAND intellect_compile_search_tests --native --work-root "${compile_search_work}"
+        --cc "${INTELLECT_TEST_CC}" ${intellect_llvm_args})
+if(INTELLECT_ENABLE_CUDA)
+    intellect_add_cuda_test(schedule.compile_search.cuda intellect_compile_search_tests GPU_EXCLUSIVE
+        ARGS --cuda --work-root "${compile_search_work}/cuda" TIMEOUT 900 LABELS schedule cuda
+        PROPERTIES FIXTURES_REQUIRED cuda_driver)
+endif()
+
 intellect_add_test_program(intellect_compiler_structure_tests SOURCES compiler_structure_tests.cpp)
 intellect_add_test(schedule.structure TIMEOUT 120 LABELS schedule unit source
     COMMAND intellect_compiler_structure_tests)

@@ -1,0 +1,13 @@
+device,arguments,run,seconds,exit,mean_loss
+cpu,--steps 20 --layers 1,off,2.808666212,0,3.16892 -> 2.40099
+cpu,--steps 20 --layers 1,on-first,78.745856150,0,3.16892 -> 2.40099
+cpu,--steps 20 --layers 1,on-later,.389389660,0,3.16892 -> 2.40099
+cpu,default,off,4.520905468,0,3.15686 -> 0.423039
+cpu,default,on-first,138.052984904,0,3.15686 -> 0.408783
+cpu,default,on-later,1.909873916,0,3.15686 -> 0.408783
+cuda,--steps 20 --layers 1,off,51.727631776,0,3.16892 -> 2.40099
+cuda,--steps 20 --layers 1,on-first,720.407572439,0,3.16892 -> 2.40099
+cuda,--steps 20 --layers 1,on-later,3.978626959,0,3.16892 -> 2.40099
+cuda,default,off,7.505100279,0,3.15686 -> 0.420673
+cuda,default,on-first,195.774353270,0,3.15686 -> 0.432127
+cuda,default,on-later,8.537535148,0,3.15686 -> 0.432127
