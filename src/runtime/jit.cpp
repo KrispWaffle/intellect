@@ -41,6 +41,8 @@
 #undef CONST // would rewrite Op::CONST
 #else
 #include <dlfcn.h>
+#include <sys/stat.h>
+#include <unistd.h>
 #endif
 
 namespace fs = std::filesystem;
@@ -249,6 +251,22 @@ fs::path jit_detail::compiler_path(const JitOptions &options, genType backend) {
        tried + "); set JitOptions::compiler");
 }
 
+#ifndef _WIN32
+// Whoever can rename entries in the root could swap a work directory, and the
+// module in it, for their own before it is loaded. A group-writable root is
+// accepted, because many systems give each user a group of their own.
+static void check_root(const fs::path &root) {
+  struct stat info {};
+  if (stat(root.c_str(), &info) != 0)
+    throw std::system_error(errno, std::generic_category(),
+                            "jit: cannot inspect work root '" + root.string() + "'");
+  const bool owned = info.st_uid == geteuid() || info.st_uid == 0;
+  if (!owned || ((info.st_mode & S_IWOTH) && !(info.st_mode & S_ISVTX)))
+    reject("work root '" + root.string() + "' lets other users replace its entries; use a "
+           "directory that only you can write, or one with the sticky bit such as /tmp");
+}
+#endif
+
 class WorkDir {
 public:
   WorkDir() = default;
@@ -261,8 +279,12 @@ public:
     fs::create_directories(root);
     if (!fs::is_directory(root))
       fail("work root '" + root.string() + "' is not a directory");
+#ifndef _WIN32
+    check_root(root);
+#endif
     for (int attempt = 0; attempt < 64; attempt++) {
       fs::path candidate = root / ("jit-" + jit_detail::random_hex());
+#ifdef _WIN32
       std::error_code ec;
       if (fs::create_directory(candidate, ec)) {
         path = candidate;
@@ -271,6 +293,15 @@ public:
       if (ec && !fs::exists(candidate))
         throw fs::filesystem_error("jit: cannot create work directory",
                                    candidate, ec);
+#else
+      if (mkdir(candidate.c_str(), 0700) == 0) {
+        path = candidate;
+        return;
+      }
+      if (errno != EEXIST)
+        throw std::system_error(errno, std::generic_category(),
+                                "jit: cannot create work directory '" + candidate.string() + "'");
+#endif
     }
     fail("could not create a unique work directory below '" + root.string() +
          "'");
@@ -639,11 +670,16 @@ public:
                  const std::string &what) {
     const auto compiler = jit_detail::compiler_path(options, backend);
     viz::run_detail("compilers", backend_name(backend), compiler.string());
-    auto root = options.work_root.empty() ? fs::current_path() / ".intellect-jit"
-                                          : fs::absolute(options.work_root);
+    auto root = fs::absolute(options.work_root.empty() ? fs::temp_directory_path() : options.work_root);
     root.make_preferred();
     dir.create(root, options.keep_artifacts);
     module.load(build_module(compiler, sources, dir.path, options, what));
+#ifndef _WIN32
+    // The loaded module no longer needs its file, so a process that dies
+    // before unloading it leaves nothing behind. Windows keeps a loaded DLL's
+    // file locked.
+    dir.remove();
+#endif
   }
 
   RangeEntry symbol(const std::string &name) const { return module.symbol(name); }

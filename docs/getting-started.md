@@ -107,9 +107,10 @@ Use your compiler's actual path; forward slashes also work in Windows paths
 such as `C:/toolchain/bin/gcc.exe`. You can instead select the default at CMake
 configuration time with `-DINTELLECT_JIT_CC=/path/to/gcc`.
 
-The JIT writes temporary files under `.intellect-jit` in the current working
-directory and removes them when the kernel is destroyed. Set
-`options.native.work_root` to use another writable directory. Built modules
+The JIT writes temporary files in a private directory under the system's
+temporary directory and removes them once the module is loaded, or on Windows
+when the kernel is destroyed. Set `options.native.work_root` to use another
+directory. Built modules
 are cached in your user cache directory, so running the same program again
 skips the compiler; see the [module cache](api.md#module-cache).
 

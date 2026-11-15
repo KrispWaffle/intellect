@@ -112,9 +112,10 @@ options.native.compiler = "/path/to/gcc"; // A single executable path.
 auto kernel = Kernel::compile(x * w + bias, options);
 ```
 
-The JIT creates temporary files under `.intellect-jit` in the current directory
-and cleans them up when the kernel is destroyed. Set `options.native.work_root`
-to use another writable directory. Built modules are cached in your user cache
+The JIT creates temporary files in a private directory under the system's
+temporary directory and removes them once the module is loaded, or on Windows
+when the kernel is destroyed. Set `options.native.work_root` to use another
+directory. Built modules are cached in your user cache
 directory, such as `~/.cache/intellect/jit` on Linux, so building the same code
 again, in this process or a later one, copies the module instead of running
 the compiler. Set `options.native.compile_cache_directory` to move the cache or

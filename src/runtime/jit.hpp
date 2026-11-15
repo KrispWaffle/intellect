@@ -30,7 +30,10 @@ struct JitOptions {
   // Executable path or name, not a shell command. Empty uses the configured
   // INTELLECT_JIT_CLANG (LLVM) or INTELLECT_JIT_CC (C/ASM), then searches PATH.
   std::filesystem::path compiler;
-  std::filesystem::path work_root; // empty => current_path()/".intellect-jit"
+  // Empty uses temp_directory_path(). On POSIX it must not let other users
+  // replace its entries: they must not own it or write to it without the
+  // sticky bit.
+  std::filesystem::path work_root;
   std::chrono::milliseconds compile_timeout{60000};
   bool keep_artifacts = false;
   // Modules built before, by any process, keyed by the compiler (its path and
@@ -42,8 +45,10 @@ struct JitOptions {
   std::filesystem::path compile_cache_directory = default_jit_cache_directory();
 };
 
-// Compiles and loads a native module in an owned directory below work_root.
-// Generated code runs with the host process's permissions.
+// Compiles and loads a native module in its own directory below work_root.
+// On POSIX the directory is private to this user and removed once the module
+// is loaded; on Windows it is removed with the kernel. keep_artifacts keeps
+// it. Generated code runs with the host process's permissions.
 //
 // Input indices are binding argument_index values. Tensor inputs are retained;
 // borrowed spans must remain valid until reset/rebind or the last run.

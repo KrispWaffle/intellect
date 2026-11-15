@@ -7,8 +7,11 @@
 #include <chrono>
 #include <climits>
 #include <cmath>
+#include <cstdlib>
 #include <filesystem>
+#include <fstream>
 #include <iostream>
+#include <optional>
 #include <set>
 #include <stdexcept>
 #include <string>
@@ -78,6 +81,13 @@ void same_generated(const GeneratedKernel &a, const GeneratedKernel &b, const st
     check(a.plan.stages[i].schedule.kind == b.plan.stages[i].schedule.kind &&
           a.plan.stages[i].reason == b.plan.stages[i].reason, what + " stage " + std::to_string(i));
 }
+// The work directories a live module keeps: on POSIX it goes once the module
+// is loaded, on Windows with the kernel.
+#ifdef _WIN32
+constexpr size_t loaded = 1;
+#else
+constexpr size_t loaded = 0;
+#endif
 size_t entries(const fs::path &p) {
   return fs::exists(p) ? static_cast<size_t>(std::distance(fs::directory_iterator(p), fs::directory_iterator{})) : 0;
 }
@@ -95,6 +105,22 @@ struct Config {
 } config;
 
 fs::path work() { return config.root / "work"; }
+// Modules loaded from below work(): Linux maps name them after their files are
+// gone, and Windows keeps their directories until the kernel goes.
+std::optional<size_t> live_modules() {
+#if defined(__linux__)
+  std::ifstream maps("/proc/self/maps");
+  std::set<std::string> files;
+  const auto prefix = work().string() + "/";
+  for (std::string line; std::getline(maps, line);)
+    if (const auto at = line.find(prefix); at != line.npos) files.insert(line.substr(at));
+  return files.size();
+#elif defined(_WIN32)
+  return entries(work());
+#else
+  return std::nullopt;
+#endif
+}
 std::vector<Backend> native_backends() {
   std::vector<Backend> backends{Backend::C, Backend::ASM};
   if (!config.clang.empty()) backends.push_back(Backend::LLVM);
@@ -148,13 +174,13 @@ void descriptors() {
 void defaults() {
   auto a = tensor({3}, {1, 2, 3});
   auto graph = a + tensor(2.0f);
-  auto jit_dir = fs::current_path() / ".intellect-jit";
+  const auto jit_dir = fs::temp_directory_path();
   if (config.default_cc) {
     auto expected = generate(graph);
     auto verify = [&](Kernel k, const std::string &what) {
       check(k.device() == Device::cpu() && k.backend() == Backend::C, what + " selects CPU/C");
       same_generated(k.generated(), expected, what);
-      check(entries(jit_dir) == 1, what + " uses the default work root");
+      check(entries(jit_dir) == loaded, what + " uses the default work root");
       equal_bits(k.run(), {3, 4, 5}, what);
     };
     verify(Kernel::compile(graph), "omitted options");
@@ -166,6 +192,11 @@ void defaults() {
     explicit_cpu.backend = Backend::C;
     verify(Kernel::compile(graph, explicit_cpu), "explicit CPU/C");
     check(entries(jit_dir) == 0, "default work root cleaned");
+    CompileOptions kept;
+    kept.native.keep_artifacts = true;
+    equal_bits(Kernel::compile(graph, kept).run(), {3, 4, 5}, "kept artifacts");
+    check(entries(jit_dir) == 1, "the default work root is the temporary directory");
+    fs::remove_all(fs::directory_iterator(jit_dir)->path());
   }
   for (auto backend : {Backend::C, Backend::ASM, Backend::LLVM}) {
     if (!(backend == Backend::LLVM ? config.default_clang : config.default_cc)) continue;
@@ -557,9 +588,9 @@ void ownership() {
     moved = std::move(self);
     equal_bits(moved.run(), {3, 4, 5}, "self-move assignment");
     auto other = Kernel::compile(a * tensor(2.0f), o);
-    check(entries(work()) == 2, "two live modules");
+    check(live_modules().value_or(2) == 2, "two live modules");
     other = std::move(moved);
-    check(entries(work()) == 1, "move assignment releases the destination module");
+    check(live_modules().value_or(1) == 1, "move assignment releases the destination module");
     equal_bits(other.run(), {3, 4, 5}, "move-assigned run");
     k = std::move(other);
     equal_bits(k.run(), {3, 4, 5}, "assignment to a moved-from kernel");
@@ -614,7 +645,7 @@ void cuda_source_only() {
   check(g.backend == Backend::CUDA && g.source.find("__global__") != std::string::npos && !g.launches.empty(),
         "CUDA generation stays source-only");
 #if !INTELLECT_ENABLE_CUDA
-  auto jit_dir = fs::current_path() / ".intellect-jit";
+  auto jit_dir = fs::temp_directory_path();
   auto before = entries(jit_dir);
   auto disabled = [&](auto f, const std::string &what) {
     auto message = rejects_exactly<std::runtime_error>(f, what, "cuda jit:");
@@ -661,6 +692,15 @@ int main(int argc, char **argv) {
     fs::create_directories(config.root / "cwd");
     original = fs::current_path();
     fs::current_path(config.root / "cwd");
+    // The default work root, empty so that what each compile leaves is countable.
+    const auto temporary = config.root / "tmp";
+    fs::create_directories(temporary);
+#ifdef _WIN32
+    _putenv_s("TMP", temporary.string().c_str());
+#else
+    setenv("TMPDIR", temporary.c_str(), 1);
+#endif
+    check(fs::equivalent(fs::temp_directory_path(), temporary), "the temporary directory follows the environment");
     descriptors();
     defaults();
     dispatch();
@@ -670,7 +710,8 @@ int main(int argc, char **argv) {
     bindings();
     ownership();
     cuda_source_only();
-    check(entries(work()) == 0 && entries(config.root / "cwd" / ".intellect-jit") == 0, "final cleanup");
+    check(entries(work()) == 0 && entries(fs::temp_directory_path()) == 0 && fs::is_empty(config.root / "cwd"),
+          "final cleanup");
     fs::current_path(original);
     fs::remove_all(config.root);
     std::cout << "Execution: " << checks << " checks passed (default C "
