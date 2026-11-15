@@ -35,6 +35,12 @@ class PrologueTests {
     return result;
   }
 
+  static CudaJitOptions jit() {
+    CudaJitOptions result;
+    result.context = poison_allocations_and_share_context();
+    return result;
+  }
+
   static size_t scratch_bytes(const KernelPlan &plan) {
     size_t bytes = 0;
     for (const auto &buffer : plan.buffer_specs)
@@ -510,12 +516,12 @@ public:
                                   host_scalar(0.25f));
       const auto name = "fusion boundary " + std::to_string(c.outputs) + "/" +
                         std::to_string(c.terms) + "/axis" + std::to_string(c.axis);
-      auto strict = CudaJitKernel::compile(root, options(genType::CUDA, ScheduleMode::Baseline));
+      auto strict = CudaJitKernel::compile(root, options(genType::CUDA, ScheduleMode::Baseline), jit());
       check(strict.generated().plan.stages.size() == (c.keep ? 3u : 2u),
             name + " Baseline producer and reduction launches");
       auto baseline = strict.run();
       same(baseline, expected.values, name + " Baseline host reference");
-      auto kernel = CudaJitKernel::compile(root, options(genType::CUDA, ScheduleMode::Default));
+      auto kernel = CudaJitKernel::compile(root, options(genType::CUDA, ScheduleMode::Default), jit());
       const bool tree = c.axis == 1;
       check(kernel.generated().plan.stages.size() == 1 &&
                 kernel.generated().plan.stages[0].schedule ==
@@ -532,7 +538,7 @@ public:
           check(std::fabs(double(first[i]) - baseline[i]) <=
                     scale * total.values[i] + 4 * 0x1p-24 * std::fabs(double(baseline[i])),
                 name + " Default within its reordering bound of Baseline at " + std::to_string(i));
-        same(CudaJitKernel::compile(strict_sums(kernel.generated())).run(), baseline,
+        same(CudaJitKernel::compile(strict_sums(kernel.generated()), jit()).run(), baseline,
              name + " Default with strict sums");
       } else {
         same(first, baseline, name + " Default against Baseline");
@@ -544,10 +550,10 @@ public:
     cases.insert(cases.end(), training.begin(), training.end());
     for (bool optimize : {false, true}) for (const auto &c : cases) {
       const auto reference = run_cuda_poisoned(
-          CudaJitKernel::compile(unfused_kernel(c.root, genType::CUDA, optimize)),
+          CudaJitKernel::compile(unfused_kernel(c.root, genType::CUDA, optimize), jit()),
           c.name + " CUDA unfused");
       for (auto mode : {ScheduleMode::Baseline, ScheduleMode::Default}) {
-        auto kernel = CudaJitKernel::compile(c.root, options(genType::CUDA, mode, optimize));
+        auto kernel = CudaJitKernel::compile(c.root, options(genType::CUDA, mode, optimize), jit());
         if (mode != ScheduleMode::Baseline && (c.name == "min_specials" || c.name == "max_specials"))
           check(kernel.generated().plan.stages.size() == 1 &&
                 groups_steps(kernel.generated().plan.stages[0].schedule),
@@ -560,7 +566,7 @@ public:
         if (std::none_of(stages.begin(), stages.end(), [](const StagePlan &stage) {
               return stage.schedule.kind == ScheduleKind::CudaTreeRow;
             }))
-          same(run_cuda_poisoned(CudaJitKernel::compile(strict_sums(kernel.generated())), name + " strict sums"),
+          same(run_cuda_poisoned(CudaJitKernel::compile(strict_sums(kernel.generated()), jit()), name + " strict sums"),
                reference, name + " strict sums", true, c.nan_bits);
       }
     }
@@ -568,14 +574,14 @@ public:
     for (const auto &c : edge_cases()) {
       if (c.root->op != Op::REDUCE || c.name == "sum_nan") continue;
       const auto baseline = run_cuda_poisoned(CudaJitKernel::compile(c.root,
-          options(genType::CUDA, ScheduleMode::Baseline)), c.name + " CUDA Baseline");
+          options(genType::CUDA, ScheduleMode::Baseline), jit()), c.name + " CUDA Baseline");
       for (const auto &schedule : {tree_reduction_schedule(32), tree_reduction_schedule(64),
                                    tree_reduction_schedule(128, 4)}) {
         auto generated = generate(c.root, options(genType::CUDA, ScheduleMode::Default));
         const bool forced = force_test_schedule(generated, schedule) != 0;
         check(forced != unforced.count(c.name), c.name + " forced CUDA tree");
         if (!forced) continue;
-        auto kernel = CudaJitKernel::compile(std::move(generated));
+        auto kernel = CudaJitKernel::compile(std::move(generated), jit());
         const auto first = run_cuda_poisoned(kernel, c.name + " forced CUDA");
         same(first, baseline, c.name + " forced CUDA baseline",
              c.exact_fast, c.nan_bits);
@@ -588,8 +594,8 @@ public:
     check(generated.plan.stages.size() == 1 && cuda_tree(generated.plan.stages[0].schedule).value_or(CudaTree{}).blocks > 1,
           "automatic split keeps the prologue in its single stage");
     auto baseline = CudaJitKernel::compile(large_sum,
-        options(genType::CUDA, ScheduleMode::Baseline)).run();
-    auto kernel = CudaJitKernel::compile(std::move(generated));
+        options(genType::CUDA, ScheduleMode::Baseline), jit()).run();
+    auto kernel = CudaJitKernel::compile(std::move(generated), jit());
     auto first = kernel.run();
     same(first, baseline, "automatic split baseline");
     same(kernel.run(), first, "automatic split repeat");

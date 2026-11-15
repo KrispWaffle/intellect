@@ -61,7 +61,7 @@ intellect_add_test_program(intellect_resident_training_tests STRICT_FP SOURCES r
 intellect_test_work_dir(resident_training_work resident-training-work)
 intellect_add_test(nn.resident_training TIMEOUT 300 LABELS nn jit residency
     COMMAND intellect_resident_training_tests --work-root "${resident_training_work}" --cc "${INTELLECT_TEST_CC}")
-intellect_add_test_program(intellect_optimizer_trajectory_tests STRICT_FP
+intellect_add_test_program(intellect_optimizer_trajectory_tests STRICT_FP CUDA_TEST_HOOKS
     SOURCES optimizer_trajectory_tests.cpp)
 intellect_test_work_dir(optimizer_trajectory_work optimizer-trajectory-work)
 # CTest starts higher-COST tests first. Without cost data from an earlier run, as

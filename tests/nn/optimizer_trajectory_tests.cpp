@@ -1,5 +1,6 @@
 #include "intellect.hpp"
 #include "support/check.hpp"
+#include "support/cuda_poison.hpp"
 #include <algorithm>
 #include <bit>
 #include <cmath>
@@ -769,6 +770,7 @@ int main(int argc, char **argv) {
         std::cout << available.reason << '\n';
         return required ? 1 : 77;
       }
+      options.cuda.context = poison_allocations_and_share_context();
     } else {
       check(!root.empty() && !compiler.empty(), "CPU runs need --work-root and --cc");
       root = fs::absolute(root);

@@ -79,6 +79,12 @@ GenerateOptions cuda(ScheduleMode mode, bool optimize) {
   return options;
 }
 
+CudaJitOptions jit() {
+  CudaJitOptions options;
+  options.context = poison_allocations_and_share_context();
+  return options;
+}
+
 float reorder(int terms, float factor = 1.0f) { return factor * 2.0f * static_cast<float>(terms) * 0x1p-24f; }
 
 struct Outputs {
@@ -90,9 +96,9 @@ Outputs compare_rows(const TensorPtr &root, size_t rows, const std::string &name
   Outputs out;
   for (bool optimize : {false, true}) {
     const auto label = name + (optimize ? " optimized" : " unoptimized");
-    auto baseline = CudaJitKernel::compile(root, cuda(ScheduleMode::Baseline, optimize));
+    auto baseline = CudaJitKernel::compile(root, cuda(ScheduleMode::Baseline, optimize), jit());
     out.baseline = run_cuda_poisoned(baseline, label + " Baseline");
-    auto selected = CudaJitKernel::compile(root, cuda(ScheduleMode::Default, optimize));
+    auto selected = CudaJitKernel::compile(root, cuda(ScheduleMode::Default, optimize), jit());
     check(row_launches(selected.generated(), ScheduleKind::CudaTreeRow) == rows && rows > 0,
           label + " row launches");
     out.selected = run_cuda_poisoned(selected, label + " Default");
@@ -110,13 +116,13 @@ Outputs compare_strict(const TensorPtr &root, const std::string &name) {
   Outputs out;
   for (bool optimize : {false, true}) {
     const auto label = name + (optimize ? " optimized" : " unoptimized");
-    auto baseline = CudaJitKernel::compile(root, cuda(ScheduleMode::Baseline, optimize));
+    auto baseline = CudaJitKernel::compile(root, cuda(ScheduleMode::Baseline, optimize), jit());
     out.baseline = run_cuda_poisoned(baseline, label + " Baseline");
-    auto selected = CudaJitKernel::compile(root, cuda(ScheduleMode::Default, optimize));
+    auto selected = CudaJitKernel::compile(root, cuda(ScheduleMode::Default, optimize), jit());
     check(row_launches(selected.generated(), ScheduleKind::CudaTreeRow) == 0, label + " has no row group");
     out.selected = run_cuda_poisoned(selected, label + " Default");
     equal_bits(selected.run(), out.selected, label + " Default repeat");
-    auto strict = CudaJitKernel::compile(strict_sums(selected.generated()));
+    auto strict = CudaJitKernel::compile(strict_sums(selected.generated()), jit());
     equal_bits(run_cuda_poisoned(strict, label + " strict"), out.baseline, label + " strict sums match Baseline");
   }
   return out;
@@ -218,7 +224,7 @@ void attention() {
     roots.insert(roots.begin(), causal);
     references.insert(references.begin(), masked);
     const auto scores = batched ? std::vector<int>{2, H, L, S} : std::vector<int>{H, L, S};
-    const auto forward = CudaJitKernel::compile(causal, cuda(ScheduleMode::Default, true));
+    const auto forward = CudaJitKernel::compile(causal, cuda(ScheduleMode::Default, true), jit());
     check(std::any_of(forward.generated().plan.stages.begin(), forward.generated().plan.stages.end(),
                       [&](const StagePlan &s) { return s.schedule.kind == ScheduleKind::CudaTreeRow && s.value->shape == scores; }),
           name + " weights are a row group");
@@ -227,7 +233,7 @@ void attention() {
       check(generate(roots[i], cuda(ScheduleMode::Default, true)).launches.size() ==
                 generate(references[i], cuda(ScheduleMode::Default, true)).launches.size(),
             label + " launches as many kernels as the dense mask");
-      const auto reference = CudaJitKernel::compile(references[i], cuda(ScheduleMode::Baseline, true)).run();
+      const auto reference = CudaJitKernel::compile(references[i], cuda(ScheduleMode::Baseline, true), jit()).run();
       const float weighted = 12 * (reorder(S) + 16 * 0x1p-24f);
       const auto out = i ? compare_strict(roots[i], label) : compare_rows(roots[i], 1, label, weighted);
       equal_bits(out.baseline, reference, label + " matches the dense mask");
@@ -278,7 +284,7 @@ void selections() {
       for (auto mode : {ScheduleMode::Baseline, ScheduleMode::Default}) {
         const auto name = "min/max " + std::to_string(columns) + " columns mode " +
                           std::to_string(static_cast<int>(mode)) + (optimize ? " optimized" : "");
-        auto kernel = CudaJitKernel::compile(root, cuda(mode, optimize));
+        auto kernel = CudaJitKernel::compile(root, cuda(mode, optimize), jit());
         check(row_launches(kernel.generated(), ScheduleKind::CudaTreeRow) ==
                   (mode == ScheduleMode::Baseline ? 0u : 1u),
               name + " row launches");
@@ -313,7 +319,7 @@ void random_rows() {
       for (auto mode : {ScheduleMode::Baseline, ScheduleMode::Default}) {
         const auto name = "random rows " + shape_to_str(root->shape) + " mode " +
                           std::to_string(static_cast<int>(mode)) + (optimize ? " optimized" : "");
-        auto kernel = CudaJitKernel::compile(root, cuda(mode, optimize));
+        auto kernel = CudaJitKernel::compile(root, cuda(mode, optimize), jit());
         check(row_launches(kernel.generated(), ScheduleKind::CudaTreeRow) ==
                   (mode == ScheduleMode::Baseline ? 0u : 1u),
               name + " row launches");
@@ -348,6 +354,7 @@ void training() {
     auto m = model();
     nn::Adam optimizer({m.gain, m.bias, m.w}, 0.01f);
     CompileOptions options{Device::cuda()};
+    options.cuda.context = poison_allocations_and_share_context();
     options.graph.emplace();
     options.graph->schedule = mode;
     Run run;
@@ -401,13 +408,13 @@ void views() {
   auto square = tensor({512, 512}, std::vector<float>(values.begin(), values.begin() + 512 * 512));
   for (const auto &operand : {slice(wide, 1, 88, 600), transpose(slice(wide, 1, 0, 512))}) {
     auto root = matmul(operand, square);
-    auto tiled = CudaJitKernel::compile(root, cuda(ScheduleMode::Default, true));
+    auto tiled = CudaJitKernel::compile(root, cuda(ScheduleMode::Default, true), jit());
     const auto &launches = tiled.generated().launches;
     check(launches.size() == 2 && launches[0].schedule == StageSchedule{} &&
               block_local(launches[1].schedule) &&
               launches[1].shared_bytes == 2 * 1024 * sizeof(float),
           "a sliced matmul operand is copied, then tiled");
-    equal_bits(tiled.run(), CudaJitKernel::compile(root, cuda(ScheduleMode::Baseline, true)).run(),
+    equal_bits(tiled.run(), CudaJitKernel::compile(root, cuda(ScheduleMode::Baseline, true), jit()).run(),
                "tiled matmul of a slice matches Baseline");
   }
   auto x = tensor({7, 300}, row_values(7, 300, true));
