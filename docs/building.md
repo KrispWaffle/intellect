@@ -93,6 +93,12 @@ Developer Command Prompt. CUDA libraries keep their recorded toolkit paths.
   compare with PyTorch and skip when that interpreter lacks the torch version they need (see
   [testing](testing.md#exit-codes-and-skips)). It defaults to the Python CMake
   found, so a separate environment with PyTorch serves these tests alone.
+- `-DINTELLECT_REQUIRE_TORCH=ON` makes the CPU `nn.pytorch*` tests fail instead
+  of skipping when that interpreter lacks torch, the torch version they need or
+  safetensors. Use it on a machine or CI job that installs them.
+- `-DINTELLECT_REQUIRE_WEBGPU_TESTS=ON` makes `webgpu.hardware` and
+  `webgpu.smollm_cache` fail instead of skipping when Dawn or a WebGPU adapter
+  is unavailable. See [WebGPU](webgpu.md) for where intellect looks for Dawn.
 - `-DINTELLECT_BUILD_EXAMPLES=OFF` skips the benchmark workers in
   `examples/benchmarks/` and the example tests. The other examples run through
   the CLI and are never built.
