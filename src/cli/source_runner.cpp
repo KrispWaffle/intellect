@@ -22,7 +22,7 @@
 
 namespace fs = std::filesystem;
 using json::Value;
-using Environment = cli_process::Environment;
+using Environment = process::Environment;
 
 namespace source_runner {
 namespace {
@@ -167,12 +167,12 @@ Manifest load_manifest(const fs::path &path) {
 
 fs::path compiler_path(const Manifest &m) {
   if (fs::is_regular_file(m.cxx)) return m.cxx;
-  if (auto found = cli_process::find_program(fs::path(m.cxx).filename().string()); !found.empty()) return found;
+  if (auto found = process::find_program(fs::path(m.cxx).filename())) return *found;
   throw std::runtime_error("cannot find the recorded C++ compiler " + m.cxx + "; reconfigure Intellect");
 }
 
 Environment execution_environment(const Manifest &m) {
-  auto env = cli_process::current_environment();
+  auto env = process::current_environment();
 #ifdef _WIN32
   const char separator = ';';
 #else
@@ -212,9 +212,10 @@ void add_msvc_environment(const Manifest &m, Environment &env, const fs::path &s
   const auto shell = env.count("COMSPEC") ? env["COMSPEC"] : std::string("cmd.exe");
   const auto log = scratch / "vcvars.txt";
   // /u makes `set` write UTF-16, so values outside the console code page survive.
-  const auto result = cli_process::run(
-      {shell, "/d /u /s /c \"\"" + m.vcvarsall + "\" " + m.vcvars_arch + " >nul && set\""},
-      cli_process::Output::File, &env, log, true);
+  process::Request request{{shell, "/d /u /s /c \"\"" + m.vcvarsall + "\" " + m.vcvars_arch + " >nul && set\""},
+                           process::Output::File, log, &env};
+  request.cmd_tail = true;
+  const auto result = cli_process::run(request);
   if (result.interrupted) throw Interrupted{};
   if (result.status) throw std::runtime_error("cannot prepare the MSVC environment with " + m.vcvarsall);
   std::istringstream lines(utf16_file(log));
@@ -230,8 +231,8 @@ void add_msvc_environment(const Manifest &m, Environment &env, const fs::path &s
 
 void check_identity(const Manifest &m, const fs::path &cxx, const Environment &env, const fs::path &scratch) {
   const auto log = scratch / "identity.txt";
-  const auto result = cli_process::run({cxx.string(), m.compiler_id == "MSVC" ? "/Bv" : "--version"},
-                                       cli_process::Output::File, &env, log);
+  const auto result = cli_process::run(
+      {{cxx.string(), m.compiler_id == "MSVC" ? "/Bv" : "--version"}, process::Output::File, log, &env});
   if (result.interrupted) throw Interrupted{};
   const auto identity = read_file(log);
   // CMake versions can carry a fourth component, such as AppleClang's build
@@ -501,9 +502,9 @@ struct Toolchain {
 
   void compile(std::vector<std::string> args, const std::string &step) const {
     args.insert(args.begin(), cxx.string());
-    if (verbose) std::cerr << "intellect: " << step << ' ' << cli_process::quote_command(args) << std::endl;
+    if (verbose) std::cerr << "intellect: " << step << ' ' << process::quote_command(args) << std::endl;
     const auto log = scratch / (step + ".log");
-    const auto result = cli_process::run(args, cli_process::Output::File, &env, log);
+    const auto result = cli_process::run({args, process::Output::File, log, &env});
     if (result.interrupted) throw Interrupted{};
     if (result.status) {
       std::cerr << read_file(log);
@@ -710,7 +711,7 @@ int capture_program(const fs::path &executable, std::string_view command,
   if (table) std::cerr << "Program output\n--------------" << std::endl;
   std::vector<std::string> args{executable.string()};
   args.insert(args.end(), tail.begin(), tail.end());
-  const auto result = cli_process::run(args, cli_process::Output::ToStderr, &env);
+  const auto result = cli_process::run({args, process::Output::ToStderr, {}, &env});
   if (table) std::cerr << std::endl;
   if (result.status) {
     if (fs::exists(failure)) std::cerr << "intellect: " << read_file(failure) << std::endl;
@@ -871,7 +872,7 @@ int run(const Settings &settings, std::string_view command, const fs::path &file
   std::vector<std::string> args{built.executable.string()};
   if (built.kind == "kernel") args.insert(args.end(), kernel_args.begin(), kernel_args.end());
   args.insert(args.end(), tail.begin(), tail.end());
-  return cli_process::run(args, cli_process::Output::Inherit, &env).status;
+  return cli_process::run({args, process::Output::Inherit, {}, &env}).status;
 }
 
 int export_program(const Settings &settings, const fs::path &file, const fs::path &output,
@@ -896,7 +897,7 @@ int export_program(const Settings &settings, const fs::path &file, const fs::pat
   env["VIZ"] = "0";
   std::vector<std::string> args{built.executable.string()};
   args.insert(args.end(), tail.begin(), tail.end());
-  const auto status = cli_process::run(args, cli_process::Output::Inherit, &env).status;
+  const auto status = cli_process::run({args, process::Output::Inherit, {}, &env}).status;
   if (status) return status;
   if (fs::is_empty(staging.path))
     throw std::runtime_error("the program exported nothing; it should call export_webgpu(kernel, "

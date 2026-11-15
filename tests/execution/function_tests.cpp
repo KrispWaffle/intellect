@@ -2,7 +2,7 @@
 #ifndef FUNCTION_HPP
 #error "intellect.hpp must provide the function JIT"
 #endif
-#include "cli/source_capture.hpp"
+#include "runtime/capture_hooks.hpp"
 #include "support/check.hpp"
 #include "support/reference.hpp"
 #include <algorithm>

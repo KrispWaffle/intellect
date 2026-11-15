@@ -60,7 +60,8 @@ intellect_add_test(execution.list_devices TIMEOUT 180 LABELS execution cli jit
 intellect_add_test(execution.source_runner TIMEOUT 600 LABELS execution cli
     COMMAND Python3::Interpreter "${CMAKE_CURRENT_SOURCE_DIR}/test_source_runner.py"
         --cli "$<TARGET_FILE:intellect>" --config "$<TARGET_FILE_DIR:intellect>/intellect.toml"
-        --cc "${INTELLECT_TEST_CC}" --scratch "${source_runner_work}")
+        --cc "${INTELLECT_TEST_CC}" --scratch "${source_runner_work}"
+        --shim "$<TARGET_FILE:intellect_compiler_shim>")
 intellect_test_work_dir(install_work install)
 intellect_add_test(execution.install TIMEOUT 600 LABELS execution cli
     COMMAND Python3::Interpreter "${CMAKE_CURRENT_SOURCE_DIR}/test_install.py"

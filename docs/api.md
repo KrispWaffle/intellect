@@ -530,7 +530,7 @@ uses `JitOptions::compiler`, then the configured `INTELLECT_JIT_CC` or
 
 Compilation failures and timeouts throw exceptions with compiler diagnostics.
 `compile_timeout` defaults to 60 seconds. The JIT invokes the compiler directly,
-without a shell.
+without a shell, so on Windows the compiler must be an `.exe`.
 Generated code runs with the host process's permissions.
 
 An empty `work_root` defaults to `current_path()/".intellect-jit"`; choose a

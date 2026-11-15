@@ -1,7 +1,7 @@
 #include "support/check.hpp"
 #include "support/cuda_poison.hpp"
 #include "support/schedule_cases.hpp"
-#include "cli/source_capture.hpp"
+#include "runtime/capture_hooks.hpp"
 #include "compiler/kernel_internal.hpp"
 #include "compiler/moves.hpp"
 #include "runtime/module_cache.hpp"

@@ -3,7 +3,7 @@
 #include "backends/webgpu/program.hpp"
 #include "runtime/jit_internal.hpp"
 #include "runtime/program_storage.hpp"
-#include "cli/source_capture.hpp"
+#include "runtime/capture_hooks.hpp"
 #include "viz/trace.hpp"
 #include <algorithm>
 #include <stdexcept>

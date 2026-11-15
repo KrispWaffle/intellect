@@ -1,6 +1,6 @@
 #include "runtime/schedule_search.hpp"
 #include "runtime/schedule_search_internal.hpp"
-#include "cli/source_capture.hpp"
+#include "runtime/capture_hooks.hpp"
 #include "compiler/kernel_internal.hpp"
 #include "compiler/moves.hpp"
 #include "frontend/tensor.hpp"

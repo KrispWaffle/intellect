@@ -1,7 +1,7 @@
 #include "backends/cuda/program.hpp"
 #include "backends/cuda/program_internal.hpp"
 #include "runtime/program_storage.hpp"
-#include "cli/source_capture.hpp"
+#include "runtime/capture_hooks.hpp"
 #include <array>
 #include <chrono>
 #include <cstring>

@@ -1,12 +1,13 @@
 #include "runtime/jit.hpp"
 #include "viz/trace.hpp"
-#include "cli/source_capture.hpp"
+#include "runtime/capture_hooks.hpp"
 #include "runtime/cpu_pool.hpp"
 #include "runtime/jit_internal.hpp"
 #include "runtime/module_cache.hpp"
 #include "render/codegen.hpp"
 #include "render/cstyle.hpp"
 #include "support/cache_directory.hpp"
+#include "support/process.hpp"
 #include "support/sha256.hpp"
 #include <algorithm>
 #include <atomic>
@@ -29,8 +30,6 @@
 #include <variant>
 
 #ifdef _WIN32
-#include <cwchar>
-#include <cwctype>
 // tensor.hpp declares min/max functions.
 #ifndef NOMINMAX
 #define NOMINMAX
@@ -42,12 +41,6 @@
 #undef CONST // would rewrite Op::CONST
 #else
 #include <dlfcn.h>
-#include <fcntl.h>
-#include <signal.h>
-#include <spawn.h>
-#include <sys/wait.h>
-#include <unistd.h>
-extern char **environ;
 #endif
 
 namespace fs = std::filesystem;
@@ -212,74 +205,16 @@ static bool overlaps(const void *a, size_t a_bytes, const void *b,
   return x <= y ? y - x < a_bytes : x - y < b_bytes;
 }
 
-static bool is_executable(const fs::path &p) {
-  std::error_code ec;
-  if (!fs::is_regular_file(p, ec))
-    return false;
-#ifdef _WIN32
-  std::wstring ext = p.extension().wstring();
-  for (auto &c : ext)
-    c = static_cast<wchar_t>(std::towlower(c));
-  // .bat/.cmd would run through cmd.exe, which reparses the command line.
-  return ext == L".exe";
-#else
-  return access(p.c_str(), X_OK) == 0;
-#endif
-}
-
-static std::optional<fs::path> find_on_path(const fs::path &name) {
-#ifdef _WIN32
-  DWORD size = GetEnvironmentVariableW(L"PATH", nullptr, 0);
-  if (!size)
-    return std::nullopt;
-  std::wstring value(size, L'\0');
-  value.resize(GetEnvironmentVariableW(L"PATH", value.data(), size));
-  const wchar_t sep = L';';
-#else
-  const char *raw = std::getenv("PATH");
-  if (!raw)
-    return std::nullopt;
-  std::string value = raw;
-  const char sep = ':';
-#endif
-  size_t start = 0;
-  while (start <= value.size()) {
-    size_t end = value.find(sep, start);
-    if (end == value.npos)
-      end = value.size();
-    auto dir = value.substr(start, end - start);
-    start = end + 1;
-#ifdef _WIN32
-    if (dir.size() >= 2 && dir.front() == L'"' && dir.back() == L'"')
-      dir = dir.substr(1, dir.size() - 2);
-#endif
-    // An empty entry would mean the current directory.
-    if (dir.empty() || !fs::path(dir).is_absolute())
-      continue;
-    fs::path candidate = fs::path(dir) / name;
-    if (is_executable(candidate))
-      return candidate;
-#ifdef _WIN32
-    if (!name.has_extension()) {
-      candidate += L".exe";
-      if (is_executable(candidate))
-        return candidate;
-    }
-#endif
-  }
-  return std::nullopt;
-}
-
 fs::path jit_detail::compiler_path(const JitOptions &options, genType backend) {
   if (!options.compiler.empty()) {
     const fs::path &c = options.compiler;
     if (!c.has_parent_path()) {
-      if (auto found = find_on_path(c))
+      if (auto found = process::find_program(c))
         return found->make_preferred();
       fail("compiler '" + c.string() + "' was not found on PATH");
     }
     fs::path p = fs::absolute(c).make_preferred();
-    if (!is_executable(p))
+    if (!process::is_program(p))
       fail("compiler '" + p.string() + "' is not an executable file");
     return p;
   }
@@ -297,11 +232,11 @@ fs::path jit_detail::compiler_path(const JitOptions &options, genType backend) {
     names = {"cc", "gcc", "clang"};
   }
   for (auto &p : configured) {
-    if (p.is_absolute() && is_executable(p))
+    if (p.is_absolute() && process::is_program(p))
       return fs::path(p).make_preferred();
   }
   for (auto &n : names) {
-    if (auto found = find_on_path(n))
+    if (auto found = process::find_program(n))
       return found->make_preferred();
   }
   std::string tried;
@@ -422,12 +357,6 @@ private:
 #endif
 };
 
-struct ProcessResult {
-  bool timed_out = false;
-  std::string status;
-  bool success = false;
-};
-
 static std::string read_log(const fs::path &log) {
   constexpr size_t limit = 32 * 1024;
   std::ifstream in(log, std::ios::binary);
@@ -440,311 +369,6 @@ static std::string read_log(const fs::path &log) {
   }
   return text;
 }
-
-#ifdef _WIN32
-class Handle {
-public:
-  explicit Handle(HANDLE h = nullptr) : h(h) {}
-  Handle(const Handle &) = delete;
-  Handle &operator=(const Handle &) = delete;
-  ~Handle() {
-    if (h && h != INVALID_HANDLE_VALUE)
-      CloseHandle(h);
-  }
-  HANDLE get() const { return h; }
-  bool valid() const { return h && h != INVALID_HANDLE_VALUE; }
-
-private:
-  HANDLE h;
-};
-
-[[noreturn]] static void fail_windows(const std::string &what) {
-  throw std::system_error(static_cast<int>(GetLastError()),
-                          std::system_category(), "jit: " + what);
-}
-
-// Quoting understood by CommandLineToArgvW and the MSVC/MinGW runtimes.
-static std::wstring quote_argument(const std::wstring &arg) {
-  if (!arg.empty() && arg.find_first_of(L" \t\n\v\"") == arg.npos)
-    return arg;
-  std::wstring out = L"\"";
-  for (size_t i = 0;; i++) {
-    size_t backslashes = 0;
-    while (i < arg.size() && arg[i] == L'\\') {
-      i++;
-      backslashes++;
-    }
-    if (i == arg.size()) {
-      out.append(backslashes * 2, L'\\');
-      break;
-    }
-    if (arg[i] == L'"')
-      out.append(backslashes * 2 + 1, L'\\');
-    else
-      out.append(backslashes, L'\\');
-    out.push_back(arg[i]);
-  }
-  out.push_back(L'"');
-  return out;
-}
-
-// The current environment with the compiler's directory first on PATH, so a
-// configured MinGW gcc finds the DLLs of its own subprograms.
-static std::vector<wchar_t> child_environment(const fs::path &compiler) {
-  std::wstring dir = compiler.parent_path().wstring();
-  LPWCH block = GetEnvironmentStringsW();
-  if (!block)
-    fail_windows("cannot read the environment");
-  std::vector<wchar_t> env;
-  bool found = false;
-  for (LPWCH p = block; *p; p += wcslen(p) + 1) {
-    std::wstring entry = p;
-    if (!found && entry.size() >= 5 && _wcsnicmp(entry.c_str(), L"PATH=", 5) == 0) {
-      found = true;
-      std::wstring rest = entry.substr(5);
-      entry = entry.substr(0, 5) + dir + (rest.empty() ? L"" : L";" + rest);
-    }
-    env.insert(env.end(), entry.begin(), entry.end());
-    env.push_back(L'\0');
-  }
-  FreeEnvironmentStringsW(block);
-  if (!found) {
-    std::wstring entry = L"PATH=" + dir;
-    env.insert(env.end(), entry.begin(), entry.end());
-    env.push_back(L'\0');
-  }
-  env.push_back(L'\0');
-  return env;
-}
-
-static ProcessResult run_process(const fs::path &program,
-                                 const std::vector<fs::path> &args,
-                                 const fs::path &cwd, const fs::path &log,
-                                 std::chrono::milliseconds timeout) {
-  std::wstring exe = program.wstring();
-  if (exe.find(L'"') != exe.npos)
-    fail("compiler path contains a quote");
-  std::wstring command = L"\"" + exe + L"\"";
-  for (auto &a : args)
-    command += L" " + quote_argument(a.wstring());
-
-  SECURITY_ATTRIBUTES inherit{sizeof(SECURITY_ATTRIBUTES), nullptr, TRUE};
-  Handle out(CreateFileW(log.wstring().c_str(), GENERIC_WRITE,
-                         FILE_SHARE_READ | FILE_SHARE_WRITE, &inherit,
-                         CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, nullptr));
-  if (!out.valid())
-    fail_windows("cannot create '" + log.string() + "'");
-  Handle in(CreateFileW(L"NUL", GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE,
-                        &inherit, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL,
-                        nullptr));
-  if (!in.valid())
-    fail_windows("cannot open NUL");
-
-  // Only these two handles reach the compiler, whatever else is inheritable.
-  SIZE_T size = 0;
-  InitializeProcThreadAttributeList(nullptr, 1, 0, &size);
-  std::vector<unsigned char> storage(size);
-  auto attributes =
-      reinterpret_cast<LPPROC_THREAD_ATTRIBUTE_LIST>(storage.data());
-  if (!InitializeProcThreadAttributeList(attributes, 1, 0, &size))
-    fail_windows("cannot initialize process attributes");
-  struct AttributeGuard {
-    LPPROC_THREAD_ATTRIBUTE_LIST list;
-    ~AttributeGuard() { DeleteProcThreadAttributeList(list); }
-  } attribute_guard{attributes};
-  HANDLE inherited[2] = {in.get(), out.get()};
-  if (!UpdateProcThreadAttribute(attributes, 0,
-                                 PROC_THREAD_ATTRIBUTE_HANDLE_LIST, inherited,
-                                 sizeof(inherited), nullptr, nullptr))
-    fail_windows("cannot restrict inherited handles");
-
-  Handle job(CreateJobObjectW(nullptr, nullptr));
-  if (!job.valid())
-    fail_windows("cannot create a job object");
-  JOBOBJECT_EXTENDED_LIMIT_INFORMATION limits{};
-  limits.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE;
-  if (!SetInformationJobObject(job.get(), JobObjectExtendedLimitInformation,
-                               &limits, sizeof(limits)))
-    fail_windows("cannot configure the job object");
-
-  STARTUPINFOEXW startup{};
-  startup.StartupInfo.cb = sizeof(startup);
-  startup.StartupInfo.dwFlags = STARTF_USESTDHANDLES;
-  startup.StartupInfo.hStdInput = in.get();
-  startup.StartupInfo.hStdOutput = out.get();
-  startup.StartupInfo.hStdError = out.get();
-  startup.lpAttributeList = attributes;
-  std::vector<wchar_t> env = child_environment(program);
-  std::wstring dir = cwd.wstring();
-  PROCESS_INFORMATION info{};
-  if (!CreateProcessW(exe.c_str(), command.data(), nullptr, nullptr, TRUE,
-                      CREATE_SUSPENDED | CREATE_NO_WINDOW |
-                          CREATE_UNICODE_ENVIRONMENT |
-                          EXTENDED_STARTUPINFO_PRESENT,
-                      env.data(), dir.c_str(), &startup.StartupInfo, &info))
-    fail_windows("cannot start '" + program.string() + "'");
-  Handle process(info.hProcess);
-  Handle thread(info.hThread);
-  if (!AssignProcessToJobObject(job.get(), process.get())) {
-    DWORD err = GetLastError();
-    TerminateProcess(process.get(), 1);
-    WaitForSingleObject(process.get(), INFINITE);
-    throw std::system_error(static_cast<int>(err), std::system_category(),
-                            "jit: cannot assign the compiler to a job object");
-  }
-  if (ResumeThread(thread.get()) == static_cast<DWORD>(-1)) {
-    DWORD err = GetLastError();
-    TerminateJobObject(job.get(), 1);
-    WaitForSingleObject(process.get(), INFINITE);
-    throw std::system_error(static_cast<int>(err), std::system_category(),
-                            "jit: cannot resume the compiler");
-  }
-
-  long long ms = timeout.count();
-  ProcessResult result;
-  auto started = std::chrono::steady_clock::now();
-  DWORD waited;
-  do {
-    auto elapsed = std::chrono::duration_cast<std::chrono::milliseconds>(
-                       std::chrono::steady_clock::now() - started).count();
-    auto remaining = std::max<long long>(0, ms - elapsed);
-    DWORD chunk = static_cast<DWORD>(
-        std::min<long long>(remaining, INFINITE - 1));
-    waited = WaitForSingleObject(process.get(), chunk);
-    if (remaining <= chunk)
-      break;
-  } while (waited == WAIT_TIMEOUT);
-  if (waited == WAIT_FAILED) {
-    DWORD err = GetLastError();
-    TerminateJobObject(job.get(), 1);
-    throw std::system_error(static_cast<int>(err), std::system_category(),
-                            "jit: cannot wait for the compiler");
-  }
-  if (waited == WAIT_TIMEOUT) {
-    result.timed_out = true;
-    result.status = "timed out after " + std::to_string(ms) + " ms";
-  } else {
-    DWORD code = 1;
-    GetExitCodeProcess(process.get(), &code);
-    result.success = code == 0;
-    result.status = "exited with code " + std::to_string(code);
-  }
-  // Also ends anything the compiler left behind, before its files are read
-  // or deleted.
-  TerminateJobObject(job.get(), 1);
-  WaitForSingleObject(process.get(), 10000);
-  for (int i = 0; i < 200; i++) {
-    JOBOBJECT_BASIC_ACCOUNTING_INFORMATION accounting{};
-    if (!QueryInformationJobObject(job.get(),
-                                   JobObjectBasicAccountingInformation,
-                                   &accounting, sizeof(accounting), nullptr) ||
-        accounting.ActiveProcesses == 0)
-      break;
-    Sleep(10);
-  }
-  return result;
-}
-#else
-static ProcessResult run_process(const fs::path &program,
-                                 const std::vector<fs::path> &args,
-                                 const fs::path &, const fs::path &log,
-                                 std::chrono::milliseconds timeout) {
-  int fd = open(log.c_str(), O_WRONLY | O_CREAT | O_TRUNC | O_CLOEXEC, 0600);
-  // Keep the log clear of the standard descriptors even if the host closed
-  // one of them before calling us.
-  if (fd >= 0 && fd < 3) {
-    int high = fcntl(fd, F_DUPFD_CLOEXEC, 3);
-    int err = errno;
-    close(fd);
-    fd = high;
-    errno = err;
-  }
-  if (fd < 0)
-    throw std::system_error(errno, std::generic_category(),
-                            "jit: cannot create '" + log.string() + "'");
-  std::vector<std::string> strings{program.string()};
-  for (auto &a : args)
-    strings.push_back(a.string());
-  std::vector<char *> argv;
-  for (auto &s : strings)
-    argv.push_back(s.data());
-  argv.push_back(nullptr);
-
-  posix_spawn_file_actions_t actions;
-  posix_spawn_file_actions_init(&actions);
-  posix_spawn_file_actions_addopen(&actions, 0, "/dev/null", O_RDONLY, 0);
-  posix_spawn_file_actions_adddup2(&actions, fd, 1);
-  posix_spawn_file_actions_adddup2(&actions, fd, 2);
-#if defined(__GLIBC__) && (__GLIBC__ > 2 || __GLIBC_MINOR__ >= 34)
-  posix_spawn_file_actions_addclosefrom_np(&actions, 3);
-#endif
-  posix_spawnattr_t attr;
-  posix_spawnattr_init(&attr);
-  // Its own process group, so a timeout can kill the whole compiler tree.
-  // SIGCHLD at its default, because an ignored SIGCHLD survives exec and
-  // clang then cannot wait for its own subprograms.
-  sigset_t defaults;
-  sigemptyset(&defaults);
-  sigaddset(&defaults, SIGCHLD);
-  posix_spawnattr_setsigdefault(&attr, &defaults);
-  posix_spawnattr_setflags(&attr, POSIX_SPAWN_SETPGROUP | POSIX_SPAWN_SETSIGDEF);
-  posix_spawnattr_setpgroup(&attr, 0);
-  pid_t pid = 0;
-  int rc = posix_spawn(&pid, program.c_str(), &actions, &attr, argv.data(),
-                       environ);
-  posix_spawnattr_destroy(&attr);
-  posix_spawn_file_actions_destroy(&actions);
-  close(fd);
-  if (rc != 0)
-    throw std::system_error(rc, std::generic_category(),
-                            "jit: cannot start '" + program.string() + "'");
-
-  auto started = std::chrono::steady_clock::now();
-  ProcessResult result;
-  int status = 0;
-  bool reaped = false;
-  for (;;) {
-    pid_t done = waitpid(pid, &status, WNOHANG);
-    if (done == pid)
-      break;
-    // The host ignores SIGCHLD or reaped the compiler itself, so it has
-    // exited with a status we cannot read; the caller checks the module.
-    if (done < 0 && errno == ECHILD) {
-      reaped = true;
-      break;
-    }
-    if (done < 0 && errno != EINTR) {
-      kill(-pid, SIGKILL);
-      fail("lost track of the compiler process");
-    }
-    if (std::chrono::duration_cast<std::chrono::milliseconds>(
-            std::chrono::steady_clock::now() - started) >= timeout) {
-      kill(-pid, SIGKILL);
-      while (waitpid(pid, &status, 0) < 0 && errno == EINTR) {
-      }
-      result.timed_out = true;
-      result.status =
-          "timed out after " + std::to_string(timeout.count()) + " ms";
-      break;
-    }
-    std::this_thread::sleep_for(std::chrono::milliseconds(5));
-  }
-  kill(-pid, SIGKILL);
-  if (reaped) {
-    result.success = true;
-  } else if (!result.timed_out) {
-    if (WIFEXITED(status)) {
-      result.success = WEXITSTATUS(status) == 0;
-      result.status = "exited with code " + std::to_string(WEXITSTATUS(status));
-    } else if (WIFSIGNALED(status)) {
-      result.status = "killed by signal " + std::to_string(WTERMSIG(status));
-    } else {
-      result.status = "ended abnormally";
-    }
-  }
-  return result;
-}
-#endif
 
 namespace {
 struct StageCall {
@@ -959,6 +583,11 @@ static std::optional<std::string> cache_key(const fs::path &compiler, const Modu
   return digest.hex();
 }
 
+static std::string utf8(const fs::path &p) {
+  const auto text = p.u8string();
+  return {text.begin(), text.end()};
+}
+
 static fs::path build_module(const fs::path &compiler, const ModuleSources &sources,
                              const fs::path &dir, const JitOptions &options,
                              const std::string &what) {
@@ -973,12 +602,25 @@ static fs::path build_module(const fs::path &compiler, const ModuleSources &sour
       return module;
     }
   const auto log = dir / "compiler.log";
-  const auto result =
-      run_process(compiler, compiler_args(sources, dir), dir, log, options.compile_timeout);
-  if (!result.success || !fs::is_regular_file(module)) {
+  process::Request request{{utf8(compiler)}, process::Output::File, log};
+  for (const auto &arg : compiler_args(sources, dir))
+    request.argv.push_back(utf8(arg));
+  request.timeout = options.compile_timeout;
+#ifdef _WIN32
+  // A configured MinGW gcc finds the DLLs of its own subprograms in its directory.
+  auto environment = process::current_environment();
+  const auto path = environment.find("PATH");
+  const auto rest = path == environment.end() || path->second.empty() ? "" : ";" + path->second;
+  environment["PATH"] = utf8(compiler.parent_path()) + rest;
+  request.environment = &environment;
+  request.directory = dir;
+#endif
+  const auto exit = process::Child(request).wait();
+  const bool status_allows_module = exit.success() || exit.kind == process::Exit::Kind::Unknown;
+  if (!status_allows_module || !fs::is_regular_file(module)) {
     const auto diagnostics = read_log(log);
     fail("compiling " + what + " with '" + compiler.string() + "' " +
-         (result.success ? "produced no module" : result.status) +
+         (status_allows_module ? "produced no module" : exit.describe()) +
          (diagnostics.empty() ? "" : ":\n" + diagnostics));
   }
   if (key)
@@ -986,9 +628,28 @@ static fs::path build_module(const fs::path &compiler, const ModuleSources &sour
   return module;
 }
 
-struct jit_detail::ProgramModule::Impl {
+class CompiledModule {
+public:
+  CompiledModule(genType backend, const ModuleSources &sources, const JitOptions &options,
+                 const std::string &what) {
+    const auto compiler = jit_detail::compiler_path(options, backend);
+    viz::run_detail("compilers", backend_name(backend), compiler.string());
+    auto root = options.work_root.empty() ? fs::current_path() / ".intellect-jit"
+                                          : fs::absolute(options.work_root);
+    root.make_preferred();
+    dir.create(root, options.keep_artifacts);
+    module.load(build_module(compiler, sources, dir.path, options, what));
+  }
+
+  RangeEntry symbol(const std::string &name) const { return module.symbol(name); }
+
+private:
   WorkDir dir;
   NativeModule module;
+};
+
+struct jit_detail::ProgramModule::Impl {
+  std::optional<CompiledModule> module;
   std::vector<std::vector<LoadedStage>> stages;
   std::vector<std::uint64_t> capture_ids;
 };
@@ -1009,12 +670,6 @@ jit_detail::ProgramModule::ProgramModule(
     insert_symbols(*kernel, symbols);
     calls.push_back(stage_calls(*kernel));
   }
-  const auto compiler = compiler_path(options, genType::C);
-  viz::run_detail("compilers", "C", compiler.string());
-  auto root = options.work_root.empty() ? fs::current_path() / ".intellect-jit"
-                                       : fs::absolute(options.work_root);
-  root.make_preferred();
-  impl->dir.create(root, options.keep_artifacts);
   std::string combined;
   std::vector<std::vector<std::string>> entries;
   for (size_t k = 0; k < kernels.size(); k++) {
@@ -1035,12 +690,11 @@ jit_detail::ProgramModule::ProgramModule(
       combined += "#undef " + from + "\n";
     combined += "\n";
   }
-  impl->module.load(build_module(compiler, {{"program.c", combined}}, impl->dir.path, options,
-                                 "the C program"));
+  impl->module.emplace(genType::C, ModuleSources{{"program.c", combined}}, options, "the C program");
   for (size_t k = 0; k < kernels.size(); k++) {
     auto &loaded = impl->stages.emplace_back();
     for (size_t s = 0; s < calls[k].size(); s++)
-      loaded.push_back({impl->module.symbol(entries[k][s]), calls[k][s].iterations, calls[k][s].work});
+      loaded.push_back({impl->module->symbol(entries[k][s]), calls[k][s].iterations, calls[k][s].work});
   }
   for (const auto *kernel : kernels)
     impl->capture_ids.push_back(source_capture::compiled(*kernel));
@@ -1057,8 +711,11 @@ void jit_detail::ProgramModule::run(size_t stage, float **arguments) const {
 }
 
 struct JitKernel::Impl {
-  WorkDir dir;
-  NativeModule module;
+  Impl(genType backend, const ModuleSources &sources, const JitOptions &options,
+       const std::string &what)
+      : module(backend, sources, options, what) {}
+
+  CompiledModule module;
   GeneratedKernel kernel;
   std::vector<LoadedStage> stages;
   mutable source_capture::Token capture;
@@ -1105,17 +762,6 @@ JitKernel JitKernel::compile(GeneratedKernel kernel, const JitOptions &options,
   const auto calls = stage_calls(kernel);
   if (options.compile_timeout.count() <= 0)
     reject("compile_timeout must be positive");
-  fs::path compiler = jit_detail::compiler_path(options, kernel.backend);
-  viz::run_detail("compilers",
-                  kernel.backend == genType::C ? "C" : kernel.backend == genType::LLVM ? "LLVM" : "ASM",
-                  compiler.string());
-  fs::path root = options.work_root.empty()
-                      ? fs::current_path() / ".intellect-jit"
-                      : fs::absolute(options.work_root);
-  root.make_preferred();
-
-  auto impl = std::make_unique<Impl>();
-  impl->dir.create(root, options.keep_artifacts);
   std::unordered_set<std::string> symbols;
   insert_symbols(kernel, symbols);
   std::vector<std::string> entries;
@@ -1124,12 +770,11 @@ JitKernel JitKernel::compile(GeneratedKernel kernel, const JitOptions &options,
   const char *extension = kernel.backend == genType::C      ? ".c"
                           : kernel.backend == genType::LLVM ? ".ll"
                                                             : ".s";
-  impl->module.load(build_module(
-      compiler,
-      {{std::string("kernel") + extension, kernel.source},
-       {"entry.c", entry_source(kernel, calls, entries)}},
-      impl->dir.path, options,
-      "the " + backend_name(kernel.backend) + " kernel '" + kernel.kernel_name + "'"));
+  auto impl = std::make_unique<Impl>(
+      kernel.backend,
+      ModuleSources{{std::string("kernel") + extension, kernel.source},
+                    {"entry.c", entry_source(kernel, calls, entries)}},
+      options, "the " + backend_name(kernel.backend) + " kernel '" + kernel.kernel_name + "'");
   for (size_t s = 0; s < calls.size(); s++)
     impl->stages.push_back({impl->module.symbol(entries[s]), calls[s].iterations, calls[s].work});
   impl->replacements.resize(kernel.bindings.size());

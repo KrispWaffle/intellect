@@ -388,6 +388,11 @@ dependencies with `/sourceDependencies`; the others write make rules. MSVC and
 clang-cl compile in the recorded Developer Prompt environment, prepared only for
 a cache miss. Programs run in the inherited environment with the recorded
 compiler directory and CUDA runtime directories added to PATH.
+The CLI starts the compiler directly, never through a shell, so on Windows it
+must be an `.exe`. `cmd.exe` would parse a batch file's arguments again, and a
+path holding `&` would split. The compiler gets only the standard streams. The
+program you run also keeps, outside Windows, every other descriptor the CLI
+inherited.
 
 `--config FILE` selects a different generated manifest. `--cache-dir DIR`
 overrides the cache directory: `%LOCALAPPDATA%\intellect\cache` on Windows,

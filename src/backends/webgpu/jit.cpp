@@ -2,7 +2,7 @@
 #include "backends/cuda/scratch_plan.hpp"
 #include "backends/webgpu/dispatch.hpp"
 #include "backends/webgpu/render.hpp"
-#include "cli/source_capture.hpp"
+#include "runtime/capture_hooks.hpp"
 #include <algorithm>
 #include <optional>
 #include <stdexcept>
