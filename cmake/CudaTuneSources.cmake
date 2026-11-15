@@ -12,6 +12,5 @@ foreach(input IN LISTS inputs)
     string(APPEND record ";${input_name}=${input_hash}")
 endforeach()
 string(SHA256 digest "${record}")
-file(WRITE "${OUTPUT}.tmp"
-    "extern const char cuda_tune_sources[] = \"${digest}\";\n")
+file(WRITE "${OUTPUT}.tmp" "extern const char cuda_tune_sources[] = \"${digest}\";\n")
 file(COPY_FILE "${OUTPUT}.tmp" "${OUTPUT}" ONLY_IF_DIFFERENT)
