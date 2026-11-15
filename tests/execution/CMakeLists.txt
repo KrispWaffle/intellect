@@ -32,6 +32,10 @@ intellect_test_work_dir(program_work program-work)
 intellect_add_test(execution.program TIMEOUT 300 LABELS execution jit
     COMMAND intellect_program_tests --work-root "${program_work}" --cc "${INTELLECT_TEST_CC}")
 
+intellect_add_test_program(intellect_program_storage_tests SOURCES program_storage_tests.cpp)
+intellect_add_test(execution.program_storage TIMEOUT 120 LABELS execution unit
+    COMMAND intellect_program_storage_tests)
+
 intellect_add_test_program(intellect_program_numerical_tests STRICT_FP SOURCES program_numerical_tests.cpp)
 intellect_test_work_dir(program_numerical_work program-numerical-work)
 intellect_add_test(execution.program_numerical TIMEOUT 300 LABELS execution jit

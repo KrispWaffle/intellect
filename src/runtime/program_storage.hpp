@@ -1,5 +1,5 @@
-#ifndef CUDA_PROGRAM_STORAGE_HPP
-#define CUDA_PROGRAM_STORAGE_HPP
+#ifndef INTELLECT_PROGRAM_STORAGE_HPP
+#define INTELLECT_PROGRAM_STORAGE_HPP
 
 #include "compiler/program_plan.hpp"
 #include <algorithm>
@@ -12,7 +12,7 @@
 #include <utility>
 #include <vector>
 
-namespace cuda_detail {
+namespace program_detail {
 struct ProgramStoragePlan {
   std::vector<size_t> value_slots;
   std::vector<size_t> slot_bytes;
@@ -20,10 +20,8 @@ struct ProgramStoragePlan {
 };
 
 inline ProgramStoragePlan plan_program_storage(
-    const program_detail::ProgramPlan &program,
-    std::span<const std::pair<program_detail::ValueId,
-                              program_detail::ValueId>> swaps = {}) {
-  using program_detail::ValueId;
+    const ProgramPlan &program,
+    std::span<const std::pair<ValueId, ValueId>> swaps = {}) {
   ProgramStoragePlan result;
   const size_t count = program.values.size();
   result.value_slots.resize(count);
@@ -33,7 +31,7 @@ inline ProgramStoragePlan plan_program_storage(
   for (ValueId id = 0; id < count; ++id) {
     const auto elements = static_cast<size_t>(checked_numel(program.values[id].shape));
     if (elements > std::numeric_limits<size_t>::max() / sizeof(float))
-      throw std::invalid_argument("cuda program: value size overflows");
+      throw std::invalid_argument("program: value size overflows");
     bytes[id] = elements * sizeof(float);
     retained[id] = bool(program.values[id].input);
   }
@@ -91,7 +89,7 @@ inline ProgramStoragePlan plan_program_storage(
   size_t total = 0;
   for (size_t capacity : result.slot_bytes) {
     if (capacity > std::numeric_limits<size_t>::max() - total)
-      throw std::invalid_argument("cuda program: storage size overflows");
+      throw std::invalid_argument("program: storage size overflows");
     total += capacity;
   }
   return result;

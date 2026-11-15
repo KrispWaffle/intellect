@@ -1,4 +1,5 @@
-#include "backends/cuda/program_storage.hpp"
+#include "runtime/program_storage.hpp"
+#include "frontend/autograd.hpp"
 #include "support/check.hpp"
 #include <algorithm>
 #include <iostream>
@@ -9,12 +10,12 @@ namespace {
 using namespace program_detail;
 using Swaps = std::vector<std::pair<ValueId, ValueId>>;
 
-size_t total_bytes(const cuda_detail::ProgramStoragePlan &storage) {
+size_t total_bytes(const ProgramStoragePlan &storage) {
   return std::accumulate(storage.slot_bytes.begin(), storage.slot_bytes.end(), size_t{0});
 }
 
 void valid_storage(const ProgramPlan &program,
-                   const cuda_detail::ProgramStoragePlan &storage,
+                   const ProgramStoragePlan &storage,
                    const Swaps &swaps = {}) {
   check(storage.value_slots.size() == program.values.size(), "every value has a slot");
   check(storage.readable.size() == program.values.size(), "every value has readback metadata");
@@ -66,7 +67,7 @@ void long_chain() {
   for (int i = 0; i < 16; ++i) value = matmul(value, value);
   const auto program = plan_program({value});
   check(program.stages.size() >= 16, "chain has many materialized stages");
-  const auto storage = cuda_detail::plan_program_storage(program);
+  const auto storage = plan_program_storage(program);
   valid_storage(program, storage);
   check(storage.slot_bytes.size() <= 4, "chain needs input, output and at most two temporary slots");
   check(total_bytes(storage) <= 4 * 16 * sizeof(float), "chain storage is bounded by live values");
@@ -81,7 +82,7 @@ void long_chain() {
   }
   check(before != no_value && after != no_value, "state values found");
   const Swaps swaps{{before, after}};
-  const auto state_storage = cuda_detail::plan_program_storage(program, swaps);
+  const auto state_storage = plan_program_storage(program, swaps);
   valid_storage(program, state_storage, swaps);
   check(state_storage.value_slots[before] != state_storage.value_slots[after],
         "state publication keeps distinct current and candidate buffers");
@@ -96,7 +97,7 @@ void branches_and_sizes() {
   auto c = exp(a);
   auto d = exp(b);
   const auto program = plan_program({sum(c), sum(d), shared, sum(c), x});
-  const auto storage = cuda_detail::plan_program_storage(program);
+  const auto storage = plan_program_storage(program);
   valid_storage(program, storage);
   check(program.results[0] == program.results[3], "duplicate roots retain one value");
   check(storage.value_slots[program.results[0]] == storage.value_slots[program.results[3]],
@@ -104,14 +105,48 @@ void branches_and_sizes() {
   check(storage.readable[program.results[2]], "shared requested intermediate stays available");
 }
 
+// A training step keeps forward values live until the backward stages read
+// them. The checker must reject a plan that hands a live value's slot to a
+// value written while the first is still to be read.
+void training_step() {
+  auto x = zeros({8, 16}), w1 = zeros({16, 32}), w2 = zeros({32, 4});
+  auto loss = mean(pow(matmul(relu(matmul(x, w1)), w2), tensor(2.0f)));
+  const auto grads = gradients(loss, {w1, w2});
+  const auto program = plan_program({loss, w1 - grads[0], w2 - grads[1]});
+  auto storage = plan_program_storage(program);
+  valid_storage(program, storage);
+  check(storage.slot_bytes.size() < program.values.size(), "a training step reuses slots");
+
+  ValueId read = no_value, written = no_value;
+  for (const auto &stage : program.stages) {
+    ValueId input = no_value, output = no_value;
+    for (const auto &binding : stage.kernel.bindings) {
+      const ValueId id = stage.binding_values[binding.argument_index];
+      if (binding.role == BufferRole::Input && !program.values[id].input) input = id;
+      if (binding.role == BufferRole::Output) output = id;
+    }
+    if (input != no_value && output != no_value) {
+      read = input;
+      written = output;
+      break;
+    }
+  }
+  check(read != no_value, "a stage reads a produced value");
+  storage.value_slots[written] = storage.value_slots[read];
+  check(rejects<std::runtime_error>([&] { valid_storage(program, storage); },
+                                    "a slot reused while its value is live") ==
+            "shared slot has disjoint closed lifetimes",
+        "the checker names the overlapping lifetimes");
+}
+
 void empty_values() {
   auto x = zeros({0, 4});
   auto value = exp(transpose(x));
   const auto program = plan_program({value, sum(value), x});
-  const auto storage = cuda_detail::plan_program_storage(program);
+  const auto storage = plan_program_storage(program);
   valid_storage(program, storage);
   check(total_bytes(storage) == sizeof(float), "empty values allocate no device bytes");
-  const auto none = cuda_detail::plan_program_storage(plan_program({}));
+  const auto none = plan_program_storage(plan_program({}));
   check(none.value_slots.empty() && none.slot_bytes.empty() && none.readable.empty(),
         "empty program needs no storage");
 }
@@ -121,6 +156,7 @@ int main() {
   try {
     long_chain();
     branches_and_sizes();
+    training_step();
     empty_values();
     std::cout << "Program storage: " << checks << " checks passed\n";
     return 0;

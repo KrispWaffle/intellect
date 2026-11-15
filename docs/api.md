@@ -216,12 +216,15 @@ A program works like `Optimizer::compile` and a
 [resident training step](resident-training.md): a subexpression shared by
 several outputs, such as `y` in `{y, sum(y)}`, runs once per call, and each
 output keeps the float32 rounding and reduction order it has when compiled
-alone. Each specialization keeps storage for the program's values between
-calls.
+alone. Each specialization keeps storage between calls. On the CPU and CUDA,
+a value's storage passes to later values once its last reader has run, so a
+specialization holds the values live at once rather than every value.
 
 - On the CPU, a call reads its inputs and captured ARRAY tensors in place and
-  writes each output directly. An output that is an input, a captured tensor or
-  a repeat of an earlier output gets its own copy stage.
+  writes each output directly, so the program allocates nothing for them. New
+  values of `write_back` tensors keep their storage, because the call copies
+  them into their tensors after the last stage. An output that is an input, a
+  captured tensor or a repeat of an earlier output gets its own copy stage.
 - On CUDA, each call compares every input and captured ARRAY tensor with a
   host copy of its last upload and uploads
   [those whose bytes changed](cuda.md#unchanged-inputs), so unchanged
