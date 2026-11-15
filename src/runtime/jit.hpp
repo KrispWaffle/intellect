@@ -30,9 +30,8 @@ struct JitOptions {
   // Executable path or name, not a shell command. Empty uses the configured
   // INTELLECT_JIT_CLANG (LLVM) or INTELLECT_JIT_CC (C/ASM), then searches PATH.
   std::filesystem::path compiler;
-  // Empty uses temp_directory_path(). On POSIX it must not let other users
-  // replace its entries: they must not own it or write to it without the
-  // sticky bit.
+  // Empty uses temp_directory_path(). On POSIX it must belong to this user or
+  // root, and must not be world-writable without the sticky bit.
   std::filesystem::path work_root;
   std::chrono::milliseconds compile_timeout{60000};
   bool keep_artifacts = false;

@@ -81,12 +81,10 @@ void same_generated(const GeneratedKernel &a, const GeneratedKernel &b, const st
     check(a.plan.stages[i].schedule.kind == b.plan.stages[i].schedule.kind &&
           a.plan.stages[i].reason == b.plan.stages[i].reason, what + " stage " + std::to_string(i));
 }
-// The work directories a live module keeps: on POSIX it goes once the module
-// is loaded, on Windows with the kernel.
 #ifdef _WIN32
-constexpr size_t loaded = 1;
+constexpr size_t work_dirs_per_live_module = 1;
 #else
-constexpr size_t loaded = 0;
+constexpr size_t work_dirs_per_live_module = 0;
 #endif
 size_t entries(const fs::path &p) {
   return fs::exists(p) ? static_cast<size_t>(std::distance(fs::directory_iterator(p), fs::directory_iterator{})) : 0;
@@ -106,7 +104,8 @@ struct Config {
 
 fs::path work() { return config.root / "work"; }
 // Modules loaded from below work(): Linux maps name them after their files are
-// gone, and Windows keeps their directories until the kernel goes.
+// gone, and Windows keeps their directories until the kernel goes. Elsewhere
+// nothing shows them.
 std::optional<size_t> live_modules() {
 #if defined(__linux__)
   std::ifstream maps("/proc/self/maps");
@@ -180,7 +179,7 @@ void defaults() {
     auto verify = [&](Kernel k, const std::string &what) {
       check(k.device() == Device::cpu() && k.backend() == Backend::C, what + " selects CPU/C");
       same_generated(k.generated(), expected, what);
-      check(entries(jit_dir) == loaded, what + " uses the default work root");
+      check(entries(jit_dir) == work_dirs_per_live_module, what + " uses the default work root");
       equal_bits(k.run(), {3, 4, 5}, what);
     };
     verify(Kernel::compile(graph), "omitted options");
@@ -588,9 +587,11 @@ void ownership() {
     moved = std::move(self);
     equal_bits(moved.run(), {3, 4, 5}, "self-move assignment");
     auto other = Kernel::compile(a * tensor(2.0f), o);
-    check(live_modules().value_or(2) == 2, "two live modules");
+    const auto both = live_modules();
+    if (both) check(*both == 2, "two live modules");
     other = std::move(moved);
-    check(live_modules().value_or(1) == 1, "move assignment releases the destination module");
+    const auto one = live_modules();
+    if (one) check(*one == 1, "move assignment releases the destination module");
     equal_bits(other.run(), {3, 4, 5}, "move-assigned run");
     k = std::move(other);
     equal_bits(k.run(), {3, 4, 5}, "assignment to a moved-from kernel");
@@ -692,15 +693,14 @@ int main(int argc, char **argv) {
     fs::create_directories(config.root / "cwd");
     original = fs::current_path();
     fs::current_path(config.root / "cwd");
-    // The default work root, empty so that what each compile leaves is countable.
-    const auto temporary = config.root / "tmp";
-    fs::create_directories(temporary);
+    const auto default_work_root = config.root / "tmp";
+    fs::create_directories(default_work_root);
 #ifdef _WIN32
-    _putenv_s("TMP", temporary.string().c_str());
+    _putenv_s("TMP", default_work_root.string().c_str());
 #else
-    setenv("TMPDIR", temporary.c_str(), 1);
+    setenv("TMPDIR", default_work_root.c_str(), 1);
 #endif
-    check(fs::equivalent(fs::temp_directory_path(), temporary), "the temporary directory follows the environment");
+    check(fs::equivalent(fs::temp_directory_path(), default_work_root), "the temporary directory follows the environment");
     descriptors();
     defaults();
     dispatch();

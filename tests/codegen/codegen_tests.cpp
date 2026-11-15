@@ -799,7 +799,6 @@ static void test_kernel_names() {
   auto a = tensor({2}, {1, 2});
   for (genType backend : {genType::C, genType::LLVM, genType::ASM}) {
     // main: the generated void function cannot be a hosted C entry point.
-    // _cdecl, _int64, _inline and _asm are keywords to clang on Windows.
     for (const char *bad : {"", "1abc", "_k1", "_", "_cdecl", "_int64", "_inline", "_asm", "__x", "_X",
                             "a-b", "a b", "a;b", "k()", "a.b",
                             "x\n", "caf\xc3\xa9", "main", "expf", "fabsf", "tanhf", "erff",

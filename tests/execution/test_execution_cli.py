@@ -27,10 +27,9 @@ def main():
     passed, failed = [], []
 
     def expect(name, argv, code, stdout_has=None, stderr_has=None, stdout_empty=False, cwd=scratch):
-        # Each directory's own temporary directory, the JIT's default work root.
-        temporary = cwd / "tmp"
-        temporary.mkdir(exist_ok=True)
-        env = {**os.environ, "TMPDIR": str(temporary), "TMP": str(temporary), "TEMP": str(temporary)}
+        jit_work_root = cwd / "tmp"
+        jit_work_root.mkdir(exist_ok=True)
+        env = {**os.environ, "TMPDIR": str(jit_work_root), "TMP": str(jit_work_root), "TEMP": str(jit_work_root)}
         r = subprocess.run([args.cli, *argv], cwd=cwd, env=env, capture_output=True, text=True, timeout=60)
         problems = []
         if r.returncode != code:

@@ -388,8 +388,6 @@ void inherited_descriptors(JitOptions opts, const fs::path &root) {
 #endif
 
 #ifndef _WIN32
-// Another user who can rename entries in the work root could swap the module
-// before it is loaded.
 void work_directories(JitOptions opts, const fs::path &root) {
   auto plus = generate(tensor({3}, {1, 2, 3}) + tensor(2.0f));
   auto kept = opts;
