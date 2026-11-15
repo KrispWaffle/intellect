@@ -986,9 +986,30 @@ static fs::path build_module(const fs::path &compiler, const ModuleSources &sour
   return module;
 }
 
-struct jit_detail::ProgramModule::Impl {
+// A module built in, or copied from the module cache into, a fresh work
+// directory below JitOptions::work_root, and loaded from there.
+class CompiledModule {
+public:
+  CompiledModule(genType backend, const ModuleSources &sources, const JitOptions &options,
+                 const std::string &what) {
+    const auto compiler = jit_detail::compiler_path(options, backend);
+    viz::run_detail("compilers", backend_name(backend), compiler.string());
+    auto root = options.work_root.empty() ? fs::current_path() / ".intellect-jit"
+                                          : fs::absolute(options.work_root);
+    root.make_preferred();
+    dir.create(root, options.keep_artifacts);
+    module.load(build_module(compiler, sources, dir.path, options, what));
+  }
+
+  RangeEntry symbol(const std::string &name) const { return module.symbol(name); }
+
+private:
   WorkDir dir;
   NativeModule module;
+};
+
+struct jit_detail::ProgramModule::Impl {
+  std::optional<CompiledModule> module; // none for an empty program
   std::vector<std::vector<LoadedStage>> stages;
   std::vector<std::uint64_t> capture_ids;
 };
@@ -1009,12 +1030,6 @@ jit_detail::ProgramModule::ProgramModule(
     insert_symbols(*kernel, symbols);
     calls.push_back(stage_calls(*kernel));
   }
-  const auto compiler = compiler_path(options, genType::C);
-  viz::run_detail("compilers", "C", compiler.string());
-  auto root = options.work_root.empty() ? fs::current_path() / ".intellect-jit"
-                                       : fs::absolute(options.work_root);
-  root.make_preferred();
-  impl->dir.create(root, options.keep_artifacts);
   std::string combined;
   std::vector<std::vector<std::string>> entries;
   for (size_t k = 0; k < kernels.size(); k++) {
@@ -1035,12 +1050,11 @@ jit_detail::ProgramModule::ProgramModule(
       combined += "#undef " + from + "\n";
     combined += "\n";
   }
-  impl->module.load(build_module(compiler, {{"program.c", combined}}, impl->dir.path, options,
-                                 "the C program"));
+  impl->module.emplace(genType::C, ModuleSources{{"program.c", combined}}, options, "the C program");
   for (size_t k = 0; k < kernels.size(); k++) {
     auto &loaded = impl->stages.emplace_back();
     for (size_t s = 0; s < calls[k].size(); s++)
-      loaded.push_back({impl->module.symbol(entries[k][s]), calls[k][s].iterations, calls[k][s].work});
+      loaded.push_back({impl->module->symbol(entries[k][s]), calls[k][s].iterations, calls[k][s].work});
   }
   for (const auto *kernel : kernels)
     impl->capture_ids.push_back(source_capture::compiled(*kernel));
@@ -1057,8 +1071,11 @@ void jit_detail::ProgramModule::run(size_t stage, float **arguments) const {
 }
 
 struct JitKernel::Impl {
-  WorkDir dir;
-  NativeModule module;
+  Impl(genType backend, const ModuleSources &sources, const JitOptions &options,
+       const std::string &what)
+      : module(backend, sources, options, what) {}
+
+  CompiledModule module;
   GeneratedKernel kernel;
   std::vector<LoadedStage> stages;
   mutable source_capture::Token capture;
@@ -1105,17 +1122,6 @@ JitKernel JitKernel::compile(GeneratedKernel kernel, const JitOptions &options,
   const auto calls = stage_calls(kernel);
   if (options.compile_timeout.count() <= 0)
     reject("compile_timeout must be positive");
-  fs::path compiler = jit_detail::compiler_path(options, kernel.backend);
-  viz::run_detail("compilers",
-                  kernel.backend == genType::C ? "C" : kernel.backend == genType::LLVM ? "LLVM" : "ASM",
-                  compiler.string());
-  fs::path root = options.work_root.empty()
-                      ? fs::current_path() / ".intellect-jit"
-                      : fs::absolute(options.work_root);
-  root.make_preferred();
-
-  auto impl = std::make_unique<Impl>();
-  impl->dir.create(root, options.keep_artifacts);
   std::unordered_set<std::string> symbols;
   insert_symbols(kernel, symbols);
   std::vector<std::string> entries;
@@ -1124,12 +1130,11 @@ JitKernel JitKernel::compile(GeneratedKernel kernel, const JitOptions &options,
   const char *extension = kernel.backend == genType::C      ? ".c"
                           : kernel.backend == genType::LLVM ? ".ll"
                                                             : ".s";
-  impl->module.load(build_module(
-      compiler,
-      {{std::string("kernel") + extension, kernel.source},
-       {"entry.c", entry_source(kernel, calls, entries)}},
-      impl->dir.path, options,
-      "the " + backend_name(kernel.backend) + " kernel '" + kernel.kernel_name + "'"));
+  auto impl = std::make_unique<Impl>(
+      kernel.backend,
+      ModuleSources{{std::string("kernel") + extension, kernel.source},
+                    {"entry.c", entry_source(kernel, calls, entries)}},
+      options, "the " + backend_name(kernel.backend) + " kernel '" + kernel.kernel_name + "'");
   for (size_t s = 0; s < calls.size(); s++)
     impl->stages.push_back({impl->module.symbol(entries[s]), calls[s].iterations, calls[s].work});
   impl->replacements.resize(kernel.bindings.size());
