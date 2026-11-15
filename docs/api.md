@@ -61,6 +61,7 @@ Constructing a `Device` does not probe hardware or find a compiler.
 | --- | --- | --- |
 | Omitted for an expression, or `Device::cpu()` | `C`, `LLVM`, `ASM` | `C` |
 | Explicit `Device::cuda(ordinal)` | `CUDA` | `CUDA` |
+| Explicit `Device::webgpu(ordinal)` | `WGSL` | `WGSL` |
 
 `Backend` names a source generator, not a device. `genType` is its former
 name and remains an alias, so `genType::C` and `Backend::C` are the same value.
@@ -1297,8 +1298,9 @@ build/program    # -2 -2 10 4 10
 see [Benchmarks](benchmarks.md). The workers are the only examples CMake
 builds, by default when intellect is the top-level project. Turn them off with
 `-DINTELLECT_BUILD_EXAMPLES=OFF`, which also skips the example tests. CTest runs
-each example through the CLI, and it also compiles and runs the `emit_program`
-output.
+the `basics/`, `codegen/` and `training/` examples through the CLI, apart from
+`basics/program_kernel.cpp` and `basics/user_kernel.cpp`, and it also
+compiles and runs the `emit_program` output. No test runs `examples/webgpu/`.
 
 ## Source printing shortcut
 
