@@ -3009,8 +3009,8 @@ Either way the two runs must give the same bits, which catches an element the
 plan did not write: it holds another fill value in the second run. A plan that
 fails to render, compile or launch is rejected too. A CUDA plan can fail to
 launch although its block keeps to 1024 threads: how many threads a block of
-the compiled function may have depends on its registers, which only NVRTC
-knows. So a block of 1024 threads with 64 lanes each, which a search five
+the compiled function may have depends on its registers, which are known
+only after compilation and module loading. So a block of 1024 threads with 64 lanes each, which a search five
 rounds deep reaches on a 1024x1024 sum of products, is rejected and the search
 goes on. Rejected plans are counted in
 `ScheduleSearch::rejected` and never selected or moved on from. The requested
