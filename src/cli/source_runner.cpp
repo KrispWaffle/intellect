@@ -517,13 +517,21 @@ struct Toolchain {
     const char *define = m.msvc_style() ? "/D" : "-D";
     for (const auto &dir : m.includes) args.push_back(include + dir);
     for (const auto &definition : m.definitions) args.push_back(define + definition);
+    const auto check = kernel_check_path();
     if (m.msvc_style()) {
-      args.insert(args.end(), {"/FIcli/source_capture_entry.hpp", "/nologo"});
+      args.insert(args.end(), {"/FIcli/source_capture_entry.hpp", "/FI" + source.string(), "/nologo",
+                               "/Tp" + check.string()});
     } else {
-      args.insert(args.end(), {"-include", "cli/source_capture_entry.hpp"});
+      args.insert(args.end(), {"-include", "cli/source_capture_entry.hpp", "-include", source.string(),
+                               "-x", "c++", check.string()});
     }
-    args.push_back(source.string());
     return args;
+  }
+
+  fs::path kernel_check_path() const {
+    for (const auto &dir : m.includes)
+      if (const auto path = fs::path(dir) / "cli" / "kernel_check.hpp"; fs::is_regular_file(path)) return path;
+    throw std::runtime_error("no include directory holds cli/kernel_check.hpp; rebuild Intellect");
   }
 
   // MSVC reports dependencies as JSON; GCC and every Clang driver, including

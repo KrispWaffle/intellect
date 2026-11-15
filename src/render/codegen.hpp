@@ -22,10 +22,7 @@
 // sum of loop indices times constants. A stage may be two such nests in a
 // row: the first writes its destination from element 0 on and the second,
 // its tail, the elements that follow. A scratch buffer is read only by
-// stages after the one that writes it. With
-// Linearizer::buffer_specs empty (legacy IR) the program must be a single
-// elementwise loop whose accesses all use the loop index; every buffer is then
-// assumed to hold the loop bound.
+// stages after the one that writes it.
 //
 // Kernel ABI: one float pointer per global in binding order. Each must address
 // capacity[i] floats; scratch and output must not overlap any other buffer,

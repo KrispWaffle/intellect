@@ -1199,7 +1199,8 @@ void Linearizer::emit_scatter_stage(const StagePlan &plan, const IOpPtr &global)
   finish_stage({loop}, {}, global, numel, begin);
 }
 
-void Linearizer::emit_stage(const StagePlan &plan, const IOpPtr &global) {
+void Linearizer::emit_stage(const StagePlan &plan, const IOpPtr &global,
+                            const std::optional<RowGroup> &group) {
   const auto &node = plan.value;
   int numel = checked_numel(node->shape);
   if (numel == 0)
@@ -1246,11 +1247,7 @@ void Linearizer::emit_stage(const StagePlan &plan, const IOpPtr &global) {
     row_reductions.clear();
     std::vector<IOpPtr> results(static_cast<size_t>(lanes));
     in_lane(0, [&] {
-      if (schedule.kind == ScheduleKind::CudaTreeRow) {
-        std::unordered_set<const IOp *> materialized;
-        for (const auto &entry : stage_global)
-          materialized.insert(entry.first);
-        const auto group = row_group(node, materialized);
+      if (group) {
         for (const auto &reduce : group->reductions) {
           enter(reduce->shape, broadcast_index(reduce->shape));
           IOpPtr result = emit_reduce(reduce, {reduce_base(*reduce)}).front();
@@ -1475,6 +1472,7 @@ void Linearizer::linearize(IOpPtr root) {
 
 void Linearizer::linearize(const KernelPlan &plan, genType target, bool loop_nests) {
   backend = target;
+  validate_plan(plan, backend);
   if (!loop_nests)
     return lower(plan, nullptr);
   Linearizer probe;
@@ -1500,7 +1498,6 @@ void Linearizer::linearize(const KernelPlan &plan, genType target, bool loop_nes
 }
 
 void Linearizer::lower(const KernelPlan &plan, const std::vector<StageCuts> *cuts) {
-  validate_plan(plan, backend);
   lowered_plan = {};
   lowered_iops.clear();
   lowered_sources.clear();
@@ -1536,10 +1533,11 @@ void Linearizer::lower(const KernelPlan &plan, const std::vector<StageCuts> *cut
       stage_global[spec.source.get()] = g;
   }
 
+  const auto groups = row_groups(plan);
   for (size_t i = 0; i < plan.stages.size(); i++) {
     probes.emplace_back();
     stage_cuts = cuts ? &(*cuts)[i] : nullptr;
-    emit_stage(plan.stages[i], stage_global.at(plan.stages[i].value.get()));
+    emit_stage(plan.stages[i], stage_global.at(plan.stages[i].value.get()), groups[i]);
   }
   stage_cuts = nullptr;
 

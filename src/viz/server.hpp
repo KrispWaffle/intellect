@@ -5,10 +5,13 @@
 #include <filesystem>
 #include <stdexcept>
 #include <string>
+#include <string_view>
 
 namespace viz {
 
-void serve_http(const std::string &page, const std::string &json, int port,
+std::filesystem::path private_temp_directory(std::string_view prefix);
+
+[[noreturn]] void serve_http(const std::string &page, const std::string &json, int port,
                 bool open_browser, const std::string &what);
 
 struct RelayOptions {

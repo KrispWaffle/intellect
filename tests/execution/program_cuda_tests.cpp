@@ -1,6 +1,6 @@
 #include "backends/cuda/program.hpp"
 #include "backends/cuda/program_internal.hpp"
-#include "backends/cuda/program_storage.hpp"
+#include "runtime/program_storage.hpp"
 #include "backends/cuda/runtime_test.hpp"
 #include "frontend/autograd.hpp"
 #include "frontend/resident_training.hpp"
@@ -337,7 +337,7 @@ void recycled_storage(bool graphs) {
   const auto plan = plan_program({y}, code());
   const auto input = input_id(plan, x), output = plan.results.front();
   const std::vector<std::pair<ValueId, ValueId>> swaps{{input, output}};
-  const auto storage = cuda_detail::plan_program_storage(plan, swaps);
+  const auto storage = program_detail::plan_program_storage(plan, swaps);
   check(storage.slot_bytes.size() < plan.values.size(), "chain reuses intermediate device slots");
   auto reference = Kernel::compile(y, Device::cuda(0));
   CudaJitOptions options;

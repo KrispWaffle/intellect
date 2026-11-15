@@ -230,13 +230,25 @@ struct Listener {
   Listener &operator=(const Listener &) = delete;
 };
 
+// The server listens on 127.0.0.1 only, but a page whose own name resolves
+// there (DNS rebinding) still reaches it and sends that name as Host.
+bool loopback_host(std::string_view host) {
+  std::string name(host.substr(0, host.find(':')));
+  std::transform(name.begin(), name.end(), name.begin(),
+                 [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
+  return name == "127.0.0.1" || name == "localhost";
+}
+
 void handle(socket_t client, const std::string &page, const std::string &json) {
   set_timeout(client, 5);
   Request request;
   if (!read_head(client, request))
     return;
   bool head = request.method == "HEAD";
-  if (request.method != "GET" && !head)
+  if (!loopback_host(header(request, "Host")))
+    respond(client, "403 Forbidden", "text/plain", "viz: open the viewer at 127.0.0.1 or localhost\n",
+            head);
+  else if (request.method != "GET" && !head)
     respond(client, "405 Method Not Allowed", "text/plain", "GET only\n", head);
   else if (request.path == "/" || request.path == "/index.html")
     respond(client, "200 OK", "text/html; charset=utf-8", page, head);
@@ -1373,19 +1385,6 @@ bool read_body(socket_t client, const Request &request, std::uint64_t max_bytes,
   return true;
 }
 
-// Outside its strings, JSON has no '<', and inside them < reads the
-// same, so an upload cannot close the viewer's script element.
-std::string escaped_chunk(const std::string &json) {
-  std::string safe;
-  safe.reserve(json.size());
-  for (char c : json)
-    if (c == '<')
-      safe += "\\u003c";
-    else
-      safe += c;
-  return safe;
-}
-
 std::string_view no_room(Appended result) {
   return result == Appended::Pinned
              ? "pinned runs leave no room for this one (--max-mb); unpin or delete a run on the "
@@ -1509,7 +1508,7 @@ void handle_relay(socket_t client, Store &store, const Access &access, const std
     run.peer = peer;
     run.said = header(request, "X-Viz-Summary");
     run.summary = parse_summary(run.said);
-    if (Appended result = store.add(run, escaped_chunk(json)); result != Appended::Ok) {
+    if (Appended result = store.add(run, json); result != Appended::Ok) {
       respond(client, "413 Content Too Large", "text/plain", no_room(result), false);
       return;
     }
@@ -1530,10 +1529,9 @@ void handle_relay(socket_t client, Store &store, const Access &access, const std
       return;
     }
     bool done = header(request, "X-Viz-Done") == "1";
-    std::string chunk = escaped_chunk(json);
     Appended result =
         store.append(code, header(request, "X-Viz-Token"), numbered ? std::stoull(number) : 0,
-                     json.empty() ? nullptr : &chunk, header(request, "X-Viz-Summary"), done,
+                     json.empty() ? nullptr : &json, header(request, "X-Viz-Summary"), done,
                      header(request, "X-Viz-Checkpoint") == "1");
     switch (result) {
     case Appended::Ok:
@@ -1708,7 +1706,27 @@ socket_t connect_to(const std::string &host, const std::string &port, int second
 
 }
 
-void serve_http(const std::string &page, const std::string &json, int port,
+fs::path private_temp_directory(std::string_view prefix) {
+#ifdef _WIN32
+  std::random_device random;
+  for (int tries = 0; tries < 16; tries++) {
+    char name[24];
+    std::snprintf(name, sizeof name, "-%08x%08x", static_cast<unsigned>(random()),
+                  static_cast<unsigned>(random()));
+    std::error_code failed;
+    if (fs::path made = fs::temp_directory_path() / (std::string(prefix) + name);
+        fs::create_directory(made, failed))
+      return made;
+  }
+#else
+  std::string pattern = (fs::temp_directory_path() / (std::string(prefix) + "-XXXXXX")).string();
+  if (mkdtemp(pattern.data()))
+    return pattern;
+#endif
+  throw std::runtime_error("viz: cannot create a temporary directory");
+}
+
+[[noreturn]] void serve_http(const std::string &page, const std::string &json, int port,
                 bool open_browser, const std::string &what) {
   start_sockets();
   Listener server;
@@ -1722,8 +1740,10 @@ void serve_http(const std::string &page, const std::string &json, int port,
     socket_t client = accept(server.socket, nullptr, nullptr);
     if (!valid(client))
       continue;
-    handle(client, page, json);
-    close_socket(client);
+    std::thread([client, &page, &json] {
+      handle(client, page, json);
+      close_socket(client);
+    }).detach();
   }
 }
 
@@ -1819,25 +1839,6 @@ struct Answer {
   std::string text;
 };
 
-fs::path private_directory() {
-#ifdef _WIN32
-  std::random_device random;
-  for (int tries = 0; tries < 16; tries++) {
-    char name[40];
-    std::snprintf(name, sizeof name, "intellect-relay-%08x%08x", static_cast<unsigned>(random()),
-                  static_cast<unsigned>(random()));
-    std::error_code failed;
-    if (fs::path made = fs::temp_directory_path() / name; fs::create_directory(made, failed))
-      return made;
-  }
-#else
-  std::string pattern = (fs::temp_directory_path() / "intellect-relay-XXXXXX").string();
-  if (mkdtemp(pattern.data()))
-    return pattern;
-#endif
-  throw std::runtime_error("viz: cannot create a temporary directory for curl");
-}
-
 std::string curl_quote(std::string_view text) {
   std::string out = "\"";
   for (char c : text) {
@@ -1878,7 +1879,7 @@ void run_curl(const fs::path &config) {
 Answer curl_post(const std::string &url, const std::string &suffix, std::string_view headers,
                  const std::string &body, std::string_view type) {
   struct Scratch {
-    fs::path directory = private_directory();
+    fs::path directory = private_temp_directory("intellect-relay");
     ~Scratch() {
       std::error_code ignored;
       fs::remove_all(directory, ignored);

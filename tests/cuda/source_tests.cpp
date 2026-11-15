@@ -2,6 +2,7 @@
 #include "backends/cuda/jit.hpp"
 #include "backends/cuda/access.hpp"
 #include "backends/cuda/render.hpp"
+#include "compiler/schedule_internal.hpp"
 #include "support/check.hpp"
 #include "support/cuda_division_cases.hpp"
 #include "support/schedule_cases.hpp"
@@ -267,7 +268,7 @@ static void row_elementwise_ops() {
   row_sum->reduction = {ReduceKind::Sum, {1}, true};
   std::set<Op> grouped;
   for (int value = 0; value < 256; ++value)
-    if (row_group(node(static_cast<Op>(value), {row_sum, x, x}, {3, 40}), {}))
+    if (schedule_detail::row_group(node(static_cast<Op>(value), {row_sum, x, x}, {3, 40}), {}))
       grouped.insert(static_cast<Op>(value));
 
   auto ramp = [](float offset) {

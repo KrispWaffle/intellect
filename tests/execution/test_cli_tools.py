@@ -11,6 +11,9 @@ import tempfile
 import threading
 import urllib.request
 
+if not __debug__:
+    raise SystemExit("this script checks with assert; run it without python -O or PYTHONOPTIMIZE")
+
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
@@ -310,7 +313,7 @@ int main() {
         for command, title in (("profile", "Execution profile"), ("bench", "Kernel benchmark")):
             assert title in run(command, "--format", "table", "--compiler", args.cc, "reduction").stdout
         factory = root / "scalar.cpp"
-        factory.write_text('#include "intellect.hpp"\nTensorPtr intellect_kernel() { return tensor(2.0f); }\n')
+        factory.write_text('#include "intellect.hpp"\n#include "cli/kernel_entry.hpp"\nTensorPtr intellect_kernel() { return tensor(2.0f); }\n')
         factory_table = source("inspect", "--format", "table", factory).stdout
         assert "scalar" in factory_table and "none" in factory_table, factory_table
         assert "Program output" not in source("inspect", "--format", "table", factory).stderr
@@ -331,7 +334,7 @@ int main() {
             run(command, "--output", "", "neuron", code=2)
         run("inspect", "--compiler", "", "neuron", code=2)
         factory = root / "factory.cpp"
-        factory.write_text('#include "intellect.hpp"\nTensorPtr intellect_kernel() { return tensor({2}, {3,4}) + tensor(1.f); }\n')
+        factory.write_text('#include "intellect.hpp"\n#include "cli/kernel_entry.hpp"\nTensorPtr intellect_kernel() { return tensor({2}, {3,4}) + tensor(1.f); }\n')
         assert rows(source("inspect", factory))[0]["output"] == "[2]"
         assert rows(source("profile", "--compiler", args.cc, factory, "--viz"))[0]["calls"] == "1"
         trace = json.loads(trace_path.read_text())
@@ -340,6 +343,7 @@ int main() {
         assert [(r["kind"], r["id"], r["calls"]) for r in trace["profile"]] == [("kernel", 1, 1)], trace
 
         locale_prefix = '''#include "intellect.hpp"
+#include "cli/kernel_entry.hpp"
 #include <locale>
 struct comma : std::numpunct<char> {
   char do_decimal_point() const override { return ','; }
