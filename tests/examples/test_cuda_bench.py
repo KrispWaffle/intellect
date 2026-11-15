@@ -143,7 +143,9 @@ def must_tile(stage, policy):
     m, k, n = a[-2], a[-1], b[-1]
     if policy == 'tile16':
         return m >= 2 and n >= 2
-    return m >= 16 and n >= 16 and elements(stage['output_shape']) * k >= 2 ** 24
+    batches = elements(stage['output_shape']) // (m * n)
+    blocks = batches * -(-m // 64) * -(-n // 64)
+    return m >= 16 and n >= 16 and (elements(stage['output_shape']) * k >= 2 ** 24 or blocks >= 24)
 
 
 def validate_plan(plan, policy, version=2):
@@ -1171,7 +1173,9 @@ class ScheduleArtifactTests(ArtifactTests):
 
     def test_default_policy_tiles_batched_matmuls(self):
         for a, b, out, tiled in (([4, 256, 64], [4, 64, 256], [4, 256, 256], True),
-                                 ([4, 256, 63], [4, 63, 256], [4, 256, 256], False),
+                                 ([4, 256, 63], [4, 63, 256], [4, 256, 256], True),
+                                 ([5, 128, 32], [5, 32, 128], [5, 128, 128], False),
+                                 ([12, 128, 32], [12, 32, 128], [12, 128, 128], True),
                                  ([256, 256], [256, 256], [256, 256], True),
                                  ([256, 255], [255, 256], [256, 256], False),
                                  ([4096, 64], [64, 4096], [4096, 4096], True),

@@ -1467,12 +1467,12 @@ static void automatic_batched_tiles(bool reuse) {
       {"QK^T", matmul(heads(xq), transpose(heads(xk))),
        host_matmul(host_heads(xq), host_permute(host_heads(xk), {0, 2, 1})), 64},
       {"PV", matmul(input(probs), heads(xv)), host_matmul(probs, host_heads(xv)), 16},
-      {"broadcast", matmul(input(left), input(right)), host_matmul(left, right), 16}};
+      {"broadcast", matmul(input(left), input(right)), host_matmul(left, right), 64}};
   for (const auto &c : cases) {
     const std::string tag = "automatic batched tile " + c.name;
     GenerateOptions go{genType::CUDA}; go.schedule = ScheduleMode::Default;
     auto g = generate(c.root, go);
-    const uint32_t blocks = c.name == "QK^T" ? 100 : c.name == "PV" ? 272 : 384;
+    const uint32_t blocks = c.name == "QK^T" ? 100 : c.name == "PV" ? 272 : 24;
     check(g.launches.size() == 1 && cuda_tile_of(g.plan.stages.at(0)) == c.tile &&
               g.launches[0].grid_x == blocks && g.launches[0].block_x == 256,
           tag + " selects its tile without a copy");

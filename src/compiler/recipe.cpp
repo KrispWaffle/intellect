@@ -274,26 +274,27 @@ bool reads_transposed_view(const IOp &matmul, const Stored &stored) {
 constexpr std::uint64_t cuda_tile_min_products = std::uint64_t(1) << 24;
 constexpr std::uint64_t cuda_tile_min_extent = 16;
 constexpr std::uint64_t cuda_transposed_tile_min_extent = 32;
-constexpr std::uint64_t cuda_register_tile_min_blocks = 32;
+constexpr std::uint64_t cuda_register_tile_min_blocks = 24;
 
 StageSchedule cuda_matmul(const StagePlan &stage, const Stored &stored, std::string &reason) {
   if (const char *why = no_matmul_nest(stage))
     return scalar(reason, why);
   const Matmul mm(*stage.compute);
-  const char *suffix = "";
-  if (!mm.batched && reads_transposed_view(*stage.compute, stored) &&
-      mm.m >= cuda_transposed_tile_min_extent && mm.n >= cuda_transposed_tile_min_extent)
-    suffix = " reads a transposed operand in place";
-  else if (mm.m < cuda_tile_min_extent || mm.n < cuda_tile_min_extent ||
-           mm.batches * mm.m * mm.n * mm.k < cuda_tile_min_products)
-    return scalar(reason, "matmul below measured tile threshold");
   const std::uint64_t blocks = mm.batches * ((mm.m + 63) / 64) * ((mm.n + 63) / 64);
   auto fits = [&](std::uint64_t tile) {
     auto padded = [&](std::uint64_t extent) { return (extent + tile - 1) / tile * tile; };
     return mm.batches * padded(mm.m) * padded(mm.n) <=
            static_cast<std::uint64_t>(std::numeric_limits<int>::max());
   };
-  const std::uint64_t tile = blocks >= cuda_register_tile_min_blocks && fits(64) ? 64 : 16;
+  const bool register_tile = blocks >= cuda_register_tile_min_blocks && fits(64);
+  const char *suffix = "";
+  if (!mm.batched && reads_transposed_view(*stage.compute, stored) &&
+      mm.m >= cuda_transposed_tile_min_extent && mm.n >= cuda_transposed_tile_min_extent)
+    suffix = " reads a transposed operand in place";
+  else if (mm.m < cuda_tile_min_extent || mm.n < cuda_tile_min_extent ||
+           (mm.batches * mm.m * mm.n * mm.k < cuda_tile_min_products && !register_tile))
+    return scalar(reason, "matmul below measured tile threshold");
+  const std::uint64_t tile = register_tile ? 64 : 16;
   if (!fits(tile))
     return scalar(reason, "matmul whose padded tiles exceed the int index range");
   reason = (tile == 64 ? "strict 64x64x16 register-tiled matmul" : "strict 16x16x16 matmul") +

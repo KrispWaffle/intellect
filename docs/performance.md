@@ -177,12 +177,12 @@ why a stage has its schedule:
 | `scalar backend` | assembly |
 | `vector matmul uses scalar promotion` | a rank-1 operand |
 | `empty output or zero K` | nothing to tile |
-| `matmul below measured tile threshold` | a CUDA matmul of fewer than 2^24 products, or of fewer than 16 output rows or columns |
+| `matmul below measured tile threshold` | a CUDA matmul of fewer than 2^24 products and fewer than 24 tiles of 64x64 outputs, or of fewer than 16 output rows or columns |
 | `strict 16x16x16 matmul` | tiled automatically: [`shared_tile(stage, 1)`](#blocks-and-shared-tiles) |
-| `strict 64x64x16 register-tiled matmul` | tiled automatically, with at least 32 tiles of 64x64 outputs across all batches: `shared_tile(stage, 4)` |
+| `strict 64x64x16 register-tiled matmul` | tiled automatically, with at least 24 tiles of 64x64 outputs across all batches: `shared_tile(stage, 4)` |
 | `matmul whose padded tiles exceed the int index range` | a matmul above its tile threshold whose output, padded to whole 16x16 tiles, has more than 2^31 - 1 positions; scalar |
 | `strict 16x16x16 matmul reads a transposed operand in place` | ordinary 2D with M, N >= 32, tiled to read a transpose in place |
-| `strict 64x64x16 register-tiled matmul reads a transposed operand in place` | the same, with at least 32 tiles of 64x64 outputs |
+| `strict 64x64x16 register-tiled matmul reads a transposed operand in place` | the same, with at least 24 tiles of 64x64 outputs |
 | `matmul too small for 4 CPU lanes` | a C or LLVM matmul whose N 8 does not divide, with K below 32 or fewer than 4 outputs |
 | `CPU matmul output block` | a C or LLVM [output block](#cpu-matmul-selection) of 4 to 32 lanes, selected automatically: `unroll(0,N)` |
 | `split CPU sum` | a C or LLVM [split sum](#cpu-split-sums): `group(1,8)` |
@@ -730,10 +730,10 @@ A CUDA matmul:
 | # | Condition | Transformations | Measured in |
 |---|---|---|---|
 | 1 | Both operands 2D, one read in place through a transposed view, and M and N of 32 or more | a tile | [Strict tiled matmul](#strict-tiled-matmul) |
-| 2 | M and N of 16 or more, and batches x M x N x K of 2^24 or more | a tile | [Strict tiled matmul](#strict-tiled-matmul) |
+| 2 | M and N of 16 or more, and batches x M x N x K of 2^24 or more or 24 or more blocks of the 64x64 tile | a tile | [Strict tiled matmul](#strict-tiled-matmul) |
 
 A tile is `shared_tile(stage, 4)`, the 64x64 register tile, where the output
-has 32 or more of its blocks, `batches * ceil(M / 64) * ceil(N / 64)`, and its
+has 24 or more of its blocks, `batches * ceil(M / 64) * ceil(N / 64)`, and its
 padding to whole 64x64 tiles has at most 2^31 - 1 positions; it is
 `shared_tile(stage, 1)`, the 16x16 tile, elsewhere. A matmul whose padding to
 whole 16x16 tiles would have more positions than that stays scalar.
@@ -1176,9 +1176,10 @@ transformation that stages operands there.
 
 - Both operands are ordinary 2D matrices, M >= 32, N >= 32, and the matmul
   can read a transposed operand in place.
-- M >= 16, N >= 16 and batches*M*N*K >= 2^24 (`cuda_tile_min_products`), where
-  batches is the number of M x N matrices in the broadcast output, 1 for 2D
-  operands. There is no minimum K. See
+- M >= 16, N >= 16, and batches*M*N*K >= 2^24 (`cuda_tile_min_products`) or
+  an output of 24 or more 64x64 tiles, where batches is the number of M x N
+  matrices in the broadcast output, 1 for 2D operands. There is no minimum K.
+  See
   [the tile size threshold](#the-tile-size-threshold) and
   [batched matmuls](#batched-matmuls).
 
@@ -1205,7 +1206,7 @@ the transformations take a median 0.83 of the 64x64 tile's time and 1.00 of
 the 16x16 tile's.
 
 A tiled matmul uses the 64x64x16 register tile when its output covers at least
-32 tiles of 64x64 (`cuda_register_tile_min_blocks`), counting every batch,
+24 tiles of 64x64 (`cuda_register_tile_min_blocks`), counting every batch,
 and the 16x16x16 tile otherwise. Each of the 64x64 tile's 256 threads keeps a 4x4 block of outputs in
 registers, so one shared-memory read feeds four products. On an RTX 5070
 (48 SMs, NVRTC 13.3) it measured, against the 16x16 tile in GPU-event medians:
@@ -1294,7 +1295,8 @@ tiles all ran 2.5-7x slower than in the first, a sign of other work on the
 GPU. Attention shapes from T = 512 gained 1.7-5x. Below 2^24, a tile could win
 in one run and lose in the next: 4x64x64x64 on the 16x16 tile ran at 0.73x
 scalar's speed in one run and 1.25x in the other. The threshold is conservative:
-8x127x127x127, just under it, gains 1.7x on the 64x64 tile.
+8x127x127x127, just under it, gains 1.7x on the 64x64 tile, and since #95
+takes it with its 32 blocks: see [the tile size threshold](#the-tile-size-threshold).
 Outputs of one row ran about 3x slower on either tile, hence the 16-row and
 16-column floor.
 
@@ -1344,7 +1346,7 @@ The other ten are outputs of 256 to 319 rows and columns at K = 256, at 0.74
 to 0.84. On the 14 that take the 16x16 tile, by their block count, the 64x64
 tile was faster still.
 
-Neither wider rule is taken. Below 2^24, over the 165 shapes of 16 or more
+Neither wider rule was taken then. Below 2^24, over the 165 shapes of 16 or more
 rows and columns in the two sweeps, the 16x16 tile took 0.49 to 1.14 of the
 scalar stage's time, and more than 1.05 on 8 of them, seven at K of 100 to
 129, past the [latency step](#padded-tiles-against-the-handwritten-tiles). The last rule
@@ -1355,6 +1357,23 @@ outputs fill a third of their four tiles, the handwritten 64x64 tile took
 1.39 times the scalar stage's time. `cuda_matmul_rule.py` and its output for
 both sweeps, with every changed shape, are in
 [benchmarks/2026-11-13-default-recipe](https://github.com/KrispWaffle/intellect/tree/main/benchmarks/2026-11-13-default-recipe).
+
+Card #95 timed all 426 shapes of both sweeps on an RTX 3060 Ti (CUDA 12.9),
+every tile padded where it does not divide, two passes within 5.7% of each
+other, and scored rules against the one above. The 64x64 tile from 24 of
+its blocks at any size, and below that the 16x16 tile from 2^24, changes 47
+shapes there, each to 0.36 to 0.93 of its time under the rule above; on the
+RTX 5070 sweeps it changes 35 timed shapes, to 0.33 to 1.02. Most of them are
+batches below 2^24 that stayed scalar, such as 12x128x64x128 at 0.40 and
+0.33; the rest are 2D outputs of 256 to 319 rows and columns at 25 blocks,
+which move from the 16x16 to the 64x64 tile, at 0.50 to 0.65 and 0.64 to
+0.80. From 16 blocks the 64x64 tile lost, by 1.36 and 1.89 at 4x65x97x81,
+and #93's rule of 32 blocks below 2^24 changes fewer shapes for the same
+gains, so `Default` takes 24 (`cuda_register_tile_min_blocks`). Twelve of the
+changed shapes have no 64x64 time on the RTX 5070, among them 8x65x97x81,
+which took 0.93 of the scalar stage's time on the RTX 3060 Ti. The sweep and
+the scoring are in
+[benchmarks/2026-11-14-cuda-matmuls](https://github.com/KrispWaffle/intellect/tree/main/benchmarks/2026-11-14-cuda-matmuls).
 
 ## CPU matmul selection
 

@@ -116,9 +116,13 @@ static void structure() {
   const char *tile16 = "split(0,256)+local(0,16)+local(2,16)+share(4,16)";
   for (auto [m, k, n, transposed, tile, schedule] :
        std::vector<std::tuple<int, int, int, bool, int, const char *>>{
-           {512, 1024, 256, false, 64, tile64}, {448, 2048, 256, false, 16, tile16},
-           {256, 2048, 256, false, 16, tile16}, {512, 64, 256, true, 64, tile64},
-           {448, 64, 256, true, 16, tile16},
+           {512, 1024, 256, false, 64, tile64}, {384, 2048, 256, false, 64, tile64},
+           {320, 2048, 256, false, 16, tile16}, {256, 2048, 256, false, 16, tile16},
+           {512, 64, 256, true, 64, tile64}, {384, 64, 256, true, 64, tile64},
+           {320, 64, 256, true, 16, tile16},
+           {300, 17, 300, false, 64,
+            "split(0,300)+pad(1,64)+pad(0,64)+local(0,16)+unroll(0,4)+local(3,16)+unroll(3,4)+share(6,16)"},
+           {256, 200, 320, false, 0, "scalar"},
            {256, 256, 256, false, 16, tile16}, {256, 255, 256, false, 0, "scalar"},
            {4096, 64, 4096, false, 64,
             "split(0,4096)+local(0,16)+unroll(0,4)+local(3,16)+unroll(3,4)+share(6,16)"},
@@ -154,7 +158,9 @@ static void structure() {
   const char *batched64 =
       "split(0,65536)+split(1,256)+local(1,16)+unroll(1,4)+local(4,16)+unroll(4,4)+share(7,16)";
   for (const auto &[as, bs, tile, schedule] : std::vector<Batched>{
-           {{4, 256, 64}, {4, 64, 256}, 64, batched64}, {{4, 256, 63}, {4, 63, 256}, 0},
+           {{4, 256, 64}, {4, 64, 256}, 64, batched64}, {{4, 256, 63}, {4, 63, 256}, 64, batched64},
+           {{12, 128, 32}, {12, 32, 128}, 64,
+            "split(0,16384)+split(1,128)+local(1,16)+unroll(1,4)+local(4,16)+unroll(4,4)+share(7,16)"}, {{5, 128, 32}, {5, 32, 128}, 0},
            {{2, 64, 784}, {2, 784, 256}, 16, "split(0,16384)+split(1,256)+local(1,16)+local(3,16)+share(5,16)"},
            {{4, 128, 64}, {4, 64, 128}, 0},
            {{1024, 16, 64}, {1024, 64, 16}, 64,
@@ -162,7 +168,9 @@ static void structure() {
            {{2048, 15, 64}, {2048, 64, 16}, 0},
            {{2048, 16, 64}, {2048, 64, 15}, 0}, {{64, 1, 512}, {512, 512}, 0},
            {{256, 64}, {8, 64, 256}, 64, batched64},
-           {{2, 1, 128, 256}, {3, 256, 128}, 16, "split(0,16384)+split(1,128)+local(1,16)+local(3,16)+share(5,16)"},
+           {{2, 1, 128, 256}, {3, 256, 128}, 64,
+            "split(0,16384)+split(1,128)+local(1,16)+unroll(1,4)+local(4,16)+unroll(4,4)+share(7,16)"},
+           {{2, 1, 64, 1024}, {3, 1024, 64}, 16, "split(0,4096)+split(1,64)+local(1,16)+local(3,16)+share(5,16)"},
            {{12, 500, 64}, {12, 64, 500}, 64,
             "split(0,250000)+split(1,500)+pad(2,64)+pad(1,64)+local(1,16)+unroll(1,4)+local(4,16)+unroll(4,4)+share(7,16)"},
            {{2, 65, 784}, {2, 784, 250}, 16,
@@ -625,7 +633,10 @@ static void cpu_matmul_policy() {
           const auto &stage = plan.stages[0];
           const bool cpu = backend == genType::C || backend == genType::LLVM;
           const int width = mode == ScheduleMode::Baseline || !cpu ? 0 : s.width;
-          check(stage.schedule == (width ? unroll_flat(width) : StageSchedule{}) && !stage.schedule.reduction_chunk,
+          const bool cuda_tile = backend == genType::CUDA && mode == ScheduleMode::Default &&
+                                 cuda_tile_of(stage) != 0;
+          check((cuda_tile || stage.schedule == (width ? unroll_flat(width) : StageSchedule{})) &&
+                    !stage.schedule.reduction_chunk,
                 tag + " lanes selection");
           check(!stage.reason.empty(), tag + " selection reason");
           if (cpu)

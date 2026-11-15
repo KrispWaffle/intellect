@@ -1,0 +1,120 @@
+RTX 3060 Ti: 426 shapes in all 2 passes
+RTX 5070 sweep 1: 178 shapes in all 2 passes
+RTX 5070 sweep 2: 270 shapes in all 2 passes
+
+today: a tile from 2^24, the 64x64 tile from 32 blocks
+  RTX 3060 Ti: 426 scored, 0 untimed; not within 5% of the fastest on 172; 0 differ from today, rule/today -
+  RTX 5070 sweep 1: 178 scored, 0 untimed; not within 5% of the fastest on 74; 0 differ from today, rule/today -
+  RTX 5070 sweep 2: 248 scored, 22 untimed; not within 5% of the fastest on 74; 0 differ from today, rule/today -
+
+and below 2^24 the 64x64 tile from 32 blocks (#95's wider rule)
+  RTX 3060 Ti: 426 scored, 0 untimed; not within 5% of the fastest on 142; 30 differ from today, rule/today 0.36 at 8x127x127x127 to 0.93 at 8x65x97x81
+  RTX 5070 sweep 1: 178 scored, 0 untimed; not within 5% of the fastest on 61; 14 differ from today, rule/today 0.43 at 12x200x32x200 to 1.01 at 16x65x97x81
+  RTX 5070 sweep 2: 235 scored, 35 untimed; not within 5% of the fastest on 63; 7 differ from today, rule/today 0.33 at 12x128x64x128 to 0.49 at 8x128x32x128
+
+and below 2^24 the 64x64 tile from 24 blocks
+  RTX 3060 Ti: 426 scored, 0 untimed; not within 5% of the fastest on 131; 41 differ from today, rule/today 0.36 at 8x127x127x127 to 0.93 at 8x65x97x81
+  RTX 5070 sweep 1: 178 scored, 0 untimed; not within 5% of the fastest on 57; 20 differ from today, rule/today 0.43 at 12x200x32x200 to 1.02 at 4x90x33x150
+  RTX 5070 sweep 2: 231 scored, 39 untimed; not within 5% of the fastest on 59; 9 differ from today, rule/today 0.33 at 12x128x64x128 to 0.59 at 12x64x64x128
+
+the 64x64 tile from 24 blocks at any size
+  RTX 3060 Ti: 426 scored, 0 untimed; not within 5% of the fastest on 125; 47 differ from today, rule/today 0.36 at 8x127x127x127 to 0.93 at 8x65x97x81
+  RTX 5070 sweep 1: 178 scored, 0 untimed; not within 5% of the fastest on 51; 26 differ from today, rule/today 0.43 at 12x200x32x200 to 1.02 at 4x90x33x150
+  RTX 5070 sweep 2: 231 scored, 39 untimed; not within 5% of the fastest on 59; 9 differ from today, rule/today 0.33 at 12x128x64x128 to 0.59 at 12x64x64x128
+
+the 64x64 tile from 16 blocks at any size
+  RTX 3060 Ti: 426 scored, 0 untimed; not within 5% of the fastest on 91; 96 differ from today, rule/today 0.36 at 8x127x127x127 to 1.36 at 4x65x97x81
+  RTX 5070 sweep 1: 178 scored, 0 untimed; not within 5% of the fastest on 45; 49 differ from today, rule/today 0.43 at 12x200x32x200 to 1.89 at 4x65x97x81
+  RTX 5070 sweep 2: 213 scored, 57 untimed; not within 5% of the fastest on 36; 22 differ from today, rule/today 0.33 at 12x128x64x128 to 0.90 at 1x256x256x256
+
+Every shape "and below 2^24 the 64x64 tile from 24 blocks" decides differently from today (ms, mean of passes; rule/today):
+1x300x17x300 (25 blocks, 2^20.5) scalar -> shared64 | RTX 3060 Ti: scalar 0.00519 shared16 0.00499 shared64 0.00390 -> 0.75 | RTX 5070 sweep 2: scalar 0.00239 shared16 nan shared64 nan -> nan
+300x17x300 (25 blocks, 2^20.5) scalar -> shared64 | RTX 3060 Ti: scalar 0.00519 shared16 0.00498 shared64 0.00390 -> 0.75 | RTX 5070 sweep 1: scalar 0.00240 shared16 0.00225 shared64 0.00198 -> 0.83
+12x32x32x128 (24 blocks, 2^20.6) scalar -> shared64 | RTX 3060 Ti: scalar 0.00565 shared16 0.00460 shared64 0.00400 -> 0.71 | RTX 5070 sweep 2: scalar 0.00239 shared16 0.00192 shared64 nan -> nan
+4x90x33x150 (24 blocks, 2^20.8) scalar -> shared64 | RTX 3060 Ti: scalar 0.00599 shared16 0.00564 shared64 0.00544 -> 0.91 | RTX 5070 sweep 1: scalar 0.00290 shared16 0.00237 shared64 0.00297 -> 1.02
+16x32x32x128 (32 blocks, 2^21.0) scalar -> shared64 | RTX 3060 Ti: scalar 0.00643 shared16 0.00516 shared64 0.00404 -> 0.63 | RTX 5070 sweep 2: scalar 0.00317 shared16 0.00247 shared64 nan -> nan
+2x300x17x300 (50 blocks, 2^21.5) scalar -> shared64 | RTX 3060 Ti: scalar 0.00838 shared16 0.00796 shared64 0.00529 -> 0.63 | RTX 5070 sweep 2: scalar 0.00386 shared16 nan shared64 nan -> nan
+12x100x100x32 (24 blocks, 2^21.9) scalar -> shared64 | RTX 3060 Ti: scalar 0.00983 shared16 0.00953 shared64 0.00748 -> 0.76 | RTX 5070 sweep 1: scalar 0.00599 shared16 0.00434 shared64 0.00468 -> 0.78
+12x100x32x100 (48 blocks, 2^21.9) scalar -> shared64 | RTX 3060 Ti: scalar 0.01013 shared16 0.00975 shared64 0.00688 -> 0.68 | RTX 5070 sweep 1: scalar 0.00484 shared16 0.00462 shared64 0.00261 -> 0.54
+8x65x97x81 (32 blocks, 2^22.0) scalar -> shared64 | RTX 3060 Ti: scalar 0.01149 shared16 0.01314 shared64 0.01064 -> 0.93 | RTX 5070 sweep 2: scalar 0.00558 shared16 nan shared64 nan -> nan
+8x128x32x128 (32 blocks, 2^22.0) scalar -> shared64 | RTX 3060 Ti: scalar 0.01067 shared16 0.00869 shared64 0.00482 -> 0.45 | RTX 5070 sweep 2: scalar 0.00524 shared16 0.00398 shared64 0.00256 -> 0.49
+4x127x65x129 (24 blocks, 2^22.0) scalar -> shared64 | RTX 3060 Ti: scalar 0.01098 shared16 0.01015 shared64 0.00796 -> 0.73 | RTX 5070 sweep 1: scalar 0.00544 shared16 0.00439 shared64 0.00453 -> 0.83
+4x129x65x127 (24 blocks, 2^22.0) scalar -> shared64 | RTX 3060 Ti: scalar 0.01205 shared16 0.01011 shared64 0.00829 -> 0.69 | RTX 5070 sweep 1: scalar 0.00540 shared16 0.00435 shared64 0.00451 -> 0.84 | RTX 5070 sweep 2: scalar 0.00537 shared16 nan shared64 nan -> nan
+4x200x32x200 (64 blocks, 2^22.3) scalar -> shared64 | RTX 3060 Ti: scalar 0.01255 shared16 0.01070 shared64 0.00723 -> 0.58 | RTX 5070 sweep 1: scalar 0.00608 shared16 0.00515 shared64 0.00409 -> 0.67
+4x300x17x300 (100 blocks, 2^22.5) scalar -> shared64 | RTX 3060 Ti: scalar 0.01481 shared16 0.01409 shared64 0.00693 -> 0.47 | RTX 5070 sweep 1: scalar 0.00697 shared16 0.00671 shared64 0.00362 -> 0.52 | RTX 5070 sweep 2: scalar 0.00694 shared16 nan shared64 nan -> nan
+12x128x128x32 (24 blocks, 2^22.6) scalar -> shared64 | RTX 3060 Ti: scalar 0.01686 shared16 0.01427 shared64 0.00923 -> 0.55 | RTX 5070 sweep 2: scalar 0.00733 shared16 0.00600 shared64 nan -> nan
+12x128x32x128 (48 blocks, 2^22.6) scalar -> shared64 | RTX 3060 Ti: scalar 0.01514 shared16 0.01214 shared64 0.00682 -> 0.45 | RTX 5070 sweep 2: scalar 0.00693 shared16 0.00551 shared64 0.00260 -> 0.38
+12x64x64x128 (24 blocks, 2^22.6) scalar -> shared64 | RTX 3060 Ti: scalar 0.01573 shared16 0.01243 shared64 0.00733 -> 0.47 | RTX 5070 sweep 2: scalar 0.00686 shared16 0.00526 shared64 0.00404 -> 0.59
+8x96x96x96 (32 blocks, 2^22.8) scalar -> shared64 | RTX 3060 Ti: scalar 0.01722 shared16 0.01332 shared64 0.00957 -> 0.56 | RTX 5070 sweep 2: scalar 0.00825 shared16 0.00577 shared64 nan -> nan
+16x90x33x150 (96 blocks, 2^22.8) scalar -> shared64 | RTX 3060 Ti: scalar 0.01699 shared16 0.01622 shared64 0.01060 -> 0.62 | RTX 5070 sweep 1: scalar 0.00804 shared16 0.00737 shared64 0.00443 -> 0.55
+12x100x100x64 (24 blocks, 2^22.9) scalar -> shared64 | RTX 3060 Ti: scalar 0.01765 shared16 0.01555 shared64 0.01052 -> 0.60 | RTX 5070 sweep 1: scalar 0.00941 shared16 0.00700 shared64 0.00580 -> 0.62
+12x100x64x100 (48 blocks, 2^22.9) scalar -> shared64 | RTX 3060 Ti: scalar 0.01818 shared16 0.01743 shared64 0.01100 -> 0.60 | RTX 5070 sweep 1: scalar 0.00893 shared16 0.00812 shared64 0.00418 -> 0.47
+16x65x97x81 (64 blocks, 2^23.0) scalar -> shared64 | RTX 3060 Ti: scalar 0.01908 shared16 0.02228 shared64 0.01588 -> 0.83 | RTX 5070 sweep 1: scalar 0.00934 shared16 0.00952 shared64 0.00944 -> 1.01 | RTX 5070 sweep 2: scalar 0.00930 shared16 nan shared64 nan -> nan
+16x128x128x32 (32 blocks, 2^23.0) scalar -> shared64 | RTX 3060 Ti: scalar 0.02002 shared16 0.01636 shared64 0.00932 -> 0.47 | RTX 5070 sweep 2: scalar 0.01027 shared16 0.00824 shared64 nan -> nan
+16x128x32x128 (64 blocks, 2^23.0) scalar -> shared64 | RTX 3060 Ti: scalar 0.01912 shared16 0.01522 shared64 0.00723 -> 0.38 | RTX 5070 sweep 2: scalar 0.00906 shared16 0.00728 shared64 0.00408 -> 0.45
+16x64x64x128 (32 blocks, 2^23.0) scalar -> shared64 | RTX 3060 Ti: scalar 0.01963 shared16 0.01541 shared64 0.00746 -> 0.38 | RTX 5070 sweep 2: scalar 0.00915 shared16 0.00698 shared64 0.00409 -> 0.45
+4x256x32x256 (64 blocks, 2^23.0) scalar -> shared64 | RTX 3060 Ti: scalar 0.01962 shared16 0.01523 shared64 0.00720 -> 0.37 | RTX 5070 sweep 2: scalar 0.00899 shared16 0.00724 shared64 0.00405 -> 0.45
+8x128x64x128 (32 blocks, 2^23.0) scalar -> shared64 | RTX 3060 Ti: scalar 0.01933 shared16 0.01540 shared64 0.00747 -> 0.39 | RTX 5070 sweep 2: scalar 0.00911 shared16 0.00698 shared64 0.00414 -> 0.45
+8x127x129x65 (32 blocks, 2^23.0) scalar -> shared64 | RTX 3060 Ti: scalar 0.01974 shared16 0.02085 shared64 0.01267 -> 0.64 | RTX 5070 sweep 2: scalar 0.01061 shared16 nan shared64 nan -> nan
+8x129x65x127 (48 blocks, 2^23.0) scalar -> shared64 | RTX 3060 Ti: scalar 0.01967 shared16 0.01833 shared64 0.01203 -> 0.61 | RTX 5070 sweep 2: scalar 0.00956 shared16 nan shared64 nan -> nan
+4x200x64x200 (64 blocks, 2^23.3) scalar -> shared64 | RTX 3060 Ti: scalar 0.02313 shared16 0.01935 shared64 0.01108 -> 0.48 | RTX 5070 sweep 1: scalar 0.01161 shared16 0.00926 shared64 0.00660 -> 0.57
+16x50x200x70 (32 blocks, 2^23.4) scalar -> shared64 | RTX 3060 Ti: scalar 0.02568 shared16 0.03062 shared64 0.01762 -> 0.69 | RTX 5070 sweep 1: scalar 0.01503 shared16 0.01441 shared64 0.01112 -> 0.74
+4x300x32x300 (100 blocks, 2^23.5) scalar -> shared64 | RTX 3060 Ti: scalar 0.02568 shared16 0.02071 shared64 0.01025 -> 0.40 | RTX 5070 sweep 1: scalar 0.01219 shared16 0.00990 shared64 0.00543 -> 0.45
+16x63x127x95 (32 blocks, 2^23.5) scalar -> shared64 | RTX 3060 Ti: scalar 0.02692 shared16 0.02388 shared64 0.01238 -> 0.46 | RTX 5070 sweep 1: scalar 0.01322 shared16 0.01059 shared64 0.00750 -> 0.57 | RTX 5070 sweep 2: scalar 0.01318 shared16 nan shared64 nan -> nan
+8x300x17x300 (200 blocks, 2^23.5) scalar -> shared64 | RTX 3060 Ti: scalar 0.02823 shared16 0.02651 shared64 0.01168 -> 0.41 | RTX 5070 sweep 2: scalar 0.01293 shared16 nan shared64 nan -> nan
+12x128x128x64 (24 blocks, 2^23.6) scalar -> shared64 | RTX 3060 Ti: scalar 0.02939 shared16 0.02398 shared64 0.01239 -> 0.42 | RTX 5070 sweep 2: scalar 0.01309 shared16 0.01058 shared64 0.00726 -> 0.55
+12x128x64x128 (48 blocks, 2^23.6) scalar -> shared64 | RTX 3060 Ti: scalar 0.02806 shared16 0.02218 shared64 0.01115 -> 0.40 | RTX 5070 sweep 2: scalar 0.01292 shared16 0.00986 shared64 0.00421 -> 0.33
+16x96x96x96 (64 blocks, 2^23.8) scalar -> shared64 | RTX 3060 Ti: scalar 0.03180 shared16 0.02480 shared64 0.01521 -> 0.48 | RTX 5070 sweep 2: scalar 0.01514 shared16 0.01084 shared64 nan -> nan
+12x200x200x32 (48 blocks, 2^23.9) scalar -> shared64 | RTX 3060 Ti: scalar 0.03360 shared16 0.03061 shared64 0.02070 -> 0.62 | RTX 5070 sweep 1: scalar 0.01820 shared16 0.01439 shared64 0.00850 -> 0.47
+12x200x32x200 (192 blocks, 2^23.9) scalar -> shared64 | RTX 3060 Ti: scalar 0.03370 shared16 0.02857 shared64 0.01554 -> 0.46 | RTX 5070 sweep 1: scalar 0.01593 shared16 0.01348 shared64 0.00685 -> 0.43
+16x100x100x100 (64 blocks, 2^23.9) scalar -> shared64 | RTX 3060 Ti: scalar 0.03499 shared16 0.03396 shared64 0.01638 -> 0.47 | RTX 5070 sweep 1: scalar 0.01748 shared16 0.01597 shared64 0.00971 -> 0.56
+8x127x127x127 (32 blocks, 2^24.0) scalar -> shared64 | RTX 3060 Ti: scalar 0.03648 shared16 0.02978 shared64 0.01328 -> 0.36 | RTX 5070 sweep 1: scalar 0.01766 shared16 0.01392 shared64 0.00771 -> 0.44 | RTX 5070 sweep 2: scalar 0.01763 shared16 nan shared64 nan -> nan
+
+Every shape "the 64x64 tile from 24 blocks at any size" decides differently from today (ms, mean of passes; rule/today):
+1x300x17x300 (25 blocks, 2^20.5) scalar -> shared64 | RTX 3060 Ti: scalar 0.00519 shared16 0.00499 shared64 0.00390 -> 0.75 | RTX 5070 sweep 2: scalar 0.00239 shared16 nan shared64 nan -> nan
+300x17x300 (25 blocks, 2^20.5) scalar -> shared64 | RTX 3060 Ti: scalar 0.00519 shared16 0.00498 shared64 0.00390 -> 0.75 | RTX 5070 sweep 1: scalar 0.00240 shared16 0.00225 shared64 0.00198 -> 0.83
+12x32x32x128 (24 blocks, 2^20.6) scalar -> shared64 | RTX 3060 Ti: scalar 0.00565 shared16 0.00460 shared64 0.00400 -> 0.71 | RTX 5070 sweep 2: scalar 0.00239 shared16 0.00192 shared64 nan -> nan
+4x90x33x150 (24 blocks, 2^20.8) scalar -> shared64 | RTX 3060 Ti: scalar 0.00599 shared16 0.00564 shared64 0.00544 -> 0.91 | RTX 5070 sweep 1: scalar 0.00290 shared16 0.00237 shared64 0.00297 -> 1.02
+16x32x32x128 (32 blocks, 2^21.0) scalar -> shared64 | RTX 3060 Ti: scalar 0.00643 shared16 0.00516 shared64 0.00404 -> 0.63 | RTX 5070 sweep 2: scalar 0.00317 shared16 0.00247 shared64 nan -> nan
+2x300x17x300 (50 blocks, 2^21.5) scalar -> shared64 | RTX 3060 Ti: scalar 0.00838 shared16 0.00796 shared64 0.00529 -> 0.63 | RTX 5070 sweep 2: scalar 0.00386 shared16 nan shared64 nan -> nan
+12x100x100x32 (24 blocks, 2^21.9) scalar -> shared64 | RTX 3060 Ti: scalar 0.00983 shared16 0.00953 shared64 0.00748 -> 0.76 | RTX 5070 sweep 1: scalar 0.00599 shared16 0.00434 shared64 0.00468 -> 0.78
+12x100x32x100 (48 blocks, 2^21.9) scalar -> shared64 | RTX 3060 Ti: scalar 0.01013 shared16 0.00975 shared64 0.00688 -> 0.68 | RTX 5070 sweep 1: scalar 0.00484 shared16 0.00462 shared64 0.00261 -> 0.54
+8x65x97x81 (32 blocks, 2^22.0) scalar -> shared64 | RTX 3060 Ti: scalar 0.01149 shared16 0.01314 shared64 0.01064 -> 0.93 | RTX 5070 sweep 2: scalar 0.00558 shared16 nan shared64 nan -> nan
+8x128x32x128 (32 blocks, 2^22.0) scalar -> shared64 | RTX 3060 Ti: scalar 0.01067 shared16 0.00869 shared64 0.00482 -> 0.45 | RTX 5070 sweep 2: scalar 0.00524 shared16 0.00398 shared64 0.00256 -> 0.49
+4x127x65x129 (24 blocks, 2^22.0) scalar -> shared64 | RTX 3060 Ti: scalar 0.01098 shared16 0.01015 shared64 0.00796 -> 0.73 | RTX 5070 sweep 1: scalar 0.00544 shared16 0.00439 shared64 0.00453 -> 0.83
+4x129x65x127 (24 blocks, 2^22.0) scalar -> shared64 | RTX 3060 Ti: scalar 0.01205 shared16 0.01011 shared64 0.00829 -> 0.69 | RTX 5070 sweep 1: scalar 0.00540 shared16 0.00435 shared64 0.00451 -> 0.84 | RTX 5070 sweep 2: scalar 0.00537 shared16 nan shared64 nan -> nan
+4x200x32x200 (64 blocks, 2^22.3) scalar -> shared64 | RTX 3060 Ti: scalar 0.01255 shared16 0.01070 shared64 0.00723 -> 0.58 | RTX 5070 sweep 1: scalar 0.00608 shared16 0.00515 shared64 0.00409 -> 0.67
+4x300x17x300 (100 blocks, 2^22.5) scalar -> shared64 | RTX 3060 Ti: scalar 0.01481 shared16 0.01409 shared64 0.00693 -> 0.47 | RTX 5070 sweep 1: scalar 0.00697 shared16 0.00671 shared64 0.00362 -> 0.52 | RTX 5070 sweep 2: scalar 0.00694 shared16 nan shared64 nan -> nan
+12x128x128x32 (24 blocks, 2^22.6) scalar -> shared64 | RTX 3060 Ti: scalar 0.01686 shared16 0.01427 shared64 0.00923 -> 0.55 | RTX 5070 sweep 2: scalar 0.00733 shared16 0.00600 shared64 nan -> nan
+12x128x32x128 (48 blocks, 2^22.6) scalar -> shared64 | RTX 3060 Ti: scalar 0.01514 shared16 0.01214 shared64 0.00682 -> 0.45 | RTX 5070 sweep 2: scalar 0.00693 shared16 0.00551 shared64 0.00260 -> 0.38
+12x64x64x128 (24 blocks, 2^22.6) scalar -> shared64 | RTX 3060 Ti: scalar 0.01573 shared16 0.01243 shared64 0.00733 -> 0.47 | RTX 5070 sweep 2: scalar 0.00686 shared16 0.00526 shared64 0.00404 -> 0.59
+8x96x96x96 (32 blocks, 2^22.8) scalar -> shared64 | RTX 3060 Ti: scalar 0.01722 shared16 0.01332 shared64 0.00957 -> 0.56 | RTX 5070 sweep 2: scalar 0.00825 shared16 0.00577 shared64 nan -> nan
+16x90x33x150 (96 blocks, 2^22.8) scalar -> shared64 | RTX 3060 Ti: scalar 0.01699 shared16 0.01622 shared64 0.01060 -> 0.62 | RTX 5070 sweep 1: scalar 0.00804 shared16 0.00737 shared64 0.00443 -> 0.55
+12x100x100x64 (24 blocks, 2^22.9) scalar -> shared64 | RTX 3060 Ti: scalar 0.01765 shared16 0.01555 shared64 0.01052 -> 0.60 | RTX 5070 sweep 1: scalar 0.00941 shared16 0.00700 shared64 0.00580 -> 0.62
+12x100x64x100 (48 blocks, 2^22.9) scalar -> shared64 | RTX 3060 Ti: scalar 0.01818 shared16 0.01743 shared64 0.01100 -> 0.60 | RTX 5070 sweep 1: scalar 0.00893 shared16 0.00812 shared64 0.00418 -> 0.47
+16x65x97x81 (64 blocks, 2^23.0) scalar -> shared64 | RTX 3060 Ti: scalar 0.01908 shared16 0.02228 shared64 0.01588 -> 0.83 | RTX 5070 sweep 1: scalar 0.00934 shared16 0.00952 shared64 0.00944 -> 1.01 | RTX 5070 sweep 2: scalar 0.00930 shared16 nan shared64 nan -> nan
+16x128x128x32 (32 blocks, 2^23.0) scalar -> shared64 | RTX 3060 Ti: scalar 0.02002 shared16 0.01636 shared64 0.00932 -> 0.47 | RTX 5070 sweep 2: scalar 0.01027 shared16 0.00824 shared64 nan -> nan
+16x128x32x128 (64 blocks, 2^23.0) scalar -> shared64 | RTX 3060 Ti: scalar 0.01912 shared16 0.01522 shared64 0.00723 -> 0.38 | RTX 5070 sweep 2: scalar 0.00906 shared16 0.00728 shared64 0.00408 -> 0.45
+16x64x64x128 (32 blocks, 2^23.0) scalar -> shared64 | RTX 3060 Ti: scalar 0.01963 shared16 0.01541 shared64 0.00746 -> 0.38 | RTX 5070 sweep 2: scalar 0.00915 shared16 0.00698 shared64 0.00409 -> 0.45
+4x256x32x256 (64 blocks, 2^23.0) scalar -> shared64 | RTX 3060 Ti: scalar 0.01962 shared16 0.01523 shared64 0.00720 -> 0.37 | RTX 5070 sweep 2: scalar 0.00899 shared16 0.00724 shared64 0.00405 -> 0.45
+8x128x64x128 (32 blocks, 2^23.0) scalar -> shared64 | RTX 3060 Ti: scalar 0.01933 shared16 0.01540 shared64 0.00747 -> 0.39 | RTX 5070 sweep 2: scalar 0.00911 shared16 0.00698 shared64 0.00414 -> 0.45
+8x127x129x65 (32 blocks, 2^23.0) scalar -> shared64 | RTX 3060 Ti: scalar 0.01974 shared16 0.02085 shared64 0.01267 -> 0.64 | RTX 5070 sweep 2: scalar 0.01061 shared16 nan shared64 nan -> nan
+8x129x65x127 (48 blocks, 2^23.0) scalar -> shared64 | RTX 3060 Ti: scalar 0.01967 shared16 0.01833 shared64 0.01203 -> 0.61 | RTX 5070 sweep 2: scalar 0.00956 shared16 nan shared64 nan -> nan
+4x200x64x200 (64 blocks, 2^23.3) scalar -> shared64 | RTX 3060 Ti: scalar 0.02313 shared16 0.01935 shared64 0.01108 -> 0.48 | RTX 5070 sweep 1: scalar 0.01161 shared16 0.00926 shared64 0.00660 -> 0.57
+16x50x200x70 (32 blocks, 2^23.4) scalar -> shared64 | RTX 3060 Ti: scalar 0.02568 shared16 0.03062 shared64 0.01762 -> 0.69 | RTX 5070 sweep 1: scalar 0.01503 shared16 0.01441 shared64 0.01112 -> 0.74
+4x300x32x300 (100 blocks, 2^23.5) scalar -> shared64 | RTX 3060 Ti: scalar 0.02568 shared16 0.02071 shared64 0.01025 -> 0.40 | RTX 5070 sweep 1: scalar 0.01219 shared16 0.00990 shared64 0.00543 -> 0.45
+16x63x127x95 (32 blocks, 2^23.5) scalar -> shared64 | RTX 3060 Ti: scalar 0.02692 shared16 0.02388 shared64 0.01238 -> 0.46 | RTX 5070 sweep 1: scalar 0.01322 shared16 0.01059 shared64 0.00750 -> 0.57 | RTX 5070 sweep 2: scalar 0.01318 shared16 nan shared64 nan -> nan
+8x300x17x300 (200 blocks, 2^23.5) scalar -> shared64 | RTX 3060 Ti: scalar 0.02823 shared16 0.02651 shared64 0.01168 -> 0.41 | RTX 5070 sweep 2: scalar 0.01293 shared16 nan shared64 nan -> nan
+12x128x128x64 (24 blocks, 2^23.6) scalar -> shared64 | RTX 3060 Ti: scalar 0.02939 shared16 0.02398 shared64 0.01239 -> 0.42 | RTX 5070 sweep 2: scalar 0.01309 shared16 0.01058 shared64 0.00726 -> 0.55
+12x128x64x128 (48 blocks, 2^23.6) scalar -> shared64 | RTX 3060 Ti: scalar 0.02806 shared16 0.02218 shared64 0.01115 -> 0.40 | RTX 5070 sweep 2: scalar 0.01292 shared16 0.00986 shared64 0.00421 -> 0.33
+16x96x96x96 (64 blocks, 2^23.8) scalar -> shared64 | RTX 3060 Ti: scalar 0.03180 shared16 0.02480 shared64 0.01521 -> 0.48 | RTX 5070 sweep 2: scalar 0.01514 shared16 0.01084 shared64 nan -> nan
+12x200x200x32 (48 blocks, 2^23.9) scalar -> shared64 | RTX 3060 Ti: scalar 0.03360 shared16 0.03061 shared64 0.02070 -> 0.62 | RTX 5070 sweep 1: scalar 0.01820 shared16 0.01439 shared64 0.00850 -> 0.47
+12x200x32x200 (192 blocks, 2^23.9) scalar -> shared64 | RTX 3060 Ti: scalar 0.03370 shared16 0.02857 shared64 0.01554 -> 0.46 | RTX 5070 sweep 1: scalar 0.01593 shared16 0.01348 shared64 0.00685 -> 0.43
+16x100x100x100 (64 blocks, 2^23.9) scalar -> shared64 | RTX 3060 Ti: scalar 0.03499 shared16 0.03396 shared64 0.01638 -> 0.47 | RTX 5070 sweep 1: scalar 0.01748 shared16 0.01597 shared64 0.00971 -> 0.56
+8x127x127x127 (32 blocks, 2^24.0) scalar -> shared64 | RTX 3060 Ti: scalar 0.03648 shared16 0.02978 shared64 0.01328 -> 0.36 | RTX 5070 sweep 1: scalar 0.01766 shared16 0.01392 shared64 0.00771 -> 0.44 | RTX 5070 sweep 2: scalar 0.01763 shared16 nan shared64 nan -> nan
+257x256x257 (25 blocks, 2^24.0) shared16 -> shared64 | RTX 3060 Ti: scalar 0.04314 shared16 0.03430 shared64 0.02235 -> 0.65 | RTX 5070 sweep 1: scalar 0.02112 shared16 0.01764 shared64 0.01320 -> 0.75
+264x256x264 (25 blocks, 2^24.1) shared16 -> shared64 | RTX 3060 Ti: scalar 0.04364 shared16 0.03435 shared64 0.02214 -> 0.64 | RTX 5070 sweep 1: scalar 0.02072 shared16 0.01772 shared64 0.01301 -> 0.73
+273x256x273 (25 blocks, 2^24.2) shared16 -> shared64 | RTX 3060 Ti: scalar 0.04426 shared16 0.03802 shared64 0.02244 -> 0.59 | RTX 5070 sweep 1: scalar 0.02328 shared16 0.01786 shared64 0.01434 -> 0.80
+319x256x319 (25 blocks, 2^24.6) shared16 -> shared64 | RTX 3060 Ti: scalar 0.06343 shared16 0.04590 shared64 0.02299 -> 0.50 | RTX 5070 sweep 1: scalar 0.03003 shared16 0.02233 shared64 0.01433 -> 0.64
+300x300x300 (25 blocks, 2^24.7) shared16 -> shared64 | RTX 3060 Ti: scalar 0.07316 shared16 0.04900 shared64 0.02536 -> 0.52 | RTX 5070 sweep 1: scalar 0.03130 shared16 0.02346 shared64 0.01557 -> 0.66
+300x3000x300 (25 blocks, 2^28.0) shared16 -> shared64 | RTX 3060 Ti: scalar 0.74782 shared16 0.48609 shared64 0.27470 -> 0.57 | RTX 5070 sweep 1: scalar 0.34744 shared16 0.22563 shared64 0.14518 -> 0.64
