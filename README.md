@@ -123,8 +123,8 @@ for input rebinding, output reuse, and compiler options.
 
 ## Run a matmul on the GPU
 
-The same API runs larger expressions on CUDA. This one multiplies two matrices,
-adds a broadcast bias, and asks for the optimized schedule:
+The same API runs on CUDA. This program multiplies two matrices and adds a
+broadcast bias. Save it as `gpu_matmul.cpp`:
 
 ```cpp
 #include "intellect.hpp"
@@ -135,15 +135,17 @@ int main() {
     auto w = tensor({3, 2}, {1, 0, 0, 1, 1, 1});
     auto bias = tensor({2}, {0.5f, -0.5f});
 
-    CompileOptions options{Device::cuda(0)};
-    options.graph = GraphCompileOptions{};
-    options.graph->schedule = ScheduleMode::Default;
-
-    auto kernel = Kernel::compile(matmul(x, w) + bias, options);
-    for (float value : kernel.run())
+    auto kernel = Kernel::compile(matmul(x, w) + bias, Device::cuda(0));
+    for (float value : kernel.run()) {
         std::cout << value << ' ';
-    std::cout << '\n'; // 4.5 4.5 10.5 10.5
+    }
+    std::cout << '\n';
 }
+```
+
+```sh
+intellect gpu_matmul.cpp
+# Output: 4.5 4.5 10.5 10.5
 ```
 
 This needs a CUDA-enabled build (automatically detected, or required with
@@ -152,30 +154,17 @@ This needs a CUDA-enabled build (automatically detected, or required with
 CUDA explicitly: there is no automatic GPU selection or silent fallback. Pass
 `Device::cpu()` instead to run the same expression natively.
 
-`ScheduleMode::Default` computes same-shape reduction epilogues once per output
-and gives each stage the loop transformations of
-[the default recipe](docs/performance.md#the-default-recipe), such as the
-lanes of a [CPU matmul block](docs/performance.md#cpu-matmul-selection). On every backend it evaluates
+Kernels compile under `ScheduleMode::Default`, which gives each stage the loop
+transformations of [the default recipe](docs/performance.md#the-default-recipe).
+It tiles large CUDA matmuls, computes several outputs of a CPU matmul at once, runs
 [matmul epilogues](docs/performance.md#matmul-epilogues) such as
-`relu(matmul + bias)` in the matmul's stage, including CPU blocks and CUDA
-tiles. On CUDA, `Default` also tiles large 2D and batched matmuls
-and 2D ones of at least 32x32 outputs that read a transposed operand in place, runs
-[row groups](docs/performance.md#cuda-row-groups) such as layer normalization
-and softmax in one launch, reduces 32 or more terms with parallel
-[tree kernels](docs/cuda.md#tree-reductions), and runs shorter sums and means
-with few outputs in 32-thread blocks.
-On C and LLVM, `Default` also splits sums and means of 32 or more terms over
-trailing axes into 8 to 32 partial sums ([CPU split sums](docs/performance.md#cpu-split-sums)), and computes
-neighboring outputs of other sums of a broadcast product together in
-[output lanes](docs/performance.md#cpu-output-lanes).
-The trees, row groups and split sums add a sum's terms in another order, so
-under `Default` sums and means may round differently from
-`ScheduleMode::Baseline` on every backend but assembly. Min, max, matmuls and
-every other operation keep `Baseline`'s bits, and repeated calls agree bit for
-bit. `Baseline` is the mode that keeps the sequential order everywhere; see
-the [mode contract](docs/performance.md#graph-optimization-versus-schedules).
-[schedule.cpp](examples/basics/schedule.cpp) times both on
-a 4096x4096 matmul.
+`relu(matmul + bias)` in the matmul's stage, and splits long sums and means into
+partial sums or trees. Those sums and means may round differently
+from `ScheduleMode::Baseline`, which keeps the sequential order on every
+backend. Every other operation keeps `Baseline`'s bits, and repeated calls agree
+bit for bit; see the
+[mode contract](docs/performance.md#graph-optimization-versus-schedules).
+[schedule.cpp](examples/basics/schedule.cpp) times both on a 4096x4096 matmul.
 
 For explicit LLVM or assembly execution, use `CompileOptions` with
 `options.backend = Backend::LLVM` or `Backend::ASM`. Native compiler settings go
@@ -199,10 +188,9 @@ generators, initializers, losses, optimizers, a shuffling batch iterator
 (`nn::Batches`) and `nn::gradcheck` on top. `frontend/module.hpp` adds modules such as
 `nn::Linear`, `nn::Conv2d`, `nn::Embedding`, `nn::LayerNorm`, `nn::RMSNorm`, `nn::Dropout`,
 `nn::MultiheadAttention` and `nn::Sequential`, which collect their parameters
-like `torch.nn.Module` and switch dropout off with `eval()`. Dropout draws its
-masks inside the compiled kernels, so a training step refills one seed value
-instead of a mask. This trains a two-layer MLP like the one in
-[mnist.cpp](examples/training/mnist.cpp), on one random batch:
+like `torch.nn.Module` and switch dropout off with `eval()`. This program
+trains a two-layer MLP like the one in [mnist.cpp](examples/training/mnist.cpp)
+on one random batch:
 
 ```cpp
 #include "intellect.hpp"
@@ -217,10 +205,22 @@ int main() {
 
     nn::Adam optim(model.parameters(), 0.001f);
     auto step = optim.compile(nn::sparse_categorical_crossentropy(logits, y));
-    for (int i = 0; i < 10; i++)
-        std::printf("%d %f\n", i, step()); // the loss falls from about 2.5
+    for (int i = 0; i < 10; i++) {
+        std::printf("%d %f\n", i, step());
+    }
     nn::save(model.state_dict(), "mlp.safetensors");
 }
+```
+
+Save it as `train_mlp.cpp` and run it. The loss falls on every step:
+
+```sh
+intellect train_mlp.cpp
+# Output:
+# 0 2.453743
+# 1 2.061072
+# ...
+# 9 0.520207
 ```
 
 `compile()` builds every kernel once. Each `step()` reads the current inputs,
@@ -231,63 +231,93 @@ update. To train on new data, write the next batch into `x->values()` and
 `load_state_dict(safetensors.torch.load_file(...))`, and optimizer state saves
 the same way (see [modules and checkpoints](docs/api.md#modules)).
 See [gradients and training](docs/api.md#gradients-and-training) for the rules
-and costs, and [operations](docs/operations.md#math-and-comparisons) for `exp`,
-`log`, `tanh`, `erf`, `pow`, `sin`, `cos`, `abs`, `clamp` and the shape
-operations. The assembly backend cannot run `exp`, `log`, `tanh`, `erf`, `pow`,
-`sin` or `cos`, or the softmax and activation functions built on them, so train
-with C, LLVM or CUDA.
-
-Use `detach(x)` to keep forward values while stopping gradients
-through that expression. `nn::log_softmax` detaches its stabilizing max, keeping
-the forward result bit-identical while making the max-path gradient exactly 0
-and removing its tie-mask reduction and division from backward computation.
-`nn::softmax` and `nn::logsumexp` shift the same way and match PyTorch on rows
-of infinities and NaN; see [softmax and logsumexp](docs/operations.md#softmax-and-logsumexp).
-`nn::sigmoid` cannot overflow for finite inputs. `nn::sigmoid`, `nn::silu`,
-`nn::gelu`, `nn::gelu_tanh` and `nn::leaky_relu` follow PyTorch on infinities
-and NaN, and the `silu`, `gelu` and `gelu_tanh` gradients turn NaN at extreme
-finite inputs; see [activations](docs/operations.md#activations).
-`nn::conv2d`, `nn::max_pool2d` and `nn::avg_pool2d` take NCHW input and follow
-PyTorch's arguments, output sizes and max-pool tie rule; see
-[convolution and pooling](docs/operations.md#convolution-and-pooling).
+and costs. [Operations](docs/operations.md) lists the math,
+[activations](docs/operations.md#activations),
+[softmax](docs/operations.md#softmax-and-logsumexp),
+[convolution and pooling](docs/operations.md#convolution-and-pooling) and shape
+operations, and how each treats infinities and NaN. The assembly backend cannot
+run `exp`, `log`, `tanh`, `erf`, `pow`, `sin` or `cos`, or the softmax and
+activation functions built on them, so train with C, LLVM or CUDA.
 
 ## JIT a function
 
 `jit()` traces a function once per input-shape signature and replays the
-compiled plan on later calls, like `jax.jit` or tinygrad's `TinyJit`:
+compiled plan on later calls, like `jax.jit` or tinygrad's `TinyJit`. Save this
+as `jit_function.cpp`:
 
 ```cpp
-auto w = nn::kaiming_uniform({16, 4});
-FunctionOptions options{Device::cuda(0)};
-options.compile.cuda.graphs = true; // replay each call's launches as one CUDA graph
-auto forward = jit([&](const TensorList &in) -> TensorList {
-    return {nn::log_softmax(matmul(in.at(0), w))};
-}, options);
+#include "intellect.hpp"
+#include <iostream>
 
-auto probs = forward({nn::rand({8, 16})}); // traces and compiles
-probs = forward({nn::rand({8, 16})});      // replays: no tracing or compiling
-forward({nn::rand({32, 16})});             // a new shape compiles another plan
+int main() {
+    auto w = nn::rand({16, 4});
+    auto forward = jit([&](const TensorList &in) -> TensorList {
+        return {nn::log_softmax(matmul(in.at(0), w))};
+    });
+
+    forward({nn::rand({8, 16})});
+    forward({nn::rand({8, 16})});
+    forward({nn::rand({32, 16})});
+    std::cout << forward.traces() << " traces\n";
+}
 ```
+
+```sh
+intellect jit_function.cpp
+# Output: 2 traces
+```
+
+The second call has the first call's shapes and replays its plan. The third
+has a new shape, so the function traces and compiles again.
 
 Parameters the function closes over, like `w`, are read on every call, and
 `options.write_back` lets the function update them, as a training step does.
 Values the function computes on the host are frozen at trace time. On CUDA,
 and with C on the CPU, each signature runs as one program, so work shared by
-several outputs runs once per call. See
+several outputs runs once per call. Pass `FunctionOptions` as the second
+argument to pick a device; on CUDA, `options.compile.cuda.graphs = true` replays
+each call's launches as one CUDA graph. See
 [function JIT](docs/api.md#function-jit) and [CUDA graph replay](docs/cuda.md#cuda-graph-replay).
 
 ## Generate source
 
-`generate()` returns source code without invoking a compiler. Using the tensors
-from your first kernel:
+`generate()` returns source code without invoking a compiler. Save this as
+`generate_source.cpp`:
 
 ```cpp
-GenerateOptions options;
-options.backend = genType::C; // Also genType::LLVM, genType::ASM or genType::CUDA.
-options.kernel_name = "forward_pass";
+#include "intellect.hpp"
+#include <iostream>
 
-auto generated = generate(x * w + bias, options);
-std::cout << generated.source;
+int main() {
+    auto x = tensor({3}, {1.0f, 2.0f, 3.0f});
+    auto w = tensor({3}, {2.0f, 2.0f, 2.0f});
+    auto bias = tensor({3}, {1.0f, 1.0f, 1.0f});
+
+    GenerateOptions options;
+    options.backend = Backend::C;
+    options.kernel_name = "forward_pass";
+    auto generated = generate(x * w + bias, options);
+    std::cout << generated.source;
+}
+```
+
+`intellect generate_source.cpp` prints one function per stage and the entry
+that calls them:
+
+```c
+void forward_pass_stage_0(float *restrict buf0, float *restrict buf1, float *restrict buf2, float *restrict output, int begin, int end) {
+  for (int i5 = begin; i5 < end; i5++) {
+    float tmp0 = buf0[i5];
+    float tmp1 = buf1[i5];
+    float tmp2 = tmp0 * tmp1;
+    float tmp3 = buf2[i5];
+    float tmp4 = tmp2 + tmp3;
+    output[i5] = tmp4;
+  }
+}
+void forward_pass(float *buf0, float *buf1, float *buf2, float *output) {
+  forward_pass_stage_0(buf0, buf1, buf2, output, 0, 3);
+}
 ```
 
 `generated.bindings` lists the function's arguments in call order: inputs,
@@ -306,7 +336,7 @@ a profiler timeline of compiles and runs:
 
 ```sh
 VIZ=1 intellect examples/training/spiral.cpp
-# viz: serving 26 kernels and 24080 events at http://127.0.0.1:8000/ (Ctrl+C to stop)
+# viz: serving 54 kernels and 6018 events at http://127.0.0.1:8000/ (Ctrl+C to stop)
 
 intellect examples/basics/program_kernel.cpp --viz
 ```
@@ -367,20 +397,11 @@ checks the recorded local setup without compiling a probe.
 Inspection, profiling, and kernel benchmarks show readable tables in a terminal
 and CSV when piped. Use `--format table` or `--format csv` before the target to choose.
 
-Run these commands from this repository's root:
-
-```sh
-cmake --preset debug -DBUILD_TESTING=OFF
-cmake --build --preset debug --parallel
-./build/debug/intellect run --work-root build/jit-work matmul
-# Output: 22 28 49 64
-```
-
-With Visual Studio, use `./build/debug/Debug/intellect.exe`.
-With other Windows generators, add `.exe`. Use `intellect emit matmul` to print
-generated C instead. The benchmark workers also build by default and require a C compiler.
-Examples that are not about CUDA run on the GPU when CUDA is available and on
-the CPU otherwise, so they need no edits for your machine.
+`intellect run matmul` runs a built-in kernel and prints `22 28 49 64`;
+`intellect emit matmul` prints its generated C instead. The benchmark workers
+build by default and need a C compiler. Examples that are not
+about CUDA run on the GPU when CUDA is available and on the CPU otherwise, so
+they need no edits for your machine.
 
 To build and run the tests:
 
