@@ -121,6 +121,11 @@ def validate_kernel(k):
             for line in st["lines"]:
                 check(set(line["src"]) <= ids, f"{where}: %{line['id']} reads defined values")
                 ids.add(line["id"])
+            code = next((s for s in k["steps"] if s["kind"] == "code"), None)
+            if k["backend"] == "C" and code and "note" not in st:
+                loops = sum(line["op"] == "LOOP" for line in st["lines"])
+                fors = code["source"].count("for (")
+                check(loops == fors, f"{where}: the IR has the C source's {fors} loops, not {loops}")
         if st["kind"] == "code":
             check(st["source"] and st["bindings"], f"{where}: source and bindings")
             check(st["lang"] == LANGUAGES[k["backend"]],
