@@ -59,7 +59,6 @@ std::string narrow(const std::wstring &wide) {
 // differently, so it is refused before any call writes one.
 std::string other_release(const std::string &library) {
   const std::filesystem::path path(std::u8string(library.begin(), library.end()));
-  if (!path.has_parent_path()) return {};
   std::ifstream file(path.parent_path() / "dawn-release.json", std::ios::binary);
   if (!file) return {};
   std::ostringstream text;
