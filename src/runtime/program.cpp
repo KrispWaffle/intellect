@@ -18,8 +18,6 @@ namespace {
 struct NativeProgram {
   const ProgramPlan &plan;
   ProgramStoragePlan storage_plan;
-  // Allocated on first use, so inputs and results that live in caller memory
-  // never get a slot's buffer.
   std::vector<std::vector<float>> slots;
   std::vector<bool> initialized;
   std::unique_ptr<jit_detail::ProgramModule> module;

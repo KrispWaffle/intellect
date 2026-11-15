@@ -105,10 +105,7 @@ void branches_and_sizes() {
   check(storage.readable[program.results[2]], "shared requested intermediate stays available");
 }
 
-// A training step keeps forward values live until the backward stages read
-// them. The checker must reject a plan that hands a live value's slot to a
-// value written while the first is still to be read.
-void training_step() {
+void rejects_live_slot_reuse() {
   auto x = zeros({8, 16}), w1 = zeros({16, 32}), w2 = zeros({32, 4});
   auto loss = mean(pow(matmul(relu(matmul(x, w1)), w2), tensor(2.0f)));
   const auto grads = gradients(loss, {w1, w2});
@@ -156,7 +153,7 @@ int main() {
   try {
     long_chain();
     branches_and_sizes();
-    training_step();
+    rejects_live_slot_reuse();
     empty_values();
     std::cout << "Program storage: " << checks << " checks passed\n";
     return 0;
