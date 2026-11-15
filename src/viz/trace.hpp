@@ -82,8 +82,7 @@ void loss(std::string &series, double value);
 void serve_saved(const std::string &json);
 
 // The viewer page with json as its trace, labeled by where it comes from:
-// "local" (this program's server), "remote" (a relay) or "file". json must
-// contain no "</script".
+// "local" (this program's server), "remote" (a relay) or "file".
 std::string page_of(const std::string &json, std::string_view source);
 
 class Span {

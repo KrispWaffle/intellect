@@ -741,6 +741,7 @@ CudaCode generate_cuda(const KernelPlan &plan, const std::string &kernel_name,
   auto info = validate_stages(lin, kernel_name);
   CudaCode code;
   auto stages = lowered_stages(plan, lin);
+  const auto groups = row_groups(plan);
   std::unordered_set<const IOp *> materialized;
   for (const auto &stage : plan.stages)
     materialized.insert(stage.value.get());
@@ -773,7 +774,7 @@ CudaCode generate_cuda(const KernelPlan &plan, const std::string &kernel_name,
       grid = (static_cast<uint64_t>(count) + outputs - 1) / outputs * tree->blocks;
       launch.block_x = static_cast<uint32_t>(outputs * tree->threads);
     } else if (s.kind == ScheduleKind::CudaTreeRow) {
-      group = row_group(stage.value, materialized);
+      group = groups[static_cast<size_t>(&stage - plan.stages.data())];
       const int t = s.reduction_chunk;
       if (!group || stage.compute || t < 32 || t > 256 || (t & (t - 1)))
         throw std::invalid_argument("CUDA: unsupported row schedule");

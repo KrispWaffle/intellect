@@ -224,6 +224,23 @@ std::string cli_list::readable_size(double value) {
   return {};
 }
 
+namespace {
+std::string printable(std::string_view text, bool table) {
+  std::string out;
+  for (size_t i = 0; i < text.size(); ++i) {
+    const auto c = static_cast<unsigned char>(text[i]);
+    const bool utf8_c1_control = c == 0xC2 && i + 1 < text.size() && static_cast<unsigned char>(text[i + 1]) < 0xA0 &&
+                    static_cast<unsigned char>(text[i + 1]) >= 0x80;
+    if (c == '\n' || c == '\r' || c == '\t') out += table ? ' ' : static_cast<char>(c);
+    else if (c < 0x20 || c == 0x7F || utf8_c1_control) {
+      out += '?';
+      i += utf8_c1_control;
+    } else out += static_cast<char>(c);
+  }
+  return out;
+}
+}
+
 void cli_list::print_rows(std::string_view title, const Row &header, const std::vector<Row> &rows,
                           std::string_view format) {
   const bool table = cli_report::table_output(format);
@@ -238,16 +255,13 @@ void cli_list::print_rows(std::string_view title, const Row &header, const std::
   auto write = [&](const Row &row) {
     for (size_t i = 0; i < row.size(); ++i) {
       if (i) std::cout << (table ? "  " : ",");
+      const std::string cell = printable(row[i], table);
       if (table) {
-        auto cell = row[i];
-        std::replace_if(cell.begin(), cell.end(), [](char c) {
-          return c == '\n' || c == '\r' || c == '\t';
-        }, ' ');
         std::cout << cell;
         if (i + 1 < row.size()) std::cout << std::string(widths[i] - cell.size(), ' ');
       } else {
         std::cout << '"';
-        for (char c : row[i]) {
+        for (char c : cell) {
           if (c == '"') std::cout << '"';
           std::cout << c;
         }
@@ -346,7 +360,12 @@ bool is_integer(const Value *value, bool nonnegative = false) {
   return value && value->is(Value::Kind::Number) && value->integer && (!nonnegative || value->number >= 0);
 }
 
-std::string integer_text(const Value &value) { return std::to_string(static_cast<long long>(value.number)); }
+// A JSON integer can exceed every integer type, so print the double itself.
+std::string integer_text(const Value &value) {
+  char text[400];
+  std::snprintf(text, sizeof text, "%.0f", value.number);
+  return text;
+}
 }
 
 int run_list_trace(const std::filesystem::path &file, std::string_view format) {

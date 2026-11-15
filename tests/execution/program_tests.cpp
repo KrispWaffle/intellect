@@ -1,7 +1,10 @@
 #include "runtime/program.hpp"
+#include "runtime/program_storage.hpp"
+#include "frontend/autograd.hpp"
 #include "frontend/nn.hpp"
 #include "support/check.hpp"
 #include "support/stage_log.hpp"
+#include <algorithm>
 #include <array>
 #include <bit>
 #include <cmath>
@@ -9,6 +12,10 @@
 #include <fstream>
 #include <iostream>
 #include <limits>
+#include <optional>
+#if defined(__GLIBC__)
+#include <malloc.h>
+#endif
 #include <type_traits>
 
 using namespace program_detail;
@@ -239,6 +246,75 @@ void borrowed_results() {
   same(total, {39}, "a run without results leaves the earlier total alone");
   same(read(program, results[0]), {-5, 24}, "a run without results keeps them in storage");
   same(read(program, results[1]), {19}, "and reads them from storage");
+}
+std::optional<size_t> allocated_bytes() {
+#if defined(__GLIBC__)
+  const auto info = mallinfo2();
+  return info.uordblks + info.hblkhd;
+#else
+  return std::nullopt;
+#endif
+}
+void recycled_storage() {
+  constexpr int rows = 256, columns = 4096;
+  auto x = tensor({rows, columns}, pattern(rows * columns, 13));
+  auto y = x;
+  for (int i = 0; i < 8; ++i) y = y - mean(y, {1}, true) * tensor(0.5f) + tensor(0.25f);
+  auto w = tensor({16, 8}, pattern(16 * 8, 3)), v = tensor({8, 4}, pattern(8 * 4, 5));
+  auto a = tensor({6, 16}, pattern(6 * 16, 7));
+  auto loss = mean(pow(matmul(relu(matmul(a, w)), v), 2.0f));
+  const auto grads = gradients(loss, {w, v});
+  const std::vector<std::shared_ptr<Tensor>> roots{y, loss, w - grads[0], v - grads[1]};
+  auto plan = plan_program(roots, generate_options(options));
+  const auto storage = plan_program_storage(plan);
+  check(storage.slot_bytes.size() < plan.values.size(), "the program recycles storage");
+  size_t produced = 0;
+  for (const auto &value : plan.values)
+    if (!value.input) produced += checked_numel(value.shape) * sizeof(float);
+  std::vector<std::vector<float>> expected;
+  for (const auto &root : roots) expected.push_back(Kernel::compile(root, options).run());
+
+  ProgramExecutor owned(plan, options);
+  upload_inputs(owned);
+  owned.run();
+  for (size_t i = 0; i < roots.size(); ++i)
+    same(read(owned, plan.results[i]), expected[i], "recycled result " + std::to_string(i));
+  for (ValueId id = 0; id < plan.values.size(); ++id)
+    if (!storage.readable[id])
+      rejects<std::logic_error>([&] { read(owned, id); }, "a recycled intermediate download");
+
+  std::vector<ProgramUpload> inputs;
+  for (ValueId id = 0; id < plan.values.size(); ++id)
+    if (auto input = plan.values[id].input) inputs.push_back({id, input->values()});
+  size_t intermediates = 0;
+  for (size_t slot = 0; slot < storage.slot_bytes.size(); ++slot) {
+    bool external = false;
+    for (ValueId id = 0; id < plan.values.size(); ++id)
+      external |= storage.value_slots[id] == slot &&
+                  (plan.values[id].input || std::ranges::count(plan.results, id));
+    if (!external) intermediates += storage.slot_bytes[slot];
+  }
+  check(intermediates < produced / 2, "recycled intermediates need less than half the storage");
+  std::array<std::vector<std::vector<float>>, 2> runs;
+  const std::array<uint32_t, 2> poisons{0x7fc0deadu, 0xdeadbeefu};
+  for (size_t run = 0; run < runs.size(); ++run)
+    for (const auto &values : expected)
+      runs[run].emplace_back(values.size(), std::bit_cast<float>(poisons[run]));
+  const auto before = allocated_bytes();
+  ProgramExecutor borrowed(plan, options, {}, InputStorage::Borrowed);
+  for (auto &outputs : runs) {
+    std::vector<ProgramDownload> results;
+    for (size_t i = 0; i < roots.size(); ++i) results.push_back({plan.results[i], outputs[i]});
+    borrowed.run(inputs, results);
+  }
+  const auto after = allocated_bytes();
+  for (size_t run = 0; run < runs.size(); ++run)
+    for (size_t i = 0; i < roots.size(); ++i)
+      same(runs[run][i], expected[i], "borrowed run " + std::to_string(run) + " result " +
+                                          std::to_string(i));
+  if (before && after)
+    check(*after - *before < intermediates + (1 << 20),
+          "a borrowed program allocates only its intermediates' slots");
 }
 void stage_names() {
   auto a = tensor({2, 3}, {1, 2, 3, 4, 5, 6});
@@ -481,7 +557,7 @@ int main(int argc, char **argv) {
     }
     check(!options.native.work_root.empty() && !options.native.compiler.empty(), "test arguments");
     fs::create_directories(options.native.work_root);
-    differential(); transaction(); edges(); borrowed_inputs(); borrowed_results(); stage_names(); combined_module();
+    differential(); transaction(); edges(); borrowed_inputs(); borrowed_results(); recycled_storage(); stage_names(); combined_module();
     cached_module(); parallel_stages();
     check(fs::is_empty(options.native.work_root), "program JIT artifacts cleaned up");
     std::cout << "Program execution: " << checks << " checks passed\n";

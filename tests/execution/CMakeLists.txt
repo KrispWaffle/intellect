@@ -32,6 +32,10 @@ intellect_test_work_dir(program_work program-work)
 intellect_add_test(execution.program TIMEOUT 300 LABELS execution jit
     COMMAND intellect_program_tests --work-root "${program_work}" --cc "${INTELLECT_TEST_CC}")
 
+intellect_add_test_program(intellect_program_storage_tests SOURCES program_storage_tests.cpp)
+intellect_add_test(execution.program_storage TIMEOUT 120 LABELS execution unit
+    COMMAND intellect_program_storage_tests)
+
 intellect_add_test_program(intellect_program_numerical_tests STRICT_FP SOURCES program_numerical_tests.cpp)
 intellect_test_work_dir(program_numerical_work program-numerical-work)
 intellect_add_test(execution.program_numerical TIMEOUT 300 LABELS execution jit
@@ -98,7 +102,9 @@ if(INTELLECT_ENABLE_CUDA)
         TIMEOUT 600 LABELS execution cuda residency PROPERTIES FIXTURES_REQUIRED cuda_driver)
     intellect_add_test_program(intellect_execution_cuda_tests STRICT_FP CUDA_TEST_HOOKS
         SOURCES execution_cuda_tests.cpp)
+    intellect_test_work_dir(execution_cuda_work execution-cuda-work)
     intellect_add_cuda_test(execution.cuda intellect_execution_cuda_tests GPU_EXCLUSIVE
+        ARGS --work-root "${execution_cuda_work}"
         TIMEOUT 600 LABELS execution cuda PROPERTIES FIXTURES_REQUIRED cuda_driver)
     intellect_add_test_program(intellect_row_cuda_tests STRICT_FP CUDA_TEST_HOOKS SOURCES row_cuda_tests.cpp)
     intellect_add_cuda_test(execution.row_cuda intellect_row_cuda_tests

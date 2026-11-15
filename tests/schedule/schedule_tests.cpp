@@ -4,6 +4,7 @@
 #include "runtime/jit.hpp"
 #include "compiler/program_plan.hpp"
 #include "compiler/recipe.hpp"
+#include "compiler/schedule_internal.hpp"
 #include "render/cstyle.hpp"
 #include "render/asm.hpp"
 #include "compiler/kernel_internal.hpp"
@@ -708,13 +709,16 @@ static void recipe_is_the_plan() {
     for (auto backend : {genType::C, genType::LLVM, genType::ASM, genType::CUDA, genType::WGSL})
       for (auto mode : {ScheduleMode::Baseline, ScheduleMode::Default}) {
         const auto plan = plan_stages(root, backend, mode);
+        const auto groups = row_groups(plan);
         std::unordered_set<const IOp *> stored;
         for (const auto &stage : plan.stages) stored.insert(stage.value.get());
-        for (const auto &planned : plan.stages) {
+        for (size_t i = 0; i < plan.stages.size(); ++i) {
+          const StagePlan &planned = plan.stages[i];
           StagePlan stage = planned;
           stage.schedule = {};
           std::string reason;
-          const auto schedule = mode == ScheduleMode::Baseline
+          const auto schedule = groups[i] ? cuda_row_group(groups[i]->columns, reason)
+                                : mode == ScheduleMode::Baseline
                                     ? baseline_recipe(stage, backend, reason)
                                     : default_recipe(stage, backend, stored, reason);
           const std::string tag = std::string(name) + " " + backend_label(backend) +
@@ -2550,7 +2554,7 @@ static void row_fusion() {
   for (const auto &root : {nn::softmax(x) + input({2, 5, 64}), nn::softmax(input({1, 5, 64})) + input({3, 5, 64}),
                            nn::logsumexp(x, -1, true) + input({2, 5, 1})}) {
     ComputationGraph graph;
-    check(!row_group(graph.lower(root), {}), "a broadcast result is no row group");
+    check(!schedule_detail::row_group(graph.lower(root), {}), "a broadcast result is no row group");
   }
 
   {
@@ -2561,11 +2565,7 @@ static void row_fusion() {
       }
       return y;
     };
-    auto group_of = [](const KernelPlan &p) {
-      std::unordered_set<const IOp *> materialized;
-      for (const auto &stage : p.stages) materialized.insert(stage.value.get());
-      return row_group(p.root, materialized);
-    };
+    auto group_of = [](const KernelPlan &p) { return row_groups(p).back(); };
     auto stored = [](const KernelPlan &p) {
       return static_cast<size_t>(std::count_if(p.stages.begin(), p.stages.end(), [](const StagePlan &s) {
         return s.compute && s.compute->op == Op::REDUCE;
@@ -2593,9 +2593,7 @@ static void row_fusion() {
 
   auto wide = input({5, 256}), narrow_rows = input({5, 128});
   auto meeting = plan(nn::softmax(wide + sum(narrow_rows, {1}, true)), genType::CUDA, ScheduleMode::Default);
-  std::unordered_set<const IOp *> materialized;
-  for (const auto &stage : meeting.stages) materialized.insert(stage.value.get());
-  const auto group = row_group(meeting.root, materialized);
+  const auto group = row_groups(meeting).back();
   check(meeting.stages.size() == 2 && row_stages(meeting) == 1 && meeting.stages[0].compute &&
         meeting.stages[0].compute->op == Op::REDUCE &&
         meeting.stages[0].compute->src[0]->shape == std::vector<int>({5, 128}) && group &&

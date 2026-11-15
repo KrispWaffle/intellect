@@ -32,6 +32,18 @@ def check_coverage(all_tests, groups):
     return problems
 
 
+def selected_labels(groups):
+    labels = set()
+    for filters in groups.values():
+        pattern = filters[filters.index("-L") + 1]
+        labels.update(pattern.strip("^$()").split("|"))
+    return labels
+
+
+def check_labels(label_counts):
+    return [f"{label}: no tests registered" for label, count in sorted(label_counts.items()) if not count]
+
+
 def check_shards(shards, groups):
     counts = Counter(group for shard in shards for group in shard)
     problems = [f"{group}: in {counts[group]} shards (expected one)"
@@ -70,6 +82,8 @@ def main():
         for name, tests in groups.items():
             print(f"{name}: {len(tests)} tests")
         problems = check_coverage(all_tests, groups)
+        problems += check_labels({label: len(inventory(["-L", f"^{label}$"]))
+                                  for label in selected_labels(GROUPS)})
         problems += check_shards(SHARDS, GROUPS)
         if problems:
             parser.exit(1, "\n".join(problems) + "\n")

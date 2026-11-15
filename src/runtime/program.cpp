@@ -2,6 +2,7 @@
 #include "backends/cuda/program.hpp"
 #include "backends/webgpu/program.hpp"
 #include "runtime/jit_internal.hpp"
+#include "runtime/program_storage.hpp"
 #include "runtime/capture_hooks.hpp"
 #include "viz/trace.hpp"
 #include <algorithm>
@@ -16,7 +17,8 @@ namespace {
 
 struct NativeProgram {
   const ProgramPlan &plan;
-  std::vector<std::vector<float>> values;
+  ProgramStoragePlan storage_plan;
+  std::vector<std::vector<float>> slots;
   std::vector<bool> initialized;
   std::unique_ptr<jit_detail::ProgramModule> module;
   std::vector<std::vector<float *>> arguments;
@@ -41,10 +43,8 @@ struct NativeProgram {
           !used.insert(current).second || !used.insert(next).second)
         reject("state swaps require distinct, same-shape input/output pairs");
     }
-    for (const auto &value : plan.values) {
-      const auto count = static_cast<size_t>(checked_numel(value.shape));
-      values.emplace_back(borrowed && value.input ? 0 : count);
-    }
+    storage_plan = plan_program_storage(plan, this->swaps);
+    slots.resize(storage_plan.slot_bytes.size());
     std::vector<const GeneratedKernel *> kernels;
     kernels.reserve(plan.stages.size());
     arguments.resize(plan.stages.size());
@@ -65,11 +65,13 @@ struct NativeProgram {
     module = std::make_unique<jit_detail::ProgramModule>(kernels, options.native);
   }
 
+  size_t numel(ValueId id) const {
+    return static_cast<size_t>(checked_numel(plan.values[id].shape));
+  }
   void validate_upload(ValueId id, std::span<const float> data) const {
-    if (id >= values.size() || !plan.values[id].input)
+    if (id >= plan.values.size() || !plan.values[id].input)
       reject("upload requires an external input value");
-    if (data.size() != static_cast<size_t>(checked_numel(plan.values[id].shape)) ||
-        (!data.empty() && !data.data()))
+    if (data.size() != numel(id) || (!data.empty() && !data.data()))
       reject("upload size differs from value shape");
   }
   void upload(ValueId id, std::span<const float> data) {
@@ -77,32 +79,39 @@ struct NativeProgram {
     if (borrowed)
       reject("borrowed inputs are passed to run, not uploaded");
     validate_upload(id, data);
-    std::copy(data.begin(), data.end(), values[id].begin());
+    std::copy(data.begin(), data.end(), storage(id));
     initialized[id] = true;
   }
   void validate_download(ValueId id, std::span<float> data) const {
-    if (id < values.size() && borrowed && plan.values[id].input)
+    if (id < plan.values.size() && borrowed && plan.values[id].input)
       reject("borrowed inputs cannot be downloaded");
-    if (id >= values.size() || data.size() != values[id].size() ||
+    if (id >= plan.values.size() || data.size() != numel(id) ||
         (!data.empty() && !data.data()))
       reject("download size differs from value shape");
     if (!initialized[id])
       throw std::logic_error("program: cannot download an uninitialized value");
+    if (!storage_plan.readable[id])
+      throw std::logic_error("program: intermediate storage was recycled; request it as a result");
   }
   void download(ValueId id, std::span<float> data) const {
     validate_download(id, data);
-    std::copy(values[id].begin(), values[id].end(), data.begin());
+    const auto &slot = slots[storage_plan.value_slots[id]];
+    std::copy_n(slot.begin(), data.size(), data.begin());
   }
   float *storage(ValueId id) {
     if (borrowed_data[id] || (borrowed && plan.values[id].input))
       return borrowed_data[id];
-    return values[id].empty() ? nullptr : values[id].data();
+    const size_t index = storage_plan.value_slots[id];
+    auto &slot = slots[index];
+    if (slot.empty())
+      slot.resize(storage_plan.slot_bytes[index] / sizeof(float));
+    return slot.empty() ? nullptr : slot.data();
   }
   void run(std::span<const ProgramUpload> inputs, std::span<const ProgramDownload> results = {}) {
     ready = false;
     if (!borrowed)
       reject("only a program with borrowed inputs runs on caller spans");
-    for (ValueId id = 0; id < values.size(); ++id)
+    for (ValueId id = 0; id < plan.values.size(); ++id)
       if (plan.values[id].input) initialized[id] = false;
     for (const auto &input : inputs) {
       validate_upload(input.value, input.data);
@@ -112,9 +121,9 @@ struct NativeProgram {
     }
     for (size_t i = 0; i < results.size(); ++i) {
       const auto [id, data] = results[i];
-      if (id >= values.size() || plan.values[id].input)
+      if (id >= plan.values.size() || plan.values[id].input)
         reject("run results must be produced values");
-      if (data.size() != values[id].size() || (!data.empty() && !data.data()))
+      if (data.size() != numel(id) || (!data.empty() && !data.data()))
         reject("result size differs from value shape");
       for (size_t j = 0; j < i; ++j)
         if (results[j].value == id) reject("run results contain a duplicate value");
@@ -142,7 +151,7 @@ struct NativeProgram {
   }
   void execute() {
     ready = false;
-    for (ValueId id = 0; id < values.size(); ++id) {
+    for (ValueId id = 0; id < plan.values.size(); ++id) {
       if (plan.values[id].input && !initialized[id])
         throw std::logic_error("program: input was not uploaded");
       if (!plan.values[id].input)
@@ -169,12 +178,12 @@ struct NativeProgram {
         }
         if (viz::checking() && output != no_value && storage(output))
           viz::check_output(stage.kernel.viz_id,
-                            {storage(output), static_cast<size_t>(checked_numel(plan.values[output].shape))});
+                            {storage(output), numel(output)});
         initialized[output] = true;
       }
       ready = true;
     } catch (...) {
-      for (ValueId id = 0; id < values.size(); ++id)
+      for (ValueId id = 0; id < plan.values.size(); ++id)
         if (!plan.values[id].input)
           initialized[id] = false;
       throw;
@@ -184,7 +193,7 @@ struct NativeProgram {
     if (!ready)
       return;
     for (auto [current, next] : swaps) {
-      values[current].swap(values[next]);
+      slots[storage_plan.value_slots[current]].swap(slots[storage_plan.value_slots[next]]);
       const bool was_current = initialized[current];
       initialized[current] = initialized[next];
       initialized[next] = was_current;
@@ -205,7 +214,8 @@ GenerateOptions generate_options(const CompileOptions &options) {
     if (cuda.context || cuda.reuse_device_buffers != defaults.reuse_device_buffers ||
         cuda.reuse_scratch != defaults.reuse_scratch ||
         cuda.tune.enabled != defaults.tune.enabled ||
-        cuda.tune.budget != defaults.tune.budget || cuda.graphs || cuda.stage_timing)
+        cuda.tune.budget != defaults.tune.budget || cuda.graphs || cuda.stage_timing ||
+        !cuda.compile_cache_directory.empty())
       reject("CUDA options require a CUDA device");
   }
   if (device.kind() != Device::Kind::CPU) {
@@ -273,6 +283,7 @@ ProgramExecutor::ProgramExecutor(ProgramPlan plan, const CompileOptions &options
     cuda.tune = options.cuda.tune;
     cuda.graphs = options.cuda.graphs;
     cuda.stage_timing = options.cuda.stage_timing;
+    cuda.compile_cache_directory = options.cuda.compile_cache_directory;
     impl->lane = "CUDA device " + std::to_string(cuda.device);
     viz::Span span("compile", impl->viz_id, impl->lane);
     impl->cuda = std::make_unique<cuda_detail::ProgramExecutor>(

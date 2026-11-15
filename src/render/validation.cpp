@@ -375,7 +375,6 @@ public:
 private:
   const Linearizer &lin;
   KernelInfo info;
-  bool legacy = false;
   bool globals_done = false;
   std::unordered_map<const IOp *, const IOp *> scope;
   std::unordered_map<const IOp *, Range> ranges;
@@ -412,14 +411,11 @@ void Verifier::finish_globals() {
   size_t n = info.num_globals;
   if (n == 0)
     fail("kernel has no DEFINE_GLOBAL for its output buffer");
-  legacy = lin.buffer_specs.empty();
   info.roles.assign(n, BufferRole::Input);
   info.roles.back() = BufferRole::Output;
   info.capacity.assign(n, 0);
   covered.assign(n, 0);
   complete.assign(n, false);
-  if (legacy)
-    return;
   if (lin.buffer_specs.size() != n)
     fail("buffer_specs describes " + std::to_string(lin.buffer_specs.size()) +
          " buffers but the kernel defines " + std::to_string(n));
@@ -528,15 +524,7 @@ void Verifier::check_loop(const IOp &u) {
   if (start < 0 || start > end)
     fail(where(u) + " start " + std::to_string(start) +
          " must lie in [0, " + std::to_string(end) + "]");
-  if (legacy && (stages > 0 || !loops.empty()))
-    fail(where(u) + ": IR without buffer_specs supports only a single "
-         "non-nested loop");
   if (loops.empty()) {
-    if (legacy) {
-      if (start != 0)
-        fail(where(u) + " must start at 0");
-      info.capacity.assign(info.num_globals, static_cast<size_t>(end));
-    }
     stages++;
     stage_dest = -1;
     stage_stores.clear();
@@ -555,13 +543,10 @@ void Verifier::check_endloop(const IOp &u) {
   expect_dtype(u, Dtype::FLOAT);
   if (loops.empty())
     fail(where(u) + " has no matching LOOP");
-  if (!(legacy && u.src.empty())) {
-    expect_arity(u, 1);
-    if (u.src[0].get() != loops.back())
-      fail(where(u) + " names %" + std::to_string(u.src[0]->id) +
-           " but the innermost open loop is %" +
-           std::to_string(loops.back()->id));
-  }
+  expect_arity(u, 1);
+  if (u.src[0].get() != loops.back())
+    fail(where(u) + " names %" + std::to_string(u.src[0]->id) +
+         " but the innermost open loop is %" + std::to_string(loops.back()->id));
   if (loops.size() == 1) {
     if (stage_stores.empty())
       fail(where(*loops.back()) + " stage has no STORE");
@@ -659,9 +644,6 @@ void Verifier::check_access(const IOp &u) {
   const IOp &index = *u.src[1];
   if (!is_int_value(index))
     fail(where(u) + " index must be an int value, got " + where(index));
-  if (legacy && (loops.empty() || &index != loops.back()))
-    fail(where(u) + " index must be the enclosing LOOP; loopless or "
-         "constant indices are not supported without buffer_specs");
   if (slice_written && b == stage_dest) {
     if (!load)
       expect_float(u, *u.src[2]);
