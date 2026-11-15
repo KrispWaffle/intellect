@@ -353,9 +353,20 @@ calls. CUDA calls include synchronous transfers. Repeated-output checks do
 not provide an independent numerical reference for a user-supplied kernel.
 Use the existing benchmark targets for controlled performance comparisons.
 
-The CLI force-includes a capture bootstrap and `cli/kernel_entry.hpp`, so an
-incompatible hook signature fails to compile. It reads the compiled object's symbol
-table to select the program or kernel path. A file defining both uses `main()`.
+The CLI compiles a file the way the compiler would on its own, so a macro
+defined before the first `#include`, such as `_GLIBCXX_DEBUG` or
+`_USE_MATH_DEFINES`, takes effect. The CLI adds two pieces around the file:
+
+- **Before the file**, it adds a capture bootstrap that includes no header.
+  Capture therefore starts before the file's own static objects.
+- **After the file**, it adds a check that an `intellect_kernel` with the wrong
+  signature fails to compile. The check reads no standard header that the file
+  did not already read.
+
+The CLI declares nothing for the file. A file that uses `TensorPtr` includes
+`cli/kernel_entry.hpp` or declares the alias itself. The CLI reads the compiled
+object's symbol table to select the program or kernel path. A file defining
+both uses `main()`.
 
 `--device cpu`, `--device cuda`, and `--device cuda:N` select execution.
 CUDA selects CUDA source generation as well. `emit --device cuda` works without
