@@ -1059,7 +1059,7 @@ protected:
   void on_prepare() override {
     next_microsteps = microsteps + 1 < accumulation ? microsteps + 1 : 0;
     next_updates = updating() ? updates + 1 : updates;
-    *apply_value = updating() ? 1.0f : 0.0f;
+    apply->values()[0] = updating() ? 1.0f : 0.0f;
   }
   void on_commit() noexcept override {
     microsteps = next_microsteps;
@@ -1077,7 +1077,6 @@ protected:
 private:
   std::vector<TensorPtr> learning_rates;
   std::vector<size_t> group_of;
-  float *apply_value = apply->values().data();
   int next_microsteps = 0, checkpoint_microsteps = 0;
   std::int64_t next_updates = 0, checkpoint_updates = 0;
 };
@@ -1343,8 +1342,6 @@ float TrainStep::operator()() {
   for (const auto &array : resampled)
     array->resample(array->values());
   check();
-  for (const auto &array : reads)
-    ++array.tensor->version;
   std::vector<std::span<float>> destinations;
   for (const auto &array : targets)
     destinations.push_back(array.tensor->values());
@@ -1670,7 +1667,6 @@ struct Adam::State : detail::BuiltinState {
   float b1, b2;
   TensorPtr correction1 = scalar_array(1.0f), correction2 = scalar_array(1.0f);
   std::vector<TensorPtr> m, v;
-  float *c1 = correction1->values().data(), *c2 = correction2->values().data();
 
   State(const Groups &groups, std::vector<float> lr, const std::vector<TensorPtr> &parameters,
         float b1, float b2)
@@ -1686,8 +1682,8 @@ struct Adam::State : detail::BuiltinState {
     return inputs;
   }
   void correct(std::int64_t t) noexcept {
-    *c1 = bias_correction(b1, t);
-    *c2 = bias_correction(b2, t);
+    correction1->values()[0] = bias_correction(b1, t);
+    correction2->values()[0] = bias_correction(b2, t);
   }
   void on_prepare() override {
     BuiltinState::on_prepare();
