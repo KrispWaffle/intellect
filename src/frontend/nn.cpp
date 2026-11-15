@@ -200,8 +200,6 @@ Fans fans(const char *op, const std::vector<int> &shape) {
     throw std::invalid_argument(std::string(op) + ": shape needs at least two dimensions, not " +
                                 shape_to_str(shape));
   checked_numel(shape);
-  if (shape.size() == 2)
-    return {double(shape[0]), double(shape[1])};
   double kernel = 1;
   for (size_t d = 2; d < shape.size(); d++)
     kernel *= shape[d];

@@ -639,10 +639,11 @@ Kernel::compile(dw, Device::cpu()).run(); // 2 * w * x^2 = {1, 4}
   library whose double `log` or `cos` rounds differently can change a value's
   last float32 bit. `normal` rejects a negative or NaN `std`.
   The `kaiming_*` and `xavier_*` initializers are `torch.nn.init`'s, with a
-  leaky_relu slope `a` and a `gain`. They read a rank-2 shape as `[in, out]`,
-  as `W` in `x @ W`, and a higher rank as a convolution weight
-  `[out, in / groups, kernel...]`, whose fans are those channels times the
-  kernel's element count, as PyTorch computes them. A shape of rank 0 or 1
+  leaky_relu slope `a` and a `gain`. They read a rank-2 shape as `[out, in]`,
+  the layout of `nn::Linear`'s weight, and a higher rank as a convolution
+  weight `[out, in / groups, kernel...]`, whose fans are those channels times
+  the kernel's element count, as PyTorch computes them. For `x @ W`, create
+  `[out, in]` and multiply by `transpose(W)`. A shape of rank 0 or 1
   throws, as does a zero `fan_in` for `kaiming_*` or zero fans for `xavier_*`.
 - `parameter_count(parameters)` adds the element counts of the distinct
   tensors in `parameters`, such as `module.parameters()`.
@@ -823,11 +824,11 @@ the loss from before the update. Each call reads the current input values, so
 you feed a batch by writing into its tensor's `values()` between steps:
 
 ```cpp
-auto l1 = nn::kaiming_uniform({784, 128});
-auto l2 = nn::kaiming_uniform({128, 10});
+auto l1 = nn::kaiming_uniform({128, 784});
+auto l2 = nn::kaiming_uniform({10, 128});
 auto x = zeros({128, 1, 28, 28});
 auto y = zeros({128});
-auto logits = matmul(relu(matmul(flatten(x, 1), l1)), l2);
+auto logits = matmul(relu(matmul(flatten(x, 1), transpose(l1))), transpose(l2));
 
 nn::Adam optim({l1, l2}, 0.001f);
 auto step = optim.compile(nn::sparse_categorical_crossentropy(logits, y));

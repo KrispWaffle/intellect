@@ -34,21 +34,21 @@ Spiral make_spiral(std::mt19937 &rng) {
 }
 
 struct SoftmaxRegression {
-  TensorPtr w = nn::kaiming_uniform({2, classes});
+  TensorPtr w = nn::kaiming_uniform({classes, 2});
   TensorPtr b = zeros({classes});
 
-  TensorPtr operator()(const TensorPtr &x) const { return matmul(x, w) + b; }
+  TensorPtr operator()(const TensorPtr &x) const { return matmul(x, transpose(w)) + b; }
   std::vector<TensorPtr> parameters() const { return {w, b}; }
 };
 
 struct MLP {
-  TensorPtr l1 = nn::kaiming_uniform({2, hidden});
+  TensorPtr l1 = nn::kaiming_uniform({hidden, 2});
   TensorPtr b1 = zeros({hidden});
-  TensorPtr l2 = nn::kaiming_uniform({hidden, classes});
+  TensorPtr l2 = nn::kaiming_uniform({classes, hidden});
   TensorPtr b2 = zeros({classes});
 
   TensorPtr operator()(const TensorPtr &x) const {
-    return matmul(relu(matmul(x, l1) + b1), l2) + b2;
+    return matmul(relu(matmul(x, transpose(l1)) + b1), transpose(l2)) + b2;
   }
   std::vector<TensorPtr> parameters() const { return {l1, b1, l2, b2}; }
 };

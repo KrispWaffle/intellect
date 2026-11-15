@@ -93,7 +93,7 @@
     - Global-norm gradient clipping, gradient accumulation, per-parameter-group learning rates
 16. [x] Initialization, data and utilities (board #14)
     - [x] randn (already shipped), xavier_uniform/xavier_normal, kaiming_normal
-    - [x] Rank-2 shapes stay [in, out]; rank 3+ is a conv weight [out, in / groups, kernel...] with PyTorch's fans. MultiheadAttention's in_proj_weight now uses xavier_uniform with the same draws
+    - [x] Rank-2 shapes are [out, in] as in nn::Linear (#105); rank 3+ is a conv weight [out, in / groups, kernel...] with PyTorch's fans. MultiheadAttention's in_proj_weight now uses xavier_uniform with the same draws
     - [x] nn::Generator: seeded mt19937_64 streams; every random function takes one, default_generator() is what manual_seed reseeds, and each call locks its generator once
     - [x] nn::Batches copies dataset rows into fixed batch inputs, shuffling each epoch (drop_last); mnist and transformer use it
     - [x] nn::gradcheck (the test helpers now call it) and nn::parameter_count

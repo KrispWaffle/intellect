@@ -58,9 +58,9 @@ TensorPtr rand(std::vector<int> shape, Generator &generator = default_generator(
 TensorPtr normal(std::vector<int> shape, float mean = 0.0f, float std = 1.0f,
                  Generator &generator = default_generator());
 TensorPtr randn(std::vector<int> shape, Generator &generator = default_generator());
-// torch.nn.init's initializers. A rank-2 shape is [in, out], as W in x @ W.
-// A higher rank is a convolution weight [out, in / groups, kernel...], whose
-// fans are those channels times the kernel's element count. Other ranks throw.
+// torch.nn.init's initializers. The shape is a weight [out, in] as in
+// nn::Linear, or a convolution weight [out, in / groups, kernel...] whose fans
+// are those channels times the kernel's element count. Other ranks throw.
 // kaiming_* take a leaky_relu negative slope a and need fan_in > 0.
 TensorPtr kaiming_uniform(std::vector<int> shape, float a = 0.01f,
                           Generator &generator = default_generator());

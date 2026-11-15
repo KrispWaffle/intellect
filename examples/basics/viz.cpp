@@ -47,9 +47,9 @@ int main(int argc, char **argv) {
       nn::manual_seed(0);
       auto x = nn::rand({16, 8});
       auto y = tensor({16}, {0, 1, 2, 0, 1, 2, 0, 1, 2, 0, 1, 2, 0, 1, 2, 0});
-      auto l1 = nn::kaiming_uniform({8, 16});
-      auto l2 = nn::kaiming_uniform({16, 3});
-      auto logits = matmul(relu(matmul(x, l1)), l2);
+      auto l1 = nn::kaiming_uniform({16, 8});
+      auto l2 = nn::kaiming_uniform({3, 16});
+      auto logits = matmul(relu(matmul(x, transpose(l1))), transpose(l2));
       nn::Adam optim({l1, l2}, 0.01f);
       auto step = optim.compile(nn::sparse_categorical_crossentropy(logits, y), device);
       float first = step(), last = first;

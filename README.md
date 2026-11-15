@@ -257,11 +257,11 @@ PyTorch's arguments, output sizes and max-pool tie rule; see
 compiled plan on later calls, like `jax.jit` or tinygrad's `TinyJit`:
 
 ```cpp
-auto w = nn::kaiming_uniform({16, 4});
+auto w = nn::kaiming_uniform({4, 16});
 FunctionOptions options{Device::cuda(0)};
 options.compile.cuda.graphs = true; // replay each call's launches as one CUDA graph
 auto forward = jit([&](const TensorList &in) -> TensorList {
-    return {nn::log_softmax(matmul(in.at(0), w))};
+    return {nn::log_softmax(matmul(in.at(0), transpose(w)))};
 }, options);
 
 auto probs = forward({nn::rand({8, 16})}); // traces and compiles

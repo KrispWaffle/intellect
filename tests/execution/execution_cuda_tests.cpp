@@ -601,11 +601,11 @@ static void function_graphs() {
         "each specialization owns its graph");
   caller.preserved("function graphs");
 
-  auto wr = nn::kaiming_uniform({16, 4});
+  auto wr = nn::kaiming_uniform({4, 16});
   FunctionOptions options{Device::cuda(0)};
   options.compile.cuda.graphs = true;
   auto forward = jit([&](const TensorList &in) -> TensorList {
-    return {nn::log_softmax(matmul(in.at(0), wr))};
+    return {nn::log_softmax(matmul(in.at(0), transpose(wr)))};
   }, options);
   auto probs = forward({nn::rand({8, 16})});
   probs = forward({nn::rand({8, 16})});
