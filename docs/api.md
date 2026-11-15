@@ -1061,7 +1061,9 @@ dtype; convert such tensors with `.float()` before saving. Neither function
 holds the file in memory: `save` writes each tensor from its own storage and
 `load` reads each into its new storage. `save` writes a temporary file beside
 `path` and renames it over `path` once it is complete, so a save that fails
-leaves the previous file whole. `load` also rejects a name repeated in the header or
+leaves the previous file whole. Except on Windows, it flushes the temporary
+file to disk (`fsync`) before the rename, so a crash cannot leave `path`
+naming a partly written file. `load` also rejects a name repeated in the header or
 in any object inside it, such as two `dtype` keys in one tensor's entry, data
 offsets that overlap, leave a hole, disagree with the shape or run past the end
 of the file, a header length past the end of the file or past 100,000,000
