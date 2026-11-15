@@ -1470,6 +1470,21 @@ sweep has no K below 4. `cpu_matmul_rule.py` and its output, with every
 changed shape and its times, are in
 [benchmarks/2026-11-13-default-recipe](https://github.com/KrispWaffle/intellect/tree/main/benchmarks/2026-11-13-default-recipe).
 
+Card #95 timed the same 220 shapes per backend on an Intel Core i7-12700,
+one thread, GCC 13.3.0 and clang 18.1.3, three passes. The rule still picks
+the faster of scalar and lanes on more shapes than the tables, 63 slower
+picks against 99 on C and 34 against 60 on LLVM, but 27 of the C shapes it
+changed and 10 of the LLVM ones ran slower than under the tables, LLVM's by
+at most 5% and C's by up to 1.35. Every such C shape has lanes equal to N,
+16 or 32, and there the two machines disagree by their compilers: GCC 13.3
+ran a group of lanes that spans the whole row 5 to 8 times slower than half
+as many lanes (0.0107 against 0.0014 ms on 32x32x32), where its code for the
+row's constant column offset spills the accumulators, while GCC 15.2 ran the
+same source fastest, half the lanes costing a median 1.19 times. A plan
+cannot depend on the compiler that will run it, so `Default` keeps the rule.
+The times and scores are in
+[benchmarks/2026-11-14-cpu-matmul-lanes](https://github.com/KrispWaffle/intellect/tree/main/benchmarks/2026-11-14-cpu-matmul-lanes).
+
 ### Lanes against the block kernels
 
 The lane counts come from a sweep that timed the two handwritten kernels
