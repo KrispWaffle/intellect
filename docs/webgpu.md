@@ -16,7 +16,9 @@ intellect is built against the `webgpu.h` of one Dawn release
 (`src/backends/webgpu/dawn/webgpu.h`), which `webgpu_dawn_release` names and
 `intellect doctor` prints, and loads a library built from that release. Dawn's
 C interface changes between releases, so a library from another release can
-fail to load or misbehave.
+fail to load or misbehave. `scripts/fetch_dawn.py` writes `dawn-release.json`
+beside the library it unpacks, and intellect refuses a library whose
+`dawn-release.json` names another release.
 
 `scripts/fetch_dawn.py` downloads that library, prebuilt from the release by
 [dawn-prebuilt](https://github.com/KrispWaffle/dawn-prebuilt), and checks its
@@ -253,7 +255,9 @@ into a folder:
 
 `runtime_inputs` names the inputs a page sets on each run, such as token ids.
 Every other input is stored as float16 unless a finite value would overflow
-float16 or an integer value would change; those inputs stay float32. An input
+float16, an integer value would change, or a value would round by more than
+2^-11 of the input's largest magnitude, as an epsilon of `1e-8` alone would
+round to 0; those inputs stay float32. An input
 whose values are all +0 is not stored, since a new WebGPU buffer starts
 zeroed. The runtime widens float16 back to float32 when it loads.
 
@@ -284,7 +288,9 @@ arguments. Exporting does not need Dawn or a GPU.
 
 In a page, `loadKernel(name)` from `intellect-webgpu.js` fetches the two
 files, requests a device with the adapter's largest limits, and returns an
-object whose `run({input: Float32Array})` resolves to the output:
+object whose `run({input: Float32Array})` resolves to the output. Each array
+holds exactly its input's element count; `run()` rejects one of another
+length:
 
 ```js
 import { loadKernel } from './intellect-webgpu.js';
@@ -449,8 +455,13 @@ reason, and still runs it to check that every output is written.
   Stable Diffusion's self-attention at 64x64 writes [2, 8, 4096, 4096].
 - An output block needs lane counts that divide its axes, so a matmul or
   convolution whose blocked axes are odd keeps one invocation per output.
-- A stage may bind at most the adapter's `maxStorageBuffersPerShaderStage`
-  buffers, and each buffer may hold at most its `maxStorageBufferBindingSize`
-  bytes. Compiling checks both.
+- A stage binds at most 8 storage buffers, the number WebGPU guarantees, so
+  an exported kernel runs on every adapter. A stage that would read more than
+  7 stores part of its value as a stage of its own, the part that reads the
+  most buffers that still fit, and gives up a fused epilogue first: a
+  `concat` of 12 tensors runs as two stages.
+- Each buffer may hold at most the adapter's `maxStorageBufferBindingSize`
+  bytes. Compiling checks it, and the adapter's
+  `maxStorageBuffersPerShaderStage` for a plan edited past 8 buffers.
 - A stage's workgroup count must fit in two dimensions of
   `maxComputeWorkgroupsPerDimension`.

@@ -359,21 +359,22 @@ void pool_plans() {
   auto x = full({2, 3, 16, 16}, 0.5f);
   for (int k : {3, 7}) {
     auto max = nn::max_pool2d(x, k, 1, k / 2), avg = nn::avg_pool2d(x, k, 1, k / 2);
-    const std::tuple<const char *, TensorPtr, size_t> roots[] = {
-        {"max_pool2d", max, 2},
-        {"avg_pool2d", avg, 2},
-        {"max_pool2d backward", gradients(sum(max * max), {x})[0], size_t(k * k + 4)},
-        {"avg_pool2d backward", gradients(sum(avg * avg), {x})[0], size_t(k + 3)},
-        {"max_pool2d backward without y", gradients(sum(max), {x})[0], 3}};
+    const std::tuple<const char *, TensorPtr, size_t, size_t> roots[] = {
+        {"max_pool2d", max, 2, 2},
+        {"avg_pool2d", avg, 2, 2},
+        {"max_pool2d backward", gradients(sum(max * max), {x})[0], size_t(k * k + 4), k == 3 ? 15u : 71u},
+        {"avg_pool2d backward", gradients(sum(avg * avg), {x})[0], size_t(k + 3), size_t(k + 3)},
+        {"max_pool2d backward without y", gradients(sum(max), {x})[0], 3, 3}};
     for (auto backend : {genType::C, genType::LLVM, genType::ASM, genType::CUDA, genType::WGSL})
       for (auto mode : {ScheduleMode::Baseline, ScheduleMode::Default})
-        for (const auto &[name, root, stages] : roots) {
+        for (const auto &[name, root, stages, wgsl_stages] : roots) {
           GenerateOptions options{backend};
           options.schedule = mode;
           const std::string tag = std::string(name) + " " + std::to_string(k) + "x" + std::to_string(k) +
                                   ", backend " + std::to_string(static_cast<int>(backend)) +
                                   ", schedule " + std::to_string(static_cast<int>(mode));
-          check(generate(root, options).plan.stages.size() == stages, tag + " stage count");
+          check(generate(root, options).plan.stages.size() == (backend == genType::WGSL ? wgsl_stages : stages),
+                tag + " stage count");
         }
   }
 }

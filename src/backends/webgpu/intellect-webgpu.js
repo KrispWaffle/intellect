@@ -41,18 +41,25 @@ export async function fetchFile(url) {
   return response;
 }
 
+// Content-Length counts the bytes sent, which a compressing server makes
+// fewer than the file's, so the array grows when the file is longer.
 async function download(url, onProgress) {
   const response = await fetchFile(url);
   const total = Number(response.headers.get('Content-Length')) || 0;
   if (!response.body || !total) return new Uint8Array(await response.arrayBuffer());
-  const bytes = new Uint8Array(total);
+  let bytes = new Uint8Array(total);
   const reader = response.body.getReader();
   for (let received = 0; ;) {
     const { done, value } = await reader.read();
-    if (done) return bytes;
+    if (done) return bytes.subarray(0, received);
+    if (received + value.length > bytes.length) {
+      const grown = new Uint8Array(Math.max(2 * bytes.length, received + value.length));
+      grown.set(bytes.subarray(0, received));
+      bytes = grown;
+    }
     bytes.set(value, received);
     received += value.length;
-    onProgress?.(received, total);
+    onProgress?.(received, Math.max(total, received));
   }
 }
 
@@ -102,7 +109,7 @@ export async function loadMeta(name, base = location.href) {
 // offsets, so the pool holds the largest kernel's scratch instead of the sum.
 // Kernels that share it must not run at the same time; a page that awaits
 // each run() before the next is fine. Pass the result as loadKernel's
-// scratch option.
+// scratch option, with the same meta object.
 export function createScratch(device, metas) {
   const capacity = Math.min(device.limits.maxBufferSize, 2 ** 31);
   const align = device.limits.minStorageBufferOffsetAlignment;
@@ -118,7 +125,7 @@ export function createScratch(device, metas) {
       layout.set(i, { bin, offset, size: bytes });
     }
     used.forEach((u, bin) => { sizes[bin] = Math.max(sizes[bin] ?? 0, u); });
-    layouts.set(meta.kernel, layout);
+    layouts.set(meta, layout);
   }
   const bins = sizes.map((size) => device.createBuffer({ size, usage: GPUBufferUsage.STORAGE }));
   return { bins, layouts };
@@ -130,6 +137,8 @@ export function createScratch(device, metas) {
 export async function loadKernel(name, { device, meta, scratch, base = location.href, onProgress } = {}) {
   const url = (suffix) => new URL(name + suffix, base).href;
   meta ??= await loadMeta(name, base);
+  const shared = scratch?.layouts.get(meta);
+  if (scratch && !shared) throw new Error(`createScratch() was not given the meta that ${name} loads with.`);
   device ??= await requestDevice([meta]);
   const weights = readSafetensors(await download(url('.safetensors'), onProgress));
 
@@ -137,7 +146,6 @@ export async function loadKernel(name, { device, meta, scratch, base = location.
   device.pushErrorScope('out-of-memory');
   const copied = GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_SRC | GPUBufferUsage.COPY_DST;
   const usage = { input: copied, output: copied, state: copied, scratch: GPUBufferUsage.STORAGE };
-  const shared = scratch?.layouts.get(meta.kernel);
   const bindings = meta.buffers.map((b, i) => {
     const slot = shared?.get(i);
     return slot ? { buffer: scratch.bins[slot.bin], offset: slot.offset, size: slot.size }
@@ -194,14 +202,18 @@ export async function loadKernel(name, { device, meta, scratch, base = location.
     // values: input name -> Float32Array of that input's element count.
     // Resolves to the output; a program's state then holds its new values.
     async run(values) {
-      device.pushErrorScope('validation');
-      device.pushErrorScope('out-of-memory');
-      device.pushErrorScope('internal');
       for (const [input, array] of Object.entries(values)) {
         const spec = meta.inputs[input];
         if (!spec) throw new Error(`${name} has no input named ${input}`);
-        device.queue.writeBuffer(buffers[spec.buffer], 0, array);
+        const length = spec.shape.reduce((a, b) => a * b, 1);
+        if (array.length !== length)
+          throw new Error(`${name} input ${input} has shape [${spec.shape}], ${length} values, but got ${array.length}`);
       }
+      device.pushErrorScope('validation');
+      device.pushErrorScope('out-of-memory');
+      device.pushErrorScope('internal');
+      for (const [input, array] of Object.entries(values))
+        device.queue.writeBuffer(buffers[meta.inputs[input].buffer], 0, array);
       const encoder = device.createCommandEncoder();
       const pass = encoder.beginComputePass();
       for (const stage of stages) {

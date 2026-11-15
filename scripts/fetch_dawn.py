@@ -66,7 +66,12 @@ def main():
         if digest != sha256:
             sys.exit(f"fetch_dawn: {archive_name} has SHA-256 {digest}, expected {sha256}")
         with tarfile.open(archive) as tar:
-            tar.extractall(output, filter="data")
+            # Extraction filters arrived in Python 3.12 and in some 3.9 to 3.11
+            # patch releases. The checked SHA-256 already vouches for the archive.
+            if hasattr(tarfile, "data_filter"):
+                tar.extractall(output, filter="data")
+            else:
+                tar.extractall(output)
     (output / "dawn-release.json").write_text(
         json.dumps({"release": RELEASE, "commit": COMMIT, "archive": url, "archive_sha256": sha256},
                    indent=2) + "\n", encoding="utf-8")
