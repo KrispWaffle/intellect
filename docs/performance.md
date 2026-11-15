@@ -27,7 +27,11 @@ schedule policy. Host CUDA calls upload the inputs whose bytes changed and
 download their output on every run. The explicit synchronous resident API does
 not change that host behavior.
 
-FMA and Tensor Cores are outside this work. `Default` picks matmul tiles of
+Tensor Cores are outside this work, and no mode enables FMA. Measured on
+`Default`'s plans, FMA made CUDA matmuls at most 6.5% faster and no C or LLVM
+kernel more than 3.6% faster
+([benchmarks/2026-11-15-fma](https://github.com/KrispWaffle/intellect/tree/main/benchmarks/2026-11-15-fma)).
+`Default` picks matmul tiles of
 16x16 and 64x64 outputs and no reduction tile; other tiles are explicit plans
 or [seeds of the search](#moves). Reassociated reductions exist only as CUDA
 tree sum/mean stages, the sums of CUDA row groups, CPU split sums and WebGPU

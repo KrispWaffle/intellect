@@ -1,0 +1,6 @@
+cuda-pass1: exit 0 rows 12 load 1.31 2.47 2.87
+cuda-pass2: exit 0 rows 12 load 1.20 1.79 2.44
+cpu16-pass1: exit 0 rows 21 load 1.35 1.68 2.29
+cpu1-pass1: exit 0 rows 21 load 1.44 1.58 2.17
+cpu16-pass2: exit 0 rows 21 load 2.37 1.82 2.24
+cpu1-pass2: exit 0 rows 21 load 1.92 1.77 2.21
