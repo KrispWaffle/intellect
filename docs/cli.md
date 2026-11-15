@@ -151,7 +151,7 @@ Nonzero exit codes pass through without publishing partial results.
 terminal. Program output has a separate label on stderr. Redirecting or piping
 stdout produces CSV, without headings or explanatory text.
 Choose explicitly with `--format table`, `--format csv`, or `--format auto`
-before the target. Named benchmark tasks retain their own output options.
+before the target.
 
 ```sh
 intellect inspect simple.cpp

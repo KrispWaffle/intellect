@@ -14,6 +14,3 @@ driver.cpp
 /.enma/
 __pycache__/
 /examples/webgpu/out/
-/tools/*
-!/tools/run_cuda_test.py
-!/tools/expect_output.py

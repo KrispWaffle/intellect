@@ -692,7 +692,9 @@ The full capture includes 18 CPU samples and 1,980 checked CUDA samples across
 checks and artifact validation. Source files `src/cuda_jit.cpp` and
 `src/schedule.hpp` changed during the capture; executable hashes did not.
 These numbers describe the recorded binaries built before those edits, not
-the latest working tree. See the manifest for hashes and commands.
+the latest working tree. The capture also predates the schedules `Default`
+gives matmuls today ([the default recipe](performance.md#the-default-recipe)),
+so it does not measure them. See the manifest for hashes and commands.
 
 ## JIT benchmark
 

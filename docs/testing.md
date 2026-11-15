@@ -26,6 +26,7 @@ ctest --preset debug -R '^deep\.'            # by name
 | `tests/schedule/` | Kernel plans, forced CPU blocks and lanes, numeric cases under the default schedule, schedule candidates and search | `schedule.*` |
 | `tests/execution/` | The device-first `Kernel` API and the CLI on top of it | `execution`, `execution.cli`, `execution.cuda` |
 | `tests/cuda/` | CUDA source, metadata and tuning keys; NVRTC; GPU hardware | `cuda.*` |
+| `tests/webgpu/` | WGSL source, browser export and `intellect export`; Dawn hardware runs | `webgpu.*` |
 | `tests/tools/` | `tools/` scripts, and the policy check of the suite itself | `tools.*` |
 | `tests/examples/` | The programs in `examples/`, run through the CLI, the benchmark workers, and the benchmark artifact validator | `example.*` |
 
@@ -79,7 +80,7 @@ Linux point `XDG_CACHE_HOME` at an absolute directory of its own.
 ## Labels and selection
 
 Every test has a *suite* label naming the area that owns it (`codegen`, `jit`,
-`nn`, `viz`, `schedule`, `execution`, `cuda`, `tools`, `examples`). Tests that
+`nn`, `viz`, `schedule`, `execution`, `cuda`, `webgpu`, `tools`, `examples`). Tests that
 cross areas carry the other area's label too: `execution.cuda` is labeled
 `execution` and `cuda`, and `nn` is also labeled `jit`. The other labels
 describe what a test needs or does:
@@ -91,7 +92,7 @@ describe what a test needs or does:
 | `fuzz` | Bounded graph generation with reproducible seeds and numerical comparisons |
 | `backend`, `c`, `asm`, `asm-windows`, `asm-sysv`, `llvm` | Generated code compiled and run by a native compiler |
 | `cli` | Runs the `intellect` executable |
-| `source` | CUDA source and metadata checks that need no CUDA toolkit |
+| `source` | CUDA and WebGPU source and metadata checks that need no CUDA toolkit or Dawn |
 | `compile` | NVRTC compilation without a GPU |
 | `hardware` | Needs a GPU and takes one or both of its two CTest slots |
 | `residency`, `tuning` | CUDA residency and tuning subsets |
@@ -241,10 +242,12 @@ that the helpers reject bad registrations and set the documented properties.
   benchmark validator counts CUDA corpus coverage against that list. This also
   generates the numeric test inputs as a CTest setup fixture.
 - `deep.array_chain`, `deep.scalar_chain`, `deep.shared_dag`,
-  `deep.tensor_teardown`, `deep.iop_teardown`: isolated processes with
-  300-second timeouts. Generation cases use 20000-step graphs, emit all three
-  backends and interpret the linearized IR to check every output. Teardown
-  cases destroy 200000-step graphs. A crash fails its individual test.
+  `deep.remap_chain`, `deep.shared_remap`, `deep.tensor_teardown`,
+  `deep.iop_teardown`: isolated processes with 300-second timeouts. Generation
+  cases emit all three backends and interpret the linearized IR to check every
+  output. They use 20000-step graphs, except `shared_remap`, whose 2000 steps
+  each add the previous step to its transpose. Teardown cases destroy
+  200000-step graphs. A crash fails its individual test.
 - `c`, `asm-windows`, `asm-sysv`, `llvm`: numeric cases, each generated
   with and without optimization. Each group compiles its kernels at `-O2` and
   links them with the generated C driver, compiled at `-O0` because it only

@@ -1,7 +1,8 @@
 # Working on intellect
 
-intellect is a C++20 tensor compiler with native execution, optional CUDA,
-reverse-mode gradients, and C, LLVM IR, x86-64 assembly, and CUDA source generation.
+intellect is a C++20 tensor compiler with native execution, optional CUDA and
+WebGPU, reverse-mode gradients, and C, LLVM IR, x86-64 assembly, CUDA, and WGSL
+source generation.
 
 ## Engineering defaults
 
@@ -50,7 +51,8 @@ developer's explicit instructions and preferences take precedence over them.
   the moves a schedule search may take from a schedule (`moves`),
   linearization, and source generation (`kernel`).
 - `src/render/`: C, LLVM IR, and assembly renderers; `src/backends/cuda/`:
-  CUDA rendering, runtime, device memory, and tuning.
+  CUDA rendering, runtime, device memory, and tuning; `src/backends/webgpu/`:
+  WGSL rendering, the Dawn runtime, and browser export.
 - `src/runtime/`: native JIT, device-first execution, traced function replay,
   multi-output program execution, and the measured schedule search
   (`schedule_search`).
@@ -87,9 +89,9 @@ ctest --preset debug --parallel 4
 - Run the full suite once per pull request, on its final head. Don't run it for
   a baseline on main, for each commit, or again after a rebase or review fix
   that the affected labels cover. In a stack, run it on the top branch only.
-- Run `hardware` tests only when the change touches a CUDA path, and in the
-  final full run. Run one GPU job at a time on a machine: the GPU lock holds
-  within one `ctest` run, so two worktrees running these tests at once slow
+- Run `hardware` tests only when the change touches a CUDA or WebGPU path, and
+  in the final full run. Run one GPU job at a time on a machine: the GPU lock
+  holds within one `ctest` run, so two worktrees running these tests at once slow
   each other and can hit the test timeouts.
 - Benchmark only while nothing else is building, testing, or using the GPU on
   the machine, and fix the number of rounds before starting. If the machine
@@ -115,8 +117,9 @@ ctest --preset debug --parallel 4
   Consult [docs/api.md](docs/api.md) before changing bindings or ownership.
 - Preserve documented empty-tensor behavior.
 - Source-only `generate()` must work without a runtime compiler, LLVM libraries,
-  CUDA toolkit, or GPU. CUDA execution is opt-in, and an explicit CUDA request
-  must not silently fall back to CPU. See [docs/cuda.md](docs/cuda.md).
+  CUDA toolkit, Dawn, or GPU. CUDA and WebGPU execution are opt-in, and an
+  explicit CUDA or WebGPU request must not silently fall back to CPU. See
+  [docs/cuda.md](docs/cuda.md) and [docs/webgpu.md](docs/webgpu.md).
 - CUDA source tests run without CUDA enabled. NVRTC compilation tests and GPU
   tests have different prerequisites. Exit code 77 is reserved for unavailable
   prerequisites; compilation errors and incorrect numerical results must fail.
