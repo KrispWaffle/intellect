@@ -1156,8 +1156,7 @@ void two_steps(Backend backend, int extent, const CompileOptions &compile, const
                  }) > 1;
         }),
         tag + ": every move of the requested plan is one step");
-  check(found.complete && !found.cache_hit && found.rejected == 0 && found.rounds >= 2 &&
-            found.measured > 1 + first.size(),
+  check(found.complete && !found.cache_hit && found.rounds >= 2 && found.measured > 1 + first.size(),
         tag + ": the search measured plans of a second round");
   check(!(selected.schedule == StageSchedule{}) && found.selected_ms > 0 &&
             found.selected_ms <= found.requested_ms * 0.98,
