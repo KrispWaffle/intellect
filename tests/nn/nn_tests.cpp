@@ -677,9 +677,9 @@ void autograd() {
   check(gradients(sum(a), {}).empty(), "no parameters, no gradients");
   check(run(gradients(sum(where(a, b, tensor(0.0f))), {a})[0]) ==
             std::vector<float>(6, 0), "where condition gets a zero gradient");
-  auto z = tensor({2}, {0, 1});
-  check(run(gradients(sum(relu(z)), {z})[0]) == std::vector<float>{0, 1},
-        "relu(0) has gradient 0");
+  auto z = tensor({3}, {0, 1, nan});
+  check(run(gradients(sum(relu(z)), {z})[0]) == std::vector<float>{0, 1, 1},
+        "relu has gradient 0 at 0 and passes it through NaN");
 }
 
 float host_nll(const std::vector<float> &row, int label) {

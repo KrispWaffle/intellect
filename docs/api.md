@@ -565,10 +565,12 @@ cache directory can run code in the processes that use it.
 with one element and returns one expression per parameter, each with that
 parameter's shape. Nothing runs: compile a gradient like any other expression.
 A parameter the output does not depend on gets zeros. `less` and `equal` have
-zero gradient, and `stateless_uniform` sends none to its seed. `maximum`,
-`minimum` and `relu` send the gradient to the operand
-they selected (the rhs on ties, so `relu` has gradient 0 at 0) and +0 to the
-other, even for an infinite upstream gradient, as in PyTorch. Max/min
+zero gradient, and `stateless_uniform` sends none to its seed. `maximum` and
+`minimum` send the gradient to the operand they selected, or to the rhs on
+ties and where either operand is NaN, and +0 to the other, even for an
+infinite upstream gradient, as in PyTorch. `relu` sends the gradient where
+`x > 0` or `x` is NaN and +0 elsewhere, including at 0, as PyTorch's `relu`
+does. Max/min
 reductions split it evenly between tied elements. `clamp(x, lo, hi)` is built
 from them, so its gradient is 1 strictly inside `(lo, hi)` and 0 at a bound,
 outside it and for NaN, which matches PyTorch's `clamp` with scalar bounds.
