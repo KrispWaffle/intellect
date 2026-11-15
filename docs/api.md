@@ -663,7 +663,7 @@ Kernel::compile(dw, Device::cpu()).run(); // 2 * w * x^2 = {1, 4}
   which float32 cannot count. An order that is not a permutation of the rows,
   a position outside `[0, size()]`, or other keys or shapes throw
   `std::invalid_argument` and leave the `Batches` unchanged.
-- `gradcheck(loss, inputs, options = {}, step = 0.01, tolerance = 0.02)`
+- `gradcheck(loss, inputs, options = {}, step = 0.003, tolerance = 0.002)`
   compares `gradients(loss, inputs)` with central differences
   `(f(x + step) - f(x - step)) / (2 step)` of the one-element `loss`, compiled
   with `options`, one input element at a time. It throws
