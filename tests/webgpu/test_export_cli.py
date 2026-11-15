@@ -77,7 +77,11 @@ def main():
         runtime = (out / "intellect-webgpu.js").read_text(encoding="utf-8")
         assert re.findall(r"\bfetch\([^)]*\)", runtime) == ["fetch(url, { cache: 'no-cache' })"], runtime
         examples = Path(__file__).resolve().parents[2] / "examples"
+        # docs/webgpu.md exports into examples/webgpu/out, which git ignores:
+        # what a developer keeps there is not an example page.
+        exports = examples / "webgpu" / "out"
         raw = [str(p) for p in examples.rglob("*.js") if p.name != "intellect-webgpu.js"
+               and exports not in p.parents
                and re.search(r"\bfetch\(", p.read_text(encoding="utf-8"))]
         assert not raw, f"fetch through fetchFile instead: {raw}"
         meta = json.loads((out / "scaled.json").read_text(encoding="utf-8"))
