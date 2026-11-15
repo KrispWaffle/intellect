@@ -16,6 +16,7 @@
 #include <thread>
 #include <tuple>
 #include <type_traits>
+#include <unordered_set>
 #include <vector>
 
 namespace fs = std::filesystem;
@@ -285,6 +286,16 @@ bool stores_at_most(const KernelPlan &plan, long long largest) {
   return true;
 }
 
+bool stores_reduction_operand(const KernelPlan &plan) {
+  std::unordered_set<const IOp *> stored;
+  for (const auto &stage : plan.stages)
+    stored.insert(stage.value.get());
+  for (const auto &stage : plan.stages)
+    if (stage.compute && stage.compute->op == Op::REDUCE && stored.count(stage.compute->src[0].get()))
+      return true;
+  return false;
+}
+
 void convolution_plans() {
   enum class Input { Plain, Dropout, Nhwc, Twice };
   struct Conv {
@@ -299,7 +310,10 @@ void convolution_plans() {
                         Conv{{64, 3, 32, 32}, {16, 3, 3, 3}, 1, 1, 1, 1},
                         Conv{{2, 4, 6, 7}, {8, 4, 3, 3}, 1, 1, 1, 1, Input::Dropout},
                         Conv{{2, 4, 6, 7}, {8, 4, 3, 3}, 1, 1, 1, 1, Input::Nhwc},
-                        Conv{{2, 4, 6, 7}, {1, 4, 3, 3}, 1, 1, 1, 1, Input::Twice}}) {
+                        Conv{{2, 4, 6, 7}, {1, 4, 3, 3}, 1, 1, 1, 1, Input::Twice},
+                        Conv{{2, 4, 6, 7}, {8, 4, 3, 3}, 1, 0, 1, 1, Input::Dropout},
+                        Conv{{1, 64, 8, 8}, {64, 64, 3, 3}, 1, 0, 1, 1, Input::Nhwc},
+                        Conv{{1, 4, 8, 8}, {4, 1, 3, 3}, 3, 1, 1, 4, Input::Nhwc}}) {
     auto x = full(c.input == Input::Nhwc ? std::vector<int>{c.x[0], c.x[2], c.x[3], c.x[1]} : c.x,
                   0.5f);
     auto w = full(c.w, 0.5f), b = full({c.w[0]}, 0.5f);
@@ -329,12 +343,14 @@ void convolution_plans() {
           GenerateOptions options{backend};
           options.schedule = mode;
           const auto plan = generate(root, options).plan;
-          const std::string tag = std::string(name) + " of x " + shape_to_str(c.x) + " input " +
+          const std::string tag = std::string(name) + " of x " + shape_to_str(c.x) + " padding " +
+                                  std::to_string(c.padding.height) + " input " +
                                   std::to_string(static_cast<int>(c.input)) + ", backend " +
                                   std::to_string(static_cast<int>(backend)) + ", schedule " +
                                   std::to_string(static_cast<int>(mode));
           check(reduction_stages(plan) == sums, tag + " is one sum per convolution, besides the forward's");
           check(stores_at_most(plan, largest), tag + " stores no product");
+          check(!stores_reduction_operand(plan), tag + " stores no reduction's operand");
         }
   }
 }
