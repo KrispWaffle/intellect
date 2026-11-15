@@ -1,1 +1,2 @@
 intellect_add_test_program(intellect_jit_sleeper STANDALONE SOURCES sleeper.cpp)
+intellect_add_test_program(intellect_compiler_shim SOURCES compiler_shim.cpp)

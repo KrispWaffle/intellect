@@ -19,6 +19,7 @@ def main():
     parser.add_argument("--cli", required=True)
     parser.add_argument("--config", required=True, type=Path)
     parser.add_argument("--cc", required=True)
+    parser.add_argument("--shim", required=True, type=Path)
     parser.add_argument("--scratch", required=True, type=Path)
     args = parser.parse_args()
     args.scratch.mkdir(parents=True, exist_ok=True)
@@ -219,6 +220,12 @@ def main():
                     (line.split("=", 1) for line in args.config.read_text().splitlines()
                      if line.strip() and not line.lstrip().startswith("#"))}
 
+        def shim(name, executable):
+            path = root / (name + args.shim.suffix)
+            shutil.copy(args.shim, path)
+            Path(f"{path}.target").write_text(executable)
+            return path
+
         def utf8_run(*argv, code=0, config=args.config, env=None):
             result = subprocess.run([args.cli, "--config", str(config), "--cache-dir", str(cache), "--verbose",
                                      *map(str, argv)], cwd=root, env={**environment, **(env or {})},
@@ -275,21 +282,42 @@ int main(int argc, char **argv) {
         # Plain Windows paths cannot remove what they cannot reach.
         shutil.rmtree(("\\\\?\\" if os.name == "nt" else "") + str(root / "a-fairly-long-directory-name"))
 
-        gate, waiting = root / "gate", root / "waiting"
+        def config_with(name, cxx):
+            config = root / name
+            config.write_text("\n".join(f"{key} = {json.dumps(str(cxx) if key == 'cxx' else value)}"
+                                         for key, value in manifest.items()))
+            return config
+
+        glibc = (os.confstr("CS_GNU_LIBC_VERSION")
+                 if "CS_GNU_LIBC_VERSION" in getattr(os, "confstr_names", {}) else None)
+        if glibc and tuple(map(int, glibc.split()[1].split(".")[:2])) >= (2, 34):
+            # A compiler gets only the standard streams; the program the CLI
+            # runs keeps every descriptor our caller passed.
+            read_end, write_end = os.pipe()
+            probe = root / "descriptor probe.sh"
+            probe.write_text(f"#!/bin/sh\nif [ -e /proc/self/fd/{write_end} ]; then echo inherited descriptor >&2; "
+                             f'exit 1; fi\nexec {shlex.quote(manifest["cxx"])} "$@"\n')
+            probe.chmod(0o755)
+            holder = root / "holds_descriptor.cpp"
+            holder.write_text(f"#include <fcntl.h>\nint main() {{ return fcntl({write_end}, F_GETFD) == -1 ? 7 : 0; }}\n")
+            result = subprocess.run([*prefix, "--config", str(config_with("probe.toml", probe)), str(holder)],
+                                    cwd=root, env=environment, capture_output=True, text=True, timeout=180,
+                                    pass_fds=(write_end,))
+            os.close(read_end)
+            os.close(write_end)
+            assert result.returncode == 0 and "cache miss" in result.stderr, result
         if os.name == "nt":
-            gated = root / "gated.cmd"
-            gated.write_text(f'@echo off\necho %* | findstr /C:"deps." >nul || goto run\necho.>"{waiting}"\n'
-                             f':wait\nif exist "{gate}" ( ping -n 2 127.0.0.1 >nul & goto wait )\n'
-                             f':run\ncall "{manifest["cxx"]}" %*\nexit /b %errorlevel%\n')
-        else:
-            gated = root / "gated.sh"
-            gated.write_text(f'#!/bin/sh\ncase "$*" in *deps.*) : > {shlex.quote(str(waiting))}\n'
-                             f'  while [ -e {shlex.quote(str(gate))} ]; do sleep 0.1; done;; esac\n'
-                             f'exec {shlex.quote(manifest["cxx"])} "$@"\n')
-            gated.chmod(0o755)
-        gated_config = root / "gated.toml"
-        gated_config.write_text("\n".join(f"{key} = {json.dumps(gated if key == 'cxx' else value, default=str)}"
-                                          for key, value in manifest.items()))
+            # cmd.exe would parse a batch file's command line again, so an
+            # argument holding & or % would change meaning.
+            batch = root / "batch compiler.cmd"
+            batch.write_text(f'@call "{manifest["cxx"]}" %*\n')
+            refused = root / "refused.cpp"
+            refused.write_text("int main() { return 0; }\n")
+            run("--config", config_with("batch.toml", batch), refused, code=1, error="is not an .exe file")
+
+        gated = shim("gated", manifest["cxx"])
+        gate, waiting = Path(f"{gated}.gate"), Path(f"{gated}.waiting")
+        gated_config = config_with("gated.toml", gated)
 
         def start_gated(source):
             gate.write_text("closed")
@@ -399,19 +427,13 @@ int main(int argc, char **argv) {
                                     text=True, timeout=180, preexec_fn=lambda: os.close(0))
             assert result.returncode == 0 and "cache miss" in result.stderr, result
 
-        def shim(name, executable):
-            path = root / (name + (".cmd" if os.name == "nt" else ".sh"))
-            if os.name == "nt":
-                path.write_text(f'@call "{executable}" %*\n@exit /b %errorlevel%\n')
-            else:
-                path.write_text(f'#!/bin/sh\nexec {shlex.quote(executable)} "$@"\n')
-                path.chmod(0o755)
-            return path
-
         compiler = shim("compiler", manifest["cxx"])
         manifest["cxx"] = str(compiler)
-        vcvars = shim("vcvars", manifest["vcvarsall"]) if manifest["vcvarsall"] else None
-        if vcvars:
+        vcvars = None
+        if manifest["vcvarsall"]:
+            # cmd.exe runs vcvarsall, so it stays a batch file.
+            vcvars = root / "vcvars.cmd"
+            vcvars.write_text(f'@call "{manifest["vcvarsall"]}" %*\n@exit /b %errorlevel%\n')
             manifest["vcvarsall"] = str(vcvars)
         extra_library = root / "library-input"
         extra_library.write_text("one")

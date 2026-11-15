@@ -79,6 +79,7 @@ add_library(intellect_core STATIC
     src/viz/system.cpp
     src/support/cache_directory.cpp
     src/support/json.cpp
+    src/support/process.cpp
     src/support/sha256.cpp
 )
 add_library(intellect::intellect ALIAS intellect_core)
