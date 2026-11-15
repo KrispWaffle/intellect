@@ -366,8 +366,6 @@ by time. Reports name the source line that compiled each kernel, such as
 checks the recorded local setup without compiling a probe.
 Inspection, profiling, and kernel benchmarks show readable tables in a terminal
 and CSV when piped. Use `--format table` or `--format csv` before the target to choose.
-The [experiment report](docs/experiments/todo22.md) records design choices,
-verification, measurements, and remaining work.
 
 Run these commands from this repository's root:
 
