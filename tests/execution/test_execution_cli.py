@@ -27,7 +27,10 @@ def main():
     passed, failed = [], []
 
     def expect(name, argv, code, stdout_has=None, stderr_has=None, stdout_empty=False, cwd=scratch):
-        r = subprocess.run([args.cli, *argv], cwd=cwd, capture_output=True, text=True, timeout=60)
+        jit_work_root = cwd / "tmp"
+        jit_work_root.mkdir(exist_ok=True)
+        env = {**os.environ, "TMPDIR": str(jit_work_root), "TMP": str(jit_work_root), "TEMP": str(jit_work_root)}
+        r = subprocess.run([args.cli, *argv], cwd=cwd, env=env, capture_output=True, text=True, timeout=60)
         problems = []
         if r.returncode != code:
             problems.append(f"exit {r.returncode}, expected {code}")
@@ -47,8 +50,8 @@ def main():
         return r
 
     def no_native_work(name, directory):
-        jit = directory / '.intellect-jit'
-        if jit.exists() and any(jit.iterdir()):
+        jit = directory / "tmp"
+        if any(jit.iterdir()) or (directory / ".intellect-jit").exists():
             failed.append(f"{name}: left native work in {jit}")
         else:
             passed.append(f"{name}: no native work")

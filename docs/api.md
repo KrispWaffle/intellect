@@ -381,6 +381,11 @@ GeneratedKernel k = generate(x * w + b, options);
 // k.bindings      one entry per kernel parameter, in call order
 ```
 
+`kernel_name` starts with an ASCII letter and holds only ASCII letters, digits
+and underscores. C reserves names that start with an underscore, and clang on
+Windows takes some, such as `_cdecl`, as keywords. C keywords, `main`, and the
+math functions generated code calls are also rejected.
+
 For CPU backends, the callable entry has this C signature:
 
 ```c
@@ -533,10 +538,16 @@ Compilation failures and timeouts throw exceptions with compiler diagnostics.
 without a shell, so on Windows the compiler must be an `.exe`.
 Generated code runs with the host process's permissions.
 
-An empty `work_root` defaults to `current_path()/".intellect-jit"`; choose a
-writable application-controlled directory. Each compile owns a fresh child
-directory. `keep_artifacts=true` retains it for inspection, including failures.
-Examples and tests put artifacts under the project build directory.
+An empty `work_root` defaults to `temp_directory_path()`, which honors
+`TMPDIR` on POSIX and is the user's `%TEMP%` on Windows. Each compile owns a
+fresh child directory that only its user can enter. On POSIX the JIT removes
+it as soon as the module is loaded, so a crash or Ctrl+C leaves nothing
+behind; Windows keeps a loaded DLL's file, so its directory goes with the
+kernel. `keep_artifacts=true` retains it for inspection, including failures.
+On POSIX the JIT refuses a `work_root` that another user owns, or that others
+may write without the sticky bit, since they could replace the module before
+it loads. A cache hit copies the module into the work directory first, so
+these rules hold for cached modules too.
 
 ### Module cache
 

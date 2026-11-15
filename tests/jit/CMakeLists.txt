@@ -19,3 +19,9 @@ intellect_test_work_dir(fork_work fork-work)
 intellect_add_test(jit.fork TIMEOUT 120 LABELS jit
     COMMAND intellect_fork_tests --work-root "${fork_work}" --cc "${INTELLECT_TEST_CC}"
     PROPERTIES SKIP_RETURN_CODE 77)
+intellect_add_test_program(intellect_host_symbol_tests SOURCES host_symbol_tests.cpp)
+set_target_properties(intellect_host_symbol_tests PROPERTIES ENABLE_EXPORTS ON)
+intellect_test_work_dir(host_symbol_work host-symbol-work)
+intellect_add_test(jit.host_symbols TIMEOUT 120 LABELS jit
+    COMMAND intellect_host_symbol_tests --work-root "${host_symbol_work}" --cc "${INTELLECT_TEST_CC}"
+        ${intellect_llvm_args})

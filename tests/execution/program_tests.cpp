@@ -366,7 +366,9 @@ void combined_module() {
                           generate_options(options));
   check(plan.stages.size() >= 4, "multi-stage compile fixture");
   {
-    ProgramExecutor program(plan, options);
+    auto kept = options;
+    kept.native.keep_artifacts = true;
+    ProgramExecutor program(plan, kept);
     std::vector<fs::path> directories;
     for (const auto &entry : fs::directory_iterator(options.native.work_root))
       if (entry.is_directory()) directories.push_back(entry.path());
@@ -385,6 +387,14 @@ void combined_module() {
     x->values()[0] = 4;
     upload_inputs(program); program.run();
     same(read(program, plan.results[0]), {25}, "combined module reuses code with new inputs");
+  }
+  for (const auto &entry : fs::directory_iterator(options.native.work_root))
+    fs::remove_all(entry.path());
+  {
+    ProgramExecutor program(plan, options);
+#ifndef _WIN32
+    check(fs::is_empty(options.native.work_root), "a loaded program module leaves no directory");
+#endif
   }
   check(fs::is_empty(options.native.work_root), "shared module unload cleans its directory");
   auto rename = [](GeneratedKernel &kernel, const std::string &name) {

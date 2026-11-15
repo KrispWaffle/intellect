@@ -51,14 +51,13 @@ void backend(genType type, const JitOptions &opts) {
   auto b = tensor({1, 3}, {1, 3, 7});
   auto graph = a + b;
   auto kernel = JitKernel::compile(graph, go, opts);
-  std::vector<std::pair<fs::path, fs::file_time_type>> artifacts;
-  for (const auto &e : fs::recursive_directory_iterator(opts.work_root))
-    if (e.is_regular_file()) artifacts.emplace_back(e.path(), e.last_write_time());
-  check(!artifacts.empty(), "native compilation produced artifacts");
+#ifdef _WIN32
+  check(entries(opts.work_root) == 1, "a loaded DLL keeps its work directory");
+#else
+  check(entries(opts.work_root) == 0, "a loaded module leaves no work directory");
+#endif
   equal(kernel.run(), {3,5,9,6,8,12});
   equal(kernel.run(), {3,5,9,6,8,12});
-  for (const auto &[path, stamp] : artifacts)
-    check(fs::exists(path) && fs::last_write_time(path)==stamp, "run reuses compiled module");
   auto x = tensor({2,3}, {1,2,3,4,5,6});
   auto y = tensor({3,2}, {2,1,3,2,4,3});
   auto composed = sum(matmul(x + tensor(1.0f), y), {1}) + tensor(2.0f);
@@ -388,6 +387,32 @@ void inherited_descriptors(JitOptions opts, const fs::path &root) {
 }
 #endif
 
+#ifndef _WIN32
+void work_directories(JitOptions opts, const fs::path &root) {
+  auto plus = generate(tensor({3}, {1, 2, 3}) + tensor(2.0f));
+  auto kept = opts;
+  kept.keep_artifacts = true;
+  kept.work_root = root / "kept";
+  fs::remove_all(kept.work_root);
+  equal(run_poisoned(JitKernel::compile(plus, kept), "kept artifacts"), {3, 4, 5});
+  check(entries(kept.work_root) == 1, "one kept work directory");
+  const auto perms = fs::directory_iterator(kept.work_root)->status().permissions();
+  check((perms & fs::perms::all) == fs::perms::owner_all, "a work directory only its owner can enter");
+  fs::remove_all(kept.work_root);
+
+  opts.work_root = root / "shared";
+  fs::create_directories(opts.work_root);
+  fs::permissions(opts.work_root, fs::perms::all);
+  const auto message = rejects<std::invalid_argument>([&] { JitKernel::compile(plus, opts); },
+                                                      "a root anyone may rename entries in");
+  check(message.find("lets other users replace its entries") != std::string::npos, "shared root diagnostic: " + message);
+  check(entries(opts.work_root) == 0, "a refused root gets no work directory");
+  fs::permissions(opts.work_root, fs::perms::all | fs::perms::sticky_bit);
+  equal(run_poisoned(JitKernel::compile(plus, opts), "a sticky shared root"), {3, 4, 5});
+  fs::remove_all(opts.work_root);
+}
+#endif
+
 #if !defined(_WIN32) && !defined(__APPLE__)
 void default_cache_directory() {
   auto saved = [](const char *name) -> std::optional<std::string> {
@@ -591,6 +616,9 @@ int main(int argc, char **argv) {
 #endif
 #if defined(__GLIBC__) && (__GLIBC__ > 2 || __GLIBC_MINOR__ >= 34)
     inherited_descriptors(opts, root);
+#endif
+#ifndef _WIN32
+    work_directories(opts, root);
 #endif
     if (!clang.empty()) { auto llvm=opts; llvm.compiler=clang; backend(genType::LLVM,llvm); }
     else check(!required, "required LLVM compiler absent");

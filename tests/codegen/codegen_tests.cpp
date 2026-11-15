@@ -799,13 +799,14 @@ static void test_kernel_names() {
   auto a = tensor({2}, {1, 2});
   for (genType backend : {genType::C, genType::LLVM, genType::ASM}) {
     // main: the generated void function cannot be a hosted C entry point.
-    for (const char *bad : {"", "1abc", "a-b", "a b", "a;b", "k()", "a.b",
+    for (const char *bad : {"", "1abc", "_k1", "_", "_cdecl", "_int64", "_inline", "_asm", "__x", "_X",
+                            "a-b", "a b", "a;b", "k()", "a.b",
                             "x\n", "caf\xc3\xa9", "main", "expf", "fabsf", "tanhf", "erff",
                             "powf", "sinf", "cosf", "sincosf"}) {
       expect_throw([&] { generate(a + a, options_for(backend, bad)); },
                    "names: " + backend_name(backend) + " rejects '" + bad + "'");
     }
-    for (const char *good : {"_k1", "forward_pass", "K", "output", "tmp0", "i5"}) {
+    for (const char *good : {"k_1", "forward_pass", "K", "output", "tmp0", "i5"}) {
       try {
         auto k = generate(a + a, options_for(backend, good));
         check(k.kernel_name == good && contains(k.source, good),
