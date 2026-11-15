@@ -3176,8 +3176,8 @@ directory list every search.
   kernel whose sums cancel on the search's input values keeps its requested
   schedules for those stages.
 - The search is greedy within its beam. A plan behind two steps that each
-  lose to the kept plans is not found, and neither is one more than four
-  moves away.
+  lose to the kept plans is not found, and a round that gains under 2% ends
+  the search even if a later one would gain more.
 - A step pads only the whole untransformed output. Tiles padded along one
   dimension are reached as seeds, with the amounts the builders take.
 - Times come from the input values present at the search. A kernel whose cost
