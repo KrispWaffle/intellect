@@ -677,9 +677,9 @@ void autograd() {
   check(gradients(sum(a), {}).empty(), "no parameters, no gradients");
   check(run(gradients(sum(where(a, b, tensor(0.0f))), {a})[0]) ==
             std::vector<float>(6, 0), "where condition gets a zero gradient");
-  auto z = tensor({2}, {0, 1});
-  check(run(gradients(sum(relu(z)), {z})[0]) == std::vector<float>{0, 1},
-        "relu(0) has gradient 0");
+  auto z = tensor({3}, {0, 1, nan});
+  check(run(gradients(sum(relu(z)), {z})[0]) == std::vector<float>{0, 1, 1},
+        "relu has gradient 0 at 0 and passes it through NaN");
 }
 
 float host_nll(const std::vector<float> &row, int label) {
@@ -1031,10 +1031,10 @@ void initializers() {
     check(std::fabs(r - std) < 0.05 * std,
           what + " std " + std::to_string(std) + ", rms " + std::to_string(r));
   };
-  bounded(nn::kaiming_uniform({600, 10}, 0.0f), std::sqrt(6.0 / 600), "kaiming_uniform [in, out]");
+  bounded(nn::kaiming_uniform({10, 600}, 0.0f), std::sqrt(6.0 / 600), "kaiming_uniform [out, in]");
   bounded(nn::kaiming_uniform({20, 3, 5, 5}, 0.0f), std::sqrt(6.0 / 75), "kaiming_uniform conv");
   bounded(nn::kaiming_uniform({20, 3, 5}, 1.0f), std::sqrt(3.0 / 15), "kaiming_uniform conv1d, a = 1");
-  spread(nn::kaiming_normal({300, 200}, 0.0f), std::sqrt(2.0 / 300), "kaiming_normal [in, out]");
+  spread(nn::kaiming_normal({200, 300}, 0.0f), std::sqrt(2.0 / 300), "kaiming_normal [out, in]");
   spread(nn::kaiming_normal({64, 16, 3, 3}), std::sqrt(2.0 / (1.0001 * 144)), "kaiming_normal conv");
   bounded(nn::xavier_uniform({200, 400}), std::sqrt(6.0 / 600), "xavier_uniform");
   bounded(nn::xavier_uniform({8, 4, 3, 3}, 2.0f), 2 * std::sqrt(6.0 / 108), "xavier_uniform conv, gain 2");
@@ -1050,7 +1050,7 @@ void initializers() {
   expect_throw([] { nn::kaiming_normal({}); }, "kaiming_normal of a scalar");
   expect_throw([] { nn::xavier_uniform({7}); }, "xavier_uniform of a vector");
   expect_throw([] { nn::xavier_normal({0, 0, 3}); }, "xavier_normal with no fans");
-  expect_throw([] { nn::kaiming_normal({0, 5}); }, "kaiming_normal with fan_in 0");
+  expect_throw([] { nn::kaiming_normal({5, 0}); }, "kaiming_normal with fan_in 0");
   expect_throw([] { nn::kaiming_uniform({4, -1}); }, "kaiming_uniform of a negative shape");
   check(nn::xavier_uniform({0, 5})->numel() == 0, "xavier_uniform of an empty weight");
 }

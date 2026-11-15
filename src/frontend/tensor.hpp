@@ -124,9 +124,9 @@ struct Tensor : std::enable_shared_from_this<Tensor> {
   // call runs, so a random input such as dropout's seed changes for every
   // step while that call's loss and gradients share one draw.
   std::function<void(std::span<float>)> resample;
-  // Set by nn::conv2d on its convolution's sum. gradients() calls it instead
-  // of this node's op rule and differentiates nothing between this node and
-  // the sources it names. Lowering and plans never read it.
+  // gradients() calls it instead of this node's op rule and differentiates
+  // nothing between this node and the sources it names. Lowering and plans
+  // never read it.
   GradientRule gradient;
   // An ARRAY holding values, which must have checked_numel(shape_) elements.
   Tensor(std::vector<int> shape_, std::vector<float> values);
@@ -326,6 +326,8 @@ std::shared_ptr<Tensor> detach(const std::shared_ptr<Tensor> &a);
 std::shared_ptr<Tensor> stateless_uniform(const std::shared_ptr<Tensor> &seed,
                                           std::vector<int> shape,
                                           std::uint32_t stream = 0);
+// maximum(a, 0). The gradient is the upstream gradient where a > 0 or a is
+// NaN and +0 elsewhere, as in PyTorch.
 std::shared_ptr<Tensor> relu(const std::shared_ptr<Tensor> &a);
 // A tie returns the bound and NaN propagates, so clamp(x, 0, inf) is relu(x).
 // The gradient is 1 strictly inside (lo, hi) and 0 at a bound, as in PyTorch.

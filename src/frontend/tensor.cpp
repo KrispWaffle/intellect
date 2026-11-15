@@ -619,7 +619,13 @@ std::shared_ptr<Tensor> stateless_uniform(const std::shared_ptr<Tensor> &seed,
   return res;
 }
 std::shared_ptr<Tensor> relu(const std::shared_ptr<Tensor> &a) {
-  return make_binary_op(Op::MAXIMUM, a, tensor(0.0f));
+  auto y = make_binary_op(Op::MAXIMUM, a, tensor(0.0f));
+  y->gradient = [a](const std::shared_ptr<Tensor> &g) {
+    auto at_most_zero = less(a, tensor(0.0f)) + equal(a, tensor(0.0f));
+    return std::vector<std::pair<std::shared_ptr<Tensor>, std::shared_ptr<Tensor>>>{
+        {a, where(at_most_zero, tensor(0.0f), g)}};
+  };
+  return y;
 }
 std::shared_ptr<Tensor> clamp(const std::shared_ptr<Tensor> &a, float lo, float hi) {
   return make_binary_op(Op::MINIMUM, make_binary_op(Op::MAXIMUM, a, tensor(lo)),

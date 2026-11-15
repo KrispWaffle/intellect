@@ -1332,7 +1332,7 @@ static void activation_cases(std::vector<NumericCase> &cases) {
   }
   add("relu_grad_infinite_upstream", {bounds, infinite_upstream},
       [](const Tensors &t) { return gradients(sum(relu(t[0]) * t[1]), {t[0]})[0]; },
-      each([](double x, double w) { return 0 < x ? w : 0.0; }), false);
+      each([](double x, double w) { return x <= 0 ? 0.0 : w; }), false);
   add("clamp_empty", {empty}, [](const Tensors &t) { return clamp(t[0], -1.0f, 1.0f); },
       each([](double x, double) { return x; }), false);
 
