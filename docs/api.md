@@ -1074,10 +1074,15 @@ dtype; convert such tensors with `.float()` before saving. Neither function
 holds the file in memory: `save` writes each tensor from its own storage and
 `load` reads each into its new storage. `save` writes a temporary file beside
 `path` and renames it over `path` once it is complete, so a save that fails
-leaves the previous file whole. `load` also rejects a name repeated in the header or
+leaves the previous file whole. Except on Windows, it flushes the temporary
+file to disk (`fsync`) before the rename, so a crash cannot leave `path`
+naming a partly written file. `load` also rejects a name repeated in the header or
 in any object inside it, such as two `dtype` keys in one tensor's entry, data
 offsets that overlap, leave a hole, disagree with the shape or run past the end
-of the file, and a header length past the end of the file. It ignores
+of the file, a header length past the end of the file or past 100,000,000
+bytes, safetensors' own limit, and a header of more than 2^20 JSON values
+(array items, member values and the header itself), so a hostile header cannot
+expand to gigabytes in memory. It ignores
 `__metadata__`, which `save` never writes. `save` rejects a name that is not
 valid UTF-8, which the format requires, and names it with its bytes escaped.
 These are `std::invalid_argument`; a file that cannot be opened, read or

@@ -13,6 +13,11 @@
 #include <stdexcept>
 #include <tuple>
 #include <utility>
+#ifndef _WIN32
+#include <cerrno>
+#include <fcntl.h>
+#include <unistd.h>
+#endif
 
 namespace nn {
 namespace {
@@ -148,6 +153,10 @@ constexpr Dtype dtypes[] = {
     {"I64", 8, widen_integer<std::int64_t>},
 };
 
+// safetensors' own reader rejects a longer header.
+constexpr std::uint64_t max_header_bytes = 100'000'000;
+constexpr size_t max_header_values = size_t(1) << 20;
+
 struct Entry {
   std::string name;
   const Dtype *dtype;
@@ -165,6 +174,9 @@ public:
     char prefix[8];
     take(prefix, 8);
     const std::uint64_t length = get_le(prefix, 8);
+    if (length > max_header_bytes)
+      fail("header length " + std::to_string(length) + " is past the limit of " +
+           std::to_string(max_header_bytes) + " bytes");
     if (length > size - 8)
       fail("header length " + std::to_string(length) + " runs past the end of the file");
     std::string header(length, '\0');
@@ -173,7 +185,7 @@ public:
       fail("the header is not a JSON object");
     json::Value root;
     try {
-      root = json::parse(header);
+      root = json::parse(header, max_header_values);
     } catch (const std::runtime_error &error) {
       fail(std::string("header: ") + error.what());
     }
@@ -315,6 +327,19 @@ std::span<const float> detail::checked_entry_values(const std::string &who, cons
   return value->values();
 }
 
+#ifndef _WIN32
+namespace {
+void flush_to_disk(const fs::path &file, const fs::path &path) {
+  const int fd = ::open(file.c_str(), O_WRONLY);
+  const int error = fd < 0 || ::fsync(fd) != 0 ? errno : 0;
+  if (fd >= 0)
+    ::close(fd);
+  if (error)
+    throw std::runtime_error("save: cannot flush " + path.string() + ": " + std::strerror(error));
+}
+}
+#endif
+
 void save(const StateDict &dict, const fs::path &path) {
   std::string header = "{";
   std::uint64_t offset = 0;
@@ -357,6 +382,11 @@ void save(const StateDict &dict, const fs::path &path) {
     out.close();
     if (!out)
       throw std::runtime_error("save: cannot write " + path.string());
+#ifndef _WIN32
+    // Unflushed, the rename can reach the disk before the data, and a crash
+    // leaves path naming a short file.
+    flush_to_disk(temporary, path);
+#endif
     std::error_code error;
     fs::rename(temporary, path, error);
     if (error)

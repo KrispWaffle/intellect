@@ -1,6 +1,7 @@
 #ifndef INTELLECT_SUPPORT_JSON_HPP
 #define INTELLECT_SUPPORT_JSON_HPP
 
+#include <cstdint>
 #include <string>
 #include <string_view>
 #include <vector>
@@ -29,7 +30,7 @@ struct Member {
   Value value;
 };
 
-Value parse(std::string_view text);
+Value parse(std::string_view text, size_t max_values = SIZE_MAX);
 std::string quote(std::string_view text);
 }
 
