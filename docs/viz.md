@@ -31,9 +31,13 @@ VIZ=1 intellect examples/training/mnist.cpp
 ```
 
 In PowerShell, set `$env:VIZ = "1"` first. The program keeps serving until you
-press Ctrl+C. The server only listens on 127.0.0.1; to open the viewer from
-another computer, use a [relay](#view-from-another-computer). These variables
-adjust it:
+press Ctrl+C. The server only listens on 127.0.0.1 and answers only requests
+addressed to `127.0.0.1` or `localhost`, so a web page cannot read the trace
+through a host name of its own. To open the viewer from another computer, use a
+[relay](#view-from-another-computer). If the server cannot start, for example
+because every port it may take is in use, the program saves the viewer to a
+file in a new temporary directory and prints its path. These variables adjust
+it:
 
 | Variable | Effect |
 | --- | --- |

@@ -20,11 +20,6 @@
 #include <optional>
 #include <string>
 #include <vector>
-#ifdef _WIN32
-#include <process.h>
-#else
-#include <unistd.h>
-#endif
 
 namespace fs = std::filesystem;
 namespace {
@@ -702,19 +697,15 @@ int main(int argc, char **argv) try {
     if (command == "run" || !tracing || !*tracing || !std::strcmp(tracing, "0") ||
         (trace_path && *trace_path))
       return run_file();
-#ifdef _WIN32
-    const auto pid = _getpid();
-#else
-    const auto pid = getpid();
-#endif
-    const auto trace = fs::temp_directory_path() / ("intellect-viz-" + std::to_string(pid) + ".json");
+    const auto directory = viz::private_directory("intellect-viz");
+    const auto trace = directory / "trace.json";
     set_environment("VIZ_PATH", trace.string());
     const auto status = run_file();
     std::string json;
     if (std::ifstream file{trace, std::ios::binary})
       json.assign(std::istreambuf_iterator<char>(file), {});
     std::error_code ignored;
-    fs::remove(trace, ignored);
+    fs::remove_all(directory, ignored);
     if (status || json.empty()) return status;
     viz::serve_saved(json);
     return 0;
