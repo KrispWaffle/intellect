@@ -163,8 +163,14 @@ class PrologueTests {
 
   static std::vector<Case> convolutions() {
     auto x = input({2, 3, 6, 6}), w = input({4, 3, 3, 3}), b = input({4});
+    auto nhwc = permute(input({2, 6, 6, 3}), {0, 3, 1, 2});
+    auto depthwise = permute(input({1, 8, 8, 4}), {0, 3, 1, 2});
     return {{"conv2d", nn::conv2d(x, w, b, 1, 1)},
-            {"window_sum", window_sum(x, w) + reshape(b, {4, 1, 1})}};
+            {"window_sum", window_sum(x, w) + reshape(b, {4, 1, 1})},
+            {"conv2d_dropout_unpadded", nn::conv2d(nn::dropout(x, 0.5f), w, b)},
+            {"conv2d_random_unpadded", nn::conv2d(stateless_uniform(tensor({1}, {3.0f}), {2, 3, 6, 6}, 5), w, b)},
+            {"conv2d_permuted_unpadded", nn::conv2d(nhwc, w, b)},
+            {"conv2d_permuted_depthwise_stride", nn::conv2d(depthwise, input({4, 1, 3, 3}), nullptr, 3, 1, 1, 4)}};
   }
 
 public:
@@ -318,6 +324,13 @@ public:
         for (const auto &buffer : baseline.buffer_specs)
           check(buffer.role == BufferRole::Input || checked_numel(buffer.shape) <= 384,
                 c.name + " Baseline stores no products");
+        for (auto mode : {ScheduleMode::Baseline, ScheduleMode::Default}) {
+          const auto plan = generate(c.root, options(backend, mode)).plan;
+          for (const auto &stage : plan.stages)
+            check(!stage.compute || stage.compute->op != Op::REDUCE ||
+                      !materialized(plan, stage.compute->src[0]),
+                  c.name + " stores no reduction's operand");
+        }
         check(scratch_bytes(baseline) ==
               scratch_bytes(generate(c.root, options(backend, ScheduleMode::Default)).plan),
               c.name + " Baseline stores what Default stores");
