@@ -28,17 +28,15 @@ void validate_kernel_name(const std::string &name) {
       "true", "typeof", "typeof_unqual"};
   if (name.empty())
     fail("kernel name must not be empty");
-  if (!is_ascii_alpha(name[0]) && name[0] != '_')
-    fail("kernel name '" + name +
-         "' must start with an ASCII letter or underscore");
+  // C reserves every file-scope name that starts with an underscore, and
+  // compilers take some, such as _cdecl and _int64, as keywords.
+  if (!is_ascii_alpha(name[0]))
+    fail("kernel name '" + name + "' must start with an ASCII letter");
   for (char c : name) {
     if (!is_ascii_alpha(c) && !(c >= '0' && c <= '9') && c != '_')
       fail("kernel name '" + name +
            "' may only contain ASCII letters, digits and underscores");
   }
-  if (name[0] == '_' && name.size() > 1 &&
-      (name[1] == '_' || (name[1] >= 'A' && name[1] <= 'Z')))
-    fail("kernel name '" + name + "' is reserved for the C implementation");
   if (keywords.count(name))
     fail("kernel name '" + name + "' is a C keyword");
   if (name == "expf" || name == "logf" || name == "sqrtf" || name == "fabsf" ||

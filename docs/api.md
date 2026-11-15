@@ -368,6 +368,11 @@ GeneratedKernel k = generate(x * w + b, options);
 // k.bindings      one entry per kernel parameter, in call order
 ```
 
+`kernel_name` starts with an ASCII letter and holds only ASCII letters, digits
+and underscores. C reserves names that start with an underscore, and clang on
+Windows takes some, such as `_cdecl`, as keywords. C keywords, `main`, and the
+math functions generated code calls are also rejected.
+
 For CPU backends, the callable entry has this C signature:
 
 ```c
