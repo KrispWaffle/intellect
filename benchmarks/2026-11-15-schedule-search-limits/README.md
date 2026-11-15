@@ -17,6 +17,10 @@ stopped.
 | `analyze.py`, `analysis-cpu.txt`, `analysis-cuda.txt` | run 1's searches side by side, and both runs' totals |
 | `aa_timing.cpp`, `aa-timing.csv` | an A/A of the search's timing, behind the confirmation batch (below) |
 
+All of it was measured before #185 retuned `default_recipe`, so the
+`Default` plans these searches start from are those of 3ca1ea6; `Baseline`
+plans did not change.
+
 Ryzen 7 7800X3D, RTX 5070, Linux, Release builds with GCC 15.2.0 compiling
 the library and C kernels and clang compiling LLVM kernels. CPU rows run on
 the thread count they name. Times are the search's own: per run of the
