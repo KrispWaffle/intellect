@@ -30,8 +30,6 @@ struct Member {
   Value value;
 };
 
-// Throws std::runtime_error past max_values values, counting every array
-// item, member value and the document itself.
 Value parse(std::string_view text, size_t max_values = SIZE_MAX);
 std::string quote(std::string_view text);
 }
