@@ -697,7 +697,7 @@ int main(int argc, char **argv) try {
     if (command == "run" || !tracing || !*tracing || !std::strcmp(tracing, "0") ||
         (trace_path && *trace_path))
       return run_file();
-    const auto directory = viz::private_directory("intellect-viz");
+    const auto directory = viz::private_temp_directory("intellect-viz");
     const auto trace = directory / "trace.json";
     set_environment("VIZ_PATH", trace.string());
     const auto status = run_file();

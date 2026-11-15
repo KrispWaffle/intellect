@@ -9,10 +9,9 @@
 
 namespace viz {
 
-// A new directory under the temporary directory that only this user can open.
-std::filesystem::path private_directory(std::string_view prefix);
+std::filesystem::path private_temp_directory(std::string_view prefix);
 
-void serve_http(const std::string &page, const std::string &json, int port,
+[[noreturn]] void serve_http(const std::string &page, const std::string &json, int port,
                 bool open_browser, const std::string &what);
 
 struct RelayOptions {

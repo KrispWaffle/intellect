@@ -225,19 +225,16 @@ std::string cli_list::readable_size(double value) {
 }
 
 namespace {
-// Cells can come from a trace file, so control characters, which a terminal
-// would run as escape sequences, print as '?'. A table also turns line
-// breaks and tabs into spaces.
 std::string printable(std::string_view text, bool table) {
   std::string out;
   for (size_t i = 0; i < text.size(); ++i) {
     const auto c = static_cast<unsigned char>(text[i]);
-    const bool c1 = c == 0xC2 && i + 1 < text.size() && static_cast<unsigned char>(text[i + 1]) < 0xA0 &&
+    const bool utf8_c1_control = c == 0xC2 && i + 1 < text.size() && static_cast<unsigned char>(text[i + 1]) < 0xA0 &&
                     static_cast<unsigned char>(text[i + 1]) >= 0x80;
     if (c == '\n' || c == '\r' || c == '\t') out += table ? ' ' : static_cast<char>(c);
-    else if (c < 0x20 || c == 0x7F || c1) {
+    else if (c < 0x20 || c == 0x7F || utf8_c1_control) {
       out += '?';
-      i += c1;
+      i += utf8_c1_control;
     } else out += static_cast<char>(c);
   }
   return out;

@@ -1924,12 +1924,8 @@ function renderCode(k, st, view) {
   showFirstHit(box);
 }
 
-// A listing renders its lines a page at a time, and at least through the
-// line at index through: a node per token for every line of a large kernel
-// stalls the tab. A line's operands come before it, so a reference always
-// points at a rendered line.
 const LISTING_PAGE = 2000;
-function appendRows(box, count, add, through = -1) {
+function appendRows(box, count, add, firstHit = -1) {
   let shown = 0;
   const more = h('div', { class: 'more-rows' });
   box.append(more);
@@ -1942,7 +1938,7 @@ function appendRows(box, count, add, through = -1) {
       h('button', { class: 'btn small', text: `Show ${Math.min(LISTING_PAGE, count - shown).toLocaleString()} more`, onclick: () => grow(shown + LISTING_PAGE) }),
       h('button', { class: 'btn small', text: 'Show all', onclick: () => grow(count) }));
   };
-  grow(Math.max(LISTING_PAGE, through + 1));
+  grow(Math.max(LISTING_PAGE, firstHit + 1));
 }
 const firstOf = set => set.size ? set.values().next().value : -1;
 

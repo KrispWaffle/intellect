@@ -1706,7 +1706,7 @@ socket_t connect_to(const std::string &host, const std::string &port, int second
 
 }
 
-fs::path private_directory(std::string_view prefix) {
+fs::path private_temp_directory(std::string_view prefix) {
 #ifdef _WIN32
   std::random_device random;
   for (int tries = 0; tries < 16; tries++) {
@@ -1726,7 +1726,7 @@ fs::path private_directory(std::string_view prefix) {
   throw std::runtime_error("viz: cannot create a temporary directory");
 }
 
-void serve_http(const std::string &page, const std::string &json, int port,
+[[noreturn]] void serve_http(const std::string &page, const std::string &json, int port,
                 bool open_browser, const std::string &what) {
   start_sockets();
   Listener server;
@@ -1740,7 +1740,6 @@ void serve_http(const std::string &page, const std::string &json, int port,
     socket_t client = accept(server.socket, nullptr, nullptr);
     if (!valid(client))
       continue;
-    // A client that stops reading or writing must not hold up the others.
     std::thread([client, &page, &json] {
       handle(client, page, json);
       close_socket(client);
@@ -1880,7 +1879,7 @@ void run_curl(const fs::path &config) {
 Answer curl_post(const std::string &url, const std::string &suffix, std::string_view headers,
                  const std::string &body, std::string_view type) {
   struct Scratch {
-    fs::path directory = private_directory("intellect-relay");
+    fs::path directory = private_temp_directory("intellect-relay");
     ~Scratch() {
       std::error_code ignored;
       fs::remove_all(directory, ignored);

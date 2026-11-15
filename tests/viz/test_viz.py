@@ -56,9 +56,9 @@ def check_exit_server(exe):
         with socket.create_connection(("127.0.0.1", port), timeout=10) as stalled:
             stalled.sendall(f"GET / HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\n".encode())
             time.sleep(0.2)
-            # Shorter than the server's 5 s socket timeout, so a serial server fails it.
+            under_server_client_timeout = 2
             try:
-                fetched = urllib.request.urlopen(url + "trace.json", timeout=2).read()
+                fetched = urllib.request.urlopen(url + "trace.json", timeout=under_server_client_timeout).read()
             except OSError:
                 fetched = b""
             check(len(fetched) > 0, "a client that never finishes its request holds up no other")
@@ -69,7 +69,6 @@ def check_exit_server(exe):
 
 
 def check_busy_ports(exe, out):
-    """With every port it may take in use, the server saves the viewer instead."""
     held = []
     for base in range(47000, 60000, 20):
         try:

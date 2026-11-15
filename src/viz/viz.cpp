@@ -864,8 +864,6 @@ struct KernelRecord {
 
   void add_linear(const KernelPlan &plan) {
     Linearizer lin;
-    // The IR each renderer reads: CUDA runs one element per thread of a flat
-    // stage loop, and every other backend renders loop nests.
     lin.linearize(plan, backend, backend != genType::CUDA);
     Step step{"linear", "linearized IR"};
     std::vector<int> stage_of(lin.iops.size(), -1);
@@ -1995,21 +1993,18 @@ bool finish_live(State &s, const std::string &what) {
   }
 }
 
-// serve_http serves until the process ends; it throws only when it cannot start.
 void publish(const std::string &json, const std::string &what, int port,
              bool browser) {
   const std::string base = relay_setting();
   try {
-    if (base.empty()) {
+    if (base.empty())
       serve_http(page_of(json, "local"), json, port, browser, what);
-      return;
-    }
     RunSummary summary;
     summary.add(json);
     announce("uploaded", what, base, relay_begin(base, json, summary.json(), false).code);
   } catch (const std::exception &e) {
     std::cerr << e.what() << "\n";
-    auto path = private_directory("intellect-viz") / "trace.html";
+    auto path = private_temp_directory("intellect-viz") / "trace.html";
     std::ofstream file(path, std::ios::binary);
     file << page_of(json, "file");
     file.close();
