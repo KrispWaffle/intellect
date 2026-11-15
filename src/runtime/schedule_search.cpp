@@ -141,6 +141,8 @@ std::optional<KernelPlan> decode(const std::string &record, KernelPlan plan, Bac
     else
       return std::nullopt;
     for (size_t i = 1; i < steps.size(); ++i) {
+      if (std::find(steps.begin(), steps.begin() + i, steps[i]) != steps.begin() + i)
+        return std::nullopt;
       const auto next = parse(steps[i]);
       if (!next || schedule_moves(plan, stage, backend, sums, [&](const StageSchedule &move) {
                      return move == *next;
@@ -352,6 +354,9 @@ Selection beam_search(const KernelPlan &requested, Backend backend, int beam,
       std::vector<KernelPlan> moved;
       auto expand = [&](const KernelPlan &from, Paths paths) {
         for (auto &schedule : schedule_moves(from, stage, backend, sums)) {
+          const auto &path = paths[stage];
+          if (std::find(path.begin(), path.end(), schedule) != path.end())
+            continue;
           KernelPlan plan = from;
           const StagePlan &asked = requested.stages[stage];
           plan.stages[stage].reason = schedule == asked.schedule ? asked.reason : "schedule search";

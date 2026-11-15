@@ -548,6 +548,28 @@ void search() {
   found = beam_search(requested, Backend::C, 2, bench.measure(), never);
   check(widths(found.plan) == std::pair(8, 8) && found.selected_ms == 5, "a beam of 2 keeps the runner-up");
 
+  // Arbitrary costs make a stage's best schedule change with the other
+  // stage's, so a stage would be moved back to a schedule it had left.
+  auto revisits = [](const schedule_search_detail::Paths &paths) {
+    for (const auto &path : paths)
+      for (size_t i = 0; i < path.size(); ++i)
+        if (std::find(path.begin(), path.begin() + i, path[i]) != path.begin() + i)
+          return true;
+    return false;
+  };
+  for (std::uint32_t seed = 0; seed < 200; ++seed)
+    for (int beam : {1, 2}) {
+      Script tangled{&requested, [seed](const KernelPlan &plan) {
+                       std::uint32_t hash = 2166136261u ^ seed;
+                       for (char c : text(plan))
+                         hash = (hash ^ static_cast<unsigned char>(c)) * 16777619u;
+                       return std::optional(1.0 + hash % 1000);
+                     }};
+      found = beam_search(requested, Backend::C, beam, tangled.measure(), never);
+      check(!revisits(found.paths), "a stage never returns to a schedule it left, seed " +
+                                        std::to_string(seed) + ", beam " + std::to_string(beam));
+    }
+
   Cost rejecting = [](int x, int y) -> std::optional<double> {
     if (x == 8 || y)
       return std::nullopt;
@@ -1056,6 +1078,9 @@ void end_to_end(const GeneratedKernel &kernel, const CompileOptions &compile, co
       {"a record with a schedule the stage cannot take", record_format + "scalar 0 > scalar 0 group(1,8)\n"},
       {"a record with a transformation no move makes", record_format + line(List{{}, foreign})},
       {"a record that starts at a schedule the stage did not request", record_format + line(foreign)},
+      {"a record that returns to a schedule it left",
+       record_format + line(List{{}, walk(kernel.plan, stage, deep.back(), kernel.backend)[1], {},
+                                 walk(kernel.plan, stage, deep.back(), kernel.backend)[1]})},
       {"a record that leaves a move out",
        record_format + line(List{{}, deep.back()})},
       {"a record of the format before moves", line(found.kernel.plan.stages[stage].schedule)},
