@@ -3232,6 +3232,20 @@ own, and only for a stage that is searched; a stage whose selection is in the
 program compiled a second time on the same device searches nothing and runs
 nothing to find its schedules. Partition and fusion are the program's.
 
+What it costs and gains, on the transformer of
+`examples/training/transformer.cpp` at context 64, width 128, 4 heads and 2
+layers
+([benchmarks/2026-11-15-compile-search](https://github.com/KrispWaffle/intellect/tree/main/benchmarks/2026-11-15-compile-search),
+Ryzen 7 7800X3D on 16 threads and RTX 5070): the first compile of an Adam
+training step searched 117 kernels in 106 to 108 s on the CPU and 107 in 131
+to 132 s on CUDA, and of the inference program 41 in 40 s and 24 in 35 to 44
+s. A later run took every selection from the cache and compiled in 0.12 s on
+the CPU against 0.07 s with the switch off, and as fast as with it off on
+CUDA. The selections took the CPU step from 2.59 to 2.65 ms to 2.51 to 2.54
+ms and the CUDA step from 1.76 to 1.73 to 1.75 ms; inference did not change
+beyond the noise of two passes. The kernels of this model take under 25 us
+each, mostly dispatch and launch, which no schedule changes.
+
 `compile_search_tally()` counts what the switch has done in the process:
 kernels with moves that it searched, how many of those the cache answered,
 and how many plans the searches measured.
