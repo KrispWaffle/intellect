@@ -7,6 +7,7 @@ import argparse
 import json
 import os
 import re
+import socket
 import subprocess
 import sys
 import threading
@@ -47,10 +48,59 @@ def check_exit_server(exe):
             check(False, "unknown paths are 404")
         except urllib.error.HTTPError as e:
             check(e.code == 404, f"unknown paths are 404, got {e.code}")
+        port = int(url.rsplit(":", 1)[1].strip("/"))
+        with socket.create_connection(("127.0.0.1", port), timeout=10) as rebound:
+            rebound.sendall(f"GET /trace.json HTTP/1.1\r\nHost: rebound.example:{port}\r\n\r\n".encode())
+            status = rebound.recv(64).split(b"\r\n", 1)[0]
+        check(status.endswith(b" 403 Forbidden"), f"another host name is refused: {status}")
+        with socket.create_connection(("127.0.0.1", port), timeout=10) as stalled:
+            stalled.sendall(f"GET / HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\n".encode())
+            time.sleep(0.2)
+            # Shorter than the server's 5 s socket timeout, so a serial server fails it.
+            try:
+                fetched = urllib.request.urlopen(url + "trace.json", timeout=2).read()
+            except OSError:
+                fetched = b""
+            check(len(fetched) > 0, "a client that never finishes its request holds up no other")
         check(proc.poll() is None, "the server keeps running until stopped")
     finally:
         proc.kill()
         proc.wait()
+
+
+def check_busy_ports(exe, out):
+    """With every port it may take in use, the server saves the viewer instead."""
+    held = []
+    for base in range(47000, 60000, 20):
+        try:
+            for port in range(base, base + 20):
+                s = socket.socket()
+                held.append(s)
+                s.bind(("127.0.0.1", port))
+                s.listen(1)
+            break
+        except OSError:
+            for s in held:
+                s.close()
+            held = []
+    check(len(held) == 20, "found 20 free ports to hold")
+    temp = out / "busy-ports"
+    temp.mkdir(exist_ok=True)
+    env = dict(os.environ, VIZ="1", VIZ_PORT=str(base), VIZ_BROWSER="0", TMPDIR=str(temp), TEMP=str(temp),
+               TMP=str(temp))
+    env.pop("VIZ_PATH", None)
+    try:
+        run = subprocess.run([exe, "--exit-serve"], env=env, capture_output=True, text=True, timeout=60)
+    finally:
+        for s in held:
+            s.close()
+    saved = re.search(r"viz: saved the viewer to (.+) instead", run.stderr)
+    check(run.returncode == 0 and saved is not None, f"busy ports save the viewer: {run.stderr}")
+    if saved:
+        page = Path(saved.group(1)).read_text(encoding="utf-8")
+        check('<html lang="en" data-source="file">' in page and '"kernels":[{' in page,
+              "the saved viewer holds the trace")
+        check(Path(saved.group(1)).parent.parent == temp, "the viewer is saved under the temporary directory")
 
 
 def check(ok, what):
@@ -525,6 +575,7 @@ def main():
               "the page embeds the same kernels")
 
     check_exit_server(str(Path(args.exe).resolve()))
+    check_busy_ports(str(Path(args.exe).resolve()), out)
 
     limit = json.loads((out / "limit.json").read_text(encoding="utf-8"))
     ids = {k["id"] for k in limit["kernels"]}
