@@ -449,8 +449,13 @@ reason, and still runs it to check that every output is written.
   Stable Diffusion's self-attention at 64x64 writes [2, 8, 4096, 4096].
 - An output block needs lane counts that divide its axes, so a matmul or
   convolution whose blocked axes are odd keeps one invocation per output.
-- A stage may bind at most the adapter's `maxStorageBuffersPerShaderStage`
-  buffers, and each buffer may hold at most its `maxStorageBufferBindingSize`
-  bytes. Compiling checks both.
+- A stage binds at most 8 storage buffers, the number WebGPU guarantees, so
+  an exported kernel runs on every adapter. A stage that would read more than
+  7 stores part of its value as a stage of its own, the part that reads the
+  most buffers that still fit, and gives up a fused epilogue first: a
+  `concat` of 12 tensors runs as two stages.
+- Each buffer may hold at most the adapter's `maxStorageBufferBindingSize`
+  bytes. Compiling checks it, and the adapter's
+  `maxStorageBuffersPerShaderStage` for a plan edited past 8 buffers.
 - A stage's workgroup count must fit in two dimensions of
   `maxComputeWorkgroupsPerDimension`.

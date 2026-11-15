@@ -3,6 +3,7 @@
 #include "compiler/schedule_internal.hpp"
 #include <algorithm>
 #include <cstdint>
+#include <functional>
 #include <limits>
 #include <sstream>
 #include <stdexcept>
@@ -1007,6 +1008,104 @@ std::unordered_set<const IOp *> reread_values(const GraphInfo &graph) {
   return values;
 }
 
+// WebGPU guarantees a shader stage 8 storage buffers, and a WGSL stage binds
+// one of them for its output.
+constexpr size_t wgsl_max_stage_reads = 7;
+
+std::unordered_set<const IOp *> value_reads(const IOp *value,
+                                            const std::unordered_set<const IOp *> &materialized) {
+  std::unordered_set<const IOp *> reads, seen;
+  std::vector<const IOp *> pending{value};
+  while (!pending.empty()) {
+    const IOp *node = pending.back();
+    pending.pop_back();
+    if (!seen.insert(node).second || node->op == Op::CONST)
+      continue;
+    if (node->op == Op::ARRAY || (node != value && materialized.count(node))) {
+      reads.insert(node);
+      continue;
+    }
+    for (const auto &source : node->src)
+      pending.push_back(source.get());
+  }
+  return reads;
+}
+
+// The elementwise value to store so that a stage over the limit reads fewer
+// buffers: the one inside the stage that reads the most buffers a stage of
+// its own can still bind. Null when every stage fits or nothing is left to try.
+const IOp *wgsl_split(const std::vector<IOpPtr> &stages,
+                      const std::unordered_set<const IOp *> &tried) {
+  std::unordered_set<const IOp *> materialized;
+  for (const auto &stage : stages)
+    materialized.insert(stage.get());
+  for (const auto &stage : stages) {
+    if (element_count(stage->shape) == 0 ||
+        value_reads(stage.get(), materialized).size() <= wgsl_max_stage_reads)
+      continue;
+    const IOp *best = nullptr;
+    size_t most = 1;
+    std::unordered_set<const IOp *> seen;
+    std::vector<const IOp *> pending{stage.get()};
+    while (!pending.empty()) {
+      const IOp *node = pending.back();
+      pending.pop_back();
+      if (!seen.insert(node).second || is_leaf(*node) ||
+          (node != stage.get() && materialized.count(node)))
+        continue;
+      if (node != stage.get() && is_elementwise(*node) && !tried.count(node)) {
+        const size_t reads = value_reads(node, materialized).size();
+        if (reads > most && reads <= wgsl_max_stage_reads) {
+          best = node;
+          most = reads;
+        }
+      }
+      for (const auto &source : node->src)
+        pending.push_back(source.get());
+    }
+    if (best)
+      return best;
+  }
+  return nullptr;
+}
+
+// A fused epilogue keeps every value between its compute and its stage's
+// value in one stage, so a stage over the limit gives up its epilogue.
+bool drop_wide_epilogues(const std::vector<IOpPtr> &stages, Fusions &epilogues) {
+  std::unordered_set<const IOp *> materialized;
+  for (const auto &stage : stages)
+    materialized.insert(stage.get());
+  bool dropped = false;
+  for (const auto &stage : stages)
+    if (epilogues.count(stage.get()) &&
+        value_reads(stage.get(), materialized).size() > wgsl_max_stage_reads) {
+      epilogues.erase(stage.get());
+      dropped = true;
+    }
+  return dropped;
+}
+
+// Stores values until every stage reads at most wgsl_max_stage_reads
+// buffers. A value that repartition() still fuses into another stage stays
+// out of stored.
+void cap_wgsl_reads(std::vector<IOpPtr> &stages, std::unordered_set<const IOp *> &stored,
+                    const std::function<std::vector<IOpPtr>(
+                        const std::unordered_set<const IOp *> &)> &repartition) {
+  std::unordered_set<const IOp *> tried;
+  while (const IOp *split = wgsl_split(stages, tried)) {
+    tried.insert(split);
+    if (!stored.insert(split).second)
+      continue;
+    auto next = repartition(stored);
+    if (std::none_of(next.begin(), next.end(),
+                     [&](const IOpPtr &stage) { return stage.get() == split; })) {
+      stored.erase(split);
+      continue;
+    }
+    stages = std::move(next);
+  }
+}
+
 struct Partition {
   std::vector<IOpPtr> stages;
   Fusions epilogues;
@@ -1049,6 +1148,15 @@ Partition select_partition(std::span<const IOpPtr> roots, const GraphInfo &graph
                   [&](const IOp *reduce) { return result.rows.count(reduce) != 0; });
     result.stages = partition(roots, graph.order, result.epilogues, result.prologues,
                               views, result.rows, reread);
+    if (backend == genType::WGSL) {
+      auto repartition = [&](const std::unordered_set<const IOp *> &stored) {
+        return partition(roots, graph.order, result.epilogues, result.prologues, views,
+                         result.rows, stored);
+      };
+      if (drop_wide_epilogues(result.stages, result.epilogues))
+        result.stages = repartition(reread);
+      cap_wgsl_reads(result.stages, reread, repartition);
+    }
     std::unordered_set<const IOp *> materialized;
     for (const auto &value : result.stages)
       materialized.insert(value.get());
@@ -1556,6 +1664,10 @@ void validate_plan(const KernelPlan &plan, genType backend, SumOrder order) {
       reread.insert(stage.value.get());
   auto expected_stages =
       partition({&plan.root, 1}, graph.order, fusions, prologues, views, rows, reread);
+  if (backend == genType::WGSL)
+    cap_wgsl_reads(expected_stages, reread, [&](const auto &stored) {
+      return partition({&plan.root, 1}, graph.order, fusions, prologues, views, rows, stored);
+    });
   if (plan.stages.size() != expected_stages.size() ||
       plan.buffer_specs.size() != graph.inputs.size() + expected_stages.size() ||
       plan.buffer_specs.size() > size_t(std::numeric_limits<int>::max()))

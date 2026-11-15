@@ -285,6 +285,39 @@ static void computed_constants() {
   }
 }
 
+// Stages split to fit WebGPU's 8 storage buffers compute what one stage did.
+static void binding_limit() {
+  HostRandom rng(73);
+  // Positive values, so no sum cancels and a fused multiply-add stays within tolerance.
+  auto input = [&](std::vector<int> shape) {
+    auto h = host_random(rng, std::move(shape));
+    for (float &v : h.values) v = std::fabs(v);
+    return std::make_shared<Tensor>(h.shape, h.values);
+  };
+  std::vector<TensorPtr> parts;
+  for (int i = 0; i < 12; ++i) parts.push_back(input({4, 64}));
+  auto x = input({4, 64});
+  auto shared = parts[0] * x;
+  for (int i = 1; i < 12; ++i) shared = shared + parts[i] * x;
+  auto product = parts[0] * tensor(0.01f);
+  for (int i = 1; i < 9; ++i) product = product * parts[i] * tensor(0.01f);
+  auto epilogue = matmul(input({4, 4}), parts[0]);
+  for (int i = 1; i < 9; ++i) epilogue = epilogue + parts[i];
+  const std::pair<const char *, TensorPtr> cases[] = {
+      {"concat of 12", concat(parts)},
+      {"12 products with a shared factor", shared},
+      {"a reduction of a product of 9", sum(product, {1})},
+      {"a matmul epilogue reading 9", epilogue},
+  };
+  for (const auto &[name, out] : cases) {
+    const auto want = Kernel::compile(out, Device::cpu()).run();
+    const auto kernel = Kernel::compile(out, Device::webgpu());
+    check(kernel.generated().launches.size() > 1, std::string(name) + " runs in several stages");
+    const auto error = mismatch(run_poisoned(kernel, name), want, 1e-5f);
+    check(error.empty(), std::string(name) + ": " + error);
+  }
+}
+
 static void trig_range() {
   std::vector<float> x;
   for (int i = -200000; i <= 200000; ++i) x.push_back(static_cast<float>(i) * 0.5f);
@@ -557,6 +590,7 @@ int main(int argc, char **argv) {
   try {
     numeric_corpus(report);
     computed_constants();
+    binding_limit();
     trig_range();
     tree_reductions();
     output_blocks();

@@ -177,6 +177,13 @@ int main() {
     check(sstate.size() == 2 && member(sstate[0], "next").number != member(sstate[1], "next").number &&
               member(sbuffers[static_cast<size_t>(member(sstate[0], "next").number)], "role").text == "state",
           "swapped tensors copy their new values");
+    std::vector<std::shared_ptr<Tensor>> parts;
+    for (int i = 0; i < 12; ++i) parts.push_back(tensor({2}, {static_cast<float>(i), 1}));
+    auto counter = tensor({1}, {0});
+    export_webgpu("wide", concat(parts), {{counter, counter + tensor(1.0f)}}, dir);
+    const auto wide = json::parse(read(dir / "wide.json"));
+    check(member(member(wide, "limits"), "maxStorageBuffersPerShaderStage").number <= 8,
+          "a program's stages bind at most the 8 storage buffers WebGPU guarantees");
     rejects<std::invalid_argument>([&] { export_webgpu("bad", total, {{w, sum(w)}}, dir); }, "a new value of another shape");
     rejects<std::invalid_argument>([&] { export_webgpu("bad", total, {{w, w}, {w, w}}, dir); }, "a state listed twice");
     rejects<std::invalid_argument>([&] { export_webgpu("bad", total, {{w * w, w}}, dir); }, "a lazy state");

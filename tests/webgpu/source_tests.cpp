@@ -24,6 +24,7 @@ static void check_bindings(const GeneratedKernel &g, const std::string &name) {
     check(launch.entry_name == stage_name(g.kernel_name, k), stage + " entry name");
     check(count(g.source, "fn " + launch.entry_name + "(") == 1, stage + " defines its entry once");
     const auto bindings = wgsl_stage_bindings(launch);
+    check(bindings.size() <= 8, stage + " binds at most the 8 storage buffers WebGPU guarantees");
     const std::string prefix = "> s" + std::to_string(k) + "_";
     check(count(launch.source, "var<storage, ") == bindings.size(), stage + " declares each binding");
     for (size_t b = 0; b < bindings.size(); ++b) {
@@ -171,6 +172,33 @@ static void reread_values() {
   check(stored(sum(x * x, {1}), genType::WGSL).empty(), "a product read once stays fused");
 }
 
+static void binding_limit() {
+  std::vector<TensorPtr> parts, terms;
+  for (int i = 0; i < 12; ++i) parts.push_back(filled({4, 64}));
+  auto x = filled({4, 64});
+  auto shared = parts[0] * x;
+  for (int i = 1; i < 12; ++i) shared = shared + parts[i] * x;
+  auto product = parts[0];
+  for (int i = 1; i < 9; ++i) product = product * parts[i];
+  auto epilogue = matmul(filled({4, 4}), parts[0]);
+  for (int i = 1; i < 9; ++i) epilogue = epilogue + parts[i];
+  const std::pair<const char *, TensorPtr> cases[] = {
+      {"concat of 12", concat(parts)},
+      {"12 products with a shared factor", shared},
+      {"a reduction of a product of 9", sum(product, {1})},
+      {"a matmul epilogue reading 9", epilogue},
+  };
+  for (const auto &[name, out] : cases)
+    for (auto mode : {ScheduleMode::Baseline, ScheduleMode::Default}) {
+      GenerateOptions options{genType::WGSL};
+      options.schedule = mode;
+      const auto g = generate(out, options);
+      check_bindings(g, name);
+      check(g.launches.size() > 1, std::string(name) + " splits into stages that fit");
+    }
+  check(generate(concat(parts), {genType::C}).plan.stages.size() == 1, "C keeps concat in one stage");
+}
+
 static void block_plans() {
   GenerateOptions options{genType::WGSL};
   auto fixture = [&] { return generate(matmul(filled({3, 12, 5}), filled({5, 8})) + filled({8}), options); };
@@ -293,6 +321,7 @@ int main() {
     tree_schedules();
     block_schedules();
     reread_values();
+    binding_limit();
     block_plans();
     constants();
     helpers();
