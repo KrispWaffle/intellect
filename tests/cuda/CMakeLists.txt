@@ -15,10 +15,6 @@ intellect_add_test_program(intellect_cuda_tune_key_tests CUDA_TEST_HOOKS
     SOURCES tune_key_tests.cpp LIBRARIES Threads::Threads)
 intellect_add_test(cuda.tune.key TIMEOUT 120 LABELS cuda source unit
     COMMAND intellect_cuda_tune_key_tests)
-intellect_add_test_program(intellect_cuda_program_storage_tests
-    SOURCES program_storage_tests.cpp)
-intellect_add_test(cuda.program.storage TIMEOUT 120 LABELS cuda source unit
-    COMMAND intellect_cuda_program_storage_tests)
 
 if(NOT INTELLECT_ENABLE_CUDA)
     return()
