@@ -1475,6 +1475,7 @@ void Linearizer::linearize(IOpPtr root) {
 
 void Linearizer::linearize(const KernelPlan &plan, genType target, bool loop_nests) {
   backend = target;
+  validate_plan(plan, backend);
   if (!loop_nests)
     return lower(plan, nullptr);
   Linearizer probe;
@@ -1500,7 +1501,6 @@ void Linearizer::linearize(const KernelPlan &plan, genType target, bool loop_nes
 }
 
 void Linearizer::lower(const KernelPlan &plan, const std::vector<StageCuts> *cuts) {
-  validate_plan(plan, backend);
   lowered_plan = {};
   lowered_iops.clear();
   lowered_sources.clear();
