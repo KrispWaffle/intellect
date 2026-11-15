@@ -10,17 +10,21 @@ import subprocess
 import sys
 import tempfile
 
+if not __debug__:
+    raise SystemExit("this script checks with assert; run it without python -O or PYTHONOPTIMIZE")
+
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--cli", required=True)
     parser.add_argument("--config", required=True)
     parser.add_argument("--scratch", required=True, type=Path)
+    parser.add_argument("--require", action="store_true")
     args = parser.parse_args()
     dawn = Path(os.environ.get("INTELLECT_DAWN", ""))
     if not dawn.name or not dawn.is_file():
         print("INTELLECT_DAWN names no Dawn library", file=sys.stderr)
-        sys.exit(77)
+        sys.exit(1 if args.require else 77)
     header = Path(__file__).resolve().parents[2] / "src" / "backends" / "webgpu" / "device.hpp"
     pinned = re.search(r'webgpu_dawn_release = "([^"]+)"', header.read_text(encoding="utf-8")).group(1)
     args.scratch.mkdir(parents=True, exist_ok=True)
