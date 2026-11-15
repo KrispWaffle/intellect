@@ -125,9 +125,14 @@ reserved for missing prerequisites: an assembly target the C compiler cannot
 build, a missing optional clang, or no CUDA driver or device. Compilation and
 numerical failures always fail. `-DINTELLECT_REQUIRE_LLVM=ON` turns the missing
 clang skip into a configuration error, and `-DINTELLECT_REQUIRE_CUDA_TESTS=ON`
-turns CUDA prerequisite skips into failures. `nn.pytorch_optimizers` also skips
-when the configured Python (`-DINTELLECT_TORCH_PYTHON`) cannot import PyTorch,
-even with that option. Verbose output
+turns CUDA prerequisite skips into failures. The `nn.pytorch*` tests skip when
+the configured Python (`-DINTELLECT_TORCH_PYTHON`) cannot import PyTorch or
+safetensors or has an older torch than they need (below).
+`-DINTELLECT_REQUIRE_TORCH=ON` turns those skips into failures for all of them
+but `nn.pytorch_optimizers.cuda`, which runs in the same interpreter as
+`nn.pytorch_optimizers`. `webgpu.hardware` and
+`webgpu.smollm_cache` skip without Dawn or a WebGPU adapter, and
+`-DINTELLECT_REQUIRE_WEBGPU_TESTS=ON` makes them fail instead. Verbose output
 (`ctest --preset debug -V`) shows skip reasons.
 
 The PyTorch checks need a minimum torch version and exit 77 with a message on
