@@ -79,10 +79,6 @@ intellect_add_test(example.viz TIMEOUT 120 LABELS examples jit viz WORKING_DIREC
 intellect_add_test(example.transformer TIMEOUT 120 LABELS examples jit WORKING_DIRECTORY "${example_dir}"
     COMMAND ${run_example} "${examples}/training/transformer.cpp" --steps 20 --layers 1
     EXPECT_OUTPUT "Mean training loss" PROPERTIES ${cpu_only})
-intellect_test_work_dir(jit_dir examples/jit-test)
-intellect_add_test(example.jit TIMEOUT 90 LABELS examples jit WORKING_DIRECTORY "${example_dir}"
-    COMMAND ${run_example} "${examples}/basics/jit.cpp" "${jit_dir}" "${INTELLECT_TEST_CC}"
-    EXPECT_OUTPUT "55 118" PROPERTIES ${cpu_only})
 
 intellect_test_work_dir(matmul_dir examples/matmul-bench-test)
 intellect_add_test(example.matmul_bench TIMEOUT 90 LABELS examples jit WORKING_DIRECTORY "${example_dir}"

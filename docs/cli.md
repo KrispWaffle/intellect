@@ -40,8 +40,8 @@ lets you open the viewer from your own browser by code; see
 [view from another computer](viz.md#view-from-another-computer).
 
 ```sh
-intellect examples/basics/program_kernel.cpp --viz
-intellect profile examples/basics/program_kernel.cpp --viz
+intellect examples/basics/simple.cpp --viz
+intellect profile examples/basics/simple.cpp --viz
 ```
 
 With `emit`, `bench`, `inspect`, or `profile`, `--viz` prints the command's output
@@ -130,16 +130,16 @@ device and execution settings through the C++ API. Use `run` or the shorthand.
 `emit` and `bench` also accept ordinary programs with no exported kernel hook:
 
 ```sh
-intellect examples/basics/program_kernel.cpp
-intellect emit --output kernel.c examples/basics/program_kernel.cpp
-intellect bench --warmups 5 --samples 30 examples/basics/program_kernel.cpp
+intellect examples/basics/simple.cpp
+intellect emit --output kernel.c examples/basics/simple.cpp
+intellect bench --warmups 5 --samples 30 examples/basics/simple.cpp
 ```
 
 For a program with `main()`, both commands execute the program, including
 file writes and other side effects. `emit` captures source from each successful
 kernel compilation. Unlike graph-only emission, this needs the program's runtime
 compiler and, for CUDA programs, its GPU. Device and backend remain choices in
-the program: `program_kernel.cpp` uses CUDA when it is available, so on a GPU
+the program: `simple.cpp` uses CUDA when it is available, so on a GPU
 machine the example above writes CUDA source. The CLI rejects graph override flags such as `--device` and `--emit`.
 Program arguments go after the filename. Program stdout is redirected to stderr;
 only captured source or the command's report goes to stdout, after a successful exit.

@@ -339,7 +339,7 @@ a profiler timeline of compiles and runs:
 VIZ=1 intellect examples/training/spiral.cpp
 # viz: serving 54 kernels and 6018 events at http://127.0.0.1:8000/ (Ctrl+C to stop)
 
-intellect examples/basics/program_kernel.cpp --viz
+intellect examples/basics/simple.cpp --viz
 ```
 
 Click **Download** to save the viewer and trace for later, or press Ctrl+C to
@@ -372,12 +372,12 @@ intellect list devices
 intellect run matmul
 intellect examples/basics/basic.cpp
 intellect examples/basics/user_kernel.cpp
-intellect emit examples/basics/program_kernel.cpp
-intellect bench --samples 30 examples/basics/program_kernel.cpp
-intellect inspect examples/basics/program_kernel.cpp
-intellect emit --kernel 1 examples/basics/program_kernel.cpp
-intellect profile examples/basics/program_kernel.cpp
-intellect profile examples/basics/program_kernel.cpp --viz
+intellect emit examples/basics/simple.cpp
+intellect bench --samples 30 examples/basics/simple.cpp
+intellect inspect examples/basics/simple.cpp
+intellect emit --kernel 1 examples/basics/simple.cpp
+intellect profile examples/basics/simple.cpp
+intellect profile examples/basics/simple.cpp --viz
 intellect doctor
 intellect --emit cuda emit examples/basics/user_kernel.cpp
 ```
