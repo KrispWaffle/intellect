@@ -573,6 +573,18 @@ std::vector<std::string> cuda_detail::nvrtc_options(int compute_target) {
   return {"--gpu-architecture=compute_" + std::to_string(compute_target),
           "--fmad=false", "--ftz=false", "--prec-div=true", "--std=c++11"};
 }
+#if INTELLECT_ENABLE_CUDA
+int cuda_detail::nvrtc_compute_target(int capability) {
+  int n = 0;
+  rtc(nvrtcGetNumSupportedArchs(&n), "nvrtcGetNumSupportedArchs");
+  std::vector<int> archs(n);
+  rtc(nvrtcGetSupportedArchs(archs.data()), "nvrtcGetSupportedArchs");
+  int target = 0;
+  for (int a : archs) if (a <= capability) target = std::max(target, a);
+  if (!target) fail("NVRTC has no compatible compute target");
+  return target;
+}
+#endif
 CudaAvailability CudaJitKernel::availability(int device) {
   if (device < 0) reject("device index must be nonnegative");
 #if INTELLECT_ENABLE_CUDA
@@ -645,13 +657,7 @@ CudaJitKernel CudaJitKernel::compile_impl(GeneratedKernel kernel, const CudaJitO
   attr(id.max_block_x, CU_DEVICE_ATTRIBUTE_MAX_BLOCK_DIM_X);
   attr(id.max_threads_per_block, CU_DEVICE_ATTRIBUTE_MAX_THREADS_PER_BLOCK);
   attr(id.max_shared_bytes_per_block, CU_DEVICE_ATTRIBUTE_MAX_SHARED_MEMORY_PER_BLOCK);
-  int n = 0;
-  rtc(nvrtcGetNumSupportedArchs(&n), "nvrtcGetNumSupportedArchs");
-  std::vector<int> archs(n);
-  rtc(nvrtcGetSupportedArchs(archs.data()), "nvrtcGetSupportedArchs");
-  for (int a : archs) if (a <= id.compute_major * 10 + id.compute_minor)
-    id.compute_target = std::max(id.compute_target, a);
-  if (!id.compute_target) fail("NVRTC has no compatible compute target");
+  id.compute_target = cuda_detail::nvrtc_compute_target(id.compute_major * 10 + id.compute_minor);
   p->compiler_options = cuda_detail::nvrtc_options(id.compute_target);
   if (p->tune.state == CudaTuneState::Pending) {
     rtc(nvrtcVersion(&id.nvrtc_major, &id.nvrtc_minor), "nvrtcVersion");
@@ -1195,7 +1201,7 @@ void CudaJitKernel::run_into_impl(std::span<float> output, size_t repetitions) c
       if (p.bindings[i].role != BufferRole::Scratch) ptrs[i] = admitted[i];
     auto args = arguments(ptrs);
     p.times.allocation_ms += elapsed(t);
-    cuda_detail::poison_output(op.state(), ptrs.back(), out.byte_size, p.stream);
+    cuda_detail::poison_output_if_testing(op.state(), ptrs.back(), out.byte_size, p.stream);
     p.times.execution_ms = p.execute(op, selected, args, nullptr, repetitions);
     t = Clock::now(); copy_dtoh(op, output.data(), ptrs.back(), out.byte_size);
     p.times.download_ms = elapsed(t);

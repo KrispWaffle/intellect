@@ -3,28 +3,15 @@
 #include "support/cuda_division_cases.hpp"
 #include "backends/cuda/runtime_internal.hpp"
 #include <nvrtc.h>
-#include <algorithm>
 #include <climits>
 #include <iostream>
 #include <stdexcept>
-
-// The runtime compiles for the newest NVRTC architecture the device supports;
-// without a device, compile for the newest NVRTC supports.
-static std::vector<std::string> runtime_options() {
-  int count = 0;
-  if (nvrtcGetNumSupportedArchs(&count) != NVRTC_SUCCESS || count < 1)
-    throw std::runtime_error("NVRTC lists no architectures");
-  std::vector<int> archs(count);
-  if (nvrtcGetSupportedArchs(archs.data()) != NVRTC_SUCCESS)
-    throw std::runtime_error("NVRTC architectures unavailable");
-  return cuda_detail::nvrtc_options(*std::max_element(archs.begin(), archs.end()));
-}
 
 static void compile_source(const GeneratedKernel &g) {
   nvrtcProgram program = nullptr;
   auto result = nvrtcCreateProgram(&program, g.source.c_str(), "numeric.cu", 0, nullptr, nullptr);
   if (result != NVRTC_SUCCESS) throw std::runtime_error(nvrtcGetErrorString(result));
-  static const auto strings = runtime_options();
+  static const auto strings = cuda_detail::nvrtc_options(cuda_detail::nvrtc_compute_target(INT_MAX));
   std::vector<const char *> options;
   for (const auto &option : strings) options.push_back(option.c_str());
   result = nvrtcCompileProgram(program, static_cast<int>(options.size()), options.data());

@@ -288,7 +288,7 @@ void check(CUresult result, const char *api, ContextState *state) {
   fail(std::string(api) + ": " + (name ? name : "unknown") + " " +
        (text ? text : ""));
 }
-void poison_output(ContextState &state, CUdeviceptr pointer, size_t bytes, CUstream stream) {
+void poison_output_if_testing(ContextState &state, CUdeviceptr pointer, size_t bytes, CUstream stream) {
   if (test::poisoning && bytes)
     check(cuMemsetD8Async(pointer, 0xde, bytes, stream), "cuMemsetD8Async poison", &state);
 }

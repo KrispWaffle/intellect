@@ -62,10 +62,7 @@ def invoke(exe, *args, timeout=100):
 SCHEDULES = ('baseline', 'default', 'tile16')
 REDUCTION_POLICIES = ('scalar-reduction',)
 POLICIES = SCHEDULES + REDUCTION_POLICIES
-# The workloads cuda_bench times, written here rather than read from its --list,
-# so a workload dropped from both the run and the catalog still fails. Update it
-# deliberately when the suite changes.
-CUDA_WORKLOADS = (
+WORKLOAD_INVENTORY = (
     'elementwise-256', 'matmul-7x13x11', 'batched-2x5x7x3', 'batch-broadcast-2x3x5x7x3',
     'matmul-bias-sum-7x13x11', 'broadcast-31x47', 'sum-17x31-axis0', 'sum-17x31-axis1',
     'elementwise-65537', 'elementwise-1048576', 'matmul-63x127x95', 'matmul-192x257x160',
@@ -2302,7 +2299,7 @@ def main():
         smoke_catalog = json.loads(invoke(exe, '--list', '--suite', 'smoke').stdout)
         assert catalog == smoke_catalog, 'smoke silently dropped or changed workloads'
         names = [case['name'] for case in catalog]
-        assert names == list(CUDA_WORKLOADS), 'workload catalog differs from the inventory'
+        assert names == list(WORKLOAD_INVENTORY), 'workload catalog differs from the inventory'
         selected = json.loads(invoke(exe, '--list', '--suite', 'smoke', '--case', names[-1]).stdout)
         assert selected == [catalog[-1]], 'selection changed case metadata or seed'
         for policy in (*POLICIES, 'all', 'reductions', ','.join(POLICIES)):
@@ -2359,7 +2356,7 @@ def main():
         assert not config['verify_corpus'] and (rows, samples) == (expected_rows, expected_rows * 2)
         assert {p['kind'] for p in config['cases']} >= {'elementwise', 'matmul', 'batched_matmul',
             'broadcast_matmul', 'composed', 'broadcast', 'reduction'}
-        assert [c['name'] for c in config['cases']] == list(CUDA_WORKLOADS), 'timed workloads differ from the inventory'
+        assert [c['name'] for c in config['cases']] == list(WORKLOAD_INVENTORY), 'timed workloads differ from the inventory'
         original_smoke = {'elementwise-256', 'matmul-7x13x11', 'batched-2x5x7x3',
                           'batch-broadcast-2x3x5x7x3', 'matmul-bias-sum-7x13x11',
                           'broadcast-31x47', 'sum-17x31-axis0', 'sum-17x31-axis1'}

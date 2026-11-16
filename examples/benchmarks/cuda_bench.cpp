@@ -618,11 +618,8 @@ Variant variant(const NumericCase &c, const std::string &policy, bool optimize,
   const std::string name = c.name + "/" + policy;
   launched_stages(v, name);
   for (const auto &s : v.g.plan.stages) v.fused += fused(s);
-  std::uint64_t terms = 0;
-  for (size_t i = 0; i < v.g.plan.stages.size(); ++i)
-    terms = std::max(terms, reordered_terms(v.g.plan, i));
-  v.reorder = 2.0 * double(terms) * 0x1p-24;
-  if (policy == "baseline" && (v.tiled || v.fused || v.rows || terms))
+  v.reorder = reordered_sum_bound(v.g.plan);
+  if (policy == "baseline" && (v.tiled || v.fused || v.rows || v.reorder))
     throw std::runtime_error(name + ": baseline selected a tile, fusion, row or reordering schedule");
   if (policy == "tile16" && v.tiled != v.forced)
     throw std::runtime_error(name + ": a forced tile was not launched");
@@ -749,15 +746,6 @@ void schedule_self_test(std::string_view inject) {
   std::cout << "CUDA benchmark schedule self-test passed\n";
 }
 
-// Reused device buffers keep the last output, so a timed call that writes nothing
-// would pass its check. With the poison hook on, each launch starts from 0xde
-// bytes; checked calls run with it outside the timed ones.
-template <class Call>
-void poisoned(Call call) {
-  cuda_detail::test::poison_device_memory(true);
-  call();
-  cuda_detail::test::poison_device_memory(false);
-}
 Sample run(const CudaJitKernel &kernel, std::vector<float> &output) {
   auto start = Clock::now();
   kernel.run_into(output);
@@ -910,7 +898,10 @@ void measure(const Workload &c, const std::vector<Variant> &variants, const Host
       if (diagnostics && i + 1 == size_t(o.samples)) ends[k] = AaDiagnostics::stamp();
     }
   }
-  poisoned([&] { for (size_t k = 0; k < count; ++k) call(k, "poisoned"); });
+  {
+    cuda_detail::test::PoisonedDeviceMemory poison;
+    for (size_t k = 0; k < count; ++k) call(k, "poisoned");
+  }
   for (size_t k = 0; k < count; ++k) {
     const auto &v = variants[k];
     if (diagnostics) diagnostics->case_span(c.numeric.name, v.policy, mode, position, starts[k], ends[k]);
@@ -978,7 +969,10 @@ public:
             << ",passed\n";
       }
     }
-    poisoned([&] { for (size_t k = 0; k < count; ++k) call(k); });
+    {
+      cuda_detail::test::PoisonedDeviceMemory poison;
+      for (size_t k = 0; k < count; ++k) call(k);
+    }
     for (size_t k = 0; k < count; ++k)
       diagnostics.case_span(c.numeric.name, variants[k].policy, "reuse", "after_late", starts[k], ends[k]);
   }
@@ -995,10 +989,9 @@ size_t verify_corpus(const Options &o, std::ostream *report) {
         forced[p] += v.forced;
         for (bool reuse : modes(o)) {
           auto kernel = CudaJitKernel::compile(v.g, BenchmarkOptions::jit(o, reuse));
-          poisoned([&] {
-            for (int i = 0; i < 2; ++i)
-              check(kernel.run(), expected.values, "corpus/" + c.name + "/" + policy, c.tolerance(), v.reorder);
-          });
+          cuda_detail::test::PoisonedDeviceMemory poison;
+          for (int i = 0; i < 2; ++i)
+            check(kernel.run(), expected.values, "corpus/" + c.name + "/" + policy, c.tolerance(), v.reorder);
           if (report)
             *report << c.name << ',' << policy << ',' << optimize << ',' << (reuse ? "reuse" : "allocate")
                     << ',' << expected.values.size() << ",2," << v.tiled << ",passed\n";

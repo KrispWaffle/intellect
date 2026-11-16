@@ -89,14 +89,6 @@ static void equal_bits(const std::vector<float> &a,const std::vector<float> &b,c
     check((std::isnan(a[i])&&std::isnan(b[i])) ||
           std::bit_cast<uint32_t>(a[i])==std::bit_cast<uint32_t>(b[i]),name+" element "+std::to_string(i));
 }
-// A plan that reorders a sum of n terms may move each output by 2 n 2^-24 of the
-// largest finite reference magnitude, the bound the schedule search and the
-// benchmarks accept for such a plan.
-static double reorder_bound(const KernelPlan &plan) {
-  std::uint64_t terms = 0;
-  for (size_t i = 0; i < plan.stages.size(); ++i) terms = std::max(terms, reordered_terms(plan, i));
-  return 2.0 * double(terms) * 0x1p-24;
-}
 static void matches(const std::vector<float> &got, const std::vector<float> &want, float tolerance,
                     const std::string &name, double reorder = 0) {
   check(got.size() == want.size(), name + " size");
@@ -1780,7 +1772,7 @@ int main(int argc,char **argv) {
           reordered.insert(c.name);
         auto k=CudaJitKernel::compile(generated,options);
         const auto first=k.run();
-        matches(first,c.ref(c.inputs).values,c.tolerance(),c.name,reorder_bound(generated.plan));
+        matches(first,c.ref(c.inputs).values,c.tolerance(),c.name,reordered_sum_bound(generated.plan));
         equal_bits(k.run(),first,c.name+" repeat");
         ++runs;
       }
@@ -1837,7 +1829,7 @@ int main(int argc,char **argv) {
         auto kernel = CudaJitKernel::compile(generated, options);
         const auto first = kernel.run();
         equal_bits(kernel.run(), first, c.numeric.name + " Default repeat");
-        matches(first, expected, 0, c.numeric.name + " Default", reorder_bound(generated.plan));
+        matches(first, expected, 0, c.numeric.name + " Default", reordered_sum_bound(generated.plan));
         ++runs;
       }
       check(exact_trees >= 6, "Default selects exact trees on the min/max special rows");

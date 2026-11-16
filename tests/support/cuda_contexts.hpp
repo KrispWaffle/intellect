@@ -14,8 +14,6 @@ inline void driver(CUresult result, const char *api) {
 inline CUcontext current_context() {
   CUcontext c = nullptr; driver(cuCtxGetCurrent(&c), "cuCtxGetCurrent"); return c;
 }
-// Pushes two caller contexts, A below B, so a test can check that library calls
-// leave the caller's whole context stack as they found it.
 struct CallerContexts {
   CUcontext previous = nullptr, a = nullptr, b = nullptr;
   CallerContexts() {

@@ -484,7 +484,7 @@ void ProgramExecutor::run() {
   try {
     if (p.options.graphs) p.capture(op);
     for (ValueId id : p.plan.results)
-      if (!p.plan.values[id].input) poison_output(op.state(), p.values[p.slot(id)].pointer(), p.bytes[id], p.stream);
+      if (!p.plan.values[id].input) poison_output_if_testing(op.state(), p.values[p.slot(id)].pointer(), p.bytes[id], p.stream);
     if (p.launch_count) {
       check(cuEventRecord(p.start, p.stream), "cuEventRecord program start", &op.state());
       if (p.options.graphs) {

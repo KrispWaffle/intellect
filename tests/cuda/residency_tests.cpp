@@ -63,7 +63,7 @@ static void batched_host_launches() {
   ScopedDriverProbe probe;
   auto generated = chain();
   auto kernel = CudaJitKernel::compile(generated);
-  kernel.run();  // allocates the retained buffers before the counted calls
+  equal_bits(kernel.run(),std::vector<float>(4,37.0f),"chain sums its rows");
   std::vector<float> input(148, 1.0f), output(4), expected;
   for (const auto &b : generated.bindings)
     if (b.role == BufferRole::Input) kernel.bind_input(b.argument_index, std::span<const float>(input));

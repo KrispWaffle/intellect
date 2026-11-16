@@ -439,11 +439,10 @@ void measure(const Workload &work, const std::string &policy, const std::vector<
           timing_csv(raw, s);
           raw << '\n';
         }
-      // The host path reuses device buffers, which keep the last output; with the
-      // poison hook each launch starts from 0xde bytes, outside the timed calls.
-      cuda_detail::test::poison_device_memory(true);
-      checked_call(false);
-      cuda_detail::test::poison_device_memory(false);
+      {
+        cuda_detail::test::PoisonedDeviceMemory poison;
+        checked_call(false);
+      }
       for (bool resident : {false, true}) {
         std::ostringstream row;
         row << std::fixed << std::setprecision(9) << work.numeric.name << ',' << policy << ','
