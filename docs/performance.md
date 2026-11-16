@@ -3595,9 +3595,8 @@ The benchmark writes `results/` inside the capture directory with
   count. CPU results use their
   separate schema version 1; the outer capture manifest also remains version 1.
 
-`validate()` in `tests/examples/test_cuda_bench.py` accepts CUDA versions 1, 2
-and 6. Versions 3 to 5 recorded reduction layouts and a policy that the
-benchmark does not have, so their captures are rejected.
+`validate()` in `tests/examples/test_cuda_bench.py` accepts only CUDA version 6,
+the format the benchmark writes.
 `validate_cpu()` checks CPU results. Schedule-aware records check policy
 legality from recorded shapes, stage/launch identity, counts and rotation order. The
 `example.cuda_bench` test retains its `--schedule all` smoke comparison of the

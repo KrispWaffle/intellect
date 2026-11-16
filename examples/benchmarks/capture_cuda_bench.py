@@ -347,8 +347,6 @@ def main():
     parser.add_argument('--build-dir', type=Path, required=True)
     parser.add_argument('--config', default='Release')
     parser.add_argument('--output-dir', type=Path, required=True)
-    parser.add_argument('--expect-core', type=Path,
-                        help='initial-state.json to prove no core edits before this scalar baseline')
     parser.add_argument('--target', choices=('cuda_bench', 'cpu_schedule_bench'), default='cuda_bench')
     parser.add_argument('arguments', nargs=argparse.REMAINDER)
     args = parser.parse_args()
@@ -372,11 +370,6 @@ def main():
     before = {p.relative_to(ROOT).as_posix(): digest(p) for p in paths}
     provenance = build_provenance(build, args.config, exe, paths, args.target)
     jit = jit_metadata(arguments) if cpu else None
-    initial = json.loads(local(args.expect_core).read_text()) if args.expect_core else None
-    if initial:
-        for path, record in initial['core'].items():
-            if digest(ROOT / path)['sha256'] != record['sha256']:
-                raise RuntimeError('core changed before scalar baseline: ' + path)
     output.mkdir(parents=True, exist_ok=True)
     results = output / 'results'
     environment = os.environ.copy()
@@ -399,7 +392,6 @@ def main():
             '--config', args.config, '--target', 'example_' + args.target, '--parallel', '4'],
         'mutex': 'intellect-build (caller must hold)', 'sources': before, 'binary': digest(exe),
         'freshness': provenance['freshness'], 'build_provenance': provenance,
-        'unchanged_core_against': str(args.expect_core) if initial else None,
         'platform': platform.platform(), 'python': sys.version,
         'cuda_environment': {k: environment.get(k) for k in ('CUDA_CACHE_PATH', 'CUDA_CACHE_DISABLE',
             'CUDA_VISIBLE_DEVICES', 'CUDA_MODULE_LOADING', 'CUDA_FORCE_PTX_JIT', 'CUDA_DISABLE_PTX_JIT')},

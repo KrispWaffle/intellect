@@ -255,10 +255,9 @@ each of those cases.
 PyTorch floors remain placeholders: torch was not installed
 (`ModuleNotFoundError`), so no PyTorch A/A data exists. The first-run
 [CSV](../benchmarks/calibration/2026-10-29-aa-cffc13cc54-cuda-provisional-noise-floor.csv)
-and [JSON](../benchmarks/calibration/2026-10-29-aa-cffc13cc54-cuda-provisional-noise-floor.json)
-are retained as historical evidence, explicitly superseded by this file.
-Their old tiny-case exclusions and possibly-too-loose thresholds are not current
-policy. `examples/benchmarks/cuda_noise_advisory.py --check` still reproduces that archive.
+is retained as historical evidence, explicitly superseded by this file.
+Its old tiny-case exclusions and possibly-too-loose thresholds are not current
+policy.
 
 ### A/A sampling diagnostics
 

@@ -497,8 +497,8 @@ class AaNoiseAdvisoryTests(unittest.TestCase):
     def test_advisory_and_runtime_modules_do_not_import_each_other(self):
         real_import = builtins.__import__
         checks = [("aa_noise_advisory", {"adaptive_cuda_bench", "benchmark_stopping", "benchmark_calibration",
-                                        "cuda_noise_advisory", "torch"})]
-        checks += [(name, {"aa_noise_advisory", "cuda_noise_advisory"})
+                                        "torch"})]
+        checks += [(name, {"aa_noise_advisory"})
                    for name in ("adaptive_cuda_bench", "benchmark_stopping", "benchmark_calibration")]
         for name, forbidden in checks:
             def guarded_import(module, *args, **kwargs):
