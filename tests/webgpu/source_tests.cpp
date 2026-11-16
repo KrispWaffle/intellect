@@ -283,12 +283,6 @@ static void block_plans() {
       {"lanes along the reduce axis", {ScheduleKind::Scalar, 0, {{T::Unroll, 1, 5}}}},
       {"a split of the whole axis", {ScheduleKind::Scalar, 0, {{T::Split, 0, 288}}}},
       {"a split that does not divide the axis", {ScheduleKind::Scalar, 0, {{T::Split, 0, 7}}}},
-      {"32 partials", {ScheduleKind::Scalar, 0, {{T::Group, 1, 32}}}},
-      {"512 partials", {ScheduleKind::Scalar, 0, {{T::Group, 1, 512}}}},
-      {"96 partials", {ScheduleKind::Scalar, 0, {{T::Group, 1, 96}}}},
-      {"groups of groups", {ScheduleKind::Scalar, 0, {{T::Group, 1, 64}, {T::Group, 1, 2}}}},
-      {"partials with lanes", {ScheduleKind::Scalar, 0, {{T::Unroll, 0, 2}, {T::Group, 2, 64}}}},
-      {"partials of the output axis", {ScheduleKind::Scalar, 0, {{T::Group, 0, 64}}}},
   };
   for (const auto &[name, schedule] : bad) {
     const auto g = with(schedule);
@@ -310,6 +304,43 @@ static void block_plans() {
     g.plan.stages.at(0).schedule.transforms = {{T::Unroll, 0, 2}};
     rejects<std::invalid_argument>([&] { validate_plan(g.plan, genType::WGSL); },
                                    "lanes on a stage without a matmul or reduction");
+  }
+}
+
+static void tree_plans() {
+  using T = TransformKind;
+  auto with = [](std::vector<Transform> transforms) {
+    auto g = generate(sum(filled({4, 2048}), {1}), {genType::WGSL});
+    g.plan.stages.at(0).schedule = {ScheduleKind::Scalar, 0, std::move(transforms)};
+    return g;
+  };
+  for (int partials : {64, 128, 256}) {
+    auto g = with({{T::Group, 1, partials}});
+    validate_plan(g.plan, genType::WGSL);
+    const auto code = generate_wgsl(g.plan, g.kernel_name);
+    check(code.launches.at(0).block_x == static_cast<std::uint32_t>(partials),
+          std::to_string(partials) + " partials run as one workgroup of that size");
+  }
+  for (int partials : {32, 512}) {
+    const auto g = with({{T::Group, 1, partials}});
+    const auto message = rejects<std::invalid_argument>([&] { validate_plan(g.plan, genType::WGSL); },
+                                                        std::to_string(partials) + " partials");
+    check(message.find("64 to 256") != std::string::npos,
+          std::to_string(partials) + " partials fail the WGSL group bound: " + message);
+    rejects<std::invalid_argument>([&] { generate_wgsl(g.plan, g.kernel_name); },
+                                   "the renderer on " + std::to_string(partials) + " partials");
+  }
+  const std::pair<const char *, std::vector<Transform>> bad[] = {
+      {"96 partials", {{T::Group, 1, 96}}},
+      {"groups of groups", {{T::Group, 1, 64}, {T::Group, 1, 2}}},
+      {"partials with lanes", {{T::Unroll, 0, 2}, {T::Group, 2, 64}}},
+      {"partials of the output axis", {{T::Group, 0, 64}}},
+  };
+  for (const auto &[name, transforms] : bad) {
+    const auto g = with(transforms);
+    rejects<std::invalid_argument>([&] { validate_plan(g.plan, genType::WGSL); }, std::string("a tree with ") + name);
+    rejects<std::invalid_argument>([&] { generate_wgsl(g.plan, g.kernel_name); },
+                                   std::string("the renderer on a tree with ") + name);
   }
 }
 
@@ -392,6 +423,7 @@ int main() {
     reread_values();
     binding_limit();
     block_plans();
+    tree_plans();
     attention_sources();
     constants();
     helpers();
