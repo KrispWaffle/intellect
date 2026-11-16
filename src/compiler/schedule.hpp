@@ -68,7 +68,7 @@ inline constexpr int max_cpu_partial_sums = 64;
 
 struct StageSchedule {
   ScheduleKind kind = ScheduleKind::Scalar;
-  int reduction_chunk = 0; // CudaTreeRow: threads per block
+  int row_threads = 0; // CudaTreeRow: threads per block
   // Applied in order to the stage's loop nest; see loop_nest(const StagePlan &).
   std::vector<Transform> transforms;
   bool operator==(const StageSchedule &) const = default;

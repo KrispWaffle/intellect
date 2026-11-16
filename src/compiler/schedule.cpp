@@ -966,8 +966,8 @@ void validate_schedule(const StagePlan &stage, genType backend) {
     const auto &s = stage.schedule;
     if (backend != genType::C && backend != genType::LLVM && backend != genType::ASM)
       throw std::invalid_argument("CPU scatter needs the C, LLVM or assembly backend");
-    if (s.reduction_chunk)
-      throw std::invalid_argument("CPU scatter schedule must have a zero chunk field");
+    if (s.row_threads)
+      throw std::invalid_argument("CPU scatter schedule must have zero row threads");
     if (!is_scatter_stage(stage))
       throw std::invalid_argument("CPU scatter schedule needs a nonempty unfused scatter stage");
     return;
@@ -976,8 +976,8 @@ void validate_schedule(const StagePlan &stage, genType backend) {
     const auto &s = stage.schedule;
     if (backend != genType::CUDA)
       throw std::invalid_argument("CUDA scatter needs the CUDA backend");
-    if (s.reduction_chunk)
-      throw std::invalid_argument("CUDA scatter schedule must have a zero chunk field");
+    if (s.row_threads)
+      throw std::invalid_argument("CUDA scatter schedule must have zero row threads");
     if (!is_scatter_stage(stage))
       throw std::invalid_argument("CUDA scatter schedule needs a nonempty unfused scatter stage");
     return;
@@ -986,7 +986,7 @@ void validate_schedule(const StagePlan &stage, genType backend) {
   if (s.kind == ScheduleKind::CudaTreeRow) {
     if (backend != genType::CUDA)
       throw std::invalid_argument("CUDA row schedule needs the CUDA backend");
-    const int t = s.reduction_chunk;
+    const int t = s.row_threads;
     if (t < 32 || t > 256 || (t & (t - 1)))
       throw std::invalid_argument("unsupported CUDA row threads");
     if (stage.compute)
@@ -996,12 +996,12 @@ void validate_schedule(const StagePlan &stage, genType backend) {
   if (s.kind == ScheduleKind::WgslAttention) {
     if (backend != genType::WGSL)
       throw std::invalid_argument("WGSL attention needs the WGSL backend");
-    if (s.reduction_chunk || stage.compute)
-      throw std::invalid_argument("WGSL attention evaluates its matmuls without a compute or chunk");
+    if (s.row_threads || stage.compute)
+      throw std::invalid_argument("WGSL attention evaluates its matmuls without a compute or row threads");
     return;
   }
-  if (s.reduction_chunk)
-    throw std::invalid_argument("schedule must have a zero chunk field");
+  if (s.row_threads)
+    throw std::invalid_argument("only a CUDA row schedule has row threads");
   if (s.kind != ScheduleKind::Scalar)
     throw std::invalid_argument("unknown stage schedule kind");
 }
@@ -1966,8 +1966,8 @@ std::string pretty_print_plan(const KernelPlan &plan) {
       out << op_to_str(stage.value->op) << " %" << stage.value->id << " "
           << shape_to_str(stage.value->shape);
     out << " schedule=" << schedule_text(stage.schedule);
-    if (stage.schedule.reduction_chunk)
-      out << " chunk=" << stage.schedule.reduction_chunk;
+    if (stage.schedule.row_threads)
+      out << " threads=" << stage.schedule.row_threads;
     if (stage.compute && stage.compute != stage.value)
       out << " compute=%" << stage.compute->id;
     out << " reads=[";

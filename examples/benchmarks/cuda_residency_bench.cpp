@@ -581,7 +581,7 @@ int main(int argc, char **argv) {
           for (const auto &l : p.generated.launches)
             plan << l.entry_name << " grid=" << l.grid_x << " block=" << l.block_x
                  << " shared=" << l.shared_bytes << " schedule=" << schedule_text(l.schedule)
-                 << " reduction_chunk=" << l.schedule.reduction_chunk << '\n';
+                 << " row_threads=" << l.schedule.row_threads << '\n';
           for (const auto &life : lifetimes(p.generated))
             lives_file << work.numeric.name << ',' << policy << ',' << i << ',' << life.argument
                        << ',' << life.bytes << ',' << life.producer << ',' << life.last_read << '\n';

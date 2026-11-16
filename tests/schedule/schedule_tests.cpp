@@ -234,7 +234,7 @@ static void invalid_plans() {
     {"wrong capacity", [](auto &p) { ++p.buffer_specs[p.stages[0].destination_buffer].shape.back(); }},
     {"wrong buffer source", [](auto &p) { p.buffer_specs[p.stages[0].destination_buffer].source = p.root; }},
     {"unknown schedule", [](auto &p) { p.stages[0].schedule.kind = static_cast<ScheduleKind>(99); }},
-    {"scalar chunk metadata", [](auto &p) { p.stages[0].schedule.reduction_chunk = 32; }},
+    {"scalar row threads", [](auto &p) { p.stages[0].schedule.row_threads = 32; }},
     {"a shared chunk of a reduction without a block", [](auto &p) {
        p.stages.back().schedule.transforms = {{TransformKind::Share, 1, 16}};
      }},
@@ -502,7 +502,7 @@ static std::string schedule_label(const TestSchedule &choice) {
     return "lanes{" + std::to_string(choice.lanes[0]) + "," + std::to_string(choice.axes[0]) + "}";
   if (!s.transforms.empty())
     return transforms_text(s.transforms);
-  return schedule_name(s.kind) + "{" + std::to_string(s.reduction_chunk) + "}";
+  return schedule_name(s.kind) + "{" + std::to_string(s.row_threads) + "}";
 }
 static const char *backend_label(genType backend) {
   switch (backend) {
@@ -576,7 +576,7 @@ static void cpu_matmul_policy() {
           const bool cuda_tile = backend == genType::CUDA && mode == ScheduleMode::Default &&
                                  cuda_tile_of(stage) != 0;
           check((cuda_tile || stage.schedule == cpu_matmul_lanes(stage, backend, width)) &&
-                    !stage.schedule.reduction_chunk,
+                    !stage.schedule.row_threads,
                 tag + " lanes selection");
           check(!stage.reason.empty(), tag + " selection reason");
           if (cpu)
@@ -841,7 +841,7 @@ static void cpu_split_sum_policy() {
             "split sum on backend " + std::to_string(static_cast<int>(backend)));
   using Mutation = std::function<void(StageSchedule &)>;
   const std::pair<const char *, Mutation> fields[] = {
-    {"chunk", [](auto &s) { s.reduction_chunk = 8; }},
+    {"row threads", [](auto &s) { s.row_threads = 8; }},
   };
   for (const auto &[name, mutate] : fields) {
     auto bad = good;
@@ -1360,11 +1360,11 @@ static void strict_tampering() {
   const auto blocks4 = transformed({{T::Local, 0, 4}});
   std::vector<std::pair<genType, std::vector<Tamper>>> sets;
   std::vector<Tamper> cpu = {
-    {"scalar reduction chunk", Op::REDUCE, scalar, {SK::Scalar, 32}},
-    {"scalar elementwise reduction chunk", Op::ADD, scalar, {SK::Scalar, 8}},
+    {"scalar reduction row threads", Op::REDUCE, scalar, {SK::Scalar, 32}},
+    {"scalar elementwise row threads", Op::ADD, scalar, {SK::Scalar, 8}},
     {"block wider than the output", Op::MATMUL, cpu4, transformed({{T::Unroll, 0, 157}})},
     {"block elementwise stage", Op::ADD, scalar, cpu4},
-    {"lanes reduction chunk", Op::REDUCE, lanes4, {SK::Scalar, 32, {{T::Unroll, 0, 4}}}},
+    {"lanes row threads", Op::REDUCE, lanes4, {SK::Scalar, 32, {{T::Unroll, 0, 4}}}},
     {"lanes width 0", Op::REDUCE, lanes4, transformed({{T::Unroll, 0, 0}})},
     {"lanes width 1", Op::REDUCE, lanes4, transformed({{T::Unroll, 0, 1}})},
     {"lanes width negative", Op::REDUCE, lanes4, transformed({{T::Unroll, 0, -4}})},
@@ -1405,12 +1405,12 @@ static void strict_tampering() {
     {"block on ASM matmul", Op::MATMUL, scalar, cpu_block_schedule(8)},
     {"CUDA reduction tile on ASM", Op::REDUCE, scalar, rtile},
     {"thread blocks on ASM", Op::REDUCE, scalar, blocks4},
-    {"ASM scalar reduction chunk", Op::REDUCE, scalar, {SK::Scalar, 4}},
+    {"ASM scalar row threads", Op::REDUCE, scalar, {SK::Scalar, 4}},
   }});
   sets.push_back({genType::CUDA, {
-    {"scalar reduction chunk", Op::REDUCE, scalar, {SK::Scalar, 32}},
-    {"scalar elementwise reduction chunk", Op::ADD, scalar, {SK::Scalar, 32}},
-    {"tile reduction chunk", Op::MATMUL, tile, {SK::Scalar, 32, tile_transforms}},
+    {"scalar reduction row threads", Op::REDUCE, scalar, {SK::Scalar, 32}},
+    {"scalar elementwise row threads", Op::ADD, scalar, {SK::Scalar, 32}},
+    {"tile row threads", Op::MATMUL, tile, {SK::Scalar, 32, tile_transforms}},
     {"tile without its row pad", Op::MATMUL, tile,
      transformed({{T::Split, 0, 13}, {T::Pad, 1, 16}, {T::Local, 0, 16}, {T::Local, 1, 16}, {T::Share, 2, 16}})},
     {"matmul tile on the reduction", Op::REDUCE, rtile, tile},
@@ -1437,7 +1437,7 @@ static void strict_tampering() {
     {"reduction tile with lanes outside its padded axis", Op::REDUCE,
      transformed({{T::Pad, 0, 16}, {T::Local, 0, 4}, {T::Unroll, 0, 4}, {T::Share, 2, 32}}),
      transformed({{T::Split, 0, 4}, {T::Pad, 0, 4}, {T::Local, 0, 4}, {T::Unroll, 1, 4}, {T::Share, 2, 32}})},
-    {"reduction tile chunk field", Op::REDUCE, rtile, {SK::Scalar, 32, reduction_tile_transforms}},
+    {"reduction tile row threads", Op::REDUCE, rtile, {SK::Scalar, 32, reduction_tile_transforms}},
     {"reduction tile on the matmul", Op::MATMUL, tile, rtile},
     {"reduction tile on elementwise", Op::ADD, scalar, rtile},
     {"thread blocks not dividing the outputs", Op::REDUCE, blocks4, transformed({{T::Local, 0, 5}})},
@@ -1445,7 +1445,7 @@ static void strict_tampering() {
     {"thread blocks along the reduce axis", Op::REDUCE, blocks4, transformed({{T::Local, 1, 13}})},
     {"thread blocks past the nest", Op::REDUCE, blocks4, transformed({{T::Local, 2, 4}})},
     {"thread blocks with partials", Op::REDUCE, blocks4, transformed({{T::Local, 0, 4}, {T::Group, 2, 32}})},
-    {"thread blocks reduction chunk", Op::REDUCE, blocks4, {SK::Scalar, 32, {{T::Local, 0, 4}}}},
+    {"thread blocks row threads", Op::REDUCE, blocks4, {SK::Scalar, 32, {{T::Local, 0, 4}}}},
     {"thread blocks on a row kind", Op::REDUCE, blocks4, {SK::CudaTreeRow, 32, {{T::Local, 0, 4}}}},
     {"a tail on CUDA", Op::MATMUL, matmul_lanes4, cpu_block_schedule(8)},
     {"8 partials on CUDA", Op::REDUCE, transformed({{T::Group, 1, 32}}), transformed({{T::Group, 1, 8}})},
@@ -2446,7 +2446,7 @@ static void row_fusion() {
       if (stage.schedule.kind != ScheduleKind::CudaTreeRow)
         continue;
       check(stage.schedule.kind == ScheduleKind::CudaTreeRow && !stage.compute &&
-            stage.schedule.reduction_chunk == c.threads && stage.reason == "row group with tree sums",
+            stage.schedule.row_threads == c.threads && stage.reason == "row group with tree sums",
             c.name + " row stage metadata");
       const auto &launch = code.launches.at(i);
       check(launch.grid_x == c.row_count && launch.block_x == static_cast<uint32_t>(c.threads) &&
@@ -2547,7 +2547,7 @@ static void row_fusion() {
   check(selected.stages[0].schedule.kind == ScheduleKind::CudaTreeRow, "the selected plan is a row group");
   for (int threads : {32, 128, 256}) {
     auto chosen = selected;
-    chosen.stages[0].schedule.reduction_chunk = threads;
+    chosen.stages[0].schedule.row_threads = threads;
     validate_plan(chosen, genType::CUDA);
     const auto launch = generate_cuda(chosen, "rows").launches[0];
     check(launch.schedule.kind == ScheduleKind::CudaTreeRow && launch.block_x == static_cast<uint32_t>(threads),
@@ -2558,9 +2558,9 @@ static void row_fusion() {
     rejects([&] { validate_plan(selected, backend); }, "row stage off CUDA");
   using Mutation = std::function<void(KernelPlan &)>;
   const std::pair<std::string, Mutation> mutations[] = {
-    {"16 threads", [](auto &p) { p.stages[0].schedule.reduction_chunk = 16; }},
-    {"48 threads", [](auto &p) { p.stages[0].schedule.reduction_chunk = 48; }},
-    {"512 threads", [](auto &p) { p.stages[0].schedule.reduction_chunk = 512; }},
+    {"16 threads", [](auto &p) { p.stages[0].schedule.row_threads = 16; }},
+    {"48 threads", [](auto &p) { p.stages[0].schedule.row_threads = 48; }},
+    {"512 threads", [](auto &p) { p.stages[0].schedule.row_threads = 512; }},
     {"reduction compute", [&](auto &p) { p.stages[0].compute = reduction; }},
     {"scalar inline reductions", [](auto &p) { p.stages[0].schedule = {}; }},
   };
@@ -2677,7 +2677,7 @@ static void wgsl_attention_plans() {
   using Mutation = std::function<void(KernelPlan &)>;
   const std::pair<std::string, Mutation> mutations[] = {
       {"a compute", [](auto &p) { p.stages[0].compute = p.stages[0].value; }},
-      {"a chunk", [](auto &p) { p.stages[0].schedule.reduction_chunk = 64; }},
+      {"row threads", [](auto &p) { p.stages[0].schedule.row_threads = 64; }},
       {"a transformation", [](auto &p) { p.stages[0].schedule.transforms = {{TransformKind::Unroll, 0, 2}}; }},
       {"a scalar schedule", [](auto &p) { p.stages[0].schedule = {}; }},
   };
@@ -3601,7 +3601,7 @@ static void tree_tampering() {
     {"groups of the output axis", reduce, {SK::Scalar, 0, {{TransformKind::Group, 0, 32}}}},
     {"groups with lanes", reduce,
      {SK::Scalar, 0, {{TransformKind::Unroll, 0, 3}, {TransformKind::Group, 2, 32}}}},
-    {"chunk field", reduce, fielded(groups({32, 2}), &StageSchedule::reduction_chunk, 64)},
+    {"row threads", reduce, fielded(groups({32, 2}), &StageSchedule::row_threads, 64)},
     {"split over 65536 slots", wide, tree_reduction_schedule(1024, 32)},
     {"tree matmul", matmul_stage, tree_reduction_schedule(64)},
     {"tiled reduction with a group", reduce,

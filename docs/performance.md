@@ -1037,7 +1037,7 @@ graph is partitioned again until every stage passes. A reduction that another
 stage also reads is stored and read from its buffer, as in training graphs
 whose backward pass reuses the forward mean.
 
-A row stage launches one block per row with `reduction_chunk` threads, the next
+A row stage launches one block per row with `row_threads` threads, the next
 power of two at or above C from 32 to 256, and no dynamic shared memory. For
 each reduction in dependency order, all threads write its operand row to a
 static shared buffer. For a sum or mean, each thread then adds its strided
@@ -1108,7 +1108,7 @@ without a check:
 | gather label check | 0.269 |
 | per-row match count (two runs) | 0.355 |
 
-An explicit plan may set a legal row group's `reduction_chunk` to any power of
+An explicit plan may set a legal row group's `row_threads` to any power of
 two from 32 to 256; its `compute` stays empty and other fields stay zero.
 `validate_plan` rejects a row schedule on any other backend, on a stage that is
 not a legal group or holds no unstored reduction, and the reverse: an unstored

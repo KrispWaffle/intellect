@@ -95,7 +95,7 @@ StageSchedule operator+(StageSchedule a, const StageSchedule &b) {
 std::string text(const List &list) {
   std::string result;
   for (const auto &s : list)
-    result += "\n  " + schedule_text(s) + (s.reduction_chunk ? " " + std::to_string(s.reduction_chunk) : "");
+    result += "\n  " + schedule_text(s) + (s.row_threads ? " " + std::to_string(s.row_threads) : "");
   return result;
 }
 void same_moves(const List &found, const List &expected, const std::string &what) {
@@ -334,7 +334,7 @@ std::pair<size_t, size_t> legal(const GeneratedKernel &kernel, const std::string
     for (size_t i = 0; i < reordered.size(); ++i) {
       const StageSchedule &move = reordered[i];
       const std::string what = ": " + schedule_text(own) + " to " + schedule_text(move) +
-                               (move.reduction_chunk ? " " + std::to_string(move.reduction_chunk) : "");
+                               (move.row_threads ? " " + std::to_string(move.row_threads) : "");
       check(!(move == own), name + what + ": a move changes the schedule");
       check(std::find(reordered.begin(), reordered.begin() + i, move) == reordered.begin() + i,
             name + what + ": moves are distinct");
@@ -942,10 +942,10 @@ void reordering_bench(Backend backend, const CompileOptions &compile, const std:
   auto x = positive({4, 64});
   const auto rows = generate(x + max(x, {1}, true), options(backend, ScheduleMode::Default));
   check(rows.plan.stages.size() == 1 && rows.plan.stages[0].schedule.kind == ScheduleKind::CudaTreeRow &&
-            rows.plan.stages[0].schedule.reduction_chunk == 64 && reordered_terms(rows.plan, 0) == 0,
+            rows.plan.stages[0].schedule.row_threads == 64 && reordered_terms(rows.plan, 0) == 0,
         tag + ": a row group of maxima reorders nothing");
   KernelPlan narrow = rows.plan;
-  narrow.stages[0].schedule.reduction_chunk = 32;
+  narrow.stages[0].schedule.row_threads = 32;
   {
     Bench bench(rows, compile, never);
     const auto times = bench.measure({rows.plan, narrow});
@@ -996,7 +996,7 @@ std::vector<fs::path> records(const fs::path &directory) {
 
 const std::string record_format = "intellect-schedule-moves-2\n";
 std::string step(const StageSchedule &schedule) {
-  return schedule_name(schedule.kind) + " " + std::to_string(schedule.reduction_chunk) +
+  return schedule_name(schedule.kind) + " " + std::to_string(schedule.row_threads) +
          (schedule.transforms.empty() ? "" : " " + transforms_text(schedule.transforms));
 }
 std::string line(const StageSchedule &schedule) { return step(schedule) + "\n"; }

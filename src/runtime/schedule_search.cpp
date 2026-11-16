@@ -46,7 +46,7 @@ namespace {
 
 std::string encode(const StageSchedule &s) {
   std::ostringstream out;
-  out << schedule_name(s.kind) << ' ' << s.reduction_chunk;
+  out << schedule_name(s.kind) << ' ' << s.row_threads;
   if (!s.transforms.empty())
     out << ' ' << transforms_text(s.transforms);
   return out.str();
@@ -65,7 +65,7 @@ std::optional<StageSchedule> parse(const std::string &line) {
   std::istringstream fields(line);
   std::string kind, transforms;
   StageSchedule schedule;
-  if (!(fields >> kind >> schedule.reduction_chunk))
+  if (!(fields >> kind >> schedule.row_threads))
     return std::nullopt;
   fields >> transforms;
   bool known = false;
@@ -276,7 +276,7 @@ bool same_sum_order(const StageSchedule &a, const StageSchedule &b) {
         amounts.push_back(t.amount);
     return amounts;
   };
-  return a.kind == b.kind && a.reduction_chunk == b.reduction_chunk && groups(a) == groups(b);
+  return a.kind == b.kind && a.row_threads == b.row_threads && groups(a) == groups(b);
 }
 
 double reorder_tolerance(const KernelPlan &requested, const KernelPlan &plan, SumOrder sums) {

@@ -39,7 +39,7 @@ static void same_generated(const GeneratedKernel &a, const GeneratedKernel &b, c
     const auto &x = a.launches[i], &y = b.launches[i];
     check(x.entry_name == y.entry_name && x.grid_x == y.grid_x && x.block_x == y.block_x &&
           x.shared_bytes == y.shared_bytes && x.schedule.kind == y.schedule.kind &&
-          x.schedule.reduction_chunk == y.schedule.reduction_chunk &&
+          x.schedule.row_threads == y.schedule.row_threads &&
           x.read_buffers == y.read_buffers && x.destination_buffer == y.destination_buffer,
           what + " launch " + std::to_string(i));
   }

@@ -113,7 +113,7 @@ bool validate_metadata(const GeneratedKernel &k) {
           stage.schedule != s)
         reject("plan and launch destination, reads or schedule disagree");
     }
-    if (s.reduction_chunk && s.kind != ScheduleKind::CudaTreeRow)
+    if (s.row_threads && s.kind != ScheduleKind::CudaTreeRow)
       reject("unexpected reduction schedule fields");
     if (s.kind != ScheduleKind::Scalar && !s.transforms.empty())
       reject("only a scalar schedule takes loop transformations");
@@ -188,7 +188,7 @@ bool validate_metadata(const GeneratedKernel &k) {
       if (!has_plan)
         reject("CUDA row schedule requires its stage plan");
       const auto &group = groups[static_cast<size_t>(planned[i] - k.plan.stages.data())];
-      uint64_t t = s.reduction_chunk;
+      uint64_t t = s.row_threads;
       if (!group || t < 32 || t > 256 || (t & (t - 1)) || l.shared_bytes || l.block_x != t ||
           l.grid_x != static_cast<uint64_t>(group->rows))
         reject("invalid CUDA row schedule or grid");
