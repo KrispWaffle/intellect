@@ -89,7 +89,8 @@ size and modification time. It does not test the compiler or execute the cached
 program. Changed inputs are `stale`, absent executables are `missing`, and
 damaged indexes are `invalid`. Entries without build metadata are `unknown`.
 An artifact whose inputs match but which no index selects is `unindexed`; the
-next build removes it once it is an hour old. An absent cache is an empty list.
+next build removes it once it is an hour old, or sooner when the cache is over
+its size limit. An absent cache is an empty list.
 
 The terminal view of `list devices` puts each device's details beside its row,
 or below it in a terminal too narrow for that. A GPU's name and memory lead its
@@ -472,7 +473,7 @@ intellect export examples/webgpu/gpt2_chat.cpp path/to/gpt2 -o examples/webgpu/o
 `export` runs a program with `main()` in a fresh folder that the program reads
 with `webgpu_export_directory()` and fills with `export_webgpu()` and any page
 files it copies. After a successful exit the CLI copies the folder's files into
-`-o DIR`, replacing files with the same names. A program that writes nothing,
+`-o DIR`, replacing files with the same names. A program that writes no files,
 or exits with an error, leaves `DIR` unchanged and fails. `-o` and `--output`
 work before the target or after the program's arguments; put `--` before
 arguments the program should receive literally. See
