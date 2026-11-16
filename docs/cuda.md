@@ -26,7 +26,7 @@ flowchart LR
 `INTELLECT_ENABLE_CUDA` defaults to `AUTO`: CMake enables the runtime when the
 CUDA toolkit, required libraries, and NVIDIA driver runtime are installed. It otherwise configures a
 CPU-only build. Set `OFF` to explicitly build without the CUDA SDK. In that build
-`generate(expression, {genType::CUDA})` still returns CUDA source and launch
+`generate(expression, {Backend::CUDA})` still returns CUDA source and launch
 metadata; generation never compiles or executes code.
 
 Use `-DINTELLECT_ENABLE_CUDA=ON` to require CUDA support rather than detect it.
@@ -104,7 +104,7 @@ auto rows = sum(matmul(a, b) + bias, std::vector<int>{-1});
 CudaJitOptions options;
 options.device = 0;
 // options.reuse_device_buffers defaults to true.
-auto kernel = CudaJitKernel::compile(rows, {genType::CUDA}, options);
+auto kernel = CudaJitKernel::compile(rows, {Backend::CUDA}, options);
 auto result = kernel.run(); // 80, 143
 ```
 
@@ -215,8 +215,8 @@ int main() {
     options.reuse_scratch = true;
     auto x = tensor({2, 3}, {1, 2, 3, 4, 5, 6});
     auto shape_input = tensor({2, 3}, {0, 0, 0, 0, 0, 0});
-    auto first = CudaJitKernel::compile(x * tensor(2.0f), {genType::CUDA}, options);
-    auto second = CudaJitKernel::compile(sum(shape_input, {1}), {genType::CUDA}, options);
+    auto first = CudaJitKernel::compile(x * tensor(2.0f), {Backend::CUDA}, options);
+    auto second = CudaJitKernel::compile(sum(shape_input, {1}), {Backend::CUDA}, options);
     const auto argument = [](const CudaJitKernel &kernel, const auto &input) {
         for (const auto &b : kernel.generated().bindings)
             if (b.role == BufferRole::Input && b.input == input) return b.argument_index;
@@ -587,7 +587,7 @@ int main() {
     auto a = std::make_shared<Tensor>(std::vector<int>{m, k}, av);
     auto b = std::make_shared<Tensor>(std::vector<int>{k, n}, bv);
     auto offset = std::make_shared<Tensor>(std::vector<int>{n}, bias);
-    GenerateOptions generation{genType::CUDA};
+    GenerateOptions generation{Backend::CUDA};
     generation.schedule = ScheduleMode::Default;
     CudaJitOptions options;
     options.tune.enabled = true;

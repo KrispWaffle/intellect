@@ -110,7 +110,7 @@ from `plan_stages` reorders a sum only where it is `Reordered`; see
 [loop transformations](#loop-transformations).
 
 ```cpp
-GenerateOptions options{genType::CUDA};
+GenerateOptions options{Backend::CUDA};
 options.schedule = ScheduleMode::Default;
 GeneratedKernel k = generate(matmul(a, b) + bias, options);
 std::cout << pretty_print_plan(k.plan);
@@ -283,7 +283,7 @@ common cases:
   block does not divide the output count.
 
 ```cpp
-auto generated = generate(sum(x * w, {2}), {genType::C}); // [8, 64, 64] outputs
+auto generated = generate(sum(x * w, {2}), {Backend::C}); // [8, 64, 64] outputs
 auto &stage = generated.plan.stages.at(0);
 stage.schedule = {};
 stage.schedule = unroll_axis(stage, 2, 8); // 8 lanes along the columns
@@ -452,7 +452,7 @@ apart. `reduction_tile(stage)` writes it; see
 the 64x64 register tile:
 
 ```cpp
-auto generated = generate(matmul(a, b), {genType::CUDA}); // [1024, 1024] outputs
+auto generated = generate(matmul(a, b), {Backend::CUDA}); // [1024, 1024] outputs
 auto &stage = generated.plan.stages.at(0);
 stage.schedule = shared_tile(stage, 4);
 // split(0,1024)+local(0,16)+unroll(0,4)+local(3,16)+unroll(3,4)+share(6,16)
@@ -464,7 +464,7 @@ Where 16 times the lanes does not divide M or N, `shared_tile`
 the stage launches a block per tile of the padded output:
 
 ```cpp
-auto generated = generate(matmul(a, b), {genType::CUDA}); // [520, 517] outputs
+auto generated = generate(matmul(a, b), {Backend::CUDA}); // [520, 517] outputs
 auto &stage = generated.plan.stages.at(0);
 stage.schedule = shared_tile(stage, 4);
 // split(0,517)+pad(1,64)+pad(0,64)+local(0,16)+unroll(0,4)+local(3,16)+unroll(3,4)+share(6,16)
@@ -1251,7 +1251,7 @@ This complete example requests 8 lanes on a C matmul:
 int main() {
     auto a = std::make_shared<Tensor>(std::vector<int>{4, 8}, std::vector<float>(32, 1.0f));
     auto b = std::make_shared<Tensor>(std::vector<int>{8, 16}, std::vector<float>(128, 2.0f));
-    auto generated = generate(matmul(a, b), {genType::C});
+    auto generated = generate(matmul(a, b), {Backend::C});
     auto &stage = generated.plan.stages.at(0);
     stage.schedule = unroll_flat(8);
     stage.reason = "explicit 8-output block";
@@ -1264,7 +1264,7 @@ int main() {
 ```
 
 `generate_c` returns the source and its CPU stages, which must replace both
-fields. For LLVM, generate with `genType::LLVM` and assign the source text that
+fields. For LLVM, generate with `Backend::LLVM` and assign the source text that
 `generate_llvm` returns; LLVM kernels have no CPU stages. The functions are
 declared in `render/cstyle.hpp` and `render/llvm.hpp`, also included by
 `intellect.hpp`.
@@ -1846,7 +1846,7 @@ names; elsewhere it is an explicit choice and a
 
 int main() {
     auto x = std::make_shared<Tensor>(std::vector<int>{65, 40}, std::vector<float>(65 * 40, 1.0f));
-    auto generated = generate(sum(x, std::vector<int>{1}), {genType::CUDA});
+    auto generated = generate(sum(x, std::vector<int>{1}), {Backend::CUDA});
     auto &stage = generated.plan.stages.at(0);
     stage.schedule = reduction_tile(stage); // pad(0,64)+local(0,64)+share(2,32)
     stage.reason = "explicit reduction tile";
@@ -1938,7 +1938,7 @@ reassociates. Request it
 explicitly with `tree_reduction_schedule(threads, blocks)` from `compiler/schedule.hpp`:
 
 ```cpp
-auto generated = generate(sum(x), {genType::CUDA});
+auto generated = generate(sum(x), {Backend::CUDA});
 auto &stage = generated.plan.stages.at(0);
 stage.schedule = tree_reduction_schedule(1024, 8); // group(1,32)+group(1,32)+group(1,8)
 stage.reason = "explicit split tree sum";
