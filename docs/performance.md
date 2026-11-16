@@ -944,10 +944,12 @@ reduction these rules accept keeps its plan.
 `Default` fuses a single-consumer chain of elementwise operations
 above a reduction while each operation retains the reduction's exact shape.
 Unary math and binary arithmetic/comparisons are supported; a binary side
-input must be a leaf or an existing materialized boundary. Fusion stops before
-broadcast expansion, another reduction/movement, or a shared intermediate. An
-operation that reads a value twice is one consumer of it, so `s * s` ends the
-stage of its reduction `s`.
+input must be a leaf or an existing materialized boundary. That boundary stays
+stored when the fused stage also holds its other readers, such as `t` in
+`(sum(t - x, {0}, true) + t) - y`, whose reduction terms read `t` too.
+Fusion stops before broadcast expansion, another reduction/movement, or a
+shared intermediate. An operation that reads a value twice is one consumer of
+it, so `s * s` ends the stage of its reduction `s`.
 Returned program outputs remain materialized even when another output uses them.
 
 For example, `sqrt(mean(x, {-1}, true) + eps)` computes the mean, adds epsilon
