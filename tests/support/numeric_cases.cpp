@@ -537,6 +537,18 @@ static void reduction_cases(std::vector<NumericCase> &cases) {
                      return host_binary('+', host_binary('-', left, right),
                                         r(K::Mean, {0, 1}, true));
                    }});
+  cases.push_back({"reduce_epilogue_rereads_terms_input",
+                   {ramp_tensor({1, 3}, 1.5f, -0.75f), ramp_tensor({1, 3}, 0.25f, 0.5f),
+                    ramp_tensor({2, 3}, -1.0f, 0.375f)},
+                   [](const Tensors &t) {
+                     auto shared = t[0] * t[1];
+                     return (sum(shared - t[2], {0}, true) + shared) - t[0];
+                   },
+                   [](const Hosts &h) {
+                     auto shared = host_binary('*', h[0], h[1]);
+                     auto total = host_reduce(host_binary('-', shared, h[2]), ReduceKind::Sum, {0}, true);
+                     return host_binary('-', host_binary('+', total, shared), h[0]);
+                   }});
 }
 
 static void matmul_cases(std::vector<NumericCase> &cases) {
