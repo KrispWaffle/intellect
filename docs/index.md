@@ -39,7 +39,7 @@ using intellect in a C++ project, or jump to the [API reference](api.md).
 - **[Performance schedules](performance.md):** understand scheduling modes,
   fusion, tiling, and the numerical guarantees of each choice.
 - **[Matmul benchmarks](benchmarks.md):** reproduce JIT and ahead-of-time
-  comparisons.
+  comparisons, and run the finite CPU and CUDA schedule benchmarks.
 - **[Kernel analysis](kernel-analysis.md):** inspect transformer workloads,
   scratch storage, and CPU or CUDA timings.
 
