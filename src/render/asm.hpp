@@ -23,7 +23,7 @@ inline constexpr X86ABI native_x86_abi = X86ABI::SystemV;
 class CodegenX86 : public Codegen {
 public:
   explicit CodegenX86(X86ABI abi = native_x86_abi);
-  std::string generate(const Linearizer &lin, const std::string &kernel_name = "kernel") override;
+  std::string generate(const Linearizer &lin, const std::string &kernel_name = "kernel");
 
 private:
   X86ABI abi;

@@ -868,8 +868,6 @@ KernelInfo validate_kernel(const Linearizer &lin,
 KernelInfo validate_stages(const Linearizer &lin,
                            const std::string &kernel_name) {
   KernelInfo info = validate_kernel(lin, kernel_name);
-  if (lin.buffer_specs.empty())
-    fail("staged rendering requires buffer_specs");
   std::unordered_map<const IOp *, size_t> positions;
   std::vector<bool> program_scope(lin.iops.size(), false);
   std::vector<std::pair<size_t, size_t>> intervals;

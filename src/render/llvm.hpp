@@ -12,7 +12,7 @@ std::string generate_llvm(const KernelPlan &plan,
 // Generates textual LLVM IR (opaque pointers, no target triple).
 class CodegenLLVM : public Codegen {
 public:
-  std::string generate(const Linearizer &lin, const std::string &kernel_name = "kernel") override;
+  std::string generate(const Linearizer &lin, const std::string &kernel_name = "kernel");
 
   // Exact LLVM IR spelling of a float constant.
   static std::string float_constant(float f);

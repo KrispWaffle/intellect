@@ -79,9 +79,6 @@ static bool is_float_slot(const IOp &u) {
 
 std::string CodegenX86::generate(const Linearizer &lin, const std::string &kernel_name) {
   KernelInfo info = validate_kernel(lin, kernel_name);
-  if (!known_abi(abi))
-    throw std::runtime_error("codegen: unsupported x86 ABI value " +
-                             std::to_string(static_cast<int>(abi)));
   reset();
   slots.clear();
   buffer_slots.clear();
@@ -394,7 +391,6 @@ std::string CodegenX86::generate(const Linearizer &lin, const std::string &kerne
     case Op::DEFINE_SHARED:
     case Op::BARRIER:
       throw std::invalid_argument("x86: " + op_to_str(u->op) + " belongs to a stage of GPU blocks");
-    case Op::BUFFER:
     case Op::ARRAY:
     case Op::REDUCE:
     case Op::MATMUL:

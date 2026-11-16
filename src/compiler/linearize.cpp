@@ -1314,9 +1314,6 @@ void Linearizer::emit_stage(const StagePlan &plan, const IOpPtr &global,
       });
   };
   auto emit_nest = [&](const std::vector<Level> &levels, int count, int base) {
-    int lanes = 1;
-    for (const Level &l : levels)
-      lanes *= l.lanes;
     std::vector<int> extents;
     int span = count;
     for (const Level &l : levels) {

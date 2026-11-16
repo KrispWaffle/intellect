@@ -38,7 +38,7 @@ std::string c_entry_source(const std::string &kernel_name, const std::vector<Buf
 class CodegenC : public Codegen {
 public:
   std::string generate(const Linearizer &lin,
-                       const std::string &kernel_name = "kernel") override;
+                       const std::string &kernel_name = "kernel");
 
   // Exact C literal for a finite float.
   static std::string float_literal(float val);

@@ -165,11 +165,6 @@ void emit_instruction(const IOp &u, Names &names, Emit &emit) {
   case Op::LOAD:
     emit("float ", name, " = ", val(u.src[0]), "[", val(u.src[1]), "];");
     break;
-  case Op::STORE:
-    if (u.src.size() != 3)
-      throw std::invalid_argument("CUDA: a masked STORE belongs to a stage of loop transformations");
-    emit(val(u.src[0]), "[", val(u.src[1]), "] = ", val(u.src[2]), ";");
-    return;
   case Op::DEFINE_ACC:
   case Op::READ_ACC:
     emit("float ", name, " = ", val(u.src[0]), ";");
@@ -425,7 +420,6 @@ void scalar_stage(const Linearizer &lin, const KernelInfo &info,
       emit_instruction(*u, val_map, emit);
       break;
     case Op::DEFINE_GLOBAL:
-    case Op::BUFFER:
     case Op::ARRAY:
     case Op::REDUCE:
     case Op::MATMUL:
@@ -712,20 +706,6 @@ void row_stage(const KernelPlan &plan, const KernelInfo &info, const StagePlan &
     phase(stage.value, false, destination + "[row]");
   out << "}\n";
 }
-}
-
-std::string CodegenCUDA::generate(const Linearizer &lin,
-                                  const std::string &kernel_name) {
-  auto info = validate_stages(lin, kernel_name);
-  for (const auto &stage : lin.stage_specs)
-    if (stage.loops.size() != 1 || stage.iterations != stage.output_numel)
-      throw std::invalid_argument("CUDA: each thread runs one element of a flat stage "
-                                  "LOOP; linearize without loop nests or CPU scatters");
-  reset();
-  CudaText text(std::numeric_limits<size_t>::max());
-  for (size_t i = 0; i < lin.stage_specs.size(); i++)
-    scalar_stage(lin, info, lin.stage_specs[i], stage_name(kernel_name, i), text);
-  return text.take();
 }
 
 CudaCode generate_cuda(const KernelPlan &plan, const std::string &kernel_name) {

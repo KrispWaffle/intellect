@@ -25,10 +25,6 @@ public:
         for (auto mode : {ScheduleMode::Baseline, ScheduleMode::Default}) {
           auto generated = CudaDivisionCases::division(divisor, optimize, mode);
           arithmetic(generated.source, divisor.multiply, divisor.name);
-          Linearizer lin;
-          lin.linearize(generated.plan, genType::CUDA);
-          arithmetic(CodegenCUDA().generate(lin), divisor.multiply,
-                     std::string(divisor.name) + " legacy");
         }
         auto reference = CudaDivisionCases::division(divisor, optimize, ScheduleMode::Baseline, true);
         arithmetic(reference.source, false, std::string(divisor.name) + " scalar reference");
@@ -120,12 +116,11 @@ static void scheduled_sources() {
     }
   auto a = std::make_shared<Tensor>(std::vector<int>{17, 31}, std::vector<float>(17 * 31, 1.0f));
   auto b = std::make_shared<Tensor>(std::vector<int>{31, 33}, std::vector<float>(31 * 33, 1.0f));
-  ComputationGraph graph;
-  Linearizer legacy;
-  legacy.linearize(graph.lower(matmul(a, b)));
-  auto scalar = CodegenCUDA().generate(legacy, "legacy");
-  check(scalar.find("__syncthreads") == std::string::npos, "low-level legacy emitter stays scalar");
-  check(scalar.find("__fmul_rn") != std::string::npos, "low-level legacy emitter strict multiply");
+  GenerateOptions baseline{genType::CUDA};
+  baseline.schedule = ScheduleMode::Baseline;
+  auto scalar = generate(matmul(a, b), baseline).source;
+  check(scalar.find("__syncthreads") == std::string::npos, "Baseline matmul stays scalar");
+  check(scalar.find("__fmul_rn") != std::string::npos, "Baseline matmul strict multiply");
 }
 static std::string entry_body(const std::string &source, const std::string &entry) {
   auto begin = source.find("void " + entry + "(");
@@ -339,24 +334,15 @@ int main() {
       rejects([&]{ validate_stages(bad,"test"); },"extra dependency"); }
     { auto bad=stages(); bad.stage_specs[0].loops[0]=std::make_shared<IOp>(*bad.stage_specs[0].loops[0]);
       rejects([&]{ validate_stages(bad,"test"); },"forged loop identity"); }
-    CodegenCUDA emitter;
-    auto first=emitter.generate(lin,"first");
-    input_qualifiers(first, validate_stages(lin, "first"));
-    auto empty=tensor({0},{}); ComputationGraph cg; Linearizer zero; zero.linearize(cg.lower(empty));
-    emitter.generate(zero,"empty");
-    check(emitter.generate(lin,"first")==first,"renderer resets state");
     GenerateOptions options{genType::CUDA};
+    GenerateOptions baseline=options; baseline.schedule=ScheduleMode::Baseline;
+    auto x=tensor({2,3},{1,2,3,4,5,6});
+    input_qualifiers(generate(sum(x,{1},true)+mean(x,{1},true),baseline));
     auto generated=generate(tensor(2.0f),options);
     check(generated.backend==genType::CUDA && generated.launches.size()==1,"CUDA selection");
-    ComputationGraph huge_graph; Linearizer huge; huge.linearize(huge_graph.lower(tensor(1.0f)));
-    huge.buffer_specs.back().shape={INT_MAX};
-    auto &huge_stage=huge.stage_specs[0];
-    huge_stage.output_numel=INT_MAX;
-    huge_stage.iterations=INT_MAX;
-    huge_stage.loops[0]->src[0]->arg=INT_MAX;
-    validate_stages(huge,"huge");
-    check(huge.stage_specs[0].output_numel==static_cast<size_t>(INT_MAX),"INT_MAX stage count");
-    auto source=emitter.generate(huge,"huge");
+    auto huge=generate(expand(tensor(1.0f),{INT_MAX}),baseline);
+    check(huge.launches.size()==1 && huge.launches[0].output_numel==static_cast<size_t>(INT_MAX),"INT_MAX stage count");
+    auto source=huge.source;
     check(source.find("(unsigned long long)blockIdx.x * blockDim.x")!=std::string::npos,"wide thread arithmetic");
     auto guard=source.find("if (tid >= 2147483647ull) return;");
     auto narrow=source.find("= (int)tid;");

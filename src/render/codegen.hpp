@@ -100,10 +100,6 @@ inline std::string param_name(const KernelInfo &info, size_t i) {
 }
 
 class Codegen {
-public:
-  virtual ~Codegen() = default;
-  virtual std::string generate(const Linearizer &lin, const std::string &kernel_name = "kernel") = 0;
-
 protected:
   std::ostringstream out;
   std::unordered_map<int, std::string> val_map;
