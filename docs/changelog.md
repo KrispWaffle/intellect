@@ -33,6 +33,23 @@ collapsed. -->
       the system temporary directory, not `./.intellect-jit`. ([#200](https://github.com/KrispWaffle/intellect/pull/200))
     - Downloading an intermediate value of a CPU program throws `std::logic_error`
       once a later value took its storage, as on CUDA. ([#189](https://github.com/KrispWaffle/intellect/pull/189))
+    - `CudaTuneMeasurement::tile16` is now `tiled`. The tiled candidate keeps the
+      blocks a stage's requested plan has, such as `Default`'s 64x64 tile, so it is not
+      always the 16x16 tile. ([#232](https://github.com/KrispWaffle/intellect/pull/232))
+    - `StageSchedule::reduction_chunk` is now `row_threads`. Plan printouts and error
+      messages say `threads=` instead of `chunk=`. ([#231](https://github.com/KrispWaffle/intellect/pull/231))
+    - Fields that nothing in intellect read are gone: `nn::ResidentProgramInfo::state_bytes`,
+      and `WebGpuAdapter`'s `vendor`, `driver`, `max_buffer_size` and
+      `max_storage_buffers_per_shader_stage`. ([#229](https://github.com/KrispWaffle/intellect/pull/229), [#224](https://github.com/KrispWaffle/intellect/pull/224))
+    - `intellect list cache` refuses `--config`. ([#227](https://github.com/KrispWaffle/intellect/pull/227))
+    - The relay refuses an upload that is not sent as `application/json`, with HTTP 415.
+      Programs that send through `VIZ_RELAY` already use that type. ([#225](https://github.com/KrispWaffle/intellect/pull/225))
+    - The Makefile and `tools/build.py` are gone. Build with the CMake presets.
+      ([#223](https://github.com/KrispWaffle/intellect/pull/223))
+    - `cuda_bench` writes `config.json` schema 7 and `cpu_schedule_bench` schema 2. Both
+      name layouts as the library does (`cuda_tree`, `shared_tile`, `unroll_flat`), the
+      CPU worker times only `scalar` and the block schedules that block a stage, and
+      older captures no longer validate. ([#220](https://github.com/KrispWaffle/intellect/pull/220))
 
     ### Added
 
@@ -79,6 +96,20 @@ collapsed. -->
       ([#201](https://github.com/KrispWaffle/intellect/pull/201), [#205](https://github.com/KrispWaffle/intellect/pull/205))
     - The CUDA test hooks are in every build; `INTELLECT_CUDA_TEST_HOOKS` is gone.
       ([#208](https://github.com/KrispWaffle/intellect/pull/208))
+    - The CLI exits with 128 plus the signal number, 130 for SIGINT and 143 for
+      SIGTERM, after it stops its child and removes its scratch files. Its cache entries
+      and scratch directories are mode 0700. ([#227](https://github.com/KrispWaffle/intellect/pull/227))
+    - A JIT module defines its kernel under the internal symbol `intellect_jit_kernel`.
+      The generated source and `kernel_name` do not change, but JIT cache keys do, so
+      old entries miss once. Generated C no longer declares ints that nothing reads,
+      which also changes those kernels' keys. ([#228](https://github.com/KrispWaffle/intellect/pull/228), [#234](https://github.com/KrispWaffle/intellect/pull/234))
+    - An assembly kernel's stack frame is capped at 512 KiB. A larger kernel fails at
+      `generate` time. ([#228](https://github.com/KrispWaffle/intellect/pull/228))
+    - GCC and Clang builds of intellect use `-Wall -Wextra`, and the tests register
+      only when intellect is the top-level project. ([#223](https://github.com/KrispWaffle/intellect/pull/223))
+    - `examples/basics/jit.cpp` and `program_kernel.cpp` are gone; `simple.cpp` and
+      `execution.cpp` cover them. `mnist.cpp` fails when its test accuracy is below 90%.
+      ([#226](https://github.com/KrispWaffle/intellect/pull/226))
 
     ### Performance
 
@@ -94,6 +125,20 @@ collapsed. -->
     - `cumsum` takes about n log2 n additions per row instead of n^2. ([#213](https://github.com/KrispWaffle/intellect/pull/213))
     - FMA contraction and CUDA tensor cores were measured and stay off; the records are
       in `benchmarks/`. ([#181](https://github.com/KrispWaffle/intellect/pull/181), [#214](https://github.com/KrispWaffle/intellect/pull/214))
+    - Planning a WGSL stage that reads many buffers is quadratic instead of cubic: a
+      400-input stage plans in 246 ms instead of 2,453 ms in a debug build. ([#231](https://github.com/KrispWaffle/intellect/pull/231))
+    - `generate()` validates a plan twice instead of three times, and lowering
+      fingerprints nodes instead of building strings. A tiled 1024³ CUDA
+      `generate_cuda` takes 31 ms instead of 56 ms in a debug build. ([#234](https://github.com/KrispWaffle/intellect/pull/234))
+    - A CUDA compile with default options checks its launches without rendering the
+      source, so preparing a tiled 1024³ matmul takes about 2 ms instead of 31 ms.
+      `run_into` skips the stream syncs it does not need. ([#232](https://github.com/KrispWaffle/intellect/pull/232))
+    - Under the compile search, the schedule cache keeps the verdict of a multi-stage
+      kernel's check, so a warm compile runs neither kernel, and a budget of 0 compiles
+      nothing. A resident function finds `write_back` overlaps in linear time.
+      ([#229](https://github.com/KrispWaffle/intellect/pull/229))
+    - The CLI waits for a child process on a thread instead of polling every 5 ms, and
+      the tracer stops recording past its 2,000-kernel limit. ([#227](https://github.com/KrispWaffle/intellect/pull/227), [#225](https://github.com/KrispWaffle/intellect/pull/225))
 
     ### Fixed
 
@@ -120,6 +165,36 @@ collapsed. -->
       answers only `localhost`, and serves each client on its own thread. ([#192](https://github.com/KrispWaffle/intellect/pull/192))
     - `kernel_analysis` printed `schedule=scalar` for stages `Default` tiled or
       unrolled; it prints each stage's transformations. ([#218](https://github.com/KrispWaffle/intellect/pull/218))
+    - `Default`, and sometimes `Baseline`, rejected their own plan when two stages read
+      an `expand` of a stored value, as a layer norm's gradient does. ([#222](https://github.com/KrispWaffle/intellect/pull/222))
+    - A padded CUDA nest made only of lanes crashed, and the IR verifier rejected a
+      valid padded-lane plan and took exponential time on a DAG-shaped index.
+      ([#228](https://github.com/KrispWaffle/intellect/pull/228))
+    - Freeing a long chain of `relu`, `clamp` or `cumsum` nodes overflowed the stack.
+      `nn::load` rejects a tensor name that is not valid UTF-8, as `nn::save` does.
+      ([#219](https://github.com/KrispWaffle/intellect/pull/219))
+    - `intellect file.cpp`: concurrent first builds of one file could delete each
+      other's program, builds that no index selects escaped the cache size limit, a
+      GCC `-flto` program ran as a kernel file, a retargeted header symlink kept a
+      stale cache hit, `PATH` could gain the current directory, and an empty `export`
+      passed. ([#221](https://github.com/KrispWaffle/intellect/pull/221))
+    - Ctrl+C or SIGTERM between build steps killed the CLI without cleanup or was lost,
+      `doctor` aborted on Ctrl+C, and a failed `--viz` command left its temporary
+      directory. ([#227](https://github.com/KrispWaffle/intellect/pull/227))
+    - The JIT module cache compiled again in every process a kernel whose source has
+      `include` or `import` inside a word, such as `embedding_lookup`. ([#229](https://github.com/KrispWaffle/intellect/pull/229))
+    - Relay pages lost each metric's kind, one busy answer or slow send ended live
+      viewing, and `profile --viz` ignored `VIZ_CHECK`. The relay also gained request
+      deadlines and draws its codes from `std::random_device`. ([#225](https://github.com/KrispWaffle/intellect/pull/225))
+    - `export_webgpu` rejects one tensor under two runtime names, and a state that a
+      page may set keeps its starting value. A failed browser load leaves no error
+      scope on the device, and the example pages show the error and stay disabled.
+      ([#224](https://github.com/KrispWaffle/intellect/pull/224))
+    - A CUDA program's `timings().nvrtc_cache_hit` was always false. ([#232](https://github.com/KrispWaffle/intellect/pull/232))
+    - The Benchmarks workflow's CPU capture failed on every run, and the A/A runner
+      asked `cuda_bench` for policies it no longer has. ([#220](https://github.com/KrispWaffle/intellect/pull/220))
+    - The AOT matmul kernel and the numeric corpus compiled without their strict float
+      flags, and some tests wrote into the source tree. ([#223](https://github.com/KrispWaffle/intellect/pull/223))
 
     ### Testing and CI
 
@@ -131,6 +206,16 @@ collapsed. -->
       test. ([#218](https://github.com/KrispWaffle/intellect/pull/218))
     - The slow CUDA tests share one context, and the PyTorch optimizer tests run with
       `INTELLECT_TORCH_PYTHON`. ([#178](https://github.com/KrispWaffle/intellect/pull/178), [#183](https://github.com/KrispWaffle/intellect/pull/183))
+    - CUDA tests and benchmark checks poison each output before its launches, and the
+      execution, nn and PyTorch checks read results through poisoned buffers, so a
+      kernel that writes nothing fails. ([#233](https://github.com/KrispWaffle/intellect/pull/233), [#226](https://github.com/KrispWaffle/intellect/pull/226))
+    - Schedule, codegen and compile-search checks count coverage exactly, and the
+      native search tests take times from a test clock, so load cannot fail them.
+      ([#230](https://github.com/KrispWaffle/intellect/pull/230))
+    - `webgpu.pages` opens the WebGPU example pages in headless Chromium with loads
+      that fail. ([#224](https://github.com/KrispWaffle/intellect/pull/224))
+    - CI uploads every test work directory, installs PyTorch in one job, and runs every
+      runnable test on Windows. ([#223](https://github.com/KrispWaffle/intellect/pull/223))
 
 ??? release "0.4.0 - 2026-11-13"
 
