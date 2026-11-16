@@ -27,10 +27,14 @@ schedule policy. Host CUDA calls upload the inputs whose bytes changed and
 download their output on every run. The explicit synchronous resident API does
 not change that host behavior.
 
-Tensor Cores are outside this work, and no mode enables FMA. Measured on
+No mode runs matmuls on Tensor Cores or enables FMA. Measured on
 `Default`'s plans, FMA made CUDA matmuls at most 6.5% faster and no C or LLVM
 kernel more than 3.6% faster
 ([benchmarks/2026-11-15-fma](https://github.com/KrispWaffle/intellect/tree/main/benchmarks/2026-11-15-fma)).
+TF32 Tensor Cores in the 64x64 tile made 1024^3 and 2048^3 matmuls about 1.5
+times faster but attention's `QK^T` only 1.2 times, and its largest error,
+relative to the sum of the absolute products, was 135 to 600 times today's
+([benchmarks/2026-11-16-tensor-cores](https://github.com/KrispWaffle/intellect/tree/main/benchmarks/2026-11-16-tensor-cores)).
 `Default` picks matmul tiles of
 16x16, 32x32 and 64x64 outputs and the [reduction tile](#explicit-cuda-reduction-schedules)
 of 64 outputs by 32 terms; other tiles are explicit plans or
