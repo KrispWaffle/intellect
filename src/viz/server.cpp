@@ -1696,7 +1696,7 @@ socket_t connect_to(const std::string &host, const std::string &port, int second
 void open_url(const std::string &url) {
   const std::string hint = "viz: could not open a browser; visit " + url + "\n";
 #ifdef _WIN32
-  const std::wstring target = fs::path(std::u8string(url.begin(), url.end())).wstring();
+  const std::wstring target = process::widen(url);
   if (reinterpret_cast<INT_PTR>(ShellExecuteW(nullptr, nullptr, target.c_str(), nullptr, nullptr, SW_SHOWNORMAL)) <= 32)
     std::cerr << hint;
 #else

@@ -32,23 +32,6 @@ namespace fs = std::filesystem;
 namespace process {
 namespace {
 #ifdef _WIN32
-std::wstring wide(const std::string &text) {
-  if (text.empty()) return {};
-  const int size = MultiByteToWideChar(CP_UTF8, 0, text.data(), static_cast<int>(text.size()), nullptr, 0);
-  std::wstring out(static_cast<size_t>(size), L'\0');
-  MultiByteToWideChar(CP_UTF8, 0, text.data(), static_cast<int>(text.size()), out.data(), size);
-  return out;
-}
-
-std::string narrow(const std::wstring &text) {
-  if (text.empty()) return {};
-  const int size = WideCharToMultiByte(CP_UTF8, 0, text.data(), static_cast<int>(text.size()), nullptr, 0,
-                                       nullptr, nullptr);
-  std::string out(static_cast<size_t>(size), '\0');
-  WideCharToMultiByte(CP_UTF8, 0, text.data(), static_cast<int>(text.size()), out.data(), size, nullptr, nullptr);
-  return out;
-}
-
 [[noreturn]] void fail(const std::string &what) {
   throw std::system_error(static_cast<int>(GetLastError()), std::system_category(), what);
 }
@@ -90,6 +73,25 @@ HANDLE inheritable(HANDLE source, Handle &owner) {
 }
 #endif
 }
+
+#ifdef _WIN32
+std::wstring widen(const std::string &text) {
+  if (text.empty()) return {};
+  const int size = MultiByteToWideChar(CP_UTF8, 0, text.data(), static_cast<int>(text.size()), nullptr, 0);
+  std::wstring out(static_cast<size_t>(size), L'\0');
+  MultiByteToWideChar(CP_UTF8, 0, text.data(), static_cast<int>(text.size()), out.data(), size);
+  return out;
+}
+
+std::string narrow(const std::wstring &text) {
+  if (text.empty()) return {};
+  const int size = WideCharToMultiByte(CP_UTF8, 0, text.data(), static_cast<int>(text.size()), nullptr, 0,
+                                       nullptr, nullptr);
+  std::string out(static_cast<size_t>(size), '\0');
+  WideCharToMultiByte(CP_UTF8, 0, text.data(), static_cast<int>(text.size()), out.data(), size, nullptr, nullptr);
+  return out;
+}
+#endif
 
 bool NameLess::operator()(const std::string &a, const std::string &b) const {
 #ifdef _WIN32
@@ -170,7 +172,7 @@ std::string quote_command(const std::vector<std::string> &argv) {
   for (const auto &arg : argv) {
     if (!out.empty()) out += ' ';
 #ifdef _WIN32
-    out += narrow(quote(wide(arg)));
+    out += narrow(quote(widen(arg)));
 #else
     if (!arg.empty() && arg.find_first_not_of("abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789"
                                               "@%+=:,./-_") == arg.npos) {
@@ -218,7 +220,7 @@ static fs::path resolve(const Request &request) {
     throw std::invalid_argument("a timeout needs Output::File");
   const auto &text = request.argv.front();
 #ifdef _WIN32
-  const fs::path name = wide(text);
+  const fs::path name = widen(text);
 #else
   const fs::path name = text;
 #endif
@@ -241,12 +243,12 @@ Child::Child(const Request &request) : timeout(request.timeout) {
   const std::wstring exe = program.wstring();
   std::wstring command = L"\"" + exe + L"\""; // a Windows path cannot hold a quote
   for (size_t i = 1; i < request.argv.size(); ++i)
-    command += L" " + (request.cmd_tail ? wide(request.argv[i]) : quote(wide(request.argv[i])));
+    command += L" " + (request.cmd_tail ? widen(request.argv[i]) : quote(widen(request.argv[i])));
 
   std::vector<wchar_t> block;
   if (request.environment) {
     for (const auto &[name, value] : *request.environment) {
-      const auto entry = wide(name + "=" + value);
+      const auto entry = widen(name + "=" + value);
       block.insert(block.end(), entry.begin(), entry.end());
       block.push_back(L'\0');
     }

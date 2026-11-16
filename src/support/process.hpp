@@ -31,6 +31,10 @@ bool is_program(const std::filesystem::path &file);
 std::optional<std::filesystem::path> find_program(const std::filesystem::path &name);
 // argv as a POSIX shell, or CommandLineToArgvW on Windows, reads it back.
 std::string quote_command(const std::vector<std::string> &argv);
+#ifdef _WIN32
+std::wstring widen(const std::string &);
+std::string narrow(const std::wstring &);
+#endif
 
 enum class Output {
   Inherit,

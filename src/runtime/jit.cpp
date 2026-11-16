@@ -7,6 +7,7 @@
 #include "render/codegen.hpp"
 #include "render/cstyle.hpp"
 #include "support/cache_directory.hpp"
+#include "support/memory.hpp"
 #include "support/private_directory.hpp"
 #include "support/process.hpp"
 #include "support/sha256.hpp"
@@ -197,15 +198,6 @@ static void validate_kernel(const GeneratedKernel &k) {
     else if (b.input)
       reject(name + " must not carry an input Tensor");
   }
-}
-
-static bool overlaps(const void *a, size_t a_bytes, const void *b,
-                     size_t b_bytes) {
-  if (!a_bytes || !b_bytes)
-    return false;
-  auto x = reinterpret_cast<std::uintptr_t>(a);
-  auto y = reinterpret_cast<std::uintptr_t>(b);
-  return x <= y ? y - x < a_bytes : x - y < b_bytes;
 }
 
 fs::path jit_detail::compiler_path(const JitOptions &options, genType backend) {
@@ -876,7 +868,7 @@ void JitKernel::run_into(std::span<float> output) const {
     if (b.role != BufferRole::Input)
       continue;
     const float *data = k.input_data(i);
-    if (overlaps(data, b.byte_size, output.data(), out.byte_size))
+    if (bytes_overlap(data, b.byte_size, output.data(), out.byte_size))
       reject("output span overlaps " + binding_name(b));
     args[i] = b.numel ? const_cast<float *>(data) : nullptr;
   }

@@ -189,7 +189,7 @@ std::string utf16_file(const fs::path &path) {
   std::wstring text;
   for (size_t i = 0; i + 1 < bytes.size(); i += 2)
     text += static_cast<wchar_t>(static_cast<unsigned char>(bytes[i]) | static_cast<unsigned char>(bytes[i + 1]) << 8);
-  return fs::path(text).string();
+  return process::narrow(text);
 }
 #endif
 
