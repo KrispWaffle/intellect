@@ -27,10 +27,14 @@ schedule policy. Host CUDA calls upload the inputs whose bytes changed and
 download their output on every run. The explicit synchronous resident API does
 not change that host behavior.
 
-Tensor Cores are outside this work, and no mode enables FMA. Measured on
+No mode runs matmuls on Tensor Cores or enables FMA. Measured on
 `Default`'s plans, FMA made CUDA matmuls at most 6.5% faster and no C or LLVM
 kernel more than 3.6% faster
 ([benchmarks/2026-11-15-fma](https://github.com/KrispWaffle/intellect/tree/main/benchmarks/2026-11-15-fma)).
+TF32 Tensor Cores in the 64x64 tile made 1024^3 and 2048^3 matmuls about 1.5
+times faster but attention's `QK^T` only 1.2 times, and its largest error,
+relative to the sum of the absolute products, was 135 to 600 times today's
+([benchmarks/2026-11-16-tensor-cores](https://github.com/KrispWaffle/intellect/tree/main/benchmarks/2026-11-16-tensor-cores)).
 `Default` picks matmul tiles of
 16x16, 32x32 and 64x64 outputs and the [reduction tile](#explicit-cuda-reduction-schedules)
 of 64 outputs by 32 terms; other tiles are explicit plans or
@@ -324,7 +328,10 @@ transformation:
 - `CpuScatter` and `CudaScatter`, the [CPU](#cpu-scatters) and
   [CUDA](#cuda-scatters) scatters. A scatter iterates over id positions by
   table slices, not over a loop nest of its outputs, so the loop model is not
-  extended to express it. They stay separate lowerings by decision.
+  extended to express it. They stay separate lowerings by decision. The CPU
+  scatter is IR instructions. The CUDA scatter is a kernel the renderer
+  writes, because the IR has no instruction for its
+  [warp vote](#cuda-scatters).
 - `WgslAttention`, a WebGPU [fused attention](webgpu.md#attention). Like a row
   group, it fuses two matmuls and two reductions with their consumers in one
   stage, and the renderer writes an online softmax for it. It stays a kind by
@@ -952,10 +959,12 @@ reduction these rules accept keeps its plan.
 `Default` fuses a single-consumer chain of elementwise operations
 above a reduction while each operation retains the reduction's exact shape.
 Unary math and binary arithmetic/comparisons are supported; a binary side
-input must be a leaf or an existing materialized boundary. Fusion stops before
-broadcast expansion, another reduction/movement, or a shared intermediate. An
-operation that reads a value twice is one consumer of it, so `s * s` ends the
-stage of its reduction `s`.
+input must be a leaf or an existing materialized boundary. That boundary stays
+stored when the fused stage also holds its other readers, such as `t` in
+`(sum(t - x, {0}, true) + t) - y`, whose reduction terms read `t` too.
+Fusion stops before broadcast expansion, another reduction/movement, or a
+shared intermediate. An operation that reads a value twice is one consumer of
+it, so `s * s` ends the stage of its reduction `s`.
 Returned program outputs remain materialized even when another output uses them.
 
 For example, `sqrt(mean(x, {-1}, true) + eps)` computes the mean, adds epsilon
@@ -1078,11 +1087,7 @@ times are mostly its matmuls. The program and both passes are in
 
 The cross-entropy loss sums each row's selected log-probability first, so its
 row group writes `[N,1]` and the batch sum that follows adds N terms, not N x C.
-Float32 holds every integer up to 2^24, so up to 2^24 + 1 classes the class IDs
-are distinct, each row holds at most one nonzero term, and the result is
-bit-identical to one sum over every term. Past that, IDs repeat and one label
-can select several terms in a row, so the loss keeps the single sum. Measured
-on an RTX 3060 Ti (CUDA 12.9, GCC Release) with
+Measured on an RTX 3060 Ti (CUDA 12.9, GCC Release) with
 `kernel_analysis --cuda --case loss --size 512`, three alternating runs of 100
 samples, device-resident GPU medians in ms:
 
@@ -2146,6 +2151,19 @@ is less coalesced.
 CUDA scatter launch needs its plan. CPU backends and WebGPU reject
 `CudaScatter`; WebGPU keeps the scalar form. An explicit plan may force
 `CudaScatter` on any scatter.
+
+**Why the renderer writes it.** The IR has no instruction for the warp vote
+of step 2, and none for a branch on a value. A kernel without the vote does
+not keep up. On an RTX 5070, the fastest kernel that IR instructions can
+describe took more than twice the ballot kernel's time on 9 of the 29
+measured shapes that the selection rule picks. A `[256, 4096]` table with
+1024 ids took 9.7 us with the vote and 117 us as the
+[CPU scatter](#cpu-scatters)'s walk, with one thread for each 64 rows of a
+column. With a conditional region added, the worst shape still took 8.3 times
+the ballot kernel's time. A vote instruction would serve this one stage, so the kernel
+stays in the renderer, and the IR verifier checks the scalar program, not the
+kernel that runs. The candidate kernels and every row are in
+[`benchmarks/2026-11-16-cuda-scatter-ir`](https://github.com/KrispWaffle/intellect/tree/main/benchmarks/2026-11-16-cuda-scatter-ir).
 
 **Measurements.** On an RTX 3060 Ti (CUDA 12.9):
 

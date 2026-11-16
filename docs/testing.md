@@ -26,16 +26,17 @@ ctest --preset debug -R '^deep\.'            # by name
 | `tests/schedule/` | Kernel plans, forced CPU blocks and lanes, numeric cases under the default schedule, schedule candidates and search | `schedule.*` |
 | `tests/execution/` | The device-first `Kernel` API and the CLI on top of it | `execution`, `execution.cli`, `execution.cuda` |
 | `tests/cuda/` | CUDA source, metadata and tuning keys; NVRTC; GPU hardware | `cuda.*` |
-| `tests/webgpu/` | WGSL source, browser export and `intellect export`; Dawn hardware runs | `webgpu.*` |
+| `tests/webgpu/` | WGSL source, browser export and `intellect export`; Dawn and headless Chromium runs on the GPU | `webgpu.*` |
 | `tests/tools/` | `tools/` scripts, and the policy check of the suite itself | `tools.*` |
 | `tests/examples/` | The programs in `examples/`, run through the CLI, the benchmark workers, and the benchmark artifact validator | `example.*` |
 
 `cmake/Testing.cmake` has the registration helpers. `tests/CMakeLists.txt`
 finds the test compilers, lists the areas and labels, and defines the `check`
 target, which builds every test program and runs CTest with one job per
-physical core. Test-only hooks in the library, such as
-`INTELLECT_CUDA_TEST_HOOKS` and `backends/cuda/*_test.hpp`, stay next to the
-code they expose.
+physical core. The CUDA backend's test hooks, declared in
+`backends/cuda/*_test.hpp` next to the code they expose, are compiled into
+every build and do nothing until a test installs a probe or turns on allocation
+poisoning. Tests, benchmarks and applications therefore run the same library.
 
 `execution.cli_tools` exercises inspection IDs, kernel selection, passive
 profiling, and `doctor` through the real executable and compiled C++ fixtures.
@@ -89,7 +90,7 @@ describe what a test needs or does:
 |---|---|
 | `unit` | In-process checks, including the setups that generate artifacts |
 | `deep` | One deep-graph case per process |
-| `fuzz` | Bounded graph generation with reproducible seeds and bitwise comparisons |
+| `fuzz` | Bounded graph generation with reproducible seeds and bitwise comparisons, except 1 ulp for `pow` with a constant exponent |
 | `backend`, `c`, `asm`, `asm-windows`, `asm-sysv`, `llvm` | Generated code compiled and run by a native compiler |
 | `cli` | Runs the `intellect` executable |
 | `source` | CUDA and WebGPU source and metadata checks that need no CUDA toolkit or Dawn |
@@ -132,7 +133,8 @@ safetensors or has an older torch than they need (below).
 `-DINTELLECT_REQUIRE_TORCH=ON` turns those skips into failures for all of them
 but `nn.pytorch_optimizers.cuda`, which runs in the same interpreter as
 `nn.pytorch_optimizers`. `webgpu.hardware` and
-`webgpu.smollm_cache` skip without Dawn or a WebGPU adapter, and
+`webgpu.smollm_cache` skip without Dawn or a WebGPU adapter, `webgpu.browser`
+skips without Chromium or when Chromium finds only a software adapter, and
 `-DINTELLECT_REQUIRE_WEBGPU_TESTS=ON` makes them fail instead. Verbose output
 (`ctest --preset debug -V`) shows skip reasons.
 
@@ -160,8 +162,8 @@ bound, where intellect gives 0.
    `run_poisoned` runs into two buffers with different fill patterns and fails
    on any element left unwritten. CUDA's `run_into` downloads the device output
    over the host buffer, so CUDA tests poison the device output with
-   `poisoned()` and `run_device`. A test built with `CUDA_TEST_HOOKS` can
-   instead call `cuda_detail::test::poison_allocations(true)`, which fills
+   `poisoned()` and `run_device`. A test can instead call
+   `cuda_detail::test::poison_allocations(true)`, which fills
    every device allocation with a value no check expects. A test that compiles
    many kernels shares one context, because creating and destroying one per
    kernel is slow, and a kernel on a shared context could read an earlier
@@ -183,9 +185,8 @@ intellect_add_test(widget TIMEOUT 120 LABELS codegen unit
 `intellect_add_test_program` links `intellect::intellect`, includes from
 `tests/`, copies CUDA runtime DLLs when needed and adds the program to `check`.
 Options: `NUMERIC_CASES` compiles in the numeric corpus, `STRICT_FP` disables
-fast math and contraction for bitwise host references, `CUDA_TEST_HOOKS`
-enables the library's test-only CUDA hooks, `STANDALONE` skips the library and
-`LIBRARIES` links more.
+fast math and contraction for bitwise host references, `STANDALONE` skips the
+library and `LIBRARIES` links more.
 
 `intellect_add_test` requires a `TIMEOUT` in seconds and `LABELS` with a suite
 label; unknown labels are configuration errors. It runs the test from the
@@ -413,6 +414,19 @@ that the helpers reject bad registrations and set the documented properties.
   independently exercises NVRTC and the driver; `cuda.hardware`,
   `cuda.residency` and `cuda.tuning` test the runtime and numerical behavior
   on a device. `cuda.compile` and `cuda.hardware` include the schedule cases.
+- `webgpu.browser`: exports a kernel that runs several stages through scratch
+  buffers and a program with state through `intellect export`, opens a page
+  that runs each twice through `intellect-webgpu.js` in headless Chromium, and
+  compares the outputs bit for bit with a reference that
+  `tests/webgpu/test_browser.py` computes. Its values make every float32 sum
+  exact, so the comparison needs no tolerance. The page posts its outputs and
+  its device's adapter to the test's HTTP server, so the test needs only
+  Python's standard library. Set the browser with
+  `-DINTELLECT_CHROMIUM=/path/to/chrome`; it has run with Chromium 141. On
+  Linux the test passes the flags that select the Vulkan GPU adapter, and it
+  passes only when the page reports an adapter that is not a fallback. It
+  also checks that it rejects an output one ulp off, a page that never
+  reports, and the same page on SwiftShader.
 - `example.basic`, `example.backends`, `example.emit_program`: run the
   examples. The examples outside `examples/benchmarks/` run as users run them,
   through `intellect FILE.cpp`, with one program cache per build configuration.
@@ -476,11 +490,19 @@ any tensor. It combines arithmetic, broadcasting, reductions, matmul,
 reshape/transpose, ReLU, shared subexpressions, `less` and `equal` masks
 under `where`, `maximum` and `minimum`, gather, scatter and scatter-add with
 repeated and invalid ids, slices with a stride or a negative start, padding,
-and `stateless_uniform` draws. Invalid gather ids give NaN rows, which later
-steps carry. Inputs and graph choices come from the existing fixed integer
+`stateless_uniform` draws, `nn::conv2d`, the math functions, `nn::softmax` and
+`nn::log_softmax`, and `pow` with a constant exponent. A convolution reshapes
+the tensor to `[1, C, H, W]` and draws its kernel, stride, padding, dilation,
+bias and depthwise groups. A math step draws `exp`, `log`, `tanh`, `erf`,
+`sin`, `cos`, `sqrt`, `abs` or `pow` with a tensor exponent, and takes `abs`
+first for `log`, `sqrt` and the `pow` base. Invalid gather ids give NaN rows,
+which later steps carry. Inputs and graph choices come from the existing fixed integer
 PRNG, so each seed can be rerun alone. The first operation cycles through the
-15 families across consecutive seeds; later operations and operands are
-randomized.
+19 families across consecutive seeds; later operations and operands are
+randomized. The test prints how many graphs drew each family, and
+`--require-families`, which the CTest command passes, fails the run when a
+family was drawn by no graph. A budget smaller than the default can fail
+that check.
 
 One extra case multiplies `[9,65]` by `[65,8]` with inputs seeded by `--seed`
 to exercise an automatic output block of 8 lanes on C and LLVM. It keeps the small random
@@ -490,16 +512,39 @@ walks unchanged and writes its trace, sources and plans to
 
 Each graph runs through C, native assembly and LLVM, with optimization on
 and off and both Baseline and Default scheduling. Every result must match
-the independent host reference bit for bit, with any NaN matching NaN. Under
+the independent host reference bit for bit, with any NaN matching NaN. The
+reference calls the test process's float math functions (`std::exp(float)`
+calls `expf`), which C and LLVM kernels also call. Under
 Default the C and LLVM references add sums of 32 or more trailing terms in
-the split order those backends use (`HostSplitSums`). A quarter of the graphs
-start from a row of 32 to 64 elements so that such sums occur. Inputs are
+the split order those backends use (`HostSplitSums`). Default keeps a sum
+sequential when its terms call a math library function
+([CPU split sums](performance.md#cpu-split-sums)), and whether a call fuses
+into the sum is the plan's choice. So a sum or mean of 32 or more trailing
+terms after a graph's first math library call may take either order. The
+reference is rebuilt for each combination of these choices, and the result
+must match one of them. A quarter of the graphs start from a row of 32 to
+64 elements so that such sums occur. Inputs are
 `k / 7 / 64` in float32 for integers `k` from -1000 to 1000, enough distinct
-mantissa bits that adding in another order changes the result's bits. The families draw no
-`exp` or other math-library call, whose rounding may differ by a few ulps
-between backends. A size mismatch fails. LLVM is optional locally and
-required by the CI presets. This covers small CPU graphs; existing numeric
-cases retain coverage of empty tensors, special values and math functions.
+mantissa bits that adding in another order changes the result's bits. A size
+mismatch fails. The assembly backend must reject an output that calls a math
+library function, and runs the rest, `sqrt` and `abs` included.
+
+`pow` with a constant exponent is the one result compared within 1 ulp. GCC
+and clang may compile it as `x*x`, `1/x` or a square root, each correctly
+rounded, while glibc's `powf` errs by less than 1 ulp, so the two can differ
+by 1 ulp. It is a separate output of the graph, which later steps do not
+read, so every other output stays bitwise. Distances count floats apart in
+order, with -0 and +0 1 apart.
+
+Before the graphs, the test runs a slightly wrong kernel for convolution,
+the math functions, softmax and constant-exponent `pow` through the same
+generation, JIT and poisoned run under Baseline. Each must fail the
+comparison at its family's tolerance. A
+convolution summed over two halves of its channels, as a split of its sum
+would add, runs on C, assembly and LLVM. On C, `exp` and `softmax` run with
+`expf` 1 ulp high, and `pow(x, 2)` with `powf` 2 ulps high. LLVM is optional
+locally and required by the CI presets. This covers small CPU graphs; existing numeric
+cases retain coverage of empty tensors and special values.
 
 The test prints the seed and backend variant before running it and writes
 `graph.txt`, generated sources and plans to

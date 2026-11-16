@@ -105,11 +105,9 @@ CudaTuneLease &CudaTuneLease::operator=(CudaTuneLease &&other) noexcept {
   return *this;
 }
 CudaTuneCache::CudaTuneCache() : impl(std::make_unique<Impl>()) {}
-#ifdef INTELLECT_CUDA_TEST_HOOKS
 CudaTuneCache::CudaTuneCache(bool constant_hash) : CudaTuneCache() {
   impl->constant_hash = constant_hash;
 }
-#endif
 CudaTuneCache::~CudaTuneCache() = default;
 std::optional<CudaTuneDecision> CudaTuneCache::find(const CudaSemanticKey &k) {
   if (k.bytes.empty() || k.bytes.size() > key_limit) return std::nullopt;

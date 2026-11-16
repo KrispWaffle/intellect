@@ -1,7 +1,6 @@
 #ifndef CUDA_RUNTIME_TEST_HPP
 #define CUDA_RUNTIME_TEST_HPP
 
-#ifdef INTELLECT_CUDA_TEST_HOOKS
 #include <array>
 #include <cstddef>
 #include <cstdint>
@@ -44,6 +43,5 @@ private:
   friend RetainedRelease release_fault(FaultPoint, uint64_t) noexcept;
 };
 }
-#endif
 
 #endif

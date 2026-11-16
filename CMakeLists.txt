@@ -104,7 +104,7 @@ add_custom_command(OUTPUT "${webgpu_runtime_header}"
 target_sources(intellect_core PRIVATE "${viz_viewer_header}" "${webgpu_runtime_header}")
 target_include_directories(intellect_core PRIVATE "${CMAKE_CURRENT_BINARY_DIR}/generated")
 if(WIN32)
-    target_link_libraries(intellect_core PUBLIC ws2_32)
+    target_link_libraries(intellect_core PUBLIC ws2_32 shell32)
 endif()
 target_compile_features(intellect_core PUBLIC cxx_std_20)
 find_package(Threads REQUIRED)
@@ -165,7 +165,6 @@ option(INTELLECT_BUILD_EXAMPLES "Build the benchmark programs in examples/benchm
 include(cmake/Testing.cmake)
 include(CTest)
 if(BUILD_TESTING AND INTELLECT_BUILD_CLI)
-    target_compile_definitions(intellect_core PRIVATE INTELLECT_CUDA_TEST_HOOKS=1)
     add_subdirectory(tests)
 endif()
 

@@ -27,3 +27,14 @@ intellect_add_test(webgpu.dawn_release GPU TIMEOUT 300 LABELS webgpu cli
         --cli "$<TARGET_FILE:intellect>" --config "$<TARGET_FILE_DIR:intellect>/intellect.toml"
         --scratch "${webgpu_dawn_work}" ${webgpu_required}
     PROPERTIES SKIP_RETURN_CODE 77)
+set(INTELLECT_CHROMIUM "" CACHE FILEPATH "Chromium or Chrome binary for webgpu.browser")
+set(webgpu_chromium)
+if(INTELLECT_CHROMIUM)
+    set(webgpu_chromium --chromium "${INTELLECT_CHROMIUM}")
+endif()
+intellect_test_work_dir(webgpu_browser_work webgpu-browser)
+intellect_add_test(webgpu.browser GPU TIMEOUT 300 LABELS webgpu cli
+    COMMAND Python3::Interpreter "${CMAKE_CURRENT_SOURCE_DIR}/test_browser.py"
+        --cli "$<TARGET_FILE:intellect>" --config "$<TARGET_FILE_DIR:intellect>/intellect.toml"
+        --scratch "${webgpu_browser_work}" ${webgpu_chromium} ${webgpu_required}
+    PROPERTIES SKIP_RETURN_CODE 77)

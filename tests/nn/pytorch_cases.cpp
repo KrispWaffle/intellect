@@ -108,6 +108,23 @@ std::vector<Input> powers() {
   return {x, y};
 }
 
+std::vector<Input> extremum_pairs() {
+  const float inf = std::numeric_limits<float>::infinity();
+  const float nan = std::numeric_limits<float>::quiet_NaN();
+  std::vector<std::pair<float, float>> pairs = {
+      {nan, 1.0f}, {1.0f, nan},   {nan, nan},    {nan, -inf},  {inf, nan},   {2.0f, 2.0f},
+      {-0.0f, 0.0f}, {0.0f, -0.0f}, {inf, inf}, {-inf, -inf}, {-1.0f, 3.0f}, {3.0f, -1.0f}};
+  auto lhs = inexact_values(16, 100), rhs = inexact_values(16, 101);
+  for (size_t i = 0; i < lhs.size(); i++)
+    pairs.push_back({lhs[i], rhs[i]});
+  Input x{{static_cast<int>(pairs.size())}, {}, true}, y = x;
+  for (auto [l, r] : pairs) {
+    x.values.push_back(l);
+    y.values.push_back(r);
+  }
+  return {x, y};
+}
+
 Input palette(std::vector<int> shape, unsigned seed) {
   const float inf = std::numeric_limits<float>::infinity();
   const float nan = std::numeric_limits<float>::quiet_NaN();
@@ -184,6 +201,10 @@ std::vector<Case> cases() {
        [](const auto &t) { return sqrt(relu(t[0])); }},
       {"clamp_infinite_gradient", {spread(at_bounds, 24, 64, 2.0f)},
        [](const auto &t) { return sqrt(tensor(1.0f) - clamp(t[0], 0.0f, 1.0f)); }},
+      {"maximum", extremum_pairs(), [](const auto &t) { return maximum(t[0], t[1]); }},
+      {"minimum", extremum_pairs(), [](const auto &t) { return minimum(t[0], t[1]); }},
+      {"maximum_broadcast", {palette({4, 5}, 102), Input{{}, {0.25f}, true}},
+       [](const auto &t) { return maximum(t[0], t[1]); }},
       {"tanh", {spread(large, 40, 14, 6.0f)}, [](const auto &t) { return tanh(t[0]); }},
       {"erf", {spread(large, 40, 18, 4.0f)}, [](const auto &t) { return erf(t[0]); }},
       {"pow", powers(), [](const auto &t) { return pow(t[0], t[1]); }},

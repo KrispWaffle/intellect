@@ -14,6 +14,10 @@
 #include <utility>
 #include <variant>
 
+struct TensorAccess {
+  static void release_storage(Tensor &t) { std::vector<float>().swap(t.storage); }
+};
+
 [[noreturn]] static void reject(const std::string &msg) {
   throw std::invalid_argument("function jit: " + msg);
 }
@@ -138,6 +142,8 @@ struct CompiledFunction::Impl {
       plan.execution = trace_program(placeholders, results, count);
     else
       plan.execution = trace_kernels(placeholders, results, count);
+    for (const auto &placeholder : placeholders)
+      TensorAccess::release_storage(*placeholder);
     if (options.resident)
       upload_state(plan);
     return plan;

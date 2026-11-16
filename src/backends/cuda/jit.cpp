@@ -25,7 +25,6 @@
 #include <nvrtc.h>
 #endif
 
-#ifdef INTELLECT_CUDA_TEST_HOOKS
 namespace cuda_detail::test {
 struct ScopedTuneProbe::Impl {
   struct Advance { TuneCheckpoint point; size_t remaining; double ms; };
@@ -111,13 +110,6 @@ void record_module_unload() noexcept { TuneProbeAccess::module(-1); }
 #define TUNE_STORAGE(bytes, add) cuda_detail::test::TuneProbeAccess::storage(bytes, add)
 #define TUNE_HOST(bytes) cuda_detail::test::TuneProbeAccess::host(bytes)
 #define TUNE_POINT(budget, point) (budget).checkpoint(cuda_detail::test::TuneCheckpoint::point)
-#else
-#define TUNE_COUNT(field) ((void)0)
-#define TUNE_MODULE(delta) ((void)0)
-#define TUNE_STORAGE(bytes, add) ((void)0)
-#define TUNE_HOST(bytes) ((void)0)
-#define TUNE_POINT(budget, point) (budget).checkpoint()
-#endif
 
 namespace {
 #if INTELLECT_ENABLE_CUDA
@@ -170,15 +162,11 @@ struct Budget {
   double limit, offset = 0;
   CudaTuneInfo &info;
   Budget(double ms, CudaTuneInfo &i) : limit(ms), info(i) {
-#ifdef INTELLECT_CUDA_TEST_HOOKS
     offset = cuda_detail::test::TuneProbeAccess::clock();
-#endif
   }
   double duration() const noexcept {
     double ms = elapsed(start);
-#ifdef INTELLECT_CUDA_TEST_HOOKS
     ms += cuda_detail::test::TuneProbeAccess::clock() - offset;
-#endif
     return ms;
   }
   bool expired() noexcept {
@@ -186,12 +174,8 @@ struct Budget {
     if (info.elapsed_ms >= limit) info.budget_exceeded = true;
     return info.budget_exceeded;
   }
-#ifdef INTELLECT_CUDA_TEST_HOOKS
   void checkpoint(cuda_detail::test::TuneCheckpoint point) {
     cuda_detail::test::TuneProbeAccess::checkpoint(point);
-#else
-  void checkpoint() {
-#endif
     if (expired()) throw BudgetExpired{};
   }
 };
@@ -250,35 +234,23 @@ struct RunCleanup {
 };
 void copy_htod(ContextOperation &op, CUdeviceptr dst, const void *src, size_t bytes) {
   if (!bytes) return;
-#ifdef INTELLECT_CUDA_TEST_HOOKS
   cuda_detail::test::record_call(cuda_detail::test::DriverCall::HtoD);
-#endif
   auto r = cuMemcpyHtoD(dst, src, bytes);
-#ifdef INTELLECT_CUDA_TEST_HOOKS
   if (r == CUDA_SUCCESS) cuda_detail::test::record_transfer(cuda_detail::test::DriverCall::HtoD, bytes);
-#endif
   check(r, "cuMemcpyHtoD", &op.state());
 }
 void copy_dtoh(ContextOperation &op, void *dst, CUdeviceptr src, size_t bytes) {
   if (!bytes) return;
-#ifdef INTELLECT_CUDA_TEST_HOOKS
   cuda_detail::test::record_call(cuda_detail::test::DriverCall::DtoH);
-#endif
   auto r = cuMemcpyDtoH(dst, src, bytes);
-#ifdef INTELLECT_CUDA_TEST_HOOKS
   if (r == CUDA_SUCCESS) cuda_detail::test::record_transfer(cuda_detail::test::DriverCall::DtoH, bytes);
-#endif
   check(r, "cuMemcpyDtoH", &op.state());
 }
 void copy_dtod(ContextOperation &op, CUdeviceptr dst, CUdeviceptr src, size_t bytes) {
   if (!bytes) return;
-#ifdef INTELLECT_CUDA_TEST_HOOKS
   cuda_detail::test::record_call(cuda_detail::test::DriverCall::DtoD);
-#endif
   auto r = cuMemcpyDtoD(dst, src, bytes);
-#ifdef INTELLECT_CUDA_TEST_HOOKS
   if (r == CUDA_SUCCESS) cuda_detail::test::record_transfer(cuda_detail::test::DriverCall::DtoD, bytes);
-#endif
   check(r, "cuMemcpyDtoD", &op.state());
 }
 struct Executable {
@@ -417,9 +389,7 @@ void CudaJitKernel::Impl::compile_executable(ContextOperation &op, Executable &e
   if (budget) {
     if (tune.extra_compiles >= 2) fail("candidate compile limit");
     ++tune.extra_compiles; TUNE_COUNT(candidate_compiles);
-#ifdef INTELLECT_CUDA_TEST_HOOKS
     if (cuda_detail::test::TuneProbeAccess::compile_failure()) fail("candidate compile injected");
-#endif
   }
   Program program;
   std::string cache_key;
@@ -446,9 +416,7 @@ void CudaJitKernel::Impl::compile_executable(ContextOperation &op, Executable &e
     std::vector<const char *> opts;
     for (const auto &s : compiler_options) opts.push_back(s.c_str());
     point(false);
-#ifdef INTELLECT_CUDA_TEST_HOOKS
     cuda_detail::test::record_call(cuda_detail::test::DriverCall::Compile);
-#endif
     auto result = nvrtcCompileProgram(program.value, static_cast<int>(opts.size()), opts.data());
     point(true);
     size_t log_size = 0;
@@ -471,9 +439,7 @@ void CudaJitKernel::Impl::compile_executable(ContextOperation &op, Executable &e
   CUjit_option jit_opts[] = {CU_JIT_ERROR_LOG_BUFFER, CU_JIT_ERROR_LOG_BUFFER_SIZE_BYTES};
   void *jit_values[] = {error_log, reinterpret_cast<void *>(sizeof(error_log))};
   point(false);
-#ifdef INTELLECT_CUDA_TEST_HOOKS
   cuda_detail::test::record_call(cuda_detail::test::DriverCall::ModuleLoad);
-#endif
   auto loaded = cuModuleLoadDataEx(&e.module, ptx.data(), 2, jit_opts, jit_values);
   if (e.module) TUNE_MODULE(1);
   if (loaded != CUDA_SUCCESS) {
@@ -515,18 +481,14 @@ void CudaJitKernel::Impl::prepare_graph(ContextOperation &op, Executable &e,
     CUgraph value = nullptr;
     ~Captured() { if (value) cuGraphDestroy(value); }
   } captured;
-#ifdef INTELLECT_CUDA_TEST_HOOKS
   cuda_detail::test::record_call(cuda_detail::test::DriverCall::GraphCapture);
-#endif
   check(cuStreamBeginCapture(stream, CU_STREAM_CAPTURE_MODE_THREAD_LOCAL), "cuStreamBeginCapture", &op.state());
   CUresult launched = CUDA_SUCCESS;
   for (size_t i = 0; i < e.functions.size() && launched == CUDA_SUCCESS; ++i) {
     const auto &l = e.launches[i];
-#ifdef INTELLECT_CUDA_TEST_HOOKS
     if (cuda_detail::test::fault(cuda_detail::test::FaultPoint::Launch)) {
       launched = CUDA_ERROR_LAUNCH_OUT_OF_RESOURCES; break;
     }
-#endif
     launched = cuLaunchKernel(e.functions[i], l.grid_x, 1, 1, l.block_x, 1, 1,
                               l.shared_bytes, stream, args.data(), nullptr);
   }
@@ -558,22 +520,18 @@ double CudaJitKernel::Impl::execute(ContextOperation &op, Executable &e,
   }
   point(); check(cuEventRecord(start, stream), "cuEventRecord", &op.state()); point();
   if (graph) {
-#ifdef INTELLECT_CUDA_TEST_HOOKS
     if (cuda_detail::test::fault(cuda_detail::test::FaultPoint::Launch))
       check(CUDA_ERROR_LAUNCH_OUT_OF_RESOURCES, "cuGraphLaunch injected", &op.state());
     cuda_detail::test::record_call(cuda_detail::test::DriverCall::GraphLaunch);
-#endif
     check(cuGraphLaunch(e.graph, stream), "cuGraphLaunch", &op.state());
     ++graph_info.replays;
   }
   for (size_t repetition = 0; !graph && repetition < repetitions; ++repetition)
   for (size_t i = 0; i < e.functions.size(); ++i) {
     const auto &l = e.launches[i];
-#ifdef INTELLECT_CUDA_TEST_HOOKS
     if (cuda_detail::test::fault(cuda_detail::test::FaultPoint::Launch))
       check(CUDA_ERROR_LAUNCH_OUT_OF_RESOURCES, "cuLaunchKernel injected", &op.state());
     cuda_detail::test::record_call(cuda_detail::test::DriverCall::Launch);
-#endif
     point();
     check(cuLaunchKernel(e.functions[i], l.grid_x, 1, 1, l.block_x, 1, 1,
                          l.shared_bytes, stream, args.data(), nullptr), "cuLaunchKernel", &op.state());
@@ -784,11 +742,9 @@ void ProgramAccess::enqueue(const CudaJitKernel &kernel, ContextOperation &op,
     throw std::logic_error("cuda program: invalid stage launch resources");
   for (size_t i = 0; i < e.functions.size(); ++i) {
     const auto &l = e.launches[i];
-#ifdef INTELLECT_CUDA_TEST_HOOKS
     if (test::fault(test::FaultPoint::Launch))
       check(CUDA_ERROR_LAUNCH_OUT_OF_RESOURCES, "cuLaunchKernel program injected", &op.state());
     if (!capturing) test::record_call(test::DriverCall::Launch);
-#endif
     check(cuLaunchKernel(e.functions[i], l.grid_x, 1, 1, l.block_x, 1, 1,
                         l.shared_bytes, stream, args.data(), nullptr), "cuLaunchKernel program", &op.state());
     if (!ends.empty())
@@ -1066,10 +1022,8 @@ void CudaJitKernel::Impl::maybe_tune(ContextOperation &op,
         if (output_bytes) std::memcpy(workspace.expected_output.data(), workspace.staging.data(), output_bytes);
       } else if (!output_equal(workspace.expected_output.data(), workspace.staging.data(), output_bytes))
         throw TuneAdmission("trial output mismatch");
-#ifdef INTELLECT_CUDA_TEST_HOOKS
       if (!reference && cuda_detail::test::TuneProbeAccess::mismatch())
         throw TuneAdmission("trial output mismatch injected");
-#endif
     };
     validation(0, 0, true); validation(1, 0, false);
     for (size_t i = 0; i < 2; ++i)
@@ -1086,9 +1040,7 @@ void CudaJitKernel::Impl::maybe_tune(ContextOperation &op,
       auto ptrs = trial_pointers(i+1, false); auto args = arguments(ptrs);
       TUNE_POINT(budget, BeforeSample); TUNE_COUNT(samples); TUNE_COUNT(trial_executions);
       double ms = execute(op, *chosen[i], args, &budget);
-#ifdef INTELLECT_CUDA_TEST_HOOKS
       ms = cuda_detail::test::TuneProbeAccess::sample(ms, i == 1);
-#endif
       TUNE_POINT(budget, AfterSample);
       if (!std::isfinite(ms) || ms < 0) throw TuneAdmission("invalid trial duration");
       samples[i][round] = ms;
@@ -1103,9 +1055,7 @@ void CudaJitKernel::Impl::maybe_tune(ContextOperation &op,
   } catch (const BudgetExpired &) { tune.reason = "tuning budget exceeded"; }
     catch (const std::exception &e) { tune.reason = e.what(); }
     catch (...) { tune.reason = "optional tuning failure"; }
-#ifdef INTELLECT_CUDA_TEST_HOOKS
   cuda_detail::test::TuneProbeAccess::checkpoint(cuda_detail::test::TuneCheckpoint::BeforeCleanup);
-#endif
   budget.expired();
   auto drained = cuda_detail::stream_sync(stream);
   cuda_detail::cleanup_result(drained, op.state());
@@ -1122,9 +1072,7 @@ void CudaJitKernel::Impl::maybe_tune(ContextOperation &op,
       if (unload_result == CUDA_SUCCESS) unload_result = r;
       if (r == CUDA_SUCCESS) candidates[i].reset();
     }
-#ifdef INTELLECT_CUDA_TEST_HOOKS
   cuda_detail::test::TuneProbeAccess::checkpoint(cuda_detail::test::TuneCheckpoint::AfterCleanup);
-#endif
   if (budget.expired() || unload_result != CUDA_SUCCESS) completed = false;
   if (!completed) tune.measurements.clear();
   check(drained, "cuStreamSynchronize tuning cleanup", &op.state());
@@ -1144,16 +1092,12 @@ void CudaJitKernel::Impl::maybe_tune(ContextOperation &op,
     executable.swap(candidates[winner]);
     tune.state = CudaTuneState::Measured; tune.reason.swap(measured_reason);
     TUNE_COUNT(publications);
-#ifdef INTELLECT_CUDA_TEST_HOOKS
     cuda_detail::test::TuneProbeAccess::checkpoint(cuda_detail::test::TuneCheckpoint::BeforeRetirement);
-#endif
     for (auto &candidate : candidates) if (candidate) {
       check(candidate->clear(op), "cuModuleUnload requested fallback", &op.state());
       candidate.reset();
     }
-#ifdef INTELLECT_CUDA_TEST_HOOKS
     cuda_detail::test::TuneProbeAccess::checkpoint(cuda_detail::test::TuneCheckpoint::AfterRetirement);
-#endif
     op.state().healthy();
     cuda_detail::cuda_tune_cache().publish(*lease, decision);
   } else {

@@ -1,5 +1,6 @@
 #include "viz/server.hpp"
 #include "support/json.hpp"
+#include "support/process.hpp"
 #include "support/sha256.hpp"
 #include "viz/trace.hpp"
 #include <algorithm>
@@ -35,7 +36,7 @@
 #endif
 #include <winsock2.h>
 #include <ws2tcpip.h>
-#include <process.h>
+#include <shellapi.h>
 using socket_t = SOCKET;
 static void close_socket(socket_t s) { closesocket(s); }
 static bool valid(socket_t s) { return s != INVALID_SOCKET; }
@@ -50,14 +51,11 @@ static bool connect_pending() { return WSAGetLastError() == WSAEWOULDBLOCK; }
 #include <ifaddrs.h>
 #include <netdb.h>
 #include <netinet/in.h>
-#include <spawn.h>
 #include <sys/file.h>
 #include <sys/select.h>
 #include <sys/socket.h>
 #include <sys/time.h>
-#include <sys/wait.h>
 #include <unistd.h>
-extern char **environ;
 using socket_t = int;
 static void close_socket(socket_t s) { close(s); }
 static bool valid(socket_t s) { return s >= 0; }
@@ -256,18 +254,6 @@ void handle(socket_t client, const std::string &page, const std::string &json) {
     respond(client, "200 OK", "application/json", json, head);
   else
     respond(client, "404 Not Found", "text/plain", "not found\n", head);
-}
-
-void open_url(const std::string &url) {
-#ifdef _WIN32
-  std::string command = "start \"\" \"" + url + "\"";
-#elif defined(__APPLE__)
-  std::string command = "open '" + url + "' >/dev/null 2>&1";
-#else
-  std::string command = "xdg-open '" + url + "' >/dev/null 2>&1 &";
-#endif
-  if (std::system(command.c_str()) != 0)
-    std::cerr << "viz: could not open a browser; visit " << url << "\n";
 }
 
 constexpr std::string_view code_alphabet = "23456789ABCDEFGHJKMNPQRSTUVWXYZ";
@@ -1706,6 +1692,33 @@ socket_t connect_to(const std::string &host, const std::string &port, int second
 
 }
 
+void open_url(const std::string &url) {
+  const std::string hint = "viz: could not open a browser; visit " + url + "\n";
+#ifdef _WIN32
+  const std::wstring target = fs::path(std::u8string(url.begin(), url.end())).wstring();
+  if (reinterpret_cast<INT_PTR>(ShellExecuteW(nullptr, nullptr, target.c_str(), nullptr, nullptr, SW_SHOWNORMAL)) <= 32)
+    std::cerr << hint;
+#else
+#ifdef __APPLE__
+  const char *opener = "open";
+#else
+  const char *opener = "xdg-open";
+#endif
+  try {
+    process::Request request{{opener, url}, process::Output::File, "/dev/null"};
+    request.own_group = true;
+    auto child = std::make_unique<process::Child>(request);
+    // xdg-open may run the browser and wait for it, and the server must reach accept().
+    std::thread([child = std::move(child), hint] {
+      if (!child->wait().success())
+        std::cerr << hint;
+    }).detach();
+  } catch (const std::exception &) {
+    std::cerr << hint;
+  }
+#endif
+}
+
 fs::path private_temp_directory(std::string_view prefix) {
 #ifdef _WIN32
   std::random_device random;
@@ -1849,28 +1862,6 @@ std::string curl_quote(std::string_view text) {
   return out + '"';
 }
 
-void run_curl(const fs::path &config) {
-#ifdef _WIN32
-  // _wspawnvp joins its arguments unquoted, and the path may hold spaces.
-  const std::wstring quoted = L"\"" + config.wstring() + L"\"";
-  const wchar_t *const arguments[] = {L"curl", L"--disable", L"--config", quoted.c_str(), nullptr};
-  const bool missing = _wspawnvp(_P_WAIT, L"curl", arguments) == -1 && errno == ENOENT;
-#else
-  std::string program = "curl", disable = "--disable", option = "--config", file = config.string();
-  char *const arguments[] = {program.data(), disable.data(), option.data(), file.data(), nullptr};
-  pid_t child = 0;
-  int status = 0;
-  const int failed = posix_spawnp(&child, "curl", nullptr, nullptr, arguments, environ);
-  // A host that ignores SIGCHLD leaves no status to read once curl is done.
-  while (failed == 0 && waitpid(child, &status, 0) < 0 && errno == EINTR) {
-  }
-  const bool missing = failed == ENOENT || (WIFEXITED(status) && WEXITSTATUS(status) == 127);
-#endif
-  if (missing)
-    throw RelayRefused("viz: an https:// VIZ_RELAY is sent with the curl command, which was not "
-                       "found; install curl or use an http:// relay");
-}
-
 // relay_post for an https:// URL, through the curl command so that no TLS
 // library is linked. The headers hold the relay's key and the run's token,
 // so they and the body go to curl in files only this user can read, not on
@@ -1890,7 +1881,6 @@ Answer curl_post(const std::string &url, const std::string &suffix, std::string_
                        curl_quote(url + suffix) + "\ndata-binary = " + curl_quote("@" + (dir / "body").string()) +
                        "\noutput = " + curl_quote((dir / "answer").string()) +
                        "\ndump-header = " + curl_quote((dir / "head").string()) +
-                       "\nstderr = " + curl_quote((dir / "error").string()) +
                        // curl would wait a second for a 100 Continue that the relay never sends.
                        "\nheader = " + curl_quote("Content-Type: " + std::string(type)) +
                        "\nheader = \"Expect:\"\n";
@@ -1906,7 +1896,13 @@ Answer curl_post(const std::string &url, const std::string &suffix, std::string_
     if (!file)
       throw std::runtime_error("viz: cannot write curl's files in " + dir.string());
   }
-  run_curl(dir / "config");
+  if (!process::find_program("curl"))
+    throw RelayRefused("viz: an https:// VIZ_RELAY is sent with the curl command, which was not "
+                       "found; install curl or use an http:// relay");
+  const std::u8string file = (dir / "config").u8string();
+  process::Child({{"curl", "--disable", "--config", std::string(file.begin(), file.end())},
+                  process::Output::File, dir / "error"})
+      .wait();
 
   auto lines = [&dir](const char *name) {
     std::vector<std::string> out;

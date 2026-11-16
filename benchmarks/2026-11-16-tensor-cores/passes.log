@@ -1,0 +1,5 @@
+warm-up: exit 0 load 0.60 0.43 0.78 gpu 1665 MHz, 39, 64.10 W
+tc_sweep pass1: exit 0 load 0.74 0.47 0.79 gpu 1665 MHz, 48, 118.19 W
+cublas_ceiling pass1: exit 0 load 0.78 0.49 0.79 gpu 1800 MHz, 54, 153.14 W
+tc_sweep pass2: exit 0 load 0.82 0.50 0.80 gpu 1665 MHz, 53, 114.16 W
+cublas_ceiling pass2: exit 0 load 0.84 0.52 0.80 gpu 1800 MHz, 57, 143.66 W

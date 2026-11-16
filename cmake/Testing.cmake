@@ -13,7 +13,7 @@ endfunction()
 
 function(intellect_add_test_program target)
     cmake_parse_arguments(PARSE_ARGV 1 program
-        "NUMERIC_CASES;STRICT_FP;CUDA_TEST_HOOKS;STANDALONE" "" "SOURCES;LIBRARIES")
+        "NUMERIC_CASES;STRICT_FP;STANDALONE" "" "SOURCES;LIBRARIES")
     if(program_UNPARSED_ARGUMENTS OR NOT program_SOURCES)
         message(FATAL_ERROR "intellect_add_test_program(${target}): bad arguments "
             "'${program_UNPARSED_ARGUMENTS}' or no SOURCES")
@@ -28,9 +28,6 @@ function(intellect_add_test_program target)
     target_link_libraries(${target} PRIVATE ${program_LIBRARIES})
     if(program_NUMERIC_CASES)
         intellect_use_numeric_cases(${target})
-    endif()
-    if(program_CUDA_TEST_HOOKS)
-        target_compile_definitions(${target} PRIVATE INTELLECT_CUDA_TEST_HOOKS=1)
     endif()
     if(program_STRICT_FP)
         if(MSVC)

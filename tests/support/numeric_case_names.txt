@@ -118,8 +118,15 @@ cos_specials
 cumsum_columns
 cumsum_empty_axis
 cumsum_grad_columns
+cumsum_grad_long_columns
+cumsum_grad_long_middle_axis
+cumsum_grad_long_rows
 cumsum_grad_middle_axis
 cumsum_grad_rows
+cumsum_grad_single
+cumsum_long_columns
+cumsum_long_middle_axis
+cumsum_long_rows
 cumsum_middle_axis
 cumsum_no_rows
 cumsum_rows
@@ -223,6 +230,10 @@ max_pool2d_default_stride
 max_pool2d_empty_batch
 max_pool2d_grad
 max_pool2d_padded_ceil
+maximum_grad_lhs
+maximum_grad_rhs
+minimum_grad_lhs
+minimum_grad_rhs
 mixed_2x3x4
 movement_empty_reshape
 movement_merge_heads_bias
@@ -314,6 +325,7 @@ random_9_reduce_mean
 rank0_arrays
 rank4_2x1x3x2
 reciprocal
+reduce_epilogue_rereads_terms_input
 reduce_max_all
 reduce_max_all_keepdims
 reduce_max_empty_axes_identity

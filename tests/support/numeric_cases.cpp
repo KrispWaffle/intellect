@@ -537,6 +537,18 @@ static void reduction_cases(std::vector<NumericCase> &cases) {
                      return host_binary('+', host_binary('-', left, right),
                                         r(K::Mean, {0, 1}, true));
                    }});
+  cases.push_back({"reduce_epilogue_rereads_terms_input",
+                   {ramp_tensor({1, 3}, 1.5f, -0.75f), ramp_tensor({1, 3}, 0.25f, 0.5f),
+                    ramp_tensor({2, 3}, -1.0f, 0.375f)},
+                   [](const Tensors &t) {
+                     auto shared = t[0] * t[1];
+                     return (sum(shared - t[2], {0}, true) + shared) - t[0];
+                   },
+                   [](const Hosts &h) {
+                     auto shared = host_binary('*', h[0], h[1]);
+                     auto total = host_reduce(host_binary('-', shared, h[2]), ReduceKind::Sum, {0}, true);
+                     return host_binary('-', host_binary('+', total, shared), h[0]);
+                   }});
 }
 
 static void matmul_cases(std::vector<NumericCase> &cases) {
@@ -1333,6 +1345,30 @@ static void activation_cases(std::vector<NumericCase> &cases) {
   add("relu_grad_infinite_upstream", {bounds, infinite_upstream},
       [](const Tensors &t) { return gradients(sum(relu(t[0]) * t[1]), {t[0]})[0]; },
       each([](double x, double w) { return x <= 0 ? 0.0 : w; }), false);
+  HostTensor extremum_lhs{{16}, {nan, 1.0f, nan, nan, inf, 2.0f, -0.0f, 0.0f, inf, -inf, -1.0f, 3.0f,
+                                 0.5f, -2.0f, FLT_MAX, -FLT_MAX}};
+  HostTensor extremum_rhs{{16}, {1.0f, nan, nan, -inf, nan, 2.0f, 0.0f, -0.0f, inf, -inf, 3.0f,
+                                 -1.0f, -0.5f, -2.0f, inf, -FLT_MAX}};
+  HostTensor extremum_upstream{{16}, {1.0f, -2.0f, 0.5f, -1.5f, 1.25f, -1.0f, 3.0f, -0.75f, 2.0f,
+                                      -0.5f, 1.0f, -1.0f, 0.25f, 1.5f, -2.0f, 0.5f}};
+  for (bool is_max : {true, false})
+    for (int side : {0, 1})
+      cases.push_back(
+          {std::string(is_max ? "maximum" : "minimum") + (side ? "_grad_rhs" : "_grad_lhs"),
+           {extremum_lhs, extremum_rhs, extremum_upstream},
+           [is_max, side](const Tensors &t) {
+             auto y = is_max ? maximum(t[0], t[1]) : minimum(t[0], t[1]);
+             return gradients(sum(y * t[2]), {t[side]})[0];
+           },
+           [is_max, side](const Hosts &h) {
+             HostTensor out{h[0].shape, {}};
+             for (size_t i = 0; i < h[0].values.size(); i++) {
+               float x = h[side].values[i], other = h[1 - side].values[i], w = h[2].values[i];
+               bool loses = is_max ? x < other : other < x;
+               out.values.push_back(loses ? 0.0f : x == other ? w * 0.5f : w);
+             }
+             return out;
+           }});
   add("clamp_empty", {empty}, [](const Tensors &t) { return clamp(t[0], -1.0f, 1.0f); },
       each([](double x, double) { return x; }), false);
 
@@ -1565,15 +1601,23 @@ static HostTensor host_arg_extreme(const HostTensor &x, int axis, bool keepdims,
   return out;
 }
 
-static HostTensor host_running_sum(const HostTensor &x, int axis, bool from_start) {
+static HostTensor host_log_step_scan(const HostTensor &x, int axis, bool from_start) {
   HostTensor out{x.shape, std::vector<float>(x.values.size())};
-  for (const auto &row : host_rows(x.shape, axis))
-    for (size_t i = 0; i < row.size(); i++) {
-      volatile float acc = 0.0f;
-      for (size_t k = from_start ? 0 : i; k < (from_start ? i + 1 : row.size()); k++)
-        acc = acc + x.values[row[k]];
-      out.values[row[i]] = acc;
+  for (const auto &row : host_rows(x.shape, axis)) {
+    const size_t n = row.size();
+    std::vector<float> y(n);
+    for (size_t i = 0; i < n; i++)
+      y[i] = x.values[row[i]];
+    for (size_t k = 1; k < n; k *= 2) {
+      const auto prev = y;
+      for (size_t i = 0; i < n; i++) {
+        const bool inside = from_start ? i >= k : i + k < n;
+        y[i] = prev[i] + (inside ? prev[from_start ? i - k : i + k] : -0.0f);
+      }
     }
+    for (size_t i = 0; i < n; i++)
+      out.values[row[i]] = y[i] + 0.0f;
+  }
   return out;
 }
 
@@ -1633,7 +1677,7 @@ static void argmax_cumsum_cases(std::vector<NumericCase> &cases) {
     return [=](const Tensors &t) { return cumsum(t[0], axis); };
   };
   auto scan_ref = [](int axis) -> Ref {
-    return [=](const Hosts &h) { return host_running_sum(h[0], axis, true); };
+    return [=](const Hosts &h) { return host_log_step_scan(h[0], axis, true); };
   };
   auto scan_grad = [](int axis) -> Build {
     return [=](const Tensors &t) {
@@ -1642,17 +1686,33 @@ static void argmax_cumsum_cases(std::vector<NumericCase> &cases) {
     };
   };
   auto scan_grad_ref = [](int axis) -> Ref {
-    return [=](const Hosts &h) { return host_running_sum(h[0], axis, false); };
+    return [=](const Hosts &h) { return host_log_step_scan(h[0], axis, false); };
   };
+  HostTensor long_rows{{2, 13}, {1.0f,  1e8f,  -1e8f, 1.0f,  0.1f,  3.0f,  -1e8f,
+                                 1e8f,  0.3f,  7.0f,  -0.0f, 2.5f,  1e-3f,
+                                 -0.0f, -0.0f, -0.0f, -0.0f, -0.0f, -0.0f, -0.0f,
+                                 -0.0f, -0.0f, -0.0f, -0.0f, -0.0f, -0.0f}};
+  HostTensor long_columns{{13, 2}, {}};
+  for (int i = 0; i < 13; i++)
+    for (int r = 0; r < 2; r++)
+      long_columns.values.push_back(long_rows.values[r * 13 + i]);
   HostRandom rng(20261105);
   HostTensor block = host_random(rng, {2, 5, 3}), block_upstream = host_random(rng, {2, 5, 3});
+  HostTensor long_block = host_random(rng, {2, 9, 3});
   add("cumsum_rows", {sums}, scan(1), scan_ref(1));
   add("cumsum_grad_rows", {upstream}, scan_grad(-1), scan_grad_ref(1));
   add("cumsum_columns", {sums}, scan(0), scan_ref(0));
   add("cumsum_grad_columns", {upstream}, scan_grad(0), scan_grad_ref(0));
   add("cumsum_middle_axis", {block}, scan(-2), scan_ref(1));
   add("cumsum_grad_middle_axis", {block_upstream}, scan_grad(1), scan_grad_ref(1));
+  add("cumsum_long_rows", {long_rows}, scan(1), scan_ref(1));
+  add("cumsum_grad_long_rows", {long_rows}, scan_grad(1), scan_grad_ref(1));
+  add("cumsum_long_columns", {long_columns}, scan(0), scan_ref(0));
+  add("cumsum_grad_long_columns", {long_columns}, scan_grad(0), scan_grad_ref(0));
+  add("cumsum_long_middle_axis", {long_block}, scan(1), scan_ref(1));
+  add("cumsum_grad_long_middle_axis", {long_block}, scan_grad(-2), scan_grad_ref(1));
   add("cumsum_single", {singles}, scan(1), scan_ref(1));
+  add("cumsum_grad_single", {singles}, scan_grad(1), [](const Hosts &h) { return h[0]; });
   add("cumsum_empty_axis", {{{3, 0}, {}}}, scan(1), scan_ref(1));
   add("cumsum_no_rows", {no_rows}, scan(1), scan_ref(1));
 }

@@ -87,7 +87,6 @@ void validate_device_buffer(const BufferBinding &, const DeviceBufferDescriptor 
                             const void *context_owner, bool require_initialized);
 bool device_ranges_overlap(uint64_t, size_t, uint64_t, size_t);
 
-#ifdef INTELLECT_CUDA_TEST_HOOKS
 namespace test {
 void record_call(DriverCall) noexcept;
 void record_transfer(DriverCall, size_t) noexcept;
@@ -96,7 +95,6 @@ bool fault(FaultPoint) noexcept;
 RetainedRelease release_fault(FaultPoint, uint64_t) noexcept;
 void record_module_unload() noexcept;
 }
-#endif
 
 #if INTELLECT_ENABLE_CUDA
 void check(CUresult, const char *, ContextState * = nullptr);

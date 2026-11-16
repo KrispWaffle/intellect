@@ -441,7 +441,7 @@ Child::Child(const Request &request) : timeout(request.timeout), group(request.t
   sigaddset(&defaults, SIGCHLD);
   posix_spawnattr_setsigdefault(&attributes, &defaults);
   short flags = POSIX_SPAWN_SETSIGDEF;
-  if (group) {
+  if (group || request.own_group) {
     flags |= POSIX_SPAWN_SETPGROUP;
     posix_spawnattr_setpgroup(&attributes, 0);
   }

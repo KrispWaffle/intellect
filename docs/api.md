@@ -260,6 +260,9 @@ The function sees placeholder inputs while it is traced:
 
 - Tracing only builds expressions. A branch on input values or host state is
   frozen into the plan, as in JAX.
+- The placeholders hold values only while the function is traced. Every call
+  binds its own inputs in their place, so the plan keeps no storage for them,
+  and a kernel from `kernels()` runs only with its inputs bound.
 - ARRAY tensors the function closes over, such as parameters, stay live. Every
   call reads their current values, so updating `w->values()` changes the next
   result without recompiling.
@@ -590,14 +593,14 @@ with one element and returns one expression per parameter, each with that
 parameter's shape. Nothing runs: compile a gradient like any other expression.
 A parameter the output does not depend on gets zeros. `less` and `equal` have
 zero gradient, and `stateless_uniform` sends none to its seed. `maximum` and
-`minimum` send the gradient to the operand they selected, or to the rhs on
-ties and where either operand is NaN, and +0 to the other, even for an
-infinite upstream gradient, as in PyTorch. `relu` sends the gradient where
-`x > 0` or `x` is NaN and +0 elsewhere, including at 0, as PyTorch's `relu`
-does. Max/min
-reductions split it evenly between tied elements. `clamp(x, lo, hi)` is built
-from them, so its gradient is 1 strictly inside `(lo, hi)` and 0 at a bound,
-outside it and for NaN, which matches PyTorch's `clamp` with scalar bounds.
+`minimum` match PyTorch. The operand they selected gets the gradient and the
+other gets +0, even for an infinite upstream gradient. Equal operands get half
+each, and where either operand is NaN both get all of it. `relu` sends the
+gradient where `x > 0` or `x` is NaN and +0 elsewhere, including at 0, as
+PyTorch's `relu` does. Max/min reductions split it evenly between tied
+elements. `clamp(x, lo, hi)` has gradient 1 strictly inside `(lo, hi)` and 0
+at a bound, outside it and for NaN, which matches PyTorch's `clamp` with
+scalar bounds.
 `abs` has gradient `sign(x)`, which is 0 at both zeros and at NaN, as in
 PyTorch, `tanh` has gradient `1 - tanh(x)^2`, and `erf` has gradient
 `2/sqrt(pi) exp(-x^2)`, which is 0 at both infinities, as in PyTorch.
@@ -619,7 +622,7 @@ gradient, with the rows that `scatter` overwrote set to +0, and each position's
 values get the gradient of the row its id names, or +0 for an invalid id (see
 [scatter](operations.md#scatter)). `argmax` and `argmin` are detached and have
 no gradient. `cumsum` sends position `j` the sum of the upstream gradient from
-`j` to the end of the axis, added in ascending order (see
+`j` to the end of the axis, added in the scan's order toward the start (see
 [cumsum](operations.md#argmax-argmin-and-cumsum)). `slice` sends the gradient
 back to the elements it read and +0 to the rest, as a `pad`, with a reshape
 that spaces the gradient out for a step above 1. `pad` sends its operand the
