@@ -22,8 +22,8 @@ public:
   static Device cuda(int ordinal = 0);
   // Ordinal 0 is the high-performance adapter; see webgpu_adapters().
   static Device webgpu(int ordinal = 0);
-  // An NVIDIA GPU driven through its kernel module, without the CUDA driver
-  // library. Ordinals follow the kernel module's card order.
+  // An NVIDIA GPU driven through its kernel module, without calling the CUDA
+  // driver library. Ordinals follow the kernel module's card order.
   static Device nerve(int ordinal = 0);
 
   constexpr Kind kind() const noexcept { return kind_; }

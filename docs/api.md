@@ -84,8 +84,8 @@ Setting `backend = Backend::CUDA` alone does not select CUDA for an expression.
 Invalid device/backend pairs fail; no automatic GPU selection or silent fallback
 occurs when a compiler or runtime is missing. CUDA execution requires an enabled
 runtime and the explicitly selected GPU. Negative CUDA ordinals are invalid.
-`Device::nerve` runs the same CUDA source on an NVIDIA GPU without the CUDA driver
-library; see [Nerve](nerve.md) for where it runs.
+`Device::nerve` runs the same CUDA source on an NVIDIA GPU without calling the
+CUDA driver library; see [Nerve](nerve.md) for where it runs.
 
 | `CompileOptions` field | Default and applicability |
 | --- | --- |

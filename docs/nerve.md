@@ -1,11 +1,11 @@
-# Nerve: NVIDIA without the CUDA driver library
+# Nerve: NVIDIA without calling the CUDA driver library
 
 `Device::nerve()` runs the CUDA source intellect generates on an NVIDIA GPU, as
 `Device::cuda()` does, but drives the GPU itself. NVRTC still compiles the
 kernels. Everything after that is intellect's own code talking to NVIDIA's
 Linux kernel module: allocating GPU memory, loading the compiled code, writing
-launch descriptors and telling the GPU to start. The CUDA driver library
-(`libcuda`) is not involved.
+launch descriptors and telling the GPU to start. Nerve never calls the CUDA
+driver library (`libcuda`).
 
 Use it for kernels of many small stages run again and again on buffers that
 stay on the device. A run is one write to the GPU's doorbell register however
@@ -30,7 +30,8 @@ next one on the GPU.
 - A build with CUDA support: Nerve is built whenever
   [`INTELLECT_ENABLE_CUDA`](building.md#optional-cuda) resolves to on for
   Linux x86-64, and compiles with the same toolkit's NVRTC. CMake prints
-  `Nerve support: ON`.
+  `Nerve support: ON`. The CUDA backend is in the same library, so a program
+  still loads `libcuda` when it starts, even one that only uses Nerve.
 
 ```cpp
 #include "intellect.hpp"

@@ -52,8 +52,8 @@ developer's explicit instructions and preferences take precedence over them.
   linearization, and source generation (`kernel`).
 - `src/render/`: C, LLVM IR, and assembly renderers; `src/backends/cuda/`:
   CUDA rendering, runtime, device memory, and tuning; `src/backends/nerve/`:
-  the same CUDA source run through NVIDIA's kernel module without the CUDA
-  driver library (`abi.hpp` is the module's interface); `src/backends/webgpu/`:
+  the same CUDA source run through NVIDIA's kernel module without calling the
+  CUDA driver library (`abi.hpp` is the module's interface); `src/backends/webgpu/`:
   WGSL rendering, the Dawn runtime, and browser export.
 - `src/runtime/`: native JIT, device-first execution, traced function replay,
   multi-output program execution, and the measured schedule search
