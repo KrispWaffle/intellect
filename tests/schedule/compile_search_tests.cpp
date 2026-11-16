@@ -83,10 +83,13 @@ fs::path breaking_compiler(const fs::path &dir, const fs::path &compiler,
     std::ofstream(file, std::ios::binary) << spared[i];
     sources += " '" + file.string() + "'";
   }
+  // The JIT writes a C module as a #define of the kernel's internal symbol and
+  // then the generated source, so a spared source is the end of kernel.c.
   const fs::path script = dir / "cc";
   std::ofstream(script) << "#!/bin/sh\nfor a in \"$@\"; do case \"$a\" in *kernel.c)\n"
                         << "  grep -qF '" << required_text << "' \"$a\" || continue\n"
-                        << "  for r in" << sources << "; do cmp -s \"$a\" \"$r\" && continue 2; done\n"
+                        << "  for r in" << sources
+                        << "; do tail -c \"$(wc -c < \"$r\")\" \"$a\" | cmp -s - \"$r\" && continue 2; done\n"
                         << "  sed -i '" << edit << "' \"$a\" && echo \"$a\" >> '" << (dir / "broken.log").string()
                         << "';;\nesac; done\nexec '" << compiler.string() << "' \"$@\"\n";
   fs::permissions(script, fs::perms::owner_all);
