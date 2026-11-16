@@ -33,7 +33,7 @@ constexpr auto stale_after = std::chrono::hours(1);
 constexpr const char *uninherited_variables[]{"INTELLECT_CAPTURE_MODE", "INTELLECT_CAPTURE_REPORT",
                                       "INTELLECT_CAPTURE_WARMUPS", "INTELLECT_CAPTURE_SAMPLES",
                                       "INTELLECT_CAPTURE_KERNEL", "INTELLECT_CAPTURE_FORMAT",
-                                      "INTELLECT_CAPTURE_TRACE", "INTELLECT_EXPORT_DIR"};
+                                      "INTELLECT_EXPORT_DIR"};
 
 std::string read_file(const fs::path &path) {
   std::ifstream in(path, std::ios::binary);
@@ -709,12 +709,6 @@ int capture_program(const fs::path &executable, std::string_view command,
   env["INTELLECT_CAPTURE_WARMUPS"] = values["--warmups"];
   env["INTELLECT_CAPTURE_SAMPLES"] = values["--samples"];
   if (values.count("--kernel")) env["INTELLECT_CAPTURE_KERNEL"] = values["--kernel"];
-  const auto viz = env.find("VIZ"), viz_path = env.find("VIZ_PATH");
-  if (command == "profile" && viz != env.end() && !viz->second.empty() && viz->second != "0" &&
-      viz_path != env.end() && !viz_path->second.empty()) {
-    env["INTELLECT_CAPTURE_TRACE"] = fs::absolute(viz_path->second).string();
-    env["VIZ"] = "0";
-  }
   if (table) std::cerr << "Program output\n--------------" << std::endl;
   std::vector<std::string> args{executable.string()};
   args.insert(args.end(), tail.begin(), tail.end());

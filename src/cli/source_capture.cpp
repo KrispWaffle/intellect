@@ -43,13 +43,13 @@ struct Compiled {
 struct Session {
   Mode mode = Mode::None;
   std::string path;
-  std::string trace;
   int warmups = 3, samples = 15;
   std::uint64_t selected = 0;
   std::uint64_t count = 0;
   std::vector<Compiled> kernels;
   bool table = false;
   bool bench_header = false, sampled_selected = false, failed = false;
+  bool traced = false;
   std::string unsupported;
 };
 
@@ -245,16 +245,15 @@ std::string profile_report(const std::vector<Compiled> &kernels) {
   return rows.empty() ? rows : profile_header + rows;
 }
 
-void save_trace(const Session &state) {
+void record_profile(const Session &state) {
   std::vector<viz::ProfileRow> rows;
   each_profiled(state.kernels, [&](size_t kind, std::uint64_t id, const Compiled &entry,
                                    const Stats &stats) {
     rows.push_back({kind_names[kind], profile_label(kind, id, entry, stats),
-                    backend_name(entry.backend), entry.source, id, stats.last, stats.calls,
+                    backend_name(entry.backend), entry.source, id, stats.calls,
                     stats.failures, stats.total * 1000, stats.min * 1000, stats.max * 1000});
   });
   viz::profiled(std::move(rows));
-  viz::save(state.trace);
 }
 
 void finish() {
@@ -278,7 +277,7 @@ void finish() {
     }
     if (state.mode == Mode::Profile)
       if (const auto report = profile_report(state.kernels); !report.empty()) append(report);
-    if (!state.trace.empty()) save_trace(state);
+    if (state.traced) record_profile(state);
     if (!state.failed && state.table &&
         (state.mode == Mode::Bench || state.mode == Mode::Inspect || state.mode == Mode::Profile) &&
         std::filesystem::exists(state.path)) {
@@ -383,16 +382,12 @@ void initialize() {
   }
   if (state.mode == Mode::Profile) {
     on_profile = profile;
-    if (const auto trace = std::getenv("INTELLECT_CAPTURE_TRACE"); trace && *trace) {
-      state.trace = trace;
-      viz::enable();
-    }
+    state.traced = viz::enabled();
   }
   if (state.mode != Mode::None) std::atexit(finish);
   for (const char *variable : {"INTELLECT_CAPTURE_MODE", "INTELLECT_CAPTURE_REPORT",
                                "INTELLECT_CAPTURE_WARMUPS", "INTELLECT_CAPTURE_SAMPLES",
-                               "INTELLECT_CAPTURE_KERNEL", "INTELLECT_CAPTURE_FORMAT",
-                               "INTELLECT_CAPTURE_TRACE"}) {
+                               "INTELLECT_CAPTURE_KERNEL", "INTELLECT_CAPTURE_FORMAT"}) {
 #ifdef _WIN32
     _putenv_s(variable, "");
 #else

@@ -750,7 +750,7 @@ function stageKey(child) {
   });
   const code = child.steps.find(st => st.kind === 'code');
   const launches = code ? code.launches.map(l => [l.grid, l.block, l.shared, l.schedule]) : [];
-  return JSON.stringify([[row.schedule, row.block, row.chunk, row.reason], graph, value.shape, launches]);
+  return JSON.stringify([[row.schedule, row.chunk, row.reason], graph, value.shape, launches]);
 }
 
 function mergeStages(children) {
@@ -867,7 +867,7 @@ function mergeChunk(trace, chunk) {
   for (const [name, m] of Object.entries(chunk.metrics || {})) {
     trace.metrics = trace.metrics || {};
     const old = trace.metrics[name];
-    if (!old || old.stride !== m.stride || !m.from) { trace.metrics[name] = { stride: m.stride, steps: m.steps, points: m.points.slice() }; continue; }
+    if (!old || old.stride !== m.stride || !m.from) { const { from, ...metric } = m; trace.metrics[name] = { ...metric, points: m.points.slice() }; continue; }
     old.points.length = Math.min(old.points.length, m.from);
     for (const point of m.points) old.points.push(point);
     old.steps = m.steps;
@@ -1112,7 +1112,8 @@ function renderStep() {
 
 function graphOf(k, st) {
   if (st.root != null) return st;
-  return k.steps.find(x => x.kind === 'schedule' && x.root != null) || null;
+  return k.steps.find(x => x.kind === 'schedule' && x.root != null) ||
+    k.steps.findLast(x => x.kind === 'partition' && x.root != null) || null;
 }
 function previousGraph(k, i) {
   for (let j = i - 1; j >= 0; j--) {
@@ -2268,7 +2269,7 @@ function scheduleCard(k, st) {
   box.append(h('p', { class: 'para', text: 'Each stage is one loop nest writing one buffer. Hover a row to emphasize its nodes; click to keep it.' }));
   const rows = st.stages.map(stage => {
     const value = k.nodes[stage.value];
-    const sched = stage.schedule + (stage.block ? ` block ${stage.block}` : '') + (stage.chunk ? ` chunk ${stage.chunk}` : '');
+    const sched = stage.schedule + (stage.chunk ? ` chunk ${stage.chunk}` : '');
     const tr = h('tr', { class: 'clickable' + (S.stage === stage.index ? ' on' : ''), title: stage.reason },
       h('td', { class: 'mono', text: 'S' + stage.index }),
       h('td', { text: value ? `${value.op} ${shapeText(value.shape)}` : '' }),
@@ -3077,7 +3078,7 @@ function sourceOf(k) {
 }
 function scheduleOf(k) {
   const sched = k.steps.find(st => st.kind === 'schedule');
-  return sched ? sched.stages.map(row => [row.summary, row.schedule, row.block, row.chunk, row.reason].filter(v => v != null && v !== '').join(' · ')) : [];
+  return sched ? sched.stages.map(row => [row.summary, row.schedule, row.chunk, row.reason].filter(v => v != null && v !== '').join(' · ')) : [];
 }
 
 function orderedDiff(a, b) {

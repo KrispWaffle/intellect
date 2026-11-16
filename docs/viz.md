@@ -120,7 +120,8 @@ same code and link.
 - **Crashes:** a live run keeps what it had sent. If the program stops
   without ending the run, as after a crash or `std::quick_exit`, the relay
   marks it **stopped** 30 seconds later.
-- **Network trouble:** if the relay cannot be reached, the program keeps
+- **Network trouble:** if the relay cannot be reached, or answers that it
+  is busy (503, or 502 or 504 from a proxy in front of it), the program keeps
   recording, says so once, and sends what the relay lacks when it answers
   again.
 - **A relay restart:** the relay keeps a live run and its token on disk, so
@@ -136,8 +137,9 @@ same code and link.
 - **Cost:** one background thread sends only what was recorded since its last
   send: new kernels and listed events, and the summaries and metric buckets
   that changed. Recording waits while that is written, so a send that takes long
-  makes the next one wait longer, up to 30 seconds. A large trace is redrawn
-  less often in the browser.
+  makes the next one wait longer, up to 30 seconds; in between, the program
+  still tells the relay every 10 seconds that it is running. A large trace is
+  redrawn less often in the browser.
 - **Space on the relay:** the changed summaries a long run keeps sending would
   add up there, so every 300 sends (ten minutes or more) the program sends its
   whole trace as a checkpoint and the relay drops what it held of the run
@@ -194,7 +196,10 @@ uploader's address and summary, and its name and pin. `chunks` holds the
 trace as the chunks that arrived, each written as its length in bytes, a
 newline, the chunk and a newline. The relay only appends to `chunks`; if it
 stops in the middle of writing one, the incomplete chunk is cut off when it
-next starts, and the program sends it again.
+next starts, and the program sends it again. A request gets 10 seconds to
+send its headers and 130 seconds in all, so slow senders cannot hold the
+relay's 64 connections; an upload at exit that needs longer saves its viewer
+to a file instead.
 
 The list shows what each upload says about itself, so another uploader can
 mislabel its own run. Only the program that started a live run can add to it.
@@ -207,7 +212,11 @@ slash, `https://proxy/viz/`.
 Without a key a relay is open: anyone who can reach it can upload traces,
 view every run, including your kernels' generated source, and rename, pin and
 delete runs. It says so when it starts. Run an open relay only where every
-machine that can reach it is yours. `intellect relay --private` lists
+machine that can reach it is yours. A page on another website cannot upload
+through a visitor's browser, because the relay takes only uploads sent as
+`application/json`. Such a page can still read and change runs through a
+name of its own that it points at the relay's address, so give a key to a
+relay that browsers on its network can reach. `intellect relay --private` lists
 nothing: a run then opens only by its code or link, and none can be renamed,
 pinned or deleted from the page.
 
@@ -232,7 +241,9 @@ intellect relay --key-file relay.key
   browser out. It is not sent when a link is followed from another website,
   so such a link asks for the key again.
 - A wrong key is answered a second late, and the relay's log names the
-  address that sent it.
+  address that sent it. Behind a proxy on the relay's machine, that is the
+  last address in the `X-Forwarded-For` header the proxy adds; the relay
+  reads that header only from its own machine.
 
 The relay itself speaks plain HTTP, where the key, the cookie and every trace
 can be read on the network between the machines. Across the internet, let the
@@ -302,7 +313,8 @@ on CUDA, the step is one [program](#stages-and-programs) instead. The timeline s
 `train step`, the CPU shows a `run` event per stage, named by its stage, and
 CUDA shows one `run` event per call, on `CUDA device N`, without per-stage
 runs. [viz.cpp](https://github.com/KrispWaffle/intellect/blob/main/examples/basics/viz.cpp) records a few kernels
-and serves the page, or writes it with `viz FILE`.
+and serves the page, or writes it to FILE with
+`intellect examples/basics/viz.cpp FILE`.
 
 ## What the page shows
 
@@ -323,7 +335,7 @@ one per [program](#stages-and-programs). Select a kernel to see its steps:
 | partition | The stages the planner starts from, before it fuses any: one for each operation that needs a loop of its own, and one for each value several of them read. Nodes are labeled by stage, and the side panel lists the stages as code, a line for each with the value it stores and the nodes it computes. |
 | schedule | The optimized graph with each node labeled by the stage that computes it (`S2`, or `S2→buf5` for the node a stage writes), plus tables of stages, their schedules and reasons, and buffers. The side panel starts with what fusion did: the stages as code, with the partition's lines that fusion removed marked `-` and the stages it made marked `+`. Under the tables, **Loop transformations** shows how each stage's schedule built its [loop nest](performance.md): the untransformed nest, an axis to a line, then each transformation such as `split(0,512)` with the axes it replaced. Select a stage in the table to see only its own. |
 | stage graph | Stages and input buffers as one graph, an edge per buffer a stage reads. |
-| linearized IR | The scalar program the renderers consume, grouped by stage. Hover an instruction to tint its operands and users; click a `%ref` to jump to it. |
+| linearized IR | The scalar program the renderers consume, grouped by stage. A note says when a GPU stage with groups, or a CUDA tree-row, CUDA scatter or WGSL attention stage, is rendered from the stage plan instead. Hover an instruction to tint its operands and users; click a `%ref` to jump to it. |
 | *backend* source | The generated C, LLVM IR, assembly or CUDA, with argument bindings and CUDA launch dimensions. |
 | schedule search | For a kernel given to `search_schedule` or searched by the compile search: every plan the search measured. See [schedule search](#schedule-search). |
 
@@ -369,7 +381,7 @@ The kernel list shows only top-level entries. Select a kernel or program with
 stages to list them below it, one row per group of identical stages: what they
 compute (`matmul_16x32`), `×n` for a group of several, their stage numbers,
 and their summed profiled time, or run time without a profile. Stages are
-identical when their schedule (kind or transformations, block, chunk and reason),
+identical when their schedule (kind or transformations, chunk and reason),
 subgraph, output shape and CUDA launches match, whatever buffers they read
 and write, so repeated layers appear once. Click a row to open its first
 stage; the row then lists that stage's steps and links to the others with the
@@ -566,9 +578,9 @@ viz::check("layer 1 weights", l1->values());
 ```
 
 Each check is one pass over the values, so `VIZ_CHECK=1` slows a program by
-about as much as reading every output once more. On CUDA, only what a kernel
-or program hands back to the host is checked: the stages of a CUDA program
-keep their outputs on the device.
+about as much as reading every output once more. On CUDA and WebGPU, only a
+kernel's output is checked: a program there keeps its stages' outputs on the
+device, and what it downloads is not checked.
 
 ### Compare two runs
 
@@ -614,6 +626,7 @@ step, so reloading keeps your place.
   400,000 node entries per kernel; later rewrites are still listed, and their
   step shows the final graph.
 - At most 2,000 kernels are kept; the page reports how many were dropped.
+  A `generate()` past that costs about what it does with tracing off.
   Events and metric steps are never dropped from the counts and curves, only
   summarized: see the [profiler](#what-the-page-shows) and
   [training metrics](#training-metrics). The limits behind that are 4,096

@@ -205,37 +205,7 @@ std::string float_text(float value) {
   return std::string(buf, end);
 }
 
-void put_string(std::string &out, std::string_view s) {
-  out += '"';
-  for (unsigned char c : s) {
-    switch (c) {
-    case '"':
-      out += "\\\"";
-      break;
-    case '\\':
-      out += "\\\\";
-      break;
-    case '\n':
-      out += "\\n";
-      break;
-    case '\r':
-      out += "\\r";
-      break;
-    case '\t':
-      out += "\\t";
-      break;
-    default:
-      if (c < 0x20) {
-        char buf[8];
-        std::snprintf(buf, sizeof buf, "\\u%04x", c);
-        out += buf;
-      } else {
-        out += static_cast<char>(c);
-      }
-    }
-  }
-  out += '"';
-}
+void put_string(std::string &out, std::string_view s) { out += json::quote(s); }
 
 void put_metric(std::string &out, double value) {
   if (!std::isfinite(value)) {
@@ -915,8 +885,8 @@ struct KernelRecord {
                               });
     if (!scalar) {
       put_key(out, "note");
-      put_string(out, "Stages with a tiled, blocked or grouped schedule are rendered "
-                      "from the stage plan; this is their scalar program.");
+      put_string(out, "Grouped stages, and CUDA tree-row, CUDA scatter and WGSL attention "
+                      "stages, are rendered from the stage plan; this is their scalar program.");
     }
     steps.push_back(std::move(step));
   }
@@ -994,8 +964,6 @@ struct KernelRecord {
     put_string(out, root_op);
     put_key(out, "shape");
     put_ints(out, shape);
-    put_key(out, "start");
-    put_number(out, start_us);
     put_key(out, "dur");
     put_number(out, dur_us);
     put_key(out, "rewrites");
@@ -1522,8 +1490,6 @@ std::string trace_json(State &s, bool delta = false) {
       put_string(out, row.kind);
       put_key(out, "id");
       out += std::to_string(row.id);
-      put_key(out, "last");
-      out += std::to_string(row.last);
       put_key(out, "kernel");
       put_string(out, row.kernel);
       put_key(out, "backend");
@@ -1932,30 +1898,35 @@ void send_pending(Live &live) {
 
 void stream(State &s, Live &live) {
   using namespace std::chrono;
-  auto pause = milliseconds(1000);
-  auto last_sent = steady_clock::now();
+  constexpr auto heartbeat = seconds(10);
+  auto next_look = steady_clock::now() + milliseconds(1000);
+  auto next_beat = next_look;
   for (;;) {
     {
       std::unique_lock lock(live.mutex);
-      if (live.wake.wait_for(lock, pause, [&live] { return live.stop; }))
+      if (live.wake.wait_until(lock, live.open ? std::min(next_look, next_beat) : next_look,
+                               [&live] { return live.stop; }))
         return;
     }
     const auto started = steady_clock::now();
+    const bool looked = started >= next_look;
     try {
-      const bool checkpoint = live.open && live.pending.empty() &&
-                              live.since_checkpoint >= s.checkpoint_every;
-      if (checkpoint)
-        s.forget_sent();
-      if (std::string chunk = trace_json(s, true); !chunk.empty()) {
-        live.summary.add(chunk);
-        live.pending.push_back({std::move(chunk), checkpoint});
+      if (looked) {
+        const bool checkpoint = live.open && live.pending.empty() &&
+                                live.since_checkpoint >= s.checkpoint_every;
+        if (checkpoint)
+          s.forget_sent();
+        if (std::string chunk = trace_json(s, true); !chunk.empty()) {
+          live.summary.add(chunk);
+          live.pending.push_back({std::move(chunk), checkpoint});
+        }
       }
-      if (!live.pending.empty()) {
+      if (looked && !live.pending.empty()) {
+        next_beat = started + heartbeat;
         send_pending(live);
-        last_sent = started;
-      } else if (live.open && started - last_sent > seconds(10)) {
+      } else if (live.open && started >= next_beat) {
+        next_beat = started + heartbeat;
         relay_append(live.base, live.run, {}, {}, false);
-        last_sent = started;
       }
       live.warned = false;
     } catch (const RelayRefused &e) {
@@ -1969,8 +1940,9 @@ void stream(State &s, Live &live) {
                   << std::endl;
       live.warned = true;
     }
-    pause = std::clamp(duration_cast<milliseconds>(10 * (steady_clock::now() - started)),
-                       milliseconds(2000), milliseconds(30000));
+    if (looked)
+      next_look = steady_clock::now() + std::clamp(duration_cast<milliseconds>(10 * (steady_clock::now() - started)),
+                                             milliseconds(2000), milliseconds(30000));
   }
 }
 
@@ -2133,6 +2105,7 @@ void clear() {
   s.dropped_kernels = s.dropped_events = s.dropped_metrics = 0;
   s.sent_events = 0;
   s.profile_sent = true;
+  s.run_sent = false;
   s.cleared = true;
 }
 
@@ -2194,10 +2167,10 @@ void sample_loop(State &s, Sampler &sampler) {
     const SystemSample now = sampler.system.sample(cuda);
     if (now.host_mib >= 0)
       record_metric(s, "host memory (MiB)", now.host_mib, "sample");
-    for (size_t i = 0; i < now.gpus.size(); i++) {
-      const std::string gpu = "GPU " + std::to_string(i);
-      record_metric(s, gpu + " memory (MiB)", now.gpus[i].memory_mib, "sample");
-      record_metric(s, gpu + " utilization (%)", now.gpus[i].utilization, "sample");
+    for (const GpuSample &sample : now.gpus) {
+      const std::string gpu = "GPU " + std::to_string(sample.nvml_index);
+      record_metric(s, gpu + " memory (MiB)", sample.memory_mib, "sample");
+      record_metric(s, gpu + " utilization (%)", sample.utilization, "sample");
     }
   }
 }
@@ -2332,10 +2305,10 @@ void loss(std::string &series, double value) {
   record_metric(state(), series, value, "loss");
 }
 
-Scope::Scope(std::string name) : active(enabled()) {
+Scope::Scope(std::string_view name) : active(enabled()) {
   if (!active)
     return;
-  scopes.push_back(std::move(name));
+  scopes.emplace_back(name);
   start_us = now_us();
 }
 
@@ -2388,11 +2361,25 @@ static std::unique_ptr<KernelRecord> new_record(const GenerateOptions &options,
   return record;
 }
 
+static bool kernels_full(State &s) {
+  std::lock_guard lock(s.mutex);
+  return s.kernels.size() >= max_kernels;
+}
+
+static void drop_kernels(State &s, size_t count) {
+  std::lock_guard lock(s.mutex);
+  s.dropped_kernels += count;
+}
+
 KernelTrace::KernelTrace(const GenerateOptions &options) {
-  if (enabled()) {
-    record = new_record(options, options.kernel_name);
-    pass_start_us = record->start_us;
+  if (!enabled())
+    return;
+  if (kernels_full(state())) {
+    dropped_id = state().next_kernel++;
+    return;
   }
+  record = new_record(options, options.kernel_name);
+  pass_start_us = record->start_us;
 }
 
 void KernelTrace::pass(const char *name) {
@@ -2401,6 +2388,8 @@ void KernelTrace::pass(const char *name) {
 }
 
 KernelTrace::~KernelTrace() {
+  if (dropped_id)
+    drop_kernels(state(), 1);
   if (!record)
     return;
   try {
@@ -2423,12 +2412,14 @@ void KernelTrace::lowered(const ComputationGraph &graph,
     r.shape = roots.back()->shape;
     r.add_lowered(graph, outputs, roots);
   });
-  pass_start_us = now_us();
+  if (record)
+    pass_start_us = now_us();
 }
 
 void KernelTrace::optimized() {
   pass("optimize");
-  pass_start_us = now_us();
+  if (record)
+    pass_start_us = now_us();
 }
 
 RewriteObserver KernelTrace::rewrites() {
@@ -2501,11 +2492,13 @@ void KernelTrace::partitioned(std::span<const IOpPtr> roots, const std::vector<I
   lowered_roots = {};
   if (!roots.empty())
     guarded(record, [&](KernelRecord &r) { r.add_partition("stages", roots, stages); });
-  pass_start_us = now_us();
+  if (record)
+    pass_start_us = now_us();
 }
 
 void KernelTrace::finish(program_detail::ProgramPlan &plan) {
   pass("stages");
+  dropped_id = 0;
   if (!record)
     return;
   record->dur_us = now_us() - record->start_us;
@@ -2518,12 +2511,15 @@ void KernelTrace::planned(const KernelPlan &plan) {
   lowered_roots = {};
   guarded(record, [&](KernelRecord &r) { r.add_plan(plan); });
   guarded(record, [&](KernelRecord &r) { r.add_linear(plan); });
-  pass_start_us = now_us();
+  if (record)
+    pass_start_us = now_us();
 }
 
 void KernelTrace::finish(GeneratedKernel &kernel) {
   pass("render");
   guarded(record, [&](KernelRecord &r) { r.add_source(kernel); });
+  if (dropped_id)
+    kernel.viz_id = dropped_id;
   if (!record)
     return;
   kernel.viz_id = record->id;
@@ -2538,6 +2534,13 @@ void KernelTrace::finish(GeneratedKernel &kernel) {
 std::uint64_t program(program_detail::ProgramPlan &plan, const GenerateOptions &options) {
   if (!enabled() || plan.stages.empty())
     return 0;
+  if (State &s = state(); kernels_full(s)) {
+    drop_kernels(s, 1 + plan.stages.size());
+    plan.recorded.reset();
+    for (auto &stage : plan.stages)
+      stage.kernel.viz_id = s.next_kernel++;
+    return 0;
+  }
   try {
     auto parent = plan.recorded ? std::make_unique<KernelRecord>(*plan.recorded)
                                 : new_record(options, options.kernel_name);

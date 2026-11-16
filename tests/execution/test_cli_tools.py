@@ -191,6 +191,7 @@ def main():
         traced = rows(source("profile", program, "--viz"))
         trace = json.loads(trace_path.read_text())
         trace_path.unlink()
+        assert trace["run"].get("ended") == "finished", trace["run"]
         assert [(r["kind"], r["id"], r["calls"], r["failures"], r["source"]) for r in trace["profile"]] == [
             (r["kind"], int(r["kernel_id"]), int(r["calls"]), int(r["failures"]), r["source"]) for r in traced], trace["profile"]
         for measured, reported in zip(trace["profile"], traced):
@@ -222,6 +223,10 @@ def main():
         trace = json.loads(trace_path.read_text())
         assert {str(i) for kernel in trace["kernels"] for i in kernel.get("compiled_ids", [])} == {r["kernel_id"] for r in inventory}, trace
         trace_path.unlink()
+        source("profile", resident, "--viz", env={"VIZ_CHECK": "1"})
+        trace = json.loads(trace_path.read_text())
+        trace_path.unlink()
+        assert trace.get("values"), "VIZ_CHECK=1 checks the stage outputs of a profiled program"
         profiled = source("profile", resident)
         assert "resident training ok" in profiled.stderr, profiled.stderr
         profile = rows(profiled)
