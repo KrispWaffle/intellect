@@ -30,10 +30,8 @@ def main():
         missing_config = root / "missing.toml"
         env = dict(os.environ, VIZ="0", VIZ_PATH="")
 
-        def run(kind, *tail, cache=None, config=missing_config, fmt="csv", code=0):
+        def run(kind, *tail, cache=None, fmt="csv", code=0):
             argv = [args.cli, "list", "--format", fmt]
-            if kind == "cache":
-                argv += ["--config", str(config)]
             if cache is not None:
                 argv += ["--cache-dir", str(cache)]
             argv += [kind, *map(str, tail)]

@@ -13,7 +13,6 @@
 #define NOMINMAX
 #endif
 #include <windows.h>
-#include <io.h>
 #else
 #include <sys/ioctl.h>
 #include <unistd.h>
@@ -111,14 +110,6 @@ fs::path current_executable() {
   return fs::canonical(buffer.c_str());
 #else
   return fs::canonical("/proc/self/exe");
-#endif
-}
-
-bool stdout_is_terminal() {
-#ifdef _WIN32
-  return _isatty(_fileno(stdout)) != 0;
-#else
-  return isatty(fileno(stdout)) != 0;
 #endif
 }
 

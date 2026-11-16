@@ -102,6 +102,9 @@ def main():
                      "INTELLECT_CAPTURE_KERNEL": "bad", "INTELLECT_CAPTURE_SAMPLES": "bad"}
         assert run("run", "--compiler", args.cc, "reduction", env=inherited).stdout.strip() == "6 15"
         assert not inherited_report.exists() and not inherited_report.with_suffix(".error").exists()
+        run("run", "--viz", "--compiler", args.cc, "reduction")
+        assert json.loads(trace_path.read_text())["kernels"][0]["compiled_sources"] == [""], "a built-in kernel has no source"
+        trace_path.unlink()
         for tail in (("doctor", "unexpected"), ("doctor", "--viz"), ("doctor", "--verbose"), ("doctor", "--samples", "1")):
             run(*tail, code=2)
         assert "cannot load generated config" in source("doctor", "--config", root / "missing.toml", code=1).stdout

@@ -87,7 +87,7 @@ template <class F> void record(F body) {
 }
 
 std::string call_site() {
-  if (!has_site) return {};
+  if (!has_site || !*site.file_name()) return {};
   const std::filesystem::path file(site.file_name());
   std::error_code error;
   const auto relative = file.lexically_relative(std::filesystem::current_path(error));

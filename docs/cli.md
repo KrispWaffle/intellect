@@ -23,8 +23,8 @@ intellect run matmul
 
 `intellect TARGET` is shorthand for `intellect run TARGET`. A target is a
 `.cpp`, `.cc`, or `.cxx` file, or one of the built-in kernels `neuron`,
-`mul-add`, `matmul`, `reduction`, and `broadcast`. The CLI checks for files
-before commands. Run an example from its source file.
+`mul-add`, `matmul`, `reduction`, and `broadcast`. Run an example from its
+source file.
 
 Put CLI options before the target, either before or after the command. Arguments
 after a program target pass to it unchanged. For programs, `--` passes through
@@ -75,8 +75,8 @@ intellect list trace capture.json --format csv
 
 Options may precede or follow the subject. `--format auto|table|csv` works for
 every subject. `auto` selects tables in a terminal and CSV when piped. Put `--`
-before a trace filename beginning with a dash. `--config FILE` and
-`--cache-dir DIR` apply only to `list cache`.
+before a trace filename beginning with a dash. `--cache-dir DIR` applies only
+to `list cache`.
 
 Cache inspection reads existing artifacts without creating or deleting them.
 The terminal view groups entries by source file, with shortened IDs, readable

@@ -67,7 +67,8 @@ def main():
         run("list", "devices", "extra", code=2, error="unexpected argument")
         run("list", "devices", "--format", "invalid", code=2, error="--format")
         run("list", "cache", "--cache-dir", code=2, error="needs a value")
-        run("list", "devices", "--config", "missing", code=2, error="only to list cache")
+        run("list", "devices", "--cache-dir", "missing", code=2, error="only to list cache")
+        run("list", "cache", "--config", "missing", code=2, error="unexpected argument to list cache: --config")
         run("list", "devices", "--help", output="Usage: intellect list")
         for flag in ("--probe", "--p"):
             run("list", "--help", output=flag)

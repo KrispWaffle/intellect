@@ -32,7 +32,6 @@ struct Result {
 Result run(const process::Request &);
 
 std::filesystem::path current_executable();
-bool stdout_is_terminal();
 size_t terminal_columns(); // 0 when stdout is not a terminal
 }
 

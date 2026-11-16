@@ -6,6 +6,7 @@
 #include "cli/list.hpp"
 #include "cli/object.hpp"
 #include "cli/process.hpp"
+#include "cli/report.hpp"
 #include <algorithm>
 #include <cctype>
 #include <chrono>
@@ -687,8 +688,7 @@ int capture_program(const fs::path &executable, std::string_view command,
     }
     values[option] = value;
   }
-  const bool table = command != "emit" && (values["--format"] == "table" ||
-                                           (values["--format"] == "auto" && cli_process::stdout_is_terminal()));
+  const bool table = command != "emit" && cli_report::table_output(values["--format"]);
   ScratchDirectory directory(fs::temp_directory_path(), "intellect-capture-");
   const auto report = directory.path / "report";
   const auto failure = directory.path / "report.error";
@@ -1012,7 +1012,7 @@ int list_cache(const Settings &settings, std::string_view format) {
     rows.push_back({name, "unknown", "unknown", "unknown", "unknown", "[]", "invalid", reason,
                     fs::file_size(root / name, error)});
   }
-  if (format == "table" || (format == "auto" && cli_process::stdout_is_terminal())) {
+  if (cli_report::table_output(format)) {
     print_cache_table(root, rows);
     return 0;
   }

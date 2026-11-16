@@ -49,29 +49,6 @@ static Example broadcast_example() {
   return {a + b, {{"a", a}, {"b", b}}};
 }
 
-static const char *usage =
-    "Usage: intellect [options]\n"
-    "\n"
-    "Generate a float32 kernel for a built-in example and print\n"
-    "its source. Only --run compiles and executes it.\n"
-    "\n"
-    "Options:\n"
-    "  --example NAME   neuron (default): out = x * w + b\n"
-    "                   mul-add:          out = a * b + a\n"
-    "                   matmul, reduction (row sums), broadcast\n"
-    "  --run            compile once and print output values instead of source\n"
-    "  --compiler FILE  GCC-compatible driver for native --run\n"
-    "  --work-root DIR  JIT artifact parent directory for native --run\n"
-    "  --device INDEX   CUDA device for --emit cuda --run (default: 0)\n"
-    "  --emit KIND      c (default), llvm, asm, cuda or wgsl\n"
-    "  --name SYMBOL    kernel function name (default: kernel)\n"
-    "  --output FILE    write the source to FILE instead of stdout\n"
-    "  --no-opt         skip graph optimization\n"
-    "  --abi ABI        x86-64 calling convention for --emit asm:\n"
-    "                   native (default), sysv or windows\n"
-    "  --bindings       describe the kernel arguments on stderr\n"
-    "  -h, --help       show this help\n";
-
 static int usage_error(const std::string &message) {
   std::cerr << "intellect: " << message << "\n"
             << "Try 'intellect --help'.\n";
@@ -135,10 +112,7 @@ int intellect_kernel_command(int argc, char **argv, TensorPtr user_kernel) {
       dest = argv[++i];
       return true;
     };
-    if (arg == "-h" || arg == "--help") {
-      std::cout << usage;
-      return 0;
-    } else if (arg == "--example") {
+    if (arg == "--example") {
       if (!value(example_name))
         return usage_error("--example needs a value");
     } else if (arg == "--emit") {
@@ -311,7 +285,8 @@ int intellect_kernel_command(int argc, char **argv, TensorPtr user_kernel) {
       execution_options.device = options.backend == genType::CUDA   ? Device::cuda(device_ordinal)
                                  : options.backend == genType::WGSL ? Device::webgpu()
                                                                     : Device::cpu();
-      auto executable = Kernel::compile(std::move(kernel), execution_options);
+      const std::source_location no_call_site{};
+      auto executable = Kernel::compile(std::move(kernel), execution_options, no_call_site);
       if (profile) {
         std::vector<float> output(executable.generated().bindings.back().numel);
         const auto start = std::chrono::steady_clock::now();

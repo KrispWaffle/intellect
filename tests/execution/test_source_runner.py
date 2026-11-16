@@ -136,6 +136,12 @@ def main():
             assert any(step["kind"] == "code" for step in trace["kernels"][0]["steps"])
             assert result.stderr.count("viz: wrote") == 1, result.stderr
             trace_path.unlink()
+        if os.name != "nt":
+            words = ["it's", "a b", "$HOME", ";"]
+            run(program, "--viz", *words, output="11 22 33")
+            command = json.loads(trace_path.read_text())["run"]["command"]
+            assert shlex.split(command) == ["intellect", *prefix[1:], str(program), "--viz", *words], command
+            trace_path.unlink()
         run(program, "--no-viz", env={"VIZ": "1"}, output="11 22 33")
         assert not trace_path.exists()
         emitted = run("emit", program, "--viz", output="void kernel(", error="11 22 33")
