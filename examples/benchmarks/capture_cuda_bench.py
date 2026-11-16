@@ -123,6 +123,11 @@ def verify_capture_artifacts(directory, *, require_manifest=False):
     return len(paths)
 
 
+def library_sources():
+    """The C++ files intellect_core is built from: everything under src/ but the CLI."""
+    return [p for p in ROOT.glob('src/**/*pp') if not p.is_relative_to(ROOT / 'src/cli')]
+
+
 def source_paths():
     return sorted({ROOT / 'CMakeLists.txt', ROOT / 'examples/CMakeLists.txt',
                    ROOT / 'examples/benchmarks/cuda_bench.cpp', ROOT / 'examples/benchmarks/aa_diagnostics.hpp',
@@ -130,8 +135,7 @@ def source_paths():
                    ROOT / 'tests/examples/test_cuda_bench.py',
                    ROOT / 'tests/support/numeric_cases.cpp', ROOT / 'tests/support/numeric_cases.hpp',
                    ROOT / 'tests/support/reference.hpp',
-                   *ROOT.glob('src/**/*pp'),
-                   *ROOT.glob('cmake/**/*.cmake')})
+                   *library_sources(), *ROOT.glob('cmake/**/*.cmake')})
 
 
 def read_cache(build):

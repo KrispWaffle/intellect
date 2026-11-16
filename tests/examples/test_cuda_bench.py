@@ -2029,6 +2029,20 @@ class FreshnessTests(unittest.TestCase):
     def test_fresh_build(self):
         self.preflight()
 
+    def test_cli_sources_are_not_benchmark_inputs(self):
+        self.write('src/cli/main.cpp', 'int main() {}\n', self.before + 4000000000)
+        self.preflight()
+        self.write('src/core.cpp', 'int core;\n', self.before + 4000000000)
+        with self.assertRaisesRegex(RuntimeError, 'stale build'):
+            self.preflight()
+
+    def test_library_sources_match_the_cmake_target(self):
+        cmake = (ROOT / 'CMakeLists.txt').read_text()
+        target = cmake[cmake.index('add_library(intellect_core STATIC'):]
+        listed = {line.strip() for line in target[:target.index(')')].splitlines()[1:]}
+        found = {p.relative_to(ROOT).as_posix() for p in _capture.library_sources() if p.suffix == '.cpp'}
+        self.assertEqual(found, listed)
+
     def test_capture_uses_runtime_directory_without_changing_toolkit_headers(self):
         runtime_dir = self.project / 'sdk/bin/x64'
         cache = self.files['build/CMakeCache.txt']
@@ -2127,7 +2141,7 @@ class FreshnessTests(unittest.TestCase):
 def fresh_cpu_exe(args):
     exe = args.cpu_exe.resolve()
     sources = [ROOT / 'examples/benchmarks/cpu_schedule_bench.cpp', ROOT / 'tests/support/numeric_cases.cpp',
-               *ROOT.glob('src/**/*pp')]
+               *_capture.library_sources()]
     assert all(exe.stat().st_mtime_ns > p.stat().st_mtime_ns for p in sources), 'stale benchmark binary'
     return exe
 
@@ -2291,9 +2305,8 @@ def main():
     if args.exe is None:
         parser.error('--exe is required unless --unit-tests is selected')
     exe = args.exe.resolve()
-    root = ROOT
-    sources = [root / 'examples/benchmarks/cuda_bench.cpp', root / 'examples/benchmarks/aa_diagnostics.hpp', root / 'tests/support/numeric_cases.cpp',
-               *root.glob('src/**/*pp')]
+    sources = [ROOT / 'examples/benchmarks/cuda_bench.cpp', ROOT / 'examples/benchmarks/aa_diagnostics.hpp',
+               ROOT / 'tests/support/numeric_cases.cpp', *_capture.library_sources()]
     assert all(exe.stat().st_mtime_ns > p.stat().st_mtime_ns for p in sources), 'stale benchmark binary'
     if args.cli_only:
         assert invoke(exe, '--help').returncode == 0
