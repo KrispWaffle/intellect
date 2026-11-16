@@ -2,13 +2,12 @@
 #define VIZ_SYSTEM_HPP
 
 #include <memory>
-#include <string>
 #include <vector>
 
 namespace viz {
 
 struct GpuSample {
-  std::string name;
+  unsigned index = 0; // NVML's number for the device, kept when another fails to answer
   double memory_mib = 0;
   double utilization = 0;
 };

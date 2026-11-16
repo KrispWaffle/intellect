@@ -2184,10 +2184,10 @@ void sample_loop(State &s, Sampler &sampler) {
     const SystemSample now = sampler.system.sample(cuda);
     if (now.host_mib >= 0)
       record_metric(s, "host memory (MiB)", now.host_mib, "sample");
-    for (size_t i = 0; i < now.gpus.size(); i++) {
-      const std::string gpu = "GPU " + std::to_string(i);
-      record_metric(s, gpu + " memory (MiB)", now.gpus[i].memory_mib, "sample");
-      record_metric(s, gpu + " utilization (%)", now.gpus[i].utilization, "sample");
+    for (const GpuSample &sample : now.gpus) {
+      const std::string gpu = "GPU " + std::to_string(sample.index);
+      record_metric(s, gpu + " memory (MiB)", sample.memory_mib, "sample");
+      record_metric(s, gpu + " utilization (%)", sample.utilization, "sample");
     }
   }
 }
