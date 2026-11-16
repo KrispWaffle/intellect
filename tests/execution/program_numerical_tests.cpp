@@ -47,17 +47,23 @@ void differential(const Tensors &roots, const std::function<void(int)> &update,
     for (int iteration = 0; iteration < 3; ++iteration) {
       update(iteration);
       const auto &plan = program.plan();
+      std::vector<ProgramUpload> inputs;
       for (ValueId id = 0; id < plan.values.size(); ++id) {
         if (const auto &input = plan.values[id].input)
-          program.upload(id, input->values());
+          inputs.push_back({id, input->values()});
       }
+      program.upload_inputs(inputs);
       program.run();
-      for (size_t i = 0; i < roots.size(); ++i) {
-        std::vector<float> actual(checked_numel(roots[i]->shape));
-        program.download(plan.results[i], actual);
-        same(actual, baseline[i].run(), name + (optimize ? " optimized" : " unoptimized") +
+      std::vector<std::vector<float>> actual;
+      std::vector<ProgramDownload> results;
+      for (size_t i = 0; i < roots.size(); ++i)
+        actual.emplace_back(checked_numel(roots[i]->shape));
+      for (size_t i = 0; i < roots.size(); ++i)
+        results.push_back({plan.results[i], actual[i]});
+      program.download(results);
+      for (size_t i = 0; i < roots.size(); ++i)
+        same(actual[i], baseline[i].run(), name + (optimize ? " optimized" : " unoptimized") +
              " iteration " + std::to_string(iteration) + " root " + std::to_string(i));
-      }
     }
   }
 }

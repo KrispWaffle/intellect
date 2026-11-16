@@ -34,12 +34,9 @@ public:
   ProgramExecutor &operator=(const ProgramExecutor &) = delete;
 
   const ProgramPlan &plan() const;
-  void upload(ValueId, std::span<const float>);
   void upload_inputs(std::span<const ProgramUpload>, bool skip_unchanged = false);
-  void download(ValueId, std::span<float>) const;
   void download(std::span<const ProgramDownload>) const;
   void run();
-  void run(std::span<const ProgramUpload> inputs);
   void run(std::span<const ProgramUpload> inputs, std::span<const ProgramDownload> results);
   void commit() noexcept;
   const CudaTimings &cuda_timings() const;

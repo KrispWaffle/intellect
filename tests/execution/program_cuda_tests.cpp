@@ -36,8 +36,16 @@ void equal_bits(std::span<const float> a, std::span<const float> b, const std::s
     check((std::isnan(a[i]) && std::isnan(b[i])) ||
           std::bit_cast<uint32_t>(a[i]) == std::bit_cast<uint32_t>(b[i]), what + " element " + std::to_string(i));
 }
+void upload(ProgramExecutor &e, ValueId id, std::span<const float> data) {
+  const ProgramUpload one{id, data};
+  e.upload_inputs(std::span(&one, 1));
+}
+void download(const ProgramExecutor &e, ValueId id, std::span<float> data) {
+  const program_detail::ProgramDownload one{id, data};
+  e.download(std::span(&one, 1));
+}
 std::vector<float> read(const ProgramExecutor &e, ValueId id, size_t n) {
-  std::vector<float> out(n); e.download(id, out); return out;
+  std::vector<float> out(n); download(e, id, out); return out;
 }
 CUcontext current() {
   CUcontext result = nullptr;
@@ -81,12 +89,12 @@ void resident(bool graphs) {
   rejects<std::logic_error>([&] { e.run(); }, "uninitialized program inputs");
   rejects<std::logic_error>([&] { read(e, t.weights, 3); }, "uninitialized external download");
   e.commit();
-  e.upload(t.weights, t.w->values());
+  upload(e, t.weights, t.w->values());
   rejects<std::logic_error>([&] { e.run(); }, "every external input must be uploaded");
   std::vector<float> w{1, 2, 3}, x{4, 5, 6};
   for (int step = 0; step != 4; ++step) {
     x[0] = 4.0f + step;
-    e.upload(t.inputs, x);
+    upload(e, t.inputs, x);
     std::vector<float> expected_y(3), expected_w(3);
     float loss = 0;
     for (size_t i = 0; i < w.size(); ++i) {
@@ -128,13 +136,13 @@ void resident(bool graphs) {
         "two fixed parity graphs with no per-step updates");
   e.run();
   check(e.timings().upload_ms == 0, "run without uploads clears prior upload timing");
-  rejects<std::invalid_argument>([&] { e.upload(t.weights, std::span<const float>(static_cast<const float *>(nullptr), 3)); }, "null nonempty upload");
+  rejects<std::invalid_argument>([&] { upload(e, t.weights, std::span<const float>(static_cast<const float *>(nullptr), 3)); }, "null nonempty upload");
   e.commit();
   equal_bits(read(e, t.weights, 3), w, "invalid upload disarms commit");
-  rejects<std::invalid_argument>([&] { e.upload(t.next, w); }, "upload cannot overwrite produced values");
-  rejects<std::invalid_argument>([&] { e.download(t.weights, std::span<float>(static_cast<float *>(nullptr), 3)); }, "null nonempty download");
-  rejects<std::invalid_argument>([&] { e.upload(t.plan.values.size(), w); }, "absent value upload");
-  rejects<std::invalid_argument>([&] { e.download(t.plan.values.size(), w); }, "absent value download");
+  rejects<std::invalid_argument>([&] { upload(e, t.next, w); }, "upload cannot overwrite produced values");
+  rejects<std::invalid_argument>([&] { download(e, t.weights, std::span<float>(static_cast<float *>(nullptr), 3)); }, "null nonempty download");
+  rejects<std::invalid_argument>([&] { upload(e, t.plan.values.size(), w); }, "absent value upload");
+  rejects<std::invalid_argument>([&] { download(e, t.plan.values.size(), w); }, "absent value download");
   auto moved = std::move(e);
   rejects<std::logic_error>([&] { e.run(); }, "moved-from executor");
   e.commit();
@@ -147,9 +155,9 @@ void recovery(bool graphs) {
   CudaJitOptions options;
   options.graphs = graphs;
   ProgramExecutor e(t.plan, options, t.swaps());
-  e.upload(t.weights, t.w->values());
+  upload(e, t.weights, t.w->values());
   const auto first_upload = e.timings().upload_ms;
-  e.upload(t.inputs, t.x->values());
+  upload(e, t.inputs, t.x->values());
   check(e.timings().upload_ms > first_upload, "multiple input uploads accumulate timing");
   {
     ScopedDriverProbe probe;
@@ -349,7 +357,7 @@ void recycled_storage(bool graphs) {
   for (int step = 0; step < 4; ++step) {
     x->values()[0] = static_cast<float>(step);
     const auto expected = reference.run();
-    e.upload(input, x->values());
+    upload(e, input, x->values());
     e.run();
     equal_bits(read(e, output, 4), expected, "recycled intermediates preserve results");
     for (ValueId id = 0; id < plan.values.size(); ++id)
@@ -400,7 +408,7 @@ void scheduled_reductions(bool graphs) {
     for (ValueId id = 0; id < plan.values.size(); ++id) {
       const auto &input = plan.values[id].input;
       if (input)
-        program.upload(id, input->values());
+        upload(program, id, input->values());
     }
     program.run();
     std::vector<std::vector<float>> actual;
@@ -449,10 +457,10 @@ void rejected_and_empty() {
     const auto input = input_id(plan, empty);
     ProgramExecutor e(plan, {});
     rejects<std::logic_error>([&] { e.run(); }, "empty external still needs explicit upload");
-    e.upload(input, {}); e.run();
-    e.download(plan.results[0], {});
+    upload(e, input, {}); e.run();
+    download(e, plan.results[0], {});
     equal_bits(read(e, plan.results[1], 1), std::vector<float>{0}, "empty sum");
-    e.download(plan.results[2], {});
+    download(e, plan.results[2], {});
   }
   {
     CudaJitOptions graphs; graphs.graphs = true;
@@ -474,7 +482,7 @@ void allocation_and_execution_failure() {
   auto context = CudaContext::create();
   CudaJitOptions options; options.context = context;
   ProgramExecutor e(t.plan, options, t.swaps());
-  e.upload(t.weights, t.w->values()); e.upload(t.inputs, t.x->values());
+  upload(e, t.weights, t.w->values()); upload(e, t.inputs, t.x->values());
   {
     ScopedDriverProbe probe;
     probe.fail_on(FaultPoint::ExecutionSync);

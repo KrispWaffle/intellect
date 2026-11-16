@@ -19,10 +19,8 @@ public:
   ProgramExecutor(const ProgramExecutor &) = delete;
   ProgramExecutor &operator=(const ProgramExecutor &) = delete;
 
-  void upload(program_detail::ValueId, std::span<const float>);
   void upload_inputs(std::span<const program_detail::ProgramUpload>,
                      bool skip_unchanged = false);
-  void download(program_detail::ValueId, std::span<float>) const;
   void download(std::span<const program_detail::ProgramDownload>) const;
   void run();
   void commit() noexcept;
