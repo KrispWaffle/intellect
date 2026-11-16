@@ -195,6 +195,9 @@ static void binding_limit() {
   for (int i = 1; i < 7; ++i) side = side + parts[i];
   twice = (twice + parts[7]) * side;
   for (int i = 8; i < 11; ++i) twice = twice + parts[i];
+  auto sum5 = parts[1];
+  for (int i = 2; i < 6; ++i) sum5 = sum5 + parts[i];
+  auto reread_side = matmul(filled({4, 4}), parts[0]) + sum5 + parts[6] + sum5;
   const std::tuple<const char *, TensorPtr, std::optional<Op>> cases[] = {
       {"concat of 12", concat(parts), std::nullopt},
       {"12 products with a shared factor", shared, std::nullopt},
@@ -203,6 +206,7 @@ static void binding_limit() {
       {"a reduction epilogue reading 9", reduction_epilogue, Op::REDUCE},
       {"a stored prologue under a wide epilogue", prologue, Op::REDUCE},
       {"a matmul read twice in its epilogue", twice, std::nullopt},
+      {"a side value read again past the split", reread_side, std::nullopt},
   };
   for (const auto &[name, out, fused] : cases)
     for (auto mode : {ScheduleMode::Baseline, ScheduleMode::Default}) {

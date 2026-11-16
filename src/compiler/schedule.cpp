@@ -342,39 +342,8 @@ std::unordered_map<const IOp *, const IOp *> epilogue_regions(const std::vector<
   return region;
 }
 
-void end_epilogues_at_stored(const std::vector<IOpPtr> &order, Fusions &fusions,
-                             const std::unordered_set<const IOp *> &stored) {
-  const auto region = epilogue_regions(order, fusions);
-  std::unordered_map<const IOp *, const IOp *> first_stored;
-  for (const auto &node : order)
-    if (auto fused = region.find(node.get()); fused != region.end() && stored.count(node.get()))
-      first_stored.try_emplace(fused->second, node.get());
-  for (const auto &[value, end] : first_stored) {
-    std::unordered_set<const IOp *> below;
-    std::vector<const IOp *> pending{end};
-    while (!pending.empty()) {
-      const IOp *node = pending.back();
-      pending.pop_back();
-      if (!below.insert(node).second)
-        continue;
-      for (const auto &source : node->src)
-        if (auto fused = region.find(source.get()); fused != region.end() && fused->second == value)
-          pending.push_back(source.get());
-    }
-    auto reads_past_end = [&](const IOpPtr &node) {
-      auto fused = region.find(node.get());
-      const bool above = node.get() == value ||
-                         (fused != region.end() && fused->second == value && !below.count(node.get()));
-      return above && std::any_of(node->src.begin(), node->src.end(), [&](const IOpPtr &source) {
-               return source.get() != end && below.count(source.get()) != 0;
-             });
-    };
-    const IOpPtr compute = fusions.at(value);
-    fusions.erase(value);
-    if (std::none_of(order.begin(), order.end(), reads_past_end))
-      fusions.emplace(end, compute);
-  }
-}
+void end_epilogues_at_stored(std::span<const IOpPtr> roots, const std::vector<IOpPtr> &order,
+                             Fusions &fusions, const std::unordered_set<const IOp *> &stored);
 
 Partition partition(std::span<const IOpPtr> roots,
                     const std::vector<IOpPtr> &order,
@@ -401,7 +370,7 @@ Partition partition(std::span<const IOpPtr> roots,
     for (const auto &source : node->src)
       pending.push_back(source.get());
   }
-  end_epilogues_at_stored(order, fusions, stored);
+  end_epilogues_at_stored(roots, order, fusions, stored);
   std::erase_if(prologues, [&](const IOp *reduce) { return stored.count(reduce->src[0].get()) != 0; });
   std::erase_if(views, [&](const auto &view) { return stored.count(view.first) != 0; });
   auto fused_owner = epilogue_regions(order, fusions);
@@ -590,6 +559,32 @@ Fusions legal_epilogues(const GraphInfo &graph, const std::vector<IOpPtr> &basel
       legal.emplace(node.get(), matmul);
   }
   return legal;
+}
+
+void end_epilogues_at_stored(std::span<const IOpPtr> roots, const std::vector<IOpPtr> &order,
+                             Fusions &fusions, const std::unordered_set<const IOp *> &stored) {
+  const auto region = epilogue_regions(order, fusions);
+  std::unordered_map<const IOp *, const IOp *> first_stored;
+  for (const auto &node : order)
+    if (auto fused = region.find(node.get()); fused != region.end() && stored.count(node.get()))
+      first_stored.try_emplace(fused->second, node.get());
+  if (first_stored.empty())
+    return;
+  const GraphInfo graph{order, {}, count_consumers(roots, order)};
+  const auto baseline = partition(roots, order, {}).stages;
+  std::unordered_set<const IOp *> matmuls;
+  for (const auto &node : order)
+    if (node->op == Op::MATMUL)
+      matmuls.insert(node.get());
+  const auto prefixes = select_fusions(graph, baseline, true);
+  const auto legal = legal_epilogues(graph, baseline, matmuls);
+  for (const auto &[value, end] : first_stored) {
+    const IOpPtr compute = fusions.at(value);
+    fusions.erase(value);
+    const auto &endpoints = compute->op == Op::REDUCE ? prefixes : legal;
+    if (auto endpoint = endpoints.find(end); endpoint != endpoints.end() && endpoint->second == compute)
+      fusions.emplace(end, compute);
+  }
 }
 
 Fusions longest_epilogues(const GraphInfo &graph, const Fusions &legal) {
