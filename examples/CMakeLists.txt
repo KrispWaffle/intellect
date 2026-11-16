@@ -38,7 +38,8 @@ add_custom_command(OUTPUT "${matmul_source}"
     COMMAND example_emit_matmul "${INTELLECT_MATMUL_BENCH_SIZE}" "${matmul_source}"
     DEPENDS example_emit_matmul
     VERBATIM)
-add_executable(example_matmul_bench_aot benchmarks/matmul_bench.cpp "${matmul_source}")
+add_executable(example_matmul_bench_aot benchmarks/matmul_bench.cpp benchmarks/matmul_aot_flags.c
+    "${matmul_source}")
 set_target_properties(example_matmul_bench_aot PROPERTIES
     OUTPUT_NAME matmul_bench_aot CXX_EXTENSIONS OFF
     C_STANDARD 11 C_STANDARD_REQUIRED ON INTERPROCEDURAL_OPTIMIZATION OFF)
@@ -46,9 +47,11 @@ target_compile_features(example_matmul_bench_aot PRIVATE cxx_std_20)
 target_compile_definitions(example_matmul_bench_aot PRIVATE
     MATMUL_BENCH_AOT_SIZE=${INTELLECT_MATMUL_BENCH_SIZE})
 target_link_libraries(example_matmul_bench_aot PRIVATE Threads::Threads)
+# MSVC rejects /O2 beside Debug's /RTC1.
 if(MSVC)
-    set_source_files_properties("${matmul_source}" PROPERTIES COMPILE_OPTIONS "/O2;/fp:strict")
+    target_compile_options(example_matmul_bench_aot PRIVATE
+        "$<$<COMPILE_LANGUAGE:C>:/fp:strict;$<$<NOT:$<CONFIG:Debug>>:/O2>>")
 else()
-    set_source_files_properties("${matmul_source}" PROPERTIES
-        COMPILE_OPTIONS "-O2;-fno-fast-math;-ffp-contract=off;-fno-math-errno")
+    target_compile_options(example_matmul_bench_aot PRIVATE
+        "$<$<COMPILE_LANGUAGE:C>:-O2;-fno-fast-math;-ffp-contract=off;-fno-math-errno>")
 endif()
