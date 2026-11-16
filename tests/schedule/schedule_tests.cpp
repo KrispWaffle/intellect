@@ -1,4 +1,5 @@
 #include "support/check.hpp"
+#include "support/equal_bits.hpp"
 #include "support/schedule_cases.hpp"
 #include <regex>
 #include "runtime/jit.hpp"
@@ -91,11 +92,14 @@ static void structure() {
             }
           check(materialized == 1, name + " one matmul producer");
         }
-        Linearizer legacy, planned, fused;
-        legacy.linearize(root);
-        planned.linearize(baseline, backend);
+        if (backend != genType::C) {
+          Linearizer on_c, planned;
+          on_c.linearize(root);
+          planned.linearize(baseline, backend);
+          check(on_c.pretty_print() == planned.pretty_print(), name + " Baseline lowers as on C");
+        }
+        Linearizer fused;
         fused.linearize(selected, backend);
-        check(legacy.pretty_print() == planned.pretty_print(), name + " legacy Baseline lowering");
         validate_stages(fused, "test");
         size_t nonempty = 0;
         for (const auto &stage : selected.stages) nonempty += checked_numel(stage.value->shape) != 0;
@@ -204,8 +208,22 @@ static void structure() {
                                                                  : "strict 16x16x16 matmul")
                : stage.reason == "matmul below measured tile threshold",
           name + " batched reason");
-    check(plan_stages(product, genType::CUDA, ScheduleMode::Baseline).stages.back().schedule.kind ==
-              ScheduleKind::Scalar, name + " Baseline stays scalar");
+    check(plan_stages(product, genType::CUDA, ScheduleMode::Baseline).stages.back().schedule == StageSchedule{},
+          name + " Baseline stays scalar");
+  }
+  constexpr std::int64_t n = 46337, padded_n = (n + 15) / 16 * 16, int_max = std::numeric_limits<int>::max();
+  static_assert(46336 * n <= int_max && 46336 * padded_n > int_max && 46320 * padded_n <= int_max);
+  for (const auto &[m, tiled] : {std::pair{46320, true}, std::pair{46336, false}}) {
+    auto x = std::make_shared<Tensor>(std::vector<int>{m, 1}, std::vector<float>(size_t(m)));
+    auto y = std::make_shared<Tensor>(std::vector<int>{1, int(n)}, std::vector<float>(size_t(n)));
+    ComputationGraph g;
+    const auto plan = plan_stages(g.lower(matmul(x, y)), genType::CUDA, ScheduleMode::Default);
+    const auto &stage = plan.stages.back();
+    check(tiled ? cuda_tile_of(stage) == 16 && stage.reason == "strict 16x16x16 matmul"
+                : stage.schedule == StageSchedule{} &&
+                      stage.reason == "matmul whose padded tiles exceed the int index range",
+          std::to_string(m) + "x1x46337 " + (tiled ? "takes 16x16 tiles" : "stays scalar") + ": " +
+              schedule_text(stage.schedule));
   }
   for (auto backend : {genType::C, genType::LLVM}) {
     const auto plan = plan_stages(root, backend, ScheduleMode::Default);
@@ -214,7 +232,7 @@ static void structure() {
   }
   check(plan_stages(root, genType::ASM, ScheduleMode::Default).stages[0].schedule == StageSchedule{},
         "ASM policy stays scalar");
-  check(plan_stages(root, genType::CUDA, ScheduleMode::Baseline).stages[0].schedule.kind == ScheduleKind::Scalar,
+  check(plan_stages(root, genType::CUDA, ScheduleMode::Baseline).stages[0].schedule == StageSchedule{},
         "Baseline ignores tiled auto policy");
   rejects([&] { plan_stages(root, genType::CUDA, static_cast<ScheduleMode>(99)); }, "unknown schedule mode");
 }
@@ -709,14 +727,14 @@ static void cpu_matmul_epilogue_policy() {
               check(mm.schedule == cpu_matmul_lanes(mm, backend, width), tag + " matmul width");
               if (separate)
                 check(plan.stages.back().value->op == Op::ADD && !plan.stages.back().compute &&
-                      plan.stages.back().schedule.kind == ScheduleKind::Scalar, tag + " separate add");
+                      plan.stages.back().schedule == StageSchedule{}, tag + " separate add");
             }
       }
   ComputationGraph graph;
   auto root = graph.lower(matmul(t({64, 256}), t({256, 512})) + t({512}));
   auto fused = plan_stages(root, genType::ASM, ScheduleMode::Default);
   check(fused.stages.size() == 1 && fused.stages[0].compute != fused.stages[0].value &&
-        fused.stages[0].schedule.kind == ScheduleKind::Scalar, "explicit fused scalar matmul plan");
+        fused.stages[0].schedule == StageSchedule{}, "explicit fused scalar matmul plan");
   for (auto backend : {genType::C, genType::LLVM}) {
     validate_plan(fused, backend);
     render_plan(fused, backend);
@@ -839,15 +857,9 @@ static void cpu_split_sum_policy() {
   for (auto backend : {genType::ASM, genType::CUDA, genType::WGSL})
     rejects([&] { validate_plan(good, backend); },
             "split sum on backend " + std::to_string(static_cast<int>(backend)));
-  using Mutation = std::function<void(StageSchedule &)>;
-  const std::pair<const char *, Mutation> fields[] = {
-    {"row threads", [](auto &s) { s.row_threads = 8; }},
-  };
-  for (const auto &[name, mutate] : fields) {
-    auto bad = good;
-    mutate(bad.stages[0].schedule);
-    accepted_and_rejected(good, bad, genType::C, std::string("split sum with a ") + name);
-  }
+  auto threaded = good;
+  threaded.stages[0].schedule.row_threads = 8;
+  accepted_and_rejected(good, threaded, genType::C, "split sum with row threads");
   auto rejected = [&](const TensorPtr &output, const std::string &what) {
     auto plan = generate(output, {genType::C}).plan;
     for (auto &stage : plan.stages)
@@ -1001,12 +1013,12 @@ static void forced_launch(const KernelPlan &plan, const KernelPlan &forced, size
   const auto &st = forced.stages[stage];
   size_t numel = static_cast<size_t>(checked_numel(st.value->shape));
   for (size_t i = 0; i < after.size(); ++i) {
-    const auto &l = after[i], &old = i == j ? l : before[i];
+    const auto &l = after[i], &old = before[i];
     check(l.entry_name == stage_name("matrix", i) && l.output_numel == old.output_numel &&
           l.destination_buffer == old.destination_buffer && l.read_buffers == old.read_buffers,
           what + " launch identity " + std::to_string(i));
     if (i != j) {
-      check(l.schedule.kind == old.schedule.kind && l.grid_x == old.grid_x && l.block_x == old.block_x &&
+      check(l.schedule == old.schedule && l.grid_x == old.grid_x && l.block_x == old.block_x &&
             l.shared_bytes == old.shared_bytes, what + " neighbouring launch unchanged");
       continue;
     }
@@ -1321,8 +1333,8 @@ static void strict_legality() {
             c.numeric.name + " expected stages with " + std::to_string(width) + " lanes");
     }
   }
-  check(accepted > 1000 && rejected > 1000, "legality matrix exercised both outcomes");
   std::cout << "Strict legality: " << accepted << " accepted, " << rejected << " rejected\n";
+  check(accepted == 6222 && rejected == 119650, "legality matrix: 6222 accepted and 119650 rejected");
 }
 
 static KernelPlan strict_plan(genType backend) {
@@ -1485,12 +1497,6 @@ static void strict_tampering() {
   std::cout << "Strict tampering: " << count << " single-field rejections\n";
 }
 
-static void equal_bits(const std::vector<float> &a, const std::vector<float> &b, const std::string &name) {
-  check(a.size() == b.size(), name + " size");
-  for (size_t i = 0; i < a.size(); ++i)
-    check((std::isnan(a[i]) && std::isnan(b[i])) ||
-          std::bit_cast<uint32_t>(a[i]) == std::bit_cast<uint32_t>(b[i]), name + " element " + std::to_string(i));
-}
 static void native_cpu_matmul(const JitOptions &cc, const JitOptions &clang) {
   HostRandom rng(19);
   std::vector<CpuBatchedShape> shapes;
@@ -1619,26 +1625,19 @@ static bool replace_once(std::string &s, const std::string &before, const std::s
   s.replace(at, before.size(), after);
   return true;
 }
-struct NativeMutant {
-  const char *name;
-  genType backend;
-  int width;
-  std::function<bool(std::string &)> mutate;
-};
-static const NativeMutant native_mutants[] = {
-  {"schedule_no_fma", genType::LLVM, 4, [](std::string &s) {
-     static const std::regex step(R"((%v\d+) = fmul float (%v\d+), (%v\d+)\n(\s*)(%v\d+) = load float, ptr (%acc\d+), align 4\n\s*(%v\d+) = fadd float \5, \1\n)");
-     std::smatch m;
-     if (!std::regex_search(s, m, step)) return false;
-     const std::string fused = m[1].str() + " = fmul float " + m[2].str() + ", " + m[3].str() + "\n" +
-                               m[4].str() + m[5].str() + " = load float, ptr " + m[6].str() +
-                               ", align 4\n" + m[4].str() + m[7].str() +
-                               " = call float @llvm.fma.f32(float " + m[2].str() + ", float " +
-                               m[3].str() + ", float " + m[5].str() + ")\n";
-     s.replace(static_cast<size_t>(m.position(0)), static_cast<size_t>(m.length(0)), fused);
-     s += "declare float @llvm.fma.f32(float, float, float)\n";
-     return true; }},
-};
+static bool fuse_multiply_add(std::string &s) {
+  static const std::regex step(R"((%v\d+) = fmul float (%v\d+), (%v\d+)\n(\s*)(%v\d+) = load float, ptr (%acc\d+), align 4\n\s*(%v\d+) = fadd float \5, \1\n)");
+  std::smatch m;
+  if (!std::regex_search(s, m, step)) return false;
+  const std::string fused = m[1].str() + " = fmul float " + m[2].str() + ", " + m[3].str() + "\n" +
+                            m[4].str() + m[5].str() + " = load float, ptr " + m[6].str() +
+                            ", align 4\n" + m[4].str() + m[7].str() +
+                            " = call float @llvm.fma.f32(float " + m[2].str() + ", float " +
+                            m[3].str() + ", float " + m[5].str() + ")\n";
+  s.replace(static_cast<size_t>(m.position(0)), static_cast<size_t>(m.length(0)), fused);
+  s += "declare float @llvm.fma.f32(float, float, float)\n";
+  return true;
+}
 static void native_cpu_matmul_epilogue(const JitOptions &cc, const JitOptions &clang) {
   HostRandom rng(25);
   using Epilogue = std::function<TensorPtr(const TensorPtr &, const TensorPtr &)>;
@@ -1768,23 +1767,18 @@ static void native(const JitOptions &cc, const JitOptions &clang) {
   for (auto &c : strict_schedule_cases()) cases.push_back(std::move(c.numeric));
   for (auto &c : schedule_cases()) cases.push_back(std::move(c.numeric));
   size_t mutants = 0;
-  for (const auto &m : native_mutants) {
-    const auto &options = m.backend == genType::C ? cc : clang;
-    if (options.compiler.empty()) continue;
-    bool found = false;
-    for (const auto &c : cases) if (c.name == m.name) {
-      found = true;
-      auto inputs = host_inputs(c);
-      size_t forced = 0;
-      auto generated = forced_native(c, inputs, m.backend, m.width, forced);
-      check(forced && m.mutate(generated.source), c.name + " native mutant anchor");
-      auto wrong = JitKernel::compile(std::move(generated), options);
-      auto expected = c.ref(c.inputs).values;
-      fails_with([&] { equal_bits(wrong.run(), expected, c.name + " mutant"); },
-                 c.name + " mutant element");
-      ++mutants;
-    }
-    check(found, std::string(m.name) + " native mutant case found");
+  if (!clang.compiler.empty()) {
+    const auto c = std::find_if(cases.begin(), cases.end(),
+                                [](const NumericCase &c) { return c.name == "schedule_no_fma"; });
+    check(c != cases.end(), "schedule_no_fma native mutant case found");
+    auto inputs = host_inputs(*c);
+    size_t forced = 0;
+    auto generated = forced_native(*c, inputs, genType::LLVM, 4, forced);
+    check(forced && fuse_multiply_add(generated.source), c->name + " native mutant anchor");
+    auto wrong = JitKernel::compile(std::move(generated), clang);
+    auto expected = c->ref(c->inputs).values;
+    fails_with([&] { equal_bits(wrong.run(), expected, c->name + " mutant"); }, c->name + " mutant element");
+    ++mutants;
   }
   std::cout << "Native blocks: " << runs << " forced kernels, " << mutants << " mutants detected\n";
 }
@@ -2167,7 +2161,7 @@ static void reduction_launch_policy() {
                 name + " launch geometry");
         }
         options.schedule = ScheduleMode::Baseline;
-        check(generate(root, options).plan.stages[0].schedule.kind == ScheduleKind::Scalar,
+        check(generate(root, options).plan.stages[0].schedule == StageSchedule{},
               "Baseline reduction launch remains scalar");
         options.schedule = ScheduleMode::Default;
         int terms = 1;
@@ -2198,7 +2192,7 @@ static void reduction_launch_policy() {
     auto generated = generate(root, {genType::CUDA});
     const auto &stage = generated.plan.stages.at(0);
     check(generated.plan.stages.size() == 1 && stage.compute != stage.value &&
-              stage.schedule == (tree ? stage.schedule : blocks32) && groups_steps(stage.schedule) == tree,
+              (tree ? groups_steps(stage.schedule) : stage.schedule == blocks32),
           "a tree and a 32-thread block retain the fused epilogue");
     generated.plan.stages[0].schedule =
         cuda_tile_transforms(checked_numel(generated.plan.stages[0].value->shape));
@@ -2255,9 +2249,9 @@ static void tree_policy() {
           "Default reassociates sums");
   }
   for (auto backend : {genType::C, genType::LLVM, genType::ASM})
-    check(only(plan((max)(rows, {1}), backend, M::Default)).schedule.kind == ScheduleKind::Scalar,
+    check(only(plan((max)(rows, {1}), backend, M::Default)).schedule == StageSchedule{},
           "CPU backends never select trees");
-  check(only(plan((max)(rows, {1}), genType::CUDA, M::Baseline)).schedule.kind == ScheduleKind::Scalar,
+  check(only(plan((max)(rows, {1}), genType::CUDA, M::Baseline)).schedule == StageSchedule{},
         "Baseline never selects trees");
   const auto &short_rows = only(plan(sum(t({4096, 31}), {1}), genType::CUDA, M::Default));
   check(!groups_steps(short_rows.schedule) && block_local(short_rows.schedule) &&
@@ -3694,7 +3688,7 @@ static void matmul_views() {
     auto wide = plan_stages(graph.lower(matmul(input({1, 8192}), transpose(input({8, 8192})))),
                             genType::CUDA, ScheduleMode::Default);
     check(wide.stages.size() == 2 && copies(wide) == 1 && tiles(wide) == 0 &&
-          wide.stages[1].schedule.kind == ScheduleKind::Scalar,
+          wide.stages[1].schedule == StageSchedule{},
           "1x8192 by transpose(8x8192) keeps its copy and stays scalar");
   }
 

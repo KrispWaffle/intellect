@@ -702,8 +702,9 @@ void exact(const Trainer &trainer, const std::string &device) {
   }
 }
 
-int trajectory(const Trainer &trainer, const std::string &name, bool resident, int checkpoint_at,
-               const fs::path &out, const std::string &device) {
+int trajectory(const Trainer &trainer, const std::string &name, bool resident, const fs::path &out,
+               const std::string &device) {
+  constexpr int checkpoint_at = 7;
   const auto all = cases();
   const auto found = std::find_if(all.begin(), all.end(),
                                   [&](const Config &c) { return c.name == name; });
@@ -738,14 +739,12 @@ int main(int argc, char **argv) {
     fs::path root, out;
     std::string compiler, selected, path = "host";
     bool cuda = false, required = false, list = false;
-    int checkpoint_at = 7;
     for (int i = 1; i < argc; ++i) {
       const std::string arg = argv[i];
       if (arg == "--work-root" && i + 1 < argc) root = argv[++i];
       else if (arg == "--cc" && i + 1 < argc) compiler = argv[++i];
       else if (arg == "--trajectory" && i + 1 < argc) selected = argv[++i];
       else if (arg == "--path" && i + 1 < argc) path = argv[++i];
-      else if (arg == "--checkpoint-at" && i + 1 < argc) checkpoint_at = std::stoi(argv[++i]);
       else if (arg == "--out" && i + 1 < argc) out = argv[++i];
       else if (arg == "--cuda") cuda = true;
       else if (arg == "--require") required = true;
@@ -782,7 +781,7 @@ int main(int argc, char **argv) {
     const Trainer trainer(options);
     if (!selected.empty()) {
       check(!out.empty(), "--trajectory needs --out");
-      return trajectory(trainer, selected, path == "resident", checkpoint_at, out, device);
+      return trajectory(trainer, selected, path == "resident", out, device);
     }
     if (!root.empty()) {
       fs::remove_all(root);

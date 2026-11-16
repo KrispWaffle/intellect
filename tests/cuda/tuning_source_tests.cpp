@@ -251,7 +251,7 @@ static void capped(const GeneratedKernel &g) {
   }
   if (!n) return;
   std::set<size_t> cuts{0,1,27,n/2,n-1};
-  for (std::string_view marker : {"  float", "  for", " = (", "a_base = ", "b_base = ", "__fadd_rn(", "((index / ", "((batch / ", "__fdiv_rn("}) {
+  for (std::string_view marker : {"  float", "  for", " = (", "__fadd_rn(", "__fdiv_rn("}) {
     auto at = unlimited.source.find(marker);
     if (at != std::string::npos) cuts.insert(at + marker.size());
   }

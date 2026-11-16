@@ -138,7 +138,7 @@ void embedding_training() {
     check(resident.cuda_graphs().replays == 4, "embedding program replayed four times");
 }
 
-void scheduled_training(ScheduleMode schedule, bool adam) {
+void scheduled_training(bool adam) {
   constexpr int rows = 33, columns = 65;
   auto x = zeros({rows, columns}), target = zeros({rows, columns});
   auto p = zeros({columns}), q = zeros({columns});
@@ -161,14 +161,13 @@ void scheduled_training(ScheduleMode schedule, bool adam) {
   }
   auto selected = options;
   selected.graph.emplace();
-  selected.graph->schedule = schedule;
+  selected.graph->schedule = ScheduleMode::Default;
   auto baseline = options;
   baseline.graph.emplace();
   baseline.graph->schedule = ScheduleMode::Baseline;
   auto expected = reference->compile(reference_loss, baseline);
   auto actual = nn::compile_resident(*optimizer, loss, selected);
-  const float loss_tolerance = schedule == ScheduleMode::Baseline ? 0 : 3e-5f;
-  const float state_tolerance = schedule == ScheduleMode::Baseline ? 0 : 3e-6f;
+  const float loss_tolerance = 3e-5f, state_tolerance = 3e-6f;
   const auto initial = copy(p);
   for (int step = 0; step < 4; ++step) {
     x->values()[0] = 0.125f * static_cast<float>(step + 1);
@@ -470,8 +469,8 @@ int main(int argc, char **argv) {
     }
     parity(false);
     parity(true);
-    scheduled_training(ScheduleMode::Default, false);
-    scheduled_training(ScheduleMode::Default, true);
+    scheduled_training(false);
+    scheduled_training(true);
     embedding_training();
     dropout_masks();
     checkpoints_and_lease();

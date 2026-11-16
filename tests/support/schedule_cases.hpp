@@ -995,7 +995,7 @@ inline size_t force_test_schedule(GeneratedKernel &generated, const TestSchedule
   for (auto &stage : generated.plan.stages)
     if (strict_schedule_legal(stage, generated.backend, s, &generated.plan)) {
       stage.schedule = s.of(stage);
-      stage.reason = "test-selected " + schedule_name(stage.schedule.kind);
+      stage.reason = "test-selected " + schedule_text(stage.schedule);
       ++forced;
     }
   if (forced) render_test_plan(generated);

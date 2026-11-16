@@ -49,6 +49,8 @@ void search_program(program_detail::ProgramPlan &plan, CompileOptions &options,
 
 using HoldInputs = std::function<std::shared_ptr<void>()>;
 
+inline std::function<double(const KernelPlan &)> test_time;
+
 class Bench {
 public:
   Bench(GeneratedKernel requested, CompileOptions options, std::function<bool()> expired,

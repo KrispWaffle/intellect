@@ -4,6 +4,7 @@
 #endif
 #include "runtime/capture_hooks.hpp"
 #include "support/check.hpp"
+#include "support/equal_bits.hpp"
 #include "support/reference.hpp"
 #include <algorithm>
 #include <bit>
@@ -46,13 +47,6 @@ std::vector<float> values(const std::shared_ptr<Tensor> &t) {
   return {v.begin(), v.end()};
 }
 
-void equal_bits(const std::vector<float> &a, const std::vector<float> &b, const std::string &name) {
-  check(a.size() == b.size(), name + " size");
-  for (size_t i = 0; i < a.size(); ++i)
-    check((std::isnan(a[i]) && std::isnan(b[i])) ||
-          std::bit_cast<uint32_t>(a[i]) == std::bit_cast<uint32_t>(b[i]),
-          name + " element " + std::to_string(i));
-}
 
 template <class F> std::string invalid(F f, const std::string &what) {
   return rejects_exactly<std::invalid_argument>(f, what, "function jit:");

@@ -152,7 +152,8 @@ bound, where intellect gives 0.
 2. Use `tests/support/check.hpp` for C++ assertions. `check(ok, what)` throws
    on failure and counts passes in `checks`; `rejects<E>(f, what)` requires `f`
    to throw `E` or a subclass, and `rejects_exactly<E>(f, what, prefix)`
-   requires exactly `E` with a message prefix. `main()` catches the exception,
+   requires exactly `E` with a message prefix. `tests/support/equal_bits.hpp`
+   compares floats bit for bit, with any NaN matching any NaN. `main()` catches the exception,
    prints it and returns 1, then prints `checks` on success. The `codegen`,
    `nn` and `viz` programs keep their own checks that collect all failures
    before exiting, because their runners parse that summary.
@@ -359,7 +360,12 @@ that the helpers reject bad registrations and set the documented properties.
   the requested plan's bit for bit. The bench must reject a plan that writes
   nothing, computes another result or does not compile, and a requested kernel
   that writes nothing; a plan that reorders a sum of a `Default` kernel passes
-  within the sum's rounding bound and fails beyond it. They then search
+  within the sum's rounding bound and fails beyond it. The native runs take
+  each plan's time from `lanes_clock` in `tests/support/search_clock.hpp`
+  through `schedule_search_detail::test_time`, which makes a plan faster the
+  more outputs each iteration computes, so the same plans win on a loaded
+  machine; the plans still compile, run and get checked. The CUDA runs time
+  on the device. They then search
   end to end: a matmul; a kernel whose search must reach a second round, with a
   plan two steps from the requested one compiled, checked, timed and read back
   from its record; and one sum under both modes. The cache cases are a hit, records of
@@ -380,12 +386,16 @@ that the helpers reject bad registrations and set the documented properties.
   (a kernel of several stages a stage at a time),
   selects another plan for the expression and the function, and gives every
   bit the switch-off run gives, for each loss and parameter of three
-  `Baseline` training steps. `compile(shapes)` waits for a call, and the same
+  `Baseline` training steps. The native runs time plans with the same
+  `lanes_clock` as `schedule.search.native`, and a native training step must
+  run a searched plan, which the capture hook sees compiled.
+  `compile(shapes)` waits for a call, and the same
   function or expression compiled again finds every kernel in the cache and
-  measures nothing. A compiler that breaks every C module with unrolled lanes,
-  so that those plans write nothing or another result, must leave the
-  program's selection without them and its output unchanged; one that breaks
-  only a kernel of several stages with lanes must leave the requested kernel.
+  measures nothing. A compiler that breaks every C kernel module whose source
+  is none of the requested kernels', so that each moved plan writes nothing or
+  another result, must leave the program's selection without one and its
+  output unchanged; one that breaks only the kernel of the moved stages of
+  several, exactly once, must leave the requested kernel.
   A searched kernel keeps its `generate()` trace, and `compile(shapes)` of a
   WebGPU function traces at once.
 - `schedule.plan`, `schedule.native`: kernel plans, and forced CPU blocks and
@@ -501,8 +511,9 @@ PRNG, so each seed can be rerun alone. The first operation cycles through the
 19 families across consecutive seeds; later operations and operands are
 randomized. The test prints how many graphs drew each family, and
 `--require-families`, which the CTest command passes, fails the run when a
-family was drawn by no graph. A budget smaller than the default can fail
-that check.
+family was drawn by no graph, or when no graph's Default plan on C or LLVM
+splits a sum. A budget smaller than the default can fail
+those checks.
 
 One extra case multiplies `[9,65]` by `[65,8]` with inputs seeded by `--seed`
 to exercise an automatic output block of 8 lanes on C and LLVM. It keeps the small random
@@ -523,7 +534,8 @@ into the sum is the plan's choice. So a sum or mean of 32 or more trailing
 terms after a graph's first math library call may take either order. The
 reference is rebuilt for each combination of these choices, and the result
 must match one of them. A quarter of the graphs start from a row of 32 to
-64 elements so that such sums occur. Inputs are
+64 elements so that such sums can occur; about one graph in 30 splits one,
+and the test prints how many did. Inputs are
 `k / 7 / 64` in float32 for integers `k` from -1000 to 1000, enough distinct
 mantissa bits that adding in another order changes the result's bits. A size
 mismatch fails. The assembly backend must reject an output that calls a math

@@ -1,6 +1,7 @@
 #include "backends/cuda/jit.hpp"
 #include "backends/cuda/runtime_test.hpp"
 #include "support/check.hpp"
+#include "support/equal_bits.hpp"
 #include "support/numeric_cases.hpp"
 #include "support/schedule_cases.hpp"
 #include "support/strict_sums.hpp"
@@ -18,12 +19,6 @@
 #include <type_traits>
 
 using namespace cuda_detail::test;
-static void equal_bits(const std::vector<float> &a, const std::vector<float> &b, const std::string &name) {
-  check(a.size() == b.size(),name + " size");
-  for (size_t i = 0; i < a.size(); ++i)
-    check((std::isnan(a[i]) && std::isnan(b[i])) ||
-          std::bit_cast<uint32_t>(a[i]) == std::bit_cast<uint32_t>(b[i]),name + " element " + std::to_string(i));
-}
 static uint64_t calls(const DriverCounters &c, DriverCall which) {
   return c.calls[static_cast<size_t>(which)];
 }

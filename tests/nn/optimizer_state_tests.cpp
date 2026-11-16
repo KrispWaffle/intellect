@@ -1,5 +1,6 @@
 #include "intellect.hpp"
 #include "support/check.hpp"
+#include "support/equal_bits.hpp"
 #include <algorithm>
 #include <bit>
 #include <cmath>
@@ -30,14 +31,6 @@ std::vector<float> values(const TensorPtr &tensor) {
   return {span.begin(), span.end()};
 }
 
-void equal_bits(const std::vector<float> &a, const std::vector<float> &b,
-                const std::string &what) {
-  check(a.size() == b.size(), what + " size");
-  for (size_t i = 0; i < a.size(); ++i)
-    check((std::isnan(a[i]) && std::isnan(b[i])) ||
-              std::bit_cast<uint32_t>(a[i]) == std::bit_cast<uint32_t>(b[i]),
-          what + " element " + std::to_string(i));
-}
 
 TensorPtr objective(const TensorPtr &p) { return sum(p * p); }
 
