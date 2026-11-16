@@ -777,26 +777,46 @@ bool draws_random(const IOp &reduce, const std::unordered_set<const IOp *> &pads
   return false;
 }
 
-// The values nearest a reduction's operand, through its views, that hold fewer
-// elements than the operand, so the reduction reads each one several times.
-std::unordered_set<const IOp *> smaller_inputs(const IOp &reduce,
-                                               const std::unordered_set<const IOp *> &stops) {
-  const auto reads = element_count(reduce.src[0]->shape);
-  std::unordered_set<const IOp *> result, seen;
-  std::vector<const IOp *> pending{reduce.src[0].get()};
-  while (!pending.empty()) {
-    const IOp *node = pending.back();
-    pending.pop_back();
-    if (is_leaf(*node) || needs_stage(*node) || stops.count(node) || !seen.insert(node).second)
-      continue;
-    if ((is_elementwise(*node) || node->op == Op::PERMUTE || node->op == Op::PAD) &&
-        element_count(node->shape) < reads) {
-      result.insert(node);
-      continue;
+template <class Descend>
+void walk_operands(const std::vector<const IOp *> &operands, Descend descend) {
+  std::unordered_map<std::int64_t, std::vector<const IOp *>> by_size;
+  for (const auto *operand : operands)
+    by_size[element_count(operand->shape)].push_back(operand);
+  for (auto &[reads, pending] : by_size) {
+    std::unordered_set<const IOp *> seen;
+    while (!pending.empty()) {
+      const IOp *node = pending.back();
+      pending.pop_back();
+      if (is_leaf(*node) || needs_stage(*node) || !seen.insert(node).second)
+        continue;
+      if (descend(*node, reads))
+        for (const auto &source : node->src)
+          pending.push_back(source.get());
     }
-    for (const auto &source : node->src)
-      pending.push_back(source.get());
   }
+}
+
+std::vector<const IOp *> stored_reduction_operands(const GraphInfo &graph) {
+  std::vector<const IOp *> operands;
+  for (const auto &node : graph.order)
+    if (node->op == Op::REDUCE && needs_stage(*node))
+      operands.push_back(node->src[0].get());
+  return operands;
+}
+
+std::unordered_set<const IOp *> smaller_inputs(const std::vector<const IOp *> &operands,
+                                               const std::unordered_set<const IOp *> &stops) {
+  std::unordered_set<const IOp *> result;
+  walk_operands(operands, [&](const IOp &node, std::int64_t reads) {
+    if (stops.count(&node))
+      return false;
+    if ((is_elementwise(node) || node.op == Op::PERMUTE || node.op == Op::PAD) &&
+        element_count(node.shape) < reads) {
+      result.insert(&node);
+      return false;
+    }
+    return true;
+  });
   return result;
 }
 
@@ -875,7 +895,7 @@ public:
       if (!profitable(node, backend, mode, pads, boundaries)) {
         // A guard that rejects the whole operand may accept it over stored
         // inputs, which cost less than storing the operand.
-        const auto inputs = smaller_inputs(*node, pads);
+        const auto inputs = smaller_inputs({node->src[0].get()}, pads);
         auto stops = pads;
         stops.insert(inputs.begin(), inputs.end());
         if (inputs.empty() || !profitable(node, backend, mode, stops, boundaries))
@@ -1049,64 +1069,36 @@ std::vector<const IOp *> reached(const IOpPtr &value,
 
 std::unordered_set<const IOp *> reread_pads(const GraphInfo &graph) {
   std::unordered_set<const IOp *> pads;
-  for (const auto &reduce : graph.order) {
-    if (reduce->op != Op::REDUCE || !needs_stage(*reduce))
-      continue;
-    const auto reads = element_count(reduce->src[0]->shape);
-    std::unordered_set<const IOp *> seen;
-    std::vector<const IOp *> pending{reduce->src[0].get()};
-    while (!pending.empty()) {
-      const IOp *node = pending.back();
-      pending.pop_back();
-      if (is_leaf(*node) || needs_stage(*node) || !seen.insert(node).second)
-        continue;
-      if (node->op == Op::PAD) {
-        if (reads > element_count(node->shape))
-          pads.insert(node);
-        continue;
-      }
-      for (const auto &source : node->src)
-        pending.push_back(source.get());
-    }
-  }
+  walk_operands(stored_reduction_operands(graph), [&](const IOp &node, std::int64_t reads) {
+    if (node.op != Op::PAD)
+      return true;
+    if (reads > element_count(node.shape))
+      pads.insert(&node);
+    return false;
+  });
   return pads;
 }
 
 std::unordered_set<const IOp *> reread_values(const GraphInfo &graph) {
   std::unordered_set<const IOp *> values;
-  for (const auto &reduce : graph.order) {
-    if (reduce->op != Op::REDUCE || !needs_stage(*reduce))
-      continue;
-    const auto reads = element_count(reduce->src[0]->shape);
-    std::unordered_set<const IOp *> seen;
-    std::vector<const IOp *> pending{reduce->src[0].get()};
-    while (!pending.empty()) {
-      const IOp *node = pending.back();
-      pending.pop_back();
-      if (is_leaf(*node) || needs_stage(*node) || node->op == Op::PAD ||
-          !seen.insert(node).second)
-        continue;
-      if ((is_elementwise(*node) || node->op == Op::PERMUTE) &&
-          reads > element_count(node->shape)) {
-        values.insert(node);
-        continue;
-      }
-      for (const auto &source : node->src)
-        pending.push_back(source.get());
+  walk_operands(stored_reduction_operands(graph), [&](const IOp &node, std::int64_t reads) {
+    if (node.op == Op::PAD)
+      return false;
+    if ((is_elementwise(node) || node.op == Op::PERMUTE) && reads > element_count(node.shape)) {
+      values.insert(&node);
+      return false;
     }
-  }
+    return true;
+  });
   return values;
 }
 
 std::unordered_set<const IOp *> rereadable_values(const GraphInfo &graph) {
   auto values = reread_values(graph);
-  const auto pads = reread_pads(graph);
-  for (const auto &node : graph.order) {
+  values.merge(smaller_inputs(stored_reduction_operands(graph), reread_pads(graph)));
+  for (const auto &node : graph.order)
     if (node->op == Op::PAD)
       values.insert(node.get());
-    else if (node->op == Op::REDUCE && needs_stage(*node))
-      values.merge(smaller_inputs(*node, pads));
-  }
   return values;
 }
 
