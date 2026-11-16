@@ -26,7 +26,7 @@ ctest --preset debug -R '^deep\.'            # by name
 | `tests/schedule/` | Kernel plans, forced CPU blocks and lanes, numeric cases under the default schedule, schedule candidates and search | `schedule.*` |
 | `tests/execution/` | The device-first `Kernel` API and the CLI on top of it | `execution`, `execution.cli`, `execution.cuda` |
 | `tests/cuda/` | CUDA source, metadata and tuning keys; NVRTC; GPU hardware | `cuda.*` |
-| `tests/webgpu/` | WGSL source, browser export and `intellect export`; Dawn hardware runs | `webgpu.*` |
+| `tests/webgpu/` | WGSL source, browser export and `intellect export`; Dawn and headless Chromium runs on the GPU | `webgpu.*` |
 | `tests/tools/` | `tools/` scripts, and the policy check of the suite itself | `tools.*` |
 | `tests/examples/` | The programs in `examples/`, run through the CLI, the benchmark workers, and the benchmark artifact validator | `example.*` |
 
@@ -133,7 +133,8 @@ safetensors or has an older torch than they need (below).
 `-DINTELLECT_REQUIRE_TORCH=ON` turns those skips into failures for all of them
 but `nn.pytorch_optimizers.cuda`, which runs in the same interpreter as
 `nn.pytorch_optimizers`. `webgpu.hardware` and
-`webgpu.smollm_cache` skip without Dawn or a WebGPU adapter, and
+`webgpu.smollm_cache` skip without Dawn or a WebGPU adapter, `webgpu.browser`
+skips without Chromium or when Chromium finds only a software adapter, and
 `-DINTELLECT_REQUIRE_WEBGPU_TESTS=ON` makes them fail instead. Verbose output
 (`ctest --preset debug -V`) shows skip reasons.
 
@@ -413,6 +414,19 @@ that the helpers reject bad registrations and set the documented properties.
   independently exercises NVRTC and the driver; `cuda.hardware`,
   `cuda.residency` and `cuda.tuning` test the runtime and numerical behavior
   on a device. `cuda.compile` and `cuda.hardware` include the schedule cases.
+- `webgpu.browser`: exports a kernel that runs several stages through scratch
+  buffers and a program with state through `intellect export`, opens a page
+  that runs each twice through `intellect-webgpu.js` in headless Chromium, and
+  compares the outputs bit for bit with a reference that
+  `tests/webgpu/test_browser.py` computes. Its values make every float32 sum
+  exact, so the comparison needs no tolerance. The page posts its outputs and
+  its device's adapter to the test's HTTP server, so the test needs only
+  Python's standard library. Set the browser with
+  `-DINTELLECT_CHROMIUM=/path/to/chrome`; it has run with Chromium 141. On
+  Linux the test passes the flags that select the Vulkan GPU adapter, and it
+  passes only when the page reports an adapter that is not a fallback. It
+  also checks that it rejects an output one ulp off, a page that never
+  reports, and the same page on SwiftShader.
 - `example.basic`, `example.backends`, `example.emit_program`: run the
   examples. The examples outside `examples/benchmarks/` run as users run them,
   through `intellect FILE.cpp`, with one program cache per build configuration.
