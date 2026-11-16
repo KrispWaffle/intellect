@@ -1575,6 +1575,19 @@ KernelPlan plan_stages(const IOpPtr &root, genType backend, ScheduleMode mode,
   return plan;
 }
 
+KernelPlan schedule_detail::one_stage_plan(StagePlan stage, genType backend, SumOrder order) {
+  KernelPlan plan;
+  plan.root = stage.value;
+  for (const auto &input : validate_graph({&plan.root, 1}).inputs)
+    plan.buffer_specs.push_back({BufferRole::Input, input->shape, input});
+  stage.destination_buffer = plan.buffer_specs.size();
+  plan.buffer_specs.push_back({BufferRole::Output, stage.value->shape, stage.value});
+  stage.read_buffers = stage_reads(stage, buffer_map(plan));
+  plan.stages.push_back(std::move(stage));
+  validate_plan(plan, backend, order);
+  return plan;
+}
+
 void validate_plan(const KernelPlan &plan, genType backend, SumOrder order) {
   check_backend(backend);
   GraphInfo graph = validate_graph({&plan.root, 1});

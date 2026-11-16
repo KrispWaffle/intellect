@@ -16,6 +16,8 @@ StageSchedule thread_blocks(int threads);
 std::optional<RowGroup> row_group(const IOpPtr &value,
                                   const std::unordered_set<const IOp *> &materialized);
 
+KernelPlan one_stage_plan(StagePlan stage, genType backend, SumOrder order);
+
 std::vector<IOpPtr> validate_forest(std::span<const IOpPtr> roots);
 std::vector<IOpPtr> partition_forest(std::span<const IOpPtr> roots,
                                     const std::vector<IOpPtr> &order,
