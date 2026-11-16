@@ -21,6 +21,7 @@ CudaCode generate_cuda(const KernelPlan &plan,
                        const std::string &kernel_name = "kernel");
 CudaCode generate_cuda(const KernelPlan &plan, const std::string &kernel_name,
                        size_t max_source_bytes);
+std::vector<KernelLaunch> cuda_launches(const KernelPlan &plan, const std::string &kernel_name);
 
 class CodegenCUDA : public Codegen {
 public:
