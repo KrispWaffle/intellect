@@ -138,8 +138,6 @@ Create `CMakeLists.txt` next to `main.cpp`:
 cmake_minimum_required(VERSION 3.21)
 project(my_app LANGUAGES CXX)
 
-set(BUILD_TESTING OFF CACHE BOOL "Build tests")
-set(INTELLECT_BUILD_EXAMPLES OFF CACHE BOOL "Build intellect examples")
 add_subdirectory(external/intellect)
 
 add_executable(my_app main.cpp)
@@ -147,8 +145,8 @@ target_link_libraries(my_app PRIVATE intellect::intellect)
 ```
 
 Linking `intellect::intellect` provides the include path and C++20 requirement.
-The options disable tests and examples for this minimal application;
-`BUILD_TESTING` applies to the whole CMake project.
+As a subproject, intellect builds no CLI, tests or examples unless you turn on
+`INTELLECT_BUILD_CLI` or `INTELLECT_BUILD_EXAMPLES`.
 
 Build this application with `cmake -S . -B build -DCMAKE_BUILD_TYPE=Release` and
 `cmake --build build --config Release`. Run its `my_app` executable directly.

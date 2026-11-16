@@ -440,7 +440,8 @@ the permuted input, and the sum reads it in place
 With stride 1, padding 1 and the default options, a 3x3 pool takes 2
 stages forward, the padded input and then the windows read from it. Backward
 through `sum(y * y)`, `avg_pool2d` takes 6 stages and `max_pool2d` 13. With a
-7x7 kernel and padding 3 they take 10 and 53. For each kernel position, the
+7x7 kernel and padding 3 they take 10 and 53. On WGSL, `max_pool2d` takes 15
+and 71. For each kernel position, the
 upstream gradient `2y` and the input gradient both read the mask of windows
 whose kept maximum sits there, so `max_pool2d` stores the `k * k` masks and
 takes `k * k + 4` stages. A backward that does not read `y`, such as through
@@ -580,7 +581,7 @@ The optimizer folds `+`, `-`, `*` and `/` of two constants on the host and
 makes no other rewrites.
 
 Generated constants preserve the bits of `-0.0f`, subnormals, infinities, and NaN.
-The compiled tests check this bit-for-bit for C, assembly and LLVM on the Windows test host. NaN payloads
+The `c`, `asm-windows`, `asm-sysv` and `llvm` groups check this bit for bit. NaN payloads
 are not compared. LLVM execution tests require clang; without it, LLVM output
 is still generated and checked as source.
 

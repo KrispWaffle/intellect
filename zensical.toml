@@ -1,6 +1,6 @@
 [project]
 site_name = "intellect"
-site_description = "A small C++20 tensor compiler: native execution, CUDA, gradients, and source generation."
+site_description = "A small C++20 tensor compiler: native execution, CUDA, WebGPU, gradients, and source generation."
 site_url = "https://intellect-docs-eight.vercel.app/"
 repo_url = "https://github.com/KrispWaffle/intellect"
 repo_name = "KrispWaffle/intellect"
@@ -13,21 +13,21 @@ nav = [
   { "Overview" = "index.md" },
   { "Get started" = [
     { "Quickstart" = "getting-started.md" },
-    { "Build and install" = "building.md" },
+    { "Build and test" = "building.md" },
     { "Command line" = "cli.md" },
   ] },
   { "Reference" = [
     { "Operations and numerical behavior" = "operations.md" },
     { "API reference" = "api.md" },
-    { "Resident training" = "resident-training.md" },
+    { "Resident training programs" = "resident-training.md" },
     { "CUDA execution" = "cuda.md" },
     { "WebGPU execution" = "webgpu.md" },
   ] },
   { "Inspect and optimize" = [
     { "Visualizing compilation" = "viz.md" },
-    { "Performance schedules" = "performance.md" },
-    { "Matmul benchmarks" = "benchmarks.md" },
-    { "Kernel analysis" = "kernel-analysis.md" },
+    { "Performance schedules and benchmarks" = "performance.md" },
+    { "Benchmarks" = "benchmarks.md" },
+    { "Kernel analysis example" = "kernel-analysis.md" },
   ] },
   { "Contribute" = [
     { "Tests" = "testing.md" },

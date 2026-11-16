@@ -503,7 +503,7 @@ int main(int argc, char **argv)
         throw std::runtime_error(usage);
       using Inputs = std::vector<std::pair<std::string, std::shared_ptr<const Tensor>>>;
       auto save = [&](const T &expression, const char *name, const Inputs &inputs) {
-        export_webgpu(generate(expression, {genType::WGSL, name}), out, inputs);
+        export_webgpu(generate(expression, {Backend::WGSL, name}), out, inputs);
         std::printf("exported %s\n", name);
       };
       {

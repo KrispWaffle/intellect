@@ -110,7 +110,7 @@ static void run(CudaJitKernel &kernel, const Workload &w, const char *label) {
 
 static CudaJitKernel compile(const Workload &w, const std::string &name,
                              const CudaJitOptions &options) {
-  GenerateOptions generation{genType::CUDA};
+  GenerateOptions generation{Backend::CUDA};
   generation.kernel_name = name;
   const auto begin = Clock::now();
   auto kernel = CudaJitKernel::compile(w.output, generation, options);
