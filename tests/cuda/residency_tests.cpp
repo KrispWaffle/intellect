@@ -63,14 +63,14 @@ static void batched_host_launches() {
   ScopedDriverProbe probe;
   auto generated = chain();
   auto kernel = CudaJitKernel::compile(generated);
-  auto expected = kernel.run();
-  std::vector<float> output(expected.size());
-  std::vector<float> input(148, 1.0f);
+  kernel.run();  // allocates the retained buffers before the counted calls
+  std::vector<float> input(148, 1.0f), output(4), expected;
   for (const auto &b : generated.bindings)
     if (b.role == BufferRole::Input) kernel.bind_input(b.argument_index, std::span<const float>(input));
   for (size_t repetitions : {size_t(1), size_t(3)}) {
-    input[0] = input[0] == 2.0f ? 0.0f : 2.0f;
-    input[1] = 2.0f - input[0];
+    input[0] = static_cast<float>(repetitions) + 1.0f;
+    expected.assign(4, 0.0f);
+    for (size_t i = 0; i < input.size(); ++i) expected[i / 37] += input[i];
     std::fill(output.begin(), output.end(), std::numeric_limits<float>::quiet_NaN());
     auto before = probe.counters();
     kernel.run_batched_into(output,repetitions);
@@ -757,6 +757,7 @@ int main(int argc, char **argv) {
     }
     auto available = CudaJitKernel::availability();
     if (!available.available) { std::cout << available.reason << '\n'; return required ? 1 : 77; }
+    poison_device_memory(true);
     buffers(); descriptors(); unread_and_empty(); provenance_and_unread(); host_observation(); chaining_and_lifetime(); contexts();
     batched_host_launches();
     one_output_residency();

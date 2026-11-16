@@ -841,6 +841,7 @@ int main(int argc, char **argv) {
     }
     auto available = CudaJitKernel::availability();
     if (!available.available) { std::cout << available.reason << '\n'; return required ? 1 : 77; }
+    cuda_detail::test::poison_device_memory(true);
     descriptors();
     invalid();
     for (bool reuse : {false, true}) {
