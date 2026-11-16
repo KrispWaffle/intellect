@@ -57,7 +57,7 @@ void param(std::string_view name, double value);
 // the profiler timeline. Nested scopes on one thread join with '/'.
 class Scope {
 public:
-  explicit Scope(std::string name);
+  explicit Scope(std::string_view name);
   ~Scope();
   Scope(const Scope &) = delete;
   Scope &operator=(const Scope &) = delete;

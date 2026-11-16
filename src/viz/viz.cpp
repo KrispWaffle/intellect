@@ -2322,10 +2322,10 @@ void loss(std::string &series, double value) {
   record_metric(state(), series, value, "loss");
 }
 
-Scope::Scope(std::string name) : active(enabled()) {
+Scope::Scope(std::string_view name) : active(enabled()) {
   if (!active)
     return;
-  scopes.push_back(std::move(name));
+  scopes.emplace_back(name);
   start_us = now_us();
 }
 
@@ -2372,11 +2372,27 @@ static std::unique_ptr<KernelRecord> new_record(const GenerateOptions &options,
   return record;
 }
 
+// Whether the trace holds as many kernels as it keeps. A kernel past that
+// is numbered but not recorded, so it costs no more than tracing off.
+static bool kernels_full(State &s) {
+  std::lock_guard lock(s.mutex);
+  return s.kernels.size() >= max_kernels;
+}
+
+static void drop_kernels(State &s, size_t count) {
+  std::lock_guard lock(s.mutex);
+  s.dropped_kernels += count;
+}
+
 KernelTrace::KernelTrace(const GenerateOptions &options) {
-  if (enabled()) {
-    record = new_record(options, options.kernel_name);
-    pass_start_us = record->start_us;
+  if (!enabled())
+    return;
+  if (kernels_full(state())) {
+    dropped = state().next_kernel++;
+    return;
   }
+  record = new_record(options, options.kernel_name);
+  pass_start_us = record->start_us;
 }
 
 void KernelTrace::pass(const char *name) {
@@ -2385,6 +2401,8 @@ void KernelTrace::pass(const char *name) {
 }
 
 KernelTrace::~KernelTrace() {
+  if (dropped)
+    drop_kernels(state(), 1);
   if (!record)
     return;
   try {
@@ -2407,12 +2425,14 @@ void KernelTrace::lowered(const ComputationGraph &graph,
     r.shape = roots.back()->shape;
     r.add_lowered(graph, outputs, roots);
   });
-  pass_start_us = now_us();
+  if (record)
+    pass_start_us = now_us();
 }
 
 void KernelTrace::optimized() {
   pass("optimize");
-  pass_start_us = now_us();
+  if (record)
+    pass_start_us = now_us();
 }
 
 RewriteObserver KernelTrace::rewrites() {
@@ -2485,11 +2505,13 @@ void KernelTrace::partitioned(std::span<const IOpPtr> roots, const std::vector<I
   lowered_roots = {};
   if (!roots.empty())
     guarded(record, [&](KernelRecord &r) { r.add_partition("stages", roots, stages); });
-  pass_start_us = now_us();
+  if (record)
+    pass_start_us = now_us();
 }
 
 void KernelTrace::finish(program_detail::ProgramPlan &plan) {
   pass("stages");
+  dropped = 0; // program() counts the program and its stages
   if (!record)
     return;
   record->dur_us = now_us() - record->start_us;
@@ -2502,12 +2524,15 @@ void KernelTrace::planned(const KernelPlan &plan) {
   lowered_roots = {};
   guarded(record, [&](KernelRecord &r) { r.add_plan(plan); });
   guarded(record, [&](KernelRecord &r) { r.add_linear(plan); });
-  pass_start_us = now_us();
+  if (record)
+    pass_start_us = now_us();
 }
 
 void KernelTrace::finish(GeneratedKernel &kernel) {
   pass("render");
   guarded(record, [&](KernelRecord &r) { r.add_source(kernel); });
+  if (dropped)
+    kernel.viz_id = dropped;
   if (!record)
     return;
   kernel.viz_id = record->id;
@@ -2522,6 +2547,13 @@ void KernelTrace::finish(GeneratedKernel &kernel) {
 std::uint64_t program(program_detail::ProgramPlan &plan, const GenerateOptions &options) {
   if (!enabled() || plan.stages.empty())
     return 0;
+  if (State &s = state(); kernels_full(s)) {
+    plan.recorded.reset();
+    for (auto &stage : plan.stages)
+      stage.kernel.viz_id = s.next_kernel++;
+    drop_kernels(s, 1 + plan.stages.size());
+    return 0;
+  }
   try {
     auto parent = plan.recorded ? std::make_unique<KernelRecord>(*plan.recorded)
                                 : new_record(options, options.kernel_name);

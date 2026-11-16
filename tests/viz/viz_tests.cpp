@@ -355,6 +355,7 @@ int main(int argc, char **argv) {
       check(viz::program(plan, options) == 0, "a program past the limit records nothing");
       for (const auto &stage : plan.stages)
         viz::compiled(stage.kernel, 2, "");
+      check(generate(two_const_folds()).viz_id != 0, "a kernel past the limit is numbered");
       viz::save(out / "limit.json");
       viz::clear();
     }

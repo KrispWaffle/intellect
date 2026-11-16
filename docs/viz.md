@@ -623,6 +623,7 @@ step, so reloading keeps your place.
   400,000 node entries per kernel; later rewrites are still listed, and their
   step shows the final graph.
 - At most 2,000 kernels are kept; the page reports how many were dropped.
+  A `generate()` past that costs about what it does with tracing off.
   Events and metric steps are never dropped from the counts and curves, only
   summarized: see the [profiler](#what-the-page-shows) and
   [training metrics](#training-metrics). The limits behind that are 4,096

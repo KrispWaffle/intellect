@@ -667,9 +667,9 @@ def main():
 
     limit = json.loads((out / "limit.json").read_text(encoding="utf-8"))
     ids = {k["id"] for k in limit["kernels"]}
-    check(len(ids) == 2000 and limit["dropped_kernels"] == 7 + 9,
+    check(len(ids) == 2000 and limit["dropped_kernels"] == 7 + 9 + 1,
           f"{len(ids)} entries kept, {limit['dropped_kernels']} dropped at the limit, "
-          "and compiles of dropped stages drop nothing more")
+          "a generate() past it is dropped once, and compiles of dropped stages drop nothing more")
     check(all(k.get("parent", k["id"]) in ids for k in limit["kernels"]),
           "no stage is written without its program")
     last = [k for k in limit["kernels"] if k["root_op"] == "program"][-1]

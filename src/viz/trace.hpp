@@ -44,6 +44,7 @@ private:
   std::span<const IOpPtr> lowered_roots;
   void pass(const char *name);
   double pass_start_us = 0;
+  std::uint64_t dropped = 0; // the id of a kernel past the trace's limit
 };
 
 std::uint64_t program(program_detail::ProgramPlan &plan, const GenerateOptions &options);
