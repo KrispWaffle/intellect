@@ -402,7 +402,9 @@ that the helpers reject bad registrations and set the documented properties.
   [splits a sum](performance.md#cpu-split-sums) is checked bit for bit against
   a reference that adds in the same order, and the split kernels are counted.
 - `execution`, `execution.cli`: the `Kernel` API on CPU backends, and the CLI's
-  device options. `execution.function`: the function JIT's tracing, replay,
+  device options. `execution` hides every GPU, so in a CUDA build it also
+  checks that an explicit CUDA request fails instead of running on the CPU.
+  `execution.function`: the function JIT's tracing, replay,
   specialization and eviction, outputs and rejected calls on the CPU, and
   rejected CUDA function options, which need no GPU.
   `execution.cuda` runs the API on a GPU, including CUDA graph capture, replay,
