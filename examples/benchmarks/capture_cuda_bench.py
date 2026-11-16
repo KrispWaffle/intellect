@@ -265,8 +265,8 @@ def jit_metadata(arguments):
         compilers[name] = {'path': str(path), 'version': (result.stdout or result.stderr).splitlines()[:1],
                            **digest(path)}
     runtime = (ROOT / 'src/runtime/jit.cpp').read_text()
-    flags = re.search(r'std::vector<fs::path> args = \{(.*?)\};', runtime, re.S)
-    if not flags:
+    flags = re.search(r'std::vector<fs::path> args\s*(?:=\s*)?\{(.*?)\};', runtime, re.S)
+    if not flags or not re.fullmatch(r'\s*"-[^"\\]+"(?:\s*,\s*"-[^"\\]+")*\s*,?\s*', flags[1]):
         raise RuntimeError('JIT compiler flag layout changed; update benchmark capture')
     return {'backend': backend, 'compilers': compilers, 'flags': re.findall(r'"([^"]+)"', flags[1])}
 

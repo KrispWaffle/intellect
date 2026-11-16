@@ -179,6 +179,12 @@ class CapturePresetTests(unittest.TestCase):
         with self.assertRaisesRegex(RuntimeError, "NVRTC option layout changed"):
             options(runtime.replace('"--std=c++11"', 'dynamic_flag.c_str()'), 86)
 
+    def test_jit_metadata_covers_the_current_runtime_flags(self):
+        jit = report.checks._capture.jit_metadata(["--backend", "c", "--cc", sys.executable])
+        self.assertEqual(jit["flags"], ["-std=c11", "-O2", "-fno-fast-math", "-ffp-contract=off",
+                                        "-fno-math-errno"])
+        self.assertEqual(list(jit["compilers"]), ["--cc"])
+
     def test_cuda_gate_accepts_cmake_true_values_and_rejects_disabled_builds(self):
         capture_tool = report.checks._capture
         with tempfile.TemporaryDirectory() as scratch:
