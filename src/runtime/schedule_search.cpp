@@ -263,7 +263,7 @@ private:
   decltype(source_capture::on_run) run;
   decltype(source_capture::on_unsupported) unsupported;
   decltype(source_capture::on_profile) profile;
-  viz::Mute trace;
+  viz::Trials trials;
 };
 
 bool same_value(float a, float b) {
@@ -492,8 +492,8 @@ struct Bench::Impl {
   CompileOptions options;
   std::function<bool()> expired;
   std::chrono::milliseconds compile_timeout;
-  Bind bind;
-  std::shared_ptr<void> values;
+  HoldInputs hold_inputs;
+  std::shared_ptr<void> held_inputs;
   bool cuda = false;
   bool prepared = false;
   std::vector<std::pair<std::string, std::optional<Kernel>>> trials;
@@ -527,8 +527,8 @@ struct Bench::Impl {
   }
 
   void prepare() {
-    if (bind) {
-      values = bind();
+    if (hold_inputs) {
+      held_inputs = hold_inputs();
       bind_plan_inputs(requested);
     }
     const auto key = encode(requested.plan);
@@ -603,7 +603,7 @@ struct Bench::Impl {
 };
 
 Bench::Bench(GeneratedKernel requested, CompileOptions options, std::function<bool()> expired,
-             std::chrono::milliseconds compile_timeout, Bind bind)
+             std::chrono::milliseconds compile_timeout, HoldInputs hold_inputs)
     : impl(std::make_unique<Impl>()) {
   GenerateOptions generate;
   generate.backend = requested.backend;
@@ -618,7 +618,7 @@ Bench::Bench(GeneratedKernel requested, CompileOptions options, std::function<bo
   impl->options = std::move(options);
   impl->expired = std::move(expired);
   impl->compile_timeout = compile_timeout;
-  impl->bind = std::move(bind);
+  impl->hold_inputs = std::move(hold_inputs);
 }
 Bench::~Bench() = default;
 size_t Bench::measured() const { return impl->measured; }
@@ -686,15 +686,15 @@ std::vector<std::optional<double>> Bench::time(const std::vector<KernelPlan> &pl
   return times;
 }
 
-std::optional<bool> Bench::check(const KernelPlan &plan) {
+Bench::Verdict Bench::check(const KernelPlan &plan) {
   auto &p = *impl;
   if (p.expired())
-    return std::nullopt;
+    return Verdict::Expired;
   if (!p.prepared)
     p.prepare();
   if (p.expired())
-    return std::nullopt;
-  return p.compile(plan, render).has_value();
+    return Verdict::Expired;
+  return p.compile(plan, render) ? Verdict::Accepted : Verdict::Rejected;
 }
 
 std::optional<Bench::Confirmation> Bench::confirm(const KernelPlan &requested,
@@ -714,7 +714,7 @@ std::optional<Bench::Confirmation> Bench::confirm(const KernelPlan &requested,
 
 namespace schedule_search_detail {
 static ScheduleSearch search_kernel(GeneratedKernel requested, const CompileOptions &given,
-                                    const ScheduleSearchOptions &search, Bind bind) {
+                                    const ScheduleSearchOptions &search, HoldInputs hold_inputs) {
   validate(search);
   if (given.graph)
     reject("options.graph applies only when compiling an expression");
@@ -740,7 +740,7 @@ static ScheduleSearch search_kernel(GeneratedKernel requested, const CompileOpti
   const std::uint64_t traced = viz::search_begin(requested.viz_id);
   QuietCapture quiet;
   const auto expired = expiry(search);
-  Bench bench(requested, options, expired, search.compile_timeout, std::move(bind));
+  Bench bench(requested, options, expired, search.compile_timeout, std::move(hold_inputs));
   const auto selected = [&](const KernelPlan &plan) {
     if (same_schedules(plan, requested.plan))
       return requested;
@@ -857,11 +857,34 @@ CompileSearchTally compile_search_tally() {
 }
 
 namespace schedule_search_detail {
+static bool checked_once(const GeneratedKernel &kernel, const KernelPlan &plan,
+                         const CompileOptions &trial, const ScheduleSearchOptions &search) {
+  using Verdict = Bench::Verdict;
+  const auto key = search.cache_directory.empty()
+                       ? std::nullopt
+                       : cache_key(kernel, *trial.device, trial);
+  const auto record_key =
+      key ? std::optional(sha256::text(*key + encode(plan))) : std::nullopt;
+  if (record_key)
+    if (const auto record = module_cache::load(search.cache_directory, *record_key)) {
+      if (*record == check_accepted)
+        return true;
+      if (*record == check_rejected)
+        return false;
+    }
+  QuietCapture quiet;
+  Bench bench(kernel, trial, expiry(search), search.compile_timeout);
+  const Verdict verdict = bench.check(plan);
+  if (verdict != Verdict::Expired && record_key)
+    module_cache::store_bytes(search.cache_directory, *record_key,
+                              verdict == Verdict::Accepted ? check_accepted : check_rejected);
+  return verdict == Verdict::Accepted;
+}
+
 // A kernel of several stages is searched a stage at a time, as a program's
 // stages are: a whole-kernel trial would recompile and time every stage for
 // one stage's move, and a microsecond stage's gain would vanish in the time
-// of the rest. The stages' selections are then checked together against the
-// requested kernel, once: the schedule cache keeps the verdict.
+// of the rest.
 GeneratedKernel search_stages(GeneratedKernel kernel, program_detail::ProgramPlan &stages,
                               CompileOptions trial, const ScheduleSearchOptions &search,
                               const GenerateOptions &generate) {
@@ -881,29 +904,7 @@ GeneratedKernel search_stages(GeneratedKernel kernel, program_detail::ProgramPla
     } catch (const std::invalid_argument &) {
     }
   }
-  if (same_schedules(plan, kernel.plan))
-    return kernel;
-  const auto key = search.cache_directory.empty()
-                       ? std::nullopt
-                       : cache_key(kernel, *trial.device, trial);
-  const auto checked = key ? std::optional(sha256::text(*key + encode(plan))) : std::nullopt;
-  std::optional<bool> accepted;
-  if (checked)
-    if (const auto record = module_cache::load(search.cache_directory, *checked)) {
-      if (*record == check_accepted)
-        accepted = true;
-      else if (*record == check_rejected)
-        accepted = false;
-    }
-  if (!accepted) {
-    QuietCapture quiet;
-    Bench bench(kernel, trial, expiry(search), search.compile_timeout);
-    accepted = bench.check(plan);
-    if (accepted && checked)
-      module_cache::store_bytes(search.cache_directory, *checked,
-                                *accepted ? check_accepted : check_rejected);
-  }
-  if (!accepted.value_or(false))
+  if (same_schedules(plan, kernel.plan) || !checked_once(kernel, plan, trial, search))
     return kernel;
   GeneratedKernel selected = kernel_detail::render_plan(std::move(plan), generate);
   selected.viz_id = kernel.viz_id;
@@ -989,8 +990,6 @@ void search_program(program_detail::ProgramPlan &plan, CompileOptions &options,
     return held[id];
   };
   QuietCapture quiet;
-  // Earlier stages run only when a trial of this one compiles, so a cache hit,
-  // a stage without moves and a budget of 0 run nothing.
   for (auto &stage : plan.stages) {
     ScheduleSearch found = search_kernel(stage.kernel, trial, search, [&] {
       return std::make_shared<Bound>(stage, plan, value);

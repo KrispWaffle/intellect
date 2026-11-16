@@ -407,8 +407,6 @@ void staged_expression(const JitOptions &cc, const fs::path &work) {
   set_compile_search(std::nullopt);
 }
 
-// The kernel the search selects keeps the trace of the kernel generate() gave,
-// a program's searched stages have a search each, and no trial is traced.
 void traced(const JitOptions &cc, const fs::path &work) {
   nn::manual_seed(23);
   auto a = uniform({128, 128}), b = uniform({128, 128}), bias = uniform({128});

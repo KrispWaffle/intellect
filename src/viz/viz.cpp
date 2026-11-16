@@ -1178,8 +1178,7 @@ std::string relay_setting() {
 struct State {
   std::atomic<bool> on{false};
   std::atomic<std::uint64_t> next_kernel{1};
-  // Ids from reserve_kernel_id() that no record has taken yet.
-  std::unordered_set<std::uint64_t> reserved;
+  std::unordered_set<std::uint64_t> unclaimed_ids;
   const std::chrono::steady_clock::time_point epoch =
       std::chrono::steady_clock::now();
   std::mutex mutex;
@@ -2092,8 +2091,8 @@ bool recording() { return state().on.load(std::memory_order_relaxed); }
 
 bool enabled() { return !muted && recording(); }
 
-Mute::Mute() { ++muted; }
-Mute::~Mute() { --muted; }
+Trials::Trials() { ++muted; }
+Trials::~Trials() { --muted; }
 
 std::uint64_t reserve_kernel_id() {
   if (!enabled())
@@ -2101,7 +2100,7 @@ std::uint64_t reserve_kernel_id() {
   State &s = state();
   const std::uint64_t id = s.next_kernel++;
   std::lock_guard lock(s.mutex);
-  s.reserved.insert(id);
+  s.unclaimed_ids.insert(id);
   return id;
 }
 
@@ -2371,15 +2370,15 @@ template <class F> static void guarded(std::unique_ptr<KernelRecord> &r, F f) {
 }
 
 static std::unique_ptr<KernelRecord> new_record(const GenerateOptions &options,
-                                                std::string name, std::uint64_t reserved = 0) {
+                                                std::string name, std::uint64_t reserved_id = 0) {
   auto record = std::make_unique<KernelRecord>();
   State &s = state();
   bool adopted = false;
-  if (reserved) {
+  if (reserved_id) {
     std::lock_guard lock(s.mutex);
-    adopted = s.reserved.erase(reserved) != 0;
+    adopted = s.unclaimed_ids.erase(reserved_id) != 0;
   }
-  record->id = adopted ? reserved : s.next_kernel++;
+  record->id = adopted ? reserved_id : s.next_kernel++;
   record->start_us = now_us();
   record->name = std::move(name);
   record->scope = scope_path();

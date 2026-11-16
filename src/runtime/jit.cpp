@@ -582,8 +582,6 @@ static constexpr std::string_view host_architecture =
     "unknown";
 #endif
 
-// The key cannot see a file these directives read. Only whole words count, so a
-// kernel named embedding_lookup is still cached.
 static bool reads_other_files(std::string_view text) {
   auto word_char = [](char c) { return std::isalnum(static_cast<unsigned char>(c)) || c == '_'; };
   for (size_t at = 0; at < text.size();) {

@@ -54,10 +54,7 @@ bool overlaps(Storage a, Storage b) {
   return x <= y ? y - x < a.bytes : x - y < b.bytes;
 }
 
-// An index of a storage that overlaps another one in list, in O(n log n):
-// after sorting by address, a storage that overlaps any later one overlaps
-// the next nonempty one.
-std::optional<size_t> overlapping(const std::vector<Storage> &list) {
+std::optional<size_t> overlapping_index(const std::vector<Storage> &list) {
   std::vector<size_t> order;
   for (size_t i = 0; i < list.size(); ++i)
     if (list[i].bytes)
@@ -82,7 +79,7 @@ struct Program {
   std::vector<std::optional<size_t>> inputs;
   std::vector<ValueId> writes;
   std::vector<ValueId> state;
-  std::vector<bool> is_state; // by ValueId
+  std::vector<bool> is_state;
   bool uploaded = false;
   std::uint64_t first_id = 0, last_id = 0;
 };
@@ -347,7 +344,7 @@ struct CompiledFunction::Impl {
                ", expected " + shape_to_str(shape));
       result.push_back(storage(t, "write_back tensor", j));
     }
-    if (const auto j = overlapping(result))
+    if (const auto j = overlapping_index(result))
       reject("write_back tensor " + std::to_string(*j) + " overlaps another write_back tensor");
     return result;
   }

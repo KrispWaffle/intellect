@@ -46,21 +46,16 @@ private:
   double pass_start_us = 0;
 };
 
-// A stage whose kernel's viz_id came from reserve_kernel_id() keeps it.
 std::uint64_t program(program_detail::ProgramPlan &plan, const GenerateOptions &options);
 
-// An id for a kernel recorded later, so that a schedule search can name it
-// first. 0 when tracing is off.
 std::uint64_t reserve_kernel_id();
 
-// While one lives, this thread records nothing in the trace except schedule
-// searches. A search runs its trials under one.
-class Mute {
+class Trials {
 public:
-  Mute();
-  ~Mute();
-  Mute(const Mute &) = delete;
-  Mute &operator=(const Mute &) = delete;
+  Trials();
+  ~Trials();
+  Trials(const Trials &) = delete;
+  Trials &operator=(const Trials &) = delete;
 };
 
 void compiled(const GeneratedKernel &kernel, std::uint64_t id, std::string_view source);
