@@ -1,10 +1,12 @@
 #include "cli/source_runner.hpp"
 #include "support/cache_directory.hpp"
+#include "support/private_directory.hpp"
 #include "support/sha256.hpp"
 #include "support/json.hpp"
 #include "cli/list.hpp"
 #include "cli/object.hpp"
 #include "cli/process.hpp"
+#include "cli/report.hpp"
 #include <algorithm>
 #include <cctype>
 #include <chrono>
@@ -32,8 +34,6 @@ constexpr const char *uninherited_variables[]{"INTELLECT_CAPTURE_MODE", "INTELLE
                                       "INTELLECT_CAPTURE_WARMUPS", "INTELLECT_CAPTURE_SAMPLES",
                                       "INTELLECT_CAPTURE_KERNEL", "INTELLECT_CAPTURE_FORMAT",
                                       "INTELLECT_CAPTURE_TRACE", "INTELLECT_EXPORT_DIR"};
-
-struct Interrupted {};
 
 std::string read_file(const fs::path &path) {
   std::ifstream in(path, std::ios::binary);
@@ -77,10 +77,7 @@ struct ScratchDirectory {
   fs::path path;
   explicit ScratchDirectory(const fs::path &parent, std::string_view prefix) {
     fs::create_directories(parent);
-    for (;;) {
-      path = parent / (std::string(prefix) + random_hex(8));
-      if (fs::create_directory(path)) return;
-    }
+    path = make_private_directory(parent, prefix);
   }
   ScratchDirectory(const ScratchDirectory &) = delete;
   ScratchDirectory &operator=(const ScratchDirectory &) = delete;
@@ -197,7 +194,7 @@ std::string utf16_file(const fs::path &path) {
   std::wstring text;
   for (size_t i = 0; i + 1 < bytes.size(); i += 2)
     text += static_cast<wchar_t>(static_cast<unsigned char>(bytes[i]) | static_cast<unsigned char>(bytes[i + 1]) << 8);
-  return fs::path(text).string();
+  return process::narrow(text);
 }
 #endif
 
@@ -221,7 +218,7 @@ void add_msvc_environment(const Manifest &m, Environment &env, const fs::path &s
                            process::Output::File, log, &env};
   request.cmd_tail = true;
   const auto result = cli_process::run(request);
-  if (result.interrupted) throw Interrupted{};
+  if (result.signal) throw cli_process::Interrupted{result.signal};
   if (result.status) throw std::runtime_error("cannot prepare the MSVC environment with " + m.vcvarsall);
   std::istringstream lines(utf16_file(log));
   for (std::string line; std::getline(lines, line);) {
@@ -238,7 +235,7 @@ void check_identity(const Manifest &m, const fs::path &cxx, const Environment &e
   const auto log = scratch / "identity.txt";
   const auto result = cli_process::run(
       {{cxx.string(), m.compiler_id == "MSVC" ? "/Bv" : "--version"}, process::Output::File, log, &env});
-  if (result.interrupted) throw Interrupted{};
+  if (result.signal) throw cli_process::Interrupted{result.signal};
   const auto identity = read_file(log);
   // CMake versions can carry a fourth component, such as AppleClang's build
   // number, that the compiler does not print.
@@ -514,7 +511,7 @@ struct Toolchain {
     if (verbose) std::cerr << "intellect: " << step << ' ' << process::quote_command(args) << std::endl;
     const auto log = scratch / (step + ".log");
     const auto result = cli_process::run({args, process::Output::File, log, &env});
-    if (result.interrupted) throw Interrupted{};
+    if (result.signal) throw cli_process::Interrupted{result.signal};
     if (result.status) {
       std::cerr << read_file(log);
       throw std::runtime_error("compiler failed with exit " + std::to_string(result.status));
@@ -702,8 +699,7 @@ int capture_program(const fs::path &executable, std::string_view command,
     }
     values[option] = value;
   }
-  const bool table = command != "emit" && (values["--format"] == "table" ||
-                                           (values["--format"] == "auto" && cli_process::stdout_is_terminal()));
+  const bool table = command != "emit" && cli_report::table_output(values["--format"]);
   ScratchDirectory directory(fs::temp_directory_path(), "intellect-capture-");
   const auto report = directory.path / "report";
   const auto failure = directory.path / "report.error";
@@ -871,13 +867,8 @@ int run(const Settings &settings, std::string_view command, const fs::path &file
   const auto source = source_path(file);
   const auto manifest = load_manifest(config_path(settings));
   const auto env = execution_environment(manifest);
-  Built built;
-  try {
-    built = build(source, manifest, cache_path(settings), env, settings.verbose);
-  } catch (const Interrupted &) {
-    std::cerr << "intellect: interrupted" << std::endl;
-    return 130;
-  }
+  cli_process::SignalScope signals;
+  const auto built = build(source, manifest, cache_path(settings), env, settings.verbose);
   if (built.kind == "program") {
     if (command != "run") return capture_program(built.executable, command, program_options, tail, env);
     if (!program_options.empty())
@@ -896,13 +887,8 @@ int export_program(const Settings &settings, const fs::path &file, const fs::pat
   const auto source = source_path(file);
   const auto manifest = load_manifest(config_path(settings));
   auto env = execution_environment(manifest);
-  Built built;
-  try {
-    built = build(source, manifest, cache_path(settings), env, settings.verbose);
-  } catch (const Interrupted &) {
-    std::cerr << "intellect: interrupted" << std::endl;
-    return 130;
-  }
+  cli_process::SignalScope signals;
+  const auto built = build(source, manifest, cache_path(settings), env, settings.verbose);
   if (built.kind != "program") throw UsageError("export needs a program with main()");
   const auto destination = fs::absolute(output).lexically_normal();
   if (fs::exists(destination) && !fs::is_directory(destination))
@@ -1039,7 +1025,7 @@ int list_cache(const Settings &settings, std::string_view format) {
     rows.push_back({name, "unknown", "unknown", "unknown", "unknown", "[]", "invalid", reason,
                     fs::file_size(root / name, error)});
   }
-  if (format == "table" || (format == "auto" && cli_process::stdout_is_terminal())) {
+  if (cli_report::table_output(format)) {
     print_cache_table(root, rows);
     return 0;
   }

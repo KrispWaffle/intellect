@@ -23,8 +23,8 @@ intellect run matmul
 
 `intellect TARGET` is shorthand for `intellect run TARGET`. A target is a
 `.cpp`, `.cc`, or `.cxx` file, or one of the built-in kernels `neuron`,
-`mul-add`, `matmul`, `reduction`, and `broadcast`. The CLI checks for files
-before commands. Run an example from its source file.
+`mul-add`, `matmul`, `reduction`, and `broadcast`. Run an example from its
+source file.
 
 Put CLI options before the target, either before or after the command. Arguments
 after a program target pass to it unchanged. For programs, `--` passes through
@@ -75,8 +75,8 @@ intellect list trace capture.json --format csv
 
 Options may precede or follow the subject. `--format auto|table|csv` works for
 every subject. `auto` selects tables in a terminal and CSV when piped. Put `--`
-before a trace filename beginning with a dash. `--config FILE` and
-`--cache-dir DIR` apply only to `list cache`.
+before a trace filename beginning with a dash. `--cache-dir DIR` applies only
+to `list cache`.
 
 Cache inspection reads existing artifacts without creating or deleting them.
 The terminal view groups entries by source file, with shortened IDs, readable
@@ -417,8 +417,9 @@ then hashes them again after compiling. If any changed in between, the build
 fails with an error to rerun it rather than caching a mixed result. Published
 executables are immutable, so concurrent invocations never overwrite a running
 program. Ctrl+C during compilation stops the compiler, removes its work, and
-exits with status 130. A build cut short some other way leaves a `compile-*`
-directory that a later build removes once it is an hour old.
+exits with status 130; SIGTERM and SIGHUP do the same and exit with 143 and
+129. A build cut short some other way leaves a `compile-*` directory that a
+later build removes once it is an hour old.
 
 Each new build of a file replaces the earlier builds of that file made with the
 same manifest. Once the cache exceeds `INTELLECT_CACHE_MAX_MB` (default 2048;

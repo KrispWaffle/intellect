@@ -3,6 +3,7 @@
 #include "compiler/graph.hpp"
 #include "runtime/program.hpp"
 #include "runtime/capture_hooks.hpp"
+#include "support/memory.hpp"
 #include "viz/trace.hpp"
 #include "viz/viz.hpp"
 #include <algorithm>
@@ -1257,11 +1258,7 @@ void check_storage(const Tensor &array, const std::vector<int> &shape) {
 }
 
 bool detail::overlaps(std::span<const float> a, std::span<const float> b) {
-  if (a.empty() || b.empty())
-    return false;
-  const auto x = reinterpret_cast<std::uintptr_t>(a.data());
-  const auto y = reinterpret_cast<std::uintptr_t>(b.data());
-  return x <= y ? y - x < a.size_bytes() : x - y < b.size_bytes();
+  return bytes_overlap(a.data(), a.size_bytes(), b.data(), b.size_bytes());
 }
 
 struct TrainStep::Impl {

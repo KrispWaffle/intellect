@@ -2,6 +2,7 @@
 #include "runtime/capture_hooks.hpp"
 #include "runtime/program.hpp"
 #include "runtime/schedule_search_internal.hpp"
+#include "support/memory.hpp"
 #include "viz/trace.hpp"
 #include <algorithm>
 #include <cstdint>
@@ -46,13 +47,7 @@ Storage storage(const Tensor &t, std::string_view kind, std::optional<size_t> in
   return {values.data(), values.size_bytes()};
 }
 
-bool overlaps(Storage a, Storage b) {
-  if (!a.bytes || !b.bytes)
-    return false;
-  auto x = reinterpret_cast<std::uintptr_t>(a.data);
-  auto y = reinterpret_cast<std::uintptr_t>(b.data);
-  return x <= y ? y - x < a.bytes : x - y < b.bytes;
-}
+bool overlaps(Storage a, Storage b) { return bytes_overlap(a.data, a.bytes, b.data, b.bytes); }
 
 std::optional<size_t> overlapping_index(const std::vector<Storage> &list) {
   std::vector<size_t> order;

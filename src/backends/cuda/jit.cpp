@@ -8,6 +8,7 @@
 #include "backends/cuda/tune_test.hpp"
 #include "backends/cuda/render.hpp"
 #include "runtime/module_cache.hpp"
+#include "support/memory.hpp"
 #include <algorithm>
 #include <array>
 #include <chrono>
@@ -128,11 +129,6 @@ const BufferBinding &input_binding(const std::vector<BufferBinding> &bindings, s
   if (i >= bindings.size() || bindings[i].role != BufferRole::Input)
     reject("argument is not an input binding");
   return bindings[i];
-}
-bool overlaps(const void *a, size_t an, const void *b, size_t bn) {
-  if (!an || !bn) return false;
-  auto x = reinterpret_cast<uintptr_t>(a), y = reinterpret_cast<uintptr_t>(b);
-  return x <= y ? y - x < an : x - y < bn;
 }
 #if INTELLECT_ENABLE_CUDA
 using Clock = std::chrono::steady_clock;
@@ -1141,7 +1137,7 @@ void CudaJitKernel::run_into_impl(std::span<float> output, size_t repetitions) c
   std::vector<const float *> inputs(p.bindings.size());
   for (size_t i = 0; i < inputs.size(); ++i) if (p.bindings[i].role == BufferRole::Input) {
     inputs[i] = p.input_data(i);
-    if (overlaps(inputs[i], p.bindings[i].byte_size, output.data(), out.byte_size)) reject("output overlaps input");
+    if (bytes_overlap(inputs[i], p.bindings[i].byte_size, output.data(), out.byte_size)) reject("output overlaps input");
   }
 #if INTELLECT_ENABLE_CUDA
   p.reset_times();

@@ -1,6 +1,7 @@
 #include "backends/webgpu/device.hpp"
 #include "backends/webgpu/dawn.hpp"
 #include "support/json.hpp"
+#include "support/process.hpp"
 #include <cstdint>
 #include <cstdlib>
 #include <cstring>
@@ -39,21 +40,6 @@ struct Loaded {
   WGPUInstance instance = nullptr;
 };
 
-#ifdef _WIN32
-std::wstring widen(const std::string &utf8) {
-  int n = MultiByteToWideChar(CP_UTF8, 0, utf8.c_str(), -1, nullptr, 0);
-  std::wstring wide(n > 0 ? n - 1 : 0, L'\0');
-  if (n > 1) MultiByteToWideChar(CP_UTF8, 0, utf8.c_str(), -1, wide.data(), n);
-  return wide;
-}
-std::string narrow(const std::wstring &wide) {
-  int n = WideCharToMultiByte(CP_UTF8, 0, wide.c_str(), -1, nullptr, 0, nullptr, nullptr);
-  std::string utf8(n > 0 ? n - 1 : 0, '\0');
-  if (n > 1) WideCharToMultiByte(CP_UTF8, 0, wide.c_str(), -1, utf8.data(), n, nullptr, nullptr);
-  return utf8;
-}
-#endif
-
 // scripts/fetch_dawn.py writes dawn-release.json beside the library. A
 // library from another release can lay out structs such as WGPULimits
 // differently, so it is refused before any call writes one.
@@ -83,7 +69,7 @@ Loaded load() {
   const std::string request = configured && *configured ? configured : library_name;
   library.path = request;
 #ifdef _WIN32
-  HMODULE handle = LoadLibraryExW(widen(request).c_str(), nullptr, 0);
+  HMODULE handle = LoadLibraryExW(process::widen(request).c_str(), nullptr, 0);
   if (!handle) {
     library.error = "cannot load " + request + " (Windows error " +
                     std::to_string(GetLastError()) + ")";
@@ -91,7 +77,7 @@ Loaded load() {
   }
   std::wstring path(32768, L'\0');
   path.resize(GetModuleFileNameW(handle, path.data(), static_cast<DWORD>(path.size())));
-  library.path = narrow(path);
+  library.path = process::narrow(path);
   auto symbol = [&](const char *name) {
     return reinterpret_cast<void *>(GetProcAddress(handle, name));
   };

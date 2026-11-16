@@ -7,6 +7,8 @@
 #include "render/codegen.hpp"
 #include "render/cstyle.hpp"
 #include "support/cache_directory.hpp"
+#include "support/memory.hpp"
+#include "support/private_directory.hpp"
 #include "support/process.hpp"
 #include "support/sha256.hpp"
 #include <algorithm>
@@ -199,15 +201,6 @@ static void validate_kernel(const GeneratedKernel &k) {
   }
 }
 
-static bool overlaps(const void *a, size_t a_bytes, const void *b,
-                     size_t b_bytes) {
-  if (!a_bytes || !b_bytes)
-    return false;
-  auto x = reinterpret_cast<std::uintptr_t>(a);
-  auto y = reinterpret_cast<std::uintptr_t>(b);
-  return x <= y ? y - x < a_bytes : x - y < b_bytes;
-}
-
 fs::path jit_detail::compiler_path(const JitOptions &options, genType backend) {
   if (!options.compiler.empty()) {
     const fs::path &c = options.compiler;
@@ -283,29 +276,7 @@ public:
 #ifndef _WIN32
     check_root(root);
 #endif
-    for (int attempt = 0; attempt < 64; attempt++) {
-      fs::path candidate = root / ("jit-" + jit_detail::random_hex());
-#ifdef _WIN32
-      std::error_code ec;
-      if (fs::create_directory(candidate, ec)) {
-        path = candidate;
-        return;
-      }
-      if (ec && !fs::exists(candidate))
-        throw fs::filesystem_error("jit: cannot create work directory",
-                                   candidate, ec);
-#else
-      if (mkdir(candidate.c_str(), 0700) == 0) {
-        path = candidate;
-        return;
-      }
-      if (errno != EEXIST)
-        throw std::system_error(errno, std::generic_category(),
-                                "jit: cannot create work directory '" + candidate.string() + "'");
-#endif
-    }
-    fail("could not create a unique work directory below '" + root.string() +
-         "'");
+    path = make_private_directory(root, "jit-");
   }
 
   void remove() noexcept {
@@ -940,7 +911,7 @@ void JitKernel::run_into(std::span<float> output) const {
     if (b.role != BufferRole::Input)
       continue;
     const float *data = k.input_data(i);
-    if (overlaps(data, b.byte_size, output.data(), out.byte_size))
+    if (bytes_overlap(data, b.byte_size, output.data(), out.byte_size))
       reject("output span overlaps " + binding_name(b));
     args[i] = b.numel ? const_cast<float *>(data) : nullptr;
   }

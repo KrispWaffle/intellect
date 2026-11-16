@@ -7,6 +7,7 @@ import os
 import re
 from pathlib import Path
 import subprocess
+import sys
 import tempfile
 import threading
 import urllib.request
@@ -57,11 +58,15 @@ def main():
                 shown = shown.relative_to(root.resolve())
             return f"{shown.as_posix()}:{lines[0]}"
 
+        viz_temp = root / "viz temp"
+        viz_temp.mkdir()
+        temporary = {"TMPDIR": str(viz_temp), "TMP": str(viz_temp), "TEMP": str(viz_temp)}
+
         def served(*tail):
             """Runs a --viz command until its viewer is up; returns its page and output."""
             process = subprocess.Popen(
                 [args.cli, "--config", args.config, "--cache-dir", cache, *map(str, tail), "--viz"],
-                cwd=root, env={**environment, "VIZ_PATH": "", "VIZ_PORT": "0", "VIZ_BROWSER": "0"},
+                cwd=root, env={**environment, **temporary, "VIZ_PATH": "", "VIZ_PORT": "0", "VIZ_BROWSER": "0"},
                 stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
             try:
                 announced = []
@@ -81,7 +86,7 @@ def main():
             finally:
                 process.kill()
                 stdout, _ = process.communicate()
-            return page, trace, stdout, process.pid
+            return page, trace, stdout
 
         def native_calls(result, count):
             assert result.stderr.splitlines().count("first call") + result.stderr.splitlines().count("second call") == count, result.stderr
@@ -97,6 +102,9 @@ def main():
                      "INTELLECT_CAPTURE_KERNEL": "bad", "INTELLECT_CAPTURE_SAMPLES": "bad"}
         assert run("run", "--compiler", args.cc, "reduction", env=inherited).stdout.strip() == "6 15"
         assert not inherited_report.exists() and not inherited_report.with_suffix(".error").exists()
+        run("run", "--viz", "--compiler", args.cc, "reduction")
+        assert json.loads(trace_path.read_text())["kernels"][0]["compiled_sources"] == [""], "a built-in kernel has no source"
+        trace_path.unlink()
         for tail in (("doctor", "unexpected"), ("doctor", "--viz"), ("doctor", "--verbose"), ("doctor", "--samples", "1")):
             run(*tail, code=2)
         assert "cannot load generated config" in source("doctor", "--config", root / "missing.toml", code=1).stdout
@@ -188,11 +196,15 @@ def main():
         for measured, reported in zip(trace["profile"], traced):
             if measured["calls"]:
                 assert abs(measured["total"] / 1000 - float(reported["total_ms"])) < 1e-5, (measured, reported)
-        page, trace, stdout, pid = served("profile", program)
+        page, trace, stdout = served("profile", program)
         assert '"profile":[{' in page, page[-2000:]
         assert [str(r["id"]) for r in trace["profile"]] == [r["kernel_id"] for r in csv.DictReader(io.StringIO(stdout))], stdout
-        assert not (Path(tempfile.gettempdir()) / f"intellect-viz-{pid}.json").exists()
-        page, trace, stdout, _ = served("inspect", program)
+        assert not list(viz_temp.glob("intellect-viz-*")), "the viewer serves after removing its trace directory"
+        broken = root / "broken.cpp"
+        broken.write_text("int main() { return undefined_symbol; }\n")
+        source("profile", broken, "--viz", code=1, env={**temporary, "VIZ_PATH": ""})
+        assert not list(viz_temp.glob("intellect-viz-*")), "a failed --viz command removes its trace directory"
+        page, trace, stdout = served("inspect", program)
         assert "profile" not in trace and len(list(csv.DictReader(io.StringIO(stdout)))) == 4, stdout
         assert {s for kernel in trace["kernels"] for s in kernel["compiled_sources"]} == set(sites.values()), trace
         saved = root / "must remain.c"
@@ -383,6 +395,22 @@ int main() {
         for warmups in ("0", "1"):
             rejected = source("bench", "--warmups", warmups, "--samples", "1", signed_zero, code=1)
             assert not rejected.stdout and "benchmark output changed between calls" in rejected.stderr, rejected
+        if os.name != "nt":
+            # This compiler builds a kernel that writes nothing after its first call.
+            lazy = root / "lazy compiler.py"
+            lazy.write_text(f"#!{sys.executable}\n" + """import os, sys
+for arg in sys.argv[1:]:
+    if os.path.basename(arg) == "kernel.c":
+        with open(arg) as f:
+            text = f.read()
+        body = text.index("{") + 1
+        with open(arg, "w") as f:
+            f.write(text[:body] + " static int calls; if (calls++) return;" + text[body:])
+""" + f"os.execvp({args.cc!r}, [{args.cc!r}, *sys.argv[1:]])\n")
+            lazy.chmod(0o755)
+            for warmups in ("0", "1"):
+                rejected = run("bench", "--compiler", lazy, "--warmups", warmups, "--samples", "1", "neuron", code=1)
+                assert not rejected.stdout and "benchmark output changed between calls" in rejected.stderr, rejected
     print("CLI tools checks passed")
 
 

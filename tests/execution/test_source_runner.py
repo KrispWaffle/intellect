@@ -136,6 +136,12 @@ def main():
             assert any(step["kind"] == "code" for step in trace["kernels"][0]["steps"])
             assert result.stderr.count("viz: wrote") == 1, result.stderr
             trace_path.unlink()
+        if os.name != "nt":
+            words = ["it's", "a b", "$HOME", ";"]
+            run(program, "--viz", *words, output="11 22 33")
+            command = json.loads(trace_path.read_text())["run"]["command"]
+            assert shlex.split(command) == ["intellect", *prefix[1:], str(program), "--viz", *words], command
+            trace_path.unlink()
         run(program, "--no-viz", env={"VIZ": "1"}, output="11 22 33")
         assert not trace_path.exists()
         emitted = run("emit", program, "--viz", output="void kernel(", error="11 22 33")
@@ -364,13 +370,10 @@ int main(int argc, char **argv) {
             retargeting_a_header_symlink_rebuilds()
         concurrent_first_builds_each_run_their_own_program()
 
-        glibc = (os.confstr("CS_GNU_LIBC_VERSION")
-                 if "CS_GNU_LIBC_VERSION" in getattr(os, "confstr_names", {}) else None)
-
         def compilers_get_only_standard_streams_and_programs_keep_ours():
             read_end, write_end = os.pipe()
             probe = root / "descriptor probe.sh"
-            probe.write_text(f"#!/bin/sh\nif [ -e /proc/self/fd/{write_end} ]; then echo inherited descriptor >&2; "
+            probe.write_text(f"#!/bin/sh\nif [ -e /dev/fd/{write_end} ]; then echo inherited descriptor >&2; "
                              f'exit 1; fi\nexec {shlex.quote(manifest["cxx"])} "$@"\n')
             probe.chmod(0o755)
             holder = root / "holds_descriptor.cpp"
@@ -382,7 +385,7 @@ int main(int argc, char **argv) {
             os.close(write_end)
             assert result.returncode == 0 and "cache miss" in result.stderr, result
 
-        if glibc and tuple(map(int, glibc.split()[1].split(".")[:2])) >= (2, 34):
+        if os.name != "nt":
             compilers_get_only_standard_streams_and_programs_keep_ours()
         if os.name == "nt":
             # cmd.exe would parse a batch file's command line again, so an
@@ -440,6 +443,56 @@ int main(int argc, char **argv) {
             print(f"skipped Ctrl+Break delivery: {error}")
             worker.kill()
             worker.communicate()
+
+        if os.name != "nt":
+            # A signal between compiler steps, here while the CLI hashes a
+            # header that is a FIFO, stops the build as one during a step does.
+            fifo = root / "fifo.hpp"
+            between = root / "between.cpp"
+            for number in (signal.SIGINT, signal.SIGTERM):
+                os.mkfifo(fifo)
+                between.write_text(f'#include "fifo.hpp"\nint main() {{ return 0; }} // {number}\n')
+                worker = subprocess.Popen([*prefix, str(between)], cwd=root, env=environment,
+                                          stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
+                                          start_new_session=True)
+
+                def writer(alone):
+                    """Opens the FIFO once it has a reader and, if alone, the CLI has no child."""
+                    deadline = time.monotonic() + 120
+                    while True:
+                        assert worker.poll() is None and time.monotonic() < deadline, worker.communicate()
+                        if not alone or subprocess.run(["pgrep", "-P", str(worker.pid)],
+                                                       capture_output=True).returncode == 1:
+                            try:
+                                return os.open(fifo, os.O_WRONLY | os.O_NONBLOCK)
+                            except OSError:
+                                pass
+                        time.sleep(0.02)
+                os.close(writer(alone=False))  # the compiler's scan reads an empty header
+                held = writer(alone=True)
+                worker.send_signal(number)
+                os.close(held)
+                stdout, stderr = worker.communicate(timeout=60)
+                fifo.unlink()
+                assert worker.returncode == 128 + number and "interrupted" in stderr, (number, worker.returncode, stdout, stderr)
+                assert not list(cache.glob("compile-*")), "a build stopped between steps leaves no scratch directory"
+
+            stalled = root / "stalled compiler.sh"
+            stalled.write_text('#!/bin/sh\ntouch "$0.waiting"\nexec sleep 600\n')
+            stalled.chmod(0o755)
+            stalled_waiting = Path(f"{stalled}.waiting")
+            worker = subprocess.Popen([args.cli, "doctor", "--config", str(config_with("stalled.toml", stalled)),
+                                       "--cache-dir", str(cache)], cwd=root, stdout=subprocess.PIPE,
+                                      stderr=subprocess.PIPE, text=True, start_new_session=True,
+                                      env={**environment, "CUDA_VISIBLE_DEVICES": "-1",
+                                           "INTELLECT_DAWN": str(root / "no-dawn")})
+            deadline = time.monotonic() + 120
+            while not stalled_waiting.exists():
+                assert worker.poll() is None and time.monotonic() < deadline, worker.communicate()
+                time.sleep(0.05)
+            os.killpg(worker.pid, signal.SIGINT)
+            stdout, stderr = worker.communicate(timeout=60)
+            assert worker.returncode == 130 and "intellect: interrupted" in stderr, (worker.returncode, stdout, stderr)
 
         worker = start_gated(interrupted_source)
         if os.name == "nt":
