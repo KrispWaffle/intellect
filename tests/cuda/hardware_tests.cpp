@@ -814,7 +814,7 @@ static size_t force_tree(GeneratedKernel &generated, const StageSchedule &s, boo
   if (forced) render_test_plan(generated);
   return forced;
 }
-static constexpr size_t expected_laned_stages = 103;
+static constexpr size_t expected_laned_stages = 111;
 static size_t lanes_exact(bool reuse) {
   auto cases = numeric_cases();
   for (const auto &c : schedule_cases()) cases.push_back(c.numeric);
@@ -1855,7 +1855,7 @@ int main(int argc,char **argv) {
     tree_negative_controls();
     unwritten_output_control();
     check(reductions == 78, "forced reduction tiles on 78 strict stages: " + std::to_string(reductions));
-    check(trees == 1080, "forced tree reductions on 1080 stages: " + std::to_string(trees));
+    check(trees == 1110, "forced tree reductions on 1110 stages: " + std::to_string(trees));
     std::cout<<"CUDA hardware: "<<(schedule_only?0:cases.size())<<" corpus cases, "
              <<schedules.size()<<" schedule cases, "<<stricts.size()<<" strict cases, "<<runs
              <<" configurations, "<<reductions<<" forced reduction stages, "<<trees

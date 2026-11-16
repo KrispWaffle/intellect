@@ -165,7 +165,7 @@ static void numeric_corpus() {
   std::cerr << "webgpu numeric corpus: " << runs - failures << " of " << runs << " runs pass, "
             << documented << " of them documented differences, " << blocked << " with forced blocks\n";
   check(failures == 0, "every numeric case matches its host reference");
-  check(blocked == 102, "the corpus forces output blocks on the matmuls and reductions of 102 cases");
+  check(blocked == 107, "the corpus forces output blocks on the matmuls and reductions of 107 cases");
 }
 
 static void output_blocks() {
