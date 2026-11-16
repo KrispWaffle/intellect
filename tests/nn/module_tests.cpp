@@ -254,6 +254,32 @@ void file_rejections() {
   rejected(raw_file("array.safetensors", "[]", {}), "a header that is not an object");
   rejected(raw_file("fraction.safetensors", "{\"a\":" + info("F32", "[1.5]", 0, 4) + "}", {1}),
            "a fractional dimension");
+  const auto tensor_header = [](const std::string &dtype, const std::string &shape, const std::string &offsets) {
+    return "{\"t\":{\"dtype\":" + dtype + ",\"shape\":" + shape + ",\"data_offsets\":" + offsets + "}}";
+  };
+  const std::string word(4, 'a');
+  for (const auto &[what, header, data, reason] : std::vector<std::tuple<std::string, std::string, std::string, std::string>>{
+           {"a shape past INT_MAX elements", tensor_header("\"F32\"", "[65536,65536]", "[0,0]"), "", "exceeds INT_MAX"},
+           {"an empty shape past INT_MAX elements", tensor_header("\"F32\"", "[0,2147483647,2147483647]", "[0,0]"), "",
+            "exceeds INT_MAX"},
+           {"a dimension past INT_MAX", tensor_header("\"F32\"", "[4294967296]", "[0,0]"), "", "exceeds INT_MAX"},
+           {"a negative dimension", tensor_header("\"F32\"", "[-1]", "[0,0]"), "", "not a nonnegative integer"},
+           {"an exponent dimension", tensor_header("\"F32\"", "[1e0]", "[0,4]"), word, "not a nonnegative integer"},
+           {"a dimension written 1.0", tensor_header("\"F32\"", "[1.0]", "[0,4]"), word, "not a nonnegative integer"},
+           {"offsets past 2^53", tensor_header("\"F32\"", "[1]", "[1152921504606846976,1152921504606846980]"), word,
+            "data_offsets is not a nonnegative integer"},
+           {"an unknown dtype", tensor_header("\"C64\"", "[1]", "[0,8]"), word + word, "has dtype C64"},
+           {"a lowercase dtype", tensor_header("\"f32\"", "[1]", "[0,4]"), word, "has dtype f32"},
+           {"a numeric dtype", tensor_header("3", "[1]", "[0,4]"), word, "needs a dtype string"},
+           {"three offsets", tensor_header("\"F32\"", "[1]", "[0,4,8]"), word, "data_offsets [begin, end]"},
+           {"a tensor that is an array", "{\"t\":[1,2]}", "", "needs a dtype string"},
+           {"data after the header object", "{}x", "", "unexpected trailing data"},
+           {"a byte order mark", "\xef\xbb\xbf{}", "", "not a JSON object"},
+           {"nesting 100000 deep", "{\"__metadata__\":" + std::string(100000, '[') + std::string(100000, ']') + "}", "",
+            "nesting is too deep"}}) {
+    const auto error = rejected(raw_bytes("hostile.safetensors", header, data), what);
+    check(error.find(reason) != std::string::npos, what + " names the reason: " + error);
+  }
   {
     std::ofstream(files / "short.safetensors", std::ios::binary) << "abc";
   }
