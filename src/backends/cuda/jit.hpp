@@ -83,6 +83,7 @@ struct CudaTimings {
   // Each spans the previous event to this launch's end, so it includes any
   // idle gap while the host was still issuing the launch.
   std::vector<double> stage_ms;
+  // For a program, true only when every stage's PTX came from the cache.
   bool nvrtc_cache_hit = false;
 };
 

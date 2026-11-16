@@ -229,10 +229,12 @@ ProgramExecutor::ProgramExecutor(program_detail::ProgramPlan plan, CudaJitOption
   module_options.context = context;
   module_options.graphs = module_options.stage_timing = false;
   p.modules.reserve(p.plan.stages.size());
+  p.times.nvrtc_cache_hit = !p.plan.stages.empty();
   for (const auto &stage : p.plan.stages) {
     p.modules.push_back(ProgramAccess::compile_stage(stage.kernel, module_options));
     p.times.nvrtc_ms += p.modules.back().timings().nvrtc_ms;
     p.times.module_load_ms += p.modules.back().timings().module_load_ms;
+    p.times.nvrtc_cache_hit &= p.modules.back().timings().nvrtc_cache_hit;
     p.launch_count += p.modules.back().generated().launches.size();
   }
   const auto allocation_start = Clock::now();

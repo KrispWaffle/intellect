@@ -802,11 +802,15 @@ static void ptx_cache(const std::filesystem::path &root) {
 
   auto square = [](const TensorList &in) -> TensorList { return {in.at(0) * in.at(0), sum(in.at(0))}; };
   const auto before = compiles();
-  jit(square, cached)({x});
+  auto missed = jit(square, cached);
+  missed({x});
   const auto programs = compiles() - before;
-  jit(square, cached)({x});
+  auto reused = jit(square, cached);
+  reused({x});
   check(programs > 0 && compiles() - before == programs,
         "a CUDA program reads PTX through options.cuda.compile_cache_directory");
+  check(!missed.cuda_timings({{64}})->nvrtc_cache_hit && reused.cuda_timings({{64}})->nvrtc_cache_hit,
+        "a CUDA program reports whether every stage's PTX came from the cache");
   fs::remove_all(directory);
 }
 
