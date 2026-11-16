@@ -156,6 +156,8 @@ int main(int argc, char **argv) {
                                    "a runtime input outside the kernel");
     rejects<std::invalid_argument>([&] { export_webgpu(kernel, dir, {{"t", tokens}, {"t", scale}}); },
                                    "a repeated runtime input name");
+    rejects<std::invalid_argument>([&] { export_webgpu(kernel, dir, {{"t", tokens}, {"u", tokens}}); },
+                                   "one tensor under two runtime input names");
     auto unbacked = kernel;
     for (auto &b : unbacked.bindings)
       if (b.input == weights) b.input = std::make_shared<Tensor>(Op::ARRAY, weights->shape);
@@ -204,6 +206,17 @@ int main(int argc, char **argv) {
     const auto wide = json::parse(read(dir / "wide.json"));
     check(member(member(wide, "limits"), "maxStorageBuffersPerShaderStage").number <= 8,
           "a program's stages bind at most the 8 storage buffers WebGPU guarantees");
+    auto r = tensor({2}, {6, 7});
+    export_webgpu("settable", sum(r), {{r, r + tensor(1.0f)}}, dir, {{"r", r}});
+    const auto settable = json::parse(read(dir / "settable.json"));
+    const auto r_buffer = member(member(member(settable, "inputs"), "r"), "buffer").number;
+    check(member(member(settable, "state").items.at(0), "buffer").number == r_buffer, "r is set per run and kept");
+    const auto *r_weight = member(settable, "buffers").items.at(static_cast<size_t>(r_buffer)).find("weight");
+    check(r_weight && parse_safetensors(read(dir / "settable.safetensors")).values(r_weight->text) ==
+                          std::vector<float>{6, 7},
+          "a state a page may set starts with its current values");
+    rejects<std::invalid_argument>([&] { export_webgpu("bad", total, {}, dir, {{"x", x}, {"y", x}}); },
+                                   "one program input under two names");
     rejects<std::invalid_argument>([&] { export_webgpu("bad", total, {{w, sum(w)}}, dir); }, "a new value of another shape");
     rejects<std::invalid_argument>([&] { export_webgpu("bad", total, {{w, w}, {w, w}}, dir); }, "a state listed twice");
     rejects<std::invalid_argument>([&] { export_webgpu("bad", total, {{w * w, w}}, dir); }, "a lazy state");
