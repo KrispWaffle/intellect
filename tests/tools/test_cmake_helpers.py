@@ -128,6 +128,17 @@ intellect_add_cuda_test(hw prog TIMEOUT 9 LABELS alpha EXPECT_OUTPUT "marker")
         self.assertEqual(command[2:4], ["marker", "--"])
         self.assertEqual(Path(command[5]).name, "run_cuda_test.py")
 
+    def test_expect_output_keeps_output_on_timeout(self):
+        _, build = self.inventory("""
+file(WRITE "${CMAKE_BINARY_DIR}/hang.py" "import time\\nprint('started', flush=True)\\ntime.sleep(60)\\n")
+intellect_add_test(hang TIMEOUT 2 LABELS alpha EXPECT_OUTPUT "never"
+    COMMAND "${PY}" "${CMAKE_BINARY_DIR}/hang.py")
+""")
+        run = subprocess.run([CTEST, "--test-dir", build, "-C", "Release", "--output-on-failure"],
+                             capture_output=True, text=True)
+        self.assertIn("Timeout", run.stdout)
+        self.assertIn("started", run.stdout)
+
     def test_cuda_tests_skip_take_gpu_slots_and_require(self):
         body = """
 add_executable(prog IMPORTED)
