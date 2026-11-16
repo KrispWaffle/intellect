@@ -4,6 +4,7 @@
 #include "compiler/program_plan.hpp"
 #include "runtime/program.hpp"
 #include "runtime/schedule_search_internal.hpp"
+#include <algorithm>
 #include <bit>
 #include <cstdlib>
 #include <filesystem>

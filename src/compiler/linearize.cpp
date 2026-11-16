@@ -1,6 +1,7 @@
 #include "compiler/linearize.hpp"
 #include <algorithm>
 #include <limits>
+#include <sstream>
 #include <stdexcept>
 #include <tuple>
 #include <unordered_set>

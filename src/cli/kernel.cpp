@@ -8,7 +8,6 @@
 #include <cmath>
 #include <iomanip>
 #include <charconv>
-#include <cstring>
 #include <fstream>
 #include <iostream>
 #include <limits>

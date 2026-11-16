@@ -28,7 +28,7 @@ std::string schedules(const KernelPlan &plan) {
     const auto &s = stage.schedule;
     if (!text.empty()) text += " | ";
     text += schedule_text(s);
-    if (s.reduction_chunk) text += " " + std::to_string(s.reduction_chunk);
+    if (s.row_threads) text += " " + std::to_string(s.row_threads);
   }
   return text;
 }

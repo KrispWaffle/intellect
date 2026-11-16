@@ -685,7 +685,7 @@ void row_stage(const KernelPlan &plan, const KernelInfo &info, const StagePlan &
       emit("    at = j;");
       emit("  }");
       emit("}");
-      tree_combine("acc", "at", op, stage.schedule.reduction_chunk, 1, launch.entry_name, emit);
+      tree_combine("acc", "at", op, stage.schedule.row_threads, 1, launch.entry_name, emit);
       emit("if (lane == 0u) ", stat, " = acc;");
       out << "  }\n";
     } else {
@@ -697,7 +697,7 @@ void row_stage(const KernelPlan &plan, const KernelInfo &info, const StagePlan &
       emit("float acc = __uint_as_float(0u);");
       emit("for (int j = (int)lane; j < ", columns, "; j += (int)blockDim.x)");
       emit("  acc = __fadd_rn(acc, row_terms[j]);");
-      tree_combine("acc", "", Op::ADD, stage.schedule.reduction_chunk, 1, launch.entry_name,
+      tree_combine("acc", "", Op::ADD, stage.schedule.row_threads, 1, launch.entry_name,
                    emit);
       emit("if (lane == 0u) ", stat, " = ", total, ";");
       out << "  }\n";
@@ -755,7 +755,7 @@ CudaCode generate_cuda(const KernelPlan &plan, const std::string &kernel_name,
                         stage.destination_buffer, stage.read_buffers};
     launch.schedule = stage.schedule;
     const auto &s = stage.schedule;
-    if (s.reduction_chunk && s.kind != ScheduleKind::CudaTreeRow)
+    if (s.row_threads && s.kind != ScheduleKind::CudaTreeRow)
       throw std::invalid_argument("CUDA: unexpected reduction schedule fields");
     std::optional<RowGroup> group;
     if (scalar.local) {
@@ -775,7 +775,7 @@ CudaCode generate_cuda(const KernelPlan &plan, const std::string &kernel_name,
       launch.block_x = static_cast<uint32_t>(outputs * tree->threads);
     } else if (s.kind == ScheduleKind::CudaTreeRow) {
       group = groups[static_cast<size_t>(&stage - plan.stages.data())];
-      const int t = s.reduction_chunk;
+      const int t = s.row_threads;
       if (!group || stage.compute || t < 32 || t > 256 || (t & (t - 1)))
         throw std::invalid_argument("CUDA: unsupported row schedule");
       grid = static_cast<uint64_t>(group->rows);

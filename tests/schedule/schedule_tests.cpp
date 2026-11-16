@@ -234,7 +234,7 @@ static void invalid_plans() {
     {"wrong capacity", [](auto &p) { ++p.buffer_specs[p.stages[0].destination_buffer].shape.back(); }},
     {"wrong buffer source", [](auto &p) { p.buffer_specs[p.stages[0].destination_buffer].source = p.root; }},
     {"unknown schedule", [](auto &p) { p.stages[0].schedule.kind = static_cast<ScheduleKind>(99); }},
-    {"scalar chunk metadata", [](auto &p) { p.stages[0].schedule.reduction_chunk = 32; }},
+    {"scalar row threads", [](auto &p) { p.stages[0].schedule.row_threads = 32; }},
     {"a shared chunk of a reduction without a block", [](auto &p) {
        p.stages.back().schedule.transforms = {{TransformKind::Share, 1, 16}};
      }},
@@ -243,6 +243,10 @@ static void invalid_plans() {
     {"missing buffer", [](auto &p) { p.buffer_specs.pop_back(); }},
     {"wrong graph arity", [](auto &p) { p.stages[0].compute->src.pop_back(); }},
     {"wrong graph shape", [](auto &p) { p.stages[0].compute->shape = {17, 34}; }},
+    {"integer graph compute", [](auto &p) { p.stages[0].compute->dtype = Dtype::INT; }},
+    {"negative graph dimension", [](auto &p) { p.stages[0].compute->src[0]->shape[0] = -1; }},
+    {"unnormalized graph axes", [](auto &p) { p.root->reduction.axes = {-1}; }},
+    {"unknown graph reduction", [](auto &p) { p.root->reduction.kind = static_cast<ReduceKind>(99); }},
     {"null root", [](auto &p) { p.root.reset(); }},
   };
   for (const auto &[name, mutate] : mutations) {
@@ -268,51 +272,11 @@ template<class E, class F> static void rejects_as(F f, const std::string &what) 
   catch (const E &e) { check(*e.what() != '\0', what + " diagnostic"); return; }
   throw std::runtime_error("accepted " + what);
 }
-static void layout_helpers() {
+static void matmul_term_helpers() {
   ComputationGraph graph;
   auto a = tensor({2, 3}, {1, 2, 3, 4, 5, 6});
   auto b = std::make_shared<Tensor>(std::vector<int>{3, 4}, std::vector<float>(12, 1.0f));
   auto mm = graph.lower(matmul(a, b));
-  auto red = graph.lower(sum(a, {1}));
-  auto layout_is = [&](const IOpPtr &node, int outer, int extent, int inner) {
-    auto l = contiguous_layout(*node);
-    check(l.outer == outer && l.extent == extent && l.inner == inner, "contiguous layout values");
-  };
-  layout_is(mm, 2, 3, 4);
-  layout_is(red, 2, 3, 1);
-  auto bad = [&](const IOpPtr &node, const std::function<void(IOp &)> &mutate,
-                 const std::string &what, bool overflow = false) {
-    auto copy = std::make_shared<IOp>(*node);
-    for (auto &s : copy->src) s = std::make_shared<IOp>(*s);
-    mutate(*copy);
-    if (overflow)
-      rejects_as<std::overflow_error>([&] { contiguous_layout(*copy); }, what);
-    else
-      rejects_as<std::invalid_argument>([&] { contiguous_layout(*copy); }, what);
-  };
-  bad(red, [](auto &n) { n.reduction.axes = {99}; }, "out-of-range layout axis");
-  bad(mm, [](auto &n) { n.src[1]->shape = {4, 4}; }, "layout matmul K mismatch");
-  for (size_t i : {0u, 1u})
-    bad(mm, [=](auto &n) { n.src[i].reset(); }, "null layout matmul operand");
-  bad(red, [](auto &n) { n.src[0].reset(); }, "null layout reduction operand");
-  for (const auto &node : {mm, red}) {
-    bad(node, [](auto &n) { n.src.pop_back(); }, "missing layout operand");
-    bad(node, [](auto &n) { n.src.push_back(n.src[0]); }, "extra layout operand");
-    bad(node, [](auto &n) { n.dtype = Dtype::INT; }, "integer layout compute");
-    bad(node, [](auto &n) { n.src[0]->dtype = Dtype::INT; }, "integer layout operand");
-    bad(node, [](auto &n) { n.src[0]->shape[0] = -1; }, "negative layout dimension");
-    bad(node, [](auto &n) { n.src[0]->shape = {50000, 50000}; }, "layout input overflow", true);
-    bad(node, [](auto &n) { n.shape = {50000, 50000}; }, "layout output overflow", true);
-    bad(node, [](auto &n) { n.src[0]->shape = {0, 50000, 50000}; }, "layout zero stride overflow", true);
-    bad(node, [](auto &n) { n.shape = {1}; }, "layout result mismatch");
-  }
-  bad(mm, [](auto &n) { n.src[1]->shape = {3, -1}; }, "negative layout rhs dimension");
-  bad(mm, [](auto &n) { n.src[1]->shape = {50000, 50000}; }, "layout rhs overflow", true);
-  bad(mm, [](auto &n) { n.src[0]->shape = {3}; n.shape = {4}; }, "vector matmul layout");
-  bad(mm, [](auto &n) { n.src[1]->shape = {3}; n.shape = {2}; }, "vector rhs matmul layout");
-  layout_is(graph.lower(matmul(std::make_shared<Tensor>(std::vector<int>{5, 1, 2, 3}, std::vector<float>(30)),
-                               std::make_shared<Tensor>(std::vector<int>{6, 3, 4}, std::vector<float>(72)))),
-            2, 3, 4);
   auto broadcast = graph.lower(matmul(std::make_shared<Tensor>(std::vector<int>{2, 1, 5, 9}, std::vector<float>(90)),
                                       std::make_shared<Tensor>(std::vector<int>{1, 3, 9, 6}, std::vector<float>(162))));
   auto terms_are = [&](int side, std::vector<MatmulTerm> expected) {
@@ -325,44 +289,10 @@ static void layout_helpers() {
   };
   terms_are(0, {{90, 0, 45}, {6, 5, 9}});
   terms_are(1, {{30, 3, 54}, {1, 6, 1}});
-  {
-    auto lhs = matmul_terms(*mm, 0, {3, 1}), rhs = matmul_terms(*mm, 1, {4, 1});
-    check(lhs.size() == 1 && lhs[0].divisor == 4 && !lhs[0].extent && lhs[0].stride == 3 &&
-              rhs.size() == 1 && rhs[0].divisor == 1 && rhs[0].extent == 4 && rhs[0].stride == 1,
-          "2D matmul terms");
-  }
-  bad(red, [](auto &n) { n.op = Op::ADD; n.src.push_back(n.src[0]); }, "elementwise layout");
-  for (auto axes : {std::vector<int>{}, {-1}, {1, 0}, {1, 1}, {std::numeric_limits<int>::max()}})
-    bad(red, [=](auto &n) { n.reduction.axes = axes; }, "unnormalized layout axes");
-  bad(red, [](auto &n) { n.reduction.kind = static_cast<ReduceKind>(99); }, "unknown layout reduction");
-  bad(red, [](auto &n) { n.reduction.keepdims = true; }, "layout keepdims result mismatch");
-  bad(red, [](auto &n) { n.shape = {1, 2}; }, "same-count layout result mismatch");
-  bad(red, [](auto &n) {
-    n.src[0]->shape = {2, 3, 4}; n.reduction.axes = {0, 2}; n.shape = {3};
-  }, "nonadjacent layout axes");
-  for (auto kind : {ReduceKind::Sum, ReduceKind::Mean, ReduceKind::Min, ReduceKind::Max})
-    for (bool keepdims : {false, true}) {
-      auto x = std::make_shared<Tensor>(std::vector<int>{2, 3, 4, 5}, std::vector<float>(120, 1.0f));
-      layout_is(graph.lower(reduce(x, kind, std::vector<int>{1, 2}, keepdims)), 2, 12, 5);
-      layout_is(graph.lower(reduce(x, kind, std::vector<int>{0, 1, 2, 3}, keepdims)), 1, 120, 1);
-    }
-  for (auto dims : {std::vector<int>{0, 3, 4}, {2, 0, 4}, {2, 3, 0}}) {
-    auto x = std::make_shared<Tensor>(std::vector<int>{dims[0], dims[1]},
-                                    std::vector<float>(dims[0] * dims[1], 1.0f));
-    auto y = std::make_shared<Tensor>(std::vector<int>{dims[1], dims[2]},
-                                    std::vector<float>(dims[1] * dims[2], 1.0f));
-    layout_is(graph.lower(matmul(x, y)), dims[0], dims[1], dims[2]);
-  }
-  auto empty = std::make_shared<Tensor>(std::vector<int>{2, 0, 3}, std::vector<float>{});
-  layout_is(graph.lower(sum(empty, {1}, true)), 2, 0, 3);
-  layout_is(graph.lower(mean(empty, {1})), 2, 0, 3);
-  layout_is(graph.lower(sum(empty, {0})), 1, 2, 0);
-  bad(red, [](auto &n) {
-    n.src[0]->shape = {2, 0}; n.reduction.kind = ReduceKind::Min;
-  }, "empty min layout domain");
-  bad(red, [](auto &n) {
-    n.src[0]->shape = {2, 0}; n.reduction.kind = ReduceKind::Max;
-  }, "empty max layout domain");
+  auto lhs = matmul_terms(*mm, 0, {3, 1}), rhs = matmul_terms(*mm, 1, {4, 1});
+  check(lhs.size() == 1 && lhs[0].divisor == 4 && !lhs[0].extent && lhs[0].stride == 3 &&
+            rhs.size() == 1 && rhs[0].divisor == 1 && rhs[0].extent == 4 && rhs[0].stride == 1,
+        "2D matmul terms");
 }
 static void lowering_helpers() {
   ComputationGraph graph;
@@ -572,7 +502,7 @@ static std::string schedule_label(const TestSchedule &choice) {
     return "lanes{" + std::to_string(choice.lanes[0]) + "," + std::to_string(choice.axes[0]) + "}";
   if (!s.transforms.empty())
     return transforms_text(s.transforms);
-  return schedule_name(s.kind) + "{" + std::to_string(s.reduction_chunk) + "}";
+  return schedule_name(s.kind) + "{" + std::to_string(s.row_threads) + "}";
 }
 static const char *backend_label(genType backend) {
   switch (backend) {
@@ -646,7 +576,7 @@ static void cpu_matmul_policy() {
           const bool cuda_tile = backend == genType::CUDA && mode == ScheduleMode::Default &&
                                  cuda_tile_of(stage) != 0;
           check((cuda_tile || stage.schedule == cpu_matmul_lanes(stage, backend, width)) &&
-                    !stage.schedule.reduction_chunk,
+                    !stage.schedule.row_threads,
                 tag + " lanes selection");
           check(!stage.reason.empty(), tag + " selection reason");
           if (cpu)
@@ -911,7 +841,7 @@ static void cpu_split_sum_policy() {
             "split sum on backend " + std::to_string(static_cast<int>(backend)));
   using Mutation = std::function<void(StageSchedule &)>;
   const std::pair<const char *, Mutation> fields[] = {
-    {"chunk", [](auto &s) { s.reduction_chunk = 8; }},
+    {"row threads", [](auto &s) { s.row_threads = 8; }},
   };
   for (const auto &[name, mutate] : fields) {
     auto bad = good;
@@ -1430,11 +1360,11 @@ static void strict_tampering() {
   const auto blocks4 = transformed({{T::Local, 0, 4}});
   std::vector<std::pair<genType, std::vector<Tamper>>> sets;
   std::vector<Tamper> cpu = {
-    {"scalar reduction chunk", Op::REDUCE, scalar, {SK::Scalar, 32}},
-    {"scalar elementwise reduction chunk", Op::ADD, scalar, {SK::Scalar, 8}},
+    {"scalar reduction row threads", Op::REDUCE, scalar, {SK::Scalar, 32}},
+    {"scalar elementwise row threads", Op::ADD, scalar, {SK::Scalar, 8}},
     {"block wider than the output", Op::MATMUL, cpu4, transformed({{T::Unroll, 0, 157}})},
     {"block elementwise stage", Op::ADD, scalar, cpu4},
-    {"lanes reduction chunk", Op::REDUCE, lanes4, {SK::Scalar, 32, {{T::Unroll, 0, 4}}}},
+    {"lanes row threads", Op::REDUCE, lanes4, {SK::Scalar, 32, {{T::Unroll, 0, 4}}}},
     {"lanes width 0", Op::REDUCE, lanes4, transformed({{T::Unroll, 0, 0}})},
     {"lanes width 1", Op::REDUCE, lanes4, transformed({{T::Unroll, 0, 1}})},
     {"lanes width negative", Op::REDUCE, lanes4, transformed({{T::Unroll, 0, -4}})},
@@ -1475,12 +1405,12 @@ static void strict_tampering() {
     {"block on ASM matmul", Op::MATMUL, scalar, cpu_block_schedule(8)},
     {"CUDA reduction tile on ASM", Op::REDUCE, scalar, rtile},
     {"thread blocks on ASM", Op::REDUCE, scalar, blocks4},
-    {"ASM scalar reduction chunk", Op::REDUCE, scalar, {SK::Scalar, 4}},
+    {"ASM scalar row threads", Op::REDUCE, scalar, {SK::Scalar, 4}},
   }});
   sets.push_back({genType::CUDA, {
-    {"scalar reduction chunk", Op::REDUCE, scalar, {SK::Scalar, 32}},
-    {"scalar elementwise reduction chunk", Op::ADD, scalar, {SK::Scalar, 32}},
-    {"tile reduction chunk", Op::MATMUL, tile, {SK::Scalar, 32, tile_transforms}},
+    {"scalar reduction row threads", Op::REDUCE, scalar, {SK::Scalar, 32}},
+    {"scalar elementwise row threads", Op::ADD, scalar, {SK::Scalar, 32}},
+    {"tile row threads", Op::MATMUL, tile, {SK::Scalar, 32, tile_transforms}},
     {"tile without its row pad", Op::MATMUL, tile,
      transformed({{T::Split, 0, 13}, {T::Pad, 1, 16}, {T::Local, 0, 16}, {T::Local, 1, 16}, {T::Share, 2, 16}})},
     {"matmul tile on the reduction", Op::REDUCE, rtile, tile},
@@ -1507,7 +1437,7 @@ static void strict_tampering() {
     {"reduction tile with lanes outside its padded axis", Op::REDUCE,
      transformed({{T::Pad, 0, 16}, {T::Local, 0, 4}, {T::Unroll, 0, 4}, {T::Share, 2, 32}}),
      transformed({{T::Split, 0, 4}, {T::Pad, 0, 4}, {T::Local, 0, 4}, {T::Unroll, 1, 4}, {T::Share, 2, 32}})},
-    {"reduction tile chunk field", Op::REDUCE, rtile, {SK::Scalar, 32, reduction_tile_transforms}},
+    {"reduction tile row threads", Op::REDUCE, rtile, {SK::Scalar, 32, reduction_tile_transforms}},
     {"reduction tile on the matmul", Op::MATMUL, tile, rtile},
     {"reduction tile on elementwise", Op::ADD, scalar, rtile},
     {"thread blocks not dividing the outputs", Op::REDUCE, blocks4, transformed({{T::Local, 0, 5}})},
@@ -1515,7 +1445,7 @@ static void strict_tampering() {
     {"thread blocks along the reduce axis", Op::REDUCE, blocks4, transformed({{T::Local, 1, 13}})},
     {"thread blocks past the nest", Op::REDUCE, blocks4, transformed({{T::Local, 2, 4}})},
     {"thread blocks with partials", Op::REDUCE, blocks4, transformed({{T::Local, 0, 4}, {T::Group, 2, 32}})},
-    {"thread blocks reduction chunk", Op::REDUCE, blocks4, {SK::Scalar, 32, {{T::Local, 0, 4}}}},
+    {"thread blocks row threads", Op::REDUCE, blocks4, {SK::Scalar, 32, {{T::Local, 0, 4}}}},
     {"thread blocks on a row kind", Op::REDUCE, blocks4, {SK::CudaTreeRow, 32, {{T::Local, 0, 4}}}},
     {"a tail on CUDA", Op::MATMUL, matmul_lanes4, cpu_block_schedule(8)},
     {"8 partials on CUDA", Op::REDUCE, transformed({{T::Group, 1, 32}}), transformed({{T::Group, 1, 8}})},
@@ -2516,7 +2446,7 @@ static void row_fusion() {
       if (stage.schedule.kind != ScheduleKind::CudaTreeRow)
         continue;
       check(stage.schedule.kind == ScheduleKind::CudaTreeRow && !stage.compute &&
-            stage.schedule.reduction_chunk == c.threads && stage.reason == "row group with tree sums",
+            stage.schedule.row_threads == c.threads && stage.reason == "row group with tree sums",
             c.name + " row stage metadata");
       const auto &launch = code.launches.at(i);
       check(launch.grid_x == c.row_count && launch.block_x == static_cast<uint32_t>(c.threads) &&
@@ -2617,7 +2547,7 @@ static void row_fusion() {
   check(selected.stages[0].schedule.kind == ScheduleKind::CudaTreeRow, "the selected plan is a row group");
   for (int threads : {32, 128, 256}) {
     auto chosen = selected;
-    chosen.stages[0].schedule.reduction_chunk = threads;
+    chosen.stages[0].schedule.row_threads = threads;
     validate_plan(chosen, genType::CUDA);
     const auto launch = generate_cuda(chosen, "rows").launches[0];
     check(launch.schedule.kind == ScheduleKind::CudaTreeRow && launch.block_x == static_cast<uint32_t>(threads),
@@ -2628,9 +2558,9 @@ static void row_fusion() {
     rejects([&] { validate_plan(selected, backend); }, "row stage off CUDA");
   using Mutation = std::function<void(KernelPlan &)>;
   const std::pair<std::string, Mutation> mutations[] = {
-    {"16 threads", [](auto &p) { p.stages[0].schedule.reduction_chunk = 16; }},
-    {"48 threads", [](auto &p) { p.stages[0].schedule.reduction_chunk = 48; }},
-    {"512 threads", [](auto &p) { p.stages[0].schedule.reduction_chunk = 512; }},
+    {"16 threads", [](auto &p) { p.stages[0].schedule.row_threads = 16; }},
+    {"48 threads", [](auto &p) { p.stages[0].schedule.row_threads = 48; }},
+    {"512 threads", [](auto &p) { p.stages[0].schedule.row_threads = 512; }},
     {"reduction compute", [&](auto &p) { p.stages[0].compute = reduction; }},
     {"scalar inline reductions", [](auto &p) { p.stages[0].schedule = {}; }},
   };
@@ -2747,7 +2677,7 @@ static void wgsl_attention_plans() {
   using Mutation = std::function<void(KernelPlan &)>;
   const std::pair<std::string, Mutation> mutations[] = {
       {"a compute", [](auto &p) { p.stages[0].compute = p.stages[0].value; }},
-      {"a chunk", [](auto &p) { p.stages[0].schedule.reduction_chunk = 64; }},
+      {"row threads", [](auto &p) { p.stages[0].schedule.row_threads = 64; }},
       {"a transformation", [](auto &p) { p.stages[0].schedule.transforms = {{TransformKind::Unroll, 0, 2}}; }},
       {"a scalar schedule", [](auto &p) { p.stages[0].schedule = {}; }},
   };
@@ -3671,7 +3601,7 @@ static void tree_tampering() {
     {"groups of the output axis", reduce, {SK::Scalar, 0, {{TransformKind::Group, 0, 32}}}},
     {"groups with lanes", reduce,
      {SK::Scalar, 0, {{TransformKind::Unroll, 0, 3}, {TransformKind::Group, 2, 32}}}},
-    {"chunk field", reduce, fielded(groups({32, 2}), &StageSchedule::reduction_chunk, 64)},
+    {"row threads", reduce, fielded(groups({32, 2}), &StageSchedule::row_threads, 64)},
     {"split over 65536 slots", wide, tree_reduction_schedule(1024, 32)},
     {"tree matmul", matmul_stage, tree_reduction_schedule(64)},
     {"tiled reduction with a group", reduce,
@@ -3959,7 +3889,7 @@ int main(int argc, char **argv) {
       loop_nests();
       cuda_output_block_policy();
       invalid_plans();
-      layout_helpers();
+      matmul_term_helpers();
       lowering_helpers();
       legal_epilogue_rejections();
       epilogue_matmul_choice();

@@ -237,7 +237,7 @@ static void verification() {
     {"read_buffers", [](auto &k) { k.launches[0].read_buffers.clear(); }},
     {"shared_bytes", [](auto &k) { ++k.launches[0].shared_bytes; }},
     {"schedule kind", [](auto &k) { k.launches[0].schedule.kind = ScheduleKind::CpuScatter; }},
-    {"reduction_chunk", [](auto &k) { k.launches[0].schedule.reduction_chunk = 32; }},
+    {"row_threads", [](auto &k) { k.launches[0].schedule.row_threads = 32; }},
     {"missing launch", [](auto &k) { k.launches.pop_back(); }},
     {"missing plan stage", [](auto &k) { k.plan.stages.pop_back(); }},
     {"incomplete plan", [](auto &k) { k.plan.root.reset(); }},
@@ -269,7 +269,7 @@ static void verification() {
       {"no shared bytes", [](auto &k) { k.launches[0].shared_bytes = 0; }},
       {"grid", [](auto &k) { ++k.launches[1].grid_x; }},
       {"grid of one-output blocks", [](auto &k) { k.launches[1].grid_x = 4; }},
-      {"a chunk field", [](auto &k) { k.launches[0].schedule.reduction_chunk = 32; }},
+      {"row threads", [](auto &k) { k.launches[0].schedule.row_threads = 32; }},
       {"chunks of 16 beside the plan's 32", [](auto &k) { k.launches[0].schedule.transforms[2].amount = 16; }},
       {"32 threads beside the plan's 64", [](auto &k) {
          k.launches[0].schedule.transforms[0].amount = k.launches[0].schedule.transforms[1].amount = 32;
@@ -316,7 +316,7 @@ static void verification() {
       {"grid", [](auto &k) { ++k.launches[0].grid_x; }},
       {"block", [](auto &k) { k.launches[0].block_x = 32; }},
       {"shared bytes", [](auto &k) { k.launches[0].shared_bytes = 4; }},
-      {"threads", [](auto &k) { k.launches[0].schedule.reduction_chunk = 32; k.launches[0].block_x = 32; }},
+      {"threads", [](auto &k) { k.launches[0].schedule.row_threads = 32; k.launches[0].block_x = 32; }},
       {"kind", [](auto &k) { k.launches[0].schedule.kind = ScheduleKind::CudaScatter; }},
     };
     for (const auto &[name, mutate] : row_mutations) {

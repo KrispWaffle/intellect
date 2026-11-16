@@ -1,10 +1,9 @@
 #include "compiler/graph.hpp"
 #include <bit>
 #include <cstdint>
-#include <iostream>
 #include <sstream>
 #include <stdexcept>
-int unique{};
+#include <unordered_set>
 
 std::string op_to_str(Op op) {
   switch (op) {
@@ -146,17 +145,6 @@ void ComputationGraph::clear() {
   lowered.clear();
   interned.clear();
 }
-int ComputationGraph::print(const std::shared_ptr<Tensor> &t, int depth) {
-
-  std::cout << "\r";
-  std::string indent(depth * 2, ' ');
-  std::cout << indent << "Tensor op=" << static_cast<int>(t->op)
-            << " id=" << t->id << "\n";
-  for (auto &s : t->src) {
-    print(s, depth + 1);
-  }
-  return 0;
-}
 std::string dtype_to_str(Dtype dt) {
   switch (dt) {
   case Dtype::FLOAT:
@@ -176,89 +164,6 @@ std::string shape_to_str(const std::vector<int> &shape) {
   }
   return ret + "]";
 }
-std::string hash_node(const IOpPtr &node) {
-  std::ostringstream oss;
-  oss << std::to_string(node->id) << "_";
-  oss << op_to_str(node->op) << "_";
-  oss << dtype_to_str(node->dtype) << "_";
-  if (node->op == Op::CONST || node->op == Op::PAD) {
-    if (std::holds_alternative<float>(node->arg)) {
-      oss << "f" << std::get<float>(node->arg) << "_";
-    } else if (std::holds_alternative<int>(node->arg)) {
-      oss << "i" << std::get<int>(node->arg) << "_";
-    } else if (std::holds_alternative<std::string>(node->arg)) {
-      oss << "s" << std::get<std::string>(node->arg) << "_";
-    }
-  }
-  if (node->op == Op::REDUCE)
-    oss << reduce_kind_to_str(node->reduction.kind)
-        << shape_to_str(node->reduction.axes)
-        << (node->reduction.keepdims ? "k" : "") << "_";
-  if (node->op == Op::PERMUTE)
-    oss << shape_to_str(node->permutation) << "_";
-  if (has_axis(node->op))
-    oss << "axis" << node->axis << "_";
-  if (node->op == Op::SLICE || node->op == Op::PAD)
-    oss << shape_to_str(node->starts) << shape_to_str(node->steps) << "_";
-  if (node->op == Op::RAND)
-    oss << "stream" << std::get<int>(node->arg) << "_";
-  for (auto &s : node->src) {
-    oss << "[" << hash_node(s) << "]";
-  }
-
-  return oss.str();
-}
-
-void hash_test(IOpPtr n) {
-  std::string res = hash_node(n);
-  std::cout << res << std::endl;
-}
-
-bool is_constant_expr(const IOpPtr &root) {
-  std::unordered_set<const IOp *> visited;
-  std::vector<const IOp *> stack{root.get()};
-  while (!stack.empty()) {
-    const IOp *n = stack.back();
-    stack.pop_back();
-    if (!n || !visited.insert(n).second)
-      continue;
-    if (n->op == Op::ARRAY)
-      return false;
-    for (auto &s : n->src)
-      stack.push_back(s.get());
-  }
-  return true;
-}
-
-bool is_constant_expr(const IOpPtr &root,
-                      std::unordered_map<const IOp *, bool> &memo) {
-  if (!root)
-    return true;
-  std::vector<std::pair<const IOp *, bool>> stack{{root.get(), false}};
-  while (!stack.empty()) {
-    auto [n, resolved] = stack.back();
-    stack.pop_back();
-    if (resolved) {
-      bool constant = true;
-      for (auto &s : n->src)
-        constant = constant && (!s || memo.at(s.get()));
-      memo[n] = constant;
-      continue;
-    }
-    if (!n || memo.count(n))
-      continue;
-    if (n->op == Op::ARRAY) {
-      memo[n] = false;
-      continue;
-    }
-    memo[n] = true;
-    stack.push_back({n, true});
-    for (auto &s : n->src)
-      stack.push_back({s.get(), false});
-  }
-  return memo.at(root.get());
-}
-
 std::string intern_key(const IOpPtr &node) {
   std::ostringstream oss;
   oss << static_cast<int>(node->op) << ':' << static_cast<int>(node->dtype)

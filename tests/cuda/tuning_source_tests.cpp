@@ -353,7 +353,7 @@ static void limits() {
     rejects<CudaSourceLimit>([&] { p->candidate(CudaTuneCandidate::Tile16,std::string(2*1024*1024,'x'),false); }, "candidate source cap");
   }
   g = chain();
-  auto bad = g; bad.plan.stages[0].schedule.reduction_chunk = 7;
+  auto bad = g; bad.plan.stages[0].schedule.row_threads = 7;
   rejects<std::invalid_argument>([&] { generate_cuda(bad.plan,"bad",0); }, "invalid metadata is not a source limit skip");
   rejects<std::runtime_error>([&] { generate_cuda(g.plan,"bad name",0); }, "bad name is not a source limit skip");
   rejects<CudaSourceLimit>([&] { generate_cuda(g.plan,std::string(65536,'x'),10); }, "entry helper bounded before growth");

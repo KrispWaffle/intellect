@@ -269,7 +269,7 @@ static void invalid_and_limits() {
   bad([](auto &q){q.plan.stages[0].destination_buffer++;},"stage destination");
   bad([](auto &q){q.plan.stages[0].read_buffers.clear();},"stage reads");
   bad([](auto &q){q.plan.stages[0].compute = q.plan.root;},"compute identity");
-  bad([](auto &q){q.plan.stages[0].schedule.reduction_chunk = 1;},"noncanonical schedule");
+  bad([](auto &q){q.plan.stages[0].schedule.row_threads = 1;},"noncanonical schedule");
   bad([](auto &q){q.plan.buffer_specs[0].role = BufferRole::Scratch;},"buffer role");
   bad([](auto &q){q.bindings[0].argument_index++;},"argument index");
   bad([](auto &q){q.bindings[0].numel++;},"binding numel");

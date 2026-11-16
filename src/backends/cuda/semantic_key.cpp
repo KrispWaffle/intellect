@@ -1,6 +1,5 @@
 #include "backends/cuda/semantic_key.hpp"
 #include <bit>
-#include <limits>
 #include <map>
 #include <stdexcept>
 #include <unordered_map>
@@ -111,8 +110,8 @@ void schedule(Writer &out, const StageSchedule &s) {
   case ScheduleKind::CudaScatter: out.u8(8); break;
   default: reject("unknown schedule kind");
   }
-  if (s.reduction_chunk < 0) reject("negative schedule field");
-  out.u32(static_cast<uint32_t>(s.reduction_chunk));
+  if (s.row_threads < 0) reject("negative schedule field");
+  out.u32(static_cast<uint32_t>(s.row_threads));
   for (const Transform &t : s.transforms) {
     if (t.axis < 0 || t.amount < 0) reject("negative transformation field");
     out.u8(static_cast<uint8_t>(0x80 + static_cast<int>(t.kind)));

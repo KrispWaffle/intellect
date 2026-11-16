@@ -3,6 +3,8 @@
 #include "compiler/schedule_internal.hpp"
 #include <algorithm>
 #include <cstdint>
+#include <functional>
+#include <iterator>
 #include <limits>
 #include <sstream>
 #include <stdexcept>
@@ -507,7 +509,7 @@ Fusions legal_epilogues(const GraphInfo &graph, const std::vector<IOpPtr> &basel
   std::unordered_map<const IOp *, IOpPtr> region, inlined;
   std::unordered_map<const IOp *, size_t> unread;
   struct Join {
-    std::vector<const IOp *> added;
+    std::unordered_set<const IOp *> added;
     size_t inside = 0, added_uses = 0;
   };
   auto join = [&](const IOp &node, const IOpPtr &matmul) -> std::optional<Join> {
@@ -523,14 +525,14 @@ Fusions legal_epilogues(const GraphInfo &graph, const std::vector<IOpPtr> &basel
       if ((direct && r != region.end() && r->second == matmul &&
            (s == matmul.get() || !boundaries.count(s))) ||
           (in != inlined.end() && in->second == matmul) ||
-          std::find(result.added.begin(), result.added.end(), s) != result.added.end()) {
+          result.added.count(s)) {
         ++result.inside;
       } else if (s == matmul.get() ||
                  (r != region.end() && r->second.get() != s && !boundaries.count(s)) ||
                  in != inlined.end() || s->op == Op::RAND) {
         return std::nullopt;
       } else if (!is_leaf(*s) && !boundaries.count(s)) {
-        result.added.push_back(s);
+        result.added.insert(s);
         result.added_uses += uses(s);
         ++result.inside;
         for (const auto *source : distinct_sources(*s))
@@ -835,9 +837,7 @@ class ReductionPrologue {
              outputs > cuda_scalar_prologue_output_cutoff;
     if (node->reduction.kind == ReduceKind::Sum || node->reduction.kind == ReduceKind::Mean)
       return true;
-    return groups_steps(layout) ||
-           (layout.kind == ScheduleKind::Scalar &&
-            outputs > cuda_minmax_scalar_prologue_output_cutoff);
+    return groups_steps(layout) || outputs > cuda_minmax_scalar_prologue_output_cutoff;
   }
 
 public:
@@ -987,8 +987,8 @@ void validate_schedule(const StagePlan &stage, genType backend) {
     const auto &s = stage.schedule;
     if (backend != genType::C && backend != genType::LLVM && backend != genType::ASM)
       throw std::invalid_argument("CPU scatter needs the C, LLVM or assembly backend");
-    if (s.reduction_chunk)
-      throw std::invalid_argument("CPU scatter schedule must have a zero chunk field");
+    if (s.row_threads)
+      throw std::invalid_argument("CPU scatter schedule must have zero row threads");
     if (!is_scatter_stage(stage))
       throw std::invalid_argument("CPU scatter schedule needs a nonempty unfused scatter stage");
     return;
@@ -997,8 +997,8 @@ void validate_schedule(const StagePlan &stage, genType backend) {
     const auto &s = stage.schedule;
     if (backend != genType::CUDA)
       throw std::invalid_argument("CUDA scatter needs the CUDA backend");
-    if (s.reduction_chunk)
-      throw std::invalid_argument("CUDA scatter schedule must have a zero chunk field");
+    if (s.row_threads)
+      throw std::invalid_argument("CUDA scatter schedule must have zero row threads");
     if (!is_scatter_stage(stage))
       throw std::invalid_argument("CUDA scatter schedule needs a nonempty unfused scatter stage");
     return;
@@ -1007,7 +1007,7 @@ void validate_schedule(const StagePlan &stage, genType backend) {
   if (s.kind == ScheduleKind::CudaTreeRow) {
     if (backend != genType::CUDA)
       throw std::invalid_argument("CUDA row schedule needs the CUDA backend");
-    const int t = s.reduction_chunk;
+    const int t = s.row_threads;
     if (t < 32 || t > 256 || (t & (t - 1)))
       throw std::invalid_argument("unsupported CUDA row threads");
     if (stage.compute)
@@ -1017,12 +1017,12 @@ void validate_schedule(const StagePlan &stage, genType backend) {
   if (s.kind == ScheduleKind::WgslAttention) {
     if (backend != genType::WGSL)
       throw std::invalid_argument("WGSL attention needs the WGSL backend");
-    if (s.reduction_chunk || stage.compute)
-      throw std::invalid_argument("WGSL attention evaluates its matmuls without a compute or chunk");
+    if (s.row_threads || stage.compute)
+      throw std::invalid_argument("WGSL attention evaluates its matmuls without a compute or row threads");
     return;
   }
-  if (s.reduction_chunk)
-    throw std::invalid_argument("schedule must have a zero chunk field");
+  if (s.row_threads)
+    throw std::invalid_argument("only a CUDA row schedule has row threads");
   if (s.kind != ScheduleKind::Scalar)
     throw std::invalid_argument("unknown stage schedule kind");
 }
@@ -1114,32 +1114,61 @@ std::unordered_set<const IOp *> rereadable_values(const GraphInfo &graph) {
 // one of them for its output.
 constexpr size_t wgsl_max_stage_reads = 7;
 
-std::unordered_set<const IOp *> value_reads(const IOp *value,
-                                            const std::unordered_set<const IOp *> &materialized) {
-  std::unordered_set<const IOp *> reads, seen;
-  std::vector<const IOp *> pending{value};
+using ReadSets = std::unordered_map<const IOp *, std::vector<const IOp *>>;
+
+// Sorted, and capped at wgsl_max_stage_reads + 1 entries: a stage needs to know
+// only whether its reads fit.
+std::vector<const IOp *> source_reads(const IOp &node, const ReadSets &reads) {
+  std::vector<const IOp *> result, merged;
+  for (const auto &source : node.src) {
+    const auto &more = reads.at(source.get());
+    merged.clear();
+    std::set_union(result.begin(), result.end(), more.begin(), more.end(), std::back_inserter(merged),
+                   std::less<>{});
+    merged.resize(std::min(merged.size(), wgsl_max_stage_reads + 1));
+    result.swap(merged);
+  }
+  return result;
+}
+
+// The inputs and materialized values that value reads.
+size_t value_reads(const IOp &value, const std::unordered_set<const IOp *> &materialized,
+                   ReadSets &reads) {
+  std::vector<std::pair<const IOp *, bool>> pending;
+  for (const auto &source : value.src)
+    pending.push_back({source.get(), false});
   while (!pending.empty()) {
-    const IOp *node = pending.back();
+    const auto [node, expanded] = pending.back();
     pending.pop_back();
-    if (!seen.insert(node).second || node->op == Op::CONST)
-      continue;
-    if (node->op == Op::ARRAY || (node != value && materialized.count(node))) {
-      reads.insert(node);
+    if (expanded) {
+      reads[node] = source_reads(*node, reads);
       continue;
     }
+    if (reads.count(node))
+      continue;
+    if (node->op == Op::CONST) {
+      reads[node] = {};
+      continue;
+    }
+    if (node->op == Op::ARRAY || materialized.count(node)) {
+      reads[node] = {node};
+      continue;
+    }
+    pending.push_back({node, true});
     for (const auto &source : node->src)
-      pending.push_back(source.get());
+      pending.push_back({source.get(), false});
   }
-  return reads;
+  return source_reads(value, reads).size();
 }
 
 const IOp *widest_fitting_value(const std::vector<IOpPtr> &stages) {
   std::unordered_set<const IOp *> materialized;
   for (const auto &stage : stages)
     materialized.insert(stage.get());
+  ReadSets reads_of;
   for (const auto &stage : stages) {
     if (element_count(stage->shape) == 0 ||
-        value_reads(stage.get(), materialized).size() <= wgsl_max_stage_reads)
+        value_reads(*stage, materialized, reads_of) <= wgsl_max_stage_reads)
       continue;
     const IOp *best = nullptr;
     size_t most = 1;
@@ -1152,7 +1181,7 @@ const IOp *widest_fitting_value(const std::vector<IOpPtr> &stages) {
           (node != stage.get() && materialized.count(node)))
         continue;
       if (node != stage.get() && is_elementwise(*node)) {
-        const size_t reads = value_reads(node, materialized).size();
+        const size_t reads = value_reads(*node, materialized, reads_of);
         if (reads > most && reads <= wgsl_max_stage_reads) {
           best = node;
           most = reads;
@@ -1548,39 +1577,6 @@ StageSchedule tree_reduction_schedule(int threads, int blocks) {
   if (threads == 32)
     return grouped({32});
   return blocks > 1 ? grouped({32, threads / 32, blocks}) : grouped({32, threads / 32});
-}
-
-ContiguousLayout contiguous_layout(const IOp &compute) {
-  if (compute.op != Op::MATMUL && compute.op != Op::REDUCE)
-    throw std::invalid_argument("contiguous layout needs a matmul or reduction");
-  const std::string where = "contiguous layout " + op_to_str(compute.op);
-  validate_node(compute, where);
-  checked_numel(compute.shape);
-  for (const auto &s : compute.src) {
-    if (s->dtype != Dtype::FLOAT)
-      throw std::invalid_argument(where + " source must have dtype float");
-    checked_numel(s->shape);
-  }
-  validate_result(compute, where);
-  if (compute.op == Op::MATMUL) {
-    const auto &a = compute.src[0]->shape, &b = compute.src[1]->shape;
-    if (a.size() < 2 || b.size() < 2)
-      throw std::invalid_argument("contiguous layout needs matmul operands of rank 2 or more");
-    return {a[a.size() - 2], a.back(), b.back()};
-  }
-  const auto &axes = compute.reduction.axes;
-  if (axes.empty())
-    throw std::invalid_argument("contiguous layout needs nonempty reduction axes");
-  for (size_t q = 1; q < axes.size(); q++)
-    if (axes[q] != axes[q - 1] + 1)
-      throw std::invalid_argument("contiguous layout needs adjacent reduction axes");
-  const auto &shape = compute.src[0]->shape;
-  ContiguousLayout layout{1, 1, 1};
-  for (int d = 0; d < static_cast<int>(shape.size()); d++)
-    (d < axes.front() ? layout.outer
-     : d <= axes.back() ? layout.extent
-                        : layout.inner) *= shape[d];
-  return layout;
 }
 
 std::optional<StridedView> strided_view(const IOpPtr &node) {
@@ -2033,8 +2029,8 @@ std::string pretty_print_plan(const KernelPlan &plan) {
       out << op_to_str(stage.value->op) << " %" << stage.value->id << " "
           << shape_to_str(stage.value->shape);
     out << " schedule=" << schedule_text(stage.schedule);
-    if (stage.schedule.reduction_chunk)
-      out << " chunk=" << stage.schedule.reduction_chunk;
+    if (stage.schedule.row_threads)
+      out << " threads=" << stage.schedule.row_threads;
     if (stage.compute && stage.compute != stage.value)
       out << " compute=%" << stage.compute->id;
     out << " reads=[";

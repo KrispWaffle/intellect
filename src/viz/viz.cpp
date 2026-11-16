@@ -722,9 +722,9 @@ struct KernelRecord {
       out += std::to_string(s.compute ? node_of(s.compute) : -1);
       put_key(out, "schedule");
       put_string(out, schedule_text(s.schedule));
-      if (s.schedule.reduction_chunk) {
+      if (s.schedule.row_threads) {
         put_key(out, "chunk");
-        out += std::to_string(s.schedule.reduction_chunk);
+        out += std::to_string(s.schedule.row_threads);
       }
       put_nests(out, s);
       put_key(out, "reads");

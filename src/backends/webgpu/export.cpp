@@ -16,7 +16,6 @@
 #include <set>
 #include <sstream>
 #include <stdexcept>
-#include <variant>
 
 namespace fs = std::filesystem;
 

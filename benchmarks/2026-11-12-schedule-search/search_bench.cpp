@@ -20,7 +20,7 @@ std::string schedules(const KernelPlan &plan) {
     text += schedule_name(s.kind);
     if (s.kind == ScheduleKind::CudaMatmul) text += std::to_string(s.tile_m);
     else if (s.output_block) text += std::to_string(s.output_block);
-    else if (s.reduction_chunk) text += std::to_string(s.reduction_chunk);
+    else if (s.row_threads) text += std::to_string(s.row_threads);
   }
   return text;
 }

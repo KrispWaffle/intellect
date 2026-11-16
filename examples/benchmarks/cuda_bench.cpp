@@ -471,7 +471,7 @@ ReportedSchedule reported(const StagePlan &stage) {
     return {"cuda_tree_reduction", tree->outputs_per_block(), tree->threads, tree->blocks};
   if (recipe_tile(stage).edge)
     return {"cuda_matmul", 0, 0, 0};
-  return {schedule_name(s.kind), 0, s.reduction_chunk, 0};
+  return {schedule_name(s.kind), 0, s.row_threads, 0};
 }
 std::string stage_schedules(const KernelPlan &plan) {
   std::string result;
@@ -482,7 +482,7 @@ std::string stage_schedules(const KernelPlan &plan) {
       result += std::to_string(r.output_block) + "x" + std::to_string(r.reduction_chunk) + "x" +
                 std::to_string(r.reduction_blocks);
     else if (s.schedule.kind == ScheduleKind::CudaTreeRow)
-      result += std::to_string(s.schedule.reduction_chunk);
+      result += std::to_string(s.schedule.row_threads);
     else if (const RecipeTile tile = recipe_tile(s); tile.edge)
       result += std::to_string(tile.edge) + "x" + std::to_string(tile.edge) + "x" + std::to_string(tile.steps);
     if (fused(s)) result += "+epilogue";
@@ -592,7 +592,7 @@ void launched_stages(Variant &v, const std::string &name) {
          l.shared_bytes))
       throw std::runtime_error(name + ": tree reduction launch geometry is not canonical");
     if (s.kind == ScheduleKind::CudaTreeRow &&
-        (l.block_x != uint64_t(s.reduction_chunk) || l.grid_x != n / stage.value->shape.back() ||
+        (l.block_x != uint64_t(s.row_threads) || l.grid_x != n / stage.value->shape.back() ||
          l.shared_bytes))
       throw std::runtime_error(name + ": row launch geometry is not canonical");
     v.tiled += tile.edge != 0;
