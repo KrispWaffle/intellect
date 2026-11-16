@@ -189,7 +189,8 @@ A code line has at least one character outside comments, so `int x; // note`
 is code and a line holding only a comment is not. String literals, including
 C++ raw strings and Python docstrings, count as code. It counts C, C++, headers,
 Python, CMake, and Makefiles in tracked and unignored files. Tests and examples are included
-unless you select specific paths. Paths are relative to the repository root.
+unless you select specific paths, and a path that matches no source file is an error.
+Paths are relative to the repository root.
 Ignored build outputs, symlinks, and non-source files are skipped.
 
 [Documentation home](index.md)
