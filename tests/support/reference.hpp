@@ -563,30 +563,55 @@ inline HostConvGrads host_conv2d_grads(const HostTensor &x, const HostTensor &w,
                                        const HostAxis &ah, const HostAxis &aw, int groups) {
   const int n = x.shape[0], c = x.shape[1], h = x.shape[2], wd = x.shape[3];
   const int o = w.shape[0], cg = w.shape[1], kh = w.shape[2], kw = w.shape[3];
-  const int oh = g.shape[2], ow = g.shape[3];
-  std::vector<double> dx(x.values.size()), dw(w.values.size()), db(static_cast<size_t>(o));
+  const int oh = g.shape[2], ow = g.shape[3], og = o / groups;
+  auto lands = [](int at, int stride, int size) { return at >= 0 && at % stride == 0 && at / stride < size; };
+  auto spread_upstream = [&](int b, int f, int at_y, int at_x) {
+    if (!lands(at_y, ah.stride, oh) || !lands(at_x, aw.stride, ow)) return 0.0f;
+    return g.values[((size_t(b) * o + f) * oh + at_y / ah.stride) * ow + at_x / aw.stride];
+  };
+  HostTensor dx{x.shape, {}}, dw{w.shape, {}};
+  for (int b = 0; b < n; b++)
+    for (int ch = 0; ch < c; ch++)
+      for (int ih = 0; ih < h; ih++)
+        for (int iw = 0; iw < wd; iw++) {
+          float acc = 0.0f;
+          for (int f = ch / cg * og; f < (ch / cg + 1) * og; f++)
+            for (int i = kh - 1; i >= 0; i--)
+              for (int j = kw - 1; j >= 0; j--) {
+                const float up =
+                    spread_upstream(b, f, ih + ah.padding - i * ah.dilation, iw + aw.padding - j * aw.dilation);
+                volatile float product = up * w.values[((size_t(f) * cg + ch % cg) * kh + i) * kw + j];
+                acc = acc + product;
+              }
+          dx.values.push_back(acc);
+        }
+  for (int f = 0; f < o; f++)
+    for (int k = 0; k < cg; k++)
+      for (int i = 0; i < kh; i++)
+        for (int j = 0; j < kw; j++) {
+          float acc = 0.0f;
+          for (int b = 0; b < n; b++)
+            for (int y = 0; y < oh; y++)
+              for (int z = 0; z < ow; z++) {
+                const int ih = y * ah.stride - ah.padding + i * ah.dilation;
+                const int iw = z * aw.stride - aw.padding + j * aw.dilation;
+                const float input = ih < 0 || ih >= h || iw < 0 || iw >= wd
+                                        ? 0.0f
+                                        : x.values[((size_t(b) * c + f / og * cg + k) * h + ih) * wd + iw];
+                volatile float product = input * g.values[((size_t(b) * o + f) * oh + y) * ow + z];
+                acc = acc + product;
+              }
+          dw.values.push_back(acc);
+        }
+  std::vector<double> db(static_cast<size_t>(o));
   for (int b = 0; b < n; b++)
     for (int f = 0; f < o; f++)
-      for (int y = 0; y < oh; y++)
-        for (int z = 0; z < ow; z++) {
-          double up = g.values[((size_t(b) * o + f) * oh + y) * ow + z];
-          db[f] += up;
-          for (int i = 0; i < kh; i++)
-            for (int j = 0; j < kw; j++)
-              for (int k = 0; k < cg; k++) {
-                int ih = y * ah.stride - ah.padding + i * ah.dilation;
-                int iw = z * aw.stride - aw.padding + j * aw.dilation;
-                if (ih < 0 || ih >= h || iw < 0 || iw >= wd)
-                  continue;
-                size_t xi = ((size_t(b) * c + f / (o / groups) * cg + k) * h + ih) * wd + iw;
-                size_t wi = ((size_t(f) * cg + k) * kh + i) * kw + j;
-                dx[xi] += up * w.values[wi];
-                dw[wi] += up * x.values[xi];
-              }
-        }
-  return {host_narrow(x.shape, dx), host_narrow(w.shape, dw), host_narrow({o}, db)};
+      for (int p = 0; p < oh * ow; p++)
+        db[f] += g.values[(size_t(b) * o + f) * oh * ow + p];
+  return {dx, dw, host_narrow({o}, db)};
 }
 
+inline constexpr size_t host_padding_kept = SIZE_MAX;
 inline std::pair<HostTensor, std::vector<size_t>> host_max_pool2d(const HostTensor &x, HostAxis ah,
                                                                   HostAxis aw) {
   const int n = x.shape[0] * x.shape[1], h = x.shape[2], wd = x.shape[3];
@@ -599,11 +624,11 @@ inline std::pair<HostTensor, std::vector<size_t>> host_max_pool2d(const HostTens
         int h0 = y * ah.stride - ah.padding, w0 = z * aw.stride - aw.padding;
         int h1 = std::min(h0 + (ah.kernel - 1) * ah.dilation + 1, h);
         int w1 = std::min(w0 + (aw.kernel - 1) * aw.dilation + 1, wd);
+        size_t best = h0 < 0 || w0 < 0 ? host_padding_kept : (size_t(p) * h + h0) * wd + w0;
         while (h0 < 0)
           h0 += ah.dilation;
         while (w0 < 0)
           w0 += aw.dilation;
-        size_t best = (size_t(p) * h + h0) * wd + w0;
         float top = -std::numeric_limits<float>::infinity();
         for (int ih = h0; ih < h1; ih += ah.dilation)
           for (int iw = w0; iw < w1; iw += aw.dilation) {
@@ -624,7 +649,8 @@ inline HostTensor host_max_pool2d_grad(const HostTensor &x, const HostTensor &g,
   HostTensor dx{x.shape, std::vector<float>(x.values.size(), 0.0f)};
   auto chosen = host_max_pool2d(x, ah, aw).second;
   for (size_t i = 0; i < chosen.size(); i++)
-    dx.values[chosen[i]] += g.values[i];
+    if (chosen[i] != host_padding_kept)
+      dx.values[chosen[i]] += g.values[i];
   return dx;
 }
 
