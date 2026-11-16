@@ -2122,6 +2122,7 @@ void clear() {
   s.dropped_kernels = s.dropped_events = s.dropped_metrics = 0;
   s.sent_events = 0;
   s.profile_sent = true;
+  s.run_sent = false;
   s.cleared = true;
 }
 
