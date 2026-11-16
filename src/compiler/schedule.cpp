@@ -344,6 +344,8 @@ std::unordered_map<const IOp *, const IOp *> epilogue_regions(const std::vector<
 
 void end_epilogues_at_stored(std::span<const IOpPtr> roots, const std::vector<IOpPtr> &order,
                              Fusions &fusions, const std::unordered_set<const IOp *> &stored);
+void store_epilogue_reads(std::span<const IOpPtr> roots, const std::vector<IOpPtr> &order,
+                          const Fusions &fusions, std::unordered_set<const IOp *> &stored);
 
 Partition partition(std::span<const IOpPtr> roots,
                     const std::vector<IOpPtr> &order,
@@ -370,6 +372,7 @@ Partition partition(std::span<const IOpPtr> roots,
     for (const auto &source : node->src)
       pending.push_back(source.get());
   }
+  store_epilogue_reads(roots, order, fusions, stored);
   end_epilogues_at_stored(roots, order, fusions, stored);
   std::erase_if(prologues, [&](const IOp *reduce) { return stored.count(reduce->src[0].get()) != 0; });
   std::erase_if(views, [&](const auto &view) { return stored.count(view.first) != 0; });
@@ -612,6 +615,21 @@ std::vector<const IOp *> fused_nodes(const IOp *value,
       pending.push_back(source.get());
   }
   return result;
+}
+
+void store_epilogue_reads(std::span<const IOpPtr> roots, const std::vector<IOpPtr> &order,
+                          const Fusions &fusions, std::unordered_set<const IOp *> &stored) {
+  if (fusions.empty())
+    return;
+  const auto boundaries = boundary_set(partition(roots, order, {}).stages);
+  for (const auto &[value, compute] : fusions) {
+    if (!is_elementwise(*value))
+      continue;
+    for (const auto *node : fused_nodes(value, boundaries))
+      for (const auto &source : node->src)
+        if (source != compute && !is_leaf(*source) && boundaries.count(source.get()))
+          stored.insert(source.get());
+  }
 }
 
 using BufferMap = std::unordered_map<const IOp *, size_t>;
