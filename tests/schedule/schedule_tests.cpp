@@ -243,6 +243,10 @@ static void invalid_plans() {
     {"missing buffer", [](auto &p) { p.buffer_specs.pop_back(); }},
     {"wrong graph arity", [](auto &p) { p.stages[0].compute->src.pop_back(); }},
     {"wrong graph shape", [](auto &p) { p.stages[0].compute->shape = {17, 34}; }},
+    {"integer graph compute", [](auto &p) { p.stages[0].compute->dtype = Dtype::INT; }},
+    {"negative graph dimension", [](auto &p) { p.stages[0].compute->src[0]->shape[0] = -1; }},
+    {"unnormalized graph axes", [](auto &p) { p.root->reduction.axes = {-1}; }},
+    {"unknown graph reduction", [](auto &p) { p.root->reduction.kind = static_cast<ReduceKind>(99); }},
     {"null root", [](auto &p) { p.root.reset(); }},
   };
   for (const auto &[name, mutate] : mutations) {
@@ -268,51 +272,11 @@ template<class E, class F> static void rejects_as(F f, const std::string &what) 
   catch (const E &e) { check(*e.what() != '\0', what + " diagnostic"); return; }
   throw std::runtime_error("accepted " + what);
 }
-static void layout_helpers() {
+static void matmul_term_helpers() {
   ComputationGraph graph;
   auto a = tensor({2, 3}, {1, 2, 3, 4, 5, 6});
   auto b = std::make_shared<Tensor>(std::vector<int>{3, 4}, std::vector<float>(12, 1.0f));
   auto mm = graph.lower(matmul(a, b));
-  auto red = graph.lower(sum(a, {1}));
-  auto layout_is = [&](const IOpPtr &node, int outer, int extent, int inner) {
-    auto l = contiguous_layout(*node);
-    check(l.outer == outer && l.extent == extent && l.inner == inner, "contiguous layout values");
-  };
-  layout_is(mm, 2, 3, 4);
-  layout_is(red, 2, 3, 1);
-  auto bad = [&](const IOpPtr &node, const std::function<void(IOp &)> &mutate,
-                 const std::string &what, bool overflow = false) {
-    auto copy = std::make_shared<IOp>(*node);
-    for (auto &s : copy->src) s = std::make_shared<IOp>(*s);
-    mutate(*copy);
-    if (overflow)
-      rejects_as<std::overflow_error>([&] { contiguous_layout(*copy); }, what);
-    else
-      rejects_as<std::invalid_argument>([&] { contiguous_layout(*copy); }, what);
-  };
-  bad(red, [](auto &n) { n.reduction.axes = {99}; }, "out-of-range layout axis");
-  bad(mm, [](auto &n) { n.src[1]->shape = {4, 4}; }, "layout matmul K mismatch");
-  for (size_t i : {0u, 1u})
-    bad(mm, [=](auto &n) { n.src[i].reset(); }, "null layout matmul operand");
-  bad(red, [](auto &n) { n.src[0].reset(); }, "null layout reduction operand");
-  for (const auto &node : {mm, red}) {
-    bad(node, [](auto &n) { n.src.pop_back(); }, "missing layout operand");
-    bad(node, [](auto &n) { n.src.push_back(n.src[0]); }, "extra layout operand");
-    bad(node, [](auto &n) { n.dtype = Dtype::INT; }, "integer layout compute");
-    bad(node, [](auto &n) { n.src[0]->dtype = Dtype::INT; }, "integer layout operand");
-    bad(node, [](auto &n) { n.src[0]->shape[0] = -1; }, "negative layout dimension");
-    bad(node, [](auto &n) { n.src[0]->shape = {50000, 50000}; }, "layout input overflow", true);
-    bad(node, [](auto &n) { n.shape = {50000, 50000}; }, "layout output overflow", true);
-    bad(node, [](auto &n) { n.src[0]->shape = {0, 50000, 50000}; }, "layout zero stride overflow", true);
-    bad(node, [](auto &n) { n.shape = {1}; }, "layout result mismatch");
-  }
-  bad(mm, [](auto &n) { n.src[1]->shape = {3, -1}; }, "negative layout rhs dimension");
-  bad(mm, [](auto &n) { n.src[1]->shape = {50000, 50000}; }, "layout rhs overflow", true);
-  bad(mm, [](auto &n) { n.src[0]->shape = {3}; n.shape = {4}; }, "vector matmul layout");
-  bad(mm, [](auto &n) { n.src[1]->shape = {3}; n.shape = {2}; }, "vector rhs matmul layout");
-  layout_is(graph.lower(matmul(std::make_shared<Tensor>(std::vector<int>{5, 1, 2, 3}, std::vector<float>(30)),
-                               std::make_shared<Tensor>(std::vector<int>{6, 3, 4}, std::vector<float>(72)))),
-            2, 3, 4);
   auto broadcast = graph.lower(matmul(std::make_shared<Tensor>(std::vector<int>{2, 1, 5, 9}, std::vector<float>(90)),
                                       std::make_shared<Tensor>(std::vector<int>{1, 3, 9, 6}, std::vector<float>(162))));
   auto terms_are = [&](int side, std::vector<MatmulTerm> expected) {
@@ -325,44 +289,10 @@ static void layout_helpers() {
   };
   terms_are(0, {{90, 0, 45}, {6, 5, 9}});
   terms_are(1, {{30, 3, 54}, {1, 6, 1}});
-  {
-    auto lhs = matmul_terms(*mm, 0, {3, 1}), rhs = matmul_terms(*mm, 1, {4, 1});
-    check(lhs.size() == 1 && lhs[0].divisor == 4 && !lhs[0].extent && lhs[0].stride == 3 &&
-              rhs.size() == 1 && rhs[0].divisor == 1 && rhs[0].extent == 4 && rhs[0].stride == 1,
-          "2D matmul terms");
-  }
-  bad(red, [](auto &n) { n.op = Op::ADD; n.src.push_back(n.src[0]); }, "elementwise layout");
-  for (auto axes : {std::vector<int>{}, {-1}, {1, 0}, {1, 1}, {std::numeric_limits<int>::max()}})
-    bad(red, [=](auto &n) { n.reduction.axes = axes; }, "unnormalized layout axes");
-  bad(red, [](auto &n) { n.reduction.kind = static_cast<ReduceKind>(99); }, "unknown layout reduction");
-  bad(red, [](auto &n) { n.reduction.keepdims = true; }, "layout keepdims result mismatch");
-  bad(red, [](auto &n) { n.shape = {1, 2}; }, "same-count layout result mismatch");
-  bad(red, [](auto &n) {
-    n.src[0]->shape = {2, 3, 4}; n.reduction.axes = {0, 2}; n.shape = {3};
-  }, "nonadjacent layout axes");
-  for (auto kind : {ReduceKind::Sum, ReduceKind::Mean, ReduceKind::Min, ReduceKind::Max})
-    for (bool keepdims : {false, true}) {
-      auto x = std::make_shared<Tensor>(std::vector<int>{2, 3, 4, 5}, std::vector<float>(120, 1.0f));
-      layout_is(graph.lower(reduce(x, kind, std::vector<int>{1, 2}, keepdims)), 2, 12, 5);
-      layout_is(graph.lower(reduce(x, kind, std::vector<int>{0, 1, 2, 3}, keepdims)), 1, 120, 1);
-    }
-  for (auto dims : {std::vector<int>{0, 3, 4}, {2, 0, 4}, {2, 3, 0}}) {
-    auto x = std::make_shared<Tensor>(std::vector<int>{dims[0], dims[1]},
-                                    std::vector<float>(dims[0] * dims[1], 1.0f));
-    auto y = std::make_shared<Tensor>(std::vector<int>{dims[1], dims[2]},
-                                    std::vector<float>(dims[1] * dims[2], 1.0f));
-    layout_is(graph.lower(matmul(x, y)), dims[0], dims[1], dims[2]);
-  }
-  auto empty = std::make_shared<Tensor>(std::vector<int>{2, 0, 3}, std::vector<float>{});
-  layout_is(graph.lower(sum(empty, {1}, true)), 2, 0, 3);
-  layout_is(graph.lower(mean(empty, {1})), 2, 0, 3);
-  layout_is(graph.lower(sum(empty, {0})), 1, 2, 0);
-  bad(red, [](auto &n) {
-    n.src[0]->shape = {2, 0}; n.reduction.kind = ReduceKind::Min;
-  }, "empty min layout domain");
-  bad(red, [](auto &n) {
-    n.src[0]->shape = {2, 0}; n.reduction.kind = ReduceKind::Max;
-  }, "empty max layout domain");
+  auto lhs = matmul_terms(*mm, 0, {3, 1}), rhs = matmul_terms(*mm, 1, {4, 1});
+  check(lhs.size() == 1 && lhs[0].divisor == 4 && !lhs[0].extent && lhs[0].stride == 3 &&
+            rhs.size() == 1 && rhs[0].divisor == 1 && rhs[0].extent == 4 && rhs[0].stride == 1,
+        "2D matmul terms");
 }
 static void lowering_helpers() {
   ComputationGraph graph;
@@ -3959,7 +3889,7 @@ int main(int argc, char **argv) {
       loop_nests();
       cuda_output_block_policy();
       invalid_plans();
-      layout_helpers();
+      matmul_term_helpers();
       lowering_helpers();
       legal_epilogue_rejections();
       epilogue_matmul_choice();

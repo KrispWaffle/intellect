@@ -816,9 +816,7 @@ class ReductionPrologue {
              outputs > cuda_scalar_prologue_output_cutoff;
     if (node->reduction.kind == ReduceKind::Sum || node->reduction.kind == ReduceKind::Mean)
       return true;
-    return groups_steps(layout) ||
-           (layout.kind == ScheduleKind::Scalar &&
-            outputs > cuda_minmax_scalar_prologue_output_cutoff);
+    return groups_steps(layout) || outputs > cuda_minmax_scalar_prologue_output_cutoff;
   }
 
 public:
@@ -1513,39 +1511,6 @@ StageSchedule tree_reduction_schedule(int threads, int blocks) {
   if (threads == 32)
     return grouped({32});
   return blocks > 1 ? grouped({32, threads / 32, blocks}) : grouped({32, threads / 32});
-}
-
-ContiguousLayout contiguous_layout(const IOp &compute) {
-  if (compute.op != Op::MATMUL && compute.op != Op::REDUCE)
-    throw std::invalid_argument("contiguous layout needs a matmul or reduction");
-  const std::string where = "contiguous layout " + op_to_str(compute.op);
-  validate_node(compute, where);
-  checked_numel(compute.shape);
-  for (const auto &s : compute.src) {
-    if (s->dtype != Dtype::FLOAT)
-      throw std::invalid_argument(where + " source must have dtype float");
-    checked_numel(s->shape);
-  }
-  validate_result(compute, where);
-  if (compute.op == Op::MATMUL) {
-    const auto &a = compute.src[0]->shape, &b = compute.src[1]->shape;
-    if (a.size() < 2 || b.size() < 2)
-      throw std::invalid_argument("contiguous layout needs matmul operands of rank 2 or more");
-    return {a[a.size() - 2], a.back(), b.back()};
-  }
-  const auto &axes = compute.reduction.axes;
-  if (axes.empty())
-    throw std::invalid_argument("contiguous layout needs nonempty reduction axes");
-  for (size_t q = 1; q < axes.size(); q++)
-    if (axes[q] != axes[q - 1] + 1)
-      throw std::invalid_argument("contiguous layout needs adjacent reduction axes");
-  const auto &shape = compute.src[0]->shape;
-  ContiguousLayout layout{1, 1, 1};
-  for (int d = 0; d < static_cast<int>(shape.size()); d++)
-    (d < axes.front() ? layout.outer
-     : d <= axes.back() ? layout.extent
-                        : layout.inner) *= shape[d];
-  return layout;
 }
 
 std::optional<StridedView> strided_view(const IOpPtr &node) {

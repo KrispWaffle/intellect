@@ -89,18 +89,6 @@ struct KernelPlan {
   std::vector<StagePlan> stages;
 };
 
-// Contiguous view of one matrix of a MATMUL whose operands both have rank 2 or
-// more (outer M, extent K, inner N), or of a REDUCE over adjacent axes, whose
-// operand is [outer, extent, inner] with output [outer, inner]. Validates the
-// compute and immediate operand metadata; throws for malformed metadata,
-// overflowing shapes, vector matmuls or other layouts.
-struct ContiguousLayout {
-  int outer;
-  int extent;
-  int inner;
-};
-ContiguousLayout contiguous_layout(const IOp &compute);
-
 // Element c of node lives at sum(c[d] * strides[d]) in source's contiguous
 // buffer. source is node itself unless node is a RESHAPE/PERMUTE chain; empty
 // when a reshape regroups a non-contiguous permutation.
