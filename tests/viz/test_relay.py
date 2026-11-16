@@ -83,8 +83,10 @@ def get(url, headers={}):
 
 
 def post(url, body, headers={}):
+    """(status, first line of the answer) for a POST of JSON, as programs send."""
     try:
-        request = urllib.request.Request(url, data=body, method="POST", headers=headers)
+        request = urllib.request.Request(url, data=body, method="POST",
+                                         headers={"Content-Type": "application/json", **headers})
         with urllib.request.urlopen(request, timeout=30) as r:
             return r.status, r.read().decode("utf-8").strip()
     except urllib.error.HTTPError as e:
@@ -916,6 +918,46 @@ class Proxy:
         self.listener.close()
 
 
+def check_requests(cli):
+    """What the relay makes of a typed URL, an empty or cross-site upload, a proxy and a slow sender."""
+    with Relay(cli) as relay:
+        _, code = post(relay.url + "/traces", b"{}")
+        for typed in (code.lower(), code.replace("-", "")):
+            status, final, _ = get(f"{relay.url}/{typed}")
+            check(status == 200 and final == f"{relay.url}/{code}",
+                  f"a run's URL typed as {typed} goes to its code, where the page follows the run: {status} {final}")
+        status, why = post(relay.url + "/traces", b"")
+        check(status == 400, f"an empty upload is refused: {status} {why!r}")
+        status, _ = post(relay.url + "/traces", b"{}", {"Content-Type": "text/plain"})
+        check(status == 415, f"an upload is JSON, which a form on another site cannot send: {status}")
+        with Proxy(relay.port) as proxy:
+            post(proxy.url + "/traces", b"{}")
+        check(re.search(r"relay: stored \S+ \(1 KiB\) from 203\.0\.113\.7\n", "".join(relay.log)),
+              f"behind a proxy on the relay's machine, the log names the sender: {relay.log[-1:]}")
+        with socket.create_connection(("127.0.0.1", relay.port)) as slow:
+            slow.sendall(b"POST /traces HTTP/1.0\r\nContent-Type: application/json\r\n"
+                         b"Content-Length: 1099511627776\r\n\r\n")
+            slow.settimeout(0.5)
+            began, answer, closed = time.monotonic(), b"", False
+            while not closed and time.monotonic() - began < 20:
+                try:
+                    slow.sendall(b"x")
+                    more = slow.recv(65536)
+                    answer += more
+                    closed = not more
+                except socket.timeout:
+                    pass
+                except OSError:
+                    closed = True
+            took = time.monotonic() - began
+            check(answer.startswith(b"HTTP/1.0 413") and closed and took < 10,
+                  f"a refused upload that trickles in is cut off: {answer[:12]!r} after {took:.1f} s")
+    with Relay(cli, key=KEY) as relay, Proxy(relay.port) as proxy:
+        post(proxy.url + "/traces", b"{}", {"X-Viz-Key": "not the key"})
+        check("relay: wrong key from 203.0.113.7\n" in "".join(relay.log),
+              f"a wrong key through the proxy names the sender: {relay.log[-1:]}")
+
+
 def check_busy(cli, exe):
     """A relay that answers 503 busy for a moment does not end live viewing."""
     busy = []
@@ -1038,6 +1080,7 @@ def main():
     check_expiry(args.cli)
     check_key(args.cli, args.exe)
     check_https(args.cli, args.exe)
+    check_requests(args.cli)
     check_busy(args.cli, args.exe)
     check_heartbeat(args.cli, args.exe)
     check_unreachable(args.cli, args.exe)
