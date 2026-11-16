@@ -7,6 +7,7 @@ import os
 import re
 from pathlib import Path
 import subprocess
+import sys
 import tempfile
 import threading
 import urllib.request
@@ -391,6 +392,22 @@ int main() {
         for warmups in ("0", "1"):
             rejected = source("bench", "--warmups", warmups, "--samples", "1", signed_zero, code=1)
             assert not rejected.stdout and "benchmark output changed between calls" in rejected.stderr, rejected
+        if os.name != "nt":
+            # This compiler builds a kernel that writes nothing after its first call.
+            lazy = root / "lazy compiler.py"
+            lazy.write_text(f"#!{sys.executable}\n" + """import os, sys
+for arg in sys.argv[1:]:
+    if os.path.basename(arg) == "kernel.c":
+        with open(arg) as f:
+            text = f.read()
+        body = text.index("{") + 1
+        with open(arg, "w") as f:
+            f.write(text[:body] + " static int calls; if (calls++) return;" + text[body:])
+""" + f"os.execvp({args.cc!r}, [{args.cc!r}, *sys.argv[1:]])\n")
+            lazy.chmod(0o755)
+            for warmups in ("0", "1"):
+                rejected = run("bench", "--compiler", lazy, "--warmups", warmups, "--samples", "1", "neuron", code=1)
+                assert not rejected.stdout and "benchmark output changed between calls" in rejected.stderr, rejected
     print("CLI tools checks passed")
 
 

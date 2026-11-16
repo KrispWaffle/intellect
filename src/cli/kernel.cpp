@@ -2,16 +2,12 @@
 #include "cli/report.hpp"
 #include "cli/source_capture.hpp"
 #include "viz/trace.hpp"
-#include <algorithm>
-#include <bit>
 #include <chrono>
-#include <cmath>
 #include <iomanip>
 #include <charconv>
 #include <cstring>
 #include <fstream>
 #include <iostream>
-#include <limits>
 #include <locale>
 #include <sstream>
 #include <string>
@@ -336,33 +332,7 @@ int intellect_kernel_command(int argc, char **argv, TensorPtr user_kernel) {
       if (benchmark) {
         std::vector<float> output(executable.generated().bindings.back().numel);
         executable.run_into(output);
-        const auto expected = output;
-        auto poison = [&] {
-          for (size_t i = 0; i < output.size(); ++i)
-            output[i] = std::isnan(expected[i]) ? 0 : std::numeric_limits<float>::quiet_NaN();
-        };
-        auto checked_run = [&] {
-          poison();
-          executable.run_into(output);
-          for (size_t i = 0; i < output.size(); ++i)
-            if (std::bit_cast<std::uint32_t>(output[i]) != std::bit_cast<std::uint32_t>(expected[i]) &&
-                !(std::isnan(output[i]) && std::isnan(expected[i])))
-              throw std::runtime_error("benchmark output changed between calls");
-        };
-        for (int i = 0; i < warmups; ++i) checked_run();
-        std::vector<double> times;
-        for (int i = 0; i < samples; ++i) {
-          poison();
-          auto start = std::chrono::steady_clock::now();
-          executable.run_into(output);
-          times.push_back(std::chrono::duration<double, std::milli>(
-              std::chrono::steady_clock::now() - start).count());
-          for (size_t j = 0; j < output.size(); ++j)
-            if (std::bit_cast<std::uint32_t>(output[j]) != std::bit_cast<std::uint32_t>(expected[j]) &&
-                !(std::isnan(output[j]) && std::isnan(expected[j])))
-              throw std::runtime_error("benchmark output changed between calls");
-        }
-        std::sort(times.begin(), times.end());
+        const auto times = source_capture::sample(output, warmups, samples, [&] { executable.run_into(output); });
         const double median = (times[(times.size() - 1) / 2] + times[times.size() / 2]) / 2;
         std::ostringstream report;
         report.imbue(std::locale::classic());

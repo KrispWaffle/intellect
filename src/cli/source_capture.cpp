@@ -174,33 +174,7 @@ void bench(Token &token, const void *object, Run run, std::span<float> output) {
     throw;
   }
   record([&] {
-    const std::vector<float> expected(output.begin(), output.end());
-    auto poison = [&] {
-      for (size_t i = 0; i < output.size(); ++i)
-        output[i] = std::isnan(expected[i]) ? 0 : std::numeric_limits<float>::quiet_NaN();
-    };
-    auto check = [&] {
-      for (size_t i = 0; i < output.size(); ++i)
-        if (std::bit_cast<std::uint32_t>(output[i]) != std::bit_cast<std::uint32_t>(expected[i]) &&
-            !(std::isnan(output[i]) && std::isnan(expected[i])))
-          throw std::runtime_error("benchmark output changed between calls");
-    };
-    for (int i = 0; i < state.warmups; ++i) {
-      poison();
-      run(object, output);
-      check();
-    }
-    std::vector<double> times;
-    times.reserve(state.samples);
-    for (int i = 0; i < state.samples; ++i) {
-      poison();
-      const auto start = std::chrono::steady_clock::now();
-      run(object, output);
-      times.push_back(std::chrono::duration<double, std::milli>(
-          std::chrono::steady_clock::now() - start).count());
-      check();
-    }
-    std::sort(times.begin(), times.end());
+    const auto times = sample(output, state.warmups, state.samples, [&] { run(object, output); });
     if (!state.bench_header)
       append(bench_header);
     state.bench_header = true;
@@ -346,6 +320,36 @@ long long number(const char *name, long long minimum, long long maximum, long lo
 
 void write_inspection(std::ostream &out, std::uint64_t id, const GeneratedKernel &kernel) {
   write_row(out, id, describe(kernel));
+}
+
+std::vector<double> sample(std::span<float> output, int warmups, int samples, const std::function<void()> &run) {
+  const std::vector<float> expected(output.begin(), output.end());
+  auto poison = [&] {
+    for (size_t i = 0; i < output.size(); ++i)
+      output[i] = std::isnan(expected[i]) ? 0 : std::numeric_limits<float>::quiet_NaN();
+  };
+  auto check = [&] {
+    for (size_t i = 0; i < output.size(); ++i)
+      if (std::bit_cast<std::uint32_t>(output[i]) != std::bit_cast<std::uint32_t>(expected[i]) &&
+          !(std::isnan(output[i]) && std::isnan(expected[i])))
+        throw std::runtime_error("benchmark output changed between calls");
+  };
+  for (int i = 0; i < warmups; ++i) {
+    poison();
+    run();
+    check();
+  }
+  std::vector<double> times;
+  times.reserve(samples);
+  for (int i = 0; i < samples; ++i) {
+    poison();
+    const auto start = std::chrono::steady_clock::now();
+    run();
+    times.push_back(std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - start).count());
+    check();
+  }
+  std::sort(times.begin(), times.end());
+  return times;
 }
 
 void assign_ids() {
