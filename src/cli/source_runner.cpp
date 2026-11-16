@@ -1,5 +1,6 @@
 #include "cli/source_runner.hpp"
 #include "support/cache_directory.hpp"
+#include "support/private_directory.hpp"
 #include "support/sha256.hpp"
 #include "support/json.hpp"
 #include "cli/list.hpp"
@@ -75,10 +76,7 @@ struct ScratchDirectory {
   fs::path path;
   explicit ScratchDirectory(const fs::path &parent, std::string_view prefix) {
     fs::create_directories(parent);
-    for (;;) {
-      path = parent / (std::string(prefix) + random_hex(8));
-      if (fs::create_directory(path)) return;
-    }
+    path = make_private_directory(parent, prefix);
   }
   ScratchDirectory(const ScratchDirectory &) = delete;
   ScratchDirectory &operator=(const ScratchDirectory &) = delete;

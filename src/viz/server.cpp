@@ -1,5 +1,6 @@
 #include "viz/server.hpp"
 #include "support/json.hpp"
+#include "support/private_directory.hpp"
 #include "support/process.hpp"
 #include "support/sha256.hpp"
 #include "viz/trace.hpp"
@@ -1720,23 +1721,7 @@ void open_url(const std::string &url) {
 }
 
 fs::path private_temp_directory(std::string_view prefix) {
-#ifdef _WIN32
-  std::random_device random;
-  for (int tries = 0; tries < 16; tries++) {
-    char name[24];
-    std::snprintf(name, sizeof name, "-%08x%08x", static_cast<unsigned>(random()),
-                  static_cast<unsigned>(random()));
-    std::error_code failed;
-    if (fs::path made = fs::temp_directory_path() / (std::string(prefix) + name);
-        fs::create_directory(made, failed))
-      return made;
-  }
-#else
-  std::string pattern = (fs::temp_directory_path() / (std::string(prefix) + "-XXXXXX")).string();
-  if (mkdtemp(pattern.data()))
-    return pattern;
-#endif
-  throw std::runtime_error("viz: cannot create a temporary directory");
+  return make_private_directory(fs::temp_directory_path(), std::string(prefix) + "-");
 }
 
 [[noreturn]] void serve_http(const std::string &page, const std::string &json, int port,

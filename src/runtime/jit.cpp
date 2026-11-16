@@ -7,6 +7,7 @@
 #include "render/codegen.hpp"
 #include "render/cstyle.hpp"
 #include "support/cache_directory.hpp"
+#include "support/private_directory.hpp"
 #include "support/process.hpp"
 #include "support/sha256.hpp"
 #include <algorithm>
@@ -282,29 +283,7 @@ public:
 #ifndef _WIN32
     check_root(root);
 #endif
-    for (int attempt = 0; attempt < 64; attempt++) {
-      fs::path candidate = root / ("jit-" + jit_detail::random_hex());
-#ifdef _WIN32
-      std::error_code ec;
-      if (fs::create_directory(candidate, ec)) {
-        path = candidate;
-        return;
-      }
-      if (ec && !fs::exists(candidate))
-        throw fs::filesystem_error("jit: cannot create work directory",
-                                   candidate, ec);
-#else
-      if (mkdir(candidate.c_str(), 0700) == 0) {
-        path = candidate;
-        return;
-      }
-      if (errno != EEXIST)
-        throw std::system_error(errno, std::generic_category(),
-                                "jit: cannot create work directory '" + candidate.string() + "'");
-#endif
-    }
-    fail("could not create a unique work directory below '" + root.string() +
-         "'");
+    path = make_private_directory(root, "jit-");
   }
 
   void remove() noexcept {
