@@ -4,6 +4,7 @@
 #endif
 #include "runtime/capture_hooks.hpp"
 #include "support/check.hpp"
+#include "support/poison.hpp"
 #include "support/reference.hpp"
 #include <algorithm>
 #include <bit>
@@ -325,7 +326,7 @@ std::vector<std::vector<float>> separately(const CompiledFunction::Function &fn,
                                            const TensorList &inputs, const FunctionOptions &options) {
   std::vector<std::vector<float>> result;
   for (const auto &output : fn(inputs))
-    result.push_back(Kernel::compile(output, options.compile).run());
+    result.push_back(run_poisoned(Kernel::compile(output, options.compile), "separate output"));
   return result;
 }
 
@@ -684,8 +685,10 @@ void program_numerics() {
     return {y, sum(y), mean(y)};
   };
   const TensorList empty_inputs{zeros({0, 3})};
-  equal_outputs(jit(empty_expression, cpu())(empty_inputs),
-                separately(empty_expression, empty_inputs, cpu()), "empty producer");
+  const float poison = std::bit_cast<float>(0xdeadbeefu);
+  const TensorList written{zeros({0, 3}), tensor({}, {poison}), tensor({}, {poison})};
+  jit(empty_expression, cpu()).call_into(empty_inputs, written);
+  equal_outputs(written, separately(empty_expression, empty_inputs, cpu()), "empty producer");
 }
 }
 

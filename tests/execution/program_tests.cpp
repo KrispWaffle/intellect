@@ -136,10 +136,15 @@ void transaction() {
 }
 void edges() {
   auto x = zeros({0, 3});
-  ProgramExecutor empty(plan_program({exp(x), sum(exp(x)), x}, generate_options(options)), options);
-  upload_inputs(empty); empty.run();
-  same(read(empty, empty.plan().results[0]), {}, "empty output");
-  same(read(empty, empty.plan().results[1]), {0}, "empty reduction");
+  auto empty_plan = plan_program({exp(x), sum(exp(x)), x}, generate_options(options));
+  const auto x_id = input_id(empty_plan, x);
+  const auto results = empty_plan.results;
+  ProgramExecutor empty(std::move(empty_plan), options, {}, InputStorage::Borrowed);
+  std::vector<float> nothing, total(1, std::bit_cast<float>(0xdeadbeefu));
+  const std::array<ProgramUpload, 1> inputs{{{x_id, nothing}}};
+  const std::array<ProgramDownload, 2> spans{{{results[0], nothing}, {results[1], total}}};
+  empty.run(inputs, spans);
+  same(total, {0}, "empty reduction");
   auto bad = options; bad.backend = Backend::LLVM;
   rejects<std::invalid_argument>([&] { generate_options(bad); }, "unsupported program backend");
   bad = options; bad.cuda.stage_timing = true;
