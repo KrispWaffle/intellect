@@ -9,7 +9,7 @@ namespace cuda_detail {
 struct CudaTuneDecision {
   CudaTuneCandidate candidate;
   uint32_t numerical_version;
-  double scalar_ms, tile16_ms;
+  double scalar_ms, tiled_ms;
 };
 
 class CudaTuneCache;

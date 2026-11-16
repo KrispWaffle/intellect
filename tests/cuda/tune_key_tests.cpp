@@ -349,7 +349,7 @@ static CudaDeviceIdentity device(uint32_t id) {
   return d;
 }
 static CudaTuneDecision decision(bool tile = false) {
-  return {tile ? CudaTuneCandidate::Tile16 : CudaTuneCandidate::Scalar,1,2,1};
+  return {tile ? CudaTuneCandidate::Tiled : CudaTuneCandidate::Scalar,1,2,1};
 }
 static void put(CudaTuneCache &c, const CudaSemanticKey &k,
                 const CudaTuneDecision &d = decision()) {
@@ -361,7 +361,7 @@ static void cache_basics() {
   auto k1 = cache_key(1), k2 = cache_key(2);
   put(c,k1); put(c,k2,decision(true));
   check(c.find(k1)->candidate == CudaTuneCandidate::Scalar &&
-        c.find(k2)->candidate == CudaTuneCandidate::Tile16,"full byte hash collision lookup");
+        c.find(k2)->candidate == CudaTuneCandidate::Tiled,"full byte hash collision lookup");
   check(!c.find(cache_key(3)),"collision miss");
   c.erase(cache_key(3)); check(c.find(k1).has_value(),"collision erase miss");
   auto copy = c.find(k2); copy->scalar_ms = 999;
@@ -387,7 +387,7 @@ static void cache_basics() {
   check(c.try_begin(k1,device(1)).has_value(),"move assignment releases previous lease");
   c.publish(moved,decision(true));
   rejects_invalid([&]{c.publish(moved,decision());},"inactive lease publish");
-  check(c.find(cache_key(4))->candidate == CudaTuneCandidate::Tile16,"moved lease publishes");
+  check(c.find(cache_key(4))->candidate == CudaTuneCandidate::Tiled,"moved lease publishes");
   {
     auto release = c.try_begin(cache_key(5),device(5));
     check(release.has_value(),"lease release fixture");
@@ -402,11 +402,11 @@ static void cache_basics() {
   std::vector<std::function<void(CudaTuneDecision &)>> bad = {
     [](auto &d){d.candidate = static_cast<CudaTuneCandidate>(99);},
     [](auto &d){d.numerical_version++;},
-    [](auto &d){d.scalar_ms = -1;}, [](auto &d){d.tile16_ms = -1;},
+    [](auto &d){d.scalar_ms = -1;}, [](auto &d){d.tiled_ms = -1;},
     [](auto &d){d.scalar_ms = std::numeric_limits<double>::infinity();},
-    [](auto &d){d.tile16_ms = std::numeric_limits<double>::quiet_NaN();},
+    [](auto &d){d.tiled_ms = std::numeric_limits<double>::quiet_NaN();},
     [](auto &d){d.scalar_ms = std::numeric_limits<double>::quiet_NaN();},
-    [](auto &d){d.tile16_ms = std::numeric_limits<double>::infinity();}
+    [](auto &d){d.tiled_ms = std::numeric_limits<double>::infinity();}
   };
   for (const auto &mutate : bad) {
     auto lease = c.try_begin(cache_key(10),device(10));
@@ -416,7 +416,7 @@ static void cache_basics() {
     check(!c.find(cache_key(10)) && c.try_begin(cache_key(10),device(10)),
           "failed publication releases reservation without decision");
   }
-  CudaTuneDecision zero = decision(); zero.scalar_ms = zero.tile16_ms = 0;
+  CudaTuneDecision zero = decision(); zero.scalar_ms = zero.tiled_ms = 0;
   put(c,cache_key(11),zero);
   check(c.find(cache_key(11))->scalar_ms == 0,"finite zero medians");
   check(!c.try_begin(CudaSemanticKey{},device(0)) &&
@@ -552,7 +552,7 @@ static void cache_concurrency() {
         auto k = cache_key(1000+i*1000+j);
         if (auto l = cache.try_begin(k,device(i))) cache.publish(*l,decision(j%2));
         auto d = cache.find(k);
-        if (d && d->candidate != (j%2 ? CudaTuneCandidate::Tile16 : CudaTuneCandidate::Scalar))
+        if (d && d->candidate != (j%2 ? CudaTuneCandidate::Tiled : CudaTuneCandidate::Scalar))
           ++failures;
         cache.find(cache_key(1000+((i+1)%8)*1000+j));
         if (j%3 == 0) cache.erase(k);

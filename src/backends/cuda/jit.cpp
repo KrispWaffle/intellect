@@ -99,7 +99,7 @@ struct TuneProbeAccess {
     if (!tune_probe) return real;
     auto &p = *tune_probe->impl;
     size_t i = p.sample++;
-    if (i < 6) p.counts.sample_tile16[i] = tile;
+    if (i < 6) p.counts.sample_tiled[i] = tile;
     return p.durations && i < 6 ? (*p.durations)[i] : real;
   }
 };
@@ -909,7 +909,7 @@ void CudaJitKernel::Impl::maybe_tune(ContextOperation &op,
       TUNE_POINT(budget, BeforeGeneration); TUNE_COUNT(generations);
       cuda_detail::CudaCandidateCode code;
       try {
-        code = requested_access->candidate(i ? CudaTuneCandidate::Tile16 : CudaTuneCandidate::Scalar,
+        code = requested_access->candidate(i ? CudaTuneCandidate::Tiled : CudaTuneCandidate::Scalar,
                                            executable->kernel.kernel_name, options.reuse_scratch);
       } catch (const cuda_detail::CudaSourceLimit &) { throw; }
         catch (const std::logic_error &) { generation_error = std::current_exception(); throw; }
@@ -1080,7 +1080,7 @@ void CudaJitKernel::Impl::maybe_tune(ContextOperation &op,
   op.state().healthy();
   if (completed) {
     cuda_detail::CudaTuneDecision decision{
-        winner ? CudaTuneCandidate::Tile16 : CudaTuneCandidate::Scalar,
+        winner ? CudaTuneCandidate::Tiled : CudaTuneCandidate::Scalar,
         cuda_detail::cuda_key_numerical_version, scalar_ms, tile_ms};
     tune.elapsed_ms = budget.duration();
     if (reuse_requested[winner]) {

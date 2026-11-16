@@ -74,7 +74,7 @@ static void verification() {
   check(!prepare_cuda_access(g,false)->verified_access() && !prepare_cuda_access(g,true)->tuning_eligible(),
         "bool factory compatibility and no optional retained semantics");
   auto s = p->candidate(CudaTuneCandidate::Scalar,"renamed",false);
-  auto t = p->candidate(CudaTuneCandidate::Tile16,"other",false);
+  auto t = p->candidate(CudaTuneCandidate::Tiled,"other",false);
   check(s.matches_requested && !t.matches_requested, "scalar requested identity ignores kernel names");
   check(t.access->physical_bytes() == t.access->logical_bytes(), "candidate no-sharing remains injective");
   paired(s); paired(t);
@@ -89,7 +89,7 @@ static void verification() {
   const auto original = fused.plan.stages;
   auto q = prepare_cuda_access(fused, CudaAccessRequest{false,true});
   auto frozen_key = q->tuning_key(identity());
-  auto tile = q->candidate(CudaTuneCandidate::Tile16,"tile",false);
+  auto tile = q->candidate(CudaTuneCandidate::Tiled,"tile",false);
   auto scalar = q->candidate(CudaTuneCandidate::Scalar,"scalar",false);
   check(tile.generated.plan.stages[0].reason == "tuning candidate tile16; fused matmul epilogue",
         "selected tile candidate states its tuning reason");
@@ -101,7 +101,7 @@ static void verification() {
     auto requested = fused;
     requested.schedule = mode;
     auto access = prepare_cuda_access(requested, CudaAccessRequest{false,true});
-    for (auto choice : {CudaTuneCandidate::Scalar, CudaTuneCandidate::Tile16})
+    for (auto choice : {CudaTuneCandidate::Scalar, CudaTuneCandidate::Tiled})
       check(access->candidate(choice,"moded",false).generated.schedule == mode,
             "a tuning candidate keeps the requested kernel's schedule mode");
   }
@@ -119,7 +119,7 @@ static void verification() {
   auto recipe = kernel(matmul(input({64,40}),input({40,64})));
   recipe.plan.stages[0].schedule = shared_tile(recipe.plan.stages[0],4); render(recipe);
   auto rp = prepare_cuda_access(recipe, CudaAccessRequest{false,true});
-  auto kept = rp->candidate(CudaTuneCandidate::Tile16,"kept",false);
+  auto kept = rp->candidate(CudaTuneCandidate::Tiled,"kept",false);
   auto dropped = rp->candidate(CudaTuneCandidate::Scalar,"dropped",false);
   check(kept.matches_requested && kept.generated.plan.stages[0].schedule == recipe.plan.stages[0].schedule &&
         kept.generated.launches.at(0).shared_bytes == 2 * 1024 * sizeof(float),
@@ -141,7 +141,7 @@ static void frozen() {
     owner = a; public_node = g.plan.root;
     p = prepare_cuda_access(g,CudaAccessRequest{false,true});
     key = p->tuning_key(identity())->bytes;
-    auto c = p->candidate(CudaTuneCandidate::Tile16,"frozen",false);
+    auto c = p->candidate(CudaTuneCandidate::Tiled,"frozen",false);
     expected = c.generated.source;
     auto alloc = p->allocation().binding_slots;
     g.plan.root->shape = {-1}; g.plan.root->src.clear();
@@ -155,7 +155,7 @@ static void frozen() {
     c.generated.bindings.clear(); c.generated.launches.clear();
     check(p->tuning_key(identity())->bytes == key && p->allocation().binding_slots == alloc,
           "original and presentation mutation cannot affect frozen key or accesses");
-    auto again = p->candidate(CudaTuneCandidate::Tile16,"frozen",false);
+    auto again = p->candidate(CudaTuneCandidate::Tiled,"frozen",false);
     check(again.generated.source == expected, "regeneration never reads mutable Tensor metadata or public nodes");
     paired(again);
   }
@@ -189,10 +189,10 @@ static void legality() {
     check(p->tuning_eligible() == v.eligible && p->verified_access(), "explicit tile legality including small/batched/vector/empty/K0/one row");
     if (!v.eligible) {
       check(!p->tuning_key(identity()), "unsupported graph has no key");
-      rejects<std::invalid_argument>([&] { p->candidate(CudaTuneCandidate::Tile16,"no",false); }, "unsupported candidate");
+      rejects<std::invalid_argument>([&] { p->candidate(CudaTuneCandidate::Tiled,"no",false); }, "unsupported candidate");
       continue;
     }
-    auto t = p->candidate(CudaTuneCandidate::Tile16,"legal",true); paired(t);
+    auto t = p->candidate(CudaTuneCandidate::Tiled,"legal",true); paired(t);
     check(block_local(t.generated.launches[0].schedule), "all explicit legal tiles qualify");
   }
   for (bool left : {false,true}) for (bool constant : {false,true}) {
@@ -200,7 +200,7 @@ static void legality() {
     auto bias = constant ? tensor(std::bit_cast<float>(0x80000000u)) : input({1,4,1,7});
     auto g = kernel(left ? bias + mm : mm + bias,true);
     auto p = prepare_cuda_access(g,CudaAccessRequest{false,true});
-    auto t = p->candidate(CudaTuneCandidate::Tile16,"fusion",true);
+    auto t = p->candidate(CudaTuneCandidate::Tiled,"fusion",true);
     auto s = p->candidate(CudaTuneCandidate::Scalar,"fusion",true);
     check(s.matches_requested && !t.matches_requested && t.generated.plan.stages.size() == 1 &&
           t.generated.plan.stages[0].value != t.generated.plan.stages[0].compute,
@@ -213,7 +213,7 @@ static void legality() {
     auto g = kernel(sum(matmul(input({2,3}),input({3,5})),{1},true));
     g.plan.stages.back().schedule = layout; render(g);
     auto p = prepare_cuda_access(g,CudaAccessRequest{true,true});
-    for (auto choice : {CudaTuneCandidate::Scalar,CudaTuneCandidate::Tile16}) {
+    for (auto choice : {CudaTuneCandidate::Scalar,CudaTuneCandidate::Tiled}) {
       auto c = p->candidate(choice,"fixed",true);
       check(c.generated.plan.stages.back().schedule == g.plan.stages.back().schedule,
             "reduction schedule " + schedule_text(layout) + " fixed byte-for-byte");
@@ -225,10 +225,10 @@ static void legality() {
   g.plan.stages[0].schedule = shared_tile(g.plan.stages[0], 1); render(g);
   auto p = prepare_cuda_access(g,CudaAccessRequest{true,true});
   check(!p->candidate(CudaTuneCandidate::Scalar,"mixed",true).matches_requested &&
-        !p->candidate(CudaTuneCandidate::Tile16,"mixed",true).matches_requested, "mixed requested fallback is neither candidate");
+        !p->candidate(CudaTuneCandidate::Tiled,"mixed",true).matches_requested, "mixed requested fallback is neither candidate");
   g.plan.stages[1].schedule = shared_tile(g.plan.stages[1], 1); render(g);
   p = prepare_cuda_access(g,CudaAccessRequest{true,true});
-  check(p->candidate(CudaTuneCandidate::Tile16,"tile_request",false).matches_requested &&
+  check(p->candidate(CudaTuneCandidate::Tiled,"tile_request",false).matches_requested &&
         !p->candidate(CudaTuneCandidate::Scalar,"tile_request",false).matches_requested,
         "requested tile matches by actual schedule/source metadata");
   rejects<std::invalid_argument>([&] { p->candidate(static_cast<CudaTuneCandidate>(99),"no",false); }, "unknown candidate");
@@ -349,8 +349,8 @@ static void limits() {
     auto bias = constant ? tensor(-0.0f) : input({1,4,1,7});
     auto g = kernel(left ? bias + mm : mm + bias,true);
     auto p = prepare_cuda_access(g,CudaAccessRequest{false,true});
-    capped(p->candidate(CudaTuneCandidate::Tile16,"tile",false).generated);
-    rejects<CudaSourceLimit>([&] { p->candidate(CudaTuneCandidate::Tile16,std::string(2*1024*1024,'x'),false); }, "candidate source cap");
+    capped(p->candidate(CudaTuneCandidate::Tiled,"tile",false).generated);
+    rejects<CudaSourceLimit>([&] { p->candidate(CudaTuneCandidate::Tiled,std::string(2*1024*1024,'x'),false); }, "candidate source cap");
   }
   g = chain();
   auto bad = g; bad.plan.stages[0].schedule.reduction_chunk = 7;
@@ -368,7 +368,7 @@ static void admission() {
     auto g = matmul_chain(count);
     auto p = prepare_cuda_access(g,CudaAccessRequest{true,true});
     check(p->tuning_eligible() == (count == 64) && p->verified_access(), "launch cap admission preserves independent verification");
-    if (count == 64) check(p->candidate(CudaTuneCandidate::Tile16,"sixtyfour",true).generated.launches.size() == 64,
+    if (count == 64) check(p->candidate(CudaTuneCandidate::Tiled,"sixtyfour",true).generated.launches.size() == 64,
                             "exact candidate launch boundary");
   }
   auto g = kernel(matmul(input({2,2}),input({2,2})));

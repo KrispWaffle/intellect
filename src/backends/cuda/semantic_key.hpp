@@ -10,7 +10,7 @@
 #include <vector>
 
 namespace cuda_detail {
-enum class CudaTuneCandidate : uint8_t { Scalar, Tile16 };
+enum class CudaTuneCandidate : uint8_t { Scalar, Tiled };
 using CudaDeviceIdentity = std::array<uint8_t, 16>;
 
 inline constexpr uint32_t cuda_key_serializer_version = 1;

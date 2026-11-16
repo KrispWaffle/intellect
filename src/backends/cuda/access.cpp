@@ -402,7 +402,7 @@ CudaAccessPlan::tuning_key(const CudaTuneIdentity &identity) const {
 CudaCandidateCode CudaAccessPlan::candidate(CudaTuneCandidate choice,
     const std::string &name, bool reuse_scratch) const {
   if (!impl->frozen) reject("no admitted tuning semantics");
-  if (choice != CudaTuneCandidate::Scalar && choice != CudaTuneCandidate::Tile16)
+  if (choice != CudaTuneCandidate::Scalar && choice != CudaTuneCandidate::Tiled)
     reject("unknown tuning candidate");
   const auto &f = *impl->frozen;
   auto plan = snapshot_plan(f.plan);

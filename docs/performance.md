@@ -2745,10 +2745,10 @@ mapping, that mapping also needs separate validation against the distinct
 reference. Trials never write the caller's output. They never replace the final
 execution with a trial result.
 
-One untimed warmup runs scalar then tile16. Three timed rounds alternate tile/scalar,
-scalar/tile, tile/scalar. GPU events cover all selected stages as one resident
-execution, excluding allocation, copies and comparisons. Medians select tile16
-only if it improves on scalar by at least 1%. Ties and smaller improvements select
+One untimed warmup runs scalar then tiled. Three timed rounds alternate tiled/scalar,
+scalar/tiled, tiled/scalar. GPU events cover all selected stages as one resident
+execution, excluding allocation, copies and comparisons. Medians select the tiled
+candidate only if it improves on scalar by at least 1%. Ties and smaller improvements select
 scalar, with explicit handling for zero medians. Neither candidate is required to
 win on a particular GPU. NaNs, signed zeros, subnormals and ascending-K separate
 multiply/add retain the strict numerical contract.

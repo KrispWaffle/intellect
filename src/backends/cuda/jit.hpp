@@ -22,7 +22,7 @@ enum class CudaTuneState {
   Disabled, Pending, Skipped, Measured, CacheHit, Fallback
 };
 struct CudaTuneMeasurement {
-  bool tile16;
+  bool tiled;
   double execution_ms;
   size_t samples;
 };

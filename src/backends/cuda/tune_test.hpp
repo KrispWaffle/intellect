@@ -22,7 +22,7 @@ struct TuneCounters {
   uint64_t live_modules = 0, peak_modules = 0;
   uint64_t live_trial_bytes = 0, peak_trial_bytes = 0, host_staging_bytes = 0;
   uint64_t injected_compile_failures = 0, forced_mismatches = 0;
-  std::array<bool, 6> sample_tile16{};
+  std::array<bool, 6> sample_tiled{};
   std::array<uint64_t, static_cast<size_t>(TuneCheckpoint::Count)> checkpoints{};
 };
 class ScopedTuneProbe {
