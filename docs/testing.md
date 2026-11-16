@@ -317,8 +317,9 @@ that the helpers reject bad registrations and set the documented properties.
   inputs; `intellect_module_tests --module-worker` loads them by strict
   `state_dict` and saves its initial parameters, output and gradients,
   including those of its float inputs. Initial values must equal torch's
-  constants or pass a two-sample Kolmogorov-Smirnov test against torch's random
-  init. A module joins with one entry in each file; the two lists must match,
+  constants or pass a two-sample Kolmogorov-Smirnov test against at least 4096
+  of torch's random draws. A tensor too small for that test to reject, such as
+  a bias of 4, must vary and stay within the range of torch's draws. A module joins with one entry in each file; the two lists must match,
   and a missing output file fails. The attention
   cases may also miss by twice float32 torch's own distance from float64
   torch, because their parameter gradients sum enough products that float32

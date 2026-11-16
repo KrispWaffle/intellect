@@ -787,6 +787,12 @@ void linear_values() {
   for (const auto &tensor : {layer.weight, layer.bias})
     for (float value : tensor->values())
       check(-bound <= value && value <= bound, "Linear(4, 2) draws within 1/sqrt(4)");
+  nn::Linear wide(4, 64);
+  for (const auto &tensor : {wide.weight, wide.bias}) {
+    float largest = 0;
+    for (float value : tensor->values()) largest = std::max(largest, std::abs(value));
+    check(largest <= bound && largest > 0.9f * bound, "Linear(4, 64)'s draws fill the range 1/sqrt(4)");
+  }
   nn::manual_seed(3);
   nn::Linear again(4, 2);
   same_bits(again.weight->values(), layer.weight->values(), "manual_seed repeats Linear's weight");
