@@ -8,14 +8,22 @@ import os
 os.chdir(os.path.dirname(os.path.abspath(__file__)))
 
 
-def rows(name):
+CASES = ["matmul 1024^3", "matmul 2048^3", "attention QK^T 12x512x64x512", "attention PV 12x512x512x64"]
+
+
+def rows(name, variants):
     with open(name) as f:
-        return {(r["case"], r["variant"]): r for r in csv.DictReader(f)}
+        found = list(csv.DictReader(f))
+    keys = [(r["case"], r["variant"]) for r in found]
+    expected = [(case, v) for case in CASES for v in variants]
+    if sorted(keys) != sorted(expected):
+        raise SystemExit(f"{name}: rows {sorted(set(keys) ^ set(expected)) or 'duplicated'} do not match the cases")
+    return dict(zip(keys, found))
 
 
-passes = [rows("pass1.csv"), rows("pass2.csv")]
-ceilings = [rows("cublas-pass1.csv"), rows("cublas-pass2.csv")]
-cases = list(dict.fromkeys(case for case, _ in passes[0]))
+passes = [rows(f"pass{n}.csv", ["today", "tf32", "half", "tf32_copy"]) for n in (1, 2)]
+ceilings = [rows(f"cublas-pass{n}.csv", ["cublas_fp32", "cublas_tf32", "cublas_half"]) for n in (1, 2)]
+cases = CASES
 variants = ["tf32", "tf32_copy", "half"]
 
 print("| Case | today ms | " + " | ".join(f"{v}/today" for v in variants) + " |")
@@ -51,6 +59,6 @@ for case in cases:
 for case in cases:
     for v in ["today", "tf32", "half", "tf32_copy"]:
         a, b = passes[0][(case, v)], passes[1][(case, v)]
-        for key in ("changed", "max_abs_err", "max_scaled_err", "mean_abs_err"):
+        for key in ("changed", "max_abs_err", "max_rel_err", "max_scaled_err", "mean_abs_err"):
             if a[key] != b[key]:
                 raise SystemExit(f"{case} {v}: {key} differs between passes")

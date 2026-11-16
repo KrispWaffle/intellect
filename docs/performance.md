@@ -32,8 +32,8 @@ No mode runs matmuls on Tensor Cores or enables FMA. Measured on
 kernel more than 3.6% faster
 ([benchmarks/2026-11-15-fma](https://github.com/KrispWaffle/intellect/tree/main/benchmarks/2026-11-15-fma)).
 TF32 Tensor Cores in the 64x64 tile made 1024^3 and 2048^3 matmuls about 1.5
-times faster but attention's `QK^T` only 1.2 times, with errors 135 to 600
-times today's
+times faster but attention's `QK^T` only 1.2 times, and its largest error,
+relative to the sum of the absolute products, was 135 to 600 times today's
 ([benchmarks/2026-11-16-tensor-cores](https://github.com/KrispWaffle/intellect/tree/main/benchmarks/2026-11-16-tensor-cores)).
 `Default` picks matmul tiles of
 16x16, 32x32 and 64x64 outputs and the [reduction tile](#explicit-cuda-reduction-schedules)

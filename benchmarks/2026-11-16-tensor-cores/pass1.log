@@ -1,16 +1,16 @@
-matmul 1024^3 today 0.45237 ms
-matmul 1024^3 tf32 0.305402 ms
-matmul 1024^3 half 0.267769 ms
-matmul 1024^3 tf32_copy 0.304839 ms
-matmul 2048^3 today 3.35084 ms
-matmul 2048^3 tf32 2.20877 ms
-matmul 2048^3 half 1.93471 ms
-matmul 2048^3 tf32_copy 2.21766 ms
-attention QK^T 12x512x64x512 today 0.0924878 ms
-attention QK^T 12x512x64x512 tf32 0.0767757 ms
-attention QK^T 12x512x64x512 half 0.0756424 ms
-attention QK^T 12x512x64x512 tf32_copy 0.0820576 ms
-attention PV 12x512x512x64 today 0.105478 ms
-attention PV 12x512x512x64 tf32 0.0731848 ms
-attention PV 12x512x512x64 half 0.0684098 ms
-attention PV 12x512x512x64 tf32_copy 0.0772064 ms
+matmul 1024^3 today 0.448525 ms
+matmul 1024^3 tf32 0.302935 ms
+matmul 1024^3 half 0.265314 ms
+matmul 1024^3 tf32_copy 0.302066 ms
+matmul 2048^3 today 3.35073 ms
+matmul 2048^3 tf32 2.20826 ms
+matmul 2048^3 half 1.93434 ms
+matmul 2048^3 tf32_copy 2.21679 ms
+attention QK^T 12x512x64x512 today 0.0923786 ms
+attention QK^T 12x512x64x512 tf32 0.0768235 ms
+attention QK^T 12x512x64x512 half 0.0756698 ms
+attention QK^T 12x512x64x512 tf32_copy 0.0820655 ms
+attention PV 12x512x512x64 today 0.105479 ms
+attention PV 12x512x512x64 tf32 0.0731444 ms
+attention PV 12x512x512x64 half 0.0684052 ms
+attention PV 12x512x512x64 tf32_copy 0.0771741 ms

@@ -129,17 +129,29 @@ uniform in [-1, 1].
 
 Times are medians of 7 samples after one warm-up, the variant order rotating
 each sample. A sample is one GPU-event pair around `run_batched_into` of
-enough repetitions for about 20 ms. Every sample alternates two input sets
-into a NaN-poisoned output and must equal that variant's first output for its
-set bit for bit, and every first output must be finite. Every variant except
-today must change some of today's bits. Every variant's largest error divided
-by `sum_k |a b|` must stay under 2^-8, which a wrong fragment layout breaks.
+enough repetitions for about 20 ms. Before timing, each variant runs once
+per input set through `run_device` into a device output filled with NaN,
+which must come back finite; the first case also checks that a tf32 kernel
+without its last store fails this. Samples alternate the two input sets,
+and each must equal that variant's checked output for its set bit for bit.
+Every variant except today must change some of today's bits. Every variant's
+largest error divided by `sum_k |a b|` must stay under 2^-8, which a wrong
+fragment layout breaks.
+
+`cublas_ceiling.cu` fills its device output with NaN before each checked call
+and each timed batch. Every output of a checked call must be within 2^-8 of
+`sum_k |a b|` of a float64 reference, and every timed batch must compare
+equal to its variant's checked output. A skipped call, and on the attention
+shapes a call of one batch, must fail that check.
 
 `run_passes.sh` ran one warm-up and then two passes, rounds fixed beforehand,
 under the machine's quiet lock (held exclusively) and the GPU lock, and only
 when no `cmake`, `ninja`, `ctest`, `cc1plus` or `clang` ran and no other
 process used the GPU. `passes.log` has each run's exit status and load. The
 clock it records was read after each run, so it is not the clock during it.
+These passes replaced a first recording whose unwritten-output check missed
+what `run_batched_into` downloads over. Its intellect times were within
+1.7% of these, its cuBLAS times within 6.3%, and its errors the same.
 
 ## Results
 
@@ -148,19 +160,19 @@ parentheses). Below 1 is faster.
 
 | Case | today ms | tf32 | tf32_copy | half |
 |---|---:|---:|---:|---:|
-| matmul 1024^3 | 0.4524 | 0.675 (0.675/0.675) | 0.674 (0.674/0.673) | 0.592 (0.592/0.592) |
-| matmul 2048^3 | 3.351 | 0.659 (0.659/0.659) | 0.662 (0.662/0.662) | 0.577 (0.577/0.577) |
-| attention QK^T 12x512x64x512 | 0.09246 | 0.831 (0.830/0.832) | 0.888 (0.887/0.889) | 0.818 (0.818/0.818) |
-| attention PV 12x512x512x64 | 0.1055 | 0.694 (0.694/0.694) | 0.732 (0.732/0.732) | 0.649 (0.649/0.649) |
+| matmul 1024^3 | 0.4484 | 0.675 (0.675/0.675) | 0.671 (0.673/0.668) | 0.591 (0.592/0.590) |
+| matmul 2048^3 | 3.350 | 0.659 (0.659/0.659) | 0.662 (0.662/0.662) | 0.577 (0.577/0.577) |
+| attention QK^T 12x512x64x512 | 0.09238 | 0.831 (0.832/0.831) | 0.888 (0.888/0.888) | 0.819 (0.819/0.819) |
+| attention PV 12x512x512x64 | 0.1055 | 0.694 (0.694/0.694) | 0.732 (0.732/0.732) | 0.649 (0.648/0.649) |
 
 The same runs in TFLOP/s, with cuBLAS beside them:
 
 | Case | today | tf32 | half | cublas_fp32 | cublas_tf32 | cublas_half |
 |---|---:|---:|---:|---:|---:|---:|
-| matmul 1024^3 | 4.75 | 7.03 | 8.02 | 9.23 | 12.57 | 23.50 |
-| matmul 2048^3 | 5.13 | 7.78 | 8.88 | 10.14 | 15.34 | 32.09 |
-| attention QK^T 12x512x64x512 | 4.36 | 5.24 | 5.32 | 6.11 | 6.76 | 10.68 |
-| attention PV 12x512x512x64 | 3.82 | 5.50 | 5.88 | 3.51 | 7.93 | 13.46 |
+| matmul 1024^3 | 4.79 | 7.09 | 8.11 | 9.22 | 12.54 | 24.16 |
+| matmul 2048^3 | 5.13 | 7.78 | 8.88 | 9.91 | 14.99 | 30.48 |
+| attention QK^T 12x512x64x512 | 4.36 | 5.24 | 5.32 | 5.90 | 6.48 | 10.62 |
+| attention PV 12x512x512x64 | 3.82 | 5.50 | 5.88 | 3.33 | 7.69 | 13.28 |
 
 Errors against a float64 reference. `max rel` divides by the exact output,
 so outputs near 0 dominate it; `max scaled` divides by `sum_k |a b|`, the
@@ -184,8 +196,9 @@ The two passes give the same errors.
 | attention PV | half | 99.99% | 0.00986 | 25.3 | 7.38e-05 | 0.00157 |
 
 tf32 and half err alike here because both keep 10 mantissa bits and inputs
-in [-1, 1] stay inside half's range. Half would overflow above 65504 and lose precision below 6.1e-5, where tf32
-keeps float32's range.
+in [-1, 1] stay inside half's range. Half rounds a value of 65520 or more to
+infinity (its largest finite value is 65504) and loses precision below
+6.1e-5, where tf32 keeps float32's range.
 
 ## What limits it
 
@@ -201,30 +214,35 @@ stores:
 | tf32_copy | 8 HMMA.1688 | 24 | 8, 8, 2 | 200 |
 | half | 4 HMMA.16816, 12 F2FP.PACK | 16 + 4 LDS.64 | 8, 8, 2 | 184 |
 
-**The large matmuls and PV.** The tensor-core variants issue a third of
-today's instructions, but run at 0.58 to 0.69 of its time, at 5.5 to 8.9
+**The large matmuls and PV.** tf32 and half issue a third of today's
+instructions, but run at 0.58 to 0.69 of its time, at 5.5 to 8.9
 TFLOP/s against a 16.2 (tf32) or 32.4 (half) TFLOP/s ceiling at the rated
-clock. Three measurements say the mma is not what limits them:
+clock. Three measurements say the mma instructions are not what limits them:
 
 - tf32_copy drops the per-read rounding (32 fewer instructions) and runs no
   faster;
 - half has twice tf32's tensor throughput and half its mma instructions, and
   gains only 14% over it;
-- cuBLAS reaches 15.3 TFLOP/s with TF32 and 32.1 with half at 2048^3, so the
+- cuBLAS reaches 15.0 TFLOP/s with TF32 and 30.5 with half at 2048^3, so the
   hardware does.
 
-What is left is what the tile shares with today: each chunk loads 8 KiB from
-global memory, stores it to shared memory and waits at two barriers, with no
-load in flight while the mma runs (inferred from the source; Nsight Compute
-needs root on this machine, `RmProfilingAdminOnly: 1`). cuBLAS overlaps the
-next chunk's loads with the current chunk's math. The FMA measurement
-(`benchmarks/2026-11-15-fma`) found the same limiter in today's strict tile.
+What limits them instead was not measured: Nsight Compute needs root on
+this machine (`RmProfilingAdminOnly: 1`). The likely cause, a hypothesis from
+the source, is what the tile shares with today: each chunk loads 8 KiB from
+global memory, stores it to shared memory and waits at two barriers, and no
+load is in flight while the mma runs. cuBLAS kernels are known to overlap the
+next chunk's loads with the current chunk's math, which would explain their
+lead, but that is not checked here either. The FMA measurement
+(`benchmarks/2026-11-15-fma`) reached the same hypothesis for today's strict
+tile.
 
-**QK^T.** With K = 64 each block runs 4 chunks and then stores 64x64 outputs:
-the product writes 12.6 MB and reads 3.1 MB, which take 0.035 ms at the
-card's 448 GB/s (7001 MHz GDDR6 on a 256-bit bus; inferred), 38% of today's
-time. The tensor cores shorten only the rest. cuBLAS shows the same:
-TF32 makes its QK^T only 1.10x faster than its own float32.
+**QK^T.** With K = 64 each block runs 4 chunks, so the math is a smaller
+share of its time. Its output is 12.6 MB and its operands 3.1 MB, which
+take at least 0.035 ms at the card's 448 GB/s (7001 MHz GDDR6 on a 256-bit
+bus), 38% of today's time. That is a floor: blocks read each operand row
+more than once, and how much of that the L2 cache serves was not measured.
+What is measured is that cuBLAS gains little there too: TF32 makes its
+QK^T only 1.10x faster than its own float32.
 
 ## Decision
 
@@ -240,7 +258,7 @@ limited tf32. It did not change the decision.
 The reasons for 0.75:
 
 - FMA's threshold for a third rounding contract was 10% (#99). TF32's
-  contract costs more: errors 135 to 600 times today's, a result that depends
+  contract costs more: largest errors 135 to 600 times today's, a result that depends
   on the GPU because the mma's order and rounding are unspecified, sm_80 or
   newer only, a second matmul inner loop in the CUDA renderer, a verifier
   rule and tests with tolerances. So it must gain several times 10%.
@@ -250,11 +268,11 @@ The reasons for 0.75:
   that 2x.
 
 TF32 met it on the 1024^3 matmul (0.675) and PV (0.694), and missed it on
-QK^T (0.831 and 0.830). Half took 0.877 of tf32's time at 1024^3. Neither
-earns a mode. What decides it is what limits the tile, not the tensor cores:
-the large products leave half of TF32's throughput unused because the
-tile's chunk loads do not overlap its math, and attention's QK^T is bound by
-the bytes it writes.
+QK^T (0.832 and 0.831). Half took 0.876 of tf32's time at 1024^3. Neither
+earns a mode. The measured part of why: the tensor-core variants leave half
+of TF32's throughput unused on the large products, and cuBLAS gains little
+from TF32 on QK^T. The hypothesis is that the tile's unoverlapped chunk
+loads limit the first and memory traffic the second.
 
 Revisit when a CUDA tile overlaps its chunk loads with its math, for example
 with double-buffered copies. That would speed up today's strict tile as well,

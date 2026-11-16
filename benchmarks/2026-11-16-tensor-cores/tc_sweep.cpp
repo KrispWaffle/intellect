@@ -13,12 +13,15 @@
 //
 // Times are medians of `samples` batches after one warm-up, the variant order
 // rotating each sample, each batch one GPU-event pair around
-// run_batched_into. Every batch alternates two input sets into a NaN-poisoned
-// output and must equal that variant's first output for the set bit for bit;
-// every first output must be finite. Errors are against a float64 host
-// reference: every other variant must change some of today's bits, and every
-// variant's largest error over sum_k |a||b| must stay under 2^-8, which a
-// wrong fragment layout breaks. tf32_copy must equal tf32 bit for bit.
+// run_batched_into. Each variant first runs once per input set through
+// run_device into a device output poisoned with NaN, which must come back
+// finite; the first case run also checks that a tf32 kernel without its last
+// store fails this. Timed batches alternate the two input sets, and each must
+// equal that variant's checked output for its set bit for bit. Errors on the
+// first input set are against a float64 host reference: every other variant
+// must change some of today's bits, and every variant's largest error over
+// sum_k |a||b| must stay under 2^-8, which a wrong fragment layout breaks.
+// tf32_copy must equal tf32 bit for bit.
 //   intellect tc_sweep.cpp --out pass1.csv [--dump DIR]
 #include "intellect.hpp"
 #include <algorithm>
@@ -207,6 +210,7 @@ int main(int argc, char **argv) try {
   csv << "case,variant,reps,ms,over_today,tflops,changed,outputs,max_abs_err,max_rel_err,max_scaled_err,"
          "mean_abs_err,plan\n";
 
+  bool rejection_checked = false;
   for (const Case &c : cases) {
     if (!only.empty() && c.tag != only) continue;
     nn::manual_seed(42);
@@ -253,18 +257,50 @@ int main(int argc, char **argv) try {
     std::vector<float> output(count);
     auto run = [&](int v, int set, size_t reps) {
       bind(kernels[v], set);
-      std::fill(output.begin(), output.end(), std::numeric_limits<float>::quiet_NaN());
       kernels[v].run_batched_into(output, reps);
       return kernels[v].timings().execution_ms / double(reps);
     };
+    auto run_poisoned = [&](const CudaJitKernel &k, int set, const std::string &what) {
+      const CudaContext context = k.context();
+      std::vector<CudaDeviceBuffer> inputs;
+      std::vector<CudaDeviceInput> args;
+      inputs.reserve(g.bindings.size());
+      for (const auto &binding : g.bindings) {
+        if (binding.role != BufferRole::Input) continue;
+        const auto it = std::find(sets[0].begin(), sets[0].end(), binding.input);
+        if (it == sets[0].end()) throw std::runtime_error("unexpected input binding");
+        inputs.push_back(context.allocate(binding.shape));
+        inputs.back().upload(host[set][size_t(it - sets[0].begin())]);
+        args.push_back({binding.argument_index, &inputs.back()});
+      }
+      CudaDeviceBuffer device = context.allocate(g.bindings.back().shape);
+      std::vector<float> got(count, std::numeric_limits<float>::quiet_NaN());
+      device.upload(got);
+      k.run_device(args, device);
+      device.download(got);
+      if (!std::all_of(got.begin(), got.end(), [](float x) { return std::isfinite(x); }))
+        throw std::runtime_error(c.name + ": " + what + " left an output unwritten or nonfinite");
+      return got;
+    };
+    if (!rejection_checked) {
+      rejection_checked = true;
+      GeneratedKernel omitted = g;
+      omitted.source = tensorize(g.source, Variant::Tf32, c.n);
+      const std::string last = "      output[at_ + 8 * " + std::to_string(c.n) + " + 1] = acc_[j_][3];\n";
+      const size_t at = omitted.source.find(last);
+      if (at == std::string::npos) throw std::runtime_error("tf32 source has no last store");
+      omitted.source.erase(at, last.size());
+      bool rejected = false;
+      try {
+        run_poisoned(CudaJitKernel::compile(omitted), 0, "tf32 without its last store");
+      } catch (const std::runtime_error &e) {
+        rejected = std::string(e.what()).find("unwritten") != std::string::npos;
+      }
+      if (!rejected) throw std::runtime_error(c.name + ": a kernel that skips a store passed the check");
+    }
     std::vector<float> expected[2][variants];
     for (int set : {0, 1})
-      for (int v = 0; v < variants; ++v) {
-        run(v, set, 1);
-        if (!std::all_of(output.begin(), output.end(), [](float x) { return std::isfinite(x); }))
-          throw std::runtime_error(c.name + ": " + names[v] + " left an output unwritten or nonfinite");
-        expected[set][v] = output;
-      }
+      for (int v = 0; v < variants; ++v) expected[set][v] = run_poisoned(kernels[v], set, names[v]);
 
     if (expected[0][int(Variant::Tf32Copy)] != expected[0][int(Variant::Tf32)])
       throw std::runtime_error(c.name + ": tf32_copy differs from tf32");
