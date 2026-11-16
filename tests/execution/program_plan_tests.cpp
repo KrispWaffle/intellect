@@ -1,3 +1,4 @@
+#include "compiler/kernel_internal.hpp"
 #include "compiler/program_plan.hpp"
 #include "compiler/schedule_internal.hpp"
 #include "frontend/autograd.hpp"
@@ -270,6 +271,43 @@ void constant_roots_beside_gathers() {
     }
 }
 
+void kernel_stages_kept() {
+  std::vector<float> values(4 * 2 * 8);
+  for (size_t i = 0; i < values.size(); ++i)
+    values[i] = static_cast<float>(i % 7) * 0.125f - 0.25f;
+  auto x = tensor({4, 2, 8}, values);
+  auto w = tensor({2, 3}, {0.5f, -1, 2, 0.25f, 1.5f, -0.75f});
+  auto root = matmul(exp(sum(x, {2})), w);
+  GenerateOptions options;
+  options.schedule = ScheduleMode::Baseline;
+  GenerateOptions fused = options;
+  fused.schedule = ScheduleMode::Default;
+  KernelPlan plan = generate(root, fused).plan;
+  for (auto &stage : plan.stages)
+    stage.schedule = {};
+  validate_plan(plan, options.backend, sum_order(options.schedule, options.backend));
+  check(plan.stages.size() == 2 && plan.stages[0].value->op == Op::EXP &&
+            plan.stages[0].compute->op == Op::REDUCE,
+        "the explicit plan fuses the exp into its reduction");
+  check(plan_stages(plan.stages[0].value, options.backend, options.schedule).stages.size() == 2,
+        "Baseline plans that stage on its own as two");
+
+  const auto program = kernel_program(plan, options);
+  check(program.stages.size() == plan.stages.size(), "one program stage per kernel stage");
+  for (size_t s = 0; s < plan.stages.size(); ++s) {
+    const auto &own = plan.stages[s];
+    const auto &local = program.stages[s].kernel.plan.stages.at(0);
+    check(local.value->op == own.value->op && local.value->shape == own.value->shape &&
+              !local.compute == !own.compute &&
+              (!own.compute || local.compute->op == own.compute->op),
+          "program stage " + std::to_string(s) + " is the kernel's stage");
+    check(local.schedule == own.schedule, "program stage keeps its schedule");
+  }
+  RunPlan run(program);
+  auto kernel = JitKernel::compile(kernel_detail::render_plan(plan, options), jit_options);
+  same(run.run().at(0), kernel.run(), "kernel program computes its kernel");
+}
+
 void copy_results() {
   auto x = tensor({2}, {3, -4});
   auto plan = plan_program({x, x * tensor(3.0f)});
@@ -415,6 +453,7 @@ int main(int argc, char **argv) {
     training_forest();
     numerical_edges();
     constant_roots_beside_gathers();
+    kernel_stages_kept();
     copy_results();
     forest_validation();
     metadata_only_materializations();
