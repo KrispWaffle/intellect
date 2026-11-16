@@ -161,6 +161,7 @@ struct Tensor : std::enable_shared_from_this<Tensor> {
   ~Tensor();
 
 private:
+  friend struct TensorAccess;
   std::vector<float> storage;
 };
 
