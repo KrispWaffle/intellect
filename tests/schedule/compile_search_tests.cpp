@@ -348,6 +348,42 @@ void staged_expression(const JitOptions &cc, const fs::path &work) {
             hits.searched == first.searched && hits.measured == 0,
         "the same kernel again finds every stage in the cache");
 
+  CompileOptions kept_modules = options;
+  kept_modules.native.work_root = work / "staged-modules";
+  kept_modules.native.keep_artifacts = true;
+  auto modules_built = [&](const char *what) {
+    fs::remove_all(kept_modules.native.work_root);
+    fs::create_directories(kept_modules.native.work_root);
+    const Kernel kernel = Kernel::compile(expression, kept_modules);
+    check(same_bits(run_poisoned(kernel, what), reference), std::string(what) + " keeps every bit");
+    const auto dirs = std::distance(fs::directory_iterator(kept_modules.native.work_root),
+                                    fs::directory_iterator());
+    return std::pair(dirs, kernel.generated().source);
+  };
+  const auto [warm, warm_source] = modules_built("staged warm");
+  check(warm == 1 && warm_source == found.generated().source,
+        "a compile that finds the stages and their check in the cache builds the selected kernel alone");
+
+  ScheduleSearchOptions budget_0;
+  budget_0.cache_directory = work / "staged-cache";
+  budget_0.budget = std::chrono::milliseconds(0);
+  for (const auto &record : fs::directory_iterator(budget_0.cache_directory)) {
+    std::ifstream in(record.path(), std::ios::binary);
+    const std::string bytes((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
+    if (bytes.find("intellect-schedule-check-1") != std::string::npos)
+      fs::remove(record.path());
+  }
+  set_compile_search(budget_0);
+  const auto [unchecked, unchecked_source] = modules_built("staged unchecked");
+  check(unchecked == 1 && unchecked_source == plain.generated().source,
+        "a budget of 0 does not check cached stages together and compiles the requested kernel");
+  budget_0.cache_directory = work / "staged-empty-cache";
+  fs::remove_all(budget_0.cache_directory);
+  set_compile_search(budget_0);
+  const auto [cold, cold_source] = modules_built("staged budget 0");
+  check(cold == 1 && cold_source == plain.generated().source,
+        "a budget of 0 without cached stages runs no stage and compiles the requested kernel");
+
 #ifndef _WIN32
   const fs::path dir = work / "breaking-kernels";
   fs::remove_all(dir);

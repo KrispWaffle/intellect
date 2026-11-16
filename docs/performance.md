@@ -3116,6 +3116,12 @@ one and one that fails this check are searched again and replaced.
 An unfinished search stores nothing. An empty `cache_directory` disables the
 cache, and cache errors never fail a search.
 
+The compile search also stores the outcome of checking a kernel of several
+stages with its stages' selections (see
+[searching every compile](#searching-every-compile)): the line
+`intellect-schedule-check-1`, then `accepted` or `rejected`, keyed by the
+kernel's key and the schedules of its stages.
+
 ### Measured selections
 
 What the search selected on one machine, from
@@ -3237,8 +3243,11 @@ compile throw `std::invalid_argument`. A call to `set_compile_search` takes prec
   and compiles the selection. A kernel of several stages is searched a stage
   at a time, as a program is (below), and the kernel with the stages'
   selections must then pass the same two poisoned runs against the requested
-  kernel, or the requested kernel is compiled. A requested `options.cuda.tune`
-  then tunes the selected kernel as before.
+  kernel, or the requested kernel is compiled. The [cache](#cached-selections)
+  keeps the outcome of that check, so a later compile runs neither kernel. The
+  budget bounds the check too: a budget that ends it compiles the requested
+  kernel. A requested `options.cuda.tune` then tunes the selected kernel as
+  before.
 - A `jit()` function searches when it traces for a call, with the placeholders
   of the trace holding that call's inputs, so the search checks and times its
   plans on real values, and `fn` sees those values instead of zeros. A
@@ -3259,8 +3268,9 @@ of its own, with the
 [checks](#search-checks-and-timing) of any other kernel, on the values its
 inputs hold: the program's inputs, and the results of the stages before it.
 Those results are computed by running the earlier stages as kernels of their
-own, and only for a stage that is searched; a stage whose selection is in the
-[cache](#cached-selections), or that has no moves, needs no values. So a
+own, and only when a plan of the stage is compiled; a stage whose selection is
+in the [cache](#cached-selections), that has no moves, or whose budget is 0,
+needs no values. So a
 program compiled a second time on the same device searches nothing and runs
 nothing to find its schedules. Partition and fusion are the program's.
 

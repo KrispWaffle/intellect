@@ -47,12 +47,20 @@ GeneratedKernel search_compiled(GeneratedKernel kernel, CompileOptions &options,
 void search_program(program_detail::ProgramPlan &plan, CompileOptions &options,
                     const ScheduleSearchOptions &search);
 
+// Called once, before the first trial compiles. What it returns keeps the
+// values that the requested kernel's input leaves read until the search ends.
+using Bind = std::function<std::shared_ptr<void>()>;
+
 class Bench {
 public:
   Bench(GeneratedKernel requested, CompileOptions options, std::function<bool()> expired,
-        std::chrono::milliseconds compile_timeout = ScheduleSearchOptions{}.compile_timeout);
+        std::chrono::milliseconds compile_timeout = ScheduleSearchOptions{}.compile_timeout,
+        Bind bind = {});
   ~Bench();
   std::vector<std::optional<double>> measure(const std::vector<KernelPlan> &plans);
+  // Whether plan passes the poisoned runs against requested, without timing.
+  // Nullopt when the budget ends the check.
+  std::optional<bool> check(const KernelPlan &plan);
   // Times requested and selected again, in a batch of their own with more
   // samples than a search batch: selected is faster only if its median time
   // is faster_than_requested of requested's and each of its samples is
