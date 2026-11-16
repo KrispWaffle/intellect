@@ -90,7 +90,7 @@ describe what a test needs or does:
 |---|---|
 | `unit` | In-process checks, including the setups that generate artifacts |
 | `deep` | One deep-graph case per process |
-| `fuzz` | Bounded graph generation with reproducible seeds and bitwise comparisons |
+| `fuzz` | Bounded graph generation with reproducible seeds and bitwise comparisons, except 1 ulp for `pow` with a constant exponent |
 | `backend`, `c`, `asm`, `asm-windows`, `asm-sysv`, `llvm` | Generated code compiled and run by a native compiler |
 | `cli` | Runs the `intellect` executable |
 | `source` | CUDA and WebGPU source and metadata checks that need no CUDA toolkit or Dawn |
@@ -490,11 +490,19 @@ any tensor. It combines arithmetic, broadcasting, reductions, matmul,
 reshape/transpose, ReLU, shared subexpressions, `less` and `equal` masks
 under `where`, `maximum` and `minimum`, gather, scatter and scatter-add with
 repeated and invalid ids, slices with a stride or a negative start, padding,
-and `stateless_uniform` draws. Invalid gather ids give NaN rows, which later
-steps carry. Inputs and graph choices come from the existing fixed integer
+`stateless_uniform` draws, `nn::conv2d`, the math functions, `nn::softmax` and
+`nn::log_softmax`, and `pow` with a constant exponent. A convolution reshapes
+the tensor to `[1, C, H, W]` and draws its kernel, stride, padding, dilation,
+bias and depthwise groups. A math step draws `exp`, `log`, `tanh`, `erf`,
+`sin`, `cos`, `sqrt`, `abs` or `pow` with a tensor exponent, and takes `abs`
+first for `log`, `sqrt` and the `pow` base. Invalid gather ids give NaN rows,
+which later steps carry. Inputs and graph choices come from the existing fixed integer
 PRNG, so each seed can be rerun alone. The first operation cycles through the
-15 families across consecutive seeds; later operations and operands are
-randomized.
+19 families across consecutive seeds; later operations and operands are
+randomized. The test prints how many graphs drew each family, and
+`--require-families`, which the CTest command passes, fails the run when a
+family was drawn by no graph. A budget smaller than the default can fail
+that check.
 
 One extra case multiplies `[9,65]` by `[65,8]` with inputs seeded by `--seed`
 to exercise an automatic output block of 8 lanes on C and LLVM. It keeps the small random
@@ -504,16 +512,39 @@ walks unchanged and writes its trace, sources and plans to
 
 Each graph runs through C, native assembly and LLVM, with optimization on
 and off and both Baseline and Default scheduling. Every result must match
-the independent host reference bit for bit, with any NaN matching NaN. Under
+the independent host reference bit for bit, with any NaN matching NaN. The
+reference calls the test process's float math functions (`std::exp(float)`
+calls `expf`), which C and LLVM kernels also call. Under
 Default the C and LLVM references add sums of 32 or more trailing terms in
-the split order those backends use (`HostSplitSums`). A quarter of the graphs
-start from a row of 32 to 64 elements so that such sums occur. Inputs are
+the split order those backends use (`HostSplitSums`). Default keeps a sum
+sequential when its terms call a math library function
+([CPU split sums](performance.md#cpu-split-sums)), and whether a call fuses
+into the sum is the plan's choice. So a sum or mean of 32 or more trailing
+terms after a graph's first math library call may take either order. The
+reference is rebuilt for each combination of these choices, and the result
+must match one of them. A quarter of the graphs start from a row of 32 to
+64 elements so that such sums occur. Inputs are
 `k / 7 / 64` in float32 for integers `k` from -1000 to 1000, enough distinct
-mantissa bits that adding in another order changes the result's bits. The families draw no
-`exp` or other math-library call, whose rounding may differ by a few ulps
-between backends. A size mismatch fails. LLVM is optional locally and
-required by the CI presets. This covers small CPU graphs; existing numeric
-cases retain coverage of empty tensors, special values and math functions.
+mantissa bits that adding in another order changes the result's bits. A size
+mismatch fails. The assembly backend must reject an output that calls a math
+library function, and runs the rest, `sqrt` and `abs` included.
+
+`pow` with a constant exponent is the one result compared within 1 ulp. GCC
+and clang may compile it as `x*x`, `1/x` or a square root, each correctly
+rounded, while glibc's `powf` errs by less than 1 ulp, so the two can differ
+by 1 ulp. It is a separate output of the graph, which later steps do not
+read, so every other output stays bitwise. Distances count floats apart in
+order, with -0 and +0 1 apart.
+
+Before the graphs, the test runs a slightly wrong kernel for convolution,
+the math functions, softmax and constant-exponent `pow` through the same
+generation, JIT and poisoned run under Baseline. Each must fail the
+comparison at its family's tolerance. A
+convolution summed over two halves of its channels, as a split of its sum
+would add, runs on C, assembly and LLVM. On C, `exp` and `softmax` run with
+`expf` 1 ulp high, and `pow(x, 2)` with `powf` 2 ulps high. LLVM is optional
+locally and required by the CI presets. This covers small CPU graphs; existing numeric
+cases retain coverage of empty tensors and special values.
 
 The test prints the seed and backend variant before running it and writes
 `graph.txt`, generated sources and plans to
