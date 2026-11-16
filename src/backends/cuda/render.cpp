@@ -795,7 +795,6 @@ CudaCode generate_cuda(const KernelPlan &plan, const std::string &kernel_name,
 
 std::vector<KernelLaunch> cuda_launches(const KernelPlan &plan, const std::string &kernel_name) {
   validate_kernel_name(kernel_name);
-  validate_plan(plan, genType::CUDA);
   Linearizer lin;
   lin.linearize(plan, genType::CUDA);
   return stage_launches(plan, lin, lowered_stages(plan, lin), kernel_name);
