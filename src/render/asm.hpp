@@ -16,14 +16,14 @@ inline constexpr X86ABI native_x86_abi = X86ABI::SystemV;
 
 // Generates AT&T syntax x86-64 GNU assembly exporting kernel_name. Every
 // value, loop counter and accumulator lives in its own stack slot (8 bytes for
-// ints, 4 for floats); only rax, rcx, rdx and xmm0 are used as scratch, so no
-// callee-saved register other than rbp is touched.
+// ints, 4 for floats); only rax, rcx, rdx, xmm0 and xmm1 are used as scratch,
+// so no callee-saved register other than rbp is touched.
 // Windows output carries COFF/SEH directives; SystemV output uses only
 // format-neutral directives (no ELF .type/.size/.note.GNU-stack).
 class CodegenX86 : public Codegen {
 public:
   explicit CodegenX86(X86ABI abi = native_x86_abi);
-  std::string generate(const Linearizer &lin, const std::string &kernel_name = "kernel") override;
+  std::string generate(const Linearizer &lin, const std::string &kernel_name = "kernel");
 
 private:
   X86ABI abi;

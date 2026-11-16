@@ -19,8 +19,6 @@ std::string op_to_str(Op op) {
     return "CONST";
   case Op::STORE:
     return "STORE";
-  case Op::BUFFER:
-    return "BUFFER";
   case Op::ARRAY:
     return "ARRAY";
   case Op::DEFINE_GLOBAL:

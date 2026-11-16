@@ -1107,7 +1107,6 @@ static void test_ir_validation() {
         CodegenC().generate(lin, "k");
         CodegenLLVM().generate(lin, "k");
         CodegenX86().generate(lin, "k");
-        CodegenCUDA().generate(lin, "k");
         check(true, "ir: renderers accept a load at " + what);
       } catch (const std::exception &e) {
         check(false, "ir: load at " + what + " rejected: " + e.what());
@@ -1313,7 +1312,6 @@ static std::optional<size_t> value_arity(Op op) {
     return 3;
   case Op::CONST:
   case Op::STORE:
-  case Op::BUFFER:
   case Op::ARRAY:
   case Op::DEFINE_GLOBAL:
   case Op::LOAD:
@@ -1365,8 +1363,6 @@ static void test_renderer_op_coverage() {
       {"asm-windows",
        [](const Linearizer &l) { return CodegenX86(X86ABI::Windows).generate(l, "k"); },
        "divss", true},
-      {"cuda", [](const Linearizer &l) { return CodegenCUDA().generate(l, "k"); },
-       "__fdiv_rn", false},
   };
   auto add_replaced_by = [](Op op, size_t arity) {
     auto lin = valid_program();
@@ -2390,8 +2386,6 @@ static void test_cpu_scatter() {
   CodegenC().generate(lin, "k");
   CodegenLLVM().generate(lin, "k");
   CodegenX86().generate(lin, "k");
-  expect_throw([&] { CodegenCUDA().generate(lin, "k"); },
-               "cpu scatter: CUDA rejects a stage whose LOOP runs slices");
 
   using Mutation = std::function<void(Linearizer &)>;
   const std::pair<const char *, Mutation> mutations[] = {
