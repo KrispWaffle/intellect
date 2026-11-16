@@ -212,23 +212,21 @@ struct RunCleanup {
   CUstream stream;
   Allocations &host, &scratch;
   bool finished = false;
-  CUresult released = CUDA_SUCCESS;
   ~RunCleanup() noexcept {
-    if (!finished) drain();
+    if (finished) return;
+    auto drained = cuda_detail::stream_sync(stream);
+    cuda_detail::cleanup_result(drained, operation.state());
+    if (drained == CUDA_SUCCESS) release();
+    else { host.abandon(); scratch.abandon(); }
   }
-  CUresult drain() noexcept {
-    auto result = cuda_detail::stream_sync(stream);
-    cuda_detail::cleanup_result(result, operation.state());
-    if (result == CUDA_SUCCESS) {
-      released = host.clear(operation);
-      auto r = scratch.clear(operation);
-      if (released == CUDA_SUCCESS) released = r;
-    } else { host.abandon(); scratch.abandon(); }
-    finished = true; return result;
+  CUresult release() noexcept {
+    auto released = host.clear(operation);
+    auto r = scratch.clear(operation);
+    return released == CUDA_SUCCESS ? r : released;
   }
   void finish() {
-    check(drain(), "cuStreamSynchronize execution", &operation.state());
-    check(released, "cuMemFree execution", &operation.state());
+    finished = true;
+    check(release(), "cuMemFree execution", &operation.state());
     operation.state().healthy();
   }
 };
@@ -1178,7 +1176,8 @@ void CudaJitKernel::run_into_impl(std::span<float> output, size_t repetitions) c
         changed.push_back(i);
       }
       // Pageable HtoD can return before default-stream DMA completes.
-      check(cuda_detail::stream_sync(nullptr), "cuStreamSynchronize upload", &op.state());
+      if (!changed.empty())
+        check(cuda_detail::stream_sync(nullptr), "cuStreamSynchronize upload", &op.state());
     } catch (...) { cuda_detail::cleanup_result(cuda_detail::stream_sync(nullptr), op.state()); throw; }
     if (p.options.reuse_device_buffers)
       for (size_t i : changed) p.uploaded[i].assign(inputs[i], inputs[i] + p.bindings[i].numel);
