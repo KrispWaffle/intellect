@@ -54,7 +54,7 @@ int main(int argc, char **argv) {
     generate(two_const_folds());
     return viz::enabled() ? 0 : 1;
   }
-  if ((argc == 3 || argc == 4) && std::string(argv[1]) == "--live") {
+  if ((argc == 3 || argc == 4) && (std::string(argv[1]) == "--live" || std::string(argv[1]) == "--live-clear")) {
     auto wait_for = [](const fs::path &gate) {
       for (int i = 0; i < 1200 && !fs::exists(gate); i++)
         std::this_thread::sleep_for(std::chrono::milliseconds(50));
@@ -65,6 +65,8 @@ int main(int argc, char **argv) {
     generate(two_const_folds());
     viz::metric("progress", 1);
     bool opened = wait_for(argv[2]);
+    if (std::string(argv[1]) == "--live-clear")
+      viz::clear();
     generate(two_const_folds());
     viz::metric("progress", 2);
     const std::vector<float> probe{1, std::numeric_limits<float>::quiet_NaN()};

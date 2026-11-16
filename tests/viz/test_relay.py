@@ -278,12 +278,12 @@ class LiveProgram:
     kernel, a second once second_kernel() opens its gate, and ends once finish()
     opens the next. Killed on exit."""
 
-    def __init__(self, exe, base, checkpoint_every=None, **extra):
+    def __init__(self, exe, base, checkpoint_every=None, mode="--live", **extra):
         self.scratch = tempfile.TemporaryDirectory()
         self.gate = os.path.join(self.scratch.name, "gate")
         self.base = base
         words = [str(checkpoint_every)] if checkpoint_every else []
-        self.proc = subprocess.Popen([exe, "--live", self.gate, *words], env=program_env(base, extra),
+        self.proc = subprocess.Popen([exe, mode, self.gate, *words], env=program_env(base, extra),
                                      stderr=subprocess.PIPE, stdout=subprocess.DEVNULL, text=True)
         self.lines = []
         self.reader = threading.Thread(target=lambda: self.lines.extend(iter(self.proc.stderr.readline, "")),
@@ -365,6 +365,25 @@ def check_live_run(cli, exe):
         check(f"viz: uploaded 2 kernels and 2 events; open {relay.url}/{code}\n" in output,
               f"the program reports the finished run under the same code: {output!r}")
         check("2 kernels &middot;" in get(relay.url + "/")[2], "the list shows the finished run's counts")
+
+
+def check_clear(cli, exe):
+    """viz::clear() during a live run drops what was recorded, not what the run is."""
+    with Relay(cli) as relay, LiveProgram(exe, relay.url, mode="--live-clear",
+                                          INTELLECT_VIZ_COMMAND="intellect train.cpp --viz") as program:
+        code = program.code()
+        check(code is not None, f"the program announces its live run: {program.lines}")
+        if not code:
+            return
+        program.second_kernel()
+        deadline = time.monotonic() + 30
+        while not any(c.get("reset") for c in chunks(relay, code)["chunks"]) and time.monotonic() < deadline:
+            time.sleep(0.2)
+        whole = merged(chunks(relay, code)["chunks"])
+        check([k["id"] for k in whole["kernels"]] == [2], f"the relay has only what came after the clear: {whole['kernels']}")
+        check("<code>intellect train.cpp --viz</code>" in get(relay.url + "/")[2],
+              "after a clear the list still shows the run's command line")
+        program.finish()
 
 
 def check_checkpoint(cli, exe):
@@ -1072,6 +1091,7 @@ def main():
     check_live_protocol(args.cli)
     check_live_run(args.cli, args.exe)
     check_checkpoint(args.cli, args.exe)
+    check_clear(args.cli, args.exe)
     check_notify(args.cli, args.exe)
     check_limits(args.cli)
     check_manage(args.cli)
