@@ -3,13 +3,12 @@ intellect_add_test(cuda.nvrtc.cache TIMEOUT 60 LABELS cuda source unit
     COMMAND intellect_cuda_nvrtc_cache_tests)
 intellect_add_test_program(intellect_cuda_source_tests SOURCES source_tests.cpp)
 intellect_add_test(cuda.source TIMEOUT 120 LABELS cuda source COMMAND intellect_cuda_source_tests)
-intellect_add_test_program(intellect_cuda_access_tests CUDA_TEST_HOOKS SOURCES access_tests.cpp)
+intellect_add_test_program(intellect_cuda_access_tests SOURCES access_tests.cpp)
 intellect_add_test(cuda.access TIMEOUT 300 LABELS cuda source unit COMMAND intellect_cuda_access_tests)
-intellect_add_test_program(intellect_cuda_tuning_source_tests CUDA_TEST_HOOKS
-    SOURCES tuning_source_tests.cpp)
+intellect_add_test_program(intellect_cuda_tuning_source_tests SOURCES tuning_source_tests.cpp)
 intellect_add_test(cuda.tuning.source TIMEOUT 120 LABELS cuda source unit
     COMMAND intellect_cuda_tuning_source_tests)
-intellect_add_test_program(intellect_cuda_tune_key_tests CUDA_TEST_HOOKS
+intellect_add_test_program(intellect_cuda_tune_key_tests
     SOURCES tune_key_tests.cpp LIBRARIES Threads::Threads)
 intellect_add_test(cuda.tune.key TIMEOUT 120 LABELS cuda source unit
     COMMAND intellect_cuda_tune_key_tests)
@@ -27,15 +26,15 @@ intellect_add_test_program(intellect_cuda_smoke STANDALONE SOURCES smoke.cpp
 target_include_directories(intellect_cuda_smoke PRIVATE "${PROJECT_SOURCE_DIR}/src")
 intellect_add_cuda_test(cuda.smoke intellect_cuda_smoke TIMEOUT 120 LABELS cuda
     PROPERTIES FIXTURES_SETUP cuda_driver)
-intellect_add_test_program(intellect_cuda_tests NUMERIC_CASES CUDA_TEST_HOOKS SOURCES hardware_tests.cpp)
+intellect_add_test_program(intellect_cuda_tests NUMERIC_CASES SOURCES hardware_tests.cpp)
 intellect_test_work_dir(hardware_nvrtc_cache cuda-hardware-nvrtc)
 intellect_add_cuda_test(cuda.hardware intellect_cuda_tests ARGS --nvrtc-cache "${hardware_nvrtc_cache}"
     TIMEOUT 1200 LABELS cuda PROPERTIES FIXTURES_REQUIRED cuda_driver)
-intellect_add_test_program(intellect_cuda_residency_tests NUMERIC_CASES STRICT_FP CUDA_TEST_HOOKS
+intellect_add_test_program(intellect_cuda_residency_tests NUMERIC_CASES STRICT_FP
     SOURCES residency_tests.cpp)
 intellect_add_cuda_test(cuda.residency intellect_cuda_residency_tests TIMEOUT 600
     LABELS cuda residency PROPERTIES FIXTURES_REQUIRED cuda_driver)
-intellect_add_test_program(intellect_cuda_tuning_tests NUMERIC_CASES STRICT_FP CUDA_TEST_HOOKS
+intellect_add_test_program(intellect_cuda_tuning_tests NUMERIC_CASES STRICT_FP
     SOURCES tuning_tests.cpp)
 intellect_add_cuda_test(cuda.tuning intellect_cuda_tuning_tests GPU_EXCLUSIVE TIMEOUT 600 LABELS cuda tuning
     PROPERTIES FIXTURES_REQUIRED cuda_driver)

@@ -127,9 +127,7 @@ struct ProgramExecutor::Impl {
     CUgraph captured = nullptr;
     check(cuStreamBeginCapture(stream, CU_STREAM_CAPTURE_MODE_THREAD_LOCAL),
           "cuStreamBeginCapture program", &op.state());
-#ifdef INTELLECT_CUDA_TEST_HOOKS
     test::record_call(test::DriverCall::GraphCapture);
-#endif
     try { enqueue(op, true, false); }
     catch (...) {
       cleanup_result(cuStreamEndCapture(stream, &captured), op.state());
@@ -335,9 +333,7 @@ void ProgramExecutor::upload_inputs(std::span<const program_detail::ProgramUploa
       }
       check(cuMemAllocHost(&p.pinned_snapshots[id], p.bytes[id]), "cuMemAllocHost program input",
             &op.state());
-#ifdef INTELLECT_CUDA_TEST_HOOKS
       test::record_transfer(test::DriverCall::HostAllocate, p.bytes[id]);
-#endif
     }
   std::vector<program_detail::ProgramUpload> changed;
   changed.reserve(inputs.size());
@@ -364,15 +360,11 @@ void ProgramExecutor::upload_inputs(std::span<const program_detail::ProgramUploa
           std::memcpy(p.snapshot(id), input.data(), bytes);
           if (bytes > direct_copy_bytes) source = p.snapshot(id);
         }
-#ifdef INTELLECT_CUDA_TEST_HOOKS
         test::record_call(test::DriverCall::HtoD);
-#endif
         check(cuMemcpyHtoDAsync(p.values[p.slot(id)].pointer(), source, bytes, p.stream),
               "cuMemcpyHtoDAsync program", &op.state());
         enqueued = true;
-#ifdef INTELLECT_CUDA_TEST_HOOKS
         test::record_transfer(test::DriverCall::HtoD, bytes);
-#endif
       }
       if (enqueued)
         check(stream_sync(p.stream), "cuStreamSynchronize program uploads", &op.state());
@@ -401,14 +393,10 @@ void ProgramExecutor::download(ValueId id, std::span<float> output) const {
     const auto started = Clock::now();
     if (bytes) {
       try {
-#ifdef INTELLECT_CUDA_TEST_HOOKS
         test::record_call(test::DriverCall::DtoH);
-#endif
         check(cuMemcpyDtoHAsync(output.data(), p.values[slot].pointer(), bytes, p.stream),
               "cuMemcpyDtoHAsync program", &op.state());
-#ifdef INTELLECT_CUDA_TEST_HOOKS
         test::record_transfer(test::DriverCall::DtoH, bytes);
-#endif
         check(stream_sync(p.stream), "cuStreamSynchronize program download", &op.state());
       } catch (...) { p.failed(op); throw; }
     }
@@ -445,17 +433,13 @@ void ProgramExecutor::download(std::span<const program_detail::ProgramDownload> 
           const auto id = outputs[i].value;
           const size_t bytes = p.bytes[id];
           if (!bytes) continue;
-#ifdef INTELLECT_CUDA_TEST_HOOKS
           test::record_call(test::DriverCall::DtoH);
-#endif
           check(cuMemcpyDtoHAsync(p.download_staging.data() + offsets[i],
                                   p.values[p.slot(id)].pointer(), bytes, p.stream),
                 "cuMemcpyDtoHAsync program", &op.state());
-#ifdef INTELLECT_CUDA_TEST_HOOKS
           test::record_transfer(test::DriverCall::DtoH, bytes);
           if (test::fault(test::FaultPoint::ProgramDownload))
             check(CUDA_ERROR_INVALID_VALUE, "cuMemcpyDtoHAsync program injected", &op.state());
-#endif
         }
         check(stream_sync(p.stream), "cuStreamSynchronize program download", &op.state());
       } catch (...) { p.failed(op); throw; }
@@ -502,11 +486,9 @@ void ProgramExecutor::run() {
     if (p.launch_count) {
       check(cuEventRecord(p.start, p.stream), "cuEventRecord program start", &op.state());
       if (p.options.graphs) {
-#ifdef INTELLECT_CUDA_TEST_HOOKS
         if (test::fault(test::FaultPoint::Launch))
           check(CUDA_ERROR_LAUNCH_OUT_OF_RESOURCES, "cuGraphLaunch program injected", &op.state());
         test::record_call(test::DriverCall::GraphLaunch);
-#endif
         check(cuGraphLaunch(p.graph[p.parity], p.stream), "cuGraphLaunch program", &op.state());
         ++p.graph_info.replays;
       } else p.enqueue(op, false, p.options.stage_timing);
