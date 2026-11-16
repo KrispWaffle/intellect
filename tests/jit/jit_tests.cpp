@@ -354,8 +354,10 @@ void reaped_compiler(const JitOptions &opts, const fs::path &clang) {
   }
 
   check(sigaction(SIGCHLD, &reap, nullptr) == 0, "reap children in a SIGCHLD handler");
+  // The JIT blocks in waitpid on its compiler, so the handler reaps it only
+  // when the handler runs first: a few percent of compiles on a busy machine.
   reaped = 0;
-  for (int attempt = 0; attempt < 5 && reaped == 0; ++attempt)
+  for (int attempt = 0; attempt < 200 && reaped == 0; ++attempt)
     equal(run_poisoned(JitKernel::compile(plus, opts), "compiled beside a reaping handler"), {3, 4, 5});
   check(reaped > 0, "the handler reaped a compiler");
   reaped = 0;
