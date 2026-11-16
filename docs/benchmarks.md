@@ -848,8 +848,9 @@ build/ninja-gcc/examples/cpu_schedule_bench.exe --cc C:/msys64/ucrt64/bin/gcc.ex
 
 These are the development Windows compiler paths. Use your own paths elsewhere,
 add `Release/` for multi-configuration builds, and omit `.exe` off Windows.
-`--backend c|llvm|both` defaults to `both`; all three schedules run for each
-backend. There is no CPU `--schedule` flag. `--suite smoke` runs 7 smaller
+`--backend c|llvm|both` defaults to `both`. Each backend times `scalar` and each
+block schedule that blocks a stage; a schedule that blocks nothing renders the
+scalar source, so only its plan is recorded. There is no CPU `--schedule` flag. `--suite smoke` runs 7 smaller
 workloads; `--verify-corpus` adds untimed applicable shared cases. No CUDA toolkit
 or GPU is needed.
 
@@ -876,7 +877,7 @@ batch targeting 10 ms, capped at 4096 calls. Reported milliseconds are per publi
 and native call overhead. This is neither kernel-only time nor multi-worker
 throughput. Results are checked after every batch; special-value tests run
 untimed. Code generation, compilation, first-call and warm latency have separate
-columns. CPU `config.json` schema version 1, generated C/LLVM, summary/raw CSVs
+columns. CPU `config.json` schema version 2, generated C/LLVM, summary/raw CSVs
 and special/corpus checks preserve the actual plans and reasons.
 
 For capture provenance and the measured wide LLVM win alongside tiny/odd

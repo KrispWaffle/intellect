@@ -29,7 +29,7 @@ class FakeWorker:
         directory.mkdir(parents=True, exist_ok=False)
         plan = checks.schedule_plan(case, schedule, [17, 31], [31, 33], None)
         (directory / plan["source_file"]).write_bytes(b"code")
-        config = {"schema_version": 6, "status": "passed", "schedule": schedule, "schedules": [schedule],
+        config = {"schema_version": 7, "status": "passed", "schedule": schedule, "schedules": [schedule],
                   "warmups": warmups, "samples": samples, "mode": "both" if len(modes) == 2 else modes[0],
                   "suite": "representative", "seed": seed, "device": device,
                   "verify_corpus": False, "corpus_configurations": 0,

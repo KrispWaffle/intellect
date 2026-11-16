@@ -468,9 +468,9 @@ RecipeTile recipe_tile(const StagePlan &stage) {
 ReportedSchedule reported(const StagePlan &stage) {
   const StageSchedule &s = stage.schedule;
   if (const auto tree = cuda_tree(s))
-    return {"cuda_tree_reduction", tree->outputs_per_block(), tree->threads, tree->blocks};
+    return {"cuda_tree", tree->outputs_per_block(), tree->threads, tree->blocks};
   if (recipe_tile(stage).edge)
-    return {"cuda_matmul", 0, 0, 0};
+    return {"shared_tile", 0, 0, 0};
   return {schedule_name(s.kind), 0, s.reduction_chunk, 0};
 }
 std::string stage_schedules(const KernelPlan &plan) {
@@ -669,7 +669,7 @@ void schedule_self_test(std::string_view inject) {
     if (reported(stage).name != "scalar" || tile_text(stage) != "[0,0,0]")
       throw std::runtime_error("schedule self-test: a block that is no tile is reported as one");
     stage.schedule = shared_tile(stage, 4);
-    if (reported(stage).name != "cuda_matmul" || tile_text(stage) != "[64,64,16]")
+    if (reported(stage).name != "shared_tile" || tile_text(stage) != "[64,64,16]")
       throw std::runtime_error("schedule self-test: a tile of transformations is not reported as a tile");
   }
   HostRandom rng(11);
@@ -1165,13 +1165,13 @@ int main(int argc, char **argv) {
         late_raw << "case,path,mode,sample,allocation_ms,upload_ms,gpu_ms,download_ms,wall_ms,order\n";
         batch_raw << "case,path,mode,position,sample,launch_repetitions,gpu_total_ms,wall_total_ms,gpu_per_launch_ms,wall_per_launch_ms,correctness\n";
       }
-      config << "{\"schema_version\":6,\"schedule\":" << json_string(joined(o.schedules, ""))
+      config << "{\"schema_version\":7,\"schedule\":" << json_string(joined(o.schedules, ""))
              << ",\"schedules\":[" << joined(o.schedules, "\"") << "],\"schedule_policies\":{"
                 "\"baseline\":\"ScheduleMode::Baseline; scalar stages, reduction prologues only\","
                 "\"default\":\"ScheduleMode::Default; automatic tiles, tree reductions (exact min/max, "
                 "reassociated sum/mean), 32-thread blocks for short or strided sums, "
                 "matmul and reduction fusion\","
-                "\"tile16\":\"Default plan with every legal matmul stage forced to strict cuda_matmul 16x16x16; "
+                "\"tile16\":\"Default plan with every legal matmul stage forced to the strict 16x16x16 shared_tile; "
                 "illegal matmuls stay scalar with a reason; non-matmul stages retain Default schedules\","
                 "\"scalar-reduction\":\"Default plan with every REDUCE stage forced to ordinary scalar: "
                 "256 threads, grid ceil(outputs/256); supports all shapes and fusion, empty outputs do not launch\"},"

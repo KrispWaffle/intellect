@@ -71,8 +71,8 @@ FUSED_MATMUL_OPS = ('ADD', 'SUB', 'MUL', 'DIV', 'MINIMUM', 'MAXIMUM', 'CMPLT', '
 
 
 def stage_text(stage):
-    detail = {'cuda_matmul': lambda: 'x'.join(map(str, stage['tile'])),
-              'cuda_tree_reduction': lambda: 'x'.join(str(stage[k]) for k in REDUCTION_FIELDS),
+    detail = {'shared_tile': lambda: 'x'.join(map(str, stage['tile'])),
+              'cuda_tree': lambda: 'x'.join(str(stage[k]) for k in REDUCTION_FIELDS),
               'cuda_tree_row': lambda: str(stage['reduction_chunk'])}
     return (stage['schedule'] + detail.get(stage['schedule'], str)() +
             ('+epilogue' if stage['fused'] else '') +
@@ -116,7 +116,7 @@ def reduction_schedule(stage, policy):
                 lanes * blocks * 16 <= terms:
             blocks *= 2
         per_block = 8 if lanes == 32 else 1
-        return (('cuda_tree_reduction', per_block, lanes, blocks),
+        return (('cuda_tree', per_block, lanes, blocks),
                 (per_block * lanes, -(-outputs // per_block) * blocks, 0),
                 'reassociated tree sum' if summed else 'exact tree min/max')
     if blocks32:
@@ -165,8 +165,8 @@ def validate_plan(plan, policy):
         assert stage['reads'] == sorted(set(stage['reads'])) and all(r < destination for r in stage['reads'])
         assert isinstance(stage['reason'], str) and stage['reason'], 'missing schedule reason'
         assert type(stage['fused']) is bool, 'invalid fused flag'
-        schedule, tiled = stage['schedule'], stage['schedule'] == 'cuda_matmul'
-        assert schedule in ('scalar', 'cuda_matmul', 'cuda_tree_reduction', 'cuda_tree_row'), 'unknown stage schedule'
+        schedule, tiled = stage['schedule'], stage['schedule'] == 'shared_tile'
+        assert schedule in ('scalar', 'shared_tile', 'cuda_tree', 'cuda_tree_row'), 'unknown stage schedule'
         tiles = [[16, 16, 16]] if policy == 'tile16' else [[16, 16, 16], [32, 32, 16], [64, 64, 16]]
         assert (stage['tile'] in tiles) if tiled else stage['tile'] == [0, 0, 0], 'tile does not match schedule'
         fields = tuple(stage.get(k) for k in REDUCTION_FIELDS)
@@ -181,7 +181,7 @@ def validate_plan(plan, policy):
             assert reason is None or reason in stage['reason'], f'Default reduction without its reason: {reason}'
         else:
             assert 'prologue' not in stage, 'prologue outside a reduction'
-            assert not schedule.endswith('_reduction'), 'reduction schedule outside a REDUCE stage'
+            assert schedule != 'cuda_tree', 'reduction schedule outside a REDUCE stage'
             if schedule == 'cuda_tree_row':
                 out = stage['output_shape']
                 assert policy != 'baseline' and stage['compute_op'] is None and not stage['fused'], \
@@ -216,7 +216,7 @@ def validate_plan(plan, policy):
         n = launch['output_numel']
         assert n == elements(stage['output_shape']) and launch['grid_x'] > 0
         geometry = (launch['block_x'], launch['grid_x'], launch['shared_bytes'])
-        if stage['schedule'] == 'cuda_matmul':
+        if stage['schedule'] == 'shared_tile':
             assert launch['lhs'] in stage['reads'] and launch['rhs'] in stage['reads'] and launch['shared_bytes'] > 0, \
                 'tiled launch operands'
             continue
@@ -225,12 +225,12 @@ def validate_plan(plan, policy):
             assert geometry == (stage['reduction_chunk'], n // stage['output_shape'][-1], 0), 'row launch geometry'
         elif stage['compute_op'] == 'REDUCE':
             expected = reduction_schedule(stage, policy)[1]
-            label = {'cuda_tree_reduction': 'tree reduction'}.get(
+            label = {'cuda_tree': 'tree reduction'}.get(
                 stage['schedule'], '32-thread block' if expected[0] == 32 else 'scalar reduction')
             assert geometry == expected, f'{label} launch geometry: expected {expected}, launched {geometry}'
         else:
             assert geometry == (256, -(-n // 256), 0), 'scalar launch is not canonical'
-    assert plan['tiled_stages'] == sum(s['schedule'] == 'cuda_matmul' for s in launched), 'tiled stage count'
+    assert plan['tiled_stages'] == sum(s['schedule'] == 'shared_tile' for s in launched), 'tiled stage count'
     assert 'reduction_stages' not in plan, 'plan counts stages of a schedule no plan has'
     assert plan['fused_stages'] == sum(s['fused'] for s in stages), 'fused stage count'
     assert plan['logical_scratch_bytes'] == sum(b['bytes'] for b in bindings if b['role'] == 'scratch')
@@ -245,7 +245,7 @@ def validate(directory, *, require_manifest=False):
     """
     _capture.verify_capture_artifacts(directory, require_manifest=require_manifest)
     config = json.loads((directory / 'config.json').read_text())
-    assert config['schema_version'] == 6, 'unsupported schema version'
+    assert config['schema_version'] == 7, 'unsupported schema version'
     assert config['status'] == 'passed'
     assert isinstance(config['schedule'], str) and config['schedule']
     assert type(config['warmups']) is int and 0 <= config['warmups'] <= 100
@@ -377,7 +377,7 @@ def must_block(stage, schedule):
 
 
 def cpu_stage_text(stage):
-    blocked = stage['schedule'] == 'cpu_output_block'
+    blocked = stage['schedule'] == 'unroll_flat'
     return (stage['schedule'] + (str(stage['output_block']) if blocked else '') +
             ('+epilogue' if stage['fused'] else '') + ('' if stage['nonempty'] else '(empty)'))
 
@@ -399,15 +399,15 @@ def validate_cpu_plan(plan, schedule, case):
         assert stage['nonempty'] == (elements(stage['output_shape']) > 0), 'empty stage flag'
         assert stage['reads'] == sorted(set(stage['reads'])) and all(r < destination for r in stage['reads'])
         assert isinstance(stage['reason'], str) and stage['reason'], 'missing schedule reason'
-        assert stage['schedule'] in ('scalar', 'cpu_output_block'), 'unknown stage schedule'
-        blocked = stage['schedule'] == 'cpu_output_block'
+        assert stage['schedule'] in ('scalar', 'unroll_flat'), 'unknown stage schedule'
+        blocked = stage['schedule'] == 'unroll_flat'
         assert stage['output_block'] == (width if blocked else 0), 'output block does not match schedule'
         if stage['compute_op'] == 'REDUCE':
             reduce_count(stage)
         assert blocked == must_block(stage, schedule), 'stage block does not match its schedule'
         if width and stage['compute_op'] in ('MATMUL', 'REDUCE') and not blocked:
             assert schedule + ' not legal' in stage['reason'], 'block fallback without a recorded reason'
-    assert plan['blocked_stages'] == sum(s['schedule'] == 'cpu_output_block' for s in stages), 'blocked stage count'
+    assert plan['blocked_stages'] == sum(s['schedule'] == 'unroll_flat' for s in stages), 'blocked stage count'
     assert plan['logical_scratch_bytes'] == sum(b['bytes'] for b in bindings if b['role'] == 'scratch')
     assert plan['stage_schedules'] == ';'.join(map(cpu_stage_text, stages)), 'stage schedule summary'
 
@@ -490,7 +490,7 @@ def validate_cpu(directory, *, require_manifest=False):
     """Check CPU results with validate's automatic/required parent-manifest policy."""
     _capture.verify_capture_artifacts(directory, require_manifest=require_manifest)
     config = json.loads((directory / 'config.json').read_text())
-    assert config['schema_version'] == 1 and config['benchmark'] == 'cpu_schedule' and config['status'] == 'passed'
+    assert config['schema_version'] == 2 and config['benchmark'] == 'cpu_schedule' and config['status'] == 'passed'
     assert config['schedules'] == list(CPU_SCHEDULES), 'invalid schedule list'
     backends = config['backends']
     assert backends and len(set(backends)) == len(backends) and set(backends) <= {'c', 'llvm'}, 'invalid backends'
@@ -500,7 +500,7 @@ def validate_cpu(directory, *, require_manifest=False):
     assert 'not kernel-only' in config['timing_scope'], 'timing scope must not claim kernel-only time'
     cases = {c['name']: c for c in config['cases']}
     assert cases and len(cases) == len(config['cases']), 'duplicate cases'
-    sources = set()
+    sources, timed = set(), {}
     for name, case in cases.items():
         assert list(case['plans']) == backends, 'case plans do not match backends'
         for backend, plans in case['plans'].items():
@@ -509,10 +509,15 @@ def validate_cpu(directory, *, require_manifest=False):
                 validate_cpu_plan(plan, schedule, case)
                 assert plan['source_file'] not in sources, 'shared source file'
                 sources.add(plan['source_file'])
+                source = (directory / plan['source_file']).resolve()
+                assert source.is_relative_to(directory.resolve()), 'source outside artifact directory'
+                assert plan['blocked_stages'] or source.read_bytes() == \
+                    (directory / plans['scalar']['source_file']).read_bytes(), 'unblocked plan differs from scalar'
             shape = lambda p: [(s['value_op'], s['output_shape'], s['destination'], s['reads']) for s in p['stages']]
             assert all(shape(p) == shape(plans['scalar']) for p in plans.values()), 'schedule changed the partition'
+            timed[name, backend] = [s for s in CPU_SCHEDULES if s == 'scalar' or plans[s]['blocked_stages']]
     summary, raw = read_csv(directory / 'summary.csv'), read_csv(directory / 'samples.csv')
-    expected = {(name, b, s) for name in cases for b in backends for s in CPU_SCHEDULES}
+    expected = {(name, b, s) for (name, b), schedules in timed.items() for s in schedules}
     summaries = {(r['case'], r['backend'], r['schedule']): r for r in summary}
     assert len(summaries) == len(summary) and set(summaries) == expected, 'summary case/backend/schedule mismatch'
     assert len(raw) == len(expected) * config['samples'], 'raw sample count mismatch'
@@ -525,7 +530,8 @@ def validate_cpu(directory, *, require_manifest=False):
         assert row['sample'].isdigit() and row['batch_calls'].isdigit(), 'invalid sample index'
         calls = int(row['batch_calls'])
         assert 1 <= calls <= 4096 and abs(values['batch_ms'] / calls - values['call_ms']) < 2e-9, 'batch timing'
-        position = (CPU_SCHEDULES.index(row['schedule']) - int(row['sample'])) % len(CPU_SCHEDULES)
+        schedules = timed[row['case'], row['backend']]
+        position = (schedules.index(row['schedule']) - int(row['sample'])) % len(schedules)
         assert row['order'] == str(position), 'samples are not in rotating paired order'
         groups[key].append(row)
     for key, row in summaries.items():
@@ -546,7 +552,7 @@ def validate_cpu(directory, *, require_manifest=False):
         assert {s['sample'] for s in selected} == {str(i) for i in range(config['samples'])}, 'duplicate or missing samples'
         calls = [float(s['call_ms']) for s in selected]
         assert {s['batch_calls'] for s in selected} == {row['batch_calls']}, 'batch size differs from summary'
-        paired = {summaries[(row['case'], row['backend'], s)]['batch_calls'] for s in CPU_SCHEDULES}
+        paired = {summaries[(row['case'], row['backend'], s)]['batch_calls'] for s in timed[row['case'], row['backend']]}
         assert paired == {row['batch_calls']}, 'paired schedules use different batch sizes'
         assert abs(statistics.median(calls) - values['call_ms']) < 2e-9, 'call median does not match samples'
         assert abs(min(calls) - values['min_call_ms']) < 2e-9 and abs(max(calls) - values['max_call_ms']) < 2e-9
@@ -588,7 +594,7 @@ def cpu_plan(name, backend, schedule, spec):
         reason = f'forced strict {schedule[5:]}-output block'
     elif schedule != 'scalar':
         reason += f'; {schedule} not legal: batched or vector matmul'
-    stage.update(schedule='cpu_output_block' if blocked else 'scalar',
+    stage.update(schedule='unroll_flat' if blocked else 'scalar',
                  output_block=int(schedule[5:]) if blocked else 0, reason=reason)
     bindings = [{'argument': i, 'role': 'input', 'shape': s, 'bytes': elements(s) * 4} for i, s in enumerate(inputs)]
     bindings.append({'argument': len(inputs), 'role': 'output', 'shape': out, 'bytes': elements(out) * 4})
@@ -615,7 +621,7 @@ class CpuArtifactTests(unittest.TestCase):
         self.addCleanup(self.temporary.cleanup)
         self.directory = Path(self.temporary.name)
         backends = ['c', 'llvm']
-        self.config = {'schema_version': 1, 'benchmark': 'cpu_schedule', 'status': 'passed',
+        self.config = {'schema_version': 2, 'benchmark': 'cpu_schedule', 'status': 'passed',
                        'schedules': list(CPU_SCHEDULES), 'backends': backends, 'warmups': 0, 'samples': 3,
                        'suite': 'smoke', 'batch_ms': 10, 'timing_scope': 'public run_into latency; not kernel-only',
                        'verify_corpus': False, 'corpus_configurations': 0, 'cases': []}
@@ -627,9 +633,11 @@ class CpuArtifactTests(unittest.TestCase):
             self.config['cases'].append({'name': name, 'kind': 'matmul', 'size_class': 'small', 'seed': seed,
                                          'inputs': inputs, 'output': output, 'plans': plans})
             for backend in backends:
-                for k, schedule in enumerate(CPU_SCHEDULES):
-                    plan = plans[backend][schedule]
+                for plan in plans[backend].values():
                     (self.directory / plan['source_file']).write_bytes(b'code')
+                timed = [s for s in CPU_SCHEDULES if s == 'scalar' or plans[backend][s]['blocked_stages']]
+                for k, schedule in enumerate(timed):
+                    plan = plans[backend][schedule]
                     calls = [0.5, 0.25, 1.0]
                     self.summary.append({'case': name, 'kind': 'matmul', 'size_class': 'small', 'backend': backend,
                         'schedule': schedule, 'seed': str(seed),
@@ -643,7 +651,7 @@ class CpuArtifactTests(unittest.TestCase):
                     for sample, call in enumerate(calls):
                         self.raw.append({'case': name, 'backend': backend, 'schedule': schedule, 'sample': str(sample),
                                          'batch_calls': '4', 'batch_ms': str(call * 4), 'call_ms': str(call),
-                                         'order': str((k - sample) % 3)})
+                                         'order': str((k - sample) % len(timed))})
         self.special = cpu_check_rows(backends, 'smoke')
         self.corpus = []
         self.config['special_configurations'] = len(self.special)
@@ -669,15 +677,15 @@ class CpuArtifactTests(unittest.TestCase):
         return next(c for c in config['cases'] if c['name'] == name)['plans'][backend][schedule]
 
     def test_valid_artifacts(self):
-        self.assertEqual(self.check(), (24, 72))
-        self.assertEqual(self.plan(self.config, 'odd', 'llvm', 'block8')['stage_schedules'], 'cpu_output_block8')
+        self.assertEqual(self.check(), (12, 36))
+        self.assertEqual(self.plan(self.config, 'odd', 'llvm', 'block8')['stage_schedules'], 'unroll_flat8')
         self.assertEqual(self.plan(self.config, 'apart', 'c', 'block4')['stage_schedules'], 'scalar')
 
     def test_schedule_must_match_contract(self):
         def force(name, schedule, blocked):
             def change(c, s, r, k):
                 stage = self.plan(c, name, 'c', schedule)['stages'][0]
-                stage.update(schedule='cpu_output_block' if blocked else 'scalar',
+                stage.update(schedule='unroll_flat' if blocked else 'scalar',
                              output_block=int(schedule[5:]) if blocked and schedule != 'scalar' else 0)
             return change
         for name, schedule, blocked in (('odd', 'block4', False), ('suffix', 'block8', True),
@@ -694,6 +702,15 @@ class CpuArtifactTests(unittest.TestCase):
         self.rejects('changed the partition', lambda c, s, r, k:
                      self.plan(c, 'odd', 'c', 'block4')['stages'][0].__setitem__('reads', [1]))
 
+    def test_only_schedules_that_block_a_stage_are_timed(self):
+        def time_unblocked(c, s, r, k):
+            row = next(x for x in s if (x['case'], x['backend'], x['schedule']) == ('batched', 'c', 'scalar'))
+            s.append(dict(row, schedule='block4', stage_schedules='scalar', blocked_stages='0'))
+        self.rejects('summary case/backend/schedule mismatch', time_unblocked)
+        plan = self.plan(self.config, 'batched', 'c', 'block4')
+        (self.directory / plan['source_file']).write_bytes(b'other')
+        self.rejects('unblocked plan differs from scalar', lambda c, s, r, k: None)
+
     def test_fused_reduction_never_blocks(self):
         def fuse(name, value_op, blocked=False):
             def change(c, s, r, k):
@@ -701,7 +718,7 @@ class CpuArtifactTests(unittest.TestCase):
                     plan = self.plan(c, name, 'c', schedule)
                     plan['stages'][0].update(value_op=value_op, fused=True)
                     if blocked and schedule != 'scalar':
-                        plan['stages'][0].update(schedule='cpu_output_block', output_block=int(schedule[5:]))
+                        plan['stages'][0].update(schedule='unroll_flat', output_block=int(schedule[5:]))
                     plan['stage_schedules'] = cpu_stage_text(plan['stages'][0])
                 for row in s:
                     if row['case'] == name and row['backend'] == 'c':
@@ -815,7 +832,7 @@ class CpuArtifactTests(unittest.TestCase):
         self.rejects('special configuration coverage', omit_special)
         self.corpus = cpu_check_rows(['c', 'llvm'], 'smoke', True)
         self.config.update(verify_corpus=True, corpus_configurations=len(self.corpus))
-        self.assertEqual(self.check(), (24, 72))
+        self.assertEqual(self.check(), (12, 36))
         self.corpus = [r for r in self.corpus if r['case'] != 'matmul_mat_mat']
         self.config['corpus_configurations'] = len(self.corpus)
         self.rejects('corpus configuration coverage', lambda *args: None)
@@ -854,7 +871,7 @@ def schedule_plan(name, policy, a, b, bias=None):
     stage = {'value_op': 'MATMUL', 'output_shape': out, 'compute_op': 'MATMUL', 'fused': False,
              'lhs_shape': a, 'rhs_shape': b, 'reads': [0, 1], 'launched': elements(out) > 0}
     tiled = must_tile(stage, policy)
-    stage.update(schedule='cuda_matmul' if tiled else 'scalar', tile=[16, 16, 16] if tiled else [0, 0, 0],
+    stage.update(schedule='shared_tile' if tiled else 'scalar', tile=[16, 16, 16] if tiled else [0, 0, 0],
                  reason='forced strict 16x16x16 tile' if tiled else 'baseline scalar schedule')
     if policy == 'tile16' and not tiled:
         stage['reason'] = 'vector matmul uses scalar promotion; tile16 not legal: vector operand'
@@ -874,14 +891,14 @@ def schedule_plan(name, policy, a, b, bias=None):
     for s in stages:
         s.update(dict.fromkeys(REDUCTION_FIELDS, 0))
     launches = [{'entry': f'kernel_stage_{i}', 'block_x': 256, 'output_numel': elements(s['output_shape']),
-                 'grid_x': 1 if s['schedule'] == 'cuda_matmul' else -(-elements(s['output_shape']) // 256),
+                 'grid_x': 1 if s['schedule'] == 'shared_tile' else -(-elements(s['output_shape']) // 256),
                  'destination': s['destination'], 'reads': s['reads'], 'schedule': s['schedule'], 'tile': s['tile'],
-                 **dict.fromkeys(REDUCTION_FIELDS, 0), 'lhs': 0, 'rhs': 1 if s['schedule'] == 'cuda_matmul' else 0,
-                 'shared_bytes': 2048 if s['schedule'] == 'cuda_matmul' else 0}
+                 **dict.fromkeys(REDUCTION_FIELDS, 0), 'lhs': 0, 'rhs': 1 if s['schedule'] == 'shared_tile' else 0,
+                 'shared_bytes': 2048 if s['schedule'] == 'shared_tile' else 0}
                 for i, s in enumerate(s for s in stages if s['launched'])]
     return {'source_file': f'{name}.{policy}.cu', 'launch_count': len(launches),
             'logical_scratch_bytes': sum(b['bytes'] for b in bindings if b['role'] == 'scratch'),
-            'tiled_stages': sum(s['schedule'] == 'cuda_matmul' for s in stages),
+            'tiled_stages': sum(s['schedule'] == 'shared_tile' for s in stages),
             'fused_stages': sum(s['fused'] for s in stages),
             'stage_schedules': ';'.join(stage_text(s) for s in stages),
             'bindings': bindings, 'stages': stages, 'launches': launches}
@@ -917,7 +934,7 @@ def reduction_plan(name, policy, shape, axes, *, kind=0, epilogue=None, prologue
 
 
 class ArtifactTests(unittest.TestCase):
-    """Schema 6: paired schedules with actual per-stage plans. Default's tiles, trees and 32-thread
+    """Schema 7: paired schedules with actual per-stage plans. Default's tiles, trees and 32-thread
     blocks, the forced tile16 and scalar reductions, and fused stages that end in +epilogue."""
     shapes = {'small': ([17, 31], [31, 33], None), 'bias': ([17, 31], [31, 33], [33]),
               'vector': ([31], [31, 33], None), 'large': ([512, 512], [512, 512], [512]),
@@ -926,7 +943,7 @@ class ArtifactTests(unittest.TestCase):
               'strided': ('reduce', [2, 40, 1024], [1]), 'empty': ('reduce', [0, 3], [1])}
     SCALAR256 = ('scalar', 0, 0, 0, 256, 256, 0)
     BLOCK32 = ('scalar', 0, 0, 0, 32, 32, 0)
-    TREE32 = ('cuda_tree_reduction', 8, 32, 1, 256, 8, 0)
+    TREE32 = ('cuda_tree', 8, 32, 1, 256, 8, 0)
 
     def make(self, name, policy, spec):
         if spec[0] == 'reduce':
@@ -938,7 +955,7 @@ class ArtifactTests(unittest.TestCase):
         self.addCleanup(self.temporary.cleanup)
         self.directory = Path(self.temporary.name)
         schedules = list(POLICIES)
-        self.config = {'schema_version': 6, 'status': 'passed', 'schedule': ','.join(schedules),
+        self.config = {'schema_version': 7, 'status': 'passed', 'schedule': ','.join(schedules),
                        'schedules': schedules, 'samples': 2, 'warmups': 0, 'mode': 'both', 'suite': 'smoke',
                        'verify_corpus': True, 'corpus_configurations': 0, 'cases': []}
         self.summary, self.raw, self.corpus = [], [], []
@@ -1002,8 +1019,8 @@ class ArtifactTests(unittest.TestCase):
 
     def test_valid_artifacts_and_schedule_labels(self):
         self.assertEqual(self.check(), (72, 144))
-        self.assertEqual(self.plan(self.config, 'bias', 'tile16')['stage_schedules'], 'cuda_matmul16x16x16+epilogue')
-        tree = 'cuda_tree_reduction8x32x1'
+        self.assertEqual(self.plan(self.config, 'bias', 'tile16')['stage_schedules'], 'shared_tile16x16x16+epilogue')
+        tree = 'cuda_tree8x32x1'
         labels = {name: [self.plan(self.config, name, policy)['stage_schedules'] for policy in POLICIES]
                   for name in ('suffix', 'prefix', 'short', 'strided', 'empty')}
         self.assertEqual(labels, {'suffix': ['scalar', tree, tree, 'scalar'],
@@ -1097,7 +1114,7 @@ class ArtifactTests(unittest.TestCase):
             def change(c, s, r, k):
                 plan = self.plan(c, name, policy)
                 for item in (plan['stages'][0], plan['launches'][0]):
-                    item.update(schedule='cuda_matmul', tile=[16, 16, 16])
+                    item.update(schedule='shared_tile', tile=[16, 16, 16])
                 plan['launches'][0].update(rhs=1, shared_bytes=2048)
             return change
         for name, policy, change in (('small', 'tile16', scalar), ('large', 'default', scalar),
@@ -1136,7 +1153,7 @@ class ArtifactTests(unittest.TestCase):
         plan = schedule_plan('row', 'tile16', [1, 512], [512, 512])
         validate_plan(plan, 'tile16')
         for item in (plan['stages'][0], plan['launches'][0]):
-            item.update(schedule='cuda_matmul', tile=[16, 16, 16])
+            item.update(schedule='shared_tile', tile=[16, 16, 16])
         plan['launches'][0].update(rhs=1, shared_bytes=2048)
         plan['tiled_stages'] = 1
         with self.assertRaisesRegex(AssertionError, 'does not match its policy'):
@@ -1191,7 +1208,7 @@ class ArtifactTests(unittest.TestCase):
 
     def test_default_reduction_model(self):
         """reduction_schedule, which builds the fixtures, against layouts and launches written out by hand."""
-        tree, scalar = 'cuda_tree_reduction', ('scalar', 0, 0, 0)
+        tree, scalar = 'cuda_tree', ('scalar', 0, 0, 0)
         for shape, axes, options, layout, geometry in (
                 ([33, 70], [1], {}, (tree, 8, 32, 1), (256, 5, 0)),
                 ([64, 32], [1], {}, (tree, 8, 32, 1), (256, 8, 0)),
@@ -1256,7 +1273,7 @@ class ArtifactTests(unittest.TestCase):
         return change
 
     def test_reduction_policy_requires_actual_schedule(self):
-        scalar, tree = r"\('scalar', 0, 0, 0\)", r"\('cuda_tree_reduction', 8, 32, 1\)"
+        scalar, tree = r"\('scalar', 0, 0, 0\)", r"\('cuda_tree', 8, 32, 1\)"
         for name, policy, layout, gives in (
                 ('suffix', 'baseline', self.TREE32, scalar), ('suffix', 'scalar-reduction', self.TREE32, scalar),
                 ('suffix', 'default', self.SCALAR256, tree), ('suffix', 'tile16', self.SCALAR256, tree),
@@ -1308,7 +1325,7 @@ class ArtifactTests(unittest.TestCase):
                     item.update(output_block=block, reduction_chunk=lanes, reduction_blocks=blocks)
                 plan['launches'][0].update(block_x=block * lanes, grid_x=-(-shape[0] // block) * blocks)
                 plan['stage_schedules'] = stage_text(plan['stages'][0])
-                with self.assertRaisesRegex(AssertionError, r"default gives \('cuda_tree_reduction', "):
+                with self.assertRaisesRegex(AssertionError, r"default gives \('cuda_tree', "):
                     validate_plan(plan, 'default')
         for shape, axes, kind in (([33, 31], [1], 0), ([33, 31], [1], 3), ([40, 2048], [0], 0), ([40, 2048], [0], 2),
                                   ([33, 0], [1], 0)):
@@ -1316,14 +1333,14 @@ class ArtifactTests(unittest.TestCase):
                 plan = reduction_plan('tree', 'default', shape, axes, kind=kind)
                 n = plan['launches'][0]['output_numel']
                 for item in plan['stages'] + plan['launches']:
-                    item.update(schedule='cuda_tree_reduction', output_block=8, reduction_chunk=32, reduction_blocks=1)
+                    item.update(schedule='cuda_tree', output_block=8, reduction_chunk=32, reduction_blocks=1)
                 plan['stages'][0]['reason'] = 'reassociated tree sum' if kind == 0 else 'exact tree min/max'
                 plan['launches'][0].update(block_x=256, grid_x=-(-n // 8))
-                plan['stage_schedules'] = 'cuda_tree_reduction8x32x1'
+                plan['stage_schedules'] = 'cuda_tree8x32x1'
                 with self.assertRaisesRegex(AssertionError, r"default gives \('scalar', 0, 0, 0\)"):
                     validate_plan(plan, 'default')
         self.rejects('reduction schedule outside a REDUCE stage', lambda c, s, r, k: self.plan(c, 'small', 'default')
-                     ['stages'][0].update(schedule='cuda_tree_reduction', output_block=8, reduction_chunk=32,
+                     ['stages'][0].update(schedule='cuda_tree', output_block=8, reduction_chunk=32,
                                           reduction_blocks=1))
 
     def test_reduction_fields_and_reasons(self):
@@ -1372,7 +1389,7 @@ class ArtifactTests(unittest.TestCase):
                 self.assertTrue(all(launch['block_x'] == 256 for launch in plan['launches']))
 
     def test_reduction_epilogues(self):
-        tree = 'cuda_tree_reduction8x32x1+epilogue'
+        tree = 'cuda_tree8x32x1+epilogue'
         for policy, expected in (('default', tree), ('tile16', tree), ('scalar-reduction', 'scalar+epilogue')):
             with self.subTest(policy=policy):
                 plan = reduction_plan('epilogue', policy, [33, 70], [1], epilogue='SQRT')
@@ -1389,10 +1406,10 @@ class ArtifactTests(unittest.TestCase):
                 validate_plan(plan, 'default')
     def test_epilogue_labels_and_operations(self):
         def relabel(c, s, r, k):
-            self.plan(c, 'bias', 'tile16')['stage_schedules'] = 'cuda_matmul16x16x16+bias'
+            self.plan(c, 'bias', 'tile16')['stage_schedules'] = 'shared_tile16x16x16+bias'
             for row in s:
                 if row['case'] == 'bias' and row['path'] == 'tile16':
-                    row['stage_schedules'] = 'cuda_matmul16x16x16+bias'
+                    row['stage_schedules'] = 'shared_tile16x16x16+bias'
         self.rejects('stage schedule summary', relabel)
         relu = schedule_plan('bias', 'default', [17, 31], [31, 33], [33])
         relu['stages'][0]['value_op'] = 'MAXIMUM'
@@ -1409,12 +1426,12 @@ class ArtifactTests(unittest.TestCase):
                                     (3, 'exact tree min/max', 'reassociated tree sum')):
             with self.subTest(kind=kind):
                 plan = reduction_plan('tree', 'default', [33, 70], [1], kind=kind, epilogue='SQRT')
-                self.assertEqual(plan['stage_schedules'], 'cuda_tree_reduction8x32x1+epilogue')
+                self.assertEqual(plan['stage_schedules'], 'cuda_tree8x32x1+epilogue')
                 for policy in ('default', 'tile16'):
                     validate_plan(plan, policy)
                 for policy in ('baseline', 'scalar-reduction'):
                     with self.assertRaisesRegex(AssertionError, policy + r" gives \('scalar', 0, 0, 0\), plan has "
-                                                                         r"\('cuda_tree_reduction', 8, 32, 1\)"):
+                                                                         r"\('cuda_tree', 8, 32, 1\)"):
                         validate_plan(plan, policy)
                 plan['stages'][0]['reason'] = f'{other}; fused reduction epilogue'
                 with self.assertRaisesRegex(AssertionError, 'Default reduction without its reason: ' + reason):
@@ -1486,7 +1503,7 @@ class ArtifactTests(unittest.TestCase):
 
     def test_prologue_flag(self):
         plan = reduction_plan('prologue', 'default', [1025, 37], [1], prologue=True)
-        self.assertEqual(plan['stage_schedules'], 'cuda_tree_reduction8x32x1')
+        self.assertEqual(plan['stage_schedules'], 'cuda_tree8x32x1')
         validate_plan(plan, 'default')
         self.rejects('prologue outside', lambda c, s, r, k: self.plan(c, 'small', 'baseline')
                      ['stages'][0].__setitem__('prologue', True))
@@ -1543,7 +1560,7 @@ class ArtifactTests(unittest.TestCase):
         self.rejects('changed the default partition', unfused)
 
     def test_schema_versions(self):
-        for version in (0, 1, 2, 3, 4, 5, 7, '6', None):
+        for version in (0, 1, 2, 3, 4, 5, 6, 8, '7', None):
             with self.subTest(version=version):
                 self.rejects('unsupported schema version', lambda c, s, r, k: c.__setitem__('schema_version', version))
         def unknown_policy(c, s, r, k):
@@ -1627,7 +1644,7 @@ class CaptureArtifactTests(unittest.TestCase):
                 (directory.parent / 'capture.json').unlink()
                 self.assertIsNone(_capture.verify_capture_artifacts(directory))
                 self.assertEqual(validator(directory), counts)
-                source = next(directory.glob('*.c' if cpu else '*.cu'))
+                source = directory / 'odd.c.block4.c' if cpu else next(directory.glob('*.cu'))
                 before = source.stat()
                 content = source.read_bytes()
                 source.write_bytes(content.replace(b'+', b'-', 1) if cpu else content.replace(b'add', b'sub', 1))
@@ -2069,7 +2086,7 @@ def run_cpu(args):
     for inject, message in (('checker', 'self-test failed: checker injected failure: bitwise mismatch at 0, '
                                         'actual=0x3f800000, expected=0x3f800001'),
                             ('schedule', 'self-test failed: schedule self-test: odd/c/block4 selected '
-                                         'cpu_output_block4 (forced strict 4-output block)')):
+                                         'unroll_flat4 (forced strict 4-output block)')):
         result = invoke(exe, '--self-test', '--inject-failure', inject)
         assert result.returncode == 1 and message in result.stderr, (inject, result.returncode, result.stderr)
     for options in [('--samples', '0'), ('--warmups', '101'), ('--batch-ms', '0'), ('--batch-ms', '1001'),
@@ -2091,10 +2108,10 @@ def run_cpu(args):
         rows, samples = validate_cpu(directory)
         config = json.loads((directory / 'config.json').read_text())
         backends = len(config['backends'])
-        assert config['suite'] == 'smoke' and (rows, samples) == (len(config['cases']) * 3 * backends,
-                                                                  len(config['cases']) * 6 * backends)
         plans = [p for c in config['cases'] for b in c['plans'].values() for p in b.values()]
         assert sum(p['blocked_stages'] for p in plans) == 2 * 2 * backends
+        timed = (len(config['cases']) + 2 * 2) * backends
+        assert config['suite'] == 'smoke' and (rows, samples) == (timed, timed * 2), (rows, samples)
         reasons = {s['reason'].split('not legal: ')[-1] for p in plans for s in p['stages'] if 'not legal' in s['reason']}
         assert reasons == {'batched or vector matmul', 'not a matmul'}, reasons
         assert invoke(exe, *command).returncode != 0, 'existing artifacts were overwritten'
@@ -2223,7 +2240,7 @@ def main():
         for inject, message in (('checker', 'self-test failed: checker injected failure: bitwise mismatch at 0, '
                                             'actual=0x3f800000, expected=0x3f800001'),
                                 ('schedule', 'self-test failed: schedule self-test: bias/tile16 selected '
-                                             'cuda_matmul16x16x16+epilogue (forced strict 16x16x16 tile')):
+                                             'shared_tile16x16x16+epilogue (forced strict 16x16x16 tile')):
             result = invoke(exe, '--self-test', '--inject-failure', inject)
             assert result.returncode == 1 and message in result.stderr, (inject, result.returncode, result.stderr)
         for options in [('--samples', '0'), ('--samples', '1001'), ('--samples', '2x'),
@@ -2263,7 +2280,7 @@ def main():
         config = json.loads((directory / 'config.json').read_text())
         assert config['warmups'] == 0 and config['samples'] == 2
         assert config['suite'] == 'smoke' and config['mode'] == 'both'
-        assert config['schema_version'] == 6 and config['schedules'] == list(POLICIES)
+        assert config['schema_version'] == 7 and config['schedules'] == list(POLICIES)
         expected_rows = len(config['cases']) * len(POLICIES) * 2
         assert not config['verify_corpus'] and (rows, samples) == (expected_rows, expected_rows * 2)
         assert {p['kind'] for p in config['cases']} >= {'elementwise', 'matmul', 'batched_matmul',
@@ -2283,13 +2300,13 @@ def main():
         assert any(p['fused_stages'] for p in plans['default'])
         assert all(s['schedule'] == 'scalar' for p in plans['scalar-reduction'] for s in p['stages']
                    if s['compute_op'] == 'REDUCE')
-        assert any(s['schedule'] == 'cuda_tree_reduction' for c in config['cases']
+        assert any(s['schedule'] == 'cuda_tree' for c in config['cases']
                    for s in c['plans']['default']['stages'])
         default = {c['name']: c['plans']['default'] for c in config['cases']}
-        for name, label, block_x, grid_x in (('sum-1024x1024-axis1', 'cuda_tree_reduction1x64x1', 64, 1024),
-                                             ('sum-2048x512-axis0', 'cuda_tree_reduction8x32x1', 256, 64),
-                                             ('max-33x65x17-axes02', 'cuda_tree_reduction1x64x1', 64, 65),
-                                             ('mse-4194304-all', 'cuda_tree_reduction1x1024x32', 1024, 32),
+        for name, label, block_x, grid_x in (('sum-1024x1024-axis1', 'cuda_tree1x64x1', 64, 1024),
+                                             ('sum-2048x512-axis0', 'cuda_tree8x32x1', 256, 64),
+                                             ('max-33x65x17-axes02', 'cuda_tree1x64x1', 64, 65),
+                                             ('mse-4194304-all', 'cuda_tree1x1024x32', 1024, 32),
                                              ('sum-17x31-axis1', 'scalar', 256, 1),
                                              ('sum-16x256x128-axis1', 'scalar', 32, 64)):
             launch = default[name]['launches'][-1]
