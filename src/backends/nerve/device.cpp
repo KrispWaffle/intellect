@@ -13,6 +13,7 @@ namespace {
 #include <algorithm>
 #include <cerrno>
 #include <chrono>
+#include <cstdlib>
 #include <cstring>
 #include <fcntl.h>
 #include <immintrin.h>
@@ -22,13 +23,34 @@ namespace {
 #include <unistd.h>
 
 using namespace nvidia_abi;
+namespace qmd = nvidia_abi::qmd;
+using nerve_detail::DriverParameters, nerve_detail::Generation;
 
 namespace {
-// Driver branches whose interface matches abi.hpp.
-bool verified_driver(const std::string &version) { return version.rfind("595.", 0) == 0; }
-// The only shader model this backend builds launch descriptors for:
-// Blackwell consumer GPUs (RTX 50 series), which NVRTC targets as sm_120.
-constexpr std::uint32_t verified_sm_version = 0xa04;
+// Driver branches whose interface matches abi.hpp. Two structures differ
+// between them; abi.hpp has both layouts, the older suffixed _575.
+constexpr int verified_branches[] = {575, 595};
+
+// The GPU generations this backend knows, newest first. A GPU is of the first
+// whose compute class it lists; newer GPUs list older channel, copy and
+// doorbell classes too. nerve_availability() accepts only verified ones, and
+// Ada differs from Ampere only in its compute class and shader model.
+//
+// Code compiled for sm_86 and sm_89 reads blockDim from word 0, gridDim from
+// 3, the windows from 6 and the stack's top from 10, where libcuda writes
+// them on an RTX 3060 Ti; code for sm_120 reads them from words 216, 220, 188
+// and 223. Both also read a memory descriptor that libcuda leaves zero, at
+// words 70 and 214.
+constexpr DriverParameters ampere_parameters{.words = 88, .block_dim = 0, .grid_dim = 3, .windows = 6, .stack_top = 10};
+constexpr DriverParameters blackwell_parameters{.words = 224, .block_dim = 216, .grid_dim = 220, .windows = 188, .stack_top = 223};
+constexpr Generation generations[] = {
+    {"Blackwell (RTX 50 series)", BLACKWELL_COMPUTE_B, BLACKWELL_CHANNEL_GPFIFO_A, BLACKWELL_DMA_COPY_B, HOPPER_USERMODE_A, 0xa04,
+     "sm_120", &qmd::version5, blackwell_parameters, true},
+    {"Ada (RTX 40 series)", ADA_COMPUTE_A, AMPERE_CHANNEL_GPFIFO_A, AMPERE_DMA_COPY_B, TURING_USERMODE_A, 0x809, "sm_89",
+     &qmd::version3, ampere_parameters, false},
+    {"Ampere (RTX 30 series)", AMPERE_COMPUTE_B, AMPERE_CHANNEL_GPFIFO_A, AMPERE_DMA_COPY_B, TURING_USERMODE_A, 0x806, "sm_86",
+     &qmd::version3, ampere_parameters, true},
+};
 
 constexpr std::uint64_t page = 4096, huge_page = 2u << 20;
 constexpr std::uint64_t slab_bytes = 2u << 20, staging_bytes = 8u << 20;
@@ -89,6 +111,23 @@ const char *error_name(std::uint32_t code) {
 }
 
 namespace nerve_detail {
+const Generation &generation_of(const std::string &gpu, std::span<const std::uint32_t> classes, std::uint32_t sm_version) {
+  auto lists = [&](std::uint32_t c) { return std::find(classes.begin(), classes.end(), c) != classes.end(); };
+  std::string verified_on;
+  for (const Generation &g : generations)
+    if (g.verified) verified_on += (verified_on.empty() ? "; Nerve was verified on " : " and ") + std::string(g.name);
+  const Generation *g = std::find_if(std::begin(generations), std::end(generations), [&](const Generation &g) { return lists(g.compute); });
+  if (g == std::end(generations)) throw Unavailable("nerve: " + gpu + " is of no GPU generation Nerve knows" + verified_on);
+  if (!g->verified) throw Unavailable("nerve: " + gpu + " is " + g->name + ", which Nerve has not been verified on" + verified_on);
+  if (sm_version != g->sm_version || !lists(g->channel) || !lists(g->copy) || !lists(g->doorbell)) {
+    char reported[16];
+    std::snprintf(reported, sizeof reported, "0x%x", sm_version);
+    throw Unavailable("nerve: " + gpu + " reports a shader model (" + reported + ") or classes unlike the " + g->name +
+                      " GPU Nerve was verified on");
+  }
+  return *g;
+}
+
 bool Ranges::take(std::uint64_t bytes, std::uint64_t alignment, std::uint64_t &at) {
   for (auto it = free.begin(); it != free.end(); ++it) {
     const std::uint64_t start = it->first, length = it->second, aligned = round_up(start, alignment);
@@ -207,15 +246,27 @@ void Device::map_gpu(Memory &m) {
     try {
       uvm_call(uvm, UVM_MAP_EXTERNAL_ALLOCATION, *map, "mapping memory for the GPU");
     } catch (...) {
-      UVM_FREE_PARAMS undo{};
-      undo.base = m.address;
-      retried_ioctl(uvm, UVM_FREE, &undo);
+      unmap_gpu(m.address, m.bytes);
       throw;
     }
   } catch (...) {
     addresses.give(m.address, m.bytes);
     m.address = 0;
     throw;
+  }
+}
+
+// Drops the range UVM created at `address`, and its mapping.
+void Device::unmap_gpu(std::uint64_t address, std::uint64_t bytes) noexcept {
+  if (branch == 575) {
+    UVM_FREE_PARAMS_575 p{};
+    p.base = address;
+    p.length = bytes;
+    retried_ioctl(uvm, UVM_FREE, &p);
+  } else {
+    UVM_FREE_PARAMS p{};
+    p.base = address;
+    retried_ioctl(uvm, UVM_FREE, &p);
   }
 }
 
@@ -322,9 +373,7 @@ void Device::release(Memory &m) noexcept {
   if (m.map_fd >= 0) ::close(m.map_fd);
   rm_free(m.handle);
   if (m.address) {
-    UVM_FREE_PARAMS p{};
-    p.base = m.address;
-    retried_ioctl(uvm, UVM_FREE, &p);
+    unmap_gpu(m.address, m.bytes);
     addresses.give(m.address, m.bytes);
   }
   if (m.pinned) munmap(m.host, m.bytes);
@@ -344,9 +393,7 @@ Control Device::take_control(std::uint64_t bytes, std::uint64_t alignment) {
         map_host(slab.memory, NVOS33_FLAGS_CACHING_TYPE_WRITECOMBINED, false);
       } catch (...) {
         if (slab.memory.address) {
-          UVM_FREE_PARAMS undo{};
-          undo.base = slab.memory.address;
-          retried_ioctl(uvm, UVM_FREE, &undo);
+          unmap_gpu(slab.memory.address, slab.memory.bytes);
           addresses.give(slab.memory.address, slab.memory.bytes);
         }
         rm_free(slab.memory.handle);
@@ -387,7 +434,7 @@ void Device::open_channel(Channel &c, std::uint32_t engine_class) {
   p.hContextShare = share;
   p.hUserdMemory[0] = slab.handle;
   p.userdOffset[0] = c.userd.address - slab.address;
-  c.handle = rm_alloc(group, BLACKWELL_CHANNEL_GPFIFO_A, &p, "creating a channel");
+  c.handle = rm_alloc(group, generation->channel, &p, "creating a channel");
   rm_alloc(c.handle, engine_class, nullptr, "creating an engine object");
   NVC36F_CTRL_CMD_GPFIFO_GET_WORK_SUBMIT_TOKEN_PARAMS token{0xffffffff};
   rm_control(c.handle, NVC36F_CTRL_CMD_GPFIFO_GET_WORK_SUBMIT_TOKEN, token, "reading the work submit token");
@@ -414,8 +461,9 @@ void Device::identify() {
   auto version = std::make_unique<NV0000_CTRL_SYSTEM_GET_BUILD_VERSION_V2_PARAMS>();
   rm_control(root, NV0000_CTRL_CMD_SYSTEM_GET_BUILD_VERSION_V2, *version, "reading the driver version");
   driver.assign(version->driverVersionBuffer, strnlen(version->driverVersionBuffer, sizeof version->driverVersionBuffer));
-  if (!verified_driver(driver))
-    unavailable("driver " + driver + " is not a verified release; this backend was verified on the 595 branch");
+  branch = std::atoi(driver.c_str());
+  if (std::find(std::begin(verified_branches), std::end(verified_branches), branch) == std::end(verified_branches))
+    unavailable("driver " + driver + " is not a verified release; this backend was verified on the 575 and 595 branches");
 
   std::vector<nv_ioctl_card_info_t> cards(64);
   if (retried_ioctl(ctl, _IOC(_IOC_READ | _IOC_WRITE, NV_IOCTL_MAGIC, NV_ESC_CARD_INFO, cards.size() * sizeof(nv_ioctl_card_info_t)),
@@ -437,9 +485,12 @@ void Device::identify() {
   NV2080_ALLOC_PARAMETERS subdevice_params{};
   subdevice = rm_alloc(device, NV20_SUBDEVICE_0, &subdevice_params, "opening the GPU");
 
-  NV2080_CTRL_GPU_GET_NAME_STRING_PARAMS name_params{};
-  rm_control(subdevice, NV2080_CTRL_CMD_GPU_GET_NAME_STRING, name_params, "reading the GPU name");
-  name.assign(name_params.ascii, strnlen(name_params.ascii, sizeof name_params.ascii));
+  auto read_name = [&](auto params) {
+    rm_control(subdevice, NV2080_CTRL_CMD_GPU_GET_NAME_STRING, params, "reading the GPU name");
+    name.assign(params.ascii, strnlen(params.ascii, sizeof params.ascii));
+  };
+  if (branch == 575) read_name(NV2080_CTRL_GPU_GET_NAME_STRING_PARAMS_575{});
+  else read_name(NV2080_CTRL_GPU_GET_NAME_STRING_PARAMS{});
 
   NV0080_CTRL_GPU_GET_CLASSLIST_PARAMS count{};
   rm_control(device, NV0080_CTRL_CMD_GPU_GET_CLASSLIST, count, "listing GPU classes");
@@ -459,12 +510,8 @@ void Device::identify() {
   rm_control(subdevice, NV2080_CTRL_CMD_GR_GET_INFO, gr, "reading the GPU's layout");
   gpcs = info[0].data, tpcs_per_gpc = info[1].data, sms_per_tpc = info[2].data, warps_per_sm = info[3].data;
   const std::uint32_t sm_version = info[4].data;
-  bool verified = sm_version == verified_sm_version;
-  for (std::uint32_t needed : {BLACKWELL_COMPUTE_B, BLACKWELL_CHANNEL_GPFIFO_A, BLACKWELL_DMA_COPY_B, HOPPER_USERMODE_A})
-    verified = verified && std::find(classes.begin(), classes.end(), needed) != classes.end();
-  if (!verified) unavailable(name + " is not a verified GPU; this backend was verified on Blackwell (RTX 50 series)");
+  generation = &generation_of(name, classes, sm_version);
   sass_version = ((sm_version & 0xf00) >> 4) | (sm_version & 0xf);
-  target = "sm_120";
 }
 
 void Device::bring_up() {
@@ -477,7 +524,7 @@ void Device::bring_up() {
   retried_ioctl(uvm_mm, UVM_MM_INITIALIZE, &mm);
 
   Memory doorbell;
-  doorbell.handle = rm_alloc(subdevice, HOPPER_USERMODE_A, nullptr, "opening the doorbell");
+  doorbell.handle = rm_alloc(subdevice, generation->doorbell, nullptr, "opening the doorbell");
   doorbell.bytes = USERMODE_BYTES;
   map_host(doorbell, 0, false);
   registers = reinterpret_cast<volatile std::uint32_t *>(doorbell.host);
@@ -517,8 +564,8 @@ void Device::bring_up() {
   share_params.flags = NV_CTXSHARE_ALLOCATION_FLAGS_SUBCONTEXT_ASYNC;
   share = rm_alloc(group, FERMI_CONTEXT_SHARE_A, &share_params, "creating a context share");
 
-  open_channel(compute, BLACKWELL_COMPUTE_B);
-  open_channel(copy, BLACKWELL_DMA_COPY_B);
+  open_channel(compute, generation->compute);
+  open_channel(copy, generation->copy);
   NVA06C_CTRL_GPFIFO_SCHEDULE_PARAMS schedule{};
   schedule.bEnable = 1;
   rm_control(group, NVA06C_CTRL_CMD_GPFIFO_SCHEDULE, schedule, "scheduling the channels");
@@ -609,7 +656,7 @@ void Device::run(std::uint64_t address, std::uint32_t words, const std::string &
 void Device::copy_bytes(std::uint64_t to, std::uint64_t from, std::uint32_t bytes) {
   const std::uint64_t released = signal.address + copy_slot * 4;
   Commands c;
-  if (!copy.bound) c.add(SUBCHANNEL_COPY, SET_OBJECT, {BLACKWELL_DMA_COPY_B});
+  if (!copy.bound) c.add(SUBCHANNEL_COPY, SET_OBJECT, {generation->copy});
   c.add(SUBCHANNEL_COPY, NVC6B5_OFFSET_IN_UPPER, {high(from), low(from), high(to), low(to)});
   c.add(SUBCHANNEL_COPY, NVC6B5_LINE_LENGTH_IN, {bytes, 1});
   c.add(SUBCHANNEL_COPY, NVC6B5_SET_SEMAPHORE_A, {high(released), low(released), 1});
@@ -649,7 +696,7 @@ void Device::need_stack(std::uint32_t bytes_per_thread) {
   const std::uint64_t released = signal.address + compute_slot * 4;
   Commands c;
   if (!compute.bound) {
-    c.add(SUBCHANNEL_COMPUTE, SET_OBJECT, {BLACKWELL_COMPUTE_B});
+    c.add(SUBCHANNEL_COMPUTE, SET_OBJECT, {generation->compute});
     c.add(SUBCHANNEL_COMPUTE, NVC6C0_SET_SHADER_LOCAL_MEMORY_WINDOW_A, {high(stack_window), low(stack_window)});
     c.add(SUBCHANNEL_COMPUTE, NVC6C0_SET_SHADER_SHARED_MEMORY_WINDOW_A, {high(shared_window), low(shared_window)});
   }

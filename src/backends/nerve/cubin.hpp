@@ -24,6 +24,9 @@ struct CubinKernel {
   std::vector<std::uint8_t> constant0;
   std::uint32_t argument_base = 0;               // offset of the arguments in constant0
   std::vector<std::uint32_t> argument_offsets;   // by position, from argument_base
+  // Its other constant buffers, such as the 64 bit literals code for sm_86
+  // keeps in buffer 2.
+  std::vector<CubinConstants> constants;
 };
 // An address the image holds of something else in the image.
 struct CubinRelocation {
@@ -37,7 +40,7 @@ struct Cubin {
   // aligned and room after the last one for instruction prefetch.
   std::vector<std::uint8_t> image;
   std::vector<CubinRelocation> relocations;
-  std::vector<CubinConstants> constants;         // shared by every kernel
+  std::vector<CubinConstants> constants;         // shared by every kernel, such as tables
   std::map<std::string, CubinKernel> kernels;
 
   // Writes the image's addresses for an image loaded at `address`.

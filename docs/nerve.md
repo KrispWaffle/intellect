@@ -12,21 +12,28 @@ stay on the device. A run is one write to the GPU's doorbell register however
 many stages the kernel has, with no system call, and each stage starts the
 next one on the GPU.
 
-!!! warning "Verified on one configuration"
+!!! warning "Verified on two configurations"
 
-    The kernel module's interface changes between driver branches and the
-    launch descriptor changes between GPU generations. Nerve runs only where it
-    was verified: driver branch 595 and Blackwell consumer GPUs (RTX 50
-    series). Anywhere else `nerve_availability()` says why not, and nothing falls
-    back to another device. It reports a missing prerequisite; a kernel
-    module that fails in any other way throws.
+    The kernel module's interface changes between driver branches, and the
+    launch descriptor and the parameters compiled code reads change between GPU
+    generations. Nerve runs only where it was verified: driver branches 575 and
+    595, on Ampere (RTX 30 series) and Blackwell (RTX 50 series) GPUs. It was
+    run on an RTX 3060 Ti with driver 575 and an RTX 5070 with driver 595; it
+    checks the branch and the generation separately. Anywhere else
+    `nerve_availability()` says why not, and nothing falls back to another
+    device. It reports a missing prerequisite; a kernel module that fails in any
+    other way throws.
 
 ## Requirements
 
 - Linux on x86-64 with NVIDIA's kernel module loaded (open or proprietary
-  flavor), driver branch 595. The process needs to open `/dev/nvidiactl`,
-  `/dev/nvidia-uvm` and `/dev/nvidiaN`, as any CUDA program does.
-- An RTX 50 series GPU.
+  flavor), driver branch 575 or 595. The process needs to open
+  `/dev/nvidiactl`, `/dev/nvidia-uvm` and `/dev/nvidiaN`, as any CUDA program
+  does.
+- An RTX 30 series (Ampere) or RTX 50 series (Blackwell) GPU. Nerve tells the
+  generation from the classes the GPU lists. RTX 40 series (Ada) GPUs would
+  take Ampere's code path, but Nerve has not been run on one and reports them
+  as unverified.
 - A build with CUDA support: Nerve is built whenever
   [`INTELLECT_ENABLE_CUDA`](building.md#optional-cuda) resolves to on for
   Linux x86-64, and compiles with the same toolkit's NVRTC. CMake prints
@@ -150,14 +157,16 @@ flowchart LR
     compile --> run
 ```
 
-- **Code.** NVRTC emits device code directly (`--gpu-architecture=sm_120`).
+- **Code.** NVRTC emits device code directly for the GPU's generation
+  (`--gpu-architecture=sm_86` on Ampere, `sm_120` on Blackwell).
   The backend lays out its sections in GPU memory and fills in the addresses
   the code holds of its own tables and global variables.
 - **Launch descriptors.** Each stage gets a descriptor: the code's address,
   grid and block sizes, register and shared-memory needs, and the address of
-  its constant buffer, which holds the buffer pointers the stage takes as
-  arguments. Each descriptor names the next as its dependent, so finishing one
-  stage starts the following one without the host.
+  its constant buffer, which holds the driver's parameters (block and grid
+  sizes, where shared and stack memory are) and then the buffer pointers the
+  stage takes as arguments. Each descriptor names the next as its dependent,
+  so finishing one stage starts the following one without the host.
 - **Submission.** The host puts one entry in the channel's ring, advances the
   put index and writes the doorbell. These are plain memory writes.
 - **Completion.** The last descriptor releases a semaphore: the GPU writes a
@@ -198,7 +207,7 @@ milliseconds.
 
 ## Limits
 
-- Driver branch 595 and RTX 50 series GPUs only.
+- Driver branches 575 and 595 and RTX 30 and RTX 50 series GPUs only.
 - Shared programs do not run on Nerve yet: resident training
   (`compile_resident`) and resident functions reject it. `jit()` functions
   that are not resident and `Optimizer::compile` work, one kernel per output.
@@ -216,12 +225,39 @@ milliseconds.
 ## Maintaining the driver interface
 
 `src/backends/nerve/abi.hpp` is the whole interface to the kernel module:
-structure layouts, command numbers and bit fields transcribed from NVIDIA's
-MIT-licensed
+structure layouts, command numbers, bit fields and the two launch descriptor
+formats, transcribed from NVIDIA's MIT-licensed
 [open-gpu-kernel-modules](https://github.com/NVIDIA/open-gpu-kernel-modules)
-headers at 595.99.02, with a `static_assert` on every structure's size. To
-support another driver branch, compare those headers at the new tag and add
-the branch to `verified_driver` in `device.cpp` once `nerve.hardware` passes on
-it. To support another GPU generation, add its launch descriptor and the
-driver parameters at the start of constant buffer 0, which compiled code
-reads by fixed offset.
+headers, with a `static_assert` on every structure's size. They were checked
+at 595.99.02 and at 575.57.08. Two structures the backend uses changed between
+those branches: the name query (`NV2080_CTRL_GPU_GET_NAME_STRING_PARAMS`) and
+`UVM_FREE_PARAMS`. `abi.hpp` has both layouts of each, and `device.cpp` picks
+one by branch.
+
+To support another driver branch, clone those headers at the new tag, compile
+a program that includes them and prints the size, field offsets and value of
+everything `abi.hpp` holds, and compare its output with the same program built
+against a verified tag. Where a structure differs, add the new layout next to
+the old. Then add the branch to `verified_branches` in `device.cpp` once
+`nerve.hardware` passes on it.
+
+`device.cpp` describes each GPU generation in `generations`: its compute,
+channel, copy and doorbell classes, the shader model it reports, the NVRTC
+target, the launch descriptor format, and where compiled code reads the
+driver's parameters in constant buffer 0. Ada has an entry that is not marked
+verified; set it once `nerve.hardware` passes on an RTX 40 series GPU. For a
+generation with a new descriptor format or parameter layout:
+
+- Compile a kernel that stores `blockDim` and `gridDim` for the new target with
+  NVRTC (`nvrtcGetCUBIN`) and list the constant buffer 0 offsets it reads with
+  `nvdisasm -c`. Compile the kernels `nerve.hardware` runs the same way to see
+  every offset intellect's code reads.
+- Find what libcuda writes there: compile `o[0] = blockDim.x`, patch the
+  offset of the constant load in the cubin (`nvdisasm -c -hex` shows the
+  encoding) to each word in turn, load the patched cubin with
+  `cuModuleLoadData`, launch with distinctive grid and block sizes, and read
+  the value back.
+- NVRTC's output for a new target can differ in other ways the cubin reader
+  must accept: code for sm_86 keeps 64 bit literals in a constant buffer of
+  each kernel's own and uses REL relocations, while code for sm_120 does
+  neither. `nerve.unit` runs the reader on every verified generation's target.

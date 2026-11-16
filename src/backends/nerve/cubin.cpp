@@ -1,5 +1,6 @@
 #include "backends/nerve/cubin.hpp"
 #include <algorithm>
+#include <cstddef>
 #include <cstring>
 #include <stdexcept>
 #include <string_view>
@@ -113,12 +114,14 @@ Cubin read_cubin(std::span<const std::uint8_t> blob) {
     const Section &s = sections[i];
     const std::string &name = names[i];
     const bool data = s.type == progbits || s.type == nobits;
+    unsigned index = 0;
+    size_t dot = std::string::npos;
     if (starts_with(name, constant) && data) {
-      const size_t dot = name.find('.', constant.size());
+      dot = name.find('.', constant.size());
       const std::string digits = name.substr(constant.size(), dot == std::string::npos ? dot : dot - constant.size());
       if (digits.empty() || digits.find_first_not_of("0123456789") != std::string::npos || digits.size() > 2)
         fail("has a constant buffer named " + name);
-      const unsigned index = static_cast<unsigned>(std::stoul(digits));
+      index = static_cast<unsigned>(std::stoul(digits));
       if (index == 0) {
         if (dot == std::string::npos) fail("has a constant buffer 0 without a kernel");
         if (s.bytes > max_constant0_bytes) fail("has an oversized constant buffer 0");
@@ -128,8 +131,6 @@ Cubin read_cubin(std::span<const std::uint8_t> blob) {
         if (bytes) std::memcpy(contents.data(), bytes, s.bytes);
         continue;
       }
-      // Kernels do not share descriptors, but NVRTC gives these to the module.
-      if (dot != std::string::npos) fail("has a per-kernel constant buffer " + name);
     } else if (starts_with(name, shared)) {
       if (!starts_with(name, ".nv.shared.reserved")) kernel(name.substr(shared.size())).static_shared_bytes = static_cast<std::uint32_t>(s.bytes);
       continue;
@@ -145,16 +146,16 @@ Cubin read_cubin(std::span<const std::uint8_t> blob) {
       auto &k = kernel(name.substr(text.size()));
       k.text_offset = placed[i], k.text_bytes = s.bytes;
     } else if (starts_with(name, constant)) {
-      out.constants.push_back({static_cast<unsigned>(std::stoul(name.substr(constant.size()))), placed[i], s.bytes});
+      const CubinConstants c{index, placed[i], s.bytes};
+      if (dot == std::string::npos) out.constants.push_back(c);
+      else kernel(name.substr(dot + 1)).constants.push_back(c);
     }
   }
 
   for (size_t i = 0; i < sections.size(); ++i) {
     const Section &s = sections[i];
     const std::string &name = names[i];
-    if (s.type == rel && s.info < sections.size() && placed[s.info] != unplaced && s.bytes)
-      fail("uses REL relocations in " + name);
-    if (s.type == rela) {
+    if (s.type == rela || s.type == rel) {
       if (s.info >= sections.size()) fail("has relocations for a missing section");
       if (placed[s.info] == unplaced) {
         // Debug information is not loaded. Constant buffer 0 is, per launch,
@@ -162,26 +163,33 @@ Cubin read_cubin(std::span<const std::uint8_t> blob) {
         if ((sections[s.info].flags & allocated) && s.bytes) fail("relocates " + names[s.info]);
         continue;
       }
-      const size_t count = s.bytes / sizeof(Rela);
-      const std::uint8_t *entries = in_file(s.offset, count * sizeof(Rela), "relocations");
+      // REL entries are RELA entries without the addend.
+      const size_t entry_bytes = s.type == rela ? sizeof(Rela) : offsetof(Rela, addend);
+      const size_t count = s.bytes / entry_bytes;
+      const std::uint8_t *entries = in_file(s.offset, count * entry_bytes, "relocations");
       for (size_t r = 0; r < count; ++r) {
-        Rela entry;
-        std::memcpy(&entry, entries + r * sizeof(Rela), sizeof entry);
+        Rela entry{};
+        std::memcpy(&entry, entries + r * entry_bytes, entry_bytes);
         const std::uint64_t symbol = entry.info >> 32;
         const std::uint32_t type = static_cast<std::uint32_t>(entry.info);
         if (symbol >= symbols.size()) fail("relocates against a missing symbol");
         const Symbol &target = symbols[symbol];
         if (target.section >= sections.size() || placed[target.section] == unplaced)
           fail("relocates against " + text_at(*symbol_names, target.name) + ", which is not loaded");
-        const std::uint64_t to = placed[target.section] + target.value + static_cast<std::uint64_t>(entry.addend);
         const std::uint64_t at = placed[s.info] + entry.offset;
+        if (at > out.image.size() || 8 > out.image.size() - at) fail("relocates outside " + names[s.info]);
+        // Without one, the addend is what the image holds where the address
+        // goes, as NVRTC writes it for sm_86 tables.
+        if (s.type == rel) {
+          if (type != r_cuda_64) fail("uses relocation type " + std::to_string(type) + " without an addend in " + name);
+          std::memcpy(&entry.addend, out.image.data() + at, 8);
+        }
+        const std::uint64_t to = placed[target.section] + target.value + static_cast<std::uint64_t>(entry.addend);
         CubinRelocation relocation;
         if (type == r_cuda_64) relocation = {at, to, 8, 0};
         else if (type == r_cuda_abs32_lo) relocation = {at + 4, to, 4, 0};
         else if (type == r_cuda_abs32_hi) relocation = {at + 4, to, 4, 32};
         else fail("uses relocation type " + std::to_string(type) + " in " + name);
-        if (relocation.offset > out.image.size() || relocation.bytes > out.image.size() - relocation.offset)
-          fail("relocates outside " + names[s.info]);
         out.relocations.push_back(relocation);
       }
       continue;

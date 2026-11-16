@@ -5,11 +5,35 @@
 #include <cstdint>
 #include <map>
 #include <mutex>
+#include <span>
 #include <stdexcept>
 #include <string>
 #include <vector>
 
+namespace nvidia_abi::qmd { struct Format; }
+
 namespace nerve_detail {
+// Where compiled code reads what the driver puts at the start of constant
+// buffer 0, in 32 bit words. libcuda writes these; the rest of the block
+// stays zero.
+struct DriverParameters {
+  std::uint32_t words;              // before the kernel's arguments
+  std::uint32_t block_dim, grid_dim; // three words each
+  std::uint32_t windows;            // where shared, then stack memory is: two 64 bit addresses
+  std::uint32_t stack_top;
+};
+// What this backend needs to know of a GPU generation. device.cpp lists the
+// generations it knows.
+struct Generation {
+  const char *name;
+  std::uint32_t compute, channel, copy, doorbell; // classes
+  std::uint32_t sm_version;                       // what the GPU reports
+  const char *target;                             // what NVRTC compiles for
+  const nvidia_abi::qmd::Format *descriptor;
+  DriverParameters parameters;
+  bool verified;                                  // nerve.hardware passed on it
+};
+
 // Free ranges of an address interval: first fit, merged again on return.
 class Ranges {
 public:
@@ -52,7 +76,7 @@ struct Device {
 
   const int ordinal;
   std::string name, driver;
-  std::string target; // what NVRTC compiles for, such as "sm_120"
+  const Generation *generation = nullptr;
   std::mutex mutex;
   std::uint32_t sass_version = 0;
   std::uint32_t stack_bytes = 0; // per thread, what the stack memory is sized for
@@ -88,6 +112,7 @@ private:
   };
   int ctl = -1, uvm = -1, uvm_mm = -1, dev = -1, registers_fd = -1;
   unsigned minor = 0;
+  int branch = 0; // the driver's
   std::uint32_t root = 0, device = 0, subdevice = 0, vaspace = 0, group = 0, share = 0;
   std::uint32_t next_pinned_handle = 0x1000;
   std::uint8_t uuid[16] = {};
@@ -112,6 +137,7 @@ private:
   Memory allocate_pinned(std::uint64_t bytes);
   void map_host(Memory &, std::uint32_t flags, bool system);
   void map_gpu(Memory &);
+  void unmap_gpu(std::uint64_t address, std::uint64_t bytes) noexcept;
   void open_channel(Channel &, std::uint32_t engine_class);
   void submit(Channel &, std::uint64_t address, std::uint32_t words);
   void wait(unsigned slot, const std::string &what);
@@ -123,6 +149,10 @@ private:
 struct Unavailable : std::runtime_error {
   using std::runtime_error::runtime_error;
 };
+
+// The generation of a GPU named `gpu` that lists `classes` and reports
+// `sm_version`. Throws Unavailable when Nerve was not verified on it.
+const Generation &generation_of(const std::string &gpu, std::span<const std::uint32_t> classes, std::uint32_t sm_version);
 }
 
 struct NerveDeviceBuffer::Impl {
