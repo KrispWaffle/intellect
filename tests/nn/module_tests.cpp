@@ -1,5 +1,6 @@
 #include "intellect.hpp"
 #include "support/check.hpp"
+#include "support/poison.hpp"
 #include "support/reference.hpp"
 #include <bit>
 #include <cfloat>
@@ -627,7 +628,8 @@ void dropout_values() {
   check(half.forward(x) == x, "Dropout in evaluation mode returns its input");
   check(nn::Dropout(0.0f).forward(x) == x && nn::dropout(x, 0.0f) == x && nn::dropout(x, 0.5f, false) == x,
         "p = 0 or no training returns the input");
-  const auto zeroed = Kernel::compile(nn::dropout(tensor({5}, {2, -3, -0.0f, inf, nan}), 1.0f), options).run();
+  const auto zeroed =
+      run_poisoned(Kernel::compile(nn::dropout(tensor({5}, {2, -3, -0.0f, inf, nan}), 1.0f), options), "p = 1");
   same_bits(std::vector<float>(zeroed.begin(), zeroed.begin() + 3), std::vector<float>{0.0f, -0.0f, -0.0f},
             "p = 1 multiplies by 0, keeping the sign");
   check(std::isnan(zeroed[3]) && std::isnan(zeroed[4]), "p = 1 gives NaN for infinities and NaN, as x * 0 does");
@@ -780,7 +782,7 @@ void linear_values() {
             std::vector<float>{2}, "Linear without bias");
 }
 
-std::vector<float> run(const TensorPtr &e) { return Kernel::compile(e, options).run(); }
+std::vector<float> run(const TensorPtr &e) { return run_poisoned(Kernel::compile(e, options), "module kernel"); }
 
 void conv2d_values() {
   nn::manual_seed(3);

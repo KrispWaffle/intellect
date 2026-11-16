@@ -1,4 +1,5 @@
 #include "intellect.hpp"
+#include "support/poison.hpp"
 #include <algorithm>
 #include <bit>
 #include <climits>
@@ -62,7 +63,7 @@ std::string show(const std::vector<float> &values) {
 std::vector<float> run(const TensorPtr &e, Backend backend = Backend::C) {
   CompileOptions o = base_options;
   o.backend = backend;
-  return Kernel::compile(e, o).run();
+  return run_poisoned(Kernel::compile(e, o), "nn kernel");
 }
 
 void expect(const std::string &name, Backend backend, const TensorPtr &e,
