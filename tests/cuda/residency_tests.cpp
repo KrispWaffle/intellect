@@ -5,7 +5,7 @@
 #include "support/numeric_cases.hpp"
 #include "support/schedule_cases.hpp"
 #include "support/strict_sums.hpp"
-#include "backends/cuda/driver_compat.hpp"
+#include "support/cuda_contexts.hpp"
 #include "compiler/kernel_internal.hpp"
 #include "frontend/resident_training.hpp"
 #include <bit>
@@ -58,14 +58,14 @@ static void batched_host_launches() {
   ScopedDriverProbe probe;
   auto generated = chain();
   auto kernel = CudaJitKernel::compile(generated);
-  auto expected = kernel.run();
-  std::vector<float> output(expected.size());
-  std::vector<float> input(148, 1.0f);
+  equal_bits(kernel.run(),std::vector<float>(4,37.0f),"chain sums its rows");
+  std::vector<float> input(148, 1.0f), output(4), expected;
   for (const auto &b : generated.bindings)
     if (b.role == BufferRole::Input) kernel.bind_input(b.argument_index, std::span<const float>(input));
   for (size_t repetitions : {size_t(1), size_t(3)}) {
-    input[0] = input[0] == 2.0f ? 0.0f : 2.0f;
-    input[1] = 2.0f - input[0];
+    input[0] = static_cast<float>(repetitions) + 1.0f;
+    expected.assign(4, 0.0f);
+    for (size_t i = 0; i < input.size(); ++i) expected[i / 37] += input[i];
     std::fill(output.begin(), output.end(), std::numeric_limits<float>::quiet_NaN());
     auto before = probe.counters();
     kernel.run_batched_into(output,repetitions);
@@ -107,35 +107,6 @@ static void batched_host_launches() {
     check(probe.counters().calls == before_invalid.calls,"unsupported batch does not call the driver");
   }
 }
-static void driver(CUresult result, const char *api) {
-  if (result == CUDA_SUCCESS) return;
-  const char *name = nullptr; cuGetErrorName(result,&name);
-  throw std::runtime_error(std::string(api) + ": " + (name ? name : "CUDA error"));
-}
-static CUcontext current_context() {
-  CUcontext c = nullptr; driver(cuCtxGetCurrent(&c),"cuCtxGetCurrent"); return c;
-}
-struct CallerContexts {
-  CUcontext previous = nullptr, a = nullptr, b = nullptr;
-  CallerContexts() {
-    previous = current_context();
-    CUdevice device; driver(cuDeviceGet(&device,0),"cuDeviceGet");
-    try {
-      driver(cuda_detail::create_context(&a,0,device),"cuCtxCreate A");
-      driver(cuda_detail::create_context(&b,0,device),"cuCtxCreate B");
-    } catch (...) { if (b) cuCtxDestroy(b); if (a) cuCtxDestroy(a); throw; }
-  }
-  ~CallerContexts() noexcept { if (b) cuCtxDestroy(b); if (a) cuCtxDestroy(a); }
-  void preserved(const std::string &what) const {
-    check(current_context() == b,what + " current B");
-    CUcontext p = nullptr; driver(cuCtxPopCurrent(&p),"cuCtxPopCurrent B");
-    check(p == b && current_context() == a,what + " A below B");
-    driver(cuCtxPopCurrent(&p),"cuCtxPopCurrent A");
-    check(p == a && current_context() == previous,what + " entire caller stack");
-    driver(cuCtxPushCurrent(a),"cuCtxPushCurrent A");
-    driver(cuCtxPushCurrent(b),"cuCtxPushCurrent B");
-  }
-};
 static void buffers() {
   ScopedDriverProbe probe;
   rejects<std::logic_error>([&] { ScopedDriverProbe nested; },"nested driver probe");
@@ -759,6 +730,7 @@ int main(int argc, char **argv) {
     }
     auto available = CudaJitKernel::availability();
     if (!available.available) { std::cout << available.reason << '\n'; return required ? 1 : 77; }
+    poison_device_memory(true);
     buffers(); descriptors(); unread_and_empty(); provenance_and_unread(); host_observation(); chaining_and_lifetime(); contexts();
     batched_host_launches();
     one_output_residency();

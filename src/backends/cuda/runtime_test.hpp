@@ -14,7 +14,13 @@ enum class DriverCall {
 };
 enum class FaultPoint { Allocation, Launch, ExecutionSync, Free, Unload, ProgramDownload };
 enum class RetainedRelease { Succeed, Recoverable, Fatal };
-void poison_allocations(bool) noexcept;
+void poison_device_memory(bool) noexcept;
+struct PoisonedDeviceMemory {
+  PoisonedDeviceMemory() noexcept { poison_device_memory(true); }
+  ~PoisonedDeviceMemory() { poison_device_memory(false); }
+  PoisonedDeviceMemory(const PoisonedDeviceMemory &) = delete;
+  PoisonedDeviceMemory &operator=(const PoisonedDeviceMemory &) = delete;
+};
 struct DriverCounters {
   std::array<uint64_t, static_cast<size_t>(DriverCall::Count)> calls{};
   uint64_t htod_bytes = 0, dtoh_bytes = 0, injected_failures = 0;

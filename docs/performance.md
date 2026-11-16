@@ -3527,7 +3527,9 @@ separate from the existing CUDA/CPU benchmark manifest schema and validator:
   poison uploads prevent stale data from passing. After it, every stage output
   downloads and is checked. `check_prepare_ms`, `check_download_ms` and `compare_ms`
   report those costs separately. Host outputs are also poisoned and checked, but
-  their ordinary downloads are already in public-call time. These check transfers
+  their ordinary downloads are already in public-call time. The host path's reused
+  device outputs keep the previous result, so one more untimed host call starts
+  from poisoned device memory and must write every output. These check transfers
   are benchmark overhead, not transfers performed by `run_device`.
 - `scratch.csv` reports per-kernel allocation plans for each combination;
   `lifetimes.csv` records the producer/last-read evidence for logical scratch.

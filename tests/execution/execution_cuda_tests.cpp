@@ -6,7 +6,7 @@
 #include "support/check.hpp"
 #include "support/equal_bits.hpp"
 #include "support/schedule_cases.hpp"
-#include "backends/cuda/driver_compat.hpp"
+#include "support/cuda_contexts.hpp"
 #include <algorithm>
 #include <bit>
 #include <chrono>
@@ -38,37 +38,6 @@ static void same_generated(const GeneratedKernel &a, const GeneratedKernel &b, c
           what + " launch " + std::to_string(i));
   }
 }
-static void driver(CUresult result, const char *api) {
-  if (result == CUDA_SUCCESS) return;
-  const char *name = nullptr; cuGetErrorName(result, &name);
-  throw std::runtime_error(std::string(api) + ": " + (name ? name : "CUDA error"));
-}
-static CUcontext current_context() {
-  CUcontext c = nullptr; driver(cuCtxGetCurrent(&c), "cuCtxGetCurrent"); return c;
-}
-struct CallerContexts {
-  CUcontext previous = nullptr, a = nullptr, b = nullptr;
-  CallerContexts() {
-    previous = current_context();
-    CUdevice device; driver(cuDeviceGet(&device, 0), "cuDeviceGet");
-    try {
-      driver(cuda_detail::create_context(&a, 0, device), "cuCtxCreate A");
-      driver(cuda_detail::create_context(&b, 0, device), "cuCtxCreate B");
-    } catch (...) { if (b) cuCtxDestroy(b); if (a) cuCtxDestroy(a); throw; }
-  }
-  ~CallerContexts() noexcept { if (b) cuCtxDestroy(b); if (a) cuCtxDestroy(a); }
-  void preserved(const std::string &what) const {
-    check(current_context() == b, what + " current B");
-    CUcontext p = nullptr; driver(cuCtxPopCurrent(&p), "cuCtxPopCurrent B");
-    check(p == b && current_context() == a, what + " A below B");
-    driver(cuCtxPopCurrent(&p), "cuCtxPopCurrent A");
-    check(p == a && current_context() == previous, what + " entire caller stack");
-    driver(cuCtxPushCurrent(a), "cuCtxPushCurrent A");
-    driver(cuCtxPushCurrent(b), "cuCtxPushCurrent B");
-  }
-  CallerContexts(const CallerContexts &) = delete;
-  CallerContexts &operator=(const CallerContexts &) = delete;
-};
 static uint64_t calls(const DriverCounters &c, DriverCall which) { return c.calls[static_cast<size_t>(which)]; }
 static uint64_t delta(const DriverCounters &a, const DriverCounters &b, DriverCall which) {
   return calls(b, which) - calls(a, which);
@@ -839,6 +808,7 @@ int main(int argc, char **argv) {
     }
     auto available = CudaJitKernel::availability();
     if (!available.available) { std::cout << available.reason << '\n'; return required ? 1 : 77; }
+    cuda_detail::test::poison_device_memory(true);
     descriptors();
     invalid();
     for (bool reuse : {false, true}) {

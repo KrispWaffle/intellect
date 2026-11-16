@@ -282,5 +282,7 @@ bool reassociates(const StagePlan &stage);
 // most 2 n u of the sum apart (u = 2^-24) while no partial sum overflows; an
 // attention also rescales its sums, so the bound does not cover it.
 std::uint64_t reordered_terms(const KernelPlan &plan, size_t stage);
+// 2 n u for the plan's longest reordered sum of n terms, 0 when none reorders.
+double reordered_sum_bound(const KernelPlan &plan);
 
 #endif

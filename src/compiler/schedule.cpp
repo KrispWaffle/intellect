@@ -1954,6 +1954,13 @@ std::uint64_t reordered_terms(const KernelPlan &plan, size_t index) {
   return sums ? static_cast<std::uint64_t>(rows->columns) : 0;
 }
 
+double reordered_sum_bound(const KernelPlan &plan) {
+  std::uint64_t terms = 0;
+  for (size_t i = 0; i < plan.stages.size(); ++i)
+    terms = std::max(terms, reordered_terms(plan, i));
+  return 2.0 * double(terms) * 0x1p-24;
+}
+
 std::vector<std::optional<RowGroup>> row_groups(const KernelPlan &plan) {
   std::unordered_set<const IOp *> materialized;
   for (const auto &stage : plan.stages)

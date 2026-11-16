@@ -427,7 +427,7 @@ int main(int argc, char **argv) {
     for (int i = 1; i < argc; ++i) {
       const std::string arg = argv[i];
       if (arg == "--require") required = true;
-      else if (arg != "--hardware") throw std::runtime_error("unknown argument: " + arg);
+      else throw std::runtime_error("unknown argument: " + arg);
     }
     const auto available = CudaJitKernel::availability();
     if (!available.available) {

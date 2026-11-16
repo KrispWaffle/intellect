@@ -95,12 +95,16 @@ RetainedRelease release_fault(FaultPoint, uint64_t) noexcept;
 void record_module_unload() noexcept;
 }
 
+std::vector<std::string> nvrtc_options(int compute_target);
+
 #if INTELLECT_ENABLE_CUDA
+int nvrtc_compute_target(int capability);
 void check(CUresult, const char *, ContextState * = nullptr);
 void cleanup_result(CUresult, ContextState &) noexcept;
 CUresult unload_module(CUmodule, ContextState &) noexcept;
 void retain_module(ContextState &, CUmodule) noexcept;
 CUresult stream_sync(CUstream);
+void poison_output_if_testing(ContextState &, CUdeviceptr, size_t, CUstream);
 void execution_sync(ContextOperation &, CUevent);
 #endif
 }

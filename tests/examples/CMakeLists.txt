@@ -129,20 +129,25 @@ intellect_add_test(example.cuda_residency_bench_cli TIMEOUT 60 LABELS examples c
     WORKING_DIRECTORY "${example_dir}"
     COMMAND example_cuda_residency_bench --self-test --smoke)
 
-intellect_add_cuda_test(example.cuda intellect
-    ARGS --cache-dir "${example_cache}" "${examples}/basics/cuda.cpp"
-    TIMEOUT 90 LABELS examples cuda WORKING_DIRECTORY "${example_dir}")
-intellect_add_cuda_test(example.cuda_matmul_bench example_cuda_matmul_bench ARGS --size 16 --reports 1
-    TIMEOUT 90 LABELS examples cuda WORKING_DIRECTORY "${example_dir}")
-intellect_add_cuda_test(example.schedule intellect
-    ARGS --cache-dir "${example_cache}" "${examples}/basics/schedule.cpp"
-    TIMEOUT 60 LABELS examples cuda schedule WORKING_DIRECTORY "${example_dir}" EXPECT_OUTPUT "Both schedules passed")
-intellect_add_cuda_test(example.cuda_residency_bench example_cuda_residency_bench
-    ARGS --smoke --warmups 0 --samples 1 TIMEOUT 180 LABELS examples cuda WORKING_DIRECTORY "${example_dir}")
-intellect_add_cuda_test(example.cuda_tuning intellect
-    ARGS --cache-dir "${example_cache}" "${examples}/basics/cuda_tuning.cpp"
-    GPU_EXCLUSIVE TIMEOUT 180 LABELS examples cuda WORKING_DIRECTORY "${example_dir}")
 if(INTELLECT_ENABLE_CUDA)
+    intellect_add_cuda_test(example.cuda intellect
+        ARGS --cache-dir "${example_cache}" "${examples}/basics/cuda.cpp"
+        TIMEOUT 90 LABELS examples cuda WORKING_DIRECTORY "${example_dir}"
+        PROPERTIES FIXTURES_REQUIRED cuda_driver)
+    intellect_add_cuda_test(example.cuda_matmul_bench example_cuda_matmul_bench ARGS --size 16 --reports 1
+        TIMEOUT 90 LABELS examples cuda WORKING_DIRECTORY "${example_dir}"
+        PROPERTIES FIXTURES_REQUIRED cuda_driver)
+    intellect_add_cuda_test(example.schedule intellect
+        ARGS --cache-dir "${example_cache}" "${examples}/basics/schedule.cpp"
+        TIMEOUT 60 LABELS examples cuda schedule WORKING_DIRECTORY "${example_dir}"
+        EXPECT_OUTPUT "Both schedules passed" PROPERTIES FIXTURES_REQUIRED cuda_driver)
+    intellect_add_cuda_test(example.cuda_residency_bench example_cuda_residency_bench
+        ARGS --smoke --warmups 0 --samples 1 TIMEOUT 180 LABELS examples cuda WORKING_DIRECTORY "${example_dir}"
+        PROPERTIES FIXTURES_REQUIRED cuda_driver)
+    intellect_add_cuda_test(example.cuda_tuning intellect
+        ARGS --cache-dir "${example_cache}" "${examples}/basics/cuda_tuning.cpp"
+        GPU_EXCLUSIVE TIMEOUT 180 LABELS examples cuda WORKING_DIRECTORY "${example_dir}"
+        PROPERTIES FIXTURES_REQUIRED cuda_driver)
     intellect_add_cuda_test(example.execution.cuda intellect
         ARGS --cache-dir "${example_cache}" "${examples}/basics/execution.cpp" --cuda --device 0
         TIMEOUT 180 LABELS examples execution cuda WORKING_DIRECTORY "${example_dir}"

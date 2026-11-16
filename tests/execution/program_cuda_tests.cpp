@@ -668,6 +668,7 @@ int main(int argc, char **argv) {
     if (!availability.available) {
       std::cerr << availability.reason << '\n'; return required ? 1 : 77;
     }
+    cuda_detail::test::poison_device_memory(true);
     resident(false); resident(true);
     recovery(false); recovery(true);
     batched_uploads(false); batched_uploads(true);

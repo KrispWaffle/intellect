@@ -5,7 +5,7 @@
 #include "backends/cuda/jit.hpp"
 #include "support/schedule_cases.hpp"
 #include "support/strict_sums.hpp"
-#include "backends/cuda/driver_compat.hpp"
+#include "support/cuda_contexts.hpp"
 #include "backends/cuda/runtime_test.hpp"
 #include "compiler/kernel_internal.hpp"
 #include <algorithm>
@@ -70,14 +70,14 @@ public:
         for (const auto &schedule : CudaDivisionCases::schedules()) {
           auto generated = CudaDivisionCases::mean(columns, schedule, optimize);
           exact(CudaJitKernel::compile(std::move(generated), shared_options(true)).run(), expected,
-                "mean " + std::to_string(columns) + " " + schedule_name(schedule.kind));
+                "mean " + std::to_string(columns) + " " + schedule_text(schedule));
         }
         auto fused_reference = CudaDivisionCases::mean(columns, {}, optimize, true, true);
         auto fused_expected = CudaJitKernel::compile(std::move(fused_reference), shared_options(true)).run();
         for (const auto &schedule : {StageSchedule{}, tree_reduction_schedule(64)}) {
           auto fused = CudaDivisionCases::mean(columns, schedule, optimize, true);
           exact(CudaJitKernel::compile(std::move(fused), shared_options(true)).run(), fused_expected,
-                "fused mean " + std::to_string(columns) + " " + schedule_name(schedule.kind));
+                "fused mean " + std::to_string(columns) + " " + schedule_text(schedule));
         }
       }
     }
@@ -85,49 +85,16 @@ public:
 };
 
 static void matches(const std::vector<float> &got, const std::vector<float> &want, float tolerance,
-                    const std::string &name) {
+                    const std::string &name, double reorder = 0) {
   check(got.size() == want.size(), name + " size");
+  double scale = 0;
+  for (float value : want) if (std::isfinite(value)) scale = std::max(scale, std::fabs(double(value)));
   for (size_t i = 0; i < got.size(); ++i)
-    check(host_matches(got[i], want[i], tolerance), name + " element " + std::to_string(i));
+    check(host_matches(got[i], want[i], tolerance) ||
+              (std::isfinite(got[i]) && std::isfinite(want[i]) &&
+               std::fabs(double(got[i]) - want[i]) <= reorder * scale),
+          name + " element " + std::to_string(i));
 }
-static void driver(CUresult result, const char *api) {
-  if(result==CUDA_SUCCESS) return;
-  const char *name=nullptr; cuGetErrorName(result,&name);
-  throw std::runtime_error(std::string(api)+": "+(name?name:"CUDA error"));
-}
-static CUcontext current_context() {
-  CUcontext context=nullptr; driver(cuCtxGetCurrent(&context),"cuCtxGetCurrent");
-  return context;
-}
-struct CallerContexts {
-  CUcontext previous=nullptr, a=nullptr, b=nullptr;
-  CallerContexts() {
-    previous=current_context();
-    CUdevice device; driver(cuDeviceGet(&device,0),"cuDeviceGet");
-    try {
-      driver(cuda_detail::create_context(&a,0,device),"cuCtxCreate A");
-      driver(cuda_detail::create_context(&b,0,device),"cuCtxCreate B");
-    } catch(...) {
-      if(b) cuCtxDestroy(b);
-      if(a) cuCtxDestroy(a);
-      throw;
-    }
-  }
-  ~CallerContexts() noexcept { if(b) cuCtxDestroy(b); if(a) cuCtxDestroy(a); }
-  void preserved(const std::string &what) const {
-    check(current_context()==b,what+" current B");
-    CUcontext popped=nullptr; driver(cuCtxPopCurrent(&popped),"cuCtxPopCurrent B");
-    check(popped==b,what+" pops B");
-    check(current_context()==a,what+" preserves caller stack A below B");
-    driver(cuCtxPopCurrent(&popped),"cuCtxPopCurrent A");
-    check(popped==a,what+" pops A");
-    check(current_context()==previous,what+" preserves stack below A");
-    driver(cuCtxPushCurrent(a),"cuCtxPushCurrent A");
-    driver(cuCtxPushCurrent(b),"cuCtxPushCurrent B");
-  }
-  CallerContexts(const CallerContexts &)=delete;
-  CallerContexts &operator=(const CallerContexts &)=delete;
-};
 template<class F> static void fails_with(F f, const std::string &api) {
   try { f(); } catch(const std::exception &e) {
     check(std::string(e.what()).find(api)!=std::string::npos,"expected "+api+": "+e.what());
@@ -1778,7 +1745,7 @@ int main(int argc,char **argv) {
     } cleanup;
     auto available=CudaJitKernel::availability();
     if(!available.available) {std::cout<<available.reason<<'\n'; return required?1:77;}
-    cuda_detail::test::poison_allocations(true);
+    cuda_detail::test::poison_device_memory(true);
     if (!schedule_only) for(bool reuse:{false,true}) contexts(reuse);
     if (!schedule_only) std::cout<<"CUDA context stacks: 2 reuse modes, "<<checks<<" checks passed\n";
     ConstantDivisionHardwareTests::run();
@@ -1794,18 +1761,12 @@ int main(int argc,char **argv) {
         GenerateOptions go{genType::CUDA}; go.optimize=optimize; go.schedule=mode; go.kernel_name="test_"+c.name;
         auto options=shared_options(reuse);
         auto generated=generate(c.build(inputs),go);
-        const bool reorders=std::any_of(generated.plan.stages.begin(),generated.plan.stages.end(),reassociates);
-        auto k=CudaJitKernel::compile(generated,options);
-        auto expected=c.ref(c.inputs);
-        if(!reorders) {
-          matches(k.run(),expected.values,c.tolerance(),c.name);
-          matches(k.run(),expected.values,c.tolerance(),c.name+" repeat");
-        } else {
+        if(std::any_of(generated.plan.stages.begin(),generated.plan.stages.end(),reassociates))
           reordered.insert(c.name);
-          matches(CudaJitKernel::compile(strict_sums(generated),options).run(),expected.values,c.tolerance(),
-                  c.name+" strict sums");
-          equal_bits(k.run(),k.run(),c.name+" repeat");
-        }
+        auto k=CudaJitKernel::compile(generated,options);
+        const auto first=k.run();
+        matches(first,c.ref(c.inputs).values,c.tolerance(),c.name,reordered_sum_bound(generated.plan));
+        equal_bits(k.run(),first,c.name+" repeat");
         ++runs;
       }
       if (!schedule_only) {
@@ -1849,25 +1810,19 @@ int main(int argc,char **argv) {
         auto inputs = host_inputs(c.numeric);
         GenerateOptions go{genType::CUDA}; go.schedule = ScheduleMode::Default;
         auto generated = generate(c.numeric.build(inputs), go);
-        bool reorders = false;
         for (const auto &stage : generated.plan.stages) {
           if (!groups_steps(stage.schedule)) continue;
           auto kind = stage.compute->reduction.kind;
           const bool exact = kind == ReduceKind::Min || kind == ReduceKind::Max;
           check(reassociates(stage) == !exact, c.numeric.name + " only a sum's tree reorders");
           ++(exact ? exact_trees : sum_trees);
-          reorders = reorders || !exact;
         }
         auto options = shared_options(reuse);
         const auto expected = c.numeric.ref(c.numeric.inputs).values;
         auto kernel = CudaJitKernel::compile(generated, options);
         const auto first = kernel.run();
         equal_bits(kernel.run(), first, c.numeric.name + " Default repeat");
-        if (reorders)
-          equal_bits(CudaJitKernel::compile(strict_sums(generated), options).run(), expected,
-                     c.numeric.name + " Default with strict sums");
-        else
-          equal_bits(first, expected, c.numeric.name + " Default automatic");
+        matches(first, expected, 0, c.numeric.name + " Default", reordered_sum_bound(generated.plan));
         ++runs;
       }
       check(exact_trees == 12, "Default selects exact trees on 12 min/max stages of the strict cases");

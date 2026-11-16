@@ -1,5 +1,6 @@
 #include "intellect.hpp"
 #include "backends/cuda/render.hpp"
+#include "backends/cuda/runtime_test.hpp"
 #include "support/numeric_cases.hpp"
 #include "aa_diagnostics.hpp"
 #include <algorithm>
@@ -617,11 +618,8 @@ Variant variant(const NumericCase &c, const std::string &policy, bool optimize,
   const std::string name = c.name + "/" + policy;
   launched_stages(v, name);
   for (const auto &s : v.g.plan.stages) v.fused += fused(s);
-  std::uint64_t terms = 0;
-  for (size_t i = 0; i < v.g.plan.stages.size(); ++i)
-    terms = std::max(terms, reordered_terms(v.g.plan, i));
-  v.reorder = 2.0 * double(terms) * 0x1p-24;
-  if (policy == "baseline" && (v.tiled || v.fused || v.rows || terms))
+  v.reorder = reordered_sum_bound(v.g.plan);
+  if (policy == "baseline" && (v.tiled || v.fused || v.rows || v.reorder))
     throw std::runtime_error(name + ": baseline selected a tile, fusion, row or reordering schedule");
   if (policy == "tile16" && v.tiled != v.forced)
     throw std::runtime_error(name + ": a forced tile was not launched");
@@ -900,6 +898,10 @@ void measure(const Workload &c, const std::vector<Variant> &variants, const Host
       if (diagnostics && i + 1 == size_t(o.samples)) ends[k] = AaDiagnostics::stamp();
     }
   }
+  {
+    cuda_detail::test::PoisonedDeviceMemory poison;
+    for (size_t k = 0; k < count; ++k) call(k, "poisoned");
+  }
   for (size_t k = 0; k < count; ++k) {
     const auto &v = variants[k];
     if (diagnostics) diagnostics->case_span(c.numeric.name, v.policy, mode, position, starts[k], ends[k]);
@@ -967,6 +969,10 @@ public:
             << ",passed\n";
       }
     }
+    {
+      cuda_detail::test::PoisonedDeviceMemory poison;
+      for (size_t k = 0; k < count; ++k) call(k);
+    }
     for (size_t k = 0; k < count; ++k)
       diagnostics.case_span(c.numeric.name, variants[k].policy, "reuse", "after_late", starts[k], ends[k]);
   }
@@ -983,6 +989,7 @@ size_t verify_corpus(const Options &o, std::ostream *report) {
         forced[p] += v.forced;
         for (bool reuse : modes(o)) {
           auto kernel = CudaJitKernel::compile(v.g, BenchmarkOptions::jit(o, reuse));
+          cuda_detail::test::PoisonedDeviceMemory poison;
           for (int i = 0; i < 2; ++i)
             check(kernel.run(), expected.values, "corpus/" + c.name + "/" + policy, c.tolerance(), v.reorder);
           if (report)
@@ -1046,7 +1053,8 @@ int main(int argc, char **argv) {
                      "--inject-failure makes one self-test expectation wrong to prove failures exit 1.\n"
                      "Graph optimization stays on for timed rows; corpus checks both settings for every schedule.\n"
                      "Bounds: warmups 0..100, samples 1..1000, seed 0..4294967295.\n"
-                     "One checked first call precedes warmups; every result is checked outside timing.\n"
+                     "One checked first call precedes warmups; every result is checked outside timing,\n"
+                     "and one more checked call per schedule and mode starts from poisoned device memory.\n"
                      "CSV medians in ms; compilation and first-call costs are separate.\n"
                      "Artifacts: config.json, generated .cu sources, summary.csv, samples.csv, optional corpus.csv.\n"
                      "Corpus verification is untimed and separate from performance rows.\n"

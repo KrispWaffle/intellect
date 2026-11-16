@@ -1,5 +1,6 @@
 #include "intellect.hpp"
 #include "backends/cuda/render.hpp"
+#include "backends/cuda/runtime_test.hpp"
 #include "support/numeric_cases.hpp"
 #include <algorithm>
 #include <bit>
@@ -438,6 +439,10 @@ void measure(const Workload &work, const std::string &policy, const std::vector<
           timing_csv(raw, s);
           raw << '\n';
         }
+      {
+        cuda_detail::test::PoisonedDeviceMemory poison;
+        checked_call(false);
+      }
       for (bool resident : {false, true}) {
         std::ostringstream row;
         row << std::fixed << std::setprecision(9) << work.numeric.name << ',' << policy << ','
