@@ -931,6 +931,13 @@ void validate_schedule(const StagePlan &stage, genType backend) {
       throw std::invalid_argument("CUDA row stage evaluates its reductions without a compute");
     return;
   }
+  if (s.kind == ScheduleKind::WgslAttention) {
+    if (backend != genType::WGSL)
+      throw std::invalid_argument("WGSL attention needs the WGSL backend");
+    if (s.reduction_chunk || stage.compute)
+      throw std::invalid_argument("WGSL attention evaluates its matmuls without a compute or chunk");
+    return;
+  }
   if (s.reduction_chunk)
     throw std::invalid_argument("schedule must have a zero chunk field");
   if (s.kind != ScheduleKind::Scalar)
@@ -1112,12 +1119,114 @@ bool reads_in_place(const IOpPtr &node, const std::unordered_set<const IOp *> &m
   return view && (view->source->op == Op::ARRAY || materialized.count(view->source.get()));
 }
 
+bool last_axis_reduce(const IOp &node, ReduceKind kind) {
+  return node.op == Op::REDUCE && node.reduction.kind == kind && node.reduction.keepdims &&
+         node.reduction.axes == std::vector<int>{static_cast<int>(node.shape.size()) - 1};
+}
+
+// The attention value computes, when value and its region have Attention's
+// pattern, shapes and limits, only the region reads its nodes (consumers
+// counts each node's distinct readers, roots included), and v can be read in
+// place once its stage stores it. Says nothing about what a plan stores; see
+// fused.
+std::optional<Attention> attention(const IOpPtr &value,
+                                   const std::unordered_map<const IOp *, size_t> &consumers) {
+  auto readers = [&](const IOpPtr &node) {
+    const auto it = consumers.find(node.get());
+    return it == consumers.end() ? size_t(0) : it->second;
+  };
+  if (value->op != Op::MATMUL || value->src[0]->op != Op::DIV || readers(value->src[0]) != 1)
+    return std::nullopt;
+  const IOpPtr &e = value->src[0]->src[0], &sum = value->src[0]->src[1];
+  if (e->op != Op::EXP || readers(e) != 2 || !last_axis_reduce(*sum, ReduceKind::Sum) ||
+      sum->src[0] != e || readers(sum) != 1 || e->src[0]->op != Op::SUB || readers(e->src[0]) != 1)
+    return std::nullopt;
+  const IOpPtr &scores = e->src[0]->src[0], &max = e->src[0]->src[1];
+  if (!last_axis_reduce(*max, ReduceKind::Max) || max->src[0] != scores || readers(max) != 1 ||
+      readers(scores) != 2)
+    return std::nullopt;
+  Attention a{value, scores, max, sum};
+  if (scores->op == Op::MUL) {
+    const int side = scores->src[0]->op == Op::MATMUL ? 0 : 1;
+    const IOp &other = *scores->src[1 - side];
+    const IOp *constant = other.op == Op::CONST ? &other
+                          : broadcast_constant(other) ? other.src[0].get()
+                                                      : nullptr;
+    if (!constant || readers(scores->src[side]) != 1)
+      return std::nullopt;
+    a.product = scores->src[side];
+    a.scale = std::get<float>(constant->arg);
+  }
+  if (a.product->op != Op::MATMUL)
+    return std::nullopt;
+  const auto &shape = a.product->shape;
+  const std::vector<int> rows(shape.begin(), shape.end() - 1);
+  if (a.q()->shape.size() < 2 || a.k()->shape.size() < 2 || a.v()->shape.size() < 2 ||
+      scores->shape != shape || value->src[0]->shape != shape ||
+      std::vector<int>(value->shape.begin(), value->shape.end() - 1) != rows)
+    return std::nullopt;
+  const auto count = element_count(shape);
+  if (a.head() < 1 || a.head() > wgsl_attention_max_head || a.value_head() < 1 ||
+      a.value_head() > wgsl_attention_max_head || a.queries() < wgsl_attention_rows ||
+      a.keys() < 1 || count < 1 || count > std::numeric_limits<int>::max())
+    return std::nullopt;
+  const auto view = strided_view(a.v());
+  if (!view || (view->source->op != Op::ARRAY && !needs_stage(*view->source)))
+    return std::nullopt;
+  return a;
+}
+
+// Every node of a's region: value first, then the softmax's nodes, the
+// scores and product.
+std::vector<const IOp *> attention_region(const Attention &a) {
+  const IOp *probs = a.value->src[0].get(), *e = probs->src[0].get(), *shifted = e->src[0].get();
+  return {a.value.get(), probs, e, a.sum.get(), shifted, a.max.get(), shifted->src[0].get(),
+          a.product.get()};
+}
+
+// Whether a plan that stores `materialized` keeps a in one stage: it stores
+// value and nothing else of the region, and reads q, k and v in place.
+bool fused(const Attention &a, const std::unordered_set<const IOp *> &materialized) {
+  const auto region = attention_region(a);
+  return materialized.count(a.value.get()) &&
+         std::none_of(region.begin() + 1, region.end(),
+                      [&](const IOp *node) { return materialized.count(node) != 0; }) &&
+         reads_in_place(a.q(), materialized) && reads_in_place(a.k(), materialized) &&
+         reads_in_place(a.v(), materialized);
+}
+
+// Widens partition()'s arguments so each attention is one stage, its value's.
+// As an epilogue of product, value's stage takes every node from product to
+// value. q and k join it through product, and v through value, when they are
+// views; product stores a q or k that is no view, as a matmul stores its
+// operands. No other fusion may reach into a region.
+void join_attentions(const std::vector<Attention> &attentions, const GraphInfo &graph,
+                     Fusions &epilogues, Prologues &prologues, Views &views) {
+  std::unordered_set<const IOp *> region;
+  for (const auto &a : attentions)
+    for (const IOp *node : attention_region(a))
+      region.insert(node);
+  std::erase_if(epilogues, [&](const auto &fusion) {
+    return region.count(fusion.first) || region.count(fusion.second.get());
+  });
+  std::erase_if(prologues, [&](const IOp *reduce) { return region.count(reduce) != 0; });
+  for (const auto &a : attentions) {
+    epilogues[a.value.get()] = a.product;
+    for (const IOpPtr &operand : {a.q(), a.k()})
+      if (view_operand(operand, graph))
+        views[operand.get()] = a.product;
+    if (view_operand(a.v(), graph))
+      views[a.v().get()] = a.value;
+  }
+}
+
 struct Partition {
   std::vector<IOpPtr> stages;
   Fusions epilogues;
   Prologues prologues;
   Views views;
   std::unordered_map<const IOp *, RowGroup> row_groups;
+  std::unordered_set<const IOp *> attentions; // values of fused attentions
 };
 
 Partition select_partition(std::span<const IOpPtr> roots, const GraphInfo &graph,
@@ -1127,7 +1236,12 @@ Partition select_partition(std::span<const IOpPtr> roots, const GraphInfo &graph
   auto reread = reread_pads(graph);
   if (backend == genType::WGSL)
     reread.merge(reread_values(graph));
-  Partition result{partition(roots, graph.order, {}, {}, views), {}, {}, views, {}};
+  Partition result{partition(roots, graph.order, {}, {}, views), {}, {}, views, {}, {}};
+  std::vector<Attention> attentions;
+  if (backend == genType::WGSL && sum_order(mode, backend) == SumOrder::Reordered)
+    for (const auto &node : graph.order)
+      if (auto a = attention(node, graph.consumers))
+        attentions.push_back(std::move(*a));
   RowReductions row_reductions;
   if (observer)
     observer(result.stages);
@@ -1153,11 +1267,13 @@ Partition select_partition(std::span<const IOpPtr> roots, const GraphInfo &graph
     });
     std::erase_if(result.prologues,
                   [&](const IOp *reduce) { return row_reductions.count(reduce) != 0; });
+    result.views = views;
+    join_attentions(attentions, graph, result.epilogues, result.prologues, result.views);
     result.stages = partition(roots, graph.order, result.epilogues, result.prologues,
-                              views, row_reductions, reread);
+                              result.views, row_reductions, reread);
     if (backend == genType::WGSL) {
       auto repartition = [&](const std::unordered_set<const IOp *> &stored) {
-        return partition(roots, graph.order, result.epilogues, result.prologues, views,
+        return partition(roots, graph.order, result.epilogues, result.prologues, result.views,
                          row_reductions, stored);
       };
       if (drop_wide_epilogues(result.stages, result.epilogues))
@@ -1168,7 +1284,12 @@ Partition select_partition(std::span<const IOpPtr> roots, const GraphInfo &graph
     std::unordered_set<const IOp *> materialized;
     for (const auto &value : result.stages)
       materialized.insert(value.get());
-    bool changed = false;
+    bool changed = std::erase_if(attentions, [&](const Attention &a) {
+                     return !fused(a, materialized);
+                   }) != 0;
+    result.attentions.clear();
+    for (const auto &a : attentions)
+      result.attentions.insert(a.value.get());
     for (const auto &value : result.stages) {
       const auto rows = reached(value, materialized, row_reductions);
       if (rows.empty())
@@ -1562,6 +1683,10 @@ KernelPlan plan_stages(const IOpPtr &root, genType backend, ScheduleMode mode,
                                  value->shape, value});
     if (auto group = selected.row_groups.find(value.get()); group != selected.row_groups.end()) {
       stage.schedule = cuda_row_group(group->second.columns, stage.reason);
+    } else if (selected.attentions.count(value.get())) {
+      stage.schedule = {ScheduleKind::WgslAttention};
+      stage.reason = "attention with an online softmax over " +
+                     std::to_string(value->src[0]->shape.back()) + " keys";
     } else {
       stage.compute = needs_stage(*value) ? value : nullptr;
       if (auto fused = selected.epilogues.find(value.get()); fused != selected.epilogues.end())
@@ -1612,6 +1737,15 @@ void validate_plan(const KernelPlan &plan, genType backend, SumOrder order) {
         throw std::invalid_argument("CUDA row stage is not a legal row group");
       for (const auto &reduce : group->reductions)
         rows.insert(reduce.get());
+      continue;
+    }
+    if (stage.schedule.kind == ScheduleKind::WgslAttention) {
+      const auto a = attention(stage.value, graph.consumers);
+      if (!a || !fused(*a, materialized))
+        throw std::invalid_argument("WGSL attention stage does not compute a legal attention");
+      if (!fused_computes.insert(a->product.get()).second ||
+          !fusions.emplace(stage.value.get(), a->product).second)
+        throw std::invalid_argument("duplicate fused compute");
       continue;
     }
     if (!stage.compute) {
@@ -1736,7 +1870,8 @@ bool block_local(const StageSchedule &schedule) {
 }
 
 bool reassociates(const StagePlan &stage) {
-  if (stage.schedule.kind == ScheduleKind::CudaTreeRow)
+  if (stage.schedule.kind == ScheduleKind::CudaTreeRow ||
+      stage.schedule.kind == ScheduleKind::WgslAttention)
     return true;
   return groups_steps(stage.schedule) && stage.compute &&
          (stage.compute->reduction.kind == ReduceKind::Sum ||
@@ -1749,6 +1884,10 @@ std::uint64_t reordered_terms(const KernelPlan &plan, size_t index) {
     return 0;
   if (stage.compute && stage.compute->op == Op::REDUCE)
     return reduction_size(stage.compute->src[0]->shape, stage.compute->reduction.axes);
+  if (stage.schedule.kind == ScheduleKind::WgslAttention) {
+    const auto a = attentions(plan)[index];
+    return a ? static_cast<std::uint64_t>(a->keys()) : 0;
+  }
   const auto rows = row_groups(plan)[index];
   const bool sums = rows && std::any_of(rows->reductions.begin(), rows->reductions.end(),
                                         [](const IOpPtr &r) {
@@ -1768,6 +1907,26 @@ std::vector<std::optional<RowGroup>> row_groups(const KernelPlan &plan) {
                          ? row_group(stage.value, materialized)
                          : std::nullopt);
   return groups;
+}
+
+std::vector<std::optional<Attention>> attentions(const KernelPlan &plan) {
+  std::vector<std::optional<Attention>> result(plan.stages.size());
+  if (std::none_of(plan.stages.begin(), plan.stages.end(), [](const StagePlan &stage) {
+        return stage.schedule.kind == ScheduleKind::WgslAttention;
+      }))
+    return result;
+  const GraphInfo graph = validate_graph({&plan.root, 1});
+  std::unordered_set<const IOp *> materialized;
+  for (const auto &stage : plan.stages)
+    materialized.insert(stage.value.get());
+  for (size_t i = 0; i < plan.stages.size(); i++) {
+    if (plan.stages[i].schedule.kind != ScheduleKind::WgslAttention)
+      continue;
+    auto a = attention(plan.stages[i].value, graph.consumers);
+    if (a && fused(*a, materialized))
+      result[i] = std::move(a);
+  }
+  return result;
 }
 
 CudaScatterChunks cuda_scatter_chunks(const IOp &scatter) {
@@ -1792,6 +1951,8 @@ std::string schedule_name(ScheduleKind kind) {
     return "cpu_scatter";
   case ScheduleKind::CudaScatter:
     return "cuda_scatter";
+  case ScheduleKind::WgslAttention:
+    return "wgsl_attention";
   default:
     throw std::invalid_argument("unknown stage schedule kind");
   }

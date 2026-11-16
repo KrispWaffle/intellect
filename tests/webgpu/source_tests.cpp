@@ -34,7 +34,19 @@ static void check_bindings(const GeneratedKernel &g, const std::string &name) {
                   << prefix;
       check(g.source.find(declaration.str()) != std::string::npos, stage + " binding " + std::to_string(b));
     }
-    if (groups_steps(launch.schedule)) {
+    if (launch.schedule.kind == ScheduleKind::WgslAttention) {
+      size_t index = 0;
+      while (g.plan.stages.at(index).destination_buffer != launch.destination_buffer) ++index;
+      const auto a = attentions(g.plan).at(index).value();
+      check(launch.block_x == wgsl_attention_rows, stage + " attention workgroup size");
+      check(launch.grid_x == a.leads() * ((a.queries() + wgsl_attention_rows - 1) / wgsl_attention_rows),
+            stage + " one workgroup per 64 queries of a lead");
+      const std::string written = "s" + std::to_string(k) + "_" +
+                                  (launch.destination_buffer + 1 == g.bindings.size()
+                                       ? "output" : "scratch" + std::to_string(launch.destination_buffer));
+      check(count(launch.source, "\n    " + written + "[") == static_cast<size_t>(a.value_head()),
+            stage + " one store per output column");
+    } else if (groups_steps(launch.schedule)) {
       check(launch.schedule.transforms.size() == 1 &&
                 launch.block_x == static_cast<std::uint32_t>(launch.schedule.transforms[0].amount),
             stage + " tree workgroup size");
@@ -275,6 +287,38 @@ static void block_plans() {
   }
 }
 
+static TensorPtr split_heads(const TensorPtr &x, int heads) {
+  return permute(reshape(x, {x->shape[0], x->shape[1], heads, x->shape[2] / heads}), {0, 2, 1, 3});
+}
+
+static void attention_sources() {
+  struct Case {
+    int queries, keys, heads, head;
+    std::uint32_t tile;
+  };
+  for (const auto &c : {Case{4096, 4096, 8, 40, 32}, Case{1024, 1024, 8, 80, 16}, Case{256, 256, 8, 160, 8},
+                        Case{4096, 77, 8, 40, 32}, Case{100, 70, 3, 10, 64}, Case{64, 5, 1, 8, 8}}) {
+    const std::string name = std::to_string(c.queries) + " queries of " + std::to_string(c.keys) +
+                             " keys at d " + std::to_string(c.head);
+    auto q = filled({2, c.queries, c.heads * c.head}), k = filled({2, c.keys, c.heads * c.head}),
+         v = filled({2, c.keys, c.heads * c.head});
+    auto scores = matmul(split_heads(q, c.heads), permute(split_heads(k, c.heads), {0, 1, 3, 2})) * tensor(0.125f);
+    const auto g = generate(matmul(nn::softmax(scores), split_heads(v, c.heads)), {genType::WGSL});
+    check(g.launches.size() == 1 && g.launches[0].schedule.kind == ScheduleKind::WgslAttention,
+          name + " is one attention stage");
+    check_bindings(g, name);
+    const std::string &source = g.launches[0].source;
+    const int vec4s = (c.head + 3) / 4;
+    const std::string tile = "array<vec4<f32>, " + std::to_string(c.tile * vec4s) + ">;";
+    check(count(source, "var<workgroup> s0_keys: " + tile) == 1 &&
+              count(source, "var<workgroup> s0_values: " + tile) == 1 && 2 * c.tile * vec4s * 16 <= 16384,
+          name + " holds " + std::to_string(c.tile) + " keys in WebGPU's 16 KiB of workgroup storage");
+    check(source.find("max(max(") == std::string::npos, name + " takes its maximum in flat statements");
+    check((source.find("if (j0 + ") != std::string::npos) == (c.keys % c.tile != 0),
+          name + " guards the keys past the end only when the tile does not divide them");
+  }
+}
+
 static void constants() {
   auto x = tensor({3}, {1, 2, 3});
   const float inf = std::numeric_limits<float>::infinity();
@@ -323,6 +367,7 @@ int main() {
     reread_values();
     binding_limit();
     block_plans();
+    attention_sources();
     constants();
     helpers();
     devices();
