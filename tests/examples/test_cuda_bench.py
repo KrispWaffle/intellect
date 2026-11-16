@@ -780,7 +780,7 @@ class CpuArtifactTests(unittest.TestCase):
         for suite, count in (('smoke', 15), ('representative', 42)):
             for backends in (['c'], ['llvm'], ['c', 'llvm']):
                 with self.subTest(suite=suite, backends=backends):
-                    for corpus, per_backend in ((False, count), (True, 104)):
+                    for corpus, per_backend in ((False, count), (True, 110)):
                         rows = cpu_check_rows(backends, suite, corpus)
                         self.assertEqual(len(rows), per_backend * len(backends))
                         validate_cpu_checks(rows, backends, len(rows), suite=suite, corpus=corpus)
@@ -852,7 +852,7 @@ class CpuArtifactTests(unittest.TestCase):
             self.check()
             return validate_cpu_corpus(self.directory)
         rows = cpu_check_rows(['c', 'llvm'], 'smoke', True)
-        self.assertEqual(capture(rows), 2 * 104)
+        self.assertEqual(capture(rows), 2 * 110)
         missing = [r for r in rows if (r['case'], r['optimize']) != ('slice_matmul_result', '0')]
         with self.assertRaisesRegex(AssertionError, r'missing=\[.*slice_matmul_result.*\(6 total\)'):
             capture(missing)
