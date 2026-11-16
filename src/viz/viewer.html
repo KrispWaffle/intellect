@@ -867,7 +867,7 @@ function mergeChunk(trace, chunk) {
   for (const [name, m] of Object.entries(chunk.metrics || {})) {
     trace.metrics = trace.metrics || {};
     const old = trace.metrics[name];
-    if (!old || old.stride !== m.stride || !m.from) { trace.metrics[name] = { stride: m.stride, steps: m.steps, points: m.points.slice() }; continue; }
+    if (!old || old.stride !== m.stride || !m.from) { const { from, ...metric } = m; trace.metrics[name] = { ...metric, points: m.points.slice() }; continue; }
     old.points.length = Math.min(old.points.length, m.from);
     for (const point of m.points) old.points.push(point);
     old.steps = m.steps;
