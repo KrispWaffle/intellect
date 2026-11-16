@@ -6,8 +6,8 @@ activations, softmax and logsumexp, 2D convolution and pooling, reshapes,
 transposes, slices, padding, concatenation, gathers (embedding lookups),
 scatters and random numbers drawn inside the kernel, with reverse-mode
 gradients, modules, optimizers and PyTorch-compatible checkpoints for training.
-Run expressions as native code or optional CUDA, or generate C, LLVM IR, x86-64
-assembly, or CUDA source.
+Run expressions as native code, on optional CUDA or WebGPU, or generate C, LLVM
+IR, x86-64 assembly, CUDA, or WGSL source.
 
 Inputs are contiguous float32 arrays with shapes fixed when you build the expression.
 Dynamic shapes, arbitrary strides, and multi-output kernels are not supported.
