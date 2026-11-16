@@ -118,6 +118,8 @@ collapsed. -->
       kernels' scratch layouts apart, and reads compressed downloads whole. ([#201](https://github.com/KrispWaffle/intellect/pull/201))
     - The viewer shows the IR each backend renders, keeps a trace when no port is free,
       answers only `localhost`, and serves each client on its own thread. ([#192](https://github.com/KrispWaffle/intellect/pull/192))
+    - `kernel_analysis` printed `schedule=scalar` for stages `Default` tiled or
+      unrolled; it prints each stage's transformations. ([#218](https://github.com/KrispWaffle/intellect/pull/218))
 
     ### Testing and CI
 
@@ -125,6 +127,8 @@ collapsed. -->
     - `codegen.fuzz` draws convolutions, math functions and softmax, and its graph
       fuzzer compares bits. ([#199](https://github.com/KrispWaffle/intellect/pull/199), [#212](https://github.com/KrispWaffle/intellect/pull/212))
     - Checks fail when the path they check is skipped or built differently. ([#198](https://github.com/KrispWaffle/intellect/pull/198))
+    - `tools.suite_policy` fails when `docs/testing.md` does not name a registered
+      test. ([#218](https://github.com/KrispWaffle/intellect/pull/218))
     - The slow CUDA tests share one context, and the PyTorch optimizer tests run with
       `INTELLECT_TORCH_PYTHON`. ([#178](https://github.com/KrispWaffle/intellect/pull/178), [#183](https://github.com/KrispWaffle/intellect/pull/183))
 
