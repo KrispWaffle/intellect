@@ -725,6 +725,64 @@ static void composed_cases(std::vector<NumericCase> &cases) {
       [](const Hosts &h) {
         return host_binary('+', host_reduce(h[0], K::Sum, {0}, false), h[1]);
       });
+  auto rows_of = [](const HostTensor &row, int count) {
+    HostTensor rows{{count, row.shape[0]}, {}};
+    for (int i = 0; i < count; i++)
+      rows.values.insert(rows.values.end(), row.values.begin(), row.values.end());
+    return rows;
+  };
+  add("expand_read_by_two_reductions", {r({32})},
+      [](const Tensors &t) {
+        auto square = t[0] * t[0];
+        auto rows = expand(square, {3, 32});
+        return (min)(rows - (min)(rows + square, {0}), {1});
+      },
+      [=](const Hosts &h) {
+        auto square = host_binary('*', h[0], h[0]);
+        auto rows = rows_of(square, 3);
+        auto low = host_reduce(host_binary('+', rows, square), K::Min, {0}, false);
+        return host_reduce(host_binary('-', rows, low), K::Min, {1}, false);
+      });
+  add("expanded_row_scale_read_by_two_sums", {r({4, 8})},
+      [](const Tensors &t) {
+        auto scale = expand(sqrt(mean(t[0] * t[0], {1}, true) + tensor(1e-5f)), {4, 8});
+        return sum(t[0] / scale, {0}) + sum(t[0] * scale, {1}, true);
+      },
+      [](const Hosts &h) {
+        auto scale = host_binary('+', host_reduce(host_binary('*', h[0], h[0]), K::Mean, {1}, true),
+                                 host_scalar(1e-5f));
+        for (auto &v : scale.values)
+          v = std::sqrt(v);
+        return host_binary('+', host_reduce(host_binary('/', h[0], scale), K::Sum, {0}, false),
+                           host_reduce(host_binary('*', h[0], scale), K::Sum, {1}, true));
+      });
+  add("expand_under_pad_and_matmul", {r({32}), r({32, 34})},
+      [](const Tensors &t) {
+        auto square = t[0] * t[0];
+        auto rows = expand(square, {3, 32});
+        return matmul(rows - square, t[1]) + (min)(pad(rows, {{0, 0}, {1, 1}}), {0});
+      },
+      [=](const Hosts &h) {
+        auto square = host_binary('*', h[0], h[0]);
+        auto rows = rows_of(square, 3);
+        return host_binary('+', host_matmul(host_binary('-', rows, square), h[1]),
+                           host_reduce(host_pad(rows, {{0, 0}, {1, 1}}, 0.0f), K::Min, {0}, false));
+      });
+  HostTensor square_sum_rows{{4, 8}, {}};
+  for (float total : {1.0f, 4.0f, 16.0f, 64.0f})
+    for (float share : {0.5f, 1.5f, 1.0f, 1.0f, 2.0f, 0.5f, 1.0f, 0.5f})
+      square_sum_rows.values.push_back(total / 8 * share);
+  add("expanded_norm_grad", {square_sum_rows},
+      [](const Tensors &t) {
+        auto norm = expand(sqrt(sum(t[0], {1}, true)), {4, 8});
+        return gradients(sum(t[0] / norm), {t[0]})[0];
+      },
+      [](const Hosts &h) {
+        auto grad = host_reduce(h[0], K::Sum, {1}, true);
+        for (auto &v : grad.values)
+          v = 0.5f / std::sqrt(v);
+        return host_binary('*', grad, HostTensor{{4, 8}, std::vector<float>(32, 1.0f)});
+      });
 }
 
 static void movement_cases(std::vector<NumericCase> &cases) {
