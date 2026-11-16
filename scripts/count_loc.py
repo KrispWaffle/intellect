@@ -27,7 +27,7 @@ LANGUAGES = {
     ".py": "Python",
     ".cmake": "CMake",
 }
-FILENAMES = {"CMakeLists.txt": "CMake", "Makefile": "Make"}
+FILENAMES = {"CMakeLists.txt": "CMake"}
 
 C_SYNTAX = re.compile(r"""
     (?P<comment> //(?:[^\n\\]|\\.)* | /\*.*?(?:\*/|\Z) )
@@ -45,10 +45,6 @@ CMAKE_SYNTAX = re.compile(r"""
   | \[(?P<eq2>=*)\[.*?(?:\](?P=eq2)\]|\Z)
   | "(?:[^"\\]|\\.)*"?
 """, re.S | re.X)
-MAKE_SYNTAX = re.compile(r"""
-    (?P<comment> \#[^\n]* )
-  | \\. | '[^'\n]*'? | "(?:[^"\\\n]|\\.)*"?
-""", re.S | re.X)
 SYNTAX = {
     "C": C_SYNTAX,
     "C/C++ headers": C_SYNTAX,
@@ -56,7 +52,6 @@ SYNTAX = {
     "C++ headers": C_SYNTAX,
     "Python": PYTHON_SYNTAX,
     "CMake": CMAKE_SYNTAX,
-    "Make": MAKE_SYNTAX,
 }
 
 

@@ -66,8 +66,8 @@ Test programs build into `build/<preset>/tests/<area>/`, with an extra
 `Debug/` or `Release/` directory for multi-configuration generators. Generated
 files go to per-configuration directories at the top of the build tree, such
 as `test-artifacts/Debug` and `jit-work/Debug`, never into the sources.
-`tools/build.py`, `tools/run_tests.py` and CMake reject build or artifact
-directories inside `src/`, `tools/`, `tests/` and the other source directories.
+CMake and `tools/run_tests.py` reject build or artifact directories inside
+`src/`, `tools/`, `tests/` and the other source directories.
 
 Test programs that run kernels through the JIT use its
 [module cache](api.md#module-cache) in your user cache directory, which every
@@ -439,9 +439,8 @@ that the helpers reject bad registrations and set the documented properties.
   so their native-JIT tests set `CUDA_VISIBLE_DEVICES=-1`. `example.cpu_schedule_bench`, `example.cpu_schedule_bench.corpus` and the CUDA benchmark tests run
   smoke captures through `tests/examples/test_cuda_bench.py`, which validates
   their artifacts.
-- `tools.build`, `tools.runner`, `tools.cuda_runner`: wrapper safety, CMake
-  command forwarding, test artifact ownership, compiler routing, CUDA
-  prerequisite routing, and failure/skip handling.
+- `tools.runner`, `tools.cuda_runner`: test artifact ownership, compiler
+  routing, CUDA prerequisite routing, and failure/skip handling.
   `tools.record_performance` checks that `scripts/record_performance.py`
   fingerprints the benchmark sources under `tests/support/` and reports a
   change to them during a capture. `tools.cli_harness` runs both CLI
@@ -468,7 +467,6 @@ compiler targets the same platform as the C++ compiler:
 The Python checks take a scratch directory and need no build:
 
 ```sh
-python tests/tools/test_build.py build/scratch/build
 python tests/tools/test_runner.py build/scratch/runner
 python tests/tools/test_cuda_runner.py build/scratch/cuda_runner
 python tests/tools/test_record_performance.py build/scratch/record_performance

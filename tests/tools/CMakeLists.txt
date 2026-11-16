@@ -1,5 +1,5 @@
 intellect_test_work_dir(scratch tool-tests)
-foreach(suite build runner cuda_runner record_performance cli_harness)
+foreach(suite runner cuda_runner record_performance cli_harness)
     intellect_add_test(tools.${suite} TIMEOUT 60 LABELS tools
         COMMAND Python3::Interpreter "${CMAKE_CURRENT_SOURCE_DIR}/test_${suite}.py"
             "${scratch}/${suite}")
