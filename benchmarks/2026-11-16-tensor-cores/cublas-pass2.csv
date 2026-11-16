@@ -1,0 +1,13 @@
+case,variant,reps,ms,tflops
+"matmul 1024^3",cublas_fp32,210,0.232585,9.233
+"matmul 1024^3",cublas_tf32,210,0.171476,12.52
+"matmul 1024^3",cublas_half,210,0.0912934,23.52
+"matmul 2048^3",cublas_fp32,37,1.70457,10.08
+"matmul 2048^3",cublas_tf32,37,1.12348,15.29
+"matmul 2048^3",cublas_half,37,0.537821,31.94
+"attention QK^T 12x512x64x512",cublas_fp32,492,0.0658107,6.118
+"attention QK^T 12x512x64x512",cublas_tf32,492,0.0596709,6.748
+"attention QK^T 12x512x64x512",cublas_half,492,0.0376632,10.69
+"attention PV 12x512x512x64",cublas_fp32,610,0.115035,3.5
+"attention PV 12x512x512x64",cublas_tf32,610,0.0508475,7.919
+"attention PV 12x512x512x64",cublas_half,610,0.0299512,13.44
