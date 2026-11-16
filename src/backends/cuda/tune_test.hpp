@@ -1,7 +1,6 @@
 #ifndef CUDA_TUNE_TEST_HPP
 #define CUDA_TUNE_TEST_HPP
 
-#ifdef INTELLECT_CUDA_TEST_HOOKS
 #include <array>
 #include <chrono>
 #include <cstddef>
@@ -45,6 +44,5 @@ private:
   friend struct TuneProbeAccess;
 };
 }
-#endif
 
 #endif

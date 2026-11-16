@@ -28,12 +28,10 @@ inline std::vector<float> run_cuda_poisoned(const CudaJitKernel &kernel, const s
   });
 }
 
-#ifdef INTELLECT_CUDA_TEST_HOOKS
 inline CudaContext poison_allocations_and_share_context() {
   cuda_detail::test::poison_allocations(true);
   static const CudaContext context = CudaContext::create();
   return context;
 }
-#endif
 
 #endif

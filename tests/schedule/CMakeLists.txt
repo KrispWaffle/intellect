@@ -43,7 +43,7 @@ intellect_add_test_program(intellect_compiler_structure_tests SOURCES compiler_s
 intellect_add_test(schedule.structure TIMEOUT 120 LABELS schedule unit source
     COMMAND intellect_compiler_structure_tests)
 
-intellect_add_test_program(intellect_prologue_tests NUMERIC_CASES STRICT_FP CUDA_TEST_HOOKS SOURCES prologue_tests.cpp)
+intellect_add_test_program(intellect_prologue_tests NUMERIC_CASES STRICT_FP SOURCES prologue_tests.cpp)
 intellect_add_test(schedule.prologue.plan TIMEOUT 120 LABELS schedule unit source
     COMMAND intellect_prologue_tests)
 intellect_test_work_dir(prologue_work schedule-prologue-work)

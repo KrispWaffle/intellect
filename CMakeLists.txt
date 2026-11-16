@@ -165,7 +165,6 @@ option(INTELLECT_BUILD_EXAMPLES "Build the benchmark programs in examples/benchm
 include(cmake/Testing.cmake)
 include(CTest)
 if(BUILD_TESTING AND INTELLECT_BUILD_CLI)
-    target_compile_definitions(intellect_core PRIVATE INTELLECT_CUDA_TEST_HOOKS=1)
     add_subdirectory(tests)
 endif()
 

@@ -33,9 +33,10 @@ ctest --preset debug -R '^deep\.'            # by name
 `cmake/Testing.cmake` has the registration helpers. `tests/CMakeLists.txt`
 finds the test compilers, lists the areas and labels, and defines the `check`
 target, which builds every test program and runs CTest with one job per
-physical core. Test-only hooks in the library, such as
-`INTELLECT_CUDA_TEST_HOOKS` and `backends/cuda/*_test.hpp`, stay next to the
-code they expose.
+physical core. The CUDA backend's test hooks, declared in
+`backends/cuda/*_test.hpp` next to the code they expose, are compiled into
+every build and do nothing until a test installs a probe or turns on allocation
+poisoning. Tests, benchmarks and applications therefore run the same library.
 
 `execution.cli_tools` exercises inspection IDs, kernel selection, passive
 profiling, and `doctor` through the real executable and compiled C++ fixtures.
@@ -160,8 +161,8 @@ bound, where intellect gives 0.
    `run_poisoned` runs into two buffers with different fill patterns and fails
    on any element left unwritten. CUDA's `run_into` downloads the device output
    over the host buffer, so CUDA tests poison the device output with
-   `poisoned()` and `run_device`. A test built with `CUDA_TEST_HOOKS` can
-   instead call `cuda_detail::test::poison_allocations(true)`, which fills
+   `poisoned()` and `run_device`. A test can instead call
+   `cuda_detail::test::poison_allocations(true)`, which fills
    every device allocation with a value no check expects. A test that compiles
    many kernels shares one context, because creating and destroying one per
    kernel is slow, and a kernel on a shared context could read an earlier
@@ -183,9 +184,8 @@ intellect_add_test(widget TIMEOUT 120 LABELS codegen unit
 `intellect_add_test_program` links `intellect::intellect`, includes from
 `tests/`, copies CUDA runtime DLLs when needed and adds the program to `check`.
 Options: `NUMERIC_CASES` compiles in the numeric corpus, `STRICT_FP` disables
-fast math and contraction for bitwise host references, `CUDA_TEST_HOOKS`
-enables the library's test-only CUDA hooks, `STANDALONE` skips the library and
-`LIBRARIES` links more.
+fast math and contraction for bitwise host references, `STANDALONE` skips the
+library and `LIBRARIES` links more.
 
 `intellect_add_test` requires a `TIMEOUT` in seconds and `LABELS` with a suite
 label; unknown labels are configuration errors. It runs the test from the

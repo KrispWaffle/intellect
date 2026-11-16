@@ -39,29 +39,22 @@ bool fatal(CUresult result) noexcept {
     return false;
   }
 }
-#ifdef INTELLECT_CUDA_TEST_HOOKS
 CUresult injected(cuda_detail::test::RetainedRelease release) noexcept {
   return release == cuda_detail::test::RetainedRelease::Fatal ? CUDA_ERROR_ILLEGAL_ADDRESS
                                                               : CUDA_ERROR_INVALID_VALUE;
 }
-#endif
 CUresult free_memory(CUdeviceptr pointer, cuda_detail::ContextState &state) noexcept {
-#ifdef INTELLECT_CUDA_TEST_HOOKS
   cuda_detail::test::record_call(cuda_detail::test::DriverCall::Free);
   auto release = cuda_detail::test::release_fault(cuda_detail::test::FaultPoint::Free, pointer);
   auto result = release == cuda_detail::test::RetainedRelease::Succeed ? cuMemFree(pointer)
                                                                        : injected(release);
   if (result == CUDA_SUCCESS) cuda_detail::test::record_release();
-#else
-  auto result = cuMemFree(pointer);
-#endif
   cuda_detail::cleanup_result(result, state);
   return result;
 }
 #endif
 }
 
-#ifdef INTELLECT_CUDA_TEST_HOOKS
 namespace cuda_detail::test {
 struct ScopedDriverProbe::Impl {
   DriverCounters counts;
@@ -128,16 +121,13 @@ RetainedRelease release_fault(FaultPoint point, uint64_t handle) noexcept {
   return RetainedRelease::Recoverable;
 }
 }
-#endif
 
 namespace cuda_detail {
 ContextState::ContextState(int device) : ordinal(device) {}
 ContextState::~ContextState() noexcept {
 #if INTELLECT_ENABLE_CUDA
   if (context) {
-#ifdef INTELLECT_CUDA_TEST_HOOKS
     test::record_call(test::DriverCall::ContextDestroy);
-#endif
     cuCtxDestroy(context);
   }
 #endif
@@ -152,25 +142,19 @@ ContextOperation::ContextOperation(std::shared_ptr<ContextState> state, bool cle
 #if INTELLECT_ENABLE_CUDA
   if (!owner->context) {
     if (cleanup) return;
-#ifdef INTELLECT_CUDA_TEST_HOOKS
     test::record_call(test::DriverCall::ContextCreate);
-#endif
     check(cuda_detail::create_context(&owner->context, 0, owner->device), "cuCtxCreate", owner.get());
     if (char name[256]{}; viz::enabled() && cuDeviceGetName(name, sizeof name, owner->device) == CUDA_SUCCESS)
       viz::run_detail("devices", "CUDA device " + std::to_string(owner->ordinal), name);
   } else {
-#ifdef INTELLECT_CUDA_TEST_HOOKS
     test::record_call(test::DriverCall::ContextPush);
-#endif
     check(cuCtxPushCurrent(owner->context), "cuCtxPushCurrent", owner.get());
   }
   active = true;
   release_retained();
   if (cleanup || !owner->poisoned) return;
   active = false;
-#ifdef INTELLECT_CUDA_TEST_HOOKS
   test::record_call(test::DriverCall::ContextPop);
-#endif
   CUcontext popped = nullptr;
   cuCtxPopCurrent(&popped);
   owner->healthy();
@@ -181,9 +165,7 @@ ContextOperation::ContextOperation(std::shared_ptr<ContextState> state, bool cle
 ContextOperation::~ContextOperation() noexcept {
 #if INTELLECT_ENABLE_CUDA
   if (active) {
-#ifdef INTELLECT_CUDA_TEST_HOOKS
     test::record_call(test::DriverCall::ContextPop);
-#endif
     CUcontext popped = nullptr;
     auto result = cuCtxPopCurrent(&popped);
     if (result != CUDA_SUCCESS || popped != owner->context) owner->poisoned = true;
@@ -194,9 +176,7 @@ void ContextOperation::finish() {
 #if INTELLECT_ENABLE_CUDA
   if (active) {
     active = false;
-#ifdef INTELLECT_CUDA_TEST_HOOKS
     test::record_call(test::DriverCall::ContextPop);
-#endif
     CUcontext popped = nullptr;
     auto result = cuCtxPopCurrent(&popped);
     if (result != CUDA_SUCCESS || popped != owner->context) owner->poisoned = true;
@@ -214,9 +194,7 @@ void ContextOperation::release_retained() noexcept {
   });
   std::erase_if(owner->unreleased_modules, [&](CUmodule m) {
     if (unload_module(m, *owner) != CUDA_SUCCESS) return false;
-#ifdef INTELLECT_CUDA_TEST_HOOKS
     test::record_module_unload();
-#endif
     return true;
   });
 #endif
@@ -263,19 +241,15 @@ void DeviceAllocation::allocate(ContextOperation &operation, size_t bytes) {
   if (&operation.state() != owner.get() || value)
     throw std::logic_error("cuda device: invalid allocation owner");
   if (!bytes) return;
-#ifdef INTELLECT_CUDA_TEST_HOOKS
   if (test::fault(test::FaultPoint::Allocation))
     check(CUDA_ERROR_OUT_OF_MEMORY, "cuMemAlloc injected", owner.get());
   test::record_call(test::DriverCall::Allocate);
-#endif
   check(cuMemAlloc(&value, bytes), "cuMemAlloc", owner.get());
-#ifdef INTELLECT_CUDA_TEST_HOOKS
   if (test::poisoning) {
     check(cuMemsetD8(value, 0xde, bytes), "cuMemsetD8 poison", owner.get());
     // Kernels run on non-blocking streams, which do not wait for the default stream.
     check(stream_sync(nullptr), "cuStreamSynchronize poison", owner.get());
   }
-#endif
 }
 CUresult DeviceAllocation::clear(ContextOperation &operation) noexcept {
   if (!value) return CUDA_SUCCESS;
@@ -296,13 +270,9 @@ void cleanup_result(CUresult result, ContextState &state) noexcept {
   if (fatal(result)) state.poisoned = true;
 }
 CUresult unload_module(CUmodule module, ContextState &state) noexcept {
-#ifdef INTELLECT_CUDA_TEST_HOOKS
   test::record_call(test::DriverCall::ModuleUnload);
   auto release = test::release_fault(test::FaultPoint::Unload, reinterpret_cast<uint64_t>(module));
   auto result = release == test::RetainedRelease::Succeed ? cuModuleUnload(module) : injected(release);
-#else
-  auto result = cuModuleUnload(module);
-#endif
   cleanup_result(result, state);
   return result;
 }
@@ -319,21 +289,15 @@ void check(CUresult result, const char *api, ContextState *state) {
        (text ? text : ""));
 }
 CUresult stream_sync(CUstream stream) {
-#ifdef INTELLECT_CUDA_TEST_HOOKS
   test::record_call(test::DriverCall::StreamSync);
-#endif
   return cuStreamSynchronize(stream);
 }
 void execution_sync(ContextOperation &operation, CUevent event) {
-#ifdef INTELLECT_CUDA_TEST_HOOKS
   test::record_call(test::DriverCall::EventSync);
-#endif
   auto result = cuEventSynchronize(event);
   check(result, "cuEventSynchronize", &operation.state());
-#ifdef INTELLECT_CUDA_TEST_HOOKS
   if (test::fault(test::FaultPoint::ExecutionSync))
     check(CUDA_ERROR_LAUNCH_FAILED, "cuEventSynchronize injected", &operation.state());
-#endif
 }
 #endif
 
@@ -467,14 +431,10 @@ void CudaDeviceBuffer::upload(std::span<const float> input) {
   cuda_detail::ContextOperation operation(p.state);
   impl->ready = false;
   try {
-#ifdef INTELLECT_CUDA_TEST_HOOKS
     cuda_detail::test::record_call(cuda_detail::test::DriverCall::HtoD);
-#endif
     auto result = cuMemcpyHtoD(p.allocation.pointer(), input.data(), p.bytes);
-#ifdef INTELLECT_CUDA_TEST_HOOKS
     if (result == CUDA_SUCCESS)
       cuda_detail::test::record_transfer(cuda_detail::test::DriverCall::HtoD, p.bytes);
-#endif
     cuda_detail::check(result, "cuMemcpyHtoD", p.state.get());
     // Pageable HtoD can return before the default-stream DMA completes.
     cuda_detail::check(cuda_detail::stream_sync(nullptr), "cuStreamSynchronize upload", p.state.get());
@@ -500,14 +460,10 @@ void CudaDeviceBuffer::download(std::span<float> output) const {
     return;
   }
   cuda_detail::ContextOperation operation(p.state);
-#ifdef INTELLECT_CUDA_TEST_HOOKS
   cuda_detail::test::record_call(cuda_detail::test::DriverCall::DtoH);
-#endif
   auto result = cuMemcpyDtoH(output.data(), p.allocation.pointer(), p.bytes);
-#ifdef INTELLECT_CUDA_TEST_HOOKS
   if (result == CUDA_SUCCESS)
     cuda_detail::test::record_transfer(cuda_detail::test::DriverCall::DtoH, p.bytes);
-#endif
   cuda_detail::check(result, "cuMemcpyDtoH", p.state.get());
   operation.finish();
 #else

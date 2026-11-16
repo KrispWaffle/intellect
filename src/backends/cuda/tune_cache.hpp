@@ -29,9 +29,7 @@ private:
 class CudaTuneCache {
 public:
   CudaTuneCache();
-#ifdef INTELLECT_CUDA_TEST_HOOKS
   explicit CudaTuneCache(bool constant_hash);
-#endif
   ~CudaTuneCache();
   CudaTuneCache(const CudaTuneCache &) = delete;
   CudaTuneCache &operator=(const CudaTuneCache &) = delete;
