@@ -399,9 +399,6 @@ std::vector<size_t> wgsl_stage_bindings(const KernelLaunch &launch) {
 
 WgslCode generate_wgsl(const KernelPlan &plan, const std::string &kernel_name) {
   validate_kernel_name(kernel_name);
-  // Entry points append "_stage_N"; "_" would start them with a reserved "__".
-  if (kernel_name == "_")
-    throw std::runtime_error("codegen: kernel name '_' cannot name a WGSL entry point");
   validate_plan(plan, genType::WGSL);
   Linearizer lin;
   lin.linearize(plan, genType::WGSL, true);
