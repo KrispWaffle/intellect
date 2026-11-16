@@ -574,6 +574,7 @@ int main(int argc, char **argv) {
       else throw std::invalid_argument("unknown argument " + arg);
     }
     check(!options.native.work_root.empty() && !options.native.compiler.empty(), "test arguments");
+    fs::remove_all(options.native.work_root);
     fs::create_directories(options.native.work_root);
     differential(); transaction(); edges(); borrowed_inputs(); borrowed_results(); recycled_storage(); traced_placeholders(); stage_names(); combined_module();
     cached_module(); parallel_stages();

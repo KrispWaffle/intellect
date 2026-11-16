@@ -156,6 +156,7 @@ int main(int argc, char **argv) {
     }
     check(!options.native.work_root.empty() && !options.native.compiler.empty(),
           "required work-root and cc arguments");
+    fs::remove_all(options.native.work_root);
     fs::create_directories(options.native.work_root);
     minmax_and_partial_reductions();
     nonlinear_branches();
