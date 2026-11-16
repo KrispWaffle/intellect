@@ -773,11 +773,8 @@ void check_class_labels(const char *name, const TensorPtr &scores, const TensorP
 TensorPtr negative_log_likelihood(const TensorPtr &log_probs, const TensorPtr &labels,
                                   Reduction reduction, std::optional<int> ignore_index) {
   int rows = log_probs->shape[0], classes = log_probs->shape[1];
-  std::vector<float> indices(classes);
-  for (int c = 0; c < classes; c++)
-    indices[c] = static_cast<float>(c);
   auto column = reshape(labels, {rows, 1});
-  auto one_hot = equal(column, tensor({classes}, indices));
+  auto one_hot = equal(column, arange(classes));
   auto picked = where(one_hot, log_probs, tensor(0.0f));
   auto check = classes <= max_gather_rows
                    ? reshape(gather(expand(tensor(0.0f), {classes}), labels), {rows, 1})
@@ -1110,18 +1107,11 @@ std::string format(std::span<const float> values) {
   return values.size() == 1 ? out.str() : "[" + out.str() + "]";
 }
 
-TensorPtr parameter_indices(size_t count) {
-  std::vector<float> indices(count);
-  for (size_t i = 0; i < count; ++i)
-    indices[i] = static_cast<float>(i);
-  return tensor({static_cast<int>(count)}, std::move(indices));
-}
-
 StateDict save_optimizer(const OptimizerLayout &layout, const std::vector<TensorPtr> &parameters,
                          float lr, std::int64_t steps) {
   StateDict dict = layout.compiled_hyperparameters;
   dict[group_key + "lr"] = scalar_array(lr);
-  dict[group_key + "params"] = parameter_indices(parameters.size());
+  dict[group_key + "params"] = arange(static_cast<double>(parameters.size()));
   for (size_t i = 0; i < parameters.size(); ++i) {
     if (layout.has_step_count)
       dict[state_key(i, "step")] = scalar_array(static_cast<float>(steps));
@@ -1258,11 +1248,13 @@ static std::vector<TensorPtr> arrays(std::vector<TensorPtr> pending) {
   return found;
 }
 
-void detail::check_storage(const Tensor &array, const std::vector<int> &shape) {
+namespace {
+void check_storage(const Tensor &array, const std::vector<int> &shape) {
   if (array.op != Op::ARRAY || array.shape != shape)
     throw std::invalid_argument("Optimizer: array storage changed after compile");
   if (!array.has_storage())
     throw std::invalid_argument("Optimizer: array has no storage");
+}
 }
 
 bool detail::overlaps(std::span<const float> a, std::span<const float> b) {
@@ -1325,9 +1317,9 @@ float TrainStep::operator()() {
   state->check();
   auto check = [&] {
     for (const auto &array : reads)
-      detail::check_storage(*array.tensor, array.shape);
+      check_storage(*array.tensor, array.shape);
     for (const auto &array : targets)
-      detail::check_storage(*array.tensor, array.shape);
+      check_storage(*array.tensor, array.shape);
   };
   check();
   PendingUpdate pending{*state};
