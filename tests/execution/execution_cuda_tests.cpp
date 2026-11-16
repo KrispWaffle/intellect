@@ -4,6 +4,7 @@
 #endif
 #include "backends/cuda/runtime_test.hpp"
 #include "support/check.hpp"
+#include "support/equal_bits.hpp"
 #include "support/schedule_cases.hpp"
 #include "backends/cuda/driver_compat.hpp"
 #include <algorithm>
@@ -21,12 +22,6 @@
 
 using namespace cuda_detail::test;
 using namespace std::chrono_literals;
-static void equal_bits(const std::vector<float> &a, const std::vector<float> &b, const std::string &name) {
-  check(a.size() == b.size(), name + " size");
-  for (size_t i = 0; i < a.size(); ++i)
-    check((std::isnan(a[i]) && std::isnan(b[i])) ||
-          std::bit_cast<uint32_t>(a[i]) == std::bit_cast<uint32_t>(b[i]), name + " element " + std::to_string(i));
-}
 static void same_generated(const GeneratedKernel &a, const GeneratedKernel &b, const std::string &what) {
   check(a.source == b.source, what + " source");
   check(a.kernel_name == b.kernel_name && a.backend == b.backend, what + " name/backend");
@@ -38,8 +33,7 @@ static void same_generated(const GeneratedKernel &a, const GeneratedKernel &b, c
   for (size_t i = 0; i < a.launches.size(); ++i) {
     const auto &x = a.launches[i], &y = b.launches[i];
     check(x.entry_name == y.entry_name && x.grid_x == y.grid_x && x.block_x == y.block_x &&
-          x.shared_bytes == y.shared_bytes && x.schedule.kind == y.schedule.kind &&
-          x.schedule.reduction_chunk == y.schedule.reduction_chunk &&
+          x.shared_bytes == y.shared_bytes && x.schedule == y.schedule &&
           x.read_buffers == y.read_buffers && x.destination_buffer == y.destination_buffer,
           what + " launch " + std::to_string(i));
   }
@@ -138,7 +132,7 @@ static void defaults(bool reuse) {
     scalar.graph.emplace().schedule = ScheduleMode::Baseline;
     auto k = Kernel::compile(big, scalar);
     for (const auto &launch : k.generated().launches)
-      check(launch.schedule.kind == ScheduleKind::Scalar, "Baseline stays scalar");
+      check(launch.schedule == StageSchedule{}, "Baseline stays scalar");
   }
   auto o = on_gpu(reuse);
   auto &graph_options = o.graph.emplace();

@@ -5,6 +5,7 @@
 #include "frontend/autograd.hpp"
 #include "frontend/resident_training.hpp"
 #include "support/check.hpp"
+#include "support/equal_bits.hpp"
 #include <algorithm>
 #include <bit>
 #include <cmath>
@@ -30,12 +31,6 @@ ValueId input_id(const ProgramPlan &p, const std::shared_ptr<Tensor> &t) {
   throw std::runtime_error("missing program input");
 }
 uint64_t calls(const DriverCounters &c, DriverCall kind) { return c.calls[static_cast<size_t>(kind)]; }
-void equal_bits(std::span<const float> a, std::span<const float> b, const std::string &what) {
-  check(a.size() == b.size(), what + " size");
-  for (size_t i = 0; i < a.size(); ++i)
-    check((std::isnan(a[i]) && std::isnan(b[i])) ||
-          std::bit_cast<uint32_t>(a[i]) == std::bit_cast<uint32_t>(b[i]), what + " element " + std::to_string(i));
-}
 std::vector<float> read(const ProgramExecutor &e, ValueId id, size_t n) {
   std::vector<float> out(n); e.download(id, out); return out;
 }

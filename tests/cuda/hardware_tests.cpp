@@ -1,4 +1,5 @@
 #include "support/check.hpp"
+#include "support/equal_bits.hpp"
 #include "support/numeric_cases.hpp"
 #include "support/cuda_division_cases.hpp"
 #include "backends/cuda/jit.hpp"
@@ -83,12 +84,6 @@ public:
   }
 };
 
-static void equal_bits(const std::vector<float> &a,const std::vector<float> &b,const std::string &name) {
-  check(a.size()==b.size(),name+" size");
-  for(size_t i=0;i<a.size();++i)
-    check((std::isnan(a[i])&&std::isnan(b[i])) ||
-          std::bit_cast<uint32_t>(a[i])==std::bit_cast<uint32_t>(b[i]),name+" element "+std::to_string(i));
-}
 static void matches(const std::vector<float> &got, const std::vector<float> &want, float tolerance,
                     const std::string &name) {
   check(got.size() == want.size(), name + " size");
@@ -1769,10 +1764,9 @@ int main(int argc,char **argv) {
   static_assert(std::is_nothrow_move_constructible_v<CudaJitKernel>);
   static_assert(std::is_nothrow_move_assignable_v<CudaJitKernel>);
   try {
-    bool required=false, context_only=false, schedule_only=false;
+    bool required=false, schedule_only=false;
     for(int i=1;i<argc;++i) {
       if(std::string(argv[i])=="--require") required=true;
-      else if(std::string(argv[i])=="--context-only") context_only=true;
       else if(std::string(argv[i])=="--schedule-only") schedule_only=true;
       else if(std::string(argv[i])=="--nvrtc-cache" && i+1<argc)
         nvrtc_cache=std::filesystem::path(argv[++i])/
@@ -1787,7 +1781,6 @@ int main(int argc,char **argv) {
     cuda_detail::test::poison_allocations(true);
     if (!schedule_only) for(bool reuse:{false,true}) contexts(reuse);
     if (!schedule_only) std::cout<<"CUDA context stacks: 2 reuse modes, "<<checks<<" checks passed\n";
-    if(context_only) return 0;
     ConstantDivisionHardwareTests::run();
     size_t runs=0, reductions=0, trees=0; auto cases=numeric_cases(); auto schedules=schedule_cases();
     std::set<std::string> reordered;
@@ -1877,8 +1870,8 @@ int main(int argc,char **argv) {
           equal_bits(first, expected, c.numeric.name + " Default automatic");
         ++runs;
       }
-      check(exact_trees >= 6, "Default selects exact trees on the min/max special rows");
-      check(sum_trees >= 6, "Default selects trees for other sums of 32 or more terms");
+      check(exact_trees == 12, "Default selects exact trees on 12 min/max stages of the strict cases");
+      check(sum_trees == 16, "Default selects trees for 16 other sums of 32 or more terms");
       check(automatic_specials == 6, "Default tree sum/mean special rows on three layouts");
       trees += tree_exact(reuse) + tree_sums(reuse);
       const size_t laned = lanes_exact(reuse);
@@ -1906,6 +1899,8 @@ int main(int argc,char **argv) {
     tree_metadata();
     tree_negative_controls();
     unwritten_output_control();
+    check(reductions == 78, "forced reduction tiles on 78 strict stages: " + std::to_string(reductions));
+    check(trees == 1080, "forced tree reductions on 1080 stages: " + std::to_string(trees));
     std::cout<<"CUDA hardware: "<<(schedule_only?0:cases.size())<<" corpus cases, "
              <<schedules.size()<<" schedule cases, "<<stricts.size()<<" strict cases, "<<runs
              <<" configurations, "<<reductions<<" forced reduction stages, "<<trees

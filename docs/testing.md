@@ -152,7 +152,8 @@ bound, where intellect gives 0.
 2. Use `tests/support/check.hpp` for C++ assertions. `check(ok, what)` throws
    on failure and counts passes in `checks`; `rejects<E>(f, what)` requires `f`
    to throw `E` or a subclass, and `rejects_exactly<E>(f, what, prefix)`
-   requires exactly `E` with a message prefix. `main()` catches the exception,
+   requires exactly `E` with a message prefix. `tests/support/equal_bits.hpp`
+   compares floats bit for bit, with any NaN matching any NaN. `main()` catches the exception,
    prints it and returns 1, then prints `checks` on success. The `codegen`,
    `nn` and `viz` programs keep their own checks that collect all failures
    before exiting, because their runners parse that summary.

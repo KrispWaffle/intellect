@@ -3,6 +3,7 @@
 #error "intellect.hpp must provide the execution API"
 #endif
 #include "support/check.hpp"
+#include "support/equal_bits.hpp"
 #include "support/schedule_cases.hpp"
 #include <chrono>
 #include <climits>
@@ -57,13 +58,6 @@ template<class F, class G> void same_failure(F direct, G wrapped, const std::str
   auto a = capture(direct), b = capture(wrapped);
   check(a == b, what + ": " + a.first + " '" + a.second + "' became " + b.first + " '" + b.second + "'");
 }
-void equal_bits(const std::vector<float> &a, const std::vector<float> &b, const std::string &name) {
-  check(a.size() == b.size(), name + " size");
-  for (size_t i = 0; i < a.size(); ++i)
-    check((std::isnan(a[i]) && std::isnan(b[i])) ||
-          std::bit_cast<uint32_t>(a[i]) == std::bit_cast<uint32_t>(b[i]),
-          name + " element " + std::to_string(i));
-}
 void same_generated(const GeneratedKernel &a, const GeneratedKernel &b, const std::string &what) {
   check(a.source == b.source, what + " source");
   check(a.kernel_name == b.kernel_name && a.backend == b.backend && a.x86_abi == b.x86_abi,
@@ -78,7 +72,7 @@ void same_generated(const GeneratedKernel &a, const GeneratedKernel &b, const st
   }
   check(a.plan.stages.size() == b.plan.stages.size(), what + " plan stages");
   for (size_t i = 0; i < a.plan.stages.size(); ++i)
-    check(a.plan.stages[i].schedule.kind == b.plan.stages[i].schedule.kind &&
+    check(a.plan.stages[i].schedule == b.plan.stages[i].schedule &&
           a.plan.stages[i].reason == b.plan.stages[i].reason, what + " stage " + std::to_string(i));
 }
 #ifdef _WIN32
