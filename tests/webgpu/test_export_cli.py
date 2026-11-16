@@ -67,6 +67,8 @@ def main():
         program = root / "toy.cpp"
         program.write_text(PROGRAM, encoding="utf-8")
         assert "not exporting" in run(program).stdout, "outside export the folder is empty"
+        assert "not exporting" in run(program, INTELLECT_EXPORT_DIR=str(root / "stray")).stdout, \
+            "a run ignores an inherited export folder"
 
         exported = run("export", program, "hello", "-o", "out", VIZ="1", VIZ_BROWSER="0")
         assert "VIZ=0" in exported.stdout, exported.stdout

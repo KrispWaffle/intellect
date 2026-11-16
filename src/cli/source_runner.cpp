@@ -28,10 +28,10 @@ namespace source_runner {
 namespace {
 constexpr std::string_view cache_format = "intellect-source-cache-2";
 constexpr auto stale_after = std::chrono::hours(1);
-constexpr const char *capture_variables[]{"INTELLECT_CAPTURE_MODE", "INTELLECT_CAPTURE_REPORT",
-                                          "INTELLECT_CAPTURE_WARMUPS", "INTELLECT_CAPTURE_SAMPLES",
-                                          "INTELLECT_CAPTURE_KERNEL", "INTELLECT_CAPTURE_FORMAT",
-                                          "INTELLECT_CAPTURE_TRACE"};
+constexpr const char *uninherited_variables[]{"INTELLECT_CAPTURE_MODE", "INTELLECT_CAPTURE_REPORT",
+                                      "INTELLECT_CAPTURE_WARMUPS", "INTELLECT_CAPTURE_SAMPLES",
+                                      "INTELLECT_CAPTURE_KERNEL", "INTELLECT_CAPTURE_FORMAT",
+                                      "INTELLECT_CAPTURE_TRACE", "INTELLECT_EXPORT_DIR"};
 
 struct Interrupted {};
 
@@ -178,11 +178,16 @@ Environment execution_environment(const Manifest &m) {
 #else
   const char separator = ':';
 #endif
-  std::string path = fs::path(m.cxx).parent_path().string();
-  for (const auto &directory : m.runtime_dirs) path += separator + directory;
-  if (const auto old = env.find("PATH"); old != env.end()) path += separator + old->second;
+  // An empty entry would put the current directory on PATH.
+  std::string path;
+  auto append = [&](const std::string &directories) {
+    if (!directories.empty()) path += (path.empty() ? "" : std::string(1, separator)) + directories;
+  };
+  append(fs::path(m.cxx).parent_path().string());
+  for (const auto &directory : m.runtime_dirs) append(directory);
+  if (const auto old = env.find("PATH"); old != env.end()) append(old->second);
   env["PATH"] = path;
-  for (const char *name : capture_variables) env.erase(name);
+  for (const char *name : uninherited_variables) env.erase(name);
   return env;
 }
 

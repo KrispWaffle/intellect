@@ -314,6 +314,13 @@ int main(int argc, char **argv) {
             argued.write_text('#include <cstdio>\nint main(int argc, char **argv) { std::puts(argv[argc - 1]); }\n')
             run("--config", lto, argued, "an argument", output="an argument")
 
+        def a_bare_compiler_name_adds_no_empty_path_entry():
+            printer = root / "print_path.cpp"
+            printer.write_text('#include <cstdio>\n#include <cstdlib>\n'
+                               'int main() { std::printf("%s\\n", std::getenv("PATH")); }\n')
+            path = run("--config", config_with("bare.toml", bare_cxx), printer).stdout.strip()
+            assert not path.startswith(os.pathsep), f"an empty PATH entry is the current directory: {path}"
+
         def retargeting_a_header_symlink_rebuilds():
             for value in (1, 2):
                 (root / f"target{value}.hpp").write_text(f"constexpr int target = {value};\n")
@@ -350,6 +357,9 @@ int main(int argc, char **argv) {
 
         if manifest["compiler_id"] == "GNU":
             gcc_lto_programs_keep_main()
+        bare_cxx = Path(manifest["cxx"]).name
+        if shutil.which(bare_cxx):
+            a_bare_compiler_name_adds_no_empty_path_entry()
         if os.name != "nt":
             retargeting_a_header_symlink_rebuilds()
         concurrent_first_builds_each_run_their_own_program()
