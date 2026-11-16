@@ -491,8 +491,8 @@ std::vector<std::string> msvc_dependencies(const fs::path &path) {
 Digests hash_files(const std::vector<std::string> &files) {
   Digests out;
   for (const auto &file : files) {
-    const auto path = fs::weakly_canonical(fs::path(file)).string();
-    out[path] = sha256::file(path);
+    const auto unresolved = fs::absolute(file).string();
+    out[unresolved] = sha256::file(unresolved);
   }
   return out;
 }
