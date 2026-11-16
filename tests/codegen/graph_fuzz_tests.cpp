@@ -565,7 +565,7 @@ int main(int argc, char **argv) {
             "two-ulp difference detected at one ulp");
     rejection_cases(root, cc, clang);
     constexpr int kinds = static_cast<int>(Step::Count);
-    size_t runs = 0, asm_rejections = 0, choice_points = 0, family_graphs[kinds]{};
+    size_t runs = 0, asm_rejections = 0, choice_points = 0, family_graphs[kinds]{}, split_graphs = 0;
     for (uint64_t index = 0; index <= cases; ++index) {
       const bool blocked = index == cases;
       const uint64_t case_seed = blocked ? seed : seed + index;
@@ -581,6 +581,7 @@ int main(int argc, char **argv) {
       choice_points += static_cast<size_t>(graph.choice_points);
       for (int f = 0; f < kinds; ++f) family_graphs[f] += graph.families >> f & 1u;
       const auto split = split_sum_references(blocked, case_seed, steps, graph.choice_points);
+      bool splits = false;
       for (auto backend : {genType::C, genType::ASM, genType::LLVM}) {
         if (backend == genType::LLVM && clang.empty()) continue;
         for (auto schedule : {ScheduleMode::Baseline, ScheduleMode::Default}) {
@@ -602,6 +603,9 @@ int main(int argc, char **argv) {
               continue;
             }
             auto generated = generate(output.value.tensor, go);
+            splits = splits || std::ranges::any_of(generated.plan.stages, [](const StagePlan &stage) {
+              return loop_nest(stage).partials() > 1;
+            });
             if (blocked) {
               check(generated.plan.stages.size() == 1, context + " one matmul stage");
               const auto &stage = generated.plan.stages[0];
@@ -621,13 +625,16 @@ int main(int argc, char **argv) {
           }
         }
       }
+      split_graphs += splits;
     }
     if (clang.empty()) std::cout << "LLVM variants not run: no --clang supplied\n";
     std::cout << "Graphs per family:";
     for (int f = 0; f < kinds; ++f) std::cout << ' ' << step_names[f] << '=' << family_graphs[f];
     std::cout << '\n';
+    std::cout << "Graphs whose Default plan splits a sum: " << split_graphs << '\n';
     for (int f = 0; f < kinds; ++f)
       check(!require_families || family_graphs[f] > 0, std::string("no graph drew ") + step_names[f]);
+    check(!require_families || split_graphs > 0, "no graph's Default plan split a sum");
     std::cout << "Graph fuzz: " << cases << " small graphs + 1 blocked matmul, " << runs
               << " native executions, " << asm_rejections << " asm variants rejected for calling the math library, "
               << choice_points << " sum choice points, " << checks << " checks\n";

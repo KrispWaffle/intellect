@@ -1,5 +1,6 @@
 #include "viz/server.hpp"
 #include "support/json.hpp"
+#include "support/private_directory.hpp"
 #include "support/process.hpp"
 #include "support/sha256.hpp"
 #include "viz/trace.hpp"
@@ -45,14 +46,22 @@ static void set_blocking(socket_t s, bool blocking) {
   ioctlsocket(s, FIONBIO, &mode);
 }
 static bool connect_pending() { return WSAGetLastError() == WSAEWOULDBLOCK; }
+// select takes any socket on Windows, whatever its value.
+static bool wait_writable(socket_t s, int milliseconds) {
+  fd_set writable;
+  FD_ZERO(&writable);
+  FD_SET(s, &writable);
+  timeval timeout{milliseconds / 1000, milliseconds % 1000 * 1000};
+  return select(0, nullptr, &writable, nullptr, &timeout) == 1;
+}
 #else
 #include <arpa/inet.h>
 #include <fcntl.h>
 #include <ifaddrs.h>
 #include <netdb.h>
 #include <netinet/in.h>
+#include <poll.h>
 #include <sys/file.h>
-#include <sys/select.h>
 #include <sys/socket.h>
 #include <sys/time.h>
 #include <unistd.h>
@@ -64,6 +73,10 @@ static void set_blocking(socket_t s, bool blocking) {
   fcntl(s, F_SETFL, blocking ? flags & ~O_NONBLOCK : flags | O_NONBLOCK);
 }
 static bool connect_pending() { return errno == EINPROGRESS; }
+static bool wait_writable(socket_t s, int milliseconds) {
+  pollfd writable{s, POLLOUT, 0};
+  return poll(&writable, 1, milliseconds) == 1;
+}
 #endif
 
 namespace viz {
@@ -83,6 +96,25 @@ void start_sockets() {
 #endif
 }
 
+// A peer that closed must not kill the process with SIGPIPE: send_all passes
+// MSG_NOSIGNAL where it exists, and elsewhere the socket says so.
+void no_sigpipe([[maybe_unused]] socket_t s) {
+#if !defined(MSG_NOSIGNAL) && defined(SO_NOSIGPIPE)
+  int yes = 1;
+  setsockopt(s, SOL_SOCKET, SO_NOSIGPIPE, &yes, sizeof yes);
+#endif
+}
+
+void set_receive_timeout(socket_t s, std::chrono::milliseconds wait) {
+#ifdef _WIN32
+  DWORD timeout = static_cast<DWORD>(wait.count());
+#else
+  timeval timeout{static_cast<decltype(timeval::tv_sec)>(wait.count() / 1000),
+                  static_cast<decltype(timeval::tv_usec)>(wait.count() % 1000 * 1000)};
+#endif
+  setsockopt(s, SOL_SOCKET, SO_RCVTIMEO, reinterpret_cast<const char *>(&timeout), sizeof timeout);
+}
+
 void set_timeout(socket_t s, int seconds) {
 #ifdef _WIN32
   DWORD timeout = static_cast<DWORD>(seconds) * 1000;
@@ -97,7 +129,7 @@ void set_timeout(socket_t s, int seconds) {
 
 bool send_all(socket_t s, std::string_view data) {
 #ifdef MSG_NOSIGNAL
-  constexpr int flags = MSG_NOSIGNAL; // a closed tab must not kill the process
+  constexpr int flags = MSG_NOSIGNAL;
 #else
   constexpr int flags = 0;
 #endif
@@ -126,11 +158,22 @@ void respond(socket_t client, std::string_view status, std::string_view type,
     send_all(client, body);
 }
 
+using Clock = std::chrono::steady_clock;
+
 struct Request {
   std::string method, path, query;
   std::string data;
   size_t body_at = 0;
+  Clock::time_point deadline;
 };
+
+int receive(socket_t client, char *buffer, size_t size, Clock::time_point deadline) {
+  const auto left = std::chrono::ceil<std::chrono::milliseconds>(deadline - Clock::now());
+  if (left.count() <= 0)
+    return 0;
+  set_receive_timeout(client, left);
+  return static_cast<int>(recv(client, buffer, static_cast<int>(size), 0));
+}
 
 bool read_head(socket_t client, Request &request) {
   char buffer[4096];
@@ -138,7 +181,7 @@ bool read_head(socket_t client, Request &request) {
   while ((end = request.data.find("\r\n\r\n")) == std::string::npos) {
     if (request.data.size() >= 65536)
       return false;
-    int got = static_cast<int>(recv(client, buffer, sizeof buffer, 0));
+    int got = receive(client, buffer, sizeof buffer, request.deadline);
     if (got <= 0)
       return false;
     request.data.append(buffer, static_cast<size_t>(got));
@@ -240,6 +283,7 @@ bool loopback_host(std::string_view host) {
 void handle(socket_t client, const std::string &page, const std::string &json) {
   set_timeout(client, 5);
   Request request;
+  request.deadline = Clock::now() + std::chrono::seconds(5);
   if (!read_head(client, request))
     return;
   bool head = request.method == "HEAD";
@@ -259,6 +303,7 @@ void handle(socket_t client, const std::string &page, const std::string &json) {
 constexpr std::string_view code_alphabet = "23456789ABCDEFGHJKMNPQRSTUVWXYZ";
 constexpr size_t code_length = 8;
 constexpr int relay_connections = 64;
+constexpr int upload_seconds = 130;
 
 std::string canonical_code(std::string_view text) {
   std::string code;
@@ -464,7 +509,6 @@ struct Store {
   std::chrono::seconds quiet{30};
   std::string notify;
   std::vector<Notice> notices;
-  std::mt19937_64 random{std::random_device{}()};
 
   static Notice notice_of(const Run &run, std::string_view what, const std::string &more) {
     const std::string name = !run.name.empty()              ? run.name
@@ -700,18 +744,18 @@ struct Store {
     expire();
     if (Appended room = make_room(record_size(chunk.size()), nullptr); room != Appended::Ok)
       return room;
+    std::random_device unguessable;
     do {
       std::string raw;
       std::uniform_int_distribution<size_t> pick(0, code_alphabet.size() - 1);
       for (size_t i = 0; i < code_length; i++)
-        raw += code_alphabet[pick(random)];
+        raw += code_alphabet[pick(unguessable)];
       run.code = canonical_code(raw);
     } while (locate(run.code));
     if (!run.done) {
-      std::random_device device;
       char word[9];
       for (int i = 0; i < 4; i++) {
-        std::snprintf(word, sizeof word, "%08x", static_cast<unsigned>(device()));
+        std::snprintf(word, sizeof word, "%08x", static_cast<unsigned>(unguessable()));
         run.token += word;
       }
       run.heard = std::chrono::steady_clock::now();
@@ -1341,9 +1385,10 @@ void refuse(socket_t client, const Request &request, std::string_view status,
   respond(client, status, "text/plain", why, false);
   size_t size = body_length(request).value_or(0);
   size_t left = size - std::min(size, request.data.size() - request.body_at);
+  const Clock::time_point until = std::min(request.deadline, Clock::now() + std::chrono::seconds(5));
   char buffer[65536];
   int got;
-  while (left > 0 && (got = static_cast<int>(recv(client, buffer, sizeof buffer, 0))) > 0)
+  while (left > 0 && (got = receive(client, buffer, sizeof buffer, until)) > 0)
     left -= std::min(left, static_cast<size_t>(got));
 }
 
@@ -1362,7 +1407,7 @@ bool read_body(socket_t client, const Request &request, std::uint64_t max_bytes,
   }
   body = request.data.substr(request.body_at);
   while (body.size() < size) {
-    int got = static_cast<int>(recv(client, buffer, sizeof buffer, 0));
+    int got = receive(client, buffer, sizeof buffer, request.deadline);
     if (got <= 0)
       return false;
     body.append(buffer, static_cast<size_t>(got));
@@ -1473,11 +1518,33 @@ bool admit(socket_t client, const Request &request, const Access &access, bool u
   return false;
 }
 
-void handle_relay(socket_t client, Store &store, const Access &access, const std::string &peer) {
+// The documented HTTPS setup runs a proxy on the relay's machine, so a request
+// from there names its sender in the X-Forwarded-For the proxy adds last; from
+// elsewhere that header could say anything.
+std::string sender(const Request &request, const std::string &peer) {
+  if (!peer.starts_with("127.") && peer != "::1" && !peer.starts_with("::ffff:127."))
+    return peer;
+  const std::string forwarded = header(request, "X-Forwarded-For");
+  std::string_view last = forwarded;
+  last.remove_prefix(std::min(last.size(), last.rfind(',') + 1));
+  while (!last.empty() && last.front() == ' ')
+    last.remove_prefix(1);
+  while (!last.empty() && last.back() == ' ')
+    last.remove_suffix(1);
+  const bool address = !last.empty() && last.size() <= INET6_ADDRSTRLEN &&
+                       last.find_first_not_of("0123456789abcdefABCDEF.:") == std::string_view::npos;
+  return address ? std::string(last) : peer;
+}
+
+void handle_relay(socket_t client, Store &store, const Access &access, const std::string &address) {
   set_timeout(client, 60);
+  const Clock::time_point accepted = Clock::now();
   Request request;
+  request.deadline = accepted + std::chrono::seconds(10);
   if (!read_head(client, request))
     return;
+  request.deadline = accepted + std::chrono::seconds(upload_seconds);
+  const std::string peer = sender(request, address);
   bool head = request.method == "HEAD";
   const std::string html = "text/html; charset=utf-8";
   constexpr std::string_view traces = "/traces", managed = "/runs/";
@@ -1485,10 +1552,26 @@ void handle_relay(socket_t client, Store &store, const Access &access, const std
                       (request.path.size() == traces.size() || request.path[traces.size()] == '/');
   if (!access.key.empty() && !admit(client, request, access, upload, peer))
     return;
+  // Programs send JSON. A form or a fetch from another site cannot send that
+  // type without asking first, with a request this server refuses.
+  if (upload) {
+    std::string type = header(request, "Content-Type");
+    type.resize(std::min(type.size(), type.find(';')));
+    std::transform(type.begin(), type.end(), type.begin(),
+                   [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
+    if (type != "application/json") {
+      refuse(client, request, "415 Unsupported Media Type", "a trace is sent as application/json\n");
+      return;
+    }
+  }
   if (request.method == "POST" && request.path == traces) {
     std::string json;
     if (!read_body(client, request, store.max_bytes, no_room(Appended::TooLarge), json))
       return;
+    if (json.empty()) {
+      respond(client, "400 Bad Request", "text/plain", "an upload needs a trace\n", false);
+      return;
+    }
     Run run;
     run.done = header(request, "X-Viz-Live") != "1";
     run.peer = peer;
@@ -1594,6 +1677,10 @@ void handle_relay(socket_t client, Store &store, const Access &access, const std
     size_t slash = rest.find('/');
     std::string code = canonical_code(rest.substr(0, slash));
     std::string_view part = slash == std::string_view::npos ? "" : rest.substr(slash + 1);
+    if (!code.empty() && slash == std::string_view::npos && rest != code) {
+      respond(client, "301 Moved Permanently", "text/plain", "", head, "Location: " + code + "\r\n");
+      return;
+    }
     std::string from = query_value(request.query, "from");
     bool valid_from = part == "chunks" && !from.empty() && from.size() <= 15 &&
                       from.find_first_not_of("0123456789") == std::string::npos;
@@ -1662,14 +1749,11 @@ socket_t connect_to(const std::string &host, const std::string &port, int second
     socket_t s = socket(a->ai_family, a->ai_socktype, a->ai_protocol);
     if (!valid(s))
       continue;
+    no_sigpipe(s);
     set_blocking(s, false);
     bool done = connect(s, a->ai_addr, static_cast<int>(a->ai_addrlen)) == 0;
     if (!done && connect_pending()) {
-      fd_set writable;
-      FD_ZERO(&writable);
-      FD_SET(s, &writable);
-      timeval timeout{seconds, 0};
-      if (select(static_cast<int>(s) + 1, nullptr, &writable, nullptr, &timeout) == 1) {
+      if (wait_writable(s, seconds * 1000)) {
         int error = 0;
         socklen_t size = sizeof error;
         getsockopt(s, SOL_SOCKET, SO_ERROR, reinterpret_cast<char *>(&error), &size);
@@ -1695,7 +1779,7 @@ socket_t connect_to(const std::string &host, const std::string &port, int second
 void open_url(const std::string &url) {
   const std::string hint = "viz: could not open a browser; visit " + url + "\n";
 #ifdef _WIN32
-  const std::wstring target = fs::path(std::u8string(url.begin(), url.end())).wstring();
+  const std::wstring target = process::widen(url);
   if (reinterpret_cast<INT_PTR>(ShellExecuteW(nullptr, nullptr, target.c_str(), nullptr, nullptr, SW_SHOWNORMAL)) <= 32)
     std::cerr << hint;
 #else
@@ -1720,23 +1804,7 @@ void open_url(const std::string &url) {
 }
 
 fs::path private_temp_directory(std::string_view prefix) {
-#ifdef _WIN32
-  std::random_device random;
-  for (int tries = 0; tries < 16; tries++) {
-    char name[24];
-    std::snprintf(name, sizeof name, "-%08x%08x", static_cast<unsigned>(random()),
-                  static_cast<unsigned>(random()));
-    std::error_code failed;
-    if (fs::path made = fs::temp_directory_path() / (std::string(prefix) + name);
-        fs::create_directory(made, failed))
-      return made;
-  }
-#else
-  std::string pattern = (fs::temp_directory_path() / (std::string(prefix) + "-XXXXXX")).string();
-  if (mkdtemp(pattern.data()))
-    return pattern;
-#endif
-  throw std::runtime_error("viz: cannot create a temporary directory");
+  return make_private_directory(fs::temp_directory_path(), std::string(prefix) + "-");
 }
 
 [[noreturn]] void serve_http(const std::string &page, const std::string &json, int port,
@@ -1753,6 +1821,7 @@ fs::path private_temp_directory(std::string_view prefix) {
     socket_t client = accept(server.socket, nullptr, nullptr);
     if (!valid(client))
       continue;
+    no_sigpipe(client);
     std::thread([client, &page, &json] {
       handle(client, page, json);
       close_socket(client);
@@ -1820,6 +1889,7 @@ void serve_relay(const RelayOptions &options) {
     socket_t client = accept(server.socket, reinterpret_cast<sockaddr *>(&address), &size);
     if (!valid(client))
       continue;
+    no_sigpipe(client);
     char text[INET6_ADDRSTRLEN] = "?";
     if (address.ss_family == AF_INET)
       inet_ntop(AF_INET, &reinterpret_cast<sockaddr_in *>(&address)->sin_addr, text, sizeof text);
@@ -1877,7 +1947,8 @@ Answer curl_post(const std::string &url, const std::string &suffix, std::string_
     }
   } scratch;
   const fs::path dir = scratch.directory;
-  std::string config = "silent\nshow-error\nconnect-timeout = 10\nmax-time = 130\nurl = " +
+  std::string config = "silent\nshow-error\nconnect-timeout = 10\nmax-time = " +
+                       std::to_string(upload_seconds) + "\nurl = " +
                        curl_quote(url + suffix) + "\ndata-binary = " + curl_quote("@" + (dir / "body").string()) +
                        "\noutput = " + curl_quote((dir / "answer").string()) +
                        "\ndump-header = " + curl_quote((dir / "head").string()) +
@@ -2019,6 +2090,12 @@ std::string refusal(const std::string &url, const Answer &answer) {
          (answer.text.empty() ? "" : ": " + answer.text);
 }
 
+[[noreturn]] void throw_refusal(const std::string &url, const Answer &answer) {
+  if (answer.status == 502 || answer.status == 503 || answer.status == 504)
+    throw std::runtime_error(refusal(url, answer));
+  throw RelayRefused(refusal(url, answer));
+}
+
 }
 
 RelayRun relay_begin(const std::string &url, const std::string &chunk,
@@ -2028,7 +2105,7 @@ RelayRun relay_begin(const std::string &url, const std::string &chunk,
     headers += "X-Viz-Summary: " + summary + "\r\n";
   Answer answer = relay_post(url, "/traces", headers, chunk);
   if (answer.status != 201)
-    throw RelayRefused(refusal(url, answer));
+    throw_refusal(url, answer);
   RelayRun run;
   run.code = canonical_code(std::string_view(answer.text).substr(0, answer.text.find(' ')));
   if (live && answer.text.find(' ') != std::string::npos)
@@ -2052,7 +2129,7 @@ void relay_append(const std::string &url, RelayRun &run, const std::string &chun
     headers += "X-Viz-Summary: " + summary + "\r\n";
   Answer answer = relay_post(url, "/traces/" + run.code, headers, chunk);
   if (answer.status != 200)
-    throw RelayRefused(refusal(url, answer));
+    throw_refusal(url, answer);
   if (!chunk.empty())
     run.sent++;
 }

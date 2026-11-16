@@ -72,7 +72,7 @@
       "inherits": "release",
       "binaryDir": "${sourceDir}/build/ci-cuda",
       "cacheVariables": {
-        "INTELLECT_BUILD_EXAMPLES": false,
+        "INTELLECT_BUILD_EXAMPLES": true,
         "INTELLECT_ENABLE_CUDA": true,
         "INTELLECT_REQUIRE_CUDA_TESTS": true,
         "INTELLECT_REQUIRE_LLVM": true

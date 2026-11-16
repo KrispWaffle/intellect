@@ -1,5 +1,6 @@
 #include "compiler/recipe.hpp"
 #include "compiler/schedule_internal.hpp"
+#include <algorithm>
 #include <cstdint>
 #include <limits>
 #include <optional>

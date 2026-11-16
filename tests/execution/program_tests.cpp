@@ -29,14 +29,24 @@ ValueId input_id(const ProgramPlan &plan, const std::shared_ptr<Tensor> &input) 
     if (plan.values[id].input == input) return id;
   throw std::logic_error("missing program input");
 }
+void upload(ProgramExecutor &program, ValueId id, std::span<const float> data) {
+  const ProgramUpload one{id, data};
+  program.upload_inputs(std::span(&one, 1));
+}
+void download(const ProgramExecutor &program, ValueId id, std::span<float> data) {
+  const ProgramDownload one{id, data};
+  program.download(std::span(&one, 1));
+}
 void upload_inputs(ProgramExecutor &program) {
+  std::vector<ProgramUpload> inputs;
   for (ValueId id = 0; id < program.plan().values.size(); ++id)
     if (auto input = program.plan().values[id].input)
-      program.upload(id, input->values());
+      inputs.push_back({id, input->values()});
+  program.upload_inputs(inputs);
 }
 std::vector<float> read(const ProgramExecutor &program, ValueId id) {
   std::vector<float> result(checked_numel(program.plan().values.at(id).shape));
-  program.download(id, result);
+  download(program, id, result);
   return result;
 }
 void same(const std::vector<float> &actual, const std::vector<float> &expected,
@@ -121,11 +131,11 @@ void transaction() {
   same(read(program, p_id), {2, 4}, "invalid batch copies nothing and disarms publication");
   same(read(program, q_id), {20, 40}, "invalid batch preserves every state value");
   program.run();
-  rejects<std::invalid_argument>([&] { program.upload(p_id, std::vector<float>{3}); },
+  rejects<std::invalid_argument>([&] { upload(program, p_id, std::vector<float>{3}); },
                                  "bad upload clears publication readiness");
   program.commit();
   same(read(program, p_id), {2, 4}, "failed refresh leaves current state");
-  program.upload(p_id, std::vector<float>{3, 4});
+  upload(program, p_id, std::vector<float>{3, 4});
   program.run(); program.commit();
   same(read(program, p_id), {23, 44}, "recovery");
   same({p->values().begin(), p->values().end()}, {1, 2}, "host parameter untouched");
@@ -136,10 +146,15 @@ void transaction() {
 }
 void edges() {
   auto x = zeros({0, 3});
-  ProgramExecutor empty(plan_program({exp(x), sum(exp(x)), x}, generate_options(options)), options);
-  upload_inputs(empty); empty.run();
-  same(read(empty, empty.plan().results[0]), {}, "empty output");
-  same(read(empty, empty.plan().results[1]), {0}, "empty reduction");
+  auto empty_plan = plan_program({exp(x), sum(exp(x)), x}, generate_options(options));
+  const auto x_id = input_id(empty_plan, x);
+  const auto results = empty_plan.results;
+  ProgramExecutor empty(std::move(empty_plan), options, {}, InputStorage::Borrowed);
+  std::vector<float> nothing, total(1, std::bit_cast<float>(0xdeadbeefu));
+  const std::array<ProgramUpload, 1> inputs{{{x_id, nothing}}};
+  const std::array<ProgramDownload, 2> spans{{{results[0], nothing}, {results[1], total}}};
+  empty.run(inputs, spans);
+  same(total, {0}, "empty reduction");
   auto bad = options; bad.backend = Backend::LLVM;
   rejects<std::invalid_argument>([&] { generate_options(bad); }, "unsupported program backend");
   bad = options; bad.cuda.stage_timing = true;
@@ -158,11 +173,11 @@ void edges() {
   rejects<std::invalid_argument>([&] { ProgramExecutor invalid(plan, options, {{id, output}, {id, output}}); },
                                  "overlapping swaps rejected");
   ProgramExecutor program(std::move(plan), options);
-  rejects<std::invalid_argument>([&] { program.upload(id, {static_cast<const float *>(nullptr), 1}); },
+  rejects<std::invalid_argument>([&] { upload(program, id, {static_cast<const float *>(nullptr), 1}); },
                                  "null nonempty input rejected");
-  rejects<std::invalid_argument>([&] { program.download(id, {static_cast<float *>(nullptr), 1}); },
+  rejects<std::invalid_argument>([&] { download(program, id, {static_cast<float *>(nullptr), 1}); },
                                  "null nonempty output rejected");
-  rejects<std::invalid_argument>([&] { program.upload(output, std::vector<float>{2}); },
+  rejects<std::invalid_argument>([&] { upload(program, output, std::vector<float>{2}); },
                                  "cannot upload produced value");
   rejects<std::logic_error>([&] { program.cuda_timings(); }, "CPU timing query");
 }
@@ -177,20 +192,20 @@ void borrowed_inputs() {
   ProgramExecutor program(std::move(plan), options, {}, InputStorage::Borrowed);
   std::vector<float> first{3, 4}, second{5, 6};
   const std::array<ProgramUpload, 2> inputs{{{p_id, first}, {q_id, second}}};
-  program.run(inputs);
+  program.run(inputs, {});
   same(read(program, results[0]), {15, 24}, "a run reads the caller's spans");
   first[0] = -1;
-  program.run(inputs);
+  program.run(inputs, {});
   same(read(program, results[1]), {3}, "the next run reads them again");
   rejects<std::invalid_argument>([&] { program.run(); }, "a borrowing run without inputs");
-  rejects<std::logic_error>([&] { program.run(std::span(inputs).first(1)); }, "a missing input");
+  rejects<std::logic_error>([&] { program.run(std::span(inputs).first(1), {}); }, "a missing input");
   const std::array<ProgramUpload, 2> duplicate{{{p_id, first}, {p_id, first}}};
-  rejects<std::invalid_argument>([&] { program.run(duplicate); }, "a duplicate input");
-  rejects<std::invalid_argument>([&] { program.upload(p_id, first); }, "an upload");
+  rejects<std::invalid_argument>([&] { program.run(duplicate, {}); }, "a duplicate input");
+  rejects<std::invalid_argument>([&] { upload(program, p_id, first); }, "an upload");
   rejects<std::invalid_argument>([&] { read(program, p_id); }, "an input download");
   std::vector<float> product{-7, -7}, total{-7}, input{-7, -7};
   const std::array<ProgramDownload, 2> valid{{{results[0], product}, {results[1], total}}};
-  program.run(inputs);
+  program.run(inputs, {});
   program.download(valid);
   same(product, {-5, 24}, "a batch download");
   same(total, {3}, "a batch download's second value");
@@ -203,7 +218,8 @@ void borrowed_inputs() {
       {{input_id(owned_plan, p), first}, {input_id(owned_plan, q), second}}};
   const auto owned_result = owned_plan.results[0];
   ProgramExecutor owned(std::move(owned_plan), options);
-  owned.run(owned_inputs);
+  owned.upload_inputs(owned_inputs);
+  owned.run();
   first[0] = 100;
   same(read(owned, owned_result), {-5, 24}, "owned inputs are copied before the run");
   same(read(owned, owned_inputs[0].value), {-1, 4}, "an owned input download");
@@ -242,7 +258,7 @@ void borrowed_results() {
   same(extra, {poison, poison}, "a rejected run writes no later result");
 
   first[0] = -1;
-  program.run(inputs);
+  program.run(inputs, {});
   same(product, {poison, poison}, "a run without results leaves earlier spans alone");
   same(total, {39}, "a run without results leaves the earlier total alone");
   same(read(program, results[0]), {-5, 24}, "a run without results keeps them in storage");
@@ -574,6 +590,7 @@ int main(int argc, char **argv) {
       else throw std::invalid_argument("unknown argument " + arg);
     }
     check(!options.native.work_root.empty() && !options.native.compiler.empty(), "test arguments");
+    fs::remove_all(options.native.work_root);
     fs::create_directories(options.native.work_root);
     differential(); transaction(); edges(); borrowed_inputs(); borrowed_results(); recycled_storage(); traced_placeholders(); stage_names(); combined_module();
     cached_module(); parallel_stages();

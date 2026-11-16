@@ -21,7 +21,8 @@ class AaNoiseAdvisory:
     OUTPUT = SOURCE.with_name(NAME + "-noise-floors.json")
     SOURCE_SHA256 = "306a43eec67fe75ed203441ef0f090eaba4eb9bbe885f36038aa3a7558a924d6"
     REVISION = "ef53906c6974c9e743a897910ea49fd79ca39c1e"
-    PATHS = ("baseline", "default", "scalar32-reduction", "staged32-reduction", "tile16")
+    SUPPLIED_PATHS = ("baseline", "default", "scalar32-reduction", "staged32-reduction", "tile16")
+    PATHS = ("baseline", "default", "tile16")
     TINY = ("elementwise-256", "matmul-7x13x11")
     NOISY_REASON = ("Short run: the launcher pinned its nvidia-smi logger to the same core 2. "
                     "The log contained 132 nonzero 0x4 throttle-mask samples, all aligned to "
@@ -87,11 +88,11 @@ class AaNoiseAdvisory:
                                     for metric, floor in (("gpu_ms", gpu), ("wall_ms", wall)))
             else:
                 raise ValueError("floor row appears before a recognized family heading")
-        AaNoiseAdvisory.validate_rows(rows)
+        AaNoiseAdvisory.validate_rows(rows, AaNoiseAdvisory.SUPPLIED_PATHS)
         return rows
 
     @staticmethod
-    def validate_rows(rows):
+    def validate_rows(rows, paths):
         fields = {"family", "case", "metric", "measurement", "status", "active", "gates_pass_fail",
                   "ci_frac", "threshold_fraction", "above_5_percent_band", "noisy", "noise_warning",
                   "median_a_ms", "n_a", "n_b"}
@@ -113,17 +114,17 @@ class AaNoiseAdvisory:
                      "matmul-bias/fused-scalar", "matmul-bias/tile16", "nested-sums/baseline",
                      "row-sum/baseline", "row-sum/staged32")
         expected = {("cuda", f"{case}/{path}/{mode}", metric, "single_call") for case in cuda
-                    for path in AaNoiseAdvisory.PATHS for mode in ("allocate", "reuse")
+                    for path in paths for mode in ("allocate", "reuse")
                     for metric in ("gpu_ms", "wall_ms")}
         expected.update(("cuda", f"{case}/{path}/reuse", metric, "batched_per_launch")
-                        for case in AaNoiseAdvisory.TINY for path in AaNoiseAdvisory.PATHS
+                        for case in AaNoiseAdvisory.TINY for path in paths
                         for metric in ("gpu_ms", "wall_ms"))
         expected.update(("cpu_schedule", f"{case}/{backend}/{schedule}", "call_ms", "single_call")
                         for case in cpu for backend in ("c", "llvm") for schedule in ("block4", "block8", "scalar"))
         expected.update(("cuda_residency", f"{case}/{a}/{b}/{api}", metric, "single_call")
                         for case in residency for a in (0, 1) for b in (0, 1) for api in ("host", "resident")
                         for metric in ("gpu_ms", "wall_ms"))
-        if len(cuda) != 42 or len(cpu) != 15 or len(rows) != 1078 or set(identities) != expected:
+        if len(cuda) != 42 or len(cpu) != 15 or set(identities) != expected:
             raise ValueError("incomplete or unknown advisory workload/path/mode/metric coverage")
         for row in rows:
             if (row["active"] is not False or row["gates_pass_fail"] is not False or row["status"] != "advisory"):
@@ -150,6 +151,7 @@ class AaNoiseAdvisory:
                 summary[f"{family}/{measurement}/{metric}"] = {
                     "rows": len(values), "median_ci_frac": statistics.median(values),
                     "over_5_percent": sum(value > .05 for value in values)}
+        thresholds = [r for r in rows if r["family"] != "cuda" or r["case"].split("/")[1] in AaNoiseAdvisory.PATHS]
         return {
             "schema_version": 1, "kind": "aa_noise_advisory", "status": "measured_advisory",
             "active": False, "gates_pass_fail": False,
@@ -196,12 +198,15 @@ class AaNoiseAdvisory:
                        "above_band": "keep the measured floor and mark above_5_percent_band; no exclusion or verdict",
                        "tiny_reuse": "measurable; report and check single-call and batched per-launch separately, each with its own floor",
                        "runtime_effect": "advisory report annotations only; never alters adaptive inference, eligibility, or exit status",
-                       "late_position": "diagnostic only; no floor supplied"},
+                       "late_position": "diagnostic only; no floor supplied",
+                       "cuda_paths": "floors only for paths cuda_bench still has; the supplied scalar32-reduction "
+                                     "and staged32-reduction rows are omitted, and scalar-reduction has no floor "
+                                     "until an A/A run measures it"},
             "family_status": {"cuda": "measured_advisory", "cuda_residency": "measured_noisy_advisory",
                               "cpu_schedule": "measured_noisy_advisory", "pytorch": "placeholder_no_aa_data"},
             "pytorch": {"status": "placeholder", "reason": "torch was not installed (ModuleNotFoundError); no PyTorch A/A data exists"},
             "summary_count_definition": "over_5_percent counts ci_frac > 0.05, not abs(pct_diff) > 5",
-            "summary_from_supplied_rows": summary, "thresholds": rows,
+            "summary_from_supplied_rows": summary, "thresholds": thresholds,
         }
 
     @staticmethod
@@ -212,7 +217,7 @@ class AaNoiseAdvisory:
                 document.get("kind") != "aa_noise_advisory" or
                 document.get("active") is not False or document.get("gates_pass_fail") is not False):
             raise ValueError("expected an inactive A/A advisory document")
-        AaNoiseAdvisory.validate_rows(document.get("thresholds"))
+        AaNoiseAdvisory.validate_rows(document.get("thresholds"), AaNoiseAdvisory.PATHS)
         if document != AaNoiseAdvisory.generate():
             raise ValueError("advisory document differs from the pinned supplied run; regenerate it")
         return document
@@ -247,17 +252,19 @@ class AaNoiseAdvisory:
         parser.add_argument("--check", action="store_true")
         args = parser.parse_args()
         try:
-            rendered = AaNoiseAdvisory.render(AaNoiseAdvisory.generate(args.source))
+            document = AaNoiseAdvisory.generate(args.source)
+            rendered = AaNoiseAdvisory.render(document)
             if args.output.resolve() == args.source.resolve():
                 raise ValueError("output must not overwrite the supplied source")
             if args.check:
                 if args.output.read_text(encoding="utf-8") != rendered:
                     raise ValueError("advisory JSON is stale; regenerate from the supplied floors")
             else:
-                args.output.write_text(rendered, encoding="utf-8", newline="\n")
+                args.output.write_bytes(rendered.encode("utf-8"))
         except (OSError, ValueError) as error:
             parser.error(str(error))
-        print(f"{'Verified' if args.check else 'Wrote'} 1078 inactive advisory floors: {args.output}")
+        print(f"{'Verified' if args.check else 'Wrote'} {len(document['thresholds'])} inactive advisory floors: "
+              f"{args.output}")
         return 0
 
 

@@ -1,6 +1,5 @@
 #include "cli/report.hpp"
 #include <algorithm>
-#include <charconv>
 #include <cmath>
 #include <cstdio>
 #include <iomanip>
@@ -76,11 +75,13 @@ std::string shapes(std::string_view value) {
   return result;
 }
 
+// Not std::from_chars: libc++, as AppleClang ships it, deletes the floating-point overload.
 double duration(const std::string &text) {
+  std::istringstream in(text);
+  in.imbue(std::locale::classic());
   double value = 0;
-  const auto parsed = std::from_chars(text.data(), text.data() + text.size(), value);
-  if (parsed.ec != std::errc{} || parsed.ptr != text.data() + text.size() ||
-      !std::isfinite(value) || value < 0)
+  in >> std::noskipws >> value;
+  if (!in || in.peek() != std::char_traits<char>::eof() || !std::isfinite(value) || value < 0)
     throw std::invalid_argument("invalid kernel report timing");
   return value;
 }

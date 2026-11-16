@@ -113,9 +113,18 @@ static void expect_float(const IOp &u, const IOp &s) {
     fail(where(u) + " operand must be a float value, got " + where(s));
 }
 
-static std::optional<std::vector<long long>> affine(const IOp &index,
-                                                    const std::vector<const IOp *> &loops,
-                                                    const std::vector<const IOp *> &atoms = {}) {
+static bool outside_int(long long v) {
+  return v > INT_MAX || v < -INT_MAX;
+}
+
+using AffineForm = std::optional<std::vector<long long>>;
+using AffineMemo = std::unordered_map<const IOp *, AffineForm>;
+
+static const AffineForm &affine(const IOp &index, const std::vector<const IOp *> &loops,
+                                const std::vector<const IOp *> &atoms, AffineMemo &memo);
+
+static AffineForm affine_node(const IOp &index, const std::vector<const IOp *> &loops,
+                              const std::vector<const IOp *> &atoms, AffineMemo &memo) {
   std::vector<long long> form(loops.size() + atoms.size() + 1, 0);
   if (auto k = std::find(atoms.begin(), atoms.end(), &index); k != atoms.end()) {
     form[loops.size() + static_cast<size_t>(k - atoms.begin())] = 1;
@@ -134,7 +143,8 @@ static std::optional<std::vector<long long>> affine(const IOp &index,
   }
   if ((index.op != Op::IADD && index.op != Op::IMUL) || index.src.size() != 2)
     return std::nullopt;
-  auto a = affine(*index.src[0], loops, atoms), b = affine(*index.src[1], loops, atoms);
+  const AffineForm &a = affine(*index.src[0], loops, atoms, memo);
+  const AffineForm &b = affine(*index.src[1], loops, atoms, memo);
   if (!a || !b)
     return std::nullopt;
   if (index.op == Op::IADD) {
@@ -154,6 +164,22 @@ static std::optional<std::vector<long long>> affine(const IOp &index,
   return form;
 }
 
+static const AffineForm &affine(const IOp &index, const std::vector<const IOp *> &loops,
+                                const std::vector<const IOp *> &atoms, AffineMemo &memo) {
+  if (auto known = memo.find(&index); known != memo.end())
+    return known->second;
+  AffineForm form = affine_node(index, loops, atoms, memo);
+  if (form && std::any_of(form->begin(), form->end(), outside_int))
+    form.reset();
+  return memo[&index] = std::move(form);
+}
+
+static AffineForm affine(const IOp &index, const std::vector<const IOp *> &loops,
+                         const std::vector<const IOp *> &atoms = {}) {
+  AffineMemo memo;
+  return affine(index, loops, atoms, memo);
+}
+
 static std::optional<long long> mixed_radix(std::vector<std::pair<long long, long long>> digits,
                                             long long limit) {
   std::sort(digits.begin(), digits.end());
@@ -164,6 +190,23 @@ static std::optional<long long> mixed_radix(std::vector<std::pair<long long, lon
     radix *= extent;
   }
   return radix;
+}
+
+static std::optional<std::unordered_map<long long, long long>>
+padded_index_coefficients(std::vector<std::pair<long long, long long>> digits,
+                          const std::unordered_map<long long, long long> &padded_extent) {
+  std::sort(digits.begin(), digits.end());
+  std::unordered_map<long long, long long> padded_coefficient;
+  long long radix = 1;
+  for (const auto &[coefficient, extent] : digits) {
+    padded_coefficient[coefficient] = radix;
+    const auto padded = padded_extent.find(coefficient);
+    const long long stretched = padded == padded_extent.end() ? extent : padded->second;
+    if (stretched > LLONG_MAX / radix)
+      return std::nullopt;
+    radix *= stretched;
+  }
+  return padded_coefficient;
 }
 
 static std::optional<size_t> lane_positions(const std::vector<const IOp *> &stores,
@@ -251,16 +294,8 @@ static std::optional<size_t> lane_positions(const std::vector<const IOp *> &stor
     if (std::get<int>(stores[0]->src[3 + j]->arg) != 1 && unit.back() <= 0)
       return std::nullopt;
   }
-  long long last = 0;
-  for (const LaneDigit &d : lane_digits) {
+  for (const LaneDigit &d : lane_digits)
     digits[d.owner].push_back({d.stride, static_cast<long long>(d.count)});
-    if (d.owner && std::get<int>(stores[0]->src[2 + d.owner]->arg) == 1)
-      continue;
-    const long long apart = d.stride * unit[d.owner];
-    if (apart <= last)
-      return std::nullopt;
-    last = apart;
-  }
   for (size_t k = 0; k < nloops; k++) {
     const int bound = std::get<int>(loops[k]->src[0]->arg);
     if (bound == 1)
@@ -274,17 +309,33 @@ static std::optional<size_t> lane_positions(const std::vector<const IOp *> &stor
       }
     digits[owner].push_back({owner ? digit_forms[0][owner - 1][k] : forms[0][k], bound});
   }
+  std::unordered_map<long long, long long> padded_extent;
   for (size_t j = 0; j < masks; j++) {
     const long long real = std::get<int>(stores[0]->src[3 + j]->arg);
     const auto padded = mixed_radix(digits[j + 1], INT_MAX);
     if (!padded || real > *padded)
       return std::nullopt;
-    if (real != 1)
+    if (real != 1) {
       digits[0].push_back({unit[j + 1], real});
+      padded_extent[unit[j + 1]] = *padded;
+    }
   }
   const auto written = mixed_radix(digits[0], static_cast<long long>(limit));
   if (!written)
     return std::nullopt;
+  const auto padded_coefficient = padded_index_coefficients(digits[0], padded_extent);
+  if (!padded_coefficient)
+    return std::nullopt;
+  long long last = 0;
+  for (const LaneDigit &d : lane_digits) {
+    if (d.owner && std::get<int>(stores[0]->src[2 + d.owner]->arg) == 1)
+      continue;
+    const long long padded_apart = d.owner ? d.stride * padded_coefficient->at(unit[d.owner])
+                                           : padded_coefficient->at(d.stride);
+    if (padded_apart <= last)
+      return std::nullopt;
+    last = padded_apart;
+  }
   return static_cast<size_t>(*written);
 }
 
@@ -299,6 +350,10 @@ static bool outer_slices(const IOp &index, const std::vector<const IOp *> &loops
 struct IndexProgram {
   std::vector<const IOp *> nodes, loops;
   std::unordered_map<const IOp *, size_t> slot;
+  struct Operands {
+    size_t lhs = 0, rhs = 0, loop = 0;
+  };
+  std::vector<Operands> operands;
   bool add(const IOp &index, size_t limit) {
     std::vector<std::pair<const IOp *, size_t>> pending{{&index, 0}};
     while (!pending.empty()) {
@@ -318,8 +373,13 @@ struct IndexProgram {
           return false;
         continue;
       }
-      if (u.op == Op::LOOP)
+      if (u.op == Op::LOOP) {
+        operands.push_back({.loop = loops.size()});
         loops.push_back(&u);
+      } else {
+        operands.push_back(binary ? Operands{slot.at(u.src[0].get()), slot.at(u.src[1].get())}
+                                  : Operands{});
+      }
       slot[&u] = nodes.size();
       nodes.push_back(&u);
       pending.pop_back();
@@ -328,7 +388,7 @@ struct IndexProgram {
     }
     return true;
   }
-  long long run(const std::unordered_map<const IOp *, long long> &at,
+  long long run(const std::vector<long long> &loop_values,
                 std::vector<unsigned long long> &values) const {
     values.resize(nodes.size());
     for (size_t k = 0; k < nodes.size(); k++) {
@@ -336,9 +396,9 @@ struct IndexProgram {
       if (u.op == Op::CONST) {
         values[k] = static_cast<unsigned long long>(std::get<int>(u.arg));
       } else if (u.op == Op::LOOP) {
-        values[k] = static_cast<unsigned long long>(at.at(&u));
+        values[k] = static_cast<unsigned long long>(loop_values[operands[k].loop]);
       } else {
-        const unsigned long long x = values[slot.at(u.src[0].get())], y = values[slot.at(u.src[1].get())];
+        const unsigned long long x = values[operands[k].lhs], y = values[operands[k].rhs];
         values[k] = u.op == Op::IADD   ? x + y
                     : u.op == Op::IMUL ? x * y
                     : !y               ? 0
@@ -394,7 +454,10 @@ private:
   void check_loop(const IOp &u);
   void check_endloop(const IOp &u);
   void check_access(const IOp &u);
-  std::optional<std::pair<long long, Range>> split_outer(const IOp &index) const;
+  using OuterSplit = std::optional<std::pair<long long, Range>>;
+  using OuterMemo = std::unordered_map<const IOp *, OuterSplit>;
+  OuterSplit split_outer_node(const IOp &index, OuterMemo &memo) const;
+  const OuterSplit &split_outer(const IOp &index, OuterMemo &memo) const;
   void check_in_slice(const IOp &u, int buffer);
   int buffer_of(const IOp &u);
   std::string describe(int buffer) const {
@@ -577,11 +640,12 @@ int Verifier::buffer_of(const IOp &u) {
   return std::get<int>(buf.arg);
 }
 
-std::optional<std::pair<long long, Range>> Verifier::split_outer(const IOp &index) const {
+Verifier::OuterSplit Verifier::split_outer_node(const IOp &index, OuterMemo &memo) const {
   if (&index == loops.front())
     return std::pair<long long, Range>{1, {0, 0}};
   if ((index.op == Op::IADD || index.op == Op::IMUL) && index.src.size() == 2) {
-    auto a = split_outer(*index.src[0]), b = split_outer(*index.src[1]);
+    const OuterSplit &a = split_outer(*index.src[0], memo);
+    const OuterSplit &b = split_outer(*index.src[1], memo);
     if (!a || !b)
       return std::nullopt;
     if (index.op == Op::IADD)
@@ -603,10 +667,20 @@ std::optional<std::pair<long long, Range>> Verifier::split_outer(const IOp &inde
   return std::nullopt;
 }
 
+const Verifier::OuterSplit &Verifier::split_outer(const IOp &index, OuterMemo &memo) const {
+  if (auto known = memo.find(&index); known != memo.end())
+    return known->second;
+  OuterSplit split = split_outer_node(index, memo);
+  if (split && (outside_int(split->first) || outside_int(split->second.lo) || outside_int(split->second.hi)))
+    split.reset();
+  return memo[&index] = std::move(split);
+}
+
 void Verifier::check_in_slice(const IOp &u, int buffer) {
   const long long bound = std::get<int>(loops.front()->src[0]->arg);
   const long long slice = static_cast<long long>(info.capacity[buffer]) / bound;
-  const auto split = split_outer(*u.src[1]);
+  OuterMemo memo;
+  const OuterSplit &split = split_outer(*u.src[1], memo);
   if (!split || (bound > 1 && split->first != slice) || split->second.lo < 0 ||
       split->second.hi >= slice)
     fail(where(u) + " accesses " + describe(buffer) + " outside the slice of " +
@@ -868,8 +942,6 @@ KernelInfo validate_kernel(const Linearizer &lin,
 KernelInfo validate_stages(const Linearizer &lin,
                            const std::string &kernel_name) {
   KernelInfo info = validate_kernel(lin, kernel_name);
-  if (lin.buffer_specs.empty())
-    fail("staged rendering requires buffer_specs");
   std::unordered_map<const IOp *, size_t> positions;
   std::vector<bool> program_scope(lin.iops.size(), false);
   std::vector<std::pair<size_t, size_t>> intervals;
@@ -1047,47 +1119,56 @@ KernelInfo validate_stages(const Linearizer &lin,
         IndexProgram index;
         if (!index.add(*u->src[1], max_shared_index_nodes))
           fail(where(*u) + " shared index is not arithmetic on loop indices, or too long to check");
-        std::vector<const IOp *> others;
+        struct Local {
+          size_t slot;
+          long long inner, bound;
+        };
+        std::vector<Local> locals;
+        std::optional<size_t> dealt_slot;
+        std::vector<size_t> others;
         const unsigned long long max_values = max_shared_index_work / index.nodes.size();
         unsigned long long work = dealt_loop ? static_cast<unsigned long long>(trips(dealt_loop))
                                              : static_cast<unsigned long long>(block_threads);
         if (work > max_values)
           fail(where(*u) + " shared index takes too many values to check");
-        for (const IOp *loop : index.loops) {
+        for (size_t k = 0; k < index.loops.size(); k++) {
+          const IOp *loop = index.loops[k];
           const auto stage_loop = std::find_if(stage.loops.begin(), stage.loops.end(),
                                                [&](const IOpPtr &l) { return l.get() == loop; });
           if (stage_loop != stage.loops.end()) {
             if (static_cast<size_t>(stage.loops.end() - stage_loop) > stage.local)
               fail(where(*u) + " shared index reads a loop over blocks");
+            long long inner = 1;
+            for (auto l = stage_loop + 1; l != stage.loops.end(); ++l)
+              inner *= std::get<int>((*l)->src[0]->arg);
+            locals.push_back({k, inner, std::get<int>(loop->src[0]->arg)});
             continue;
           }
-          if (loop == dealt_loop)
+          if (loop == dealt_loop) {
+            dealt_slot = k;
             continue;
+          }
           if (std::find(open_loops.begin(), open_loops.end(), loop) == open_loops.end() ||
               barrier_loops.count(loop))
             fail(where(*u) + " shared index reads a loop that is not open or holds a BARRIER");
-          others.push_back(loop);
+          others.push_back(k);
           const unsigned long long steps = static_cast<unsigned long long>(trips(loop));
           if (work && steps > max_values / work)
             fail(where(*u) + " shared index takes too many values to check");
           work *= steps;
         }
         bool unwritten = false;
-        std::unordered_map<const IOp *, long long> at;
+        std::vector<long long> at(index.loops.size());
         std::vector<unsigned long long> values;
         for (long long thread = 0; thread < block_threads; thread++) {
-          long long inner = block_threads;
-          for (size_t l = stage.loops.size() - stage.local; l < stage.loops.size(); l++) {
-            const long long bound = std::get<int>(stage.loops[l]->src[0]->arg);
-            inner /= bound;
-            at[stage.loops[l].get()] = thread / inner % bound;
-          }
+          for (const Local &l : locals)
+            at[l.slot] = thread / l.inner % l.bound;
           const long long dealt_end = dealt_loop ? std::get<int>(dealt_loop->src[0]->arg) : thread + 1;
           for (long long f = thread; f < dealt_end; f += block_threads) {
-            if (dealt_loop)
-              at[dealt_loop] = f;
-            for (const IOp *loop : others)
-              at[loop] = std::get<int>(loop->arg);
+            if (dealt_slot)
+              at[*dealt_slot] = f;
+            for (size_t k : others)
+              at[k] = std::get<int>(index.loops[k]->arg);
             for (bool more = true; more;) {
               const long long element = index.run(at, values);
               if (element >= 0 && static_cast<size_t>(element) < state.stored.size()) {
@@ -1097,12 +1178,12 @@ KernelInfo validate_stages(const Linearizer &lin,
                   unwritten = unwritten || !state.stored[static_cast<size_t>(element)];
               }
               more = false;
-              for (const IOp *loop : others) {
-                if (++at[loop] < std::get<int>(loop->src[0]->arg)) {
+              for (size_t k : others) {
+                if (++at[k] < std::get<int>(index.loops[k]->src[0]->arg)) {
                   more = true;
                   break;
                 }
-                at[loop] = std::get<int>(loop->arg);
+                at[k] = std::get<int>(index.loops[k]->arg);
               }
             }
           }

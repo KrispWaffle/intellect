@@ -1,150 +1,40 @@
-3. [x] Create test suite and add perf comparisons (PyTorch comparisons merged in PR #20; adaptive repetitions and A/A diagnostics in PR #22)
-    - [x] Validate expected CPU benchmark correctness coverage (implemented, tested and reviewed; PR #9, merged: https://github.com/KrispWaffle/intellect/pull/9)
-    - [x] Fix example.function_jit.cuda test invocation when CUDA tests are required: function_jit now accepts --require (ba8fccc, merged in PR #14)
-4. [x] Add function-level JIT capture and replay, like JAX/tinygrad (implemented and merged; PR #11: https://github.com/KrispWaffle/intellect/pull/11)
-    - [x] Wrap a function, capture its tensor operations/kernel sequence, and cache the compiled execution plan
-    - [x] Replay with new input values without rebuilding the graph or recompiling; specialize/recompile when input shapes change
-    - [x] Support CUDA Graph capture/replay to reduce repeated kernel launch overhead
-5. Extend lowering passes, scheduling, and kernel autotuning (board #3; the rewrite to composable loop transformations is board #93)
-    - [x] A stage has a loop nest of typed axes, and its schedule records the transformations applied to it (split, unroll, group). CPU output lanes, WGSL output blocks and CPU split sums are such transformations, lowered by the linearizer; one rule, driven by the schedule mode, says where a sum may be reordered (board #93 step 1, docs/performance.md#loop-transformations)
-    - [x] CPU matmul output blocks are a transformation too: the handwritten block4 and block8 kernels of the C and LLVM renderers are deleted, after a sweep in which lanes took 0.16 to 1.06 times their time over the shapes their tables select, median 0.22 on C and 0.63 on LLVM, with two LLVM shapes 6% slower (board #93 step 2, docs/performance.md#lanes-against-the-block-kernels)
-    - [x] CUDA lowers unrolled lanes: a thread runs one iteration of the stage's nest. Default gives CUDA convolutions and other strided sums of products the output block WebGPU takes, in 0.13 to 0.93 of the scalar stage's time (board #93 step 3, docs/performance.md#cuda-output-blocks)
-    - [x] CUDA and WGSL tree reductions are Group transformations: the kinds CudaTreeReduction and WgslTreeReduction are gone, a nest may group its steps up to three times, and each backend keeps the partials where it can: accumulators on C and LLVM, a workgroup's invocations on WGSL, a warp, a block's warps and blocks on CUDA. Every generated source is unchanged (board #93 step 3, docs/performance.md#groups)
-    - [x] The CUDA matmul tiles are expressible as transformations: Local axes make outputs a block's threads and Share stages each chunk of K in shared memory, as IR instructions (DEFINE_SHARED, BARRIER) the renderer writes out. shared_tile(stage, 1) ties the 16x16 template (median 1.00 over 231 shapes, within 3%) and shared_tile(stage, 4) takes a median 0.83 of the 64x64 register tile's time over 163 shapes, none slower (board #93 step 3, docs/performance.md#shared-tiles-against-the-handwritten-tiles)
-    - [x] Default writes a CUDA matmul's tile as those transformations where the tile divides M and N, also when an operand is read through a transposed view: 0.82 to 0.87 of the handwritten 64x64 tile's time on whole-tile matmuls, relu(x @ w + b) layers and attention's QK^T (board #93 step 3, docs/performance.md#shared-tiles-against-the-handwritten-tiles)
-    - [x] Default reorders CUDA sums and means, as it does on C, LLVM and WGSL, so one contract holds on every backend but assembly: sums and means may round differently from Baseline, everything else matches it bit for bit, and repeated calls agree bit for bit. ScheduleMode::Fast is removed. The strict CUDA sum layouts went with it: scalar32 became the transformation Local(0,32) on a reduction's nest, and staged4096 and CudaRow are deleted. The 32x32 reduction tile is left as an explicit schedule and a search candidate, because it beat a tree on 64-term sums of 65,536 and 131,072 outputs (12.04 against 15.46 us, 22.70 against 30.05 us). search_schedule follows the kernel's mode: a Default kernel's candidates may reorder sums, accepted within 2 n u (board #93 step 3, docs/performance.md#cuda-reduction-launch-selection, benchmarks/2026-11-12-cuda-strict-sums)
-    - [x] Every CUDA matmul tile is a recipe: a Pad transformation rounds a loop axis up to whole blocks, lanes or tiles, the positions past its end store nothing (a masked STORE, which the IR verifier proves writes each element once) and read position 0 of the axis instead of memory past a buffer. shared_tile pads M and N, and a short last chunk of K keeps the whole tile's copies. Against the handwritten tile on 178 shapes its tile does not divide or whose K leaves a short chunk: median 0.83 for the 64x64 tile and 0.99 for the 16x16 tile, 0.73 to 0.92 and 0.96 to 0.98 where Default picks them. ScheduleKind::CudaMatmul, its renderer, the tile fields of StageSchedule and the operand fields of KernelLaunch are deleted; the first-run tuner, schedule search and cuda_bench's tile16 use shared_tile. A matmul of one row or one column takes no tile (board #93 step 3, docs/performance.md#padded-tiles-against-the-handwritten-tiles)
-    - [x] Default picks every stage's transformations in one function, default_recipe in src/compiler/recipe.cpp: an ordered list of rules per backend and operation, each constant beside the measurement that set it. Partition, fusion and view selection ask it instead of repeating its conditions. The move left all 10.2 million plans of a 1,017,676-graph corpus unchanged. Two rules then changed on recorded sweeps: C and LLVM matmuls take lanes along a row wherever 8 divides N and 4 lanes from K = 32, in place of the per-backend tables of minimum M, K and N (never slower than the tables on 440 shapes, faster on 151, and LLVM's 300x17x300 is scalar again: board #89), and a 2D CUDA matmul tiles from the batched threshold, M N K >= 2^24 (17 recorded shapes change, each in 0.19 to 0.86 of the scalar stage's time) (board #93 step 4, docs/performance.md#the-default-recipe)
-    - [x] The CUDA reduction tile is a recipe: Share runs an unfused reduction over trailing axes in chunks whose tile, a block's outputs by a chunk's terms, the block copies to shared memory, through the lowering the matmul tiles use. reduction_tile(stage) is blocks of 64 outputs, padded where 64 does not divide the output count, and chunks of 32 terms, and keeps Baseline's bits for sum, mean, min and max. Against the handwritten 32x32 tile on 119 reductions: median 0.92, and 0.64 (0.49 to 1.05) on the 42 where that tile was the fastest variant; slower where few blocks run (one-output sums by 17% to 19%) and on few padded outputs (by up to 55%), where a tree beats both. ScheduleKind::CudaReduction, its renderer, its layout table, the output_block field of StageSchedule and cuda_bench's staged32-reduction policy are deleted, and cuda_bench's config.json is schema 6. No ScheduleKind is a loop schedule (board #93 step 5, docs/performance.md#explicit-cuda-reduction-schedules, benchmarks/2026-11-13-cuda-reduction-tile)
-    - [x] search_schedule searches transformations: schedule_moves lists the plans one move from a stage's schedule (one more Share, Group, Unroll or Local with the Split or Pad that gives it its axis; from the scalar stage also the named recipes, shared_tile of 1 to 8 lanes, reduction tiles, trees, unroll_flat and the default recipe's pick; and the moves back), each validated and, with a shared chunk, lowered. The beam search runs rounds: each stage moves every kept plan one move, new plans are measured four to a batch and the beam's fastest kept, no plan twice, until a round gains under 2%, four rounds are done or the budget ends. The bench, the per-mode acceptance rule and the 2 n u tolerance are unchanged; a cache record is applied only if the moves reach each of its schedules within four moves. schedule_candidates and its fixed list of 3 to 9 schedules per stage are deleted (board #93 step 5, docs/performance.md#schedule-search, benchmarks/2026-11-13-schedule-search-moves)
-    - Not done, of board #93: three things are not transformations. Tree row groups (CudaTreeRow), because a row group is a fusion of several reductions with their consumers, not a loop schedule (owner's decision). Scatters (CpuScatter, CudaScatter), separate lowerings, because a scatter's iteration space is ids by slices, not a loop nest over outputs (owner's decision). And the fold of a tree reduction: the IR names it by its Group axes, and the CUDA and WGSL renderers write it out (warp shuffles, shared memory, the block split).
-    - [x] schedule_candidates lists the legal schedules of one stage that keep its bits: block widths, lanes, tiles, reduction layouts, exact trees, scatters, row-group threads (PR #122; replaced by schedule_moves with board #93 step 5)
-    - [x] search_schedule: budgeted beam search over those candidates on C, LLVM and CUDA. Every trial is compiled, checked bit for bit against the requested kernel on poisoned outputs, and timed (PR #122; it searches moves since board #93 step 5)
-    - [x] Selections are cached on disk by requested source, backend and device (CPU model, threads and JIT compiler, or CUDA device name) (PR #122)
-    - [x] One switch searches every compile, as tinygrad's BEAM=N: set_compile_search or the BEAM environment variable. Kernel::compile of an expression, jit() functions (traced on their first call's values), Optimizer::compile and nn::compile_resident search each kernel, a program stage by stage on its inputs and the results of the stages before it; a second run finds every kernel in the cache. The search has no round limit or default budget and stops when a round gains under 2%; each C or LLVM trial compile has a 10 s timeout (board #97 and #98, docs/performance.md#searching-every-compile, benchmarks/2026-11-15-schedule-search-limits and 2026-11-15-compile-search)
-    - Not done: partition and fusion as search choices, WGSL moves, and replacing the first-run CUDA matmul tuner with the search
-6. [x] Reduce CUDA kernel launches and intermediate memory traffic (board #4 holds the full history; PRs #53 and #54)
-    - Done earlier: producer fusion into reductions (PR #19), RESHAPE as a view (PR #30), matmul tiles reading reshaped and transposed operands in place (PR #33, which took attention N=512 from 9 to 8 launches; main has 7 after later fusion)
-    - [x] Row groups (PR #53): last-axis reductions and their elementwise consumers run in one block per row. Sums, means and min/max fold across the block, min/max exactly; the strict row kind of PR #53, whose thread 0 added each row in index order, was deleted with board #93
-    - [x] Transposed views (PR #54): a 2D CUDA matmul with at least 32x32 outputs that reads a transposed view in place takes the strict tile, so attention no longer copies K^T
-    - Result with both PRs, RTX 5070, Default launches and resident GPU time: norm N=256 5 -> 1 and ~31 -> ~9.4 us; attention N=256 8 -> 3 and ~72 -> ~50 us; loss N=256 6 -> 2 and ~440 -> ~423 us. Fast loss N=512 ~24 -> ~19 us. Reproduce with kernel_analysis --cuda --require --case norm|attention|loss --size 256|512 on main and on the branch, alternating runs
-    - Follow-ups: CUDA scratch reuse default (board #29); Default loss strict full sum (item 9, board #7; resolved by board #93, Default folds it as a tree); general matmul epilogues (item 21, board #20); row groups are measured only at 256 and 512 columns of their 32-4096 range; backward graphs use expand, which row groups reject
-    - Deferred, payoff unproven: pass only the buffers each stage uses; reshape of a transposed operand and chains over an expression (no kernel_analysis workload produces them)
-7. [x] Parallelize CUDA reductions (core merged in PR #13: https://github.com/KrispWaffle/intellect/pull/13; epilogue/training follow-ups merged in PR #15: https://github.com/KrispWaffle/intellect/pull/15)
-    - [x] Full reductions run on a single thread: loss sums N*N values serially (262144 at N=512, ~2 ms, nearly the whole loss) -> 32-block split, 1.640 -> 0.008 ms
-    - [x] Row reductions use one thread per row with stride-N loads (uncoalesced) and only 32/256 threads active at N=32 -> lanes stride each row
-    - [x] Use warp-shuffle + block reductions (warp per row for contiguous axes, tree/multi-block for full reductions); min/max exact in Default, sum/mean only in the new ScheduleMode::Fast (removed with board #93: Default takes the tree sums)
-    - [x] Fuse single-consumer, same-shape reduction epilogues before broadcasting: layernorm sqrt(mean+eps), softmax/CE log(sum), and scalar loss division; tree mean/epilogues execute only on the result lane. Preserve shared outputs and strict division semantics; broader fusion stays in 6
-    - [x] Both Optimizer::compile and nn::compile_resident support explicit Default/Fast schedules for loss, gradients and updates; Baseline remains the default, Fast reassociation remains opt-in (since then Default is the default and, with board #93, reorders sums; Fast is removed). CPU/CUDA/graph/checkpoint regressions passed
-    - Validation: all 90 CUDA-enabled CTests covered after rerunning four corrected legacy fixtures; four CUDA-disabled Debug checks passed. RTX 5070 loss Fast GPU time improved ~19% in both capture orders (8 -> 7 launches); synthetic resident SGD/Adam steps improved 11.35x/12.43x versus Baseline, not a universal training claim. Evidence: C:/Users/krisp/.codex/worktrees/cuda-reduction-followups/intellect-git/build/verification.md and build/measurements/benchmark-results.md
-8. [x] Add algebraic graph rewrites before lowering (board #6)
-    - exp(log_softmax(x)) -> softmax(x): not a rewrite. The forms differ bitwise in 82-94% of elements (up to 60 ulp) and the optimizer only applies exact rewrites on every schedule. The last in-repo producer, pytorch_bench's softmax case, now builds nn::softmax
-    - [x] Sparse categorical cross-entropy sums each row's selected term, then the N row values, up to 2^24 + 1 classes, where float class IDs stay distinct (past that it keeps the flat sum): bit-identical, and CUDA Default loss N=512 1.903 -> 0.028 ms (RTX 3060 Ti). A flat gather was rejected: its table gradient compares every element with every id (512x4096 gradient 5.8 vs 3.9 ms) and it rejects tables over 2^24 rows
-    - [x] MultiheadAttention's causal mask is computed in the kernel from two index vectors; no [L, S] mask is uploaded. Same for kernel_analysis attention
-    - Skipping masked work in the matmul is not exact while is_causal adds -inf (a NaN or +inf dot still makes the score NaN); it needs where-semantics plus a predicated matmul. Ceiling: QK^T is 0.217 of 0.451 ms in attention N=512 Default (RTX 3060 Ti)
-9. [ ] Improve CUDA codegen quality
-    - Default's strict full sum dominated the loss (1.646 of ~1.72 ms at N=512); the loss now sums rows first (item 8), so it adds N terms. Staged loads for other one-output strict sums: PR #68; board #93 deleted that layout, and Default folds such sums as trees
-    - [x] Mark input-only buffers const __restrict__ (keep aliased scratch unrestricted) (implemented, tested and reviewed; PR #10, merged: https://github.com/KrispWaffle/intellect/pull/10)
-    - Decide an FMA policy (PR #23 kept strict __fmul_rn/__fadd_rn and --fmad=false in every mode; any FMA must be a separate explicit opt-in): strict __fmul_rn/__fadd_rn blocks contraction, while errors sit ~1000x under the 2e-4 tolerance
-        - JAX/XLA, torch.compile and tinygrad let fused kernels change rounding (FMA, reassociation, TF32/bf16 Tensor Cores); intellect forbids this outside Default's reordered sums and means
-        - Option: opt-in relaxed mode allowing FMA first, then split-K/Tensor Cores; Baseline stays bit-exact and Default keeps its sums-only contract
-        - Contract change: docs say no mode enables FMA or fast math (api.md, cuda.md, performance.md, resident-training.md); update docs and AGENTS.md together
-        - Testing: FMA gives different (usually more accurate) bits, so relaxed paths need FMA-matched host references or tolerances
-        - Measure the matmul-heavy gain (1024^3, transformer) before deciding; overhead-bound small workloads will not show it
-    - [x] Matmul register blocking (several outputs per thread); done as item 20 (PR #86)
-    - [x] Replace division by constants with multiplication where exact: CUDA powers of two (merged in PR #23; tests in PR #24). C/LLVM paths still divide
-10. [x] Make kernel_analysis results trustworthy (implemented, tested and merged; PR #12: https://github.com/KrispWaffle/intellect/pull/12)
-    - N=32 is launch-bound (~5 us/launch); identical Baseline/Default source differs by up to 45% in timing, so differences are noise
-    - [x] Default to a larger size and more samples (N=256, 100 samples); warn below that
-    - [x] Add per-stage GPU timing so the slowest kernel is visible without reading generated source (CompileOptions::cuda.stage_timing -> timings().stage_ms; report + stages.csv)
-    - [x] Interleave variant samples round-robin and report GPU-event medians; identical source now agrees within ~2% at N=256 (wall still jitters up to ~14%)
-    - [x] Flag variants whose source matches baseline as a noise floor; register example + CPU/CUDA smoke tests (accepts --require)
-11. [x] Compile training as one device-resident program (implemented, tested and merged; PR #14: https://github.com/KrispWaffle/intellect/pull/14; merge 7c93b1f05671c71704f36de26ecdd2727ab7ba61; opt-in nn::compile_resident)
-    - Optimizer::compile builds a separate kernel for the loss, each gradient, and each update; every gradient kernel recomputes the forward pass (MNIST 3x, transformer 17x, ~65 kernels per step)
-    - Each run_into uploads all inputs and downloads its output, so params, grads and Adam m/v round-trip through the host every step
-    - [x] Compile loss + all gradients + all updates as one multi-output program sharing the forward pass (additive nn::compile_resident; exact built-in SGD/Adam, CPU/C and CUDA Baseline; merged in PR #14)
-        - [x] Reuse exact earlier outputs for direct CPU/C reductions in CompiledFunction (opt-in; commit ef7e489, merged in PR #14)
-    - [x] Keep params and optimizer state device-resident and update in place (transactional double-buffer swaps, explicit host checkpoints, two parity CUDA graphs; merged in PR #14); ties into 4 (capture/replay, CUDA graphs)
-    - [x] TrainStep holds a raw Optimizer*; tie their lifetimes together (built-in SGD/Adam steps retain owned state; custom legacy hooks check owner lifetime; merged in PR #14)
-    - [x] Validate merged implementation: PR head ba8fccc and integration with main 5b20b2c each passed CPU 69/74 (5 expected CUDA-disabled skips) and selected CUDA 23/23; merge tree e0a11b8654d6e292ae871509d48424d64c3b6e1f exactly matches the tested integration. Fresh evidence: .enma/cpu-output-reuse/validation-ba8fccc/RESULTS.txt. Historical f260bac benchmarks and limitations: .enma/cpu-output-reuse/FULL-TODO11-RESULTS.txt; no new-head performance claim.
-    - Support limits: fixed graphs/shapes and non-concurrent calls; explicit host upload/readback; resident custom optimizers, LLVM/assembly and CUDA autotuning are unsupported. Default/Fast support is implemented in the #7 follow-up branch; Baseline remains the default (since then Default is the default and Fast is removed). Existing Optimizer::compile and Tensor::values behavior is preserved; see docs/resident-training.md.
-12. Add missing tensor ops
-    - [x] detach/stop_gradient; log_softmax no longer builds max-path gradients (merged in PR #18)
-    - Indexing: gather/index_select (real embedding lookup instead of one-hot matmul), slice, concat/stack, split, pad, where, scatter
-    - Math: pow, abs, tanh, sigmoid, sin/cos, clamp, softmax, logsumexp, argmax, cumsum
-    - Constructors: ones, full, arange, eye, randn/normal
-    - conv2d and pooling
-    - Int and bool dtypes: decided against. Ids, labels and masks stay float32 (exact up to 2^24), and nn::load widens int, bool, f16 and bf16 safetensors to float32 (docs/operations.md "Integer and boolean values"). fp16/bf16 compute later
-    - In-graph RNG for dropout
-13. Add an nn module layer
-    - Module base with parameters() collection instead of hand-listed parameter vectors (see mnist/transformer examples)
-    - Linear (with bias), Embedding, LayerNorm/RMSNorm, Dropout, MultiHeadAttention, Sequential
-    - Activations: GELU, SiLU, tanh, sigmoid, leaky ReLU
-    - Save/load parameters and optimizer state (state_dict equivalent)
-    - Train/eval mode once dropout exists
-14. [x] Expand losses (board #12)
-    - [x] mse_loss, l1_loss, huber_loss, binary_cross_entropy_with_logits, cross_entropy on probabilities with label smoothing, nll_loss; checked against PyTorch in nn.pytorch
-    - [x] nn::Reduction (Mean/Sum/None) on every loss; ignore_index on nll_loss and sparse_categorical_crossentropy (default none, not PyTorch's -100)
-    - [x] A label that is not an integer in [0, C) makes its row NaN. A gather of a zero table checks each label: CUDA Default loss N=512 26.6 -> 29.0 us and one more launch; a per-row match count cost 31.7 us (RTX 3060 Ti)
-15. Expand optimizers
-    - [x] Make SGD and Adam learning rates runtime inputs (merged in PR #17; transfer-count test fix in PR #21)
-    - LR schedulers: warmup, cosine, step
-    - SGD momentum/Nesterov/weight decay, AdamW, RMSprop
-    - Global-norm gradient clipping, gradient accumulation, per-parameter-group learning rates
-16. [x] Initialization, data and utilities (board #14)
-    - [x] randn (already shipped), xavier_uniform/xavier_normal, kaiming_normal
-    - [x] Rank-2 shapes are [out, in] as in nn::Linear (#105); rank 3+ is a conv weight [out, in / groups, kernel...] with PyTorch's fans. MultiheadAttention's in_proj_weight now uses xavier_uniform with the same draws
-    - [x] nn::Generator: seeded mt19937_64 streams; every random function takes one, default_generator() is what manual_seed reseeds, and each call locks its generator once
-    - [x] nn::Batches copies dataset rows into fixed batch inputs, shuffling each epoch (drop_last); mnist and transformer use it
-    - [x] nn::gradcheck (the test helpers now call it) and nn::parameter_count
-17. Add CUDA emulation tests for CPU-only CI
-    - Pipeline: generated CUDA -> NVRTC compilation -> PTX -> CPU emulator -> compare results with our reference implementation
-    - Cover small elementwise kernels, reductions, matrix multiplication, indexing, and supported shared-memory/barrier behavior
-    - Resolve PTX compatibility: test the instructions emitted by our CUDA compiler against tinygrad's GPUOcelot fork; do not assume every generated kernel works
-    - GPUOcelot: https://github.com/tinygrad/gpuocelot
-    - Resolve runtime integration: Intellect directly calls NVIDIA's driver API for contexts, memory, streams, and launches; tinygrad's Python mock cannot plug directly into our C++ runtime
-    - Start with a standalone kernel-test harness; testing the full execution path requires more driver integration
-18. [x] CUDA reduction launch layout by shape (Default mode) (merged in PR #26; scalar32 for strict sum/mean up to 65,536 contiguous / 4,096 strided outputs; superseded by board #93, item 5: the strict layouts are deleted and Default selects trees and Local(0,32) blocks)
-19. [x] CPU matmul output blocking in Default (merged in PR #25; per-backend C/LLVM block4/block8 thresholds, bias emitted separately when blocked)
-    - [ ] Open: can the C path drop volatile (src/render/cstyle.cpp:200, :355) given -ffp-contract=off (src/runtime/jit.cpp:816, :916)?
-20. [x] CUDA per-thread register tiles for matmul (implemented, tested and reviewed; PR #86: https://github.com/KrispWaffle/intellect/pull/86)
-    - Bit-exact 64x64 tile with 4x4 outputs per thread, picked from 32 output tiles; RTX 5070 1024^3 0.81 -> 0.29 ms, 2048^3 6.38 -> 2.02 ms
-21. [x] Matmul epilogues beyond bias, e.g. relu(matmul+bias) (#20)
-    - One legality rule (legal_epilogues) for selection and validation; the CUDA tile and C/LLVM blocks finish each output with the stage's scalar store steps. Attention's /sqrt(d) + mask now fuses into QK^T
-22. Unified intellect CLI and task runner (steps 1-4 merged in PRs #27, #28, #29; step 5 remains)
-    1. [x] Replace src/main.cpp's flat flag parser with intellect run|emit|bench|list.
-       intellect <target> dispatches existing files by extension, then subcommands,
-       then built-in tasks; intellect flags before the target, remaining args passed through
-    2. [x] intellect kernel.cpp compiles with build-generated intellect.toml (cxx, compiler
-       id checked at startup, flags, include and link inputs via file(GENERATE), plus
-       JIT cc/clang); cache by source+config+version hash with -MMD header deps, then
-       run. GCC/Clang first
-    3. [x] Files defining TensorPtr intellect_kernel() link a built-in driver so
-       run/emit/bench --device work on user kernels; files with main run as programs
-    4. [x] MSVC: cl.exe needs the Developer Prompt env (INCLUDE/LIB); compile through
-       recorded vcvarsall.bat
-    5. [ ] Built-in tasks: compile example sources into the binary with
-       COMPILE_DEFINITIONS main=intellect_task_<name> and an explicit src/tasks.cpp
-       table (no self-registering globals); handle non-static name clashes and
-       per-file strict-FP/CUDA flags; merge benchmarks into intellect bench <name>;
-       keep matmul_bench_aot standalone; update tests/examples and docs/benchmarks.md
-    - Later/optional: MLIR-style graph-level text format (.ix), no MLIR dependency;
-      intellect --capture out/ to dump compiled kernels as .ix
-    - Source: T3 thread 'Unified Intellect CLI and Task Runner' (1a618f8c)
-23. Run CUDA CompiledFunction calls as one shared Program
-    - CompiledFunction builds one kernel per output: {y, sum(y)} recomputes y, and each output re-uploads inputs and waits separately
-    - Replace it with one ProgramExecutor per specialization for every output count (no output-count rule; JAX/XLA, torch.compile and TinyJit all run the whole function as one program)
-    - Fix Program's fixed per-call cost first: copy buffers <= 64 KiB straight from/to caller memory, keep pinned staging and the current waits above that
-    - Measured (research adapter, RTX 5070, Windows, CUDA 13.3): 1.20-1.93x vs today on multi-output, single-output add at parity, single matmul 1.06-1.09x; all bitwise-checked
-    - Rejected: one context push per call (no gain), one wait per call (~25 us slower on large outputs), always-pageable copies (~25 us slower at 256 KB)
-    - Production work: multi-shape LRU, kernels()/inspection and profile contracts, failure semantics, regression tests in execution/CUDA suites, release before/after per docs/benchmarks.md
-    - Check the 64 KiB rule on Linux and tune it (only 1 KB, 64 KiB and 256 KiB were measured)
-    - Evidence: build/research-program-20261102, build/research-overhead-20261102/measurement-20261102-103504/findings.md
-24. [ ] Speed up GitHub Actions CI without reducing test coverage
-    - Generated-code compilation dominates: C tests compile 1374 separate kernel files, and schedule.c repeats with 1306; Clang backend tests hit the 300-second timeout in the inspected run
-    - Batch generated C kernels into fewer compilation units to reduce compiler startup and per-file overhead; evaluate LLVM and assembly compilation separately
-    - Add compiler caching for library builds and generated-code compilation while continuing to execute numerical checks
-    - [ ] main is red (run 41515086811, 2026-11-02): tools.suite_policy rejects execution.list_devices (intellect_gpu lock without the hardware label; must skip with 77 when no GPU); c and schedule.c time out at 300 s on clang-18-release and ASan/UBSan
-    - Evaluate sharding slow backend tests across jobs after accounting for repeated build/setup costs; the four test groups currently run sequentially within each compiler job
-    - Measure before/after GitHub job and test-group times across GCC Debug, Clang Release and ASan/UBSan; preserve coverage and fix the bottleneck before increasing timeouts
-    - Evidence: https://github.com/KrispWaffle/intellect/actions/runs/41508382853 (2026-11-02; failed run, including compilation timeouts)
+Open work. docs/changelog.md records what is done.
+
+1. Schedule search
+    - Partition and fusion are fixed before the search; make them search choices.
+    - WGSL stages have no moves, so WebGPU kernels are never searched.
+    - Replace the first-run CUDA matmul tuner (CudaTuneOptions) with the search.
+
+2. Loop transformations
+    - The fold of a tree reduction is not a transformation: the IR names it by its
+      Group axes, and the CUDA and WGSL renderers write it out (warp shuffles,
+      shared memory, the block split).
+
+3. CUDA codegen and launches
+    - Every CUDA stage entry takes every buffer of its kernel. Pass each stage only
+      the buffers it reads and writes, as C stage functions do.
+    - CudaJitOptions::reuse_scratch is off by default; measure whether reusing
+      scratch across nonoverlapping lifetimes should be the default.
+    - Causal attention computes the masked half of QK^T. Skipping it needs
+      where-semantics and a predicated matmul, because a NaN or +inf dot must
+      still give a NaN score. Ceiling: QK^T is 0.217 of 0.451 ms in attention
+      N=512 Default (RTX 3060 Ti).
+
+4. CUDA emulation tests for CPU-only CI
+    - Run generated CUDA through NVRTC to PTX and a CPU emulator, and compare with
+      the host references: elementwise kernels, reductions, matmuls, indexing,
+      shared memory and barriers.
+    - Check the emitted PTX against tinygrad's GPUOcelot fork
+      (https://github.com/tinygrad/gpuocelot); do not assume every kernel runs.
+    - The runtime calls the CUDA driver API directly, so start with a standalone
+      kernel harness rather than the full execution path.
+
+5. CLI built-in tasks
+    - Compile example sources into the binary with COMPILE_DEFINITIONS
+      main=intellect_task_<name> and an explicit src/tasks.cpp table, with no
+      self-registering globals. Handle non-static name clashes and per-file
+      strict-FP and CUDA flags.
+    - Merge the benchmarks into intellect bench <name>, keep matmul_bench_aot
+      standalone, and update tests/examples and docs/benchmarks.md.
+    - Optional: a graph-level text format (.ix) without an MLIR dependency, and
+      intellect --capture out/ to dump compiled kernels in it.

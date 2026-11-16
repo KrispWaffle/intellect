@@ -683,7 +683,7 @@ inline bool is_cpu_block(const StageSchedule &s, int width = 0) {
                         t[2].kind == TransformKind::Unroll && t[2].axis == 0 && t[2].amount == 2;
   return s.kind == ScheduleKind::Scalar && (t.size() == 1 || two_rows) &&
          t[0].kind == TransformKind::Unroll && t[0].axis == 0 &&
-         (width ? t[0].amount == width : t[0].amount >= 2) && !s.reduction_chunk;
+         (width ? t[0].amount == width : t[0].amount >= 2) && !s.row_threads;
 }
 // Default's schedule for a C or LLVM matmul stage that takes `width` lanes
 // (0 for none): on C, where they are 8 or more and fewer than the output's
@@ -995,7 +995,7 @@ inline size_t force_test_schedule(GeneratedKernel &generated, const TestSchedule
   for (auto &stage : generated.plan.stages)
     if (strict_schedule_legal(stage, generated.backend, s, &generated.plan)) {
       stage.schedule = s.of(stage);
-      stage.reason = "test-selected " + schedule_name(stage.schedule.kind);
+      stage.reason = "test-selected " + schedule_text(stage.schedule);
       ++forced;
     }
   if (forced) render_test_plan(generated);

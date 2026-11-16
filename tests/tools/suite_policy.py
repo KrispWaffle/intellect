@@ -2,14 +2,15 @@
 """Check the registered CTest suite against the rules in docs/testing.md.
 
     python tests/tools/suite_policy.py --ctest CTEST --build-dir DIR --config CONFIG --suites a,b
+        --doc docs/testing.md
 
 Reads `ctest --show-only=json-v1` and reports every test that lacks a timeout
 or suite label, requests GPU slots without the hardware label (or the reverse),
 requests anything but one or both of the GPU's two slots, requires a fixture
 nobody sets up, writes generated files outside a per-configuration directory,
 shares a work directory with an unrelated test, names a script that does
-not exist, or runs a Python script that checks with assert yet keeps running
-under `python -O`, which strips every assert.
+not exist, runs a Python script that checks with assert yet keeps running
+under `python -O`, which strips every assert, or is not named in docs/testing.md.
 """
 
 import argparse
@@ -65,13 +66,15 @@ def asserts_without_guard(script):
     return not guarded and any(isinstance(node, ast.Assert) for node in ast.walk(tree))
 
 
-def check(tests, suites, config):
+def check(tests, suites, config, doc):
     """Return one message per rule violation; an empty list means the suite is sound."""
     problems = []
     setups = {f for t in tests for f in as_list(t["properties"].get("FIXTURES_SETUP"))}
     users = defaultdict(list)
     for t in tests:
         name, props, command = t["name"], t["properties"], t["command"]
+        if f"`{name}`" not in doc:
+            problems.append(f"{name}: not named in docs/testing.md")
         labels = set(as_list(props.get("LABELS")))
         timeout = props.get("TIMEOUT")
         if not timeout or timeout <= 0:
@@ -116,10 +119,11 @@ def main(argv=None):
     parser.add_argument("--build-dir", required=True, type=Path)
     parser.add_argument("--config", required=True)
     parser.add_argument("--suites", required=True, help="comma-separated suite labels")
+    parser.add_argument("--doc", required=True, type=Path, help="docs/testing.md")
     args = parser.parse_args(argv)
     suites = [s for s in args.suites.split(",") if s]
     tests = load(args.ctest, args.build_dir, args.config)
-    problems = check(tests, suites, args.config)
+    problems = check(tests, suites, args.config, args.doc.read_text(encoding="utf-8"))
     for problem in problems:
         print("FAIL " + problem)
     if problems:

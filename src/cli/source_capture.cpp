@@ -43,13 +43,13 @@ struct Compiled {
 struct Session {
   Mode mode = Mode::None;
   std::string path;
-  std::string trace;
   int warmups = 3, samples = 15;
   std::uint64_t selected = 0;
   std::uint64_t count = 0;
   std::vector<Compiled> kernels;
   bool table = false;
   bool bench_header = false, sampled_selected = false, failed = false;
+  bool traced = false;
   std::string unsupported;
 };
 
@@ -87,7 +87,7 @@ template <class F> void record(F body) {
 }
 
 std::string call_site() {
-  if (!has_site) return {};
+  if (!has_site || !*site.file_name()) return {};
   const std::filesystem::path file(site.file_name());
   std::error_code error;
   const auto relative = file.lexically_relative(std::filesystem::current_path(error));
@@ -174,33 +174,7 @@ void bench(Token &token, const void *object, Run run, std::span<float> output) {
     throw;
   }
   record([&] {
-    const std::vector<float> expected(output.begin(), output.end());
-    auto poison = [&] {
-      for (size_t i = 0; i < output.size(); ++i)
-        output[i] = std::isnan(expected[i]) ? 0 : std::numeric_limits<float>::quiet_NaN();
-    };
-    auto check = [&] {
-      for (size_t i = 0; i < output.size(); ++i)
-        if (std::bit_cast<std::uint32_t>(output[i]) != std::bit_cast<std::uint32_t>(expected[i]) &&
-            !(std::isnan(output[i]) && std::isnan(expected[i])))
-          throw std::runtime_error("benchmark output changed between calls");
-    };
-    for (int i = 0; i < state.warmups; ++i) {
-      poison();
-      run(object, output);
-      check();
-    }
-    std::vector<double> times;
-    times.reserve(state.samples);
-    for (int i = 0; i < state.samples; ++i) {
-      poison();
-      const auto start = std::chrono::steady_clock::now();
-      run(object, output);
-      times.push_back(std::chrono::duration<double, std::milli>(
-          std::chrono::steady_clock::now() - start).count());
-      check();
-    }
-    std::sort(times.begin(), times.end());
+    const auto times = sample(output, state.warmups, state.samples, [&] { run(object, output); });
     if (!state.bench_header)
       append(bench_header);
     state.bench_header = true;
@@ -271,16 +245,15 @@ std::string profile_report(const std::vector<Compiled> &kernels) {
   return rows.empty() ? rows : profile_header + rows;
 }
 
-void save_trace(const Session &state) {
+void record_profile(const Session &state) {
   std::vector<viz::ProfileRow> rows;
   each_profiled(state.kernels, [&](size_t kind, std::uint64_t id, const Compiled &entry,
                                    const Stats &stats) {
     rows.push_back({kind_names[kind], profile_label(kind, id, entry, stats),
-                    backend_name(entry.backend), entry.source, id, stats.last, stats.calls,
+                    backend_name(entry.backend), entry.source, id, stats.calls,
                     stats.failures, stats.total * 1000, stats.min * 1000, stats.max * 1000});
   });
   viz::profiled(std::move(rows));
-  viz::save(state.trace);
 }
 
 void finish() {
@@ -304,7 +277,7 @@ void finish() {
     }
     if (state.mode == Mode::Profile)
       if (const auto report = profile_report(state.kernels); !report.empty()) append(report);
-    if (!state.trace.empty()) save_trace(state);
+    if (state.traced) record_profile(state);
     if (!state.failed && state.table &&
         (state.mode == Mode::Bench || state.mode == Mode::Inspect || state.mode == Mode::Profile) &&
         std::filesystem::exists(state.path)) {
@@ -348,6 +321,36 @@ void write_inspection(std::ostream &out, std::uint64_t id, const GeneratedKernel
   write_row(out, id, describe(kernel));
 }
 
+std::vector<double> sample(std::span<float> output, int warmups, int samples, const std::function<void()> &run) {
+  const std::vector<float> expected(output.begin(), output.end());
+  auto poison = [&] {
+    for (size_t i = 0; i < output.size(); ++i)
+      output[i] = std::isnan(expected[i]) ? 0 : std::numeric_limits<float>::quiet_NaN();
+  };
+  auto check = [&] {
+    for (size_t i = 0; i < output.size(); ++i)
+      if (std::bit_cast<std::uint32_t>(output[i]) != std::bit_cast<std::uint32_t>(expected[i]) &&
+          !(std::isnan(output[i]) && std::isnan(expected[i])))
+        throw std::runtime_error("benchmark output changed between calls");
+  };
+  for (int i = 0; i < warmups; ++i) {
+    poison();
+    run();
+    check();
+  }
+  std::vector<double> times;
+  times.reserve(samples);
+  for (int i = 0; i < samples; ++i) {
+    poison();
+    const auto start = std::chrono::steady_clock::now();
+    run();
+    times.push_back(std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - start).count());
+    check();
+  }
+  std::sort(times.begin(), times.end());
+  return times;
+}
+
 void assign_ids() {
   on_compile = compile;
 }
@@ -379,16 +382,12 @@ void initialize() {
   }
   if (state.mode == Mode::Profile) {
     on_profile = profile;
-    if (const auto trace = std::getenv("INTELLECT_CAPTURE_TRACE"); trace && *trace) {
-      state.trace = trace;
-      viz::enable();
-    }
+    state.traced = viz::enabled();
   }
   if (state.mode != Mode::None) std::atexit(finish);
   for (const char *variable : {"INTELLECT_CAPTURE_MODE", "INTELLECT_CAPTURE_REPORT",
                                "INTELLECT_CAPTURE_WARMUPS", "INTELLECT_CAPTURE_SAMPLES",
-                               "INTELLECT_CAPTURE_KERNEL", "INTELLECT_CAPTURE_FORMAT",
-                               "INTELLECT_CAPTURE_TRACE"}) {
+                               "INTELLECT_CAPTURE_KERNEL", "INTELLECT_CAPTURE_FORMAT"}) {
 #ifdef _WIN32
     _putenv_s(variable, "");
 #else

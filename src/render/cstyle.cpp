@@ -3,6 +3,7 @@
 #include <climits>
 #include <cstdio>
 #include <stdexcept>
+#include <unordered_set>
 
 static const struct {
   Op op;
@@ -70,6 +71,15 @@ std::string CodegenC::generate(const Linearizer &lin,
   return render(lin, info, kernel_name).source;
 }
 
+static bool spelled_by_load(const IOp &index) {
+  return index.op == Op::IADD && index.src[1]->op == Op::CONST;
+}
+
+static bool declares_int(const IOp &u) {
+  return u.op == Op::IADD || u.op == Op::IMUL || u.op == Op::IDIV || u.op == Op::IREM ||
+         u.op == Op::INDEX;
+}
+
 static size_t nest_iterations(const std::vector<IOpPtr> &nest) {
   size_t count = nest.empty() ? 0 : 1;
   for (const IOpPtr &loop : nest)
@@ -105,7 +115,6 @@ static double stage_work(const Linearizer &lin, const StageDescriptor &stage) {
 
 CCode generate_c(const KernelPlan &plan, const std::string &kernel_name) {
   validate_kernel_name(kernel_name);
-  validate_plan(plan, genType::C);
   Linearizer lin;
   lin.linearize(plan, genType::C, true);
   KernelInfo info = validate_stages(lin, kernel_name);
@@ -193,6 +202,17 @@ void CodegenC::emit_stage(const Linearizer &lin, const KernelInfo &info,
     out << (calls_pow ? "float *" : "float *restrict ") << param_name(info, b) << ", ";
   out << "int begin, int end) {\n";
   indent_level = 1;
+  read_by_name.clear();
+  for (size_t pos = spec.instruction_end; pos-- > spec.instruction_begin;) {
+    const IOp &u = *lin.iops[pos];
+    if (declares_int(u) && !read_by_name.count(&u))
+      continue;
+    for (size_t k = 0; k < u.src.size(); k++)
+      if (u.op == Op::LOAD && k == 1 && spelled_by_load(*u.src[k]))
+        read_by_name.insert({u.src[k]->src[0].get(), u.src[k]->src[1].get()});
+      else
+        read_by_name.insert(u.src[k].get());
+  }
   for (const auto &u : spec.external_dependencies)
     emit_op(info, *u);
 
@@ -314,6 +334,8 @@ void CodegenC::emit_op(const KernelInfo &info, const IOp &u) {
   case Op::IMUL:
   case Op::IDIV:
   case Op::IREM: {
+    if (!read_by_name.count(&u))
+      break;
     const char *sym = u.op == Op::IADD   ? " + "
                       : u.op == Op::IMUL ? " * "
                       : u.op == Op::IDIV ? " / "
@@ -326,6 +348,8 @@ void CodegenC::emit_op(const KernelInfo &info, const IOp &u) {
   }
 
   case Op::INDEX: {
+    if (!read_by_name.count(&u))
+      break;
     std::string name = "idx" + id, x = val(u.src[0]);
     const int bound = std::get<int>(u.arg);
     if (u.src.size() == 2) {
@@ -352,9 +376,9 @@ void CodegenC::emit_op(const KernelInfo &info, const IOp &u) {
   case Op::LOAD: {
     std::string name = alloc_tmp();
     const IOp &index = *u.src[1];
-    std::string at = val(u.src[1]);
-    if (index.op == Op::IADD && index.src[1]->op == Op::CONST)
-      at = "(long long)" + val(index.src[0]) + " + " + val(index.src[1]);
+    const std::string at = spelled_by_load(index)
+                               ? "(long long)" + val(index.src[0]) + " + " + val(index.src[1])
+                               : val(u.src[1]);
     emit("float " + name + " = " + val(u.src[0]) + "[" + at + "];");
     val_map[u.id] = name;
     break;
@@ -464,7 +488,6 @@ void CodegenC::emit_op(const KernelInfo &info, const IOp &u) {
   case Op::DEFINE_SHARED:
   case Op::BARRIER:
     throw std::invalid_argument("C: " + op_to_str(u.op) + " belongs to a stage of GPU blocks");
-  case Op::BUFFER:
   case Op::ARRAY:
   case Op::REDUCE:
   case Op::MATMUL:

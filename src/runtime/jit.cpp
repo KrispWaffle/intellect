@@ -7,11 +7,14 @@
 #include "render/codegen.hpp"
 #include "render/cstyle.hpp"
 #include "support/cache_directory.hpp"
+#include "support/memory.hpp"
+#include "support/private_directory.hpp"
 #include "support/process.hpp"
 #include "support/sha256.hpp"
 #include <algorithm>
 #include <atomic>
 #include <bit>
+#include <cctype>
 #include <cerrno>
 #include <chrono>
 #include <cmath>
@@ -198,15 +201,6 @@ static void validate_kernel(const GeneratedKernel &k) {
   }
 }
 
-static bool overlaps(const void *a, size_t a_bytes, const void *b,
-                     size_t b_bytes) {
-  if (!a_bytes || !b_bytes)
-    return false;
-  auto x = reinterpret_cast<std::uintptr_t>(a);
-  auto y = reinterpret_cast<std::uintptr_t>(b);
-  return x <= y ? y - x < a_bytes : x - y < b_bytes;
-}
-
 fs::path jit_detail::compiler_path(const JitOptions &options, genType backend) {
   if (!options.compiler.empty()) {
     const fs::path &c = options.compiler;
@@ -282,29 +276,7 @@ public:
 #ifndef _WIN32
     check_root(root);
 #endif
-    for (int attempt = 0; attempt < 64; attempt++) {
-      fs::path candidate = root / ("jit-" + jit_detail::random_hex());
-#ifdef _WIN32
-      std::error_code ec;
-      if (fs::create_directory(candidate, ec)) {
-        path = candidate;
-        return;
-      }
-      if (ec && !fs::exists(candidate))
-        throw fs::filesystem_error("jit: cannot create work directory",
-                                   candidate, ec);
-#else
-      if (mkdir(candidate.c_str(), 0700) == 0) {
-        path = candidate;
-        return;
-      }
-      if (errno != EEXIST)
-        throw std::system_error(errno, std::generic_category(),
-                                "jit: cannot create work directory '" + candidate.string() + "'");
-#endif
-    }
-    fail("could not create a unique work directory below '" + root.string() +
-         "'");
+    path = make_private_directory(root, "jit-");
   }
 
   void remove() noexcept {
@@ -510,6 +482,29 @@ static std::string unique_symbol(std::string name, std::unordered_set<std::strin
   return name;
 }
 
+// GCC and clang add library calls the source never names, such as memcpy for
+// a copy loop and exp2f for powf(2, x), and those bind to a same-named
+// definition in the module.
+static std::string module_source(const GeneratedKernel &k, const std::string &internal) {
+  const std::string &name = k.kernel_name;
+  if (k.backend == genType::C)
+    return "#define " + name + " " + internal + "\n" + k.source;
+  if (k.backend == genType::ASM)
+    return k.source + "\n.globl " + internal + "\n.set " + internal + ", " + name + "\n";
+  const auto llvm_name_char = [](char c) {
+    return std::isalnum(static_cast<unsigned char>(c)) || c == '-' || c == '$' || c == '.' || c == '_';
+  };
+  const std::string global = "@" + name;
+  std::string out;
+  size_t from = 0;
+  for (size_t at; (at = k.source.find(global, from)) != std::string::npos; from = at + global.size()) {
+    const size_t end = at + global.size();
+    out.append(k.source, from, at - from);
+    out += end < k.source.size() && llvm_name_char(k.source[end]) ? global : "@" + internal;
+  }
+  return out.append(k.source, from);
+}
+
 static void write_file(const fs::path &file, const std::string &text) {
   std::ofstream out(file, std::ios::binary);
   out.write(text.data(), static_cast<std::streamsize>(text.size()));
@@ -581,11 +576,27 @@ static constexpr std::string_view host_architecture =
     "unknown";
 #endif
 
+static bool reads_other_files(std::string_view text) {
+  auto word_char = [](char c) { return std::isalnum(static_cast<unsigned char>(c)) || c == '_'; };
+  for (size_t at = 0; at < text.size();) {
+    if (!word_char(text[at])) {
+      ++at;
+      continue;
+    }
+    const size_t end = std::find_if_not(text.begin() + at, text.end(), word_char) - text.begin();
+    const auto word = text.substr(at, end - at);
+    for (std::string_view directive : {"include", "include_next", "import", "embed", "incbin"})
+      if (word == directive)
+        return true;
+    at = end;
+  }
+  return false;
+}
+
 static std::optional<std::string> cache_key(const fs::path &compiler, const ModuleSources &sources) {
   for (const auto &[name, text] : sources)
-    for (const char *word : {"include", "incbin", "embed"})
-      if (text.find(word) != std::string::npos)
-        return std::nullopt;
+    if (reads_other_files(text))
+      return std::nullopt;
   std::error_code ec;
   const auto file = fs::canonical(compiler, ec);
   const auto size = ec ? 0 : fs::file_size(file, ec);
@@ -800,11 +811,14 @@ JitKernel JitKernel::compile(GeneratedKernel kernel, const JitOptions &options,
                              std::source_location where) {
   source_capture::Site site(where);
   validate_kernel(kernel);
-  const auto calls = stage_calls(kernel);
+  auto calls = stage_calls(kernel);
   if (options.compile_timeout.count() <= 0)
     reject("compile_timeout must be positive");
   std::unordered_set<std::string> symbols;
   insert_symbols(kernel, symbols);
+  const auto internal = unique_symbol("intellect_jit_kernel", symbols);
+  if (kernel.cpu_stages.empty())
+    calls[0].callee = internal;
   std::vector<std::string> entries;
   for (size_t s = 0; s < calls.size(); s++)
     entries.push_back(unique_symbol("intellect_jit_entry_" + std::to_string(s), symbols));
@@ -813,7 +827,7 @@ JitKernel JitKernel::compile(GeneratedKernel kernel, const JitOptions &options,
                                                             : ".s";
   auto impl = std::make_unique<Impl>(
       kernel.backend,
-      ModuleSources{{std::string("kernel") + extension, kernel.source},
+      ModuleSources{{std::string("kernel") + extension, module_source(kernel, internal)},
                     {"entry.c", entry_source(kernel, calls, entries)}},
       options, "the " + backend_name(kernel.backend) + " kernel '" + kernel.kernel_name + "'");
   for (size_t s = 0; s < calls.size(); s++)
@@ -897,7 +911,7 @@ void JitKernel::run_into(std::span<float> output) const {
     if (b.role != BufferRole::Input)
       continue;
     const float *data = k.input_data(i);
-    if (overlaps(data, b.byte_size, output.data(), out.byte_size))
+    if (bytes_overlap(data, b.byte_size, output.data(), out.byte_size))
       reject("output span overlaps " + binding_name(b));
     args[i] = b.numel ? const_cast<float *>(data) : nullptr;
   }

@@ -60,8 +60,11 @@ def main():
     with tempfile.TemporaryDirectory(prefix="fetch-dawn-") as work:
         archive = Path(work) / archive_name
         print(f"downloading {url}", flush=True)
-        with urllib.request.urlopen(url) as response, open(archive, "wb") as out:
-            shutil.copyfileobj(response, out, 1 << 20)
+        try:
+            with urllib.request.urlopen(url, timeout=60) as response, open(archive, "wb") as out:
+                shutil.copyfileobj(response, out, 1 << 20)
+        except OSError as error:
+            sys.exit(f"fetch_dawn: cannot download {url}: {error}")
         digest = hashlib.sha256(archive.read_bytes()).hexdigest()
         if digest != sha256:
             sys.exit(f"fetch_dawn: {archive_name} has SHA-256 {digest}, expected {sha256}")
@@ -72,6 +75,8 @@ def main():
                 tar.extractall(output, filter="data")
             else:
                 tar.extractall(output)
+    if not (output / library).is_file():
+        sys.exit(f"fetch_dawn: {archive_name} has no {library}")
     (output / "dawn-release.json").write_text(
         json.dumps({"release": RELEASE, "commit": COMMIT, "archive": url, "archive_sha256": sha256},
                    indent=2) + "\n", encoding="utf-8")

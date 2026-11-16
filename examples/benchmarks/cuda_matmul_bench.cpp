@@ -1,4 +1,5 @@
 #include "intellect.hpp"
+#include "backends/cuda/runtime_test.hpp"
 #include <algorithm>
 #include <charconv>
 #include <chrono>
@@ -83,9 +84,12 @@ int main(int argc, char **argv) {
         if (value != static_cast<float>(size) * 0.125f)
           throw std::runtime_error("matmul produced an incorrect result");
     };
-    for (int i = 0; i < 3 && !stopped; ++i) {
-      kernel.run_into(output);
-      check_output();
+    {
+      cuda_detail::test::PoisonedDeviceMemory poison;
+      for (int i = 0; i < 3 && !stopped; ++i) {
+        kernel.run_into(output);
+        check_output();
+      }
     }
     if (stopped)
       return 0;

@@ -63,7 +63,7 @@ int main(int argc, char **argv)
     auto logits = gpt2::logits(weights, tokens, last, context);
     if (const auto out = webgpu_export_directory(); !out.empty())
     {
-      export_webgpu(generate(logits, {genType::WGSL, "gpt2"}), out, {{"tokens", tokens}, {"last", last}});
+      export_webgpu(generate(logits, {Backend::WGSL, "gpt2"}), out, {{"tokens", tokens}, {"last", last}});
       namespace fs = std::filesystem;
       for (const auto &page : fs::directory_iterator(fs::path(__FILE__).parent_path() / "gpt2_chat"))
         fs::copy_file(page.path(), out / page.path().filename(), fs::copy_options::overwrite_existing);

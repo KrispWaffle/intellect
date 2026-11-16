@@ -46,7 +46,8 @@ struct Resources {
 };
 bool unavailable(CUresult result) {
     return result == CUDA_ERROR_NO_DEVICE ||
-           result == CUDA_ERROR_SYSTEM_DRIVER_MISMATCH;
+           result == CUDA_ERROR_SYSTEM_DRIVER_MISMATCH ||
+           result == CUDA_ERROR_COMPAT_NOT_SUPPORTED_ON_DEVICE;
 }
 }
 

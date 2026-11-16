@@ -106,7 +106,8 @@ void read_back(DeviceState &state, WGPUBuffer readback, size_t bytes, void *out,
   WGPUBufferMapCallbackInfo callback = WGPU_BUFFER_MAP_CALLBACK_INFO_INIT;
   callback.mode = WGPUCallbackMode_WaitAnyOnly;
   callback.callback = [](WGPUMapAsyncStatus status, WGPUStringView message, void *userdata, void *) {
-    if (status != WGPUMapAsyncStatus_Success) *static_cast<std::string *>(userdata) = text(message);
+    if (status != WGPUMapAsyncStatus_Success)
+      *static_cast<std::string *>(userdata) = nonempty_failure(message, "mapping status", status);
   };
   callback.userdata1 = &error;
   wait(p.BufferMapAsync(readback, WGPUMapMode_Read, 0, buffer_bytes(bytes), callback));
@@ -114,6 +115,10 @@ void read_back(DeviceState &state, WGPUBuffer readback, size_t bytes, void *out,
     throw std::runtime_error("webgpu: reading " + what + " failed: " +
                              (error.empty() ? "device lost: " + state.lost : error));
   const void *mapped = p.BufferGetConstMappedRange(readback, 0, buffer_bytes(bytes));
+  if (!mapped) {
+    p.BufferUnmap(readback);
+    throw std::runtime_error("webgpu: reading " + what + " failed: Dawn mapped no memory");
+  }
   std::memcpy(out, mapped, bytes);
   p.BufferUnmap(readback);
 }

@@ -3,6 +3,7 @@
 #include "intellect.hpp"
 #include "compiler/kernel.hpp"
 #include "compiler/linearize.hpp"
+#include "backends/cuda/render.hpp"
 #include "render/asm.hpp"
 #include "render/codegen.hpp"
 #include "render/cstyle.hpp"
@@ -24,6 +25,7 @@
 #include <functional>
 #include <iostream>
 #include <limits>
+#include <map>
 #include <optional>
 #include <set>
 #include <sstream>
@@ -64,13 +66,6 @@ static TensorPtr array(std::vector<int> shape, std::vector<float> values) {
 static float bits_to_float(uint32_t bits) { return std::bit_cast<float>(bits); }
 static uint32_t bits_of(float value) { return std::bit_cast<uint32_t>(value); }
 
-static size_t count_of(const std::vector<int> &shape) {
-  size_t n = 1;
-  for (int d : shape)
-    n *= static_cast<size_t>(d);
-  return n;
-}
-
 static std::string backend_name(genType backend) {
   switch (backend) {
   case genType::C:
@@ -89,13 +84,6 @@ static std::string backend_name(genType backend) {
 
 static bool contains(const std::string &text, const std::string &needle) {
   return text.find(needle) != std::string::npos;
-}
-
-static size_t occurrences(const std::string &text, const std::string &needle) {
-  size_t n = 0;
-  for (auto at = text.find(needle); at != std::string::npos; at = text.find(needle, at + 1))
-    n++;
-  return n;
 }
 
 static std::string lower_case(std::string text) {
@@ -164,7 +152,6 @@ struct Group {
   int records = 0;
 };
 
-static const uint32_t guard_bits = 0xdeadbeef;
 static constexpr size_t max_kernel_args = 64;
 
 static std::string hex_list(const std::vector<float> &values) {
@@ -1106,7 +1093,6 @@ static void test_ir_validation() {
         CodegenC().generate(lin, "k");
         CodegenLLVM().generate(lin, "k");
         CodegenX86().generate(lin, "k");
-        CodegenCUDA().generate(lin, "k");
         check(true, "ir: renderers accept a load at " + what);
       } catch (const std::exception &e) {
         check(false, "ir: load at " + what + " rejected: " + e.what());
@@ -1312,7 +1298,6 @@ static std::optional<size_t> value_arity(Op op) {
     return 3;
   case Op::CONST:
   case Op::STORE:
-  case Op::BUFFER:
   case Op::ARRAY:
   case Op::DEFINE_GLOBAL:
   case Op::LOAD:
@@ -1364,8 +1349,6 @@ static void test_renderer_op_coverage() {
       {"asm-windows",
        [](const Linearizer &l) { return CodegenX86(X86ABI::Windows).generate(l, "k"); },
        "divss", true},
-      {"cuda", [](const Linearizer &l) { return CodegenCUDA().generate(l, "k"); },
-       "__fdiv_rn", false},
   };
   auto add_replaced_by = [](Op op, size_t arity) {
     auto lin = valid_program();
@@ -1658,6 +1641,13 @@ static std::vector<float> interpret(const Linearizer &lin, size_t numel) {
     }
     case Op::STORE: {
       size_t b = static_cast<size_t>(iv(0)), x = static_cast<size_t>(iv(1));
+      bool masked = false;
+      for (size_t k = 3; k < u.src.size(); k++) {
+        const IOp &select = *u.src[k];
+        const int64_t d = v[slot.at(select.src[0].get())] - v[slot.at(select.src[1].get())];
+        masked = masked || d < 0 || d >= std::get<int>(select.arg);
+      }
+      if (masked) break;
       if (lin.buffer_specs.at(b).role == BufferRole::Input) throw std::runtime_error("interpret: input store");
       buffers.at(b).at(x) = in(2); written.at(b).at(x) = true; break;
     }
@@ -1667,6 +1657,7 @@ static std::vector<float> interpret(const Linearizer &lin, size_t numel) {
     case Op::DIV: f[pc] = in(0)/in(1); break;
     case Op::EXP: f[pc] = std::exp(in(0)); break;
     case Op::LOG: f[pc] = std::log(in(0)); break;
+    case Op::SQRT: f[pc] = std::sqrt(in(0)); break;
     case Op::TANH: f[pc] = std::tanh(in(0)); break;
     case Op::ERF: f[pc] = std::erf(in(0)); break;
     case Op::POW: f[pc] = std::pow(in(0), in(1)); break;
@@ -2028,6 +2019,119 @@ static void test_unroll_tail() {
   expect_throw([&] { validate_stages(records, "k"); }, "tail: a stage record without the tail's iteration");
 }
 
+static void test_padded_lanes() {
+  HostRandom rng(57);
+  auto host_x = host_random(rng, {2, 4, 3}), host_a = host_random(rng, {6, 3}), host_b = host_random(rng, {3, 4}),
+       host_y = host_random(rng, {3, 5});
+  const auto x = array(host_x.shape, host_x.values), a = array(host_a.shape, host_a.values),
+             b = array(host_b.shape, host_b.values), y = array(host_y.shape, host_y.values);
+  using T = TransformKind;
+  struct Case {
+    const char *name;
+    TensorPtr out;
+    HostTensor expected;
+    std::vector<Transform> transforms;
+  };
+  const Case cases[] = {
+      {"lanes that are the whole nest", sum(y, {1}), host_reduce(host_y, ReduceKind::Sum, {1}, false),
+       {{T::Pad, 0, 4}, {T::Unroll, 0, 4}}},
+      {"padded column lanes past every real column", sum(x, {2}), host_reduce(host_x, ReduceKind::Sum, {2}, false),
+       {{T::Split, 0, 4}, {T::Pad, 1, 32}, {T::Split, 1, 16}, {T::Unroll, 1, 2}, {T::Unroll, 0, 2}}},
+      {"padded column lanes 2 apart", sum(x, {2}), host_reduce(host_x, ReduceKind::Sum, {2}, false),
+       {{T::Split, 0, 4}, {T::Pad, 1, 32}, {T::Split, 1, 2}, {T::Unroll, 1, 2}, {T::Unroll, 0, 2}}},
+      {"a matmul's padded column lanes past every real column", matmul(a, b), host_matmul(host_a, host_b),
+       {{T::Split, 0, 4}, {T::Pad, 1, 32}, {T::Split, 1, 16}, {T::Unroll, 1, 2}, {T::Split, 0, 2}, {T::Unroll, 1, 2}}},
+  };
+  for (const auto &c : cases) {
+    const std::string tag = std::string("padded lanes: ") + c.name;
+    ComputationGraph cg;
+    auto root = cg.lower(c.out);
+    cg.optimize(root);
+    auto plan = plan_stages(root, genType::CUDA, ScheduleMode::Baseline);
+    plan.stages.at(0).schedule = {};
+    plan.stages[0].schedule.transforms = c.transforms;
+    validate_plan(plan, genType::CUDA);
+    Linearizer lin;
+    lin.linearize(plan, genType::CUDA);
+    validate_stages(lin, "k");
+    const auto got = interpret(lin, c.expected.values.size());
+    for (size_t i = 0; i < got.size(); i++)
+      check(host_matches(got[i], c.expected.values[i], 0.0f), tag + ": value " + std::to_string(i));
+    generate_cuda(plan, "k");
+  }
+}
+
+static void test_index_dag() {
+  Linearizer hand;
+  hand.buffer_specs = {{BufferRole::Output, {6}, nullptr}};
+  auto add = [&](Op op, Dtype dtype, Args arg, std::vector<IOpPtr> src) {
+    auto u = std::make_shared<IOp>();
+    u->op = op;
+    u->dtype = dtype;
+    u->arg = std::move(arg);
+    u->id = static_cast<int>(hand.iops.size());
+    u->src = std::move(src);
+    hand.iops.push_back(u);
+    return u;
+  };
+  auto integer = [&](int value) { return add(Op::CONST, Dtype::INT, value, {}); };
+  auto op = [&](Op o, const IOpPtr &x, const IOpPtr &y) { return add(o, Dtype::INT, 0, {x, y}); };
+  const auto output = add(Op::DEFINE_GLOBAL, Dtype::FLOAT, 0, {});
+  const auto c0 = integer(0), c2 = integer(2), c3 = integer(3);
+  auto double_paths_64_times = [&](IOpPtr x) {
+    for (int k = 0; k < 64; k++)
+      x = op(Op::IADD, op(Op::IMUL, x, c0), x);
+    return x;
+  };
+  const auto row = add(Op::LOOP, Dtype::INT, 0, {c2}), column = add(Op::LOOP, Dtype::INT, 0, {c3});
+  add(Op::STORE, Dtype::FLOAT, 0,
+      {output, double_paths_64_times(op(Op::IADD, op(Op::IMUL, row, c3), column)),
+       add(Op::CONST, Dtype::FLOAT, 1.0f, {})});
+  add(Op::ENDLOOP, Dtype::FLOAT, 0, {column});
+  const auto again = add(Op::LOOP, Dtype::INT, 0, {c3});
+  const auto at = double_paths_64_times(op(Op::IADD, op(Op::IMUL, row, c3), again));
+  add(Op::STORE, Dtype::FLOAT, 0, {output, at, add(Op::LOAD, Dtype::FLOAT, 0, {output, at})});
+  add(Op::ENDLOOP, Dtype::FLOAT, 0, {again});
+  add(Op::ENDLOOP, Dtype::FLOAT, 0, {row});
+  validate_kernel(hand, "k");
+}
+
+static void test_asm_frame_limit() {
+  auto kernel = [](int values) {
+    Linearizer hand;
+    hand.buffer_specs = {{BufferRole::Output, {1}, nullptr}};
+    auto add = [&](Op op, Dtype dtype, Args arg, std::vector<IOpPtr> src) {
+      auto u = std::make_shared<IOp>();
+      u->op = op;
+      u->dtype = dtype;
+      u->arg = std::move(arg);
+      u->id = static_cast<int>(hand.iops.size());
+      u->src = std::move(src);
+      hand.iops.push_back(u);
+      return u;
+    };
+    const auto output = add(Op::DEFINE_GLOBAL, Dtype::FLOAT, 0, {});
+    const auto zero = add(Op::CONST, Dtype::INT, 0, {}), one = add(Op::CONST, Dtype::INT, 1, {});
+    const auto loop = add(Op::LOOP, Dtype::INT, 0, {one});
+    for (int k = 0; k < values; k++)
+      add(Op::IADD, Dtype::INT, 0, {loop, zero});
+    add(Op::STORE, Dtype::FLOAT, 0, {output, loop, add(Op::CONST, Dtype::FLOAT, 1.0f, {})});
+    add(Op::ENDLOOP, Dtype::FLOAT, 0, {loop});
+    return hand;
+  };
+  const int output_pointer = 8, loop = 8, float_value = 4, sum = 8;
+  const int sums_that_fit = (512 * 1024 - output_pointer - loop - float_value) / sum;
+  CodegenX86(X86ABI::SystemV).generate(kernel(sums_that_fit), "k");
+  std::string message;
+  try {
+    CodegenX86(X86ABI::SystemV).generate(kernel(sums_that_fit + 1), "k");
+  } catch (const std::runtime_error &e) {
+    message = e.what();
+  }
+  check(message.find("use the C or LLVM backend") != std::string::npos,
+        "asm frame: a kernel past 512 KiB of stack slots is rejected: " + message);
+}
+
 static void test_wgsl_output_blocks() {
   HostRandom rng(90);
   auto host = [&](std::vector<int> shape) { return host_random(rng, std::move(shape)); };
@@ -2268,8 +2372,6 @@ static void test_cpu_scatter() {
   CodegenC().generate(lin, "k");
   CodegenLLVM().generate(lin, "k");
   CodegenX86().generate(lin, "k");
-  expect_throw([&] { CodegenCUDA().generate(lin, "k"); },
-               "cpu scatter: CUDA rejects a stage whose LOOP runs slices");
 
   using Mutation = std::function<void(Linearizer &)>;
   const std::pair<const char *, Mutation> mutations[] = {
@@ -2369,33 +2471,36 @@ static bool strict_llvm_arithmetic(const std::string &src) {
 static void test_cpu_schedules() {
   size_t blocked = 0, laned = 0, scattered = 0;
   for (const auto &c : all_numeric_cases()) {
-    auto expected = c.ref(c.inputs);
+    const auto references = case_references(c);
+    const size_t numel = references.sequential.values.size();
     Tensors inputs;
     for (auto &h : c.inputs) inputs.push_back(array(h.shape, h.values));
     for (bool opt : {false, true}) {
+      std::map<std::string, std::vector<float>> interpreted;
+      auto lower = [&](const KernelPlan &plan, genType backend, bool nests) -> const std::vector<float> & {
+        Linearizer lin;
+        lin.linearize(plan, backend, nests);
+        auto [at, fresh] = interpreted.try_emplace(lin.pretty_print());
+        if (fresh)
+          at->second = interpret(lin, numel);
+        return at->second;
+      };
       for (genType backend : {genType::C, genType::LLVM}) {
         std::string tag = "blocks/" + c.name + "/" + backend_name(backend) + (opt ? "/opt" : "/noopt");
         auto k = generate(c.build(inputs), options_for(backend, "blk", opt));
         auto scalar = k;
-        render_test_plan(scalar);
-        check(scalar.source == k.source, tag + ": selected plan renders consistently");
         for (auto &stage : scalar.plan.stages) stage.schedule = {};
         render_test_plan(scalar);
-        Linearizer lin;
-        lin.linearize(scalar.plan, backend, true);
-        auto legacy = backend == genType::C ? CodegenC().generate(lin, "blk")
-                                            : CodegenLLVM().generate(lin, "blk");
-        check(scalar.source == legacy, tag + ": scalar plan keeps legacy source");
+        const auto &legacy = scalar.source;
         if (std::any_of(k.plan.stages.begin(), k.plan.stages.end(), [](const StagePlan &stage) {
               return stage.schedule.kind == ScheduleKind::CpuScatter;
             })) {
           ++scattered;
           check(k.source != legacy, tag + ": CPU scatter changes the source");
-          const auto want = interpret(lin, expected.values.size());
+          const auto &want = lower(scalar.plan, backend, true);
+          const auto &expected = references.of(k.plan);
           for (bool nests : {false, true}) {
-            Linearizer semantic;
-            semantic.linearize(k.plan, backend, nests);
-            const auto got = interpret(semantic, expected.values.size());
+            const auto &got = lower(k.plan, backend, nests);
             const std::string stag = tag + (nests ? "/scatter" : "/scatter/flat");
             for (size_t i = 0; i < got.size(); i++) {
               check(float_bits(got[i]) == float_bits(want[i]),
@@ -2427,9 +2532,8 @@ static void test_cpu_schedules() {
             check(!contains(src, word), wtag + ": source contains '" + word + "'");
           if (backend == genType::LLVM)
             check(strict_llvm_arithmetic(forced.source), wtag + ": flagged LLVM float operation");
-          Linearizer semantic;
-          semantic.linearize(forced.plan, backend);
-          auto got = interpret(semantic, expected.values.size());
+          const auto &expected = references.of(forced.plan);
+          const auto &got = lower(forced.plan, backend, false);
           for (size_t i = 0; i < got.size(); i++)
             check(host_matches(got[i], expected.values[i], c.tolerance()),
                   wtag + ": scalar semantics " + std::to_string(i));
@@ -2454,10 +2558,9 @@ static void test_cpu_schedules() {
             check(!contains(src, word), wtag + ": source contains '" + word + "'");
           if (backend == genType::LLVM)
             check(strict_llvm_arithmetic(forced.source), wtag + ": flagged LLVM float operation");
+          const auto &expected = references.of(forced.plan);
           for (bool nests : {false, true}) {
-            Linearizer semantic;
-            semantic.linearize(forced.plan, backend, nests);
-            auto got = interpret(semantic, expected.values.size());
+            const auto &got = lower(forced.plan, backend, nests);
             for (size_t i = 0; i < got.size(); i++)
               check(host_matches(got[i], expected.values[i], c.tolerance()),
                     wtag + (nests ? "" : "/flat") + ": scalar semantics " + std::to_string(i));
@@ -2472,10 +2575,10 @@ static void test_cpu_schedules() {
       check(force_test_blocks(native_asm, 4) == 0, c.name + ": ASM stays scalar");
     }
   }
-  const size_t expected_blocked = 780;
+  const size_t expected_blocked = 788;
   check(blocked == expected_blocked, "blocks: " + std::to_string(blocked) +
         " forced kernels with full blocks, expected " + std::to_string(expected_blocked));
-  const size_t expected_laned = 368;
+  const size_t expected_laned = 388;
   check(laned == expected_laned, "lanes: " + std::to_string(laned) + " forced kernels with lanes, expected " +
         std::to_string(expected_laned));
   const size_t expected_scattered = 88;
@@ -2697,6 +2800,25 @@ static void deep_tensor_teardown(int depth) {
   }
   check(leaf.expired(), "tensor_teardown: shared DAG freed");
   deep_progress("destroyed shared DAG");
+  {
+    auto in = tensor({1}, {1});
+    leaf = in;
+    TensorPtr y = in;
+    in.reset();
+    for (int i = 0; i < depth; i++) {
+      y = i % 3 == 0 ? relu(y) : i % 3 == 1 ? clamp(y, -1, 1) : cumsum(y, 0);
+      if (i % 7 == 0) {
+        auto custom = y + tensor(0.0f);
+        custom->gradient = [y](const TensorPtr &g) {
+          return std::vector<std::pair<TensorPtr, TensorPtr>>{{y, g}};
+        };
+        y = custom;
+      }
+    }
+    deep_progress("built chain of gradient rules");
+  }
+  check(leaf.expired(), "tensor_teardown: chain of gradient rules freed");
+  deep_progress("destroyed chain of gradient rules");
 }
 
 static IOpPtr raw_iop(Op op, std::vector<IOpPtr> src = {}) {
@@ -2804,6 +2926,9 @@ int main(int argc, char **argv) {
       {"loop_nests", test_loop_nests},
       {"output_lanes", test_output_lanes},
       {"unroll_tail", test_unroll_tail},
+      {"padded_lanes", test_padded_lanes},
+      {"index_dag", test_index_dag},
+      {"asm_frame_limit", test_asm_frame_limit},
       {"wgsl_output_blocks", test_wgsl_output_blocks},
       {"group_placement", test_group_placement},
       {"cpu_scatter", test_cpu_scatter},

@@ -6,7 +6,8 @@ intellect_add_test(viz TIMEOUT 300 LABELS viz jit
     PROPERTIES ENVIRONMENT "VIZ=0" FIXTURES_SETUP viz_trace)
 intellect_add_test(viz.relay TIMEOUT 120 LABELS viz
     COMMAND Python3::Interpreter "${CMAKE_CURRENT_SOURCE_DIR}/test_relay.py"
-        --cli "$<TARGET_FILE:intellect>" --exe "$<TARGET_FILE:intellect_viz_tests>")
+        --cli "$<TARGET_FILE:intellect>" --exe "$<TARGET_FILE:intellect_viz_tests>"
+    PROPERTIES SKIP_RETURN_CODE 77)
 
 if(INTELLECT_TEST_NODE)
     intellect_add_test(viz.layout TIMEOUT 60 LABELS viz unit

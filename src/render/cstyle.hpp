@@ -5,6 +5,7 @@
 #include "compiler/linearize.hpp"
 #include "render/codegen.hpp"
 #include <string>
+#include <unordered_set>
 #include <vector>
 
 struct CCode {
@@ -38,13 +39,14 @@ std::string c_entry_source(const std::string &kernel_name, const std::vector<Buf
 class CodegenC : public Codegen {
 public:
   std::string generate(const Linearizer &lin,
-                       const std::string &kernel_name = "kernel") override;
+                       const std::string &kernel_name = "kernel");
 
   // Exact C literal for a finite float.
   static std::string float_literal(float val);
 
 private:
   int next_tmp = 0;
+  std::unordered_set<const IOp *> read_by_name;
 
   static std::string int_literal(int val);
   std::string alloc_tmp();

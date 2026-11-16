@@ -1,5 +1,6 @@
 #include "intellect.hpp"
 #include "support/check.hpp"
+#include "support/poison.hpp"
 #include "support/reference.hpp"
 #include <bit>
 #include <cfloat>
@@ -249,10 +250,40 @@ void file_rejections() {
   check(rejected(raw_file("many_values.safetensors", metadata_of_zeros((size_t(1) << 20) - 2), {}),
                  "a header past 2^20 JSON values").find("more than 1048576 values") != std::string::npos,
         "the error names the value limit");
+  for (const std::string name : {"a\\ud800b", "a\xff" "b"})
+    check(rejected(raw_file("bad_name.safetensors", "{\"" + name + "\":" + info("F32", "[1]", 0, 4) + "}", {1}),
+                   "a name that is not valid UTF-8").find("not valid UTF-8") != std::string::npos,
+          "the error says the name is not valid UTF-8");
   rejected(raw_file("not_json.safetensors", "{\"a\":", {}), "a malformed header");
   rejected(raw_file("array.safetensors", "[]", {}), "a header that is not an object");
   rejected(raw_file("fraction.safetensors", "{\"a\":" + info("F32", "[1.5]", 0, 4) + "}", {1}),
            "a fractional dimension");
+  const auto tensor_header = [](const std::string &dtype, const std::string &shape, const std::string &offsets) {
+    return "{\"t\":{\"dtype\":" + dtype + ",\"shape\":" + shape + ",\"data_offsets\":" + offsets + "}}";
+  };
+  const std::string word(4, 'a');
+  for (const auto &[what, header, data, reason] : std::vector<std::tuple<std::string, std::string, std::string, std::string>>{
+           {"a shape past INT_MAX elements", tensor_header("\"F32\"", "[65536,65536]", "[0,0]"), "", "exceeds INT_MAX"},
+           {"an empty shape past INT_MAX elements", tensor_header("\"F32\"", "[0,2147483647,2147483647]", "[0,0]"), "",
+            "exceeds INT_MAX"},
+           {"a dimension past INT_MAX", tensor_header("\"F32\"", "[4294967296]", "[0,0]"), "", "exceeds INT_MAX"},
+           {"a negative dimension", tensor_header("\"F32\"", "[-1]", "[0,0]"), "", "not a nonnegative integer"},
+           {"an exponent dimension", tensor_header("\"F32\"", "[1e0]", "[0,4]"), word, "not a nonnegative integer"},
+           {"a dimension written 1.0", tensor_header("\"F32\"", "[1.0]", "[0,4]"), word, "not a nonnegative integer"},
+           {"offsets past 2^53", tensor_header("\"F32\"", "[1]", "[1152921504606846976,1152921504606846980]"), word,
+            "data_offsets is not a nonnegative integer"},
+           {"an unknown dtype", tensor_header("\"C64\"", "[1]", "[0,8]"), word + word, "has dtype C64"},
+           {"a lowercase dtype", tensor_header("\"f32\"", "[1]", "[0,4]"), word, "has dtype f32"},
+           {"a numeric dtype", tensor_header("3", "[1]", "[0,4]"), word, "needs a dtype string"},
+           {"three offsets", tensor_header("\"F32\"", "[1]", "[0,4,8]"), word, "data_offsets [begin, end]"},
+           {"a tensor that is an array", "{\"t\":[1,2]}", "", "needs a dtype string"},
+           {"data after the header object", "{}x", "", "unexpected trailing data"},
+           {"a byte order mark", "\xef\xbb\xbf{}", "", "not a JSON object"},
+           {"nesting 100000 deep", "{\"__metadata__\":" + std::string(100000, '[') + std::string(100000, ']') + "}", "",
+            "nesting is too deep"}}) {
+    const auto error = rejected(raw_bytes("hostile.safetensors", header, data), what);
+    check(error.find(reason) != std::string::npos, what + " names the reason: " + error);
+  }
   {
     std::ofstream(files / "short.safetensors", std::ios::binary) << "abc";
   }
@@ -627,7 +658,8 @@ void dropout_values() {
   check(half.forward(x) == x, "Dropout in evaluation mode returns its input");
   check(nn::Dropout(0.0f).forward(x) == x && nn::dropout(x, 0.0f) == x && nn::dropout(x, 0.5f, false) == x,
         "p = 0 or no training returns the input");
-  const auto zeroed = Kernel::compile(nn::dropout(tensor({5}, {2, -3, -0.0f, inf, nan}), 1.0f), options).run();
+  const auto zeroed =
+      run_poisoned(Kernel::compile(nn::dropout(tensor({5}, {2, -3, -0.0f, inf, nan}), 1.0f), options), "p = 1");
   same_bits(std::vector<float>(zeroed.begin(), zeroed.begin() + 3), std::vector<float>{0.0f, -0.0f, -0.0f},
             "p = 1 multiplies by 0, keeping the sign");
   check(std::isnan(zeroed[3]) && std::isnan(zeroed[4]), "p = 1 gives NaN for infinities and NaN, as x * 0 does");
@@ -759,6 +791,12 @@ void linear_values() {
   for (const auto &tensor : {layer.weight, layer.bias})
     for (float value : tensor->values())
       check(-bound <= value && value <= bound, "Linear(4, 2) draws within 1/sqrt(4)");
+  nn::Linear wide(4, 64);
+  for (const auto &tensor : {wide.weight, wide.bias}) {
+    float largest = 0;
+    for (float value : tensor->values()) largest = std::max(largest, std::abs(value));
+    check(largest <= bound && largest > 0.9f * bound, "Linear(4, 64)'s draws fill the range 1/sqrt(4)");
+  }
   nn::manual_seed(3);
   nn::Linear again(4, 2);
   same_bits(again.weight->values(), layer.weight->values(), "manual_seed repeats Linear's weight");
@@ -780,7 +818,7 @@ void linear_values() {
             std::vector<float>{2}, "Linear without bias");
 }
 
-std::vector<float> run(const TensorPtr &e) { return Kernel::compile(e, options).run(); }
+std::vector<float> run(const TensorPtr &e) { return run_poisoned(Kernel::compile(e, options), "module kernel"); }
 
 void conv2d_values() {
   nn::manual_seed(3);
@@ -920,6 +958,11 @@ void layer_norm_values() {
             "a large constant row gives the bias");
   same_bits(run(nn::LayerNorm(1).forward(tensor({2, 1}, {3, -7}))), std::vector<float>{0, 0},
             "a single normalized element gives the bias");
+  same_bits(run(nn::layer_norm(tensor({2}, {1, 3}), {2}, nullptr, nullptr, 3.0f)), std::vector<float>{-0.5f, 0.5f},
+            "layer_norm adds eps to the variance under the square root");
+  const auto unit = run(nn::LayerNorm(2).forward(tensor({2}, {1, 3})));
+  const float spread = static_cast<float>(1 / std::sqrt(1 + 1e-5));
+  check(std::abs(unit[0] + spread) < 1e-7f && std::abs(unit[1] - spread) < 1e-7f, "LayerNorm's default eps is 1e-5");
   nn::LayerNorm four(4);
   four.load_state_dict({{"weight", tensor({4}, {2, 2, 2, 2})}, {"bias", tensor({4}, {1, -1, 0.5f, 3})}});
   same_bits(run(four.forward(tensor({4}, {1e20f, -1e20f, 0, 0}))), std::vector<float>{1, -1, 0.5f, 3},
@@ -951,6 +994,8 @@ void rms_norm_values() {
   same_bits(run(exact.forward(tensor({4}, {1, -1, -1, 1}))), std::vector<float>{2, -3, 1, 0.5f},
             "RMSNorm divides by the root mean square, then scales");
   same_bits(run(nn::RMSNorm(4).forward(zeros({1, 4}))), std::vector<float>(4, 0.0f), "a zero row stays zero");
+  same_bits(run(nn::rms_norm(tensor({2}, {3, 4}), {2}, nullptr, 3.5f)), std::vector<float>{0.75f, 1},
+            "rms_norm adds eps to the mean square under the square root");
   same_bits(run(exact.forward(tensor({4}, {1e20f, -1e20f, 1, 0}))), std::vector<float>{0, -0.0f, -0.0f, 0},
             "a row whose float32 mean square overflows gives zeros");
   const auto x = tensor({1, 4}, {1e-4f, -3e-4f, 2e-4f, 0});
@@ -1034,6 +1079,21 @@ void attention_values() {
             "attn_mask is added to the scores, and a query masked from every key gives out_proj.bias");
   same_bits(run(mean.forward(rows_of(query, 0, 2), values, values, nullptr, true)), std::vector<float>{1.5f, 1, 2.5f, -2},
             "is_causal lets query i see keys 0 to i");
+
+  nn::MultiheadAttention scaled(4, 2);
+  std::vector<float> identity(12 * 4, 0.0f);
+  for (int row = 0; row < 12; ++row) identity[row * 4 + row % 4] = 1;
+  scaled.load_state_dict({{"in_proj_weight", tensor({12, 4}, identity)},
+                          {"in_proj_bias", zeros({12})},
+                          {"out_proj.weight", tensor({4, 4}, {1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1})},
+                          {"out_proj.bias", zeros({4})}});
+  const auto attended = run(scaled.forward(tensor({1, 4}, {1, 1, 0, 0}), tensor({2, 4}, {1, 0, 0, 0, 0, 0, 0, 0}),
+                                           tensor({2, 4}, {1, 0, 2, 0, 0, 1, 0, 4})));
+  const double first = 1 / (1 + std::exp(-1 / std::sqrt(2.0)));
+  const std::vector<double> want{first, 1 - first, 1, 2};
+  bool near = attended.size() == want.size();
+  for (size_t i = 0; near && i < want.size(); ++i) near = std::abs(attended[i] - want[i]) < 1e-6;
+  check(near, "each head scales its scores by 1/sqrt(head_dim)");
 
   nn::MultiheadAttention parts(2, 2);
   parts.load_state_dict({{"in_proj_weight", tensor({6, 2}, {1, 0, 0, 1, 100, 0, 0, 100, 0, 1, 1, 0})},
@@ -1493,6 +1553,33 @@ void generator_and_batches_dicts() {
     check(error.find(message) != std::string::npos, "the Batches rejection names " + message + ": " + error);
     same_dicts(loaded.state_dict(), saved, "a rejected Batches load changes nothing");
   }
+}
+
+void reads_keep_versions() {
+  nn::Linear layer(3, 2);
+  nn::SGD sgd(layer.parameters(), 0.1f, 0.9f);
+  const auto data = nn::rand({8, 3});
+  nn::Batches batches({data}, {zeros({4, 3})}, false);
+  const auto source = tensor({1, 1}, {1.0f});
+  nn::Linear target(1, 1, false);
+  const auto versions = [](const std::vector<TensorPtr> &arrays) {
+    std::vector<std::uint64_t> out;
+    for (const auto &array : arrays) out.push_back(array->version);
+    return out;
+  };
+  const std::vector<TensorPtr> read{layer.weight, sgd.momentum_buffer()[0], data, source};
+  const auto before = versions(read);
+  nn::save(layer.state_dict(), files / "versions.safetensors");
+  const auto saved = sgd.state_dict();
+  batches.next();
+  batches.next();
+  target.load_state_dict({{"weight", source}});
+  check(versions(read) == before, "save, state_dict, Batches::next and load_state_dict leave read arrays' versions");
+  std::vector<TensorPtr> entries;
+  for (const auto &[key, value] : saved) entries.push_back(value);
+  const auto loaded = versions(entries);
+  sgd.load_state_dict(saved);
+  check(versions(entries) == loaded, "an optimizer load leaves the dict's versions");
 }
 
 nn::StateDict edited(const nn::StateDict &dict, const std::function<void(nn::StateDict &)> &change) {
@@ -2149,6 +2236,7 @@ int main(int argc, char **argv) {
     resume_resident_exactly();
     resume_dropout_and_shuffles_exactly();
     generator_and_batches_dicts();
+    reads_keep_versions();
     resident_session_rejects_optimizer_loads();
     fs::remove_all(root);
     std::cout << "Modules and state dicts: " << checks << " checks passed\n";

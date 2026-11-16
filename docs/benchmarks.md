@@ -134,8 +134,9 @@ the user-supplied `cffc13c` versus `05829a9` scout digest on an RTX 5070,
 Ryzen 7 7800X3D, CUDA 13.3, with unpinned clocks. Its 702 rows used 10 independent
 process repetitions per side, except throughput's 5. The reported spreads are
 min..max ranges of process medians, **not confidence intervals**. Their overlap
-does not establish equivalence. That comparison had no baseline for the new #19
-reduction cases or #20 PyTorch cases; the latter were listed, not measured.
+does not establish equivalence. That comparison had no baseline for the
+reduction cases of PR #19 or the PyTorch cases of PR #20; the latter were
+listed, not measured.
 
 These defaults are budget choices with explicit derivations:
 
@@ -172,15 +173,18 @@ statistical look when a time cap interrupts a checkpoint interval.
 
 ### Measured A/A advisory floors
 
-The current [floor file](../benchmarks/calibration/2026-10-29-aa2-ef53906c-noise-floors.json)
+The current [floor file](https://github.com/KrispWaffle/intellect/blob/main/benchmarks/calibration/2026-10-29-aa2-ef53906c-noise-floors.json)
 replaces the first-run CUDA advisory and the residency/CPU-schedule placeholders.
-It contains 840 normal CUDA metric rows, 20 batched per-launch CUDA metric rows,
+It contains 504 normal CUDA metric rows, 12 batched per-launch CUDA metric rows,
 90 CPU-schedule wall-time-per-call rows named `call_ms`, and 128 residency metric
-rows. GPU-event and wall floors remain separate. Every row has `status: advisory`,
+rows. Its CUDA floors cover the `baseline`, `default` and `tile16` paths. The
+supplied rows for the removed `scalar32-reduction` and `staged32-reduction`
+policies are left out, and `scalar-reduction` has no floor until an A/A run
+measures it. GPU-event and wall floors remain separate. Every row has `status: advisory`,
 `active: false`, and `gates_pass_fail: false`.
 
-[`examples/benchmarks/aa_noise_advisory.py`](../examples/benchmarks/aa_noise_advisory.py) generates the
-file from the [supplied rounded values](../benchmarks/calibration/2026-10-29-aa2-ef53906c-supplied-floors.txt).
+[`examples/benchmarks/aa_noise_advisory.py`](https://github.com/KrispWaffle/intellect/blob/main/examples/benchmarks/aa_noise_advisory.py) generates the
+file from the [supplied rounded values](https://github.com/KrispWaffle/intellect/blob/main/benchmarks/calibration/2026-10-29-aa2-ef53906c-supplied-floors.txt).
 It validates complete coverage and pins the input's UTF-8/LF SHA256. Loading also
 checks every floor and provenance field against that source, rejecting invented
 medians or changed values under the historical identity. These commands only
@@ -215,7 +219,7 @@ Provenance in the file records:
   throttle-mask samples, all aligned to CPU-schedule processes. Alignment alone
   does not establish a cause.
 
-The ten tiny `elementwise-256/*/reuse` and `matmul-7x13x11/*/reuse` cases are
+The six tiny `elementwise-256/*/reuse` and `matmul-7x13x11/*/reuse` cases are
 measurable in this artifact and have no `unresolvable` exclusion. Their batched
 floors come only from the supplied `B:` rows. Their normal pinned single-call
 floors come only from the normal rows. Reports show and check both forms under
@@ -238,26 +242,26 @@ and `short-per-case.csv` in the run directory, they agree with `analysis-final.m
 
 The apparent discrepancy counted different statistics. The generated
 `over_5_percent` values under `summary_from_supplied_rows` count `ci_frac > 0.05`.
-All 1,078 committed floors match the full CSV values rounded to four decimals,
+All 1,078 supplied floors match the full CSV values rounded to four decimals,
 so no threshold correction is needed. Rounded floors give medians of 0.01655
 and 0.0183 for CUDA GPU-event and wall; the full CSV medians round to 0.0166
 and 0.0183. The bootstrap was not rerun. Missing wall/residency medians and other
 columns omitted from the committed rounded input remain absent or null.
 
 The roughly 20-us setting is the adaptive driver's configurable
-`metric_floor_ms: 0.020` in [`benchmarks/adaptive-defaults.json`](../benchmarks/adaptive-defaults.json);
+`metric_floor_ms: 0.020` in [`benchmarks/adaptive-defaults.json`](https://github.com/KrispWaffle/intellect/blob/main/benchmarks/adaptive-defaults.json);
 zero disables it. It is an eligibility floor, not a latency cutoff that selects
 batching. A/A batch diagnostics select the two explicit workloads above, across
-five paths in reuse mode; `--batch-launches` configures the batch length. Both
-single-call and batched per-launch GPU/wall rows remain visible for all ten cases.
+every `cuda_bench` policy in reuse mode; `--batch-launches` configures the batch
+length. Both single-call and batched per-launch GPU/wall rows remain visible for
+each of those cases.
 
 PyTorch floors remain placeholders: torch was not installed
 (`ModuleNotFoundError`), so no PyTorch A/A data exists. The first-run
-[CSV](../benchmarks/calibration/2026-10-29-aa-cffc13cc54-cuda-provisional-noise-floor.csv)
-and [JSON](../benchmarks/calibration/2026-10-29-aa-cffc13cc54-cuda-provisional-noise-floor.json)
-are retained as historical evidence, explicitly superseded by this file.
-Their old tiny-case exclusions and possibly-too-loose thresholds are not current
-policy. `examples/benchmarks/cuda_noise_advisory.py --check` still reproduces that archive.
+[CSV](https://github.com/KrispWaffle/intellect/blob/main/benchmarks/calibration/2026-10-29-aa-cffc13cc54-cuda-provisional-noise-floor.csv)
+is retained as historical evidence, explicitly superseded by this file.
+Its old tiny-case exclusions and possibly-too-loose thresholds are not current
+policy.
 
 ### A/A sampling diagnostics
 
@@ -267,7 +271,7 @@ and 27-32 us. Clocks did not explain the split; host/driver launch timing is the
 current hypothesis. The second pinned run supplies the advisory floors above;
 the launch-timing hypothesis remains unconfirmed.
 
-[`benchmarks/aa/run.py`](../benchmarks/aa/run.py) collects this diagnosis without
+[`benchmarks/aa/run.py`](https://github.com/KrispWaffle/intellect/blob/main/benchmarks/aa/run.py) collects this diagnosis without
 performance gates. It accepts one existing `--exe` path and never builds a
 binary. Both labels use that canonical path, and its SHA256 is checked before
 and after each process. Process pairs alternate `ab, ba, ab, ...`. Each label
@@ -276,8 +280,8 @@ and for B must complete before A1 starts. Prewarm observations are labelled
 separately and excluded from the measured repetitions. NVRTC's content-checked
 cache remains shared across labels and repetitions.
 
-Perf scout owns collection. Set the repetition count and process timeout
-explicitly before running this command on the measurement machine:
+Set the repetition count and process timeout explicitly before running
+this command on the measurement machine:
 
 ```powershell
 python benchmarks/aa/run.py --exe PATH/TO/cuda_bench.exe `
@@ -285,7 +289,7 @@ python benchmarks/aa/run.py --exe PATH/TO/cuda_bench.exe `
 ```
 
 `--reps` counts process pairs. `--timeout-s` also applies to the prewarm
-processes. Defaults are all five paths, both allocation modes, 15 samples and
+processes. Defaults are every `cuda_bench` policy, both allocation modes, 15 samples and
 3 warmups; `--case` selects one workload explicitly. `--smoke` retains the full
 catalog. The output directory must be new. The script records operational
 completion or failure, never a performance pass/fail decision. A worker error,
@@ -349,9 +353,9 @@ the native timestamps/load samples and links them to the label and repetition.
 
 ### Same-SHA A/A calibration
 
-Run this fixed-checkpoint pilot later on lyrica with one executable used for both
-arms and the same schedule. It has not been run yet; the advisory bootstrap
-summary above does not replace it. Each arm still starts a separate process. The revision flag is an
+This fixed-checkpoint pilot uses one executable for both arms and the same
+schedule. The repository holds no result of it, and the advisory bootstrap
+summary above does not replace one. Each arm still starts a separate process. The revision flag is an
 operator-declared source label; identical executable SHA256 hashes enforce A/A
 artifact identity. It does not substitute for matching build provenance.
 
@@ -376,9 +380,8 @@ unknown per-case costs from kernel medians. The recommendations use independent
 process medians and are **pilot-derived**, not certified performance thresholds.
 Incomplete or noisy cases remain explicitly unresolved. Use the emitted config
 for a **fresh independent run**; selecting defaults with the pilot does not turn
-that same pilot into confirmatory evidence. No GPU timing or fixed-checkpoint
-A/A pilot ran on rita for this change. The advisory JSON above only transforms
-the supplied lyrica summaries.
+that same pilot into confirmatory evidence. The advisory JSON above only
+transforms the supplied lyrica summaries.
 
 ### Caches and output
 
@@ -542,9 +545,8 @@ Keep results under ignored `build/`, or deliberately use the existing
 
 ### Avoiding contention
 
-Run on an otherwise idle machine, outside other GPU benchmark jobs, and serialize
-nightly invocations with CUDA CI/the existing `intellect-cuda` workflow concurrency
-group. The script records `nvidia-smi` snapshots before a CUDA case and around its
+Run on an otherwise idle machine, outside other GPU benchmark jobs, CUDA CI
+and the Benchmarks workflow. The script records `nvidia-smi` snapshots before a CUDA case and around its
 sampling. It refuses initially busy GPUs (at least 20% utilization or another
 compute-only process), and withholds a case if an external GPU process starts
 during setup/sampling. Its own driver and worker PIDs are excluded. Windows WDDM
@@ -575,8 +577,8 @@ measure and test on the GPU at the same time. Other programs on the PC can
 still affect timings; close heavy applications before measuring.
 
 Choose `representative` for the full workload set. CPU `smoke` selects its
-documented smaller suite; CUDA `smoke` retains every workload. Choose
-and 15, 30 or 60 samples after three warmups. Both use a fixed seed of 20261023.
+documented smaller suite; CUDA `smoke` retains every workload. Choose 15,
+30 or 60 samples, taken after three warmups. Both use a fixed seed of 20261023.
 The Release build compiles only the two benchmark targets, with tests and
 sanitizers off. The jobs run sequentially:
 
@@ -625,8 +627,9 @@ python scripts/record_performance.py --bin-dir build/cuda-msvc/examples/Release 
 The defaults measure 256 and 512 square matmuls with one CPU thread and
 all logical processors, plus the AOT executable's compiled size. Each CPU
 configuration produces three roughly one-second throughput reports. CUDA runs
-33 workloads with buffer reuse, three warmups and fifteen samples, once in
-Baseline/Default order and once in reverse order. All programs run sequentially.
+the 42 representative workloads with buffer reuse, three warmups and fifteen
+samples, once in Baseline/Default order and once in reverse order. All
+programs run sequentially.
 Use `--threads`, `--sizes`, `--reports` and `--samples` to adjust the capture.
 
 The directory contains CPU sample CSVs, a matmul summary, raw program logs,
@@ -783,7 +786,9 @@ with `cmake --preset release -DINTELLECT_MATMUL_BENCH_SIZE=512`, then rebuild
 `example_matmul_bench_aot`. Use the matching `--size 512` for the JIT comparison.
 
 CMake's C compiler compiles the AOT kernel with `-O2 -fno-fast-math
--ffp-contract=off -fno-math-errno`, or `/O2 /fp:strict` for MSVC. The JIT uses
+-ffp-contract=off -fno-math-errno`, or `/O2 /fp:strict` for MSVC (`/fp:strict`
+alone in Debug, where `/O2` conflicts with `/RTC1`). The build fails if these
+options do not reach the kernel. The JIT uses
 its configured GCC-compatible compiler. Thus the default Visual Studio build compares MSVC
 AOT code with GCC JIT code, including compiler differences. To compare using
 the same compiler, configure a separate CMake build using GCC for C and G++
@@ -793,7 +798,8 @@ Neither benchmark includes compilation time in its throughput measurement.
 ## Continuous CUDA matmul
 
 `cuda_matmul_bench` repeatedly runs a square float32 matmul on one GPU. It
-compiles once with NVRTC, verifies three warm-up runs, then prints throughput
+compiles once with NVRTC, verifies three warm-up runs, each launched into a
+poisoned device output so a run that writes nothing fails, then prints throughput
 about once per second until Ctrl+C. Use `--reports N` for a finite run.
 
 ```sh
@@ -830,204 +836,372 @@ Without CUDA support or an available device, the program exits with 77;
 
 ## Finite CPU schedule latency benchmark
 
-`example_cpu_schedule_bench` is separate from the continuous throughput examples
-above. It compares `scalar`, `block4` and `block8` for both C and LLVM across
-15 representative matmul/reduction workloads. The block policies start from
-`Baseline` and force an output block (`unroll_flat`) only on unfused ordinary 2D matmul
-stages that hold one. Reductions and other shapes stay scalar with a reason.
-ASM and fused CPU blocks are unsupported. These forced policies bypass the
-automatic CPU matmul thresholds.
+`example_cpu_schedule_bench` is a finite public-API latency benchmark,
+separate from the continuous throughput examples above. It needs a native JIT
+compiler, but no CUDA toolkit or GPU:
 
 ```sh
-cmake --build build/ninja-gcc --target example_cpu_schedule_bench --parallel 4
-build/ninja-gcc/examples/cpu_schedule_bench.exe --cc C:/msys64/ucrt64/bin/gcc.exe --clang C:/Users/ijwu3/AppData/Local/Programs/LLVM/bin/clang.exe --output-dir build/cpu-schedule-results
+cmake --build --preset release --target example_cpu_schedule_bench --parallel 4
+build/release/examples/cpu_schedule_bench --self-test
+build/release/examples/cpu_schedule_bench --cc /usr/bin/gcc --clang /usr/bin/clang --output-dir build/cpu-schedule-results
 ```
 
-These are the development Windows compiler paths. Use your own paths elsewhere,
-add `Release/` for multi-configuration builds, and omit `.exe` off Windows.
-`--backend c|llvm|both` defaults to `both`; all three schedules run for each
-backend. There is no CPU `--schedule` flag. `--suite smoke` runs 7 smaller
-workloads; `--verify-corpus` adds untimed applicable shared cases. No CUDA toolkit
-or GPU is needed.
+On Windows, add `.exe`; multi-configuration builds also need `Release/` before
+the executable name.
 
-Use `--matmul MxKxN` to replace the measured workloads with an arbitrary positive
-2D shape. The command forces **all three variants**, regardless of the automatic
-thresholds. `scalar` is unblocked, `block4` forces four lanes, and `block8`
-forces eight. Each variant gets its own CSV rows and generated source:
+- `--backend c|llvm|both` defaults to `both`. Each backend compares `scalar`,
+  `block4` and `block8`, output blocks of 4 and 8 lanes (`unroll_flat`);
+  there is no CPU `--schedule` option. Every policy starts from `Baseline`.
+  `block4` and `block8` force the block on every 2D matmul stage with positive
+  K and at least as many outputs as lanes, and record why each other stage
+  stays scalar. A block policy that blocks no stage, such as every policy on a
+  reduction, renders the scalar source, so its plan is recorded but only
+  `scalar` is timed. These forced policies bypass the
+  [automatic CPU matmul rule](performance.md#cpu-matmul-selection).
+- The representative suite has 15 workloads covering wide, tall, odd, tiny and
+  batched matmul, and suffix, prefix, middle and nonadjacent-axis reductions.
+  `--suite smoke` selects 7 smaller workloads; `--case NAME` selects one.
+- `--matmul MxKxN` replaces the measured workloads with one positive 2D shape
+  and forces all three variants, each with its own CSV rows and generated
+  source. It cannot be combined with `--case`; `--suite` still selects the
+  untimed special-value checks.
+- Defaults are 3 warmups, 15 rotating samples and `--batch-ms 10`. Calibration
+  chooses a common batch size from scalar timing, capped at 4096 calls, for all
+  schedules of the case and backend. Each sample reports milliseconds per public
+  `JitKernel::run_into` call, including validation, per-call scratch allocation
+  and the native call. It is not kernel-only time or concurrent throughput.
+- Output checking occurs outside each timed batch. Untimed special-value checks
+  cover tails, ordered recurrences, separate rounding, subnormals, infinities,
+  NaNs and signed zeros. Min and max also compare exact bits with scalar.
+  `--verify-corpus` adds applicable shared cases with both optimize settings.
+- `config.json` uses CPU schema version 2 and records policies, plans and
+  compiler arguments. Generated `.c` and `.ll` sources, `summary.csv`,
+  `samples.csv` and `special.csv` are kept, plus `corpus.csv` when requested.
+  Reference, code generation, compilation and first-call costs are separate
+  from steady per-call latency. Pass explicit `--cc` and `--clang` paths for
+  provenance.
 
 ```sh
-build/release/examples/Release/cpu_schedule_bench.exe --matmul 64x256x512 --backend both --output-dir build/cpu-matmul-64x256x512
+build/release/examples/cpu_schedule_bench --matmul 64x256x512 --backend both --output-dir build/cpu-matmul-64x256x512
 ```
-
-Use `--cc FILE` and `--clang FILE` to select the native compilers. Single-config
-builds omit `Release/`. `--matmul` cannot be combined with `--case`; `--suite`
-still chooses the untimed special-value checks. This is a local experiment,
-separate from the official nightly benchmark. The
-[automatic CPU rule](performance.md#cpu-matmul-selection) comes from a later
-sweep of lanes; the calibration below measured the block kernels that lanes
-replaced.
-
-Defaults are three warmups, fifteen rotating paired samples and a scalar-calibrated
-batch targeting 10 ms, capped at 4096 calls. Reported milliseconds are per public
-`JitKernel::run_into` call, including validation, per-call scratch allocation
-and native call overhead. This is neither kernel-only time nor multi-worker
-throughput. Results are checked after every batch; special-value tests run
-untimed. Code generation, compilation, first-call and warm latency have separate
-columns. CPU `config.json` schema version 1, generated C/LLVM, summary/raw CSVs
-and special/corpus checks preserve the actual plans and reasons.
-
-For capture provenance and the measured wide LLVM win alongside tiny/odd
-regressions, see the [performance guide](performance.md#step-5-measurements).
-Those recorded measurements predate the final helper guards. Fresh confirmation
-captures used identical generated source and preserved the reported performance
-directions. Final CPU and CUDA code checks passed.
-
-### CPU matmul calibration on lyrica
-
-The October 29 and 30, 2026 sweep calibrated a table of minimum M, K and N
-per backend for the handwritten block4 and block8 kernels. Lanes replaced the
-kernels, and [one rule](performance.md#when-a-matmul-takes-lanes) the tables.
-The sweep compared forced scalar,
-block4, and block8 plans with `Default` at PR25 head
-`3cb8440b7c13cc2920f0db98e8485e4b4cd21b2f`. These are calibration measurements
-of that revision. The new automatic policy implementation was not timed.
-
-The host was lyrica, a Windows Ryzen 7 7800X3D with 8 cores and 16 logical
-processors. The driver used MSVC 19.44.35229 Release with `/O2 /fp:strict`.
-Both generated C and LLVM used clang 23.1.4 with `-O2 -fno-fast-math
--ffp-contract=off`. Process and thread affinity selected logical core 2.
-The power plan was Balanced, NVIDIA Overlay remained active, and clocks were
-not pinned. Builds and timing were serialized, and the backends ran separately.
-
-CPU coverage was 111 cases per backend, comprising 102 plain matmul shapes and
-nine bias shapes. The 222 backend cases produced 888 variant rows and 31,080
-measured batches. Coverage included the old threshold boundaries, square shapes
-through 512, skinny dimensions through 2048, and small-N and small-K controls.
-An interrupted extra `1024x1024x1024` exploration was excluded. All required
-cases completed. Shapes here use MxKxN for `[M,K] * [K,N]`.
-
-Each case used five warmups and 35 rotating samples. Scalar calibration targeted
-5 ms per batch, capped at 4096 calls. Eighteen CPU cases have seven process runs
-each, comprising the original and six fresh repeats. Warm latency covers public
-`JitKernel::run_into`, including validation, scratch allocation, native execution,
-and the separate add where present. Compilation and output checks are outside
-the timed region. This is not kernel-only latency or a whole-model benchmark.
-
-The following bias results are medians of seven process medians, in milliseconds
-per public call. Brackets contain pointwise 95% bootstrap confidence intervals
-from 10,000 resamples. The old `Default` fused scalar matmul and bias. Forced
-block8 used a blocked matmul plus a separate add, including its scratch cost.
-
-| Backend | MxKxN with bias | Old fused `Default` ms [95% CI] | Forced block8 plus add ms [95% CI] |
-|---|---|---|---|
-| C | 32x128x64 | 0.126942 [0.126767, 0.128142] | 0.109222 [0.109142, 0.109866] |
-| LLVM | 32x128x64 | 0.111646 [0.111539, 0.111783] | 0.027233 [0.026987, 0.028543] |
-| C | 64x256x512 | 14.264900 [14.145200, 14.631000] | 3.463900 [3.462700, 3.464300] |
-| LLVM | 64x256x512 | 14.208000 [13.958700, 14.312100] | 1.087400 [1.086200, 1.093700] |
-
-The C policy selects block4 at `32x128x64`. Its repeated forced-block4 median
-with the separate add was 0.109589 ms [0.109513, 0.109817]. These measurements
-supported giving eligible blocks priority over scalar bias fusion. They do not
-show that fusion is slower at every shape. `Default` now runs the bias add in
-each block lane instead, which these runs did not measure.
-
-Every variant passed exact host-reference and scalar-bit checks before timing,
-and the output was checked after every timed batch. The driver also asserted
-that `9x21x13` stayed scalar on both backends. The checker self-test passed,
-and an injected wrong result exited with code 1. Inputs were random finite
-values, so these checks do not replace NaN and signed-zero conformance tests.
-
-Broad-sweep intervals use 4,000 bootstrap resamples of seven contiguous
-five-sample blocks. Both analyses use seed 20261029 and pointwise 95% intervals,
-without familywise correction. Overlapping intervals count as inconclusive.
-Among CPU results, 37 variant rows had a maximum/minimum ratio above 1.5,
-and 70 identical-source pairs had non-overlapping intervals. Such differences
-are noise or code-placement effects, not evidence for a schedule improvement.
-
-Separate CPU profiles reached about one logical core of process activity, but
-included compilation, reference computation, and verification. They did not
-isolate the warm kernel's dependency, cache, or register bottleneck. Hardware
-limiter and cross-machine conclusions remain inconclusive. Applying the
-candidate rules to the measured forced modes found no median regression above
-5% on the 102 plain shapes per backend. That is an in-sample comparison, not
-held-out validation or a timing result for this implementation.
-
-The local evidence bundle is
-`C:/junk/intellect-perf/2026-10-29-sweep-pr25-pr26/`. It contains `summary.md`,
-`sweep-manifest.json`, raw samples and plans under `A/`, `sweep-analysis.json`,
-`replicate-analysis.json` with process medians and ranges, `profiles/`, and
-the external `drivers/`. These artifacts are not checked into this repository.
-The bundle's `crossover-map.md` covers CUDA only and is outside PR25's CPU scope.
-The CPU policy leaves `Baseline`, CUDA selection, and explicit plan legality
-unchanged.
 
 ## CUDA schedules and buffer reuse
 
-`example_cuda_bench` builds a separate finite NVRTC/driver benchmark with 42
-representative workloads, including strict 256³ to 1024³, batched and broadcast
-matmuls and reduction cases. The nightly representative suite includes
-`mse-4194304-all` (`mean((p-t)*(p-t))`) and
-`product-sum-64x65536-axis1` (`sum(r*r2,{1})`) to track the cost of moving
-elementwise work into reductions with few outputs. It measures two independent axes:
-
-- `--schedule baseline|default|tile16|scalar-reduction|all|reductions|LIST`
-  selects plans. `baseline` remains the default. `all` means
-  `baseline,default,tile16`; `reductions` means
-  `default,scalar-reduction`. `LIST` is comma-separated.
-  `scalar-reduction` keeps `Default` partitioning and matmul choices, then
-  forces every reduction to the 256-thread scalar block. Scalar updates
-  stay sequential, so those stages keep `Baseline`'s bits; a `default` plan
-  reorders sums and is checked
-  within the rounding bound of the reordered sum instead of bit for bit.
-- `--mode both|allocate|reuse` compares explicit `reuse_device_buffers=false`
-  with the default true mode. Allocate mode uploads every input on every run.
-  The inputs do not change, so reuse mode uploads them only on the first run;
-  later runs compare them with a host copy instead (see
-  [unchanged inputs](cuda.md#unchanged-inputs)). Default reuse retains each
-  instance's device allocations until destruction, so idle kernels still
-  consume device memory.
+`example_cuda_bench` is a finite NVRTC and driver benchmark. Schedules are a
+separate axis from `--mode`, explicit allocation against default buffer
+reuse. No native JIT is needed:
 
 ```sh
 cmake --build build/cuda-msvc --config Release --target example_cuda_bench --parallel 4
-build/cuda-msvc/examples/Release/cuda_bench.exe --require --schedule reductions --output-dir build/cuda-reduction-results
+build/cuda-msvc/examples/Release/cuda_bench.exe --self-test
+build/cuda-msvc/examples/Release/cuda_bench.exe --require --schedule all --output-dir build/bench-results
+build/cuda-msvc/examples/Release/cuda_bench.exe --require --schedule reductions --output-dir build/reduction-results
 ```
 
-Explicit tile16 covers batched and broadcast matmuls of any size with at
-least 2 output rows and 2 columns;
-`Default` tiles them from the
-[size threshold](performance.md#the-tile-size-threshold). The
-[reduction tile](performance.md#explicit-cuda-reduction-schedules) is an
-explicit plan choice, which no policy here forces. `Default` reduces 32 or more terms as a
-tree where its lanes pay, such as `mse-4194304-all`, whose fused producer runs
-in a tree of 1024 lanes split over 32 blocks, and keeps other sums and means
-on the scalar path, in 32-thread blocks for few outputs; see
-[launch selection](performance.md#cuda-reduction-launch-selection) for the
-rule and its measurements.
+- `--schedule baseline|default|tile16|scalar-reduction|all|reductions|LIST`
+  defaults to `baseline`, so an unqualified run measures the scalar schedule.
+  `LIST` is comma-separated. Unknown, duplicate or empty names exit 2.
+  `all` means `baseline,default,tile16`; use `reductions` for
+  `default,scalar-reduction`.
+- `--mode both|allocate|reuse` defaults to `both`. `allocate` sets
+  `reuse_device_buffers=false` and uploads every input on every run. `reuse`
+  is the API default: the inputs do not change, so it uploads them only on the
+  first run, and later runs compare them with a host copy instead (see
+  [unchanged inputs](cuda.md#unchanged-inputs)). Reuse keeps each instance's
+  device allocations until destruction, so idle kernels still hold device
+  memory.
+- `default` is `ScheduleMode::Default`. `tile16` starts from the `Default`
+  plan and forces 16x16x16, `shared_tile(stage, 1)`, on every legal matmul
+  stage: rank >= 2 operands, K > 0 and a nonempty output of at least 2 rows
+  and 2 columns. That includes batched and broadcast matmuls below the
+  [size threshold](performance.md#the-tile-size-threshold), which `Default`
+  leaves scalar. Illegal stages stay scalar and their reason gains
+  `; tile16 not legal: ...`.
+- `scalar-reduction` starts from `Default`, leaving partitioning and matmul
+  choices unchanged, and forces every REDUCE stage to the 256-thread scalar
+  path, which supports every shape, fused prologues and empty domains. Its
+  sums keep `Baseline`'s order. An unexpected renderer rejection fails the
+  benchmark instead of silently relabelling a fallback. `baseline` also
+  changes fusion, so for an isolated launch comparison use
+  `--schedule reductions`.
+- The representative suite has 42 workloads: elementwise, broadcast,
+  reduction, composed and matmul cases, among them strict 256³ to 1024³,
+  batched and broadcast matmuls, long rows, many outputs, prefix and middle
+  layouts, min, mean and max. `mse-4194304-all` (`mean((p-t)*(p-t))`) and
+  `product-sum-64x65536-axis1` (`sum(r*r2,{1})`) track the cost of moving
+  elementwise work into reductions with few outputs. Matmul references keep
+  the host reference's order and rounding. `--suite smoke` also runs all 42
+  and is recorded in `config.json`; `--case NAME` selects one.
+- The defaults are 3 warmups and 15 samples per case, mode and schedule.
+- Each schedule compiles and takes one checked first call. Warmups and samples
+  then rotate, so sample i runs schedule (i+p) mod S at position p. Outputs are
+  NaN-poisoned before every call and checked outside timing against the strict
+  host reference: bit for bit, or, for a variant whose plan reorders a sum,
+  within `2 n u` of the larger of the element and the output's largest
+  magnitude, with n the most terms of a reordered sum and u = 2^-24. Reused
+  device buffers keep the previous output, so after the timed calls each
+  schedule and mode runs one more checked call whose device output starts
+  poisoned; corpus checks run poisoned throughout. No schedule enables FMA or
+  fast math.
+- Every variant asserts that each nonempty stage maps to a launch with the same
+  destination, reads, kind and tile, so a tile label cannot hide a scalar
+  fallback. The saved plan records which stages use each variant and why a
+  forced layout is illegal.
+- Timed rows keep graph optimization on. `--verify-corpus` adds untimed checks
+  of every numeric test case for each schedule, both optimize settings and
+  both modes.
+- `--self-test` needs no GPU. It checks the matmul reference bitwise, the
+  reordered-sum check with cases it must reject, and the selection, legality
+  and canonical geometry of all four policies.
 
-For an isolated launch comparison, use `--schedule reductions`. `baseline`
-also changes fusion, so it is not an isolated scalar launch control. The saved
-plan records which stages use each variant and why a forced layout is illegal.
-To force a tree in a custom scout, assign
-`tree_reduction_schedule(threads, blocks)` to the stage and regenerate with
-`generate_cuda`; tree sums and means reorder additions, so compare them within
-the rounding bound, as the benchmark does.
+No policy forces the
+[reduction tile](performance.md#explicit-cuda-reduction-schedules);
+`Default` picks it, a tree, or 32-thread blocks by
+[launch selection](performance.md#cuda-reduction-launch-selection). To time a
+tree of your own, assign `tree_reduction_schedule(threads, blocks)` to the
+stage and regenerate with `generate_cuda`; tree sums and means reorder
+additions, so compare them within the rounding bound, as the benchmark does.
 
-No schedule enables FMA or fast math, and every result is checked against an
-independent strict host reference outside the timed call: bit for bit, or
-within the rounding bound of the reordered sum for a plan that reorders one.
-The benchmark prints NVRTC, module load, allocation, upload, GPU-event
-execution, download and whole-call timings. CUDA result format 5 is current;
-formats 1 and 2 still validate, and formats 3 and 4, which recorded the strict
-`Default` reduction layouts, are rejected. Saved
-captures enforce their parent manifest's artifact hashes; bare results without
-a manifest receive structural checks only. Use `require_manifest=True` for
-saved captures, as shown in [capture validation](performance.md#saved-captures-and-bare-results).
-See the [performance guide](performance.md#representative-cuda-benchmark) for paired
-schedule order, artifacts, fresh captures and measured results, and the
-[CUDA benchmark protocol](cuda.md#timings-and-finite-benchmark) for timing
-fields. GPU events exclude copies; whole-call wall includes transfers and
-runtime overhead. Compile costs are separate from both. The continuous CPU/CUDA
-matmul examples above are unchanged. Device residency and autotuning remain
-pending.
+CSV columns are in milliseconds:
+
+| Column | Measures |
+|---|---|
+| NVRTC, module load | One compile cost each. |
+| Allocation | Median; excludes cleanup. Reused allocations are paid before sampling. |
+| Upload | Median; comparing inputs with their last upload, then synchronous pageable-host copies of the changed ones. Warmed reuse samples copy nothing. |
+| Download | Median; synchronous pageable-host copy. |
+| Execution | GPU events around stage launches only. |
+| Wall | Median whole `run_into`, including validation, synchronization and cleanup; need not equal the sum of the components. |
+
+Components other than execution use monotonic host timers. Do not compare GPU
+event time alone with CPU end-to-end time. The benchmark compares this
+library's modes and schedules, not peak throughput.
+
+Without CUDA the benchmark exits 77, or 1 with `--require`. Run GPU benchmarks
+serially with no other GPU or build work active, and record GPU, driver,
+toolkit, build configuration and sample counts;
+[`capture_cuda_bench.py`](#captures-artifacts-and-freshness) records them and
+refuses stale builds.
+
+## Resident CUDA benchmark
+
+`example_cuda_residency_bench` is a separate finite executable. Its default run
+uses 1 warmup and 3 samples. Use 3 warmups and 15 samples for a longer comparison:
+
+```sh
+cmake --build build/cuda-msvc --config Release --target example_cuda_residency_bench --parallel 4
+build/cuda-msvc/examples/Release/cuda_residency_bench.exe --self-test --smoke
+build/cuda-msvc/examples/Release/cuda_residency_bench.exe --require --warmups 3 --samples 15 --output-dir build/residency-run1 --label RTX3060Ti-driver617.42-NVRTC12.8.93-MSVC-Release
+```
+
+The label describes one machine. The executable does not query the device, so
+write an accurate label. Where the CUDA runtime libraries are not deployed,
+`tools/run_cuda_test.py --bin-dir DIR --cache DIR -- COMMAND` puts a toolkit's
+`bin` directory on `PATH` for one command. Single-configuration builds omit
+`Release/`, and non-Windows builds omit `.exe`. Run with no concurrent GPU work.
+CTest's wrapped smoke test may share the GPU with one other GPU test, so its
+timings are not measurements.
+
+The cases are finite and deterministic:
+
+| Case | Normal input shapes | Policies |
+|---|---|---|
+| `elementwise` | Three arrays of 65537 elements | Baseline scalar `a*b+bias`, with signed zero, subnormal, NaN and separate-rounding probes |
+| `matmul-bias` | 65x129 by 129x81, bias 81 | Separate Baseline stages, fused scalar, explicit strict tile16 plus fused bias |
+| `row-sum` | 257x513 | Baseline scalar and the explicit [reduction tile](performance.md#explicit-cuda-reduction-schedules) (`reduction-tile`) |
+| `nested-sums` | 17x19x23x29 | Baseline, three nested suffix sums followed by multiplication |
+| `device-chain` | 257x513 and broadcast multiplier 513 | Two separately compiled Baseline kernels, elementwise then row sum |
+
+`--smoke` uses smaller shapes but retains all cases, policies and allocation
+combinations. `--case NAME` selects one case. `--seed N`, `--device N`, `--warmups N`
+and `--samples N` set bounded explicit values. `--output-dir` must be new or empty;
+without it the executable creates `build/cuda-residency-<timestamp>`. Unavailable
+prerequisites return 77, or 1 with `--require`. Invalid CLI values return 2.
+`--self-test` checks the exact-bit checker and case plans without NVRTC or a GPU.
+
+Each policy compares all four combinations of `reuse_device_buffers=false/true`
+and `reuse_scratch=false/true`. For each combination, the *same compiled kernels*
+run through both APIs in the *same explicit context* with identical inputs and
+schedules. Host/resident order rotates by sample. Policy and allocation-combination
+order is fixed, so this does not isolate every clock/cache effect. Baseline versus
+fused scalar isolates fusion, fused scalar versus tile16 isolates tiling, and
+scalar versus the reduction tile isolates the reduction schedule. Residency and scratch
+sharing each have their own explicit false baseline.
+
+The host chain binds its second kernel to the actual host output of the first
+kernel. It therefore pays the intermediate download on every iteration. With
+`reuse_device_buffers=false` it also re-uploads the intermediate; with retention,
+the second kernel compares the unchanged intermediate instead.
+The resident chain instead passes the caller-owned intermediate device output to
+the second kernel. Inputs upload once per case/policy and remain alive across all
+allocation combinations. The benchmark checks every stage output against
+`tests/support/reference.hpp`, not a generated scalar kernel. Every non-NaN result
+must have identical bits, including signed zero and subnormals; any NaN matches
+any NaN. Input readbacks also check that kernels did not change external inputs.
+
+`nested-sums` has scratch lifetimes with a last-read strictly before a later
+producer. The benchmark reconstructs and records closed producer/read intervals
+from emitted launches and fails if no such pair exists. It requires exact source
+verification and a reduction in both physical scratch bytes and slot count when
+sharing is enabled. It reports `scratch_info` per kernel, including logical and
+physical bytes/slots and `verified_access`. These are planned scratch quantities,
+not retained-memory telemetry or counts of driver calls.
+
+The standalone artifact format is `intellect-cuda-residency-1`. It is deliberately
+separate from the existing CUDA/CPU benchmark manifest schema and validator:
+
+- `config.txt` records argv, seed, device ordinal, label, host compiler/build,
+  strict math flags, pairing and timing scope. Record GPU name/UUID, driver and
+  NVRTC version in the label or alongside the run; the executable does not query
+  these through the public runtime. For a reproducible capture, also save the git
+  revision/status and hashes of sources, core library and executable. Rebuild
+  after source changes and refuse results if sources change during a capture.
+- Generated `.cu` and `.plan.txt` files retain schedules, launch geometry, bindings,
+  shapes and per-input FNV-1a fingerprints. The seed regenerates nonconstant
+  values. Fingerprints identify inputs, not artifact integrity.
+- `summary.csv` reports compile wall/NVRTC/module-load costs separately from the
+  checked first call and steady medians. A paired host/resident row repeats the
+  same one-time pipeline compilation costs; do not add them twice.
+- `samples.csv` retains each timed call and its position. Allocation, upload,
+  GPU execution, download and public-call wall time are separate milliseconds.
+  Chain GPU time is the sum of per-kernel event intervals, not one GPU event
+  spanning the public calls. Wall time includes synchronous public API boundaries.
+- `setup.csv` reports independent host-reference generation, code generation,
+  caller-owned buffer allocation, one-time input upload bytes/time and final input
+  readback/check costs. Buffer allocation can include lazy physical context
+  creation. The context-owner creation wall time is in `config.txt`.
+- Correctness work stays outside resident call timing. Before each call, output
+  poison uploads prevent stale data from passing. After it, every stage output
+  downloads and is checked. `check_prepare_ms`, `check_download_ms` and `compare_ms`
+  report those costs separately. Host outputs are also poisoned and checked, but
+  their ordinary downloads are already in public-call time. The host path's reused
+  device outputs keep the previous result, so one more untimed host call starts
+  from poisoned device memory and must write every output. These check transfers
+  are benchmark overhead, not transfers performed by `run_device`.
+- `scratch.csv` reports per-kernel allocation plans for each combination;
+  `lifetimes.csv` records the producer/last-read evidence for logical scratch.
+
+The checked first call is not a controlled cold-cache measurement. Alternating
+host/device calls share retained private scratch and the driver cache. Resident
+wall time is useful for repeated public calls on already uploaded data, but it is
+not a transfer-free end-to-end application cost. Include setup uploads, required
+final downloads, compilation and application work when comparing end-to-end use.
+Do not add component medians and call the sum a measured wall time.
+
+See [device-resident execution](cuda.md#device-resident-execution) for the complete
+API example, owner identity, readiness, moves and synchronous boundaries, and
+[scratch sharing](cuda.md#scratch-sharing-versus-allocation-retention) for source
+verification and manual-source fallback. This resident benchmark does not enable
+tuning; the separate [finite tuning example](cuda.md#optional-autotuning) does.
+
+## Captures, artifacts and freshness
+
+`examples/benchmarks/capture_cuda_bench.py` wraps a run with build provenance. It owns
+`--output-dir`, which must be inside the project and new or empty. It puts the
+CUDA build's `bin` directory on `PATH` and uses a fresh `CUDA_CACHE_PATH` inside
+the capture directory. `--target cpu_schedule_bench` captures the CPU benchmark
+instead and requires explicit paths for the selected JIT compilers:
+
+```sh
+python examples/benchmarks/capture_cuda_bench.py --build-dir build/cuda-msvc --output-dir build/captures/run1 -- --require --verify-corpus --schedule reductions
+python examples/benchmarks/capture_cuda_bench.py --build-dir build/cuda-msvc --target cpu_schedule_bench --output-dir build/captures/cpu1 -- --cc /usr/bin/gcc --clang /usr/bin/clang --verify-corpus
+```
+
+Before running, it refuses a stale build: the binary and core library must be
+newer than compiled-source, CMake and toolchain inputs, the binary newer than the
+library, and objects older than what they were linked into. If a
+configuration-only change trips this, rebuild with
+`cmake --build build/cuda-msvc --config Release --target example_cuda_bench --clean-first`.
+After the run, it rejects the capture if sources, binary or build inputs
+changed. `capture.json` records the command, git state, hashes, compiler,
+device, driver, NVRTC version and flags. Run it with no other build or GPU work
+active, and rebuild before capturing after any source or CMake change.
+
+The benchmark writes `results/` inside the capture directory with
+`config.json`, one generated `.cu` source per case and schedule,
+`summary.csv`, `samples.csv` and optionally
+`corpus.csv`. `config.json` has its own `schema_version`, separate from
+`capture.json`:
+
+- Version 1 (older captures) has one `schedule` and a single plan per case.
+- Version 2 adds `schedules`, policy and pairing descriptions, and per case a
+  `reference` and `plans{policy}` with the source file, launch count, logical
+  scratch bytes, tiled and fused counts, bindings, stage records (shapes,
+  fusion, schedule, tile, reads, reason) and launch records (tile, operands,
+  shared bytes). `summary.csv` appends `stage_schedules,tiled_stages,fused_stages`,
+  `samples.csv` appends `order`, `corpus.csv` adds `schedule` and
+  `tiled_stages`. The `path` column now names the schedule.
+- Version 3 adds reduction kind, input shape and axes to stage records,
+  `output_block` and `reduction_chunk` to stages and launches, and
+  `reduction_stages` counts to plans, summary and corpus rows. It retains the
+  existing tiling, fusion and pairing records.
+- Version 4 has `+epilogue` instead of `+bias` as a fused stage's
+  `stage_schedules` suffix, and a fused matmul stage's value may be any
+  [matmul epilogue](performance.md#matmul-epilogues) operation.
+- Version 5 has the policies `baseline`, `default`, `tile16`,
+  `scalar-reduction` and `staged32-reduction`. A `Default` plan may hold tree
+  sums and 32-thread blocks, and `comparison` records the tolerance of a
+  variant that reorders a sum.
+- Version 6 has the policies `baseline`, `default`, `tile16` and
+  `scalar-reduction`; no stage has a `cuda_reduction` schedule, and plans,
+  summary and corpus rows have no `reduction_stages` count.
+- Version 7 is the current CUDA format. It names a tree reduction `cuda_tree`
+  and a shared-memory matmul tile `shared_tile`, the library's names for those
+  layouts, instead of `cuda_tree_reduction` and `cuda_matmul`. CPU results use
+  their separate schema version 2, which names an output block `unroll_flat`
+  instead of `cpu_output_block` and times only the schedules that block a
+  stage. The outer capture manifest remains version 1.
+
+`validate()` in `tests/examples/test_cuda_bench.py` accepts only CUDA version 7,
+the format the benchmark writes.
+`validate_cpu()` checks CPU results. Schedule-aware records check policy
+legality from recorded shapes, stage/launch identity, counts and rotation order. The
+`example.cuda_bench` test runs all four policies on the smoke suite with 0
+warmups and 2 samples and checks that the suite covers every workload.
+`example.cpu_schedule_bench` checks CPU CLI behavior and smoke
+artifacts. `example.cpu_schedule_bench.corpus` runs a `--verify-corpus` smoke
+capture and checks its rows against the hand-written inventory in
+`expected_cpu_checks()`, so a corpus case that starts or stops blocking fails
+until that inventory is updated. `tools.benchmark_validator` runs the artifact and freshness controls
+without a GPU, as `python tests/examples/test_cuda_bench.py --unit-tests --work-dir DIR`.
+The CUDA corpus must cover every name in `tests/support/numeric_case_names.txt`,
+not just the names its own rows contain.
+
+### Saved captures and bare results
+
+`validate(directory, *, require_manifest=False)` and `validate_cpu` automatically
+enforce an existing parent `capture.json`. The shared
+`verify_capture_artifacts` in `examples/benchmarks/capture_cuda_bench.py` checks every
+results file's SHA256 and byte count, exact file coverage and contained,
+canonical, unique paths. Missing files, duplicate manifest keys, malformed
+records and aliased or escaping paths reject. An invalid existing manifest
+never falls back to bare-results validation. Successful capture assembly also
+requires manifest verification after writing `capture.json`.
+
+For a saved capture, use `require_manifest=True` so a missing manifest is an
+error too. Run this Python example from the repository root after the two
+capture commands above:
+
+```python
+from pathlib import Path
+import sys
+
+sys.path.insert(0, "tests/examples")
+from test_cuda_bench import validate, validate_cpu
+
+validate(Path("build/captures/run1/results"), require_manifest=True)
+validate_cpu(Path("build/captures/cpu1/results"), require_manifest=True)
+```
+
+Only when no parent `capture.json` exists does default validation accept bare
+executable results or a pre-manifest assembly directory with structural,
+timing and source-length checks. That legacy path does not establish content
+integrity and can accept a same-size source edit. Empty directories are not
+hashed, but an existing manifest must cover every results file, including
+nested or unreferenced files. Saved byte hashes are checked against their own
+manifest, not today's source/build files. Copies with different modification
+times still validate when their bytes match. The separate pre/post build
+freshness checks establish what a new capture measured; saved-artifact
+verification does not establish that an old capture measures current code.
 
 [Documentation home](index.md)

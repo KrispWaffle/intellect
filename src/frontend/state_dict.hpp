@@ -18,7 +18,7 @@ using StateDict = std::map<std::string, std::shared_ptr<Tensor>>;
 // mask cannot hold exactly. It also rejects any other dtype, a malformed
 // header, a name repeated in any header object, and data offsets that overlap,
 // leave a hole, disagree with the shape or run past the end of the file. It
-// ignores __metadata__. save() rejects a name that is not valid UTF-8, and
+// ignores __metadata__. Both reject a name that is not valid UTF-8, and save()
 // replaces the file only once the new one is complete.
 void save(const StateDict &, const std::filesystem::path &);
 StateDict load(const std::filesystem::path &);

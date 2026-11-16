@@ -1,6 +1,7 @@
 #include "support/check.hpp"
 #include "support/cuda_poison.hpp"
 #include "support/schedule_cases.hpp"
+#include "support/search_clock.hpp"
 #include "runtime/capture_hooks.hpp"
 #include "compiler/kernel_internal.hpp"
 #include "compiler/moves.hpp"
@@ -95,7 +96,7 @@ StageSchedule operator+(StageSchedule a, const StageSchedule &b) {
 std::string text(const List &list) {
   std::string result;
   for (const auto &s : list)
-    result += "\n  " + schedule_text(s) + (s.reduction_chunk ? " " + std::to_string(s.reduction_chunk) : "");
+    result += "\n  " + schedule_text(s) + (s.row_threads ? " " + std::to_string(s.row_threads) : "");
   return result;
 }
 void same_moves(const List &found, const List &expected, const std::string &what) {
@@ -334,7 +335,7 @@ std::pair<size_t, size_t> legal(const GeneratedKernel &kernel, const std::string
     for (size_t i = 0; i < reordered.size(); ++i) {
       const StageSchedule &move = reordered[i];
       const std::string what = ": " + schedule_text(own) + " to " + schedule_text(move) +
-                               (move.reduction_chunk ? " " + std::to_string(move.reduction_chunk) : "");
+                               (move.row_threads ? " " + std::to_string(move.row_threads) : "");
       check(!(move == own), name + what + ": a move changes the schedule");
       check(std::find(reordered.begin(), reordered.begin() + i, move) == reordered.begin() + i,
             name + what + ": moves are distinct");
@@ -384,14 +385,17 @@ void legality() {
           count(backend, legal(kernel, c.numeric.name, 0));
       }
     }
-  check(strict_moves[Backend::C] > 400 && strict_moves[Backend::LLVM] == strict_moves[Backend::C],
-        "C and LLVM stages have moves");
-  check(strict_moves[Backend::CUDA] > 1000, "CUDA stages have moves");
-  check(strict_moves[Backend::ASM] > 0, "an assembly scatter has a move");
+  std::cout << "Strict moves: C " << strict_moves[Backend::C] << ", LLVM " << strict_moves[Backend::LLVM] << ", ASM "
+            << strict_moves[Backend::ASM] << ", CUDA " << strict_moves[Backend::CUDA] << "; reordering: C "
+            << reordering[Backend::C] << ", CUDA " << reordering[Backend::CUDA] << '\n';
+  check(strict_moves[Backend::C] == 674 && strict_moves[Backend::LLVM] == strict_moves[Backend::C],
+        "C and LLVM stages have 674 moves");
+  check(strict_moves[Backend::CUDA] == 1545, "CUDA stages have 1545 moves");
+  check(strict_moves[Backend::ASM] == 2, "assembly scatters have 2 moves");
   check(strict_moves[Backend::WGSL] == 0, "WGSL has none");
-  check(reordering[Backend::C] > 0 && reordering[Backend::LLVM] == reordering[Backend::C] &&
-            reordering[Backend::CUDA] > 0,
-        "the reordered sum order adds C, LLVM and CUDA moves");
+  check(reordering[Backend::C] == 53 && reordering[Backend::LLVM] == reordering[Backend::C] &&
+            reordering[Backend::CUDA] == 57,
+        "the reordered sum order adds 53 C and LLVM moves and 57 CUDA moves");
   check(reordering[Backend::ASM] == 0 && reordering[Backend::WGSL] == 0,
         "no assembly or WGSL move reorders a sum");
 }
@@ -942,10 +946,10 @@ void reordering_bench(Backend backend, const CompileOptions &compile, const std:
   auto x = positive({4, 64});
   const auto rows = generate(x + max(x, {1}, true), options(backend, ScheduleMode::Default));
   check(rows.plan.stages.size() == 1 && rows.plan.stages[0].schedule.kind == ScheduleKind::CudaTreeRow &&
-            rows.plan.stages[0].schedule.reduction_chunk == 64 && reordered_terms(rows.plan, 0) == 0,
+            rows.plan.stages[0].schedule.row_threads == 64 && reordered_terms(rows.plan, 0) == 0,
         tag + ": a row group of maxima reorders nothing");
   KernelPlan narrow = rows.plan;
-  narrow.stages[0].schedule.reduction_chunk = 32;
+  narrow.stages[0].schedule.row_threads = 32;
   {
     Bench bench(rows, compile, never);
     const auto times = bench.measure({rows.plan, narrow});
@@ -996,7 +1000,7 @@ std::vector<fs::path> records(const fs::path &directory) {
 
 const std::string record_format = "intellect-schedule-moves-2\n";
 std::string step(const StageSchedule &schedule) {
-  return schedule_name(schedule.kind) + " " + std::to_string(schedule.reduction_chunk) +
+  return schedule_name(schedule.kind) + " " + std::to_string(schedule.row_threads) +
          (schedule.transforms.empty() ? "" : " " + transforms_text(schedule.transforms));
 }
 std::string line(const StageSchedule &schedule) { return step(schedule) + "\n"; }
@@ -1132,7 +1136,8 @@ void end_to_end(const GeneratedKernel &kernel, const CompileOptions &compile, co
 }
 
 template <class Run>
-void move_bits(Backend backend, const std::string &tag, Run run, const std::set<std::string> &second_round = {}) {
+void move_bits(Backend backend, const std::string &tag, Run run, size_t expected_moves, size_t expected_second,
+               const std::set<std::string> &second_round = {}) {
   size_t compared = 0, second = 0;
   std::set<std::string> seen;
   for (auto mode : {ScheduleMode::Baseline, ScheduleMode::Default})
@@ -1158,8 +1163,10 @@ void move_bits(Backend backend, const std::string &tag, Run run, const std::set<
               }
         }
     }
-  check(compared > 100 && second > 100, tag + ": " + std::to_string(compared) + " moves and " +
-                                            std::to_string(second) + " second steps were compared");
+  check(compared == expected_moves && second == expected_second,
+        tag + ": " + std::to_string(compared) + " moves and " + std::to_string(second) +
+            " second steps were compared, expected " + std::to_string(expected_moves) + " and " +
+            std::to_string(expected_second));
 }
 
 template <class Run>
@@ -1386,6 +1393,7 @@ void native(const JitOptions &cc, const JitOptions &clang) {
   HostRandom rng(20261112);
   auto a = random(rng, {256, 256}), b = random(rng, {256, 256});
   set_cpu_threads(1);
+  schedule_search_detail::test_time = lanes_clock;
   for (const auto &[backend, jit, name] :
        {std::tuple{Backend::C, cc, "C"}, std::tuple{Backend::LLVM, clang, "LLVM"}}) {
     if (jit.compiler.empty())
@@ -1395,7 +1403,7 @@ void native(const JitOptions &cc, const JitOptions &clang) {
     auto run = [&](const GeneratedKernel &kernel) {
       return run_poisoned(JitKernel::compile(kernel, jit), name);
     };
-    move_bits(backend, name, run);
+    move_bits(backend, name, run, 112, 262);
     const auto kernel = generate(matmul(a, b), options(backend, ScheduleMode::Baseline));
     bench_rejections(kernel, compile, name);
     budget_before_timing(kernel, compile);
@@ -1414,6 +1422,7 @@ void native(const JitOptions &cc, const JitOptions &clang) {
     if (backend == Backend::C)
       record_depth(compile, jit.work_root / "depth-cache", run);
   }
+  schedule_search_detail::test_time = nullptr;
   set_cpu_threads(0);
   hanging_compiles(cc);
 
@@ -1497,7 +1506,7 @@ int cuda(bool required, const fs::path &work_root) {
   auto run = [](const GeneratedKernel &kernel) {
     return run_cuda_poisoned(CudaJitKernel::compile(kernel), "CUDA");
   };
-  move_bits(Backend::CUDA, "CUDA", run, {"matmul bias relu", "max last axis", "convolution"});
+  move_bits(Backend::CUDA, "CUDA", run, 248, 322, {"matmul bias relu", "max last axis", "convolution"});
   HostRandom rng(20261112);
   const auto kernel = generate(matmul(random(rng, {1024, 1024}), random(rng, {1024, 1024})),
                                options(Backend::CUDA, ScheduleMode::Baseline));

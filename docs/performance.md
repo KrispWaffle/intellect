@@ -110,7 +110,7 @@ from `plan_stages` reorders a sum only where it is `Reordered`; see
 [loop transformations](#loop-transformations).
 
 ```cpp
-GenerateOptions options{genType::CUDA};
+GenerateOptions options{Backend::CUDA};
 options.schedule = ScheduleMode::Default;
 GeneratedKernel k = generate(matmul(a, b) + bias, options);
 std::cout << pretty_print_plan(k.plan);
@@ -131,7 +131,9 @@ an explicitly illegal schedule is an error, not a request for silent fallback.
 [`examples/basics/schedule.cpp`](https://github.com/KrispWaffle/intellect/blob/main/examples/basics/schedule.cpp) compares Baseline and Default
 for `matmul(a, b) + bias`. Change `constexpr int n` to choose the square matrix
 size; the example currently uses 4096. It prints both CUDA plans, compiles and
-runs each schedule, and verifies every output against `2*n + 10`.
+runs each schedule, and verifies every output against `2*n` plus that
+schedule's bias, 10 for Baseline and 20 for Default, so neither schedule can
+pass by reading the other's output.
 
 ```powershell
 intellect examples/basics/schedule.cpp
@@ -180,7 +182,8 @@ why a stage has its schedule:
 | Reason | Meaning |
 |---|---|
 | `baseline scalar schedule` | `Baseline` mode |
-| `scalar elementwise or reduction stage` | not a matmul stage |
+| `scalar elementwise or reduction stage` | an elementwise stage off WebGPU, or a C or LLVM reduction that takes no lanes or partials |
+| `WGSL renders other stages as scalar loops` | a WebGPU elementwise stage, or a WebGPU matmul with a rank-1 operand, an empty output or zero K |
 | `scalar gather or scatter stage` | a gather, or a WebGPU scatter or gather's table gradient |
 | `CPU scatter by id position` | a C, LLVM or assembly [scatter](#cpu-scatters) or gather's table gradient, in every mode |
 | `CUDA scatter by table row` | a CUDA [scatter](#cuda-scatters) or gather's table gradient whose rows pass the threshold, in every mode |
@@ -202,19 +205,24 @@ why a stage has its schedule:
 | `WGSL output block` | a WebGPU matmul or sum of a product in [output blocks](webgpu.md#output-blocks): one or two `unroll`s |
 | `CUDA output block` | a CUDA sum of a product in an [output block](#cuda-output-blocks): one or two `unroll`s |
 | `sequential sum of math library calls` | a C or LLVM sum of 32 or more terms over trailing axes that call `exp`, `log` or another math function |
+| `CUDA reduction tile` | a CUDA reduction in the [reduction tile](#explicit-cuda-reduction-schedules): `local`, `share` and, where 64 does not divide the outputs, `pad` |
 | `reassociated tree sum`, `exact tree min/max` | a CUDA [tree reduction](#cuda-tree-reductions): one to three `group`s |
 | `reduction below tree threshold` | a CUDA reduction of fewer than 32 terms, or with an empty output |
-| `strided reduction keeps coalesced scalar loads` | a CUDA reduction over other than trailing axes with more than 1,024 outputs, or such a WebGPU reduction |
+| `WGSL workgroup tree reduction` | a WebGPU reduction of 64 or more terms over trailing axes: one `group` of 64, 128 or 256 |
+| `reduction below WGSL tree threshold` | a WebGPU reduction with an empty output or domain, or of fewer than 64 terms over trailing axes |
+| `strided reduction keeps coalesced scalar loads` | a CUDA reduction over other than trailing axes with more than 1,024 outputs, or there an unfused sum or mean of fewer than 128 terms that takes 32-thread blocks; a WebGPU reduction over other than trailing axes that takes no output block |
 | `..., in 32-thread blocks` | either of the two above as a sum or mean in [32-thread blocks](#cuda-reduction-launch-selection): `local(0,32)` |
 | `scalar reduction of a fused producer` | a CUDA sum or mean that would take 32-thread blocks but evaluates a fused producer |
 | `row group with tree sums` | a [CUDA row group](#cuda-row-groups) |
+| `attention with an online softmax over N keys` | a WebGPU [fused attention](webgpu.md#attention), N the key count |
+| `tuning candidate scalar`, `tuning candidate tile16` | a matmul stage whose schedule [opt-in tuning](cuda.md#optional-autotuning) changed |
 
 A `; fused matmul epilogue`, `; fused reduction epilogue`, or `; fused reduction prologue`
 suffix marks a fused stage.
 
 Empty stages stay in the plan but emit no code or launch. CUDA launches match
 the nonempty stages one to one, in order. Scalar launches have zero
-`shared_bytes`. Tiled launches cover a T x T output tile, T = 16 or 64, with a
+`shared_bytes`. Tiled launches cover a T x T output tile, T = 16, 32 or 64, with a
 physical block of `(256,1,1)` threads, `shared_bytes = 128 * T` and a grid of
 `batches * ceil(M/T) * ceil(N/T)` blocks.
 
@@ -275,7 +283,7 @@ common cases:
   block does not divide the output count.
 
 ```cpp
-auto generated = generate(sum(x * w, {2}), {genType::C}); // [8, 64, 64] outputs
+auto generated = generate(sum(x * w, {2}), {Backend::C}); // [8, 64, 64] outputs
 auto &stage = generated.plan.stages.at(0);
 stage.schedule = {};
 stage.schedule = unroll_axis(stage, 2, 8); // 8 lanes along the columns
@@ -444,7 +452,7 @@ apart. `reduction_tile(stage)` writes it; see
 the 64x64 register tile:
 
 ```cpp
-auto generated = generate(matmul(a, b), {genType::CUDA}); // [1024, 1024] outputs
+auto generated = generate(matmul(a, b), {Backend::CUDA}); // [1024, 1024] outputs
 auto &stage = generated.plan.stages.at(0);
 stage.schedule = shared_tile(stage, 4);
 // split(0,1024)+local(0,16)+unroll(0,4)+local(3,16)+unroll(3,4)+share(6,16)
@@ -456,7 +464,7 @@ Where 16 times the lanes does not divide M or N, `shared_tile`
 the stage launches a block per tile of the padded output:
 
 ```cpp
-auto generated = generate(matmul(a, b), {genType::CUDA}); // [520, 517] outputs
+auto generated = generate(matmul(a, b), {Backend::CUDA}); // [520, 517] outputs
 auto &stage = generated.plan.stages.at(0);
 stage.schedule = shared_tile(stage, 4);
 // split(0,517)+pad(1,64)+pad(0,64)+local(0,16)+unroll(0,4)+local(3,16)+unroll(3,4)+share(6,16)
@@ -477,8 +485,9 @@ Where a thread's share of a tile is a whole number of elements, the copy is
 that thread's own few instructions; otherwise the block's threads deal the
 elements in a loop. The renderer unrolls that loop and a chunk's steps. Both
 choices are measured on the 64x64 register tile of a 1024x1024x1024 matmul,
-where a handwritten kernel of the tile took 0.273 ms (`ablation.sh` in the
-directory below; ms):
+where a handwritten kernel of the tile took 0.273 ms (`ablation.sh` in
+[benchmarks/2026-11-12-cuda-shared-tiles](https://github.com/KrispWaffle/intellect/tree/main/benchmarks/2026-11-12-cuda-shared-tiles);
+ms):
 
 | Copies | Steps as a loop | Steps unrolled |
 |---|---:|---:|
@@ -496,189 +505,21 @@ matmul's 16x16 tile took 0.00197 ms so and 0.00136 ms with the whole deal
 (`short-chunks-before.csv` and `ragged-pass1.csv` in
 [benchmarks/2026-11-13-cuda-ragged-tiles](https://github.com/KrispWaffle/intellect/tree/main/benchmarks/2026-11-13-cuda-ragged-tiles)).
 
-#### Shared tiles against the handwritten tiles
+A transposed right operand's columns lie K floats apart. Stored in the
+operand's order, the threads of a warp, which differ in their column, would
+read the same banks of shared memory: at 1024x1024x1024 the 64x64 tile then
+took 0.358 ms on an RTX 5070. So the shared array keeps that coordinate
+innermost and turns it by the step, which puts the copies, neighbors along
+the step, on different banks too: 0.235 ms (`ablation-transposed.csv` in
+the same shared-tiles directory).
 
-The tiles were measured against handwritten kernels of the same tiles, which
-the CUDA renderer wrote as text for a `ScheduleKind` of their own; the
-benchmark directories name the commits that have both. Measured on an RTX
-5070 (CUDA 12.8), GPU events, medians of 7 samples with the variant order
-rotating, the output of every call compared bit for bit with the scalar
-stage's. Two passes over 291 shapes agree within 2.4%. This sweep times a
-recipe where 16 times its lanes divides M and N. Ratios are the recipe's time
-over the handwritten tile's:
-
-| Recipe against tile | Shapes | Median | Range | More than 2% slower |
-|---|---:|---:|---|---:|
-| `shared_tile(stage, 1)` against 16x16x16 | 231 | 1.00 | 0.86 to 1.03 | 3 |
-| the same, where `Default` picks that tile | 4 | 0.98 | 0.97 to 0.99 | 0 |
-| `shared_tile(stage, 4)` against 64x64x16 | 163 | 0.83 | 0.76 to 0.97 | 0 |
-| the same, where `Default` picks that tile | 113 | 0.84 | 0.77 to 0.96 | 0 |
-
-The three slower shapes are batches of 4 64x64x64 matmuls, at 0.0019 ms, each
-3% slower. Times in ms, the means of the two passes:
-
-| Matmul | Scalar | 16x16 tile | 64x64 tile | Recipe, 1 lane | Recipe, 4 lanes |
-|---|---:|---:|---:|---:|---:|
-| 512x512x512 | 0.1493 | 0.1021 | 0.0506 | 0.1019 | 0.0420 |
-| 1024x1024x1024 | 1.195 | 0.7730 | 0.2751 | 0.7727 | 0.2294 |
-| 2048x2048x2048 | 9.561 | 6.115 | 1.954 | 6.109 | 1.638 |
-| 4096x64x4096 | 1.120 | 0.7752 | 0.2456 | 0.7768 | 0.2121 |
-| attention, 12x512x64x512 | 0.1912 | 0.1466 | 0.0474 | 0.1470 | 0.0412 |
-| attention, 12x512x512x64 | 0.1886 | 0.1473 | 0.0506 | 0.1471 | 0.0441 |
-
-So the 4-lane recipe beats the register tile on every shape it covers, and
-the 1-lane recipe runs within 3% of the 16x16 tile, faster on some shapes and
-slower on others.
-
-The same sweep with one operand read in place through a transposed view
-(`--view right` or `left`; a batch through `permute`), over the 146 shapes
-whose view `Default` reads in place, two passes within 0.8%:
-
-| Transposed operand | Recipe against tile | Shapes | Median | Range | More than 2% slower |
-|---|---|---:|---:|---|---:|
-| right, as in attention's `QK^T` | 1 lane against 16x16x16 | 134 | 1.00 | 0.97 to 1.02 | 2 |
-| right | 4 lanes against 64x64x16 | 119 | 0.84 | 0.66 to 0.92 | 0 |
-| left | 1 lane against 16x16x16 | 134 | 1.00 | 0.95 to 1.03 | 1 |
-| left | 4 lanes against 64x64x16 | 119 | 0.97 | 0.75 to 0.99 | 0 |
-
-A transposed right operand is where the tile's storage order matters. Its
-columns lie K floats apart, and stored in the operand's order the threads of
-a warp, which differ in their column, would share banks of shared memory
-and conflict (16 columns on two banks): at 1024x1024x1024 the 4-lane recipe then took 0.358 ms, against
-0.279 ms for the handwritten tile (`ablation-transposed.csv`). So the shared
-array keeps that coordinate innermost instead, and turns it by the step,
-which puts the copies, neighbors along the step, on different banks too:
-0.235 ms. The handwritten tile kept the column innermost too and mixed the
-step into it by exclusive or; the lowering takes its order from where the
-coordinates lie in the operand.
-
-`Default` therefore writes its tiles as transformations. Its plans against
-the same plans with the handwritten tile of the same size in place of the
-recipe, on the same machine and method (`default_tiles.cpp`; ms, the means of
-two passes that agree within 0.4%):
-
-| `Default` plan | Handwritten tile | Tile of transformations | Ratio |
-|---|---:|---:|---:|
-| `matmul` 512x512x512 | 0.0506 | 0.0419 | 0.83 |
-| `matmul` 1024x1024x1024 | 0.2743 | 0.2288 | 0.83 |
-| `matmul` 2048x2048x2048 | 1.9402 | 1.6311 | 0.84 |
-| `matmul` 1024x128x1024 | 0.0358 | 0.0311 | 0.87 |
-| `relu(x @ w + b)` 512x1024x1024 | 0.1457 | 0.1195 | 0.82 |
-| `relu(x @ w + b)` 4096x256x256 | 0.0703 | 0.0587 | 0.83 |
-| batched `matmul` 12x512x64x512 | 0.0474 | 0.0411 | 0.87 |
-| batched `matmul` 12x512x512x64 | 0.0504 | 0.0440 | 0.87 |
-| batched `matmul` 2x64x784x256, a 16x16 tile | 0.0260 | 0.0255 | 0.98 |
-| `matmul(a, transpose(b))` 512x512x512 | 0.0503 | 0.0428 | 0.85 |
-| `matmul(a, transpose(b))` 1024x1024x1024 | 0.2793 | 0.2358 | 0.84 |
-| attention `QK^T`, 12x512x64x512 | 0.0490 | 0.0421 | 0.86 |
-
-The programs and all passes are in
-[benchmarks/2026-11-12-cuda-shared-tiles](https://github.com/KrispWaffle/intellect/tree/main/benchmarks/2026-11-12-cuda-shared-tiles).
-
-#### Padded tiles against the handwritten tiles
-
-Where its tile did not divide M or N, a handwritten kernel skipped the rows
-and columns past the output, as a padded tile's masked stores do. The same
-machine and method, two passes over 178 shapes that agree within 1.6%:
-outputs 1, 8, 17 and 63 past a multiple of 64 along M, along N and along
-both; outputs of a few tiles, from 7x13x11 to 300x17x300, alone and in batches
-of 4 and 16; large ones, from 520x500x517 to 2000x2000x2000; attention shapes
-of 100 to 1000 tokens and other batches; the ragged shapes this guide and the
-thresholds of the recipe cite; and K with a last chunk of one step,
-without one and below one chunk. Ratios are the recipe's time over the
-handwritten tile's:
-
-| Recipe against tile | Shapes | Median | Range | More than 2% slower |
-|---|---:|---:|---|---:|
-| `shared_tile(stage, 1)` against 16x16x16 | 178 | 0.99 | 0.58 to 1.51 | 5 |
-| the same, where `Default` picks that tile | 5 | 0.98 | 0.96 to 0.98 | 0 |
-| `shared_tile(stage, 4)` against 64x64x16 | 178 | 0.83 | 0.73 to 1.04 | 2 |
-| the same, where `Default` picks that tile | 71 | 0.85 | 0.73 to 0.92 | 0 |
-
-By what the tile does not divide, and by kind of shape, as shapes, median and
-range, with the count more than 2% slower in parentheses:
-
-| Shapes | 1 lane against 16x16x16 | 4 lanes against 64x64x16 |
-|---|---|---|
-| the tile does not divide M | 34, 0.98, 0.79 to 1.00 (0) | 24, 0.82, 0.76 to 0.86 (0) |
-| it does not divide N | 14, 1.00, 0.97 to 1.00 (0) | 24, 0.80, 0.78 to 0.85 (0) |
-| it divides neither | 117, 1.00, 0.58 to 1.04 (4) | 129, 0.84, 0.73 to 1.04 (2) |
-| it divides both | 13, 1.00, 0.93 to 1.51 (1) | 1, 0.81 (0) |
-| outputs of a few tiles | 48, 0.97, 0.73 to 1.04 (2) | 48, 0.85, 0.73 to 1.04 (2) |
-| 1 to 63 past a multiple of 64 | 36, 1.00, 0.98 to 1.00 (0) | 36, 0.82, 0.76 to 0.86 (0) |
-| large 2D | 10, 0.99, 0.91 to 1.00 (0) | 10, 0.84, 0.73 to 0.87 (0) |
-| batched | 52, 0.99, 0.79 to 1.02 (1) | 52, 0.86, 0.76 to 0.95 (0) |
-| cited | 7, 0.98, 0.92 to 1.02 (0) | 7, 0.81, 0.76 to 0.89 (0) |
-| short and whole last chunks | 30, 0.99, 0.58 to 1.51 (2) | 30, 0.80, 0.78 to 0.99 (0) |
-
-The seven slower shapes take 0.0013 to 0.0046 ms. With 4 lanes they are
-batches of 4 and 16 33x64x33 matmuls, 4% and 3% slower. With 1 lane they are
-17x64x17, alone 4% slower and in a batch of 16 2%, 12x100x32x100 and 65x64x81
-at 2%, and 64x112x80 at 1.51. That last ratio and the 0.58 of 65x113x81 are
-one effect: at these sizes the time of a launch hardly depends on M and N,
-and it steps from about 0.0017 ms to between 0.0026 and 0.0030 ms as K grows,
-for the recipe between K = 96 and 112 and for the handwritten tile between
-112 and 113. Twelve outputs from 32x80 to 128x80 gave 1.32 to 1.51 at K = 112,
-and 64x80 gave 0.89 and 0.86 at K = 108 and 111 (`latency-step-probe.csv`).
-Times in ms, the means of the two passes:
-
-| Matmul | Scalar | 16x16 tile | 64x64 tile | Recipe, 1 lane | Recipe, 4 lanes |
-|---|---:|---:|---:|---:|---:|
-| 127x65x129 | 0.0023 | 0.0020 | 0.0055 | 0.0020 | 0.0043 |
-| 300x300x300 | 0.0313 | 0.0244 | 0.0206 | 0.0235 | 0.0156 |
-| 520x500x517 | 0.1652 | 0.1067 | 0.0525 | 0.1041 | 0.0426 |
-| 1030x512x1030 | 0.6391 | 0.4012 | 0.1659 | 0.4011 | 0.1356 |
-| 1000x1000x1000 | 1.112 | 0.7407 | 0.2740 | 0.7343 | 0.2303 |
-| 2000x2000x2000 | 8.860 | 5.641 | 1.894 | 5.647 | 1.624 |
-| 4x127x129x65 | 0.0057 | 0.0069 | 0.0098 | 0.0063 | 0.0079 |
-| 8x127x127x127 | 0.0177 | 0.0148 | 0.0092 | 0.0139 | 0.0077 |
-| 16x300x17x300 | 0.0251 | 0.0240 | 0.0100 | 0.0242 | 0.0089 |
-
-With one operand read in place through a transposed view, over the 132 of
-those shapes whose view `Default` reads in place, two passes within 1.5%:
-
-| Transposed operand | Recipe against tile | Shapes | Median | Range | More than 2% slower |
-|---|---|---:|---:|---|---:|
-| right | 1 lane against 16x16x16 | 132 | 0.98 | 0.70 to 1.05 | 7 |
-| right | the same, where `Default` picks that tile | 58 | 0.98 | 0.70 to 1.03 | 5 |
-| right | 4 lanes against 64x64x16 | 132 | 0.82 | 0.65 to 1.01 | 0 |
-| right | the same, where `Default` picks that tile | 73 | 0.84 | 0.65 to 0.91 | 0 |
-| left | 1 lane against 16x16x16 | 132 | 0.99 | 0.66 to 1.04 | 3 |
-| left | the same, where `Default` picks that tile | 58 | 0.97 | 0.66 to 1.04 | 3 |
-| left | 4 lanes against 64x64x16 | 132 | 0.96 | 0.73 to 1.09 | 2 |
-| left | the same, where `Default` picks that tile | 73 | 0.97 | 0.75 to 0.99 | 0 |
-
-The slowest are 319x256x319 and 90x33x150 with a transposed left operand on
-4 lanes, 9% and 8% slower, where `Default` picks the 16x16 tile; batches of 16
-129x65x127 and 127x65x129 with a transposed right operand on 1 lane, 5%; and,
-where `Default` picks the tile, a batch of 2 64x784x250 with a transposed left
-operand on 1 lane, 4%.
-
-`Default` plans whose tile pads M or N, against the same plans with the
-handwritten tile of the same size in place of the recipe (`default_tiles.cpp`;
-ms, the means of two passes that agree within 0.2%):
-
-| `Default` plan | Handwritten tile | Padded tile of transformations | Ratio |
-|---|---:|---:|---:|
-| `matmul` 520x500x517 | 0.0524 | 0.0425 | 0.81 |
-| `matmul` 1000x1000x1000 | 0.2727 | 0.2285 | 0.84 |
-| `matmul` 1030x512x1030 | 0.1653 | 0.1352 | 0.82 |
-| `matmul` 2000x2000x2000 | 1.8812 | 1.6098 | 0.86 |
-| `matmul` 1100x128x1100 | 0.0436 | 0.0362 | 0.83 |
-| `relu(x @ w + b)` 500x1000x1000 | 0.1462 | 0.1208 | 0.83 |
-| `relu(x @ w + b)` 4000x250x250 | 0.0711 | 0.0597 | 0.84 |
-| batched `matmul` 12x500x64x500 | 0.0477 | 0.0426 | 0.89 |
-| batched `matmul` 12x500x500x64 | 0.0498 | 0.0418 | 0.84 |
-| batched `matmul` 2x65x784x250, a 16x16 tile | 0.0321 | 0.0314 | 0.98 |
-| batched `matmul` 8x130x129x130 | 0.0143 | 0.0123 | 0.86 |
-| `matmul(a, transpose(b))` 500x500x500 | 0.0515 | 0.0426 | 0.83 |
-| `matmul(a, transpose(b))` 1000x1000x1000 | 0.2800 | 0.2298 | 0.82 |
-| `matmul(a, transpose(b))` 100x100x100, a 16x16 tile | 0.0034 | 0.0028 | 0.82 |
-| attention `QK^T`, 12x500x64x500 | 0.0494 | 0.0428 | 0.87 |
-
-So every tile is a recipe, and the renderer has no matmul template. The
-programs, all passes and their analysis are in
-[benchmarks/2026-11-13-cuda-ragged-tiles](https://github.com/KrispWaffle/intellect/tree/main/benchmarks/2026-11-13-cuda-ragged-tiles).
+The tiles of transformations replaced handwritten kernels of the same tiles,
+which the CUDA renderer wrote as text. On an RTX 5070, over the shapes the
+tiles divide and those they pad, the 64x64 tile took a median 0.83 of the
+handwritten 64x64 tile's time, and the 16x16 tile 1.00 and 0.99 of the
+handwritten 16x16 tile's. The programs and all passes are in
+[benchmarks/2026-11-12-cuda-shared-tiles](https://github.com/KrispWaffle/intellect/tree/main/benchmarks/2026-11-12-cuda-shared-tiles)
+and [benchmarks/2026-11-13-cuda-ragged-tiles](https://github.com/KrispWaffle/intellect/tree/main/benchmarks/2026-11-13-cuda-ragged-tiles).
 
 ## The default recipe
 
@@ -698,10 +539,9 @@ plan prints as `scalar`. `Baseline` applies no transformation:
 `baseline_recipe` keeps only the scatter lowerings of rule 2 in the first
 table, whose results match the scalar stage bit for bit.
 
-Each threshold is a named constant above its rule in `recipe.cpp`, with the
-measurement that set it, and the section linked beside a rule holds the
-tables. Every rule was measured on one or two machines, which its section
-names.
+Each threshold is a named constant in `recipe.cpp`. The section linked
+beside a rule names the measurement that set it, the one or two machines it
+ran on, and the benchmark directory that holds its data.
 
 The recipe needs only a stage and the stored values, so the planner asks it
 about stages before a plan exists, and repeats no rule's condition:
@@ -809,28 +649,11 @@ matches `Baseline` bit for bit. The CUDA tile and the C and LLVM output blocks
 apply it to each finished accumulator. Non-leaf matmul operands remain
 materialized. A fused stage removes one launch and one scratch buffer.
 
-Fusing replaced, on C and LLVM, a measured policy that left an eligible block's
-bias add in a separate stage. Against the build before this change, with the
-builds alternated five times and every output compared bit for bit with
-`Baseline`, medians on a Ryzen 7 7800X3D (clang 23, whole `run_into` calls) and
-an RTX 5070 (GPU events):
-
-| Backend | M x K x N | Epilogue | Before (ms) | Fused (ms) | Speedup |
-|---|---|---|---:|---:|---:|
-| C, block4 | 32x128x64 | `relu(m + b)` | 0.0297 | 0.0204 | 1.46x |
-| C, block4 | 256x256x256 | `relu(m + b)` | 0.759 | 0.663 | 1.15x |
-| C, block8 | 64x256x512 | `gelu(m + b)` | 0.437 | 0.409 | 1.07x |
-| LLVM, block8 | 32x128x64 | `relu(m + b)` | 0.0363 | 0.0304 | 1.19x |
-| LLVM, block8 | 256x256x256 | `relu(m + b)` | 2.35 | 1.90 | 1.24x |
-| LLVM, block8 | 64x256x512 | `gelu(m + b)` | 1.69 | 1.67 | 1.01x |
-| CUDA, scalar | 256x256x256 | `relu(m + b)` | 0.0270 | 0.0247 | 1.09x |
-| CUDA, 64x64 tile | 1024x1024x4096 | `relu(m + b)` | 1.163 | 1.107 | 1.05x |
-| CUDA, 64x64 tile | 1024x1024x1024 | `m + b`, unchanged plan | 0.308 | 0.312 | 0.99x |
-
-The C and LLVM rows measured the handwritten block4 and block8 kernels, which
-[unrolled lanes](#cpu-matmul-selection) have since replaced; a lane runs its
-epilogue the same way.
-The program and each run's results are in
+Against a separate epilogue stage, fusing ran `relu(m + b)` and `gelu(m + b)`
+1.01 to 1.46 times as fast on C and LLVM, with the block kernels that
+[lanes](#cpu-matmul-selection) have since replaced, on a Ryzen 7 7800X3D, and
+`relu(m + b)` 1.05 to 1.09 times as fast on CUDA, on an RTX 5070. The program
+and each run's results are in
 [benchmarks/2026-11-09-matmul-epilogues](https://github.com/KrispWaffle/intellect/tree/main/benchmarks/2026-11-09-matmul-epilogues).
 
 ## Reduction prologues
@@ -883,7 +706,10 @@ WebGPU plans also store the first elementwise value or permute that a
 reduction reads more than once per element, as a convolution without padding
 reads its input; see [output blocks](webgpu.md#output-blocks). C and CUDA plans
 keep the rules above, and an explicit plan on any backend may store such a
-value.
+value. A plan that stores such a value or a pad for another reason, such as two
+stages reading it, still counts views of it as views of stored data: two
+stages that read `expand(v)` each read it in place, and the plan does not store
+the expand.
 
 Every CUDA mode keeps a producer that draws random numbers, such as
 `stateless_uniform` or `nn::dropout`, materialized: NVRTC 13.3 for compute_100
@@ -1037,7 +863,7 @@ graph is partitioned again until every stage passes. A reduction that another
 stage also reads is stored and read from its buffer, as in training graphs
 whose backward pass reuses the forward mean.
 
-A row stage launches one block per row with `reduction_chunk` threads, the next
+A row stage launches one block per row with `row_threads` threads, the next
 power of two at or above C from 32 to 256, and no dynamic shared memory. For
 each reduction in dependency order, all threads write its operand row to a
 static shared buffer. For a sum or mean, each thread then adds its strided
@@ -1108,7 +934,7 @@ without a check:
 | gather label check | 0.269 |
 | per-row match count (two runs) | 0.355 |
 
-An explicit plan may set a legal row group's `reduction_chunk` to any power of
+An explicit plan may set a legal row group's `row_threads` to any power of
 two from 32 to 256; its `compute` stays empty and other fields stay zero.
 `validate_plan` rejects a row schedule on any other backend, on a stage that is
 not a legal group or holds no unstored reduction, and the reverse: an unstored
@@ -1168,37 +994,11 @@ nonempty matmul, sum, mean, min or max, with `unroll_axis` as on
 [the CPU](#cpu-output-lanes); the lanes must divide their axes, since a CUDA
 thread runs no tail.
 
-### Register blocks against the matmul tiles
-
-The same sweep directory holds the measurement that keeps a matmul's
-operands in shared memory, timed against handwritten kernels of the
-[matmul tiles](#strict-tiled-matmul). A recipe that unrolls rows by columns
-gives each thread a block of matmul outputs in registers, as the 64x64 tile's
-threads have, but loads its operands from global memory where the tile stages
-them in shared memory. Over 291 shapes, 283 of rank 3 and 8 of rank 2, two
-passes, with 8x2, 16x2, 4x4, 8x4 and 16x4 blocks, as the ratio of the best
-block's time to the time of what `Default` picks:
-
-| `Default` picks | Shapes with a legal block | Median | Range | Best block more than 5% faster |
-|---|---:|---:|---|---:|
-| 64x64x16 register tile | 132 | 1.37 | 0.94 to 3.94 | 1 |
-| 16x16x16 tile | 4 | 2.35 | 2.14 to 3.83 | 0 |
-| scalar | 105 | 3.18 | 0.24 to 6.02 | 7 |
-
-At 1024x1024x1024 the tile takes 0.276 ms and the best block, 8x4, 0.323; at
-2048x2048x2048 1.960 against 2.205; for attention's 12x512x64x512 0.0475
-against 0.0551, and for its 12x512x512x64 0.0507 against 0.0784. Blocks are
-closest where N is large and K small, and lose most where K is long and N
-short. Below the tile thresholds a block mostly leaves the GPU fewer threads
-than it can run. `Default` in this table is the selection of the commit the
-sweep ran at. On the 7 shapes where a block beat the scalar stage it picked
-by more than 5%, the 64x64 tile was faster than the block: a 2D 4096x64x4096
-matmul took 1.123 ms scalar, 0.272 with 16x4 blocks and 0.247 tiled, and the
-other six, batches of 128x32x128, 128x64x128, 256x32x256 and 300x17x300, take
-0.0030 to 0.0062 ms tiled. [The tile size threshold](#the-tile-size-threshold)
-tiles the first of them and leaves the six batches scalar. So no mode gives a
-matmul a register block without shared memory. [Shared tiles](#blocks-and-shared-tiles) have the
-transformation that stages operands there.
+A CUDA matmul takes no output block. Over 291 shapes on an RTX 5070, the best
+block of outputs in registers, without shared memory, took a median 1.37 of
+the 64x64 tile's time where `Default` picks that tile, so no mode gives a
+matmul one; [shared tiles](#blocks-and-shared-tiles) stage its operands
+instead. `matmul_sweep.cpp` in the same cuda-lanes directory ran it.
 
 ## Strict tiled matmul
 
@@ -1219,54 +1019,37 @@ the tile reads a transposed operand in place, such as `k` in
 `matmul(q, transpose(k))`; scalar matmuls and CPU output blocks copy it first
 ([shape operations](operations.md#shape-operations)). Taking the tile below
 the size threshold saves that copy's launch, for example before attention's
-`QK^T`. It was measured only for square attention at N = 32 to 256 with K = N,
-on an RTX 5070, where the tile ran no slower than the copy and a scalar
-`QK^T`; the named constant `cuda_transposed_tile_min_extent` keeps smaller
-outputs, which are unmeasured, on the copy. K beyond N is also unmeasured. A
+`QK^T`. Against the copy and a scalar `QK^T`, that tile was timed only for
+square attention at N = 32 to 256 with K = N, on an RTX 5070, where it ran no
+slower; `cuda_transposed_tile_min_extent` keeps outputs of fewer than 32 rows
+or columns on the copy. A
 transpose that is copied anyway, such as one with two consumers, leaves its
 matmul under the size threshold. A 2D matmul of fewer than 32 output rows or
 columns, and a batched matmul such as attention's per-head `QK^T`, read a
 transposed or permuted view in place only from the size threshold.
 
-Card #95 timed the tile over a 2D transposed view in place against copying
-the view and tiling the copy, on an RTX 3060 Ti (CUDA 12.9), with M of 16 to
-64, N of 16 to 1,024 and K of 256 to 16,384, two passes; every plan matched
-the scalar stage bit for bit. A right operand read in place took 0.60 to
-1.00 of the copy's time where M or N is 16 to 31 (median 0.82) and 0.63 to
-0.99 where both are 32 or more, so `Default` keeps reading it in place. A
-left operand read in place took 1.09 to 1.42 of the copy's time (median
-1.17) and 1.08 to 1.42 (median 1.18): there the copy wins on this GPU, but
-no other GPU has timed it, and `Default` still reads a left view in place.
-The sweep is the `transposed` set of
+Where the matmul is tiled either way, the sweep of PR #185 timed reading a 2D
+transposed view in place against copying the view, on an RTX 3060 Ti (CUDA
+12.9), with M of 16 to 64, N of 16 to 1,024 and K of 256 to 16,384, two
+passes; every plan matched the scalar stage bit for bit. A right operand read
+in place took 0.60 to 1.00 of the copy's time where M or N is 16 to 31
+(median 0.82) and 0.63 to 0.99 where both are 32 or more, so `Default` keeps
+reading it in place. A left operand read in place took 1.09 to 1.42 of the
+copy's time (median 1.17) and 1.08 to 1.42 (median 1.18): there the copy wins
+on this GPU, but no other GPU has timed it, and `Default` still reads a left
+view in place. The sweep is the `transposed` set of
 [benchmarks/2026-11-14-cuda-matmuls](https://github.com/KrispWaffle/intellect/tree/main/benchmarks/2026-11-14-cuda-matmuls).
 
 The tile is [`shared_tile`'s transformations](#blocks-and-shared-tiles),
-padded where it does not divide M or N. The measurements in the rest of this
-section were taken on handwritten kernels of the same tiles, against which
-the transformations take a median 0.83 of the 64x64 tile's time and 1.00 of
-the 16x16 tile's.
-
-A tiled matmul uses the 64x64x16 register tile when its output covers at least
-24 tiles of 64x64 (`cuda_register_tile_min_blocks`), counting every batch;
-below that, the 32x32x16 tile where M and N are 32 or more
-(`cuda_wide_tile_min_extent`) and it reads no view in place, and the
-16x16x16 tile otherwise ([the 32x32 tile](#the-tile-size-threshold), card #95). Each of the 64x64 tile's 256 threads keeps a 4x4 block of outputs in
-registers, so one shared-memory read feeds four products. On an RTX 5070
-(48 SMs, NVRTC 13.3) it measured, against the 16x16 tile in GPU-event medians:
-
-| Shape (M x K x N) | 64x64 tiles | 16x16 tile | 64x64 tile | Speedup |
-|---|---:|---:|---:|---:|
-| 127x65x129 | 6 | 0.0071 ms | 0.0086 ms | 0.82x |
-| 256x256x256 | 16 | 0.0188 ms | 0.0211 ms | 0.89x |
-| 384x768x256 | 24 | 0.0632 ms | 0.0508 ms | 1.24x |
-| 256x256x512 | 32 | 0.0295 ms | 0.0211 ms | 1.40x |
-| 448x448x448 | 49 | 0.0740 ms | 0.0468 ms | 1.58x |
-| 512x512x512 | 64 | 0.1078 ms | 0.0531 ms | 2.03x |
-| 1024x1024x1024 | 256 | 0.8044 ms | 0.2856 ms | 2.82x |
-| 2048x2048x2048 | 1024 | 6.3842 ms | 2.0260 ms | 3.15x |
-
-Fewer blocks than SMs leave the GPU partly idle, which the larger tile cannot
-repay.
+padded where it does not divide M or N. A tiled matmul uses the 64x64x16
+register tile when its output covers at least 24 tiles of 64x64
+(`cuda_register_tile_min_blocks`), counting every batch; below that, the
+32x32x16 tile where M and N are 32 or more (`cuda_wide_tile_min_extent`) and
+it reads no view in place, and the 16x16x16 tile otherwise
+([the tile size threshold](#the-tile-size-threshold)). Each of the 64x64
+tile's 256 threads keeps a 4x4 block of outputs in registers, so one
+shared-memory read feeds four products. Fewer blocks than SMs leave the GPU
+partly idle, which the larger tile cannot repay.
 
 You can request a tile explicitly on any matmul stage with rank >= 2
 operands, K > 0 and a nonempty output of at least 2 rows and 2 columns,
@@ -1313,116 +1096,39 @@ A batched matmul, such as the `[heads, T, d]` products in
 (`cuda_tile_min_products`), or from 24 blocks of the 64x64 tile, with at
 least 16 output rows and columns. There is no minimum K: attention's `QK^T`
 has K equal to the head width. The 64x64 tile's block count includes the
-batches, so 2x64x784x256, with 8 blocks, takes the 32x32 tile. A sweep of 283
-batched shapes on an RTX 5070, run twice, set the 2^24 threshold. Each sample alternates two input sets and compares every tiled
-output bit for bit with the scalar result for its set. The shapes below are
-batches x M x K x N, with GPU-event times in ms, the mean of the two runs'
-medians. The sweep program, its data and `analyze.py`, which counts for a
-candidate rule the tiled shapes slower than scalar in any run and in every run,
-are in
+batches, so 2x64x784x256, with 8 blocks, takes the 32x32 tile.
+
+A sweep of 283 batched shapes on an RTX 5070, run twice, set the 2^24
+threshold. From 2^24 up, every shape it tiles ran at least 5% faster than
+scalar in both runs, but for one shape in a run that other work on the GPU
+slowed. Below 2^24, a tile could win in one run and lose in the next. Outputs
+of one row ran about 3 times slower on either tile, hence the 16-row and
+16-column floor (`cuda_tile_min_extent`). The sweep and `analyze.py`, which
+scores a candidate rule, are in
 [benchmarks/2026-11-09-batched-tiles](https://github.com/KrispWaffle/intellect/tree/main/benchmarks/2026-11-09-batched-tiles).
-
-| Shape | Products / 2^24 | `Default` when measured | Scalar | 16x16 tile | 64x64 tile |
-|---|---:|---|---:|---:|---:|
-| 12x512x64x512 (`QK^T`) | 12 | 64x64 tile | 0.2239 | 0.1748 | 0.0555 |
-| 12x512x512x64 (PV) | 12 | 64x64 tile | 0.2172 | 0.1667 | 0.0561 |
-| 2x64x784x256 | 1.53 | 16x16 tile | 0.0381 | 0.0307 | 0.0583 |
-| 8x127x127x127 | 0.98 | scalar | 0.0223 | 0.0186 | 0.0129 |
-| 16x64x128x64 | 0.5 | scalar | 0.0138 | 0.0132 | 0.0125 |
-| 4x127x129x65 | 0.25 | scalar | 0.0165 | 0.0131 | 0.0146 |
-| 8x1x512x512 | 0.125 | scalar | 0.0138 | 0.0359 | 0.0409 |
-
-From 2^24 up, every shape the rule tiles ran at least 5% faster than scalar
-in both runs, except 12x128x128x128 in the second run, where scalar and both
-tiles all ran 2.5-7x slower than in the first, a sign of other work on the
-GPU. Attention shapes from T = 512 gained 1.7-5x. Below 2^24, a tile could win
-in one run and lose in the next: 4x64x64x64 on the 16x16 tile ran at 0.73x
-scalar's speed in one run and 1.25x in the other. The threshold is conservative:
-8x127x127x127, just under it, gains 1.7x on the 64x64 tile, and since #95
-takes it with its 32 blocks: see [the tile size threshold](#the-tile-size-threshold).
-Outputs of one row ran about 3x slower on either tile, hence the 16-row and
-16-column floor.
-
-In `kernel_analysis --cuda --case attention --size 1024 --heads 16`, Default's
-GPU time fell from 2.69 ms to 0.93 ms, medians of five runs per build
-alternated with the build before this threshold. `QK^T` went from 1.04 ms to
-0.28 ms and PV from 1.20 ms to 0.30 ms, and the three copies of the head views
-were no longer launched. The unchanged softmax row group took 0.33 ms in both
-builds and is now the slowest stage.
 
 ### The tile size threshold
 
 A 2D matmul takes the threshold that [batched matmuls](#batched-matmuls) set:
-`[M, K]` by `[K, N]` is the computation of a batch of one. The sweeps of the
-[shared](#shared-tiles-against-the-handwritten-tiles) and the
-[padded](#padded-tiles-against-the-handwritten-tiles) tiles time the scalar
-stage, `shared_tile(stage, 1)` and `shared_tile(stage, 4)` on 270 and 178
-shapes, with operands stored (RTX 5070, two passes each, times their means).
-They score a rule by the shapes where its pick is not the fastest of the
-three, by its largest such loss, and by how much slower its pick is than that
-of the rule it replaces, on any shape. The rule replaced gave a 2D matmul a
-tile only from K >= 128 and M*N*K >= 2^27. The shared sweep timed a recipe
-only where its tile divides M and N, so it scores a rule on the shapes whose
-pick has a time:
+`[M, K]` by `[K, N]` is the computation of a batch of one. Sweeps of the
+scalar stage and the tiles over hundreds of 2D and batched shapes, two passes
+each, score a rule by the shapes where its pick is not the fastest:
 
-| Rule | Padded sweep: not the fastest, largest loss | Shared sweep: not the fastest, largest loss | Slower than the replaced rule by at most |
-|---|---|---|---:|
-| 2D from K >= 128 and M N K >= 2^27, batched from 2^24 (replaced) | 84 of 178, 5.14 | 85 of 248, 5.28 | |
-| One threshold of 2^24 (selected) | 82 of 178, 2.33 | 84 of 248, 3.07 | 1.00 |
-| One threshold of 2^22 | 68 of 178, 2.06 | 65 of 232, 1.71 | 1.11 |
-| 64x64 tile from 32 blocks, else 16x16 tile from 2^24 | 70 of 178, 2.06 | 73 of 235, 1.80 | 1.01 |
+- `cuda_tile_min_products`, 2^24. On an RTX 5070, one threshold for 2D and
+  batched matmuls replaced a 2D rule of K >= 128 and M*N*K >= 2^27, and its
+  pick was slower than that rule's on no shape
+  ([benchmarks/2026-11-13-default-recipe](https://github.com/KrispWaffle/intellect/tree/main/benchmarks/2026-11-13-default-recipe)).
+- `cuda_register_tile_min_blocks`, 24. On an RTX 3060 Ti, the 64x64 tile from
+  24 of its blocks at any size, and below that the 16x16 tile from 2^24, ran
+  each of the 47 shapes it changed in 0.36 to 0.93 of its time under that
+  threshold alone. From 16 blocks the 64x64 tile lost, by up to 1.89 at
+  4x65x97x81.
+- `cuda_wide_tile_min_extent`, 32. Where the 16x16 tile was still picked, the
+  32x32 tile ran 0.56 to 0.81 of its time on the 16 such shapes of the RTX 3060
+  Ti sweep and 0.72 to 0.83 on the 5 the RTX 5070 timed. No sweep timed it over
+  a view read in place, so such a matmul keeps the 16x16 tile.
 
-The selected rule changes 17 of these shapes, all 2D, and each runs in 0.19
-to 0.86 of the scalar stage's time (ms):
-
-| Matmul | Scalar | Tile | Selected |
-|---|---:|---:|---|
-| 4096x64x4096 | 1.1203 | 0.2121 | 64x64 |
-| 4000x64x4000 | 1.0666 | 0.2075 | 64x64 |
-| 1000x64x1000 | 0.0646 | 0.0165 | 64x64 |
-| 300x300x300 | 0.0313 | 0.0235 | 16x16 |
-| 319x256x319 | 0.0300 | 0.0223 | 16x16 |
-| 256x256x256 | 0.0194 | 0.0156 | 16x16 |
-| 264x256x264 | 0.0207 | 0.0177 | 16x16 |
-
-The other ten are outputs of 256 to 319 rows and columns at K = 256, at 0.74
-to 0.84. On the 14 that take the 16x16 tile, by their block count, the 64x64
-tile was faster still.
-
-Neither wider rule was taken then. Below 2^24, over the 165 shapes of 16 or more
-rows and columns in the two sweeps, the 16x16 tile took 0.49 to 1.14 of the
-scalar stage's time, and more than 1.05 on 8 of them, seven at K of 100 to
-129, past the [latency step](#padded-tiles-against-the-handwritten-tiles). The last rule
-would also tile batches such as 12x128x64x128, 0.0129 ms scalar and 0.0042
-on the 64x64 tile, but 9 of the shapes it changes have no time for the padded
-64x64 tile in either sweep, and on one of them, 8x65x97x81, whose 65 by 81
-outputs fill a third of their four tiles, the handwritten 64x64 tile took
-1.39 times the scalar stage's time. `cuda_matmul_rule.py` and its output for
-both sweeps, with every changed shape, are in
-[benchmarks/2026-11-13-default-recipe](https://github.com/KrispWaffle/intellect/tree/main/benchmarks/2026-11-13-default-recipe).
-
-Card #95 timed all 426 shapes of both sweeps on an RTX 3060 Ti (CUDA 12.9),
-every tile padded where it does not divide, two passes within 5.7% of each
-other, and scored rules against the one above. The 64x64 tile from 24 of
-its blocks at any size, and below that the 16x16 tile from 2^24, changes 47
-shapes there, each to 0.36 to 0.93 of its time under the rule above; on the
-RTX 5070 sweeps it changes 35 timed shapes, to 0.33 to 1.02. Most of them are
-batches below 2^24 that stayed scalar, such as 12x128x64x128 at 0.40 and
-0.33; the rest are 2D outputs of 256 to 319 rows and columns at 25 blocks,
-which move from the 16x16 to the 64x64 tile, at 0.50 to 0.65 and 0.64 to
-0.80. From 16 blocks the 64x64 tile lost, by 1.36 and 1.89 at 4x65x97x81,
-and #93's rule of 32 blocks below 2^24 changes fewer shapes for the same
-gains, so `Default` takes 24 (`cuda_register_tile_min_blocks`). Where it
-still took the 16x16 tile, at 2^24 products and fewer than 24 blocks with M
-and N of 32 or more, the 32x32 tile, `shared_tile(stage, 2)`, ran 0.56 to
-0.81 of its time on the 16 such shapes of the RTX 3060 Ti sweep and 0.72 to
-0.83 on the 5 the RTX 5070 shared sweep timed, among them 256^3, which the
-schedule search of #93 found faster in larger tiles; `Default` takes it
-there, and keeps the 16x16 tile over a view read in place, which no sweep
-timed in the 32x32 tile. Twelve of the
-changed shapes have no 64x64 time on the RTX 5070, among them 8x65x97x81,
-which took 0.93 of the scalar stage's time on the RTX 3060 Ti. The sweep and
-the scoring are in
+The last two sweeps are in
 [benchmarks/2026-11-14-cuda-matmuls](https://github.com/KrispWaffle/intellect/tree/main/benchmarks/2026-11-14-cuda-matmuls).
 
 ## CPU matmul selection
@@ -1461,76 +1167,29 @@ stays scalar.
 
 ### When a matmul takes lanes
 
-The rule comes from the sweep [below](#lanes-against-the-block-kernels),
-which timed the scalar stage and lanes of each width on 220 shapes on each of
-C and LLVM: one thread, a Ryzen 7 7800X3D, GCC 15.2.0 and clang 21.1.8, the
-medians of the passes a shape has on a quiet machine. A rule says which
-matmuls take lanes, of the width above. It is scored by the shapes where it
-picks the slower of the scalar stage and the lanes, by its largest such loss,
-and by how much slower its pick is than that of the rule it replaces, on any
-shape. The rule replaced was a table of minimum M, K and N for each backend:
-C took lanes from M >= 8, K >= 64 and N >= 8, LLVM from M >= 8, K >= 8 and
-N >= 16, or from K >= 64 where N is 8, and a batched matmul on either only
-from K = 32.
-
-| Rule | C: slower pick, largest loss | LLVM: slower pick, largest loss | Slower than the tables by at most, C and LLVM |
-|---|---|---|---|
-| The tables (replaced) | 105 of 220, 20.82 | 69 of 220, 22.05 | |
-| Lanes on every matmul | 4, 1.43 | 8, 1.54 | 1.43, 1.54 |
-| Lanes along a row, else 4 from K = 32 (selected) | 14, 2.70 | 9, 3.35 | 1.00, 1.00 |
-| Lanes along a row, else 4 from K = 16 | 10, 2.49 | 13, 3.35 | 1.07, 1.42 |
-| Lanes along a row only | 32, 3.58 | 27, 3.43 | 2.04, 1.82 |
-| Lanes from K = 32 | 62, 7.96 | 57, 4.08 | 1.00, 1.14 |
-
-The selected rule decides 91 C and 60 LLVM shapes differently from the
-tables, and on every one its pick was the faster in each counted pass. On
-the 24 shapes of the 16-thread passes it is never slower than the tables
-either. Some of the changed shapes, in ms:
-
-| M x K x N | Backend | Tables | Rule | Scalar | Lanes |
-|---|---|---|---|---:|---:|
-| 300x17x300 | LLVM | 4 lanes | scalar | 0.0840 | 0.1188 |
-| 1x512x512 | LLVM | scalar | 32 lanes | 0.4307 | 0.0195 |
-| 1x512x512 | C | scalar | 32 lanes | 0.4094 | 0.0197 |
-| 256x48x256 | C | scalar | 32 lanes | 1.911 | 0.1866 |
-| 32x32x32 | C | scalar | 32 lanes | 0.0107 | 0.0014 |
-| 12x32x16x32 (`QK^T`) | C | scalar | 32 lanes | 0.0625 | 0.0079 |
-| 12x512x16x512 (`QK^T`) | LLVM | scalar | 32 lanes | 3.168 | 2.719 |
-| 512x512x1 | C | scalar | 4 lanes | 0.1411 | 0.0405 |
-| 31x47x29 | C, batch of one | scalar | 4 lanes | 0.0161 | 0.0098 |
-| 8x8x16 | LLVM, batch of one | scalar | 16 lanes | 0.00021 | 0.00020 |
-
-Lanes along a row took 0.02 to 0.95 of the scalar stage's time on all 366
-such shapes, 0.57 or less on C. LLVM gains least at short K, where clang's
-scalar loop is already fast: 0.82 to 0.95 on 8x8x16, 16x16x16, 24x24x24 and
-256x4x256. Four lanes took
-0.28 to 0.82 from K = 47. Below K = 32 they won on some shapes, 0.37 on C's
-300x17x300 and 0.30 to 0.53 on 12x12x12, and lost on others: 1.41 on LLVM's
-300x17x300, 1.38 to 1.54 on batches of 7x13x11 and 1.06 to 1.10 on batches of
-9x21x13. The rule leaves all of those scalar, so "lanes on every matmul"
-picks the faster on more shapes and still loses to the tables on those. The
-sweep has no K below 4. `cpu_matmul_rule.py` and its output, with every
-changed shape and its times, are in
+A sweep timed the scalar stage and lanes of each width on 220 shapes on each
+of C and LLVM, on one thread of a Ryzen 7 7800X3D with GCC 15.2.0 and clang
+21.1.8. Lanes along a row took 0.02 to 0.95 of the scalar stage's time on all
+366 such shapes. Four lanes that cross rows took 0.28 to 0.82 of it from
+K = 47, but below K = 32 they lost on some shapes, by up to 1.54 on LLVM, so
+they start at K = 32 (`cpu_narrow_lanes_min_k`). The rule picked the faster of
+scalar and lanes on more shapes than the per-backend tables it replaced, and
+no slower than them on any shape of that machine. `cpu_matmul_rule.py` and
+every changed shape are in
 [benchmarks/2026-11-13-default-recipe](https://github.com/KrispWaffle/intellect/tree/main/benchmarks/2026-11-13-default-recipe).
 
-Card #95 timed the same 220 shapes per backend on an Intel Core i7-12700,
-one thread, GCC 13.3.0 and clang 18.1.3, three passes. The rule still picks
-the faster of scalar and lanes on more shapes than the tables, 63 slower
-picks against 99 on C and 34 against 60 on LLVM, but 27 of the C shapes it
-changed and 10 of the LLVM ones ran slower than under the tables, LLVM's by
-at most 5% and C's by up to 1.35. Every such C shape has lanes equal to N,
-16 or 32, and there the two machines disagree by their compilers: GCC 13.3
-ran a group of lanes that spans the whole row 5 to 8 times slower than half
-as many lanes (0.0107 against 0.0014 ms on 32x32x32), where its code for the
-row's constant column offset spills the accumulators, while GCC 15.2 ran the
-same source fastest, half the lanes costing a median 1.19 times. A plan
-cannot depend on the compiler that will run it, so `Default` keeps the rule.
-The times and scores are in
+The sweep of PR #185 timed the same shapes on an Intel Core i7-12700, one
+thread, GCC 13.3.0 and clang 18.1.3. The rule still picked the faster on more
+shapes than the tables, but 27 C shapes ran slower than under them, by up to
+1.35. Each has lanes equal to N, which GCC 13.3 ran 5 to 8 times slower than
+half as many lanes, while GCC 15.2 ran them fastest. A plan cannot depend on
+the compiler that will run it, so `Default` keeps the rule. The times and
+scores are in
 [benchmarks/2026-11-14-cpu-matmul-lanes](https://github.com/KrispWaffle/intellect/tree/main/benchmarks/2026-11-14-cpu-matmul-lanes).
 
 ### Lanes in two rows
 
-The schedule search of #93 found C's and LLVM's 512^3 matmuls faster with 2
+The [schedule search](#measured-selections) found C's and LLVM's 512^3 matmuls faster with 2
 more lanes along a column after the 32 lanes of a row,
 `unroll(0,32)+split(0,16)+unroll(0,2)`. The i7-12700 sweep above timed that
 move, `unroll_axis` of 2 along M after the rule's lanes, on every shape: on
@@ -1544,127 +1203,15 @@ where both machines ran them faster, and not on LLVM, where clang 18 lost on
 most shapes. Results keep `Baseline`'s bits: each lane still adds its
 products in ascending K.
 
-### Lanes against the block kernels
-
-The lane counts come from a sweep that timed the two handwritten kernels
-against recipes of transformations before the kernels were deleted. It ran on
-2026-11-12 on a Ryzen 7 7800X3D under Linux, with GCC 15.2.0 compiling the
-generated C and clang 21.1.8 the LLVM IR, a Release build and one thread. For
-each of 220 shapes on each backend it forced scalar, block4, block8 and each
-recipe on the same `Default` plan and timed whole `run_into` calls, medians of
-7 samples with the variant order rotating. Each sample alternates two input
-sets into a NaN-poisoned output and compares every output bit for bit with the
-scalar result for its set. A row counts where other processes kept at most
-half a CPU busy while it was timed; each shape has at least two such rows in
-four passes, and its time is their median. The program, `analyze.py` and the
-data are in
-[benchmarks/2026-11-12-cpu-matmul-lanes](https://github.com/KrispWaffle/intellect/tree/main/benchmarks/2026-11-12-cpu-matmul-lanes).
-
-Over the 110 C and 143 LLVM shapes that took a block kernel when the sweep
-ran, as the ratio of the recipe's time to that kernel's:
-
-| Recipe | C: median, range | LLVM: median, range |
-|---|---|---|
-| The kernel's own width, as lanes | 0.58, 0.36 to 1.19 | 1.00, 0.91 to 1.07 |
-| Widest of 32, 16 and 8 dividing N, else 4 (selected) | 0.22, 0.16 to 0.99 | 0.63, 0.23 to 1.06 |
-| Widest of 32, 16 and 8 dividing N, else 8 | 0.22, 0.16 to 1.01 | 0.63, 0.23 to 2.44 |
-
-On LLVM, lanes of the kernel's width compile to the kernel's inner loop. On C
-they are faster where GCC vectorizes them, which the kernel's `int` indices
-prevented, but the kernel won where the right operand's columns lie a 2 or 4
-KiB stride apart and every load misses: 512-column attention by up to 1.19 and
-1024x1024x1024 by 1.11. Wider lanes make fewer of those misses. Lanes that
-cross rows lost at 8 or more: by 1.07 to 1.18 on LLVM's odd N, and by 2.44 at
-300x17x300. The selected rule is more than 5% slower than the kernel in the
-medians on two LLVM shapes, 127x129x65 alone and in a batch of 16, both at
-1.06: the batch is slower in all four passes, by 1% to 7%, and the single
-matrix in three. Its 4 lanes compile to the same inner loop as block4, so
-this is not a difference in the schedule.
-
-Before and after for some of those shapes, in ms: the block kernel the shape
-took, then the lanes that replace it:
-
-| M x K x N | Backend | Scalar | Block kernel | Lanes | Lanes / kernel |
-|---|---|---:|---:|---:|---:|
-| 1024x1024x1024 | C | 4087 | 335.1 (block8) | 89.2 (32) | 0.27 |
-| 1024x1024x1024 | C, 16 threads | 233.6 | 42.9 (block8) | 11.5 (32) | 0.27 |
-| 512x512x512 | C | 209.1 | 38.6 (block8) | 9.66 (32) | 0.25 |
-| 512x512x512 | C, 16 threads | 12.25 | 5.06 (block8) | 1.21 (32) | 0.24 |
-| 64x256x512 | C | 13.05 | 2.37 (block8) | 0.542 (32) | 0.23 |
-| 32x128x64 | C | 0.1147 | 0.0586 (block4) | 0.0111 (32) | 0.19 |
-| 12x512x64x512 (`QK^T`) | C | 311.2 | 60.9 (block4) | 11.2 (32) | 0.18 |
-| 12x512x512x64 (PV) | C | 114.2 | 47.1 (block4) | 10.3 (32) | 0.22 |
-| 127x129x65 | C | 0.501 | 0.248 (block4) | 0.246 (4) | 0.99 |
-| 127x129x65 | C, 16 threads | 0.0556 | 0.0472 (block4) | 0.0472 (4) | 1.00 |
-| 1024x1024x1024 | LLVM | 4083 | 390.6 (block8) | 89.1 (32) | 0.23 |
-| 512x512x512 | LLVM | 220.1 | 17.2 (block8) | 9.76 (32) | 0.57 |
-| 64x256x512 | LLVM | 13.59 | 0.949 (block8) | 0.544 (32) | 0.57 |
-| 32x128x64 | LLVM | 0.1156 | 0.0194 (block8) | 0.0121 (32) | 0.62 |
-| 12x512x64x512 (`QK^T`) | LLVM | 316.1 | 25.1 (block8) | 12.8 (32) | 0.51 |
-| 12x512x512x64 (PV) | LLVM | 112.6 | 17.2 (block8) | 10.7 (32) | 0.62 |
-| 127x129x65 | LLVM | 0.435 | 0.230 (block4) | 0.240 (4) | 1.04 |
-| 300x17x300 | LLVM | 0.0840 | 0.1307 (block4) | 0.1188 (4) | 0.91 |
-
-The 16-thread rows are medians of two passes over 24 shapes; over the 15 of
-them that took a C block kernel, the selected lanes took 0.22 to 1.00 times
-the kernel's time, median 0.28. LLVM kernels run on the calling thread.
-
-The sweep also timed lanes along rows and columns together, on the shapes
-where 4 divides M and 8 divides N. A block of 4 rows by 8 columns took 0.65 to
-1.13 times the selected lanes' time on LLVM, median 0.90, and 2.0 to 5.6 times
-on C, where GCC does not vectorize it. No mode selects one.
-
 ### Batched CPU blocks
 
 A batched or broadcast matmul takes the lanes of its per-matrix K and N by
 the same two rules. So attention's `[heads, T, d]` products block like a
 `[T, d]` matmul of the same K and N, and a batch of one blocks like the 2D
-matmul it contains.
-
-A sweep of 196 batched shapes on lyrica (Ryzen 7 7800X3D, clang 23.1.4 for
-generated C and LLVM, Release, one thread), run twice, measured batches on
-the handwritten block4 and block8 kernels that lanes have since replaced
-([lanes against the block kernels](#lanes-against-the-block-kernels) has
-their times on the same shapes). It
-forced scalar, block4 and block8 on each shape's `Default` plan and timed
-whole `run_into` calls, medians of 7 samples with the variant order rotating.
-Each sample alternates two input sets into a NaN-poisoned output and compares
-every blocked output bit for bit with the scalar result for its set. The
-shapes below are batches x M x K x N, in ms, the mean of the two runs'
-medians. The sweep program, its data and `analyze.py`, which counts for a
-candidate rule the blocked shapes slower than scalar in any run and in every
-run, are in
-[benchmarks/2026-11-10-cpu-batched-blocks](https://github.com/KrispWaffle/intellect/tree/main/benchmarks/2026-11-10-cpu-batched-blocks).
-Its `Default` and `default_plan` columns are the selection of the builds
-that ran it.
-
-| Shape | Backend | Default | Scalar | block4 | block8 |
-|---|---|---|---:|---:|---:|
-| 12x512x64x512 (`QK^T`) | C | block4 | 326.9 | 58.39 | 58.32 |
-| 12x512x64x512 (`QK^T`) | LLVM | block8 | 333.7 | 68.83 | 22.44 |
-| 12x512x512x64 (PV) | C | block4 | 115.4 | 56.84 | 57.14 |
-| 12x512x512x64 (PV) | LLVM | block8 | 115.2 | 30.35 | 16.50 |
-| 12x512x32x512 | LLVM | block4 | 95.33 | 23.81 | 11.53 |
-| 12x512x16x512 | LLVM | scalar | 3.077 | 4.510 | 3.726 |
-| 16x300x17x300 | LLVM | scalar | 1.229 | 2.261 | 7.131 |
-| 4x127x129x65 | C | block4 | 2.131 | 1.712 | 1.844 |
-| 16x1x512x512 | C | scalar | 6.850 | 1.528 | 1.734 |
-
-In that sweep the block kernels ran 0.54-0.95x scalar's speed on all 38 LLVM
-shapes of K = 8 to 24, batches of one among them: at such K the scalar loop
-is already fast, 6x faster than C's at 12x512x16x512. From K = 32 they ran
-1.09-16x faster. Lanes along a row do not lose at short K: on the attention
-shapes of K = 16 in the [lanes sweep](#when-a-matmul-takes-lanes), 16 and 32
-lanes took 0.73 to 0.86 of the scalar stage's time on LLVM and 0.13 to 0.18
-on C.
-
-With the block kernels, on a 2D-equivalent `[1, 1024, 1024]` by `[1, 1024, 1024]`, C `Default` went
-from 2388-2751 ms to 312-317 ms on one thread, the time of the 2D matmul, and
-from 256-268 ms to 39.3-39.4 ms on 16. Attention's 12x512x64x512 `QK^T` went
-from 327-329 ms to 51.6-52.5 ms on one thread and from 20.6-20.8 ms to 6.7-7.1 ms
-on 16. These are the medians of 7 timed calls in two processes per build, the
-builds alternated, each call compared bit for bit with `Baseline`;
-`headline_bench.cpp` and its output are in the same directory.
+matmul it contains. Lanes along a row do not lose at short K: on the
+attention shapes of K = 16 in the [lanes sweep](#when-a-matmul-takes-lanes),
+16 and 32 lanes took 0.73 to 0.86 of the scalar stage's time on LLVM and 0.13
+to 0.18 on C.
 
 ## Explicit CPU output blocks
 
@@ -1704,7 +1251,7 @@ This complete example requests 8 lanes on a C matmul:
 int main() {
     auto a = std::make_shared<Tensor>(std::vector<int>{4, 8}, std::vector<float>(32, 1.0f));
     auto b = std::make_shared<Tensor>(std::vector<int>{8, 16}, std::vector<float>(128, 2.0f));
-    auto generated = generate(matmul(a, b), {genType::C});
+    auto generated = generate(matmul(a, b), {Backend::C});
     auto &stage = generated.plan.stages.at(0);
     stage.schedule = unroll_flat(8);
     stage.reason = "explicit 8-output block";
@@ -1717,7 +1264,7 @@ int main() {
 ```
 
 `generate_c` returns the source and its CPU stages, which must replace both
-fields. For LLVM, generate with `genType::LLVM` and assign the source text that
+fields. For LLVM, generate with `Backend::LLVM` and assign the source text that
 `generate_llvm` returns; LLVM kernels have no CPU stages. The functions are
 declared in `render/cstyle.hpp` and `render/llvm.hpp`, also included by
 `intellect.hpp`.
@@ -1776,73 +1323,22 @@ sums; [how many partials](#how-many-partials) compares 4 to 64.
 
 ### Split sum measurements
 
-These measured #91, which split every sum of 32 or more terms, so the column
-sum below was split; it now stays sequential. They ran on 2026-11-09 on the
-Intel Core i7-12700 described under
-[CPU threads](#measurements), pinned to one performance core with `taskset -c 2`
-so that `cpu_threads()` is 1, under Linux 6.8 with the `powersave` governor,
-GCC 13.3 for C, clang 18.1.3 for LLVM, and a Release build. A small program
-timed `Kernel::run_into` with inputs drawn by `nn::uniform(-0.5, 0.5)`, 15
-samples of at least 50 ms each. Each entry is the median of three runs,
-alternating with the binary built before this change. Errors are the largest
-absolute difference from a float64 reference.
-
-| Workload | Backend | `Default` before (ms) | After (ms) | Speedup | Max error before / after |
-|---|---|---:|---:|---:|---|
-| `sum(x, {1})`, `x` [1024,4096] | C | 1.736 | 0.342 | 5.1x | 1.2e-4 / 2.9e-5 |
-| | LLVM | 1.735 | 0.382 | 4.5x | 1.2e-4 / 2.9e-5 |
-| Layer norm of [1024,1024] | C | 1.788 | 1.108 | 1.6x | 7.5e-7 / 2.0e-7 |
-| | LLVM | 1.203 | 0.560 | 2.1x | 7.5e-7 / 2.0e-7 |
-| `sum(x, {0})`, `x` [1024,4096] | C | 8.470 | 8.459 | 1.0x | 2.6e-5 / 8.6e-6 |
-| | LLVM | 8.486 | 8.467 | 1.0x | 2.6e-5 / 8.6e-6 |
-| `sum(exp(x), {1})`, `x` [512,512] | C | 0.439 | 0.439 | 1.0x | unchanged |
-| | LLVM | 0.523 | 0.524 | 1.0x | unchanged |
-
-`Baseline` times did not change. The column sum's terms lie 16 KiB apart, so
-memory, not the chain of additions, sets its time. Split, the sum of `exp`
-terms measured 0.524 ms in C and 0.538 ms in LLVM, 19% and 3% slower, which is
-why such sums stay sequential.
-
-A convolution's sum over its channels, or over channels and kernel taps, ran
-slower split. On a Ryzen 7 7800X3D under Windows 11, with clang 23 compiling C
-and all 16 threads, three alternating runs at `x` [8,32,32,32], `w`
-[64,32,3,3] and padding 1 gave 11.4 to 13.8 ms split against 7.4 to 8.8 ms
-sequential for the form `nn::conv2d` had then, which summed 32 channels of
-window taps, and 40 to 53 ms against 10.6 to 12.7 ms for one sum over a
-window view of the input. Split, that window sum divided its step by 3 and 9
-for every term.
-
-`kernel_analysis --size 512` on the CPU, pinned the same way, with 300 samples,
-gave these `Default` times in ms, fastest sample / median, each the median of
-three alternating runs. `Baseline` did not change.
-
-| Case | Before | After |
-|---|---:|---:|
-| `norm` | 0.418 / 0.478 | 0.270 / 0.293 |
-| `loss` | 0.867 / 0.975 | 0.845 / 0.925 |
-
-The `loss` row sums still add `exp` terms sequentially; its label sum and
-batch sum split.
+On one performance core of an Intel Core i7-12700, with GCC 13.3 and clang
+18.1.3, 8 partial sums ran `sum(x, {1})` of `x` [1024,4096] 5.1 times as fast
+as the sequential sum on C and 4.5 times on LLVM, and layer normalization of
+[1024,1024] 1.6 and 2.1 times. Split, a sum of `exp` terms ran 19% slower on
+C and 3% on LLVM, which is why such sums stay sequential. A column sum of the
+same `x` ran in the same time split, because memory, not the chain of
+additions, sets its time.
 
 A hand-written row sum in the generated C's style, compiled with the JIT's
-flags, set the threshold and lane count. Eight lanes ran a row of 24 terms
-faster than a sequential sum with both compilers. At 16 terms they ran as fast
-with GCC and 12% slower with clang. At 1024 terms they ran 4.8 times as fast
-with GCC and 4.0 times with clang. 16 or 32 lanes gained at most another 14%
-there, but with GCC ran rows of 64 terms 14% and 53% slower than 8 lanes.
-Adding the partial sums in neighbouring pairs, `(s0 + s1) + (s2 + s3)`, slowed
-clang's 1024-term rows from 0.40 to 0.54 ms per 4M terms.
-
-Matmul times did not change: `Default` generates the same source as before.
-A 1024x1024x1024 matmul takes 402 ms in C and 282 ms in LLVM on one core
-(5.3 and 7.6 GFLOP/s). A hand-written matmul with K split into 2, 4 or 8 lanes
-ran at 1.0 GFLOP/s, as fast as the `Baseline` loop and 5 times slower than
-block8. PyTorch was not installed on this machine, so there is no comparison
-with it here.
+flags, set the threshold of 32 terms: 8 partial sums ran a row of 24 terms
+faster than a sequential sum with both compilers, and a row of 16 as fast
+with GCC and 12% slower with clang.
 
 ### How many partials
 
-Card #95 timed row sums of 32 to 4,096 terms, at 2^18 and 2^22 elements, in
+The sweep of PR #185 timed row sums of 32 to 4,096 terms, at 2^18 and 2^22 elements, in
 4 to 64 partial sums on the same i7-12700, one thread pinned to a
 performance core, GCC 13.3 for C and clang 18.1.3 for LLVM, three passes,
 the median of each case's three. Each grouped variant repeated its own bits
@@ -1853,7 +1349,7 @@ From 1,024 terms 32 partials took 0.75 to 0.97 of 8's time on C and 0.85 to
 0.96 on LLVM; at 128 to 512 terms 16 took 0.83 to 1.01 and 0.87 to 0.95.
 Below 128 terms GCC ran 16 or more partials slower, up to 2.97 times 8's
 time at 32 terms, so 8 stays there although LLVM ran 43,690 rows of 96
-terms in 0.77 of the time with 16. The schedule search of #93 found the same
+terms in 0.77 of the time with 16. The [schedule search](#measured-selections) found the same
 direction on a Ryzen 7 7800X3D, 32 partials at 0.57 of 8 on C and 16 at 0.80
 on LLVM for 4,096 rows of 1,024 terms; no sweep there covers the other row
 lengths. The program, the passes and the scoring are in
@@ -1949,92 +1445,23 @@ without a matmul or reduction.
 
 ### Output lane measurements
 
-These ran on 2026-11-09 on an AMD Ryzen 7 7800X3D (8 cores, 16 logical
-processors) under Windows 11, with clang 23.1.4 compiling the generated C and
-LLVM IR and the library built in Release with MSVC 19.44. Each run was its own
-process: it compiled the kernel with `Default`, ran it 3 times, timed 15
-samples of `Kernel::run_into`, each of enough calls to last about 20 ms, and
-took the median sample. A round ran every workload once with the build before
-this change and once with the build after it, in a shuffled order. Each row is
-the median of 5 rounds, or of 15 where rounds disagreed by more than 10%. Every
-output matched a float64 reference within a relative error of 1e-4, and both
-builds wrote the same bits. Other processes kept a median of 0.7 and at most 6
-logical processors busy. Every workload but the last three adds a bias. The
-`nn::conv2d` rows here and below measured its form at the time, a sum over
-input channels whose terms each added one channel's 3x3 window products. It
-has since become the window sum of a stored padded input.
+On a Ryzen 7 7800X3D with clang 23.1.4 and the library's 16 threads, output
+lanes ran these sums faster than one sum per output with C: a window sum of
+a stored padded input, `x` [8,32,34,34] or [1,64,58,58] by `w` 3x3, 3.7 and
+4.7 times; `sum(a * b, {2})` of [8,64,64,1] by [8,1,64,64] and of
+[4,128,256,1] by [4,1,256,128], 3.0 and 5.7 times; and `sum(x * v, {0})` of
+`x` [1024,4096] and `v` [1024,1], 8.5 times. On one thread they ran 2.7 to
+9.7 times as fast with C and 2.5 to 9.2 times with LLVM, whose kernels always
+run on the calling thread.
 
-Against that taps form, `nn::conv2d` with a bias runs 1.06 to 1.67 times
-slower on the CPU at the three shapes below, under `Default` and `Baseline`,
-and 1.2 to 7 times as fast as the conv2d of #65, before index folding,
-prologue fusion and lanes (median of 7 interleaved rounds, C on 16 threads).
-Each output is now one chain of `C * kH * kW` dependent additions, where the
-taps form chained only its `C` channel totals and added each channel's 9
-products in a chain of their own, which is the likely cost (inferred, not
-profiled); the one sum is the order
-[convolution](operations.md#convolution-and-pooling) documents. On the RTX
-5070 it runs within 4% of the taps form and 1.2 to 2.2 times as fast as #65's.
-The ResNet layer, `x` [64,512,28,28] by `w` [512,512,3,3], whose products the
-taps form could not hold, runs on CUDA in 253 ms with 210 MiB of scratch;
-#65's conv2d ran it as one matmul per kernel tap in 137 ms with 2.2 GiB.
-
-C, with the library's default 16 threads:
-
-| Workload | Before (ms) | After (ms) | Speedup | Lanes |
-|---|---:|---:|---:|---|
-| `nn::conv2d`, `x` [8,32,32,32], `w` [64,32,3,3], padding 1 | 7.39 | 1.87 | 4.0x | 8 along positions |
-| `nn::conv2d`, `x` [1,64,56,56], `w` [64,64,3,3], padding 1 | 6.26 | 1.38 | 4.5x | 8 along positions |
-| `nn::conv2d`, `x` [1,3,32,32], `w` [16,3,3,3], padding 1 | 0.058 | 0.044 | 1.3x | none, 3 terms |
-| Window sum, `x` [8,32,32,32], `w` [64,32,3,3] | 8.21 | 3.85 | 2.1x | 8 along channels |
-| Window sum, `x` [1,64,56,56], `w` [64,64,3,3] | 6.28 | 2.84 | 2.2x | 8 along channels |
-| Window sum, `x` [1,3,32,32], `w` [16,3,3,3] | 0.057 | 0.040 | 1.4x | 8 along channels |
-| Window sum of a stored padded `x` [8,32,34,34], `w` [64,32,3,3] | 7.05 | 1.93 | 3.7x | 8 along columns |
-| Window sum of a stored padded `x` [1,64,58,58], `w` [64,64,3,3] | 6.25 | 1.33 | 4.7x | 8 along columns |
-| Window sum of a stored padded `x` [1,3,34,34], `w` [16,3,3,3] | 0.050 | 0.044 | 1.1x | 8 along columns |
-| `sum(a * b, {2})`, [8,64,64,1] by [8,1,64,64] | 0.104 | 0.035 | 3.0x | 8 along columns |
-| `sum(a * b, {2})`, [4,128,256,1] by [4,1,256,128] | 1.03 | 0.181 | 5.7x | 8 along columns |
-| `sum(x * v, {0})`, `x` [1024,4096], `v` [1024,1] | 1.08 | 0.128 | 8.5x | 8 along columns |
-
-After the change, each process ran the second batched sum in about 0.18 or
-0.22 ms, at any load. On one thread, the laned sums ran 2.7 to 9.7 times as
-fast with C and 2.5 to 9.2 times as fast with LLVM, whose kernels always run on
-the calling thread, except the 3-channel window sum of a stored input, which
-LLVM ran as fast within noise. The 3-channel `nn::conv2d` stayed scalar. LLVM
-ran it in the same time before and after, and C 4.7 times as fast on one
-thread, from the load change below.
-
-Before this change, a C load of an index plus a constant, which is how a lane
-reads its own factor, added the constant to an `int` and sign-extended the
-sum, so clang could not fold the constant into the address. C now renders such
-a load as `buf[(long long)x + c]`, which never forms an out-of-range pointer;
-LLVM IR already indexed in 64 bits. With the `int` add, the laned
-`nn::conv2d` and window-sum kernels of `x` [8,32,32,32] took 1.7 to 2.2 times
-as long, and the laned batched and column sums as long. Stages without lanes
-ran as fast or faster, with the same bits. The scalar 3-channel `nn::conv2d`
-gained most, because clang vectorizes its stage only with the 64-bit add: its
-compiled kernel has 34 packed multiplies against 2. Each ratio below is the
-median of 15 rounds, each of which timed both renderings of one `Default` plan
-back to back in one process:
-
-| Workload, C | New / old, 16 threads | New / old, 1 thread |
-|---|---:|---:|
-| `relu(x * y + z) * 0.5 - y`, `x` and `y` [1024,4096], `z` [4096] | 1.00 | 1.00 |
-| `matmul` of [256,48] and [48,256], scalar | 1.00 | 0.98 |
-| `sum(x, {1})`, `x` [1024,4096], split | 1.00 | 1.00 |
-| `nn::avg_pool2d`, `x` [8,32,32,32], 3x3, stride 1, padding 1 | 0.96 | 0.88 |
-| Gradient of `sum(y * y)` for that average pool | 0.97 | 0.95 |
-| `nn::max_pool2d`, the same | 0.97 | 0.98 |
-| Gradient of `sum(y * y)` for that max pool | 0.99 | 0.98 |
-| Gradient of `sum(y * y)` for a slice `y` of `x` [8,32,34,34] | 1.00 | 1.00 |
-| `nn::conv2d`, `x` [1,3,32,32], `w` [16,3,3,3], scalar | 0.84 | 0.21 |
-
-Sums over a stored padded input gain more than the window sum over a pad read
-in place, because their lanes read neighboring positions of the padded input
-with vector loads and multiply them by one broadcast weight, so each step is
-vector loads, multiplies and adds. The window sum's lanes along channels share
-the window but read their weights `C * kH * kW` floats apart, 288 for `x`
-[8,32,32,32], so each tap gathers eight scalar loads into two vectors with
-shuffles before multiplying them by the broadcast window value.
+A lane reads its own factor at an index plus a constant. C renders that load
+as `buf[(long long)x + c]`, so clang folds the constant into the address and
+never forms an out-of-range pointer; LLVM IR indexes in 64 bits. With an
+`int` add, the laned window sums of `x` [8,32,32,32] took 1.7 to 2.2 times as
+long. Sums over a stored padded input gain more than a window sum over a pad
+read in place: their lanes read neighboring positions with vector loads and
+multiply them by one broadcast weight, where a window sum's lanes along
+channels read their weights `C * kH * kW` floats apart and gather them.
 
 ## CPU loop nests
 
@@ -2362,130 +1789,36 @@ axes may take an [output block](#cuda-output-blocks) instead.
 
 ### Measurements behind the selection
 
-Each rule replaced a strict layout that `Default` selected for sums and means:
-a 32-thread scalar block (scalar32 below), a one-output block whose thread 0
-added chunks of 4,096 staged terms in order (staged4096), and for other shapes
-the 256-thread scalar path. The measurements compare those layouts with the
-launches above on an RTX 5070 (CUDA 12.8, Release): GPU events, medians of 7
-samples after one warm-up with the variant order rotating, two passes of each
-program with the rounds fixed beforehand. Times are microseconds, the means of
-the two passes, which agree within 3.3% for the layouts and 5.8% for the lane
-counts. A strict layout had to match the 256-thread scalar path bit for bit; a
-tree had to repeat its own result bit for bit and stay within `2 n u sum|x|`
-of it. The programs, CSVs and `analyze.py`, which prints every row, are in
-[benchmarks/2026-11-12-cuda-strict-sums](https://github.com/KrispWaffle/intellect/tree/main/benchmarks/2026-11-12-cuda-strict-sums).
-They need the deleted layouts, so they compile only at `d0403cb`.
+The constants come from sums and maxima timed on an RTX 5070 (CUDA 12.8), two
+passes, with every strict layout checked bit for bit and every tree within
+`2 n u sum|x|` of the strict sum
+([benchmarks/2026-11-12-cuda-strict-sums](https://github.com/KrispWaffle/intellect/tree/main/benchmarks/2026-11-12-cuda-strict-sums),
+whose programs compile only at `d0403cb`), and from the sweep of PR #185 on an
+RTX 3060 Ti
+([benchmarks/2026-11-14-cuda-reductions](https://github.com/KrispWaffle/intellect/tree/main/benchmarks/2026-11-14-cuda-reductions)):
 
-**Trees against the strict layouts.** "Tree" is the tree the lane rule above
-selects; the 32x32 tile is a handwritten kernel of the
-[reduction tile](#explicit-cuda-reduction-schedules), which that section
-measures against the tile of transformations.
-
-| Sum | Outputs | Terms | 256-thread scalar | scalar32 | 32x32 tile | staged4096 | Tree |
-|---|---:|---:|---:|---:|---:|---:|---:|
-| `[1024,1024]`, axis 1 | 1,024 | 1,024 | 93.70 | 17.29 | 21.25 | 25.58 | 2.47 |
-| `[64,8192]`, axis 1 | 64 | 8,192 | 203.56 | 132.37 | 164.53 | 22.05 | 2.66 |
-| `[4096,256]`, axis 1 | 4,096 | 256 | 24.12 | 9.66 | 6.06 | 31.10 | 2.71 |
-| `[257,513]`, axis 1 | 257 | 513 | 15.23 | 5.22 | 11.54 | 4.13 | 1.60 |
-| `[1024,32]`, axis 1 | 1,024 | 32 | 3.72 | 1.22 | 1.26 | 3.86 | 1.21 |
-| `[4096,32]`, axis 1 | 4,096 | 32 | 3.73 | 1.91 | 1.33 | 13.05 | 1.38 |
-| `[16384,256]`, axis 1 | 16,384 | 256 | 47.24 | 32.87 | 11.98 | 121.80 | 8.12 |
-| `[65536,64]`, axis 1 | 65,536 | 64 | 36.09 | 34.71 | 12.04 | 233.00 | 15.46 |
-| `[131072,64]`, axis 1 | 131,072 | 64 | 65.67 | 64.62 | 22.70 | 468.20 | 30.05 |
-| `[8,8]`, all axes | 1 | 64 | 1.25 | 1.25 | 1.23 | 1.25 | 1.24 |
-| `[32,32]`, all axes | 1 | 1,024 | 7.08 | 7.06 | 10.36 | 3.65 | 1.28 |
-| `[512,512]`, all axes | 1 | 262,144 | 1,633.74 | 1,633.67 | 2,471.16 | 617.41 | 2.15 |
-| `[1023,1025]`, all axes | 1 | 1,048,575 | 6,984.37 | 6,763.40 | 13,877.95 | 2,521.26 | 3.15 |
-
-On one-output sums a tree ran level with staged4096 at 64 terms and then
-pulled away, to 3.15 against 2,521 at 1,048,575 terms. Below 32 terms, where
-no tree is selected, staged4096 and the 256-thread path ran within 2% of each
-other at the cost of one launch, 1.2. Over trailing axes the tree took 0.02 to
-0.74 of the time of the layout it replaced from 64 terms up, and ran within 3%
-of scalar32 on 1,024 sums of 32 and 63 terms. The 32x32 tile beat the tree on
-the two 64-term sums of 65,536 and 131,072 outputs, ran within 4% of it at 32
-terms and on the 64-term one-output sum, and lost elsewhere. The reduction
-tile of transformations that replaced it is measured against the tree
-[below](#the-tile-against-the-tree).
+- `cuda_tree_min_terms`, 32. From 64 terms a tree over trailing axes took
+  0.02 to 0.74 of the time of the layout `Default` had before, and at 32 and
+  63 terms it ran within 3% of 32-thread blocks. A one-output sum of
+  1,048,575 terms took 3.15 us as a tree.
+- `cuda_sum_block_output_limit`, 4,096. From 1,024 to 4,096 outputs,
+  32-thread blocks took 0.71 to 0.98 of 256-thread blocks' time; at 65,536
+  outputs they lost on sums of 4 terms.
+- `cuda_strided_narrow_tree_outputs`, 256. Over other than trailing axes, a
+  32-lane tree, whose block of 256 threads holds 8 outputs so that its warps
+  read neighboring addresses, took 0.45 to 0.65 of the wider tree's time from
+  256 outputs.
+- `cuda_strided_tree_output_limit`, 1,024. Past 1,024 outputs over other than
+  trailing axes, the scalar path beat every tree.
+- `cuda_strided_tree_min_terms`, 128. On the RTX 3060 Ti, 32-thread blocks
+  took 0.60 to 1.00 of the 32-lane tree's time on sums over axis 0 of fewer
+  than 128 terms. From 128 terms the two GPUs disagree, so those sums keep
+  the tree.
 
 The largest difference between a tree and the strict sum was 0.205 of the
-bound `2 n u sum|x|`. The 1,048,575-term sum differed by 1,423 ulps of its
-result, less than 0.001 of its bound: see the
-[mode contract](#graph-optimization-versus-schedules).
-
-**32-thread blocks against 256-thread blocks.** These are the sums that keep
-the scalar path. `Local(0, 32)` has scalar32's launch geometry and bits. One
-pass of `thread_blocks.cpp` measured the three side by side:
-
-| Sum | Outputs | Terms | 256-thread scalar | scalar32 | `Local(0, 32)` |
-|---|---:|---:|---:|---:|---:|
-| `[32,8]`, axis 1 | 32 | 8 | 1.21 | 1.22 | 1.21 |
-| `[1024,16]`, axis 1 | 1,024 | 16 | 1.54 | 1.23 | 1.23 |
-| `[1024,31]`, axis 1 | 1,024 | 31 | 1.63 | 1.22 | 1.22 |
-| `[4096,16]`, axis 1 | 4,096 | 16 | 1.54 | 1.24 | 1.23 |
-| `[4096,31]`, axis 1 | 4,096 | 31 | 1.62 | 1.21 | 1.21 |
-| `[256,2048]`, axis 0 | 2,048 | 256 | 4.46 | 3.76 | 3.82 |
-| `[64,4096]`, axis 0 | 4,096 | 64 | 1.71 | 1.36 | 1.25 |
-| `[256,4096]`, axis 0 | 4,096 | 256 | 4.57 | 4.09 | 4.17 |
-| `[1024,4096]`, axis 0 | 4,096 | 1,024 | 14.77 | 14.17 | 14.54 |
-| `[64,256,64]`, axis 1 | 4,096 | 256 | 4.21 | 3.11 | 3.01 |
-| `[256,8192]`, axis 0 | 8,192 | 256 | 4.92 | 4.65 | 4.74 |
-| `[65536,4]`, axis 1 | 65,536 | 4 | 1.21 | 1.80 | 1.77 |
-
-`Local(0, 32)` ran within 3% of scalar32, and 8% faster on `[64,4096]`. From
-1,024 to 4,096 outputs it took 0.71 to 0.98 of the 256-thread blocks' time,
-and in the two-pass sweep no sum of that size or smaller ran more than 1%
-slower in scalar32 than in 256-thread blocks. At 8,192 outputs the 32-thread
-blocks were 4% ahead, and at 65,536 outputs they lost on sums of 4 terms, so
-the limit is 4,096 outputs (`cuda_sum_block_output_limit`). Min and max were
-not measured in 32-thread blocks, nor were sums that evaluate a fused
-producer.
-
-**Trees over other than trailing axes.** There a tree's lanes read addresses
-a row apart, and the scalar path's threads read neighbors.
-
-| Sum over axis 0 | Outputs | Terms | 256-thread scalar | scalar32 | 32 lanes | 64 lanes | 256 lanes | Lane rule's tree |
-|---|---:|---:|---:|---:|---:|---:|---:|---:|
-| `[1024,128]` | 128 | 1,024 | 14.26 | 12.31 | 3.79 | 3.34 | 3.28 | 3.28 |
-| `[4096,128]` | 128 | 4,096 | 53.14 | 47.25 | 12.66 | 10.21 | 10.17 | 10.13 |
-| `[1024,256]` | 256 | 1,024 | 14.40 | 12.34 | 3.81 | 5.94 | 5.82 | 5.85 |
-| `[4096,256]` | 256 | 4,096 | 54.58 | 47.29 | 12.71 | 21.62 | 20.84 | 20.84 |
-| `[1024,512]` | 512 | 1,024 | 14.44 | 12.36 | 6.77 | 10.62 | 10.95 | 11.09 |
-| `[1024,1024]` | 1,024 | 1,024 | 14.52 | 12.45 | 9.81 | 20.07 | 18.38 | 20.12 |
-| `[4096,1024]` | 1,024 | 4,096 | 54.92 | 48.07 | 36.70 | 80.98 | 76.22 | 82.04 |
-| `[256,4096]` | 4,096 | 256 | 4.58 | 4.09 | 9.99 | 16.82 | 18.87 | |
-
-"Lane rule's tree" is the tree the doubling rule alone selects. From 256
-outputs a 32-lane tree, whose block of 256 threads holds 8 outputs so that its
-warps read neighboring addresses, took 0.45 to 0.65 of that tree's time on
-sums of 1,024 and 4,096 terms; at 128 outputs and below the wider tree was
-level or ahead. So such a tree keeps 32 lanes from 256 outputs
-(`cuda_strided_narrow_tree_outputs`). At 1,024 outputs of 1,024 and 4,096
-terms the wider tree lost to scalar32 and the 32-lane tree won. Maxima behaved
-alike: 37.67 against 82.08 for 1,024 maxima of 4,096 terms. Past 1,024 outputs
-(`cuda_strided_tree_output_limit`) the scalar path won, as in the last row,
-and such a reduction keeps it. The sweep covered sums and maxima of 32 to
-4,096 terms at 32 to 1,024 outputs, over the trailing and the leading axis.
-
-Two of the 70 sums measured against the strict layouts are more than 5% slower
-under this selection than under the layout it replaced: 1,024 sums of 63 and
-of 64 terms over the leading axis took 1.45 as 32-lane trees, against 1.26 and
-1.25 in scalar32 and 1.69 and 1.70 in 256-thread blocks. From 128 terms the
-tree won there, 1.99 against 2.15.
-
-Card #95 timed `local(0,32)` against the 32-lane tree on an RTX 3060 Ti, for
-sums over axis 0 of 16 to 1,024 terms at 256 to 4,096 outputs, two passes
-that agree within 15%. Below 128 terms the 32-thread blocks took 0.60 to 1.00
-of the tree's time on all 19 sums the tree took, and 0.62 to 0.67 on 1,024
-sums of 63 and 64 terms, so such sums take them again
-(`cuda_strided_tree_min_terms`), unless they evaluate a fused producer,
-which 32-thread blocks leave scalar. From 128 terms the two GPUs disagree:
-the RTX 3060 Ti still ran 512 and 1,024 outputs faster in 32-thread blocks,
-0.54 to 0.96 of the tree's time, and 256 outputs of 256 and 1,024 terms
-slower, 1.19 and 1.52, while the tree led on the RTX 5070; those keep the
-tree. Min and max keep it too: 32-thread blocks are measured only for sums.
-The times are in
-[benchmarks/2026-11-14-cuda-reductions](https://github.com/KrispWaffle/intellect/tree/main/benchmarks/2026-11-14-cuda-reductions).
+bound `2 n u sum|x|`, and the 1,048,575-term sum differed by 1,423 ulps of
+its result. Min and max were not measured in 32-thread blocks, nor were sums
+that evaluate a fused producer, so those keep 256-thread blocks.
 
 ## Explicit CUDA reduction schedules
 
@@ -2513,7 +1846,7 @@ names; elsewhere it is an explicit choice and a
 
 int main() {
     auto x = std::make_shared<Tensor>(std::vector<int>{65, 40}, std::vector<float>(65 * 40, 1.0f));
-    auto generated = generate(sum(x, std::vector<int>{1}), {genType::CUDA});
+    auto generated = generate(sum(x, std::vector<int>{1}), {Backend::CUDA});
     auto &stage = generated.plan.stages.at(0);
     stage.schedule = reduction_tile(stage); // pad(0,64)+local(0,64)+share(2,32)
     stage.reason = "explicit reduction tile";
@@ -2556,94 +1889,18 @@ min/max reduction domain remains an error.
 
 ### The tile against a handwritten kernel
 
-The tile was measured against a handwritten kernel of it, which the CUDA
-renderer wrote as text for a `ScheduleKind` of its own: a block of 256
-threads loaded 32 outputs by 32 terms into `float tile[32][33]`, and 32 of
-its threads added. The benchmark directory names the commit that has both.
-Measured on an RTX 5070 (CUDA 12.8, Release): GPU events, medians of 7
-samples after one warm-up with the variant order rotating, every call
-compared bit for bit with the 256-thread scalar stage over alternating input
-sets, two passes with the rounds fixed beforehand, which agree within 5.3%.
-The 119 reductions are the sums the earlier
-[strict-layout sweep](#measurements-behind-the-selection) measured the
-handwritten tile on; 32 and 64 terms at 1,024 to 262,144 outputs; 33, 63, 65,
-100 and 256 terms; output counts 32 and 64 do not divide; rank-3 inputs over
-the last axis and the last two; and mean, min and max. Ratios are the
-recipe's time over the handwritten tile's:
-
-| Reductions | Count | Median | Range | More than 3% slower |
-|---|---:|---:|---|---:|
-| all | 119 | 0.92 | 0.46 to 1.55 | 18 |
-| where the handwritten tile was the fastest of the scalar stage in 256- and 32-thread blocks, itself and the tree `Default` plans | 42 | 0.64 | 0.49 to 1.05 | 2 |
-| sum | 93 | 0.96 | 0.46 to 1.55 | 16 |
-| mean | 10 | 0.70 | 0.61 to 1.19 | 2 |
-| min and max | 16 | 0.54 | 0.49 to 0.99 | 0 |
-| output count 64 does not divide | 34 | 1.00 | 0.56 to 1.55 | 12 |
-
-Times in microseconds, the means of the two passes. "Tree" is the tree
-`Default` plans:
-
-| Reduction | Outputs | Terms | 256-thread scalar | `local(0,32)` | Handwritten tile | Recipe | Tree | Recipe / handwritten |
-|---|---:|---:|---:|---:|---:|---:|---:|---:|
-| `sum` `[4096,32]`, axis 1 | 4,096 | 32 | 3.71 | 1.90 | 1.32 | 1.22 | 1.38 | 0.92 |
-| `sum` `[262144,32]`, axis 1 | 262,144 | 32 | 65.93 | 63.65 | 24.94 | 13.54 | 43.35 | 0.54 |
-| `sum` `[4096,64]`, axis 1 | 4,096 | 64 | 6.58 | 2.95 | 1.98 | 2.10 | 1.67 | 1.06 |
-| `sum` `[8192,64]`, axis 1 | 8,192 | 64 | 6.61 | 5.14 | 2.20 | 2.29 | 2.68 | 1.04 |
-| `sum` `[65536,64]`, axis 1 | 65,536 | 64 | 36.03 | 34.41 | 12.01 | 7.65 | 15.43 | 0.64 |
-| `sum` `[131072,64]`, axis 1 | 131,072 | 64 | 65.59 | 64.41 | 22.66 | 13.74 | 30.01 | 0.61 |
-| `sum` `[65536,100]`, axis 1 | 65,536 | 100 | 24.57 | 22.43 | 24.31 | 13.44 | 18.17 | 0.55 |
-| `sum` `[16384,256]`, axis 1 | 16,384 | 256 | 47.16 | 32.80 | 11.96 | 8.61 | 8.11 | 0.72 |
-| `sum` `[65536,256]`, axis 1 | 65,536 | 256 | 258.19 | 242.30 | 116.73 | 108.11 | 107.84 | 0.93 |
-| `sum` `[1024,1024]`, axis 1 | 1,024 | 1,024 | 93.53 | 17.26 | 21.15 | 18.80 | 2.47 | 0.89 |
-| `sum` `[1000,64]`, axis 1 | 1,000 | 64 | 6.58 | | 1.88 | 2.55 | 1.23 | 1.35 |
-| `sum` `[4097,64]`, axis 1 | 4,097 | 64 | 6.60 | | 1.99 | 2.63 | 1.67 | 1.32 |
-| `sum` `[65537,64]`, axis 1 | 65,537 | 64 | 36.25 | | 12.06 | 8.30 | 15.51 | 0.69 |
-| `sum` `[257,513]`, axis 1 | 257 | 513 | 15.16 | | 11.48 | 17.77 | 1.61 | 1.55 |
-| `sum` `[512,512]`, all axes | 1 | 262,144 | 1,633 | | 2,471 | 2,933 | 2.16 | 1.19 |
-| `sum` `[256,256,64]`, axis 2 | 65,536 | 64 | 36.14 | 34.52 | 12.05 | 7.67 | 15.48 | 0.64 |
-| `sum` `[65537,4,16]`, axes 1 and 2 | 65,537 | 64 | 36.25 | | 12.07 | 8.30 | 15.51 | 0.69 |
-| `mean` `[65536,64]`, axis 1 | 65,536 | 64 | 36.19 | 34.76 | 12.04 | 7.67 | 15.52 | 0.64 |
-| `min` `[65536,64]`, axis 1 | 65,536 | 64 | 35.91 | 33.36 | 15.10 | 7.88 | 25.27 | 0.52 |
-| `max` `[65536,64]`, axis 1 | 65,536 | 64 | 35.90 | 33.34 | 15.10 | 7.87 | 25.25 | 0.52 |
-
-Where the handwritten tile was the fastest variant, the recipe took 0.49 to
-0.97 of its time on 40 of the 42 reductions. The other two are 8,192 sums of
-64 terms, 4% slower, and one sum of 64 terms, 5% slower at 1.27 against 1.21
-microseconds, where every variant costs one launch.
-
-Every thread of the recipe's block adds, where 32 of the handwritten block's
-256 did, which is what the recipe gains once the blocks fill the GPU. It
-loses where few blocks run and the time is a chunk's latency, because a
-thread of the recipe copies 32 elements a chunk and a thread of the
-handwritten kernel 4: 4,096 sums of 64 to 100 terms ran 6% to 15% slower, and
-one-output sums of 256 terms or more 17% to 19%. A padded block's copies
-select their row, which cost 32% and 35% on 4,097 and 1,000 sums of 64 terms
-and 55% on 257 sums of 513; at 65,537 sums of 64 terms the recipe took 0.69
-of the handwritten tile's time, against 0.64 at 65,536. On each of those
-slower reductions a tree, or the scalar stage in 32-thread blocks, was the
-fastest variant.
-
-Blocks of 32 to 256 outputs and chunks of 16 to 64 terms, against the
-handwritten tile on the same 119 reductions:
-
-| `reduction_tile(stage, outputs, steps)` | Median | Range | More than 3% slower | Median where the handwritten tile was fastest |
-|---|---:|---|---:|---:|
-| 32, 32 | 0.93 | 0.47 to 1.65 | 28 | 0.70 |
-| 64, 32 | 0.92 | 0.46 to 1.55 | 18 | 0.64 |
-| 128, 32 | 0.94 | 0.46 to 1.60 | 29 | 0.67 |
-| 256, 32 | 1.00 | 0.48 to 1.74 | 45 | 0.73 |
-| 64, 16 | 0.98 | 0.31 to 1.47 | 43 | 0.71 |
-| 64, 64 | 0.91 | 0.56 to 1.49 | 35 | 0.69 |
-
-The recipe was also more than 3% faster than the tree `Default` plans on 50
-of the 93 reductions it plans one for: sums and means of 32 terms from 4,096
-outputs and of 33 to 100 terms from 8,192, and min and max. The programs, both passes
-and their analysis are in
+The tile of transformations replaced a handwritten kernel of a 32x32 tile,
+which the CUDA renderer wrote as text. On an RTX 5070, over 119 reductions,
+it took a median 0.92 of that kernel's time. Of blocks of 32 to 256 outputs
+and chunks of 16 to 64 terms, 64 outputs by 32 terms had the fewest
+reductions more than 3% slower than the kernel, 18, which set
+`reduction_tile_outputs` and `reduction_tile_steps`. The programs, both
+passes and their analysis are in
 [benchmarks/2026-11-13-cuda-reduction-tile](https://github.com/KrispWaffle/intellect/tree/main/benchmarks/2026-11-13-cuda-reduction-tile).
 
 ### The tile against the tree
 
-Card #95 timed the tile against the tree `Default` plans again on an RTX 3060
+The sweep of PR #185 timed the tile against the tree `Default` plans again on an RTX 3060
 Ti (CUDA 12.9), with the same 119 reductions and checks, two passes that
 agree within 15%. On the 85 reductions where `Default` planned a tree and the
 tile applies, a rule's pick was more than 3% slower than the other on:
@@ -2681,7 +1938,7 @@ reassociates. Request it
 explicitly with `tree_reduction_schedule(threads, blocks)` from `compiler/schedule.hpp`:
 
 ```cpp
-auto generated = generate(sum(x), {genType::CUDA});
+auto generated = generate(sum(x), {Backend::CUDA});
 auto &stage = generated.plan.stages.at(0);
 stage.schedule = tree_reduction_schedule(1024, 8); // group(1,32)+group(1,32)+group(1,8)
 stage.reason = "explicit split tree sum";
@@ -2692,152 +1949,13 @@ generated.launches = std::move(code.launches);
 
 ## Bounded opt-in tuning
 
-`CudaJitOptions::tune.enabled` explicitly enables runtime comparison of two
-existing strict matmul schedules. Source-only `generate` never tunes, needs no
-GPU, and has no tuning option. `GenerateOptions`, the `Default` schedule
-and its automatic thresholds are unchanged. Tuning does
-not rerun graph optimization, change fusion or partition stages. Fixed reduction
-schedules remain exactly as requested.
-
-The two candidates set every eligible matmul stage to scalar or a strict tile.
-The tiled candidate keeps the [blocks](#blocks-and-shared-tiles) a stage of
-the requested plan has, whatever their size, and uses tile16,
-`shared_tile(stage, 1)`, for every other eligible stage.
-Eligibility follows explicit tile legality, not the automatic crossover threshold.
-It includes small, batched and broadcast rank-at-least-two matmuls with positive
-K and a nonempty output of at least 2 rows and 2 columns. Vector, zero-K,
-empty, one-row and one-column matmuls remain as requested.
-An originally mixed requested plan remains an unmeasured fallback. This is not a
-search over tile sizes, fusion strategies or reassociated numerical modes.
-
-The [CUDA guide](cuda.md#optional-autotuning) has a complete executable snippet,
-state descriptions and the finite `cuda_tuning.cpp` command. That example
-uses a 5000 ms budget to make a bounded first attempt easier to observe. The API
-still defaults to disabled tuning with a 250 ms budget. The valid range is
-0 through 5000 ms even when tuning is disabled.
-
-### Timing and selection
-
-A miss compiles the requested fallback and returns `Pending`. The first execution
-that passes ordinary argument validation may compare candidates. Invalid arguments
-do not consume the attempt. The active optional timer starts after mandatory
-input admission and upload. It includes additional generation, compile/load,
-allocation, snapshot copies, validation, warmups, samples and discardable cleanup.
-It excludes idle time before that call and the final requested execution. The
-runtime checks between blocking operations, but cannot hard-interrupt an NVRTC or
-GPU call. A step can exceed the budget before returning. The runtime then stops
-further optional work, drains and cleans up, and uses fallback. This is a
-cooperative work budget, not a wall-time deadline.
-
-The no-throw executable swap is the commit point. Trial allocations and the
-losing candidate module are drained and released, then the final budget and
-context health checks run, all before the swap. Expiry before the swap keeps the
-requested fallback. Retiring the obsolete fallback after a successful swap is
-mandatory cleanup outside the optional budget and cannot roll back. On success,
-`CudaTuneInfo::elapsed_ms` stops at the commit point. The whole first call also
-includes that retirement and the final requested execution. Cache insertion waits
-until retirement and health checks succeed. Fatal errors still propagate.
-
-Both candidates must pass private bitwise/NaN output validation, guard checks and
-exact input-preservation checks before timing. The private scalar reference uses
-distinct scratch. If `reuse_scratch=true` changes either measured allocation
-mapping, that mapping also needs separate validation against the distinct
-reference. Trials never write the caller's output. They never replace the final
-execution with a trial result.
-
-One untimed warmup runs scalar then tile16. Three timed rounds alternate tile/scalar,
-scalar/tile, tile/scalar. GPU events cover all selected stages as one resident
-execution, excluding allocation, copies and comparisons. Medians select tile16
-only if it improves on scalar by at least 1%. Ties and smaller improvements select
-scalar, with explicit handling for zero medians. Neither candidate is required to
-win on a particular GPU. NaNs, signed zeros, subnormals and ascending-K separate
-multiply/add retain the strict numerical contract.
-
-`CudaTuneInfo` reports the actual state, successful sample medians/counts, extra
-candidate compiles, validation runs, active elapsed time, over-budget flag and
-reason. Failed/incomplete attempts discard partial measurements and do not cache
-a winner. Terminal `Fallback` does not retry on later calls of the same object.
-Busy devices, admission limits and recoverable optional compiler/allocation errors
-are not proof that a requested kernel is invalid. Fatal driver/context poison is
-still an error; it propagates instead of silently selecting fallback.
-
-Ordinary `CudaTimings::nvrtc_ms` and `module_load_ms` describe the initial ordinary
-compile/load. Optional candidate work is separate in `CudaTuneInfo`. Per-run
-allocation/upload/execution/download timings describe only the final requested
-execution. A whole first-call wall timer can include tuning and thus differ
-substantially from those ordinary timings. Do not add component medians and call
-the result a measured wall time.
-
-### Decision cache identity and lifetime
-
-The cache is process-local and contains decisions, not graphs, input owners,
-values, source, PTX, modules, contexts or device buffers. It retains at most 64
-decisions within 1 MiB of accounted storage, with LRU eviction. In-flight key
-reservations also count toward the storage bound and are limited to 64. A full
-canonical key is at most 64 KiB. Hashes only choose a bucket; complete byte
-comparison decides identity, including under hash collisions.
-
-Identity includes ordered graph operations and edges, shapes/dtypes, exact
-constant bits, normalized reductions, distinct input identities and multiplicity,
-logical buffers, stage partition/fusion, fixed schedules and complete original
-fallback schedules. It also includes serializer/numerical/planner/pass/codegen/
-candidate/allocator versions, a folding-sensitive host build fingerprint, actual
-NVRTC and driver versions, compute target and device limits/UUID, and the exact
-NVRTC options. `reuse_scratch` is part of the key because it changes the measured
-allocation configuration. Verification with tuning enabled does not itself enable
-scratch sharing when that flag is false.
-
-Input values, Tensor/IOp pointers, source text, kernel/entry names and host/device
-addresses are not keys. Budget, `reuse_device_buffers`, replacement ownership and
-context handles are not keys either. A fresh equivalent graph with other values,
-a different kernel name and a new context on the same compatible device can use
-a retained decision. Changing constants embedded in the graph is different from
-changing ARRAY values and does change identity.
-
-Cache lookup occurs at compile time. A hit regenerates and checks the selected
-plan and launches, then performs the ordinary selected-module NVRTC compile/load.
-It avoids extra candidate compiles, validation, warmups and samples. Its
-`measurements` vector is empty because that object did not measure candidates.
-A cache hit is not a compiled-module cache or a free compile.
-
-A miss acquires no lease until the first admitted execution. At most one tuning
-session per device UUID may hold a nonblocking lease, even across different
-context owners. A busy device, duplicate in-flight key or newly published decision
-causes that already-Pending object to use fallback without waiting or retrying.
-A future compile can hit the new decision. Failed, incomplete, mismatching or
-over-budget comparisons never publish. Retention is bounded, so even a measured
-result does not promise a later hit.
-
-### Fixed optional-work bounds
-
-| Resource | Maximum |
-|---|---:|
-| Measured candidates | 2 |
-| Extra candidate NVRTC compiles | 2 |
-| Live modules, including fallback | 3 |
-| Warmups plus timed runs | 1 + 3 per candidate, 8 total |
-| Validation executions | 4 |
-| Total trial executions, excluding final requested call | 12 |
-| Launches per candidate | 64 |
-| Candidate source, bounded while emitting | 2 MiB |
-| Canonical semantic key | 64 KiB |
-| Tune-only device workspace, including guards/private inputs/outputs/scratch | 64 MiB |
-| Tune-only host staging | 64 MiB |
-| Cache decisions / accounted storage | 64 / 1 MiB |
-| Cooperative active-work budget | 0 through 5000 ms, default 250 ms |
-
-Ordinary compilation and execution can still handle a valid kernel that exceeds
-optional admission bounds. A valid manual source modification or missing plan
-remains on the supported ordinary path; it does not authorize candidate tuning.
-Malformed metadata remains an error. No trial workspace is retained after an
-attempt. Successful selection replaces executable metadata and scratch planning
-together. Fetch `generated()` and `scratch_info()` references, including their
-interiors, after the first opt-in call because selection can invalidate earlier
-references.
-
-This section specifies behavior and limits, not new measured speedups. The
-historical benchmark tables below remain unchanged. Use the finite example for
-diagnostics, not as a representative benchmark capture.
+`CudaJitOptions::tune.enabled` makes a CUDA kernel's first run compare two
+strict schedules of its matmul stages, the scalar stage and a shared-memory
+tile, and keep the faster for that kernel. It is off by default, changes no
+plan that `generate` returns, and keeps its decisions in memory.
+[Optional autotuning](cuda.md#optional-autotuning) has the API, the
+measurement, the decision cache and the bounds.
+[Schedule search](#schedule-search) is the general tool.
 
 ## Schedule search
 
@@ -3116,102 +2234,33 @@ one and one that fails this check are searched again and replaced.
 An unfinished search stores nothing. An empty `cache_directory` disables the
 cache, and cache errors never fail a search.
 
+The compile search also stores the outcome of checking a kernel of several
+stages with its stages' selections (see
+[searching every compile](#searching-every-compile)): the line
+`intellect-schedule-check-1`, then `accepted` or `rejected`, keyed by the
+kernel's key and the schedules of its stages.
+
 ### Measured selections
 
-What the search selected on one machine, from
-[benchmarks/2026-11-13-schedule-search-moves](https://github.com/KrispWaffle/intellect/tree/main/benchmarks/2026-11-13-schedule-search-moves):
-Ryzen 7 7800X3D, RTX 5070 (driver 595.99.02, CUDA 12.8), a Release build with
-GCC 15.2.0 compiling C kernels and clang 21.1.8 compiling LLVM kernels, cache
-off, the limits of then (four rounds and a budget of 10 s), nothing else
-running. Times are the search's
-own medians in ms per run of the kernel, from the first of two runs. "Moves"
-is 0 where the search kept the requested plan, 1 where the selection is one
-move from the requested schedule or from the scalar stage (a seed or a single
-step), and 2+ where it is further away.
-
-| Requested plan | Requested | Selected | Requested ms | Selected ms | Moves |
-|---|---|---|---:|---:|---|
-| C `Baseline` matmul 512^3, 1 thread | scalar | `unroll(0,32)+split(0,16)+unroll(0,2)` | 204.5 | 8.191 | 2+ |
-| C `Default` matmul 512^3, 1 thread | `unroll(0,32)` | `unroll(0,32)+split(0,16)+unroll(0,2)` | 9.812 | 8.220 | 1 |
-| C `Default` matmul 512^3, 16 threads | `unroll(0,32)` | `unroll(0,32)+split(0,16)+unroll(0,2)` | 1.259 | 1.005 | 1 |
-| LLVM `Baseline` matmul 512^3 | scalar | `unroll(0,16)+split(0,32)+unroll(0,2)` | 220.5 | 8.566 | 2+ |
-| LLVM `Default` matmul 512^3 | `unroll(0,32)` | `unroll(0,32)+split(0,16)+unroll(0,2)` | 9.895 | 9.410 | 1 |
-| LLVM `Default` matmul 300x17x300 | scalar | scalar | 0.0839 | 0.0839 | 0 |
-| C `Default` matmul 16x300x17x300 | scalar | `unroll(0,4)+split(0,75)+unroll(0,2)` | 7.097 | 1.623 | 2+ |
-| LLVM `Default` matmul 32x12x12x12 | scalar | `unroll(0,4)+split(0,3)+unroll(0,2)` | 0.01354 | 0.00309 | 2+ |
-| LLVM `Default` matmul 256x256x2 | `unroll(0,4)` | `unroll(0,32)` | 0.01896 | 0.00933 | 1 |
-| C `Default` conv2d [8,16,32,32], 3x3 to 32 channels, 1 thread | `split(0,900)+unroll(0,8)` | the same | 4.646 | 4.646 | 0 |
-| LLVM `Default` conv2d, the same | `split(0,900)+unroll(0,8)` | `split(0,900)+unroll(0,8)+unroll(2,4)` | 3.911 | 2.038 | 1 |
-| LLVM `Baseline` conv2d, the same | scalar | `split(0,900)+unroll(0,8)+unroll(2,4)` | 15.34 | 2.107 | 2+ |
-| C `Default` sum over rows of [4096, 1024], 1 thread | `group(1,8)` | `group(1,32)` | 0.2681 | 0.1520 | 1 |
-| CUDA `Default` matmul 256^3 | 16x16 tile | that tile and `unroll(0,8)`: 8 lanes a tile apart along the rows | 0.01739 | 0.01134 | 1 |
-| CUDA `Default` matmul 1024^3 | 64x64 tile | 80x80 tile: `shared_tile(stage, 5)`, padded | 0.2308 | 0.2220 | 1 |
-| CUDA `Default` `QK^T` [12,512,64] by [12,512,64] transposed | 64x64 tile | 128x128 tile: `shared_tile(stage, 8)` | 0.04406 | 0.03795 | 1 |
-| CUDA `Default` matmul [12,128,64] x [12,64,128] | scalar | 64x64 tile | 0.01531 | 0.00539 | 1 |
-| CUDA `Default` matmul [12,256,64] x [12,64,256] | 64x64 tile | the same | 0.01345 | 0.01345 | 0 |
-| CUDA `Baseline` max over rows of [4096, 1024] | scalar | `group(1,32)+group(1,2)` | 0.09542 | 0.00934 | 2+ |
-| CUDA `Default` max over rows of [4096, 1024] | `group(1,32)` | `group(1,32)+group(1,2)` | 0.01053 | 0.00926 | 1 |
-| CUDA `Default` max over rows of [65536, 64] | `group(1,32)` | `local(0,64)+share(2,32)`, the reduction tile | 0.02754 | 0.00929 | 1 |
-| CUDA `Default` sum over rows of [65536, 64] | `group(1,32)` | `local(0,64)+share(2,32)` | 0.01737 | 0.00923 | 1 |
-| CUDA `Baseline` conv2d, as above | scalar | `split(0,900)+unroll(0,4)+split(2,30)+unroll(2,2)` | 0.03577 | 0.01941 | 2+ |
-| CUDA `Default` conv2d, as above | `split(0,900)+unroll(0,4)+unroll(2,2)` | the same | 0.01977 | 0.01977 | 0 |
-
-Of the 66 searches of the first run, 9 kept the requested plan, 39 selected a
-plan one move away and 18 one further away, and none rejected a plan. The
-plans further away are ones no builder writes: lanes along a matmul's rows
-and columns at once, on which the two rows share each load of the right
-operand; a convolution's lanes along two of its output axes; and a tree of 64
-threads, where the seeds have 32, 256 and 1024.
-
-The `Default` rows are measurements against
-[the default recipe](#the-default-recipe) as it was before card #95, which
-re-measured these findings on a second machine and changed the rules that
-recipe's tables name. Its pick was the fastest plan the search found for LLVM's 300x17x300, for
-C's convolution and for the CUDA batches and convolution that keep their
-plans. Elsewhere the search found a faster one: 2 more lanes along a column
-on the 512^3 matmuls, at 0.80 to 0.95 of the 32 lanes' time; lanes for the
-small-K batches the recipe leaves scalar, at 0.23; a second lane axis for
-LLVM's convolution, at 0.52; 16 or 32 partials in place of 8 on a long row
-sum, at 0.57 on C and 0.80 on LLVM; a reduction tile in place of a tree on
-65,536 reductions of 64 terms, at 0.34 for a maximum and 0.53 for a sum; and
-matmul tiles of other shapes than 16x16 and 64x64, at 0.65 to 0.96.
+On a Ryzen 7 7800X3D and an RTX 5070, 57 of 66 searches selected a plan one
+or more moves from the requested one
+([benchmarks/2026-11-13-schedule-search-moves](https://github.com/KrispWaffle/intellect/tree/main/benchmarks/2026-11-13-schedule-search-moves),
+whose `analysis-cpu.txt` and `analysis-cuda.txt` list every search). Some
+selections are plans no builder writes: lanes along a matmul's rows and
+columns at once, a convolution's lanes along two of its output axes, and a
+tree of 64 threads. Found against the recipe of then, and timed again in
+PR #185, they gave `Default` its two rows of lanes on C, 16 and 32 partial
+sums on long rows, the reduction tile on long runs of short rows, and the
+32x32 matmul tile.
 
 Every search of a kernel of one or two stages ended on its own, in 0.07 to
-6.8 s; the longest are the 512^3 matmuls searched from the scalar stage,
-which takes 0.2 s a run. A kernel of more stages reached the budget of then:
-the loss of a two-layer perceptron, 4 stages under `Default` and 9 under
-`Baseline` on CUDA, measured 80 and 93 plans on CUDA in 10 s without
-finishing its first round and returned the fastest so far, 0.0131 against
-0.0151 ms under `Default`. With 60 s the same searches ended on their own
-after 211 plans and 21 to 25 s, at 0.0113 against 0.0150 ms.
-
-The same kernels searched again under today's limits, beside the limits of
-then
-([benchmarks/2026-11-15-schedule-search-limits](https://github.com/KrispWaffle/intellect/tree/main/benchmarks/2026-11-15-schedule-search-limits)):
-no search took more than three rounds under either, so the round limit
-stopped none of them, and the 2% rule ended every one. The budget stopped
-only the perceptron's loss, on CUDA in both runs and on C in one; without it
-the CUDA searches ran 14.7 to 31.1 s and measured 141 to 275 plans. Every
-other selection took the same time within the noise of two runs.
-
-A search's time grows with its kernel's stages, since each round visits
-every stage and each trial compiles and times the whole kernel. The
+6.8 s. A search's time grows with its kernel's stages, since each round
+visits every stage and each trial compiles and times the whole kernel: the
 transformer example's two single kernels on the CPU, of 49 and 55 stages,
-took 209 to 231 s (381 plans) and 368 s (621 plans), with other builds
-running on the machine. Give such a search a `budget`.
-
-The search is greedy within its beam, and the LLVM 512^3 rows show it. From
-`Default`'s 32 lanes it selected 2 more lanes along a column, 9.41 ms. The
-`Baseline` search of the same matmul found 16 lanes by 2, 8.57 ms: under
-`Default` the 16 lanes are a seed that did not stay in the beam of 2, so the
-step after them was never measured.
-
-The second run selected the same plan in 55 of the 66 searches, and where it
-did the times differ by at most 7.1% on the CPU and 2.6% on CUDA. Three of
-the others are near ties, such as 16 against 32 partials on C's row sum, and
-eight are the perceptron loss, whose small stages have several plans within
-noise of each other. `analysis-cpu.txt` and `analysis-cuda.txt` in the
-directory list every search.
+took 209 to 368 s. Give such a search a `budget`. Under today's limits no
+search took more than three rounds, and the 2% rule ended every one but a
+perceptron loss's, which the budget stopped
+([benchmarks/2026-11-15-schedule-search-limits](https://github.com/KrispWaffle/intellect/tree/main/benchmarks/2026-11-15-schedule-search-limits)).
 
 ### Searching every compile
 
@@ -3237,8 +2286,11 @@ compile throw `std::invalid_argument`. A call to `set_compile_search` takes prec
   and compiles the selection. A kernel of several stages is searched a stage
   at a time, as a program is (below), and the kernel with the stages'
   selections must then pass the same two poisoned runs against the requested
-  kernel, or the requested kernel is compiled. A requested `options.cuda.tune`
-  then tunes the selected kernel as before.
+  kernel, or the requested kernel is compiled. The [cache](#cached-selections)
+  keeps the outcome of that check, so a later compile runs neither kernel. The
+  budget bounds the check too: a budget that ends it compiles the requested
+  kernel. A requested `options.cuda.tune` then tunes the selected kernel as
+  before.
 - A `jit()` function searches when it traces for a call, with the placeholders
   of the trace holding that call's inputs, so the search checks and times its
   plans on real values, and `fn` sees those values instead of zeros. A
@@ -3259,8 +2311,9 @@ of its own, with the
 [checks](#search-checks-and-timing) of any other kernel, on the values its
 inputs hold: the program's inputs, and the results of the stages before it.
 Those results are computed by running the earlier stages as kernels of their
-own, and only for a stage that is searched; a stage whose selection is in the
-[cache](#cached-selections), or that has no moves, needs no values. So a
+own, and only when a plan of the stage is compiled; a stage whose selection is
+in the [cache](#cached-selections), that has no moves, or whose budget is 0,
+needs no values. So a
 program compiled a second time on the same device searches nothing and runs
 nothing to find its schedules. Partition and fusion are the program's.
 
@@ -3321,515 +2374,5 @@ search selected; programs reject tuning, with the switch on or off.
 - The older [bounded opt-in tuning](#bounded-opt-in-tuning) is separate: it
   compares two matmul schedules inside a CUDA kernel's first run and keeps its
   decisions in memory.
-
-## CPU schedule benchmark
-
-`example_cpu_schedule_bench` builds a finite public-API latency benchmark. It
-needs a native JIT compiler, but no CUDA toolkit or GPU:
-
-```sh
-cmake --build build/ninja-gcc --target example_cpu_schedule_bench --parallel 4
-build/ninja-gcc/examples/cpu_schedule_bench.exe --self-test
-build/ninja-gcc/examples/cpu_schedule_bench.exe --cc C:/msys64/ucrt64/bin/gcc.exe --clang C:/Users/ijwu3/AppData/Local/Programs/LLVM/bin/clang.exe --output-dir build/cpu-schedule-results
-```
-
-Those compiler paths describe the development Windows machine; substitute your
-own paths elsewhere. Multi-configuration builds add `Release/` before the
-executable name; non-Windows builds omit `.exe`.
-
-- `--backend c|llvm|both` defaults to `both`. Each backend compares `scalar`,
-  `block4` and `block8`, output blocks of 4 and 8 lanes
-  (`unroll_flat`); there is no CPU `--schedule` option. Block policies
-  start from `Baseline` and force every 2D matmul stage that holds one block,
-  recording scalar fallback reasons for the others. Reductions run scalar in
-  all three.
-- The representative suite has 15 workloads covering wide, tall, odd, tiny and
-  batched matmul, and suffix, prefix, middle and nonadjacent-axis reductions.
-  `--suite smoke` selects 7 smaller workloads; `--case NAME` selects one.
-- `--matmul MxKxN` replaces the measured workloads with one positive 2D shape
-  and forces all three variants. It bypasses automatic thresholds. It cannot
-  be combined with `--case`; `--suite` still selects the untimed special checks.
-- Defaults are 3 warmups, 15 rotating samples and `--batch-ms 10`. Calibration
-  chooses a common batch size from scalar timing, capped at 4096 calls, for all
-  schedules of the case/backend. Each sample reports milliseconds per public
-  `JitKernel::run_into` call, including validation, per-call scratch allocation
-  and the native call. It is not kernel-only time or concurrent throughput.
-- Output checking occurs outside each timed batch. Untimed special-value checks
-  cover tails, ordered recurrences, separate rounding, subnormals, infinities,
-  NaNs and signed zeros. Min/max additionally compare exact bits with scalar.
-  `--verify-corpus` adds applicable shared cases with both optimize settings.
-- `config.json` uses CPU schema version 1 and records policies, plans and
-  compiler arguments. Generated `.c`/`.ll` sources, `summary.csv`, `samples.csv`
-  and `special.csv` are retained, plus `corpus.csv` when requested. Reference,
-  code generation, compilation and first-call costs are separate from steady
-  per-call latency. Use explicit `--cc` and `--clang` paths for provenance.
-
-The continuous matmul throughput examples are separate and unchanged. See
-[matmul benchmarks](benchmarks.md) for their timing scope.
-
-## Representative CUDA benchmark
-
-`example_cuda_bench` is a finite NVRTC/driver benchmark. Schedules are a
-separate axis from `--mode` (explicit allocation versus default buffer reuse):
-
-```sh
-cmake --build build/cuda-msvc --config Release --target example_cuda_bench --parallel 4
-build/cuda-msvc/examples/Release/cuda_bench.exe --self-test
-build/cuda-msvc/examples/Release/cuda_bench.exe --require --schedule all --output-dir build/bench-results
-build/cuda-msvc/examples/Release/cuda_bench.exe --require --schedule reductions --output-dir build/reduction-results
-```
-
-- `--schedule baseline|default|tile16|scalar-reduction|all|reductions|LIST`
-  defaults to `baseline`, so an unqualified run measures the scalar schedule.
-  `LIST` is comma-separated. Unknown, duplicate or empty names exit 2.
-  `all` means `baseline,default,tile16`; use `reductions` for
-  `default,scalar-reduction`.
-- `--mode both|allocate|reuse` defaults to `both`. `allocate` sets
-  `reuse_device_buffers=false`; `reuse` is the API default.
-- `default` is `ScheduleMode::Default`. `tile16` starts from the `Default`
-  plan and forces 16x16x16, `shared_tile(stage, 1)`, on every legal matmul
-  stage: rank >= 2 operands, K > 0 and a nonempty output of at least 2 rows
-  and 2 columns. Illegal stages stay scalar and their reason gains
-  `; tile16 not legal: ...`.
-- `scalar-reduction` starts from `Default`, leaving partitioning and matmul
-  choices unchanged, and forces every REDUCE stage to the 256-thread scalar
-  path, which supports every shape, fused prologues and empty domains. An
-  unexpected renderer rejection fails the benchmark instead of silently
-  relabelling a fallback.
-- The representative suite has 40 workloads: the earlier 33 elementwise,
-  broadcast, reduction, composed and matmul cases, plus 7 reduction cases for
-  long rows, many outputs, prefix/middle layouts, min, mean and max. Matmul
-  references keep the host reference's order and rounding. Explicit tile16
-  also supports the batched and broadcast matmuls below the
-  [size threshold](#the-tile-size-threshold), which `Default` leaves scalar.
-- The defaults are 3 warmups and 15 samples per case, mode and schedule.
-  `--suite smoke` runs the first 8 workloads and `--case NAME` selects one.
-- Each schedule compiles and takes one checked first call. Warmups and samples
-  then rotate, so sample i runs schedule (i+p) mod S at position p. Outputs are
-  NaN-poisoned before every call and checked outside timing against the strict
-  host reference: bit for bit, or, for a variant whose plan reorders a sum,
-  within `2 n u` of the larger of the element and the output's largest
-  magnitude, with n the most terms of a reordered sum and u = 2^-24.
-- Every variant asserts that each nonempty stage maps to a launch with the same
-  destination, reads, kind and tile, so a tile label cannot hide a scalar
-  fallback.
-- Timed rows keep graph optimization on. `--verify-corpus` adds untimed checks
-  of every numeric test case for each schedule, both optimize settings and
-  both modes.
-- `--self-test` needs no GPU. It checks the matmul reference bitwise, the
-  reordered-sum check with cases it must reject, and the selection, legality
-  and canonical geometry of all four policies.
-
-Without CUDA the benchmark exits 77, or 1 with `--require`. Run it with no
-other GPU or build work active.
-
-## Resident CUDA benchmark
-
-`example_cuda_residency_bench` is a separate finite executable. Its default run
-uses 1 warmup and 3 samples. Use 3 warmups and 15 samples for a longer comparison:
-
-```sh
-cmake --build build/cuda-msvc --config Release --target example_cuda_residency_bench --parallel 4
-build/cuda-msvc/examples/Release/cuda_residency_bench.exe --self-test --smoke
-python tools/run_cuda_test.py --bin-dir .enma/cuda-prereqs/sdk/bin --cache build/residency-driver-cache --hardware --require -- build/cuda-msvc/examples/Release/cuda_residency_bench.exe --require --warmups 3 --samples 15 --output-dir build/residency-run1 --label RTX3060Ti-driver617.42-NVRTC12.8.93-MSVC-Release
-```
-
-The `.enma` SDK and label describe the development machine, not a portable toolkit
-location or an automatic device query. Substitute your toolkit's runtime binary
-directory and accurate label. On a system with runtime libraries already deployed,
-run the executable directly. Other multi-configuration builds likewise add
-`Release/`; single-configuration builds omit it, and non-Windows builds omit
-`.exe`. Run with no concurrent GPU work. Project build/test/capture lanes hold
-`intellect-build`. CTest's wrapped smoke test may share the GPU with one other
-GPU test, so its timings are not measurements.
-
-The cases are finite and deterministic:
-
-| Case | Normal input shapes | Policies |
-|---|---|---|
-| `elementwise` | Three arrays of 65537 elements | Baseline scalar `a*b+bias`, with signed zero, subnormal, NaN and separate-rounding probes |
-| `matmul-bias` | 65x129 by 129x81, bias 81 | Separate Baseline stages, fused scalar, explicit strict tile16 plus fused bias |
-| `row-sum` | 257x513 | Baseline scalar and the explicit [reduction tile](#explicit-cuda-reduction-schedules) (`reduction-tile`) |
-| `nested-sums` | 17x19x23x29 | Baseline, three nested suffix sums followed by multiplication |
-| `device-chain` | 257x513 and broadcast multiplier 513 | Two separately compiled Baseline kernels, elementwise then row sum |
-
-`--smoke` uses smaller shapes but retains all cases, policies and allocation
-combinations. `--case NAME` selects one case. `--seed N`, `--device N`, `--warmups N`
-and `--samples N` set bounded explicit values. `--output-dir` must be new or empty;
-without it the executable creates `build/cuda-residency-<timestamp>`. Unavailable
-prerequisites return 77, or 1 with `--require`. Invalid CLI values return 2.
-`--self-test` checks the exact-bit checker and case plans without NVRTC or a GPU.
-
-Each policy compares all four combinations of `reuse_device_buffers=false/true`
-and `reuse_scratch=false/true`. For each combination, the *same compiled kernels*
-run through both APIs in the *same explicit context* with identical inputs and
-schedules. Host/resident order rotates by sample. Policy and allocation-combination
-order is fixed, so this does not isolate every clock/cache effect. Baseline versus
-fused scalar isolates fusion, fused scalar versus tile16 isolates tiling, and
-scalar versus the reduction tile isolates the reduction schedule. Residency and scratch
-sharing each have their own explicit false baseline.
-
-The host chain binds its second kernel to the actual host output of the first
-kernel. It therefore pays the intermediate download on every iteration. With
-`reuse_device_buffers=false` it also re-uploads the intermediate; with retention,
-the second kernel compares the unchanged intermediate instead.
-The resident chain instead passes the caller-owned intermediate device output to
-the second kernel. Inputs upload once per case/policy and remain alive across all
-allocation combinations. The benchmark checks every stage output against
-`tests/support/reference.hpp`, not a generated scalar kernel. Every non-NaN result
-must have identical bits, including signed zero and subnormals; any NaN matches
-any NaN. Input readbacks also check that kernels did not change external inputs.
-
-`nested-sums` has scratch lifetimes with a last-read strictly before a later
-producer. The benchmark reconstructs and records closed producer/read intervals
-from emitted launches and fails if no such pair exists. It requires exact source
-verification and a reduction in both physical scratch bytes and slot count when
-sharing is enabled. It reports `scratch_info` per kernel, including logical and
-physical bytes/slots and `verified_access`. These are planned scratch quantities,
-not retained-memory telemetry or counts of driver calls.
-
-The standalone artifact format is `intellect-cuda-residency-1`. It is deliberately
-separate from the existing CUDA/CPU benchmark manifest schema and validator:
-
-- `config.txt` records argv, seed, device ordinal, label, host compiler/build,
-  strict math flags, pairing and timing scope. Record GPU name/UUID, driver and
-  NVRTC version in the label or alongside the run; the executable does not query
-  these through the public runtime. For a reproducible capture, also save the git
-  revision/status and hashes of sources, core library and executable. Rebuild
-  after source changes and refuse results if sources change during a capture.
-- Generated `.cu` and `.plan.txt` files retain schedules, launch geometry, bindings,
-  shapes and per-input FNV-1a fingerprints. The seed regenerates nonconstant
-  values. Fingerprints identify inputs, not artifact integrity.
-- `summary.csv` reports compile wall/NVRTC/module-load costs separately from the
-  checked first call and steady medians. A paired host/resident row repeats the
-  same one-time pipeline compilation costs; do not add them twice.
-- `samples.csv` retains each timed call and its position. Allocation, upload,
-  GPU execution, download and public-call wall time are separate milliseconds.
-  Chain GPU time is the sum of per-kernel event intervals, not one GPU event
-  spanning the public calls. Wall time includes synchronous public API boundaries.
-- `setup.csv` reports independent host-reference generation, code generation,
-  caller-owned buffer allocation, one-time input upload bytes/time and final input
-  readback/check costs. Buffer allocation can include lazy physical context
-  creation. The context-owner creation wall time is in `config.txt`.
-- Correctness work stays outside resident call timing. Before each call, output
-  poison uploads prevent stale data from passing. After it, every stage output
-  downloads and is checked. `check_prepare_ms`, `check_download_ms` and `compare_ms`
-  report those costs separately. Host outputs are also poisoned and checked, but
-  their ordinary downloads are already in public-call time. These check transfers
-  are benchmark overhead, not transfers performed by `run_device`.
-- `scratch.csv` reports per-kernel allocation plans for each combination;
-  `lifetimes.csv` records the producer/last-read evidence for logical scratch.
-
-The checked first call is not a controlled cold-cache measurement. Alternating
-host/device calls share retained private scratch and the driver cache. Resident
-wall time is useful for repeated public calls on already uploaded data, but it is
-not a transfer-free end-to-end application cost. Include setup uploads, required
-final downloads, compilation and application work when comparing end-to-end use.
-Do not add component medians and call the sum a measured wall time.
-
-See [device-resident execution](cuda.md#device-resident-execution) for the complete
-API example, owner identity, readiness, moves and synchronous boundaries, and
-[scratch sharing](cuda.md#scratch-sharing-versus-allocation-retention) for source
-verification and manual-source fallback. This resident benchmark does not enable
-tuning; the separate [finite tuning example](cuda.md#optional-autotuning) does.
-
-### Measured resident and scratch comparisons
-
-Step 6 source-final confirmation passed the full working-tree and proposed-tree
-gates and a fresh standalone capture with 3 warmups and 15 samples. The earlier
-local capture predates the reviewed runtime fix and remains historical evidence
-only. Final verification is recorded under `.enma/perf-step6-final/`; historical
-scalar and step 5 tables below are unchanged.
-
-## Captures, artifacts and freshness
-
-`examples/benchmarks/capture_cuda_bench.py` wraps a run with build provenance. It owns
-`--output-dir`, which must be inside the project and new or empty. It puts the
-CUDA build's `bin` directory on `PATH` and uses a fresh `CUDA_CACHE_PATH` inside
-the capture directory. `--target cpu_schedule_bench` captures the CPU benchmark
-instead and requires explicit paths for the selected JIT compilers:
-
-```sh
-python examples/benchmarks/capture_cuda_bench.py --build-dir build/cuda-msvc --output-dir build/captures/run1 -- --require --verify-corpus --schedule reductions
-python examples/benchmarks/capture_cuda_bench.py --build-dir build/cuda-msvc --target cpu_schedule_bench --output-dir build/captures/cpu1 -- --cc C:/msys64/ucrt64/bin/gcc.exe --clang C:/Users/ijwu3/AppData/Local/Programs/LLVM/bin/clang.exe --verify-corpus
-```
-
-Before running, it refuses a stale build: the binary and core library must be
-newer than compiled-source, CMake and toolchain inputs, the binary newer than the
-library, and objects older than what they were linked into. If a
-configuration-only change trips this, rebuild with
-`cmake --build build/cuda-msvc --config Release --target example_cuda_bench --clean-first`.
-After the run, it rejects the capture if sources, binary or build inputs
-changed. `capture.json` records the command, git state, hashes, compiler,
-device, driver, NVRTC version and flags. Run it with no other build or GPU work
-active, and rebuild before capturing after any source or CMake change.
-
-The benchmark writes `results/` inside the capture directory with
-`config.json`, one generated `.cu` source per case and schedule,
-`summary.csv`, `samples.csv` and optionally
-`corpus.csv`. `config.json` has its own `schema_version`, separate from
-`capture.json`:
-
-- Version 1 (older captures) has one `schedule` and a single plan per case.
-- Version 2 adds `schedules`, policy and pairing descriptions, and per case a
-  `reference` and `plans{policy}` with the source file, launch count, logical
-  scratch bytes, tiled and fused counts, bindings, stage records (shapes,
-  fusion, schedule, tile, reads, reason) and launch records (tile, operands,
-  shared bytes). `summary.csv` appends `stage_schedules,tiled_stages,fused_stages`,
-  `samples.csv` appends `order`, `corpus.csv` adds `schedule` and
-  `tiled_stages`. The `path` column now names the schedule.
-- Version 3 adds reduction kind, input shape and axes to stage records,
-  `output_block` and `reduction_chunk` to stages and launches, and
-  `reduction_stages` counts to plans, summary and corpus rows. It retains the
-  existing tiling, fusion and pairing records.
-- Version 4 has `+epilogue` instead of `+bias` as a fused stage's
-  `stage_schedules` suffix, and a fused matmul stage's value may be any
-  [matmul epilogue](#matmul-epilogues) operation.
-- Version 5 has the policies `baseline`, `default`, `tile16`,
-  `scalar-reduction` and `staged32-reduction`. A `Default` plan may hold tree
-  sums and 32-thread blocks, and `comparison` records the tolerance of a
-  variant that reorders a sum.
-- Version 6 is the current CUDA format. Its policies are `baseline`,
-  `default`, `tile16` and `scalar-reduction`; no stage has a `cuda_reduction`
-  schedule, and plans, summary and corpus rows have no `reduction_stages`
-  count. CPU results use their
-  separate schema version 1; the outer capture manifest also remains version 1.
-
-`validate()` in `tests/examples/test_cuda_bench.py` accepts CUDA versions 1, 2
-and 6. Versions 3 to 5 recorded reduction layouts and a policy that the
-benchmark does not have, so their captures are rejected.
-`validate_cpu()` checks CPU results. Schedule-aware records check policy
-legality from recorded shapes, stage/launch identity, counts and rotation order. The
-`example.cuda_bench` test retains its `--schedule all` smoke comparison of the
-three older policies; reduction schedules need `--schedule reductions` or an
-explicit list. `example.cpu_schedule_bench` checks CPU CLI behavior and smoke
-artifacts. `example.cpu_schedule_bench.corpus` runs a `--verify-corpus` smoke
-capture and checks its rows against the hand-written inventory in
-`expected_cpu_checks()`, so a corpus case that starts or stops blocking fails
-until that inventory is updated. `tools.benchmark_validator` runs the artifact and freshness controls
-without a GPU, as `python tests/examples/test_cuda_bench.py --unit-tests --work-dir DIR`.
-The CUDA corpus must cover every name in `tests/support/numeric_case_names.txt`,
-not just the names its own rows contain.
-
-### Saved captures and bare results
-
-`validate(directory, *, require_manifest=False)` and `validate_cpu` automatically
-enforce an existing parent `capture.json`. The shared
-`verify_capture_artifacts` in `examples/benchmarks/capture_cuda_bench.py` checks every
-results file's SHA256 and byte count, exact file coverage and contained,
-canonical, unique paths. Missing files, duplicate manifest keys, malformed
-records and aliased or escaping paths reject. An invalid existing manifest
-never falls back to bare-results validation. Successful capture assembly also
-requires manifest verification after writing `capture.json`.
-
-For a saved capture, use `require_manifest=True` so a missing manifest is an
-error too. Run this Python example from the repository root after the two
-capture commands above:
-
-```python
-from pathlib import Path
-import sys
-
-sys.path.insert(0, "tests/examples")
-from test_cuda_bench import validate, validate_cpu
-
-validate(Path("build/captures/run1/results"), require_manifest=True)
-validate_cpu(Path("build/captures/cpu1/results"), require_manifest=True)
-```
-
-Only when no parent `capture.json` exists does default validation accept bare
-executable results or a pre-manifest assembly directory with structural,
-timing and source-length checks. That legacy path does not establish content
-integrity and can accept a same-size source edit. Empty directories are not
-hashed, but an existing manifest must cover every results file, including
-nested or unreferenced files. Saved byte hashes are checked against their own
-manifest, not today's source/build files. Copies with different modification
-times still validate when their bytes match. The separate pre/post build
-freshness checks establish what a new capture measured; saved-artifact
-verification does not establish that an old capture measures current code.
-
-## Step 5 measurements
-
-The observations below come from the 2026-10-18 production captures in
-`.enma/perf-step5-benchmark/cpu-1`, `cuda-reductions-1` and
-`cuda-reductions-reversed-1`. Each has 3 warmups and 15 rotating samples.
-The CPU capture covers 15 workloads and both backends; each CUDA capture
-covers 40 workloads and both allocation modes. Timed outputs and untimed
-special/corpus checks passed where requested in those runs.
-
-These are recorded captures from before the final helper-defensiveness and
-saved-capture hash-verification fixes. Fresh confirmation captures used identical
-generated source and preserved the reported performance directions. Final
-CPU-off and CUDA-required code checks passed in the working tree and proposed
-commit tree. Keep the saved source/binary hashes when interpreting the tables.
-They do not establish new automatic crossover thresholds or performance on
-other machines.
-
-### Toolchain and timing provenance
-
-The host was an Intel Core i7-12700 on Windows 11. Both benchmark executables
-used MSVC 19.51.36248 Release from
-`D:/vstudio/VC/Tools/MSVC/14.51.36231/bin/Hostx64/x64/cl.exe`; their host references
-used `/fp:strict`. The native JIT compilers were explicit executable paths:
-
-- C used GCC 15.2.0 at `C:/msys64/ucrt64/bin/gcc.exe`.
-- LLVM used Clang 23.1.3 at
-  `C:/Users/ijwu3/AppData/Local/Programs/LLVM/bin/clang.exe`.
-
-Both JIT commands start with `-std=c11 -O2 -fno-fast-math -ffp-contract=off`
-and build a shared module with a C entry wrapper. The capture records compiler
-versions and SHA256 hashes, not just PATH names. CPU affinity and clocks were
-not pinned.
-
-CUDA used the RTX 3060 Ti, compute 8.6, driver 617.42 and NVRTC 12.8.93 from the
-project-local pinned SDK described in [CUDA deployment](cuda.md#build-and-deployment).
-Recorded NVRTC flags were `--gpu-architecture=compute_86 --fmad=false --ftz=false
---prec-div=true --std=c++11`. The driver cache started in a new project-local
-directory for each capture.
-
-CPU numbers below are public whole-call `JitKernel::run_into` latency, averaged
-over calibrated batches. CUDA GPU numbers are events around ordered stage
-launches only. CUDA whole-call wall includes context/runtime work, transfers,
-allocation and cleanup. Reuse retains allocations, not input values. Do not
-compare CUDA event time directly with CPU public-call latency.
-
-### CPU observations
-
-Times are median milliseconds per public call. Ratios are the median of scalar
-sample i divided by the candidate's sample i; higher is faster. They are not
-ratios of independent medians.
-
-| Workload/backend | Scalar / block4 / block8 public-call ms | Paired scalar/block4 | Paired scalar/block8 |
-|---|---:|---:|---:|
-| 64x256x512 matmul, C | 5.529300 / 3.574700 / 3.506050 | 1.553x | 1.558x |
-| 64x256x512 matmul, LLVM | 4.035833 / 1.057500 / 1.047433 | 3.769x | 3.842x |
-| 63x257x65 matmul, LLVM | 0.391650 / 0.378743 / 0.390753 | 0.967x | 1.049x |
-| 9x21x13 matmul, LLVM | 0.000826 / 0.001299 / 0.001321 | 0.725x | 0.736x |
-| sum [1024,1024], axis 1, C | 0.452453 / 0.188312 / 0.184365 | 2.418x | 2.411x |
-| sum [2048,512], axis 0, LLVM | 2.058043 / 0.569857 / 0.295614 | 4.032x | 7.848x |
-| sum [17,33], axis 1, C | 0.000230 / 0.000241 / 0.000241 | 0.949x | 0.961x |
-
-The wide LLVM matmul gains about 3.8x, but neither width wins universally.
-Tiny LLVM matmul regresses, odd LLVM matmul is neutral/noisy, and tall C matmul
-has no reliable win. Batched matmul and nonadjacent reductions are scalar
-fallback controls, not blocked executions. Differences between their timings
-are not evidence for blocking.
-
-Compiled-object inspection of the exact captured sources found packed
-multiply/add across independent LLVM matmul outputs, packed reduction updates,
-and no FMA or horizontal-add instructions in the 30 inspected objects. The C
-matmul then stored each product through a `volatile` temporary, which the
-C renderer no longer emits. Packed instructions alone do
-not establish a speedup, as the odd/tiny cases show.
-
-The estimator can even change the direction of a noisy comparison. For the
-odd LLVM block4 row, scalar median divided by block4 median is 1.034x, while
-the median paired ratio is 0.967x. These are different statistics on irregular
-samples, not an arithmetic discrepancy. Keep the raw samples and label the
-estimator; neither supports a robust win for that case.
-
-### CUDA reduction observations
-
-These rows use allocation reuse. Times are forward-order median GPU-event
-milliseconds from the 2026-10-18 captures, for the 256-thread scalar path,
-which `scalar-reduction` forces, and a handwritten 32x32 kernel of the
-[reduction tile](#explicit-cuda-reduction-schedules), which those captures
-forced with a policy of its own. `Default` selects neither for these shapes;
-the [RTX 5070 measurements](#measurements-behind-the-selection) compare both
-with the trees it selects.
-
-| Reduction | 256-thread scalar | Handwritten 32x32 tile |
-|---|---:|---:|
-| sum [1024,1024], axis 1 | 0.162816 | 0.040960 |
-| mean [1024,1024], axis 1 | 0.162816 | 0.039936 |
-| max [1024,1024], axis 1 | 0.165888 | 0.037888 |
-| sum [64,8192], axis 1 | 0.351232 | 0.204800 |
-| sum [4096,256], axis 1 | 0.045056 | 0.016384 |
-| sum [257,513], axis 1 | 0.027648 | 0.018432 |
-| sum [1023,1025], all axes | 14.910464 | 22.094849 |
-
-Whole-call gains are smaller and noisier. For the 1024-square sum, forward wall
-medians are 0.8778 and 0.7453 ms, versus the GPU-event row above. Reversing
-creation order changes wall medians to 0.6083 and 0.4994 ms. Each public
-kernel owns a separate context. Creation slot, copies, runtime work and clocks
-therefore affect wall comparisons. Keep both order controls rather than
-reporting an event ratio as an end-to-end speedup. Microsecond event
-quantization and large tiny-case outliers also prevent a small-kernel policy
-conclusion.
-
-### Compile and first-call costs
-
-Compilation is not part of any steady-state ratio above. CPU compile wall
-ranged from 108.50 to 180.91 ms, with a median of 141.96 ms across distinct
-workload/backend/schedule rows. CUDA forward compile wall ranged from 51.24 to
-122.65 ms, with a median of 68.37 ms; NVRTC and module-load medians were
-22.61 ms and 0.414 ms. These are single compile observations per row, not
-repeated compile benchmarks or measured per-policy compile improvements.
-Reference, codegen, first-call and warm timings remain separate in the CSVs.
-
-Those measurements did not establish automatic crossover thresholds. The later
-[lyrica CPU sweep](benchmarks.md#cpu-matmul-calibration-on-lyrica) calibrated
-the block kernels on one Windows machine, and the
-[lanes sweep](#when-a-matmul-takes-lanes) set the current
-[CPU matmul rule](#cpu-matmul-selection) on one Linux machine.
-Pinned-clock crossovers, native Linux performance and kernel-only CPU latency
-remain unestablished. Step 6
-provides explicit synchronous [device residency](cuda.md#device-resident-execution)
-and opt-in [verified scratch sharing](cuda.md#scratch-sharing-versus-allocation-retention).
-Step 7 adds [optional tuning](cuda.md#optional-autotuning) of strict scalar and
-tile16 schedules for eligible matmul stages; tuning is disabled by default.
-
-## Earlier tiled matmul measurements
-
-The first milestone measurement used one RTX 3060 Ti (compute 8.6, driver 617.42),
-NVRTC 12.8 and an MSVC 19.51 Release build with `/fp:strict`: 3 warmups and 15
-samples, both modes, all three schedules, run once in forward and once in
-reversed schedule order. All results matched bitwise.
-
-For each run, the ratio is the median over samples of Baseline time divided by
-`Default` time for the same sample index. The figures below are the geometric
-mean of the forward and reversed runs, rounded; ranges cover both allocation
-modes. Higher is faster.
-
-| Workload | `Default` plan | GPU events | Whole call |
-|---|---|---:|---:|
-| 1024³ matmul | tiled | ~1.95x | ~1.35-1.45x |
-| 1024³ matmul + bias | fused, tiled | ~1.9-1.95x | ~1.3-1.4x |
-| 512³ matmul | tiled | ~1.4-1.6x | ~1.1-1.15x |
-| 512³ matmul + bias | fused, tiled | ~1.45-1.6x | ~1.2x |
-
-GPU events time the stage launches only. Whole call is the complete `run_into`,
-including uploads and downloads, so its gain is smaller. On this GPU, expect
-roughly 2x less kernel time and 1.3-1.45x faster calls for 1024³ matmuls, not a
-fixed factor.
-
-The estimator matters. An earlier 1024³ measurement reported 2.195x as a ratio
-of independent medians (3.658 / 1.666 ms GPU events). The same estimator on the
-new forward reuse run gives 2.185x, so the results agree. The ~1.95x above is a
-median of paired ratios, which is a different statistic. Separate same-source
-control runs of the 1024³ case gave paired-ratio medians from 1.78x to 2.37x
-depending on context count, schedule order and output-checking cadence.
-
-Other observations:
-
-- Bias fusion alone removes a launch and its scratch buffer. On small matmuls
-  it reduces GPU-event time by roughly 1.2-1.45x, but whole-call differences
-  stay within noise.
-- Forced tile16 helps the 256-sized square, batched and broadcast cases in GPU
-  events, slows irregular shapes such as 127x129x65 and 63x127x95, and has no
-  measurable effect on tiny shapes. These measurements predate
-  [the tile size threshold](#the-tile-size-threshold), from which `Default`
-  tiles 2D and batched matmuls.
-
-Read the numbers with these limits:
-
-- Each `CudaJitKernel` owns a separate context, and the first-created kernel
-  shows slower wall time even with byte-identical sources. Reversing the
-  schedule order flips the bias. Combine forward and reversed runs, and treat
-  whole-call differences under about 10% on small cases as noise.
-- GPU events on kernels of a few microseconds are quantized near 1 µs, so
-  small-case event ratios are noisy.
-- Clocks were not pinned and absolute times vary between runs. These are
-  single-machine observations, not hardware-independent speedups.
 
 [Documentation home](index.md)

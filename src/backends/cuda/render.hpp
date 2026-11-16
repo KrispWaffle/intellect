@@ -21,11 +21,6 @@ CudaCode generate_cuda(const KernelPlan &plan,
                        const std::string &kernel_name = "kernel");
 CudaCode generate_cuda(const KernelPlan &plan, const std::string &kernel_name,
                        size_t max_source_bytes);
-
-class CodegenCUDA : public Codegen {
-public:
-  std::string generate(const Linearizer &lin,
-                       const std::string &kernel_name = "kernel") override;
-};
+std::vector<KernelLaunch> cuda_launches(const KernelPlan &plan, const std::string &kernel_name);
 
 #endif

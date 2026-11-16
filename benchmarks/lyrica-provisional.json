@@ -10,7 +10,7 @@
   "clocks_pinned": false,
   "same_sha_aa_had_run_at_this_digest": false,
   "second_aa_advisory": "calibration/2026-10-29-aa2-ef53906c-noise-floors.json",
-  "later_cuda_aa_advisory": "calibration/2026-10-29-aa-cffc13cc54-cuda-provisional-noise-floor.json",
+  "later_cuda_aa_advisory": "calibration/2026-10-29-aa-cffc13cc54-cuda-provisional-noise-floor.csv",
   "total_wall_s": 3090.8,
   "reps_per_side": 10,
   "throughput_reps_per_side": 5,

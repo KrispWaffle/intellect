@@ -2,8 +2,9 @@
 #include <cstdio>
 #include <stdexcept>
 
-// Keeps every rbp displacement and frame size inside a signed 32-bit field.
-static constexpr long long max_frame = 0x7fff0000;
+// The frame lives on the caller's or a pool thread's stack, 1 MiB by default
+// on Windows; half of it leaves room for the host's frames.
+static constexpr long long max_frame = 512 * 1024;
 static constexpr long long page_size = 4096;
 
 static std::string hex32(uint32_t val) {
@@ -79,9 +80,6 @@ static bool is_float_slot(const IOp &u) {
 
 std::string CodegenX86::generate(const Linearizer &lin, const std::string &kernel_name) {
   KernelInfo info = validate_kernel(lin, kernel_name);
-  if (!known_abi(abi))
-    throw std::runtime_error("codegen: unsupported x86 ABI value " +
-                             std::to_string(static_cast<int>(abi)));
   reset();
   slots.clear();
   buffer_slots.clear();
@@ -115,9 +113,10 @@ std::string CodegenX86::generate(const Linearizer &lin, const std::string &kerne
   auto add_slot = [&](const IOp &u, long long size) {
     frame += size;
     if (frame > max_frame)
-      throw std::runtime_error("codegen: kernel needs more than " +
+      throw std::runtime_error("codegen: kernel needs more than the " +
                                std::to_string(max_frame) +
-                               " bytes of x86 stack slots");
+                               " bytes of stack an x86 assembly kernel may use; "
+                               "use the C or LLVM backend");
     slots[u.id] = -frame;
   };
   for (auto &u : lin.iops)
@@ -394,7 +393,6 @@ std::string CodegenX86::generate(const Linearizer &lin, const std::string &kerne
     case Op::DEFINE_SHARED:
     case Op::BARRIER:
       throw std::invalid_argument("x86: " + op_to_str(u->op) + " belongs to a stage of GPU blocks");
-    case Op::BUFFER:
     case Op::ARRAY:
     case Op::REDUCE:
     case Op::MATMUL:

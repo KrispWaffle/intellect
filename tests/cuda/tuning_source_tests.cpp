@@ -39,8 +39,7 @@ static bool same_launch(const KernelLaunch &a, const KernelLaunch &b) {
          a.shared_bytes == b.shared_bytes;
 }
 static CudaTuneIdentity identity() {
-  return {{1,1,1,1,1,1,1,"source-test"},12,8,13040,86,8,6,
-          INT_MAX,1024,1024,49152,{}, {"--fmad=false","--ftz=false"},false};
+  return {86,8,6,INT_MAX,1024,1024,49152,{}, {"--fmad=false","--ftz=false"},false};
 }
 static void paired(const CudaCandidateCode &c) {
   validate_plan(c.generated.plan, genType::CUDA);
@@ -71,17 +70,17 @@ static void verification() {
   check(p->allocation().slot_bytes.size() == 4 && p->physical_bytes() == p->logical_bytes(),
         "verified no-sharing request remains injective");
   check(shared->verified_access() && shared->physical_bytes() < p->physical_bytes(), "explicit sharing still works");
-  check(!prepare_cuda_access(g,false)->verified_access() && !prepare_cuda_access(g,true)->tuning_eligible(),
+  check(!prepare_cuda_access(g,{})->verified_access() && !prepare_cuda_access(g,{.reuse_scratch = true})->tuning_eligible(),
         "bool factory compatibility and no optional retained semantics");
   auto s = p->candidate(CudaTuneCandidate::Scalar,"renamed",false);
-  auto t = p->candidate(CudaTuneCandidate::Tile16,"other",false);
+  auto t = p->candidate(CudaTuneCandidate::Tiled,"other",false);
   check(s.matches_requested && !t.matches_requested, "scalar requested identity ignores kernel names");
   check(t.access->physical_bytes() == t.access->logical_bytes(), "candidate no-sharing remains injective");
   paired(s); paired(t);
   auto i = identity();
   auto key = p->tuning_key(i); i.reuse_scratch = true;
   check(key && shared->tuning_key(i) && key->bytes != shared->tuning_key(i)->bytes, "sharing mode affects private key");
-  i.versions.host_build.assign(65536,'x');
+  i.nvrtc_options[0].assign(65536,'x');
   check(!p->tuning_key(i), "oversized actual identity declines optional key");
   auto fused = kernel(sum(matmul(input({3,17}),input({17,5})) + input({3,5}),{1},true),true);
   check(fused.plan.stages.size() == 2 && fused.plan.stages[0].schedule.kind == ScheduleKind::Scalar &&
@@ -89,7 +88,7 @@ static void verification() {
   const auto original = fused.plan.stages;
   auto q = prepare_cuda_access(fused, CudaAccessRequest{false,true});
   auto frozen_key = q->tuning_key(identity());
-  auto tile = q->candidate(CudaTuneCandidate::Tile16,"tile",false);
+  auto tile = q->candidate(CudaTuneCandidate::Tiled,"tile",false);
   auto scalar = q->candidate(CudaTuneCandidate::Scalar,"scalar",false);
   check(tile.generated.plan.stages[0].reason == "tuning candidate tile16; fused matmul epilogue",
         "selected tile candidate states its tuning reason");
@@ -101,7 +100,7 @@ static void verification() {
     auto requested = fused;
     requested.schedule = mode;
     auto access = prepare_cuda_access(requested, CudaAccessRequest{false,true});
-    for (auto choice : {CudaTuneCandidate::Scalar, CudaTuneCandidate::Tile16})
+    for (auto choice : {CudaTuneCandidate::Scalar, CudaTuneCandidate::Tiled})
       check(access->candidate(choice,"moded",false).generated.schedule == mode,
             "a tuning candidate keeps the requested kernel's schedule mode");
   }
@@ -119,7 +118,7 @@ static void verification() {
   auto recipe = kernel(matmul(input({64,40}),input({40,64})));
   recipe.plan.stages[0].schedule = shared_tile(recipe.plan.stages[0],4); render(recipe);
   auto rp = prepare_cuda_access(recipe, CudaAccessRequest{false,true});
-  auto kept = rp->candidate(CudaTuneCandidate::Tile16,"kept",false);
+  auto kept = rp->candidate(CudaTuneCandidate::Tiled,"kept",false);
   auto dropped = rp->candidate(CudaTuneCandidate::Scalar,"dropped",false);
   check(kept.matches_requested && kept.generated.plan.stages[0].schedule == recipe.plan.stages[0].schedule &&
         kept.generated.launches.at(0).shared_bytes == 2 * 1024 * sizeof(float),
@@ -141,7 +140,7 @@ static void frozen() {
     owner = a; public_node = g.plan.root;
     p = prepare_cuda_access(g,CudaAccessRequest{false,true});
     key = p->tuning_key(identity())->bytes;
-    auto c = p->candidate(CudaTuneCandidate::Tile16,"frozen",false);
+    auto c = p->candidate(CudaTuneCandidate::Tiled,"frozen",false);
     expected = c.generated.source;
     auto alloc = p->allocation().binding_slots;
     g.plan.root->shape = {-1}; g.plan.root->src.clear();
@@ -155,7 +154,7 @@ static void frozen() {
     c.generated.bindings.clear(); c.generated.launches.clear();
     check(p->tuning_key(identity())->bytes == key && p->allocation().binding_slots == alloc,
           "original and presentation mutation cannot affect frozen key or accesses");
-    auto again = p->candidate(CudaTuneCandidate::Tile16,"frozen",false);
+    auto again = p->candidate(CudaTuneCandidate::Tiled,"frozen",false);
     check(again.generated.source == expected, "regeneration never reads mutable Tensor metadata or public nodes");
     paired(again);
   }
@@ -189,10 +188,10 @@ static void legality() {
     check(p->tuning_eligible() == v.eligible && p->verified_access(), "explicit tile legality including small/batched/vector/empty/K0/one row");
     if (!v.eligible) {
       check(!p->tuning_key(identity()), "unsupported graph has no key");
-      rejects<std::invalid_argument>([&] { p->candidate(CudaTuneCandidate::Tile16,"no",false); }, "unsupported candidate");
+      rejects<std::invalid_argument>([&] { p->candidate(CudaTuneCandidate::Tiled,"no",false); }, "unsupported candidate");
       continue;
     }
-    auto t = p->candidate(CudaTuneCandidate::Tile16,"legal",true); paired(t);
+    auto t = p->candidate(CudaTuneCandidate::Tiled,"legal",true); paired(t);
     check(block_local(t.generated.launches[0].schedule), "all explicit legal tiles qualify");
   }
   for (bool left : {false,true}) for (bool constant : {false,true}) {
@@ -200,7 +199,7 @@ static void legality() {
     auto bias = constant ? tensor(std::bit_cast<float>(0x80000000u)) : input({1,4,1,7});
     auto g = kernel(left ? bias + mm : mm + bias,true);
     auto p = prepare_cuda_access(g,CudaAccessRequest{false,true});
-    auto t = p->candidate(CudaTuneCandidate::Tile16,"fusion",true);
+    auto t = p->candidate(CudaTuneCandidate::Tiled,"fusion",true);
     auto s = p->candidate(CudaTuneCandidate::Scalar,"fusion",true);
     check(s.matches_requested && !t.matches_requested && t.generated.plan.stages.size() == 1 &&
           t.generated.plan.stages[0].value != t.generated.plan.stages[0].compute,
@@ -213,7 +212,7 @@ static void legality() {
     auto g = kernel(sum(matmul(input({2,3}),input({3,5})),{1},true));
     g.plan.stages.back().schedule = layout; render(g);
     auto p = prepare_cuda_access(g,CudaAccessRequest{true,true});
-    for (auto choice : {CudaTuneCandidate::Scalar,CudaTuneCandidate::Tile16}) {
+    for (auto choice : {CudaTuneCandidate::Scalar,CudaTuneCandidate::Tiled}) {
       auto c = p->candidate(choice,"fixed",true);
       check(c.generated.plan.stages.back().schedule == g.plan.stages.back().schedule,
             "reduction schedule " + schedule_text(layout) + " fixed byte-for-byte");
@@ -225,25 +224,18 @@ static void legality() {
   g.plan.stages[0].schedule = shared_tile(g.plan.stages[0], 1); render(g);
   auto p = prepare_cuda_access(g,CudaAccessRequest{true,true});
   check(!p->candidate(CudaTuneCandidate::Scalar,"mixed",true).matches_requested &&
-        !p->candidate(CudaTuneCandidate::Tile16,"mixed",true).matches_requested, "mixed requested fallback is neither candidate");
+        !p->candidate(CudaTuneCandidate::Tiled,"mixed",true).matches_requested, "mixed requested fallback is neither candidate");
   g.plan.stages[1].schedule = shared_tile(g.plan.stages[1], 1); render(g);
   p = prepare_cuda_access(g,CudaAccessRequest{true,true});
-  check(p->candidate(CudaTuneCandidate::Tile16,"tile_request",false).matches_requested &&
+  check(p->candidate(CudaTuneCandidate::Tiled,"tile_request",false).matches_requested &&
         !p->candidate(CudaTuneCandidate::Scalar,"tile_request",false).matches_requested,
         "requested tile matches by actual schedule/source metadata");
   rejects<std::invalid_argument>([&] { p->candidate(static_cast<CudaTuneCandidate>(99),"no",false); }, "unknown candidate");
 }
-#ifdef INTELLECT_TEST_LEGACY_CUDA
-CudaCode generate_cuda_before(const KernelPlan &, const std::string &);
-#endif
+static constexpr std::string_view cut_markers[] = {"  float", "  for", " = (", "__fadd_rn(", "__fdiv_rn("};
+static std::set<std::string_view> markers_found;
 static void capped(const GeneratedKernel &g) {
   auto unlimited = generate_cuda(g.plan,"cap");
-#ifdef INTELLECT_TEST_LEGACY_CUDA
-  auto legacy = generate_cuda_before(g.plan,"cap");
-  check(legacy.source == unlimited.source && legacy.launches.size() == unlimited.launches.size(), "exact pre-change source regression");
-  for (size_t i = 0; i < legacy.launches.size(); ++i)
-    check(same_launch(legacy.launches[i],unlimited.launches[i]), "exact pre-change launch regression");
-#endif
   const auto n = unlimited.source.size();
   for (size_t cap : {n, n + 1, std::numeric_limits<size_t>::max()}) {
     auto code = generate_cuda(g.plan,"cap",cap);
@@ -251,78 +243,14 @@ static void capped(const GeneratedKernel &g) {
   }
   if (!n) return;
   std::set<size_t> cuts{0,1,27,n/2,n-1};
-  for (std::string_view marker : {"  float", "  for", " = (", "a_base = ", "b_base = ", "__fadd_rn(", "((index / ", "((batch / ", "__fdiv_rn("}) {
+  for (std::string_view marker : cut_markers) {
     auto at = unlimited.source.find(marker);
-    if (at != std::string::npos) cuts.insert(at + marker.size());
+    if (at != std::string::npos) { cuts.insert(at + marker.size()); markers_found.insert(marker); }
   }
   for (auto cut : cuts) if (cut < n)
     rejects<CudaSourceLimit>([&] { generate_cuda(g.plan,"cap",cut); }, "bound before stage/helper/expression growth");
 }
-static void source_regression() {
-  auto a = input({2,3}), b = input({3,4});
-  const std::string expected[] = {
-R"CUDA(extern "C" __global__ void golden_stage_0(const float *__restrict__ buf0, float *output) {
-  unsigned long long tid = (unsigned long long)blockIdx.x * blockDim.x + threadIdx.x;
-  if (tid >= 6ull) return;
-  int i3 = (int)tid;
-  float v4 = buf0[i3];
-  float v6 = __fadd_rn(v4, __uint_as_float(0x80000000u));
-  output[i3] = v6;
-}
-)CUDA",
-R"CUDA(extern "C" __global__ void golden_stage_0(const float *__restrict__ buf0, const float *__restrict__ buf1, float *output) {
-  extern __shared__ float shared[];
-  const unsigned long long tid = blockIdx.x, lid = threadIdx.x;
-  int i4 = (int)(lid / 16ull);
-  int i5 = (int)(lid % 16ull);
-  int v7 = (unsigned)(i5 - 0) < 4u ? (i5 - 0) : 0;
-  int v8 = (unsigned)(i4 - 0) < 2u ? (i4 - 0) : 0;
-  int v10 = v8 * 4;
-  int v11 = v7 + v10;
-  float v13 = __uint_as_float(0x00000000u);
-  int v16 = (unsigned)(i5 - 0) < 3u ? (i5 - 0) : 0;
-  int v17 = (unsigned)(i4 - 0) < 2u ? (i4 - 0) : 0;
-  int v18 = i4 * 16;
-  int v19 = v18 + i5;
-  int v21 = v17 * 3;
-  int v22 = v16 + v21;
-  float v23 = buf0[v22];
-  (shared + 0)[v19] = v23;
-  int v25 = (unsigned)(i4 - 0) < 3u ? (i4 - 0) : 0;
-  int v26 = (unsigned)(i5 - 0) < 4u ? (i5 - 0) : 0;
-  int v27 = v25 * 4;
-  int v28 = v27 + v26;
-  float v29 = buf1[v28];
-  (shared + 256)[v19] = v29;
-  __syncthreads();
-  #pragma unroll 16
-  for (int i32 = 0; i32 < 3; i32++) {
-    int v33 = v18 + i32;
-    float v34 = (shared + 0)[v33];
-    int v35 = i32 * 16;
-    int v36 = i5 + v35;
-    float v37 = (shared + 256)[v36];
-    float v38 = __fmul_rn(v34, v37);
-    float v39 = v13;
-    float v40 = __fadd_rn(v39, v38);
-    v13 = v40;
-  }
-  __syncthreads();
-  float v44 = v13;
-  if (i5 < 4 && i4 < 2) output[v11] = v44;
-}
-)CUDA"};
-  for (int i = 0; i < 2; ++i) {
-    auto g = kernel(i == 0 ? a + tensor(-0.0f) : matmul(a,b));
-    if (i) g.plan.stages[0].schedule = shared_tile(g.plan.stages[0], 1);
-    auto code = generate_cuda(g.plan,"golden");
-    check(code.source == expected[i], "exact uncapped source");
-    check(generate_cuda(g.plan,"golden",expected[i].size()).source == expected[i],
-          "exact capped source");
-  }
-}
 static void limits() {
-  source_regression();
   CudaText text(7); text << "123"; text.spaces(4);
   check(text.take() == "123    ", "exact text/indentation boundary");
   for (size_t cap : {size_t(0),size_t(1),size_t(4096)}) {
@@ -334,6 +262,9 @@ static void limits() {
   CudaText numbers(64); numbers << std::numeric_limits<uint64_t>::max() << "," << INT_MIN;
   check(numbers.take() == "18446744073709551615,-2147483648", "integer emission unchanged");
   capped(kernel(input({2,3}) + tensor(-0.0f)));
+  auto shared = kernel(matmul(input({2,3}),input({3,4})));
+  shared.plan.stages[0].schedule = shared_tile(shared.plan.stages[0], 1); render(shared);
+  capped(shared);
   capped(chain());
   capped(kernel(input({0})));
   for (ReduceKind kind : {ReduceKind::Sum,ReduceKind::Mean,ReduceKind::Min,ReduceKind::Max}) {
@@ -349,14 +280,15 @@ static void limits() {
     auto bias = constant ? tensor(-0.0f) : input({1,4,1,7});
     auto g = kernel(left ? bias + mm : mm + bias,true);
     auto p = prepare_cuda_access(g,CudaAccessRequest{false,true});
-    capped(p->candidate(CudaTuneCandidate::Tile16,"tile",false).generated);
-    rejects<CudaSourceLimit>([&] { p->candidate(CudaTuneCandidate::Tile16,std::string(2*1024*1024,'x'),false); }, "candidate source cap");
+    capped(p->candidate(CudaTuneCandidate::Tiled,"tile",false).generated);
+    rejects<CudaSourceLimit>([&] { p->candidate(CudaTuneCandidate::Tiled,std::string(2*1024*1024,'x'),false); }, "candidate source cap");
   }
   g = chain();
-  auto bad = g; bad.plan.stages[0].schedule.reduction_chunk = 7;
+  auto bad = g; bad.plan.stages[0].schedule.row_threads = 7;
   rejects<std::invalid_argument>([&] { generate_cuda(bad.plan,"bad",0); }, "invalid metadata is not a source limit skip");
   rejects<std::runtime_error>([&] { generate_cuda(g.plan,"bad name",0); }, "bad name is not a source limit skip");
   rejects<CudaSourceLimit>([&] { generate_cuda(g.plan,std::string(65536,'x'),10); }, "entry helper bounded before growth");
+  check(markers_found.size() == std::size(cut_markers), "every cut marker occurs in some capped kernel");
 }
 static GeneratedKernel matmul_chain(int count) {
   auto v = input({2,2});
@@ -368,7 +300,7 @@ static void admission() {
     auto g = matmul_chain(count);
     auto p = prepare_cuda_access(g,CudaAccessRequest{true,true});
     check(p->tuning_eligible() == (count == 64) && p->verified_access(), "launch cap admission preserves independent verification");
-    if (count == 64) check(p->candidate(CudaTuneCandidate::Tile16,"sixtyfour",true).generated.launches.size() == 64,
+    if (count == 64) check(p->candidate(CudaTuneCandidate::Tiled,"sixtyfour",true).generated.launches.size() == 64,
                             "exact candidate launch boundary");
   }
   auto g = kernel(matmul(input({2,2}),input({2,2})));

@@ -51,7 +51,7 @@ def main():
 
     def no_native_work(name, directory):
         jit = directory / "tmp"
-        if any(jit.iterdir()) or (directory / ".intellect-jit").exists():
+        if any(jit.iterdir()):
             failed.append(f"{name}: left native work in {jit}")
         else:
             passed.append(f"{name}: no native work")

@@ -26,7 +26,7 @@ flowchart LR
 `INTELLECT_ENABLE_CUDA` defaults to `AUTO`: CMake enables the runtime when the
 CUDA toolkit, required libraries, and NVIDIA driver runtime are installed. It otherwise configures a
 CPU-only build. Set `OFF` to explicitly build without the CUDA SDK. In that build
-`generate(expression, {genType::CUDA})` still returns CUDA source and launch
+`generate(expression, {Backend::CUDA})` still returns CUDA source and launch
 metadata; generation never compiles or executes code.
 
 Use `-DINTELLECT_ENABLE_CUDA=ON` to require CUDA support rather than detect it.
@@ -89,9 +89,8 @@ NVRTC-only compilation test. CI workflows are manually dispatched.
 
 > **Local research SDK.** The development machine uses an ignored, project-local
 > SDK built from pinned NVIDIA runtime 12.8.90 and NVRTC 12.8.93 wheels, with
-> generated import libraries and a version sentinel. Provenance and hashes are in
-> `.enma/cuda-prereqs/README.md`. It is not a full toolkit install: do not put its
-> path in shared CMake configuration.
+> generated import libraries and a version sentinel. It is not a full toolkit
+> install: do not put its path in shared CMake configuration.
 
 ## Compile once, run repeatedly
 
@@ -105,13 +104,15 @@ auto rows = sum(matmul(a, b) + bias, std::vector<int>{-1});
 CudaJitOptions options;
 options.device = 0;
 // options.reuse_device_buffers defaults to true.
-auto kernel = CudaJitKernel::compile(rows, {genType::CUDA}, options);
+auto kernel = CudaJitKernel::compile(rows, {Backend::CUDA}, options);
 auto result = kernel.run(); // 80, 143
 ```
 
 [examples/basics/cuda.cpp](https://github.com/KrispWaffle/intellect/blob/main/examples/basics/cuda.cpp)
-covers repeated runs, input rebinding, `run_into`, and chaining two kernels
-through device buffers. Run it with `intellect examples/basics/cuda.cpp`.
+chains two kernels through device buffers. Run it with
+`intellect examples/basics/cuda.cpp`.
+[examples/basics/execution.cpp](https://github.com/KrispWaffle/intellect/blob/main/examples/basics/execution.cpp)
+`--cuda` shows repeated runs, input rebinding and `run_into` on CUDA.
 
 **Availability.** `availability(device)` returns a reason when prerequisites are
 missing. A bad device index or program is an error, not a skip. The CLI exits
@@ -214,8 +215,8 @@ int main() {
     options.reuse_scratch = true;
     auto x = tensor({2, 3}, {1, 2, 3, 4, 5, 6});
     auto shape_input = tensor({2, 3}, {0, 0, 0, 0, 0, 0});
-    auto first = CudaJitKernel::compile(x * tensor(2.0f), {genType::CUDA}, options);
-    auto second = CudaJitKernel::compile(sum(shape_input, {1}), {genType::CUDA}, options);
+    auto first = CudaJitKernel::compile(x * tensor(2.0f), {Backend::CUDA}, options);
+    auto second = CudaJitKernel::compile(sum(shape_input, {1}), {Backend::CUDA}, options);
     const auto argument = [](const CudaJitKernel &kernel, const auto &input) {
         for (const auto &b : kernel.generated().bindings)
             if (b.role == BufferRole::Input && b.input == input) return b.argument_index;
@@ -464,6 +465,97 @@ checked; expiring before the swap keeps the fallback. After it, retiring the old
 module is mandatory cleanup outside the budget. `elapsed_ms` stops at the commit
 point. A decision is cached only after retirement and health checks succeed.
 
+### Measurement and selection
+
+The tiled candidate keeps the [blocks](performance.md#blocks-and-shared-tiles)
+a stage of the requested plan has, whatever their size, and uses tile16,
+`shared_tile(stage, 1)`, for every other eligible stage. Eligibility follows
+explicit tile legality, not the automatic thresholds: rank >= 2 operands,
+positive K and a nonempty output of at least 2 rows and 2 columns, small,
+batched and broadcast matmuls included. Vector, zero-K, empty, one-row and
+one-column matmuls stay as requested. A requested plan that already mixes
+both candidates stays an unmeasured fallback.
+
+Both candidates must pass the bitwise checks under
+[tuning guarantees](#tuning-guarantees) before timing. One untimed warmup
+runs scalar, then the tiled candidate. Three timed rounds alternate tiled and
+scalar, scalar and tiled, then tiled and scalar. GPU events cover all selected
+stages as one resident execution, excluding allocation, copies and comparisons.
+The tiled candidate wins only if its median is at least 1% below scalar's; ties and smaller
+gains, and a zero scalar median, select scalar.
+
+`CudaTuneInfo` reports the state, the sample medians and counts, extra
+candidate compiles, validation runs, active elapsed time, the over-budget flag
+and the reason. A failed or incomplete attempt discards its measurements and
+caches nothing. `CudaTimings::nvrtc_ms` and `module_load_ms` describe the
+first ordinary compile and load, and the per-run timings describe only the
+final requested execution. A wall timer around the first call also counts
+tuning, so it can far exceed the sum of those timings.
+
+### Decision cache
+
+The cache is process-local and contains decisions, not graphs, input owners,
+values, source, PTX, modules, contexts or device buffers. It retains at most 64
+decisions within 1 MiB of accounted storage, with LRU eviction. In-flight key
+reservations also count toward the storage bound and are limited to 64. A full
+canonical key is at most 64 KiB. Hashes only choose a bucket; complete byte
+comparison decides identity, including under hash collisions.
+
+Identity includes ordered graph operations and edges, shapes/dtypes, exact
+constant bits, normalized reductions, distinct input identities and multiplicity,
+logical buffers, stage partition/fusion, fixed schedules and complete original
+fallback schedules. It also includes the compute target, device limits and
+UUID, and the exact NVRTC options. The build, NVRTC library and driver cannot
+change while the process runs, so they are not part of it. `reuse_scratch` is part of the key because it changes the measured
+allocation configuration. Verification with tuning enabled does not itself enable
+scratch sharing when that flag is false.
+
+Input values, Tensor/IOp pointers, source text, kernel/entry names and host/device
+addresses are not keys. Budget, `reuse_device_buffers`, replacement ownership and
+context handles are not keys either. A fresh equivalent graph with other values,
+a different kernel name and a new context on the same compatible device can use
+a retained decision. Changing constants embedded in the graph is different from
+changing ARRAY values and does change identity.
+
+Cache lookup occurs at compile time. A hit regenerates and checks the selected
+plan and launches, then performs the ordinary selected-module NVRTC compile/load.
+It avoids extra candidate compiles, validation, warmups and samples. Its
+`measurements` vector is empty because that object did not measure candidates.
+A cache hit is not a compiled-module cache or a free compile.
+
+A miss acquires no lease until the first admitted execution. At most one tuning
+session per device UUID may hold a nonblocking lease, even across different
+context owners. A busy device, duplicate in-flight key or newly published decision
+causes that already-Pending object to use fallback without waiting or retrying.
+A future compile can hit the new decision. Failed, incomplete, mismatching or
+over-budget comparisons never publish. Retention is bounded, so even a measured
+result does not promise a later hit.
+
+### Bounds
+
+| Resource | Maximum |
+|---|---:|
+| Measured candidates | 2 |
+| Extra candidate NVRTC compiles | 2 |
+| Live modules, including fallback | 3 |
+| Warmups plus timed runs | 1 + 3 per candidate, 8 total |
+| Validation executions | 4 |
+| Total trial executions, excluding final requested call | 12 |
+| Launches per candidate | 64 |
+| Candidate source, bounded while emitting | 2 MiB |
+| Canonical semantic key | 64 KiB |
+| Tune-only device workspace, including guards/private inputs/outputs/scratch | 64 MiB |
+| Tune-only host staging | 64 MiB |
+| Cache decisions / accounted storage | 64 / 1 MiB |
+| Cooperative active-work budget | 0 through 5000 ms, default 250 ms |
+
+Ordinary compilation and execution can still handle a valid kernel that exceeds
+optional admission bounds. A valid manual source modification or missing plan
+remains on the supported ordinary path; it does not authorize candidate tuning.
+Malformed metadata remains an error. No trial workspace is retained after an
+attempt. Successful selection replaces executable metadata and scratch planning
+together.
+
 ### Example
 
 This standalone program tunes one irregular matmul plus bias and checks it against
@@ -495,7 +587,7 @@ int main() {
     auto a = std::make_shared<Tensor>(std::vector<int>{m, k}, av);
     auto b = std::make_shared<Tensor>(std::vector<int>{k, n}, bv);
     auto offset = std::make_shared<Tensor>(std::vector<int>{n}, bias);
-    GenerateOptions generation{genType::CUDA};
+    GenerateOptions generation{Backend::CUDA};
     generation.schedule = ScheduleMode::Default;
     CudaJitOptions options;
     options.tune.enabled = true;
@@ -570,9 +662,6 @@ benchmark or latency guarantee.
   propagate and poison every owner of the context. Trials do not invalidate a
   ready resident output.
 
-See the [performance guide](performance.md#bounded-opt-in-tuning) for cache
-identity, measurement order and resource bounds.
-
 ## Stages and numerical behavior
 
 ### Launches and bindings
@@ -603,7 +692,7 @@ need a launch plan.
 | Mode | CUDA stages | Same bits as `Baseline` |
 |---|---|---|
 | `Baseline` | All scalar: one output per thread, with reduction and matmul inner loops in row-major order. A reduction evaluates an eligible elementwise input in its loop ([reduction prologues](performance.md#reduction-prologues)). A scatter, including a gather's table gradient, with rows of 8 or more elements (or narrower rows with enough ids) runs warps over table row chunks ([CUDA scatters](performance.md#cuda-scatters)), with the same bits. | — |
-| `Default` (default) | Fuses [matmul epilogues](performance.md#matmul-epilogues) such as `relu(matmul + bias)` into the matmul's stage, fuses same-shape elementwise chains after reductions ([reduction epilogues](performance.md#reduction-epilogues)), and runs per-row reductions over the last axis together with their consumers in one block per row ([row groups](performance.md#cuda-row-groups)). Each stage then takes the CUDA transformations of [the default recipe](performance.md#the-default-recipe): a strict shared-memory [tile](performance.md#strict-tiled-matmul) for a matmul of 2^24 or more products and for an ordinary 2D matmul of at least 32 output rows and columns that reads a transposed operand in place, an [output block](performance.md#cuda-output-blocks) of several outputs per thread for a large sum of products over other axes than the trailing ones, such as a convolution, a [tree](#tree-reductions) for most reductions of 32 or more terms, and 32-thread blocks for a sum or mean of few outputs that keeps the scalar path ([launch selection](performance.md#cuda-reduction-launch-selection)). | Except sums and means: a tree and a row group add their terms in another order. Min, max, matmuls, elementwise operations, random draws, gathers and scatters keep `Baseline`'s bits, and repeated calls agree bit for bit. |
+| `Default` (default) | Fuses [matmul epilogues](performance.md#matmul-epilogues) such as `relu(matmul + bias)` into the matmul's stage, fuses same-shape elementwise chains after reductions ([reduction epilogues](performance.md#reduction-epilogues)), and runs per-row reductions over the last axis together with their consumers in one block per row ([row groups](performance.md#cuda-row-groups)). Each stage then takes the CUDA transformations of [the default recipe](performance.md#the-default-recipe): a strict shared-memory [tile](performance.md#strict-tiled-matmul) for a matmul its size rules pick, the [reduction tile](#explicit-reduction-plans), a [tree](#tree-reductions) or 32-thread blocks for a reduction by [launch selection](performance.md#cuda-reduction-launch-selection), and an [output block](performance.md#cuda-output-blocks) of several outputs per thread for a large sum of products over other axes than the trailing ones, such as a convolution. | Except sums and means: a tree and a row group add their terms in another order. Min, max, matmuls, elementwise operations, random draws, gathers and scatters keep `Baseline`'s bits, and repeated calls agree bit for bit. |
 
 Reduction epilogues run row operations such as `sqrt(mean + eps)` and `log(sum)`
 once per row before broadcasting. A row group (`ScheduleKind::CudaTreeRow`)
@@ -614,21 +703,18 @@ for bit and its sums and means round differently. Tiles accumulate each output
 in ascending K, so they match scalar results bit for
 bit. Explicit tile plans also accept batched and broadcast matmuls with rank
 >= 2 operands, positive K and a nonempty output of at least 2 rows and 2
-columns; `Default` selects them for matmuls of at least 2^24 products with
-16 or more output rows and columns
-([the tile size threshold](performance.md#the-tile-size-threshold)). A tile reads a transposed or reshaped
+columns; `Default` selects them by the
+[recipe's matmul rules](performance.md#the-default-recipe). A tile reads a transposed or reshaped
 operand in place from its source buffer, which the stage's `read_buffers`
 name; a tile of a transposed right operand keeps the thread's column
 innermost in shared memory so that neighboring threads read neighboring
 elements.
 
-A `Default` sum or mean that is not a tree, because it has fewer than 32 terms
-or runs over other than trailing axes with more than 1,024 outputs, keeps the
-scalar code and order. With at most 4,096 outputs, an output count that 32
-divides and a materialized input it runs in 32-thread blocks, the
-transformation `Local(0, 32)`; otherwise in 256-thread blocks. The rule and
-its measurements are under
-[launch selection](performance.md#cuda-reduction-launch-selection).
+A `Default` sum or mean that is neither a tree nor in the reduction tile
+keeps the scalar code and order, in 32-thread blocks, the transformation
+`Local(0, 32)`, or in 256-thread blocks.
+[Launch selection](performance.md#cuda-reduction-launch-selection) has the
+rule and its measurements.
 
 Under `Default`, while no partial sum overflows, the sum of a tree or a row
 group differs from `Baseline`'s sequential sum by at most `2 n u sum|x|` for n
@@ -707,8 +793,7 @@ terms the same way, which `reduction_tile(stage)` writes
 transformation rounds an axis up to whole blocks, lanes or tiles: a tile of
 an output it does not divide launches a block per tile of the padded output,
 whose threads past the output store nothing and read row or column 0 of
-their operands instead of memory past them. [Performance](performance.md#padded-axes) has the model and
-the measurements against handwritten kernels of the same tiles. The runtime
+their operands instead of memory past them. [Performance](performance.md#padded-axes) has the model. The runtime
 requires the plan and checks the launch against the stage's nest.
 
 ## Tree reductions
@@ -757,20 +842,11 @@ NaN and it is better or ties at a later index; NaN against NaN keeps the earlier
 index. This reproduces the sequential result exactly, including NaN propagation
 and signed-zero ties.
 
-`Default` selects a tree by the first CUDA reduction rule of
-[the default recipe](performance.md#the-default-recipe), for sums, means,
-minima and maxima alike, so its sums and means reassociate:
-
-| Condition | Schedule |
-|---|---|
-| fewer than 32 terms | scalar |
-| not a suffix layout and more than 1024 outputs | scalar; per-output threads already load coalesced |
-| otherwise | tree; lanes double from 32 while that keeps at most 64K threads and at least 8 terms per lane |
-| not a suffix layout and 256 or more outputs | the tree keeps 32 lanes, whose 8 outputs to a block read neighboring addresses |
-| 1024 lanes reached | blocks double up to 32 under the same rule |
-
-A sum or mean the first two rows leave scalar may run in
-[32-thread blocks](performance.md#cuda-reduction-launch-selection).
+`Default` selects a tree for sums, means, minima and maxima alike by the
+CUDA reduction rules of [the default recipe](performance.md#the-default-recipe),
+so its sums and means reassociate.
+[Launch selection](performance.md#cuda-reduction-launch-selection) has the
+rule, the lanes and blocks it picks, and their measurements.
 
 The runtime requires the plan and checks its geometry: with P outputs per
 block, `ceil(output_numel / P) * B` blocks of `P * lanes` threads, with no
@@ -778,97 +854,13 @@ dynamic shared memory.
 
 ## Timings and finite benchmark
 
-Build `example_cuda_bench` and run `examples/cuda_bench` from the build directory.
-It runs 40 workloads (elementwise, broadcast, reduction, composed and matmul,
-including strict 256³ to 1024³, batched and broadcast matmuls, and 7 reduction
-cases), each with three warmups and fifteen samples, then exits. No native JIT is
-needed.
-
-| Option | Values |
-|---|---|
-| `--mode` | `allocate` (`reuse_device_buffers=false`), `reuse` (API default), or `both` (default) |
-| `--schedule` | `baseline` (default); `all` = `baseline,default,tile16`; `reductions` = `default,scalar-reduction`; or a comma-separated list |
-
-These benchmark policies do not change automatic scheduling. Multiple schedules
-run in rotating paired order. Independent host references are computed first, and
-every result is checked outside the timed call: bit for bit, or within the
-rounding bound of the reordered sum for a variant whose plan reorders one.
-
-CSV columns are in milliseconds:
-
-| Column | Measures |
-|---|---|
-| NVRTC, module load | One compile cost each. |
-| Allocation | Median; excludes cleanup. Reused allocations are paid before sampling. |
-| Upload | Median; comparing inputs with their last upload, then synchronous pageable-host copies of the changed ones. Warmed reuse samples copy nothing. |
-| Download | Median; synchronous pageable-host copy. |
-| Execution | GPU events around stage launches only. |
-| Wall | Median whole `run_into`, including validation, synchronization and cleanup; need not equal the sum of the components. |
-
-Components other than execution use monotonic host timers. Do not compare GPU
-event time alone to CPU end-to-end time.
-
-Run GPU benchmarks serially with no other GPU work, and record GPU, driver,
-toolkit, build configuration and sample counts.
-`examples/benchmarks/capture_cuda_bench.py` records these and refuses stale builds. The
-benchmark compares this library's modes and schedules, not peak throughput. The
-[performance guide](performance.md#representative-cuda-benchmark) covers
-schedules, artifacts, captures and results.
-
-`example_cuda_residency_bench` separately compares host and device calls with
-identical plans, values and a shared context. Its resident call time excludes
-separately reported upload setup and correctness transfers. See the
-[resident benchmark](performance.md#resident-cuda-benchmark) and
-[measured comparisons](performance.md#measured-resident-and-scratch-comparisons).
-Its standalone capture does not use the manifest validator, and its zero resident
-transfer timings do not prove copies are absent; runtime tests count actual driver
-transfers.
-
-## Earlier allocation measurement
-
-This predates stage schedules: an earlier four-case benchmark using the scalar
-schedule, where "baseline" is today's `--mode allocate`. The current benchmark
-runs a larger suite and no longer reproduces these rows.
-
-Measured 2026-10-17 22:28:19 UTC on an RTX 3060 Ti (8 GiB, compute 8.6), driver
-617.42, NVRTC 12.8.93, MSVC 19.51 Release, three warmups and fifteen calls per
-case and mode, with all bitwise checks passing. The run held the `intellect-build`
-mutex to exclude other GPU work and reused the existing driver cache. Hashes are
-in `.enma/cuda-examples/benchmark-final.json`; the CSV is
-`.enma/cuda-examples/benchmark-isolated.csv`.
-
-Medians in milliseconds:
-
-| Case | Mode | Allocation | Upload | GPU execution | Download | Whole call |
-|---|---|---:|---:|---:|---:|---:|
-| elementwise-256 | baseline | 0.034900 | 0.157900 | 0.009216 | 0.017800 | 0.313400 |
-| elementwise-256 | reuse | 0.000000 | 0.017300 | 0.008192 | 0.008800 | 0.047000 |
-| elementwise-1048576 | baseline | 0.122800 | 1.338100 | 0.034816 | 0.499200 | 2.442400 |
-| elementwise-1048576 | reuse | 0.000100 | 1.150400 | 0.034816 | 0.553700 | 1.869000 |
-| row-sum-1024x1024 | baseline | 0.058400 | 0.539100 | 0.163488 | 0.011300 | 0.955100 |
-| row-sum-1024x1024 | reuse | 0.000000 | 0.412200 | 0.162816 | 0.011500 | 0.601800 |
-| matmul-128x128x128 | baseline | 0.051700 | 0.192100 | 0.022208 | 0.025800 | 0.412000 |
-| matmul-128x128x128 | reuse | 0.000000 | 0.033500 | 0.015104 | 0.017600 | 0.074100 |
-
-Baseline/reuse whole-call ratios were 6.67, 1.31, 1.59 and 5.56: single-machine
-observations, not general speedups. Baseline always ran first, so run order does
-not isolate every clock or cache effect.
-
-Single compile costs:
-
-| Case | NVRTC baseline/reuse | Module load baseline/reuse |
-|---|---:|---:|
-| elementwise-256 | 23.341200 / 16.423000 | 0.424800 / 0.348300 |
-| elementwise-1048576 | 16.667700 / 17.150400 | 0.442600 / 0.425900 |
-| row-sum-1024x1024 | 26.961900 / 28.778500 | 0.400200 / 0.511500 |
-| matmul-128x128x128 | 29.275400 / 29.125000 | 0.443100 / 0.390500 |
-
-Compile happens before reuse can matter, so these pairs show no reuse benefit.
-
-Transfers dominate the large pointwise case. Host launch, copy and allocation
-overhead dominate small pointwise and matmul calls. The row reduction has a larger
-sequential GPU share but still spends more time in transfers and host overhead.
-These results motivated reuse as the default; they do not justify changing
-reduction order or enabling FMA or relaxed math.
+[`example_cuda_bench`](benchmarks.md#cuda-schedules-and-buffer-reuse) times
+this guide's modes and schedules, with NVRTC, module load, allocation, upload,
+GPU-event execution, download and whole-call times in separate columns.
+[`example_cuda_residency_bench`](benchmarks.md#resident-cuda-benchmark)
+compares host and device calls with identical plans, values and a shared
+context. Its zero resident transfer timings do not prove copies are absent;
+runtime tests count actual driver transfers. Run GPU benchmarks serially with
+no other GPU work.
 
 [Documentation home](index.md)

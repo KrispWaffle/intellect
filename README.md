@@ -6,8 +6,8 @@ activations, softmax and logsumexp, 2D convolution and pooling, reshapes,
 transposes, slices, padding, concatenation, gathers (embedding lookups),
 scatters and random numbers drawn inside the kernel, with reverse-mode
 gradients, modules, optimizers and PyTorch-compatible checkpoints for training.
-Run expressions as native code or optional CUDA, or generate C, LLVM IR, x86-64
-assembly, or CUDA source.
+Run expressions as native code, on optional CUDA or WebGPU, or generate C, LLVM
+IR, x86-64 assembly, CUDA, or WGSL source.
 
 Inputs are contiguous float32 arrays with shapes fixed when you build the expression.
 Dynamic shapes, arbitrary strides, and multi-output kernels are not supported.
@@ -55,16 +55,15 @@ your `CMakeLists.txt`:
 cmake_minimum_required(VERSION 3.21)
 project(my_app LANGUAGES CXX)
 
-set(BUILD_TESTING OFF CACHE BOOL "Build tests")
-set(INTELLECT_BUILD_EXAMPLES OFF CACHE BOOL "Build intellect examples")
 add_subdirectory(external/intellect)
 
 add_executable(my_app main.cpp)
 target_link_libraries(my_app PRIVATE intellect::intellect)
 ```
 
-Linking `intellect::intellect` sets the include path and enables C++20. The options
-above disable tests and examples. `BUILD_TESTING` applies to the whole project.
+Linking `intellect::intellect` sets the include path and enables C++20. As a
+subproject, intellect builds no CLI, tests or examples unless you turn on
+`INTELLECT_BUILD_CLI` or `INTELLECT_BUILD_EXAMPLES`.
 
 ## Run your first kernel
 
@@ -339,7 +338,7 @@ a profiler timeline of compiles and runs:
 VIZ=1 intellect examples/training/spiral.cpp
 # viz: serving 54 kernels and 6018 events at http://127.0.0.1:8000/ (Ctrl+C to stop)
 
-intellect examples/basics/program_kernel.cpp --viz
+intellect examples/basics/simple.cpp --viz
 ```
 
 Click **Download** to save the viewer and trace for later, or press Ctrl+C to
@@ -363,7 +362,7 @@ topic:
   standalone C program.
 - `examples/training/`: models trained with gradients and `nn`, from linear
   regression to MNIST and a small transformer.
-- `examples/webgpu/`: GPT-2 and Stable Diffusion, natively or exported to the
+- `examples/webgpu/`: GPT-2, SmolLM2 and Stable Diffusion, natively or exported to the
   browser; see [WebGPU](docs/webgpu.md).
 - `examples/benchmarks/`: benchmark workers and their Python drivers.
 
@@ -372,12 +371,12 @@ intellect list devices
 intellect run matmul
 intellect examples/basics/basic.cpp
 intellect examples/basics/user_kernel.cpp
-intellect emit examples/basics/program_kernel.cpp
-intellect bench --samples 30 examples/basics/program_kernel.cpp
-intellect inspect examples/basics/program_kernel.cpp
-intellect emit --kernel 1 examples/basics/program_kernel.cpp
-intellect profile examples/basics/program_kernel.cpp
-intellect profile examples/basics/program_kernel.cpp --viz
+intellect emit examples/basics/simple.cpp
+intellect bench --samples 30 examples/basics/simple.cpp
+intellect inspect examples/basics/simple.cpp
+intellect emit --kernel 1 examples/basics/simple.cpp
+intellect profile examples/basics/simple.cpp
+intellect profile examples/basics/simple.cpp --viz
 intellect doctor
 intellect --emit cuda emit examples/basics/user_kernel.cpp
 ```
@@ -428,6 +427,6 @@ Tests need Python 3.9+ and GCC or clang. Clang 15+ enables LLVM execution tests.
 - [Visualizing compilation](docs/viz.md): the `VIZ=1` viewer and profiler.
 - [CUDA execution](docs/cuda.md): optional runtime, stage launches and buffer reuse.
 - [WebGPU execution](docs/webgpu.md): Dawn setup, WGSL generation, browser export and numerical differences.
-- [Benchmarks](docs/benchmarks.md): optional CPU/CUDA PyTorch comparisons, JIT and ahead-of-time measurements.
+- [Benchmarks](docs/benchmarks.md): optional CPU/CUDA PyTorch comparisons, JIT and ahead-of-time measurements, and finite CPU and CUDA latency benchmarks.
 - [Performance schedules](docs/performance.md): stage plans, tiled CUDA matmul,
-  epilogue fusion, explicit CPU/reduction schedules and finite latency benchmarks.
+  epilogue fusion and explicit CPU/reduction schedules.

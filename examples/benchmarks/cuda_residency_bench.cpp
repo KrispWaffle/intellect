@@ -1,5 +1,6 @@
 #include "intellect.hpp"
 #include "backends/cuda/render.hpp"
+#include "backends/cuda/runtime_test.hpp"
 #include "support/numeric_cases.hpp"
 #include <algorithm>
 #include <bit>
@@ -197,7 +198,7 @@ Stage stage(const NumericCase &c, const std::string &policy, const std::string &
   for (const auto &h : c.inputs)
     s.inputs.push_back(std::make_shared<Tensor>(h.shape, h.values));
   auto graph = c.build(s.inputs);
-  GenerateOptions generate_options{genType::CUDA};
+  GenerateOptions generate_options{Backend::CUDA};
   generate_options.kernel_name = name;
   generate_options.schedule = policy == "baseline" ? ScheduleMode::Baseline : ScheduleMode::Default;
   start = Clock::now();
@@ -438,6 +439,10 @@ void measure(const Workload &work, const std::string &policy, const std::vector<
           timing_csv(raw, s);
           raw << '\n';
         }
+      {
+        cuda_detail::test::PoisonedDeviceMemory poison;
+        checked_call(false);
+      }
       for (bool resident : {false, true}) {
         std::ostringstream row;
         row << std::fixed << std::setprecision(9) << work.numeric.name << ',' << policy << ','
@@ -581,7 +586,7 @@ int main(int argc, char **argv) {
           for (const auto &l : p.generated.launches)
             plan << l.entry_name << " grid=" << l.grid_x << " block=" << l.block_x
                  << " shared=" << l.shared_bytes << " schedule=" << schedule_text(l.schedule)
-                 << " reduction_chunk=" << l.schedule.reduction_chunk << '\n';
+                 << " row_threads=" << l.schedule.row_threads << '\n';
           for (const auto &life : lifetimes(p.generated))
             lives_file << work.numeric.name << ',' << policy << ',' << i << ',' << life.argument
                        << ',' << life.bytes << ',' << life.producer << ',' << life.last_read << '\n';
