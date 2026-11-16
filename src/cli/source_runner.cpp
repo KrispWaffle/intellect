@@ -33,8 +33,6 @@ constexpr const char *capture_variables[]{"INTELLECT_CAPTURE_MODE", "INTELLECT_C
                                           "INTELLECT_CAPTURE_KERNEL", "INTELLECT_CAPTURE_FORMAT",
                                           "INTELLECT_CAPTURE_TRACE"};
 
-struct Interrupted {};
-
 std::string read_file(const fs::path &path) {
   std::ifstream in(path, std::ios::binary);
   if (!in) throw std::runtime_error("cannot read " + path.string());
@@ -216,7 +214,7 @@ void add_msvc_environment(const Manifest &m, Environment &env, const fs::path &s
                            process::Output::File, log, &env};
   request.cmd_tail = true;
   const auto result = cli_process::run(request);
-  if (result.interrupted) throw Interrupted{};
+  if (result.signal) throw cli_process::Interrupted{result.signal};
   if (result.status) throw std::runtime_error("cannot prepare the MSVC environment with " + m.vcvarsall);
   std::istringstream lines(utf16_file(log));
   for (std::string line; std::getline(lines, line);) {
@@ -233,7 +231,7 @@ void check_identity(const Manifest &m, const fs::path &cxx, const Environment &e
   const auto log = scratch / "identity.txt";
   const auto result = cli_process::run(
       {{cxx.string(), m.compiler_id == "MSVC" ? "/Bv" : "--version"}, process::Output::File, log, &env});
-  if (result.interrupted) throw Interrupted{};
+  if (result.signal) throw cli_process::Interrupted{result.signal};
   const auto identity = read_file(log);
   // CMake versions can carry a fourth component, such as AppleClang's build
   // number, that the compiler does not print.
@@ -505,7 +503,7 @@ struct Toolchain {
     if (verbose) std::cerr << "intellect: " << step << ' ' << process::quote_command(args) << std::endl;
     const auto log = scratch / (step + ".log");
     const auto result = cli_process::run({args, process::Output::File, log, &env});
-    if (result.interrupted) throw Interrupted{};
+    if (result.signal) throw cli_process::Interrupted{result.signal};
     if (result.status) {
       std::cerr << read_file(log);
       throw std::runtime_error("compiler failed with exit " + std::to_string(result.status));
@@ -855,13 +853,8 @@ int run(const Settings &settings, std::string_view command, const fs::path &file
   }
   const auto manifest = load_manifest(config_path(settings));
   const auto env = execution_environment(manifest);
-  Built built;
-  try {
-    built = build(source, manifest, cache_path(settings), env, settings.verbose);
-  } catch (const Interrupted &) {
-    std::cerr << "intellect: interrupted" << std::endl;
-    return 130;
-  }
+  cli_process::SignalScope signals;
+  const auto built = build(source, manifest, cache_path(settings), env, settings.verbose);
   if (built.kind == "program") {
     if (command != "run") return capture_program(built.executable, command, program_options, tail, env);
     if (!program_options.empty())
@@ -880,13 +873,8 @@ int export_program(const Settings &settings, const fs::path &file, const fs::pat
   const auto source = fs::canonical(file);
   const auto manifest = load_manifest(config_path(settings));
   auto env = execution_environment(manifest);
-  Built built;
-  try {
-    built = build(source, manifest, cache_path(settings), env, settings.verbose);
-  } catch (const Interrupted &) {
-    std::cerr << "intellect: interrupted" << std::endl;
-    return 130;
-  }
+  cli_process::SignalScope signals;
+  const auto built = build(source, manifest, cache_path(settings), env, settings.verbose);
   if (built.kind != "program") throw UsageError("export needs a program with main()");
   const auto destination = fs::absolute(output).lexically_normal();
   if (fs::exists(destination) && !fs::is_directory(destination))

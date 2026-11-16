@@ -1,5 +1,6 @@
 #include "cli/kernel.hpp"
 #include "cli/list.hpp"
+#include "cli/process.hpp"
 #include "runtime/jit_internal.hpp"
 #include "cli/source_capture.hpp"
 #include "cli/source_runner.hpp"
@@ -724,6 +725,9 @@ int main(int argc, char **argv) try {
 } catch (const source_runner::UsageError &error) {
   std::cerr << "intellect: " << error.what() << '\n';
   return 2;
+} catch (const cli_process::Interrupted &interrupted) {
+  std::cerr << "intellect: interrupted\n";
+  return 128 + interrupted.signal;
 } catch (const std::exception &error) {
   std::cerr << "intellect: error: " << error.what() << '\n';
   return 1;

@@ -5,15 +5,30 @@
 #include <filesystem>
 
 namespace cli_process {
-struct Result {
-  int status = 0;
-  bool interrupted = false; // Ctrl+C, SIGTERM or SIGHUP arrived while waiting
+// A signal arrived inside a SignalScope. main reports it and exits with
+// 128 + signal, as a shell reports a process the signal ended.
+struct Interrupted {
+  int signal;
 };
 
-// Runs a child and waits for it. While it waits, Ctrl+C reaches the child as
-// it would from a shell, and SIGTERM and SIGHUP are passed on to it; on
-// Windows, Ctrl+C ends an Output::File child's job at once, so a batch file
-// does not ask whether to stop.
+// While one exists, SIGINT, SIGQUIT, SIGTERM and SIGHUP (Ctrl+C and
+// Ctrl+Break on Windows) do not end the CLI, so it can remove its work. They
+// reach the child that run() waits for as they would from a shell. After one
+// arrives, run() throws Interrupted instead of starting a child. Scopes nest.
+class SignalScope {
+public:
+  SignalScope();
+  ~SignalScope();
+  SignalScope(const SignalScope &) = delete;
+  SignalScope &operator=(const SignalScope &) = delete;
+};
+
+struct Result {
+  int status = 0;
+  int signal = 0; // one that arrived before the child ended
+};
+
+// Runs a child inside a SignalScope and waits for it.
 Result run(const process::Request &);
 
 std::filesystem::path current_executable();

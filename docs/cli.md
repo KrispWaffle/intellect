@@ -416,8 +416,9 @@ then hashes them again after compiling. If any changed in between, the build
 fails with an error to rerun it rather than caching a mixed result. Published
 executables are immutable, so concurrent invocations never overwrite a running
 program. Ctrl+C during compilation stops the compiler, removes its work, and
-exits with status 130. A build cut short some other way leaves a `compile-*`
-directory that a later build removes once it is an hour old.
+exits with status 130; SIGTERM and SIGHUP do the same and exit with 143 and
+129. A build cut short some other way leaves a `compile-*` directory that a
+later build removes once it is an hour old.
 
 Each new build of a file replaces the earlier builds of that file made with the
 same manifest. Once the cache exceeds `INTELLECT_CACHE_MAX_MB` (default 2048;

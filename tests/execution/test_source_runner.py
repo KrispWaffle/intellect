@@ -380,6 +380,56 @@ int main(int argc, char **argv) {
             worker.kill()
             worker.communicate()
 
+        if os.name != "nt":
+            # A signal between compiler steps, here while the CLI hashes a
+            # header that is a FIFO, stops the build as one during a step does.
+            fifo = root / "fifo.hpp"
+            between = root / "between.cpp"
+            for number in (signal.SIGINT, signal.SIGTERM):
+                os.mkfifo(fifo)
+                between.write_text(f'#include "fifo.hpp"\nint main() {{ return 0; }} // {number}\n')
+                worker = subprocess.Popen([*prefix, str(between)], cwd=root, env=environment,
+                                          stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
+                                          start_new_session=True)
+
+                def writer(alone):
+                    """Opens the FIFO once it has a reader and, if alone, the CLI has no child."""
+                    deadline = time.monotonic() + 120
+                    while True:
+                        assert worker.poll() is None and time.monotonic() < deadline, worker.communicate()
+                        if not alone or subprocess.run(["pgrep", "-P", str(worker.pid)],
+                                                       capture_output=True).returncode == 1:
+                            try:
+                                return os.open(fifo, os.O_WRONLY | os.O_NONBLOCK)
+                            except OSError:
+                                pass
+                        time.sleep(0.02)
+                os.close(writer(alone=False))  # the compiler's scan reads an empty header
+                held = writer(alone=True)
+                worker.send_signal(number)
+                os.close(held)
+                stdout, stderr = worker.communicate(timeout=60)
+                fifo.unlink()
+                assert worker.returncode == 128 + number and "interrupted" in stderr, (number, worker.returncode, stdout, stderr)
+                assert not list(cache.glob("compile-*")), "a build stopped between steps leaves no scratch directory"
+
+            stalled = root / "stalled compiler.sh"
+            stalled.write_text('#!/bin/sh\ntouch "$0.waiting"\nexec sleep 600\n')
+            stalled.chmod(0o755)
+            stalled_waiting = Path(f"{stalled}.waiting")
+            worker = subprocess.Popen([args.cli, "doctor", "--config", str(config_with("stalled.toml", stalled)),
+                                       "--cache-dir", str(cache)], cwd=root, stdout=subprocess.PIPE,
+                                      stderr=subprocess.PIPE, text=True, start_new_session=True,
+                                      env={**environment, "CUDA_VISIBLE_DEVICES": "-1",
+                                           "INTELLECT_DAWN": str(root / "no-dawn")})
+            deadline = time.monotonic() + 120
+            while not stalled_waiting.exists():
+                assert worker.poll() is None and time.monotonic() < deadline, worker.communicate()
+                time.sleep(0.05)
+            os.killpg(worker.pid, signal.SIGINT)
+            stdout, stderr = worker.communicate(timeout=60)
+            assert worker.returncode == 130 and "intellect: interrupted" in stderr, (worker.returncode, stdout, stderr)
+
         worker = start_gated(interrupted_source)
         if os.name == "nt":
             worker.kill()
