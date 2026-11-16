@@ -69,8 +69,7 @@ std::optional<StageSchedule> parse(const std::string &line) {
     return std::nullopt;
   fields >> transforms;
   bool known = false;
-  for (auto k : {ScheduleKind::Scalar, ScheduleKind::CudaTreeRow, ScheduleKind::CpuScatter,
-                 ScheduleKind::CudaScatter})
+  for (auto k : schedule_kinds)
     if (schedule_name(k) == kind) {
       schedule.kind = k;
       known = true;

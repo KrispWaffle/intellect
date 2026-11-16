@@ -104,8 +104,9 @@ only and reject a WebGPU device.
 Compiling creates one compute pipeline per stage, each from a module that
 holds only that stage, and allocates every buffer once. Scratch buffers whose
 lifetimes do not overlap share storage: each buffer takes the smallest free
-slot that already fits it. Stable Diffusion's denoising step needs 3.5 GB of
-scratch this way, beside 3.4 GB of weights. The device requests the adapter's
+slot that already fits it. Stable Diffusion's denoising step needs 0.38 GB of
+scratch this way, beside 3.4 GB of weights; it needed 3.5 GB before
+[fused attention](#attention). The device requests the adapter's
 largest limits, because some kernels bind more than WebGPU's 128 MiB default:
 GPT-2's 154 MB token embedding table, for example.
 
@@ -130,8 +131,9 @@ the buffers it reads, in argument order, then the one it writes.
 it calls.
 
 Most stages use 256 invocations per workgroup, one per output.
-`ScheduleMode::Default` gives two kinds of stage another shape, by the WebGPU
-rules of [the default recipe](performance.md#the-default-recipe):
+`ScheduleMode::Default` gives three kinds of stage another shape. The first
+two follow the WebGPU rules of
+[the default recipe](performance.md#the-default-recipe):
 
 - A matmul, or a sum or mean of a product over axes other than the trailing
   ones, as `nn::conv2d` is, takes an [output block](#output-blocks): each
@@ -143,6 +145,9 @@ rules of [the default recipe](performance.md#the-default-recipe):
   `{Group, 1, n}`. The invocations read neighboring terms and add their
   partial results in a tree, so a sum rounds differently from the sequential
   loop.
+- An attention, `matmul(nn::softmax(scores), v)`, runs as
+  [one stage that stores no scores](#attention): an invocation per query row
+  and a workgroup of 64 rows.
 
 `ScheduleMode::Baseline` keeps every stage at one invocation per output.
 
@@ -241,6 +246,80 @@ auto kernel = WebGpuKernel::compile(std::move(k));
 
 A blocked launch dispatches enough workgroups for one invocation per group of
 lanes, `outputs / lanes` of them.
+
+### Attention
+
+Stored, an attention writes a tensor of its scores' size three times, as
+the scaled scores, their exponentials and the probabilities: at 64x64,
+Stable Diffusion's self-attention writes [2, 8, 4096, 4096] floats, 1 GiB,
+each time. `ScheduleMode::Default` instead runs
+`matmul(nn::softmax(matmul(q, k) * scale), v)` as one stage, which a plan
+prints as `schedule=wgsl_attention`. Each invocation computes one query row.
+It keeps the row of `q` and its output row in registers, and its workgroup of
+64 rows of one head copies the keys and values to workgroup memory a tile at a
+time. For each tile, the invocation scores the tile's keys, raises its running
+maximum to theirs, multiplies its sum and output by `exp(old maximum - new
+maximum)`, and adds each key's `exp(score - maximum)` and its weighted value.
+It divides by the sum at the end. This is an online softmax.
+
+The planner fuses an attention when all of these hold:
+
+- The scores are `matmul(q, k)`, or that product times a scalar constant, and
+  the softmax is `nn::softmax` over their last axis.
+- Nothing outside the attention reads the scores, the softmax or its parts.
+  An attention that also returns its weights keeps them stored.
+- `q`, `k` and `v` are inputs, stored values, or reshapes and permutes of
+  them, which the stage reads in place. A `q` or `k` computed by an
+  elementwise operation is stored first.
+- The key head and the value head are 1 to 80 wide, there are at least 64
+  queries, and the scores would hold at most `INT_MAX` elements. Heads of
+  160 ran slower fused than stored.
+
+A mask added to the scores keeps them stored, as do `nn::log_softmax`,
+`ScheduleMode::Baseline` and every other backend. So GPT-2's, SmolLM2's and
+CLIP's causal attention, the VAE's single head of 512 and Stable Diffusion's
+attention at 16x16 and 8x8, with heads of 160, store their scores.
+
+A tile holds the largest power of two of keys, up to 64 and up to the key
+count rounded up to a power of two, whose keys and values fit the 16 KiB of
+workgroup storage that WebGPU guarantees: 32 keys at a head of 40 and 16 at
+80. The stage unrolls the work of a tile and a head into flat
+statements. It dispatches one workgroup per 64 queries of each head.
+
+The stage reorders the sums of the scores' dot products, of the softmax and
+of the output, and rescales the last two whenever the maximum grows, so its
+results round differently from `Baseline`'s, which
+[`SumOrder::Strict`](performance.md#graph-optimization-versus-schedules)
+forbids. With special values it mostly gives what the stored plan gives: a
+NaN in a row of `q` makes the row NaN, a row whose scores are all `-inf`
+gives NaN, and `-inf` scores before a finite one weigh 0. Two cases differ.
+The stage divides by the sum only at the end, so values of `v` near the
+float32 maximum can overflow to `inf` where the stored plan stays finite. And
+an infinite value in `v` makes the outputs it weighs infinite even where the
+stored plan's weight for it underflows to 0, which gives NaN there. The
+stage's scalar program, which the linearizer still emits and checks,
+recomputes the row's maximum and sum for each output instead of storing
+them.
+
+On an RTX 5070 with Dawn on Vulkan (Linux, driver 595), Stable Diffusion's
+attention takes, per block and per denoising step, with each stage submitted
+and waited for alone (median of 3 runs, which spread by under 1%):
+
+| Attention | Stored | Fused |
+| --- | ---: | ---: |
+| 64x64 self, 4096 queries and keys, head 40 | 17.38 ms | 3.89 ms |
+| 64x64 cross, 77 keys | 0.64 ms | 0.17 ms |
+| 32x32 self, 1024 queries and keys, head 80 | 1.68 ms | 0.64 ms |
+| 32x32 cross, 77 keys | 0.33 ms | 0.11 ms |
+
+Stored, the 64x64 self-attention is six stages: the scaled scores 2.72 ms,
+their maximum 1.78 ms, the exponentials 3.60 ms, their sum 1.77 ms, the
+division 3.59 ms and the product with `v` 3.93 ms. The step stores 0.38 GB
+of scratch instead of 3.5 GB, and its peak GPU memory fell from 8.5 to
+5.5 GiB. The 16x16 and 8x8 attentions have heads of 160, which the planner
+leaves stored: in one compute pass, an attention-only kernel with 8 heads of
+160 took 0.385 ms stored and 0.495 ms fused at 256 queries and keys, and
+0.120 ms and 0.151 ms at 64.
 
 ## Export for the browser
 
@@ -391,11 +470,12 @@ to the next latent `[1, 4, 64, 64]`), and the VAE decoder (latent to
 GEGLU, nearest 2x upsampling, and attention are composed from intellect's
 operations in the example. Everything runs in float32.
 
-On an RTX 5070 with Vulkan on Linux, a 20-step image takes about 16 s:
+On an RTX 5070 with Vulkan on Linux, a 20-step image takes about 14.5 s:
 compiling the three kernels 3 s (7 s before the driver has cached their
-shaders), each step 0.30 s after a first of 1.1 s, decoding 0.37 s, and the
-rest loading weights. Before [output blocks](#output-blocks) a step took
-1.31 s, decoding 2.0 s, and the image 39 s.
+shaders), each step 0.23 s after a first of 1.2 s, decoding 0.37 s, and the
+rest loading weights. Before [fused attention](#attention) a step took
+0.30 s and the image about 16 s. Before [output blocks](#output-blocks) a
+step took 1.31 s, decoding 2.0 s, and the image 39 s.
 
 To run it in a browser instead, export it and serve the folder:
 
@@ -410,8 +490,9 @@ takes a prompt, step count, guidance scale, and seed, and draws the image on a
 canvas with a download link. A Web Worker runs a port of the CLIP tokenizer and
 the same DDIM loop, so the three kernels and their 2.1 GB of float16 weights
 share one GPU device and one pool of scratch memory (`createScratch()`), so
-the page needs about 6.9 GB of GPU memory. With less free, it reports the
-error instead of drawing. Its noise generator differs from the C++ example's, so
+the page needed about 6.9 GB of GPU memory before
+[fused attention](#attention); its memory has not been measured since. With
+less free, it reports the error instead of drawing. Its noise generator differs from the C++ example's, so
 one seed gives different images in the two. In headless Chrome on an RTX 5070
 the page loaded in about 17 s from a local server and generated a 20-step
 image in about 33 s before output blocks; it has not been timed since.
@@ -451,8 +532,9 @@ reason, and still runs it to check that every output is written.
 ## Limits
 
 - An invocation adds the terms of its outputs sequentially; only a tree
-  reduction splits a sum across invocations. Attention stores its scores:
-  Stable Diffusion's self-attention at 64x64 writes [2, 8, 4096, 4096].
+  reduction splits a sum across invocations. Only an unmasked attention with
+  heads of at most 80 [runs as one stage](#attention); a masked attention
+  stores its scores.
 - An output block needs lane counts that divide its axes, so a matmul or
   convolution whose blocked axes are odd keeps one invocation per output.
 - A stage binds at most 8 storage buffers, the number WebGPU guarantees, so

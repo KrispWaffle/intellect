@@ -515,6 +515,9 @@ IOpPtr Linearizer::emit_expr(IOpPtr root) {
       return;
     } else if (auto row = row_reductions.find(node.get()); row != row_reductions.end()) {
       result = row->second;
+    } else if (inline_matmuls.count(node.get())) {
+      std::vector<IndexContext> here{{node->shape, broadcast_index(node->shape), {}, {}, {}}};
+      result = emit_matmul(node, here).front();
     } else {
       throw std::logic_error("cannot fuse " + op_to_str(node->op) + " id " +
                              std::to_string(node->id));
@@ -709,8 +712,13 @@ std::vector<IOpPtr> Linearizer::emit_reduce(const IOpPtr &node, const std::vecto
 
 std::vector<IOpPtr> Linearizer::emit_matmul(const IOpPtr &node, std::vector<IndexContext> &lanes,
                                             int share, const std::vector<PaddedDigit> &pads) {
-  auto lhs = matmul_operand(buffer_specs, node->src[0]);
-  auto rhs = matmul_operand(buffer_specs, node->src[1]);
+  auto operand = [&](const IOpPtr &x) -> StridedView {
+    if (inline_matmuls.count(node.get()) && !stored(x) && !is_movement(*x))
+      return {x, contiguous_strides(x->shape)};
+    return matmul_operand(buffer_specs, x);
+  };
+  auto lhs = operand(node->src[0]);
+  auto rhs = operand(node->src[1]);
   std::vector<int> sa = node->src[0]->shape, sb = node->src[1]->shape;
   if (sa.size() == 1) {
     sa.insert(sa.begin(), 1);
@@ -780,8 +788,8 @@ std::vector<IOpPtr> Linearizer::emit_matmul(const IOpPtr &node, std::vector<Inde
     const int r = open_nest(k);
     const Index step = digit(r, 1, k);
     for (size_t l = 0; l < lanes.size(); l++) {
-      IOpPtr x = read(lhs.source, lower(add(a.at[l], times(step, a.step))));
-      IOpPtr y = read(rhs.source, lower(add(b.at[l], times(step, b.step))));
+      IOpPtr x = emit_expr_at(lhs.source, add(a.at[l], times(step, a.step)));
+      IOpPtr y = emit_expr_at(rhs.source, add(b.at[l], times(step, b.step)));
       add_product(l, x, y);
     }
     close_nest(r);
@@ -1200,7 +1208,7 @@ void Linearizer::emit_scatter_stage(const StagePlan &plan, const IOpPtr &global)
 }
 
 void Linearizer::emit_stage(const StagePlan &plan, const IOpPtr &global,
-                            const std::optional<RowGroup> &group) {
+                            const std::vector<IOpPtr> &row_first) {
   const auto &node = plan.value;
   int numel = checked_numel(node->shape);
   if (numel == 0)
@@ -1247,13 +1255,11 @@ void Linearizer::emit_stage(const StagePlan &plan, const IOpPtr &global,
     row_reductions.clear();
     std::vector<IOpPtr> results(static_cast<size_t>(lanes));
     in_lane(0, [&] {
-      if (group) {
-        for (const auto &reduce : group->reductions) {
-          enter(reduce->shape, broadcast_index(reduce->shape));
-          IOpPtr result = emit_reduce(reduce, {reduce_base(*reduce)}).front();
-          leave();
-          row_reductions.emplace(reduce.get(), std::move(result));
-        }
+      for (const auto &reduce : row_first) {
+        enter(reduce->shape, broadcast_index(reduce->shape));
+        IOpPtr result = emit_reduce(reduce, {reduce_base(*reduce)}).front();
+        leave();
+        row_reductions.emplace(reduce.get(), std::move(result));
       }
       if (!plan.compute)
         return;
@@ -1534,10 +1540,19 @@ void Linearizer::lower(const KernelPlan &plan, const std::vector<StageCuts> *cut
   }
 
   const auto groups = row_groups(plan);
+  const auto fused = attentions(plan);
   for (size_t i = 0; i < plan.stages.size(); i++) {
     probes.emplace_back();
     stage_cuts = cuts ? &(*cuts)[i] : nullptr;
-    emit_stage(plan.stages[i], stage_global.at(plan.stages[i].value.get()), groups[i]);
+    std::vector<IOpPtr> row_first;
+    inline_matmuls.clear();
+    if (groups[i])
+      row_first = groups[i]->reductions;
+    if (fused[i]) {
+      row_first = {fused[i]->max, fused[i]->sum};
+      inline_matmuls = {fused[i]->product.get(), fused[i]->value.get()};
+    }
+    emit_stage(plan.stages[i], stage_global.at(plan.stages[i].value.get()), row_first);
   }
   stage_cuts = nullptr;
 

@@ -129,6 +129,7 @@ private:
   std::unordered_map<IOp *, IOpPtr> stage_global;
   std::unordered_map<IOp *, IOpPtr> expr_cache;
   std::unordered_map<const IOp *, IOpPtr> row_reductions;
+  std::unordered_set<const IOp *> inline_matmuls;
   std::map<std::vector<int>, Index> index_cache;
   std::vector<std::optional<Index>> coords;
   std::vector<int> dest_shape;
@@ -189,7 +190,7 @@ private:
   IOpPtr read_acc(const IOpPtr &acc);
   void accumulate(Op op, const IOpPtr &acc, const IOpPtr &value);
   void emit_stage(const StagePlan &stage, const IOpPtr &global,
-                  const std::optional<RowGroup> &group);
+                  const std::vector<IOpPtr> &row_first);
   void emit_scatter_stage(const StagePlan &stage, const IOpPtr &global);
   void finish_stage(std::vector<IOpPtr> loops, std::vector<IOpPtr> tail, const IOpPtr &global,
                     int numel, size_t begin);

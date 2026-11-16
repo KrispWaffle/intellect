@@ -65,9 +65,10 @@ modes are:
   It is the reference `Default` is compared with.
 - `Default`, the default: fuses [matmul epilogues](#matmul-epilogues) such as
   `relu(matmul + bias)`, single-consumer elementwise reduction inputs, and
-  same-shape reduction epilogues, and on CUDA runs
+  same-shape reduction epilogues, on CUDA runs
   [row groups](#cuda-row-groups) such as layer normalization and softmax in one
-  launch each. It then gives each stage the transformations of
+  launch each, and on WebGPU runs an [attention](webgpu.md#attention) in one
+  stage that stores no scores. It then gives each stage the transformations of
   [the default recipe](#the-default-recipe): lanes and split sums on C and
   LLVM, tiles, trees, blocks and output blocks on CUDA, output blocks and
   workgroup sums on WebGPU. Assembly stays scalar.
@@ -75,8 +76,10 @@ modes are:
 The two modes differ in results in one way, on every backend but assembly:
 `Default` may add the terms of a sum or mean in another order than the scalar
 loop, so those results may round differently from `Baseline`'s. A CUDA tree, a
-CUDA row group, a C or LLVM split sum and a WebGPU workgroup sum do. No other
-operation changes: min, max, matmuls, elementwise operations, random draws,
+CUDA row group, a C or LLVM split sum and a WebGPU workgroup sum do. A WebGPU
+[fused attention](webgpu.md#attention) also reorders its matmuls' sums and
+rescales its softmax's sum as its running maximum grows. No other operation
+changes: min, max, other matmuls, elementwise operations, random draws,
 gathers and scatters compute the bits `Baseline` computes from the same
 operands. Each reordered sum has one fixed order, so repeated calls agree bit
 for bit. `Baseline` is the only mode that keeps the scalar loop's bits
@@ -313,7 +316,7 @@ of a sum or mean, which are `{Local, 0, 32}` on a reduction's nest: the scalar r
 neighboring outputs to a block instead of 256
 ([launch selection](#cuda-reduction-launch-selection)).
 
-Three things are not transformations. Two are the other kinds of
+Four things are not transformations. Three are the other kinds of
 `ScheduleKind`, none of which is a loop schedule; a stage of one takes no
 transformation:
 
@@ -329,8 +332,12 @@ transformation:
   scatter is IR instructions. The CUDA scatter is a kernel the renderer
   writes, because the IR has no instruction for its
   [warp vote](#cuda-scatters).
+- `WgslAttention`, a WebGPU [fused attention](webgpu.md#attention). Like a row
+  group, it fuses two matmuls and two reductions with their consumers in one
+  stage, and the renderer writes an online softmax for it. It stays a kind by
+  decision.
 
-The third is the fold of a tree reduction. Dealing a reduction's steps
+The fourth is the fold of a tree reduction. Dealing a reduction's steps
 across partials is the transformation `Group`, and the stage's IR names the
 reduction a GPU deals among its threads (`StageDescriptor::reduction`). But
 the code that combines those partials is not in the IR: the CUDA renderer
@@ -682,7 +689,8 @@ It reads the stage, its stored `value` and its `compute`, and `stored`, the
 values the plan's stages store, which is where the stage's own expression
 ends. It returns the [transformations](#loop-transformations) of the stage's
 nest, or one of the two schedules that are no transformation: a row group's
-block and a scatter's lowering.
+block and a scatter's lowering. The planner gives a WebGPU
+[fused attention](webgpu.md#attention) its kind when it forms the stage.
 
 The function tries the rules below in order, and the first that applies
 decides. A stage no rule applies to keeps its untransformed nest, which a

@@ -1,6 +1,7 @@
 #include "backends/webgpu/render.hpp"
 #include "render/codegen.hpp"
 #include <algorithm>
+#include <bit>
 #include <climits>
 #include <cmath>
 #include <cstdio>
@@ -79,6 +80,21 @@ std::string hex(uint32_t bits) {
   return text;
 }
 
+std::unordered_map<size_t, std::string> declare_bindings(const KernelInfo &info, const KernelLaunch &launch,
+                                                         size_t index, std::ostringstream &out) {
+  std::unordered_map<size_t, std::string> names;
+  const auto bindings = wgsl_stage_bindings(launch);
+  for (size_t b = 0; b < bindings.size(); b++) {
+    const size_t global = bindings[b];
+    const std::string name = "s" + std::to_string(index) + "_" + param_name(info, global);
+    const bool written = b + 1 == bindings.size();
+    out << "@group(0) @binding(" << b << ") var<storage, " << (written ? "read_write" : "read") << "> " << name
+        << ": array<f32>;\n";
+    names[global] = name;
+  }
+  return names;
+}
+
 class Stage {
 public:
   Stage(const Linearizer &lin, const KernelInfo &info, const StageDescriptor &spec,
@@ -94,15 +110,7 @@ public:
       tree_acc = spec.reduction->acc;
       tree_op = spec.reduction->update->op;
     }
-    const auto bindings = wgsl_stage_bindings(launch);
-    for (size_t b = 0; b < bindings.size(); b++) {
-      const size_t global = bindings[b];
-      const std::string name = "s" + std::to_string(index) + "_" + param_name(info, global);
-      const bool written = b + 1 == bindings.size();
-      out << "@group(0) @binding(" << b << ") var<storage, "
-          << (written ? "read_write" : "read") << "> " << name << ": array<f32>;\n";
-      globals[global] = name;
-    }
+    globals = declare_bindings(info, launch, index, out);
     if (tree_loop)
       out << "var<workgroup> " << partial() << ": array<f32, " << launch.block_x << ">;\n";
     out << "@compute @workgroup_size(" << launch.block_x << ")\n"
@@ -389,6 +397,162 @@ private:
   }
 };
 
+// 16384 bytes is the workgroup storage WebGPU guarantees
+// (maxComputeWorkgroupStorageSize).
+std::uint32_t attention_tile(const Attention &a) {
+  const std::uint32_t key_bytes = 16 * static_cast<std::uint32_t>((a.head() + 3) / 4 + (a.value_head() + 3) / 4);
+  std::uint32_t tile = std::min<std::uint32_t>(64, std::bit_ceil(static_cast<std::uint32_t>(a.keys())));
+  while (tile > 1 && tile * key_bytes > 16384)
+    tile /= 2;
+  return tile;
+}
+
+struct AttentionOperand {
+  std::string buffer, offset;
+  std::vector<std::int64_t> strides;
+  std::int64_t stride(size_t from_end) const { return strides[strides.size() - from_end]; }
+};
+
+AttentionOperand attention_operand(const KernelPlan &plan, const IOp &matmul, int side,
+                                   const std::unordered_map<size_t, std::string> &names) {
+  auto view = matmul_operand(plan.buffer_specs, matmul.src[side]);
+  size_t global = 0;
+  while (plan.buffer_specs.at(global).source != view.source)
+    global++;
+  const std::int64_t matrix = static_cast<std::int64_t>(matmul.shape.end()[-2]) * matmul.shape.back();
+  std::string offset;
+  for (const MatmulTerm &t : matmul_terms(matmul, side, view.strides)) {
+    if (t.divisor < matrix)
+      continue;
+    std::string term = "lead";
+    if (t.divisor > matrix)
+      term += " / " + std::to_string(t.divisor / matrix) + "u";
+    if (t.extent)
+      term += " % " + std::to_string(t.extent) + "u";
+    if (t.stride != 1)
+      term += " * " + std::to_string(t.stride) + "u";
+    offset += (offset.empty() ? "" : " + ") + term;
+  }
+  return {names.at(global), offset.empty() ? "0u" : offset, std::move(view.strides)};
+}
+
+void attention_stage(const KernelPlan &plan, const KernelInfo &info, const Attention &a,
+                     const KernelLaunch &launch, size_t index, std::ostringstream &out,
+                     bool (&used)[HelperCount]) {
+  used[Bits] = true;
+  const auto names = declare_bindings(info, launch, index, out);
+  const std::string prefix = "s" + std::to_string(index) + "_";
+  const std::string keys = prefix + "keys", values = prefix + "values";
+  const std::string &output = names.at(launch.destination_buffer);
+  const auto q = attention_operand(plan, *a.product, 0, names), k = attention_operand(plan, *a.product, 1, names),
+             v = attention_operand(plan, *a.value, 1, names);
+  const int head = a.head(), width = a.value_head(), queries = a.queries(), count = a.keys();
+  const int d4 = (head + 3) / 4, w4 = (width + 3) / 4;
+  const std::uint32_t tile = attention_tile(a), tail = static_cast<std::uint32_t>(count) % tile;
+  const std::uint64_t blocks = (static_cast<std::uint64_t>(queries) + wgsl_attention_rows - 1) / wgsl_attention_rows;
+  auto u = [](auto n) { return std::to_string(n) + "u"; };
+  auto times = [&](const std::string &x, std::int64_t n) { return n == 1 ? x : x + " * " + u(n); };
+  auto f32 = [](float x) { return "f32_bits(" + hex(float_bits(x)) + ")"; };
+  auto line = [&](int indent, const std::string &text) { out << std::string(2 * indent, ' ') << text << "\n"; };
+  out << "var<workgroup> " << keys << ": array<vec4<f32>, " << tile * d4 << ">;\n";
+  out << "var<workgroup> " << values << ": array<vec4<f32>, " << tile * w4 << ">;\n";
+  out << "@compute @workgroup_size(" << launch.block_x << ")\n"
+      << "fn " << launch.entry_name
+      << "(@builtin(workgroup_id) wid: vec3<u32>, @builtin(num_workgroups) nwg: vec3<u32>,\n"
+      << "    @builtin(local_invocation_index) lid: u32) {\n";
+  // g is the same across a workgroup, so returning keeps the barriers below
+  // in uniform control flow.
+  line(1, "let g = wid.y * nwg.x + wid.x;");
+  line(1, "if (g >= " + u(launch.grid_x) + ") { return; }");
+  line(1, "let lead = g / " + u(blocks) + ";");
+  line(1, "let query = g % " + u(blocks) + " * " + u(wgsl_attention_rows) + " + lid;");
+  line(1, "let row = min(query, " + u(queries - 1) + ");");
+  line(1, "let qa = " + q.offset + " + " + times("row", q.stride(2)) + ";");
+  for (int i = 0; i < d4; i++) {
+    std::string lanes;
+    for (int c = 4 * i; c < 4 * i + 4; c++)
+      lanes += (c > 4 * i ? ", " : "") +
+               (c < head ? q.buffer + "[" + (c ? "qa + " + u(c * q.stride(1)) : "qa") + "]" : std::string("0.0"));
+    line(1, "let q" + std::to_string(i) + " = vec4<f32>(" + lanes + ");");
+  }
+  line(1, "let ka = " + k.offset + ";");
+  line(1, "let va = " + v.offset + ";");
+  line(1, "let neg_inf = " + f32(-std::numeric_limits<float>::infinity()) + ";");
+  line(1, "var m = neg_inf;");
+  line(1, "var l = 0.0;");
+  for (int i = 0; i < w4; i++)
+    line(1, "var a" + std::to_string(i) + " = vec4<f32>(0.0);");
+  line(1, "for (var j0 = 0u; j0 < " + u(count) + "; j0 += " + u(tile) + ") {");
+  line(2, "workgroupBarrier();");
+  const int widest = std::max(d4, w4);
+  line(2, "for (var e = lid; e < " + u(tile * widest) + "; e += " + u(wgsl_attention_rows) + ") {");
+  auto load = [&](const std::string &tile_name, const AttentionOperand &x, const std::string &start,
+                  std::int64_t key_stride, std::int64_t lane_stride, int extent, int vec4s) {
+    const int indent = vec4s < widest ? 4 : 3;
+    if (vec4s < widest)
+      line(3, "if (e < " + u(tile * vec4s) + ") {");
+    line(indent, "let j = " + (tail ? "min(j0 + e / " + u(vec4s) + ", " + u(count - 1) + ")"
+                                     : "j0 + e / " + u(vec4s)) + ";");
+    line(indent, "let h = e % " + u(vec4s) + " * 4u;");
+    line(indent, "let x = " + start + " + " + times("j", key_stride) + ";");
+    std::string lanes;
+    for (int c = 0; c < 4; c++) {
+      const std::string lane = c ? "h + " + u(c) : "h";
+      const bool padded = extent % 4 && c >= extent % 4;
+      const std::string element = padded ? "min(" + lane + ", " + u(extent - 1) + ")"
+                                  : c && lane_stride != 1 ? "(" + lane + ")"
+                                                          : lane;
+      const std::string read = x.buffer + "[x + " + times(element, lane_stride) + "]";
+      lanes += (c ? ", " : "") + (padded ? "select(0.0, " + read + ", " + lane + " < " + u(extent) + ")" : read);
+    }
+    line(indent, tile_name + "[e] = vec4<f32>(" + lanes + ");");
+    if (vec4s < widest)
+      line(3, "}");
+  };
+  line(3, "{");
+  load(keys, k, "ka", k.stride(1), k.stride(2), head, d4);
+  line(3, "}");
+  line(3, "{");
+  load(values, v, "va", v.stride(2), v.stride(1), width, w4);
+  line(3, "}");
+  line(2, "}");
+  line(2, "workgroupBarrier();");
+  for (std::uint32_t t = 0; t < tile; t++) {
+    std::string dots;
+    for (int i = 0; i < d4; i++)
+      dots += (i ? " + " : "") + std::string("dot(q") + std::to_string(i) + ", " + keys + "[" + u(t * d4 + i) + "])";
+    line(2, "let x" + std::to_string(t) + " = " +
+                 (a.scale == 1.0f ? dots : "(" + dots + ") * " + f32(a.scale)) + ";");
+  }
+  line(2, "var top = m;");
+  for (std::uint32_t t = 0; t < tile; t++)
+    line(2, "top = max(top, x" + std::to_string(t) + ");");
+  // exp(-inf - -inf) is NaN, so while every score so far is -inf the weights
+  // shift by 0 instead and come out 0, as Baseline's do.
+  line(2, "let shift = select(top, 0.0, top == neg_inf);");
+  line(2, "let c = exp(m - shift);");
+  line(2, "m = top;");
+  line(2, "l = l * c;");
+  for (int i = 0; i < w4; i++)
+    line(2, "a" + std::to_string(i) + " = a" + std::to_string(i) + " * c;");
+  for (std::uint32_t t = 0; t < tile; t++) {
+    const bool masked = tail && t >= tail;
+    line(2, masked ? "if (j0 + " + u(t) + " < " + u(count) + ") {" : "{");
+    line(3, "let p = exp(x" + std::to_string(t) + " - shift);");
+    line(3, "l = l + p;");
+    for (int i = 0; i < w4; i++)
+      line(3, "a" + std::to_string(i) + " = a" + std::to_string(i) + " + p * " + values + "[" + u(t * w4 + i) + "];");
+    line(2, "}");
+  }
+  line(1, "}");
+  line(1, "if (query < " + u(queries) + ") {");
+  line(2, "let o = (lead * " + u(queries) + " + query) * " + u(width) + ";");
+  for (int c = 0; c < width; c++)
+    line(2, output + "[o + " + u(c) + "] = a" + std::to_string(c / 4) + "." + "xyzw"[c % 4] + " / l;");
+  line(1, "}");
+  out << "}\n";
+}
+
 }
 
 std::vector<size_t> wgsl_stage_bindings(const KernelLaunch &launch) {
@@ -414,16 +578,23 @@ WgslCode generate_wgsl(const KernelPlan &plan, const std::string &kernel_name) {
         text += helper_source[h];
     return text + (text.empty() ? "" : "\n");
   };
+  const auto fused = attentions(plan);
   for (size_t k = 0; k < stages.size(); k++) {
     const StagePlan &stage = *stages[k];
     const StageDescriptor &spec = lin.stage_specs[k];
-    if (stage.schedule.kind != ScheduleKind::Scalar)
+    const bool attention = stage.schedule.kind == ScheduleKind::WgslAttention;
+    if (stage.schedule.kind != ScheduleKind::Scalar && !attention)
       throw std::invalid_argument("WGSL: unsupported stage schedule " +
                                   schedule_name(stage.schedule.kind));
+    const Attention *a = attention ? &fused[static_cast<size_t>(&stage - plan.stages.data())].value() : nullptr;
     const bool tree = groups_steps(stage.schedule);
-    const std::uint32_t size = tree ? static_cast<std::uint32_t>(loop_nest(stage).partials())
-                                    : wgsl_workgroup_size;
-    const uint64_t groups = tree ? spec.iterations : (static_cast<uint64_t>(spec.iterations) + size - 1) / size;
+    const std::uint32_t size = a      ? static_cast<std::uint32_t>(wgsl_attention_rows)
+                               : tree ? static_cast<std::uint32_t>(loop_nest(stage).partials())
+                                      : wgsl_workgroup_size;
+    const uint64_t groups =
+        a      ? a->leads() * ((static_cast<uint64_t>(a->queries()) + size - 1) / size)
+        : tree ? spec.iterations
+               : (static_cast<uint64_t>(spec.iterations) + size - 1) / size;
     if (groups > std::numeric_limits<uint32_t>::max())
       throw std::overflow_error("WGSL stage workgroup count exceeds uint32 range");
     KernelLaunch launch{stage_name(kernel_name, k), static_cast<uint32_t>(groups), size,
@@ -431,7 +602,10 @@ WgslCode generate_wgsl(const KernelPlan &plan, const std::string &kernel_name) {
     launch.schedule = stage.schedule;
     std::ostringstream text;
     bool stage_used[HelperCount] = {};
-    Stage(lin, info, spec, launch, k, text, stage_used).render();
+    if (a)
+      attention_stage(plan, info, *a, launch, k, text, stage_used);
+    else
+      Stage(lin, info, spec, launch, k, text, stage_used).render();
     for (int h = 0; h < HelperCount; h++)
       used[h] = used[h] || stage_used[h];
     body += (k ? "\n" : "") + text.str();

@@ -51,7 +51,17 @@ SumOrder sum_order(ScheduleMode mode, genType backend);
 // and adds (or writes) each position whose id names the row, in ascending
 // order, skipping the rest. Its linearized stage stays the scalar per-element
 // program.
-enum class ScheduleKind { Scalar, CudaTreeRow, CpuScatter, CudaScatter };
+// WgslAttention is a fused attention (see Attention), rendered from the plan:
+// one WGSL invocation per query row, wgsl_attention_rows rows of one lead to
+// a workgroup, which steps through the keys in tiles held in workgroup memory
+// and keeps an online softmax, a running maximum and a sum and output it
+// rescales whenever the maximum grows. It reorders the scores' dot products
+// and the softmax's and output's sums. Its linearized stage is the program
+// that stores no scores but computes each output in Baseline's order.
+enum class ScheduleKind { Scalar, CudaTreeRow, CpuScatter, CudaScatter, WgslAttention };
+inline constexpr ScheduleKind schedule_kinds[] = {ScheduleKind::Scalar, ScheduleKind::CudaTreeRow,
+                                                   ScheduleKind::CpuScatter, ScheduleKind::CudaScatter,
+                                                   ScheduleKind::WgslAttention};
 inline constexpr int cpu_split_sum_lanes = 8;
 inline constexpr int max_cpu_partial_sums = 64;
 
@@ -134,6 +144,41 @@ struct RowGroup {
 // over the values the plan stores, or nullopt for any other stage and for a
 // CudaTreeRow stage that forms none, which validate_plan rejects.
 std::vector<std::optional<RowGroup>> row_groups(const KernelPlan &plan);
+
+// matmul(softmax(scores, last axis), v) in one stage that stores none of it,
+// as nn::softmax spells the softmax:
+//   value   = MATMUL(DIV(e, sum), v)                [lead..., queries, value_head]
+//   sum     = REDUCE Sum of e, last axis, keepdims
+//   e       = EXP(SUB(scores, max))
+//   max     = REDUCE Max of scores, last axis, keepdims
+//   scores  = product, or MUL of product and a scalar constant (either side)
+//   product = MATMUL(q, k)                          [lead..., queries, keys]
+// Only the region reads its nodes between value and product, value's leading
+// axes are product's, and q, k and v are inputs, stored values or in-place
+// views of those. Limits: 1 <= head, value_head <= wgsl_attention_max_head,
+// queries >= wgsl_attention_rows, keys >= 1, and product's element count
+// fits an int, since the scalar program indexes it.
+struct Attention {
+  IOpPtr value, product, max, sum;
+  float scale = 1.0f;
+  const IOpPtr &q() const { return product->src[0]; }
+  const IOpPtr &k() const { return product->src[1]; }
+  const IOpPtr &v() const { return value->src[1]; }
+  int queries() const { return product->shape.end()[-2]; }
+  int keys() const { return product->shape.back(); }
+  int head() const { return q()->shape.back(); }
+  int value_head() const { return value->shape.back(); }
+  std::uint64_t leads() const {
+    return static_cast<std::uint64_t>(checked_numel(product->shape)) /
+           (static_cast<std::uint64_t>(queries()) * static_cast<std::uint64_t>(keys()));
+  }
+};
+inline constexpr int wgsl_attention_rows = 64;
+inline constexpr int wgsl_attention_max_head = 80;
+// One entry per stage of plan: the attention a WgslAttention stage computes,
+// or nullopt for any other stage and for one that computes none, which
+// validate_plan rejects.
+std::vector<std::optional<Attention>> attentions(const KernelPlan &plan);
 
 // How CUDA runs a reduction whose nest has Group axes: a tree. Each output
 // gets `threads` threads, a power of two from 32 to 1024, one partial each.
@@ -240,14 +285,15 @@ StageSchedule unroll_flat(int width);
 StageSchedule group_sum(const StagePlan &stage, int partials = cpu_split_sum_lanes);
 
 // Whether the stage's schedule may add a sum's terms in another order than
-// the scalar schedule: a grouped sum or mean, and any tree row group.
-// SumOrder::Strict forbids exactly these.
+// the scalar schedule: a grouped sum or mean, any tree row group, and a WGSL
+// attention. SumOrder::Strict forbids exactly these.
 bool reassociates(const StagePlan &stage);
 // The most terms of a sum or mean that plan.stages[stage] adds in another
-// order than the scalar schedule: a grouped reduction's count, or the columns
-// of a tree row group that holds a sum or mean; 0 for any other stage. Two
-// orders of a sum of n terms of one sign round at most 2 n u of the sum apart
-// (u = 2^-24) while no partial sum overflows.
+// order than the scalar schedule: a grouped reduction's count, the columns
+// of a tree row group that holds a sum or mean, or a WGSL attention's keys;
+// 0 for any other stage. Two orders of a sum of n terms of one sign round at
+// most 2 n u of the sum apart (u = 2^-24) while no partial sum overflows; an
+// attention also rescales its sums, so the bound does not cover it.
 std::uint64_t reordered_terms(const KernelPlan &plan, size_t stage);
 
 #endif

@@ -104,7 +104,10 @@ static void structure() {
       }
     }
   }
-  check(schedule_name(ScheduleKind::Scalar) != schedule_name(ScheduleKind::CudaTreeRow), "schedule names differ");
+  std::set<std::string> names;
+  for (auto kind : schedule_kinds)
+    names.insert(schedule_name(kind));
+  check(names.size() == std::size(schedule_kinds), "schedule names differ, so a parser can map them back");
   auto a = std::make_shared<Tensor>(std::vector<int>{512, 512}, std::vector<float>(512 * 512, 0.0f));
   auto b = std::make_shared<Tensor>(std::vector<int>{512, 512}, std::vector<float>(512 * 512, 0.0f));
   ComputationGraph graph;
@@ -2122,6 +2125,9 @@ static void reordered_term_counts() {
     {"a WGSL tree sum", sum(t({16, 2048}), {1}), genType::WGSL, M::Default, 0, 2048},
     {"a CUDA row group of 40 columns", rows - mean(rows, {1}, true), genType::CUDA, M::Default, 0, 40},
     {"a CUDA softmax row group", nn::softmax(rows), genType::CUDA, M::Default, 0, 40},
+    {"a WGSL attention over 300 keys",
+     matmul(nn::softmax(matmul(t({2, 64, 8}), permute(t({2, 300, 8}), {0, 2, 1}))), t({2, 300, 8})),
+     genType::WGSL, M::Default, 0, 300},
     {"a CUDA tree maximum", (max)(t({8, 100}), {1}), genType::CUDA, M::Default, 0, 0},
     {"a CUDA row group of maxima", rows - (max)(rows, {1}, true), genType::CUDA, M::Default, 0, 0},
     {"a CUDA tree minimum", (min)(t({8, 100}), {1}), genType::CUDA, M::Default, 0, 0},
@@ -2642,6 +2648,123 @@ static void row_fusion() {
     rejects([&] { validate_plan(bad, genType::CUDA); }, "row schedule without inline reductions");
   }
 }
+static TensorPtr split_heads(const TensorPtr &x, int heads) {
+  return permute(reshape(x, {x->shape[0], x->shape[1], heads, x->shape[2] / heads}), {0, 2, 1, 3});
+}
+static TensorPtr head_attention(const TensorPtr &q, const TensorPtr &k, const TensorPtr &v, int heads) {
+  const float scale = 1.0f / std::sqrt(static_cast<float>(q->shape[2] / heads));
+  auto scores = matmul(split_heads(q, heads), permute(split_heads(k, heads), {0, 1, 3, 2})) * tensor(scale);
+  return matmul(nn::softmax(scores), split_heads(v, heads));
+}
+
+static void wgsl_attention_plans() {
+  auto t = [](std::vector<int> shape) {
+    return std::make_shared<Tensor>(shape, std::vector<float>(checked_numel(shape), 1.0f));
+  };
+  auto plan = [](const TensorPtr &root, genType backend, ScheduleMode mode = ScheduleMode::Default) {
+    ComputationGraph graph;
+    return plan_stages(graph.lower(root), backend, mode);
+  };
+  auto fused = [](const KernelPlan &p) {
+    return std::count_if(p.stages.begin(), p.stages.end(), [](const StagePlan &s) {
+      return s.schedule.kind == ScheduleKind::WgslAttention;
+    });
+  };
+  auto stores = [](const KernelPlan &p, const std::vector<int> &shape) {
+    return std::any_of(p.buffer_specs.begin(), p.buffer_specs.end(),
+                       [&](const BufferDescriptor &b) { return b.shape == shape; });
+  };
+  const std::vector<int> sd_scores{2, 8, 4096, 4096};
+  const auto sd = head_attention(t({2, 4096, 320}), t({2, 4096, 320}), t({2, 4096, 320}), 8);
+  const auto selected = plan(sd, genType::WGSL);
+  check(selected.stages.size() == 1 && fused(selected) == 1 && !stores(selected, sd_scores),
+        "Stable Diffusion's self-attention is one WGSL attention stage that stores no scores");
+  const auto &stage = selected.stages[0];
+  check(!stage.compute && stage.read_buffers == std::vector<size_t>{0, 1, 2} &&
+            stage.reason == "attention with an online softmax over 4096 keys" &&
+            pretty_print_plan(selected).find(" schedule=wgsl_attention ") != std::string::npos,
+        "the attention stage reads the three projections in place");
+  const auto found = attentions(selected).at(0);
+  check(found && found->queries() == 4096 && found->keys() == 4096 && found->head() == 40 &&
+            found->value_head() == 40 && found->leads() == 16 &&
+            found->scale == 1.0f / std::sqrt(40.0f),
+        "attentions() describes the stage");
+  check(reassociates(stage) && reordered_terms(selected, 0) == 4096, "the attention reorders 4096 terms");
+  {
+    Linearizer lin;
+    lin.linearize(selected, genType::WGSL);
+    validate_stages(lin, "attention");
+    check(lowered_stages(selected, lin).size() == 1, "the attention's scalar program lowers");
+  }
+  check(fused(plan(sd, genType::WGSL, ScheduleMode::Baseline)) == 0 &&
+            stores(plan(sd, genType::WGSL, ScheduleMode::Baseline), sd_scores),
+        "Baseline stores the scores");
+  for (auto backend : {genType::C, genType::LLVM, genType::ASM, genType::CUDA})
+    check(fused(plan(sd, backend)) == 0, "no WGSL attention off WGSL");
+
+  {
+    auto x = t({2, 4096, 320});
+    auto project = [&] { return reshape(matmul(reshape(x, {8192, 320}), t({320, 320})), {2, 4096, 320}); };
+    GenerateOptions options{genType::WGSL};
+    auto forest = program_detail::plan_program({head_attention(project(), project(), project(), 8)}, options);
+    program_detail::validate_program(forest);
+    const auto &last = forest.stages.back().kernel;
+    check(last.plan.stages.size() == 1 &&
+              last.plan.stages[0].schedule.kind == ScheduleKind::WgslAttention &&
+              last.kernel_name.ends_with("_matmul_2x8x4096x40"),
+          "a program runs the attention after its projections as one stage");
+  }
+
+  auto q = split_heads(t({1, 128, 32}), 2), kt = permute(split_heads(t({1, 128, 32}), 2), {0, 1, 3, 2}),
+       v = split_heads(t({1, 128, 32}), 2);
+  auto scores = matmul(q, kt) * tensor(0.25f);
+  auto probs = nn::softmax(scores);
+  auto out = matmul(probs, v);
+  const std::vector<int> small{1, 2, 128, 128};
+  const auto small_plan = plan(out, genType::WGSL);
+  check(fused(small_plan) == 1 && !stores(small_plan, small), "the small attention fuses");
+  check(fused(plan(matmul(nn::softmax(matmul(q, kt)), v), genType::WGSL)) == 1, "an unscaled attention fuses");
+  const auto scaled_q = plan(matmul(nn::softmax(matmul(q * tensor(2.0f), kt) * tensor(0.25f)), v), genType::WGSL);
+  check(fused(scaled_q) == 1 && scaled_q.stages.size() == 2 && !stores(scaled_q, small),
+        "a q that is no view is stored and the attention fuses");
+  const std::pair<std::string, TensorPtr> misses[] = {
+      {"returned probabilities", out + sum(probs, {3}, true)},
+      {"scores read elsewhere", out + sum(scores, {3}, true)},
+      {"a masked softmax", matmul(nn::softmax(scores + t({128, 128})), v)},
+      {"a softmax over queries", matmul(nn::softmax(scores, 2), v)},
+      {"a log softmax", matmul(nn::log_softmax(scores), v)},
+      {"a scale that is an input", matmul(nn::softmax(matmul(q, kt) * t({1})), v)},
+  };
+  for (const auto &[name, root] : misses) {
+    const auto p = plan(root, genType::WGSL);
+    check(fused(p) == 0 && stores(p, small), name + " keeps its scores");
+  }
+  const auto few = plan(head_attention(t({1, 63, 32}), t({1, 128, 32}), t({1, 128, 32}), 2), genType::WGSL);
+  check(fused(few) == 0 && stores(few, {1, 2, 63, 128}), "63 queries keep their scores");
+  const auto wide = plan(head_attention(t({1, 128, 81}), t({1, 128, 81}), t({1, 128, 81}), 1), genType::WGSL);
+  check(fused(wide) == 0 && stores(wide, {1, 1, 128, 128}), "a head of 81 keeps its scores");
+
+  using Mutation = std::function<void(KernelPlan &)>;
+  const std::pair<std::string, Mutation> mutations[] = {
+      {"a compute", [](auto &p) { p.stages[0].compute = p.stages[0].value; }},
+      {"a chunk", [](auto &p) { p.stages[0].schedule.reduction_chunk = 64; }},
+      {"a transformation", [](auto &p) { p.stages[0].schedule.transforms = {{TransformKind::Unroll, 0, 2}}; }},
+      {"a scalar schedule", [](auto &p) { p.stages[0].schedule = {}; }},
+  };
+  for (const auto &[name, mutate] : mutations) {
+    auto bad = small_plan;
+    mutate(bad);
+    rejects([&] { validate_plan(bad, genType::WGSL); }, "a WGSL attention stage with " + name);
+  }
+  for (auto backend : {genType::C, genType::LLVM, genType::ASM, genType::CUDA})
+    rejects([&] { validate_plan(small_plan, backend); }, "a WGSL attention off WGSL");
+  rejects([&] { validate_plan(small_plan, genType::WGSL, SumOrder::Strict); }, "a WGSL attention under strict sums");
+  auto stored = plan(out, genType::WGSL, ScheduleMode::Baseline);
+  stored.stages.back().schedule = {ScheduleKind::WgslAttention};
+  stored.stages.back().compute.reset();
+  rejects([&] { validate_plan(stored, genType::WGSL); }, "a WGSL attention whose scores a stage stores");
+}
+
 static void shared_tile_plans() {
   auto t = [](std::vector<int> shape) {
     return std::make_shared<Tensor>(shape, std::vector<float>(checked_numel(shape), 1.0f));
@@ -3848,6 +3971,7 @@ int main(int argc, char **argv) {
       tree_policy();
       reduction_epilogues();
       row_fusion();
+      wgsl_attention_plans();
       tree_tampering();
       shared_tile_plans();
       reduction_tile_plans();
