@@ -2741,8 +2741,8 @@ static void wgsl_attention_plans() {
   }
   const auto few = plan(head_attention(t({1, 63, 32}), t({1, 128, 32}), t({1, 128, 32}), 2), genType::WGSL);
   check(fused(few) == 0 && stores(few, {1, 2, 63, 128}), "63 queries keep their scores");
-  const auto wide = plan(head_attention(t({1, 128, 161}), t({1, 128, 161}), t({1, 128, 161}), 1), genType::WGSL);
-  check(fused(wide) == 0 && stores(wide, {1, 1, 128, 128}), "a head of 161 keeps its scores");
+  const auto wide = plan(head_attention(t({1, 128, 81}), t({1, 128, 81}), t({1, 128, 81}), 1), genType::WGSL);
+  check(fused(wide) == 0 && stores(wide, {1, 1, 128, 128}), "a head of 81 keeps its scores");
 
   using Mutation = std::function<void(KernelPlan &)>;
   const std::pair<std::string, Mutation> mutations[] = {

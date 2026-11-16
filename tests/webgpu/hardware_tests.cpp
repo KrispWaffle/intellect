@@ -288,7 +288,7 @@ static void fused_attention() {
       {"cross-attention over 77 keys", host({2, 300, 320}), host({2, 77, 320}), host({2, 77, 320}), 8,
        1.0f / std::sqrt(40.0f)},
       {"a head of 80", host({1, 130, 160}), host({1, 130, 160}), host({1, 130, 160}), 2, 0.1f},
-      {"a head of 160 in one workgroup", host({1, 64, 160}), host({1, 64, 160}), host({1, 64, 160}), 1, 0.08f},
+      {"a head of 80 in one workgroup", host({1, 64, 80}), host({1, 64, 80}), host({1, 64, 80}), 1, 0.08f},
       {"a head of 10", host({1, 100, 30}), host({1, 70, 30}), host({1, 70, 30}), 3, 0.3f},
       {"a value head wider than the key head", host({1, 2, 100, 24}), host({1, 2, 90, 24}),
        host({1, 2, 90, 40}), std::nullopt, 0.2f},

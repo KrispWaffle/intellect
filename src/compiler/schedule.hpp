@@ -174,7 +174,7 @@ struct Attention {
   }
 };
 inline constexpr int wgsl_attention_rows = 64;
-inline constexpr int wgsl_attention_max_head = 160;
+inline constexpr int wgsl_attention_max_head = 80;
 // One entry per stage of plan: the attention a WgslAttention stage computes,
 // or nullopt for any other stage and for one that computes none, which
 // validate_plan rejects.

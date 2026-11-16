@@ -296,7 +296,7 @@ static void attention_sources() {
     int queries, keys, heads, head;
     std::uint32_t tile;
   };
-  for (const auto &c : {Case{4096, 4096, 8, 40, 32}, Case{1024, 1024, 8, 80, 16}, Case{256, 256, 8, 160, 8},
+  for (const auto &c : {Case{4096, 4096, 8, 40, 32}, Case{1024, 1024, 8, 80, 16},
                         Case{4096, 77, 8, 40, 32}, Case{100, 70, 3, 10, 64}, Case{64, 5, 1, 8, 8}}) {
     const std::string name = std::to_string(c.queries) + " queries of " + std::to_string(c.keys) +
                              " keys at d " + std::to_string(c.head);

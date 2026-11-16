@@ -270,29 +270,35 @@ The planner fuses an attention when all of these hold:
 - `q`, `k` and `v` are inputs, stored values, or reshapes and permutes of
   them, which the stage reads in place. A `q` or `k` computed by an
   elementwise operation is stored first.
-- The key head and the value head are 1 to 160 wide, there are at least 64
-  queries, and the scores would hold at most `INT_MAX` elements.
+- The key head and the value head are 1 to 80 wide, there are at least 64
+  queries, and the scores would hold at most `INT_MAX` elements. Heads of
+  160 ran slower fused than stored.
 
 A mask added to the scores keeps them stored, as do `nn::log_softmax`,
 `ScheduleMode::Baseline` and every other backend. So GPT-2's, SmolLM2's and
-CLIP's causal attention and the VAE's single head of 512 store their scores.
+CLIP's causal attention, the VAE's single head of 512 and Stable Diffusion's
+attention at 16x16 and 8x8, with heads of 160, store their scores.
 
 A tile holds the largest power of two of keys, up to 64 and up to the key
 count rounded up to a power of two, whose keys and values fit the 16 KiB of
-workgroup storage that WebGPU guarantees: 32 keys at a head of 40, 16 at 80
-and 8 at 160. The stage unrolls the work of a tile and a head into flat
+workgroup storage that WebGPU guarantees: 32 keys at a head of 40 and 16 at
+80. The stage unrolls the work of a tile and a head into flat
 statements. It dispatches one workgroup per 64 queries of each head.
 
 The stage reorders the sums of the scores' dot products, of the softmax and
 of the output, and rescales the last two whenever the maximum grows, so its
 results round differently from `Baseline`'s, which
 [`SumOrder::Strict`](performance.md#graph-optimization-versus-schedules)
-forbids. With special values it gives what the stored plan gives: a NaN in a
-row of `q` makes the row NaN, an infinite value in `v` makes the outputs it
-weighs infinite, a row whose scores are all `-inf` gives NaN, and `-inf`
-scores before a finite one weigh 0. The stage's scalar program, which the
-linearizer still emits and checks, recomputes the row's maximum and sum for
-each output instead of storing them.
+forbids. With special values it mostly gives what the stored plan gives: a
+NaN in a row of `q` makes the row NaN, a row whose scores are all `-inf`
+gives NaN, and `-inf` scores before a finite one weigh 0. Two cases differ.
+The stage divides by the sum only at the end, so values of `v` near the
+float32 maximum can overflow to `inf` where the stored plan stays finite. And
+an infinite value in `v` makes the outputs it weighs infinite even where the
+stored plan's weight for it underflows to 0, which gives NaN there. The
+stage's scalar program, which the linearizer still emits and checks,
+recomputes the row's maximum and sum for each output instead of storing
+them.
 
 TODO(#91 timings): the stage times against the stored plan go here.
 
@@ -507,7 +513,7 @@ reason, and still runs it to check that every output is written.
 
 - An invocation adds the terms of its outputs sequentially; only a tree
   reduction splits a sum across invocations. Only an unmasked attention with
-  heads of at most 160 [runs as one stage](#attention); a masked attention
+  heads of at most 80 [runs as one stage](#attention); a masked attention
   stores its scores.
 - An output block needs lane counts that divide its axes, so a matmul or
   convolution whose blocked axes are odd keeps one invocation per output.
