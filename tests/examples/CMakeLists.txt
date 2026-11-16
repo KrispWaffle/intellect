@@ -137,8 +137,14 @@ intellect_add_cuda_test(example.cuda_matmul_bench example_cuda_matmul_bench ARGS
 intellect_add_cuda_test(example.schedule intellect
     ARGS --cache-dir "${example_cache}" "${examples}/basics/schedule.cpp"
     TIMEOUT 60 LABELS examples cuda schedule WORKING_DIRECTORY "${example_dir}" EXPECT_OUTPUT "Both schedules passed")
+intellect_test_work_dir(residency_bench_dir examples/cuda-residency-bench-test)
+intellect_add_test(example.cuda_residency_bench.clean TIMEOUT 30 LABELS examples cuda
+    COMMAND "${CMAKE_COMMAND}" -E rm -rf "${residency_bench_dir}"
+    PROPERTIES FIXTURES_SETUP cuda_residency_bench_dir)
 intellect_add_cuda_test(example.cuda_residency_bench example_cuda_residency_bench
-    ARGS --smoke --warmups 0 --samples 1 TIMEOUT 180 LABELS examples cuda WORKING_DIRECTORY "${example_dir}")
+    ARGS --smoke --warmups 0 --samples 1 --output-dir "${residency_bench_dir}"
+    TIMEOUT 180 LABELS examples cuda WORKING_DIRECTORY "${example_dir}"
+    PROPERTIES FIXTURES_REQUIRED cuda_residency_bench_dir)
 intellect_add_cuda_test(example.cuda_tuning intellect
     ARGS --cache-dir "${example_cache}" "${examples}/basics/cuda_tuning.cpp"
     GPU_EXCLUSIVE TIMEOUT 180 LABELS examples cuda WORKING_DIRECTORY "${example_dir}")

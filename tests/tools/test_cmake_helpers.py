@@ -77,7 +77,7 @@ class Helpers(unittest.TestCase):
     def test_properties_working_directory_and_gpu(self):
         tests, build = self.inventory("""
 intellect_add_test(plain TIMEOUT 5 LABELS alpha unit COMMAND "${PY}" --flag "a b"
-    PROPERTIES FIXTURES_SETUP f)
+    PROPERTIES FIXTURES_SETUP f ENVIRONMENT "A=1")
 intellect_add_test(gpu GPU TIMEOUT 7 LABELS beta WORKING_DIRECTORY "${CMAKE_BINARY_DIR}/w" COMMAND "${PY}")
 intellect_add_test(alone GPU_EXCLUSIVE TIMEOUT 7 LABELS beta COMMAND "${PY}")
 """)
@@ -85,6 +85,7 @@ intellect_add_test(alone GPU_EXCLUSIVE TIMEOUT 7 LABELS beta COMMAND "${PY}")
         self.assertEqual(command[1:], ["--flag", "a b"])
         self.assertEqual((props["TIMEOUT"], props["LABELS"]), (5, ["alpha", "unit"]))
         self.assertEqual(props["FIXTURES_SETUP"], ["f"])
+        self.assertEqual(props["ENVIRONMENT"], ["A=1", "PYTHONDONTWRITEBYTECODE=1"])
         self.assertEqual(Path(props["WORKING_DIRECTORY"]), build.resolve())
         self.assertNotIn("RESOURCE_GROUPS", props)
         _, props = tests["gpu"]

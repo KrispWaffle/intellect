@@ -112,6 +112,7 @@ function(intellect_add_test name)
     add_test(NAME "${name}" COMMAND ${test_COMMAND} WORKING_DIRECTORY "${test_WORKING_DIRECTORY}")
     set_tests_properties("${name}" PROPERTIES
         TIMEOUT "${test_TIMEOUT}" LABELS "${test_LABELS}" ${test_PROPERTIES})
+    set_property(TEST "${name}" APPEND PROPERTY ENVIRONMENT PYTHONDONTWRITEBYTECODE=1)
 endfunction()
 
 function(intellect_add_cuda_test name target)
