@@ -2697,6 +2697,25 @@ static void deep_tensor_teardown(int depth) {
   }
   check(leaf.expired(), "tensor_teardown: shared DAG freed");
   deep_progress("destroyed shared DAG");
+  {
+    auto in = tensor({1}, {1});
+    leaf = in;
+    TensorPtr y = in;
+    in.reset();
+    for (int i = 0; i < depth; i++) {
+      y = i % 3 == 0 ? relu(y) : i % 3 == 1 ? clamp(y, -1, 1) : cumsum(y, 0);
+      if (i % 7 == 0) {
+        auto custom = y + tensor(0.0f);
+        custom->gradient = [y](const TensorPtr &g) {
+          return std::vector<std::pair<TensorPtr, TensorPtr>>{{y, g}};
+        };
+        y = custom;
+      }
+    }
+    deep_progress("built chain of gradient rules");
+  }
+  check(leaf.expired(), "tensor_teardown: chain of gradient rules freed");
+  deep_progress("destroyed chain of gradient rules");
 }
 
 static IOpPtr raw_iop(Op op, std::vector<IOpPtr> src = {}) {
