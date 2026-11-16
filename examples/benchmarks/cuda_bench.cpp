@@ -1,5 +1,6 @@
 #include "intellect.hpp"
 #include "backends/cuda/render.hpp"
+#include "backends/cuda/runtime_test.hpp"
 #include "support/numeric_cases.hpp"
 #include "aa_diagnostics.hpp"
 #include <algorithm>
@@ -748,6 +749,15 @@ void schedule_self_test(std::string_view inject) {
   std::cout << "CUDA benchmark schedule self-test passed\n";
 }
 
+// Reused device buffers keep the last output, so a timed call that writes nothing
+// would pass its check. With the poison hook on, each launch starts from 0xde
+// bytes; checked calls run with it outside the timed ones.
+template <class Call>
+void poisoned(Call call) {
+  cuda_detail::test::poison_device_memory(true);
+  call();
+  cuda_detail::test::poison_device_memory(false);
+}
 Sample run(const CudaJitKernel &kernel, std::vector<float> &output) {
   auto start = Clock::now();
   kernel.run_into(output);
@@ -900,6 +910,7 @@ void measure(const Workload &c, const std::vector<Variant> &variants, const Host
       if (diagnostics && i + 1 == size_t(o.samples)) ends[k] = AaDiagnostics::stamp();
     }
   }
+  poisoned([&] { for (size_t k = 0; k < count; ++k) call(k, "poisoned"); });
   for (size_t k = 0; k < count; ++k) {
     const auto &v = variants[k];
     if (diagnostics) diagnostics->case_span(c.numeric.name, v.policy, mode, position, starts[k], ends[k]);
@@ -967,6 +978,7 @@ public:
             << ",passed\n";
       }
     }
+    poisoned([&] { for (size_t k = 0; k < count; ++k) call(k); });
     for (size_t k = 0; k < count; ++k)
       diagnostics.case_span(c.numeric.name, variants[k].policy, "reuse", "after_late", starts[k], ends[k]);
   }
@@ -983,8 +995,10 @@ size_t verify_corpus(const Options &o, std::ostream *report) {
         forced[p] += v.forced;
         for (bool reuse : modes(o)) {
           auto kernel = CudaJitKernel::compile(v.g, BenchmarkOptions::jit(o, reuse));
-          for (int i = 0; i < 2; ++i)
-            check(kernel.run(), expected.values, "corpus/" + c.name + "/" + policy, c.tolerance(), v.reorder);
+          poisoned([&] {
+            for (int i = 0; i < 2; ++i)
+              check(kernel.run(), expected.values, "corpus/" + c.name + "/" + policy, c.tolerance(), v.reorder);
+          });
           if (report)
             *report << c.name << ',' << policy << ',' << optimize << ',' << (reuse ? "reuse" : "allocate")
                     << ',' << expected.values.size() << ",2," << v.tiled << ",passed\n";
@@ -1046,7 +1060,8 @@ int main(int argc, char **argv) {
                      "--inject-failure makes one self-test expectation wrong to prove failures exit 1.\n"
                      "Graph optimization stays on for timed rows; corpus checks both settings for every schedule.\n"
                      "Bounds: warmups 0..100, samples 1..1000, seed 0..4294967295.\n"
-                     "One checked first call precedes warmups; every result is checked outside timing.\n"
+                     "One checked first call precedes warmups; every result is checked outside timing,\n"
+                     "and one more checked call per schedule and mode starts from poisoned device memory.\n"
                      "CSV medians in ms; compilation and first-call costs are separate.\n"
                      "Artifacts: config.json, generated .cu sources, summary.csv, samples.csv, optional corpus.csv.\n"
                      "Corpus verification is untimed and separate from performance rows.\n"

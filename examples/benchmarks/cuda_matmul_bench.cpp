@@ -1,4 +1,5 @@
 #include "intellect.hpp"
+#include "backends/cuda/runtime_test.hpp"
 #include <algorithm>
 #include <charconv>
 #include <chrono>
@@ -83,10 +84,14 @@ int main(int argc, char **argv) {
         if (value != static_cast<float>(size) * 0.125f)
           throw std::runtime_error("matmul produced an incorrect result");
     };
+    // Reused device buffers keep the last output; the poison hook fills it before
+    // each warm-up launch, so a warm-up call that writes nothing fails its check.
+    cuda_detail::test::poison_device_memory(true);
     for (int i = 0; i < 3 && !stopped; ++i) {
       kernel.run_into(output);
       check_output();
     }
+    cuda_detail::test::poison_device_memory(false);
     if (stopped)
       return 0;
     std::cout << "Warm-up verified. Counting 2*N^3 FLOPs per matmul.\n"

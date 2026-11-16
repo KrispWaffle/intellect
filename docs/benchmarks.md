@@ -793,7 +793,8 @@ Neither benchmark includes compilation time in its throughput measurement.
 ## Continuous CUDA matmul
 
 `cuda_matmul_bench` repeatedly runs a square float32 matmul on one GPU. It
-compiles once with NVRTC, verifies three warm-up runs, then prints throughput
+compiles once with NVRTC, verifies three warm-up runs, each launched into a
+poisoned device output so a run that writes nothing fails, then prints throughput
 about once per second until Ctrl+C. Use `--reports N` for a finite run.
 
 ```sh
@@ -1015,6 +1016,9 @@ the rounding bound, as the benchmark does.
 No schedule enables FMA or fast math, and every result is checked against an
 independent strict host reference outside the timed call: bit for bit, or
 within the rounding bound of the reordered sum for a plan that reorders one.
+Reused device buffers keep the previous output, so after the timed calls each
+schedule and mode runs one more checked call whose device output starts
+poisoned; corpus checks run poisoned throughout.
 The benchmark prints NVRTC, module load, allocation, upload, GPU-event
 execution, download and whole-call timings. CUDA result format 5 is current;
 formats 1 and 2 still validate, and formats 3 and 4, which recorded the strict
