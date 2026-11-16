@@ -749,7 +749,6 @@ int main(int argc, char **argv) {
         }
         config << "}}";
       }
-      // A schedule that blocks no stage renders the scalar source; timing it again measures nothing.
       for (auto &backend : variants)
         std::erase_if(backend, [](const Variant &v) { return v.schedule != "scalar" && !v.blocked; });
       for (size_t b = 0; b < o.backends.size(); ++b)

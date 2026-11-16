@@ -124,7 +124,6 @@ def verify_capture_artifacts(directory, *, require_manifest=False):
 
 
 def library_sources():
-    """The C++ files intellect_core is built from: everything under src/ but the CLI."""
     return [p for p in ROOT.glob('src/**/*pp') if not p.is_relative_to(ROOT / 'src/cli')]
 
 

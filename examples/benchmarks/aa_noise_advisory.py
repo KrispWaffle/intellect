@@ -22,7 +22,6 @@ class AaNoiseAdvisory:
     SOURCE_SHA256 = "306a43eec67fe75ed203441ef0f090eaba4eb9bbe885f36038aa3a7558a924d6"
     REVISION = "ef53906c6974c9e743a897910ea49fd79ca39c1e"
     SUPPLIED_PATHS = ("baseline", "default", "scalar32-reduction", "staged32-reduction", "tile16")
-    # The supplied paths cuda_bench still has.
     PATHS = ("baseline", "default", "tile16")
     TINY = ("elementwise-256", "matmul-7x13x11")
     NOISY_REASON = ("Short run: the launcher pinned its nvidia-smi logger to the same core 2. "

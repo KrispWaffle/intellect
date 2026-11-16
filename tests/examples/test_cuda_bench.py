@@ -905,7 +905,6 @@ def schedule_plan(name, policy, a, b, bias=None):
 
 
 def reduction_plan(name, policy, shape, axes, *, kind=0, epilogue=None, prologue=False, keep=False):
-    """Plan metadata in the shape cuda_bench writes for one reduction of one input over axes."""
     out = [1 if i in axes else d for i, d in enumerate(shape)] if keep else \
         [d for i, d in enumerate(shape) if i not in axes]
     n, count = elements(out), math.prod(shape[a] for a in axes)
@@ -934,8 +933,6 @@ def reduction_plan(name, policy, shape, axes, *, kind=0, epilogue=None, prologue
 
 
 class ArtifactTests(unittest.TestCase):
-    """Schema 7: paired schedules with actual per-stage plans. Default's tiles, trees and 32-thread
-    blocks, the forced tile16 and scalar reductions, and fused stages that end in +epilogue."""
     shapes = {'small': ([17, 31], [31, 33], None), 'bias': ([17, 31], [31, 33], [33]),
               'vector': ([31], [31, 33], None), 'large': ([512, 512], [512, 512], [512]),
               'suffix': ('reduce', [33, 70], [1]),
