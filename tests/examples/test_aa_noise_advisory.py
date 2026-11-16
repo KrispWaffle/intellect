@@ -25,7 +25,8 @@ from adaptive_cuda_bench import AdaptiveConfig
 SOURCE = ROOT / "benchmarks/calibration/2026-10-29-aa2-ef53906c-supplied-floors.txt"
 GENERATED = SOURCE.with_name("2026-10-29-aa2-ef53906c-noise-floors.json")
 SOURCE_SHA256 = "306a43eec67fe75ed203441ef0f090eaba4eb9bbe885f36038aa3a7558a924d6"
-PATHS = ("baseline", "default", "scalar32-reduction", "staged32-reduction", "tile16")
+SUPPLIED_PATHS = ("baseline", "default", "scalar32-reduction", "staged32-reduction", "tile16")
+PATHS = ("baseline", "default", "tile16")
 TINY = ("elementwise-256", "matmul-7x13x11")
 
 
@@ -34,6 +35,11 @@ class SuppliedFloors:
     def identity(row):
         return tuple(row[field] for field in ("family", "case", "metric", "measurement"))
 
+
+    @staticmethod
+    def current(identity):
+        family, case = identity[:2]
+        return family != "cuda" or case.split("/")[1] in PATHS
 
     @staticmethod
     def supplied_values(text):
@@ -103,17 +109,29 @@ class AaNoiseAdvisoryTests(unittest.TestCase):
                 code = error.code
         return code, output.getvalue(), errors.getvalue()
 
-    def test_all_1078_supplied_floors_and_medians_survive_import_generation_and_load(self):
+    def test_supplied_floors_and_medians_survive_import_generation_and_load(self):
         self.assertEqual(len(self.expected), 1078)
-        for label, rows in (("parsed", self.rows), ("generated", self.document["thresholds"]),
-                            ("loaded", AaNoiseAdvisory.load(GENERATED)["thresholds"])):
+        current = {key: values for key, values in self.expected.items() if SuppliedFloors.current(key)}
+        self.assertEqual(len(current), 734)
+        for label, rows, expected in (("parsed", self.rows, self.expected),
+                                      ("generated", self.document["thresholds"], current),
+                                      ("loaded", AaNoiseAdvisory.load(GENERATED)["thresholds"], current)):
             with self.subTest(stage=label):
-                self.assertEqual(len(rows), 1078)
-                self.assertEqual(len({SuppliedFloors.identity(row) for row in rows}), 1078)
+                self.assertEqual(len(rows), len(expected))
+                self.assertEqual(len({SuppliedFloors.identity(row) for row in rows}), len(expected))
                 self.assertEqual({SuppliedFloors.identity(row): (row["ci_frac"], row["median_a_ms"]) for row in rows},
-                                 self.expected)
+                                 expected)
                 self.assertEqual({SuppliedFloors.identity(row): row["threshold_fraction"] for row in rows},
-                                 {key: values[0] for key, values in self.expected.items()})
+                                 {key: values[0] for key, values in expected.items()})
+
+    def test_floors_cover_only_current_benchmark_policies(self):
+        spec = importlib.util.spec_from_file_location("cuda_bench_checks", ROOT / "tests/examples/test_cuda_bench.py")
+        checks = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(checks)
+        self.assertEqual(AaNoiseAdvisory.PATHS, PATHS)
+        self.assertEqual(set(checks.POLICIES) - set(PATHS), {"scalar-reduction"})
+        self.assertEqual({row["case"].split("/")[1] for row in self.document["thresholds"] if row["family"] == "cuda"},
+                         set(PATHS))
 
     def test_complete_family_measurement_metric_matrix(self):
         counts = Counter((r["family"], r["measurement"], r["metric"]) for r in self.rows)
@@ -129,9 +147,9 @@ class AaNoiseAdvisoryTests(unittest.TestCase):
         self.assertEqual(len(cpu), 15)
         expected = {("cuda", f"{case}/{path}/{mode}", metric, "single_call")
                     for case, path, mode, metric in itertools.product(
-                        cuda, PATHS, ("allocate", "reuse"), ("gpu_ms", "wall_ms"))}
+                        cuda, SUPPLIED_PATHS, ("allocate", "reuse"), ("gpu_ms", "wall_ms"))}
         expected.update(("cuda", f"{case}/{path}/reuse", metric, "batched_per_launch")
-                        for case, path, metric in itertools.product(TINY, PATHS, ("gpu_ms", "wall_ms")))
+                        for case, path, metric in itertools.product(TINY, SUPPLIED_PATHS, ("gpu_ms", "wall_ms")))
         expected.update(("cpu_schedule", f"{case}/{backend}/{schedule}", "call_ms", "single_call")
                         for case, backend, schedule in itertools.product(cpu, ("c", "llvm"),
                                                                          ("block4", "block8", "scalar")))
@@ -289,7 +307,9 @@ class AaNoiseAdvisoryTests(unittest.TestCase):
     def test_lookup_uses_full_identity_and_does_not_infer_fallbacks(self):
         before = copy.deepcopy(self.document)
         for row in self.rows:
-            self.assertEqual(AaNoiseAdvisory.lookup(self.document, *SuppliedFloors.identity(row)), row)
+            identity = SuppliedFloors.identity(row)
+            self.assertEqual(AaNoiseAdvisory.lookup(self.document, *identity),
+                             row if SuppliedFloors.current(identity) else None)
         misses = [
             ("pytorch", "elementwise-256/baseline/reuse", "gpu_ms", "single_call"),
             ("cuda", "elementwise-256/baseline/allocate", "gpu_ms", "batched_per_launch"),
@@ -314,7 +334,7 @@ class AaNoiseAdvisoryTests(unittest.TestCase):
         self.assertEqual(GENERATED.read_text(encoding="utf-8"), AaNoiseAdvisory.render(self.document))
         code, output, error = self.run_cli("--check")
         self.assertEqual(code, 0, error)
-        self.assertIn("1078 inactive advisory floors", output)
+        self.assertIn("734 inactive advisory floors", output)
 
     def test_crlf_source_uses_the_same_normalized_hash(self):
         path = self.write_source(self.source_text)

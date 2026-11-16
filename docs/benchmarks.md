@@ -174,9 +174,12 @@ statistical look when a time cap interrupts a checkpoint interval.
 
 The current [floor file](../benchmarks/calibration/2026-10-29-aa2-ef53906c-noise-floors.json)
 replaces the first-run CUDA advisory and the residency/CPU-schedule placeholders.
-It contains 840 normal CUDA metric rows, 20 batched per-launch CUDA metric rows,
+It contains 504 normal CUDA metric rows, 12 batched per-launch CUDA metric rows,
 90 CPU-schedule wall-time-per-call rows named `call_ms`, and 128 residency metric
-rows. GPU-event and wall floors remain separate. Every row has `status: advisory`,
+rows. Its CUDA floors cover the `baseline`, `default` and `tile16` paths. The
+supplied rows for the removed `scalar32-reduction` and `staged32-reduction`
+policies are left out, and `scalar-reduction` has no floor until an A/A run
+measures it. GPU-event and wall floors remain separate. Every row has `status: advisory`,
 `active: false`, and `gates_pass_fail: false`.
 
 [`examples/benchmarks/aa_noise_advisory.py`](../examples/benchmarks/aa_noise_advisory.py) generates the
@@ -215,7 +218,7 @@ Provenance in the file records:
   throttle-mask samples, all aligned to CPU-schedule processes. Alignment alone
   does not establish a cause.
 
-The ten tiny `elementwise-256/*/reuse` and `matmul-7x13x11/*/reuse` cases are
+The six tiny `elementwise-256/*/reuse` and `matmul-7x13x11/*/reuse` cases are
 measurable in this artifact and have no `unresolvable` exclusion. Their batched
 floors come only from the supplied `B:` rows. Their normal pinned single-call
 floors come only from the normal rows. Reports show and check both forms under
@@ -238,7 +241,7 @@ and `short-per-case.csv` in the run directory, they agree with `analysis-final.m
 
 The apparent discrepancy counted different statistics. The generated
 `over_5_percent` values under `summary_from_supplied_rows` count `ci_frac > 0.05`.
-All 1,078 committed floors match the full CSV values rounded to four decimals,
+All 1,078 supplied floors match the full CSV values rounded to four decimals,
 so no threshold correction is needed. Rounded floors give medians of 0.01655
 and 0.0183 for CUDA GPU-event and wall; the full CSV medians round to 0.0166
 and 0.0183. The bootstrap was not rerun. Missing wall/residency medians and other
