@@ -2,14 +2,16 @@
 #include "runtime/capture_hooks.hpp"
 #include "runtime/program.hpp"
 #include "runtime/schedule_search_internal.hpp"
-#include "viz/viz.hpp"
+#include "viz/trace.hpp"
 #include <algorithm>
 #include <cstdint>
+#include <functional>
 #include <iterator>
 #include <list>
 #include <optional>
 #include <stdexcept>
 #include <string>
+#include <string_view>
 #include <unordered_set>
 #include <utility>
 #include <variant>
@@ -31,12 +33,15 @@ struct Storage {
   size_t bytes;
 };
 
-Storage storage(const Tensor &t, const std::string &what) {
+Storage storage(const Tensor &t, std::string_view kind, std::optional<size_t> index = {}) {
+  auto what = [&] {
+    return std::string(kind) + (index ? " " + std::to_string(*index) : std::string());
+  };
   if (t.op != Op::ARRAY)
-    reject(what + " must be an ARRAY tensor, not a lazy " + op_to_str(t.op) +
+    reject(what() + " must be an ARRAY tensor, not a lazy " + op_to_str(t.op) +
            " expression; compile it first");
   if (!t.has_storage())
-    reject(what + " has no storage");
+    reject(what() + " has no storage");
   const auto values = t.values();
   return {values.data(), values.size_bytes()};
 }
@@ -47,6 +52,20 @@ bool overlaps(Storage a, Storage b) {
   auto x = reinterpret_cast<std::uintptr_t>(a.data);
   auto y = reinterpret_cast<std::uintptr_t>(b.data);
   return x <= y ? y - x < a.bytes : x - y < b.bytes;
+}
+
+std::optional<size_t> overlapping_index(const std::vector<Storage> &list) {
+  std::vector<size_t> order;
+  for (size_t i = 0; i < list.size(); ++i)
+    if (list[i].bytes)
+      order.push_back(i);
+  std::sort(order.begin(), order.end(), [&](size_t a, size_t b) {
+    return std::less<const float *>()(list[a].data, list[b].data);
+  });
+  for (size_t k = 1; k < order.size(); ++k)
+    if (overlaps(list[order[k - 1]], list[order[k]]))
+      return std::max(order[k - 1], order[k]);
+  return std::nullopt;
 }
 
 struct Kernels {
@@ -60,6 +79,7 @@ struct Program {
   std::vector<std::optional<size_t>> inputs;
   std::vector<ValueId> writes;
   std::vector<ValueId> state;
+  std::vector<bool> is_state;
   bool uploaded = false;
   std::uint64_t first_id = 0, last_id = 0;
 };
@@ -200,15 +220,21 @@ struct CompiledFunction::Impl {
     CompileOptions compile = options.compile;
     if (const auto search = compile_search()) {
       compile.device = compile.device.value_or(Device::cpu());
+      for (auto &stage : planned.stages)
+        stage.kernel.viz_id = viz::reserve_kernel_id();
       schedule_search_detail::search_program(planned, compile, *search);
     }
+    std::vector<bool> is_state(planned.values.size(), false);
+    for (ValueId id : state)
+      if (id != no_value)
+        is_state[id] = true;
     const auto before = source_capture::last_id;
     program_detail::ProgramExecutor executor(
         std::move(planned), compile, std::move(swaps),
         cpu && !resident ? program_detail::InputStorage::Borrowed
                          : program_detail::InputStorage::Owned);
     return {std::move(executor), std::move(inputs), std::move(writes), std::move(state),
-            false, before + 1, source_capture::last_id};
+            std::move(is_state), false, before + 1, source_capture::last_id};
   }
 
   Kernels trace_kernels(const TensorList &placeholders, const TensorList &results,
@@ -309,19 +335,17 @@ struct CompiledFunction::Impl {
 
   std::vector<Storage> targets(const Plan &plan) const {
     std::vector<Storage> result;
+    result.reserve(options.write_back.size());
     for (size_t j = 0; j < options.write_back.size(); ++j) {
       const Tensor &t = *options.write_back[j];
-      const std::string what = "write_back tensor " + std::to_string(j);
       const auto &shape = plan.write_shapes[j];
       if (t.shape != shape)
-        reject(what + " has shape " + shape_to_str(t.shape) + ", expected " +
-               shape_to_str(shape));
-      Storage s = storage(t, what);
-      for (Storage other : result)
-        if (overlaps(s, other))
-          reject(what + " overlaps another write_back tensor");
-      result.push_back(s);
+        reject("write_back tensor " + std::to_string(j) + " has shape " + shape_to_str(t.shape) +
+               ", expected " + shape_to_str(shape));
+      result.push_back(storage(t, "write_back tensor", j));
     }
+    if (const auto j = overlapping_index(result))
+      reject("write_back tensor " + std::to_string(*j) + " overlaps another write_back tensor");
     return result;
   }
 
@@ -373,11 +397,7 @@ struct CompiledFunction::Impl {
       }
       std::vector<program_detail::ProgramUpload> compared, rewritten;
       for (const auto &upload : uploaded)
-        (std::find(program->state.begin(), program->state.end(), upload.value) ==
-                 program->state.end()
-             ? compared
-             : rewritten)
-            .push_back(upload);
+        (program->is_state[upload.value] ? rewritten : compared).push_back(upload);
       if (!options.resident)
         executor.upload_inputs(rewritten);
       executor.upload_inputs(compared, true);

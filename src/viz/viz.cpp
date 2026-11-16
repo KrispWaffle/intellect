@@ -1178,6 +1178,7 @@ std::string relay_setting() {
 struct State {
   std::atomic<bool> on{false};
   std::atomic<std::uint64_t> next_kernel{1};
+  std::unordered_set<std::uint64_t> unclaimed_ids;
   const std::chrono::steady_clock::time_point epoch =
       std::chrono::steady_clock::now();
   std::mutex mutex;
@@ -2083,7 +2084,25 @@ void commit(std::unique_ptr<KernelRecord> record) {
 
 }
 
-bool enabled() { return state().on.load(std::memory_order_relaxed); }
+namespace {
+thread_local int muted = 0;
+bool recording() { return state().on.load(std::memory_order_relaxed); }
+}
+
+bool enabled() { return !muted && recording(); }
+
+Trials::Trials() { ++muted; }
+Trials::~Trials() { --muted; }
+
+std::uint64_t reserve_kernel_id() {
+  if (!enabled())
+    return 0;
+  State &s = state();
+  const std::uint64_t id = s.next_kernel++;
+  std::lock_guard lock(s.mutex);
+  s.unclaimed_ids.insert(id);
+  return id;
+}
 
 void enable(bool on) { state().on = on; }
 
@@ -2231,7 +2250,7 @@ void record_check(State &s, std::uint64_t kernel, std::string_view name, std::sp
 }
 
 std::uint64_t search_begin(std::uint64_t kernel) {
-  if (!enabled() || !kernel)
+  if (!recording() || !kernel)
     return 0;
   State &s = state();
   std::lock_guard lock(s.mutex);
@@ -2351,9 +2370,15 @@ template <class F> static void guarded(std::unique_ptr<KernelRecord> &r, F f) {
 }
 
 static std::unique_ptr<KernelRecord> new_record(const GenerateOptions &options,
-                                                std::string name) {
+                                                std::string name, std::uint64_t reserved_id = 0) {
   auto record = std::make_unique<KernelRecord>();
-  record->id = state().next_kernel++;
+  State &s = state();
+  bool adopted = false;
+  if (reserved_id) {
+    std::lock_guard lock(s.mutex);
+    adopted = s.unclaimed_ids.erase(reserved_id) != 0;
+  }
+  record->id = adopted ? reserved_id : s.next_kernel++;
   record->start_us = now_us();
   record->name = std::move(name);
   record->scope = scope_path();
@@ -2528,7 +2553,7 @@ std::uint64_t program(program_detail::ProgramPlan &plan, const GenerateOptions &
     std::vector<std::unique_ptr<KernelRecord>> children;
     for (const auto &stage : plan.stages) {
       const auto &kernel = stage.kernel;
-      auto child = new_record(options, kernel.kernel_name);
+      auto child = new_record(options, kernel.kernel_name, kernel.viz_id);
       child->parent = parent->id;
       child->backend = kernel.backend;
       if (kernel.plan.root) {

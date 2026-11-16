@@ -301,11 +301,6 @@ ProgramExecutor::Impl &ProgramExecutor::checked() const {
 const CudaTimings &ProgramExecutor::timings() const { return checked().times; }
 const CudaGraphInfo &ProgramExecutor::graphs() const { return checked().graph_info; }
 
-void ProgramExecutor::upload(ValueId id, std::span<const float> input) {
-  const program_detail::ProgramUpload entry{id, input};
-  upload_inputs(std::span(&entry, 1));
-}
-
 void ProgramExecutor::upload_inputs(std::span<const program_detail::ProgramUpload> inputs,
                                   bool skip_unchanged) {
   auto &p = checked();
@@ -379,32 +374,6 @@ void ProgramExecutor::upload_inputs(std::span<const program_detail::ProgramUploa
   if (!inputs.empty()) {
     p.uploads_pending = true;
     p.times.upload_ms += elapsed(started);
-  }
-#endif
-}
-
-void ProgramExecutor::download(ValueId id, std::span<float> output) const {
-  auto &p = checked();
-  p.healthy();
-  const size_t slot = p.download_slot(id, output), bytes = p.bytes[id];
-#if INTELLECT_ENABLE_CUDA
-  try {
-    ContextOperation op(p.state);
-    const auto started = Clock::now();
-    if (bytes) {
-      try {
-        test::record_call(test::DriverCall::DtoH);
-        check(cuMemcpyDtoHAsync(output.data(), p.values[slot].pointer(), bytes, p.stream),
-              "cuMemcpyDtoHAsync program", &op.state());
-        test::record_transfer(test::DriverCall::DtoH, bytes);
-        check(stream_sync(p.stream), "cuStreamSynchronize program download", &op.state());
-      } catch (...) { p.failed(op); throw; }
-    }
-    op.finish();
-    p.times.download_ms += elapsed(started);
-  } catch (...) {
-    p.committable = false;
-    throw;
   }
 #endif
 }

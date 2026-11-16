@@ -48,6 +48,16 @@ private:
 
 std::uint64_t program(program_detail::ProgramPlan &plan, const GenerateOptions &options);
 
+std::uint64_t reserve_kernel_id();
+
+class Trials {
+public:
+  Trials();
+  ~Trials();
+  Trials(const Trials &) = delete;
+  Trials &operator=(const Trials &) = delete;
+};
+
 void compiled(const GeneratedKernel &kernel, std::uint64_t id, std::string_view source);
 
 struct ProfileRow {

@@ -7,7 +7,6 @@
 #include <mutex>
 #include <stdexcept>
 #include <string>
-#include <type_traits>
 #include <utility>
 
 namespace webgpu_detail {
@@ -81,31 +80,16 @@ void push_scopes(DeviceState &state);
 std::string pop_scopes(DeviceState &state);
 
 template <class F>
-auto scoped(const std::lock_guard<std::mutex> &, DeviceState &state, const std::string &what, F &&body) {
+void scoped(const std::lock_guard<std::mutex> &, DeviceState &state, const std::string &what, F &&body) {
   push_scopes(state);
-  auto fail = [&](const std::string &error) {
-    throw std::runtime_error("webgpu: " + what + " failed: " + error);
-  };
-  if constexpr (std::is_void_v<decltype(body())>) {
-    try {
-      body();
-    } catch (...) {
-      pop_scopes(state);
-      throw;
-    }
-    if (auto error = pop_scopes(state); !error.empty()) fail(error);
-  } else {
-    auto result = [&] {
-      try {
-        return body();
-      } catch (...) {
-        pop_scopes(state);
-        throw;
-      }
-    }();
-    if (auto error = pop_scopes(state); !error.empty()) fail(error);
-    return result;
+  try {
+    body();
+  } catch (...) {
+    pop_scopes(state);
+    throw;
   }
+  if (auto error = pop_scopes(state); !error.empty())
+    throw std::runtime_error("webgpu: " + what + " failed: " + error);
 }
 
 }

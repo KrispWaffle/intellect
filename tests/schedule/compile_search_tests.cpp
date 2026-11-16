@@ -4,6 +4,7 @@
 #include "compiler/program_plan.hpp"
 #include "runtime/program.hpp"
 #include "runtime/schedule_search_internal.hpp"
+#include "support/json.hpp"
 #include <algorithm>
 #include <bit>
 #include <cstdlib>
@@ -12,6 +13,7 @@
 #include <iterator>
 #include <iostream>
 #include <optional>
+#include <set>
 
 namespace fs = std::filesystem;
 
@@ -349,6 +351,42 @@ void staged_expression(const JitOptions &cc, const fs::path &work) {
             hits.searched == first.searched && hits.measured == 0,
         "the same kernel again finds every stage in the cache");
 
+  CompileOptions kept_modules = options;
+  kept_modules.native.work_root = work / "staged-modules";
+  kept_modules.native.keep_artifacts = true;
+  auto modules_built = [&](const char *what) {
+    fs::remove_all(kept_modules.native.work_root);
+    fs::create_directories(kept_modules.native.work_root);
+    const Kernel kernel = Kernel::compile(expression, kept_modules);
+    check(same_bits(run_poisoned(kernel, what), reference), std::string(what) + " keeps every bit");
+    const auto dirs = std::distance(fs::directory_iterator(kept_modules.native.work_root),
+                                    fs::directory_iterator());
+    return std::pair(dirs, kernel.generated().source);
+  };
+  const auto [warm, warm_source] = modules_built("staged warm");
+  check(warm == 1 && warm_source == found.generated().source,
+        "a compile that finds the stages and their check in the cache builds the selected kernel alone");
+
+  ScheduleSearchOptions budget_0;
+  budget_0.cache_directory = work / "staged-cache";
+  budget_0.budget = std::chrono::milliseconds(0);
+  for (const auto &record : fs::directory_iterator(budget_0.cache_directory)) {
+    std::ifstream in(record.path(), std::ios::binary);
+    const std::string bytes((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
+    if (bytes.find("intellect-schedule-check-1") != std::string::npos)
+      fs::remove(record.path());
+  }
+  set_compile_search(budget_0);
+  const auto [unchecked, unchecked_source] = modules_built("staged unchecked");
+  check(unchecked == 1 && unchecked_source == plain.generated().source,
+        "a budget of 0 does not check cached stages together and compiles the requested kernel");
+  budget_0.cache_directory = work / "staged-empty-cache";
+  fs::remove_all(budget_0.cache_directory);
+  set_compile_search(budget_0);
+  const auto [cold, cold_source] = modules_built("staged budget 0");
+  check(cold == 1 && cold_source == plain.generated().source,
+        "a budget of 0 without cached stages runs no stage and compiles the requested kernel");
+
 #ifndef _WIN32
   const fs::path dir = work / "breaking-kernels";
   fs::remove_all(dir);
@@ -370,10 +408,9 @@ void staged_expression(const JitOptions &cc, const fs::path &work) {
   set_compile_search(std::nullopt);
 }
 
-// The kernel the search selects keeps the trace of the kernel generate() gave.
 void traced(const JitOptions &cc, const fs::path &work) {
   nn::manual_seed(23);
-  auto a = uniform({128, 128}), b = uniform({128, 128});
+  auto a = uniform({128, 128}), b = uniform({128, 128}), bias = uniform({128});
   CompileOptions options = baseline(Device::cpu());
   options.native = cc;
   viz::clear();
@@ -381,15 +418,36 @@ void traced(const JitOptions &cc, const fs::path &work) {
   search_with(work / "traced-cache");
   const Kernel found = Kernel::compile(matmul(a, b), options);
   found.run();
+  auto f = jit([b, bias](const TensorList &in) { return layer(in, b, bias); }, options);
+  f({a});
   const fs::path trace = work / "trace.json";
   viz::save(trace);
   viz::enable(false);
   viz::clear();
   std::ifstream in(trace);
-  const std::string json((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
+  const std::string text((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
   check(searched(found.generated().plan) && found.generated().viz_id != 0 &&
-            json.find("compiled without a generate() trace") == std::string::npos,
+            text.find("compiled without a generate() trace") == std::string::npos,
         "a searched kernel keeps its generate() trace");
+  const json::Value root = json::parse(text);
+  std::set<double> kernels;
+  for (const auto &kernel : root.find("kernels")->items)
+    kernels.insert(kernel.find("id")->number);
+  const auto *plan = FunctionAccess::plan(f, {{128, 128}});
+  check(plan && plan->stages.size() >= 2, "the traced function runs as a program of several stages");
+  std::set<double> searched_kernels;
+  for (const auto &search : root.find("searches")->items)
+    searched_kernels.insert(search.find("kernel")->number);
+  bool every_stage = true;
+  for (const auto &stage : plan->stages)
+    every_stage = every_stage && searched_kernels.contains(double(stage.kernel.viz_id));
+  check(searched_kernels.size() == 1 + plan->stages.size() && every_stage,
+        "the kernel and each stage of the program have a schedule search");
+  for (const auto &event : root.find("events")->items) {
+    const auto *kernel = event.find("kernel");
+    check(!kernel || kernels.contains(kernel->number),
+          "every event names a recorded kernel: the search's trials are not traced");
+  }
   set_compile_search(std::nullopt);
 }
 

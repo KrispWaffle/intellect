@@ -4,7 +4,6 @@
 #include "viz/trace.hpp"
 #include "viz/viz.hpp"
 #include <cstdint>
-#include <limits>
 #include <stdexcept>
 #include <utility>
 
@@ -38,13 +37,6 @@ struct ResidentTrainStep::Impl {
       : recipe(std::move(prepared)), lease(recipe.state),
         function(detail::step_function(recipe, options, true)),
         selected_device(options.device.value_or(Device::cpu())) {
-    for (const auto &update : recipe.updates) {
-      const size_t bytes =
-          static_cast<size_t>(checked_numel(update.target->shape)) * sizeof(float);
-      if (summary.state_bytes > std::numeric_limits<size_t>::max() - bytes)
-        invalid("optimizer state byte count overflows");
-      summary.state_bytes += bytes;
-    }
     const auto before = source_capture::last_id;
     function.compile({});
     first_id = before + 1;
