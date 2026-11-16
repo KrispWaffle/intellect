@@ -249,6 +249,10 @@ void file_rejections() {
   check(rejected(raw_file("many_values.safetensors", metadata_of_zeros((size_t(1) << 20) - 2), {}),
                  "a header past 2^20 JSON values").find("more than 1048576 values") != std::string::npos,
         "the error names the value limit");
+  for (const std::string name : {"a\\ud800b", "a\xff" "b"})
+    check(rejected(raw_file("bad_name.safetensors", "{\"" + name + "\":" + info("F32", "[1]", 0, 4) + "}", {1}),
+                   "a name that is not valid UTF-8").find("not valid UTF-8") != std::string::npos,
+          "the error says the name is not valid UTF-8");
   rejected(raw_file("not_json.safetensors", "{\"a\":", {}), "a malformed header");
   rejected(raw_file("array.safetensors", "[]", {}), "a header that is not an object");
   rejected(raw_file("fraction.safetensors", "{\"a\":" + info("F32", "[1.5]", 0, 4) + "}", {1}),

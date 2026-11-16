@@ -279,6 +279,8 @@ private:
     using Kind = json::Value::Kind;
     const auto *dtype = info.find("dtype"), *shape = info.find("shape");
     const auto *offsets = info.find("data_offsets");
+    if (!valid_utf8(name))
+      fail("the name '" + escaped(name) + "' is not valid UTF-8, which safetensors requires");
     if (!info.is(Kind::Object) || !dtype || !dtype->is(Kind::String) || !shape ||
         !shape->is(Kind::Array) || !offsets || !offsets->is(Kind::Array) || offsets->items.size() != 2)
       fail("'" + name + "' needs a dtype string, a shape array and data_offsets [begin, end]");
