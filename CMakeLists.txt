@@ -31,6 +31,11 @@ if(MINGW)
     add_link_options(-static)
 endif()
 
+# Aggregates are initialized partially on purpose, relying on default member initializers.
+if(CMAKE_CXX_COMPILER_ID MATCHES "^(GNU|Clang|AppleClang)$")
+    add_compile_options(-Wall -Wextra -Wno-missing-field-initializers)
+endif()
+
 if(NOT CMAKE_BUILD_TYPE AND NOT CMAKE_CONFIGURATION_TYPES)
     set(CMAKE_BUILD_TYPE Debug CACHE STRING "Build configuration" FORCE)
 endif()

@@ -306,9 +306,9 @@ GraphInfo validate_graph(std::span<const IOpPtr> roots) {
 using Fusions = std::unordered_map<const IOp *, IOpPtr>;
 using Prologues = std::unordered_set<const IOp *>;
 using Views = std::unordered_map<const IOp *, IOpPtr>;
-constexpr std::uint64_t cuda_scalar_prologue_output_cutoff = 4096;
-constexpr std::uint64_t cuda_scalar_prologue_min_terms = 256;
-constexpr std::uint64_t cuda_minmax_scalar_prologue_output_cutoff = 1024;
+constexpr int cuda_scalar_prologue_output_cutoff = 4096;
+constexpr int cuda_scalar_prologue_min_terms = 256;
+constexpr int cuda_minmax_scalar_prologue_output_cutoff = 1024;
 
 bool view_of_stored(const IOp &node,
                     const std::unordered_map<const IOp *, size_t> &consumers,

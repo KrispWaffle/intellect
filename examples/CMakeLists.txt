@@ -54,4 +54,5 @@ if(MSVC)
 else()
     target_compile_options(example_matmul_bench_aot PRIVATE
         "$<$<COMPILE_LANGUAGE:C>:-O2;-fno-fast-math;-ffp-contract=off;-fno-math-errno>")
+    target_compile_options(example_matmul_bench_aot PRIVATE "$<$<COMPILE_LANGUAGE:C>:-Wno-unused-variable>")
 endif()
