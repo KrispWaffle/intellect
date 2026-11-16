@@ -273,7 +273,8 @@ def check_live_protocol(cli):
 
 class LiveProgram:
     """`intellect_viz_tests --live` sending to the relay at base: it records one
-    kernel, then a second once finish() opens its gate. Killed on exit."""
+    kernel, a second once second_kernel() opens its gate, and ends once finish()
+    opens the next. Killed on exit."""
 
     def __init__(self, exe, base, checkpoint_every=None, **extra):
         self.scratch = tempfile.TemporaryDirectory()
@@ -851,18 +852,25 @@ def check_key(cli, exe):
         check("open to anyone who can reach it" in "".join(relay.log), "a relay without a key says it is open")
 
 
-class TlsProxy:
-    """A reverse proxy as one stands in front of a relay: it ends TLS on a
-    loopback port, passes each request to `port` with X-Forwarded-Proto, and
-    the answer back."""
+class Proxy:
+    """A reverse proxy as one stands in front of a relay: it passes each
+    request to `port` with X-Forwarded-Proto and X-Forwarded-For, and the
+    answer back. Given a certificate and key, it ends TLS first. `intercept`
+    sees each request's head first and may return an answer to send instead
+    of passing the request on; `seen` holds when each request arrived."""
 
-    def __init__(self, port, certificate, key):
+    def __init__(self, port, certificate=None, key=None, intercept=None):
         self.target = port
-        self.context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
-        self.context.load_cert_chain(certificate, key)
+        self.context = None
+        if certificate:
+            self.context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+            self.context.load_cert_chain(certificate, key)
+        self.intercept = intercept
         self.listener = socket.create_server(("127.0.0.1", 0))
         self.port = self.listener.getsockname()[1]
+        self.url = f"http://127.0.0.1:{self.port}"
         self.requests = 0
+        self.seen = []
         threading.Thread(target=self.accept, daemon=True).start()
 
     def accept(self):
@@ -875,7 +883,7 @@ class TlsProxy:
 
     def carry(self, raw):
         try:
-            with self.context.wrap_socket(raw, server_side=True) as client:
+            with self.context.wrap_socket(raw, server_side=True) if self.context else raw as client:
                 data = b""
                 while b"\r\n\r\n" not in data:
                     data += client.recv(65536) or b"\r\n\r\n"
@@ -886,8 +894,15 @@ class TlsProxy:
                     if not more:
                         return
                     body += more
+                self.seen.append((time.monotonic(), head.split(b"\r\n")[0].decode()))
+                answer = self.intercept(head) if self.intercept else None
+                if answer:
+                    client.sendall(answer)
+                    return
+                scheme = b"https" if self.context else b"http"
                 with socket.create_connection(("127.0.0.1", self.target)) as relay:
-                    relay.sendall(head + b"\r\nX-Forwarded-Proto: https\r\n\r\n" + body)
+                    relay.sendall(head + b"\r\nX-Forwarded-Proto: " + scheme +
+                                  b"\r\nX-Forwarded-For: 203.0.113.7\r\n\r\n" + body)
                     self.requests += 1
                     while answer := relay.recv(65536):
                         client.sendall(answer)
@@ -899,6 +914,56 @@ class TlsProxy:
 
     def __exit__(self, *exc):
         self.listener.close()
+
+
+def check_busy(cli, exe):
+    """A relay that answers 503 busy for a moment does not end live viewing."""
+    busy = []
+
+    def intercept(head):
+        if head.startswith(b"POST /traces/") and not busy:
+            busy.append(head)
+            return b"HTTP/1.0 503 Service Unavailable\r\nContent-Length: 16\r\n\r\nbusy; try again\n"
+
+    with Relay(cli) as relay, Proxy(relay.port, intercept=intercept) as proxy, \
+            LiveProgram(exe, proxy.url) as program:
+        code = program.code()
+        check(code is not None, f"the program announces its live run: {program.lines}")
+        if not code:
+            return
+        program.second_kernel()
+        deadline = time.monotonic() + 30
+        while len(merged(chunks(relay, code)["chunks"])["kernels"]) < 2 and time.monotonic() < deadline:
+            time.sleep(0.2)
+        status, output = program.finish()
+        after = chunks(relay, code)
+        check(busy and status == 0 and after["state"] == "done" and len(merged(after["chunks"])["kernels"]) == 2
+              and "live viewing ended" not in output,
+              f"after a 503 the program sends the rest of the run live: {after['state']} {output!r}")
+
+
+def check_heartbeat(cli, exe):
+    """A send that takes long does not keep the program from sending at least every 10 seconds."""
+    held = []
+
+    def intercept(head):
+        if head.startswith(b"POST /traces/") and b"X-Viz-Seq" in head and not held:
+            held.append(time.monotonic())
+            time.sleep(2)
+
+    with Relay(cli) as relay, Proxy(relay.port, intercept=intercept) as proxy, \
+            LiveProgram(exe, proxy.url) as program:
+        code = program.code()
+        check(code is not None, f"the program announces its live run: {program.lines}")
+        if not code:
+            return
+        program.second_kernel()
+        deadline = time.monotonic() + 40
+        while not (held and [t for t, _ in proxy.seen if t > held[0] + 1]) and time.monotonic() < deadline:
+            time.sleep(0.2)
+        later = [t - held[0] for t, _ in proxy.seen if held and t > held[0] + 1]
+        check(later and later[0] <= 11, f"a send that took 2 s is followed by another within 10 s: {later[:1]}")
+        program.finish()
 
 
 def check_https(cli, exe):
@@ -917,7 +982,7 @@ def check_https(cli, exe):
             print("SKIP uploads over HTTPS:", f"no {' or '.join(missing)}" if missing else
                   f"openssl made no certificate: {made.stderr.strip()[-200:]}")
             return
-        with Relay(cli, key=KEY) as relay, TlsProxy(relay.port, certificate, key) as proxy:
+        with Relay(cli, key=KEY) as relay, Proxy(relay.port, certificate, key) as proxy:
             base = f"https://127.0.0.1:{proxy.port}"
             trusted = dict(VIZ_RELAY_KEY=KEY, CURL_CA_BUNDLE=certificate)
             browser = session(relay)
@@ -973,6 +1038,8 @@ def main():
     check_expiry(args.cli)
     check_key(args.cli, args.exe)
     check_https(args.cli, args.exe)
+    check_busy(args.cli, args.exe)
+    check_heartbeat(args.cli, args.exe)
     check_unreachable(args.cli, args.exe)
     if failures:
         print(f"{failures} failure(s)")
