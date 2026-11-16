@@ -5,6 +5,7 @@
 #include "compiler/linearize.hpp"
 #include "render/codegen.hpp"
 #include <string>
+#include <unordered_set>
 #include <vector>
 
 struct CCode {
@@ -45,6 +46,7 @@ public:
 
 private:
   int next_tmp = 0;
+  std::unordered_set<const IOp *> read_by_name;
 
   static std::string int_literal(int val);
   std::string alloc_tmp();
