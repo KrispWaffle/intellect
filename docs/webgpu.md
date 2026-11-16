@@ -104,8 +104,9 @@ only and reject a WebGPU device.
 Compiling creates one compute pipeline per stage, each from a module that
 holds only that stage, and allocates every buffer once. Scratch buffers whose
 lifetimes do not overlap share storage: each buffer takes the smallest free
-slot that already fits it. Stable Diffusion's denoising step needs 3.5 GB of
-scratch this way, beside 3.4 GB of weights. The device requests the adapter's
+slot that already fits it. Stable Diffusion's denoising step needs 0.38 GB of
+scratch this way, beside 3.4 GB of weights; it needed 3.5 GB before
+[fused attention](#attention). The device requests the adapter's
 largest limits, because some kernels bind more than WebGPU's 128 MiB default:
 GPT-2's 154 MB token embedding table, for example.
 
@@ -300,7 +301,25 @@ stage's scalar program, which the linearizer still emits and checks,
 recomputes the row's maximum and sum for each output instead of storing
 them.
 
-TODO(#91 timings): the stage times against the stored plan go here.
+On an RTX 5070 with Dawn on Vulkan (Linux, driver 595), Stable Diffusion's
+attention takes, per block and per denoising step, with each stage submitted
+and waited for alone (median of 3 runs, which spread by under 1%):
+
+| Attention | Stored | Fused |
+| --- | ---: | ---: |
+| 64x64 self, 4096 queries and keys, head 40 | 17.38 ms | 3.89 ms |
+| 64x64 cross, 77 keys | 0.64 ms | 0.17 ms |
+| 32x32 self, 1024 queries and keys, head 80 | 1.68 ms | 0.64 ms |
+| 32x32 cross, 77 keys | 0.33 ms | 0.11 ms |
+
+Stored, the 64x64 self-attention is six stages: the scaled scores 2.72 ms,
+their maximum 1.78 ms, the exponentials 3.60 ms, their sum 1.77 ms, the
+division 3.59 ms and the product with `v` 3.93 ms. The step stores 0.38 GB
+of scratch instead of 3.5 GB, and its peak GPU memory fell from 8.5 to
+5.5 GiB. The 16x16 and 8x8 attentions have heads of 160, which the planner
+leaves stored: in one compute pass, an attention-only kernel with 8 heads of
+160 took 0.385 ms stored and 0.495 ms fused at 256 queries and keys, and
+0.120 ms and 0.151 ms at 64.
 
 ## Export for the browser
 
@@ -451,12 +470,12 @@ to the next latent `[1, 4, 64, 64]`), and the VAE decoder (latent to
 GEGLU, nearest 2x upsampling, and attention are composed from intellect's
 operations in the example. Everything runs in float32.
 
-On an RTX 5070 with Vulkan on Linux, a 20-step image takes about 16 s:
+On an RTX 5070 with Vulkan on Linux, a 20-step image takes about 14.5 s:
 compiling the three kernels 3 s (7 s before the driver has cached their
-shaders), each step 0.30 s after a first of 1.1 s, decoding 0.37 s, and the
-rest loading weights. Before [output blocks](#output-blocks) a step took
-1.31 s, decoding 2.0 s, and the image 39 s. TODO(#91 timings): these times
-predate [fused attention](#attention).
+shaders), each step 0.23 s after a first of 1.2 s, decoding 0.37 s, and the
+rest loading weights. Before [fused attention](#attention) a step took
+0.30 s and the image about 16 s. Before [output blocks](#output-blocks) a
+step took 1.31 s, decoding 2.0 s, and the image 39 s.
 
 To run it in a browser instead, export it and serve the folder:
 
@@ -471,8 +490,9 @@ takes a prompt, step count, guidance scale, and seed, and draws the image on a
 canvas with a download link. A Web Worker runs a port of the CLIP tokenizer and
 the same DDIM loop, so the three kernels and their 2.1 GB of float16 weights
 share one GPU device and one pool of scratch memory (`createScratch()`), so
-the page needs about 6.9 GB of GPU memory. With less free, it reports the
-error instead of drawing. Its noise generator differs from the C++ example's, so
+the page needed about 6.9 GB of GPU memory before
+[fused attention](#attention); its memory has not been measured since. With
+less free, it reports the error instead of drawing. Its noise generator differs from the C++ example's, so
 one seed gives different images in the two. In headless Chrome on an RTX 5070
 the page loaded in about 17 s from a local server and generated a 20-step
 image in about 33 s before output blocks; it has not been timed since.
