@@ -73,12 +73,13 @@ jobs:
           key: ccache-${{ matrix.name }}-${{ github.sha }}
           restore-keys: ccache-${{ matrix.name }}-
 
-      # Both the C++ compiler and the compilers for generated code are explicit,
-      # so nothing depends on what the runner image puts first on PATH.
+      # Every compiler is explicit, so nothing depends on what the runner image
+      # puts first on PATH.
       - name: Configure
         run: |
           cmake --preset "${{ matrix.preset }}" \
             -DCMAKE_CXX_COMPILER="${{ matrix.cxx }}" \
+            -DCMAKE_C_COMPILER="${{ matrix.cc }}" \
             -DCMAKE_CXX_COMPILER_LAUNCHER=ccache \
             -DINTELLECT_TEST_CC="${{ matrix.cc }}" \
             -DINTELLECT_JIT_CC="${{ matrix.cc }}" \

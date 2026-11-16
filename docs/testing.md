@@ -700,7 +700,7 @@ The same commands run locally on Linux, with the compilers spelled out as in
 the workflow:
 
 ```sh
-cmake --preset ci-debug -DCMAKE_CXX_COMPILER=g++-13 \
+cmake --preset ci-debug -DCMAKE_CXX_COMPILER=g++-13 -DCMAKE_C_COMPILER=gcc-13 \
   -DINTELLECT_TEST_CC=gcc-13 -DINTELLECT_JIT_CC=gcc-13 \
   -DINTELLECT_CLANG=clang-18 -DINTELLECT_JIT_CLANG=clang-18
 cmake --build --preset ci-debug --parallel
