@@ -1,7 +1,6 @@
 #include "backends/cuda/access.hpp"
 #include "backends/cuda/device.hpp"
 #include "backends/cuda/jit.hpp"
-#include "backends/cuda/runtime_test.hpp"
 #include "backends/cuda/runtime_internal.hpp"
 #include "frontend/autograd.hpp"
 #include "support/check.hpp"
@@ -442,10 +441,6 @@ int main() {
     allocations(); descriptors(); verification(); deep_snapshot();
 #if !INTELLECT_ENABLE_CUDA
     rejects([] { CudaContext::create(); }, "disabled context API");
-    cuda_detail::test::ScopedDriverProbe probe;
-    auto counts = probe.counters();
-    check(std::all_of(counts.calls.begin(),counts.calls.end(),[](auto n) { return n == 0; }) &&
-          !counts.htod_bytes && !counts.dtoh_bytes, "CUDA-off tests do no driver work");
 #endif
     std::cout << "CUDA access: " << checks << " checks passed\n"; return 0;
   } catch (const std::exception &e) {

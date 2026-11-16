@@ -361,7 +361,13 @@ int main() {
     auto guard=source.find("if (tid >= 2147483647ull) return;");
     auto narrow=source.find("= (int)tid;");
     check(guard!=std::string::npos && narrow!=std::string::npos && guard<narrow,"bounds check before narrowing");
-    check((static_cast<uint64_t>(INT_MAX)+255)/256==8388608,"INT_MAX grid arithmetic");
+    GenerateOptions huge_options{genType::CUDA}; huge_options.optimize=false; huge_options.schedule=ScheduleMode::Baseline;
+    auto huge_kernel=generate(expand(tensor(1.0f),{INT_MAX})+tensor(1.0f),huge_options);
+    check(huge_kernel.launches.size()==1,"INT_MAX elementwise launch");
+    const auto &huge_launch=huge_kernel.launches[0];
+    check(static_cast<uint64_t>(huge_launch.grid_x)*huge_launch.block_x>=static_cast<uint64_t>(INT_MAX) &&
+          static_cast<uint64_t>(huge_launch.grid_x-1)*huge_launch.block_x<static_cast<uint64_t>(INT_MAX),
+          "INT_MAX grid covers every element with one partial block");
 #if !INTELLECT_ENABLE_CUDA
     auto availability=CudaJitKernel::availability();
     check(!availability.available && !availability.reason.empty(),"disabled availability");
