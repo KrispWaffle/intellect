@@ -71,7 +71,7 @@ static void verification() {
   check(p->allocation().slot_bytes.size() == 4 && p->physical_bytes() == p->logical_bytes(),
         "verified no-sharing request remains injective");
   check(shared->verified_access() && shared->physical_bytes() < p->physical_bytes(), "explicit sharing still works");
-  check(!prepare_cuda_access(g,false)->verified_access() && !prepare_cuda_access(g,true)->tuning_eligible(),
+  check(!prepare_cuda_access(g,{})->verified_access() && !prepare_cuda_access(g,{.reuse_scratch = true})->tuning_eligible(),
         "bool factory compatibility and no optional retained semantics");
   auto s = p->candidate(CudaTuneCandidate::Scalar,"renamed",false);
   auto t = p->candidate(CudaTuneCandidate::Tiled,"other",false);

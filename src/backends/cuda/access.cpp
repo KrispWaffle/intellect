@@ -432,11 +432,6 @@ CudaCandidateCode CudaAccessPlan::candidate(CudaTuneCandidate choice,
 }
 
 std::shared_ptr<const CudaAccessPlan>
-prepare_cuda_access(const GeneratedKernel &k, bool reuse_scratch) {
-  return prepare_cuda_access(k, CudaAccessRequest{reuse_scratch, false});
-}
-
-std::shared_ptr<const CudaAccessPlan>
 prepare_cuda_access(const GeneratedKernel &k, CudaAccessRequest request) {
   bool has_plan = validate_metadata(k);
   auto p = std::make_unique<CudaAccessPlan::Impl>();

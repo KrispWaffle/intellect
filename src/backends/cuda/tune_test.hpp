@@ -12,8 +12,7 @@ enum class TuneCheckpoint {
   Begin, BeforeGeneration, AfterGeneration, BeforeCompile, AfterCompile,
   BeforeAllocate, AfterAllocate, BeforeSnapshot, AfterSnapshot,
   BeforeValidation, AfterValidation, BeforeWarmup, AfterWarmup,
-  BeforeSample, AfterSample, BeforeCleanup, AfterCleanup,
-  BeforeRetirement, AfterRetirement, Count
+  BeforeSample, AfterSample, BeforeCleanup, AfterCleanup, Count
 };
 struct TuneCounters {
   uint64_t candidate_compiles = 0, validation_runs = 0, warmups = 0, samples = 0;

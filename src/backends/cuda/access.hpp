@@ -28,8 +28,6 @@ private:
   std::unique_ptr<const Impl> impl;
   explicit CudaAccessPlan(std::unique_ptr<const Impl>);
   friend std::shared_ptr<const CudaAccessPlan>
-  prepare_cuda_access(const GeneratedKernel &, bool);
-  friend std::shared_ptr<const CudaAccessPlan>
   prepare_cuda_access(const GeneratedKernel &, CudaAccessRequest);
 };
 
@@ -39,8 +37,6 @@ struct CudaCandidateCode {
   bool matches_requested = false;
 };
 
-std::shared_ptr<const CudaAccessPlan>
-prepare_cuda_access(const GeneratedKernel &, bool reuse_scratch);
 std::shared_ptr<const CudaAccessPlan>
 prepare_cuda_access(const GeneratedKernel &, CudaAccessRequest);
 }

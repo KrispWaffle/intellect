@@ -87,7 +87,7 @@ static void scratch_reuse_qualifiers() {
   for (int i = 0; i < 3; ++i) v = sum(v,{1},true);
   GenerateOptions options{genType::CUDA}; options.optimize = false;
   auto g = generate(v,options);
-  auto access = cuda_detail::prepare_cuda_access(g,true);
+  auto access = cuda_detail::prepare_cuda_access(g,{.reuse_scratch = true});
   check(access->verified_access() && access->physical_bytes() < access->logical_bytes(),
         "qualifier fixture actually shares scratch slots");
   input_qualifiers(g);
