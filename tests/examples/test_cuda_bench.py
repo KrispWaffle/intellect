@@ -454,7 +454,8 @@ def expected_cpu_checks(backends, suite, corpus=False):
     if corpus:
         both.update(('matmul_mat_mat', 'matmul_outer_k1'))
         block4_only.update(('matmul_long_k', 'matmul_specials'))
-        both.update(('composed_matmul_chain', 'composed_same_input_both_sides'))
+        both.update(('composed_matmul_chain', 'composed_same_input_both_sides',
+                     'composed_expand_under_pad_and_matmul'))
         block4_only.update(('composed_linear_bias_sum', 'composed_shared_matmul',
                             'composed_expression_operands'))
         both.add('random_7_composed_sum')

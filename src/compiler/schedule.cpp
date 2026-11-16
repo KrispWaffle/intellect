@@ -348,13 +348,13 @@ void end_epilogues_at_stored(std::span<const IOpPtr> roots, const std::vector<IO
 void store_epilogue_reads(std::span<const IOpPtr> roots, const std::vector<IOpPtr> &order,
                           const Fusions &fusions, std::unordered_set<const IOp *> &stored);
 
-Partition partition(std::span<const IOpPtr> roots,
-                    const std::vector<IOpPtr> &order,
-                    Fusions fusions,
-                    Prologues prologues = {},
-                    Views views = {},
-                    const RowReductions &rows = {},
-                    const std::unordered_set<const IOp *> &reread = {}) {
+Partition partition_once(std::span<const IOpPtr> roots,
+                         const std::vector<IOpPtr> &order,
+                         Fusions fusions,
+                         Prologues prologues,
+                         Views views,
+                         const RowReductions &rows,
+                         const std::unordered_set<const IOp *> &reread) {
   auto consumers = count_consumers(roots, order);
   std::unordered_set<const IOp *> stored = reread, seen;
   std::vector<const IOp *> pending;
@@ -425,6 +425,25 @@ Partition partition(std::span<const IOpPtr> roots,
       result.stages.push_back(node);
   }
   return result;
+}
+
+Partition partition(std::span<const IOpPtr> roots,
+                    const std::vector<IOpPtr> &order,
+                    const Fusions &fusions,
+                    const Prologues &prologues = {},
+                    const Views &views = {},
+                    const RowReductions &rows = {},
+                    std::unordered_set<const IOp *> reread = {},
+                    const std::unordered_set<const IOp *> &rereadable = {}) {
+  for (;;) {
+    auto result = partition_once(roots, order, fusions, prologues, views, rows, reread);
+    const size_t known = reread.size();
+    for (const auto &value : result.stages)
+      if (rereadable.count(value.get()))
+        reread.insert(value.get());
+    if (reread.size() == known)
+      return result;
+  }
 }
 
 std::unordered_set<const IOp *> boundary_set(const std::vector<IOpPtr> &baseline) {
@@ -1079,6 +1098,18 @@ std::unordered_set<const IOp *> reread_values(const GraphInfo &graph) {
   return values;
 }
 
+std::unordered_set<const IOp *> rereadable_values(const GraphInfo &graph) {
+  auto values = reread_values(graph);
+  const auto pads = reread_pads(graph);
+  for (const auto &node : graph.order) {
+    if (node->op == Op::PAD)
+      values.insert(node.get());
+    else if (node->op == Op::REDUCE && needs_stage(*node))
+      values.merge(smaller_inputs(*node, pads));
+  }
+  return values;
+}
+
 // WebGPU guarantees a shader stage 8 storage buffers, and a WGSL stage binds
 // one of them for its output.
 constexpr size_t wgsl_max_stage_reads = 7;
@@ -1141,14 +1172,17 @@ bool same_fusions(const Partition &a, const Partition &b) {
 }
 
 void cap_wgsl_reads(Partition &plan, std::span<const IOpPtr> roots, const std::vector<IOpPtr> &order,
-                    const std::unordered_set<const IOp *> &reread) {
+                    const std::unordered_set<const IOp *> &reread,
+                    const std::unordered_set<const IOp *> &rereadable) {
   auto stored = reread;
   while (const IOp *split = widest_fitting_value(plan.stages)) {
     stored.insert(split);
-    auto next = partition(roots, order, plan.epilogues, plan.prologues, plan.views, {}, stored);
+    auto next = partition(roots, order, plan.epilogues, plan.prologues, plan.views, {}, stored,
+                          rereadable);
     if (!same_fusions(next, plan)) {
       stored = reread;
-      next = partition(roots, order, next.epilogues, next.prologues, next.views, {}, stored);
+      next = partition(roots, order, next.epilogues, next.prologues, next.views, {}, stored,
+                       rereadable);
     }
     plan = std::move(next);
   }
@@ -1262,6 +1296,7 @@ Partition select_partition(std::span<const IOpPtr> roots, const GraphInfo &graph
   auto reread = reread_pads(graph);
   if (backend == genType::WGSL)
     reread.merge(reread_values(graph));
+  const auto rereadable = rereadable_values(graph);
   auto result = partition(roots, graph.order, {}, {}, views);
   std::vector<Attention> attentions;
   if (backend == genType::WGSL && sum_order(mode, backend) == SumOrder::Reordered)
@@ -1296,9 +1331,9 @@ Partition select_partition(std::span<const IOpPtr> roots, const GraphInfo &graph
     auto joined_views = views;
     join_attentions(attentions, graph, result.epilogues, result.prologues, joined_views);
     result = partition(roots, graph.order, result.epilogues, result.prologues, joined_views,
-                       row_reductions, reread);
+                       row_reductions, reread, rereadable);
     if (backend == genType::WGSL)
-      cap_wgsl_reads(result, roots, graph.order, reread);
+      cap_wgsl_reads(result, roots, graph.order, reread, rereadable);
     std::unordered_set<const IOp *> materialized;
     for (const auto &value : result.stages)
       materialized.insert(value.get());
@@ -1823,18 +1858,15 @@ void validate_plan(const KernelPlan &plan, genType backend, SumOrder order) {
   auto prologues = ReductionPrologue::infer(graph, plan.stages);
   std::erase_if(prologues, [&](const IOp *reduce) { return rows.count(reduce) != 0; });
   const auto views = select_views(graph, plan.stages);
-  auto values = reread_values(graph);
-  const auto pads = reread_pads(graph);
-  for (const auto &node : graph.order)
-    if (node->op == Op::REDUCE && needs_stage(*node))
-      values.merge(smaller_inputs(*node, pads));
+  const auto rereadable = rereadable_values(graph);
   std::unordered_set<const IOp *> reread;
   for (const auto &stage : plan.stages)
-    if (stage.value->op == Op::PAD || values.count(stage.value.get()))
+    if (rereadable.count(stage.value.get()))
       reread.insert(stage.value.get());
-  auto expected = partition({&plan.root, 1}, graph.order, fusions, prologues, views, rows, reread);
+  auto expected = partition({&plan.root, 1}, graph.order, fusions, prologues, views, rows, reread,
+                            rereadable);
   if (backend == genType::WGSL)
-    cap_wgsl_reads(expected, {&plan.root, 1}, graph.order, reread);
+    cap_wgsl_reads(expected, {&plan.root, 1}, graph.order, reread, rereadable);
   const auto &expected_stages = expected.stages;
   if (plan.stages.size() != expected_stages.size() ||
       plan.buffer_specs.size() != graph.inputs.size() + expected_stages.size() ||

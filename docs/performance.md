@@ -883,7 +883,10 @@ WebGPU plans also store the first elementwise value or permute that a
 reduction reads more than once per element, as a convolution without padding
 reads its input; see [output blocks](webgpu.md#output-blocks). C and CUDA plans
 keep the rules above, and an explicit plan on any backend may store such a
-value.
+value. A plan that stores such a value or a pad for another reason, such as two
+stages reading it, still counts views of it as views of stored data: two
+stages that read `expand(v)` each read it in place, and the plan does not store
+the expand.
 
 Every CUDA mode keeps a producer that draws random numbers, such as
 `stateless_uniform` or `nn::dropout`, materialized: NVRTC 13.3 for compute_100

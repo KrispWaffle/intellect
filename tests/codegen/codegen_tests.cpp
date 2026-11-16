@@ -1667,6 +1667,7 @@ static std::vector<float> interpret(const Linearizer &lin, size_t numel) {
     case Op::DIV: f[pc] = in(0)/in(1); break;
     case Op::EXP: f[pc] = std::exp(in(0)); break;
     case Op::LOG: f[pc] = std::log(in(0)); break;
+    case Op::SQRT: f[pc] = std::sqrt(in(0)); break;
     case Op::TANH: f[pc] = std::tanh(in(0)); break;
     case Op::ERF: f[pc] = std::erf(in(0)); break;
     case Op::POW: f[pc] = std::pow(in(0), in(1)); break;
@@ -2472,10 +2473,10 @@ static void test_cpu_schedules() {
       check(force_test_blocks(native_asm, 4) == 0, c.name + ": ASM stays scalar");
     }
   }
-  const size_t expected_blocked = 780;
+  const size_t expected_blocked = 788;
   check(blocked == expected_blocked, "blocks: " + std::to_string(blocked) +
         " forced kernels with full blocks, expected " + std::to_string(expected_blocked));
-  const size_t expected_laned = 368;
+  const size_t expected_laned = 388;
   check(laned == expected_laned, "lanes: " + std::to_string(laned) + " forced kernels with lanes, expected " +
         std::to_string(expected_laned));
   const size_t expected_scattered = 88;
