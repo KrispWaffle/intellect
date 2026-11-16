@@ -922,6 +922,11 @@ void layer_norm_values() {
             "a large constant row gives the bias");
   same_bits(run(nn::LayerNorm(1).forward(tensor({2, 1}, {3, -7}))), std::vector<float>{0, 0},
             "a single normalized element gives the bias");
+  same_bits(run(nn::layer_norm(tensor({2}, {1, 3}), {2}, nullptr, nullptr, 3.0f)), std::vector<float>{-0.5f, 0.5f},
+            "layer_norm adds eps to the variance under the square root");
+  const auto unit = run(nn::LayerNorm(2).forward(tensor({2}, {1, 3})));
+  const float spread = static_cast<float>(1 / std::sqrt(1 + 1e-5));
+  check(std::abs(unit[0] + spread) < 1e-7f && std::abs(unit[1] - spread) < 1e-7f, "LayerNorm's default eps is 1e-5");
   nn::LayerNorm four(4);
   four.load_state_dict({{"weight", tensor({4}, {2, 2, 2, 2})}, {"bias", tensor({4}, {1, -1, 0.5f, 3})}});
   same_bits(run(four.forward(tensor({4}, {1e20f, -1e20f, 0, 0}))), std::vector<float>{1, -1, 0.5f, 3},
@@ -953,6 +958,8 @@ void rms_norm_values() {
   same_bits(run(exact.forward(tensor({4}, {1, -1, -1, 1}))), std::vector<float>{2, -3, 1, 0.5f},
             "RMSNorm divides by the root mean square, then scales");
   same_bits(run(nn::RMSNorm(4).forward(zeros({1, 4}))), std::vector<float>(4, 0.0f), "a zero row stays zero");
+  same_bits(run(nn::rms_norm(tensor({2}, {3, 4}), {2}, nullptr, 3.5f)), std::vector<float>{0.75f, 1},
+            "rms_norm adds eps to the mean square under the square root");
   same_bits(run(exact.forward(tensor({4}, {1e20f, -1e20f, 1, 0}))), std::vector<float>{0, -0.0f, -0.0f, 0},
             "a row whose float32 mean square overflows gives zeros");
   const auto x = tensor({1, 4}, {1e-4f, -3e-4f, 2e-4f, 0});
@@ -1036,6 +1043,21 @@ void attention_values() {
             "attn_mask is added to the scores, and a query masked from every key gives out_proj.bias");
   same_bits(run(mean.forward(rows_of(query, 0, 2), values, values, nullptr, true)), std::vector<float>{1.5f, 1, 2.5f, -2},
             "is_causal lets query i see keys 0 to i");
+
+  nn::MultiheadAttention scaled(4, 2);
+  std::vector<float> identity(12 * 4, 0.0f);
+  for (int row = 0; row < 12; ++row) identity[row * 4 + row % 4] = 1;
+  scaled.load_state_dict({{"in_proj_weight", tensor({12, 4}, identity)},
+                          {"in_proj_bias", zeros({12})},
+                          {"out_proj.weight", tensor({4, 4}, {1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1})},
+                          {"out_proj.bias", zeros({4})}});
+  const auto attended = run(scaled.forward(tensor({1, 4}, {1, 1, 0, 0}), tensor({2, 4}, {1, 0, 0, 0, 0, 0, 0, 0}),
+                                           tensor({2, 4}, {1, 0, 2, 0, 0, 1, 0, 4})));
+  const double first = 1 / (1 + std::exp(-1 / std::sqrt(2.0)));
+  const std::vector<double> want{first, 1 - first, 1, 2};
+  bool near = attended.size() == want.size();
+  for (size_t i = 0; near && i < want.size(); ++i) near = std::abs(attended[i] - want[i]) < 1e-6;
+  check(near, "each head scales its scores by 1/sqrt(head_dim)");
 
   nn::MultiheadAttention parts(2, 2);
   parts.load_state_dict({{"in_proj_weight", tensor({6, 2}, {1, 0, 0, 1, 100, 0, 0, 100, 0, 1, 1, 0})},

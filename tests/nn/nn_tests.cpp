@@ -792,6 +792,59 @@ void crossentropy(Backend be) {
          gradients(impossible_loss, {masked_logits})[0], {1, -1});
 }
 
+void losses(Backend be) {
+  const std::vector<float> in{0.5f, -1, 2, 3}, target{1, 1, -0.5f, 3};
+  auto x = tensor({2, 2}, in), y = tensor({2, 2}, target);
+  std::vector<float> squared, absolute, huber, huber2, logistic;
+  for (size_t i = 0; i < in.size(); i++) {
+    const double d = std::fabs(double(in[i]) - target[i]);
+    squared.push_back(float(d * d));
+    absolute.push_back(float(d));
+    huber.push_back(float(d < 1 ? 0.5 * d * d : d - 0.5));
+    huber2.push_back(float(d < 2 ? 0.5 * d * d : 2 * (d - 1)));
+  }
+  auto total = [](const std::vector<float> &v) {
+    double sum = 0;
+    for (float value : v) sum += value;
+    return sum;
+  };
+  auto mean_of = [&](const std::vector<float> &v) { return std::vector<float>{float(total(v) / v.size())}; };
+  auto sum_of = [&](const std::vector<float> &v) { return std::vector<float>{float(total(v))}; };
+  expect("mse_loss mean", be, nn::mse_loss(x, y), mean_of(squared), 1e-6f);
+  expect("mse_loss sum", be, nn::mse_loss(x, y, nn::Reduction::Sum), sum_of(squared), 1e-6f);
+  expect("mse_loss none", be, nn::mse_loss(x, y, nn::Reduction::None), squared, 1e-6f);
+  expect("l1_loss mean", be, nn::l1_loss(x, y), mean_of(absolute), 1e-6f);
+  expect("l1_loss none", be, nn::l1_loss(x, y, nn::Reduction::None), absolute, 1e-6f);
+  expect("huber_loss delta 1", be, nn::huber_loss(x, y), mean_of(huber), 1e-6f);
+  expect("huber_loss delta 2", be, nn::huber_loss(x, y, nn::Reduction::None, 2.0f), huber2, 1e-6f);
+
+  const std::vector<float> logits{0, 2, -1, 3}, probabilities{0.5f, 1, 0, 0.25f};
+  for (size_t i = 0; i < logits.size(); i++) {
+    const double z = logits[i];
+    logistic.push_back(float(std::max(z, 0.0) - z * probabilities[i] + std::log1p(std::exp(-std::fabs(z)))));
+  }
+  auto z = tensor({2, 2}, logits), p = tensor({2, 2}, probabilities);
+  expect("binary_cross_entropy_with_logits none", be,
+         nn::binary_cross_entropy_with_logits(z, p, nn::Reduction::None), logistic, 1e-6f);
+  expect("binary_cross_entropy_with_logits mean", be, nn::binary_cross_entropy_with_logits(z, p),
+         mean_of(logistic), 1e-6f);
+
+  const std::vector<float> scores{1, 2, 3, 0, 0, 1}, targets{0, 0, 1, 0.5f, 0.5f, 0};
+  const double smoothing = 0.3;
+  std::vector<float> rows;
+  for (int r = 0; r < 2; r++) {
+    double exps = 0;
+    for (int c = 0; c < 3; c++) exps += std::exp(double(scores[r * 3 + c]));
+    double loss = 0;
+    for (int c = 0; c < 3; c++)
+      loss -= (targets[r * 3 + c] * (1 - smoothing) + smoothing / 3) * (scores[r * 3 + c] - std::log(exps));
+    rows.push_back(float(loss));
+  }
+  expect("cross_entropy label_smoothing", be,
+         nn::cross_entropy(tensor({2, 3}, scores), tensor({2, 3}, targets), nn::Reduction::None, 0.3f), rows,
+         1e-6f);
+}
+
 void crossentropy_duplicate_class_ids(Backend be) {
   const int classes = (1 << 24) + 2;
   const float far = -33554432.0f, near = -202.0f;
@@ -1217,6 +1270,7 @@ int main(int argc, char **argv) {
     view_bits(Backend::C);
     uniform_draws(Backend::C);
     crossentropy(Backend::C);
+    losses(Backend::C);
     crossentropy_duplicate_class_ids(Backend::C);
     if (!clang.empty()) {
       CompileOptions keep = base_options;
@@ -1225,6 +1279,7 @@ int main(int argc, char **argv) {
       view_bits(Backend::LLVM);
       uniform_draws(Backend::LLVM);
       crossentropy(Backend::LLVM);
+      losses(Backend::LLVM);
       crossentropy_duplicate_class_ids(Backend::LLVM);
       base_options = keep;
       host_step_paths(clang);
