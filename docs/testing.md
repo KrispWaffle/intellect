@@ -561,7 +561,10 @@ that the helpers reject bad registrations and set the documented properties.
   `example.cuda_tuning`, `example.execution.cuda`, `example.function_jit.cuda`
   and `example.kernel_analysis.cuda` run their programs, and
   `example.cuda_matmul_bench`, `example.cuda_residency_bench` and
-  `example.cuda_bench` their benchmark workers. `example.cuda_bench_cli` and
+  `example.cuda_bench` their benchmark workers. `example.cuda_residency_bench`
+  writes to a per-configuration directory that the
+  `example.cuda_residency_bench.clean` setup fixture empties first, because the
+  benchmark refuses a nonempty one. `example.cuda_bench_cli` and
   `example.cuda_residency_bench_cli` check those workers' options and self
   tests without a GPU.
 - `tools.runner`, `tools.cuda_runner`: test artifact ownership, compiler
