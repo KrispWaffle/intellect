@@ -140,9 +140,9 @@ skips without Chromium or when Chromium finds only a software adapter, and
 
 The PyTorch checks need a minimum torch version and exit 77 with a message on
 an older one. `nn.pytorch_state` and `nn.pytorch_optimizers` need torch 2.3,
-the first whose `torch.optim.SGD` takes `fused=False`. `nn.pytorch` needs torch
-2.14: before it, PyTorch gives `clamp` a gradient of 1 at a value equal to a
-bound, where intellect gives 0.
+the first whose `torch.optim.SGD` takes `fused=False`. Before torch 2.14,
+`nn.pytorch` skips its three `clamp` cases: PyTorch then gives `clamp` a
+gradient of 1 at a value equal to a bound, where intellect gives 0.
 
 ## Adding a test
 
@@ -311,8 +311,7 @@ that the helpers reject bad registrations and set the documented properties.
   op tolerances, from `tests/nn/pytorch_cases.cpp` and `test_pytorch_ops.py`.
   NaN must match NaN and infinities must match exactly.
   An op joins with one case in the C++ file and one reference in the script.
-  It skips with 77 when `INTELLECT_TORCH_PYTHON` cannot import `torch` 2.14 or
-  later.
+  It skips with 77 when `INTELLECT_TORCH_PYTHON` cannot import `torch`.
 - `nn.pytorch_modules`: each module in `test_pytorch_modules.py` against the
   float32 torch module of the same name. The script draws parameters and
   inputs; `intellect_module_tests --module-worker` loads them by strict
