@@ -18,10 +18,9 @@ uint64_t key_hash(const CudaSemanticKey &key) {
   return h;
 }
 bool valid_decision(const CudaTuneDecision &d) {
-  if (d.candidate != CudaTuneCandidate::Scalar && d.candidate != CudaTuneCandidate::Tile16) return false;
-  return d.numerical_version == cuda_key_numerical_version &&
-      std::isfinite(d.scalar_ms) && d.scalar_ms >= 0 &&
-      std::isfinite(d.tile16_ms) && d.tile16_ms >= 0;
+  if (d.candidate != CudaTuneCandidate::Scalar && d.candidate != CudaTuneCandidate::Tiled) return false;
+  return std::isfinite(d.scalar_ms) && d.scalar_ms >= 0 &&
+      std::isfinite(d.tiled_ms) && d.tiled_ms >= 0;
 }
 }
 struct CudaTuneLease::Impl {

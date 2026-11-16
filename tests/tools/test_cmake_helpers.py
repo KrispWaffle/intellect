@@ -203,8 +203,11 @@ file(MAKE_DIRECTORY "${{bin}}/x64")
 file(WRITE "${{bin}}/nvrtc64_130_0.dll" "runtime")
 file(WRITE "${{bin}}/x64/nvrtc-builtins64_134.dll" "builtins")
 intellect_find_cuda_runtime("${{bin}}" runtime dlls)
+file(WRITE "${{CMAKE_BINARY_DIR}}/runtime.txt" "${{runtime}};${{dlls}}")
 '''
-        self.rejected(body, 'Cannot locate both NVRTC and NVRTC builtins DLLs')
+        result, build = self.configure(body)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual((build / 'runtime.txt').read_text(), ';')
 
     def test_cuda_runner_uses_resolved_runtime_directory(self):
         tests, build = self.inventory('''

@@ -53,8 +53,7 @@ template<class F> static void rejects_invalid(F f, const std::string &what) {
   throw std::runtime_error("accepted " + what);
 }
 static CudaTuneIdentity identity() {
-  return {{1,1,1,1,1,1,1,"dirty-content-and-compiler-fingerprint"},
-      12,8,13040,86,8,6,INT_MAX,1024,1024,49152,{},
+  return {86,8,6,INT_MAX,1024,1024,49152,{},
       {"--gpu-architecture=compute_86","--fmad=false","--ftz=false",
        "--prec-div=true","--std=c++11"},false};
 }
@@ -207,9 +206,8 @@ static void semantics() {
   auto empty = fixture(tensor({0},{}));
   check(!key(empty).bytes.empty(),"zero output semantics");
   auto ka = key(baseline);
-  check(ka.bytes.size() <= 65536 && ka.bytes[0] == 'I' && ka.bytes[4] == 1 &&
-        ka.bytes[5] == 0 && ka.bytes[6] == 0 && ka.bytes[7] == 0,
-        "stable magic and little endian record version");
+  check(ka.bytes.size() <= 65536 && ka.bytes[0] == 'I' && ka.bytes[1] == 'C' &&
+        ka.bytes[2] == 'T' && ka.bytes[3] == 'K', "stable magic");
   std::weak_ptr<const Tensor> owner;
   CudaSemanticKey detached;
   {
@@ -223,12 +221,7 @@ static void identities() {
   auto original = key(f);
   using Mutation = std::function<void(CudaTuneIdentity &)>;
   const std::vector<Mutation> mutations = {
-    [](auto &v){++v.versions.serializer;}, [](auto &v){++v.versions.numerical;},
-    [](auto &v){++v.versions.planner;}, [](auto &v){++v.versions.passes;},
-    [](auto &v){++v.versions.codegen;}, [](auto &v){++v.versions.candidates;},
-    [](auto &v){++v.versions.allocator;}, [](auto &v){v.versions.host_build += "dirty";},
-    [](auto &v){++v.nvrtc_major;}, [](auto &v){++v.nvrtc_minor;},
-    [](auto &v){++v.driver_version;}, [](auto &v){++v.compute_target;},
+    [](auto &v){++v.compute_target;},
     [](auto &v){++v.compute_major;}, [](auto &v){++v.compute_minor;},
     [](auto &v){--v.max_grid_x;}, [](auto &v){--v.max_block_x;},
     [](auto &v){--v.max_threads_per_block;}, [](auto &v){--v.max_shared_bytes_per_block;},
@@ -245,10 +238,8 @@ static void identities() {
     auto v = identity(); v.device_uuid[n] = 1;
     check(original.bytes != key(f,v).bytes,"every UUID byte");
   }
-  auto v = identity(); v.versions.host_build = "a"; v.nvrtc_options = {"bc","d"};
-  auto w = v; w.versions.host_build = "ab"; w.nvrtc_options = {"c","d"};
-  check(key(f,v).bytes != key(f,w).bytes,"string length delimiters");
-  v.nvrtc_options = {"ab","c"}; w = v; w.nvrtc_options = {"a","bc"};
+  auto v = identity(); v.nvrtc_options = {"ab","c"};
+  auto w = v; w.nvrtc_options = {"a","bc"};
   check(key(f,v).bytes != key(f,w).bytes,"option vector delimiters");
 }
 static void invalid_and_limits() {
@@ -283,18 +274,14 @@ static void invalid_and_limits() {
   cyclic->src[0] = saved;
   auto i = identity(); i.max_block_x = -1;
   rejects_invalid([&]{make_cuda_semantic_key(f.plan,f.bindings,i);},"negative device field");
-  i = identity(); i.versions.numerical = 0;
-  rejects_invalid([&]{make_cuda_semantic_key(f.plan,f.bindings,i);},"zero version");
-  i = identity(); i.versions.host_build.clear();
-  rejects_invalid([&]{make_cuda_semantic_key(f.plan,f.bindings,i);},"missing build fingerprint");
   i = identity(); i.nvrtc_options[0] = std::string("a\0b",3);
   rejects_invalid([&]{make_cuda_semantic_key(f.plan,f.bindings,i);},"embedded option nul");
   auto exact_identity = identity();
   auto base_size = key(f,exact_identity).bytes.size();
-  exact_identity.versions.host_build.append(65536-base_size,'x');
+  exact_identity.nvrtc_options.back().append(65536-base_size,'x');
   auto exact = make_cuda_semantic_key(f.plan,f.bindings,exact_identity);
   check(exact && exact->bytes.size() == 65536,"writer admits exact 64KiB boundary");
-  exact_identity.versions.host_build += "x";
+  exact_identity.nvrtc_options.back() += "x";
   check(!make_cuda_semantic_key(f.plan,f.bindings,exact_identity),"writer declines boundary plus one");
   auto reduction = fixture(sum(tensor({2,3},{1,2,3,4,5,6}),{1},true));
   for (int mutation = 0; mutation < 4; ++mutation) {
@@ -308,7 +295,7 @@ static void invalid_and_limits() {
             "malformed normalized reduction");
     reduction.plan.root->reduction = saved;
   }
-  i = identity(); i.versions.host_build.assign(65536,'x');
+  i = identity(); i.nvrtc_options[0].assign(65536,'x');
   check(!make_cuda_semantic_key(f.plan,f.bindings,i),"bounded identity writer");
   i = identity(); i.nvrtc_options.resize(65537,"x");
   check(!make_cuda_semantic_key(f.plan,f.bindings,i),"bounded option list");
@@ -349,7 +336,7 @@ static CudaDeviceIdentity device(uint32_t id) {
   return d;
 }
 static CudaTuneDecision decision(bool tile = false) {
-  return {tile ? CudaTuneCandidate::Tile16 : CudaTuneCandidate::Scalar,1,2,1};
+  return {tile ? CudaTuneCandidate::Tiled : CudaTuneCandidate::Scalar,2,1};
 }
 static void put(CudaTuneCache &c, const CudaSemanticKey &k,
                 const CudaTuneDecision &d = decision()) {
@@ -361,7 +348,7 @@ static void cache_basics() {
   auto k1 = cache_key(1), k2 = cache_key(2);
   put(c,k1); put(c,k2,decision(true));
   check(c.find(k1)->candidate == CudaTuneCandidate::Scalar &&
-        c.find(k2)->candidate == CudaTuneCandidate::Tile16,"full byte hash collision lookup");
+        c.find(k2)->candidate == CudaTuneCandidate::Tiled,"full byte hash collision lookup");
   check(!c.find(cache_key(3)),"collision miss");
   c.erase(cache_key(3)); check(c.find(k1).has_value(),"collision erase miss");
   auto copy = c.find(k2); copy->scalar_ms = 999;
@@ -387,7 +374,7 @@ static void cache_basics() {
   check(c.try_begin(k1,device(1)).has_value(),"move assignment releases previous lease");
   c.publish(moved,decision(true));
   rejects_invalid([&]{c.publish(moved,decision());},"inactive lease publish");
-  check(c.find(cache_key(4))->candidate == CudaTuneCandidate::Tile16,"moved lease publishes");
+  check(c.find(cache_key(4))->candidate == CudaTuneCandidate::Tiled,"moved lease publishes");
   {
     auto release = c.try_begin(cache_key(5),device(5));
     check(release.has_value(),"lease release fixture");
@@ -401,12 +388,11 @@ static void cache_basics() {
   check(c.try_begin(cache_key(6),device(6)).has_value(),"exception unwinding releases reservation");
   std::vector<std::function<void(CudaTuneDecision &)>> bad = {
     [](auto &d){d.candidate = static_cast<CudaTuneCandidate>(99);},
-    [](auto &d){d.numerical_version++;},
-    [](auto &d){d.scalar_ms = -1;}, [](auto &d){d.tile16_ms = -1;},
+    [](auto &d){d.scalar_ms = -1;}, [](auto &d){d.tiled_ms = -1;},
     [](auto &d){d.scalar_ms = std::numeric_limits<double>::infinity();},
-    [](auto &d){d.tile16_ms = std::numeric_limits<double>::quiet_NaN();},
+    [](auto &d){d.tiled_ms = std::numeric_limits<double>::quiet_NaN();},
     [](auto &d){d.scalar_ms = std::numeric_limits<double>::quiet_NaN();},
-    [](auto &d){d.tile16_ms = std::numeric_limits<double>::infinity();}
+    [](auto &d){d.tiled_ms = std::numeric_limits<double>::infinity();}
   };
   for (const auto &mutate : bad) {
     auto lease = c.try_begin(cache_key(10),device(10));
@@ -416,7 +402,7 @@ static void cache_basics() {
     check(!c.find(cache_key(10)) && c.try_begin(cache_key(10),device(10)),
           "failed publication releases reservation without decision");
   }
-  CudaTuneDecision zero = decision(); zero.scalar_ms = zero.tile16_ms = 0;
+  CudaTuneDecision zero = decision(); zero.scalar_ms = zero.tiled_ms = 0;
   put(c,cache_key(11),zero);
   check(c.find(cache_key(11))->scalar_ms == 0,"finite zero medians");
   check(!c.try_begin(CudaSemanticKey{},device(0)) &&
@@ -552,7 +538,7 @@ static void cache_concurrency() {
         auto k = cache_key(1000+i*1000+j);
         if (auto l = cache.try_begin(k,device(i))) cache.publish(*l,decision(j%2));
         auto d = cache.find(k);
-        if (d && d->candidate != (j%2 ? CudaTuneCandidate::Tile16 : CudaTuneCandidate::Scalar))
+        if (d && d->candidate != (j%2 ? CudaTuneCandidate::Tiled : CudaTuneCandidate::Scalar))
           ++failures;
         cache.find(cache_key(1000+((i+1)%8)*1000+j));
         if (j%3 == 0) cache.erase(k);

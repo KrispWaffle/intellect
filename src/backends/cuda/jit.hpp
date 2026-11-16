@@ -22,7 +22,7 @@ enum class CudaTuneState {
   Disabled, Pending, Skipped, Measured, CacheHit, Fallback
 };
 struct CudaTuneMeasurement {
-  bool tile16;
+  bool tiled;
   double execution_ms;
   size_t samples;
 };
@@ -83,6 +83,7 @@ struct CudaTimings {
   // Each spans the previous event to this launch's end, so it includes any
   // idle gap while the host was still issuing the launch.
   std::vector<double> stage_ms;
+  // For a program, true only when every stage's PTX came from the cache.
   bool nvrtc_cache_hit = false;
 };
 

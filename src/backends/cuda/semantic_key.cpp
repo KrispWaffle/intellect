@@ -22,7 +22,6 @@ struct Writer {
   std::vector<uint8_t> bytes;
   void room(size_t n) {
     if (n > key_limit - bytes.size()) throw AdmissionLimit{};
-    if (bytes.capacity() < bytes.size() + n) bytes.reserve(key_limit);
   }
   void u8(uint8_t v) { room(1); bytes.push_back(v); }
   void u32(uint32_t v) {
@@ -120,21 +119,12 @@ void schedule(Writer &out, const StageSchedule &s) {
   }
 }
 void identity(Writer &out, const CudaTuneIdentity &i) {
-  const auto &v = i.versions;
-  for (uint32_t n : {v.serializer, v.numerical, v.planner, v.passes,
-                     v.codegen, v.candidates, v.allocator}) {
-    if (!n) reject("zero version");
-    out.u32(n);
-  }
-  if (v.host_build.empty()) reject("empty host build identity");
-  const int fields[] = {i.nvrtc_major, i.nvrtc_minor, i.driver_version,
-      i.compute_target, i.compute_major, i.compute_minor, i.max_grid_x,
+  const int fields[] = {i.compute_target, i.compute_major, i.compute_minor, i.max_grid_x,
       i.max_block_x, i.max_threads_per_block, i.max_shared_bytes_per_block};
   for (size_t k = 0; k < std::size(fields); ++k) {
-    if (fields[k] < 0 || (!fields[k] && k != 1 && k != 5))
+    if (fields[k] < 0 || (!fields[k] && k != 2))
       reject("invalid compiler or device limit");
   }
-  out.text(v.host_build);
   for (int n : fields) out.u32(static_cast<uint32_t>(n));
   out.raw(i.device_uuid);
   out.u8(i.reuse_scratch ? 1 : 0);
@@ -225,7 +215,6 @@ std::optional<CudaSemanticKey> make_key(const KernelPlan &plan,
     std::span<const BufferBinding> bindings, const CudaTuneIdentity &i) {
   Writer out;
   out.raw(std::array<uint8_t, 4>{'I','C','T','K'});
-  out.u32(cuda_key_serializer_version);
   identity(out, i);
   auto graph = bounded_graph(plan.root.get());
   admit(plan.buffer_specs.size(), buffer_limit);
@@ -304,8 +293,7 @@ std::optional<CudaSemanticKey> make_key(const KernelPlan &plan,
     uint32_t id = static_cast<uint32_t>(canonical.size());
     records.count(record.bytes.size()); records.raw(record.bytes);
     graph.state.at(node).canonical = id;
-    std::vector<uint8_t> exact(record.bytes.begin(), record.bytes.end());
-    canonical.emplace(std::move(exact), id);
+    canonical.emplace(std::move(record.bytes), id);
   }
   out.count(canonical.size()); out.raw(records.bytes);
   out.u32(graph.state.at(plan.root.get()).canonical);

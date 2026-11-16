@@ -98,7 +98,7 @@ struct TuneProbeAccess {
     if (!tune_probe) return real;
     auto &p = *tune_probe->impl;
     size_t i = p.sample++;
-    if (i < 6) p.counts.sample_tile16[i] = tile;
+    if (i < 6) p.counts.sample_tiled[i] = tile;
     return p.durations && i < 6 ? (*p.durations)[i] : real;
   }
 };
@@ -206,23 +206,21 @@ struct RunCleanup {
   CUstream stream;
   Allocations &host, &scratch;
   bool finished = false;
-  CUresult released = CUDA_SUCCESS;
   ~RunCleanup() noexcept {
-    if (!finished) drain();
+    if (finished) return;
+    auto drained = cuda_detail::stream_sync(stream);
+    cuda_detail::cleanup_result(drained, operation.state());
+    if (drained == CUDA_SUCCESS) release();
+    else { host.abandon(); scratch.abandon(); }
   }
-  CUresult drain() noexcept {
-    auto result = cuda_detail::stream_sync(stream);
-    cuda_detail::cleanup_result(result, operation.state());
-    if (result == CUDA_SUCCESS) {
-      released = host.clear(operation);
-      auto r = scratch.clear(operation);
-      if (released == CUDA_SUCCESS) released = r;
-    } else { host.abandon(); scratch.abandon(); }
-    finished = true; return result;
+  CUresult release() noexcept {
+    auto released = host.clear(operation);
+    auto r = scratch.clear(operation);
+    return released == CUDA_SUCCESS ? r : released;
   }
   void finish() {
-    check(drain(), "cuStreamSynchronize execution", &operation.state());
-    check(released, "cuMemFree execution", &operation.state());
+    finished = true;
+    check(release(), "cuMemFree execution", &operation.state());
     operation.state().healthy();
   }
 };
@@ -360,16 +358,13 @@ struct CudaJitKernel::Impl {
       if (executable) executable->retained_scratch.abandon();
     }
   }
-#else
-  GeneratedKernel kernel;
-  CudaScratchInfo scratch;
 #endif
 };
 
 #if INTELLECT_ENABLE_CUDA
 void CudaJitKernel::Impl::compile_executable(ContextOperation &op, Executable &e,
                                            Budget *budget, CudaTimings *initial) const {
-  auto point = [&](bool) {
+  auto point = [&] {
     if (budget && budget->expired()) throw BudgetExpired{};
   };
   if (budget) TUNE_POINT(*budget, BeforeCompile);
@@ -379,7 +374,7 @@ void CudaJitKernel::Impl::compile_executable(ContextOperation &op, Executable &e
         l.block_x > static_cast<unsigned>(identity.max_threads_per_block) ||
         l.shared_bytes > static_cast<unsigned>(identity.max_shared_bytes_per_block))
       reject("launch exceeds device limits");
-  point(false);
+  point();
   if (budget) {
     if (tune.extra_compiles >= 2) fail("candidate compile limit");
     ++tune.extra_compiles; TUNE_COUNT(candidate_compiles);
@@ -406,23 +401,22 @@ void CudaJitKernel::Impl::compile_executable(ContextOperation &op, Executable &e
   } else {
     rtc(nvrtcCreateProgram(&program.value, e.kernel.source.c_str(), "kernel.cu", 0, nullptr, nullptr),
         "nvrtcCreateProgram");
-    point(true);
+    point();
     std::vector<const char *> opts;
     for (const auto &s : compiler_options) opts.push_back(s.c_str());
-    point(false);
     cuda_detail::test::record_call(cuda_detail::test::DriverCall::Compile);
     auto result = nvrtcCompileProgram(program.value, static_cast<int>(opts.size()), opts.data());
-    point(true);
+    point();
     size_t log_size = 0;
-    point(false); rtc(nvrtcGetProgramLogSize(program.value, &log_size), "nvrtcGetProgramLogSize"); point(true);
+    rtc(nvrtcGetProgramLogSize(program.value, &log_size), "nvrtcGetProgramLogSize"); point();
     std::string log(log_size, '\0');
-    point(false); rtc(nvrtcGetProgramLog(program.value, log.data()), "nvrtcGetProgramLog"); point(true);
+    rtc(nvrtcGetProgramLog(program.value, log.data()), "nvrtcGetProgramLog"); point();
     if (result != NVRTC_SUCCESS)
       fail(std::string("nvrtcCompileProgram: ") + nvrtcGetErrorString(result) + "\n" + log);
     size_t size = 0;
-    point(false); rtc(nvrtcGetPTXSize(program.value, &size), "nvrtcGetPTXSize"); point(true);
+    rtc(nvrtcGetPTXSize(program.value, &size), "nvrtcGetPTXSize"); point();
     ptx.resize(size);
-    point(false); rtc(nvrtcGetPTX(program.value, ptx.data()), "nvrtcGetPTX"); point(true);
+    rtc(nvrtcGetPTX(program.value, ptx.data()), "nvrtcGetPTX"); point();
     if (initial) initial->nvrtc_ms = elapsed(t);
     if (!cache_key.empty())
       module_cache::store_bytes(options.compile_cache_directory, cache_key,
@@ -432,7 +426,7 @@ void CudaJitKernel::Impl::compile_executable(ContextOperation &op, Executable &e
   char error_log[8192]{};
   CUjit_option jit_opts[] = {CU_JIT_ERROR_LOG_BUFFER, CU_JIT_ERROR_LOG_BUFFER_SIZE_BYTES};
   void *jit_values[] = {error_log, reinterpret_cast<void *>(sizeof(error_log))};
-  point(false);
+  point();
   cuda_detail::test::record_call(cuda_detail::test::DriverCall::ModuleLoad);
   auto loaded = cuModuleLoadDataEx(&e.module, ptx.data(), 2, jit_opts, jit_values);
   if (e.module) TUNE_MODULE(1);
@@ -440,20 +434,18 @@ void CudaJitKernel::Impl::compile_executable(ContextOperation &op, Executable &e
     try { check(loaded, "cuModuleLoadDataEx", &op.state()); }
     catch (const std::exception &ex) { fail(std::string(ex.what()) + "\n" + error_log); }
   }
-  point(true);
+  point();
   for (const auto &l : e.launches) {
     CUfunction fn;
-    point(false);
     check(cuModuleGetFunction(&fn, e.module, l.entry_name.c_str()), "cuModuleGetFunction", &op.state());
-    point(true);
+    point();
     int threads, shared, dynamic;
-    point(false);
     check(cuFuncGetAttribute(&threads, CU_FUNC_ATTRIBUTE_MAX_THREADS_PER_BLOCK, fn), "cuFuncGetAttribute", &op.state());
-    point(true); point(false);
+    point();
     check(cuFuncGetAttribute(&shared, CU_FUNC_ATTRIBUTE_SHARED_SIZE_BYTES, fn), "cuFuncGetAttribute", &op.state());
-    point(true); point(false);
+    point();
     check(cuFuncGetAttribute(&dynamic, CU_FUNC_ATTRIBUTE_MAX_DYNAMIC_SHARED_SIZE_BYTES, fn), "cuFuncGetAttribute", &op.state());
-    point(true);
+    point();
     if (threads < 0 || shared < 0 || dynamic < 0 ||
         l.block_x > static_cast<unsigned>(threads) || l.shared_bytes > static_cast<unsigned>(dynamic) ||
         static_cast<uint64_t>(shared) + l.shared_bytes > static_cast<unsigned>(identity.max_shared_bytes_per_block))
@@ -462,7 +454,7 @@ void CudaJitKernel::Impl::compile_executable(ContextOperation &op, Executable &e
   }
   if (initial) initial->module_load_ms = elapsed(t);
   if (program.value) {
-    point(false); rtc(nvrtcDestroyProgram(&program.value), "nvrtcDestroyProgram"); point(true);
+    rtc(nvrtcDestroyProgram(&program.value), "nvrtcDestroyProgram"); point();
   }
   if (budget) TUNE_POINT(*budget, AfterCompile);
 }
@@ -490,7 +482,8 @@ void CudaJitKernel::Impl::prepare_graph(ContextOperation &op, Executable &e,
   auto ended = cuStreamEndCapture(stream, &captured.value);
   check(launched, "cuLaunchKernel capture", &op.state());
   check(ended, "cuStreamEndCapture", &op.state());
-  bool updated = e.graph && cuda_detail::update_graph_exec(e.graph, captured.value) == CUDA_SUCCESS;
+  CUgraphExecUpdateResultInfo update{};
+  bool updated = e.graph && cuGraphExecUpdate(e.graph, captured.value, &update) == CUDA_SUCCESS;
   if (!updated) {
     e.drop_graph(op);
     CUgraphExec fresh = nullptr;
@@ -645,16 +638,10 @@ CudaJitKernel CudaJitKernel::compile_impl(GeneratedKernel kernel, const CudaJitO
   p->compiler_options = {"--gpu-architecture=compute_" + std::to_string(id.compute_target),
       "--fmad=false", "--ftz=false", "--prec-div=true", "--std=c++11"};
   if (p->tune.state == CudaTuneState::Pending) {
-    rtc(nvrtcVersion(&id.nvrtc_major, &id.nvrtc_minor), "nvrtcVersion");
-    check(cuDriverGetVersion(&id.driver_version), "cuDriverGetVersion", &op.state());
     CUuuid uuid;
     check(cuDeviceGetUuid(&uuid, op.state().device), "cuDeviceGetUuid", &op.state());
     std::memcpy(id.device_uuid.data(), uuid.bytes, id.device_uuid.size());
     id.nvrtc_options = p->compiler_options; id.reuse_scratch = options.reuse_scratch;
-    id.versions = {cuda_detail::cuda_key_serializer_version, cuda_detail::cuda_key_numerical_version,
-        cuda_detail::cuda_key_planner_version, cuda_detail::cuda_key_passes_version,
-        cuda_detail::cuda_key_codegen_version, cuda_detail::cuda_key_candidates_version,
-        cuda_detail::cuda_key_allocator_version, cache_fingerprint()};
     p->key = access->tuning_key(id);
     if (!p->key) { p->tune.state = CudaTuneState::Skipped; p->tune.reason = "semantic key admission limit"; }
   }
@@ -751,7 +738,7 @@ const GeneratedKernel &CudaJitKernel::generated() const {
 #if INTELLECT_ENABLE_CUDA
   return checked().executable->kernel;
 #else
-  return checked().kernel;
+  fail("CUDA runtime disabled (INTELLECT_ENABLE_CUDA=0)");
 #endif
 }
 const CudaTimings &CudaJitKernel::timings() const { return checked().times; }
@@ -762,7 +749,7 @@ const CudaScratchInfo &CudaJitKernel::scratch_info() const {
 #if INTELLECT_ENABLE_CUDA
   return checked().executable->scratch;
 #else
-  return checked().scratch;
+  fail("CUDA runtime disabled (INTELLECT_ENABLE_CUDA=0)");
 #endif
 }
 void CudaJitKernel::bind_input(size_t i, std::span<const float> values) {
@@ -905,7 +892,7 @@ void CudaJitKernel::Impl::maybe_tune(ContextOperation &op,
       TUNE_POINT(budget, BeforeGeneration); TUNE_COUNT(generations);
       cuda_detail::CudaCandidateCode code;
       try {
-        code = requested_access->candidate(i ? CudaTuneCandidate::Tile16 : CudaTuneCandidate::Scalar,
+        code = requested_access->candidate(i ? CudaTuneCandidate::Tiled : CudaTuneCandidate::Scalar,
                                            executable->kernel.kernel_name, options.reuse_scratch);
       } catch (const cuda_detail::CudaSourceLimit &) { throw; }
         catch (const std::logic_error &) { generation_error = std::current_exception(); throw; }
@@ -1076,8 +1063,7 @@ void CudaJitKernel::Impl::maybe_tune(ContextOperation &op,
   op.state().healthy();
   if (completed) {
     cuda_detail::CudaTuneDecision decision{
-        winner ? CudaTuneCandidate::Tile16 : CudaTuneCandidate::Scalar,
-        cuda_detail::cuda_key_numerical_version, scalar_ms, tile_ms};
+        winner ? CudaTuneCandidate::Tiled : CudaTuneCandidate::Scalar, scalar_ms, tile_ms};
     tune.elapsed_ms = budget.duration();
     if (reuse_requested[winner]) {
       candidates[winner]->module = executable->module;
@@ -1086,12 +1072,10 @@ void CudaJitKernel::Impl::maybe_tune(ContextOperation &op,
     executable.swap(candidates[winner]);
     tune.state = CudaTuneState::Measured; tune.reason.swap(measured_reason);
     TUNE_COUNT(publications);
-    cuda_detail::test::TuneProbeAccess::checkpoint(cuda_detail::test::TuneCheckpoint::BeforeRetirement);
     for (auto &candidate : candidates) if (candidate) {
       check(candidate->clear(op), "cuModuleUnload requested fallback", &op.state());
       candidate.reset();
     }
-    cuda_detail::test::TuneProbeAccess::checkpoint(cuda_detail::test::TuneCheckpoint::AfterRetirement);
     op.state().healthy();
     cuda_detail::cuda_tune_cache().publish(*lease, decision);
   } else {
@@ -1172,7 +1156,8 @@ void CudaJitKernel::run_into_impl(std::span<float> output, size_t repetitions) c
         changed.push_back(i);
       }
       // Pageable HtoD can return before default-stream DMA completes.
-      check(cuda_detail::stream_sync(nullptr), "cuStreamSynchronize upload", &op.state());
+      if (!changed.empty())
+        check(cuda_detail::stream_sync(nullptr), "cuStreamSynchronize upload", &op.state());
     } catch (...) { cuda_detail::cleanup_result(cuda_detail::stream_sync(nullptr), op.state()); throw; }
     if (p.options.reuse_device_buffers)
       for (size_t i : changed) p.uploaded[i].assign(inputs[i], inputs[i] + p.bindings[i].numel);

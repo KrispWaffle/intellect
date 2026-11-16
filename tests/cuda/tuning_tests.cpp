@@ -137,7 +137,7 @@ static void complete(const CudaJitKernel &k, const TuneCounters &c, bool tile, c
   check(c.validation_runs >= 2 && c.warmups == 2 && c.samples == 6 &&
         c.trial_executions == c.validation_runs + 8,name + " complete bounded comparison");
   check(c.publications == 1 && c.reservations == 1,name + " one publication and lease");
-  check(c.sample_tile16 == std::array<bool,6>{true,false,false,true,true,false},
+  check(c.sample_tiled == std::array<bool,6>{true,false,false,true,true,false},
         name + " T/S S/T T/S sample order");
   check(t.measurements.size() == 2,name + " two medians");
   for (const auto &m : t.measurements)
@@ -251,7 +251,7 @@ static void selection_and_cache() {
             (tune.counters().trial_executions + 1) * k.generated().launches.size(),
             "private trials followed by exactly one final requested execution");
       for (const auto &m : k.tuning().measurements)
-        check(m.execution_ms == (m.tile16 ? t.tiled : t.scalar),"median uses execution order");
+        check(m.execution_ms == (m.tiled ? t.tiled : t.scalar),"median uses execution order");
       check(calls(d.counters(),DriverCall::Compile) == 1 + tune.counters().candidate_compiles,
             "actual mandatory and candidate NVRTC calls");
       terminal(k,tune,f.expected(),"measured"); caller.preserved("measured selection");

@@ -708,23 +708,12 @@ void row_stage(const KernelPlan &plan, const KernelInfo &info, const StagePlan &
 }
 }
 
-CudaCode generate_cuda(const KernelPlan &plan, const std::string &kernel_name) {
-  return generate_cuda(plan, kernel_name, std::numeric_limits<size_t>::max());
-}
-
-CudaCode generate_cuda(const KernelPlan &plan, const std::string &kernel_name,
-                       size_t max_source_bytes) {
-  validate_kernel_name(kernel_name);
-  Linearizer lin;
-  lin.linearize(plan, genType::CUDA);
-  auto info = validate_stages(lin, kernel_name);
-  CudaCode code;
-  auto stages = lowered_stages(plan, lin);
+namespace {
+std::vector<KernelLaunch> stage_launches(const KernelPlan &plan, const Linearizer &lin,
+                                         const std::vector<const StagePlan *> &stages,
+                                         const std::string &kernel_name) {
   const auto groups = row_groups(plan);
-  std::unordered_set<const IOp *> materialized;
-  for (const auto &stage : plan.stages)
-    materialized.insert(stage.value.get());
-  CudaText text(max_source_bytes);
+  std::vector<KernelLaunch> launches;
   for (size_t emitted = 0; emitted < stages.size(); emitted++) {
     const auto &stage = *stages[emitted];
     const auto &scalar = lin.stage_specs[emitted];
@@ -736,7 +725,6 @@ CudaCode generate_cuda(const KernelPlan &plan, const std::string &kernel_name,
     const auto &s = stage.schedule;
     if (s.row_threads && s.kind != ScheduleKind::CudaTreeRow)
       throw std::invalid_argument("CUDA: unexpected reduction schedule fields");
-    std::optional<RowGroup> group;
     if (scalar.local) {
       uint64_t threads = 1;
       for (size_t l = scalar.loops.size() - scalar.local; l < scalar.loops.size(); l++)
@@ -753,7 +741,7 @@ CudaCode generate_cuda(const KernelPlan &plan, const std::string &kernel_name,
       grid = (static_cast<uint64_t>(count) + outputs - 1) / outputs * tree->blocks;
       launch.block_x = static_cast<uint32_t>(outputs * tree->threads);
     } else if (s.kind == ScheduleKind::CudaTreeRow) {
-      group = groups[static_cast<size_t>(&stage - plan.stages.data())];
+      const auto &group = groups[static_cast<size_t>(&stage - plan.stages.data())];
       const int t = s.row_threads;
       if (!group || stage.compute || t < 32 || t > 256 || (t & (t - 1)))
         throw std::invalid_argument("CUDA: unsupported row schedule");
@@ -767,14 +755,48 @@ CudaCode generate_cuda(const KernelPlan &plan, const std::string &kernel_name,
     if (grid > std::numeric_limits<uint32_t>::max())
       throw std::overflow_error("CUDA stage grid exceeds uint32 range");
     launch.grid_x = static_cast<uint32_t>(grid);
-    if (group)
-      row_stage(plan, info, stage, *group, materialized, launch, text);
-    else if (s.kind == ScheduleKind::CudaScatter)
+    launches.push_back(std::move(launch));
+  }
+  return launches;
+}
+}
+
+CudaCode generate_cuda(const KernelPlan &plan, const std::string &kernel_name) {
+  return generate_cuda(plan, kernel_name, std::numeric_limits<size_t>::max());
+}
+
+CudaCode generate_cuda(const KernelPlan &plan, const std::string &kernel_name,
+                       size_t max_source_bytes) {
+  validate_kernel_name(kernel_name);
+  Linearizer lin;
+  lin.linearize(plan, genType::CUDA);
+  auto info = validate_stages(lin, kernel_name);
+  auto stages = lowered_stages(plan, lin);
+  CudaCode code{{}, stage_launches(plan, lin, stages, kernel_name)};
+  const auto groups = row_groups(plan);
+  std::unordered_set<const IOp *> materialized;
+  for (const auto &stage : plan.stages)
+    materialized.insert(stage.value.get());
+  CudaText text(max_source_bytes);
+  for (size_t emitted = 0; emitted < stages.size(); emitted++) {
+    const auto &stage = *stages[emitted];
+    const auto &launch = code.launches[emitted];
+    if (stage.schedule.kind == ScheduleKind::CudaTreeRow)
+      row_stage(plan, info, stage, *groups[static_cast<size_t>(&stage - plan.stages.data())],
+                materialized, launch, text);
+    else if (stage.schedule.kind == ScheduleKind::CudaScatter)
       scatter_stage(plan, info, stage, launch, text);
     else
-      scalar_stage(lin, info, scalar, launch.entry_name, text, s);
-    code.launches.push_back(std::move(launch));
+      scalar_stage(lin, info, lin.stage_specs[emitted], launch.entry_name, text, stage.schedule);
   }
   code.source = text.take();
   return code;
+}
+
+std::vector<KernelLaunch> cuda_launches(const KernelPlan &plan, const std::string &kernel_name) {
+  validate_kernel_name(kernel_name);
+  validate_plan(plan, genType::CUDA);
+  Linearizer lin;
+  lin.linearize(plan, genType::CUDA);
+  return stage_launches(plan, lin, lowered_stages(plan, lin), kernel_name);
 }

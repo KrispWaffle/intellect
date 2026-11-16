@@ -23,11 +23,11 @@ bool same_launch(const KernelLaunch &a, const KernelLaunch &b) {
          a.read_buffers == b.read_buffers && a.schedule == b.schedule &&
          a.shared_bytes == b.shared_bytes;
 }
-void validate_launches(const GeneratedKernel &k, const CudaCode &expected) {
-  if (expected.launches.size() != k.launches.size())
+void validate_launches(const GeneratedKernel &k, const std::vector<KernelLaunch> &expected) {
+  if (expected.size() != k.launches.size())
     reject("plan and launch counts disagree");
-  for (size_t i = 0; i < expected.launches.size(); ++i)
-    if (!same_launch(expected.launches[i], k.launches[i]))
+  for (size_t i = 0; i < expected.size(); ++i)
+    if (!same_launch(expected[i], k.launches[i]))
       reject("plan and launch metadata disagree");
 }
 
@@ -301,10 +301,7 @@ bool tuning_admitted(const GeneratedKernel &k) {
     }
     for (const auto &child : node->src) pending.push_back(child.get());
   }
-  CudaTuneIdentity identity{{cuda_key_serializer_version, cuda_key_numerical_version,
-      cuda_key_planner_version, cuda_key_passes_version, cuda_key_codegen_version,
-      cuda_key_candidates_version, cuda_key_allocator_version, "admission"},
-      12,0,1,1,1,0,1,1,1,1,{}, {},false};
+  CudaTuneIdentity identity{1,1,0,1,1,1,1,{},{},false};
   return make_cuda_semantic_key(k.plan, k.bindings, identity).has_value();
 }
 
@@ -402,7 +399,7 @@ CudaAccessPlan::tuning_key(const CudaTuneIdentity &identity) const {
 CudaCandidateCode CudaAccessPlan::candidate(CudaTuneCandidate choice,
     const std::string &name, bool reuse_scratch) const {
   if (!impl->frozen) reject("no admitted tuning semantics");
-  if (choice != CudaTuneCandidate::Scalar && choice != CudaTuneCandidate::Tile16)
+  if (choice != CudaTuneCandidate::Scalar && choice != CudaTuneCandidate::Tiled)
     reject("unknown tuning candidate");
   const auto &f = *impl->frozen;
   auto plan = snapshot_plan(f.plan);
@@ -432,11 +429,6 @@ CudaCandidateCode CudaAccessPlan::candidate(CudaTuneCandidate choice,
 }
 
 std::shared_ptr<const CudaAccessPlan>
-prepare_cuda_access(const GeneratedKernel &k, bool reuse_scratch) {
-  return prepare_cuda_access(k, CudaAccessRequest{reuse_scratch, false});
-}
-
-std::shared_ptr<const CudaAccessPlan>
 prepare_cuda_access(const GeneratedKernel &k, CudaAccessRequest request) {
   bool has_plan = validate_metadata(k);
   auto p = std::make_unique<CudaAccessPlan::Impl>();
@@ -445,9 +437,14 @@ prepare_cuda_access(const GeneratedKernel &k, CudaAccessRequest request) {
   bool admitted = has_plan && request.tuning && tuning_admitted(k);
   if (has_plan) {
     if (admitted) snapshot = snapshot_plan(k.plan);
-    auto expected = generate_cuda(admitted ? snapshot : k.plan, k.kernel_name);
-    validate_launches(k, expected);
-    verified = (request.reuse_scratch || request.tuning) && k.source == expected.source;
+    const auto &plan = admitted ? snapshot : k.plan;
+    if (request.reuse_scratch || request.tuning) {
+      auto expected = generate_cuda(plan, k.kernel_name);
+      validate_launches(k, expected.launches);
+      verified = k.source == expected.source;
+    } else {
+      validate_launches(k, cuda_launches(plan, k.kernel_name));
+    }
   }
   if (admitted && verified)
     p->frozen = std::make_unique<const CudaAccessPlan::Impl::FrozenCudaSemantics>(
