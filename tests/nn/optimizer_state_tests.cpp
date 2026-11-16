@@ -1,5 +1,6 @@
 #include "intellect.hpp"
 #include "support/check.hpp"
+#include <algorithm>
 #include <bit>
 #include <cmath>
 #include <cstdint>
