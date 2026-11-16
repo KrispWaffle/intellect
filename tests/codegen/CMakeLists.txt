@@ -33,5 +33,5 @@ intellect_add_test_program(intellect_graph_fuzz_tests STRICT_FP SOURCES graph_fu
 intellect_test_work_dir(fuzz_work fuzz-work)
 intellect_add_test(codegen.fuzz TIMEOUT 600 LABELS codegen fuzz
     COMMAND intellect_graph_fuzz_tests --work-root "${fuzz_work}" --cc "${INTELLECT_TEST_CC}"
-        --seed 20261023 --cases "${INTELLECT_FUZZ_CASES}" --steps "${INTELLECT_FUZZ_STEPS}"
+        --seed 20261023 --cases "${INTELLECT_FUZZ_CASES}" --steps "${INTELLECT_FUZZ_STEPS}" --require-families
         ${intellect_llvm_args})
