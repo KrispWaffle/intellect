@@ -2078,6 +2078,41 @@ static void test_padded_lanes() {
   }
 }
 
+static void test_index_dag() {
+  Linearizer hand;
+  hand.buffer_specs = {{BufferRole::Output, {6}, nullptr}};
+  auto add = [&](Op op, Dtype dtype, Args arg, std::vector<IOpPtr> src) {
+    auto u = std::make_shared<IOp>();
+    u->op = op;
+    u->dtype = dtype;
+    u->arg = std::move(arg);
+    u->id = static_cast<int>(hand.iops.size());
+    u->src = std::move(src);
+    hand.iops.push_back(u);
+    return u;
+  };
+  auto integer = [&](int value) { return add(Op::CONST, Dtype::INT, value, {}); };
+  auto op = [&](Op o, const IOpPtr &x, const IOpPtr &y) { return add(o, Dtype::INT, 0, {x, y}); };
+  const auto output = add(Op::DEFINE_GLOBAL, Dtype::FLOAT, 0, {});
+  const auto c0 = integer(0), c2 = integer(2), c3 = integer(3);
+  auto double_paths_64_times = [&](IOpPtr x) {
+    for (int k = 0; k < 64; k++)
+      x = op(Op::IADD, op(Op::IMUL, x, c0), x);
+    return x;
+  };
+  const auto row = add(Op::LOOP, Dtype::INT, 0, {c2}), column = add(Op::LOOP, Dtype::INT, 0, {c3});
+  add(Op::STORE, Dtype::FLOAT, 0,
+      {output, double_paths_64_times(op(Op::IADD, op(Op::IMUL, row, c3), column)),
+       add(Op::CONST, Dtype::FLOAT, 1.0f, {})});
+  add(Op::ENDLOOP, Dtype::FLOAT, 0, {column});
+  const auto again = add(Op::LOOP, Dtype::INT, 0, {c3});
+  const auto at = double_paths_64_times(op(Op::IADD, op(Op::IMUL, row, c3), again));
+  add(Op::STORE, Dtype::FLOAT, 0, {output, at, add(Op::LOAD, Dtype::FLOAT, 0, {output, at})});
+  add(Op::ENDLOOP, Dtype::FLOAT, 0, {again});
+  add(Op::ENDLOOP, Dtype::FLOAT, 0, {row});
+  validate_kernel(hand, "k");
+}
+
 static void test_wgsl_output_blocks() {
   HostRandom rng(90);
   auto host = [&](std::vector<int> shape) { return host_random(rng, std::move(shape)); };
@@ -2855,6 +2890,7 @@ int main(int argc, char **argv) {
       {"output_lanes", test_output_lanes},
       {"unroll_tail", test_unroll_tail},
       {"padded_lanes", test_padded_lanes},
+      {"index_dag", test_index_dag},
       {"wgsl_output_blocks", test_wgsl_output_blocks},
       {"group_placement", test_group_placement},
       {"cpu_scatter", test_cpu_scatter},
