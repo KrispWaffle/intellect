@@ -904,7 +904,7 @@ class TlsProxy:
 def check_https(cli, exe):
     """An https:// VIZ_RELAY goes through curl to a proxy that ends TLS in front of the relay."""
     with tempfile.TemporaryDirectory() as scratch:
-        saved_instead(run_exit_upload(exe, "https://127.0.0.1:9", PATH=scratch), "curl",
+        saved_instead(run_exit_upload(exe, "https://127.0.0.1:9", PATH=scratch), "curl command, which was not found",
                       "without curl an https relay names it and the run saves the viewer")
 
         certificate, key = os.path.join(scratch, "cert.pem"), os.path.join(scratch, "key.pem")
