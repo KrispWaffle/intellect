@@ -131,7 +131,9 @@ an explicitly illegal schedule is an error, not a request for silent fallback.
 [`examples/basics/schedule.cpp`](https://github.com/KrispWaffle/intellect/blob/main/examples/basics/schedule.cpp) compares Baseline and Default
 for `matmul(a, b) + bias`. Change `constexpr int n` to choose the square matrix
 size; the example currently uses 4096. It prints both CUDA plans, compiles and
-runs each schedule, and verifies every output against `2*n + 10`.
+runs each schedule, and verifies every output against `2*n` plus that
+schedule's bias, 10 for Baseline and 20 for Default, so neither schedule can
+pass by reading the other's output.
 
 ```powershell
 intellect examples/basics/schedule.cpp
