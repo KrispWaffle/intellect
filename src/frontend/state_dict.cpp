@@ -372,7 +372,8 @@ void save(const StateDict &dict, const fs::path &path) {
   std::random_device random;
   char suffix[24];
   std::snprintf(suffix, sizeof suffix, ".%08x%08x.tmp", random(), random());
-  const fs::path temporary = path.string() + suffix;
+  fs::path temporary = path;
+  temporary += suffix;
   try {
     std::ofstream out(temporary, std::ios::binary | std::ios::trunc);
     if (!out)
