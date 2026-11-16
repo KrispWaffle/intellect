@@ -79,6 +79,24 @@ std::string hex(uint32_t bits) {
   return text;
 }
 
+// Declares stage `index`'s bindings, its read_buffers then its destination,
+// in the spelling intellect-webgpu.js rewrites, and returns each binding's
+// name by global index.
+std::unordered_map<size_t, std::string> declare_bindings(const KernelInfo &info, const KernelLaunch &launch,
+                                                         size_t index, std::ostringstream &out) {
+  std::unordered_map<size_t, std::string> names;
+  const auto bindings = wgsl_stage_bindings(launch);
+  for (size_t b = 0; b < bindings.size(); b++) {
+    const size_t global = bindings[b];
+    const std::string name = "s" + std::to_string(index) + "_" + param_name(info, global);
+    const bool written = b + 1 == bindings.size();
+    out << "@group(0) @binding(" << b << ") var<storage, " << (written ? "read_write" : "read") << "> " << name
+        << ": array<f32>;\n";
+    names[global] = name;
+  }
+  return names;
+}
+
 class Stage {
 public:
   Stage(const Linearizer &lin, const KernelInfo &info, const StageDescriptor &spec,
@@ -94,15 +112,7 @@ public:
       tree_acc = spec.reduction->acc;
       tree_op = spec.reduction->update->op;
     }
-    const auto bindings = wgsl_stage_bindings(launch);
-    for (size_t b = 0; b < bindings.size(); b++) {
-      const size_t global = bindings[b];
-      const std::string name = "s" + std::to_string(index) + "_" + param_name(info, global);
-      const bool written = b + 1 == bindings.size();
-      out << "@group(0) @binding(" << b << ") var<storage, "
-          << (written ? "read_write" : "read") << "> " << name << ": array<f32>;\n";
-      globals[global] = name;
-    }
+    globals = declare_bindings(info, launch, index, out);
     if (tree_loop)
       out << "var<workgroup> " << partial() << ": array<f32, " << launch.block_x << ">;\n";
     out << "@compute @workgroup_size(" << launch.block_x << ")\n"

@@ -1098,6 +1098,20 @@ void cap_wgsl_reads(std::vector<IOpPtr> &stages, std::unordered_set<const IOp *>
   }
 }
 
+// Whether a stage reads node where it lies: an input, a stored value, or a
+// RESHAPE/PERMUTE chain with no stored link whose strided view starts at one.
+bool reads_in_place(const IOpPtr &node, const std::unordered_set<const IOp *> &materialized) {
+  if (node->op == Op::ARRAY || materialized.count(node.get()))
+    return true;
+  if (!is_movement(*node))
+    return false;
+  for (auto link = node->src[0]; is_movement(*link); link = link->src[0])
+    if (materialized.count(link.get()))
+      return false;
+  const auto view = strided_view(node);
+  return view && (view->source->op == Op::ARRAY || materialized.count(view->source.get()));
+}
+
 struct Partition {
   std::vector<IOpPtr> stages;
   Fusions epilogues;
@@ -1439,12 +1453,7 @@ std::optional<RowGroup> schedule_detail::row_group(
       if (is_leaf(*node) || materialized.count(node.get()))
         continue;
       if (is_movement(*node)) {
-        for (auto link = node->src[0]; is_movement(*link); link = link->src[0])
-          if (materialized.count(link.get()))
-            return std::nullopt;
-        const auto view = strided_view(node);
-        if (!view || (view->source->op != Op::ARRAY &&
-                      !materialized.count(view->source.get())))
+        if (!reads_in_place(node, materialized))
           return std::nullopt;
         continue;
       }
