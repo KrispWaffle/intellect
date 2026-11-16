@@ -166,8 +166,10 @@ gradient of 1 at a value equal to a bound, where intellect gives 0.
    on any element left unwritten. CUDA's `run_into` downloads the device output
    over the host buffer, so CUDA tests poison the device output with
    `poisoned()` and `run_device`. A test can instead call
-   `cuda_detail::test::poison_allocations(true)`, which fills
-   every device allocation with a value no check expects. A test that compiles
+   `cuda_detail::test::poison_device_memory(true)`, or hold a
+   `PoisonedDeviceMemory` for one scope, which fills every device allocation,
+   and each `run_into` output and program result before its launches, with a
+   value no check expects. A test that compiles
    many kernels shares one context, because creating and destroying one per
    kernel is slow, and a kernel on a shared context could read an earlier
    kernel's output from recycled memory, so it needs the hook. `cuda.hardware` turns it on in `main`. Other
@@ -582,8 +584,8 @@ that the helpers reject bad registrations and set the documented properties.
   toolchain and CUDA selection. `tools.benchmark_report` checks that benchmark
   comparisons reject incompatible runs and missing coverage.
   `tools.benchmark_stopping`, `tools.adaptive_bench`,
-  `tools.benchmark_calibration`, `tools.aa_runner`,
-  `tools.cuda_noise_advisory` and `tools.aa_noise_advisory` check the
+  `tools.benchmark_calibration`, `tools.aa_runner` and
+  `tools.aa_noise_advisory` check the
   benchmark tools' stopping rules, adaptive runner, A/A calibration and stored
   A/A evidence on synthetic or recorded data, without a GPU.
 
