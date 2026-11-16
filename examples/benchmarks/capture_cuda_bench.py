@@ -287,9 +287,12 @@ def jit_metadata(arguments):
 
 def nvrtc_options(runtime, target):
     """Read the current runtime's complete option initializer; reject unknown expressions."""
-    options = re.search(r'p->compiler_options\s*=\s*\{\s*"--gpu-architecture=compute_"\s*\+\s*'
-                        r'std::to_string\(id\.compute_target\)\s*,(.*?)\};', runtime, re.S)
-    if not options or not re.fullmatch(r'\s*"--[^"\\]+"(?:\s*,\s*"--[^"\\]+")*\s*,?\s*', options[1]):
+    used = re.search(r'p->compiler_options\s*=\s*cuda_detail::nvrtc_options\(id\.compute_target\);', runtime)
+    options = re.search(r'cuda_detail::nvrtc_options\(int compute_target\)\s*\{\s*return\s*\{\s*'
+                        r'"--gpu-architecture=compute_"\s*\+\s*std::to_string\(compute_target\)\s*,(.*?)\};',
+                        runtime, re.S)
+    if not used or not options or \
+            not re.fullmatch(r'\s*"--[^"\\]+"(?:\s*,\s*"--[^"\\]+")*\s*,?\s*', options[1]):
         raise RuntimeError('NVRTC option layout changed; update benchmark capture')
     return ['--gpu-architecture=compute_' + str(target), *re.findall(r'"([^"]+)"', options[1])]
 

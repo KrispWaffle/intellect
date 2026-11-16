@@ -178,6 +178,8 @@ class CapturePresetTests(unittest.TestCase):
         self.assertEqual(options(changed, 86)[-2:], ["--std=c++17", "--use_fast_math"])
         with self.assertRaisesRegex(RuntimeError, "NVRTC option layout changed"):
             options(runtime.replace('"--std=c++11"', 'dynamic_flag.c_str()'), 86)
+        with self.assertRaisesRegex(RuntimeError, "NVRTC option layout changed"):
+            options(runtime.replace("cuda_detail::nvrtc_options(id.compute_target);", "other_options();"), 86)
 
     def test_jit_metadata_covers_the_current_runtime_flags(self):
         jit = report.checks._capture.jit_metadata(["--backend", "c", "--cc", sys.executable])
