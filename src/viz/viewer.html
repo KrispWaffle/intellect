@@ -1112,7 +1112,8 @@ function renderStep() {
 
 function graphOf(k, st) {
   if (st.root != null) return st;
-  return k.steps.find(x => x.kind === 'schedule' && x.root != null) || null;
+  return k.steps.find(x => x.kind === 'schedule' && x.root != null) ||
+    k.steps.findLast(x => x.kind === 'partition' && x.root != null) || null;
 }
 function previousGraph(k, i) {
   for (let j = i - 1; j >= 0; j--) {
