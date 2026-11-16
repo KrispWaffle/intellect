@@ -12,7 +12,7 @@
 namespace webgpu_detail {
 
 #define INTELLECT_WEBGPU_PROCS(X)                                                                  \
-  X(CreateInstance) X(InstanceRequestAdapter) X(InstanceWaitAny) X(InstanceRelease)               \
+  X(CreateInstance) X(InstanceRequestAdapter) X(InstanceWaitAny)                                  \
   X(AdapterGetInfo) X(AdapterGetLimits) X(AdapterRequestDevice) X(AdapterInfoFreeMembers)          \
   X(AdapterRelease) X(DeviceGetQueue) X(DeviceCreateBuffer) X(DeviceCreateShaderModule)           \
   X(DeviceCreateComputePipeline) X(DeviceCreateBindGroupLayout) X(DeviceCreatePipelineLayout)      \
@@ -35,6 +35,7 @@ const Procs &procs();
 WGPUInstance instance();
 
 std::string text(WGPUStringView view);
+std::string nonempty_failure(WGPUStringView message, const char *kind, int code);
 inline WGPUStringView view(const std::string &s) { return {s.data(), s.size()}; }
 void wait(WGPUFuture future);
 
@@ -64,7 +65,6 @@ private:
 };
 
 struct DeviceState {
-  int ordinal = 0;
   std::string name;
   WGPULimits limits = WGPU_LIMITS_INIT;
   Ref<WGPUDevice> device;

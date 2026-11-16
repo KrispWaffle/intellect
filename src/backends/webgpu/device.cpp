@@ -179,8 +179,6 @@ Adapter request_adapter(WGPUPowerPreference preference) {
   WGPUAdapterInfo info = WGPU_ADAPTER_INFO_INIT;
   if (p.AdapterGetInfo(result.adapter, &info) == WGPUStatus_Success) {
     adapter.info.name = text(info.device);
-    adapter.info.vendor = text(info.vendor);
-    adapter.info.driver = text(info.description);
     adapter.info.backend = backend_name(info.backendType);
     adapter.info.type = adapter_type(info.adapterType);
     adapter.vendor_id = info.vendorID;
@@ -189,9 +187,7 @@ Adapter request_adapter(WGPUPowerPreference preference) {
   }
   WGPULimits limits = WGPU_LIMITS_INIT;
   if (p.AdapterGetLimits(result.adapter, &limits) == WGPUStatus_Success) {
-    adapter.info.max_buffer_size = limits.maxBufferSize;
     adapter.info.max_storage_buffer_binding_size = limits.maxStorageBufferBindingSize;
-    adapter.info.max_storage_buffers_per_shader_stage = limits.maxStorageBuffersPerShaderStage;
   }
   return adapter;
 }
@@ -229,6 +225,11 @@ std::string text(WGPUStringView view) {
   return std::string(view.data, view.length == WGPU_STRLEN ? std::strlen(view.data) : view.length);
 }
 
+std::string nonempty_failure(WGPUStringView message, const char *kind, int code) {
+  std::string why = text(message);
+  return why.empty() ? std::string(kind) + " " + std::to_string(code) : why;
+}
+
 void wait(WGPUFuture future) {
   WGPUFutureWaitInfo info{future, WGPU_FALSE};
   const WGPUWaitStatus status = procs().InstanceWaitAny(instance(), 1, &info, UINT64_MAX);
@@ -256,7 +257,7 @@ std::string pop_scopes(DeviceState &state) {
       if (status != WGPUPopErrorScopeStatus_Success)
         *error = "the error scope could not be popped";
       else if (type != WGPUErrorType_NoError)
-        *error = text(message);
+        *error = nonempty_failure(message, "error type", type);
     };
     callback.userdata1 = &first;
     wait(p.DevicePopErrorScope(state.device.get(), callback));
@@ -277,7 +278,6 @@ std::shared_ptr<DeviceState> device(int ordinal) {
                              std::to_string(adapters.size()) + ")");
   Adapter &adapter = adapters[ordinal];
   auto state = std::make_shared<DeviceState>();
-  state->ordinal = ordinal;
   state->name = adapter.info.name;
   // Without requiredLimits a device gets WebGPU's default limits, such as
   // 128 MiB per storage binding.
@@ -290,7 +290,7 @@ std::shared_ptr<DeviceState> device(int ordinal) {
                                                   WGPUStringView message, void *userdata, void *) {
     if (reason == WGPUDeviceLostReason_Destroyed || reason == WGPUDeviceLostReason_CallbackCancelled)
       return;
-    static_cast<DeviceState *>(userdata)->lost = text(message);
+    static_cast<DeviceState *>(userdata)->lost = nonempty_failure(message, "reason", reason);
   };
   descriptor.deviceLostCallbackInfo.userdata1 = state.get();
   struct Result {

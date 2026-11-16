@@ -14,8 +14,9 @@ target_include_directories(intellect_smollm_cache_tests PRIVATE "${PROJECT_SOURC
 intellect_add_test(webgpu.smollm_cache GPU TIMEOUT 300 LABELS webgpu
     COMMAND intellect_smollm_cache_tests ${webgpu_required} PROPERTIES SKIP_RETURN_CODE 77)
 intellect_add_test_program(intellect_webgpu_export_tests SOURCES export_tests.cpp)
+intellect_test_work_dir(webgpu_export_tests_work webgpu-export-tests)
 intellect_add_test(webgpu.export TIMEOUT 120 LABELS webgpu source unit
-    COMMAND intellect_webgpu_export_tests)
+    COMMAND intellect_webgpu_export_tests "${webgpu_export_tests_work}")
 intellect_test_work_dir(webgpu_export_work webgpu-export)
 intellect_add_test(webgpu.export_cli TIMEOUT 600 LABELS webgpu cli
     COMMAND Python3::Interpreter "${CMAKE_CURRENT_SOURCE_DIR}/test_export_cli.py"
@@ -32,6 +33,13 @@ set(webgpu_chromium)
 if(INTELLECT_CHROMIUM)
     set(webgpu_chromium --chromium "${INTELLECT_CHROMIUM}")
 endif()
+intellect_test_work_dir(webgpu_pages_work webgpu-pages)
+intellect_add_test(webgpu.pages TIMEOUT 300 LABELS webgpu cli
+    COMMAND Python3::Interpreter "${CMAKE_CURRENT_SOURCE_DIR}/test_pages.py"
+        --examples "${PROJECT_SOURCE_DIR}/examples/webgpu"
+        --runtime "${PROJECT_SOURCE_DIR}/src/backends/webgpu/intellect-webgpu.js"
+        --scratch "${webgpu_pages_work}" ${webgpu_chromium} ${webgpu_required}
+    PROPERTIES SKIP_RETURN_CODE 77)
 intellect_test_work_dir(webgpu_browser_work webgpu-browser)
 intellect_add_test(webgpu.browser GPU TIMEOUT 300 LABELS webgpu cli
     COMMAND Python3::Interpreter "${CMAKE_CURRENT_SOURCE_DIR}/test_browser.py"

@@ -142,56 +142,70 @@ export async function loadKernel(name, { device, meta, scratch, base = location.
   device ??= await requestDevice([meta]);
   const weights = readSafetensors(await download(url('.safetensors'), onProgress));
 
+  // Popped before anything awaits, and also when preparing throws, so no
+  // other work on the device runs inside these scopes.
   device.pushErrorScope('validation');
   device.pushErrorScope('out-of-memory');
-  const copied = GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_SRC | GPUBufferUsage.COPY_DST;
-  const usage = { input: copied, output: copied, state: copied, scratch: GPUBufferUsage.STORAGE };
-  const bindings = meta.buffers.map((b, i) => {
-    const slot = shared?.get(i);
-    return slot ? { buffer: scratch.bins[slot.bin], offset: slot.offset, size: slot.size }
-                : { buffer: device.createBuffer({ size: b.bytes, usage: usage[b.role] }) };
-  });
-  const buffers = bindings.map((b) => b.buffer);
-  for (const [i, b] of meta.buffers.entries()) {
-    if (!b.weight) continue;
-    const values = weights.get(b.weight);
-    if (!values) throw new Error(`${name}.safetensors has no ${b.weight}`);
-    device.queue.writeBuffer(buffers[i], 0, values());
+  let bindings, prepared, readback, failure;
+  try {
+    const copied = GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_SRC | GPUBufferUsage.COPY_DST;
+    const usage = { input: copied, output: copied, state: copied, scratch: GPUBufferUsage.STORAGE };
+    bindings = meta.buffers.map((b, i) => {
+      const slot = shared?.get(i);
+      return slot ? { buffer: scratch.bins[slot.bin], offset: slot.offset, size: slot.size }
+                  : { buffer: device.createBuffer({ size: b.bytes, usage: usage[b.role] }) };
+    });
+    for (const [i, b] of meta.buffers.entries()) {
+      if (!b.weight) continue;
+      const values = weights.get(b.weight);
+      if (!values) throw new Error(`${name}.safetensors has no ${b.weight}`);
+      device.queue.writeBuffer(bindings[i].buffer, 0, values());
+    }
+    prepared = meta.launches.map((launch) => {
+      // A dispatch may not read and write one buffer, even different ranges of
+      // it, but it may write it twice: ranges of a shared scratch buffer bind
+      // as read-write, and their shader declarations say so.
+      const writable = launch.buffers.map((buffer, b) =>
+        b + 1 === launch.buffers.length || 'offset' in bindings[buffer]);
+      let code = launch.wgsl;
+      writable.forEach((w, b) => {
+        if (w) code = code.replace(`@binding(${b}) var<storage, read>`, `@binding(${b}) var<storage, read_write>`);
+      });
+      const layout = device.createBindGroupLayout({
+        entries: launch.buffers.map((_, b) => ({
+          binding: b, visibility: GPUShaderStage.COMPUTE,
+          buffer: { type: writable[b] ? 'storage' : 'read-only-storage' },
+        })),
+      });
+      return {
+        launch,
+        pipeline: {
+          layout: device.createPipelineLayout({ bindGroupLayouts: [layout] }),
+          compute: { module: device.createShaderModule({ code }), entryPoint: launch.entry },
+        },
+        bindGroup: device.createBindGroup({
+          layout, entries: launch.buffers.map((buffer, b) => ({ binding: b, resource: bindings[buffer] })),
+        }),
+      };
+    });
+    readback = device.createBuffer({ size: meta.buffers[meta.output.buffer].bytes,
+                                     usage: GPUBufferUsage.MAP_READ | GPUBufferUsage.COPY_DST });
+  } catch (error) {
+    failure = error;
   }
+  const [outOfMemory, validation] = await Promise.all([device.popErrorScope(), device.popErrorScope()]);
+  if (failure) throw failure;
+  for (const [scope, error] of [['out-of-memory', outOfMemory], ['validation', validation]])
+    if (error) throw new Error(`Preparing ${name} failed (${scope}): ${error.message}`);
+
+  const buffers = bindings.map((b) => b.buffer);
   const perDimension = device.limits.maxComputeWorkgroupsPerDimension;
-  const stages = await Promise.all(meta.launches.map(async (launch) => {
-    // A dispatch may not read and write one buffer, even different ranges of
-    // it, but it may write it twice: ranges of a shared scratch buffer bind
-    // as read-write, and their shader declarations say so.
-    const writable = launch.buffers.map((buffer, b) => b + 1 === launch.buffers.length || 'offset' in bindings[buffer]);
-    let code = launch.wgsl;
-    writable.forEach((w, b) => {
-      if (w) code = code.replace(`@binding(${b}) var<storage, read>`, `@binding(${b}) var<storage, read_write>`);
-    });
-    const layout = device.createBindGroupLayout({
-      entries: launch.buffers.map((_, b) => ({
-        binding: b, visibility: GPUShaderStage.COMPUTE,
-        buffer: { type: writable[b] ? 'storage' : 'read-only-storage' },
-      })),
-    });
-    const pipeline = await device.createComputePipelineAsync({
-      layout: device.createPipelineLayout({ bindGroupLayouts: [layout] }),
-      compute: { module: device.createShaderModule({ code }), entryPoint: launch.entry },
-    });
-    const bindGroup = device.createBindGroup({
-      layout, entries: launch.buffers.map((buffer, b) => ({ binding: b, resource: bindings[buffer] })),
-    });
+  const stages = await Promise.all(prepared.map(async ({ launch, pipeline, bindGroup }) => {
     const x = Math.min(launch.workgroups, perDimension);
-    return { pipeline, bindGroup, x, y: Math.ceil(launch.workgroups / x) };
+    return { pipeline: await device.createComputePipelineAsync(pipeline), bindGroup, x,
+             y: Math.ceil(launch.workgroups / x) };
   }));
   const output = meta.output;
-  const readback = device.createBuffer({ size: meta.buffers[output.buffer].bytes,
-                                         usage: GPUBufferUsage.MAP_READ | GPUBufferUsage.COPY_DST });
-  for (const scope of ['out-of-memory', 'validation']) {
-    const error = await device.popErrorScope();
-    if (error) throw new Error(`Preparing ${name} failed (${scope}): ${error.message}`);
-  }
-
   const count = output.shape.reduce((a, b) => a * b, 1);
   return {
     device,

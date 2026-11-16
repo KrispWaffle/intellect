@@ -332,11 +332,11 @@ into a folder:
 | `NAME.safetensors` | Every other input's current values. |
 | `intellect-webgpu.js` | The browser runtime that loads and runs them. |
 
-`runtime_inputs` names the inputs a page sets on each run, such as token ids.
-Every other input is stored as float16 unless a finite value would overflow
-float16, an integer value would change, or a value would round by more than
-2^-11 of the input's largest magnitude, as an epsilon of `1e-8` alone would
-round to 0; those inputs stay float32. An input
+`runtime_inputs` names the inputs a page sets on each run, such as token ids,
+each tensor under one name. Every other input is stored as float16 unless a
+finite value would overflow float16, an integer value would change, or a value
+would round by more than 2^-11 of the input's largest magnitude, as an epsilon
+of `1e-8` alone would round to 0; those inputs stay float32. An input
 whose values are all +0 is not stored, since a new WebGPU buffer starts
 zeroed. The runtime widens float16 back to float32 when it loads.
 
@@ -347,9 +347,10 @@ page keeps on the GPU with its new value, as a
 does. The output and the new values compile together into one program of
 WGSL stages, and each run computes them all from the old state, reads the
 output back, then copies each new value over its state on the GPU. A state
-starts with its tensor's current values. `NAME.json` lists each state's
-buffer, its new value's buffer and its shape under `state`, and the loaded
-object's `state` repeats that list.
+starts with its tensor's current values, also when `runtime_inputs` names it:
+a run that passes it overwrites it, and a run that does not keeps it.
+`NAME.json` lists each state's buffer, its new value's buffer and its shape
+under `state`, and the loaded object's `state` repeats that list.
 
 `intellect export` runs a program with an export folder:
 
@@ -382,7 +383,10 @@ cached file is current; `python -m http.server` answers an unchanged file with
 304. Load a page's other files with the module's `fetchFile(url)` for the same
 reason. Pages served one after another from one address share file names such
 as `vocab.json`, and a plain `fetch` can reuse another page's cached copy
-without asking.
+without asking. A worker script and the modules it imports take no cache
+option, so the example pages fetch `worker.js` and those modules with
+`cache: 'no-cache'` before they start the worker, which refreshes the cached
+copies.
 
 [gpt2_chat/](https://github.com/KrispWaffle/intellect/tree/main/examples/webgpu/gpt2_chat)
 holds the chat page `gpt2_chat.cpp` exports: a Web Worker runs the tokenizer,

@@ -98,10 +98,12 @@ Developer Command Prompt. CUDA libraries keep their recorded toolkit paths.
   safetensors. Use it on a machine or CI job that installs them.
 - `-DINTELLECT_REQUIRE_WEBGPU_TESTS=ON` makes `webgpu.hardware` and
   `webgpu.smollm_cache` fail instead of skipping when Dawn or a WebGPU adapter
-  is unavailable, and `webgpu.browser` when Chromium or its GPU adapter is.
+  is unavailable, `webgpu.browser` when Chromium or its GPU adapter is, and
+  `webgpu.pages` when Chromium is.
   See [WebGPU](webgpu.md) for where intellect looks for Dawn.
 - `-DINTELLECT_CHROMIUM=/path/to/chrome` selects the Chromium or Chrome binary
-  that `webgpu.browser` runs exported pages in. Without it that test skips.
+  that `webgpu.browser` and `webgpu.pages` open pages in. Without it those
+  tests skip.
 - `-DINTELLECT_BUILD_EXAMPLES=OFF` skips the benchmark workers in
   `examples/benchmarks/` and the example tests. The other examples run through
   the CLI and are never built.

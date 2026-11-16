@@ -361,8 +361,11 @@ namespace
   {
     const int b = x->shape[0], c = x->shape[1], h = x->shape[2], wd = x->shape[3];
     auto t = permute(reshape(group_norm(w, p + "group_norm", x, 1e-6f), {b, c, h * wd}), {0, 2, 1});
-    auto a = attention(linear(w, p + "to_q", t), linear(w, p + "to_k", t), linear(w, p + "to_v", t), 1);
-    auto out = linear(w, p + "to_out.0", a);
+    // The full-precision VAE file keeps diffusers' older names for these layers.
+    const bool old = w.contains(p + "query.weight");
+    auto a = attention(linear(w, p + (old ? "query" : "to_q"), t), linear(w, p + (old ? "key" : "to_k"), t),
+                       linear(w, p + (old ? "value" : "to_v"), t), 1);
+    auto out = linear(w, p + (old ? "proj_attn" : "to_out.0"), a);
     return reshape(permute(out, {0, 2, 1}), {b, c, h, wd}) + x;
   }
 
@@ -566,6 +569,8 @@ int main(int argc, char **argv)
     for (float &v : noise)
       v = normal(rng);
     auto latent = tensor({1, 4, 64, 64}, noise);
+    Weights vae(weights_file(dir / "vae", "diffusion_pytorch_model"));
+    const auto decoded = decoder(vae, latent);
     {
       auto start = std::chrono::steady_clock::now();
       Weights w(weights_file(dir / "unet", "diffusion_pytorch_model"));
@@ -601,8 +606,7 @@ int main(int argc, char **argv)
       }
     }
 
-    Weights w(weights_file(dir / "vae", "diffusion_pytorch_model"));
-    auto decode = compile(decoder(w, latent), "decoder");
+    auto decode = compile(decoded, "decoder");
     const auto start = std::chrono::steady_clock::now();
     const auto image = decode.run();
     std::printf("decoded in %.2f s\n", seconds_since(start));

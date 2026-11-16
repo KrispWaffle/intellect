@@ -6,7 +6,6 @@
 #include <bit>
 #include <cmath>
 #include <cstdint>
-#include <cstdlib>
 #include <filesystem>
 #include <fstream>
 #include <iostream>
@@ -14,6 +13,7 @@
 #include <map>
 #include <cstring>
 #include <sstream>
+#include <stdexcept>
 
 namespace fs = std::filesystem;
 
@@ -69,9 +69,11 @@ static Safetensors parse_safetensors(const std::string &file) {
   return {json::parse(file.substr(8, length)), file.substr(8 + length)};
 }
 
-int main() {
+int main(int argc, char **argv) {
   try {
-    const fs::path dir = fs::temp_directory_path() / ("intellect-export-test-" + std::to_string(std::rand()));
+    if (argc != 2) throw std::runtime_error("usage: intellect_webgpu_export_tests DIR");
+    const fs::path dir = argv[1];
+    fs::remove_all(dir);
     const float inf = std::numeric_limits<float>::infinity();
     auto weights = tensor({8}, {0.5f, -2.0f, 65504.0f, 1.0f + 0x1p-11f, 1.0f + 3 * 0x1p-11f, 0x1p-24f, -inf, 3.0f});
     auto unrepresentable_integer = tensor({2}, {4097.0f, 1.0f});
@@ -154,6 +156,8 @@ int main() {
                                    "a runtime input outside the kernel");
     rejects<std::invalid_argument>([&] { export_webgpu(kernel, dir, {{"t", tokens}, {"t", scale}}); },
                                    "a repeated runtime input name");
+    rejects<std::invalid_argument>([&] { export_webgpu(kernel, dir, {{"t", tokens}, {"u", tokens}}); },
+                                   "one tensor under two runtime input names");
     auto unbacked = kernel;
     for (auto &b : unbacked.bindings)
       if (b.input == weights) b.input = std::make_shared<Tensor>(Op::ARRAY, weights->shape);
@@ -202,6 +206,17 @@ int main() {
     const auto wide = json::parse(read(dir / "wide.json"));
     check(member(member(wide, "limits"), "maxStorageBuffersPerShaderStage").number <= 8,
           "a program's stages bind at most the 8 storage buffers WebGPU guarantees");
+    auto r = tensor({2}, {6, 7});
+    export_webgpu("settable", sum(r), {{r, r + tensor(1.0f)}}, dir, {{"r", r}});
+    const auto settable = json::parse(read(dir / "settable.json"));
+    const auto r_buffer = member(member(member(settable, "inputs"), "r"), "buffer").number;
+    check(member(member(settable, "state").items.at(0), "buffer").number == r_buffer, "r is set per run and kept");
+    const auto *r_weight = member(settable, "buffers").items.at(static_cast<size_t>(r_buffer)).find("weight");
+    check(r_weight && parse_safetensors(read(dir / "settable.safetensors")).values(r_weight->text) ==
+                          std::vector<float>{6, 7},
+          "a state a page may set starts with its current values");
+    rejects<std::invalid_argument>([&] { export_webgpu("bad", total, {}, dir, {{"x", x}, {"y", x}}); },
+                                   "one program input under two names");
     rejects<std::invalid_argument>([&] { export_webgpu("bad", total, {{w, sum(w)}}, dir); }, "a new value of another shape");
     rejects<std::invalid_argument>([&] { export_webgpu("bad", total, {{w, w}, {w, w}}, dir); }, "a state listed twice");
     rejects<std::invalid_argument>([&] { export_webgpu("bad", total, {{w * w, w}}, dir); }, "a lazy state");
