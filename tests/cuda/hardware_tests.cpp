@@ -69,14 +69,14 @@ public:
         for (const auto &schedule : CudaDivisionCases::schedules()) {
           auto generated = CudaDivisionCases::mean(columns, schedule, optimize);
           exact(CudaJitKernel::compile(std::move(generated), shared_options(true)).run(), expected,
-                "mean " + std::to_string(columns) + " " + schedule_name(schedule.kind));
+                "mean " + std::to_string(columns) + " " + schedule_text(schedule));
         }
         auto fused_reference = CudaDivisionCases::mean(columns, {}, optimize, true, true);
         auto fused_expected = CudaJitKernel::compile(std::move(fused_reference), shared_options(true)).run();
         for (const auto &schedule : {StageSchedule{}, tree_reduction_schedule(64)}) {
           auto fused = CudaDivisionCases::mean(columns, schedule, optimize, true);
           exact(CudaJitKernel::compile(std::move(fused), shared_options(true)).run(), fused_expected,
-                "fused mean " + std::to_string(columns) + " " + schedule_name(schedule.kind));
+                "fused mean " + std::to_string(columns) + " " + schedule_text(schedule));
         }
       }
     }

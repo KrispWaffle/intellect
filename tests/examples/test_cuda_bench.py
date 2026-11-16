@@ -62,6 +62,22 @@ def invoke(exe, *args, timeout=100):
 SCHEDULES = ('baseline', 'default', 'tile16')
 REDUCTION_POLICIES = ('scalar-reduction',)
 POLICIES = SCHEDULES + REDUCTION_POLICIES
+# The workloads cuda_bench times, written here rather than read from its --list,
+# so a workload dropped from both the run and the catalog still fails. Update it
+# deliberately when the suite changes.
+CUDA_WORKLOADS = (
+    'elementwise-256', 'matmul-7x13x11', 'batched-2x5x7x3', 'batch-broadcast-2x3x5x7x3',
+    'matmul-bias-sum-7x13x11', 'broadcast-31x47', 'sum-17x31-axis0', 'sum-17x31-axis1',
+    'elementwise-65537', 'elementwise-1048576', 'matmul-63x127x95', 'matmul-192x257x160',
+    'batched-4x31x47x29', 'batch-broadcast-2x3x23x37x19', 'matmul-bias-65x97x81',
+    'matmul-bias-sum-67x43x59', 'broadcast-17x13x257', 'broadcast-513x1025', 'sum-257x513-axis0',
+    'sum-257x513-axis1', 'mean-31x37x41-axis1', 'max-33x65x17-axes02', 'sum-1024x1024-axis1',
+    'sum-1023x1025-all', 'matmul-127x129x65', 'matmul-256x256x256', 'matmul-512x512x512',
+    'matmul-bias-512x512x512', 'matmul-1024x1024x1024', 'matmul-bias-1024x1024x1024',
+    'batched-4x256x256x256', 'batch-broadcast-2x3x256x256x256', 'batch-broadcast-bias-2x3x64x96x80',
+    'sum-64x8192-axis1', 'sum-4096x256-axis1', 'sum-2048x512-axis0', 'sum-16x256x128-axis1',
+    'min-2048x512-axis0', 'mean-1024x1024-axis1', 'max-1024x1024-axis1', 'mse-4194304-all',
+    'product-sum-64x65536-axis1')
 REDUCTION_FIELDS = ('output_block', 'reduction_chunk', 'reduction_blocks')
 SCALAR = ('scalar', 0, 0, 0)
 
@@ -2286,8 +2302,7 @@ def main():
         smoke_catalog = json.loads(invoke(exe, '--list', '--suite', 'smoke').stdout)
         assert catalog == smoke_catalog, 'smoke silently dropped or changed workloads'
         names = [case['name'] for case in catalog]
-        assert len(names) == len(set(names)) and len(names) > 8, 'incomplete or duplicate workload catalog'
-        assert {'matmul-1024x1024x1024', 'mse-4194304-all', 'product-sum-64x65536-axis1'} <= set(names)
+        assert names == list(CUDA_WORKLOADS), 'workload catalog differs from the inventory'
         selected = json.loads(invoke(exe, '--list', '--suite', 'smoke', '--case', names[-1]).stdout)
         assert selected == [catalog[-1]], 'selection changed case metadata or seed'
         for policy in (*POLICIES, 'all', 'reductions', ','.join(POLICIES)):
@@ -2344,8 +2359,7 @@ def main():
         assert not config['verify_corpus'] and (rows, samples) == (expected_rows, expected_rows * 2)
         assert {p['kind'] for p in config['cases']} >= {'elementwise', 'matmul', 'batched_matmul',
             'broadcast_matmul', 'composed', 'broadcast', 'reduction'}
-        catalog = json.loads(invoke(exe, '--list', '--suite', 'representative').stdout)
-        assert {c['name'] for c in config['cases']} == {c['name'] for c in catalog}, 'smoke coverage differs'
+        assert [c['name'] for c in config['cases']] == list(CUDA_WORKLOADS), 'timed workloads differ from the inventory'
         original_smoke = {'elementwise-256', 'matmul-7x13x11', 'batched-2x5x7x3',
                           'batch-broadcast-2x3x5x7x3', 'matmul-bias-sum-7x13x11',
                           'broadcast-31x47', 'sum-17x31-axis0', 'sum-17x31-axis1'}

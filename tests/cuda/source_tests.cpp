@@ -37,7 +37,7 @@ public:
         for (const auto &schedule : CudaDivisionCases::schedules()) {
           auto generated = CudaDivisionCases::mean(columns, schedule, optimize);
           arithmetic(generated.source, columns == 32 || columns == 64,
-                     "mean " + std::to_string(columns) + " " + schedule_name(schedule.kind));
+                     "mean " + std::to_string(columns) + " " + schedule_text(schedule));
         }
         auto fused = CudaDivisionCases::mean(columns, tree_reduction_schedule(64), optimize, true);
         check(fused.plan.stages.size() == 1 &&
