@@ -348,6 +348,12 @@ void bind_plan_inputs(GeneratedKernel &kernel) {
       kernel.bindings[i].input = kernel.plan.buffer_specs[i].source->tensor;
 }
 
+// A compile for Nerve keeps its plan: trials are measured through libcuda,
+// which a process that chose Nerve has not asked for.
+bool unsearched(const CompileOptions &options) {
+  return options.device && options.device->kind() == Device::Kind::Nerve;
+}
+
 CompileOptions trial_options(CompileOptions &options, Backend backend) {
   if (backend == Backend::CUDA && !options.cuda.context)
     options.cuda.context = CudaContext::create(options.device.value_or(Device::cuda(0)).ordinal());
@@ -707,6 +713,8 @@ ScheduleSearch search_schedule(GeneratedKernel requested, const CompileOptions &
     result.kernel = std::move(requested);
     return result;
   }
+  if (device.kind() == Device::Kind::Nerve)
+    reject("the search does not measure on Nerve; search on Device::cuda and compile the result on Nerve");
   if (device.kind() == Device::Kind::CUDA && !options.cuda.context)
     options.cuda.context = CudaContext::create(device.ordinal());
 
@@ -863,7 +871,7 @@ GeneratedKernel search_stages(GeneratedKernel kernel, program_detail::ProgramPla
 
 GeneratedKernel search_compiled(GeneratedKernel kernel, CompileOptions &options,
                                 const ScheduleSearchOptions &search) {
-  if (kernel.backend == Backend::WGSL)
+  if (kernel.backend == Backend::WGSL || unsearched(options))
     return kernel;
   const CompileOptions trial = trial_options(options, kernel.backend);
   if (kernel.plan.stages.size() > 1) {
@@ -889,7 +897,7 @@ void search_program(program_detail::ProgramPlan &plan, CompileOptions &options,
                     const ScheduleSearchOptions &search) {
   using program_detail::ProgramStage;
   using program_detail::ValueId;
-  if (plan.stages.empty() || plan.stages[0].kernel.backend == Backend::WGSL)
+  if (plan.stages.empty() || plan.stages[0].kernel.backend == Backend::WGSL || unsearched(options))
     return;
   const CompileOptions trial = trial_options(options, plan.stages[0].kernel.backend);
   // A budget of 0 consults only the cache: a hit, a complete search of a kernel

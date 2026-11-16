@@ -1,0 +1,228 @@
+#include "backends/nerve/cubin.hpp"
+#include <algorithm>
+#include <cstring>
+#include <stdexcept>
+#include <string_view>
+
+// The ELF64 layouts are written out so the reader builds on every platform;
+// the cubin is little endian whatever the host is.
+namespace {
+struct Header {
+  std::uint8_t ident[16];
+  std::uint16_t type, machine;
+  std::uint32_t version;
+  std::uint64_t entry, program_offset, section_offset;
+  std::uint32_t flags;
+  std::uint16_t header_bytes, program_entry_bytes, program_count, section_entry_bytes, section_count, names_index;
+};
+struct Section {
+  std::uint32_t name, type;
+  std::uint64_t flags, address, offset, bytes;
+  std::uint32_t link, info;
+  std::uint64_t alignment, entry_bytes;
+};
+struct Symbol {
+  std::uint32_t name;
+  std::uint8_t info, other;
+  std::uint16_t section;
+  std::uint64_t value, bytes;
+};
+struct Rela {
+  std::uint64_t offset, info;
+  std::int64_t addend;
+};
+constexpr std::uint32_t progbits = 1, symtab = 2, rela = 4, nobits = 8, rel = 9;
+constexpr std::uint64_t allocated = 2;
+// .nv.info attributes whose payload this backend reads; the payloads are
+// {symbol index, value} except where noted.
+constexpr std::uint8_t format_sized = 4;
+constexpr std::uint8_t attr_param_cbank = 0x0a;  // {symbol, u16 offset, u16 bytes}
+constexpr std::uint8_t attr_min_stack = 0x12;
+constexpr std::uint8_t attr_kparam_info = 0x17;  // {index, u16 ordinal, u16 offset, flags}
+constexpr std::uint8_t attr_regcount = 0x2f;
+// Relocation types NVRTC uses for the image's own addresses.
+constexpr std::uint32_t r_cuda_64 = 2, r_cuda_abs32_lo = 0x38, r_cuda_abs32_hi = 0x39;
+
+// More than any module intellect generates needs; a section claiming more is
+// a corrupt file, not something to allocate.
+constexpr std::uint64_t max_image_bytes = 1ull << 30, max_constant0_bytes = 1ull << 16;
+
+[[noreturn]] void fail(const std::string &what) { throw std::runtime_error("nerve: cubin " + what); }
+
+bool starts_with(std::string_view text, std::string_view prefix) { return text.substr(0, prefix.size()) == prefix; }
+}
+
+namespace nerve_detail {
+void Cubin::relocate(std::uint8_t *loaded, std::uint64_t address) const {
+  for (const auto &r : relocations) {
+    const std::uint64_t value = (address + r.target) >> r.shift;
+    std::memcpy(loaded + r.offset, &value, r.bytes);
+  }
+}
+
+Cubin read_cubin(std::span<const std::uint8_t> blob) {
+  auto in_file = [&](std::uint64_t offset, std::uint64_t bytes, const char *what) {
+    if (offset > blob.size() || bytes > blob.size() - offset) fail(std::string(what) + " lies outside the file");
+    return blob.data() + offset;
+  };
+  Header header;
+  std::memcpy(&header, in_file(0, sizeof header, "header"), sizeof header);
+  if (std::memcmp(header.ident, "\x7f" "ELF", 4) != 0 || header.ident[4] != 2 || header.ident[5] != 1)
+    fail("is not a little-endian ELF64 file");
+  if (header.section_entry_bytes != sizeof(Section)) fail("has an unexpected section header size");
+  std::vector<Section> sections(header.section_count);
+  if (!sections.empty())
+    std::memcpy(sections.data(), in_file(header.section_offset, sections.size() * sizeof(Section), "section table"),
+                sections.size() * sizeof(Section));
+  if (header.names_index >= sections.size()) fail("has no section names");
+  auto text_at = [&](const Section &table, std::uint64_t at) {
+    if (at >= table.bytes) fail("has a name outside its string table");
+    const char *begin = reinterpret_cast<const char *>(in_file(table.offset, table.bytes, "string table"));
+    const void *end = std::memchr(begin + at, 0, table.bytes - at);
+    if (!end) fail("has an unterminated name");
+    return std::string(begin + at, static_cast<const char *>(end));
+  };
+  std::vector<std::string> names;
+  for (const auto &s : sections) names.push_back(text_at(sections[header.names_index], s.name));
+
+  std::vector<Symbol> symbols;
+  const Section *symbol_names = nullptr;
+  for (const auto &s : sections) {
+    if (s.type != symtab) continue;
+    if (s.link >= sections.size()) fail("has a symbol table without names");
+    const std::uint8_t *table = in_file(s.offset, s.bytes, "symbol table");
+    symbols.resize(s.bytes / sizeof(Symbol));
+    if (!symbols.empty()) std::memcpy(symbols.data(), table, symbols.size() * sizeof(Symbol));
+    symbol_names = &sections[s.link];
+  }
+
+  const std::string_view text = ".text.", constant = ".nv.constant", shared = ".nv.shared.", info = ".nv.info";
+  Cubin out;
+  // Kernels first, so the sections that describe a kernel find it.
+  for (const auto &name : names)
+    if (starts_with(name, text)) out.kernels[name.substr(text.size())];
+  auto kernel = [&](const std::string &name) -> CubinKernel & {
+    auto found = out.kernels.find(name);
+    if (found == out.kernels.end()) fail("describes " + name + ", which has no code");
+    return found->second;
+  };
+
+  constexpr std::uint64_t unplaced = ~0ull;
+  std::vector<std::uint64_t> placed(sections.size(), unplaced);
+  for (size_t i = 0; i < sections.size(); ++i) {
+    const Section &s = sections[i];
+    const std::string &name = names[i];
+    const bool data = s.type == progbits || s.type == nobits;
+    if (starts_with(name, constant) && data) {
+      const size_t dot = name.find('.', constant.size());
+      const std::string digits = name.substr(constant.size(), dot == std::string::npos ? dot : dot - constant.size());
+      if (digits.empty() || digits.find_first_not_of("0123456789") != std::string::npos || digits.size() > 2)
+        fail("has a constant buffer named " + name);
+      const unsigned index = static_cast<unsigned>(std::stoul(digits));
+      if (index == 0) {
+        if (dot == std::string::npos) fail("has a constant buffer 0 without a kernel");
+        if (s.bytes > max_constant0_bytes) fail("has an oversized constant buffer 0");
+        const std::uint8_t *bytes = s.type == progbits ? in_file(s.offset, s.bytes, "constant buffer 0") : nullptr;
+        auto &contents = kernel(name.substr(dot + 1)).constant0;
+        contents.assign(s.bytes, 0);
+        if (bytes) std::memcpy(contents.data(), bytes, s.bytes);
+        continue;
+      }
+      // Kernels do not share descriptors, but NVRTC gives these to the module.
+      if (dot != std::string::npos) fail("has a per-kernel constant buffer " + name);
+    } else if (starts_with(name, shared)) {
+      if (!starts_with(name, ".nv.shared.reserved")) kernel(name.substr(shared.size())).static_shared_bytes = static_cast<std::uint32_t>(s.bytes);
+      continue;
+    }
+    if (!data || !(s.flags & allocated)) continue;
+    const std::uint8_t *contents = s.type == progbits ? in_file(s.offset, s.bytes, "section") : nullptr;
+    out.image.resize((out.image.size() + 255) / 256 * 256);
+    if (s.bytes > max_image_bytes - out.image.size()) fail("is larger than any module this backend loads");
+    placed[i] = out.image.size();
+    out.image.resize(out.image.size() + s.bytes, 0);
+    if (contents && s.bytes) std::memcpy(out.image.data() + placed[i], contents, s.bytes);
+    if (starts_with(name, text)) {
+      auto &k = kernel(name.substr(text.size()));
+      k.text_offset = placed[i], k.text_bytes = s.bytes;
+    } else if (starts_with(name, constant)) {
+      out.constants.push_back({static_cast<unsigned>(std::stoul(name.substr(constant.size()))), placed[i], s.bytes});
+    }
+  }
+
+  for (size_t i = 0; i < sections.size(); ++i) {
+    const Section &s = sections[i];
+    const std::string &name = names[i];
+    if (s.type == rel && s.info < sections.size() && placed[s.info] != unplaced && s.bytes)
+      fail("uses REL relocations in " + name);
+    if (s.type == rela) {
+      if (s.info >= sections.size()) fail("has relocations for a missing section");
+      if (placed[s.info] == unplaced) {
+        // Debug information is not loaded. Constant buffer 0 is, per launch,
+        // and nothing relocates the copies.
+        if ((sections[s.info].flags & allocated) && s.bytes) fail("relocates " + names[s.info]);
+        continue;
+      }
+      const size_t count = s.bytes / sizeof(Rela);
+      const std::uint8_t *entries = in_file(s.offset, count * sizeof(Rela), "relocations");
+      for (size_t r = 0; r < count; ++r) {
+        Rela entry;
+        std::memcpy(&entry, entries + r * sizeof(Rela), sizeof entry);
+        const std::uint64_t symbol = entry.info >> 32;
+        const std::uint32_t type = static_cast<std::uint32_t>(entry.info);
+        if (symbol >= symbols.size()) fail("relocates against a missing symbol");
+        const Symbol &target = symbols[symbol];
+        if (target.section >= sections.size() || placed[target.section] == unplaced)
+          fail("relocates against " + text_at(*symbol_names, target.name) + ", which is not loaded");
+        const std::uint64_t to = placed[target.section] + target.value + static_cast<std::uint64_t>(entry.addend);
+        const std::uint64_t at = placed[s.info] + entry.offset;
+        CubinRelocation relocation;
+        if (type == r_cuda_64) relocation = {at, to, 8, 0};
+        else if (type == r_cuda_abs32_lo) relocation = {at + 4, to, 4, 0};
+        else if (type == r_cuda_abs32_hi) relocation = {at + 4, to, 4, 32};
+        else fail("uses relocation type " + std::to_string(type) + " in " + name);
+        if (relocation.offset > out.image.size() || relocation.bytes > out.image.size() - relocation.offset)
+          fail("relocates outside " + names[s.info]);
+        out.relocations.push_back(relocation);
+      }
+      continue;
+    }
+    if (!starts_with(name, info)) continue;
+    const bool module = name == info;
+    CubinKernel *owner = module ? nullptr : &kernel(name.substr(info.size() + 1));
+    const std::uint8_t *bytes = in_file(s.offset, s.bytes, "kernel information");
+    for (std::uint64_t at = 0; at + 4 <= s.bytes;) {
+      const std::uint8_t format = bytes[at], attribute = bytes[at + 1];
+      std::uint16_t size;
+      std::memcpy(&size, bytes + at + 2, 2);
+      const std::uint8_t *payload = bytes + at + 4;
+      at += 4;
+      if (format != format_sized) continue; // the size field is the value
+      if (size > s.bytes - at) fail("has a truncated attribute in " + name);
+      at += size;
+      std::uint32_t first = 0, second = 0;
+      if (size >= 8) std::memcpy(&first, payload, 4), std::memcpy(&second, payload + 4, 4);
+      if (module && (attribute == attr_regcount || attribute == attr_min_stack) && size >= 8) {
+        if (first >= symbols.size()) fail("describes a missing symbol");
+        const auto found = out.kernels.find(text_at(*symbol_names, symbols[first].name));
+        if (found == out.kernels.end()) continue; // a function the kernels call
+        (attribute == attr_regcount ? found->second.registers : found->second.stack_bytes) = second;
+      } else if (owner && attribute == attr_param_cbank && size >= 8) {
+        owner->argument_base = second & 0xffff;
+      } else if (owner && attribute == attr_kparam_info && size >= 8) {
+        const std::uint32_t ordinal = second & 0xffff, offset = second >> 16;
+        if (owner->argument_offsets.size() <= ordinal) owner->argument_offsets.resize(ordinal + 1);
+        owner->argument_offsets[ordinal] = offset;
+      }
+    }
+  }
+  for (const auto &[name, k] : out.kernels) {
+    if (!k.text_bytes) fail("has no code for " + name);
+    for (std::uint32_t offset : k.argument_offsets)
+      if (std::uint64_t(k.argument_base) + offset + 8 > k.constant0.size())
+        fail("puts an argument of " + name + " outside constant buffer 0");
+  }
+  // Instruction prefetch reads past the last instruction; keep that mapped.
+  out.image.resize((out.image.size() + 0xfff) / 0x1000 * 0x1000 + 0x1000, 0);
+  return out;
+}
+}

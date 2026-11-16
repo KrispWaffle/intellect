@@ -158,6 +158,11 @@ Set `CUDAToolkit_ROOT` if CMake cannot find an installed toolkit.
 
 Existing build directories keep their cached choices. Use
 `-DINTELLECT_ENABLE_CUDA=AUTO` to opt an older build into automatic detection.
+
+On Linux x86-64, a build with CUDA also builds [Nerve](nerve.md), which runs CUDA
+source through NVIDIA's kernel module without the CUDA driver library; CMake
+prints `Nerve support: ON`. It has no option of its own, and whether it can run
+is decided at run time by `nerve_availability()`.
 Compiler paths supplied explicitly also remain cached; `-U INTELLECT_JIT_CC`
 and `-U INTELLECT_JIT_CLANG` clear those overrides for discovery on reconfigure.
 

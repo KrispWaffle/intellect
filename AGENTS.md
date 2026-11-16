@@ -51,7 +51,9 @@ developer's explicit instructions and preferences take precedence over them.
   the moves a schedule search may take from a schedule (`moves`),
   linearization, and source generation (`kernel`).
 - `src/render/`: C, LLVM IR, and assembly renderers; `src/backends/cuda/`:
-  CUDA rendering, runtime, device memory, and tuning; `src/backends/webgpu/`:
+  CUDA rendering, runtime, device memory, and tuning; `src/backends/nerve/`:
+  the same CUDA source run through NVIDIA's kernel module without the CUDA
+  driver library (`abi.hpp` is the module's interface); `src/backends/webgpu/`:
   WGSL rendering, the Dawn runtime, and browser export.
 - `src/runtime/`: native JIT, device-first execution, traced function replay,
   multi-output program execution, and the measured schedule search
@@ -120,8 +122,9 @@ ctest --preset debug --parallel 4
 - Preserve documented empty-tensor behavior.
 - Source-only `generate()` must work without a runtime compiler, LLVM libraries,
   CUDA toolkit, Dawn, or GPU. CUDA and WebGPU execution are opt-in, and an
-  explicit CUDA or WebGPU request must not silently fall back to CPU. See
-  [docs/cuda.md](docs/cuda.md) and [docs/webgpu.md](docs/webgpu.md).
+  explicit CUDA, Nerve or WebGPU request must not silently fall back to CPU. See
+  [docs/cuda.md](docs/cuda.md), [docs/nerve.md](docs/nerve.md) and
+  [docs/webgpu.md](docs/webgpu.md).
 - CUDA source tests run without CUDA enabled. NVRTC compilation tests and GPU
   tests have different prerequisites. Exit code 77 is reserved for unavailable
   prerequisites; compilation errors and incorrect numerical results must fail.

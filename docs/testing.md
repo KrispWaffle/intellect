@@ -26,6 +26,7 @@ ctest --preset debug -R '^deep\.'            # by name
 | `tests/schedule/` | Kernel plans, forced CPU blocks and lanes, numeric cases under the default schedule, schedule candidates and search | `schedule.*` |
 | `tests/execution/` | The device-first `Kernel` API and the CLI on top of it | `execution`, `execution.cli`, `execution.cuda` |
 | `tests/cuda/` | CUDA source, metadata and tuning keys; NVRTC; GPU hardware | `cuda.*` |
+| `tests/nerve/` | Nerve: the device-code reader and address ranges without a GPU; kernels, transfers, device buffers and a GPU fault on one | `nerve.*` |
 | `tests/webgpu/` | WGSL source, browser export and `intellect export`; Dawn and headless Chromium runs on the GPU | `webgpu.*` |
 | `tests/tools/` | `tools/` scripts, and the policy check of the suite itself | `tools.*` |
 | `tests/examples/` | The programs in `examples/`, run through the CLI, the benchmark workers, and the benchmark artifact validator | `example.*` |
@@ -83,8 +84,9 @@ Linux point `XDG_CACHE_HOME` at an absolute directory of its own.
 Every test has a *suite* label naming the area that owns it (`codegen`, `jit`,
 `nn`, `viz`, `schedule`, `execution`, `cuda`, `webgpu`, `tools`, `examples`). Tests that
 cross areas carry the other area's label too: `execution.cuda` is labeled
-`execution` and `cuda`, and `nn` is also labeled `jit`. The other labels
-describe what a test needs or does:
+`execution` and `cuda`, and `nn` is also labeled `jit`. The `nerve.*` tests belong
+to the `cuda` suite, since Nerve runs CUDA source and builds with the CUDA
+toolkit. The other labels describe what a test needs or does:
 
 | Label | Meaning |
 |---|---|
@@ -97,6 +99,7 @@ describe what a test needs or does:
 | `compile` | NVRTC compilation without a GPU |
 | `hardware` | Needs a GPU and takes one or both of its two CTest slots |
 | `residency`, `tuning` | CUDA residency and tuning subsets |
+| `nerve` | The [Nerve](nerve.md) tests alone |
 
 `-L` and `-LE` take regular expressions and can be combined:
 
@@ -135,7 +138,11 @@ but `nn.pytorch_optimizers.cuda`, which runs in the same interpreter as
 `nn.pytorch_optimizers`. `webgpu.hardware` and
 `webgpu.smollm_cache` skip without Dawn or a WebGPU adapter, `webgpu.browser`
 skips without Chromium or when Chromium finds only a software adapter, and
-`-DINTELLECT_REQUIRE_WEBGPU_TESTS=ON` makes them fail instead. Verbose output
+`-DINTELLECT_REQUIRE_WEBGPU_TESTS=ON` makes them fail instead. `nerve.hardware`
+skips where [Nerve does not run](nerve.md#requirements), and
+`-DINTELLECT_REQUIRE_NERVE_TESTS=ON` makes it fail instead. It ends by running a
+kernel that writes to an unmapped address, which leaves one `Xid 31` line in
+the kernel log per run. Verbose output
 (`ctest --preset debug -V`) shows skip reasons.
 
 The PyTorch checks need a minimum torch version and exit 77 with a message on

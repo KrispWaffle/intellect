@@ -76,6 +76,7 @@ Constructing a `Device` does not probe hardware or find a compiler.
 | Omitted for an expression, or `Device::cpu()` | `C`, `LLVM`, `ASM` | `C` |
 | Explicit `Device::cuda(ordinal)` | `CUDA` | `CUDA` |
 | Explicit `Device::webgpu(ordinal)` | `WGSL` | `WGSL` |
+| Explicit `Device::nerve(ordinal)` | `CUDA` | `CUDA` |
 
 `Backend` names a source generator, not a device. `genType` is its former
 name and remains an alias, so `genType::C` and `Backend::C` are the same value.
@@ -83,6 +84,8 @@ Setting `backend = Backend::CUDA` alone does not select CUDA for an expression.
 Invalid device/backend pairs fail; no automatic GPU selection or silent fallback
 occurs when a compiler or runtime is missing. CUDA execution requires an enabled
 runtime and the explicitly selected GPU. Negative CUDA ordinals are invalid.
+`Device::nerve` runs the same CUDA source on an NVIDIA GPU without the CUDA driver
+library; see [Nerve](nerve.md) for where it runs.
 
 | `CompileOptions` field | Default and applicability |
 | --- | --- |
@@ -97,6 +100,7 @@ runtime and the explicitly selected GPU. Negative CUDA ordinals are invalid.
 | `cuda.graphs` | False; replaying each kernel's launches as a [CUDA graph](cuda.md#cuda-graph-replay) is opt-in. |
 | `cuda.stage_timing` | False; per-launch GPU times in `timings().stage_ms` are opt-in ([stage timing](cuda.md#per-stage-timing)). Cannot be combined with `cuda.graphs`. |
 | `cuda.compile_cache_directory` | Empty, which disables the PTX cache. A directory keeps NVRTC's PTX for later compiles of the same source, by any process ([caches](benchmarks.md#caches-and-output)). |
+| `nerve.context` | Nerve only. An optional shared [`NerveContext`](nerve.md#keep-buffers-on-the-device); its ordinal must equal the selected device. |
 
 Nondefault settings for the inactive executor are rejected rather than ignored.
 For example, CPU compilation rejects CUDA tuning, and CUDA compilation rejects a

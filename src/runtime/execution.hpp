@@ -3,6 +3,7 @@
 
 #include "runtime/jit.hpp"
 #include "backends/cuda/jit.hpp"
+#include "backends/nerve/jit.hpp"
 #include "backends/webgpu/jit.hpp"
 #include <cstddef>
 #include <filesystem>
@@ -15,12 +16,15 @@
 
 class Device {
 public:
-  enum class Kind { CPU, CUDA, WebGPU };
+  enum class Kind { CPU, CUDA, WebGPU, Nerve };
 
   static constexpr Device cpu() noexcept { return Device(Kind::CPU, 0); }
   static Device cuda(int ordinal = 0);
   // Ordinal 0 is the high-performance adapter; see webgpu_adapters().
   static Device webgpu(int ordinal = 0);
+  // An NVIDIA GPU driven through its kernel module, without the CUDA driver
+  // library. Ordinals follow the kernel module's card order.
+  static Device nerve(int ordinal = 0);
 
   constexpr Kind kind() const noexcept { return kind_; }
   constexpr int ordinal() const noexcept { return ordinal_; }
@@ -34,7 +38,7 @@ private:
 };
 
 // The backend a device runs when CompileOptions::backend is unset: C on the
-// CPU, CUDA on CUDA and WGSL on WebGPU.
+// CPU, CUDA on CUDA and Nerve, and WGSL on WebGPU.
 Backend default_backend(Device device);
 
 // Graph-to-source controls only. Device/backend are selected by CompileOptions.
@@ -56,6 +60,10 @@ struct CudaExecutionOptions {
   std::filesystem::path compile_cache_directory; // CudaJitOptions::compile_cache_directory
 };
 
+struct NerveExecutionOptions {
+  std::optional<NerveContext> context;
+};
+
 struct CompileOptions {
   // Unset: CPU for expressions; for a GeneratedKernel, ordinal 0 of the
   // device its backend runs on.
@@ -65,6 +73,7 @@ struct CompileOptions {
   std::optional<GraphCompileOptions> graph;
   JitOptions native;
   CudaExecutionOptions cuda;
+  NerveExecutionOptions nerve;
 
   CompileOptions() = default;
   // Intentional implicit conversion for compile(expression, Device::cpu()).
@@ -99,6 +108,8 @@ public:
   const CudaJitKernel &cuda() const;
   // Throws unless the kernel runs on WebGPU.
   const WebGpuKernel &webgpu() const;
+  // Throws unless the kernel runs on Nerve.
+  const NerveKernel &nerve() const;
 
 private:
   struct Impl;

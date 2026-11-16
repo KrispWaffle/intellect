@@ -1467,7 +1467,8 @@ TrainStep Optimizer::compile(const TensorPtr &loss,
   const Device device = options.device.value_or(Device::cpu());
   const bool cpu = device.kind() == Device::Kind::CPU;
   const Backend backend = options.backend.value_or(default_backend(device));
-  const bool program = cpu ? backend == Backend::C : backend == Backend::CUDA;
+  const bool program = cpu ? backend == Backend::C
+                           : device.kind() == Device::Kind::CUDA && backend == Backend::CUDA;
   using Impl = TrainStep::Impl;
   std::vector<Impl::Array<const Tensor>> reads;
   std::vector<Impl::Array<Tensor>> targets;

@@ -3253,6 +3253,8 @@ compile throw `std::invalid_argument`. A call to `set_compile_search` takes prec
   read then. They search programs on C and CUDA and a kernel per output on
   LLVM; `compile_resident` takes no LLVM.
 - WebGPU kernels and programs are not searched: WGSL stages have no moves.
+- Nerve kernels are not searched: trials are measured through the CUDA driver
+  library. See [Nerve](nerve.md#limits).
 
 A program's stage, or a stage of a kernel of several, is searched as a kernel
 of its own, with the
