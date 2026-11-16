@@ -275,7 +275,7 @@ void record_profile(const Session &state) {
   each_profiled(state.kernels, [&](size_t kind, std::uint64_t id, const Compiled &entry,
                                    const Stats &stats) {
     rows.push_back({kind_names[kind], profile_label(kind, id, entry, stats),
-                    backend_name(entry.backend), entry.source, id, stats.last, stats.calls,
+                    backend_name(entry.backend), entry.source, id, stats.calls,
                     stats.failures, stats.total * 1000, stats.min * 1000, stats.max * 1000});
   });
   viz::profiled(std::move(rows));

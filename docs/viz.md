@@ -313,7 +313,8 @@ on CUDA, the step is one [program](#stages-and-programs) instead. The timeline s
 `train step`, the CPU shows a `run` event per stage, named by its stage, and
 CUDA shows one `run` event per call, on `CUDA device N`, without per-stage
 runs. [viz.cpp](https://github.com/KrispWaffle/intellect/blob/main/examples/basics/viz.cpp) records a few kernels
-and serves the page, or writes it with `viz FILE`.
+and serves the page, or writes it to FILE with
+`intellect examples/basics/viz.cpp FILE`.
 
 ## What the page shows
 
@@ -334,7 +335,7 @@ one per [program](#stages-and-programs). Select a kernel to see its steps:
 | partition | The stages the planner starts from, before it fuses any: one for each operation that needs a loop of its own, and one for each value several of them read. Nodes are labeled by stage, and the side panel lists the stages as code, a line for each with the value it stores and the nodes it computes. |
 | schedule | The optimized graph with each node labeled by the stage that computes it (`S2`, or `S2→buf5` for the node a stage writes), plus tables of stages, their schedules and reasons, and buffers. The side panel starts with what fusion did: the stages as code, with the partition's lines that fusion removed marked `-` and the stages it made marked `+`. Under the tables, **Loop transformations** shows how each stage's schedule built its [loop nest](performance.md): the untransformed nest, an axis to a line, then each transformation such as `split(0,512)` with the axes it replaced. Select a stage in the table to see only its own. |
 | stage graph | Stages and input buffers as one graph, an edge per buffer a stage reads. |
-| linearized IR | The scalar program the renderers consume, grouped by stage. Hover an instruction to tint its operands and users; click a `%ref` to jump to it. |
+| linearized IR | The scalar program the renderers consume, grouped by stage. A note says when a GPU stage with groups, or a CUDA tree-row, CUDA scatter or WGSL attention stage, is rendered from the stage plan instead. Hover an instruction to tint its operands and users; click a `%ref` to jump to it. |
 | *backend* source | The generated C, LLVM IR, assembly or CUDA, with argument bindings and CUDA launch dimensions. |
 | schedule search | For a kernel given to `search_schedule`: every plan the search measured. See [schedule search](#schedule-search). |
 
@@ -380,7 +381,7 @@ The kernel list shows only top-level entries. Select a kernel or program with
 stages to list them below it, one row per group of identical stages: what they
 compute (`matmul_16x32`), `×n` for a group of several, their stage numbers,
 and their summed profiled time, or run time without a profile. Stages are
-identical when their schedule (kind or transformations, block, chunk and reason),
+identical when their schedule (kind or transformations, chunk and reason),
 subgraph, output shape and CUDA launches match, whatever buffers they read
 and write, so repeated layers appear once. Click a row to open its first
 stage; the row then lists that stage's steps and links to the others with the
@@ -575,9 +576,9 @@ viz::check("layer 1 weights", l1->values());
 ```
 
 Each check is one pass over the values, so `VIZ_CHECK=1` slows a program by
-about as much as reading every output once more. On CUDA, only what a kernel
-or program hands back to the host is checked: the stages of a CUDA program
-keep their outputs on the device.
+about as much as reading every output once more. On CUDA and WebGPU, only a
+kernel's output is checked: a program there keeps its stages' outputs on the
+device, and what it downloads is not checked.
 
 ### Compare two runs
 

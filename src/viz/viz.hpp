@@ -27,10 +27,12 @@ void enable(bool on = true);
 // path ends in .json. Throws std::runtime_error if the file cannot be written.
 void save(const std::filesystem::path &path);
 // Serves everything recorded so far on 127.0.0.1 at port, or the next free
-// one (0 lets the system pick), and opens a browser on it if asked. Blocks
-// until the process is stopped; throws std::runtime_error if it cannot listen.
-// With VIZ_RELAY set, it uploads there instead and returns, ending a live
-// run, and VIZ=1 then publishes nothing more at exit.
+// one (0 lets the system pick), and opens a browser on it if asked, until the
+// process is stopped. With VIZ_RELAY set, it uploads there instead and
+// returns, ending a live run, and VIZ=1 then publishes nothing more at exit.
+// If it can neither listen nor upload, it saves the viewer to a temporary
+// file, says where, and returns; it throws std::runtime_error only if that
+// file cannot be written.
 void serve(int port = 8000, bool open_browser = true);
 void clear();
 // Records one point of a training metric, such as an accuracy or a learning

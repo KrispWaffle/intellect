@@ -329,7 +329,7 @@ int intellect_kernel_command(int argc, char **argv, TensorPtr user_kernel) {
                << std::setprecision(9) << elapsed << ',' << elapsed << ',' << elapsed << ','
                << elapsed << ",\"\"\n";
         if (viz::enabled())
-          viz::profiled({{"kernel", name, emit, "", 1, 1, 1, 0, elapsed * 1000, elapsed * 1000,
+          viz::profiled({{"kernel", name, emit, "", 1, 1, 0, elapsed * 1000, elapsed * 1000,
                           elapsed * 1000}});
         return print_report("profile", report);
       }

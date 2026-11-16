@@ -205,37 +205,7 @@ std::string float_text(float value) {
   return std::string(buf, end);
 }
 
-void put_string(std::string &out, std::string_view s) {
-  out += '"';
-  for (unsigned char c : s) {
-    switch (c) {
-    case '"':
-      out += "\\\"";
-      break;
-    case '\\':
-      out += "\\\\";
-      break;
-    case '\n':
-      out += "\\n";
-      break;
-    case '\r':
-      out += "\\r";
-      break;
-    case '\t':
-      out += "\\t";
-      break;
-    default:
-      if (c < 0x20) {
-        char buf[8];
-        std::snprintf(buf, sizeof buf, "\\u%04x", c);
-        out += buf;
-      } else {
-        out += static_cast<char>(c);
-      }
-    }
-  }
-  out += '"';
-}
+void put_string(std::string &out, std::string_view s) { out += json::quote(s); }
 
 void put_metric(std::string &out, double value) {
   if (!std::isfinite(value)) {
@@ -915,8 +885,8 @@ struct KernelRecord {
                               });
     if (!scalar) {
       put_key(out, "note");
-      put_string(out, "Stages with a tiled, blocked or grouped schedule are rendered "
-                      "from the stage plan; this is their scalar program.");
+      put_string(out, "Grouped stages, and CUDA tree-row, CUDA scatter and WGSL attention "
+                      "stages, are rendered from the stage plan; this is their scalar program.");
     }
     steps.push_back(std::move(step));
   }
@@ -994,8 +964,6 @@ struct KernelRecord {
     put_string(out, root_op);
     put_key(out, "shape");
     put_ints(out, shape);
-    put_key(out, "start");
-    put_number(out, start_us);
     put_key(out, "dur");
     put_number(out, dur_us);
     put_key(out, "rewrites");
@@ -1521,8 +1489,6 @@ std::string trace_json(State &s, bool delta = false) {
       put_string(out, row.kind);
       put_key(out, "id");
       out += std::to_string(row.id);
-      put_key(out, "last");
-      out += std::to_string(row.last);
       put_key(out, "kernel");
       put_string(out, row.kernel);
       put_key(out, "backend");

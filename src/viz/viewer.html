@@ -750,7 +750,7 @@ function stageKey(child) {
   });
   const code = child.steps.find(st => st.kind === 'code');
   const launches = code ? code.launches.map(l => [l.grid, l.block, l.shared, l.schedule]) : [];
-  return JSON.stringify([[row.schedule, row.block, row.chunk, row.reason], graph, value.shape, launches]);
+  return JSON.stringify([[row.schedule, row.chunk, row.reason], graph, value.shape, launches]);
 }
 
 function mergeStages(children) {
@@ -2269,7 +2269,7 @@ function scheduleCard(k, st) {
   box.append(h('p', { class: 'para', text: 'Each stage is one loop nest writing one buffer. Hover a row to emphasize its nodes; click to keep it.' }));
   const rows = st.stages.map(stage => {
     const value = k.nodes[stage.value];
-    const sched = stage.schedule + (stage.block ? ` block ${stage.block}` : '') + (stage.chunk ? ` chunk ${stage.chunk}` : '');
+    const sched = stage.schedule + (stage.chunk ? ` chunk ${stage.chunk}` : '');
     const tr = h('tr', { class: 'clickable' + (S.stage === stage.index ? ' on' : ''), title: stage.reason },
       h('td', { class: 'mono', text: 'S' + stage.index }),
       h('td', { text: value ? `${value.op} ${shapeText(value.shape)}` : '' }),
@@ -3078,7 +3078,7 @@ function sourceOf(k) {
 }
 function scheduleOf(k) {
   const sched = k.steps.find(st => st.kind === 'schedule');
-  return sched ? sched.stages.map(row => [row.summary, row.schedule, row.block, row.chunk, row.reason].filter(v => v != null && v !== '').join(' · ')) : [];
+  return sched ? sched.stages.map(row => [row.summary, row.schedule, row.chunk, row.reason].filter(v => v != null && v !== '').join(' · ')) : [];
 }
 
 function orderedDiff(a, b) {
