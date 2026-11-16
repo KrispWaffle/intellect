@@ -111,7 +111,7 @@ intellect_add_test(example.cpu_schedule_bench.corpus TIMEOUT 600 LABELS examples
 
 intellect_add_test(example.kernel_analysis TIMEOUT 120 LABELS examples jit WORKING_DIRECTORY "${example_dir}"
     COMMAND example_kernel_analysis --size 8 --samples 3
-    EXPECT_OUTPUT "All reference checks passed")
+    EXPECT_OUTPUT "schedule=[a-z]+[(].*All reference checks passed")
 
 intellect_test_work_dir(pytorch_bench_dir examples/pytorch-bench-test)
 intellect_add_test(example.pytorch_bench TIMEOUT 120 LABELS examples jit

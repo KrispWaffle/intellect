@@ -9,18 +9,19 @@ its own output, which is filled with NaN before its first call and again before
 sampling. It is checked after both, so a path that leaves its output unwritten
 fails. It does not train a model; only the embedding cases compute a gradient.
 
-Build target `example_kernel_analysis` in a configured CMake build. For the
-local GCC/Ninja preset, run these commands from the repository root:
+Build target `example_kernel_analysis` with the `release` preset, then run it
+from the repository root:
 
-```cmd
-cmake --build --preset gcc-release --target example_kernel_analysis --parallel
-build\gcc-release\examples\kernel_analysis.exe --cuda --out build\kernel-analysis
+```sh
+cmake --preset release
+cmake --build --preset release --target example_kernel_analysis --parallel
+build/release/examples/kernel_analysis --cuda --out build/kernel-analysis
 ```
 
-The `gcc-release` preset is machine-local. With another build directory, use
+With another build directory, use
 `cmake --build YOUR_BUILD --config Release --target example_kernel_analysis`.
 Visual Studio puts the executable in `YOUR_BUILD/examples/Release/`; Ninja
-uses `YOUR_BUILD/examples/`. CUDA needs a CUDA-enabled build (`AUTO` or `ON`).
+and Makefiles use `YOUR_BUILD/examples/`. CUDA needs a CUDA-enabled build (`AUTO` or `ON`).
 The example target copies the required NVRTC DLLs beside the executable on
 Windows. Omit `--cuda` to use the CPU C backend.
 
@@ -30,6 +31,7 @@ Windows. Omit `--cuda` to use the CPU C backend.
 `loss`, `embedding`, `embedding_onehot`, or `all` (the default).
 The default size is 256, with 100 measured calls after two warmups per execution
 path. `--size N` accepts 2 through 2048; activations and matrices are `N x N`.
+`--samples N` sets the measured calls, from 1 to 1000.
 Smaller sizes are launch-bound: at `N=32` each CUDA launch costs about 5 us
 regardless of schedule, and identical Baseline/Default code differed by up to
 45% between runs. The report prints a warning below 256 or 100 samples.
@@ -50,14 +52,15 @@ Inputs use seed 42, so reruns use the same values.
 
 Compare a small attention workload with a larger one:
 
-```cmd
-build\gcc-release\examples\kernel_analysis.exe --cuda --case attention --size 64 --out build\attention-64
-build\gcc-release\examples\kernel_analysis.exe --cuda --case attention --size 512 --out build\attention-512
-build\gcc-release\examples\kernel_analysis.exe --cuda --case attention --size 1024 --heads 16 --out build\attention-1024x16
+```sh
+build/release/examples/kernel_analysis --cuda --case attention --size 64 --out build/attention-64
+build/release/examples/kernel_analysis --cuda --case attention --size 512 --out build/attention-512
+build/release/examples/kernel_analysis --cuda --case attention --size 1024 --heads 16 --out build/attention-1024x16
 ```
 
-Try `--case matmul --size 512` to reach the current automatic CUDA tiling
-threshold. Smaller matrices may keep the scalar schedule even in Default mode.
+On CUDA, `Default` tiles the matmul case from `--size 256`, the default, with
+the 32x32 tile. `--size 320` takes the 64x64 tile. Below 256 the matmul stays
+scalar.
 Use separate output directories to preserve comparisons. `--out` overwrites
 the example's generated files at that destination.
 
@@ -71,8 +74,10 @@ the example's generated files at that destination.
   the same Default schedule and enables scratch storage reuse across
   nonoverlapping intermediate lifetimes.
 - Each stage reports its operation, output shape, schedule, buffer dependencies,
-  used versus declared arguments, and CUDA launch dimensions. `output_threads`
-  applies only to scalar schedules; it is not GPU occupancy. The buffer
+  used versus declared arguments, and CUDA launch dimensions. The schedule is
+  the plan's, such as `scalar` or `split(0,256)+local(0,16)+unroll(0,2)`.
+  `output_threads` appears only for scalar schedules without transformations;
+  it is not GPU occupancy. The buffer
   footprint counts each referenced buffer once and is not measured memory traffic.
 - Each buffer reports its name when known, producer, last reader, and number
   of reading stages. Peak live scratch counts simultaneous logical lifetimes,
