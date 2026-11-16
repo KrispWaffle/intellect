@@ -123,7 +123,7 @@ upload on every token.
 
 ## Generate WGSL
 
-`generate(expression, {genType::WGSL})` returns one WGSL module with an entry
+`generate(expression, {Backend::WGSL})` returns one WGSL module with an entry
 point per stage, `kernel_stage_0`, `kernel_stage_1`, and so on. Each entry
 point declares only the buffers its stage binds, in group 0 from binding 0:
 the buffers it reads, in argument order, then the one it writes.
@@ -234,7 +234,7 @@ together with `generate_wgsl`:
 #include "backends/webgpu/render.hpp" // not included by intellect.hpp
 #include <utility>
 
-GeneratedKernel k = generate(matmul(a, b), {genType::WGSL}); // [512, 64] by [64, 256]
+GeneratedKernel k = generate(matmul(a, b), {Backend::WGSL}); // [512, 64] by [64, 256]
 auto &stage = k.plan.stages[0];
 stage.schedule = {};                       // Default's own lanes
 stage.schedule = unroll_axis(stage, 0, 4); // 4 rows

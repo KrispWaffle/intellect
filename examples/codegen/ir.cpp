@@ -5,7 +5,7 @@
 #include <stdexcept>
 #include <vector>
 
-static KernelPlan choose(KernelPlan plan, genType backend,
+static KernelPlan choose(KernelPlan plan, Backend backend,
                          const std::function<StageSchedule(const StagePlan &)> &schedule) {
   for (size_t i = 0; i < plan.stages.size(); i++) {
     auto trial = plan;
@@ -47,11 +47,11 @@ int main() {
     std::cout << "\n==== Linearized IR, " << mode << " ====\n"
               << lin.pretty_print();
 
-    for (auto backend : {genType::C, genType::CUDA}) {
+    for (auto backend : {Backend::C, Backend::CUDA}) {
       for (auto schedule : {ScheduleMode::Baseline, ScheduleMode::Default}) {
         auto plan = plan_stages(root, backend, schedule);
         std::cout << "\n==== Stage plan, " << mode << ", "
-                  << (backend == genType::CUDA ? "CUDA" : "C") << ", "
+                  << (backend == Backend::CUDA ? "CUDA" : "C") << ", "
                   << (schedule == ScheduleMode::Baseline ? "Baseline" : "Default")
                   << " ====\n" << pretty_print_plan(plan);
       }
@@ -68,10 +68,10 @@ int main() {
             << "Shapes: x=[2,4,3], w=[4,3], output=[2,3]\n";
   ComputationGraph graph;
   auto root = graph.lower(explicit_expr);
-  auto cpu = choose(plan_stages(root, genType::C), genType::C,
+  auto cpu = choose(plan_stages(root, Backend::C), Backend::C,
                     [](const StagePlan &) { return unroll_flat(4); });
   std::cout << "\n==== Explicit CPU output blocks, C ====\n" << pretty_print_plan(cpu);
-  auto gpu = choose(plan_stages(root, genType::CUDA), genType::CUDA,
+  auto gpu = choose(plan_stages(root, Backend::CUDA), Backend::CUDA,
                     [](const StagePlan &stage) { return reduction_tile(stage); });
   std::cout << "\n==== Explicit CUDA reduction tiles ====\n" << pretty_print_plan(gpu);
   for (const auto &launch : generate_cuda(gpu, "explicit").launches)

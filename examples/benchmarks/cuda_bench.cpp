@@ -543,7 +543,7 @@ public:
       forced += launched(stage);
     }
     try {
-      validate_plan(g.plan, genType::CUDA);
+      validate_plan(g.plan, Backend::CUDA);
       auto code = generate_cuda(g.plan, g.kernel_name);
       g.source = std::move(code.source);
       g.launches = std::move(code.launches);
@@ -602,7 +602,7 @@ void launched_stages(Variant &v, const std::string &name) {
 }
 Variant variant(const NumericCase &c, const std::string &policy, bool optimize,
                 const HostTensor &expected) {
-  GenerateOptions options{genType::CUDA};
+  GenerateOptions options{Backend::CUDA};
   options.optimize = optimize;
   options.schedule = policy == "baseline" ? ScheduleMode::Baseline : ScheduleMode::Default;
   auto output = c.build(tensors(c));
@@ -647,7 +647,7 @@ void schedule_self_test(std::string_view inject) {
     auto t = [](std::vector<int> shape) {
       return std::make_shared<Tensor>(shape, std::vector<float>(checked_numel(shape), 1.0f));
     };
-    GenerateOptions options{genType::CUDA};
+    GenerateOptions options{Backend::CUDA};
     options.schedule = ScheduleMode::Baseline;
     StagePlan stage = generate(matmul(t({64, 40}), t({40, 64})), options).plan.stages.at(0);
     auto tile_of = [&](StageSchedule schedule) {

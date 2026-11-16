@@ -197,7 +197,7 @@ Stage stage(const NumericCase &c, const std::string &policy, const std::string &
   for (const auto &h : c.inputs)
     s.inputs.push_back(std::make_shared<Tensor>(h.shape, h.values));
   auto graph = c.build(s.inputs);
-  GenerateOptions generate_options{genType::CUDA};
+  GenerateOptions generate_options{Backend::CUDA};
   generate_options.kernel_name = name;
   generate_options.schedule = policy == "baseline" ? ScheduleMode::Baseline : ScheduleMode::Default;
   start = Clock::now();

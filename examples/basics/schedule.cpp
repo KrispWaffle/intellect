@@ -19,7 +19,7 @@ int main(int argc, char **argv) try {
   auto bias = tensor({n}, std::vector<float>(n, 10.0f));
   auto expr = matmul(a, b) + bias;
 
-  GenerateOptions options{genType::CUDA};
+  GenerateOptions options{Backend::CUDA};
   std::cout << n << "x" << n << " matmul + bias, CUDA plans\n\n";
 
   options.schedule = ScheduleMode::Baseline;

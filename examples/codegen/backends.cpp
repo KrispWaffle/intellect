@@ -8,15 +8,15 @@ int main() {
 
   struct Target {
     const char *label;
-    genType backend;
+    Backend backend;
     X86ABI abi;
   };
   const Target targets[] = {
-      {"C", genType::C, native_x86_abi},
-      {"LLVM IR", genType::LLVM, native_x86_abi},
-      {"x86-64 assembly (System V)", genType::ASM, X86ABI::SystemV},
-      {"x86-64 assembly (Windows)", genType::ASM, X86ABI::Windows},
-      {"CUDA", genType::CUDA, native_x86_abi},
+      {"C", Backend::C, native_x86_abi},
+      {"LLVM IR", Backend::LLVM, native_x86_abi},
+      {"x86-64 assembly (System V)", Backend::ASM, X86ABI::SystemV},
+      {"x86-64 assembly (Windows)", Backend::ASM, X86ABI::Windows},
+      {"CUDA", Backend::CUDA, native_x86_abi},
   };
 
   for (const Target &target : targets) {
