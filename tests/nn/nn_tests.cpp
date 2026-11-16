@@ -609,6 +609,10 @@ void autograd() {
   gradcheck("where broadcast", {a, b}, sum(where(less(a, tensor(0.0f)), a, b)));
   gradcheck("mean axis", {a}, sum(mean(a * a, {1})));
   gradcheck("max", {a}, sum(max(a, {1}) * tensor(3.0f)));
+  gradcheck("min", {a}, sum(min(a, {0}) * b));
+  auto tied = tensor({2, 3}, {3, -1, -1, 2, 0.5f, 4});
+  expect("min splits its gradient evenly between ties", Backend::C,
+         gradients(sum(min(tied, {1}) * tensor({2}, {2, 6})), {tied})[0], {0, 1, 1, 0, 6, 0});
   gradcheck("transpose/reshape", {a, w},
             sum(matmul(transpose(a), reshape(w, {2, 3})) * tensor({3}, {1, 2, 3})));
   gradcheck("permute/expand", {b},
