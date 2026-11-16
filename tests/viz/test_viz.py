@@ -102,6 +102,94 @@ def check_busy_ports(exe, out):
         check(Path(saved.group(1)).parent.parent == temp, "the viewer is saved under the temporary directory")
 
 
+FAKE_OPENER = r"""#!/bin/sh
+printf '%s\n' "$$" "$@" > "$0.args"
+: > "$0.ready"
+echo browser-noise
+echo browser-noise >&2
+[ -e "$0.block" ] && exec /bin/sleep 60
+exit 0
+"""
+
+
+def fake_opener(directory):
+    directory.mkdir(parents=True, exist_ok=True)
+    opener = directory / ("open" if sys.platform == "darwin" else "xdg-open")
+    opener.write_text(FAKE_OPENER)
+    opener.chmod(0o755)
+    return opener
+
+
+def opened(opener):
+    ready = Path(f"{opener}.ready")
+    for _ in range(400):
+        if ready.exists():
+            pid, *argv = Path(f"{opener}.args").read_text().split("\n")[:-1]
+            return int(pid), argv
+        time.sleep(0.05)
+    return None
+
+
+def check_browser(exe, out):
+    if sys.platform == "win32":
+        print("SKIP open_url: ShellExecuteW opens the real browser")
+        return
+    bin_dir = out / "browser"
+    opener = fake_opener(bin_dir)
+    marker = bin_dir / "ran"
+    url = f"http://127.0.0.1:9/a\"b';: >'{marker}';'"
+    env = dict(os.environ, PATH=str(bin_dir))
+
+    subprocess.run(["/bin/sh", "-c", f"{opener.name} '{url}' >/dev/null 2>&1"], env=env, timeout=30)
+    check(marker.exists(), "control: the URL runs a command when a shell reads it")
+    for leftover in (marker, Path(f"{opener}.ready")):
+        leftover.unlink(missing_ok=True)
+
+    run = subprocess.run([exe, "--open", url], env=env, capture_output=True, text=True, timeout=60)
+    got = opened(opener)
+    check(run.returncode == 0 and got is not None and got[1] == [url],
+          f"the opener gets the URL as its only argument: {got} {run.stderr!r}")
+    check(not marker.exists(), "a URL holding quotes runs no command")
+    check("browser-noise" not in run.stdout + run.stderr, f"the opener's output is discarded: {run.stderr!r}")
+
+    missing = out / "no-browser"
+    missing.mkdir(exist_ok=True)
+    run = subprocess.run([exe, "--open", "http://127.0.0.1:9/"], env=dict(os.environ, PATH=str(missing)),
+                         capture_output=True, text=True, timeout=60)
+    check(run.returncode == 0 and "viz: could not open a browser; visit http://127.0.0.1:9/" in run.stderr,
+          f"a missing opener names the URL to visit: {run.stderr!r}")
+
+    Path(f"{opener}.ready").unlink()
+    Path(f"{opener}.block").touch()
+    env = dict(env, VIZ="1", VIZ_PORT="0")
+    for name in ("VIZ_BROWSER", "VIZ_PATH", "VIZ_RELAY"):
+        env.pop(name, None)
+    proc = subprocess.Popen([exe, "--exit-serve"], env=env, stderr=subprocess.PIPE, stdout=subprocess.DEVNULL,
+                            text=True)
+    got = None
+    try:
+        line = proc.stderr.readline()
+        match = re.search(r"http://127\.0\.0\.1:\d+/", line)
+        got = opened(opener)
+        check(match is not None and got is not None and got[1] == [match.group(0)],
+              f"VIZ=1 opens the served URL: {line!r} {got}")
+        if not match or not got:
+            return
+        check(os.getpgid(got[0]) != os.getpgid(proc.pid), "the opener runs outside the server's process group")
+        page = urllib.request.urlopen(match.group(0), timeout=10).read()
+        check(b'<script id="trace"' in page, "the server answers while the opener still runs")
+    finally:
+        proc.kill()
+        proc.wait()
+        if got:
+            try:
+                os.kill(got[0], 9)
+            except ProcessLookupError:
+                pass
+        Path(f"{opener}.block").unlink()
+    check("browser-noise" not in proc.stderr.read(), "the server's stderr holds none of the opener's output")
+
+
 def check(ok, what):
     global failures
     if not ok:
@@ -575,6 +663,7 @@ def main():
 
     check_exit_server(str(Path(args.exe).resolve()))
     check_busy_ports(str(Path(args.exe).resolve()), out)
+    check_browser(str(Path(args.exe).resolve()), out)
 
     limit = json.loads((out / "limit.json").read_text(encoding="utf-8"))
     ids = {k["id"] for k in limit["kernels"]}

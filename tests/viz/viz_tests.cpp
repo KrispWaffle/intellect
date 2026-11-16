@@ -1,5 +1,6 @@
 #include "intellect.hpp"
 #include "compiler/program_plan.hpp"
+#include "viz/server.hpp"
 #include "viz/trace.hpp"
 #include <algorithm>
 #include <bit>
@@ -71,6 +72,10 @@ int main(int argc, char **argv) {
     if (argc == 4)
       opened = wait_for(std::string(argv[2]) + ".end") && opened;
     return viz::enabled() && opened ? 0 : 1;
+  }
+  if (argc == 3 && std::string(argv[1]) == "--open") {
+    viz::open_url(argv[2]);
+    return 0;
   }
   if (argc == 2 && std::string(argv[1]) == "--serve") {
     viz::enable();

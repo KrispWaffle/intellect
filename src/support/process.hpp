@@ -11,7 +11,6 @@
 #include <sys/types.h>
 #endif
 
-// Child processes for the JIT's compiler and the CLI's toolchain and programs.
 // Nothing here changes process-wide state such as signal dispositions or
 // console handlers: the CLI installs its own and stops a child through
 // Child::signal or Child::terminate.
@@ -51,8 +50,8 @@ struct Request {
   const Environment *environment = nullptr; // null: ours
   // Output::File only. On POSIX the child then gets its own process group, so
   // the timeout kills everything it started, and whatever it leaves running
-  // is killed when it ends. Without a timeout it stays in our group, where a
-  // terminal's Ctrl+C and a kill of our group reach it.
+  // is killed when it ends. Without a timeout or own_group it stays in our
+  // group, where a terminal's Ctrl+C and a kill of our group reach it.
   std::optional<std::chrono::milliseconds> timeout;
 #ifdef _WIN32
   // Empty: ours. Windows also searches the child's directory for DLLs.
@@ -60,6 +59,10 @@ struct Request {
   // argv[1..] joined by spaces without quoting, for running cmd.exe, whose
   // /s /c parses its own syntax.
   bool cmd_tail = false;
+#else
+  // Its own process group, so a terminal's Ctrl+C at ours misses what the
+  // child starts.
+  bool own_group = false;
 #endif
 };
 
