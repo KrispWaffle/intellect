@@ -49,6 +49,7 @@ struct Session {
   std::vector<Compiled> kernels;
   bool table = false;
   bool bench_header = false, sampled_selected = false, failed = false;
+  bool traced = false;
   std::string unsupported;
 };
 
@@ -302,7 +303,7 @@ void finish() {
     }
     if (state.mode == Mode::Profile)
       if (const auto report = profile_report(state.kernels); !report.empty()) append(report);
-    if (state.mode == Mode::Profile && viz::enabled()) record_profile(state);
+    if (state.traced) record_profile(state);
     if (!state.failed && state.table &&
         (state.mode == Mode::Bench || state.mode == Mode::Inspect || state.mode == Mode::Profile) &&
         std::filesystem::exists(state.path)) {
@@ -377,10 +378,7 @@ void initialize() {
   }
   if (state.mode == Mode::Profile) {
     on_profile = profile;
-    // With VIZ=1 the trace is written as the viz state is destroyed at exit.
-    // Making that state before registering finish runs finish first, so the
-    // trace holds the profile.
-    viz::enabled();
+    state.traced = viz::enabled();
   }
   if (state.mode != Mode::None) std::atexit(finish);
   for (const char *variable : {"INTELLECT_CAPTURE_MODE", "INTELLECT_CAPTURE_REPORT",

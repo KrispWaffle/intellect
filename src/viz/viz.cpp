@@ -1898,17 +1898,17 @@ void send_pending(Live &live) {
 void stream(State &s, Live &live) {
   using namespace std::chrono;
   constexpr auto heartbeat = seconds(10);
-  auto due = steady_clock::now() + milliseconds(1000);
-  auto beat = due;
+  auto next_look = steady_clock::now() + milliseconds(1000);
+  auto next_beat = next_look;
   for (;;) {
     {
       std::unique_lock lock(live.mutex);
-      if (live.wake.wait_until(lock, live.open ? std::min(due, beat) : due,
+      if (live.wake.wait_until(lock, live.open ? std::min(next_look, next_beat) : next_look,
                                [&live] { return live.stop; }))
         return;
     }
     const auto started = steady_clock::now();
-    const bool looked = started >= due;
+    const bool looked = started >= next_look;
     try {
       if (looked) {
         const bool checkpoint = live.open && live.pending.empty() &&
@@ -1921,10 +1921,10 @@ void stream(State &s, Live &live) {
         }
       }
       if (looked && !live.pending.empty()) {
-        beat = started + heartbeat;
+        next_beat = started + heartbeat;
         send_pending(live);
-      } else if (live.open && started >= beat) {
-        beat = started + heartbeat;
+      } else if (live.open && started >= next_beat) {
+        next_beat = started + heartbeat;
         relay_append(live.base, live.run, {}, {}, false);
       }
       live.warned = false;
@@ -1939,10 +1939,8 @@ void stream(State &s, Live &live) {
                   << std::endl;
       live.warned = true;
     }
-    // A slow send puts off the next look for new records, but not the
-    // heartbeat that keeps the relay from marking the run stopped.
     if (looked)
-      due = steady_clock::now() + std::clamp(duration_cast<milliseconds>(10 * (steady_clock::now() - started)),
+      next_look = steady_clock::now() + std::clamp(duration_cast<milliseconds>(10 * (steady_clock::now() - started)),
                                              milliseconds(2000), milliseconds(30000));
   }
 }
@@ -2151,7 +2149,7 @@ void sample_loop(State &s, Sampler &sampler) {
     if (now.host_mib >= 0)
       record_metric(s, "host memory (MiB)", now.host_mib, "sample");
     for (const GpuSample &sample : now.gpus) {
-      const std::string gpu = "GPU " + std::to_string(sample.index);
+      const std::string gpu = "GPU " + std::to_string(sample.nvml_index);
       record_metric(s, gpu + " memory (MiB)", sample.memory_mib, "sample");
       record_metric(s, gpu + " utilization (%)", sample.utilization, "sample");
     }
@@ -2338,8 +2336,6 @@ static std::unique_ptr<KernelRecord> new_record(const GenerateOptions &options,
   return record;
 }
 
-// Whether the trace holds as many kernels as it keeps. A kernel past that
-// is numbered but not recorded, so it costs no more than tracing off.
 static bool kernels_full(State &s) {
   std::lock_guard lock(s.mutex);
   return s.kernels.size() >= max_kernels;
@@ -2354,7 +2350,7 @@ KernelTrace::KernelTrace(const GenerateOptions &options) {
   if (!enabled())
     return;
   if (kernels_full(state())) {
-    dropped = state().next_kernel++;
+    dropped_id = state().next_kernel++;
     return;
   }
   record = new_record(options, options.kernel_name);
@@ -2367,7 +2363,7 @@ void KernelTrace::pass(const char *name) {
 }
 
 KernelTrace::~KernelTrace() {
-  if (dropped)
+  if (dropped_id)
     drop_kernels(state(), 1);
   if (!record)
     return;
@@ -2477,7 +2473,7 @@ void KernelTrace::partitioned(std::span<const IOpPtr> roots, const std::vector<I
 
 void KernelTrace::finish(program_detail::ProgramPlan &plan) {
   pass("stages");
-  dropped = 0; // program() counts the program and its stages
+  dropped_id = 0;
   if (!record)
     return;
   record->dur_us = now_us() - record->start_us;
@@ -2497,8 +2493,8 @@ void KernelTrace::planned(const KernelPlan &plan) {
 void KernelTrace::finish(GeneratedKernel &kernel) {
   pass("render");
   guarded(record, [&](KernelRecord &r) { r.add_source(kernel); });
-  if (dropped)
-    kernel.viz_id = dropped;
+  if (dropped_id)
+    kernel.viz_id = dropped_id;
   if (!record)
     return;
   kernel.viz_id = record->id;
@@ -2514,10 +2510,10 @@ std::uint64_t program(program_detail::ProgramPlan &plan, const GenerateOptions &
   if (!enabled() || plan.stages.empty())
     return 0;
   if (State &s = state(); kernels_full(s)) {
+    drop_kernels(s, 1 + plan.stages.size());
     plan.recorded.reset();
     for (auto &stage : plan.stages)
       stage.kernel.viz_id = s.next_kernel++;
-    drop_kernels(s, 1 + plan.stages.size());
     return 0;
   }
   try {

@@ -7,7 +7,7 @@
 namespace viz {
 
 struct GpuSample {
-  unsigned index = 0; // NVML's number for the device, kept when another fails to answer
+  unsigned nvml_index = 0;
   double memory_mib = 0;
   double utilization = 0;
 };

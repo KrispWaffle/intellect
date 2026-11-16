@@ -84,7 +84,6 @@ def get(url, headers={}):
 
 
 def post(url, body, headers={}):
-    """(status, first line of the answer) for a POST of JSON, as programs send."""
     try:
         request = urllib.request.Request(url, data=body, method="POST",
                                          headers={"Content-Type": "application/json", **headers})
@@ -275,10 +274,6 @@ def check_live_protocol(cli):
 
 
 class LiveProgram:
-    """`intellect_viz_tests --live` sending to the relay at base: it records one
-    kernel, a second once second_kernel() opens its gate, and ends once finish()
-    opens the next. Killed on exit."""
-
     def __init__(self, exe, base, checkpoint_every=None, mode="--live", **extra):
         self.scratch = tempfile.TemporaryDirectory()
         self.gate = os.path.join(self.scratch.name, "gate")
@@ -369,7 +364,6 @@ def check_live_run(cli, exe):
 
 
 def check_clear(cli, exe):
-    """viz::clear() during a live run drops what was recorded, not what the run is."""
     with Relay(cli) as relay, LiveProgram(exe, relay.url, mode="--live-clear",
                                           INTELLECT_VIZ_COMMAND="intellect train.cpp --viz") as program:
         code = program.code()
@@ -876,12 +870,6 @@ def check_key(cli, exe):
 
 
 class Proxy:
-    """A reverse proxy as one stands in front of a relay: it passes each
-    request to `port` with X-Forwarded-Proto and X-Forwarded-For, and the
-    answer back. Given a certificate and key, it ends TLS first. `intercept`
-    sees each request's head first and may return an answer to send instead
-    of passing the request on; `seen` holds when each request arrived."""
-
     def __init__(self, port, certificate=None, key=None, intercept=None):
         self.target = port
         self.context = None
@@ -940,7 +928,6 @@ class Proxy:
 
 
 def check_requests(cli):
-    """What the relay makes of a typed URL, an empty or cross-site upload, a proxy and a slow sender."""
     with Relay(cli) as relay:
         _, code = post(relay.url + "/traces", b"{}")
         for typed in (code.lower(), code.replace("-", "")):
@@ -980,7 +967,6 @@ def check_requests(cli):
 
 
 def check_busy(cli, exe):
-    """A relay that answers 503 busy for a moment does not end live viewing."""
     busy = []
 
     def intercept(head):
@@ -1006,7 +992,6 @@ def check_busy(cli, exe):
 
 
 def check_heartbeat(cli, exe):
-    """A send that takes long does not keep the program from sending at least every 10 seconds."""
     held = []
 
     def intercept(head):

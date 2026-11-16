@@ -96,7 +96,7 @@ void start_sockets() {
 }
 
 // A peer that closed must not kill the process with SIGPIPE: send_all passes
-// MSG_NOSIGNAL where it exists, and elsewhere, as on macOS, the socket says so.
+// MSG_NOSIGNAL where it exists, and elsewhere the socket says so.
 void no_sigpipe([[maybe_unused]] socket_t s) {
 #if !defined(MSG_NOSIGNAL) && defined(SO_NOSIGPIPE)
   int yes = 1;
@@ -163,12 +163,9 @@ struct Request {
   std::string method, path, query;
   std::string data;
   size_t body_at = 0;
-  // Reading the request stops here, so a sender that trickles it in cannot
-  // hold a connection for long.
   Clock::time_point deadline;
 };
 
-// recv, but 0 once the deadline has passed.
 int receive(socket_t client, char *buffer, size_t size, Clock::time_point deadline) {
   const auto left = std::chrono::ceil<std::chrono::milliseconds>(deadline - Clock::now());
   if (left.count() <= 0)
@@ -305,6 +302,7 @@ void handle(socket_t client, const std::string &page, const std::string &json) {
 constexpr std::string_view code_alphabet = "23456789ABCDEFGHJKMNPQRSTUVWXYZ";
 constexpr size_t code_length = 8;
 constexpr int relay_connections = 64;
+constexpr int upload_seconds = 130;
 
 std::string canonical_code(std::string_view text) {
   std::string code;
@@ -745,20 +743,18 @@ struct Store {
     expire();
     if (Appended room = make_room(record_size(chunk.size()), nullptr); room != Appended::Ok)
       return room;
-    // Codes and tokens come from the system's random source: on a private
-    // relay, knowing one code must not tell anyone another.
-    std::random_device device;
+    std::random_device unguessable;
     do {
       std::string raw;
       std::uniform_int_distribution<size_t> pick(0, code_alphabet.size() - 1);
       for (size_t i = 0; i < code_length; i++)
-        raw += code_alphabet[pick(device)];
+        raw += code_alphabet[pick(unguessable)];
       run.code = canonical_code(raw);
     } while (locate(run.code));
     if (!run.done) {
       char word[9];
       for (int i = 0; i < 4; i++) {
-        std::snprintf(word, sizeof word, "%08x", static_cast<unsigned>(device()));
+        std::snprintf(word, sizeof word, "%08x", static_cast<unsigned>(unguessable()));
         run.token += word;
       }
       run.heard = std::chrono::steady_clock::now();
@@ -1521,9 +1517,9 @@ bool admit(socket_t client, const Request &request, const Access &access, bool u
   return false;
 }
 
-// Who sent a request. The documented HTTPS setup runs a proxy on the relay's
-// machine, so a request from there names its sender in the X-Forwarded-For
-// the proxy adds last; from elsewhere that header could say anything.
+// The documented HTTPS setup runs a proxy on the relay's machine, so a request
+// from there names its sender in the X-Forwarded-For the proxy adds last; from
+// elsewhere that header could say anything.
 std::string sender(const Request &request, const std::string &peer) {
   if (!peer.starts_with("127.") && peer != "::1" && !peer.starts_with("::ffff:127."))
     return peer;
@@ -1546,8 +1542,7 @@ void handle_relay(socket_t client, Store &store, const Access &access, const std
   request.deadline = accepted + std::chrono::seconds(10);
   if (!read_head(client, request))
     return;
-  // Long enough for a large upload; curl gives up on one after 130 s.
-  request.deadline = accepted + std::chrono::seconds(130);
+  request.deadline = accepted + std::chrono::seconds(upload_seconds);
   const std::string peer = sender(request, address);
   bool head = request.method == "HEAD";
   const std::string html = "text/html; charset=utf-8";
@@ -1681,7 +1676,6 @@ void handle_relay(socket_t client, Store &store, const Access &access, const std
     size_t slash = rest.find('/');
     std::string code = canonical_code(rest.substr(0, slash));
     std::string_view part = slash == std::string_view::npos ? "" : rest.substr(slash + 1);
-    // The page polls a live run only at the run's own code.
     if (!code.empty() && slash == std::string_view::npos && rest != code) {
       respond(client, "301 Moved Permanently", "text/plain", "", head, "Location: " + code + "\r\n");
       return;
@@ -1968,7 +1962,8 @@ Answer curl_post(const std::string &url, const std::string &suffix, std::string_
     }
   } scratch;
   const fs::path dir = scratch.directory;
-  std::string config = "silent\nshow-error\nconnect-timeout = 10\nmax-time = 130\nurl = " +
+  std::string config = "silent\nshow-error\nconnect-timeout = 10\nmax-time = " +
+                       std::to_string(upload_seconds) + "\nurl = " +
                        curl_quote(url + suffix) + "\ndata-binary = " + curl_quote("@" + (dir / "body").string()) +
                        "\noutput = " + curl_quote((dir / "answer").string()) +
                        "\ndump-header = " + curl_quote((dir / "head").string()) +
@@ -2110,8 +2105,6 @@ std::string refusal(const std::string &url, const Answer &answer) {
          (answer.text.empty() ? "" : ": " + answer.text);
 }
 
-// A busy relay, or a proxy whose relay is restarting, refuses only this
-// send; the next one may go through.
 [[noreturn]] void throw_refusal(const std::string &url, const Answer &answer) {
   if (answer.status == 502 || answer.status == 503 || answer.status == 504)
     throw std::runtime_error(refusal(url, answer));
