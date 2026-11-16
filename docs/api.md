@@ -387,7 +387,10 @@ GeneratedKernel k = generate(x * w + b, options);
 `kernel_name` starts with an ASCII letter and holds only ASCII letters, digits
 and underscores. C reserves names that start with an underscore, and clang on
 Windows takes some, such as `_cdecl`, as keywords. C keywords, `main`, and the
-math functions generated code calls are also rejected.
+math functions generated code calls are also rejected. Other C library names,
+such as `memcpy` or `exit`, are allowed: a JIT module defines the kernel under
+an internal symbol, so the library calls its compiler adds, such as `memcpy`
+for a copy loop, still reach the library.
 
 For CPU backends, the callable entry has this C signature:
 
@@ -1390,6 +1393,10 @@ The assembly backend's calling convention comes from `x86_abi`. The default,
   COFF targets (MinGW/Windows). A GNU assembler targeting ELF rejects it.
 - `X86ABI::SystemV` uses rdi..r9 with stack arguments after the sixth, and
   emits only `.text`/`.globl`/`.p2align`.
+
+An assembly kernel gives each value of its IR its own stack slot, so its frame
+grows with the kernel. A kernel whose frame would pass 512 KiB, half of the
+default 1 MiB thread stack on Windows, is rejected; generate it for C or LLVM.
 
 The `asm-sysv` tests link and run SystemV assembly natively on ELF targets such
 as Linux, and on COFF (MinGW) through a `__attribute__((sysv_abi))`

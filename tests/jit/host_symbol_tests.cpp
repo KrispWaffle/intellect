@@ -26,6 +26,17 @@ void runs_its_own(const GeneratedKernel &generated, const JitOptions &options, c
   check(host_calls == 0, what + " called the host's function");
   check(out == std::vector<float>{3, 4, 5}, what + " result");
 }
+
+// GCC turns a copy loop into memcpy and a fill into memset; clang turns
+// powf(2, x) into exp2f and treats a call to exit or abort as noreturn.
+void named_like_libc(const char *name, genType backend, const std::shared_ptr<Tensor> &graph,
+                     const std::vector<float> &expected, const JitOptions &options) {
+  GenerateOptions generate;
+  generate.backend = backend;
+  generate.kernel_name = name;
+  const std::string what = std::string("a kernel named ") + name;
+  check(run_poisoned(JitKernel::compile(graph, generate, options), what) == expected, what + " result");
+}
 }
 
 int main(int argc, char **argv) {
@@ -65,6 +76,25 @@ int main(int argc, char **argv) {
     assembly.backend = genType::ASM;
     runs_its_own(generate(plus, assembly), options, "an assembly kernel");
 #endif
+
+    std::vector<float> steps(4096), powers(4096);
+    for (size_t i = 0; i < steps.size(); ++i) {
+      steps[i] = static_cast<float>(i % 16);
+      powers[i] = static_cast<float>(1u << (i % 16));
+    }
+    const auto x = tensor({4096}, steps);
+    named_like_libc("memcpy", genType::C, reshape(reshape(x, {64, 64}), {4096}), steps, options);
+    named_like_libc("memset", genType::C, expand(tensor(0.0f), {4096}) + tensor(0.0f),
+                    std::vector<float>(4096, 0.0f), options);
+    if (!clang.empty()) {
+      auto with_clang = options;
+      with_clang.compiler = clang;
+      named_like_libc("exp2f", genType::LLVM, pow(tensor(2.0f), x), powers, with_clang);
+      named_like_libc("exit", genType::LLVM, plus, {3, 4, 5}, with_clang);
+#if (defined(__x86_64__) || defined(_M_X64)) && !defined(__APPLE__)
+      named_like_libc("abort", genType::ASM, plus, {3, 4, 5}, with_clang);
+#endif
+    }
     std::cout << checks << " host symbol checks passed\n";
     return 0;
   } catch (const std::exception &e) {

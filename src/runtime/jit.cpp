@@ -12,6 +12,7 @@
 #include <algorithm>
 #include <atomic>
 #include <bit>
+#include <cctype>
 #include <cerrno>
 #include <chrono>
 #include <cmath>
@@ -510,6 +511,29 @@ static std::string unique_symbol(std::string name, std::unordered_set<std::strin
   return name;
 }
 
+// GCC and clang add library calls the source never names, such as memcpy for
+// a copy loop and exp2f for powf(2, x), and those bind to a same-named
+// definition in the module.
+static std::string module_source(const GeneratedKernel &k, const std::string &internal) {
+  const std::string &name = k.kernel_name;
+  if (k.backend == genType::C)
+    return "#define " + name + " " + internal + "\n" + k.source;
+  if (k.backend == genType::ASM)
+    return k.source + "\n.globl " + internal + "\n.set " + internal + ", " + name + "\n";
+  const auto llvm_name_char = [](char c) {
+    return std::isalnum(static_cast<unsigned char>(c)) || c == '-' || c == '$' || c == '.' || c == '_';
+  };
+  const std::string global = "@" + name;
+  std::string out;
+  size_t from = 0;
+  for (size_t at; (at = k.source.find(global, from)) != std::string::npos; from = at + global.size()) {
+    const size_t end = at + global.size();
+    out.append(k.source, from, at - from);
+    out += end < k.source.size() && llvm_name_char(k.source[end]) ? global : "@" + internal;
+  }
+  return out.append(k.source, from);
+}
+
 static void write_file(const fs::path &file, const std::string &text) {
   std::ofstream out(file, std::ios::binary);
   out.write(text.data(), static_cast<std::streamsize>(text.size()));
@@ -800,11 +824,14 @@ JitKernel JitKernel::compile(GeneratedKernel kernel, const JitOptions &options,
                              std::source_location where) {
   source_capture::Site site(where);
   validate_kernel(kernel);
-  const auto calls = stage_calls(kernel);
+  auto calls = stage_calls(kernel);
   if (options.compile_timeout.count() <= 0)
     reject("compile_timeout must be positive");
   std::unordered_set<std::string> symbols;
   insert_symbols(kernel, symbols);
+  const auto internal = unique_symbol("intellect_jit_kernel", symbols);
+  if (kernel.cpu_stages.empty())
+    calls[0].callee = internal;
   std::vector<std::string> entries;
   for (size_t s = 0; s < calls.size(); s++)
     entries.push_back(unique_symbol("intellect_jit_entry_" + std::to_string(s), symbols));
@@ -813,7 +840,7 @@ JitKernel JitKernel::compile(GeneratedKernel kernel, const JitOptions &options,
                                                             : ".s";
   auto impl = std::make_unique<Impl>(
       kernel.backend,
-      ModuleSources{{std::string("kernel") + extension, kernel.source},
+      ModuleSources{{std::string("kernel") + extension, module_source(kernel, internal)},
                     {"entry.c", entry_source(kernel, calls, entries)}},
       options, "the " + backend_name(kernel.backend) + " kernel '" + kernel.kernel_name + "'");
   for (size_t s = 0; s < calls.size(); s++)

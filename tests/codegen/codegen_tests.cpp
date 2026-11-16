@@ -3,6 +3,7 @@
 #include "intellect.hpp"
 #include "compiler/kernel.hpp"
 #include "compiler/linearize.hpp"
+#include "backends/cuda/render.hpp"
 #include "render/asm.hpp"
 #include "render/codegen.hpp"
 #include "render/cstyle.hpp"
@@ -1658,6 +1659,13 @@ static std::vector<float> interpret(const Linearizer &lin, size_t numel) {
     }
     case Op::STORE: {
       size_t b = static_cast<size_t>(iv(0)), x = static_cast<size_t>(iv(1));
+      bool masked = false;
+      for (size_t k = 3; k < u.src.size(); k++) {
+        const IOp &select = *u.src[k];
+        const int64_t d = v[slot.at(select.src[0].get())] - v[slot.at(select.src[1].get())];
+        masked = masked || d < 0 || d >= std::get<int>(select.arg);
+      }
+      if (masked) break;
       if (lin.buffer_specs.at(b).role == BufferRole::Input) throw std::runtime_error("interpret: input store");
       buffers.at(b).at(x) = in(2); written.at(b).at(x) = true; break;
     }
@@ -2027,6 +2035,119 @@ static void test_unroll_tail() {
   records = lin;
   records.stage_specs[0].iterations = 3;
   expect_throw([&] { validate_stages(records, "k"); }, "tail: a stage record without the tail's iteration");
+}
+
+static void test_padded_lanes() {
+  HostRandom rng(57);
+  auto host_x = host_random(rng, {2, 4, 3}), host_a = host_random(rng, {6, 3}), host_b = host_random(rng, {3, 4}),
+       host_y = host_random(rng, {3, 5});
+  const auto x = array(host_x.shape, host_x.values), a = array(host_a.shape, host_a.values),
+             b = array(host_b.shape, host_b.values), y = array(host_y.shape, host_y.values);
+  using T = TransformKind;
+  struct Case {
+    const char *name;
+    TensorPtr out;
+    HostTensor expected;
+    std::vector<Transform> transforms;
+  };
+  const Case cases[] = {
+      {"lanes that are the whole nest", sum(y, {1}), host_reduce(host_y, ReduceKind::Sum, {1}, false),
+       {{T::Pad, 0, 4}, {T::Unroll, 0, 4}}},
+      {"padded column lanes past every real column", sum(x, {2}), host_reduce(host_x, ReduceKind::Sum, {2}, false),
+       {{T::Split, 0, 4}, {T::Pad, 1, 32}, {T::Split, 1, 16}, {T::Unroll, 1, 2}, {T::Unroll, 0, 2}}},
+      {"padded column lanes 2 apart", sum(x, {2}), host_reduce(host_x, ReduceKind::Sum, {2}, false),
+       {{T::Split, 0, 4}, {T::Pad, 1, 32}, {T::Split, 1, 2}, {T::Unroll, 1, 2}, {T::Unroll, 0, 2}}},
+      {"a matmul's padded column lanes past every real column", matmul(a, b), host_matmul(host_a, host_b),
+       {{T::Split, 0, 4}, {T::Pad, 1, 32}, {T::Split, 1, 16}, {T::Unroll, 1, 2}, {T::Split, 0, 2}, {T::Unroll, 1, 2}}},
+  };
+  for (const auto &c : cases) {
+    const std::string tag = std::string("padded lanes: ") + c.name;
+    ComputationGraph cg;
+    auto root = cg.lower(c.out);
+    cg.optimize(root);
+    auto plan = plan_stages(root, genType::CUDA, ScheduleMode::Baseline);
+    plan.stages.at(0).schedule = {};
+    plan.stages[0].schedule.transforms = c.transforms;
+    validate_plan(plan, genType::CUDA);
+    Linearizer lin;
+    lin.linearize(plan, genType::CUDA);
+    validate_stages(lin, "k");
+    const auto got = interpret(lin, c.expected.values.size());
+    for (size_t i = 0; i < got.size(); i++)
+      check(host_matches(got[i], c.expected.values[i], 0.0f), tag + ": value " + std::to_string(i));
+    generate_cuda(plan, "k");
+  }
+}
+
+static void test_index_dag() {
+  Linearizer hand;
+  hand.buffer_specs = {{BufferRole::Output, {6}, nullptr}};
+  auto add = [&](Op op, Dtype dtype, Args arg, std::vector<IOpPtr> src) {
+    auto u = std::make_shared<IOp>();
+    u->op = op;
+    u->dtype = dtype;
+    u->arg = std::move(arg);
+    u->id = static_cast<int>(hand.iops.size());
+    u->src = std::move(src);
+    hand.iops.push_back(u);
+    return u;
+  };
+  auto integer = [&](int value) { return add(Op::CONST, Dtype::INT, value, {}); };
+  auto op = [&](Op o, const IOpPtr &x, const IOpPtr &y) { return add(o, Dtype::INT, 0, {x, y}); };
+  const auto output = add(Op::DEFINE_GLOBAL, Dtype::FLOAT, 0, {});
+  const auto c0 = integer(0), c2 = integer(2), c3 = integer(3);
+  auto double_paths_64_times = [&](IOpPtr x) {
+    for (int k = 0; k < 64; k++)
+      x = op(Op::IADD, op(Op::IMUL, x, c0), x);
+    return x;
+  };
+  const auto row = add(Op::LOOP, Dtype::INT, 0, {c2}), column = add(Op::LOOP, Dtype::INT, 0, {c3});
+  add(Op::STORE, Dtype::FLOAT, 0,
+      {output, double_paths_64_times(op(Op::IADD, op(Op::IMUL, row, c3), column)),
+       add(Op::CONST, Dtype::FLOAT, 1.0f, {})});
+  add(Op::ENDLOOP, Dtype::FLOAT, 0, {column});
+  const auto again = add(Op::LOOP, Dtype::INT, 0, {c3});
+  const auto at = double_paths_64_times(op(Op::IADD, op(Op::IMUL, row, c3), again));
+  add(Op::STORE, Dtype::FLOAT, 0, {output, at, add(Op::LOAD, Dtype::FLOAT, 0, {output, at})});
+  add(Op::ENDLOOP, Dtype::FLOAT, 0, {again});
+  add(Op::ENDLOOP, Dtype::FLOAT, 0, {row});
+  validate_kernel(hand, "k");
+}
+
+static void test_asm_frame_limit() {
+  auto kernel = [](int values) {
+    Linearizer hand;
+    hand.buffer_specs = {{BufferRole::Output, {1}, nullptr}};
+    auto add = [&](Op op, Dtype dtype, Args arg, std::vector<IOpPtr> src) {
+      auto u = std::make_shared<IOp>();
+      u->op = op;
+      u->dtype = dtype;
+      u->arg = std::move(arg);
+      u->id = static_cast<int>(hand.iops.size());
+      u->src = std::move(src);
+      hand.iops.push_back(u);
+      return u;
+    };
+    const auto output = add(Op::DEFINE_GLOBAL, Dtype::FLOAT, 0, {});
+    const auto zero = add(Op::CONST, Dtype::INT, 0, {}), one = add(Op::CONST, Dtype::INT, 1, {});
+    const auto loop = add(Op::LOOP, Dtype::INT, 0, {one});
+    for (int k = 0; k < values; k++)
+      add(Op::IADD, Dtype::INT, 0, {loop, zero});
+    add(Op::STORE, Dtype::FLOAT, 0, {output, loop, add(Op::CONST, Dtype::FLOAT, 1.0f, {})});
+    add(Op::ENDLOOP, Dtype::FLOAT, 0, {loop});
+    return hand;
+  };
+  const int output_pointer = 8, loop = 8, float_value = 4, sum = 8;
+  const int sums_that_fit = (512 * 1024 - output_pointer - loop - float_value) / sum;
+  CodegenX86(X86ABI::SystemV).generate(kernel(sums_that_fit), "k");
+  std::string message;
+  try {
+    CodegenX86(X86ABI::SystemV).generate(kernel(sums_that_fit + 1), "k");
+  } catch (const std::runtime_error &e) {
+    message = e.what();
+  }
+  check(message.find("use the C or LLVM backend") != std::string::npos,
+        "asm frame: a kernel past 512 KiB of stack slots is rejected: " + message);
 }
 
 static void test_wgsl_output_blocks() {
@@ -2805,6 +2926,9 @@ int main(int argc, char **argv) {
       {"loop_nests", test_loop_nests},
       {"output_lanes", test_output_lanes},
       {"unroll_tail", test_unroll_tail},
+      {"padded_lanes", test_padded_lanes},
+      {"index_dag", test_index_dag},
+      {"asm_frame_limit", test_asm_frame_limit},
       {"wgsl_output_blocks", test_wgsl_output_blocks},
       {"group_placement", test_group_placement},
       {"cpu_scatter", test_cpu_scatter},
