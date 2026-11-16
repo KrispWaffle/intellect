@@ -134,7 +134,8 @@ safetensors or has an older torch than they need (below).
 but `nn.pytorch_optimizers.cuda`, which runs in the same interpreter as
 `nn.pytorch_optimizers`. `webgpu.hardware` and
 `webgpu.smollm_cache` skip without Dawn or a WebGPU adapter, `webgpu.browser`
-skips without Chromium or when Chromium finds only a software adapter, and
+skips without Chromium or when Chromium finds only a software adapter,
+`webgpu.pages` skips without Chromium, and
 `-DINTELLECT_REQUIRE_WEBGPU_TESTS=ON` makes them fail instead. Verbose output
 (`ctest --preset debug -V`) shows skip reasons.
 
@@ -429,6 +430,13 @@ that the helpers reject bad registrations and set the documented properties.
   fails and leaves no error scope on the device. The test also checks that it
   rejects an output one ulp off, a page that never reports, and the same page
   on SwiftShader.
+- `webgpu.pages`: opens the three example pages in `examples/webgpu/` in
+  headless Chromium with loads that fail: without their model files, and
+  without `intellect-webgpu.js`, so that the worker does not load. Each page
+  must show the error and keep its form disabled. A stub `worker.js` with an
+  old modification time is then replaced under the same address, and each
+  page must run the new one. Every load fails before the page asks for an
+  adapter, so the test needs Chromium (`-DINTELLECT_CHROMIUM`) but no GPU.
 - `example.basic`, `example.backends`, `example.emit_program`: run the
   examples. The examples outside `examples/benchmarks/` run as users run them,
   through `intellect FILE.cpp`, with one program cache per build configuration.

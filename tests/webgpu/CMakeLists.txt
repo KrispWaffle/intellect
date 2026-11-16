@@ -33,6 +33,13 @@ set(webgpu_chromium)
 if(INTELLECT_CHROMIUM)
     set(webgpu_chromium --chromium "${INTELLECT_CHROMIUM}")
 endif()
+intellect_test_work_dir(webgpu_pages_work webgpu-pages)
+intellect_add_test(webgpu.pages TIMEOUT 300 LABELS webgpu cli
+    COMMAND Python3::Interpreter "${CMAKE_CURRENT_SOURCE_DIR}/test_pages.py"
+        --examples "${PROJECT_SOURCE_DIR}/examples/webgpu"
+        --runtime "${PROJECT_SOURCE_DIR}/src/backends/webgpu/intellect-webgpu.js"
+        --scratch "${webgpu_pages_work}" ${webgpu_chromium} ${webgpu_required}
+    PROPERTIES SKIP_RETURN_CODE 77)
 intellect_test_work_dir(webgpu_browser_work webgpu-browser)
 intellect_add_test(webgpu.browser GPU TIMEOUT 300 LABELS webgpu cli
     COMMAND Python3::Interpreter "${CMAKE_CURRENT_SOURCE_DIR}/test_browser.py"
