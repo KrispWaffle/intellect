@@ -67,7 +67,7 @@ Test programs build into `build/<preset>/tests/<area>/`, with an extra
 files go to per-configuration directories at the top of the build tree, such
 as `test-artifacts/Debug` and `jit-work/Debug`, never into the sources.
 CMake and `tools/run_tests.py` reject build or artifact directories inside
-`src/`, `tools/`, `tests/` and the other source directories.
+the source directories listed in `cmake/protected-directories.txt`.
 
 Test programs that run kernels through the JIT use its
 [module cache](api.md#module-cache) in your user cache directory, which every

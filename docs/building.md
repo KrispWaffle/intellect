@@ -126,8 +126,8 @@ run part of it, and how to add a test.
 
 `cmake --build build/debug --config Debug --target clean` removes build outputs
 while keeping the configuration; delete the build directory to start over.
-CMake rejects in-source builds and build directories inside the source
-directories.
+CMake rejects in-source builds and build directories inside the directories
+listed in `cmake/protected-directories.txt`.
 
 ## Optional CUDA
 

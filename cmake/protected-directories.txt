@@ -1,0 +1,10 @@
+.git
+.github
+benchmarks
+cmake
+docs
+examples
+scripts
+src
+tests
+tools
