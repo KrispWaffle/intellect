@@ -322,13 +322,76 @@ bool view_of_stored(const IOp &node,
                               (source->op == Op::PAD && consumers.find(source)->second > 1)));
 }
 
-std::vector<IOpPtr> partition(std::span<const IOpPtr> roots,
-                             const std::vector<IOpPtr> &order,
-                             const Fusions &fusions,
-                             const Prologues &prologues = {},
-                             const Views &views = {},
-                             const RowReductions &rows = {},
-                             const std::unordered_set<const IOp *> &reread = {}) {
+struct Partition {
+  std::vector<IOpPtr> stages;
+  Fusions epilogues;
+  Prologues prologues;
+  Views views;
+  std::unordered_map<const IOp *, RowGroup> row_groups;
+};
+
+// Each node a fusion reaches from its compute, before the fused value, mapped
+// to that value.
+std::unordered_map<const IOp *, const IOp *> epilogue_regions(const std::vector<IOpPtr> &order,
+                                                              const Fusions &fusions) {
+  std::unordered_map<const IOp *, const IOp *> region;
+  for (const auto &[value, compute] : fusions)
+    region[compute.get()] = value;
+  for (const auto &node : order)
+    for (const auto &source : node->src)
+      if (auto fused = region.find(source.get());
+          fused != region.end() && node.get() != fused->second)
+        region[node.get()] = fused->second;
+  return region;
+}
+
+// A stored value inside an epilogue becomes the epilogue's value when the rest
+// of the epilogue reads the part below it only through it. Otherwise the
+// epilogue's compute gets its own stage.
+void end_epilogues_at_stored(const std::vector<IOpPtr> &order, Fusions &fusions,
+                             const std::unordered_set<const IOp *> &stored) {
+  const auto region = epilogue_regions(order, fusions);
+  std::unordered_map<const IOp *, const IOp *> first_stored;
+  for (const auto &node : order)
+    if (auto fused = region.find(node.get()); fused != region.end() && stored.count(node.get()))
+      first_stored.try_emplace(fused->second, node.get());
+  for (const auto &[value, end] : first_stored) {
+    std::unordered_set<const IOp *> below;
+    std::vector<const IOp *> pending{end};
+    while (!pending.empty()) {
+      const IOp *node = pending.back();
+      pending.pop_back();
+      if (!below.insert(node).second)
+        continue;
+      for (const auto &source : node->src)
+        if (auto fused = region.find(source.get()); fused != region.end() && fused->second == value)
+          pending.push_back(source.get());
+    }
+    const bool through_end = std::all_of(order.begin(), order.end(), [&](const IOpPtr &node) {
+      auto fused = region.find(node.get());
+      if ((fused == region.end() || fused->second != value) && node.get() != value)
+        return true;
+      return below.count(node.get()) ||
+             std::none_of(node->src.begin(), node->src.end(), [&](const IOpPtr &source) {
+               return source.get() != end && below.count(source.get());
+             });
+    });
+    auto fusion = fusions.extract(value);
+    if (through_end)
+      fusions.emplace(end, std::move(fusion.mapped()));
+  }
+}
+
+// Stages for roots. A stored value always gets its own stage, so a fusion that
+// would compute it inside another stage shrinks or goes, and the result says
+// which fusions remain.
+Partition partition(std::span<const IOpPtr> roots,
+                    const std::vector<IOpPtr> &order,
+                    Fusions fusions,
+                    Prologues prologues = {},
+                    Views views = {},
+                    const RowReductions &rows = {},
+                    const std::unordered_set<const IOp *> &reread = {}) {
   auto consumers = count_consumers(roots, order);
   std::unordered_set<const IOp *> stored = reread, seen;
   std::vector<const IOp *> pending;
@@ -347,14 +410,10 @@ std::vector<IOpPtr> partition(std::span<const IOpPtr> roots,
     for (const auto &source : node->src)
       pending.push_back(source.get());
   }
-  std::unordered_map<const IOp *, const IOp *> fused_owner;
-  for (const auto &[value, compute] : fusions)
-    fused_owner[compute.get()] = value;
-  for (const auto &node : order)
-    for (const auto &source : node->src)
-      if (auto fused = fused_owner.find(source.get());
-          fused != fused_owner.end() && node.get() != fused->second)
-        fused_owner[node.get()] = fused->second;
+  end_epilogues_at_stored(order, fusions, stored);
+  std::erase_if(prologues, [&](const IOp *reduce) { return stored.count(reduce->src[0].get()) != 0; });
+  std::erase_if(views, [&](const auto &view) { return stored.count(view.first) != 0; });
+  auto fused_owner = epilogue_regions(order, fusions);
   for (const auto *reduce : prologues) {
     auto epilogue = fused_owner.find(reduce);
     fused_owner[reduce->src[0].get()] =
@@ -395,13 +454,13 @@ std::vector<IOpPtr> partition(std::span<const IOpPtr> roots,
         entry->second = s.get();
     }
   }
-  std::vector<IOpPtr> stages;
+  Partition result{{}, std::move(fusions), std::move(prologues), std::move(views), {}};
   for (const auto &node : order) {
     auto it = owner.find(node.get());
     if (it != owner.end() && it->second == node.get())
-      stages.push_back(node);
+      result.stages.push_back(node);
   }
-  return stages;
+  return result;
 }
 
 std::unordered_set<const IOp *> boundary_set(const std::vector<IOpPtr> &baseline) {
@@ -1031,8 +1090,7 @@ std::unordered_set<const IOp *> value_reads(const IOp *value,
   return reads;
 }
 
-const IOp *widest_fitting_value(const std::vector<IOpPtr> &stages,
-                                const std::unordered_set<const IOp *> &tried) {
+const IOp *widest_fitting_value(const std::vector<IOpPtr> &stages) {
   std::unordered_set<const IOp *> materialized;
   for (const auto &stage : stages)
     materialized.insert(stage.get());
@@ -1050,7 +1108,7 @@ const IOp *widest_fitting_value(const std::vector<IOpPtr> &stages,
       if (!seen.insert(node).second || is_leaf(*node) ||
           (node != stage.get() && materialized.count(node)))
         continue;
-      if (node != stage.get() && is_elementwise(*node) && !tried.count(node)) {
+      if (node != stage.get() && is_elementwise(*node)) {
         const size_t reads = value_reads(node, materialized).size();
         if (reads > most && reads <= wgsl_max_stage_reads) {
           best = node;
@@ -1066,45 +1124,22 @@ const IOp *widest_fitting_value(const std::vector<IOpPtr> &stages,
   return nullptr;
 }
 
-bool drop_wide_epilogues(const std::vector<IOpPtr> &stages, Fusions &epilogues) {
-  std::unordered_set<const IOp *> materialized;
-  for (const auto &stage : stages)
-    materialized.insert(stage.get());
-  bool dropped = false;
-  for (const auto &stage : stages)
-    if (epilogues.count(stage.get()) &&
-        value_reads(stage.get(), materialized).size() > wgsl_max_stage_reads) {
-      epilogues.erase(stage.get());
-      dropped = true;
+// When a split changes the fusions, the splits are chosen again for the new
+// fusions from reread alone, because validate_plan starts there.
+void cap_wgsl_reads(Partition &plan, std::span<const IOpPtr> roots, const std::vector<IOpPtr> &order,
+                    const std::unordered_set<const IOp *> &reread) {
+  auto stored = reread;
+  while (const IOp *split = widest_fitting_value(plan.stages)) {
+    stored.insert(split);
+    auto next = partition(roots, order, plan.epilogues, plan.prologues, plan.views, {}, stored);
+    if (next.epilogues != plan.epilogues || next.prologues != plan.prologues ||
+        next.views != plan.views) {
+      stored = reread;
+      next = partition(roots, order, next.epilogues, next.prologues, next.views, {}, stored);
     }
-  return dropped;
-}
-
-void cap_wgsl_reads(std::vector<IOpPtr> &stages, std::unordered_set<const IOp *> &stored,
-                    const std::function<std::vector<IOpPtr>(
-                        const std::unordered_set<const IOp *> &)> &repartition) {
-  std::unordered_set<const IOp *> tried;
-  while (const IOp *split = widest_fitting_value(stages, tried)) {
-    tried.insert(split);
-    if (!stored.insert(split).second)
-      continue;
-    auto next = repartition(stored);
-    if (std::none_of(next.begin(), next.end(),
-                     [&](const IOpPtr &stage) { return stage.get() == split; })) {
-      stored.erase(split);
-      continue;
-    }
-    stages = std::move(next);
+    plan = std::move(next);
   }
 }
-
-struct Partition {
-  std::vector<IOpPtr> stages;
-  Fusions epilogues;
-  Prologues prologues;
-  Views views;
-  std::unordered_map<const IOp *, RowGroup> row_groups;
-};
 
 Partition select_partition(std::span<const IOpPtr> roots, const GraphInfo &graph,
                            genType backend, ScheduleMode mode,
@@ -1113,7 +1148,7 @@ Partition select_partition(std::span<const IOpPtr> roots, const GraphInfo &graph
   auto reread = reread_pads(graph);
   if (backend == genType::WGSL)
     reread.merge(reread_values(graph));
-  Partition result{partition(roots, graph.order, {}, {}, views), {}, {}, views, {}};
+  auto result = partition(roots, graph.order, {}, {}, views);
   RowReductions row_reductions;
   if (observer)
     observer(result.stages);
@@ -1139,18 +1174,10 @@ Partition select_partition(std::span<const IOpPtr> roots, const GraphInfo &graph
     });
     std::erase_if(result.prologues,
                   [&](const IOp *reduce) { return row_reductions.count(reduce) != 0; });
-    result.stages = partition(roots, graph.order, result.epilogues, result.prologues,
-                              views, row_reductions, reread);
-    if (backend == genType::WGSL) {
-      auto repartition = [&](const std::unordered_set<const IOp *> &stored) {
-        return partition(roots, graph.order, result.epilogues, result.prologues, views,
-                         row_reductions, stored);
-      };
-      if (drop_wide_epilogues(result.stages, result.epilogues))
-        result.stages = repartition(reread);
-      cap_wgsl_reads(result.stages, reread, repartition);
-    }
-    result.row_groups.clear();
+    result = partition(roots, graph.order, result.epilogues, result.prologues, views,
+                       row_reductions, reread);
+    if (backend == genType::WGSL)
+      cap_wgsl_reads(result, roots, graph.order, reread);
     std::unordered_set<const IOp *> materialized;
     for (const auto &value : result.stages)
       materialized.insert(value.get());
@@ -1581,7 +1608,7 @@ void validate_plan(const KernelPlan &plan, genType backend, SumOrder order) {
   std::unordered_set<const IOp *> members;
   for (const auto &node : graph.order)
     members.insert(node.get());
-  const auto baseline = partition({&plan.root, 1}, graph.order, {});
+  const auto baseline = partition({&plan.root, 1}, graph.order, {}).stages;
   const auto candidates = select_fusions(graph, baseline, true);
   std::unordered_set<const IOp *> owners;
   for (const auto &stage : plan.stages)
@@ -1658,12 +1685,10 @@ void validate_plan(const KernelPlan &plan, genType backend, SumOrder order) {
   for (const auto &stage : plan.stages)
     if (stage.value->op == Op::PAD || values.count(stage.value.get()))
       reread.insert(stage.value.get());
-  auto expected_stages =
-      partition({&plan.root, 1}, graph.order, fusions, prologues, views, rows, reread);
+  auto expected = partition({&plan.root, 1}, graph.order, fusions, prologues, views, rows, reread);
   if (backend == genType::WGSL)
-    cap_wgsl_reads(expected_stages, reread, [&](const auto &stored) {
-      return partition({&plan.root, 1}, graph.order, fusions, prologues, views, rows, stored);
-    });
+    cap_wgsl_reads(expected, {&plan.root, 1}, graph.order, reread);
+  const auto &expected_stages = expected.stages;
   if (plan.stages.size() != expected_stages.size() ||
       plan.buffer_specs.size() != graph.inputs.size() + expected_stages.size() ||
       plan.buffer_specs.size() > size_t(std::numeric_limits<int>::max()))

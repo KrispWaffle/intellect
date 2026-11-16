@@ -187,12 +187,22 @@ static void binding_limit() {
   for (int i = 1; i < 9; ++i) epilogue = epilogue + parts[i];
   auto reduction_epilogue = sum(product, {1}, true);
   for (int i = 0; i < 9; ++i) reduction_epilogue = reduction_epilogue + filled({4, 1});
+  auto reduced = parts[0];
+  for (int i = 1; i < 7; ++i) reduced = reduced * parts[i];
+  auto prologue = sum(reduced, {1}, true);
+  for (int i = 0; i < 9; ++i) prologue = prologue + filled({4, 1});
+  auto twice = matmul(filled({4, 4}), parts[0]), side = twice;
+  for (int i = 1; i < 7; ++i) side = side + parts[i];
+  twice = (twice + parts[7]) * side;
+  for (int i = 8; i < 11; ++i) twice = twice + parts[i];
   const std::tuple<const char *, TensorPtr, std::optional<Op>> cases[] = {
       {"concat of 12", concat(parts), std::nullopt},
       {"12 products with a shared factor", shared, std::nullopt},
       {"a reduction of a product of 9", sum(product, {1}), std::nullopt},
       {"a matmul epilogue reading 9", epilogue, Op::MATMUL},
       {"a reduction epilogue reading 9", reduction_epilogue, Op::REDUCE},
+      {"a stored prologue under a wide epilogue", prologue, Op::REDUCE},
+      {"a matmul read twice in its epilogue", twice, std::nullopt},
   };
   for (const auto &[name, out, fused] : cases)
     for (auto mode : {ScheduleMode::Baseline, ScheduleMode::Default}) {
