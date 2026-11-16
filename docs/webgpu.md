@@ -383,7 +383,10 @@ cached file is current; `python -m http.server` answers an unchanged file with
 304. Load a page's other files with the module's `fetchFile(url)` for the same
 reason. Pages served one after another from one address share file names such
 as `vocab.json`, and a plain `fetch` can reuse another page's cached copy
-without asking.
+without asking. A worker script and the modules it imports take no cache
+option, so the example pages fetch `worker.js` and those modules with
+`cache: 'no-cache'` before they start the worker, which refreshes the cached
+copies.
 
 [gpt2_chat/](https://github.com/KrispWaffle/intellect/tree/main/examples/webgpu/gpt2_chat)
 holds the chat page `gpt2_chat.cpp` exports: a Web Worker runs the tokenizer,

@@ -61,8 +61,12 @@
 <script type="module">
   const $ = (id) => document.getElementById(id);
   const messages = $('messages'), input = $('input'), send = $('send'), reset = $('reset');
+  // A worker's scripts load without asking the server whether a cached copy, perhaps another
+  // page's from this address, is current; a no-cache fetch refreshes them first.
+  await Promise.allSettled(['worker.js', 'intellect-webgpu.js', 'tokenizer.js']
+    .map((file) => fetch(file, { cache: 'no-cache' })));
   const worker = new Worker('worker.js', { type: 'module' });
-  let current = null;
+  let current = null, ready = false;
 
   function bubble(kind, text) {
     messages.querySelector('.hint')?.remove();
@@ -85,6 +89,7 @@
       $('status').textContent = `Downloading SmolLM2... ${(data.progress * 100).toFixed(0)}%`;
     }
     if (data.ready) {
+      ready = true;
       $('progress').hidden = true;
       $('status').textContent = `Ready on ${data.ready}`;
       setBusy(false);
@@ -103,8 +108,14 @@
     if (data.error) {
       $('status').textContent = `Error: ${data.error}`;
       if (current) current = null;
-      setBusy(false);
+      setBusy(!ready);
     }
+  };
+  worker.onerror = (event) => {
+    $('status').textContent = `Error: ${event.message || 'the worker did not load'}`;
+    ready = false;
+    current = null;
+    setBusy(true);
   };
 
   $('composer').addEventListener('submit', (event) => {
