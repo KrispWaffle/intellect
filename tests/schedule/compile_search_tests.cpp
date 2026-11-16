@@ -4,6 +4,7 @@
 #include "compiler/program_plan.hpp"
 #include "runtime/program.hpp"
 #include "runtime/schedule_search_internal.hpp"
+#include "support/json.hpp"
 #include <bit>
 #include <cstdlib>
 #include <filesystem>
@@ -11,6 +12,7 @@
 #include <iterator>
 #include <iostream>
 #include <optional>
+#include <set>
 
 namespace fs = std::filesystem;
 
@@ -405,10 +407,11 @@ void staged_expression(const JitOptions &cc, const fs::path &work) {
   set_compile_search(std::nullopt);
 }
 
-// The kernel the search selects keeps the trace of the kernel generate() gave.
+// The kernel the search selects keeps the trace of the kernel generate() gave,
+// a program's searched stages have a search each, and no trial is traced.
 void traced(const JitOptions &cc, const fs::path &work) {
   nn::manual_seed(23);
-  auto a = uniform({128, 128}), b = uniform({128, 128});
+  auto a = uniform({128, 128}), b = uniform({128, 128}), bias = uniform({128});
   CompileOptions options = baseline(Device::cpu());
   options.native = cc;
   viz::clear();
@@ -416,15 +419,36 @@ void traced(const JitOptions &cc, const fs::path &work) {
   search_with(work / "traced-cache");
   const Kernel found = Kernel::compile(matmul(a, b), options);
   found.run();
+  auto f = jit([b, bias](const TensorList &in) { return layer(in, b, bias); }, options);
+  f({a});
   const fs::path trace = work / "trace.json";
   viz::save(trace);
   viz::enable(false);
   viz::clear();
   std::ifstream in(trace);
-  const std::string json((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
+  const std::string text((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
   check(searched(found.generated().plan) && found.generated().viz_id != 0 &&
-            json.find("compiled without a generate() trace") == std::string::npos,
+            text.find("compiled without a generate() trace") == std::string::npos,
         "a searched kernel keeps its generate() trace");
+  const json::Value root = json::parse(text);
+  std::set<double> kernels;
+  for (const auto &kernel : root.find("kernels")->items)
+    kernels.insert(kernel.find("id")->number);
+  const auto *plan = FunctionAccess::plan(f, {{128, 128}});
+  check(plan && plan->stages.size() >= 2, "the traced function runs as a program of several stages");
+  std::set<double> searched_kernels;
+  for (const auto &search : root.find("searches")->items)
+    searched_kernels.insert(search.find("kernel")->number);
+  bool every_stage = true;
+  for (const auto &stage : plan->stages)
+    every_stage = every_stage && searched_kernels.contains(double(stage.kernel.viz_id));
+  check(searched_kernels.size() == 1 + plan->stages.size() && every_stage,
+        "the kernel and each stage of the program have a schedule search");
+  for (const auto &event : root.find("events")->items) {
+    const auto *kernel = event.find("kernel");
+    check(!kernel || kernels.contains(kernel->number),
+          "every event names a recorded kernel: the search's trials are not traced");
+  }
   set_compile_search(std::nullopt);
 }
 

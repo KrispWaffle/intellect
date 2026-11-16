@@ -325,7 +325,7 @@ one per [program](#stages-and-programs). Select a kernel to see its steps:
 | stage graph | Stages and input buffers as one graph, an edge per buffer a stage reads. |
 | linearized IR | The scalar program the renderers consume, grouped by stage. Hover an instruction to tint its operands and users; click a `%ref` to jump to it. |
 | *backend* source | The generated C, LLVM IR, assembly or CUDA, with argument bindings and CUDA launch dimensions. |
-| schedule search | For a kernel given to `search_schedule`: every plan the search measured. See [schedule search](#schedule-search). |
+| schedule search | For a kernel given to `search_schedule` or searched by the compile search: every plan the search measured. See [schedule search](#schedule-search). |
 
 A `generate()` entry's side panel has a **Compiler passes** table: the time
 lowering, optimization, planning and rendering each took. They add up to less
@@ -519,9 +519,11 @@ instead of `VIZ=1` is not sampled.
 ### Schedule search
 
 A kernel that was given to
-[`search_schedule`](performance.md#schedule-search) has a **schedule search**
-step. It shows what the search did, where the search itself returns only its
-selection:
+[`search_schedule`](performance.md#schedule-search), or that the
+[compile search](performance.md#searching-every-compile) searched as a kernel
+of one stage or as a stage of a program, has a **schedule search** step. The plans the
+search compiles and runs leave no other trace. The step shows what the search
+did, where the search itself returns only its selection:
 
 - the requested plan's time and the selected plan's, the plans it measured
   and rejected, its rounds, and whether it finished or its budget stopped it;

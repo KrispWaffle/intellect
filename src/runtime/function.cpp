@@ -2,7 +2,7 @@
 #include "runtime/capture_hooks.hpp"
 #include "runtime/program.hpp"
 #include "runtime/schedule_search_internal.hpp"
-#include "viz/viz.hpp"
+#include "viz/trace.hpp"
 #include <algorithm>
 #include <cstdint>
 #include <iterator>
@@ -200,6 +200,8 @@ struct CompiledFunction::Impl {
     CompileOptions compile = options.compile;
     if (const auto search = compile_search()) {
       compile.device = compile.device.value_or(Device::cpu());
+      for (auto &stage : planned.stages)
+        stage.kernel.viz_id = viz::reserve_kernel_id();
       schedule_search_detail::search_program(planned, compile, *search);
     }
     const auto before = source_capture::last_id;

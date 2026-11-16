@@ -263,6 +263,7 @@ private:
   decltype(source_capture::on_run) run;
   decltype(source_capture::on_unsupported) unsupported;
   decltype(source_capture::on_profile) profile;
+  viz::Mute trace;
 };
 
 bool same_value(float a, float b) {
