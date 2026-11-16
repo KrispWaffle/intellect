@@ -16,6 +16,7 @@ PROGRAM = r"""
 #include "intellect.hpp"
 #include <cstdlib>
 #include <cstring>
+#include <filesystem>
 #include <fstream>
 #include <iostream>
 
@@ -29,6 +30,10 @@ int main(int argc, char **argv) {
   }
   std::cout << "VIZ=" << std::getenv("VIZ") << "\n";
   if (argc > 1 && std::strcmp(argv[1], "--skip") == 0) return 0;
+  if (argc > 1 && std::strcmp(argv[1], "--empty-folder") == 0) {
+    std::filesystem::create_directories(out / "empty");
+    return 0;
+  }
   export_webgpu(generate(x * w, {genType::WGSL, "scaled"}), out, {{"x", x}});
   std::ofstream(out / "page.html") << "<!doctype html><title>" << (argc > 1 ? argv[1] : "") << "</title>\n";
   return 0;
@@ -101,6 +106,11 @@ def main():
         failed = run("export", program, "--skip", "-o", "empty", code=1)
         assert "exported nothing" in failed.stderr, failed.stderr
         assert not (root / "empty").exists(), "a failed export writes no folder"
+        failed = run("export", program, "--empty-folder", "-o", "empty", code=1)
+        assert "exported nothing" in failed.stderr, failed.stderr
+        assert not (root / "empty").exists(), "an export of only folders writes no folder"
+        assert (run("export", "absent.cpp", "-o", "absent", code=1).stderr ==
+                run("absent.cpp", code=1).stderr), "export and run report a missing file alike"
 
         kernel = root / "kernel.cpp"
         kernel.write_text(KERNEL_FILE, encoding="utf-8")

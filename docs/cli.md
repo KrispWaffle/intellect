@@ -473,7 +473,7 @@ intellect export examples/webgpu/gpt2_chat.cpp path/to/gpt2 -o examples/webgpu/o
 `export` runs a program with `main()` in a fresh folder that the program reads
 with `webgpu_export_directory()` and fills with `export_webgpu()` and any page
 files it copies. After a successful exit the CLI copies the folder's files into
-`-o DIR`, replacing files with the same names. A program that writes nothing,
+`-o DIR`, replacing files with the same names. A program that writes no files,
 or exits with an error, leaves `DIR` unchanged and fails. `-o` and `--output`
 work before the target or after the program's arguments; put `--` before
 arguments the program should receive literally. See

@@ -831,6 +831,24 @@ void print_cache_table(const fs::path &root, const std::vector<CacheRow> &rows) 
     wrapped("Stale entries will be rebuilt when the program next runs.", width);
   wrapped("Use --format csv for full IDs, paths, compiler details, and flags.", width);
 }
+
+fs::path source_path(const fs::path &file) {
+  std::error_code error;
+  auto source = fs::canonical(file, error);
+  if (error) {
+    auto reason = error.message();
+    while (!reason.empty() && (reason.back() == '.' || std::isspace(static_cast<unsigned char>(reason.back()))))
+      reason.pop_back();
+    std::string message = "cannot open " + file.string() + ": " + reason;
+#ifdef _WIN32
+    if (fs::absolute(file, error).native().size() >= 260)
+      message += "; Windows limits paths to 260 characters unless long paths are enabled "
+                 "(LongPathsEnabled), which MSVC also needs, so enable them or move the file";
+#endif
+    throw std::runtime_error(message);
+  }
+  return source;
+}
 }
 
 fs::path config_path(const Settings &settings) {
@@ -850,20 +868,7 @@ fs::path cache_path(const Settings &settings) {
 int run(const Settings &settings, std::string_view command, const fs::path &file,
         const std::vector<std::string> &program_options, const std::vector<std::string> &kernel_args,
         const std::vector<std::string> &tail) {
-  std::error_code error;
-  const auto source = fs::canonical(file, error);
-  if (error) {
-    auto reason = error.message();
-    while (!reason.empty() && (reason.back() == '.' || std::isspace(static_cast<unsigned char>(reason.back()))))
-      reason.pop_back();
-    std::string message = "cannot open " + file.string() + ": " + reason;
-#ifdef _WIN32
-    if (fs::absolute(file, error).native().size() >= 260)
-      message += "; Windows limits paths to 260 characters unless long paths are enabled "
-                 "(LongPathsEnabled), which MSVC also needs, so enable them or move the file";
-#endif
-    throw std::runtime_error(message);
-  }
+  const auto source = source_path(file);
   const auto manifest = load_manifest(config_path(settings));
   const auto env = execution_environment(manifest);
   Built built;
@@ -888,7 +893,7 @@ int run(const Settings &settings, std::string_view command, const fs::path &file
 
 int export_program(const Settings &settings, const fs::path &file, const fs::path &output,
                    const std::vector<std::string> &tail) {
-  const auto source = fs::canonical(file);
+  const auto source = source_path(file);
   const auto manifest = load_manifest(config_path(settings));
   auto env = execution_environment(manifest);
   Built built;
@@ -910,26 +915,23 @@ int export_program(const Settings &settings, const fs::path &file, const fs::pat
   args.insert(args.end(), tail.begin(), tail.end());
   const auto status = cli_process::run({args, process::Output::Inherit, {}, &env}).status;
   if (status) return status;
-  if (fs::is_empty(staging.path))
+  std::vector<fs::path> files;
+  for (const auto &entry : fs::recursive_directory_iterator(staging.path))
+    if (!entry.is_directory()) files.push_back(entry.path());
+  if (files.empty())
     throw std::runtime_error("the program exported nothing; it should call export_webgpu(kernel, "
                              "webgpu_export_directory(), ...) when webgpu_export_directory() is not empty");
-  fs::create_directories(destination);
-  size_t files = 0;
-  for (const auto &entry : fs::recursive_directory_iterator(staging.path)) {
-    const auto target = destination / fs::relative(entry.path(), staging.path);
-    if (entry.is_directory()) {
-      fs::create_directories(target);
-    } else {
-      std::error_code copy_error;
-      fs::copy_file(entry.path(), target, fs::copy_options::overwrite_existing, copy_error);
-      if (copy_error)
-        throw std::runtime_error("cannot replace " + target.string() + ": " + copy_error.message() +
-                                 "; close programs that have it open, such as a web server serving " +
-                                 destination.string() + ", and export again");
-      ++files;
-    }
+  for (const auto &file : files) {
+    const auto target = destination / fs::relative(file, staging.path);
+    fs::create_directories(target.parent_path());
+    std::error_code copy_error;
+    fs::copy_file(file, target, fs::copy_options::overwrite_existing, copy_error);
+    if (copy_error)
+      throw std::runtime_error("cannot replace " + target.string() + ": " + copy_error.message() +
+                               "; close programs that have it open, such as a web server serving " +
+                               destination.string() + ", and export again");
   }
-  std::cerr << "intellect: exported " << files << " files to " << destination.string() << std::endl;
+  std::cerr << "intellect: exported " << files.size() << " files to " << destination.string() << std::endl;
   return 0;
 }
 
