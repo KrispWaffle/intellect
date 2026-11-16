@@ -22,6 +22,7 @@ import urllib.parse
 import urllib.request
 
 failures = 0
+skipped = []
 TRACE_TAG = '<script id="trace" type="application/json">'
 
 
@@ -737,6 +738,7 @@ def saved_instead(result, why, what):
         with open(path, encoding="utf-8") as file:
             check(embedded_trace(file.read()) is not None, f"{what}: the saved viewer has the trace")
         os.remove(path)
+        os.rmdir(os.path.dirname(path))
 
 
 def check_unreachable(cli, exe):
@@ -1040,8 +1042,8 @@ def check_https(cli, exe):
              "-days", "2", "-subj", "/CN=127.0.0.1", "-addext", "subjectAltName=IP:127.0.0.1"],
             capture_output=True, text=True)
         if missing or made.returncode != 0:
-            print("SKIP uploads over HTTPS:", f"no {' or '.join(missing)}" if missing else
-                  f"openssl made no certificate: {made.stderr.strip()[-200:]}")
+            skipped.append("uploads over HTTPS: " + (f"no {' or '.join(missing)}" if missing else
+                                                    f"openssl made no certificate: {made.stderr.strip()[-200:]}"))
             return
         with Relay(cli, key=KEY) as relay, Proxy(relay.port, certificate, key) as proxy:
             base = f"https://127.0.0.1:{proxy.port}"
@@ -1107,6 +1109,9 @@ def main():
     if failures:
         print(f"{failures} failure(s)")
         return 1
+    if skipped:
+        print("relay OK, but skipped " + "; ".join(skipped))
+        return 77
     print("relay OK")
     return 0
 
