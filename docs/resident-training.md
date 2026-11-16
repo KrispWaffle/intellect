@@ -150,9 +150,10 @@ forward computation does not imply a single CUDA kernel.
 
 CUDA compares non-state inputs byte-for-byte with their last uploaded snapshot,
 so in-place host edits are observed and unchanged captured arrays avoid another
-transfer. Changed inputs use separate regions of pinned staging storage and
-one wait for the whole upload batch. This requires a host snapshot of each
-external input and a host comparison on each call. Explicit `upload_state()`
+transfer. A changed input over 256 KiB (64 KiB on Windows) is copied from its
+own pinned snapshot, and a smaller one from the caller's memory. The whole
+upload batch ends in one wait. This requires a host snapshot of each external
+input and a host comparison on each call. Explicit `upload_state()`
 always refreshes all state targets together, including after a buffer swap.
 
 Floating-point operation and reduction order remain part of the selected
