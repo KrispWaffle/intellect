@@ -4,7 +4,7 @@
 #include "backends/cuda/jit.hpp"
 #include "support/schedule_cases.hpp"
 #include "support/strict_sums.hpp"
-#include "backends/cuda/driver_compat.hpp"
+#include "support/cuda_contexts.hpp"
 #include "backends/cuda/runtime_test.hpp"
 #include "compiler/kernel_internal.hpp"
 #include <algorithm>
@@ -108,44 +108,6 @@ static void matches(const std::vector<float> &got, const std::vector<float> &wan
                std::fabs(double(got[i]) - want[i]) <= reorder * scale),
           name + " element " + std::to_string(i));
 }
-static void driver(CUresult result, const char *api) {
-  if(result==CUDA_SUCCESS) return;
-  const char *name=nullptr; cuGetErrorName(result,&name);
-  throw std::runtime_error(std::string(api)+": "+(name?name:"CUDA error"));
-}
-static CUcontext current_context() {
-  CUcontext context=nullptr; driver(cuCtxGetCurrent(&context),"cuCtxGetCurrent");
-  return context;
-}
-struct CallerContexts {
-  CUcontext previous=nullptr, a=nullptr, b=nullptr;
-  CallerContexts() {
-    previous=current_context();
-    CUdevice device; driver(cuDeviceGet(&device,0),"cuDeviceGet");
-    try {
-      driver(cuda_detail::create_context(&a,0,device),"cuCtxCreate A");
-      driver(cuda_detail::create_context(&b,0,device),"cuCtxCreate B");
-    } catch(...) {
-      if(b) cuCtxDestroy(b);
-      if(a) cuCtxDestroy(a);
-      throw;
-    }
-  }
-  ~CallerContexts() noexcept { if(b) cuCtxDestroy(b); if(a) cuCtxDestroy(a); }
-  void preserved(const std::string &what) const {
-    check(current_context()==b,what+" current B");
-    CUcontext popped=nullptr; driver(cuCtxPopCurrent(&popped),"cuCtxPopCurrent B");
-    check(popped==b,what+" pops B");
-    check(current_context()==a,what+" preserves caller stack A below B");
-    driver(cuCtxPopCurrent(&popped),"cuCtxPopCurrent A");
-    check(popped==a,what+" pops A");
-    check(current_context()==previous,what+" preserves stack below A");
-    driver(cuCtxPushCurrent(a),"cuCtxPushCurrent A");
-    driver(cuCtxPushCurrent(b),"cuCtxPushCurrent B");
-  }
-  CallerContexts(const CallerContexts &)=delete;
-  CallerContexts &operator=(const CallerContexts &)=delete;
-};
 template<class F> static void fails_with(F f, const std::string &api) {
   try { f(); } catch(const std::exception &e) {
     check(std::string(e.what()).find(api)!=std::string::npos,"expected "+api+": "+e.what());
