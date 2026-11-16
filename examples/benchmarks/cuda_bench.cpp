@@ -1026,10 +1026,12 @@ int main(int argc, char **argv) {
     for (int i = 1; i < argc; ++i) {
       const std::string_view option = argv[i];
       if (option == "--help") {
+        std::string choices;
+        for (const auto &policy : policies) choices += policy + "|";
         std::cout << "usage: cuda_bench [--require] [--device N] [--warmups N] [--samples N]\n"
                      "                  [--seed N] [--mode both|allocate|reuse] [--suite representative|smoke]\n"
-                     "                  [--schedule baseline|default|tile16|scalar-reduction|all|reductions|LIST]\n"
-                     "                  [--case NAME] [--verify-corpus] [--output-dir NEW_DIR] [--cache-dir DIR]\n"
+                  << "                  [--schedule " << choices << "all|reductions|LIST]\n"
+                  << "                  [--case NAME] [--verify-corpus] [--output-dir NEW_DIR] [--cache-dir DIR]\n"
                      "                  [--aa-diagnostics [--batch-launches N] [--cpu-core N]]\n"
                      "       cuda_bench --list [--suite representative|smoke] [--case NAME]\n"
                      "       cuda_bench --self-test [--inject-failure checker|schedule]\n"

@@ -10,6 +10,7 @@ import json
 import math
 import os
 from pathlib import Path
+import re
 import statistics
 import shutil
 import subprocess
@@ -2309,7 +2310,10 @@ def main():
                ROOT / 'tests/support/numeric_cases.cpp', *_capture.library_sources()]
     assert all(exe.stat().st_mtime_ns > p.stat().st_mtime_ns for p in sources), 'stale benchmark binary'
     if args.cli_only:
-        assert invoke(exe, '--help').returncode == 0
+        result = invoke(exe, '--help')
+        assert result.returncode == 0
+        choices = re.search(r'\[--schedule ([^\]]+)\]', result.stdout)[1].split('|')
+        assert choices == [*POLICIES, 'all', 'reductions', 'LIST'], choices
         catalog = json.loads(invoke(exe, '--list').stdout)
         smoke_catalog = json.loads(invoke(exe, '--list', '--suite', 'smoke').stdout)
         assert catalog == smoke_catalog, 'smoke silently dropped or changed workloads'

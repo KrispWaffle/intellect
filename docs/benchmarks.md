@@ -248,8 +248,9 @@ The roughly 20-us setting is the adaptive driver's configurable
 `metric_floor_ms: 0.020` in [`benchmarks/adaptive-defaults.json`](../benchmarks/adaptive-defaults.json);
 zero disables it. It is an eligibility floor, not a latency cutoff that selects
 batching. A/A batch diagnostics select the two explicit workloads above, across
-five paths in reuse mode; `--batch-launches` configures the batch length. Both
-single-call and batched per-launch GPU/wall rows remain visible for all ten cases.
+every `cuda_bench` policy in reuse mode; `--batch-launches` configures the batch
+length. Both single-call and batched per-launch GPU/wall rows remain visible for
+each of those cases.
 
 PyTorch floors remain placeholders: torch was not installed
 (`ModuleNotFoundError`), so no PyTorch A/A data exists. The first-run
@@ -285,7 +286,7 @@ python benchmarks/aa/run.py --exe PATH/TO/cuda_bench.exe `
 ```
 
 `--reps` counts process pairs. `--timeout-s` also applies to the prewarm
-processes. Defaults are all five paths, both allocation modes, 15 samples and
+processes. Defaults are every `cuda_bench` policy, both allocation modes, 15 samples and
 3 warmups; `--case` selects one workload explicitly. `--smoke` retains the full
 catalog. The output directory must be new. The script records operational
 completion or failure, never a performance pass/fail decision. A worker error,
