@@ -698,15 +698,24 @@ int main(int argc, char **argv) try {
     if (command == "run" || !tracing || !*tracing || !std::strcmp(tracing, "0") ||
         (trace_path && *trace_path))
       return run_file();
-    const auto directory = viz::private_temp_directory("intellect-viz");
-    const auto trace = directory / "trace.json";
-    set_environment("VIZ_PATH", trace.string());
-    const auto status = run_file();
+    // serve_saved runs until Ctrl+C, so the directory goes before it.
+    struct TemporaryDirectory {
+      fs::path path = viz::private_temp_directory("intellect-viz");
+      ~TemporaryDirectory() {
+        std::error_code ignored;
+        fs::remove_all(path, ignored);
+      }
+    };
+    int status = 0;
     std::string json;
-    if (std::ifstream file{trace, std::ios::binary})
-      json.assign(std::istreambuf_iterator<char>(file), {});
-    std::error_code ignored;
-    fs::remove_all(directory, ignored);
+    {
+      const TemporaryDirectory directory;
+      const auto trace = directory.path / "trace.json";
+      set_environment("VIZ_PATH", trace.string());
+      status = run_file();
+      if (std::ifstream file{trace, std::ios::binary})
+        json.assign(std::istreambuf_iterator<char>(file), {});
+    }
     if (status || json.empty()) return status;
     viz::serve_saved(json);
     return 0;

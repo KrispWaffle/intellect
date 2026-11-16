@@ -57,11 +57,15 @@ def main():
                 shown = shown.relative_to(root.resolve())
             return f"{shown.as_posix()}:{lines[0]}"
 
+        viz_temp = root / "viz temp"
+        viz_temp.mkdir()
+        temporary = {"TMPDIR": str(viz_temp), "TMP": str(viz_temp), "TEMP": str(viz_temp)}
+
         def served(*tail):
             """Runs a --viz command until its viewer is up; returns its page and output."""
             process = subprocess.Popen(
                 [args.cli, "--config", args.config, "--cache-dir", cache, *map(str, tail), "--viz"],
-                cwd=root, env={**environment, "VIZ_PATH": "", "VIZ_PORT": "0", "VIZ_BROWSER": "0"},
+                cwd=root, env={**environment, **temporary, "VIZ_PATH": "", "VIZ_PORT": "0", "VIZ_BROWSER": "0"},
                 stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
             try:
                 announced = []
@@ -81,7 +85,7 @@ def main():
             finally:
                 process.kill()
                 stdout, _ = process.communicate()
-            return page, trace, stdout, process.pid
+            return page, trace, stdout
 
         def native_calls(result, count):
             assert result.stderr.splitlines().count("first call") + result.stderr.splitlines().count("second call") == count, result.stderr
@@ -188,11 +192,15 @@ def main():
         for measured, reported in zip(trace["profile"], traced):
             if measured["calls"]:
                 assert abs(measured["total"] / 1000 - float(reported["total_ms"])) < 1e-5, (measured, reported)
-        page, trace, stdout, pid = served("profile", program)
+        page, trace, stdout = served("profile", program)
         assert '"profile":[{' in page, page[-2000:]
         assert [str(r["id"]) for r in trace["profile"]] == [r["kernel_id"] for r in csv.DictReader(io.StringIO(stdout))], stdout
-        assert not (Path(tempfile.gettempdir()) / f"intellect-viz-{pid}.json").exists()
-        page, trace, stdout, _ = served("inspect", program)
+        assert not list(viz_temp.glob("intellect-viz-*")), "the viewer serves after removing its trace directory"
+        broken = root / "broken.cpp"
+        broken.write_text("int main() { return undefined_symbol; }\n")
+        source("profile", broken, "--viz", code=1, env={**temporary, "VIZ_PATH": ""})
+        assert not list(viz_temp.glob("intellect-viz-*")), "a failed --viz command removes its trace directory"
+        page, trace, stdout = served("inspect", program)
         assert "profile" not in trace and len(list(csv.DictReader(io.StringIO(stdout)))) == 4, stdout
         assert {s for kernel in trace["kernels"] for s in kernel["compiled_sources"]} == set(sites.values()), trace
         saved = root / "must remain.c"
