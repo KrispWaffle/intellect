@@ -19,13 +19,18 @@ def main(argv):
     if len(argv) < 3 or argv[1] != "--":
         sys.exit(__doc__)
     pattern, command = argv[0], argv[2:]
-    result = subprocess.run(command, stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
-    output = result.stdout.decode("utf-8", errors="replace").replace("\r\n", "\n")
-    sys.stdout.buffer.write(result.stdout)
-    sys.stdout.flush()
-    if result.returncode:
-        print(f"expect_output: command exited {result.returncode}", file=sys.stderr)
-        return result.returncode
+    # Forward output as it arrives, so a test CTest kills on timeout keeps it.
+    process = subprocess.Popen(command, stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
+    chunks = []
+    while chunk := process.stdout.read1():
+        sys.stdout.buffer.write(chunk)
+        sys.stdout.buffer.flush()
+        chunks.append(chunk)
+    returncode = process.wait()
+    output = b"".join(chunks).decode("utf-8", errors="replace").replace("\r\n", "\n")
+    if returncode:
+        print(f"expect_output: command exited {returncode}", file=sys.stderr)
+        return returncode
     if not re.search(pattern, output, re.DOTALL):
         print(f"expect_output: output does not match {pattern!r}", file=sys.stderr)
         return 1

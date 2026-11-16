@@ -25,9 +25,9 @@ static std::string read(const fs::path &path) {
   return text.str();
 }
 
-static const json::Value &member(const json::Value &value, const std::string &key) {
+static const json::Value &member(const json::Value &value, std::string_view key) {
   const auto *found = value.find(key);
-  check(found != nullptr, "has " + key);
+  check(found != nullptr, "has " + std::string(key));
   return *found;
 }
 

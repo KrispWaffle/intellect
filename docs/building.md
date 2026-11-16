@@ -109,7 +109,7 @@ Developer Command Prompt. CUDA libraries keep their recorded toolkit paths.
   the CLI and are never built.
 - `-DINTELLECT_BUILD_CLI=OFF` skips the `intellect` executable and the libraries
   it links into C++ files, which also skips the tests. It defaults to on in this
-  repository and off under `add_subdirectory()`.
+  repository and off under `add_subdirectory()`, which never registers the tests.
 - `-DINTELLECT_ENABLE_SANITIZERS=ON` builds with AddressSanitizer and
   UndefinedBehaviorSanitizer (GCC or Clang on Linux or macOS only). See
   [Sanitizers](testing.md#sanitizers) for what it covers.
@@ -120,30 +120,16 @@ cmake --build --preset debug --parallel
 ctest --preset debug -R '^llvm$' --output-on-failure
 ```
 
+The LLVM requirement persists in the CMake cache. To turn it off, reconfigure
+with `-DINTELLECT_REQUIRE_LLVM=OFF`.
+
 [Tests](testing.md) describes the suite's layout, labels and coverage, how to
 run part of it, and how to add a test.
 
-## Build wrapper
-
-These commands call CMake and CTest:
-
-```sh
-python tools/build.py build
-python tools/build.py test --require-llvm
-python tools/build.py clean
-```
-
-These default to `build/cmake`, use Debug, and accept `--build-dir`, `--config`,
-`--generator`, `--jobs`, `--cxx`, `--cc`, and `--clang`. `make build`, `make test`
-and `make clean` call the same wrapper. Compiler choices and the LLVM requirement
-persist in the CMake cache. To turn the requirement off, reconfigure with
-`-DINTELLECT_REQUIRE_LLVM=OFF`.
-
-The Python `clean` command removes only directories created or adopted by the
-wrapper, marked for cleanup and inside the project. Direct CMake builds do not
-grant the wrapper permission to delete a directory. CMake's standard
 `cmake --build build/debug --config Debug --target clean` removes build outputs
-while keeping the configuration. In-source builds are rejected.
+while keeping the configuration; delete the build directory to start over.
+CMake rejects in-source builds and build directories inside the directories
+listed in `cmake/protected-directories.txt`.
 
 ## Optional CUDA
 
@@ -190,8 +176,9 @@ The script reports total, blank, comment, and code lines by language or file.
 A code line has at least one character outside comments, so `int x; // note`
 is code and a line holding only a comment is not. String literals, including
 C++ raw strings and Python docstrings, count as code. It counts C, C++, headers,
-Python, CMake, and Makefiles in tracked and unignored files. Tests and examples are included
-unless you select specific paths. Paths are relative to the repository root.
+Python, and CMake in tracked and unignored files. Tests and examples are included
+unless you select specific paths, and a path that matches no source file is an error.
+Paths are relative to the repository root.
 Ignored build outputs, symlinks, and non-source files are skipped.
 
 [Documentation home](index.md)

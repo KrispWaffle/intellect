@@ -1793,12 +1793,14 @@ void RunSummary::add(const std::string &chunk) try {
     branch = text(*run, "branch");
     finished = text(*run, "ended") == "finished";
     std::string gpus, cpu;
-    if (const json::Value *devices = run->find("devices"); devices)
-      for (const json::Member &member : devices->members)
+    if (const json::Value *devices = run->find("devices"); devices) {
+      for (const json::Member &member : devices->members) {
         if (member.name == "CPU")
           cpu = member.value.text;
         else
           gpus += (gpus.empty() ? "" : ", ") + member.value.text;
+      }
+    }
     device = gpus.empty() ? cpu : gpus;
   }
   if (const json::Value *kernels = root.find("kernels"); kernels)

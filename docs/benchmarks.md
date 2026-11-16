@@ -786,7 +786,9 @@ with `cmake --preset release -DINTELLECT_MATMUL_BENCH_SIZE=512`, then rebuild
 `example_matmul_bench_aot`. Use the matching `--size 512` for the JIT comparison.
 
 CMake's C compiler compiles the AOT kernel with `-O2 -fno-fast-math
--ffp-contract=off -fno-math-errno`, or `/O2 /fp:strict` for MSVC. The JIT uses
+-ffp-contract=off -fno-math-errno`, or `/O2 /fp:strict` for MSVC (`/fp:strict`
+alone in Debug, where `/O2` conflicts with `/RTC1`). The build fails if these
+options do not reach the kernel. The JIT uses
 its configured GCC-compatible compiler. Thus the default Visual Studio build compares MSVC
 AOT code with GCC JIT code, including compiler differences. To compare using
 the same compiler, configure a separate CMake build using GCC for C and G++

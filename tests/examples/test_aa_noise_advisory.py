@@ -83,7 +83,7 @@ class AaNoiseAdvisoryTests(unittest.TestCase):
         cls.document = AaNoiseAdvisory.generate(SOURCE)
 
     def temporary_directory(self):
-        directory = tempfile.TemporaryDirectory(prefix="aa-advisory-test-", dir=ROOT)
+        directory = tempfile.TemporaryDirectory(prefix="aa-advisory-test-")
         self.addCleanup(directory.cleanup)
         return Path(directory.name)
 

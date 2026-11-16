@@ -66,8 +66,8 @@ Test programs build into `build/<preset>/tests/<area>/`, with an extra
 `Debug/` or `Release/` directory for multi-configuration generators. Generated
 files go to per-configuration directories at the top of the build tree, such
 as `test-artifacts/Debug` and `jit-work/Debug`, never into the sources.
-`tools/build.py`, `tools/run_tests.py` and CMake reject build or artifact
-directories inside `src/`, `tools/`, `tests/` and the other source directories.
+CMake and `tools/run_tests.py` reject build or artifact directories inside
+the source directories listed in `cmake/protected-directories.txt`.
 
 Test programs that run kernels through the JIT use its
 [module cache](api.md#module-cache) in your user cache directory, which every
@@ -459,9 +459,8 @@ that the helpers reject bad registrations and set the documented properties.
   so their native-JIT tests set `CUDA_VISIBLE_DEVICES=-1`. `example.cpu_schedule_bench`, `example.cpu_schedule_bench.corpus` and the CUDA benchmark tests run
   smoke captures through `tests/examples/test_cuda_bench.py`, which validates
   their artifacts.
-- `tools.build`, `tools.runner`, `tools.cuda_runner`: wrapper safety, CMake
-  command forwarding, test artifact ownership, compiler routing, CUDA
-  prerequisite routing, and failure/skip handling.
+- `tools.runner`, `tools.cuda_runner`: test artifact ownership, compiler
+  routing, CUDA prerequisite routing, and failure/skip handling.
   `tools.record_performance` checks that `scripts/record_performance.py`
   fingerprints the benchmark sources under `tests/support/` and reports a
   change to them during a capture. `tools.cli_harness` runs both CLI
@@ -488,7 +487,6 @@ compiler targets the same platform as the C++ compiler:
 The Python checks take a scratch directory and need no build:
 
 ```sh
-python tests/tools/test_build.py build/scratch/build
 python tests/tools/test_runner.py build/scratch/runner
 python tests/tools/test_cuda_runner.py build/scratch/cuda_runner
 python tests/tools/test_record_performance.py build/scratch/record_performance
@@ -652,7 +650,11 @@ The `ci-*` presets use Ninja, set `INTELLECT_REQUIRE_LLVM=ON` so the `llvm`
 groups cannot skip, and turn examples on. Each configuration runs the whole registered
 suite, including `deep.*`, the examples, the CUDA source checks and the viewer's
 Node.js tests (the job fails if Node.js is not found). CUDA hardware and NVRTC tests are not
-registered without `INTELLECT_ENABLE_CUDA`, and `asm-windows` skips on Linux.
+registered without `INTELLECT_ENABLE_CUDA`, and `asm-windows` skips on Linux;
+the [CUDA CI](#local-gpu-runner) workflow runs both. `clang-18-release` installs
+CPU PyTorch 2.15 and safetensors 0.8 in a virtual environment and configures
+with `INTELLECT_REQUIRE_TORCH=ON`, so the `nn.pytorch*` tests run there and
+cannot skip.
 Test presets print output on failure and fail when no tests match.
 
 The build compiles through ccache. Each job restores the newest
@@ -716,13 +718,15 @@ and CTest `LastTest*.log` files for each group under `ci-results/<group>/`,
 plus `CMakeCache.txt` and the configure log, even when tests fail.
 Failed jobs also upload `test-work-<configuration>-<shard>`: the generated kernels, drivers and
 traces from the per-configuration work directories, including the fuzz cases,
-without compiled programs.
+without compiled programs. Configuring writes the list of work directories to
+`test-work-dirs.txt` in the build directory, one for each `intellect_test_work_dir`
+call, and the job uploads those.
 
 The same commands run locally on Linux, with the compilers spelled out as in
 the workflow:
 
 ```sh
-cmake --preset ci-debug -DCMAKE_CXX_COMPILER=g++-13 \
+cmake --preset ci-debug -DCMAKE_CXX_COMPILER=g++-13 -DCMAKE_C_COMPILER=gcc-13 \
   -DINTELLECT_TEST_CC=gcc-13 -DINTELLECT_JIT_CC=gcc-13 \
   -DINTELLECT_CLANG=clang-18 -DINTELLECT_JIT_CLANG=clang-18
 cmake --build --preset ci-debug --parallel
@@ -752,8 +756,18 @@ also drop source checks that run without a GPU.
 `intellect-gpu`. CPU and sanitizer jobs continue to use GitHub-hosted Ubuntu.
 The GPU workflow builds once with MSVC in Release, then runs CUDA source and
 NVRTC compilation tests, followed by all tests labeled `hardware`, including
-the execution API, scheduling, residency and tuning tests. It uploads separate
-JUnit reports and logs as `cuda-results-windows`.
+the execution API, scheduling, residency and tuning tests, and finally every
+other test, labeled neither `cuda` nor `hardware`. The three selections
+together run every registered test, including `asm-windows`, which only a
+Windows C compiler can run. It uploads separate JUnit reports and logs as
+`cuda-results-windows`.
+
+The runner prerequisites do not include Dawn, so `webgpu.hardware`,
+`webgpu.smollm_cache`, `webgpu.dawn_release` and `webgpu.browser` skip there
+and on Ubuntu; no CI job runs them. Setting `INTELLECT_DAWN` in the runner
+environment, and configuring `INTELLECT_CHROMIUM` for the browser test, would
+let them run. Run them locally on a machine with Dawn and a GPU, as
+[WebGPU](webgpu.md) describes.
 
 The separate manual **Benchmarks** workflow uses the same runner and GPU queue.
 It captures CPU and CUDA timings, validates results and uploads measurements
@@ -761,10 +775,11 @@ with an optional comparison against an earlier run. See
 [Manual local workflow](benchmarks.md#manual-local-workflow).
 
 The `ci-cuda` preset enables CUDA and `INTELLECT_REQUIRE_CUDA_TESTS`, so missing
-hardware or runtime prerequisites fail instead of skipping. Examples are off.
+hardware or runtime prerequisites fail instead of skipping. Examples are on,
+so the CUDA example and benchmark tests run here.
 CTest runs at most two hardware tests at once on the GPU's two slots, and
 workflow concurrency allows one GPU run at a time across branches. The job has
-a 45-minute timeout.
+a 90-minute timeout.
 
 The runner application must be running for GitHub to dispatch work to it. If
 the PC is asleep or the runner is stopped, the workflow stays queued. Start
@@ -828,6 +843,7 @@ cmake --preset ci-cuda -G "$env:INTELLECT_GPU_GENERATOR" -A x64 `
 cmake --build --preset ci-cuda --parallel 2
 ctest --preset ci-cuda -L '^cuda$' -LE '^hardware$' --parallel 2
 ctest --preset ci-cuda -L '^hardware$' --parallel 2
+ctest --preset ci-cuda -LE '^(cuda|hardware)$' --parallel 2
 ```
 
 [Documentation home](index.md)

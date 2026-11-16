@@ -236,7 +236,8 @@ class ArtifactSafety(unittest.TestCase):
 
     def test_rejects_project_ancestors_and_protected_directories(self):
         for path in [self.root, self.scratch, self.root / "src", self.root / "tools" / "out",
-                     self.root / "tests" / "out",
+                     self.root / "tests" / "out", self.root / "examples" / "out",
+                     self.root / "scripts" / "out",
                      self.root / ".git" / "objects", self.root / "build" / ".." / "src"]:
             with self.subTest(path=path):
                 self.assertRaises(runner.Failure, runner.reset_artifacts, path, self.root)

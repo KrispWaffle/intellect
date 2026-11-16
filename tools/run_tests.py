@@ -30,7 +30,7 @@ MARKER = ".intellect-test-artifacts"
 READY = ".intellect-tests-ready"
 CHECKS = "driver-checks.txt"
 MARKER_TEXT = "created by tools/run_tests.py\n"
-PROTECTED = ("src", "tools", "tests", ".git", "cmake", "docs")
+PROTECTED = (ROOT / "cmake/protected-directories.txt").read_text().split()
 GROUPS = ("unit", "c", "asm-windows", "asm-sysv", "llvm", "cli")
 GENERATED = {"c": ".c", "asm-windows": ".s", "asm-sysv": ".s", "llvm": ".ll"}
 

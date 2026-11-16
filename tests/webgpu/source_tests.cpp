@@ -264,7 +264,8 @@ static void block_plans() {
     g.source = code.source;
     g.launches = code.launches;
     check_bindings(g, "explicit block");
-    check(g.launches.at(0).grid_x == (3 * 12 * 8 / lanes + 255) / 256, "an explicit block's workgroups");
+    check(g.launches.at(0).grid_x == static_cast<std::uint32_t>((3 * 12 * 8 / lanes + 255) / 256),
+          "an explicit block's workgroups");
   }
   const std::pair<const char *, StageSchedule> bad[] = {
       {"a reduction chunk", {ScheduleKind::Scalar, 64, {{T::Unroll, 0, 8}}}},

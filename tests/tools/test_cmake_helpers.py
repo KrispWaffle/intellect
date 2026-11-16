@@ -77,7 +77,7 @@ class Helpers(unittest.TestCase):
     def test_properties_working_directory_and_gpu(self):
         tests, build = self.inventory("""
 intellect_add_test(plain TIMEOUT 5 LABELS alpha unit COMMAND "${PY}" --flag "a b"
-    PROPERTIES FIXTURES_SETUP f)
+    PROPERTIES FIXTURES_SETUP f ENVIRONMENT "A=1")
 intellect_add_test(gpu GPU TIMEOUT 7 LABELS beta WORKING_DIRECTORY "${CMAKE_BINARY_DIR}/w" COMMAND "${PY}")
 intellect_add_test(alone GPU_EXCLUSIVE TIMEOUT 7 LABELS beta COMMAND "${PY}")
 """)
@@ -85,6 +85,7 @@ intellect_add_test(alone GPU_EXCLUSIVE TIMEOUT 7 LABELS beta COMMAND "${PY}")
         self.assertEqual(command[1:], ["--flag", "a b"])
         self.assertEqual((props["TIMEOUT"], props["LABELS"]), (5, ["alpha", "unit"]))
         self.assertEqual(props["FIXTURES_SETUP"], ["f"])
+        self.assertEqual(props["ENVIRONMENT"], ["A=1", "PYTHONDONTWRITEBYTECODE=1"])
         self.assertEqual(Path(props["WORKING_DIRECTORY"]), build.resolve())
         self.assertNotIn("RESOURCE_GROUPS", props)
         _, props = tests["gpu"]
@@ -127,6 +128,17 @@ intellect_add_cuda_test(hw prog TIMEOUT 9 LABELS alpha EXPECT_OUTPUT "marker")
         self.assertEqual(Path(command[1]).name, "expect_output.py")
         self.assertEqual(command[2:4], ["marker", "--"])
         self.assertEqual(Path(command[5]).name, "run_cuda_test.py")
+
+    def test_expect_output_keeps_output_on_timeout(self):
+        _, build = self.inventory("""
+file(WRITE "${CMAKE_BINARY_DIR}/hang.py" "import time\\nprint('started', flush=True)\\ntime.sleep(60)\\n")
+intellect_add_test(hang TIMEOUT 2 LABELS alpha EXPECT_OUTPUT "never"
+    COMMAND "${PY}" "${CMAKE_BINARY_DIR}/hang.py")
+""")
+        run = subprocess.run([CTEST, "--test-dir", build, "-C", "Release", "--output-on-failure"],
+                             capture_output=True, text=True)
+        self.assertIn("Timeout", run.stdout)
+        self.assertIn("started", run.stdout)
 
     def test_cuda_tests_skip_take_gpu_slots_and_require(self):
         body = """
