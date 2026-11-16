@@ -2,11 +2,14 @@
 #include "backends/webgpu/render.hpp"
 #include "support/check.hpp"
 #include "support/numeric_cases.hpp"
+#include <algorithm>
 #include <cctype>
 #include <iostream>
 #include <limits>
+#include <optional>
 #include <sstream>
 #include <string>
+#include <tuple>
 
 static size_t count(const std::string &text, const std::string &needle) {
   size_t n = 0;
@@ -182,19 +185,42 @@ static void binding_limit() {
   for (int i = 1; i < 9; ++i) product = product * parts[i];
   auto epilogue = matmul(filled({4, 4}), parts[0]);
   for (int i = 1; i < 9; ++i) epilogue = epilogue + parts[i];
-  const std::pair<const char *, TensorPtr> cases[] = {
-      {"concat of 12", concat(parts)},
-      {"12 products with a shared factor", shared},
-      {"a reduction of a product of 9", sum(product, {1})},
-      {"a matmul epilogue reading 9", epilogue},
+  auto reduction_epilogue = sum(product, {1}, true);
+  for (int i = 0; i < 9; ++i) reduction_epilogue = reduction_epilogue + filled({4, 1});
+  auto reduced = parts[0];
+  for (int i = 1; i < 7; ++i) reduced = reduced * parts[i];
+  auto prologue = sum(reduced, {1}, true);
+  for (int i = 0; i < 9; ++i) prologue = prologue + filled({4, 1});
+  auto twice = matmul(filled({4, 4}), parts[0]), side = twice;
+  for (int i = 1; i < 7; ++i) side = side + parts[i];
+  twice = (twice + parts[7]) * side;
+  for (int i = 8; i < 11; ++i) twice = twice + parts[i];
+  auto sum5 = parts[1];
+  for (int i = 2; i < 6; ++i) sum5 = sum5 + parts[i];
+  auto reread_side = matmul(filled({4, 4}), parts[0]) + sum5 + parts[6] + sum5;
+  const std::tuple<const char *, TensorPtr, std::optional<Op>> cases[] = {
+      {"concat of 12", concat(parts), std::nullopt},
+      {"12 products with a shared factor", shared, std::nullopt},
+      {"a reduction of a product of 9", sum(product, {1}), std::nullopt},
+      {"a matmul epilogue reading 9", epilogue, Op::MATMUL},
+      {"a reduction epilogue reading 9", reduction_epilogue, Op::REDUCE},
+      {"a stored prologue under a wide epilogue", prologue, Op::REDUCE},
+      {"a matmul read twice in its epilogue", twice, std::nullopt},
+      {"a side value read again past the split", reread_side, std::nullopt},
   };
-  for (const auto &[name, out] : cases)
+  for (const auto &[name, out, fused] : cases)
     for (auto mode : {ScheduleMode::Baseline, ScheduleMode::Default}) {
       GenerateOptions options{genType::WGSL};
       options.schedule = mode;
       const auto g = generate(out, options);
       check_bindings(g, name);
       check(g.launches.size() > 1, std::string(name) + " splits into stages that fit");
+      if (mode == ScheduleMode::Default && fused)
+        check(std::any_of(g.plan.stages.begin(), g.plan.stages.end(),
+                          [&](const StagePlan &stage) {
+                            return stage.compute && stage.compute != stage.value && stage.compute->op == *fused;
+                          }),
+              std::string(name) + " keeps part of its epilogue fused");
     }
   check(generate(concat(parts), {genType::C}).plan.stages.size() == 1, "C keeps concat in one stage");
 }

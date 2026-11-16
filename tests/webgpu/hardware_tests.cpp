@@ -302,11 +302,24 @@ static void split_stages_match_cpu() {
   for (int i = 1; i < 9; ++i) product = product * parts[i] * tensor(0.01f);
   auto epilogue = matmul(input({4, 4}), parts[0]);
   for (int i = 1; i < 9; ++i) epilogue = epilogue + parts[i];
+  auto reduction_epilogue = sum(product, {1}, true);
+  for (int i = 0; i < 9; ++i) reduction_epilogue = reduction_epilogue + input({4, 1});
+  auto reduced = parts[0] * tensor(0.01f);
+  for (int i = 1; i < 7; ++i) reduced = reduced * parts[i] * tensor(0.01f);
+  auto prologue = sum(reduced, {1}, true);
+  for (int i = 0; i < 9; ++i) prologue = prologue + input({4, 1});
+  auto twice = matmul(input({4, 4}), parts[0]), side = twice;
+  for (int i = 1; i < 7; ++i) side = side + parts[i];
+  twice = (twice + parts[7]) * side;
+  for (int i = 8; i < 11; ++i) twice = twice + parts[i];
   const std::pair<const char *, TensorPtr> cases[] = {
       {"concat of 12", concat(parts)},
       {"12 products with a shared factor", shared},
       {"a reduction of a product of 9", sum(product, {1})},
       {"a matmul epilogue reading 9", epilogue},
+      {"a reduction epilogue reading 9", reduction_epilogue},
+      {"a stored prologue under a wide epilogue", prologue},
+      {"a matmul read twice in its epilogue", twice},
   };
   for (const auto &[name, out] : cases) {
     const auto want = Kernel::compile(out, Device::cpu()).run();

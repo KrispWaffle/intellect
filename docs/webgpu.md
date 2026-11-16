@@ -458,8 +458,12 @@ reason, and still runs it to check that every output is written.
 - A stage binds at most 8 storage buffers, the number WebGPU guarantees, so
   an exported kernel runs on every adapter. A stage that would read more than
   7 stores part of its value as a stage of its own, the part that reads the
-  most buffers that still fit, and gives up a fused epilogue first: a
-  `concat` of 12 tensors runs as two stages.
+  most buffers that still fit: a `concat` of 12 tensors runs as two stages.
+  When that part lies inside a fused epilogue and a
+  [matmul epilogue](performance.md#matmul-epilogues) or
+  [reduction epilogue](performance.md#reduction-epilogues) may end at it, the
+  epilogue ends there and the rest of the chain becomes the next stage.
+  Otherwise the matmul or reduction gets a stage of its own.
 - Each buffer may hold at most the adapter's `maxStorageBufferBindingSize`
   bytes. Compiling checks it, and the adapter's
   `maxStorageBuffersPerShaderStage` for a plan edited past 8 buffers.
