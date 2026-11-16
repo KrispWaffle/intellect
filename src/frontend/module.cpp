@@ -174,15 +174,9 @@ TensorPtr Embedding::forward(const TensorPtr &ids) const {
   return gather(weight, ids, 0);
 }
 
-namespace {
-TensorPtr filled(const std::vector<int> &shape, float value) {
-  return tensor(shape, std::vector<float>(checked_numel(shape), value));
-}
-}
-
 LayerNorm::LayerNorm(std::vector<int> normalized_shape, float eps, bool elementwise_affine, bool bias)
     : normalized_shape(std::move(normalized_shape)), eps(eps),
-      weight(elementwise_affine ? filled(this->normalized_shape, 1.0f) : nullptr),
+      weight(elementwise_affine ? ones(this->normalized_shape) : nullptr),
       bias(elementwise_affine && bias ? zeros(this->normalized_shape) : nullptr) {
   if (weight)
     register_parameter("weight", weight);
@@ -199,7 +193,7 @@ TensorPtr LayerNorm::forward(const TensorPtr &x) const {
 
 RMSNorm::RMSNorm(std::vector<int> normalized_shape, std::optional<float> eps, bool elementwise_affine)
     : normalized_shape(std::move(normalized_shape)), eps(eps),
-      weight(elementwise_affine ? filled(this->normalized_shape, 1.0f) : nullptr) {
+      weight(elementwise_affine ? ones(this->normalized_shape) : nullptr) {
   if (weight)
     register_parameter("weight", weight);
 }

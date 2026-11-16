@@ -285,7 +285,6 @@ TrainingRecipe prepare_recipe(Optimizer &, const TensorPtr &loss,
                               bool materialize_gradients);
 void recipe_compiled(const TrainingRecipe &) noexcept;
 CompiledFunction step_function(const TrainingRecipe &, const CompileOptions &, bool resident);
-void check_storage(const Tensor &array, const std::vector<int> &shape);
 bool overlaps(std::span<const float> a, std::span<const float> b);
 }
 

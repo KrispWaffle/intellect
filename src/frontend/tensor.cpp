@@ -380,6 +380,7 @@ void Tensor::render(genType type) {
 }
 
 Tensor::~Tensor() {
+  gradient = nullptr;
   std::vector<std::shared_ptr<Tensor>> pending = std::move(src);
   while (!pending.empty()) {
     std::shared_ptr<Tensor> t = std::move(pending.back());

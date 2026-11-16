@@ -249,6 +249,10 @@ void file_rejections() {
   check(rejected(raw_file("many_values.safetensors", metadata_of_zeros((size_t(1) << 20) - 2), {}),
                  "a header past 2^20 JSON values").find("more than 1048576 values") != std::string::npos,
         "the error names the value limit");
+  for (const std::string name : {"a\\ud800b", "a\xff" "b"})
+    check(rejected(raw_file("bad_name.safetensors", "{\"" + name + "\":" + info("F32", "[1]", 0, 4) + "}", {1}),
+                   "a name that is not valid UTF-8").find("not valid UTF-8") != std::string::npos,
+          "the error says the name is not valid UTF-8");
   rejected(raw_file("not_json.safetensors", "{\"a\":", {}), "a malformed header");
   rejected(raw_file("array.safetensors", "[]", {}), "a header that is not an object");
   rejected(raw_file("fraction.safetensors", "{\"a\":" + info("F32", "[1.5]", 0, 4) + "}", {1}),
@@ -1495,6 +1499,33 @@ void generator_and_batches_dicts() {
   }
 }
 
+void reads_keep_versions() {
+  nn::Linear layer(3, 2);
+  nn::SGD sgd(layer.parameters(), 0.1f, 0.9f);
+  const auto data = nn::rand({8, 3});
+  nn::Batches batches({data}, {zeros({4, 3})}, false);
+  const auto source = tensor({1, 1}, {1.0f});
+  nn::Linear target(1, 1, false);
+  const auto versions = [](const std::vector<TensorPtr> &arrays) {
+    std::vector<std::uint64_t> out;
+    for (const auto &array : arrays) out.push_back(array->version);
+    return out;
+  };
+  const std::vector<TensorPtr> read{layer.weight, sgd.momentum_buffer()[0], data, source};
+  const auto before = versions(read);
+  nn::save(layer.state_dict(), files / "versions.safetensors");
+  const auto saved = sgd.state_dict();
+  batches.next();
+  batches.next();
+  target.load_state_dict({{"weight", source}});
+  check(versions(read) == before, "save, state_dict, Batches::next and load_state_dict leave read arrays' versions");
+  std::vector<TensorPtr> entries;
+  for (const auto &[key, value] : saved) entries.push_back(value);
+  const auto loaded = versions(entries);
+  sgd.load_state_dict(saved);
+  check(versions(entries) == loaded, "an optimizer load leaves the dict's versions");
+}
+
 nn::StateDict edited(const nn::StateDict &dict, const std::function<void(nn::StateDict &)> &change) {
   auto copy = snapshot(dict);
   change(copy);
@@ -2149,6 +2180,7 @@ int main(int argc, char **argv) {
     resume_resident_exactly();
     resume_dropout_and_shuffles_exactly();
     generator_and_batches_dicts();
+    reads_keep_versions();
     resident_session_rejects_optimizer_loads();
     fs::remove_all(root);
     std::cout << "Modules and state dicts: " << checks << " checks passed\n";

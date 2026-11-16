@@ -1101,8 +1101,9 @@ of the file, a header length past the end of the file or past 100,000,000
 bytes, safetensors' own limit, and a header of more than 2^20 JSON values
 (array items, member values and the header itself), so a hostile header cannot
 expand to gigabytes in memory. It ignores
-`__metadata__`, which `save` never writes. `save` rejects a name that is not
-valid UTF-8, which the format requires, and names it with its bytes escaped.
+`__metadata__`, which `save` never writes. Both functions reject a name that is
+not valid UTF-8, which the format requires, and name it with its bytes escaped;
+for `load` that includes a name whose `\u` escapes decode to a lone surrogate.
 These are `std::invalid_argument`; a file that cannot be opened, read or
 written throws `std::runtime_error`.
 
