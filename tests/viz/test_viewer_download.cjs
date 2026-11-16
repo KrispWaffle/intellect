@@ -165,12 +165,12 @@ async function download(expected) {
 
   const run = [
     { version: 1, now: 10, dropped_events: 0, kernels: [{ id: 1, name: 'a' }, { id: 2, name: 'b' }], events: [{ ts: 0 }],
-      metrics: { loss: { stride: 1, steps: 2, from: 0, points: [[1, 0.9], [2, 0.5]] } },
+      metrics: { loss: { kind: 'loss', stride: 1, steps: 2, from: 0, points: [[1, 0.9], [2, 0.5]] } },
       bin_us: 1000, event_count: 1, rollups: [
         { cat: 'run', lane: 'CPU', kernel: 1, count: 3, total: 30, min: 5, max: 15, end: 2100, bins: [[0, 2, 20, 15], [2, 1, 10, 10]] }] },
     { version: 1, now: 20, dropped_events: 3, kernels: [{ id: 1, name: 'a', compiled_ids: [7] }, { id: 3, name: 'c' }],
       events: [{ ts: 12 }, { ts: 15 }], profile: [{ id: 7 }],
-      metrics: { loss: { stride: 1, steps: 3, from: 1, points: [[2, 0.7], [3, null]] }, accuracy: { stride: 1, steps: 1, from: 0, points: [[3, 0.5]] } },
+      metrics: { loss: { kind: 'loss', stride: 1, steps: 3, from: 1, points: [[2, 0.7], [3, null]] }, accuracy: { kind: 'value', stride: 1, steps: 1, from: 0, points: [[3, 0.5]] } },
       bin_us: 1000, event_count: 3, rollups: [
         { cat: 'run', lane: 'CPU', kernel: 1, count: 5, total: 52, min: 5, max: 15, end: 3300, bins: [[2, 2, 20, 10], [3, 1, 12, 12]] },
         { cat: 'scope', lane: 'host', label: 'step', count: 1, total: 9, min: 9, max: 9, end: 9, bins: [[0, 1, 9, 9]] }] },
@@ -179,7 +179,7 @@ async function download(expected) {
     version: 1, now: 20, dropped_events: 3, profile: [{ id: 7 }],
     kernels: [{ id: 1, name: 'a', compiled_ids: [7] }, { id: 2, name: 'b' }, { id: 3, name: 'c' }],
     events: [{ ts: 0 }, { ts: 12 }, { ts: 15 }],
-    metrics: { loss: { stride: 1, steps: 3, points: [[1, 0.9], [2, 0.7], [3, null]] }, accuracy: { stride: 1, steps: 1, points: [[3, 0.5]] } },
+    metrics: { loss: { kind: 'loss', stride: 1, steps: 3, points: [[1, 0.9], [2, 0.7], [3, null]] }, accuracy: { kind: 'value', stride: 1, steps: 1, points: [[3, 0.5]] } },
     bin_us: 1000, event_count: 3, rollups: [
       { cat: 'run', lane: 'CPU', kernel: 1, count: 5, total: 52, min: 5, max: 15, end: 3300, bins: [[0, 2, 20, 15], [2, 2, 20, 10], [3, 1, 12, 12]] },
       { cat: 'scope', lane: 'host', label: 'step', count: 1, total: 9, min: 9, max: 9, end: 9, bins: [[0, 1, 9, 9]] }],
@@ -196,10 +196,12 @@ async function download(expected) {
   mergeChunk(run, { bin_us: 2000, event_count: 6, rollups: [
     { cat: 'run', lane: 'CPU', kernel: 1, count: 6, total: 60, min: 5, max: 15, end: 5000, bins: [[0, 2, 20, 15], [1, 3, 32, 12], [2, 1, 8, 8]] }] });
   assert.deepEqual(JSON.parse(JSON.stringify(run.rollups.map(r => r.bins))), [[[0, 2, 20, 15], [1, 3, 32, 12], [2, 1, 8, 8]], []]);
-  mergeChunk(run, { metrics: { loss: { stride: 2, steps: 5, from: 0, points: [[1, 0.8, 0.7, 0.9, 0], [3, 0.4, 0.4, 0.4, 1], [5, 0.3, 0.3, 0.3, 0]] } } });
+  mergeChunk(run, { metrics: { loss: { kind: 'loss', stride: 2, steps: 5, from: 0, points: [[1, 0.8, 0.7, 0.9, 0], [3, 0.4, 0.4, 0.4, 1], [5, 0.3, 0.3, 0.3, 0]] } } });
   load(JSON.parse(JSON.stringify(run)));
   const wide = vm.runInContext('T', context).series.find(s => s.name === 'loss');
   assert.deepEqual([wide.stride, wide.steps, wide.min, wide.minAt, wide.max, wide.first, wide.last, wide.bad], [2, 5, 0.3, 4, 0.9, 0.8, 0.3, 1]);
+  assert.deepEqual(vm.runInContext('T', context).series.map(s => s.kind).join(), 'loss,rate,value',
+    'a run merged from chunks keeps each metric\'s kind, so a loss gets its rate');
   load({ version: 1, kernels: [], events: [], metrics: {
     loss: { kind: 'loss', stride: 2, steps: 8, from: 0, points: [[0, 1, 1, 1, 0], [1e6, 1, 1, 1, 0], [1.5e6, 1, 1, 1, 0], [3.5e6, 1, 1, 1, 0]] },
     accuracy: { kind: 'value', stride: 1, steps: 2, from: 0, points: [[1, 0.5], [2, 0.6]] },
