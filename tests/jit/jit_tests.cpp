@@ -517,6 +517,15 @@ void compile_cache(JitOptions opts, const fs::path &root, const fs::path &sleepe
   }
   check(records(cache).size() == stored_before, "a source that includes a file is not cached");
   fs::remove(coefficient_h);
+  for (const char *name : {"embedding_lookup", "included_bias", "imported", "incbins"}) {
+    GenerateOptions named;
+    named.kernel_name = name;
+    auto lookup = generate(tensor({3}, {1, 2, 3}) + tensor(2.0f), named);
+    lookup.cpu_stages.clear();
+    const auto before = records(cache).size();
+    equal(run_poisoned(JitKernel::compile(lookup, opts), name), {3, 4, 5});
+    check(records(cache).size() == before + 1, std::string(name) + " names no directive and is cached");
+  }
 
   auto off = keep; off.compile_cache_directory.clear();
   for (int build = 0; build < 2; ++build) {

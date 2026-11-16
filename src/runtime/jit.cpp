@@ -12,6 +12,7 @@
 #include <algorithm>
 #include <atomic>
 #include <bit>
+#include <cctype>
 #include <cerrno>
 #include <chrono>
 #include <cmath>
@@ -581,11 +582,29 @@ static constexpr std::string_view host_architecture =
     "unknown";
 #endif
 
+// The key cannot see a file these directives read. Only whole words count, so a
+// kernel named embedding_lookup is still cached.
+static bool reads_other_files(std::string_view text) {
+  auto word_char = [](char c) { return std::isalnum(static_cast<unsigned char>(c)) || c == '_'; };
+  for (size_t at = 0; at < text.size();) {
+    if (!word_char(text[at])) {
+      ++at;
+      continue;
+    }
+    const size_t end = std::find_if_not(text.begin() + at, text.end(), word_char) - text.begin();
+    const auto word = text.substr(at, end - at);
+    for (std::string_view directive : {"include", "include_next", "import", "embed", "incbin"})
+      if (word == directive)
+        return true;
+    at = end;
+  }
+  return false;
+}
+
 static std::optional<std::string> cache_key(const fs::path &compiler, const ModuleSources &sources) {
   for (const auto &[name, text] : sources)
-    for (const char *word : {"include", "incbin", "embed"})
-      if (text.find(word) != std::string::npos)
-        return std::nullopt;
+    if (reads_other_files(text))
+      return std::nullopt;
   std::error_code ec;
   const auto file = fs::canonical(compiler, ec);
   const auto size = ec ? 0 : fs::file_size(file, ec);

@@ -570,9 +570,10 @@ the build's work directory and loads that copy instead of starting the
 compiler. The work directory then holds the sources and the module but no
 `compiler.log`; `work_root`, `keep_artifacts` and cleanup on unload work as on
 a miss. Failed builds are not stored. Neither is a source that contains the word
-`include`, `incbin` or `embed`, because the key cannot see the files that
-`#include`, `#embed` or an assembler `.include` or `.incbin` reads; generated
-sources never contain them.
+`include`, `include_next`, `import`, `embed` or `incbin`, because the key cannot
+see the files that `#include`, `#include_next`, `#import`, `#embed` or an
+assembler `.include` or `.incbin` reads. A word inside a longer identifier,
+such as a kernel named `embedding_lookup`, does not count.
 
 Each record stores the module's SHA-256, and a record that does not match it,
 such as one truncated by a crash, is removed and rebuilt. Stores are published
