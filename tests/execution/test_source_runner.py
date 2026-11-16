@@ -306,6 +306,14 @@ int main(int argc, char **argv) {
                                          for key, value in manifest.items()))
             return config
 
+        def gcc_lto_programs_keep_main():
+            lto = root / "lto.toml"
+            lto.write_text("\n".join(f"{key} = {json.dumps(value + ['-flto'] if key == 'flags' else value)}"
+                                      for key, value in manifest.items()))
+            argued = root / "argued.cpp"
+            argued.write_text('#include <cstdio>\nint main(int argc, char **argv) { std::puts(argv[argc - 1]); }\n')
+            run("--config", lto, argued, "an argument", output="an argument")
+
         def concurrent_first_builds_each_run_their_own_program():
             racing_cache = root / "racing cache"
             racing = [args.cli, "--config", str(args.config), "--cache-dir", str(racing_cache)]
@@ -328,6 +336,8 @@ int main(int argc, char **argv) {
                     assert worker.returncode == value, (value, worker.returncode, stdout, stderr)
             shutil.rmtree(racing_cache)
 
+        if manifest["compiler_id"] == "GNU":
+            gcc_lto_programs_keep_main()
         concurrent_first_builds_each_run_their_own_program()
 
         glibc = (os.confstr("CS_GNU_LIBC_VERSION")

@@ -572,6 +572,8 @@ struct Toolchain {
       args.insert(args.end(), {"/c", "/Fo" + obj.string(), "/Fd" + (scratch / "source.pdb").string()});
     } else {
       args.insert(args.end(), {"-c", "-o", obj.string()});
+      // A slim GCC LTO object's ELF symbol table omits its functions, so object_defines_main misses main.
+      if (m.compiler_id == "GNU") args.push_back("-ffat-lto-objects");
     }
     if (json_dependencies()) {
       args.insert(args.end(), {"/sourceDependencies", deps.string()});
