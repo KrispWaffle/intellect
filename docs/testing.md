@@ -628,7 +628,11 @@ The `ci-*` presets use Ninja, set `INTELLECT_REQUIRE_LLVM=ON` so the `llvm`
 groups cannot skip, and turn examples on. Each configuration runs the whole registered
 suite, including `deep.*`, the examples, the CUDA source checks and the viewer's
 Node.js tests (the job fails if Node.js is not found). CUDA hardware and NVRTC tests are not
-registered without `INTELLECT_ENABLE_CUDA`, and `asm-windows` skips on Linux.
+registered without `INTELLECT_ENABLE_CUDA`, and `asm-windows` skips on Linux;
+the [CUDA CI](#local-gpu-runner) workflow runs both. `clang-18-release` installs
+CPU PyTorch 2.15 and safetensors 0.8 in a virtual environment and configures
+with `INTELLECT_REQUIRE_TORCH=ON`, so the `nn.pytorch*` tests run there and
+cannot skip.
 Test presets print output on failure and fail when no tests match.
 
 The build compiles through ccache. Each job restores the newest
@@ -730,8 +734,18 @@ also drop source checks that run without a GPU.
 `intellect-gpu`. CPU and sanitizer jobs continue to use GitHub-hosted Ubuntu.
 The GPU workflow builds once with MSVC in Release, then runs CUDA source and
 NVRTC compilation tests, followed by all tests labeled `hardware`, including
-the execution API, scheduling, residency and tuning tests. It uploads separate
-JUnit reports and logs as `cuda-results-windows`.
+the execution API, scheduling, residency and tuning tests, and finally every
+other test, labeled neither `cuda` nor `hardware`. The three selections
+together run every registered test, including `asm-windows`, which only a
+Windows C compiler can run. It uploads separate JUnit reports and logs as
+`cuda-results-windows`.
+
+The runner prerequisites do not include Dawn, so `webgpu.hardware`,
+`webgpu.smollm_cache`, `webgpu.dawn_release` and `webgpu.browser` skip there
+and on Ubuntu; no CI job runs them. Setting `INTELLECT_DAWN` in the runner
+environment, and configuring `INTELLECT_CHROMIUM` for the browser test, would
+let them run. Run them locally on a machine with Dawn and a GPU, as
+[WebGPU](webgpu.md) describes.
 
 The separate manual **Benchmarks** workflow uses the same runner and GPU queue.
 It captures CPU and CUDA timings, validates results and uploads measurements
@@ -739,10 +753,11 @@ with an optional comparison against an earlier run. See
 [Manual local workflow](benchmarks.md#manual-local-workflow).
 
 The `ci-cuda` preset enables CUDA and `INTELLECT_REQUIRE_CUDA_TESTS`, so missing
-hardware or runtime prerequisites fail instead of skipping. Examples are off.
+hardware or runtime prerequisites fail instead of skipping. Examples are on,
+so the CUDA example and benchmark tests run here.
 CTest runs at most two hardware tests at once on the GPU's two slots, and
 workflow concurrency allows one GPU run at a time across branches. The job has
-a 45-minute timeout.
+a 90-minute timeout.
 
 The runner application must be running for GitHub to dispatch work to it. If
 the PC is asleep or the runner is stopped, the workflow stays queued. Start
@@ -806,6 +821,7 @@ cmake --preset ci-cuda -G "$env:INTELLECT_GPU_GENERATOR" -A x64 `
 cmake --build --preset ci-cuda --parallel 2
 ctest --preset ci-cuda -L '^cuda$' -LE '^hardware$' --parallel 2
 ctest --preset ci-cuda -L '^hardware$' --parallel 2
+ctest --preset ci-cuda -LE '^(cuda|hardware)$' --parallel 2
 ```
 
 [Documentation home](index.md)

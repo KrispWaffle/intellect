@@ -17,7 +17,7 @@ jobs:
   cuda:
     name: Windows / MSVC / CUDA
     runs-on: [self-hosted, Windows, X64, intellect-gpu]
-    timeout-minutes: 45
+    timeout-minutes: 90
     defaults:
       run:
         shell: powershell
@@ -33,7 +33,7 @@ jobs:
         run: |
           $inventory = ctest --preset ci-cuda --show-only=json-v1 | ConvertFrom-Json
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          foreach ($required in @('cuda.compile', 'cuda.smoke', 'cuda.hardware', 'cuda.residency', 'cuda.tuning', 'execution.cuda')) {
+          foreach ($required in @('cuda.compile', 'cuda.smoke', 'cuda.hardware', 'cuda.residency', 'cuda.tuning', 'execution.cuda', 'example.cuda', 'example.cuda_bench')) {
             if ($required -notin $inventory.tests.name) { throw "Missing CUDA test: $required" }
           }
 
@@ -57,6 +57,16 @@ jobs:
             --output-junit "$env:GITHUB_WORKSPACE/build/ci-cuda/ctest-hardware.xml"
           $result = $LASTEXITCODE
           Copy-Item build/ci-cuda/Testing/Temporary/LastTest.log build/ci-cuda/ctest-hardware.log
+          exit $result
+
+      # The only Windows runner, so it also runs Windows-only checks such as asm-windows.
+      - name: Test CPU code generation, execution, scheduling and tooling
+        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
+        run: |
+          ctest --preset ci-cuda --parallel 2 -LE '^(cuda|hardware)$' `
+            --output-junit "$env:GITHUB_WORKSPACE/build/ci-cuda/ctest-cpu.xml"
+          $result = $LASTEXITCODE
+          Copy-Item build/ci-cuda/Testing/Temporary/LastTest.log build/ci-cuda/ctest-cpu.log
           exit $result
 
       - name: Upload CUDA results
