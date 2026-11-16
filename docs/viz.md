@@ -120,7 +120,8 @@ same code and link.
 - **Crashes:** a live run keeps what it had sent. If the program stops
   without ending the run, as after a crash or `std::quick_exit`, the relay
   marks it **stopped** 30 seconds later.
-- **Network trouble:** if the relay cannot be reached, the program keeps
+- **Network trouble:** if the relay cannot be reached, or answers that it
+  is busy (503, or 502 or 504 from a proxy in front of it), the program keeps
   recording, says so once, and sends what the relay lacks when it answers
   again.
 - **A relay restart:** the relay keeps a live run and its token on disk, so
@@ -136,8 +137,9 @@ same code and link.
 - **Cost:** one background thread sends only what was recorded since its last
   send: new kernels and listed events, and the summaries and metric buckets
   that changed. Recording waits while that is written, so a send that takes long
-  makes the next one wait longer, up to 30 seconds. A large trace is redrawn
-  less often in the browser.
+  makes the next one wait longer, up to 30 seconds; in between, the program
+  still tells the relay every 10 seconds that it is running. A large trace is
+  redrawn less often in the browser.
 - **Space on the relay:** the changed summaries a long run keeps sending would
   add up there, so every 300 sends (ten minutes or more) the program sends its
   whole trace as a checkpoint and the relay drops what it held of the run

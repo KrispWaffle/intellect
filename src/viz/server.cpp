@@ -2019,6 +2019,14 @@ std::string refusal(const std::string &url, const Answer &answer) {
          (answer.text.empty() ? "" : ": " + answer.text);
 }
 
+// A busy relay, or a proxy whose relay is restarting, refuses only this
+// send; the next one may go through.
+[[noreturn]] void throw_refusal(const std::string &url, const Answer &answer) {
+  if (answer.status == 502 || answer.status == 503 || answer.status == 504)
+    throw std::runtime_error(refusal(url, answer));
+  throw RelayRefused(refusal(url, answer));
+}
+
 }
 
 RelayRun relay_begin(const std::string &url, const std::string &chunk,
@@ -2028,7 +2036,7 @@ RelayRun relay_begin(const std::string &url, const std::string &chunk,
     headers += "X-Viz-Summary: " + summary + "\r\n";
   Answer answer = relay_post(url, "/traces", headers, chunk);
   if (answer.status != 201)
-    throw RelayRefused(refusal(url, answer));
+    throw_refusal(url, answer);
   RelayRun run;
   run.code = canonical_code(std::string_view(answer.text).substr(0, answer.text.find(' ')));
   if (live && answer.text.find(' ') != std::string::npos)
@@ -2052,7 +2060,7 @@ void relay_append(const std::string &url, RelayRun &run, const std::string &chun
     headers += "X-Viz-Summary: " + summary + "\r\n";
   Answer answer = relay_post(url, "/traces/" + run.code, headers, chunk);
   if (answer.status != 200)
-    throw RelayRefused(refusal(url, answer));
+    throw_refusal(url, answer);
   if (!chunk.empty())
     run.sent++;
 }

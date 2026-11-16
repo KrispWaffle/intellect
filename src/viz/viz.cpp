@@ -1931,30 +1931,35 @@ void send_pending(Live &live) {
 
 void stream(State &s, Live &live) {
   using namespace std::chrono;
-  auto pause = milliseconds(1000);
-  auto last_sent = steady_clock::now();
+  constexpr auto heartbeat = seconds(10);
+  auto due = steady_clock::now() + milliseconds(1000);
+  auto beat = due;
   for (;;) {
     {
       std::unique_lock lock(live.mutex);
-      if (live.wake.wait_for(lock, pause, [&live] { return live.stop; }))
+      if (live.wake.wait_until(lock, live.open ? std::min(due, beat) : due,
+                               [&live] { return live.stop; }))
         return;
     }
     const auto started = steady_clock::now();
+    const bool looked = started >= due;
     try {
-      const bool checkpoint = live.open && live.pending.empty() &&
-                              live.since_checkpoint >= s.checkpoint_every;
-      if (checkpoint)
-        s.forget_sent();
-      if (std::string chunk = trace_json(s, true); !chunk.empty()) {
-        live.summary.add(chunk);
-        live.pending.push_back({std::move(chunk), checkpoint});
+      if (looked) {
+        const bool checkpoint = live.open && live.pending.empty() &&
+                                live.since_checkpoint >= s.checkpoint_every;
+        if (checkpoint)
+          s.forget_sent();
+        if (std::string chunk = trace_json(s, true); !chunk.empty()) {
+          live.summary.add(chunk);
+          live.pending.push_back({std::move(chunk), checkpoint});
+        }
       }
-      if (!live.pending.empty()) {
+      if (looked && !live.pending.empty()) {
+        beat = started + heartbeat;
         send_pending(live);
-        last_sent = started;
-      } else if (live.open && started - last_sent > seconds(10)) {
+      } else if (live.open && started >= beat) {
+        beat = started + heartbeat;
         relay_append(live.base, live.run, {}, {}, false);
-        last_sent = started;
       }
       live.warned = false;
     } catch (const RelayRefused &e) {
@@ -1968,8 +1973,11 @@ void stream(State &s, Live &live) {
                   << std::endl;
       live.warned = true;
     }
-    pause = std::clamp(duration_cast<milliseconds>(10 * (steady_clock::now() - started)),
-                       milliseconds(2000), milliseconds(30000));
+    // A slow send puts off the next look for new records, but not the
+    // heartbeat that keeps the relay from marking the run stopped.
+    if (looked)
+      due = steady_clock::now() + std::clamp(duration_cast<milliseconds>(10 * (steady_clock::now() - started)),
+                                             milliseconds(2000), milliseconds(30000));
   }
 }
 
