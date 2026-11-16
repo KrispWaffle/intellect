@@ -1389,6 +1389,10 @@ void Linearizer::emit_stage(const StagePlan &plan, const IOpPtr &global,
             local++;
           }
         }
+    if (opened.empty()) {
+      opened.push_back(open_nest(1));
+      loops.push_back(vars[static_cast<size_t>(opened[0])].nest[0]);
+    }
     std::vector<IOpPtr> positions;
     for (int l = 0; l < nest.lanes(); l++) {
       long long offset = 0;

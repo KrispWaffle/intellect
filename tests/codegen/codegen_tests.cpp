@@ -3,6 +3,7 @@
 #include "intellect.hpp"
 #include "compiler/kernel.hpp"
 #include "compiler/linearize.hpp"
+#include "backends/cuda/render.hpp"
 #include "render/asm.hpp"
 #include "render/codegen.hpp"
 #include "render/cstyle.hpp"
@@ -1658,6 +1659,13 @@ static std::vector<float> interpret(const Linearizer &lin, size_t numel) {
     }
     case Op::STORE: {
       size_t b = static_cast<size_t>(iv(0)), x = static_cast<size_t>(iv(1));
+      bool masked = false;
+      for (size_t k = 3; k < u.src.size(); k++) {
+        const IOp &select = *u.src[k];
+        const int64_t d = v[slot.at(select.src[0].get())] - v[slot.at(select.src[1].get())];
+        masked = masked || d < 0 || d >= std::get<int>(select.arg);
+      }
+      if (masked) break;
       if (lin.buffer_specs.at(b).role == BufferRole::Input) throw std::runtime_error("interpret: input store");
       buffers.at(b).at(x) = in(2); written.at(b).at(x) = true; break;
     }
@@ -2026,6 +2034,48 @@ static void test_unroll_tail() {
   records = lin;
   records.stage_specs[0].iterations = 3;
   expect_throw([&] { validate_stages(records, "k"); }, "tail: a stage record without the tail's iteration");
+}
+
+static void test_padded_lanes() {
+  HostRandom rng(57);
+  auto host_x = host_random(rng, {2, 4, 3}), host_a = host_random(rng, {6, 3}), host_b = host_random(rng, {3, 4}),
+       host_y = host_random(rng, {3, 5});
+  const auto x = array(host_x.shape, host_x.values), a = array(host_a.shape, host_a.values),
+             b = array(host_b.shape, host_b.values), y = array(host_y.shape, host_y.values);
+  using T = TransformKind;
+  struct Case {
+    const char *name;
+    TensorPtr out;
+    HostTensor expected;
+    std::vector<Transform> transforms;
+  };
+  const Case cases[] = {
+      {"lanes that are the whole nest", sum(y, {1}), host_reduce(host_y, ReduceKind::Sum, {1}, false),
+       {{T::Pad, 0, 4}, {T::Unroll, 0, 4}}},
+      {"padded column lanes past every real column", sum(x, {2}), host_reduce(host_x, ReduceKind::Sum, {2}, false),
+       {{T::Split, 0, 4}, {T::Pad, 1, 32}, {T::Split, 1, 16}, {T::Unroll, 1, 2}, {T::Unroll, 0, 2}}},
+      {"padded column lanes 2 apart", sum(x, {2}), host_reduce(host_x, ReduceKind::Sum, {2}, false),
+       {{T::Split, 0, 4}, {T::Pad, 1, 32}, {T::Split, 1, 2}, {T::Unroll, 1, 2}, {T::Unroll, 0, 2}}},
+      {"a matmul's padded column lanes past every real column", matmul(a, b), host_matmul(host_a, host_b),
+       {{T::Split, 0, 4}, {T::Pad, 1, 32}, {T::Split, 1, 16}, {T::Unroll, 1, 2}, {T::Split, 0, 2}, {T::Unroll, 1, 2}}},
+  };
+  for (const auto &c : cases) {
+    const std::string tag = std::string("padded lanes: ") + c.name;
+    ComputationGraph cg;
+    auto root = cg.lower(c.out);
+    cg.optimize(root);
+    auto plan = plan_stages(root, genType::CUDA, ScheduleMode::Baseline);
+    plan.stages.at(0).schedule = {};
+    plan.stages[0].schedule.transforms = c.transforms;
+    validate_plan(plan, genType::CUDA);
+    Linearizer lin;
+    lin.linearize(plan, genType::CUDA);
+    validate_stages(lin, "k");
+    const auto got = interpret(lin, c.expected.values.size());
+    for (size_t i = 0; i < got.size(); i++)
+      check(host_matches(got[i], c.expected.values[i], 0.0f), tag + ": value " + std::to_string(i));
+    generate_cuda(plan, "k");
+  }
 }
 
 static void test_wgsl_output_blocks() {
@@ -2804,6 +2854,7 @@ int main(int argc, char **argv) {
       {"loop_nests", test_loop_nests},
       {"output_lanes", test_output_lanes},
       {"unroll_tail", test_unroll_tail},
+      {"padded_lanes", test_padded_lanes},
       {"wgsl_output_blocks", test_wgsl_output_blocks},
       {"group_placement", test_group_placement},
       {"cpu_scatter", test_cpu_scatter},
