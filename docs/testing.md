@@ -141,9 +141,9 @@ skips without Chromium or when Chromium finds only a software adapter,
 
 The PyTorch checks need a minimum torch version and exit 77 with a message on
 an older one. `nn.pytorch_state` and `nn.pytorch_optimizers` need torch 2.3,
-the first whose `torch.optim.SGD` takes `fused=False`. `nn.pytorch` needs torch
-2.14: before it, PyTorch gives `clamp` a gradient of 1 at a value equal to a
-bound, where intellect gives 0.
+the first whose `torch.optim.SGD` takes `fused=False`. Before torch 2.14,
+`nn.pytorch` skips its three `clamp` cases: PyTorch then gives `clamp` a
+gradient of 1 at a value equal to a bound, where intellect gives 0.
 
 ## Adding a test
 
@@ -313,15 +313,15 @@ that the helpers reject bad registrations and set the documented properties.
   op tolerances, from `tests/nn/pytorch_cases.cpp` and `test_pytorch_ops.py`.
   NaN must match NaN and infinities must match exactly.
   An op joins with one case in the C++ file and one reference in the script.
-  It skips with 77 when `INTELLECT_TORCH_PYTHON` cannot import `torch` 2.14 or
-  later.
+  It skips with 77 when `INTELLECT_TORCH_PYTHON` cannot import `torch`.
 - `nn.pytorch_modules`: each module in `test_pytorch_modules.py` against the
   float32 torch module of the same name. The script draws parameters and
   inputs; `intellect_module_tests --module-worker` loads them by strict
   `state_dict` and saves its initial parameters, output and gradients,
   including those of its float inputs. Initial values must equal torch's
-  constants or pass a two-sample Kolmogorov-Smirnov test against torch's random
-  init. A module joins with one entry in each file; the two lists must match,
+  constants or pass a two-sample Kolmogorov-Smirnov test against at least 4096
+  of torch's random draws. A tensor too small for that test to reject, such as
+  a bias of 4, must vary and stay within the range of torch's draws. A module joins with one entry in each file; the two lists must match,
   and a missing output file fails. The attention
   cases may also miss by twice float32 torch's own distance from float64
   torch, because their parameter gradients sum enough products that float32
@@ -413,7 +413,9 @@ that the helpers reject bad registrations and set the documented properties.
   [splits a sum](performance.md#cpu-split-sums) is checked bit for bit against
   a reference that adds in the same order, and the split kernels are counted.
 - `execution`, `execution.cli`: the `Kernel` API on CPU backends, and the CLI's
-  device options. `execution.function`: the function JIT's tracing, replay,
+  device options. `execution` hides every GPU, so in a CUDA build it also
+  checks that an explicit CUDA request fails instead of running on the CPU.
+  `execution.function`: the function JIT's tracing, replay,
   specialization and eviction, outputs and rejected calls on the CPU, and
   rejected CUDA function options, which need no GPU.
   `execution.cuda` runs the API on a GPU, including CUDA graph capture, replay,
@@ -453,7 +455,9 @@ that the helpers reject bad registrations and set the documented properties.
   `example.emit_program` also compiles and runs the C program it writes.
   `example.linear_regression`, `example.spiral` and `example.mnist` check that
   training converges; `example.mnist` uses its random-batch mode, which needs
-  no dataset. `example.emeans` checks that Lloyd's k-means lowers the mse of
+  no dataset. `example.mnist_idx` runs the dataset mode on generated IDX files
+  and checks that it fails when test accuracy falls below 90%.
+  `example.emeans` checks that Lloyd's k-means lowers the mse of
   its seeds and that e-means reaches Lloyd's 25-epoch mse within 5 epochs.
   Examples that are not about CUDA use the GPU when it is available,
   so their native-JIT tests set `CUDA_VISIBLE_DEVICES=-1`. `example.cpu_schedule_bench`, `example.cpu_schedule_bench.corpus` and the CUDA benchmark tests run

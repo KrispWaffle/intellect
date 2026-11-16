@@ -110,6 +110,16 @@ int main(int argc, char **argv) {
       const auto &buffer = buffers[static_cast<size_t>(member(member(inputs, name), "buffer").number)];
       check(member(buffer, "role").text == "input" && !buffer.find("weight"), std::string(name) + " is set per run");
     }
+    const auto &token_shape = member(member(inputs, "tokens"), "shape").items;
+    check(token_shape.size() == 1 && token_shape[0].number == 8, "an input's shape sizes the array run() takes");
+    auto bytes = [&](const json::Value &entry) {
+      return member(buffers[static_cast<size_t>(member(entry, "buffer").number)], "bytes").number;
+    };
+    check(bytes(member(inputs, "tokens")) == 32 && bytes(member(inputs, "scale")) == 4 &&
+              bytes(member(meta, "output")) == 32,
+          "a buffer's bytes are 4 per element, the size the loader allocates");
+    for (const char *limit : {"maxStorageBufferBindingSize", "maxBufferSize", "maxStorageBuffersPerShaderStage"})
+      check(member(member(meta, "limits"), limit).number > 0, std::string("the loader's requestDevice reads ") + limit);
     const auto &output = member(meta, "output");
     check(member(output, "shape").items.size() == 1 && member(output, "shape").items[0].number == 8, "output shape");
     check(member(buffers[static_cast<size_t>(member(output, "buffer").number)], "role").text == "output",

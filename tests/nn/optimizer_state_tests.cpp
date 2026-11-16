@@ -359,8 +359,8 @@ int main(int argc, char **argv) {
     }
     check(!root.empty() && !compiler.empty(), "required test arguments");
     root = fs::absolute(root);
+    fs::remove_all(root);
     fs::create_directories(root);
-    check(fs::is_empty(root), "test work root starts empty");
     options = CompileOptions{Device::cpu()};
     options.native.compiler = compiler;
     options.native.work_root = root;

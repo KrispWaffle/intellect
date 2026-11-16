@@ -110,9 +110,11 @@ conv2d_lanes_8
 conv2d_lanes_grad_input
 conv2d_lanes_grad_weight
 conv2d_padded_bias
+conv2d_padded_grad_infinite_upstream
 conv2d_pool_view
 conv2d_specials
 conv2d_stride_dilation
+conv2d_strided_grad_infinite_weight
 conv2d_strided_grad_input
 conv2d_strided_grad_weight
 cos_empty
@@ -233,6 +235,7 @@ matmul_vec_vec
 max_pool2d_default_stride
 max_pool2d_empty_batch
 max_pool2d_grad
+max_pool2d_grad_negative_infinity_windows
 max_pool2d_padded_ceil
 maximum_grad_lhs
 maximum_grad_rhs

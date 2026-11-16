@@ -110,8 +110,10 @@ auto result = kernel.run(); // 80, 143
 ```
 
 [examples/basics/cuda.cpp](https://github.com/KrispWaffle/intellect/blob/main/examples/basics/cuda.cpp)
-covers repeated runs, input rebinding, `run_into`, and chaining two kernels
-through device buffers. Run it with `intellect examples/basics/cuda.cpp`.
+chains two kernels through device buffers. Run it with
+`intellect examples/basics/cuda.cpp`.
+[examples/basics/execution.cpp](https://github.com/KrispWaffle/intellect/blob/main/examples/basics/execution.cpp)
+`--cuda` shows repeated runs, input rebinding and `run_into` on CUDA.
 
 **Availability.** `availability(device)` returns a reason when prerequisites are
 missing. A bad device index or program is an error, not a skip. The CLI exits

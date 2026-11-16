@@ -466,7 +466,7 @@ auto first = kernel.run();  // {80, 143}
 auto again = kernel.run();
 ```
 
-[examples/basics/jit.cpp](https://github.com/KrispWaffle/intellect/blob/main/examples/basics/jit.cpp)
+[examples/basics/execution.cpp](https://github.com/KrispWaffle/intellect/blob/main/examples/basics/execution.cpp)
 replaces inputs with spans or Tensors, runs a kernel again, and uses `run_into`.
 
 `bind_input(argument_index, span<const float>)` borrows without copying. Keep
@@ -1282,10 +1282,6 @@ intellect examples/training/mnist.cpp DIR
 - `simple.cpp` and `basic_jit.cpp` compile and run small kernels.
 - `basic.cpp` generates a C kernel and prints which tensor goes in each
   argument.
-- `jit.cpp` compiles matmul + broadcast bias + row reduction once and verifies
-  repeated execution and input rebinding. Run
-  `intellect examples/basics/jit.cpp build/jit-work /path/to/gcc`; the work root
-  and compiler apply on the CPU.
 - `execution.cpp`, `function_jit.cpp`, `cuda.cpp`, `cuda_tuning.cpp`, `viz.cpp`
   and `schedule.cpp` show [execution](#execution), traced functions, CUDA,
   tuning, the [viewer](viz.md) and schedules. `schedule.cpp` prints and runs
@@ -1294,8 +1290,8 @@ intellect examples/training/mnist.cpp DIR
 - `schedule_search.cpp` searches a C kernel's schedules on the CPU and checks
   that the selected plan keeps every output; see
   [schedule search](performance.md#schedule-search).
-- `user_kernel.cpp` and `program_kernel.cpp` are small kernels for the CLI's
-  `emit`, `bench`, `inspect` and `profile` commands.
+- `user_kernel.cpp` is a small kernel for the CLI's `emit`, `bench`, `inspect`
+  and `profile` commands, which also take `simple.cpp`.
 
 `examples/codegen/` prints generated code:
 
@@ -1327,7 +1323,8 @@ build/program    # -2 -2 10 4 10
   unless e-means reaches Lloyd's final mse within 5 epochs.
 - `mnist.cpp` trains a two-layer MLP, an `nn::Sequential` of two `nn::Linear`
   layers, with `nn::Adam`. Pass a directory holding the four uncompressed MNIST
-  IDX files for one epoch and the test accuracy (about 93%). Without it the
+  IDX files for one epoch and the test accuracy (about 93%); it fails below
+  90%. Without it the
   example trains 10 steps on one random batch, which is what CTest runs.
 - `transformer.cpp` trains a small character-level transformer; it needs no
   dataset.
@@ -1338,7 +1335,7 @@ see [Benchmarks](benchmarks.md). The workers are the only examples CMake
 builds, by default when intellect is the top-level project. Turn them off with
 `-DINTELLECT_BUILD_EXAMPLES=OFF`, which also skips the example tests. CTest runs
 the `basics/`, `codegen/` and `training/` examples through the CLI, apart from
-`basics/program_kernel.cpp` and `basics/user_kernel.cpp`, and it also
+`basics/user_kernel.cpp`, and it also
 compiles and runs the `emit_program` output. No test runs `examples/webgpu/`.
 
 ## Source printing shortcut

@@ -2256,6 +2256,34 @@ static void window_cases(std::vector<NumericCase> &cases) {
       [=](const Hosts &h) {
         return host_avg_pool2d_grad({{1, 2, 6, 7}, std::vector<float>(84)}, h[0], tall, wide, false);
       });
+
+  const HostAxis padded{2, 2, 1};
+  add("max_pool2d_grad_negative_infinity_windows",
+      {{{1, 1, 3, 3}, {-inf, -inf, -inf, -inf, -inf, -inf, 1.5f, -inf, -inf}}, {{1, 1, 2, 2}, {5, 7, 11, 13}}},
+      [=](const Tensors &t) { return gradients(sum(max_pool(padded, padded)(t) * t[1]), {t[0]})[0]; },
+      [=](const Hosts &h) { return host_max_pool2d_grad(h[0], h[1], padded, padded); });
+
+  const Conv strided{{2, 2, 1}, {3, 2, 0, 2}};
+  const std::vector<int> xs{1, 1, 5, 7};
+  HostTensor infinite = quarters({2, 1, 2, 3});
+  infinite.values[1] = inf;
+  infinite.values[8] = -inf;
+  const HostTensor x0{xs, std::vector<float>(host_count(xs))};
+  add("conv2d_strided_grad_infinite_weight", {infinite, quarters({1, 2, strided.h.out(5), strided.w.out(7)})},
+      [=](const Tensors &t) {
+        auto input = zeros(xs);
+        return gradients(sum(conv(strided, {input, t[0]}, nullptr) * t[1]), {input})[0];
+      },
+      [=](const Hosts &h) { return host_conv2d_grads(x0, h[0], h[1], strided.h, strided.w, 1).input; });
+  HostTensor upstream = quarters({1, 2, strided.h.out(5), strided.w.out(7)});
+  upstream.values[0] = inf;
+  const HostTensor w0{{2, 1, 2, 3}, std::vector<float>(12)};
+  add("conv2d_padded_grad_infinite_upstream", {quarters(xs), upstream},
+      [=](const Tensors &t) {
+        auto weight = zeros({2, 1, 2, 3});
+        return gradients(sum(conv(strided, {t[0], weight}, nullptr) * t[1]), {weight})[0];
+      },
+      [=](const Hosts &h) { return host_conv2d_grads(h[0], w0, h[1], strided.h, strided.w, 1).weight; });
 }
 
 static void uniform_cases(std::vector<NumericCase> &cases) {

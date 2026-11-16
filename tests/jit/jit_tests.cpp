@@ -625,11 +625,10 @@ int main(int argc, char **argv) {
       else throw std::runtime_error("unknown/incomplete argument: " + a);
     }
     check(!root.empty() && !cc.empty() && !sleeper.empty(), "required test arguments");
-    root=fs::absolute(root); fs::create_directories(root);
+    root=fs::absolute(root); fs::remove_all(root); fs::create_directories(root);
     JitOptions opts; opts.compiler=cc; opts.work_root=root / "native tests & shell ; $()";
     opts.compile_cache_directory.clear();
     fs::create_directories(opts.work_root);
-    check(entries(opts.work_root)==0, "work root initially clean");
     backend(genType::C, opts);
     backend(genType::ASM, opts);
     parallel_kernels(opts, root);
