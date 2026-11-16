@@ -5,6 +5,7 @@ import argparse
 import copy
 import csv
 import importlib.util
+import io
 import json
 import os
 from pathlib import Path
@@ -143,6 +144,17 @@ class AaRunnerTests(unittest.TestCase):
             self.assertEqual(args.batch_launches, 100)
             self.assertEqual(args.advisory_floors, aa.AaComparisons.source().OUTPUT)
             self.assertFalse(hasattr(args, "baseline_exe"))
+
+    def test_schedules_are_the_benchmark_policies(self):
+        with tempfile.TemporaryDirectory() as directory:
+            required = ["--exe", sys.executable, "--output-dir", str(Path(directory) / "output"),
+                        "--reps", "1", "--timeout-s", "10"]
+            self.assertEqual(aa.AaRunner.arguments(required).schedules,
+                             ["baseline", "default", "tile16", "scalar-reduction"])
+            for removed in ("scalar32-reduction", "staged32-reduction"):
+                with self.subTest(removed=removed), self.assertRaises(SystemExit), \
+                        patch("sys.stderr", new=io.StringIO()):
+                    aa.AaRunner.arguments([*required, "--schedules", removed])
 
     def test_prewarms_both_labels_then_strictly_alternates_pairs(self):
         with tempfile.TemporaryDirectory() as directory:

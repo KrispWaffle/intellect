@@ -174,9 +174,12 @@ statistical look when a time cap interrupts a checkpoint interval.
 
 The current [floor file](../benchmarks/calibration/2026-10-29-aa2-ef53906c-noise-floors.json)
 replaces the first-run CUDA advisory and the residency/CPU-schedule placeholders.
-It contains 840 normal CUDA metric rows, 20 batched per-launch CUDA metric rows,
+It contains 504 normal CUDA metric rows, 12 batched per-launch CUDA metric rows,
 90 CPU-schedule wall-time-per-call rows named `call_ms`, and 128 residency metric
-rows. GPU-event and wall floors remain separate. Every row has `status: advisory`,
+rows. Its CUDA floors cover the `baseline`, `default` and `tile16` paths. The
+supplied rows for the removed `scalar32-reduction` and `staged32-reduction`
+policies are left out, and `scalar-reduction` has no floor until an A/A run
+measures it. GPU-event and wall floors remain separate. Every row has `status: advisory`,
 `active: false`, and `gates_pass_fail: false`.
 
 [`examples/benchmarks/aa_noise_advisory.py`](../examples/benchmarks/aa_noise_advisory.py) generates the
@@ -215,7 +218,7 @@ Provenance in the file records:
   throttle-mask samples, all aligned to CPU-schedule processes. Alignment alone
   does not establish a cause.
 
-The ten tiny `elementwise-256/*/reuse` and `matmul-7x13x11/*/reuse` cases are
+The six tiny `elementwise-256/*/reuse` and `matmul-7x13x11/*/reuse` cases are
 measurable in this artifact and have no `unresolvable` exclusion. Their batched
 floors come only from the supplied `B:` rows. Their normal pinned single-call
 floors come only from the normal rows. Reports show and check both forms under
@@ -238,7 +241,7 @@ and `short-per-case.csv` in the run directory, they agree with `analysis-final.m
 
 The apparent discrepancy counted different statistics. The generated
 `over_5_percent` values under `summary_from_supplied_rows` count `ci_frac > 0.05`.
-All 1,078 committed floors match the full CSV values rounded to four decimals,
+All 1,078 supplied floors match the full CSV values rounded to four decimals,
 so no threshold correction is needed. Rounded floors give medians of 0.01655
 and 0.0183 for CUDA GPU-event and wall; the full CSV medians round to 0.0166
 and 0.0183. The bootstrap was not rerun. Missing wall/residency medians and other
@@ -248,16 +251,16 @@ The roughly 20-us setting is the adaptive driver's configurable
 `metric_floor_ms: 0.020` in [`benchmarks/adaptive-defaults.json`](../benchmarks/adaptive-defaults.json);
 zero disables it. It is an eligibility floor, not a latency cutoff that selects
 batching. A/A batch diagnostics select the two explicit workloads above, across
-five paths in reuse mode; `--batch-launches` configures the batch length. Both
-single-call and batched per-launch GPU/wall rows remain visible for all ten cases.
+every `cuda_bench` policy in reuse mode; `--batch-launches` configures the batch
+length. Both single-call and batched per-launch GPU/wall rows remain visible for
+each of those cases.
 
 PyTorch floors remain placeholders: torch was not installed
 (`ModuleNotFoundError`), so no PyTorch A/A data exists. The first-run
 [CSV](../benchmarks/calibration/2026-10-29-aa-cffc13cc54-cuda-provisional-noise-floor.csv)
-and [JSON](../benchmarks/calibration/2026-10-29-aa-cffc13cc54-cuda-provisional-noise-floor.json)
-are retained as historical evidence, explicitly superseded by this file.
-Their old tiny-case exclusions and possibly-too-loose thresholds are not current
-policy. `examples/benchmarks/cuda_noise_advisory.py --check` still reproduces that archive.
+is retained as historical evidence, explicitly superseded by this file.
+Its old tiny-case exclusions and possibly-too-loose thresholds are not current
+policy.
 
 ### A/A sampling diagnostics
 
@@ -285,7 +288,7 @@ python benchmarks/aa/run.py --exe PATH/TO/cuda_bench.exe `
 ```
 
 `--reps` counts process pairs. `--timeout-s` also applies to the prewarm
-processes. Defaults are all five paths, both allocation modes, 15 samples and
+processes. Defaults are every `cuda_bench` policy, both allocation modes, 15 samples and
 3 warmups; `--case` selects one workload explicitly. `--smoke` retains the full
 catalog. The output directory must be new. The script records operational
 completion or failure, never a performance pass/fail decision. A worker error,
@@ -846,8 +849,9 @@ build/ninja-gcc/examples/cpu_schedule_bench.exe --cc C:/msys64/ucrt64/bin/gcc.ex
 
 These are the development Windows compiler paths. Use your own paths elsewhere,
 add `Release/` for multi-configuration builds, and omit `.exe` off Windows.
-`--backend c|llvm|both` defaults to `both`; all three schedules run for each
-backend. There is no CPU `--schedule` flag. `--suite smoke` runs 7 smaller
+`--backend c|llvm|both` defaults to `both`. Each backend times `scalar` and each
+block schedule that blocks a stage; a schedule that blocks nothing renders the
+scalar source, so only its plan is recorded. There is no CPU `--schedule` flag. `--suite smoke` runs 7 smaller
 workloads; `--verify-corpus` adds untimed applicable shared cases. No CUDA toolkit
 or GPU is needed.
 
@@ -874,7 +878,7 @@ batch targeting 10 ms, capped at 4096 calls. Reported milliseconds are per publi
 and native call overhead. This is neither kernel-only time nor multi-worker
 throughput. Results are checked after every batch; special-value tests run
 untimed. Code generation, compilation, first-call and warm latency have separate
-columns. CPU `config.json` schema version 1, generated C/LLVM, summary/raw CSVs
+columns. CPU `config.json` schema version 2, generated C/LLVM, summary/raw CSVs
 and special/corpus checks preserve the actual plans and reasons.
 
 For capture provenance and the measured wide LLVM win alongside tiny/odd

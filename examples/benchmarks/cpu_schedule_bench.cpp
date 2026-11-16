@@ -151,7 +151,7 @@ int block_width(const StageSchedule &s) {
              : 0;
 }
 std::string stage_schedule_name(const StageSchedule &s) {
-  return block_width(s) ? "cpu_output_block" : schedule_text(s);
+  return block_width(s) ? "unroll_flat" : schedule_text(s);
 }
 const char *block_illegal(const StagePlan &s, int width) {
   const auto &m = s.compute;
@@ -620,7 +620,8 @@ int main(int argc, char **argv) {
                      "       cpu_schedule_bench --self-test [--inject-failure checker|schedule]\n"
                      "Compares scalar, block4 and block8 schedules through generate_c / generate_llvm and the\n"
                      "native JitKernel. block4/block8 force every legal stage (2D matmul, nonempty, positive K)\n"
-                     "to an output block of 4 or 8 lanes; other stages stay scalar with a reason.\n"
+                     "to an output block of 4 or 8 lanes; other stages stay scalar with a reason. A schedule\n"
+                     "that blocks no stage renders the scalar source, so only its plan is recorded, not timed.\n"
                      "--matmul replaces the measured workloads with [M,K] * [K,N], using all three schedules.\n"
                      "Dimensions must be positive. It cannot be combined with --case. --suite still selects\n"
                      "the untimed special-value checks. These forced policies ignore automatic thresholds.\n"
@@ -694,7 +695,7 @@ int main(int argc, char **argv) {
         corpus = file(o.directory / "corpus.csv");
         corpus << checks;
       }
-      config << "{\"schema_version\":1,\"benchmark\":\"cpu_schedule\",\"schedules\":[\"scalar\",\"block4\",\"block8\"],"
+      config << "{\"schema_version\":2,\"benchmark\":\"cpu_schedule\",\"schedules\":[\"scalar\",\"block4\",\"block8\"],"
                 "\"backends\":[" << backends << "],\"schedule_policies\":{"
                 "\"scalar\":\"generate() with ScheduleMode::Baseline; production scalar source\","
                 "\"block4\":\"same plan with every legal stage forced to an output block of 4 lanes (unroll_flat), rendered by "
@@ -703,8 +704,9 @@ int main(int argc, char **argv) {
                 "\"compilers\":{\"c\":" << json_string(o.cc.string()) << ",\"llvm\":" << json_string(o.clang.string())
              << "},\"compiler_note\":\"empty means JitKernel discovery (configured INTELLECT_JIT_CC/CLANG, then PATH)\","
                 "\"host_compiler\":" << json_string(host_compiler()) << ",\"affinity\":\"not pinned\","
-                "\"pairing\":\"per case and backend: compile each schedule, one checked first call each, then "
-                "warmups and samples rotate so sample i runs schedule (i+p)%S at position p\","
+                "\"pairing\":\"per case and backend: compile scalar and each schedule that blocks a stage, one "
+                "checked first call each, then warmups and samples rotate so sample i runs schedule (i+p)%S "
+                "at position p\","
                 "\"reference\":\"shared HostTensor reference (host_matmul/host_reduce)\","
                 "\"comparison\":\"exact bits except NaN equivalence; Min/Max also exact bits against scalar\","
                 "\"input_generator\":\"HostRandom LCG; float(int(next()%2001)-1000)/7\","
@@ -747,6 +749,8 @@ int main(int argc, char **argv) {
         }
         config << "}}";
       }
+      for (auto &backend : variants)
+        std::erase_if(backend, [](const Variant &v) { return v.schedule != "scalar" && !v.blocked; });
       for (size_t b = 0; b < o.backends.size(); ++b)
         measure(c, o.backends[b], variants[b], expected, reference_ms, o,
                 summary.is_open() ? summary : std::cout, raw.is_open() ? &raw : nullptr);

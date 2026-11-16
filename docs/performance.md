@@ -3353,8 +3353,9 @@ executable name; non-Windows builds omit `.exe`.
   `block4` and `block8`, output blocks of 4 and 8 lanes
   (`unroll_flat`); there is no CPU `--schedule` option. Block policies
   start from `Baseline` and force every 2D matmul stage that holds one block,
-  recording scalar fallback reasons for the others. Reductions run scalar in
-  all three.
+  recording scalar fallback reasons for the others. A block policy that blocks
+  no stage, such as every policy on a reduction, renders the scalar source, so
+  its plan is recorded but only `scalar` is timed.
 - The representative suite has 15 workloads covering wide, tall, odd, tiny and
   batched matmul, and suffix, prefix, middle and nonadjacent-axis reductions.
   `--suite smoke` selects 7 smaller workloads; `--case NAME` selects one.
@@ -3370,7 +3371,7 @@ executable name; non-Windows builds omit `.exe`.
   cover tails, ordered recurrences, separate rounding, subnormals, infinities,
   NaNs and signed zeros. Min/max additionally compare exact bits with scalar.
   `--verify-corpus` adds applicable shared cases with both optimize settings.
-- `config.json` uses CPU schema version 1 and records policies, plans and
+- `config.json` uses CPU schema version 2 and records policies, plans and
   compiler arguments. Generated `.c`/`.ll` sources, `summary.csv`, `samples.csv`
   and `special.csv` are retained, plus `corpus.csv` when requested. Reference,
   code generation, compilation and first-call costs are separate from steady
@@ -3603,15 +3604,18 @@ The benchmark writes `results/` inside the capture directory with
   `scalar-reduction` and `staged32-reduction`. A `Default` plan may hold tree
   sums and 32-thread blocks, and `comparison` records the tolerance of a
   variant that reorders a sum.
-- Version 6 is the current CUDA format. Its policies are `baseline`,
-  `default`, `tile16` and `scalar-reduction`; no stage has a `cuda_reduction`
-  schedule, and plans, summary and corpus rows have no `reduction_stages`
-  count. CPU results use their
-  separate schema version 1; the outer capture manifest also remains version 1.
+- Version 6 has the policies `baseline`, `default`, `tile16` and
+  `scalar-reduction`; no stage has a `cuda_reduction` schedule, and plans,
+  summary and corpus rows have no `reduction_stages` count.
+- Version 7 is the current CUDA format. It names a tree reduction `cuda_tree`
+  and a shared-memory matmul tile `shared_tile`, the library's names for those
+  layouts, instead of `cuda_tree_reduction` and `cuda_matmul`. CPU results use
+  their separate schema version 2, which names an output block `unroll_flat`
+  instead of `cpu_output_block` and times only the schedules that block a
+  stage. The outer capture manifest remains version 1.
 
-`validate()` in `tests/examples/test_cuda_bench.py` accepts CUDA versions 1, 2
-and 6. Versions 3 to 5 recorded reduction layouts and a policy that the
-benchmark does not have, so their captures are rejected.
+`validate()` in `tests/examples/test_cuda_bench.py` accepts only CUDA version 7,
+the format the benchmark writes.
 `validate_cpu()` checks CPU results. Schedule-aware records check policy
 legality from recorded shapes, stage/launch identity, counts and rotation order. The
 `example.cuda_bench` test retains its `--schedule all` smoke comparison of the

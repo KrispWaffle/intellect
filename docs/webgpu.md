@@ -118,7 +118,10 @@ last run (an optimizer's in-place update counts too), when `bind_input()` or
 span. Writing through a span that an earlier `values()` call returned is not
 seen: call `values()` again before writing a run's new values. Skipping
 unchanged weights matters: GPT-2's 500 MB of weights took about 130 ms to
-upload on every token.
+upload on every token. A training step that updates only the last layer of a
+784-256-256-10 MLP uploads 0.91 MB per step, where uploading every kernel input
+took 3.04 MB
+([measurement](https://github.com/KrispWaffle/intellect/blob/main/benchmarks/2026-11-15-webgpu-step-uploads/README.md)).
 
 ## Generate WGSL
 
