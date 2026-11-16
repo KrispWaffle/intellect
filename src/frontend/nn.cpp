@@ -290,7 +290,7 @@ void Batches::next() {
   }
   const int size = batch[0]->shape[0];
   for (size_t i = 0; i < data.size(); i++) {
-    const auto source = data[i]->values();
+    const auto source = std::as_const(*data[i]).values();
     const auto target = batch[i]->values();
     const size_t row = target.size() / size;
     for (int r = 0; r < size; r++) {
@@ -1126,7 +1126,7 @@ StateDict save_optimizer(const OptimizerLayout &layout, const std::vector<Tensor
     if (layout.has_step_count)
       dict[state_key(i, "step")] = scalar_array(static_cast<float>(steps));
     for (const auto &[name, arrays] : layout.arrays) {
-      const auto values = (*arrays)[i]->values();
+      const auto values = std::as_const(*(*arrays)[i]).values();
       dict[state_key(i, name)] = tensor((*arrays)[i]->shape, std::vector<float>(values.begin(), values.end()));
     }
   }
@@ -1159,7 +1159,7 @@ LoadedOptimizer load_optimizer(const OptimizerLayout &layout, const std::vector<
     shapes[key] = value->shape;
   read(shapes);
   for (const auto &[key, value] : layout.compiled_hyperparameters) {
-    const std::span<const float> ours = value->values(), theirs = values[key];
+    const std::span<const float> ours = std::as_const(*value).values(), theirs = values[key];
     for (size_t i = 0; i < ours.size(); ++i)
       if (!(ours[i] == theirs[i] || (std::isnan(ours[i]) && std::isnan(theirs[i]))))
         throw std::invalid_argument(who + ": " + key + " is " + format(theirs) + ", but this optimizer "

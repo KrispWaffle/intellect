@@ -326,7 +326,7 @@ std::span<const float> detail::checked_entry_values(const std::string &who, cons
   if (value->shape != shape)
     throw std::invalid_argument(who + ": '" + key + "' has shape " + shape_to_str(value->shape) +
                                 ", expected " + shape_to_str(shape));
-  return value->values();
+  return std::as_const(*value).values();
 }
 
 #ifndef _WIN32
