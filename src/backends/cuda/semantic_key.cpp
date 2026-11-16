@@ -23,7 +23,6 @@ struct Writer {
   std::vector<uint8_t> bytes;
   void room(size_t n) {
     if (n > key_limit - bytes.size()) throw AdmissionLimit{};
-    if (bytes.capacity() < bytes.size() + n) bytes.reserve(key_limit);
   }
   void u8(uint8_t v) { room(1); bytes.push_back(v); }
   void u32(uint32_t v) {
@@ -305,8 +304,7 @@ std::optional<CudaSemanticKey> make_key(const KernelPlan &plan,
     uint32_t id = static_cast<uint32_t>(canonical.size());
     records.count(record.bytes.size()); records.raw(record.bytes);
     graph.state.at(node).canonical = id;
-    std::vector<uint8_t> exact(record.bytes.begin(), record.bytes.end());
-    canonical.emplace(std::move(exact), id);
+    canonical.emplace(std::move(record.bytes), id);
   }
   out.count(canonical.size()); out.raw(records.bytes);
   out.u32(graph.state.at(plan.root.get()).canonical);
