@@ -55,16 +55,15 @@ your `CMakeLists.txt`:
 cmake_minimum_required(VERSION 3.21)
 project(my_app LANGUAGES CXX)
 
-set(BUILD_TESTING OFF CACHE BOOL "Build tests")
-set(INTELLECT_BUILD_EXAMPLES OFF CACHE BOOL "Build intellect examples")
 add_subdirectory(external/intellect)
 
 add_executable(my_app main.cpp)
 target_link_libraries(my_app PRIVATE intellect::intellect)
 ```
 
-Linking `intellect::intellect` sets the include path and enables C++20. The options
-above disable tests and examples. `BUILD_TESTING` applies to the whole project.
+Linking `intellect::intellect` sets the include path and enables C++20. As a
+subproject, intellect builds no CLI, tests or examples unless you turn on
+`INTELLECT_BUILD_CLI` or `INTELLECT_BUILD_EXAMPLES`.
 
 ## Run your first kernel
 
