@@ -107,7 +107,7 @@ Developer Command Prompt. CUDA libraries keep their recorded toolkit paths.
   the CLI and are never built.
 - `-DINTELLECT_BUILD_CLI=OFF` skips the `intellect` executable and the libraries
   it links into C++ files, which also skips the tests. It defaults to on in this
-  repository and off under `add_subdirectory()`.
+  repository and off under `add_subdirectory()`, which never registers the tests.
 - `-DINTELLECT_ENABLE_SANITIZERS=ON` builds with AddressSanitizer and
   UndefinedBehaviorSanitizer (GCC or Clang on Linux or macOS only). See
   [Sanitizers](testing.md#sanitizers) for what it covers.

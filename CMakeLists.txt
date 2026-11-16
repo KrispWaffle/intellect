@@ -163,8 +163,10 @@ endif()
 
 option(INTELLECT_BUILD_EXAMPLES "Build the benchmark programs in examples/benchmarks and test the examples" ${PROJECT_IS_TOP_LEVEL})
 include(cmake/Testing.cmake)
-include(CTest)
-if(BUILD_TESTING AND INTELLECT_BUILD_CLI)
+if(PROJECT_IS_TOP_LEVEL)
+    include(CTest)
+endif()
+if(PROJECT_IS_TOP_LEVEL AND BUILD_TESTING AND INTELLECT_BUILD_CLI)
     add_subdirectory(tests)
 endif()
 
