@@ -424,9 +424,11 @@ that the helpers reject bad registrations and set the documented properties.
   Python's standard library. Set the browser with
   `-DINTELLECT_CHROMIUM=/path/to/chrome`; it has run with Chromium 141. On
   Linux the test passes the flags that select the Vulkan GPU adapter, and it
-  passes only when the page reports an adapter that is not a fallback. It
-  also checks that it rejects an output one ulp off, a page that never
-  reports, and the same page on SwiftShader.
+  passes only when the page reports an adapter that is not a fallback. The
+  page also loads a kernel whose weight is missing and checks that the load
+  fails and leaves no error scope on the device. The test also checks that it
+  rejects an output one ulp off, a page that never reports, and the same page
+  on SwiftShader.
 - `example.basic`, `example.backends`, `example.emit_program`: run the
   examples. The examples outside `examples/benchmarks/` run as users run them,
   through `intellect FILE.cpp`, with one program cache per build configuration.

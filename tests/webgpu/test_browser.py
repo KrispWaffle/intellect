@@ -75,8 +75,14 @@ try {
         outputs[name].push(Array.from(await kernel.run(arrays)));
       }
     }
+    const missing = structuredClone(metas[0]);
+    missing.buffers.find((b) => b.weight).weight = 'missing';
+    const failedLoad = await loadKernel(names[0], { device, meta: missing })
+      .then(() => 'loaded', (error) => error.message);
+    // With no error scope left on the device, popErrorScope() rejects.
+    const leftScope = await device.popErrorScope().then(() => true, () => false);
     const { vendor, architecture, description, isFallbackAdapter } = device.adapterInfo;
-    await send({ adapter: { vendor, architecture, description, isFallbackAdapter }, outputs });
+    await send({ adapter: { vendor, architecture, description, isFallbackAdapter }, outputs, failedLoad, leftScope });
   }
 } catch (error) {
   await send({ error: String(error?.stack ?? error) });
@@ -113,6 +119,8 @@ def verdict(report, reference):
     if adapter is None:
         raise Unavailable("Chromium found no WebGPU adapter")
     assert report["outputs"] == reference, f"the page computed {report['outputs']}, expected {reference}"
+    assert "has no missing" in report["failedLoad"], f"a load without its weight gave {report['failedLoad']!r}"
+    assert not report["leftScope"], "a failed load left an error scope on the device"
     if adapter.get("isFallbackAdapter") is not False:
         raise Unavailable(f"Chromium ran the page on the software adapter {adapter}")
 
