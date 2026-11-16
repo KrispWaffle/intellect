@@ -2780,10 +2780,9 @@ comparison decides identity, including under hash collisions.
 Identity includes ordered graph operations and edges, shapes/dtypes, exact
 constant bits, normalized reductions, distinct input identities and multiplicity,
 logical buffers, stage partition/fusion, fixed schedules and complete original
-fallback schedules. It also includes serializer/numerical/planner/pass/codegen/
-candidate/allocator versions, a folding-sensitive host build fingerprint, actual
-NVRTC and driver versions, compute target and device limits/UUID, and the exact
-NVRTC options. `reuse_scratch` is part of the key because it changes the measured
+fallback schedules. It also includes the compute target, device limits and
+UUID, and the exact NVRTC options. The build, NVRTC library and driver cannot
+change while the process runs, so they are not part of it. `reuse_scratch` is part of the key because it changes the measured
 allocation configuration. Verification with tuning enabled does not itself enable
 scratch sharing when that flag is false.
 

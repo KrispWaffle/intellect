@@ -301,10 +301,7 @@ bool tuning_admitted(const GeneratedKernel &k) {
     }
     for (const auto &child : node->src) pending.push_back(child.get());
   }
-  CudaTuneIdentity identity{{cuda_key_serializer_version, cuda_key_numerical_version,
-      cuda_key_planner_version, cuda_key_passes_version, cuda_key_codegen_version,
-      cuda_key_candidates_version, cuda_key_allocator_version, "admission"},
-      12,0,1,1,1,0,1,1,1,1,{}, {},false};
+  CudaTuneIdentity identity{1,1,0,1,1,1,1,{},{},false};
   return make_cuda_semantic_key(k.plan, k.bindings, identity).has_value();
 }
 

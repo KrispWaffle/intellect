@@ -644,16 +644,10 @@ CudaJitKernel CudaJitKernel::compile_impl(GeneratedKernel kernel, const CudaJitO
   p->compiler_options = {"--gpu-architecture=compute_" + std::to_string(id.compute_target),
       "--fmad=false", "--ftz=false", "--prec-div=true", "--std=c++11"};
   if (p->tune.state == CudaTuneState::Pending) {
-    rtc(nvrtcVersion(&id.nvrtc_major, &id.nvrtc_minor), "nvrtcVersion");
-    check(cuDriverGetVersion(&id.driver_version), "cuDriverGetVersion", &op.state());
     CUuuid uuid;
     check(cuDeviceGetUuid(&uuid, op.state().device), "cuDeviceGetUuid", &op.state());
     std::memcpy(id.device_uuid.data(), uuid.bytes, id.device_uuid.size());
     id.nvrtc_options = p->compiler_options; id.reuse_scratch = options.reuse_scratch;
-    id.versions = {cuda_detail::cuda_key_serializer_version, cuda_detail::cuda_key_numerical_version,
-        cuda_detail::cuda_key_planner_version, cuda_detail::cuda_key_passes_version,
-        cuda_detail::cuda_key_codegen_version, cuda_detail::cuda_key_candidates_version,
-        cuda_detail::cuda_key_allocator_version, cache_fingerprint()};
     p->key = access->tuning_key(id);
     if (!p->key) { p->tune.state = CudaTuneState::Skipped; p->tune.reason = "semantic key admission limit"; }
   }
@@ -1075,8 +1069,7 @@ void CudaJitKernel::Impl::maybe_tune(ContextOperation &op,
   op.state().healthy();
   if (completed) {
     cuda_detail::CudaTuneDecision decision{
-        winner ? CudaTuneCandidate::Tiled : CudaTuneCandidate::Scalar,
-        cuda_detail::cuda_key_numerical_version, scalar_ms, tile_ms};
+        winner ? CudaTuneCandidate::Tiled : CudaTuneCandidate::Scalar, scalar_ms, tile_ms};
     tune.elapsed_ms = budget.duration();
     if (reuse_requested[winner]) {
       candidates[winner]->module = executable->module;

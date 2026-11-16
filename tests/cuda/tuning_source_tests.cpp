@@ -39,8 +39,7 @@ static bool same_launch(const KernelLaunch &a, const KernelLaunch &b) {
          a.shared_bytes == b.shared_bytes;
 }
 static CudaTuneIdentity identity() {
-  return {{1,1,1,1,1,1,1,"source-test"},12,8,13040,86,8,6,
-          INT_MAX,1024,1024,49152,{}, {"--fmad=false","--ftz=false"},false};
+  return {86,8,6,INT_MAX,1024,1024,49152,{}, {"--fmad=false","--ftz=false"},false};
 }
 static void paired(const CudaCandidateCode &c) {
   validate_plan(c.generated.plan, genType::CUDA);
@@ -81,7 +80,7 @@ static void verification() {
   auto i = identity();
   auto key = p->tuning_key(i); i.reuse_scratch = true;
   check(key && shared->tuning_key(i) && key->bytes != shared->tuning_key(i)->bytes, "sharing mode affects private key");
-  i.versions.host_build.assign(65536,'x');
+  i.nvrtc_options[0].assign(65536,'x');
   check(!p->tuning_key(i), "oversized actual identity declines optional key");
   auto fused = kernel(sum(matmul(input({3,17}),input({17,5})) + input({3,5}),{1},true),true);
   check(fused.plan.stages.size() == 2 && fused.plan.stages[0].schedule.kind == ScheduleKind::Scalar &&
