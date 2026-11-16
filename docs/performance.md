@@ -321,7 +321,10 @@ transformation:
 - `CpuScatter` and `CudaScatter`, the [CPU](#cpu-scatters) and
   [CUDA](#cuda-scatters) scatters. A scatter iterates over id positions by
   table slices, not over a loop nest of its outputs, so the loop model is not
-  extended to express it. They stay separate lowerings by decision.
+  extended to express it. They stay separate lowerings by decision. The CPU
+  scatter is IR instructions. The CUDA scatter is a kernel the renderer
+  writes, because the IR has no instruction for its
+  [warp vote](#cuda-scatters).
 
 The third is the fold of a tree reduction. Dealing a reduction's steps
 across partials is the transformation `Group`, and the stage's IR names the
@@ -2138,6 +2141,19 @@ is less coalesced.
 CUDA scatter launch needs its plan. CPU backends and WebGPU reject
 `CudaScatter`; WebGPU keeps the scalar form. An explicit plan may force
 `CudaScatter` on any scatter.
+
+**Why the renderer writes it.** The IR has no instruction for the warp vote
+of step 2, and none for a branch on a value. A kernel without the vote does
+not keep up. On an RTX 5070, the fastest kernel that IR instructions can
+describe took more than twice the ballot kernel's time on 9 of the 29
+measured shapes that the selection rule picks. A `[256, 4096]` table with
+1024 ids took 9.7 us with the vote and 117 us as the
+[CPU scatter](#cpu-scatters)'s walk, with one thread for each 64 rows of a
+column. With a conditional region added, the worst shape still took 8.3 times
+the ballot kernel's time. A vote instruction would serve this one stage, so the kernel
+stays in the renderer, and the IR verifier checks the scalar program, not the
+kernel that runs. The candidate kernels and every row are in
+[`benchmarks/2026-11-16-cuda-scatter-ir`](https://github.com/KrispWaffle/intellect/tree/main/benchmarks/2026-11-16-cuda-scatter-ir).
 
 **Measurements.** On an RTX 3060 Ti (CUDA 12.9):
 
