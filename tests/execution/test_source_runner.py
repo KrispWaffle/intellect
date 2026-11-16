@@ -306,13 +306,10 @@ int main(int argc, char **argv) {
                                          for key, value in manifest.items()))
             return config
 
-        glibc = (os.confstr("CS_GNU_LIBC_VERSION")
-                 if "CS_GNU_LIBC_VERSION" in getattr(os, "confstr_names", {}) else None)
-
         def compilers_get_only_standard_streams_and_programs_keep_ours():
             read_end, write_end = os.pipe()
             probe = root / "descriptor probe.sh"
-            probe.write_text(f"#!/bin/sh\nif [ -e /proc/self/fd/{write_end} ]; then echo inherited descriptor >&2; "
+            probe.write_text(f"#!/bin/sh\nif [ -e /dev/fd/{write_end} ]; then echo inherited descriptor >&2; "
                              f'exit 1; fi\nexec {shlex.quote(manifest["cxx"])} "$@"\n')
             probe.chmod(0o755)
             holder = root / "holds_descriptor.cpp"
@@ -324,7 +321,7 @@ int main(int argc, char **argv) {
             os.close(write_end)
             assert result.returncode == 0 and "cache miss" in result.stderr, result
 
-        if glibc and tuple(map(int, glibc.split()[1].split(".")[:2])) >= (2, 34):
+        if os.name != "nt":
             compilers_get_only_standard_streams_and_programs_keep_ours()
         if os.name == "nt":
             # cmd.exe would parse a batch file's command line again, so an

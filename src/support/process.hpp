@@ -81,7 +81,8 @@ struct Exit {
   std::string describe() const;
 };
 
-// Throws std::runtime_error when argv[0] is not a program and
+// Throws std::runtime_error when argv[0] is not a program,
+// std::invalid_argument for a timeout without Output::File, and
 // std::system_error when it cannot start.
 class Child {
 public:
