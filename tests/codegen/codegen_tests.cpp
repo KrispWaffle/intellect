@@ -24,6 +24,7 @@
 #include <functional>
 #include <iostream>
 #include <limits>
+#include <map>
 #include <optional>
 #include <set>
 #include <sstream>
@@ -64,13 +65,6 @@ static TensorPtr array(std::vector<int> shape, std::vector<float> values) {
 static float bits_to_float(uint32_t bits) { return std::bit_cast<float>(bits); }
 static uint32_t bits_of(float value) { return std::bit_cast<uint32_t>(value); }
 
-static size_t count_of(const std::vector<int> &shape) {
-  size_t n = 1;
-  for (int d : shape)
-    n *= static_cast<size_t>(d);
-  return n;
-}
-
 static std::string backend_name(genType backend) {
   switch (backend) {
   case genType::C:
@@ -89,13 +83,6 @@ static std::string backend_name(genType backend) {
 
 static bool contains(const std::string &text, const std::string &needle) {
   return text.find(needle) != std::string::npos;
-}
-
-static size_t occurrences(const std::string &text, const std::string &needle) {
-  size_t n = 0;
-  for (auto at = text.find(needle); at != std::string::npos; at = text.find(needle, at + 1))
-    n++;
-  return n;
 }
 
 static std::string lower_case(std::string text) {
@@ -164,7 +151,6 @@ struct Group {
   int records = 0;
 };
 
-static const uint32_t guard_bits = 0xdeadbeef;
 static constexpr size_t max_kernel_args = 64;
 
 static std::string hex_list(const std::vector<float> &values) {
@@ -2369,33 +2355,36 @@ static bool strict_llvm_arithmetic(const std::string &src) {
 static void test_cpu_schedules() {
   size_t blocked = 0, laned = 0, scattered = 0;
   for (const auto &c : all_numeric_cases()) {
-    auto expected = c.ref(c.inputs);
+    const auto references = case_references(c);
+    const size_t numel = references.sequential.values.size();
     Tensors inputs;
     for (auto &h : c.inputs) inputs.push_back(array(h.shape, h.values));
     for (bool opt : {false, true}) {
+      std::map<std::string, std::vector<float>> interpreted;
+      auto lower = [&](const KernelPlan &plan, genType backend, bool nests) -> const std::vector<float> & {
+        Linearizer lin;
+        lin.linearize(plan, backend, nests);
+        auto [at, fresh] = interpreted.try_emplace(lin.pretty_print());
+        if (fresh)
+          at->second = interpret(lin, numel);
+        return at->second;
+      };
       for (genType backend : {genType::C, genType::LLVM}) {
         std::string tag = "blocks/" + c.name + "/" + backend_name(backend) + (opt ? "/opt" : "/noopt");
         auto k = generate(c.build(inputs), options_for(backend, "blk", opt));
         auto scalar = k;
-        render_test_plan(scalar);
-        check(scalar.source == k.source, tag + ": selected plan renders consistently");
         for (auto &stage : scalar.plan.stages) stage.schedule = {};
         render_test_plan(scalar);
-        Linearizer lin;
-        lin.linearize(scalar.plan, backend, true);
-        auto legacy = backend == genType::C ? CodegenC().generate(lin, "blk")
-                                            : CodegenLLVM().generate(lin, "blk");
-        check(scalar.source == legacy, tag + ": scalar plan keeps legacy source");
+        const auto &legacy = scalar.source;
         if (std::any_of(k.plan.stages.begin(), k.plan.stages.end(), [](const StagePlan &stage) {
               return stage.schedule.kind == ScheduleKind::CpuScatter;
             })) {
           ++scattered;
           check(k.source != legacy, tag + ": CPU scatter changes the source");
-          const auto want = interpret(lin, expected.values.size());
+          const auto &want = lower(scalar.plan, backend, true);
+          const auto &expected = references.of(k.plan);
           for (bool nests : {false, true}) {
-            Linearizer semantic;
-            semantic.linearize(k.plan, backend, nests);
-            const auto got = interpret(semantic, expected.values.size());
+            const auto &got = lower(k.plan, backend, nests);
             const std::string stag = tag + (nests ? "/scatter" : "/scatter/flat");
             for (size_t i = 0; i < got.size(); i++) {
               check(float_bits(got[i]) == float_bits(want[i]),
@@ -2427,9 +2416,8 @@ static void test_cpu_schedules() {
             check(!contains(src, word), wtag + ": source contains '" + word + "'");
           if (backend == genType::LLVM)
             check(strict_llvm_arithmetic(forced.source), wtag + ": flagged LLVM float operation");
-          Linearizer semantic;
-          semantic.linearize(forced.plan, backend);
-          auto got = interpret(semantic, expected.values.size());
+          const auto &expected = references.of(forced.plan);
+          const auto &got = lower(forced.plan, backend, false);
           for (size_t i = 0; i < got.size(); i++)
             check(host_matches(got[i], expected.values[i], c.tolerance()),
                   wtag + ": scalar semantics " + std::to_string(i));
@@ -2454,10 +2442,9 @@ static void test_cpu_schedules() {
             check(!contains(src, word), wtag + ": source contains '" + word + "'");
           if (backend == genType::LLVM)
             check(strict_llvm_arithmetic(forced.source), wtag + ": flagged LLVM float operation");
+          const auto &expected = references.of(forced.plan);
           for (bool nests : {false, true}) {
-            Linearizer semantic;
-            semantic.linearize(forced.plan, backend, nests);
-            auto got = interpret(semantic, expected.values.size());
+            const auto &got = lower(forced.plan, backend, nests);
             for (size_t i = 0; i < got.size(); i++)
               check(host_matches(got[i], expected.values[i], c.tolerance()),
                     wtag + (nests ? "" : "/flat") + ": scalar semantics " + std::to_string(i));

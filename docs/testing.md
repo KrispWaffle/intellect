@@ -510,8 +510,9 @@ PRNG, so each seed can be rerun alone. The first operation cycles through the
 19 families across consecutive seeds; later operations and operands are
 randomized. The test prints how many graphs drew each family, and
 `--require-families`, which the CTest command passes, fails the run when a
-family was drawn by no graph. A budget smaller than the default can fail
-that check.
+family was drawn by no graph, or when no graph's Default plan on C or LLVM
+splits a sum. A budget smaller than the default can fail
+those checks.
 
 One extra case multiplies `[9,65]` by `[65,8]` with inputs seeded by `--seed`
 to exercise an automatic output block of 8 lanes on C and LLVM. It keeps the small random
@@ -532,7 +533,8 @@ into the sum is the plan's choice. So a sum or mean of 32 or more trailing
 terms after a graph's first math library call may take either order. The
 reference is rebuilt for each combination of these choices, and the result
 must match one of them. A quarter of the graphs start from a row of 32 to
-64 elements so that such sums occur. Inputs are
+64 elements so that such sums can occur; about one graph in 30 splits one,
+and the test prints how many did. Inputs are
 `k / 7 / 64` in float32 for integers `k` from -1000 to 1000, enough distinct
 mantissa bits that adding in another order changes the result's bits. A size
 mismatch fails. The assembly backend must reject an output that calls a math
