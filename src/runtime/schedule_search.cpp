@@ -641,13 +641,17 @@ std::vector<std::optional<double>> Bench::time(const std::vector<KernelPlan> &pl
     return {};
 
   std::vector<const Kernel *> live;
-  for (const auto &trial : p.trials)
-    if (trial.second)
-      live.push_back(&*trial.second);
+  std::vector<const KernelPlan *> live_plans;
+  for (size_t i = 0; i < p.trials.size(); ++i)
+    if (p.trials[i].second) {
+      live.push_back(&*p.trials[i].second);
+      live_plans.push_back(&plans[i]);
+    }
+  auto time_once = [&](size_t i) { return test_time ? test_time(*live_plans[i]) : p.time_once(*live[i]); };
   std::vector<size_t> repetitions;
-  for (const Kernel *kernel : live)
+  for (size_t i = 0; i < live.size(); ++i)
     repetitions.push_back(static_cast<size_t>(
-        std::clamp(sample_ms / std::max(p.time_once(*kernel), 1e-6), 1.0, double(max_repetitions))));
+        std::clamp(sample_ms / std::max(time_once(i), 1e-6), 1.0, double(max_repetitions))));
   std::vector<std::vector<double>> samples(live.size());
   for (int round = 0; round < samples_each; ++round) {
     if (p.expired())
@@ -656,7 +660,7 @@ std::vector<std::optional<double>> Bench::time(const std::vector<KernelPlan> &pl
       const size_t i = (position + round) % live.size();
       double total = 0;
       for (size_t r = 0; r < repetitions[i]; ++r)
-        total += p.time_once(*live[i]);
+        total += time_once(i);
       samples[i].push_back(total / double(repetitions[i]));
     }
   }

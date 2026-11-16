@@ -359,7 +359,12 @@ that the helpers reject bad registrations and set the documented properties.
   the requested plan's bit for bit. The bench must reject a plan that writes
   nothing, computes another result or does not compile, and a requested kernel
   that writes nothing; a plan that reorders a sum of a `Default` kernel passes
-  within the sum's rounding bound and fails beyond it. They then search
+  within the sum's rounding bound and fails beyond it. The native runs take
+  each plan's time from `lanes_clock` in `tests/support/search_clock.hpp`
+  through `schedule_search_detail::test_time`, which makes a plan faster the
+  more outputs each iteration computes, so the same plans win on a loaded
+  machine; the plans still compile, run and get checked. The CUDA runs time
+  on the device. They then search
   end to end: a matmul; a kernel whose search must reach a second round, with a
   plan two steps from the requested one compiled, checked, timed and read back
   from its record; and one sum under both modes. The cache cases are a hit, records of
@@ -380,12 +385,16 @@ that the helpers reject bad registrations and set the documented properties.
   (a kernel of several stages a stage at a time),
   selects another plan for the expression and the function, and gives every
   bit the switch-off run gives, for each loss and parameter of three
-  `Baseline` training steps. `compile(shapes)` waits for a call, and the same
+  `Baseline` training steps. The native runs time plans with the same
+  `lanes_clock` as `schedule.search.native`, and a native training step must
+  run a searched plan, which the capture hook sees compiled.
+  `compile(shapes)` waits for a call, and the same
   function or expression compiled again finds every kernel in the cache and
-  measures nothing. A compiler that breaks every C module with unrolled lanes,
-  so that those plans write nothing or another result, must leave the
-  program's selection without them and its output unchanged; one that breaks
-  only a kernel of several stages with lanes must leave the requested kernel.
+  measures nothing. A compiler that breaks every C kernel module whose source
+  is none of the requested kernels', so that each moved plan writes nothing or
+  another result, must leave the program's selection without one and its
+  output unchanged; one that breaks only the kernel of the moved stages of
+  several, exactly once, must leave the requested kernel.
   A searched kernel keeps its `generate()` trace, and `compile(shapes)` of a
   WebGPU function traces at once.
 - `schedule.plan`, `schedule.native`: kernel plans, and forced CPU blocks and

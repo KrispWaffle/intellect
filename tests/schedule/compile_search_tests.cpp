@@ -1,7 +1,9 @@
 #include "support/check.hpp"
 #include "support/poison.hpp"
+#include "support/search_clock.hpp"
 #include "intellect.hpp"
 #include "compiler/program_plan.hpp"
+#include "runtime/capture_hooks.hpp"
 #include "runtime/program.hpp"
 #include "runtime/schedule_search_internal.hpp"
 #include <bit>
@@ -60,6 +62,40 @@ bool searched(const KernelPlan &plan) {
 bool searched(const program_detail::ProgramPlan &plan) {
   return std::any_of(plan.stages.begin(), plan.stages.end(),
                      [](const program_detail::ProgramStage &s) { return searched(s.kernel.plan); });
+}
+
+bool has_lanes(const KernelPlan &plan) {
+  return std::any_of(plan.stages.begin(), plan.stages.end(),
+                     [](const StagePlan &s) { return loop_nest(s).lanes() > 1; });
+}
+
+fs::path breaking_compiler(const fs::path &dir, const fs::path &compiler,
+                           const std::vector<std::string> &spared, const std::string &edit,
+                           const std::string &required_text = "") {
+  fs::remove_all(dir);
+  fs::create_directories(dir);
+  std::string sources;
+  for (size_t i = 0; i < spared.size(); ++i) {
+    const auto file = dir / ("spared-" + std::to_string(i) + ".c");
+    std::ofstream(file, std::ios::binary) << spared[i];
+    sources += " '" + file.string() + "'";
+  }
+  const fs::path script = dir / "cc";
+  std::ofstream(script) << "#!/bin/sh\nfor a in \"$@\"; do case \"$a\" in *kernel.c)\n"
+                        << "  grep -qF '" << required_text << "' \"$a\" || continue\n"
+                        << "  for r in" << sources << "; do cmp -s \"$a\" \"$r\" && continue 2; done\n"
+                        << "  sed -i '" << edit << "' \"$a\" && echo \"$a\" >> '" << (dir / "broken.log").string()
+                        << "';;\nesac; done\nexec '" << compiler.string() << "' \"$@\"\n";
+  fs::permissions(script, fs::perms::owner_all);
+  return script;
+}
+
+size_t broken_modules(const fs::path &dir) {
+  std::ifstream in(dir / "broken.log");
+  size_t n = 0;
+  for (std::string line; std::getline(in, line);)
+    ++n;
+  return n;
 }
 
 std::shared_ptr<Tensor> uniform(std::vector<int> shape) { return nn::uniform(std::move(shape), -1.0f, 1.0f); }
@@ -224,9 +260,16 @@ struct Regression {
   }
 };
 
+size_t searched_compiles = 0;
+std::uint64_t count_searched(const GeneratedKernel &kernel) {
+  searched_compiles += searched(kernel.plan);
+  return 0;
+}
+
 // Optimizer::compile and, where the backend allows one, nn::compile_resident:
 // both steps lose and update exactly as they do with the switch off.
-void training(CompileOptions options, const fs::path &cache, const std::string &tag, bool resident) {
+void training(CompileOptions options, const fs::path &cache, const std::string &tag, bool resident,
+              bool selects) {
   options = baseline(options);
   auto run = [&](bool search, bool on_device) {
     if (search)
@@ -236,6 +279,8 @@ void training(CompileOptions options, const fs::path &cache, const std::string &
     Regression model;
     nn::SGD optimizer({model.w}, 0.001f);
     const Searches searches;
+    searched_compiles = 0;
+    source_capture::on_compile = count_searched;
     std::vector<float> losses;
     if (on_device) {
       auto step = nn::compile_resident(optimizer, model.loss(), options);
@@ -247,41 +292,45 @@ void training(CompileOptions options, const fs::path &cache, const std::string &
       for (int i = 0; i < 3; ++i)
         losses.push_back(step());
     }
+    source_capture::on_compile = nullptr;
     losses.insert(losses.end(), model.w->values().begin(), model.w->values().end());
-    return std::pair{losses, searches.since()};
+    return std::tuple{losses, searches.since(), searched_compiles};
   };
   for (bool on_device : {false, true}) {
     if (on_device && !resident)
       continue;
     const std::string what = tag + (on_device ? ": compile_resident" : ": Optimizer::compile");
-    const auto [reference, off] = run(false, on_device);
-    check(off.searched == 0, what + " with the switch off searches nothing");
-    const auto [losses, on] = run(true, on_device);
+    const auto [reference, off, plain] = run(false, on_device);
+    check(off.searched == 0 && plain == 0, what + " with the switch off searches nothing");
+    const auto [losses, on, selected] = run(true, on_device);
     check(on.searched >= 1 && on.measured > 1, what + " with the switch on searches the step's kernels");
+    check(!selects || selected > 0, what + " with the switch on runs a searched plan");
     check(same_bits(losses, reference), what + ": the searched step loses and updates bit for bit as before");
   }
   set_compile_search(std::nullopt);
 }
 
-// A compiler that breaks every module with unrolled lanes, which only moved
-// plans have, so each such plan in a program's search writes nothing or
-// another result. The program must keep plans that pass the checks.
 void broken_plans_in_a_program(const JitOptions &cc) {
 #ifndef _WIN32
   nn::manual_seed(13);
   auto x = uniform({128, 128}), w = uniform({128, 128}), b = uniform({128});
   const std::vector<std::vector<int>> shapes{{128, 128}};
   auto fn = [w, b](const TensorList &in) { return layer(in, w, b); };
-  const std::string lanes = "(long long)";
   CompileOptions options = baseline(Device::cpu());
   options.native = cc;
   options.native.compile_cache_directory.clear();
+  set_compile_search(std::nullopt);
+  auto plain = jit(fn, options);
+  const auto reference = values(plain({x})[0]);
+  std::vector<std::string> requested;
+  for (const auto &stage : FunctionAccess::plan(plain, shapes)->stages)
+    requested.push_back(stage.kernel.source);
   search_with(cc.work_root / "broken-reference-cache");
   auto healthy = jit(fn, options);
-  const auto reference = values(healthy({x})[0]);
+  check(same_bits(values(healthy({x})[0]), reference), "the searched program keeps every bit");
   const auto *plan = FunctionAccess::plan(healthy, shapes);
   check(std::any_of(plan->stages.begin(), plan->stages.end(),
-                    [&](const auto &s) { return s.kernel.source.find(lanes) != std::string::npos; }),
+                    [](const auto &s) { return has_lanes(s.kernel.plan); }),
         "without a broken compiler the program selects a plan with unrolled lanes");
 
   struct Breakage {
@@ -290,23 +339,12 @@ void broken_plans_in_a_program(const JitOptions &cc) {
   for (const Breakage &broken : {Breakage{"writes nothing", "s/output\\[/if (0) output[/g"},
                                  Breakage{"writes another result", "s/= 0\\.0f;/= 1.0f;/g"}}) {
     const fs::path dir = cc.work_root / "breaking-compiler";
-    fs::remove_all(dir);
-    fs::create_directories(dir);
-    const fs::path compiler = dir / "cc";
-    std::ofstream(compiler) << "#!/bin/sh\nfor a in \"$@\"; do case \"$a\" in *.c) grep -qF '" << lanes
-                            << "' \"$a\" && sed -i '" << broken.edit << "' \"$a\";; esac; done\nexec '"
-                            << cc.compiler.string() << "' \"$@\"\n";
-    fs::permissions(compiler, fs::perms::owner_all);
     CompileOptions breaking = options;
-    breaking.native.compiler = compiler;
+    breaking.native.compiler = breaking_compiler(dir, cc.compiler, requested, broken.edit);
     search_with(cc.work_root / "broken-cache");
-    const Searches searches;
     auto f = jit(fn, breaking);
     const auto result = values(f({x})[0]);
-    const auto *kept = FunctionAccess::plan(f, shapes);
-    check(searches.since().measured > 1 &&
-              std::none_of(kept->stages.begin(), kept->stages.end(),
-                           [&](const auto &s) { return s.kernel.source.find(lanes) != std::string::npos; }),
+    check(broken_modules(dir) > 0 && !searched(*FunctionAccess::plan(f, shapes)),
           std::string("a plan inside a program that ") + broken.name + " is not selected");
     check(same_bits(result, reference), std::string("the program keeps every bit when plans ") + broken.name);
     fs::remove_all(dir);
@@ -317,9 +355,7 @@ void broken_plans_in_a_program(const JitOptions &cc) {
 
 // A Kernel::compile of several stages is searched a stage at a time, so each
 // stage counts as a search of its own, and the stages' selections are checked
-// together once more. A compiler that breaks every module holding a second
-// stage and unrolled lanes, as only the kernel of several moved stages does,
-// makes that check fail: the requested kernel is compiled instead.
+// together once more.
 void staged_expression(const JitOptions &cc, const fs::path &work) {
   nn::manual_seed(19);
   auto a = uniform({128, 128}), b = uniform({128, 128}), bias = uniform({128});
@@ -336,9 +372,8 @@ void staged_expression(const JitOptions &cc, const fs::path &work) {
   const Searches searches;
   const Kernel found = Kernel::compile(expression, options);
   const auto first = searches.since();
-  const std::string lanes = "(long long)";
   check(first.searched >= 2 && first.measured > 2 && searched(found.generated().plan) &&
-            found.generated().source.find(lanes) != std::string::npos,
+            has_lanes(found.generated().plan),
         "a kernel of several stages is searched a stage at a time and takes their lanes");
   check(same_bits(run_poisoned(found, "staged searched"), reference), "and keeps every bit");
   const Searches again;
@@ -350,18 +385,12 @@ void staged_expression(const JitOptions &cc, const fs::path &work) {
 
 #ifndef _WIN32
   const fs::path dir = work / "breaking-kernels";
-  fs::remove_all(dir);
-  fs::create_directories(dir);
-  const fs::path compiler = dir / "cc";
-  std::ofstream(compiler) << "#!/bin/sh\nfor a in \"$@\"; do case \"$a\" in *.c) grep -qF '_stage_1(' \"$a\" && "
-                          << "grep -qF '" << lanes << "' \"$a\" && sed -i 's/output\\[/if (0) output[/g' \"$a\";; "
-                          << "esac; done\nexec '" << cc.compiler.string() << "' \"$@\"\n";
-  fs::permissions(compiler, fs::perms::owner_all);
   CompileOptions breaking = options;
-  breaking.native.compiler = compiler;
+  breaking.native.compiler = breaking_compiler(dir, cc.compiler, {plain.generated().source},
+                                               "s/output\\[/if (0) output[/g", "_stage_1(");
   search_with(work / "staged-broken-cache");
   const Kernel kept = Kernel::compile(expression, breaking);
-  check(kept.generated().source == plain.generated().source &&
+  check(broken_modules(dir) == 1 && kept.generated().source == plain.generated().source &&
             same_bits(run_poisoned(kept, "staged kept"), reference),
         "stages whose kernel together writes nothing are not selected");
   fs::remove_all(dir);
@@ -393,14 +422,12 @@ void traced(const JitOptions &cc, const fs::path &work) {
 }
 
 void native(const JitOptions &cc, const JitOptions &clang) {
-  // One thread, so that each kernel takes long enough for its plans' times to
-  // tell them apart on a busy machine.
-  set_cpu_threads(1);
+  schedule_search_detail::test_time = lanes_clock;
   CompileOptions c = Device::cpu();
   c.native = cc;
   compiled_expression(c, 128, cc.work_root / "expression-c", "C");
   jit_function(c, 128, cc.work_root / "jit-c", "C");
-  training(c, cc.work_root / "training-c", "C", true);
+  training(c, cc.work_root / "training-c", "C", true, true);
   broken_plans_in_a_program(cc);
   staged_expression(cc, cc.work_root);
   traced(cc, cc.work_root);
@@ -411,7 +438,7 @@ void native(const JitOptions &cc, const JitOptions &clang) {
   llvm.native = clang;
   compiled_expression(llvm, 128, cc.work_root / "expression-llvm", "LLVM");
   jit_function(llvm, 128, cc.work_root / "jit-llvm", "LLVM");
-  training(llvm, cc.work_root / "training-llvm", "LLVM", false);
+  training(llvm, cc.work_root / "training-llvm", "LLVM", false, true);
 }
 
 // The first-run tuner, requested beside the switch, tunes the kernel the
@@ -440,7 +467,7 @@ int cuda(bool required, const fs::path &work_root) {
   // Large enough that a CUDA matmul's time is its work, not its launch.
   compiled_expression(options, 512, work_root / "expression", "CUDA");
   jit_function(options, 512, work_root / "jit", "CUDA");
-  training(options, work_root / "training", "CUDA", true);
+  training(options, work_root / "training", "CUDA", true, false);
   tuned_expression(work_root / "tuned");
   return 0;
 }

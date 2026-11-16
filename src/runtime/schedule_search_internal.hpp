@@ -47,6 +47,8 @@ GeneratedKernel search_compiled(GeneratedKernel kernel, CompileOptions &options,
 void search_program(program_detail::ProgramPlan &plan, CompileOptions &options,
                     const ScheduleSearchOptions &search);
 
+inline std::function<double(const KernelPlan &)> test_time;
+
 class Bench {
 public:
   Bench(GeneratedKernel requested, CompileOptions options, std::function<bool()> expired,
