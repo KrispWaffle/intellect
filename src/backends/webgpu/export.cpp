@@ -109,9 +109,13 @@ struct Page {
   std::vector<std::pair<std::string, std::shared_ptr<const Tensor>>> weights;
 
   void add_input(size_t buffer, const std::shared_ptr<const Tensor> &tensor, const RuntimeInputs &runtime,
-                 const std::string &weight) {
-    for (const auto &[input, t] : runtime)
-      if (t == tensor) return inputs.push_back({input, buffer, tensor->shape});
+                 const std::string &weight, bool state = false) {
+    const auto named =
+        std::find_if(runtime.begin(), runtime.end(), [&](const auto &input) { return input.second == tensor; });
+    if (named != runtime.end()) {
+      inputs.push_back({named->first, buffer, tensor->shape});
+      if (!state) return;
+    }
     if (!tensor || !tensor->has_storage())
       reject(weight + " has no array storage of its shape");
     const auto v = tensor->values();
@@ -123,8 +127,12 @@ struct Page {
 
 void check_names(const RuntimeInputs &runtime) {
   std::set<std::string> seen;
-  for (const auto &[name, tensor] : runtime)
+  std::set<const Tensor *> named;
+  for (const auto &[name, tensor] : runtime) {
     if (name.empty() || !seen.insert(name).second) reject("runtime input names must be unique and nonempty");
+    if (tensor && !named.insert(tensor.get()).second)
+      reject("runtime input '" + name + "' names a tensor named already");
+  }
 }
 
 void write_page(const Page &page, const fs::path &dir) {
@@ -304,7 +312,8 @@ void export_webgpu(const std::string &name, const std::shared_ptr<Tensor> &outpu
   for (ValueId id = 0; id < plan.values.size(); ++id)
     if (plan.values[id].input) {
       page.buffers[buffer(id)].role = "input";
-      page.add_input(buffer(id), plan.values[id].input, runtime_inputs, "value_" + std::to_string(id));
+      const bool state = std::any_of(swaps.begin(), swaps.end(), [&](const auto &swap) { return swap.first == id; });
+      page.add_input(buffer(id), plan.values[id].input, runtime_inputs, "value_" + std::to_string(id), state);
     }
   for (const auto &[current, next] : swaps) {
     page.buffers[buffer(next)].role = "state";
