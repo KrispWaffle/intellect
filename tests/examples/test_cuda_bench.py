@@ -1777,6 +1777,21 @@ class CaptureArtifactTests(unittest.TestCase):
                     with self.assertRaisesRegex(AssertionError, 'malformed capture manifest'):
                         validator(directory)
 
+    def test_python_optimize_still_rejects_a_tampered_capture(self):
+        directory, _, _ = self.fixture(cpu=True)
+        path = next(directory.glob('*.c'))
+        path.write_bytes(path.read_bytes() + b'\n')
+        script = ('import importlib.util, sys\n'
+                  'spec = importlib.util.spec_from_file_location("capture", sys.argv[1])\n'
+                  'capture = importlib.util.module_from_spec(spec)\n'
+                  'spec.loader.exec_module(capture)\n'
+                  'capture.verify_capture_artifacts(sys.argv[2], require_manifest=True)\n')
+        result = subprocess.run([sys.executable, '-O', '-c', script,
+                                 str(ROOT / 'examples/benchmarks/capture_cuda_bench.py'), str(directory)],
+                                text=True, capture_output=True, timeout=60)
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn('artifact SHA256 mismatch', result.stderr)
+
     def test_duplicate_json_keys(self):
         for cpu in (False, True):
             directory, validator, _ = self.fixture(cpu)

@@ -45,6 +45,11 @@ def digest(path):
             'bytes': stat.st_size, 'mtime_ns': stat.st_mtime_ns}
 
 
+def check(condition, message):
+    if not condition:
+        raise AssertionError(message)
+
+
 def verify_capture_artifacts(directory, *, require_manifest=False):
     """Verify every results file against its parent capture.json, returning the file count.
 
@@ -56,16 +61,18 @@ def verify_capture_artifacts(directory, *, require_manifest=False):
     directory = Path(directory).absolute()
     manifest_path = directory.parent / 'capture.json'
     if not manifest_path.exists() and not manifest_path.is_symlink():
-        assert not require_manifest, 'missing capture manifest: ' + str(manifest_path)
+        check(not require_manifest, 'missing capture manifest: ' + str(manifest_path))
         return None
     root = directory.parent.resolve()
-    assert directory.name == 'results' and directory.resolve() == root / 'results', 'invalid capture results directory'
-    assert manifest_path.is_file() and manifest_path.resolve() == root / 'capture.json', 'invalid capture manifest file'
+    check(directory.name == 'results' and directory.resolve() == root / 'results',
+          'invalid capture results directory')
+    check(manifest_path.is_file() and manifest_path.resolve() == root / 'capture.json',
+          'invalid capture manifest file')
 
     def unique_object(pairs):
         result = {}
         for key, value in pairs:
-            assert key not in result, 'duplicate capture manifest key: ' + key
+            check(key not in result, 'duplicate capture manifest key: ' + key)
             result[key] = value
         return result
 
@@ -73,42 +80,46 @@ def verify_capture_artifacts(directory, *, require_manifest=False):
         manifest = json.loads(manifest_path.read_text(encoding='utf-8'), object_pairs_hook=unique_object)
     except (OSError, ValueError, UnicodeError) as error:
         raise AssertionError('malformed capture manifest: ' + str(manifest_path)) from error
-    assert isinstance(manifest, dict), 'malformed capture manifest: expected an object'
-    assert type(manifest.get('schema_version')) is int and manifest['schema_version'] == 1, \
-        'malformed capture manifest: unsupported schema_version'
-    assert type(manifest.get('returncode')) is int and manifest['returncode'] == 0, \
-        'malformed capture manifest: capture did not succeed'
+    check(isinstance(manifest, dict), 'malformed capture manifest: expected an object')
+    check(type(manifest.get('schema_version')) is int and manifest['schema_version'] == 1,
+          'malformed capture manifest: unsupported schema_version')
+    check(type(manifest.get('returncode')) is int and manifest['returncode'] == 0,
+          'malformed capture manifest: capture did not succeed')
     records = manifest.get('artifact_hashes')
-    assert isinstance(records, dict) and records, 'malformed capture manifest: missing artifact_hashes'
+    check(isinstance(records, dict) and records, 'malformed capture manifest: missing artifact_hashes')
     directory = root / 'results'
     paths, seen = {}, set()
     for key, record in records.items():
         parts = key.split('/')
-        assert len(parts) >= 2 and parts[0] == 'results' and all(p and p not in ('.', '..') for p in parts) \
-            and not any(c in key for c in ('\\', ':', '\x00')), 'invalid capture artifact path: ' + key
+        check(len(parts) >= 2 and parts[0] == 'results' and all(p and p not in ('.', '..') for p in parts)
+              and not any(c in key for c in ('\\', ':', '\x00')),
+              'invalid capture artifact path: ' + key)
         path = root.joinpath(*parts)
         resolved = path.resolve()
-        assert resolved.is_relative_to(directory) and resolved == path, 'capture artifact outside results or aliased: ' + key
-        assert resolved not in seen, 'duplicate capture artifact path: ' + key
+        check(resolved.is_relative_to(directory) and resolved == path,
+              'capture artifact outside results or aliased: ' + key)
+        check(resolved not in seen, 'duplicate capture artifact path: ' + key)
         seen.add(resolved)
-        assert isinstance(record, dict) and isinstance(record.get('sha256'), str) \
-            and re.fullmatch('[0-9a-fA-F]{64}', record['sha256']) \
-            and all(type(record.get(k)) is int and record[k] >= 0 for k in ('bytes', 'mtime_ns')), \
-            'malformed capture artifact hash: ' + key
-        assert path.is_file(), 'missing capture artifact file: ' + key
+        check(isinstance(record, dict) and isinstance(record.get('sha256'), str)
+              and re.fullmatch('[0-9a-fA-F]{64}', record['sha256'])
+              and all(type(record.get(k)) is int and record[k] >= 0 for k in ('bytes', 'mtime_ns')),
+              'malformed capture artifact hash: ' + key)
+        check(path.is_file(), 'missing capture artifact file: ' + key)
         paths[key] = path
     actual = set()
     for path in directory.rglob('*'):
-        assert path.resolve().is_relative_to(directory) and path.resolve() == path, \
-            'capture artifact outside results or aliased: ' + str(path)
+        check(path.resolve().is_relative_to(directory) and path.resolve() == path,
+              'capture artifact outside results or aliased: ' + str(path))
         if not path.is_dir():
-            assert path.is_file(), 'invalid capture artifact file: ' + str(path)
+            check(path.is_file(), 'invalid capture artifact file: ' + str(path))
             actual.add(path.relative_to(root).as_posix())
-    assert set(records) == actual, 'capture artifact coverage mismatch: ' + ', '.join(sorted(set(records) ^ actual))
+    check(set(records) == actual,
+          'capture artifact coverage mismatch: ' + ', '.join(sorted(set(records) ^ actual)))
     for key, path in paths.items():
         content = path.read_bytes()
-        assert hashlib.sha256(content).hexdigest() == records[key]['sha256'].lower(), 'artifact SHA256 mismatch: ' + key
-        assert len(content) == records[key]['bytes'], 'artifact byte count mismatch: ' + key
+        check(hashlib.sha256(content).hexdigest() == records[key]['sha256'].lower(),
+              'artifact SHA256 mismatch: ' + key)
+        check(len(content) == records[key]['bytes'], 'artifact byte count mismatch: ' + key)
     return len(paths)
 
 
