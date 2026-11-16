@@ -1394,6 +1394,10 @@ The assembly backend's calling convention comes from `x86_abi`. The default,
 - `X86ABI::SystemV` uses rdi..r9 with stack arguments after the sixth, and
   emits only `.text`/`.globl`/`.p2align`.
 
+An assembly kernel gives each value of its IR its own stack slot, so its frame
+grows with the kernel. A kernel whose frame would pass 512 KiB, half of the
+default 1 MiB thread stack on Windows, is rejected; generate it for C or LLVM.
+
 The `asm-sysv` tests link and run SystemV assembly natively on ELF targets such
 as Linux, and on COFF (MinGW) through a `__attribute__((sysv_abi))`
 declaration. The `asm-windows` tests run Windows-ABI assembly on COFF only. The

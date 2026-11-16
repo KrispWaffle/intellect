@@ -2113,6 +2113,42 @@ static void test_index_dag() {
   validate_kernel(hand, "k");
 }
 
+static void test_asm_frame_limit() {
+  auto kernel = [](int values) {
+    Linearizer hand;
+    hand.buffer_specs = {{BufferRole::Output, {1}, nullptr}};
+    auto add = [&](Op op, Dtype dtype, Args arg, std::vector<IOpPtr> src) {
+      auto u = std::make_shared<IOp>();
+      u->op = op;
+      u->dtype = dtype;
+      u->arg = std::move(arg);
+      u->id = static_cast<int>(hand.iops.size());
+      u->src = std::move(src);
+      hand.iops.push_back(u);
+      return u;
+    };
+    const auto output = add(Op::DEFINE_GLOBAL, Dtype::FLOAT, 0, {});
+    const auto zero = add(Op::CONST, Dtype::INT, 0, {}), one = add(Op::CONST, Dtype::INT, 1, {});
+    const auto loop = add(Op::LOOP, Dtype::INT, 0, {one});
+    for (int k = 0; k < values; k++)
+      add(Op::IADD, Dtype::INT, 0, {loop, zero});
+    add(Op::STORE, Dtype::FLOAT, 0, {output, loop, add(Op::CONST, Dtype::FLOAT, 1.0f, {})});
+    add(Op::ENDLOOP, Dtype::FLOAT, 0, {loop});
+    return hand;
+  };
+  const int output_pointer = 8, loop = 8, float_value = 4, sum = 8;
+  const int sums_that_fit = (512 * 1024 - output_pointer - loop - float_value) / sum;
+  CodegenX86(X86ABI::SystemV).generate(kernel(sums_that_fit), "k");
+  std::string message;
+  try {
+    CodegenX86(X86ABI::SystemV).generate(kernel(sums_that_fit + 1), "k");
+  } catch (const std::runtime_error &e) {
+    message = e.what();
+  }
+  check(message.find("use the C or LLVM backend") != std::string::npos,
+        "asm frame: a kernel past 512 KiB of stack slots is rejected: " + message);
+}
+
 static void test_wgsl_output_blocks() {
   HostRandom rng(90);
   auto host = [&](std::vector<int> shape) { return host_random(rng, std::move(shape)); };
@@ -2891,6 +2927,7 @@ int main(int argc, char **argv) {
       {"unroll_tail", test_unroll_tail},
       {"padded_lanes", test_padded_lanes},
       {"index_dag", test_index_dag},
+      {"asm_frame_limit", test_asm_frame_limit},
       {"wgsl_output_blocks", test_wgsl_output_blocks},
       {"group_placement", test_group_placement},
       {"cpu_scatter", test_cpu_scatter},

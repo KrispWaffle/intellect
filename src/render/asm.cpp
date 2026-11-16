@@ -2,8 +2,9 @@
 #include <cstdio>
 #include <stdexcept>
 
-// Keeps every rbp displacement and frame size inside a signed 32-bit field.
-static constexpr long long max_frame = 0x7fff0000;
+// The frame lives on the caller's or a pool thread's stack, 1 MiB by default
+// on Windows; half of it leaves room for the host's frames.
+static constexpr long long max_frame = 512 * 1024;
 static constexpr long long page_size = 4096;
 
 static std::string hex32(uint32_t val) {
@@ -115,9 +116,10 @@ std::string CodegenX86::generate(const Linearizer &lin, const std::string &kerne
   auto add_slot = [&](const IOp &u, long long size) {
     frame += size;
     if (frame > max_frame)
-      throw std::runtime_error("codegen: kernel needs more than " +
+      throw std::runtime_error("codegen: kernel needs more than the " +
                                std::to_string(max_frame) +
-                               " bytes of x86 stack slots");
+                               " bytes of stack an x86 assembly kernel may use; "
+                               "use the C or LLVM backend");
     slots[u.id] = -frame;
   };
   for (auto &u : lin.iops)
