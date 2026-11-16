@@ -3,7 +3,6 @@
 #include "compiler/schedule_internal.hpp"
 #include <algorithm>
 #include <cstdint>
-#include <functional>
 #include <limits>
 #include <sstream>
 #include <stdexcept>
@@ -330,8 +329,6 @@ struct Partition {
   std::unordered_map<const IOp *, RowGroup> row_groups;
 };
 
-// Each node a fusion reaches from its compute, before the fused value, mapped
-// to that value.
 std::unordered_map<const IOp *, const IOp *> epilogue_regions(const std::vector<IOpPtr> &order,
                                                               const Fusions &fusions) {
   std::unordered_map<const IOp *, const IOp *> region;
@@ -345,9 +342,6 @@ std::unordered_map<const IOp *, const IOp *> epilogue_regions(const std::vector<
   return region;
 }
 
-// A stored value inside an epilogue becomes the epilogue's value when the rest
-// of the epilogue reads the part below it only through it. Otherwise the
-// epilogue's compute gets its own stage.
 void end_epilogues_at_stored(const std::vector<IOpPtr> &order, Fusions &fusions,
                              const std::unordered_set<const IOp *> &stored) {
   const auto region = epilogue_regions(order, fusions);
@@ -367,24 +361,21 @@ void end_epilogues_at_stored(const std::vector<IOpPtr> &order, Fusions &fusions,
         if (auto fused = region.find(source.get()); fused != region.end() && fused->second == value)
           pending.push_back(source.get());
     }
-    const bool through_end = std::all_of(order.begin(), order.end(), [&](const IOpPtr &node) {
+    auto reads_past_end = [&](const IOpPtr &node) {
       auto fused = region.find(node.get());
-      if ((fused == region.end() || fused->second != value) && node.get() != value)
-        return true;
-      return below.count(node.get()) ||
-             std::none_of(node->src.begin(), node->src.end(), [&](const IOpPtr &source) {
-               return source.get() != end && below.count(source.get());
+      const bool above = node.get() == value ||
+                         (fused != region.end() && fused->second == value && !below.count(node.get()));
+      return above && std::any_of(node->src.begin(), node->src.end(), [&](const IOpPtr &source) {
+               return source.get() != end && below.count(source.get()) != 0;
              });
-    });
-    auto fusion = fusions.extract(value);
-    if (through_end)
-      fusions.emplace(end, std::move(fusion.mapped()));
+    };
+    const IOpPtr compute = fusions.at(value);
+    fusions.erase(value);
+    if (std::none_of(order.begin(), order.end(), reads_past_end))
+      fusions.emplace(end, compute);
   }
 }
 
-// Stages for roots. A stored value always gets its own stage, so a fusion that
-// would compute it inside another stage shrinks or goes, and the result says
-// which fusions remain.
 Partition partition(std::span<const IOpPtr> roots,
                     const std::vector<IOpPtr> &order,
                     Fusions fusions,
@@ -1124,16 +1115,17 @@ const IOp *widest_fitting_value(const std::vector<IOpPtr> &stages) {
   return nullptr;
 }
 
-// When a split changes the fusions, the splits are chosen again for the new
-// fusions from reread alone, because validate_plan starts there.
+bool same_fusions(const Partition &a, const Partition &b) {
+  return a.epilogues == b.epilogues && a.prologues == b.prologues && a.views == b.views;
+}
+
 void cap_wgsl_reads(Partition &plan, std::span<const IOpPtr> roots, const std::vector<IOpPtr> &order,
                     const std::unordered_set<const IOp *> &reread) {
   auto stored = reread;
   while (const IOp *split = widest_fitting_value(plan.stages)) {
     stored.insert(split);
     auto next = partition(roots, order, plan.epilogues, plan.prologues, plan.views, {}, stored);
-    if (next.epilogues != plan.epilogues || next.prologues != plan.prologues ||
-        next.views != plan.views) {
+    if (!same_fusions(next, plan)) {
       stored = reread;
       next = partition(roots, order, next.epilogues, next.prologues, next.views, {}, stored);
     }
