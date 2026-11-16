@@ -3,7 +3,6 @@
 #include "backends/webgpu/dispatch.hpp"
 #include "backends/webgpu/render.hpp"
 #include "runtime/capture_hooks.hpp"
-#include <algorithm>
 #include <optional>
 #include <stdexcept>
 #include <string>

@@ -8,9 +8,7 @@
 #include "viz/server.hpp"
 #include "viz/trace.hpp"
 #include <algorithm>
-#include <cerrno>
 #include <charconv>
-#include <cstdio>
 #include <cstdlib>
 #include <cstring>
 #include <filesystem>

@@ -1,14 +1,12 @@
 #ifndef LINEARIZE_HPP
 #define LINEARIZE_HPP
 
-#include <cassert>
 #include <functional>
 #include <map>
-#include <memory>
 #include <optional>
-#include <sstream>
 #include <string>
 #include <unordered_map>
+#include <unordered_set>
 #include <variant>
 #include <vector>
 #include "compiler/schedule.hpp"
