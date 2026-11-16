@@ -13,7 +13,7 @@
 namespace webgpu_detail {
 
 #define INTELLECT_WEBGPU_PROCS(X)                                                                  \
-  X(CreateInstance) X(InstanceRequestAdapter) X(InstanceWaitAny) X(InstanceRelease)               \
+  X(CreateInstance) X(InstanceRequestAdapter) X(InstanceWaitAny)                                  \
   X(AdapterGetInfo) X(AdapterGetLimits) X(AdapterRequestDevice) X(AdapterInfoFreeMembers)          \
   X(AdapterRelease) X(DeviceGetQueue) X(DeviceCreateBuffer) X(DeviceCreateShaderModule)           \
   X(DeviceCreateComputePipeline) X(DeviceCreateBindGroupLayout) X(DeviceCreatePipelineLayout)      \
@@ -66,7 +66,6 @@ private:
 };
 
 struct DeviceState {
-  int ordinal = 0;
   std::string name;
   WGPULimits limits = WGPU_LIMITS_INIT;
   Ref<WGPUDevice> device;

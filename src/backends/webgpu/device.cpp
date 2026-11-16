@@ -193,8 +193,6 @@ Adapter request_adapter(WGPUPowerPreference preference) {
   WGPUAdapterInfo info = WGPU_ADAPTER_INFO_INIT;
   if (p.AdapterGetInfo(result.adapter, &info) == WGPUStatus_Success) {
     adapter.info.name = text(info.device);
-    adapter.info.vendor = text(info.vendor);
-    adapter.info.driver = text(info.description);
     adapter.info.backend = backend_name(info.backendType);
     adapter.info.type = adapter_type(info.adapterType);
     adapter.vendor_id = info.vendorID;
@@ -203,9 +201,7 @@ Adapter request_adapter(WGPUPowerPreference preference) {
   }
   WGPULimits limits = WGPU_LIMITS_INIT;
   if (p.AdapterGetLimits(result.adapter, &limits) == WGPUStatus_Success) {
-    adapter.info.max_buffer_size = limits.maxBufferSize;
     adapter.info.max_storage_buffer_binding_size = limits.maxStorageBufferBindingSize;
-    adapter.info.max_storage_buffers_per_shader_stage = limits.maxStorageBuffersPerShaderStage;
   }
   return adapter;
 }
@@ -296,7 +292,6 @@ std::shared_ptr<DeviceState> device(int ordinal) {
                              std::to_string(adapters.size()) + ")");
   Adapter &adapter = adapters[ordinal];
   auto state = std::make_shared<DeviceState>();
-  state->ordinal = ordinal;
   state->name = adapter.info.name;
   // Without requiredLimits a device gets WebGPU's default limits, such as
   // 128 MiB per storage binding.
