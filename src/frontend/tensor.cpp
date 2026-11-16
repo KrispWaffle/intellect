@@ -628,8 +628,14 @@ std::shared_ptr<Tensor> relu(const std::shared_ptr<Tensor> &a) {
   return y;
 }
 std::shared_ptr<Tensor> clamp(const std::shared_ptr<Tensor> &a, float lo, float hi) {
-  return make_binary_op(Op::MINIMUM, make_binary_op(Op::MAXIMUM, a, tensor(lo)),
-                        tensor(hi));
+  auto y = make_binary_op(Op::MINIMUM, make_binary_op(Op::MAXIMUM, a, tensor(lo)),
+                          tensor(hi));
+  y->gradient = [a, lo, hi](const std::shared_ptr<Tensor> &g) {
+    auto inside = less(tensor(lo), a) * less(a, tensor(hi));
+    return std::vector<std::pair<std::shared_ptr<Tensor>, std::shared_ptr<Tensor>>>{
+        {a, where(inside, g, tensor(0.0f))}};
+  };
+  return y;
 }
 
 std::shared_ptr<Tensor> reshape(const std::shared_ptr<Tensor> &a,

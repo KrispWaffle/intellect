@@ -590,14 +590,14 @@ with one element and returns one expression per parameter, each with that
 parameter's shape. Nothing runs: compile a gradient like any other expression.
 A parameter the output does not depend on gets zeros. `less` and `equal` have
 zero gradient, and `stateless_uniform` sends none to its seed. `maximum` and
-`minimum` send the gradient to the operand they selected, or to the rhs on
-ties and where either operand is NaN, and +0 to the other, even for an
-infinite upstream gradient, as in PyTorch. `relu` sends the gradient where
-`x > 0` or `x` is NaN and +0 elsewhere, including at 0, as PyTorch's `relu`
-does. Max/min
-reductions split it evenly between tied elements. `clamp(x, lo, hi)` is built
-from them, so its gradient is 1 strictly inside `(lo, hi)` and 0 at a bound,
-outside it and for NaN, which matches PyTorch's `clamp` with scalar bounds.
+`minimum` match PyTorch. The operand they selected gets the gradient and the
+other gets +0, even for an infinite upstream gradient. Equal operands get half
+each, and where either operand is NaN both get all of it. `relu` sends the
+gradient where `x > 0` or `x` is NaN and +0 elsewhere, including at 0, as
+PyTorch's `relu` does. Max/min reductions split it evenly between tied
+elements. `clamp(x, lo, hi)` has gradient 1 strictly inside `(lo, hi)` and 0
+at a bound, outside it and for NaN, which matches PyTorch's `clamp` with
+scalar bounds.
 `abs` has gradient `sign(x)`, which is 0 at both zeros and at NaN, as in
 PyTorch, `tanh` has gradient `1 - tanh(x)^2`, and `erf` has gradient
 `2/sqrt(pi) exp(-x^2)`, which is 0 at both infinities, as in PyTorch.
