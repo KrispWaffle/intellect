@@ -84,13 +84,13 @@ const code = section('let T = null;',
   section('function fmtUs', 'function fmtBytes') +
   section('function runFacts(', 'function showRun') +
   section('const compareKey', 'function diffBox') + section('function lineDiff', 'function rewriteCard') +
-  section('function previousGraph', 'function rewriteDiff(') +
+  section('function graphOf(', 'function rewriteDiff(') +
   section('const SHAPE_ARG =', 'function appendMarked(') + section('function stageCode(', 'function stageListing(') +
   section('const linearText =', 'function visibleRoots') +
   section('function searchPlans(', 'function renderSearch') +
   section('function load(trace)', 'function openFile') +
-  '\n({ load, downloadViewer, parseTraceText, mergeChunk, showSource, runFacts, matchKernels, sourceOf, scheduleOf, diffHunks, changeText, graphCode, baseGraph, stageCode, basePartition, codeHits, matchesFilter, searchPlans, searchBatches, S })';
-const { load, downloadViewer, parseTraceText, mergeChunk, showSource, runFacts, matchKernels, sourceOf, scheduleOf, diffHunks, changeText, graphCode, baseGraph, stageCode, basePartition, codeHits, matchesFilter, searchPlans, searchBatches, S } =
+  '\n({ load, downloadViewer, parseTraceText, mergeChunk, showSource, runFacts, matchKernels, sourceOf, scheduleOf, diffHunks, changeText, graphCode, graphOf, baseGraph, stageCode, basePartition, codeHits, matchesFilter, searchPlans, searchBatches, S })';
+const { load, downloadViewer, parseTraceText, mergeChunk, showSource, runFacts, matchKernels, sourceOf, scheduleOf, diffHunks, changeText, graphCode, graphOf, baseGraph, stageCode, basePartition, codeHits, matchesFilter, searchPlans, searchBatches, S } =
   vm.runInContext(code, context);
 
 async function download(expected) {
@@ -272,6 +272,11 @@ async function download(expected) {
   assert.deepEqual(passes.steps.map(st => passes.steps.indexOf(baseGraph(passes, st))), [-1, 0, 1, -1, -1, -1],
     'lowering is compared with the Tensor graph, a rewrite with the graph before it, and a rewrite without a snapshot or any other step with nothing');
   assert.equal(baseGraph({ steps: [passes.steps[1]] }, passes.steps[1]), null, 'a program stage has no Tensor graph to compare with');
+  const late = passes.steps[3], stagesStep = { kind: 'partition', name: 'stages', root: 5, nodes: [0, 4, 5], stages: [] };
+  const program = { steps: [{ kind: 'graph', name: 'program graph', root: 6, nodes: [6] }, passes.steps[1], late,
+    { kind: 'partition', name: 'partition', root: 5, nodes: [0, 4, 5], stages: [] }, stagesStep] };
+  assert.deepEqual([graphOf(passes, late), graphOf(program, late)], [passes.steps[4], stagesStep],
+    'a rewrite without a snapshot shows the final graph: a kernel\'s schedule, or a program\'s stages');
   const planned = { nodes: [
     { op: 'ARRAY', shape: [8, 4], id: 1, src: [] }, { op: 'MATMUL', shape: [8, 2], id: 4, src: [0, 0] },
     { op: 'ADD', shape: [8, 2], id: 5, src: [1, 0] }, { op: 'REDUCE', arg: 'Sum axes=[1]', shape: [8], id: 6, src: [2] }] };
