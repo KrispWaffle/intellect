@@ -223,6 +223,10 @@ max_pool2d_default_stride
 max_pool2d_empty_batch
 max_pool2d_grad
 max_pool2d_padded_ceil
+maximum_grad_lhs
+maximum_grad_rhs
+minimum_grad_lhs
+minimum_grad_rhs
 mixed_2x3x4
 movement_empty_reshape
 movement_merge_heads_bias

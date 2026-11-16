@@ -165,9 +165,11 @@ std::vector<TensorPtr> gradients(const TensorPtr &output,
       break;
     case Op::MAXIMUM:
     case Op::MINIMUM: {
-      auto lhs = t->op == Op::MAXIMUM ? less(b, a) : less(a, b);
-      contribute(a, where(lhs, g, tensor(0.0f)));
-      contribute(b, where(lhs, tensor(0.0f), g));
+      auto a_loses = t->op == Op::MAXIMUM ? less(a, b) : less(b, a);
+      auto b_loses = t->op == Op::MAXIMUM ? less(b, a) : less(a, b);
+      auto share = where(equal(a, b), g * tensor(0.5f), g);
+      contribute(a, where(a_loses, tensor(0.0f), share));
+      contribute(b, where(b_loses, tensor(0.0f), share));
       break;
     }
     case Op::CMPLT:
