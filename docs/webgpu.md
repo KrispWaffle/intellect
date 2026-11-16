@@ -96,8 +96,9 @@ Dawn's D3D12 backend, on Linux Vulkan, and on macOS Metal.
 A WebGPU `jit()` function compiles a `Kernel` per output. With
 [`resident`](api.md#updating-captured-tensors) set, it compiles one program for
 every output and keeps its `write_back` tensors on the device between calls.
-`Optimizer::compile` programs and resident training support the CPU and CUDA
-only and reject a WebGPU device.
+`Optimizer::compile` on a WebGPU device compiles the loss and each update as
+separate kernels, as with LLVM. `nn::compile_resident` supports the CPU and
+CUDA only and rejects a WebGPU device.
 
 ### What a run does
 
@@ -387,6 +388,15 @@ without asking.
 [gpt2_chat/](https://github.com/KrispWaffle/intellect/tree/main/examples/webgpu/gpt2_chat)
 holds the chat page `gpt2_chat.cpp` exports: a Web Worker runs the tokenizer,
 the model, and sampling, and the page streams each token as it arrives.
+
+[gpt2.cpp](https://github.com/KrispWaffle/intellect/blob/main/examples/webgpu/gpt2.cpp)
+prints GPT-2's `--top` most likely next tokens for a prompt, or for each line
+you type when you give none. It runs on CUDA when CUDA is available and on the
+CPU otherwise. Pass `--webgpu` to run it on WebGPU:
+
+```sh
+intellect examples/webgpu/gpt2.cpp path/to/gpt2 --webgpu The capital of France is
+```
 
 ## SmolLM2 chat
 

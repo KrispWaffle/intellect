@@ -16,7 +16,9 @@ std::filesystem::path webgpu_export_directory();
 //   <kernel_name>.json         its buffers, its stages with each stage's WGSL
 //                              module, its named inputs and its output
 //   <kernel_name>.safetensors  the values of its other inputs, as float16
-//                              unless that overflows or changes an integer
+//                              unless that overflows, changes an integer or
+//                              moves a value by more than 2^-11 of the
+//                              input's largest magnitude
 //   intellect-webgpu.js        the runtime that loads and runs them
 // runtime_inputs names the inputs a page sets on each run, such as token
 // ids; each must be one of the kernel's inputs. Every other input is written

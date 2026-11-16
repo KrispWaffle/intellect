@@ -363,7 +363,7 @@ topic:
   standalone C program.
 - `examples/training/`: models trained with gradients and `nn`, from linear
   regression to MNIST and a small transformer.
-- `examples/webgpu/`: GPT-2 and Stable Diffusion, natively or exported to the
+- `examples/webgpu/`: GPT-2, SmolLM2 and Stable Diffusion, natively or exported to the
   browser; see [WebGPU](docs/webgpu.md).
 - `examples/benchmarks/`: benchmark workers and their Python drivers.
 
