@@ -89,11 +89,24 @@ static void equal_bits(const std::vector<float> &a,const std::vector<float> &b,c
     check((std::isnan(a[i])&&std::isnan(b[i])) ||
           std::bit_cast<uint32_t>(a[i])==std::bit_cast<uint32_t>(b[i]),name+" element "+std::to_string(i));
 }
+// A plan that reorders a sum of n terms may move each output by 2 n 2^-24 of the
+// largest finite reference magnitude, the bound the schedule search and the
+// benchmarks accept for such a plan.
+static double reorder_bound(const KernelPlan &plan) {
+  std::uint64_t terms = 0;
+  for (size_t i = 0; i < plan.stages.size(); ++i) terms = std::max(terms, reordered_terms(plan, i));
+  return 2.0 * double(terms) * 0x1p-24;
+}
 static void matches(const std::vector<float> &got, const std::vector<float> &want, float tolerance,
-                    const std::string &name) {
+                    const std::string &name, double reorder = 0) {
   check(got.size() == want.size(), name + " size");
+  double scale = 0;
+  for (float value : want) if (std::isfinite(value)) scale = std::max(scale, std::fabs(double(value)));
   for (size_t i = 0; i < got.size(); ++i)
-    check(host_matches(got[i], want[i], tolerance), name + " element " + std::to_string(i));
+    check(host_matches(got[i], want[i], tolerance) ||
+              (std::isfinite(got[i]) && std::isfinite(want[i]) &&
+               std::fabs(double(got[i]) - want[i]) <= reorder * scale),
+          name + " element " + std::to_string(i));
 }
 static void driver(CUresult result, const char *api) {
   if(result==CUDA_SUCCESS) return;
@@ -1784,7 +1797,7 @@ int main(int argc,char **argv) {
     } cleanup;
     auto available=CudaJitKernel::availability();
     if(!available.available) {std::cout<<available.reason<<'\n'; return required?1:77;}
-    cuda_detail::test::poison_allocations(true);
+    cuda_detail::test::poison_device_memory(true);
     if (!schedule_only) for(bool reuse:{false,true}) contexts(reuse);
     if (!schedule_only) std::cout<<"CUDA context stacks: 2 reuse modes, "<<checks<<" checks passed\n";
     if(context_only) return 0;
@@ -1801,18 +1814,12 @@ int main(int argc,char **argv) {
         GenerateOptions go{genType::CUDA}; go.optimize=optimize; go.schedule=mode; go.kernel_name="test_"+c.name;
         auto options=shared_options(reuse);
         auto generated=generate(c.build(inputs),go);
-        const bool reorders=std::any_of(generated.plan.stages.begin(),generated.plan.stages.end(),reassociates);
-        auto k=CudaJitKernel::compile(generated,options);
-        auto expected=c.ref(c.inputs);
-        if(!reorders) {
-          matches(k.run(),expected.values,c.tolerance(),c.name);
-          matches(k.run(),expected.values,c.tolerance(),c.name+" repeat");
-        } else {
+        if(std::any_of(generated.plan.stages.begin(),generated.plan.stages.end(),reassociates))
           reordered.insert(c.name);
-          matches(CudaJitKernel::compile(strict_sums(generated),options).run(),expected.values,c.tolerance(),
-                  c.name+" strict sums");
-          equal_bits(k.run(),k.run(),c.name+" repeat");
-        }
+        auto k=CudaJitKernel::compile(generated,options);
+        const auto first=k.run();
+        matches(first,c.ref(c.inputs).values,c.tolerance(),c.name,reorder_bound(generated.plan));
+        equal_bits(k.run(),first,c.name+" repeat");
         ++runs;
       }
       if (!schedule_only) {
@@ -1856,25 +1863,19 @@ int main(int argc,char **argv) {
         auto inputs = host_inputs(c.numeric);
         GenerateOptions go{genType::CUDA}; go.schedule = ScheduleMode::Default;
         auto generated = generate(c.numeric.build(inputs), go);
-        bool reorders = false;
         for (const auto &stage : generated.plan.stages) {
           if (!groups_steps(stage.schedule)) continue;
           auto kind = stage.compute->reduction.kind;
           const bool exact = kind == ReduceKind::Min || kind == ReduceKind::Max;
           check(reassociates(stage) == !exact, c.numeric.name + " only a sum's tree reorders");
           ++(exact ? exact_trees : sum_trees);
-          reorders = reorders || !exact;
         }
         auto options = shared_options(reuse);
         const auto expected = c.numeric.ref(c.numeric.inputs).values;
         auto kernel = CudaJitKernel::compile(generated, options);
         const auto first = kernel.run();
         equal_bits(kernel.run(), first, c.numeric.name + " Default repeat");
-        if (reorders)
-          equal_bits(CudaJitKernel::compile(strict_sums(generated), options).run(), expected,
-                     c.numeric.name + " Default with strict sums");
-        else
-          equal_bits(first, expected, c.numeric.name + " Default automatic");
+        matches(first, expected, 0, c.numeric.name + " Default", reorder_bound(generated.plan));
         ++runs;
       }
       check(exact_trees >= 6, "Default selects exact trees on the min/max special rows");

@@ -1192,6 +1192,7 @@ void CudaJitKernel::run_into_impl(std::span<float> output, size_t repetitions) c
       if (p.bindings[i].role != BufferRole::Scratch) ptrs[i] = admitted[i];
     auto args = arguments(ptrs);
     p.times.allocation_ms += elapsed(t);
+    cuda_detail::poison_output(op.state(), ptrs.back(), out.byte_size, p.stream);
     p.times.execution_ms = p.execute(op, selected, args, nullptr, repetitions);
     t = Clock::now(); copy_dtoh(op, output.data(), ptrs.back(), out.byte_size);
     p.times.download_ms = elapsed(t);
