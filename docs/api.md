@@ -184,10 +184,11 @@ without compiling anything; see
 `set_compile_search(ScheduleSearchOptions)`, or the environment variable
 `BEAM=N`, makes every compile search: `Kernel::compile` of an expression,
 `jit()` functions on their first call for each input shape, `Optimizer::compile`
-and `nn::compile_resident`, on C, LLVM and CUDA. A `jit()` function on those
-backends traces on that call's input values while it is on, and
-`compile(shapes)` of a function with inputs waits for the first call. WebGPU
-functions are not searched and compile as before. `compile_search_tally()` reports how many
+and `nn::compile_resident`, on C, LLVM, assembly and CUDA. On assembly, only
+scatter stages have moves. A `jit()` function on those backends traces on that
+call's input values while it is on, and `compile(shapes)` of a function with
+inputs waits for the first call. WebGPU functions are not searched and compile
+as before. `compile_search_tally()` reports how many
 kernels it searched and how many came from the cache; see
 [searching every compile](performance.md#searching-every-compile).
 
@@ -428,7 +429,7 @@ CUDA emits `__global__` stage entries with the same pointer argument order.
 `BufferRole::Scratch` buffers, then `BufferRole::Output` last. Input entries
 retain a `std::shared_ptr<const Tensor>` in `input`; scratch/output entries
 have null `input`. Check for `BufferRole::Input` before dereferencing `input`.
-An input used several times appears once; optimization may remove inputs.
+An input used several times appears once.
 
 When calling generated code yourself, allocate each scratch and output buffer
 separately using its exact `byte_size`. Pass every pointer in binding order. Scratch contents
@@ -600,7 +601,7 @@ gradient where `x > 0` or `x` is NaN and +0 elsewhere, including at 0, as
 PyTorch's `relu` does. Max/min reductions split it evenly between tied
 elements. `clamp(x, lo, hi)` has gradient 1 strictly inside `(lo, hi)` and 0
 at a bound, outside it and for NaN, which matches PyTorch's `clamp` with
-scalar bounds.
+scalar bounds from PyTorch 2.14.
 `abs` has gradient `sign(x)`, which is 0 at both zeros and at NaN, as in
 PyTorch, `tanh` has gradient `1 - tanh(x)^2`, and `erf` has gradient
 `2/sqrt(pi) exp(-x^2)`, which is 0 at both infinities, as in PyTorch.
@@ -668,7 +669,8 @@ Kernel::compile(dw, Device::cpu()).run(); // 2 * w * x^2 = {1, 4}
   library whose double `log` or `cos` rounds differently can change a value's
   last float32 bit. `normal` rejects a negative or NaN `std`.
   The `kaiming_*` and `xavier_*` initializers are `torch.nn.init`'s, with a
-  leaky_relu slope `a` and a `gain`. They read a rank-2 shape as `[out, in]`,
+  leaky_relu slope `a` and a `gain`. `a` defaults to 0.01, where
+  `torch.nn.init` defaults to 0. They read a rank-2 shape as `[out, in]`,
   the layout of `nn::Linear`'s weight, and a higher rank as a convolution
   weight `[out, in / groups, kernel...]`, whose fans are those channels times
   the kernel's element count, as PyTorch computes them. For `x @ W`, create
@@ -767,11 +769,11 @@ Kernel::compile(dw, Device::cpu()).run(); // 2 * w * x^2 = {1, 4}
   class indices as floats (see
   [integer and boolean values](operations.md#integer-and-boolean-values)).
   A label that is not an integer in `[0, C)` makes its row NaN, where PyTorch
-  throws. A label equal to `ignore_index` gives its row 0, and `Mean` divides by
+  throws. A label equal to `ignore_index` gives its row -0, and `Mean` divides by
   the rows that are not ignored, so it is NaN when all are. `ignore_index`
   defaults to none, not PyTorch's -100, so a -100 label is NaN unless you pass
   `-100`.
-- `SGD(params, lr, momentum = 0, weight_decay = 0, nesterov = false)` and
+- `SGD(params, lr = 0.001, momentum = 0, weight_decay = 0, nesterov = false)` and
   `Adam(params, lr = 0.001, betas = {0.9, 0.999}, eps = 1e-8)`.
   Parameters must be distinct ARRAY tensors. SGD follows `torch.optim.SGD` with
   `dampening=0` and has no dampening parameter, so its positional order differs
@@ -779,7 +781,7 @@ Kernel::compile(dw, Device::cpu()).run(); // 2 * w * x^2 = {1, 4}
   weight decay must be finite and nonnegative. Weight decay adds
   `weight_decay * p` to the gradient. Momentum keeps one buffer per parameter,
   `b = momentum * b + d`, and steps by `b`, or by `d + momentum * b` with
-  `nesterov`. `sgd.momentum_buffer()` returns the buffers, empty without
+  `nesterov`, which requires a momentum above 0. `sgd.momentum_buffer()` returns the buffers, empty without
   momentum. Momentum 0 and weight decay 0 keep plain SGD's graph. Adam's
   `betas` is the pair `{b1, b2}`, one argument as in PyTorch, and both must be
   in `[0, 1)`. `eps` must be finite and nonnegative. `adam.exp_avg()` and
@@ -806,7 +808,10 @@ Kernel::compile(dw, Device::cpu()).run(); // 2 * w * x^2 = {1, 4}
   `params` and `lr`, as in `SGD({g0, g1}, {lr0, lr1}, momentum)`: the
   parameters in `groups[g]` train at `lr[g]`, and every later argument keeps
   its position. There must be one rate per group and at least one group. A
-  tensor may appear in only one group. `parameters()` and the state accessors
+  tensor may appear in only one group. A single rate in braces, as in
+  `SGD({{w}, {b}}, {0.1f})`, selects the `params` constructor. `w` and `b`
+  then train as one group at rate 0.1, where `std::vector<float>{0.1f}` throws
+  for the missing rate. `parameters()` and the state accessors
   list the groups joined in order. `optim.lrs()` holds one rate per group, and
   `optim.lr` is group 0's rate, so with several groups assign `optim.lrs()[g]`.
   Clipping and accumulation cover all groups together, as `clip_grad_norm_`
@@ -949,7 +954,7 @@ auto step = optim.compile(nn::sparse_categorical_crossentropy(model.forward(x), 
   `nn::uniform`. `groups` must be positive and divide `in` and `out`, or the
   constructor throws `std::invalid_argument`. The pools have no module: a
   `Sequential` layer can be a lambda such as
-  `[](const TensorPtr &x) { return nn::max_pool2d(x, 2); }`, which takes its
+  `[](const nn::TensorPtr &x) { return nn::max_pool2d(x, 2); }`, which takes its
   index as PyTorch's `MaxPool2d` does.
 - `nn::Embedding(num_embeddings, embedding_dim)` is `torch.nn.Embedding`
   without `padding_idx`, `max_norm`, `scale_grad_by_freq` or sparse gradients.
@@ -970,9 +975,9 @@ auto step = optim.compile(nn::sparse_categorical_crossentropy(model.forward(x), 
   float32 input.
 - `nn::Sequential{layers...}` applies its layers in order. A layer is a module
   with a unary `forward`, held by `shared_ptr`, or any other callable from
-  `TensorPtr` to `TensorPtr`: a function such as `relu`, `tanh`, `nn::silu` or
+  `nn::TensorPtr` to `nn::TensorPtr`: a function such as `relu`, `tanh`, `nn::silu` or
   `nn::gelu`, or a lambda, which supplies extra arguments, as in
-  `[](const TensorPtr &x) { return nn::leaky_relu(x, 0.2f); }`. Every layer
+  `[](const nn::TensorPtr &x) { return nn::leaky_relu(x, 0.2f); }`. Every layer
   takes the next index, so the model above has PyTorch's keys `0.weight`,
   `0.bias`, `2.weight` and `2.bias`. Only modules register parameters: tensors
   a callable captures are not in `parameters()` or `state_dict()`.
@@ -1017,9 +1022,9 @@ auto step = optim.compile(nn::sparse_categorical_crossentropy(model.forward(x), 
   ```cpp
   struct Mlp : nn::Module {
     std::shared_ptr<nn::Linear> hidden = register_module("hidden", std::make_shared<nn::Linear>(4, 8));
-    TensorPtr scale = register_parameter("scale", tensor({8}, std::vector<float>(8, 1.0f)));
+    nn::TensorPtr scale = register_parameter("scale", tensor({8}, std::vector<float>(8, 1.0f)));
     std::shared_ptr<nn::Linear> out = register_module("out", std::make_shared<nn::Linear>(8, 3));
-    TensorPtr forward(const TensorPtr &x) const { return out->forward(relu(hidden->forward(x)) * scale); }
+    nn::TensorPtr forward(const nn::TensorPtr &x) const { return out->forward(relu(hidden->forward(x)) * scale); }
   };
   ```
 
@@ -1097,7 +1102,7 @@ of the file, a header length past the end of the file or past 100,000,000
 bytes, safetensors' own limit, and a header of more than 2^20 JSON values
 (array items, member values and the header itself), so a hostile header cannot
 expand to gigabytes in memory. It ignores
-`__metadata__`, which `save` never writes. `save` rejects a name that is not
+`__metadata__`, a name `save` rejects as reserved. `save` rejects a name that is not
 valid UTF-8, which the format requires, and names it with its bytes escaped.
 These are `std::invalid_argument`; a file that cannot be opened, read or
 written throws `std::runtime_error`.
