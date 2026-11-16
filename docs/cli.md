@@ -89,7 +89,8 @@ size and modification time. It does not test the compiler or execute the cached
 program. Changed inputs are `stale`, absent executables are `missing`, and
 damaged indexes are `invalid`. Entries without build metadata are `unknown`.
 An artifact whose inputs match but which no index selects is `unindexed`; the
-next build removes it once it is an hour old. An absent cache is an empty list.
+next build removes it once it is an hour old, or sooner when the cache is over
+its size limit. An absent cache is an empty list.
 
 The terminal view of `list devices` puts each device's details beside its row,
 or below it in a terminal too narrow for that. A GPU's name and memory lead its

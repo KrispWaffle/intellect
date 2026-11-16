@@ -383,7 +383,8 @@ uint64_t cache_limit() {
   return limit ? limit : UINT64_MAX;
 }
 
-void evict(const fs::path &root, const Record &kept, const std::string &replaced, uint64_t limit) {
+void evict(const fs::path &root, const fs::path &own_index, const Record &kept, const std::string &replaced,
+           uint64_t limit) {
   const auto &keep = kept.entry;
   std::error_code error;
   if (!replaced.empty() && replaced != keep) fs::remove_all(root / replaced, error);
@@ -395,7 +396,8 @@ void evict(const fs::path &root, const Record &kept, const std::string &replaced
     if (item.path().extension() == ".json" && is_hex(stem, 64)) {
       try {
         const auto record = parse_record(item.path());
-        if (record.entry != keep && record.source == kept.source && record.config == kept.config) {
+        if (item.path() != own_index && record.entry != keep && record.source == kept.source &&
+            record.config == kept.config) {
           fs::remove(item.path(), error);
           fs::remove_all(root / record.entry, error);
           continue;
@@ -426,8 +428,10 @@ void evict(const fs::path &root, const Record &kept, const std::string &replaced
     }
     const auto size = directory_size(entry);
     total += size;
-    if (index == indexed.end()) continue;
-    if (name != keep) used.push_back({fs::last_write_time(index->second, error), index->second, entry, size});
+    if (name == keep) continue;
+    const bool selected = index != indexed.end();
+    const auto last_used = fs::last_write_time(selected ? index->second : entry, error);
+    used.push_back({last_used, selected ? index->second : fs::path(), entry, size});
   }
   std::sort(used.begin(), used.end(), [](const Used &a, const Used &b) { return a.time < b.time; });
   for (const auto &item : used) {
@@ -658,7 +662,7 @@ Built build(const fs::path &source, const Manifest &m, const fs::path &root, con
     fs::remove(staged, error);
     if (!fs::is_regular_file(index)) throw std::runtime_error("cannot publish " + index.string());
   } else {
-    evict(root, record, replaced, limit);
+    evict(root, index, record, replaced, limit);
   }
   return {executable_in(destination), kind};
 }

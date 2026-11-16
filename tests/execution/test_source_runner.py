@@ -306,6 +306,30 @@ int main(int argc, char **argv) {
                                          for key, value in manifest.items()))
             return config
 
+        def concurrent_first_builds_each_run_their_own_program():
+            racing_cache = root / "racing cache"
+            racing = [args.cli, "--config", str(args.config), "--cache-dir", str(racing_cache)]
+            seed = root / "seed.cpp"
+            seed.write_text("int main() { return 0; }\n")
+            subprocess.run([*racing, str(seed)], cwd=root, env=environment, check=True, timeout=180)
+            record = json.loads(next(racing_cache.glob("*.json")).read_text(encoding="utf-8"))
+            indexes_that_lengthen_each_eviction_scan = 2000
+            for i in range(indexes_that_lengthen_each_eviction_scan):
+                record.update(entry=f"{i:064x}", source=str(root / f"absent {i}.cpp"))
+                (racing_cache / f"{i + 1:064x}.json").write_text(json.dumps(record), encoding="utf-8")
+            for value in range(15):
+                contested = root / f"contested {value}.cpp"
+                contested.write_text(f"int main() {{ return {value}; }}\n")
+                workers = [subprocess.Popen([*racing, str(contested)], cwd=root, env=environment,
+                                            stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+                           for _ in range(4)]
+                for worker in workers:
+                    stdout, stderr = worker.communicate(timeout=180)
+                    assert worker.returncode == value, (value, worker.returncode, stdout, stderr)
+            shutil.rmtree(racing_cache)
+
+        concurrent_first_builds_each_run_their_own_program()
+
         glibc = (os.confstr("CS_GNU_LIBC_VERSION")
                  if "CS_GNU_LIBC_VERSION" in getattr(os, "confstr_names", {}) else None)
 
@@ -492,6 +516,10 @@ int main(int argc, char **argv) {
         run(second, env=tiny, error="cache miss")
         run(second, env=tiny, error="cache hit")
         run(first, env=tiny, error="cache miss")
+        for index in indexes_for(first):
+            index.unlink()
+        run(second, env=tiny, error="cache miss")
+        assert not builds_of(first), builds_of(first)
         for value in ("x", "-1", "1.5"):
             run(first, env={"INTELLECT_CACHE_MAX_MB": value}, code=2, error="INTELLECT_CACHE_MAX_MB")
         cleaned = subprocess.run([args.cli, "cache", "clean", "--cache-dir", str(cache)], cwd=root, env=environment,
