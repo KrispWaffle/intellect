@@ -6,7 +6,6 @@
 #include <bit>
 #include <cmath>
 #include <cstdint>
-#include <cstdlib>
 #include <filesystem>
 #include <fstream>
 #include <iostream>
@@ -14,6 +13,7 @@
 #include <map>
 #include <cstring>
 #include <sstream>
+#include <stdexcept>
 
 namespace fs = std::filesystem;
 
@@ -69,9 +69,11 @@ static Safetensors parse_safetensors(const std::string &file) {
   return {json::parse(file.substr(8, length)), file.substr(8 + length)};
 }
 
-int main() {
+int main(int argc, char **argv) {
   try {
-    const fs::path dir = fs::temp_directory_path() / ("intellect-export-test-" + std::to_string(std::rand()));
+    if (argc != 2) throw std::runtime_error("usage: intellect_webgpu_export_tests DIR");
+    const fs::path dir = argv[1];
+    fs::remove_all(dir);
     const float inf = std::numeric_limits<float>::infinity();
     auto weights = tensor({8}, {0.5f, -2.0f, 65504.0f, 1.0f + 0x1p-11f, 1.0f + 3 * 0x1p-11f, 0x1p-24f, -inf, 3.0f});
     auto unrepresentable_integer = tensor({2}, {4097.0f, 1.0f});
