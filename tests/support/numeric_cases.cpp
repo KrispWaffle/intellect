@@ -1333,6 +1333,30 @@ static void activation_cases(std::vector<NumericCase> &cases) {
   add("relu_grad_infinite_upstream", {bounds, infinite_upstream},
       [](const Tensors &t) { return gradients(sum(relu(t[0]) * t[1]), {t[0]})[0]; },
       each([](double x, double w) { return x <= 0 ? 0.0 : w; }), false);
+  HostTensor extremum_lhs{{16}, {nan, 1.0f, nan, nan, inf, 2.0f, -0.0f, 0.0f, inf, -inf, -1.0f, 3.0f,
+                                 0.5f, -2.0f, FLT_MAX, -FLT_MAX}};
+  HostTensor extremum_rhs{{16}, {1.0f, nan, nan, -inf, nan, 2.0f, 0.0f, -0.0f, inf, -inf, 3.0f,
+                                 -1.0f, -0.5f, -2.0f, inf, -FLT_MAX}};
+  HostTensor extremum_upstream{{16}, {1.0f, -2.0f, 0.5f, -1.5f, 1.25f, -1.0f, 3.0f, -0.75f, 2.0f,
+                                      -0.5f, 1.0f, -1.0f, 0.25f, 1.5f, -2.0f, 0.5f}};
+  for (bool is_max : {true, false})
+    for (int side : {0, 1})
+      cases.push_back(
+          {std::string(is_max ? "maximum" : "minimum") + (side ? "_grad_rhs" : "_grad_lhs"),
+           {extremum_lhs, extremum_rhs, extremum_upstream},
+           [is_max, side](const Tensors &t) {
+             auto y = is_max ? maximum(t[0], t[1]) : minimum(t[0], t[1]);
+             return gradients(sum(y * t[2]), {t[side]})[0];
+           },
+           [is_max, side](const Hosts &h) {
+             HostTensor out{h[0].shape, {}};
+             for (size_t i = 0; i < h[0].values.size(); i++) {
+               float x = h[side].values[i], other = h[1 - side].values[i], w = h[2].values[i];
+               bool loses = is_max ? x < other : other < x;
+               out.values.push_back(loses ? 0.0f : x == other ? w * 0.5f : w);
+             }
+             return out;
+           }});
   add("clamp_empty", {empty}, [](const Tensors &t) { return clamp(t[0], -1.0f, 1.0f); },
       each([](double x, double) { return x; }), false);
 
