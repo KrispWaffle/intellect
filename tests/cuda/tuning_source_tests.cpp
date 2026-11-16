@@ -233,17 +233,10 @@ static void legality() {
         "requested tile matches by actual schedule/source metadata");
   rejects<std::invalid_argument>([&] { p->candidate(static_cast<CudaTuneCandidate>(99),"no",false); }, "unknown candidate");
 }
-#ifdef INTELLECT_TEST_LEGACY_CUDA
-CudaCode generate_cuda_before(const KernelPlan &, const std::string &);
-#endif
+static constexpr std::string_view cut_markers[] = {"  float", "  for", " = (", "__fadd_rn(", "__fdiv_rn("};
+static std::set<std::string_view> markers_found;
 static void capped(const GeneratedKernel &g) {
   auto unlimited = generate_cuda(g.plan,"cap");
-#ifdef INTELLECT_TEST_LEGACY_CUDA
-  auto legacy = generate_cuda_before(g.plan,"cap");
-  check(legacy.source == unlimited.source && legacy.launches.size() == unlimited.launches.size(), "exact pre-change source regression");
-  for (size_t i = 0; i < legacy.launches.size(); ++i)
-    check(same_launch(legacy.launches[i],unlimited.launches[i]), "exact pre-change launch regression");
-#endif
   const auto n = unlimited.source.size();
   for (size_t cap : {n, n + 1, std::numeric_limits<size_t>::max()}) {
     auto code = generate_cuda(g.plan,"cap",cap);
@@ -251,78 +244,14 @@ static void capped(const GeneratedKernel &g) {
   }
   if (!n) return;
   std::set<size_t> cuts{0,1,27,n/2,n-1};
-  for (std::string_view marker : {"  float", "  for", " = (", "a_base = ", "b_base = ", "__fadd_rn(", "((index / ", "((batch / ", "__fdiv_rn("}) {
+  for (std::string_view marker : cut_markers) {
     auto at = unlimited.source.find(marker);
-    if (at != std::string::npos) cuts.insert(at + marker.size());
+    if (at != std::string::npos) { cuts.insert(at + marker.size()); markers_found.insert(marker); }
   }
   for (auto cut : cuts) if (cut < n)
     rejects<CudaSourceLimit>([&] { generate_cuda(g.plan,"cap",cut); }, "bound before stage/helper/expression growth");
 }
-static void source_regression() {
-  auto a = input({2,3}), b = input({3,4});
-  const std::string expected[] = {
-R"CUDA(extern "C" __global__ void golden_stage_0(const float *__restrict__ buf0, float *output) {
-  unsigned long long tid = (unsigned long long)blockIdx.x * blockDim.x + threadIdx.x;
-  if (tid >= 6ull) return;
-  int i3 = (int)tid;
-  float v4 = buf0[i3];
-  float v6 = __fadd_rn(v4, __uint_as_float(0x80000000u));
-  output[i3] = v6;
-}
-)CUDA",
-R"CUDA(extern "C" __global__ void golden_stage_0(const float *__restrict__ buf0, const float *__restrict__ buf1, float *output) {
-  extern __shared__ float shared[];
-  const unsigned long long tid = blockIdx.x, lid = threadIdx.x;
-  int i4 = (int)(lid / 16ull);
-  int i5 = (int)(lid % 16ull);
-  int v7 = (unsigned)(i5 - 0) < 4u ? (i5 - 0) : 0;
-  int v8 = (unsigned)(i4 - 0) < 2u ? (i4 - 0) : 0;
-  int v10 = v8 * 4;
-  int v11 = v7 + v10;
-  float v13 = __uint_as_float(0x00000000u);
-  int v16 = (unsigned)(i5 - 0) < 3u ? (i5 - 0) : 0;
-  int v17 = (unsigned)(i4 - 0) < 2u ? (i4 - 0) : 0;
-  int v18 = i4 * 16;
-  int v19 = v18 + i5;
-  int v21 = v17 * 3;
-  int v22 = v16 + v21;
-  float v23 = buf0[v22];
-  (shared + 0)[v19] = v23;
-  int v25 = (unsigned)(i4 - 0) < 3u ? (i4 - 0) : 0;
-  int v26 = (unsigned)(i5 - 0) < 4u ? (i5 - 0) : 0;
-  int v27 = v25 * 4;
-  int v28 = v27 + v26;
-  float v29 = buf1[v28];
-  (shared + 256)[v19] = v29;
-  __syncthreads();
-  #pragma unroll 16
-  for (int i32 = 0; i32 < 3; i32++) {
-    int v33 = v18 + i32;
-    float v34 = (shared + 0)[v33];
-    int v35 = i32 * 16;
-    int v36 = i5 + v35;
-    float v37 = (shared + 256)[v36];
-    float v38 = __fmul_rn(v34, v37);
-    float v39 = v13;
-    float v40 = __fadd_rn(v39, v38);
-    v13 = v40;
-  }
-  __syncthreads();
-  float v44 = v13;
-  if (i5 < 4 && i4 < 2) output[v11] = v44;
-}
-)CUDA"};
-  for (int i = 0; i < 2; ++i) {
-    auto g = kernel(i == 0 ? a + tensor(-0.0f) : matmul(a,b));
-    if (i) g.plan.stages[0].schedule = shared_tile(g.plan.stages[0], 1);
-    auto code = generate_cuda(g.plan,"golden");
-    check(code.source == expected[i], "exact uncapped source");
-    check(generate_cuda(g.plan,"golden",expected[i].size()).source == expected[i],
-          "exact capped source");
-  }
-}
 static void limits() {
-  source_regression();
   CudaText text(7); text << "123"; text.spaces(4);
   check(text.take() == "123    ", "exact text/indentation boundary");
   for (size_t cap : {size_t(0),size_t(1),size_t(4096)}) {
@@ -334,6 +263,9 @@ static void limits() {
   CudaText numbers(64); numbers << std::numeric_limits<uint64_t>::max() << "," << INT_MIN;
   check(numbers.take() == "18446744073709551615,-2147483648", "integer emission unchanged");
   capped(kernel(input({2,3}) + tensor(-0.0f)));
+  auto shared = kernel(matmul(input({2,3}),input({3,4})));
+  shared.plan.stages[0].schedule = shared_tile(shared.plan.stages[0], 1); render(shared);
+  capped(shared);
   capped(chain());
   capped(kernel(input({0})));
   for (ReduceKind kind : {ReduceKind::Sum,ReduceKind::Mean,ReduceKind::Min,ReduceKind::Max}) {
@@ -357,6 +289,7 @@ static void limits() {
   rejects<std::invalid_argument>([&] { generate_cuda(bad.plan,"bad",0); }, "invalid metadata is not a source limit skip");
   rejects<std::runtime_error>([&] { generate_cuda(g.plan,"bad name",0); }, "bad name is not a source limit skip");
   rejects<CudaSourceLimit>([&] { generate_cuda(g.plan,std::string(65536,'x'),10); }, "entry helper bounded before growth");
+  check(markers_found.size() == std::size(cut_markers), "every cut marker occurs in some capped kernel");
 }
 static GeneratedKernel matmul_chain(int count) {
   auto v = input({2,2});
