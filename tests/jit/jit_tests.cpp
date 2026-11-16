@@ -3,6 +3,7 @@
 #include "support/poison.hpp"
 #include "support/reference.hpp"
 #include "support/stage_log.hpp"
+#include "support/sha256.hpp"
 #include "frontend/nn.hpp"
 #include <algorithm>
 #include <chrono>
@@ -435,6 +436,17 @@ void default_cache_directory() {
 }
 #endif
 
+void sha256_digests() {
+  check(sha256::text("") == "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+        "SHA-256 of nothing");
+  sha256::Sha256 split;
+  split.update(std::string_view("ab"));
+  split.update(std::string_view());
+  split.update(std::string_view("c"));
+  check(split.hex() == "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad",
+        "SHA-256 of abc across updates, one of them empty");
+}
+
 void compile_cache(JitOptions opts, const fs::path &root, const fs::path &sleeper) {
   opts.compile_cache_directory = root / "compile cache & ; $()";
   const auto &cache = opts.compile_cache_directory;
@@ -776,6 +788,7 @@ int main(int argc, char **argv) {
 #if !defined(_WIN32) && !defined(__APPLE__)
     default_cache_directory();
 #endif
+    sha256_digests();
     compile_cache(opts, root, sleeper);
     fs::remove_all(opts.work_root);
     std::cout << "JIT: " << checks << " checks passed\n";
