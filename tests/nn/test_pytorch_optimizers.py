@@ -17,6 +17,7 @@ import sys
 import warnings
 
 RTOL, ATOL, LOSS_ATOL = 1e-5, 5e-7, 5e-7
+OPTIMIZERS = {"sgd", "adam", "adamw", "rmsprop"}
 
 
 def float32(value):
@@ -136,8 +137,36 @@ def reference(torch, meta, directory):
     return {name: torch.stack(values) for name, values in expected.items()}
 
 
+def required_series(config):
+    parameters = ["w1", "b1", "w2", "b2"]
+    kind, state = config["optimizer"], []
+    if kind == "sgd" and config["momentum"]:
+        state.append("momentum_buffer")
+    if kind in ("adam", "adamw"):
+        state += ["exp_avg", "exp_avg_sq"]
+    if kind == "rmsprop":
+        state.append("square_avg")
+        if config["momentum"]:
+            state.append("momentum_buffer")
+        if config["centered"]:
+            state.append("grad_avg")
+    if config["accumulation"] > 1:
+        state.append("grad")
+    names = {"loss", "lr", *parameters, *(f"{key}.{name}" for key in state for name in parameters)}
+    if config["lr2"] is not None:
+        names.add("lr.1")
+    if kind in ("adam", "adamw"):
+        names.add("step")
+    if config["accumulation"] > 1:
+        names.add("microsteps")
+    return names
+
+
 def compare(torch, meta, directory, rtol, atol, loss_atol):
     """Per-step maxima over all series: absolute error, relative error, and bar usage."""
+    recorded, wanted = {series["name"] for series in meta["series"]}, required_series(meta["config"])
+    if recorded != wanted:
+        raise ValueError(f"series {sorted(recorded ^ wanted)} are not both recorded and expected")
     expected = reference(torch, meta, directory)
     per_step = [{"abs": 0.0, "rel": 0.0, "bar": 0.0, "worst": ""} for _ in range(meta["calls"])]
     for series in meta["series"]:
@@ -148,6 +177,8 @@ def compare(torch, meta, directory, rtol, atol, loss_atol):
             raise ValueError(f"{name}: shape {list(actual.shape)} versus PyTorch {list(reference_rows.shape)}")
         if not torch.isfinite(actual).all():
             raise ValueError(f"{name}: nonfinite intellect values")
+        if not torch.isfinite(reference_rows).all():
+            raise ValueError(f"{name}: nonfinite PyTorch values")
         error = (actual.double() - reference_rows.double()).abs()
         magnitude = reference_rows.double().abs()
         tolerance = loss_atol if name == "loss" else atol * max(1.0, magnitude.max().item())
@@ -188,7 +219,15 @@ def main(argv=None):
     cases = json.loads(subprocess.run([str(args.exe), "--list"], capture_output=True, text=True,
                                       check=True, timeout=60).stdout)
     if args.cases:
+        unknown = set(args.cases) - {case["name"] for case in cases}
+        if unknown:
+            print(f"FAIL unknown cases {sorted(unknown)}")
+            return 1
         cases = [case for case in cases if case["name"] in args.cases]
+    elif {case["optimizer"] for case in cases} != OPTIMIZERS:
+        print(f"FAIL the worker lists optimizers {sorted({case['optimizer'] for case in cases})}, "
+              f"not {sorted(OPTIMIZERS)}")
+        return 1
     device = "cuda" if args.cuda else "cpu"
     shutil.rmtree(args.work_dir, ignore_errors=True)
     print(f"float32 torch {torch.__version__} versus intellect {device}; bar rtol {args.rtol:g}, "
