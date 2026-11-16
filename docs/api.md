@@ -622,7 +622,7 @@ gradient, with the rows that `scatter` overwrote set to +0, and each position's
 values get the gradient of the row its id names, or +0 for an invalid id (see
 [scatter](operations.md#scatter)). `argmax` and `argmin` are detached and have
 no gradient. `cumsum` sends position `j` the sum of the upstream gradient from
-`j` to the end of the axis, added in ascending order (see
+`j` to the end of the axis, added in the scan's order toward the start (see
 [cumsum](operations.md#argmax-argmin-and-cumsum)). `slice` sends the gradient
 back to the elements it read and +0 to the rest, as a `pad`, with a reshape
 that spaces the gradient out for a step above 1. `pad` sends its operand the

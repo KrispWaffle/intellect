@@ -118,8 +118,15 @@ cos_specials
 cumsum_columns
 cumsum_empty_axis
 cumsum_grad_columns
+cumsum_grad_long_columns
+cumsum_grad_long_middle_axis
+cumsum_grad_long_rows
 cumsum_grad_middle_axis
 cumsum_grad_rows
+cumsum_grad_single
+cumsum_long_columns
+cumsum_long_middle_axis
+cumsum_long_rows
 cumsum_middle_axis
 cumsum_no_rows
 cumsum_rows

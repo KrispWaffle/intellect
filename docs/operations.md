@@ -161,25 +161,30 @@ gradient. Each is `min(where(hit, positions, inf), axis)`, where `hit` marks the
 elements equal to the row's `max` (`min`), or its NaNs when that is NaN, so it
 reduces each row twice.
 
-`cumsum(x, axis)` returns running sums: element `i` along `axis` is
-`x[0] + ... + x[i]`, added in ascending order in float32 from +0, like `sum`.
-So `cumsum` of `[-0]` is `+0`, as in PyTorch, and once a NaN or `inf + -inf`
-appears every later sum in the row is NaN. PyTorch's CPU kernel accumulates
-float32 in double, so its results can differ by rounding. The gradient at `j`
-adds the upstream gradient at positions `j` to the end of the axis in ascending
-order from +0, where PyTorch adds from the end. On an axis of length 1 it is
-the upstream gradient itself, so an upstream `-0` stays `-0`. `cumsum` sums `n` copies of
-each row, masked to `-0` past position `i`, which is exact because
-`x + (-0)` is `x` for every `x`. An axis of length `n` therefore costs `n^2`
-additions. Every schedule sums the masked copies, `n` times the input's element
-count, as it builds them, except where the CUDA
-[prologue cost rules](performance.md#reduction-prologues) store them first, and
-stored copies must fit in `INT_MAX` elements. Like other sums,
-it splits on C and LLVM under `Default` once the axis has 32 or more
-elements and only axes of 1 follow it, and reassociates on CUDA under
-`Default` where it is a [tree](cuda.md#tree-reductions).
+`cumsum(x, axis)` returns running sums: element `i` along `axis` is the sum
+of `x[0]` to `x[i]` in float32, starting from +0 like `sum`. So `cumsum` of
+`[-0]` is `+0`, as in PyTorch, and a NaN in `x` makes its own sum and every
+later one in the row NaN. `cumsum` is a log-step scan. For `k` = 1, 2, 4
+and so on below the axis length `n`, one step adds to each element the value
+`k` positions before it, or `-0` within `k` of the start, which is exact
+because `x + (-0)` is `x` for every `x`. A last addition of +0 starts the sums
+at +0. So element `i` adds its terms as a tree, not in ascending order, and can
+round differently from a sequential sum and from PyTorch, whose CPU kernel
+accumulates float32 in double. Where partial sums overflow, the order also
+decides which sums are infinite or NaN: `[inf, -FLT_MAX, -FLT_MAX, FLT_MAX]`
+gives `[inf, inf, NaN, inf]`. The gradient is the same scan run from the end
+of the axis, so position `j` gets the sum of the upstream gradient at positions
+`j` to the end. On an axis of length 1 it is the upstream gradient itself, as in PyTorch,
+so an upstream `-0` stays `-0`.
 
-Each of the three builds `arange(n)` on the host, so its kernel takes the
+An axis of length `n` costs `ceil(log2 n)` additions per element plus the +0,
+about 10 per element at `n` = 1024. The steps are elementwise additions, so
+every backend and schedule computes the same bits. Each step is its own stage,
+with the +0 in the last, and every step but the last stores a buffer the size
+of the input, so `cumsum` takes `ceil(log2 n)` stages, or one when `n` is 1,
+and `ceil(log2 n) - 1` scratch buffers.
+
+`argmax` and `argmin` build `arange(n)` on the host, so their kernels take the
 positions as one extra input binding.
 
 ## Math and comparisons
