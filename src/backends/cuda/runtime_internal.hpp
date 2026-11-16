@@ -96,6 +96,8 @@ RetainedRelease release_fault(FaultPoint, uint64_t) noexcept;
 void record_module_unload() noexcept;
 }
 
+std::vector<std::string> nvrtc_options(int compute_target);
+
 #if INTELLECT_ENABLE_CUDA
 void check(CUresult, const char *, ContextState * = nullptr);
 void cleanup_result(CUresult, ContextState &) noexcept;

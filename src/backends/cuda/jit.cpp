@@ -569,6 +569,10 @@ const CudaJitKernel::Impl &CudaJitKernel::checked() const {
   if (!impl) throw std::logic_error("cuda jit: kernel was moved from");
   return *impl;
 }
+std::vector<std::string> cuda_detail::nvrtc_options(int compute_target) {
+  return {"--gpu-architecture=compute_" + std::to_string(compute_target),
+          "--fmad=false", "--ftz=false", "--prec-div=true", "--std=c++11"};
+}
 CudaAvailability CudaJitKernel::availability(int device) {
   if (device < 0) reject("device index must be nonnegative");
 #if INTELLECT_ENABLE_CUDA
@@ -648,8 +652,7 @@ CudaJitKernel CudaJitKernel::compile_impl(GeneratedKernel kernel, const CudaJitO
   for (int a : archs) if (a <= id.compute_major * 10 + id.compute_minor)
     id.compute_target = std::max(id.compute_target, a);
   if (!id.compute_target) fail("NVRTC has no compatible compute target");
-  p->compiler_options = {"--gpu-architecture=compute_" + std::to_string(id.compute_target),
-      "--fmad=false", "--ftz=false", "--prec-div=true", "--std=c++11"};
+  p->compiler_options = cuda_detail::nvrtc_options(id.compute_target);
   if (p->tune.state == CudaTuneState::Pending) {
     rtc(nvrtcVersion(&id.nvrtc_major, &id.nvrtc_minor), "nvrtcVersion");
     check(cuDriverGetVersion(&id.driver_version), "cuDriverGetVersion", &op.state());
