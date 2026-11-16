@@ -717,6 +717,10 @@ void crossentropy(Backend be) {
   check(close(loss, {want}, 1e-6f), "cross-entropy value:" + show(loss));
   expect_throw([&] { nn::sparse_categorical_crossentropy(logits, tensor({2}, {0, 1})); },
                "cross-entropy with mismatched labels");
+  const auto bindings = generate(nn::nll_loss(logits, labels)).bindings;
+  check(std::count_if(bindings.begin(), bindings.end(),
+                      [](const BufferBinding &b) { return b.role == BufferRole::Input; }) == 3,
+        "nll_loss binds the scores, the labels and the class indices, and no array of zeros");
 
   auto per_row = [](const std::vector<float> &labels, std::optional<int> ignore = std::nullopt) {
     return nn::sparse_categorical_crossentropy(tensor({3, 4}, {1, 2, 3, 4, -1, 0, 1, 0, 2, 2, 2, 2}),

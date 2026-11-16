@@ -780,7 +780,7 @@ TensorPtr negative_log_likelihood(const TensorPtr &log_probs, const TensorPtr &l
   auto one_hot = equal(column, tensor({classes}, indices));
   auto picked = where(one_hot, log_probs, tensor(0.0f));
   auto check = classes <= max_gather_rows
-                   ? reshape(gather(zeros({classes}), labels), {rows, 1})
+                   ? reshape(gather(expand(tensor(0.0f), {classes}), labels), {rows, 1})
                    : where((max)(one_hot, {1}, true), tensor(0.0f),
                            tensor(std::numeric_limits<float>::quiet_NaN()));
   TensorPtr ignored;
