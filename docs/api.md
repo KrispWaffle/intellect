@@ -387,7 +387,10 @@ GeneratedKernel k = generate(x * w + b, options);
 `kernel_name` starts with an ASCII letter and holds only ASCII letters, digits
 and underscores. C reserves names that start with an underscore, and clang on
 Windows takes some, such as `_cdecl`, as keywords. C keywords, `main`, and the
-math functions generated code calls are also rejected.
+math functions generated code calls are also rejected. Other C library names,
+such as `memcpy` or `exit`, are allowed: a JIT module defines the kernel under
+an internal symbol, so the library calls its compiler adds, such as `memcpy`
+for a copy loop, still reach the library.
 
 For CPU backends, the callable entry has this C signature:
 

@@ -458,7 +458,8 @@ void compile_cache(JitOptions opts, const fs::path &root, const fs::path &sleepe
   fs::copy_file(minus_record, plus_record, fs::copy_options::overwrite_existing);
   equal(run_poisoned(JitKernel::compile(plus, keep), "plus from minus's record"), {-1, 0, 1});
   const auto kept = only_directory(opts.work_root);
-  check(read_bytes(kept / "kernel.c") == plus.source, "a hit writes the kernel source");
+  check(read_bytes(kept / "kernel.c") == "#define kernel intellect_jit_kernel\n" + plus.source,
+        "a hit writes the kernel source, which the module defines under its internal name");
   check(fs::exists(kept / "entry.c") && has_file(kept, "module"), "a hit writes the entry and the module");
   check(!fs::exists(kept / "compiler.log"), "a hit starts no compiler");
   fs::remove_all(kept);
