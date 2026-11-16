@@ -435,7 +435,9 @@ that the helpers reject bad registrations and set the documented properties.
   `example.emit_program` also compiles and runs the C program it writes.
   `example.linear_regression`, `example.spiral` and `example.mnist` check that
   training converges; `example.mnist` uses its random-batch mode, which needs
-  no dataset. `example.emeans` checks that Lloyd's k-means lowers the mse of
+  no dataset. `example.mnist_idx` runs the dataset mode on generated IDX files
+  and checks that it fails when test accuracy falls below 90%.
+  `example.emeans` checks that Lloyd's k-means lowers the mse of
   its seeds and that e-means reaches Lloyd's 25-epoch mse within 5 epochs.
   Examples that are not about CUDA use the GPU when it is available,
   so their native-JIT tests set `CUDA_VISIBLE_DEVICES=-1`. `example.cpu_schedule_bench`, `example.cpu_schedule_bench.corpus` and the CUDA benchmark tests run

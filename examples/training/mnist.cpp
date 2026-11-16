@@ -120,6 +120,10 @@ int train(const std::string &dir, Device device) {
   }
   int seen = test_batches.size() * eval_batch;
   std::printf("test accuracy %.2f%% (%d images)\n", 100.0f * right / seen, seen);
+  if (right < 0.9f * seen) {
+    std::cout << "Test accuracy is below 90%\n";
+    return 1;
+  }
   return 0;
 }
 }

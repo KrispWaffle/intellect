@@ -67,6 +67,11 @@ intellect_add_test(example.linear_regression TIMEOUT 90 LABELS examples jit
 intellect_add_test(example.mnist TIMEOUT 120 LABELS examples jit WORKING_DIRECTORY "${example_dir}"
     COMMAND ${run_example} "${examples}/training/mnist.cpp"
     EXPECT_OUTPUT "Loss decreased" PROPERTIES ${cpu_only})
+intellect_test_work_dir(mnist_idx_dir examples/mnist-idx-test)
+intellect_add_test(example.mnist_idx TIMEOUT 300 LABELS examples jit WORKING_DIRECTORY "${example_dir}"
+    COMMAND Python3::Interpreter "${CMAKE_CURRENT_SOURCE_DIR}/test_mnist_idx.py" --cli "$<TARGET_FILE:intellect>"
+        --cache-dir "${example_cache}" --example "${examples}/training/mnist.cpp" --scratch "${mnist_idx_dir}"
+    PROPERTIES ${cpu_only})
 intellect_add_test(example.spiral TIMEOUT 120 LABELS examples jit WORKING_DIRECTORY "${example_dir}"
     COMMAND ${run_example} "${examples}/training/spiral.cpp"
     EXPECT_OUTPUT "The MLP separated the spiral" PROPERTIES ${cpu_only})

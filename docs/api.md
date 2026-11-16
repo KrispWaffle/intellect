@@ -1318,7 +1318,8 @@ build/program    # -2 -2 10 4 10
   unless e-means reaches Lloyd's final mse within 5 epochs.
 - `mnist.cpp` trains a two-layer MLP, an `nn::Sequential` of two `nn::Linear`
   layers, with `nn::Adam`. Pass a directory holding the four uncompressed MNIST
-  IDX files for one epoch and the test accuracy (about 93%). Without it the
+  IDX files for one epoch and the test accuracy (about 93%); it fails below
+  90%. Without it the
   example trains 10 steps on one random batch, which is what CTest runs.
 - `transformer.cpp` trains a small character-level transformer; it needs no
   dataset.
