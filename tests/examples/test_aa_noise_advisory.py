@@ -83,7 +83,7 @@ class AaNoiseAdvisoryTests(unittest.TestCase):
 
     def write_source(self, text):
         path = self.temporary_directory() / "supplied.txt"
-        path.write_text(text, encoding="utf-8", newline="\n")
+        path.write_bytes(text.encode("utf-8"))
         return path
 
     def load_mutation(self, mutate):

@@ -254,7 +254,7 @@ class AaNoiseAdvisory:
                 if args.output.read_text(encoding="utf-8") != rendered:
                     raise ValueError("advisory JSON is stale; regenerate from the supplied floors")
             else:
-                args.output.write_text(rendered, encoding="utf-8", newline="\n")
+                args.output.write_bytes(rendered.encode("utf-8"))
         except (OSError, ValueError) as error:
             parser.error(str(error))
         print(f"{'Verified' if args.check else 'Wrote'} 1078 inactive advisory floors: {args.output}")
