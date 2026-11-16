@@ -243,6 +243,11 @@ std::string text(WGPUStringView view) {
   return std::string(view.data, view.length == WGPU_STRLEN ? std::strlen(view.data) : view.length);
 }
 
+std::string nonempty_failure(WGPUStringView message, const char *kind, int code) {
+  std::string why = text(message);
+  return why.empty() ? std::string(kind) + " " + std::to_string(code) : why;
+}
+
 void wait(WGPUFuture future) {
   WGPUFutureWaitInfo info{future, WGPU_FALSE};
   const WGPUWaitStatus status = procs().InstanceWaitAny(instance(), 1, &info, UINT64_MAX);
@@ -270,7 +275,7 @@ std::string pop_scopes(DeviceState &state) {
       if (status != WGPUPopErrorScopeStatus_Success)
         *error = "the error scope could not be popped";
       else if (type != WGPUErrorType_NoError)
-        *error = text(message);
+        *error = nonempty_failure(message, "error type", type);
     };
     callback.userdata1 = &first;
     wait(p.DevicePopErrorScope(state.device.get(), callback));
@@ -304,7 +309,7 @@ std::shared_ptr<DeviceState> device(int ordinal) {
                                                   WGPUStringView message, void *userdata, void *) {
     if (reason == WGPUDeviceLostReason_Destroyed || reason == WGPUDeviceLostReason_CallbackCancelled)
       return;
-    static_cast<DeviceState *>(userdata)->lost = text(message);
+    static_cast<DeviceState *>(userdata)->lost = nonempty_failure(message, "reason", reason);
   };
   descriptor.deviceLostCallbackInfo.userdata1 = state.get();
   struct Result {

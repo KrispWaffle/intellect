@@ -36,6 +36,7 @@ const Procs &procs();
 WGPUInstance instance();
 
 std::string text(WGPUStringView view);
+std::string nonempty_failure(WGPUStringView message, const char *kind, int code);
 inline WGPUStringView view(const std::string &s) { return {s.data(), s.size()}; }
 void wait(WGPUFuture future);
 
