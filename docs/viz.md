@@ -196,7 +196,10 @@ uploader's address and summary, and its name and pin. `chunks` holds the
 trace as the chunks that arrived, each written as its length in bytes, a
 newline, the chunk and a newline. The relay only appends to `chunks`; if it
 stops in the middle of writing one, the incomplete chunk is cut off when it
-next starts, and the program sends it again.
+next starts, and the program sends it again. A request gets 10 seconds to
+send its headers and 130 seconds in all, so slow senders cannot hold the
+relay's 64 connections; an upload at exit that needs longer saves its viewer
+to a file instead.
 
 The list shows what each upload says about itself, so another uploader can
 mislabel its own run. Only the program that started a live run can add to it.
@@ -209,7 +212,11 @@ slash, `https://proxy/viz/`.
 Without a key a relay is open: anyone who can reach it can upload traces,
 view every run, including your kernels' generated source, and rename, pin and
 delete runs. It says so when it starts. Run an open relay only where every
-machine that can reach it is yours. `intellect relay --private` lists
+machine that can reach it is yours. A page on another website cannot upload
+through a visitor's browser, because the relay takes only uploads sent as
+`application/json`. Such a page can still read and change runs through a
+name of its own that it points at the relay's address, so give a key to a
+relay that browsers on its network can reach. `intellect relay --private` lists
 nothing: a run then opens only by its code or link, and none can be renamed,
 pinned or deleted from the page.
 
@@ -234,7 +241,9 @@ intellect relay --key-file relay.key
   browser out. It is not sent when a link is followed from another website,
   so such a link asks for the key again.
 - A wrong key is answered a second late, and the relay's log names the
-  address that sent it.
+  address that sent it. Behind a proxy on the relay's machine, that is the
+  last address in the `X-Forwarded-For` header the proxy adds; the relay
+  reads that header only from its own machine.
 
 The relay itself speaks plain HTTP, where the key, the cookie and every trace
 can be read on the network between the machines. Across the internet, let the
