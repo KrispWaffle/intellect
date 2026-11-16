@@ -788,17 +788,12 @@ TensorPtr negative_log_likelihood(const TensorPtr &log_probs, const TensorPtr &l
     ignored = equal(column, tensor(static_cast<float>(*ignore_index)));
     check = where(ignored, tensor(0.0f), check);
   }
-  TensorPtr total;
-  if (classes <= (1 << 24) + 1 || reduction == Reduction::None) {
-    auto row = sum(picked, {1}, true) + check;
-    if (ignored)
-      row = where(ignored, tensor(0.0f), row);
-    if (reduction == Reduction::None)
-      return -reshape(row, {rows});
-    total = sum(row);
-  } else {
-    total = sum(ignored ? where(ignored, tensor(0.0f), picked) : picked) + sum(check);
-  }
+  auto row = sum(picked, {1}, true) + check;
+  if (ignored)
+    row = where(ignored, tensor(0.0f), row);
+  if (reduction == Reduction::None)
+    return -reshape(row, {rows});
+  auto total = sum(row);
   if (reduction == Reduction::Sum)
     return -total;
   if (!ignored)

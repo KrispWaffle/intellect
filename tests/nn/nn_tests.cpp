@@ -802,7 +802,7 @@ void crossentropy_duplicate_class_ids(Backend be) {
   auto loss = nn::sparse_categorical_crossentropy(logits, tensor({2}, {1, 16777216.0f}));
   const float flat = (far + near) + near, rows_first = far + (near + near);
   check(flat != rows_first, "duplicate class IDs: the two sum orders round differently");
-  const float want = flat / -2.0f;
+  const float want = rows_first / -2.0f;
   for (auto schedule : {ScheduleMode::Baseline, ScheduleMode::Default}) {
     CompileOptions o = base_options;
     o.backend = be;
@@ -810,7 +810,7 @@ void crossentropy_duplicate_class_ids(Backend be) {
     o.graph->schedule = schedule;
     auto got = Kernel::compile(loss, o).run();
     check(got.size() == 1 && std::bit_cast<uint32_t>(got[0]) == std::bit_cast<uint32_t>(want),
-          std::string("cross-entropy with duplicate class IDs keeps the flat sum") +
+          std::string("cross-entropy with duplicate class IDs sums each row first") +
               (be == Backend::C ? " (C" : " (LLVM") +
               (schedule == ScheduleMode::Baseline ? ", Baseline):" : ", Default):") + show(got) +
               ", want " + std::to_string(want));
@@ -820,10 +820,10 @@ void crossentropy_duplicate_class_ids(Backend be) {
   auto unnamed = Kernel::compile(
       nn::sparse_categorical_crossentropy(logits, tensor({2}, {1, -1})), o).run();
   check(unnamed.size() == 1 && std::isnan(unnamed[0]),
-        "cross-entropy flat sum with a label that names no class is NaN:" + show(unnamed));
+        "cross-entropy with a label that names no class is NaN:" + show(unnamed));
   auto ignored = Kernel::compile(nn::sparse_categorical_crossentropy(
       logits, tensor({2}, {1, -1}), nn::Reduction::Mean, -1), o).run();
-  check(ignored == std::vector<float>{-far}, "cross-entropy flat sum skips an ignored row:" + show(ignored));
+  check(ignored == std::vector<float>{-far}, "cross-entropy skips an ignored row:" + show(ignored));
 }
 
 void nn_module() {
