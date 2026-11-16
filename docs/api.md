@@ -89,7 +89,7 @@ runtime and the explicitly selected GPU. Negative CUDA ordinals are invalid.
 | `device` | Unset: CPU for expressions; infer kind from an existing artifact, with CUDA ordinal 0. |
 | `backend` | Unset: C on CPU, CUDA on CUDA; existing artifacts keep their recorded backend. |
 | `graph` | Unset: name `"kernel"`, optimize true, native x86 ABI, `ScheduleMode::Default`. Engage with `emplace()` only for expressions. |
-| `native` | CPU only. The unchanged `JitOptions` compiler path, work root, 60-second compile timeout, and artifact-retention settings. |
+| `native` | CPU only. The `JitOptions` compiler path, work root, 60-second compile timeout, and artifact-retention settings. |
 | `cuda.context` | CUDA only. An optional shared `CudaContext`; its ordinal must equal the selected device. It does not select that device. |
 | `cuda.reuse_device_buffers` | True; CUDA host execution retains allocations and a host copy of each input, and uploads only [inputs whose bytes changed](cuda.md#unchanged-inputs). |
 | `cuda.reuse_scratch` | False; CUDA scratch sharing is opt-in. |
@@ -101,8 +101,8 @@ runtime and the explicitly selected GPU. Negative CUDA ordinals are invalid.
 Nondefault settings for the inactive executor are rejected rather than ignored.
 For example, CPU compilation rejects CUDA tuning, and CUDA compilation rejects a
 native compiler path. Assigning an inactive setting its default value is harmless.
-Strict float32 rules are unchanged. Graph optimization, scheduling, and tuning
-remain separate controls; tuning requires opt-in.
+Graph optimization, scheduling, and tuning are separate controls; tuning is
+opt-in.
 `ScheduleMode::Default` splits C and LLVM sums and means of 32 or
 more terms over trailing axes ([CPU split sums](performance.md#cpu-split-sums)), and on CUDA
 it folds sums and means as [trees](cuda.md#tree-reductions) and in
@@ -150,7 +150,7 @@ run because selection can invalidate previously obtained references.
 
 ### Compile generated source
 
-`generate()` remains source-only, including CUDA in runtime-disabled builds.
+`generate()` is source-only, including CUDA in runtime-disabled builds.
 It does not find a compiler, discover devices, allocate runtime buffers, or execute
 code. Compile an artifact separately when execution is wanted:
 
@@ -451,7 +451,7 @@ writes each new state value to its own buffer, never over the state it reads.
 A `Kernel` on the CPU compiles its source with a native compiler and loads the
 result. `options.native`, a `JitOptions`, configures that compiler. The rules
 below apply to every CPU `Kernel`, and to `JitKernel`, the
-[older CPU executor](#older-executors) that `Kernel` wraps.
+[low-level CPU executor](#low-level-executors) that `Kernel` wraps.
 
 ```cpp
 auto a = tensor({2, 3}, {1, 2, 3, 4, 5, 6});
@@ -749,8 +749,8 @@ Kernel::compile(dw, Device::cpu()).run(); // 2 * w * x^2 = {1, 4}
   [softmax and logsumexp](operations.md#softmax-and-logsumexp)).
   `log_softmax` shifts by `detach(max(x, {axis}, true))`: forward values are
   bit-identical to the undetached expression, while the stabilizing max-path
-  gradient is now exactly 0, including at ties. Its backward graph omits the
-  max tie mask, tie-count sum and division; ordinary max gradients still split
+  gradient is exactly 0, including at ties. Its backward graph omits the
+  max tie mask, tie-count sum and division; ordinary max gradients split
   ties evenly. `softmax` and `logsumexp` detach their shift the same way.
 - The losses are `torch.nn.functional`'s. Each takes a `reduction` after its
   tensors: `nn::Reduction::Mean` (the default), `Sum`, or `None`, which returns
@@ -923,8 +923,7 @@ restart from edited host values. Destruction discards updates since the last
 checkpoint without an implicit readback. The session excludes other steps
 using the same optimizer until it is destroyed. See
 [resident training](resident-training.md) for lifecycle, supported options
-and CUDA graph behavior. The existing `Optimizer::compile()` behavior remains
-available.
+and CUDA graph behavior.
 
 ### Modules
 
@@ -1057,18 +1056,9 @@ checks as it copies and can leave part of a strict load applied. Every value
 is read as it was before the load, so a dict that holds the module's own
 tensors under other names, such as two layers swapped, swaps them.
 
-`nn.pytorch_dropout` checks dropout against float32 PyTorch. `F.dropout` with
-`p = 0.3` drops a fraction near `p` and keeps `x * s`, where `s` is the one
-nonzero value in intellect's masks. Given the masks intellect drew, which the
-worker computes on the host from each draw's seed and stream, PyTorch
-reproduces the training-mode logits and gradients of `Sequential(Linear(4, 8),
-ReLU(), Dropout(0.3), Linear(8, 3))`, four SGD steps on the host and in a
-resident session, and the eval-mode logits of its own `nn.Dropout`, within
-`rtol=1e-5, atol=5e-7`. PyTorch's `nn.MultiheadAttention` drops attention
-weights with the same fraction and scale, and a PyTorch reference that
-multiplies its attention weights by the mask intellect drew reproduces the
-training-mode output and gradients of `MultiheadAttention(8, 2, 0.3)`. Like
-`nn.pytorch_state`, it exits 77 without `torch` or `safetensors`.
+Given the masks intellect drew, PyTorch reproduces the training-mode outputs
+and gradients of `nn::Dropout` and of `MultiheadAttention`'s dropout;
+[`nn.pytorch_dropout`](testing.md#coverage) checks both.
 
 ### Checkpoint files
 
@@ -1347,14 +1337,13 @@ compiles and runs the `emit_program` output. Of `examples/webgpu/`, only
 `Tensor::render(type)` prints the source returned by `generate()`. Setting `NOOPT=TRUE` turns optimization off for
 `render` only. `generate()` itself never reads the environment.
 
-## Older executors
+## Low-level executors
 
 `JitKernel` runs a kernel on the CPU and `CudaJitKernel` on CUDA. `Kernel` wraps
-them, and they remain for older and low-level code. To move such code to
-`Kernel::compile`, put graph controls in `options.graph.emplace()`, move
-`JitOptions` fields to `options.native`, and move CUDA execution settings to
-`options.cuda`. Select the CUDA ordinal through `options.device`, not through
-the CUDA options group. For an existing `GeneratedKernel`, leave `graph` unset.
+them. `Kernel::compile` takes their settings as `options.native`, a
+`JitOptions`, and `options.cuda`, with graph controls in
+`options.graph.emplace()`. Select the CUDA ordinal through `options.device`,
+not through the CUDA options group. For an existing `GeneratedKernel`, leave `graph` unset.
 `kernel.cuda()` gives a CUDA `Kernel`'s `CudaJitKernel` for advanced
 operations.
 

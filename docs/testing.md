@@ -325,14 +325,31 @@ that the helpers reject bad registrations and set the documented properties.
   resuming a run bit for bit; it is also the worker the PyTorch module and
   dropout scripts drive. `nn.resident_training`: resident steps against host
   steps, checkpoints, the optimizer lease, lifetimes and rejected inputs.
-  `nn.optimizer_exact`: SGD, Adam, AdamW and RMSprop trajectories against
-  host formulas, across schedules, groups, clipping, accumulation and
-  learning-rate schedules.
-- `nn.cuda`, `nn.detach.cuda`, `nn.learning_rate.cuda`,
-  `nn.optimizer_exact.cuda` and `nn.resident_training.cuda` repeat their CPU
-  tests on a GPU. `nn.learning_rate.graphs` and `nn.resident_training.graphs`
-  run them with CUDA graphs, and `nn.resident_training.timing` with
-  per-stage timing.
+- `nn.cuda`, `nn.detach.cuda`, `nn.learning_rate.cuda` and
+  `nn.resident_training.cuda` repeat their CPU tests on a GPU.
+  `nn.learning_rate.graphs` and `nn.resident_training.graphs` run them with
+  CUDA graphs, and `nn.resident_training.timing` with per-stage timing.
+- `nn.optimizer_exact` and `nn.optimizer_exact.cuda` train a ReLU MLP with
+  softmax cross-entropy, the model the examples train, with tolerance 0. Host
+  and resident steps give the same bits. A run that exports a checkpoint,
+  discards its step and compiles a new one on either path resumes bit for bit, and `upload_state()` after three steps resumes from the
+  checkpoint. On a linear model, whose gradients are its inputs exactly, every
+  step matches a scalar float32 replay of PyTorch's documented update, so a
+  formula error fails without PyTorch installed.
+- `nn.pytorch_optimizers` and `nn.pytorch_optimizers.cuda` replay 20 updates
+  with float32 `torch.optim` (`foreach=False`, `fused=False`, TF32 off) from the
+  same initial weights and batches. Each run switches between the host and
+  resident paths through a host checkpoint. Every step's parameters, optimizer
+  state, learning rate of each group and loss must be within `rtol=1e-5, atol=5e-7`. When a
+  state series' largest reference magnitude exceeds 1, `atol` is multiplied by it:
+  RMSprop's momentum buffers sum normalized steps near 10, where float32
+  spacing alone exceeds `5e-7`. That is
+  tighter than the `rtol=2e-4, atol=2e-6` of the `mlp` workload in
+  `examples/benchmarks/compare_pytorch.py`, because the observed errors were far below
+  that. The script prints the largest absolute and relative error at every
+  step and the share of the bar each case uses; `--rtol`, `--atol` and
+  `--loss-atol` override the bar. It exits 77 when the configured Python has no
+  PyTorch 2.3 or later. The PyTorch reference always runs on CPU.
 - `nn.pytorch`: op values and input gradients against PyTorch in float64, per
   op tolerances, from `tests/nn/pytorch_cases.cpp` and `test_pytorch_ops.py`.
   NaN must match NaN and infinities must match exactly.
@@ -351,9 +368,18 @@ that the helpers reject bad registrations and set the documented properties.
   torch, because their parameter gradients sum enough products that float32
   torch itself misses the shared `atol`.
   It needs torch 2.4 or later, for `RMSNorm`; an older torch skips with 77.
-- `nn.pytorch_dropout`: `nn::Dropout` in a small model against float32
-  PyTorch, given the masks intellect drew, for one training-mode forward with
-  its gradients and for SGD steps. It skips with 77 without torch or
+- `nn.pytorch_dropout`: dropout against float32 PyTorch. `F.dropout` with
+  `p = 0.3` drops a fraction near `p` and keeps `x * s`, where `s` is the one
+  nonzero value in intellect's masks. Given the masks intellect drew, which
+  the worker computes on the host from each draw's seed and stream, PyTorch
+  reproduces the training-mode logits and gradients of
+  `Sequential(Linear(4, 8), ReLU(), Dropout(0.3), Linear(8, 3))`, four SGD
+  steps on the host and in a resident session, and the eval-mode logits of
+  its own `nn.Dropout`, within `rtol=1e-5, atol=5e-7`. PyTorch's
+  `nn.MultiheadAttention` drops attention weights with the same fraction and
+  scale, and a PyTorch reference that multiplies its attention weights by the
+  mask intellect drew reproduces the training-mode output and gradients of
+  `MultiheadAttention(8, 2, 0.3)`. It skips with 77 without torch or
   safetensors.
 - `viz`: tracing is off by default and does not change generated source;
   traces escape names, record failed generations and stop rewrite snapshots at
