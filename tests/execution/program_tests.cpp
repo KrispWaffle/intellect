@@ -1,4 +1,5 @@
 #include "runtime/program.hpp"
+#include "runtime/function.hpp"
 #include "runtime/program_storage.hpp"
 #include "frontend/autograd.hpp"
 #include "frontend/nn.hpp"
@@ -316,6 +317,23 @@ void recycled_storage() {
     check(*after - *before < intermediates + (1 << 20),
           "a borrowed program allocates only its intermediates' slots");
 }
+void traced_placeholders() {
+  constexpr int n = 1 << 22;
+  auto x = tensor({n}, pattern(n, 17));
+  auto fn = [](const TensorList &in) -> TensorList {
+    return {exp(in.at(0)) * tensor(2.0f) + tensor(1.0f)};
+  };
+  const auto expected = Kernel::compile(fn({x})[0], options).run();
+  auto out = tensor({n}, std::vector<float>(n, std::bit_cast<float>(0x7fc0deadu)));
+  const auto before = allocated_bytes();
+  auto f = jit(fn, options);
+  f.call_into({x}, {out});
+  const auto after = allocated_bytes();
+  const auto result = out->values();
+  same({result.begin(), result.end()}, expected, "jit() result");
+  if (before && after)
+    check(*after < *before + (1 << 20), "a jit() plan keeps no storage for its traced input");
+}
 void stage_names() {
   auto a = tensor({2, 3}, {1, 2, 3, 4, 5, 6});
   auto b = tensor({3, 4}, {1, 0, -1, 2, 0, 1, 1, -2, 3, -1, 0, 1});
@@ -557,7 +575,7 @@ int main(int argc, char **argv) {
     }
     check(!options.native.work_root.empty() && !options.native.compiler.empty(), "test arguments");
     fs::create_directories(options.native.work_root);
-    differential(); transaction(); edges(); borrowed_inputs(); borrowed_results(); recycled_storage(); stage_names(); combined_module();
+    differential(); transaction(); edges(); borrowed_inputs(); borrowed_results(); recycled_storage(); traced_placeholders(); stage_names(); combined_module();
     cached_module(); parallel_stages();
     check(fs::is_empty(options.native.work_root), "program JIT artifacts cleaned up");
     std::cout << "Program execution: " << checks << " checks passed\n";

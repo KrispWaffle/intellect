@@ -260,6 +260,9 @@ The function sees placeholder inputs while it is traced:
 
 - Tracing only builds expressions. A branch on input values or host state is
   frozen into the plan, as in JAX.
+- The placeholders hold values only while the function is traced. Every call
+  binds its own inputs in their place, so the plan keeps no storage for them,
+  and a kernel from `kernels()` runs only with its inputs bound.
 - ARRAY tensors the function closes over, such as parameters, stay live. Every
   call reads their current values, so updating `w->values()` changes the next
   result without recompiling.
