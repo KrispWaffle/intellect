@@ -36,6 +36,7 @@
 #endif
 #include <winsock2.h>
 #include <ws2tcpip.h>
+#include <shellapi.h>
 using socket_t = SOCKET;
 static void close_socket(socket_t s) { closesocket(s); }
 static bool valid(socket_t s) { return s != INVALID_SOCKET; }
@@ -253,18 +254,6 @@ void handle(socket_t client, const std::string &page, const std::string &json) {
     respond(client, "200 OK", "application/json", json, head);
   else
     respond(client, "404 Not Found", "text/plain", "not found\n", head);
-}
-
-void open_url(const std::string &url) {
-#ifdef _WIN32
-  std::string command = "start \"\" \"" + url + "\"";
-#elif defined(__APPLE__)
-  std::string command = "open '" + url + "' >/dev/null 2>&1";
-#else
-  std::string command = "xdg-open '" + url + "' >/dev/null 2>&1 &";
-#endif
-  if (std::system(command.c_str()) != 0)
-    std::cerr << "viz: could not open a browser; visit " << url << "\n";
 }
 
 constexpr std::string_view code_alphabet = "23456789ABCDEFGHJKMNPQRSTUVWXYZ";
@@ -1701,6 +1690,33 @@ socket_t connect_to(const std::string &host, const std::string &port, int second
   return connected;
 }
 
+}
+
+void open_url(const std::string &url) {
+  const std::string hint = "viz: could not open a browser; visit " + url + "\n";
+#ifdef _WIN32
+  const std::wstring target = fs::path(std::u8string(url.begin(), url.end())).wstring();
+  if (reinterpret_cast<INT_PTR>(ShellExecuteW(nullptr, nullptr, target.c_str(), nullptr, nullptr, SW_SHOWNORMAL)) <= 32)
+    std::cerr << hint;
+#else
+#ifdef __APPLE__
+  const char *opener = "open";
+#else
+  const char *opener = "xdg-open";
+#endif
+  try {
+    process::Request request{{opener, url}, process::Output::File, "/dev/null"};
+    request.own_group = true;
+    auto child = std::make_unique<process::Child>(request);
+    // xdg-open may run the browser and wait for it, and the server must reach accept().
+    std::thread([child = std::move(child), hint] {
+      if (!child->wait().success())
+        std::cerr << hint;
+    }).detach();
+  } catch (const std::exception &) {
+    std::cerr << hint;
+  }
+#endif
 }
 
 fs::path private_temp_directory(std::string_view prefix) {
