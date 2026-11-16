@@ -563,7 +563,6 @@ std::vector<size_t> wgsl_stage_bindings(const KernelLaunch &launch) {
 
 WgslCode generate_wgsl(const KernelPlan &plan, const std::string &kernel_name) {
   validate_kernel_name(kernel_name);
-  validate_plan(plan, genType::WGSL);
   Linearizer lin;
   lin.linearize(plan, genType::WGSL, true);
   const auto info = validate_stages(lin, kernel_name);

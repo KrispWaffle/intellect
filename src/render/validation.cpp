@@ -299,6 +299,10 @@ static bool outer_slices(const IOp &index, const std::vector<const IOp *> &loops
 struct IndexProgram {
   std::vector<const IOp *> nodes, loops;
   std::unordered_map<const IOp *, size_t> slot;
+  struct Operands {
+    size_t lhs = 0, rhs = 0, loop = 0;
+  };
+  std::vector<Operands> operands;
   bool add(const IOp &index, size_t limit) {
     std::vector<std::pair<const IOp *, size_t>> pending{{&index, 0}};
     while (!pending.empty()) {
@@ -318,8 +322,13 @@ struct IndexProgram {
           return false;
         continue;
       }
-      if (u.op == Op::LOOP)
+      if (u.op == Op::LOOP) {
+        operands.push_back({.loop = loops.size()});
         loops.push_back(&u);
+      } else {
+        operands.push_back(binary ? Operands{slot.at(u.src[0].get()), slot.at(u.src[1].get())}
+                                  : Operands{});
+      }
       slot[&u] = nodes.size();
       nodes.push_back(&u);
       pending.pop_back();
@@ -328,7 +337,7 @@ struct IndexProgram {
     }
     return true;
   }
-  long long run(const std::unordered_map<const IOp *, long long> &at,
+  long long run(const std::vector<long long> &loop_values,
                 std::vector<unsigned long long> &values) const {
     values.resize(nodes.size());
     for (size_t k = 0; k < nodes.size(); k++) {
@@ -336,9 +345,9 @@ struct IndexProgram {
       if (u.op == Op::CONST) {
         values[k] = static_cast<unsigned long long>(std::get<int>(u.arg));
       } else if (u.op == Op::LOOP) {
-        values[k] = static_cast<unsigned long long>(at.at(&u));
+        values[k] = static_cast<unsigned long long>(loop_values[operands[k].loop]);
       } else {
-        const unsigned long long x = values[slot.at(u.src[0].get())], y = values[slot.at(u.src[1].get())];
+        const unsigned long long x = values[operands[k].lhs], y = values[operands[k].rhs];
         values[k] = u.op == Op::IADD   ? x + y
                     : u.op == Op::IMUL ? x * y
                     : !y               ? 0
@@ -1045,47 +1054,56 @@ KernelInfo validate_stages(const Linearizer &lin,
         IndexProgram index;
         if (!index.add(*u->src[1], max_shared_index_nodes))
           fail(where(*u) + " shared index is not arithmetic on loop indices, or too long to check");
-        std::vector<const IOp *> others;
+        struct Local {
+          size_t slot;
+          long long inner, bound;
+        };
+        std::vector<Local> locals;
+        std::optional<size_t> dealt_slot;
+        std::vector<size_t> others;
         const unsigned long long max_values = max_shared_index_work / index.nodes.size();
         unsigned long long work = dealt_loop ? static_cast<unsigned long long>(trips(dealt_loop))
                                              : static_cast<unsigned long long>(block_threads);
         if (work > max_values)
           fail(where(*u) + " shared index takes too many values to check");
-        for (const IOp *loop : index.loops) {
+        for (size_t k = 0; k < index.loops.size(); k++) {
+          const IOp *loop = index.loops[k];
           const auto stage_loop = std::find_if(stage.loops.begin(), stage.loops.end(),
                                                [&](const IOpPtr &l) { return l.get() == loop; });
           if (stage_loop != stage.loops.end()) {
             if (static_cast<size_t>(stage.loops.end() - stage_loop) > stage.local)
               fail(where(*u) + " shared index reads a loop over blocks");
+            long long inner = 1;
+            for (auto l = stage_loop + 1; l != stage.loops.end(); ++l)
+              inner *= std::get<int>((*l)->src[0]->arg);
+            locals.push_back({k, inner, std::get<int>(loop->src[0]->arg)});
             continue;
           }
-          if (loop == dealt_loop)
+          if (loop == dealt_loop) {
+            dealt_slot = k;
             continue;
+          }
           if (std::find(open_loops.begin(), open_loops.end(), loop) == open_loops.end() ||
               barrier_loops.count(loop))
             fail(where(*u) + " shared index reads a loop that is not open or holds a BARRIER");
-          others.push_back(loop);
+          others.push_back(k);
           const unsigned long long steps = static_cast<unsigned long long>(trips(loop));
           if (work && steps > max_values / work)
             fail(where(*u) + " shared index takes too many values to check");
           work *= steps;
         }
         bool unwritten = false;
-        std::unordered_map<const IOp *, long long> at;
+        std::vector<long long> at(index.loops.size());
         std::vector<unsigned long long> values;
         for (long long thread = 0; thread < block_threads; thread++) {
-          long long inner = block_threads;
-          for (size_t l = stage.loops.size() - stage.local; l < stage.loops.size(); l++) {
-            const long long bound = std::get<int>(stage.loops[l]->src[0]->arg);
-            inner /= bound;
-            at[stage.loops[l].get()] = thread / inner % bound;
-          }
+          for (const Local &l : locals)
+            at[l.slot] = thread / l.inner % l.bound;
           const long long dealt_end = dealt_loop ? std::get<int>(dealt_loop->src[0]->arg) : thread + 1;
           for (long long f = thread; f < dealt_end; f += block_threads) {
-            if (dealt_loop)
-              at[dealt_loop] = f;
-            for (const IOp *loop : others)
-              at[loop] = std::get<int>(loop->arg);
+            if (dealt_slot)
+              at[*dealt_slot] = f;
+            for (size_t k : others)
+              at[k] = std::get<int>(index.loops[k]->arg);
             for (bool more = true; more;) {
               const long long element = index.run(at, values);
               if (element >= 0 && static_cast<size_t>(element) < state.stored.size()) {
@@ -1095,12 +1113,12 @@ KernelInfo validate_stages(const Linearizer &lin,
                   unwritten = unwritten || !state.stored[static_cast<size_t>(element)];
               }
               more = false;
-              for (const IOp *loop : others) {
-                if (++at[loop] < std::get<int>(loop->src[0]->arg)) {
+              for (size_t k : others) {
+                if (++at[k] < std::get<int>(index.loops[k]->src[0]->arg)) {
                   more = true;
                   break;
                 }
-                at[loop] = std::get<int>(loop->arg);
+                at[k] = std::get<int>(index.loops[k]->arg);
               }
             }
           }

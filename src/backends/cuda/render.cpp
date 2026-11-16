@@ -715,7 +715,6 @@ CudaCode generate_cuda(const KernelPlan &plan, const std::string &kernel_name) {
 CudaCode generate_cuda(const KernelPlan &plan, const std::string &kernel_name,
                        size_t max_source_bytes) {
   validate_kernel_name(kernel_name);
-  validate_plan(plan, genType::CUDA);
   Linearizer lin;
   lin.linearize(plan, genType::CUDA);
   auto info = validate_stages(lin, kernel_name);
