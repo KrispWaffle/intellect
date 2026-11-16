@@ -1334,7 +1334,7 @@ static void strict_legality() {
     }
   }
   std::cout << "Strict legality: " << accepted << " accepted, " << rejected << " rejected\n";
-  check(accepted == 6222 && rejected == 119650, "legality matrix: 6222 accepted and 119650 rejected");
+  check(accepted == 6512 && rejected == 122396, "legality matrix: 6512 accepted and 122396 rejected");
 }
 
 static KernelPlan strict_plan(genType backend) {
