@@ -294,8 +294,7 @@ std::shared_ptr<Tensor> argmax(const std::shared_ptr<Tensor> &a, int axis,
                                bool keepdims = false);
 std::shared_ptr<Tensor> argmin(const std::shared_ptr<Tensor> &a, int axis,
                                bool keepdims = false);
-// Running float32 sums along axis in ascending order, each starting at +0 like
-// sum. It costs n^2 additions for an axis of length n.
+// Running float32 sums along axis, starting at +0 like sum.
 std::shared_ptr<Tensor> cumsum(const std::shared_ptr<Tensor> &a, int axis);
 std::shared_ptr<Tensor> operator-(const std::shared_ptr<Tensor> &a);
 // exp, log, tanh, erf, pow, sin and cos round as the target's math library

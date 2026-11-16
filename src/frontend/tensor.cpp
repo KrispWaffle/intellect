@@ -555,20 +555,27 @@ std::shared_ptr<Tensor> argmin(const std::shared_ptr<Tensor> &a, int axis,
                                bool keepdims) {
   return arg_extreme(a, ReduceKind::Min, axis, keepdims, "argmin");
 }
+static std::shared_ptr<Tensor> scan(const std::shared_ptr<Tensor> &a, int axis, bool reverse) {
+  const int n = a->shape[axis];
+  auto y = a;
+  for (long long k = 1; k < n; k *= 2) {
+    const int step = static_cast<int>(k);
+    std::vector<std::pair<int, int>> widths(a->shape.size(), {0, 0});
+    widths[axis] = reverse ? std::pair{0, step} : std::pair{step, 0};
+    auto kept = reverse ? slice(y, axis, step, n) : slice(y, axis, 0, n - step);
+    y = y + pad(kept, widths, -0.0f);
+  }
+  auto result = y + tensor(0.0f);
+  result->gradient = [a, axis, reverse, n](const std::shared_ptr<Tensor> &g) {
+    return std::vector<std::pair<std::shared_ptr<Tensor>, std::shared_ptr<Tensor>>>{
+        {a, n == 1 ? g : scan(g, axis, !reverse)}};
+  };
+  return result;
+}
 std::shared_ptr<Tensor> cumsum(const std::shared_ptr<Tensor> &a, int axis) {
   if (!a)
     throw std::invalid_argument("cumsum: input is null");
-  axis = normalize_axes(a->shape, std::vector<int>{axis})[0];
-  const int n = a->shape[axis];
-  std::vector<int> copies = a->shape;
-  copies.insert(copies.begin() + axis, n);
-  std::vector<int> one_copy = copies;
-  one_copy[axis] = 1;
-  const size_t rank = copies.size();
-  auto positions = arange(n);
-  auto later = less(along(positions, axis, rank), along(positions, axis + 1, rank));
-  auto terms = where(later, tensor(-0.0f), expand(reshape(a, one_copy), copies));
-  return sum(terms, {axis + 1});
+  return scan(a, normalize_axes(a->shape, std::vector<int>{axis})[0], false);
 }
 std::shared_ptr<Tensor> operator-(const std::shared_ptr<Tensor> &a) {
   return a * tensor(-1.0f);

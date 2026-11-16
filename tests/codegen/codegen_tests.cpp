@@ -2475,7 +2475,7 @@ static void test_cpu_schedules() {
   const size_t expected_blocked = 780;
   check(blocked == expected_blocked, "blocks: " + std::to_string(blocked) +
         " forced kernels with full blocks, expected " + std::to_string(expected_blocked));
-  const size_t expected_laned = 384;
+  const size_t expected_laned = 368;
   check(laned == expected_laned, "lanes: " + std::to_string(laned) + " forced kernels with lanes, expected " +
         std::to_string(expected_laned));
   const size_t expected_scattered = 88;

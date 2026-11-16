@@ -852,7 +852,7 @@ static size_t force_tree(GeneratedKernel &generated, const StageSchedule &s, boo
   if (forced) render_test_plan(generated);
   return forced;
 }
-static constexpr size_t expected_laned_stages = 107;
+static constexpr size_t expected_laned_stages = 103;
 static size_t lanes_exact(bool reuse) {
   auto cases = numeric_cases();
   for (const auto &c : schedule_cases()) cases.push_back(c.numeric);
