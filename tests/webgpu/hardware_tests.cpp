@@ -8,6 +8,7 @@
 #include <bit>
 #include <cmath>
 #include <cstdint>
+#include <optional>
 #include <cstring>
 #include <iostream>
 #include <limits>
@@ -260,10 +261,8 @@ static void output_blocks() {
   }
 }
 
-// matmul(softmax(q k^T * scale), v) as one WgslAttention stage against the
-// host's softmax and matmul. A fused stage reorders and rescales the sums, so
-// each output may differ by a relative 1e-4 of the magnitudes it averages.
 static void fused_attention() {
+  const double reordered = 1e-4;
   HostRandom rng(91);
   auto host = [&](std::vector<int> shape) {
     auto h = host_random(rng, std::move(shape));
@@ -280,7 +279,7 @@ static void fused_attention() {
   struct Case {
     std::string name;
     HostTensor q, k, v;
-    int heads; // > 0: [batch, tokens, heads * d] inputs, split as Stable Diffusion does
+    std::optional<int> heads;
     float scale;
   };
   std::vector<Case> cases{
@@ -292,12 +291,12 @@ static void fused_attention() {
       {"a head of 160 in one workgroup", host({1, 64, 160}), host({1, 64, 160}), host({1, 64, 160}), 1, 0.08f},
       {"a head of 10", host({1, 100, 30}), host({1, 70, 30}), host({1, 70, 30}), 3, 0.3f},
       {"a value head wider than the key head", host({1, 2, 100, 24}), host({1, 2, 90, 24}),
-       host({1, 2, 90, 40}), 0, 0.2f},
-      {"a value every head shares", host({2, 3, 70, 16}), host({2, 3, 90, 16}), host({90, 40}), 0, 0.25f},
+       host({1, 2, 90, 40}), std::nullopt, 0.2f},
+      {"a value every head shares", host({2, 3, 70, 16}), host({2, 3, 90, 16}), host({90, 40}), std::nullopt, 0.25f},
   };
   {
     Case rising{"scores that rise in every tile", host({1, 1, 130, 8}), host({1, 1, 300, 8}),
-                host({1, 1, 300, 8}), 0, 1.0f};
+                host({1, 1, 300, 8}), std::nullopt, 1.0f};
     for (size_t i = 0; i < rising.q.values.size(); ++i)
       rising.q.values[i] = i % 8 ? 0.0f : static_cast<float>(static_cast<int>(i / 8 % 7) - 3);
     for (size_t i = 0; i < rising.k.values.size(); ++i)
@@ -305,25 +304,25 @@ static void fused_attention() {
     cases.push_back(rising);
     Case specials{"special values", host({1, 100, 40}), host({1, 100, 40}), host({1, 100, 40}), 1,
                   1.0f / std::sqrt(40.0f)};
-    // Row 5 holds a NaN, row 7 scores -inf on the first 32 keys only and row 9
-    // on every key, and key 50 has an infinite value.
-    specials.q.values[5 * 40] = std::numeric_limits<float>::quiet_NaN();
-    specials.q.values[7 * 40] = specials.q.values[9 * 40] = specials.q.values[9 * 40 + 2] = -3e38f;
+    const int nan_row = 5, first_tile_inf_row = 7, inf_row = 9, inf_value_key = 50;
+    specials.q.values[nan_row * 40] = std::numeric_limits<float>::quiet_NaN();
+    specials.q.values[first_tile_inf_row * 40] = specials.q.values[inf_row * 40] =
+        specials.q.values[inf_row * 40 + 2] = -3e38f;
     for (int j = 0; j < 100; ++j) {
       specials.k.values[j * 40] = j < 32 ? 10.0f : 0.0f;
       specials.k.values[j * 40 + 2] = j < 32 ? 0.0f : 10.0f;
     }
-    specials.v.values[50 * 40 + 3] = std::numeric_limits<float>::infinity();
+    specials.v.values[inf_value_key * 40 + 3] = std::numeric_limits<float>::infinity();
     cases.push_back(specials);
   }
   for (const auto &c : cases) {
     auto heads = [&](const HostTensor &x) {
       if (!c.heads) return x;
-      return host_permute({{x.shape[0], x.shape[1], c.heads, x.shape[2] / c.heads}, x.values}, {0, 2, 1, 3});
+      return host_permute({{x.shape[0], x.shape[1], *c.heads, x.shape[2] / *c.heads}, x.values}, {0, 2, 1, 3});
     };
     auto split = [&](const TensorPtr &x) {
       if (!c.heads) return x;
-      return permute(reshape(x, {x->shape[0], x->shape[1], c.heads, x->shape[2] / c.heads}), {0, 2, 1, 3});
+      return permute(reshape(x, {x->shape[0], x->shape[1], *c.heads, x->shape[2] / *c.heads}), {0, 2, 1, 3});
     };
     const auto hq = heads(c.q), hk = heads(c.k), hv = heads(c.v);
     auto scores = host_matmul(hq, host_permute(hk, last_two(hk.shape.size())));
@@ -352,7 +351,7 @@ static void fused_attention() {
                              std::to_string(w);
       if (std::isnan(w)) check(std::isnan(g), at);
       else if (std::isinf(w)) check(g == w, at);
-      else check(std::isfinite(g) && std::fabs(g - w) <= 1e-4 * bound.values[i] + 1e-6, at);
+      else check(std::isfinite(g) && std::fabs(g - w) <= reordered * bound.values[i] + 1e-6, at);
     }
   }
 }

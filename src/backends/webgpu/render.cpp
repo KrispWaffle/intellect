@@ -80,9 +80,6 @@ std::string hex(uint32_t bits) {
   return text;
 }
 
-// Declares stage `index`'s bindings, its read_buffers then its destination,
-// in the spelling intellect-webgpu.js rewrites, and returns each binding's
-// name by global index.
 std::unordered_map<size_t, std::string> declare_bindings(const KernelInfo &info, const KernelLaunch &launch,
                                                          size_t index, std::ostringstream &out) {
   std::unordered_map<size_t, std::string> names;
@@ -400,11 +397,8 @@ private:
   }
 };
 
-// The keys a WgslAttention workgroup holds in workgroup memory at once: the
-// largest power of two, up to 64 and up to the keys rounded up to one, whose
-// key and value tiles of ceil(head / 4) and ceil(value_head / 4) vec4s a key
-// fit the 16 KiB WebGPU guarantees. That gives 32 keys at d = 40, 16 at 80
-// and 8 at 160, the fastest that fit at each measured d.
+// 16384 bytes is the workgroup storage WebGPU guarantees
+// (maxComputeWorkgroupStorageSize).
 std::uint32_t attention_tile(const Attention &a) {
   const std::uint32_t key_bytes = 16 * static_cast<std::uint32_t>((a.head() + 3) / 4 + (a.value_head() + 3) / 4);
   std::uint32_t tile = std::min<std::uint32_t>(64, std::bit_ceil(static_cast<std::uint32_t>(a.keys())));
@@ -413,10 +407,8 @@ std::uint32_t attention_tile(const Attention &a) {
   return tile;
 }
 
-// Where the template reads one of q, k and v: its binding, the offset of one
-// lead's matrix as a WGSL expression of `lead`, and its strides.
 struct AttentionOperand {
-  std::string buffer, lead;
+  std::string buffer, offset;
   std::vector<std::int64_t> strides;
   std::int64_t stride(size_t from_end) const { return strides[strides.size() - from_end]; }
 };
@@ -428,7 +420,7 @@ AttentionOperand attention_operand(const KernelPlan &plan, const IOp &matmul, in
   while (plan.buffer_specs.at(global).source != view.source)
     global++;
   const std::int64_t matrix = static_cast<std::int64_t>(matmul.shape.end()[-2]) * matmul.shape.back();
-  std::string lead;
+  std::string offset;
   for (const MatmulTerm &t : matmul_terms(matmul, side, view.strides)) {
     if (t.divisor < matrix)
       continue;
@@ -439,19 +431,11 @@ AttentionOperand attention_operand(const KernelPlan &plan, const IOp &matmul, in
       term += " % " + std::to_string(t.extent) + "u";
     if (t.stride != 1)
       term += " * " + std::to_string(t.stride) + "u";
-    lead += (lead.empty() ? "" : " + ") + term;
+    offset += (offset.empty() ? "" : " + ") + term;
   }
-  return {names.at(global), lead.empty() ? "0u" : lead, std::move(view.strides)};
+  return {names.at(global), offset.empty() ? "0u" : offset, std::move(view.strides)};
 }
 
-// Writes a WgslAttention stage: invocation `lid` of workgroup g computes query
-// row g % blocks * 64 + lid of lead g / blocks. Its query and output stay in
-// registers as vec4s; the workgroup copies each tile of keys and values to
-// workgroup memory, and every invocation then scores the tile's keys, raises
-// its running maximum m to the tile's, rescales its sum l and output by
-// exp(old m - new m), and adds the tile's exp(score - m) and their weighted
-// values. The loops over a tile and over a head are unrolled into flat
-// statements: Tint's parser overflows on a long nested max(max(...)).
 void attention_stage(const KernelPlan &plan, const KernelInfo &info, const Attention &a,
                      const KernelLaunch &launch, size_t index, std::ostringstream &out,
                      bool (&used)[HelperCount]) {
@@ -483,7 +467,7 @@ void attention_stage(const KernelPlan &plan, const KernelInfo &info, const Atten
   line(1, "let lead = g / " + u(blocks) + ";");
   line(1, "let query = g % " + u(blocks) + " * " + u(wgsl_attention_rows) + " + lid;");
   line(1, "let row = min(query, " + u(queries - 1) + ");");
-  line(1, "let qa = " + q.lead + " + " + times("row", q.stride(2)) + ";");
+  line(1, "let qa = " + q.offset + " + " + times("row", q.stride(2)) + ";");
   for (int i = 0; i < d4; i++) {
     std::string lanes;
     for (int c = 4 * i; c < 4 * i + 4; c++)
@@ -491,24 +475,26 @@ void attention_stage(const KernelPlan &plan, const KernelInfo &info, const Atten
                (c < head ? q.buffer + "[" + (c ? "qa + " + u(c * q.stride(1)) : "qa") + "]" : std::string("0.0"));
     line(1, "let q" + std::to_string(i) + " = vec4<f32>(" + lanes + ");");
   }
-  line(1, "let ka = " + k.lead + ";");
-  line(1, "let va = " + v.lead + ";");
-  line(1, "var m = 0.0;");
+  line(1, "let ka = " + k.offset + ";");
+  line(1, "let va = " + v.offset + ";");
+  line(1, "let neg_inf = " + f32(-std::numeric_limits<float>::infinity()) + ";");
+  line(1, "var m = neg_inf;");
   line(1, "var l = 0.0;");
   for (int i = 0; i < w4; i++)
     line(1, "var a" + std::to_string(i) + " = vec4<f32>(0.0);");
   line(1, "for (var j0 = 0u; j0 < " + u(count) + "; j0 += " + u(tile) + ") {");
   line(2, "workgroupBarrier();");
-  // Each tile row holds one key's head as vec4s. A key past the end loads the
-  // last key, whose score leaves the maximum unchanged, and its weight is
-  // never added; a lane past the head loads 0.
-  auto load = [&](const std::string &tile_name, const AttentionOperand &x, const std::string &base,
+  const int widest = std::max(d4, w4);
+  line(2, "for (var e = lid; e < " + u(tile * widest) + "; e += " + u(wgsl_attention_rows) + ") {");
+  auto load = [&](const std::string &tile_name, const AttentionOperand &x, const std::string &start,
                   std::int64_t key_stride, std::int64_t lane_stride, int extent, int vec4s) {
-    line(2, "for (var e = lid; e < " + u(tile * vec4s) + "; e += " + u(wgsl_attention_rows) + ") {");
-    line(3, "let j = " + (tail ? "min(j0 + e / " + u(vec4s) + ", " + u(count - 1) + ")"
-                                : "j0 + e / " + u(vec4s)) + ";");
-    line(3, "let h = e % " + u(vec4s) + " * 4u;");
-    line(3, "let x = " + base + " + " + times("j", key_stride) + ";");
+    const int indent = vec4s < widest ? 4 : 3;
+    if (vec4s < widest)
+      line(3, "if (e < " + u(tile * vec4s) + ") {");
+    line(indent, "let j = " + (tail ? "min(j0 + e / " + u(vec4s) + ", " + u(count - 1) + ")"
+                                     : "j0 + e / " + u(vec4s)) + ";");
+    line(indent, "let h = e % " + u(vec4s) + " * 4u;");
+    line(indent, "let x = " + start + " + " + times("j", key_stride) + ";");
     std::string lanes;
     for (int c = 0; c < 4; c++) {
       const std::string lane = c ? "h + " + u(c) : "h";
@@ -519,11 +505,17 @@ void attention_stage(const KernelPlan &plan, const KernelInfo &info, const Atten
       const std::string read = x.buffer + "[x + " + times(element, lane_stride) + "]";
       lanes += (c ? ", " : "") + (padded ? "select(0.0, " + read + ", " + lane + " < " + u(extent) + ")" : read);
     }
-    line(3, tile_name + "[e] = vec4<f32>(" + lanes + ");");
-    line(2, "}");
+    line(indent, tile_name + "[e] = vec4<f32>(" + lanes + ");");
+    if (vec4s < widest)
+      line(3, "}");
   };
+  line(3, "{");
   load(keys, k, "ka", k.stride(1), k.stride(2), head, d4);
+  line(3, "}");
+  line(3, "{");
   load(values, v, "va", v.stride(2), v.stride(1), width, w4);
+  line(3, "}");
+  line(2, "}");
   line(2, "workgroupBarrier();");
   for (std::uint32_t t = 0; t < tile; t++) {
     std::string dots;
@@ -532,17 +524,13 @@ void attention_stage(const KernelPlan &plan, const KernelInfo &info, const Atten
     line(2, "let x" + std::to_string(t) + " = " +
                  (a.scale == 1.0f ? dots : "(" + dots + ") * " + f32(a.scale)) + ";");
   }
-  // WGSL's max may skip a NaN score, but its weight exp(NaN - base) still
-  // makes the row's sum and outputs NaN, as Baseline's NaN maximum does. The
-  // first tile has no maximum before it.
-  line(2, "var top = x0;");
-  for (std::uint32_t t = 1; t < tile; t++)
+  line(2, "var top = m;");
+  for (std::uint32_t t = 0; t < tile; t++)
     line(2, "top = max(top, x" + std::to_string(t) + ");");
-  line(2, "top = select(max(top, m), top, j0 == 0u);");
-  // Scores of -inf alone so far shift by 0, so their weights are 0 instead of
-  // exp(-inf - -inf), as Baseline's are once a later key is finite.
-  line(2, "let base = select(top, 0.0, top == " + f32(-std::numeric_limits<float>::infinity()) + ");");
-  line(2, "let c = select(exp(m - base), 0.0, j0 == 0u);");
+  // exp(-inf - -inf) is NaN, so while every score so far is -inf the weights
+  // shift by 0 instead and come out 0, as Baseline's do.
+  line(2, "let shift = select(top, 0.0, top == neg_inf);");
+  line(2, "let c = exp(m - shift);");
   line(2, "m = top;");
   line(2, "l = l * c;");
   for (int i = 0; i < w4; i++)
@@ -550,7 +538,7 @@ void attention_stage(const KernelPlan &plan, const KernelInfo &info, const Atten
   for (std::uint32_t t = 0; t < tile; t++) {
     const bool masked = tail && t >= tail;
     line(2, masked ? "if (j0 + " + u(t) + " < " + u(count) + ") {" : "{");
-    line(3, "let p = exp(x" + std::to_string(t) + " - base);");
+    line(3, "let p = exp(x" + std::to_string(t) + " - shift);");
     line(3, "l = l + p;");
     for (int i = 0; i < w4; i++)
       line(3, "a" + std::to_string(i) + " = a" + std::to_string(i) + " + p * " + values + "[" + u(t * w4 + i) + "];");

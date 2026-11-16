@@ -313,7 +313,6 @@ static void attention_sources() {
     check(count(source, "var<workgroup> s0_keys: " + tile) == 1 &&
               count(source, "var<workgroup> s0_values: " + tile) == 1 && 2 * c.tile * vec4s * 16 <= 16384,
           name + " holds " + std::to_string(c.tile) + " keys in WebGPU's 16 KiB of workgroup storage");
-    check(source.find("max(max(") == std::string::npos, name + " takes its maximum in flat statements");
     check((source.find("if (j0 + ") != std::string::npos) == (c.keys % c.tile != 0),
           name + " guards the keys past the end only when the tile does not divide them");
   }

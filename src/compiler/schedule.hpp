@@ -59,7 +59,6 @@ SumOrder sum_order(ScheduleMode mode, genType backend);
 // and the softmax's and output's sums. Its linearized stage is the program
 // that stores no scores but computes each output in Baseline's order.
 enum class ScheduleKind { Scalar, CudaTreeRow, CpuScatter, CudaScatter, WgslAttention };
-// Every kind, for parsers that map schedule_name back.
 inline constexpr ScheduleKind schedule_kinds[] = {ScheduleKind::Scalar, ScheduleKind::CudaTreeRow,
                                                    ScheduleKind::CpuScatter, ScheduleKind::CudaScatter,
                                                    ScheduleKind::WgslAttention};
@@ -174,11 +173,7 @@ struct Attention {
            (static_cast<std::uint64_t>(queries()) * static_cast<std::uint64_t>(keys()));
   }
 };
-// A workgroup holds this many query rows of one lead; a lead with fewer
-// queries would leave most invocations idle, so none fuses.
 inline constexpr int wgsl_attention_rows = 64;
-// The widest head the fused stage was measured at. An invocation keeps its
-// query row and its output row in registers.
 inline constexpr int wgsl_attention_max_head = 160;
 // One entry per stage of plan: the attention a WgslAttention stage computes,
 // or nullopt for any other stage and for one that computes none, which

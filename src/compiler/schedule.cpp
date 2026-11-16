@@ -1105,8 +1105,6 @@ void cap_wgsl_reads(std::vector<IOpPtr> &stages, std::unordered_set<const IOp *>
   }
 }
 
-// Whether a stage reads node where it lies: an input, a stored value, or a
-// RESHAPE/PERMUTE chain with no stored link whose strided view starts at one.
 bool reads_in_place(const IOpPtr &node, const std::unordered_set<const IOp *> &materialized) {
   if (node->op == Op::ARRAY || materialized.count(node.get()))
     return true;
@@ -1124,13 +1122,8 @@ bool last_axis_reduce(const IOp &node, ReduceKind kind) {
          node.reduction.axes == std::vector<int>{static_cast<int>(node.shape.size()) - 1};
 }
 
-// The attention value computes, when value and its region have Attention's
-// pattern, shapes and limits, only the region reads its nodes (consumers
-// counts each node's distinct readers, roots included), and v can be read in
-// place once its stage stores it. Says nothing about what a plan stores; see
-// fused.
-std::optional<Attention> attention(const IOpPtr &value,
-                                   const std::unordered_map<const IOp *, size_t> &consumers) {
+std::optional<Attention> match_attention(const IOpPtr &value,
+                                         const std::unordered_map<const IOp *, size_t> &consumers) {
   auto readers = [&](const IOpPtr &node) {
     const auto it = consumers.find(node.get());
     return it == consumers.end() ? size_t(0) : it->second;
@@ -1176,36 +1169,28 @@ std::optional<Attention> attention(const IOpPtr &value,
   return a;
 }
 
-// Every node of a's region: value first, then the softmax's nodes, the
-// scores and product.
 std::vector<const IOp *> attention_region(const Attention &a) {
   const IOp *probs = a.value->src[0].get(), *e = probs->src[0].get(), *shifted = e->src[0].get();
-  return {a.value.get(), probs, e, a.sum.get(), shifted, a.max.get(), shifted->src[0].get(),
-          a.product.get()};
+  return {probs, e, a.sum.get(), shifted, a.max.get(), shifted->src[0].get(), a.product.get()};
 }
 
-// Whether a plan that stores `materialized` keeps a in one stage: it stores
-// value and nothing else of the region, and reads q, k and v in place.
-bool fused(const Attention &a, const std::unordered_set<const IOp *> &materialized) {
+bool stays_one_stage(const Attention &a, const std::unordered_set<const IOp *> &materialized) {
   const auto region = attention_region(a);
   return materialized.count(a.value.get()) &&
-         std::none_of(region.begin() + 1, region.end(),
+         std::none_of(region.begin(), region.end(),
                       [&](const IOp *node) { return materialized.count(node) != 0; }) &&
          reads_in_place(a.q(), materialized) && reads_in_place(a.k(), materialized) &&
          reads_in_place(a.v(), materialized);
 }
 
-// Widens partition()'s arguments so each attention is one stage, its value's.
-// As an epilogue of product, value's stage takes every node from product to
-// value. q and k join it through product, and v through value, when they are
-// views; product stores a q or k that is no view, as a matmul stores its
-// operands. No other fusion may reach into a region.
 void join_attentions(const std::vector<Attention> &attentions, const GraphInfo &graph,
                      Fusions &epilogues, Prologues &prologues, Views &views) {
   std::unordered_set<const IOp *> region;
-  for (const auto &a : attentions)
+  for (const auto &a : attentions) {
+    region.insert(a.value.get());
     for (const IOp *node : attention_region(a))
       region.insert(node);
+  }
   std::erase_if(epilogues, [&](const auto &fusion) {
     return region.count(fusion.first) || region.count(fusion.second.get());
   });
@@ -1226,7 +1211,7 @@ struct Partition {
   Prologues prologues;
   Views views;
   std::unordered_map<const IOp *, RowGroup> row_groups;
-  std::unordered_set<const IOp *> attentions; // values of fused attentions
+  std::unordered_set<const IOp *> attention_values;
 };
 
 Partition select_partition(std::span<const IOpPtr> roots, const GraphInfo &graph,
@@ -1240,7 +1225,7 @@ Partition select_partition(std::span<const IOpPtr> roots, const GraphInfo &graph
   std::vector<Attention> attentions;
   if (backend == genType::WGSL && sum_order(mode, backend) == SumOrder::Reordered)
     for (const auto &node : graph.order)
-      if (auto a = attention(node, graph.consumers))
+      if (auto a = match_attention(node, graph.consumers))
         attentions.push_back(std::move(*a));
   RowReductions row_reductions;
   if (observer)
@@ -1285,11 +1270,11 @@ Partition select_partition(std::span<const IOpPtr> roots, const GraphInfo &graph
     for (const auto &value : result.stages)
       materialized.insert(value.get());
     bool changed = std::erase_if(attentions, [&](const Attention &a) {
-                     return !fused(a, materialized);
+                     return !stays_one_stage(a, materialized);
                    }) != 0;
-    result.attentions.clear();
+    result.attention_values.clear();
     for (const auto &a : attentions)
-      result.attentions.insert(a.value.get());
+      result.attention_values.insert(a.value.get());
     for (const auto &value : result.stages) {
       const auto rows = reached(value, materialized, row_reductions);
       if (rows.empty())
@@ -1683,7 +1668,7 @@ KernelPlan plan_stages(const IOpPtr &root, genType backend, ScheduleMode mode,
                                  value->shape, value});
     if (auto group = selected.row_groups.find(value.get()); group != selected.row_groups.end()) {
       stage.schedule = cuda_row_group(group->second.columns, stage.reason);
-    } else if (selected.attentions.count(value.get())) {
+    } else if (selected.attention_values.count(value.get())) {
       stage.schedule = {ScheduleKind::WgslAttention};
       stage.reason = "attention with an online softmax over " +
                      std::to_string(value->src[0]->shape.back()) + " keys";
@@ -1740,8 +1725,8 @@ void validate_plan(const KernelPlan &plan, genType backend, SumOrder order) {
       continue;
     }
     if (stage.schedule.kind == ScheduleKind::WgslAttention) {
-      const auto a = attention(stage.value, graph.consumers);
-      if (!a || !fused(*a, materialized))
+      const auto a = match_attention(stage.value, graph.consumers);
+      if (!a || !stays_one_stage(*a, materialized))
         throw std::invalid_argument("WGSL attention stage does not compute a legal attention");
       if (!fused_computes.insert(a->product.get()).second ||
           !fusions.emplace(stage.value.get(), a->product).second)
@@ -1922,8 +1907,8 @@ std::vector<std::optional<Attention>> attentions(const KernelPlan &plan) {
   for (size_t i = 0; i < plan.stages.size(); i++) {
     if (plan.stages[i].schedule.kind != ScheduleKind::WgslAttention)
       continue;
-    auto a = attention(plan.stages[i].value, graph.consumers);
-    if (a && fused(*a, materialized))
+    auto a = match_attention(plan.stages[i].value, graph.consumers);
+    if (a && stays_one_stage(*a, materialized))
       result[i] = std::move(a);
   }
   return result;

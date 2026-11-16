@@ -129,9 +129,6 @@ private:
   std::unordered_map<IOp *, IOpPtr> stage_global;
   std::unordered_map<IOp *, IOpPtr> expr_cache;
   std::unordered_map<const IOp *, IOpPtr> row_reductions;
-  // Matmuls the current stage evaluates inside its value's expression, each
-  // as a dot product at the index the expression reads it at: an attention's
-  // product and value. Empty for every other stage.
   std::unordered_set<const IOp *> inline_matmuls;
   std::map<std::vector<int>, Index> index_cache;
   std::vector<std::optional<Index>> coords;
@@ -192,8 +189,6 @@ private:
   IOpPtr define_acc(IOpPtr initial);
   IOpPtr read_acc(const IOpPtr &acc);
   void accumulate(Op op, const IOpPtr &acc, const IOpPtr &value);
-  // row_first: the reductions the stage evaluates at each output's row
-  // before its value, in dependency order (a row group's or an attention's).
   void emit_stage(const StagePlan &stage, const IOpPtr &global,
                   const std::vector<IOpPtr> &row_first);
   void emit_scatter_stage(const StagePlan &stage, const IOpPtr &global);

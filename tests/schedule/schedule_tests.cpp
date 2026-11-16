@@ -2648,8 +2648,6 @@ static void row_fusion() {
     rejects([&] { validate_plan(bad, genType::CUDA); }, "row schedule without inline reductions");
   }
 }
-// matmul(softmax(q k^T / sqrt(d)), v) over the heads of [batch, tokens, heads * d]
-// projections, as examples/webgpu/stable_diffusion.cpp spells it.
 static TensorPtr split_heads(const TensorPtr &x, int heads) {
   return permute(reshape(x, {x->shape[0], x->shape[1], heads, x->shape[2] / heads}), {0, 2, 1, 3});
 }

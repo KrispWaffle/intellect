@@ -712,8 +712,6 @@ std::vector<IOpPtr> Linearizer::emit_reduce(const IOpPtr &node, const std::vecto
 
 std::vector<IOpPtr> Linearizer::emit_matmul(const IOpPtr &node, std::vector<IndexContext> &lanes,
                                             int share, const std::vector<PaddedDigit> &pads) {
-  // An inlined matmul evaluates an operand that no buffer holds and that is no
-  // view of one (an attention's probabilities) through its own expression.
   auto operand = [&](const IOpPtr &x) -> StridedView {
     if (inline_matmuls.count(node.get()) && !stored(x) && !is_movement(*x))
       return {x, contiguous_strides(x->shape)};
