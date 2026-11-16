@@ -40,9 +40,13 @@ def sound():
     ]
 
 
+def documented(tests):
+    return " ".join(f"`{t['name']}`" for t in tests)
+
+
 class SuitePolicy(unittest.TestCase):
-    def problems(self, tests):
-        return policy.check(tests, SUITES, "Debug")
+    def problems(self, tests, doc=None):
+        return policy.check(tests, SUITES, "Debug", documented(sound()) if doc is None else doc)
 
     def broken(self, name, **changes):
         tests = copy.deepcopy(sound())
@@ -101,6 +105,11 @@ class SuitePolicy(unittest.TestCase):
         problems = self.broken("jit", command=["prog", "--work-root", "/build/test-artifacts/Debug"])
         self.assertCaught(problems, "shared by c, jit, unit without a common fixture")
         self.assertEqual(self.problems(sound()), [])
+
+    def test_each_test_is_named_in_the_testing_doc(self):
+        doc = documented(t for t in sound() if t["name"] != "jit")
+        self.assertCaught(self.problems(sound(), doc), "jit: not named in docs/testing.md")
+        self.assertCaught(self.problems(sound(), doc + " jit"), "jit: not named in docs/testing.md")
 
     def test_missing_script_is_reported(self):
         missing = str(Path(SCRIPT).with_name("moved_away.py"))

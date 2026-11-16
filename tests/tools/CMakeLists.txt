@@ -16,7 +16,7 @@ string(REPLACE ";" "," suites "${INTELLECT_TEST_SUITES}")
 intellect_add_test(tools.suite_policy TIMEOUT 60 LABELS tools
     COMMAND Python3::Interpreter "${CMAKE_CURRENT_SOURCE_DIR}/suite_policy.py"
         --ctest "${CMAKE_CTEST_COMMAND}" --build-dir "${PROJECT_BINARY_DIR}" --config "$<CONFIG>"
-        --suites "${suites}")
+        --suites "${suites}" --doc "${PROJECT_SOURCE_DIR}/docs/testing.md")
 intellect_add_test(tools.suite_policy_rules TIMEOUT 60 LABELS tools
     COMMAND Python3::Interpreter "${CMAKE_CURRENT_SOURCE_DIR}/test_suite_policy.py")
 

@@ -19,12 +19,12 @@ ctest --preset debug -R '^deep\.'            # by name
 | Directory | Owns | CTest names |
 |---|---|---|
 | `tests/support/` | Shared C++ code: `check.hpp`, host references, the numeric and schedule corpora, the sleeper program | none |
-| `tests/codegen/` | API, IR and renderer checks, deep graphs, generated kernels run natively | `unit`, `deep.*`, `c`, `asm-windows`, `asm-sysv`, `llvm`, `cli` |
-| `tests/jit/` | Native JIT compilation, loading, timeouts, CPU threads | `jit`, `jit.*` |
-| `tests/nn/` | Math and shape ops, gradients, nn modules | `nn` |
-| `tests/viz/` | VIZ traces, the exit-time server, and the viewer's layout, profile ranking, stage entries and kernel list | `viz`, `viz.layout`, `viz.profile`, `viz.stages` |
-| `tests/schedule/` | Kernel plans, forced CPU blocks and lanes, numeric cases under the default schedule, schedule candidates and search | `schedule.*` |
-| `tests/execution/` | The device-first `Kernel` API and the CLI on top of it | `execution`, `execution.cli`, `execution.cuda` |
+| `tests/codegen/` | API, IR and renderer checks, deep graphs, graph fuzzing, generated kernels run natively | `unit`, `deep.*`, `codegen.fuzz`, `c`, `asm-windows`, `asm-sysv`, `llvm`, `cli` |
+| `tests/jit/` | Native JIT compilation, loading, timeouts, CPU threads, `fork`, symbol binding | `jit`, `jit.*` |
+| `tests/nn/` | Math and shape ops, gradients, `detach`, nn modules, optimizers, learning rates, resident training, and comparisons with PyTorch | `nn`, `nn.*` |
+| `tests/viz/` | VIZ traces, the exit-time server, the relay, and the viewer's layout, profile ranking, downloads, stage entries and kernel list | `viz`, `viz.*` |
+| `tests/schedule/` | Kernel plans, loop transformations, prologue fusion, numeric cases under the default schedule, schedule moves and search | `schedule.*` |
+| `tests/execution/` | The device-first `Kernel` API, the function JIT, programs and their plans and storage, and the CLI on top of them | `execution`, `execution.*` |
 | `tests/cuda/` | CUDA source, metadata and tuning keys; NVRTC; GPU hardware | `cuda.*` |
 | `tests/webgpu/` | WGSL source, browser export and `intellect export`; Dawn and headless Chromium runs on the GPU | `webgpu.*` |
 | `tests/tools/` | `tools/` scripts, and the policy check of the suite itself | `tools.*` |
@@ -133,9 +133,10 @@ safetensors or has an older torch than they need (below).
 `-DINTELLECT_REQUIRE_TORCH=ON` turns those skips into failures for all of them
 but `nn.pytorch_optimizers.cuda`, which runs in the same interpreter as
 `nn.pytorch_optimizers`. `webgpu.hardware` and
-`webgpu.smollm_cache` skip without Dawn or a WebGPU adapter, `webgpu.browser`
-skips without Chromium or when Chromium finds only a software adapter, and
-`-DINTELLECT_REQUIRE_WEBGPU_TESTS=ON` makes them fail instead. Verbose output
+`webgpu.smollm_cache` skip without Dawn or a WebGPU adapter,
+`webgpu.dawn_release` skips when `INTELLECT_DAWN` names no Dawn library,
+`webgpu.browser` skips without Chromium or when Chromium finds only a software
+adapter, and `-DINTELLECT_REQUIRE_WEBGPU_TESTS=ON` makes them fail instead. Verbose output
 (`ctest --preset debug -V`) shows skip reasons.
 
 The PyTorch checks need a minimum torch version and exit 77 with a message on
@@ -230,7 +231,9 @@ label goes in `INTELLECT_TEST_LABELS` and the table above.
 - names a `.py`, `.cjs` or `.cmake` script that does not exist;
 - runs a Python script with `assert` statements that does not exit at the top
   under `python -O` or `PYTHONOPTIMIZE`, which remove every `assert`. Such a
-  script starts with `if not __debug__: raise SystemExit(...)`.
+  script starts with `if not __debug__: raise SystemExit(...)`;
+- is not named, in backticks, on this page. Describe a new test under
+  [Coverage](#coverage) in the same change that registers it.
 
 `tools.suite_policy_rules` checks each of those rules against a known-bad
 inventory, and `tools.cmake_helpers` configures throwaway projects to check
@@ -303,10 +306,33 @@ that the helpers reject bad registrations and set the documented properties.
   thread, and the worker that a caller pinned to one CPU starts runs on the
   process's two CPUs. It runs on Linux and Windows, and skips with 77
   elsewhere and on a single CPU.
+- `jit.fork`: a child forked while another thread holds the allocator's lock
+  returns from `fork`, so the CPU pool's fork handler must not allocate. It
+  skips with 77 on Windows and on one CPU. `jit.host_symbols`: a host that
+  exports functions named like a kernel's entry and stages does not receive
+  the module's own calls, for C, staged C, LLVM and assembly kernels.
 - `nn`: the math, comparison and shape operations on C (and LLVM when clang
   is found) against host values, generated x86 assembly and CUDA source for
   them, finite-difference checks of every gradient rule, and the nn module
   (losses, initializers, and SGD and Adam steps against a host reference).
+- `nn.detach`: `detach` and the stabilizing max that `log_softmax` and
+  cross-entropy detach, by graph shape and by bits. `nn.optimizer_state`: the
+  optimizer state protocol, including rejected steps that write nothing,
+  hooks, steps that share a recipe, and resident checkpoints.
+  `nn.learning_rate`: a changed learning rate reaches the next host or
+  resident step without a compile, with and without groups. `nn.module`:
+  modules, `state_dict` loads and saves, safetensors files, dropout, and
+  resuming a run bit for bit; it is also the worker the PyTorch module and
+  dropout scripts drive. `nn.resident_training`: resident steps against host
+  steps, checkpoints, the optimizer lease, lifetimes and rejected inputs.
+  `nn.optimizer_exact`: SGD, Adam, AdamW and RMSprop trajectories against
+  host formulas, across schedules, groups, clipping, accumulation and
+  learning-rate schedules.
+- `nn.cuda`, `nn.detach.cuda`, `nn.learning_rate.cuda`,
+  `nn.optimizer_exact.cuda` and `nn.resident_training.cuda` repeat their CPU
+  tests on a GPU. `nn.learning_rate.graphs` and `nn.resident_training.graphs`
+  run them with CUDA graphs, and `nn.resident_training.timing` with
+  per-stage timing.
 - `nn.pytorch`: op values and input gradients against PyTorch in float64, per
   op tolerances, from `tests/nn/pytorch_cases.cpp` and `test_pytorch_ops.py`.
   NaN must match NaN and infinities must match exactly.
@@ -325,6 +351,10 @@ that the helpers reject bad registrations and set the documented properties.
   torch, because their parameter gradients sum enough products that float32
   torch itself misses the shared `atol`.
   It needs torch 2.4 or later, for `RMSNorm`; an older torch skips with 77.
+- `nn.pytorch_dropout`: `nn::Dropout` in a small model against float32
+  PyTorch, given the masks intellect drew, for one training-mode forward with
+  its gradients and for SGD steps. It skips with 77 without torch or
+  safetensors.
 - `viz`: tracing is off by default and does not change generated source;
   traces escape names, record failed generations and stop rewrite snapshots at
   their budget. `tests/viz/test_viz.py` then validates the written JSON and
@@ -338,6 +368,8 @@ that the helpers reject bad registrations and set the documented properties.
   `viz.stages` checks stage entries and their merging, with a rejection case
   per rule, that merged stages in the trace `viz` writes have the same
   code, and that closing and reopening a kernel list entry keeps the selection. `example.viz` writes the viewer page.
+  `viz.relay` starts `intellect relay` in a directory of its own, uploads a
+  `VIZ=1` trace to it and opens it by code.
 - `schedule.search.plan`, `schedule.search.native`, `schedule.search.cuda`:
   [schedule search](performance.md#schedule-search). Without a compiler, the
   [move](performance.md#moves) lists of hand-written stages on each backend
@@ -397,10 +429,16 @@ that the helpers reject bad registrations and set the documented properties.
   forced partial sums and lanes on matmuls and along two axes, run and
   compared bit for bit with a host reference of the same order or with
   `Baseline`.
-  `schedule.unit` and the `schedule.*` backend groups repeat the numeric cases
-  under the default schedule. A C or LLVM kernel that
+  `schedule.unit` and the backend groups `schedule.c`, `schedule.asm-windows`,
+  `schedule.asm-sysv` and `schedule.llvm` repeat the numeric cases under the
+  default schedule. A C or LLVM kernel that
   [splits a sum](performance.md#cpu-split-sums) is checked bit for bit against
   a reference that adds in the same order, and the split kernels are counted.
+- `schedule.prologue.plan`, `schedule.prologue.native`,
+  `schedule.prologue.cuda`: which permutes, broadcasts and random draws a
+  reduction or matmul fuses as its prologue on each backend, and which it
+  stores, including convolutions without padding. The native and CUDA runs
+  compare the fused plans with `Baseline`.
 - `execution`, `execution.cli`: the `Kernel` API on CPU backends, and the CLI's
   device options. `execution.function`: the function JIT's tracing, replay,
   specialization and eviction, outputs and rejected calls on the CPU, and
@@ -408,12 +446,35 @@ that the helpers reject bad registrations and set the documented properties.
   `execution.cuda` runs the API on a GPU, including CUDA graph capture, replay,
   in-place updates and capture failures, and the function JIT's shared CUDA
   program: transfers, outputs, graphs and eviction.
+- `execution.program_forest`: optimizing a forest of roots, with shared and
+  duplicate roots, deep chains without recursion, and the caller's graph left
+  unchanged. `execution.program_plan`: program plans from a forest, their
+  stages, copies and validation, on C and in CUDA source.
+  `execution.program_storage`: the storage plan that gives each value a slot
+  for its lifetime, and readback that rejects an overwritten value.
+  `execution.program_cuda` runs programs on a GPU, including batched uploads,
+  Adam steps, and recovery from injected faults. `execution.row_cuda` runs
+  CUDA row groups, such as softmax, `logsumexp`, norms and causal attention,
+  against `Baseline`.
 - `cuda.source`, `cuda.access`, `cuda.tuning.source`, `cuda.tune.key`: CUDA
   source, access metadata, tuning candidates and keys, without a toolkit.
   In CUDA-enabled builds, `cuda.compile` needs NVRTC but no GPU; `cuda.smoke`
   independently exercises NVRTC and the driver; `cuda.hardware`,
   `cuda.residency` and `cuda.tuning` test the runtime and numerical behavior
   on a device. `cuda.compile` and `cuda.hardware` include the schedule cases.
+  `cuda.nvrtc.cache` checks that every compile input changes the PTX cache
+  key.
+- `webgpu.source`: WGSL source and plans without Dawn, such as output blocks,
+  lanes, matmul and convolution blocks, and the fused attention stage.
+  `webgpu.export`: the files `export_webgpu` writes, its float16 rules, state,
+  runtime inputs and the cap of 8 storage buffers per stage.
+  `webgpu.export_cli`: `intellect export` moves what a program wrote into
+  `-o` and fails when it wrote nothing. `webgpu.dawn_release`: intellect
+  refuses a Dawn library whose `dawn-release.json` names another release.
+  `webgpu.hardware` runs kernels, functions and training steps on a GPU
+  through Dawn against host references. `webgpu.smollm_cache` runs SmolLM2's
+  cached decoding and its whole-context step on a small random model and
+  compares them.
 - `webgpu.browser`: exports a kernel that runs several stages through scratch
   buffers and a program with state through `intellect export`, opens a page
   that runs each twice through `intellect-webgpu.js` in headless Chromium, and
@@ -427,9 +488,13 @@ that the helpers reject bad registrations and set the documented properties.
   passes only when the page reports an adapter that is not a fallback. It
   also checks that it rejects an output one ulp off, a page that never
   reports, and the same page on SwiftShader.
-- `example.basic`, `example.backends`, `example.emit_program`: run the
-  examples. The examples outside `examples/benchmarks/` run as users run them,
-  through `intellect FILE.cpp`, with one program cache per build configuration.
+- `example.basic`, `example.backends`, `example.ir`, `example.emit_program`,
+  `example.simple`, `example.basic_jit`, `example.jit`, `example.execution`,
+  `example.execution.llvm`, `example.execution.asm`, `example.function_jit`,
+  `example.schedule_search` and `example.transformer`: run the examples and
+  match a line of their output. The examples outside `examples/benchmarks/`
+  run as users run them, through `intellect FILE.cpp`, with one program cache
+  per build configuration.
   `example.emit_program` also compiles and runs the C program it writes.
   `example.linear_regression`, `example.spiral` and `example.mnist` check that
   training converges; `example.mnist` uses its random-batch mode, which needs
@@ -438,7 +503,17 @@ that the helpers reject bad registrations and set the documented properties.
   Examples that are not about CUDA use the GPU when it is available,
   so their native-JIT tests set `CUDA_VISIBLE_DEVICES=-1`. `example.cpu_schedule_bench`, `example.cpu_schedule_bench.corpus` and the CUDA benchmark tests run
   smoke captures through `tests/examples/test_cuda_bench.py`, which validates
-  their artifacts.
+  their artifacts. `example.matmul_bench`, `example.matmul_bench_aot` and
+  `example.kernel_analysis` run their workers small and require verified
+  results. `example.pytorch_bench` runs the native comparison worker, and
+  `example.pytorch_driver` the comparison script without torch.
+- The CUDA examples run on a GPU: `example.cuda`, `example.schedule`,
+  `example.cuda_tuning`, `example.execution.cuda`, `example.function_jit.cuda`
+  and `example.kernel_analysis.cuda` run their programs, and
+  `example.cuda_matmul_bench`, `example.cuda_residency_bench` and
+  `example.cuda_bench` their benchmark workers. `example.cuda_bench_cli` and
+  `example.cuda_residency_bench_cli` check those workers' options and self
+  tests without a GPU.
 - `tools.build`, `tools.runner`, `tools.cuda_runner`: wrapper safety, CMake
   command forwarding, test artifact ownership, compiler routing, CUDA
   prerequisite routing, and failure/skip handling.
@@ -451,6 +526,14 @@ that the helpers reject bad registrations and set the documented properties.
   `tools.benchmark_validator` runs the benchmark artifact validator's
   rejection cases in `tests/examples/test_cuda_bench.py` on synthetic CPU and
   CUDA captures, without an executable or GPU, so it runs with examples off.
+  `tools.build_detection` configures small projects to check automatic
+  toolchain and CUDA selection. `tools.benchmark_report` checks that benchmark
+  comparisons reject incompatible runs and missing coverage.
+  `tools.benchmark_stopping`, `tools.adaptive_bench`,
+  `tools.benchmark_calibration`, `tools.aa_runner`,
+  `tools.cuda_noise_advisory` and `tools.aa_noise_advisory` check the
+  benchmark tools' stopping rules, adaptive runner, A/A calibration and stored
+  A/A evidence on synthetic or recorded data, without a GPU.
 
 Assembly routing inspects a compiled object header. It does not assume the C
 compiler targets the same platform as the C++ compiler:
@@ -629,8 +712,13 @@ show the Run workflow button.
 The `ci-*` presets use Ninja, set `INTELLECT_REQUIRE_LLVM=ON` so the `llvm`
 groups cannot skip, and turn examples on. Each configuration runs the whole registered
 suite, including `deep.*`, the examples, the CUDA source checks and the viewer's
-Node.js tests (the job fails if Node.js is not found). CUDA hardware and NVRTC tests are not
-registered without `INTELLECT_ENABLE_CUDA`, and `asm-windows` skips on Linux.
+Node.js tests (the job fails if Node.js is not found). Without
+`INTELLECT_ENABLE_CUDA`, CMake registers no NVRTC test and no CUDA hardware
+test except five examples: `example.cuda`, `example.cuda_matmul_bench`,
+`example.schedule`, `example.cuda_residency_bench` and `example.cuda_tuning`.
+Those do not require the `cuda_driver` fixture, and `tools/run_cuda_test.py`
+skips them with 77 when it cannot load the CUDA driver. `asm-windows` skips on
+Linux.
 Test presets print output on failure and fail when no tests match.
 
 The build compiles through ccache. Each job restores the newest

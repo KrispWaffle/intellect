@@ -84,6 +84,10 @@ Developer Command Prompt. CUDA libraries keep their recorded toolkit paths.
   CMake searches PATH and the usual Windows LLVM install directories.
 - `-DINTELLECT_REQUIRE_LLVM=ON` makes missing clang a configuration error.
   Use it in CI to require LLVM execution coverage.
+- `-DINTELLECT_TEST_NODE=/path/to/node` selects the Node.js that runs the
+  viewer tests `viz.layout`, `viz.profile`, `viz.download` and `viz.stages`.
+  CMake searches PATH for `node` or `nodejs`, and registers none of those tests
+  without one.
 - `-DINTELLECT_JIT_CC=/path/to/gcc` and
   `-DINTELLECT_JIT_CLANG=/path/to/clang` select JIT defaults independently of
   test compiler discovery, including with `BUILD_TESTING=OFF`.
