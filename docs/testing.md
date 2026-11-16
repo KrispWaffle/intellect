@@ -692,7 +692,9 @@ and CTest `LastTest*.log` files for each group under `ci-results/<group>/`,
 plus `CMakeCache.txt` and the configure log, even when tests fail.
 Failed jobs also upload `test-work-<configuration>-<shard>`: the generated kernels, drivers and
 traces from the per-configuration work directories, including the fuzz cases,
-without compiled programs.
+without compiled programs. Configuring writes the list of work directories to
+`test-work-dirs.txt` in the build directory, one for each `intellect_test_work_dir`
+call, and the job uploads those.
 
 The same commands run locally on Linux, with the compilers spelled out as in
 the workflow:

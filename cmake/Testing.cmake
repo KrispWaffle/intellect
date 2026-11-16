@@ -22,6 +22,7 @@ function(intellect_use_numeric_cases target)
 endfunction()
 
 function(intellect_test_work_dir var relative)
+    set_property(GLOBAL APPEND PROPERTY INTELLECT_TEST_WORK_DIRS "${relative}")
     set(${var} "${PROJECT_BINARY_DIR}/${relative}/$<CONFIG>" PARENT_SCOPE)
 endfunction()
 

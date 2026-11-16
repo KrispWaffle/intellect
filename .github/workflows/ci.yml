@@ -157,28 +157,23 @@ jobs:
           if-no-files-found: warn
           retention-days: 14
 
+      - name: List test work directories
+        id: work
+        if: ${{ failure() }}
+        run: |
+          {
+            echo 'paths<<EOF'
+            sed "s|^|$BUILD_DIR/|" "$BUILD_DIR/test-work-dirs.txt"
+            printf '%s\n' '!**/run' '!**/*.o' '!**/*.so' '!**/*.dll' '!**/*.a' '!**/*.exe'
+            echo EOF
+          } >> "$GITHUB_OUTPUT"
+
       # Generated kernels, drivers and traces, without the programs built from them.
       - name: Upload test work files
-        if: ${{ failure() }}
+        if: ${{ failure() && steps.work.outcome == 'success' }}
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: test-work-${{ matrix.name }}-${{ matrix.shard }}
-          path: |
-            ${{ env.BUILD_DIR }}/test-artifacts
-            ${{ env.BUILD_DIR }}/schedule-test-artifacts
-            ${{ env.BUILD_DIR }}/schedule-native
-            ${{ env.BUILD_DIR }}/execution-work
-            ${{ env.BUILD_DIR }}/execution-cli
-            ${{ env.BUILD_DIR }}/jit-work
-            ${{ env.BUILD_DIR }}/nn-work
-            ${{ env.BUILD_DIR }}/viz-test
-            ${{ env.BUILD_DIR }}/tool-tests
-            ${{ env.BUILD_DIR }}/fuzz-work
-            !**/run
-            !**/*.o
-            !**/*.so
-            !**/*.dll
-            !**/*.a
-            !**/*.exe
+          path: ${{ steps.work.outputs.paths }}
           if-no-files-found: ignore
           retention-days: 7
