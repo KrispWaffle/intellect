@@ -12,6 +12,67 @@ it reports synchronous whole-call latency after compilation and warmup. It
 checks repeatability against the first result, not against an independent host
 reference.
 
+## Benchmark suite
+
+`benchmarks/suite/` holds the programs that
+[`intellect bench --suite`](cli.md#benchmark-suite) runs to answer "did
+intellect get faster or slower since last week?" on each machine. Each times
+its workloads with the Default schedule, on random data seeded in the program:
+
+| Result | Unit | Workload | Checked on |
+| --- | --- | --- | --- |
+| `kernels.matmul-1024` | GFLOP/s | 1024x1024 by 1024x1024 matmul | 64x64, against a host matmul |
+| `kernels.sum-8192x8192-axis1` | GB/s read | row sums of 8192x8192 (256 MB, larger than a desktop last-level cache) | 64x128, against a double sum |
+| `kernels.attention-1024x8` | ms | causal attention over [1024, 1024] in 8 heads, as `examples/benchmarks/kernel_analysis.cpp` builds it | n = 32 in 2 heads, against a double host attention |
+| `training.mnist-step` | ms | one Adam step of `mnist::mlp()` on a batch of 128 | batch 4 |
+| `training.transformer-step` | ms | one Adam step of the example transformer's default `Config` on one window | `Config{4, 8, 2, 1}` |
+
+A Kernels result times the kernel alone. On CUDA its inputs are uploaded to
+device buffers once, and each timed call is one `run_device` into a device
+output, so no host copy, compare or download is inside the timer. On the CPU
+each timed call is one host `run_into`, which has no transfers. A Training
+result times one full optimizer step end to end, as a training loop calls it:
+uploads, the forward and backward kernels, the update, and the download of the
+loss and parameters. Each result is the median of 15 calls after 3 warmups. A
+training step's check compares the loss it returns, which comes from the
+weights before its update, with a double-precision host forward pass, and
+requires the update to change every parameter and leave it finite. The
+full-size step passes the same parameter check after its last timed call. The
+models come from `examples/training/mnist.hpp` and `transformer.hpp`, which the
+examples also use.
+
+Run a program by hand with `intellect benchmarks/suite/kernels.cpp --device cpu`
+(or `cuda`). It prints one line per number on stdout:
+
+```text
+result kernels.matmul-1024 GFLOP/s 212.4 higher
+```
+
+The fields are the result name, the unit, the value, and whether `higher` or
+`lower` is better. A name is the file's stem, a dot, and the workload, in
+lowercase letters, digits, `.` and `-`.
+
+### Writing a suite program
+
+A suite program is a table of workloads handed to `bench::main` from
+`benchmarks/suite/bench.hpp`. Each workload checks a small instance against a
+host reference with `run.check` (or `run.compare` for values a step already
+returned), times the full-size kernel with `run.kernel_seconds` (a training
+step with `run.step_seconds`, or a whole call with `run.seconds`), and returns
+its number. `bench::main` fails a
+workload that never checks or never times. `run.check` runs the call into two
+differently poisoned outputs, with CUDA device memory poisoned as well, so a
+call that writes nothing fails. Both timers poison the output before every
+timed call, outside the timer, and fail a call that leaves any of it unwritten;
+`run.kernel_seconds` on CUDA poisons the device output and downloads it after
+the call. `run.step_seconds` checks the loss each step returns the same way,
+and after the timed steps requires every parameter it was given to be finite
+and changed, so a step whose update writes nothing fails. A small instance's
+step checks its update with `bench::snapshot` and `bench::require_updated`.
+`bench::main` exits 77 when the device is unavailable and 2 for a device it does
+not know. A new `.cpp` in the folder joins the suite with no other
+registration.
+
 ## Adaptive CUDA comparisons
 
 `examples/benchmarks/adaptive_cuda_bench.py` compares a candidate with a baseline using

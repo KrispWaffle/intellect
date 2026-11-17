@@ -162,8 +162,18 @@ if(INTELLECT_BUILD_CLI)
     target_link_libraries(intellect_source_capture PUBLIC intellect::intellect)
     target_link_libraries(intellect_cli_kernel PUBLIC intellect_source_capture)
 
+    set(bench_page_header "${CMAKE_CURRENT_BINARY_DIR}/generated/bench_page.hpp")
+    add_custom_command(OUTPUT "${bench_page_header}"
+        COMMAND "${CMAKE_COMMAND}" "-DINPUT=${CMAKE_CURRENT_SOURCE_DIR}/src/cli/bench_page.html"
+            "-DOUTPUT=${bench_page_header}" -DNAME=intellect_bench_page
+            -P "${CMAKE_CURRENT_SOURCE_DIR}/cmake/EmbedFile.cmake"
+        DEPENDS src/cli/bench_page.html cmake/EmbedFile.cmake
+        COMMENT "Embedding the benchmark suite page"
+        VERBATIM)
     add_executable(intellect src/cli/main.cpp src/cli/list.cpp src/cli/source_runner.cpp
-        src/cli/object.cpp src/cli/process.cpp)
+        src/cli/object.cpp src/cli/process.cpp src/cli/bench_suite.cpp src/cli/bench_machine.cpp
+        "${bench_page_header}")
+    target_include_directories(intellect PRIVATE "${CMAKE_CURRENT_BINARY_DIR}/generated")
     target_link_libraries(intellect PRIVATE intellect::intellect intellect_cli_kernel)
     target_compile_definitions(intellect PRIVATE "INTELLECT_VERSION=\"${PROJECT_VERSION}\"")
     add_dependencies(intellect intellect_kernel_driver intellect_source_capture)

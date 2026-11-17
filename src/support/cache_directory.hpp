@@ -4,5 +4,6 @@
 #include <filesystem>
 
 std::filesystem::path user_cache_directory();
+std::filesystem::path user_data_directory();
 
 #endif

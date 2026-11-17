@@ -1,4 +1,4 @@
-#include "intellect.hpp"
+#include "mnist.hpp"
 #include <cstdint>
 #include <cstdio>
 #include <fstream>
@@ -9,9 +9,7 @@
 #include <vector>
 
 namespace {
-nn::Sequential mlp() {
-  return {std::make_shared<nn::Linear>(784, 128), relu, std::make_shared<nn::Linear>(128, 10)};
-}
+using mnist::mlp;
 
 int random_batch(Device device) {
   auto model = mlp();

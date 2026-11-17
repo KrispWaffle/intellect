@@ -26,6 +26,7 @@ public:
 struct Result {
   int status = 0;
   int signal = 0; // one that arrived before the child ended
+  process::Exit exit;
 };
 
 // Runs a child inside a SignalScope and waits for it.

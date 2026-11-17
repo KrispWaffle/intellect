@@ -90,6 +90,7 @@ struct ScratchDirectory {
 struct Manifest {
   fs::path path;
   std::string digest;
+  std::string build_type;
   std::string cxx, compiler_id, compiler_frontend, compiler_version;
   std::string vcvarsall, vcvars_arch, vswhere, jit_cc, jit_clang;
   std::vector<std::string> flags, link_flags, includes, definitions, links, libraries, runtime_dirs;
@@ -140,6 +141,7 @@ Manifest load_manifest(const fs::path &path) {
   Manifest m;
   m.path = path;
   m.digest = sha256::text(contents);
+  if (values.count("build_type")) m.build_type = text("build_type");
   m.cxx = text("cxx");
   m.compiler_id = text("compiler_id");
   m.compiler_frontend = text("compiler_frontend");
@@ -913,6 +915,24 @@ int export_program(const Settings &settings, const fs::path &file, const fs::pat
   }
   std::cerr << "intellect: exported " << files.size() << " files to " << destination.string() << std::endl;
   return 0;
+}
+
+BuildInfo build_info(const Settings &settings) {
+  const auto m = load_manifest(config_path(settings));
+  BuildInfo info{m.build_type, m.compiler_id + " " + m.compiler_version, {}, {}};
+  info.includes.assign(m.includes.begin(), m.includes.end());
+  info.libraries.assign(m.libraries.begin(), m.libraries.end());
+  return info;
+}
+
+Program compile_program(const Settings &settings, const fs::path &file) {
+  const auto source = source_path(file);
+  const auto manifest = load_manifest(config_path(settings));
+  auto env = execution_environment(manifest);
+  cli_process::SignalScope signals;
+  const auto built = build(source, manifest, cache_path(settings), env, settings.verbose);
+  if (built.kind != "program") throw UsageError(file.string() + " has no main()");
+  return {built.executable, std::move(env)};
 }
 
 int doctor(const Settings &settings) {

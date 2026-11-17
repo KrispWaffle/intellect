@@ -1,3 +1,4 @@
+#include "cli/bench_suite.hpp"
 #include "cli/kernel.hpp"
 #include "cli/list.hpp"
 #include "cli/process.hpp"
@@ -268,6 +269,15 @@ For graph-only targets (not main() programs):
 )";
   }
   std::cout << graph_options << source_options;
+  if (command == "bench")
+    std::cout << R"(
+Benchmark suite:
+  --suite [DIR]    build, check and time every program in DIR (default:
+                   benchmarks/suite, found from the current directory), record
+                   the run, and print each number with its change since this
+                   machine's previous run; takes --device cpu or cuda, and
+                   INTELLECT_BENCH_HISTORY names the history folder
+)";
   if (command == "bench" || command == "inspect" || command == "profile")
     std::cout << R"(
 Report output:
@@ -569,7 +579,7 @@ int main(int argc, char **argv) try {
             return usage_error("--kernel is out of range");
         }
       } else if (arg != "--run" && arg != "--bindings" && arg != "--no-opt" &&
-                 arg != "--probe" && arg != "--p") {
+                 arg != "--probe" && arg != "--p" && arg != "--suite") {
         return usage_error("unknown argument '" + arg + "'");
       }
     } else if (command.empty() &&
@@ -597,6 +607,22 @@ int main(int argc, char **argv) try {
         return usage_error("--viz and --no-viz take no value");
     }
     tail.emplace_back(arg);
+  }
+  if (std::find(kernel_args.begin(), kernel_args.end(), "--suite") != kernel_args.end()) {
+    if (command != "bench") return usage_error("--suite applies only to bench");
+    if (viz) return usage_error("bench --suite does not accept --viz or --no-viz");
+    if (!tail.empty()) return usage_error("bench --suite takes one folder; put options before it");
+    std::string device;
+    for (size_t n = 0; n < kernel_args.size(); ++n) {
+      if (kernel_args[n] == "--suite") continue;
+      if (kernel_args[n] == "--device" && n + 1 < kernel_args.size() && device.empty()) {
+        device = kernel_args[++n];
+        continue;
+      }
+      return usage_error("bench --suite accepts only --device, --config, --cache-dir and --verbose, not " +
+                         kernel_args[n]);
+    }
+    return bench_suite::run(settings, target, device);
   }
   if (command == "list") {
     if (viz) return usage_error("list does not accept --viz or --no-viz");

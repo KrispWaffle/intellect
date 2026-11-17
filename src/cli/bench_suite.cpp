@@ -1,0 +1,505 @@
+#include "cli/bench_suite.hpp"
+#include "bench_page.hpp"
+#include "cli/bench_machine.hpp"
+#include "cli/process.hpp"
+#include "support/cache_directory.hpp"
+#include "support/json.hpp"
+#include "support/private_directory.hpp"
+#include <algorithm>
+#include <cctype>
+#include <chrono>
+#include <cmath>
+#include <cstdio>
+#include <cstdlib>
+#include <fstream>
+#include <iostream>
+#include <iterator>
+#include <optional>
+#include <set>
+#include <sstream>
+#include <stdexcept>
+#include <string>
+#include <vector>
+
+namespace fs = std::filesystem;
+using source_runner::UsageError;
+
+namespace bench_suite {
+namespace {
+struct SuiteDevice {
+  std::string_view name;
+  bool gpu;
+};
+constexpr SuiteDevice suite_devices[]{{"cpu", false}, {"cuda", true}};
+
+constexpr const char *quiet_lock = "/tmp/intellect-quiet.lock";
+constexpr const char *gpu_lock = "/tmp/intellect-gpu.lock";
+constexpr std::string_view empty_page_data = R"({"generated":null,"records":[]})";
+
+enum class Better { Higher, Lower };
+
+struct Result {
+  std::string name, device, unit;
+  double value = 0;
+  Better better = Better::Higher;
+};
+
+struct Record {
+  std::string time, machine, build, commit, subject, compiler, cpu, gpu;
+  bool dirty = false;
+  std::vector<Result> results;
+};
+
+enum class Mode { Measure, Rehearse };
+
+std::string series(const Record &record) {
+  if (record.build == "Release") return record.machine;
+  return record.machine + " (" + (record.build.empty() ? "unknown build" : record.build) + ")";
+}
+
+std::string utc_now() {
+  using namespace std::chrono;
+  const auto now = floor<milliseconds>(system_clock::now());
+  const auto day = floor<days>(now);
+  const year_month_day date{day};
+  const hh_mm_ss time{now - day};
+  char text[40];
+  std::snprintf(text, sizeof text, "%04d-%02u-%02uT%02d:%02d:%02d.%03dZ", int(date.year()), unsigned(date.month()),
+                unsigned(date.day()), int(time.hours().count()), int(time.minutes().count()),
+                int(time.seconds().count()), int(time.subseconds().count()));
+  return text;
+}
+
+std::string join(const std::vector<std::string> &items) {
+  std::string out;
+  for (const auto &item : items) out += (out.empty() ? "" : ", ") + item;
+  return out;
+}
+
+std::string read_file(const fs::path &path) {
+  std::ifstream in(path, std::ios::binary);
+  if (!in) throw std::runtime_error("cannot read " + path.string());
+  return {std::istreambuf_iterator<char>(in), {}};
+}
+
+void write_atomically(const fs::path &file, std::string_view contents) {
+  const auto temporary = file.parent_path() / ("." + file.filename().string() + ".tmp");
+  {
+    std::ofstream out(temporary, std::ios::binary);
+    out << contents;
+    if (!out.flush()) throw std::runtime_error("cannot write " + temporary.string());
+  }
+  fs::rename(temporary, file);
+}
+
+std::string format_number(double value) {
+  char text[32];
+  std::snprintf(text, sizeof text, "%.15g", value);
+  return text;
+}
+
+const char *word(Better better) { return better == Better::Higher ? "higher" : "lower"; }
+
+bool all_of(std::string_view text, std::string_view extra, bool upper) {
+  return !text.empty() && std::all_of(text.begin(), text.end(), [&](char c) {
+    return (c >= 'a' && c <= 'z') || (upper && c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') ||
+           extra.find(c) != extra.npos;
+  });
+}
+
+std::vector<Result> parse_results(std::string_view stem, std::string_view device, const std::string &log) {
+  std::vector<Result> results;
+  std::set<std::string> names;
+  std::istringstream lines(log);
+  for (std::string line; std::getline(lines, line);) {
+    if (line.ends_with('\r')) line.pop_back();
+    if (!line.starts_with("result ")) continue;
+    auto fail = [&](const std::string &reason) { throw std::runtime_error(reason + ": " + line); };
+    std::vector<std::string> fields;
+    for (size_t start = 0;;) {
+      const auto space = line.find(' ', start);
+      fields.push_back(line.substr(start, space - start));
+      if (space == line.npos) break;
+      start = space + 1;
+    }
+    if (fields.size() != 5) fail("a result line has five fields");
+    Result result{fields[1], std::string(device), fields[2]};
+    if (!result.name.starts_with(std::string(stem) + ".") || result.name.size() == stem.size() + 1)
+      fail("a result name starts with the file's stem and a dot, here " + std::string(stem) + ".");
+    if (!all_of(result.name, ".-", false)) fail("a result name holds only lowercase letters, digits, '.' and '-'");
+    if (!all_of(result.unit, "/%._-", true)) fail("a unit holds only letters, digits and /%._-");
+    const auto &text = fields[3];
+    char *end = nullptr;
+    result.value = std::strtod(text.c_str(), &end);
+    if (text.empty() || end != text.c_str() + text.size() || !std::isfinite(result.value) || result.value <= 0)
+      fail("a value is a finite number above 0");
+    if (fields[4] == "higher") result.better = Better::Higher;
+    else if (fields[4] == "lower") result.better = Better::Lower;
+    else fail("the last field is higher or lower");
+    if (!names.insert(result.name).second) fail("a result name appears once");
+    results.push_back(std::move(result));
+  }
+  if (results.empty()) throw std::runtime_error("printed no result lines");
+  return results;
+}
+
+std::string to_json(const Record &r, std::string_view series_label = {}) {
+  std::string out = "{\"format\": 1, \"time\": " + json::quote(r.time) + ", \"machine\": " + json::quote(r.machine) +
+                    ", \"build\": " + json::quote(r.build) + ", \"commit\": " + json::quote(r.commit) +
+                    ", \"subject\": " + json::quote(r.subject) + ", \"dirty\": " + (r.dirty ? "true" : "false") +
+                    ", \"compiler\": " + json::quote(r.compiler) + ", \"cpu\": " + json::quote(r.cpu) +
+                    ", \"gpu\": " + json::quote(r.gpu);
+  if (!series_label.empty()) out += ", \"series\": " + json::quote(series_label);
+  out += ", \"results\": [";
+  for (size_t i = 0; i < r.results.size(); ++i) {
+    const auto &result = r.results[i];
+    out += std::string(i ? "," : "") + "\n  {\"name\": " + json::quote(result.name) +
+           ", \"device\": " + json::quote(result.device) + ", \"unit\": " + json::quote(result.unit) +
+           ", \"value\": " + format_number(result.value) + ", \"better\": \"" + word(result.better) + "\"}";
+  }
+  return out + (r.results.empty() ? "]}" : "\n]}");
+}
+
+Record parse_record(const fs::path &file) {
+  try {
+    const auto value = json::parse(read_file(file));
+    auto field = [](const json::Value &object, std::string_view key, json::Value::Kind kind) -> const json::Value & {
+      const auto *found = object.find(key);
+      if (!found || !found->is(kind)) throw std::runtime_error("\"" + std::string(key) + "\" is missing or mistyped");
+      return *found;
+    };
+    using Kind = json::Value::Kind;
+    if (!value.is(Kind::Object)) throw std::runtime_error("not a JSON object");
+    if (field(value, "format", Kind::Number).number != 1) throw std::runtime_error("format is not 1");
+    auto text = [&](std::string_view key) { return field(value, key, Kind::String).text; };
+    Record record{text("time"), text("machine"),  text("build"), text("commit"), text("subject"),
+                  text("compiler"), text("cpu"), text("gpu"), field(value, "dirty", Kind::Bool).boolean, {}};
+    for (const auto &item : field(value, "results", Kind::Array).items) {
+      if (!item.is(Kind::Object)) throw std::runtime_error("a result is not an object");
+      const auto &better = field(item, "better", Kind::String).text;
+      if (better != "higher" && better != "lower") throw std::runtime_error("\"better\" is not higher or lower");
+      record.results.push_back({field(item, "name", Kind::String).text, field(item, "device", Kind::String).text,
+                                field(item, "unit", Kind::String).text, field(item, "value", Kind::Number).number,
+                                better == "higher" ? Better::Higher : Better::Lower});
+    }
+    return record;
+  } catch (const std::exception &error) {
+    throw std::runtime_error("cannot read the recorded run " + file.string() + ": " + error.what());
+  }
+}
+
+std::vector<Record> read_history(const fs::path &history) {
+  std::vector<fs::path> files;
+  if (fs::is_directory(history / "runs"))
+    for (const auto &entry : fs::directory_iterator(history / "runs"))
+      if (entry.is_regular_file() && entry.path().extension() == ".json") files.push_back(entry.path());
+  std::sort(files.begin(), files.end());
+  std::vector<Record> records;
+  for (const auto &file : files) records.push_back(parse_record(file));
+  std::stable_sort(records.begin(), records.end(), [](const Record &a, const Record &b) { return a.time < b.time; });
+  return records;
+}
+
+fs::path history_directory() {
+  if (const char *set = std::getenv("INTELLECT_BENCH_HISTORY"); set && *set) return fs::absolute(set);
+  const auto data = user_data_directory();
+  if (data.empty()) throw std::runtime_error("no user data directory for the history; set INTELLECT_BENCH_HISTORY");
+  return data / "bench";
+}
+
+fs::path write_run(const fs::path &history, const Record &record) {
+  std::string time;
+  for (char c : record.time)
+    if (c != '-' && c != ':') time += c;
+  std::string name = time + "-" + record.machine + "-" + record.commit.substr(0, 8);
+  if (record.build != "Release") {
+    std::string build = record.build.empty() ? "unknown" : record.build;
+    for (char &c : build)
+      if (!std::isalnum(static_cast<unsigned char>(c))) c = '-';
+    name += "-" + build;
+  }
+  const auto file = history / "runs" / (name + ".json");
+  fs::create_directories(file.parent_path());
+  if (fs::exists(file)) throw std::runtime_error(file.string() + " already exists");
+  write_atomically(file, to_json(record) + "\n");
+  return file;
+}
+
+std::string render_page(const std::vector<Record> &records, const std::string &generated) {
+  std::string data = "{\"generated\": " + json::quote(generated) + ", \"records\": [";
+  for (size_t i = 0; i < records.size(); ++i) data += (i ? ",\n" : "\n") + to_json(records[i], series(records[i]));
+  data += "]}";
+  std::string escaped;
+  for (char c : data) escaped += c == '<' ? std::string("\\u003c") : std::string(1, c);
+  std::string page(reinterpret_cast<const char *>(intellect_bench_page), sizeof intellect_bench_page);
+  return page.replace(page.find(empty_page_data), empty_page_data.size(), escaped);
+}
+
+const Record *previous(const std::vector<Record> &history, const std::string &label, std::string_view device) {
+  const Record *found = nullptr;
+  for (const auto &record : history)
+    if (series(record) == label &&
+        std::any_of(record.results.begin(), record.results.end(), [&](const Result &r) { return r.device == device; }))
+      found = &record;
+  return found;
+}
+
+std::string readable(double value) {
+  char text[32];
+  std::snprintf(text, sizeof text, value >= 1000 ? "%.0f" : "%.4g", value);
+  return text;
+}
+
+void print_result(const Result &result, const Record *before) {
+  char line[256];
+  std::snprintf(line, sizeof line, "%-5s %-32s %10s %-8s", result.device.c_str(), result.name.c_str(),
+                readable(result.value).c_str(), result.unit.c_str());
+  std::string change = "new";
+  if (before)
+    for (const auto &was : before->results)
+      if (was.device == result.device && was.name == result.name && was.unit == result.unit) {
+        const double ratio = result.value / was.value - 1;
+        const char *verdict = result.value == was.value                                ? "same"
+                              : (ratio > 0) == (result.better == Better::Higher) ? "better"
+                                                                                       : "worse";
+        char text[128];
+        std::snprintf(text, sizeof text, "%+6.1f%%  %-6s (was %s, %s)", 100 * ratio, verdict,
+                      readable(was.value).c_str(), before->commit.substr(0, 7).c_str());
+        change = text;
+      }
+  std::cout << line << ' ' << change << std::endl;
+}
+
+std::string tail_of(const fs::path &log, size_t count) {
+  std::vector<std::string> lines;
+  std::istringstream in(fs::exists(log) ? read_file(log) : std::string());
+  for (std::string line; std::getline(in, line);) lines.push_back(line);
+  std::string out;
+  for (size_t i = lines.size() > count ? lines.size() - count : 0; i < lines.size(); ++i) out += "  " + lines[i] + "\n";
+  return out;
+}
+
+fs::path find_suite(fs::path from) {
+  for (auto at = from; !at.empty(); at = at.parent_path()) {
+    if (fs::is_directory(at / "benchmarks" / "suite")) return at / "benchmarks" / "suite";
+    if (at == at.parent_path()) break;
+  }
+  throw UsageError("no benchmarks/suite in " + from.string() + " or its parents; run inside an intellect checkout "
+                   "or name the folder");
+}
+
+fs::path checkout_of(const fs::path &suite) {
+  for (auto at = suite; !at.empty(); at = at.parent_path()) {
+    if (fs::is_regular_file(at / "src" / "intellect.hpp")) return at;
+    if (at == at.parent_path()) break;
+  }
+  throw UsageError(suite.string() + " is not inside an intellect checkout (no src/intellect.hpp above it)");
+}
+
+std::vector<fs::path> programs_in(const fs::path &suite) {
+  std::vector<fs::path> programs;
+  for (const auto &entry : fs::directory_iterator(suite))
+    if (entry.is_regular_file() && entry.path().extension() == ".cpp") programs.push_back(entry.path());
+  if (programs.empty()) throw UsageError("no .cpp programs in " + suite.string());
+  std::sort(programs.begin(), programs.end());
+  return programs;
+}
+
+std::optional<fs::file_time_type> newest_build_time(const source_runner::BuildInfo &info, const fs::path &config) {
+  std::vector<fs::path> products = info.libraries;
+  products.push_back(config.parent_path() / "intellect");
+  std::optional<fs::file_time_type> newest;
+  for (const auto &product : products) {
+    std::error_code error;
+    const auto time = fs::last_write_time(product, error);
+    if (!error && (!newest || time > *newest)) newest = time;
+  }
+  return newest;
+}
+
+std::vector<std::string> refusals(const std::optional<bench_machine::Commit> &commit, const fs::path &checkout,
+                                  const source_runner::BuildInfo &info, const fs::path &config) {
+  std::vector<std::string> reasons;
+  if (!commit) {
+    reasons.push_back(checkout.string() + " has no git commit to name (not a repository, or git is missing)");
+  } else if (const auto &uncommitted = commit->uncommitted; !uncommitted.empty()) {
+    std::vector<std::string> files(uncommitted.begin(), uncommitted.begin() + std::min<size_t>(5, uncommitted.size()));
+    if (uncommitted.size() > 5) files.push_back("...");
+    reasons.push_back("the checkout has uncommitted changes (" + join(files) + "); a recorded run names a commit");
+  }
+  const auto built = newest_build_time(info, config);
+  if (!built) {
+    reasons.push_back("cannot find the build's libraries; rebuild intellect");
+    return reasons;
+  }
+  for (const auto &entry : fs::recursive_directory_iterator(checkout / "src"))
+    if (entry.is_regular_file() && entry.last_write_time() > *built) {
+      reasons.push_back(fs::relative(entry.path(), checkout).string() + " is newer than the build; rebuild it");
+      break;
+    }
+  return reasons;
+}
+
+struct Scratch {
+  fs::path path = make_private_directory(fs::temp_directory_path(), "intellect-suite-");
+  ~Scratch() {
+    std::error_code ignored;
+    fs::remove_all(path, ignored);
+  }
+};
+}
+
+int run(const source_runner::Settings &settings, const fs::path &suite_argument, std::string_view device) {
+  const auto machine = bench_machine::machine_name();
+  const auto suite = fs::weakly_canonical(fs::absolute(suite_argument.empty() ? find_suite(fs::current_path())
+                                                                              : suite_argument));
+  if (!fs::is_directory(suite)) throw UsageError(suite.string() + " is not a folder");
+  const auto programs = programs_in(suite);
+  std::vector<SuiteDevice> devices;
+  for (const auto &known : suite_devices)
+    if (device.empty() || device == known.name) devices.push_back(known);
+  if (devices.empty()) throw UsageError("--device for --suite is cpu or cuda");
+  const bool gpu = std::any_of(devices.begin(), devices.end(), [](const SuiteDevice &d) { return d.gpu; });
+
+  const auto config = source_runner::config_path(settings);
+  const auto info = source_runner::build_info(settings);
+  const auto checkout = checkout_of(suite);
+  std::error_code error;
+  if (std::none_of(info.includes.begin(), info.includes.end(),
+                   [&](const fs::path &include) { return fs::equivalent(include, checkout / "src", error); }))
+    throw UsageError("the build at " + config.parent_path().string() + " does not compile " +
+                     (checkout / "src").string() + "; run the suite with that checkout's build, or pass its --config");
+  const Mode mode = info.build_type == "Release" ? Mode::Measure : Mode::Rehearse;
+  const auto commit = bench_machine::commit(checkout, suite);
+  if (mode == Mode::Measure)
+    if (const auto reasons = refusals(commit, checkout, info, config); !reasons.empty()) {
+      for (const auto &reason : reasons) std::cerr << "intellect: " << reason << '\n';
+      std::cerr << "intellect: nothing measured; a Debug build rehearses without these checks\n";
+      return 1;
+    }
+
+  Record record{"",           machine, info.build_type, commit ? commit->id : "unknown", commit ? commit->subject : "",
+                info.compiler, bench_machine::cpu_name(), "", commit && !commit->uncommitted.empty(), {}};
+  const auto label = series(record);
+  std::vector<std::string> names;
+  for (const auto &program : programs) names.push_back(program.filename().string());
+  std::cerr << "intellect: suite " << suite.string() << ": " << join(names) << '\n'
+            << "intellect: " << label << ", " << (info.build_type.empty() ? "unknown build" : info.build_type) << ", "
+            << record.commit.substr(0, 7) << ' ' << record.subject << (record.dirty ? " (uncommitted changes)" : "")
+            << '\n';
+  if (mode == Mode::Rehearse)
+    std::cerr << "intellect: not a Release build: recording as \"" << label
+              << "\", which never shares a line with Release runs; no locks or quiet check" << std::endl;
+  const auto history_dir = history_directory();
+  const auto history = read_history(history_dir);
+
+  bench_machine::Locks locks;
+  std::vector<const char *> needed{quiet_lock};
+  if (gpu) needed.push_back(gpu_lock);
+  if (mode == Mode::Measure)
+    for (const char *lock : needed)
+      if (!locks.try_take(lock)) {
+        std::cerr << "intellect: " << lock << " is held by another process; nothing measured\n";
+        return 75;
+      }
+
+  struct Built {
+    fs::path source;
+    source_runner::Program program;
+  };
+  std::vector<Built> built;
+  bool failed = false;
+  for (const auto &source : programs) {
+    try {
+      built.push_back({source, source_runner::compile_program(settings, source)});
+    } catch (const std::exception &failure) {
+      std::cerr << "intellect: " << source.filename().string() << " did not build; nothing recorded for it:\n  "
+                << failure.what() << std::endl;
+      failed = true;
+    }
+  }
+
+  if (const auto busy = bench_machine::busy(gpu); !busy.empty()) {
+    if (mode == Mode::Measure) {
+      std::cerr << "intellect: machine is busy: " << join(busy) << "; nothing measured\n";
+      return 75;
+    }
+    std::cerr << "intellect: machine is busy (" << join(busy) << "); a rehearsal continues" << std::endl;
+  }
+  record.time = utc_now();
+
+  Scratch scratch;
+  bool unavailable = false;
+  for (const auto &target : devices) {
+    const std::string name(target.name);
+    const Record *before = previous(history, label, name);
+    bool skipped = false;
+    std::set<std::string> reported;
+    for (const auto &[source, program] : built) {
+      const auto stem = source.stem().string();
+      const auto log = scratch.path / (stem + "-" + name + ".log");
+      auto env = program.environment;
+      env["VIZ"] = "0";
+      const auto result =
+          cli_process::run({{program.executable.string(), "--device", name}, process::Output::File, log, &env});
+      if (result.signal) throw cli_process::Interrupted{result.signal};
+      if (result.exit.kind == process::Exit::Kind::Exited && result.exit.value == 77) {
+        std::cerr << "intellect: " << name << " is unavailable; " << (device.empty() ? "skipped it" : "nothing ran")
+                  << ":\n" << tail_of(log, 3);
+        unavailable = !device.empty();
+        skipped = true;
+        break;
+      }
+      if (!result.exit.success()) {
+        std::cerr << "intellect: " << source.filename().string() << " failed on " << name << " ("
+                  << result.exit.describe() << "); nothing recorded for it there:\n" << tail_of(log, 20);
+        failed = true;
+        continue;
+      }
+      std::vector<Result> results;
+      try {
+        results = parse_results(stem, name, read_file(log));
+      } catch (const std::exception &failure) {
+        std::cerr << "intellect: " << source.filename().string() << " on " << name << ": " << failure.what()
+                  << "; nothing recorded for it there\n";
+        failed = true;
+        continue;
+      }
+      for (const auto &r : results) {
+        print_result(r, before);
+        reported.insert(r.name);
+        record.results.push_back(r);
+      }
+    }
+    if (skipped) continue;
+    if (target.gpu && record.gpu.empty()) record.gpu = bench_machine::gpu_name();
+    if (!before) continue;
+    std::vector<std::string> missing;
+    for (const auto &was : before->results)
+      if (was.device == name && !reported.count(was.name)) missing.push_back(was.name);
+    if (!missing.empty())
+      std::cerr << "intellect: missing since the previous run on " << name << ": " << join(missing) << std::endl;
+  }
+
+  if (mode == Mode::Measure)
+    if (const auto busy = bench_machine::busy(gpu); !busy.empty()) {
+      std::cerr << "intellect: machine became busy while measuring: " << join(busy) << "; nothing recorded\n";
+      return 75;
+    }
+  if (record.results.empty()) {
+    std::cerr << "intellect: nothing recorded\n";
+  } else {
+    const auto file = write_run(history_dir, record);
+    const auto page = history_dir / "index.html";
+    write_atomically(page, render_page(read_history(history_dir), utc_now()));
+    std::vector<std::string> ran;
+    for (const auto &target : devices)
+      if (std::any_of(record.results.begin(), record.results.end(),
+                      [&](const Result &r) { return r.device == target.name; }))
+        ran.emplace_back(target.name);
+    std::cerr << "intellect: recorded " << join(ran) << " to " << file.string() << '\n'
+              << "intellect: page " << page.string() << '\n';
+  }
+  return failed ? 1 : unavailable ? 77 : 0;
+}
+}
