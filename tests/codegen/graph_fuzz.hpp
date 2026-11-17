@@ -10,6 +10,7 @@
 #include <cmath>
 #include <cstdint>
 #include <filesystem>
+#include <functional>
 #include <fstream>
 #include <iomanip>
 #include <iterator>
@@ -72,20 +73,25 @@ struct MathFunction {
   TensorPtr (*op)(const TensorPtr &, const TensorPtr &);
   float (*host)(float, float);
   bool positive, binary, libm;
+  uint64_t cuda_ulps;
 };
 
 // The host functions are the float overloads, so they call the same libm
 // functions as C and LLVM kernels do in this process.
+// cuda_ulps bounds how far CUDA's function may be from glibc's: the sum of the
+// maximum errors in NVIDIA's CUDA C++ Programming Guide (Mathematical
+// Functions, single precision) and in glibc 2.39's
+// sysdeps/x86_64/fpu/libm-test-ulps.
 inline constexpr MathFunction math_functions[] = {
-  {"exp", [](const TensorPtr &x, const TensorPtr &) { return exp(x); }, [](float x, float) { return std::exp(x); }, false, false, true},
-  {"log", [](const TensorPtr &x, const TensorPtr &) { return log(x); }, [](float x, float) { return std::log(x); }, true, false, true},
-  {"tanh", [](const TensorPtr &x, const TensorPtr &) { return tanh(x); }, [](float x, float) { return std::tanh(x); }, false, false, true},
-  {"erf", [](const TensorPtr &x, const TensorPtr &) { return erf(x); }, [](float x, float) { return std::erf(x); }, false, false, true},
-  {"sin", [](const TensorPtr &x, const TensorPtr &) { return sin(x); }, [](float x, float) { return std::sin(x); }, false, false, true},
-  {"cos", [](const TensorPtr &x, const TensorPtr &) { return cos(x); }, [](float x, float) { return std::cos(x); }, false, false, true},
-  {"sqrt", [](const TensorPtr &x, const TensorPtr &) { return sqrt(x); }, [](float x, float) { return std::sqrt(x); }, true, false, false},
-  {"abs", [](const TensorPtr &x, const TensorPtr &) { return abs(x); }, [](float x, float) { return std::fabs(x); }, false, false, false},
-  {"pow", [](const TensorPtr &x, const TensorPtr &y) { return pow(x, y); }, [](float x, float y) { return std::pow(x, y); }, true, true, true},
+  {"exp", [](const TensorPtr &x, const TensorPtr &) { return exp(x); }, [](float x, float) { return std::exp(x); }, false, false, true, 3},
+  {"log", [](const TensorPtr &x, const TensorPtr &) { return log(x); }, [](float x, float) { return std::log(x); }, true, false, true, 2},
+  {"tanh", [](const TensorPtr &x, const TensorPtr &) { return tanh(x); }, [](float x, float) { return std::tanh(x); }, false, false, true, 4},
+  {"erf", [](const TensorPtr &x, const TensorPtr &) { return erf(x); }, [](float x, float) { return std::erf(x); }, false, false, true, 3},
+  {"sin", [](const TensorPtr &x, const TensorPtr &) { return sin(x); }, [](float x, float) { return std::sin(x); }, false, false, true, 3},
+  {"cos", [](const TensorPtr &x, const TensorPtr &) { return cos(x); }, [](float x, float) { return std::cos(x); }, false, false, true, 3},
+  {"sqrt", [](const TensorPtr &x, const TensorPtr &) { return sqrt(x); }, [](float x, float) { return std::sqrt(x); }, true, false, false, 0},
+  {"abs", [](const TensorPtr &x, const TensorPtr &) { return abs(x); }, [](float x, float) { return std::fabs(x); }, false, false, false, 0},
+  {"pow", [](const TensorPtr &x, const TensorPtr &y) { return pow(x, y); }, [](float x, float y) { return std::pow(x, y); }, true, true, true, 5},
 };
 
 inline const MathFunction &math_function(std::string_view name) {
@@ -96,17 +102,30 @@ inline const MathFunction &math_function(std::string_view name) {
 
 enum class Step {
   Add, Subtract, ScaleOrMultiply, Reduce, Matmul, Layout, SharedBias, Relu,
-  Select, Extremum, Gather, Scatter, Slice, Pad, Random, Conv, Math, Softmax, ConstantPower, Count
+  Select, Extremum, Gather, Scatter, Slice, Pad, Random, Conv, Math, Softmax, ConstantPower, Wide, Attention,
+  Count
 };
 inline constexpr const char *step_names[] = {
   "add", "subtract", "scale-or-multiply", "reduce", "matmul", "layout", "shared-bias", "relu", "select",
-  "extremum", "gather", "scatter", "slice", "pad", "random", "conv", "math", "softmax", "constant-power"};
+  "extremum", "gather", "scatter", "slice", "pad", "random", "conv", "math", "softmax", "constant-power",
+  "wide", "attention"};
 static_assert(std::size(step_names) == static_cast<size_t>(Step::Count));
+
+enum class Kind {
+  Copy, Add, Extremum, Select, Random, PowerOfTwo, Product, Division, Mean, Matmul, Conv, Math, Softmax, Count
+};
+inline constexpr const char *kind_names[] = {
+  "copy", "add", "extremum", "select", "random", "power-of-two", "product", "division", "mean", "matmul",
+  "conv", "math", "softmax"};
+static_assert(std::size(kind_names) == static_cast<size_t>(Kind::Count));
+constexpr uint32_t bit(Kind kind) { return 1u << static_cast<int>(kind); }
 
 struct Checked {
   Value value;
   uint64_t ulps;
   bool libm;
+  uint32_t kinds_drawn;
+  bool finite;
 };
 
 struct Graph {
@@ -115,13 +134,18 @@ struct Graph {
   std::ostream &trace;
   size_t max_elements = 64;
   std::vector<Checked> side_outputs;
-  bool libm = false;
-  uint32_t families = 0, sequential_sums = 0;
-  int choice_points = 0;
+  bool libm = false, finite = true;
+  uint32_t families = 0, kinds_drawn = 0;
+  bool every_sum_chooses = false;
+  std::vector<std::vector<size_t>> sum_orders;
+  std::vector<size_t> choice_terms;
+  std::function<HostTensor(const MathFunction &, const HostTensor &x, const HostTensor &y)> evaluate = {};
 
-  Value add(TensorPtr tensor, HostTensor host, const std::string &operation) {
+  Value add(TensorPtr tensor, HostTensor host, const std::string &operation, Kind kind) {
     check(host.values.size() <= max_elements, "fuzzer exceeded its element budget");
     check(tensor->shape == host.shape, operation + ": reference shape mismatch");
+    kinds_drawn |= bit(kind);
+    finite = finite && std::ranges::all_of(host.values, [](float x) { return std::isfinite(x); });
     Value value{std::move(tensor), std::move(host), values.size()};
     trace << 'v' << value.id << " = " << operation << " shape=[";
     for (int d : value.host.shape) trace << d << ',';
@@ -137,7 +161,7 @@ struct Graph {
     host.values.resize(host_count(host.shape));
     for (float &v : host.values) v = random.value() / 64.0f;
     auto t = std::make_shared<Tensor>(host.shape, host.values);
-    return add(std::move(t), std::move(host), "input");
+    return add(std::move(t), std::move(host), "input", Kind::Copy);
   }
 
   Value ids_with_invalid(int count, int rows) {
@@ -147,10 +171,12 @@ struct Graph {
       host.values.push_back(random.below(8) ? static_cast<float>(random.below(rows)) : invalid[random.below(3)]);
     }
     auto t = std::make_shared<Tensor>(host.shape, host.values);
-    return add(std::move(t), std::move(host), "ids");
+    return add(std::move(t), std::move(host), "ids", Kind::Copy);
   }
 
   static std::string name(const Value &v) { return "v" + std::to_string(v.id); }
+
+  Checked output(const Value &v, uint64_t ulps) const { return {v, ulps, libm, kinds_drawn, finite}; }
 
   Value binary(char op, const Value &a, const Value &b) {
     TensorPtr t;
@@ -160,20 +186,24 @@ struct Graph {
     else if (op == '/') t = a.tensor / b.tensor;
     else if (op == '<') t = less(a.tensor, b.tensor);
     else t = maximum(a.tensor, b.tensor);
-    return add(std::move(t), host_binary(op, a.host, b.host), name(a) + op + name(b));
+    int exponent = 0;
+    const bool power_of_two = b.host.shape.empty() && std::frexp(b.host.values[0], &exponent) == 0.5f;
+    const Kind kind = op == '+' || op == '-' ? Kind::Add : op == '<' ? Kind::Select : op == 'M' ? Kind::Extremum
+                      : power_of_two ? Kind::PowerOfTwo : op == '*' ? Kind::Product : Kind::Division;
+    return add(std::move(t), host_binary(op, a.host, b.host), name(a) + op + name(b), kind);
   }
 
   Value select(const Value &mask, const Value &chosen, const Value &otherwise) {
     return add(where(mask.tensor, chosen.tensor, otherwise.tensor), host_where(mask.host, chosen.host, otherwise.host),
-               "where " + name(mask) + "," + name(chosen) + "," + name(otherwise));
+               "where " + name(mask) + "," + name(chosen) + "," + name(otherwise), Kind::Select);
   }
 
-  Value constant(float x) { return add(tensor(x), host_scalar(x), "constant " + std::to_string(x)); }
+  Value constant(float x) { return add(tensor(x), host_scalar(x), "constant " + std::to_string(x), Kind::Copy); }
 
   Value reshape_to(const Value &a, std::vector<int> shape) {
     auto host = a.host;
     host.shape = shape;
-    return add(reshape(a.tensor, shape), std::move(host), "reshape " + name(a));
+    return add(reshape(a.tensor, shape), std::move(host), "reshape " + name(a), Kind::Copy);
   }
 
   Value other_operand(const Value &current) {
@@ -186,35 +216,58 @@ struct Graph {
     return compatible[static_cast<size_t>(random.below(static_cast<int>(compatible.size())))];
   }
 
-  HostTensor reduce_reference(const HostTensor &a, ReduceKind kind, int axis, bool keep) {
-    const auto later = a.shape.begin() + axis + 1;
-    if (!libm || (kind != ReduceKind::Sum && kind != ReduceKind::Mean) || a.shape[static_cast<size_t>(axis)] < 32 ||
-        std::any_of(later, a.shape.end(), [](int d) { return d != 1; }))
-      return host_reduce(a, kind, {axis}, keep);
-    check(choice_points < 16, "fuzzer exceeded its sum choice points");
-    const bool split = host_split_sums, sequential = sequential_sums >> choice_points++ & 1u;
-    host_split_sums = split && !sequential;
-    auto out = host_reduce(a, kind, {axis}, keep);
+  template <class Reference> HostTensor choose(size_t terms, Reference reference) {
+    check(choice_terms.size() < 16, "fuzzer exceeded its 16 sum choice points");
+    const size_t point = choice_terms.size();
+    choice_terms.push_back(terms);
+    if (point >= sum_orders.size()) return reference();
+    const bool split = host_split_sums;
+    auto groups = std::move(host_split_groups);
+    host_split_sums = !sum_orders[point].empty();
+    host_split_groups = sum_orders[point];
+    auto out = reference();
     host_split_sums = split;
+    host_split_groups = std::move(groups);
     return out;
+  }
+
+  HostTensor reduce_reference(const HostTensor &a, ReduceKind kind, int axis, bool keep) {
+    const auto terms = static_cast<size_t>(a.shape[static_cast<size_t>(axis)]);
+    const bool trailing = std::all_of(a.shape.begin() + axis + 1, a.shape.end(), [](int d) { return d == 1; });
+    auto reference = [&] { return host_reduce(a, kind, {axis}, keep); };
+    if ((kind != ReduceKind::Sum && kind != ReduceKind::Mean) ||
+        !(every_sum_chooses || (libm && terms >= 32 && trailing)))
+      return reference();
+    return choose(terms, reference);
+  }
+
+  HostTensor conv_reference(const HostTensor &x, const HostTensor &w, const HostTensor *bias, const HostAxis &ah,
+                            const HostAxis &aw, int groups) {
+    auto reference = [&] { return host_conv2d(x, w, bias, ah, aw, groups); };
+    if (!every_sum_chooses) return reference();
+    return choose(static_cast<size_t>(w.shape[1] * w.shape[2] * w.shape[3]), reference);
+  }
+
+  HostTensor call(const MathFunction &f, const HostTensor &x, const HostTensor &y) const {
+    return evaluate ? evaluate(f, x, y) : host_map(x, y, f.host);
   }
 
   Value math(const MathFunction &f, Value x) {
     if (f.positive) x = math(math_function("abs"), x);
     const auto y = f.binary ? input(x.host.shape) : x;
     libm = libm || f.libm;
-    return add(f.op(x.tensor, y.tensor), host_map(x.host, y.host, f.host),
-               f.name + (" " + name(x)) + (f.binary ? "," + name(y) : ""));
+    return add(f.op(x.tensor, y.tensor), call(f, x.host, y.host),
+               f.name + (" " + name(x)) + (f.binary ? "," + name(y) : ""), Kind::Math);
   }
 
   Value softmax(const Value &x, int axis, bool log) {
     libm = true;
     const auto shifted = host_binary('-', x.host, host_reduce(x.host, ReduceKind::Max, {axis}, true));
-    const auto e = host_map(shifted, shifted, math_function("exp").host);
+    const auto e = call(math_function("exp"), shifted, shifted);
     const auto s = reduce_reference(e, ReduceKind::Sum, axis, true);
     return add(log ? nn::log_softmax(x.tensor, axis) : nn::softmax(x.tensor, axis),
-               log ? host_binary('-', shifted, host_map(s, s, math_function("log").host)) : host_binary('/', e, s),
-               (log ? "log_softmax " : "softmax ") + name(x) + " axis=" + std::to_string(axis));
+               log ? host_binary('-', shifted, call(math_function("log"), s, s)) : host_binary('/', e, s),
+               (log ? "log_softmax " : "softmax ") + name(x) + " axis=" + std::to_string(axis), Kind::Softmax);
   }
 
   // A pow whose exponent the C or LLVM compiler can see may become x*x, 1/x or
@@ -222,16 +275,37 @@ struct Graph {
   // 1 ulp. Both are then one of the two floats around the exact value, at
   // most 1 ulp apart.
   Checked power(const Value &x, float exponent) {
-    return {add(pow(x.tensor, exponent), host_map(x.host, host_scalar(exponent), math_function("pow").host),
-                "pow " + name(x) + " " + std::to_string(exponent)),
-            1, true};
+    const auto before = std::pair{kinds_drawn, finite};
+    const auto &f = math_function("pow");
+    const auto v = add(pow(x.tensor, exponent), call(f, x.host, host_scalar(exponent)),
+                       "pow " + name(x) + " " + std::to_string(exponent), Kind::Math);
+    auto out = output(v, 1);
+    out.libm = true;
+    std::tie(kinds_drawn, finite) = before;
+    return out;
   }
 
   Value blocked_matmul() {
     max_elements = 9 * 65;
     const auto a = input({9, 65}), b = input({65, 8});
     return add(matmul(a.tensor, b.tensor), host_matmul(a.host, b.host),
-               "matmul " + name(a) + "," + name(b));
+               "matmul " + name(a) + "," + name(b), Kind::Matmul);
+  }
+
+  Value attention(const Value &current) {
+    const int count = static_cast<int>(current.host.values.size());
+    const int head = count % 2 == 0 && random.below(2) ? 2 : 1, keys = count / head;
+    max_elements = std::max(max_elements, size_t{64} * static_cast<size_t>(std::max(keys, 2)));
+    const auto q = input({64, head});
+    const auto k = reshape_to(current, {keys, head});
+    const auto kt = add(permute(k.tensor, {1, 0}), host_permute(k.host, {1, 0}), "transpose " + name(k), Kind::Copy);
+    auto scores = add(matmul(q.tensor, kt.tensor), host_matmul(q.host, kt.host),
+                      "matmul " + name(q) + "," + name(kt), Kind::Matmul);
+    if (random.below(2)) scores = binary('*', scores, constant(random.below(2) ? 0.5f : 0.70710677f));
+    const auto p = softmax(scores, 1, false);
+    const auto v = input({keys, 1 + random.below(2)});
+    return add(matmul(p.tensor, v.tensor), host_matmul(p.host, v.host), "matmul " + name(p) + "," + name(v),
+               Kind::Matmul);
   }
 
   std::vector<Checked> build(uint64_t seed, int steps) {
@@ -261,12 +335,13 @@ struct Graph {
       case Step::Reduce: {
         const bool keep = random.below(2) != 0;
         const ReduceKind kinds[] = {ReduceKind::Sum, ReduceKind::Mean, ReduceKind::Min, ReduceKind::Max};
+        const Kind drawn_kinds[] = {Kind::Add, Kind::Mean, Kind::Extremum, Kind::Extremum};
         const char *names[] = {"sum", "mean", "min", "max"};
         const int kind = random.below(4);
         current = add(reduce(current.tensor, kinds[kind], std::vector<int>{axis}, keep),
                       reduce_reference(current.host, kinds[kind], axis, keep),
                       std::string(names[kind]) + " " + name(current) + " axis=" +
-                          std::to_string(axis) + " keepdims=" + std::to_string(keep));
+                          std::to_string(axis) + " keepdims=" + std::to_string(keep), drawn_kinds[kind]);
         break;
       }
       case Step::Matmul: {
@@ -276,13 +351,13 @@ struct Graph {
         const int columns = std::max(1, std::min(4, static_cast<int>(max_elements) / inner));
         const auto rhs = input({inner, 1 + random.below(columns)});
         current = add(matmul(current.tensor, rhs.tensor), host_matmul(current.host, rhs.host),
-                      "matmul " + name(current) + "," + name(rhs));
+                      "matmul " + name(current) + "," + name(rhs), Kind::Matmul);
         break;
       }
       case Step::Layout:
         if (rank == 2 && random.below(2)) {
           current = add(permute(current.tensor, {1, 0}), host_permute(current.host, {1, 0}),
-                        "transpose " + name(current));
+                        "transpose " + name(current), Kind::Copy);
         } else {
           const int n = static_cast<int>(current.host.values.size());
           current = reshape_to(current, rank == 1 ? std::vector<int>{1, n} : std::vector<int>{n});
@@ -295,14 +370,14 @@ struct Graph {
       }
       case Step::Relu:
         current = add(relu(current.tensor), host_binary('M', current.host, host_scalar(0.0f)),
-                      "relu " + name(current));
+                      "relu " + name(current), Kind::Extremum);
         break;
       case Step::Select: {
         const auto other = other_operand(current);
         if (random.below(2)) {
           const auto mask = add(equal(current.tensor, other.tensor),
                                 host_map(current.host, other.host, [](float x, float y) { return x == y ? 1.0f : 0.0f; }),
-                                name(current) + "==" + name(other));
+                                name(current) + "==" + name(other), Kind::Select);
           current = select(mask, input(current.host.shape), current);
         } else {
           const auto mask = binary('<', current, other);
@@ -317,13 +392,13 @@ struct Graph {
           const auto other = other_operand(current);
           current = add(minimum(current.tensor, other.tensor),
                         host_map(current.host, other.host, [](float x, float y) { return x < y || x != x ? x : y; }),
-                        "minimum " + name(current) + "," + name(other));
+                        "minimum " + name(current) + "," + name(other), Kind::Extremum);
         }
         break;
       case Step::Gather: {
         const auto picks = ids_with_invalid(1 + random.below(rows), rows);
         current = add(gather(current.tensor, picks.tensor, axis), host_gather(current.host, picks.host, axis),
-                      "gather " + name(current) + "," + name(picks) + " axis=" + std::to_string(axis));
+                      "gather " + name(current) + "," + name(picks) + " axis=" + std::to_string(axis), Kind::Copy);
         break;
       }
       case Step::Scatter: {
@@ -336,7 +411,7 @@ struct Graph {
                           : scatter(current.tensor, picks.tensor, rows_in.tensor, axis),
                       host_scatter(current.host, picks.host, rows_in.host, axis, sum),
                       std::string(sum ? "scatter_add " : "scatter ") + name(current) + "," + name(picks) +
-                          "," + name(rows_in) + " axis=" + std::to_string(axis));
+                          "," + name(rows_in) + " axis=" + std::to_string(axis), sum ? Kind::Add : Kind::Copy);
         break;
       }
       case Step::Slice: {
@@ -346,7 +421,7 @@ struct Graph {
         current = add(slice(current.tensor, axis, from, stop, stride),
                       host_slice(current.host, axis, from, stop, stride),
                       "slice " + name(current) + " axis=" + std::to_string(axis) + " " + std::to_string(from) +
-                          ":" + std::to_string(stop) + ":" + std::to_string(stride));
+                          ":" + std::to_string(stop) + ":" + std::to_string(stride), Kind::Copy);
         break;
       }
       case Step::Pad: {
@@ -359,16 +434,17 @@ struct Graph {
         if (count > max_elements) widths.assign(widths.size(), {0, 0});
         const float fill = random.below(2) ? 0.0f : -1.5f;
         current = add(pad(current.tensor, widths, fill), host_pad(current.host, widths, fill),
-                      "pad " + name(current) + " fill=" + std::to_string(fill));
+                      "pad " + name(current) + " fill=" + std::to_string(fill), Kind::Copy);
         break;
       }
       case Step::Random: {
         const float seed_value = static_cast<float>(random.below(1000));
         const auto stream = static_cast<std::uint32_t>(random.below(4));
-        const auto drawn = add(stateless_uniform(tensor(seed_value), current.host.shape, stream),
-                               host_uniform(seed_value, stream, current.host.shape),
-                               "uniform seed=" + std::to_string(seed_value) + " stream=" + std::to_string(stream));
-        current = binary('+', current, drawn);
+        const auto uniform = add(stateless_uniform(tensor(seed_value), current.host.shape, stream),
+                                 host_uniform(seed_value, stream, current.host.shape),
+                                 "uniform seed=" + std::to_string(seed_value) + " stream=" + std::to_string(stream),
+                                 Kind::Random);
+        current = binary('+', current, uniform);
         break;
       }
       case Step::Conv: {
@@ -400,12 +476,12 @@ struct Graph {
         const auto y = add(nn::conv2d(x.tensor, weight.tensor, biased ? bias.tensor : nullptr,
                                       {axes[0].stride, axes[1].stride}, {axes[0].padding, axes[1].padding},
                                       {axes[0].dilation, axes[1].dilation}, groups),
-                           host_conv2d(x.host, weight.host, biased ? &bias.host : nullptr, axes[0], axes[1], groups),
+                           conv_reference(x.host, weight.host, biased ? &bias.host : nullptr, axes[0], axes[1], groups),
                            "conv2d " + name(x) + "," + name(weight) + (biased ? "," + name(bias) : "") +
                                " stride=" + pair(axes[0].stride, axes[1].stride) +
                                " padding=" + pair(axes[0].padding, axes[1].padding) +
                                " dilation=" + pair(axes[0].dilation, axes[1].dilation) +
-                               " groups=" + std::to_string(groups));
+                               " groups=" + std::to_string(groups), Kind::Conv);
         current = reshape_to(y, {y.host.shape[1] * y.host.shape[2], y.host.shape[3]});
         break;
       }
@@ -420,20 +496,45 @@ struct Graph {
         side_outputs.push_back(power(current, exponents[random.below(5)]));
         break;
       }
+      case Step::Wide:
+        for (int inputs = 7 + random.below(4); inputs > 0; --inputs)
+          current = binary('+', current, input(current.host.shape));
+        break;
+      case Step::Attention:
+        current = attention(current);
+        break;
       case Step::Count:
         break;
       }
       families |= 1u << static_cast<int>(step);
     }
     auto outputs = side_outputs;
-    outputs.push_back({current, 0, libm});
+    outputs.push_back(output(current, 0));
     return outputs;
   }
 };
 
 inline std::vector<Checked> build_case(Graph &graph, bool blocked, uint64_t seed, uint64_t steps) {
-  if (blocked) return {{graph.blocked_matmul(), 0, false}};
+  if (blocked) return {graph.output(graph.blocked_matmul(), 0)};
   return graph.build(seed, static_cast<int>(steps));
+}
+
+inline std::vector<std::vector<std::vector<float>>> sum_order_references(
+    bool blocked, uint64_t seed, uint64_t steps, const std::vector<std::vector<std::vector<size_t>>> &choices,
+    const std::function<void(Graph &)> &prepare = {}) {
+  std::vector<std::vector<std::vector<float>>> references;
+  for (std::vector<size_t> at(choices.size(), 0);;) {
+    std::ostringstream discard;
+    Graph graph{HostRandom(seed), {}, discard};
+    if (prepare) prepare(graph);
+    for (size_t i = 0; i < choices.size(); ++i) graph.sum_orders.push_back(choices[i][at[i]]);
+    const auto outputs = build_case(graph, blocked, seed, steps);
+    references.resize(outputs.size());
+    for (size_t k = 0; k < outputs.size(); ++k) references[k].push_back(outputs[k].value.host.values);
+    size_t i = 0;
+    for (; i < at.size() && ++at[i] == choices[i].size(); ++i) at[i] = 0;
+    if (i == at.size()) return references;
+  }
 }
 
 inline uint64_t number(const std::string &s) {

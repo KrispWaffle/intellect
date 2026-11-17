@@ -7,18 +7,11 @@
 namespace fs = std::filesystem;
 namespace {
 std::vector<std::vector<std::vector<float>>> split_sum_references(bool blocked, uint64_t seed, uint64_t steps,
-                                                                   int choice_points) {
+                                                                   const std::vector<size_t> &terms) {
   HostSplitSums sums;
-  std::vector<std::vector<std::vector<float>>> references;
-  for (uint32_t mask = 0; mask < 1u << choice_points; ++mask) {
-    std::ostringstream discard;
-    Graph graph{HostRandom(seed), {}, discard};
-    graph.sequential_sums = mask;
-    const auto outputs = build_case(graph, blocked, seed, steps);
-    references.resize(outputs.size());
-    for (size_t k = 0; k < outputs.size(); ++k) references[k].push_back(outputs[k].value.host.values);
-  }
-  return references;
+  std::vector<std::vector<std::vector<size_t>>> choices;
+  for (size_t n : terms) choices.push_back({{host_split_partials(n)}, {}});
+  return sum_order_references(blocked, seed, steps, choices);
 }
 
 std::vector<float> execute(GeneratedKernel generated, const fs::path &compiler, const fs::path &directory,
@@ -75,7 +68,8 @@ void rejection_cases(const fs::path &root, const fs::path &cc, const fs::path &c
   auto half = [](const Value &v, int from) { return slice(v.tensor, 1, from, from + 2, 1); };
   const auto split = graph.add(nn::conv2d(half(x, 0), half(w, 0)) + nn::conv2d(half(x, 2), half(w, 2)),
                                host_conv2d(x.host, w.host, nullptr, {3}, {3}, 1),
-                               "conv2d " + Graph::name(x) + "," + Graph::name(w) + " summed over two channel halves");
+                               "conv2d " + Graph::name(x) + "," + Graph::name(w) + " summed over two channel halves",
+                               Kind::Conv);
   caught("conv c", split, genType::C, 0);
   caught("conv asm", split, genType::ASM, 0);
   if (!clang.empty()) caught("conv llvm", split, genType::LLVM, 0);
@@ -134,9 +128,9 @@ int main(int argc, char **argv) {
       Graph graph{HostRandom(case_seed), {}, trace};
       const auto outputs = build_case(graph, blocked, case_seed, steps);
       check(static_cast<bool>(trace), "could not write graph trace");
-      choice_points += static_cast<size_t>(graph.choice_points);
+      choice_points += graph.choice_terms.size();
       for (int f = 0; f < kinds; ++f) family_graphs[f] += graph.families >> f & 1u;
-      const auto split = split_sum_references(blocked, case_seed, steps, graph.choice_points);
+      const auto split = split_sum_references(blocked, case_seed, steps, graph.choice_terms);
       bool splits = false;
       for (auto backend : {genType::C, genType::ASM, genType::LLVM}) {
         if (backend == genType::LLVM && clang.empty()) continue;
