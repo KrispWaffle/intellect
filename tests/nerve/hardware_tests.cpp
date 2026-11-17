@@ -401,6 +401,10 @@ static void resident_programs() {
     equal_bits(flat(on_nv->step({x})[0]), flat(on_cuda->step({x})[0]), "resident call " + std::to_string(call));
   }
   equal_bits(flat(on_nv->w), {1, 2, 3, 4}, "calls leave the host state alone");
+  for (const std::vector<int> &shape : {std::vector<int>{4}, std::vector<int>{5}}) {
+    rejects<std::logic_error>([&] { on_nv->step.cuda_timings({shape}); }, "CUDA timings of a Nerve function");
+    rejects<std::logic_error>([&] { on_nv->step.cuda_graphs({shape}); }, "CUDA graphs of a Nerve function");
+  }
   on_nv->step.download_state();
   on_cuda->step.download_state();
   equal_bits(flat(on_nv->w), flat(on_cuda->w), "the state after five calls");

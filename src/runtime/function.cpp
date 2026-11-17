@@ -455,7 +455,7 @@ struct CompiledFunction::Impl {
   }
 
   const Program *inspect_cuda(const std::vector<std::vector<int>> &shapes) const {
-    if (!program || program->backend != genType::CUDA)
+    if (!program || options.compile.device.value_or(Device::cpu()).kind() != Device::Kind::CUDA)
       throw std::logic_error("function jit: only CUDA functions have CUDA graphs and timings");
     const Plan *plan = find(shapes);
     return plan ? &std::get<Program>(plan->execution) : nullptr;

@@ -8,6 +8,7 @@
 #include "backends/nerve/program_internal.hpp"
 #include "runtime/program_storage.hpp"
 #include <array>
+#include <cstring>
 #include <cstdint>
 #include <limits>
 #include <mutex>
@@ -147,16 +148,28 @@ void ProgramExecutor::upload_inputs(std::span<const program_detail::ProgramUploa
 
 void ProgramExecutor::download(std::span<const program_detail::ProgramDownload> outputs) const {
   Impl &p = checked();
-  for (const auto &[id, output] : outputs) (void)p.download_slot(id, output);
+  std::vector<size_t> offsets;
+  size_t total = 0;
+  for (const auto &[id, output] : outputs) {
+    (void)p.download_slot(id, output);
+    offsets.push_back(total);
+    if (p.bytes[id] > std::numeric_limits<size_t>::max() - total) reject("download staging size overflows");
+    total += p.bytes[id];
+  }
+  std::vector<char> staged(total);
   try {
     std::lock_guard lock(p.device->mutex);
     p.device->throw_if_poisoned();
-    for (const auto &[id, output] : outputs)
-      if (p.bytes[id]) p.device->download(output.data(), p.slots[p.slot(id)].address, p.bytes[id]);
+    for (size_t i = 0; i < outputs.size(); ++i)
+      if (const size_t bytes = p.bytes[outputs[i].value])
+        p.device->download(staged.data() + offsets[i], p.slots[p.slot(outputs[i].value)].address, bytes);
   } catch (...) {
     p.committable = false;
     throw;
   }
+  for (size_t i = 0; i < outputs.size(); ++i)
+    if (const size_t bytes = p.bytes[outputs[i].value])
+      std::memcpy(outputs[i].data.data(), staged.data() + offsets[i], bytes);
 }
 
 void ProgramExecutor::run() {
