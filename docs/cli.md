@@ -365,7 +365,8 @@ defined before the first `#include`, such as `_GLIBCXX_DEBUG` or
   `cli/kernel_entry.hpp`.
 
 The CLI declares nothing for the file. A kernel file includes
-`cli/kernel_entry.hpp`, which declares the hook and `TensorPtr`. With that
+`cli/kernel_entry.hpp`, which declares the hook and includes
+`frontend/tensor.hpp` for `TensorPtr`. With that
 header included, a hook with the wrong signature fails to compile. The CLI
 reads the compiled object's symbol table to select the program or kernel path.
 A file defining both uses `main()`.

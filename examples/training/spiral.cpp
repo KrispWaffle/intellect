@@ -8,7 +8,6 @@
 #include <vector>
 
 namespace {
-using TensorPtr = std::shared_ptr<Tensor>;
 constexpr int classes = 3, per_class = 100, points = classes * per_class;
 constexpr int hidden = 32, steps = 1000;
 constexpr int width = 40, height = 20;

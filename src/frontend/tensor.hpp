@@ -93,6 +93,8 @@ enum class Backend {
 using genType = Backend;
 
 struct Tensor;
+using TensorPtr = std::shared_ptr<Tensor>;
+
 // A composite operation's own adjoint: given the upstream gradient of the node
 // that holds it, the {source, gradient} pairs to add, each source reachable
 // from that node through src.

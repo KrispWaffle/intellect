@@ -45,7 +45,10 @@ tensor as possibly changed for executors that keep inputs on a device; on a
 const tensor, `values()` returns a read-only span and marks nothing. Both throw
 `std::logic_error` unless `has_storage()`, which is true for an ARRAY that
 holds `numel()` values. A CONST scalar such as `tensor(2.0f)` holds its value
-in `const_value`. Tensors are graph nodes, so they cannot be copied.
+in `const_value`. Tensors are graph nodes, so they cannot be copied. Code holds
+them through `TensorPtr`, the alias of `std::shared_ptr<Tensor>` that
+`frontend/tensor.hpp` declares beside `Tensor`; `nn::TensorPtr` names the same
+type.
 
 ## Execution
 
