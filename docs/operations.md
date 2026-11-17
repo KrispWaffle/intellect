@@ -201,7 +201,9 @@ follow the min/max reductions: a NaN lhs propagates and ties select the rhs.
 Because ties select the rhs, `clamp` returns the bound for a value equal to it,
 so `clamp(-0, 0, hi)` is `+0` where PyTorch returns `-0`. NaN stays NaN,
 `clamp(x, 0, inf)` equals `relu(x)` bit for bit, and with `lo > hi` every other
-value becomes `hi`, as in PyTorch. `abs` clears the sign bit, so `abs(-0)` is
+value becomes `hi`, as in PyTorch. The gradients of `clamp(x, 0, inf)` and
+`relu(x)` differ at NaN and +inf; see
+[Gradients and training](api.md#gradients-and-training). `abs` clears the sign bit, so `abs(-0)` is
 `+0`.
 
 `where(condition, a, b)` broadcasts all three inputs and selects `a` for a

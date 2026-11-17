@@ -612,7 +612,9 @@ gradient where `x > 0` or `x` is NaN and +0 elsewhere, including at 0, as
 PyTorch's `relu` does. Max/min reductions split it evenly between tied
 elements. `clamp(x, lo, hi)` has gradient 1 strictly inside `(lo, hi)` and 0
 at a bound, outside it and for NaN, which matches PyTorch's `clamp` with
-scalar bounds from PyTorch 2.14.
+scalar bounds from PyTorch 2.14. So `clamp(x, 0, inf)` has `relu(x)`'s values
+but not its gradient: at NaN and +inf, `relu` sends the gradient and `clamp`
+sends 0.
 `abs` has gradient `sign(x)`, which is 0 at both zeros and at NaN, as in
 PyTorch, `tanh` has gradient `1 - tanh(x)^2`, and `erf` has gradient
 `2/sqrt(pi) exp(-x^2)`, which is 0 at both infinities, as in PyTorch.
