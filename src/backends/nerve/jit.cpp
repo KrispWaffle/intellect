@@ -12,8 +12,11 @@ namespace {
 }
 
 #if INTELLECT_ENABLE_NERVE
+#include "backends/cuda/nvrtc_cache.hpp"
+#include "backends/cuda/runtime_internal.hpp"
 #include "backends/nerve/abi.hpp"
 #include "backends/nerve/cubin.hpp"
+#include "runtime/module_cache.hpp"
 #include <cstring>
 #include <nvrtc.h>
 
@@ -93,18 +96,25 @@ void signal_host(std::uint32_t *descriptor, const qmd::Format &format, std::uint
   set(descriptor, format.release0_enable, 1);
 }
 
-std::vector<std::uint8_t> compile_cubin(const std::string &source, const std::string &target, const std::string &name) {
+void rtc(nvrtcResult result, const char *call) {
+  if (result != NVRTC_SUCCESS) fail(std::string(call) + ": " + nvrtcGetErrorString(result));
+}
+
+std::vector<std::string> nvrtc_options(std::string_view target) {
+  return {"--gpu-architecture=" + std::string(target), "--fmad=false", "--ftz=false", "--prec-div=true", "--std=c++11"};
+}
+
+std::vector<std::uint8_t> compile_cubin(const std::string &source, std::string_view target) {
   struct Program {
     nvrtcProgram value = nullptr;
     ~Program() { if (value) nvrtcDestroyProgram(&value); }
   } program;
-  auto rtc = [](nvrtcResult result, const char *call) {
-    if (result != NVRTC_SUCCESS) fail(std::string(call) + ": " + nvrtcGetErrorString(result));
-  };
-  rtc(nvrtcCreateProgram(&program.value, source.c_str(), (name + ".cu").c_str(), 0, nullptr, nullptr), "nvrtcCreateProgram");
-  const std::string architecture = "--gpu-architecture=" + target;
-  const char *options[] = {architecture.c_str(), "--fmad=false", "--ftz=false", "--prec-div=true", "--std=c++11"};
-  const nvrtcResult compiled = nvrtcCompileProgram(program.value, static_cast<int>(std::size(options)), options);
+  rtc(nvrtcCreateProgram(&program.value, source.c_str(), "kernel.cu", 0, nullptr, nullptr), "nvrtcCreateProgram");
+  const std::vector<std::string> options = nvrtc_options(target);
+  std::vector<const char *> pointers;
+  for (const std::string &option : options) pointers.push_back(option.c_str());
+  cuda_detail::test::record_call(cuda_detail::test::DriverCall::Compile);
+  const nvrtcResult compiled = nvrtcCompileProgram(program.value, static_cast<int>(pointers.size()), pointers.data());
   if (compiled != NVRTC_SUCCESS) {
     size_t log_bytes = 0;
     std::string log;
@@ -120,6 +130,22 @@ std::vector<std::uint8_t> compile_cubin(const std::string &source, const std::st
   rtc(nvrtcGetCUBIN(program.value, reinterpret_cast<char *>(cubin.data())), "nvrtcGetCUBIN");
   return cubin;
 }
+
+std::vector<std::uint8_t> cached_cubin(const std::string &source, std::string_view target,
+                                       const std::filesystem::path &cache) {
+  if (cache.empty()) return compile_cubin(source, target);
+  const std::string key = cubin_cache_key(source, target);
+  if (const auto bytes = module_cache::load(cache, key)) return {bytes->begin(), bytes->end()};
+  std::vector<std::uint8_t> cubin = compile_cubin(source, target);
+  module_cache::store_bytes(cache, key, std::string_view(reinterpret_cast<const char *>(cubin.data()), cubin.size()));
+  return cubin;
+}
+}
+
+std::string nerve_detail::cubin_cache_key(std::string_view source, std::string_view target) {
+  int major = 0, minor = 0;
+  rtc(nvrtcVersion(&major, &minor), "nvrtcVersion");
+  return cuda_detail::ptx_cache_key(source, nvrtc_options(target), major, minor, cuda_detail::cache_fingerprint());
 }
 
 struct NerveKernel::Impl {
@@ -334,7 +360,8 @@ NerveKernel NerveKernel::compile(GeneratedKernel kernel, const NerveOptions &opt
   impl->what = "running " + impl->kernel.kernel_name;
   impl->replacements.resize(impl->kernel.bindings.size());
   impl->uploads.resize(impl->kernel.bindings.size());
-  const Cubin cubin = read_cubin(compile_cubin(impl->kernel.source, impl->state->generation->target, impl->kernel.kernel_name));
+  const Cubin cubin = read_cubin(cached_cubin(impl->kernel.source, impl->state->generation->target,
+                                              options.compile_cache_directory));
   {
     std::lock_guard lock(impl->state->mutex);
     impl->state->throw_if_poisoned();

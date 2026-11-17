@@ -110,13 +110,13 @@ void record_module_unload() noexcept { TuneProbeAccess::module(-1); }
 #define TUNE_HOST(bytes) cuda_detail::test::TuneProbeAccess::host(bytes)
 #define TUNE_POINT(budget, point) (budget).checkpoint(cuda_detail::test::TuneCheckpoint::point)
 
-namespace {
 #if INTELLECT_ENABLE_CUDA
-const std::string &cache_fingerprint() {
+const std::string &cuda_detail::cache_fingerprint() {
   static const std::string build = std::string(cuda_tune_host_build) + ';' + cuda_tune_sources;
   return build;
 }
 #endif
+namespace {
 [[noreturn]] void reject(const std::string &s) { throw std::invalid_argument("cuda jit: " + s); }
 [[noreturn]] void fail(const std::string &s) { throw std::runtime_error("cuda jit: " + s); }
 const float *storage(const BufferBinding &b, const std::shared_ptr<const Tensor> &t) {
@@ -387,7 +387,7 @@ void CudaJitKernel::Impl::compile_executable(ContextOperation &op, Executable &e
     int major = 0, minor = 0;
     rtc(nvrtcVersion(&major, &minor), "nvrtcVersion");
     cache_key = cuda_detail::ptx_cache_key(e.kernel.source, compiler_options,
-                                           major, minor, cache_fingerprint());
+                                           major, minor, cuda_detail::cache_fingerprint());
     cached = module_cache::load(options.compile_cache_directory, cache_key);
   }
   if (initial) {

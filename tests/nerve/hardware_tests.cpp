@@ -1,4 +1,5 @@
 #include "intellect.hpp"
+#include "backends/cuda/runtime_test.hpp"
 #include "backends/nerve/jit.hpp"
 #include "support/check.hpp"
 #include "support/numeric_cases.hpp"
@@ -11,6 +12,7 @@
 #include <cmath>
 #include <cstring>
 #include <filesystem>
+#include <fstream>
 #include <iostream>
 #include <string>
 #include <thread>
@@ -349,6 +351,58 @@ static void kernel_api() {
   rejects<std::runtime_error>([&] { NerveContext::create(63); }, "a context on a GPU that does not exist");
 }
 
+static void compile_cache(const std::filesystem::path &root) {
+  namespace fs = std::filesystem;
+  using cuda_detail::test::DriverCall;
+  const auto directory = root / "cubin";
+  fs::remove_all(directory);
+  fs::create_directories(root);
+  auto x = tensor({4}, {1, 2, 3, 4});
+  const auto square = generate(x * x + tensor(1.0f), {genType::CUDA});
+  const auto cube = generate(x * x * x, {genType::CUDA});
+  const std::vector<float> squares{2, 5, 10, 17}, cubes{1, 8, 27, 64};
+  NerveOptions cached;
+  cached.context = shared_context();
+  cached.compile_cache_directory = directory;
+  cuda_detail::test::ScopedDriverProbe probe;
+  auto compiles = [&] { return probe.counters().calls[static_cast<size_t>(DriverCall::Compile)]; };
+  auto run = [&](const GeneratedKernel &kernel, const NerveOptions &options, const std::string &what) {
+    return run_poisoned(NerveKernel::compile(kernel, options), what);
+  };
+
+  equal_bits(run(square, cached, "an empty cubin cache"), squares, "an empty cubin cache");
+  check(compiles() == 1, "an empty cubin cache compiles");
+  equal_bits(run(square, cached, "a cached cubin"), squares, "a cached cubin");
+  check(compiles() == 1, "a cached cubin skips NVRTC");
+  equal_bits(run(cube, cached, "another source"), cubes, "another source");
+  check(compiles() == 2, "another source compiles");
+
+  for (const auto &entry : fs::directory_iterator(directory)) {
+    std::fstream damaged(entry.path(), std::ios::binary | std::ios::in | std::ios::out);
+    damaged.seekg(-2, std::ios::end);
+    const char byte = static_cast<char>(damaged.get() ^ 1);
+    damaged.seekp(-2, std::ios::end);
+    damaged.put(byte);
+  }
+  equal_bits(run(square, cached, "a damaged cubin"), squares, "a damaged cubin");
+  check(compiles() == 3, "a damaged cubin compiles again");
+  equal_bits(run(square, cached, "a replaced cubin"), squares, "a replaced cubin");
+  check(compiles() == 3, "the compile replaces the damaged cubin");
+
+  NerveOptions blocked = cached;
+  blocked.compile_cache_directory = root / "cubin-is-a-file";
+  std::ofstream(blocked.compile_cache_directory) << "not a directory";
+  equal_bits(run(square, blocked, "an unusable cache directory"), squares, "an unusable cache directory");
+  check(compiles() == 4, "an unusable cache directory still compiles");
+
+  CompileOptions through{Device::nerve()};
+  through.nerve.context = shared_context();
+  through.nerve.compile_cache_directory = directory;
+  equal_bits(run_poisoned(Kernel::compile(square, through), "Kernel::compile"), squares, "Kernel::compile");
+  check(compiles() == 4, "Kernel::compile reads cubins through options.nerve.compile_cache_directory");
+  fs::remove_all(directory);
+}
+
 static void traced_function() {
   auto gain = tensor({4}, {1, 2, 3, 4});
   auto body = [&](const TensorList &in) -> TensorList {
@@ -507,7 +561,20 @@ static void fault() {
 }
 
 int main(int argc, char **argv) {
-  const bool require = argc > 1 && std::strcmp(argv[1], "--require") == 0;
+  bool require = false;
+  std::filesystem::path work;
+  for (int i = 1; i < argc; ++i) {
+    if (std::strcmp(argv[i], "--require") == 0) require = true;
+    else if (std::strcmp(argv[i], "--work-root") == 0 && i + 1 < argc) work = argv[++i];
+    else {
+      std::cerr << "unknown argument: " << argv[i] << '\n';
+      return 1;
+    }
+  }
+  if (work.empty()) {
+    std::cerr << "missing --work-root\n";
+    return 1;
+  }
   const auto available = nerve_availability();
   if (!available.available) {
     std::cerr << available.reason << '\n';
@@ -515,6 +582,7 @@ int main(int argc, char **argv) {
   }
   try {
     kernel_api();
+    compile_cache(work);
     transfers();
     input_updates();
     resident();

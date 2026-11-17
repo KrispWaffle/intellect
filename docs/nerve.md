@@ -137,6 +137,22 @@ int main() {
   returns when the last stage has finished. Operations on one context
   serialize.
 
+## Cache compiled code
+
+`CompileOptions::nerve.compile_cache_directory`, or
+`NerveOptions::compile_cache_directory`, names a directory that keeps the
+device code NVRTC builds, for later compiles of the same kernel by any process.
+Empty, the default, turns the cache off. A hit skips NVRTC; loading the code
+and writing launch descriptors still happen on every compile.
+
+A record's key covers the complete source, the NVRTC options including the
+target (`sm_86` or `sm_120`), the NVRTC version, and the build fingerprint of
+the CUDA backend's [PTX cache](benchmarks.md#caches-and-output). GPUs of
+different generations, and the CUDA backend, can share one directory without
+reading each other's records. Records use the
+[module cache](api.md#module-cache) format: a damaged record compiles again,
+and a directory that cannot be used never fails a compile.
+
 ## What a run does
 
 Compiling does the work once, so a run has little left to do.
@@ -218,8 +234,8 @@ milliseconds.
   through the CUDA driver library, so a compile for Nerve keeps its plan with
   the compile search on, and `search_schedule` rejects a Nerve device. Search
   on `Device::cuda` and compile the kernel it returns on Nerve.
-- No equivalent of the CUDA backend's graphs, tuning, stage timing or NVRTC
-  disk cache. `CompileOptions::cuda` options are rejected on Nerve.
+- No equivalent of the CUDA backend's graphs, tuning or stage timing.
+  `CompileOptions::cuda` options are rejected on Nerve.
 - Every run is synchronous, and one context runs one kernel at a time. A wait
   has no timeout: a kernel that never finishes holds its context, as it holds
   a CUDA stream.
