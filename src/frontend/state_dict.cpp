@@ -113,16 +113,12 @@ struct Dtype {
 };
 
 std::uint32_t widen_f16(std::uint64_t raw, std::string &) {
-  const std::uint32_t sign = std::uint32_t(raw & 0x8000) << 16, exponent = (raw >> 10) & 0x1F,
-                      mantissa = raw & 0x3FF;
-  if (exponent == 0)
-    return sign | std::bit_cast<std::uint32_t>(static_cast<float>(mantissa) * 0x1p-24f);
-  if (exponent == 0x1F)
-    return sign | 0x7F800000 | mantissa << 13;
-  return sign | (exponent + 112) << 23 | mantissa << 13;
+  return tensor_detail::widen_bits(static_cast<std::uint16_t>(raw), StorageType::F16);
 }
 
-std::uint32_t widen_bf16(std::uint64_t raw, std::string &) { return std::uint32_t(raw) << 16; }
+std::uint32_t widen_bf16(std::uint64_t raw, std::string &) {
+  return tensor_detail::widen_bits(static_cast<std::uint16_t>(raw), StorageType::BF16);
+}
 
 std::uint32_t widen_bool(std::uint64_t raw, std::string &bad) {
   if (raw > 1)

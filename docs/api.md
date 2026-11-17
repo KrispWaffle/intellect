@@ -47,6 +47,20 @@ const tensor, `values()` returns a read-only span and marks nothing. Both throw
 holds `numel()` values. A CONST scalar such as `tensor(2.0f)` holds its value
 in `const_value`. Tensors are graph nodes, so they cannot be copied.
 
+An ARRAY can hold f16 or bf16 bit patterns instead of float32 values, to halve
+the bytes a kernel reads. `tensor(shape, StorageType::BF16, bits)` keeps
+`bits`, a `std::vector<std::uint16_t>` of `numel()` patterns, as given, and
+throws `std::invalid_argument` for `StorageType::F32` or another count.
+`storage_type()` is `F16` or `BF16` for such a tensor and `F32` for every other
+one: no operation produces 16-bit values. `bytes()` returns any ARRAY's storage
+as raw bytes in host order, `numel() * storage_bytes(storage_type())` of them.
+A narrow tensor is read-only: both `values()` overloads throw
+`std::logic_error`, and its `version` stays 0. `widen(t)` returns a new
+float32 ARRAY holding each element widened exactly, subnormals, `-0`,
+infinities and NaN payloads included, or `t` itself when it holds float32.
+No backend reads narrow inputs yet: `generate()` throws
+`std::invalid_argument` naming the input binding, its shape and its storage.
+
 ## Execution
 
 `Kernel` is the common move-only executor. Include `intellect.hpp`, or include

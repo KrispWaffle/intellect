@@ -20,11 +20,13 @@ struct GenerateOptions {
 struct BufferBinding {
   size_t argument_index;
   BufferRole role;
-  Dtype dtype;
+  Dtype dtype; // FLOAT: what every load of the buffer yields
   std::vector<int> shape;
   size_t numel;
-  size_t byte_size;
+  size_t byte_size; // numel * storage_bytes(storage)
   std::shared_ptr<const Tensor> input; // null for scratch and output
+  // input's storage type, F32 for scratch and output.
+  StorageType storage = StorageType::F32;
 };
 
 struct KernelLaunch {

@@ -18,6 +18,12 @@ intellect_test_work_dir(function_work function-work)
 intellect_add_test(execution.function TIMEOUT 300 LABELS execution jit
     COMMAND intellect_function_tests --work-root "${function_work}" --cc "${INTELLECT_TEST_CC}")
 
+intellect_add_test_program(intellect_storage_tests STRICT_FP SOURCES storage_tests.cpp)
+intellect_test_work_dir(storage_work storage-work)
+intellect_add_test(execution.storage TIMEOUT 300 LABELS execution jit
+    COMMAND intellect_storage_tests --work-root "${storage_work}" --cc "${INTELLECT_TEST_CC}"
+        ${intellect_llvm_args})
+
 intellect_add_test_program(intellect_program_forest_tests STRICT_FP SOURCES program_forest_tests.cpp)
 intellect_add_test(execution.program_forest TIMEOUT 120 LABELS execution
     COMMAND intellect_program_forest_tests)

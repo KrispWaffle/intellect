@@ -494,6 +494,11 @@ that the helpers reject bad registrations and set the documented properties.
   `execution.cuda` runs the API on a GPU, including CUDA graph capture, replay,
   in-place updates and capture failures, and the function JIT's shared CUDA
   program: transfers, outputs, graphs and eviction.
+- `execution.storage`: f16 and bf16 inputs. `widen()` matches the formats'
+  definitions on all 65,536 patterns of each, a narrow tensor refuses
+  `values()`, and every backend `generate()` accepts, found by probing the
+  `Backend` values until one is unsupported, must appear in the suite's table
+  and refuse a narrow input with an error naming its storage.
 - `execution.program_forest`: optimizing a forest of roots, with shared and
   duplicate roots, deep chains without recursion, and the caller's graph left
   unchanged. `execution.program_plan`: program plans from a forest, their

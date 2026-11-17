@@ -7,13 +7,52 @@
 #include "render/llvm.hpp"
 #include "viz/trace.hpp"
 #include <stdexcept>
+#include <string>
 
-static BufferBinding make_binding(size_t index, BufferRole role,
-                                  const std::vector<int> &shape,
+static BufferBinding make_binding(size_t index, const BufferDescriptor &spec,
                                   std::shared_ptr<const Tensor> input) {
-  size_t numel = static_cast<size_t>(checked_numel(shape));
-  return {index, role,  Dtype::FLOAT, shape, numel, numel * sizeof(float),
-          std::move(input)};
+  const StorageType storage = buffer_storage(spec);
+  size_t numel = static_cast<size_t>(checked_numel(spec.shape));
+  return {index, spec.role, Dtype::FLOAT, spec.shape, numel, numel * storage_bytes(storage),
+          std::move(input), storage};
+}
+
+struct NarrowLoads {
+  const char *backend;
+  bool read;
+};
+static NarrowLoads narrow_loads(genType backend) {
+  switch (backend) {
+  case genType::C:
+    return {"C", false};
+  case genType::LLVM:
+    return {"LLVM", false};
+  case genType::ASM:
+    return {"assembly", false};
+  case genType::CUDA:
+    return {"CUDA", false};
+  case genType::WGSL:
+    return {"WGSL", false};
+  }
+  return {"an unknown backend", false};
+}
+
+static void refuse_unread_storage(const std::vector<BufferBinding> &bindings, genType backend) {
+  const auto [name, read] = narrow_loads(backend);
+  if (read)
+    return;
+  for (const auto &b : bindings)
+    if (b.storage != StorageType::F32) {
+      std::string readers;
+      for (auto other : {genType::C, genType::LLVM, genType::ASM, genType::CUDA, genType::WGSL})
+        if (narrow_loads(other).read)
+          readers += std::string(readers.empty() ? "" : " or ") + narrow_loads(other).backend;
+      throw std::invalid_argument(
+          std::string("generate: ") + name + " source cannot read input binding " +
+          std::to_string(b.argument_index) + " " + shape_to_str(b.shape) + ", stored as " +
+          storage_name(b.storage) + "; widen() it to float32" +
+          (readers.empty() ? "" : ", or generate " + readers));
+    }
 }
 
 std::vector<size_t> cpu_stage_outputs(const std::vector<BufferBinding> &bindings) {
@@ -77,14 +116,14 @@ GeneratedKernel kernel_detail::render_plan(KernelPlan plan,
                                std::to_string(spec.source->id) +
                                " lost its Tensor");
     }
-    kernel.bindings.push_back(
-        make_binding(kernel.bindings.size(), spec.role, spec.shape, input));
+    kernel.bindings.push_back(make_binding(kernel.bindings.size(), spec, input));
   }
   if (kernel.bindings.empty() ||
       kernel.bindings.back().role != BufferRole::Output ||
       kernel.bindings.back().shape != shape)
     throw std::logic_error("kernel plan lost the " +
                            shape_to_str(shape) + " output");
+  refuse_unread_storage(kernel.bindings, options.backend);
 
   switch (options.backend) {
   case genType::CUDA: {
