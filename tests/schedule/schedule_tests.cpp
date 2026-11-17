@@ -3746,6 +3746,21 @@ static void matmul_views() {
         "CUDA tile reads a transposed left operand in place");
   check(copies(plan_stages(root, genType::CUDA, ScheduleMode::Baseline)) == 1,
         "scalar CUDA matmul keeps the copy");
+  auto deep = input({4096, 64}), deep_rows = input({64, 4096});
+  auto copied = plan_stages(graph.lower(matmul(transpose(deep), deep)), genType::CUDA, ScheduleMode::Default);
+  check(copied.stages.size() == 2 && copies(copied) == 1 && cuda_tile_of(copied.stages[1]) == 32,
+        "CUDA 64x4096x64 copies its transposed left operand and tiles the copy");
+  auto wide_m = plan_stages(graph.lower(matmul(transpose(input({4096, 65})), deep)), genType::CUDA,
+                            ScheduleMode::Default);
+  check(wide_m.stages.size() == 1 && tiles(wide_m) == 1,
+        "CUDA left view with M of 65, outside the timed extents, is tiled in place");
+  auto both = plan_stages(graph.lower(matmul(transpose(deep), transpose(deep_rows))), genType::CUDA,
+                          ScheduleMode::Default);
+  check(both.stages.size() == 1 && tiles(both) == 1, "CUDA matmul of two transposed views tiles both in place");
+  auto right = plan_stages(graph.lower(matmul(deep_rows, transpose(deep_rows))), genType::CUDA,
+                           ScheduleMode::Default);
+  check(right.stages.size() == 1 && tiles(right) == 1,
+        "CUDA 64x4096x64 tiles its transposed right operand in place");
   auto scalar = tiled;
   scalar.stages[0].schedule = {};
   validate_plan(scalar, genType::CUDA);

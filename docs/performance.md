@@ -589,8 +589,9 @@ A CUDA matmul:
 
 | # | Condition | Transformations | Measured in |
 |---|---|---|---|
-| 1 | Both operands 2D, one read in place through a transposed view, and M and N of 32 or more | a tile | [Strict tiled matmul](#strict-tiled-matmul) |
-| 2 | M and N of 16 or more, and batches x M x N x K of 2^24 or more or 24 or more blocks of the 64x64 tile | a tile | [Strict tiled matmul](#strict-tiled-matmul) |
+| 1 | Both operands 2D, only the left read in place through a transposed view, M of 64 or less, N of 1,024 or less, K of 16,384 or less, and rule 3's size threshold met | scalar, so view selection copies the operand and rule 3 tiles the copy | [Strict tiled matmul](#strict-tiled-matmul) |
+| 2 | Both operands 2D, one read in place through a transposed view, and M and N of 32 or more | a tile | [Strict tiled matmul](#strict-tiled-matmul) |
+| 3 | M and N of 16 or more, and batches x M x N x K of 2^24 or more or 24 or more blocks of the 64x64 tile | a tile | [Strict tiled matmul](#strict-tiled-matmul) |
 
 A tile is `shared_tile(stage, 4)`, the 64x64 register tile, where the output
 has 24 or more of its blocks, `batches * ceil(M / 64) * ceil(N / 64)`, and its
@@ -1002,7 +1003,7 @@ instead. `matmul_sweep.cpp` in the same cuda-lanes directory ran it.
 
 ## Strict tiled matmul
 
-`Default` tiles a CUDA matmul stage by the two CUDA matmul rules of
+`Default` tiles a CUDA matmul stage by the last two CUDA matmul rules of
 [the default recipe](#the-default-recipe):
 
 - Both operands are ordinary 2D matrices, M >= 32, N >= 32, and the matmul
@@ -1028,16 +1029,32 @@ matmul under the size threshold. A 2D matmul of fewer than 32 output rows or
 columns, and a batched matmul such as attention's per-head `QK^T`, read a
 transposed or permuted view in place only from the size threshold.
 
+A transposed left operand is copied where the copy is tiled: a 2D matmul
+that would read only its left operand through a transposed view, from the
+size threshold, with M of 64 or less (`cuda_left_copy_timed_max_m`), N of
+1,024 or less and K of 16,384 or less, is not tiled in place, so view
+selection copies the view and the size threshold tiles the copy. Those bounds are the extents
+the sweep below timed; with them, the size threshold needs K of 256 or more.
+A larger matmul, a batched one, and one that reads both operands through
+transposed views still tile the view in place, as no sweep has timed their
+copies. Below the size threshold, a 2D left view with M and N of 32 or more
+is still tiled in place, because its copy would leave the matmul scalar:
+against the copy and a scalar matmul, the tile in place took 0.73 to 0.76 of
+the time on the RTX 3060 Ti and 1.05 to 1.19 on the RTX 5070, on the eight
+such shapes of the sweep.
+
 Where the matmul is tiled either way, the sweep of PR #185 timed reading a 2D
 transposed view in place against copying the view, on an RTX 3060 Ti (CUDA
 12.9), with M of 16 to 64, N of 16 to 1,024 and K of 256 to 16,384, two
-passes; every plan matched the scalar stage bit for bit. A right operand read
-in place took 0.60 to 1.00 of the copy's time where M or N is 16 to 31
-(median 0.82) and 0.63 to 0.99 where both are 32 or more, so `Default` keeps
-reading it in place. A left operand read in place took 1.09 to 1.42 of the
-copy's time (median 1.17) and 1.08 to 1.42 (median 1.18): there the copy wins
-on this GPU, but no other GPU has timed it, and `Default` still reads a left
-view in place. The sweep is the `transposed` set of
+passes, and on an RTX 5070 (NVRTC 12.8), two passes; every plan matched the
+scalar stage bit for bit. A right operand read in place took 0.60 to 1.00 of
+the copy's time where M or N is 16 to 31 (median 0.82; RTX 5070 0.54 to
+1.00, median 0.80) and 0.63 to 0.99 where both are 32 or more (median 0.84;
+RTX 5070 0.58 to 0.99, median 0.90), so `Default` keeps reading it in place.
+A left operand read in place took 1.09 to 1.42 of the copy's time where M or
+N is 16 to 31 (median 1.17; RTX 5070 1.14 to 1.71, median 1.20) and 1.08 to
+1.42 where both are 32 or more (median 1.18; RTX 5070 1.08 to 1.65, median
+1.17), so `Default` copies it. The sweep is the `transposed` set of
 [benchmarks/2026-11-14-cuda-matmuls](https://github.com/KrispWaffle/intellect/tree/main/benchmarks/2026-11-14-cuda-matmuls).
 
 The tile is [`shared_tile`'s transformations](#blocks-and-shared-tiles),

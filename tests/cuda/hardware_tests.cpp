@@ -1414,6 +1414,18 @@ static void automatic_view_tiles(bool reuse) {
         generated.launches[0].grid_x == 81, "automatic view tile of one view on both sides reads in place");
   auto kernel = CudaJitKernel::compile(std::move(generated), shared_options(reuse));
   equal_bits(kernel.run(), host_matmul(square, square).values, "automatic view tile of one view on both sides");
+  for (auto [rows, inner, columns, tile] : {std::tuple{64, 4096, 64, 32}, {24, 1024, 1024, 16}}) {
+    const auto lhs = host_random(rng, {rows, inner}), rhs = host_random(rng, {inner, columns});
+    const auto stored_lhs = host_permute(lhs, {1, 0});
+    auto x = std::make_shared<Tensor>(stored_lhs.shape, stored_lhs.values);
+    auto y = std::make_shared<Tensor>(rhs.shape, rhs.values);
+    auto copied = generate(matmul(transpose(x), y), go);
+    const std::string tag = "automatic copy of a transposed left operand " + std::to_string(rows) + "x" +
+                            std::to_string(inner) + "x" + std::to_string(columns);
+    check(copied.launches.size() == 2 && cuda_tile_of(copied.plan.stages.at(1)) == tile, tag + " tiles the copy");
+    auto copied_kernel = CudaJitKernel::compile(std::move(copied), shared_options(reuse));
+    equal_bits(run_poisoned(copied_kernel, tag), host_matmul(lhs, rhs).values, tag);
+  }
 }
 static void automatic_batched_tiles(bool reuse) {
   HostRandom rng(37);
