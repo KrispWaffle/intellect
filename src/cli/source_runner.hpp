@@ -1,6 +1,7 @@
 #ifndef INTELLECT_SOURCE_RUNNER_HPP
 #define INTELLECT_SOURCE_RUNNER_HPP
 
+#include "support/process.hpp"
 #include <filesystem>
 #include <stdexcept>
 #include <string>
@@ -27,6 +28,19 @@ int run(const Settings &settings, std::string_view command, const std::filesyste
 int export_program(const Settings &settings, const std::filesystem::path &source,
                    const std::filesystem::path &output, const std::vector<std::string> &tail);
 int doctor(const Settings &settings);
+
+struct BuildInfo {
+  std::string build_type;
+  std::string compiler;
+  std::vector<std::filesystem::path> includes, libraries;
+};
+BuildInfo build_info(const Settings &settings);
+
+struct Program {
+  std::filesystem::path executable;
+  process::Environment environment;
+};
+Program compile_program(const Settings &settings, const std::filesystem::path &source);
 int list_cache(const Settings &settings, std::string_view format);
 int clean_cache(const Settings &settings);
 }
