@@ -62,6 +62,7 @@ struct CudaExecutionOptions {
 
 struct NerveExecutionOptions {
   std::optional<NerveContext> context;
+  std::filesystem::path compile_cache_directory; // NerveOptions::compile_cache_directory
 };
 
 struct CompileOptions {

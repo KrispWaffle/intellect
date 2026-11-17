@@ -76,13 +76,15 @@ struct Device {
   void upload(std::uint64_t address, const void *data, std::uint64_t bytes);
   void download(void *data, std::uint64_t address, std::uint64_t bytes);
   void need_stack(std::uint32_t bytes_per_thread);
-  void run_until_signaled(std::uint64_t address, std::uint32_t words, const std::string &what);
+  void run_until_signaled(std::uint64_t address, std::uint32_t words, const std::string &what,
+                          std::span<const std::string> stages);
   std::uint64_t compute_signal() const { return signal.address; }
+  std::uint64_t finished_stages_signal() const;
   static constexpr std::uint64_t shared_window = 0x729400000000ull, stack_window = 0x729300000000ull;
 
 private:
   struct Channel {
-    std::uint32_t handle = 0, token = 0, put = 0;
+    std::uint32_t handle = 0, object = 0, token = 0, put = 0;
     Memory notifier;
     Control ring, userd, commands;
     bool bound = false;
@@ -94,7 +96,7 @@ private:
   int ctl = -1, uvm = -1, uvm_mm = -1, dev = -1, registers_fd = -1;
   unsigned minor = 0;
   int branch = 0;
-  std::uint32_t root = 0, device = 0, subdevice = 0, vaspace = 0, group = 0, share = 0;
+  std::uint32_t root = 0, device = 0, subdevice = 0, vaspace = 0, group = 0, share = 0, debugger = 0;
   std::uint32_t next_pinned_handle = 0x1000;
   std::uint8_t uuid[16] = {};
   volatile std::uint32_t *registers = nullptr;
@@ -122,7 +124,7 @@ private:
   void unmap_gpu(std::uint64_t address, std::uint64_t bytes) noexcept;
   void open_channel(Channel &, std::uint32_t engine_class);
   void submit(Channel &, std::uint64_t address, std::uint32_t words);
-  void wait(unsigned slot, const std::string &what);
+  void wait(unsigned slot, const std::string &what, std::span<const std::string> stages = {});
   void copy_bytes(std::uint64_t to, std::uint64_t from, std::uint32_t bytes);
 };
 

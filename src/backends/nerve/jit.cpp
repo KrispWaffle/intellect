@@ -12,8 +12,11 @@ namespace {
 }
 
 #if INTELLECT_ENABLE_NERVE
+#include "backends/cuda/nvrtc_cache.hpp"
+#include "backends/cuda/runtime_internal.hpp"
 #include "backends/nerve/abi.hpp"
 #include "backends/nerve/cubin.hpp"
+#include "runtime/module_cache.hpp"
 #include <cstring>
 #include <nvrtc.h>
 
@@ -83,28 +86,39 @@ void start_next(std::uint32_t *descriptor, const qmd::Format &format, std::uint6
   set(descriptor, format.dependent_qmd0_enable, 1);
 }
 
-// Finishing `descriptor`'s launch writes 1 to the word at `signal`.
-void signal_host(std::uint32_t *descriptor, const qmd::Format &format, std::uint64_t signal) {
-  const std::uint32_t once_the_host_sees_its_writes = qmd::CWD_MEMBAR_TYPE_L1_SYSMEMBAR;
-  set(descriptor, format.cwd_membar_type, once_the_host_sees_its_writes);
-  set(descriptor, format.release0_address, signal);
-  set(descriptor, format.release0_payload_lower, 1);
+void write_when_finished(std::uint32_t *descriptor, const qmd::Format &format, std::uint64_t address, std::uint32_t value) {
+  set(descriptor, format.release0_address, address);
+  set(descriptor, format.release0_payload_lower, value);
   set(descriptor, format.release0_structure_size, qmd::RELEASE_STRUCTURE_SIZE_SEMAPHORE_ONE_WORD);
   set(descriptor, format.release0_enable, 1);
 }
 
-std::vector<std::uint8_t> compile_cubin(const std::string &source, const std::string &target, const std::string &name) {
+// Finishing `descriptor`'s launch writes 1 to the word at `signal`.
+void signal_host(std::uint32_t *descriptor, const qmd::Format &format, std::uint64_t signal) {
+  const std::uint32_t once_the_host_sees_its_writes = qmd::CWD_MEMBAR_TYPE_L1_SYSMEMBAR;
+  set(descriptor, format.cwd_membar_type, once_the_host_sees_its_writes);
+  write_when_finished(descriptor, format, signal, 1);
+}
+
+void rtc(nvrtcResult result, const char *call) {
+  if (result != NVRTC_SUCCESS) fail(std::string(call) + ": " + nvrtcGetErrorString(result));
+}
+
+std::vector<std::string> nvrtc_options(std::string_view target) {
+  return {"--gpu-architecture=" + std::string(target), "--fmad=false", "--ftz=false", "--prec-div=true", "--std=c++11"};
+}
+
+std::vector<std::uint8_t> compile_cubin(const std::string &source, std::string_view target) {
   struct Program {
     nvrtcProgram value = nullptr;
     ~Program() { if (value) nvrtcDestroyProgram(&value); }
   } program;
-  auto rtc = [](nvrtcResult result, const char *call) {
-    if (result != NVRTC_SUCCESS) fail(std::string(call) + ": " + nvrtcGetErrorString(result));
-  };
-  rtc(nvrtcCreateProgram(&program.value, source.c_str(), (name + ".cu").c_str(), 0, nullptr, nullptr), "nvrtcCreateProgram");
-  const std::string architecture = "--gpu-architecture=" + target;
-  const char *options[] = {architecture.c_str(), "--fmad=false", "--ftz=false", "--prec-div=true", "--std=c++11"};
-  const nvrtcResult compiled = nvrtcCompileProgram(program.value, static_cast<int>(std::size(options)), options);
+  rtc(nvrtcCreateProgram(&program.value, source.c_str(), "kernel.cu", 0, nullptr, nullptr), "nvrtcCreateProgram");
+  const std::vector<std::string> options = nvrtc_options(target);
+  std::vector<const char *> pointers;
+  for (const std::string &option : options) pointers.push_back(option.c_str());
+  cuda_detail::test::record_call(cuda_detail::test::DriverCall::Compile);
+  const nvrtcResult compiled = nvrtcCompileProgram(program.value, static_cast<int>(pointers.size()), pointers.data());
   if (compiled != NVRTC_SUCCESS) {
     size_t log_bytes = 0;
     std::string log;
@@ -120,12 +134,29 @@ std::vector<std::uint8_t> compile_cubin(const std::string &source, const std::st
   rtc(nvrtcGetCUBIN(program.value, reinterpret_cast<char *>(cubin.data())), "nvrtcGetCUBIN");
   return cubin;
 }
+
+std::vector<std::uint8_t> cached_cubin(const std::string &source, std::string_view target,
+                                       const std::filesystem::path &cache) {
+  if (cache.empty()) return compile_cubin(source, target);
+  const std::string key = cubin_cache_key(source, target);
+  if (const auto bytes = module_cache::load(cache, key)) return {bytes->begin(), bytes->end()};
+  std::vector<std::uint8_t> cubin = compile_cubin(source, target);
+  module_cache::store_bytes(cache, key, std::string_view(reinterpret_cast<const char *>(cubin.data()), cubin.size()));
+  return cubin;
+}
+}
+
+std::string nerve_detail::cubin_cache_key(std::string_view source, std::string_view target) {
+  int major = 0, minor = 0;
+  rtc(nvrtcVersion(&major, &minor), "nvrtcVersion");
+  return cuda_detail::ptx_cache_key(source, nvrtc_options(target), major, minor, cuda_detail::cache_fingerprint());
 }
 
 struct NerveKernel::Impl {
   GeneratedKernel kernel;
   std::shared_ptr<Device> state;
   std::string what;
+  std::vector<std::string> stages;
   std::vector<Memory> owned;
   std::vector<std::uint64_t> own;
   bool own_inputs_and_output = false;
@@ -221,6 +252,7 @@ struct NerveKernel::Impl {
                ", block " + std::to_string(launch.block_x));
       stack = std::max(stack, k.stack_bytes);
       active.push_back(&launch);
+      stages.push_back(launch.entry_name);
     }
     state->need_stack(stack + stack_reserved_bytes);
     allocate_scratch();
@@ -281,8 +313,12 @@ struct NerveKernel::Impl {
       constant_buffer(0, constants_address, k.constant0.size());
       for (const auto *list : {&cubin.constants, &k.constants})
         for (const CubinConstants &c : *list) constant_buffer(c.index, control.address + c.offset, c.bytes);
-      if (i + 1 < active.size()) start_next(q.data(), format, descriptor_address + stride);
-      else signal_host(q.data(), format, state->compute_signal());
+      if (i + 1 < active.size()) {
+        start_next(q.data(), format, descriptor_address + stride);
+        write_when_finished(q.data(), format, state->finished_stages_signal(), static_cast<std::uint32_t>(i + 1));
+      } else {
+        signal_host(q.data(), format, state->compute_signal());
+      }
       std::memcpy(blocks.data() + i * stride, q.data(), qmd_bytes);
     }
     if (!blocks.empty()) std::memcpy(control.host + blocks_at, blocks.data(), blocks.size());
@@ -309,7 +345,7 @@ struct NerveKernel::Impl {
     }
     if (launches.empty()) return;
     const std::uint32_t skipped = stale ? 0 : invalidate_words;
-    state->run_until_signaled(control.address + commands_at + skipped * 4, invalidate_words + start_words - skipped, what);
+    state->run_until_signaled(control.address + commands_at + skipped * 4, invalidate_words + start_words - skipped, what, stages);
     stale = false;
   }
 };
@@ -334,7 +370,8 @@ NerveKernel NerveKernel::compile(GeneratedKernel kernel, const NerveOptions &opt
   impl->what = "running " + impl->kernel.kernel_name;
   impl->replacements.resize(impl->kernel.bindings.size());
   impl->uploads.resize(impl->kernel.bindings.size());
-  const Cubin cubin = read_cubin(compile_cubin(impl->kernel.source, impl->state->generation->target, impl->kernel.kernel_name));
+  const Cubin cubin = read_cubin(cached_cubin(impl->kernel.source, impl->state->generation->target,
+                                              options.compile_cache_directory));
   {
     std::lock_guard lock(impl->state->mutex);
     impl->state->throw_if_poisoned();

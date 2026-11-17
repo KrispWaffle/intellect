@@ -373,6 +373,13 @@ void invalid() {
     o.device.reset();
     config_error([&] { Kernel::compile(cuda_kernel, o); }, std::string("inferred CUDA artifact with native.") + field);
   }
+  const std::pair<const char *, std::optional<Device>> not_nerve[] = {
+    {"the default device", {}}, {"CPU", Device::cpu()}, {"CUDA", Device::cuda(0)}, {"WebGPU", Device::webgpu(0)}};
+  for (const auto &[name, device] : not_nerve) {
+    auto o = guarded(device, {});
+    o.nerve.compile_cache_directory = config.root / "nerve cache";
+    expression(o, std::string("nerve.compile_cache_directory on ") + name);
+  }
 
   auto artifact = [&](const GeneratedKernel &g, const CompileOptions &o, const std::string &what) {
     config_error([&] { Kernel::compile(g, o); }, what);

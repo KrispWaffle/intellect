@@ -1,4 +1,5 @@
 #include "intellect.hpp"
+#include "backends/cuda/runtime_test.hpp"
 #include "backends/nerve/jit.hpp"
 #include "support/check.hpp"
 #include "support/numeric_cases.hpp"
@@ -11,6 +12,7 @@
 #include <cmath>
 #include <cstring>
 #include <filesystem>
+#include <fstream>
 #include <iostream>
 #include <string>
 #include <thread>
@@ -349,6 +351,58 @@ static void kernel_api() {
   rejects<std::runtime_error>([&] { NerveContext::create(63); }, "a context on a GPU that does not exist");
 }
 
+static void compile_cache(const std::filesystem::path &root) {
+  namespace fs = std::filesystem;
+  using cuda_detail::test::DriverCall;
+  const auto directory = root / "cubin";
+  fs::remove_all(directory);
+  fs::create_directories(root);
+  auto x = tensor({4}, {1, 2, 3, 4});
+  const auto square = generate(x * x + tensor(1.0f), {genType::CUDA});
+  const auto cube = generate(x * x * x, {genType::CUDA});
+  const std::vector<float> squares{2, 5, 10, 17}, cubes{1, 8, 27, 64};
+  NerveOptions cached;
+  cached.context = shared_context();
+  cached.compile_cache_directory = directory;
+  cuda_detail::test::ScopedDriverProbe probe;
+  auto compiles = [&] { return probe.counters().calls[static_cast<size_t>(DriverCall::Compile)]; };
+  auto run = [&](const GeneratedKernel &kernel, const NerveOptions &options, const std::string &what) {
+    return run_poisoned(NerveKernel::compile(kernel, options), what);
+  };
+
+  equal_bits(run(square, cached, "an empty cubin cache"), squares, "an empty cubin cache");
+  check(compiles() == 1, "an empty cubin cache compiles");
+  equal_bits(run(square, cached, "a cached cubin"), squares, "a cached cubin");
+  check(compiles() == 1, "a cached cubin skips NVRTC");
+  equal_bits(run(cube, cached, "another source"), cubes, "another source");
+  check(compiles() == 2, "another source compiles");
+
+  for (const auto &entry : fs::directory_iterator(directory)) {
+    std::fstream damaged(entry.path(), std::ios::binary | std::ios::in | std::ios::out);
+    damaged.seekg(-2, std::ios::end);
+    const char byte = static_cast<char>(damaged.get() ^ 1);
+    damaged.seekp(-2, std::ios::end);
+    damaged.put(byte);
+  }
+  equal_bits(run(square, cached, "a damaged cubin"), squares, "a damaged cubin");
+  check(compiles() == 3, "a damaged cubin compiles again");
+  equal_bits(run(square, cached, "a replaced cubin"), squares, "a replaced cubin");
+  check(compiles() == 3, "the compile replaces the damaged cubin");
+
+  NerveOptions blocked = cached;
+  blocked.compile_cache_directory = root / "cubin-is-a-file";
+  std::ofstream(blocked.compile_cache_directory) << "not a directory";
+  equal_bits(run(square, blocked, "an unusable cache directory"), squares, "an unusable cache directory");
+  check(compiles() == 4, "an unusable cache directory still compiles");
+
+  CompileOptions through{Device::nerve()};
+  through.nerve.context = shared_context();
+  through.nerve.compile_cache_directory = directory;
+  equal_bits(run_poisoned(Kernel::compile(square, through), "Kernel::compile"), squares, "Kernel::compile");
+  check(compiles() == 4, "Kernel::compile reads cubins through options.nerve.compile_cache_directory");
+  fs::remove_all(directory);
+}
+
 static void traced_function() {
   auto gain = tensor({4}, {1, 2, 3, 4});
   auto body = [&](const TensorList &in) -> TensorList {
@@ -465,25 +519,45 @@ static void search_and_training() {
   check(std::vector<float>(after.begin(), after.end()) == std::vector<float>({0.5f, 1.0f, 1.5f}), "an SGD step on Nerve updates the parameter");
 }
 
+static GeneratedKernel two_stages(std::string source) {
+  GeneratedKernel kernel;
+  kernel.backend = genType::CUDA;
+  kernel.kernel_name = "fault";
+  kernel.source = std::move(source);
+  kernel.bindings.push_back({0, BufferRole::Input, Dtype::FLOAT, {1}, 1, 4, tensor({1}, {1.0f})});
+  kernel.bindings.push_back({1, BufferRole::Scratch, Dtype::FLOAT, {1}, 1, 4, nullptr});
+  kernel.bindings.push_back({2, BufferRole::Output, Dtype::FLOAT, {1}, 1, 4, nullptr});
+  for (size_t stage = 0; stage < 2; ++stage) {
+    KernelLaunch launch;
+    launch.entry_name = "kernel_stage_" + std::to_string(stage);
+    launch.grid_x = 1;
+    launch.block_x = 32;
+    launch.output_numel = 1;
+    launch.destination_buffer = stage + 1;
+    launch.read_buffers = {stage};
+    kernel.launches.push_back(launch);
+  }
+  return kernel;
+}
+
 static void fault() {
-  GeneratedKernel bad;
-  bad.backend = genType::CUDA;
-  bad.kernel_name = "fault";
-  bad.source = R"(extern "C" __global__ void kernel_stage_0(const float *in, float *out) {
+  const GeneratedKernel writes_late = two_stages(R"(extern "C" __global__ void kernel_stage_0(const float *in, float *mid, float *out) {
+  mid[0] = in[0];
+}
+extern "C" __global__ void kernel_stage_1(const float *in, float *mid, float *out) {
   volatile float *nowhere = (volatile float *)0x7f0000000000ull;
-  nowhere[threadIdx.x] = in[0];
+  nowhere[threadIdx.x] = mid[0];
   out[0] = 1.0f;
-})";
-  bad.bindings.push_back({0, BufferRole::Input, Dtype::FLOAT, {1}, 1, 4, tensor({1}, {1.0f})});
-  bad.bindings.push_back({1, BufferRole::Output, Dtype::FLOAT, {1}, 1, 4, nullptr});
-  KernelLaunch launch;
-  launch.entry_name = "kernel_stage_0";
-  launch.grid_x = 1;
-  launch.block_x = 32;
-  launch.output_numel = 1;
-  launch.destination_buffer = 1;
-  launch.read_buffers = {0};
-  bad.launches.push_back(launch);
+})");
+  const GeneratedKernel reads_early = two_stages(R"(extern "C" __global__ void kernel_stage_0(const float *in, float *mid, float *out) {
+  volatile const float *nowhere = (volatile const float *)0x7f0000001000ull;
+  float value = in[0];
+  if (value > 0.0f) value += nowhere[threadIdx.x];
+  mid[0] = value;
+}
+extern "C" __global__ void kernel_stage_1(const float *in, float *mid, float *out) {
+  out[0] = mid[0];
+})");
 
   auto context = NerveContext::create();
   NerveOptions options;
@@ -491,10 +565,10 @@ static void fault() {
   auto x = tensor({3}, {1, 2, 3});
   auto good = NerveKernel::compile(generate(x + tensor(1.0f), {genType::CUDA}), options);
   check(good.run() == std::vector<float>({2, 3, 4}), "the context works before the fault");
-  auto kernel = NerveKernel::compile(bad, options);
-  const std::string reported = rejects_exactly<std::runtime_error>([&] { kernel.run(); }, "a kernel writing an unmapped address", "nerve: ");
-  check(reported.find("error 31") != std::string::npos && reported.find("fault") != std::string::npos,
-        "the error names the fault and the kernel: " + reported);
+  auto kernel = NerveKernel::compile(writes_late, options);
+  const std::string wrote = rejects_exactly<std::runtime_error>([&] { kernel.run(); }, "a kernel writing an unmapped address", "nerve: ");
+  check(wrote.find("error 31") != std::string::npos && wrote.find("fault") != std::string::npos,
+        "the error names the fault and the kernel: " + wrote);
   const std::string after = rejects_exactly<std::runtime_error>([&] { good.run(); }, "a run on the faulted context", "nerve: ");
   check(after.find("unusable") != std::string::npos, "later work is refused: " + after);
   rejects_exactly<std::runtime_error>([&] { context.allocate({4}); }, "an allocation on the faulted context", "nerve: ");
@@ -504,10 +578,39 @@ static void fault() {
   options.context = NerveContext::create();
   check(NerveKernel::compile(generate(x + tensor(1.0f), {genType::CUDA}), options).run() == std::vector<float>({2, 3, 4}),
         "a new context works after the fault");
+  auto reader = NerveKernel::compile(reads_early, options);
+  const float safe[] = {0.0f}, faulting[] = {1.0f};
+  reader.bind_input(0, safe);
+  check(reader.run() == std::vector<float>({0.0f}), "both stages finish before the read faults");
+  reader.bind_input(0, faulting);
+  const std::string read = rejects_exactly<std::runtime_error>([&] { reader.run(); }, "a rerun reading an unmapped address", "nerve: ");
+  std::cout << "nerve fault on a write: " << wrote << "\nnerve fault on a read: " << read << '\n';
+
+  check(wrote.find("stage kernel_stage_1 faulted writing 0x7f0000000000") != std::string::npos,
+        "the error names the stage, access and address of a write: " + wrote);
+  check(wrote.find("kernel_stage_0") == std::string::npos, "the error does not name the stage that finished: " + wrote);
+  check(after.find("stage kernel_stage_1 faulted writing 0x7f0000000000") != std::string::npos,
+        "later work repeats what faulted: " + after);
+  check(read.find("stage kernel_stage_0 faulted reading 0x7f0000001000") != std::string::npos,
+        "the error names the stage, access and address of a read: " + read);
+  check(read.find("kernel_stage_1") == std::string::npos, "the error does not name a stage the faulting run never reached: " + read);
 }
 
 int main(int argc, char **argv) {
-  const bool require = argc > 1 && std::strcmp(argv[1], "--require") == 0;
+  bool require = false;
+  std::filesystem::path work;
+  for (int i = 1; i < argc; ++i) {
+    if (std::strcmp(argv[i], "--require") == 0) require = true;
+    else if (std::strcmp(argv[i], "--work-root") == 0 && i + 1 < argc) work = argv[++i];
+    else {
+      std::cerr << "unknown argument: " << argv[i] << '\n';
+      return 1;
+    }
+  }
+  if (work.empty()) {
+    std::cerr << "missing --work-root\n";
+    return 1;
+  }
   const auto available = nerve_availability();
   if (!available.available) {
     std::cerr << available.reason << '\n';
@@ -515,6 +618,7 @@ int main(int argc, char **argv) {
   }
   try {
     kernel_api();
+    compile_cache(work);
     transfers();
     input_updates();
     resident();
