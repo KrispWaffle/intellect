@@ -27,6 +27,10 @@ The rest of this document helps you navigate the codebase and make changes
 effectively. Treat these instructions as good defaults, not rigid rules. The
 developer's explicit instructions and preferences take precedence over them.
 
+## Pull requests
+- Conventional commit titles, plain language: fix(web): new threads no longer spike CPU.
+- Body: the problem in a sentence or two, then how you fixed it. End with the model and harness that did the work.
+
 ## Start here
 
 - Read [README.md](README.md) for the public API and supported behavior.
