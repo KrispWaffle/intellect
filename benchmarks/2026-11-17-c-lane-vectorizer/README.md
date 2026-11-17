@@ -31,8 +31,10 @@ in order over k, where every lane reads the same `x`.
 Generated C marks a stage whose reduction loop loads one address once per
 accumulator, so every lane reads it, with
 `__attribute__((optimize("no-tree-loop-vectorize")))` for GCC before 15.
-GCC 13, 14 and 15 compile a stage with that attribute exactly as with
-`-fno-tree-loop-vectorize`, and it keeps `-ffp-contract=off`. A split sum
+On the 32x32x32 kernel, GCC 13.3, 14.4 and 15.3 compiled the stage with that
+attribute to the same assembly as with `-fno-tree-loop-vectorize`. With
+`-march=haswell -ffp-contract=off`, GCC 13.3 and 15.3 kept every multiply and
+add of that stage separate. A split sum
 loads no address twice and keeps the loop vectorizer, which serves it well.
 So do 4 lanes over 2 rows of 2 columns, and lanes over two rows, where no
 value reaches every lane.
@@ -68,8 +70,8 @@ attribute for every kernel (`asm-diff.txt`, "one-source"), so their code does
 not change.
 
 After the fix, full-row lanes are the faster on GCC 13 as on the Ryzen with
-GCC 15.2: on the lane sweep's square shapes, half the lanes take 1.04 to 2.33
-times as long as lanes equal to N (`sweep-square-after.csv`, one pass of
+GCC 15.2: on the lane sweep's square shapes with N = 8, 16 and 32, half the
+lanes take 1.04 to 2.33 times as long as lanes equal to N (`sweep-square-after.csv`, one pass of
 `../2026-11-14-cpu-matmul-lanes/lanes_sweep.cpp --set square`).
 
 | File | Holds |

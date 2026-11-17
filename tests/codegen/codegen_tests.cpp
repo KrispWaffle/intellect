@@ -718,6 +718,7 @@ static void test_lane_loop_vectorizer() {
   };
   const auto a = filled({32, 32}), b = filled({32, 32}), x = filled({4, 1024});
   check(contains(generate(matmul(a, b), options).source,
+                 "#if defined(__GNUC__) && !defined(__clang__) && __GNUC__ < 15\n"
                  "__attribute__((optimize(\"no-tree-loop-vectorize\")))\n#endif\n"
                  "void kernel_stage_0("),
         "lane loop vectorizer: a matmul's lanes turn it off");

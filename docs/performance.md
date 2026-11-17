@@ -1194,8 +1194,8 @@ that vectorizer off for GCC before 15 in a stage whose reduction loop has a
 load that every lane reads, and their basic-block vectorizer keeps a vector
 accumulator per four lanes. With it, GCC 13.3 ran the 74 matmuls of that
 sweep whose lanes equal N in 0.12 to 0.36 of their former time, and on its
-square shapes half the lanes now take 1.04 to 2.33 times as long as the whole
-row. GCC 15 and clang
+square shapes with N = 8, 16 and 32 half the lanes now take 1.04 to 2.33 times
+as long as the whole row. GCC 15 and clang
 compile the same code as before. The measurements are in
 [benchmarks/2026-11-17-c-lane-vectorizer](https://github.com/KrispWaffle/intellect/tree/main/benchmarks/2026-11-17-c-lane-vectorizer).
 
