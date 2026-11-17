@@ -230,12 +230,21 @@ even for NaN `x`, `pow(1, y)` is 1 even for NaN `y`, and `pow(-1, +-inf)` is 1.
 A negative finite base with a finite non-integer exponent gives NaN. An odd
 integer exponent keeps the sign of a negative base or `-0`, through overflow
 and underflow: `pow(-0, -1)` is `-inf` and `pow(-2, -201)` is `-0`. Results
-beyond the float32 range overflow to infinity. On the C backend, clang
-compiles `pow` with a constant exponent of 0.5 as a square root, because the
-JIT passes `-fno-math-errno`. That case is then correctly rounded and can
-differ from the math library's `powf` by 1 ulp, and a finite negative base
-gives a NaN with the sign bit clear where glibc's `powf` sets it. This was
-measured with clang 18.1 and glibc 2.39; GCC 13.3 keeps the `powf` call.
+beyond the float32 range overflow to infinity.
+
+With a constant exponent, the compiler that builds a C or LLVM IR kernel
+decides whether `pow` stays a math library call. GCC and clang compile an
+exponent of 2 as `x * x` and -1 as `1 / x` in C, and clang does the same in
+LLVM IR. Clang compiles 0.5 as a square root in LLVM IR, and in C because the
+JIT passes `-fno-math-errno`; GCC keeps the `powf` call for 0.5. Exponents 0
+and 1 become `1` and `x`, which is exactly what `powf` returns; exponents such
+as 3 and -0.5 keep the call. Each other replacement is correctly rounded, so
+it can differ from the math library's `powf` by 1 ulp, and a NaN result can
+carry the other sign bit: a finite negative base gives a square root NaN with
+the sign bit clear where glibc's `powf` sets it. This was measured over every float32 input with GCC
+15.2, clang 21.1 and glibc 2.43, and on sampled inputs with GCC 13.3, clang
+18.1 and glibc 2.39. Another compiler may replace other exponents, so
+`codegen.fuzz` compares constant-exponent `pow` within 1 ulp.
 
 `sin` and `cos` stay accurate for arguments as large as `FLT_MAX` and near
 multiples of pi, and give NaN at infinities. `sin` keeps the sign of `-0` and
@@ -577,8 +586,8 @@ do not enforce stricter floating-point settings. The JIT compiles them with
 `-fno-fast-math -ffp-contract=off -fno-math-errno`. Compile `intellect emit` C
 the same way to get the same bits, because GCC contracts multiply-adds into FMA
 by default. Generated code never reads `errno`, and `-fno-math-errno` lets clang
-vectorize `sqrtf`; it also changes `pow` with an exponent of 0.5, as
-[described above](#math-and-comparisons).
+vectorize `sqrtf`; it also lets clang compile C's `pow` with an exponent of 0.5
+as a square root, as [described above](#math-and-comparisons).
 The optimizer folds `+`, `-`, `*` and `/` of two constants on the host and
 makes no other rewrites.
 
