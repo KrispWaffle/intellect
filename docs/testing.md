@@ -528,7 +528,8 @@ that the helpers reject bad registrations and set the documented properties.
 - `execution.program_forest`: optimizing a forest of roots, with shared and
   duplicate roots, deep chains without recursion, and the caller's graph left
   unchanged. `execution.program_plan`: program plans from a forest, their
-  stages, copies and validation, on C and in CUDA source.
+  stages, which keep the compute and schedule the forest's partition chose,
+  copies and validation, on C and in CUDA and WGSL source.
   `execution.program_storage`: the storage plan that gives each value a slot
   for its lifetime, and readback that rejects an overwritten value.
   `execution.program_cuda` runs programs on a GPU, including batched uploads,

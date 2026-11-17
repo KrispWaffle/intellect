@@ -2,6 +2,7 @@
 #include "compiler/program_plan.hpp"
 #include "compiler/schedule_internal.hpp"
 #include "frontend/autograd.hpp"
+#include "frontend/nn.hpp"
 #include "runtime/jit.hpp"
 #include "support/check.hpp"
 #include "support/poison.hpp"
@@ -14,6 +15,7 @@
 #include <limits>
 #include <stdexcept>
 #include <string>
+#include <tuple>
 #include <unordered_set>
 
 namespace {
@@ -311,6 +313,76 @@ void kernel_stages_kept() {
   same(run.run().at(0), kernel.run(), "kernel program computes its kernel");
 }
 
+void forest_stages_kept() {
+  auto x = zeros({3, 65}), w = zeros({65, 4}), b = zeros({4});
+  auto rows = zeros({64, 512});
+  auto split = [](const std::shared_ptr<Tensor> &t) {
+    return permute(reshape(t, {1, 128, 2, 16}), {0, 2, 1, 3});
+  };
+  auto q = zeros({1, 128, 32}), k = zeros({1, 128, 32}), v = zeros({1, 128, 32});
+  auto attention = matmul(nn::softmax(matmul(split(q), permute(split(k), {0, 1, 3, 2})) *
+                                      tensor(0.25f)),
+                          split(v));
+  const std::vector<std::tuple<genType, TensorList, std::string>> forests{
+      {genType::C, {matmul(x, w) + b, sum(exp(x) * tensor(2.0f), {1})},
+       "fused matmul epilogue"},
+      {genType::CUDA, {nn::softmax(rows, 1), nn::layer_norm(rows, {512})},
+       "row group with tree sums"},
+      {genType::WGSL, {attention, q * tensor(2.0f)}, "attention with an online softmax"}};
+  for (const auto &[backend, outputs, kind] : forests) {
+    GenerateOptions options{backend};
+    options.schedule = ScheduleMode::Default;
+    options.optimize = false;
+    ComputationGraph graph;
+    std::vector<IOpPtr> roots;
+    for (const auto &output : outputs)
+      roots.push_back(graph.lower(output));
+    const auto recorded = schedule_detail::partition_forest(
+        roots, schedule_detail::validate_forest(roots), backend, options.schedule);
+    const auto program = plan_program(outputs, options);
+    check(program.stages.size() == recorded.size(),
+          kind + ": one program stage per recorded stage");
+    bool found = false;
+    for (size_t s = 0; s < recorded.size(); ++s) {
+      const auto &own = recorded[s];
+      const auto &local = program.stages[s].kernel.plan.stages.at(0);
+      check(local.value->op == own.value->op && local.value->shape == own.value->shape &&
+                !local.compute == !own.compute &&
+                (!own.compute || (local.compute->op == own.compute->op &&
+                                  local.compute->shape == own.compute->shape)),
+            kind + ": program stage " + std::to_string(s) + " keeps its recorded compute");
+      check(local.schedule == own.schedule && local.reason == own.reason,
+            kind + ": program stage " + std::to_string(s) + " keeps its recorded schedule");
+      found = found || own.reason.find(kind) != std::string::npos;
+    }
+    check(found, kind + ": the forest records such a stage");
+  }
+}
+
+void constant_root_lanes() {
+  GenerateOptions options;
+  options.schedule = ScheduleMode::Default;
+  auto x = zeros({8, 8});
+  auto c = expand(tensor(2.0f), {8, 1});
+  const auto program = plan_program({c, sum(x * c, {0})}, options);
+  const auto alone = generate(sum(x * zeros({8, 1}), {0}), options).plan.stages.at(0);
+  const auto &reader = program.stages.at(1).kernel.plan.stages.at(0);
+  check(alone.reason == "CPU output lanes; fused reduction prologue" &&
+            reader.schedule == alone.schedule && reader.reason == alone.reason,
+        "a stage reading a stored constant root takes the lanes of one reading an input");
+  const auto kernel = generate(matmul(c, zeros({1, 8})) + sum(x * c, {0}), options).plan;
+  check(kernel.stages.at(1).schedule == alone.schedule,
+        "a stage reading a constant a matmul stored takes the lanes of one reading an input");
+
+  auto spread = mean(expand(tensor(2.0f), {16, 64}), {0});
+  const auto spread_alone = generate(spread, options).plan.stages.at(0);
+  const auto beside = plan_program({tensor(2.0f), spread}, options);
+  const auto &spread_stage = beside.stages.at(1).kernel.plan.stages.at(0);
+  check(spread_stage.schedule == spread_alone.schedule &&
+            spread_stage.reason == spread_alone.reason,
+        "a scalar constant root stays inline in the stages that read it");
+}
+
 void copy_results() {
   auto x = tensor({2}, {3, -4});
   auto plan = plan_program({x, x * tensor(3.0f)});
@@ -457,6 +529,8 @@ int main(int argc, char **argv) {
     numerical_edges();
     constant_roots_beside_gathers();
     kernel_stages_kept();
+    forest_stages_kept();
+    constant_root_lanes();
     copy_results();
     forest_validation();
     metadata_only_materializations();
