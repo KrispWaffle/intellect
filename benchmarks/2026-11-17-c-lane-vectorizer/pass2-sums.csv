@@ -1,0 +1,17 @@
+case,plan,attributed_stages,stages,compiler,without_ms,with_ms,with_over_without,other_cpus
+prodsum_b1_8x8x8,"REDUCE:unroll(0,8)",1,1,gcc-13.3.0,0.000172,0.000070,0.410,0.60
+prodsum_b1_8x8x8,"REDUCE:unroll(0,8)",1,1,gcc-14.4.0,0.000168,0.000073,0.436,0.77
+prodsum_b1_16x16x16,"REDUCE:unroll(0,8)",1,1,gcc-13.3.0,0.000301,0.000294,0.978,0.46
+prodsum_b1_16x16x16,"REDUCE:unroll(0,8)",1,1,gcc-14.4.0,0.000289,0.000288,0.995,1.20
+prodsum_b1_32x32x32,"REDUCE:unroll(0,8)",1,1,gcc-13.3.0,0.001972,0.001933,0.980,1.34
+prodsum_b1_32x32x32,"REDUCE:unroll(0,8)",1,1,gcc-14.4.0,0.001921,0.001927,1.003,0.96
+prodsum_b2_64x64x64,"REDUCE:unroll(0,8)",1,1,gcc-13.3.0,0.031601,0.031658,1.002,1.07
+prodsum_b2_64x64x64,"REDUCE:unroll(0,8)",1,1,gcc-14.4.0,0.035008,0.034256,0.979,0.95
+prodsum_b1_64x4x64,"REDUCE:unroll(0,8)",1,1,gcc-13.3.0,0.001133,0.001138,1.005,1.60
+prodsum_b1_64x4x64,"REDUCE:unroll(0,8)",1,1,gcc-14.4.0,0.001081,0.001168,1.080,1.55
+prodsum_b4_32x128x32,"REDUCE:unroll(0,8)",1,1,gcc-13.3.0,0.031376,0.031407,1.001,0.98
+prodsum_b4_32x128x32,"REDUCE:unroll(0,8)",1,1,gcc-14.4.0,0.031381,0.030561,0.974,0.95
+prodsum_b1_128x64x8,"REDUCE:unroll(0,8)",1,1,gcc-13.3.0,0.017794,0.004212,0.237,1.18
+prodsum_b1_128x64x8,"REDUCE:unroll(0,8)",1,1,gcc-14.4.0,0.017873,0.004312,0.241,0.98
+prodsum_b1_8x256x8,"REDUCE:unroll(0,8)",1,1,gcc-13.3.0,0.004466,0.000974,0.218,1.38
+prodsum_b1_8x256x8,"REDUCE:unroll(0,8)",1,1,gcc-14.4.0,0.004481,0.000970,0.217,1.00
