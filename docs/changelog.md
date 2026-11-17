@@ -142,6 +142,10 @@ collapsed. -->
       ([#229](https://github.com/KrispWaffle/intellect/pull/229))
     - The CLI waits for a child process on a thread instead of polling every 5 ms, and
       the tracer stops recording past its 2,000-kernel limit. ([#227](https://github.com/KrispWaffle/intellect/pull/227), [#225](https://github.com/KrispWaffle/intellect/pull/225))
+    - A 2D CUDA matmul whose left operand is a transposed view copies that operand and
+      tiles the copy where the size threshold tiles it, with M up to 64, N up to 1,024
+      and K up to 16,384: 0.44 to 0.93 of the time on an RTX 3060 Ti. The 32x32 tile
+      needs 17 or more of its blocks. ([#246](https://github.com/KrispWaffle/intellect/pull/246))
 
     ### Fixed
 

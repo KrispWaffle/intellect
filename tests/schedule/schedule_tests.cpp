@@ -133,6 +133,7 @@ static void structure() {
             "split(0,300)+pad(1,64)+pad(0,64)+local(0,16)+unroll(0,4)+local(3,16)+unroll(3,4)+share(6,16)"},
            {256, 200, 320, false, 0, "scalar"},
            {256, 256, 256, false, 32, tile32}, {256, 255, 256, false, 0, "scalar"},
+           {64, 4096, 256, false, 16, tile16},
            {4096, 64, 4096, false, 64,
             "split(0,4096)+local(0,16)+unroll(0,4)+local(3,16)+unroll(3,4)+share(6,16)"},
            {1000, 64, 1000, false, 64,
@@ -3746,6 +3747,40 @@ static void matmul_views() {
         "CUDA tile reads a transposed left operand in place");
   check(copies(plan_stages(root, genType::CUDA, ScheduleMode::Baseline)) == 1,
         "scalar CUDA matmul keeps the copy");
+  auto deep = input({4096, 64}), deep_rows = input({64, 4096});
+  auto copied = plan_stages(graph.lower(matmul(transpose(deep), deep)), genType::CUDA, ScheduleMode::Default);
+  check(copied.stages.size() == 2 && copies(copied) == 1 && cuda_tile_of(copied.stages[1]) == 16,
+        "CUDA 64x4096x64 copies its transposed left operand and tiles the copy");
+  auto wide_m = plan_stages(graph.lower(matmul(transpose(input({4096, 65})), deep)), genType::CUDA,
+                            ScheduleMode::Default);
+  check(wide_m.stages.size() == 1 && tiles(wide_m) == 1,
+        "CUDA left view with M of 65, outside the timed extents, is tiled in place");
+  auto both = plan_stages(graph.lower(matmul(transpose(deep), transpose(deep_rows))), genType::CUDA,
+                          ScheduleMode::Default);
+  check(both.stages.size() == 1 && tiles(both) == 1, "CUDA matmul of two transposed views tiles both in place");
+  auto shared_right = transpose(deep_rows);
+  for (const auto &[what, product, other] :
+       {std::tuple{"a transposed expression", matmul(transpose(deep), transpose(deep_rows * deep_rows)), TensorPtr{}},
+        std::tuple{"a shared transpose", matmul(transpose(deep), shared_right), matmul(input({64, 4096}), shared_right)}}) {
+    auto plan = plan_stages(graph.lower(other ? product + other : product), genType::CUDA, ScheduleMode::Default);
+    const auto left_copies = std::count_if(plan.stages.begin(), plan.stages.end(), [](const auto &s) {
+      return s.value->op == Op::PERMUTE && s.value->shape == std::vector<int>{64, 4096};
+    });
+    const auto left_tiles = std::count_if(plan.stages.begin(), plan.stages.end(), [](const auto &s) {
+      return s.compute && s.compute->op == Op::MATMUL && s.compute->src[0]->op == Op::PERMUTE && cuda_tile_of(s) == 16;
+    });
+    check(left_copies == 1 && left_tiles == 1,
+          std::string("CUDA left view beside ") + what + " on the right, which is copied, is copied and tiled");
+    GenerateOptions options{genType::CUDA};
+    auto forest = program_detail::plan_program(other ? std::vector<TensorPtr>{product, other}
+                                                     : std::vector<TensorPtr>{product},
+                                               options);
+    program_detail::validate_program(forest);
+  }
+  auto right = plan_stages(graph.lower(matmul(deep_rows, transpose(deep_rows))), genType::CUDA,
+                           ScheduleMode::Default);
+  check(right.stages.size() == 1 && tiles(right) == 1,
+        "CUDA 64x4096x64 tiles its transposed right operand in place");
   auto scalar = tiled;
   scalar.stages[0].schedule = {};
   validate_plan(scalar, genType::CUDA);

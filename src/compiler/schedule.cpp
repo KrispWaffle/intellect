@@ -926,7 +926,8 @@ public:
 };
 
 Views automatic_views(const GraphInfo &graph, genType backend, ScheduleMode mode) {
-  auto views = select_views(graph);
+  const auto candidates = select_views(graph);
+  auto views = candidates;
   std::erase_if(views, [&](const auto &view) {
     const auto &[operand, matmul] = view;
     const auto &node = matmul->src[0].get() == operand ? matmul->src[0] : matmul->src[1];
@@ -934,9 +935,13 @@ Views automatic_views(const GraphInfo &graph, genType backend, ScheduleMode mode
       return false;
     StagePlan stage{};
     stage.value = stage.compute = matmul;
+    std::unordered_set<const IOp *> stored;
+    for (const auto &source : matmul->src)
+      if (!is_leaf(*source) && !candidates.count(source.get()))
+        stored.insert(source.get());
     std::string reason;
     return mode == ScheduleMode::Baseline ||
-           !block_local(default_recipe(stage, backend, {}, reason));
+           !block_local(default_recipe(stage, backend, stored, reason));
   });
   return views;
 }

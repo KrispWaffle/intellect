@@ -527,7 +527,10 @@ it first, because their strided reads measured slower than the copy. CUDA
 `Default` tiles an ordinary 2D matmul with at least 32 output rows
 and columns, and any matmul from the
 [size threshold](performance.md#the-tile-size-threshold), to read such an
-operand in place. A
+operand in place, except that it copies the transposed left operand of a 2D
+matmul whose right operand is not a view too, where the size threshold tiles
+the copy and M, N and K lie within the extents a sweep timed
+([strict tiled matmul](performance.md#strict-tiled-matmul)). A
 `reshape` of a transposed operand, even one that only adds a size-1 axis, is
 copied, and so is a chain over any other expression, because a matmul reads
 each operand element many times. Reduction operands outside a
