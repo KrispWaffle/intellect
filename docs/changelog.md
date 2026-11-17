@@ -123,6 +123,9 @@ collapsed. -->
       is one stage. ([#151](https://github.com/KrispWaffle/intellect/pull/151))
     - A WebGPU training step uploads only the arrays that changed. ([#179](https://github.com/KrispWaffle/intellect/pull/179))
     - `cumsum` takes about n log2 n additions per row instead of n^2. ([#213](https://github.com/KrispWaffle/intellect/pull/213))
+    - With GCC 13 and 14, C matmuls whose lanes span a whole row run 3 to 8 times
+      as fast: generated C turns GCC's loop vectorizer off, before GCC 15, in a stage
+      whose lanes all read one value. ([#242](https://github.com/KrispWaffle/intellect/pull/242))
     - FMA contraction and CUDA tensor cores were measured and stay off; the records are
       in `benchmarks/`. ([#181](https://github.com/KrispWaffle/intellect/pull/181), [#214](https://github.com/KrispWaffle/intellect/pull/214))
     - Planning a WGSL stage that reads many buffers is quadratic instead of cubic: a
