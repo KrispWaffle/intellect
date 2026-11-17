@@ -1371,7 +1371,9 @@ keeps their accumulators in vector registers.
 A stage takes lanes when it is a sum or mean of 4 or more terms over axes other
 than the trailing ones, with a nonempty output. Its candidates are the output
 axes that 8 or 4 divides along which part of its operand, down to the
-materialized values, is broadcast; constants count for nothing. Lanes along a
+materialized values, is broadcast. Constants count for nothing, except a
+stored broadcast constant, such as a program's result or a matmul's operand,
+which later stages read from memory like any other stored value. Lanes along a
 candidate share that part, and evaluate the rest of the operand, the lane
 part, once per lane. A fused `pad` in the lane part rules the candidate out,
 because each lane then tests its own coordinates and loads conditionally; a

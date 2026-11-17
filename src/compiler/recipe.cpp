@@ -82,7 +82,7 @@ LaneFit lane_fit(const IOpPtr &operand, size_t dim, const Stored &stored) {
     if (!below_view) {
       const size_t lead = rank - node->shape.size();
       if (dim < lead || node->shape[dim - lead] == 1) {
-        shares |= node->op != Op::CONST && !broadcast_constant(*node);
+        shares |= node->op != Op::CONST && (stored.count(node) || !broadcast_constant(*node));
         continue;
       }
     }

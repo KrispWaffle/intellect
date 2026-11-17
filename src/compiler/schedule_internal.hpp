@@ -19,10 +19,10 @@ std::optional<RowGroup> row_group(const IOpPtr &value,
 KernelPlan one_stage_plan(StagePlan stage, genType backend, SumOrder order);
 
 std::vector<IOpPtr> validate_forest(std::span<const IOpPtr> roots);
-std::vector<IOpPtr> partition_forest(std::span<const IOpPtr> roots,
-                                    const std::vector<IOpPtr> &order,
-                                    genType backend, ScheduleMode mode,
-                                    const PartitionObserver &observer = {});
+std::vector<StagePlan> partition_forest(std::span<const IOpPtr> roots,
+                                       const std::vector<IOpPtr> &order,
+                                       genType backend, ScheduleMode mode,
+                                       const PartitionObserver &observer = {});
 }
 
 #endif
