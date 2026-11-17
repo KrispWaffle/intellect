@@ -519,7 +519,6 @@ std::vector<float> floats(const std::shared_ptr<Tensor> &t) { return {t->values(
 void functions() {
   for (const StorageType type : narrow_types)
     for (const bool resident : {false, true}) {
-      if (resident && config.target == Target::Nerve) continue;
       const std::string what = std::string(resident ? "resident" : "borrowed") + " jit() of " + name(type);
       const auto w = random_narrow({63, 129}, type, 21), x = random_floats({129}, 22);
       std::vector<std::vector<float>> results[2];

@@ -523,8 +523,8 @@ that the helpers reject bad registrations and set the documented properties.
   buffers; tuning of a bf16 matmul, which must measure both candidates and
   keep the bits; and a schedule search of a bf16 mat-vec, whose `Baseline`
   result keeps the bits. `nerve.storage` runs it on Nerve, without the
-  tuning, search and resident functions Nerve does not run, and requires each
-  kernel to give the CUDA run's bits.
+  tuning and search Nerve does not run, and requires each kernel to give the
+  CUDA run's bits.
 - `execution.program_forest`: optimizing a forest of roots, with shared and
   duplicate roots, deep chains without recursion, and the caller's graph left
   unchanged. `execution.program_plan`: program plans from a forest, their

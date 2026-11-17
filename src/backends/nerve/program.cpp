@@ -50,6 +50,8 @@ struct ProgramExecutor::Impl {
   }
   size_t download_slot(ValueId id, std::span<float> output) const {
     const size_t s = slot(id), size = bytes[id];
+    if (const auto &input = plan.values[id].input; input && input->storage_type() != StorageType::F32)
+      reject("downloads are float32, so an f16 or bf16 input needs a copy stage");
     if (output.size() != size / sizeof(float) || (size && !output.data()))
       reject("download size or storage is invalid");
     if (!ready[s]) throw std::logic_error("nerve program: value is uninitialized");
@@ -81,11 +83,7 @@ ProgramExecutor::ProgramExecutor(program_detail::ProgramPlan program, NerveOptio
     swapped[before] = swapped[after] = true;
     p.state_inputs.push_back(before);
   }
-  for (const auto &value : plan.values) {
-    const auto count = static_cast<size_t>(checked_numel(value.shape));
-    if (count > std::numeric_limits<size_t>::max() / sizeof(float)) reject("value size overflows");
-    p.bytes.push_back(count * sizeof(float));
-  }
+  for (const auto &value : plan.values) p.bytes.push_back(program_detail::value_bytes(value));
   const auto storage = program_detail::plan_program_storage(plan, swaps);
   p.mapping[0] = p.mapping[1] = storage.value_slots;
   for (auto [before, after] : swaps) std::swap(p.mapping[1][before], p.mapping[1][after]);
@@ -134,7 +132,7 @@ void ProgramExecutor::upload_inputs(std::span<const program_detail::ProgramUploa
     (void)p.slot(id);
     if (!values[id].input) reject("upload requires an external input value");
     const size_t bytes = p.bytes[id];
-    if (input.size() != bytes / sizeof(float) || (bytes && !input.data()))
+    if (input.size() != bytes || (bytes && !input.data()))
       reject("upload size or storage is invalid");
     if (seen[id]) reject("upload batch contains a duplicate input");
     seen[id] = true;
@@ -143,7 +141,7 @@ void ProgramExecutor::upload_inputs(std::span<const program_detail::ProgramUploa
   p.device->throw_if_poisoned();
   for (const auto &[id, input] : inputs) {
     const Tensor &tensor = *values[id].input;
-    const bool captured = tensor.has_storage() && tensor.values().data() == input.data();
+    const bool captured = tensor.has_storage() && tensor.bytes().data() == input.data();
     const size_t s = p.slot(id);
     if (skip_unchanged && captured && p.uploaded[id] && p.ready[s] && p.versions[id] == tensor.version) continue;
     p.uploaded[id] = p.ready[s] = false;
