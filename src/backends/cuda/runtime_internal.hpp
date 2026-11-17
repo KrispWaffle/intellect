@@ -45,7 +45,9 @@ public:
 private:
   std::shared_ptr<ContextState> owner;
   std::unique_lock<std::mutex> lock;
+#if INTELLECT_ENABLE_CUDA
   bool active = false;
+#endif
   void release_retained() noexcept;
 };
 

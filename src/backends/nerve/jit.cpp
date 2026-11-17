@@ -8,8 +8,20 @@
 #include <variant>
 
 namespace {
-[[noreturn]] void reject(const std::string &message) { throw std::invalid_argument("nerve: " + message); }
 [[noreturn]] void fail(const std::string &message) { throw std::runtime_error("nerve: " + message); }
+}
+
+#if INTELLECT_ENABLE_NERVE
+#include "backends/nerve/abi.hpp"
+#include "backends/nerve/cubin.hpp"
+#include <cstring>
+#include <nvrtc.h>
+
+using namespace nerve_detail;
+namespace qmd = nvidia_abi::qmd;
+
+namespace {
+[[noreturn]] void reject(const std::string &message) { throw std::invalid_argument("nerve: " + message); }
 
 const BufferBinding &input_binding(const GeneratedKernel &kernel, size_t index) {
   if (index >= kernel.bindings.size() || kernel.bindings[index].role != BufferRole::Input)
@@ -23,18 +35,7 @@ const float *storage(const BufferBinding &b, const std::shared_ptr<const Tensor>
   if (!t->has_storage()) reject("input " + std::to_string(b.argument_index) + " has no storage");
   return t->values().data();
 }
-}
 
-#if INTELLECT_ENABLE_NERVE
-#include "backends/nerve/abi.hpp"
-#include "backends/nerve/cubin.hpp"
-#include <cstring>
-#include <nvrtc.h>
-
-using namespace nerve_detail;
-namespace qmd = nvidia_abi::qmd;
-
-namespace {
 constexpr std::uint32_t libcuda_stack_top = 0xfffdc0;
 constexpr std::uint32_t stack_reserved_bytes = 0x240, shared_reserved_bytes = 0x400;
 constexpr std::uint32_t max_block = 1024, max_grid = 0x7fffffff;

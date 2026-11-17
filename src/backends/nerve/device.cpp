@@ -4,7 +4,6 @@
 #include <stdexcept>
 
 namespace {
-[[noreturn]] void reject(const std::string &message) { throw std::invalid_argument("nerve: " + message); }
 [[noreturn]] void fail(const std::string &message) { throw std::runtime_error("nerve: " + message); }
 }
 
@@ -27,6 +26,8 @@ namespace qmd = nvidia_abi::qmd;
 using nerve_detail::DriverParameters, nerve_detail::Generation;
 
 namespace {
+[[noreturn]] void reject(const std::string &message) { throw std::invalid_argument("nerve: " + message); }
+
 constexpr int verified_branches[] = {575, 595};
 
 // Compiled code also reads a memory descriptor, at word 70 for sm_86 and sm_89

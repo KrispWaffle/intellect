@@ -40,7 +40,7 @@ std::uint64_t get_le(const char *in, int bytes) {
   return value;
 }
 
-void swap_words(char *bytes, size_t count) {
+[[maybe_unused]] void swap_words(char *bytes, size_t count) {
   for (size_t i = 0; i < count; i += 4) {
     std::swap(bytes[i], bytes[i + 3]);
     std::swap(bytes[i + 1], bytes[i + 2]);

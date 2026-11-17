@@ -699,7 +699,8 @@ CudaJitKernel CudaJitKernel::compile_impl(GeneratedKernel kernel, const CudaJitO
   }
   op.finish(); return CudaJitKernel(std::move(p));
 #else
-  (void)kernel; fail("CUDA runtime disabled (INTELLECT_ENABLE_CUDA=0)");
+  (void)kernel, (void)standalone_resources;
+  fail("CUDA runtime disabled (INTELLECT_ENABLE_CUDA=0)");
 #endif
 }
 namespace cuda_detail {
@@ -1188,6 +1189,7 @@ void CudaJitKernel::run_into_impl(std::span<float> output, size_t repetitions) c
   }
   op.finish();
 #else
+  (void)repetitions;
   fail("CUDA runtime disabled (INTELLECT_ENABLE_CUDA=0)");
 #endif
 }
