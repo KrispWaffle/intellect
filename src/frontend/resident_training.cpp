@@ -115,7 +115,7 @@ ResidentTrainStep compile_resident(Optimizer &optimizer, const TensorPtr &loss,
   source_capture::Site site(where);
   program_detail::generate_options(options);
   if (options.device && options.device->kind() == Device::Kind::WebGPU)
-    invalid("resident training needs C on the CPU or CUDA");
+    invalid("resident training needs C on the CPU, CUDA or Nerve");
   auto recipe = detail::prepare_recipe(optimizer, loss, false);
   if (!recipe.owns_optimizer_state)
     invalid("only exact SGD, Adam, AdamW and RMSprop optimizers own resident-compatible state");

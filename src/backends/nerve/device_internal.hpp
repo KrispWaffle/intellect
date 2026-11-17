@@ -67,6 +67,7 @@ struct Device {
   std::mutex mutex;
   std::uint32_t sass_version = 0;
   std::uint32_t stack_bytes = 0;
+  std::uint64_t compute_submissions = 0;
 
   void throw_if_poisoned() const;
   Memory allocate(std::uint64_t bytes);

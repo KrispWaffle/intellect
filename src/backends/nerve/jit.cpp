@@ -16,6 +16,7 @@ namespace {
 #include "backends/cuda/runtime_internal.hpp"
 #include "backends/nerve/abi.hpp"
 #include "backends/nerve/cubin.hpp"
+#include "backends/nerve/program_internal.hpp"
 #include "runtime/module_cache.hpp"
 #include <cstring>
 #include <nvrtc.h>
@@ -335,17 +336,21 @@ struct NerveKernel::Impl {
     std::memcpy(control.host + commands_at + sizeof invalidate, start, sizeof start);
   }
 
+  bool rewrite(size_t a, std::uint64_t address) {
+    if (address == bound[a]) return false;
+    for (size_t i = 0; i < launches.size(); ++i)
+      std::memcpy(control.host + blocks_at + i * stride + launches[i].at + launches[i].offsets[a], &address, 8);
+    bound[a] = address;
+    return true;
+  }
+  void start(bool invalidate, const std::string &what, std::span<const std::string> names) const {
+    const std::uint32_t skipped = invalidate ? 0 : invalidate_words;
+    state->run_until_signaled(control.address + commands_at + skipped * 4, invalidate_words + start_words - skipped, what, names);
+  }
   void launch(const std::vector<std::uint64_t> &addresses) {
-    for (size_t a = 0; a < addresses.size(); ++a) {
-      if (addresses[a] == bound[a]) continue;
-      for (size_t i = 0; i < launches.size(); ++i)
-        std::memcpy(control.host + blocks_at + i * stride + launches[i].at + launches[i].offsets[a], &addresses[a], 8);
-      bound[a] = addresses[a];
-      stale = true;
-    }
+    for (size_t a = 0; a < addresses.size(); ++a) stale |= rewrite(a, addresses[a]);
     if (launches.empty()) return;
-    const std::uint32_t skipped = stale ? 0 : invalidate_words;
-    state->run_until_signaled(control.address + commands_at + skipped * 4, invalidate_words + start_words - skipped, what, stages);
+    start(stale, what, stages);
     stale = false;
   }
 };
@@ -485,6 +490,36 @@ void NerveKernel::run_device(std::span<const NerveDeviceInput> inputs, NerveDevi
   out.ready = false;
   k.launch(addresses);
   out.ready = true;
+}
+
+namespace nerve_detail {
+std::shared_ptr<Device> ProgramAccess::state(const NerveContext &context) { return context.checked(); }
+bool ProgramAccess::has_launches(const NerveKernel &kernel) { return !kernel.impl->launches.empty(); }
+
+const std::vector<std::string> &ProgramAccess::stages(const NerveKernel &kernel) { return kernel.impl->stages; }
+
+void ProgramAccess::link(NerveKernel &kernel, std::uint32_t offset, const NerveKernel *next) {
+  NerveKernel::Impl &k = *kernel.impl;
+  const qmd::Format &format = *k.state->generation->descriptor;
+  const size_t count = next ? k.launches.size() : k.launches.size() - 1;
+  std::vector<std::uint32_t> q(format.words);
+  for (size_t i = 0; i < count; ++i) {
+    std::uint8_t *descriptor = k.control.host + k.blocks_at + i * k.stride;
+    std::memcpy(q.data(), descriptor, q.size() * 4);
+    if (i + 1 == k.launches.size()) start_next(q.data(), format, next->impl->control.address + next->impl->blocks_at);
+    write_when_finished(q.data(), format, k.state->finished_stages_signal(), static_cast<std::uint32_t>(offset + i + 1));
+    std::memcpy(descriptor, q.data(), q.size() * 4);
+  }
+}
+
+bool ProgramAccess::rewrite(NerveKernel &kernel, size_t argument, std::uint64_t address) {
+  return kernel.impl->rewrite(argument, address);
+}
+
+void ProgramAccess::run(const NerveKernel &first, bool invalidate, const std::string &what,
+                        std::span<const std::string> stages) {
+  first.impl->start(invalidate, what, stages);
+}
 }
 #else
 namespace {

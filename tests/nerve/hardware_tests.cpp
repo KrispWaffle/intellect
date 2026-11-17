@@ -1,6 +1,9 @@
 #include "intellect.hpp"
 #include "backends/cuda/runtime_test.hpp"
+#include "backends/nerve/device_internal.hpp"
 #include "backends/nerve/jit.hpp"
+#include "backends/nerve/program_internal.hpp"
+#include "runtime/program.hpp"
 #include "support/check.hpp"
 #include "support/numeric_cases.hpp"
 #include "support/poison.hpp"
@@ -33,8 +36,8 @@ static void matches(const std::vector<float> &got, const std::vector<float> &wan
 static void equal_bits(const std::vector<float> &a, const std::vector<float> &b, const std::string &name) {
   check(a.size() == b.size(), name + " size");
   for (size_t i = 0; i < a.size(); ++i)
-    check((std::isnan(a[i]) && std::isnan(b[i])) || std::bit_cast<std::uint32_t>(a[i]) == std::bit_cast<std::uint32_t>(b[i]),
-          name + " element " + std::to_string(i) + ": " + std::to_string(a[i]) + " and " + std::to_string(b[i]));
+    if (!(std::isnan(a[i]) && std::isnan(b[i])) && std::bit_cast<std::uint32_t>(a[i]) != std::bit_cast<std::uint32_t>(b[i]))
+      check(false, name + " element " + std::to_string(i) + ": " + std::to_string(a[i]) + " and " + std::to_string(b[i]));
 }
 
 static std::vector<float> run_resident_poisoned(const NerveKernel &kernel, const std::string &what) {
@@ -421,12 +424,106 @@ static void traced_function() {
     }
   }
   check(on_nv.traces() == 1, "the function traced once");
-  FunctionOptions resident = Device::nerve();
-  resident.resident = true;
-  rejects<std::invalid_argument>([&] { jit(body, resident); }, "a resident function on Nerve");
-  auto w = tensor({3}, {1, 2, 3});
-  nn::SGD sgd({w}, 0.1f);
-  rejects<std::invalid_argument>([&] { compile_resident(sgd, sum(w * w), Device::nerve()); }, "resident training on Nerve");
+}
+
+static std::vector<float> flat(const TensorPtr &t) {
+  const auto v = std::as_const(*t).values();
+  return {v.begin(), v.end()};
+}
+
+static void resident_programs() {
+  auto x = tensor({4}, {2, -1, 0.5f, 3});
+  struct Session {
+    TensorPtr w;
+    CompiledFunction step;
+  };
+  auto session = [&](CompileOptions compile) {
+    TensorPtr w = tensor({4}, {1, 2, 3, 4});
+    FunctionOptions options(std::move(compile));
+    options.write_back = {w};
+    options.resident = true;
+    auto step = jit([w](const TensorList &in) -> TensorList {
+      return {sum(w * in.at(0), {-1}, true), w - in.at(0) * tensor(0.5f)};
+    }, options);
+    return std::make_unique<Session>(Session{w, std::move(step)});
+  };
+  CompileOptions nerve{Device::nerve()};
+  nerve.nerve.context = shared_context();
+  auto on_nv = session(nerve), on_cuda = session(Device::cuda());
+  for (int call = 0; call < 5; ++call) {
+    x->values()[0] = static_cast<float>(call);
+    equal_bits(flat(on_nv->step({x})[0]), flat(on_cuda->step({x})[0]), "resident call " + std::to_string(call));
+  }
+  equal_bits(flat(on_nv->w), {1, 2, 3, 4}, "calls leave the host state alone");
+  for (const std::vector<int> &shape : {std::vector<int>{4}, std::vector<int>{5}}) {
+    rejects<std::logic_error>([&] { on_nv->step.cuda_timings({shape}); }, "CUDA timings of a Nerve function");
+    rejects<std::logic_error>([&] { on_nv->step.cuda_graphs({shape}); }, "CUDA graphs of a Nerve function");
+  }
+  on_nv->step.download_state();
+  on_cuda->step.download_state();
+  equal_bits(flat(on_nv->w), flat(on_cuda->w), "the state after five calls");
+  on_nv->w->values()[2] = 100;
+  on_nv->step.upload_state();
+  on_cuda->w->values()[2] = 100;
+  on_cuda->step.upload_state();
+  equal_bits(flat(on_nv->step({x})[0]), flat(on_cuda->step({x})[0]), "a call after upload_state");
+
+  const auto &device = *nerve_detail::ProgramAccess::state(shared_context());
+  auto train = [&](CompileOptions options) {
+    auto w = tensor({3}, {1, 2, 3}), x = tensor({3}, {0.5f, -1, 2});
+    nn::Adam adam({w}, 0.1f);
+    auto step = nn::compile_resident(adam, sum(w * w * x), options);
+    check(step.info().stages > 1, "the training step has several stages");
+    std::vector<float> losses;
+    const auto submitted = device.compute_submissions;
+    for (int i = 0; i < 6; ++i) {
+      x->values()[1] = static_cast<float>(i);
+      losses.push_back(step());
+    }
+    if (options.device->kind() == Device::Kind::Nerve)
+      check(device.compute_submissions - submitted == 6, "each training step is one submission");
+    step.download_state();
+    losses.insert(losses.end(), w->values().begin(), w->values().end());
+    return losses;
+  };
+  equal_bits(train(nerve), train(Device::cuda()), "six Adam steps and the parameters after them");
+
+  for (Device elsewhere : {Device::cpu(), Device::nerve(1)}) {
+    CompileOptions foreign{elsewhere};
+    foreign.nerve.context = shared_context();
+    rejects<std::invalid_argument>([&] { nn::compile_resident(*std::make_unique<nn::SGD>(std::vector{tensor({1}, {1})}, 0.1f), sum(tensor({1}, {1})), foreign); },
+                                   "a Nerve context with another device");
+  }
+
+  FunctionOptions plain{Device::nerve()};
+  plain.compile.nerve.context = shared_context();
+  auto empty = jit([](const TensorList &in) -> TensorList { return {in.at(0) * tensor(2.0f), sum(in.at(0), {-1}, true)}; }, plain);
+  const auto none = empty({tensor({0, 4}, std::vector<float>{})});
+  check(none.size() == 2 && none[0]->numel() == 0 && none[1]->numel() == 0, "a program of empty values runs without a launch");
+}
+
+static void chained_stages_see_previous_stage_writes() {
+  auto body = [](const TensorList &in) -> TensorList {
+    TensorPtr y = in.at(0);
+    for (int step = 0; step < 8; ++step) y = y * tensor(0.5f) + mean(y, {0}, true) - mean(y, {1}, true);
+    return {y};
+  };
+  FunctionOptions options{Device::nerve()};
+  options.compile.nerve.context = shared_context();
+  auto on_nv = jit(body, options);
+  auto on_cuda = jit(body, Device::cuda());
+  HostRandom rng(129);
+  const std::vector<int> shape = {1024, 1024};
+  for (int run = 0; run < 200; ++run) {
+    const auto h = host_random(rng, shape);
+    auto x = std::make_shared<Tensor>(h.shape, h.values);
+    equal_bits(flat(on_nv({x})[0]), flat(on_cuda({x})[0]), "chained stages, run " + std::to_string(run));
+  }
+  const auto *plan = FunctionAccess::plan(on_nv, {shape});
+  check(plan && plan->stages.size() >= 8, "the function compiled to a chain of stages");
+  for (const auto &stage : plan->stages)
+    for (const auto &launch : stage.kernel.launches)
+      check(launch.grid_x >= 128, stage.kernel.kernel_name + " spans the whole GPU: " + std::to_string(launch.grid_x) + " blocks");
 }
 
 static size_t open_files() {
@@ -540,6 +637,78 @@ static GeneratedKernel two_stages(std::string source) {
   return kernel;
 }
 
+static TensorList half_and_center(const TensorList &in) {
+  TensorPtr y = in.at(0);
+  for (int step = 0; step < 3; ++step) y = y * tensor(0.5f) + mean(y, {0}, true) - mean(y, {1}, true);
+  return {y};
+}
+
+static void program_cache(const std::filesystem::path &root) {
+  namespace fs = std::filesystem;
+  using cuda_detail::test::DriverCall;
+  const auto directory = root / "program-cubin";
+  fs::remove_all(directory);
+  CompileOptions options{Device::nerve()};
+  options.nerve.context = shared_context();
+  options.nerve.compile_cache_directory = directory;
+  cuda_detail::test::ScopedDriverProbe probe;
+  auto compiles = [&] { return probe.counters().calls[static_cast<size_t>(DriverCall::Compile)]; };
+  auto train = [&] {
+    auto w = tensor({3}, {1, 2, 3});
+    nn::Adam adam({w}, 0.1f);
+    auto step = nn::compile_resident(adam, sum(w * w), options);
+    return step();
+  };
+  const float first = train();
+  const auto compiled = compiles();
+  check(compiled > 1, "the first resident compile runs NVRTC once per stage");
+  check(std::bit_cast<std::uint32_t>(train()) == std::bit_cast<std::uint32_t>(first), "the cached program trains the same");
+  check(compiles() == compiled, "a second compile_resident of the same program makes no NVRTC call");
+  auto x = tensor({16, 16}, std::vector<float>(256, 1.5f));
+  auto run = [&] { return flat(jit(half_and_center, FunctionOptions(options))({x})[0]); };
+  const auto once = run();
+  const auto after_function = compiles();
+  check(after_function > compiled, "the first jit() of a new function runs NVRTC");
+  equal_bits(run(), once, "a function compiled from the cache");
+  check(compiles() == after_function, "a second jit() of the same function makes no NVRTC call");
+  fs::remove_all(directory);
+
+  for (Device elsewhere : {Device::cpu(), Device::cuda()}) {
+    FunctionOptions foreign{elsewhere};
+    foreign.compile.nerve.compile_cache_directory = directory;
+    rejects<std::invalid_argument>([&] { jit(half_and_center, foreign); }, "a Nerve cache directory with another device");
+  }
+}
+
+static void program_fault() {
+  const std::vector<int> shape = {64, 64};
+  auto traced = jit(half_and_center, Device::cuda());
+  traced.compile({shape});
+  auto plan = *FunctionAccess::plan(traced, {shape});
+  check(plan.stages.size() == 6, "the program has six stages: " + std::to_string(plan.stages.size()));
+  auto &faulty = plan.stages[4].kernel;
+  const std::string entry = faulty.launches.front().entry_name;
+  const size_t body = faulty.source.find('{', faulty.source.find("void " + entry + "("));
+  check(body != std::string::npos, "stage 4's entry point is in its source");
+  faulty.source.insert(body + 1, "\n  if (threadIdx.x == 0 && blockIdx.x == 0) *(volatile float *)0x7f0000000000ull = 0.0f;\n");
+  CompileOptions options{Device::nerve()};
+  options.nerve.context = NerveContext::create();
+  program_detail::ProgramExecutor program(plan, options);
+  std::vector<program_detail::ProgramUpload> inputs;
+  const std::vector<float> ones(64 * 64, 1.0f);
+  for (program_detail::ValueId id = 0; id < plan.values.size(); ++id)
+    if (plan.values[id].input) inputs.push_back({id, ones});
+  program.upload_inputs(inputs);
+  const std::string error = rejects_exactly<std::runtime_error>([&] { program.run(); }, "a program whose fifth stage faults", "nerve: ");
+  std::cout << "nerve fault in a program: " << error << '\n';
+  check(error.find("stage " + entry + " faulted writing 0x7f0000000000") != std::string::npos,
+        "the error names the program's stage that faulted: " + error);
+  for (size_t other = 0; other < plan.stages.size(); ++other)
+    if (other != 4)
+      check(error.find(plan.stages[other].kernel.launches.front().entry_name) == std::string::npos,
+            "the error names no other stage: " + error);
+}
+
 static void fault() {
   const GeneratedKernel writes_late = two_stages(R"(extern "C" __global__ void kernel_stage_0(const float *in, float *mid, float *out) {
   mid[0] = in[0];
@@ -619,11 +788,14 @@ int main(int argc, char **argv) {
   try {
     kernel_api();
     compile_cache(work);
+    program_cache(work);
     transfers();
     input_updates();
     resident();
     address_reuse();
     traced_function();
+    resident_programs();
+    chained_stages_see_previous_stage_writes();
     numeric_corpus();
     large_graphs_match_cuda();
     contexts_release();
@@ -631,6 +803,7 @@ int main(int argc, char **argv) {
     search_and_training();
     beside_cuda();
     fault();
+    program_fault();
     std::cout << "nerve hardware tests passed: " << checks << " checks on " << available.reason << '\n';
     return 0;
   } catch (const std::exception &e) {

@@ -455,7 +455,7 @@ struct CompiledFunction::Impl {
   }
 
   const Program *inspect_cuda(const std::vector<std::vector<int>> &shapes) const {
-    if (!program || program->backend != genType::CUDA)
+    if (!program || options.compile.device.value_or(Device::cpu()).kind() != Device::Kind::CUDA)
       throw std::logic_error("function jit: only CUDA functions have CUDA graphs and timings");
     const Plan *plan = find(shapes);
     return plan ? &std::get<Program>(plan->execution) : nullptr;
@@ -476,7 +476,7 @@ CompiledFunction::CompiledFunction(Function fn, FunctionOptions options)
       reject("write_back lists a tensor twice");
   }
   const Device device = options.compile.device.value_or(Device::cpu());
-  if (device.kind() == Device::Kind::CUDA ||
+  if (device.kind() == Device::Kind::CUDA || device.kind() == Device::Kind::Nerve ||
       (device.kind() == Device::Kind::WebGPU && options.resident) ||
       (device.kind() == Device::Kind::CPU &&
        options.compile.backend.value_or(default_backend(device)) == Backend::C)) {
@@ -487,7 +487,7 @@ CompiledFunction::CompiledFunction(Function fn, FunctionOptions options)
     }
   }
   if (options.resident && !impl->program)
-    reject("a resident function needs C on the CPU, CUDA or WebGPU");
+    reject("a resident function needs C on the CPU, CUDA, Nerve or WebGPU");
   impl->fn = std::move(fn);
   impl->options = std::move(options);
 }

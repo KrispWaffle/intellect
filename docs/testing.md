@@ -142,9 +142,10 @@ but `nn.pytorch_optimizers.cuda`, which runs in the same interpreter as
 adapter, `webgpu.pages` skips without Chromium, and
 `-DINTELLECT_REQUIRE_WEBGPU_TESTS=ON` makes them fail instead. `nerve.hardware`
 skips where [Nerve does not run](nerve.md#requirements), and
-`-DINTELLECT_REQUIRE_NERVE_TESTS=ON` makes it fail instead. It ends by running a
-kernel that writes to an unmapped address, which leaves one `Xid 31` line in
-the kernel log per run. Verbose output
+`-DINTELLECT_REQUIRE_NERVE_TESTS=ON` makes it fail instead; the same holds for
+`nn.resident_training.nerve`. It ends with kernels that read and write
+unmapped addresses and a program whose fifth stage does, which leave `Xid 31`
+lines in the kernel log on every run. Verbose output
 (`ctest --preset debug -V`) shows skip reasons.
 
 The PyTorch checks need a minimum torch version and exit 77 with a message on
@@ -340,6 +341,7 @@ that the helpers reject bad registrations and set the documented properties.
   `nn.resident_training.cuda` repeat their CPU tests on a GPU.
   `nn.learning_rate.graphs` and `nn.resident_training.graphs` run them with
   CUDA graphs, and `nn.resident_training.timing` with per-stage timing.
+  `nn.resident_training.nerve` runs the resident tests on Nerve.
 - `nn.optimizer_exact` and `nn.optimizer_exact.cuda` train a ReLU MLP with
   softmax cross-entropy, the model the examples train, with tolerance 0. Host
   and resident steps give the same bits. A run that exports a checkpoint,

@@ -689,6 +689,7 @@ void Device::run_until_signaled(std::uint64_t address, std::uint32_t words, cons
   signals[compute_slot] = 0;
   signals[finished_stages_slot] = 0;
   submit(compute, address, words);
+  ++compute_submissions;
   wait(compute_slot, what, stages);
 }
 
