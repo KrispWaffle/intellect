@@ -97,7 +97,7 @@ static_assert(sizeof(NVOS33_PARAMETERS) == 48 && sizeof(NVOS54_PARAMETERS) == 32
 static_assert(sizeof(nv_ioctl_nvos02_parameters_with_fd) == 56 && sizeof(nv_ioctl_nvos33_parameters_with_fd) == 56);
 static_assert(sizeof(nv_ioctl_card_info_t) == 72 && sizeof(nv_ioctl_register_fd_t) == 4);
 
-inline constexpr std::uint32_t NV_ERR_NO_MEMORY = 0x51;
+inline constexpr std::uint32_t NV_ERR_NO_MEMORY = 0x51, NV_WARN_NOTHING_TO_DO = 0x10006;
 inline constexpr std::uint32_t NV01_ROOT_CLIENT = 0x41, NV01_DEVICE_0 = 0x80, NV20_SUBDEVICE_0 = 0x2080,
                                NV01_MEMORY_SYSTEM = 0x3e, NV1_MEMORY_USER = 0x40,
                                NV01_MEMORY_SYSTEM_OS_DESCRIPTOR = 0x71, FERMI_VASPACE_A = 0x90f1,

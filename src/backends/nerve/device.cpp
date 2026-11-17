@@ -509,7 +509,10 @@ void Device::bring_up() {
   uvm_call(uvm, UVM_INITIALIZE, initialize, "initializing UVM");
   UVM_MM_INITIALIZE_PARAMS mm{};
   mm.uvmFd = uvm;
-  uvm_call(uvm_mm, UVM_MM_INITIALIZE, mm, "attaching UVM to this process");
+  const char *attaching = "attaching UVM to this process";
+  if (retried_ioctl(uvm_mm, UVM_MM_INITIALIZE, &mm) < 0) fail(std::string(attaching) + ": " + errno_text());
+  // UVM answers NOTHING_TO_DO where it does not track processes.
+  if (mm.rmStatus && mm.rmStatus != NV_WARN_NOTHING_TO_DO) fail_status(attaching, mm.rmStatus);
 
   Memory doorbell;
   doorbell.handle = rm_alloc(subdevice, generation->doorbell, nullptr, "opening the doorbell");
@@ -610,11 +613,12 @@ void Device::submit(Channel &c, std::uint64_t address, std::uint32_t words) {
   std::memcpy(c.userd.host + USERD_GPPUT, &c.put, 4);
   // The ring, GPPut, the commands and a kernel's arguments are written through
   // write-combined mappings of GPU memory, and must be in that memory before
-  // the doorbell is. The fence empties the CPU's buffers; reading GPPut back
-  // returns once the GPU has taken every such write. Without the read a
-  // doorbell overtakes them when another context keeps the GPU busy, and the
-  // GPU never looks at the submission.
-  _mm_sfence();
+  // the doorbell is. The fence empties the CPU's buffers and keeps the read
+  // behind them, which a store fence does not; reading GPPut back returns once
+  // the GPU has taken every such write. Without the read a doorbell overtakes
+  // them when another context keeps the GPU busy, and the GPU never looks at
+  // the submission.
+  _mm_mfence();
   const std::uint32_t landed = *reinterpret_cast<const volatile std::uint32_t *>(c.userd.host + USERD_GPPUT);
   (void)landed;
   registers[USERMODE_DOORBELL / 4] = c.token;

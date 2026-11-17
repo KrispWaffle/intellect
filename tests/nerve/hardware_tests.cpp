@@ -190,8 +190,10 @@ static void beside_cuda() {
   std::thread busy([&] {
     while (!stop) {
       auto kernel = CudaJitKernel::compile(generated);
-      for (int i = 0; i < 64 && !stop; ++i) kernel.run();
-      cuda_runs += 64;
+      for (int i = 0; i < 64 && !stop; ++i) {
+        kernel.run();
+        ++cuda_runs;
+      }
     }
   });
   NerveOptions nerve;
