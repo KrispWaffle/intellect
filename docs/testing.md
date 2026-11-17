@@ -505,7 +505,12 @@ that the helpers reject bad registrations and set the documented properties.
   found by probing the `Backend` values until one is unsupported, must appear
   in the suite's table, and those that do not convert must refuse a narrow
   input with an error naming its storage. Rebinding checks the storage, and a
-  narrow tensor refuses `values()`.
+  narrow tensor refuses `values()`. `jit()` runs captured narrow weights in a
+  borrowed and in a resident C program, read by several stages of one module,
+  with the same plan and bits as on their widened copy, and returns them
+  widened; a program sizes and uploads a narrow input by its bytes and
+  refuses a float32 download of it; `jit()` refuses narrow inputs, outputs
+  and `write_back` tensors.
 - `execution.program_forest`: optimizing a forest of roots, with shared and
   duplicate roots, deep chains without recursion, and the caller's graph left
   unchanged. `execution.program_plan`: program plans from a forest, their

@@ -1,5 +1,6 @@
 #include "intellect.hpp"
 #include "compiler/program_plan.hpp"
+#include "runtime/program.hpp"
 #include "support/check.hpp"
 #include "support/poison.hpp"
 #include <bit>
@@ -370,6 +371,107 @@ void bindings() {
                                       "a kernel named after a widening function", "codegen: ");
 }
 
+FunctionOptions cpu_function(bool resident, std::shared_ptr<Tensor> state) {
+  FunctionOptions o;
+  o.compile = Device::cpu();
+  o.compile.native.compiler = config.cc;
+  o.compile.native.work_root = config.root;
+  o.resident = resident;
+  if (state) o.write_back = {std::move(state)};
+  return o;
+}
+
+std::vector<float> floats(const std::shared_ptr<Tensor> &t) { return {t->values().begin(), t->values().end()}; }
+
+// A decode step over captured weights, with stages that each read them and
+// float32 state the step updates, run on narrow weights and on their widened
+// copy. Then a function that returns the narrow weights themselves.
+void functions() {
+  for (const StorageType type : narrow_types)
+    for (const bool resident : {false, true}) {
+      const std::string what = std::string(resident ? "resident" : "borrowed") + " jit() of " + name(type);
+      const auto w = random_narrow({63, 129}, type, 21), x = random_floats({129}, 22);
+      std::vector<std::vector<float>> results[2];
+      std::vector<float> states[2];
+      const program_detail::ProgramPlan *plans[2];
+      std::optional<CompiledFunction> compiled[2];
+      for (int wide = 0; wide < 2; ++wide) {
+        const auto weights = wide ? widen(w) : w;
+        const auto state = tensor({63}, std::vector<float>(63, 0.5f));
+        compiled[wide].emplace(
+            [weights, state](const TensorList &in) {
+              const auto rows = sum(weights * in[0], {1});
+              return TensorList{rows, exp(weights) * tensor(0.5f), state + rows};
+            },
+            cpu_function(resident, state));
+        auto &f = *compiled[wide];
+        if (resident) f.upload_state();
+        for (const auto &out : f({x})) results[wide].push_back(floats(out));
+        if (resident) f.download_state();
+        states[wide] = floats(state);
+        plans[wide] = FunctionAccess::plan(f, {{129}});
+        check(plans[wide] != nullptr, what + " runs as a program");
+      }
+      check(plans[0]->stages.size() == plans[1]->stages.size(), what + ": both programs have the same stages");
+      size_t reading = 0;
+      for (size_t i = 0; i < plans[0]->stages.size(); ++i) {
+        const auto &stage = plans[0]->stages[i].kernel;
+        check(same_plan(stage.plan, plans[1]->stages[i].kernel.plan), what + ": stage " + std::to_string(i) + " plan");
+        for (const auto &b : stage.bindings) reading += b.input == w && b.storage == type;
+      }
+      check(reading >= 2, what + ": two stages read the " + name(type) + " weights in one module");
+      for (size_t i = 0; i < results[0].size(); ++i)
+        same_bits(results[0][i], results[1][i], what + " output " + std::to_string(i));
+      same_bits(states[0], states[1], what + " state");
+
+      const auto state = tensor({1}, {0});
+      auto identity = jit([w, state](const TensorList &in) { return TensorList{w, in[0], state}; },
+                          cpu_function(resident, state));
+      if (resident) identity.upload_state();
+      same_bits(floats(identity({x})[0]), floats(widen(w)), what + ": returning the weights widens them");
+    }
+
+  const auto w = tensor({2}, StorageType::BF16, {0x3F80, 0x4000});
+  auto f = jit([w](const TensorList &in) { return TensorList{in[0] * w}; }, cpu_function(false, nullptr));
+  auto invalid = [](auto call, const std::string &what) {
+    const auto message = rejects_exactly<std::invalid_argument>(call, what, "function jit: ");
+    check(message.find("bf16") != std::string::npos, what + " names the storage: " + message);
+  };
+  invalid([&] { f({w}); }, "a narrow call input");
+  invalid([&] { f.call_into({tensor({2}, {1, 2})}, {tensor({2}, StorageType::BF16, {0, 0})}); }, "a narrow output");
+  invalid([&] { jit([](const TensorList &in) { return in; }, cpu_function(false, w)); }, "a narrow write_back tensor");
+}
+
+void programs() {
+  using namespace program_detail;
+  const auto w = random_narrow({3, 5}, StorageType::F16, 31), x = random_floats({5}, 32);
+  CompileOptions options{Device::cpu()};
+  options.native.compiler = config.cc;
+  options.native.work_root = config.root;
+  auto plan = plan_program({w * x}, generate_options(options));
+  ValueId id = 0;
+  while (plan.values[id].input != w) ++id;
+  check(value_bytes(plan.values[id]) == 30, "an f16 value takes 2 bytes an element");
+  const auto result = plan.results[0];
+  ProgramExecutor program(std::move(plan), options);
+  std::vector<ProgramUpload> uploads;
+  for (ValueId v = 0; v < program.plan().values.size(); ++v)
+    if (const auto input = program.plan().values[v].input) uploads.push_back({v, input->bytes()});
+  program.upload_inputs(uploads);
+  program.run();
+  std::vector<float> got(15);
+  const ProgramDownload download{result, got};
+  program.download(std::span(&download, 1));
+  same_bits(got, JitKernel::compile(widen(w) * x, {}, native(Backend::C)).run(),
+            "an owned program reads its f16 upload");
+  const ProgramUpload wrong{id, std::as_bytes(std::span(got)).first(28)};
+  rejects<std::invalid_argument>([&] { program.upload_inputs(std::span(&wrong, 1)); }, "an upload of another size");
+  std::vector<float> narrow_input(15);
+  const ProgramDownload input_download{id, narrow_input};
+  rejects<std::invalid_argument>([&] { program.download(std::span(&input_download, 1)); },
+                                 "a float32 download of an f16 input");
+}
+
 void viewer_preview() {
   const auto trace = config.root / "trace.json";
   viz::enable();
@@ -405,6 +507,8 @@ int main(int argc, char **argv) {
     checker_rejections();
     bindings();
     viewer_preview();
+    functions();
+    programs();
     fs::remove_all(config.root);
     std::cout << "Storage: " << checks << " checks passed (LLVM "
               << (config.clang.empty() ? "absent" : "on") << ")\n";

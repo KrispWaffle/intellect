@@ -29,10 +29,7 @@ inline ProgramStoragePlan plan_program_storage(
   std::vector<size_t> bytes(count), last_read(count);
   std::vector<bool> retained(count);
   for (ValueId id = 0; id < count; ++id) {
-    const auto elements = static_cast<size_t>(checked_numel(program.values[id].shape));
-    if (elements > std::numeric_limits<size_t>::max() / sizeof(float))
-      throw std::invalid_argument("program: value size overflows");
-    bytes[id] = elements * sizeof(float);
+    bytes[id] = value_bytes(program.values[id]);
     retained[id] = bool(program.values[id].input);
   }
   for (ValueId id : program.results) retained[id] = true;

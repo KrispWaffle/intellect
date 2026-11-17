@@ -104,6 +104,14 @@ ValueId append_stage(ProgramPlan &result, const IOpPtr &root, KernelPlan local,
 }
 }
 
+size_t value_bytes(const ProgramValue &value) {
+  const auto elements = static_cast<size_t>(checked_numel(value.shape));
+  const size_t size = storage_bytes(value.input ? value.input->storage_type() : StorageType::F32);
+  if (elements > static_cast<size_t>(-1) / size)
+    throw std::invalid_argument("program: value size overflows");
+  return elements * size;
+}
+
 std::string stage_summary(const StagePlan &stage) {
   const IOp &node = stage.compute ? *stage.compute : *stage.value;
   std::string what = node.op == Op::REDUCE ? "reduce_" + reduce_kind_to_str(node.reduction.kind)
@@ -232,11 +240,10 @@ void validate_program(const ProgramPlan &plan) {
       const auto &binding = kernel.bindings[argument];
       const auto &spec = kernel.plan.buffer_specs[argument];
       const ValueId id = stage.binding_values[argument];
-      const size_t numel = static_cast<size_t>(checked_numel(spec.shape));
       if (binding.argument_index != argument || binding.role != spec.role ||
-          binding.dtype != Dtype::FLOAT || binding.shape != spec.shape ||
-          binding.numel != numel || binding.byte_size != numel * sizeof(float))
+          binding.shape != spec.shape)
         invalid("stage binding metadata does not match its ordinary plan");
+      kernel_detail::check_binding_layout(binding, "program plan: stage " + std::to_string(index));
       if (binding.role == BufferRole::Scratch) {
         if (id != no_value || binding.input)
           invalid("scratch must remain local to its stage");

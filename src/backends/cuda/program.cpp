@@ -315,7 +315,7 @@ void ProgramExecutor::upload_inputs(std::span<const program_detail::ProgramUploa
     (void)p.slot(id);
     if (!p.plan.values[id].input) reject("upload requires an external input value");
     const size_t bytes = p.bytes[id];
-    if (input.size() != bytes / sizeof(float) || (bytes && !input.data()))
+    if (input.size() != bytes || (bytes && !input.data()))
       reject("upload size or storage is invalid");
     if (seen[id]) reject("upload batch contains a duplicate input");
     seen[id] = true;

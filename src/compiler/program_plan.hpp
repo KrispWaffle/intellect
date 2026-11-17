@@ -20,6 +20,8 @@ struct ProgramValue {
   std::shared_ptr<const Tensor> input;
 };
 
+size_t value_bytes(const ProgramValue &value);
+
 struct ProgramStage {
   GeneratedKernel kernel;
   std::vector<ValueId> binding_values;
