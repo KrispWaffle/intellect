@@ -1181,11 +1181,23 @@ every changed shape are in
 The sweep of PR #185 timed the same shapes on an Intel Core i7-12700, one
 thread, GCC 13.3.0 and clang 18.1.3. The rule still picked the faster on more
 shapes than the tables, but 27 C shapes ran slower than under them, by up to
-1.35. Each has lanes equal to N, which GCC 13.3 ran 5 to 8 times slower than
-half as many lanes, while GCC 15.2 ran them fastest. A plan cannot depend on
-the compiler that will run it, so `Default` keeps the rule. The times and
-scores are in
+1.35. Each had lanes equal to N, which GCC 13.3 ran 5 to 8 times slower than
+half as many lanes, while GCC 15.2 ran them fastest. The times and scores are
+in
 [benchmarks/2026-11-14-cpu-matmul-lanes](https://github.com/KrispWaffle/intellect/tree/main/benchmarks/2026-11-14-cpu-matmul-lanes).
+
+Every lane of a row reads the same left operand value. The loop vectorizer of
+GCC 13 and 14 cannot vectorize that value across lanes, and where the lanes
+are the whole row it vectorizes each lane's sum alone over four iterations
+instead, shuffling its loads apart and spilling. Generated C therefore turns
+that vectorizer off for GCC before 15 in a stage whose reduction loop has a
+load that every lane reads, and their basic-block vectorizer keeps a vector
+accumulator per four lanes. With it, GCC 13.3 ran the 74 matmuls of that
+sweep whose lanes equal N in 0.12 to 0.36 of their former time, and on its
+square shapes half the lanes now take 1.04 to 2.33 times as long as the whole
+row. GCC 15 and clang
+compile the same code as before. The measurements are in
+[benchmarks/2026-11-17-c-lane-vectorizer](https://github.com/KrispWaffle/intellect/tree/main/benchmarks/2026-11-17-c-lane-vectorizer).
 
 ### Lanes in two rows
 
@@ -1366,7 +1378,10 @@ computes 8 neighboring outputs, or lanes, along that axis where 8 divides it,
 and else 4. Each lane keeps its own accumulator, starts from
 +0 and adds its terms in the scalar order, so its bits equal `Baseline`'s. The
 native compiler evaluates the part of the operand the lanes share once and
-keeps their accumulators in vector registers.
+keeps their accumulators in vector registers. Where the lanes span the whole
+axis, GCC 13 and 14 do that only with their loop vectorizer off, which
+generated C arranges, as [When a matmul takes lanes](#when-a-matmul-takes-lanes)
+describes.
 
 A stage takes lanes when it is a sum or mean of 4 or more terms over axes other
 than the trailing ones, with a nonempty output. Its candidates are the output
