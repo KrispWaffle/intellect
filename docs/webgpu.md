@@ -548,6 +548,8 @@ reason, and still runs it to check that every output is written.
 
 ## Limits
 
+- WGSL does not read f16 or bf16 inputs: `generate()` refuses them, so
+  `widen()` such a tensor before compiling it for WebGPU.
 - An invocation adds the terms of its outputs sequentially; only a tree
   reduction splits a sum across invocations. Only an unmasked attention with
   heads of at most 80 [runs as one stage](#attention); a masked attention

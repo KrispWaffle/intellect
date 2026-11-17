@@ -26,6 +26,8 @@ private:
   std::string render(const Linearizer &lin, const KernelInfo &info,
                      const std::string &kernel_name);
   void emit_op(const KernelInfo &info, const IOp &u);
+  void emit_narrow_load(const std::string &res, const std::string &ptr, const std::string &buffer,
+                        const std::string &index, StorageType storage);
 
   friend std::string generate_llvm(const KernelPlan &, const std::string &);
 };

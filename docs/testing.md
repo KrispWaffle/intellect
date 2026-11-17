@@ -495,10 +495,17 @@ that the helpers reject bad registrations and set the documented properties.
   in-place updates and capture failures, and the function JIT's shared CUDA
   program: transfers, outputs, graphs and eviction.
 - `execution.storage`: f16 and bf16 inputs. `widen()` matches the formats'
-  definitions on all 65,536 patterns of each, a narrow tensor refuses
-  `values()`, and every backend `generate()` accepts, found by probing the
-  `Backend` values until one is unsupported, must appear in the suite's table
-  and refuse a narrow input with an error naming its storage.
+  definitions on all 65,536 patterns of each, and C and LLVM kernels copy
+  every pattern to the bits `widen()` gives. Each read path (elementwise,
+  broadcast, a transposed matmul operand, a row sum, a gather and a scatter
+  table) runs under `Baseline` and `Default` on narrow inputs and on their
+  `widen()`ed copies, with the same plan, and must give equal bits; the check
+  itself must fail for a run compiled from widened values and for a reference
+  that reads the patterns as numbers. Every backend `generate()` accepts,
+  found by probing the `Backend` values until one is unsupported, must appear
+  in the suite's table, and those that do not convert must refuse a narrow
+  input with an error naming its storage. Rebinding checks the storage, and a
+  narrow tensor refuses `values()`.
 - `execution.program_forest`: optimizing a forest of roots, with shared and
   duplicate roots, deep chains without recursion, and the caller's graph left
   unchanged. `execution.program_plan`: program plans from a forest, their

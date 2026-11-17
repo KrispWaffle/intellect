@@ -24,9 +24,9 @@ struct NarrowLoads {
 static NarrowLoads narrow_loads(genType backend) {
   switch (backend) {
   case genType::C:
-    return {"C", false};
+    return {"C", true};
   case genType::LLVM:
-    return {"LLVM", false};
+    return {"LLVM", true};
   case genType::ASM:
     return {"assembly", false};
   case genType::CUDA:
@@ -53,6 +53,55 @@ static void refuse_unread_storage(const std::vector<BufferBinding> &bindings, ge
           storage_name(b.storage) + "; widen() it to float32" +
           (readers.empty() ? "" : ", or generate " + readers));
     }
+}
+
+static std::string binding_name(const BufferBinding &b) {
+  const char *role = b.role == BufferRole::Input     ? "input"
+                     : b.role == BufferRole::Scratch ? "scratch"
+                                                     : "output";
+  return std::string(role) + " binding " + std::to_string(b.argument_index);
+}
+
+void kernel_detail::check_binding_layout(const BufferBinding &b, const std::string &who) {
+  const std::string name = who + ": " + binding_name(b);
+  if (b.dtype != Dtype::FLOAT)
+    throw std::invalid_argument(name + " has dtype " + dtype_to_str(b.dtype) + ", expected FLOAT");
+  size_t numel;
+  try {
+    numel = static_cast<size_t>(checked_numel(b.shape));
+  } catch (const std::exception &e) {
+    throw std::invalid_argument(name + " has invalid shape " + shape_to_str(b.shape) + ": " + e.what());
+  }
+  if (b.numel != numel)
+    throw std::invalid_argument(name + " has numel " + std::to_string(b.numel) + ", shape " +
+                                shape_to_str(b.shape) + " has " + std::to_string(numel));
+  const StorageType storage =
+      b.role == BufferRole::Input && b.input ? b.input->storage_type() : StorageType::F32;
+  if (b.storage != storage)
+    throw std::invalid_argument(name + " declares " + storage_name(b.storage) + " storage, expected " +
+                                storage_name(storage));
+  if (numel > static_cast<size_t>(-1) / storage_bytes(storage))
+    throw std::invalid_argument(name + " byte size overflows size_t");
+  if (b.byte_size != numel * storage_bytes(storage))
+    throw std::invalid_argument(name + " has byte_size " + std::to_string(b.byte_size) + ", expected " +
+                                std::to_string(numel * storage_bytes(storage)));
+}
+
+std::span<const std::byte> kernel_detail::input_bytes(const BufferBinding &b,
+                                                      const std::shared_ptr<const Tensor> &t,
+                                                      const std::string &who, const std::string &what) {
+  const std::string name = who + ": " + what + " for " + binding_name(b);
+  if (!t)
+    throw std::invalid_argument(name + " is null");
+  if (t->shape != b.shape)
+    throw std::invalid_argument(name + " has shape " + shape_to_str(t->shape) + ", expected " +
+                                shape_to_str(b.shape));
+  if (t->storage_type() != b.storage)
+    throw std::invalid_argument(name + " holds " + storage_name(t->storage_type()) + ", expected " +
+                                storage_name(b.storage));
+  if (!t->has_storage())
+    throw std::invalid_argument(name + " has no storage");
+  return t->bytes();
 }
 
 std::vector<size_t> cpu_stage_outputs(const std::vector<BufferBinding> &bindings) {

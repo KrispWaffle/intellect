@@ -9,7 +9,8 @@ gradients, modules, optimizers and PyTorch-compatible checkpoints for training.
 Run expressions as native code, on optional CUDA or WebGPU, or generate C, LLVM
 IR, x86-64 assembly, CUDA, or WGSL source.
 
-Inputs are contiguous float32 arrays with shapes fixed when you build the expression.
+Inputs are contiguous float32 arrays, or f16 or bf16 arrays that kernels widen to
+float32 as they load them, with shapes fixed when you build the expression.
 Dynamic shapes, arbitrary strides, and multi-output kernels are not supported.
 
 **[Documentation](https://intellect-docs-eight.vercel.app/)** · [Quickstart](docs/getting-started.md) ·

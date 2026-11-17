@@ -1,7 +1,8 @@
 # Operations and numerical behavior
 
-Inputs are contiguous, row-major float32 arrays. Their shapes are fixed when
-you build the expression.
+Inputs are contiguous, row-major float32 arrays, or f16 or bf16 arrays that
+each load widens to float32 (see [f16 and bf16 inputs](#f16-and-bf16-inputs)).
+Their shapes are fixed when you build the expression.
 
 ## Broadcasting
 
@@ -551,7 +552,7 @@ then draw the same values. No gradient flows to `seed`.
 
 ## Integer and boolean values
 
-Every tensor is float32, by design. Token ids, class labels, gather and scatter
+Every value a kernel computes is float32, by design. Token ids, class labels, gather and scatter
 ids and the indices `argmax` and `argmin` return are float32 integers, exact up
 to 2^24 in magnitude. Comparisons return `1.0f` or `0.0f`, and `where` treats
 any nonzero condition as true, so a mask is a float32 tensor of zeros and
@@ -560,6 +561,19 @@ divides in float32 and does not truncate. `nn::load` widens integer, BOOL, F16
 and BF16 safetensors to float32 and rejects values float32 cannot hold exactly
 (see [checkpoint files](api.md#checkpoint-files)). Computing in float16 or
 bfloat16 is future work.
+
+## f16 and bf16 inputs
+
+An input built with `tensor(shape, StorageType::F16, bits)` or
+`StorageType::BF16` keeps its 16-bit patterns, and every kernel load of an
+element widens it exactly to float32: subnormals, `-0`, infinities and NaN
+payloads keep their values, and a signaling NaN stays signaling. Nothing else
+changes. Operations compute in float32 as on any input, and the plan does not
+depend on storage, so the kernel gives the same bits as the same graph on the
+`widen()`ed tensors, while reading half the input bytes.
+Generated C and LLVM IR widen with integer operations and one exact multiply
+by 2^112 for f16, which needs subnormals to survive (no flush-to-zero). C and
+LLVM read narrow inputs; `generate()` refuses them for assembly, CUDA and WGSL.
 
 ## Limits
 

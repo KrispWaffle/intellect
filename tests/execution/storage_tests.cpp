@@ -1,12 +1,19 @@
 #include "intellect.hpp"
+#include "compiler/program_plan.hpp"
 #include "support/check.hpp"
+#include "support/poison.hpp"
 #include <bit>
 #include <cmath>
 #include <cstdint>
 #include <cstring>
 #include <filesystem>
+#include <fstream>
+#include <functional>
 #include <iostream>
+#include <iterator>
 #include <map>
+#include <optional>
+#include <random>
 #include <stdexcept>
 #include <string>
 #include <utility>
@@ -108,11 +115,8 @@ void tensors() {
 
 enum class Expect { Converts, Refuses };
 
-// What generate() does with a narrow input on each backend. The inventory
-// below fails for a backend missing here, so a new backend is classified
-// before it ships.
-const std::map<Backend, Expect> expected{{Backend::C, Expect::Refuses},
-                                         {Backend::LLVM, Expect::Refuses},
+const std::map<Backend, Expect> expected{{Backend::C, Expect::Converts},
+                                         {Backend::LLVM, Expect::Converts},
                                          {Backend::ASM, Expect::Refuses},
                                          {Backend::CUDA, Expect::Refuses},
                                          {Backend::WGSL, Expect::Refuses}};
@@ -156,6 +160,227 @@ void backend_inventory() {
     }
   }
 }
+
+using Tensors = std::vector<std::shared_ptr<Tensor>>;
+using Build = std::function<std::shared_ptr<Tensor>(const Tensors &)>;
+
+std::vector<Backend> native_readers() {
+  std::vector<Backend> backends{Backend::C};
+  if (!config.clang.empty()) backends.push_back(Backend::LLVM);
+  return backends;
+}
+
+std::string name(Backend backend) { return backend == Backend::C ? "C" : "LLVM"; }
+
+JitOptions native(Backend backend) {
+  JitOptions o;
+  o.compiler = backend == Backend::LLVM ? config.clang : config.cc;
+  o.work_root = config.root;
+  return o;
+}
+
+std::vector<float> run(const GeneratedKernel &k, const std::string &what) {
+  return run_poisoned(JitKernel::compile(k, native(k.backend)), what);
+}
+
+void same_bits(const std::vector<float> &got, const std::vector<float> &want, const std::string &what) {
+  check(got.size() == want.size(), what + ": size");
+  for (size_t i = 0; i < got.size(); ++i)
+    check(bits_of(got[i]) == bits_of(want[i]),
+          what + ": element " + std::to_string(i) + " has bits " + std::to_string(bits_of(got[i])) +
+              ", expected " + std::to_string(bits_of(want[i])));
+}
+
+// The narrow input of each read path: finite patterns of a moderate range,
+// with zeros and subnormals of both signs.
+std::shared_ptr<Tensor> random_narrow(std::vector<int> shape, StorageType type, std::uint32_t seed) {
+  std::mt19937 random(seed);
+  const int mantissa_bits = type == StorageType::F16 ? 10 : 7, bias = type == StorageType::F16 ? 15 : 127;
+  std::vector<std::uint16_t> bits(static_cast<size_t>(checked_numel(shape)));
+  for (auto &h : bits) {
+    const unsigned exponent = static_cast<unsigned>(bias - 6 + int(random() % 12));
+    h = static_cast<std::uint16_t>((random() & 1) << 15 | exponent << mantissa_bits |
+                                   (random() & ((1u << mantissa_bits) - 1)));
+  }
+  const std::uint16_t specials[] = {0x0000, 0x8000, 0x0001, 0x8003};
+  for (size_t i = 0; i < std::size(specials) && i < bits.size(); ++i) bits[i] = specials[i];
+  return tensor(std::move(shape), type, std::move(bits));
+}
+
+std::shared_ptr<Tensor> random_floats(std::vector<int> shape, std::uint32_t seed) {
+  std::mt19937 random(seed);
+  std::uniform_real_distribution<float> uniform(-2, 2);
+  std::vector<float> values(static_cast<size_t>(checked_numel(shape)));
+  for (auto &v : values) v = uniform(random);
+  return tensor(std::move(shape), std::move(values));
+}
+
+bool same_plan(const KernelPlan &a, const KernelPlan &b) {
+  if (a.stages.size() != b.stages.size() || a.buffer_specs.size() != b.buffer_specs.size())
+    return false;
+  for (size_t i = 0; i < a.buffer_specs.size(); ++i)
+    if (a.buffer_specs[i].role != b.buffer_specs[i].role || a.buffer_specs[i].shape != b.buffer_specs[i].shape)
+      return false;
+  for (size_t i = 0; i < a.stages.size(); ++i)
+    if (!(a.stages[i].schedule == b.stages[i].schedule) ||
+        a.stages[i].destination_buffer != b.stages[i].destination_buffer ||
+        a.stages[i].read_buffers != b.stages[i].read_buffers)
+      return false;
+  return true;
+}
+
+// The bit-exact check. Generates build(inputs) and build(references), where
+// inputs[0] is the narrow tensor and each reference is what the test claims
+// that input's loads read. Requires inputs[0]'s binding to declare type with 2
+// bytes an element, both plans to take the same stages, a stage of the
+// narrow plan to be `path`, and both runs, with poisoned outputs, to give the
+// same bits.
+void expect_widened_bits(const std::string &what, const Build &build, const Tensors &inputs,
+                         const Tensors &references, StorageType type, GenerateOptions options,
+                         const std::string &path) {
+  const auto narrow = generate(build(inputs), options), wide = generate(build(references), options);
+  bool declared = false;
+  for (const auto &b : narrow.bindings)
+    declared |= b.input == inputs[0] && b.storage == type && b.byte_size == b.numel * 2;
+  check(declared, what + ": the narrow input's binding declares " + name(type));
+  check(same_plan(narrow.plan, wide.plan), what + ": narrow and widened plans take the same stages");
+  bool took = false;
+  for (const auto &stage : narrow.plan.stages)
+    took |= program_detail::stage_summary(stage).rfind(path, 0) == 0;
+  check(took, what + ": the plan has a " + path + " stage");
+  same_bits(run(narrow, what + " narrow"), run(wide, what + " widened"), what);
+}
+
+struct ReadPath {
+  std::string name, stage;
+  std::vector<int> narrow_shape;
+  Tensors others;
+  Build build;
+};
+
+std::vector<ReadPath> read_paths() {
+  const auto ids = tensor({6}, {3, 0, 99, 3, 41, 7});
+  return {
+      {"elementwise", "mul", {32, 64}, {random_floats({32, 64}, 1)},
+       [](const Tensors &t) { return t[0] * t[1]; }},
+      {"broadcast", "add", {1, 64}, {random_floats({32, 64}, 2)},
+       [](const Tensors &t) { return t[0] + t[1]; }},
+      {"transposed matmul operand", "matmul", {64, 256}, {random_floats({8, 256}, 3)},
+       [](const Tensors &t) { return matmul(t[1], transpose(t[0])); }},
+      {"row sum, the decode mat-vec", "reduce_sum", {64, 256}, {random_floats({256}, 4)},
+       [](const Tensors &t) { return sum(t[0] * t[1], {1}); }},
+      {"gather table", "gather", {100, 16}, {ids}, [](const Tensors &t) { return gather(t[0], t[1]); }},
+      {"scatter table", "scatter", {100, 16}, {ids, random_floats({6, 16}, 5)},
+       [](const Tensors &t) { return scatter(t[0], t[1], t[2]); }},
+  };
+}
+
+void conversions() {
+  for (const Backend backend : native_readers())
+    for (const StorageType type : narrow_types) {
+      const std::string what = name(backend) + " " + name(type);
+      const auto patterns = every_pattern(type);
+      const auto k = generate(patterns, {backend});
+      check(k.bindings[0].storage == type && k.bindings[0].byte_size == 65536 * 2,
+            what + " copy reads 2-byte elements");
+      const auto wide = widen(patterns);
+      same_bits(run(k, what + " copy"), {wide->values().begin(), wide->values().end()},
+                what + " loads every pattern as widen() does");
+    }
+}
+
+void read_path_battery() {
+  std::uint32_t seed = 10;
+  for (const Backend backend : native_readers())
+    for (const ScheduleMode mode : {ScheduleMode::Baseline, ScheduleMode::Default})
+      for (const StorageType type : narrow_types)
+        for (const auto &path : read_paths()) {
+          const std::string what = name(backend) + (mode == ScheduleMode::Baseline ? " Baseline " : " Default ") +
+                                   name(type) + " " + path.name;
+          Tensors inputs{random_narrow(path.narrow_shape, type, seed++)}, references{widen(inputs[0])};
+          inputs.insert(inputs.end(), path.others.begin(), path.others.end());
+          references.insert(references.end(), path.others.begin(), path.others.end());
+          GenerateOptions options{backend};
+          options.schedule = mode;
+          expect_widened_bits(what, path.build, inputs, references, type, options, path.stage);
+        }
+}
+
+void checker_rejections() {
+  const auto path = read_paths()[0];
+  const auto w = random_narrow(path.narrow_shape, StorageType::BF16, 99);
+  const auto wide = widen(w);
+  rejects<std::runtime_error>(
+      [&] {
+        expect_widened_bits("host-widened", path.build, {wide, path.others[0]}, {wide, path.others[0]},
+                            StorageType::BF16, {Backend::C}, path.stage);
+      },
+      "the check rejects a run compiled from widened values");
+  std::vector<float> numbers;
+  const auto bytes = w->bytes();
+  for (size_t i = 0; i < bytes.size(); i += 2) {
+    std::uint16_t h;
+    std::memcpy(&h, bytes.data() + i, 2);
+    numbers.push_back(static_cast<float>(h));
+  }
+  rejects<std::runtime_error>(
+      [&] {
+        expect_widened_bits("patterns as numbers", path.build, {w, path.others[0]},
+                            {tensor(path.narrow_shape, numbers), path.others[0]}, StorageType::BF16,
+                            {Backend::C}, path.stage);
+      },
+      "the check rejects a reference that reads the patterns as numbers");
+}
+
+void bindings() {
+  const auto w = tensor({3}, StorageType::BF16, {0x3F80, 0x4000, 0xC040});
+  const auto x = tensor({3}, {1, 2, 3});
+  auto generated = generate(w * x);
+  check(generated.source.find("const unsigned short *restrict buf0") != std::string::npos &&
+            generated.source.find("intellect_bf16(buf0[") != std::string::npos,
+        "C declares the bf16 parameter and widens its loads");
+  const auto plain = generate(widen(w) * x).source;
+  check(plain.find("intellect_") == std::string::npos && plain.find("float *restrict buf0") != std::string::npos,
+        "a float32 kernel defines no widening");
+  auto kernel = JitKernel::compile(generated, native(Backend::C));
+  same_bits(kernel.run(), {1, 4, -9}, "a bf16 kernel runs");
+  auto invalid = [](auto f, const std::string &what) {
+    return rejects_exactly<std::invalid_argument>(f, what, "jit: ");
+  };
+  const std::vector<float> floats{1, 2, 3};
+  check(invalid([&] { kernel.bind_input(0, floats); }, "float values for a bf16 input").find("bf16") !=
+            std::string::npos,
+        "a float span bound to a bf16 input names the storage");
+  const auto message = invalid([&] { kernel.bind_input(0, x); }, "a float32 tensor for a bf16 input");
+  check(message.find("f32") != std::string::npos && message.find("bf16") != std::string::npos,
+        "a tensor of another storage names both: " + message);
+  invalid([&] { kernel.bind_input(0, tensor({3}, StorageType::F16, {1, 2, 3})); }, "an f16 tensor for a bf16 input");
+  kernel.bind_input(0, tensor({3}, StorageType::BF16, {0x4000, 0x4000, 0x4000}));
+  same_bits(kernel.run(), {2, 4, 6}, "a rebound bf16 tensor");
+  kernel.reset_inputs();
+  same_bits(kernel.run(), {1, 4, -9}, "the retained bf16 tensor after reset");
+
+  auto flipped = generated;
+  flipped.bindings[0].storage = StorageType::F16;
+  invalid([&] { JitKernel::compile(flipped, native(Backend::C)); }, "a binding whose storage disagrees with its tensor");
+  auto resized = generated;
+  resized.bindings[0].byte_size = 12;
+  invalid([&] { JitKernel::compile(resized, native(Backend::C)); }, "a bf16 binding sized as float32");
+  rejects_exactly<std::runtime_error>([] { generate(tensor({1}, {1}), {Backend::C, "intellect_bf16"}); },
+                                      "a kernel named after a widening function", "codegen: ");
+}
+
+void viewer_preview() {
+  const auto trace = config.root / "trace.json";
+  viz::enable();
+  generate(tensor({2}, StorageType::F16, {0x3C00, 0xC000}) * tensor({2}, {1, 1}));
+  viz::save(trace);
+  viz::enable(false);
+  viz::clear();
+  std::ifstream in(trace);
+  const std::string text((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
+  check(text.find("f16 values [1, -2]") != std::string::npos, "the viewer previews an f16 input widened");
+}
 }
 
 int main(int argc, char **argv) {
@@ -175,6 +400,11 @@ int main(int argc, char **argv) {
     widen_matches_definition();
     tensors();
     backend_inventory();
+    conversions();
+    read_path_battery();
+    checker_rejections();
+    bindings();
+    viewer_preview();
     fs::remove_all(config.root);
     std::cout << "Storage: " << checks << " checks passed (LLVM "
               << (config.clang.empty() ? "absent" : "on") << ")\n";

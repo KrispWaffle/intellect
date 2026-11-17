@@ -771,6 +771,7 @@ CudaCode generate_cuda(const KernelPlan &plan, const std::string &kernel_name,
   Linearizer lin;
   lin.linearize(plan, genType::CUDA);
   auto info = validate_stages(lin, kernel_name);
+  require_float_globals(info, "CUDA");
   auto stages = lowered_stages(plan, lin);
   CudaCode code{{}, stage_launches(plan, lin, stages, kernel_name)};
   const auto groups = row_groups(plan);

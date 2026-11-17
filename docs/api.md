@@ -58,8 +58,12 @@ A narrow tensor is read-only: both `values()` overloads throw
 `std::logic_error`, and its `version` stays 0. `widen(t)` returns a new
 float32 ARRAY holding each element widened exactly, subnormals, `-0`,
 infinities and NaN payloads included, or `t` itself when it holds float32.
-No backend reads narrow inputs yet: `generate()` throws
-`std::invalid_argument` naming the input binding, its shape and its storage.
+Every load a kernel makes of such an input widens it the same way, and all
+arithmetic stays float32, so a run on narrow inputs gives the same bits as
+the run on their `widen()`ed copies. C and LLVM read narrow inputs; for
+assembly, CUDA and WGSL, `generate()` throws `std::invalid_argument` naming
+the input binding, its shape and its storage, and no backend widens an input
+on the host. See [f16 and bf16 inputs](operations.md#f16-and-bf16-inputs).
 
 ## Execution
 
@@ -417,6 +421,14 @@ For CPU backends, the callable entry has this C signature:
 void forward_pass(float *buf0, float *buf1, ..., float *output);
 ```
 
+An f16 or bf16 input is `const unsigned short *bufN` instead, in this entry
+and in every stage function, and takes the input's `bytes()`. The C source
+then defines `intellect_f16` or `intellect_bf16`, the functions that widen its
+loads, so those names cannot be kernel names. LLVM parameters are opaque
+`ptr` either way. Compile such C without flush-to-zero or
+denormals-are-zero modes, which `-ffast-math` can enable: the f16 widening
+reads a float32 subnormal for an f16 subnormal.
+
 C source also defines one function per stage, which that entry calls in order
 over each stage's full range. A stage function takes only the buffers the stage
 reads and writes, so the source grows with the number of stages rather than
@@ -446,7 +458,10 @@ CUDA emits `__global__` stage entries with the same pointer argument order.
 `k.launches` lists their names and launch dimensions.
 
 `k.bindings[i]` describes parameter `i`: `argument_index`, `role`, `dtype`,
-`shape`, `numel` and `byte_size`. Inputs used by the generated code come first, then any
+`shape`, `numel`, `byte_size` and `storage`. `storage` is the input Tensor's
+`storage_type()`, and `F32` for scratch and output; `byte_size` is `numel`
+times `storage_bytes(storage)`, and `dtype` stays `FLOAT`, the type each load
+yields. Inputs used by the generated code come first, then any
 `BufferRole::Scratch` buffers, then `BufferRole::Output` last. Input entries
 retain a `std::shared_ptr<const Tensor>` in `input`; scratch/output entries
 have null `input`. Check for `BufferRole::Input` before dereferencing `input`.
@@ -495,7 +510,9 @@ retains its owner.
 
 Use the input binding's `argument_index`, not its position among inputs.
 Scratch and output bindings cannot be rebound. Spans need the exact element
-count. Tensor replacements also need the exact compiled shape and storage.
+count and a float32 binding: bind an f16 or bf16 input with a Tensor of the
+same storage type. Tensor replacements also need the exact compiled shape and
+storage type, and hold their elements.
 `reset_inputs()` restores the original owners. At execution, each bound Tensor
 must still have the compiled shape and its storage.
 
