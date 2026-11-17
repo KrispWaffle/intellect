@@ -9,11 +9,13 @@
 #include <variant>
 #include <vector>
 
-inline std::vector<float> run_cuda_poisoned(const CudaJitKernel &kernel, const std::string &what) {
+template <class Kernel, class Input = CudaDeviceInput>
+std::vector<float> run_cuda_poisoned(const Kernel &kernel, const std::string &what) {
   const auto &g = kernel.generated();
   const auto context = kernel.context();
-  std::vector<CudaDeviceBuffer> buffers;
-  std::vector<CudaDeviceInput> inputs;
+  using Buffer = decltype(context.allocate(std::vector<int>{}));
+  std::vector<Buffer> buffers;
+  std::vector<Input> inputs;
   buffers.reserve(g.bindings.size());
   for (const auto &b : g.bindings) if (b.role == BufferRole::Input) {
     buffers.push_back(context.allocate(b.shape));

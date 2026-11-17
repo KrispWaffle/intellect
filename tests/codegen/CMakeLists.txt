@@ -35,3 +35,29 @@ intellect_add_test(codegen.fuzz TIMEOUT 600 LABELS codegen fuzz
     COMMAND intellect_graph_fuzz_tests --work-root "${fuzz_work}" --cc "${INTELLECT_TEST_CC}"
         --seed 20261023 --cases "${INTELLECT_FUZZ_CASES}" --steps "${INTELLECT_FUZZ_STEPS}" --require-families
         ${intellect_llvm_args})
+
+intellect_add_test_program(intellect_graph_fuzz_gpu_tests STRICT_FP SOURCES graph_fuzz_gpu_tests.cpp)
+intellect_test_work_dir(fuzz_gpu_work fuzz-gpu-work)
+if(INTELLECT_ENABLE_CUDA)
+    intellect_add_cuda_test(codegen.fuzz.cuda intellect_graph_fuzz_gpu_tests TIMEOUT 300 LABELS codegen fuzz cuda
+        ARGS --backend cuda --work-root "${fuzz_gpu_work}/cuda" --seed 20261023 --cases 64 --steps 16
+            --require-families)
+endif()
+if(INTELLECT_ENABLE_NERVE)
+    set(fuzz_nerve_required)
+    if(INTELLECT_REQUIRE_NERVE_TESTS)
+        set(fuzz_nerve_required --require)
+    endif()
+    intellect_add_test(codegen.fuzz.nerve GPU TIMEOUT 300 LABELS codegen fuzz cuda nerve
+        COMMAND intellect_graph_fuzz_gpu_tests --backend nerve --work-root "${fuzz_gpu_work}/nerve"
+            --seed 20261023 --cases 64 --steps 16 --require-families ${fuzz_nerve_required}
+        PROPERTIES SKIP_RETURN_CODE 77)
+endif()
+set(fuzz_webgpu_required)
+if(INTELLECT_REQUIRE_WEBGPU_TESTS)
+    set(fuzz_webgpu_required --require)
+endif()
+intellect_add_test(codegen.fuzz.webgpu GPU TIMEOUT 300 LABELS codegen fuzz webgpu
+    COMMAND intellect_graph_fuzz_gpu_tests --backend webgpu --work-root "${fuzz_gpu_work}/webgpu"
+        --seed 20261023 --cases 128 --steps 8 --require-families ${fuzz_webgpu_required}
+    PROPERTIES SKIP_RETURN_CODE 77)

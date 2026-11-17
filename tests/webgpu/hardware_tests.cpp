@@ -2,6 +2,7 @@
 #include "backends/webgpu/jit.hpp"
 #include "backends/webgpu/render.hpp"
 #include "support/check.hpp"
+#include "support/gpu_tolerance.hpp"
 #include "support/numeric_cases.hpp"
 #include "support/poison.hpp"
 #include <algorithm>
@@ -15,26 +16,6 @@
 #include <map>
 #include <string>
 #include <utility>
-
-// WGSL does not promise correctly rounded arithmetic: division may be off by
-// 2.5 ulp and exp, log, sin and the other builtins by more, so results are
-// compared with a tolerance instead of bit for bit.
-static std::string mismatch(const std::vector<float> &got, const std::vector<float> &want,
-                            float relative) {
-  if (got.size() != want.size())
-    return "size " + std::to_string(got.size()) + ", expected " + std::to_string(want.size());
-  for (size_t i = 0; i < got.size(); ++i) {
-    const float g = got[i], w = want[i];
-    bool ok;
-    if (std::isnan(w)) ok = std::isnan(g);
-    else if (std::isinf(w)) ok = g == w;
-    else ok = std::isfinite(g) && std::fabs(g - w) <= 1e-6f + relative * std::fabs(w);
-    if (!ok)
-      return "output " + std::to_string(i) + " is " + std::to_string(g) + ", expected " +
-             std::to_string(w);
-  }
-  return {};
-}
 
 enum class Difference {
   FlushSubnormals, // the reference of the inputs with subnormals flushed to zero
