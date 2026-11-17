@@ -333,6 +333,122 @@ With `bench --kernel ID`, unrelated unsupported paths run normally. The selected
 ID still needs a successful supported host call. Kernels compiled on worker
 threads have no capture ID, even if later called on the main thread.
 
+### Benchmark suite
+
+`intellect bench --suite` answers "is intellect faster or slower than last time
+on this machine?" It builds every program in `benchmarks/suite/`, runs each one
+on every device it can (the CPU, then CUDA), and each program checks its
+workloads against host references before timing them. The command prints every
+number with its change since this machine's previous run, records the run in a
+history, and rewrites a stats page from every run there.
+[Benchmarks](benchmarks.md#benchmark-suite) lists the workloads.
+
+```sh
+build/release/intellect bench --suite                  # anywhere inside a checkout
+build/release/intellect bench --suite --device cuda    # one device: cpu or cuda
+build/release/intellect bench --suite ~/src/intellect/benchmarks/suite
+```
+
+Without a folder, `--suite` looks for `benchmarks/suite` in the current
+directory and its parents, as git looks for `.git`. The folder's checkout, the
+nearest parent holding `src/intellect.hpp`, must be the one the build compiles,
+so the programs use the same headers as the libraries. `--suite` accepts
+`--device`, `--config`, `--cache-dir` and `--verbose`, all before the folder.
+
+```text
+cpu   kernels.matmul-1024                   212.4 GFLOP/s    +1.3%  better (was 209.7, 3cfcecc)
+cpu   training.mnist-step                   1.218 ms         +0.2%  worse  (was 1.216, 3cfcecc)
+cpu   training.transformer-step             2.731 ms       new
+```
+
+Each line shows the device, the result, its value and unit, and the change
+since the previous run of the same series that ran that device, with `better`
+or `worse` from the result's direction and the commit it is compared with. A
+result that run did not have shows `new`, and the command then lists any result
+that run had and this one did not. Changes are not tested against noise, so
+read a few percent as no change until repeated runs agree. Results go to stdout
+and notes to stderr.
+
+**Release builds measure.** A build whose `intellect.toml` says `Release`
+records a measurement only from a git checkout with no uncommitted changes to
+tracked files, no untracked files in the suite folder or `src/` that git does
+not ignore, and a build newer than every file in its `src/`; otherwise it lists
+the reasons and exits 1. Before building the programs it takes
+`/tmp/intellect-quiet.lock`, and `/tmp/intellect-gpu.lock` when CUDA is
+planned, the locks the dated `benchmarks/*/run_passes.sh` scripts take, without
+waiting, so its own builds never disturb another holder's measurement. After
+building, it checks that no compiler, build tool, test runner or `intellect_*`
+test program is running, matching process names rather than command lines and
+leaving out its own parents, and that no other process is using the GPU. It
+checks again after the last program, before recording, since the locks do not
+keep out a build started meanwhile. A held lock or a busy machine exits 75 and
+records nothing, naming the lock or the busy processes. A lock this process
+inherited counts as held by it, so
+`flock /tmp/intellect-gpu.lock intellect bench --suite` runs.
+
+**Other builds rehearse.** A Debug or any other non-Release build runs the same
+programs and checks and records into the same history under its own series,
+such as `anja (Debug)`. A series never shares a line or a change with another,
+so rehearsal numbers never mix with Release numbers. Rehearsals take no locks
+and report a busy machine without stopping.
+
+**Devices.** Without `--device`, the suite runs on every device and skips an
+unavailable one with a note. With `--device cuda`, an unavailable CUDA device
+exits 77 and records nothing, unless a program also failed, which exits 1.
+
+**Failures.** A program that fails to build or check, crashes, or prints no
+valid `result` line is reported with the end of its output, and nothing is
+recorded for it on that device. The other programs still run and are recorded,
+and the command exits 1. A program has no time limit; Ctrl+C stops it and the
+command, which exits 130 and records nothing.
+
+**History and page.** `INTELLECT_BENCH_HISTORY` names the history folder. It
+defaults to `$XDG_DATA_HOME/intellect/bench` or `~/.local/share/intellect/bench`
+(`~/Library/Application Support/intellect/bench` on macOS). Each run is one
+JSON file in its `runs/` folder, named by time, machine, commit and, for a
+rehearsal, build, and written once. Delete a file to drop a run. A file there
+that does not parse stops the command with its name. Every recorded run
+rewrites `index.html` in the history folder from all the runs. It is one file
+with its script and styles inline and loads nothing from the network: a row of
+charts per program (Training, then Kernels, then others), one panel per result
+and device with one line per series, a slider for the last N runs, details on
+hover, and a System table of each series' CPU, GPU, compiler and last commit.
+
+Two machines never write the same run file, so one history can be shared by
+keeping it in a git branch:
+
+```sh
+# once, from a checkout of the repository (git 2.42 or newer)
+git worktree add --orphan -b bench-history ~/intellect-bench-history
+cd ~/intellect-bench-history && echo index.html > .gitignore && git add .gitignore
+git commit -m "Start the benchmark history" && git push -u origin bench-history
+
+# on each other machine, from a checkout
+git fetch origin && git worktree add ~/intellect-bench-history bench-history
+
+# on every machine, in your shell profile
+export INTELLECT_BENCH_HISTORY=~/intellect-bench-history
+
+# each week, on each machine
+git -C ~/intellect-bench-history pull --rebase
+build/release/intellect bench --suite
+git -C ~/intellect-bench-history add runs
+git -C ~/intellect-bench-history commit -m "bench: $(hostname)" && git -C ~/intellect-bench-history push
+```
+
+The page is derived, so it stays out of the branch; the next run rebuilds it
+from every machine's runs.
+
+| Exit | Meaning |
+| --- | --- |
+| 0 | Every program passed on every device that ran; the run is recorded |
+| 1 | A program failed (the others that ran are recorded), or a Release run was refused |
+| 2 | Usage: an unknown option or device, no suite folder, or a build of another checkout |
+| 75 | A Release run with a lock held elsewhere, or a machine busy before or after the programs; nothing recorded |
+| 77 | The device `--device` names is unavailable and no program failed; nothing recorded |
+
+`--suite` runs on Linux and macOS. On Windows it exits 1.
+
 ### Kernel files
 
 A kernel file defines a namespace-scope `TensorPtr intellect_kernel()`:
@@ -378,8 +494,9 @@ a GPU or CUDA-enabled build. The legacy numeric device spelling remains valid.
 
 CMake writes `intellect.toml` beside the `intellect` executable, such as
 `build/release/intellect.toml` or `build/release/Release/intellect.toml`. It
-records the C++ compiler identity, flags, headers, link inputs, CUDA runtime
-directories, and JIT compiler defaults; CMake derives the headers, definitions,
+records the build type (the CMake configuration, such as `Release`), the C++
+compiler identity, flags, headers, link inputs, CUDA runtime directories, and
+JIT compiler defaults; CMake derives the headers, definitions,
 and link inputs from the library targets. File execution uses that exact build's
 library. An installed tree keeps the manifest in `lib/intellect` with paths
 relative to it; see [installing the CLI](building.md#install-the-cli).

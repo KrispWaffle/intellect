@@ -150,6 +150,7 @@ Result run(const process::Request &request) {
   // A signal that came while the child was starting may have missed it.
   if (const int signal = received.load()) child.signal(signal);
 #endif
-  return {child.wait().status(), received.load()};
+  const auto exit = child.wait();
+  return {exit.status(), received.load(), exit};
 }
 }

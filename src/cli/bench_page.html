@@ -1,0 +1,222 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>intellect benchmarks</title>
+<style>
+:root {
+  color-scheme: light dark;
+  --bg: #fafaf9; --panel: #ffffff; --fg: #1c1917; --muted: #6b6560; --grid: #e7e5e4;
+  --better: #15803d; --worse: #b91c1c;
+  --s0: #2563eb; --s1: #ea580c; --s2: #7c3aed; --s3: #0f766e; --s4: #be185d; --s5: #a16207;
+}
+@media (prefers-color-scheme: dark) {
+  :root {
+    --bg: #1c1917; --panel: #262321; --fg: #f5f5f4; --muted: #a8a29e; --grid: #3a3633;
+    --better: #4ade80; --worse: #f87171;
+    --s0: #60a5fa; --s1: #fb923c; --s2: #a78bfa; --s3: #2dd4bf; --s4: #f472b6; --s5: #facc15;
+  }
+}
+* { box-sizing: border-box; }
+body { margin: 0; background: var(--bg); color: var(--fg); font: 14px/1.45 system-ui, -apple-system, "Segoe UI", sans-serif; }
+header { padding: 16px; display: flex; flex-wrap: wrap; gap: 8px 24px; align-items: center; border-bottom: 1px solid var(--grid); }
+h1 { font-size: 18px; margin: 0; }
+h2 { font-size: 15px; margin: 20px 16px 8px; }
+.muted { color: var(--muted); }
+.legend { display: flex; flex-wrap: wrap; gap: 4px 16px; }
+.legend i { display: inline-block; width: 14px; height: 0; border-top: 3px solid; margin: 0 6px 3px 0; vertical-align: middle; }
+.legend i.rehearsal { border-top-style: dashed; }
+.panels { display: grid; grid-template-columns: repeat(auto-fill, minmax(min(100%, 320px), 1fr)); gap: 12px; padding: 0 16px; }
+.panel { background: var(--panel); border: 1px solid var(--grid); border-radius: 8px; padding: 10px 12px 6px; min-width: 0; }
+.panel h3 { margin: 0; font-size: 13px; font-weight: 600; overflow-wrap: anywhere; }
+.panel p { margin: 0 0 4px; font-size: 12px; }
+svg { display: block; width: 100%; height: auto; }
+svg text { fill: var(--muted); font-size: 10px; }
+svg .grid { stroke: var(--grid); }
+svg circle { cursor: pointer; }
+.system { padding: 0 16px; overflow-x: auto; }
+table { border-collapse: collapse; font-size: 13px; background: var(--panel); border: 1px solid var(--grid); }
+th, td { text-align: left; padding: 6px 10px; border-bottom: 1px solid var(--grid); vertical-align: top; }
+th { font-weight: 600; }
+#tip { position: fixed; z-index: 1; pointer-events: none; max-width: 320px; background: var(--panel); border: 1px solid var(--grid);
+  border-radius: 6px; padding: 6px 8px; font-size: 12px; box-shadow: 0 4px 12px rgb(0 0 0 / 0.2); }
+.better { color: var(--better); }
+.worse { color: var(--worse); }
+main { padding-bottom: 24px; }
+</style>
+</head>
+<body>
+<header>
+  <h1>intellect benchmarks</h1>
+  <span id="summary" class="muted"></span>
+  <label id="range">Last <input id="last" type="range" min="2"> <output id="shown"></output> runs</label>
+  <div class="legend" id="legend"></div>
+</header>
+<main id="rows"></main>
+<div id="tip" hidden></div>
+<script id="data" type="application/json">{"generated":null,"records":[]}</script>
+<script>
+"use strict";
+const data = JSON.parse(document.getElementById('data').textContent);
+const runs = data.records;
+const esc = s => String(s).replace(/[&<>"]/g, c => ({'&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;'})[c]);
+const day = t => t.slice(0, 10);
+const num = v => Math.abs(v) >= 1000 ? v.toFixed(0) : Math.abs(v) >= 100 ? v.toFixed(1) : v.toPrecision(3);
+const pct = c => (c >= 0 ? '+' : '') + (100 * c).toFixed(1) + '%';
+const verdict = (c, better) => c === 0 ? 'same' : (c > 0) === (better === 'higher') ? 'better' : 'worse';
+const title = s => s.charAt(0).toUpperCase() + s.slice(1);
+
+const series = [...new Set(runs.map(r => r.series))];
+const color = s => `var(--s${series.indexOf(s) % 6})`;
+const rehearsal = new Set(runs.filter(r => r.build !== 'Release').map(r => r.series));
+
+const panelsByKey = new Map();
+runs.forEach((run, index) => {
+  for (const r of run.results) {
+    const key = [r.name, r.device, r.unit].join('\u0000');
+    if (!panelsByKey.has(key))
+      panelsByKey.set(key, {name: r.name, device: r.device, unit: r.unit, better: r.better, lines: new Map()});
+    const panel = panelsByKey.get(key);
+    if (!panel.lines.has(run.series)) panel.lines.set(run.series, []);
+    const line = panel.lines.get(run.series);
+    const before = line[line.length - 1];
+    line.push({run: index, value: r.value, change: before ? r.value / before.value - 1 : null});
+  }
+});
+const order = ['training', 'kernels'];
+const rank = g => order.includes(g) ? order.indexOf(g) : order.length;
+const groups = new Map();
+for (const panel of [...panelsByKey.values()].sort((a, b) => a.name.localeCompare(b.name) || a.device.localeCompare(b.device))) {
+  const group = panel.name.split('.')[0];
+  if (!groups.has(group)) groups.set(group, []);
+  groups.get(group).push(panel);
+}
+const rows = [...groups.keys()].sort((a, b) => rank(a) - rank(b) || a.localeCompare(b));
+
+const shown = [];
+
+function chart(panel, first) {
+  const W = 320, H = 150, L = 50, R = 10, T = 10, B = 22;
+  const lines = [...panel.lines].map(([s, points]) => ({series: s, points: points.filter(p => p.run >= first)}))
+    .filter(l => l.points.length);
+  if (!lines.length) return '<p class="muted">No runs in this range.</p>';
+  const values = lines.flatMap(l => l.points.map(p => p.value));
+  let lo = Math.min(...values), hi = Math.max(...values);
+  const pad = (hi - lo) * 0.1 || Math.abs(hi) * 0.05 || 1;
+  lo -= pad;
+  hi += pad;
+  const span = Math.max(1, runs.length - 1 - first);
+  const x = r => (L + (r - first) / span * (W - L - R)).toFixed(1);
+  const y = v => (T + (hi - v) / (hi - lo) * (H - T - B)).toFixed(1);
+  let s = `<svg viewBox="0 0 ${W} ${H}" role="img" aria-label="${esc(panel.name)} on ${esc(panel.device)}">`;
+  const room = 6 - String(Math.trunc(hi - pad)).length;
+  const decimals = Math.max(0, Math.min(room, 1 - Math.floor(Math.log10(hi - lo))));
+  const ticks = new Map();
+  for (const v of [lo + pad, (lo + hi) / 2, hi - pad])
+    if (!ticks.has(v.toFixed(decimals))) ticks.set(v.toFixed(decimals), v);
+  for (const [label, v] of ticks)
+    s += `<line class="grid" x1="${L}" x2="${W - R}" y1="${y(v)}" y2="${y(v)}"/>` +
+         `<text x="${L - 4}" y="${+y(v) + 3}" text-anchor="end">${label}</text>`;
+  s += `<text x="${L}" y="${H - 6}">${day(runs[first].time)}</text>` +
+       `<text x="${W - R}" y="${H - 6}" text-anchor="end">${day(runs[runs.length - 1].time)}</text>`;
+  for (const l of lines) {
+    const c = color(l.series);
+    const dash = rehearsal.has(l.series) ? ' stroke-dasharray="4 3"' : '';
+    s += `<polyline fill="none" stroke="${c}" stroke-width="1.5"${dash} points="${l.points.map(p => `${x(p.run)},${y(p.value)}`).join(' ')}"/>`;
+    for (const p of l.points)
+      s += `<circle r="4" fill="${c}" cx="${x(p.run)}" cy="${y(p.value)}" data-run="${p.run}" data-value="${p.value}" data-change="${p.change ?? ''}"/>`;
+  }
+  return s + '</svg>';
+}
+
+function system() {
+  const latest = new Map();
+  const counts = new Map();
+  for (const r of runs) {
+    latest.set(r.series, r);
+    counts.set(r.series, (counts.get(r.series) || 0) + 1);
+  }
+  let html = '<h2>System</h2><div class="system"><table><thead><tr><th>Series</th><th>CPU</th><th>GPU</th>' +
+             '<th>Compiler</th><th>Last run</th><th>Runs</th></tr></thead><tbody>';
+  for (const s of series) {
+    const r = latest.get(s);
+    html += `<tr><td>${esc(s)}</td><td>${esc(r.cpu || '-')}</td><td>${esc(r.gpu || '-')}</td><td>${esc(r.compiler)}</td>` +
+            `<td>${day(r.time)}, ${esc(r.commit.slice(0, 7))} ${esc(r.subject)}${r.dirty ? ' (uncommitted changes)' : ''}</td>` +
+            `<td>${counts.get(s)}</td></tr>`;
+  }
+  return html + '</tbody></table></div>';
+}
+
+function draw(last) {
+  const first = Math.max(0, runs.length - last);
+  document.getElementById('shown').textContent = Math.min(last, runs.length);
+  shown.length = 0;
+  let html = '';
+  for (const group of rows) {
+    html += `<h2>${esc(title(group))}</h2><div class="panels">`;
+    for (const p of groups.get(group)) {
+      shown.push(p);
+      html += `<section class="panel" data-panel="${shown.length - 1}">` +
+              `<h3>${esc(p.name)} on ${esc(p.device)}</h3>` +
+              `<p class="muted">${esc(p.unit)}, ${p.better} is better</p>` + chart(p, first) + '</section>';
+    }
+    html += '</div>';
+  }
+  document.getElementById('rows').innerHTML =
+    runs.length ? html + system() : '<p class="muted" style="padding: 16px">No recorded runs yet.</p>';
+}
+
+document.getElementById('legend').innerHTML = series.map(s => {
+  let better = 0, worse = 0, last = null;
+  for (const panel of panelsByKey.values()) {
+    const line = panel.lines.get(s);
+    const point = line && line[line.length - 1];
+    if (!point) continue;
+    if (!last || runs[point.run].time > last.time) last = runs[point.run];
+  }
+  for (const panel of panelsByKey.values()) {
+    const point = (panel.lines.get(s) || []).find(p => runs[p.run] === last);
+    if (!point || point.change === null || point.change === 0) continue;
+    if (verdict(point.change, panel.better) === 'better') better++;
+    else worse++;
+  }
+  const detail = last ? `${day(last.time)}, ${last.commit.slice(0, 7)}: ${better} better, ${worse} worse` : '';
+  return `<span title="${esc(detail)}"><i class="${rehearsal.has(s) ? 'rehearsal' : ''}" style="color: ${color(s)}"></i>` +
+         `${esc(s)} <span class="muted">${esc(detail)}</span></span>`;
+}).join('');
+document.getElementById('summary').textContent = runs.length
+  ? `${runs.length} run${runs.length === 1 ? '' : 's'} from ${series.length} series, ${day(runs[0].time)} to ${day(runs[runs.length - 1].time)}`
+  : '';
+
+const tip = document.getElementById('tip');
+const main = document.getElementById('rows');
+main.addEventListener('mouseover', e => {
+  const dot = e.target.closest('circle');
+  if (!dot) return;
+  const panel = shown[dot.closest('.panel').dataset.panel];
+  const run = runs[+dot.dataset.run];
+  const change = dot.dataset.change === '' ? null : +dot.dataset.change;
+  const word = change === null ? '' : verdict(change, panel.better);
+  tip.innerHTML = `<b>${esc(run.series)}</b> ${day(run.time)}<br>${esc(run.commit.slice(0, 7))} ${esc(run.subject)}` +
+    `<br>${num(+dot.dataset.value)} ${esc(panel.unit)}` +
+    (change === null ? '<br>first run of this series'
+                     : `<br><span class="${word}">${pct(change)} ${word}</span> since its previous run`);
+  tip.hidden = false;
+  const r = dot.getBoundingClientRect();
+  tip.style.left = Math.max(8, Math.min(r.right + 8, innerWidth - tip.offsetWidth - 8)) + 'px';
+  tip.style.top = Math.max(8, r.top - tip.offsetHeight - 6) + 'px';
+});
+main.addEventListener('mouseout', e => {
+  if (e.target.closest('circle')) tip.hidden = true;
+});
+
+const slider = document.getElementById('last');
+slider.max = Math.max(2, runs.length);
+slider.value = Math.min(Math.max(2, runs.length), 26);
+document.getElementById('range').hidden = runs.length < 3;
+slider.addEventListener('input', () => draw(+slider.value));
+draw(+slider.value);
+</script>
+</body>
+</html>
