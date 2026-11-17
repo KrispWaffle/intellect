@@ -10,13 +10,14 @@ same bits. This folder measures decode tokens per second with both.
 |---|---|
 | `decode.cpp` | loads the checkpoint with bf16 weights, or float32 with `--f32`, compiles SmolLM2's cached decode step (`examples/webgpu/smollm.hpp`, resident `jit()`), prefills an 18-token chat prompt, decodes `--tokens` greedy tokens to warm up, then times `--rounds` rounds of `--tokens` tokens. The last line hashes every logit of every step |
 | `run.sh` | runs bf16 and `--f32` alternately, 3 processes each, under the quiet and GPU locks, into `results-DEVICE.txt` |
-| `results-cpu.txt` | its output on the CPU |
+| `results-cpu.txt`, `results-cuda.txt` | its output on the CPU and on CUDA |
 
 ```sh
 INTELLECT=build/release/intellect benchmarks/2026-11-17-narrow-weights/run.sh cpu MODEL_DIR
+INTELLECT=build/release/intellect benchmarks/2026-11-17-narrow-weights/run.sh cuda MODEL_DIR
 ```
 
-## Results
+## CPU
 
 anja: Ryzen 7 7800X3D (16 threads, DDR5), GCC 15.2.0 for the library and the
 JIT, release build, context 512, default schedule. 9 rounds of 32 tokens per
@@ -44,3 +45,32 @@ only 1.13x because they are not bound by memory: the MLP's down projection
 fuses `silu(gate) * up` into its row loop, so each of its 2048 rows recomputes
 all 8192 `expf` calls. That stage takes 6.1 ms per layer for 67 MB of float32
 weights (11 GB/s); its 24 layers take 146 of the 226 bf16 milliseconds.
+
+## CUDA
+
+The same machine and build, RTX 5070 (driver 595.99.02, NVRTC 12.8), run
+right after the CPU rounds with the driver's cache warm. Every process printed
+the same 128 tokens as on the CPU and the same logits hash,
+`c538387f12821ec6`, which differs from the CPU's because CUDA adds sums in
+another order.
+
+| Weights | Tokens/s, median (range) |
+|---|---|
+| float32 | 4.14 (4.11 to 4.15) |
+| bf16 | 8.03 (7.65 to 8.04) |
+
+1.94x, and again mostly outside the kernels. Per token, from
+`intellect profile` (8 tokens, one process per side):
+
+| Per token | float32 | bf16 |
+|---|---|---|
+| kernels, GPU execution | 13.6 ms | 10.1 ms |
+| the whole call | 322 ms mean, 241 ms fastest | 166 ms mean |
+
+The kernels read the weights 1.34x faster. The rest of each call is host work
+that scales with the weights' bytes: a resident CUDA program compares every
+captured input with a pinned host snapshot on every call, to skip uploading
+the ones that did not change, so each token compares 6.8 GB of float32 or
+3.4 GB of bf16 (inferred from the code and the time, not profiled). Without
+that comparison, decode on this GPU would be bound by its 10 to 14 ms of
+kernels.
