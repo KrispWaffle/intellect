@@ -3335,7 +3335,10 @@ function refreshLive() {
   const whole = t0 === prof.min && t1 === prof.max;
   T = prepare(JSON.parse(text));
   const now = old ? T.byId.get(String(old.id)) : null;
-  const same = !!now && now.steps.length === old.steps.length;
+  // A compile search replaces a kernel's plan steps without changing how many
+  // it has.
+  const shown = st => JSON.stringify(st, (key, value) => key === 'forceRender' ? undefined : value);
+  const same = !!now && now.steps.length === old.steps.length && shown(now.steps[S.step]) === shown(old.steps[S.step]);
   S.kernel = now ? now.index : 0;
   if (same) {
     if (S.view) S.view.kernel = now.index;
