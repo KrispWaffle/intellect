@@ -1,6 +1,9 @@
 #include "compiler/linearize.hpp"
 #include <algorithm>
+#include <bit>
+#include <cstdint>
 #include <limits>
+#include <sstream>
 #include <stdexcept>
 #include <tuple>
 #include <unordered_set>
@@ -1314,9 +1317,6 @@ void Linearizer::emit_stage(const StagePlan &plan, const IOpPtr &global,
       });
   };
   auto emit_nest = [&](const std::vector<Level> &levels, int count, int base) {
-    int lanes = 1;
-    for (const Level &l : levels)
-      lanes *= l.lanes;
     std::vector<int> extents;
     int span = count;
     for (const Level &l : levels) {
@@ -1389,6 +1389,10 @@ void Linearizer::emit_stage(const StagePlan &plan, const IOpPtr &global,
             local++;
           }
         }
+    if (opened.empty()) {
+      opened.push_back(open_nest(1));
+      loops.push_back(vars[static_cast<size_t>(opened[0])].nest[0]);
+    }
     std::vector<IOpPtr> positions;
     for (int l = 0; l < nest.lanes(); l++) {
       long long offset = 0;
@@ -1503,6 +1507,42 @@ void Linearizer::linearize(const KernelPlan &plan, genType target, bool loop_nes
   lower(plan, &cuts);
 }
 
+static uint64_t fingerprint(const IOp &node) {
+  const auto &[op, dtype, arg, id, src, shape, tensor, reduction, permutation, axis, starts,
+               steps] = node;
+  const auto &[kind, axes, keepdims] = reduction;
+  uint64_t h = 0xcbf29ce484222325ull;
+  auto mix = [&](uint64_t word) { h = (h ^ word) * 0x100000001b3ull; };
+  auto ints = [&](const std::vector<int> &values) {
+    mix(values.size());
+    for (int v : values)
+      mix(static_cast<uint32_t>(v));
+  };
+  mix(static_cast<uint64_t>(op));
+  mix(static_cast<uint64_t>(dtype));
+  mix(arg.index());
+  if (const float *f = std::get_if<float>(&arg))
+    mix(std::bit_cast<uint32_t>(*f));
+  else if (const int *i = std::get_if<int>(&arg))
+    mix(static_cast<uint32_t>(*i));
+  else
+    mix(std::hash<std::string>{}(std::get<std::string>(arg)));
+  mix(static_cast<uint32_t>(id));
+  mix(src.size());
+  for (const auto &s : src)
+    mix(reinterpret_cast<uintptr_t>(s.get()));
+  ints(shape);
+  mix(reinterpret_cast<uintptr_t>(tensor.get()));
+  mix(static_cast<uint64_t>(kind));
+  ints(axes);
+  mix(keepdims);
+  ints(permutation);
+  mix(static_cast<uint32_t>(axis));
+  ints(starts);
+  ints(steps);
+  return h;
+}
+
 void Linearizer::lower(const KernelPlan &plan, const std::vector<StageCuts> *cuts) {
   lowered_plan = {};
   lowered_iops.clear();
@@ -1556,6 +1596,8 @@ void Linearizer::lower(const KernelPlan &plan, const std::vector<StageCuts> *cut
   }
   stage_cuts = nullptr;
 
+  if (probing)
+    return;
   std::vector<IOpPtr> stack{plan.root};
   std::unordered_set<const IOp *> seen;
   while (!stack.empty()) {
@@ -1563,12 +1605,12 @@ void Linearizer::lower(const KernelPlan &plan, const std::vector<StageCuts> *cut
     stack.pop_back();
     if (!seen.insert(node.get()).second)
       continue;
-    lowered_sources.push_back({node, node->id, intern_key(node)});
+    lowered_sources.push_back({node, fingerprint(*node)});
     for (const auto &s : node->src)
       stack.push_back(s);
   }
   for (const auto &node : iops)
-    lowered_sources.push_back({node, node->id, intern_key(node)});
+    lowered_sources.push_back({node, fingerprint(*node)});
   lowered_iops = iops;
   lowered_plan = plan;
 }
@@ -1596,8 +1638,8 @@ std::vector<const StagePlan *> lowered_stages(const KernelPlan &plan,
   }
   if (inputs != lin.buffers.size())
     throw std::logic_error("scalar lowering has different input coverage");
-  for (const auto &[node, id, key] : lin.lowered_sources)
-    if (node->id != id || intern_key(node) != key)
+  for (const auto &[node, print] : lin.lowered_sources)
+    if (fingerprint(*node) != print)
       throw std::logic_error("scalar lowering source or instruction was mutated");
   std::vector<const StagePlan *> result;
   for (size_t i = 0; i < plan.stages.size(); i++) {

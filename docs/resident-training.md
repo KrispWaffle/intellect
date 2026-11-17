@@ -114,14 +114,14 @@ and values shared by several outputs remain materialized, so scheduling does
 not duplicate the shared forward computation.
 
 Custom optimizer subclasses, LLVM/assembly program execution and CUDA
-autotuning are rejected explicitly. `Optimizer::compile` still accepts custom
+autotuning are rejected explicitly. `Optimizer::compile` accepts custom
 subclasses and the LLVM and assembly backends.
 
 CUDA resident execution requires persistent buffers. Set `options.cuda.graphs`
 to capture the complete stage sequence; the two buffer parities have separate
 cached graphs. Batch data refreshes do not change buffer addresses. Set
 `options.cuda.stage_timing` for individual launch timings in direct mode;
-stage timing and graphs cannot be combined. Timing options keep the existing
+stage timing and graphs cannot be combined. Timing options have their usual
 CUDA meaning, including host launch gaps between recorded stage events.
 
 ```cpp
@@ -150,9 +150,10 @@ forward computation does not imply a single CUDA kernel.
 
 CUDA compares non-state inputs byte-for-byte with their last uploaded snapshot,
 so in-place host edits are observed and unchanged captured arrays avoid another
-transfer. Changed inputs use separate regions of pinned staging storage and
-one wait for the whole upload batch. This requires a host snapshot of each
-external input and a host comparison on each call. Explicit `upload_state()`
+transfer. A changed input over 256 KiB (64 KiB on Windows) is copied from its
+own pinned snapshot, and a smaller one from the caller's memory. The whole
+upload batch ends in one wait. This requires a host snapshot of each external
+input and a host comparison on each call. Explicit `upload_state()`
 always refreshes all state targets together, including after a buffer swap.
 
 Floating-point operation and reduction order remain part of the selected
@@ -167,30 +168,9 @@ costs when the application needs a checkpoint every step.
 
 Each optimizer feature runs the same way under `Optimizer::compile` and
 `compile_resident`, on CPU/C and CUDA, and its state survives host checkpoints.
-Two tests in `tests/nn` check this on a ReLU MLP with softmax cross-entropy, the
-model the examples train.
-
-- `nn.optimizer_exact` and `nn.optimizer_exact.cuda` are the main gate, with
-  tolerance 0. Host and resident steps give the same bits. A run that exports
-  a checkpoint, discards its step and compiles a new one on either path resumes
-  bit for bit, and `upload_state()` after three steps resumes from the
-  checkpoint. On a linear model, whose gradients are its inputs exactly, every
-  step matches a scalar float32 replay of PyTorch's documented update, so a
-  formula error fails without PyTorch installed.
-- `nn.pytorch_optimizers` and `nn.pytorch_optimizers.cuda` replay 20 updates
-  with float32 `torch.optim` (`foreach=False`, `fused=False`, TF32 off) from the
-  same initial weights and batches. Each run switches between the host and
-  resident paths through a host checkpoint. Every step's parameters, optimizer
-  state, learning rate of each group and loss must be within `rtol=1e-5, atol=5e-7`. When a
-  state series' largest reference magnitude exceeds 1, `atol` is multiplied by it:
-  RMSprop's momentum buffers sum normalized steps near 10, where float32
-  spacing alone exceeds `5e-7`. That is
-  tighter than the `rtol=2e-4, atol=2e-6` of the `mlp` workload in
-  `examples/benchmarks/compare_pytorch.py`, because the observed errors were far below
-  that. The script prints the largest absolute and relative error at every
-  step and the share of the bar each case uses; `--rtol`, `--atol` and
-  `--loss-atol` override the bar. It exits 77 when the configured Python has no
-  PyTorch 2.3 or later. The PyTorch reference always runs on CPU.
+`nn.optimizer_exact` checks this bit for bit against host formulas, and
+`nn.pytorch_optimizers` against float32 `torch.optim`; see
+[the test coverage](testing.md#coverage).
 
 | intellect | PyTorch reference |
 |---|---|

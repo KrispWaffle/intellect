@@ -279,6 +279,8 @@ private:
     using Kind = json::Value::Kind;
     const auto *dtype = info.find("dtype"), *shape = info.find("shape");
     const auto *offsets = info.find("data_offsets");
+    if (!valid_utf8(name))
+      fail("the name '" + escaped(name) + "' is not valid UTF-8, which safetensors requires");
     if (!info.is(Kind::Object) || !dtype || !dtype->is(Kind::String) || !shape ||
         !shape->is(Kind::Array) || !offsets || !offsets->is(Kind::Array) || offsets->items.size() != 2)
       fail("'" + name + "' needs a dtype string, a shape array and data_offsets [begin, end]");
@@ -324,7 +326,7 @@ std::span<const float> detail::checked_entry_values(const std::string &who, cons
   if (value->shape != shape)
     throw std::invalid_argument(who + ": '" + key + "' has shape " + shape_to_str(value->shape) +
                                 ", expected " + shape_to_str(shape));
-  return value->values();
+  return std::as_const(*value).values();
 }
 
 #ifndef _WIN32
@@ -370,7 +372,8 @@ void save(const StateDict &dict, const fs::path &path) {
   std::random_device random;
   char suffix[24];
   std::snprintf(suffix, sizeof suffix, ".%08x%08x.tmp", random(), random());
-  const fs::path temporary = path.string() + suffix;
+  fs::path temporary = path;
+  temporary += suffix;
   try {
     std::ofstream out(temporary, std::ios::binary | std::ios::trunc);
     if (!out)

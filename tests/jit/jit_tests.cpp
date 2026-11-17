@@ -3,6 +3,7 @@
 #include "support/poison.hpp"
 #include "support/reference.hpp"
 #include "support/stage_log.hpp"
+#include "support/sha256.hpp"
 #include "frontend/nn.hpp"
 #include <algorithm>
 #include <chrono>
@@ -353,8 +354,10 @@ void reaped_compiler(const JitOptions &opts, const fs::path &clang) {
   }
 
   check(sigaction(SIGCHLD, &reap, nullptr) == 0, "reap children in a SIGCHLD handler");
+  // The JIT blocks in waitpid on its compiler, so the handler reaps it only
+  // when the handler runs first: a few percent of compiles on a busy machine.
   reaped = 0;
-  for (int attempt = 0; attempt < 5 && reaped == 0; ++attempt)
+  for (int attempt = 0; attempt < 200 && reaped == 0; ++attempt)
     equal(run_poisoned(JitKernel::compile(plus, opts), "compiled beside a reaping handler"), {3, 4, 5});
   check(reaped > 0, "the handler reaped a compiler");
   reaped = 0;
@@ -435,6 +438,17 @@ void default_cache_directory() {
 }
 #endif
 
+void sha256_digests() {
+  check(sha256::text("") == "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+        "SHA-256 of nothing");
+  sha256::Sha256 split;
+  split.update(std::string_view("ab"));
+  split.update(std::string_view());
+  split.update(std::string_view("c"));
+  check(split.hex() == "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad",
+        "SHA-256 of abc across updates, one of them empty");
+}
+
 void compile_cache(JitOptions opts, const fs::path &root, const fs::path &sleeper) {
   opts.compile_cache_directory = root / "compile cache & ; $()";
   const auto &cache = opts.compile_cache_directory;
@@ -458,7 +472,8 @@ void compile_cache(JitOptions opts, const fs::path &root, const fs::path &sleepe
   fs::copy_file(minus_record, plus_record, fs::copy_options::overwrite_existing);
   equal(run_poisoned(JitKernel::compile(plus, keep), "plus from minus's record"), {-1, 0, 1});
   const auto kept = only_directory(opts.work_root);
-  check(read_bytes(kept / "kernel.c") == plus.source, "a hit writes the kernel source");
+  check(read_bytes(kept / "kernel.c") == "#define kernel intellect_jit_kernel\n" + plus.source,
+        "a hit writes the kernel source, which the module defines under its internal name");
   check(fs::exists(kept / "entry.c") && has_file(kept, "module"), "a hit writes the entry and the module");
   check(!fs::exists(kept / "compiler.log"), "a hit starts no compiler");
   fs::remove_all(kept);
@@ -517,6 +532,15 @@ void compile_cache(JitOptions opts, const fs::path &root, const fs::path &sleepe
   }
   check(records(cache).size() == stored_before, "a source that includes a file is not cached");
   fs::remove(coefficient_h);
+  for (const char *name : {"embedding_lookup", "included_bias", "imported", "incbins"}) {
+    GenerateOptions named;
+    named.kernel_name = name;
+    auto lookup = generate(tensor({3}, {1, 2, 3}) + tensor(2.0f), named);
+    lookup.cpu_stages.clear();
+    const auto before = records(cache).size();
+    equal(run_poisoned(JitKernel::compile(lookup, opts), name), {3, 4, 5});
+    check(records(cache).size() == before + 1, std::string(name) + " names no directive and is cached");
+  }
 
   auto off = keep; off.compile_cache_directory.clear();
   for (int build = 0; build < 2; ++build) {
@@ -603,11 +627,10 @@ int main(int argc, char **argv) {
       else throw std::runtime_error("unknown/incomplete argument: " + a);
     }
     check(!root.empty() && !cc.empty() && !sleeper.empty(), "required test arguments");
-    root=fs::absolute(root); fs::create_directories(root);
+    root=fs::absolute(root); fs::remove_all(root); fs::create_directories(root);
     JitOptions opts; opts.compiler=cc; opts.work_root=root / "native tests & shell ; $()";
     opts.compile_cache_directory.clear();
     fs::create_directories(opts.work_root);
-    check(entries(opts.work_root)==0, "work root initially clean");
     backend(genType::C, opts);
     backend(genType::ASM, opts);
     parallel_kernels(opts, root);
@@ -776,6 +799,7 @@ int main(int argc, char **argv) {
 #if !defined(_WIN32) && !defined(__APPLE__)
     default_cache_directory();
 #endif
+    sha256_digests();
     compile_cache(opts, root, sleeper);
     fs::remove_all(opts.work_root);
     std::cout << "JIT: " << checks << " checks passed\n";

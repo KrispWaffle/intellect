@@ -17,7 +17,7 @@ class PrologueTests {
   struct Case {
     std::string name;
     TensorPtr root;
-    bool exact_fast = false;
+    bool exact_default = false;
     bool nan_bits = false;
   };
 
@@ -498,7 +498,7 @@ public:
           splits += split;
           const auto name = c.name + " native backend=" + std::to_string(static_cast<int>(backend)) +
                             " mode=" + std::to_string(static_cast<int>(mode)) + (optimize ? " optimized" : " unoptimized");
-          same(run_poisoned(kernel, name), reference, name, c.exact_fast || !split, c.nan_bits);
+          same(run_poisoned(kernel, name), reference, name, c.exact_default || !split, c.nan_bits);
         }
       }
     }
@@ -574,7 +574,7 @@ public:
         const auto name = c.name + " CUDA mode=" + std::to_string(static_cast<int>(mode)) +
                           (optimize ? " optimized" : " unoptimized");
         same(run_cuda_poisoned(kernel, name), reference, name,
-             mode == ScheduleMode::Baseline || c.exact_fast, c.nan_bits);
+             mode == ScheduleMode::Baseline || c.exact_default, c.nan_bits);
         const auto &stages = kernel.generated().plan.stages;
         if (std::none_of(stages.begin(), stages.end(), [](const StagePlan &stage) {
               return stage.schedule.kind == ScheduleKind::CudaTreeRow;
@@ -597,7 +597,7 @@ public:
         auto kernel = CudaJitKernel::compile(std::move(generated), jit());
         const auto first = run_cuda_poisoned(kernel, c.name + " forced CUDA");
         same(first, baseline, c.name + " forced CUDA baseline",
-             c.exact_fast, c.nan_bits);
+             c.exact_default, c.nan_bits);
         same(kernel.run(), first, c.name + " forced CUDA repeat", true, true);
       }
     }

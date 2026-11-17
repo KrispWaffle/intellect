@@ -1,10 +1,11 @@
 #include "support/process.hpp"
 #include <algorithm>
 #include <cerrno>
+#include <charconv>
 #include <cstdlib>
+#include <future>
 #include <stdexcept>
 #include <system_error>
-#include <thread>
 #include <utility>
 
 #ifdef _WIN32
@@ -31,23 +32,6 @@ namespace fs = std::filesystem;
 namespace process {
 namespace {
 #ifdef _WIN32
-std::wstring wide(const std::string &text) {
-  if (text.empty()) return {};
-  const int size = MultiByteToWideChar(CP_UTF8, 0, text.data(), static_cast<int>(text.size()), nullptr, 0);
-  std::wstring out(static_cast<size_t>(size), L'\0');
-  MultiByteToWideChar(CP_UTF8, 0, text.data(), static_cast<int>(text.size()), out.data(), size);
-  return out;
-}
-
-std::string narrow(const std::wstring &text) {
-  if (text.empty()) return {};
-  const int size = WideCharToMultiByte(CP_UTF8, 0, text.data(), static_cast<int>(text.size()), nullptr, 0,
-                                       nullptr, nullptr);
-  std::string out(static_cast<size_t>(size), '\0');
-  WideCharToMultiByte(CP_UTF8, 0, text.data(), static_cast<int>(text.size()), out.data(), size, nullptr, nullptr);
-  return out;
-}
-
 [[noreturn]] void fail(const std::string &what) {
   throw std::system_error(static_cast<int>(GetLastError()), std::system_category(), what);
 }
@@ -89,6 +73,25 @@ HANDLE inheritable(HANDLE source, Handle &owner) {
 }
 #endif
 }
+
+#ifdef _WIN32
+std::wstring widen(const std::string &text) {
+  if (text.empty()) return {};
+  const int size = MultiByteToWideChar(CP_UTF8, 0, text.data(), static_cast<int>(text.size()), nullptr, 0);
+  std::wstring out(static_cast<size_t>(size), L'\0');
+  MultiByteToWideChar(CP_UTF8, 0, text.data(), static_cast<int>(text.size()), out.data(), size);
+  return out;
+}
+
+std::string narrow(const std::wstring &text) {
+  if (text.empty()) return {};
+  const int size = WideCharToMultiByte(CP_UTF8, 0, text.data(), static_cast<int>(text.size()), nullptr, 0,
+                                       nullptr, nullptr);
+  std::string out(static_cast<size_t>(size), '\0');
+  WideCharToMultiByte(CP_UTF8, 0, text.data(), static_cast<int>(text.size()), out.data(), size, nullptr, nullptr);
+  return out;
+}
+#endif
 
 bool NameLess::operator()(const std::string &a, const std::string &b) const {
 #ifdef _WIN32
@@ -169,7 +172,7 @@ std::string quote_command(const std::vector<std::string> &argv) {
   for (const auto &arg : argv) {
     if (!out.empty()) out += ' ';
 #ifdef _WIN32
-    out += narrow(quote(wide(arg)));
+    out += narrow(quote(widen(arg)));
 #else
     if (!arg.empty() && arg.find_first_not_of("abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789"
                                               "@%+=:,./-_") == arg.npos) {
@@ -213,9 +216,11 @@ std::string Exit::describe() const {
 
 static fs::path resolve(const Request &request) {
   if (request.argv.empty()) throw std::invalid_argument("no program to run");
+  if (request.timeout && request.output != Output::File)
+    throw std::invalid_argument("a timeout needs Output::File");
   const auto &text = request.argv.front();
 #ifdef _WIN32
-  const fs::path name = wide(text);
+  const fs::path name = widen(text);
 #else
   const fs::path name = text;
 #endif
@@ -238,12 +243,12 @@ Child::Child(const Request &request) : timeout(request.timeout) {
   const std::wstring exe = program.wstring();
   std::wstring command = L"\"" + exe + L"\""; // a Windows path cannot hold a quote
   for (size_t i = 1; i < request.argv.size(); ++i)
-    command += L" " + (request.cmd_tail ? wide(request.argv[i]) : quote(wide(request.argv[i])));
+    command += L" " + (request.cmd_tail ? widen(request.argv[i]) : quote(widen(request.argv[i])));
 
   std::vector<wchar_t> block;
   if (request.environment) {
     for (const auto &[name, value] : *request.environment) {
-      const auto entry = wide(name + "=" + value);
+      const auto entry = widen(name + "=" + value);
       block.insert(block.end(), entry.begin(), entry.end());
       block.push_back(L'\0');
     }
@@ -424,6 +429,16 @@ Child::Child(const Request &request) : timeout(request.timeout), group(request.t
     posix_spawn_file_actions_adddup2(&actions, fd, 2);
 #if defined(__GLIBC__) && (__GLIBC__ > 2 || __GLIBC_MINOR__ >= 34)
     posix_spawn_file_actions_addclosefrom_np(&actions, 3);
+#elif !defined(__APPLE__)
+    // Closes what is open now. A descriptor another thread opens without
+    // O_CLOEXEC before the spawn still reaches the child.
+    std::error_code unlisted;
+    for (const auto &entry : fs::directory_iterator("/proc/self/fd", unlisted)) {
+      const auto name = entry.path().filename().string();
+      int open_fd = -1;
+      std::from_chars(name.data(), name.data() + name.size(), open_fd);
+      if (open_fd > 2) posix_spawn_file_actions_addclose(&actions, open_fd);
+    }
 #endif
   } else if (request.output == Output::ToStderr) {
     posix_spawn_file_actions_adddup2(&actions, 2, 1);
@@ -441,6 +456,9 @@ Child::Child(const Request &request) : timeout(request.timeout), group(request.t
   sigaddset(&defaults, SIGCHLD);
   posix_spawnattr_setsigdefault(&attributes, &defaults);
   short flags = POSIX_SPAWN_SETSIGDEF;
+#ifdef __APPLE__
+  if (request.output == Output::File) flags |= POSIX_SPAWN_CLOEXEC_DEFAULT;
+#endif
   if (group || request.own_group) {
     flags |= POSIX_SPAWN_SETPGROUP;
     posix_spawnattr_setpgroup(&attributes, 0);
@@ -476,33 +494,38 @@ void Child::signal(int number) const noexcept { kill(group ? -pid : pid, number)
 
 Exit Child::wait() {
   if (result) return *result;
-  Exit exit;
-  for (;;) {
-    int status = 0;
-    const pid_t done = waitpid(pid, &status, timeout ? WNOHANG : 0);
-    if (done == pid) {
-      exit = WIFSIGNALED(status) ? Exit{Exit::Kind::Signaled, WTERMSIG(status)}
-                                 : Exit{Exit::Kind::Exited, WEXITSTATUS(status)};
-      break;
-    }
-    // The host ignores SIGCHLD or reaped the child itself, so its status is gone.
-    if (done < 0 && errno == ECHILD) break;
-    if (done < 0 && errno != EINTR) {
-      const int error = errno;
-      signal(SIGKILL);
-      result = exit;
-      throw std::system_error(error, std::generic_category(), "cannot wait for a child process");
-    }
-    if (timeout && std::chrono::steady_clock::now() - started >= *timeout) {
-      signal(SIGKILL);
-      while (waitpid(pid, nullptr, 0) < 0 && errno == EINTR) {
+  int status = 0, error = 0;
+  auto reap = [&] {
+    while (waitpid(pid, &status, 0) < 0)
+      if (errno != EINTR) {
+        error = errno;
+        return;
       }
-      exit = {Exit::Kind::TimedOut, timeout->count()};
-      break;
+  };
+  bool timed_out = false;
+  if (!timeout) {
+    reap();
+  } else {
+    // Another thread waits, so the timeout needs no polling. Killing the
+    // group ends its wait.
+    auto reaped = std::async(std::launch::async, reap);
+    if (reaped.wait_until(started + *timeout) == std::future_status::timeout) {
+      timed_out = true;
+      signal(SIGKILL);
     }
-    if (timeout) std::this_thread::sleep_for(std::chrono::milliseconds(5));
+    reaped.get();
   }
-  if (group) signal(SIGKILL);
+  if (group || (error && error != ECHILD)) signal(SIGKILL);
+  Exit exit;
+  if (error && error != ECHILD) {
+    result = exit;
+    throw std::system_error(error, std::generic_category(), "cannot wait for a child process");
+  }
+  if (timed_out)
+    exit = {Exit::Kind::TimedOut, timeout->count()};
+  else if (!error)
+    exit = WIFSIGNALED(status) ? Exit{Exit::Kind::Signaled, WTERMSIG(status)}
+                               : Exit{Exit::Kind::Exited, WEXITSTATUS(status)};
   result = exit;
   return exit;
 }

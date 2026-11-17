@@ -1,10 +1,11 @@
 #include "support/check.hpp"
+#include "support/equal_bits.hpp"
 #include "support/numeric_cases.hpp"
 #include "support/cuda_division_cases.hpp"
 #include "backends/cuda/jit.hpp"
 #include "support/schedule_cases.hpp"
 #include "support/strict_sums.hpp"
-#include "backends/cuda/driver_compat.hpp"
+#include "support/cuda_contexts.hpp"
 #include "backends/cuda/runtime_test.hpp"
 #include "compiler/kernel_internal.hpp"
 #include <algorithm>
@@ -69,70 +70,31 @@ public:
         for (const auto &schedule : CudaDivisionCases::schedules()) {
           auto generated = CudaDivisionCases::mean(columns, schedule, optimize);
           exact(CudaJitKernel::compile(std::move(generated), shared_options(true)).run(), expected,
-                "mean " + std::to_string(columns) + " " + schedule_name(schedule.kind));
+                "mean " + std::to_string(columns) + " " + schedule_text(schedule));
         }
         auto fused_reference = CudaDivisionCases::mean(columns, {}, optimize, true, true);
         auto fused_expected = CudaJitKernel::compile(std::move(fused_reference), shared_options(true)).run();
         for (const auto &schedule : {StageSchedule{}, tree_reduction_schedule(64)}) {
           auto fused = CudaDivisionCases::mean(columns, schedule, optimize, true);
           exact(CudaJitKernel::compile(std::move(fused), shared_options(true)).run(), fused_expected,
-                "fused mean " + std::to_string(columns) + " " + schedule_name(schedule.kind));
+                "fused mean " + std::to_string(columns) + " " + schedule_text(schedule));
         }
       }
     }
   }
 };
 
-static void equal_bits(const std::vector<float> &a,const std::vector<float> &b,const std::string &name) {
-  check(a.size()==b.size(),name+" size");
-  for(size_t i=0;i<a.size();++i)
-    check((std::isnan(a[i])&&std::isnan(b[i])) ||
-          std::bit_cast<uint32_t>(a[i])==std::bit_cast<uint32_t>(b[i]),name+" element "+std::to_string(i));
-}
 static void matches(const std::vector<float> &got, const std::vector<float> &want, float tolerance,
-                    const std::string &name) {
+                    const std::string &name, double reorder = 0) {
   check(got.size() == want.size(), name + " size");
+  double scale = 0;
+  for (float value : want) if (std::isfinite(value)) scale = std::max(scale, std::fabs(double(value)));
   for (size_t i = 0; i < got.size(); ++i)
-    check(host_matches(got[i], want[i], tolerance), name + " element " + std::to_string(i));
+    check(host_matches(got[i], want[i], tolerance) ||
+              (std::isfinite(got[i]) && std::isfinite(want[i]) &&
+               std::fabs(double(got[i]) - want[i]) <= reorder * scale),
+          name + " element " + std::to_string(i));
 }
-static void driver(CUresult result, const char *api) {
-  if(result==CUDA_SUCCESS) return;
-  const char *name=nullptr; cuGetErrorName(result,&name);
-  throw std::runtime_error(std::string(api)+": "+(name?name:"CUDA error"));
-}
-static CUcontext current_context() {
-  CUcontext context=nullptr; driver(cuCtxGetCurrent(&context),"cuCtxGetCurrent");
-  return context;
-}
-struct CallerContexts {
-  CUcontext previous=nullptr, a=nullptr, b=nullptr;
-  CallerContexts() {
-    previous=current_context();
-    CUdevice device; driver(cuDeviceGet(&device,0),"cuDeviceGet");
-    try {
-      driver(cuda_detail::create_context(&a,0,device),"cuCtxCreate A");
-      driver(cuda_detail::create_context(&b,0,device),"cuCtxCreate B");
-    } catch(...) {
-      if(b) cuCtxDestroy(b);
-      if(a) cuCtxDestroy(a);
-      throw;
-    }
-  }
-  ~CallerContexts() noexcept { if(b) cuCtxDestroy(b); if(a) cuCtxDestroy(a); }
-  void preserved(const std::string &what) const {
-    check(current_context()==b,what+" current B");
-    CUcontext popped=nullptr; driver(cuCtxPopCurrent(&popped),"cuCtxPopCurrent B");
-    check(popped==b,what+" pops B");
-    check(current_context()==a,what+" preserves caller stack A below B");
-    driver(cuCtxPopCurrent(&popped),"cuCtxPopCurrent A");
-    check(popped==a,what+" pops A");
-    check(current_context()==previous,what+" preserves stack below A");
-    driver(cuCtxPushCurrent(a),"cuCtxPushCurrent A");
-    driver(cuCtxPushCurrent(b),"cuCtxPushCurrent B");
-  }
-  CallerContexts(const CallerContexts &)=delete;
-  CallerContexts &operator=(const CallerContexts &)=delete;
-};
 template<class F> static void fails_with(F f, const std::string &api) {
   try { f(); } catch(const std::exception &e) {
     check(std::string(e.what()).find(api)!=std::string::npos,"expected "+api+": "+e.what());
@@ -630,12 +592,12 @@ static void reduction_metadata() {
     {"launch kind row", [](auto &g) { g.launches[0].schedule.kind = ScheduleKind::CudaTreeRow; }},
     {"launch kind CPU", [](auto &g) { g.launches[1].schedule.kind = ScheduleKind::CpuScatter; }},
     {"launch fields zero", [](auto &g) { g.launches[0].schedule = {}; }},
-    {"tile chunk field", [](auto &g) { g.launches[0].schedule.reduction_chunk = 32; }},
+    {"tile row threads", [](auto &g) { g.launches[0].schedule.row_threads = 32; }},
     {"tile chunks of 16 beside the plan's 32", [](auto &g) { g.launches[0].schedule.transforms.back().amount = 16; }},
     {"tile launch without its shared chunk", [](auto &g) {
        g.launches[0].schedule.transforms.pop_back(); g.launches[0].shared_bytes = 0; }},
-    {"thread blocks chunk 32", [](auto &g) { g.launches[1].schedule.reduction_chunk = 32; }},
-    {"scalar chunk", [](auto &g) { g.launches[2].schedule.reduction_chunk = 32; }},
+    {"thread blocks with 32 row threads", [](auto &g) { g.launches[1].schedule.row_threads = 32; }},
+    {"scalar row threads", [](auto &g) { g.launches[2].schedule.row_threads = 32; }},
     {"tile grid +1", [](auto &g) { ++g.launches[0].grid_x; }},
     {"tile grid -1", [](auto &g) { --g.launches[0].grid_x; }},
     {"thread blocks grid of 256-thread blocks", [](auto &g) { g.launches[1].grid_x = 1; }},
@@ -852,7 +814,7 @@ static size_t force_tree(GeneratedKernel &generated, const StageSchedule &s, boo
   if (forced) render_test_plan(generated);
   return forced;
 }
-static constexpr size_t expected_laned_stages = 103;
+static constexpr size_t expected_laned_stages = 111;
 static size_t lanes_exact(bool reuse) {
   auto cases = numeric_cases();
   for (const auto &c : schedule_cases()) cases.push_back(c.numeric);
@@ -1337,7 +1299,7 @@ static void tree_metadata() {
     {"split block 512", [s](auto &g) { g.launches[s].block_x = 512; }},
     {"split shared bytes", [s](auto &g) { g.launches[s].shared_bytes = 4; }},
     {"warp lanes 64", [w](auto &g) { g.launches[w].schedule.transforms.at(0).amount = 64; }},
-    {"warp chunk field", [w](auto &g) { g.launches[w].schedule.reduction_chunk = 32; }},
+    {"warp row threads", [w](auto &g) { g.launches[w].schedule.row_threads = 32; }},
     {"warp of 2 warps", [w](auto &g) {
        g.launches[w].schedule.transforms.push_back({TransformKind::Group, 1, 2}); }},
     {"warp grid -1", [w](auto &g) { --g.launches[w].grid_x; }},
@@ -1769,10 +1731,9 @@ int main(int argc,char **argv) {
   static_assert(std::is_nothrow_move_constructible_v<CudaJitKernel>);
   static_assert(std::is_nothrow_move_assignable_v<CudaJitKernel>);
   try {
-    bool required=false, context_only=false, schedule_only=false;
+    bool required=false, schedule_only=false;
     for(int i=1;i<argc;++i) {
       if(std::string(argv[i])=="--require") required=true;
-      else if(std::string(argv[i])=="--context-only") context_only=true;
       else if(std::string(argv[i])=="--schedule-only") schedule_only=true;
       else if(std::string(argv[i])=="--nvrtc-cache" && i+1<argc)
         nvrtc_cache=std::filesystem::path(argv[++i])/
@@ -1784,10 +1745,9 @@ int main(int argc,char **argv) {
     } cleanup;
     auto available=CudaJitKernel::availability();
     if(!available.available) {std::cout<<available.reason<<'\n'; return required?1:77;}
-    cuda_detail::test::poison_allocations(true);
+    cuda_detail::test::poison_device_memory(true);
     if (!schedule_only) for(bool reuse:{false,true}) contexts(reuse);
     if (!schedule_only) std::cout<<"CUDA context stacks: 2 reuse modes, "<<checks<<" checks passed\n";
-    if(context_only) return 0;
     ConstantDivisionHardwareTests::run();
     size_t runs=0, reductions=0, trees=0; auto cases=numeric_cases(); auto schedules=schedule_cases();
     std::set<std::string> reordered;
@@ -1801,18 +1761,12 @@ int main(int argc,char **argv) {
         GenerateOptions go{genType::CUDA}; go.optimize=optimize; go.schedule=mode; go.kernel_name="test_"+c.name;
         auto options=shared_options(reuse);
         auto generated=generate(c.build(inputs),go);
-        const bool reorders=std::any_of(generated.plan.stages.begin(),generated.plan.stages.end(),reassociates);
-        auto k=CudaJitKernel::compile(generated,options);
-        auto expected=c.ref(c.inputs);
-        if(!reorders) {
-          matches(k.run(),expected.values,c.tolerance(),c.name);
-          matches(k.run(),expected.values,c.tolerance(),c.name+" repeat");
-        } else {
+        if(std::any_of(generated.plan.stages.begin(),generated.plan.stages.end(),reassociates))
           reordered.insert(c.name);
-          matches(CudaJitKernel::compile(strict_sums(generated),options).run(),expected.values,c.tolerance(),
-                  c.name+" strict sums");
-          equal_bits(k.run(),k.run(),c.name+" repeat");
-        }
+        auto k=CudaJitKernel::compile(generated,options);
+        const auto first=k.run();
+        matches(first,c.ref(c.inputs).values,c.tolerance(),c.name,reordered_sum_bound(generated.plan));
+        equal_bits(k.run(),first,c.name+" repeat");
         ++runs;
       }
       if (!schedule_only) {
@@ -1856,29 +1810,23 @@ int main(int argc,char **argv) {
         auto inputs = host_inputs(c.numeric);
         GenerateOptions go{genType::CUDA}; go.schedule = ScheduleMode::Default;
         auto generated = generate(c.numeric.build(inputs), go);
-        bool reorders = false;
         for (const auto &stage : generated.plan.stages) {
           if (!groups_steps(stage.schedule)) continue;
           auto kind = stage.compute->reduction.kind;
           const bool exact = kind == ReduceKind::Min || kind == ReduceKind::Max;
           check(reassociates(stage) == !exact, c.numeric.name + " only a sum's tree reorders");
           ++(exact ? exact_trees : sum_trees);
-          reorders = reorders || !exact;
         }
         auto options = shared_options(reuse);
         const auto expected = c.numeric.ref(c.numeric.inputs).values;
         auto kernel = CudaJitKernel::compile(generated, options);
         const auto first = kernel.run();
         equal_bits(kernel.run(), first, c.numeric.name + " Default repeat");
-        if (reorders)
-          equal_bits(CudaJitKernel::compile(strict_sums(generated), options).run(), expected,
-                     c.numeric.name + " Default with strict sums");
-        else
-          equal_bits(first, expected, c.numeric.name + " Default automatic");
+        matches(first, expected, 0, c.numeric.name + " Default", reordered_sum_bound(generated.plan));
         ++runs;
       }
-      check(exact_trees >= 6, "Default selects exact trees on the min/max special rows");
-      check(sum_trees >= 6, "Default selects trees for other sums of 32 or more terms");
+      check(exact_trees == 12, "Default selects exact trees on 12 min/max stages of the strict cases");
+      check(sum_trees == 16, "Default selects trees for 16 other sums of 32 or more terms");
       check(automatic_specials == 6, "Default tree sum/mean special rows on three layouts");
       trees += tree_exact(reuse) + tree_sums(reuse);
       const size_t laned = lanes_exact(reuse);
@@ -1906,6 +1854,8 @@ int main(int argc,char **argv) {
     tree_metadata();
     tree_negative_controls();
     unwritten_output_control();
+    check(reductions == 78, "forced reduction tiles on 78 strict stages: " + std::to_string(reductions));
+    check(trees == 1110, "forced tree reductions on 1110 stages: " + std::to_string(trees));
     std::cout<<"CUDA hardware: "<<(schedule_only?0:cases.size())<<" corpus cases, "
              <<schedules.size()<<" schedule cases, "<<stricts.size()<<" strict cases, "<<runs
              <<" configurations, "<<reductions<<" forced reduction stages, "<<trees

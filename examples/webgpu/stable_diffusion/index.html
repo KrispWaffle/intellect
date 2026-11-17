@@ -66,6 +66,10 @@
 </main>
 <script type="module">
   const $ = (id) => document.getElementById(id);
+  // A worker's scripts load without asking the server whether a cached copy, perhaps another
+  // page's from this address, is current; a no-cache fetch refreshes them first.
+  await Promise.allSettled(['worker.js', 'intellect-webgpu.js', 'clip_tokenizer.js']
+    .map((file) => fetch(file, { cache: 'no-cache' })));
   const worker = new Worker('worker.js', { type: 'module' });
   const fill = (bar, fraction) => { bar.firstElementChild.style.width = `${(fraction * 100).toFixed(1)}%`; };
   let busy = true, ready = '';
@@ -98,8 +102,13 @@
     }
     if (data.error) {
       $('status').textContent = `Error: ${data.error}`;
-      setBusy(false);
+      setBusy(!ready);
     }
+  };
+  worker.onerror = (event) => {
+    $('status').textContent = `Error: ${event.message || 'the worker did not load'}`;
+    ready = '';
+    setBusy(true);
   };
 
   $('form').addEventListener('submit', (event) => {

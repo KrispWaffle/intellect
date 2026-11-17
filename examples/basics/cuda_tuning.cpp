@@ -88,7 +88,7 @@ static void tuning(const CudaJitKernel &kernel) {
             << " optional_ms_to_commit=" << info.elapsed_ms
             << " budget_exceeded=" << info.budget_exceeded << '\n';
   for (const auto &measurement : info.measurements)
-    std::cout << "  " << (measurement.tile16 ? "tile16" : "scalar")
+    std::cout << "  " << (measurement.tiled ? "tiled" : "scalar")
               << " median_execution_ms=" << measurement.execution_ms
               << " samples=" << measurement.samples << '\n';
   if (!info.reason.empty()) std::cout << "  reason=" << info.reason << '\n';
@@ -110,7 +110,7 @@ static void run(CudaJitKernel &kernel, const Workload &w, const char *label) {
 
 static CudaJitKernel compile(const Workload &w, const std::string &name,
                              const CudaJitOptions &options) {
-  GenerateOptions generation{genType::CUDA};
+  GenerateOptions generation{Backend::CUDA};
   generation.kernel_name = name;
   const auto begin = Clock::now();
   auto kernel = CudaJitKernel::compile(w.output, generation, options);

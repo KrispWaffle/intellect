@@ -2,16 +2,11 @@
 #include "cli/report.hpp"
 #include "cli/source_capture.hpp"
 #include "viz/trace.hpp"
-#include <algorithm>
-#include <bit>
 #include <chrono>
-#include <cmath>
 #include <iomanip>
 #include <charconv>
-#include <cstring>
 #include <fstream>
 #include <iostream>
-#include <limits>
 #include <locale>
 #include <sstream>
 #include <string>
@@ -52,29 +47,6 @@ static Example broadcast_example() {
   auto b = tensor({3}, {1, 2, 3});
   return {a + b, {{"a", a}, {"b", b}}};
 }
-
-static const char *usage =
-    "Usage: intellect [options]\n"
-    "\n"
-    "Generate a float32 kernel for a built-in example and print\n"
-    "its source. Only --run compiles and executes it.\n"
-    "\n"
-    "Options:\n"
-    "  --example NAME   neuron (default): out = x * w + b\n"
-    "                   mul-add:          out = a * b + a\n"
-    "                   matmul, reduction (row sums), broadcast\n"
-    "  --run            compile once and print output values instead of source\n"
-    "  --compiler FILE  GCC-compatible driver for native --run\n"
-    "  --work-root DIR  JIT artifact parent directory for native --run\n"
-    "  --device INDEX   CUDA device for --emit cuda --run (default: 0)\n"
-    "  --emit KIND      c (default), llvm, asm, cuda or wgsl\n"
-    "  --name SYMBOL    kernel function name (default: kernel)\n"
-    "  --output FILE    write the source to FILE instead of stdout\n"
-    "  --no-opt         skip graph optimization\n"
-    "  --abi ABI        x86-64 calling convention for --emit asm:\n"
-    "                   native (default), sysv or windows\n"
-    "  --bindings       describe the kernel arguments on stderr\n"
-    "  -h, --help       show this help\n";
 
 static int usage_error(const std::string &message) {
   std::cerr << "intellect: " << message << "\n"
@@ -139,10 +111,7 @@ int intellect_kernel_command(int argc, char **argv, TensorPtr user_kernel) {
       dest = argv[++i];
       return true;
     };
-    if (arg == "-h" || arg == "--help") {
-      std::cout << usage;
-      return 0;
-    } else if (arg == "--example") {
+    if (arg == "--example") {
       if (!value(example_name))
         return usage_error("--example needs a value");
     } else if (arg == "--emit") {
@@ -315,7 +284,8 @@ int intellect_kernel_command(int argc, char **argv, TensorPtr user_kernel) {
       execution_options.device = options.backend == genType::CUDA   ? Device::cuda(device_ordinal)
                                  : options.backend == genType::WGSL ? Device::webgpu()
                                                                     : Device::cpu();
-      auto executable = Kernel::compile(std::move(kernel), execution_options);
+      const std::source_location no_call_site{};
+      auto executable = Kernel::compile(std::move(kernel), execution_options, no_call_site);
       if (profile) {
         std::vector<float> output(executable.generated().bindings.back().numel);
         const auto start = std::chrono::steady_clock::now();
@@ -329,40 +299,14 @@ int intellect_kernel_command(int argc, char **argv, TensorPtr user_kernel) {
                << std::setprecision(9) << elapsed << ',' << elapsed << ',' << elapsed << ','
                << elapsed << ",\"\"\n";
         if (viz::enabled())
-          viz::profiled({{"kernel", name, emit, "", 1, 1, 1, 0, elapsed * 1000, elapsed * 1000,
+          viz::profiled({{"kernel", name, emit, "", 1, 1, 0, elapsed * 1000, elapsed * 1000,
                           elapsed * 1000}});
         return print_report("profile", report);
       }
       if (benchmark) {
         std::vector<float> output(executable.generated().bindings.back().numel);
         executable.run_into(output);
-        const auto expected = output;
-        auto poison = [&] {
-          for (size_t i = 0; i < output.size(); ++i)
-            output[i] = std::isnan(expected[i]) ? 0 : std::numeric_limits<float>::quiet_NaN();
-        };
-        auto checked_run = [&] {
-          poison();
-          executable.run_into(output);
-          for (size_t i = 0; i < output.size(); ++i)
-            if (std::bit_cast<std::uint32_t>(output[i]) != std::bit_cast<std::uint32_t>(expected[i]) &&
-                !(std::isnan(output[i]) && std::isnan(expected[i])))
-              throw std::runtime_error("benchmark output changed between calls");
-        };
-        for (int i = 0; i < warmups; ++i) checked_run();
-        std::vector<double> times;
-        for (int i = 0; i < samples; ++i) {
-          poison();
-          auto start = std::chrono::steady_clock::now();
-          executable.run_into(output);
-          times.push_back(std::chrono::duration<double, std::milli>(
-              std::chrono::steady_clock::now() - start).count());
-          for (size_t j = 0; j < output.size(); ++j)
-            if (std::bit_cast<std::uint32_t>(output[j]) != std::bit_cast<std::uint32_t>(expected[j]) &&
-                !(std::isnan(output[j]) && std::isnan(expected[j])))
-              throw std::runtime_error("benchmark output changed between calls");
-        }
-        std::sort(times.begin(), times.end());
+        const auto times = source_capture::sample(output, warmups, samples, [&] { executable.run_into(output); });
         const double median = (times[(times.size() - 1) / 2] + times[times.size() / 2]) / 2;
         std::ostringstream report;
         report.imbue(std::locale::classic());

@@ -29,7 +29,6 @@ import time
 class AaArtifacts:
     ROOT = Path(__file__).resolve().parents[2]
     TINY = ("elementwise-256", "matmul-7x13x11")
-    POLICIES = ("baseline", "default", "scalar32-reduction", "staged32-reduction", "tile16")
     _checks = None
 
     @staticmethod
@@ -597,7 +596,8 @@ class AaRunner:
         parser.add_argument("--reps", required=True, type=int, help="fixed number of process pairs; no adaptive stopping")
         parser.add_argument("--samples", type=int, default=15)
         parser.add_argument("--warmups", type=int, default=3)
-        parser.add_argument("--schedules", default=",".join(AaArtifacts.POLICIES))
+        policies = AaArtifacts.checks().POLICIES
+        parser.add_argument("--schedules", default=",".join(policies))
         parser.add_argument("--mode", choices=("both", "allocate", "reuse"), default="both")
         parser.add_argument("--case", help="explicit one-workload subset; otherwise preserve the full native catalog")
         parser.add_argument("--smoke", action="store_true", help="retain every case; use --samples/--warmups to shorten")
@@ -613,7 +613,7 @@ class AaRunner:
                             help="validated inactive advisory floor document; never gates performance")
         args = parser.parse_args(argv)
         args.schedules = args.schedules.split(",")
-        if not args.schedules or len(set(args.schedules)) != len(args.schedules) or set(args.schedules) - set(AaArtifacts.POLICIES):
+        if not args.schedules or len(set(args.schedules)) != len(args.schedules) or set(args.schedules) - set(policies):
             parser.error("--schedules must list distinct supported policies")
         for key, low, high in (("reps", 1, 1000000), ("samples", 1, 1000), ("warmups", 0, 100),
                                ("seed", 0, 2**32 - 1), ("device", 0, 2**31 - 1),

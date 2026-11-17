@@ -6,12 +6,14 @@
 #include "support/reference.hpp"
 #include "support/strict_sums.hpp"
 #include <algorithm>
+#include <atomic>
 #include <bit>
 #include <cmath>
 #include <cstring>
 #include <filesystem>
 #include <iostream>
 #include <string>
+#include <thread>
 #include <utility>
 
 static NerveContext &shared_context() {
@@ -33,9 +35,6 @@ static void equal_bits(const std::vector<float> &a, const std::vector<float> &b,
           name + " element " + std::to_string(i) + ": " + std::to_string(a[i]) + " and " + std::to_string(b[i]));
 }
 
-// Runs a kernel twice on device buffers, each time into an output poisoned on
-// the device, so a launch that wrote nothing or only part fails. The second
-// run takes the path for unchanged buffer addresses.
 static std::vector<float> run_resident_poisoned(const NerveKernel &kernel, const std::string &what) {
   NerveContext context = kernel.context();
   const auto &bindings = kernel.generated().bindings;
@@ -51,9 +50,10 @@ static std::vector<float> run_resident_poisoned(const NerveKernel &kernel, const
   }
   auto output = context.allocate(bindings.back().shape);
   std::vector<float> first(output.numel()), second(output.numel());
-  int call = 0;
+  constexpr std::uint32_t poison_of_run[] = {0x7fc0deadu, 0xdeadbeefu};
+  int run = 0;
   for (auto *result : {&first, &second}) {
-    output.upload(std::vector<float>(output.numel(), std::bit_cast<float>(call++ ? 0xdeadbeefu : 0x7fc0deadu)));
+    output.upload(std::vector<float>(output.numel(), std::bit_cast<float>(poison_of_run[run++])));
     kernel.run_device(inputs, output);
     output.download(*result);
   }
@@ -62,7 +62,6 @@ static std::vector<float> run_resident_poisoned(const NerveKernel &kernel, const
   return first;
 }
 
-// Every numeric case, against its host reference, under both schedules.
 static void numeric_corpus() {
   const auto cases = numeric_cases();
   size_t runs = 0, launches = 0, reordered = 0;
@@ -97,9 +96,6 @@ static void numeric_corpus() {
   std::cout << "nerve numeric corpus: " << runs << " kernels, " << launches << " launches, " << reordered << " with reordered sums\n";
 }
 
-// Graphs large enough for many blocks per launch, shared memory and tree
-// reductions. The CUDA backend runs the same source through the same NVRTC
-// options, so the results must be the same bits.
 static void large_graphs_match_cuda() {
   HostRandom rng(20261116);
   auto input = [&](std::vector<int> shape) {
@@ -164,7 +160,6 @@ static void transfers() {
     check(buffer.initialized(), name + " is initialized by upload");
     buffer.download(back);
     check(values == back, name + " comes back intact");
-    // A second pattern, so a download that returned the first upload's staging contents fails.
     for (float &v : values) v = -v;
     buffer.upload(values);
     buffer.download(back);
@@ -185,6 +180,39 @@ static void transfers() {
   std::vector<float> one(1);
   moved.download(one);
   check(one[0] == 3.5f, "a moved buffer keeps its allocation");
+}
+
+static void beside_cuda() {
+  auto a = std::make_shared<Tensor>(std::vector<int>{4096}, std::vector<float>(4096, 1.0f));
+  const auto generated = generate(a + tensor(1.0f), GenerateOptions{genType::CUDA});
+  std::atomic<bool> stop{false};
+  std::atomic<size_t> cuda_runs{0};
+  std::thread busy([&] {
+    while (!stop) {
+      auto kernel = CudaJitKernel::compile(generated);
+      for (int i = 0; i < 64 && !stop; ++i) {
+        kernel.run();
+        ++cuda_runs;
+      }
+    }
+  });
+  NerveOptions nerve;
+  nerve.context = shared_context();
+  auto kernel = NerveKernel::compile(generated, nerve);
+  auto buffer = shared_context().allocate({4096});
+  std::vector<float> values(4096, 2.0f), back(4096);
+  size_t wrong = 0;
+  for (int i = 0; i < 20000; ++i) {
+    values[0] = static_cast<float>(i);
+    buffer.upload(values);
+    buffer.download(back);
+    wrong += back != values;
+    wrong += kernel.run()[0] != 2.0f;
+  }
+  stop = true;
+  busy.join();
+  check(wrong == 0, "submissions beside a CUDA context complete with the right results");
+  check(cuda_runs > 0, "a CUDA context ran beside them");
 }
 
 static size_t argument(const Kernel &kernel, const TensorPtr &input) {
@@ -257,8 +285,6 @@ static void resident() {
   check(chain(a) == std::vector<float>({9, 25, 49}), "rejections leave the kernels usable");
 }
 
-// Control memory and device addresses are reused once a kernel is gone, so a
-// new kernel's code and buffers land where the old one's were.
 static void address_reuse() {
   CompileOptions options{Device::nerve()};
   options.nerve.context = shared_context();
@@ -323,9 +349,6 @@ static void kernel_api() {
   rejects<std::runtime_error>([&] { NerveContext::create(63); }, "a context on a GPU that does not exist");
 }
 
-// A jit() function on Nerve compiles one kernel per output and replays them;
-// shared programs, which resident functions and resident training need, are
-// refused instead of running somewhere else.
 static void traced_function() {
   auto gain = tensor({4}, {1, 2, 3, 4});
   auto body = [&](const TensorList &in) -> TensorList {
@@ -358,8 +381,6 @@ static size_t open_files() {
   return count;
 }
 
-// A context opens a file descriptor per mapping; dropping it and its kernels
-// must close them all.
 static void contexts_release() {
   const size_t before = open_files();
   for (int round = 0; round < 8; ++round) {
@@ -375,8 +396,6 @@ static void contexts_release() {
   check(open_files() == before, "contexts return their file descriptors");
 }
 
-// Kernel stacks are sized for the largest frame seen, so a kernel with a
-// large frame regrows them under kernels that are already loaded.
 static void stack_growth() {
   auto context = NerveContext::create();
   NerveOptions options;
@@ -413,9 +432,6 @@ static void stack_growth() {
   check(small.run() == std::vector<float>({2, 3, 4}), "the earlier kernel runs on the regrown stacks");
 }
 
-// The measured schedule search runs trials through libcuda, so it leaves
-// Nerve compiles alone and refuses to search on Nerve outright. An optimizer
-// compiles a kernel per output.
 static void search_and_training() {
   HostRandom rng(7);
   const auto a = host_random(rng, {64, 48}), b = host_random(rng, {48, 32});
@@ -449,8 +465,6 @@ static void search_and_training() {
   check(std::vector<float>(after.begin(), after.end()) == std::vector<float>({0.5f, 1.0f, 1.5f}), "an SGD step on Nerve updates the parameter");
 }
 
-// A kernel that writes where nothing is mapped: the GPU reports it, the
-// context refuses further work, and other contexts carry on.
 static void fault() {
   GeneratedKernel bad;
   bad.backend = genType::CUDA;
@@ -511,6 +525,7 @@ int main(int argc, char **argv) {
     contexts_release();
     stack_growth();
     search_and_training();
+    beside_cuda();
     fault();
     std::cout << "nerve hardware tests passed: " << checks << " checks on " << available.reason << '\n';
     return 0;

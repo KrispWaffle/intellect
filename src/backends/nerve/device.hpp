@@ -7,11 +7,6 @@
 #include <string>
 #include <vector>
 
-// Nerve runs CUDA source on an NVIDIA GPU by talking to NVIDIA's kernel module
-// directly: NVRTC compiles the kernels and this backend allocates memory,
-// loads the code and submits launches itself, without calling the CUDA driver
-// library (libcuda). See docs/nerve.md.
-
 class NerveDeviceBuffer;
 class NerveKernel;
 namespace nerve_detail { struct Device; }

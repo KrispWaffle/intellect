@@ -1,5 +1,6 @@
 #include "cli/kernel.hpp"
 #include "cli/list.hpp"
+#include "cli/process.hpp"
 #include "runtime/jit_internal.hpp"
 #include "cli/source_capture.hpp"
 #include "cli/source_runner.hpp"
@@ -8,9 +9,7 @@
 #include "viz/server.hpp"
 #include "viz/trace.hpp"
 #include <algorithm>
-#include <cerrno>
 #include <charconv>
-#include <cstdio>
 #include <cstdlib>
 #include <cstring>
 #include <filesystem>
@@ -107,7 +106,6 @@ Subjects:
 Options (before or after the subject):
   --format FORMAT   auto (table in terminals, CSV when piped), table, or csv
   --probe, --p      compile, run, and verify a small kernel (devices only)
-  --config FILE     build-generated intellect.toml (cache only)
   --cache-dir DIR   cache directory to inspect (cache only)
 
 Examples:
@@ -206,7 +204,7 @@ Arguments after the target go to the program, except --viz and --no-viz.
 For built-in kernels and files defining TensorPtr intellect_kernel() only:
 )";
   } else if (command == "emit") {
-    std::cout << R"(Usage: intellect emit [options] <kernel>
+    std::cout << R"(Usage: intellect emit [options] <target> [program arguments...]
 
 For main() programs, run the program and capture the kernels it compiles.
 The program chooses its backend and device. Its output goes to stderr.
@@ -263,9 +261,9 @@ With --viz, it then opens the profiler timeline; Hotspots ranks kernels by total
 For graph-only targets (not main() programs):
 )";
   }
+  std::cout << "  --device DEVICE  cpu (default), cuda, cuda:N, or a CUDA device index\n";
   if (command == "run" || command == "bench" || command == "profile") {
-    std::cout << R"(  --device DEVICE  cpu (default), cuda, cuda:N, or a CUDA device index
-  --compiler FILE  native JIT compiler
+    std::cout << R"(  --compiler FILE  native JIT compiler
   --work-root DIR  native JIT work directory
 )";
   }
@@ -377,7 +375,7 @@ int list_contents(const std::string &subject, const std::vector<std::string> &op
     if (!literal && (arg == "--probe" || arg == "--p")) {
       if (subject != "devices") return usage_error(arg + " applies only to list devices");
       probe = true;
-    } else if (!literal && (arg == "--format" || arg == "--config" || arg == "--cache-dir")) {
+    } else if (!literal && (arg == "--format" || arg == "--cache-dir")) {
       if (++i == options.size()) return usage_error(arg + " needs a value");
       if (arg == "--format") {
         format = options[i];
@@ -385,7 +383,7 @@ int list_contents(const std::string &subject, const std::vector<std::string> &op
           return usage_error("--format must be auto, table, or csv");
       } else {
         if (subject != "cache") return usage_error(arg + " applies only to list cache");
-        (arg == "--config" ? settings.config : settings.cache) = options[i];
+        settings.cache = options[i];
       }
     } else if (subject == "trace" && file.empty() &&
                (literal || arg.empty() || arg.front() != '-')) {
@@ -682,13 +680,9 @@ int main(int argc, char **argv) try {
   fs::path path(target);
   const auto ext = path.extension().string();
   if (ext == ".cpp" || ext == ".cc" || ext == ".cxx") {
-    std::string typed = "intellect";
-    for (int n = 1; n < argc; ++n) {
-      const std::string_view word = argv[n];
-      const bool plain = !word.empty() && word.find_first_of(" \t\"'\\$") == std::string_view::npos;
-      typed += plain ? " " + std::string(word) : " '" + std::string(word) + "'";
-    }
-    set_environment("INTELLECT_VIZ_COMMAND", typed);
+    std::vector<std::string> typed{"intellect"};
+    typed.insert(typed.end(), argv + 1, argv + argc);
+    set_environment("INTELLECT_VIZ_COMMAND", process::quote_command(typed));
     auto run_file = [&] {
       return source_runner::run(settings, command, path, program_options, kernel_args, tail);
     };
@@ -697,15 +691,24 @@ int main(int argc, char **argv) try {
     if (command == "run" || !tracing || !*tracing || !std::strcmp(tracing, "0") ||
         (trace_path && *trace_path))
       return run_file();
-    const auto directory = viz::private_temp_directory("intellect-viz");
-    const auto trace = directory / "trace.json";
-    set_environment("VIZ_PATH", trace.string());
-    const auto status = run_file();
+    // serve_saved runs until Ctrl+C, so the directory goes before it.
+    struct TemporaryDirectory {
+      fs::path path = viz::private_temp_directory("intellect-viz");
+      ~TemporaryDirectory() {
+        std::error_code ignored;
+        fs::remove_all(path, ignored);
+      }
+    };
+    int status = 0;
     std::string json;
-    if (std::ifstream file{trace, std::ios::binary})
-      json.assign(std::istreambuf_iterator<char>(file), {});
-    std::error_code ignored;
-    fs::remove_all(directory, ignored);
+    {
+      const TemporaryDirectory directory;
+      const auto trace = directory.path / "trace.json";
+      set_environment("VIZ_PATH", trace.string());
+      status = run_file();
+      if (std::ifstream file{trace, std::ios::binary})
+        json.assign(std::istreambuf_iterator<char>(file), {});
+    }
     if (status || json.empty()) return status;
     viz::serve_saved(json);
     return 0;
@@ -724,6 +727,9 @@ int main(int argc, char **argv) try {
 } catch (const source_runner::UsageError &error) {
   std::cerr << "intellect: " << error.what() << '\n';
   return 2;
+} catch (const cli_process::Interrupted &interrupted) {
+  std::cerr << "intellect: interrupted\n";
+  return 128 + interrupted.signal;
 } catch (const std::exception &error) {
   std::cerr << "intellect: error: " << error.what() << '\n';
   return 1;

@@ -1,6 +1,7 @@
 #include "intellect.hpp"
 #include "compiler/program_plan.hpp"
 #include "support/check.hpp"
+#include "support/equal_bits.hpp"
 #include "support/cuda_poison.hpp"
 #include "support/reference.hpp"
 #include "support/strict_sums.hpp"
@@ -15,13 +16,6 @@ namespace {
 using TensorPtr = std::shared_ptr<Tensor>;
 constexpr float inf = std::numeric_limits<float>::infinity();
 
-void equal_bits(const std::vector<float> &a, const std::vector<float> &b, const std::string &what) {
-  check(a.size() == b.size(), what + " size");
-  for (size_t i = 0; i < a.size(); ++i)
-    check((std::isnan(a[i]) && std::isnan(b[i])) ||
-              std::bit_cast<uint32_t>(a[i]) == std::bit_cast<uint32_t>(b[i]),
-          what + " element " + std::to_string(i));
-}
 
 std::vector<float> row_values(int rows, int columns, bool specials) {
   std::vector<float> v(static_cast<size_t>(rows) * columns);
@@ -433,7 +427,7 @@ int main(int argc, char **argv) {
     for (int i = 1; i < argc; ++i) {
       const std::string arg = argv[i];
       if (arg == "--require") required = true;
-      else if (arg != "--hardware") throw std::runtime_error("unknown argument: " + arg);
+      else throw std::runtime_error("unknown argument: " + arg);
     }
     const auto available = CudaJitKernel::availability();
     if (!available.available) {

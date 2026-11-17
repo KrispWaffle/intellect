@@ -84,6 +84,10 @@ Developer Command Prompt. CUDA libraries keep their recorded toolkit paths.
   CMake searches PATH and the usual Windows LLVM install directories.
 - `-DINTELLECT_REQUIRE_LLVM=ON` makes missing clang a configuration error.
   Use it in CI to require LLVM execution coverage.
+- `-DINTELLECT_TEST_NODE=/path/to/node` selects the Node.js that runs the
+  viewer tests `viz.layout`, `viz.profile`, `viz.download` and `viz.stages`.
+  CMake searches PATH for `node` or `nodejs`, and registers none of those tests
+  without one.
 - `-DINTELLECT_JIT_CC=/path/to/gcc` and
   `-DINTELLECT_JIT_CLANG=/path/to/clang` select JIT defaults independently of
   test compiler discovery, including with `BUILD_TESTING=OFF`.
@@ -96,18 +100,20 @@ Developer Command Prompt. CUDA libraries keep their recorded toolkit paths.
 - `-DINTELLECT_REQUIRE_TORCH=ON` makes the CPU `nn.pytorch*` tests fail instead
   of skipping when that interpreter lacks torch, the torch version they need or
   safetensors. Use it on a machine or CI job that installs them.
-- `-DINTELLECT_REQUIRE_WEBGPU_TESTS=ON` makes `webgpu.hardware` and
-  `webgpu.smollm_cache` fail instead of skipping when Dawn or a WebGPU adapter
-  is unavailable, and `webgpu.browser` when Chromium or its GPU adapter is.
+- `-DINTELLECT_REQUIRE_WEBGPU_TESTS=ON` makes `webgpu.hardware`,
+  `webgpu.smollm_cache` and `webgpu.dawn_release` fail instead of skipping when
+  Dawn or a WebGPU adapter is unavailable, `webgpu.browser` when Chromium or
+  its GPU adapter is, and `webgpu.pages` when Chromium is.
   See [WebGPU](webgpu.md) for where intellect looks for Dawn.
 - `-DINTELLECT_CHROMIUM=/path/to/chrome` selects the Chromium or Chrome binary
-  that `webgpu.browser` runs exported pages in. Without it that test skips.
+  that `webgpu.browser` and `webgpu.pages` open pages in. Without it those
+  tests skip.
 - `-DINTELLECT_BUILD_EXAMPLES=OFF` skips the benchmark workers in
   `examples/benchmarks/` and the example tests. The other examples run through
   the CLI and are never built.
 - `-DINTELLECT_BUILD_CLI=OFF` skips the `intellect` executable and the libraries
   it links into C++ files, which also skips the tests. It defaults to on in this
-  repository and off under `add_subdirectory()`.
+  repository and off under `add_subdirectory()`, which never registers the tests.
 - `-DINTELLECT_ENABLE_SANITIZERS=ON` builds with AddressSanitizer and
   UndefinedBehaviorSanitizer (GCC or Clang on Linux or macOS only). See
   [Sanitizers](testing.md#sanitizers) for what it covers.
@@ -118,30 +124,16 @@ cmake --build --preset debug --parallel
 ctest --preset debug -R '^llvm$' --output-on-failure
 ```
 
+The LLVM requirement persists in the CMake cache. To turn it off, reconfigure
+with `-DINTELLECT_REQUIRE_LLVM=OFF`.
+
 [Tests](testing.md) describes the suite's layout, labels and coverage, how to
 run part of it, and how to add a test.
 
-## Build wrapper
-
-These commands call CMake and CTest:
-
-```sh
-python tools/build.py build
-python tools/build.py test --require-llvm
-python tools/build.py clean
-```
-
-These default to `build/cmake`, use Debug, and accept `--build-dir`, `--config`,
-`--generator`, `--jobs`, `--cxx`, `--cc`, and `--clang`. `make build`, `make test`
-and `make clean` call the same wrapper. Compiler choices and the LLVM requirement
-persist in the CMake cache. To turn the requirement off, reconfigure with
-`-DINTELLECT_REQUIRE_LLVM=OFF`.
-
-The Python `clean` command removes only directories created or adopted by the
-wrapper, marked for cleanup and inside the project. Direct CMake builds do not
-grant the wrapper permission to delete a directory. CMake's standard
 `cmake --build build/debug --config Debug --target clean` removes build outputs
-while keeping the configuration. In-source builds are rejected.
+while keeping the configuration; delete the build directory to start over.
+CMake rejects in-source builds and build directories inside the directories
+listed in `cmake/protected-directories.txt`.
 
 ## Optional CUDA
 
@@ -193,8 +185,9 @@ The script reports total, blank, comment, and code lines by language or file.
 A code line has at least one character outside comments, so `int x; // note`
 is code and a line holding only a comment is not. String literals, including
 C++ raw strings and Python docstrings, count as code. It counts C, C++, headers,
-Python, CMake, and Makefiles in tracked and unignored files. Tests and examples are included
-unless you select specific paths. Paths are relative to the repository root.
+Python, and CMake in tracked and unignored files. Tests and examples are included
+unless you select specific paths, and a path that matches no source file is an error.
+Paths are relative to the repository root.
 Ignored build outputs, symlinks, and non-source files are skipped.
 
 [Documentation home](index.md)

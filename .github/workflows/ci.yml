@@ -37,6 +37,7 @@ jobs:
             cxx: /usr/bin/clang++-18
             cc: /usr/bin/clang-18
             packages: ""
+            torch: true
           - name: clang-18-asan-ubsan
             preset: ci-sanitize
             cxx: /usr/bin/clang++-18
@@ -55,13 +56,21 @@ jobs:
         run: |
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends \
-            ninja-build ccache python3 nodejs clang-18 ${{ matrix.packages }}
+            ninja-build ccache python3 python3-venv nodejs clang-18 ${{ matrix.packages }}
           cmake --version
           ninja --version
           python3 --version
           node --version
           "${{ matrix.cxx }}" --version
           /usr/bin/clang-18 --version
+
+      - name: Install PyTorch
+        if: ${{ matrix.torch }}
+        run: |
+          python3 -m venv "$RUNNER_TEMP/torch"
+          "$RUNNER_TEMP/torch/bin/pip" install --index-url https://download.pytorch.org/whl/cpu torch==2.15.0
+          "$RUNNER_TEMP/torch/bin/pip" install safetensors==0.8.0
+          echo "TORCH_ARGS=-DINTELLECT_TORCH_PYTHON=$RUNNER_TEMP/torch/bin/python -DINTELLECT_REQUIRE_TORCH=ON" >> "$GITHUB_ENV"
 
       # Library and test objects only. Generated kernels are compiled by the
       # tests themselves, without ccache, so every numerical check still runs.
@@ -73,18 +82,19 @@ jobs:
           key: ccache-${{ matrix.name }}-${{ github.sha }}
           restore-keys: ccache-${{ matrix.name }}-
 
-      # Both the C++ compiler and the compilers for generated code are explicit,
-      # so nothing depends on what the runner image puts first on PATH.
+      # Every compiler is explicit, so nothing depends on what the runner image
+      # puts first on PATH.
       - name: Configure
         run: |
           cmake --preset "${{ matrix.preset }}" \
             -DCMAKE_CXX_COMPILER="${{ matrix.cxx }}" \
+            -DCMAKE_C_COMPILER="${{ matrix.cc }}" \
             -DCMAKE_CXX_COMPILER_LAUNCHER=ccache \
             -DINTELLECT_TEST_CC="${{ matrix.cc }}" \
             -DINTELLECT_JIT_CC="${{ matrix.cc }}" \
             -DINTELLECT_CLANG=/usr/bin/clang-18 \
             -DINTELLECT_JIT_CLANG=/usr/bin/clang-18 \
-            -DINTELLECT_TEST_NODE="$(command -v node)"
+            -DINTELLECT_TEST_NODE="$(command -v node)" $TORCH_ARGS
           # The viewer layout test is registered only when Node.js is found.
           ctest --preset "${{ matrix.preset }}" -N -R '^viz[.]layout$' | grep -q 'Total Tests: 1'
           python3 tests/tools/run_ci_group.py --preset "${{ matrix.preset }}" --check
@@ -157,28 +167,23 @@ jobs:
           if-no-files-found: warn
           retention-days: 14
 
+      - name: List test work directories
+        id: work
+        if: ${{ failure() }}
+        run: |
+          {
+            echo 'paths<<EOF'
+            sed "s|^|$BUILD_DIR/|" "$BUILD_DIR/test-work-dirs.txt"
+            printf '%s\n' '!**/run' '!**/*.o' '!**/*.so' '!**/*.dll' '!**/*.a' '!**/*.exe'
+            echo EOF
+          } >> "$GITHUB_OUTPUT"
+
       # Generated kernels, drivers and traces, without the programs built from them.
       - name: Upload test work files
-        if: ${{ failure() }}
+        if: ${{ failure() && steps.work.outcome == 'success' }}
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: test-work-${{ matrix.name }}-${{ matrix.shard }}
-          path: |
-            ${{ env.BUILD_DIR }}/test-artifacts
-            ${{ env.BUILD_DIR }}/schedule-test-artifacts
-            ${{ env.BUILD_DIR }}/schedule-native
-            ${{ env.BUILD_DIR }}/execution-work
-            ${{ env.BUILD_DIR }}/execution-cli
-            ${{ env.BUILD_DIR }}/jit-work
-            ${{ env.BUILD_DIR }}/nn-work
-            ${{ env.BUILD_DIR }}/viz-test
-            ${{ env.BUILD_DIR }}/tool-tests
-            ${{ env.BUILD_DIR }}/fuzz-work
-            !**/run
-            !**/*.o
-            !**/*.so
-            !**/*.dll
-            !**/*.a
-            !**/*.exe
+          path: ${{ steps.work.outputs.paths }}
           if-no-files-found: ignore
           retention-days: 7

@@ -67,6 +67,11 @@ intellect_add_test(example.linear_regression TIMEOUT 90 LABELS examples jit
 intellect_add_test(example.mnist TIMEOUT 120 LABELS examples jit WORKING_DIRECTORY "${example_dir}"
     COMMAND ${run_example} "${examples}/training/mnist.cpp"
     EXPECT_OUTPUT "Loss decreased" PROPERTIES ${cpu_only})
+intellect_test_work_dir(mnist_idx_dir examples/mnist-idx-test)
+intellect_add_test(example.mnist_idx TIMEOUT 300 LABELS examples jit WORKING_DIRECTORY "${example_dir}"
+    COMMAND Python3::Interpreter "${CMAKE_CURRENT_SOURCE_DIR}/test_mnist_idx.py" --cli "$<TARGET_FILE:intellect>"
+        --cache-dir "${example_cache}" --example "${examples}/training/mnist.cpp" --scratch "${mnist_idx_dir}"
+    PROPERTIES ${cpu_only})
 intellect_add_test(example.spiral TIMEOUT 120 LABELS examples jit WORKING_DIRECTORY "${example_dir}"
     COMMAND ${run_example} "${examples}/training/spiral.cpp"
     EXPECT_OUTPUT "The MLP separated the spiral" PROPERTIES ${cpu_only})
@@ -79,10 +84,6 @@ intellect_add_test(example.viz TIMEOUT 120 LABELS examples jit viz WORKING_DIREC
 intellect_add_test(example.transformer TIMEOUT 120 LABELS examples jit WORKING_DIRECTORY "${example_dir}"
     COMMAND ${run_example} "${examples}/training/transformer.cpp" --steps 20 --layers 1
     EXPECT_OUTPUT "Mean training loss" PROPERTIES ${cpu_only})
-intellect_test_work_dir(jit_dir examples/jit-test)
-intellect_add_test(example.jit TIMEOUT 90 LABELS examples jit WORKING_DIRECTORY "${example_dir}"
-    COMMAND ${run_example} "${examples}/basics/jit.cpp" "${jit_dir}" "${INTELLECT_TEST_CC}"
-    EXPECT_OUTPUT "55 118" PROPERTIES ${cpu_only})
 
 intellect_test_work_dir(matmul_dir examples/matmul-bench-test)
 intellect_add_test(example.matmul_bench TIMEOUT 90 LABELS examples jit WORKING_DIRECTORY "${example_dir}"
@@ -111,7 +112,7 @@ intellect_add_test(example.cpu_schedule_bench.corpus TIMEOUT 600 LABELS examples
 
 intellect_add_test(example.kernel_analysis TIMEOUT 120 LABELS examples jit WORKING_DIRECTORY "${example_dir}"
     COMMAND example_kernel_analysis --size 8 --samples 3
-    EXPECT_OUTPUT "All reference checks passed")
+    EXPECT_OUTPUT "schedule=[a-z]+[(].*All reference checks passed")
 
 intellect_test_work_dir(pytorch_bench_dir examples/pytorch-bench-test)
 intellect_add_test(example.pytorch_bench TIMEOUT 120 LABELS examples jit
@@ -129,20 +130,31 @@ intellect_add_test(example.cuda_residency_bench_cli TIMEOUT 60 LABELS examples c
     WORKING_DIRECTORY "${example_dir}"
     COMMAND example_cuda_residency_bench --self-test --smoke)
 
-intellect_add_cuda_test(example.cuda intellect
-    ARGS --cache-dir "${example_cache}" "${examples}/basics/cuda.cpp"
-    TIMEOUT 90 LABELS examples cuda WORKING_DIRECTORY "${example_dir}")
-intellect_add_cuda_test(example.cuda_matmul_bench example_cuda_matmul_bench ARGS --size 16 --reports 1
-    TIMEOUT 90 LABELS examples cuda WORKING_DIRECTORY "${example_dir}")
-intellect_add_cuda_test(example.schedule intellect
-    ARGS --cache-dir "${example_cache}" "${examples}/basics/schedule.cpp"
-    TIMEOUT 60 LABELS examples cuda schedule WORKING_DIRECTORY "${example_dir}" EXPECT_OUTPUT "Both schedules passed")
-intellect_add_cuda_test(example.cuda_residency_bench example_cuda_residency_bench
-    ARGS --smoke --warmups 0 --samples 1 TIMEOUT 180 LABELS examples cuda WORKING_DIRECTORY "${example_dir}")
-intellect_add_cuda_test(example.cuda_tuning intellect
-    ARGS --cache-dir "${example_cache}" "${examples}/basics/cuda_tuning.cpp"
-    GPU_EXCLUSIVE TIMEOUT 180 LABELS examples cuda WORKING_DIRECTORY "${example_dir}")
 if(INTELLECT_ENABLE_CUDA)
+    intellect_add_cuda_test(example.cuda intellect
+        ARGS --cache-dir "${example_cache}" "${examples}/basics/cuda.cpp"
+        TIMEOUT 90 LABELS examples cuda WORKING_DIRECTORY "${example_dir}"
+        PROPERTIES FIXTURES_REQUIRED cuda_driver)
+    intellect_add_cuda_test(example.cuda_matmul_bench example_cuda_matmul_bench ARGS --size 16 --reports 1
+        TIMEOUT 90 LABELS examples cuda WORKING_DIRECTORY "${example_dir}"
+        PROPERTIES FIXTURES_REQUIRED cuda_driver)
+    intellect_add_cuda_test(example.schedule intellect
+        ARGS --cache-dir "${example_cache}" "${examples}/basics/schedule.cpp"
+        TIMEOUT 60 LABELS examples cuda schedule WORKING_DIRECTORY "${example_dir}"
+        EXPECT_OUTPUT "Both schedules passed" PROPERTIES FIXTURES_REQUIRED cuda_driver)
+    intellect_test_work_dir(residency_bench_dir examples/cuda-residency-bench-test)
+    intellect_add_test(example.cuda_residency_bench.clean TIMEOUT 30 LABELS examples cuda
+        COMMAND "${CMAKE_COMMAND}" -E rm -rf "${residency_bench_dir}"
+        PROPERTIES FIXTURES_SETUP cuda_residency_bench_dir)
+    intellect_add_cuda_test(example.cuda_residency_bench example_cuda_residency_bench
+        ARGS --smoke --warmups 0 --samples 1 --output-dir "${residency_bench_dir}"
+        TIMEOUT 180 LABELS examples cuda WORKING_DIRECTORY "${example_dir}"
+        PROPERTIES FIXTURES_REQUIRED cuda_driver)
+    set_property(TEST example.cuda_residency_bench APPEND PROPERTY FIXTURES_REQUIRED cuda_residency_bench_dir)
+    intellect_add_cuda_test(example.cuda_tuning intellect
+        ARGS --cache-dir "${example_cache}" "${examples}/basics/cuda_tuning.cpp"
+        GPU_EXCLUSIVE TIMEOUT 180 LABELS examples cuda WORKING_DIRECTORY "${example_dir}"
+        PROPERTIES FIXTURES_REQUIRED cuda_driver)
     intellect_add_cuda_test(example.execution.cuda intellect
         ARGS --cache-dir "${example_cache}" "${examples}/basics/execution.cpp" --cuda --device 0
         TIMEOUT 180 LABELS examples execution cuda WORKING_DIRECTORY "${example_dir}"

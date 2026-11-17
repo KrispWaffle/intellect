@@ -19,11 +19,6 @@ struct NerveDeviceInput {
   const NerveDeviceBuffer *buffer;
 };
 
-// Runs a CUDA kernel through NVIDIA's kernel module. Compiling builds device
-// code with NVRTC, loads it, and prepares one launch descriptor per stage,
-// each pointing at the next, so a run is one doorbell write however many
-// stages there are, and returns when the last stage has finished.
-//
 // Tensor bindings are retained; borrowed spans must remain valid until
 // reset/rebind or the last run. Operations on one context serialize. Do not
 // run or rebind one kernel concurrently.

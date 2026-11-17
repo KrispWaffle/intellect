@@ -30,10 +30,8 @@ def main():
         missing_config = root / "missing.toml"
         env = dict(os.environ, VIZ="0", VIZ_PATH="")
 
-        def run(kind, *tail, cache=None, config=missing_config, fmt="csv", code=0):
+        def run(kind, *tail, cache=None, fmt="csv", code=0):
             argv = [args.cli, "list", "--format", fmt]
-            if kind == "cache":
-                argv += ["--config", str(config)]
             if cache is not None:
                 argv += ["--cache-dir", str(cache)]
             argv += [kind, *map(str, tail)]
@@ -46,7 +44,7 @@ def main():
             {"id": 3, "name": 'attention, "projection" </script>', "backend": "CUDA", "shape": [8, 16],
              "compiled_ids": [2, 4], "compiled_sources": ["train.cpp:42", "train.cpp:42"],
              "schedule": "Default", "steps": [{"kind": "schedule", "stages": [
-                 {"index": 0, "schedule": "cuda_matmul"}, {"index": 1, "schedule": "scalar"}]}]},
+                 {"index": 0, "schedule": "split(0,64)+unroll(0,8)"}, {"index": 1, "schedule": "scalar"}]}]},
             {"id": 4, "name": "loss", "backend": "C", "shape": [], "steps": []}], "events": []}
         raw = root / "capture.json"
         raw.write_text(json.dumps(trace), encoding="utf-8")
@@ -59,7 +57,7 @@ def main():
         assert len(rows) == 2 and rows[0]["name"] == trace["kernels"][0]["name"], rows
         assert rows[0]["kernel_ids"] == "2;4" and rows[0]["source"] == "train.cpp:42", rows
         assert rows[0]["shape"] == "[8,16]" and rows[1]["shape"] == "[]", rows
-        assert rows[0]["schedule"] == "Default" and rows[0]["stages"] == "S0: cuda_matmul; S1: scalar", rows
+        assert rows[0]["schedule"] == "Default" and rows[0]["stages"] == "S0: split(0,64)+unroll(0,8); S1: scalar", rows
         assert "graph_id" in run("trace", page, fmt="table").stdout
         assert not missing_config.exists(), "trace listing must not create a config"
         hostile = {"version": 1, "kernels": [{"id": 10**30, "name": "red\x1b[31m\x07\u009b2J", "backend": "C",

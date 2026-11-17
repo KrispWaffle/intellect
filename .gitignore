@@ -1,12 +1,9 @@
-main
-todo.md
 /.vscode
-*.exe
-*.out
-*.o
-*.ll
-*.s
-driver.cpp
+/*.exe
+/*.out
+/*.o
+/*.ll
+/*.s
 /build/
 /.cache/
 /cmake-build-*/

@@ -1,5 +1,6 @@
 #include "intellect.hpp"
 #include "support/check.hpp"
+#include "support/poison.hpp"
 #include <bit>
 #include <cmath>
 #include <cstdint>
@@ -57,7 +58,7 @@ struct DetachTests {
   }
 
   static std::vector<float> run(const TensorPtr &value, const CompileOptions &options) {
-    return Kernel::compile(value, options).run();
+    return run_poisoned(Kernel::compile(value, options), "detach kernel");
   }
 
   static void identity(const CompileOptions &options) {

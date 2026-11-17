@@ -268,7 +268,7 @@ Memory describe(std::ostream &out, const GeneratedKernel &g, const Workload &w) 
     out << "  " << i << ' ' << op_to_str(operation->op);
     if (operation != s.value) out << "+" << op_to_str(s.value->op);
     out << " shape=" << shape_to_str(s.value->shape)
-        << " schedule=" << schedule_name(s.schedule.kind) << " reads=[";
+        << " schedule=" << schedule_text(s.schedule) << " reads=[";
     for (size_t j = 0; j < s.read_buffers.size(); ++j) {
       out << (j ? "," : "") << s.read_buffers[j];
       footprint += g.bindings.at(s.read_buffers[j]).byte_size;
@@ -282,7 +282,7 @@ Memory describe(std::ostream &out, const GeneratedKernel &g, const Workload &w) 
       const auto &l = g.launches[i];
       out << " launch=" << l.entry_name << " grid=" << l.grid_x << " block=" << l.block_x
           << " outputs=" << l.output_numel << " shared_bytes=" << l.shared_bytes;
-      if (l.schedule.kind == ScheduleKind::Scalar) {
+      if (l.schedule.kind == ScheduleKind::Scalar && l.schedule.transforms.empty()) {
         auto threads = uint64_t(l.grid_x) * l.block_x;
         out << " output_threads=" << l.output_numel << '/' << threads;
       }

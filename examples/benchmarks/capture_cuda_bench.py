@@ -45,6 +45,11 @@ def digest(path):
             'bytes': stat.st_size, 'mtime_ns': stat.st_mtime_ns}
 
 
+def check(condition, message):
+    if not condition:
+        raise AssertionError(message)
+
+
 def verify_capture_artifacts(directory, *, require_manifest=False):
     """Verify every results file against its parent capture.json, returning the file count.
 
@@ -56,16 +61,18 @@ def verify_capture_artifacts(directory, *, require_manifest=False):
     directory = Path(directory).absolute()
     manifest_path = directory.parent / 'capture.json'
     if not manifest_path.exists() and not manifest_path.is_symlink():
-        assert not require_manifest, 'missing capture manifest: ' + str(manifest_path)
+        check(not require_manifest, 'missing capture manifest: ' + str(manifest_path))
         return None
     root = directory.parent.resolve()
-    assert directory.name == 'results' and directory.resolve() == root / 'results', 'invalid capture results directory'
-    assert manifest_path.is_file() and manifest_path.resolve() == root / 'capture.json', 'invalid capture manifest file'
+    check(directory.name == 'results' and directory.resolve() == root / 'results',
+          'invalid capture results directory')
+    check(manifest_path.is_file() and manifest_path.resolve() == root / 'capture.json',
+          'invalid capture manifest file')
 
     def unique_object(pairs):
         result = {}
         for key, value in pairs:
-            assert key not in result, 'duplicate capture manifest key: ' + key
+            check(key not in result, 'duplicate capture manifest key: ' + key)
             result[key] = value
         return result
 
@@ -73,43 +80,51 @@ def verify_capture_artifacts(directory, *, require_manifest=False):
         manifest = json.loads(manifest_path.read_text(encoding='utf-8'), object_pairs_hook=unique_object)
     except (OSError, ValueError, UnicodeError) as error:
         raise AssertionError('malformed capture manifest: ' + str(manifest_path)) from error
-    assert isinstance(manifest, dict), 'malformed capture manifest: expected an object'
-    assert type(manifest.get('schema_version')) is int and manifest['schema_version'] == 1, \
-        'malformed capture manifest: unsupported schema_version'
-    assert type(manifest.get('returncode')) is int and manifest['returncode'] == 0, \
-        'malformed capture manifest: capture did not succeed'
+    check(isinstance(manifest, dict), 'malformed capture manifest: expected an object')
+    check(type(manifest.get('schema_version')) is int and manifest['schema_version'] == 1,
+          'malformed capture manifest: unsupported schema_version')
+    check(type(manifest.get('returncode')) is int and manifest['returncode'] == 0,
+          'malformed capture manifest: capture did not succeed')
     records = manifest.get('artifact_hashes')
-    assert isinstance(records, dict) and records, 'malformed capture manifest: missing artifact_hashes'
+    check(isinstance(records, dict) and records, 'malformed capture manifest: missing artifact_hashes')
     directory = root / 'results'
     paths, seen = {}, set()
     for key, record in records.items():
         parts = key.split('/')
-        assert len(parts) >= 2 and parts[0] == 'results' and all(p and p not in ('.', '..') for p in parts) \
-            and not any(c in key for c in ('\\', ':', '\x00')), 'invalid capture artifact path: ' + key
+        check(len(parts) >= 2 and parts[0] == 'results' and all(p and p not in ('.', '..') for p in parts)
+              and not any(c in key for c in ('\\', ':', '\x00')),
+              'invalid capture artifact path: ' + key)
         path = root.joinpath(*parts)
         resolved = path.resolve()
-        assert resolved.is_relative_to(directory) and resolved == path, 'capture artifact outside results or aliased: ' + key
-        assert resolved not in seen, 'duplicate capture artifact path: ' + key
+        check(resolved.is_relative_to(directory) and resolved == path,
+              'capture artifact outside results or aliased: ' + key)
+        check(resolved not in seen, 'duplicate capture artifact path: ' + key)
         seen.add(resolved)
-        assert isinstance(record, dict) and isinstance(record.get('sha256'), str) \
-            and re.fullmatch('[0-9a-fA-F]{64}', record['sha256']) \
-            and all(type(record.get(k)) is int and record[k] >= 0 for k in ('bytes', 'mtime_ns')), \
-            'malformed capture artifact hash: ' + key
-        assert path.is_file(), 'missing capture artifact file: ' + key
+        check(isinstance(record, dict) and isinstance(record.get('sha256'), str)
+              and re.fullmatch('[0-9a-fA-F]{64}', record['sha256'])
+              and all(type(record.get(k)) is int and record[k] >= 0 for k in ('bytes', 'mtime_ns')),
+              'malformed capture artifact hash: ' + key)
+        check(path.is_file(), 'missing capture artifact file: ' + key)
         paths[key] = path
     actual = set()
     for path in directory.rglob('*'):
-        assert path.resolve().is_relative_to(directory) and path.resolve() == path, \
-            'capture artifact outside results or aliased: ' + str(path)
+        check(path.resolve().is_relative_to(directory) and path.resolve() == path,
+              'capture artifact outside results or aliased: ' + str(path))
         if not path.is_dir():
-            assert path.is_file(), 'invalid capture artifact file: ' + str(path)
+            check(path.is_file(), 'invalid capture artifact file: ' + str(path))
             actual.add(path.relative_to(root).as_posix())
-    assert set(records) == actual, 'capture artifact coverage mismatch: ' + ', '.join(sorted(set(records) ^ actual))
+    check(set(records) == actual,
+          'capture artifact coverage mismatch: ' + ', '.join(sorted(set(records) ^ actual)))
     for key, path in paths.items():
         content = path.read_bytes()
-        assert hashlib.sha256(content).hexdigest() == records[key]['sha256'].lower(), 'artifact SHA256 mismatch: ' + key
-        assert len(content) == records[key]['bytes'], 'artifact byte count mismatch: ' + key
+        check(hashlib.sha256(content).hexdigest() == records[key]['sha256'].lower(),
+              'artifact SHA256 mismatch: ' + key)
+        check(len(content) == records[key]['bytes'], 'artifact byte count mismatch: ' + key)
     return len(paths)
+
+
+def library_sources():
+    return [p for p in ROOT.glob('src/**/*pp') if not p.is_relative_to(ROOT / 'src/cli')]
 
 
 def source_paths():
@@ -119,8 +134,7 @@ def source_paths():
                    ROOT / 'tests/examples/test_cuda_bench.py',
                    ROOT / 'tests/support/numeric_cases.cpp', ROOT / 'tests/support/numeric_cases.hpp',
                    ROOT / 'tests/support/reference.hpp',
-                   *ROOT.glob('src/**/*pp'),
-                   *ROOT.glob('cmake/**/*.cmake')})
+                   *library_sources(), *ROOT.glob('cmake/**/*.cmake')})
 
 
 def read_cache(build):
@@ -265,17 +279,20 @@ def jit_metadata(arguments):
         compilers[name] = {'path': str(path), 'version': (result.stdout or result.stderr).splitlines()[:1],
                            **digest(path)}
     runtime = (ROOT / 'src/runtime/jit.cpp').read_text()
-    flags = re.search(r'std::vector<fs::path> args = \{(.*?)\};', runtime, re.S)
-    if not flags:
+    flags = re.search(r'std::vector<fs::path> args\s*(?:=\s*)?\{(.*?)\};', runtime, re.S)
+    if not flags or not re.fullmatch(r'\s*"-[^"\\]+"(?:\s*,\s*"-[^"\\]+")*\s*,?\s*', flags[1]):
         raise RuntimeError('JIT compiler flag layout changed; update benchmark capture')
     return {'backend': backend, 'compilers': compilers, 'flags': re.findall(r'"([^"]+)"', flags[1])}
 
 
 def nvrtc_options(runtime, target):
     """Read the current runtime's complete option initializer; reject unknown expressions."""
-    options = re.search(r'p->compiler_options\s*=\s*\{\s*"--gpu-architecture=compute_"\s*\+\s*'
-                        r'std::to_string\(id\.compute_target\)\s*,(.*?)\};', runtime, re.S)
-    if not options or not re.fullmatch(r'\s*"--[^"\\]+"(?:\s*,\s*"--[^"\\]+")*\s*,?\s*', options[1]):
+    used = re.search(r'p->compiler_options\s*=\s*cuda_detail::nvrtc_options\(id\.compute_target\);', runtime)
+    options = re.search(r'cuda_detail::nvrtc_options\(int compute_target\)\s*\{\s*return\s*\{\s*'
+                        r'"--gpu-architecture=compute_"\s*\+\s*std::to_string\(compute_target\)\s*,(.*?)\};',
+                        runtime, re.S)
+    if not used or not options or \
+            not re.fullmatch(r'\s*"--[^"\\]+"(?:\s*,\s*"--[^"\\]+")*\s*,?\s*', options[1]):
         raise RuntimeError('NVRTC option layout changed; update benchmark capture')
     return ['--gpu-architecture=compute_' + str(target), *re.findall(r'"([^"]+)"', options[1])]
 
@@ -332,8 +349,6 @@ def main():
     parser.add_argument('--build-dir', type=Path, required=True)
     parser.add_argument('--config', default='Release')
     parser.add_argument('--output-dir', type=Path, required=True)
-    parser.add_argument('--expect-core', type=Path,
-                        help='initial-state.json to prove no core edits before this scalar baseline')
     parser.add_argument('--target', choices=('cuda_bench', 'cpu_schedule_bench'), default='cuda_bench')
     parser.add_argument('arguments', nargs=argparse.REMAINDER)
     args = parser.parse_args()
@@ -357,11 +372,6 @@ def main():
     before = {p.relative_to(ROOT).as_posix(): digest(p) for p in paths}
     provenance = build_provenance(build, args.config, exe, paths, args.target)
     jit = jit_metadata(arguments) if cpu else None
-    initial = json.loads(local(args.expect_core).read_text()) if args.expect_core else None
-    if initial:
-        for path, record in initial['core'].items():
-            if digest(ROOT / path)['sha256'] != record['sha256']:
-                raise RuntimeError('core changed before scalar baseline: ' + path)
     output.mkdir(parents=True, exist_ok=True)
     results = output / 'results'
     environment = os.environ.copy()
@@ -384,7 +394,6 @@ def main():
             '--config', args.config, '--target', 'example_' + args.target, '--parallel', '4'],
         'mutex': 'intellect-build (caller must hold)', 'sources': before, 'binary': digest(exe),
         'freshness': provenance['freshness'], 'build_provenance': provenance,
-        'unchanged_core_against': str(args.expect_core) if initial else None,
         'platform': platform.platform(), 'python': sys.version,
         'cuda_environment': {k: environment.get(k) for k in ('CUDA_CACHE_PATH', 'CUDA_CACHE_DISABLE',
             'CUDA_VISIBLE_DEVICES', 'CUDA_MODULE_LOADING', 'CUDA_FORCE_PTX_JIT', 'CUDA_DISABLE_PTX_JIT')},

@@ -73,7 +73,7 @@ struct CpuStage {
 // nonempty scratch or output binding.
 std::vector<size_t> cpu_stage_outputs(const std::vector<BufferBinding> &bindings);
 
-// Parameters follow binding order: surviving inputs, scratch, then output.
+// Parameters follow binding order: inputs, scratch, then output.
 // Pointer ABI: void kernel_name(float *buf0, ..., float *output).
 // In C source that function calls each stage over its full range.
 // CUDA source qualifies input pointers as const float *__restrict__, and C

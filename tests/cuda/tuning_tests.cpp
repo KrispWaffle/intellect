@@ -4,7 +4,7 @@
 #include "backends/cuda/tune_cache.hpp"
 #include "support/check.hpp"
 #include "support/schedule_cases.hpp"
-#include "backends/cuda/driver_compat.hpp"
+#include "support/cuda_contexts.hpp"
 #include <array>
 #include <bit>
 #include <chrono>
@@ -35,34 +35,6 @@ static uint64_t delta(const DriverCounters &a, const DriverCounters &b, DriverCa
 static uint64_t visits(const TuneCounters &c, TuneCheckpoint p) {
   return c.checkpoints[static_cast<size_t>(p)];
 }
-static void driver(CUresult result, const char *api) {
-  if (result == CUDA_SUCCESS) return;
-  const char *name = nullptr; cuGetErrorName(result,&name);
-  throw std::runtime_error(std::string(api) + ": " + (name ? name : "CUDA error"));
-}
-static CUcontext current_context() {
-  CUcontext c = nullptr; driver(cuCtxGetCurrent(&c),"cuCtxGetCurrent"); return c;
-}
-struct CallerContexts {
-  CUcontext previous = nullptr, a = nullptr, b = nullptr;
-  CallerContexts() {
-    previous = current_context();
-    CUdevice device; driver(cuDeviceGet(&device,0),"cuDeviceGet");
-    try {
-      driver(cuda_detail::create_context(&a,0,device),"cuCtxCreate A");
-      driver(cuda_detail::create_context(&b,0,device),"cuCtxCreate B");
-    } catch (...) { if (b) cuCtxDestroy(b); if (a) cuCtxDestroy(a); throw; }
-  }
-  ~CallerContexts() noexcept { if (b) cuCtxDestroy(b); if (a) cuCtxDestroy(a); }
-  void preserved(const std::string &name) const {
-    check(current_context() == b,name + " current B");
-    CUcontext popped = nullptr; driver(cuCtxPopCurrent(&popped),"pop B");
-    check(popped == b && current_context() == a,name + " A below B");
-    driver(cuCtxPopCurrent(&popped),"pop A");
-    check(popped == a && current_context() == previous,name + " entire caller stack");
-    driver(cuCtxPushCurrent(a),"push A"); driver(cuCtxPushCurrent(b),"push B");
-  }
-};
 static CudaJitOptions options(bool sharing = false) {
   CudaJitOptions o; o.reuse_scratch = sharing; o.tune.enabled = true;
   o.tune.budget = 5000ms; return o;
@@ -137,7 +109,7 @@ static void complete(const CudaJitKernel &k, const TuneCounters &c, bool tile, c
   check(c.validation_runs >= 2 && c.warmups == 2 && c.samples == 6 &&
         c.trial_executions == c.validation_runs + 8,name + " complete bounded comparison");
   check(c.publications == 1 && c.reservations == 1,name + " one publication and lease");
-  check(c.sample_tile16 == std::array<bool,6>{true,false,false,true,true,false},
+  check(c.sample_tiled == std::array<bool,6>{true,false,false,true,true,false},
         name + " T/S S/T T/S sample order");
   check(t.measurements.size() == 2,name + " two medians");
   for (const auto &m : t.measurements)
@@ -251,7 +223,7 @@ static void selection_and_cache() {
             (tune.counters().trial_executions + 1) * k.generated().launches.size(),
             "private trials followed by exactly one final requested execution");
       for (const auto &m : k.tuning().measurements)
-        check(m.execution_ms == (m.tile16 ? t.tiled : t.scalar),"median uses execution order");
+        check(m.execution_ms == (m.tiled ? t.tiled : t.scalar),"median uses execution order");
       check(calls(d.counters(),DriverCall::Compile) == 1 + tune.counters().candidate_compiles,
             "actual mandatory and candidate NVRTC calls");
       terminal(k,tune,f.expected(),"measured"); caller.preserved("measured selection");

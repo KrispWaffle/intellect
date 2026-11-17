@@ -229,10 +229,12 @@ ProgramExecutor::ProgramExecutor(program_detail::ProgramPlan plan, CudaJitOption
   module_options.context = context;
   module_options.graphs = module_options.stage_timing = false;
   p.modules.reserve(p.plan.stages.size());
+  p.times.nvrtc_cache_hit = !p.plan.stages.empty();
   for (const auto &stage : p.plan.stages) {
     p.modules.push_back(ProgramAccess::compile_stage(stage.kernel, module_options));
     p.times.nvrtc_ms += p.modules.back().timings().nvrtc_ms;
     p.times.module_load_ms += p.modules.back().timings().module_load_ms;
+    p.times.nvrtc_cache_hit &= p.modules.back().timings().nvrtc_cache_hit;
     p.launch_count += p.modules.back().generated().launches.size();
   }
   const auto allocation_start = Clock::now();
@@ -300,11 +302,6 @@ ProgramExecutor::Impl &ProgramExecutor::checked() const {
 }
 const CudaTimings &ProgramExecutor::timings() const { return checked().times; }
 const CudaGraphInfo &ProgramExecutor::graphs() const { return checked().graph_info; }
-
-void ProgramExecutor::upload(ValueId id, std::span<const float> input) {
-  const program_detail::ProgramUpload entry{id, input};
-  upload_inputs(std::span(&entry, 1));
-}
 
 void ProgramExecutor::upload_inputs(std::span<const program_detail::ProgramUpload> inputs,
                                   bool skip_unchanged) {
@@ -383,32 +380,6 @@ void ProgramExecutor::upload_inputs(std::span<const program_detail::ProgramUploa
 #endif
 }
 
-void ProgramExecutor::download(ValueId id, std::span<float> output) const {
-  auto &p = checked();
-  p.healthy();
-  const size_t slot = p.download_slot(id, output), bytes = p.bytes[id];
-#if INTELLECT_ENABLE_CUDA
-  try {
-    ContextOperation op(p.state);
-    const auto started = Clock::now();
-    if (bytes) {
-      try {
-        test::record_call(test::DriverCall::DtoH);
-        check(cuMemcpyDtoHAsync(output.data(), p.values[slot].pointer(), bytes, p.stream),
-              "cuMemcpyDtoHAsync program", &op.state());
-        test::record_transfer(test::DriverCall::DtoH, bytes);
-        check(stream_sync(p.stream), "cuStreamSynchronize program download", &op.state());
-      } catch (...) { p.failed(op); throw; }
-    }
-    op.finish();
-    p.times.download_ms += elapsed(started);
-  } catch (...) {
-    p.committable = false;
-    throw;
-  }
-#endif
-}
-
 void ProgramExecutor::download(std::span<const program_detail::ProgramDownload> outputs) const {
   auto &p = checked();
   p.healthy();
@@ -483,6 +454,8 @@ void ProgramExecutor::run() {
   ContextOperation op(p.state);
   try {
     if (p.options.graphs) p.capture(op);
+    for (ValueId id : p.plan.results)
+      if (!p.plan.values[id].input) poison_output_if_testing(op.state(), p.values[p.slot(id)].pointer(), p.bytes[id], p.stream);
     if (p.launch_count) {
       check(cuEventRecord(p.start, p.stream), "cuEventRecord program start", &op.state());
       if (p.options.graphs) {

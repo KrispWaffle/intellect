@@ -44,15 +44,26 @@ private:
   std::span<const IOpPtr> lowered_roots;
   void pass(const char *name);
   double pass_start_us = 0;
+  std::uint64_t dropped_id = 0;
 };
 
 std::uint64_t program(program_detail::ProgramPlan &plan, const GenerateOptions &options);
+
+std::uint64_t reserve_kernel_id();
+
+class Trials {
+public:
+  Trials();
+  ~Trials();
+  Trials(const Trials &) = delete;
+  Trials &operator=(const Trials &) = delete;
+};
 
 void compiled(const GeneratedKernel &kernel, std::uint64_t id, std::string_view source);
 
 struct ProfileRow {
   std::string kind, kernel, backend, source;
-  std::uint64_t id = 0, last = 0, calls = 0, failures = 0;
+  std::uint64_t id = 0, calls = 0, failures = 0;
   double total_us = 0, min_us = 0, max_us = 0;
 };
 void profiled(std::vector<ProfileRow> rows);

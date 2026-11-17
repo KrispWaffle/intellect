@@ -67,7 +67,7 @@ namespace {
 thread_local ScopedDriverProbe *probe = nullptr;
 std::atomic<bool> poisoning{false};
 }
-void poison_allocations(bool on) noexcept { poisoning = on; }
+void poison_device_memory(bool on) noexcept { poisoning = on; }
 ScopedDriverProbe::ScopedDriverProbe() {
   if (probe) throw std::logic_error("cuda probe: nested scope");
   impl = std::make_unique<Impl>();
@@ -287,6 +287,10 @@ void check(CUresult result, const char *api, ContextState *state) {
   cuGetErrorString(result, &text);
   fail(std::string(api) + ": " + (name ? name : "unknown") + " " +
        (text ? text : ""));
+}
+void poison_output_if_testing(ContextState &state, CUdeviceptr pointer, size_t bytes, CUstream stream) {
+  if (test::poisoning && bytes)
+    check(cuMemsetD8Async(pointer, 0xde, bytes, stream), "cuMemsetD8Async poison", &state);
 }
 CUresult stream_sync(CUstream stream) {
   test::record_call(test::DriverCall::StreamSync);

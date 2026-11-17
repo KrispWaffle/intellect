@@ -120,7 +120,7 @@ static size_t force_blocks(GeneratedKernel &g) {
   return forced;
 }
 
-static void numeric_corpus(bool report_only) {
+static void numeric_corpus() {
   size_t failures = 0, runs = 0, documented = 0, blocked = 0;
   for (const auto &c : numeric_cases()) {
     Tensors inputs;
@@ -164,8 +164,8 @@ static void numeric_corpus(bool report_only) {
   }
   std::cerr << "webgpu numeric corpus: " << runs - failures << " of " << runs << " runs pass, "
             << documented << " of them documented differences, " << blocked << " with forced blocks\n";
-  if (!report_only) check(failures == 0, "every numeric case matches its host reference");
-  check(blocked >= 100, "the corpus forces output blocks on its matmuls and reductions");
+  check(failures == 0, "every numeric case matches its host reference");
+  check(blocked == 107, "the corpus forces output blocks on the matmuls and reductions of 107 cases");
 }
 
 static void output_blocks() {
@@ -690,14 +690,13 @@ static void resident_uploads() {
 
 int main(int argc, char **argv) {
   const bool require = argc > 1 && std::strcmp(argv[1], "--require") == 0;
-  const bool report = argc > 1 && std::strcmp(argv[1], "--report") == 0;
   const auto available = webgpu_availability();
   if (!available.available) {
     std::cerr << "webgpu: " << available.reason << '\n';
     return require ? 1 : 77;
   }
   try {
-    numeric_corpus(report);
+    numeric_corpus();
     computed_constants();
     split_stages_match_cpu();
     trig_range();

@@ -1,5 +1,5 @@
 intellect_test_work_dir(scratch tool-tests)
-foreach(suite build runner cuda_runner record_performance cli_harness)
+foreach(suite runner cuda_runner record_performance cli_harness)
     intellect_add_test(tools.${suite} TIMEOUT 60 LABELS tools
         COMMAND Python3::Interpreter "${CMAKE_CURRENT_SOURCE_DIR}/test_${suite}.py"
             "${scratch}/${suite}")
@@ -16,7 +16,7 @@ string(REPLACE ";" "," suites "${INTELLECT_TEST_SUITES}")
 intellect_add_test(tools.suite_policy TIMEOUT 60 LABELS tools
     COMMAND Python3::Interpreter "${CMAKE_CURRENT_SOURCE_DIR}/suite_policy.py"
         --ctest "${CMAKE_CTEST_COMMAND}" --build-dir "${PROJECT_BINARY_DIR}" --config "$<CONFIG>"
-        --suites "${suites}")
+        --suites "${suites}" --doc "${PROJECT_SOURCE_DIR}/docs/testing.md")
 intellect_add_test(tools.suite_policy_rules TIMEOUT 60 LABELS tools
     COMMAND Python3::Interpreter "${CMAKE_CURRENT_SOURCE_DIR}/test_suite_policy.py")
 
@@ -26,7 +26,7 @@ intellect_add_test(tools.ci_groups TIMEOUT 60 LABELS tools
 intellect_add_test(tools.benchmark_report TIMEOUT 60 LABELS tools
     COMMAND Python3::Interpreter "${CMAKE_CURRENT_SOURCE_DIR}/test_benchmark_report.py")
 
-foreach(suite benchmark_stopping adaptive_bench benchmark_calibration cuda_noise_advisory aa_noise_advisory aa_runner)
+foreach(suite benchmark_stopping adaptive_bench benchmark_calibration aa_noise_advisory aa_runner)
     intellect_add_test(tools.${suite} TIMEOUT 120 LABELS tools unit
         COMMAND Python3::Interpreter "${PROJECT_SOURCE_DIR}/tests/examples/test_${suite}.py")
 endforeach()

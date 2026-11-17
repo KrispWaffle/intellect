@@ -122,6 +122,20 @@ file(WRITE "${{CMAKE_BINARY_DIR}}/result" "${{INTELLECT_JIT_CC}};${{INTELLECT_JI
                                     capture_output=True, text=True)
             assert result.returncode == 0, result.stdout + result.stderr
             assert (build / "result").read_text() == expected, (build / "result").read_text()
+
+        (source / "CMakeLists.txt").write_text(f'''
+cmake_minimum_required(VERSION 3.21)
+project(parent CXX)
+include(CTest)
+add_subdirectory("{repo.as_posix()}" intellect)
+''')
+        build = root / "subproject"
+        result = subprocess.run([args.cmake, "-S", str(source), "-B", str(build), "-DBUILD_TESTING=ON",
+                                 "-DINTELLECT_BUILD_CLI=ON", "-DINTELLECT_ENABLE_CUDA=OFF"],
+                                capture_output=True, text=True)
+        assert result.returncode == 0, result.stdout + result.stderr
+        assert (build / "intellect/CMakeFiles").is_dir()
+        assert not (build / "intellect/tests").exists(), "a parent project registered intellect's tests"
     print("automatic build detection checks passed")
 
 

@@ -4,6 +4,8 @@
 #endif
 #include "runtime/capture_hooks.hpp"
 #include "support/check.hpp"
+#include "support/equal_bits.hpp"
+#include "support/poison.hpp"
 #include "support/reference.hpp"
 #include <algorithm>
 #include <bit>
@@ -46,13 +48,6 @@ std::vector<float> values(const std::shared_ptr<Tensor> &t) {
   return {v.begin(), v.end()};
 }
 
-void equal_bits(const std::vector<float> &a, const std::vector<float> &b, const std::string &name) {
-  check(a.size() == b.size(), name + " size");
-  for (size_t i = 0; i < a.size(); ++i)
-    check((std::isnan(a[i]) && std::isnan(b[i])) ||
-          std::bit_cast<uint32_t>(a[i]) == std::bit_cast<uint32_t>(b[i]),
-          name + " element " + std::to_string(i));
-}
 
 template <class F> std::string invalid(F f, const std::string &what) {
   return rejects_exactly<std::invalid_argument>(f, what, "function jit:");
@@ -325,7 +320,7 @@ std::vector<std::vector<float>> separately(const CompiledFunction::Function &fn,
                                            const TensorList &inputs, const FunctionOptions &options) {
   std::vector<std::vector<float>> result;
   for (const auto &output : fn(inputs))
-    result.push_back(Kernel::compile(output, options.compile).run());
+    result.push_back(run_poisoned(Kernel::compile(output, options.compile), "separate output"));
   return result;
 }
 
@@ -684,8 +679,10 @@ void program_numerics() {
     return {y, sum(y), mean(y)};
   };
   const TensorList empty_inputs{zeros({0, 3})};
-  equal_outputs(jit(empty_expression, cpu())(empty_inputs),
-                separately(empty_expression, empty_inputs, cpu()), "empty producer");
+  const float poison = std::bit_cast<float>(0xdeadbeefu);
+  const TensorList written{zeros({0, 3}), tensor({}, {poison}), tensor({}, {poison})};
+  jit(empty_expression, cpu()).call_into(empty_inputs, written);
+  equal_outputs(written, separately(empty_expression, empty_inputs, cpu()), "empty producer");
 }
 }
 

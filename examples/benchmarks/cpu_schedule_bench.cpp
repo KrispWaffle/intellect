@@ -27,7 +27,7 @@ struct Options {
   int warmups = 3, samples = 15, batch_ms = 10;
   uint32_t seed = 20261018;
   bool smoke = false, corpus = false;
-  std::vector<genType> backends{genType::C, genType::LLVM};
+  std::vector<Backend> backends{Backend::C, Backend::LLVM};
   std::filesystem::path cc, clang, work_root, directory;
   std::string selected;
   std::optional<std::array<int, 3>> matmul;
@@ -69,7 +69,7 @@ std::array<int, 3> matmul_shape(std::string_view text) {
       throw std::invalid_argument("--matmul input or output exceeds INT_MAX elements");
   return shape;
 }
-std::string backend_name(genType backend) { return backend == genType::C ? "c" : "llvm"; }
+std::string backend_name(Backend backend) { return backend == Backend::C ? "c" : "llvm"; }
 std::string shape_text(const std::vector<int> &shape) {
   std::string result = "[";
   for (size_t i = 0; i < shape.size(); ++i)
@@ -151,7 +151,7 @@ int block_width(const StageSchedule &s) {
              : 0;
 }
 std::string stage_schedule_name(const StageSchedule &s) {
-  return block_width(s) ? "cpu_output_block" : schedule_text(s);
+  return block_width(s) ? "unroll_flat" : schedule_text(s);
 }
 const char *block_illegal(const StagePlan &s, int width) {
   const auto &m = s.compute;
@@ -177,7 +177,7 @@ size_t force_block(GeneratedKernel &g, int width) {
   }
   try {
     validate_plan(g.plan, g.backend);
-    if (g.backend == genType::C) {
+    if (g.backend == Backend::C) {
       auto code = generate_c(g.plan, g.kernel_name);
       g.source = std::move(code.source);
       g.cpu_stages = std::move(code.stages);
@@ -209,7 +209,7 @@ Tensors tensors(const NumericCase &c) {
   for (const auto &h : c.inputs) inputs.push_back(std::make_shared<Tensor>(h.shape, h.values));
   return inputs;
 }
-Variant variant(const NumericCase &c, genType backend, const std::string &schedule, bool optimize,
+Variant variant(const NumericCase &c, Backend backend, const std::string &schedule, bool optimize,
                 const HostTensor &expected) {
   GenerateOptions options{backend};
   options.optimize = optimize;
@@ -363,9 +363,9 @@ std::vector<NumericCase> special_cases(bool smoke) {
   return cases;
 }
 
-JitOptions jit(const Options &o, genType backend) {
+JitOptions jit(const Options &o, Backend backend) {
   JitOptions options;
-  options.compiler = backend == genType::C ? o.cc : o.clang;
+  options.compiler = backend == Backend::C ? o.cc : o.clang;
   options.work_root = o.work_root;
   return options;
 }
@@ -437,7 +437,7 @@ void self_test(std::string_view inject) {
                       [](const Hosts &h) {
                         return host_reduce(host_binary('*', h[0], h[0]), ReduceKind::Sum, {1}, false);
                       }};
-  const auto expect = [](const NumericCase &c, genType backend, const std::string &schedule,
+  const auto expect = [](const NumericCase &c, Backend backend, const std::string &schedule,
                          size_t blocked, const std::string &reason) {
     auto v = variant(c, backend, schedule, true, c.ref(c.inputs));
     const auto &stage = v.g.plan.stages.front();
@@ -445,16 +445,16 @@ void self_test(std::string_view inject) {
       throw std::runtime_error("schedule self-test: " + c.name + "/" + backend_name(backend) + "/" +
                                schedule + " selected " + stage_schedules(v.g.plan) + " (" + stage.reason + ")");
   };
-  expect(odd, genType::C, "scalar", 0, "baseline scalar");
-  expect(odd, genType::C, "block4", inject == "schedule" ? 0 : 1, "forced strict 4-output block");
-  expect(odd, genType::LLVM, "block8", 1, "forced strict 8-output block");
-  expect(suffix, genType::LLVM, "block4", 0, "block4 not legal: not a matmul");
-  expect(middle, genType::C, "block8", 0, "block8 not legal: not a matmul");
-  expect(batched, genType::C, "block4", 0, "block4 not legal: batched or vector matmul");
-  expect(apart, genType::LLVM, "block8", 0, "block8 not legal: not a matmul");
-  expect(empty, genType::C, "block4", 0, "block4 not legal: empty output");
-  expect(zero_k, genType::LLVM, "block4", 0, "block4 not legal: zero K");
-  expect(squares, genType::C, "block8", 0, "block8 not legal: not a matmul");
+  expect(odd, Backend::C, "scalar", 0, "baseline scalar");
+  expect(odd, Backend::C, "block4", inject == "schedule" ? 0 : 1, "forced strict 4-output block");
+  expect(odd, Backend::LLVM, "block8", 1, "forced strict 8-output block");
+  expect(suffix, Backend::LLVM, "block4", 0, "block4 not legal: not a matmul");
+  expect(middle, Backend::C, "block8", 0, "block8 not legal: not a matmul");
+  expect(batched, Backend::C, "block4", 0, "block4 not legal: batched or vector matmul");
+  expect(apart, Backend::LLVM, "block8", 0, "block8 not legal: not a matmul");
+  expect(empty, Backend::C, "block4", 0, "block4 not legal: empty output");
+  expect(zero_k, Backend::LLVM, "block4", 0, "block4 not legal: zero K");
+  expect(squares, Backend::C, "block8", 0, "block8 not legal: not a matmul");
   Options custom;
   custom.matmul = matmul_shape("9x21x13");
   auto cases = workloads(custom);
@@ -462,7 +462,7 @@ void self_test(std::string_view inject) {
       cases[0].numeric.inputs[0].shape != std::vector<int>{9, 21} ||
       cases[0].numeric.inputs[1].shape != std::vector<int>{21, 13})
     throw std::runtime_error("custom matmul shape differs from MxKxN");
-  for (auto backend : {genType::C, genType::LLVM}) {
+  for (auto backend : {Backend::C, Backend::LLVM}) {
     expect(cases[0].numeric, backend, "scalar", 0, "baseline scalar");
     expect(cases[0].numeric, backend, "block4", 1, "forced strict 4-output block");
     expect(cases[0].numeric, backend, "block8", 1, "forced strict 8-output block");
@@ -505,16 +505,16 @@ void plan_json(std::ostream &out, const Variant &v, const std::string &source) {
   }
   out << "]}";
 }
-std::string source_file(const Workload &c, genType backend, const std::string &schedule) {
+std::string source_file(const Workload &c, Backend backend, const std::string &schedule) {
   return c.numeric.name + "." + backend_name(backend) + "." + schedule +
-         (backend == genType::C ? ".c" : ".ll");
+         (backend == Backend::C ? ".c" : ".ll");
 }
 
 struct Timing {
   double compile_ms = 0, first_ms = 0;
   std::vector<double> calls;
 };
-void measure(const Workload &c, genType backend, const std::vector<Variant> &variants,
+void measure(const Workload &c, Backend backend, const std::vector<Variant> &variants,
              const HostTensor &expected, double reference_ms, const Options &o,
              std::ostream &summary, std::ostream *raw) {
   const size_t count = variants.size();
@@ -620,7 +620,8 @@ int main(int argc, char **argv) {
                      "       cpu_schedule_bench --self-test [--inject-failure checker|schedule]\n"
                      "Compares scalar, block4 and block8 schedules through generate_c / generate_llvm and the\n"
                      "native JitKernel. block4/block8 force every legal stage (2D matmul, nonempty, positive K)\n"
-                     "to an output block of 4 or 8 lanes; other stages stay scalar with a reason.\n"
+                     "to an output block of 4 or 8 lanes; other stages stay scalar with a reason. A schedule\n"
+                     "that blocks no stage renders the scalar source, so only its plan is recorded, not timed.\n"
                      "--matmul replaces the measured workloads with [M,K] * [K,N], using all three schedules.\n"
                      "Dimensions must be positive. It cannot be combined with --case. --suite still selects\n"
                      "the untimed special-value checks. These forced policies ignore automatic thresholds.\n"
@@ -643,8 +644,8 @@ int main(int argc, char **argv) {
       if (++i == argc) throw std::invalid_argument("missing value for " + std::string(option));
       const std::string value = argv[i];
       if (option == "--backend") {
-        if (value == "c") o.backends = {genType::C};
-        else if (value == "llvm") o.backends = {genType::LLVM};
+        if (value == "c") o.backends = {Backend::C};
+        else if (value == "llvm") o.backends = {Backend::LLVM};
         else if (value != "both") throw std::invalid_argument("invalid backend: " + value);
       } else if (option == "--cc") o.cc = value;
       else if (option == "--clang") o.clang = value;
@@ -694,7 +695,7 @@ int main(int argc, char **argv) {
         corpus = file(o.directory / "corpus.csv");
         corpus << checks;
       }
-      config << "{\"schema_version\":1,\"benchmark\":\"cpu_schedule\",\"schedules\":[\"scalar\",\"block4\",\"block8\"],"
+      config << "{\"schema_version\":2,\"benchmark\":\"cpu_schedule\",\"schedules\":[\"scalar\",\"block4\",\"block8\"],"
                 "\"backends\":[" << backends << "],\"schedule_policies\":{"
                 "\"scalar\":\"generate() with ScheduleMode::Baseline; production scalar source\","
                 "\"block4\":\"same plan with every legal stage forced to an output block of 4 lanes (unroll_flat), rendered by "
@@ -703,8 +704,9 @@ int main(int argc, char **argv) {
                 "\"compilers\":{\"c\":" << json_string(o.cc.string()) << ",\"llvm\":" << json_string(o.clang.string())
              << "},\"compiler_note\":\"empty means JitKernel discovery (configured INTELLECT_JIT_CC/CLANG, then PATH)\","
                 "\"host_compiler\":" << json_string(host_compiler()) << ",\"affinity\":\"not pinned\","
-                "\"pairing\":\"per case and backend: compile each schedule, one checked first call each, then "
-                "warmups and samples rotate so sample i runs schedule (i+p)%S at position p\","
+                "\"pairing\":\"per case and backend: compile scalar and each schedule that blocks a stage, one "
+                "checked first call each, then warmups and samples rotate so sample i runs schedule (i+p)%S "
+                "at position p\","
                 "\"reference\":\"shared HostTensor reference (host_matmul/host_reduce)\","
                 "\"comparison\":\"exact bits except NaN equivalence; Min/Max also exact bits against scalar\","
                 "\"input_generator\":\"HostRandom LCG; float(int(next()%2001)-1000)/7\","
@@ -747,6 +749,8 @@ int main(int argc, char **argv) {
         }
         config << "}}";
       }
+      for (auto &backend : variants)
+        std::erase_if(backend, [](const Variant &v) { return v.schedule != "scalar" && !v.blocked; });
       for (size_t b = 0; b < o.backends.size(); ++b)
         measure(c, o.backends[b], variants[b], expected, reference_ms, o,
                 summary.is_open() ? summary : std::cout, raw.is_open() ? &raw : nullptr);

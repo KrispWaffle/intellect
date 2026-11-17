@@ -22,13 +22,9 @@ WebGpuLibrary webgpu_library();
 
 struct WebGpuAdapter {
   std::string name;
-  std::string vendor;
   std::string backend; // "D3D12", "Vulkan" or "Metal"
   std::string type;    // "discrete GPU", "integrated GPU", "CPU" or "unknown"
-  std::string driver;
-  std::uint64_t max_buffer_size = 0;
   std::uint64_t max_storage_buffer_binding_size = 0;
-  std::uint32_t max_storage_buffers_per_shader_stage = 0;
 };
 // Device ordinals: 0 is the adapter Dawn picks for high performance and 1,
 // when it differs, the one it picks for low power. Throws

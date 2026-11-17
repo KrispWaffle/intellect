@@ -233,8 +233,8 @@ int main(int argc, char **argv) {
     } else {
       check(!graphs && !root.empty() && !compiler.empty(), "required CPU arguments");
       root = fs::absolute(root);
+      fs::remove_all(root);
       fs::create_directories(root);
-      check(fs::is_empty(root), "test work root starts empty");
       options.native.compiler = compiler;
     }
     LearningRateTests(options, root, cuda).run();

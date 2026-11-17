@@ -1,4 +1,5 @@
 #include "intellect.hpp"
+#include <algorithm>
 #include <chrono>
 #include <iomanip>
 #include <iostream>
@@ -19,7 +20,7 @@ int main(int argc, char **argv) try {
   auto bias = tensor({n}, std::vector<float>(n, 10.0f));
   auto expr = matmul(a, b) + bias;
 
-  GenerateOptions options{genType::CUDA};
+  GenerateOptions options{Backend::CUDA};
   std::cout << n << "x" << n << " matmul + bias, CUDA plans\n\n";
 
   options.schedule = ScheduleMode::Baseline;
@@ -38,13 +39,17 @@ int main(int argc, char **argv) try {
     return required ? 1 : 77;
   }
 
-  const float expected = 2.0f * n + 10.0f;
   constexpr int runs = 20;
   double baseline_ms = 0;
   std::cout << "\nAverage of " << runs
             << " runs, including the output download, excluding compilation and the warm-up uploads\n"
             << std::fixed << std::setprecision(3);
   for (auto mode : {ScheduleMode::Baseline, ScheduleMode::Default}) {
+    // Each schedule gets its own bias, so a kernel that writes nothing cannot
+    // pass by reading the other schedule's result from reused device memory.
+    const float shift = mode == ScheduleMode::Baseline ? 10.0f : 20.0f;
+    std::fill(bias->values().begin(), bias->values().end(), shift);
+    const float expected = 2.0f * n + shift;
     CompileOptions execution{Device::cuda(0)};
     execution.graph.emplace().schedule = mode;
     auto kernel = Kernel::compile(expr, execution);

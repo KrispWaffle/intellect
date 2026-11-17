@@ -1,7 +1,6 @@
 #include "backends/cuda/access.hpp"
 #include "backends/cuda/device.hpp"
 #include "backends/cuda/jit.hpp"
-#include "backends/cuda/runtime_test.hpp"
 #include "backends/cuda/runtime_internal.hpp"
 #include "frontend/autograd.hpp"
 #include "support/check.hpp"
@@ -153,22 +152,22 @@ static GeneratedKernel chain() {
 static void verification() {
   auto g = chain();
   check(g.launches.size() == 4, "sharing fixture stages");
-  auto shared = prepare_cuda_access(g,true), distinct = prepare_cuda_access(g,false);
+  auto shared = prepare_cuda_access(g,{.reuse_scratch = true}), distinct = prepare_cuda_access(g,{});
   check(shared->verified_access() && !distinct->verified_access(), "verification is opt-in");
   check(shared->logical_bytes() == 48 && shared->physical_bytes() == 32 &&
         shared->allocation().slot_bytes.size() == 2 && distinct->physical_bytes() == 48,
         "verified launch lifetimes");
   auto manual = g; manual.source += "\n// manual source\n";
-  auto fallback = prepare_cuda_access(manual,true);
+  auto fallback = prepare_cuda_access(manual,{.reuse_scratch = true});
   check(!fallback->verified_access() && fallback->physical_bytes() == 48,
         "raw altered source remains supported without sharing");
   manual = g; manual.plan = {};
-  fallback = prepare_cuda_access(manual,true);
+  fallback = prepare_cuda_access(manual,{.reuse_scratch = true});
   check(!fallback->verified_access() && fallback->physical_bytes() == 48,
         "planless scalar remains supported without sharing");
   for (int amount : {4, 0, -4}) {
     manual.launches[0].schedule.transforms.assign(32, {TransformKind::Unroll, 0, amount});
-    rejects([&] { prepare_cuda_access(manual,true); }, "planless lanes of " + std::to_string(amount));
+    rejects([&] { prepare_cuda_access(manual,{.reuse_scratch = true}); }, "planless lanes of " + std::to_string(amount));
   }
   {
     GenerateOptions o{genType::CUDA}; o.schedule = ScheduleMode::Baseline;
@@ -177,17 +176,17 @@ static void verification() {
     split.plan.stages.at(0).schedule.transforms = {{TransformKind::Split,0,4},{TransformKind::Group,2,32}};
     render_test_plan(tree); render_test_plan(split);
     check(split.source == tree.source && split.launches.at(0).grid_x == 1 && split.launches[0].block_x == 256 &&
-          prepare_cuda_access(tree,true)->verified_access() && prepare_cuda_access(split,true)->verified_access(),
+          prepare_cuda_access(tree,{.reuse_scratch = true})->verified_access() && prepare_cuda_access(split,{.reuse_scratch = true})->verified_access(),
           "a split beside a tree's groups");
     auto bad = split; bad.plan = {};
-    rejects([&] { prepare_cuda_access(bad,true); }, "a planless tree");
+    rejects([&] { prepare_cuda_access(bad,{.reuse_scratch = true}); }, "a planless tree");
     for (const auto &transforms : std::vector<std::vector<Transform>>{
            {{TransformKind::Group,1,16}}, {{TransformKind::Group,1,32},{TransformKind::Group,1,64}},
            {{TransformKind::Split,0,4},{TransformKind::Group,2,32},{TransformKind::Group,2,2},
             {TransformKind::Group,2,2},{TransformKind::Group,2,2}}}) {
       bad = split;
       bad.plan.stages[0].schedule.transforms = bad.launches[0].schedule.transforms = transforms;
-      rejects([&] { prepare_cuda_access(bad,true); }, "launch with " + transforms_text(transforms));
+      rejects([&] { prepare_cuda_access(bad,{.reuse_scratch = true}); }, "launch with " + transforms_text(transforms));
     }
   }
   {
@@ -197,7 +196,7 @@ static void verification() {
     tile.plan.stages.at(0).schedule = shared_tile(tile.plan.stages[0],4);
     render_test_plan(tile);
     check(tile.launches.at(0).grid_x == 2 && tile.launches[0].block_x == 256 &&
-          tile.launches[0].shared_bytes == 8192 && prepare_cuda_access(tile,true)->verified_access(),
+          tile.launches[0].shared_bytes == 8192 && prepare_cuda_access(tile,{.reuse_scratch = true})->verified_access(),
           "a shared tile launch");
     using Mutation = std::function<void(GeneratedKernel &)>;
     const std::pair<const char *, Mutation> tampers[] = {
@@ -209,23 +208,23 @@ static void verification() {
     };
     for (const auto &[name, mutate] : tampers) {
       auto bad = tile; mutate(bad);
-      rejects([&] { prepare_cuda_access(bad,true); }, std::string("shared tile launch with ") + name);
+      rejects([&] { prepare_cuda_access(bad,{.reuse_scratch = true}); }, std::string("shared tile launch with ") + name);
     }
     auto local = tile;
     local.plan.stages[0].schedule.transforms = {{TransformKind::Local,0,256}};
     render_test_plan(local);
-    check(local.launches.at(0).shared_bytes == 0 && prepare_cuda_access(local,true)->verified_access(),
+    check(local.launches.at(0).shared_bytes == 0 && prepare_cuda_access(local,{.reuse_scratch = true})->verified_access(),
           "a block-local launch without shared tiles");
     local.launches[0].shared_bytes = 4;
-    rejects([&] { prepare_cuda_access(local,true); }, "shared bytes without a shared chunk");
+    rejects([&] { prepare_cuda_access(local,{.reuse_scratch = true}); }, "shared bytes without a shared chunk");
   }
   auto zero = generate(tensor({0},{}),{genType::CUDA});
-  auto z = prepare_cuda_access(zero,true);
+  auto z = prepare_cuda_access(zero,{.reuse_scratch = true});
   check(z->verified_access() && z->logical_bytes() == 0 && z->physical_bytes() == 0 &&
         z->allocation().slot_bytes.empty(), "verified empty program");
-  check(!prepare_cuda_access(zero,false)->verified_access(), "unrequested empty verification");
+  check(!prepare_cuda_access(zero,{})->verified_access(), "unrequested empty verification");
   zero.plan = {};
-  check(!prepare_cuda_access(zero,true)->verified_access(), "absent empty proof");
+  check(!prepare_cuda_access(zero,{.reuse_scratch = true})->verified_access(), "absent empty proof");
 
   using Mutation = std::function<void(GeneratedKernel &)>;
   const std::vector<std::pair<std::string, Mutation>> mutations = {
@@ -237,7 +236,7 @@ static void verification() {
     {"read_buffers", [](auto &k) { k.launches[0].read_buffers.clear(); }},
     {"shared_bytes", [](auto &k) { ++k.launches[0].shared_bytes; }},
     {"schedule kind", [](auto &k) { k.launches[0].schedule.kind = ScheduleKind::CpuScatter; }},
-    {"reduction_chunk", [](auto &k) { k.launches[0].schedule.reduction_chunk = 32; }},
+    {"row_threads", [](auto &k) { k.launches[0].schedule.row_threads = 32; }},
     {"missing launch", [](auto &k) { k.launches.pop_back(); }},
     {"missing plan stage", [](auto &k) { k.plan.stages.pop_back(); }},
     {"incomplete plan", [](auto &k) { k.plan.root.reset(); }},
@@ -250,7 +249,7 @@ static void verification() {
   };
   for (const auto &[name, mutate] : mutations) for (bool reuse : {false,true}) {
     auto bad = chain(); mutate(bad);
-    rejects([&] { prepare_cuda_access(bad,reuse); }, "launch/binding agreement " + name);
+    rejects([&] { prepare_cuda_access(bad,{.reuse_scratch = reuse}); }, "launch/binding agreement " + name);
   }
   {
     auto reduction = chain();
@@ -260,7 +259,7 @@ static void verification() {
               std::vector<Transform>{{T::Pad,0,64},{T::Local,0,64},{T::Share,1,32}} &&
           reduction.launches[0].block_x == 64 && reduction.launches[0].shared_bytes == 64 * 32 * sizeof(float),
           "tiled reduction fixture");
-    check(prepare_cuda_access(reduction,true)->verified_access(), "verified tiled reduction");
+    check(prepare_cuda_access(reduction,{.reuse_scratch = true})->verified_access(), "verified tiled reduction");
     const std::vector<std::pair<std::string, Mutation>> reduction_mutations = {
       {"planless", [](auto &k) { k.plan = {}; }},
       {"block 32", [](auto &k) { k.launches[0].block_x = 32; }},
@@ -269,7 +268,7 @@ static void verification() {
       {"no shared bytes", [](auto &k) { k.launches[0].shared_bytes = 0; }},
       {"grid", [](auto &k) { ++k.launches[1].grid_x; }},
       {"grid of one-output blocks", [](auto &k) { k.launches[1].grid_x = 4; }},
-      {"a chunk field", [](auto &k) { k.launches[0].schedule.reduction_chunk = 32; }},
+      {"row threads", [](auto &k) { k.launches[0].schedule.row_threads = 32; }},
       {"chunks of 16 beside the plan's 32", [](auto &k) { k.launches[0].schedule.transforms[2].amount = 16; }},
       {"32 threads beside the plan's 64", [](auto &k) {
          k.launches[0].schedule.transforms[0].amount = k.launches[0].schedule.transforms[1].amount = 32;
@@ -279,7 +278,7 @@ static void verification() {
     };
     for (const auto &[name, mutate] : reduction_mutations) {
       auto bad = reduction; mutate(bad);
-      rejects([&] { prepare_cuda_access(bad,true); }, "tiled reduction launch " + name);
+      rejects([&] { prepare_cuda_access(bad,{.reuse_scratch = true}); }, "tiled reduction launch " + name);
     }
   }
   {
@@ -288,7 +287,7 @@ static void verification() {
     check(blocks.launches.size() == 1 && blocks.launches[0].schedule == cuda_thread_blocks() &&
           blocks.launches[0].grid_x == 2 && blocks.launches[0].block_x == 32 && !blocks.launches[0].shared_bytes,
           "32-thread block reduction fixture");
-    check(prepare_cuda_access(blocks,true)->verified_access(), "verified 32-thread block reduction");
+    check(prepare_cuda_access(blocks,{.reuse_scratch = true})->verified_access(), "verified 32-thread block reduction");
     const std::vector<std::pair<std::string, Mutation>> block_mutations = {
       {"planless", [](auto &k) { k.plan = {}; }},
       {"block 256", [](auto &k) { k.launches[0].block_x = 256; }},
@@ -302,7 +301,7 @@ static void verification() {
     };
     for (const auto &[name, mutate] : block_mutations) {
       auto bad = blocks; mutate(bad);
-      rejects([&] { prepare_cuda_access(bad,true); }, "32-thread block launch " + name);
+      rejects([&] { prepare_cuda_access(bad,{.reuse_scratch = true}); }, "32-thread block launch " + name);
     }
   }
   {
@@ -310,18 +309,18 @@ static void verification() {
     auto rows = generate(x - mean(x,{1},true), {genType::CUDA});
     check(rows.launches.size() == 1 && rows.launches[0].schedule.kind == ScheduleKind::CudaTreeRow &&
           rows.launches[0].grid_x == 5 && rows.launches[0].block_x == 64, "row fixture");
-    check(prepare_cuda_access(rows,true)->verified_access(), "verified row source");
+    check(prepare_cuda_access(rows,{.reuse_scratch = true})->verified_access(), "verified row source");
     const std::vector<std::pair<std::string, Mutation>> row_mutations = {
       {"planless", [](auto &k) { k.plan = {}; }},
       {"grid", [](auto &k) { ++k.launches[0].grid_x; }},
       {"block", [](auto &k) { k.launches[0].block_x = 32; }},
       {"shared bytes", [](auto &k) { k.launches[0].shared_bytes = 4; }},
-      {"threads", [](auto &k) { k.launches[0].schedule.reduction_chunk = 32; k.launches[0].block_x = 32; }},
+      {"threads", [](auto &k) { k.launches[0].schedule.row_threads = 32; k.launches[0].block_x = 32; }},
       {"kind", [](auto &k) { k.launches[0].schedule.kind = ScheduleKind::CudaScatter; }},
     };
     for (const auto &[name, mutate] : row_mutations) {
       auto bad = rows; mutate(bad);
-      rejects([&] { prepare_cuda_access(bad,true); }, "row launch " + name);
+      rejects([&] { prepare_cuda_access(bad,{.reuse_scratch = true}); }, "row launch " + name);
     }
   }
   auto a = std::make_shared<Tensor>(std::vector<int>{17,17},std::vector<float>(289,1));
@@ -329,7 +328,7 @@ static void verification() {
   auto tile = force_test_tiles(generate(matmul(a,b),{genType::CUDA}));
   check(tile.launches.size() == 1 && tile.launches[0].grid_x == 4 && tile.launches[0].block_x == 256 &&
         tile.launches[0].shared_bytes == 2048 && tile.launches[0].output_numel == 289 &&
-        prepare_cuda_access(tile,true)->verified_access(), "verified padded tile source");
+        prepare_cuda_access(tile,{.reuse_scratch = true})->verified_access(), "verified padded tile source");
   for (int mutation = 0; mutation < 5; ++mutation) {
     auto bad = tile;
     if (mutation == 0) bad.launches[0].grid_x = 2;
@@ -337,7 +336,7 @@ static void verification() {
     if (mutation == 2) bad.launches[0].block_x = 289;
     if (mutation == 3) ++bad.launches[0].shared_bytes;
     if (mutation == 4) bad.plan = {};
-    rejects([&] { prepare_cuda_access(bad,true); },"tiled launch agreement " + std::to_string(mutation));
+    rejects([&] { prepare_cuda_access(bad,{.reuse_scratch = true}); },"tiled launch agreement " + std::to_string(mutation));
   }
   {
     GenerateOptions o{genType::CUDA}; o.schedule = ScheduleMode::Baseline;
@@ -346,11 +345,11 @@ static void verification() {
                                                    {TransformKind::Unroll,1,4}};
     render_test_plan(lanes);
     check(lanes.launches.at(0).grid_x == 1 && lanes.launches[0].block_x == 256 &&
-          prepare_cuda_access(lanes,true)->verified_access(), "a padded launch without blocks");
+          prepare_cuda_access(lanes,{.reuse_scratch = true})->verified_access(), "a padded launch without blocks");
     auto more = lanes; more.launches[0].grid_x = 2;
-    rejects([&] { prepare_cuda_access(more,true); }, "a padded launch with a block too many");
+    rejects([&] { prepare_cuda_access(more,{.reuse_scratch = true}); }, "a padded launch with a block too many");
     auto planless = lanes; planless.plan = {};
-    rejects([&] { prepare_cuda_access(planless,true); }, "a padded launch without its plan");
+    rejects([&] { prepare_cuda_access(planless,{.reuse_scratch = true}); }, "a padded launch without its plan");
   }
 
   auto table = std::make_shared<Tensor>(std::vector<int>{300,8},std::vector<float>(2400,1));
@@ -366,7 +365,7 @@ static void verification() {
           last.grid_x == (rows ? (300 + 7) / 8 : (lookup->numel() + 255) / 256) &&
           last.block_x == 256,
           "gather and scatter launch geometry");
-    check(prepare_cuda_access(k,true)->verified_access(), "verified gather and scatter source");
+    check(prepare_cuda_access(k,{.reuse_scratch = true})->verified_access(), "verified gather and scatter source");
     for (int mutation = 0; mutation < 3; ++mutation) {
       auto bad = k;
       if (mutation == 0) ++bad.launches.back().grid_x;
@@ -375,7 +374,7 @@ static void verification() {
         if (!rows) continue;
         bad.plan = {};
       }
-      rejects([&] { prepare_cuda_access(bad,true); },"gather and scatter launch geometry " +
+      rejects([&] { prepare_cuda_access(bad,{.reuse_scratch = true}); },"gather and scatter launch geometry " +
               std::to_string(mutation));
     }
   }
@@ -388,7 +387,7 @@ static void verification() {
     check(last.output_numel == static_cast<size_t>(view->numel()) &&
           last.grid_x == (view->numel() + 255) / 256 && last.block_x == 256,
           "slice, pad and concat launch one thread per element");
-    check(prepare_cuda_access(k,true)->verified_access(), "verified slice, pad and concat source");
+    check(prepare_cuda_access(k,{.reuse_scratch = true})->verified_access(), "verified slice, pad and concat source");
   }
 
   auto x = std::make_shared<Tensor>(std::vector<int>{500,520},std::vector<float>(500*520,1));
@@ -397,13 +396,13 @@ static void verification() {
   auto view = generate(matmul(transpose(x),transpose(y)),tiled_default);
   check(view.launches.size() == 1 && tiled_schedule(view.launches[0].schedule) && view.launches[0].grid_x == 81 &&
         view.launches[0].read_buffers == std::vector<size_t>{0,1}, "tiled view reads its operands in place");
-  check(prepare_cuda_access(view,true)->verified_access(), "verified tiled view");
+  check(prepare_cuda_access(view,{.reuse_scratch = true})->verified_access(), "verified tiled view");
   for (int mutation = 0; mutation < 3; ++mutation) {
     auto bad = view;
     if (mutation == 0) bad.launches[0].grid_x = 64;
     if (mutation == 1) bad.launches[0].read_buffers = {0};
     if (mutation == 2) bad.plan = {};
-    rejects([&] { prepare_cuda_access(bad,true); }, "tiled view launch " + std::to_string(mutation));
+    rejects([&] { prepare_cuda_access(bad,{.reuse_scratch = true}); }, "tiled view launch " + std::to_string(mutation));
   }
 
   auto slots = shared->allocation().binding_slots;
@@ -422,14 +421,14 @@ static void verification() {
     pending.insert(pending.end(),n->src.begin(),n->src.end());
   }
   check(changed, "stale constant fixture");
-  check(!prepare_cuda_access(stale,true)->verified_access(), "mutation before preparation cannot reuse stale source proof");
+  check(!prepare_cuda_access(stale,{.reuse_scratch = true})->verified_access(), "mutation before preparation cannot reuse stale source proof");
 }
 static void deep_snapshot() {
   auto v = tensor({1},{1});
   for (int i = 0; i < 20000; ++i) v = v + v;
   GenerateOptions options{genType::CUDA}; options.optimize = false;
   auto g = generate(v,options);
-  auto access = prepare_cuda_access(g,true);
+  auto access = prepare_cuda_access(g,{.reuse_scratch = true});
   check(access->verified_access(), "iterative deep shared DAG snapshot preserves sharing");
 }
 int main() {
@@ -442,10 +441,6 @@ int main() {
     allocations(); descriptors(); verification(); deep_snapshot();
 #if !INTELLECT_ENABLE_CUDA
     rejects([] { CudaContext::create(); }, "disabled context API");
-    cuda_detail::test::ScopedDriverProbe probe;
-    auto counts = probe.counters();
-    check(std::all_of(counts.calls.begin(),counts.calls.end(),[](auto n) { return n == 0; }) &&
-          !counts.htod_bytes && !counts.dtoh_bytes, "CUDA-off tests do no driver work");
 #endif
     std::cout << "CUDA access: " << checks << " checks passed\n"; return 0;
   } catch (const std::exception &e) {

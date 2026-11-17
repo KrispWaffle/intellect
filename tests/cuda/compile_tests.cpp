@@ -1,6 +1,7 @@
 #include "support/numeric_cases.hpp"
 #include "support/schedule_cases.hpp"
 #include "support/cuda_division_cases.hpp"
+#include "backends/cuda/runtime_internal.hpp"
 #include <nvrtc.h>
 #include <climits>
 #include <iostream>
@@ -10,8 +11,10 @@ static void compile_source(const GeneratedKernel &g) {
   nvrtcProgram program = nullptr;
   auto result = nvrtcCreateProgram(&program, g.source.c_str(), "numeric.cu", 0, nullptr, nullptr);
   if (result != NVRTC_SUCCESS) throw std::runtime_error(nvrtcGetErrorString(result));
-  const char *options[] = {"--gpu-architecture=compute_86", "--fmad=false", "--ftz=false", "--prec-div=true"};
-  result = nvrtcCompileProgram(program, 4, options);
+  static const auto strings = cuda_detail::nvrtc_options(cuda_detail::nvrtc_compute_target(INT_MAX));
+  std::vector<const char *> options;
+  for (const auto &option : strings) options.push_back(option.c_str());
+  result = nvrtcCompileProgram(program, static_cast<int>(options.size()), options.data());
   size_t size = 0;
   nvrtcGetProgramLogSize(program, &size);
   std::string log(size, '\0');

@@ -31,6 +31,10 @@ bool is_program(const std::filesystem::path &file);
 std::optional<std::filesystem::path> find_program(const std::filesystem::path &name);
 // argv as a POSIX shell, or CommandLineToArgvW on Windows, reads it back.
 std::string quote_command(const std::vector<std::string> &argv);
+#ifdef _WIN32
+std::wstring widen(const std::string &);
+std::string narrow(const std::wstring &);
+#endif
 
 enum class Output {
   Inherit,
@@ -81,7 +85,8 @@ struct Exit {
   std::string describe() const;
 };
 
-// Throws std::runtime_error when argv[0] is not a program and
+// Throws std::runtime_error when argv[0] is not a program,
+// std::invalid_argument for a timeout without Output::File, and
 // std::system_error when it cannot start.
 class Child {
 public:

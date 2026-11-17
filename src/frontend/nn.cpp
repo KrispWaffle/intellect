@@ -3,6 +3,7 @@
 #include "compiler/graph.hpp"
 #include "runtime/program.hpp"
 #include "runtime/capture_hooks.hpp"
+#include "support/memory.hpp"
 #include "viz/trace.hpp"
 #include "viz/viz.hpp"
 #include <algorithm>
@@ -16,7 +17,6 @@
 #include <numeric>
 #include <numbers>
 #include <optional>
-#include <random>
 #include <sstream>
 #include <stdexcept>
 #include <typeinfo>
@@ -290,7 +290,7 @@ void Batches::next() {
   }
   const int size = batch[0]->shape[0];
   for (size_t i = 0; i < data.size(); i++) {
-    const auto source = data[i]->values();
+    const auto source = std::as_const(*data[i]).values();
     const auto target = batch[i]->values();
     const size_t row = target.size() / size;
     for (int r = 0; r < size; r++) {
@@ -773,14 +773,11 @@ void check_class_labels(const char *name, const TensorPtr &scores, const TensorP
 TensorPtr negative_log_likelihood(const TensorPtr &log_probs, const TensorPtr &labels,
                                   Reduction reduction, std::optional<int> ignore_index) {
   int rows = log_probs->shape[0], classes = log_probs->shape[1];
-  std::vector<float> indices(classes);
-  for (int c = 0; c < classes; c++)
-    indices[c] = static_cast<float>(c);
   auto column = reshape(labels, {rows, 1});
-  auto one_hot = equal(column, tensor({classes}, indices));
+  auto one_hot = equal(column, arange(classes));
   auto picked = where(one_hot, log_probs, tensor(0.0f));
   auto check = classes <= max_gather_rows
-                   ? reshape(gather(zeros({classes}), labels), {rows, 1})
+                   ? reshape(gather(expand(tensor(0.0f), {classes}), labels), {rows, 1})
                    : where((max)(one_hot, {1}, true), tensor(0.0f),
                            tensor(std::numeric_limits<float>::quiet_NaN()));
   TensorPtr ignored;
@@ -1110,23 +1107,16 @@ std::string format(std::span<const float> values) {
   return values.size() == 1 ? out.str() : "[" + out.str() + "]";
 }
 
-TensorPtr parameter_indices(size_t count) {
-  std::vector<float> indices(count);
-  for (size_t i = 0; i < count; ++i)
-    indices[i] = static_cast<float>(i);
-  return tensor({static_cast<int>(count)}, std::move(indices));
-}
-
 StateDict save_optimizer(const OptimizerLayout &layout, const std::vector<TensorPtr> &parameters,
                          float lr, std::int64_t steps) {
   StateDict dict = layout.compiled_hyperparameters;
   dict[group_key + "lr"] = scalar_array(lr);
-  dict[group_key + "params"] = parameter_indices(parameters.size());
+  dict[group_key + "params"] = arange(static_cast<double>(parameters.size()));
   for (size_t i = 0; i < parameters.size(); ++i) {
     if (layout.has_step_count)
       dict[state_key(i, "step")] = scalar_array(static_cast<float>(steps));
     for (const auto &[name, arrays] : layout.arrays) {
-      const auto values = (*arrays)[i]->values();
+      const auto values = std::as_const(*(*arrays)[i]).values();
       dict[state_key(i, name)] = tensor((*arrays)[i]->shape, std::vector<float>(values.begin(), values.end()));
     }
   }
@@ -1159,7 +1149,7 @@ LoadedOptimizer load_optimizer(const OptimizerLayout &layout, const std::vector<
     shapes[key] = value->shape;
   read(shapes);
   for (const auto &[key, value] : layout.compiled_hyperparameters) {
-    const std::span<const float> ours = value->values(), theirs = values[key];
+    const std::span<const float> ours = std::as_const(*value).values(), theirs = values[key];
     for (size_t i = 0; i < ours.size(); ++i)
       if (!(ours[i] == theirs[i] || (std::isnan(ours[i]) && std::isnan(theirs[i]))))
         throw std::invalid_argument(who + ": " + key + " is " + format(theirs) + ", but this optimizer "
@@ -1258,19 +1248,17 @@ static std::vector<TensorPtr> arrays(std::vector<TensorPtr> pending) {
   return found;
 }
 
-void detail::check_storage(const Tensor &array, const std::vector<int> &shape) {
+namespace {
+void check_storage(const Tensor &array, const std::vector<int> &shape) {
   if (array.op != Op::ARRAY || array.shape != shape)
     throw std::invalid_argument("Optimizer: array storage changed after compile");
   if (!array.has_storage())
     throw std::invalid_argument("Optimizer: array has no storage");
 }
+}
 
 bool detail::overlaps(std::span<const float> a, std::span<const float> b) {
-  if (a.empty() || b.empty())
-    return false;
-  const auto x = reinterpret_cast<std::uintptr_t>(a.data());
-  const auto y = reinterpret_cast<std::uintptr_t>(b.data());
-  return x <= y ? y - x < a.size_bytes() : x - y < b.size_bytes();
+  return bytes_overlap(a.data(), a.size_bytes(), b.data(), b.size_bytes());
 }
 
 struct TrainStep::Impl {
@@ -1325,9 +1313,9 @@ float TrainStep::operator()() {
   state->check();
   auto check = [&] {
     for (const auto &array : reads)
-      detail::check_storage(*array.tensor, array.shape);
+      check_storage(*array.tensor, array.shape);
     for (const auto &array : targets)
-      detail::check_storage(*array.tensor, array.shape);
+      check_storage(*array.tensor, array.shape);
   };
   check();
   PendingUpdate pending{*state};

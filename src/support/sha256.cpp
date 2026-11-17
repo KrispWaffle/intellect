@@ -46,6 +46,7 @@ void Sha256::block(const unsigned char *data) {
 }
 
 void Sha256::update(const void *data, size_t size) {
+  if (size == 0) return;
   auto bytes = static_cast<const unsigned char *>(data);
   length += size;
   if (buffered) {
