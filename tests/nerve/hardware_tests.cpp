@@ -6,12 +6,14 @@
 #include "support/reference.hpp"
 #include "support/strict_sums.hpp"
 #include <algorithm>
+#include <atomic>
 #include <bit>
 #include <cmath>
 #include <cstring>
 #include <filesystem>
 #include <iostream>
 #include <string>
+#include <thread>
 #include <utility>
 
 static NerveContext &shared_context() {
@@ -185,6 +187,40 @@ static void transfers() {
   std::vector<float> one(1);
   moved.download(one);
   check(one[0] == 3.5f, "a moved buffer keeps its allocation");
+}
+
+// Submissions while another context keeps the GPU busy. A doorbell that
+// reaches the GPU before the submission it announces is lost, and the wait
+// for that submission never ends, so this hangs where it would fail.
+static void beside_cuda() {
+  auto a = std::make_shared<Tensor>(std::vector<int>{4096}, std::vector<float>(4096, 1.0f));
+  const auto generated = generate(a + tensor(1.0f), GenerateOptions{genType::CUDA});
+  std::atomic<bool> stop{false};
+  std::atomic<size_t> cuda_runs{0};
+  std::thread busy([&] {
+    while (!stop) {
+      auto kernel = CudaJitKernel::compile(generated);
+      for (int i = 0; i < 64 && !stop; ++i) kernel.run();
+      cuda_runs += 64;
+    }
+  });
+  NerveOptions nerve;
+  nerve.context = shared_context();
+  auto kernel = NerveKernel::compile(generated, nerve);
+  auto buffer = shared_context().allocate({4096});
+  std::vector<float> values(4096, 2.0f), back(4096);
+  size_t wrong = 0;
+  for (int i = 0; i < 20000; ++i) {
+    values[0] = static_cast<float>(i);
+    buffer.upload(values);
+    buffer.download(back);
+    wrong += back != values;
+    wrong += kernel.run()[0] != 2.0f;
+  }
+  stop = true;
+  busy.join();
+  check(wrong == 0, "submissions beside a CUDA context complete with the right results");
+  check(cuda_runs > 0, "a CUDA context ran beside them");
 }
 
 static size_t argument(const Kernel &kernel, const TensorPtr &input) {
@@ -511,6 +547,7 @@ int main(int argc, char **argv) {
     contexts_release();
     stack_growth();
     search_and_training();
+    beside_cuda();
     fault();
     std::cout << "nerve hardware tests passed: " << checks << " checks on " << available.reason << '\n';
     return 0;

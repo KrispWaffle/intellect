@@ -168,7 +168,10 @@ flowchart LR
   stage takes as arguments. Each descriptor names the next as its dependent,
   so finishing one stage starts the following one without the host.
 - **Submission.** The host puts one entry in the channel's ring, advances the
-  put index and writes the doorbell. These are plain memory writes.
+  put index, reads it back and writes the doorbell. These are memory accesses,
+  with no system call. The read returns once the GPU has taken the writes
+  before it; a doorbell that arrives ahead of them is lost, which happens when
+  another process is using the GPU.
 - **Completion.** The last descriptor releases a semaphore: the GPU writes a
   word in host memory, which the host waits for by polling. A wait that
   outlasts about a millisecond starts yielding the CPU between polls.

@@ -619,9 +619,15 @@ void Device::submit(Channel &c, std::uint64_t address, std::uint32_t words) {
   std::memcpy(c.ring.host + c.put * 8, &entry, 8);
   c.put = (c.put + 1) % ring_entries;
   std::memcpy(c.userd.host + USERD_GPPUT, &c.put, 4);
-  // The ring, GPPut and the commands sit in write-combined memory; they must
-  // reach the GPU before the doorbell does.
+  // The ring, GPPut, the commands and a kernel's arguments are written through
+  // write-combined mappings of GPU memory, and must be in that memory before
+  // the doorbell is. The fence empties the CPU's buffers; reading GPPut back
+  // returns once the GPU has taken every such write. Without the read a
+  // doorbell overtakes them when another context keeps the GPU busy, and the
+  // GPU never looks at the submission.
   _mm_sfence();
+  const std::uint32_t landed = *reinterpret_cast<const volatile std::uint32_t *>(c.userd.host + USERD_GPPUT);
+  (void)landed;
   registers[USERMODE_DOORBELL / 4] = c.token;
 }
 
