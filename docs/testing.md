@@ -26,7 +26,7 @@ ctest --preset debug -R '^deep\.'            # by name
 | `tests/schedule/` | Kernel plans, loop transformations, prologue fusion, numeric cases under the default schedule, schedule moves and search | `schedule.*` |
 | `tests/execution/` | The device-first `Kernel` API, the function JIT, programs and their plans and storage, and the CLI on top of them | `execution`, `execution.*` |
 | `tests/cuda/` | CUDA source, metadata and tuning keys; NVRTC; GPU hardware | `cuda.*` |
-| `tests/nerve/` | Nerve: the device-code reader, generation selection and address ranges without a GPU; kernels, transfers, device buffers, runs beside a CUDA context and a GPU fault on one; f16 and bf16 inputs | `nerve.unit`, `nerve.hardware`, `nerve.storage` |
+| `tests/nerve/` | Nerve: the device-code reader, generation selection, cubin cache keys and address ranges without a GPU; kernels, transfers, device buffers, the cubin cache, runs beside a CUDA context, and GPU faults that name their stage, address and access; f16 and bf16 inputs | `nerve.unit`, `nerve.hardware`, `nerve.storage` |
 | `tests/webgpu/` | WGSL source, browser export and `intellect export`; Dawn and headless Chromium runs on the GPU | `webgpu.*` |
 | `tests/tools/` | `tools/` scripts, and the policy check of the suite itself | `tools.*` |
 | `tests/examples/` | The programs in `examples/`, run through the CLI, the benchmark workers, and the benchmark artifact validator | `example.*` |
@@ -142,9 +142,10 @@ but `nn.pytorch_optimizers.cuda`, which runs in the same interpreter as
 adapter, `webgpu.pages` skips without Chromium, and
 `-DINTELLECT_REQUIRE_WEBGPU_TESTS=ON` makes them fail instead. `nerve.hardware`
 and `nerve.storage` skip where [Nerve does not run](nerve.md#requirements), and
-`-DINTELLECT_REQUIRE_NERVE_TESTS=ON` makes them fail instead. `nerve.hardware`
-ends by running a kernel that writes to an unmapped address, which leaves one
-`Xid 31` line in the kernel log per run. Verbose output
+`-DINTELLECT_REQUIRE_NERVE_TESTS=ON` makes them fail instead; the same holds for
+`nn.resident_training.nerve`. `nerve.hardware` ends with kernels that read and
+write unmapped addresses and a program whose fifth stage does, which leave
+`Xid 31` lines in the kernel log on every run. Verbose output
 (`ctest --preset debug -V`) shows skip reasons.
 
 The PyTorch checks need a minimum torch version and exit 77 with a message on
@@ -341,6 +342,7 @@ that the helpers reject bad registrations and set the documented properties.
   `nn.resident_training.cuda` repeat their CPU tests on a GPU.
   `nn.learning_rate.graphs` and `nn.resident_training.graphs` run them with
   CUDA graphs, and `nn.resident_training.timing` with per-stage timing.
+  `nn.resident_training.nerve` runs the resident tests on Nerve.
 - `nn.optimizer_exact` and `nn.optimizer_exact.cuda` train a ReLU MLP with
   softmax cross-entropy, the model the examples train, with tolerance 0. Host
   and resident steps give the same bits. A run that exports a checkpoint,

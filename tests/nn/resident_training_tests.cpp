@@ -16,7 +16,7 @@ namespace {
 using nn::TensorPtr;
 int checks = 0;
 CompileOptions options;
-bool cuda = false;
+bool cuda = false, nerve = false, gpu = false;
 
 void check(bool condition, const std::string &name) {
   ++checks;
@@ -83,13 +83,13 @@ void parity(bool adam) {
     a.x->values()[0] = b.x->values()[0] = 0.5f + 0.025f * step;
     a.target->values()[3] = b.target->values()[3] = 0.3f - 0.01f * step;
     const float got = resident(), expected = host();
-    check(same(got, expected, cuda ? 2e-6f : 0), "pre-update loss parity");
+    check(same(got, expected, gpu ? 2e-6f : 0), "pre-update loss parity");
     compare(a.w->values(), initial_w, "state stays resident before download");
     compare(a.b->values(), initial_b, "bias stays resident before download");
   }
   resident.download_state();
-  compare(a.w->values(), b.w->values(), "parameter parity", cuda ? 2e-6f : 0);
-  compare(a.b->values(), b.b->values(), "bias parity", cuda ? 2e-6f : 0);
+  compare(a.w->values(), b.w->values(), "parameter parity", gpu ? 2e-6f : 0);
+  compare(a.b->values(), b.b->values(), "bias parity", gpu ? 2e-6f : 0);
   if (adam)
     check(static_cast<nn::Adam &>(*resident_optimizer).steps() == 5,
           "Adam commits exactly five steps");
@@ -253,9 +253,9 @@ void checkpoints_and_lease() {
     rejects([&] { nn::compile_resident(optimizer, loss, options); },
             "second resident lease excluded");
     for (int i = 0; i < 2; ++i)
-      check(same(resident(), expected(), cuda ? 2e-6f : 0), "checkpoint setup");
+      check(same(resident(), expected(), gpu ? 2e-6f : 0), "checkpoint setup");
     resident.download_state();
-    compare(p->values(), q->values(), "checkpoint parameter parity", cuda ? 2e-6f : 0);
+    compare(p->values(), q->values(), "checkpoint parameter parity", gpu ? 2e-6f : 0);
     check(optimizer.steps() == 2, "checkpoint scalar step");
     resident();
     resident();
@@ -264,16 +264,16 @@ void checkpoints_and_lease() {
     assign(q, {0.7f, -0.1f});
     resident.upload_state();
     check(optimizer.steps() == 2, "upload restores checkpoint step");
-    check(same(resident(), expected(), cuda ? 2e-6f : 0), "upload restart parity");
+    check(same(resident(), expected(), gpu ? 2e-6f : 0), "upload restart parity");
     resident.download_state();
-    compare(p->values(), q->values(), "upload restart state", cuda ? 2e-6f : 0);
+    compare(p->values(), q->values(), "upload restart state", gpu ? 2e-6f : 0);
     resident();
     check(optimizer.steps() == 4, "unexported fourth step");
   }
   check(optimizer.steps() == 3, "destructor restores exported checkpoint count");
-  compare(p->values(), q->values(), "destructor keeps exported host targets", cuda ? 2e-6f : 0);
-  check(same(host(), expected(), cuda ? 2e-6f : 0), "host resumes coherent checkpoint");
-  compare(p->values(), q->values(), "host resume state", cuda ? 2e-6f : 0);
+  compare(p->values(), q->values(), "destructor keeps exported host targets", gpu ? 2e-6f : 0);
+  check(same(host(), expected(), gpu ? 2e-6f : 0), "host resumes coherent checkpoint");
+  compare(p->values(), q->values(), "host resume state", gpu ? 2e-6f : 0);
 }
 
 void lifetime_and_moves() {
@@ -443,12 +443,26 @@ int main(int argc, char **argv) {
       if (arg == "--work-root" && i + 1 < argc) root = argv[++i];
       else if (arg == "--cc" && i + 1 < argc) compiler = argv[++i];
       else if (arg == "--cuda") cuda = true;
+      else if (arg == "--nerve") nerve = true;
       else if (arg == "--graphs") graphs = true;
       else if (arg == "--stage-timing") timing = true;
       else if (arg == "--require") required = true;
       else throw std::runtime_error("unknown argument: " + arg);
     }
-    if (cuda) {
+    gpu = cuda || nerve;
+    if (cuda && nerve)
+      throw std::runtime_error("--cuda and --nerve select different devices");
+    if (nerve) {
+      const auto available = nerve_availability();
+      if (!available.available) {
+        std::printf("%s\n", available.reason.c_str());
+        return required ? 1 : 77;
+      }
+      if (graphs || timing)
+        throw std::runtime_error("CUDA flags require --cuda");
+      options = CompileOptions{Device::nerve()};
+      options.nerve.context = NerveContext::create();
+    } else if (cuda) {
       const auto available = CudaJitKernel::availability();
       if (!available.available) {
         std::printf("%s\n", available.reason.c_str());
@@ -481,7 +495,7 @@ int main(int argc, char **argv) {
     numerical();
     unsupported();
     std::printf("Resident training: %d checks passed (%s%s)\n", checks,
-                cuda ? "CUDA" : "CPU", graphs ? ", graphs" : "");
+                cuda ? "CUDA" : nerve ? "Nerve" : "CPU", graphs ? ", graphs" : "");
     return 0;
   } catch (const std::exception &error) {
     std::fprintf(stderr, "Resident training failed after %d checks: %s\n",

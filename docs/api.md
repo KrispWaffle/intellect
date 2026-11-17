@@ -119,6 +119,7 @@ CUDA driver library; see [Nerve](nerve.md) for where it runs.
 | `cuda.stage_timing` | False; per-launch GPU times in `timings().stage_ms` are opt-in ([stage timing](cuda.md#per-stage-timing)). Cannot be combined with `cuda.graphs`. |
 | `cuda.compile_cache_directory` | Empty, which disables the PTX cache. A directory keeps NVRTC's PTX for later compiles of the same source, by any process ([caches](benchmarks.md#caches-and-output)). |
 | `nerve.context` | Nerve only. An optional shared [`NerveContext`](nerve.md#keep-buffers-on-the-device); its ordinal must equal the selected device. |
+| `nerve.compile_cache_directory` | Nerve only. Empty, which disables the cubin cache. A directory keeps NVRTC's device code for later compiles of the same source, by any process ([cache](nerve.md#cache-compiled-code)). |
 
 Nondefault settings for the inactive executor are rejected rather than ignored.
 For example, CPU compilation rejects CUDA tuning, and CUDA compilation rejects a
@@ -219,7 +220,7 @@ kernels it searched and how many came from the cache; see
 `jit(fn, options)` wraps a function from input tensors to output tensors, like
 `jax.jit` or tinygrad's `TinyJit`. On the first call with a given list of input
 shapes, it traces `fn`, compiles the outputs and caches the plan: one program
-for all outputs with the C backend on the CPU, the default, or on CUDA, and one
+for all outputs with the C backend on the CPU, the default, or on CUDA or Nerve, and one
 `Kernel` per output with LLVM, assembly or WebGPU. Later calls with the same
 shapes bind the new inputs and replay the plan. They do not call `fn`, rebuild
 the graph or recompile:
@@ -361,9 +362,9 @@ float loss = step({})[0]->values()[0]; // w now holds the updated weights
   as it does other inputs, because each call rewrites them.
 
 Set `FunctionOptions::resident` to keep the listed tensors in the program
-between calls instead. It needs C on the CPU, CUDA or WebGPU. Calls neither
-read nor write the tensors' host storage, so on CUDA and WebGPU the state stays
-on the device:
+between calls instead. It needs C on the CPU, CUDA, Nerve or WebGPU. Calls
+neither read nor write the tensors' host storage, so on CUDA, Nerve and WebGPU
+the state stays on the device:
 
 | Operation | Behavior |
 |---|---|
@@ -376,7 +377,7 @@ on the device:
 The state lives in one plan, so a call with input shapes other than the first
 call's throws. Before the first call, `download_state()` and `upload_state()`
 do nothing; a function without `resident` throws `std::logic_error` from both.
-`Optimizer::compile` on C and CUDA builds a function whose `write_back` tensors
+`Optimizer::compile` on C, CUDA and Nerve builds a function whose `write_back` tensors
 are the optimizer's targets, and a [resident training step](resident-training.md)
 is the resident version of that function plus the optimizer's step count.
 

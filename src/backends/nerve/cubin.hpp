@@ -5,6 +5,7 @@
 #include <map>
 #include <span>
 #include <string>
+#include <string_view>
 #include <vector>
 
 namespace nerve_detail {
@@ -38,6 +39,7 @@ struct Cubin {
 };
 
 Cubin read_cubin(std::span<const std::uint8_t>);
+std::string cubin_cache_key(std::string_view source, std::string_view target);
 }
 
 #endif

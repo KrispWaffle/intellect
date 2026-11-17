@@ -51,7 +51,7 @@ constexpr std::uint32_t ring_entries = 1024;
 // Channel semaphores only reach 40 bit addresses, so everything stays below that.
 constexpr std::uint64_t address_base = 0x1000000000ull, address_bytes = (1ull << 40) - address_base;
 constexpr std::uint64_t channel_range_bytes = 0x4000000;
-enum Signal : unsigned { compute_slot, copy_slot };
+enum Signal : unsigned { compute_slot, copy_slot, finished_stages_slot };
 
 std::uint64_t round_up(std::uint64_t value, std::uint64_t to) { return (value + to - 1) / to * to; }
 
@@ -97,6 +97,21 @@ const char *error_name(std::uint32_t code) {
   case 43: return "the GPU stopped processing";
   case 69: return "a kernel hit an illegal instruction or state";
   default: return "the channel was reset";
+  }
+}
+
+// NV_PFAULT_ACCESS_TYPE in NVIDIA's dev_fault.h, the same on Ampere and Blackwell.
+const char *access_name(std::uint32_t type) {
+  switch (type) {
+  case 0: return "reading";
+  case 1: return "writing";
+  case 2: case 4: return "atomically updating";
+  case 3: return "prefetching";
+  case 8: return "reading physical address";
+  case 9: return "writing physical address";
+  case 10: return "atomically updating physical address";
+  case 11: return "prefetching physical address";
+  default: return "accessing";
   }
 }
 }
@@ -424,7 +439,7 @@ void Device::open_channel(Channel &c, std::uint32_t engine_class) {
   p.hUserdMemory[0] = slab.handle;
   p.userdOffset[0] = c.userd.address - slab.address;
   c.handle = rm_alloc(group, generation->channel, &p, "creating a channel");
-  rm_alloc(c.handle, engine_class, nullptr, "creating an engine object");
+  c.object = rm_alloc(c.handle, engine_class, nullptr, "creating an engine object");
   NVC36F_CTRL_CMD_GPFIFO_GET_WORK_SUBMIT_TOKEN_PARAMS token{0xffffffff};
   rm_control(c.handle, NVC36F_CTRL_CMD_GPFIFO_GET_WORK_SUBMIT_TOKEN, token, "reading the work submit token");
   c.token = token.workSubmitToken;
@@ -559,6 +574,8 @@ void Device::bring_up() {
 
   open_channel(compute, generation->compute);
   open_channel(copy, generation->copy);
+  NV83DE_ALLOC_PARAMETERS attach{0, root, compute.object};
+  debugger = rm_alloc(device, GT200_DEBUGGER, &attach, "attaching a debugger");
   NVA06C_CTRL_GPFIFO_SCHEDULE_PARAMS schedule{};
   schedule.bEnable = 1;
   rm_control(group, NVA06C_CTRL_CMD_GPFIFO_SCHEDULE, schedule, "scheduling the channels");
@@ -625,7 +642,7 @@ void Device::submit(Channel &c, std::uint64_t address, std::uint32_t words) {
   registers[USERMODE_DOORBELL / 4] = c.token;
 }
 
-void Device::wait(unsigned slot, const std::string &what) {
+void Device::wait(unsigned slot, const std::string &what, std::span<const std::string> stages) {
   const volatile std::uint32_t *released = reinterpret_cast<const volatile std::uint32_t *>(signal.host) + slot;
   constexpr std::uint32_t spins_per_error_check = 1024;
   constexpr auto spin_before_yielding = std::chrono::milliseconds(1);
@@ -639,6 +656,24 @@ void Device::wait(unsigned slot, const std::string &what) {
       std::memcpy(&error, c->notifier.host, sizeof error);
       if (!error.status) continue;
       poison = "error " + std::to_string(error.info32) + " while " + what + ": " + error_name(error.info32);
+      // The SM error state would map the faulting program counter to a stage,
+      // but RM reads it only on virtual GPUs and refuses it here.
+      const std::uint32_t finished = reinterpret_cast<const volatile std::uint32_t *>(signal.host)[finished_stages_slot];
+      const std::string stage = finished < stages.size() ? "stage " + stages[finished] : "";
+      NV83DE_CTRL_DEBUG_READ_MMU_FAULT_INFO_PARAMS faults{};
+      try {
+        rm_control(debugger, NV83DE_CTRL_CMD_DEBUG_READ_MMU_FAULT_INFO, faults, "reading the faulting address");
+      } catch (const std::runtime_error &unread) {
+        poison += std::string("; ") + unread.what();
+      }
+      if (faults.count && faults.count <= std::size(faults.mmuFaultInfoList)) {
+        const auto &newest = faults.mmuFaultInfoList[faults.count - 1];
+        char address[24];
+        std::snprintf(address, sizeof address, "0x%llx", static_cast<unsigned long long>(newest.faultAddress));
+        poison += "; " + (stage.empty() ? std::string("the GPU") : stage) + " faulted " + access_name(newest.accessType) + " " + address;
+      } else if (!stage.empty()) {
+        poison += "; " + stage + " was running";
+      }
       poisoned = true;
       fail("the GPU reported " + poison + "; the context is now unusable");
     }
@@ -648,11 +683,17 @@ void Device::wait(unsigned slot, const std::string &what) {
   }
 }
 
-void Device::run_until_signaled(std::uint64_t address, std::uint32_t words, const std::string &what) {
-  reinterpret_cast<volatile std::uint32_t *>(signal.host)[compute_slot] = 0;
+void Device::run_until_signaled(std::uint64_t address, std::uint32_t words, const std::string &what,
+                                std::span<const std::string> stages) {
+  volatile std::uint32_t *signals = reinterpret_cast<volatile std::uint32_t *>(signal.host);
+  signals[compute_slot] = 0;
+  signals[finished_stages_slot] = 0;
   submit(compute, address, words);
-  wait(compute_slot, what);
+  ++compute_submissions;
+  wait(compute_slot, what, stages);
 }
+
+std::uint64_t Device::finished_stages_signal() const { return signal.address + finished_stages_slot * 4; }
 
 void Device::copy_bytes(std::uint64_t to, std::uint64_t from, std::uint32_t bytes) {
   const std::uint64_t released = signal.address + copy_slot * 4;
@@ -704,7 +745,7 @@ void Device::need_stack(std::uint32_t bytes_per_thread) {
   c.add(SUBCHANNEL_HOST, NVC56F_SEM_ADDR_LO, {low(released), high(released), 1, 0, NVC56F_SEM_EXECUTE_RELEASE_WFI});
   std::memcpy(compute.commands.host, c.words, c.count * 4);
   try {
-    run_until_signaled(compute.commands.address, c.count, "configuring kernel stack memory");
+    run_until_signaled(compute.commands.address, c.count, "configuring kernel stack memory", {});
   } catch (...) {
     release(grown);
     throw;

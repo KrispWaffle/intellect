@@ -12,8 +12,8 @@
 using TensorList = std::vector<std::shared_ptr<Tensor>>;
 
 struct FunctionOptions {
-  // Compiles one program for all outputs with C on the CPU, on CUDA, or on
-  // WebGPU when resident, and a kernel per output otherwise. On CUDA, set
+  // Compiles one program for all outputs with C on the CPU, on CUDA or Nerve,
+  // or on WebGPU when resident, and a kernel per output otherwise. On CUDA, set
   // compile.cuda.graphs to replay each program as a CUDA graph; tuning and
   // reuse_device_buffers = false are rejected at construction.
   CompileOptions compile;
@@ -26,7 +26,7 @@ struct FunctionOptions {
   // every new value into its tensor once the whole call has succeeded, so a
   // failed call changes none of them.
   TensorList write_back;
-  // C on the CPU, CUDA or WebGPU. The program keeps the write_back tensors'
+  // C on the CPU, CUDA, Nerve or WebGPU. The program keeps the write_back tensors'
   // values between calls, and calls neither read nor write their host storage:
   // download_state() and upload_state() are the only transfers. The state
   // lives in one plan, so every call must use the shapes of the first.
