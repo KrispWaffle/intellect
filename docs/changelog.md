@@ -202,6 +202,9 @@ collapsed. -->
       asked `cuda_bench` for policies it no longer has. ([#220](https://github.com/KrispWaffle/intellect/pull/220))
     - The AOT matmul kernel and the numeric corpus compiled without their strict float
       flags, and some tests wrote into the source tree. ([#223](https://github.com/KrispWaffle/intellect/pull/223))
+    - The viewer showed no schedule search for a `Kernel::compile` kernel of several
+      stages, and showed its plan from before the compile search. Each stage now has
+      its search, and the kernel shows the plan that runs. ([#240](https://github.com/KrispWaffle/intellect/pull/240))
 
     ### Testing and CI
 

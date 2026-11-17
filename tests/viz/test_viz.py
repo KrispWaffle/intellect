@@ -357,7 +357,7 @@ def check_run(run, args):
 def check_search(trace, said):
     """The schedule search viz_tests.cpp ran, against what search_schedule returned (search.txt)."""
     measured, rejected, rounds, requested_ms, selected_ms, complete = (float(word) for word in said)
-    searches = trace.get("searches", [])
+    searches = [q for q in trace.get("searches", []) if "stage" not in q]
     check(len(searches) == 1, f"one schedule search is recorded: {len(searches)}")
     if len(searches) != 1:
         return
@@ -402,6 +402,31 @@ def check_search(trace, said):
     else:
         check(close(last[0]["ms"], requested_ms) and close(best if best <= 0.98 * last[0]["ms"] else last[0]["ms"], selected_ms),
               "the selection is the last batch's fastest, or the requested plan when that gained under 2%")
+
+
+def check_staged_search(trace, said, running):
+    """Kernel::compile's search of a kernel of several stages (viz_tests.cpp), against the tally it added to (staged.txt)."""
+    kernel, searched, measured = (int(word) for word in said)
+    k = next((k for k in trace["kernels"] if k["id"] == kernel), None)
+    check(k is not None and k["stages"] > 1, f"the searched kernel #{kernel} is recorded with its stages")
+    if k is None:
+        return
+    staged = [q for q in trace.get("searches", []) if q["kernel"] == kernel]
+    stages = [q.get("stage") for q in staged]
+    check(staged and all(q["done"] for q in staged) and None not in stages and len(set(stages)) == len(stages)
+          and all(0 <= s < k["stages"] for s in stages),
+          f"each stage's search is recorded once under the kernel, labeled by its stage: {stages}")
+    counted = [q for q in staged if q["measured"] or q["cache_hit"]]
+    check(len(counted) == searched and sum(q["measured"] for q in staged) == measured,
+          f"the recorded stage searches are the ones the tally counted: {len(counted)} of {searched}, "
+          f"{sum(q['measured'] for q in staged)} of {measured} plans")
+    code = next((s for s in k["steps"] if s["kind"] == "code"), {})
+    check(code.get("source") == running, "the kernel's source step is the source the search selected")
+    schedule = next((s for s in k["steps"] if s["kind"] == "schedule"), {"stages": []})
+    graph = next((s for s in k["steps"] if s["name"] == "stage graph"), {"nodes": []})
+    drawn = [k["nodes"][i]["arg"] for i in graph["nodes"] if k["nodes"][i]["op"] == "STAGE"]
+    check(drawn == [f"S{s['index']} {s['schedule']}" for s in schedule["stages"]],
+          f"the stage graph draws the schedules the schedule step lists: {drawn}")
 
 
 def check_values(trace, args):
@@ -760,6 +785,8 @@ def main():
     check_values(json.loads((out / "metrics.json").read_text(encoding="utf-8")), args)
     if args.cc:
         check_search(json.loads((out / "metrics.json").read_text(encoding="utf-8")), (out / "search.txt").read_text().split())
+        check_staged_search(json.loads((out / "metrics.json").read_text(encoding="utf-8")), (out / "staged.txt").read_text().split(),
+                            (out / "staged.c").read_text(encoding="utf-8"))
 
     check_rollups(trace)
     check_run(trace.get("run", {}), args)

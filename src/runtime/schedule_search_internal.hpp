@@ -44,8 +44,10 @@ GeneratedKernel search_compiled(GeneratedKernel kernel, CompileOptions &options,
 // Replaces each stage's kernel by its selection. A stage reads the values its
 // program inputs hold and the results of the stages before it, which run as
 // kernels of their own only when a stage that reads them is searched.
+// kernel_viz_id names the traced kernel the plan's stages were cut from, if
+// any; each stage's search is then traced as a stage of that kernel.
 void search_program(program_detail::ProgramPlan &plan, CompileOptions &options,
-                    const ScheduleSearchOptions &search);
+                    const ScheduleSearchOptions &search, std::uint64_t kernel_viz_id = 0);
 
 using HoldInputs = std::function<std::shared_ptr<void>()>;
 

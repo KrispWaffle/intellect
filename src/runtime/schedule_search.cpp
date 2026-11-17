@@ -731,7 +731,8 @@ std::optional<Bench::Confirmation> Bench::confirm(const KernelPlan &requested,
 
 namespace schedule_search_detail {
 static ScheduleSearch search_kernel(GeneratedKernel requested, const CompileOptions &given,
-                                    const ScheduleSearchOptions &search, HoldInputs hold_inputs) {
+                                    const ScheduleSearchOptions &search, HoldInputs hold_inputs,
+                                    std::uint64_t viz_kernel, std::optional<size_t> viz_stage) {
   validate(search);
   if (given.graph)
     reject("options.graph applies only when compiling an expression");
@@ -756,7 +757,7 @@ static ScheduleSearch search_kernel(GeneratedKernel requested, const CompileOpti
   if (device.kind() == Device::Kind::CUDA && !options.cuda.context)
     options.cuda.context = CudaContext::create(device.ordinal());
 
-  const std::uint64_t traced = viz::search_begin(requested.viz_id);
+  const std::uint64_t traced = viz::search_begin(viz_kernel, viz_stage);
   QuietCapture quiet;
   const auto expired = expiry(search);
   Bench bench(requested, options, expired, search.compile_timeout, std::move(hold_inputs));
@@ -847,7 +848,8 @@ static ScheduleSearch search_kernel(GeneratedKernel requested, const CompileOpti
 
 ScheduleSearch search_schedule(GeneratedKernel requested, const CompileOptions &options,
                                const ScheduleSearchOptions &search) {
-  return schedule_search_detail::search_kernel(std::move(requested), options, search, {});
+  const std::uint64_t traced = requested.viz_id;
+  return schedule_search_detail::search_kernel(std::move(requested), options, search, {}, traced, {});
 }
 
 void set_compile_search(std::optional<ScheduleSearchOptions> search) {
@@ -907,7 +909,7 @@ static bool checked_once(const GeneratedKernel &kernel, const KernelPlan &plan,
 GeneratedKernel search_stages(GeneratedKernel kernel, program_detail::ProgramPlan &stages,
                               CompileOptions trial, const ScheduleSearchOptions &search,
                               const GenerateOptions &generate) {
-  search_program(stages, trial, search);
+  search_program(stages, trial, search, kernel.viz_id);
   const SumOrder sums = sum_order(kernel.schedule, kernel.backend);
   KernelPlan plan = kernel.plan;
   for (size_t s = 0; s < plan.stages.size(); ++s) {
@@ -927,6 +929,7 @@ GeneratedKernel search_stages(GeneratedKernel kernel, program_detail::ProgramPla
     return kernel;
   GeneratedKernel selected = kernel_detail::render_plan(std::move(plan), generate);
   selected.viz_id = kernel.viz_id;
+  viz::replanned(selected);
   return selected;
 }
 
@@ -949,13 +952,16 @@ GeneratedKernel search_compiled(GeneratedKernel kernel, CompileOptions &options,
     if (stages)
       return search_stages(std::move(kernel), *stages, trial, search, generate);
   }
+  const KernelPlan requested = kernel.plan;
   ScheduleSearch found = search_schedule(std::move(kernel), trial, search);
   count(found);
+  if (!same_schedules(found.kernel.plan, requested))
+    viz::replanned(found.kernel);
   return std::move(found.kernel);
 }
 
 void search_program(program_detail::ProgramPlan &plan, CompileOptions &options,
-                    const ScheduleSearchOptions &search) {
+                    const ScheduleSearchOptions &search, std::uint64_t kernel_viz_id) {
   using program_detail::ProgramStage;
   using program_detail::ValueId;
   if (plan.stages.empty() || plan.stages[0].kernel.backend == Backend::WGSL || unsearched(options))
@@ -1009,10 +1015,12 @@ void search_program(program_detail::ProgramPlan &plan, CompileOptions &options,
     return held[id];
   };
   QuietCapture quiet;
-  for (auto &stage : plan.stages) {
-    ScheduleSearch found = search_kernel(stage.kernel, trial, search, [&] {
-      return std::make_shared<Bound>(stage, plan, value);
-    });
+  for (size_t s = 0; s < plan.stages.size(); ++s) {
+    auto &stage = plan.stages[s];
+    ScheduleSearch found = search_kernel(
+        stage.kernel, trial, search, [&] { return std::make_shared<Bound>(stage, plan, value); },
+        kernel_viz_id ? kernel_viz_id : stage.kernel.viz_id,
+        kernel_viz_id ? std::optional(s) : std::nullopt);
     bind_plan_inputs(found.kernel);
     count(found);
     if (!same_schedules(found.kernel.plan, stage.kernel.plan))
