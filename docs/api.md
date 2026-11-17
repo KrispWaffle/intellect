@@ -201,7 +201,7 @@ kernels it searched and how many came from the cache; see
 `jit(fn, options)` wraps a function from input tensors to output tensors, like
 `jax.jit` or tinygrad's `TinyJit`. On the first call with a given list of input
 shapes, it traces `fn`, compiles the outputs and caches the plan: one program
-for all outputs with the C backend on the CPU, the default, or on CUDA, and one
+for all outputs with the C backend on the CPU, the default, or on CUDA or Nerve, and one
 `Kernel` per output with LLVM, assembly or WebGPU. Later calls with the same
 shapes bind the new inputs and replay the plan. They do not call `fn`, rebuild
 the graph or recompile:
@@ -339,9 +339,9 @@ float loss = step({})[0]->values()[0]; // w now holds the updated weights
   as it does other inputs, because each call rewrites them.
 
 Set `FunctionOptions::resident` to keep the listed tensors in the program
-between calls instead. It needs C on the CPU, CUDA or WebGPU. Calls neither
-read nor write the tensors' host storage, so on CUDA and WebGPU the state stays
-on the device:
+between calls instead. It needs C on the CPU, CUDA, Nerve or WebGPU. Calls
+neither read nor write the tensors' host storage, so on CUDA, Nerve and WebGPU
+the state stays on the device:
 
 | Operation | Behavior |
 |---|---|
@@ -354,7 +354,7 @@ on the device:
 The state lives in one plan, so a call with input shapes other than the first
 call's throws. Before the first call, `download_state()` and `upload_state()`
 do nothing; a function without `resident` throws `std::logic_error` from both.
-`Optimizer::compile` on C and CUDA builds a function whose `write_back` tensors
+`Optimizer::compile` on C, CUDA and Nerve builds a function whose `write_back` tensors
 are the optimizer's targets, and a [resident training step](resident-training.md)
 is the resident version of that function plus the optimizer's step count.
 

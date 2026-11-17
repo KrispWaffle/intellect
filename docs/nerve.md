@@ -7,10 +7,10 @@ Linux kernel module: allocating GPU memory, loading the compiled code, writing
 launch descriptors and telling the GPU to start. Nerve never calls the CUDA
 driver library (`libcuda`).
 
-Use it for kernels of many small stages run again and again on buffers that
-stay on the device. A run is one write to the GPU's doorbell register however
-many stages the kernel has, with no system call, and each stage starts the
-next one on the GPU.
+Use it for kernels and training steps of many small stages run again and again
+on buffers that stay on the device. A run is one write to the GPU's doorbell
+register however many stages the kernel or [program](#run-a-program) has, with
+no system call, and each stage starts the next one on the GPU.
 
 !!! warning "Verified on two configurations"
 
@@ -137,6 +137,42 @@ int main() {
   returns when the last stage has finished. Operations on one context
   serialize.
 
+## Run a program
+
+Training steps and `jit()` functions run on Nerve as one program:
+`nn::compile_resident`, `Optimizer::compile`, and `jit()` functions with or
+without `FunctionOptions::resident`. Every stage of the program is a kernel
+of its own, and the last launch descriptor of each stage names the first of the
+next. A call is then one doorbell write and one wait however many stages it
+has, as a single kernel's run is.
+
+```cpp
+#include "intellect.hpp"
+#include <iostream>
+
+int main() {
+    auto w = tensor({3}, {1, 2, 3});
+    nn::Adam adam({w}, 0.1f);
+    CompileOptions options{Device::nerve()};
+    options.nerve.context = NerveContext::create();
+    auto step = nn::compile_resident(adam, sum(w * w), options);
+    for (int i = 0; i < 3; ++i) std::cout << step() << ' ';
+    step.download_state();
+    std::cout << '\n' << w->values()[0] << '\n';
+}
+```
+
+- Each value of the program has its own GPU buffer, except that values the
+  program no longer needs share buffers, as on CUDA. A resident program
+  keeps two buffers per state tensor and swaps them after each call. The swap
+  rewrites those buffers' addresses in the stages that read or write them and
+  asks the GPU to drop what it cached of them, in the same submission.
+- A call uploads its inputs through the copy engine, and a captured tensor only
+  when its `version` moved since its last upload. It downloads the outputs
+  the same way, so a call is one compute submission plus its transfers.
+- A GPU error names the program, not the stage that failed.
+- `cuda_timings()` and `cuda_graphs()` throw on Nerve, as they do on the CPU.
+
 ## What a run does
 
 Compiling does the work once, so a run has little left to do.
@@ -211,18 +247,15 @@ milliseconds.
 ## Limits
 
 - Driver branches 575 and 595 and RTX 30 and RTX 50 series GPUs only.
-- Shared programs do not run on Nerve yet: resident training
-  (`compile_resident`) and resident functions reject it. `jit()` functions
-  that are not resident and `Optimizer::compile` work, one kernel per output.
 - The [schedule search](performance.md#schedule-search) measures its trials
   through the CUDA driver library, so a compile for Nerve keeps its plan with
   the compile search on, and `search_schedule` rejects a Nerve device. Search
   on `Device::cuda` and compile the kernel it returns on Nerve.
 - No equivalent of the CUDA backend's graphs, tuning, stage timing or NVRTC
   disk cache. `CompileOptions::cuda` options are rejected on Nerve.
-- Every run is synchronous, and one context runs one kernel at a time. A wait
-  has no timeout: a kernel that never finishes holds its context, as it holds
-  a CUDA stream.
+- Every run is synchronous, and one context runs one kernel or program at a
+  time. A wait has no timeout: a kernel that never finishes holds its context,
+  as it holds a CUDA stream.
 - A context cannot be recovered after a GPU error. Create another.
 
 ## Maintaining the driver interface

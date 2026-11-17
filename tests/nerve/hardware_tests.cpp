@@ -1,5 +1,8 @@
 #include "intellect.hpp"
+#include "backends/nerve/device_internal.hpp"
 #include "backends/nerve/jit.hpp"
+#include "backends/nerve/program_internal.hpp"
+#include "runtime/program.hpp"
 #include "support/check.hpp"
 #include "support/numeric_cases.hpp"
 #include "support/poison.hpp"
@@ -31,8 +34,8 @@ static void matches(const std::vector<float> &got, const std::vector<float> &wan
 static void equal_bits(const std::vector<float> &a, const std::vector<float> &b, const std::string &name) {
   check(a.size() == b.size(), name + " size");
   for (size_t i = 0; i < a.size(); ++i)
-    check((std::isnan(a[i]) && std::isnan(b[i])) || std::bit_cast<std::uint32_t>(a[i]) == std::bit_cast<std::uint32_t>(b[i]),
-          name + " element " + std::to_string(i) + ": " + std::to_string(a[i]) + " and " + std::to_string(b[i]));
+    if (!(std::isnan(a[i]) && std::isnan(b[i])) && std::bit_cast<std::uint32_t>(a[i]) != std::bit_cast<std::uint32_t>(b[i]))
+      check(false, name + " element " + std::to_string(i) + ": " + std::to_string(a[i]) + " and " + std::to_string(b[i]));
 }
 
 static std::vector<float> run_resident_poisoned(const NerveKernel &kernel, const std::string &what) {
@@ -367,12 +370,102 @@ static void traced_function() {
     }
   }
   check(on_nv.traces() == 1, "the function traced once");
-  FunctionOptions resident = Device::nerve();
-  resident.resident = true;
-  rejects<std::invalid_argument>([&] { jit(body, resident); }, "a resident function on Nerve");
-  auto w = tensor({3}, {1, 2, 3});
-  nn::SGD sgd({w}, 0.1f);
-  rejects<std::invalid_argument>([&] { compile_resident(sgd, sum(w * w), Device::nerve()); }, "resident training on Nerve");
+}
+
+static std::vector<float> flat(const TensorPtr &t) {
+  const auto v = std::as_const(*t).values();
+  return {v.begin(), v.end()};
+}
+
+static void resident_programs() {
+  auto x = tensor({4}, {2, -1, 0.5f, 3});
+  struct Session {
+    TensorPtr w;
+    CompiledFunction step;
+  };
+  auto session = [&](CompileOptions compile) {
+    TensorPtr w = tensor({4}, {1, 2, 3, 4});
+    FunctionOptions options(std::move(compile));
+    options.write_back = {w};
+    options.resident = true;
+    auto step = jit([w](const TensorList &in) -> TensorList {
+      return {sum(w * in.at(0), {-1}, true), w - in.at(0) * tensor(0.5f)};
+    }, options);
+    return std::make_unique<Session>(Session{w, std::move(step)});
+  };
+  CompileOptions nerve{Device::nerve()};
+  nerve.nerve.context = shared_context();
+  auto on_nv = session(nerve), on_cuda = session(Device::cuda());
+  for (int call = 0; call < 5; ++call) {
+    x->values()[0] = static_cast<float>(call);
+    equal_bits(flat(on_nv->step({x})[0]), flat(on_cuda->step({x})[0]), "resident call " + std::to_string(call));
+  }
+  equal_bits(flat(on_nv->w), {1, 2, 3, 4}, "calls leave the host state alone");
+  on_nv->step.download_state();
+  on_cuda->step.download_state();
+  equal_bits(flat(on_nv->w), flat(on_cuda->w), "the state after five calls");
+  on_nv->w->values()[2] = 100;
+  on_nv->step.upload_state();
+  on_cuda->w->values()[2] = 100;
+  on_cuda->step.upload_state();
+  equal_bits(flat(on_nv->step({x})[0]), flat(on_cuda->step({x})[0]), "a call after upload_state");
+
+  const auto &device = *nerve_detail::ProgramAccess::state(shared_context());
+  auto train = [&](CompileOptions options) {
+    auto w = tensor({3}, {1, 2, 3}), x = tensor({3}, {0.5f, -1, 2});
+    nn::Adam adam({w}, 0.1f);
+    auto step = nn::compile_resident(adam, sum(w * w * x), options);
+    check(step.info().stages > 1, "the training step has several stages");
+    std::vector<float> losses;
+    const auto submitted = device.compute_submissions;
+    for (int i = 0; i < 6; ++i) {
+      x->values()[1] = static_cast<float>(i);
+      losses.push_back(step());
+    }
+    if (options.device->kind() == Device::Kind::Nerve)
+      check(device.compute_submissions - submitted == 6, "each training step is one submission");
+    step.download_state();
+    losses.insert(losses.end(), w->values().begin(), w->values().end());
+    return losses;
+  };
+  equal_bits(train(nerve), train(Device::cuda()), "six Adam steps and the parameters after them");
+
+  for (Device elsewhere : {Device::cpu(), Device::nerve(1)}) {
+    CompileOptions foreign{elsewhere};
+    foreign.nerve.context = shared_context();
+    rejects<std::invalid_argument>([&] { nn::compile_resident(*std::make_unique<nn::SGD>(std::vector{tensor({1}, {1})}, 0.1f), sum(tensor({1}, {1})), foreign); },
+                                   "a Nerve context with another device");
+  }
+
+  FunctionOptions plain{Device::nerve()};
+  plain.compile.nerve.context = shared_context();
+  auto empty = jit([](const TensorList &in) -> TensorList { return {in.at(0) * tensor(2.0f), sum(in.at(0), {-1}, true)}; }, plain);
+  const auto none = empty({tensor({0, 4}, std::vector<float>{})});
+  check(none.size() == 2 && none[0]->numel() == 0 && none[1]->numel() == 0, "a program of empty values runs without a launch");
+}
+
+static void chained_stages_see_previous_stage_writes() {
+  auto body = [](const TensorList &in) -> TensorList {
+    TensorPtr y = in.at(0);
+    for (int step = 0; step < 8; ++step) y = y * tensor(0.5f) + mean(y, {0}, true) - mean(y, {1}, true);
+    return {y};
+  };
+  FunctionOptions options{Device::nerve()};
+  options.compile.nerve.context = shared_context();
+  auto on_nv = jit(body, options);
+  auto on_cuda = jit(body, Device::cuda());
+  HostRandom rng(129);
+  const std::vector<int> shape = {1024, 1024};
+  for (int run = 0; run < 200; ++run) {
+    const auto h = host_random(rng, shape);
+    auto x = std::make_shared<Tensor>(h.shape, h.values);
+    equal_bits(flat(on_nv({x})[0]), flat(on_cuda({x})[0]), "chained stages, run " + std::to_string(run));
+  }
+  const auto *plan = FunctionAccess::plan(on_nv, {shape});
+  check(plan && plan->stages.size() >= 8, "the function compiled to a chain of stages");
+  for (const auto &stage : plan->stages)
+    for (const auto &launch : stage.kernel.launches)
+      check(launch.grid_x >= 128, stage.kernel.kernel_name + " spans the whole GPU: " + std::to_string(launch.grid_x) + " blocks");
 }
 
 static size_t open_files() {
@@ -520,6 +613,8 @@ int main(int argc, char **argv) {
     resident();
     address_reuse();
     traced_function();
+    resident_programs();
+    chained_stages_see_previous_stage_writes();
     numeric_corpus();
     large_graphs_match_cuda();
     contexts_release();

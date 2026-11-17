@@ -114,3 +114,11 @@ if(INTELLECT_ENABLE_CUDA)
     intellect_add_cuda_test(nn.resident_training.timing intellect_resident_training_tests
         ARGS --cuda --stage-timing TIMEOUT 600 LABELS nn cuda residency PROPERTIES FIXTURES_REQUIRED cuda_driver)
 endif()
+if(INTELLECT_ENABLE_NERVE)
+    set(resident_nerve_required)
+    if(INTELLECT_REQUIRE_NERVE_TESTS)
+        set(resident_nerve_required --require)
+    endif()
+    intellect_add_test(nn.resident_training.nerve GPU TIMEOUT 600 LABELS nn cuda nerve residency
+        COMMAND intellect_resident_training_tests --nerve ${resident_nerve_required} PROPERTIES SKIP_RETURN_CODE 77)
+endif()

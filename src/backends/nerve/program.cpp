@@ -1,0 +1,226 @@
+#include "backends/nerve/program.hpp"
+#include "runtime/capture_hooks.hpp"
+#include <stdexcept>
+#include <string>
+
+#if INTELLECT_ENABLE_NERVE
+#include "backends/nerve/device_internal.hpp"
+#include "backends/nerve/program_internal.hpp"
+#include "runtime/program_storage.hpp"
+#include <array>
+#include <cstdint>
+#include <limits>
+#include <mutex>
+#include <optional>
+
+namespace nerve_detail {
+namespace {
+using program_detail::ValueId;
+[[noreturn]] void reject(const std::string &what) { throw std::invalid_argument("nerve program: " + what); }
+}
+
+struct ProgramExecutor::Impl {
+  program_detail::ProgramPlan plan;
+  std::shared_ptr<Device> device;
+  std::vector<NerveKernel> stages;
+  std::vector<size_t> chain;
+  std::vector<Memory> slots;
+  std::array<std::vector<size_t>, 2> mapping;
+  std::vector<size_t> bytes;
+  std::vector<bool> ready, readable, uploaded;
+  std::vector<std::optional<std::uint64_t>> versions;
+  std::vector<ValueId> state_inputs;
+  std::string what;
+  unsigned parity = 0;
+  bool has_swaps = false, committable = false;
+  bool invalidate_caches = true;
+
+  explicit Impl(program_detail::ProgramPlan plan) : plan(std::move(plan)) {}
+  ~Impl() noexcept {
+    if (!device) return;
+    std::lock_guard lock(device->mutex);
+    for (Memory &m : slots) device->release(m);
+  }
+
+  size_t slot(ValueId id) const {
+    if (id >= bytes.size()) reject("value id out of range");
+    return mapping[parity][id];
+  }
+  size_t download_slot(ValueId id, std::span<float> output) const {
+    const size_t s = slot(id), size = bytes[id];
+    if (output.size() != size / sizeof(float) || (size && !output.data()))
+      reject("download size or storage is invalid");
+    if (!ready[s]) throw std::logic_error("nerve program: value is uninitialized");
+    if (!readable[id])
+      throw std::logic_error("nerve program: intermediate storage was recycled; request it as a result");
+    return s;
+  }
+};
+
+ProgramExecutor::ProgramExecutor(program_detail::ProgramPlan program, NerveOptions options,
+                                 std::vector<std::pair<ValueId, ValueId>> swaps)
+    : impl(std::make_unique<Impl>(std::move(program))) {
+  const auto &plan = impl->plan;
+  if (source_capture::on_unsupported) source_capture::on_unsupported("Nerve Program execution");
+  program_detail::validate_program(plan);
+  std::vector<bool> produced(plan.values.size(), false), swapped(plan.values.size(), false);
+  for (const auto &stage : plan.stages) {
+    for (const auto &b : stage.kernel.bindings)
+      if (b.role == BufferRole::Output) produced[stage.binding_values[b.argument_index]] = true;
+  }
+  Impl &p = *impl;
+  p.has_swaps = !swaps.empty();
+  for (auto [before, after] : swaps) {
+    if (before >= plan.values.size() || after >= plan.values.size() || before == after ||
+        swapped[before] || swapped[after]) reject("state swap ids must be distinct and disjoint");
+    if (!plan.values[before].input || produced[before] || !produced[after] ||
+        plan.values[after].input || plan.values[before].shape != plan.values[after].shape)
+      reject("state swaps require matching input and produced values");
+    swapped[before] = swapped[after] = true;
+    p.state_inputs.push_back(before);
+  }
+  for (const auto &value : plan.values) {
+    const auto count = static_cast<size_t>(checked_numel(value.shape));
+    if (count > std::numeric_limits<size_t>::max() / sizeof(float)) reject("value size overflows");
+    p.bytes.push_back(count * sizeof(float));
+  }
+  const auto storage = program_detail::plan_program_storage(plan, swaps);
+  p.mapping[0] = p.mapping[1] = storage.value_slots;
+  for (auto [before, after] : swaps) std::swap(p.mapping[1][before], p.mapping[1][after]);
+  p.ready.assign(storage.slot_bytes.size(), false);
+  p.readable = storage.readable;
+  p.uploaded.assign(plan.values.size(), false);
+  p.versions.resize(plan.values.size());
+
+  const NerveContext context = options.context ? *options.context : NerveContext::create(options.device);
+  p.device = ProgramAccess::state(context);
+  p.stages.reserve(plan.stages.size());
+  for (const auto &stage : plan.stages) {
+    p.stages.push_back(NerveKernel::compile(stage.kernel, NerveOptions{options.device, context}));
+    if (ProgramAccess::has_launches(p.stages.back())) p.chain.push_back(p.stages.size() - 1);
+  }
+  p.what = "running a program of " + std::to_string(plan.stages.size()) + " stages";
+
+  std::lock_guard lock(p.device->mutex);
+  p.device->throw_if_poisoned();
+  for (size_t i = 1; i < p.chain.size(); ++i) ProgramAccess::chain(p.stages[p.chain[i - 1]], p.stages[p.chain[i]]);
+  p.slots.reserve(storage.slot_bytes.size());
+  for (size_t bytes : storage.slot_bytes) p.slots.push_back(bytes ? p.device->allocate(bytes) : Memory{});
+}
+
+ProgramExecutor::~ProgramExecutor() noexcept = default;
+ProgramExecutor::ProgramExecutor(ProgramExecutor &&) noexcept = default;
+ProgramExecutor &ProgramExecutor::operator=(ProgramExecutor &&) noexcept = default;
+
+ProgramExecutor::Impl &ProgramExecutor::checked() const {
+  if (!impl) throw std::logic_error("nerve program: executor was moved from");
+  return *impl;
+}
+
+void ProgramExecutor::upload_inputs(std::span<const program_detail::ProgramUpload> inputs, bool skip_unchanged) {
+  Impl &p = checked();
+  const auto &values = p.plan.values;
+  p.committable = false;
+  std::vector<bool> seen(values.size(), false);
+  for (const auto &[id, input] : inputs) {
+    (void)p.slot(id);
+    if (!values[id].input) reject("upload requires an external input value");
+    const size_t bytes = p.bytes[id];
+    if (input.size() != bytes / sizeof(float) || (bytes && !input.data()))
+      reject("upload size or storage is invalid");
+    if (seen[id]) reject("upload batch contains a duplicate input");
+    seen[id] = true;
+  }
+  std::lock_guard lock(p.device->mutex);
+  p.device->throw_if_poisoned();
+  for (const auto &[id, input] : inputs) {
+    const Tensor &tensor = *values[id].input;
+    const bool captured = tensor.has_storage() && tensor.values().data() == input.data();
+    const size_t s = p.slot(id);
+    if (skip_unchanged && captured && p.uploaded[id] && p.ready[s] && p.versions[id] == tensor.version) continue;
+    p.uploaded[id] = p.ready[s] = false;
+    if (p.bytes[id]) p.device->upload(p.slots[s].address, input.data(), p.bytes[id]);
+    p.uploaded[id] = p.ready[s] = true;
+    p.versions[id] = captured ? std::optional(tensor.version) : std::nullopt;
+  }
+}
+
+void ProgramExecutor::download(std::span<const program_detail::ProgramDownload> outputs) const {
+  Impl &p = checked();
+  for (const auto &[id, output] : outputs) (void)p.download_slot(id, output);
+  try {
+    std::lock_guard lock(p.device->mutex);
+    p.device->throw_if_poisoned();
+    for (const auto &[id, output] : outputs)
+      if (p.bytes[id]) p.device->download(output.data(), p.slots[p.slot(id)].address, p.bytes[id]);
+  } catch (...) {
+    p.committable = false;
+    throw;
+  }
+}
+
+void ProgramExecutor::run() {
+  Impl &p = checked();
+  const auto &values = p.plan.values;
+  p.committable = false;
+  for (ValueId id = 0; id < values.size(); ++id)
+    if (!values[id].input) p.ready[p.slot(id)] = false;
+  for (ValueId id = 0; id < values.size(); ++id)
+    if (values[id].input && !p.ready[p.slot(id)])
+      throw std::logic_error("nerve program: external input is uninitialized");
+  auto ready = p.ready;
+  for (const auto &stage : p.plan.stages) {
+    for (const auto &b : stage.kernel.bindings)
+      if (b.role == BufferRole::Input && !ready[p.slot(stage.binding_values[b.argument_index])])
+        throw std::logic_error("nerve program: stage input is uninitialized");
+    for (const auto &b : stage.kernel.bindings)
+      if (b.role == BufferRole::Output) ready[p.slot(stage.binding_values[b.argument_index])] = true;
+  }
+  for (ValueId id : p.plan.results)
+    if (!ready[p.slot(id)]) throw std::logic_error("nerve program: result is uninitialized");
+
+  std::lock_guard lock(p.device->mutex);
+  p.device->throw_if_poisoned();
+  for (size_t i : p.chain) {
+    const auto &stage = p.plan.stages[i];
+    for (const auto &b : stage.kernel.bindings)
+      if (b.role != BufferRole::Scratch)
+        p.invalidate_caches |= ProgramAccess::rewrite(p.stages[i], b.argument_index,
+                                          p.slots[p.slot(stage.binding_values[b.argument_index])].address);
+  }
+  if (!p.chain.empty()) ProgramAccess::run(p.stages[p.chain.front()], p.invalidate_caches, p.what);
+  p.invalidate_caches = false;
+  p.ready = std::move(ready);
+  p.committable = true;
+}
+
+void ProgramExecutor::commit() noexcept {
+  if (!impl || !impl->committable) return;
+  if (impl->has_swaps) {
+    impl->parity ^= 1;
+    for (auto id : impl->state_inputs) impl->uploaded[id] = false;
+  }
+  impl->committable = false;
+}
+}
+#else
+namespace nerve_detail {
+namespace {
+[[noreturn]] void disabled() { throw std::runtime_error("nerve: built without Nerve support (INTELLECT_ENABLE_NERVE=0)"); }
+}
+struct ProgramExecutor::Impl {};
+ProgramExecutor::ProgramExecutor(program_detail::ProgramPlan, NerveOptions,
+                                 std::vector<std::pair<program_detail::ValueId, program_detail::ValueId>>) {
+  if (source_capture::on_unsupported) source_capture::on_unsupported("Nerve Program execution");
+  disabled();
+}
+ProgramExecutor::~ProgramExecutor() noexcept = default;
+ProgramExecutor::ProgramExecutor(ProgramExecutor &&) noexcept = default;
+ProgramExecutor &ProgramExecutor::operator=(ProgramExecutor &&) noexcept = default;
+ProgramExecutor::Impl &ProgramExecutor::checked() const { disabled(); }
+void ProgramExecutor::upload_inputs(std::span<const program_detail::ProgramUpload>, bool) { disabled(); }
+void ProgramExecutor::download(std::span<const program_detail::ProgramDownload>) const { disabled(); }
+void ProgramExecutor::run() { disabled(); }
+void ProgramExecutor::commit() noexcept {}
+}
+#endif

@@ -651,6 +651,7 @@ void Device::wait(unsigned slot, const std::string &what) {
 void Device::run_until_signaled(std::uint64_t address, std::uint32_t words, const std::string &what) {
   reinterpret_cast<volatile std::uint32_t *>(signal.host)[compute_slot] = 0;
   submit(compute, address, words);
+  ++compute_submissions;
   wait(compute_slot, what);
 }
 

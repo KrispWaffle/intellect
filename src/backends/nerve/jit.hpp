@@ -52,6 +52,7 @@ private:
   std::unique_ptr<Impl> impl;
   explicit NerveKernel(std::unique_ptr<Impl>);
   const Impl &checked() const;
+  friend struct nerve_detail::ProgramAccess;
 };
 
 #endif

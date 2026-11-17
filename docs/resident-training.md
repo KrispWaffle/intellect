@@ -91,7 +91,8 @@ shape.
 ## Supported configurations
 
 Resident training supports exact built-in `nn::SGD`, `nn::Adam`, `nn::AdamW` and
-`nn::RMSprop` instances, CPU/C and CUDA, and both schedule modes.
+`nn::RMSprop` instances, CPU/C, CUDA and [Nerve](nerve.md#run-a-program), and
+both schedule modes.
 `Default` is the default. Set the schedule explicitly on either `Optimizer::compile` or
 `nn::compile_resident`:
 
