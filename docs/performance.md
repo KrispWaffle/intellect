@@ -194,7 +194,7 @@ why a stage has its schedule:
 | `matmul below measured tile threshold` | a CUDA matmul of fewer than 2^24 products and fewer than 24 tiles of 64x64 outputs, or of fewer than 16 output rows or columns |
 | `strict 16x16x16 matmul` | tiled automatically: [`shared_tile(stage, 1)`](#blocks-and-shared-tiles) |
 | `strict 64x64x16 register-tiled matmul` | tiled automatically, with at least 24 tiles of 64x64 outputs across all batches: `shared_tile(stage, 4)` |
-| `strict 32x32x16 register-tiled matmul` | tiled automatically, with fewer, M and N of 32 or more and no operand read in place through a view: `shared_tile(stage, 2)` |
+| `strict 32x32x16 register-tiled matmul` | tiled automatically, with fewer, M and N of 32 or more, 17 or more tiles of 32x32 outputs and no operand read in place through a view: `shared_tile(stage, 2)` |
 | `matmul whose padded tiles exceed the int index range` | a matmul above its tile threshold whose output, padded to whole 16x16 tiles, has more than 2^31 - 1 positions; scalar |
 | `strict 16x16x16 matmul reads a transposed operand in place` | ordinary 2D with M, N >= 32, tiled to read a transpose in place |
 | `strict 64x64x16 register-tiled matmul reads a transposed operand in place` | the same, with at least 24 tiles of 64x64 outputs |
@@ -547,7 +547,8 @@ The recipe needs only a stage and the stored values, so the planner asks it
 about stages before a plan exists, and repeats no rule's condition:
 [reduction prologues](#reduction-prologues) ask whether a CUDA reduction is a
 tree, and view selection asks whether a matmul that read a transposed operand
-in place would be [tiled](#strict-tiled-matmul).
+in place would be [tiled](#strict-tiled-matmul), with its other operands
+stored unless they are leaves or views too.
 
 On every backend, before the rules of the stage's operation:
 
@@ -589,15 +590,17 @@ A CUDA matmul:
 
 | # | Condition | Transformations | Measured in |
 |---|---|---|---|
-| 1 | Both operands 2D, one read in place through a transposed view, and M and N of 32 or more | a tile | [Strict tiled matmul](#strict-tiled-matmul) |
-| 2 | M and N of 16 or more, and batches x M x N x K of 2^24 or more or 24 or more blocks of the 64x64 tile | a tile | [Strict tiled matmul](#strict-tiled-matmul) |
+| 1 | Both operands 2D, only the left read in place through a transposed view, M of 64 or less, N of 1,024 or less, K of 16,384 or less, and rule 3's size threshold met | scalar, so view selection copies the operand and rule 3 tiles the copy | [Strict tiled matmul](#strict-tiled-matmul) |
+| 2 | Both operands 2D, one read in place through a transposed view, and M and N of 32 or more | a tile | [Strict tiled matmul](#strict-tiled-matmul) |
+| 3 | M and N of 16 or more, and batches x M x N x K of 2^24 or more or 24 or more blocks of the 64x64 tile | a tile | [Strict tiled matmul](#strict-tiled-matmul) |
 
 A tile is `shared_tile(stage, 4)`, the 64x64 register tile, where the output
 has 24 or more of its blocks, `batches * ceil(M / 64) * ceil(N / 64)`, and its
 padding to whole 64x64 tiles has at most 2^31 - 1 positions; it is
 `shared_tile(stage, 2)`, the 32x32 tile, elsewhere where M and N are 32 or
-more and no operand is read in place through a view, and `shared_tile(stage, 1)`,
-the 16x16 tile, otherwise. A matmul whose padding to
+more, the output has 17 or more of its blocks, `batches * ceil(M / 32) *
+ceil(N / 32)`, and no operand is read in place through a view, and
+`shared_tile(stage, 1)`, the 16x16 tile, otherwise. A matmul whose padding to
 whole 16x16 tiles would have more positions than that stays scalar.
 
 A WebGPU reduction:
@@ -1002,7 +1005,7 @@ instead. `matmul_sweep.cpp` in the same cuda-lanes directory ran it.
 
 ## Strict tiled matmul
 
-`Default` tiles a CUDA matmul stage by the two CUDA matmul rules of
+`Default` tiles a CUDA matmul stage by the last two CUDA matmul rules of
 [the default recipe](#the-default-recipe):
 
 - Both operands are ordinary 2D matrices, M >= 32, N >= 32, and the matmul
@@ -1028,24 +1031,43 @@ matmul under the size threshold. A 2D matmul of fewer than 32 output rows or
 columns, and a batched matmul such as attention's per-head `QK^T`, read a
 transposed or permuted view in place only from the size threshold.
 
+A transposed left operand is copied where the copy is tiled: a 2D matmul
+that would read only its left operand through a transposed view, from the
+size threshold, with M of 64 or less (`cuda_left_copy_timed_max_m`), N of
+1,024 or less and K of 16,384 or less, is not tiled in place, so view
+selection copies the view and the size threshold tiles the copy. Those bounds are the extents
+the sweep below timed; with them, the size threshold needs K of 256 or more.
+A larger matmul, a batched one, and one that reads both operands through
+transposed views still tile the view in place, as no sweep has timed their
+copies. Below the size threshold, a 2D left view with M and N of 32 or more
+is still tiled in place, because its copy would leave the matmul scalar:
+against the copy and a scalar matmul, the tile in place took 0.73 to 0.76 of
+the time on the RTX 3060 Ti and 1.05 to 1.19 on the RTX 5070, on the eight
+such shapes of the sweep. Rerun on the RTX 3060 Ti with this rule, the 38
+shapes it copies ran in 0.44 to 0.93 of the time of their old tile in place
+(`left-copy-transposed.txt` in the same benchmark directory).
+
 Where the matmul is tiled either way, the sweep of PR #185 timed reading a 2D
 transposed view in place against copying the view, on an RTX 3060 Ti (CUDA
 12.9), with M of 16 to 64, N of 16 to 1,024 and K of 256 to 16,384, two
-passes; every plan matched the scalar stage bit for bit. A right operand read
-in place took 0.60 to 1.00 of the copy's time where M or N is 16 to 31
-(median 0.82) and 0.63 to 0.99 where both are 32 or more, so `Default` keeps
-reading it in place. A left operand read in place took 1.09 to 1.42 of the
-copy's time (median 1.17) and 1.08 to 1.42 (median 1.18): there the copy wins
-on this GPU, but no other GPU has timed it, and `Default` still reads a left
-view in place. The sweep is the `transposed` set of
+passes, and on an RTX 5070 (NVRTC 12.8), two passes; every plan matched the
+scalar stage bit for bit. A right operand read in place took 0.60 to 1.00 of
+the copy's time where M or N is 16 to 31 (median 0.82; RTX 5070 0.54 to
+1.00, median 0.80) and 0.63 to 0.99 where both are 32 or more (median 0.84;
+RTX 5070 0.58 to 0.99, median 0.90), so `Default` keeps reading it in place.
+A left operand read in place took 1.09 to 1.42 of the copy's time where M or
+N is 16 to 31 (median 1.17; RTX 5070 1.14 to 1.71, median 1.20) and 1.08 to
+1.42 where both are 32 or more (median 1.18; RTX 5070 1.08 to 1.65, median
+1.17), so `Default` copies it. The sweep is the `transposed` set of
 [benchmarks/2026-11-14-cuda-matmuls](https://github.com/KrispWaffle/intellect/tree/main/benchmarks/2026-11-14-cuda-matmuls).
 
 The tile is [`shared_tile`'s transformations](#blocks-and-shared-tiles),
 padded where it does not divide M or N. A tiled matmul uses the 64x64x16
 register tile when its output covers at least 24 tiles of 64x64
 (`cuda_register_tile_min_blocks`), counting every batch; below that, the
-32x32x16 tile where M and N are 32 or more (`cuda_wide_tile_min_extent`) and
-it reads no view in place, and the 16x16x16 tile otherwise
+32x32x16 tile where M and N are 32 or more (`cuda_wide_tile_min_extent`), its
+output covers at least 17 tiles of 32x32 (`cuda_wide_tile_min_blocks`) and it
+reads no view in place, and the 16x16x16 tile otherwise
 ([the tile size threshold](#the-tile-size-threshold)). Each of the 64x64
 tile's 256 threads keeps a 4x4 block of outputs in registers, so one
 shared-memory read feeds four products. Fewer blocks than SMs leave the GPU
@@ -1127,8 +1149,13 @@ each, score a rule by the shapes where its pick is not the fastest:
   32x32 tile ran 0.56 to 0.81 of its time on the 16 such shapes of the RTX 3060
   Ti sweep and 0.72 to 0.83 on the 5 the RTX 5070 timed. No sweep timed it over
   a view read in place, so such a matmul keeps the 16x16 tile.
+- `cuda_wide_tile_min_blocks`, 17. Those shapes all had 32 or more blocks of
+  the 32x32 tile. Over a copied transposed operand on the RTX 3060 Ti, the
+  32x32 tile ran 0.61 to 0.88 of the 16x16 tile's time on the 14 shapes with
+  32 or more of its blocks, and 1.05 to 1.47 (median 1.38) on the 36 with 16
+  or fewer, so those keep the 16x16 tile. No sweep has timed 17 to 31 blocks.
 
-The last two sweeps are in
+The last three sweeps are in
 [benchmarks/2026-11-14-cuda-matmuls](https://github.com/KrispWaffle/intellect/tree/main/benchmarks/2026-11-14-cuda-matmuls).
 
 ## CPU matmul selection
@@ -1181,11 +1208,23 @@ every changed shape are in
 The sweep of PR #185 timed the same shapes on an Intel Core i7-12700, one
 thread, GCC 13.3.0 and clang 18.1.3. The rule still picked the faster on more
 shapes than the tables, but 27 C shapes ran slower than under them, by up to
-1.35. Each has lanes equal to N, which GCC 13.3 ran 5 to 8 times slower than
-half as many lanes, while GCC 15.2 ran them fastest. A plan cannot depend on
-the compiler that will run it, so `Default` keeps the rule. The times and
-scores are in
+1.35. Each had lanes equal to N, which GCC 13.3 ran 5 to 8 times slower than
+half as many lanes, while GCC 15.2 ran them fastest. The times and scores are
+in
 [benchmarks/2026-11-14-cpu-matmul-lanes](https://github.com/KrispWaffle/intellect/tree/main/benchmarks/2026-11-14-cpu-matmul-lanes).
+
+Every lane of a row reads the same left operand value. The loop vectorizer of
+GCC 13 and 14 cannot vectorize that value across lanes, and where the lanes
+are the whole row it vectorizes each lane's sum alone over four iterations
+instead, shuffling its loads apart and spilling. Generated C therefore turns
+that vectorizer off for GCC before 15 in a stage whose reduction loop has a
+load that every lane reads, and their basic-block vectorizer keeps a vector
+accumulator per four lanes. With it, GCC 13.3 ran the 74 matmuls of that
+sweep whose lanes equal N in 0.12 to 0.36 of their former time, and on its
+square shapes with N = 8, 16 and 32 half the lanes now take 1.04 to 2.33 times
+as long as the whole row. GCC 15 and clang
+compile the same code as before. The measurements are in
+[benchmarks/2026-11-17-c-lane-vectorizer](https://github.com/KrispWaffle/intellect/tree/main/benchmarks/2026-11-17-c-lane-vectorizer).
 
 ### Lanes in two rows
 
@@ -1366,12 +1405,17 @@ computes 8 neighboring outputs, or lanes, along that axis where 8 divides it,
 and else 4. Each lane keeps its own accumulator, starts from
 +0 and adds its terms in the scalar order, so its bits equal `Baseline`'s. The
 native compiler evaluates the part of the operand the lanes share once and
-keeps their accumulators in vector registers.
+keeps their accumulators in vector registers. Where the lanes span the whole
+axis, GCC 13 and 14 do that only with their loop vectorizer off, which
+generated C arranges, as [When a matmul takes lanes](#when-a-matmul-takes-lanes)
+describes.
 
 A stage takes lanes when it is a sum or mean of 4 or more terms over axes other
 than the trailing ones, with a nonempty output. Its candidates are the output
 axes that 8 or 4 divides along which part of its operand, down to the
-materialized values, is broadcast; constants count for nothing. Lanes along a
+materialized values, is broadcast. Constants count for nothing, except a
+stored broadcast constant, such as a program's result or a matmul's operand,
+which later stages read from memory like any other stored value. Lanes along a
 candidate share that part, and evaluate the rest of the operand, the lane
 part, once per lane. A fused `pad` in the lane part rules the candidate out,
 because each lane then tests its own coordinates and loads conditionally; a
@@ -2167,7 +2211,12 @@ than the others runs once a sample, and a plan's time is the median of its
 three samples. CPU plans are timed by the
 clock around `Kernel::run_into`, on the current
 [CPU thread count](#cpu-threads); CUDA plans by the GPU time of their launches
-on device buffers (`CudaTimings::execution_ms`), without transfers. Times are
+on device buffers (`CudaTimings::execution_ms`), without transfers. Device
+buffers hold float32, so a CUDA kernel with an
+[f16 or bf16 input](operations.md#f16-and-bf16-inputs) runs its plans on its
+host inputs, as `run_into` does: each plan uploads them once, and each of its
+two checked runs first fills the device output with that run's fill value.
+Times are
 compared only within a batch, which is why the requested and the kept plans
 are timed again with each one. The fastest plan of the last measured batch is
 then timed once more, in a batch of its own with the requested plan and seven

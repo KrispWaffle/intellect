@@ -103,6 +103,34 @@ std::string CodegenLLVM::render(const Linearizer &lin, const KernelInfo &info,
   return out.str();
 }
 
+// Integer steps and one exact multiply, as in C: fpext from half could quiet a
+// signaling NaN and becomes a library call on targets without F16C.
+void CodegenLLVM::emit_narrow_load(const std::string &res, const std::string &ptr,
+                                   const std::string &buffer, const std::string &index,
+                                   StorageType storage) {
+  emit(ptr + " = getelementptr inbounds i16, ptr " + buffer + ", i64 " + index);
+  emit(res + ".h = load i16, ptr " + ptr + ", align 2");
+  emit(res + ".w = zext i16 " + res + ".h to i32");
+  if (storage == StorageType::BF16) {
+    emit(res + ".b = shl i32 " + res + ".w, 16");
+    emit(res + " = bitcast i32 " + res + ".b to float");
+    return;
+  }
+  emit(res + ".m = and i32 " + res + ".w, 32767");
+  emit(res + ".s = shl i32 " + res + ".m, 13");
+  emit(res + ".f = bitcast i32 " + res + ".s to float");
+  emit(res + ".x = fmul float " + res + ".f, " + float_constant(0x1p112f));
+  emit(res + ".xb = bitcast float " + res + ".x to i32");
+  emit(res + ".e = and i32 " + res + ".w, 31744");
+  emit(res + ".special = icmp eq i32 " + res + ".e, 31744");
+  emit(res + ".o = or i32 " + res + ".xb, 2139095040");
+  emit(res + ".y = select i1 " + res + ".special, i32 " + res + ".o, i32 " + res + ".xb");
+  emit(res + ".g = and i32 " + res + ".w, 32768");
+  emit(res + ".gs = shl i32 " + res + ".g, 16");
+  emit(res + ".z = or i32 " + res + ".y, " + res + ".gs");
+  emit(res + " = bitcast i32 " + res + ".z to float");
+}
+
 void CodegenLLVM::emit_op(const KernelInfo &info, const IOp &u) {
   std::string id = std::to_string(u.id);
   std::string res = "%v" + id;
@@ -186,6 +214,13 @@ void CodegenLLVM::emit_op(const KernelInfo &info, const IOp &u) {
       if (u.op == Op::STORE && u.src.size() != 3)
         throw std::invalid_argument("LLVM: a masked STORE belongs to a CUDA stage with padded axes");
       std::string ptr = "%p" + id;
+      const StorageType storage =
+          u.op == Op::LOAD ? info.storage[std::get<int>(u.src[0]->arg)] : StorageType::F32;
+      if (storage != StorageType::F32) {
+        emit_narrow_load(res, ptr, val_map.at(u.src[0]->id), get_val(*u.src[1]), storage);
+        val_map[u.id] = res;
+        break;
+      }
       emit(ptr + " = getelementptr inbounds float, ptr " + val_map.at(u.src[0]->id) +
            ", i64 " + get_val(*u.src[1]));
       if (u.op == Op::LOAD) {

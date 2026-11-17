@@ -92,6 +92,14 @@ static void generations() {
   rejects_exactly<Unavailable>([&] { generation_of("GA104", no_doorbell, 0x806); }, "a missing doorbell class", "nerve: GA104");
 }
 
+static void cache_keys() {
+  const std::string source = "extern \"C\" __global__ void k(float *p) { p[0] = 1.0f; }";
+  const std::string ampere = cubin_cache_key(source, generation(ga104).target);
+  check(ampere == cubin_cache_key(source, "sm_86"), "a cubin's cache key is stable");
+  check(ampere != cubin_cache_key(source, generation(gb205).target), "Ampere and Blackwell cubins have different cache keys");
+  check(ampere != cubin_cache_key(source + "\n", "sm_86"), "another source has another cache key");
+}
+
 static void pointer_kernels(const Generation &g) {
   const Cubin cubin = read_cubin(compile(R"(
 extern "C" __global__ void first(const float *a, float *b, float *out) {
@@ -204,6 +212,7 @@ int main() {
   try {
     ranges();
     generations();
+    cache_keys();
     size_t own = 0;
     for (const Chip *chip : {&gb205, &ga104}) {
       const Generation &g = generation(*chip);

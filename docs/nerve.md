@@ -7,10 +7,10 @@ Linux kernel module: allocating GPU memory, loading the compiled code, writing
 launch descriptors and telling the GPU to start. Nerve never calls the CUDA
 driver library (`libcuda`).
 
-Use it for kernels of many small stages run again and again on buffers that
-stay on the device. A run is one write to the GPU's doorbell register however
-many stages the kernel has, with no system call, and each stage starts the
-next one on the GPU.
+Use it for kernels and training steps of many small stages run again and again
+on buffers that stay on the device. A run is one write to the GPU's doorbell
+register however many stages the kernel or [program](#run-a-program) has, with
+no system call, and each stage starts the next one on the GPU.
 
 !!! warning "Verified on two configurations"
 
@@ -83,6 +83,13 @@ The source is the CUDA backend's, compiled with the same NVRTC options, so Nerve
 and CUDA run the same arithmetic. `nerve.hardware` checks that they return the
 same bits on its large graphs.
 
+An [f16 or bf16 input](operations.md#f16-and-bf16-inputs) runs as on
+[CUDA](cuda.md#f16-and-bf16-inputs): the run uploads its 2-byte elements and
+every load widens them. Such a tensor is immutable and its `version` stays 0,
+so it uploads once per binding. `bind_input` takes a Tensor of its storage
+type, not a float span, and `run_device` refuses the kernel, because device
+buffers hold float32.
+
 ## Keep buffers on the device
 
 An `NerveContext` is one client of the kernel module: a GPU address space, two
@@ -137,6 +144,61 @@ int main() {
   returns when the last stage has finished. Operations on one context
   serialize.
 
+## Run a program
+
+Training steps and `jit()` functions run on Nerve as one program:
+`nn::compile_resident`, `Optimizer::compile`, and `jit()` functions with or
+without `FunctionOptions::resident`. Every stage of the program is a kernel
+of its own, and the last launch descriptor of each stage names the first of the
+next. A call is then one doorbell write and one wait however many stages it
+has, as a single kernel's run is.
+
+```cpp
+#include "intellect.hpp"
+#include <iostream>
+
+int main() {
+    auto w = tensor({3}, {1, 2, 3});
+    nn::Adam adam({w}, 0.1f);
+    CompileOptions options{Device::nerve()};
+    options.nerve.context = NerveContext::create();
+    auto step = nn::compile_resident(adam, sum(w * w), options);
+    for (int i = 0; i < 3; ++i) std::cout << step() << ' ';
+    step.download_state();
+    std::cout << '\n' << w->values()[0] << '\n';
+}
+```
+
+- Each value of the program has its own GPU buffer, except that values the
+  program no longer needs share buffers, as on CUDA. A resident program
+  keeps two buffers per state tensor and swaps them after each call. The swap
+  rewrites those buffers' addresses in the stages that read or write them and
+  asks the GPU to drop what it cached of them, in the same submission.
+- A call uploads its inputs through the copy engine, and a captured tensor only
+  when its `version` moved since its last upload. It downloads the outputs
+  the same way, so a call is one compute submission plus its transfers.
+- A GPU error names the stage that faulted, counted across the whole program,
+  and the address and access, as [for a kernel](#errors).
+- `cuda_timings()` and `cuda_graphs()` throw on Nerve, as they do on the CPU.
+- `nerve.compile_cache_directory` reaches every stage, so a second compile of
+  the same program in any process makes no NVRTC call.
+
+## Cache compiled code
+
+`CompileOptions::nerve.compile_cache_directory`, or
+`NerveOptions::compile_cache_directory`, names a directory that keeps the
+device code NVRTC builds, for later compiles of the same kernel by any process.
+Empty, the default, turns the cache off. A hit skips NVRTC; loading the code
+and writing launch descriptors still happen on every compile.
+
+A record's key covers the complete source, the NVRTC options including the
+target (`sm_86` or `sm_120`), the NVRTC version, and the build fingerprint of
+the CUDA backend's [PTX cache](benchmarks.md#caches-and-output). GPUs of
+different generations, and the CUDA backend, can share one directory without
+reading each other's records. Records use the
+[module cache](api.md#module-cache) format: a damaged record compiles again,
+and a directory that cannot be used never fails a compile.
+
 ## What a run does
 
 Compiling does the work once, so a run has little left to do.
@@ -166,7 +228,10 @@ flowchart LR
   its constant buffer, which holds the driver's parameters (block and grid
   sizes, where shared and stack memory are) and then the buffer pointers the
   stage takes as arguments. Each descriptor names the next as its dependent,
-  so finishing one stage starts the following one without the host.
+  so finishing one stage starts the following one without the host. Each
+  descriptor but the last also writes the number of stages finished to a word
+  in host memory, which names the stage that was running if the GPU reports
+  an error.
 - **Submission.** The host puts one entry in the channel's ring, advances the
   put index, reads it back and writes the doorbell. These are memory accesses,
   with no system call. The read returns once the GPU has taken the writes
@@ -202,27 +267,29 @@ scratch buffers.
 |---|---|
 | Validation, before submission | Throws `std::invalid_argument`. Buffers are unchanged. |
 | NVRTC rejects the source, or the device code needs something the backend does not load | Throws `std::runtime_error`. The context stays usable. |
-| The GPU reports an error while a kernel runs, such as a write to an unmapped address | Throws `std::runtime_error` naming the kernel and the error code. The context is unusable from then on and says so; other contexts and other processes are unaffected. |
+| The GPU reports an error while a kernel runs, such as a write to an unmapped address | Throws `std::runtime_error` naming the kernel, the stage and the error code and, when the GPU reports an access to an unmapped address, the address and whether it was read or written. The context is unusable from then on and says so; other contexts and other processes are unaffected. |
+
+For example: `nerve: the GPU reported error 31 while running fault: a kernel
+read or wrote an address nothing is mapped at; stage kernel_stage_1 faulted
+writing 0x7f0000000000; the context is now unusable`.
 
 The kernel module resets the faulting channel and logs the same code as an
 `Xid` in the kernel log. The error reaches the waiting host within tens of
-milliseconds.
+milliseconds. The address comes from a debugger object each context attaches
+to its compute engine.
 
 ## Limits
 
 - Driver branches 575 and 595 and RTX 30 and RTX 50 series GPUs only.
-- Shared programs do not run on Nerve yet: resident training
-  (`compile_resident`) and resident functions reject it. `jit()` functions
-  that are not resident and `Optimizer::compile` work, one kernel per output.
 - The [schedule search](performance.md#schedule-search) measures its trials
   through the CUDA driver library, so a compile for Nerve keeps its plan with
   the compile search on, and `search_schedule` rejects a Nerve device. Search
   on `Device::cuda` and compile the kernel it returns on Nerve.
-- No equivalent of the CUDA backend's graphs, tuning, stage timing or NVRTC
-  disk cache. `CompileOptions::cuda` options are rejected on Nerve.
-- Every run is synchronous, and one context runs one kernel at a time. A wait
-  has no timeout: a kernel that never finishes holds its context, as it holds
-  a CUDA stream.
+- No equivalent of the CUDA backend's graphs, tuning or stage timing.
+  `CompileOptions::cuda` options are rejected on Nerve.
+- Every run is synchronous, and one context runs one kernel or program at a
+  time. A wait has no timeout: a kernel that never finishes holds its context,
+  as it holds a CUDA stream.
 - A context cannot be recovered after a GPU error. Create another.
 
 ## Maintaining the driver interface
@@ -232,8 +299,10 @@ structure layouts, command numbers, bit fields and the two launch descriptor
 formats, transcribed from NVIDIA's MIT-licensed
 [open-gpu-kernel-modules](https://github.com/NVIDIA/open-gpu-kernel-modules)
 headers, with a `static_assert` on every structure's size. They were checked
-at 595.99.02 and at 575.57.08. Two structures the backend uses changed between
-those branches: the name query (`NV2080_CTRL_GPU_GET_NAME_STRING_PARAMS`) and
+at 595.99.02 and at 575.57.08, including the debugger's allocation and fault
+list (`NV83DE_*`) and the fault access types in `dev_fault.h`, which are the
+same at both. Two structures the backend uses changed between those branches:
+the name query (`NV2080_CTRL_GPU_GET_NAME_STRING_PARAMS`) and
 `UVM_FREE_PARAMS`. `abi.hpp` has both layouts of each, and `device.cpp` picks
 one by branch.
 

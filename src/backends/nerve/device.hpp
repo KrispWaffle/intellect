@@ -9,7 +9,7 @@
 
 class NerveDeviceBuffer;
 class NerveKernel;
-namespace nerve_detail { struct Device; }
+namespace nerve_detail { struct Device; struct ProgramAccess; }
 
 struct NerveAvailability {
   bool available;
@@ -43,6 +43,7 @@ private:
   explicit NerveContext(std::shared_ptr<nerve_detail::Device>);
   const std::shared_ptr<nerve_detail::Device> &checked() const;
   friend class NerveKernel;
+  friend struct nerve_detail::ProgramAccess;
 };
 
 // A move-only float32 allocation in GPU memory. A nonempty buffer starts

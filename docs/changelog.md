@@ -123,6 +123,9 @@ collapsed. -->
       is one stage. ([#151](https://github.com/KrispWaffle/intellect/pull/151))
     - A WebGPU training step uploads only the arrays that changed. ([#179](https://github.com/KrispWaffle/intellect/pull/179))
     - `cumsum` takes about n log2 n additions per row instead of n^2. ([#213](https://github.com/KrispWaffle/intellect/pull/213))
+    - With GCC 13 and 14, C matmuls whose lanes span a whole row run 3 to 8 times
+      as fast: generated C turns GCC's loop vectorizer off, before GCC 15, in a stage
+      whose lanes all read one value. ([#242](https://github.com/KrispWaffle/intellect/pull/242))
     - FMA contraction and CUDA tensor cores were measured and stay off; the records are
       in `benchmarks/`. ([#181](https://github.com/KrispWaffle/intellect/pull/181), [#214](https://github.com/KrispWaffle/intellect/pull/214))
     - Planning a WGSL stage that reads many buffers is quadratic instead of cubic: a
@@ -139,6 +142,10 @@ collapsed. -->
       ([#229](https://github.com/KrispWaffle/intellect/pull/229))
     - The CLI waits for a child process on a thread instead of polling every 5 ms, and
       the tracer stops recording past its 2,000-kernel limit. ([#227](https://github.com/KrispWaffle/intellect/pull/227), [#225](https://github.com/KrispWaffle/intellect/pull/225))
+    - A 2D CUDA matmul whose left operand is a transposed view copies that operand and
+      tiles the copy where the size threshold tiles it, with M up to 64, N up to 1,024
+      and K up to 16,384: 0.44 to 0.93 of the time on an RTX 3060 Ti. The 32x32 tile
+      needs 17 or more of its blocks. ([#246](https://github.com/KrispWaffle/intellect/pull/246))
 
     ### Fixed
 

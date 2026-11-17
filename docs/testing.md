@@ -19,14 +19,14 @@ ctest --preset debug -R '^deep\.'            # by name
 | Directory | Owns | CTest names |
 |---|---|---|
 | `tests/support/` | Shared C++ code: `check.hpp`, host references, the numeric and schedule corpora, the sleeper program | none |
-| `tests/codegen/` | API, IR and renderer checks, deep graphs, graph fuzzing, generated kernels run natively | `unit`, `deep.*`, `codegen.fuzz`, `c`, `asm-windows`, `asm-sysv`, `llvm`, `cli` |
+| `tests/codegen/` | API, IR and renderer checks, deep graphs, graph fuzzing, generated kernels run natively | `unit`, `deep.*`, `codegen.fuzz`, `codegen.fuzz.cuda`, `codegen.fuzz.nerve`, `codegen.fuzz.webgpu`, `c`, `asm-windows`, `asm-sysv`, `llvm`, `cli` |
 | `tests/jit/` | Native JIT compilation, loading, timeouts, CPU threads, `fork`, symbol binding | `jit`, `jit.*` |
 | `tests/nn/` | Math and shape ops, gradients, `detach`, nn modules, optimizers, learning rates, resident training, and comparisons with PyTorch | `nn`, `nn.*` |
 | `tests/viz/` | VIZ traces, the exit-time server, the relay, and the viewer's layout, profile ranking, downloads, stage entries and kernel list | `viz`, `viz.*` |
 | `tests/schedule/` | Kernel plans, loop transformations, prologue fusion, numeric cases under the default schedule, schedule moves and search | `schedule.*` |
 | `tests/execution/` | The device-first `Kernel` API, the function JIT, programs and their plans and storage, and the CLI on top of them | `execution`, `execution.*` |
 | `tests/cuda/` | CUDA source, metadata and tuning keys; NVRTC; GPU hardware | `cuda.*` |
-| `tests/nerve/` | Nerve: the device-code reader, generation selection and address ranges without a GPU; kernels, transfers, device buffers, runs beside a CUDA context and a GPU fault on one | `nerve.unit`, `nerve.hardware` |
+| `tests/nerve/` | Nerve: the device-code reader, generation selection, cubin cache keys and address ranges without a GPU; kernels, transfers, device buffers, the cubin cache, runs beside a CUDA context, and GPU faults that name their stage, address and access; f16 and bf16 inputs | `nerve.unit`, `nerve.hardware`, `nerve.storage` |
 | `tests/webgpu/` | WGSL source, browser export and `intellect export`; Dawn and headless Chromium runs on the GPU | `webgpu.*` |
 | `tests/tools/` | `tools/` scripts, and the policy check of the suite itself | `tools.*` |
 | `tests/examples/` | The programs in `examples/`, run through the CLI, the benchmark workers, and the benchmark artifact validator | `example.*` |
@@ -110,7 +110,7 @@ toolkit. The other labels describe what a test needs or does:
 |---|---|
 | `unit` | In-process checks, including the setups that generate artifacts |
 | `deep` | One deep-graph case per process |
-| `fuzz` | Bounded graph generation with reproducible seeds and bitwise comparisons, except 1 ulp for `pow` with a constant exponent |
+| `fuzz` | Bounded graph generation with reproducible seeds and bitwise comparisons, except 1 ulp for `pow` with a constant exponent on the CPU and the bounds [GPU graph fuzzing](#gpu-graph-fuzzing) states |
 | `backend`, `c`, `asm`, `asm-windows`, `asm-sysv`, `llvm` | Generated code compiled and run by a native compiler |
 | `cli` | Runs the `intellect` executable |
 | `source` | CUDA and WebGPU source and metadata checks that need no CUDA toolkit or Dawn |
@@ -159,10 +159,11 @@ but `nn.pytorch_optimizers.cuda`, which runs in the same interpreter as
 `webgpu.browser` skips without Chromium or when Chromium finds only a software
 adapter, `webgpu.pages` skips without Chromium, and
 `-DINTELLECT_REQUIRE_WEBGPU_TESTS=ON` makes them fail instead. `nerve.hardware`
-skips where [Nerve does not run](nerve.md#requirements), and
-`-DINTELLECT_REQUIRE_NERVE_TESTS=ON` makes it fail instead. It ends by running a
-kernel that writes to an unmapped address, which leaves one `Xid 31` line in
-the kernel log per run. Verbose output
+and `nerve.storage` skip where [Nerve does not run](nerve.md#requirements), and
+`-DINTELLECT_REQUIRE_NERVE_TESTS=ON` makes them fail instead; the same holds for
+`nn.resident_training.nerve`. `nerve.hardware` ends with kernels that read and
+write unmapped addresses and a program whose fifth stage does, which leave
+`Xid 31` lines in the kernel log on every run. Verbose output
 (`ctest --preset debug -V`) shows skip reasons.
 
 The PyTorch checks need a minimum torch version and exit 77 with a message on
@@ -350,7 +351,8 @@ that the helpers reject bad registrations and set the documented properties.
   hooks, steps that share a recipe, and resident checkpoints.
   `nn.learning_rate`: a changed learning rate reaches the next host or
   resident step without a compile, with and without groups. `nn.module`:
-  modules, `state_dict` loads and saves, safetensors files, dropout, and
+  modules, `state_dict` loads and saves, safetensors files (F16 and BF16
+  kept bit for bit and saved back, or widened as `widen()` does), dropout, and
   resuming a run bit for bit; it is also the worker the PyTorch module and
   dropout scripts drive. `nn.resident_training`: resident steps against host
   steps, checkpoints, the optimizer lease, lifetimes and rejected inputs.
@@ -358,6 +360,7 @@ that the helpers reject bad registrations and set the documented properties.
   `nn.resident_training.cuda` repeat their CPU tests on a GPU.
   `nn.learning_rate.graphs` and `nn.resident_training.graphs` run them with
   CUDA graphs, and `nn.resident_training.timing` with per-stage timing.
+  `nn.resident_training.nerve` runs the resident tests on Nerve.
 - `nn.optimizer_exact` and `nn.optimizer_exact.cuda` train a ReLU MLP with
   softmax cross-entropy, the model the examples train, with tolerance 0. Host
   and resident steps give the same bits. A run that exports a checkpoint,
@@ -512,10 +515,39 @@ that the helpers reject bad registrations and set the documented properties.
   `execution.cuda` runs the API on a GPU, including CUDA graph capture, replay,
   in-place updates and capture failures, and the function JIT's shared CUDA
   program: transfers, outputs, graphs and eviction.
+- `execution.storage`: f16 and bf16 inputs. `widen()` matches the formats'
+  definitions on all 65,536 patterns of each, and C and LLVM kernels copy
+  every pattern to the bits `widen()` gives. Each read path (elementwise,
+  broadcast, a transposed matmul operand, a row sum, a row softmax, a gather
+  and a scatter table) runs under `Baseline` and `Default` on narrow inputs and on their
+  `widen()`ed copies, with the same plan, and must give equal bits; the check
+  itself must fail for a run compiled from widened values and for a reference
+  that reads the patterns as numbers. Every backend `generate()` accepts,
+  found by probing the `Backend` values until one is unsupported, must appear
+  in the suite's table, and those that do not convert must refuse a narrow
+  input with an error naming its storage. Rebinding checks the storage, and a
+  narrow tensor refuses `values()`. `jit()` runs captured narrow weights in a
+  borrowed and in a resident C program, read by several stages of one module,
+  with the same plan and bits as on their widened copy, and returns them
+  widened; a program sizes and uploads a narrow input by its bytes and
+  refuses a float32 download of it; `jit()` refuses narrow inputs, outputs
+  and `write_back` tensors. `execution.storage_cuda` runs the same binary on
+  a GPU: the 65,536-pattern copies, and the read paths under both modes, each
+  also required to take its CUDA form under `Default` (shared tiles for the
+  matmul, `CudaTreeRow` for the softmax, `CudaScatter` for the scatter) and to
+  write every element past the device poison; borrowed and resident `jit()`
+  on captured narrow weights; rebinding, which must upload a tensor that
+  differs only in its last element; the refusal of float spans and device
+  buffers; tuning of a bf16 matmul, which must measure both candidates and
+  keep the bits; and a schedule search of a bf16 mat-vec, whose `Baseline`
+  result keeps the bits. `nerve.storage` runs it on Nerve, without the
+  tuning and search Nerve does not run, and requires each kernel to give the
+  CUDA run's bits.
 - `execution.program_forest`: optimizing a forest of roots, with shared and
   duplicate roots, deep chains without recursion, and the caller's graph left
   unchanged. `execution.program_plan`: program plans from a forest, their
-  stages, copies and validation, on C and in CUDA source.
+  stages, which keep the compute and schedule the forest's partition chose,
+  copies and validation, on C and in CUDA and WGSL source.
   `execution.program_storage`: the storage plan that gives each value a slot
   for its lifetime, and readback that rejects an overwritten value.
   `execution.program_cuda` runs programs on a GPU, including batched uploads,
@@ -524,6 +556,9 @@ that the helpers reject bad registrations and set the documented properties.
   against `Baseline`.
 - `cuda.source`, `cuda.access`, `cuda.tuning.source`, `cuda.tune.key`: CUDA
   source, access metadata, tuning candidates and keys, without a toolkit.
+  `cuda.source` requires an f16 or bf16 input to be an `unsigned short`
+  parameter whose every read widens it, on each read path, and
+  `cuda.tune.key` that storage types give different keys.
   In CUDA-enabled builds, `cuda.compile` needs NVRTC but no GPU; `cuda.smoke`
   independently exercises NVRTC and the driver; `cuda.hardware`,
   `cuda.residency` and `cuda.tuning` test the runtime and numerical behavior
@@ -657,14 +692,18 @@ reshape/transpose, ReLU, shared subexpressions, `less` and `equal` masks
 under `where`, `maximum` and `minimum`, gather, scatter and scatter-add with
 repeated and invalid ids, slices with a stride or a negative start, padding,
 `stateless_uniform` draws, `nn::conv2d`, the math functions, `nn::softmax` and
-`nn::log_softmax`, and `pow` with a constant exponent. A convolution reshapes
-the tensor to `[1, C, H, W]` and draws its kernel, stride, padding, dilation,
-bias and depthwise groups. A math step draws `exp`, `log`, `tanh`, `erf`,
+`nn::log_softmax`, `pow` with a constant exponent, a sum of the tensor and 7
+to 10 fresh inputs added one at a time, and attention,
+`matmul(softmax(q k^T [* scale]), v)` over 64 query rows with keys from the
+tensor. Attention raises the element budget to 64 times its keys, at least
+128, for the rest of the graph. A convolution reshapes the tensor to
+`[1, C, H, W]` and draws its kernel, stride, padding, dilation, bias and
+depthwise groups. A math step draws `exp`, `log`, `tanh`, `erf`,
 `sin`, `cos`, `sqrt`, `abs` or `pow` with a tensor exponent, and takes `abs`
 first for `log`, `sqrt` and the `pow` base. Invalid gather ids give NaN rows,
 which later steps carry. Inputs and graph choices come from the existing fixed integer
 PRNG, so each seed can be rerun alone. The first operation cycles through the
-19 families across consecutive seeds; later operations and operands are
+21 families across consecutive seeds; later operations and operands are
 randomized. The test prints how many graphs drew each family, and
 `--require-families`, which the CTest command passes, fails the run when a
 family was drawn by no graph, or when no graph's Default plan on C or LLVM
@@ -731,6 +770,86 @@ Set `-DINTELLECT_FUZZ_CASES=N` and `-DINTELLECT_FUZZ_STEPS=N` when configuring
 to adjust the CTest budget. The executable also accepts these as `--cases`
 and `--steps`; the bounds are 1..128 cases and 1..16 steps. CTest limits the
 run to 600 seconds, and each JIT compilation has a 20-second timeout.
+
+### GPU graph fuzzing
+
+`codegen.fuzz.cuda`, `codegen.fuzz.nerve` and `codegen.fuzz.webgpu` run the
+same generator (`tests/codegen/graph_fuzz.hpp`) through
+`intellect_graph_fuzz_gpu_tests --backend cuda|nerve|webgpu`, from the CPU
+fuzzer's seed 20261023 plus the blocked matmul: 64 graphs of 16 steps on CUDA
+and Nerve, and 128 graphs of 8 steps on WebGPU, where longer graphs almost
+always draw an operation WGSL rounds its own way. Each exits 77
+when its backend is unavailable, or fails with `--require`, which the CTest
+commands pass when the matching `INTELLECT_REQUIRE_*_TESTS` option is on. The
+`wide` and `attention` steps aim at planner paths the CPU lacks: the 7
+buffers a WGSL stage may read, WGSL's fused attention, and CUDA's row groups.
+Every kernel runs twice with its output poisoned. Dawn zero-fills buffers, so
+on WebGPU the test turns on `webgpu_detail::test::upload_output_before_run`,
+which uploads the poisoned span to the output buffer before each run.
+
+CUDA and Nerve run each output under Baseline, Default, and Default with each
+stage taken through 1 to 3 strict `schedule_moves` drawn from the case seed.
+The moves reach shared and reduction tiles, which Default picks only for
+large shapes. The reference takes every math function from the device,
+including softmax's `exp` and `log` and `pow` with a constant exponent: the
+same tensor op runs in a Baseline kernel over the reference's arguments. Each
+of its values must lie within the function's bound of glibc's: `exp` 3 ulps,
+`log` 2, `tanh` 4, `erf` 3, `sin` 3, `cos` 3, `sqrt` and `abs` 0, `pow` 5,
+the sums of the maximum errors in NVIDIA's CUDA C++ Programming Guide and
+glibc 2.39's `libm-test-ulps`. NVRTC compiles without fast math and with
+`--fmad=false`, so a fused kernel computes the function with the same bits,
+and every output is compared bit for bit. Where a plan reassociates a sum,
+the reference takes the plan's order. Every sum, mean and convolution is a
+choice point. A stage that reassociates a sum of n terms offers, at each
+choice point of n terms, `host_group_sum`'s order over its groups: a sum
+tree's own Group amounts, or for a row group those of
+`tree_reduction_schedule` of its threads. The reference is rebuilt for each
+combination of the sequential and offered orders, reusing the device's math
+values for arguments that did not change, and the output must equal one of
+them. A plan may offer at most 64 combinations. The test prints the choice
+points, the references rebuilt, and the outputs whose bits the plan's order
+changed.
+
+WebGPU runs Baseline and Default. The generator records which kinds of
+operation each output drew. Measured on Dawn with Vulkan on an RTX 3060 Ti,
+WGSL computes add, subtract, minimum, maximum, ReLU, comparisons and `where`,
+gather, scatter and scatter-add, slices, padding, reshapes, transposes,
+uniform draws, sum, min and max reductions, and multiplication or division by
+a power of two bit for bit. An output that drew only these is compared bit for
+bit, in the plan's sum order where a Default workgroup tree reassociates a
+sum, as on CUDA. An output after a product, division, mean, matmul, convolution, math
+function or softmax is compared within the tolerance of
+[WebGPU's numerical behavior](webgpu.md#numerical-behavior): relative `1e-5`,
+or `1e-4` after a math function or softmax, plus absolute `1e-6`. Default's
+fused attention reorders its sums and stays within that tolerance. An output
+after any non-finite value is only checked to be written, since WGSL may
+assume no infinity or NaN. The blocked matmul's 65-term dot products can
+cancel, so on WebGPU each element is compared within `1e-6` plus `1e-5`
+times its sum of `|a||b|`: a fused multiply-add chain and the sequential sum
+of n products differ by up to about `2 n 2^-24` times that sum, below `1e-5`
+times it for n up to 83.
+
+The test prints graphs per family, plans per GPU path (row group, min/max
+tree, sum tree, shared tile, reduction tile, CUDA scatter, WGSL read cap,
+WGSL attention) and outputs per comparison class and variant. A WGSL plan
+counts as split by the read cap when the C plan of the same output reads more
+than 7 buffers in one stage. `--require-families` fails when a family went
+undrawn, on CUDA and Nerve when no plan had a row group, a sum tree or a
+shared tile, and on WebGPU when no plan split a stage for the read cap or
+fused an attention. On every backend it also fails when no output was compared
+bit for bit.
+
+Rejection cases run first, and each prints its measured distance: a kernel
+that returns at its start fails the poison check, and an exact output one ulp
+high fails. On CUDA and Nerve, `exp` and softmax with `expf` 1 ulp off the
+device's fail, the device's `exp` 4 ulps high fails its 3-ulp bound, and a
+Default sum of 64 terms, which the tree rounds differently from the
+sequential order, fails against the sequential reference alone and matches
+the plan's order. On WebGPU a product and an `exp` offset by 1.25 times their
+tolerance fail, and so does the blocked matmul offset by 1.25 times its
+largest tolerance. Artifacts go to
+`build/<preset>/fuzz-gpu-work/<configuration>/<backend>/seed-<seed>/`, and
+`graph.txt` starts with the arguments that rerun the case.
 
 `execution.function` replays `[8,16] * [16,N]` at N=7 and N=8 to cross the C
 boundary between a scalar matmul and one in 8 lanes, and to revisit both

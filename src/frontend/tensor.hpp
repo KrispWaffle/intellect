@@ -1,6 +1,7 @@
 #ifndef Tensor_HPP
 #define Tensor_HPP
 
+#include <cstddef>
 #include <cstdint>
 #include <functional>
 #include <memory>
@@ -92,7 +93,19 @@ enum class Backend {
 };
 using genType = Backend;
 
+// How an ARRAY holds its elements. Every kernel load of an F16 or BF16 element
+// widens it exactly to float32, so all arithmetic stays float32: no operation
+// produces F16 or BF16, only an ARRAY built from 16-bit patterns holds them.
+enum class StorageType : std::uint8_t { F32, F16, BF16 };
+constexpr std::size_t storage_bytes(StorageType type) {
+  return type == StorageType::F32 ? 4 : 2;
+}
+// "f32", "f16" or "bf16".
+const char *storage_name(StorageType type);
+
 struct Tensor;
+using TensorPtr = std::shared_ptr<Tensor>;
+
 // A composite operation's own adjoint: given the upstream gradient of the node
 // that holds it, the {source, gradient} pairs to add, each source reachable
 // from that node through src.
@@ -128,6 +141,9 @@ struct Tensor : std::enable_shared_from_this<Tensor> {
   GradientRule gradient;
   // An ARRAY holding values, which must have checked_numel(shape_) elements.
   Tensor(std::vector<int> shape_, std::vector<float> values);
+  // An ARRAY holding checked_numel(shape_) F16 or BF16 bit patterns, kept as
+  // given. Throws std::invalid_argument for StorageType::F32 or another count.
+  Tensor(std::vector<int> shape_, StorageType type, std::vector<std::uint16_t> bits);
   // A CONST scalar.
   Tensor(float value);
   // An op node over src with no storage; the caller sets any op metadata.
@@ -137,17 +153,24 @@ struct Tensor : std::enable_shared_from_this<Tensor> {
   // element_count(shape), which may exceed INT_MAX for a node nothing stores.
   // It throws only after shape is set to an invalid one.
   std::int64_t numel() const;
-  // An ARRAY holding numel() values. False for other ops and for an ARRAY
-  // placeholder, Tensor(Op::ARRAY, shape), which allocates nothing; a
-  // zero-element placeholder is an empty array.
+  // F32, except for an ARRAY built from 16-bit patterns. Fixed at
+  // construction.
+  StorageType storage_type() const { return stored; }
+  // An ARRAY holding numel() elements of its storage type. False for other
+  // ops and for an ARRAY placeholder, Tensor(Op::ARRAY, shape), which
+  // allocates nothing; a zero-element placeholder is an empty array.
   bool has_storage() const;
-  // ARRAY storage, read by kernels on every run; both throw std::logic_error
-  // unless has_storage(). The writable overload increments version, as does
-  // every other way intellect hands out writable storage (an optimizer's
-  // in-place update), so an executor that keeps inputs on a device re-uploads
-  // one only after it may have changed.
+  // float32 ARRAY storage, read by kernels on every run; both throw
+  // std::logic_error unless has_storage(), and for an F16 or BF16 ARRAY,
+  // which is immutable: read its bytes() or widen() it. The writable overload
+  // increments version, as does every other way intellect hands out writable
+  // storage (an optimizer's in-place update), so an executor that keeps inputs
+  // on a device re-uploads one only after it may have changed.
   std::span<float> values();
   std::span<const float> values() const;
+  // ARRAY storage of any type, numel() * storage_bytes(storage_type()) bytes
+  // in host order. Throws std::logic_error unless has_storage().
+  std::span<const std::byte> bytes() const;
   mutable std::uint64_t version = 0;
   // Prints generate()'s source; NOOPT=TRUE disables optimization only.
   void render(genType type = genType::C);
@@ -160,7 +183,9 @@ struct Tensor : std::enable_shared_from_this<Tensor> {
 
 private:
   friend struct TensorAccess;
+  StorageType stored = StorageType::F32;
   std::vector<float> storage;
+  std::vector<std::uint16_t> narrow;
 };
 
 // Element count of a row-major shape; throws on negative dimensions or when
@@ -212,6 +237,16 @@ void check_pad(const std::vector<int> &source, const std::vector<int> &starts,
 
 std::shared_ptr<Tensor> tensor(float value);
 std::shared_ptr<Tensor> tensor(std::vector<int> shape, std::vector<float> values);
+std::shared_ptr<Tensor> tensor(std::vector<int> shape, StorageType type,
+                               std::vector<std::uint16_t> bits);
+// A new float32 ARRAY holding each element of array widened exactly, as every
+// kernel load of it does: subnormals, -0, infinities and NaN payloads keep
+// their values. Returns array itself when it holds float32. Throws
+// std::invalid_argument unless array is an ARRAY with storage.
+std::shared_ptr<Tensor> widen(const std::shared_ptr<Tensor> &array);
+namespace tensor_detail {
+std::uint32_t widen_bits(std::uint16_t bits, StorageType type);
+}
 std::shared_ptr<Tensor> zeros(std::vector<int> shape);
 std::shared_ptr<Tensor> ones(std::vector<int> shape);
 std::shared_ptr<Tensor> full(std::vector<int> shape, float value);
@@ -327,8 +362,9 @@ std::shared_ptr<Tensor> stateless_uniform(const std::shared_ptr<Tensor> &seed,
 // maximum(a, 0). The gradient is the upstream gradient where a > 0 or a is
 // NaN and +0 elsewhere, as in PyTorch.
 std::shared_ptr<Tensor> relu(const std::shared_ptr<Tensor> &a);
-// A tie returns the bound and NaN propagates, so clamp(x, 0, inf) is relu(x).
-// The gradient is 1 strictly inside (lo, hi) and 0 at a bound, as in PyTorch.
+// A tie returns the bound and NaN propagates, so clamp(x, 0, inf) has relu(x)'s
+// values. The gradient is 1 strictly inside (lo, hi) and 0 at a bound and for
+// NaN, as in PyTorch.
 std::shared_ptr<Tensor> clamp(const std::shared_ptr<Tensor> &a, float lo, float hi);
 // One dimension may be -1.
 std::shared_ptr<Tensor> reshape(const std::shared_ptr<Tensor> &a,

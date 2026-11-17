@@ -264,12 +264,17 @@ allocation, described by `shape()`, `dtype()`, `numel()` and `byte_size()`.
   scratch.
 
 Aliasing follows the generated signatures: inputs are `const float *__restrict__`
-and never written during a launch; scratch and output are plain `float *`, so
-scratch slot reuse stays unrestricted. Callers launching source directly must also
-keep inputs disjoint from writable storage.
+(`const unsigned short *__restrict__` for f16 and bf16) and never written during
+a launch; scratch and output are plain `float *`, so scratch slot reuse stays
+unrestricted. Callers launching source directly must also keep inputs disjoint
+from writable storage.
 
 There are no views, imported pointers, external streams or device-backed Tensors.
 Shape specialization still uses a host tensor, like `shape_input` above.
+
+Device buffers hold float32, so a kernel with an f16 or bf16 input refuses
+`run_device` with `std::invalid_argument` naming the input's storage; run it on
+its host tensor, or `widen()` the tensor before compiling.
 
 ### Synchronization
 
@@ -501,8 +506,8 @@ reservations also count toward the storage bound and are limited to 64. A full
 canonical key is at most 64 KiB. Hashes only choose a bucket; complete byte
 comparison decides identity, including under hash collisions.
 
-Identity includes ordered graph operations and edges, shapes/dtypes, exact
-constant bits, normalized reductions, distinct input identities and multiplicity,
+Identity includes ordered graph operations and edges, shapes/dtypes, each
+buffer's storage type, exact constant bits, normalized reductions, distinct input identities and multiplicity,
 logical buffers, stage partition/fusion, fixed schedules and complete original
 fallback schedules. It also includes the compute target, device limits and
 UUID, and the exact NVRTC options. The build, NVRTC library and driver cannot
@@ -752,7 +757,32 @@ complete example, legality rules and measurements.
 
 Empty-domain sum/mean keep their scalar lowering. There is no tensor-core path.
 CUDA follows the CPU contract: contiguous, shape-specialized float32, with no
-dynamic shapes or other dtypes.
+dynamic shapes or other dtypes, apart from f16 and bf16 inputs.
+
+### f16 and bf16 inputs
+
+An [f16 or bf16 input](operations.md#f16-and-bf16-inputs) is a
+`const unsigned short *__restrict__` parameter, and every read of it widens the
+element exactly to float32: an IR load, a shared tile fill (so shared memory
+holds float32), a [row group](performance.md#cuda-row-groups) and a scatter.
+The source defines `intellect_bf16` or `intellect_f16` for this only when an
+input needs it, so a float32 kernel's source, and its NVRTC cache entry, do not
+change. bf16 widens with a shift. f16 widens with integer operations and one
+`__fmul_rn` by 2^112, as generated C does, not PTX `cvt.f32.f16`: on an
+RTX 5070 that instruction returned `0x7fffffff` for all 2,046 f16 NaN
+patterns, dropping their sign and payload.
+
+A run uploads the input's 2-byte elements, and [unchanged
+inputs](#unchanged-inputs) work as for float32: the host copy holds the bytes
+last uploaded, half the float32 size. `bind_input` takes a Tensor of the same
+storage type, not a float span, and `run_device` refuses the kernel. In a
+program, such as a `jit()` function's, the input's value takes 2 bytes an
+element; a float32 download of it is refused, and a function that returns it
+gets a copy stage that widens it. The [tuning](#optional-autotuning) key
+records each buffer's storage type, so a decision for float32 inputs never
+answers a kernel of narrow ones. The
+[schedule search](performance.md#schedule-search) runs such a kernel's plans on
+its host inputs.
 
 ### Numerical rules
 

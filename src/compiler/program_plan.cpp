@@ -69,23 +69,22 @@ cut_stage(const IOpPtr &root, const std::unordered_map<const IOp *, IOpPtr> &mat
   return cloned;
 }
 
-std::string program_stage_name(const std::string &prefix, size_t k,
-                               const KernelPlan &local) {
-  if (local.stages.size() != 1)
-    throw std::logic_error("program partition did not produce one ordinary stage");
-  return stage_name(prefix, k) + '_' + stage_summary(local.stages[0]);
-}
-
-ValueId append_stage(ProgramPlan &result, const IOpPtr &root, KernelPlan local,
+ValueId append_stage(ProgramPlan &result, const StagePlan &own,
                      std::unordered_map<const Tensor *, ValueId> &inputs,
                      std::unordered_map<const IOp *, IOpPtr> &materialized,
                      const GenerateOptions &options) {
+  const auto cut = cut_stage(own.value, materialized);
+  StagePlan local{cut.at(own.value.get()), own.compute ? cut.at(own.compute.get()) : nullptr,
+                  0, {}, own.schedule, own.reason};
   GenerateOptions stage_options = options;
   stage_options.kernel_name =
-      program_stage_name(options.kernel_name, result.stages.size(), local);
-  auto kernel = kernel_detail::render_plan(std::move(local), stage_options);
+      stage_name(options.kernel_name, result.stages.size()) + '_' + stage_summary(local);
+  auto kernel = kernel_detail::render_plan(
+      schedule_detail::one_stage_plan(std::move(local), options.backend,
+                                      sum_order(options.schedule, options.backend)),
+      stage_options);
   const ValueId destination = result.values.size();
-  result.values.push_back({root->shape, {}});
+  result.values.push_back({own.value->shape, {}});
   ProgramStage stage{std::move(kernel), {}};
   for (const auto &binding : stage.kernel.bindings) {
     if (binding.role == BufferRole::Input)
@@ -97,11 +96,19 @@ ValueId append_stage(ProgramPlan &result, const IOpPtr &root, KernelPlan local,
   }
   result.stages.push_back(std::move(stage));
 
-  auto array = materialization(root->shape);
+  auto array = materialization(own.value->shape);
   inputs.emplace(array->tensor.get(), destination);
-  materialized.emplace(root.get(), std::move(array));
+  materialized.emplace(own.value.get(), std::move(array));
   return destination;
 }
+}
+
+size_t value_bytes(const ProgramValue &value) {
+  const auto elements = static_cast<size_t>(checked_numel(value.shape));
+  const size_t size = storage_bytes(value.input ? value.input->storage_type() : StorageType::F32);
+  if (elements > static_cast<size_t>(-1) / size)
+    throw std::invalid_argument("program: value size overflows");
+  return elements * size;
 }
 
 std::string stage_summary(const StagePlan &stage) {
@@ -146,7 +153,10 @@ ProgramPlan plan_program(const std::vector<std::shared_ptr<Tensor>> &outputs,
   const auto order = schedule_detail::validate_forest(roots);
   const auto stages = schedule_detail::partition_forest(
       roots, order, options.backend, options.schedule, trace.partitions(roots));
-  trace.partitioned(roots, stages);
+  std::vector<IOpPtr> stored;
+  for (const auto &stage : stages)
+    stored.push_back(stage.value);
+  trace.partitioned(roots, stored);
 
   ProgramPlan result;
   std::unordered_map<const IOp *, ValueId> values;
@@ -163,12 +173,8 @@ ProgramPlan plan_program(const std::vector<std::shared_ptr<Tensor>> &outputs,
   }
 
   std::unordered_map<const IOp *, IOpPtr> materialized;
-  for (const auto &root : stages) {
-    auto local = plan_stages(cut_stage(root, materialized).at(root.get()), options.backend,
-                             options.schedule);
-    values.emplace(root.get(),
-                   append_stage(result, root, std::move(local), inputs, materialized, options));
-  }
+  for (const auto &stage : stages)
+    values.emplace(stage.value.get(), append_stage(result, stage, inputs, materialized, options));
   for (const auto &root : roots)
     result.results.push_back(values.at(root.get()));
   trace.finish(result);
@@ -184,17 +190,10 @@ ProgramPlan kernel_program(const KernelPlan &kernel, const GenerateOptions &opti
       if (fresh)
         result.values.push_back({spec.shape, spec.source->tensor});
     }
-  const SumOrder order = sum_order(options.schedule, options.backend);
   std::unordered_map<const IOp *, IOpPtr> materialized;
   ValueId last = no_value;
-  for (const auto &own : kernel.stages) {
-    const auto cut = cut_stage(own.value, materialized);
-    StagePlan stage{cut.at(own.value.get()), own.compute ? cut.at(own.compute.get()) : nullptr,
-                    0, {}, own.schedule, own.reason};
-    last = append_stage(result, own.value,
-                        schedule_detail::one_stage_plan(std::move(stage), options.backend, order),
-                        inputs, materialized, options);
-  }
+  for (const auto &stage : kernel.stages)
+    last = append_stage(result, stage, inputs, materialized, options);
   result.results.push_back(last);
   return result;
 }
@@ -232,11 +231,10 @@ void validate_program(const ProgramPlan &plan) {
       const auto &binding = kernel.bindings[argument];
       const auto &spec = kernel.plan.buffer_specs[argument];
       const ValueId id = stage.binding_values[argument];
-      const size_t numel = static_cast<size_t>(checked_numel(spec.shape));
       if (binding.argument_index != argument || binding.role != spec.role ||
-          binding.dtype != Dtype::FLOAT || binding.shape != spec.shape ||
-          binding.numel != numel || binding.byte_size != numel * sizeof(float))
+          binding.shape != spec.shape)
         invalid("stage binding metadata does not match its ordinary plan");
+      kernel_detail::check_binding_layout(binding, "program plan: stage " + std::to_string(index));
       if (binding.role == BufferRole::Scratch) {
         if (id != no_value || binding.input)
           invalid("scratch must remain local to its stage");
@@ -291,8 +289,8 @@ ValueId append_program_copy(ProgramPlan &plan, ValueId source,
     placeholder->tensor = plan.values[source].input;
   auto local = plan_stages(placeholder, options.backend, options.schedule);
   GenerateOptions stage_options = options;
-  stage_options.kernel_name =
-      program_stage_name(options.kernel_name, plan.stages.size(), local);
+  stage_options.kernel_name = stage_name(options.kernel_name, plan.stages.size()) + '_' +
+                              stage_summary(local.stages.at(0));
   ProgramStage stage{kernel_detail::render_plan(std::move(local), stage_options), {}};
   const ValueId destination = plan.values.size();
   for (const auto &binding : stage.kernel.bindings)

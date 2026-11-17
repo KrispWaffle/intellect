@@ -710,6 +710,24 @@ static void test_stage_restrict() {
         "stage restrict: a powf stage keeps plain pointers");
 }
 
+static void test_lane_loop_vectorizer() {
+  GenerateOptions options{genType::C};
+  options.schedule = ScheduleMode::Default;
+  auto filled = [](std::vector<int> shape) {
+    return tensor(shape, std::vector<float>(static_cast<size_t>(shape[0] * shape[1]), 0.5f));
+  };
+  const auto a = filled({32, 32}), b = filled({32, 32}), x = filled({4, 1024});
+  check(contains(generate(matmul(a, b), options).source,
+                 "#if defined(__GNUC__) && !defined(__clang__) && __GNUC__ < 15\n"
+                 "__attribute__((optimize(\"no-tree-loop-vectorize\")))\n#endif\n"
+                 "void kernel_stage_0("),
+        "lane loop vectorizer: a matmul's lanes turn it off");
+  check(!contains(generate(sum(x, {1}), options).source, "optimize"),
+        "lane loop vectorizer: a split sum keeps it");
+  check(!contains(generate(a + b, options).source, "optimize"),
+        "lane loop vectorizer: an elementwise stage keeps it");
+}
+
 static void test_binding_ownership() {
   std::weak_ptr<Tensor> weak_a, weak_out;
   GeneratedKernel k;
@@ -2914,6 +2932,7 @@ int main(int argc, char **argv) {
       {"binding_metadata", test_binding_metadata},
       {"stage_buffers", test_stage_buffers},
       {"stage_restrict", test_stage_restrict},
+      {"lane_loop_vectorizer", test_lane_loop_vectorizer},
       {"binding_ownership", test_binding_ownership},
       {"generator_reuse", test_generator_reuse},
       {"kernel_names", test_kernel_names},

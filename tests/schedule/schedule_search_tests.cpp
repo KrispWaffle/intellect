@@ -1511,6 +1511,14 @@ int cuda(bool required, const fs::path &work_root) {
   const auto kernel = generate(matmul(random(rng, {1024, 1024}), random(rng, {1024, 1024})),
                                options(Backend::CUDA, ScheduleMode::Baseline));
   bench_rejections(kernel, {}, "CUDA");
+  std::vector<std::uint16_t> bits;
+  const auto wide = random(rng, {1024, 1024});
+  for (float value : std::as_const(*wide).values())
+    bits.push_back(static_cast<std::uint16_t>(std::bit_cast<std::uint32_t>(value) >> 16));
+  const auto narrow = generate(matmul(tensor({1024, 1024}, StorageType::BF16, std::move(bits)),
+                                      random(rng, {1024, 1024})),
+                               options(Backend::CUDA, ScheduleMode::Baseline));
+  bench_rejections(narrow, {}, "CUDA with a bf16 input");
   using T = TransformKind;
   const StageSchedule blocks = recipe({{T::Split, 0, 1024}, {T::Local, 0, 16}, {T::Local, 2, 16}});
   end_to_end(kernel, {}, work_root / "schedule-cache",

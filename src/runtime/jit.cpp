@@ -1,4 +1,5 @@
 #include "runtime/jit.hpp"
+#include "compiler/kernel_internal.hpp"
 #include "viz/trace.hpp"
 #include "runtime/capture_hooks.hpp"
 #include "runtime/cpu_pool.hpp"
@@ -106,20 +107,6 @@ std::string jit_detail::random_hex() {
   return out.str();
 }
 
-static const float *tensor_storage(const BufferBinding &b,
-                                   const std::shared_ptr<const Tensor> &t,
-                                   const char *what) {
-  auto name = [&] { return what + (" for " + binding_name(b)); };
-  if (!t)
-    reject(name() + " is null");
-  if (t->shape != b.shape)
-    reject(name() + " has shape " + shape_to_str(t->shape) + ", expected " +
-           shape_to_str(b.shape));
-  if (!t->has_storage())
-    reject(name() + " has no storage");
-  return t->values().data();
-}
-
 static void validate_kernel(const GeneratedKernel &k) {
   if (k.backend == genType::CUDA)
     reject("CUDA kernels require CudaJitKernel");
@@ -177,25 +164,9 @@ static void validate_kernel(const GeneratedKernel &k) {
     stage = order;
     if ((order == 2) != (i + 1 == k.bindings.size()))
       reject("the output must be the last binding, " + name + " is not");
-    if (b.dtype != Dtype::FLOAT)
-      reject(name + " has dtype " + dtype_to_str(b.dtype) + ", expected FLOAT");
-    size_t numel;
-    try {
-      numel = static_cast<size_t>(checked_numel(b.shape));
-    } catch (const std::exception &e) {
-      reject(name + " has invalid shape " + shape_to_str(b.shape) + ": " +
-             e.what());
-    }
-    if (b.numel != numel)
-      reject(name + " has numel " + std::to_string(b.numel) + ", shape " +
-             shape_to_str(b.shape) + " has " + std::to_string(numel));
-    if (numel > static_cast<size_t>(-1) / sizeof(float))
-      reject(name + " byte size overflows size_t");
-    if (b.byte_size != numel * sizeof(float))
-      reject(name + " has byte_size " + std::to_string(b.byte_size) +
-             ", expected " + std::to_string(numel * sizeof(float)));
+    kernel_detail::check_binding_layout(b, "jit");
     if (order == 0)
-      tensor_storage(b, b.input, "retained input");
+      kernel_detail::input_bytes(b, b.input, "jit", "retained input");
     else if (b.input)
       reject(name + " must not carry an input Tensor");
   }
@@ -420,9 +391,12 @@ static std::vector<StageCall> stage_calls(const GeneratedKernel &k) {
         {stage_name(k.kernel_name, s), true, stage.iterations, stage.work, buffers});
   }
   std::vector<BufferRole> roles;
-  for (const auto &b : k.bindings)
+  std::vector<StorageType> storage;
+  for (const auto &b : k.bindings) {
     roles.push_back(b.role);
-  if (k.source.find(c_entry_source(k.kernel_name, roles, k.cpu_stages)) == std::string::npos)
+    storage.push_back(b.storage);
+  }
+  if (k.source.find(c_entry_source(k.kernel_name, roles, storage, k.cpu_stages)) == std::string::npos)
     reject("C kernel '" + k.kernel_name +
            "' lists cpu_stages, so the JIT calls its stage functions and not its entry, "
            "but the source does not contain the generated entry; clear cpu_stages to run "
@@ -455,8 +429,10 @@ static std::string entry_source(const GeneratedKernel &k, const std::vector<Stag
     const auto &call = calls[s];
     std::string pointers, arguments;
     for (size_t i = 0; i < call.buffers.size(); i++) {
-      pointers += std::string(i ? ", " : "") + "float *";
-      arguments += std::string(i ? ", " : "") + args + "[" + std::to_string(call.buffers[i]) + "]";
+      const StorageType storage = k.bindings[call.buffers[i]].storage;
+      const std::string cast = storage == StorageType::F32 ? "" : "(" + c_pointer_type(storage) + ")";
+      pointers += std::string(i ? ", " : "") + c_pointer_type(storage);
+      arguments += std::string(i ? ", " : "") + cast + args + "[" + std::to_string(call.buffers[i]) + "]";
     }
     out << "void " << call.callee << "(" << pointers << (call.ranged ? ", int, int" : "")
         << ");\n"
@@ -777,15 +753,16 @@ struct JitKernel::Impl {
   mutable std::vector<std::vector<float>> scratch;
   mutable std::vector<float *> arguments;
 
-  const float *input_data(size_t i) const {
+  const void *input_data(size_t i) const {
     const BufferBinding &b = kernel.bindings[i];
     const auto &r = replacements[i];
     if (!r)
-      return tensor_storage(b, b.input, "retained input");
+      return kernel_detail::input_bytes(b, b.input, "jit", "retained input").data();
     if (auto *values = std::get_if<std::span<const float>>(&*r))
       return values->data();
-    return tensor_storage(b, std::get<std::shared_ptr<const Tensor>>(*r),
-                          "replacement input");
+    return kernel_detail::input_bytes(b, std::get<std::shared_ptr<const Tensor>>(*r), "jit",
+                                      "replacement input")
+        .data();
   }
 };
 
@@ -865,6 +842,9 @@ void JitKernel::bind_input(size_t argument_index,
                            std::span<const float> values) {
   checked();
   const BufferBinding &b = input_binding(impl->kernel, argument_index);
+  if (b.storage != StorageType::F32)
+    reject(binding_name(b) + " is stored as " + storage_name(b.storage) +
+           ", so it takes a Tensor of that storage, not float values");
   if (values.size() != b.numel)
     reject("replacement for " + binding_name(b) + " has " +
            std::to_string(values.size()) + " elements, expected " +
@@ -878,7 +858,7 @@ void JitKernel::bind_input(size_t argument_index,
                            std::shared_ptr<const Tensor> input) {
   checked();
   const BufferBinding &b = input_binding(impl->kernel, argument_index);
-  tensor_storage(b, input, "replacement input");
+  kernel_detail::input_bytes(b, input, "jit", "replacement input");
   impl->replacements[argument_index] = std::move(input);
 }
 
@@ -910,10 +890,10 @@ void JitKernel::run_into(std::span<float> output) const {
     const BufferBinding &b = bindings[i];
     if (b.role != BufferRole::Input)
       continue;
-    const float *data = k.input_data(i);
+    const void *data = k.input_data(i);
     if (bytes_overlap(data, b.byte_size, output.data(), out.byte_size))
       reject("output span overlaps " + binding_name(b));
-    args[i] = b.numel ? const_cast<float *>(data) : nullptr;
+    args[i] = b.numel ? static_cast<float *>(const_cast<void *>(data)) : nullptr;
   }
   args.back() = out.numel ? output.data() : nullptr;
   for (const auto &stage : k.stages)

@@ -136,6 +136,7 @@ inline float host_max(float acc, float value) {
 }
 
 inline bool host_split_sums = false;
+inline std::vector<size_t> host_split_groups;
 struct HostSplitSums {
   bool saved = host_split_sums;
   HostSplitSums() { host_split_sums = true; }
@@ -168,6 +169,8 @@ inline float host_split_sum(const std::vector<float> &terms, size_t partials = 8
   return host_group_sum(terms, {partials});
 }
 
+inline size_t host_split_partials(size_t n) { return n >= 1024 ? 32 : n >= 128 ? 16 : 8; }
+
 inline HostTensor host_reduce(const HostTensor &a, ReduceKind kind,
                               const std::vector<int> &axes, bool keepdims) {
   if (axes.empty())
@@ -199,7 +202,7 @@ inline HostTensor host_reduce(const HostTensor &a, ReduceKind kind,
     if (seen == axes.size() && !reduced[i] && a.shape[i] != 1)
       trailing = false;
   }
-  const bool split = host_split_sums && r >= 32 && trailing &&
+  const bool split = host_split_sums && (!host_split_groups.empty() || (r >= 32 && trailing)) &&
                      (kind == ReduceKind::Sum || kind == ReduceKind::Mean);
   size_t next = 0;
   host_each(kept_shape, [&](const std::vector<int> &kept) {
@@ -223,7 +226,8 @@ inline HostTensor host_reduce(const HostTensor &a, ReduceKind kind,
     };
     host_each(reduced_shape, combine);
     if (split)
-      acc = host_split_sum(terms, r >= 1024 ? 32 : r >= 128 ? 16 : 8);
+      acc = host_group_sum(terms, host_split_groups.empty() ? std::vector<size_t>{host_split_partials(r)}
+                                                            : host_split_groups);
     if (kind == ReduceKind::Mean) {
       volatile float count = static_cast<float>(r);
       acc = acc / count;
@@ -526,12 +530,15 @@ inline HostTensor host_conv2d(const HostTensor &x, const HostTensor &w, const Ho
   const int o = w.shape[0], cg = w.shape[1];
   const int oh = ah.out(h), ow = aw.out(wd);
   HostTensor out{{n, o, oh, ow}, std::vector<float>(host_count({n, o, oh, ow}))};
+  const bool split = host_split_sums && !host_split_groups.empty();
+  std::vector<float> terms;
   size_t next = 0;
   for (int b = 0; b < n; b++)
     for (int f = 0; f < o; f++)
       for (int y = 0; y < oh; y++)
         for (int z = 0; z < ow; z++) {
           float acc = 0.0f;
+          terms.clear();
           for (int k = 0; k < cg; k++)
             for (int i = 0; i < ah.kernel; i++)
               for (int j = 0; j < aw.kernel; j++) {
@@ -542,8 +549,13 @@ inline HostTensor host_conv2d(const HostTensor &x, const HostTensor &w, const Ho
                                         ? 0.0f
                                         : x.values[((size_t(b) * c + ch) * h + ih) * wd + iw];
                 volatile float product = input * w.values[((size_t(f) * cg + k) * ah.kernel + i) * aw.kernel + j];
-                acc = acc + product;
+                if (split)
+                  terms.push_back(static_cast<float>(product));
+                else
+                  acc = acc + product;
               }
+          if (split)
+            acc = host_group_sum(terms, host_split_groups);
           out.values[next++] = bias ? acc + bias->values[f] : acc;
         }
   return out;

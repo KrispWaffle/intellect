@@ -82,7 +82,7 @@ LaneFit lane_fit(const IOpPtr &operand, size_t dim, const Stored &stored) {
     if (!below_view) {
       const size_t lead = rank - node->shape.size();
       if (dim < lead || node->shape[dim - lead] == 1) {
-        shares |= node->op != Op::CONST && !broadcast_constant(*node);
+        shares |= node->op != Op::CONST && (stored.count(node) || !broadcast_constant(*node));
         continue;
       }
     }
@@ -257,11 +257,8 @@ const char *no_matmul_nest(const StagePlan &stage) {
   return nullptr;
 }
 
-bool reads_transposed_view(const IOp &matmul, const Stored &stored) {
-  for (const auto &operand : matmul.src)
-    if (!is_leaf(*operand) && !stored.count(operand.get()) && transposed_view(operand))
-      return true;
-  return false;
+bool reads_transposed_view(const IOpPtr &operand, const Stored &stored) {
+  return !is_leaf(*operand) && !stored.count(operand.get()) && transposed_view(operand);
 }
 
 constexpr std::uint64_t cuda_tile_min_products = std::uint64_t(1) << 24;
@@ -269,6 +266,10 @@ constexpr std::uint64_t cuda_tile_min_extent = 16;
 constexpr std::uint64_t cuda_transposed_tile_min_extent = 32;
 constexpr std::uint64_t cuda_register_tile_min_blocks = 24;
 constexpr std::uint64_t cuda_wide_tile_min_extent = 32;
+constexpr std::uint64_t cuda_wide_tile_min_blocks = 17;
+constexpr std::uint64_t cuda_left_copy_timed_max_m = 64;
+constexpr std::uint64_t cuda_left_copy_timed_max_n = 1024;
+constexpr std::uint64_t cuda_left_copy_timed_max_k = 16384;
 
 StageSchedule cuda_matmul(const StagePlan &stage, const Stored &stored, std::string &reason) {
   if (const char *why = no_matmul_nest(stage))
@@ -281,17 +282,25 @@ StageSchedule cuda_matmul(const StagePlan &stage, const Stored &stored, std::str
            static_cast<std::uint64_t>(std::numeric_limits<int>::max());
   };
   const bool register_tile = blocks >= cuda_register_tile_min_blocks && fits(64);
-  const bool in_place = reads_transposed_view(*stage.compute, stored);
+  const bool sized = mm.m >= cuda_tile_min_extent && mm.n >= cuda_tile_min_extent &&
+                     (mm.batches * mm.m * mm.n * mm.k >= cuda_tile_min_products || register_tile);
+  const bool left_view = reads_transposed_view(stage.compute->src[0], stored);
+  const bool right_view = reads_transposed_view(stage.compute->src[1], stored);
+  const bool in_place = left_view || right_view;
+  if (!mm.batched && left_view && !right_view && sized && mm.m <= cuda_left_copy_timed_max_m &&
+      mm.n <= cuda_left_copy_timed_max_n && mm.k <= cuda_left_copy_timed_max_k)
+    return scalar(reason, "matmul tiles a copy of its transposed left operand");
   const char *suffix = "";
   if (!mm.batched && in_place &&
       mm.m >= cuda_transposed_tile_min_extent && mm.n >= cuda_transposed_tile_min_extent)
     suffix = " reads a transposed operand in place";
-  else if (mm.m < cuda_tile_min_extent || mm.n < cuda_tile_min_extent ||
-           (mm.batches * mm.m * mm.n * mm.k < cuda_tile_min_products && !register_tile))
+  else if (!sized)
     return scalar(reason, "matmul below measured tile threshold");
+  const std::uint64_t wide_blocks = mm.batches * ((mm.m + 31) / 32) * ((mm.n + 31) / 32);
   // No sweep has timed the 32x32 tile over a view read in place.
   const bool wide_tile = !in_place && mm.m >= cuda_wide_tile_min_extent &&
-                         mm.n >= cuda_wide_tile_min_extent && fits(32);
+                         mm.n >= cuda_wide_tile_min_extent &&
+                         wide_blocks >= cuda_wide_tile_min_blocks && fits(32);
   const std::uint64_t tile = register_tile ? 64 : wide_tile ? 32 : 16;
   if (!fits(tile))
     return scalar(reason, "matmul whose padded tiles exceed the int index range");

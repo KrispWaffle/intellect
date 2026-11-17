@@ -2,7 +2,9 @@
 #include "backends/cuda/scratch_plan.hpp"
 #include "backends/webgpu/dispatch.hpp"
 #include "backends/webgpu/render.hpp"
+#include "backends/webgpu/runtime_test.hpp"
 #include "runtime/capture_hooks.hpp"
+#include <atomic>
 #include <optional>
 #include <stdexcept>
 #include <string>
@@ -11,6 +13,8 @@
 using namespace webgpu_detail;
 
 namespace {
+std::atomic<bool> upload_output{false};
+
 [[noreturn]] void reject(const std::string &message) {
   throw std::invalid_argument("webgpu: " + message);
 }
@@ -32,6 +36,8 @@ const float *storage(const BufferBinding &b, const std::shared_ptr<const Tensor>
 }
 
 }
+
+void webgpu_detail::test::upload_output_before_run(bool on) noexcept { upload_output = on; }
 
 struct WebGpuKernel::Impl {
   GeneratedKernel kernel;
@@ -84,7 +90,8 @@ struct WebGpuKernel::Impl {
         continue;
       }
       const WGPUBufferUsage usage = b.role == BufferRole::Input  ? WGPUBufferUsage_Storage | WGPUBufferUsage_CopyDst
-                                    : b.role == BufferRole::Output ? WGPUBufferUsage_Storage | WGPUBufferUsage_CopySrc
+                                    : b.role == BufferRole::Output ? WGPUBufferUsage_Storage | WGPUBufferUsage_CopySrc |
+                                                                         WGPUBufferUsage_CopyDst
                                                                    : WGPUBufferUsage_Storage;
       owned.push_back(create_buffer(*state, b.byte_size, usage));
       binding_buffers[b.argument_index] = owned.back().get();
@@ -199,6 +206,8 @@ void WebGpuKernel::run_into(std::span<float> output) const {
       p.QueueWriteBuffer(state.queue.get(), k.binding_buffers[i], 0, data, b.byte_size);
       k.uploads[i] = {tensor, tensor ? tensor->version : 0};
     }
+    if (upload_output && out.byte_size)
+      p.QueueWriteBuffer(state.queue.get(), k.binding_buffers.back(), 0, output.data(), out.byte_size);
     Ref<WGPUCommandEncoder> encoder(p.DeviceCreateCommandEncoder(state.device.get(), nullptr),
                                     p.CommandEncoderRelease);
     {

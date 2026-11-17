@@ -41,6 +41,11 @@
 using socket_t = SOCKET;
 static void close_socket(socket_t s) { closesocket(s); }
 static bool valid(socket_t s) { return s != INVALID_SOCKET; }
+static socket_t uninherited(socket_t s) {
+  if (valid(s))
+    SetHandleInformation(reinterpret_cast<HANDLE>(s), HANDLE_FLAG_INHERIT, 0);
+  return s;
+}
 static void set_blocking(socket_t s, bool blocking) {
   u_long mode = blocking ? 0 : 1;
   ioctlsocket(s, FIONBIO, &mode);
@@ -68,6 +73,11 @@ static bool wait_writable(socket_t s, int milliseconds) {
 using socket_t = int;
 static void close_socket(socket_t s) { close(s); }
 static bool valid(socket_t s) { return s >= 0; }
+static socket_t uninherited(socket_t s) {
+  if (valid(s))
+    fcntl(s, F_SETFD, FD_CLOEXEC);
+  return s;
+}
 static void set_blocking(socket_t s, bool blocking) {
   int flags = fcntl(s, F_GETFL, 0);
   fcntl(s, F_SETFL, blocking ? flags & ~O_NONBLOCK : flags | O_NONBLOCK);
@@ -262,7 +272,7 @@ int listen_on(socket_t server, const std::string &host, int port, int tries) {
 
 struct Listener {
   socket_t socket;
-  Listener() : socket(::socket(AF_INET, SOCK_STREAM, IPPROTO_TCP)) {
+  Listener() : socket(uninherited(::socket(AF_INET, SOCK_STREAM, IPPROTO_TCP))) {
     if (!valid(socket))
       throw std::runtime_error("viz: cannot create a socket");
   }
@@ -1818,7 +1828,7 @@ fs::path private_temp_directory(std::string_view prefix) {
   if (open_browser)
     open_url(url);
   for (;;) {
-    socket_t client = accept(server.socket, nullptr, nullptr);
+    socket_t client = uninherited(accept(server.socket, nullptr, nullptr));
     if (!valid(client))
       continue;
     no_sigpipe(client);
@@ -1886,7 +1896,7 @@ void serve_relay(const RelayOptions &options) {
   for (;;) {
     sockaddr_storage address{};
     socklen_t size = sizeof address;
-    socket_t client = accept(server.socket, reinterpret_cast<sockaddr *>(&address), &size);
+    socket_t client = uninherited(accept(server.socket, reinterpret_cast<sockaddr *>(&address), &size));
     if (!valid(client))
       continue;
     no_sigpipe(client);

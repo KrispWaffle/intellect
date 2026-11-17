@@ -1,4 +1,5 @@
 #include "backends/cuda/semantic_key.hpp"
+#include "compiler/kernel_internal.hpp"
 #include <bit>
 #include <map>
 #include <stdexcept>
@@ -92,6 +93,14 @@ uint8_t role_tag(BufferRole role) {
   case BufferRole::Output: return 3;
   default: reject("unknown buffer role");
   }
+}
+uint8_t storage_tag(StorageType storage) {
+  switch (storage) {
+  case StorageType::F32: return 1;
+  case StorageType::F16: return 2;
+  case StorageType::BF16: return 3;
+  }
+  reject("unknown storage type");
 }
 uint8_t reduction_tag(ReduceKind kind) {
   switch (kind) {
@@ -241,10 +250,9 @@ std::optional<CudaSemanticKey> make_key(const KernelPlan &plan,
   for (size_t n = 0; n < bindings.size(); ++n) {
     const auto &b = bindings[n];
     const auto &spec = plan.buffer_specs[n];
-    size_t count = static_cast<size_t>(checked_numel(spec.shape));
-    if (b.argument_index != n || b.role != spec.role || b.dtype != Dtype::FLOAT ||
-        b.shape != spec.shape || b.numel != count || b.byte_size != count * 4)
+    if (b.argument_index != n || b.role != spec.role || b.shape != spec.shape)
       reject("binding metadata mismatch");
+    kernel_detail::check_binding_layout(b, "cuda semantic key");
     if (b.role == BufferRole::Input) {
       if (!b.input || b.input.get() != spec.source->tensor.get())
         reject("input binding identity mismatch");
@@ -302,11 +310,11 @@ std::optional<CudaSemanticKey> make_key(const KernelPlan &plan,
   for (const auto &spec : plan.buffer_specs) if (spec.role == BufferRole::Input) {
     out.u32(inputs.at(spec.source.get()));
     out.u32(graph.state.at(spec.source.get()).canonical);
-    out.u8(1); out.shape(spec.shape);
+    out.u8(storage_tag(buffer_storage(spec))); out.shape(spec.shape);
   }
   out.count(plan.buffer_specs.size());
   for (const auto &spec : plan.buffer_specs) {
-    out.u8(role_tag(spec.role)); out.u8(1); out.shape(spec.shape);
+    out.u8(role_tag(spec.role)); out.u8(storage_tag(buffer_storage(spec))); out.shape(spec.shape);
     out.u32(graph.state.at(spec.source.get()).canonical);
   }
   out.count(plan.stages.size());

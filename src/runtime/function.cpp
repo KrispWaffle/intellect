@@ -29,33 +29,41 @@ namespace {
 using program_detail::no_value;
 using program_detail::ValueId;
 
-struct Storage {
-  const float *data;
-  size_t bytes;
-};
+using Storage = std::span<const std::byte>;
 
-Storage storage(const Tensor &t, std::string_view kind, std::optional<size_t> index = {}) {
-  auto what = [&] {
-    return std::string(kind) + (index ? " " + std::to_string(*index) : std::string());
-  };
-  if (t.op != Op::ARRAY)
-    reject(what() + " must be an ARRAY tensor, not a lazy " + op_to_str(t.op) +
-           " expression; compile it first");
-  if (!t.has_storage())
-    reject(what() + " has no storage");
-  const auto values = t.values();
-  return {values.data(), values.size_bytes()};
+std::string described(std::string_view kind, std::optional<size_t> index) {
+  return std::string(kind) + (index ? " " + std::to_string(*index) : std::string());
 }
 
-bool overlaps(Storage a, Storage b) { return bytes_overlap(a.data, a.bytes, b.data, b.bytes); }
+Storage storage(const Tensor &t, std::string_view kind, std::optional<size_t> index = {}) {
+  if (t.op != Op::ARRAY)
+    reject(described(kind, index) + " must be an ARRAY tensor, not a lazy " + op_to_str(t.op) +
+           " expression; compile it first");
+  if (!t.has_storage())
+    reject(described(kind, index) + " has no storage");
+  return t.bytes();
+}
+
+void require_float(const Tensor &t, std::string_view kind, std::optional<size_t> index = {}) {
+  if (t.storage_type() != StorageType::F32)
+    reject(described(kind, index) + " is stored as " + storage_name(t.storage_type()) +
+           "; a function takes and writes float32 tensors, so capture this one or widen() it");
+}
+
+Storage float_storage(const Tensor &t, std::string_view kind, std::optional<size_t> index = {}) {
+  require_float(t, kind, index);
+  return storage(t, kind, index);
+}
+
+bool overlaps(Storage a, Storage b) { return bytes_overlap(a.data(), a.size(), b.data(), b.size()); }
 
 std::optional<size_t> overlapping_index(const std::vector<Storage> &list) {
   std::vector<size_t> order;
   for (size_t i = 0; i < list.size(); ++i)
-    if (list[i].bytes)
+    if (!list[i].empty())
       order.push_back(i);
   std::sort(order.begin(), order.end(), [&](size_t a, size_t b) {
-    return std::less<const float *>()(list[a].data, list[b].data);
+    return std::less<const std::byte *>()(list[a].data(), list[b].data());
   });
   for (size_t k = 1; k < order.size(); ++k)
     if (overlaps(list[order[k - 1]], list[order[k]]))
@@ -172,15 +180,19 @@ struct CompiledFunction::Impl {
     auto copy = [&](ValueId id) {
       return program_detail::append_program_copy(planned, id, *program);
     };
+    auto narrow = [&](ValueId id) {
+      const auto &input = planned.values[id].input;
+      return input && input->storage_type() != StorageType::F32;
+    };
     std::unordered_set<ValueId> taken;
-    if (cpu && !resident)
-      for (size_t i = 0; i < count; ++i) {
-        auto &result = planned.results[i];
-        if (planned.values[result].input || !taken.insert(result).second) {
-          result = copy(result);
-          taken.insert(result);
-        }
+    for (size_t i = 0; i < count; ++i) {
+      auto &result = planned.results[i];
+      if (narrow(result) ||
+          (cpu && !resident && (planned.values[result].input || !taken.insert(result).second))) {
+        result = copy(result);
+        taken.insert(result);
       }
+    }
     std::vector<ValueId> writes(targets.size(), no_value), state;
     std::vector<std::pair<ValueId, ValueId>> swaps;
     for (size_t j = 0; j < targets.size(); ++j) {
@@ -195,7 +207,7 @@ struct CompiledFunction::Impl {
       state.push_back(current);
       if (next == current)
         continue;
-      if ((resident || cpu) && (planned.values[next].input || taken.contains(next)))
+      if (narrow(next) || ((resident || cpu) && (planned.values[next].input || taken.contains(next))))
         next = copy(next);
       if (resident) {
         taken.insert(next);
@@ -279,7 +291,7 @@ struct CompiledFunction::Impl {
       std::string what = "input " + std::to_string(i);
       if (!inputs[i])
         reject(what + " is null");
-      storage(*inputs[i], what);
+      float_storage(*inputs[i], what);
       shapes.push_back(inputs[i]->shape);
     }
     return plan_for(std::move(shapes), &inputs);
@@ -314,8 +326,7 @@ struct CompiledFunction::Impl {
       if (t.shape != values[id].shape)
         reject("a captured tensor has shape " + shape_to_str(t.shape) + ", expected " +
                shape_to_str(values[id].shape));
-      Storage s = storage(t, "input");
-      result.push_back({id, {s.data, s.bytes / sizeof(float)}});
+      result.push_back({id, storage(t, "input")});
     }
     return result;
   }
@@ -337,7 +348,7 @@ struct CompiledFunction::Impl {
       if (t.shape != shape)
         reject("write_back tensor " + std::to_string(j) + " has shape " + shape_to_str(t.shape) +
                ", expected " + shape_to_str(shape));
-      result.push_back(storage(t, "write_back tensor", j));
+      result.push_back(float_storage(t, "write_back tensor", j));
     }
     if (const auto j = overlapping_index(result))
       reject("write_back tensor " + std::to_string(*j) + " overlaps another write_back tensor");
@@ -356,7 +367,7 @@ struct CompiledFunction::Impl {
       if (outputs[i]->shape != plan.output_shapes[i])
         reject(what + " has shape " + shape_to_str(outputs[i]->shape) +
                ", expected " + shape_to_str(plan.output_shapes[i]));
-      Storage s = storage(*outputs[i], what);
+      Storage s = float_storage(*outputs[i], what);
       for (Storage other : written)
         if (overlaps(s, other))
           reject(what + " overlaps another output");
@@ -374,7 +385,7 @@ struct CompiledFunction::Impl {
       const auto uploaded = uploads(*program, inputs);
       std::vector<Storage> read;
       for (const auto &u : uploaded)
-        read.push_back({u.data.data(), u.data.size_bytes()});
+        read.push_back(u.data);
       unread(read, written);
       auto &executor = program->executor;
       std::vector<program_detail::ProgramDownload> downloads, writes;
@@ -424,8 +435,7 @@ struct CompiledFunction::Impl {
     const auto targets = this->targets(plan);
     std::vector<program_detail::ProgramUpload> uploads;
     for (size_t j = 0; j < targets.size(); ++j)
-      uploads.push_back(
-          {program.state[j], {targets[j].data, targets[j].bytes / sizeof(float)}});
+      uploads.push_back({program.state[j], targets[j]});
     program.uploaded = false;
     program.executor.upload_inputs(uploads);
     program.uploaded = true;
@@ -455,7 +465,7 @@ struct CompiledFunction::Impl {
   }
 
   const Program *inspect_cuda(const std::vector<std::vector<int>> &shapes) const {
-    if (!program || program->backend != genType::CUDA)
+    if (!program || options.compile.device.value_or(Device::cpu()).kind() != Device::Kind::CUDA)
       throw std::logic_error("function jit: only CUDA functions have CUDA graphs and timings");
     const Plan *plan = find(shapes);
     return plan ? &std::get<Program>(plan->execution) : nullptr;
@@ -472,11 +482,12 @@ CompiledFunction::CompiledFunction(Function fn, FunctionOptions options)
   for (size_t j = 0; j < targets.size(); ++j) {
     if (!targets[j] || targets[j]->op != Op::ARRAY)
       reject("write_back tensor " + std::to_string(j) + " must be an ARRAY tensor");
+    require_float(*targets[j], "write_back tensor", j);
     if (std::find(targets.begin(), targets.begin() + j, targets[j]) != targets.begin() + j)
       reject("write_back lists a tensor twice");
   }
   const Device device = options.compile.device.value_or(Device::cpu());
-  if (device.kind() == Device::Kind::CUDA ||
+  if (device.kind() == Device::Kind::CUDA || device.kind() == Device::Kind::Nerve ||
       (device.kind() == Device::Kind::WebGPU && options.resident) ||
       (device.kind() == Device::Kind::CPU &&
        options.compile.backend.value_or(default_backend(device)) == Backend::C)) {
@@ -487,7 +498,7 @@ CompiledFunction::CompiledFunction(Function fn, FunctionOptions options)
     }
   }
   if (options.resident && !impl->program)
-    reject("a resident function needs C on the CPU, CUDA or WebGPU");
+    reject("a resident function needs C on the CPU, CUDA, Nerve or WebGPU");
   impl->fn = std::move(fn);
   impl->options = std::move(options);
 }

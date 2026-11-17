@@ -3,6 +3,7 @@
 
 #include "backends/nerve/device.hpp"
 #include "compiler/kernel.hpp"
+#include <filesystem>
 #include <memory>
 #include <optional>
 #include <source_location>
@@ -13,6 +14,9 @@ struct NerveOptions {
   int device = 0;
   // Overrides `device`. Without one, each compile creates its own context.
   std::optional<NerveContext> context;
+  // Cubins from earlier compiles, by any process. Empty disables disk caching;
+  // cache errors never fail a compile.
+  std::filesystem::path compile_cache_directory;
 };
 struct NerveDeviceInput {
   size_t argument_index;
@@ -52,6 +56,7 @@ private:
   std::unique_ptr<Impl> impl;
   explicit NerveKernel(std::unique_ptr<Impl>);
   const Impl &checked() const;
+  friend struct nerve_detail::ProgramAccess;
 };
 
 #endif

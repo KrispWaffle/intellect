@@ -18,6 +18,12 @@ struct BufferDescriptor {
   IOpPtr source;
 };
 
+inline StorageType buffer_storage(const BufferDescriptor &d) {
+  return d.role == BufferRole::Input && d.source && d.source->tensor
+             ? d.source->tensor->storage_type()
+             : StorageType::F32;
+}
+
 // Baseline keeps the scalar evaluation order bit for bit. Default also keeps
 // it, except where sum_order lets it reorder sums and means: C, LLVM and WGSL
 // group them into partials, and CUDA folds them as trees, inside row groups

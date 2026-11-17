@@ -7,6 +7,7 @@
 #include "backends/cuda/nvrtc_cache.hpp"
 #include "backends/cuda/tune_test.hpp"
 #include "backends/cuda/render.hpp"
+#include "compiler/kernel_internal.hpp"
 #include "runtime/module_cache.hpp"
 #include "support/memory.hpp"
 #include <algorithm>
@@ -110,20 +111,17 @@ void record_module_unload() noexcept { TuneProbeAccess::module(-1); }
 #define TUNE_HOST(bytes) cuda_detail::test::TuneProbeAccess::host(bytes)
 #define TUNE_POINT(budget, point) (budget).checkpoint(cuda_detail::test::TuneCheckpoint::point)
 
-namespace {
 #if INTELLECT_ENABLE_CUDA
-const std::string &cache_fingerprint() {
+const std::string &cuda_detail::cache_fingerprint() {
   static const std::string build = std::string(cuda_tune_host_build) + ';' + cuda_tune_sources;
   return build;
 }
 #endif
+namespace {
 [[noreturn]] void reject(const std::string &s) { throw std::invalid_argument("cuda jit: " + s); }
 [[noreturn]] void fail(const std::string &s) { throw std::runtime_error("cuda jit: " + s); }
-const float *storage(const BufferBinding &b, const std::shared_ptr<const Tensor> &t) {
-  if (!t) reject("input must have array storage");
-  if (t->shape != b.shape) reject("input shape changed");
-  if (!t->has_storage()) reject("input has no storage");
-  return t->values().data();
+const std::byte *storage(const BufferBinding &b, const std::shared_ptr<const Tensor> &t) {
+  return kernel_detail::input_bytes(b, t, "cuda jit", "input").data();
 }
 const BufferBinding &input_binding(const std::vector<BufferBinding> &bindings, size_t i) {
   if (i >= bindings.size() || bindings[i].role != BufferRole::Input)
@@ -305,10 +303,10 @@ struct CudaJitKernel::Impl {
   mutable CudaGraphInfo graph_info;
   using Replacement = std::variant<std::span<const float>, std::shared_ptr<const Tensor>>;
   std::vector<std::optional<Replacement>> replacements;
-  const float *input_data(size_t i) const {
+  const std::byte *input_data(size_t i) const {
     const auto &r = replacements[i];
     if (!r) return storage(bindings[i], bindings[i].input);
-    if (auto p = std::get_if<std::span<const float>>(&*r)) return p->data();
+    if (auto p = std::get_if<std::span<const float>>(&*r)) return std::as_bytes(*p).data();
     return storage(bindings[i], std::get<std::shared_ptr<const Tensor>>(*r));
   }
   void reset_times() const {
@@ -326,7 +324,7 @@ struct CudaJitKernel::Impl {
   std::optional<cuda_detail::CudaSemanticKey> key;
   std::vector<size_t> host_sizes;
   mutable Allocations retained_host;
-  mutable std::vector<std::vector<float>> uploaded;
+  mutable std::vector<std::vector<std::byte>> uploaded;
   void compile_executable(ContextOperation &, Executable &, Budget *, CudaTimings *) const;
   void prepare_graph(ContextOperation &, Executable &, std::vector<void *> &) const;
   double execute(ContextOperation &, Executable &, std::vector<void *> &, Budget * = nullptr,
@@ -387,7 +385,7 @@ void CudaJitKernel::Impl::compile_executable(ContextOperation &op, Executable &e
     int major = 0, minor = 0;
     rtc(nvrtcVersion(&major, &minor), "nvrtcVersion");
     cache_key = cuda_detail::ptx_cache_key(e.kernel.source, compiler_options,
-                                           major, minor, cache_fingerprint());
+                                           major, minor, cuda_detail::cache_fingerprint());
     cached = module_cache::load(options.compile_cache_directory, cache_key);
   }
   if (initial) {
@@ -764,6 +762,9 @@ const CudaScratchInfo &CudaJitKernel::scratch_info() const {
 }
 void CudaJitKernel::bind_input(size_t i, std::span<const float> values) {
   const auto &b = input_binding(checked().bindings, i);
+  if (b.storage != StorageType::F32)
+    reject("input binding " + std::to_string(i) + " is stored as " + storage_name(b.storage) +
+           ", so it takes a Tensor of that storage, not float values");
   if (values.size() != b.numel || (!values.data() && b.numel)) reject("replacement input size or storage is invalid");
   impl->replacements[i] = values;
 }
@@ -1128,7 +1129,7 @@ void CudaJitKernel::run_into_impl(std::span<float> output, size_t repetitions) c
   const auto &p = checked();
   const auto &out = p.bindings.back();
   if (output.size() != out.numel || (!output.data() && out.numel)) reject("output size or storage is invalid");
-  std::vector<const float *> inputs(p.bindings.size());
+  std::vector<const std::byte *> inputs(p.bindings.size());
   for (size_t i = 0; i < inputs.size(); ++i) if (p.bindings[i].role == BufferRole::Input) {
     inputs[i] = p.input_data(i);
     if (bytes_overlap(inputs[i], p.bindings[i].byte_size, output.data(), out.byte_size)) reject("output overlaps input");
@@ -1159,7 +1160,7 @@ void CudaJitKernel::run_into_impl(std::span<float> output, size_t repetitions) c
       for (size_t i = 0; i < inputs.size(); ++i) if (p.bindings[i].role == BufferRole::Input) {
         const size_t bytes = p.bindings[i].byte_size;
         auto &last = p.uploaded[i];
-        if (p.options.reuse_device_buffers && last.size() == p.bindings[i].numel &&
+        if (p.options.reuse_device_buffers && last.size() == bytes &&
             (!bytes || std::memcmp(last.data(), inputs[i], bytes) == 0)) continue;
         last.clear();
         copy_htod(op, admitted[i], inputs[i], bytes);
@@ -1170,7 +1171,7 @@ void CudaJitKernel::run_into_impl(std::span<float> output, size_t repetitions) c
         check(cuda_detail::stream_sync(nullptr), "cuStreamSynchronize upload", &op.state());
     } catch (...) { cuda_detail::cleanup_result(cuda_detail::stream_sync(nullptr), op.state()); throw; }
     if (p.options.reuse_device_buffers)
-      for (size_t i : changed) p.uploaded[i].assign(inputs[i], inputs[i] + p.bindings[i].numel);
+      for (size_t i : changed) p.uploaded[i].assign(inputs[i], inputs[i] + p.bindings[i].byte_size);
     p.times.upload_ms = elapsed(t);
     p.maybe_tune(op, admitted);
     auto &selected = *p.executable;
@@ -1182,6 +1183,7 @@ void CudaJitKernel::run_into_impl(std::span<float> output, size_t repetitions) c
     auto args = arguments(ptrs);
     p.times.allocation_ms += elapsed(t);
     cuda_detail::poison_output_if_testing(op.state(), ptrs.back(), out.byte_size, p.stream);
+    cuda_detail::fill_output_if_requested(op.state(), ptrs.back(), out.byte_size, p.stream);
     p.times.execution_ms = p.execute(op, selected, args, nullptr, repetitions);
     t = Clock::now(); copy_dtoh(op, output.data(), ptrs.back(), out.byte_size);
     p.times.download_ms = elapsed(t);
@@ -1200,6 +1202,10 @@ void CudaJitKernel::run_device(std::span<const CudaDeviceInput> inputs, CudaDevi
   source_capture::Profile profile(source_capture::Kind::Kernel, p.capture.id, p.capture.id);
   const auto &out = output.checked();
   std::vector<const CudaDeviceBuffer::Impl *> buffers(p.bindings.size());
+  for (const auto &b : p.bindings)
+    if (b.storage != StorageType::F32)
+      reject("input binding " + std::to_string(b.argument_index) + " is stored as " +
+             storage_name(b.storage) + ", and device buffers hold float32; run() it on its tensor");
   for (const auto &input : inputs) {
     input_binding(p.bindings, input.argument_index);
     if (!input.buffer) reject("null device input");

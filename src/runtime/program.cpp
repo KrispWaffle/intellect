@@ -1,11 +1,13 @@
 #include "runtime/program.hpp"
 #include "backends/cuda/program.hpp"
+#include "backends/nerve/program.hpp"
 #include "backends/webgpu/program.hpp"
 #include "runtime/jit_internal.hpp"
 #include "runtime/program_storage.hpp"
 #include "runtime/capture_hooks.hpp"
 #include "viz/trace.hpp"
 #include <algorithm>
+#include <cstring>
 #include <stdexcept>
 #include <unordered_set>
 
@@ -68,23 +70,27 @@ struct NativeProgram {
   size_t numel(ValueId id) const {
     return static_cast<size_t>(checked_numel(plan.values[id].shape));
   }
-  void validate_upload(ValueId id, std::span<const float> data) const {
+  void validate_upload(ValueId id, std::span<const std::byte> data) const {
     if (id >= plan.values.size() || !plan.values[id].input)
       reject("upload requires an external input value");
-    if (data.size() != numel(id) || (!data.empty() && !data.data()))
+    if (data.size() != value_bytes(plan.values[id]) || (!data.empty() && !data.data()))
       reject("upload size differs from value shape");
   }
-  void upload(ValueId id, std::span<const float> data) {
+  void upload(ValueId id, std::span<const std::byte> data) {
     ready = false;
     if (borrowed)
       reject("borrowed inputs are passed to run, not uploaded");
     validate_upload(id, data);
-    std::copy(data.begin(), data.end(), storage(id));
+    if (!data.empty())
+      std::memcpy(storage(id), data.data(), data.size());
     initialized[id] = true;
   }
   void validate_download(ValueId id, std::span<float> data) const {
     if (id < plan.values.size() && borrowed && plan.values[id].input)
       reject("borrowed inputs cannot be downloaded");
+    if (id < plan.values.size() && plan.values[id].input &&
+        plan.values[id].input->storage_type() != StorageType::F32)
+      reject("downloads are float32, so an f16 or bf16 input needs a copy stage");
     if (id >= plan.values.size() || data.size() != numel(id) ||
         (!data.empty() && !data.data()))
       reject("download size differs from value shape");
@@ -104,7 +110,7 @@ struct NativeProgram {
     const size_t index = storage_plan.value_slots[id];
     auto &slot = slots[index];
     if (slot.empty())
-      slot.resize(storage_plan.slot_bytes[index] / sizeof(float));
+      slot.resize((storage_plan.slot_bytes[index] + sizeof(float) - 1) / sizeof(float));
     return slot.empty() ? nullptr : slot.data();
   }
   void run(std::span<const ProgramUpload> inputs, std::span<const ProgramDownload> results) {
@@ -116,7 +122,7 @@ struct NativeProgram {
     for (const auto &input : inputs) {
       validate_upload(input.value, input.data);
       if (initialized[input.value]) reject("run inputs contain a duplicate input");
-      borrowed_data[input.value] = const_cast<float *>(input.data.data());
+      borrowed_data[input.value] = reinterpret_cast<float *>(const_cast<std::byte *>(input.data.data()));
       initialized[input.value] = true;
     }
     for (size_t i = 0; i < results.size(); ++i) {
@@ -206,8 +212,8 @@ struct NativeProgram {
 GenerateOptions generate_options(const CompileOptions &options) {
   const Device device = options.device.value_or(Device::cpu());
   const Backend backend = options.backend.value_or(default_backend(device));
-  if (backend != default_backend(device) || device.kind() == Device::Kind::Nerve)
-    reject("shared programs support CPU/C, CUDA and WebGPU only");
+  if (backend != default_backend(device))
+    reject("shared programs support CPU/C, CUDA, Nerve and WebGPU only");
   if (device.kind() != Device::Kind::CUDA) {
     const CudaExecutionOptions defaults;
     const auto &cuda = options.cuda;
@@ -227,6 +233,11 @@ GenerateOptions generate_options(const CompileOptions &options) {
         native.compile_cache_directory != defaults.compile_cache_directory)
       reject("native options require the CPU device");
   }
+  if (device.kind() != Device::Kind::Nerve && !options.nerve.compile_cache_directory.empty())
+    reject("options.nerve.compile_cache_directory requires a Nerve device");
+  if (options.nerve.context && (device.kind() != Device::Kind::Nerve ||
+                                options.nerve.context->device() != device.ordinal()))
+    reject("Nerve context belongs to another device");
   if (device.kind() == Device::Kind::CUDA) {
     if (options.cuda.context && options.cuda.context->device() != device.ordinal())
       reject("CUDA context belongs to another device");
@@ -249,6 +260,7 @@ struct ProgramExecutor::Impl {
   std::unique_ptr<NativeProgram> native;
   std::unique_ptr<cuda_detail::ProgramExecutor> cuda;
   std::unique_ptr<webgpu_detail::ProgramExecutor> webgpu;
+  std::unique_ptr<nerve_detail::ProgramExecutor> nerve;
   std::uint64_t first_id = 0, last_id = 0;
   std::uint64_t viz_id = 0;
   std::string lane;
@@ -274,6 +286,12 @@ ProgramExecutor::ProgramExecutor(ProgramPlan plan, const CompileOptions &options
     impl->lane = "WebGPU adapter " + std::to_string(adapter);
     viz::Span span("compile", impl->viz_id, impl->lane);
     impl->webgpu = std::make_unique<webgpu_detail::ProgramExecutor>(impl->plan, adapter, std::move(swaps));
+  } else if (const Device device = options.device.value_or(Device::cpu()); device.kind() == Device::Kind::Nerve) {
+    impl->lane = "Nerve device " + std::to_string(device.ordinal());
+    viz::Span span("compile", impl->viz_id, impl->lane);
+    impl->nerve = std::make_unique<nerve_detail::ProgramExecutor>(
+        impl->plan, NerveOptions{device.ordinal(), options.nerve.context, options.nerve.compile_cache_directory},
+        std::move(swaps));
   } else {
     CudaJitOptions cuda;
     cuda.device = options.device.value_or(Device::cpu()).ordinal();
@@ -319,11 +337,13 @@ void ProgramExecutor::upload_inputs(std::span<const ProgramUpload> inputs, bool 
     for (const auto &input : inputs)
       self.native->upload(input.value, input.data);
   } else if (self.webgpu) self.webgpu->upload_inputs(inputs, skip_unchanged);
+  else if (self.nerve) self.nerve->upload_inputs(inputs, skip_unchanged);
   else self.cuda->upload_inputs(inputs, skip_unchanged);
 }
 void ProgramExecutor::download(std::span<const ProgramDownload> outputs) const {
   const auto &self = checked();
   if (self.webgpu) return self.webgpu->download(outputs);
+  if (self.nerve) return self.nerve->download(outputs);
   if (!self.native) return self.cuda->download(outputs);
   for (const auto &[id, data] : outputs) self.native->validate_download(id, data);
   for (const auto &[id, data] : outputs) self.native->download(id, data);
@@ -334,6 +354,7 @@ void ProgramExecutor::run() {
   if (self.native) return self.native->run();
   viz::Span span("run", self.viz_id, self.lane);
   if (self.webgpu) return self.webgpu->run();
+  if (self.nerve) return self.nerve->run();
   self.cuda->run();
   if (span.active()) span.detail("execution", self.cuda->timings().execution_ms);
 }
@@ -349,16 +370,17 @@ void ProgramExecutor::commit() noexcept {
   if (!impl) return;
   if (impl->native) impl->native->commit();
   else if (impl->webgpu) impl->webgpu->commit();
+  else if (impl->nerve) impl->nerve->commit();
   else impl->cuda->commit();
 }
 const CudaTimings &ProgramExecutor::cuda_timings() const {
   const auto &self = checked();
-  if (!self.cuda) throw std::logic_error("program: CPU has no CUDA timings");
+  if (!self.cuda) throw std::logic_error("program: only a CUDA program has CUDA timings");
   return self.cuda->timings();
 }
 const CudaGraphInfo &ProgramExecutor::cuda_graphs() const {
   const auto &self = checked();
-  if (!self.cuda) throw std::logic_error("program: CPU has no CUDA graphs");
+  if (!self.cuda) throw std::logic_error("program: only a CUDA program has CUDA graphs");
   return self.cuda->graphs();
 }
 }

@@ -82,6 +82,7 @@ add_library(intellect_core STATIC
     src/backends/nerve/cubin.cpp
     src/backends/nerve/device.cpp
     src/backends/nerve/jit.cpp
+    src/backends/nerve/program.cpp
     src/backends/webgpu/device.cpp
     src/backends/webgpu/dispatch.cpp
     src/backends/webgpu/export.cpp

@@ -97,8 +97,10 @@ def undeclared_calls(name, text):
         used = set(re.findall(r"@([\w.$]+)", text))
         declared = set(re.findall(r"^(?:declare|define)\b[^@\n]*@([\w.$]+)\(", text, re.M))
     elif name.endswith(".c"):
-        used = set(re.findall(r"\b([A-Za-z_]\w*)\s*\(", text)) - C_STATEMENTS
-        declared = set(re.findall(r"^[A-Za-z_][^(\n]*?\b([A-Za-z_]\w*)\s*\(", text, re.M))
+        code = "".join(line for line in text.splitlines(keepends=True)
+                       if not line.startswith(("#", "__attribute__")))
+        used = set(re.findall(r"\b([A-Za-z_]\w*)\s*\(", code)) - C_STATEMENTS
+        declared = set(re.findall(r"^[A-Za-z_][^(\n]*?\b([A-Za-z_]\w*)\s*\(", code, re.M))
     else:
         return set()
     return used - declared

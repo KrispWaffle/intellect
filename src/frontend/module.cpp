@@ -65,17 +65,22 @@ IncompatibleKeys Module::load_state_dict(const StateDict &dict, bool strict) {
   std::vector<std::pair<std::string, TensorPtr>> entries;
   append_entries("", entries);
   IncompatibleKeys keys;
+  std::vector<TensorPtr> widened;
   std::vector<std::pair<std::span<const float>, std::span<float>>> copies;
   std::unordered_set<std::string> expected;
   for (const auto &[key, parameter] : entries) {
     expected.insert(key);
     const auto found = dict.find(key);
-    if (found == dict.end())
+    if (found == dict.end()) {
       keys.missing_keys.push_back(key);
-    else
-      copies.emplace_back(
-          detail::checked_entry_values("Module::load_state_dict", key, found->second, parameter->shape),
-          parameter->values());
+      continue;
+    }
+    auto entry = found->second;
+    if (entry && entry->storage_type() != StorageType::F32)
+      entry = widened.emplace_back(widen(entry));
+    copies.emplace_back(
+        detail::checked_entry_values("Module::load_state_dict", key, entry, parameter->shape),
+        parameter->values());
   }
   for (const auto &[key, value] : dict)
     if (!expected.contains(key))

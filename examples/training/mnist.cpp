@@ -9,7 +9,6 @@
 #include <vector>
 
 namespace {
-using TensorPtr = std::shared_ptr<Tensor>;
 using mnist::mlp;
 
 int random_batch(Device device) {

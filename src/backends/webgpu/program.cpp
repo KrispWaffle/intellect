@@ -189,7 +189,7 @@ void ProgramExecutor::upload_inputs(std::span<const program_detail::ProgramUploa
   std::vector<bool> seen(values.size(), false);
   for (const auto &[id, data] : inputs) {
     if (id >= values.size() || !values[id].input) reject("upload requires an external input value");
-    if (data.size() * sizeof(float) != self.bytes[id] || (!data.empty() && !data.data()))
+    if (data.size() != self.bytes[id] || (!data.empty() && !data.data()))
       reject("upload size differs from value shape");
     if (seen[id]) reject("upload batch contains a duplicate input");
     seen[id] = true;
@@ -199,7 +199,7 @@ void ProgramExecutor::upload_inputs(std::span<const program_detail::ProgramUploa
   scoped(lock, *self.state, "uploading program inputs", [&] {
     for (const auto &[id, data] : inputs) {
       const Tensor &tensor = *values[id].input;
-      const bool captured = tensor.has_storage() && tensor.values().data() == data.data();
+      const bool captured = tensor.has_storage() && tensor.bytes().data() == data.data();
       if (skip_unchanged && captured && self.uploaded[id] && self.versions[id] == tensor.version) continue;
       self.uploaded[id] = false;
       if (!data.empty())

@@ -1,5 +1,6 @@
 #include "backends/cuda/access.hpp"
 #include "backends/cuda/render.hpp"
+#include "compiler/kernel_internal.hpp"
 #include <algorithm>
 #include <bit>
 #include <cstdint>
@@ -50,11 +51,7 @@ bool validate_metadata(const GeneratedKernel &k) {
         (role == 2) != (i + 1 == k.bindings.size()))
       reject("invalid binding order or argument index");
     order = role;
-    auto count = static_cast<size_t>(checked_numel(b.shape));
-    if (b.dtype != Dtype::FLOAT || count != b.numel ||
-        count > std::numeric_limits<size_t>::max() / sizeof(float) ||
-        b.byte_size != count * sizeof(float))
-      reject("invalid binding dtype, shape or capacity");
+    kernel_detail::check_binding_layout(b, "cuda jit");
     if (role == 0 && !b.input)
       reject("input binding must retain a Tensor");
     if (role != 0 && b.input)

@@ -1342,6 +1342,10 @@ Optimizer::Optimizer(std::vector<TensorPtr> parameters)
   for (const auto &p : params) {
     if (!p || p->op != Op::ARRAY)
       throw std::invalid_argument("Optimizer: parameters must be ARRAY tensors");
+    if (p->storage_type() != StorageType::F32)
+      throw std::invalid_argument(std::string("Optimizer: a parameter is stored as ") +
+                                  storage_name(p->storage_type()) +
+                                  "; optimizers update float32 tensors, so widen() it");
     if (!seen.insert(p.get()).second)
       throw std::invalid_argument("Optimizer: parameter listed twice");
   }
@@ -1456,7 +1460,7 @@ TrainStep Optimizer::compile(const TensorPtr &loss,
   const bool cpu = device.kind() == Device::Kind::CPU;
   const Backend backend = options.backend.value_or(default_backend(device));
   const bool program = cpu ? backend == Backend::C
-                           : device.kind() == Device::Kind::CUDA && backend == Backend::CUDA;
+                           : backend == Backend::CUDA;
   using Impl = TrainStep::Impl;
   std::vector<Impl::Array<const Tensor>> reads;
   std::vector<Impl::Array<Tensor>> targets;

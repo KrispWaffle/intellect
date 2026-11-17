@@ -926,7 +926,8 @@ public:
 };
 
 Views automatic_views(const GraphInfo &graph, genType backend, ScheduleMode mode) {
-  auto views = select_views(graph);
+  const auto candidates = select_views(graph);
+  auto views = candidates;
   std::erase_if(views, [&](const auto &view) {
     const auto &[operand, matmul] = view;
     const auto &node = matmul->src[0].get() == operand ? matmul->src[0] : matmul->src[1];
@@ -934,9 +935,13 @@ Views automatic_views(const GraphInfo &graph, genType backend, ScheduleMode mode
       return false;
     StagePlan stage{};
     stage.value = stage.compute = matmul;
+    std::unordered_set<const IOp *> stored;
+    for (const auto &source : matmul->src)
+      if (!is_leaf(*source) && !candidates.count(source.get()))
+        stored.insert(source.get());
     std::string reason;
     return mode == ScheduleMode::Baseline ||
-           !block_local(default_recipe(stage, backend, {}, reason));
+           !block_local(default_recipe(stage, backend, stored, reason));
   });
   return views;
 }
@@ -1408,6 +1413,36 @@ Partition select_partition(std::span<const IOpPtr> roots, const GraphInfo &graph
   }
 }
 
+StagePlan selected_stage(const IOpPtr &value, const Partition &selected, genType backend,
+                         ScheduleMode mode, const std::unordered_set<const IOp *> &materialized) {
+  if (const auto count = element_count(value->shape); count > std::numeric_limits<int>::max())
+    throw std::overflow_error("plan stores " + op_to_str(value->op) + " id " +
+                              std::to_string(value->id) + " of shape " +
+                              shape_to_str(value->shape) + ", " + std::to_string(count) +
+                              " elements; a buffer holds at most INT_MAX");
+  StagePlan stage{};
+  stage.value = value;
+  if (auto group = selected.row_groups.find(value.get()); group != selected.row_groups.end()) {
+    stage.schedule = cuda_row_group(group->second.columns, stage.reason);
+  } else if (selected.attention_values.count(value.get())) {
+    stage.schedule = {ScheduleKind::WgslAttention};
+    stage.reason = "attention with an online softmax over " +
+                   std::to_string(value->src[0]->shape.back()) + " keys";
+  } else {
+    stage.compute = needs_stage(*value) ? value : nullptr;
+    if (auto fused = selected.epilogues.find(value.get()); fused != selected.epilogues.end())
+      stage.compute = fused->second;
+    stage.schedule = mode == ScheduleMode::Baseline
+                         ? baseline_recipe(stage, backend, stage.reason)
+                         : default_recipe(stage, backend, materialized, stage.reason);
+  }
+  if (stage.compute && stage.compute != stage.value)
+    stage.reason += stage.compute->op == Op::REDUCE
+                        ? "; fused reduction epilogue" : "; fused matmul epilogue";
+  if (selected.prologues.count(stage.compute.get()))
+    stage.reason += "; fused reduction prologue";
+  return stage;
+}
 }
 
 SumOrder sum_order(ScheduleMode mode, genType backend) {
@@ -1679,7 +1714,7 @@ std::vector<IOpPtr> schedule_detail::validate_forest(std::span<const IOpPtr> roo
   return validate_graph(roots).order;
 }
 
-std::vector<IOpPtr> schedule_detail::partition_forest(
+std::vector<StagePlan> schedule_detail::partition_forest(
     std::span<const IOpPtr> roots, const std::vector<IOpPtr> &order,
     genType backend, ScheduleMode mode, const PartitionObserver &observer) {
   check_backend(backend);
@@ -1693,7 +1728,14 @@ std::vector<IOpPtr> schedule_detail::partition_forest(
   PartitionObserver unfused;
   if (observer)
     unfused = [&](const std::vector<IOpPtr> &stages) { observer(computed(stages)); };
-  return computed(select_partition(roots, graph, backend, mode, unfused).stages);
+  const auto selected = select_partition(roots, graph, backend, mode, unfused);
+  std::unordered_set<const IOp *> materialized;
+  for (const auto &value : selected.stages)
+    materialized.insert(value.get());
+  std::vector<StagePlan> stages;
+  for (const auto &value : computed(selected.stages))
+    stages.push_back(selected_stage(value, selected, backend, mode, materialized));
+  return stages;
 }
 
 KernelPlan plan_stages(const IOpPtr &root, genType backend, ScheduleMode mode,
@@ -1711,36 +1753,11 @@ KernelPlan plan_stages(const IOpPtr &root, genType backend, ScheduleMode mode,
   for (const auto &input : graph.inputs)
     plan.buffer_specs.push_back({BufferRole::Input, input->shape, input});
   for (const auto &value : selected.stages) {
-    if (const auto count = element_count(value->shape); count > std::numeric_limits<int>::max())
-      throw std::overflow_error("plan stores " + op_to_str(value->op) + " id " +
-                                std::to_string(value->id) + " of shape " +
-                                shape_to_str(value->shape) + ", " + std::to_string(count) +
-                                " elements; a buffer holds at most INT_MAX");
-    StagePlan stage;
-    stage.value = value;
+    StagePlan stage = selected_stage(value, selected, backend, mode, materialized);
     stage.destination_buffer = plan.buffer_specs.size();
     plan.buffer_specs.push_back({value == root ? BufferRole::Output
                                                : BufferRole::Scratch,
                                  value->shape, value});
-    if (auto group = selected.row_groups.find(value.get()); group != selected.row_groups.end()) {
-      stage.schedule = cuda_row_group(group->second.columns, stage.reason);
-    } else if (selected.attention_values.count(value.get())) {
-      stage.schedule = {ScheduleKind::WgslAttention};
-      stage.reason = "attention with an online softmax over " +
-                     std::to_string(value->src[0]->shape.back()) + " keys";
-    } else {
-      stage.compute = needs_stage(*value) ? value : nullptr;
-      if (auto fused = selected.epilogues.find(value.get()); fused != selected.epilogues.end())
-        stage.compute = fused->second;
-      stage.schedule = mode == ScheduleMode::Baseline
-                           ? baseline_recipe(stage, backend, stage.reason)
-                           : default_recipe(stage, backend, materialized, stage.reason);
-    }
-    if (stage.compute && stage.compute != stage.value)
-      stage.reason += stage.compute->op == Op::REDUCE
-                          ? "; fused reduction epilogue" : "; fused matmul epilogue";
-    if (selected.prologues.count(stage.compute.get()))
-      stage.reason += "; fused reduction prologue";
     plan.stages.push_back(std::move(stage));
   }
   auto bindings = buffer_map(plan);

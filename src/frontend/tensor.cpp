@@ -3,6 +3,7 @@
 #include "compiler/kernel.hpp"
 #include <algorithm>
 #include <atomic>
+#include <bit>
 #include <cfloat>
 #include <climits>
 #include <cmath>
@@ -259,6 +260,53 @@ std::shared_ptr<Tensor> tensor(std::vector<int> shape,
                                std::vector<float> values) {
   return std::make_shared<Tensor>(std::move(shape), std::move(values));
 }
+std::shared_ptr<Tensor> tensor(std::vector<int> shape, StorageType type,
+                               std::vector<std::uint16_t> bits) {
+  return std::make_shared<Tensor>(std::move(shape), type, std::move(bits));
+}
+
+const char *storage_name(StorageType type) {
+  switch (type) {
+  case StorageType::F32:
+    return "f32";
+  case StorageType::F16:
+    return "f16";
+  case StorageType::BF16:
+    return "bf16";
+  }
+  return "an unknown storage type";
+}
+
+std::uint32_t tensor_detail::widen_bits(std::uint16_t bits, StorageType type) {
+  if (type == StorageType::BF16)
+    return std::uint32_t(bits) << 16;
+  if (type != StorageType::F16)
+    throw std::logic_error(std::string("widen_bits of ") + storage_name(type) + " storage");
+  const std::uint32_t sign = std::uint32_t(bits & 0x8000) << 16, exponent = (bits >> 10) & 0x1F,
+                      mantissa = bits & 0x3FF;
+  if (exponent == 0)
+    return sign | std::bit_cast<std::uint32_t>(static_cast<float>(mantissa) * 0x1p-24f);
+  if (exponent == 0x1F)
+    return sign | 0x7F800000 | mantissa << 13;
+  return sign | (exponent + 112) << 23 | mantissa << 13;
+}
+
+std::shared_ptr<Tensor> widen(const std::shared_ptr<Tensor> &array) {
+  if (!array || array->op != Op::ARRAY || !array->has_storage())
+    throw std::invalid_argument("widen() needs an ARRAY Tensor with storage");
+  const StorageType type = array->storage_type();
+  if (type == StorageType::F32)
+    return array;
+  const auto bytes = array->bytes();
+  std::vector<float> values(bytes.size() / sizeof(std::uint16_t));
+  for (size_t i = 0; i < values.size(); i++) {
+    std::uint16_t bits;
+    std::memcpy(&bits, bytes.data() + i * sizeof bits, sizeof bits);
+    const std::uint32_t wide = tensor_detail::widen_bits(bits, type);
+    std::memcpy(&values[i], &wide, sizeof wide);
+  }
+  return tensor(array->shape, std::move(values));
+}
 std::shared_ptr<Tensor> full(std::vector<int> shape, float value) {
   int numel = checked_numel(shape);
   return std::make_shared<Tensor>(std::move(shape),
@@ -319,6 +367,20 @@ Tensor::Tensor(std::vector<int> shape_, std::vector<float> values)
                                 " values, got " + std::to_string(values.size()));
   storage = std::move(values);
 }
+
+Tensor::Tensor(std::vector<int> shape_, StorageType type, std::vector<std::uint16_t> bits)
+    : Tensor(Op::ARRAY, std::move(shape_)) {
+  checked_numel(shape);
+  if (type != StorageType::F16 && type != StorageType::BF16)
+    throw std::invalid_argument(std::string("a tensor of 16-bit patterns needs f16 or bf16 "
+                                            "storage, not ") + storage_name(type));
+  if (bits.size() != static_cast<size_t>(numel()))
+    throw std::invalid_argument("tensor of shape " + shape_to_str(shape) + " needs " +
+                                std::to_string(numel()) + " " + storage_name(type) +
+                                " values, got " + std::to_string(bits.size()));
+  stored = type;
+  narrow = std::move(bits);
+}
 static const std::shared_ptr<Tensor> &operand(const std::shared_ptr<Tensor> &a,
                                               const char *what) {
   if (!a)
@@ -353,16 +415,30 @@ static std::shared_ptr<Tensor> make_binary_op(Op opcode,
 std::int64_t Tensor::numel() const { return element_count(shape); }
 
 bool Tensor::has_storage() const {
-  return op == Op::ARRAY && storage.size() == static_cast<size_t>(numel());
+  const size_t held = stored == StorageType::F32 ? storage.size() : narrow.size();
+  return op == Op::ARRAY && held == static_cast<size_t>(numel());
 }
 
 std::span<const float> Tensor::values() const {
   if (op != Op::ARRAY)
     throw std::logic_error("values() needs an ARRAY Tensor, not " +
                            op_to_str(op));
+  if (stored != StorageType::F32)
+    throw std::logic_error(std::string("values() of a ") + storage_name(stored) +
+                           " ARRAY, which holds 16-bit patterns: read bytes(), or "
+                           "widen() it to float32");
   if (!has_storage())
     throw std::logic_error("values() of an ARRAY placeholder without storage");
   return storage;
+}
+
+std::span<const std::byte> Tensor::bytes() const {
+  if (op != Op::ARRAY)
+    throw std::logic_error("bytes() needs an ARRAY Tensor, not " + op_to_str(op));
+  if (!has_storage())
+    throw std::logic_error("bytes() of an ARRAY placeholder without storage");
+  return stored == StorageType::F32 ? std::as_bytes(std::span(storage))
+                                    : std::as_bytes(std::span(narrow));
 }
 
 std::span<float> Tensor::values() {

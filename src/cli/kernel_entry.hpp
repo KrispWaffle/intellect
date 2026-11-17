@@ -1,10 +1,8 @@
 #ifndef INTELLECT_KERNEL_ENTRY_HPP
 #define INTELLECT_KERNEL_ENTRY_HPP
 
-#include <memory>
+#include "frontend/tensor.hpp"
 
-struct Tensor;
-using TensorPtr = std::shared_ptr<Tensor>;
 TensorPtr intellect_kernel();
 
 #endif

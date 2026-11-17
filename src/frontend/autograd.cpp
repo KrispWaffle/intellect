@@ -8,8 +8,6 @@
 #include <unordered_set>
 
 namespace {
-using TensorPtr = std::shared_ptr<Tensor>;
-
 TensorPtr fit(TensorPtr g, const std::vector<int> &shape) {
   if (g->shape == shape)
     return g;

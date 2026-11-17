@@ -63,7 +63,9 @@ static void input_qualifiers(const std::string &source, const KernelInfo &info) 
     std::string expected;
     for (size_t i = 0; i < info.num_globals; ++i) {
       if (i) expected += ", ";
-      expected += info.roles[i] == BufferRole::Input ? "const float *__restrict__ " : "float *";
+      expected += info.roles[i] != BufferRole::Input        ? "float *"
+                  : info.storage[i] == StorageType::F32 ? "const float *__restrict__ "
+                                                        : "const unsigned short *__restrict__ ";
       expected += param_name(info, i);
     }
     check(signature == expected, "only input bindings are const restrict in every entry");
@@ -74,7 +76,10 @@ static void input_qualifiers(const GeneratedKernel &g) {
   if (g.launches.empty()) return;
   KernelInfo info;
   info.num_globals = g.bindings.size();
-  for (const auto &b : g.bindings) info.roles.push_back(b.role);
+  for (const auto &b : g.bindings) {
+    info.roles.push_back(b.role);
+    info.storage.push_back(b.storage);
+  }
   input_qualifiers(g.source, info);
 }
 static void scratch_reuse_qualifiers() {
@@ -298,6 +303,54 @@ static void row_elementwise_ops() {
     check(present == grouped, "the row group renders every op row_group accepts");
   }
 }
+static size_t count(const std::string &text, const std::string &part) {
+  size_t n = 0;
+  for (auto at = text.find(part); at != std::string::npos; at = text.find(part, at + 1)) ++n;
+  return n;
+}
+static void narrow_sources() {
+  for (StorageType type : {StorageType::F16, StorageType::BF16}) {
+    const std::string widen = type == StorageType::F16 ? "intellect_f16" : "intellect_bf16",
+                      other = type == StorageType::F16 ? "intellect_bf16" : "intellect_f16";
+    auto narrow = [&](std::vector<int> shape) {
+      return tensor(shape, type, std::vector<std::uint16_t>(checked_numel(shape), 0x3c00));
+    };
+    auto w = narrow({64, 256}), table = narrow({100, 16});
+    auto x = tensor({256}, std::vector<float>(256, 1)), rows = tensor({8, 256}, std::vector<float>(2048, 1));
+    auto ids = tensor({3}, {3, 0, 99}), values = tensor({3, 16}, std::vector<float>(48, 2));
+    const std::vector<std::pair<std::string, std::shared_ptr<Tensor>>> graphs = {
+        {"elementwise", w * x},
+        {"row sum", sum(w * x, {1})},
+        {"transposed matmul", matmul(rows, transpose(w))},
+        {"row softmax", nn::softmax(w * x)},
+        {"gather", gather(table, ids)},
+        {"scatter", scatter(table, ids, values)},
+        {"two narrow inputs", w * narrow({64, 256})}};
+    for (const auto &[name, graph] : graphs)
+      for (auto mode : {ScheduleMode::Baseline, ScheduleMode::Default}) {
+        GenerateOptions options{genType::CUDA};
+        options.schedule = mode;
+        const auto g = generate(graph, options);
+        const std::string what = name + " " + storage_name(type) + (mode == ScheduleMode::Baseline ? " Baseline" : " Default");
+        input_qualifiers(g);
+        size_t narrow_inputs = 0;
+        for (const auto &b : g.bindings) {
+          if (b.storage == StorageType::F32) continue;
+          ++narrow_inputs;
+          const std::string read = "buf" + std::to_string(b.argument_index) + "[";
+          check(count(g.source, read) > 0 && count(g.source, read) == count(g.source, widen + "(" + read),
+                what + ": every read of " + read + "] widens it");
+        }
+        check(narrow_inputs == (name == "two narrow inputs" ? 2u : 1u), what + ": narrow bindings");
+        check(count(g.source, "float " + widen + "(") == 1 && g.source.find(other) == std::string::npos,
+              what + ": defines the one widening it calls");
+        check(cuda_detail::prepare_cuda_access(g, {.reuse_scratch = true, .tuning = true})->verified_access(),
+              what + ": the runtime verifies its access plan");
+      }
+  }
+  auto f32 = generate(tensor({2}, {1, 2}) * tensor({2}, {3, 4}), {genType::CUDA}).source;
+  check(f32.find("intellect_") == std::string::npos, "a float32 kernel defines no widening");
+}
 int main() {
   try {
     ConstantDivisionSourceTests::run();
@@ -365,6 +418,7 @@ int main() {
     reduction_sources();
     row_sources();
     row_elementwise_ops();
+    narrow_sources();
     std::cout << "CUDA source: " << checks << " checks passed\n"; return 0;
   } catch(const std::exception &e) { std::cerr << e.what() << '\n'; return 1; }
 }
