@@ -85,6 +85,15 @@ intellect_add_test(example.transformer TIMEOUT 120 LABELS examples jit WORKING_D
     COMMAND ${run_example} "${examples}/training/transformer.cpp" --steps 20 --layers 1
     EXPECT_OUTPUT "Mean training loss" PROPERTIES ${cpu_only})
 
+if(NOT WIN32)
+    intellect_test_work_dir(bench_suite_dir examples/bench-suite-test)
+    intellect_add_test(example.bench_suite TIMEOUT 900 LABELS examples jit cli
+        COMMAND Python3::Interpreter "${CMAKE_CURRENT_SOURCE_DIR}/test_bench_suite.py"
+            --cli "$<TARGET_FILE:intellect>" --config "$<TARGET_FILE_DIR:intellect>/intellect.toml"
+            --suite "${PROJECT_SOURCE_DIR}/benchmarks/suite" --scratch "${bench_suite_dir}" --device cpu
+        PROPERTIES ${cpu_only})
+endif()
+
 intellect_test_work_dir(matmul_dir examples/matmul-bench-test)
 intellect_add_test(example.matmul_bench TIMEOUT 90 LABELS examples jit WORKING_DIRECTORY "${example_dir}"
     COMMAND example_matmul_bench --size 16 --reports 1 --threads 2 --kernel-threads 2
@@ -181,4 +190,14 @@ if(INTELLECT_ENABLE_CUDA)
             -- "${Python3_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/test_cuda_bench.py"
             --exe "$<TARGET_FILE:example_cuda_bench>" --work-dir "${cuda_bench_dir}" ${bench_required}
         PROPERTIES SKIP_RETURN_CODE 77)
+    if(NOT WIN32)
+        intellect_test_work_dir(bench_suite_cuda_dir examples/bench-suite-cuda-test)
+        intellect_add_test(example.bench_suite.cuda GPU TIMEOUT 900 LABELS examples cuda cli
+            COMMAND Python3::Interpreter "${PROJECT_SOURCE_DIR}/tools/run_cuda_test.py"
+                --bin-dir "${INTELLECT_CUDA_RUNTIME_DIR}" --cache "${cache}" --hardware ${bench_required}
+                -- "${Python3_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/test_bench_suite.py"
+                --cli "$<TARGET_FILE:intellect>" --config "$<TARGET_FILE_DIR:intellect>/intellect.toml"
+                --suite "${PROJECT_SOURCE_DIR}/benchmarks/suite" --scratch "${bench_suite_cuda_dir}" --device cuda
+            PROPERTIES FIXTURES_REQUIRED cuda_driver SKIP_RETURN_CODE 77)
+    endif()
 endif()

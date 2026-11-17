@@ -62,6 +62,13 @@ intellect_add_test(execution.source_runner TIMEOUT 600 LABELS execution cli
         --cli "$<TARGET_FILE:intellect>" --config "$<TARGET_FILE_DIR:intellect>/intellect.toml"
         --cc "${INTELLECT_TEST_CC}" --scratch "${source_runner_work}"
         --shim "$<TARGET_FILE:intellect_compiler_shim>")
+if(NOT WIN32)
+    intellect_test_work_dir(bench_suite_work bench-suite)
+    intellect_add_test(execution.bench_suite TIMEOUT 600 LABELS execution cli
+        COMMAND Python3::Interpreter "${CMAKE_CURRENT_SOURCE_DIR}/test_bench_suite.py"
+            --cli "$<TARGET_FILE:intellect>" --config "$<TARGET_FILE_DIR:intellect>/intellect.toml"
+            --suite "${CMAKE_CURRENT_SOURCE_DIR}/bench_suite" --scratch "${bench_suite_work}")
+endif()
 intellect_test_work_dir(install_work install)
 intellect_add_test(execution.install TIMEOUT 600 LABELS execution cli
     COMMAND Python3::Interpreter "${CMAKE_CURRENT_SOURCE_DIR}/test_install.py"

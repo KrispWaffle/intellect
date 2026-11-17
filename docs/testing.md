@@ -60,8 +60,26 @@ cache hits and misses, header edits during compilation, Ctrl+C and killed
 builds, pruning and the cache size limit, Unicode file names and arguments, and
 long paths. `execution.install` installs the CLI, moves the installed tree, and
 runs a program from it. `execution.commands` checks command routing, help, and
-`cache clean`. Capture regressions also cover
-custom numeric locales, signed-zero repeat checking, and rejected CUDA outputs.
+`cache clean`. `execution.bench_suite`, registered off Windows like the
+suite itself, runs `bench --suite` on fixture programs
+in `tests/execution/bench_suite/` with a copy of the manifest that says Debug,
+so it rehearses in any configuration, with CUDA hidden. Each fixture breaks one
+rule of `benchmarks/suite/bench.hpp`: it never times, never checks, times a
+call that writes nothing, times a training step that changes no parameter, or
+prints no result line. The test requires each
+failure's own message, and that only the correct program is recorded. It then
+checks the change printed against the series' latest earlier run (and not
+another machine's), the results missing since that run, that the page holds
+every run file and loads nothing, that another machine's run file is left
+untouched, that a damaged run file stops the command, that an unavailable
+`--device cuda` exits 77, or 1 when a program before it failed, and the usage
+errors. Last, it commits a one-program scratch checkout with an untracked file
+outside its suite and `src/`, runs it with a Release copy of the manifest while
+holding `/tmp/intellect-quiet.lock`, and requires exit 75 with nothing compiled
+into the cache or recorded. It then adds an untracked program to the scratch
+suite and requires exit 1 naming that file as an uncommitted change. Capture
+regressions also cover custom numeric locales, signed-zero repeat checking, and
+rejected CUDA outputs.
 
 Test programs build into `build/<preset>/tests/<area>/`, with an extra
 `Debug/` or `Release/` directory for multi-configuration generators. Generated
@@ -576,6 +594,11 @@ that the helpers reject bad registrations and set the documented properties.
   benchmark refuses a nonempty one. `example.cuda_bench_cli` and
   `example.cuda_residency_bench_cli` check those workers' options and self
   tests without a GPU.
+- `example.bench_suite` runs the real `benchmarks/suite` through
+  `bench --suite --device cpu` as a rehearsal, and requires the recorded results
+  to equal the five workloads its script lists. `example.bench_suite.cuda`
+  does the same on a GPU with `--device cuda`. Neither is registered on
+  Windows, where `bench --suite` does not run.
 - `tools.runner`, `tools.cuda_runner`: test artifact ownership, compiler
   routing, CUDA prerequisite routing, and failure/skip handling.
   `tools.record_performance` checks that `scripts/record_performance.py`
