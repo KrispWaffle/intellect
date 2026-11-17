@@ -3,7 +3,8 @@
 
 // Names, layouts and values are NVIDIA's, transcribed from
 // open-gpu-kernel-modules 595.99.02 (nvos.h, nv-ioctl.h, uvm_ioctl.h, the
-// class and control headers) and from clc6c0qmd.h and clcec0qmd.h.
+// class and control headers) and from clc6c0qmd.h and clcec0qmd.h, and
+// checked at 575.57.08. A comment marks each structure that differs there.
 //
 // Copyright (c) NVIDIA CORPORATION. All rights reserved.
 //
@@ -315,6 +316,21 @@ static_assert(sizeof(UVM_REGISTER_GPU_PARAMS) == 40 && sizeof(UVM_REGISTER_GPU_V
 static_assert(sizeof(UVM_REGISTER_CHANNEL_PARAMS) == 56 && sizeof(UVM_CREATE_EXTERNAL_RANGE_PARAMS) == 24);
 static_assert(sizeof(UVM_MAP_EXTERNAL_ALLOCATION_PARAMS) == 9264 && sizeof(UVM_FREE_PARAMS) == 16 && sizeof(UVM_FREE_PARAMS_575) == 24);
 static_assert(sizeof(UVM_INITIALIZE_PARAMS) == 16 && sizeof(UVM_MM_INITIALIZE_PARAMS) == 8 && sizeof(UvmGpuMappingAttributes) == 36);
+
+inline constexpr std::uint32_t GT200_DEBUGGER = 0x83de, NV83DE_CTRL_CMD_DEBUG_READ_MMU_FAULT_INFO = 0x83de0328;
+struct NV83DE_ALLOC_PARAMETERS {
+  NvHandle hDebuggerClient_Obsolete, hAppClient, hClass3dObject;
+};
+struct NV83DE_CTRL_DEBUG_READ_MMU_FAULT_INFO_ENTRY {
+  std::uint64_t faultAddress;
+  std::uint32_t faultType, accessType;
+};
+struct NV83DE_CTRL_DEBUG_READ_MMU_FAULT_INFO_PARAMS {
+  NV83DE_CTRL_DEBUG_READ_MMU_FAULT_INFO_ENTRY mmuFaultInfoList[4];
+  std::uint32_t count;
+};
+static_assert(sizeof(NV83DE_ALLOC_PARAMETERS) == 12 && sizeof(NV83DE_CTRL_DEBUG_READ_MMU_FAULT_INFO_ENTRY) == 16);
+static_assert(sizeof(NV83DE_CTRL_DEBUG_READ_MMU_FAULT_INFO_PARAMS) == 72);
 
 struct NvNotification {
   std::uint64_t timeStamp;

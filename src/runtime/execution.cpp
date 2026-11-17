@@ -102,6 +102,9 @@ static void check_options(Device device, const CompileOptions &options) {
     if (cuda.compile_cache_directory != defaults.compile_cache_directory)
       reject("options.cuda.compile_cache_directory requires a CUDA device");
   }
+  if (device.kind() != Device::Kind::Nerve &&
+      !options.nerve.compile_cache_directory.empty())
+    reject("options.nerve.compile_cache_directory requires a Nerve device");
   if (options.nerve.context) {
     if (device.kind() != Device::Kind::Nerve)
       reject("options.nerve.context requires an Nerve device");
@@ -173,7 +176,8 @@ struct Kernel::Impl {
           device, WebGpuKernel::compile(std::move(kernel), WebGpuOptions{device.ordinal()}));
     } else if (device.kind() == Device::Kind::Nerve) {
       impl = std::make_unique<Impl>(
-          device, NerveKernel::compile(std::move(kernel), NerveOptions{device.ordinal(), options.nerve.context}));
+          device, NerveKernel::compile(std::move(kernel), NerveOptions{device.ordinal(), options.nerve.context,
+                                                               options.nerve.compile_cache_directory}));
     } else {
       CudaJitOptions cuda;
       cuda.device = device.ordinal();
