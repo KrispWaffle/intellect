@@ -13,6 +13,7 @@
 #include "runtime/jit.hpp"
 #include "backends/cuda/device.hpp"
 #include "backends/cuda/jit.hpp"
+#include "backends/nerve/jit.hpp"
 #include "runtime/execution.hpp"
 #include "runtime/schedule_search.hpp"
 #include "backends/webgpu/export.hpp"

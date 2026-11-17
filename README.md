@@ -427,6 +427,7 @@ Tests need Python 3.9+ and GCC or clang. Clang 15+ enables LLVM execution tests.
 - [Visualizing compilation](docs/viz.md): the `VIZ=1` viewer and profiler.
 - [CUDA execution](docs/cuda.md): optional runtime, stage launches and buffer reuse.
 - [WebGPU execution](docs/webgpu.md): Dawn setup, WGSL generation, browser export and numerical differences.
+- [Nerve execution](docs/nerve.md): NVIDIA GPUs through the kernel module, without calling the CUDA driver library.
 - [Benchmarks](docs/benchmarks.md): optional CPU/CUDA PyTorch comparisons, JIT and ahead-of-time measurements, and finite CPU and CUDA latency benchmarks.
 - [Performance schedules](docs/performance.md): stage plans, tiled CUDA matmul,
   epilogue fusion and explicit CPU/reduction schedules.

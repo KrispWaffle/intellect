@@ -1,0 +1,145 @@
+#ifndef NERVE_DEVICE_INTERNAL_HPP
+#define NERVE_DEVICE_INTERNAL_HPP
+
+#include "backends/nerve/device.hpp"
+#include <cstdint>
+#include <map>
+#include <mutex>
+#include <optional>
+#include <span>
+#include <stdexcept>
+#include <string>
+#include <vector>
+
+namespace nvidia_abi::qmd { struct Format; }
+
+namespace nerve_detail {
+struct DriverParameters {
+  std::uint32_t words;
+  std::uint32_t block_dim_word, grid_dim_word;
+  std::uint32_t windows_word;
+  std::uint32_t stack_top_word;
+};
+struct Generation {
+  const char *name;
+  std::uint32_t compute, channel, copy, doorbell;
+  std::uint32_t sm_version;
+  const char *target;
+  const nvidia_abi::qmd::Format *descriptor;
+  DriverParameters parameters;
+  bool verified;
+};
+
+class Ranges {
+public:
+  Ranges() = default;
+  Ranges(std::uint64_t base, std::uint64_t bytes) { free[base] = bytes; }
+  std::optional<std::uint64_t> take(std::uint64_t bytes, std::uint64_t alignment);
+  void give(std::uint64_t at, std::uint64_t bytes);
+  bool whole(std::uint64_t base, std::uint64_t bytes) const;
+
+private:
+  std::map<std::uint64_t, std::uint64_t> free;
+};
+
+struct Memory {
+  std::uint32_t handle = 0;
+  std::uint64_t address = 0, bytes = 0;
+  std::uint8_t *host = nullptr;
+  int map_fd = -1;
+  bool pinned = false;
+};
+struct Control {
+  std::uint8_t *host = nullptr;
+  std::uint64_t address = 0, bytes = 0;
+  size_t slab = 0;
+};
+
+struct Device {
+  explicit Device(int ordinal, bool identify_only = false);
+  ~Device() noexcept;
+  Device(const Device &) = delete;
+  Device &operator=(const Device &) = delete;
+
+  const int ordinal;
+  std::string name, driver;
+  const Generation *generation = nullptr;
+  std::mutex mutex;
+  std::uint32_t sass_version = 0;
+  std::uint32_t stack_bytes = 0;
+
+  void throw_if_poisoned() const;
+  Memory allocate(std::uint64_t bytes);
+  void release(Memory &) noexcept;
+  Control take_control(std::uint64_t bytes, std::uint64_t alignment);
+  void give_control(Control &) noexcept;
+  void upload(std::uint64_t address, const void *data, std::uint64_t bytes);
+  void download(void *data, std::uint64_t address, std::uint64_t bytes);
+  void need_stack(std::uint32_t bytes_per_thread);
+  void run_until_signaled(std::uint64_t address, std::uint32_t words, const std::string &what);
+  std::uint64_t compute_signal() const { return signal.address; }
+  static constexpr std::uint64_t shared_window = 0x729400000000ull, stack_window = 0x729300000000ull;
+
+private:
+  struct Channel {
+    std::uint32_t handle = 0, token = 0, put = 0;
+    Memory notifier;
+    Control ring, userd, commands;
+    bool bound = false;
+  };
+  struct Slab {
+    Memory memory;
+    Ranges free;
+  };
+  int ctl = -1, uvm = -1, uvm_mm = -1, dev = -1, registers_fd = -1;
+  unsigned minor = 0;
+  int branch = 0;
+  std::uint32_t root = 0, device = 0, subdevice = 0, vaspace = 0, group = 0, share = 0;
+  std::uint32_t next_pinned_handle = 0x1000;
+  std::uint8_t uuid[16] = {};
+  volatile std::uint32_t *registers = nullptr;
+  std::uint32_t gpcs = 0, tpcs_per_gpc = 0, sms_per_tpc = 0, warps_per_sm = 0;
+  Ranges addresses;
+  std::vector<Slab> slabs;
+  Channel compute, copy;
+  Memory signal, staging, stack;
+  bool poisoned = false;
+  std::string poison;
+
+  void identify();
+  void bring_up();
+  void close() noexcept;
+  int device_fd();
+  std::uint32_t rm_alloc(std::uint32_t parent, std::uint32_t object_class, void *params, const char *what);
+  void rm_free(std::uint32_t handle) noexcept;
+  template <class T> void rm_control(std::uint32_t object, std::uint32_t command, T &params, const char *what);
+  Memory allocate_video(std::uint64_t bytes, bool contiguous);
+  Memory allocate_notifier();
+  Memory allocate_pinned(std::uint64_t bytes);
+  void map_host(Memory &, std::uint32_t flags, bool system);
+  void map_gpu(Memory &);
+  void add_slab(std::uint64_t bytes);
+  void unmap_gpu(std::uint64_t address, std::uint64_t bytes) noexcept;
+  void open_channel(Channel &, std::uint32_t engine_class);
+  void submit(Channel &, std::uint64_t address, std::uint32_t words);
+  void wait(unsigned slot, const std::string &what);
+  void copy_bytes(std::uint64_t to, std::uint64_t from, std::uint32_t bytes);
+};
+
+struct Unavailable : std::runtime_error {
+  using std::runtime_error::runtime_error;
+};
+
+const Generation &generation_of(const std::string &gpu, std::span<const std::uint32_t> classes, std::uint32_t sm_version);
+}
+
+struct NerveDeviceBuffer::Impl {
+  std::shared_ptr<nerve_detail::Device> state;
+  std::vector<int> shape;
+  size_t count = 0, bytes = 0;
+  bool ready = false;
+  nerve_detail::Memory memory;
+  ~Impl() noexcept;
+};
+
+#endif

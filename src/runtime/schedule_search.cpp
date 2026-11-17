@@ -356,6 +356,10 @@ void bind_plan_inputs(GeneratedKernel &kernel) {
       kernel.bindings[i].input = kernel.plan.buffer_specs[i].source->tensor;
 }
 
+bool unsearched(const CompileOptions &options) {
+  return options.device && options.device->kind() == Device::Kind::Nerve;
+}
+
 CompileOptions trial_options(CompileOptions &options, Backend backend) {
   if (backend == Backend::CUDA && !options.cuda.context)
     options.cuda.context = CudaContext::create(options.device.value_or(Device::cuda(0)).ordinal());
@@ -737,6 +741,8 @@ static ScheduleSearch search_kernel(GeneratedKernel requested, const CompileOpti
     result.kernel = std::move(requested);
     return result;
   }
+  if (device.kind() == Device::Kind::Nerve)
+    reject("the search does not measure on Nerve; search on Device::cuda and compile the result on Nerve");
   if (device.kind() == Device::Kind::CUDA && !options.cuda.context)
     options.cuda.context = CudaContext::create(device.ordinal());
 
@@ -916,7 +922,7 @@ GeneratedKernel search_stages(GeneratedKernel kernel, program_detail::ProgramPla
 
 GeneratedKernel search_compiled(GeneratedKernel kernel, CompileOptions &options,
                                 const ScheduleSearchOptions &search) {
-  if (kernel.backend == Backend::WGSL)
+  if (kernel.backend == Backend::WGSL || unsearched(options))
     return kernel;
   const CompileOptions trial = trial_options(options, kernel.backend);
   if (kernel.plan.stages.size() > 1) {
@@ -942,7 +948,7 @@ void search_program(program_detail::ProgramPlan &plan, CompileOptions &options,
                     const ScheduleSearchOptions &search) {
   using program_detail::ProgramStage;
   using program_detail::ValueId;
-  if (plan.stages.empty() || plan.stages[0].kernel.backend == Backend::WGSL)
+  if (plan.stages.empty() || plan.stages[0].kernel.backend == Backend::WGSL || unsearched(options))
     return;
   const CompileOptions trial = trial_options(options, plan.stages[0].kernel.backend);
   std::vector<size_t> producer(plan.values.size(), plan.stages.size());

@@ -50,6 +50,8 @@ static std::string device_name(Device device) {
     return "CUDA device " + std::to_string(device.ordinal());
   case Device::Kind::WebGPU:
     return "WebGPU adapter " + std::to_string(device.ordinal());
+  case Device::Kind::Nerve:
+    return "Nerve device " + std::to_string(device.ordinal());
   }
   return "unknown device";
 }
@@ -57,6 +59,7 @@ static std::string device_name(Device device) {
 Backend default_backend(Device device) {
   switch (device.kind()) {
   case Device::Kind::CUDA:
+  case Device::Kind::Nerve:
     return Backend::CUDA;
   case Device::Kind::WebGPU:
     return Backend::WGSL;
@@ -99,6 +102,14 @@ static void check_options(Device device, const CompileOptions &options) {
     if (cuda.compile_cache_directory != defaults.compile_cache_directory)
       reject("options.cuda.compile_cache_directory requires a CUDA device");
   }
+  if (options.nerve.context) {
+    if (device.kind() != Device::Kind::Nerve)
+      reject("options.nerve.context requires an Nerve device");
+    int context_device = options.nerve.context->device();
+    if (context_device != device.ordinal())
+      reject("options.nerve.context belongs to Nerve device " +
+             std::to_string(context_device) + ", not " + device_name(device));
+  }
   if (device.kind() == Device::Kind::CPU)
     return;
   const JitOptions defaults;
@@ -128,6 +139,13 @@ Device Device::cuda(int ordinal) {
   return Device(Kind::CUDA, ordinal);
 }
 
+Device Device::nerve(int ordinal) {
+  if (ordinal < 0)
+    reject("Nerve device ordinal must be nonnegative, got " +
+           std::to_string(ordinal));
+  return Device(Kind::Nerve, ordinal);
+}
+
 Device Device::webgpu(int ordinal) {
   if (ordinal < 0)
     reject("WebGPU adapter ordinal must be nonnegative, got " +
@@ -137,7 +155,7 @@ Device Device::webgpu(int ordinal) {
 
 struct Kernel::Impl {
   Device device;
-  std::variant<JitKernel, CudaJitKernel, WebGpuKernel> executor;
+  std::variant<JitKernel, CudaJitKernel, WebGpuKernel, NerveKernel> executor;
   std::uint64_t viz_id = 0;
   std::string lane;
 
@@ -153,6 +171,9 @@ struct Kernel::Impl {
     } else if (device.kind() == Device::Kind::WebGPU) {
       impl = std::make_unique<Impl>(
           device, WebGpuKernel::compile(std::move(kernel), WebGpuOptions{device.ordinal()}));
+    } else if (device.kind() == Device::Kind::Nerve) {
+      impl = std::make_unique<Impl>(
+          device, NerveKernel::compile(std::move(kernel), NerveOptions{device.ordinal(), options.nerve.context}));
     } else {
       CudaJitOptions cuda;
       cuda.device = device.ordinal();
@@ -321,6 +342,14 @@ const WebGpuKernel &Kernel::webgpu() const {
   const auto *executor = std::get_if<WebGpuKernel>(&checked().executor);
   if (!executor)
     throw std::logic_error("execution: webgpu() requires a WebGPU kernel, this one runs on " +
+                           device_name(checked().device));
+  return *executor;
+}
+
+const NerveKernel &Kernel::nerve() const {
+  const auto *executor = std::get_if<NerveKernel>(&checked().executor);
+  if (!executor)
+    throw std::logic_error("execution: nerve() requires an Nerve kernel, this one runs on " +
                            device_name(checked().device));
   return *executor;
 }

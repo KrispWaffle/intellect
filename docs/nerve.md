@@ -1,0 +1,266 @@
+# Nerve: NVIDIA without calling the CUDA driver library
+
+`Device::nerve()` runs the CUDA source intellect generates on an NVIDIA GPU, as
+`Device::cuda()` does, but drives the GPU itself. NVRTC still compiles the
+kernels. Everything after that is intellect's own code talking to NVIDIA's
+Linux kernel module: allocating GPU memory, loading the compiled code, writing
+launch descriptors and telling the GPU to start. Nerve never calls the CUDA
+driver library (`libcuda`).
+
+Use it for kernels of many small stages run again and again on buffers that
+stay on the device. A run is one write to the GPU's doorbell register however
+many stages the kernel has, with no system call, and each stage starts the
+next one on the GPU.
+
+!!! warning "Verified on two configurations"
+
+    The kernel module's interface changes between driver branches, and the
+    launch descriptor and the parameters compiled code reads change between GPU
+    generations. Nerve runs only where it was verified: driver branches 575 and
+    595, on Ampere (RTX 30 series) and Blackwell (RTX 50 series) GPUs. It was
+    run on an RTX 3060 Ti with driver 575 and an RTX 5070 with driver 595; it
+    checks the branch and the generation separately. Anywhere else
+    `nerve_availability()` says why not, and nothing falls back to another
+    device. It reports a missing prerequisite; a kernel module that fails in any
+    other way throws.
+
+## Requirements
+
+- Linux on x86-64 with NVIDIA's kernel module loaded (open or proprietary
+  flavor), driver branch 575 or 595. The process needs to open
+  `/dev/nvidiactl`, `/dev/nvidia-uvm` and `/dev/nvidiaN`, as any CUDA program
+  does.
+- An RTX 30 series (Ampere) or RTX 50 series (Blackwell) GPU. Nerve tells the
+  generation from the classes the GPU lists. RTX 40 series (Ada) GPUs would
+  take Ampere's code path, but Nerve has not been run on one and reports them
+  as unverified.
+- A build with CUDA support: Nerve is built whenever
+  [`INTELLECT_ENABLE_CUDA`](building.md#optional-cuda) resolves to on for
+  Linux x86-64, and compiles with the same toolkit's NVRTC. CMake prints
+  `Nerve support: ON`. The CUDA backend is in the same library, so a program
+  still loads `libcuda` when it starts, even one that only uses Nerve.
+
+```cpp
+#include "intellect.hpp"
+#include <iostream>
+
+int main() {
+    const NerveAvailability nerve = nerve_availability();
+    std::cout << (nerve.available ? "Nerve runs on " : "Nerve is unavailable: ") << nerve.reason << '\n';
+}
+```
+
+Device ordinals follow the kernel module's card order, the order of the
+`/dev/nvidiaN` nodes. That can differ from CUDA's ordinals on a machine with
+several GPUs.
+
+## Run a kernel
+
+```cpp
+#include "intellect.hpp"
+#include <iostream>
+
+int main() {
+    auto x = tensor({3}, {1, 2, 3});
+    auto kernel = Kernel::compile(x * tensor(2.0f) + tensor(1.0f), Device::nerve());
+    for (float value : kernel.run()) std::cout << value << ' ';
+    std::cout << '\n';
+}
+```
+
+`Kernel` works as on every device: `bind_input`, `reset_inputs`, `run` and
+`run_into`. Each `run` uploads the inputs that changed since the last one,
+runs every stage, and downloads the output. `kernel.nerve()` returns the
+`NerveKernel` underneath, and `NerveKernel::compile` takes a `GeneratedKernel`
+whose backend is CUDA.
+
+A tensor input counts as changed when its `version` moved, which every
+`values()` call that hands out writable storage does. As on WebGPU, a write
+through a span kept from an earlier `values()` call goes unseen. A borrowed
+span bound with `bind_input` is uploaded on every run.
+
+The source is the CUDA backend's, compiled with the same NVRTC options, so Nerve
+and CUDA run the same arithmetic. `nerve.hardware` checks that they return the
+same bits on its large graphs.
+
+## Keep buffers on the device
+
+An `NerveContext` is one client of the kernel module: a GPU address space, two
+channels and the memory allocated through it. Kernels that exchange buffers
+must share one, passed as `CompileOptions::nerve.context`. Without one, each
+compile creates its own.
+
+```cpp
+#include "intellect.hpp"
+#include <iostream>
+#include <stdexcept>
+
+static size_t argument(const Kernel &kernel, const std::shared_ptr<Tensor> &input) {
+    for (const auto &b : kernel.generated().bindings)
+        if (b.input == input) return b.argument_index;
+    throw std::runtime_error("the kernel does not read that tensor");
+}
+
+int main() {
+    auto context = NerveContext::create();
+    CompileOptions options{Device::nerve()};
+    options.nerve.context = context;
+
+    auto x = tensor({2}, {0, 0}), y = tensor({2}, {0, 0});
+    auto first = Kernel::compile(x * tensor(2.0f) + tensor(1.0f), options);
+    auto second = Kernel::compile(y * y, options);
+
+    auto input = context.allocate({2}), middle = context.allocate({2}), output = context.allocate({2});
+    input.upload(std::vector<float>{1, 2});
+    NerveDeviceInput first_inputs[] = {{argument(first, x), &input}};
+    NerveDeviceInput second_inputs[] = {{argument(second, y), &middle}};
+    for (int i = 0; i < 2; ++i) {
+        first.nerve().run_device(first_inputs, middle);
+        second.nerve().run_device(second_inputs, output);
+    }
+    std::vector<float> values(2);
+    output.download(values);
+    std::cout << values[0] << ' ' << values[1] << '\n'; // 9 25
+}
+```
+
+`NerveDeviceBuffer` and `run_device` follow the
+[CUDA backend's contract](cuda.md#device-buffers):
+
+- A nonempty buffer starts uninitialized; `upload` or a completed `run_device`
+  initializes it. Downloading an uninitialized buffer throws `std::logic_error`.
+- Pass exactly one `NerveDeviceInput` per Input binding, identified by
+  `BufferBinding::argument_index`. Every buffer must come from the kernel's
+  context and match its binding's shape. Inputs must be initialized, and the
+  output must not be an input.
+- `run_device` never reads host tensors or `bind_input` replacements, and it
+  returns when the last stage has finished. Operations on one context
+  serialize.
+
+## What a run does
+
+Compiling does the work once, so a run has little left to do.
+
+```mermaid
+flowchart LR
+    subgraph compile["compile, once"]
+        direction TB
+        c1["NVRTC: CUDA source to device code"] --> c2["Load the code into GPU memory"]
+        c2 --> c3["One launch descriptor per stage,<br>each naming the next"]
+    end
+    subgraph run["every run"]
+        direction TB
+        r1["Write changed buffer addresses"] --> r2["Queue one entry, write the doorbell"]
+        r2 --> r3["GPU runs stage after stage"]
+        r3 --> r4["Last stage sets a word in host memory"]
+    end
+    compile --> run
+```
+
+- **Code.** NVRTC emits device code directly for the GPU's generation
+  (`--gpu-architecture=sm_86` on Ampere, `sm_120` on Blackwell).
+  The backend lays out its sections in GPU memory and fills in the addresses
+  the code holds of its own tables and global variables.
+- **Launch descriptors.** Each stage gets a descriptor: the code's address,
+  grid and block sizes, register and shared-memory needs, and the address of
+  its constant buffer, which holds the driver's parameters (block and grid
+  sizes, where shared and stack memory are) and then the buffer pointers the
+  stage takes as arguments. Each descriptor names the next as its dependent,
+  so finishing one stage starts the following one without the host.
+- **Submission.** The host puts one entry in the channel's ring, advances the
+  put index, reads it back and writes the doorbell. These are memory accesses,
+  with no system call. The read returns once the GPU has taken the writes
+  before it; a doorbell that arrives ahead of them is lost, which happens when
+  another process is using the GPU.
+- **Completion.** The last descriptor releases a semaphore: the GPU writes a
+  word in host memory, which the host waits for by polling. A wait that
+  outlasts about a millisecond starts yielding the CPU between polls.
+- **Transfers.** `upload` and `download` go through 8 MiB of pinned host
+  memory and the GPU's copy engine, one piece at a time.
+
+`run_device` with the buffers of the previous call rewrites nothing. With
+other buffers it rewrites their addresses in every stage's constant buffer
+and asks the GPU to drop what it cached of them.
+
+## Memory a context takes
+
+| What | Size | Where |
+|---|---|---|
+| Kernel stacks | 162 MiB on an RTX 5070 for kernels with small frames; grows with the largest frame | GPU, allocated by the first compile |
+| Transfer staging | 8 MiB | Host, pinned |
+| Control memory (rings, code, launch descriptors) | 2 MiB slabs, as needed | GPU, mapped into the process |
+| Each device buffer and scratch buffer | Its size, rounded up to 4 KiB, or to 2 MiB from 8 MiB | GPU |
+
+The stack memory is sized for every thread the GPU can run at once, as
+`libcuda` sizes it. `run` allocates the kernel's own input and output buffers
+on first use, so a kernel only ever run through `run_device` holds just its
+scratch buffers.
+
+## Errors
+
+| Failure | Effect |
+|---|---|
+| Validation, before submission | Throws `std::invalid_argument`. Buffers are unchanged. |
+| NVRTC rejects the source, or the device code needs something the backend does not load | Throws `std::runtime_error`. The context stays usable. |
+| The GPU reports an error while a kernel runs, such as a write to an unmapped address | Throws `std::runtime_error` naming the kernel and the error code. The context is unusable from then on and says so; other contexts and other processes are unaffected. |
+
+The kernel module resets the faulting channel and logs the same code as an
+`Xid` in the kernel log. The error reaches the waiting host within tens of
+milliseconds.
+
+## Limits
+
+- Driver branches 575 and 595 and RTX 30 and RTX 50 series GPUs only.
+- Shared programs do not run on Nerve yet: resident training
+  (`compile_resident`) and resident functions reject it. `jit()` functions
+  that are not resident and `Optimizer::compile` work, one kernel per output.
+- The [schedule search](performance.md#schedule-search) measures its trials
+  through the CUDA driver library, so a compile for Nerve keeps its plan with
+  the compile search on, and `search_schedule` rejects a Nerve device. Search
+  on `Device::cuda` and compile the kernel it returns on Nerve.
+- No equivalent of the CUDA backend's graphs, tuning, stage timing or NVRTC
+  disk cache. `CompileOptions::cuda` options are rejected on Nerve.
+- Every run is synchronous, and one context runs one kernel at a time. A wait
+  has no timeout: a kernel that never finishes holds its context, as it holds
+  a CUDA stream.
+- A context cannot be recovered after a GPU error. Create another.
+
+## Maintaining the driver interface
+
+`src/backends/nerve/abi.hpp` is the whole interface to the kernel module:
+structure layouts, command numbers, bit fields and the two launch descriptor
+formats, transcribed from NVIDIA's MIT-licensed
+[open-gpu-kernel-modules](https://github.com/NVIDIA/open-gpu-kernel-modules)
+headers, with a `static_assert` on every structure's size. They were checked
+at 595.99.02 and at 575.57.08. Two structures the backend uses changed between
+those branches: the name query (`NV2080_CTRL_GPU_GET_NAME_STRING_PARAMS`) and
+`UVM_FREE_PARAMS`. `abi.hpp` has both layouts of each, and `device.cpp` picks
+one by branch.
+
+To support another driver branch, clone those headers at the new tag, compile
+a program that includes them and prints the size, field offsets and value of
+everything `abi.hpp` holds, and compare its output with the same program built
+against a verified tag. Where a structure differs, add the new layout next to
+the old. Then add the branch to `verified_branches` in `device.cpp` once
+`nerve.hardware` passes on it.
+
+`device.cpp` describes each GPU generation in `generations`: its compute,
+channel, copy and doorbell classes, the shader model it reports, the NVRTC
+target, the launch descriptor format, and where compiled code reads the
+driver's parameters in constant buffer 0. Ada has an entry that is not marked
+verified; set it once `nerve.hardware` passes on an RTX 40 series GPU. For a
+generation with a new descriptor format or parameter layout:
+
+- Compile a kernel that stores `blockDim` and `gridDim` for the new target with
+  NVRTC (`nvrtcGetCUBIN`) and list the constant buffer 0 offsets it reads with
+  `nvdisasm -c`. Compile the kernels `nerve.hardware` runs the same way to see
+  every offset intellect's code reads.
+- Find what libcuda writes there: compile `o[0] = blockDim.x`, patch the
+  offset of the constant load in the cubin (`nvdisasm -c -hex` shows the
+  encoding) to each word in turn, load the patched cubin with
+  `cuModuleLoadData`, launch with distinctive grid and block sizes, and read
+  the value back.
+- NVRTC's output for a new target can differ in other ways the cubin reader
+  must accept: code for sm_86 keeps 64 bit literals in a constant buffer of
+  each kernel's own and uses REL relocations, while code for sm_120 does
+  neither. `nerve.unit` runs the reader on every verified generation's target.

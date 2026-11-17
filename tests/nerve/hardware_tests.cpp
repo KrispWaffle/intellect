@@ -1,0 +1,536 @@
+#include "intellect.hpp"
+#include "backends/nerve/jit.hpp"
+#include "support/check.hpp"
+#include "support/numeric_cases.hpp"
+#include "support/poison.hpp"
+#include "support/reference.hpp"
+#include "support/strict_sums.hpp"
+#include <algorithm>
+#include <atomic>
+#include <bit>
+#include <cmath>
+#include <cstring>
+#include <filesystem>
+#include <iostream>
+#include <string>
+#include <thread>
+#include <utility>
+
+static NerveContext &shared_context() {
+  static NerveContext context = NerveContext::create();
+  return context;
+}
+
+static void matches(const std::vector<float> &got, const std::vector<float> &want, float tolerance, const std::string &name) {
+  check(got.size() == want.size(), name + " size");
+  for (size_t i = 0; i < got.size(); ++i)
+    check(host_matches(got[i], want[i], tolerance),
+          name + " element " + std::to_string(i) + ": " + std::to_string(got[i]) + ", expected " + std::to_string(want[i]));
+}
+
+static void equal_bits(const std::vector<float> &a, const std::vector<float> &b, const std::string &name) {
+  check(a.size() == b.size(), name + " size");
+  for (size_t i = 0; i < a.size(); ++i)
+    check((std::isnan(a[i]) && std::isnan(b[i])) || std::bit_cast<std::uint32_t>(a[i]) == std::bit_cast<std::uint32_t>(b[i]),
+          name + " element " + std::to_string(i) + ": " + std::to_string(a[i]) + " and " + std::to_string(b[i]));
+}
+
+static std::vector<float> run_resident_poisoned(const NerveKernel &kernel, const std::string &what) {
+  NerveContext context = kernel.context();
+  const auto &bindings = kernel.generated().bindings;
+  std::vector<NerveDeviceBuffer> buffers;
+  buffers.reserve(bindings.size());
+  std::vector<NerveDeviceInput> inputs;
+  for (const auto &b : bindings) {
+    if (b.role != BufferRole::Input) continue;
+    buffers.push_back(context.allocate(b.shape));
+    const auto values = b.input->values();
+    buffers.back().upload(values);
+    inputs.push_back({b.argument_index, &buffers.back()});
+  }
+  auto output = context.allocate(bindings.back().shape);
+  std::vector<float> first(output.numel()), second(output.numel());
+  constexpr std::uint32_t poison_of_run[] = {0x7fc0deadu, 0xdeadbeefu};
+  int run = 0;
+  for (auto *result : {&first, &second}) {
+    output.upload(std::vector<float>(output.numel(), std::bit_cast<float>(poison_of_run[run++])));
+    kernel.run_device(inputs, output);
+    output.download(*result);
+  }
+  for (size_t i = 0; i < first.size(); ++i)
+    check(std::bit_cast<std::uint32_t>(first[i]) == std::bit_cast<std::uint32_t>(second[i]), what + ": output " + std::to_string(i) + " not written");
+  return first;
+}
+
+static void numeric_corpus() {
+  const auto cases = numeric_cases();
+  size_t runs = 0, launches = 0, reordered = 0;
+  for (auto mode : {ScheduleMode::Baseline, ScheduleMode::Default})
+    for (const auto &c : cases) {
+      Tensors inputs;
+      for (const auto &h : c.inputs) inputs.push_back(std::make_shared<Tensor>(h.shape, h.values));
+      GenerateOptions options{genType::CUDA};
+      options.schedule = mode;
+      options.kernel_name = "test_" + c.name;
+      const auto generated = generate(c.build(inputs), options);
+      const std::string name = c.name + (mode == ScheduleMode::Baseline ? " baseline" : " default");
+      const auto expected = c.ref(c.inputs).values;
+      NerveOptions nerve;
+      nerve.context = shared_context();
+      auto kernel = NerveKernel::compile(generated, nerve);
+      launches += kernel.generated().launches.size();
+      const auto got = run_poisoned(kernel, name);
+      equal_bits(run_resident_poisoned(kernel, name + " on device buffers"), got, name + " on device buffers");
+      if (std::none_of(generated.plan.stages.begin(), generated.plan.stages.end(), reassociates)) {
+        matches(got, expected, c.tolerance(), name);
+      } else {
+        ++reordered;
+        matches(run_poisoned(NerveKernel::compile(strict_sums(generated), nerve), name + " strict sums"), expected, c.tolerance(),
+                name + " strict sums");
+        equal_bits(got, kernel.run(), name + " repeat");
+      }
+      ++runs;
+    }
+  check(runs == 2 * cases.size() && cases.size() > 100, "the whole numeric corpus ran under both schedules");
+  check(launches > runs, "the corpus has multi-stage kernels");
+  std::cout << "nerve numeric corpus: " << runs << " kernels, " << launches << " launches, " << reordered << " with reordered sums\n";
+}
+
+static void large_graphs_match_cuda() {
+  HostRandom rng(20261116);
+  auto input = [&](std::vector<int> shape) {
+    auto h = host_random(rng, std::move(shape));
+    return std::make_shared<Tensor>(h.shape, h.values);
+  };
+  struct Case {
+    std::string name;
+    TensorPtr out;
+  };
+  std::vector<Case> cases;
+  cases.push_back({"matmul with a bias", matmul(input({512, 24}), input({24, 1024})) + input({1024})});
+  cases.push_back({"sum of a million", sum(input({1000, 1000}) * input({1000, 1000}), {0, 1}, true)});
+  cases.push_back({"row means", mean(input({300, 4000}), {-1}, true)});
+  cases.push_back({"3x3 convolution", nn::conv2d(input({2, 4, 64, 64}), input({16, 4, 3, 3}), input({16}), 1, 1)});
+  cases.push_back({"math library", exp(input({70000}) * tensor(0.1f)) + sin(input({70000})) + tanh(input({70000}))});
+  {
+    auto q = input({2, 4, 128, 16}), k = input({2, 4, 128, 16});
+    cases.push_back({"attention scores", matmul(q, permute(k, {0, 1, 3, 2})) * tensor(0.25f)});
+  }
+  {
+    TensorPtr y = input({50000});
+    for (int step = 0; step < 12; ++step) y = y - mean(y, {-1}, true) + tensor(1.0f);
+    cases.push_back({"a chain of dependent stages", y});
+  }
+  size_t blocks = 0, shared = 0;
+  for (auto mode : {ScheduleMode::Baseline, ScheduleMode::Default})
+    for (const auto &c : cases) {
+      const std::string name = c.name + (mode == ScheduleMode::Baseline ? " baseline" : " default");
+      GenerateOptions options{genType::CUDA};
+      options.schedule = mode;
+      const auto generated = generate(c.out, options);
+      for (const auto &launch : generated.launches) {
+        blocks = std::max<size_t>(blocks, launch.grid_x);
+        shared += launch.shared_bytes != 0 || generated.source.find("__shared__") != std::string::npos;
+      }
+      NerveOptions nerve;
+      nerve.context = shared_context();
+      const auto got = run_poisoned(NerveKernel::compile(generated, nerve), name);
+      const auto want = run_poisoned(CudaJitKernel::compile(generated), name + " on CUDA");
+      size_t nonzero = 0;
+      for (float v : want) nonzero += v != 0;
+      check(nonzero * 10 > want.size() * 9, name + " reference is nonzero where a zero would pass");
+      equal_bits(got, want, name + " against the CUDA backend");
+    }
+  check(blocks > 100, "a launch spans more than a hundred blocks");
+  check(shared > 0, "a kernel uses shared memory");
+}
+
+static void transfers() {
+  NerveContext &context = shared_context();
+  const size_t staging = (8u << 20) / sizeof(float);
+  for (size_t count : {size_t(1), size_t(1023), size_t(1025), staging - 1, staging, staging + 1, 3 * staging + 17}) {
+    const std::string name = "a buffer of " + std::to_string(count);
+    auto buffer = context.allocate({static_cast<int>(count)});
+    check(!buffer.initialized() && buffer.numel() == count && buffer.byte_size() == count * 4, name + " starts uninitialized");
+    rejects_exactly<std::logic_error>([&] { std::vector<float> out(count); buffer.download(out); }, name + " download before upload",
+                                      "nerve: ");
+    std::vector<float> values(count), back(count, -1.0f);
+    for (size_t i = 0; i < count; ++i) values[i] = static_cast<float>(i % 65521) * 0.25f + 1.0f;
+    buffer.upload(values);
+    check(buffer.initialized(), name + " is initialized by upload");
+    buffer.download(back);
+    check(values == back, name + " comes back intact");
+    for (float &v : values) v = -v;
+    buffer.upload(values);
+    buffer.download(back);
+    check(values == back, name + " comes back intact after an overwrite");
+    rejects_exactly<std::invalid_argument>([&] { std::vector<float> wrong(count + 1); buffer.upload(wrong); },
+                                           name + " upload of another size", "nerve: ");
+  }
+  auto empty = context.allocate({4, 0});
+  check(empty.initialized() && empty.numel() == 0, "an empty buffer is initialized");
+  empty.upload({});
+  std::vector<float> none;
+  empty.download(none);
+  auto scalar = context.allocate({});
+  check(scalar.numel() == 1, "rank zero is one element");
+  auto moved = std::move(scalar);
+  rejects_exactly<std::logic_error>([&] { scalar.numel(); }, "a moved-from buffer", "nerve: ");
+  moved.upload(std::vector<float>{3.5f});
+  std::vector<float> one(1);
+  moved.download(one);
+  check(one[0] == 3.5f, "a moved buffer keeps its allocation");
+}
+
+static void beside_cuda() {
+  auto a = std::make_shared<Tensor>(std::vector<int>{4096}, std::vector<float>(4096, 1.0f));
+  const auto generated = generate(a + tensor(1.0f), GenerateOptions{genType::CUDA});
+  std::atomic<bool> stop{false};
+  std::atomic<size_t> cuda_runs{0};
+  std::thread busy([&] {
+    while (!stop) {
+      auto kernel = CudaJitKernel::compile(generated);
+      for (int i = 0; i < 64 && !stop; ++i) {
+        kernel.run();
+        ++cuda_runs;
+      }
+    }
+  });
+  NerveOptions nerve;
+  nerve.context = shared_context();
+  auto kernel = NerveKernel::compile(generated, nerve);
+  auto buffer = shared_context().allocate({4096});
+  std::vector<float> values(4096, 2.0f), back(4096);
+  size_t wrong = 0;
+  for (int i = 0; i < 20000; ++i) {
+    values[0] = static_cast<float>(i);
+    buffer.upload(values);
+    buffer.download(back);
+    wrong += back != values;
+    wrong += kernel.run()[0] != 2.0f;
+  }
+  stop = true;
+  busy.join();
+  check(wrong == 0, "submissions beside a CUDA context complete with the right results");
+  check(cuda_runs > 0, "a CUDA context ran beside them");
+}
+
+static size_t argument(const Kernel &kernel, const TensorPtr &input) {
+  for (const auto &b : kernel.generated().bindings)
+    if (b.input == input) return b.argument_index;
+  throw std::runtime_error("the kernel does not read that tensor");
+}
+
+static void resident() {
+  NerveContext &context = shared_context();
+  CompileOptions options{Device::nerve()};
+  options.nerve.context = context;
+  auto x = tensor({3}, {1, 2, 3}), y = tensor({3}, {0, 0, 0});
+  auto first = Kernel::compile(x * tensor(2.0f) + tensor(1.0f), options);
+  auto second = Kernel::compile(y * y, options);
+  auto a = context.allocate({3}), b = context.allocate({3}), middle = context.allocate({3}), out = context.allocate({3});
+  a.upload(std::vector<float>{1, 2, 3});
+  b.upload(std::vector<float>{-1, 0, 5});
+  const size_t xi = argument(first, x), yi = argument(second, y);
+  auto chain = [&](const NerveDeviceBuffer &from) {
+    NerveDeviceInput in[] = {{xi, &from}};
+    middle.upload(std::vector<float>(3, std::bit_cast<float>(0x7fc0deadu)));
+    first.nerve().run_device(in, middle);
+    NerveDeviceInput next[] = {{yi, &middle}};
+    out.upload(std::vector<float>(3, std::bit_cast<float>(0x7fc0deadu)));
+    second.nerve().run_device(next, out);
+    std::vector<float> values(3);
+    out.download(values);
+    return values;
+  };
+  check(!out.initialized(), "an output starts uninitialized");
+  {
+    auto fresh_output = context.allocate({3});
+    NerveDeviceInput in[] = {{xi, &a}};
+    first.nerve().run_device(in, fresh_output);
+    check(fresh_output.initialized(), "run_device initializes its output");
+  }
+  check(chain(a) == std::vector<float>({9, 25, 49}), "two kernels exchange a device buffer");
+  check(chain(b) == std::vector<float>({1, 1, 121}), "run_device follows a rebound input");
+  check(chain(a) == std::vector<float>({9, 25, 49}), "and the first input again");
+  check(first.run() == std::vector<float>({3, 5, 7}), "run() still reads the host tensor after run_device");
+  check(chain(b) == std::vector<float>({1, 1, 121}), "and run_device after run()");
+
+  NerveDeviceInput good[] = {{xi, &a}};
+  auto rejected = [&](std::span<const NerveDeviceInput> in, NerveDeviceBuffer &to, const std::string &what) {
+    rejects_exactly<std::invalid_argument>([&] { first.nerve().run_device(in, to); }, what, "nerve: ");
+  };
+  rejected({}, out, "a missing input");
+  NerveDeviceInput twice[] = {{xi, &a}, {xi, &b}};
+  rejected(twice, out, "a duplicate input");
+  NerveDeviceInput not_input[] = {{first.generated().bindings.back().argument_index, &a}};
+  rejected(not_input, out, "an input bound to the output's argument");
+  NerveDeviceInput null[] = {{xi, nullptr}};
+  rejected(null, out, "a null input");
+  rejected(good, a, "an output that is also the input");
+  auto wrong_shape = context.allocate({4});
+  wrong_shape.upload(std::vector<float>(4, 1.0f));
+  NerveDeviceInput shaped[] = {{xi, &wrong_shape}};
+  rejected(shaped, out, "an input of another shape");
+  rejected(good, wrong_shape, "an output of another shape");
+  auto fresh = context.allocate({3});
+  NerveDeviceInput uninitialized[] = {{xi, &fresh}};
+  rejected(uninitialized, out, "an uninitialized input");
+  auto other = NerveContext::create();
+  auto foreign = other.allocate({3});
+  foreign.upload(std::vector<float>{1, 2, 3});
+  NerveDeviceInput from_other[] = {{xi, &foreign}};
+  rejected(from_other, out, "an input from another context");
+  rejected(good, foreign, "an output in another context");
+  check(chain(a) == std::vector<float>({9, 25, 49}), "rejections leave the kernels usable");
+}
+
+static void address_reuse() {
+  CompileOptions options{Device::nerve()};
+  options.nerve.context = shared_context();
+  for (int round = 0; round < 6; ++round) {
+    auto x = tensor({300}, std::vector<float>(300, static_cast<float>(round)));
+    const bool add = round % 2 == 0;
+    auto kernel = Kernel::compile(add ? x + tensor(1.0f) : x * tensor(3.0f), options);
+    const float want = add ? round + 1.0f : round * 3.0f;
+    check(run_poisoned(kernel, "address reuse") == std::vector<float>(300, want),
+          "round " + std::to_string(round) + " runs its own code on its own data");
+  }
+}
+
+static void input_updates() {
+  auto x = tensor({3}, {1, 2, 3});
+  auto w = tensor({3}, {10, 20, 30});
+  CompileOptions options{Device::nerve()};
+  options.nerve.context = shared_context();
+  auto kernel = Kernel::compile(x * w, options);
+  auto expect = [&](std::vector<float> want, const std::string &what) { check(run_poisoned(kernel, what) == want, what); };
+  expect({10, 40, 90}, "first run");
+  expect({10, 40, 90}, "unchanged inputs");
+  x->values()[0] = 5;
+  expect({50, 40, 90}, "a write through values()");
+  const size_t xi = argument(kernel, x);
+  auto other = tensor({3}, {-1, -1, -1});
+  kernel.bind_input(xi, other);
+  expect({-10, -20, -30}, "a rebound tensor");
+  other->values()[2] = 2;
+  expect({-10, -20, 60}, "a write to the rebound tensor");
+  std::vector<float> span{1, 1, 1};
+  kernel.bind_input(xi, std::span<const float>(span));
+  expect({10, 20, 30}, "a borrowed span");
+  span[1] = 3;
+  expect({10, 60, 30}, "a borrowed span changed without values()");
+  kernel.reset_inputs();
+  expect({50, 40, 90}, "the retained input after reset");
+  rejects_exactly<std::invalid_argument>([&] { kernel.bind_input(xi, std::span<const float>(span).first(2)); },
+                                         "a replacement of another size", "nerve: ");
+}
+
+static void kernel_api() {
+  auto x = tensor({4}, {1, 2, 3, 4});
+  auto kernel = Kernel::compile(x + tensor(1.0f), Device::nerve());
+  check(kernel.device() == Device::nerve(0) && kernel.backend() == Backend::CUDA, "an Nerve kernel runs CUDA source on Nerve");
+  check(kernel.nerve().context().device() == 0, "the kernel reports its context");
+  check(!kernel.nerve().context().device_name().empty() && !kernel.nerve().context().driver_version().empty(),
+        "the context names its device and driver");
+  rejects_exactly<std::logic_error>([&] { kernel.cuda(); }, "cuda() on an Nerve kernel", "execution: ");
+  check(run_poisoned(kernel, "a context of its own") == std::vector<float>({2, 3, 4, 5}), "a kernel with a context of its own runs");
+  CompileOptions on_cpu{Device::cpu()};
+  on_cpu.nerve.context = shared_context();
+  rejects<std::invalid_argument>([&] { Kernel::compile(x + tensor(1.0f), on_cpu); }, "an Nerve context on the CPU");
+  CompileOptions graphs{Device::nerve()};
+  graphs.cuda.graphs = true;
+  rejects<std::invalid_argument>([&] { Kernel::compile(x + tensor(1.0f), graphs); }, "CUDA options on Nerve");
+  CompileOptions wgsl{Device::nerve()};
+  wgsl.backend = Backend::WGSL;
+  rejects<std::invalid_argument>([&] { Kernel::compile(x + tensor(1.0f), wgsl); }, "WGSL on Nerve");
+  rejects<std::invalid_argument>([&] { NerveKernel::compile(generate(x + tensor(1.0f), {genType::C})); }, "a C kernel");
+  check(!nerve_availability(63).available, "a device ordinal past the last GPU is unavailable");
+  rejects<std::runtime_error>([&] { NerveContext::create(63); }, "a context on a GPU that does not exist");
+}
+
+static void traced_function() {
+  auto gain = tensor({4}, {1, 2, 3, 4});
+  auto body = [&](const TensorList &in) -> TensorList {
+    auto x = in.at(0);
+    return {x * gain + tensor(1.0f), sum(x * x, {-1}, true)};
+  };
+  auto on_nv = jit(body, Device::nerve());
+  auto on_cpu = jit(body, Device::cpu());
+  for (float seed : {1.0f, -2.5f, 4.0f}) {
+    auto x = tensor({2, 4}, {seed, 2, 3, 4, 5, 6, 7, seed * 2});
+    const auto got = on_nv({x}), want = on_cpu({x});
+    check(got.size() == 2 && want.size() == 2, "the function returns both outputs");
+    for (size_t i = 0; i < got.size(); ++i) {
+      const auto a = std::as_const(*got[i]).values(), b = std::as_const(*want[i]).values();
+      equal_bits({a.begin(), a.end()}, {b.begin(), b.end()}, "function output " + std::to_string(i) + " for seed " + std::to_string(seed));
+    }
+  }
+  check(on_nv.traces() == 1, "the function traced once");
+  FunctionOptions resident = Device::nerve();
+  resident.resident = true;
+  rejects<std::invalid_argument>([&] { jit(body, resident); }, "a resident function on Nerve");
+  auto w = tensor({3}, {1, 2, 3});
+  nn::SGD sgd({w}, 0.1f);
+  rejects<std::invalid_argument>([&] { compile_resident(sgd, sum(w * w), Device::nerve()); }, "resident training on Nerve");
+}
+
+static size_t open_files() {
+  size_t count = 0;
+  for (const auto &entry : std::filesystem::directory_iterator("/proc/self/fd")) count += !entry.path().empty();
+  return count;
+}
+
+static void contexts_release() {
+  const size_t before = open_files();
+  for (int round = 0; round < 8; ++round) {
+    auto context = NerveContext::create();
+    CompileOptions options{Device::nerve()};
+    options.nerve.context = context;
+    auto x = tensor({1000}, std::vector<float>(1000, 2.0f));
+    auto kernel = Kernel::compile(sum(x * x, {0}, true), options);
+    check(run_poisoned(kernel, "a short-lived context") == std::vector<float>{4000.0f}, "a short-lived context runs");
+    auto buffer = context.allocate({1 << 20});
+    buffer.upload(std::vector<float>(1 << 20, 1.0f));
+  }
+  check(open_files() == before, "contexts return their file descriptors");
+}
+
+static void stack_growth() {
+  auto context = NerveContext::create();
+  NerveOptions options;
+  options.context = context;
+  auto x = tensor({3}, {1, 2, 3});
+  auto small = NerveKernel::compile(generate(x + tensor(1.0f), {genType::CUDA}), options);
+  check(small.run() == std::vector<float>({2, 3, 4}), "a kernel without a frame runs");
+
+  constexpr int count = 4096, frame = 160;
+  std::vector<float> values(count), want(count);
+  for (int i = 0; i < count; ++i) values[i] = static_cast<float>(i), want[i] = static_cast<float>((i + i % frame) % count);
+  GeneratedKernel framed;
+  framed.backend = genType::CUDA;
+  framed.kernel_name = "framed";
+  framed.source = R"(extern "C" __global__ void kernel_stage_0(const float *in, float *out) {
+  float frame[160];
+  unsigned t = blockIdx.x * blockDim.x + threadIdx.x;
+  if (t >= 4096) return;
+  for (int i = 0; i < 160; ++i) frame[i] = in[(t + i) % 4096];
+  out[t] = frame[(int)in[t] % 160];
+})";
+  framed.bindings.push_back({0, BufferRole::Input, Dtype::FLOAT, {count}, count, count * 4, tensor({count}, values)});
+  framed.bindings.push_back({1, BufferRole::Output, Dtype::FLOAT, {count}, count, count * 4, nullptr});
+  KernelLaunch launch;
+  launch.entry_name = "kernel_stage_0";
+  launch.grid_x = count / 256;
+  launch.output_numel = count;
+  launch.destination_buffer = 1;
+  launch.read_buffers = {0};
+  framed.launches.push_back(launch);
+  auto kernel = NerveKernel::compile(framed, options);
+  check(run_poisoned(kernel, "a kernel with a frame") == want, "a kernel with a 640 byte frame reads its own stack");
+  check(run_resident_poisoned(kernel, "a kernel with a frame on device buffers") == want, "and again on device buffers");
+  check(small.run() == std::vector<float>({2, 3, 4}), "the earlier kernel runs on the regrown stacks");
+}
+
+static void search_and_training() {
+  HostRandom rng(7);
+  const auto a = host_random(rng, {64, 48}), b = host_random(rng, {48, 32});
+  auto build = [&] { return matmul(std::make_shared<Tensor>(a.shape, a.values), std::make_shared<Tensor>(b.shape, b.values)); };
+  CompileOptions options{Device::nerve()};
+  options.nerve.context = shared_context();
+  options.graph = GraphCompileOptions{};
+  options.graph->schedule = ScheduleMode::Baseline;
+  const auto plain = run_poisoned(Kernel::compile(build(), options), "matmul");
+  matches(plain, host_matmul(a, b).values, 0.0f, "matmul");
+  set_compile_search(ScheduleSearchOptions{});
+  std::vector<float> searched;
+  try {
+    searched = run_poisoned(Kernel::compile(build(), options), "matmul with the compile search on");
+  } catch (...) {
+    set_compile_search(std::nullopt);
+    throw;
+  }
+  set_compile_search(std::nullopt);
+  equal_bits(searched, plain, "the compile search leaves a Nerve kernel as it was");
+  rejects<std::invalid_argument>([&] { search_schedule(generate(build(), {genType::CUDA}), Device::nerve()); },
+                                 "an explicit search on Nerve");
+
+  auto w = tensor({3}, {1, 2, 3});
+  nn::SGD sgd({w}, 0.25f);
+  CompileOptions training{Device::nerve()};
+  training.nerve.context = shared_context();
+  auto step = sgd.compile(sum(w * w), training);
+  step();
+  const auto after = std::as_const(*w).values();
+  check(std::vector<float>(after.begin(), after.end()) == std::vector<float>({0.5f, 1.0f, 1.5f}), "an SGD step on Nerve updates the parameter");
+}
+
+static void fault() {
+  GeneratedKernel bad;
+  bad.backend = genType::CUDA;
+  bad.kernel_name = "fault";
+  bad.source = R"(extern "C" __global__ void kernel_stage_0(const float *in, float *out) {
+  volatile float *nowhere = (volatile float *)0x7f0000000000ull;
+  nowhere[threadIdx.x] = in[0];
+  out[0] = 1.0f;
+})";
+  bad.bindings.push_back({0, BufferRole::Input, Dtype::FLOAT, {1}, 1, 4, tensor({1}, {1.0f})});
+  bad.bindings.push_back({1, BufferRole::Output, Dtype::FLOAT, {1}, 1, 4, nullptr});
+  KernelLaunch launch;
+  launch.entry_name = "kernel_stage_0";
+  launch.grid_x = 1;
+  launch.block_x = 32;
+  launch.output_numel = 1;
+  launch.destination_buffer = 1;
+  launch.read_buffers = {0};
+  bad.launches.push_back(launch);
+
+  auto context = NerveContext::create();
+  NerveOptions options;
+  options.context = context;
+  auto x = tensor({3}, {1, 2, 3});
+  auto good = NerveKernel::compile(generate(x + tensor(1.0f), {genType::CUDA}), options);
+  check(good.run() == std::vector<float>({2, 3, 4}), "the context works before the fault");
+  auto kernel = NerveKernel::compile(bad, options);
+  const std::string reported = rejects_exactly<std::runtime_error>([&] { kernel.run(); }, "a kernel writing an unmapped address", "nerve: ");
+  check(reported.find("error 31") != std::string::npos && reported.find("fault") != std::string::npos,
+        "the error names the fault and the kernel: " + reported);
+  const std::string after = rejects_exactly<std::runtime_error>([&] { good.run(); }, "a run on the faulted context", "nerve: ");
+  check(after.find("unusable") != std::string::npos, "later work is refused: " + after);
+  rejects_exactly<std::runtime_error>([&] { context.allocate({4}); }, "an allocation on the faulted context", "nerve: ");
+  options.context = shared_context();
+  check(NerveKernel::compile(generate(x + tensor(1.0f), {genType::CUDA}), options).run() == std::vector<float>({2, 3, 4}),
+        "another context is unaffected");
+  options.context = NerveContext::create();
+  check(NerveKernel::compile(generate(x + tensor(1.0f), {genType::CUDA}), options).run() == std::vector<float>({2, 3, 4}),
+        "a new context works after the fault");
+}
+
+int main(int argc, char **argv) {
+  const bool require = argc > 1 && std::strcmp(argv[1], "--require") == 0;
+  const auto available = nerve_availability();
+  if (!available.available) {
+    std::cerr << available.reason << '\n';
+    return require ? 1 : 77;
+  }
+  try {
+    kernel_api();
+    transfers();
+    input_updates();
+    resident();
+    address_reuse();
+    traced_function();
+    numeric_corpus();
+    large_graphs_match_cuda();
+    contexts_release();
+    stack_growth();
+    search_and_training();
+    beside_cuda();
+    fault();
+    std::cout << "nerve hardware tests passed: " << checks << " checks on " << available.reason << '\n';
+    return 0;
+  } catch (const std::exception &e) {
+    std::cerr << "FAIL: " << e.what() << '\n';
+    return 1;
+  }
+}

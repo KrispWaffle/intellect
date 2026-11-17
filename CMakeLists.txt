@@ -21,6 +21,11 @@ set_property(CACHE INTELLECT_ENABLE_CUDA PROPERTY TYPE STRING)
 set_property(CACHE INTELLECT_ENABLE_CUDA PROPERTY STRINGS AUTO ON OFF)
 option(INTELLECT_REQUIRE_CUDA_TESTS "Fail CUDA hardware tests when prerequisites are unavailable" OFF)
 include(cmake/CUDA.cmake)
+set(INTELLECT_ENABLE_NERVE OFF)
+if(INTELLECT_ENABLE_CUDA AND CMAKE_SYSTEM_NAME STREQUAL "Linux" AND CMAKE_SYSTEM_PROCESSOR MATCHES "^(x86_64|AMD64)$")
+    set(INTELLECT_ENABLE_NERVE ON)
+endif()
+message(STATUS "Nerve support: ${INTELLECT_ENABLE_NERVE}")
 if(INTELLECT_REQUIRE_CUDA_TESTS AND NOT INTELLECT_ENABLE_CUDA)
     message(FATAL_ERROR "INTELLECT_REQUIRE_CUDA_TESTS requires CUDA support: ${intellect_cuda_reason}")
 endif()
@@ -74,6 +79,9 @@ add_library(intellect_core STATIC
     src/backends/cuda/jit.cpp
     src/backends/cuda/program.cpp
     src/backends/cuda/render.cpp
+    src/backends/nerve/cubin.cpp
+    src/backends/nerve/device.cpp
+    src/backends/nerve/jit.cpp
     src/backends/webgpu/device.cpp
     src/backends/webgpu/dispatch.cpp
     src/backends/webgpu/export.cpp
@@ -116,7 +124,8 @@ endif()
 target_compile_features(intellect_core PUBLIC cxx_std_20)
 find_package(Threads REQUIRED)
 target_link_libraries(intellect_core PUBLIC ${CMAKE_DL_LIBS} Threads::Threads)
-target_compile_definitions(intellect_core PUBLIC INTELLECT_ENABLE_CUDA=$<BOOL:${INTELLECT_ENABLE_CUDA}>)
+target_compile_definitions(intellect_core PUBLIC INTELLECT_ENABLE_CUDA=$<BOOL:${INTELLECT_ENABLE_CUDA}>
+    INTELLECT_ENABLE_NERVE=$<BOOL:${INTELLECT_ENABLE_NERVE}>)
 if(INTELLECT_ENABLE_CUDA)
     target_link_libraries(intellect_core PUBLIC CUDA::nvrtc CUDA::cuda_driver)
 endif()

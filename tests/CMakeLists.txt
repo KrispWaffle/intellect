@@ -38,7 +38,7 @@ set(INTELLECT_TEST_LABELS ${INTELLECT_TEST_SUITES}
     source
     compile
     hardware
-    residency tuning)
+    residency tuning nerve)
 
 set(intellect_llvm_args)
 if(INTELLECT_CLANG)
@@ -90,6 +90,7 @@ add_subdirectory(viz)
 add_subdirectory(schedule)
 add_subdirectory(execution)
 add_subdirectory(cuda)
+add_subdirectory(nerve)
 add_subdirectory(webgpu)
 add_subdirectory(tools)
 if(INTELLECT_BUILD_EXAMPLES)
