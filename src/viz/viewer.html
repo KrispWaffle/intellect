@@ -628,7 +628,7 @@ function prepare(trace) {
     if (rate) trace.series.push(rate);
   }
   for (const q of trace.searches || []) {
-    const k = trace.byId.get(String(q.kernel));
+    const k = trace.byId.get(q.stage == null ? String(q.kernel) : `${q.kernel}.${q.stage}`);
     if (k) k.steps.push({ kind: 'search', name: 'schedule search', search: q });
   }
   trace.values = trace.values || [];
@@ -1983,7 +1983,7 @@ function renderSearch(k, st, view) {
   if (q.cache_hit) return box.append(h('p', { class: 'para', text: 'This search took its selection from the schedule cache, so it measured nothing. Clear the cache directory, or pass another one, to see it measure.' }));
   if (!batches.length) return box.append(h('p', { class: 'para', text: q.done ? 'This search measured no plan: its budget ended first, or the kernel has nothing to search.' : 'This search has measured no plan yet.' }));
   const stages = (k.steps.find(x => x.kind === 'schedule') || { stages: [] }).stages;
-  const stageName = i => `S${i}${stages[i] && stages[i].summary ? ' ' + stages[i].summary : ''}`;
+  const stageName = i => stages[i] ? `S${stages[i].index}${stages[i].summary ? ' ' + stages[i].summary : ''}` : `S${i}`;
   const last = batches[batches.length - 1], best = last.plans.filter(plan => plan.ms != null).sort((a, b) => a.ms - b.ms)[0];
   const tile = (label, value, note) => h('div', { class: 'tile' }, h('div', { class: 'label', text: label }), h('div', { class: 'value', text: value }), note ? h('div', { class: 'label', text: note }) : null);
   box.append(h('div', { class: 'tiles', style: 'padding:0 0 10px' },

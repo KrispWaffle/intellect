@@ -1215,6 +1215,7 @@ struct State {
   std::atomic<bool> checks{false};
   struct Search {
     std::uint64_t kernel = 0;
+    std::optional<size_t> stage;
     struct Batch {
       int round = 0;
       size_t stage = 0;
@@ -1696,7 +1697,7 @@ std::string trace_json(State &s, bool delta = false) {
     out += first_search ? "[{" : ",{";
     first_search = false;
     out += "\"id\":" + std::to_string(s.cleared_searches + at + 1) + ",\"kernel\":" + std::to_string(q.kernel) +
-           ",\"done\":" + (q.done ? "true" : "false") + ",\"complete\":" + (q.complete ? "true" : "false") +
+           (q.stage ? ",\"stage\":" + std::to_string(*q.stage) : "") + ",\"done\":" + (q.done ? "true" : "false") + ",\"complete\":" + (q.complete ? "true" : "false") +
            ",\"cache_hit\":" + (q.cache_hit ? "true" : "false") + ",\"measured\":" +
            std::to_string(q.measured) + ",\"rejected\":" + std::to_string(q.rejected) + ",\"rounds\":" +
            std::to_string(q.rounds);
@@ -2224,12 +2225,12 @@ void record_check(State &s, std::uint64_t kernel, std::string_view name, std::sp
 
 }
 
-std::uint64_t search_begin(std::uint64_t kernel) {
+std::uint64_t search_begin(std::uint64_t kernel, std::optional<std::size_t> stage) {
   if (!recording() || !kernel)
     return 0;
   State &s = state();
   std::lock_guard lock(s.mutex);
-  s.searches.emplace_back().kernel = kernel;
+  s.searches.push_back({kernel, stage});
   return s.cleared_searches + s.searches.size();
 }
 
@@ -2629,6 +2630,28 @@ void compiled(const GeneratedKernel &kernel, std::uint64_t id,
       s.dropped_kernels++;
   } catch (...) {
   }
+}
+
+void replanned(const GeneratedKernel &kernel) {
+  if (!enabled() || !kernel.viz_id)
+    return;
+  State &s = state();
+  std::lock_guard lock(s.mutex);
+  for (auto it = s.kernels.rbegin(); it != s.kernels.rend(); ++it)
+    if ((*it)->id == kernel.viz_id) {
+      KernelRecord &r = **it;
+      // generate() records the plan's steps last, from the schedule on.
+      r.steps.erase(std::find_if(r.steps.begin(), r.steps.end(),
+                                 [](const Step &step) { return step.kind == "schedule"; }),
+                    r.steps.end());
+      guarded(*it, [&](KernelRecord &record) {
+        record.add_plan(kernel.plan);
+        record.add_linear(kernel.plan);
+        record.add_source(kernel);
+      });
+      r.sent = false;
+      return;
+    }
 }
 
 void profiled(std::vector<ProfileRow> rows) {

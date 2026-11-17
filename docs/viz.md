@@ -337,7 +337,7 @@ one per [program](#stages-and-programs). Select a kernel to see its steps:
 | stage graph | Stages and input buffers as one graph, an edge per buffer a stage reads. |
 | linearized IR | The scalar program the renderers consume, grouped by stage. A note says when a GPU stage with groups, or a CUDA tree-row, CUDA scatter or WGSL attention stage, is rendered from the stage plan instead. Hover an instruction to tint its operands and users; click a `%ref` to jump to it. |
 | *backend* source | The generated C, LLVM IR, assembly or CUDA, with argument bindings and CUDA launch dimensions. |
-| schedule search | For a kernel given to `search_schedule` or searched by the compile search: every plan the search measured. See [schedule search](#schedule-search). |
+| schedule search | For a kernel given to `search_schedule` or searched by the compile search: every plan the search measured. A kernel searched a stage at a time has this step on each stage instead. See [schedule search](#schedule-search). |
 
 A `generate()` entry's side panel has a **Compiler passes** table: the time
 lowering, optimization, planning and rendering each took. They add up to less
@@ -532,8 +532,10 @@ instead of `VIZ=1` is not sampled.
 
 A kernel that was given to
 [`search_schedule`](performance.md#schedule-search), or that the
-[compile search](performance.md#searching-every-compile) searched as a kernel
-of one stage or as a stage of a program, has a **schedule search** step. The plans the
+[compile search](performance.md#searching-every-compile) searched, has a
+**schedule search** step. The compile search searches a program, and a
+`Kernel::compile` kernel of several stages, a stage at a time, so there each
+stage has the step instead, under its row in the kernel list. The plans the
 search compiles and runs leave no other trace. The step shows what the search
 did, where the search itself returns only its selection:
 
@@ -551,6 +553,11 @@ A plan's change is against the requested plan's time in the same batch. The
 search times the requested plan again with every batch because the machine
 drifts between them, so times of two batches do not compare. A search that
 took its selection from the schedule cache measured nothing and says so.
+
+When the compile search selects other schedules for a kernel, its schedule,
+stage graph, linearized IR and source steps show the selected plan, the one
+that runs, and a stage the search changed gives `schedule search` as its
+reason. A `search_schedule` entry keeps the plan `generate()` gave it.
 
 ### Checked values
 

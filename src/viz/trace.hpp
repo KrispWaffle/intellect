@@ -61,6 +61,10 @@ public:
 
 void compiled(const GeneratedKernel &kernel, std::uint64_t id, std::string_view source);
 
+// Records kernel's plan and source on its entry in place of the ones
+// generate() recorded, after a compile search changed its schedules.
+void replanned(const GeneratedKernel &kernel);
+
 struct ProfileRow {
   std::string kind, kernel, backend, source;
   std::uint64_t id = 0, calls = 0, failures = 0;
@@ -73,7 +77,8 @@ struct SearchPlan {
   std::optional<double> ms;
   bool kept = false;
 };
-std::uint64_t search_begin(std::uint64_t kernel);
+// stage is set when a kernel of several stages is searched a stage at a time.
+std::uint64_t search_begin(std::uint64_t kernel, std::optional<std::size_t> stage = std::nullopt);
 // confirms marks the batch that times the selection against the requested
 // plan alone; its kept plan is the one selected.
 void search_batch(std::uint64_t search, int round, std::size_t stage, std::vector<SearchPlan> plans,
