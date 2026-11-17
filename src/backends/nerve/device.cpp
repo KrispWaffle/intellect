@@ -27,22 +27,14 @@ namespace qmd = nvidia_abi::qmd;
 using nerve_detail::DriverParameters, nerve_detail::Generation;
 
 namespace {
-// Driver branches whose interface matches abi.hpp. Two structures differ
-// between them; abi.hpp has both layouts, the older suffixed _575.
 constexpr int verified_branches[] = {575, 595};
 
-// The GPU generations this backend knows, newest first. A GPU is of the first
-// whose compute class it lists; newer GPUs list older channel, copy and
-// doorbell classes too. nerve_availability() accepts only verified ones, and
-// Ada differs from Ampere only in its compute class and shader model.
-//
-// Code compiled for sm_86 and sm_89 reads blockDim from word 0, gridDim from
-// 3, the windows from 6 and the stack's top from 10, where libcuda writes
-// them on an RTX 3060 Ti; code for sm_120 reads them from words 216, 220, 188
-// and 223. Both also read a memory descriptor that libcuda leaves zero, at
-// words 70 and 214.
-constexpr DriverParameters ampere_parameters{.words = 88, .block_dim = 0, .grid_dim = 3, .windows = 6, .stack_top = 10};
-constexpr DriverParameters blackwell_parameters{.words = 224, .block_dim = 216, .grid_dim = 220, .windows = 188, .stack_top = 223};
+// Compiled code also reads a memory descriptor, at word 70 for sm_86 and sm_89
+// and 214 for sm_120. libcuda leaves it zero, so no layout names it.
+constexpr DriverParameters ampere_parameters{
+    .words = 88, .block_dim_word = 0, .grid_dim_word = 3, .windows_word = 6, .stack_top_word = 10};
+constexpr DriverParameters blackwell_parameters{
+    .words = 224, .block_dim_word = 216, .grid_dim_word = 220, .windows_word = 188, .stack_top_word = 223};
 constexpr Generation generations[] = {
     {"Blackwell (RTX 50 series)", BLACKWELL_COMPUTE_B, BLACKWELL_CHANNEL_GPFIFO_A, BLACKWELL_DMA_COPY_B, HOPPER_USERMODE_A, 0xa04,
      "sm_120", &qmd::version5, blackwell_parameters, true},
@@ -55,8 +47,7 @@ constexpr Generation generations[] = {
 constexpr std::uint64_t page = 4096, huge_page = 2u << 20;
 constexpr std::uint64_t slab_bytes = 2u << 20, staging_bytes = 8u << 20;
 constexpr std::uint32_t ring_entries = 1024;
-// GPU addresses this backend hands out. Channel semaphores only reach 40 bit
-// addresses, so everything stays below that.
+// Channel semaphores only reach 40 bit addresses, so everything stays below that.
 constexpr std::uint64_t address_base = 0x1000000000ull, address_bytes = (1ull << 40) - address_base;
 constexpr std::uint64_t channel_range_bytes = 0x4000000;
 enum Signal : unsigned { compute_slot, copy_slot };
@@ -87,7 +78,6 @@ template <class T> void uvm_call(int fd, unsigned long command, T &parameters, c
 constexpr std::uint32_t high(std::uint64_t value) { return static_cast<std::uint32_t>(value >> 32); }
 constexpr std::uint32_t low(std::uint64_t value) { return static_cast<std::uint32_t>(value); }
 
-// The command words of one submission.
 struct Commands {
   std::uint32_t words[32];
   std::uint32_t count = 0;
@@ -128,17 +118,16 @@ const Generation &generation_of(const std::string &gpu, std::span<const std::uin
   return *g;
 }
 
-bool Ranges::take(std::uint64_t bytes, std::uint64_t alignment, std::uint64_t &at) {
+std::optional<std::uint64_t> Ranges::take(std::uint64_t bytes, std::uint64_t alignment) {
   for (auto it = free.begin(); it != free.end(); ++it) {
     const std::uint64_t start = it->first, length = it->second, aligned = round_up(start, alignment);
     if (aligned - start > length || bytes > length - (aligned - start)) continue;
     free.erase(it);
     if (aligned > start) free[start] = aligned - start;
     if (aligned + bytes < start + length) free[aligned + bytes] = start + length - (aligned + bytes);
-    at = aligned;
-    return true;
+    return aligned;
   }
-  return false;
+  return std::nullopt;
 }
 void Ranges::give(std::uint64_t at, std::uint64_t bytes) {
   auto next = free.lower_bound(at);
@@ -224,11 +213,11 @@ void Device::map_host(Memory &m, std::uint32_t flags, bool system) {
   }
 }
 
-// The address space is ours (externally owned), so UVM is what puts memory
-// into the GPU's page tables.
 void Device::map_gpu(Memory &m) {
   const std::uint64_t alignment = m.bytes >= 4 * huge_page ? huge_page : page;
-  if (!addresses.take(m.bytes, alignment, m.address)) fail("out of GPU address space");
+  const auto address = addresses.take(m.bytes, alignment);
+  if (!address) fail("out of GPU address space");
+  m.address = *address;
   try {
     UVM_CREATE_EXTERNAL_RANGE_PARAMS range{};
     range.base = m.address;
@@ -256,7 +245,6 @@ void Device::map_gpu(Memory &m) {
   }
 }
 
-// Drops the range UVM created at `address`, and its mapping.
 void Device::unmap_gpu(std::uint64_t address, std::uint64_t bytes) noexcept {
   if (branch == 575) {
     UVM_FREE_PARAMS_575 p{};
@@ -292,8 +280,7 @@ Memory Device::allocate_video(std::uint64_t bytes, bool contiguous) {
   request.hClass = NV1_MEMORY_USER;
   request.pAllocParms = &p;
   escape(ctl, NV_ESC_RM_ALLOC, request, "allocating GPU memory");
-  constexpr std::uint32_t no_memory = 0x51; // NV_ERR_NO_MEMORY
-  if (request.status == no_memory) throw std::bad_alloc();
+  if (request.status == NV_ERR_NO_MEMORY) throw std::bad_alloc();
   if (request.status) fail_status("allocating GPU memory", request.status);
   m.handle = request.hObjectNew;
   return m;
@@ -310,7 +297,6 @@ Memory Device::allocate(std::uint64_t bytes) {
   return m;
 }
 
-// System memory the module owns, where it reports channel errors.
 Memory Device::allocate_notifier() {
   Memory m;
   m.bytes = page;
@@ -337,7 +323,6 @@ Memory Device::allocate_notifier() {
   return m;
 }
 
-// This process's own pages, pinned so the GPU can read and write them.
 Memory Device::allocate_pinned(std::uint64_t bytes) {
   Memory m;
   m.bytes = round_up(bytes, page);
@@ -380,36 +365,39 @@ void Device::release(Memory &m) noexcept {
   m = {};
 }
 
+void Device::add_slab(std::uint64_t bytes) {
+  Slab slab;
+  slab.memory = allocate_video(std::max(slab_bytes, round_up(bytes, slab_bytes)), true);
+  try {
+    map_gpu(slab.memory);
+    map_host(slab.memory, NVOS33_FLAGS_CACHING_TYPE_WRITECOMBINED, false);
+  } catch (...) {
+    if (slab.memory.address) {
+      unmap_gpu(slab.memory.address, slab.memory.bytes);
+      addresses.give(slab.memory.address, slab.memory.bytes);
+    }
+    rm_free(slab.memory.handle);
+    throw;
+  }
+  slab.free = Ranges(0, slab.memory.bytes);
+  slabs.push_back(std::move(slab));
+}
+
 Control Device::take_control(std::uint64_t bytes, std::uint64_t alignment) {
   bytes = round_up(bytes, 64);
+  std::optional<std::uint64_t> at;
+  size_t i = 0;
+  while (i < slabs.size() && !(at = slabs[i].free.take(bytes, alignment))) ++i;
+  if (!at) {
+    add_slab(bytes);
+    at = slabs[i].free.take(bytes, alignment);
+  }
   Control c;
   c.bytes = bytes;
-  for (size_t i = 0; i <= slabs.size(); ++i) {
-    if (i == slabs.size()) {
-      Slab slab;
-      slab.memory = allocate_video(std::max(slab_bytes, round_up(bytes, slab_bytes)), true);
-      try {
-        map_gpu(slab.memory);
-        map_host(slab.memory, NVOS33_FLAGS_CACHING_TYPE_WRITECOMBINED, false);
-      } catch (...) {
-        if (slab.memory.address) {
-          unmap_gpu(slab.memory.address, slab.memory.bytes);
-          addresses.give(slab.memory.address, slab.memory.bytes);
-        }
-        rm_free(slab.memory.handle);
-        throw;
-      }
-      slab.free = Ranges(0, slab.memory.bytes);
-      slabs.push_back(std::move(slab));
-    }
-    std::uint64_t at;
-    if (!slabs[i].free.take(bytes, alignment, at)) continue;
-    c.slab = i;
-    c.host = slabs[i].memory.host + at;
-    c.address = slabs[i].memory.address + at;
-    return c;
-  }
-  fail("out of control memory"); // unreachable: a new slab always fits the request
+  c.slab = i;
+  c.host = slabs[i].memory.host + *at;
+  c.address = slabs[i].memory.address + *at;
+  return c;
 }
 
 void Device::give_control(Control &c) noexcept {
@@ -444,7 +432,9 @@ void Device::open_channel(Channel &c, std::uint32_t engine_class) {
   registration.rmCtrlFd = ctl;
   registration.hClient = root;
   registration.hChannel = c.handle;
-  if (!addresses.take(channel_range_bytes, page, registration.base)) fail("out of GPU address space");
+  const auto base = addresses.take(channel_range_bytes, page);
+  if (!base) fail("out of GPU address space");
+  registration.base = *base;
   registration.length = channel_range_bytes;
   uvm_call(uvm, UVM_REGISTER_CHANNEL, registration, "registering a channel");
 }
@@ -517,11 +507,9 @@ void Device::identify() {
 void Device::bring_up() {
   UVM_INITIALIZE_PARAMS initialize{};
   uvm_call(uvm, UVM_INITIALIZE, initialize, "initializing UVM");
-  // Fails when the process has another UVM client, as it does next to
-  // libcuda; that client's registration serves both.
   UVM_MM_INITIALIZE_PARAMS mm{};
   mm.uvmFd = uvm;
-  retried_ioctl(uvm_mm, UVM_MM_INITIALIZE, &mm);
+  uvm_call(uvm_mm, UVM_MM_INITIALIZE, mm, "attaching UVM to this process");
 
   Memory doorbell;
   doorbell.handle = rm_alloc(subdevice, generation->doorbell, nullptr, "opening the doorbell");
@@ -530,8 +518,9 @@ void Device::bring_up() {
   registers = reinterpret_cast<volatile std::uint32_t *>(doorbell.host);
   registers_fd = doorbell.map_fd;
 
-  // What libcuda asks for: full clocks while this client lives.
-  NV2080_CTRL_PERF_BOOST_PARAMS boost{NV2080_CTRL_PERF_BOOST_FLAGS_CUDA_MAX, 0xffffffff};
+  NV2080_CTRL_PERF_BOOST_PARAMS boost{NV2080_CTRL_PERF_BOOST_FLAGS_CMD_BOOST_TO_MAX | NV2080_CTRL_PERF_BOOST_FLAGS_CUDA_YES |
+                                          NV2080_CTRL_PERF_BOOST_FLAGS_CUDA_PRIORITY_HIGH,
+                                      NV2080_CTRL_PERF_BOOST_DURATION_INFINITE};
   rm_control(subdevice, NV2080_CTRL_CMD_PERF_BOOST, boost, "requesting full clocks");
 
   NV_VASPACE_ALLOCATION_PARAMETERS space{};
@@ -610,7 +599,7 @@ Device::Device(int ordinal, bool identify_only) : ordinal(ordinal) {
 }
 Device::~Device() noexcept { close(); }
 
-void Device::healthy() const {
+void Device::throw_if_poisoned() const {
   if (poisoned) fail("the context is unusable after an earlier GPU error: " + poison);
 }
 
@@ -633,11 +622,13 @@ void Device::submit(Channel &c, std::uint64_t address, std::uint32_t words) {
 
 void Device::wait(unsigned slot, const std::string &what) {
   const volatile std::uint32_t *released = reinterpret_cast<const volatile std::uint32_t *>(signal.host) + slot;
-  std::chrono::steady_clock::time_point patient;
+  constexpr std::uint32_t spins_per_error_check = 1024;
+  constexpr auto spin_before_yielding = std::chrono::milliseconds(1);
+  std::chrono::steady_clock::time_point yield_from;
   for (std::uint32_t spins = 1;; ++spins) {
     if (*released) return;
     _mm_pause();
-    if (spins % 1024) continue;
+    if (spins % spins_per_error_check) continue;
     for (const Channel *c : {&compute, &copy}) {
       NvNotification error;
       std::memcpy(&error, c->notifier.host, sizeof error);
@@ -646,14 +637,13 @@ void Device::wait(unsigned slot, const std::string &what) {
       poisoned = true;
       fail("the GPU reported " + poison + "; the context is now unusable");
     }
-    // Work that takes this long is not waiting on the host's reaction time.
     const auto now = std::chrono::steady_clock::now();
-    if (spins == 1024) patient = now + std::chrono::milliseconds(1);
-    else if (now > patient) std::this_thread::yield();
+    if (spins == spins_per_error_check) yield_from = now + spin_before_yielding;
+    else if (now > yield_from) std::this_thread::yield();
   }
 }
 
-void Device::run(std::uint64_t address, std::uint32_t words, const std::string &what) {
+void Device::run_until_signaled(std::uint64_t address, std::uint32_t words, const std::string &what) {
   reinterpret_cast<volatile std::uint32_t *>(signal.host)[compute_slot] = 0;
   submit(compute, address, words);
   wait(compute_slot, what);
@@ -670,7 +660,6 @@ void Device::copy_bytes(std::uint64_t to, std::uint64_t from, std::uint32_t byte
         {NVC6B5_LAUNCH_DMA_DATA_TRANSFER_TYPE_NON_PIPELINED | NVC6B5_LAUNCH_DMA_FLUSH_ENABLE |
          NVC6B5_LAUNCH_DMA_SEMAPHORE_TYPE_RELEASE_ONE_WORD | NVC6B5_LAUNCH_DMA_SRC_MEMORY_LAYOUT_PITCH |
          NVC6B5_LAUNCH_DMA_DST_MEMORY_LAYOUT_PITCH});
-  // The previous copy was waited for, so the GPU is done with these words.
   std::memcpy(copy.commands.host, c.words, c.count * 4);
   reinterpret_cast<volatile std::uint32_t *>(signal.host)[copy_slot] = 0;
   submit(copy, copy.commands.address, c.count);
@@ -696,7 +685,6 @@ void Device::download(void *data, std::uint64_t address, std::uint64_t bytes) {
 void Device::need_stack(std::uint32_t bytes_per_thread) {
   bytes_per_thread = static_cast<std::uint32_t>(round_up(bytes_per_thread, 32));
   if (bytes_per_thread <= stack_bytes) return;
-  // Every SM gets room for all its warps at once.
   const std::uint64_t per_tpc = round_up(round_up(std::uint64_t(bytes_per_thread) * 32, 0x200) * warps_per_sm * sms_per_tpc, 0x8000);
   Memory grown = allocate(round_up(per_tpc * tpcs_per_gpc * gpcs, 0x20000));
   const std::uint64_t released = signal.address + compute_slot * 4;
@@ -711,7 +699,7 @@ void Device::need_stack(std::uint32_t bytes_per_thread) {
   c.add(SUBCHANNEL_HOST, NVC56F_SEM_ADDR_LO, {low(released), high(released), 1, 0, NVC56F_SEM_EXECUTE_RELEASE_WFI});
   std::memcpy(compute.commands.host, c.words, c.count * 4);
   try {
-    run(compute.commands.address, c.count, "configuring kernel stack memory");
+    run_until_signaled(compute.commands.address, c.count, "configuring kernel stack memory");
   } catch (...) {
     release(grown);
     throw;
@@ -790,7 +778,7 @@ NerveDeviceBuffer NerveContext::allocate(std::vector<int> shape) const {
   p->count = count;
   p->bytes = count * sizeof(float);
   std::lock_guard lock(device->mutex);
-  device->healthy();
+  device->throw_if_poisoned();
   if (p->bytes) p->memory = device->allocate(p->bytes);
   return NerveDeviceBuffer(std::move(p));
 }
@@ -799,7 +787,7 @@ void NerveDeviceBuffer::upload(std::span<const float> input) {
   Impl &p = checked();
   if (input.size() != p.count || (!input.data() && p.count)) reject("upload size or storage is invalid");
   std::lock_guard lock(p.state->mutex);
-  p.state->healthy();
+  p.state->throw_if_poisoned();
   if (!p.bytes) return;
   p.ready = false;
   p.state->upload(p.memory.address, input.data(), p.bytes);
@@ -811,7 +799,7 @@ void NerveDeviceBuffer::download(std::span<float> output) const {
   if (output.size() != p.count || (!output.data() && p.count)) reject("download size or storage is invalid");
   if (p.bytes && !p.ready) throw std::logic_error("nerve: buffer is uninitialized");
   std::lock_guard lock(p.state->mutex);
-  p.state->healthy();
+  p.state->throw_if_poisoned();
   if (!p.bytes) return;
   p.state->download(output.data(), p.memory.address, p.bytes);
 }

@@ -35,13 +35,11 @@ using namespace nerve_detail;
 namespace qmd = nvidia_abi::qmd;
 
 namespace {
-// The top of the stack, from the stack window's start, that libcuda gives
-// compiled code.
-constexpr std::uint32_t stack_top = 0xfffdc0;
-// What every thread's stack holds before the kernel's own frame, and what
-// shared memory holds before the kernel's own variables.
+constexpr std::uint32_t libcuda_stack_top = 0xfffdc0;
 constexpr std::uint32_t stack_reserved_bytes = 0x240, shared_reserved_bytes = 0x400;
 constexpr std::uint32_t max_block = 1024, max_grid = 0x7fffffff;
+constexpr std::uint64_t warp_threads = 32, register_file = 65536, register_block = 256, warps_per_register_grant = 4;
+constexpr std::uint32_t invalidate_words = 2, start_words = 4;
 
 std::uint64_t round_up(std::uint64_t value, std::uint64_t to) { return (value + to - 1) / to * to; }
 
@@ -65,14 +63,33 @@ void set(std::uint32_t *descriptor, qmd::Split split, std::uint64_t value) {
   set(descriptor, split.upper, value >> width);
 }
 
-// The driver's parameters at the start of a launch's constant buffer 0.
 void write_driver_parameters(std::uint8_t *constants, const DriverParameters &layout, const KernelLaunch &launch) {
   const std::uint64_t windows[] = {Device::shared_window, Device::stack_window};
   const std::uint32_t block_dim[] = {launch.block_x, 1, 1}, grid_dim[] = {launch.grid_x, 1, 1};
-  std::memcpy(constants + layout.windows * 4, windows, sizeof windows);
-  std::memcpy(constants + layout.block_dim * 4, block_dim, sizeof block_dim);
-  std::memcpy(constants + layout.grid_dim * 4, grid_dim, sizeof grid_dim);
-  std::memcpy(constants + layout.stack_top * 4, &stack_top, 4);
+  std::memcpy(constants + layout.windows_word * 4, windows, sizeof windows);
+  std::memcpy(constants + layout.block_dim_word * 4, block_dim, sizeof block_dim);
+  std::memcpy(constants + layout.grid_dim_word * 4, grid_dim, sizeof grid_dim);
+  std::memcpy(constants + layout.stack_top_word * 4, &libcuda_stack_top, 4);
+}
+
+// Finishing `descriptor`'s launch starts the one at `next`.
+void start_next(std::uint32_t *descriptor, const qmd::Format &format, std::uint64_t next) {
+  const std::uint32_t once_every_sm_sees_its_writes = qmd::CWD_MEMBAR_TYPE_L1_MEMBAR;
+  set(descriptor, format.cwd_membar_type, once_every_sm_sees_its_writes);
+  set(descriptor, format.dependent_qmd0_pointer, next);
+  set(descriptor, format.dependent_qmd0_action, qmd::DEPENDENT_QMD_ACTION_QMD_SCHEDULE);
+  set(descriptor, format.dependent_qmd0_prefetch, 1);
+  set(descriptor, format.dependent_qmd0_enable, 1);
+}
+
+// Finishing `descriptor`'s launch writes 1 to the word at `signal`.
+void signal_host(std::uint32_t *descriptor, const qmd::Format &format, std::uint64_t signal) {
+  const std::uint32_t once_the_host_sees_its_writes = qmd::CWD_MEMBAR_TYPE_L1_SYSMEMBAR;
+  set(descriptor, format.cwd_membar_type, once_the_host_sees_its_writes);
+  set(descriptor, format.release0_address, signal);
+  set(descriptor, format.release0_payload_lower, 1);
+  set(descriptor, format.release0_structure_size, qmd::RELEASE_STRUCTURE_SIZE_SEMAPHORE_ONE_WORD);
+  set(descriptor, format.release0_enable, 1);
 }
 
 std::vector<std::uint8_t> compile_cubin(const std::string &source, const std::string &target, const std::string &name) {
@@ -84,7 +101,6 @@ std::vector<std::uint8_t> compile_cubin(const std::string &source, const std::st
     if (result != NVRTC_SUCCESS) fail(std::string(call) + ": " + nvrtcGetErrorString(result));
   };
   rtc(nvrtcCreateProgram(&program.value, source.c_str(), (name + ".cu").c_str(), 0, nullptr, nullptr), "nvrtcCreateProgram");
-  // The CUDA backend's floating-point options, so both run the same arithmetic.
   const std::string architecture = "--gpu-architecture=" + target;
   const char *options[] = {architecture.c_str(), "--fmad=false", "--ftz=false", "--prec-div=true", "--std=c++11"};
   const nvrtcResult compiled = nvrtcCompileProgram(program.value, static_cast<int>(std::size(options)), options);
@@ -108,23 +124,18 @@ std::vector<std::uint8_t> compile_cubin(const std::string &source, const std::st
 struct NerveKernel::Impl {
   GeneratedKernel kernel;
   std::shared_ptr<Device> state;
-  std::string what; // "running <name>"
-  // Device memory the kernel owns: scratch from compile, inputs and output
-  // from the first run_into.
+  std::string what;
   std::vector<Memory> owned;
-  std::vector<std::uint64_t> own;       // by binding: the kernel's buffer, 0 for none
+  std::vector<std::uint64_t> own;
   bool own_inputs_and_output = false;
-  // Control memory: the code image, one descriptor and constant buffer 0 per
-  // launch, then the commands that start the first descriptor.
   Control control;
   std::uint64_t blocks_at = 0, commands_at = 0, stride = 0;
   struct Arguments {
-    std::uint64_t at;                   // where they start in the launch's block
-    std::vector<std::uint32_t> offsets; // by binding
+    std::uint64_t at;
+    std::vector<std::uint32_t> offsets;
   };
-  std::vector<Arguments> launches;      // launches with work, in order
-  std::vector<std::uint64_t> bound;     // by binding: the address the launches hold
-  // The host rewrote memory the GPU may have cached: code or arguments.
+  std::vector<Arguments> launches;
+  std::vector<std::uint64_t> bound;
   bool stale = true;
   using Replacement = std::variant<std::span<const float>, std::shared_ptr<const Tensor>>;
   std::vector<std::optional<Replacement>> replacements;
@@ -187,7 +198,6 @@ struct NerveKernel::Impl {
     own_inputs_and_output = true;
   }
 
-  // Loads the code and builds the launch chain. Requires the device's mutex.
   void load(const Cubin &cubin) {
     const auto &bindings = kernel.bindings;
     const Generation &generation = *state->generation;
@@ -203,9 +213,8 @@ struct NerveKernel::Impl {
       const CubinKernel &k = found->second;
       if (k.argument_offsets.size() != bindings.size() || k.argument_base < driver_parameter_bytes)
         fail(launch.entry_name + " does not take one pointer per binding after the driver's parameters");
-      // The register file holds 65536 registers, handed out per warp in
-      // blocks of 256, four warps at a time.
-      const std::uint64_t threads = (65536 / round_up(std::max<std::uint64_t>(k.registers, 1) * 32, 256)) / 4 * 4 * 32;
+      const std::uint64_t warps = register_file / round_up(std::max<std::uint64_t>(k.registers, 1) * warp_threads, register_block);
+      const std::uint64_t threads = warps / warps_per_register_grant * warps_per_register_grant * warp_threads;
       if (launch.block_x > max_block || launch.block_x > threads || launch.grid_x > max_grid)
         reject(launch.entry_name + " asks for a launch this GPU cannot run: grid " + std::to_string(launch.grid_x) +
                ", block " + std::to_string(launch.block_x));
@@ -221,7 +230,7 @@ struct NerveKernel::Impl {
       stride = std::max(stride, qmd_bytes + round_up(cubin.kernels.at(launch->entry_name).constant0.size(), 256));
     blocks_at = cubin.image.size();
     commands_at = blocks_at + round_up(stride * active.size(), 256);
-    control = state->take_control(commands_at + 64, 4096);
+    control = state->take_control(commands_at + (invalidate_words + start_words) * 4, 4096);
     std::memcpy(control.host, cubin.image.data(), cubin.image.size());
     cubin.relocate(control.host, control.address);
 
@@ -239,10 +248,9 @@ struct NerveKernel::Impl {
       launches.push_back({qmd_bytes + k.argument_base, k.argument_offsets});
 
       const std::uint64_t shared = round_up(std::uint64_t(shared_reserved_bytes) + k.static_shared_bytes + launch.shared_bytes, 128);
-      // Each SM offers 32, 64 or 100 KiB of shared memory per block.
       std::uint64_t shared_config = 0;
-      for (std::uint64_t kib : {32, 64, 100})
-        if (!shared_config && kib * 1024 >= shared) shared_config = kib * 1024 / 4096 + 1;
+      for (std::uint64_t kib : qmd::sm_shared_memory_kib)
+        if (!shared_config && kib * 1024 >= shared) shared_config = qmd::sm_config_shared_mem_size(kib);
       if (!shared_config) reject(launch.entry_name + " needs " + std::to_string(shared) + " bytes of shared memory");
 
       std::vector<std::uint32_t> q(qmd_bytes / 4, 0);
@@ -272,37 +280,24 @@ struct NerveKernel::Impl {
       constant_buffer(0, constants_address, k.constant0.size());
       for (const auto *list : {&cubin.constants, &k.constants})
         for (const CubinConstants &c : *list) constant_buffer(c.index, control.address + c.offset, c.bytes);
-      if (i + 1 < active.size()) {
-        // Finishing this launch starts the next, once its writes are visible
-        // to every SM.
-        set(q.data(), format.cwd_membar_type, qmd::CWD_MEMBAR_TYPE_L1_MEMBAR);
-        set(q.data(), format.dependent_qmd0_pointer, descriptor_address + stride);
-        set(q.data(), format.dependent_qmd0_action, qmd::DEPENDENT_QMD_ACTION_QMD_SCHEDULE);
-        set(q.data(), format.dependent_qmd0_prefetch, 1);
-        set(q.data(), format.dependent_qmd0_enable, 1);
-      } else {
-        // Finishing the last one tells the host, once its writes are visible
-        // outside the GPU too.
-        set(q.data(), format.cwd_membar_type, qmd::CWD_MEMBAR_TYPE_L1_SYSMEMBAR);
-        set(q.data(), format.release0_address, state->compute_signal());
-        set(q.data(), format.release0_payload_lower, 1);
-        set(q.data(), format.release0_structure_size, qmd::RELEASE_STRUCTURE_SIZE_SEMAPHORE_ONE_WORD);
-        set(q.data(), format.release0_enable, 1);
-      }
+      if (i + 1 < active.size()) start_next(q.data(), format, descriptor_address + stride);
+      else signal_host(q.data(), format, state->compute_signal());
       std::memcpy(blocks.data() + i * stride, q.data(), qmd_bytes);
     }
     if (!blocks.empty()) std::memcpy(control.host + blocks_at, blocks.data(), blocks.size());
 
     using namespace nvidia_abi;
-    const std::uint32_t commands[] = {
-        method_header(SUBCHANNEL_COMPUTE, NVC6C0_INVALIDATE_SHADER_CACHES_NO_WFI, 1), NVC6C0_INVALIDATE_SHADER_CACHES_NO_WFI_ALL,
+    const std::uint32_t invalidate[invalidate_words] = {
+        method_header(SUBCHANNEL_COMPUTE, NVC6C0_INVALIDATE_SHADER_CACHES_NO_WFI, 1),
+        NVC6C0_INVALIDATE_SHADER_CACHES_NO_WFI_INSTRUCTION | NVC6C0_INVALIDATE_SHADER_CACHES_NO_WFI_GLOBAL_DATA |
+            NVC6C0_INVALIDATE_SHADER_CACHES_NO_WFI_CONSTANT};
+    const std::uint32_t start[start_words] = {
         method_header(SUBCHANNEL_COMPUTE, NVC6C0_SEND_PCAS_A, 1), static_cast<std::uint32_t>((control.address + blocks_at) >> 8),
         method_header(SUBCHANNEL_COMPUTE, NVC6C0_SEND_SIGNALING_PCAS2_B, 1), NVC6C0_SEND_SIGNALING_PCAS2_B_PCAS_ACTION_PREFETCH_SCHEDULE};
-    std::memcpy(control.host + commands_at, commands, sizeof commands);
+    std::memcpy(control.host + commands_at, invalidate, sizeof invalidate);
+    std::memcpy(control.host + commands_at + sizeof invalidate, start, sizeof start);
   }
 
-  // Runs every launch on the buffers at `addresses`. Requires the device's
-  // mutex. Not const: it records what the launches now hold.
   void launch(const std::vector<std::uint64_t> &addresses) {
     for (size_t a = 0; a < addresses.size(); ++a) {
       if (addresses[a] == bound[a]) continue;
@@ -312,8 +307,8 @@ struct NerveKernel::Impl {
       stale = true;
     }
     if (launches.empty()) return;
-    // The stale commands start two words earlier, with the cache invalidation.
-    state->run(control.address + commands_at + (stale ? 0 : 8), stale ? 6 : 4, what);
+    const std::uint32_t skipped = stale ? 0 : invalidate_words;
+    state->run_until_signaled(control.address + commands_at + skipped * 4, invalidate_words + start_words - skipped, what);
     stale = false;
   }
 };
@@ -341,7 +336,7 @@ NerveKernel NerveKernel::compile(GeneratedKernel kernel, const NerveOptions &opt
   const Cubin cubin = read_cubin(compile_cubin(impl->kernel.source, impl->state->generation->target, impl->kernel.kernel_name));
   {
     std::lock_guard lock(impl->state->mutex);
-    impl->state->healthy();
+    impl->state->throw_if_poisoned();
     impl->load(cubin);
   }
   impl->capture.id = source_capture::compiled(impl->kernel);
@@ -393,7 +388,7 @@ void NerveKernel::run_into(std::span<float> output) const {
     if (b.role == BufferRole::Input && b.numel) data[b.argument_index] = k.input_data(b.argument_index);
   Device &device = *k.state;
   std::lock_guard lock(device.mutex);
-  device.healthy();
+  device.throw_if_poisoned();
   k.allocate_inputs_and_output();
   for (const auto &b : bindings) {
     if (b.role != BufferRole::Input || !b.numel) continue;
@@ -448,7 +443,7 @@ void NerveKernel::run_device(std::span<const NerveDeviceInput> inputs, NerveDevi
   addresses.back() = out.memory.address;
   Device &device = *k.state;
   std::lock_guard lock(device.mutex);
-  device.healthy();
+  device.throw_if_poisoned();
   out.ready = false;
   k.launch(addresses);
   out.ready = true;

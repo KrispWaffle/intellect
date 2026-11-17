@@ -1,6 +1,3 @@
-// The parts of Nerve that need no GPU: the address range allocator, how a GPU's
-// generation is picked, and the reader for the device code NVRTC emits for
-// each verified generation.
 #include "backends/nerve/abi.hpp"
 #include "backends/nerve/cubin.hpp"
 #include "backends/nerve/device_internal.hpp"
@@ -37,23 +34,21 @@ static std::vector<std::uint8_t> compile(const std::string &source, const std::s
 
 static void ranges() {
   Ranges r(0x1000, 0x10000);
-  std::uint64_t a = 0, b = 0, c = 0, d = 0;
-  check(r.take(0x100, 0x100, a) && a == 0x1000, "the first range starts at the base");
-  check(r.take(0x1000, 0x1000, b) && b == 0x2000, "a range is aligned");
-  check(r.take(0x80, 0x40, c) && c == 0x1100, "the gap alignment left is reused");
-  check(!r.take(0x10000, 1, d), "a range larger than what is free is refused");
+  const auto a = r.take(0x100, 0x100), b = r.take(0x1000, 0x1000), c = r.take(0x80, 0x40);
+  check(a == 0x1000u, "the first range starts at the base");
+  check(b == 0x2000u, "a range is aligned");
+  check(c == 0x1100u, "the gap alignment left is reused");
+  check(!r.take(0x10000, 1), "a range larger than what is free is refused");
   check(!r.whole(0x1000, 0x10000), "ranges are out");
-  r.give(b, 0x1000);
-  r.give(a, 0x100);
-  r.give(c, 0x80);
+  r.give(*b, 0x1000);
+  r.give(*a, 0x100);
+  r.give(*c, 0x80);
   check(r.whole(0x1000, 0x10000), "returned ranges merge back into one");
-  check(r.take(0x10000, 0x1000, d) && d == 0x1000, "the merged interval is whole again");
-  check(!r.take(1, 1, d), "nothing is left");
+  check(r.take(0x10000, 0x1000) == 0x1000u, "the merged interval is whole again");
+  check(!r.take(1, 1), "nothing is left");
 }
 
-// The compute, channel, copy and doorbell classes NVIDIA's driver lists for a
-// chip (g_gpu_class_list.c in open-gpu-kernel-modules 575.57.08), and the
-// shader model it reports.
+// From g_gpu_class_list.c in open-gpu-kernel-modules 575.57.08.
 struct Chip {
   const char *name;
   std::vector<std::uint32_t> classes;
@@ -122,8 +117,6 @@ extern "C" __global__ void second(const float *a, float *b, float *out) {
   check(cubin.kernels.at("first").text_offset != cubin.kernels.at("second").text_offset, "kernels do not overlap");
 }
 
-// The table's address is relocated: with an explicit addend for sm_120, and
-// with the addend in the image for sm_86.
 static void tables_and_shared(const Generation &g) {
   const Cubin cubin = read_cubin(compile(R"(
 static const float table[5] = {1.5f, 2.5f, -3.0f, 4.25f, 9.0f};
@@ -165,8 +158,6 @@ extern "C" __global__ void staged(const float *a, float *out) {
   check(cubin.kernels.at("lookup").stack_bytes == 0, "a kernel without a frame needs no stack");
 }
 
-// A kernel's own constant buffers, such as the one code for sm_86 keeps 64
-// bit literals in, are loaded with the image and belong to that kernel alone.
 static size_t own_constants(const Generation &g) {
   const Cubin cubin = read_cubin(compile(R"(
 extern "C" __global__ void slice(const float *in, float *out) {
@@ -195,13 +186,12 @@ static void malformed(const Generation &g) {
   rejected(wrong_magic, "a file that is not ELF");
   auto bad_table = cubin;
   const std::uint64_t far = ~0ull >> 1;
-  std::memcpy(bad_table.data() + 0x28, &far, 8); // the section table's offset
+  constexpr size_t elf_section_table_offset = 0x28;
+  std::memcpy(bad_table.data() + elf_section_table_offset, &far, 8);
   rejected(bad_table, "a section table outside the file");
 }
 
 int main() {
-  // The device code is read as NVRTC emits it for each verified generation;
-  // an older NVRTC cannot produce sm_120.
   int count = 0;
   nvrtcGetNumSupportedArchs(&count);
   std::vector<int> archs(count);

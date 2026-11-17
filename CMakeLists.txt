@@ -21,8 +21,6 @@ set_property(CACHE INTELLECT_ENABLE_CUDA PROPERTY TYPE STRING)
 set_property(CACHE INTELLECT_ENABLE_CUDA PROPERTY STRINGS AUTO ON OFF)
 option(INTELLECT_REQUIRE_CUDA_TESTS "Fail CUDA hardware tests when prerequisites are unavailable" OFF)
 include(cmake/CUDA.cmake)
-# Nerve drives NVIDIA's Linux kernel module itself and compiles with the same
-# toolkit's NVRTC, so it is built wherever CUDA support is.
 set(INTELLECT_ENABLE_NERVE OFF)
 if(INTELLECT_ENABLE_CUDA AND CMAKE_SYSTEM_NAME STREQUAL "Linux" AND CMAKE_SYSTEM_PROCESSOR MATCHES "^(x86_64|AMD64)$")
     set(INTELLECT_ENABLE_NERVE ON)

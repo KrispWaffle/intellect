@@ -1,5 +1,3 @@
-# Nerve runs CUDA source and builds with the CUDA toolkit, so its tests belong
-# to the cuda suite; the nerve label selects them alone.
 if(NOT INTELLECT_ENABLE_NERVE)
     return()
 endif()

@@ -356,8 +356,6 @@ void bind_plan_inputs(GeneratedKernel &kernel) {
       kernel.bindings[i].input = kernel.plan.buffer_specs[i].source->tensor;
 }
 
-// A compile for Nerve keeps its plan: trials run and are timed through the
-// CUDA backend, which is not where the kernel will run.
 bool unsearched(const CompileOptions &options) {
   return options.device && options.device->kind() == Device::Kind::Nerve;
 }

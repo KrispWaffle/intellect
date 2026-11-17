@@ -1,16 +1,9 @@
 #ifndef NERVE_ABI_HPP
 #define NERVE_ABI_HPP
 
-// The part of the NVIDIA kernel module's user interface this backend calls:
-// resource manager (RM) escapes on /dev/nvidiactl and /dev/nvidiaN, UVM
-// ioctls on /dev/nvidia-uvm, channel methods, and the launch descriptors of
-// the GPU generations in device.cpp. Names, layouts and values are NVIDIA's,
-// transcribed from open-gpu-kernel-modules 595.99.02 (nvos.h, nv-ioctl.h,
-// uvm_ioctl.h, the class and control headers) and from clc6c0qmd.h and
-// clcec0qmd.h. Every size and constant below was checked against those
-// headers at 595.99.02 and at 575.57.08; where the two branches differ, both
-// layouts are here. The interface is not stable across driver branches, so
-// nerve_availability() accepts only the branches listed in device.cpp.
+// Names, layouts and values are NVIDIA's, transcribed from
+// open-gpu-kernel-modules 595.99.02 (nvos.h, nv-ioctl.h, uvm_ioctl.h, the
+// class and control headers) and from clc6c0qmd.h and clcec0qmd.h.
 //
 // Copyright (c) NVIDIA CORPORATION. All rights reserved.
 //
@@ -39,17 +32,16 @@ namespace nvidia_abi {
 using NvHandle = std::uint32_t;
 using NvP64 = void *;
 
-// ioctl(fd, _IOWR('F', escape, parameters)).
 inline constexpr char NV_IOCTL_MAGIC = 'F';
 inline constexpr unsigned NV_ESC_CARD_INFO = 200, NV_ESC_REGISTER_FD = 201;
 inline constexpr unsigned NV_ESC_RM_ALLOC_MEMORY = 0x27, NV_ESC_RM_FREE = 0x29, NV_ESC_RM_CONTROL = 0x2a,
                           NV_ESC_RM_ALLOC = 0x2b, NV_ESC_RM_MAP_MEMORY = 0x4e;
 
-struct NVOS00_PARAMETERS { // free
+struct NVOS00_PARAMETERS {
   NvHandle hRoot, hObjectParent, hObjectOld;
   std::uint32_t status;
 };
-struct NVOS02_PARAMETERS { // allocate memory from a description
+struct NVOS02_PARAMETERS {
   NvHandle hRoot, hObjectParent, hObjectNew;
   std::uint32_t hClass, flags;
   alignas(8) NvP64 pMemory;
@@ -60,13 +52,13 @@ struct nv_ioctl_nvos02_parameters_with_fd {
   NVOS02_PARAMETERS params;
   int fd;
 };
-struct NVOS21_PARAMETERS { // allocate an object
+struct NVOS21_PARAMETERS {
   NvHandle hRoot, hObjectParent, hObjectNew;
   std::uint32_t hClass;
   NvP64 pAllocParms;
   std::uint32_t paramsSize, status;
 };
-struct NVOS33_PARAMETERS { // map memory into the process
+struct NVOS33_PARAMETERS {
   NvHandle hClient, hDevice, hMemory;
   alignas(8) std::uint64_t offset;
   std::uint64_t length;
@@ -77,7 +69,7 @@ struct nv_ioctl_nvos33_parameters_with_fd {
   NVOS33_PARAMETERS params;
   int fd;
 };
-struct NVOS54_PARAMETERS { // control
+struct NVOS54_PARAMETERS {
   NvHandle hClient, hObject;
   std::uint32_t cmd, flags;
   NvP64 params;
@@ -105,18 +97,16 @@ static_assert(sizeof(NVOS33_PARAMETERS) == 48 && sizeof(NVOS54_PARAMETERS) == 32
 static_assert(sizeof(nv_ioctl_nvos02_parameters_with_fd) == 56 && sizeof(nv_ioctl_nvos33_parameters_with_fd) == 56);
 static_assert(sizeof(nv_ioctl_card_info_t) == 72 && sizeof(nv_ioctl_register_fd_t) == 4);
 
-// Classes.
+inline constexpr std::uint32_t NV_ERR_NO_MEMORY = 0x51;
 inline constexpr std::uint32_t NV01_ROOT_CLIENT = 0x41, NV01_DEVICE_0 = 0x80, NV20_SUBDEVICE_0 = 0x2080,
                                NV01_MEMORY_SYSTEM = 0x3e, NV1_MEMORY_USER = 0x40,
                                NV01_MEMORY_SYSTEM_OS_DESCRIPTOR = 0x71, FERMI_VASPACE_A = 0x90f1,
                                KEPLER_CHANNEL_GROUP_A = 0xa06c, FERMI_CONTEXT_SHARE_A = 0x9067;
-// Compute, channel, copy and doorbell classes, by the generation that introduced them.
 inline constexpr std::uint32_t TURING_USERMODE_A = 0xc461, AMPERE_CHANNEL_GPFIFO_A = 0xc56f, AMPERE_COMPUTE_B = 0xc7c0,
                                AMPERE_DMA_COPY_B = 0xc7b5, ADA_COMPUTE_A = 0xc9c0, HOPPER_USERMODE_A = 0xc661,
                                BLACKWELL_CHANNEL_GPFIFO_A = 0xc96f, BLACKWELL_COMPUTE_B = 0xcec0,
                                BLACKWELL_DMA_COPY_B = 0xcab5;
 
-// Allocation parameters.
 struct NV0080_ALLOC_PARAMETERS {
   std::uint32_t deviceId;
   NvHandle hClientShare, hTargetClient, hTargetDevice;
@@ -166,7 +156,7 @@ struct NV_CHANNEL_ALLOC_PARAMS {
   NvHandle hUserdMemory[8];
   std::uint64_t userdOffset[8];
   std::uint32_t engineType;
-  std::uint32_t unused[59]; // fields this backend leaves zero
+  std::uint32_t unused[59];
 };
 static_assert(sizeof(NV0080_ALLOC_PARAMETERS) == 56);
 static_assert(sizeof(NV_MEMORY_ALLOCATION_PARAMS) == 128 && sizeof(NV_VASPACE_ALLOCATION_PARAMETERS) == 56);
@@ -176,7 +166,6 @@ static_assert(sizeof(NV_CHANNEL_ALLOC_PARAMS) == 368 && sizeof(NV2080_ALLOC_PARA
 inline constexpr std::uint32_t NV_VASPACE_ALLOCATION_FLAGS_IS_EXTERNALLY_OWNED = 0x8,
                                NV_VASPACE_ALLOCATION_FLAGS_ENABLE_PAGE_FAULTING = 0x40,
                                NV_CTXSHARE_ALLOCATION_FLAGS_SUBCONTEXT_ASYNC = 0x1, NV2080_ENGINE_TYPE_GRAPHICS = 0x1;
-// NV_MEMORY_ALLOCATION_PARAMS, fields already shifted into place.
 inline constexpr std::uint32_t NVOS32_TYPE_IMAGE = 0, NVOS32_TYPE_NOTIFIER = 13;
 inline constexpr std::uint32_t NVOS32_ALLOC_FLAGS_IGNORE_BANK_PLACEMENT = 0x1, NVOS32_ALLOC_FLAGS_ALIGNMENT_FORCE = 0x100,
                                NVOS32_ALLOC_FLAGS_MEMORY_HANDLE_PROVIDED = 0x4000,
@@ -190,7 +179,6 @@ inline constexpr std::uint32_t NVOS02_FLAGS_PHYSICALITY_NONCONTIGUOUS = 1u << 4,
                                NVOS02_FLAGS_MAPPING_NO_MAP = 1u << 30;
 inline constexpr std::uint32_t NVOS33_FLAGS_CACHING_TYPE_WRITECOMBINED = 2u << 23;
 
-// Controls.
 inline constexpr std::uint32_t NV0000_CTRL_CMD_SYSTEM_GET_BUILD_VERSION_V2 = 0x13e, NV0000_CTRL_CMD_GPU_GET_ID_INFO_V2 = 0x205,
                                NV0080_CTRL_CMD_GPU_GET_CLASSLIST = 0x800201, NV2080_CTRL_CMD_GPU_GET_NAME_STRING = 0x20800110,
                                NV2080_CTRL_CMD_GPU_GET_GID_INFO = 0x2080014a, NV2080_CTRL_CMD_PERF_BOOST = 0x2080200a,
@@ -229,8 +217,9 @@ inline constexpr std::uint32_t NV2080_GPU_CMD_GPU_GET_GID_FLAGS_FORMAT_BINARY = 
 struct NV2080_CTRL_PERF_BOOST_PARAMS {
   std::uint32_t flags, duration;
 };
-// CUDA_YES, CUDA_PRIORITY_HIGH and CMD_BOOST_TO_MAX: what libcuda asks for.
-inline constexpr std::uint32_t NV2080_CTRL_PERF_BOOST_FLAGS_CUDA_MAX = (1u << 4) | (1u << 6) | 2u;
+inline constexpr std::uint32_t NV2080_CTRL_PERF_BOOST_FLAGS_CMD_BOOST_TO_MAX = 2u, NV2080_CTRL_PERF_BOOST_FLAGS_CUDA_YES = 1u << 4,
+                               NV2080_CTRL_PERF_BOOST_FLAGS_CUDA_PRIORITY_HIGH = 1u << 6,
+                               NV2080_CTRL_PERF_BOOST_DURATION_INFINITE = 0xffffffff;
 struct NV2080_CTRL_GR_INFO {
   std::uint32_t index, data;
 };
@@ -260,7 +249,6 @@ static_assert(sizeof(NV2080_CTRL_GR_GET_INFO_PARAMS) == 32 && sizeof(NVA06C_CTRL
 static_assert(sizeof(NV2080_CTRL_PERF_BOOST_PARAMS) == 8 && sizeof(NV2080_CTRL_GR_INFO) == 8);
 static_assert(sizeof(NVC36F_CTRL_CMD_GPFIFO_GET_WORK_SUBMIT_TOKEN_PARAMS) == 4);
 
-// UVM: ioctl(fd, command, parameters), with the status in rmStatus.
 inline constexpr unsigned long UVM_INITIALIZE = 0x30000001, UVM_REGISTER_GPU_VASPACE = 25, UVM_REGISTER_CHANNEL = 27,
                                UVM_MAP_EXTERNAL_ALLOCATION = 33, UVM_FREE = 34, UVM_REGISTER_GPU = 37,
                                UVM_CREATE_EXTERNAL_RANGE = 73, UVM_MM_INITIALIZE = 75;
@@ -328,7 +316,6 @@ static_assert(sizeof(UVM_REGISTER_CHANNEL_PARAMS) == 56 && sizeof(UVM_CREATE_EXT
 static_assert(sizeof(UVM_MAP_EXTERNAL_ALLOCATION_PARAMS) == 9264 && sizeof(UVM_FREE_PARAMS) == 16 && sizeof(UVM_FREE_PARAMS_575) == 24);
 static_assert(sizeof(UVM_INITIALIZE_PARAMS) == 16 && sizeof(UVM_MM_INITIALIZE_PARAMS) == 8 && sizeof(UvmGpuMappingAttributes) == 36);
 
-// What RM writes into a channel's error notifier.
 struct NvNotification {
   std::uint64_t timeStamp;
   std::uint32_t info32;
@@ -336,33 +323,29 @@ struct NvNotification {
 };
 static_assert(sizeof(NvNotification) == 16);
 
-// Channel. USERD is 0x200 bytes with GPPut, the index after the last GPFIFO
-// entry to run, at 0x8c; the work submit token goes to the usermode region's
-// doorbell register.
 inline constexpr std::uint32_t USERD_GPPUT = 0x8c, USERMODE_DOORBELL = 0x90, USERMODE_BYTES = 0x10000;
-// A GPFIFO entry runs `words` 32 bit words at a GPU address.
 constexpr std::uint64_t gpfifo_entry(std::uint64_t address, std::uint32_t words) {
   return address | (std::uint64_t(words) << 42) | (1ull << 41);
 }
-// The header of `count` consecutive method writes starting at `method`.
 constexpr std::uint32_t method_header(std::uint32_t subchannel, std::uint32_t method, std::uint32_t count) {
   return (2u << 28) | (count << 16) | (subchannel << 13) | (method >> 2);
 }
 inline constexpr std::uint32_t SUBCHANNEL_HOST = 0, SUBCHANNEL_COMPUTE = 1, SUBCHANNEL_COPY = 4;
 inline constexpr std::uint32_t SET_OBJECT = 0x0;
-// Host: address low, address high (40 bit addresses), payload low, payload high, execute.
+// The methods after SEM_ADDR_LO take the address's high 8 bits, the payload's
+// low and high words, and SEM_EXECUTE.
 inline constexpr std::uint32_t NVC56F_SEM_ADDR_LO = 0x5c;
-inline constexpr std::uint32_t NVC56F_SEM_EXECUTE_RELEASE_WFI = 1u | (1u << 20); // release once the channel idles
-// Compute.
+inline constexpr std::uint32_t NVC56F_SEM_EXECUTE_RELEASE_WFI = 1u | (1u << 20);
 inline constexpr std::uint32_t NVC6C0_SET_SHADER_SHARED_MEMORY_WINDOW_A = 0x2a0, NVC6C0_SEND_PCAS_A = 0x2b4,
                                NVC6C0_SEND_SIGNALING_PCAS2_B = 0x2c0, NVC6C0_SET_SHADER_LOCAL_MEMORY_NON_THROTTLED_A = 0x2e4,
                                NVC6C0_SET_SHADER_LOCAL_MEMORY_A = 0x790, NVC6C0_SET_SHADER_LOCAL_MEMORY_WINDOW_A = 0x7b0;
 inline constexpr std::uint32_t NVC6C0_SEND_SIGNALING_PCAS2_B_PCAS_ACTION_PREFETCH_SCHEDULE = 0x9;
-// Drops what the GPU cached of instructions, global data and constants.
 inline constexpr std::uint32_t NVC6C0_INVALIDATE_SHADER_CACHES_NO_WFI = 0x1698;
-inline constexpr std::uint32_t NVC6C0_INVALIDATE_SHADER_CACHES_NO_WFI_ALL = 1u | (1u << 4) | (1u << 12);
-// Copy: source high, source low, destination high, destination low at
-// OFFSET_IN_UPPER; LINE_LENGTH_IN is followed by LINE_COUNT.
+inline constexpr std::uint32_t NVC6C0_INVALIDATE_SHADER_CACHES_NO_WFI_INSTRUCTION = 1u,
+                               NVC6C0_INVALIDATE_SHADER_CACHES_NO_WFI_GLOBAL_DATA = 1u << 4,
+                               NVC6C0_INVALIDATE_SHADER_CACHES_NO_WFI_CONSTANT = 1u << 12;
+// The methods after OFFSET_IN_UPPER take the source's low word and the
+// destination's high and low words; LINE_COUNT follows LINE_LENGTH_IN.
 inline constexpr std::uint32_t NVC6B5_SET_SEMAPHORE_A = 0x240, NVC6B5_LAUNCH_DMA = 0x300, NVC6B5_OFFSET_IN_UPPER = 0x400,
                                NVC6B5_LINE_LENGTH_IN = 0x418;
 inline constexpr std::uint32_t NVC6B5_LAUNCH_DMA_DATA_TRANSFER_TYPE_NON_PIPELINED = 2, NVC6B5_LAUNCH_DMA_FLUSH_ENABLE = 1u << 2,
@@ -370,29 +353,21 @@ inline constexpr std::uint32_t NVC6B5_LAUNCH_DMA_DATA_TRANSFER_TYPE_NON_PIPELINE
                                NVC6B5_LAUNCH_DMA_SRC_MEMORY_LAYOUT_PITCH = 1u << 7,
                                NVC6B5_LAUNCH_DMA_DST_MEMORY_LAYOUT_PITCH = 1u << 8;
 
-// Launch descriptors (queue meta data): version 3 for Ampere and Ada
-// (clc6c0qmd.h), version 5 for Blackwell (clcec0qmd.h). Fields are bit
-// ranges {high bit, low bit}, named after NVIDIA's; the values below mean the
-// same in both versions.
 namespace qmd {
 struct Field {
   unsigned high, low;
-  unsigned shift = 0;  // the field holds the value shifted right by this
-  unsigned stride = 0; // constant buffer i's field lies i * stride bits on
+  unsigned shift = 0;
+  unsigned stride = 0;
   constexpr Field at(unsigned i) const { return {high + i * stride, low + i * stride, shift, stride}; }
 };
-// A value wider than one field: `lower` holds its low bits, shifted by
-// lower.shift, and `upper` the rest.
 struct Split {
   Field lower, upper;
   constexpr Split at(unsigned i) const { return {lower.at(i), upper.at(i)}; }
 };
-// A field every launch of a format sets to the same value.
 struct Setting {
   Field field;
   std::uint32_t value;
 };
-// One descriptor format: its size and where the fields this backend writes lie.
 struct Format {
   unsigned words;
   std::span<const Setting> fixed;
@@ -401,7 +376,6 @@ struct Format {
       cta_thread_dimension0, cta_thread_dimension1, cta_thread_dimension2;
   Split program_address, program_prefetch_addr;
   Field program_prefetch_size;
-  // Constant buffers 0 to 7: field(0).at(i).
   Split constant_buffer_addr;
   Field constant_buffer_size, constant_buffer_valid, constant_buffer_invalidate;
   Field cwd_membar_type, dependent_qmd0_enable, dependent_qmd0_action, dependent_qmd0_prefetch, dependent_qmd0_pointer;
@@ -412,18 +386,26 @@ inline constexpr unsigned constant_buffers = 8;
 inline constexpr std::uint32_t CWD_MEMBAR_TYPE_L1_SYSMEMBAR = 1, CWD_MEMBAR_TYPE_L1_MEMBAR = 3,
                                DEPENDENT_QMD_ACTION_QMD_SCHEDULE = 1, RELEASE_STRUCTURE_SIZE_SEMAPHORE_ONE_WORD = 1;
 
-// One barrier, no limit on calls, samplers by header index, up to 100 KiB of
-// shared memory per SM (0x1a), and a data cache invalidated at the start of
-// every launch, which reads what earlier launches and the host wrote.
+inline constexpr std::uint32_t QMD_TYPE_GRID_CTA = 2, API_VISIBLE_CALL_LIMIT_NO_CHECK = 1, SAMPLER_INDEX_VIA_HEADER_INDEX = 1;
+inline constexpr std::uint32_t sm_shared_memory_kib[] = {32, 64, 100};
+constexpr std::uint32_t sm_config_shared_mem_size(std::uint32_t kib) { return kib * 1024 / 4096 + 1; }
+
+namespace v3 {
+inline constexpr Field QMD_GROUP_ID{133, 128}, SM_GLOBAL_CACHING_ENABLE{134, 134}, INVALIDATE_SHADER_DATA_CACHE{189, 189},
+    API_VISIBLE_CALL_LIMIT{378, 378}, SAMPLER_INDEX{382, 382}, MAX_SM_CONFIG_SHARED_MEM_SIZE{574, 569},
+    QMD_MAJOR_VERSION{583, 580}, BARRIER_COUNT{767, 763};
+}
 inline constexpr Setting version3_fixed[] = {
-    {{583, 580}, 3},    // QMD_MAJOR_VERSION
-    {{133, 128}, 0x3f}, // QMD_GROUP_ID
-    {{134, 134}, 1},    // SM_GLOBAL_CACHING_ENABLE
-    {{378, 378}, 1},    // API_VISIBLE_CALL_LIMIT_NO_CHECK
-    {{382, 382}, 1},    // SAMPLER_INDEX_VIA_HEADER_INDEX
-    {{767, 763}, 1},    // BARRIER_COUNT
-    {{574, 569}, 0x1a}, // MAX_SM_CONFIG_SHARED_MEM_SIZE
-    {{189, 189}, 1},    // INVALIDATE_SHADER_DATA_CACHE
+    {v3::QMD_MAJOR_VERSION, 3},
+    {v3::QMD_GROUP_ID, 0x3f},
+    {v3::SM_GLOBAL_CACHING_ENABLE, 1},
+    {v3::API_VISIBLE_CALL_LIMIT, API_VISIBLE_CALL_LIMIT_NO_CHECK},
+    {v3::SAMPLER_INDEX, SAMPLER_INDEX_VIA_HEADER_INDEX},
+    {v3::BARRIER_COUNT, 1},
+    {v3::MAX_SM_CONFIG_SHARED_MEM_SIZE, sm_config_shared_mem_size(100)},
+    // A launch reads what earlier launches and the host wrote; without this an
+    // SM serves it from data it cached before those writes.
+    {v3::INVALIDATE_SHADER_DATA_CACHE, 1},
 };
 inline constexpr Format version3{
     .words = 0x40,
@@ -458,15 +440,20 @@ inline constexpr Format version3{
     .release0_enable = {823, 823},
 };
 
+namespace v5 {
+inline constexpr Field QMD_GROUP_ID{149, 144}, QMD_TYPE{153, 151}, API_VISIBLE_CALL_LIMIT{456, 456}, SAMPLER_INDEX{457, 457},
+    QMD_MAJOR_VERSION{471, 468}, INVALIDATE_SHADER_DATA_CACHE{475, 475}, BARRIER_COUNT{1141, 1137},
+    MAX_SM_CONFIG_SHARED_MEM_SIZE{1174, 1169};
+}
 inline constexpr Setting version5_fixed[] = {
-    {{471, 468}, 5},     // QMD_MAJOR_VERSION
-    {{149, 144}, 0x3f},  // QMD_GROUP_ID
-    {{153, 151}, 2},     // QMD_TYPE_GRID_CTA
-    {{456, 456}, 1},     // API_VISIBLE_CALL_LIMIT_NO_CHECK
-    {{457, 457}, 1},     // SAMPLER_INDEX_VIA_HEADER_INDEX
-    {{1141, 1137}, 1},   // BARRIER_COUNT
-    {{1174, 1169}, 0x1a}, // MAX_SM_CONFIG_SHARED_MEM_SIZE
-    {{475, 475}, 1},     // INVALIDATE_SHADER_DATA_CACHE
+    {v5::QMD_MAJOR_VERSION, 5},
+    {v5::QMD_GROUP_ID, 0x3f},
+    {v5::QMD_TYPE, QMD_TYPE_GRID_CTA},
+    {v5::API_VISIBLE_CALL_LIMIT, API_VISIBLE_CALL_LIMIT_NO_CHECK},
+    {v5::SAMPLER_INDEX, SAMPLER_INDEX_VIA_HEADER_INDEX},
+    {v5::BARRIER_COUNT, 1},
+    {v5::MAX_SM_CONFIG_SHARED_MEM_SIZE, sm_config_shared_mem_size(100)},
+    {v5::INVALIDATE_SHADER_DATA_CACHE, 1},
 };
 inline constexpr Format version5{
     .words = 0x60,

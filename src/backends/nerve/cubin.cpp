@@ -5,8 +5,8 @@
 #include <stdexcept>
 #include <string_view>
 
-// The ELF64 layouts are written out so the reader builds on every platform;
-// the cubin is little endian whatever the host is.
+// The ELF64 layouts are written out because <elf.h> exists on Linux only, and
+// this file builds on every platform.
 namespace {
 struct Header {
   std::uint8_t ident[16];
@@ -34,18 +34,13 @@ struct Rela {
 };
 constexpr std::uint32_t progbits = 1, symtab = 2, rela = 4, nobits = 8, rel = 9;
 constexpr std::uint64_t allocated = 2;
-// .nv.info attributes whose payload this backend reads; the payloads are
-// {symbol index, value} except where noted.
 constexpr std::uint8_t format_sized = 4;
 constexpr std::uint8_t attr_param_cbank = 0x0a;  // {symbol, u16 offset, u16 bytes}
 constexpr std::uint8_t attr_min_stack = 0x12;
 constexpr std::uint8_t attr_kparam_info = 0x17;  // {index, u16 ordinal, u16 offset, flags}
 constexpr std::uint8_t attr_regcount = 0x2f;
-// Relocation types NVRTC uses for the image's own addresses.
 constexpr std::uint32_t r_cuda_64 = 2, r_cuda_abs32_lo = 0x38, r_cuda_abs32_hi = 0x39;
 
-// More than any module intellect generates needs; a section claiming more is
-// a corrupt file, not something to allocate.
 constexpr std::uint64_t max_image_bytes = 1ull << 30, max_constant0_bytes = 1ull << 16;
 
 [[noreturn]] void fail(const std::string &what) { throw std::runtime_error("nerve: cubin " + what); }
@@ -99,7 +94,6 @@ Cubin read_cubin(std::span<const std::uint8_t> blob) {
 
   const std::string_view text = ".text.", constant = ".nv.constant", shared = ".nv.shared.", info = ".nv.info";
   Cubin out;
-  // Kernels first, so the sections that describe a kernel find it.
   for (const auto &name : names)
     if (starts_with(name, text)) out.kernels[name.substr(text.size())];
   auto kernel = [&](const std::string &name) -> CubinKernel & {
@@ -158,12 +152,9 @@ Cubin read_cubin(std::span<const std::uint8_t> blob) {
     if (s.type == rela || s.type == rel) {
       if (s.info >= sections.size()) fail("has relocations for a missing section");
       if (placed[s.info] == unplaced) {
-        // Debug information is not loaded. Constant buffer 0 is, per launch,
-        // and nothing relocates the copies.
         if ((sections[s.info].flags & allocated) && s.bytes) fail("relocates " + names[s.info]);
         continue;
       }
-      // REL entries are RELA entries without the addend.
       const size_t entry_bytes = s.type == rela ? sizeof(Rela) : offsetof(Rela, addend);
       const size_t count = s.bytes / entry_bytes;
       const std::uint8_t *entries = in_file(s.offset, count * entry_bytes, "relocations");
@@ -178,8 +169,6 @@ Cubin read_cubin(std::span<const std::uint8_t> blob) {
           fail("relocates against " + text_at(*symbol_names, target.name) + ", which is not loaded");
         const std::uint64_t at = placed[s.info] + entry.offset;
         if (at > out.image.size() || 8 > out.image.size() - at) fail("relocates outside " + names[s.info]);
-        // Without one, the addend is what the image holds where the address
-        // goes, as NVRTC writes it for sm_86 tables.
         if (s.type == rel) {
           if (type != r_cuda_64) fail("uses relocation type " + std::to_string(type) + " without an addend in " + name);
           std::memcpy(&entry.addend, out.image.data() + at, 8);
@@ -204,7 +193,7 @@ Cubin read_cubin(std::span<const std::uint8_t> blob) {
       std::memcpy(&size, bytes + at + 2, 2);
       const std::uint8_t *payload = bytes + at + 4;
       at += 4;
-      if (format != format_sized) continue; // the size field is the value
+      if (format != format_sized) continue; // NVRTC puts the value where the size goes
       if (size > s.bytes - at) fail("has a truncated attribute in " + name);
       at += size;
       std::uint32_t first = 0, second = 0;
@@ -212,7 +201,7 @@ Cubin read_cubin(std::span<const std::uint8_t> blob) {
       if (module && (attribute == attr_regcount || attribute == attr_min_stack) && size >= 8) {
         if (first >= symbols.size()) fail("describes a missing symbol");
         const auto found = out.kernels.find(text_at(*symbol_names, symbols[first].name));
-        if (found == out.kernels.end()) continue; // a function the kernels call
+        if (found == out.kernels.end()) continue;
         (attribute == attr_regcount ? found->second.registers : found->second.stack_bytes) = second;
       } else if (owner && attribute == attr_param_cbank && size >= 8) {
         owner->argument_base = second & 0xffff;
@@ -229,8 +218,8 @@ Cubin read_cubin(std::span<const std::uint8_t> blob) {
       if (std::uint64_t(k.argument_base) + offset + 8 > k.constant0.size())
         fail("puts an argument of " + name + " outside constant buffer 0");
   }
-  // Instruction prefetch reads past the last instruction; keep that mapped.
-  out.image.resize((out.image.size() + 0xfff) / 0x1000 * 0x1000 + 0x1000, 0);
+  constexpr std::uint64_t page = 0x1000, instruction_prefetch_overrun = page;
+  out.image.resize((out.image.size() + page - 1) / page * page + instruction_prefetch_overrun, 0);
   return out;
 }
 }
