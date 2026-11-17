@@ -17,7 +17,7 @@
 #include <vector>
 
 namespace nn {
-using TensorPtr = std::shared_ptr<Tensor>;
+using ::TensorPtr;
 
 namespace detail {
 class Draws;

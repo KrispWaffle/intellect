@@ -45,7 +45,10 @@ tensor as possibly changed for executors that keep inputs on a device; on a
 const tensor, `values()` returns a read-only span and marks nothing. Both throw
 `std::logic_error` unless `has_storage()`, which is true for an ARRAY that
 holds `numel()` values. A CONST scalar such as `tensor(2.0f)` holds its value
-in `const_value`. Tensors are graph nodes, so they cannot be copied.
+in `const_value`. Tensors are graph nodes, so they cannot be copied. Code holds
+them through `TensorPtr`, the alias of `std::shared_ptr<Tensor>` that
+`frontend/tensor.hpp` declares beside `Tensor`; `nn::TensorPtr` names the same
+type.
 
 An ARRAY can hold f16 or bf16 bit patterns instead of float32 values, to halve
 the bytes a kernel reads. `tensor(shape, StorageType::BF16, bits)` keeps
@@ -646,7 +649,9 @@ gradient where `x > 0` or `x` is NaN and +0 elsewhere, including at 0, as
 PyTorch's `relu` does. Max/min reductions split it evenly between tied
 elements. `clamp(x, lo, hi)` has gradient 1 strictly inside `(lo, hi)` and 0
 at a bound, outside it and for NaN, which matches PyTorch's `clamp` with
-scalar bounds from PyTorch 2.14.
+scalar bounds from PyTorch 2.14. So `clamp(x, 0, inf)` has `relu(x)`'s values
+but not its gradient: at NaN and +inf, `relu` sends the gradient and `clamp`
+sends 0.
 `abs` has gradient `sign(x)`, which is 0 at both zeros and at NaN, as in
 PyTorch, `tanh` has gradient `1 - tanh(x)^2`, and `erf` has gradient
 `2/sqrt(pi) exp(-x^2)`, which is 0 at both infinities, as in PyTorch.

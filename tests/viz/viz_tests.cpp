@@ -7,6 +7,7 @@
 #include <chrono>
 #include <cmath>
 #include <cstdio>
+#include <cstdlib>
 #include <filesystem>
 #include <fstream>
 #include <limits>
@@ -51,6 +52,16 @@ std::shared_ptr<Tensor> two_const_folds() {
 
 int main(int argc, char **argv) {
   if (argc == 2 && std::string(argv[1]) == "--exit-serve") {
+    generate(two_const_folds());
+    return viz::enabled() ? 0 : 1;
+  }
+  if (argc == 3 && std::string(argv[1]) == "--exit-serve-spawn") {
+    std::thread([gate = fs::path(argv[2])] {
+      for (int i = 0; i < 1200 && !fs::exists(gate); i++)
+        std::this_thread::sleep_for(std::chrono::milliseconds(50));
+      const std::string pid = gate.string() + ".pid";
+      std::system(("sleep 60 </dev/null >/dev/null 2>&1 & echo $! > '" + pid + "'").c_str());
+    }).detach();
     generate(two_const_folds());
     return viz::enabled() ? 0 : 1;
   }

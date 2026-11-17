@@ -104,6 +104,8 @@ constexpr std::size_t storage_bytes(StorageType type) {
 const char *storage_name(StorageType type);
 
 struct Tensor;
+using TensorPtr = std::shared_ptr<Tensor>;
+
 // A composite operation's own adjoint: given the upstream gradient of the node
 // that holds it, the {source, gradient} pairs to add, each source reachable
 // from that node through src.
@@ -360,8 +362,9 @@ std::shared_ptr<Tensor> stateless_uniform(const std::shared_ptr<Tensor> &seed,
 // maximum(a, 0). The gradient is the upstream gradient where a > 0 or a is
 // NaN and +0 elsewhere, as in PyTorch.
 std::shared_ptr<Tensor> relu(const std::shared_ptr<Tensor> &a);
-// A tie returns the bound and NaN propagates, so clamp(x, 0, inf) is relu(x).
-// The gradient is 1 strictly inside (lo, hi) and 0 at a bound, as in PyTorch.
+// A tie returns the bound and NaN propagates, so clamp(x, 0, inf) has relu(x)'s
+// values. The gradient is 1 strictly inside (lo, hi) and 0 at a bound and for
+// NaN, as in PyTorch.
 std::shared_ptr<Tensor> clamp(const std::shared_ptr<Tensor> &a, float lo, float hi);
 // One dimension may be -1.
 std::shared_ptr<Tensor> reshape(const std::shared_ptr<Tensor> &a,

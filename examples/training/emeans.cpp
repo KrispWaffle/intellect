@@ -15,7 +15,6 @@
 #include <vector>
 
 namespace {
-using TensorPtr = std::shared_ptr<Tensor>;
 using Clock = std::chrono::steady_clock;
 
 struct Config {

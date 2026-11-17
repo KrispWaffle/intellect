@@ -190,6 +190,67 @@ def check_browser(exe, out):
     check("browser-noise" not in proc.stderr.read(), "the server's stderr holds none of the opener's output")
 
 
+def check_child_releases_port(exe, out):
+    """A child the serving program starts holds neither viz's port nor a connection it accepted."""
+    if sys.platform == "win32":
+        print("SKIP child_releases_port: the program starts its child with /bin/sh")
+        return
+    gate = out / "spawn-gate"
+    pid_file = Path(f"{gate}.pid")
+    for leftover in (gate, pid_file):
+        leftover.unlink(missing_ok=True)
+    env = dict(os.environ, VIZ="1", VIZ_PORT="0", VIZ_BROWSER="0")
+    env.pop("VIZ_PATH", None)
+    proc = subprocess.Popen([exe, "--exit-serve-spawn", str(gate)], env=env, stderr=subprocess.PIPE,
+                            stdout=subprocess.DEVNULL, text=True)
+    pending, child = None, None
+    try:
+        line = proc.stderr.readline()
+        match = re.search(r"http://127\.0\.0\.1:(\d+)/", line)
+        check(match is not None, f"VIZ=1 announces its server: {line!r}")
+        if not match:
+            return
+        port = int(match.group(1))
+        pending = socket.create_connection(("127.0.0.1", port), timeout=10)
+        pending.sendall(f"GET / HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\n".encode())
+        time.sleep(0.5)
+        gate.touch()
+        for _ in range(400):
+            if pid_file.exists() and pid_file.read_text().strip():
+                child = int(pid_file.read_text())
+                break
+            time.sleep(0.05)
+        check(child is not None, "the program starts its child")
+        if child is None:
+            return
+        proc.kill()
+        proc.wait()
+        try:
+            with socket.create_connection(("127.0.0.1", port), timeout=5):
+                held = True
+        except OSError:
+            held = False
+        check(not held, "a child the program started does not keep viz's port after viz stops")
+        pending.settimeout(5)
+        try:
+            closed = pending.recv(1) == b""
+        except TimeoutError:
+            closed = False
+        except OSError:
+            closed = True
+        check(closed, "a child the program started does not keep a connection viz accepted open")
+    finally:
+        proc.kill()
+        proc.wait()
+        if pending:
+            pending.close()
+        if child:
+            try:
+                os.kill(child, 9)
+            except ProcessLookupError:
+                pass
+
+
 def check(ok, what):
     global failures
     if not ok:
@@ -664,6 +725,7 @@ def main():
     check_exit_server(str(Path(args.exe).resolve()))
     check_busy_ports(str(Path(args.exe).resolve()), out)
     check_browser(str(Path(args.exe).resolve()), out)
+    check_child_releases_port(str(Path(args.exe).resolve()), out)
 
     limit = json.loads((out / "limit.json").read_text(encoding="utf-8"))
     ids = {k["id"] for k in limit["kernels"]}

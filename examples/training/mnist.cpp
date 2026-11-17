@@ -9,8 +9,6 @@
 #include <vector>
 
 namespace {
-using TensorPtr = std::shared_ptr<Tensor>;
-
 nn::Sequential mlp() {
   return {std::make_shared<nn::Linear>(784, 128), relu, std::make_shared<nn::Linear>(128, 10)};
 }

@@ -335,7 +335,7 @@ void print(const std::vector<float> &v) {
     else if (std::isinf(v[i]))
       std::printf("%sInfinity", v[i] < 0 ? "-" : "");
     else
-      std::printf("%.9g", v[i]);
+      std::printf("%.*g", std::numeric_limits<double>::max_digits10, static_cast<double>(v[i]));
   }
   std::printf("]");
 }
