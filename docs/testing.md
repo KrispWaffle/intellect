@@ -332,7 +332,8 @@ that the helpers reject bad registrations and set the documented properties.
   hooks, steps that share a recipe, and resident checkpoints.
   `nn.learning_rate`: a changed learning rate reaches the next host or
   resident step without a compile, with and without groups. `nn.module`:
-  modules, `state_dict` loads and saves, safetensors files, dropout, and
+  modules, `state_dict` loads and saves, safetensors files (F16 and BF16
+  kept bit for bit and saved back, or widened as `widen()` does), dropout, and
   resuming a run bit for bit; it is also the worker the PyTorch module and
   dropout scripts drive. `nn.resident_training`: resident steps against host
   steps, checkpoints, the optimizer lease, lifetimes and rejected inputs.

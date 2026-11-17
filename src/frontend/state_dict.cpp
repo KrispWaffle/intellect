@@ -40,23 +40,21 @@ std::uint64_t get_le(const char *in, int bytes) {
   return value;
 }
 
-[[maybe_unused]] void swap_words(char *bytes, size_t count) {
-  for (size_t i = 0; i < count; i += 4) {
-    std::swap(bytes[i], bytes[i + 3]);
-    std::swap(bytes[i + 1], bytes[i + 2]);
-  }
+[[maybe_unused]] void swap_elements(char *bytes, size_t count, size_t size) {
+  for (size_t i = 0; i < count; i += size)
+    std::reverse(bytes + i, bytes + i + size);
 }
 
-void write_floats(std::ofstream &out, std::span<const float> values) {
-  const auto *bytes = reinterpret_cast<const char *>(values.data());
+void write_elements(std::ofstream &out, std::span<const std::byte> data, size_t size) {
+  const auto *bytes = reinterpret_cast<const char *>(data.data());
   if constexpr (std::endian::native == std::endian::little) {
-    out.write(bytes, static_cast<std::streamsize>(values.size_bytes()));
+    out.write(bytes, static_cast<std::streamsize>(data.size()));
   } else {
     char chunk[4096];
-    for (size_t at = 0; at < values.size_bytes(); at += sizeof chunk) {
-      const size_t count = std::min(sizeof chunk, values.size_bytes() - at);
+    for (size_t at = 0; at < data.size(); at += sizeof chunk) {
+      const size_t count = std::min(sizeof chunk, data.size() - at);
       std::copy(bytes + at, bytes + at + count, chunk);
-      swap_words(chunk, count);
+      swap_elements(chunk, count, size);
       out.write(chunk, static_cast<std::streamsize>(count));
     }
   }
@@ -134,6 +132,10 @@ template <class T> std::uint32_t widen_integer(std::uint64_t raw, std::string &b
   return std::bit_cast<std::uint32_t>(static_cast<float>(value));
 }
 
+StorageType half_storage(const Dtype &dtype) {
+  return dtype.name == "F16" ? StorageType::F16 : dtype.name == "BF16" ? StorageType::BF16 : StorageType::F32;
+}
+
 constexpr Dtype dtypes[] = {
     {"F32", 4, nullptr},
     {"F16", 2, widen_f16},
@@ -162,7 +164,8 @@ struct Entry {
 
 class Reader {
 public:
-  Reader(const fs::path &path, std::ifstream &in, std::uint64_t size) : path(path), in(in), size(size) {}
+  Reader(const fs::path &path, std::ifstream &in, std::uint64_t size, HalfFloats halves)
+      : path(path), in(in), size(size), halves(halves) {}
 
   StateDict read() {
     if (size < 8)
@@ -208,6 +211,16 @@ public:
       fail(std::to_string(data_size - at) + " bytes after the last tensor belong to none");
     StateDict dict;
     for (const auto &e : entries) {
+      const StorageType kept = half_storage(*e.dtype);
+      if (halves == HalfFloats::Keep && kept != StorageType::F32) {
+        std::vector<std::uint16_t> bits((e.end - e.begin) / 2);
+        auto *bytes = reinterpret_cast<char *>(bits.data());
+        take(bytes, e.end - e.begin);
+        if constexpr (std::endian::native == std::endian::big)
+          swap_elements(bytes, e.end - e.begin, 2);
+        dict.emplace(e.name, tensor(e.shape, kept, std::move(bits)));
+        continue;
+      }
       auto value = zeros(e.shape);
       if (e.dtype->widen) {
         widen(e, value->values());
@@ -215,7 +228,7 @@ public:
         auto *bytes = reinterpret_cast<char *>(value->values().data());
         take(bytes, e.end - e.begin);
         if constexpr (std::endian::native == std::endian::big)
-          swap_words(bytes, e.end - e.begin);
+          swap_elements(bytes, e.end - e.begin, 4);
       }
       dict.emplace(e.name, std::move(value));
     }
@@ -226,6 +239,7 @@ private:
   const fs::path &path;
   std::ifstream &in;
   const std::uint64_t size;
+  const HalfFloats halves;
 
   void take(char *out, std::uint64_t count) {
     if (count && !in.read(out, static_cast<std::streamsize>(count)))
@@ -322,6 +336,9 @@ std::span<const float> detail::checked_entry_values(const std::string &who, cons
   if (value->shape != shape)
     throw std::invalid_argument(who + ": '" + key + "' has shape " + shape_to_str(value->shape) +
                                 ", expected " + shape_to_str(shape));
+  if (value->storage_type() != StorageType::F32)
+    throw std::invalid_argument(who + ": '" + key + "' is stored as " + storage_name(value->storage_type()) +
+                                ", not float32; widen() it, or load the file without HalfFloats::Keep");
   return std::as_const(*value).values();
 }
 
@@ -341,7 +358,7 @@ void flush_to_disk(const fs::path &file, const fs::path &path) {
 void save(const StateDict &dict, const fs::path &path) {
   std::string header = "{";
   std::uint64_t offset = 0;
-  std::vector<std::span<const float>> data;
+  std::vector<std::pair<std::span<const std::byte>, size_t>> data;
   for (const auto &[key, value] : dict) {
     if (key == "__metadata__")
       throw std::invalid_argument("save: the name __metadata__ is reserved");
@@ -350,14 +367,19 @@ void save(const StateDict &dict, const fs::path &path) {
                                   "' is not valid UTF-8, which safetensors requires");
     if (!value)
       throw std::invalid_argument("save: '" + key + "' is null");
-    data.push_back(detail::checked_entry_values("save", key, value, value->shape));
+    const StorageType type = value->storage_type();
+    data.emplace_back(type == StorageType::F32
+                          ? std::as_bytes(detail::checked_entry_values("save", key, value, value->shape))
+                          : value->bytes(),
+                      storage_bytes(type));
     std::string dims;
     for (int d : value->shape)
       dims += (dims.empty() ? "" : ",") + std::to_string(d);
-    const std::uint64_t end = offset + 4 * data.back().size();
-    header += (header.size() > 1 ? "," : "") + json::quote(key) +
-              ":{\"dtype\":\"F32\",\"shape\":[" + dims + "],\"data_offsets\":[" +
-              std::to_string(offset) + "," + std::to_string(end) + "]}";
+    const char *dtype = type == StorageType::F16 ? "F16" : type == StorageType::BF16 ? "BF16" : "F32";
+    const std::uint64_t end = offset + data.back().first.size();
+    header += (header.size() > 1 ? "," : "") + json::quote(key) + ":{\"dtype\":\"" + dtype +
+              "\",\"shape\":[" + dims + "],\"data_offsets\":[" + std::to_string(offset) + "," +
+              std::to_string(end) + "]}";
     offset = end;
   }
   header += '}';
@@ -376,8 +398,8 @@ void save(const StateDict &dict, const fs::path &path) {
       throw std::runtime_error("save: cannot open " + path.string());
     out.write(prefix, sizeof prefix);
     out.write(header.data(), static_cast<std::streamsize>(header.size()));
-    for (const auto &values : data)
-      write_floats(out, values);
+    for (const auto &[bytes, size] : data)
+      write_elements(out, bytes, size);
     out.close();
     if (!out)
       throw std::runtime_error("save: cannot write " + path.string());
@@ -397,11 +419,11 @@ void save(const StateDict &dict, const fs::path &path) {
   }
 }
 
-StateDict load(const fs::path &path) {
+StateDict load(const fs::path &path, HalfFloats halves) {
   std::ifstream in(path, std::ios::binary | std::ios::ate);
   const auto size = in ? static_cast<std::streamoff>(in.tellg()) : -1;
   if (size < 0 || !in.seekg(0))
     throw std::runtime_error("load: cannot open " + path.string());
-  return Reader(path, in, static_cast<std::uint64_t>(size)).read();
+  return Reader(path, in, static_cast<std::uint64_t>(size), halves).read();
 }
 }

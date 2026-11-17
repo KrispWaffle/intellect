@@ -818,7 +818,8 @@ Kernel::compile(dw, Device::cpu()).run(); // 2 * w * x^2 = {1, 4}
   `-100`.
 - `SGD(params, lr = 0.001, momentum = 0, weight_decay = 0, nesterov = false)` and
   `Adam(params, lr = 0.001, betas = {0.9, 0.999}, eps = 1e-8)`.
-  Parameters must be distinct ARRAY tensors. SGD follows `torch.optim.SGD` with
+  Parameters must be distinct float32 ARRAY tensors; an f16 or bf16 one
+  throws `std::invalid_argument`. SGD follows `torch.optim.SGD` with
   `dampening=0` and has no dampening parameter, so its positional order differs
   from PyTorch's, which puts `dampening` before `weight_decay`. Momentum and
   weight decay must be finite and nonnegative. Weight decay adds
@@ -1089,7 +1090,9 @@ list without names. `state_dict()` maps every name, tied ones included, to the
 live parameter tensor.
 
 `load_state_dict(dict, strict = true)` copies the values into the existing
-parameter storage, so steps compiled earlier and the optimizer see them. A
+parameter storage, so steps compiled earlier and the optimizer see them. It
+widens an f16 or bf16 value exactly into its float32 parameter, as PyTorch's
+`copy_` does. A
 value whose shape differs from its parameter's always throws
 `std::invalid_argument`. With `strict`, so do missing and unexpected keys;
 without it they are returned as `nn::IncompatibleKeys{missing_keys,
@@ -1106,18 +1109,24 @@ and gradients of `nn::Dropout` and of `MultiheadAttention`'s dropout;
 ### Checkpoint files
 
 `frontend/state_dict.hpp` defines `nn::StateDict`, a `std::map` from names to
-float32 ARRAY tensors, like the dictionary PyTorch's `state_dict()` returns.
+ARRAY tensors, like the dictionary PyTorch's `state_dict()` returns.
 `nn::save(dict, path)` writes it as a
 [safetensors](https://huggingface.co/docs/safetensors) file and
 `nn::load(path)` reads one into new ARRAY tensors, bit for bit, including NaN,
 `-0`, infinities, rank-0 and empty tensors. The files open with
 `safetensors.torch.load_file` and the files `safetensors.torch.save_file` writes
-open with `nn::load`. `save` writes every tensor as F32. `load` reads F32
-bit for bit and widens the dtypes float32 holds exactly: F16 and BF16
-(subnormals, `-0`, infinities and NaN payloads included), BOOL, and the
-integers U8, I8, U16, I16, U32, I32, U64 and I64, so a file with int64
-position ids, label tensors or boolean masks loads as float32 tensors, and
-saving it again writes F32. An integer outside `[-2^24, 2^24]` or a BOOL byte
+open with `nn::load`. `save` writes each tensor in its
+[storage type](#creating-tensors): F32, F16 or BF16. `load` reads F32 bit for
+bit and widens the dtypes float32 holds exactly: F16 and BF16 (subnormals,
+`-0`, infinities and NaN payloads included), BOOL, and the integers U8, I8,
+U16, I16, U32, I32, U64 and I64, so a file with int64 position ids, label
+tensors or boolean masks loads as float32 tensors, and saving it again writes
+F32. `nn::load(path, nn::HalfFloats::Keep)` instead returns each F16 and BF16
+tensor as an f16 or bf16 tensor holding the file's bits, in half the memory,
+for inference on a backend that reads them; `save` writes them back as F16
+and BF16, and other dtypes load as with the default `HalfFloats::Widen`.
+Training needs float32: an optimizer refuses an f16 or bf16 parameter, and
+optimizer and generator state refuses an f16 or bf16 entry. An integer outside `[-2^24, 2^24]` or a BOOL byte
 other than 0 or 1 is rejected with an error naming the tensor, the element and
 the value, because float32 would round it (see
 [integer and boolean values](operations.md#integer-and-boolean-values)). Any
