@@ -2644,6 +2644,10 @@ void replanned(const GeneratedKernel &kernel) {
       r.steps.erase(std::find_if(r.steps.begin(), r.steps.end(),
                                  [](const Step &step) { return step.kind == "schedule"; }),
                     r.steps.end());
+      // The stage graph's nodes carry their stage's schedule, so they are
+      // interned anew rather than reused.
+      for (int stage = 0; stage < r.stages; ++stage)
+        r.index.erase("P|stage|" + std::to_string(stage));
       guarded(*it, [&](KernelRecord &record) {
         record.add_plan(kernel.plan);
         record.add_linear(kernel.plan);

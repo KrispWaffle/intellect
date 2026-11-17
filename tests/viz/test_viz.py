@@ -361,6 +361,11 @@ def check_staged_search(trace, said, running):
           f"{sum(q['measured'] for q in staged)} of {measured} plans")
     code = next((s for s in k["steps"] if s["kind"] == "code"), {})
     check(code.get("source") == running, "the kernel's source step is the source the search selected")
+    schedule = next((s for s in k["steps"] if s["kind"] == "schedule"), {"stages": []})
+    graph = next((s for s in k["steps"] if s["name"] == "stage graph"), {"nodes": []})
+    drawn = [k["nodes"][i]["arg"] for i in graph["nodes"] if k["nodes"][i]["op"] == "STAGE"]
+    check(drawn == [f"S{s['index']} {s['schedule']}" for s in schedule["stages"]],
+          f"the stage graph draws the schedules the schedule step lists: {drawn}")
 
 
 def check_values(trace, args):
