@@ -316,6 +316,17 @@ int main(int argc, char **argv) {
         std::ofstream(out / "search.txt") << searched.measured << ' ' << searched.rejected << ' ' << searched.rounds << ' '
                                           << searched.requested_ms << ' ' << searched.selected_ms << ' '
                                           << searched.complete << '\n';
+        search.budget = std::chrono::seconds(5);
+        set_compile_search(search);
+        const CompileSearchTally before = compile_search_tally();
+        const Kernel staged = Kernel::compile(nn::softmax(matmul(left, right)), options);
+        const CompileSearchTally after = compile_search_tally();
+        set_compile_search(std::nullopt);
+        check(staged.generated().plan.stages.size() > 1 && after.searched > before.searched,
+              "the compile search searched a kernel of several stages a stage at a time");
+        std::ofstream(out / "staged.txt") << staged.generated().viz_id << ' ' << after.searched - before.searched
+                                          << ' ' << after.measured - before.measured << '\n';
+        std::ofstream(out / "staged.c") << staged.generated().source;
       }
       const std::vector<float> some{1, std::numeric_limits<float>::quiet_NaN(), 3,
                                     std::numeric_limits<float>::infinity()};

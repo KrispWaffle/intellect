@@ -98,6 +98,12 @@ eq(groupsOf(parent), [[0, 1], [2]], 'stages with the same code on other buffers 
 eq(parent.groups.map(g => g.label), ['exp_4x8', 'add_4x8'], 'groups are labeled by summary');
 assert.equal(trace.recorded, 1, 'derived children are not counted as recorded kernels');
 
+const search = (id, stage) => ({ id, kernel: 7, ...(stage == null ? {} : { stage }), done: true, batches: [] });
+const searched = prepare({ kernels: [copy(layers)], events: [], searches: [search(1, 1), search(2, 2), search(3)] });
+const searchesOf = k => k.steps.filter(st => st.kind === 'search').map(st => st.search.id);
+eq(searched.kernels.map(k => [k.id, searchesOf(k)]), [[7, [3]], ['7.0', []], ['7.1', [1]], ['7.2', [2]]],
+  'a stage search is a step of the stage it searched, and a whole-kernel search of the kernel');
+
 function split(what, mutate) {
   const t = copy(layers);
   mutate(t, t.steps[1].stages[1]);
