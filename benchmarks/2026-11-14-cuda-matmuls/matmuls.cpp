@@ -21,7 +21,9 @@
 // in place, else nan, and the program says so on stderr. Where Default copies
 // a left view and tiles the copy (card #107), default is that plan and
 // inplace_tile is that plan with the copy dropped and the matmul on the 16x16
-// tile over the view in place. default is nan elsewhere.
+// tile over the view in place. default is nan elsewhere. copy_wide is the
+// Baseline plan with its matmul on the 32x32 tile, where M and N are 32 or
+// more, else nan.
 //
 // Every variant keeps the scalar order, so every checked call must match the
 // first variant's bits for its input set; two input sets alternate and the
@@ -464,9 +466,9 @@ void transposed_row(const Shape &s, const Settings &settings, Sink &sink) {
     const bool tiled = block_local(matmul_stage(fused.plan).schedule);
     in_place = fused.plan.stages.size() == 1 && tiled;
     copied = !right && fused.plan.stages.size() == 2 && tiled;
-    GeneratedKernel tiled_copy = forced(copy, lanes);
-    candidates.push_back({"copy_scalar", CudaJitKernel::compile(std::move(copy))});
-    candidates.push_back({"copy_tile", CudaJitKernel::compile(std::move(tiled_copy))});
+    candidates.push_back({"copy_scalar", CudaJitKernel::compile(copy)});
+    candidates.push_back({"copy_tile", CudaJitKernel::compile(forced(copy, lanes))});
+    if (s.m >= 32 && s.n >= 32) candidates.push_back({"copy_wide", CudaJitKernel::compile(forced(copy, 2))});
     if (in_place) candidates.push_back({"inplace_tile", CudaJitKernel::compile(std::move(fused))});
     if (copied) {
       candidates.push_back({"inplace_tile", CudaJitKernel::compile(view_in_place(fused))});
@@ -476,17 +478,23 @@ void transposed_row(const Shape &s, const Settings &settings, Sink &sink) {
   if (!in_place && !copied) std::cerr << "Default does not tile " << name(s) << " in place: " << stages << '\n';
   const double compile_s = seconds_since(t0);
   const Timed t = time_row(candidates, x, size_t(s.m) * s.n, s, settings);
-  const double nan = std::numeric_limits<double>::quiet_NaN();
-  const double inplace_ms = in_place || copied ? t.ms[2] : nan, default_ms = copied ? t.ms[3] : nan;
+  const char *const columns[] = {"copy_scalar", "copy_tile", "copy_wide", "inplace_tile", "default"};
   std::ostream &csv = sink.out();
   csv << (right ? "right" : "left") << ',' << s.m << ',' << s.k << ',' << s.n << ',' << t.reps << std::fixed
-      << std::setprecision(5) << ',' << t.ms[0] << ',' << t.ms[1] << ',' << inplace_ms << ',' << default_ms
-      << ",shared" << 16 * lanes << ",\"" << stages << "\",\"" << reasons << "\"," << std::setprecision(2)
+      << std::setprecision(5);
+  std::cout << name(s) << std::setprecision(4);
+  for (const char *column : columns) {
+    double ms = std::numeric_limits<double>::quiet_NaN();
+    for (size_t c = 0; c < candidates.size(); ++c)
+      if (std::string(candidates[c].name) == column) ms = t.ms[c];
+    csv << ',' << ms;
+    std::cout << ' ' << column << ' ' << ms;
+  }
+  csv << ",shared" << 16 * lanes << ",\"" << stages << "\",\"" << reasons << "\"," << std::setprecision(2)
       << t.other_cpus << '\n';
   csv.flush();
-  std::cout << name(s) << std::setprecision(4) << " copy_scalar " << t.ms[0] << " copy_tile " << t.ms[1]
-            << " inplace_tile " << inplace_ms << " default " << default_ms << std::setprecision(1) << " compile "
-            << compile_s << " s time " << seconds_since(t0) - compile_s << " s" << std::endl;
+  std::cout << std::setprecision(1) << " compile " << compile_s << " s time " << seconds_since(t0) - compile_s
+            << " s" << std::endl;
 }
 } // namespace
 
@@ -521,7 +529,7 @@ int main(int argc, char **argv) {
              "family,b,m,k,n,reps,scalar_ms,shared16_ms,shared32_ms,shared64_ms,shared128_ms,"
              "default_schedule,default_reason,other_cpus"};
   Sink transposed{out + "-transposed.csv",
-                  "view,m,k,n,reps,copy_scalar_ms,copy_tile_ms,inplace_tile_ms,default_ms,copy_tile,default_schedule,"
+                  "view,m,k,n,reps,copy_scalar_ms,copy_tile_ms,copy_wide_ms,inplace_tile_ms,default_ms,copy_tile,default_schedule,"
                   "default_reason,other_cpus"};
   for (const auto &s : rows) {
     if (s.view == View::None) plain_row(s, settings, plain);

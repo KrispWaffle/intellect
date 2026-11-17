@@ -194,7 +194,7 @@ why a stage has its schedule:
 | `matmul below measured tile threshold` | a CUDA matmul of fewer than 2^24 products and fewer than 24 tiles of 64x64 outputs, or of fewer than 16 output rows or columns |
 | `strict 16x16x16 matmul` | tiled automatically: [`shared_tile(stage, 1)`](#blocks-and-shared-tiles) |
 | `strict 64x64x16 register-tiled matmul` | tiled automatically, with at least 24 tiles of 64x64 outputs across all batches: `shared_tile(stage, 4)` |
-| `strict 32x32x16 register-tiled matmul` | tiled automatically, with fewer, M and N of 32 or more and no operand read in place through a view: `shared_tile(stage, 2)` |
+| `strict 32x32x16 register-tiled matmul` | tiled automatically, with fewer, M and N of 32 or more, 17 or more tiles of 32x32 outputs and no operand read in place through a view: `shared_tile(stage, 2)` |
 | `matmul whose padded tiles exceed the int index range` | a matmul above its tile threshold whose output, padded to whole 16x16 tiles, has more than 2^31 - 1 positions; scalar |
 | `strict 16x16x16 matmul reads a transposed operand in place` | ordinary 2D with M, N >= 32, tiled to read a transpose in place |
 | `strict 64x64x16 register-tiled matmul reads a transposed operand in place` | the same, with at least 24 tiles of 64x64 outputs |
@@ -597,8 +597,9 @@ A tile is `shared_tile(stage, 4)`, the 64x64 register tile, where the output
 has 24 or more of its blocks, `batches * ceil(M / 64) * ceil(N / 64)`, and its
 padding to whole 64x64 tiles has at most 2^31 - 1 positions; it is
 `shared_tile(stage, 2)`, the 32x32 tile, elsewhere where M and N are 32 or
-more and no operand is read in place through a view, and `shared_tile(stage, 1)`,
-the 16x16 tile, otherwise. A matmul whose padding to
+more, the output has 17 or more of its blocks, `batches * ceil(M / 32) *
+ceil(N / 32)`, and no operand is read in place through a view, and
+`shared_tile(stage, 1)`, the 16x16 tile, otherwise. A matmul whose padding to
 whole 16x16 tiles would have more positions than that stays scalar.
 
 A WebGPU reduction:
@@ -1041,7 +1042,9 @@ copies. Below the size threshold, a 2D left view with M and N of 32 or more
 is still tiled in place, because its copy would leave the matmul scalar:
 against the copy and a scalar matmul, the tile in place took 0.73 to 0.76 of
 the time on the RTX 3060 Ti and 1.05 to 1.19 on the RTX 5070, on the eight
-such shapes of the sweep.
+such shapes of the sweep. Rerun on the RTX 3060 Ti with this rule, the 38
+shapes it copies ran in 0.44 to 0.93 of the time of their old tile in place
+(`left-copy-transposed.txt` in the same benchmark directory).
 
 Where the matmul is tiled either way, the sweep of PR #185 timed reading a 2D
 transposed view in place against copying the view, on an RTX 3060 Ti (CUDA
@@ -1061,8 +1064,9 @@ The tile is [`shared_tile`'s transformations](#blocks-and-shared-tiles),
 padded where it does not divide M or N. A tiled matmul uses the 64x64x16
 register tile when its output covers at least 24 tiles of 64x64
 (`cuda_register_tile_min_blocks`), counting every batch; below that, the
-32x32x16 tile where M and N are 32 or more (`cuda_wide_tile_min_extent`) and
-it reads no view in place, and the 16x16x16 tile otherwise
+32x32x16 tile where M and N are 32 or more (`cuda_wide_tile_min_extent`), its
+output covers at least 17 tiles of 32x32 (`cuda_wide_tile_min_blocks`) and it
+reads no view in place, and the 16x16x16 tile otherwise
 ([the tile size threshold](#the-tile-size-threshold)). Each of the 64x64
 tile's 256 threads keeps a 4x4 block of outputs in registers, so one
 shared-memory read feeds four products. Fewer blocks than SMs leave the GPU
@@ -1144,8 +1148,13 @@ each, score a rule by the shapes where its pick is not the fastest:
   32x32 tile ran 0.56 to 0.81 of its time on the 16 such shapes of the RTX 3060
   Ti sweep and 0.72 to 0.83 on the 5 the RTX 5070 timed. No sweep timed it over
   a view read in place, so such a matmul keeps the 16x16 tile.
+- `cuda_wide_tile_min_blocks`, 17. Those shapes all had 32 or more blocks of
+  the 32x32 tile. Over a copied transposed operand on the RTX 3060 Ti, the
+  32x32 tile ran 0.61 to 0.88 of the 16x16 tile's time on the 14 shapes with
+  32 or more of its blocks, and 1.05 to 1.47 (median 1.38) on the 36 with 16
+  or fewer, so those keep the 16x16 tile. No sweep has timed 17 to 31 blocks.
 
-The last two sweeps are in
+The last three sweeps are in
 [benchmarks/2026-11-14-cuda-matmuls](https://github.com/KrispWaffle/intellect/tree/main/benchmarks/2026-11-14-cuda-matmuls).
 
 ## CPU matmul selection

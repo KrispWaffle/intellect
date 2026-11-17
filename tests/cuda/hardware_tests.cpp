@@ -1414,7 +1414,7 @@ static void automatic_view_tiles(bool reuse) {
         generated.launches[0].grid_x == 81, "automatic view tile of one view on both sides reads in place");
   auto kernel = CudaJitKernel::compile(std::move(generated), shared_options(reuse));
   equal_bits(kernel.run(), host_matmul(square, square).values, "automatic view tile of one view on both sides");
-  for (auto [rows, inner, columns, tile] : {std::tuple{64, 4096, 64, 32}, {24, 1024, 1024, 16}}) {
+  for (auto [rows, inner, columns, tile] : {std::tuple{64, 1024, 1024, 32}, {64, 4096, 64, 16}, {24, 1024, 1024, 16}}) {
     const auto lhs = host_random(rng, {rows, inner}), rhs = host_random(rng, {inner, columns});
     const auto stored_lhs = host_permute(lhs, {1, 0});
     auto x = std::make_shared<Tensor>(stored_lhs.shape, stored_lhs.values);

@@ -21,6 +21,7 @@ two passes agree within 5.7% on every one of 2,090 plain times.
 | `pass{1,2}-plain.csv`, `pass{1,2}-transposed.csv`, `*.log`, `passes.log` | the passes |
 | `tile_rule.py`, `tile-rule.txt` | tile rules scored against today's on this sweep and the RTX 5070's two |
 | `transposed.py`, `transposed.txt` | the tile over a view in place against copying the view |
+| `left-copy-pass{1,2}-*`, `left-copy-transposed.txt` | the transposed set after card #107 |
 
 ```sh
 INTELLECT=../../build/release/intellect ./run_passes.sh pass1 pass2
@@ -129,3 +130,49 @@ The transposed rows agree with the RTX 3060 Ti (`rtx5070-transposed.txt`):
 a right operand read in place took 0.54 to 1.00 of copying it and tiling the
 copy, and a left operand read in place 1.08 to 1.71, median 1.17 where M and
 N are 32 or more.
+
+## After card #107: a left view copied, the 32x32 tile from 17 blocks
+
+Card #107 makes `Default` copy a transposed left operand and tile the copy
+where the size threshold tiles it, for M of 64 or less, N of 1,024 or less and
+K of 16,384 or less. A first run of the transposed set after that change found
+the copy slower than the old tile in place on 7 shapes, by up to 1.33 at
+64x4096x64. The copy took the 32x32 tile there, which `cuda_matmul` picks from
+M and N of 32 and has been timed only from 32 of its blocks (the plain set
+above). Over the copy, the 32x32 tile lost to the 16x16 tile wherever it had 16
+or fewer blocks, so the 32x32 tile now needs 17 or more
+(`cuda_wide_tile_min_blocks`). No sweep has timed 17 to 31 blocks.
+
+Rerun on 2026-11-17 on the RTX 3060 Ti (driver 575.57.08, CUDA 12.9), Intel
+Core i7-12700, a Release build with GCC 13.3, with that rule. Two passes,
+fixed beforehand, started after 90 s with no build, test or GPU job on the
+machine; other processes kept at most 1.18 CPUs busy during a row
+(`other_cpus`). The two passes agree within 1.3% on all 604 times. The
+program now also times, where `Default` copies a left view, the plan it had
+before (`inplace_tile`, the copy dropped and the 16x16 tile over the view in
+place) beside `Default`'s (`default`), and on every shape with M and N of 32
+or more, the copy on the 32x32 tile (`copy_wide`). Every variant matched the
+scalar stage bit for bit.
+
+```sh
+INTELLECT=../../build/release/intellect SWEEP_ARGS='--set transposed' ./run_passes.sh left-copy-pass1 left-copy-pass2
+python3 transposed.py left-copy-pass1-transposed.csv left-copy-pass2-transposed.csv > left-copy-transposed.txt
+```
+
+| Shapes | Count | Ratio | Range | Median |
+|---|---:|---|---|---:|
+| left, M or N of 16 to 31, copied by `Default` | 21 | `Default` / tile in place | 0.70 to 0.91 | 0.85 |
+| left, M and N of 32 or more, copied by `Default` | 17 | `Default` / tile in place | 0.44 to 0.93 | 0.76 |
+| both views, 16 or fewer 32x32 blocks | 36 | 32x32 / 16x16 over the copy | 1.05 to 1.47 | 1.38 |
+| both views, 32 or more 32x32 blocks | 14 | 32x32 / 16x16 over the copy | 0.61 to 0.88 | 0.72 |
+
+Every left shape `Default` now copies runs faster than its tile in place did.
+The right view and the eight left shapes below the size threshold keep the
+plans they had, and their ratios fall within 0.05 of the 2026-11-14 passes.
+
+The same run on the RTX 5070, to be recorded beside these:
+
+```sh
+INTELLECT=../../build/release/intellect SWEEP_ARGS='--set transposed' ./run_passes.sh rtx5070-left-copy-pass1 rtx5070-left-copy-pass2
+python3 transposed.py rtx5070-left-copy-pass1-transposed.csv rtx5070-left-copy-pass2-transposed.csv > rtx5070-left-copy-transposed.txt
+```

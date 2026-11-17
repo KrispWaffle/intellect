@@ -266,6 +266,7 @@ constexpr std::uint64_t cuda_tile_min_extent = 16;
 constexpr std::uint64_t cuda_transposed_tile_min_extent = 32;
 constexpr std::uint64_t cuda_register_tile_min_blocks = 24;
 constexpr std::uint64_t cuda_wide_tile_min_extent = 32;
+constexpr std::uint64_t cuda_wide_tile_min_blocks = 17;
 constexpr std::uint64_t cuda_left_copy_timed_max_m = 64;
 constexpr std::uint64_t cuda_left_copy_timed_max_n = 1024;
 constexpr std::uint64_t cuda_left_copy_timed_max_k = 16384;
@@ -295,9 +296,11 @@ StageSchedule cuda_matmul(const StagePlan &stage, const Stored &stored, std::str
     suffix = " reads a transposed operand in place";
   else if (!sized)
     return scalar(reason, "matmul below measured tile threshold");
+  const std::uint64_t wide_blocks = mm.batches * ((mm.m + 31) / 32) * ((mm.n + 31) / 32);
   // No sweep has timed the 32x32 tile over a view read in place.
   const bool wide_tile = !in_place && mm.m >= cuda_wide_tile_min_extent &&
-                         mm.n >= cuda_wide_tile_min_extent && fits(32);
+                         mm.n >= cuda_wide_tile_min_extent &&
+                         wide_blocks >= cuda_wide_tile_min_blocks && fits(32);
   const std::uint64_t tile = register_tile ? 64 : wide_tile ? 32 : 16;
   if (!fits(tile))
     return scalar(reason, "matmul whose padded tiles exceed the int index range");

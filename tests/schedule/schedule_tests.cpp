@@ -133,6 +133,7 @@ static void structure() {
             "split(0,300)+pad(1,64)+pad(0,64)+local(0,16)+unroll(0,4)+local(3,16)+unroll(3,4)+share(6,16)"},
            {256, 200, 320, false, 0, "scalar"},
            {256, 256, 256, false, 32, tile32}, {256, 255, 256, false, 0, "scalar"},
+           {64, 4096, 256, false, 16, tile16},
            {4096, 64, 4096, false, 64,
             "split(0,4096)+local(0,16)+unroll(0,4)+local(3,16)+unroll(3,4)+share(6,16)"},
            {1000, 64, 1000, false, 64,
@@ -3748,7 +3749,7 @@ static void matmul_views() {
         "scalar CUDA matmul keeps the copy");
   auto deep = input({4096, 64}), deep_rows = input({64, 4096});
   auto copied = plan_stages(graph.lower(matmul(transpose(deep), deep)), genType::CUDA, ScheduleMode::Default);
-  check(copied.stages.size() == 2 && copies(copied) == 1 && cuda_tile_of(copied.stages[1]) == 32,
+  check(copied.stages.size() == 2 && copies(copied) == 1 && cuda_tile_of(copied.stages[1]) == 16,
         "CUDA 64x4096x64 copies its transposed left operand and tiles the copy");
   auto wide_m = plan_stages(graph.lower(matmul(transpose(input({4096, 65})), deep)), genType::CUDA,
                             ScheduleMode::Default);
