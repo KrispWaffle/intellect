@@ -441,6 +441,14 @@ layer is a sum over the weight's rows, `sum(weight * x, {1})`, which reads the
 weight in place: `matmul(x, transpose(weight))` stored a transposed copy of
 every weight on every token.
 
+On `--cpu` and `--cuda` the program loads the weights with
+`nn::HalfFloats::Keep`, so SmolLM2's bf16 weights stay
+[bf16](operations.md#f16-and-bf16-inputs) and each token reads half the
+bytes. Every load widens them exactly, so the logits are the same as from
+float32 weights. WebGPU and the browser export widen them as they load,
+since WGSL reads only float32 inputs, and `--f32` widens them on every
+device.
+
 `--no-cache` instead compiles one forward pass over the whole context and runs
 it again for every token, as `gpt2_chat` does. `intellect export` writes the
 cached step with `export_webgpu`'s state, and the page's worker runs the
@@ -548,6 +556,8 @@ reason, and still runs it to check that every output is written.
 
 ## Limits
 
+- WGSL does not read f16 or bf16 inputs: `generate()` refuses them, so
+  `widen()` such a tensor before compiling it for WebGPU.
 - An invocation adds the terms of its outputs sequentially; only a tree
   reduction splits a sum across invocations. Only an unmasked attention with
   heads of at most 80 [runs as one stage](#attention); a masked attention

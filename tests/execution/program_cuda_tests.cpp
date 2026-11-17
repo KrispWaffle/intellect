@@ -32,7 +32,7 @@ ValueId input_id(const ProgramPlan &p, const std::shared_ptr<Tensor> &t) {
 }
 uint64_t calls(const DriverCounters &c, DriverCall kind) { return c.calls[static_cast<size_t>(kind)]; }
 void upload(ProgramExecutor &e, ValueId id, std::span<const float> data) {
-  const ProgramUpload one{id, data};
+  const ProgramUpload one{id, std::as_bytes(data)};
   e.upload_inputs(std::span(&one, 1));
 }
 void download(const ProgramExecutor &e, ValueId id, std::span<float> data) {
@@ -182,7 +182,7 @@ void batched_uploads(bool graphs) {
   CudaJitOptions options;
   options.graphs = graphs;
   ProgramExecutor e(t.plan, options, t.swaps());
-  std::vector<ProgramUpload> batch{{t.weights, t.w->values()}, {t.inputs, t.x->values()}};
+  std::vector<ProgramUpload> batch{{t.weights, t.w->bytes()}, {t.inputs, t.x->bytes()}};
   ScopedDriverProbe probe;
   e.upload_inputs(batch, true);
   auto before = probe.counters();
@@ -199,7 +199,7 @@ void batched_uploads(bool graphs) {
   e.commit();
   equal_bits(read(e, t.weights, 3), t.w->values(), "cached upload still disarms commit");
   std::vector<float> changed{7, 5, 6};
-  batch[1].data = changed;
+  batch[1].data = std::as_bytes(std::span(changed));
   before = probe.counters();
   e.upload_inputs(batch, true);
   after = probe.counters();
@@ -211,7 +211,7 @@ void batched_uploads(bool graphs) {
   equal_bits(read(e, t.loss, 1), std::vector<float>{194}, "batch snapshots caller storage");
   e.commit();
   before = probe.counters();
-  batch[1].data = t.x->values();
+  batch[1].data = t.x->bytes();
   e.upload_inputs(batch, true);
   after = probe.counters();
   check(calls(after, DriverCall::HtoD) - calls(before, DriverCall::HtoD) == 2 &&
@@ -223,7 +223,7 @@ void batched_uploads(bool graphs) {
   auto invalid = batch;
   invalid.push_back(batch.front());
   rejects<std::invalid_argument>([&] { e.upload_inputs(invalid); }, "duplicate batch id");
-  invalid.back() = {t.next, t.w->values()};
+  invalid.back() = {t.next, t.w->bytes()};
   rejects<std::invalid_argument>([&] { e.upload_inputs(invalid); }, "invalid later batch id");
   after = probe.counters();
   check(calls(after, DriverCall::HtoD) == calls(before, DriverCall::HtoD),
@@ -237,7 +237,7 @@ void upload_bit_snapshots() {
   auto plan = plan_program({x}, code());
   const auto id = input_id(plan, x);
   ProgramExecutor e(plan, {});
-  ProgramUpload input{id, x->values()};
+  ProgramUpload input{id, x->bytes()};
   e.upload_inputs(std::span(&input, 1), true);
   ScopedDriverProbe probe;
   e.upload_inputs(std::span(&input, 1), true);
@@ -485,7 +485,7 @@ void allocation_and_execution_failure() {
     check(probe.counters().injected_failures == 1, "completion fault reached");
   }
   e.commit();
-  const ProgramUpload unchanged{t.inputs, t.x->values()};
+  const ProgramUpload unchanged{t.inputs, t.x->bytes()};
   rejects<std::runtime_error>([&] { e.upload_inputs(std::span(&unchanged, 1), true); },
                               "cached uploads still reject poisoned context");
   rejects<std::runtime_error>([&] { e.run(); }, "fatal completion failure poisons context");

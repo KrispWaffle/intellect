@@ -17,13 +17,18 @@ struct CCode {
 CCode generate_c(const KernelPlan &plan,
                  const std::string &kernel_name = "kernel");
 
+// The C type of a pointer to a buffer of this storage: "float *", or
+// "const unsigned short *" for F16 and BF16 inputs.
+std::string c_pointer_type(StorageType storage);
+
 // The entry the C renderer emits after the stage functions, for parameters
-// with these roles: void kernel_name(float *buf0, ..., float *output), which
-// calls stage k with its buffers over [0, stages[k].iterations), in order, and
-// casts each parameter no stage takes to void. The JIT calls a kernel's stage
-// functions itself, so it requires this exact text in C source that lists
-// cpu_stages.
+// with these roles and storage: void kernel_name(float *buf0, ..., float
+// *output), which calls stage k with its buffers over [0,
+// stages[k].iterations), in order, and casts each parameter no stage takes to
+// void. The JIT calls a kernel's stage functions itself, so it requires this
+// exact text in C source that lists cpu_stages.
 std::string c_entry_source(const std::string &kernel_name, const std::vector<BufferRole> &roles,
+                           const std::vector<StorageType> &storage,
                            const std::vector<CpuStage> &stages);
 
 // Generates standalone C with no includes: one range function per stage,

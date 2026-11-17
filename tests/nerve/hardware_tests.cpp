@@ -697,7 +697,7 @@ static void program_fault() {
   std::vector<program_detail::ProgramUpload> inputs;
   const std::vector<float> ones(64 * 64, 1.0f);
   for (program_detail::ValueId id = 0; id < plan.values.size(); ++id)
-    if (plan.values[id].input) inputs.push_back({id, ones});
+    if (plan.values[id].input) inputs.push_back({id, std::as_bytes(std::span(ones))});
   program.upload_inputs(inputs);
   const std::string error = rejects_exactly<std::runtime_error>([&] { program.run(); }, "a program whose fifth stage faults", "nerve: ");
   std::cout << "nerve fault in a program: " << error << '\n';

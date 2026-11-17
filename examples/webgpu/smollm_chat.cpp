@@ -12,14 +12,14 @@ int main(int argc, char **argv)
 {
   try
   {
-    const char *usage = "usage: smollm_chat MODEL_DIR [--cpu|--cuda|--webgpu] [--context N] [--temperature T] "
-                        "[--top-k K] [--max-tokens N] [--seed S] [--system TEXT] [--no-cache]";
+    const char *usage = "usage: smollm_chat MODEL_DIR [--cpu|--cuda|--webgpu] [--f32] [--context N] "
+                        "[--temperature T] [--top-k K] [--max-tokens N] [--seed S] [--system TEXT] [--no-cache]";
     Device device = webgpu_availability().available        ? Device::webgpu()
                     : CudaJitKernel::availability().available ? Device::cuda()
                                                               : Device::cpu();
     int context = 512, top_k = 40, max_tokens = 256;
     float temperature = 0.2f;
-    bool cache = true;
+    bool cache = true, f32 = false;
     unsigned seed = std::random_device{}();
     // The system turn SmolLM2's chat template adds when a chat has none.
     std::string system = "You are a helpful AI assistant named SmolLM, trained by Hugging Face";
@@ -53,6 +53,8 @@ int main(int argc, char **argv)
         system = value(i);
       else if (arg == "--no-cache")
         cache = false;
+      else if (arg == "--f32")
+        f32 = true;
       else if (arg == "--help")
       {
         std::cout << usage << '\n';
@@ -67,7 +69,8 @@ int main(int argc, char **argv)
       throw std::runtime_error(usage);
 
     gpt2::Tokenizer tokenizer(dir);
-    auto weights = nn::load(dir / "model.safetensors");
+    const bool widen = f32 || device.kind() == Device::Kind::WebGPU || !webgpu_export_directory().empty();
+    auto weights = nn::load(dir / "model.safetensors", widen ? nn::HalfFloats::Widen : nn::HalfFloats::Keep);
     const smollm::Model model(weights, smollm::read_config(dir), context);
     if (const auto out = webgpu_export_directory(); !out.empty())
     {
@@ -91,7 +94,8 @@ int main(int argc, char **argv)
     const char *target = device.kind() == Device::Kind::CUDA     ? "CUDA"
                          : device.kind() == Device::Kind::WebGPU ? "WebGPU"
                                                                  : "the CPU";
-    std::cout << "Compiling SmolLM2 for " << target << ", context " << context
+    std::cout << "Compiling SmolLM2 for " << target << ", context " << context << ", "
+              << storage_name(gpt2::weight(weights, "model.embed_tokens.weight")->storage_type()) << " weights"
               << (cache ? ", with a key and value cache" : ", recomputing every position") << "..." << std::endl;
     CompileOptions options{device};
     options.graph = GraphCompileOptions{};

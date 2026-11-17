@@ -6,6 +6,7 @@
 #include <cstdint>
 #include <cstdio>
 #include <sstream>
+#include <stdexcept>
 #include <string>
 #include <unordered_map>
 #include <vector>
@@ -30,14 +31,22 @@
 // validate_stages checks them against the stage's block. A scratch buffer is
 // read only by stages after the one that writes it.
 //
-// Kernel ABI: one float pointer per global in binding order. Each must address
-// capacity[i] floats; scratch and output must not overlap any other buffer,
-// while inputs are only read and may alias each other.
+// Kernel ABI: one pointer per global in binding order. Each must address
+// capacity[i] elements of storage[i]; scratch and output must not overlap any
+// other buffer, while inputs are only read and may alias each other.
 struct KernelInfo {
   size_t num_globals = 0;       // the last global is the output buffer
   std::vector<BufferRole> roles; // per global
   std::vector<size_t> capacity; // elements per global
+  std::vector<StorageType> storage;
 };
+
+inline void require_float_globals(const KernelInfo &info, const std::string &renderer) {
+  for (size_t i = 0; i < info.storage.size(); i++)
+    if (info.storage[i] != StorageType::F32)
+      throw std::logic_error(renderer + ": global " + std::to_string(i) + " is stored as " +
+                             storage_name(info.storage[i]) + ", which its loads cannot read");
+}
 
 // Throws std::runtime_error unless name is a plain C identifier usable as a
 // symbol by every backend.

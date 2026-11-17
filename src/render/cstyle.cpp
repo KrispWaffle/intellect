@@ -14,6 +14,47 @@ static const struct {
     {Op::ABS, "fabsf", 1}, {Op::TANH, "tanhf", 1}, {Op::ERF, "erff", 1},
     {Op::POW, "powf", 2},  {Op::SIN, "sinf", 1},   {Op::COS, "cosf", 1}};
 
+// Built from two halves rather than shifted, bf16 kept SmolLM2-1.7B's CPU
+// decode kernels at 224 ms per token under GCC 15 -O2, against 284 ms. For an
+// f16 subnormal the f16 multiply reads a float32 subnormal, so it is exact
+// only without denormals-are-zero.
+static const struct {
+  StorageType storage;
+  const char *name, *definition;
+} c_widenings[] = {
+    {StorageType::BF16, "intellect_bf16",
+     "#ifndef intellect_bf16\n"
+     "#define intellect_bf16 intellect_bf16\n"
+     "static inline float intellect_bf16(unsigned short h) {\n"
+     "  union { unsigned short s[2]; float f; } o;\n"
+     "#if defined(__BYTE_ORDER__) && __BYTE_ORDER__ == __ORDER_BIG_ENDIAN__\n"
+     "  o.s[0] = h;\n"
+     "  o.s[1] = 0;\n"
+     "#else\n"
+     "  o.s[0] = 0;\n"
+     "  o.s[1] = h;\n"
+     "#endif\n"
+     "  return o.f;\n"
+     "}\n"
+     "#endif\n"},
+    {StorageType::F16, "intellect_f16",
+     "#ifndef intellect_f16\n"
+     "#define intellect_f16 intellect_f16\n"
+     "static inline float intellect_f16(unsigned short h) {\n"
+     "  union { unsigned int u; float f; } o;\n"
+     "  o.u = (unsigned int)(h & 0x7fffu) << 13;\n"
+     "  o.f *= 0x1p112f;\n"
+     "  if ((h & 0x7c00u) == 0x7c00u)\n"
+     "    o.u |= 0x7f800000u;\n"
+     "  o.u |= (unsigned int)(h & 0x8000u) << 16;\n"
+     "  return o.f;\n"
+     "}\n"
+     "#endif\n"}};
+
+std::string c_pointer_type(StorageType storage) {
+  return storage == StorageType::F32 ? "float *" : "const unsigned short *";
+}
+
 std::string CodegenC::float_literal(float val) {
   uint32_t bits = float_bits(val);
   std::string sign = (bits >> 31) ? "-" : "";
@@ -142,6 +183,9 @@ CCode CodegenC::render(const Linearizer &lin, const KernelInfo &info,
   reset();
   next_tmp = 0;
 
+  for (const auto &w : c_widenings)
+    if (std::find(info.storage.begin(), info.storage.end(), w.storage) != info.storage.end())
+      out << w.definition;
   for (const auto &f : math_functions)
     if (std::any_of(lin.iops.begin(), lin.iops.end(),
                     [&](const IOpPtr &u) { return u->op == f.op; })) {
@@ -159,11 +203,12 @@ CCode CodegenC::render(const Linearizer &lin, const KernelInfo &info,
     stages.push_back({stage_work(lin, spec), spec.iterations, std::move(buffers)});
     emit_stage(lin, info, stage_name(kernel_name, k), spec, stages.back().buffers);
   }
-  out << c_entry_source(kernel_name, info.roles, stages);
+  out << c_entry_source(kernel_name, info.roles, info.storage, stages);
   return {out.str(), std::move(stages)};
 }
 
 std::string c_entry_source(const std::string &kernel_name, const std::vector<BufferRole> &roles,
+                           const std::vector<StorageType> &storage,
                            const std::vector<CpuStage> &stages) {
   std::vector<bool> passed(roles.size(), false);
   std::string body;
@@ -178,7 +223,7 @@ std::string c_entry_source(const std::string &kernel_name, const std::vector<Buf
   std::string parameters, unused;
   for (size_t i = 0; i < roles.size(); i++) {
     const auto name = param_name(roles[i], i);
-    parameters += (i ? ", float *" : "float *") + name;
+    parameters += (i ? ", " : "") + c_pointer_type(storage[i]) + name;
     if (!passed[i])
       unused += "  (void)" + name + ";\n";
   }
@@ -199,7 +244,8 @@ void CodegenC::emit_stage(const Linearizer &lin, const KernelInfo &info,
                   [](const IOpPtr &u) { return u->op == Op::POW; });
   out << "void " << name << "(";
   for (size_t b : buffers)
-    out << (calls_pow ? "float *" : "float *restrict ") << param_name(info, b) << ", ";
+    out << c_pointer_type(info.storage[b]) << (calls_pow ? "" : "restrict ") << param_name(info, b)
+        << ", ";
   out << "int begin, int end) {\n";
   indent_level = 1;
   read_by_name.clear();
@@ -379,7 +425,12 @@ void CodegenC::emit_op(const KernelInfo &info, const IOp &u) {
     const std::string at = spelled_by_load(index)
                                ? "(long long)" + val(index.src[0]) + " + " + val(index.src[1])
                                : val(u.src[1]);
-    emit("float " + name + " = " + val(u.src[0]) + "[" + at + "];");
+    std::string read = val(u.src[0]) + "[" + at + "]";
+    const StorageType storage = info.storage[std::get<int>(u.src[0]->arg)];
+    for (const auto &w : c_widenings)
+      if (w.storage == storage)
+        read = std::string(w.name) + "(" + read + ")";
+    emit("float " + name + " = " + read + ";");
     val_map[u.id] = name;
     break;
   }

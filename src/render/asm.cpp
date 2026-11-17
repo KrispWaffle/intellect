@@ -80,6 +80,7 @@ static bool is_float_slot(const IOp &u) {
 
 std::string CodegenX86::generate(const Linearizer &lin, const std::string &kernel_name) {
   KernelInfo info = validate_kernel(lin, kernel_name);
+  require_float_globals(info, "ASM");
   reset();
   slots.clear();
   buffer_slots.clear();

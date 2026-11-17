@@ -26,7 +26,7 @@ ctest --preset debug -R '^deep\.'            # by name
 | `tests/schedule/` | Kernel plans, loop transformations, prologue fusion, numeric cases under the default schedule, schedule moves and search | `schedule.*` |
 | `tests/execution/` | The device-first `Kernel` API, the function JIT, programs and their plans and storage, and the CLI on top of them | `execution`, `execution.*` |
 | `tests/cuda/` | CUDA source, metadata and tuning keys; NVRTC; GPU hardware | `cuda.*` |
-| `tests/nerve/` | Nerve: the device-code reader, generation selection, cubin cache keys and address ranges without a GPU; kernels, transfers, device buffers, the cubin cache, runs beside a CUDA context, and GPU faults that name their stage, address and access | `nerve.unit`, `nerve.hardware` |
+| `tests/nerve/` | Nerve: the device-code reader, generation selection, cubin cache keys and address ranges without a GPU; kernels, transfers, device buffers, the cubin cache, runs beside a CUDA context, and GPU faults that name their stage, address and access; f16 and bf16 inputs | `nerve.unit`, `nerve.hardware`, `nerve.storage` |
 | `tests/webgpu/` | WGSL source, browser export and `intellect export`; Dawn and headless Chromium runs on the GPU | `webgpu.*` |
 | `tests/tools/` | `tools/` scripts, and the policy check of the suite itself | `tools.*` |
 | `tests/examples/` | The programs in `examples/`, run through the CLI, the benchmark workers, and the benchmark artifact validator | `example.*` |
@@ -141,11 +141,11 @@ but `nn.pytorch_optimizers.cuda`, which runs in the same interpreter as
 `webgpu.browser` skips without Chromium or when Chromium finds only a software
 adapter, `webgpu.pages` skips without Chromium, and
 `-DINTELLECT_REQUIRE_WEBGPU_TESTS=ON` makes them fail instead. `nerve.hardware`
-skips where [Nerve does not run](nerve.md#requirements), and
-`-DINTELLECT_REQUIRE_NERVE_TESTS=ON` makes it fail instead; the same holds for
-`nn.resident_training.nerve`. It ends with kernels that read and write
-unmapped addresses and a program whose fifth stage does, which leave `Xid 31`
-lines in the kernel log on every run. Verbose output
+and `nerve.storage` skip where [Nerve does not run](nerve.md#requirements), and
+`-DINTELLECT_REQUIRE_NERVE_TESTS=ON` makes them fail instead; the same holds for
+`nn.resident_training.nerve`. `nerve.hardware` ends with kernels that read and
+write unmapped addresses and a program whose fifth stage does, which leave
+`Xid 31` lines in the kernel log on every run. Verbose output
 (`ctest --preset debug -V`) shows skip reasons.
 
 The PyTorch checks need a minimum torch version and exit 77 with a message on
@@ -333,7 +333,8 @@ that the helpers reject bad registrations and set the documented properties.
   hooks, steps that share a recipe, and resident checkpoints.
   `nn.learning_rate`: a changed learning rate reaches the next host or
   resident step without a compile, with and without groups. `nn.module`:
-  modules, `state_dict` loads and saves, safetensors files, dropout, and
+  modules, `state_dict` loads and saves, safetensors files (F16 and BF16
+  kept bit for bit and saved back, or widened as `widen()` does), dropout, and
   resuming a run bit for bit; it is also the worker the PyTorch module and
   dropout scripts drive. `nn.resident_training`: resident steps against host
   steps, checkpoints, the optimizer lease, lifetimes and rejected inputs.
@@ -496,6 +497,34 @@ that the helpers reject bad registrations and set the documented properties.
   `execution.cuda` runs the API on a GPU, including CUDA graph capture, replay,
   in-place updates and capture failures, and the function JIT's shared CUDA
   program: transfers, outputs, graphs and eviction.
+- `execution.storage`: f16 and bf16 inputs. `widen()` matches the formats'
+  definitions on all 65,536 patterns of each, and C and LLVM kernels copy
+  every pattern to the bits `widen()` gives. Each read path (elementwise,
+  broadcast, a transposed matmul operand, a row sum, a row softmax, a gather
+  and a scatter table) runs under `Baseline` and `Default` on narrow inputs and on their
+  `widen()`ed copies, with the same plan, and must give equal bits; the check
+  itself must fail for a run compiled from widened values and for a reference
+  that reads the patterns as numbers. Every backend `generate()` accepts,
+  found by probing the `Backend` values until one is unsupported, must appear
+  in the suite's table, and those that do not convert must refuse a narrow
+  input with an error naming its storage. Rebinding checks the storage, and a
+  narrow tensor refuses `values()`. `jit()` runs captured narrow weights in a
+  borrowed and in a resident C program, read by several stages of one module,
+  with the same plan and bits as on their widened copy, and returns them
+  widened; a program sizes and uploads a narrow input by its bytes and
+  refuses a float32 download of it; `jit()` refuses narrow inputs, outputs
+  and `write_back` tensors. `execution.storage_cuda` runs the same binary on
+  a GPU: the 65,536-pattern copies, and the read paths under both modes, each
+  also required to take its CUDA form under `Default` (shared tiles for the
+  matmul, `CudaTreeRow` for the softmax, `CudaScatter` for the scatter) and to
+  write every element past the device poison; borrowed and resident `jit()`
+  on captured narrow weights; rebinding, which must upload a tensor that
+  differs only in its last element; the refusal of float spans and device
+  buffers; tuning of a bf16 matmul, which must measure both candidates and
+  keep the bits; and a schedule search of a bf16 mat-vec, whose `Baseline`
+  result keeps the bits. `nerve.storage` runs it on Nerve, without the
+  tuning and search Nerve does not run, and requires each kernel to give the
+  CUDA run's bits.
 - `execution.program_forest`: optimizing a forest of roots, with shared and
   duplicate roots, deep chains without recursion, and the caller's graph left
   unchanged. `execution.program_plan`: program plans from a forest, their
@@ -508,6 +537,9 @@ that the helpers reject bad registrations and set the documented properties.
   against `Baseline`.
 - `cuda.source`, `cuda.access`, `cuda.tuning.source`, `cuda.tune.key`: CUDA
   source, access metadata, tuning candidates and keys, without a toolkit.
+  `cuda.source` requires an f16 or bf16 input to be an `unsigned short`
+  parameter whose every read widens it, on each read path, and
+  `cuda.tune.key` that storage types give different keys.
   In CUDA-enabled builds, `cuda.compile` needs NVRTC but no GPU; `cuda.smoke`
   independently exercises NVRTC and the driver; `cuda.hardware`,
   `cuda.residency` and `cuda.tuning` test the runtime and numerical behavior

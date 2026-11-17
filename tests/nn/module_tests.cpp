@@ -176,6 +176,68 @@ void file_widens_other_dtypes() {
         "save writes widened tensors as F32");
 }
 
+std::vector<std::uint16_t> patterns(const TensorPtr &t) {
+  std::vector<std::uint16_t> bits(t->bytes().size() / 2);
+  std::memcpy(bits.data(), t->bytes().data(), t->bytes().size());
+  return bits;
+}
+
+void file_keeps_half_floats() {
+  const std::vector<std::uint16_t> half{0x3C00, 0x8001, 0x7C00, 0x7E01, 0xFBFF, 0x0000},
+      brain{0x3F80, 0x8001, 0xFF80, 0x7F81};
+  std::string data;
+  for (const auto bits : half) data += little_endian(bits, 2);
+  for (const auto bits : brain) data += little_endian(bits, 2);
+  data += little_endian(std::bit_cast<std::uint32_t>(-2.5f), 4) + little_endian(7, 8);
+  const auto path = raw_bytes("halves.safetensors",
+                              "{\"h\":" + info("F16", "[2,3]", 0, 12) + ",\"b\":" + info("BF16", "[4]", 12, 20) +
+                                  ",\"f\":" + info("F32", "[1]", 20, 24) + ",\"i\":" + info("I64", "[]", 24, 32) + "}",
+                              data);
+  const auto kept = nn::load(path, nn::HalfFloats::Keep);
+  check(kept.at("h")->storage_type() == StorageType::F16 && kept.at("h")->shape == std::vector<int>{2, 3} &&
+            patterns(kept.at("h")) == half,
+        "Keep loads F16 bit for bit");
+  check(kept.at("b")->storage_type() == StorageType::BF16 && patterns(kept.at("b")) == brain,
+        "Keep loads BF16 bit for bit");
+  check(kept.at("f")->storage_type() == StorageType::F32 && kept.at("i")->storage_type() == StorageType::F32,
+        "Keep loads F32 as it is and still widens integers");
+  const auto widened = nn::load(path);
+  for (const auto &[key, value] : kept)
+    same_bits(widened.at(key)->values(), widen(value)->values(), "the default load widens " + key + " as widen() does");
+
+  const auto saved = files / "halves_saved.safetensors";
+  nn::save(kept, saved);
+  std::ifstream in(saved, std::ios::binary);
+  const std::string text((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
+  check(text.find("\"F16\"") != std::string::npos && text.find("\"BF16\"") != std::string::npos,
+        "save writes f16 and bf16 tensors as F16 and BF16");
+  const auto again = nn::load(saved, nn::HalfFloats::Keep);
+  check(patterns(again.at("h")) == half && patterns(again.at("b")) == brain &&
+            again.at("h")->shape == std::vector<int>{2, 3},
+        "a kept dict round-trips its patterns");
+  same_dicts(widened, nn::load(saved), "a saved kept dict widens to the same values");
+
+  nn::Linear linear(3, 2);
+  const nn::StateDict narrow{{"weight", tensor({2, 3}, StorageType::BF16, {0x3F80, 0xC000, 0x0001, 0x8000, 0x4040, 0x7F7F})},
+                             {"bias", tensor({2}, StorageType::F16, {0x3555, 0x0001})}};
+  linear.load_state_dict(narrow);
+  same_bits(linear.weight->values(), widen(narrow.at("weight"))->values(), "load_state_dict widens a bf16 entry");
+  same_bits(linear.bias->values(), widen(narrow.at("bias"))->values(), "load_state_dict widens an f16 entry");
+  check(linear.weight->storage_type() == StorageType::F32, "parameters stay float32");
+
+  const auto message = rejects_exactly<std::invalid_argument>(
+      [&] { nn::SGD optimizer({narrow.at("weight")}, 0.1f); }, "an optimizer of a bf16 parameter", "Optimizer: ");
+  check(message.find("bf16") != std::string::npos, "the optimizer names the storage: " + message);
+  nn::Generator generator;
+  const auto entry = rejects_exactly<std::invalid_argument>(
+      [&] {
+        generator.load_state_dict({{"seed", tensor({4}, StorageType::BF16, {0, 0, 0, 0})}, {"offset", zeros({4})}});
+      },
+      "a bf16 generator entry", "Generator::load_state_dict: ");
+  check(entry.find("'seed'") != std::string::npos && entry.find("bf16") != std::string::npos,
+        "a float32-only entry names its key and storage: " + entry);
+}
+
 void file_rejections() {
   auto rejected = [](const fs::path &path, const std::string &what) {
     return rejects_exactly<std::invalid_argument>([&] { nn::load(path); }, what, "load: ");
@@ -2207,6 +2269,7 @@ int main(int argc, char **argv) {
     file_round_trip();
     file_accepts_valid_layouts();
     file_widens_other_dtypes();
+    file_keeps_half_floats();
     file_rejections();
     files_stream_their_data();
     failed_save_keeps_the_old_file();

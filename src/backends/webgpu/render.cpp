@@ -565,6 +565,7 @@ WgslCode generate_wgsl(const KernelPlan &plan, const std::string &kernel_name) {
   Linearizer lin;
   lin.linearize(plan, genType::WGSL, true);
   const auto info = validate_stages(lin, kernel_name);
+  require_float_globals(info, "WGSL");
   const auto stages = lowered_stages(plan, lin);
   WgslCode code;
   std::string body;

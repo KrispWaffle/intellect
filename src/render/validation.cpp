@@ -43,6 +43,8 @@ void validate_kernel_name(const std::string &name) {
       name == "tanhf" || name == "erff" || name == "powf" || name == "sinf" ||
       name == "cosf" || name == "sincosf")
     fail("kernel name '" + name + "' collides with a C math function");
+  if (name == "intellect_f16" || name == "intellect_bf16")
+    fail("kernel name '" + name + "' collides with a function generated C defines");
   if (name == "main")
     fail("kernel name 'main' collides with the program entry point, which "
          "must return int");
@@ -477,6 +479,7 @@ void Verifier::finish_globals() {
   info.roles.assign(n, BufferRole::Input);
   info.roles.back() = BufferRole::Output;
   info.capacity.assign(n, 0);
+  info.storage.assign(n, StorageType::F32);
   covered.assign(n, 0);
   complete.assign(n, false);
   if (lin.buffer_specs.size() != n)
@@ -506,6 +509,7 @@ void Verifier::finish_globals() {
            std::to_string(static_cast<int>(d.role)));
     }
     info.roles[i] = d.role;
+    info.storage[i] = buffer_storage(d);
     try {
       info.capacity[i] = static_cast<size_t>(checked_numel(d.shape));
     } catch (const std::exception &e) {

@@ -1,6 +1,7 @@
 #include "backends/nerve/jit.hpp"
 #include "backends/cuda/scratch_plan.hpp"
 #include "backends/nerve/device_internal.hpp"
+#include "compiler/kernel_internal.hpp"
 #include "runtime/capture_hooks.hpp"
 #include <algorithm>
 #include <stdexcept>
@@ -33,11 +34,13 @@ const BufferBinding &input_binding(const GeneratedKernel &kernel, size_t index) 
   return kernel.bindings[index];
 }
 
-const float *storage(const BufferBinding &b, const std::shared_ptr<const Tensor> &t) {
-  if (!t) reject("input " + std::to_string(b.argument_index) + " must have array storage");
-  if (t->shape != b.shape) reject("input " + std::to_string(b.argument_index) + " changed its shape");
-  if (!t->has_storage()) reject("input " + std::to_string(b.argument_index) + " has no storage");
-  return t->values().data();
+const std::byte *storage(const BufferBinding &b, const std::shared_ptr<const Tensor> &t) {
+  return kernel_detail::input_bytes(b, t, "nerve", "input").data();
+}
+
+void require_float(const BufferBinding &b, const std::string &why) {
+  if (b.storage != StorageType::F32)
+    reject("input " + std::to_string(b.argument_index) + " is stored as " + storage_name(b.storage) + why);
 }
 
 constexpr std::uint32_t libcuda_stack_top = 0xfffdc0;
@@ -192,11 +195,11 @@ struct NerveKernel::Impl {
     if (auto *t = std::get_if<std::shared_ptr<const Tensor>>(&*r)) return t->get();
     return nullptr;
   }
-  const float *input_data(size_t i) const {
+  const std::byte *input_data(size_t i) const {
     const BufferBinding &b = kernel.bindings[i];
     const auto &r = replacements[i];
     if (!r) return storage(b, b.input);
-    if (auto *span = std::get_if<std::span<const float>>(&*r)) return span->data();
+    if (auto *span = std::get_if<std::span<const float>>(&*r)) return std::as_bytes(*span).data();
     return storage(b, std::get<std::shared_ptr<const Tensor>>(*r));
   }
 
@@ -391,6 +394,7 @@ NerveContext NerveKernel::context() const { return NerveContext(checked().state)
 
 void NerveKernel::bind_input(size_t argument_index, std::span<const float> values) {
   const BufferBinding &b = input_binding(checked().kernel, argument_index);
+  require_float(b, ", so it takes a Tensor of that storage, not float values");
   if (values.size() != b.numel || (!values.data() && b.numel))
     reject("replacement for input " + std::to_string(argument_index) + " has " + std::to_string(values.size()) +
            " elements, expected " + std::to_string(b.numel));
@@ -426,7 +430,7 @@ void NerveKernel::run_into(std::span<float> output) const {
   const BufferBinding &out = bindings.back();
   if (output.size() != out.numel)
     reject("output span has " + std::to_string(output.size()) + " elements, expected " + std::to_string(out.numel));
-  std::vector<const float *> data(bindings.size(), nullptr);
+  std::vector<const std::byte *> data(bindings.size(), nullptr);
   for (const auto &b : bindings)
     if (b.role == BufferRole::Input && b.numel) data[b.argument_index] = k.input_data(b.argument_index);
   Device &device = *k.state;
@@ -476,6 +480,7 @@ void NerveKernel::run_device(std::span<const NerveDeviceInput> inputs, NerveDevi
   std::vector<std::uint64_t> addresses = k.own;
   for (const auto &b : bindings) {
     if (b.role != BufferRole::Input) continue;
+    require_float(b, ", and device buffers hold float32; run() it on its tensor");
     const NerveDeviceBuffer::Impl *buffer = buffers[b.argument_index];
     if (!buffer) reject("missing device input binding " + std::to_string(b.argument_index));
     matches(b, *buffer);

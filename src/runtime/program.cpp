@@ -7,6 +7,7 @@
 #include "runtime/capture_hooks.hpp"
 #include "viz/trace.hpp"
 #include <algorithm>
+#include <cstring>
 #include <stdexcept>
 #include <unordered_set>
 
@@ -69,23 +70,27 @@ struct NativeProgram {
   size_t numel(ValueId id) const {
     return static_cast<size_t>(checked_numel(plan.values[id].shape));
   }
-  void validate_upload(ValueId id, std::span<const float> data) const {
+  void validate_upload(ValueId id, std::span<const std::byte> data) const {
     if (id >= plan.values.size() || !plan.values[id].input)
       reject("upload requires an external input value");
-    if (data.size() != numel(id) || (!data.empty() && !data.data()))
+    if (data.size() != value_bytes(plan.values[id]) || (!data.empty() && !data.data()))
       reject("upload size differs from value shape");
   }
-  void upload(ValueId id, std::span<const float> data) {
+  void upload(ValueId id, std::span<const std::byte> data) {
     ready = false;
     if (borrowed)
       reject("borrowed inputs are passed to run, not uploaded");
     validate_upload(id, data);
-    std::copy(data.begin(), data.end(), storage(id));
+    if (!data.empty())
+      std::memcpy(storage(id), data.data(), data.size());
     initialized[id] = true;
   }
   void validate_download(ValueId id, std::span<float> data) const {
     if (id < plan.values.size() && borrowed && plan.values[id].input)
       reject("borrowed inputs cannot be downloaded");
+    if (id < plan.values.size() && plan.values[id].input &&
+        plan.values[id].input->storage_type() != StorageType::F32)
+      reject("downloads are float32, so an f16 or bf16 input needs a copy stage");
     if (id >= plan.values.size() || data.size() != numel(id) ||
         (!data.empty() && !data.data()))
       reject("download size differs from value shape");
@@ -105,7 +110,7 @@ struct NativeProgram {
     const size_t index = storage_plan.value_slots[id];
     auto &slot = slots[index];
     if (slot.empty())
-      slot.resize(storage_plan.slot_bytes[index] / sizeof(float));
+      slot.resize((storage_plan.slot_bytes[index] + sizeof(float) - 1) / sizeof(float));
     return slot.empty() ? nullptr : slot.data();
   }
   void run(std::span<const ProgramUpload> inputs, std::span<const ProgramDownload> results) {
@@ -117,7 +122,7 @@ struct NativeProgram {
     for (const auto &input : inputs) {
       validate_upload(input.value, input.data);
       if (initialized[input.value]) reject("run inputs contain a duplicate input");
-      borrowed_data[input.value] = const_cast<float *>(input.data.data());
+      borrowed_data[input.value] = reinterpret_cast<float *>(const_cast<std::byte *>(input.data.data()));
       initialized[input.value] = true;
     }
     for (size_t i = 0; i < results.size(); ++i) {

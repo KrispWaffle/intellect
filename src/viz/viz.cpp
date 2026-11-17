@@ -260,13 +260,22 @@ std::string reduce_text(const ReduceSpec &r) {
 std::string preview(const Tensor *t) {
   if (!t || !t->has_storage())
     return "";
-  const auto values = t->values();
-  const int shown = std::min(static_cast<int>(values.size()), 8);
-  std::string out = "values [";
+  const StorageType type = t->storage_type();
+  const auto bytes = t->bytes();
+  auto element = [&](size_t i) {
+    if (type == StorageType::F32)
+      return t->values()[i];
+    std::uint16_t bits;
+    std::memcpy(&bits, bytes.data() + i * sizeof bits, sizeof bits);
+    return std::bit_cast<float>(tensor_detail::widen_bits(bits, type));
+  };
+  const size_t count = bytes.size() / storage_bytes(type);
+  const int shown = static_cast<int>(std::min<size_t>(count, 8));
+  std::string out = type == StorageType::F32 ? "values [" : std::string(storage_name(type)) + " values [";
   for (int i = 0; i < shown; i++)
-    out += (i ? ", " : "") + float_text(values[i]);
-  if (values.size() > static_cast<size_t>(shown))
-    out += ", ... " + std::to_string(values.size()) + " total";
+    out += (i ? ", " : "") + float_text(element(i));
+  if (count > static_cast<size_t>(shown))
+    out += ", ... " + std::to_string(count) + " total";
   return out + "]";
 }
 
@@ -726,7 +735,7 @@ struct KernelRecord {
       put_ints(out, b.shape);
       put_key(out, "bytes");
       out += std::to_string(static_cast<std::uint64_t>(checked_numel(b.shape)) *
-                            sizeof(float));
+                            storage_bytes(buffer_storage(b)));
       put_key(out, "source");
       out += std::to_string(b.source ? node_of(b.source) : -1);
       out += '}';

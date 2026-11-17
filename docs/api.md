@@ -47,6 +47,24 @@ const tensor, `values()` returns a read-only span and marks nothing. Both throw
 holds `numel()` values. A CONST scalar such as `tensor(2.0f)` holds its value
 in `const_value`. Tensors are graph nodes, so they cannot be copied.
 
+An ARRAY can hold f16 or bf16 bit patterns instead of float32 values, to halve
+the bytes a kernel reads. `tensor(shape, StorageType::BF16, bits)` keeps
+`bits`, a `std::vector<std::uint16_t>` of `numel()` patterns, as given, and
+throws `std::invalid_argument` for `StorageType::F32` or another count.
+`storage_type()` is `F16` or `BF16` for such a tensor and `F32` for every other
+one: no operation produces 16-bit values. `bytes()` returns any ARRAY's storage
+as raw bytes in host order, `numel() * storage_bytes(storage_type())` of them.
+A narrow tensor is read-only: both `values()` overloads throw
+`std::logic_error`, and its `version` stays 0. `widen(t)` returns a new
+float32 ARRAY holding each element widened exactly, subnormals, `-0`,
+infinities and NaN payloads included, or `t` itself when it holds float32.
+Every load a kernel makes of such an input widens it the same way, and all
+arithmetic stays float32, so a run on narrow inputs gives the same bits as
+the run on their `widen()`ed copies. C, LLVM and CUDA read narrow inputs;
+for assembly and WGSL, `generate()` throws `std::invalid_argument` naming
+the input binding, its shape and its storage, and no backend widens an input
+on the host. See [f16 and bf16 inputs](operations.md#f16-and-bf16-inputs).
+
 ## Execution
 
 `Kernel` is the common move-only executor. Include `intellect.hpp`, or include
@@ -271,7 +289,11 @@ The function sees placeholder inputs while it is traced:
   and a kernel from `kernels()` runs only with its inputs bound.
 - ARRAY tensors the function closes over, such as parameters, stay live. Every
   call reads their current values, so updating `w->values()` changes the next
-  result without recompiling.
+  result without recompiling. A captured tensor may hold f16 or bf16 on C,
+  CUDA and Nerve: the kernels' loads widen it, and an output that is such a
+  tensor gets a copy stage that widens it. Inputs, outputs and `write_back` tensors must
+  hold float32, and an f16 or bf16 one throws `std::invalid_argument` naming
+  its storage.
 - Tensors the function creates, and host values such as `tensor(scale)`, become
   constants of the trace.
 - With LLVM, assembly and WebGPU, outputs compile as separate kernels, so a
@@ -404,6 +426,14 @@ For CPU backends, the callable entry has this C signature:
 void forward_pass(float *buf0, float *buf1, ..., float *output);
 ```
 
+An f16 or bf16 input is `const unsigned short *bufN` instead, in this entry
+and in every stage function, and takes the input's `bytes()`. The C source
+then defines `intellect_f16` or `intellect_bf16`, the functions that widen its
+loads, so those names cannot be kernel names. LLVM parameters are opaque
+`ptr` either way. Compile such C without flush-to-zero or
+denormals-are-zero modes, which `-ffast-math` can enable: the f16 widening
+reads a float32 subnormal for an f16 subnormal.
+
 C source also defines one function per stage, which that entry calls in order
 over each stage's full range. A stage function takes only the buffers the stage
 reads and writes, so the source grows with the number of stages rather than
@@ -429,11 +459,15 @@ starts, because later stages read earlier stages' scratch. `work` estimates the
 stage's scalar instructions. LLVM IR and assembly define only the entry, and
 their `cpu_stages` is empty.
 
-CUDA emits `__global__` stage entries with the same pointer argument order.
+CUDA emits `__global__` stage entries with the same pointer argument order,
+an f16 or bf16 input as `const unsigned short *__restrict__ bufN`.
 `k.launches` lists their names and launch dimensions.
 
 `k.bindings[i]` describes parameter `i`: `argument_index`, `role`, `dtype`,
-`shape`, `numel` and `byte_size`. Inputs used by the generated code come first, then any
+`shape`, `numel`, `byte_size` and `storage`. `storage` is the input Tensor's
+`storage_type()`, and `F32` for scratch and output; `byte_size` is `numel`
+times `storage_bytes(storage)`, and `dtype` stays `FLOAT`, the type each load
+yields. Inputs used by the generated code come first, then any
 `BufferRole::Scratch` buffers, then `BufferRole::Output` last. Input entries
 retain a `std::shared_ptr<const Tensor>` in `input`; scratch/output entries
 have null `input`. Check for `BufferRole::Input` before dereferencing `input`.
@@ -482,7 +516,9 @@ retains its owner.
 
 Use the input binding's `argument_index`, not its position among inputs.
 Scratch and output bindings cannot be rebound. Spans need the exact element
-count. Tensor replacements also need the exact compiled shape and storage.
+count and a float32 binding: bind an f16 or bf16 input with a Tensor of the
+same storage type. Tensor replacements also need the exact compiled shape and
+storage type, and hold their elements.
 `reset_inputs()` restores the original owners. At execution, each bound Tensor
 must still have the compiled shape and its storage.
 
@@ -784,7 +820,8 @@ Kernel::compile(dw, Device::cpu()).run(); // 2 * w * x^2 = {1, 4}
   `-100`.
 - `SGD(params, lr = 0.001, momentum = 0, weight_decay = 0, nesterov = false)` and
   `Adam(params, lr = 0.001, betas = {0.9, 0.999}, eps = 1e-8)`.
-  Parameters must be distinct ARRAY tensors. SGD follows `torch.optim.SGD` with
+  Parameters must be distinct float32 ARRAY tensors; an f16 or bf16 one
+  throws `std::invalid_argument`. SGD follows `torch.optim.SGD` with
   `dampening=0` and has no dampening parameter, so its positional order differs
   from PyTorch's, which puts `dampening` before `weight_decay`. Momentum and
   weight decay must be finite and nonnegative. Weight decay adds
@@ -1055,7 +1092,9 @@ list without names. `state_dict()` maps every name, tied ones included, to the
 live parameter tensor.
 
 `load_state_dict(dict, strict = true)` copies the values into the existing
-parameter storage, so steps compiled earlier and the optimizer see them. A
+parameter storage, so steps compiled earlier and the optimizer see them. It
+widens an f16 or bf16 value exactly into its float32 parameter, as PyTorch's
+`copy_` does. A
 value whose shape differs from its parameter's always throws
 `std::invalid_argument`. With `strict`, so do missing and unexpected keys;
 without it they are returned as `nn::IncompatibleKeys{missing_keys,
@@ -1072,18 +1111,24 @@ and gradients of `nn::Dropout` and of `MultiheadAttention`'s dropout;
 ### Checkpoint files
 
 `frontend/state_dict.hpp` defines `nn::StateDict`, a `std::map` from names to
-float32 ARRAY tensors, like the dictionary PyTorch's `state_dict()` returns.
+ARRAY tensors, like the dictionary PyTorch's `state_dict()` returns.
 `nn::save(dict, path)` writes it as a
 [safetensors](https://huggingface.co/docs/safetensors) file and
 `nn::load(path)` reads one into new ARRAY tensors, bit for bit, including NaN,
 `-0`, infinities, rank-0 and empty tensors. The files open with
 `safetensors.torch.load_file` and the files `safetensors.torch.save_file` writes
-open with `nn::load`. `save` writes every tensor as F32. `load` reads F32
-bit for bit and widens the dtypes float32 holds exactly: F16 and BF16
-(subnormals, `-0`, infinities and NaN payloads included), BOOL, and the
-integers U8, I8, U16, I16, U32, I32, U64 and I64, so a file with int64
-position ids, label tensors or boolean masks loads as float32 tensors, and
-saving it again writes F32. An integer outside `[-2^24, 2^24]` or a BOOL byte
+open with `nn::load`. `save` writes each tensor in its
+[storage type](#creating-tensors): F32, F16 or BF16. `load` reads F32 bit for
+bit and widens the dtypes float32 holds exactly: F16 and BF16 (subnormals,
+`-0`, infinities and NaN payloads included), BOOL, and the integers U8, I8,
+U16, I16, U32, I32, U64 and I64, so a file with int64 position ids, label
+tensors or boolean masks loads as float32 tensors, and saving it again writes
+F32. `nn::load(path, nn::HalfFloats::Keep)` instead returns each F16 and BF16
+tensor as an f16 or bf16 tensor holding the file's bits, in half the memory,
+for inference on a backend that reads them; `save` writes them back as F16
+and BF16, and other dtypes load as with the default `HalfFloats::Widen`.
+Training needs float32: an optimizer refuses an f16 or bf16 parameter, and
+optimizer and generator state refuses an f16 or bf16 entry. An integer outside `[-2^24, 2^24]` or a BOOL byte
 other than 0 or 1 is rejected with an error naming the tensor, the element and
 the value, because float32 would round it (see
 [integer and boolean values](operations.md#integer-and-boolean-values)). Any

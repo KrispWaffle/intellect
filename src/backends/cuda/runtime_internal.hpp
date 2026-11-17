@@ -14,6 +14,15 @@
 #endif
 
 namespace cuda_detail {
+// While one lives on a thread, CudaJitKernel::run_into fills its device output
+// with pattern before each launch, so a check can tell which elements a kernel
+// left unwritten even when its inputs live on the host.
+struct OutputFill {
+  explicit OutputFill(std::uint32_t pattern) noexcept;
+  ~OutputFill();
+  OutputFill(const OutputFill &) = delete;
+  OutputFill &operator=(const OutputFill &) = delete;
+};
 struct ContextState {
   int ordinal;
   std::mutex mutex;
@@ -107,6 +116,7 @@ CUresult unload_module(CUmodule, ContextState &) noexcept;
 void retain_module(ContextState &, CUmodule) noexcept;
 CUresult stream_sync(CUstream);
 void poison_output_if_testing(ContextState &, CUdeviceptr, size_t, CUstream);
+void fill_output_if_requested(ContextState &, CUdeviceptr, size_t, CUstream);
 void execution_sync(ContextOperation &, CUevent);
 #endif
 }

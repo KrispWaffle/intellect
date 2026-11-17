@@ -12,7 +12,7 @@ GenerateOptions generate_options(const CompileOptions &);
 
 struct ProgramUpload {
   ValueId value;
-  std::span<const float> data;
+  std::span<const std::byte> data;
 };
 
 struct ProgramDownload {

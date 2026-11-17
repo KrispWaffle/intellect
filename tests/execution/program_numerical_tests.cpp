@@ -50,7 +50,7 @@ void differential(const Tensors &roots, const std::function<void(int)> &update,
       std::vector<ProgramUpload> inputs;
       for (ValueId id = 0; id < plan.values.size(); ++id) {
         if (const auto &input = plan.values[id].input)
-          inputs.push_back({id, input->values()});
+          inputs.push_back({id, input->bytes()});
       }
       program.upload_inputs(inputs);
       program.run();

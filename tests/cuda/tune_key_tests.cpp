@@ -65,8 +65,9 @@ static Fixture fixture(IOpPtr root, ScheduleMode mode = ScheduleMode::Baseline) 
   Fixture f{plan_stages(root,genType::CUDA,mode),{}};
   for (const auto &s : f.plan.buffer_specs) {
     size_t n = static_cast<size_t>(checked_numel(s.shape));
-    f.bindings.push_back({f.bindings.size(),s.role,Dtype::FLOAT,s.shape,n,n*4,
-                         s.role == BufferRole::Input ? s.source->tensor : nullptr});
+    const StorageType storage = buffer_storage(s);
+    f.bindings.push_back({f.bindings.size(),s.role,Dtype::FLOAT,s.shape,n,n*storage_bytes(storage),
+                         s.role == BufferRole::Input ? s.source->tensor : nullptr,storage});
   }
   return f;
 }
@@ -203,6 +204,15 @@ static void semantics() {
   check(key(lanes2).bytes != key(eight).bytes && key(lanes2).bytes != key(lanes4).bytes &&
         key(lanes2).bytes != key(split).bytes && key(split).bytes != key(split_lanes).bytes,
         "a schedule's transformations change the key");
+  auto stored = [](StorageType type) {
+    auto w = type == StorageType::F32 ? tensor({2,3},std::vector<float>(6,1))
+                                      : tensor({2,3},type,std::vector<std::uint16_t>(6,0x3c00));
+    return key(fixture(sum(w * tensor({3},{1,2,3}),{1}))).bytes;
+  };
+  check(stored(StorageType::F32) != stored(StorageType::F16) &&
+        stored(StorageType::F32) != stored(StorageType::BF16) &&
+        stored(StorageType::F16) != stored(StorageType::BF16),
+        "an input's storage type, so a float32 decision never answers an f16 or bf16 kernel");
   auto empty = fixture(tensor({0},{}));
   check(!key(empty).bytes.empty(),"zero output semantics");
   auto ka = key(baseline);
@@ -265,6 +275,8 @@ static void invalid_and_limits() {
   bad([](auto &q){q.bindings[0].argument_index++;},"argument index");
   bad([](auto &q){q.bindings[0].numel++;},"binding numel");
   bad([](auto &q){q.bindings[0].byte_size++;},"binding byte size");
+  bad([](auto &q){q.bindings[0].storage = StorageType::BF16; q.bindings[0].byte_size = q.bindings[0].numel * 2;},
+      "binding storage other than its tensor's");
   bad([](auto &q){q.bindings[0].shape = {1,2};},"binding shape");
   bad([](auto &q){q.bindings[0].input.reset();},"input owner missing");
   bad([](auto &q){q.bindings.back().input = q.bindings[0].input;},"output owner");
