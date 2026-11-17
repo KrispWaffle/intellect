@@ -136,7 +136,7 @@ void return_first(GeneratedKernel &g) {
   check(entries > 0, "the kernel has an entry point");
 }
 
-Comparison compare_cuda(const std::vector<float> &actual, const std::vector<std::vector<float>> &references,
+Comparison compare_exact(const std::vector<float> &actual, const std::vector<std::vector<float>> &references,
                         const std::string &context) {
   const auto &closest = *std::ranges::min_element(references, {}, [&](const auto &r) { return max_ulps(actual, r); });
   compare(actual, closest, 0, context + (references.size() > 1 ? " exact in the plan's sum order" : " exact"));
@@ -156,7 +156,7 @@ float wgsl_tolerance(const Checked &output) {
 // docs/webgpu.md: WGSL may assume no infinity or NaN, so an output after a
 // non-finite value is only checked to be written.
 Comparison compare_wgsl(const Checked &output, const std::vector<float> &actual, const std::string &context,
-                        const std::vector<float> &magnitude = {}) {
+                        const std::vector<std::vector<float>> &references, const std::vector<float> &magnitude = {}) {
   if (!output.finite) return Comparison::Unchecked;
   const auto &want = output.value.host.values;
   if (!magnitude.empty()) {
@@ -171,10 +171,7 @@ Comparison compare_wgsl(const Checked &output, const std::vector<float> &actual,
                 ": got " + std::to_string(actual[i]) + ", expected " + std::to_string(want[i]));
     return Comparison::Tolerance;
   }
-  if (!(output.kinds_drawn & wgsl_rounded)) {
-    compare(actual, want, 0, context + " exact");
-    return Comparison::Exact;
-  }
+  if (!(output.kinds_drawn & wgsl_rounded)) return compare_exact(actual, references, context);
   const auto error = mismatch(actual, want, wgsl_tolerance(output));
   check(error.empty(), context + " within " + std::to_string(wgsl_tolerance(output)) + ": " + error);
   return Comparison::Tolerance;
@@ -240,16 +237,15 @@ void run_case(const Target &device, const fs::path &root, bool blocked, uint64_t
         << steps << '\n';
   MathCache math{device, {}};
   auto prepare = [&](Graph &g) {
-    if (device.type != genType::CUDA) return;
     g.every_sum_chooses = true;
-    g.evaluate = std::ref(math);
+    if (device.type == genType::CUDA) g.evaluate = std::ref(math);
   };
   Graph graph{HostRandom(case_seed), {}, trace};
   prepare(graph);
   const auto outputs = build_case(graph, blocked, case_seed, steps);
   check(static_cast<bool>(trace), "could not write graph trace");
   for (size_t f = 0; f < std::size(totals.families); ++f) totals.families[f] += graph.families >> f & 1u;
-  if (device.type == genType::CUDA) totals.choice_points += graph.choice_terms.size();
+  totals.choice_points += graph.choice_terms.size();
   const auto magnitude =
       blocked && device.type == genType::WGSL ? blocked_magnitude(graph) : std::vector<float>{};
   HostRandom move_random(case_seed);
@@ -270,25 +266,25 @@ void run_case(const Target &device, const fs::path &root, bool blocked, uint64_t
       write(directory / (name + ".source.txt"), generated.source);
       write(directory / (name + ".plan.txt"), pretty_print_plan(generated.plan));
       const auto actual = device.run_poisoned(generated, context);
-      Comparison comparison;
-      if (device.type == genType::WGSL) {
-        comparison = compare_wgsl(output, actual, context, magnitude);
-      } else {
-        const auto choices = sum_choices(generated.plan, graph.choice_terms);
-        size_t combinations = 1;
-        for (const auto &orders : choices) combinations *= orders.size();
-        check(combinations <= max_sum_orders, context + ": " + std::to_string(combinations) +
-                                                  " combinations of sum orders, above the cap of " +
-                                                  std::to_string(max_sum_orders));
-        std::vector<std::vector<float>> references{output.value.host.values};
-        if (combinations > 1) {
-          references = sum_order_references(blocked, case_seed, steps, choices, prepare)[k];
-          totals.rebuilds += combinations;
-          for (const auto &orders : choices) totals.planned_points += orders.size() > 1;
-          totals.reordered_bits += actual != output.value.host.values;
-        }
-        comparison = compare_cuda(actual, references, context);
+      const bool exact = device.type == genType::CUDA ||
+                         (output.finite && magnitude.empty() && !(output.kinds_drawn & wgsl_rounded));
+      const auto choices = exact ? sum_choices(generated.plan, graph.choice_terms)
+                                 : std::vector<std::vector<std::vector<size_t>>>{};
+      size_t combinations = 1;
+      for (const auto &orders : choices) combinations *= orders.size();
+      check(combinations <= max_sum_orders, context + ": " + std::to_string(combinations) +
+                                                " combinations of sum orders, above the cap of " +
+                                                std::to_string(max_sum_orders));
+      std::vector<std::vector<float>> references{output.value.host.values};
+      if (combinations > 1) {
+        references = sum_order_references(blocked, case_seed, steps, choices, prepare)[k];
+        totals.rebuilds += combinations;
+        for (const auto &orders : choices) totals.planned_points += orders.size() > 1;
+        totals.reordered_bits += actual != output.value.host.values;
       }
+      const auto comparison = device.type == genType::WGSL
+                                  ? compare_wgsl(output, actual, context, references, magnitude)
+                                  : compare_exact(actual, references, context);
       ++totals.comparisons[variant][static_cast<size_t>(comparison)];
       ++totals.runs;
     }
@@ -303,8 +299,8 @@ void rejection_cases(const Target &device, const fs::path &root) {
   auto graph = [&] {
     Graph g{HostRandom(20261117), {}, trace};
     g.max_elements = 256;
+    g.every_sum_chooses = true;
     if (device.type == genType::CUDA) {
-      g.every_sum_chooses = true;
       g.evaluate = [&](const MathFunction &f, const HostTensor &x, const HostTensor &y) {
         return checked_device_math(device, f, x, y);
       };
@@ -319,8 +315,8 @@ void rejection_cases(const Target &device, const fs::path &root) {
     const auto actual = device.run_poisoned(generated, prefix + what);
     std::cout << prefix << what << ": " << distance(actual) << std::endl;
     rejects([&] {
-      if (device.type == genType::WGSL) compare_wgsl(output, actual, prefix + what, magnitude);
-      else compare_cuda(actual, {output.value.host.values}, prefix + what);
+      if (device.type == genType::WGSL) compare_wgsl(output, actual, prefix + what, {output.value.host.values}, magnitude);
+      else compare_exact(actual, {output.value.host.values}, prefix + what);
     }, prefix + what + " caught");
   };
   auto ulps_from = [](const Checked &output) {
@@ -376,29 +372,6 @@ void rejection_cases(const Target &device, const fs::path &root) {
                 << max_ulps(wrong, glibc) << " ulps from glibc, bound " << exp.cuda_ulps << std::endl;
       rejects([&] { within_bound(exp, wrong, x, x, prefix + "device exp"); }, prefix + "device exp beyond its bound caught");
     }
-    {
-      auto sum_of_64 = [&](std::vector<std::vector<size_t>> orders) {
-        auto g = graph();
-        g.sum_orders = std::move(orders);
-        const auto x = g.input({4, 64});
-        return g.add(::sum(x.tensor, {1}, true), g.reduce_reference(x.host, ReduceKind::Sum, 1, true),
-                     "sum " + Graph::name(x), Kind::Add);
-      };
-      const auto sequential = sum_of_64({}).host.values;
-      const auto generated = generate(sum_of_64({}).tensor, options(genType::CUDA, ScheduleMode::Default));
-      const auto choices = sum_choices(generated.plan, {64});
-      check(choices[0].size() == 2, prefix + "Default adds a sum of 64 terms in one other order");
-      const auto planned = sum_of_64({choices[0][1]}).host.values;
-      check(planned != sequential, prefix + "the plan's order and the sequential order round 64 terms differently");
-      const auto actual = device.run_poisoned(generated, prefix + "a sum of 64 terms");
-      std::string groups;
-      for (size_t n : choices[0][1]) groups += (groups.empty() ? "" : ",") + std::to_string(n);
-      std::cout << prefix << "a Default sum of 64 terms in groups " << groups << ": " << max_ulps(actual, sequential)
-                << " ulps from the sequential order, " << max_ulps(actual, planned) << " from the plan's" << std::endl;
-      rejects([&] { compare_cuda(actual, {sequential}, prefix + "a Default sum of 64 terms in sequence"); },
-              prefix + "a Default sum of 64 terms against the sequential order alone caught");
-      compare_cuda(actual, {sequential, planned}, prefix + "a Default sum of 64 terms in the plan's order");
-    }
   } else {
     for (bool math : {false, true}) {
       auto g = graph();
@@ -435,6 +408,29 @@ void rejection_cases(const Target &device, const fs::path &root) {
                return "up to " + std::to_string(most) + " times the tolerance 1e-6 + 1e-5 x sum |ab|";
              }, magnitude);
     }
+  }
+  {
+    auto sum_of_64 = [&](std::vector<std::vector<size_t>> orders) {
+      auto g = graph();
+      g.sum_orders = std::move(orders);
+      const auto x = g.input({4, 64});
+      return g.add(::sum(x.tensor, {1}, true), g.reduce_reference(x.host, ReduceKind::Sum, 1, true),
+                   "sum " + Graph::name(x), Kind::Add);
+    };
+    const auto sequential = sum_of_64({}).host.values;
+    const auto generated = generate(sum_of_64({}).tensor, options(device.type, ScheduleMode::Default));
+    const auto choices = sum_choices(generated.plan, {64});
+    check(choices[0].size() == 2, prefix + "Default adds a sum of 64 terms in one other order");
+    const auto planned = sum_of_64({choices[0][1]}).host.values;
+    check(planned != sequential, prefix + "the plan's order and the sequential order round 64 terms differently");
+    const auto actual = device.run_poisoned(generated, prefix + "a sum of 64 terms");
+    std::string groups;
+    for (size_t n : choices[0][1]) groups += (groups.empty() ? "" : ",") + std::to_string(n);
+    std::cout << prefix << "a Default sum of 64 terms in groups " << groups << ": " << max_ulps(actual, sequential)
+              << " ulps from the sequential order, " << max_ulps(actual, planned) << " from the plan's" << std::endl;
+    rejects([&] { compare_exact(actual, {sequential}, prefix + "a Default sum of 64 terms in sequence"); },
+            prefix + "a Default sum of 64 terms against the sequential order alone caught");
+    compare_exact(actual, {sequential, planned}, prefix + "a Default sum of 64 terms in the plan's order");
   }
 }
 }
@@ -507,10 +503,9 @@ int main(int argc, char **argv) {
     std::cout << "\nPlans per GPU path:";
     for (size_t p = 0; p < std::size(totals.paths); ++p) std::cout << ' ' << path_names[p] << '=' << totals.paths[p];
     std::cout << '\n';
-    if (device.type == genType::CUDA)
-      std::cout << "Sum choice points: " << totals.choice_points << " in the graphs, " << totals.planned_points
-                << " offered a plan's order (counted per run), " << totals.rebuilds << " references rebuilt, "
-                << totals.reordered_bits << " outputs whose bits the plan's order changed\n";
+    std::cout << "Sum choice points: " << totals.choice_points << " in the graphs, " << totals.planned_points
+              << " offered a plan's order (counted per run), " << totals.rebuilds << " references rebuilt, "
+              << totals.reordered_bits << " outputs whose bits the plan's order changed\n";
     for (size_t v = 0; v < (device.type == genType::CUDA ? 3u : 2u); ++v) {
       std::cout << "Outputs compared, " << variant_names[v] << ':';
       for (size_t c = 0; c < static_cast<size_t>(Comparison::Count); ++c)

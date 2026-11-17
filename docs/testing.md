@@ -758,7 +758,8 @@ WGSL computes add, subtract, minimum, maximum, ReLU, comparisons and `where`,
 gather, scatter and scatter-add, slices, padding, reshapes, transposes,
 uniform draws, sum, min and max reductions, and multiplication or division by
 a power of two bit for bit. An output that drew only these is compared bit for
-bit. An output after a product, division, mean, matmul, convolution, math
+bit, in the plan's sum order where a Default workgroup tree reassociates a
+sum, as on CUDA. An output after a product, division, mean, matmul, convolution, math
 function or softmax is compared within the tolerance of
 [WebGPU's numerical behavior](webgpu.md#numerical-behavior): relative `1e-5`,
 or `1e-4` after a math function or softmax, plus absolute `1e-6`. Default's
