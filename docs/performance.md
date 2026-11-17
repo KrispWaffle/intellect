@@ -2167,7 +2167,12 @@ than the others runs once a sample, and a plan's time is the median of its
 three samples. CPU plans are timed by the
 clock around `Kernel::run_into`, on the current
 [CPU thread count](#cpu-threads); CUDA plans by the GPU time of their launches
-on device buffers (`CudaTimings::execution_ms`), without transfers. Times are
+on device buffers (`CudaTimings::execution_ms`), without transfers. Device
+buffers hold float32, so a CUDA kernel with an
+[f16 or bf16 input](operations.md#f16-and-bf16-inputs) runs its plans on its
+host inputs, as `run_into` does: each plan uploads them once, and each of its
+two checked runs first fills the device output with that run's fill value.
+Times are
 compared only within a batch, which is why the requested and the kept plans
 are timed again with each one. The fastest plan of the last measured batch is
 then timed once more, in a batch of its own with the requested plan and seven

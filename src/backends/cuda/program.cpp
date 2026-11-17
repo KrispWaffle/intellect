@@ -168,6 +168,8 @@ struct ProgramExecutor::Impl {
 #endif
   size_t download_slot(ValueId id, std::span<float> output) const {
     const size_t s = slot(id), size = bytes[id];
+    if (const auto &input = plan.values[id].input; input && input->storage_type() != StorageType::F32)
+      reject("downloads are float32, so an f16 or bf16 input needs a copy stage");
     if (output.size() != size / sizeof(float) || (size && !output.data()))
       reject("download size or storage is invalid");
     if (!ready[s]) throw std::logic_error("cuda program: value is uninitialized");
@@ -209,11 +211,7 @@ ProgramExecutor::ProgramExecutor(program_detail::ProgramPlan plan, CudaJitOption
   }
   p.plan = std::move(plan);
   p.options = std::move(options);
-  for (const auto &value : p.plan.values) {
-    const auto count = static_cast<size_t>(checked_numel(value.shape));
-    if (count > std::numeric_limits<size_t>::max() / sizeof(float)) reject("value size overflows");
-    p.bytes.push_back(count * sizeof(float));
-  }
+  for (const auto &value : p.plan.values) p.bytes.push_back(program_detail::value_bytes(value));
   const auto storage = plan_program_storage(p.plan, swaps);
   p.mapping[0] = storage.value_slots;
   p.mapping[1] = p.mapping[0];

@@ -498,8 +498,8 @@ that the helpers reject bad registrations and set the documented properties.
 - `execution.storage`: f16 and bf16 inputs. `widen()` matches the formats'
   definitions on all 65,536 patterns of each, and C and LLVM kernels copy
   every pattern to the bits `widen()` gives. Each read path (elementwise,
-  broadcast, a transposed matmul operand, a row sum, a gather and a scatter
-  table) runs under `Baseline` and `Default` on narrow inputs and on their
+  broadcast, a transposed matmul operand, a row sum, a row softmax, a gather
+  and a scatter table) runs under `Baseline` and `Default` on narrow inputs and on their
   `widen()`ed copies, with the same plan, and must give equal bits; the check
   itself must fail for a run compiled from widened values and for a reference
   that reads the patterns as numbers. Every backend `generate()` accepts,
@@ -511,7 +511,16 @@ that the helpers reject bad registrations and set the documented properties.
   with the same plan and bits as on their widened copy, and returns them
   widened; a program sizes and uploads a narrow input by its bytes and
   refuses a float32 download of it; `jit()` refuses narrow inputs, outputs
-  and `write_back` tensors.
+  and `write_back` tensors. `execution.storage_cuda` runs the same binary on
+  a GPU: the 65,536-pattern copies, and the read paths under both modes, each
+  also required to take its CUDA form under `Default` (shared tiles for the
+  matmul, `CudaTreeRow` for the softmax, `CudaScatter` for the scatter) and to
+  write every element past the device poison; borrowed and resident `jit()`
+  on captured narrow weights; rebinding, which must upload a tensor that
+  differs only in its last element; the refusal of float spans and device
+  buffers; tuning of a bf16 matmul, which must measure both candidates and
+  keep the bits; and a schedule search of a bf16 mat-vec, whose `Baseline`
+  result keeps the bits.
 - `execution.program_forest`: optimizing a forest of roots, with shared and
   duplicate roots, deep chains without recursion, and the caller's graph left
   unchanged. `execution.program_plan`: program plans from a forest, their
@@ -524,6 +533,9 @@ that the helpers reject bad registrations and set the documented properties.
   against `Baseline`.
 - `cuda.source`, `cuda.access`, `cuda.tuning.source`, `cuda.tune.key`: CUDA
   source, access metadata, tuning candidates and keys, without a toolkit.
+  `cuda.source` requires an f16 or bf16 input to be an `unsigned short`
+  parameter whose every read widens it, on each read path, and
+  `cuda.tune.key` that storage types give different keys.
   In CUDA-enabled builds, `cuda.compile` needs NVRTC but no GPU; `cuda.smoke`
   independently exercises NVRTC and the driver; `cuda.hardware`,
   `cuda.residency` and `cuda.tuning` test the runtime and numerical behavior

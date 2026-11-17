@@ -60,8 +60,8 @@ float32 ARRAY holding each element widened exactly, subnormals, `-0`,
 infinities and NaN payloads included, or `t` itself when it holds float32.
 Every load a kernel makes of such an input widens it the same way, and all
 arithmetic stays float32, so a run on narrow inputs gives the same bits as
-the run on their `widen()`ed copies. C and LLVM read narrow inputs; for
-assembly, CUDA and WGSL, `generate()` throws `std::invalid_argument` naming
+the run on their `widen()`ed copies. C, LLVM and CUDA read narrow inputs;
+for assembly and WGSL, `generate()` throws `std::invalid_argument` naming
 the input binding, its shape and its storage, and no backend widens an input
 on the host. See [f16 and bf16 inputs](operations.md#f16-and-bf16-inputs).
 
@@ -288,8 +288,8 @@ The function sees placeholder inputs while it is traced:
   and a kernel from `kernels()` runs only with its inputs bound.
 - ARRAY tensors the function closes over, such as parameters, stay live. Every
   call reads their current values, so updating `w->values()` changes the next
-  result without recompiling. A captured tensor may hold f16 or bf16 on C:
-  the program's loads widen it, and an output that is such a tensor gets a
+  result without recompiling. A captured tensor may hold f16 or bf16 on C and
+  CUDA: the program's loads widen it, and an output that is such a tensor gets a
   copy stage that widens it. Inputs, outputs and `write_back` tensors must
   hold float32, and an f16 or bf16 one throws `std::invalid_argument` naming
   its storage.
@@ -458,7 +458,8 @@ starts, because later stages read earlier stages' scratch. `work` estimates the
 stage's scalar instructions. LLVM IR and assembly define only the entry, and
 their `cpu_stages` is empty.
 
-CUDA emits `__global__` stage entries with the same pointer argument order.
+CUDA emits `__global__` stage entries with the same pointer argument order,
+an f16 or bf16 input as `const unsigned short *__restrict__ bufN`.
 `k.launches` lists their names and launch dimensions.
 
 `k.bindings[i]` describes parameter `i`: `argument_index`, `role`, `dtype`,

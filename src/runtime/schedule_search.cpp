@@ -1,5 +1,6 @@
 #include "runtime/schedule_search.hpp"
 #include "runtime/schedule_search_internal.hpp"
+#include "backends/cuda/runtime_internal.hpp"
 #include "runtime/capture_hooks.hpp"
 #include "compiler/kernel_internal.hpp"
 #include "compiler/moves.hpp"
@@ -498,6 +499,7 @@ struct Bench::Impl {
   HoldInputs hold_inputs;
   std::shared_ptr<void> held_inputs;
   bool cuda = false;
+  bool device_inputs_bound = false;
   bool prepared = false;
   std::vector<std::pair<std::string, std::optional<Kernel>>> trials;
   std::vector<float> reference, output;
@@ -510,7 +512,8 @@ struct Bench::Impl {
 
   void run_poisoned(const Kernel &kernel, std::uint32_t fill) {
     std::fill(output.begin(), output.end(), std::bit_cast<float>(fill));
-    if (!cuda) {
+    if (!device_inputs_bound) {
+      const cuda_detail::OutputFill device(fill);
       kernel.run_into(output);
       return;
     }
@@ -521,7 +524,10 @@ struct Bench::Impl {
 
   double time_once(const Kernel &kernel) {
     if (cuda) {
-      kernel.cuda().run_device(bound, *device_output);
+      if (device_inputs_bound)
+        kernel.cuda().run_device(bound, *device_output);
+      else
+        kernel.run_into(output);
       return kernel.cuda().timings().execution_ms;
     }
     const auto start = Clock::now();
@@ -542,14 +548,18 @@ struct Bench::Impl {
     if (cuda) {
       const auto context = kernel.cuda().context();
       options.cuda.context = context;
-      device_inputs.reserve(requested.bindings.size());
-      for (const auto &binding : requested.bindings)
-        if (binding.role == BufferRole::Input) {
-          device_inputs.push_back(context.allocate(binding.shape));
-          device_inputs.back().upload(binding.input->values());
-          bound.push_back({binding.argument_index, &device_inputs.back()});
-        }
-      device_output = context.allocate(requested.bindings.back().shape);
+      device_inputs_bound = std::all_of(requested.bindings.begin(), requested.bindings.end(),
+                                        [](const BufferBinding &b) { return b.storage == StorageType::F32; });
+      if (device_inputs_bound) {
+        device_inputs.reserve(requested.bindings.size());
+        for (const auto &binding : requested.bindings)
+          if (binding.role == BufferRole::Input) {
+            device_inputs.push_back(context.allocate(binding.shape));
+            device_inputs.back().upload(binding.input->values());
+            bound.push_back({binding.argument_index, &device_inputs.back()});
+          }
+        device_output = context.allocate(requested.bindings.back().shape);
+      }
     }
     run_poisoned(kernel, poison[0]);
     reference = output;

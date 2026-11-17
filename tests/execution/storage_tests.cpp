@@ -2,8 +2,11 @@
 #include "compiler/program_plan.hpp"
 #include "runtime/program.hpp"
 #include "support/check.hpp"
+#include "support/cuda_poison.hpp"
 #include "support/poison.hpp"
+#include <algorithm>
 #include <bit>
+#include <chrono>
 #include <cmath>
 #include <cstdint>
 #include <cstring>
@@ -23,10 +26,16 @@
 namespace fs = std::filesystem;
 
 namespace {
+// Native runs the whole suite on C and LLVM; Cuda runs the kernels, read
+// paths and functions on a GPU.
+enum class Target { Native, Cuda };
+
 struct Config {
   fs::path root;
   std::string cc, clang;
   bool required_llvm = false;
+  Target target = Target::Native;
+  bool required = false;
 } config;
 
 constexpr StorageType narrow_types[] = {StorageType::F16, StorageType::BF16};
@@ -119,7 +128,7 @@ enum class Expect { Converts, Refuses };
 const std::map<Backend, Expect> expected{{Backend::C, Expect::Converts},
                                          {Backend::LLVM, Expect::Converts},
                                          {Backend::ASM, Expect::Refuses},
-                                         {Backend::CUDA, Expect::Refuses},
+                                         {Backend::CUDA, Expect::Converts},
                                          {Backend::WGSL, Expect::Refuses}};
 
 std::vector<Backend> generated_backends() {
@@ -165,13 +174,16 @@ void backend_inventory() {
 using Tensors = std::vector<std::shared_ptr<Tensor>>;
 using Build = std::function<std::shared_ptr<Tensor>(const Tensors &)>;
 
-std::vector<Backend> native_readers() {
+std::vector<Backend> readers() {
+  if (config.target != Target::Native) return {Backend::CUDA};
   std::vector<Backend> backends{Backend::C};
   if (!config.clang.empty()) backends.push_back(Backend::LLVM);
   return backends;
 }
 
-std::string name(Backend backend) { return backend == Backend::C ? "C" : "LLVM"; }
+std::string name(Backend backend) {
+  return backend == Backend::C ? "C" : backend == Backend::LLVM ? "LLVM" : "CUDA";
+}
 
 JitOptions native(Backend backend) {
   JitOptions o;
@@ -180,16 +192,32 @@ JitOptions native(Backend backend) {
   return o;
 }
 
-std::vector<float> run(const GeneratedKernel &k, const std::string &what) {
-  return run_poisoned(JitKernel::compile(k, native(k.backend)), what);
-}
-
 void same_bits(const std::vector<float> &got, const std::vector<float> &want, const std::string &what) {
   check(got.size() == want.size(), what + ": size");
   for (size_t i = 0; i < got.size(); ++i)
     check(bits_of(got[i]) == bits_of(want[i]),
           what + ": element " + std::to_string(i) + " has bits " + std::to_string(bits_of(got[i])) +
               ", expected " + std::to_string(bits_of(want[i])));
+}
+
+CudaContext cuda_context() { return poison_allocations_and_share_context(); }
+
+// The device output is filled with this before every run, so it comes back
+// in place of an element no launch wrote.
+constexpr std::uint32_t cuda_poison = 0xdedededeu;
+
+std::vector<float> run_cuda(const GeneratedKernel &k, const std::string &what) {
+  CudaJitOptions options;
+  options.context = cuda_context();
+  const auto got = run_poisoned(CudaJitKernel::compile(k, options), what);
+  for (size_t i = 0; i < got.size(); ++i)
+    check(bits_of(got[i]) != cuda_poison, what + ": output " + std::to_string(i) + " written");
+  return got;
+}
+
+std::vector<float> run(const GeneratedKernel &k, const std::string &what) {
+  if (k.backend != Backend::CUDA) return run_poisoned(JitKernel::compile(k, native(k.backend)), what);
+  return run_cuda(k, what);
 }
 
 // The narrow input of each read path: finite patterns of a moderate range,
@@ -230,15 +258,11 @@ bool same_plan(const KernelPlan &a, const KernelPlan &b) {
   return true;
 }
 
-// The bit-exact check. Generates build(inputs) and build(references), where
-// inputs[0] is the narrow tensor and each reference is what the test claims
-// that input's loads read. Requires inputs[0]'s binding to declare type with 2
-// bytes an element, both plans to take the same stages, a stage of the
-// narrow plan to be `path`, and both runs, with poisoned outputs, to give the
-// same bits.
+using Launch = std::function<bool(const KernelLaunch &)>;
+
 void expect_widened_bits(const std::string &what, const Build &build, const Tensors &inputs,
                          const Tensors &references, StorageType type, GenerateOptions options,
-                         const std::string &path) {
+                         const std::string &path, const Launch &launch = {}) {
   const auto narrow = generate(build(inputs), options), wide = generate(build(references), options);
   bool declared = false;
   for (const auto &b : narrow.bindings)
@@ -249,6 +273,9 @@ void expect_widened_bits(const std::string &what, const Build &build, const Tens
   for (const auto &stage : narrow.plan.stages)
     took |= program_detail::stage_summary(stage).rfind(path, 0) == 0;
   check(took, what + ": the plan has a " + path + " stage");
+  if (launch)
+    check(std::any_of(narrow.launches.begin(), narrow.launches.end(), launch),
+          what + ": a launch takes the CUDA form of the path");
   same_bits(run(narrow, what + " narrow"), run(wide, what + " widened"), what);
 }
 
@@ -257,6 +284,7 @@ struct ReadPath {
   std::vector<int> narrow_shape;
   Tensors others;
   Build build;
+  std::function<bool(const KernelLaunch &, ScheduleMode)> cuda = {};
 };
 
 std::vector<ReadPath> read_paths() {
@@ -266,18 +294,25 @@ std::vector<ReadPath> read_paths() {
        [](const Tensors &t) { return t[0] * t[1]; }},
       {"broadcast", "add", {1, 64}, {random_floats({32, 64}, 2)},
        [](const Tensors &t) { return t[0] + t[1]; }},
-      {"transposed matmul operand", "matmul", {64, 256}, {random_floats({8, 256}, 3)},
-       [](const Tensors &t) { return matmul(t[1], transpose(t[0])); }},
+      {"transposed matmul operand", "matmul", {64, 256}, {random_floats({32, 256}, 3)},
+       [](const Tensors &t) { return matmul(t[1], transpose(t[0])); },
+       [](const KernelLaunch &l, ScheduleMode mode) { return mode == ScheduleMode::Baseline || l.shared_bytes > 0; }},
       {"row sum, the decode mat-vec", "reduce_sum", {64, 256}, {random_floats({256}, 4)},
        [](const Tensors &t) { return sum(t[0] * t[1], {1}); }},
+      {"row softmax", "div", {64, 256}, {random_floats({256}, 6)},
+       [](const Tensors &t) { return nn::softmax(t[0] * t[1]); },
+       [](const KernelLaunch &l, ScheduleMode mode) {
+         return mode == ScheduleMode::Baseline || l.schedule.kind == ScheduleKind::CudaTreeRow;
+       }},
       {"gather table", "gather", {100, 16}, {ids}, [](const Tensors &t) { return gather(t[0], t[1]); }},
       {"scatter table", "scatter", {100, 16}, {ids, random_floats({6, 16}, 5)},
-       [](const Tensors &t) { return scatter(t[0], t[1], t[2]); }},
+       [](const Tensors &t) { return scatter(t[0], t[1], t[2]); },
+       [](const KernelLaunch &l, ScheduleMode) { return l.schedule.kind == ScheduleKind::CudaScatter; }},
   };
 }
 
 void conversions() {
-  for (const Backend backend : native_readers())
+  for (const Backend backend : readers())
     for (const StorageType type : narrow_types) {
       const std::string what = name(backend) + " " + name(type);
       const auto patterns = every_pattern(type);
@@ -292,7 +327,7 @@ void conversions() {
 
 void read_path_battery() {
   std::uint32_t seed = 10;
-  for (const Backend backend : native_readers())
+  for (const Backend backend : readers())
     for (const ScheduleMode mode : {ScheduleMode::Baseline, ScheduleMode::Default})
       for (const StorageType type : narrow_types)
         for (const auto &path : read_paths()) {
@@ -303,7 +338,10 @@ void read_path_battery() {
           references.insert(references.end(), path.others.begin(), path.others.end());
           GenerateOptions options{backend};
           options.schedule = mode;
-          expect_widened_bits(what, path.build, inputs, references, type, options, path.stage);
+          Launch launch;
+          if (backend == Backend::CUDA && path.cuda)
+            launch = [&](const KernelLaunch &l) { return path.cuda(l, mode); };
+          expect_widened_bits(what, path.build, inputs, references, type, options, path.stage, launch);
         }
 }
 
@@ -371,21 +409,85 @@ void bindings() {
                                       "a kernel named after a widening function", "codegen: ");
 }
 
-FunctionOptions cpu_function(bool resident, std::shared_ptr<Tensor> state) {
+template <class Input, class Kernel, class Context>
+void device_bindings(Kernel kernel, const Context &context, const std::string &prefix) {
+  const std::string device = name(Backend::CUDA) + ": ";
+  auto invalid = [&](auto call, const std::string &what) {
+    const auto message = rejects_exactly<std::invalid_argument>(call, device + what, prefix);
+    check(message.find("bf16") != std::string::npos, device + what + " names the storage: " + message);
+  };
+  same_bits(kernel.run(), {1, 4, -9}, device + "a bf16 kernel runs");
+  const std::vector<float> values{1, 2, 3};
+  invalid([&] { kernel.bind_input(0, values); }, "float values for a bf16 input");
+  invalid([&] { kernel.bind_input(0, tensor({3}, {1, 2, 3})); }, "a float32 tensor for a bf16 input");
+  auto buffer = context.allocate({3}), output = context.allocate({3});
+  buffer.upload(values);
+  const Input inputs[] = {{0, &buffer}};
+  invalid([&] { kernel.run_device(inputs, output); }, "a device buffer for a bf16 input");
+  kernel.bind_input(0, tensor({3}, StorageType::BF16, {0x3F80, 0x4000, 0x4000}));
+  same_bits(kernel.run(), {1, 4, 6}, device + "a rebound bf16 tensor that differs in its last element");
+  kernel.reset_inputs();
+  same_bits(kernel.run(), {1, 4, -9}, device + "the retained bf16 tensor after reset");
+}
+
+void device_bindings() {
+  const auto w = tensor({3}, StorageType::BF16, {0x3F80, 0x4000, 0xC040});
+  const auto generated = generate(w * tensor({3}, {1, 2, 3}), {Backend::CUDA});
+  CudaJitOptions options;
+  options.context = cuda_context();
+  device_bindings<CudaDeviceInput>(CudaJitKernel::compile(generated, options), cuda_context(), "cuda jit: ");
+}
+
+void cuda_tuning() {
+  const auto w = random_narrow({64, 256}, StorageType::BF16, 43), x = random_floats({32, 256}, 44);
+  CudaJitOptions options;
+  options.context = cuda_context();
+  options.tune.enabled = true;
+  options.tune.budget = std::chrono::milliseconds(5000);
+  const auto kernel = CudaJitKernel::compile(generate(matmul(x, transpose(w)), {Backend::CUDA}), options);
+  const auto got = kernel.run();
+  check(kernel.tuning().state == CudaTuneState::Measured,
+        "tuning measures both candidates of a bf16 matmul: " + kernel.tuning().reason);
+  same_bits(got, run(generate(matmul(x, transpose(widen(w))), {Backend::CUDA}), "matmul on widened weights"),
+            "the tuned bf16 matmul");
+}
+
+void cuda_search() {
+  const auto w = random_narrow({64, 256}, StorageType::BF16, 41), x = random_floats({256}, 42);
+  GenerateOptions generate_options{Backend::CUDA};
+  generate_options.schedule = ScheduleMode::Baseline;
+  CompileOptions options{Device::cuda()};
+  options.cuda.context = cuda_context();
+  ScheduleSearchOptions search;
+  search.cache_directory.clear();
+  const auto found = search_schedule(generate(sum(w * x, {1}), generate_options), options, search);
+  check(found.measured > 1, "the search measures plans of the bf16 kernel on CUDA");
+  check(std::any_of(found.kernel.bindings.begin(), found.kernel.bindings.end(),
+                    [&](const BufferBinding &b) { return b.input == w && b.storage == StorageType::BF16; }),
+        "the selected kernel reads the bf16 weights");
+  same_bits(run(found.kernel, "searched bf16 mat-vec"),
+            run(generate(sum(widen(w) * x, {1}), generate_options), "mat-vec on widened weights"),
+            "the searched bf16 mat-vec");
+}
+
+FunctionOptions function_options(bool resident, std::shared_ptr<Tensor> state) {
   FunctionOptions o;
-  o.compile = Device::cpu();
-  o.compile.native.compiler = config.cc;
-  o.compile.native.work_root = config.root;
+  if (config.target == Target::Cuda) {
+    o.compile = Device::cuda();
+    o.compile.cuda.context = cuda_context();
+  } else {
+    o.compile = Device::cpu();
+    o.compile.native.compiler = config.cc;
+    o.compile.native.work_root = config.root;
+  }
   o.resident = resident;
   if (state) o.write_back = {std::move(state)};
   return o;
 }
 
+
 std::vector<float> floats(const std::shared_ptr<Tensor> &t) { return {t->values().begin(), t->values().end()}; }
 
-// A decode step over captured weights, with stages that each read them and
-// float32 state the step updates, run on narrow weights and on their widened
-// copy. Then a function that returns the narrow weights themselves.
 void functions() {
   for (const StorageType type : narrow_types)
     for (const bool resident : {false, true}) {
@@ -403,7 +505,7 @@ void functions() {
               const auto rows = sum(weights * in[0], {1});
               return TensorList{rows, exp(weights) * tensor(0.5f), state + rows};
             },
-            cpu_function(resident, state));
+            function_options(resident, state));
         auto &f = *compiled[wide];
         if (resident) f.upload_state();
         for (const auto &out : f({x})) results[wide].push_back(floats(out));
@@ -426,20 +528,21 @@ void functions() {
 
       const auto state = tensor({1}, {0});
       auto identity = jit([w, state](const TensorList &in) { return TensorList{w, in[0], state}; },
-                          cpu_function(resident, state));
+                          function_options(resident, state));
       if (resident) identity.upload_state();
       same_bits(floats(identity({x})[0]), floats(widen(w)), what + ": returning the weights widens them");
     }
 
+  if (config.target != Target::Native) return;
   const auto w = tensor({2}, StorageType::BF16, {0x3F80, 0x4000});
-  auto f = jit([w](const TensorList &in) { return TensorList{in[0] * w}; }, cpu_function(false, nullptr));
+  auto f = jit([w](const TensorList &in) { return TensorList{in[0] * w}; }, function_options(false, nullptr));
   auto invalid = [](auto call, const std::string &what) {
     const auto message = rejects_exactly<std::invalid_argument>(call, what, "function jit: ");
     check(message.find("bf16") != std::string::npos, what + " names the storage: " + message);
   };
   invalid([&] { f({w}); }, "a narrow call input");
   invalid([&] { f.call_into({tensor({2}, {1, 2})}, {tensor({2}, StorageType::BF16, {0, 0})}); }, "a narrow output");
-  invalid([&] { jit([](const TensorList &in) { return in; }, cpu_function(false, w)); }, "a narrow write_back tensor");
+  invalid([&] { jit([](const TensorList &in) { return in; }, function_options(false, w)); }, "a narrow write_back tensor");
 }
 
 void programs() {
@@ -490,10 +593,29 @@ int main(int argc, char **argv) {
     for (int i = 1; i < argc; ++i) {
       const std::string a = argv[i];
       if (a == "--require-llvm") config.required_llvm = true;
+      else if (a == "--cuda") config.target = Target::Cuda;
+      else if (a == "--require") config.required = true;
       else if (i + 1 < argc && a == "--work-root") config.root = argv[++i];
       else if (i + 1 < argc && a == "--cc") config.cc = argv[++i];
       else if (i + 1 < argc && a == "--clang") config.clang = argv[++i];
       else throw std::runtime_error("unknown/incomplete argument: " + a);
+    }
+    if (config.target != Target::Native) {
+      const auto available = CudaJitKernel::availability();
+      if (!available.available) {
+        std::cout << available.reason << '\n';
+        return config.required ? 1 : 77;
+      }
+      conversions();
+      read_path_battery();
+      device_bindings();
+      functions();
+      if (config.target == Target::Cuda) {
+        cuda_tuning();
+        cuda_search();
+      }
+      std::cout << "Storage on " << name(Backend::CUDA) << ": " << checks << " checks passed\n";
+      return 0;
     }
     check(!config.root.empty() && !config.cc.empty(), "required test arguments");
     if (config.clang.empty()) check(!config.required_llvm, "required LLVM compiler absent");

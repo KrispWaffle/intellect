@@ -163,6 +163,8 @@ void emit_instruction(const IOp &u, Names &names, Emit &emit) {
     emit("float ", name, " = __int2float_rn(", val(u.src[0]), ");");
     break;
   case Op::LOAD:
+    if (u.src[0]->op != Op::DEFINE_SHARED)
+      throw std::logic_error("CUDA: a global LOAD must go through global_read");
     emit("float ", name, " = ", val(u.src[0]), "[", val(u.src[1]), "];");
     break;
   case Op::DEFINE_ACC:
@@ -190,10 +192,38 @@ void emit_instruction(const IOp &u, Names &names, Emit &emit) {
 void parameters(const KernelInfo &info, CudaText &out) {
   for (size_t i = 0; i < info.num_globals; ++i) {
     if (i) out << ", ";
-    out << (info.roles[i] == BufferRole::Input
-                ? "const float *__restrict__ " : "float *")
+    out << (info.roles[i] != BufferRole::Input        ? "float *"
+            : info.storage[i] == StorageType::F32 ? "const float *__restrict__ "
+                                                  : "const unsigned short *__restrict__ ")
         << param_name(info, i);
   }
+}
+
+// PTX cvt.f32.f16 would widen f16 in one instruction, but it turns every NaN
+// into 0x7fffffff, so f16 widens as generated C does; the multiply by 2^112 is
+// exact because NVRTC keeps subnormals (--ftz=false).
+const struct {
+  StorageType storage;
+  const char *name, *definition;
+} cuda_widenings[] = {
+    {StorageType::BF16, "intellect_bf16",
+     "__device__ __forceinline__ float intellect_bf16(unsigned short h) {\n"
+     "  return __uint_as_float((unsigned)h << 16);\n"
+     "}\n"},
+    {StorageType::F16, "intellect_f16",
+     "__device__ __forceinline__ float intellect_f16(unsigned short h) {\n"
+     "  unsigned bits = __float_as_uint(__fmul_rn(__uint_as_float((unsigned)(h & 0x7fffu) << 13), "
+     "__uint_as_float(0x77800000u)));\n"
+     "  if ((h & 0x7c00u) == 0x7c00u) bits |= 0x7f800000u;\n"
+     "  return __uint_as_float(bits | (unsigned)(h & 0x8000u) << 16);\n"
+     "}\n"}};
+
+std::string global_read(const KernelInfo &info, size_t buffer, const std::string &index) {
+  std::string read = param_name(info, buffer) + "[" + index + "]";
+  for (const auto &w : cuda_widenings)
+    if (w.storage == info.storage[buffer])
+      read = std::string(w.name) + "(" + read + ")";
+  return read;
 }
 
 template <class Emit>
@@ -391,6 +421,15 @@ void scalar_stage(const Linearizer &lin, const KernelInfo &info,
            "] = ", val(u->src[2]), ";");
       break;
     }
+    case Op::LOAD:
+      if (u->src[0]->op == Op::DEFINE_GLOBAL) {
+        emit("float ", name, " = ",
+             global_read(info, static_cast<size_t>(std::get<int>(u->src[0]->arg)), val(u->src[1])), ";");
+        val_map[u->id] = name;
+      } else {
+        emit_instruction(*u, val_map, emit);
+      }
+      break;
     case Op::DEFINE_SHARED:
       val_map[u->id] = "(shared + " + std::to_string(shared_offset) + ")";
       shared_offset += static_cast<size_t>(std::get<int>(u->arg));
@@ -454,7 +493,7 @@ std::string scatter_operand(const KernelPlan &plan, const KernelInfo &info, cons
     return literal(*node);
   if (broadcast_constant(*node))
     return literal(*node->src[0]);
-  return param_name(info, buffer_index(plan, node)) + "[" + index + "]";
+  return global_read(info, buffer_index(plan, node), index);
 }
 
 void scatter_stage(const KernelPlan &plan, const KernelInfo &info, const StagePlan &stage,
@@ -609,8 +648,8 @@ void row_stage(const KernelPlan &plan, const KernelInfo &info, const StagePlan &
         const auto source = materialized.count(node.get()) || node->op == Op::ARRAY
                                 ? StridedView{node, contiguous_strides(node->shape)}
                                 : *strided_view(node);
-        value = param_name(info, buffer_index(plan, source.source)) + "[" +
-                index(node->shape, source.strides, scope) + "]";
+        value = global_read(info, buffer_index(plan, source.source),
+                            index(node->shape, source.strides, scope));
       } else {
         std::vector<std::string> args;
         for (const auto &operand : node->src)
@@ -771,7 +810,6 @@ CudaCode generate_cuda(const KernelPlan &plan, const std::string &kernel_name,
   Linearizer lin;
   lin.linearize(plan, genType::CUDA);
   auto info = validate_stages(lin, kernel_name);
-  require_float_globals(info, "CUDA");
   auto stages = lowered_stages(plan, lin);
   CudaCode code{{}, stage_launches(plan, lin, stages, kernel_name)};
   const auto groups = row_groups(plan);
@@ -779,6 +817,9 @@ CudaCode generate_cuda(const KernelPlan &plan, const std::string &kernel_name,
   for (const auto &stage : plan.stages)
     materialized.insert(stage.value.get());
   CudaText text(max_source_bytes);
+  for (const auto &w : cuda_widenings)
+    if (std::find(info.storage.begin(), info.storage.end(), w.storage) != info.storage.end())
+      text << w.definition;
   for (size_t emitted = 0; emitted < stages.size(); emitted++) {
     const auto &stage = *stages[emitted];
     const auto &launch = code.launches[emitted];

@@ -55,6 +55,14 @@ CUresult free_memory(CUdeviceptr pointer, cuda_detail::ContextState &state) noex
 #endif
 }
 
+namespace cuda_detail {
+namespace {
+thread_local std::optional<std::uint32_t> output_fill;
+}
+OutputFill::OutputFill(std::uint32_t pattern) noexcept { output_fill = pattern; }
+OutputFill::~OutputFill() { output_fill.reset(); }
+}
+
 namespace cuda_detail::test {
 struct ScopedDriverProbe::Impl {
   DriverCounters counts;
@@ -291,6 +299,11 @@ void check(CUresult result, const char *api, ContextState *state) {
 void poison_output_if_testing(ContextState &state, CUdeviceptr pointer, size_t bytes, CUstream stream) {
   if (test::poisoning && bytes)
     check(cuMemsetD8Async(pointer, 0xde, bytes, stream), "cuMemsetD8Async poison", &state);
+}
+void fill_output_if_requested(ContextState &state, CUdeviceptr pointer, size_t bytes, CUstream stream) {
+  if (output_fill && bytes)
+    check(cuMemsetD32Async(pointer, *output_fill, bytes / sizeof(float), stream), "cuMemsetD32Async output fill",
+          &state);
 }
 CUresult stream_sync(CUstream stream) {
   test::record_call(test::DriverCall::StreamSync);

@@ -30,7 +30,7 @@ static NarrowLoads narrow_loads(genType backend) {
   case genType::ASM:
     return {"assembly", false};
   case genType::CUDA:
-    return {"CUDA", false};
+    return {"CUDA", true};
   case genType::WGSL:
     return {"WGSL", false};
   }
@@ -75,8 +75,9 @@ void kernel_detail::check_binding_layout(const BufferBinding &b, const std::stri
   if (b.numel != numel)
     throw std::invalid_argument(name + " has numel " + std::to_string(b.numel) + ", shape " +
                                 shape_to_str(b.shape) + " has " + std::to_string(numel));
-  const StorageType storage =
-      b.role == BufferRole::Input && b.input ? b.input->storage_type() : StorageType::F32;
+  const StorageType storage = b.role != BufferRole::Input ? StorageType::F32
+                              : b.input                   ? b.input->storage_type()
+                                                          : b.storage;
   if (b.storage != storage)
     throw std::invalid_argument(name + " declares " + storage_name(b.storage) + " storage, expected " +
                                 storage_name(storage));

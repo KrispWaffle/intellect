@@ -572,9 +572,10 @@ payloads keep their values, and a signaling NaN stays signaling. Nothing else
 changes. Operations compute in float32 as on any input, and the plan does not
 depend on storage, so the kernel gives the same bits as the same graph on the
 `widen()`ed tensors, while reading half the input bytes.
-Generated C and LLVM IR widen with integer operations and one exact multiply
-by 2^112 for f16, which needs subnormals to survive (no flush-to-zero). C and
-LLVM read narrow inputs; `generate()` refuses them for assembly, CUDA and WGSL.
+Generated C, LLVM IR and CUDA widen with integer operations and one exact
+multiply by 2^112 for f16, which needs subnormals to survive (no
+flush-to-zero; NVRTC runs with `--ftz=false`). C, LLVM and CUDA read narrow
+inputs; `generate()` refuses them for assembly and WGSL.
 
 ## Limits
 
