@@ -2,13 +2,12 @@
 #define VIZ_SYSTEM_HPP
 
 #include <memory>
-#include <string>
 #include <vector>
 
 namespace viz {
 
 struct GpuSample {
-  std::string name;
+  unsigned nvml_index = 0;
   double memory_mib = 0;
   double utilization = 0;
 };

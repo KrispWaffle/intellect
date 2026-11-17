@@ -4,8 +4,9 @@
 #endif
 #include "backends/cuda/runtime_test.hpp"
 #include "support/check.hpp"
+#include "support/equal_bits.hpp"
 #include "support/schedule_cases.hpp"
-#include "backends/cuda/driver_compat.hpp"
+#include "support/cuda_contexts.hpp"
 #include <algorithm>
 #include <bit>
 #include <chrono>
@@ -21,12 +22,6 @@
 
 using namespace cuda_detail::test;
 using namespace std::chrono_literals;
-static void equal_bits(const std::vector<float> &a, const std::vector<float> &b, const std::string &name) {
-  check(a.size() == b.size(), name + " size");
-  for (size_t i = 0; i < a.size(); ++i)
-    check((std::isnan(a[i]) && std::isnan(b[i])) ||
-          std::bit_cast<uint32_t>(a[i]) == std::bit_cast<uint32_t>(b[i]), name + " element " + std::to_string(i));
-}
 static void same_generated(const GeneratedKernel &a, const GeneratedKernel &b, const std::string &what) {
   check(a.source == b.source, what + " source");
   check(a.kernel_name == b.kernel_name && a.backend == b.backend, what + " name/backend");
@@ -38,43 +33,11 @@ static void same_generated(const GeneratedKernel &a, const GeneratedKernel &b, c
   for (size_t i = 0; i < a.launches.size(); ++i) {
     const auto &x = a.launches[i], &y = b.launches[i];
     check(x.entry_name == y.entry_name && x.grid_x == y.grid_x && x.block_x == y.block_x &&
-          x.shared_bytes == y.shared_bytes && x.schedule.kind == y.schedule.kind &&
-          x.schedule.reduction_chunk == y.schedule.reduction_chunk &&
+          x.shared_bytes == y.shared_bytes && x.schedule == y.schedule &&
           x.read_buffers == y.read_buffers && x.destination_buffer == y.destination_buffer,
           what + " launch " + std::to_string(i));
   }
 }
-static void driver(CUresult result, const char *api) {
-  if (result == CUDA_SUCCESS) return;
-  const char *name = nullptr; cuGetErrorName(result, &name);
-  throw std::runtime_error(std::string(api) + ": " + (name ? name : "CUDA error"));
-}
-static CUcontext current_context() {
-  CUcontext c = nullptr; driver(cuCtxGetCurrent(&c), "cuCtxGetCurrent"); return c;
-}
-struct CallerContexts {
-  CUcontext previous = nullptr, a = nullptr, b = nullptr;
-  CallerContexts() {
-    previous = current_context();
-    CUdevice device; driver(cuDeviceGet(&device, 0), "cuDeviceGet");
-    try {
-      driver(cuda_detail::create_context(&a, 0, device), "cuCtxCreate A");
-      driver(cuda_detail::create_context(&b, 0, device), "cuCtxCreate B");
-    } catch (...) { if (b) cuCtxDestroy(b); if (a) cuCtxDestroy(a); throw; }
-  }
-  ~CallerContexts() noexcept { if (b) cuCtxDestroy(b); if (a) cuCtxDestroy(a); }
-  void preserved(const std::string &what) const {
-    check(current_context() == b, what + " current B");
-    CUcontext p = nullptr; driver(cuCtxPopCurrent(&p), "cuCtxPopCurrent B");
-    check(p == b && current_context() == a, what + " A below B");
-    driver(cuCtxPopCurrent(&p), "cuCtxPopCurrent A");
-    check(p == a && current_context() == previous, what + " entire caller stack");
-    driver(cuCtxPushCurrent(a), "cuCtxPushCurrent A");
-    driver(cuCtxPushCurrent(b), "cuCtxPushCurrent B");
-  }
-  CallerContexts(const CallerContexts &) = delete;
-  CallerContexts &operator=(const CallerContexts &) = delete;
-};
 static uint64_t calls(const DriverCounters &c, DriverCall which) { return c.calls[static_cast<size_t>(which)]; }
 static uint64_t delta(const DriverCounters &a, const DriverCounters &b, DriverCall which) {
   return calls(b, which) - calls(a, which);
@@ -138,7 +101,7 @@ static void defaults(bool reuse) {
     scalar.graph.emplace().schedule = ScheduleMode::Baseline;
     auto k = Kernel::compile(big, scalar);
     for (const auto &launch : k.generated().launches)
-      check(launch.schedule.kind == ScheduleKind::Scalar, "Baseline stays scalar");
+      check(launch.schedule == StageSchedule{}, "Baseline stays scalar");
   }
   auto o = on_gpu(reuse);
   auto &graph_options = o.graph.emplace();
@@ -802,11 +765,15 @@ static void ptx_cache(const std::filesystem::path &root) {
 
   auto square = [](const TensorList &in) -> TensorList { return {in.at(0) * in.at(0), sum(in.at(0))}; };
   const auto before = compiles();
-  jit(square, cached)({x});
+  auto missed = jit(square, cached);
+  missed({x});
   const auto programs = compiles() - before;
-  jit(square, cached)({x});
+  auto reused = jit(square, cached);
+  reused({x});
   check(programs > 0 && compiles() - before == programs,
         "a CUDA program reads PTX through options.cuda.compile_cache_directory");
+  check(!missed.cuda_timings({{64}})->nvrtc_cache_hit && reused.cuda_timings({{64}})->nvrtc_cache_hit,
+        "a CUDA program reports whether every stage's PTX came from the cache");
   fs::remove_all(directory);
 }
 
@@ -841,6 +808,7 @@ int main(int argc, char **argv) {
     }
     auto available = CudaJitKernel::availability();
     if (!available.available) { std::cout << available.reason << '\n'; return required ? 1 : 77; }
+    cuda_detail::test::poison_device_memory(true);
     descriptors();
     invalid();
     for (bool reuse : {false, true}) {

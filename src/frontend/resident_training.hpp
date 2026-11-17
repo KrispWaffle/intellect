@@ -13,7 +13,6 @@ struct ResidentProgramInfo {
   // The loss and one new value per state tensor.
   size_t outputs = 0;
   size_t state_tensors = 0;
-  size_t state_bytes = 0;
 };
 
 // A resident jit() of the step (FunctionOptions::resident) whose state is the

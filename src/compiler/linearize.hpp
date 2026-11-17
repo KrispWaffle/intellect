@@ -1,14 +1,13 @@
 #ifndef LINEARIZE_HPP
 #define LINEARIZE_HPP
 
-#include <cassert>
+#include <cstdint>
 #include <functional>
 #include <map>
-#include <memory>
 #include <optional>
-#include <sstream>
 #include <string>
 #include <unordered_map>
+#include <unordered_set>
 #include <variant>
 #include <vector>
 #include "compiler/schedule.hpp"
@@ -123,7 +122,7 @@ private:
   };
   KernelPlan lowered_plan;
   std::vector<IOpPtr> lowered_iops;
-  std::vector<std::tuple<IOpPtr, int, std::string>> lowered_sources;
+  std::vector<std::pair<IOpPtr, uint64_t>> lowered_sources;
   int next_id = 0;
   std::unordered_map<IOp *, IOpPtr> cache;
   std::unordered_map<IOp *, IOpPtr> stage_global;

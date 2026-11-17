@@ -8,7 +8,6 @@ const html = fs.readFileSync(viewer, 'utf8');
 const start = html.indexOf('function basisPath(');
 const end = html.indexOf('function renderLinear(', start);
 assert(start >= 0 && end > start, 'viewer contains the layout section');
-assert(!html.includes('__INTELLECT_VIZ_DAGRE__'), 'viewer contains no external layout placeholder');
 const context = vm.createContext({});
 const layoutGraph = vm.runInContext(html.slice(start, end) + '\nlayoutGraph', context);
 

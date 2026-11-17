@@ -27,7 +27,7 @@ LANGUAGES = {
     ".py": "Python",
     ".cmake": "CMake",
 }
-FILENAMES = {"CMakeLists.txt": "CMake", "Makefile": "Make"}
+FILENAMES = {"CMakeLists.txt": "CMake"}
 
 C_SYNTAX = re.compile(r"""
     (?P<comment> //(?:[^\n\\]|\\.)* | /\*.*?(?:\*/|\Z) )
@@ -45,10 +45,6 @@ CMAKE_SYNTAX = re.compile(r"""
   | \[(?P<eq2>=*)\[.*?(?:\](?P=eq2)\]|\Z)
   | "(?:[^"\\]|\\.)*"?
 """, re.S | re.X)
-MAKE_SYNTAX = re.compile(r"""
-    (?P<comment> \#[^\n]* )
-  | \\. | '[^'\n]*'? | "(?:[^"\\\n]|\\.)*"?
-""", re.S | re.X)
 SYNTAX = {
     "C": C_SYNTAX,
     "C/C++ headers": C_SYNTAX,
@@ -56,14 +52,13 @@ SYNTAX = {
     "C++ headers": C_SYNTAX,
     "Python": PYTHON_SYNTAX,
     "CMake": CMAKE_SYNTAX,
-    "Make": MAKE_SYNTAX,
 }
 
 
 def source_files(paths):
     result = subprocess.run(
         ["git", "ls-files", "--cached", "--others", "--exclude-standard", "-z",
-         "--", *(paths or ["."])],
+         "--", *paths],
         cwd=ROOT, check=True, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
     )
     for name in sorted(set(result.stdout.decode("utf-8").split("\0")) - {""}):
@@ -110,7 +105,14 @@ def main():
     args = parser.parse_args()
     groups = defaultdict(lambda: [0] * 5)
     try:
-        for name, path, language in source_files(args.paths):
+        files = set()
+        for spec in args.paths or ["."]:
+            matched = set(source_files([spec]))
+            if not matched:
+                print(f"count_loc: no source files match {spec!r}", file=sys.stderr)
+                return 1
+            files |= matched
+        for name, path, language in sorted(files):
             text = path.read_text(encoding="utf-8-sig")
             counts = [1, *count_lines(text, SYNTAX[language])]
             key = name if args.by_file else language

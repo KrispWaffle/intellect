@@ -6,7 +6,6 @@
 #include <cstdint>
 #include <optional>
 #include <string>
-#include <unordered_set>
 #include <vector>
 
 enum class BufferRole { Input, Scratch, Output };
@@ -68,7 +67,7 @@ inline constexpr int max_cpu_partial_sums = 64;
 
 struct StageSchedule {
   ScheduleKind kind = ScheduleKind::Scalar;
-  int reduction_chunk = 0; // CudaTreeRow: threads per block
+  int row_threads = 0; // CudaTreeRow: threads per block
   // Applied in order to the stage's loop nest; see loop_nest(const StagePlan &).
   std::vector<Transform> transforms;
   bool operator==(const StageSchedule &) const = default;
@@ -88,18 +87,6 @@ struct KernelPlan {
   std::vector<BufferDescriptor> buffer_specs;
   std::vector<StagePlan> stages;
 };
-
-// Contiguous view of one matrix of a MATMUL whose operands both have rank 2 or
-// more (outer M, extent K, inner N), or of a REDUCE over adjacent axes, whose
-// operand is [outer, extent, inner] with output [outer, inner]. Validates the
-// compute and immediate operand metadata; throws for malformed metadata,
-// overflowing shapes, vector matmuls or other layouts.
-struct ContiguousLayout {
-  int outer;
-  int extent;
-  int inner;
-};
-ContiguousLayout contiguous_layout(const IOp &compute);
 
 // Element c of node lives at sum(c[d] * strides[d]) in source's contiguous
 // buffer. source is node itself unless node is a RESHAPE/PERMUTE chain; empty
@@ -295,5 +282,7 @@ bool reassociates(const StagePlan &stage);
 // most 2 n u of the sum apart (u = 2^-24) while no partial sum overflows; an
 // attention also rescales its sums, so the bound does not cover it.
 std::uint64_t reordered_terms(const KernelPlan &plan, size_t stage);
+// 2 n u for the plan's longest reordered sum of n terms, 0 when none reorders.
+double reordered_sum_bound(const KernelPlan &plan);
 
 #endif

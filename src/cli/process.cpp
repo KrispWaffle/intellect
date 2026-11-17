@@ -1,7 +1,9 @@
 #include "cli/process.hpp"
 #include <atomic>
+#include <csignal>
 #include <cstdint>
 #include <cstdio>
+#include <iterator>
 #include <mutex>
 #include <stdexcept>
 #include <system_error>
@@ -11,9 +13,7 @@
 #define NOMINMAX
 #endif
 #include <windows.h>
-#include <io.h>
 #else
-#include <csignal>
 #include <sys/ioctl.h>
 #include <unistd.h>
 #ifdef __APPLE__
@@ -25,7 +25,8 @@ namespace fs = std::filesystem;
 
 namespace cli_process {
 namespace {
-std::atomic<bool> interrupted{false};
+std::atomic<int> received{0};
+int scopes = 0;
 
 #ifdef _WIN32
 std::mutex active_lock;
@@ -33,21 +34,60 @@ const process::Child *active = nullptr;
 
 BOOL WINAPI on_control(DWORD event) {
   if (event != CTRL_C_EVENT && event != CTRL_BREAK_EVENT) return FALSE;
-  interrupted = true;
   std::lock_guard lock(active_lock);
+  received = SIGINT;
+  // Ending the job at once keeps cmd.exe from asking "Terminate batch job (Y/N)?".
   if (active) active->terminate();
   return TRUE; // the child receives its own event
 }
 #else
 std::atomic<const process::Child *> active{nullptr};
 static_assert(std::atomic<const process::Child *>::is_always_lock_free);
+static_assert(std::atomic<int>::is_always_lock_free);
+
+constexpr int caught[]{SIGINT, SIGQUIT, SIGTERM, SIGHUP};
+struct sigaction previous[std::size(caught)];
+bool installed[std::size(caught)];
 
 void on_signal(int signal) {
-  interrupted = true;
+  received = signal;
   // The terminal delivers SIGINT and SIGQUIT to the whole foreground group.
   if (signal == SIGTERM || signal == SIGHUP)
     if (const auto *child = active.load()) child->signal(signal);
 }
+#endif
+}
+
+SignalScope::SignalScope() {
+  if (scopes++) return;
+  received = 0;
+#ifdef _WIN32
+  SetConsoleCtrlHandler(on_control, TRUE);
+#else
+  // Catch these, except where our parent ignores them. A child then starts
+  // with the dispositions it would have had if run directly: exec resets
+  // handlers to the default, and ignored signals stay ignored.
+  struct sigaction handler{};
+  handler.sa_handler = on_signal;
+  handler.sa_flags = SA_RESTART;
+  sigemptyset(&handler.sa_mask);
+  for (size_t i = 0; i < std::size(caught); ++i) {
+    sigaction(caught[i], nullptr, &previous[i]);
+    installed[i] = previous[i].sa_handler != SIG_IGN && sigaction(caught[i], &handler, nullptr) == 0;
+  }
+  // An ignored SIGCHLD survives exec from our parent and makes waitpid lose
+  // the child's exit status.
+  signal(SIGCHLD, SIG_DFL);
+#endif
+}
+
+SignalScope::~SignalScope() {
+  if (--scopes) return;
+#ifdef _WIN32
+  SetConsoleCtrlHandler(on_control, FALSE);
+#else
+  for (size_t i = 0; i < std::size(caught); ++i)
+    if (installed[i]) sigaction(caught[i], &previous[i], nullptr);
 #endif
 }
 
@@ -73,14 +113,6 @@ fs::path current_executable() {
 #endif
 }
 
-bool stdout_is_terminal() {
-#ifdef _WIN32
-  return _isatty(_fileno(stdout)) != 0;
-#else
-  return isatty(fileno(stdout)) != 0;
-#endif
-}
-
 size_t terminal_columns() {
 #ifdef _WIN32
   CONSOLE_SCREEN_BUFFER_INFO info;
@@ -93,54 +125,31 @@ size_t terminal_columns() {
 }
 
 Result run(const process::Request &request) {
-  interrupted = false;
+  SignalScope scope;
 #ifdef _WIN32
-  SetConsoleCtrlHandler(on_control, TRUE);
-  struct ControlGuard {
-    ~ControlGuard() { SetConsoleCtrlHandler(on_control, FALSE); }
-  } control_guard;
+  // The handler takes the lock, so Ctrl+C either comes before the check or
+  // finds the child published.
+  std::unique_lock lock(active_lock);
+  if (const int signal = received.load()) throw Interrupted{signal};
   process::Child child(request);
+  active = &child;
+  lock.unlock();
   struct Active {
-    explicit Active(const process::Child *child) {
-      std::lock_guard lock(active_lock);
-      active = child;
-    }
     ~Active() {
       std::lock_guard lock(active_lock);
       active = nullptr;
     }
-  } publish{&child};
+  } publish;
 #else
-  // Catch these while waiting, except where our parent ignores them. The child
-  // then starts with the dispositions it would have had if run directly: exec
-  // resets handlers to the default, and ignored signals stay ignored.
-  static constexpr int caught[]{SIGINT, SIGQUIT, SIGTERM, SIGHUP};
-  struct SignalGuard {
-    struct sigaction old[4]{};
-    bool installed[4]{};
-    SignalGuard() {
-      struct sigaction handler{};
-      handler.sa_handler = on_signal;
-      sigemptyset(&handler.sa_mask);
-      for (int i = 0; i < 4; ++i) {
-        sigaction(caught[i], nullptr, &old[i]);
-        if (old[i].sa_handler != SIG_IGN) installed[i] = sigaction(caught[i], &handler, nullptr) == 0;
-      }
-    }
-    ~SignalGuard() {
-      for (int i = 0; i < 4; ++i)
-        if (installed[i]) sigaction(caught[i], &old[i], nullptr);
-    }
-  } signal_guard;
-  // An ignored SIGCHLD survives exec from our parent and would discard the
-  // child's exit status. The CLI owns its signals, so take the default back.
-  signal(SIGCHLD, SIG_DFL);
+  if (const int signal = received.load()) throw Interrupted{signal};
   process::Child child(request);
   active = &child;
   struct Active {
     ~Active() { active = nullptr; }
   } publish;
+  // A signal that came while the child was starting may have missed it.
+  if (const int signal = received.load()) child.signal(signal);
 #endif
-  return {child.wait().status(), interrupted.load()};
+  return {child.wait().status(), received.load()};
 }
 }

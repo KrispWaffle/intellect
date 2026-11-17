@@ -29,7 +29,7 @@ inline std::vector<float> run_cuda_poisoned(const CudaJitKernel &kernel, const s
 }
 
 inline CudaContext poison_allocations_and_share_context() {
-  cuda_detail::test::poison_allocations(true);
+  cuda_detail::test::poison_device_memory(true);
   static const CudaContext context = CudaContext::create();
   return context;
 }

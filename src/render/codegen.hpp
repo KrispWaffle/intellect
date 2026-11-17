@@ -18,11 +18,17 @@
 // W >= 1 STOREs to its destination, whose numel the nest's bounds times W
 // make. With p the row-major position in the nest, one STORE writes p, and
 // lane l of W writes (p / S) * S * W + l * S + p % S, where S, lane 1's
-// position at p = 0, is a product of the innermost bounds. Each index is a
-// sum of loop indices times constants. A stage may be two such nests in a
-// row: the first writes its destination from element 0 on and the second,
-// its tail, the elements that follow. A scratch buffer is read only by
-// stages after the one that writes it.
+// position at p = 0, is a product of the innermost bounds. Each STORE index
+// is a sum of loop indices times constants. A padded nest's STOREs are
+// masked: after the value they name INDEX(d, 0) digits, which their index may
+// also sum, and they write only where each digit is below its INDEX's bound.
+// A stage may instead write its destination one slice per iteration of its
+// outer loop, and then may rewrite elements inside that slice. A stage may be
+// two nests in a row: the first writes its destination from element 0 on and
+// the second, its tail, the elements that follow. A GPU stage may also hold
+// DEFINE_SHARED arrays, each LOAD or STORE of one inside its bounds;
+// validate_stages checks them against the stage's block. A scratch buffer is
+// read only by stages after the one that writes it.
 //
 // Kernel ABI: one float pointer per global in binding order. Each must address
 // capacity[i] floats; scratch and output must not overlap any other buffer,
@@ -100,10 +106,6 @@ inline std::string param_name(const KernelInfo &info, size_t i) {
 }
 
 class Codegen {
-public:
-  virtual ~Codegen() = default;
-  virtual std::string generate(const Linearizer &lin, const std::string &kernel_name = "kernel") = 0;
-
 protected:
   std::ostringstream out;
   std::unordered_map<int, std::string> val_map;

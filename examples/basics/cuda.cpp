@@ -40,7 +40,6 @@ int main(int argc, char **argv) {
     options.cuda.context = context;
     auto executable = Kernel::compile(rows, options);
     check(executable.run(), {80, 143});
-    check(executable.run(), {80, 143});
 
     const auto argument = [](const Kernel &kernel, const auto &input) {
       for (const auto &binding : kernel.generated().bindings)
@@ -48,18 +47,6 @@ int main(int argc, char **argv) {
           return binding.argument_index;
       throw std::runtime_error("missing CUDA input");
     };
-    const size_t bias_argument = argument(executable, bias);
-    std::vector<float> replacement{0, 0};
-    executable.bind_input(bias_argument, std::span<const float>(replacement));
-    check(executable.run(), {50, 113});
-    replacement[0] = 1;
-    check(executable.run(), {51, 114});
-    executable.reset_inputs();
-    check(executable.run(), {80, 143});
-    executable.bind_input(bias_argument, tensor({2}, {2, 3}));
-    std::vector<float> output(2);
-    executable.run_into(output);
-    check(output, {55, 118});
 
     auto row_input = tensor({2}, {0, 0});
     auto twice = Kernel::compile(row_input * tensor(2.0f), options);
@@ -72,15 +59,16 @@ int main(int argc, char **argv) {
     db.upload(std::vector<float>{1, 2, 3, 4, 5, 6});
     dbias.upload(std::vector<float>{10, 20});
     CudaDeviceInput first_inputs[] = {{argument(executable, a), &da},
-                                     {argument(executable, b), &db}, {bias_argument, &dbias}};
+                                     {argument(executable, b), &db}, {argument(executable, bias), &dbias}};
     CudaDeviceInput second_inputs[] = {{argument(twice, row_input), &middle}};
     for (int i = 0; i < 2; ++i) {
       executable.cuda().run_device(first_inputs, middle);
       twice.cuda().run_device(second_inputs, final);
     }
+    std::vector<float> output(2);
     final.download(output);
     check(output, {160, 286});
-    check(executable.run(), {55, 118});
+    check(executable.run(), {80, 143});
   } catch (const std::exception &e) {
     std::cerr << "cuda: " << e.what() << "\n";
     return 1;

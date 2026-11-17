@@ -1,10 +1,12 @@
 #include "cli/source_runner.hpp"
 #include "support/cache_directory.hpp"
+#include "support/private_directory.hpp"
 #include "support/sha256.hpp"
 #include "support/json.hpp"
 #include "cli/list.hpp"
 #include "cli/object.hpp"
 #include "cli/process.hpp"
+#include "cli/report.hpp"
 #include <algorithm>
 #include <cctype>
 #include <chrono>
@@ -28,12 +30,10 @@ namespace source_runner {
 namespace {
 constexpr std::string_view cache_format = "intellect-source-cache-2";
 constexpr auto stale_after = std::chrono::hours(1);
-constexpr const char *capture_variables[]{"INTELLECT_CAPTURE_MODE", "INTELLECT_CAPTURE_REPORT",
-                                          "INTELLECT_CAPTURE_WARMUPS", "INTELLECT_CAPTURE_SAMPLES",
-                                          "INTELLECT_CAPTURE_KERNEL", "INTELLECT_CAPTURE_FORMAT",
-                                          "INTELLECT_CAPTURE_TRACE"};
-
-struct Interrupted {};
+constexpr const char *uninherited_variables[]{"INTELLECT_CAPTURE_MODE", "INTELLECT_CAPTURE_REPORT",
+                                      "INTELLECT_CAPTURE_WARMUPS", "INTELLECT_CAPTURE_SAMPLES",
+                                      "INTELLECT_CAPTURE_KERNEL", "INTELLECT_CAPTURE_FORMAT",
+                                      "INTELLECT_EXPORT_DIR"};
 
 std::string read_file(const fs::path &path) {
   std::ifstream in(path, std::ios::binary);
@@ -77,10 +77,7 @@ struct ScratchDirectory {
   fs::path path;
   explicit ScratchDirectory(const fs::path &parent, std::string_view prefix) {
     fs::create_directories(parent);
-    for (;;) {
-      path = parent / (std::string(prefix) + random_hex(8));
-      if (fs::create_directory(path)) return;
-    }
+    path = make_private_directory(parent, prefix);
   }
   ScratchDirectory(const ScratchDirectory &) = delete;
   ScratchDirectory &operator=(const ScratchDirectory &) = delete;
@@ -178,11 +175,16 @@ Environment execution_environment(const Manifest &m) {
 #else
   const char separator = ':';
 #endif
-  std::string path = fs::path(m.cxx).parent_path().string();
-  for (const auto &directory : m.runtime_dirs) path += separator + directory;
-  if (const auto old = env.find("PATH"); old != env.end()) path += separator + old->second;
+  // An empty entry would put the current directory on PATH.
+  std::string path;
+  auto append = [&](const std::string &directories) {
+    if (!directories.empty()) path += (path.empty() ? "" : std::string(1, separator)) + directories;
+  };
+  append(fs::path(m.cxx).parent_path().string());
+  for (const auto &directory : m.runtime_dirs) append(directory);
+  if (const auto old = env.find("PATH"); old != env.end()) append(old->second);
   env["PATH"] = path;
-  for (const char *name : capture_variables) env.erase(name);
+  for (const char *name : uninherited_variables) env.erase(name);
   return env;
 }
 
@@ -192,7 +194,7 @@ std::string utf16_file(const fs::path &path) {
   std::wstring text;
   for (size_t i = 0; i + 1 < bytes.size(); i += 2)
     text += static_cast<wchar_t>(static_cast<unsigned char>(bytes[i]) | static_cast<unsigned char>(bytes[i + 1]) << 8);
-  return fs::path(text).string();
+  return process::narrow(text);
 }
 #endif
 
@@ -216,7 +218,7 @@ void add_msvc_environment(const Manifest &m, Environment &env, const fs::path &s
                            process::Output::File, log, &env};
   request.cmd_tail = true;
   const auto result = cli_process::run(request);
-  if (result.interrupted) throw Interrupted{};
+  if (result.signal) throw cli_process::Interrupted{result.signal};
   if (result.status) throw std::runtime_error("cannot prepare the MSVC environment with " + m.vcvarsall);
   std::istringstream lines(utf16_file(log));
   for (std::string line; std::getline(lines, line);) {
@@ -233,7 +235,7 @@ void check_identity(const Manifest &m, const fs::path &cxx, const Environment &e
   const auto log = scratch / "identity.txt";
   const auto result = cli_process::run(
       {{cxx.string(), m.compiler_id == "MSVC" ? "/Bv" : "--version"}, process::Output::File, log, &env});
-  if (result.interrupted) throw Interrupted{};
+  if (result.signal) throw cli_process::Interrupted{result.signal};
   const auto identity = read_file(log);
   // CMake versions can carry a fourth component, such as AppleClang's build
   // number, that the compiler does not print.
@@ -383,7 +385,8 @@ uint64_t cache_limit() {
   return limit ? limit : UINT64_MAX;
 }
 
-void evict(const fs::path &root, const Record &kept, const std::string &replaced, uint64_t limit) {
+void evict(const fs::path &root, const fs::path &own_index, const Record &kept, const std::string &replaced,
+           uint64_t limit) {
   const auto &keep = kept.entry;
   std::error_code error;
   if (!replaced.empty() && replaced != keep) fs::remove_all(root / replaced, error);
@@ -395,7 +398,8 @@ void evict(const fs::path &root, const Record &kept, const std::string &replaced
     if (item.path().extension() == ".json" && is_hex(stem, 64)) {
       try {
         const auto record = parse_record(item.path());
-        if (record.entry != keep && record.source == kept.source && record.config == kept.config) {
+        if (item.path() != own_index && record.entry != keep && record.source == kept.source &&
+            record.config == kept.config) {
           fs::remove(item.path(), error);
           fs::remove_all(root / record.entry, error);
           continue;
@@ -426,8 +430,10 @@ void evict(const fs::path &root, const Record &kept, const std::string &replaced
     }
     const auto size = directory_size(entry);
     total += size;
-    if (index == indexed.end()) continue;
-    if (name != keep) used.push_back({fs::last_write_time(index->second, error), index->second, entry, size});
+    if (name == keep) continue;
+    const bool selected = index != indexed.end();
+    const auto last_used = fs::last_write_time(selected ? index->second : entry, error);
+    used.push_back({last_used, selected ? index->second : fs::path(), entry, size});
   }
   std::sort(used.begin(), used.end(), [](const Used &a, const Used &b) { return a.time < b.time; });
   for (const auto &item : used) {
@@ -487,8 +493,8 @@ std::vector<std::string> msvc_dependencies(const fs::path &path) {
 Digests hash_files(const std::vector<std::string> &files) {
   Digests out;
   for (const auto &file : files) {
-    const auto path = fs::weakly_canonical(fs::path(file)).string();
-    out[path] = sha256::file(path);
+    const auto unresolved = fs::absolute(file).string();
+    out[unresolved] = sha256::file(unresolved);
   }
   return out;
 }
@@ -505,7 +511,7 @@ struct Toolchain {
     if (verbose) std::cerr << "intellect: " << step << ' ' << process::quote_command(args) << std::endl;
     const auto log = scratch / (step + ".log");
     const auto result = cli_process::run({args, process::Output::File, log, &env});
-    if (result.interrupted) throw Interrupted{};
+    if (result.signal) throw cli_process::Interrupted{result.signal};
     if (result.status) {
       std::cerr << read_file(log);
       throw std::runtime_error("compiler failed with exit " + std::to_string(result.status));
@@ -568,6 +574,8 @@ struct Toolchain {
       args.insert(args.end(), {"/c", "/Fo" + obj.string(), "/Fd" + (scratch / "source.pdb").string()});
     } else {
       args.insert(args.end(), {"-c", "-o", obj.string()});
+      // A slim GCC LTO object's ELF symbol table omits its functions, so object_defines_main misses main.
+      if (m.compiler_id == "GNU") args.push_back("-ffat-lto-objects");
     }
     if (json_dependencies()) {
       args.insert(args.end(), {"/sourceDependencies", deps.string()});
@@ -658,7 +666,7 @@ Built build(const fs::path &source, const Manifest &m, const fs::path &root, con
     fs::remove(staged, error);
     if (!fs::is_regular_file(index)) throw std::runtime_error("cannot publish " + index.string());
   } else {
-    evict(root, record, replaced, limit);
+    evict(root, index, record, replaced, limit);
   }
   return {executable_in(destination), kind};
 }
@@ -691,8 +699,7 @@ int capture_program(const fs::path &executable, std::string_view command,
     }
     values[option] = value;
   }
-  const bool table = command != "emit" && (values["--format"] == "table" ||
-                                           (values["--format"] == "auto" && cli_process::stdout_is_terminal()));
+  const bool table = command != "emit" && cli_report::table_output(values["--format"]);
   ScratchDirectory directory(fs::temp_directory_path(), "intellect-capture-");
   const auto report = directory.path / "report";
   const auto failure = directory.path / "report.error";
@@ -702,12 +709,6 @@ int capture_program(const fs::path &executable, std::string_view command,
   env["INTELLECT_CAPTURE_WARMUPS"] = values["--warmups"];
   env["INTELLECT_CAPTURE_SAMPLES"] = values["--samples"];
   if (values.count("--kernel")) env["INTELLECT_CAPTURE_KERNEL"] = values["--kernel"];
-  const auto viz = env.find("VIZ"), viz_path = env.find("VIZ_PATH");
-  if (command == "profile" && viz != env.end() && !viz->second.empty() && viz->second != "0" &&
-      viz_path != env.end() && !viz_path->second.empty()) {
-    env["INTELLECT_CAPTURE_TRACE"] = fs::absolute(viz_path->second).string();
-    env["VIZ"] = "0";
-  }
   if (table) std::cerr << "Program output\n--------------" << std::endl;
   std::vector<std::string> args{executable.string()};
   args.insert(args.end(), tail.begin(), tail.end());
@@ -820,6 +821,24 @@ void print_cache_table(const fs::path &root, const std::vector<CacheRow> &rows) 
     wrapped("Stale entries will be rebuilt when the program next runs.", width);
   wrapped("Use --format csv for full IDs, paths, compiler details, and flags.", width);
 }
+
+fs::path source_path(const fs::path &file) {
+  std::error_code error;
+  auto source = fs::canonical(file, error);
+  if (error) {
+    auto reason = error.message();
+    while (!reason.empty() && (reason.back() == '.' || std::isspace(static_cast<unsigned char>(reason.back()))))
+      reason.pop_back();
+    std::string message = "cannot open " + file.string() + ": " + reason;
+#ifdef _WIN32
+    if (fs::absolute(file, error).native().size() >= 260)
+      message += "; Windows limits paths to 260 characters unless long paths are enabled "
+                 "(LongPathsEnabled), which MSVC also needs, so enable them or move the file";
+#endif
+    throw std::runtime_error(message);
+  }
+  return source;
+}
 }
 
 fs::path config_path(const Settings &settings) {
@@ -839,29 +858,11 @@ fs::path cache_path(const Settings &settings) {
 int run(const Settings &settings, std::string_view command, const fs::path &file,
         const std::vector<std::string> &program_options, const std::vector<std::string> &kernel_args,
         const std::vector<std::string> &tail) {
-  std::error_code error;
-  const auto source = fs::canonical(file, error);
-  if (error) {
-    auto reason = error.message();
-    while (!reason.empty() && (reason.back() == '.' || std::isspace(static_cast<unsigned char>(reason.back()))))
-      reason.pop_back();
-    std::string message = "cannot open " + file.string() + ": " + reason;
-#ifdef _WIN32
-    if (fs::absolute(file, error).native().size() >= 260)
-      message += "; Windows limits paths to 260 characters unless long paths are enabled "
-                 "(LongPathsEnabled), which MSVC also needs, so enable them or move the file";
-#endif
-    throw std::runtime_error(message);
-  }
+  const auto source = source_path(file);
   const auto manifest = load_manifest(config_path(settings));
   const auto env = execution_environment(manifest);
-  Built built;
-  try {
-    built = build(source, manifest, cache_path(settings), env, settings.verbose);
-  } catch (const Interrupted &) {
-    std::cerr << "intellect: interrupted" << std::endl;
-    return 130;
-  }
+  cli_process::SignalScope signals;
+  const auto built = build(source, manifest, cache_path(settings), env, settings.verbose);
   if (built.kind == "program") {
     if (command != "run") return capture_program(built.executable, command, program_options, tail, env);
     if (!program_options.empty())
@@ -877,16 +878,11 @@ int run(const Settings &settings, std::string_view command, const fs::path &file
 
 int export_program(const Settings &settings, const fs::path &file, const fs::path &output,
                    const std::vector<std::string> &tail) {
-  const auto source = fs::canonical(file);
+  const auto source = source_path(file);
   const auto manifest = load_manifest(config_path(settings));
   auto env = execution_environment(manifest);
-  Built built;
-  try {
-    built = build(source, manifest, cache_path(settings), env, settings.verbose);
-  } catch (const Interrupted &) {
-    std::cerr << "intellect: interrupted" << std::endl;
-    return 130;
-  }
+  cli_process::SignalScope signals;
+  const auto built = build(source, manifest, cache_path(settings), env, settings.verbose);
   if (built.kind != "program") throw UsageError("export needs a program with main()");
   const auto destination = fs::absolute(output).lexically_normal();
   if (fs::exists(destination) && !fs::is_directory(destination))
@@ -899,26 +895,23 @@ int export_program(const Settings &settings, const fs::path &file, const fs::pat
   args.insert(args.end(), tail.begin(), tail.end());
   const auto status = cli_process::run({args, process::Output::Inherit, {}, &env}).status;
   if (status) return status;
-  if (fs::is_empty(staging.path))
+  std::vector<fs::path> files;
+  for (const auto &entry : fs::recursive_directory_iterator(staging.path))
+    if (!entry.is_directory()) files.push_back(entry.path());
+  if (files.empty())
     throw std::runtime_error("the program exported nothing; it should call export_webgpu(kernel, "
                              "webgpu_export_directory(), ...) when webgpu_export_directory() is not empty");
-  fs::create_directories(destination);
-  size_t files = 0;
-  for (const auto &entry : fs::recursive_directory_iterator(staging.path)) {
-    const auto target = destination / fs::relative(entry.path(), staging.path);
-    if (entry.is_directory()) {
-      fs::create_directories(target);
-    } else {
-      std::error_code copy_error;
-      fs::copy_file(entry.path(), target, fs::copy_options::overwrite_existing, copy_error);
-      if (copy_error)
-        throw std::runtime_error("cannot replace " + target.string() + ": " + copy_error.message() +
-                                 "; close programs that have it open, such as a web server serving " +
-                                 destination.string() + ", and export again");
-      ++files;
-    }
+  for (const auto &file : files) {
+    const auto target = destination / fs::relative(file, staging.path);
+    fs::create_directories(target.parent_path());
+    std::error_code copy_error;
+    fs::copy_file(file, target, fs::copy_options::overwrite_existing, copy_error);
+    if (copy_error)
+      throw std::runtime_error("cannot replace " + target.string() + ": " + copy_error.message() +
+                               "; close programs that have it open, such as a web server serving " +
+                               destination.string() + ", and export again");
   }
-  std::cerr << "intellect: exported " << files << " files to " << destination.string() << std::endl;
+  std::cerr << "intellect: exported " << files.size() << " files to " << destination.string() << std::endl;
   return 0;
 }
 
@@ -1026,7 +1019,7 @@ int list_cache(const Settings &settings, std::string_view format) {
     rows.push_back({name, "unknown", "unknown", "unknown", "unknown", "[]", "invalid", reason,
                     fs::file_size(root / name, error)});
   }
-  if (format == "table" || (format == "auto" && cli_process::stdout_is_terminal())) {
+  if (cli_report::table_output(format)) {
     print_cache_table(root, rows);
     return 0;
   }

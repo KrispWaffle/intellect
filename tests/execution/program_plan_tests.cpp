@@ -4,6 +4,7 @@
 #include "frontend/autograd.hpp"
 #include "runtime/jit.hpp"
 #include "support/check.hpp"
+#include "support/poison.hpp"
 #include <algorithm>
 #include <bit>
 #include <cmath>
@@ -55,6 +56,8 @@ struct RunPlan {
       const auto &input = plan.values[i].input;
       if (input && !values[i].empty())
         std::copy_n(input->values().begin(), values[i].size(), values[i].begin());
+      else if (!input)
+        std::fill(values[i].begin(), values[i].end(), std::bit_cast<float>(0xdeadbeefu));
     }
     for (size_t i = 0; i < kernels.size(); ++i) {
       const auto &stage = plan.stages[i];
@@ -99,7 +102,7 @@ void compare(const TensorList &outputs, GenerateOptions options,
   const auto actual = shared.run();
   for (size_t i = 0; i < outputs.size(); ++i) {
     auto baseline = JitKernel::compile(outputs[i], options, jit_options);
-    same(actual[i], baseline.run(), what + " output " + std::to_string(i));
+    same(actual[i], run_poisoned(baseline, what), what + " output " + std::to_string(i));
   }
 }
 

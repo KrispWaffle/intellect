@@ -29,7 +29,7 @@ int main(int argc, char **argv) {
       auto w = nn::rand({512, 512});
       auto bias = nn::rand({512});
       GenerateOptions options;
-      options.backend = genType::CUDA;
+      options.backend = Backend::CUDA;
       options.kernel_name = "linear";
       generate(relu(matmul(x, w) + bias), options);
     }
@@ -39,7 +39,7 @@ int main(int argc, char **argv) {
       auto x = tensor({3}, {1.5f, 2.0f, 3.5f});
       auto w = tensor({3}, {0.5f, 0.1f, -0.5f});
       GenerateOptions options;
-      options.backend = genType::ASM;
+      options.backend = Backend::ASM;
       generate(x * w + tensor(0.1f), options);
     }
 

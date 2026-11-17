@@ -2,18 +2,11 @@
 #define GRAPH_HPP
 
 #include "frontend/tensor.hpp"
-#include <algorithm>
-#include <cassert>
-#include <chrono>
 #include <functional>
-#include <iostream>
-#include <iterator>
 #include <memory>
 #include <source_location>
-#include <thread>
 #include <tuple>
 #include <unordered_map>
-#include <unordered_set>
 #include <variant>
 #include <vector>
 
@@ -75,10 +68,9 @@ public:
   std::unordered_map<std::string, IOpPtr> interned;
   size_t size() const;
   void clear();
-  // print, pretty_print and analyze_graph are recursive debugging aids for
-  // shallow graphs (a few thousand levels at most); generate() never calls
-  // them. lower and optimize handle any depth.
-  int print(const std::shared_ptr<Tensor> &t, int depth = 0);
+  // pretty_print and analyze_graph are recursive debugging aids for shallow
+  // graphs (a few thousand levels at most); generate() never calls them.
+  // lower and optimize handle any depth.
   IOpPtr lower(const std::shared_ptr<Tensor> &t);
   std::string pretty_print(IOp *root);
   std::string
@@ -100,16 +92,10 @@ public:
 private:
   IOpPtr lower_node(const std::shared_ptr<Tensor> &t, const std::string &where);
 };
-void hash_test(IOpPtr n);
 std::string op_to_str(Op op);
 std::string reduce_kind_to_str(ReduceKind kind);
 std::string dtype_to_str(Dtype dt);
 std::string shape_to_str(const std::vector<int> &shape);
-bool is_constant_expr(const IOpPtr &node);
-// Same answer, memoized across calls that share memo so repeated checks over
-// one DAG stay linear.
-bool is_constant_expr(const IOpPtr &node,
-                      std::unordered_map<const IOp *, bool> &memo);
 std::string intern_key(const IOpPtr &node);
 IOpPtr intern(IOpPtr node, std::unordered_map<std::string, IOpPtr> &table);
 #endif

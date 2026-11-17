@@ -107,7 +107,7 @@ struct NativeProgram {
       slot.resize(storage_plan.slot_bytes[index] / sizeof(float));
     return slot.empty() ? nullptr : slot.data();
   }
-  void run(std::span<const ProgramUpload> inputs, std::span<const ProgramDownload> results = {}) {
+  void run(std::span<const ProgramUpload> inputs, std::span<const ProgramDownload> results) {
     ready = false;
     if (!borrowed)
       reject("only a program with borrowed inputs runs on caller spans");
@@ -306,13 +306,6 @@ const ProgramExecutor::Impl &ProgramExecutor::checked() const {
   return *impl;
 }
 const ProgramPlan &ProgramExecutor::plan() const { return checked().plan; }
-void ProgramExecutor::upload(ValueId id, std::span<const float> data) {
-  auto &self = checked();
-  const ProgramUpload entry{id, data};
-  if (self.native) self.native->upload(id, data);
-  else if (self.webgpu) self.webgpu->upload_inputs(std::span(&entry, 1));
-  else self.cuda->upload(id, data);
-}
 void ProgramExecutor::upload_inputs(std::span<const ProgramUpload> inputs, bool skip_unchanged) {
   auto &self = checked();
   if (self.native) {
@@ -327,13 +320,6 @@ void ProgramExecutor::upload_inputs(std::span<const ProgramUpload> inputs, bool 
       self.native->upload(input.value, input.data);
   } else if (self.webgpu) self.webgpu->upload_inputs(inputs, skip_unchanged);
   else self.cuda->upload_inputs(inputs, skip_unchanged);
-}
-void ProgramExecutor::download(ValueId id, std::span<float> data) const {
-  const auto &self = checked();
-  const ProgramDownload entry{id, data};
-  if (self.native) self.native->download(id, data);
-  else if (self.webgpu) self.webgpu->download(std::span(&entry, 1));
-  else self.cuda->download(id, data);
 }
 void ProgramExecutor::download(std::span<const ProgramDownload> outputs) const {
   const auto &self = checked();
@@ -350,15 +336,6 @@ void ProgramExecutor::run() {
   if (self.webgpu) return self.webgpu->run();
   self.cuda->run();
   if (span.active()) span.detail("execution", self.cuda->timings().execution_ms);
-}
-void ProgramExecutor::run(std::span<const ProgramUpload> inputs) {
-  auto &self = checked();
-  if (!self.native || !self.native->borrowed) {
-    upload_inputs(inputs);
-    return run();
-  }
-  source_capture::Profile profile(source_capture::Kind::Program, self.first_id, self.last_id);
-  self.native->run(inputs);
 }
 void ProgramExecutor::run(std::span<const ProgramUpload> inputs,
                           std::span<const ProgramDownload> results) {

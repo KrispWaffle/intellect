@@ -16,12 +16,14 @@ std::filesystem::path webgpu_export_directory();
 //   <kernel_name>.json         its buffers, its stages with each stage's WGSL
 //                              module, its named inputs and its output
 //   <kernel_name>.safetensors  the values of its other inputs, as float16
-//                              unless that overflows or changes an integer
+//                              unless that overflows, changes an integer or
+//                              moves a value by more than 2^-11 of the
+//                              input's largest magnitude
 //   intellect-webgpu.js        the runtime that loads and runs them
 // runtime_inputs names the inputs a page sets on each run, such as token
-// ids; each must be one of the kernel's inputs. Every other input is written
-// with the value it holds now, unless all its values are +0. Needs no GPU or
-// Dawn.
+// ids; each must be one of the kernel's inputs, under one name. Every other
+// input is written with the value it holds now, unless all its values are +0.
+// Needs no GPU or Dawn.
 void export_webgpu(const GeneratedKernel &kernel, const std::filesystem::path &dir,
                    const std::vector<std::pair<std::string, std::shared_ptr<const Tensor>>> &runtime_inputs = {});
 
@@ -33,8 +35,9 @@ using WebGpuState = std::vector<std::pair<std::shared_ptr<Tensor>, std::shared_p
 // so a subexpression they share runs once. A run computes the output and the
 // new values from the old state, then copies each new value over its state on
 // the GPU, as a resident jit() function does. A state starts with the values
-// its tensor holds now. An input whose values are all +0 is not written; a new
-// WebGPU buffer starts zeroed.
+// its tensor holds now, also when runtime_inputs names it so that a run may
+// set it. An input whose values are all +0 is not written; a new WebGPU buffer
+// starts zeroed.
 void export_webgpu(const std::string &name, const std::shared_ptr<Tensor> &output, const WebGpuState &state,
                    const std::filesystem::path &dir,
                    const std::vector<std::pair<std::string, std::shared_ptr<const Tensor>>> &runtime_inputs = {});

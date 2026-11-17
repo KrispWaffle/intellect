@@ -136,6 +136,12 @@ def main():
             assert any(step["kind"] == "code" for step in trace["kernels"][0]["steps"])
             assert result.stderr.count("viz: wrote") == 1, result.stderr
             trace_path.unlink()
+        if os.name != "nt":
+            words = ["it's", "a b", "$HOME", ";"]
+            run(program, "--viz", *words, output="11 22 33")
+            command = json.loads(trace_path.read_text())["run"]["command"]
+            assert shlex.split(command) == ["intellect", *prefix[1:], str(program), "--viz", *words], command
+            trace_path.unlink()
         run(program, "--no-viz", env={"VIZ": "1"}, output="11 22 33")
         assert not trace_path.exists()
         emitted = run("emit", program, "--viz", output="void kernel(", error="11 22 33")
@@ -306,13 +312,68 @@ int main(int argc, char **argv) {
                                          for key, value in manifest.items()))
             return config
 
-        glibc = (os.confstr("CS_GNU_LIBC_VERSION")
-                 if "CS_GNU_LIBC_VERSION" in getattr(os, "confstr_names", {}) else None)
+        def gcc_lto_programs_keep_main():
+            lto = root / "lto.toml"
+            lto.write_text("\n".join(f"{key} = {json.dumps(value + ['-flto'] if key == 'flags' else value)}"
+                                      for key, value in manifest.items()))
+            argued = root / "argued.cpp"
+            argued.write_text('#include <cstdio>\nint main(int argc, char **argv) { std::puts(argv[argc - 1]); }\n')
+            run("--config", lto, argued, "an argument", output="an argument")
+
+        def a_bare_compiler_name_adds_no_empty_path_entry():
+            printer = root / "print_path.cpp"
+            printer.write_text('#include <cstdio>\n#include <cstdlib>\n'
+                               'int main() { std::printf("%s\\n", std::getenv("PATH")); }\n')
+            path = run("--config", config_with("bare.toml", bare_cxx), printer).stdout.strip()
+            assert not path.startswith(os.pathsep), f"an empty PATH entry is the current directory: {path}"
+
+        def retargeting_a_header_symlink_rebuilds():
+            for value in (1, 2):
+                (root / f"target{value}.hpp").write_text(f"constexpr int target = {value};\n")
+            link = root / "linked.hpp"
+            link.symlink_to("target1.hpp")
+            linked = root / "linked.cpp"
+            linked.write_text('#include "linked.hpp"\nint main() { return target; }\n')
+            run(linked, code=1, error="cache miss")
+            link.unlink()
+            link.symlink_to("target2.hpp")
+            run(linked, code=2, error="cache miss")
+
+        def concurrent_first_builds_each_run_their_own_program():
+            racing_cache = root / "racing cache"
+            racing = [args.cli, "--config", str(args.config), "--cache-dir", str(racing_cache)]
+            seed = root / "seed.cpp"
+            seed.write_text("int main() { return 0; }\n")
+            subprocess.run([*racing, str(seed)], cwd=root, env=environment, check=True, timeout=180)
+            record = json.loads(next(racing_cache.glob("*.json")).read_text(encoding="utf-8"))
+            indexes_that_lengthen_each_eviction_scan = 2000
+            for i in range(indexes_that_lengthen_each_eviction_scan):
+                record.update(entry=f"{i:064x}", source=str(root / f"absent {i}.cpp"))
+                (racing_cache / f"{i + 1:064x}.json").write_text(json.dumps(record), encoding="utf-8")
+            for value in range(15):
+                contested = root / f"contested {value}.cpp"
+                contested.write_text(f"int main() {{ return {value}; }}\n")
+                workers = [subprocess.Popen([*racing, str(contested)], cwd=root, env=environment,
+                                            stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+                           for _ in range(4)]
+                for worker in workers:
+                    stdout, stderr = worker.communicate(timeout=180)
+                    assert worker.returncode == value, (value, worker.returncode, stdout, stderr)
+            shutil.rmtree(racing_cache)
+
+        if manifest["compiler_id"] == "GNU":
+            gcc_lto_programs_keep_main()
+        bare_cxx = Path(manifest["cxx"]).name
+        if shutil.which(bare_cxx):
+            a_bare_compiler_name_adds_no_empty_path_entry()
+        if os.name != "nt":
+            retargeting_a_header_symlink_rebuilds()
+        concurrent_first_builds_each_run_their_own_program()
 
         def compilers_get_only_standard_streams_and_programs_keep_ours():
             read_end, write_end = os.pipe()
             probe = root / "descriptor probe.sh"
-            probe.write_text(f"#!/bin/sh\nif [ -e /proc/self/fd/{write_end} ]; then echo inherited descriptor >&2; "
+            probe.write_text(f"#!/bin/sh\nif [ -e /dev/fd/{write_end} ]; then echo inherited descriptor >&2; "
                              f'exit 1; fi\nexec {shlex.quote(manifest["cxx"])} "$@"\n')
             probe.chmod(0o755)
             holder = root / "holds_descriptor.cpp"
@@ -324,7 +385,7 @@ int main(int argc, char **argv) {
             os.close(write_end)
             assert result.returncode == 0 and "cache miss" in result.stderr, result
 
-        if glibc and tuple(map(int, glibc.split()[1].split(".")[:2])) >= (2, 34):
+        if os.name != "nt":
             compilers_get_only_standard_streams_and_programs_keep_ours()
         if os.name == "nt":
             # cmd.exe would parse a batch file's command line again, so an
@@ -382,6 +443,56 @@ int main(int argc, char **argv) {
             print(f"skipped Ctrl+Break delivery: {error}")
             worker.kill()
             worker.communicate()
+
+        if os.name != "nt":
+            # A signal between compiler steps, here while the CLI hashes a
+            # header that is a FIFO, stops the build as one during a step does.
+            fifo = root / "fifo.hpp"
+            between = root / "between.cpp"
+            for number in (signal.SIGINT, signal.SIGTERM):
+                os.mkfifo(fifo)
+                between.write_text(f'#include "fifo.hpp"\nint main() {{ return 0; }} // {number}\n')
+                worker = subprocess.Popen([*prefix, str(between)], cwd=root, env=environment,
+                                          stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
+                                          start_new_session=True)
+
+                def writer(alone):
+                    """Opens the FIFO once it has a reader and, if alone, the CLI has no child."""
+                    deadline = time.monotonic() + 120
+                    while True:
+                        assert worker.poll() is None and time.monotonic() < deadline, worker.communicate()
+                        if not alone or subprocess.run(["pgrep", "-P", str(worker.pid)],
+                                                       capture_output=True).returncode == 1:
+                            try:
+                                return os.open(fifo, os.O_WRONLY | os.O_NONBLOCK)
+                            except OSError:
+                                pass
+                        time.sleep(0.02)
+                os.close(writer(alone=False))  # the compiler's scan reads an empty header
+                held = writer(alone=True)
+                worker.send_signal(number)
+                os.close(held)
+                stdout, stderr = worker.communicate(timeout=60)
+                fifo.unlink()
+                assert worker.returncode == 128 + number and "interrupted" in stderr, (number, worker.returncode, stdout, stderr)
+                assert not list(cache.glob("compile-*")), "a build stopped between steps leaves no scratch directory"
+
+            stalled = root / "stalled compiler.sh"
+            stalled.write_text('#!/bin/sh\ntouch "$0.waiting"\nexec sleep 600\n')
+            stalled.chmod(0o755)
+            stalled_waiting = Path(f"{stalled}.waiting")
+            worker = subprocess.Popen([args.cli, "doctor", "--config", str(config_with("stalled.toml", stalled)),
+                                       "--cache-dir", str(cache)], cwd=root, stdout=subprocess.PIPE,
+                                      stderr=subprocess.PIPE, text=True, start_new_session=True,
+                                      env={**environment, "CUDA_VISIBLE_DEVICES": "-1",
+                                           "INTELLECT_DAWN": str(root / "no-dawn")})
+            deadline = time.monotonic() + 120
+            while not stalled_waiting.exists():
+                assert worker.poll() is None and time.monotonic() < deadline, worker.communicate()
+                time.sleep(0.05)
+            os.killpg(worker.pid, signal.SIGINT)
+            stdout, stderr = worker.communicate(timeout=60)
+            assert worker.returncode == 130 and "intellect: interrupted" in stderr, (worker.returncode, stdout, stderr)
 
         worker = start_gated(interrupted_source)
         if os.name == "nt":
@@ -492,6 +603,10 @@ int main(int argc, char **argv) {
         run(second, env=tiny, error="cache miss")
         run(second, env=tiny, error="cache hit")
         run(first, env=tiny, error="cache miss")
+        for index in indexes_for(first):
+            index.unlink()
+        run(second, env=tiny, error="cache miss")
+        assert not builds_of(first), builds_of(first)
         for value in ("x", "-1", "1.5"):
             run(first, env={"INTELLECT_CACHE_MAX_MB": value}, code=2, error="INTELLECT_CACHE_MAX_MB")
         cleaned = subprocess.run([args.cli, "cache", "clean", "--cache-dir", str(cache)], cwd=root, env=environment,

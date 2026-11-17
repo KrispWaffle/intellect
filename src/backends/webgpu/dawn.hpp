@@ -7,13 +7,12 @@
 #include <mutex>
 #include <stdexcept>
 #include <string>
-#include <type_traits>
 #include <utility>
 
 namespace webgpu_detail {
 
 #define INTELLECT_WEBGPU_PROCS(X)                                                                  \
-  X(CreateInstance) X(InstanceRequestAdapter) X(InstanceWaitAny) X(InstanceRelease)               \
+  X(CreateInstance) X(InstanceRequestAdapter) X(InstanceWaitAny)                                  \
   X(AdapterGetInfo) X(AdapterGetLimits) X(AdapterRequestDevice) X(AdapterInfoFreeMembers)          \
   X(AdapterRelease) X(DeviceGetQueue) X(DeviceCreateBuffer) X(DeviceCreateShaderModule)           \
   X(DeviceCreateComputePipeline) X(DeviceCreateBindGroupLayout) X(DeviceCreatePipelineLayout)      \
@@ -36,6 +35,7 @@ const Procs &procs();
 WGPUInstance instance();
 
 std::string text(WGPUStringView view);
+std::string nonempty_failure(WGPUStringView message, const char *kind, int code);
 inline WGPUStringView view(const std::string &s) { return {s.data(), s.size()}; }
 void wait(WGPUFuture future);
 
@@ -65,7 +65,6 @@ private:
 };
 
 struct DeviceState {
-  int ordinal = 0;
   std::string name;
   WGPULimits limits = WGPU_LIMITS_INIT;
   Ref<WGPUDevice> device;
@@ -81,31 +80,16 @@ void push_scopes(DeviceState &state);
 std::string pop_scopes(DeviceState &state);
 
 template <class F>
-auto scoped(const std::lock_guard<std::mutex> &, DeviceState &state, const std::string &what, F &&body) {
+void scoped(const std::lock_guard<std::mutex> &, DeviceState &state, const std::string &what, F &&body) {
   push_scopes(state);
-  auto fail = [&](const std::string &error) {
-    throw std::runtime_error("webgpu: " + what + " failed: " + error);
-  };
-  if constexpr (std::is_void_v<decltype(body())>) {
-    try {
-      body();
-    } catch (...) {
-      pop_scopes(state);
-      throw;
-    }
-    if (auto error = pop_scopes(state); !error.empty()) fail(error);
-  } else {
-    auto result = [&] {
-      try {
-        return body();
-      } catch (...) {
-        pop_scopes(state);
-        throw;
-      }
-    }();
-    if (auto error = pop_scopes(state); !error.empty()) fail(error);
-    return result;
+  try {
+    body();
+  } catch (...) {
+    pop_scopes(state);
+    throw;
   }
+  if (auto error = pop_scopes(state); !error.empty())
+    throw std::runtime_error("webgpu: " + what + " failed: " + error);
 }
 
 }

@@ -7,7 +7,9 @@ worker builds its module of the same name, saves its initial parameters, loads
 the drawn ones by strict state_dict, and saves its output and the gradients of
 sum(output * upstream), for the parameters and the float inputs. Initial values
 must follow torch's init, exactly when torch's are constant and by a two-sample
-Kolmogorov-Smirnov test when random. Outputs and gradients must agree within
+Kolmogorov-Smirnov test against at least REFERENCE_DRAWS of torch's draws when
+random. A tensor too small for that test must vary and stay within the range of
+torch's draws. Outputs and gradients must agree within
 test_pytorch_state.py's bar. A case with slack may also miss by twice the
 distance between float32 and float64 PyTorch on that tensor. Attention and
 convolution get it: their parameter gradients sum enough products that float32
@@ -37,6 +39,7 @@ if not hasattr(nn, "RMSNorm"):
 from test_pytorch_state import ATOL, RTOL, compare, configure
 
 KS_ALPHA = 1e-6
+REFERENCE_DRAWS = 4096
 
 
 def rows(*shape):
@@ -143,7 +146,18 @@ def ks_distance(a, b):
     return (cdf[0] - cdf[1]).abs().max().item()
 
 
-def check_init(fresh, init, report):
+def reference_draws(case, key, want):
+    state = torch.get_rng_state()
+    draws, seed = [want.flatten()], 1
+    while sum(draw.numel() for draw in draws) < REFERENCE_DRAWS:
+        torch.manual_seed(seed)
+        draws.append(case.make().state_dict()[key].flatten())
+        seed += 1
+    torch.set_rng_state(state)
+    return torch.cat(draws)
+
+
+def check_init(case, fresh, init, report):
     if set(init) != set(fresh):
         report["failures"].append(f"init keys {sorted(set(init) ^ set(fresh))} are not in both")
         return
@@ -155,13 +169,23 @@ def check_init(fresh, init, report):
             if not torch.equal(got, want):
                 report["failures"].append(f"init {key}: differs from PyTorch's constant {want.flatten()[0].item()}")
         else:
-            n = want.numel()
-            critical = math.sqrt(-math.log(KS_ALPHA / 2) / n)
-            distance = ks_distance(got, want)
-            report["ks"].append(f"{key} {distance:.3f}/{critical:.3f}")
-            if distance > critical:
-                report["failures"].append(f"init {key}: KS distance {distance:.3f} from PyTorch's init "
-                                          f"exceeds {critical:.3f}")
+            reference = reference_draws(case, key, want)
+            n, m = got.numel(), reference.numel()
+            critical = math.sqrt(-math.log(KS_ALPHA / 2) / 2 * (n + m) / (n * m))
+            ks_can_reject = critical < 1
+            if ks_can_reject:
+                distance = ks_distance(got, reference)
+                report["ks"].append(f"{key} {distance:.3f}/{critical:.3f}")
+                if distance > critical:
+                    report["failures"].append(f"init {key}: KS distance {distance:.3f} from PyTorch's init "
+                                              f"exceeds {critical:.3f}")
+                continue
+            low, high = reference.min().item(), reference.max().item()
+            slack = (high - low) / 100
+            report["ks"].append(f"{key} range")
+            if got.min().item() < low - slack or got.max().item() > high + slack or bool((got == got.flatten()[0]).all()):
+                report["failures"].append(f"init {key}: {got.flatten().tolist()} are constant or leave the "
+                                          f"range [{low:.3g}, {high:.3g}] of PyTorch's init")
 
 
 def parameters(inputs):
@@ -192,7 +216,7 @@ def run_case(directory, name, out, seed):
     torch.manual_seed(seed)
     fresh = {key: value.detach().clone() for key, value in case.make().state_dict().items()}
     report = {"failures": [], "tensors": 0, "abs": 0.0, "bar": 0.0, "worst": "", "ks": []}
-    check_init(fresh, {key[5:]: value for key, value in out.items() if key.startswith("init.")}, report)
+    check_init(case, fresh, {key[5:]: value for key, value in out.items() if key.startswith("init.")}, report)
 
     inputs = st.load_file(directory / f"{name}.in.safetensors")
     want = torch_result(case, inputs, torch.float32)

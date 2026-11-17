@@ -1,8 +1,8 @@
 # intellect
 
 A small tensor compiler in C++20. Build tensor expressions, run them as native
-code or on CUDA, and differentiate them for training. You can also generate C,
-LLVM IR, x86-64 assembly, or CUDA source without executing it.
+code, on CUDA or on WebGPU, and differentiate them for training. You can also
+generate C, LLVM IR, x86-64 assembly, CUDA, or WGSL source without executing it.
 
 **[Get started](getting-started.md)** by running a kernel with the CLI, then
 using intellect in a C++ project, or jump to the [API reference](api.md).
@@ -31,6 +31,8 @@ using intellect in a C++ project, or jump to the [API reference](api.md).
   argument bindings without a runtime compiler or GPU.
 - **[CUDA execution](cuda.md):** set up the optional runtime, manage device
   buffers, and use CUDA graph replay.
+- **[WebGPU execution](webgpu.md):** load Dawn, run kernels on a GPU through
+  WebGPU, and export them to run in a browser.
 
 ## Inspect and measure
 
@@ -38,8 +40,8 @@ using intellect in a C++ project, or jump to the [API reference](api.md).
   rewrites, stage plans, generated source, and profiler events.
 - **[Performance schedules](performance.md):** understand scheduling modes,
   fusion, tiling, and the numerical guarantees of each choice.
-- **[Matmul benchmarks](benchmarks.md):** reproduce JIT and ahead-of-time
-  comparisons.
+- **[Benchmarks](benchmarks.md):** reproduce JIT and ahead-of-time
+  comparisons, and run the finite CPU and CUDA schedule benchmarks.
 - **[Kernel analysis](kernel-analysis.md):** inspect transformer workloads,
   scratch storage, and CPU or CUDA timings.
 
@@ -54,8 +56,9 @@ publish this site with Zensical.
 Inputs are contiguous float32 arrays with shapes fixed when you construct the
 graph. Dynamic shapes, arbitrary strides, and multi-output kernels are not
 supported. CPU execution, the C backend, and `ScheduleMode::Default` are the
-defaults. CUDA execution is explicit and needs an enabled runtime; CUDA source
-generation works without a toolkit or GPU.
+defaults. CUDA and WebGPU execution are explicit. CUDA needs an enabled
+runtime, and WebGPU needs a Dawn library. CUDA and WGSL source generation work
+without a toolkit, Dawn, or GPU.
 
 Read [operations and numerical behavior](operations.md) for how operations
 round and handle NaN, signed zero, and empty tensors.

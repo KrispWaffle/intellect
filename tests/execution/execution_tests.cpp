@@ -3,6 +3,7 @@
 #error "intellect.hpp must provide the execution API"
 #endif
 #include "support/check.hpp"
+#include "support/equal_bits.hpp"
 #include "support/schedule_cases.hpp"
 #include <chrono>
 #include <climits>
@@ -57,13 +58,6 @@ template<class F, class G> void same_failure(F direct, G wrapped, const std::str
   auto a = capture(direct), b = capture(wrapped);
   check(a == b, what + ": " + a.first + " '" + a.second + "' became " + b.first + " '" + b.second + "'");
 }
-void equal_bits(const std::vector<float> &a, const std::vector<float> &b, const std::string &name) {
-  check(a.size() == b.size(), name + " size");
-  for (size_t i = 0; i < a.size(); ++i)
-    check((std::isnan(a[i]) && std::isnan(b[i])) ||
-          std::bit_cast<uint32_t>(a[i]) == std::bit_cast<uint32_t>(b[i]),
-          name + " element " + std::to_string(i));
-}
 void same_generated(const GeneratedKernel &a, const GeneratedKernel &b, const std::string &what) {
   check(a.source == b.source, what + " source");
   check(a.kernel_name == b.kernel_name && a.backend == b.backend && a.x86_abi == b.x86_abi,
@@ -78,7 +72,7 @@ void same_generated(const GeneratedKernel &a, const GeneratedKernel &b, const st
   }
   check(a.plan.stages.size() == b.plan.stages.size(), what + " plan stages");
   for (size_t i = 0; i < a.plan.stages.size(); ++i)
-    check(a.plan.stages[i].schedule.kind == b.plan.stages[i].schedule.kind &&
+    check(a.plan.stages[i].schedule == b.plan.stages[i].schedule &&
           a.plan.stages[i].reason == b.plan.stages[i].reason, what + " stage " + std::to_string(i));
 }
 #ifdef _WIN32
@@ -154,6 +148,7 @@ void descriptors() {
   check(!(zero == cpu) && !(Device::cuda(3) == Device::cuda(4)), "kind and ordinal equality");
   config_error([] { Device::cuda(-1); }, "negative CUDA ordinal");
   config_error([] { Device::cuda(INT_MIN); }, "minimum CUDA ordinal");
+  config_error([] { Device::webgpu(-1); }, "negative WebGPU ordinal");
 
   CompileOptions o;
   check(!o.device && !o.backend && !o.graph, "unset selectors");
@@ -346,6 +341,7 @@ void invalid() {
     {"tune.budget 251", [](auto &o) { o.cuda.tune.budget = 251ms; }},
     {"graphs", [](auto &o) { o.cuda.graphs = true; }},
     {"stage_timing", [](auto &o) { o.cuda.stage_timing = true; }},
+    {"compile_cache_directory", [](auto &o) { o.cuda.compile_cache_directory = config.root / "cuda cache"; }},
   };
   const std::pair<const char *, Mutation> inactive_native[] = {
     {"compiler", [](auto &o) { o.native.compiler = config.cc; }},
@@ -364,7 +360,13 @@ void invalid() {
       config_error([&] { Kernel::compile(c_kernel, o); }, std::string("CPU artifact with cuda.") + field);
     }
   }
+  for (const auto &[field, mutate] : inactive_cuda) {
+    auto o = guarded(Device::webgpu(0), {}); mutate(o);
+    expression(o, std::string("WebGPU expression with cuda.") + field);
+  }
   for (const auto &[field, mutate] : inactive_native) {
+    auto webgpu = guarded(Device::webgpu(0), {}); mutate(webgpu);
+    expression(webgpu, std::string("WebGPU expression with native.") + field);
     auto o = guarded(Device::cuda(0), {}); mutate(o);
     expression(o, std::string("CUDA expression with native.") + field);
     config_error([&] { Kernel::compile(cuda_kernel, o); }, std::string("CUDA artifact with native.") + field);
@@ -669,6 +671,16 @@ void cuda_source_only() {
     rejects_exactly<std::invalid_argument>([&] { Kernel::compile(graph, b); }, "disabled build budget validation");
   }
   check(entries(jit_dir) == before, "disabled CUDA never compiles natively");
+#else
+  check(!CudaJitKernel::availability().available, "CUDA_VISIBLE_DEVICES=-1 hides every CUDA device");
+  const auto before = entries(fs::temp_directory_path());
+  auto unavailable = [](auto f, const std::string &what) {
+    auto message = rejects_exactly<std::runtime_error>(f, what, "cuda device:");
+    check(message.find("unavailable") != std::string::npos, what + " reports the missing driver");
+  };
+  unavailable([&] { Kernel::compile(graph, Device::cuda(0)); }, "CUDA expression without a device");
+  unavailable([&] { Kernel::compile(g); }, "CUDA artifact without a device");
+  check(entries(fs::temp_directory_path()) == before, "CUDA without a device never compiles natively");
 #endif
 }
 }
@@ -697,8 +709,10 @@ int main(int argc, char **argv) {
     fs::create_directories(default_work_root);
 #ifdef _WIN32
     _putenv_s("TMP", default_work_root.string().c_str());
+    _putenv_s("CUDA_VISIBLE_DEVICES", "-1");
 #else
     setenv("TMPDIR", default_work_root.c_str(), 1);
+    setenv("CUDA_VISIBLE_DEVICES", "-1", 1);
 #endif
     check(fs::equivalent(fs::temp_directory_path(), default_work_root), "the temporary directory follows the environment");
     descriptors();

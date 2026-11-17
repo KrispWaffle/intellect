@@ -23,8 +23,8 @@ intellect run matmul
 
 `intellect TARGET` is shorthand for `intellect run TARGET`. A target is a
 `.cpp`, `.cc`, or `.cxx` file, or one of the built-in kernels `neuron`,
-`mul-add`, `matmul`, `reduction`, and `broadcast`. The CLI checks for files
-before commands. Run an example from its source file.
+`mul-add`, `matmul`, `reduction`, and `broadcast`. Run an example from its
+source file.
 
 Put CLI options before the target, either before or after the command. Arguments
 after a program target pass to it unchanged. For programs, `--` passes through
@@ -40,8 +40,8 @@ lets you open the viewer from your own browser by code; see
 [view from another computer](viz.md#view-from-another-computer).
 
 ```sh
-intellect examples/basics/program_kernel.cpp --viz
-intellect profile examples/basics/program_kernel.cpp --viz
+intellect examples/basics/simple.cpp --viz
+intellect profile examples/basics/simple.cpp --viz
 ```
 
 With `emit`, `bench`, `inspect`, or `profile`, `--viz` prints the command's output
@@ -75,8 +75,8 @@ intellect list trace capture.json --format csv
 
 Options may precede or follow the subject. `--format auto|table|csv` works for
 every subject. `auto` selects tables in a terminal and CSV when piped. Put `--`
-before a trace filename beginning with a dash. `--config FILE` and
-`--cache-dir DIR` apply only to `list cache`.
+before a trace filename beginning with a dash. `--cache-dir DIR` applies only
+to `list cache`.
 
 Cache inspection reads existing artifacts without creating or deleting them.
 The terminal view groups entries by source file, with shortened IDs, readable
@@ -89,7 +89,8 @@ size and modification time. It does not test the compiler or execute the cached
 program. Changed inputs are `stale`, absent executables are `missing`, and
 damaged indexes are `invalid`. Entries without build metadata are `unknown`.
 An artifact whose inputs match but which no index selects is `unindexed`; the
-next build removes it once it is an hour old. An absent cache is an empty list.
+next build removes it once it is an hour old, or sooner when the cache is over
+its size limit. An absent cache is an empty list.
 
 The terminal view of `list devices` puts each device's details beside its row,
 or below it in a terminal too narrow for that. A GPU's name and memory lead its
@@ -130,16 +131,16 @@ device and execution settings through the C++ API. Use `run` or the shorthand.
 `emit` and `bench` also accept ordinary programs with no exported kernel hook:
 
 ```sh
-intellect examples/basics/program_kernel.cpp
-intellect emit --output kernel.c examples/basics/program_kernel.cpp
-intellect bench --warmups 5 --samples 30 examples/basics/program_kernel.cpp
+intellect examples/basics/simple.cpp
+intellect emit --output kernel.c examples/basics/simple.cpp
+intellect bench --warmups 5 --samples 30 examples/basics/simple.cpp
 ```
 
 For a program with `main()`, both commands execute the program, including
 file writes and other side effects. `emit` captures source from each successful
 kernel compilation. Unlike graph-only emission, this needs the program's runtime
 compiler and, for CUDA programs, its GPU. Device and backend remain choices in
-the program: `program_kernel.cpp` uses CUDA when it is available, so on a GPU
+the program: `simple.cpp` uses CUDA when it is available, so on a GPU
 machine the example above writes CUDA source. The CLI rejects graph override flags such as `--device` and `--emit`.
 Program arguments go after the filename. Program stdout is redirected to stderr;
 only captured source or the command's report goes to stdout, after a successful exit.
@@ -416,8 +417,9 @@ then hashes them again after compiling. If any changed in between, the build
 fails with an error to rerun it rather than caching a mixed result. Published
 executables are immutable, so concurrent invocations never overwrite a running
 program. Ctrl+C during compilation stops the compiler, removes its work, and
-exits with status 130. A build cut short some other way leaves a `compile-*`
-directory that a later build removes once it is an hour old.
+exits with status 130; SIGTERM and SIGHUP do the same and exit with 143 and
+129. A build cut short some other way leaves a `compile-*` directory that a
+later build removes once it is an hour old.
 
 Each new build of a file replaces the earlier builds of that file made with the
 same manifest. Once the cache exceeds `INTELLECT_CACHE_MAX_MB` (default 2048;
@@ -472,7 +474,7 @@ intellect export examples/webgpu/gpt2_chat.cpp path/to/gpt2 -o examples/webgpu/o
 `export` runs a program with `main()` in a fresh folder that the program reads
 with `webgpu_export_directory()` and fills with `export_webgpu()` and any page
 files it copies. After a successful exit the CLI copies the folder's files into
-`-o DIR`, replacing files with the same names. A program that writes nothing,
+`-o DIR`, replacing files with the same names. A program that writes no files,
 or exits with an error, leaves `DIR` unchanged and fails. `-o` and `--output`
 work before the target or after the program's arguments; put `--` before
 arguments the program should receive literally. See

@@ -92,7 +92,7 @@ CUDA driver library; see [Nerve](nerve.md) for where it runs.
 | `device` | Unset: CPU for expressions; infer kind from an existing artifact, with CUDA ordinal 0. |
 | `backend` | Unset: C on CPU, CUDA on CUDA; existing artifacts keep their recorded backend. |
 | `graph` | Unset: name `"kernel"`, optimize true, native x86 ABI, `ScheduleMode::Default`. Engage with `emplace()` only for expressions. |
-| `native` | CPU only. The unchanged `JitOptions` compiler path, work root, 60-second compile timeout, and artifact-retention settings. |
+| `native` | CPU only. The `JitOptions` compiler path, work root, 60-second compile timeout, and artifact-retention settings. |
 | `cuda.context` | CUDA only. An optional shared `CudaContext`; its ordinal must equal the selected device. It does not select that device. |
 | `cuda.reuse_device_buffers` | True; CUDA host execution retains allocations and a host copy of each input, and uploads only [inputs whose bytes changed](cuda.md#unchanged-inputs). |
 | `cuda.reuse_scratch` | False; CUDA scratch sharing is opt-in. |
@@ -105,8 +105,8 @@ CUDA driver library; see [Nerve](nerve.md) for where it runs.
 Nondefault settings for the inactive executor are rejected rather than ignored.
 For example, CPU compilation rejects CUDA tuning, and CUDA compilation rejects a
 native compiler path. Assigning an inactive setting its default value is harmless.
-Strict float32 rules are unchanged. Graph optimization, scheduling, and tuning
-remain separate controls; tuning requires opt-in.
+Graph optimization, scheduling, and tuning are separate controls; tuning is
+opt-in.
 `ScheduleMode::Default` splits C and LLVM sums and means of 32 or
 more terms over trailing axes ([CPU split sums](performance.md#cpu-split-sums)), and on CUDA
 it folds sums and means as [trees](cuda.md#tree-reductions) and in
@@ -154,7 +154,7 @@ run because selection can invalidate previously obtained references.
 
 ### Compile generated source
 
-`generate()` remains source-only, including CUDA in runtime-disabled builds.
+`generate()` is source-only, including CUDA in runtime-disabled builds.
 It does not find a compiler, discover devices, allocate runtime buffers, or execute
 code. Compile an artifact separately when execution is wanted:
 
@@ -188,10 +188,11 @@ without compiling anything; see
 `set_compile_search(ScheduleSearchOptions)`, or the environment variable
 `BEAM=N`, makes every compile search: `Kernel::compile` of an expression,
 `jit()` functions on their first call for each input shape, `Optimizer::compile`
-and `nn::compile_resident`, on C, LLVM and CUDA. A `jit()` function on those
-backends traces on that call's input values while it is on, and
-`compile(shapes)` of a function with inputs waits for the first call. WebGPU
-functions are not searched and compile as before. `compile_search_tally()` reports how many
+and `nn::compile_resident`, on C, LLVM, assembly and CUDA. On assembly, only
+scatter stages have moves. A `jit()` function on those backends traces on that
+call's input values while it is on, and `compile(shapes)` of a function with
+inputs waits for the first call. WebGPU functions are not searched and compile
+as before. `compile_search_tally()` reports how many
 kernels it searched and how many came from the cache; see
 [searching every compile](performance.md#searching-every-compile).
 
@@ -274,7 +275,7 @@ The function sees placeholder inputs while it is traced:
   constants of the trace.
 - With LLVM, assembly and WebGPU, outputs compile as separate kernels, so a
   subexpression shared by two outputs runs once per output, the same tradeoff
-  as `Optimizer::compile` with the LLVM or assembly backend.
+  as `Optimizer::compile` with the LLVM, assembly or WebGPU backend.
 - Gradients built inside the function with `gradients()` compile like any other
   output.
 
@@ -391,7 +392,10 @@ GeneratedKernel k = generate(x * w + b, options);
 `kernel_name` starts with an ASCII letter and holds only ASCII letters, digits
 and underscores. C reserves names that start with an underscore, and clang on
 Windows takes some, such as `_cdecl`, as keywords. C keywords, `main`, and the
-math functions generated code calls are also rejected.
+math functions generated code calls are also rejected. Other C library names,
+such as `memcpy` or `exit`, are allowed: a JIT module defines the kernel under
+an internal symbol, so the library calls its compiler adds, such as `memcpy`
+for a copy loop, still reach the library.
 
 For CPU backends, the callable entry has this C signature:
 
@@ -432,7 +436,7 @@ CUDA emits `__global__` stage entries with the same pointer argument order.
 `BufferRole::Scratch` buffers, then `BufferRole::Output` last. Input entries
 retain a `std::shared_ptr<const Tensor>` in `input`; scratch/output entries
 have null `input`. Check for `BufferRole::Input` before dereferencing `input`.
-An input used several times appears once; optimization may remove inputs.
+An input used several times appears once.
 
 When calling generated code yourself, allocate each scratch and output buffer
 separately using its exact `byte_size`. Pass every pointer in binding order. Scratch contents
@@ -454,7 +458,7 @@ writes each new state value to its own buffer, never over the state it reads.
 A `Kernel` on the CPU compiles its source with a native compiler and loads the
 result. `options.native`, a `JitOptions`, configures that compiler. The rules
 below apply to every CPU `Kernel`, and to `JitKernel`, the
-[older CPU executor](#older-executors) that `Kernel` wraps.
+[low-level CPU executor](#low-level-executors) that `Kernel` wraps.
 
 ```cpp
 auto a = tensor({2, 3}, {1, 2, 3, 4, 5, 6});
@@ -467,7 +471,7 @@ auto first = kernel.run();  // {80, 143}
 auto again = kernel.run();
 ```
 
-[examples/basics/jit.cpp](https://github.com/KrispWaffle/intellect/blob/main/examples/basics/jit.cpp)
+[examples/basics/execution.cpp](https://github.com/KrispWaffle/intellect/blob/main/examples/basics/execution.cpp)
 replaces inputs with spans or Tensors, runs a kernel again, and uses `run_into`.
 
 `bind_input(argument_index, span<const float>)` borrows without copying. Keep
@@ -574,9 +578,10 @@ the build's work directory and loads that copy instead of starting the
 compiler. The work directory then holds the sources and the module but no
 `compiler.log`; `work_root`, `keep_artifacts` and cleanup on unload work as on
 a miss. Failed builds are not stored. Neither is a source that contains the word
-`include`, `incbin` or `embed`, because the key cannot see the files that
-`#include`, `#embed` or an assembler `.include` or `.incbin` reads; generated
-sources never contain them.
+`include`, `include_next`, `import`, `embed` or `incbin`, because the key cannot
+see the files that `#include`, `#include_next`, `#import`, `#embed` or an
+assembler `.include` or `.incbin` reads. A word inside a longer identifier,
+such as a kernel named `embedding_lookup`, does not count.
 
 Each record stores the module's SHA-256, and a record that does not match it,
 such as one truncated by a crash, is removed and rebuilt. Stores are published
@@ -604,7 +609,7 @@ gradient where `x > 0` or `x` is NaN and +0 elsewhere, including at 0, as
 PyTorch's `relu` does. Max/min reductions split it evenly between tied
 elements. `clamp(x, lo, hi)` has gradient 1 strictly inside `(lo, hi)` and 0
 at a bound, outside it and for NaN, which matches PyTorch's `clamp` with
-scalar bounds.
+scalar bounds from PyTorch 2.14.
 `abs` has gradient `sign(x)`, which is 0 at both zeros and at NaN, as in
 PyTorch, `tanh` has gradient `1 - tanh(x)^2`, and `erf` has gradient
 `2/sqrt(pi) exp(-x^2)`, which is 0 at both infinities, as in PyTorch.
@@ -672,7 +677,8 @@ Kernel::compile(dw, Device::cpu()).run(); // 2 * w * x^2 = {1, 4}
   library whose double `log` or `cos` rounds differently can change a value's
   last float32 bit. `normal` rejects a negative or NaN `std`.
   The `kaiming_*` and `xavier_*` initializers are `torch.nn.init`'s, with a
-  leaky_relu slope `a` and a `gain`. They read a rank-2 shape as `[out, in]`,
+  leaky_relu slope `a` and a `gain`. `a` defaults to 0.01, where
+  `torch.nn.init` defaults to 0. They read a rank-2 shape as `[out, in]`,
   the layout of `nn::Linear`'s weight, and a higher rank as a convolution
   weight `[out, in / groups, kernel...]`, whose fans are those channels times
   the kernel's element count, as PyTorch computes them. For `x @ W`, create
@@ -751,8 +757,8 @@ Kernel::compile(dw, Device::cpu()).run(); // 2 * w * x^2 = {1, 4}
   [softmax and logsumexp](operations.md#softmax-and-logsumexp)).
   `log_softmax` shifts by `detach(max(x, {axis}, true))`: forward values are
   bit-identical to the undetached expression, while the stabilizing max-path
-  gradient is now exactly 0, including at ties. Its backward graph omits the
-  max tie mask, tie-count sum and division; ordinary max gradients still split
+  gradient is exactly 0, including at ties. Its backward graph omits the
+  max tie mask, tie-count sum and division; ordinary max gradients split
   ties evenly. `softmax` and `logsumexp` detach their shift the same way.
 - The losses are `torch.nn.functional`'s. Each takes a `reduction` after its
   tensors: `nn::Reduction::Mean` (the default), `Sum`, or `None`, which returns
@@ -771,11 +777,11 @@ Kernel::compile(dw, Device::cpu()).run(); // 2 * w * x^2 = {1, 4}
   class indices as floats (see
   [integer and boolean values](operations.md#integer-and-boolean-values)).
   A label that is not an integer in `[0, C)` makes its row NaN, where PyTorch
-  throws. A label equal to `ignore_index` gives its row 0, and `Mean` divides by
+  throws. A label equal to `ignore_index` gives its row -0, and `Mean` divides by
   the rows that are not ignored, so it is NaN when all are. `ignore_index`
   defaults to none, not PyTorch's -100, so a -100 label is NaN unless you pass
   `-100`.
-- `SGD(params, lr, momentum = 0, weight_decay = 0, nesterov = false)` and
+- `SGD(params, lr = 0.001, momentum = 0, weight_decay = 0, nesterov = false)` and
   `Adam(params, lr = 0.001, betas = {0.9, 0.999}, eps = 1e-8)`.
   Parameters must be distinct ARRAY tensors. SGD follows `torch.optim.SGD` with
   `dampening=0` and has no dampening parameter, so its positional order differs
@@ -783,7 +789,7 @@ Kernel::compile(dw, Device::cpu()).run(); // 2 * w * x^2 = {1, 4}
   weight decay must be finite and nonnegative. Weight decay adds
   `weight_decay * p` to the gradient. Momentum keeps one buffer per parameter,
   `b = momentum * b + d`, and steps by `b`, or by `d + momentum * b` with
-  `nesterov`. `sgd.momentum_buffer()` returns the buffers, empty without
+  `nesterov`, which requires a momentum above 0. `sgd.momentum_buffer()` returns the buffers, empty without
   momentum. Momentum 0 and weight decay 0 keep plain SGD's graph. Adam's
   `betas` is the pair `{b1, b2}`, one argument as in PyTorch, and both must be
   in `[0, 1)`. `eps` must be finite and nonnegative. `adam.exp_avg()` and
@@ -810,7 +816,10 @@ Kernel::compile(dw, Device::cpu()).run(); // 2 * w * x^2 = {1, 4}
   `params` and `lr`, as in `SGD({g0, g1}, {lr0, lr1}, momentum)`: the
   parameters in `groups[g]` train at `lr[g]`, and every later argument keeps
   its position. There must be one rate per group and at least one group. A
-  tensor may appear in only one group. `parameters()` and the state accessors
+  tensor may appear in only one group. A single rate in braces, as in
+  `SGD({{w}, {b}}, {0.1f})`, selects the `params` constructor. `w` and `b`
+  then train as one group at rate 0.1, where `std::vector<float>{0.1f}` throws
+  for the missing rate. `parameters()` and the state accessors
   list the groups joined in order. `optim.lrs()` holds one rate per group, and
   `optim.lr` is group 0's rate, so with several groups assign `optim.lrs()[g]`.
   Clipping and accumulation cover all groups together, as `clip_grad_norm_`
@@ -922,8 +931,7 @@ restart from edited host values. Destruction discards updates since the last
 checkpoint without an implicit readback. The session excludes other steps
 using the same optimizer until it is destroyed. See
 [resident training](resident-training.md) for lifecycle, supported options
-and CUDA graph behavior. The existing `Optimizer::compile()` behavior remains
-available.
+and CUDA graph behavior.
 
 ### Modules
 
@@ -953,7 +961,7 @@ auto step = optim.compile(nn::sparse_categorical_crossentropy(model.forward(x), 
   `nn::uniform`. `groups` must be positive and divide `in` and `out`, or the
   constructor throws `std::invalid_argument`. The pools have no module: a
   `Sequential` layer can be a lambda such as
-  `[](const TensorPtr &x) { return nn::max_pool2d(x, 2); }`, which takes its
+  `[](const nn::TensorPtr &x) { return nn::max_pool2d(x, 2); }`, which takes its
   index as PyTorch's `MaxPool2d` does.
 - `nn::Embedding(num_embeddings, embedding_dim)` is `torch.nn.Embedding`
   without `padding_idx`, `max_norm`, `scale_grad_by_freq` or sparse gradients.
@@ -974,9 +982,9 @@ auto step = optim.compile(nn::sparse_categorical_crossentropy(model.forward(x), 
   float32 input.
 - `nn::Sequential{layers...}` applies its layers in order. A layer is a module
   with a unary `forward`, held by `shared_ptr`, or any other callable from
-  `TensorPtr` to `TensorPtr`: a function such as `relu`, `tanh`, `nn::silu` or
+  `nn::TensorPtr` to `nn::TensorPtr`: a function such as `relu`, `tanh`, `nn::silu` or
   `nn::gelu`, or a lambda, which supplies extra arguments, as in
-  `[](const TensorPtr &x) { return nn::leaky_relu(x, 0.2f); }`. Every layer
+  `[](const nn::TensorPtr &x) { return nn::leaky_relu(x, 0.2f); }`. Every layer
   takes the next index, so the model above has PyTorch's keys `0.weight`,
   `0.bias`, `2.weight` and `2.bias`. Only modules register parameters: tensors
   a callable captures are not in `parameters()` or `state_dict()`.
@@ -1021,9 +1029,9 @@ auto step = optim.compile(nn::sparse_categorical_crossentropy(model.forward(x), 
   ```cpp
   struct Mlp : nn::Module {
     std::shared_ptr<nn::Linear> hidden = register_module("hidden", std::make_shared<nn::Linear>(4, 8));
-    TensorPtr scale = register_parameter("scale", tensor({8}, std::vector<float>(8, 1.0f)));
+    nn::TensorPtr scale = register_parameter("scale", tensor({8}, std::vector<float>(8, 1.0f)));
     std::shared_ptr<nn::Linear> out = register_module("out", std::make_shared<nn::Linear>(8, 3));
-    TensorPtr forward(const TensorPtr &x) const { return out->forward(relu(hidden->forward(x)) * scale); }
+    nn::TensorPtr forward(const nn::TensorPtr &x) const { return out->forward(relu(hidden->forward(x)) * scale); }
   };
   ```
 
@@ -1056,18 +1064,9 @@ checks as it copies and can leave part of a strict load applied. Every value
 is read as it was before the load, so a dict that holds the module's own
 tensors under other names, such as two layers swapped, swaps them.
 
-`nn.pytorch_dropout` checks dropout against float32 PyTorch. `F.dropout` with
-`p = 0.3` drops a fraction near `p` and keeps `x * s`, where `s` is the one
-nonzero value in intellect's masks. Given the masks intellect drew, which the
-worker computes on the host from each draw's seed and stream, PyTorch
-reproduces the training-mode logits and gradients of `Sequential(Linear(4, 8),
-ReLU(), Dropout(0.3), Linear(8, 3))`, four SGD steps on the host and in a
-resident session, and the eval-mode logits of its own `nn.Dropout`, within
-`rtol=1e-5, atol=5e-7`. PyTorch's `nn.MultiheadAttention` drops attention
-weights with the same fraction and scale, and a PyTorch reference that
-multiplies its attention weights by the mask intellect drew reproduces the
-training-mode output and gradients of `MultiheadAttention(8, 2, 0.3)`. Like
-`nn.pytorch_state`, it exits 77 without `torch` or `safetensors`.
+Given the masks intellect drew, PyTorch reproduces the training-mode outputs
+and gradients of `nn::Dropout` and of `MultiheadAttention`'s dropout;
+[`nn.pytorch_dropout`](testing.md#coverage) checks both.
 
 ### Checkpoint files
 
@@ -1101,8 +1100,10 @@ of the file, a header length past the end of the file or past 100,000,000
 bytes, safetensors' own limit, and a header of more than 2^20 JSON values
 (array items, member values and the header itself), so a hostile header cannot
 expand to gigabytes in memory. It ignores
-`__metadata__`, which `save` never writes. `save` rejects a name that is not
-valid UTF-8, which the format requires, and names it with its bytes escaped.
+`__metadata__`, a name `save` rejects as reserved. Both functions reject a name
+that is not valid UTF-8, which the format requires, and name it with its bytes
+escaped; for `load` that includes a name whose `\u` escapes decode to a lone
+surrogate.
 These are `std::invalid_argument`; a file that cannot be opened, read or
 written throws `std::runtime_error`.
 
@@ -1281,10 +1282,6 @@ intellect examples/training/mnist.cpp DIR
 - `simple.cpp` and `basic_jit.cpp` compile and run small kernels.
 - `basic.cpp` generates a C kernel and prints which tensor goes in each
   argument.
-- `jit.cpp` compiles matmul + broadcast bias + row reduction once and verifies
-  repeated execution and input rebinding. Run
-  `intellect examples/basics/jit.cpp build/jit-work /path/to/gcc`; the work root
-  and compiler apply on the CPU.
 - `execution.cpp`, `function_jit.cpp`, `cuda.cpp`, `cuda_tuning.cpp`, `viz.cpp`
   and `schedule.cpp` show [execution](#execution), traced functions, CUDA,
   tuning, the [viewer](viz.md) and schedules. `schedule.cpp` prints and runs
@@ -1293,8 +1290,8 @@ intellect examples/training/mnist.cpp DIR
 - `schedule_search.cpp` searches a C kernel's schedules on the CPU and checks
   that the selected plan keeps every output; see
   [schedule search](performance.md#schedule-search).
-- `user_kernel.cpp` and `program_kernel.cpp` are small kernels for the CLI's
-  `emit`, `bench`, `inspect` and `profile` commands.
+- `user_kernel.cpp` is a small kernel for the CLI's `emit`, `bench`, `inspect`
+  and `profile` commands, which also take `simple.cpp`.
 
 `examples/codegen/` prints generated code:
 
@@ -1326,33 +1323,35 @@ build/program    # -2 -2 10 4 10
   unless e-means reaches Lloyd's final mse within 5 epochs.
 - `mnist.cpp` trains a two-layer MLP, an `nn::Sequential` of two `nn::Linear`
   layers, with `nn::Adam`. Pass a directory holding the four uncompressed MNIST
-  IDX files for one epoch and the test accuracy (about 93%). Without it the
+  IDX files for one epoch and the test accuracy (about 93%); it fails below
+  90%. Without it the
   example trains 10 steps on one random batch, which is what CTest runs.
 - `transformer.cpp` trains a small character-level transformer; it needs no
   dataset.
 
-`examples/webgpu/` runs GPT-2 and Stable Diffusion; see [WebGPU](webgpu.md).
+`examples/webgpu/` runs GPT-2, SmolLM2 and Stable Diffusion; see [WebGPU](webgpu.md).
 `examples/benchmarks/` holds the benchmark workers and their Python drivers;
 see [Benchmarks](benchmarks.md). The workers are the only examples CMake
 builds, by default when intellect is the top-level project. Turn them off with
 `-DINTELLECT_BUILD_EXAMPLES=OFF`, which also skips the example tests. CTest runs
 the `basics/`, `codegen/` and `training/` examples through the CLI, apart from
-`basics/program_kernel.cpp` and `basics/user_kernel.cpp`, and it also
-compiles and runs the `emit_program` output. No test runs `examples/webgpu/`.
+`basics/user_kernel.cpp`, and it also
+compiles and runs the `emit_program` output. Of `examples/webgpu/`, `smollm.hpp`
+runs in `webgpu.smollm_cache` on a small random model, and `webgpu.pages` opens
+the three chat and image pages in headless Chromium with model loads that fail.
 
 ## Source printing shortcut
 
 `Tensor::render(type)` prints the source returned by `generate()`. Setting `NOOPT=TRUE` turns optimization off for
 `render` only. `generate()` itself never reads the environment.
 
-## Older executors
+## Low-level executors
 
 `JitKernel` runs a kernel on the CPU and `CudaJitKernel` on CUDA. `Kernel` wraps
-them, and they remain for older and low-level code. To move such code to
-`Kernel::compile`, put graph controls in `options.graph.emplace()`, move
-`JitOptions` fields to `options.native`, and move CUDA execution settings to
-`options.cuda`. Select the CUDA ordinal through `options.device`, not through
-the CUDA options group. For an existing `GeneratedKernel`, leave `graph` unset.
+them. `Kernel::compile` takes their settings as `options.native`, a
+`JitOptions`, and `options.cuda`, with graph controls in
+`options.graph.emplace()`. Select the CUDA ordinal through `options.device`,
+not through the CUDA options group. For an existing `GeneratedKernel`, leave `graph` unset.
 `kernel.cuda()` gives a CUDA `Kernel`'s `CudaJitKernel` for advanced
 operations.
 
@@ -1394,6 +1393,10 @@ The assembly backend's calling convention comes from `x86_abi`. The default,
   COFF targets (MinGW/Windows). A GNU assembler targeting ELF rejects it.
 - `X86ABI::SystemV` uses rdi..r9 with stack arguments after the sixth, and
   emits only `.text`/`.globl`/`.p2align`.
+
+An assembly kernel gives each value of its IR its own stack slot, so its frame
+grows with the kernel. A kernel whose frame would pass 512 KiB, half of the
+default 1 MiB thread stack on Windows, is rejected; generate it for C or LLVM.
 
 The `asm-sysv` tests link and run SystemV assembly natively on ELF targets such
 as Linux, and on COFF (MinGW) through a `__attribute__((sysv_abi))`

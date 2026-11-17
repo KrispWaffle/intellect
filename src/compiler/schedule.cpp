@@ -3,6 +3,8 @@
 #include "compiler/schedule_internal.hpp"
 #include <algorithm>
 #include <cstdint>
+#include <functional>
+#include <iterator>
 #include <limits>
 #include <sstream>
 #include <stdexcept>
@@ -306,9 +308,9 @@ GraphInfo validate_graph(std::span<const IOpPtr> roots) {
 using Fusions = std::unordered_map<const IOp *, IOpPtr>;
 using Prologues = std::unordered_set<const IOp *>;
 using Views = std::unordered_map<const IOp *, IOpPtr>;
-constexpr std::uint64_t cuda_scalar_prologue_output_cutoff = 4096;
-constexpr std::uint64_t cuda_scalar_prologue_min_terms = 256;
-constexpr std::uint64_t cuda_minmax_scalar_prologue_output_cutoff = 1024;
+constexpr int cuda_scalar_prologue_output_cutoff = 4096;
+constexpr int cuda_scalar_prologue_min_terms = 256;
+constexpr int cuda_minmax_scalar_prologue_output_cutoff = 1024;
 
 bool view_of_stored(const IOp &node,
                     const std::unordered_map<const IOp *, size_t> &consumers,
@@ -348,13 +350,13 @@ void end_epilogues_at_stored(std::span<const IOpPtr> roots, const std::vector<IO
 void store_epilogue_reads(std::span<const IOpPtr> roots, const std::vector<IOpPtr> &order,
                           const Fusions &fusions, std::unordered_set<const IOp *> &stored);
 
-Partition partition(std::span<const IOpPtr> roots,
-                    const std::vector<IOpPtr> &order,
-                    Fusions fusions,
-                    Prologues prologues = {},
-                    Views views = {},
-                    const RowReductions &rows = {},
-                    const std::unordered_set<const IOp *> &reread = {}) {
+Partition partition_once(std::span<const IOpPtr> roots,
+                         const std::vector<IOpPtr> &order,
+                         Fusions fusions,
+                         Prologues prologues,
+                         Views views,
+                         const RowReductions &rows,
+                         const std::unordered_set<const IOp *> &reread) {
   auto consumers = count_consumers(roots, order);
   std::unordered_set<const IOp *> stored = reread, seen;
   std::vector<const IOp *> pending;
@@ -427,6 +429,25 @@ Partition partition(std::span<const IOpPtr> roots,
   return result;
 }
 
+Partition partition(std::span<const IOpPtr> roots,
+                    const std::vector<IOpPtr> &order,
+                    const Fusions &fusions,
+                    const Prologues &prologues = {},
+                    const Views &views = {},
+                    const RowReductions &rows = {},
+                    std::unordered_set<const IOp *> reread = {},
+                    const std::unordered_set<const IOp *> &rereadable = {}) {
+  for (;;) {
+    auto result = partition_once(roots, order, fusions, prologues, views, rows, reread);
+    const size_t known = reread.size();
+    for (const auto &value : result.stages)
+      if (rereadable.count(value.get()))
+        reread.insert(value.get());
+    if (reread.size() == known)
+      return result;
+  }
+}
+
 std::unordered_set<const IOp *> boundary_set(const std::vector<IOpPtr> &baseline) {
   std::unordered_set<const IOp *> result;
   for (const auto &node : baseline)
@@ -488,7 +509,7 @@ Fusions legal_epilogues(const GraphInfo &graph, const std::vector<IOpPtr> &basel
   std::unordered_map<const IOp *, IOpPtr> region, inlined;
   std::unordered_map<const IOp *, size_t> unread;
   struct Join {
-    std::vector<const IOp *> added;
+    std::unordered_set<const IOp *> added;
     size_t inside = 0, added_uses = 0;
   };
   auto join = [&](const IOp &node, const IOpPtr &matmul) -> std::optional<Join> {
@@ -504,14 +525,14 @@ Fusions legal_epilogues(const GraphInfo &graph, const std::vector<IOpPtr> &basel
       if ((direct && r != region.end() && r->second == matmul &&
            (s == matmul.get() || !boundaries.count(s))) ||
           (in != inlined.end() && in->second == matmul) ||
-          std::find(result.added.begin(), result.added.end(), s) != result.added.end()) {
+          result.added.count(s)) {
         ++result.inside;
       } else if (s == matmul.get() ||
                  (r != region.end() && r->second.get() != s && !boundaries.count(s)) ||
                  in != inlined.end() || s->op == Op::RAND) {
         return std::nullopt;
       } else if (!is_leaf(*s) && !boundaries.count(s)) {
-        result.added.push_back(s);
+        result.added.insert(s);
         result.added_uses += uses(s);
         ++result.inside;
         for (const auto *source : distinct_sources(*s))
@@ -758,26 +779,46 @@ bool draws_random(const IOp &reduce, const std::unordered_set<const IOp *> &pads
   return false;
 }
 
-// The values nearest a reduction's operand, through its views, that hold fewer
-// elements than the operand, so the reduction reads each one several times.
-std::unordered_set<const IOp *> smaller_inputs(const IOp &reduce,
-                                               const std::unordered_set<const IOp *> &stops) {
-  const auto reads = element_count(reduce.src[0]->shape);
-  std::unordered_set<const IOp *> result, seen;
-  std::vector<const IOp *> pending{reduce.src[0].get()};
-  while (!pending.empty()) {
-    const IOp *node = pending.back();
-    pending.pop_back();
-    if (is_leaf(*node) || needs_stage(*node) || stops.count(node) || !seen.insert(node).second)
-      continue;
-    if ((is_elementwise(*node) || node->op == Op::PERMUTE || node->op == Op::PAD) &&
-        element_count(node->shape) < reads) {
-      result.insert(node);
-      continue;
+template <class Descend>
+void walk_operands(const std::vector<const IOp *> &operands, Descend descend) {
+  std::unordered_map<std::int64_t, std::vector<const IOp *>> by_size;
+  for (const auto *operand : operands)
+    by_size[element_count(operand->shape)].push_back(operand);
+  for (auto &[reads, pending] : by_size) {
+    std::unordered_set<const IOp *> seen;
+    while (!pending.empty()) {
+      const IOp *node = pending.back();
+      pending.pop_back();
+      if (is_leaf(*node) || needs_stage(*node) || !seen.insert(node).second)
+        continue;
+      if (descend(*node, reads))
+        for (const auto &source : node->src)
+          pending.push_back(source.get());
     }
-    for (const auto &source : node->src)
-      pending.push_back(source.get());
   }
+}
+
+std::vector<const IOp *> stored_reduction_operands(const GraphInfo &graph) {
+  std::vector<const IOp *> operands;
+  for (const auto &node : graph.order)
+    if (node->op == Op::REDUCE && needs_stage(*node))
+      operands.push_back(node->src[0].get());
+  return operands;
+}
+
+std::unordered_set<const IOp *> smaller_inputs(const std::vector<const IOp *> &operands,
+                                               const std::unordered_set<const IOp *> &stops) {
+  std::unordered_set<const IOp *> result;
+  walk_operands(operands, [&](const IOp &node, std::int64_t reads) {
+    if (stops.count(&node))
+      return false;
+    if ((is_elementwise(node) || node.op == Op::PERMUTE || node.op == Op::PAD) &&
+        element_count(node.shape) < reads) {
+      result.insert(&node);
+      return false;
+    }
+    return true;
+  });
   return result;
 }
 
@@ -816,9 +857,7 @@ class ReductionPrologue {
              outputs > cuda_scalar_prologue_output_cutoff;
     if (node->reduction.kind == ReduceKind::Sum || node->reduction.kind == ReduceKind::Mean)
       return true;
-    return groups_steps(layout) ||
-           (layout.kind == ScheduleKind::Scalar &&
-            outputs > cuda_minmax_scalar_prologue_output_cutoff);
+    return groups_steps(layout) || outputs > cuda_minmax_scalar_prologue_output_cutoff;
   }
 
 public:
@@ -856,7 +895,7 @@ public:
       if (!profitable(node, backend, mode, pads, boundaries)) {
         // A guard that rejects the whole operand may accept it over stored
         // inputs, which cost less than storing the operand.
-        const auto inputs = smaller_inputs(*node, pads);
+        const auto inputs = smaller_inputs({node->src[0].get()}, pads);
         auto stops = pads;
         stops.insert(inputs.begin(), inputs.end());
         if (inputs.empty() || !profitable(node, backend, mode, stops, boundaries))
@@ -968,8 +1007,8 @@ void validate_schedule(const StagePlan &stage, genType backend) {
     const auto &s = stage.schedule;
     if (backend != genType::C && backend != genType::LLVM && backend != genType::ASM)
       throw std::invalid_argument("CPU scatter needs the C, LLVM or assembly backend");
-    if (s.reduction_chunk)
-      throw std::invalid_argument("CPU scatter schedule must have a zero chunk field");
+    if (s.row_threads)
+      throw std::invalid_argument("CPU scatter schedule must have zero row threads");
     if (!is_scatter_stage(stage))
       throw std::invalid_argument("CPU scatter schedule needs a nonempty unfused scatter stage");
     return;
@@ -978,8 +1017,8 @@ void validate_schedule(const StagePlan &stage, genType backend) {
     const auto &s = stage.schedule;
     if (backend != genType::CUDA)
       throw std::invalid_argument("CUDA scatter needs the CUDA backend");
-    if (s.reduction_chunk)
-      throw std::invalid_argument("CUDA scatter schedule must have a zero chunk field");
+    if (s.row_threads)
+      throw std::invalid_argument("CUDA scatter schedule must have zero row threads");
     if (!is_scatter_stage(stage))
       throw std::invalid_argument("CUDA scatter schedule needs a nonempty unfused scatter stage");
     return;
@@ -988,7 +1027,7 @@ void validate_schedule(const StagePlan &stage, genType backend) {
   if (s.kind == ScheduleKind::CudaTreeRow) {
     if (backend != genType::CUDA)
       throw std::invalid_argument("CUDA row schedule needs the CUDA backend");
-    const int t = s.reduction_chunk;
+    const int t = s.row_threads;
     if (t < 32 || t > 256 || (t & (t - 1)))
       throw std::invalid_argument("unsupported CUDA row threads");
     if (stage.compute)
@@ -998,12 +1037,12 @@ void validate_schedule(const StagePlan &stage, genType backend) {
   if (s.kind == ScheduleKind::WgslAttention) {
     if (backend != genType::WGSL)
       throw std::invalid_argument("WGSL attention needs the WGSL backend");
-    if (s.reduction_chunk || stage.compute)
-      throw std::invalid_argument("WGSL attention evaluates its matmuls without a compute or chunk");
+    if (s.row_threads || stage.compute)
+      throw std::invalid_argument("WGSL attention evaluates its matmuls without a compute or row threads");
     return;
   }
-  if (s.reduction_chunk)
-    throw std::invalid_argument("schedule must have a zero chunk field");
+  if (s.row_threads)
+    throw std::invalid_argument("only a CUDA row schedule has row threads");
   if (s.kind != ScheduleKind::Scalar)
     throw std::invalid_argument("unknown stage schedule kind");
 }
@@ -1030,52 +1069,36 @@ std::vector<const IOp *> reached(const IOpPtr &value,
 
 std::unordered_set<const IOp *> reread_pads(const GraphInfo &graph) {
   std::unordered_set<const IOp *> pads;
-  for (const auto &reduce : graph.order) {
-    if (reduce->op != Op::REDUCE || !needs_stage(*reduce))
-      continue;
-    const auto reads = element_count(reduce->src[0]->shape);
-    std::unordered_set<const IOp *> seen;
-    std::vector<const IOp *> pending{reduce->src[0].get()};
-    while (!pending.empty()) {
-      const IOp *node = pending.back();
-      pending.pop_back();
-      if (is_leaf(*node) || needs_stage(*node) || !seen.insert(node).second)
-        continue;
-      if (node->op == Op::PAD) {
-        if (reads > element_count(node->shape))
-          pads.insert(node);
-        continue;
-      }
-      for (const auto &source : node->src)
-        pending.push_back(source.get());
-    }
-  }
+  walk_operands(stored_reduction_operands(graph), [&](const IOp &node, std::int64_t reads) {
+    if (node.op != Op::PAD)
+      return true;
+    if (reads > element_count(node.shape))
+      pads.insert(&node);
+    return false;
+  });
   return pads;
 }
 
 std::unordered_set<const IOp *> reread_values(const GraphInfo &graph) {
   std::unordered_set<const IOp *> values;
-  for (const auto &reduce : graph.order) {
-    if (reduce->op != Op::REDUCE || !needs_stage(*reduce))
-      continue;
-    const auto reads = element_count(reduce->src[0]->shape);
-    std::unordered_set<const IOp *> seen;
-    std::vector<const IOp *> pending{reduce->src[0].get()};
-    while (!pending.empty()) {
-      const IOp *node = pending.back();
-      pending.pop_back();
-      if (is_leaf(*node) || needs_stage(*node) || node->op == Op::PAD ||
-          !seen.insert(node).second)
-        continue;
-      if ((is_elementwise(*node) || node->op == Op::PERMUTE) &&
-          reads > element_count(node->shape)) {
-        values.insert(node);
-        continue;
-      }
-      for (const auto &source : node->src)
-        pending.push_back(source.get());
+  walk_operands(stored_reduction_operands(graph), [&](const IOp &node, std::int64_t reads) {
+    if (node.op == Op::PAD)
+      return false;
+    if ((is_elementwise(node) || node.op == Op::PERMUTE) && reads > element_count(node.shape)) {
+      values.insert(&node);
+      return false;
     }
-  }
+    return true;
+  });
+  return values;
+}
+
+std::unordered_set<const IOp *> rereadable_values(const GraphInfo &graph) {
+  auto values = reread_values(graph);
+  values.merge(smaller_inputs(stored_reduction_operands(graph), reread_pads(graph)));
+  for (const auto &node : graph.order)
+    if (node->op == Op::PAD)
+      values.insert(node.get());
   return values;
 }
 
@@ -1083,32 +1106,61 @@ std::unordered_set<const IOp *> reread_values(const GraphInfo &graph) {
 // one of them for its output.
 constexpr size_t wgsl_max_stage_reads = 7;
 
-std::unordered_set<const IOp *> value_reads(const IOp *value,
-                                            const std::unordered_set<const IOp *> &materialized) {
-  std::unordered_set<const IOp *> reads, seen;
-  std::vector<const IOp *> pending{value};
+using ReadSets = std::unordered_map<const IOp *, std::vector<const IOp *>>;
+
+// Sorted, and capped at wgsl_max_stage_reads + 1 entries: a stage needs to know
+// only whether its reads fit.
+std::vector<const IOp *> source_reads(const IOp &node, const ReadSets &reads) {
+  std::vector<const IOp *> result, merged;
+  for (const auto &source : node.src) {
+    const auto &more = reads.at(source.get());
+    merged.clear();
+    std::set_union(result.begin(), result.end(), more.begin(), more.end(), std::back_inserter(merged),
+                   std::less<>{});
+    merged.resize(std::min(merged.size(), wgsl_max_stage_reads + 1));
+    result.swap(merged);
+  }
+  return result;
+}
+
+// The inputs and materialized values that value reads.
+size_t value_reads(const IOp &value, const std::unordered_set<const IOp *> &materialized,
+                   ReadSets &reads) {
+  std::vector<std::pair<const IOp *, bool>> pending;
+  for (const auto &source : value.src)
+    pending.push_back({source.get(), false});
   while (!pending.empty()) {
-    const IOp *node = pending.back();
+    const auto [node, expanded] = pending.back();
     pending.pop_back();
-    if (!seen.insert(node).second || node->op == Op::CONST)
-      continue;
-    if (node->op == Op::ARRAY || (node != value && materialized.count(node))) {
-      reads.insert(node);
+    if (expanded) {
+      reads[node] = source_reads(*node, reads);
       continue;
     }
+    if (reads.count(node))
+      continue;
+    if (node->op == Op::CONST) {
+      reads[node] = {};
+      continue;
+    }
+    if (node->op == Op::ARRAY || materialized.count(node)) {
+      reads[node] = {node};
+      continue;
+    }
+    pending.push_back({node, true});
     for (const auto &source : node->src)
-      pending.push_back(source.get());
+      pending.push_back({source.get(), false});
   }
-  return reads;
+  return source_reads(value, reads).size();
 }
 
 const IOp *widest_fitting_value(const std::vector<IOpPtr> &stages) {
   std::unordered_set<const IOp *> materialized;
   for (const auto &stage : stages)
     materialized.insert(stage.get());
+  ReadSets reads_of;
   for (const auto &stage : stages) {
     if (element_count(stage->shape) == 0 ||
-        value_reads(stage.get(), materialized).size() <= wgsl_max_stage_reads)
+        value_reads(*stage, materialized, reads_of) <= wgsl_max_stage_reads)
       continue;
     const IOp *best = nullptr;
     size_t most = 1;
@@ -1121,7 +1173,7 @@ const IOp *widest_fitting_value(const std::vector<IOpPtr> &stages) {
           (node != stage.get() && materialized.count(node)))
         continue;
       if (node != stage.get() && is_elementwise(*node)) {
-        const size_t reads = value_reads(node, materialized).size();
+        const size_t reads = value_reads(*node, materialized, reads_of);
         if (reads > most && reads <= wgsl_max_stage_reads) {
           best = node;
           most = reads;
@@ -1141,14 +1193,17 @@ bool same_fusions(const Partition &a, const Partition &b) {
 }
 
 void cap_wgsl_reads(Partition &plan, std::span<const IOpPtr> roots, const std::vector<IOpPtr> &order,
-                    const std::unordered_set<const IOp *> &reread) {
+                    const std::unordered_set<const IOp *> &reread,
+                    const std::unordered_set<const IOp *> &rereadable) {
   auto stored = reread;
   while (const IOp *split = widest_fitting_value(plan.stages)) {
     stored.insert(split);
-    auto next = partition(roots, order, plan.epilogues, plan.prologues, plan.views, {}, stored);
+    auto next = partition(roots, order, plan.epilogues, plan.prologues, plan.views, {}, stored,
+                          rereadable);
     if (!same_fusions(next, plan)) {
       stored = reread;
-      next = partition(roots, order, next.epilogues, next.prologues, next.views, {}, stored);
+      next = partition(roots, order, next.epilogues, next.prologues, next.views, {}, stored,
+                       rereadable);
     }
     plan = std::move(next);
   }
@@ -1262,6 +1317,7 @@ Partition select_partition(std::span<const IOpPtr> roots, const GraphInfo &graph
   auto reread = reread_pads(graph);
   if (backend == genType::WGSL)
     reread.merge(reread_values(graph));
+  const auto rereadable = rereadable_values(graph);
   auto result = partition(roots, graph.order, {}, {}, views);
   std::vector<Attention> attentions;
   if (backend == genType::WGSL && sum_order(mode, backend) == SumOrder::Reordered)
@@ -1296,9 +1352,9 @@ Partition select_partition(std::span<const IOpPtr> roots, const GraphInfo &graph
     auto joined_views = views;
     join_attentions(attentions, graph, result.epilogues, result.prologues, joined_views);
     result = partition(roots, graph.order, result.epilogues, result.prologues, joined_views,
-                       row_reductions, reread);
+                       row_reductions, reread, rereadable);
     if (backend == genType::WGSL)
-      cap_wgsl_reads(result, roots, graph.order, reread);
+      cap_wgsl_reads(result, roots, graph.order, reread, rereadable);
     std::unordered_set<const IOp *> materialized;
     for (const auto &value : result.stages)
       materialized.insert(value.get());
@@ -1513,39 +1569,6 @@ StageSchedule tree_reduction_schedule(int threads, int blocks) {
   if (threads == 32)
     return grouped({32});
   return blocks > 1 ? grouped({32, threads / 32, blocks}) : grouped({32, threads / 32});
-}
-
-ContiguousLayout contiguous_layout(const IOp &compute) {
-  if (compute.op != Op::MATMUL && compute.op != Op::REDUCE)
-    throw std::invalid_argument("contiguous layout needs a matmul or reduction");
-  const std::string where = "contiguous layout " + op_to_str(compute.op);
-  validate_node(compute, where);
-  checked_numel(compute.shape);
-  for (const auto &s : compute.src) {
-    if (s->dtype != Dtype::FLOAT)
-      throw std::invalid_argument(where + " source must have dtype float");
-    checked_numel(s->shape);
-  }
-  validate_result(compute, where);
-  if (compute.op == Op::MATMUL) {
-    const auto &a = compute.src[0]->shape, &b = compute.src[1]->shape;
-    if (a.size() < 2 || b.size() < 2)
-      throw std::invalid_argument("contiguous layout needs matmul operands of rank 2 or more");
-    return {a[a.size() - 2], a.back(), b.back()};
-  }
-  const auto &axes = compute.reduction.axes;
-  if (axes.empty())
-    throw std::invalid_argument("contiguous layout needs nonempty reduction axes");
-  for (size_t q = 1; q < axes.size(); q++)
-    if (axes[q] != axes[q - 1] + 1)
-      throw std::invalid_argument("contiguous layout needs adjacent reduction axes");
-  const auto &shape = compute.src[0]->shape;
-  ContiguousLayout layout{1, 1, 1};
-  for (int d = 0; d < static_cast<int>(shape.size()); d++)
-    (d < axes.front() ? layout.outer
-     : d <= axes.back() ? layout.extent
-                        : layout.inner) *= shape[d];
-  return layout;
 }
 
 std::optional<StridedView> strided_view(const IOpPtr &node) {
@@ -1823,18 +1846,15 @@ void validate_plan(const KernelPlan &plan, genType backend, SumOrder order) {
   auto prologues = ReductionPrologue::infer(graph, plan.stages);
   std::erase_if(prologues, [&](const IOp *reduce) { return rows.count(reduce) != 0; });
   const auto views = select_views(graph, plan.stages);
-  auto values = reread_values(graph);
-  const auto pads = reread_pads(graph);
-  for (const auto &node : graph.order)
-    if (node->op == Op::REDUCE && needs_stage(*node))
-      values.merge(smaller_inputs(*node, pads));
+  const auto rereadable = rereadable_values(graph);
   std::unordered_set<const IOp *> reread;
   for (const auto &stage : plan.stages)
-    if (stage.value->op == Op::PAD || values.count(stage.value.get()))
+    if (rereadable.count(stage.value.get()))
       reread.insert(stage.value.get());
-  auto expected = partition({&plan.root, 1}, graph.order, fusions, prologues, views, rows, reread);
+  auto expected = partition({&plan.root, 1}, graph.order, fusions, prologues, views, rows, reread,
+                            rereadable);
   if (backend == genType::WGSL)
-    cap_wgsl_reads(expected, {&plan.root, 1}, graph.order, reread);
+    cap_wgsl_reads(expected, {&plan.root, 1}, graph.order, reread, rereadable);
   const auto &expected_stages = expected.stages;
   if (plan.stages.size() != expected_stages.size() ||
       plan.buffer_specs.size() != graph.inputs.size() + expected_stages.size() ||
@@ -1926,6 +1946,13 @@ std::uint64_t reordered_terms(const KernelPlan &plan, size_t index) {
   return sums ? static_cast<std::uint64_t>(rows->columns) : 0;
 }
 
+double reordered_sum_bound(const KernelPlan &plan) {
+  std::uint64_t terms = 0;
+  for (size_t i = 0; i < plan.stages.size(); ++i)
+    terms = std::max(terms, reordered_terms(plan, i));
+  return 2.0 * double(terms) * 0x1p-24;
+}
+
 std::vector<std::optional<RowGroup>> row_groups(const KernelPlan &plan) {
   std::unordered_set<const IOp *> materialized;
   for (const auto &stage : plan.stages)
@@ -2001,8 +2028,8 @@ std::string pretty_print_plan(const KernelPlan &plan) {
       out << op_to_str(stage.value->op) << " %" << stage.value->id << " "
           << shape_to_str(stage.value->shape);
     out << " schedule=" << schedule_text(stage.schedule);
-    if (stage.schedule.reduction_chunk)
-      out << " chunk=" << stage.schedule.reduction_chunk;
+    if (stage.schedule.row_threads)
+      out << " threads=" << stage.schedule.row_threads;
     if (stage.compute && stage.compute != stage.value)
       out << " compute=%" << stage.compute->id;
     out << " reads=[";

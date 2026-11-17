@@ -12,6 +12,7 @@
 #include <limits>
 #include <numeric>
 #include <sstream>
+#include <stdexcept>
 #include <utility>
 static std::atomic<int> ids = 0;
 
@@ -379,6 +380,7 @@ void Tensor::render(genType type) {
 }
 
 Tensor::~Tensor() {
+  gradient = nullptr;
   std::vector<std::shared_ptr<Tensor>> pending = std::move(src);
   while (!pending.empty()) {
     std::shared_ptr<Tensor> t = std::move(pending.back());
