@@ -3758,6 +3758,25 @@ static void matmul_views() {
   auto both = plan_stages(graph.lower(matmul(transpose(deep), transpose(deep_rows))), genType::CUDA,
                           ScheduleMode::Default);
   check(both.stages.size() == 1 && tiles(both) == 1, "CUDA matmul of two transposed views tiles both in place");
+  auto shared_right = transpose(deep_rows);
+  for (const auto &[what, product, other] :
+       {std::tuple{"a transposed expression", matmul(transpose(deep), transpose(deep_rows * deep_rows)), TensorPtr{}},
+        std::tuple{"a shared transpose", matmul(transpose(deep), shared_right), matmul(input({64, 4096}), shared_right)}}) {
+    auto plan = plan_stages(graph.lower(other ? product + other : product), genType::CUDA, ScheduleMode::Default);
+    const auto left_copies = std::count_if(plan.stages.begin(), plan.stages.end(), [](const auto &s) {
+      return s.value->op == Op::PERMUTE && s.value->shape == std::vector<int>{64, 4096};
+    });
+    const auto left_tiles = std::count_if(plan.stages.begin(), plan.stages.end(), [](const auto &s) {
+      return s.compute && s.compute->op == Op::MATMUL && s.compute->src[0]->op == Op::PERMUTE && cuda_tile_of(s) == 16;
+    });
+    check(left_copies == 1 && left_tiles == 1,
+          std::string("CUDA left view beside ") + what + " on the right, which is copied, is copied and tiled");
+    GenerateOptions options{genType::CUDA};
+    auto forest = program_detail::plan_program(other ? std::vector<TensorPtr>{product, other}
+                                                     : std::vector<TensorPtr>{product},
+                                               options);
+    program_detail::validate_program(forest);
+  }
   auto right = plan_stages(graph.lower(matmul(deep_rows, transpose(deep_rows))), genType::CUDA,
                            ScheduleMode::Default);
   check(right.stages.size() == 1 && tiles(right) == 1,

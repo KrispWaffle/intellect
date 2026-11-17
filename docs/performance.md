@@ -547,7 +547,8 @@ The recipe needs only a stage and the stored values, so the planner asks it
 about stages before a plan exists, and repeats no rule's condition:
 [reduction prologues](#reduction-prologues) ask whether a CUDA reduction is a
 tree, and view selection asks whether a matmul that read a transposed operand
-in place would be [tiled](#strict-tiled-matmul).
+in place would be [tiled](#strict-tiled-matmul), with its other operands
+stored unless they are leaves or views too.
 
 On every backend, before the rules of the stage's operation:
 
