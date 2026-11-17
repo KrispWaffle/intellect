@@ -17,6 +17,7 @@ using Clock = std::chrono::steady_clock;
 [[noreturn]] void reject(const std::string &what) {
   throw std::invalid_argument("cuda program: " + what);
 }
+#if INTELLECT_ENABLE_CUDA
 double elapsed(Clock::time_point start) {
   return std::chrono::duration<double, std::milli>(Clock::now() - start).count();
 }
@@ -24,6 +25,7 @@ double elapsed(Clock::time_point start) {
 constexpr size_t direct_copy_bytes = 64 * 1024;
 #else
 constexpr size_t direct_copy_bytes = 256 * 1024;
+#endif
 #endif
 }
 
@@ -377,6 +379,8 @@ void ProgramExecutor::upload_inputs(std::span<const program_detail::ProgramUploa
     p.uploads_pending = true;
     p.times.upload_ms += elapsed(started);
   }
+#else
+  (void)skip_unchanged;
 #endif
 }
 

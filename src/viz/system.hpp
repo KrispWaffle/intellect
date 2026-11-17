@@ -29,7 +29,7 @@ public:
 private:
   struct Nvml;
   std::unique_ptr<Nvml> nvml;
-  bool looked = false;
+  [[maybe_unused]] bool looked = false;
 };
 
 }
