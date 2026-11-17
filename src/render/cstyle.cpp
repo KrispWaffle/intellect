@@ -2,6 +2,7 @@
 #include <algorithm>
 #include <climits>
 #include <cstdio>
+#include <map>
 #include <stdexcept>
 #include <unordered_set>
 
@@ -128,6 +129,44 @@ static size_t nest_iterations(const std::vector<IOpPtr> &nest) {
   return count;
 }
 
+// Where every lane of a reduction reads one value, such as a matmul row's left
+// operand, the loop vectorizer of GCC 13 and 14 at -O2 cannot vectorize the
+// lanes together and may vectorize each lane's sum alone instead, shuffling and
+// spilling, up to 8 times slower (#108). Their basic-block vectorizer keeps a
+// vector accumulator per four lanes, as GCC 15's loop vectorizer does. Lanes
+// that share no value, as in a split sum, do as well or better with the loop
+// vectorizer.
+static bool lanes_share_a_load(const Linearizer &lin, const StageDescriptor &stage) {
+  struct Loop {
+    const IOp *loop;
+    int updates = 0;
+    std::map<std::pair<const IOp *, const IOp *>, int> loads;
+  };
+  std::vector<Loop> open;
+  for (size_t pos = stage.instruction_begin; pos < stage.instruction_end; pos++) {
+    const IOp &u = *lin.iops[pos];
+    auto in = [&](const std::vector<IOpPtr> &nest) {
+      return std::any_of(nest.begin(), nest.end(), [&](const IOpPtr &l) { return l.get() == &u; });
+    };
+    if (u.op == Op::LOOP && !in(stage.loops) && !in(stage.tail)) {
+      open.push_back({&u});
+    } else if (open.empty()) {
+      continue;
+    } else if (u.op == Op::WRITE_ACC) {
+      open.back().updates++;
+    } else if (u.op == Op::LOAD) {
+      open.back().loads[{u.src[0].get(), u.src[1].get()}]++;
+    } else if (u.op == Op::ENDLOOP && u.src[0].get() == open.back().loop) {
+      const Loop &loop = open.back();
+      auto read_by_every_update = [&](const auto &load) { return load.second == loop.updates; };
+      if (loop.updates > 1 && std::any_of(loop.loads.begin(), loop.loads.end(), read_by_every_update))
+        return true;
+      open.pop_back();
+    }
+  }
+  return false;
+}
+
 static double stage_work(const Linearizer &lin, const StageDescriptor &stage) {
   double work = 0, iterations = 0;
   std::vector<double> trips{1};
@@ -242,6 +281,10 @@ void CodegenC::emit_stage(const Linearizer &lin, const KernelInfo &info,
       std::any_of(lin.iops.begin() + static_cast<std::ptrdiff_t>(spec.instruction_begin),
                   lin.iops.begin() + static_cast<std::ptrdiff_t>(spec.instruction_end),
                   [](const IOpPtr &u) { return u->op == Op::POW; });
+  if (lanes_share_a_load(lin, spec))
+    out << "#if defined(__GNUC__) && !defined(__clang__) && __GNUC__ < 15\n"
+           "__attribute__((optimize(\"no-tree-loop-vectorize\")))\n"
+           "#endif\n";
   out << "void " << name << "(";
   for (size_t b : buffers)
     out << c_pointer_type(info.storage[b]) << (calls_pow ? "" : "restrict ") << param_name(info, b)

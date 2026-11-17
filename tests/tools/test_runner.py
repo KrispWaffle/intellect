@@ -451,6 +451,14 @@ class GroupCompilation(unittest.TestCase):
                 (workdir / ("b" + ext)).write_text(declares.replace("a(", "b("))
                 self.assertIn("tanhf", runner.combined_source(["a" + ext, "b" + ext], workdir))
 
+    def test_directive_and_attribute_lines_call_nothing(self):
+        guarded = ('#if defined(__GNUC__) && !defined(__clang__) && __GNUC__ < 15\n'
+                   '__attribute__((optimize("no-tree-loop-vectorize")))\n#endif\n')
+        self.assertEqual(runner.undeclared_calls(
+            "k.c", guarded + "void k(float *o) {\n  o[0] = 1.0f;\n}\n"), set())
+        self.assertEqual(runner.undeclared_calls(
+            "k.c", guarded + "void k(float *o) {\n  o[0] = tanhf(o[0]);\n}\n"), {"tanhf"})
+
     def test_kernel_that_is_not_utf8_fails_as_a_report_row(self):
         (self.scratch / "kernel.c").write_bytes(b"void k(void) {}\n\xff\n")
         report = runner.Report()
