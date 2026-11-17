@@ -637,6 +637,78 @@ static GeneratedKernel two_stages(std::string source) {
   return kernel;
 }
 
+static TensorList half_and_center(const TensorList &in) {
+  TensorPtr y = in.at(0);
+  for (int step = 0; step < 3; ++step) y = y * tensor(0.5f) + mean(y, {0}, true) - mean(y, {1}, true);
+  return {y};
+}
+
+static void program_cache(const std::filesystem::path &root) {
+  namespace fs = std::filesystem;
+  using cuda_detail::test::DriverCall;
+  const auto directory = root / "program-cubin";
+  fs::remove_all(directory);
+  CompileOptions options{Device::nerve()};
+  options.nerve.context = shared_context();
+  options.nerve.compile_cache_directory = directory;
+  cuda_detail::test::ScopedDriverProbe probe;
+  auto compiles = [&] { return probe.counters().calls[static_cast<size_t>(DriverCall::Compile)]; };
+  auto train = [&] {
+    auto w = tensor({3}, {1, 2, 3});
+    nn::Adam adam({w}, 0.1f);
+    auto step = nn::compile_resident(adam, sum(w * w), options);
+    return step();
+  };
+  const float first = train();
+  const auto compiled = compiles();
+  check(compiled > 1, "the first resident compile runs NVRTC once per stage");
+  check(std::bit_cast<std::uint32_t>(train()) == std::bit_cast<std::uint32_t>(first), "the cached program trains the same");
+  check(compiles() == compiled, "a second compile_resident of the same program makes no NVRTC call");
+  auto x = tensor({16, 16}, std::vector<float>(256, 1.5f));
+  auto run = [&] { return flat(jit(half_and_center, FunctionOptions(options))({x})[0]); };
+  const auto once = run();
+  const auto after_function = compiles();
+  check(after_function > compiled, "the first jit() of a new function runs NVRTC");
+  equal_bits(run(), once, "a function compiled from the cache");
+  check(compiles() == after_function, "a second jit() of the same function makes no NVRTC call");
+  fs::remove_all(directory);
+
+  for (Device elsewhere : {Device::cpu(), Device::cuda()}) {
+    FunctionOptions foreign{elsewhere};
+    foreign.compile.nerve.compile_cache_directory = directory;
+    rejects<std::invalid_argument>([&] { jit(half_and_center, foreign); }, "a Nerve cache directory with another device");
+  }
+}
+
+static void program_fault() {
+  const std::vector<int> shape = {64, 64};
+  auto traced = jit(half_and_center, Device::cuda());
+  traced.compile({shape});
+  auto plan = *FunctionAccess::plan(traced, {shape});
+  check(plan.stages.size() == 6, "the program has six stages: " + std::to_string(plan.stages.size()));
+  auto &faulty = plan.stages[4].kernel;
+  const std::string entry = faulty.launches.front().entry_name;
+  const size_t body = faulty.source.find('{', faulty.source.find("void " + entry + "("));
+  check(body != std::string::npos, "stage 4's entry point is in its source");
+  faulty.source.insert(body + 1, "\n  if (threadIdx.x == 0 && blockIdx.x == 0) *(volatile float *)0x7f0000000000ull = 0.0f;\n");
+  CompileOptions options{Device::nerve()};
+  options.nerve.context = NerveContext::create();
+  program_detail::ProgramExecutor program(plan, options);
+  std::vector<program_detail::ProgramUpload> inputs;
+  const std::vector<float> ones(64 * 64, 1.0f);
+  for (program_detail::ValueId id = 0; id < plan.values.size(); ++id)
+    if (plan.values[id].input) inputs.push_back({id, ones});
+  program.upload_inputs(inputs);
+  const std::string error = rejects_exactly<std::runtime_error>([&] { program.run(); }, "a program whose fifth stage faults", "nerve: ");
+  std::cout << "nerve fault in a program: " << error << '\n';
+  check(error.find("stage " + entry + " faulted writing 0x7f0000000000") != std::string::npos,
+        "the error names the program's stage that faulted: " + error);
+  for (size_t other = 0; other < plan.stages.size(); ++other)
+    if (other != 4)
+      check(error.find(plan.stages[other].kernel.launches.front().entry_name) == std::string::npos,
+            "the error names no other stage: " + error);
+}
+
 static void fault() {
   const GeneratedKernel writes_late = two_stages(R"(extern "C" __global__ void kernel_stage_0(const float *in, float *mid, float *out) {
   mid[0] = in[0];
@@ -716,6 +788,7 @@ int main(int argc, char **argv) {
   try {
     kernel_api();
     compile_cache(work);
+    program_cache(work);
     transfers();
     input_updates();
     resident();
@@ -730,6 +803,7 @@ int main(int argc, char **argv) {
     search_and_training();
     beside_cuda();
     fault();
+    program_fault();
     std::cout << "nerve hardware tests passed: " << checks << " checks on " << available.reason << '\n';
     return 0;
   } catch (const std::exception &e) {

@@ -143,9 +143,9 @@ adapter, `webgpu.pages` skips without Chromium, and
 `-DINTELLECT_REQUIRE_WEBGPU_TESTS=ON` makes them fail instead. `nerve.hardware`
 skips where [Nerve does not run](nerve.md#requirements), and
 `-DINTELLECT_REQUIRE_NERVE_TESTS=ON` makes it fail instead; the same holds for
-`nn.resident_training.nerve`. It ends by running a
-kernel that writes to an unmapped address, which leaves one `Xid 31` line in
-the kernel log per run. Verbose output
+`nn.resident_training.nerve`. It ends with kernels that read and write
+unmapped addresses and a program whose fifth stage does, which leave `Xid 31`
+lines in the kernel log on every run. Verbose output
 (`ctest --preset debug -V`) shows skip reasons.
 
 The PyTorch checks need a minimum torch version and exit 77 with a message on

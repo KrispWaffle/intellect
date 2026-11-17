@@ -25,6 +25,7 @@ struct ProgramExecutor::Impl {
   std::shared_ptr<Device> device;
   std::vector<NerveKernel> stages;
   std::vector<size_t> chain;
+  std::vector<std::string> chain_stages;
   std::vector<Memory> slots;
   std::array<std::vector<size_t>, 2> mapping;
   std::vector<size_t> bytes;
@@ -97,14 +98,20 @@ ProgramExecutor::ProgramExecutor(program_detail::ProgramPlan program, NerveOptio
   p.device = ProgramAccess::state(context);
   p.stages.reserve(plan.stages.size());
   for (const auto &stage : plan.stages) {
-    p.stages.push_back(NerveKernel::compile(stage.kernel, NerveOptions{options.device, context}));
+    p.stages.push_back(NerveKernel::compile(stage.kernel, NerveOptions{options.device, context, options.compile_cache_directory}));
     if (ProgramAccess::has_launches(p.stages.back())) p.chain.push_back(p.stages.size() - 1);
   }
   p.what = "running a program of " + std::to_string(plan.stages.size()) + " stages";
 
   std::lock_guard lock(p.device->mutex);
   p.device->throw_if_poisoned();
-  for (size_t i = 1; i < p.chain.size(); ++i) ProgramAccess::chain(p.stages[p.chain[i - 1]], p.stages[p.chain[i]]);
+  for (size_t i = 0; i < p.chain.size(); ++i) {
+    NerveKernel &kernel = p.stages[p.chain[i]];
+    ProgramAccess::link(kernel, static_cast<std::uint32_t>(p.chain_stages.size()),
+                        i + 1 < p.chain.size() ? &p.stages[p.chain[i + 1]] : nullptr);
+    const auto &names = ProgramAccess::stages(kernel);
+    p.chain_stages.insert(p.chain_stages.end(), names.begin(), names.end());
+  }
   p.slots.reserve(storage.slot_bytes.size());
   for (size_t bytes : storage.slot_bytes) p.slots.push_back(bytes ? p.device->allocate(bytes) : Memory{});
 }
@@ -201,7 +208,7 @@ void ProgramExecutor::run() {
         p.invalidate_caches |= ProgramAccess::rewrite(p.stages[i], b.argument_index,
                                           p.slots[p.slot(stage.binding_values[b.argument_index])].address);
   }
-  if (!p.chain.empty()) ProgramAccess::run(p.stages[p.chain.front()], p.invalidate_caches, p.what);
+  if (!p.chain.empty()) ProgramAccess::run(p.stages[p.chain.front()], p.invalidate_caches, p.what, p.chain_stages);
   p.invalidate_caches = false;
   p.ready = std::move(ready);
   p.committable = true;

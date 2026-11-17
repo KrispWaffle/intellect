@@ -170,8 +170,11 @@ int main() {
 - A call uploads its inputs through the copy engine, and a captured tensor only
   when its `version` moved since its last upload. It downloads the outputs
   the same way, so a call is one compute submission plus its transfers.
-- A GPU error names the program, not the stage that failed.
+- A GPU error names the stage that faulted, counted across the whole program,
+  and the address and access, as [for a kernel](#errors).
 - `cuda_timings()` and `cuda_graphs()` throw on Nerve, as they do on the CPU.
+- `nerve.compile_cache_directory` reaches every stage, so a second compile of
+  the same program in any process makes no NVRTC call.
 
 ## Cache compiled code
 

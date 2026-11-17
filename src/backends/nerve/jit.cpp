@@ -496,24 +496,29 @@ namespace nerve_detail {
 std::shared_ptr<Device> ProgramAccess::state(const NerveContext &context) { return context.checked(); }
 bool ProgramAccess::has_launches(const NerveKernel &kernel) { return !kernel.impl->launches.empty(); }
 
-void ProgramAccess::chain(NerveKernel &from, const NerveKernel &to) {
-  NerveKernel::Impl &f = *from.impl;
-  const NerveKernel::Impl &t = *to.impl;
-  const qmd::Format &format = *f.state->generation->descriptor;
-  std::uint8_t *last = f.control.host + f.blocks_at + (f.launches.size() - 1) * f.stride;
+const std::vector<std::string> &ProgramAccess::stages(const NerveKernel &kernel) { return kernel.impl->stages; }
+
+void ProgramAccess::link(NerveKernel &kernel, std::uint32_t offset, const NerveKernel *next) {
+  NerveKernel::Impl &k = *kernel.impl;
+  const qmd::Format &format = *k.state->generation->descriptor;
+  const size_t count = next ? k.launches.size() : k.launches.size() - 1;
   std::vector<std::uint32_t> q(format.words);
-  std::memcpy(q.data(), last, q.size() * 4);
-  set(q.data(), format.release0_enable, 0);
-  start_next(q.data(), format, t.control.address + t.blocks_at);
-  std::memcpy(last, q.data(), q.size() * 4);
+  for (size_t i = 0; i < count; ++i) {
+    std::uint8_t *descriptor = k.control.host + k.blocks_at + i * k.stride;
+    std::memcpy(q.data(), descriptor, q.size() * 4);
+    if (i + 1 == k.launches.size()) start_next(q.data(), format, next->impl->control.address + next->impl->blocks_at);
+    write_when_finished(q.data(), format, k.state->finished_stages_signal(), static_cast<std::uint32_t>(offset + i + 1));
+    std::memcpy(descriptor, q.data(), q.size() * 4);
+  }
 }
 
 bool ProgramAccess::rewrite(NerveKernel &kernel, size_t argument, std::uint64_t address) {
   return kernel.impl->rewrite(argument, address);
 }
 
-void ProgramAccess::run(const NerveKernel &first, bool invalidate, const std::string &what) {
-  first.impl->start(invalidate, what, first.impl->stages);
+void ProgramAccess::run(const NerveKernel &first, bool invalidate, const std::string &what,
+                        std::span<const std::string> stages) {
+  first.impl->start(invalidate, what, stages);
 }
 }
 #else

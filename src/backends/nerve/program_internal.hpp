@@ -4,15 +4,19 @@
 #include "backends/nerve/jit.hpp"
 #include <cstdint>
 #include <memory>
+#include <span>
 #include <string>
+#include <vector>
 
 namespace nerve_detail {
 struct ProgramAccess {
   static std::shared_ptr<Device> state(const NerveContext &);
   static bool has_launches(const NerveKernel &);
-  static void chain(NerveKernel &from, const NerveKernel &to);
+  static const std::vector<std::string> &stages(const NerveKernel &);
+  static void link(NerveKernel &, std::uint32_t offset, const NerveKernel *next);
   static bool rewrite(NerveKernel &, size_t argument, std::uint64_t address);
-  static void run(const NerveKernel &first, bool invalidate, const std::string &what);
+  static void run(const NerveKernel &first, bool invalidate, const std::string &what,
+                  std::span<const std::string> stages);
 };
 }
 

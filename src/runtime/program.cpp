@@ -228,6 +228,8 @@ GenerateOptions generate_options(const CompileOptions &options) {
         native.compile_cache_directory != defaults.compile_cache_directory)
       reject("native options require the CPU device");
   }
+  if (device.kind() != Device::Kind::Nerve && !options.nerve.compile_cache_directory.empty())
+    reject("options.nerve.compile_cache_directory requires a Nerve device");
   if (options.nerve.context && (device.kind() != Device::Kind::Nerve ||
                                 options.nerve.context->device() != device.ordinal()))
     reject("Nerve context belongs to another device");
@@ -283,7 +285,8 @@ ProgramExecutor::ProgramExecutor(ProgramPlan plan, const CompileOptions &options
     impl->lane = "Nerve device " + std::to_string(device.ordinal());
     viz::Span span("compile", impl->viz_id, impl->lane);
     impl->nerve = std::make_unique<nerve_detail::ProgramExecutor>(
-        impl->plan, NerveOptions{device.ordinal(), options.nerve.context}, std::move(swaps));
+        impl->plan, NerveOptions{device.ordinal(), options.nerve.context, options.nerve.compile_cache_directory},
+        std::move(swaps));
   } else {
     CudaJitOptions cuda;
     cuda.device = options.device.value_or(Device::cpu()).ordinal();
