@@ -182,7 +182,10 @@ flowchart LR
   its constant buffer, which holds the driver's parameters (block and grid
   sizes, where shared and stack memory are) and then the buffer pointers the
   stage takes as arguments. Each descriptor names the next as its dependent,
-  so finishing one stage starts the following one without the host.
+  so finishing one stage starts the following one without the host. Each
+  descriptor but the last also writes the number of stages finished to a word
+  in host memory, which names the stage that was running if the GPU reports
+  an error.
 - **Submission.** The host puts one entry in the channel's ring, advances the
   put index, reads it back and writes the doorbell. These are memory accesses,
   with no system call. The read returns once the GPU has taken the writes
@@ -218,11 +221,16 @@ scratch buffers.
 |---|---|
 | Validation, before submission | Throws `std::invalid_argument`. Buffers are unchanged. |
 | NVRTC rejects the source, or the device code needs something the backend does not load | Throws `std::runtime_error`. The context stays usable. |
-| The GPU reports an error while a kernel runs, such as a write to an unmapped address | Throws `std::runtime_error` naming the kernel and the error code. The context is unusable from then on and says so; other contexts and other processes are unaffected. |
+| The GPU reports an error while a kernel runs, such as a write to an unmapped address | Throws `std::runtime_error` naming the kernel, the stage and the error code and, when the GPU reports an access to an unmapped address, the address and whether it was read or written. The context is unusable from then on and says so; other contexts and other processes are unaffected. |
+
+For example: `nerve: the GPU reported error 31 while running fault: a kernel
+read or wrote an address nothing is mapped at; stage kernel_stage_1 faulted
+writing 0x7f0000000000; the context is now unusable`.
 
 The kernel module resets the faulting channel and logs the same code as an
 `Xid` in the kernel log. The error reaches the waiting host within tens of
-milliseconds.
+milliseconds. The address comes from a debugger object each context attaches
+to its compute engine.
 
 ## Limits
 
@@ -248,8 +256,10 @@ structure layouts, command numbers, bit fields and the two launch descriptor
 formats, transcribed from NVIDIA's MIT-licensed
 [open-gpu-kernel-modules](https://github.com/NVIDIA/open-gpu-kernel-modules)
 headers, with a `static_assert` on every structure's size. They were checked
-at 595.99.02 and at 575.57.08. Two structures the backend uses changed between
-those branches: the name query (`NV2080_CTRL_GPU_GET_NAME_STRING_PARAMS`) and
+at 595.99.02 and at 575.57.08, including the debugger's allocation and fault
+list (`NV83DE_*`) and the fault access types in `dev_fault.h`, which are the
+same at both. Two structures the backend uses changed between those branches:
+the name query (`NV2080_CTRL_GPU_GET_NAME_STRING_PARAMS`) and
 `UVM_FREE_PARAMS`. `abi.hpp` has both layouts of each, and `device.cpp` picks
 one by branch.
 

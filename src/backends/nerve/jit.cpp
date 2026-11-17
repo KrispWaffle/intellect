@@ -86,14 +86,18 @@ void start_next(std::uint32_t *descriptor, const qmd::Format &format, std::uint6
   set(descriptor, format.dependent_qmd0_enable, 1);
 }
 
+void write_when_finished(std::uint32_t *descriptor, const qmd::Format &format, std::uint64_t address, std::uint32_t value) {
+  set(descriptor, format.release0_address, address);
+  set(descriptor, format.release0_payload_lower, value);
+  set(descriptor, format.release0_structure_size, qmd::RELEASE_STRUCTURE_SIZE_SEMAPHORE_ONE_WORD);
+  set(descriptor, format.release0_enable, 1);
+}
+
 // Finishing `descriptor`'s launch writes 1 to the word at `signal`.
 void signal_host(std::uint32_t *descriptor, const qmd::Format &format, std::uint64_t signal) {
   const std::uint32_t once_the_host_sees_its_writes = qmd::CWD_MEMBAR_TYPE_L1_SYSMEMBAR;
   set(descriptor, format.cwd_membar_type, once_the_host_sees_its_writes);
-  set(descriptor, format.release0_address, signal);
-  set(descriptor, format.release0_payload_lower, 1);
-  set(descriptor, format.release0_structure_size, qmd::RELEASE_STRUCTURE_SIZE_SEMAPHORE_ONE_WORD);
-  set(descriptor, format.release0_enable, 1);
+  write_when_finished(descriptor, format, signal, 1);
 }
 
 void rtc(nvrtcResult result, const char *call) {
@@ -152,6 +156,7 @@ struct NerveKernel::Impl {
   GeneratedKernel kernel;
   std::shared_ptr<Device> state;
   std::string what;
+  std::vector<std::string> stages;
   std::vector<Memory> owned;
   std::vector<std::uint64_t> own;
   bool own_inputs_and_output = false;
@@ -247,6 +252,7 @@ struct NerveKernel::Impl {
                ", block " + std::to_string(launch.block_x));
       stack = std::max(stack, k.stack_bytes);
       active.push_back(&launch);
+      stages.push_back(launch.entry_name);
     }
     state->need_stack(stack + stack_reserved_bytes);
     allocate_scratch();
@@ -307,8 +313,12 @@ struct NerveKernel::Impl {
       constant_buffer(0, constants_address, k.constant0.size());
       for (const auto *list : {&cubin.constants, &k.constants})
         for (const CubinConstants &c : *list) constant_buffer(c.index, control.address + c.offset, c.bytes);
-      if (i + 1 < active.size()) start_next(q.data(), format, descriptor_address + stride);
-      else signal_host(q.data(), format, state->compute_signal());
+      if (i + 1 < active.size()) {
+        start_next(q.data(), format, descriptor_address + stride);
+        write_when_finished(q.data(), format, state->finished_stages_signal(), static_cast<std::uint32_t>(i + 1));
+      } else {
+        signal_host(q.data(), format, state->compute_signal());
+      }
       std::memcpy(blocks.data() + i * stride, q.data(), qmd_bytes);
     }
     if (!blocks.empty()) std::memcpy(control.host + blocks_at, blocks.data(), blocks.size());
@@ -335,7 +345,7 @@ struct NerveKernel::Impl {
     }
     if (launches.empty()) return;
     const std::uint32_t skipped = stale ? 0 : invalidate_words;
-    state->run_until_signaled(control.address + commands_at + skipped * 4, invalidate_words + start_words - skipped, what);
+    state->run_until_signaled(control.address + commands_at + skipped * 4, invalidate_words + start_words - skipped, what, stages);
     stale = false;
   }
 };
