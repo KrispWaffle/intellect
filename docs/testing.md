@@ -26,7 +26,7 @@ ctest --preset debug -R '^deep\.'            # by name
 | `tests/schedule/` | Kernel plans, loop transformations, prologue fusion, numeric cases under the default schedule, schedule moves and search | `schedule.*` |
 | `tests/execution/` | The device-first `Kernel` API, the function JIT, programs and their plans and storage, and the CLI on top of them | `execution`, `execution.*` |
 | `tests/cuda/` | CUDA source, metadata and tuning keys; NVRTC; GPU hardware | `cuda.*` |
-| `tests/nerve/` | Nerve: the device-code reader, generation selection and address ranges without a GPU; kernels, transfers, device buffers, runs beside a CUDA context and a GPU fault on one | `nerve.unit`, `nerve.hardware` |
+| `tests/nerve/` | Nerve: the device-code reader, generation selection and address ranges without a GPU; kernels, transfers, device buffers, runs beside a CUDA context and a GPU fault on one; f16 and bf16 inputs | `nerve.unit`, `nerve.hardware`, `nerve.storage` |
 | `tests/webgpu/` | WGSL source, browser export and `intellect export`; Dawn and headless Chromium runs on the GPU | `webgpu.*` |
 | `tests/tools/` | `tools/` scripts, and the policy check of the suite itself | `tools.*` |
 | `tests/examples/` | The programs in `examples/`, run through the CLI, the benchmark workers, and the benchmark artifact validator | `example.*` |
@@ -141,10 +141,10 @@ but `nn.pytorch_optimizers.cuda`, which runs in the same interpreter as
 `webgpu.browser` skips without Chromium or when Chromium finds only a software
 adapter, `webgpu.pages` skips without Chromium, and
 `-DINTELLECT_REQUIRE_WEBGPU_TESTS=ON` makes them fail instead. `nerve.hardware`
-skips where [Nerve does not run](nerve.md#requirements), and
-`-DINTELLECT_REQUIRE_NERVE_TESTS=ON` makes it fail instead. It ends by running a
-kernel that writes to an unmapped address, which leaves one `Xid 31` line in
-the kernel log per run. Verbose output
+and `nerve.storage` skip where [Nerve does not run](nerve.md#requirements), and
+`-DINTELLECT_REQUIRE_NERVE_TESTS=ON` makes them fail instead. `nerve.hardware`
+ends by running a kernel that writes to an unmapped address, which leaves one
+`Xid 31` line in the kernel log per run. Verbose output
 (`ctest --preset debug -V`) shows skip reasons.
 
 The PyTorch checks need a minimum torch version and exit 77 with a message on
@@ -520,7 +520,9 @@ that the helpers reject bad registrations and set the documented properties.
   differs only in its last element; the refusal of float spans and device
   buffers; tuning of a bf16 matmul, which must measure both candidates and
   keep the bits; and a schedule search of a bf16 mat-vec, whose `Baseline`
-  result keeps the bits.
+  result keeps the bits. `nerve.storage` runs it on Nerve, without the
+  tuning, search and resident functions Nerve does not run, and requires each
+  kernel to give the CUDA run's bits.
 - `execution.program_forest`: optimizing a forest of roots, with shared and
   duplicate roots, deep chains without recursion, and the caller's graph left
   unchanged. `execution.program_plan`: program plans from a forest, their

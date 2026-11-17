@@ -83,6 +83,13 @@ The source is the CUDA backend's, compiled with the same NVRTC options, so Nerve
 and CUDA run the same arithmetic. `nerve.hardware` checks that they return the
 same bits on its large graphs.
 
+An [f16 or bf16 input](operations.md#f16-and-bf16-inputs) runs as on
+[CUDA](cuda.md#f16-and-bf16-inputs): the run uploads its 2-byte elements and
+every load widens them. Such a tensor is immutable and its `version` stays 0,
+so it uploads once per binding. `bind_input` takes a Tensor of its storage
+type, not a float span, and `run_device` refuses the kernel, because device
+buffers hold float32.
+
 ## Keep buffers on the device
 
 An `NerveContext` is one client of the kernel module: a GPU address space, two

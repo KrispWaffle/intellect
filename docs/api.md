@@ -288,9 +288,9 @@ The function sees placeholder inputs while it is traced:
   and a kernel from `kernels()` runs only with its inputs bound.
 - ARRAY tensors the function closes over, such as parameters, stay live. Every
   call reads their current values, so updating `w->values()` changes the next
-  result without recompiling. A captured tensor may hold f16 or bf16 on C and
-  CUDA: the program's loads widen it, and an output that is such a tensor gets a
-  copy stage that widens it. Inputs, outputs and `write_back` tensors must
+  result without recompiling. A captured tensor may hold f16 or bf16 on C,
+  CUDA and Nerve: the kernels' loads widen it, and an output that is such a
+  tensor gets a copy stage that widens it. Inputs, outputs and `write_back` tensors must
   hold float32, and an f16 or bf16 one throws `std::invalid_argument` naming
   its storage.
 - Tensors the function creates, and host values such as `tensor(scale)`, become

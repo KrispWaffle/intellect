@@ -26,9 +26,7 @@
 namespace fs = std::filesystem;
 
 namespace {
-// Native runs the whole suite on C and LLVM; Cuda runs the kernels, read
-// paths and functions on a GPU.
-enum class Target { Native, Cuda };
+enum class Target { Native, Cuda, Nerve };
 
 struct Config {
   fs::path root;
@@ -182,7 +180,10 @@ std::vector<Backend> readers() {
 }
 
 std::string name(Backend backend) {
-  return backend == Backend::C ? "C" : backend == Backend::LLVM ? "LLVM" : "CUDA";
+  return backend == Backend::C      ? "C"
+         : backend == Backend::LLVM ? "LLVM"
+         : config.target == Target::Nerve ? "Nerve"
+                                          : "CUDA";
 }
 
 JitOptions native(Backend backend) {
@@ -202,8 +203,11 @@ void same_bits(const std::vector<float> &got, const std::vector<float> &want, co
 
 CudaContext cuda_context() { return poison_allocations_and_share_context(); }
 
-// The device output is filled with this before every run, so it comes back
-// in place of an element no launch wrote.
+NerveContext nerve_context() {
+  static const NerveContext context = NerveContext::create();
+  return context;
+}
+
 constexpr std::uint32_t cuda_poison = 0xdedededeu;
 
 std::vector<float> run_cuda(const GeneratedKernel &k, const std::string &what) {
@@ -215,13 +219,19 @@ std::vector<float> run_cuda(const GeneratedKernel &k, const std::string &what) {
   return got;
 }
 
-std::vector<float> run(const GeneratedKernel &k, const std::string &what) {
-  if (k.backend != Backend::CUDA) return run_poisoned(JitKernel::compile(k, native(k.backend)), what);
-  return run_cuda(k, what);
+std::vector<float> run_nerve(const GeneratedKernel &k, const std::string &what) {
+  NerveOptions options;
+  options.context = nerve_context();
+  const auto got = run_poisoned(NerveKernel::compile(k, options), what);
+  same_bits(got, run_cuda(k, what + " on CUDA"), what + " on Nerve and CUDA");
+  return got;
 }
 
-// The narrow input of each read path: finite patterns of a moderate range,
-// with zeros and subnormals of both signs.
+std::vector<float> run(const GeneratedKernel &k, const std::string &what) {
+  if (k.backend != Backend::CUDA) return run_poisoned(JitKernel::compile(k, native(k.backend)), what);
+  return config.target == Target::Nerve ? run_nerve(k, what) : run_cuda(k, what);
+}
+
 std::shared_ptr<Tensor> random_narrow(std::vector<int> shape, StorageType type, std::uint32_t seed) {
   std::mt19937 random(seed);
   const int mantissa_bits = type == StorageType::F16 ? 10 : 7, bias = type == StorageType::F16 ? 15 : 127;
@@ -433,6 +443,12 @@ void device_bindings(Kernel kernel, const Context &context, const std::string &p
 void device_bindings() {
   const auto w = tensor({3}, StorageType::BF16, {0x3F80, 0x4000, 0xC040});
   const auto generated = generate(w * tensor({3}, {1, 2, 3}), {Backend::CUDA});
+  if (config.target == Target::Nerve) {
+    NerveOptions options;
+    options.context = nerve_context();
+    device_bindings<NerveDeviceInput>(NerveKernel::compile(generated, options), nerve_context(), "nerve: ");
+    return;
+  }
   CudaJitOptions options;
   options.context = cuda_context();
   device_bindings<CudaDeviceInput>(CudaJitKernel::compile(generated, options), cuda_context(), "cuda jit: ");
@@ -475,6 +491,9 @@ FunctionOptions function_options(bool resident, std::shared_ptr<Tensor> state) {
   if (config.target == Target::Cuda) {
     o.compile = Device::cuda();
     o.compile.cuda.context = cuda_context();
+  } else if (config.target == Target::Nerve) {
+    o.compile = Device::nerve();
+    o.compile.nerve.context = nerve_context();
   } else {
     o.compile = Device::cpu();
     o.compile.native.compiler = config.cc;
@@ -485,17 +504,27 @@ FunctionOptions function_options(bool resident, std::shared_ptr<Tensor> state) {
   return o;
 }
 
+std::vector<const GeneratedKernel *> compiled_kernels(const CompiledFunction &f,
+                                                      const std::vector<std::vector<int>> &shapes) {
+  std::vector<const GeneratedKernel *> kernels;
+  if (const auto *plan = FunctionAccess::plan(f, shapes))
+    for (const auto &stage : plan->stages) kernels.push_back(&stage.kernel);
+  else if (const auto *compiled = f.kernels(shapes))
+    for (const auto &kernel : *compiled) kernels.push_back(&kernel.generated());
+  return kernels;
+}
 
 std::vector<float> floats(const std::shared_ptr<Tensor> &t) { return {t->values().begin(), t->values().end()}; }
 
 void functions() {
   for (const StorageType type : narrow_types)
     for (const bool resident : {false, true}) {
+      if (resident && config.target == Target::Nerve) continue;
       const std::string what = std::string(resident ? "resident" : "borrowed") + " jit() of " + name(type);
       const auto w = random_narrow({63, 129}, type, 21), x = random_floats({129}, 22);
       std::vector<std::vector<float>> results[2];
       std::vector<float> states[2];
-      const program_detail::ProgramPlan *plans[2];
+      std::vector<const GeneratedKernel *> kernels[2];
       std::optional<CompiledFunction> compiled[2];
       for (int wide = 0; wide < 2; ++wide) {
         const auto weights = wide ? widen(w) : w;
@@ -511,17 +540,16 @@ void functions() {
         for (const auto &out : f({x})) results[wide].push_back(floats(out));
         if (resident) f.download_state();
         states[wide] = floats(state);
-        plans[wide] = FunctionAccess::plan(f, {{129}});
-        check(plans[wide] != nullptr, what + " runs as a program");
+        kernels[wide] = compiled_kernels(f, {{129}});
+        check(!kernels[wide].empty(), what + " compiled its plan");
       }
-      check(plans[0]->stages.size() == plans[1]->stages.size(), what + ": both programs have the same stages");
+      check(kernels[0].size() == kernels[1].size(), what + ": both plans run the same kernels");
       size_t reading = 0;
-      for (size_t i = 0; i < plans[0]->stages.size(); ++i) {
-        const auto &stage = plans[0]->stages[i].kernel;
-        check(same_plan(stage.plan, plans[1]->stages[i].kernel.plan), what + ": stage " + std::to_string(i) + " plan");
-        for (const auto &b : stage.bindings) reading += b.input == w && b.storage == type;
+      for (size_t i = 0; i < kernels[0].size(); ++i) {
+        check(same_plan(kernels[0][i]->plan, kernels[1][i]->plan), what + ": kernel " + std::to_string(i) + " plan");
+        for (const auto &b : kernels[0][i]->bindings) reading += b.input == w && b.storage == type;
       }
-      check(reading >= 2, what + ": two stages read the " + name(type) + " weights in one module");
+      check(reading >= 2, what + ": two stages read the " + name(type) + " weights");
       for (size_t i = 0; i < results[0].size(); ++i)
         same_bits(results[0][i], results[1][i], what + " output " + std::to_string(i));
       same_bits(states[0], states[1], what + " state");
@@ -594,6 +622,7 @@ int main(int argc, char **argv) {
       const std::string a = argv[i];
       if (a == "--require-llvm") config.required_llvm = true;
       else if (a == "--cuda") config.target = Target::Cuda;
+      else if (a == "--nerve") config.target = Target::Nerve;
       else if (a == "--require") config.required = true;
       else if (i + 1 < argc && a == "--work-root") config.root = argv[++i];
       else if (i + 1 < argc && a == "--cc") config.cc = argv[++i];
@@ -601,7 +630,11 @@ int main(int argc, char **argv) {
       else throw std::runtime_error("unknown/incomplete argument: " + a);
     }
     if (config.target != Target::Native) {
-      const auto available = CudaJitKernel::availability();
+      auto available = CudaJitKernel::availability();
+      if (available.available && config.target == Target::Nerve) {
+        const auto nerve = nerve_availability();
+        available = {nerve.available, nerve.reason};
+      }
       if (!available.available) {
         std::cout << available.reason << '\n';
         return config.required ? 1 : 77;
