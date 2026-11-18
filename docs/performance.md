@@ -1677,10 +1677,11 @@ neighboring threads touch neighboring addresses.
 **Each thread:**
 1. Copies its elements from the table.
 2. Visits the id positions in ascending order. Each position finds the row its
-   id names as `gather` does, then the thread's row k: that row when the id
-   names one of the thread's rows, else the thread's first row. It rewrites
-   element k with `element + value` (or `value` for `scatter`) when the id
-   names row k, and writes its own bits back otherwise.
+   id names as `gather` does, then one of the thread's rows, k: that row when
+   the id names one of the thread's rows, else one the id does not name, the
+   thread's first row or, for an id between two of its rows, the lower one.
+   It rewrites element k with `element + value` (or `value` for `scatter`)
+   when the id names row k, and writes its own bits back otherwise.
 
 Each element therefore gets the scalar form's updates in its order, and the
 results match it, the ballot kernel and the CPU scatters bit for bit. A thread

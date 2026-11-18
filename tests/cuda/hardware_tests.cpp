@@ -1655,30 +1655,49 @@ static size_t scatter_oracle(const std::vector<NumericCase> &cases, bool reuse) 
 
 static size_t walk_oracle(const std::vector<NumericCase> &cases, bool reuse) {
   size_t compared = 0;
+  struct Walked {
+    GeneratedKernel walk, scalar;
+    size_t forced = 0;
+  };
   auto walked = [&](const TensorPtr &output, bool optimize) {
     GenerateOptions go{genType::CUDA};
     go.optimize = optimize;
     go.kernel_name = "walk_oracle";
-    auto generated = generate(output, go);
-    size_t forced = 0;
-    for (auto &stage : generated.plan.stages)
+    Walked w{generate(output, go), {}};
+    w.scalar = w.walk;
+    for (size_t i = 0; i < w.walk.plan.stages.size(); ++i) {
+      auto &stage = w.walk.plan.stages[i];
       if (stage.compute && stage.compute == stage.value && checked_numel(stage.value->shape) &&
           (stage.compute->op == Op::SCATTER || stage.compute->op == Op::SCATTER_ADD) &&
           cuda_walk_columns(*stage.compute)) {
         stage.schedule = {ScheduleKind::CudaWalk};
-        ++forced;
+        w.scalar.plan.stages[i].schedule = {};
+        ++w.forced;
       }
-    render_test_plan(generated);
-    return std::make_pair(std::move(generated), forced);
+    }
+    render_test_plan(w.walk);
+    render_test_plan(w.scalar);
+    return w;
   };
+  auto exact = [&](const std::vector<float> &got, const std::vector<float> &scalar,
+                   const std::vector<float> &want, float tolerance, const std::string &name) {
+    check(got.size() == want.size() && got.size() == scalar.size(), name + " size");
+    for (size_t i = 0; i < got.size(); ++i) {
+      check(std::bit_cast<uint32_t>(got[i]) == std::bit_cast<uint32_t>(scalar[i]),
+            name + " scalar bits " + std::to_string(i));
+      check(host_matches(got[i], want[i], tolerance), name + " host element " + std::to_string(i));
+    }
+  };
+  fails_with([&] { exact({0.0f}, {0.0f}, {-0.0f}, 0.0f, "walk check: +0 for -0"); },
+             "walk check: +0 for -0 host element");
+  auto run = [&](GeneratedKernel k) { return CudaJitKernel::compile(std::move(k), shared_options(reuse)).run(); };
   for (const auto &c : cases)
     for (bool optimize : {false, true}) {
       Tensors inputs;
       for (const auto &h : c.inputs) inputs.push_back(std::make_shared<Tensor>(h.shape, h.values));
-      auto [generated, forced] = walked(c.build(inputs), optimize);
-      if (!forced) continue;
-      matches(CudaJitKernel::compile(std::move(generated), shared_options(reuse)).run(),
-              c.ref(c.inputs).values, c.tolerance(), c.name + " CUDA walk");
+      auto w = walked(c.build(inputs), optimize);
+      if (!w.forced) continue;
+      exact(run(w.walk), run(w.scalar), c.ref(c.inputs).values, c.tolerance(), c.name + " CUDA walk");
       ++compared;
     }
   const float nan = std::numeric_limits<float>::quiet_NaN();
@@ -1700,21 +1719,21 @@ static size_t walk_oracle(const std::vector<NumericCase> &cases, bool reuse) {
       if (!values.values.empty()) values.values[3] = nan;
       auto t = [](const HostTensor &h) { return std::make_shared<Tensor>(h.shape, h.values); };
       auto output = accumulate ? scatter_add(t(table), t(ids), t(values), 0) : scatter(t(table), t(ids), t(values), 0);
-      auto [generated, forced] = walked(output, true);
+      auto w = walked(output, true);
       const std::string name = std::string(accumulate ? "scatter_add" : "scatter") + " narrow " +
                                std::to_string(rows) + "x" + std::to_string(n.table[1]);
-      check(forced == 1, name + " runs a CUDA walk");
+      check(w.forced == 1, name + " runs a CUDA walk");
       const auto want = host_scatter(table, ids, values, 0, accumulate).values;
+      const auto scalar = run(w.scalar);
       if (accumulate && host_count(n.ids) == 1000) {
-        auto lost = generated;
+        auto lost = w.walk;
         const auto add = lost.source.find("__fadd_rn(");
         check(add != std::string::npos, name + " walk adds with __fadd_rn");
         lost.source.replace(add, 10, "__fmul_rn(");
-        auto wrong = CudaJitKernel::compile(std::move(lost), shared_options(reuse));
-        fails_with([&] { matches(wrong.run(), want, 0.0f, name + " mutant"); }, name + " mutant element");
+        fails_with([&] { exact(run(std::move(lost)), scalar, want, 0.0f, name + " mutant"); },
+                   name + " mutant scalar bits");
       }
-      matches(CudaJitKernel::compile(std::move(generated), shared_options(reuse)).run(), want, 0.0f,
-              name + " CUDA walk");
+      exact(run(std::move(w.walk)), scalar, want, 0.0f, name + " CUDA walk");
       ++compared;
     }
   return compared;

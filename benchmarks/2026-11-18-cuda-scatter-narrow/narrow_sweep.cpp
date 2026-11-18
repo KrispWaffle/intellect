@@ -3,10 +3,10 @@
 // --none runs no shape. README.md describes the method.
 #include "intellect.hpp"
 #include "backends/cuda/render.hpp"
+#include "backends/cuda/runtime_test.hpp"
 #include <algorithm>
 #include <cstdio>
 #include <cstring>
-#include <limits>
 #include <regex>
 #include <stdexcept>
 #include <string>
@@ -82,6 +82,7 @@ int main(int argc, char **argv) try {
     else if (option == "--none") none = true;
     else throw std::invalid_argument("unknown option " + option);
   }
+  cuda_detail::test::poison_device_memory(true);
   std::printf("rows,width,ids,selected,kernel,ms\n");
   std::vector<Shape> all = walk_range();
   for (const Shape &s : outside_rule()) all.push_back(s);
@@ -124,31 +125,12 @@ int main(int argc, char **argv) try {
     }
 
     std::vector<float> got(reference.size());
-    auto check = [&](Kernel &k) {
-      const CudaContext context = k.kernel.context();
-      std::vector<CudaDeviceBuffer> inputs;
-      inputs.reserve(k.kernel.generated().bindings.size());
-      std::vector<CudaDeviceInput> args;
-      for (const auto &binding : k.kernel.generated().bindings) {
-        if (binding.role != BufferRole::Input) continue;
-        inputs.push_back(context.allocate(binding.shape));
-        inputs.back().upload(binding.input == id_tensor ? ids : values);
-        args.push_back({binding.argument_index, &inputs.back()});
-      }
-      if (inputs.size() != 2) throw std::runtime_error("expected the ids and values as inputs");
-      CudaDeviceBuffer device = context.allocate({s.rows, s.width});
-      std::fill(got.begin(), got.end(), std::numeric_limits<float>::quiet_NaN());
-      device.upload(got);
-      k.kernel.run_device(args, device);
-      device.download(got);
+    auto time = [&](Kernel &k, size_t calls) {
+      k.kernel.run_batched_into(got, calls);
       if (std::memcmp(got.data(), reference.data(), got.size() * sizeof(float)) != 0)
         throw std::runtime_error(k.name + ": output differs from the host loop for " +
                                  std::to_string(s.rows) + "x" + std::to_string(s.width) + " with " +
                                  std::to_string(s.ids) + " ids");
-    };
-    auto time = [&](Kernel &k, size_t calls) {
-      check(k);
-      k.kernel.run_batched_into(got, calls);
       return k.kernel.timings().execution_ms / double(calls);
     };
     std::vector<size_t> calls;
