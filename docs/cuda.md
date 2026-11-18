@@ -163,13 +163,24 @@ Comparing reads the input and its copy, so an unchanged input costs a pass over
 host memory instead of a transfer, and a changed one costs its transfer plus a
 copy. For GPT-2 on an RTX 5070, comparing its 498 MB of weights took 19 ms per
 call where uploading them took 28 ms, so a call went from about 35 ms to 25 ms;
-the first call took about 50 ms longer to make the copies. CUDA `jit()` functions
-follow the same rule. A function with
+the first call took about 50 ms longer to make the copies.
+
+CUDA `jit()` functions, which also run `Optimizer::compile` steps and
+[resident training](resident-training.md), keep no host copy and compare no
+bytes. A call uploads its inputs, and a captured tensor only when its `version`
+moved since its last upload, as Nerve and WebGPU programs do. Its writable
+`values()` moves the version, and so does every other way intellect writes a
+tensor, such as an optimizer's update. Writing through a span that an earlier
+`values()` call returned is not seen: call `values()` again before such a
+write. The byte comparison this replaced took most of a decoded token: without
+it, SmolLM2-1.7B with float32 weights went from 243 to 13.6 ms per token on an
+RTX 5070, the time of its kernels, and its peak host memory from 13.2 to 6.8 GiB
+([measurement](https://github.com/KrispWaffle/intellect/blob/main/benchmarks/2026-11-18-captured-weights/README.md)).
+A function with
 [`write_back`](api.md#updating-captured-tensors) downloads each new value into
-its host tensor, and the next call uploads it again without comparing, because
-every call rewrites it. `Optimizer::compile` steps work this way. A `resident` function, like a
-[resident training step](resident-training.md), keeps those tensors on the
-device and never compares or uploads them during calls.
+its host tensor, and the next call uploads it again without checking its
+version, because every call rewrites it. A `resident` function keeps those
+tensors on the device and never uploads them during calls.
 
 ## Device-resident execution
 

@@ -14,9 +14,13 @@
 #include <filesystem>
 #include <iostream>
 #include <limits>
+#include <optional>
 #include <stdexcept>
 #include <string>
 #include <type_traits>
+#if defined(__GLIBC__)
+#include <malloc.h>
+#endif
 
 namespace fs = std::filesystem;
 
@@ -622,6 +626,41 @@ void resident_function() {
              "compile uploaded the state");
 }
 
+std::optional<size_t> allocated_bytes() {
+#if defined(__GLIBC__)
+  const auto info = mallinfo2();
+  return info.uordblks + info.hblkhd;
+#else
+  return std::nullopt;
+#endif
+}
+
+void resident_captured() {
+  constexpr int n = 1 << 22;
+  auto p = tensor({n}, std::vector<float>(n, 0.25f)), count = tensor({1}, {0}), fixed = tensor({1}, {2});
+  auto options = cpu();
+  options.write_back = {count, fixed};
+  options.resident = true;
+  auto step = jit([&](const TensorList &in) -> TensorList {
+    return {sum(p) * fixed + in.at(0), count + tensor(1.0f), fixed};
+  }, options);
+  auto x = tensor({1}, {1});
+  step.compile({{1}});
+  const auto before = allocated_bytes();
+  equal_bits(values(step({x})[0]), {0x1p21f + 1}, "a call reads the captured tensor");
+  const std::span<float> kept = p->values();
+  kept[0] = 4.25f;
+  fixed->values()[0] = 100;
+  equal_bits(values(step({x})[0]), {0x1p21f + 9},
+             "a call reads a captured tensor in place, and the program's state, not the host's");
+  const auto after = allocated_bytes();
+  if (before && after)
+    check(*after < *before + n * sizeof(float) / 2,
+          "calls allocate no copy of a " + std::to_string(n * sizeof(float) >> 20) + " MiB captured tensor");
+  step.download_state();
+  equal_bits(values(count), {2}, "the state counted both calls");
+}
+
 void write_back_kernels() {
 #if defined(__x86_64__) || defined(_M_X64)
   auto w = tensor({2}, {1, 2}), m = tensor({2}, {3, -4});
@@ -715,6 +754,7 @@ int main(int argc, char **argv) {
     write_back_values();
     write_back_rejected();
     resident_function();
+    resident_captured();
     write_back_kernels();
     program_numerics();
     check(fs::is_empty(config.root), "kernels clean up their artifacts");

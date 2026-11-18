@@ -187,8 +187,7 @@ struct CompiledFunction::Impl {
     std::unordered_set<ValueId> taken;
     for (size_t i = 0; i < count; ++i) {
       auto &result = planned.results[i];
-      if (narrow(result) ||
-          (cpu && !resident && (planned.values[result].input || !taken.insert(result).second))) {
+      if (narrow(result) || (cpu && (planned.values[result].input || !taken.insert(result).second))) {
         result = copy(result);
         taken.insert(result);
       }
@@ -235,11 +234,13 @@ struct CompiledFunction::Impl {
     for (ValueId id : state)
       if (id != no_value)
         is_state[id] = true;
+    std::vector<ValueId> owned;
+    if (cpu && resident)
+      owned = state;
     const auto before = source_capture::last_id;
     program_detail::ProgramExecutor executor(
         std::move(planned), compile, std::move(swaps),
-        cpu && !resident ? program_detail::InputStorage::Borrowed
-                         : program_detail::InputStorage::Owned);
+        cpu ? program_detail::InputStorage::Borrowed : program_detail::InputStorage::Owned, owned);
     return {std::move(executor), std::move(inputs), std::move(writes), std::move(state),
             std::move(is_state), false, before + 1, source_capture::last_id};
   }
@@ -397,13 +398,15 @@ struct CompiledFunction::Impl {
             writes.push_back({program->writes[j], write_back[j]->values()});
       source_capture::Profile profile(source_capture::Kind::Function, program->first_id,
                                       program->last_id);
-      if (this->program->backend == genType::C && !options.resident) {
-        executor.run(uploaded, downloads);
-        return executor.download(writes);
-      }
       std::vector<program_detail::ProgramUpload> compared, rewritten;
       for (const auto &upload : uploaded)
         (program->is_state[upload.value] ? rewritten : compared).push_back(upload);
+      if (this->program->backend == genType::C) {
+        executor.run(options.resident ? compared : uploaded, downloads);
+        executor.download(writes);
+        executor.commit();
+        return;
+      }
       if (!options.resident)
         executor.upload_inputs(rewritten);
       executor.upload_inputs(compared, true);
