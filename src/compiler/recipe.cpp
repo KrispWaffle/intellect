@@ -37,32 +37,6 @@ std::optional<StageSchedule> scatter_lowering(const StagePlan &stage, genType ba
   return scalar(reason, "scalar scatter: rows below the CUDA scatter threshold");
 }
 
-bool calls_math_library(const IOp &node) {
-  switch (node.op) {
-  case Op::EXP: case Op::LOG: case Op::TANH: case Op::ERF:
-  case Op::POW: case Op::SIN: case Op::COS:
-    return true;
-  default:
-    return false;
-  }
-}
-
-bool calls_math_library(const IOpPtr &node, const Stored &stored) {
-  std::vector<const IOp *> pending{node.get()};
-  std::unordered_set<const IOp *> seen;
-  while (!pending.empty()) {
-    const IOp *n = pending.back();
-    pending.pop_back();
-    if (!seen.insert(n).second || is_leaf(*n) || stored.count(n))
-      continue;
-    if (calls_math_library(*n))
-      return true;
-    for (const auto &source : n->src)
-      pending.push_back(source.get());
-  }
-  return false;
-}
-
 enum class LaneFit { None, MathCalls, Plain };
 
 LaneFit lane_fit(const IOpPtr &operand, size_t dim, const Stored &stored) {
@@ -370,7 +344,7 @@ StageSchedule cpu_reduction(const StagePlan &stage, const Stored &stored, std::s
   const Reduction r(stage);
   if (r.sums && r.outputs) {
     if (r.trailing && r.terms >= cpu_split_sum_min_terms) {
-      if (calls_math_library(r.node.src[0], stored))
+      if (calls_math_library(*r.node.src[0], stored))
         return scalar(reason, "sequential sum of math library calls");
       reason = "split CPU sum";
       return group_sum(stage, cpu_split_sum_partials(r.terms));
