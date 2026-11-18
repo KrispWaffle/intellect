@@ -461,9 +461,7 @@ BufferBinding source_binding(size_t i, BufferRole role, const std::vector<int> &
   } catch (const std::overflow_error &) {
     reject(name + " has shape " + shape_to_str(shape) + " with more than INT_MAX elements");
   }
-  BufferBinding b{i, role, Dtype::FLOAT, shape, numel, numel * sizeof(float), nullptr};
-  kernel_detail::check_binding_layout(b, "cuda jit");
-  return b;
+  return {i, role, Dtype::FLOAT, shape, numel, numel * sizeof(float), nullptr};
 }
 }
 
