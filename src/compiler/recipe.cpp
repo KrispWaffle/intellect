@@ -23,7 +23,7 @@ constexpr std::uint64_t cuda_walk_min_rows[] = {0,       1 << 17, 1 << 17, 1 << 
                                                 1 << 18, 1 << 18, 1 << 19, 1 << 19};
 constexpr std::uint64_t cuda_walk_max_elements = std::uint64_t{1} << 22;
 constexpr std::uint64_t cuda_walk_min_ids = 16, cuda_walk_max_ids = 1024;
-constexpr int cuda_walk_min_threads = 1024;
+constexpr int cuda_walk_min_threads = 3072;
 
 std::optional<StageSchedule> scatter_lowering(const StagePlan &stage, genType backend,
                                               std::string &reason) {

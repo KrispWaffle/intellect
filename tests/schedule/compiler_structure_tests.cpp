@@ -210,6 +210,8 @@ int main() {
           {{2097152, 4}, 0, 64, Rows},      {{196608, 2}, 0, 64, Walk},
           {{131071, 1}, 0, 64, Scalar},     {{2, 131072, 2}, 1, 64, Scalar},
           {{524288, 2, 4}, 0, 64, Walk},    {{262144, 2, 4}, 0, 64, Rows},
+          {{131072, 3}, 0, 64, Walk},       {{135061, 1}, 0, 16, Scalar},
+          {{135061, 2}, 0, 1024, Rows},
       };
       for (const auto &b : boundaries) {
         auto values_shape = b.table;

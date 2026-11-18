@@ -1702,7 +1702,7 @@ scatter along any axis but the first.
   elements, 262,144 for 5 or 6 and 524,288 for 7 or 8;
 - at most 2^22 elements;
 - 16 to 1,024 ids;
-- at least 1,024 threads, so a row count with no divisor near 4,096 / D stays
+- at least 3,072 threads, so a row count with no divisor near 4,096 / D stays
   on the other kernels.
 
 That is the range in which the sweep timed it under 0.9 of the other kernels' time for every id count. On an RTX 3060 Ti (CUDA
