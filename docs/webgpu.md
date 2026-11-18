@@ -567,12 +567,12 @@ An [f16 or bf16 input](operations.md#f16-and-bf16-inputs) binds as
 `array<u32>`, two elements to a word. Each load builds the float32 bits with
 integer operations and `bitcast`s them, except that an f16 normal value
 converts with `unpack2x16float`, so no float arithmetic touches a subnormal,
-`-0`, infinity or NaN. WGSL still lets an implementation flush a subnormal,
-drop the sign of a zero, or change an infinity or NaN in any float32 value, a
-`bitcast` result included, as it may for a float32 input read from its
-buffer. A narrow input on WebGPU therefore gets the promise a float32 input
-holding its widened values gets: on the adapters below, every pattern keeps
-its bits. `execution.storage_webgpu` reads every pattern of each type bit for
+`-0`, infinity or NaN. The WGSL specification still lets an implementation
+flush a subnormal that `bitcast` produces, where a float32 load keeps the
+stored one, so a bf16 subnormal is exact only on an implementation that keeps
+it. Infinities, NaN and the sign of zero have the latitude any float32 value
+has in WGSL. Every normal value is exact. On the adapters below, every pattern
+of both types keeps its bits. `execution.storage_webgpu` reads every pattern of each type bit for
 bit on an RTX 5070 with Vulkan on Linux, and `webgpu.browser` does in
 Chromium 141 on the same GPU, and on SwiftShader. A stage widens each element
 once where several lanes of an output block read it.
