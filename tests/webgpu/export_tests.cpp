@@ -293,6 +293,13 @@ int main(int argc, char **argv) {
               "a program's f16 input keeps its storage and bits");
       }
     check(f16_buffers == 1, "the program has one f16 buffer");
+
+    export_webgpu("narrow_output", hf, {{step, step + tensor(1.0f)}}, dir);
+    const auto narrow_output = json::parse(read(dir / "narrow_output.json"));
+    const auto &output_buffer =
+        member(narrow_output, "buffers").items.at(static_cast<size_t>(member(member(narrow_output, "output"), "buffer").number));
+    check(!output_buffer.find("storage") && member(output_buffer, "bytes").number == 12,
+          "a program that returns an f16 input reads back its float32 copy");
     fs::remove_all(dir);
     std::cout << "webgpu export tests passed: " << checks << " checks\n";
     return 0;

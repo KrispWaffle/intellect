@@ -592,7 +592,10 @@ flush-to-zero; NVRTC runs with `--ftz=false`). WebGPU may flush subnormals
 and assume no infinity or NaN in float arithmetic, so WGSL widens bf16 with
 integer operations and `bitcast`, and f16 with `unpack2x16float` for normal
 values and integer operations for zeros, subnormals, infinities and NaN; it
-reads each narrow input as packed `u32` words, two elements to a word. C, LLVM, CUDA and WGSL read narrow
+reads each narrow input as packed `u32` words, two elements to a word. WGSL
+lets an implementation flush subnormals, drop the sign of zero and change
+infinities and NaN in any float32 value, so on WebGPU a narrow input keeps the promise a float32 input of its
+widened values has; see [numerical behavior](webgpu.md#numerical-behavior). C, LLVM, CUDA and WGSL read narrow
 inputs; `generate()` refuses them for assembly.
 
 ## Limits

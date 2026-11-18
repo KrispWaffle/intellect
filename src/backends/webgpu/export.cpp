@@ -296,6 +296,8 @@ void export_webgpu(const std::string &name, const std::shared_ptr<Tensor> &outpu
   }
   if (!output) reject("the output is null");
   auto plan = program_detail::plan_program(results, options);
+  if (const auto &input = plan.values[plan.results[0]].input; input && input->storage_type() != StorageType::F32)
+    plan.results[0] = program_detail::append_program_copy(plan, plan.results[0], options);
   std::vector<ValueId> taken{plan.results[0]};
   std::vector<std::pair<ValueId, ValueId>> swaps;
   for (size_t j = 0; j < state.size(); ++j) {
