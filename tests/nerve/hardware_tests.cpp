@@ -523,6 +523,24 @@ static void resident_programs() {
   check(none.size() == 2 && none[0]->numel() == 0 && none[1]->numel() == 0, "a program of empty values runs without a launch");
 }
 
+static void resident_uploads() {
+  auto p = tensor({2}, {1, 2}), n = tensor({1}, {0});
+  FunctionOptions options{Device::nerve()};
+  options.compile.nerve.context = shared_context();
+  options.write_back = {n};
+  options.resident = true;
+  auto f = jit([&](const TensorList &) -> TensorList { return {p * tensor(3.0f), n}; }, options);
+  auto values = [&] { return flat(f({})[0]); };
+  equal_bits(values(), {3, 6}, "first call");
+  const std::span<float> stale = p->values();
+  stale[0] = 5;
+  equal_bits(values(), {15, 6}, "a write through values() reaches the next call");
+  stale[1] = 7;
+  equal_bits(values(), {15, 6}, "a write that skips values() leaves the version, so no upload");
+  p->values();
+  equal_bits(values(), {15, 21}, "values() marks the tensor changed");
+}
+
 static void chained_stages_see_previous_stage_writes() {
   auto body = [](const TensorList &in) -> TensorList {
     TensorPtr y = in.at(0);
@@ -915,6 +933,7 @@ int main(int argc, char **argv) {
     address_reuse();
     traced_function();
     resident_programs();
+    resident_uploads();
     chained_stages_see_previous_stage_writes();
     numeric_corpus();
     large_graphs_match_cuda();

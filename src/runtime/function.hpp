@@ -51,8 +51,9 @@ struct FunctionOptions {
 // over, such as parameters, stay live inputs that every call reads; tensors fn
 // creates are constants of its trace. In a program, a subexpression shared by
 // several outputs runs once per call. The CPU reads inputs and captured
-// tensors in place; CUDA uploads those whose bytes changed since their last
-// upload, and a WebGPU program captured tensors whose version changed. Without
+// tensors in place. A CUDA, Nerve or WebGPU program uploads every input, but a
+// captured tensor only after its version moved, so call values() again before
+// each edit of one. Without
 // a program, outputs compile separately, so a shared subexpression runs once
 // per output.
 //

@@ -702,28 +702,11 @@ static void changed_inputs() {
     equal_bits(values_of(out[0]), Kernel::compile(matmul(input, w) + b, on_gpu(false)).run(), "jit " + what);
   };
   call(x, x_bytes + w_bytes + b_bytes, "first call uploads the input and captured tensors");
-  call(x, 0, "unchanged call");
+  call(x, x_bytes, "a call uploads its input but no unchanged captured tensor");
   w->values()[9] = 3.0f;
-  call(x, w_bytes, "edit of a captured weight");
-  call(std::make_shared<Tensor>(x->shape, values_of(x)), 0, "new input with equal bytes");
+  call(x, x_bytes + w_bytes, "values() marks a captured weight changed");
   x->values()[1] = 5.0f;
   call(x, x_bytes, "edited input");
-}
-
-static void pinned_snapshots() {
-  auto w = ramp({256, 1024}, 0.5f), x = ramp({128, 1024}, 0.25f), b = ramp({64}, 1.0f);
-  FunctionOptions options{Device::cuda(0)};
-  options.write_back = {w};
-  auto step = jit([&](const TensorList &in) -> TensorList {
-    auto total = sum(in.at(0)) + sum(in.at(1));
-    return {total, w + total};
-  }, options);
-  ScopedDriverProbe probe;
-  step({x, b});
-  check(probe.counters().pinned_bytes == 128 * 1024 * sizeof(float),
-        "only the large compared input is pinned, not small inputs or write_back state");
-  step({x, b});
-  check(probe.counters().pinned_bytes == 128 * 1024 * sizeof(float), "later calls reuse the snapshots");
 }
 
 static void ptx_cache(const std::filesystem::path &root) {
@@ -825,7 +808,6 @@ int main(int argc, char **argv) {
     function_program();
     changed_inputs();
     function_download_timing();
-    pinned_snapshots();
     if (work.empty()) throw std::runtime_error("missing --work-root");
     ptx_cache(work);
     std::cout << "Execution CUDA: " << checks << " checks passed\n";

@@ -7,6 +7,7 @@
 #include <cstring>
 #include <limits>
 #include <memory>
+#include <optional>
 #include <stdexcept>
 #include <string>
 
@@ -21,11 +22,6 @@ using Clock = std::chrono::steady_clock;
 double elapsed(Clock::time_point start) {
   return std::chrono::duration<double, std::milli>(Clock::now() - start).count();
 }
-#ifdef _WIN32
-constexpr size_t direct_copy_bytes = 64 * 1024;
-#else
-constexpr size_t direct_copy_bytes = 256 * 1024;
-#endif
 #endif
 }
 
@@ -38,7 +34,7 @@ struct ProgramExecutor::Impl {
   std::vector<size_t> bytes;
   std::vector<bool> ready;
   std::vector<bool> readable;
-  std::vector<bool> uploaded;
+  std::vector<std::optional<std::uint64_t>> uploaded_versions;
   std::vector<ValueId> state_inputs;
   unsigned parity = 0;
   bool committable = false;
@@ -61,16 +57,8 @@ struct ProgramExecutor::Impl {
   std::vector<CUevent> launch_ends;
   std::array<CUgraphExec, 2> graph{};
   size_t launch_count = 0;
-  std::vector<std::unique_ptr<char[]>> pageable_snapshots;
-  std::vector<void *> pinned_snapshots;
   std::vector<char> download_staging;
 
-  void abandon_staging() noexcept {
-    // cuCtxDestroy reclaims cuMemAllocHost allocations as well as device
-    // allocations. Do not free pages while DMA completion is uncertain, or
-    // call any API on their addresses after their context has been destroyed.
-    pinned_snapshots.assign(pinned_snapshots.size(), nullptr);
-  }
   ~Impl() noexcept {
     if (!state) return;
     try {
@@ -88,11 +76,6 @@ struct ProgramExecutor::Impl {
       for (auto &slots : scratch) for (auto &s : slots) {
         if (drained == CUDA_SUCCESS) s.clear(op); else s.abandon();
       }
-      for (auto &snapshot : pinned_snapshots) {
-        if (snapshot && drained == CUDA_SUCCESS)
-          cleanup_result(cuMemFreeHost(snapshot), op.state());
-        snapshot = nullptr;
-      }
       for (auto e : stage_events) cleanup_result(cuEventDestroy(e), op.state());
       if (start) cleanup_result(cuEventDestroy(start), op.state());
       if (stop) cleanup_result(cuEventDestroy(stop), op.state());
@@ -101,7 +84,6 @@ struct ProgramExecutor::Impl {
       for (auto &module : modules) ProgramAccess::abandon(module);
       for (auto &v : values) v.abandon();
       for (auto &slots : scratch) for (auto &s : slots) s.abandon();
-      abandon_staging();
     }
   }
 
@@ -109,7 +91,7 @@ struct ProgramExecutor::Impl {
     committable = false;
     const auto drained = stream_sync(stream);
     cleanup_result(drained, op.state());
-    if (drained != CUDA_SUCCESS) { usable = false; abandon_staging(); }
+    if (drained != CUDA_SUCCESS) usable = false;
   }
 
   void enqueue(ContextOperation &op, bool capture, bool timed) {
@@ -160,12 +142,6 @@ struct ProgramExecutor::Impl {
   void healthy() const {
     if (!usable) throw std::runtime_error("cuda program: earlier work could not be drained");
   }
-#if INTELLECT_ENABLE_CUDA
-  char *snapshot(ValueId id) const {
-    return pinned_snapshots[id] ? static_cast<char *>(pinned_snapshots[id])
-                                : pageable_snapshots[id].get();
-  }
-#endif
   size_t download_slot(ValueId id, std::span<float> output) const {
     const size_t s = slot(id), size = bytes[id];
     if (const auto &input = plan.values[id].input; input && input->storage_type() != StorageType::F32)
@@ -219,10 +195,8 @@ ProgramExecutor::ProgramExecutor(program_detail::ProgramPlan plan, CudaJitOption
     std::swap(p.mapping[1][before], p.mapping[1][after]);
   p.ready.resize(storage.slot_bytes.size(), false);
   p.readable = storage.readable;
-  p.uploaded.resize(p.plan.values.size(), false);
+  p.uploaded_versions.resize(p.plan.values.size());
 #if INTELLECT_ENABLE_CUDA
-  p.pageable_snapshots.resize(p.plan.values.size());
-  p.pinned_snapshots.resize(p.plan.values.size(), nullptr);
   auto context = p.options.context ? *p.options.context : CudaContext::create(p.options.device);
   p.state = ProgramAccess::state(context);
   auto module_options = p.options;
@@ -321,29 +295,21 @@ void ProgramExecutor::upload_inputs(std::span<const program_detail::ProgramUploa
 #if INTELLECT_ENABLE_CUDA
   const auto started = Clock::now();
   ContextOperation op(p.state);
-  if (skip_unchanged)
-    for (const auto &[id, input] : inputs) {
-      if (p.snapshot(id) || !p.bytes[id]) continue;
-      if (p.bytes[id] <= direct_copy_bytes) {
-        p.pageable_snapshots[id] = std::make_unique_for_overwrite<char[]>(p.bytes[id]);
-        continue;
-      }
-      check(cuMemAllocHost(&p.pinned_snapshots[id], p.bytes[id]), "cuMemAllocHost program input",
-            &op.state());
-      test::record_transfer(test::DriverCall::HostAllocate, p.bytes[id]);
-    }
   std::vector<program_detail::ProgramUpload> changed;
+  std::vector<std::optional<std::uint64_t>> versions;
   changed.reserve(inputs.size());
   for (const auto &entry : inputs) {
     const auto id = entry.value;
-    const size_t bytes = p.bytes[id];
-    if (skip_unchanged && p.uploaded[id] && p.ready[p.slot(id)] &&
-        (!bytes || std::memcmp(p.snapshot(id), entry.data.data(), bytes) == 0)) continue;
+    const Tensor &tensor = *p.plan.values[id].input;
+    const bool captured = tensor.has_storage() && tensor.bytes().data() == entry.data.data();
+    if (skip_unchanged && captured && p.ready[p.slot(id)] && p.uploaded_versions[id] == tensor.version)
+      continue;
     changed.push_back(entry);
+    versions.push_back(skip_unchanged && captured ? std::optional(tensor.version) : std::nullopt);
   }
   if (!changed.empty()) {
     for (const auto &[id, input] : changed) {
-      p.uploaded[id] = false;
+      p.uploaded_versions[id].reset();
       p.ready[p.slot(id)] = false;
     }
     try {
@@ -352,13 +318,8 @@ void ProgramExecutor::upload_inputs(std::span<const program_detail::ProgramUploa
         const size_t bytes = p.bytes[id];
         if (!bytes) continue;
         // The driver stages a pageable async source before the call returns.
-        const void *source = input.data();
-        if (skip_unchanged) {
-          std::memcpy(p.snapshot(id), input.data(), bytes);
-          if (bytes > direct_copy_bytes) source = p.snapshot(id);
-        }
         test::record_call(test::DriverCall::HtoD);
-        check(cuMemcpyHtoDAsync(p.values[p.slot(id)].pointer(), source, bytes, p.stream),
+        check(cuMemcpyHtoDAsync(p.values[p.slot(id)].pointer(), input.data(), bytes, p.stream),
               "cuMemcpyHtoDAsync program", &op.state());
         enqueued = true;
         test::record_transfer(test::DriverCall::HtoD, bytes);
@@ -368,9 +329,10 @@ void ProgramExecutor::upload_inputs(std::span<const program_detail::ProgramUploa
     } catch (...) { p.failed(op); throw; }
   }
   op.finish();
-  for (const auto &[id, input] : changed) {
+  for (size_t i = 0; i < changed.size(); ++i) {
+    const auto id = changed[i].value;
     p.ready[p.slot(id)] = true;
-    p.uploaded[id] = skip_unchanged;
+    p.uploaded_versions[id] = versions[i];
   }
   if (!p.uploads_pending) p.times.upload_ms = 0;
   if (!inputs.empty()) {
@@ -497,7 +459,7 @@ void ProgramExecutor::commit() noexcept {
   if (impl && impl->committable) {
     if (impl->has_swaps) {
       impl->parity ^= 1;
-      for (auto id : impl->state_inputs) impl->uploaded[id] = false;
+      for (auto id : impl->state_inputs) impl->uploaded_versions[id].reset();
     }
     impl->committable = false;
   }

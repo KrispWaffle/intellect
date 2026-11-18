@@ -23,8 +23,9 @@ stages across [CPU threads](#cpu-threads), and the lanes of a CPU block run
 fused matmul epilogues.
 
 Tuning stays disabled by default and is separate from source generation and
-schedule policy. Host CUDA calls upload the inputs whose bytes changed and
-download their output on every run. The explicit synchronous resident API does
+schedule policy. Host CUDA calls upload only
+[changed inputs](cuda.md#unchanged-inputs) and download their output on every
+run. The explicit synchronous resident API does
 not change that host behavior.
 
 No mode runs matmuls on Tensor Cores or enables FMA. Measured on

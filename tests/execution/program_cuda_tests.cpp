@@ -13,6 +13,7 @@
 #include <numeric>
 #include <string>
 #include <type_traits>
+#include <utility>
 
 using cuda_detail::ProgramExecutor;
 using namespace cuda_detail::test;
@@ -197,7 +198,7 @@ void batched_uploads(bool graphs) {
         calls(after, DriverCall::StreamSync) == calls(before, DriverCall::StreamSync),
         "unchanged inputs skip all transfers and waits after readback");
   e.commit();
-  equal_bits(read(e, t.weights, 3), t.w->values(), "cached upload still disarms commit");
+  equal_bits(read(e, t.weights, 3), std::as_const(*t.w).values(), "cached upload still disarms commit");
   std::vector<float> changed{7, 5, 6};
   batch[1].data = std::as_bytes(std::span(changed));
   before = probe.counters();
@@ -208,7 +209,7 @@ void batched_uploads(bool graphs) {
         "only changed input uploads");
   changed[0] = 99;
   e.run();
-  equal_bits(read(e, t.loss, 1), std::vector<float>{194}, "batch snapshots caller storage");
+  equal_bits(read(e, t.loss, 1), std::vector<float>{194}, "an upload copies caller storage before it returns");
   e.commit();
   before = probe.counters();
   batch[1].data = t.x->bytes();
@@ -229,10 +230,10 @@ void batched_uploads(bool graphs) {
   check(calls(after, DriverCall::HtoD) == calls(before, DriverCall::HtoD),
         "entire upload batch validates before transfers");
   e.commit();
-  equal_bits(read(e, t.weights, 3), t.w->values(), "invalid batch disarms commit");
+  equal_bits(read(e, t.weights, 3), std::as_const(*t.w).values(), "invalid batch disarms commit");
 }
 
-void upload_bit_snapshots() {
+void upload_versions() {
   auto x = tensor({2}, {0.0f, std::bit_cast<float>(uint32_t{0x7fc00001})});
   auto plan = plan_program({x}, code());
   const auto id = input_id(plan, x);
@@ -241,17 +242,24 @@ void upload_bit_snapshots() {
   e.upload_inputs(std::span(&input, 1), true);
   ScopedDriverProbe probe;
   e.upload_inputs(std::span(&input, 1), true);
-  check(calls(probe.counters(), DriverCall::HtoD) == 0, "identical NaN payload skips upload");
+  check(calls(probe.counters(), DriverCall::HtoD) == 0, "an unchanged captured tensor skips its upload");
   x->values()[0] = -0.0f;
   e.upload_inputs(std::span(&input, 1), true);
-  check(calls(probe.counters(), DriverCall::HtoD) == 1, "signed zero change uploads");
+  check(calls(probe.counters(), DriverCall::HtoD) == 1, "values() uploads a signed zero change");
   x->values()[1] = std::bit_cast<float>(uint32_t{0x7fc00002});
   e.upload_inputs(std::span(&input, 1), true);
-  check(calls(probe.counters(), DriverCall::HtoD) == 2, "NaN payload change uploads");
+  check(calls(probe.counters(), DriverCall::HtoD) == 2, "values() uploads a NaN payload change");
   const auto actual = read(e, id, 2);
   for (size_t i = 0; i < actual.size(); ++i)
     check(std::bit_cast<uint32_t>(actual[i]) == std::bit_cast<uint32_t>(x->values()[i]),
           "upload cache preserves exact bits");
+  const std::span<float> kept = x->values();
+  e.upload_inputs(std::span(&input, 1), true);
+  const auto uploads = calls(probe.counters(), DriverCall::HtoD);
+  kept[0] = 1.0f;
+  e.upload_inputs(std::span(&input, 1), true);
+  check(calls(probe.counters(), DriverCall::HtoD) == uploads && read(e, id, 2)[0] != 1.0f,
+        "a write through a span kept from values() leaves the version, so no upload");
 }
 
 void resident_upload_counts(bool graphs) {
@@ -672,7 +680,7 @@ int main(int argc, char **argv) {
     resident(false); resident(true);
     recovery(false); recovery(true);
     batched_uploads(false); batched_uploads(true);
-    upload_bit_snapshots();
+    upload_versions();
     resident_upload_counts(false); resident_upload_counts(true);
     resident_large_batch(false); resident_large_batch(true);
     recycled_storage(false); recycled_storage(true);
