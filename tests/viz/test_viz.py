@@ -354,9 +354,27 @@ def check_run(run, args):
         check(run.get("compilers", {}).get("C") == args.cc, f"the compiler the JIT ran is named: {run.get('compilers')}")
 
 
-def check_search(trace, said):
-    """The schedule search viz_tests.cpp ran, against what search_schedule returned (search.txt)."""
+def plan_source(trace, plan):
+    return "\n".join(trace["lines"][i] for i in trace["sources"][plan["source"]]) if "source" in plan else None
+
+
+def check_source_tables(trace):
+    lines, sources = trace.get("lines", []), trace.get("sources", [])
+    plans = [p for q in trace.get("searches", []) for b in q["batches"] for p in b["plans"]]
+    check(all(isinstance(line, str) for line in lines) and len(set(lines)) == len(lines), "each source line is listed once")
+    check(all(isinstance(i, int) and 0 <= i < len(lines) for s in sources for i in s)
+          and {i for s in sources for i in s} == set(range(len(lines))), "a source's lines are the ones the trace lists, and each is some source's")
+    check(all(sources) and len({tuple(s) for s in sources}) == len(sources), "each source is listed once")
+    used = [p["source"] for p in plans if "source" in p]
+    check(all(isinstance(i, int) and 0 <= i < len(sources) for i in used) and set(used) == set(range(len(sources))),
+          f"each plan's source is listed, and each listed source is a plan's: {len(set(used))} of {len(sources)}")
+    check(all("source" in p or p.get("rejected") for p in plans), "a plan without a source was rejected, and says why")
+    check(all("rejected" not in p for p in plans if p["ms"] is not None), "a timed plan has no reason to reject it")
+
+
+def check_search(trace, said, selected_source):
     measured, rejected, rounds, requested_ms, selected_ms, complete = (float(word) for word in said)
+    check_source_tables(trace)
     searches = [q for q in trace.get("searches", []) if "stage" not in q]
     check(len(searches) == 1, f"one schedule search is recorded: {len(searches)}")
     if len(searches) != 1:
@@ -381,6 +399,11 @@ def check_search(trace, said):
     check(all(len(p["schedules"]) == stages for b in batches for p in b["plans"]) and all(0 <= b["stage"] < stages for b in batches),
           "a plan has a schedule per stage")
     check(len(plans) == measured + rejected, f"each plan compiled is listed: {len(plans)} of {measured + rejected}")
+    check(all("source" in p for b in q["batches"] for p in b["plans"] if p["ms"] is not None), "every timed plan has its source")
+    code = next((s for s in names[q["kernel"]]["steps"] if s["kind"] == "code"), {})
+    check(all(b["plans"][0].get("source") == q["batches"][0]["plans"][0].get("source") for b in q["batches"])
+          and plan_source(trace, q["batches"][0]["plans"][0]) == code.get("source"),
+          "the requested plan's source is the kernel's source step, the one generate() gave it")
     check([b["round"] for b in batches] == sorted(b["round"] for b in batches) and batches[0]["round"] == 1
           and batches[-1]["round"] == rounds, "batches are in round order")
     for b in batches:
@@ -396,12 +419,34 @@ def check_search(trace, said):
               and best <= 0.98 * last[0]["ms"],
               "the confirming batch times the last batch's fastest plan, which gained 2% there")
         kept = chosen if chosen.get("kept") else requested
+        selected = kept
         check(close(requested["ms"], requested_ms) and close(kept["ms"] if kept is chosen else requested["ms"], selected_ms)
               and (kept is requested or chosen["ms"] <= 0.98 * requested["ms"]),
               "the selection is the confirmed plan, or the requested plan when the confirming batch did not confirm it")
     else:
         check(close(last[0]["ms"], requested_ms) and close(best if best <= 0.98 * last[0]["ms"] else last[0]["ms"], selected_ms),
               "the selection is the last batch's fastest, or the requested plan when that gained under 2%")
+        selected = min((p for p in last if p["ms"] is not None), key=lambda p: p["ms"]) if best <= 0.98 * last[0]["ms"] else last[0]
+    check(plan_source(trace, selected) == selected_source, "the selected plan's source is the kernel search_schedule returned")
+
+
+def check_timeouts(trace, said):
+    rejected = int(said[0])
+    searches = trace.get("searches", [])
+    check(len(searches) == 1, f"one schedule search is recorded: {len(searches)}")
+    if len(searches) != 1:
+        return
+    check_source_tables(trace)
+    batches = searches[0]["batches"]
+    moved = {tuple(p["schedules"]): p for b in batches for p in b["plans"][1:]}
+    check(searches[0]["rejected"] == rejected == len(moved) and all(p["ms"] is None for p in moved.values()),
+          f"each moved plan is listed once, rejected: {len(moved)} of {rejected}")
+    reasons = [p.get("rejected", "") for p in moved.values()]
+    check(reasons and all("timed out after 1 ms" in reason for reason in reasons),
+          f"each rejected plan says its compile timed out: {reasons[:1]}")
+    check(all(plan_source(trace, p) for p in moved.values()), "each timed-out plan keeps the source it rendered to")
+    check(all(b["plans"][0]["ms"] is not None and "rejected" not in b["plans"][0] for b in batches),
+          "the requested plan, compiled before the search held compiles to 1 ms, is timed")
 
 
 def check_staged_search(trace, said, running):
@@ -784,9 +829,11 @@ def main():
           f"one series per metric name: {sorted(metrics)}")
     check_values(json.loads((out / "metrics.json").read_text(encoding="utf-8")), args)
     if args.cc:
-        check_search(json.loads((out / "metrics.json").read_text(encoding="utf-8")), (out / "search.txt").read_text().split())
+        check_search(json.loads((out / "metrics.json").read_text(encoding="utf-8")), (out / "search.txt").read_text().split(),
+                     (out / "search.c").read_text(encoding="utf-8"))
         check_staged_search(json.loads((out / "metrics.json").read_text(encoding="utf-8")), (out / "staged.txt").read_text().split(),
                             (out / "staged.c").read_text(encoding="utf-8"))
+        check_timeouts(json.loads((out / "timeouts.json").read_text(encoding="utf-8")), (out / "timeouts.txt").read_text().split())
 
     check_rollups(trace)
     check_run(trace.get("run", {}), args)

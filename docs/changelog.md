@@ -78,6 +78,8 @@ collapsed. -->
       kernels and programs. ([#193](https://github.com/KrispWaffle/intellect/pull/193))
     - `intellect list devices` prints a table that fits the terminal, with GPU names
       and memory sizes. ([#186](https://github.com/KrispWaffle/intellect/pull/186))
+    - A schedule search step in the viewer opens the source each plan generated, as a
+      diff against the requested plan's, and says why the search rejected a plan. ([#258](https://github.com/KrispWaffle/intellect/pull/258))
 
     ### Changed
 
@@ -208,6 +210,9 @@ collapsed. -->
     - The viewer showed no schedule search for a `Kernel::compile` kernel of several
       stages, and showed its plan from before the compile search. Each stage now has
       its search, and the kernel shows the plan that runs. ([#240](https://github.com/KrispWaffle/intellect/pull/240))
+    - The viewer's Metrics tab scrolled sideways and cut off cards in a window narrower
+      than its header, left holes in rows of training and system cards, and drew
+      negative values on the axis of a metric at 0. ([#258](https://github.com/KrispWaffle/intellect/pull/258))
 
     ### Testing and CI
 

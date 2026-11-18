@@ -266,6 +266,11 @@ private:
   viz::Trials trials;
 };
 
+static std::string float_text(float value) {
+  char text[32];
+  return {text, std::to_chars(text, text + sizeof text, value).ptr};
+}
+
 bool same_value(float a, float b) {
   return std::bit_cast<std::uint32_t>(a) == std::bit_cast<std::uint32_t>(b) ||
          (std::isnan(a) && std::isnan(b));
@@ -501,7 +506,7 @@ struct Bench::Impl {
   bool cuda = false;
   bool device_inputs_bound = false;
   bool prepared = false;
-  std::vector<std::pair<std::string, std::optional<Kernel>>> trials;
+  std::vector<Bench::Trial> trials;
   std::vector<float> reference, output;
   double scale = 0;
   size_t measured = 0, rejected = 0;
@@ -571,7 +576,7 @@ struct Bench::Impl {
     for (float value : reference)
       if (std::isfinite(value))
         scale = std::max(scale, std::abs(double(value)));
-    trials.emplace_back(key, std::move(kernel));
+    trials.push_back({key, std::move(kernel), requested.source, {}});
     ++measured;
     prepared = true;
   }
@@ -584,13 +589,16 @@ struct Bench::Impl {
                tolerance * std::max(std::abs(double(want)), scale);
   }
 
-  std::optional<Kernel> compile(const KernelPlan &plan,
-                                const std::function<GeneratedKernel(KernelPlan)> &render) {
+  Bench::Trial compile(std::string key, const KernelPlan &plan,
+                       const std::function<GeneratedKernel(KernelPlan)> &render) {
+    Bench::Trial trial{std::move(key)};
     try {
-      CompileOptions trial = options;
+      CompileOptions capped = options;
       if (!cuda && requested.backend != Backend::WGSL)
-        trial.native.compile_timeout = std::min(trial.native.compile_timeout, compile_timeout);
-      Kernel kernel = Kernel::compile(render(plan), trial);
+        capped.native.compile_timeout = std::min(capped.native.compile_timeout, compile_timeout);
+      GeneratedKernel generated = render(plan);
+      trial.source = generated.source;
+      Kernel kernel = Kernel::compile(std::move(generated), capped);
       const double tolerance = reorder_tolerance(
           requested.plan, plan, sum_order(requested.schedule, requested.backend));
       std::vector<float> first;
@@ -598,20 +606,26 @@ struct Bench::Impl {
         run_poisoned(kernel, fill);
         for (size_t i = 0; i < output.size(); ++i)
           if (!agrees(output[i], reference[i], tolerance))
-            throw std::runtime_error("output differs");
+            throw std::runtime_error(
+                "output " + std::to_string(i) + " is " + float_text(output[i]) + " where the requested plan's is " +
+                float_text(reference[i]) +
+                (tolerance > 0 ? ", further than the bound its reordered sums allow"
+                               : ", and a plan that adds its sums in the requested order must match it bit for bit"));
         if (first.empty())
           first = output;
         else
           for (size_t i = 0; i < output.size(); ++i)
             if (!same_value(output[i], first[i]))
-              throw std::runtime_error("output changes between runs");
+              throw std::runtime_error("output " + std::to_string(i) + " changes between runs: " +
+                                       float_text(first[i]) + ", then " + float_text(output[i]));
       }
       ++measured;
-      return kernel;
-    } catch (const std::exception &) {
+      trial.kernel = std::move(kernel);
+    } catch (const std::exception &error) {
       ++rejected;
-      return std::nullopt;
+      trial.rejected = error.what();
     }
+    return trial;
   }
 };
 
@@ -635,6 +649,14 @@ Bench::Bench(GeneratedKernel requested, CompileOptions options, std::function<bo
 }
 Bench::~Bench() = default;
 size_t Bench::measured() const { return impl->measured; }
+const Bench::Trial &Bench::trial(const KernelPlan &plan) const {
+  const auto key = encode(plan);
+  const auto found = std::find_if(impl->trials.begin(), impl->trials.end(),
+                                  [&](const Trial &trial) { return trial.key == key; });
+  if (found == impl->trials.end())
+    throw std::logic_error("schedule search: the plan is not in the last batch timed");
+  return *found;
+}
 size_t Bench::rejected() const { return impl->rejected; }
 
 std::vector<std::optional<double>> Bench::measure(const std::vector<KernelPlan> &plans) {
@@ -648,11 +670,11 @@ std::vector<std::optional<double>> Bench::time(const std::vector<KernelPlan> &pl
       return {};
     p.prepare();
   }
-  std::vector<std::pair<std::string, std::optional<Kernel>>> batch;
+  std::vector<Trial> batch;
   for (const auto &plan : plans) {
     auto key = encode(plan);
     auto known = std::find_if(p.trials.begin(), p.trials.end(),
-                              [&](const auto &trial) { return trial.first == key; });
+                              [&](const Trial &trial) { return trial.key == key; });
     if (known != p.trials.end()) {
       batch.push_back(std::move(*known));
       p.trials.erase(known);
@@ -663,7 +685,7 @@ std::vector<std::optional<double>> Bench::time(const std::vector<KernelPlan> &pl
         p.trials.push_back(std::move(trial));
       return {};
     }
-    batch.emplace_back(std::move(key), p.compile(plan, render));
+    batch.push_back(p.compile(std::move(key), plan, render));
   }
   p.trials = std::move(batch);
   if (p.expired())
@@ -672,8 +694,8 @@ std::vector<std::optional<double>> Bench::time(const std::vector<KernelPlan> &pl
   std::vector<const Kernel *> live;
   std::vector<const KernelPlan *> live_plans;
   for (size_t i = 0; i < p.trials.size(); ++i)
-    if (p.trials[i].second) {
-      live.push_back(&*p.trials[i].second);
+    if (p.trials[i].kernel) {
+      live.push_back(&*p.trials[i].kernel);
       live_plans.push_back(&plans[i]);
     }
   auto time_once = [&](size_t i) { return test_time ? test_time(*live_plans[i]) : p.time_once(*live[i]); };
@@ -697,8 +719,8 @@ std::vector<std::optional<double>> Bench::time(const std::vector<KernelPlan> &pl
   p.samples.clear();
   size_t next = 0;
   for (const auto &trial : p.trials) {
-    p.samples.push_back(trial.second ? samples[next++] : std::vector<double>{});
-    times.push_back(trial.second ? std::optional<double>(median(p.samples.back())) : std::nullopt);
+    p.samples.push_back(trial.kernel ? samples[next++] : std::vector<double>{});
+    times.push_back(trial.kernel ? std::optional<double>(median(p.samples.back())) : std::nullopt);
   }
   return times;
 }
@@ -711,7 +733,7 @@ Bench::Verdict Bench::check(const KernelPlan &plan) {
     p.prepare();
   if (p.expired())
     return Verdict::Expired;
-  return p.compile(plan, render) ? Verdict::Accepted : Verdict::Rejected;
+  return p.compile(encode(plan), plan, render).kernel ? Verdict::Accepted : Verdict::Rejected;
 }
 
 std::optional<Bench::Confirmation> Bench::confirm(const KernelPlan &requested,
@@ -730,6 +752,16 @@ std::optional<Bench::Confirmation> Bench::confirm(const KernelPlan &requested,
 }
 
 namespace schedule_search_detail {
+static viz::SearchPlan traced_plan(const Bench &bench, const KernelPlan &plan) {
+  viz::SearchPlan row;
+  for (const auto &stage : plan.stages)
+    row.schedules.push_back(schedule_text(stage.schedule));
+  const Bench::Trial &trial = bench.trial(plan);
+  row.source = trial.source;
+  row.rejected = trial.rejected;
+  return row;
+}
+
 static ScheduleSearch search_kernel(GeneratedKernel requested, const CompileOptions &given,
                                     const ScheduleSearchOptions &search, HoldInputs hold_inputs,
                                     std::uint64_t viz_kernel, std::optional<size_t> viz_stage) {
@@ -792,9 +824,7 @@ static ScheduleSearch search_kernel(GeneratedKernel requested, const CompileOpti
           return;
         std::vector<viz::SearchPlan> rows;
         for (size_t i = 0; i < plans.size(); ++i) {
-          viz::SearchPlan row;
-          for (const auto &planned : plans[i].stages)
-            row.schedules.push_back(schedule_text(planned.schedule));
+          viz::SearchPlan row = traced_plan(bench, plans[i]);
           row.ms = times[i];
           row.kept = std::find(kept.begin(), kept.end(), i) != kept.end();
           rows.push_back(std::move(row));
@@ -809,13 +839,8 @@ static ScheduleSearch search_kernel(GeneratedKernel requested, const CompileOpti
       selection.complete = false;
     } else {
       if (traced) {
-        std::vector<viz::SearchPlan> rows;
-        for (const auto *plan : {&requested.plan, &selection.plan}) {
-          viz::SearchPlan row;
-          for (const auto &planned : plan->stages)
-            row.schedules.push_back(schedule_text(planned.schedule));
-          rows.push_back(std::move(row));
-        }
+        std::vector<viz::SearchPlan> rows{traced_plan(bench, requested.plan),
+                                          traced_plan(bench, selection.plan)};
         rows[0].ms = confirmed->requested_ms;
         rows[1].ms = confirmed->selected_ms;
         rows[confirmed->faster ? 1 : 0].kept = true;

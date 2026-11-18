@@ -73,6 +73,12 @@ public:
   std::optional<Confirmation> confirm(const KernelPlan &requested, const KernelPlan &selected);
   size_t measured() const;
   size_t rejected() const;
+  struct Trial {
+    std::string key;
+    std::optional<Kernel> kernel;
+    std::string source, rejected;
+  };
+  const Trial &trial(const KernelPlan &plan) const;
   std::function<GeneratedKernel(KernelPlan)> render;
 
 private:

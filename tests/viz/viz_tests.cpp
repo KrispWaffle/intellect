@@ -71,14 +71,18 @@ int main(int argc, char **argv) {
         std::this_thread::sleep_for(std::chrono::milliseconds(50));
       return fs::exists(gate);
     };
+    auto searched = [](const GeneratedKernel &kernel, const std::string &line) {
+      viz::search_batch(viz::search_begin(kernel.viz_id), 1, 0,
+                        {viz::SearchPlan{{"scalar"}, 1.0, true, "void k() {\n" + line + "\n}\n"}});
+    };
     if (argc == 4)
       viz::checkpoint_every(static_cast<size_t>(std::stoul(argv[3])));
-    generate(two_const_folds());
+    searched(generate(two_const_folds()), "  a;");
     viz::metric("progress", 1);
     bool opened = wait_for(argv[2]);
     if (std::string(argv[1]) == "--live-clear")
       viz::clear();
-    generate(two_const_folds());
+    searched(generate(two_const_folds()), "  b;");
     viz::metric("progress", 2);
     const std::vector<float> probe{1, std::numeric_limits<float>::quiet_NaN()};
     viz::check("probe", probe);
@@ -327,6 +331,7 @@ int main(int argc, char **argv) {
         std::ofstream(out / "search.txt") << searched.measured << ' ' << searched.rejected << ' ' << searched.rounds << ' '
                                           << searched.requested_ms << ' ' << searched.selected_ms << ' '
                                           << searched.complete << '\n';
+        std::ofstream(out / "search.c") << searched.kernel.source;
         search.budget = std::chrono::seconds(5);
         set_compile_search(search);
         const CompileSearchTally before = compile_search_tally();
@@ -348,6 +353,24 @@ int main(int argc, char **argv) {
       viz::save(out / "cleared.json");
       check(read(out / "cleared.json").find("\"metrics\"") == std::string::npos,
             "clear() drops recorded metrics");
+    }
+    if (!cc.empty()) {
+      CompileOptions options{Device::cpu()};
+      options.native.compiler = cc;
+      options.native.work_root = work_root.empty() ? out / "jit" : work_root;
+      options.native.compile_cache_directory.clear();
+      GenerateOptions baseline{Backend::C};
+      baseline.schedule = ScheduleMode::Baseline;
+      ScheduleSearchOptions search;
+      search.budget = std::chrono::seconds(20);
+      search.cache_directory.clear();
+      search.compile_timeout = std::chrono::milliseconds(1);
+      auto left = nn::uniform({16, 16}, -1.0f, 1.0f), right = nn::uniform({16, 16}, -1.0f, 1.0f);
+      const ScheduleSearch searched = search_schedule(generate(matmul(left, right), baseline), options, search);
+      check(searched.measured == 1 && searched.rejected > 0, "a search whose trial compiles all time out rejects every moved plan");
+      std::ofstream(out / "timeouts.txt") << searched.rejected << '\n';
+      viz::save(out / "timeouts.json");
+      viz::clear();
     }
     {
       for (int i = 0; i < 1200; i++)

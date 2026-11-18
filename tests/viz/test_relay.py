@@ -114,8 +114,24 @@ def merged(chunks):
             bins = trace["rollups"].get(key, {"bins": {}})["bins"]
             bins.update({b[0]: b for b in rollup["bins"]})
             trace["rollups"][key] = {**rollup, "bins": bins}
-        trace.update({k: v for k, v in chunk.items() if k not in ("kernels", "events", "metrics", "rollups")})
+        for search in chunk.get("searches", []):
+            trace["searches"] = [q for q in trace.get("searches", []) if q["id"] != search["id"]] + [search]
+        for key in ("lines", "sources"):
+            if key in chunk:
+                del trace.setdefault(key, [])[chunk.get(key + "_from", 0):]
+                trace[key].extend(chunk[key])
+        trace.update({k: v for k, v in chunk.items()
+                      if k not in ("kernels", "events", "metrics", "rollups", "searches", "lines", "sources", "lines_from", "sources_from")})
     return trace
+
+
+def plan_sources(trace):
+    lines, sources = trace.get("lines", []), trace.get("sources", [])
+    try:
+        return ["\n".join(lines[i] for i in sources[p["source"]])
+                for q in trace.get("searches", []) for b in q["batches"] for p in b["plans"]]
+    except (IndexError, KeyError):
+        return None
 
 
 def embedded_trace(page):
@@ -331,6 +347,7 @@ def check_live_run(cli, exe):
               f"the relay shows the run while it is going: {during['state']}")
         check([v for _, v in so_far["metrics"].get("progress", [])] == [1],
               f"the relay has the run's metrics so far: {so_far['metrics']}")
+        check(plan_sources(so_far) == ["void k() {\n  a;\n}\n"], f"the relay has the plan sources so far: {so_far.get('lines')}")
         check(so_far.get("run", {}).get("command") == "intellect train.cpp --viz" and "ended" not in so_far.get("run", {}),
               f"a live run has its details and has not ended: {so_far.get('run')}")
         check("<code>intellect train.cpp --viz</code>" in get(relay.url + "/")[2],
@@ -348,6 +365,9 @@ def check_live_run(cli, exe):
               f"{len(whole['events'])} events")
         check([v for _, v in whole["metrics"].get("progress", [])] == [1, 2],
               f"each metric point reaches the relay once: {whole['metrics']}")
+        check(plan_sources(whole) == ["void k() {\n  a;\n}\n", "void k() {\n  b;\n}\n"] and len(whole["lines"]) == 5
+              and any(c.get("lines_from") == 4 and c.get("sources_from") == 1 for c in after["chunks"]),
+              f"a later chunk sends only the new source lines and sources: {whole.get('lines')}, {whole.get('sources')}")
         check(whole.get("run", {}).get("ended") == "finished", f"a run that exits says it finished: {whole.get('run')}")
         if sys.platform == "linux":
             last = [c for c in after["chunks"] if "host memory (MiB)" in c.get("metrics", {})]
@@ -376,6 +396,8 @@ def check_clear(cli, exe):
             time.sleep(0.2)
         whole = merged(chunks(relay, code)["chunks"])
         check([k["id"] for k in whole["kernels"]] == [2], f"the relay has only what came after the clear: {whole['kernels']}")
+        check(plan_sources(whole) == ["void k() {\n  b;\n}\n"] and len(whole["lines"]) == 4,
+              f"a clear starts the source tables over: {whole.get('lines')}")
         check("<code>intellect train.cpp --viz</code>" in get(relay.url + "/")[2],
               "after a clear the list still shows the run's command line")
         program.finish()
@@ -431,7 +453,8 @@ def check_checkpoint(cli, exe):
         whole = merged(chunks(relay, code)["chunks"])
         check(status == 0 and [k["id"] for k in whole["kernels"]] == [1, 2] and len(whole["events"]) == 2
               and [v for _, v in whole["metrics"].get("progress", [])] == [1, 2]
-              and sum(r["count"] for r in whole["rollups"].values()) == 2 and whole.get("run", {}).get("ended") == "finished",
+              and sum(r["count"] for r in whole["rollups"].values()) == 2 and whole.get("run", {}).get("ended") == "finished"
+              and plan_sources(whole) == ["void k() {\n  a;\n}\n", "void k() {\n  b;\n}\n"],
               f"after a checkpoint the run still adds up to the whole trace: {status}, "
               f"{[k['id'] for k in whole['kernels']]}, {whole['metrics']}")
         listing = get(relay.url + "/")[2]
