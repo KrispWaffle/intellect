@@ -21,6 +21,9 @@ import numpy as np
 import torch
 from safetensors.torch import load_file
 
+# Of the largest logit; README.md justifies it.
+FLOAT32_ROUNDING = 1e-4
+
 if not __debug__:
     raise SystemExit("this script checks with assert; run it without python -O")
 
@@ -76,7 +79,6 @@ def llama(weights, config, ids, dtype):
 
 
 def distance(a, b):
-    """Per position: the largest logit difference and whether the top token agrees."""
     worst = np.abs(a.astype(np.float64) - b).max(axis=1)
     agree = a.argmax(axis=1) == b.argmax(axis=1)
     return worst, agree
@@ -108,10 +110,9 @@ def main():
         loose, loose_agree = distance(logits, bf16)
         print(f"{path}: vs PyTorch f32 max |diff| {exact.max():.6f}, top token {exact_agree.sum()}/{len(ids)}; "
               f"vs PyTorch bf16 max |diff| {loose.max():.4f}, {loose[1:].max():.4f} after the first position, top token {loose_agree.sum()}/{len(ids)}")
-        # Tolerances, justified in README.md.
-        assert exact.max() <= 1e-4 * scale, f"{path} is not PyTorch f32 to float32 rounding"
+        assert exact.max() <= FLOAT32_ROUNDING * scale, f"{path} is not PyTorch f32 to float32 rounding"
         assert exact_agree.all(), f"{path} picks another top token than PyTorch f32"
-        assert (loose <= noise + 1e-4 * scale).all(), f"{path} is farther from PyTorch bf16 than bf16 rounding explains"
+        assert (loose <= noise + FLOAT32_ROUNDING * scale).all(), f"{path} is farther from PyTorch bf16 than bf16 rounding explains"
 
 
 if __name__ == "__main__":

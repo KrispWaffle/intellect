@@ -1,9 +1,3 @@
-// SmolLM2 decode logits at every position of a fixed transcript, for
-// compare.py. Loads MODEL_DIR's checkpoint with its bf16 weights kept (or
-// widened with --f32), runs a chat prompt one token at a time through the
-// cached step, then decodes --tokens tokens greedily. Writes OUT: the int32
-// position count, vocabulary size and token ids, then each position's float32
-// logits.
 #include "../../examples/webgpu/smollm.hpp"
 #include <cstdio>
 #include <fstream>
