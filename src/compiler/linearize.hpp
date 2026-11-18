@@ -32,10 +32,11 @@ struct StageDescriptor {
   // output_numel / iterations of them unless the nest is padded: at the row-major position p in the
   // nest when there is one lane, else lane l of an Unroll axis of stride S at
   // (p / S) * S * lanes + l * S + p % S. The lanes of an outer Unroll axis
-  // are groups of an inner one's lanes placed the same way. A CpuScatter
-  // stage instead has one LOOP whose iteration o
-  // stores its slice [o * S, (o + 1) * S), S = output_numel / iterations,
-  // from an inner loop nest, then reads and rewrites elements of that slice.
+  // are groups of an inner one's lanes placed the same way. A CpuScatter or
+  // CudaWalk stage instead has one LOOP whose iteration o stores its own
+  // elements from an inner loop: o * A + k * B for k below
+  // output_numel / iterations, its slice (B = 1) or its column of rows
+  // (A = 1), then reads and rewrites only those elements.
   // A nest with padded axes runs more iterations than it has outputs. Each
   // of its STOREs names, after its value, one INDEX per padded digit: the
   // digit where it is a position of the output, else 0. The STORE's index

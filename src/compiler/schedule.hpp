@@ -56,6 +56,10 @@ SumOrder sum_order(ScheduleMode mode, genType backend);
 // and adds (or writes) each position whose id names the row, in ascending
 // order, skipping the rest. Its linearized stage stays the scalar per-element
 // program.
+// CudaWalk is the CPU scatter's walk on CUDA, for a table whose scatter axis is
+// its first: one thread per column of the rows that CudaWalkColumns deals it,
+// which copies them, then applies every id position in ascending order. It
+// matches the scalar schedule bit for bit; see Linearizer::emit_scatter_stage.
 // WgslAttention is a fused attention (see Attention), rendered from the plan:
 // one WGSL invocation per query row, wgsl_attention_rows rows of one lead to
 // a workgroup, which steps through the keys in tiles held in workgroup memory
@@ -63,9 +67,10 @@ SumOrder sum_order(ScheduleMode mode, genType backend);
 // rescales whenever the maximum grows. It reorders the scores' dot products
 // and the softmax's and output's sums. Its linearized stage is the program
 // that stores no scores but computes each output in Baseline's order.
-enum class ScheduleKind { Scalar, CudaTreeRow, CpuScatter, CudaScatter, WgslAttention };
+enum class ScheduleKind { Scalar, CudaTreeRow, CpuScatter, CudaScatter, CudaWalk, WgslAttention };
 inline constexpr ScheduleKind schedule_kinds[] = {ScheduleKind::Scalar, ScheduleKind::CudaTreeRow,
                                                    ScheduleKind::CpuScatter, ScheduleKind::CudaScatter,
+                                                   ScheduleKind::CudaWalk,
                                                    ScheduleKind::WgslAttention};
 inline constexpr int cpu_split_sum_lanes = 8;
 inline constexpr int max_cpu_partial_sums = 64;
@@ -202,6 +207,19 @@ struct CudaScatterChunks {
   std::uint64_t warps() const { return rows * chunks; }
 };
 CudaScatterChunks cuda_scatter_chunks(const IOp &scatter);
+
+// How a CudaWalk deals a scatter's table of rows x width elements: thread q of
+// groups * width takes column q % width of rows q / width + k * groups for k
+// below rows / groups. groups is the largest divisor of rows that keeps the
+// threads at most cuda_walk_threads, or 1 for a row wider than that. nullopt
+// where the scatter axis is not the table's first.
+inline constexpr int cuda_walk_threads = 4096;
+struct CudaWalkColumns {
+  int rows, width, groups;
+  int rows_per_thread() const { return rows / groups; }
+  int threads() const { return groups * width; }
+};
+std::optional<CudaWalkColumns> cuda_walk_columns(const IOp &scatter);
 
 // Sees the planner's first partition, made before it fuses an epilogue or a
 // prologue into a matmul or a reduction: the values it would store then, in

@@ -2453,6 +2453,114 @@ static void test_cpu_scatter() {
         "cuda scatter: one launch of warps over the 15 rows");
 }
 
+static Linearizer walk_program(const TensorPtr &out) {
+  ComputationGraph cg;
+  auto plan = plan_stages(cg.lower(out), genType::CUDA);
+  plan.stages.back().schedule = {ScheduleKind::CudaWalk};
+  Linearizer lin;
+  lin.linearize(plan, genType::CUDA);
+  return lin;
+}
+
+static void test_cuda_walk() {
+  const float nan = std::numeric_limits<float>::quiet_NaN();
+  struct Table { std::vector<int> table, ids; int groups; };
+  for (const Table &t : {Table{{7, 4}, {12}, 7}, Table{{6000, 1}, {40}, 3000}, Table{{12288, 3}, {5, 8}, 1024}}) {
+    const int rows = t.table[0], width = t.table[1];
+    HostTensor table{t.table, {}}, ids{t.ids, {}}, values{t.ids, {}};
+    values.shape.push_back(width);
+    for (int i = 0; i < rows * width; i++)
+      table.values.push_back(i % 7 == 3 ? -0.0f : i == 5 ? nan : 0.5f * static_cast<float>(i % 23) - 4.0f);
+    const float strays[] = {-1.0f, static_cast<float>(rows), 2.5f, nan, -0.0f};
+    for (size_t p = 0; p < host_count(t.ids); p++)
+      ids.values.push_back(p % 6 == 5 ? strays[p / 6 % 5] : static_cast<float>(p * 7 % 5 + rows / 2 * (p % 2)));
+    for (size_t i = 0; i < host_count(values.shape); i++)
+      values.values.push_back(i == 3 ? nan : i % 4 == 1 ? -0.0f : 0.25f * static_cast<float>(i % 13) - 1.5f);
+    const std::string name = "cuda walk " + std::to_string(rows) + "x" + std::to_string(width);
+    for (bool add : {false, true}) {
+      auto into = array(table.shape, table.values), at = array(ids.shape, ids.values),
+           from = array(values.shape, values.values);
+      auto out = add ? scatter_add(into, at, from, 0) : scatter(into, at, from, 0);
+      auto lin = walk_program(out);
+      const auto &stage = lin.stage_specs.at(0);
+      check(stage.loops.size() == 1 && stage.iterations == static_cast<size_t>(t.groups * width),
+            name + ": a thread for each column of each row group");
+      validate_stages(lin, "k");
+      const auto got = interpret(lin, static_cast<size_t>(rows * width));
+      const auto want = host_scatter(table, ids, values, 0, add).values;
+      for (size_t i = 0; i < got.size(); i++)
+        check(same_float(got[i], want[i]), name + (add ? " add" : " write") + ": host bits " + std::to_string(i));
+    }
+  }
+
+  auto table = array({8192, 2}, std::vector<float>(16384, 1.0f));
+  std::vector<float> id_values;
+  for (int p = 0; p < 40; p++) id_values.push_back(static_cast<float>(p * 37 % 8192));
+  auto out = scatter_add(table, array({40}, id_values), array({40, 2}, std::vector<float>(80, 0.5f)), 0);
+  validate_stages(walk_program(out), "k");
+  auto make = [](Linearizer &l, Op op, std::vector<IOpPtr> src, int arg, const IOpPtr &before) {
+    auto u = std::make_shared<IOp>();
+    u->op = op;
+    u->dtype = Dtype::INT;
+    u->arg = arg;
+    u->src = std::move(src);
+    l.iops.insert(std::find(l.iops.begin(), l.iops.end(), before), u);
+    return u;
+  };
+  auto own = [](Linearizer &l) {
+    const IOpPtr home = find_op(l, Op::INDEX, 2);
+    for (auto &u : l.iops)
+      if (u->op == Op::IDIV && u->src[0] == home)
+        return u;
+    return IOpPtr{};
+  };
+  using Mutation = std::function<void(Linearizer &)>;
+  const std::pair<const char *, Mutation> mutations[] = {
+    {"a rewrite between the thread's rows, inside their span", [&](Linearizer &l) {
+       const auto write = find_op(l, Op::STORE, 1);
+       const auto half = make(l, Op::CONST, {}, 2048, write);
+       const auto apart = make(l, Op::IMUL, {own(l), half}, 0, write);
+       write->src[1] = make(l, Op::IADD, {find_op(l, Op::LOOP), apart}, 0, write);
+       renumber(l);
+     }},
+    {"a rewrite past the thread's last row", [](Linearizer &l) { find_op(l, Op::INDEX, 2)->arg = 16384; }},
+    {"a rewrite at the values' index, which spans other columns", [](Linearizer &l) {
+       find_op(l, Op::STORE, 1)->src[1] = find_op(l, Op::LOAD, 3)->src[1];
+     }},
+    {"a copy whose threads share rows", [&](Linearizer &l) {
+       const auto copy = find_op(l, Op::STORE);
+       const auto half = make(l, Op::CONST, {}, 2048, copy);
+       const auto step = make(l, Op::IMUL, {find_op(l, Op::LOOP, 1), half}, 0, copy);
+       copy->src[1] = make(l, Op::IADD, {find_op(l, Op::LOOP), step}, 0, copy);
+       renumber(l);
+     }},
+  };
+  for (const auto &[name, mutate] : mutations) {
+    auto bad = walk_program(out);
+    mutate(bad);
+    expect_throw([&] { validate_kernel(bad, "k"); }, std::string("cuda walk: verifier rejects ") + name);
+  }
+
+  ComputationGraph cg;
+  auto plan = plan_stages(cg.lower(out), genType::CUDA);
+  plan.stages.back().schedule = {ScheduleKind::CudaWalk};
+  auto cuda = generate(out, options_for(genType::CUDA, "k"));
+  cuda.plan = plan;
+  render_test_plan(cuda);
+  check(cuda.launches.size() == 1 && cuda.launches[0].grid_x == 16 && cuda.launches[0].block_x == 256 &&
+            cuda.launches[0].output_numel == 16384 && !contains(cuda.source, "__ballot_sync") &&
+            contains(cuda.source, "if (tid >= 4096ull) return;"),
+        "cuda walk: one launch of a thread for each column of each of 2048 row groups");
+  for (auto backend : {genType::C, genType::LLVM, genType::ASM, genType::WGSL})
+    expect_throw([&] { validate_plan(plan, backend); }, "cuda walk: rejected off CUDA");
+  auto across = scatter_add(array({3, 5, 2}, std::vector<float>(30, 0.0f)), array({2}, {1.0f, 4.0f}),
+                            array({3, 2, 2}, std::vector<float>(12, 1.0f)), 1);
+  ComputationGraph inner;
+  auto inner_plan = plan_stages(inner.lower(across), genType::CUDA);
+  inner_plan.stages.back().schedule = {ScheduleKind::CudaWalk};
+  expect_throw([&] { validate_plan(inner_plan, genType::CUDA); }, "cuda walk: rejected off the first axis");
+}
+
 static void test_pad_bounds() {
   const int n = (1 << 24) + 1;
   auto out = slice(pad(expand(tensor(1.0f), {n}), {{0, 2}}, -1.0f), 0, n - 2, n + 2);
@@ -2951,6 +3059,7 @@ int main(int argc, char **argv) {
       {"wgsl_output_blocks", test_wgsl_output_blocks},
       {"group_placement", test_group_placement},
       {"cpu_scatter", test_cpu_scatter},
+      {"cuda_walk", test_cuda_walk},
       {"pad_bounds", test_pad_bounds},
       {"cpu_schedules", test_cpu_schedules},
       {"feature_validation", test_feature_validation},

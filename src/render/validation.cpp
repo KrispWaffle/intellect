@@ -1,6 +1,8 @@
 #include "render/codegen.hpp"
 #include <algorithm>
 #include <climits>
+#include <cstdlib>
+#include <numeric>
 #include <optional>
 #include <stdexcept>
 #include <unordered_set>
@@ -341,12 +343,26 @@ static std::optional<size_t> lane_positions(const std::vector<const IOp *> &stor
   return static_cast<size_t>(*written);
 }
 
-static bool outer_slices(const IOp &index, const std::vector<const IOp *> &loops, size_t count) {
+// What each iteration o of a copy nest [o, k] owns when its STORE writes
+// o * first + k * apart, k below extent, and the iterations tile [0, count).
+struct OwnedElements {
+  long long first, apart, extent;
+};
+
+static std::optional<OwnedElements> owned_elements(const IOp &index,
+                                                   const std::vector<const IOp *> &loops,
+                                                   size_t count) {
   const auto form = affine(index, loops);
-  if (!form || loops.empty())
-    return false;
-  const long long bound = std::get<int>(loops[0]->src[0]->arg);
-  return bound == 1 || (bound > 0 && (*form)[0] * bound == static_cast<long long>(count));
+  if (!form || loops.size() != 2 || form->back() != 0)
+    return std::nullopt;
+  std::vector<std::pair<long long, long long>> digits;
+  for (size_t k = 0; k < 2; k++)
+    if (const int bound = std::get<int>(loops[k]->src[0]->arg); bound != 1)
+      digits.push_back({(*form)[k], bound});
+  if (mixed_radix(digits, static_cast<long long>(count)) != static_cast<long long>(count))
+    return std::nullopt;
+  const int extent = std::get<int>(loops[1]->src[0]->arg);
+  return OwnedElements{(*form)[0], extent == 1 ? 1 : (*form)[1], extent};
 }
 
 struct IndexProgram {
@@ -444,7 +460,9 @@ private:
   std::unordered_set<const IOp *> open;
   int stage_dest = -1;
   std::vector<const IOp *> stage_nest, stage_stores;
-  bool slice_written = false;
+  // Set once a stage's copy nest has written every element of its
+  // destination: what each iteration of the stage wrote.
+  std::optional<OwnedElements> owned;
   size_t stages = 0;
   std::vector<size_t> covered;
   int pending = -1;
@@ -456,7 +474,14 @@ private:
   void check_loop(const IOp &u);
   void check_endloop(const IOp &u);
   void check_access(const IOp &u);
-  using OuterSplit = std::optional<std::pair<long long, Range>>;
+  // An index as first * (the stage's first loop) + rest, rest in range and a
+  // multiple of step (0 when rest is 0).
+  struct Outer {
+    long long first;
+    Range rest;
+    long long step;
+  };
+  using OuterSplit = std::optional<Outer>;
   using OuterMemo = std::unordered_map<const IOp *, OuterSplit>;
   OuterSplit split_outer_node(const IOp &index, OuterMemo &memo) const;
   const OuterSplit &split_outer(const IOp &index, OuterMemo &memo) const;
@@ -595,7 +620,7 @@ void Verifier::check_loop(const IOp &u) {
     stages++;
     stage_dest = -1;
     stage_stores.clear();
-    slice_written = false;
+    owned.reset();
   }
   bool dead = false;
   for (const IOp *l : loops)
@@ -630,8 +655,8 @@ void Verifier::check_endloop(const IOp &u) {
     size_t count = 1;
     for (const IOp *loop : stage_nest)
       count *= static_cast<size_t>(std::get<int>(loop->src[0]->arg));
-    slice_written = covered[stage_dest] == 0 && count == info.capacity[stage_dest] &&
-                    outer_slices(*stage_stores[0]->src[1], stage_nest, count);
+    if (covered[stage_dest] == 0 && count == info.capacity[stage_dest])
+      owned = owned_elements(*stage_stores[0]->src[1], stage_nest, count);
   }
   open.erase(loops.back());
   loops.pop_back();
@@ -646,28 +671,28 @@ int Verifier::buffer_of(const IOp &u) {
 
 Verifier::OuterSplit Verifier::split_outer_node(const IOp &index, OuterMemo &memo) const {
   if (&index == loops.front())
-    return std::pair<long long, Range>{1, {0, 0}};
+    return Outer{1, {0, 0}, 0};
   if ((index.op == Op::IADD || index.op == Op::IMUL) && index.src.size() == 2) {
     const OuterSplit &a = split_outer(*index.src[0], memo);
     const OuterSplit &b = split_outer(*index.src[1], memo);
     if (!a || !b)
       return std::nullopt;
     if (index.op == Op::IADD)
-      return std::pair<long long, Range>{
-          a->first + b->first, {a->second.lo + b->second.lo, a->second.hi + b->second.hi}};
+      return Outer{a->first + b->first,
+                   {a->rest.lo + b->rest.lo, a->rest.hi + b->rest.hi},
+                   std::gcd(a->step, b->step)};
     const IOp &lhs = *index.src[0], &rhs = *index.src[1];
     if (rhs.op != Op::CONST && lhs.op != Op::CONST)
-      return a->first || b->first ? std::nullopt
-                                  : std::optional<std::pair<long long, Range>>{
-                                        {0, ranges.at(&index)}};
+      return a->first || b->first ? std::nullopt : OuterSplit{Outer{0, ranges.at(&index), 1}};
     const auto &x = rhs.op == Op::CONST ? *a : *b;
     const long long factor = std::get<int>((rhs.op == Op::CONST ? rhs : lhs).arg);
-    return std::pair<long long, Range>{x.first * factor,
-                                       {x.second.lo * factor, x.second.hi * factor}};
+    return Outer{x.first * factor, {x.rest.lo * factor, x.rest.hi * factor}, x.step * factor};
   }
+  if (index.op == Op::CONST)
+    return Outer{0, ranges.at(&index), std::abs(static_cast<long long>(std::get<int>(index.arg)))};
   if (index.op == Op::IDIV || index.op == Op::IREM || index.op == Op::INDEX ||
-      index.op == Op::LOOP || index.op == Op::CONST)
-    return std::pair<long long, Range>{0, ranges.at(&index)};
+      index.op == Op::LOOP)
+    return Outer{0, ranges.at(&index), 1};
   return std::nullopt;
 }
 
@@ -675,20 +700,23 @@ const Verifier::OuterSplit &Verifier::split_outer(const IOp &index, OuterMemo &m
   if (auto known = memo.find(&index); known != memo.end())
     return known->second;
   OuterSplit split = split_outer_node(index, memo);
-  if (split && (outside_int(split->first) || outside_int(split->second.lo) || outside_int(split->second.hi)))
+  if (split && (outside_int(split->first) || outside_int(split->rest.lo) ||
+                outside_int(split->rest.hi) || outside_int(split->step)))
     split.reset();
   return memo[&index] = std::move(split);
 }
 
+// The access must be at o * first + k * apart for some k below extent, the
+// elements iteration o of the stage's copy nest wrote.
 void Verifier::check_in_slice(const IOp &u, int buffer) {
   const long long bound = std::get<int>(loops.front()->src[0]->arg);
-  const long long slice = static_cast<long long>(info.capacity[buffer]) / bound;
   OuterMemo memo;
   const OuterSplit &split = split_outer(*u.src[1], memo);
-  if (!split || (bound > 1 && split->first != slice) || split->second.lo < 0 ||
-      split->second.hi >= slice)
-    fail(where(u) + " accesses " + describe(buffer) + " outside the slice of " +
-         std::to_string(slice) + " elements its stage's iteration wrote");
+  if (!split || (bound > 1 && split->first != owned->first) || split->rest.lo < 0 ||
+      split->rest.hi > (owned->extent - 1) * owned->apart || split->step % owned->apart)
+    fail(where(u) + " accesses " + describe(buffer) + " outside the " +
+         std::to_string(owned->extent) + " elements, " + std::to_string(owned->apart) +
+         " apart, that its stage's iteration wrote");
 }
 
 void Verifier::check_access(const IOp &u) {
@@ -703,7 +731,7 @@ void Verifier::check_access(const IOp &u) {
         select.src[1]->dtype != Dtype::INT || std::get<int>(select.src[1]->arg) != 0)
       fail(where(u) + " mask operand must be an INDEX of an int value from 0, got " + where(select));
   }
-  if (masked && (u.src[0]->op == Op::DEFINE_SHARED || slice_written))
+  if (masked && (u.src[0]->op == Op::DEFINE_SHARED || owned))
     fail(where(u) + " is masked; only the STOREs of a stage's loop nest are");
   if (u.src[0]->op == Op::DEFINE_SHARED) {
     const IOp &at = *u.src[1];
@@ -722,7 +750,7 @@ void Verifier::check_access(const IOp &u) {
   const IOp &index = *u.src[1];
   if (!is_int_value(index))
     fail(where(u) + " index must be an int value, got " + where(index));
-  if (slice_written && b == stage_dest) {
+  if (owned && b == stage_dest) {
     if (!load)
       expect_float(u, *u.src[2]);
     check_in_slice(u, b);
@@ -1225,7 +1253,7 @@ KernelInfo validate_stages(const Linearizer &lin,
     const size_t whole = stage.output_numel - tail_stores.size() * tail_count;
     if (((rewrites || store_nest != nest) &&
          (nest.size() != 1 || store_nest.empty() || store_nest[0] != nest[0] ||
-          !outer_slices(*stores[0]->src[1], store_nest, whole))) ||
+          !owned_elements(*stores[0]->src[1], store_nest, whole))) ||
         tail_stores.size() * tail_count > stage.output_numel ||
         lane_positions(stores, store_nest, whole) != whole ||
         (!stage.tail.empty() &&

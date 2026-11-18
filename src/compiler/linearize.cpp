@@ -1162,14 +1162,22 @@ void Linearizer::emit_scatter_stage(const StagePlan &plan, const IOpPtr &global)
   for (int d = 0; d < axis; d++)
     outer *= node->shape[d];
   const int slice = numel / outer, inner = slice / rows;
+  // An iteration q owns elements first + k * apart for k below owned: a
+  // CpuScatter iteration its slice, a CudaWalk thread its column of rows.
+  const auto walk = plan.schedule.kind == ScheduleKind::CudaWalk ? cuda_walk_columns(*node)
+                                                                 : std::nullopt;
+  if (plan.schedule.kind == ScheduleKind::CudaWalk && !walk)
+    throw std::logic_error("a CUDA walk needs the scatter axis first");
+  const int iterations = walk ? walk->threads() : outer, owned = numel / iterations;
+  const int apart = walk ? walk->threads() : 1;
   size_t begin = iops.size();
-  const int o = open_nest(outer);
+  const int o = open_nest(iterations);
   const IOpPtr loop = vars[o].nest[0];
   while (iops[begin] != loop)
     begin++;
-  const Index slice_start = times(digit(o, 1, outer), slice);
-  const int t = open_nest(slice);
-  const IOpPtr copy_at = lower(add(slice_start, digit(t, 1, slice)));
+  const Index first = walk ? digit(o, 1, iterations) : times(digit(o, 1, outer), slice);
+  const int t = open_nest(owned);
+  const IOpPtr copy_at = lower(add(first, times(digit(t, 1, owned), apart)));
   const IOpPtr element = read(table, copy_at);
   auto copy = emit(Op::STORE, Dtype::FLOAT);
   copy->src = {global, copy_at, element};
@@ -1180,30 +1188,57 @@ void Linearizer::emit_scatter_stage(const StagePlan &plan, const IOpPtr &global)
     const IOpPtr id = read(ids, lower(position));
     auto row = emit(Op::INDEX, Dtype::INT, rows);
     row->src = {id};
-    auto round_trip = emit(Op::ITOF, Dtype::FLOAT);
-    round_trip->src = {row};
-    auto valid = emit(Op::CMPEQ, Dtype::FLOAT);
-    valid->src = {round_trip, id};
-    const Index row_start = add(slice_start, times(opaque(row, rows), inner));
-    const Index value_start =
-        add(times(digit(o, 1, outer), static_cast<long long>(count) * inner),
-            times(position, inner));
-    const int i = open_nest(inner);
-    const Index step = digit(i, 1, inner);
-    const IOpPtr at = lower(add(row_start, step));
-    auto current = emit(Op::LOAD, Dtype::FLOAT);
-    current->src = {global, at};
-    IOpPtr update = read(values, lower(add(value_start, step)));
-    if (node->op == Op::SCATTER_ADD) {
-      auto sum = emit(Op::ADD, Dtype::FLOAT);
-      sum->src = {current, update};
-      update = sum;
+    auto apply = [&](const IOpPtr &valid, const IOpPtr &at, const Index &value_at) {
+      auto current = emit(Op::LOAD, Dtype::FLOAT);
+      current->src = {global, at};
+      IOpPtr update = read(values, lower(value_at));
+      if (node->op == Op::SCATTER_ADD) {
+        auto sum = emit(Op::ADD, Dtype::FLOAT);
+        sum->src = {current, update};
+        update = sum;
+      }
+      auto next = emit(Op::WHERE, Dtype::FLOAT);
+      next->src = {valid, update, current};
+      auto write = emit(Op::STORE, Dtype::FLOAT);
+      write->src = {global, at, next};
+    };
+    auto names = [&](const IOpPtr &k) {
+      auto round_trip = emit(Op::ITOF, Dtype::FLOAT);
+      round_trip->src = {k};
+      auto valid = emit(Op::CMPEQ, Dtype::FLOAT);
+      valid->src = {round_trip, id};
+      return valid;
+    };
+    if (walk) {
+      // The thread's k-th row, row lowest + k * groups: the id's row when the
+      // id names one of the thread's rows, else its first row (k = 0), which
+      // the id does not name. `stray` is 1 when the id's row lies in another
+      // thread's column; it pushes `home` past rows, where INDEX gives 0.
+      const int groups = walk->groups;
+      const Index lowest = digit(o, inner, groups), column = digit(o, 1, inner);
+      const IOpPtr first_row = lower(lowest);
+      auto above = emit(Op::INDEX, Dtype::INT, rows);
+      above->src = {row, first_row};
+      const Index offset = opaque(above, rows);
+      const Index stray = div(add(mod(offset, groups), Index{{}, groups - 1}), groups);
+      const IOpPtr pushed = lower(add(offset, times(stray, rows))), zero = iconst(0);
+      auto home = emit(Op::INDEX, Dtype::INT, rows);
+      home->src = {pushed, zero};
+      const Index own = div(opaque(home, rows), groups);
+      const IOpPtr valid = names(lower(add(lowest, times(own, groups))));
+      apply(valid, lower(add(first, times(own, apart))),
+            add(times(position, inner), column));
+    } else {
+      const IOpPtr valid = names(row);
+      const Index row_start = add(first, times(opaque(row, rows), inner));
+      const Index value_start =
+          add(times(digit(o, 1, outer), static_cast<long long>(count) * inner),
+              times(position, inner));
+      const int i = open_nest(inner);
+      const Index step = digit(i, 1, inner);
+      apply(valid, lower(add(row_start, step)), add(value_start, step));
+      close_nest(i);
     }
-    auto next = emit(Op::WHERE, Dtype::FLOAT);
-    next->src = {valid, update, current};
-    auto write = emit(Op::STORE, Dtype::FLOAT);
-    write->src = {global, at, next};
-    close_nest(i);
     close_nest(p);
   }
   close_nest(o);
@@ -1219,7 +1254,7 @@ void Linearizer::emit_stage(const StagePlan &plan, const IOpPtr &global,
   vars.clear();
   next_ordinal = 0;
   const auto &schedule = plan.schedule;
-  if (schedule.kind == ScheduleKind::CpuScatter)
+  if (schedule.kind == ScheduleKind::CpuScatter || schedule.kind == ScheduleKind::CudaWalk)
     return emit_scatter_stage(plan, global);
   struct Level {
     int lanes, stride;
