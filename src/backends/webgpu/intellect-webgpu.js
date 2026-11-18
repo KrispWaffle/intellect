@@ -1,7 +1,9 @@
 // Runs a kernel or program that intellect's export_webgpu() wrote, in a
 // browser with WebGPU. <name>.json lists the buffers, the stages with each
 // stage's WGSL module, the named inputs and any state; <name>.safetensors
-// holds the other inputs' values, float16 where that kept them exact enough.
+// holds the other inputs' values: f16 and bf16 inputs as they are, which the
+// kernels read and widen, and float32 inputs as float16 where that kept them
+// exact enough.
 // A program's state stays on the GPU: each run copies the state's new values
 // over it after computing the output.
 //
@@ -79,6 +81,10 @@ function widenHalf(halves) {
   return out;
 }
 
+const NARROW_DTYPES = { f16: 'F16', bf16: 'BF16' };
+
+// Each tensor's loader takes its buffer's storage: an f16 or bf16 buffer gets
+// the file's bits as they are, any other buffer float32 values.
 function readSafetensors(bytes) {
   const length = Number(new DataView(bytes.buffer, bytes.byteOffset, 8).getBigUint64(0, true));
   const header = JSON.parse(new TextDecoder().decode(bytes.subarray(8, 8 + length)));
@@ -91,9 +97,23 @@ function readSafetensors(bytes) {
     const view = (Type) => at % Type.BYTES_PER_ELEMENT === 0
       ? new Type(bytes.buffer, at, (end - begin) / Type.BYTES_PER_ELEMENT)
       : new Type(bytes.slice(data + begin, data + end).buffer);
-    if (info.dtype === 'F16') tensors.set(name, () => widenHalf(view(Uint16Array)));
-    else if (info.dtype === 'F32') tensors.set(name, () => view(Float32Array));
-    else throw new Error(`Unsupported safetensors dtype ${info.dtype} for ${name}`);
+    if (!['F16', 'BF16', 'F32'].includes(info.dtype))
+      throw new Error(`Unsupported safetensors dtype ${info.dtype} for ${name}`);
+    tensors.set(name, (storage) => {
+      if (storage) {
+        if (info.dtype !== NARROW_DTYPES[storage])
+          throw new Error(`${name} is ${info.dtype}, but its buffer holds ${storage}`);
+        const halves = view(Uint16Array);
+        if (halves.length % 2 === 0) return halves;
+        // writeBuffer takes whole 4-byte words.
+        const padded = new Uint16Array(halves.length + 1);
+        padded.set(halves);
+        return padded;
+      }
+      if (info.dtype === 'F16') return widenHalf(view(Uint16Array));
+      if (info.dtype === 'F32') return view(Float32Array);
+      throw new Error(`${name} is ${info.dtype}, but its buffer holds float32`);
+    });
   }
   return tensors;
 }
@@ -157,9 +177,9 @@ export async function loadKernel(name, { device, meta, scratch, base = location.
     });
     for (const [i, b] of meta.buffers.entries()) {
       if (!b.weight) continue;
-      const values = weights.get(b.weight);
-      if (!values) throw new Error(`${name}.safetensors has no ${b.weight}`);
-      device.queue.writeBuffer(bindings[i].buffer, 0, values());
+      const load = weights.get(b.weight);
+      if (!load) throw new Error(`${name}.safetensors has no ${b.weight}`);
+      device.queue.writeBuffer(bindings[i].buffer, 0, load(b.storage));
     }
     prepared = meta.launches.map((launch) => {
       // A dispatch may not read and write one buffer, even different ranges of

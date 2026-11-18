@@ -8,6 +8,7 @@ import copy
 from fractions import Fraction
 import http.server
 import json
+import math
 from pathlib import Path
 import queue
 import shutil
@@ -25,14 +26,35 @@ NOT_FLOAT16 = -2049.0
 B = [NOT_FLOAT16 if j == 5 else (j - 8) / 16 for j in range(16)]
 STATE = [float(j - 5) for j in range(16)]
 STEP_RUNS = [[float(j % 4 + 1 + run) for j in range(16)] for run in range(2)]
+# Odd-length bf16 weights {1, -3, 0.15625, 3.140625, -0.5} times a page's x.
+ODD_BF16 = [0x3F80, 0xC040, 0x3E20, 0x4049, 0xBF00]
+ODD_X = [1.0, 2.0, -4.0, 0.5, 3.0]
 
 
 def floats(values):
     return ", ".join(f"{float(v)!r}f" for v in values)
 
 
+def float_bits(value):
+    return struct.unpack("<I", struct.pack("<f", value))[0]
+
+
+def widened_bits(h, storage):
+    """The float32 bits of 16-bit pattern h, from the format's definition."""
+    mantissa_bits = 10 if storage == "f16" else 7
+    exponent_bits = 15 - mantissa_bits
+    bias = (1 << (exponent_bits - 1)) - 1
+    sign, exponent, mantissa = h >> 15, (h >> mantissa_bits) & ((1 << exponent_bits) - 1), h & ((1 << mantissa_bits) - 1)
+    if exponent == (1 << exponent_bits) - 1:
+        return sign << 31 | 0x7F800000 | mantissa << (23 - mantissa_bits)
+    magnitude = (math.ldexp(mantissa, 1 - bias - mantissa_bits) if exponent == 0
+                 else math.ldexp(mantissa + (1 << mantissa_bits), exponent - bias - mantissa_bits))
+    return float_bits(-magnitude if sign else magnitude)
+
+
 PROGRAM = f"""
 #include "intellect.hpp"
+#include <numeric>
 
 int main() {{
   const auto out = webgpu_export_directory();
@@ -44,6 +66,13 @@ int main() {{
   auto state = tensor({{16}}, {{{floats(STATE)}}});
   auto step = tensor({{16}}, std::vector<float>(16));
   export_webgpu("counter", state * tensor(3.0f), {{{{state, state + step}}}}, out, {{{{"step", step}}}});
+  std::vector<std::uint16_t> patterns(65536);
+  std::iota(patterns.begin(), patterns.end(), std::uint16_t(0));
+  export_webgpu(generate(tensor({{65536}}, StorageType::F16, patterns), {{genType::WGSL, "f16_copy"}}), out);
+  export_webgpu(generate(tensor({{65536}}, StorageType::BF16, patterns), {{genType::WGSL, "bf16_copy"}}), out);
+  auto odd = tensor({{5}}, StorageType::BF16, {{{", ".join(map(str, ODD_BF16))}}});
+  auto odd_x = tensor({{5}}, std::vector<float>(5));
+  export_webgpu(generate(odd * odd_x, {{genType::WGSL, "odd_bf16"}}), out, {{{{"x", odd_x}}}});
 }}
 """
 
@@ -72,7 +101,8 @@ try {
       outputs[name] = [];
       for (const values of runs[name]) {
         const arrays = Object.fromEntries(Object.entries(values).map(([input, v]) => [input, new Float32Array(v)]));
-        outputs[name].push(Array.from(await kernel.run(arrays)));
+        // Bits, since JSON has no NaN, infinity or -0.
+        outputs[name].push(Array.from(new Uint32Array((await kernel.run(arrays)).buffer)));
       }
     }
     const missing = structuredClone(metas[0]);
@@ -100,16 +130,41 @@ class Unavailable(Exception):
 
 
 def expected():
+    """Each kernel's outputs, run by run, as float32 bits."""
     rows = []
     for x in X_RUNS:
         y = [[sum(Fraction(x[i][k]) * W[k][j] for k in range(8)) + Fraction(B[j]) for j in range(16)]
              for i in range(4)]
-        rows.append([float(v - max(row)) for row in y for v in row])
+        rows.append([float_bits(float(v - max(row))) for row in y for v in row])
     counter, state = [], list(STATE)
     for step in STEP_RUNS:
-        counter.append([3 * s for s in state])
+        counter.append([float_bits(3 * s) for s in state])
         state = [s + d for s, d in zip(state, step)]
-    return {"rows": rows, "counter": counter}
+    odd = [float_bits(struct.unpack("<f", struct.pack("<I", widened_bits(h, "bf16")))[0] * x)
+           for h, x in zip(ODD_BF16, ODD_X)]
+    return {"rows": rows, "counter": counter,
+            "f16_copy": [[widened_bits(h, "f16") for h in range(65536)]],
+            "bf16_copy": [[widened_bits(h, "bf16") for h in range(65536)]],
+            "odd_bf16": [odd]}
+
+
+def differences(outputs, reference):
+    """The first few outputs that differ from the reference, as hex bits."""
+    found = []
+    for name, runs in reference.items():
+        got_runs = outputs.get(name)
+        if got_runs is None or len(got_runs) != len(runs):
+            found.append(f"{name}: {None if got_runs is None else len(got_runs)} runs, expected {len(runs)}")
+            continue
+        for run, (got, want) in enumerate(zip(got_runs, runs)):
+            if len(got) != len(want):
+                found.append(f"{name} run {run}: {len(got)} outputs, expected {len(want)}")
+                continue
+            found += [f"{name} run {run} element {i:#06x}: {g:#010x}, expected {w:#010x}"
+                      for i, (g, w) in enumerate(zip(got, want)) if g != w]
+    if set(outputs) != set(reference):
+        found.append(f"kernels {sorted(outputs)}, expected {sorted(reference)}")
+    return found
 
 
 def verdict(report, reference):
@@ -118,7 +173,8 @@ def verdict(report, reference):
     adapter = report["adapter"]
     if adapter is None:
         raise Unavailable("Chromium found no WebGPU adapter")
-    assert report["outputs"] == reference, f"the page computed {report['outputs']}, expected {reference}"
+    wrong = differences(report["outputs"], reference)
+    assert not wrong, f"{len(wrong)} outputs differ: " + "; ".join(wrong[:20])
     assert "has no missing" in report["failedLoad"], f"a load without its weight gave {report['failedLoad']!r}"
     assert not report["leftScope"], "a failed load left an error scope on the device"
     if adapter.get("isFallbackAdapter") is not False:
@@ -198,12 +254,23 @@ def main():
               json.loads(header[8:8 + int.from_bytes(header[:8], "little")]).items()}
     assert sorted(dtypes.values()) == ["F16", "F32"], f"W is float16 and B float32: {dtypes}"
     assert json.loads((out / "counter.json").read_text(encoding="utf-8"))["state"], "counter keeps state"
+    for name, storage, dtype, count in [("f16_copy", "f16", "F16", 65536), ("bf16_copy", "bf16", "BF16", 65536),
+                                        ("odd_bf16", "bf16", "BF16", 5)]:
+        meta = json.loads((out / f"{name}.json").read_text(encoding="utf-8"))
+        narrow = [b for b in meta["buffers"] if b.get("storage")]
+        assert [(b["storage"], b["bytes"]) for b in narrow] == [(storage, (count * 2 + 3) // 4 * 4)], \
+            f"{name} has one {storage} buffer of 2 bytes an element: {meta['buffers']}"
+        data = (out / f"{name}.safetensors").read_bytes()
+        info = json.loads(data[8:8 + int.from_bytes(data[:8], "little")])[narrow[0]["weight"]]
+        assert info["dtype"] == dtype and info["data_offsets"][1] - info["data_offsets"][0] == count * 2, \
+            f"{name} stores its {storage} weight as {dtype}: {info}"
 
     reference = expected()
     (out / "index.html").write_text(PAGE, encoding="utf-8")
     (out / "silent.html").write_text("<!doctype html><title>reports nothing</title>\n", encoding="utf-8")
     (out / "runs.json").write_text(json.dumps({"rows": [{"x": sum(x, [])} for x in X_RUNS],
-                                               "counter": [{"step": step} for step in STEP_RUNS]}),
+                                               "counter": [{"step": step} for step in STEP_RUNS],
+                                               "f16_copy": [{}], "bf16_copy": [{}], "odd_bf16": [{"x": ODD_X}]}),
                                    encoding="utf-8")
     server = Server(out)
     try:
@@ -215,14 +282,14 @@ def main():
             unavailable(str(error))
         print(f"the page matched on {report['adapter']}")
 
-        wrong = copy.deepcopy(reference)
-        bits = struct.unpack("<I", struct.pack("<f", wrong["rows"][1][3]))[0]
-        wrong["rows"][1][3] = struct.unpack("<f", struct.pack("<I", bits + 1))[0]
-        try:
-            verdict(report, wrong)
-            raise SystemExit("a one-ulp difference passed")
-        except AssertionError:
-            pass
+        for name, run, element in [("rows", 1, 3), ("f16_copy", 0, 0x7C01), ("bf16_copy", 0, 0x0001)]:
+            wrong = copy.deepcopy(reference)
+            wrong[name][run][element] += 1
+            try:
+                verdict(report, wrong)
+                raise SystemExit(f"a one-ulp difference in {name} passed")
+            except AssertionError:
+                pass
 
         software = browse(args.chromium, server.url("index.html"), ["--use-webgpu-adapter=swiftshader"], 120, server,
                           args.scratch / "software.log")

@@ -32,7 +32,7 @@ static NarrowLoads narrow_loads(genType backend) {
   case genType::CUDA:
     return {"CUDA", true};
   case genType::WGSL:
-    return {"WGSL", false};
+    return {"WGSL", true};
   }
   return {"an unknown backend", false};
 }

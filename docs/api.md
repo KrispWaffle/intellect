@@ -63,8 +63,8 @@ float32 ARRAY holding each element widened exactly, subnormals, `-0`,
 infinities and NaN payloads included, or `t` itself when it holds float32.
 Every load a kernel makes of such an input widens it the same way, and all
 arithmetic stays float32, so a run on narrow inputs gives the same bits as
-the run on their `widen()`ed copies. C, LLVM and CUDA read narrow inputs;
-for assembly and WGSL, `generate()` throws `std::invalid_argument` naming
+the run on their `widen()`ed copies. C, LLVM, CUDA and WGSL read narrow
+inputs; for assembly, `generate()` throws `std::invalid_argument` naming
 the input binding, its shape and its storage, and no backend widens an input
 on the host. See [f16 and bf16 inputs](operations.md#f16-and-bf16-inputs).
 
@@ -293,7 +293,7 @@ The function sees placeholder inputs while it is traced:
 - ARRAY tensors the function closes over, such as parameters, stay live. Every
   call reads their current values, so updating `w->values()` changes the next
   result without recompiling. A captured tensor may hold f16 or bf16 on C,
-  CUDA and Nerve: the kernels' loads widen it, and an output that is such a
+  CUDA, Nerve and WebGPU: the kernels' loads widen it, and an output that is such a
   tensor gets a copy stage that widens it. Inputs, outputs and `write_back` tensors must
   hold float32, and an f16 or bf16 one throws `std::invalid_argument` naming
   its storage.

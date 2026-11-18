@@ -14,7 +14,7 @@ namespace {
 // Helper functions a stage may call. WGSL bounds the error of sin and cos only
 // absolutely and on [-pi, pi], has no erf, and leaves pow undefined for
 // negative bases, so these replace the builtins.
-enum Helper { Bits, IsNan, Erf, Pow, Trig, HelperCount };
+enum Helper { Bits, IsNan, Erf, Pow, Trig, WidenBf16, WidenF16, HelperCount };
 
 constexpr const char *helper_source[HelperCount] = {
     // A bit pattern as a runtime value: a constant expression may not be an
@@ -71,7 +71,47 @@ constexpr const char *helper_source[HelperCount] = {
     "  let v = select(s, c, (quadrant & 1) == 1);\n"
     "  return select(v, -v, quadrant >= 2);\n"
     "}\n",
+    // Element i of a 16-bit array packed two to a u32, widened with integer
+    // steps and bitcast only: float arithmetic could flush subnormals or
+    // assume no infinity or NaN, and these keep every pattern's bits.
+    "fn widen_bf16(word: u32, i: u32) -> f32 {\n"
+    "  return bitcast<f32>(select(word << 16u, word & 0xffff0000u, (i & 1u) == 1u));\n"
+    "}\n",
+    // f16 subnormals are normal float32 values.
+    "fn widen_f16(word: u32, i: u32) -> f32 {\n"
+    "  let h = (word >> ((i & 1u) * 16u)) & 0xffffu;\n"
+    "  let sign = (h & 0x8000u) << 16u;\n"
+    "  let e = (h >> 10u) & 0x1fu;\n"
+    "  let m = h & 0x3ffu;\n"
+    "  if (e == 31u) { return bitcast<f32>(sign | 0x7f800000u | (m << 13u)); }\n"
+    "  if (e != 0u) { return bitcast<f32>(sign | ((e + 112u) << 23u) | (m << 13u)); }\n"
+    "  if (m == 0u) { return bitcast<f32>(sign); }\n"
+    "  let p = firstLeadingBit(m);\n"
+    "  return bitcast<f32>(sign | ((p + 103u) << 23u) | ((m << (23u - p)) & 0x7fffffu));\n"
+    "}\n",
 };
+
+constexpr const char *helper_name[HelperCount] = {"f32_bits", "is_nan",     "erf_f32", "pow_f32",
+                                                  "trig_f32", "widen_bf16", "widen_f16"};
+
+std::string call(Helper h, const std::string &args, bool (&used)[HelperCount]) {
+  used[h] = true;
+  if (h == Pow) used[Bits] = used[IsNan] = true;
+  return std::string(helper_name[h]) + "(" + args + ")";
+}
+
+// A narrow input binding is an array<u32> holding two 16-bit elements per
+// word, element i in bits (i & 1) * 16 of word i >> 1: the tensor's bytes on a
+// little-endian WebGPU buffer, so hosts upload them unchanged.
+constexpr struct {
+  StorageType storage;
+  Helper widen;
+} wgsl_widenings[] = {{StorageType::BF16, WidenBf16}, {StorageType::F16, WidenF16}};
+
+// Element index (any integer expression) of a global, as float32.
+std::string read_element(const std::string &name, StorageType storage, const std::string &index) {
+  return storage == StorageType::F32 ? name + "[" + index + "]" : name + "_at(u32(" + index + "))";
+}
 
 std::string hex(uint32_t bits) {
   char text[16];
@@ -80,15 +120,21 @@ std::string hex(uint32_t bits) {
 }
 
 std::unordered_map<size_t, std::string> declare_bindings(const KernelInfo &info, const KernelLaunch &launch,
-                                                         size_t index, std::ostringstream &out) {
+                                                         size_t index, std::ostringstream &out,
+                                                         bool (&used)[HelperCount]) {
   std::unordered_map<size_t, std::string> names;
   const auto bindings = wgsl_stage_bindings(launch);
   for (size_t b = 0; b < bindings.size(); b++) {
     const size_t global = bindings[b];
     const std::string name = "s" + std::to_string(index) + "_" + param_name(info, global);
     const bool written = b + 1 == bindings.size();
+    const StorageType storage = info.storage[global];
     out << "@group(0) @binding(" << b << ") var<storage, " << (written ? "read_write" : "read") << "> " << name
-        << ": array<f32>;\n";
+        << (storage == StorageType::F32 ? ": array<f32>;\n" : ": array<u32>;\n");
+    for (const auto &w : wgsl_widenings)
+      if (w.storage == storage)
+        out << "fn " << name << "_at(i: u32) -> f32 { return " << call(w.widen, name + "[i >> 1u], i", used)
+            << "; }\n";
     names[global] = name;
   }
   return names;
@@ -109,7 +155,7 @@ public:
       tree_acc = spec.reduction->acc;
       tree_op = spec.reduction->update->op;
     }
-    globals = declare_bindings(info, launch, index, out);
+    globals = declare_bindings(info, launch, index, out, used);
     if (tree_loop)
       out << "var<workgroup> " << partial() << ": array<f32, " << launch.block_x << ">;\n";
     out << "@compute @workgroup_size(" << launch.block_x << ")\n"
@@ -187,13 +233,7 @@ private:
     return it->second;
   }
 
-  std::string helper(Helper h, const std::string &args) {
-    used[h] = true;
-    static constexpr const char *names[HelperCount] = {"f32_bits", "is_nan", "erf_f32", "pow_f32",
-                                                       "trig_f32"};
-    if (h == Pow) used[Bits] = used[IsNan] = true;
-    return std::string(names[h]) + "(" + args + ")";
-  }
+  std::string helper(Helper h, const std::string &args) { return call(h, args, used); }
 
   // A runtime value, never a constant expression: WGSL evaluates those when
   // it creates the shader and rejects one that is or computes an infinity or
@@ -342,10 +382,12 @@ private:
       emit("let ", name, " = f32(", val(u->src[0]), ");");
       val_map[u->id] = name;
       break;
-    case Op::LOAD:
-      emit("let ", name, " = ", val(u->src[0]), "[", val(u->src[1]), "];");
+    case Op::LOAD: {
+      const StorageType storage = info.storage[static_cast<size_t>(std::get<int>(u->src[0]->arg))];
+      emit("let ", name, " = ", read_element(val(u->src[0]), storage, val(u->src[1])), ";");
       val_map[u->id] = name;
       break;
+    }
     case Op::STORE:
       emit(tree_loop ? "if (lid == 0u) { " : "", val(u->src[0]), "[", val(u->src[1]), "] = ", val(u->src[2]),
            tree_loop ? "; }" : ";");
@@ -408,11 +450,13 @@ std::uint32_t attention_tile(const Attention &a) {
 
 struct AttentionOperand {
   std::string buffer, offset;
+  StorageType storage;
   std::vector<std::int64_t> strides;
   std::int64_t stride(size_t from_end) const { return strides[strides.size() - from_end]; }
+  std::string at(const std::string &index) const { return read_element(buffer, storage, index); }
 };
 
-AttentionOperand attention_operand(const KernelPlan &plan, const IOp &matmul, int side,
+AttentionOperand attention_operand(const KernelPlan &plan, const KernelInfo &info, const IOp &matmul, int side,
                                    const std::unordered_map<size_t, std::string> &names) {
   auto view = matmul_operand(plan.buffer_specs, matmul.src[side]);
   size_t global = 0;
@@ -432,19 +476,20 @@ AttentionOperand attention_operand(const KernelPlan &plan, const IOp &matmul, in
       term += " * " + std::to_string(t.stride) + "u";
     offset += (offset.empty() ? "" : " + ") + term;
   }
-  return {names.at(global), offset.empty() ? "0u" : offset, std::move(view.strides)};
+  return {names.at(global), offset.empty() ? "0u" : offset, info.storage[global], std::move(view.strides)};
 }
 
 void attention_stage(const KernelPlan &plan, const KernelInfo &info, const Attention &a,
                      const KernelLaunch &launch, size_t index, std::ostringstream &out,
                      bool (&used)[HelperCount]) {
   used[Bits] = true;
-  const auto names = declare_bindings(info, launch, index, out);
+  const auto names = declare_bindings(info, launch, index, out, used);
   const std::string prefix = "s" + std::to_string(index) + "_";
   const std::string keys = prefix + "keys", values = prefix + "values";
   const std::string &output = names.at(launch.destination_buffer);
-  const auto q = attention_operand(plan, *a.product, 0, names), k = attention_operand(plan, *a.product, 1, names),
-             v = attention_operand(plan, *a.value, 1, names);
+  const auto q = attention_operand(plan, info, *a.product, 0, names),
+             k = attention_operand(plan, info, *a.product, 1, names),
+             v = attention_operand(plan, info, *a.value, 1, names);
   const int head = a.head(), width = a.value_head(), queries = a.queries(), count = a.keys();
   const int d4 = (head + 3) / 4, w4 = (width + 3) / 4;
   const std::uint32_t tile = attention_tile(a), tail = static_cast<std::uint32_t>(count) % tile;
@@ -471,7 +516,7 @@ void attention_stage(const KernelPlan &plan, const KernelInfo &info, const Atten
     std::string lanes;
     for (int c = 4 * i; c < 4 * i + 4; c++)
       lanes += (c > 4 * i ? ", " : "") +
-               (c < head ? q.buffer + "[" + (c ? "qa + " + u(c * q.stride(1)) : "qa") + "]" : std::string("0.0"));
+               (c < head ? q.at(c ? "qa + " + u(c * q.stride(1)) : "qa") : std::string("0.0"));
     line(1, "let q" + std::to_string(i) + " = vec4<f32>(" + lanes + ");");
   }
   line(1, "let ka = " + k.offset + ";");
@@ -501,7 +546,7 @@ void attention_stage(const KernelPlan &plan, const KernelInfo &info, const Atten
       const std::string element = padded ? "min(" + lane + ", " + u(extent - 1) + ")"
                                   : c && lane_stride != 1 ? "(" + lane + ")"
                                                           : lane;
-      const std::string read = x.buffer + "[x + " + times(element, lane_stride) + "]";
+      const std::string read = x.at("x + " + times(element, lane_stride));
       lanes += (c ? ", " : "") + (padded ? "select(0.0, " + read + ", " + lane + " < " + u(extent) + ")" : read);
     }
     line(indent, tile_name + "[e] = vec4<f32>(" + lanes + ");");
@@ -565,7 +610,6 @@ WgslCode generate_wgsl(const KernelPlan &plan, const std::string &kernel_name) {
   Linearizer lin;
   lin.linearize(plan, genType::WGSL, true);
   const auto info = validate_stages(lin, kernel_name);
-  require_float_globals(info, "WGSL");
   const auto stages = lowered_stages(plan, lin);
   WgslCode code;
   std::string body;

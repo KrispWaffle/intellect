@@ -1,4 +1,7 @@
 #include "intellect.hpp"
+#include "backends/webgpu/jit.hpp"
+#include "backends/webgpu/program.hpp"
+#include "backends/webgpu/runtime_test.hpp"
 #include "compiler/program_plan.hpp"
 #include "runtime/program.hpp"
 #include "support/check.hpp"
@@ -26,7 +29,7 @@
 namespace fs = std::filesystem;
 
 namespace {
-enum class Target { Native, Cuda, Nerve };
+enum class Target { Native, Cuda, Nerve, WebGpu };
 
 struct Config {
   fs::path root;
@@ -127,7 +130,7 @@ const std::map<Backend, Expect> expected{{Backend::C, Expect::Converts},
                                          {Backend::LLVM, Expect::Converts},
                                          {Backend::ASM, Expect::Refuses},
                                          {Backend::CUDA, Expect::Converts},
-                                         {Backend::WGSL, Expect::Refuses}};
+                                         {Backend::WGSL, Expect::Converts}};
 
 std::vector<Backend> generated_backends() {
   std::vector<Backend> found;
@@ -173,6 +176,7 @@ using Tensors = std::vector<std::shared_ptr<Tensor>>;
 using Build = std::function<std::shared_ptr<Tensor>(const Tensors &)>;
 
 std::vector<Backend> readers() {
+  if (config.target == Target::WebGpu) return {Backend::WGSL};
   if (config.target != Target::Native) return {Backend::CUDA};
   std::vector<Backend> backends{Backend::C};
   if (!config.clang.empty()) backends.push_back(Backend::LLVM);
@@ -180,8 +184,9 @@ std::vector<Backend> readers() {
 }
 
 std::string name(Backend backend) {
-  return backend == Backend::C      ? "C"
-         : backend == Backend::LLVM ? "LLVM"
+  return backend == Backend::C                ? "C"
+         : backend == Backend::LLVM           ? "LLVM"
+         : backend == Backend::WGSL           ? "WebGPU"
          : config.target == Target::Nerve ? "Nerve"
                                           : "CUDA";
 }
@@ -228,6 +233,7 @@ std::vector<float> run_nerve(const GeneratedKernel &k, const std::string &what) 
 }
 
 std::vector<float> run(const GeneratedKernel &k, const std::string &what) {
+  if (k.backend == Backend::WGSL) return run_poisoned(WebGpuKernel::compile(k), what);
   if (k.backend != Backend::CUDA) return run_poisoned(JitKernel::compile(k, native(k.backend)), what);
   return config.target == Target::Nerve ? run_nerve(k, what) : run_cuda(k, what);
 }
@@ -285,7 +291,7 @@ void expect_widened_bits(const std::string &what, const Build &build, const Tens
   check(took, what + ": the plan has a " + path + " stage");
   if (launch)
     check(std::any_of(narrow.launches.begin(), narrow.launches.end(), launch),
-          what + ": a launch takes the CUDA form of the path");
+          what + ": a launch takes the backend's form of the path");
   same_bits(run(narrow, what + " narrow"), run(wide, what + " widened"), what);
 }
 
@@ -295,12 +301,15 @@ struct ReadPath {
   Tensors others;
   Build build;
   std::function<bool(const KernelLaunch &, ScheduleMode)> cuda = {};
+  std::function<bool(const KernelLaunch &, ScheduleMode)> wgsl = {};
 };
 
 std::vector<ReadPath> read_paths() {
   const auto ids = tensor({6}, {3, 0, 99, 3, 41, 7});
   return {
       {"elementwise", "mul", {32, 64}, {random_floats({32, 64}, 1)},
+       [](const Tensors &t) { return t[0] * t[1]; }},
+      {"odd element count", "mul", {7, 9}, {random_floats({7, 9}, 7)},
        [](const Tensors &t) { return t[0] * t[1]; }},
       {"broadcast", "add", {1, 64}, {random_floats({32, 64}, 2)},
        [](const Tensors &t) { return t[0] + t[1]; }},
@@ -318,6 +327,14 @@ std::vector<ReadPath> read_paths() {
       {"scatter table", "scatter", {100, 16}, {ids, random_floats({6, 16}, 5)},
        [](const Tensors &t) { return scatter(t[0], t[1], t[2]); },
        [](const KernelLaunch &l, ScheduleMode) { return l.schedule.kind == ScheduleKind::CudaScatter; }},
+      {"attention whose queries, keys and values are one tensor", "matmul", {2, 70, 16}, {},
+       [](const Tensors &t) {
+         return matmul(nn::softmax(matmul(t[0], permute(t[0], {0, 2, 1})) * tensor(0.25f)), t[0]);
+       },
+       {},
+       [](const KernelLaunch &l, ScheduleMode mode) {
+         return mode == ScheduleMode::Baseline || l.schedule.kind == ScheduleKind::WgslAttention;
+       }},
   };
 }
 
@@ -349,8 +366,8 @@ void read_path_battery() {
           GenerateOptions options{backend};
           options.schedule = mode;
           Launch launch;
-          if (backend == Backend::CUDA && path.cuda)
-            launch = [&](const KernelLaunch &l) { return path.cuda(l, mode); };
+          const auto &form = backend == Backend::CUDA ? path.cuda : backend == Backend::WGSL ? path.wgsl : nullptr;
+          if (form) launch = [&](const KernelLaunch &l) { return form(l, mode); };
           expect_widened_bits(what, path.build, inputs, references, type, options, path.stage, launch);
         }
 }
@@ -419,9 +436,9 @@ void bindings() {
                                       "a kernel named after a widening function", "codegen: ");
 }
 
-template <class Input, class Kernel, class Context>
-void device_bindings(Kernel kernel, const Context &context, const std::string &prefix) {
-  const std::string device = name(Backend::CUDA) + ": ";
+// The kernel multiplies bf16 {1, 2, -3} by float32 {1, 2, 3}.
+template <class Kernel> void rebinding(Kernel &kernel, const std::string &prefix) {
+  const std::string device = name(kernel.generated().backend) + ": ";
   auto invalid = [&](auto call, const std::string &what) {
     const auto message = rejects_exactly<std::invalid_argument>(call, device + what, prefix);
     check(message.find("bf16") != std::string::npos, device + what + " names the storage: " + message);
@@ -430,19 +447,34 @@ void device_bindings(Kernel kernel, const Context &context, const std::string &p
   const std::vector<float> values{1, 2, 3};
   invalid([&] { kernel.bind_input(0, values); }, "float values for a bf16 input");
   invalid([&] { kernel.bind_input(0, tensor({3}, {1, 2, 3})); }, "a float32 tensor for a bf16 input");
-  auto buffer = context.allocate({3}), output = context.allocate({3});
-  buffer.upload(values);
-  const Input inputs[] = {{0, &buffer}};
-  invalid([&] { kernel.run_device(inputs, output); }, "a device buffer for a bf16 input");
   kernel.bind_input(0, tensor({3}, StorageType::BF16, {0x3F80, 0x4000, 0x4000}));
   same_bits(kernel.run(), {1, 4, 6}, device + "a rebound bf16 tensor that differs in its last element");
   kernel.reset_inputs();
   same_bits(kernel.run(), {1, 4, -9}, device + "the retained bf16 tensor after reset");
 }
 
+template <class Input, class Kernel, class Context>
+void device_bindings(Kernel kernel, const Context &context, const std::string &prefix) {
+  rebinding(kernel, prefix);
+  auto buffer = context.allocate({3}), output = context.allocate({3});
+  buffer.upload(std::vector<float>{1, 2, 3});
+  const Input inputs[] = {{0, &buffer}};
+  const auto message = rejects_exactly<std::invalid_argument>([&] { kernel.run_device(inputs, output); },
+                                                              "a device buffer for a bf16 input", prefix);
+  check(message.find("bf16") != std::string::npos, "a device buffer for a bf16 input names the storage: " + message);
+}
+
+std::shared_ptr<Tensor> rebinding_graph() {
+  return tensor({3}, StorageType::BF16, {0x3F80, 0x4000, 0xC040}) * tensor({3}, {1, 2, 3});
+}
+
 void device_bindings() {
-  const auto w = tensor({3}, StorageType::BF16, {0x3F80, 0x4000, 0xC040});
-  const auto generated = generate(w * tensor({3}, {1, 2, 3}), {Backend::CUDA});
+  if (config.target == Target::WebGpu) {
+    auto kernel = WebGpuKernel::compile(generate(rebinding_graph(), {Backend::WGSL}));
+    rebinding(kernel, "webgpu: ");
+    return;
+  }
+  const auto generated = generate(rebinding_graph(), {Backend::CUDA});
   if (config.target == Target::Nerve) {
     NerveOptions options;
     options.context = nerve_context();
@@ -494,6 +526,8 @@ FunctionOptions function_options(bool resident, std::shared_ptr<Tensor> state) {
   } else if (config.target == Target::Nerve) {
     o.compile = Device::nerve();
     o.compile.nerve.context = nerve_context();
+  } else if (config.target == Target::WebGpu) {
+    o.compile = Device::webgpu();
   } else {
     o.compile = Device::cpu();
     o.compile.native.compiler = config.cc;
@@ -602,6 +636,31 @@ void programs() {
                                  "a float32 download of an f16 input");
 }
 
+void webgpu_programs() {
+  using namespace program_detail;
+  const auto w = random_narrow({3, 5}, StorageType::F16, 31), x = random_floats({5}, 32);
+  const auto plan = plan_program({w * x}, {Backend::WGSL});
+  ValueId id = 0;
+  while (plan.values[id].input != w) ++id;
+  webgpu_detail::ProgramExecutor program(plan, 0);
+  std::vector<ProgramUpload> uploads;
+  for (ValueId v = 0; v < plan.values.size(); ++v)
+    if (const auto input = plan.values[v].input) uploads.push_back({v, input->bytes()});
+  program.upload_inputs(uploads);
+  program.run();
+  std::vector<float> got(15);
+  const ProgramDownload download{plan.results[0], got};
+  program.download(std::span(&download, 1));
+  same_bits(got, run(generate(widen(w) * x, {Backend::WGSL}), "WebGPU on widened weights"),
+            "a WebGPU program reads its 30-byte f16 upload");
+  std::vector<float> narrow_input(15);
+  const ProgramDownload input_download{id, narrow_input};
+  const auto message = rejects_exactly<std::invalid_argument>(
+      [&] { program.download(std::span(&input_download, 1)); }, "a float32 download of an f16 input",
+      "webgpu program: ");
+  check(message.find("f16") != std::string::npos, "the refused download names the storage: " + message);
+}
+
 void viewer_preview() {
   const auto trace = config.root / "trace.json";
   viz::enable();
@@ -622,11 +681,27 @@ int main(int argc, char **argv) {
       if (a == "--require-llvm") config.required_llvm = true;
       else if (a == "--cuda") config.target = Target::Cuda;
       else if (a == "--nerve") config.target = Target::Nerve;
+      else if (a == "--webgpu") config.target = Target::WebGpu;
       else if (a == "--require") config.required = true;
       else if (i + 1 < argc && a == "--work-root") config.root = argv[++i];
       else if (i + 1 < argc && a == "--cc") config.cc = argv[++i];
       else if (i + 1 < argc && a == "--clang") config.clang = argv[++i];
       else throw std::runtime_error("unknown/incomplete argument: " + a);
+    }
+    if (config.target == Target::WebGpu) {
+      const auto available = webgpu_availability();
+      if (!available.available) {
+        std::cout << available.reason << '\n';
+        return config.required ? 1 : 77;
+      }
+      webgpu_detail::test::upload_output_before_run(true);
+      conversions();
+      read_path_battery();
+      device_bindings();
+      functions();
+      webgpu_programs();
+      std::cout << "Storage on WebGPU (" << available.reason << "): " << checks << " checks passed\n";
+      return 0;
     }
     if (config.target != Target::Native) {
       auto available = CudaJitKernel::availability();
