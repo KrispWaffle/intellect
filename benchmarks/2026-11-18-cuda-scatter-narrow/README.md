@@ -21,8 +21,9 @@ at `ffed028`. Two passes, fixed beforehand.
 
 Each kernel is compiled with `CudaJitKernel`. A sample is one
 `run_batched_into` batch of about 20 ms, timed between two GPU events. The
-runtime's test hook fills the kernel's output with `0xde` bytes before each
-batch, and the batch's output must equal a host loop bit for bit; a walk with
+runtime's test hook fills the kernel's device output with `0xde` bytes before
+each batch, the host buffer it downloads into holds NaN, and the batch's output
+must equal a host loop bit for bit; a walk with
 its add made a multiply fails that check (`reject.log`). Kernels take
 turns in a rotating order, and a row is the median of 7 samples in ms per
 call. `run_passes.sh` compiles the program once, runs the rejection check, and

@@ -7,6 +7,7 @@
 #include <algorithm>
 #include <cstdio>
 #include <cstring>
+#include <limits>
 #include <regex>
 #include <stdexcept>
 #include <string>
@@ -55,7 +56,7 @@ std::vector<Shape> walk_range() {
   return s;
 }
 
-std::vector<Shape> outside_rule() {
+std::vector<Shape> rule_edges() {
   std::vector<Shape> s;
   for (int ids : {8, 2048}) {
     s.push_back({1 << 20, 1, ids});
@@ -68,6 +69,8 @@ std::vector<Shape> outside_rule() {
   s.push_back({200000, 1, 256});
   s.push_back({3 << 17, 2, 256});
   s.push_back({300000, 3, 256});
+  for (int ids : {16, 256, 1024}) s.push_back({135061, 1, ids});
+  s.push_back({135061, 2, 1024});
   return s;
 }
 } // namespace
@@ -85,7 +88,7 @@ int main(int argc, char **argv) try {
   cuda_detail::test::poison_device_memory(true);
   std::printf("rows,width,ids,selected,kernel,ms\n");
   std::vector<Shape> all = walk_range();
-  for (const Shape &s : outside_rule()) all.push_back(s);
+  for (const Shape &s : rule_edges()) all.push_back(s);
   for (const Shape &s : none ? std::vector<Shape>{} : all) {
     std::vector<float> ids(size_t(s.ids)), values(size_t(s.ids) * size_t(s.width));
     for (int i = 0; i < s.ids; i++) ids[size_t(i)] = float(i * 7919LL % std::max(1, s.rows / 3));
@@ -126,6 +129,7 @@ int main(int argc, char **argv) try {
 
     std::vector<float> got(reference.size());
     auto time = [&](Kernel &k, size_t calls) {
+      std::fill(got.begin(), got.end(), std::numeric_limits<float>::quiet_NaN());
       k.kernel.run_batched_into(got, calls);
       if (std::memcmp(got.data(), reference.data(), got.size() * sizeof(float)) != 0)
         throw std::runtime_error(k.name + ": output differs from the host loop for " +
