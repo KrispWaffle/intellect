@@ -1,0 +1,5 @@
+61 positions, vocabulary 49152, largest |logit| 47.97
+PyTorch bf16 vs PyTorch f32: max |diff| 13.8231, 0.5979 after the first position (median 0.3060), top token agrees at 61/61 positions
+cpu.logits: vs PyTorch f32 max |diff| 0.000853, top token 61/61; vs PyTorch bf16 max |diff| 13.8223, 0.5979 after the first position, top token 61/61
+cuda.logits: vs PyTorch f32 max |diff| 0.000492, top token 61/61; vs PyTorch bf16 max |diff| 13.8226, 0.5979 after the first position, top token 61/61
+webgpu.logits: vs PyTorch f32 max |diff| 0.000710, top token 61/61; vs PyTorch bf16 max |diff| 13.8224, 0.5979 after the first position, top token 61/61
