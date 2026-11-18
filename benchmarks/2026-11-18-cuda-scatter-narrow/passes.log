@@ -1,0 +1,2 @@
+pass1: exit 0 rows 704 load before 1.20 3.82 5.28 after 1.52 2.74 4.56
+pass2: exit 0 rows 704 load before 1.20 2.42 4.34 after 2.91 3.08 4.24

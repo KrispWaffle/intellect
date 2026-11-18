@@ -1697,20 +1697,30 @@ scatter along any axis but the first.
 `scatter_add` along a table's first axis takes `CudaWalk`, with the reason
 `CUDA walk by id position`, when all of these hold:
 
-- rows of at most 8 elements;
-- at least 131,072 rows, and at least 65,536 times the row's width;
+- rows of at most 8 elements, and at least 131,072 rows for rows of up to 4
+  elements, 262,144 for 5 or 6 and 524,288 for 7 or 8;
 - at most 2^22 elements;
 - 16 to 1,024 ids;
 - at least 1,024 threads, so a row count with no divisor near 4,096 / D stays
   on the other kernels.
 
-That is the range the sweep timed it winning in. {{SWEEP}}
+That is the range in which the sweep timed it under 0.9 of the other kernels' time for every id count. On an RTX 3060 Ti (CUDA
+12.9), over tables of 32,768 rows up to 2^22 elements with rows of 1 to 16
+and 16 to 1,024 ids, the walk took 0.02 to 0.67 of the time of the kernel the
+rule replaces on each of the 91 shapes it takes, median 0.30. A `[4194304, 1]`
+table with 1,024 ids took 0.194 ms against 8.51 ms for the scalar stage, and
+`[2097152, 2]` 0.185 ms against 6.18 ms for the ballot kernel. Outside the
+rule it loses where the table is short: up to 3.1 times the ballot kernel on
+`[32768, 16]` with 256 ids, and 5.2 times the scalar stage on `[131071, 1]`,
+whose prime row count leaves one thread per column.
 
 **What it leaves.** `nvcc` loads a position's value only where the id names
 the thread's row when the source writes `match ? __fadd_rn(element, value) :
 element`. The renderer writes the sum as its own statement, as it does every
 IR value, so every thread loads it. The hand-written kernel that loads it only
-on a match took {{HAND}}.
+on a match took 0.50 to 1.07 of the walk's time on those shapes: a median
+of 0.74 on rows of 8 and 1.02 on rows of 1, and 0.182 ms against 0.361 ms on
+`[524288, 8]` with 1,024 ids.
 
 The method and every row are in
 [`benchmarks/2026-11-18-cuda-scatter-narrow`](https://github.com/KrispWaffle/intellect/tree/main/benchmarks/2026-11-18-cuda-scatter-narrow).

@@ -15,7 +15,9 @@ selects. The ids are those of
 `../2026-11-10-embedding-backward/scatter_sweep.cpp`,
 `(i * 7919) % max(1, rows / 3)`.
 
-{{SETUP}}
+RTX 3060 Ti (driver 575.57.08, CUDA 12.9 NVRTC with the library's options),
+Intel Core i7-12700, Linux 6.8, GCC 13.3 for the host program, release build
+at `ffed028`. Two passes, fixed beforehand.
 
 Each kernel is compiled with `CudaJitKernel`. A sample is one
 `run_batched_into` batch of about 20 ms, timed between two GPU events. Before
@@ -41,4 +43,92 @@ INTELLECT=<release build>/intellect ./run_passes.sh pass1 pass2
 python3 analyze.py pass1.csv pass2.csv > analysis.txt
 ```
 
-{{RESULT}}
+## Result
+
+The passes agree within 8.2% on every row, and 653 of 704 within 5%
+(`analysis.txt` takes the slower of the two). `Default` takes `cuda_walk` on
+91 of the 176 shapes, and each runs in 0.02 to 0.67 of the time of the kernel
+main's rule picks, median 0.30. None of them is slower. Some of them, with
+times in microseconds:
+
+| Table, ids | Main's kernel | `scalar` | `cuda_scatter` | `cuda_walk` |
+|---|---|---:|---:|---:|
+| 131072x1, 16 | scalar | 6.2 | 27.6 | 4.0 |
+| 200000x1, 256 | scalar | 105.5 | 82.9 | 35.1 |
+| 4194304x1, 1024 | scalar | 8513.5 | 12339.2 | 193.8 |
+| 131072x2, 256 | cuda_scatter | 135.4 | 55.8 | 31.4 |
+| 393216x2, 256 | cuda_scatter | 395.4 | 160.5 | 42.5 |
+| 2097152x2, 1024 | cuda_scatter | 8515.6 | 6183.5 | 185.3 |
+| 300000x3, 256 | cuda_scatter | 462.2 | 128.2 | 53.2 |
+| 131072x4, 256 | cuda_scatter | 268.9 | 55.8 | 36.4 |
+| 262144x6, 256 | cuda_scatter | 803.1 | 111.4 | 74.1 |
+| 524288x8, 1024 | cuda_scatter | 8515.6 | 1552.9 | 360.5 |
+
+**The rule.** Rows of at most 8 elements; at least 131,072 rows for rows of
+up to 4, 262,144 for 5 or 6 and 524,288 for 7 or 8; at most 2^22 elements; 16
+to 1,024 ids; and a row count with a divisor that gives the walk at least
+1,024 threads. The row bounds are the smallest timed row counts at which the
+walk ran under 0.9 of main's kernel for every id count. One step shorter, it
+took 0.93 of the scalar stage at 65,536 rows of 1 with 16 ids, 1.05 of the
+ballot kernel at 65,536 rows of 2 with 256 ids, 1.16 at 131,072 rows of 6 and
+0.91 at 262,144 rows of 8. Widths 5 and 7 were not timed and take the next
+timed width's bound.
+
+**Left on main's kernel.** `analysis.txt` lists 44 shapes outside the rule
+where the walk ran under 0.9 of main's kernel: shorter tables at some id
+counts, 8 and 2048 ids, and tables of 2^23 elements. The rule stays inside
+what was timed winning for every id count. Where it loses, it loses on short
+tables: 3.1 times the ballot kernel on `[32768, 16]` with 256 ids, and 5.2
+times the scalar stage on `[131071, 1]`, a prime row count with one thread
+per column, which the thread bound keeps on main's kernel.
+
+**What the walk leaves.** `walk_sum_in_select` is the compiler's walk with
+its sum moved inside the select, `match ? __fadd_rn(element, value) :
+element`, where `nvcc` loads the value only on a match. On the shapes the
+walk takes, it took 0.50 to 1.07 of the walk's time: a median of 0.74 on rows
+of 8, 0.77 on rows of 6 and 1.02 on rows of 1. The renderer writes the sum as
+its own statement, as it does every IR value, so the compiler's walk loads
+the value at every position. Rendering a select's single-use operands inside
+it would change every C and CUDA kernel with a `WHERE`, so it is left out.
+
+**On the RTX 5070.** The same command reruns the passes there; #121 records
+the result.
+
+## Before building: the go/no-go sweep
+
+`gonogo/` holds the measurement that decided to build the walk, run before any
+compiler change against `main` at `9c50844`. `narrow_gonogo.cpp` takes the
+scalar and ballot kernels from `generate_cuda` with the schedule forced and
+times them against hand-written walks, all as CUDA source compiled with the
+library's NVRTC options and launched through the driver, each batch poisoned
+with NaN and compared bit for bit with a host loop (`--reject` makes a walk
+that adds nothing, which fails). Its walks:
+
+| Kernel | Each thread |
+|---|---|
+| `walk L` | #96's walk: one column of L contiguous rows |
+| `stride L` | one column of the rows r, r + G, ..., L of them, so a warp's copy is coalesced; a position whose id names another thread's row rewrites the row of its own nearest below the id's |
+| `stride0 L` | `stride L`, but such a position rewrites the thread's first row, the arrangement the compiler emits |
+| `fill+walk` | two launches: one thread per element fills, then one thread per column walks all rows |
+
+Built against the `main` reference library:
+
+```sh
+g++ -O2 -std=c++20 -DINTELLECT_ENABLE_CUDA=1 -DINTELLECT_ENABLE_NERVE=1 -I<main>/src \
+  -I/usr/local/cuda/include narrow_gonogo.cpp <main>/build/release/libintellect_core.a \
+  -L/usr/local/cuda/lib64 -lnvrtc -lcuda -ldl -lpthread -o narrow_gonogo
+./run_passes.sh pass1
+python3 summary.py pass1.csv
+```
+
+One pass ran in a quiet window (`passes.log`); a second was stopped once the
+first had decided the question, so these rows have no pass-to-pass check. On
+2^16 to 2^22-element tables of rows of 1 to 16 with 16 to 1024 ids, a
+`stride0` walk with about 4,096 threads took 0.02 to 0.59 of today's kernel
+(median 0.24) on the 36 shapes the rule now takes, and lost on short tables
+with many ids, up to 7.6 times on `[4096, 16]` with 1024 ids. These are
+hand-written kernels in which `nvcc` loads the value only on a match; the
+compiler's walk loads it at every position (see the result above). Over the 36 shapes the
+rule now takes, `fill+walk` took 1.05 to 2.33 times the `stride0` walk
+(median 1.40), so the walk ships alone and a stage of two launches is not
+needed; `walk L` took a median 2.56 times it.
