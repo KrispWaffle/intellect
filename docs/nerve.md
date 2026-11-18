@@ -332,4 +332,7 @@ generation with a new descriptor format or parameter layout:
 - NVRTC's output for a new target can differ in other ways the cubin reader
   must accept: code for sm_86 keeps 64 bit literals in a constant buffer of
   each kernel's own and uses REL relocations, while code for sm_120 does
-  neither. `nerve.unit` runs the reader on every verified generation's target.
+  neither. A kernel with more than 544 pointer arguments lists them with
+  another attribute, and for sm_86 places them at 0x1a80 instead of right
+  after the driver's parameters. `nerve.unit` runs the reader on every
+  verified generation's target.
