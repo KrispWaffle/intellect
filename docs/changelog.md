@@ -160,6 +160,10 @@ collapsed. -->
       tiles the copy where the size threshold tiles it, with M up to 64, N up to 1,024
       and K up to 16,384: 0.44 to 0.93 of the time on an RTX 3060 Ti. The 32x32 tile
       needs 17 or more of its blocks. ([#246](https://github.com/KrispWaffle/intellect/pull/246))
+    - A CUDA scatter along the first axis of a tall table of rows of 1 to 8 elements, such as
+      a small embedding's table gradient over a large vocabulary, walks the id positions with
+      a thread per column of a group of rows: 0.02 to 0.67 of the time on an RTX 3060 Ti, bit
+      for bit the same. ([#259](https://github.com/KrispWaffle/intellect/pull/259))
 
     ### Fixed
 

@@ -192,14 +192,26 @@ int main() {
       }
     }
     {
-      struct Boundary { std::vector<int> table; int axis, ids; bool rows; };
+      enum Kind { Scalar, Rows, Walk };
+      struct Boundary { std::vector<int> table; int axis, ids; Kind kind; };
       const Boundary boundaries[] = {
-          {{64}, 0, 1024, false},      {{64, 1}, 0, 1024, false},
-          {{64, 2}, 0, 127, false},    {{64, 2}, 0, 128, true},
-          {{64, 4}, 0, 63, false},     {{64, 4}, 0, 64, true},
-          {{64, 7}, 0, 36, false},     {{64, 7}, 0, 37, true},
-          {{64, 8}, 0, 1, true},       {{3, 9, 2}, 1, 127, false},
-          {{3, 9, 2}, 1, 128, true},   {{3, 9, 4, 2}, 1, 1, true},
+          {{64}, 0, 1024, Scalar},          {{64, 1}, 0, 1024, Scalar},
+          {{64, 2}, 0, 127, Scalar},        {{64, 2}, 0, 128, Rows},
+          {{64, 4}, 0, 63, Scalar},         {{64, 4}, 0, 64, Rows},
+          {{64, 7}, 0, 36, Scalar},         {{64, 7}, 0, 37, Rows},
+          {{64, 8}, 0, 1, Rows},            {{3, 9, 2}, 1, 127, Scalar},
+          {{3, 9, 2}, 1, 128, Rows},        {{3, 9, 4, 2}, 1, 1, Rows},
+          {{131072}, 0, 16, Walk},          {{131072, 1}, 0, 15, Scalar},
+          {{131072, 2}, 0, 1024, Walk},     {{131072, 2}, 0, 1025, Rows},
+          {{65536, 2}, 0, 256, Rows},       {{65536, 4}, 0, 64, Rows},
+          {{131072, 4}, 0, 64, Walk},       {{131072, 5}, 0, 64, Rows},
+          {{262144, 6}, 0, 64, Walk},       {{262144, 8}, 0, 64, Rows},
+          {{524288, 8}, 0, 64, Walk},       {{524288, 9}, 0, 64, Rows},
+          {{2097152, 4}, 0, 64, Rows},      {{196608, 2}, 0, 64, Walk},
+          {{131071, 1}, 0, 64, Scalar},     {{2, 131072, 2}, 1, 64, Scalar},
+          {{524288, 2, 4}, 0, 64, Walk},    {{262144, 2, 4}, 0, 64, Rows},
+          {{131072, 3}, 0, 64, Walk},       {{135061, 1}, 0, 16, Scalar},
+          {{135061, 2}, 0, 1024, Rows},
       };
       for (const auto &b : boundaries) {
         auto values_shape = b.table;
@@ -214,14 +226,13 @@ int main() {
             options.schedule = schedule;
             const auto generated = generate(output, options);
             const auto &stage = generated.plan.stages.back();
-            const auto expected = backend == genType::C ? ScheduleKind::CpuScatter
-                                  : b.rows              ? ScheduleKind::CudaScatter
-                                                        : ScheduleKind::Scalar;
+            const ScheduleKind cuda[] = {ScheduleKind::Scalar, ScheduleKind::CudaScatter, ScheduleKind::CudaWalk};
+            const char *reasons[] = {"scalar scatter: rows below the CUDA scatter threshold",
+                                     "CUDA scatter by table row", "CUDA walk by id position"};
+            const auto expected = backend == genType::C ? ScheduleKind::CpuScatter : cuda[b.kind];
             check(stage.schedule.kind == expected, name + ": " + schedule_name(stage.schedule.kind));
             if (backend == genType::CUDA)
-              check(stage.reason == (b.rows ? "CUDA scatter by table row"
-                                            : "scalar scatter: rows below the CUDA scatter threshold"),
-                    name + ": reason " + stage.reason);
+              check(stage.reason == reasons[b.kind], name + ": reason " + stage.reason);
           }
         }
       }

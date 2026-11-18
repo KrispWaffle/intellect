@@ -592,6 +592,10 @@ that the helpers reject bad registrations and set the documented properties.
   on a device. `cuda.residency` also runs hand-written kernels into poisoned
   outputs, in a per-configuration PTX cache directory.
   `cuda.compile` and `cuda.hardware` include the schedule cases.
+  `cuda.hardware` also forces the [CUDA walk](performance.md#cuda-walks) on
+  every numeric case's scatter along a table's first axis and on narrow
+  tables whose ids repeat and name no row, and compares each with the host
+  reference bit for bit; a walk that multiplies where it should add fails it.
   `cuda.nvrtc.cache` checks that every compile input changes the PTX cache
   key.
 - `webgpu.source`: WGSL source and plans without Dawn, such as output blocks,

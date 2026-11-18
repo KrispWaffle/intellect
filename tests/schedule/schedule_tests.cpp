@@ -651,6 +651,7 @@ static void recipe_is_the_plan() {
       {"softmax", nn::softmax(t({64, 256}))},
       {"scatter", scatter_add(t({64, 16}), t({32}), t({32, 16}))},
       {"narrow scatter", scatter_add(t({64, 1}), t({32}), t({32, 1}))},
+      {"tall narrow scatter", scatter_add(t({131072, 2}), t({64}), t({64, 2}))},
       {"gather", gather(t({64, 16}), t({32}))},
       {"elementwise", t({8, 8}) * t({8, 8}) + t({8})},
   };
@@ -690,7 +691,7 @@ static void recipe_is_the_plan() {
         "reduction below tree threshold, in 32-thread blocks", "scalar reduction of a fused producer",
         "CUDA output block", "WGSL output block", "WGSL workgroup tree reduction",
         "row group with tree sums", "CPU scatter by id position", "CUDA scatter by table row",
-        "scalar scatter: rows below the CUDA scatter threshold", "scalar gather or scatter stage",
+        "CUDA walk by id position", "scalar scatter: rows below the CUDA scatter threshold", "scalar gather or scatter stage",
         "scalar backend", "scalar elementwise or reduction stage", "WGSL renders other stages as scalar loops"})
     check(taken.count(reason) == 1, std::string("a recipe graph takes the rule: ") + reason);
 }

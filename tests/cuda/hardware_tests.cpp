@@ -1653,6 +1653,92 @@ static size_t scatter_oracle(const std::vector<NumericCase> &cases, bool reuse) 
   return compared;
 }
 
+static size_t walk_oracle(const std::vector<NumericCase> &cases, bool reuse) {
+  size_t compared = 0;
+  struct Walked {
+    GeneratedKernel walk, scalar;
+    size_t forced = 0;
+  };
+  auto walked = [&](const TensorPtr &output, bool optimize) {
+    GenerateOptions go{genType::CUDA};
+    go.optimize = optimize;
+    go.kernel_name = "walk_oracle";
+    Walked w{generate(output, go), {}};
+    w.scalar = w.walk;
+    for (size_t i = 0; i < w.walk.plan.stages.size(); ++i) {
+      auto &stage = w.walk.plan.stages[i];
+      if (stage.compute && stage.compute == stage.value && checked_numel(stage.value->shape) &&
+          (stage.compute->op == Op::SCATTER || stage.compute->op == Op::SCATTER_ADD) &&
+          cuda_walk_columns(*stage.compute)) {
+        stage.schedule = {ScheduleKind::CudaWalk};
+        w.scalar.plan.stages[i].schedule = {};
+        ++w.forced;
+      }
+    }
+    render_test_plan(w.walk);
+    render_test_plan(w.scalar);
+    return w;
+  };
+  auto exact = [&](const std::vector<float> &got, const std::vector<float> &scalar,
+                   const std::vector<float> &want, float tolerance, const std::string &name) {
+    check(got.size() == want.size() && got.size() == scalar.size(), name + " size");
+    for (size_t i = 0; i < got.size(); ++i) {
+      check(std::bit_cast<uint32_t>(got[i]) == std::bit_cast<uint32_t>(scalar[i]),
+            name + " scalar bits " + std::to_string(i));
+      check(host_matches(got[i], want[i], tolerance), name + " host element " + std::to_string(i));
+    }
+  };
+  fails_with([&] { exact({0.0f}, {0.0f}, {-0.0f}, 0.0f, "walk check: +0 for -0"); },
+             "walk check: +0 for -0 host element");
+  auto run = [&](GeneratedKernel k) { return CudaJitKernel::compile(std::move(k), shared_options(reuse)).run(); };
+  for (const auto &c : cases)
+    for (bool optimize : {false, true}) {
+      Tensors inputs;
+      for (const auto &h : c.inputs) inputs.push_back(std::make_shared<Tensor>(h.shape, h.values));
+      auto w = walked(c.build(inputs), optimize);
+      if (!w.forced) continue;
+      exact(run(w.walk), run(w.scalar), c.ref(c.inputs).values, c.tolerance(), c.name + " CUDA walk");
+      ++compared;
+    }
+  const float nan = std::numeric_limits<float>::quiet_NaN();
+  HostRandom rng(47);
+  struct Narrow { std::vector<int> table, ids; };
+  for (const Narrow &n : {Narrow{{4099, 1}, {300}}, Narrow{{6000, 2}, {1000}}, Narrow{{2048, 8}, {16, 16}},
+                          Narrow{{37, 3}, {64}}, Narrow{{512, 4}, {0}}})
+    for (bool accumulate : {false, true}) {
+      HostTensor table = host_random(rng, n.table), ids{n.ids, {}};
+      table.values[1] = -0.0f;
+      table.values[2] = nan;
+      const int rows = n.table[0];
+      const float strays[] = {-1.0f, static_cast<float>(rows), 2.5f, nan, -0.0f};
+      for (size_t p = 0; p < host_count(n.ids); ++p)
+        ids.values.push_back(p % 7 == 6 ? strays[p / 7 % 5] : static_cast<float>(p * 5 % 3 + rows / 2 * (p % 2)));
+      auto values_shape = n.ids;
+      values_shape.insert(values_shape.end(), n.table.begin() + 1, n.table.end());
+      HostTensor values = host_random(rng, values_shape);
+      if (!values.values.empty()) values.values[3] = nan;
+      auto t = [](const HostTensor &h) { return std::make_shared<Tensor>(h.shape, h.values); };
+      auto output = accumulate ? scatter_add(t(table), t(ids), t(values), 0) : scatter(t(table), t(ids), t(values), 0);
+      auto w = walked(output, true);
+      const std::string name = std::string(accumulate ? "scatter_add" : "scatter") + " narrow " +
+                               std::to_string(rows) + "x" + std::to_string(n.table[1]);
+      check(w.forced == 1, name + " runs a CUDA walk");
+      const auto want = host_scatter(table, ids, values, 0, accumulate).values;
+      const auto scalar = run(w.scalar);
+      if (accumulate && host_count(n.ids) == 1000) {
+        auto lost = w.walk;
+        const auto add = lost.source.find("__fadd_rn(");
+        check(add != std::string::npos, name + " walk adds with __fadd_rn");
+        lost.source.replace(add, 10, "__fmul_rn(");
+        fails_with([&] { exact(run(std::move(lost)), scalar, want, 0.0f, name + " mutant"); },
+                   name + " mutant scalar bits");
+      }
+      exact(run(std::move(w.walk)), scalar, want, 0.0f, name + " CUDA walk");
+      ++compared;
+    }
+  return compared;
+}
+
 static void unwritten_output_control() {
   auto x = std::make_shared<Tensor>(std::vector<int>{4096}, std::vector<float>(4096, 1.0f));
   auto good = generate(x * tensor(0.0f), {genType::CUDA});
@@ -1785,6 +1871,9 @@ int main(int argc,char **argv) {
         const size_t scattered = scatter_oracle(cases, reuse);
         check(scattered == 48, "CUDA scatter kernels: " + std::to_string(scattered));
         runs += scattered;
+        const size_t walked = walk_oracle(cases, reuse);
+        check(walked == 36, "CUDA walk kernels: " + std::to_string(walked));
+        runs += walked;
       }
       automatic_tile(reuse);
       tiled_epilogue_oracle(reuse);
