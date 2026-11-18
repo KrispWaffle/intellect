@@ -57,7 +57,7 @@ collapsed. -->
       that keeps 16-bit patterns, and C, LLVM, CUDA, Nerve and WGSL kernels widen each
       element exactly as they load it, so they read half the bytes and compute in
       float32. `nn::save` writes such tensors as F16 and BF16, and `export_webgpu` writes
-      them with their bits for the page to upload unchanged. ([#249](https://github.com/KrispWaffle/intellect/pull/249), [#250](https://github.com/KrispWaffle/intellect/pull/250), #142)
+      them with their bits for the page to upload unchanged. ([#249](https://github.com/KrispWaffle/intellect/pull/249), [#250](https://github.com/KrispWaffle/intellect/pull/250), [#256](https://github.com/KrispWaffle/intellect/pull/256))
     - **Compile search:** `BEAM=N` in the environment, or `set_compile_search()`,
       makes `Kernel::compile`, `jit()` functions, `Optimizer::compile` and
       `nn::compile_resident` search each kernel's schedules, a stage at a time, with a
