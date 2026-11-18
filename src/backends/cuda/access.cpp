@@ -124,8 +124,8 @@ bool validate_metadata(const GeneratedKernel &k) {
       reject("unexpected reduction schedule fields");
     if (s.kind != ScheduleKind::Scalar && !s.transforms.empty())
       reject("only a scalar schedule takes loop transformations");
-    if (!has_plan && s == StageSchedule{}) {
-      // intellect did not derive this launch, so it takes the caller's geometry.
+    const bool caller_geometry = !has_plan && s == StageSchedule{};
+    if (caller_geometry) {
       if (!l.grid_x || !l.block_x)
         reject("a plan-less launch needs a grid and block of at least 1");
     } else if (s.kind == ScheduleKind::Scalar && groups_steps(s)) {

@@ -41,8 +41,6 @@ struct CudaCandidateCode {
 std::shared_ptr<const CudaAccessPlan>
 prepare_cuda_access(const GeneratedKernel &, CudaAccessRequest);
 
-// A plan-less GeneratedKernel with one launch of the hand-written entry.
-// Rejects an invalid description without touching CUDA.
 GeneratedKernel source_kernel(CudaSourceKernel);
 }
 

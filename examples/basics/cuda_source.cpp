@@ -7,7 +7,6 @@
 #include <stdexcept>
 #include <vector>
 
-// One pointer per input, in the order of CudaSourceKernel::inputs, then the output.
 static const char *source = R"(
 extern "C" __global__ void scaled_add(const float *x, const float *y, float *out) {
   unsigned i = blockIdx.x * blockDim.x + threadIdx.x;
@@ -39,8 +38,8 @@ int main(int argc, char **argv) {
     auto dx = context.allocate({2, 4}), dy = context.allocate({8}), out = context.allocate({8});
     dx.upload(x);
     dy.upload(y);
-    // NaN first, so an element the kernel skips cannot pass the check below.
-    out.upload(std::vector<float>(8, std::numeric_limits<float>::quiet_NaN()));
+    const std::vector<float> poison(8, std::numeric_limits<float>::quiet_NaN());
+    out.upload(poison);
     CudaDeviceInput inputs[] = {{0, &dx}, {1, &dy}};
     kernel.run_device(inputs, out);
 
