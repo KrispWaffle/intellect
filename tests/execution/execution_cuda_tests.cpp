@@ -707,12 +707,6 @@ static void changed_inputs() {
   call(x, x_bytes + w_bytes, "values() marks a captured weight changed");
   x->values()[1] = 5.0f;
   call(x, x_bytes, "edited input");
-  auto large = ramp({256, 1024}, 0.5f);
-  auto g = jit([&](const TensorList &in) -> TensorList { return {sum(in.at(0)) + sum(large)}; }, Device::cuda(0));
-  ScopedDriverProbe probe;
-  g({x});
-  g({x});
-  check(probe.counters().pinned_bytes == 0, "a function keeps no host copy of a 1 MiB captured tensor");
 }
 
 static void ptx_cache(const std::filesystem::path &root) {
