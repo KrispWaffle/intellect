@@ -582,8 +582,10 @@ bfloat16 is future work.
 An input built with `tensor(shape, StorageType::F16, bits)` or
 `StorageType::BF16` keeps its 16-bit patterns, and every kernel load of an
 element widens it exactly to float32: subnormals, `-0`, infinities and NaN
-payloads keep their values, and a signaling NaN stays signaling. Nothing else
-changes. Operations compute in float32 as on any input, and the plan does not
+payloads keep their values, and a signaling NaN stays signaling. On WebGPU
+this holds within WGSL's
+[floating-point latitude](webgpu.md#numerical-behavior), which every adapter
+the tests run keeps exact. Nothing else changes. Operations compute in float32 as on any input, and the plan does not
 depend on storage, so the kernel gives the same bits as the same graph on the
 `widen()`ed tensors, while reading half the input bytes.
 Generated C, LLVM IR and CUDA widen with integer operations and one exact
