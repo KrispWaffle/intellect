@@ -75,6 +75,8 @@ collapsed. -->
       kernels and programs. ([#193](https://github.com/KrispWaffle/intellect/pull/193))
     - `intellect list devices` prints a table that fits the terminal, with GPU names
       and memory sizes. ([#186](https://github.com/KrispWaffle/intellect/pull/186))
+    - A schedule search step in the viewer opens the source each plan generated, as a
+      diff against the requested plan's, and says why the search rejected a plan. ([#258](https://github.com/KrispWaffle/intellect/pull/258))
 
     ### Changed
 

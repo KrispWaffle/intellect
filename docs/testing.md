@@ -419,7 +419,12 @@ that the helpers reject bad registrations and set the documented properties.
   HTML: graph and stage structure, each stage's function in the source, a
   program's entry and one entry per stage, the rewrite sequence (the last
   snapshot must equal the scheduled graph), compile and run events, the
-  2,000-entry limit, and the `VIZ=1` exit-time server over HTTP. `viz.layout`
+  2,000-entry limit, and the `VIZ=1` exit-time server over HTTP. With a C
+  compiler it checks a schedule search's trace against what `search_schedule`
+  returned: each source line and each plan's source listed once, the requested
+  plan's source equal to the kernel's source step and the selected plan's to
+  the returned kernel's, and, in a search whose trial compiles may take 1 ms,
+  every moved plan rejected with a reason that says it timed out. `viz.layout`
   runs the viewer's layout code under Node.js when it is installed, then opens
   the Metrics tab of a trace with training and system metrics, opened from a
   file with a long name, in Chromium
@@ -428,12 +433,18 @@ that the helpers reject bad registrations and set the documented properties.
   values for a metric that stays at 0, and the table in card order. Without
   Chromium it skips after the Node.js checks. `viz.profile` checks its
   mapping and ranking of profile rows. `viz.download` checks
-  downloaded trace round trips, script escaping and the default profiler view.
+  downloaded trace round trips, script escaping and the default profiler view,
+  that live chunks rebuild a trace's tables of source lines and plan sources
+  across a reset, that a source of thousands of lines shows its changed lines
+  as a diff wherever they are, and that 150,000 added lines are reported as
+  too many to line up.
   `viz.stages` checks stage entries and their merging, with a rejection case
   per rule, that merged stages in the trace `viz` writes have the same
   code, and that closing and reopening a kernel list entry keeps the selection. `example.viz` writes the viewer page.
   `viz.relay` starts `intellect relay` in a directory of its own, uploads a
-  `VIZ=1` trace to it and opens it by code.
+  `VIZ=1` trace to it and opens it by code. A live run's later chunks carry
+  only the source lines and plan sources it has not sent, and a clear or a
+  checkpoint sends them over again from the start.
 - `schedule.search.plan`, `schedule.search.native`, `schedule.search.cuda`:
   [schedule search](performance.md#schedule-search). Without a compiler, the
   [move](performance.md#moves) lists of hand-written stages on each backend

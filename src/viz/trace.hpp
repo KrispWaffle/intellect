@@ -76,6 +76,7 @@ struct SearchPlan {
   std::vector<std::string> schedules;
   std::optional<double> ms;
   bool kept = false;
+  std::string source, rejected;
 };
 // stage is set when a kernel of several stages is searched a stage at a time.
 std::uint64_t search_begin(std::uint64_t kernel, std::optional<std::size_t> stage = std::nullopt);

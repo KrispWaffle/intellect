@@ -206,6 +206,8 @@ svg.graph.emphasis .edge:not(.in-focus) { opacity: .2; }
 .search-view td { vertical-align: top; }
 .search-view td.bar { width: 18%; min-width: 70px; padding-top: 9px; }
 .search-view tr.chosen td { font-weight: 650; }
+.search-view tr.plan-source > td { padding: 2px 0 12px; max-width: 0; }
+.search-view tr.plan-source .diff { margin: 6px 0; }
 .search-view tr.chosen td.bar span { background: var(--s3); }
 .search-view td.bar span { display: block; height: 10px; min-width: 2px; border-radius: 0 4px 4px 0; background: var(--s1); }
 .khits { display: flex; flex-direction: column; align-items: flex-start; gap: 1px; padding: 0 8px 6px 46px; font-size: 12px; }
@@ -830,7 +832,7 @@ function rollupsOf(events) {
 }
 
 function mergeChunk(trace, chunk) {
-  if (chunk.reset) { trace.kernels = []; trace.events = []; for (const key of ['profile', 'metrics', 'rollups', 'bin_us', 'values', 'searches']) delete trace[key]; }
+  if (chunk.reset) { trace.kernels = []; trace.events = []; for (const key of ['profile', 'metrics', 'rollups', 'bin_us', 'values', 'searches', 'lines', 'sources']) delete trace[key]; }
   for (const key of ['version', 'now', 'run', 'dropped_kernels', 'dropped_events', 'dropped_metrics', 'event_count', 'profile'])
     if (key in chunk) trace[key] = chunk[key];
   if (chunk.rollups) {
@@ -860,6 +862,12 @@ function mergeChunk(trace, chunk) {
     trace.searches = trace.searches || [];
     const at = trace.searches.findIndex(old => old.id === q.id);
     if (at < 0) trace.searches.push(q); else trace.searches[at] = q;
+  }
+  for (const key of ['lines', 'sources']) {
+    if (!chunk[key]) continue;
+    const table = trace[key] = trace[key] || [];
+    table.length = Math.min(table.length, chunk[`${key}_from`] || 0);
+    for (const entry of chunk[key]) table.push(entry);
   }
   for (const v of chunk.values || []) {
     trace.values = trace.values || [];
@@ -1961,7 +1969,7 @@ function searchBatches(search) {
     return { round: batch.round, stage: batch.stage, confirms: !!batch.confirms, plans: batch.plans.map((plan, i) => {
       const key = plan.schedules.join('\n'), isNew = !seen.has(key);
       seen.add(key);
-      return { schedules: plan.schedules, ms: plan.ms, requested: i === 0, isNew: isNew && i > 0,
+      return { schedules: plan.schedules, ms: plan.ms, source: plan.source, rejected: plan.rejected, requested: i === 0, isNew: isNew && i > 0,
         result: plan.ms == null ? 'rejected' : plan.kept ? 'kept' : 'dropped',
         change: i === 0 || plan.ms == null || reference.ms == null ? null : (plan.ms - reference.ms) / reference.ms };
     }) };
@@ -1978,6 +1986,12 @@ function searchBatches(search) {
   return batches;
 }
 
+function planSource(trace, plan) {
+  return plan.source == null || !trace.sources ? null : trace.sources[plan.source].map(line => trace.lines[line]).join('\n');
+}
+
+const openPlans = new Set();
+
 function renderSearch(k, st, view) {
   const q = st.search, batches = searchBatches(q);
   const box = h('div', { class: 'search-view' });
@@ -1993,20 +2007,42 @@ function renderSearch(k, st, view) {
     tile('Selected plan', q.done ? fmtMs(q.selected_ms) : best ? fmtMs(best.ms) : '–', q.done ? changeText(q.selected_ms, q.requested_ms) : 'fastest so far'),
     tile('Plans measured', (q.done ? q.measured : searchPlans(q).length).toLocaleString(), q.done ? `${q.rejected.toLocaleString()} rejected` : 'so far'),
     tile('Rounds', String(q.done ? q.rounds : last.round), !q.done ? 'still searching' : q.complete ? 'finished' : 'stopped by its budget')));
-  box.append(h('p', { class: 'para', text: 'The search measures plans in batches: the requested plan, the plans kept so far, and a few new ones, each one move of a stage away from a kept plan. It times a batch together and keeps the fastest. A change is against the requested plan in the same batch; times of two batches do not compare. A last batch times the fastest plan against the requested plan alone, and selects it only if it is at least 2% faster there with each of its seven samples shorter than every sample of the requested plan.' }));
-  const requested = q.batches[0].plans[0].schedules;
+  box.append(h('p', { class: 'para', text: 'The search measures plans in batches: the requested plan, the plans kept so far, and a few new ones, each one move of a stage away from a kept plan. It times a batch together and keeps the fastest. A change is against the requested plan in the same batch; times of two batches do not compare. A last batch times the fastest plan against the requested plan alone, and selects it only if it is at least 2% faster there with each of its seven samples shorter than every sample of the requested plan.' + (T.sources ? ' Click a plan to see its source, as a change from the requested plan\'s, and why the search rejected it.' : '') }));
+  const requested = q.batches[0].plans[0].schedules, requestedSource = planSource(T, q.batches[0].plans[0]);
+  const listing = (label, text) => h('div', { class: 'diff' }, h('div', { class: 'lbl', text: label }), text.split('\n').map(line => h('div', { text: '  ' + line })));
+  const sourceOf = plan => {
+    const text = planSource(T, plan);
+    const reason = plan.rejected ? h('p', { class: 'para', text: `Rejected: ${plan.rejected}` }) : null;
+    if (text == null) return [reason];
+    if (plan.requested) return [reason, listing('Source of the requested plan', text)];
+    const whole = h('button', { class: 'btn small', text: 'Show its whole source', onclick: () => whole.replaceWith(listing('Source of this plan', text)) });
+    return [reason, diffBox('Requested plan → this plan', requestedSource.split('\n'), text.split('\n')), whole];
+  };
   batches.forEach((batch, at) => {
     const slowest = Math.max(...batch.plans.map(plan => plan.ms || 0));
-    const rows = [...batch.plans].sort((a, b) => (a.ms == null) - (b.ms == null) || a.ms - b.ms).map(plan => {
+    const rows = [...batch.plans].sort((a, b) => (a.ms == null) - (b.ms == null) || a.ms - b.ms).flatMap(plan => {
       const differs = plan.schedules.map((text, i) => [i, text]).filter(([i, text]) => requested[i] !== text);
       const what = plan.requested ? [h('span', { text: 'requested plan' })]
         : differs.map(([i, text]) => h('div', {}, h('span', { class: 'muted', text: stageName(i) + '  ' }), h('span', { class: 'mono', text })));
-      return h('tr', { class: plan.result === 'selected' ? 'chosen' : plan.result === 'kept' ? null : 'same' }, h('td', {}, what),
+      const shown = plan.source != null || plan.rejected, key = `${q.id} ${at} ${plan.schedules.join('\n')}`;
+      const tone = plan.result === 'selected' ? 'chosen' : plan.result === 'kept' ? null : 'same';
+      const row = h('tr', { class: [tone, shown && 'clickable'].filter(Boolean).join(' ') || null }, h('td', {}, what),
         h('td', { class: 'what', text: plan.requested ? '' : plan.isNew ? 'new' : 'kept before' }),
         h('td', { class: 'num', text: plan.ms == null ? '–' : fmtMs(plan.ms) }),
         h('td', { class: 'bar' }, plan.ms == null ? null : h('span', { style: `width:${Math.max(1, plan.ms / slowest * 100).toFixed(1)}%` })),
         h('td', { class: 'num change', text: plan.change == null ? '–' : Math.abs(plan.change) < 0.0005 ? 'same' : `${plan.change < 0 ? '▼' : '▲'} ${Math.abs(plan.change * 100).toFixed(1)}%` }),
-        h('td', { text: plan.requested && plan.result !== 'selected' ? '' : plan.result }));
+        h('td', { title: plan.rejected, text: plan.requested && plan.result !== 'selected' ? '' : plan.result }));
+      if (!shown) return [row];
+      const detail = h('tr', { class: 'plan-source', hidden: true }, h('td', { colspan: 6 }));
+      const toggle = () => {
+        const on = row.classList.toggle('on');
+        detail.hidden = !on;
+        openPlans[on ? 'add' : 'delete'](key);
+        if (on && !detail.firstChild.firstChild) detail.firstChild.append(...sourceOf(plan).filter(Boolean));
+      };
+      row.addEventListener('click', toggle);
+      if (openPlans.has(key)) toggle();
+      return [row, detail];
     });
     box.append(h('div', { class: 'compare-card' },
       h('h3', { text: batch.confirms ? `Batch ${at + 1} of ${batches.length} · the fastest plan against the requested plan alone`
@@ -2169,6 +2205,36 @@ function lineDiff(a, b) {
     else out.push(['-', a[i++]]);
   }
   return out;
+}
+
+// Myers' diff: time (n + m) times the lines changed, so a small change in a
+// long source is cheap, but memory grows as the square of limit.
+function boundedDiff(a, b, limit) {
+  const n = a.length, m = b.length, most = Math.min(n + m, limit), at = most + 1;
+  const v = new Int32Array(2 * most + 3), rounds = [];
+  for (let d = 0; d <= most; d++) {
+    for (let k = -d; k <= d; k += 2) {
+      let x = k === -d || (k !== d && v[at + k - 1] < v[at + k + 1]) ? v[at + k + 1] : v[at + k - 1] + 1;
+      while (x < n && x - k < m && a[x] === b[x - k]) x++;
+      v[at + k] = x;
+      if (x >= n && x - k >= m) {
+        const out = [];
+        let y = x - k;
+        for (let e = d; e > 0; e--) {
+          const before = rounds[e - 1], was = j => before[j + e - 1], kk = x - y;
+          const down = kk === -e || (kk !== e && was(kk - 1) < was(kk + 1)), from = down ? kk + 1 : kk - 1;
+          const px = was(from), py = px - from;
+          while (x > (down ? px : px + 1)) out.push([' ', a[--x]]), y--;
+          out.push(down ? ['+', b[py]] : ['-', a[px]]);
+          x = px; y = py;
+        }
+        while (x > 0) out.push([' ', a[--x]]);
+        return out.reverse();
+      }
+    }
+    rounds.push(v.slice(at - d, at + d + 1));
+  }
+  return null;
 }
 
 function rewriteCard(k, st) {
@@ -3084,10 +3150,12 @@ function scheduleOf(k) {
   return sched ? sched.stages.map(row => [row.summary, row.schedule, row.chunk, row.reason].filter(v => v != null && v !== '').join(' · ')) : [];
 }
 
-function orderedDiff(a, b) {
+function orderedDiff(a, b, limit) {
+  const diff = limit == null ? lineDiff(a, b) : boundedDiff(a, b, limit);
+  if (!diff) return null;
   const lines = [];
   let added = [];
-  for (const line of [...lineDiff(a, b), [' ', null]]) {
+  for (const line of [...diff, [' ', null]]) {
     if (line[0] === '+') { added.push(line); continue; }
     if (line[0] === ' ') { lines.push(...added); added = []; }
     if (line[1] !== null) lines.push(line);
@@ -3095,8 +3163,10 @@ function orderedDiff(a, b) {
   return lines;
 }
 
-function diffHunks(a, b, context = 2) {
-  const lines = orderedDiff(a, b), keep = lines.map(() => false);
+function diffHunks(a, b, context = 2, limit) {
+  const lines = orderedDiff(a, b, limit);
+  if (!lines) return null;
+  const keep = lines.map(() => false);
   lines.forEach(([tag], i) => {
     if (tag !== ' ') for (let j = Math.max(0, i - context); j <= Math.min(lines.length - 1, i + context); j++) keep[j] = true;
   });
@@ -3120,8 +3190,9 @@ function changeText(mine, theirs) {
 
 function diffBox(label, a, b) {
   const box = h('div', { class: 'diff' }, h('div', { class: 'lbl', text: label }));
-  if (a.length * b.length > 4e6) return box.append(h('div', { text: `Too long to line up: ${a.length} and ${b.length} lines.` })), box;
-  for (const [tag, text] of diffHunks(a, b))
+  const hunks = diffHunks(a, b, 2, 2000);
+  if (!hunks) return box.append(h('div', { text: `Too many changes to line up: more than 2,000 of the ${a.length.toLocaleString()} and ${b.length.toLocaleString()} lines.` })), box;
+  for (const [tag, text] of hunks)
     box.append(tag === '…' ? h('div', { class: 'gap', text: `  ⋯ ${plural(text, 'unchanged line')}` })
       : h('div', { class: tag === '+' ? 'add' : tag === '-' ? 'del' : null, text: `${tag} ${text}` }));
   return box;
