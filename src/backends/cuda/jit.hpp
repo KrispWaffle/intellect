@@ -4,6 +4,7 @@
 #include "compiler/kernel.hpp"
 #include "backends/cuda/device.hpp"
 #include <chrono>
+#include <cstdint>
 #include <filesystem>
 #include <memory>
 #include <optional>
@@ -87,6 +88,18 @@ struct CudaTimings {
   bool nvrtc_cache_hit = false;
 };
 
+// source defines extern "C" __global__ void entry(const float *in0, ..., float *out):
+// one pointer per input, in order, then the output; each a contiguous float32 buffer.
+// Every run launches entry<<<grid, block, shared_bytes>>> once.
+struct CudaSourceKernel {
+  std::string source;
+  std::string entry;
+  std::vector<std::vector<int>> inputs;
+  std::vector<int> output;
+  std::uint32_t grid = 0, block = 0;  // 0 is rejected, so an unset field never runs
+  std::uint32_t shared_bytes = 0;     // dynamic shared memory
+};
+
 // Borrowed spans must remain valid until reset/rebind or the last run.
 // Tensor bindings are retained. Do not run or rebind one object concurrently.
 // Operations preserve the caller thread's entire CUDA context stack.
@@ -103,6 +116,9 @@ public:
                               const GenerateOptions & = {genType::CUDA},
                               const CudaJitOptions & = {},
                               std::source_location = std::source_location::current());
+  // Inputs have no tensor: bind_input() each before run(), or use run_device().
+  static CudaJitKernel compile_source(CudaSourceKernel, const CudaJitOptions & = {},
+                                      std::source_location = std::source_location::current());
   ~CudaJitKernel() noexcept;
   CudaJitKernel(CudaJitKernel &&) noexcept;
   CudaJitKernel &operator=(CudaJitKernel &&) noexcept;

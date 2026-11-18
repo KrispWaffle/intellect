@@ -106,8 +106,8 @@ Developer Command Prompt. CUDA libraries keep their recorded toolkit paths.
   its GPU adapter is, and `webgpu.pages` when Chromium is.
   See [WebGPU](webgpu.md) for where intellect looks for Dawn.
 - `-DINTELLECT_CHROMIUM=/path/to/chrome` selects the Chromium or Chrome binary
-  that `webgpu.browser` and `webgpu.pages` open pages in. Without it those
-  tests skip.
+  that `webgpu.browser`, `webgpu.pages` and `viz.layout` open pages in. Without
+  it those tests skip.
 - `-DINTELLECT_BUILD_EXAMPLES=OFF` skips the benchmark workers in
   `examples/benchmarks/` and the example tests. The other examples run through
   the CLI and are never built.

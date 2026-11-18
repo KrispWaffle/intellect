@@ -480,7 +480,8 @@ on Linux. The CPU's name is read on Linux only.
 
 A trace with metrics has a **Metrics** tab: one chart per metric, its values
 against its steps, with the latest value, the number of steps and the lowest
-value above each chart, and a table of every metric below them.
+value above each chart, and a table of every metric below them in the same
+order. The charts fill the width of the window, as many to a row as fit.
 
 Training steps record their loss themselves, so a program that trains needs
 no changes: each `TrainStep` or `ResidentTrainStep` call adds a point to
@@ -514,8 +515,9 @@ worked out from when its steps were recorded, so a slowdown shows next to
 the loss it belongs to. With more than 512 points it measures over several
 steps at a time; the time between two steps alone is mostly noise.
 
-Under **System**, the tab charts what the recorder samples once a second
-while a program runs with `VIZ=1`, against time:
+Under **System**, below the training charts, the tab charts what the
+recorder samples once a second while a program runs with `VIZ=1`, against
+time:
 
 - `host memory (MiB)`: the process's resident memory;
 - `GPU N memory (MiB)` and `GPU N utilization (%)`, once the run has used
@@ -535,9 +537,8 @@ A kernel that was given to
 [compile search](performance.md#searching-every-compile) searched, has a
 **schedule search** step. The compile search searches a program, and a
 `Kernel::compile` kernel of several stages, a stage at a time, so there each
-stage has the step instead, under its row in the kernel list. The plans the
-search compiles and runs leave no other trace. The step shows what the search
-did, where the search itself returns only its selection:
+stage has the step instead, under its row in the kernel list. The step shows
+what the search did, where the search itself returns only its selection:
 
 - the requested plan's time and the selected plan's, the plans it measured
   and rejected, its rounds, and whether it finished or its budget stopped it;
@@ -553,6 +554,23 @@ A plan's change is against the requested plan's time in the same batch. The
 search times the requested plan again with every batch because the machine
 drifts between them, so times of two batches do not compare. A search that
 took its selection from the schedule cache measured nothing and says so.
+
+Click a plan to open the source it generated below its row: the requested
+plan's whole, and any other plan's as a diff against the requested plan's,
+with a button for its whole source. A rejected plan also says why, there and
+in the tooltip of its **Result** cell. The search tells three reasons apart:
+
+- the plan did not render, or its source did not compile. The reason is the
+  error's message; a C or LLVM trial compile that runs past the search's
+  `compile_timeout` says it timed out. A plan that did not render has no
+  source to show;
+- an output differs from the requested plan's: by more than the bound its
+  reordered sums allow, or by any bit for a plan that adds its sums in the
+  requested order. The reason names the first such output and both values;
+- an output changes between two runs of the plan.
+
+A trace recorded before plans kept their sources shows the same table, and
+its rows do not open.
 
 When the compile search selects other schedules for a kernel, its schedule,
 stage graph, linearized IR and source steps show the selected plan, the one
@@ -632,6 +650,9 @@ step, so reloading keeps your place.
   linearizes the plan once more for the trace. Rewrite snapshots stop after
   400,000 node entries per kernel; later rewrites are still listed, and their
   step shows the final graph.
+- A schedule search keeps the source of each plan it renders, which makes the
+  trace of a searched run larger. The trace lists each distinct line once, and
+  each distinct source as the lines it is made of.
 - At most 2,000 kernels are kept; the page reports how many were dropped.
   A `generate()` past that costs about what it does with tracing off.
   Events and metric steps are never dropped from the counts and curves, only

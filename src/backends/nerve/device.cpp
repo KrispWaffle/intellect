@@ -47,7 +47,7 @@ constexpr Generation generations[] = {
 
 constexpr std::uint64_t page = 4096, huge_page = 2u << 20;
 constexpr std::uint64_t slab_bytes = 2u << 20, staging_bytes = 8u << 20;
-constexpr std::uint32_t ring_entries = 1024;
+constexpr std::uint32_t ring_entries = 1024, command_slot_bytes = 128;
 // Channel semaphores only reach 40 bit addresses, so everything stays below that.
 constexpr std::uint64_t address_base = 0x1000000000ull, address_bytes = (1ull << 40) - address_base;
 constexpr std::uint64_t channel_range_bytes = 0x4000000;
@@ -79,16 +79,6 @@ template <class T> void uvm_call(int fd, unsigned long command, T &parameters, c
 constexpr std::uint32_t high(std::uint64_t value) { return static_cast<std::uint32_t>(value >> 32); }
 constexpr std::uint32_t low(std::uint64_t value) { return static_cast<std::uint32_t>(value); }
 
-struct Commands {
-  std::uint32_t words[32];
-  std::uint32_t count = 0;
-  void add(std::uint32_t subchannel, std::uint32_t method, std::initializer_list<std::uint32_t> values) {
-    if (count + 1 + values.size() > std::size(words)) fail("a submission outgrew its command buffer");
-    words[count++] = method_header(subchannel, method, static_cast<std::uint32_t>(values.size()));
-    for (std::uint32_t value : values) words[count++] = value;
-  }
-};
-
 const char *error_name(std::uint32_t code) {
   switch (code) {
   case 13: return "a kernel raised a graphics engine exception";
@@ -117,6 +107,21 @@ const char *access_name(std::uint32_t type) {
 }
 
 namespace nerve_detail {
+struct Commands {
+  std::uint32_t words[command_slot_bytes / 4];
+  std::uint32_t count = 0;
+  void add(std::uint32_t subchannel, std::uint32_t method, std::initializer_list<std::uint32_t> values) {
+    if (count + 1 + values.size() > std::size(words)) fail("a submission outgrew its command buffer");
+    words[count++] = method_header(subchannel, method, static_cast<std::uint32_t>(values.size()));
+    for (std::uint32_t value : values) words[count++] = value;
+  }
+  void append(const Commands &other) {
+    if (count + other.count > std::size(words)) fail("a submission outgrew its command buffer");
+    std::memcpy(words + count, other.words, other.count * 4);
+    count += other.count;
+  }
+};
+
 const Generation &generation_of(const std::string &gpu, std::span<const std::uint32_t> classes, std::uint32_t sm_version) {
   auto lists = [&](std::uint32_t c) { return std::find(classes.begin(), classes.end(), c) != classes.end(); };
   std::string verified_on;
@@ -370,6 +375,7 @@ Memory Device::allocate_pinned(std::uint64_t bytes) {
 
 void Device::release(Memory &m) noexcept {
   if (!m.handle) return;
+  drain_before_free();
   if (m.host && !m.pinned) munmap(m.host, m.bytes);
   if (m.map_fd >= 0) ::close(m.map_fd);
   rm_free(m.handle);
@@ -418,6 +424,7 @@ Control Device::take_control(std::uint64_t bytes, std::uint64_t alignment) {
 
 void Device::give_control(Control &c) noexcept {
   if (!c.host) return;
+  drain_before_free();
   Slab &slab = slabs[c.slab];
   slab.free.give(c.address - slab.memory.address, c.bytes);
   c = {};
@@ -427,7 +434,7 @@ void Device::open_channel(Channel &c, std::uint32_t engine_class) {
   c.notifier = allocate_notifier();
   c.ring = take_control(ring_entries * 8, page);
   c.userd = take_control(page, page);
-  c.commands = take_control(page, page);
+  c.commands = take_control(command_slots * command_slot_bytes, page);
   std::memset(c.userd.host, 0, page);
   const Memory &slab = slabs[c.userd.slab].memory;
   NV_CHANNEL_ALLOC_PARAMS p{};
@@ -628,6 +635,9 @@ void Device::submit(Channel &c, std::uint64_t address, std::uint32_t words) {
   std::uint64_t entry = gpfifo_entry(address, words);
   std::memcpy(c.ring.host + c.put * 8, &entry, 8);
   c.put = (c.put + 1) % ring_entries;
+  // A channel still running queued work reads GPPut without a doorbell, so the
+  // entry and its commands must land first.
+  _mm_sfence();
   std::memcpy(c.userd.host + USERD_GPPUT, &c.put, 4);
   // The ring, GPPut, the commands and a kernel's arguments are written through
   // write-combined mappings of GPU memory, and must be in that memory before
@@ -642,24 +652,31 @@ void Device::submit(Channel &c, std::uint64_t address, std::uint32_t words) {
   registers[USERMODE_DOORBELL / 4] = c.token;
 }
 
-void Device::wait(unsigned slot, const std::string &what, std::span<const std::string> stages) {
-  const volatile std::uint32_t *released = reinterpret_cast<const volatile std::uint32_t *>(signal.host) + slot;
+void Device::wait(unsigned slot, std::uint32_t sequence) {
+  const volatile std::uint32_t *signals = reinterpret_cast<const volatile std::uint32_t *>(signal.host);
   constexpr std::uint32_t spins_per_error_check = 1024;
   constexpr auto spin_before_yielding = std::chrono::milliseconds(1);
   std::chrono::steady_clock::time_point yield_from;
   for (std::uint32_t spins = 1;; ++spins) {
-    if (*released) return;
+    if (static_cast<std::int32_t>(signals[slot] - sequence) >= 0) return;
     _mm_pause();
     if (spins % spins_per_error_check) continue;
     for (const Channel *c : {&compute, &copy}) {
       NvNotification error;
       std::memcpy(&error, c->notifier.host, sizeof error);
       if (!error.status) continue;
-      poison = "error " + std::to_string(error.info32) + " while " + what + ": " + error_name(error.info32);
+      poisoned = true;
+      // The channel stops at a fault, so the oldest unfinished submission faulted.
+      const std::uint32_t oldest = signals[compute_slot] + 1;
+      const bool queued = c == &compute && static_cast<std::int32_t>(submitted - oldest) >= 0;
+      const Submission running = queued ? submissions[oldest % command_slots] : Submission{};
+      poison = "error " + std::to_string(error.info32) + " while " +
+               (running.what ? *running.what : std::string(c == &compute ? "computing" : "copying")) + ": " +
+               error_name(error.info32);
       // The SM error state would map the faulting program counter to a stage,
       // but RM reads it only on virtual GPUs and refuses it here.
-      const std::uint32_t finished = reinterpret_cast<const volatile std::uint32_t *>(signal.host)[finished_stages_slot];
-      const std::string stage = finished < stages.size() ? "stage " + stages[finished] : "";
+      const std::uint32_t done = signals[finished_stages_slot];
+      const std::string stage = done < running.stages.size() ? "stage " + running.stages[done] : "";
       NV83DE_CTRL_DEBUG_READ_MMU_FAULT_INFO_PARAMS faults{};
       try {
         rm_control(debugger, NV83DE_CTRL_CMD_DEBUG_READ_MMU_FAULT_INFO, faults, "reading the faulting address");
@@ -674,7 +691,6 @@ void Device::wait(unsigned slot, const std::string &what, std::span<const std::s
       } else if (!stage.empty()) {
         poison += "; " + stage + " was running";
       }
-      poisoned = true;
       fail("the GPU reported " + poison + "; the context is now unusable");
     }
     const auto now = std::chrono::steady_clock::now();
@@ -683,37 +699,75 @@ void Device::wait(unsigned slot, const std::string &what, std::span<const std::s
   }
 }
 
-void Device::run_until_signaled(std::uint64_t address, std::uint32_t words, const std::string &what,
-                                std::span<const std::string> stages) {
-  volatile std::uint32_t *signals = reinterpret_cast<volatile std::uint32_t *>(signal.host);
-  signals[compute_slot] = 0;
-  signals[finished_stages_slot] = 0;
-  submit(compute, address, words);
+void Device::queue(const Commands &body, const std::string &what, std::span<const std::string> stages) {
+  const std::uint32_t sequence = submitted + 1;
+  finish(sequence - command_slots);
+  const std::uint64_t stages_word = finished_stages_signal(), sequence_word = signal.address + compute_slot * 4;
+  // Host methods run in channel order. The release at the end waits until this
+  // submission's launches finish, which also holds back the next submission's
+  // launches, so the reset at the start follows the previous launches.
+  Commands c;
+  c.add(SUBCHANNEL_HOST, NVC56F_SEM_ADDR_LO, {low(stages_word), high(stages_word), 0, 0, NVC56F_SEM_EXECUTE_RELEASE});
+  c.append(body);
+  c.add(SUBCHANNEL_HOST, NVC56F_SEM_ADDR_LO,
+        {low(sequence_word), high(sequence_word), sequence, 0, NVC56F_SEM_EXECUTE_RELEASE_WFI});
+  const std::uint64_t at = (sequence % command_slots) * command_slot_bytes;
+  std::memcpy(compute.commands.host + at, c.words, c.count * 4);
+  submissions[sequence % command_slots] = {&what, stages};
+  submit(compute, compute.commands.address + at, c.count);
+  submitted = sequence;
   ++compute_submissions;
-  wait(compute_slot, what, stages);
+}
+
+void Device::launch(std::uint64_t descriptor, bool invalidate, const std::string &what, std::span<const std::string> stages) {
+  Commands c;
+  if (invalidate)
+    c.add(SUBCHANNEL_COMPUTE, NVC6C0_INVALIDATE_SHADER_CACHES_NO_WFI,
+          {NVC6C0_INVALIDATE_SHADER_CACHES_NO_WFI_INSTRUCTION | NVC6C0_INVALIDATE_SHADER_CACHES_NO_WFI_GLOBAL_DATA |
+           NVC6C0_INVALIDATE_SHADER_CACHES_NO_WFI_CONSTANT});
+  c.add(SUBCHANNEL_COMPUTE, NVC6C0_SEND_PCAS_A, {static_cast<std::uint32_t>(descriptor >> 8)});
+  c.add(SUBCHANNEL_COMPUTE, NVC6C0_SEND_SIGNALING_PCAS2_B, {NVC6C0_SEND_SIGNALING_PCAS2_B_PCAS_ACTION_PREFETCH_SCHEDULE});
+  queue(c, what, stages);
+}
+
+void Device::finish(std::uint32_t sequence) {
+  if (static_cast<std::int32_t>(finished - sequence) >= 0) return;
+  throw_if_poisoned();
+  wait(compute_slot, sequence);
+  finished = sequence;
+}
+void Device::drain() { finish(submitted); }
+
+// After a fault the channel has stopped, so no launch still uses the memory.
+void Device::drain_before_free() noexcept {
+  try {
+    drain();
+  } catch (const std::exception &) {
+  }
 }
 
 std::uint64_t Device::finished_stages_signal() const { return signal.address + finished_stages_slot * 4; }
 
 void Device::copy_bytes(std::uint64_t to, std::uint64_t from, std::uint32_t bytes) {
   const std::uint64_t released = signal.address + copy_slot * 4;
+  const std::uint32_t sequence = ++copies;
   Commands c;
   if (!copy.bound) c.add(SUBCHANNEL_COPY, SET_OBJECT, {generation->copy});
   c.add(SUBCHANNEL_COPY, NVC6B5_OFFSET_IN_UPPER, {high(from), low(from), high(to), low(to)});
   c.add(SUBCHANNEL_COPY, NVC6B5_LINE_LENGTH_IN, {bytes, 1});
-  c.add(SUBCHANNEL_COPY, NVC6B5_SET_SEMAPHORE_A, {high(released), low(released), 1});
+  c.add(SUBCHANNEL_COPY, NVC6B5_SET_SEMAPHORE_A, {high(released), low(released), sequence});
   c.add(SUBCHANNEL_COPY, NVC6B5_LAUNCH_DMA,
         {NVC6B5_LAUNCH_DMA_DATA_TRANSFER_TYPE_NON_PIPELINED | NVC6B5_LAUNCH_DMA_FLUSH_ENABLE |
          NVC6B5_LAUNCH_DMA_SEMAPHORE_TYPE_RELEASE_ONE_WORD | NVC6B5_LAUNCH_DMA_SRC_MEMORY_LAYOUT_PITCH |
          NVC6B5_LAUNCH_DMA_DST_MEMORY_LAYOUT_PITCH});
   std::memcpy(copy.commands.host, c.words, c.count * 4);
-  reinterpret_cast<volatile std::uint32_t *>(signal.host)[copy_slot] = 0;
   submit(copy, copy.commands.address, c.count);
   copy.bound = true;
-  wait(copy_slot, "copying");
+  wait(copy_slot, sequence);
 }
 
 void Device::upload(std::uint64_t address, const void *data, std::uint64_t bytes) {
+  drain();
   for (std::uint64_t done = 0; done < bytes; done += staging.bytes) {
     const std::uint64_t part = std::min(staging.bytes, bytes - done);
     std::memcpy(staging.host, static_cast<const std::uint8_t *>(data) + done, part);
@@ -721,6 +775,7 @@ void Device::upload(std::uint64_t address, const void *data, std::uint64_t bytes
   }
 }
 void Device::download(void *data, std::uint64_t address, std::uint64_t bytes) {
+  drain();
   for (std::uint64_t done = 0; done < bytes; done += staging.bytes) {
     const std::uint64_t part = std::min(staging.bytes, bytes - done);
     copy_bytes(staging.address, address + done, static_cast<std::uint32_t>(part));
@@ -732,8 +787,8 @@ void Device::need_stack(std::uint32_t bytes_per_thread) {
   bytes_per_thread = static_cast<std::uint32_t>(round_up(bytes_per_thread, 32));
   if (bytes_per_thread <= stack_bytes) return;
   const std::uint64_t per_tpc = round_up(round_up(std::uint64_t(bytes_per_thread) * 32, 0x200) * warps_per_sm * sms_per_tpc, 0x8000);
+  static const std::string configuring = "configuring kernel stack memory";
   Memory grown = allocate(round_up(per_tpc * tpcs_per_gpc * gpcs, 0x20000));
-  const std::uint64_t released = signal.address + compute_slot * 4;
   Commands c;
   if (!compute.bound) {
     c.add(SUBCHANNEL_COMPUTE, SET_OBJECT, {generation->compute});
@@ -742,10 +797,9 @@ void Device::need_stack(std::uint32_t bytes_per_thread) {
   }
   c.add(SUBCHANNEL_COMPUTE, NVC6C0_SET_SHADER_LOCAL_MEMORY_A, {high(grown.address), low(grown.address)});
   c.add(SUBCHANNEL_COMPUTE, NVC6C0_SET_SHADER_LOCAL_MEMORY_NON_THROTTLED_A, {high(per_tpc), low(per_tpc), 0xff});
-  c.add(SUBCHANNEL_HOST, NVC56F_SEM_ADDR_LO, {low(released), high(released), 1, 0, NVC56F_SEM_EXECUTE_RELEASE_WFI});
-  std::memcpy(compute.commands.host, c.words, c.count * 4);
   try {
-    run_until_signaled(compute.commands.address, c.count, "configuring kernel stack memory", {});
+    queue(c, configuring, {});
+    drain();
   } catch (...) {
     release(grown);
     throw;

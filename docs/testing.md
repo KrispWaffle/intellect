@@ -26,7 +26,7 @@ ctest --preset debug -R '^deep\.'            # by name
 | `tests/schedule/` | Kernel plans, loop transformations, prologue fusion, numeric cases under the default schedule, schedule moves and search | `schedule.*` |
 | `tests/execution/` | The device-first `Kernel` API, the function JIT, programs and their plans and storage, and the CLI on top of them | `execution`, `execution.*` |
 | `tests/cuda/` | CUDA source, metadata and tuning keys; NVRTC; GPU hardware | `cuda.*` |
-| `tests/nerve/` | Nerve: the device-code reader, generation selection, cubin cache keys and address ranges without a GPU; kernels, transfers, device buffers, the cubin cache, runs beside a CUDA context, and GPU faults that name their stage, address and access; f16 and bf16 inputs | `nerve.unit`, `nerve.hardware`, `nerve.storage` |
+| `tests/nerve/` | Nerve: the device-code reader, generation selection, cubin cache keys and address ranges without a GPU; kernels, transfers, device buffers, queued runs, the cubin cache, runs beside a CUDA context, and GPU faults that name their stage, address and access; f16 and bf16 inputs | `nerve.unit`, `nerve.hardware`, `nerve.storage` |
 | `tests/webgpu/` | WGSL source, browser export and `intellect export`; Dawn and headless Chromium runs on the GPU | `webgpu.*` |
 | `tests/tools/` | `tools/` scripts, and the policy check of the suite itself | `tools.*` |
 | `tests/examples/` | The programs in `examples/`, run through the CLI, the benchmark workers, and the benchmark artifact validator | `example.*` |
@@ -163,7 +163,8 @@ adapter, `webgpu.pages` skips without Chromium, and
 and `nerve.storage` skip where [Nerve does not run](nerve.md#requirements), and
 `-DINTELLECT_REQUIRE_NERVE_TESTS=ON` makes them fail instead; the same holds for
 `nn.resident_training.nerve`. `nerve.hardware` ends with kernels that read and
-write unmapped addresses and a program whose fifth stage does, which leave
+write unmapped addresses, one of them among queued runs, and a program whose
+fifth stage does, which leave
 `Xid 31` lines in the kernel log on every run. Verbose output
 (`ctest --preset debug -V`) shows skip reasons.
 
@@ -420,15 +421,32 @@ that the helpers reject bad registrations and set the documented properties.
   HTML: graph and stage structure, each stage's function in the source, a
   program's entry and one entry per stage, the rewrite sequence (the last
   snapshot must equal the scheduled graph), compile and run events, the
-  2,000-entry limit, and the `VIZ=1` exit-time server over HTTP. `viz.layout`
-  runs the viewer's layout code under Node.js when it is installed, and
-  `viz.profile` its mapping and ranking of profile rows. `viz.download` checks
-  downloaded trace round trips, script escaping and the default profiler view.
+  2,000-entry limit, and the `VIZ=1` exit-time server over HTTP. With a C
+  compiler it checks a schedule search's trace against what `search_schedule`
+  returned: each source line and each plan's source listed once, the requested
+  plan's source equal to the kernel's source step and the selected plan's to
+  the returned kernel's, and, in a search whose trial compiles may take 1 ms,
+  every moved plan rejected with a reason that says it timed out. `viz.layout`
+  runs the viewer's layout code under Node.js when it is installed, then opens
+  the Metrics tab of a trace with training and system metrics, opened from a
+  file with a long name, in Chromium
+  (`-DINTELLECT_CHROMIUM`) at widths from 500 to 2560 pixels: no sideways
+  scrolling, every row of cards filled and of one kind, no negative axis
+  values for a metric that stays at 0, and the table in card order. Without
+  Chromium it skips after the Node.js checks. `viz.profile` checks its
+  mapping and ranking of profile rows. `viz.download` checks
+  downloaded trace round trips, script escaping and the default profiler view,
+  that live chunks rebuild a trace's tables of source lines and plan sources
+  across a reset, that a source of thousands of lines shows its changed lines
+  as a diff wherever they are, and that 150,000 added lines are reported as
+  too many to line up.
   `viz.stages` checks stage entries and their merging, with a rejection case
   per rule, that merged stages in the trace `viz` writes have the same
   code, and that closing and reopening a kernel list entry keeps the selection. `example.viz` writes the viewer page.
   `viz.relay` starts `intellect relay` in a directory of its own, uploads a
-  `VIZ=1` trace to it and opens it by code.
+  `VIZ=1` trace to it and opens it by code. A live run's later chunks carry
+  only the source lines and plan sources it has not sent, and a clear or a
+  checkpoint sends them over again from the start.
 - `schedule.search.plan`, `schedule.search.native`, `schedule.search.cuda`:
   [schedule search](performance.md#schedule-search). Without a compiler, the
   [move](performance.md#moves) lists of hand-written stages on each backend
@@ -566,11 +584,14 @@ that the helpers reject bad registrations and set the documented properties.
   source, access metadata, tuning candidates and keys, without a toolkit.
   `cuda.source` requires an f16 or bf16 input to be an `unsigned short`
   parameter whose every read widens it, on each read path, and
-  `cuda.tune.key` that storage types give different keys.
+  `cuda.tune.key` that storage types give different keys. `cuda.source` also
+  rejects each invalid hand-written kernel description before any CUDA work.
   In CUDA-enabled builds, `cuda.compile` needs NVRTC but no GPU; `cuda.smoke`
   independently exercises NVRTC and the driver; `cuda.hardware`,
   `cuda.residency` and `cuda.tuning` test the runtime and numerical behavior
-  on a device. `cuda.compile` and `cuda.hardware` include the schedule cases.
+  on a device. `cuda.residency` also runs hand-written kernels into poisoned
+  outputs, in a per-configuration PTX cache directory.
+  `cuda.compile` and `cuda.hardware` include the schedule cases.
   `cuda.nvrtc.cache` checks that every compile input changes the PTX cache
   key.
 - `webgpu.source`: WGSL source and plans without Dawn, such as output blocks,
@@ -635,8 +656,8 @@ that the helpers reject bad registrations and set the documented properties.
   `example.kernel_analysis` run their workers small and require verified
   results. `example.pytorch_bench` runs the native comparison worker, and
   `example.pytorch_driver` the comparison script without torch.
-- The CUDA examples run on a GPU: `example.cuda`, `example.schedule`,
-  `example.cuda_tuning`, `example.execution.cuda`, `example.function_jit.cuda`
+- The CUDA examples run on a GPU: `example.cuda`, `example.cuda_source`,
+  `example.schedule`, `example.cuda_tuning`, `example.execution.cuda`, `example.function_jit.cuda`
   and `example.kernel_analysis.cuda` run their programs, and
   `example.cuda_matmul_bench`, `example.cuda_residency_bench` and
   `example.cuda_bench` their benchmark workers. `example.cuda_residency_bench`
@@ -768,6 +789,10 @@ would add, runs on C, assembly and LLVM. On C, `exp` and `softmax` run with
 `expf` 1 ulp high, and `pow(x, 2)` with `powf` 2 ulps high. LLVM is optional
 locally and required by the CI presets. This covers small CPU graphs; existing numeric
 cases retain coverage of empty tensors and special values.
+
+Then `maximum(relu(x), x) - y` on one-element inputs runs on C and must match
+its reference. GCC 13 at `-O2` once ran out of memory compiling that stage
+(#148), so a regression fails at the compile timeout.
 
 The test prints the seed and backend variant before running it and writes
 `graph.txt`, generated sources and plans to

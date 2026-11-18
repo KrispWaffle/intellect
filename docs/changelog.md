@@ -80,10 +80,15 @@ collapsed. -->
       a stage's loop nest after each transformation, lowering as a diff, each rule's
       pattern and each pass's time, and a program's passes. ([#144](https://github.com/KrispWaffle/intellect/pull/144), [#154](https://github.com/KrispWaffle/intellect/pull/154), [#155](https://github.com/KrispWaffle/intellect/pull/155), [#160](https://github.com/KrispWaffle/intellect/pull/160),
       [#161](https://github.com/KrispWaffle/intellect/pull/161), [#162](https://github.com/KrispWaffle/intellect/pull/162), [#163](https://github.com/KrispWaffle/intellect/pull/163), [#164](https://github.com/KrispWaffle/intellect/pull/164), [#165](https://github.com/KrispWaffle/intellect/pull/165), [#171](https://github.com/KrispWaffle/intellect/pull/171), [#172](https://github.com/KrispWaffle/intellect/pull/172), [#173](https://github.com/KrispWaffle/intellect/pull/173), [#174](https://github.com/KrispWaffle/intellect/pull/174), [#175](https://github.com/KrispWaffle/intellect/pull/175), [#176](https://github.com/KrispWaffle/intellect/pull/176))
+    - `CudaJitKernel::compile_source` compiles a CUDA kernel you wrote yourself, from
+      its source, entry name, shapes and launch size, and runs it on device buffers.
+      ([#254](https://github.com/KrispWaffle/intellect/pull/254))
     - `CompileOptions::cuda.compile_cache_directory` turns on the PTX cache for
       kernels and programs. ([#193](https://github.com/KrispWaffle/intellect/pull/193))
     - `intellect list devices` prints a table that fits the terminal, with GPU names
       and memory sizes. ([#186](https://github.com/KrispWaffle/intellect/pull/186))
+    - A schedule search step in the viewer opens the source each plan generated, as a
+      diff against the requested plan's, and says why the search rejected a plan. ([#258](https://github.com/KrispWaffle/intellect/pull/258))
 
     ### Changed
 
@@ -214,6 +219,9 @@ collapsed. -->
     - The viewer showed no schedule search for a `Kernel::compile` kernel of several
       stages, and showed its plan from before the compile search. Each stage now has
       its search, and the kernel shows the plan that runs. ([#240](https://github.com/KrispWaffle/intellect/pull/240))
+    - The viewer's Metrics tab scrolled sideways and cut off cards in a window narrower
+      than its header, left holes in rows of training and system cards, and drew
+      negative values on the axis of a metric at 0. ([#258](https://github.com/KrispWaffle/intellect/pull/258))
 
     ### Testing and CI
 

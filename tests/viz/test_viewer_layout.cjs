@@ -1,9 +1,15 @@
 const assert = require('node:assert/strict');
+const { execFileSync } = require('node:child_process');
 const fs = require('node:fs');
+const os = require('node:os');
 const path = require('node:path');
+const { pathToFileURL } = require('node:url');
 const vm = require('node:vm');
 
-const viewer = process.argv[2] || path.join(__dirname, '../../src/viz/viewer.html');
+const args = process.argv.slice(2);
+const flag = args.indexOf('--chromium');
+const chromium = flag >= 0 ? args.splice(flag, 2)[1] : '';
+const viewer = args[0] || path.join(__dirname, '../../src/viz/viewer.html');
 const html = fs.readFileSync(viewer, 'utf8');
 const start = html.indexOf('function basisPath(');
 const end = html.indexOf('function renderLinear(', start);
@@ -158,3 +164,95 @@ assert.throws(() => layoutGraph([
   assert.equal(firstOf(new Set()), -1);
 }
 console.log(`PASS: ${edgesChecked} smooth edges with separate attachment points; no overlapping nodes or edges crossing cards`);
+
+if (!chromium) {
+  console.log('SKIP: INTELLECT_CHROMIUM names no Chromium binary, so the metrics tab was not laid out in a browser');
+  process.exit(77);
+}
+
+const RECORD_TICKS = `<script>
+const drawnText = new Map();
+const fillText = CanvasRenderingContext2D.prototype.fillText;
+CanvasRenderingContext2D.prototype.fillText = function (text, ...rest) {
+  if (!drawnText.has(this.canvas)) drawnText.set(this.canvas, []);
+  drawnText.get(this.canvas).push(String(text));
+  return fillText.call(this, text, ...rest);
+};
+</script>`;
+const PROBE = `<script>
+addEventListener('load', () => {
+  const dropped = new DataTransfer();
+  dropped.items.add(new File([document.querySelector('#trace').textContent], 'transformer-training-run-with-system-metrics-recorded-overnight.json'));
+  dispatchEvent(new DragEvent('drop', { dataTransfer: dropped, cancelable: true }));
+  setTimeout(measure, 500);
+});
+function measure() {
+  document.querySelector('#tab-metrics').click();
+  const box = e => { const r = e.getBoundingClientRect(); return { left: r.left, right: r.right, top: r.top, bottom: r.bottom }; };
+  const out = {
+    width: innerWidth, scrollWidth: document.documentElement.scrollWidth, source: document.querySelector('#source').textContent, charts: box(document.querySelector('#metric-charts')),
+    cards: [...document.querySelectorAll('.metric-card')].map(c => ({ name: c.querySelector('.name').textContent, ...box(c), text: drawnText.get(c.querySelector('canvas')) || [] })),
+    table: [...document.querySelectorAll('#metric-table tr')].filter(tr => tr.querySelector('td')).map(tr => tr.querySelector('td').textContent),
+  };
+  const pre = document.createElement('pre');
+  pre.id = 'layout-probe';
+  pre.textContent = JSON.stringify(out);
+  document.body.append(pre);
+}
+</script>`;
+
+const sampled = at => ({ kind: 'sample', stride: 1, steps: 60, points: Array.from({ length: 60 }, (_, i) => [i * 1e6, at(i)]) });
+const metricsTrace = {
+  kernels: [], events: [],
+  metrics: {
+    'host memory (MiB)': sampled(i => 180 + (i % 7)),
+    'GPU 0 memory (MiB)': sampled(i => 760 + (i > 30 ? 4 : 0)),
+    'GPU 0 utilization (%)': sampled(() => 0),
+    loss: { kind: 'loss', stride: 1, steps: 300, points: Array.from({ length: 300 }, (_, i) => [i * 2e5, 3 / (1 + i / 40)]) },
+  },
+};
+const tag = '<script id="trace" type="application/json">__INTELLECT_VIZ_TRACE__</script>';
+assert.equal(html.split(tag).length, 2, 'the viewer has one trace slot');
+const metricsPage = html.replace(tag, tag.replace('__INTELLECT_VIZ_TRACE__', JSON.stringify(metricsTrace)))
+  .replace('<body>', '<body>' + RECORD_TICKS).replace('</body>', PROBE + '</body>');
+
+function laidOut(width) {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'viz-layout-'));
+  try {
+    const page = path.join(dir, 'viewer.html');
+    fs.writeFileSync(page, metricsPage);
+    const dom = execFileSync(chromium, ['--headless=new', '--no-sandbox', '--disable-gpu', '--hide-scrollbars',
+      `--user-data-dir=${path.join(dir, 'profile')}`, '--virtual-time-budget=5000', `--window-size=${width},900`,
+      '--dump-dom', pathToFileURL(page).href + '#tab=metrics'], { encoding: 'utf8', timeout: 90000, stdio: ['ignore', 'pipe', 'ignore'] });
+    const found = dom.match(/<pre id="layout-probe">([^<]*)<\/pre>/);
+    assert(found, `${width} px: the viewer rendered the metrics tab`);
+    return JSON.parse(found[1].replace(/&quot;/g, '"').replace(/&lt;/g, '<').replace(/&gt;/g, '>').replace(/&amp;/g, '&'));
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+}
+
+const near = (a, b) => Math.abs(a - b) <= 1.5;
+const names = ['loss', 'loss · steps per second', 'host memory (MiB)', 'GPU 0 memory (MiB)', 'GPU 0 utilization (%)'];
+for (const width of [500, 1000, 1600, 2560]) {
+  const got = laidOut(width), at = `${width} px`;
+  assert.deepEqual(got.cards.map(c => c.name), names, `${at}: one card per training metric, then per system metric`);
+  assert(got.source.endsWith('overnight.json'), `${at}: the trace was opened from a file with a long name: ${got.source}`);
+  assert(got.scrollWidth <= got.width, `${at}: the page is ${got.scrollWidth} px wide and scrolls sideways`);
+  for (const c of got.cards) assert(c.left >= 0 && c.right <= got.width + 0.5, `${at}: card ${c.name} runs past the window (${c.left}..${c.right})`);
+  const rows = [];
+  for (const c of got.cards) {
+    const row = rows.find(r => near(r[0].top, c.top));
+    if (row) row.push(c); else rows.push([c]);
+  }
+  for (const row of rows) {
+    assert(near(row[0].left, got.charts.left) && near(row.at(-1).right, got.charts.right),
+      `${at}: the row of ${row.map(c => c.name).join(', ')} spans ${row[0].left}..${row.at(-1).right}, not the tab's ${got.charts.left}..${got.charts.right}`);
+    for (let i = 1; i < row.length; i++) assert(row[i].left >= row[i - 1].right, `${at}: cards ${row[i - 1].name} and ${row[i].name} overlap`);
+    assert(row.every(c => names.indexOf(c.name) < 2) || row.every(c => names.indexOf(c.name) >= 2), `${at}: a row mixes training and system metrics`);
+  }
+  const idle = got.cards.find(c => c.name === 'GPU 0 utilization (%)');
+  assert(idle.text.length && !idle.text.some(t => /^-\d/.test(t)), `${at}: a metric that is 0 throughout draws negative values on its axis: ${idle.text.join(' ')}`);
+  assert.deepEqual(got.table, names, `${at}: the table lists the metrics in the order of their cards`);
+}
+console.log('PASS: the metrics tab fills each row with training or system cards, inside the window, at 500 to 2560 px');

@@ -149,13 +149,13 @@ between steps. Programs can contain several kernels because dependent global
 reductions and matrix operations require execution boundaries. Sharing the
 forward computation does not imply a single CUDA kernel.
 
-CUDA compares non-state inputs byte-for-byte with their last uploaded snapshot,
-so in-place host edits are observed and unchanged captured arrays avoid another
-transfer. A changed input over 256 KiB (64 KiB on Windows) is copied from its
-own pinned snapshot, and a smaller one from the caller's memory. The whole
-upload batch ends in one wait. This requires a host snapshot of each external
-input and a host comparison on each call. Explicit `upload_state()`
-always refreshes all state targets together, including after a buffer swap.
+CUDA uploads a captured non-state array only when its `version` moved since
+its last upload ([unchanged inputs](cuda.md#unchanged-inputs)), so an edit
+through `values()` is observed, and an unchanged array costs neither a transfer
+nor a host comparison. The learning rates and Adam's bias corrections move
+only when their values change. The whole upload batch ends in one wait.
+Explicit `upload_state()` always refreshes all state targets together,
+including after a buffer swap.
 
 Floating-point operation and reduction order remain part of the selected
 schedule's correctness contract. Only sums and means under `Default`

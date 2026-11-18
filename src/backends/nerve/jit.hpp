@@ -48,7 +48,10 @@ public:
   // Runs on buffers that stay on the device. Pass exactly one NerveDeviceInput
   // per Input binding; every buffer must come from this kernel's context,
   // inputs must be initialized, and the output must not overlap an input.
-  // Never reads host tensors or bind_input replacements.
+  // Never reads host tensors or bind_input replacements. Returns once the
+  // launches are queued. Transfers, run(), program calls, freeing a buffer or
+  // kernel, and a run_device that changes a kernel's buffers wait for all
+  // queued launches first. All but freeing throw the GPU error one of them met.
   void run_device(std::span<const NerveDeviceInput> inputs, NerveDeviceBuffer &output) const;
 
 private:

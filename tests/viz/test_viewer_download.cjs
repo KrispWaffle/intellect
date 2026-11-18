@@ -89,9 +89,27 @@ const code = section('let T = null;',
   section('const linearText =', 'function visibleRoots') +
   section('function searchPlans(', 'function renderSearch') +
   section('function load(trace)', 'function openFile') +
-  '\n({ load, downloadViewer, parseTraceText, mergeChunk, showSource, runFacts, matchKernels, sourceOf, scheduleOf, diffHunks, changeText, graphCode, graphOf, baseGraph, stageCode, basePartition, codeHits, matchesFilter, searchPlans, searchBatches, S })';
-const { load, downloadViewer, parseTraceText, mergeChunk, showSource, runFacts, matchKernels, sourceOf, scheduleOf, diffHunks, changeText, graphCode, graphOf, baseGraph, stageCode, basePartition, codeHits, matchesFilter, searchPlans, searchBatches, S } =
+  '\n({ load, downloadViewer, parseTraceText, mergeChunk, showSource, runFacts, matchKernels, sourceOf, scheduleOf, diffHunks, changeText, graphCode, graphOf, baseGraph, stageCode, basePartition, codeHits, matchesFilter, searchPlans, searchBatches, planSource, S })';
+const { load, downloadViewer, parseTraceText, mergeChunk, showSource, runFacts, matchKernels, sourceOf, scheduleOf, diffHunks, changeText, graphCode, graphOf, baseGraph, stageCode, basePartition, codeHits, matchesFilter, searchPlans, searchBatches, planSource, S } =
   vm.runInContext(code, context);
+
+{
+  const node = (tag, props, ...children) => ({ tag, ...props, children: children.flat(), append(...more) { this.children.push(...more.flat()); } });
+  const { diffBox } = vm.runInContext(section('const plural =', '\n') + section('function lineDiff', 'function rewriteCard') +
+    section('function orderedDiff', 'function setOther') + '\n({ diffBox })', vm.createContext({ h: node }));
+  const before = Array.from({ length: 9600 }, (_, i) => `  int idx${i} = i * ${i};`), after = before.slice();
+  after[4800] = '  int idx4800 = i << 2;';
+  const shown = diffBox('Requested plan → this plan', before, after).children.slice(1).map(line => line.text);
+  assert.deepEqual(shown, [`  ⋯ ${(4798).toLocaleString()} unchanged lines`, '    int idx4798 = i * 4798;', '    int idx4799 = i * 4799;', '-   int idx4800 = i * 4800;',
+    '+   int idx4800 = i << 2;', '    int idx4801 = i * 4801;', '    int idx4802 = i * 4802;', `  ⋯ ${(4797).toLocaleString()} unchanged lines`],
+    'a one-line change in a source of 9,600 lines is lined up, not too long to diff');
+  const spread = before.slice(0, 5080), moved = spread.map((line, i) => i % 1000 === 10 ? line.replace(' * ', ' * 2 * ') : line);
+  const tags = diffBox('', spread, moved).children.slice(1).map(line => line.text[0]);
+  assert.deepEqual([tags.filter(t => t === '-').length, tags.filter(t => t === '+').length], [6, 6],
+    'six changed lines spread through a source of 5,080 lines are each lined up');
+  const grown = diffBox('', [], Array.from({ length: 150000 }, (_, i) => `line ${i}`)).children.slice(1).map(line => line.text);
+  assert(grown.length === 1 && grown[0].startsWith('Too many changes to line up'), `150,000 added lines are too many to line up: ${grown[0]}`);
+}
 
 async function download(expected) {
   const count = downloads.length;
@@ -229,6 +247,32 @@ async function download(expected) {
   load(JSON.parse(JSON.stringify(live1)));
   const stepped = vm.runInContext('T', context).kernels[0].steps;
   assert.deepEqual([stepped.length, stepped[0].kind, stepped[0].search.batches.length], [1, 'search', 2]);
+  const lines = ['void k(float *out) {', '  out[0] = 1;', '}', '', '  out[0] = 2;'];
+  const sourced = { done: true, batches: [{ round: 1, stage: 0, plans: [{ ...plan(['scalar'], 10, true), source: 0 },
+    { ...plan(['unroll 4'], 9), source: 1 }, { ...plan(['unroll 8'], null), source: 1, rejected: 'compiling timed out after 1 ms' }] }] };
+  const whole = { lines, sources: [[0, 1, 2, 3], [0, 4, 2, 3]] };
+  const cleared = [{ kernels: [], events: [], lines_from: 0, lines: ['stale'], sources_from: 0, sources: [[0]] },
+    { reset: true, kernels: [], events: [] }].reduce(mergeChunk, { kernels: [], events: [] });
+  assert(!('lines' in cleared) && !('sources' in cleared), 'a reset drops the tables');
+  const streamed = [
+    { lines_from: 0, lines: lines.slice(0, 4), sources_from: 0, sources: whole.sources.slice(0, 1) },
+    { lines_from: 4, lines: lines.slice(4), sources_from: 1, sources: whole.sources.slice(1) },
+  ].reduce(mergeChunk, cleared);
+  assert.deepEqual(JSON.parse(JSON.stringify({ lines: streamed.lines, sources: streamed.sources })), whole,
+    'each chunk appends its lines and sources where it says it starts');
+  const resent = mergeChunk(JSON.parse(JSON.stringify(streamed)), { reset: true, kernels: [], events: [], lines_from: 0, sources_from: 0, ...whole });
+  assert.deepEqual(JSON.parse(JSON.stringify({ lines: resent.lines, sources: resent.sources })), whole,
+    'a checkpoint after a reset holds the whole tables, as one trace does');
+  const withSources = { version: 1, kernels: [], events: [], ...whole };
+  load(JSON.parse(JSON.stringify(withSources)));
+  await download(withSources);
+  assert.deepEqual([0, 1, 2].map(i => planSource(streamed, sourced.batches[0].plans[i])),
+    ['void k(float *out) {\n  out[0] = 1;\n}\n', 'void k(float *out) {\n  out[0] = 2;\n}\n', 'void k(float *out) {\n  out[0] = 2;\n}\n'],
+    'a plan\'s source is its lines joined by newlines');
+  assert.deepEqual([planSource(streamed, plan(['scalar'], 10)), planSource({}, { source: 0 })], [null, null],
+    'a plan that did not render, or a trace from before sources, has none');
+  assert.deepEqual(JSON.parse(JSON.stringify(searchBatches(sourced)[0].plans.map(p => [p.source, p.rejected || '']))),
+    [[0, ''], [1, ''], [1, 'compiling timed out after 1 ms']], 'a batch\'s plans keep their source and their reason');
   const searched = { search: '7 relu c add', steps: [
     { kind: 'graph', name: 'tensor graph', nodes: [] },
     { kind: 'linear', name: 'linearized IR', lines: [{ id: 0, op: 'DEFINE_GLOBAL', arg: 0, src: [] }, { id: 4, op: 'MAX', src: [2, 3] }, { id: 5, op: 'STORE', src: [0, 4] }] },

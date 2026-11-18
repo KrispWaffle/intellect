@@ -186,9 +186,6 @@ void borrowed_inputs() {
   auto plan = plan_program({p * q, sum(p)}, generate_options(options));
   const auto p_id = input_id(plan, p), q_id = input_id(plan, q);
   const auto results = plan.results;
-  rejects<std::invalid_argument>(
-      [&] { ProgramExecutor bad(plan, options, {{p_id, results[0]}}, InputStorage::Borrowed); },
-      "borrowed inputs take no state swaps");
   ProgramExecutor program(std::move(plan), options, {}, InputStorage::Borrowed);
   std::vector<float> first{3, 4}, second{5, 6};
   const std::array<ProgramUpload, 2> inputs{{{p_id, std::as_bytes(std::span(first))}, {q_id, std::as_bytes(std::span(second))}}};
@@ -227,6 +224,44 @@ void borrowed_inputs() {
   const std::array<ProgramDownload, 1> owned_results{{{owned_result, product}}};
   rejects<std::invalid_argument>([&] { owned.run(owned_inputs, owned_results); },
                                  "owned inputs write no caller results");
+}
+void borrowed_state() {
+  auto p = tensor({2}, {1, 2}), q = tensor({2}, {10, 20}), r = tensor({1}, {7});
+  auto plan = plan_program({p * q, sum(p) + r}, generate_options(options));
+  const auto p_id = input_id(plan, p), q_id = input_id(plan, q), r_id = input_id(plan, r);
+  const auto next = plan.results[0], total = plan.results[1];
+  const std::array<ValueId, 1> kept{r_id}, produced{next};
+  rejects<std::invalid_argument>([&] { ProgramExecutor bad(plan, options, {}, InputStorage::Owned, kept); },
+                                 "owned inputs need a borrowing program");
+  rejects<std::invalid_argument>([&] { ProgramExecutor bad(plan, options, {}, InputStorage::Borrowed, produced); },
+                                 "an owned produced value");
+  ProgramExecutor program(std::move(plan), options, {{p_id, next}}, InputStorage::Borrowed, kept);
+  std::vector<float> state{1, 2}, scale{3, 4}, offset{7}, sum_out(1);
+  upload(program, p_id, state);
+  upload(program, r_id, offset);
+  state[0] = offset[0] = 100;
+  const std::array<ProgramUpload, 1> inputs{{{q_id, std::as_bytes(std::span(scale))}}};
+  const std::array<ProgramDownload, 1> results{{{total, sum_out}}};
+  program.run(inputs, results);
+  same(sum_out, {10}, "a run reads the uploaded state and owned input, not the caller's later writes");
+  program.commit();
+  scale[1] = 5;
+  program.run(inputs, results);
+  same(sum_out, {18}, "the committed state");
+  same(read(program, next), {9, 40}, "a run reads a borrowed input in place");
+  program.commit();
+  same(read(program, p_id), {9, 40}, "commit swaps the owned state");
+  const std::array<ProgramUpload, 1> state_input{{{p_id, std::as_bytes(std::span(state))}}};
+  rejects<std::invalid_argument>([&] { program.run(state_input, results); }, "a state input passed to run");
+  rejects<std::invalid_argument>([&] { upload(program, q_id, scale); }, "a borrowed input upload");
+  rejects<std::invalid_argument>([&] { read(program, q_id); }, "a borrowed input download");
+  std::vector<float> stray(2);
+  const std::array<ProgramDownload, 1> swapped{{{next, stray}}};
+  rejects<std::invalid_argument>([&] { program.run(inputs, swapped); }, "a swapped state value as a run result");
+  same(read(program, p_id), {9, 40}, "a rejected run keeps the state");
+  const std::array<ProgramUpload, 2> mixed{{{p_id, std::as_bytes(std::span(state))}, {q_id, std::as_bytes(std::span(scale))}}};
+  rejects<std::invalid_argument>([&] { program.upload_inputs(mixed); }, "a batch with a borrowed input");
+  same(read(program, p_id), {9, 40}, "a rejected batch copies nothing");
 }
 void borrowed_results() {
   auto p = tensor({2}, {1, 2}), q = tensor({2}, {10, 20});
@@ -593,7 +628,7 @@ int main(int argc, char **argv) {
     check(!options.native.work_root.empty() && !options.native.compiler.empty(), "test arguments");
     fs::remove_all(options.native.work_root);
     fs::create_directories(options.native.work_root);
-    differential(); transaction(); edges(); borrowed_inputs(); borrowed_results(); recycled_storage(); traced_placeholders(); stage_names(); combined_module();
+    differential(); transaction(); edges(); borrowed_inputs(); borrowed_state(); borrowed_results(); recycled_storage(); traced_placeholders(); stage_names(); combined_module();
     cached_module(); parallel_stages();
     check(fs::is_empty(options.native.work_root), "program JIT artifacts cleaned up");
     std::cout << "Program execution: " << checks << " checks passed\n";

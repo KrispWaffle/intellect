@@ -34,8 +34,9 @@ intellect_add_test_program(intellect_cuda_residency_tests NUMERIC_CASES STRICT_F
     SOURCES residency_tests.cpp)
 target_compile_options(intellect_cuda_residency_tests PRIVATE
     $<$<CXX_COMPILER_ID:GNU,Clang,AppleClang>:-Wno-self-move>)
-intellect_add_cuda_test(cuda.residency intellect_cuda_residency_tests TIMEOUT 600
-    LABELS cuda residency PROPERTIES FIXTURES_REQUIRED cuda_driver)
+intellect_test_work_dir(residency_nvrtc_cache cuda-residency-nvrtc)
+intellect_add_cuda_test(cuda.residency intellect_cuda_residency_tests ARGS --nvrtc-cache "${residency_nvrtc_cache}"
+    TIMEOUT 600 LABELS cuda residency PROPERTIES FIXTURES_REQUIRED cuda_driver)
 intellect_add_test_program(intellect_cuda_tuning_tests NUMERIC_CASES STRICT_FP
     SOURCES tuning_tests.cpp)
 intellect_add_cuda_test(cuda.tuning intellect_cuda_tuning_tests GPU_EXCLUSIVE TIMEOUT 600 LABELS cuda tuning

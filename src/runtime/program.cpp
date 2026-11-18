@@ -29,14 +29,19 @@ struct NativeProgram {
   bool ready = false;
   bool borrowed;
   std::vector<float *> borrowed_data;
+  std::vector<bool> owned;
 
   NativeProgram(const ProgramPlan &plan, const CompileOptions &options,
                 std::vector<std::pair<ValueId, ValueId>> swaps, InputStorage inputs,
-                std::uint64_t viz_id)
+                std::span<const ValueId> owned_inputs, std::uint64_t viz_id)
       : plan(plan), initialized(plan.values.size(), false), swaps(std::move(swaps)),
-        borrowed(inputs == InputStorage::Borrowed), borrowed_data(plan.values.size(), nullptr) {
-    if (borrowed && !this->swaps.empty())
-      reject("state swaps require owned inputs");
+        borrowed(inputs == InputStorage::Borrowed), borrowed_data(plan.values.size(), nullptr),
+        owned(plan.values.size(), false) {
+    for (ValueId id : owned_inputs) {
+      if (id >= plan.values.size() || !plan.values[id].input)
+        reject("owned inputs must be external input values");
+      owned[id] = true;
+    }
     std::unordered_set<ValueId> used;
     for (auto [current, next] : this->swaps) {
       if (current >= plan.values.size() || next >= plan.values.size() ||
@@ -44,6 +49,7 @@ struct NativeProgram {
           plan.values[current].shape != plan.values[next].shape ||
           !used.insert(current).second || !used.insert(next).second)
         reject("state swaps require distinct, same-shape input/output pairs");
+      owned[current] = true;
     }
     storage_plan = plan_program_storage(plan, this->swaps);
     slots.resize(storage_plan.slot_bytes.size());
@@ -70,6 +76,9 @@ struct NativeProgram {
   size_t numel(ValueId id) const {
     return static_cast<size_t>(checked_numel(plan.values[id].shape));
   }
+  bool borrows(ValueId id) const {
+    return borrowed && plan.values[id].input && !owned[id];
+  }
   void validate_upload(ValueId id, std::span<const std::byte> data) const {
     if (id >= plan.values.size() || !plan.values[id].input)
       reject("upload requires an external input value");
@@ -78,15 +87,13 @@ struct NativeProgram {
   }
   void upload(ValueId id, std::span<const std::byte> data) {
     ready = false;
-    if (borrowed)
-      reject("borrowed inputs are passed to run, not uploaded");
     validate_upload(id, data);
     if (!data.empty())
       std::memcpy(storage(id), data.data(), data.size());
     initialized[id] = true;
   }
   void validate_download(ValueId id, std::span<float> data) const {
-    if (id < plan.values.size() && borrowed && plan.values[id].input)
+    if (id < plan.values.size() && borrows(id))
       reject("borrowed inputs cannot be downloaded");
     if (id < plan.values.size() && plan.values[id].input &&
         plan.values[id].input->storage_type() != StorageType::F32)
@@ -105,7 +112,7 @@ struct NativeProgram {
     std::copy_n(slot.begin(), data.size(), data.begin());
   }
   float *storage(ValueId id) {
-    if (borrowed_data[id] || (borrowed && plan.values[id].input))
+    if (borrowed_data[id] || borrows(id))
       return borrowed_data[id];
     const size_t index = storage_plan.value_slots[id];
     auto &slot = slots[index];
@@ -118,9 +125,10 @@ struct NativeProgram {
     if (!borrowed)
       reject("only a program with borrowed inputs runs on caller spans");
     for (ValueId id = 0; id < plan.values.size(); ++id)
-      if (plan.values[id].input) initialized[id] = false;
+      if (borrows(id)) initialized[id] = false;
     for (const auto &input : inputs) {
       validate_upload(input.value, input.data);
+      if (!borrows(input.value)) reject("state inputs are uploaded, not passed to run");
       if (initialized[input.value]) reject("run inputs contain a duplicate input");
       borrowed_data[input.value] = reinterpret_cast<float *>(const_cast<std::byte *>(input.data.data()));
       initialized[input.value] = true;
@@ -129,6 +137,8 @@ struct NativeProgram {
       const auto [id, data] = results[i];
       if (id >= plan.values.size() || plan.values[id].input)
         reject("run results must be produced values");
+      for (auto [current, next] : swaps)
+        if (next == id) reject("a swapped state value stays in the program");
       if (data.size() != numel(id) || (!data.empty() && !data.data()))
         reject("result size differs from value shape");
       for (size_t j = 0; j < i; ++j)
@@ -266,7 +276,8 @@ struct ProgramExecutor::Impl {
   std::string lane;
 };
 ProgramExecutor::ProgramExecutor(ProgramPlan plan, const CompileOptions &options,
-                               std::vector<std::pair<ValueId, ValueId>> swaps, InputStorage inputs)
+                               std::vector<std::pair<ValueId, ValueId>> swaps, InputStorage inputs,
+                               std::span<const ValueId> owned_inputs)
     : impl(std::make_unique<Impl>()) {
   const auto generated = generate_options(options);
   for (const auto &stage : plan.stages)
@@ -274,13 +285,15 @@ ProgramExecutor::ProgramExecutor(ProgramPlan plan, const CompileOptions &options
       reject("stage backend differs from selected device");
   if (inputs == InputStorage::Borrowed && generated.backend != genType::C)
     reject("borrowed inputs require the CPU");
+  if (inputs != InputStorage::Borrowed && !owned_inputs.empty())
+    reject("owned inputs require borrowed inputs");
   impl->plan = std::move(plan);
   impl->viz_id = viz::program(impl->plan, generated);
   const auto before = source_capture::last_id;
   if (generated.backend == genType::C) {
     validate_program(impl->plan);
     impl->native = std::make_unique<NativeProgram>(impl->plan, options, std::move(swaps),
-                                                   inputs, impl->viz_id);
+                                                   inputs, owned_inputs, impl->viz_id);
   } else if (generated.backend == genType::WGSL) {
     const int adapter = options.device.value_or(Device::cpu()).ordinal();
     impl->lane = "WebGPU adapter " + std::to_string(adapter);
@@ -331,6 +344,7 @@ void ProgramExecutor::upload_inputs(std::span<const ProgramUpload> inputs, bool 
     std::vector<bool> seen(self.plan.values.size(), false);
     for (const auto &input : inputs) {
       self.native->validate_upload(input.value, input.data);
+      if (self.native->borrows(input.value)) reject("borrowed inputs are passed to run, not uploaded");
       if (seen[input.value]) reject("upload batch contains a duplicate input");
       seen[input.value] = true;
     }

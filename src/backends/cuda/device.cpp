@@ -104,7 +104,6 @@ void record_transfer(DriverCall call, size_t bytes) noexcept {
   if (call == DriverCall::HtoD) probe->impl->counts.htod_bytes += bytes;
   if (call == DriverCall::DtoH) probe->impl->counts.dtoh_bytes += bytes;
   if (call == DriverCall::DtoD) probe->impl->counts.dtod_bytes += bytes;
-  if (call == DriverCall::HostAllocate) probe->impl->counts.pinned_bytes += bytes;
 }
 void record_release() noexcept {
   if (probe) ++probe->impl->counts.released;

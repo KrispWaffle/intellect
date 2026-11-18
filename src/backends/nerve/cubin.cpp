@@ -38,6 +38,7 @@ constexpr std::uint8_t format_sized = 4;
 constexpr std::uint8_t attr_param_cbank = 0x0a;  // {symbol, u16 offset, u16 bytes}
 constexpr std::uint8_t attr_min_stack = 0x12;
 constexpr std::uint8_t attr_kparam_info = 0x17;  // {index, u16 ordinal, u16 offset, flags}
+constexpr std::uint8_t attr_kparam_info_v2 = 0x45;  // the same first eight bytes; ptxas writes it past 4,352 parameter bytes
 constexpr std::uint8_t attr_regcount = 0x2f;
 constexpr std::uint32_t r_cuda_64 = 2, r_cuda_abs32_lo = 0x38, r_cuda_abs32_hi = 0x39;
 
@@ -205,7 +206,7 @@ Cubin read_cubin(std::span<const std::uint8_t> blob) {
         (attribute == attr_regcount ? found->second.registers : found->second.stack_bytes) = second;
       } else if (owner && attribute == attr_param_cbank && size >= 8) {
         owner->argument_base = second & 0xffff;
-      } else if (owner && attribute == attr_kparam_info && size >= 8) {
+      } else if (owner && (attribute == attr_kparam_info || attribute == attr_kparam_info_v2) && size >= 8) {
         const std::uint32_t ordinal = second & 0xffff, offset = second >> 16;
         if (owner->argument_offsets.size() <= ordinal) owner->argument_offsets.resize(ordinal + 1);
         owner->argument_offsets[ordinal] = offset;

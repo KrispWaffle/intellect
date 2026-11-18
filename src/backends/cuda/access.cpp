@@ -3,6 +3,7 @@
 #include "compiler/kernel_internal.hpp"
 #include <algorithm>
 #include <bit>
+#include <cctype>
 #include <cstdint>
 #include <limits>
 #include <optional>
@@ -32,6 +33,15 @@ void validate_launches(const GeneratedKernel &k, const std::vector<KernelLaunch>
       reject("plan and launch metadata disagree");
 }
 
+bool valid_entry(const std::string &name) {
+  try {
+    validate_kernel_name(name);
+    return true;
+  } catch (const std::exception &) {
+    return false;
+  }
+}
+
 bool validate_metadata(const GeneratedKernel &k) {
   validate_kernel_name(k.kernel_name);
   if (k.backend != genType::CUDA)
@@ -40,6 +50,7 @@ bool validate_metadata(const GeneratedKernel &k) {
     reject("empty bindings");
   if (k.source.empty() && !k.launches.empty())
     reject("empty source for nonempty launch plan");
+  bool has_plan = k.plan.root || !k.plan.buffer_specs.empty() || !k.plan.stages.empty();
   int order = 0;
   std::vector<bool> produced(k.bindings.size());
   for (size_t i = 0; i < k.bindings.size(); ++i) {
@@ -52,12 +63,11 @@ bool validate_metadata(const GeneratedKernel &k) {
       reject("invalid binding order or argument index");
     order = role;
     kernel_detail::check_binding_layout(b, "cuda jit");
-    if (role == 0 && !b.input)
+    if (role == 0 && !b.input && has_plan)
       reject("input binding must retain a Tensor");
     if (role != 0 && b.input)
       reject("non-input binding retains a Tensor");
   }
-  bool has_plan = k.plan.root || !k.plan.buffer_specs.empty() || !k.plan.stages.empty();
   std::vector<const StagePlan *> planned;
   std::vector<std::optional<RowGroup>> groups;
   if (has_plan) {
@@ -82,7 +92,7 @@ bool validate_metadata(const GeneratedKernel &k) {
   bool first = true;
   for (size_t i = 0; i < k.launches.size(); ++i) {
     const auto &l = k.launches[i];
-    if (l.entry_name != stage_name(k.kernel_name, i) ||
+    if ((has_plan ? l.entry_name != stage_name(k.kernel_name, i) : !valid_entry(l.entry_name)) ||
         l.destination_buffer >= k.bindings.size())
       reject("invalid stage entry or destination");
     auto d = l.destination_buffer;
@@ -114,7 +124,11 @@ bool validate_metadata(const GeneratedKernel &k) {
       reject("unexpected reduction schedule fields");
     if (s.kind != ScheduleKind::Scalar && !s.transforms.empty())
       reject("only a scalar schedule takes loop transformations");
-    if (s.kind == ScheduleKind::Scalar && groups_steps(s)) {
+    const bool caller_geometry = !has_plan && s == StageSchedule{};
+    if (caller_geometry) {
+      if (!l.grid_x || !l.block_x)
+        reject("a plan-less launch needs a grid and block of at least 1");
+    } else if (s.kind == ScheduleKind::Scalar && groups_steps(s)) {
       if (!has_plan)
         reject("a grouped reduction requires its stage plan");
       size_t groups = 0;
@@ -423,6 +437,103 @@ CudaCandidateCode CudaAccessPlan::candidate(CudaTuneCandidate choice,
                             f.bindings, std::move(code.launches), {}, std::move(plan), f.schedule};
   auto access = std::shared_ptr<const CudaAccessPlan>(new CudaAccessPlan(std::move(p)));
   return {std::move(generated), std::move(access), matches};
+}
+
+namespace {
+bool names(const std::string &source, const std::string &entry) {
+  auto identifier = [](char c) { return std::isalnum(static_cast<unsigned char>(c)) || c == '_'; };
+  for (auto at = source.find(entry); at != std::string::npos; at = source.find(entry, at + 1)) {
+    auto end = at + entry.size();
+    if ((!at || !identifier(source[at - 1])) && (end == source.size() || !identifier(source[end])))
+      return true;
+  }
+  return false;
+}
+BufferBinding source_binding(size_t i, BufferRole role, const std::vector<int> &shape,
+                             const std::string &name) {
+  for (int d : shape)
+    if (d < 1)
+      reject(name + " has shape " + shape_to_str(shape) + "; every dimension must be at least 1");
+  size_t numel = 0;
+  try {
+    numel = static_cast<size_t>(checked_numel(shape));
+  } catch (const std::overflow_error &) {
+    reject(name + " has shape " + shape_to_str(shape) + " with more than INT_MAX elements");
+  }
+  return {i, role, Dtype::FLOAT, shape, numel, numel * sizeof(float), nullptr};
+}
+}
+
+void check_entry_parameters(std::string_view ptx, const std::string &entry, size_t pointers) {
+  std::string code;
+  for (size_t i = 0; i < ptx.size();) {
+    if (ptx.substr(i, 2) == "//") i = std::min(ptx.find('\n', i), ptx.size());
+    else if (ptx.substr(i, 2) == "/*") i = std::min(ptx.find("*/", i + 2), ptx.size() - 2) + 2;
+    else if (ptx[i] == '"') {
+      const auto start = i++;
+      while (i < ptx.size() && ptx[i] != '"') i += ptx[i] == '\\' ? 2 : 1;
+      i = std::min(i + 1, ptx.size());
+      code.append(ptx.substr(start, i - start));
+    } else code += ptx[i++];
+  }
+  const std::string head = ".entry " + entry + "(";
+  const auto at = code.find(head);
+  if (at == std::string::npos) return;
+  const auto begin = at + head.size(), end = code.find(')', begin);
+  if (end == std::string::npos) reject("PTX entry " + entry + " has no parameter list");
+  size_t count = 0;
+  for (auto list = std::string_view(code).substr(begin, end - begin); list.find(".param") != std::string_view::npos;
+       ++count) {
+    list.remove_prefix(list.find(".param"));
+    const auto next = list.find(',');
+    const auto param = list.substr(0, next);
+    if ((param.rfind(".param .u64", 0) != 0 && param.rfind(".param .b64", 0) != 0) ||
+        param.find('[') != std::string_view::npos)
+      reject("entry " + entry + " parameter " + std::to_string(count) +
+             " is not a 64-bit integer (.u64 or .b64), as a pointer is");
+    list = next == std::string_view::npos ? std::string_view{} : list.substr(next);
+  }
+  if (count != pointers)
+    reject("entry " + entry + " takes " + std::to_string(count) + " parameters, expected " +
+           std::to_string(pointers) + " pointers: one per input, then the output");
+}
+
+GeneratedKernel source_kernel(CudaSourceKernel s) {
+  constexpr std::uint32_t max_grid = std::numeric_limits<std::int32_t>::max(), max_block = 1024,
+                          max_shared = 48 * 1024;
+  if (s.source.empty())
+    reject("source is empty");
+  try {
+    validate_kernel_name(s.entry);
+  } catch (const std::exception &e) {
+    reject("entry '" + s.entry + "' is not a valid kernel name (" + e.what() + ")");
+  }
+  if (!names(s.source, s.entry))
+    reject("source never names entry '" + s.entry + "'");
+  if (!s.grid || s.grid > max_grid)
+    reject("grid must be between 1 and " + std::to_string(max_grid) + " blocks, got " +
+           std::to_string(s.grid));
+  if (!s.block || s.block > max_block)
+    reject("block must be between 1 and " + std::to_string(max_block) + " threads, got " +
+           std::to_string(s.block));
+  if (s.shared_bytes > max_shared)
+    reject("shared_bytes must be at most " + std::to_string(max_shared) + ", got " +
+           std::to_string(s.shared_bytes));
+  GeneratedKernel k;
+  k.source = std::move(s.source);
+  k.kernel_name = s.entry;
+  k.backend = genType::CUDA;
+  k.x86_abi = native_x86_abi;
+  const size_t n = s.inputs.size();
+  std::vector<size_t> reads(n);
+  for (size_t i = 0; i < n; ++i) {
+    k.bindings.push_back(source_binding(i, BufferRole::Input, s.inputs[i], "input " + std::to_string(i)));
+    reads[i] = i;
+  }
+  k.bindings.push_back(source_binding(n, BufferRole::Output, s.output, "output"));
+  k.launches.push_back({s.entry, s.grid, s.block, k.bindings.back().numel, n, std::move(reads), {},
+                        s.shared_bytes});
+  return k;
 }
 
 std::shared_ptr<const CudaAccessPlan>
