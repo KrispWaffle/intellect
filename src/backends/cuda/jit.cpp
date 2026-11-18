@@ -305,6 +305,8 @@ struct CudaJitKernel::Impl {
   std::vector<std::optional<Replacement>> replacements;
   const std::byte *input_data(size_t i) const {
     const auto &r = replacements[i];
+    if (!r && !bindings[i].input)
+      reject("input binding " + std::to_string(i) + " has no tensor; bind_input() it or use run_device()");
     if (!r) return storage(bindings[i], bindings[i].input);
     if (auto p = std::get_if<std::span<const float>>(&*r)) return std::as_bytes(*p).data();
     return storage(bindings[i], std::get<std::shared_ptr<const Tensor>>(*r));
@@ -366,12 +368,16 @@ void CudaJitKernel::Impl::compile_executable(ContextOperation &op, Executable &e
     if (budget && budget->expired()) throw BudgetExpired{};
   };
   if (budget) TUNE_POINT(*budget, BeforeCompile);
+  const auto max_block = std::min(identity.max_block_x, identity.max_threads_per_block);
   for (const auto &l : e.launches)
     if (l.grid_x > static_cast<unsigned>(identity.max_grid_x) ||
-        l.block_x > static_cast<unsigned>(identity.max_block_x) ||
-        l.block_x > static_cast<unsigned>(identity.max_threads_per_block) ||
+        l.block_x > static_cast<unsigned>(max_block) ||
         l.shared_bytes > static_cast<unsigned>(identity.max_shared_bytes_per_block))
-      reject("launch exceeds device limits");
+      reject("launch " + l.entry_name + " with grid " + std::to_string(l.grid_x) + ", block " +
+             std::to_string(l.block_x) + " and shared_bytes " + std::to_string(l.shared_bytes) +
+             " exceeds device limits of grid " + std::to_string(identity.max_grid_x) + ", block " +
+             std::to_string(max_block) + " and shared_bytes " +
+             std::to_string(identity.max_shared_bytes_per_block));
   point();
   if (budget) {
     if (tune.extra_compiles >= 2) fail("candidate compile limit");
@@ -420,6 +426,9 @@ void CudaJitKernel::Impl::compile_executable(ContextOperation &op, Executable &e
       module_cache::store_bytes(options.compile_cache_directory, cache_key,
                                 std::string_view(ptx.data(), ptx.size()));
   }
+  for (const auto &l : e.launches)
+    cuda_detail::check_entry_parameters(std::string_view(ptx.data(), ptx.size()), l.entry_name,
+                                        e.kernel.bindings.size());
   t = Clock::now();
   char error_log[8192]{};
   CUjit_option jit_opts[] = {CU_JIT_ERROR_LOG_BUFFER, CU_JIT_ERROR_LOG_BUFFER_SIZE_BYTES};
@@ -435,7 +444,10 @@ void CudaJitKernel::Impl::compile_executable(ContextOperation &op, Executable &e
   point();
   for (const auto &l : e.launches) {
     CUfunction fn;
-    check(cuModuleGetFunction(&fn, e.module, l.entry_name.c_str()), "cuModuleGetFunction", &op.state());
+    auto found = cuModuleGetFunction(&fn, e.module, l.entry_name.c_str());
+    if (found == CUDA_ERROR_NOT_FOUND)
+      reject("cuModuleGetFunction: the source defines no extern \"C\" __global__ function " + l.entry_name);
+    check(found, "cuModuleGetFunction", &op.state());
     point();
     int threads, shared, dynamic;
     check(cuFuncGetAttribute(&threads, CU_FUNC_ATTRIBUTE_MAX_THREADS_PER_BLOCK, fn), "cuFuncGetAttribute", &op.state());
@@ -447,7 +459,10 @@ void CudaJitKernel::Impl::compile_executable(ContextOperation &op, Executable &e
     if (threads < 0 || shared < 0 || dynamic < 0 ||
         l.block_x > static_cast<unsigned>(threads) || l.shared_bytes > static_cast<unsigned>(dynamic) ||
         static_cast<uint64_t>(shared) + l.shared_bytes > static_cast<unsigned>(identity.max_shared_bytes_per_block))
-      reject("launch exceeds loaded-function limits");
+      reject("launch " + l.entry_name + " with block " + std::to_string(l.block_x) + " and shared_bytes " +
+             std::to_string(l.shared_bytes) + " exceeds loaded-function limits of block " +
+             std::to_string(threads) + ", " + std::to_string(dynamic) + " dynamic shared bytes and " +
+             std::to_string(shared) + " static shared bytes");
     e.functions.push_back(fn);
   }
   if (initial) initial->module_load_ms = elapsed(t);
@@ -593,6 +608,10 @@ CudaJitKernel CudaJitKernel::compile(const std::shared_ptr<Tensor> &output,
   source_capture::Site site(where);
   return compile(generate(output, g), o);
 }
+CudaJitKernel CudaJitKernel::compile_source(CudaSourceKernel source, const CudaJitOptions &options,
+                                           std::source_location where) {
+  return compile(cuda_detail::source_kernel(std::move(source)), options, where);
+}
 CudaJitKernel CudaJitKernel::compile(GeneratedKernel kernel, const CudaJitOptions &options,
                                     std::source_location where) {
   source_capture::Site site(where);
@@ -612,7 +631,7 @@ CudaJitKernel CudaJitKernel::compile_impl(GeneratedKernel kernel, const CudaJitO
   auto access = cuda_detail::prepare_cuda_access(kernel,
       cuda_detail::CudaAccessRequest{options.reuse_scratch, options.tune.enabled});
   if (standalone_resources)
-    for (const auto &b : kernel.bindings) if (b.role == BufferRole::Input) storage(b, b.input);
+    for (const auto &b : kernel.bindings) if (b.role == BufferRole::Input && b.input) storage(b, b.input);
   auto context = options.context ? *options.context : CudaContext::create(options.device);
   auto p = std::make_unique<Impl>();
   p->owner = context.impl; p->options = options;
