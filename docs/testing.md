@@ -753,6 +753,10 @@ would add, runs on C, assembly and LLVM. On C, `exp` and `softmax` run with
 locally and required by the CI presets. This covers small CPU graphs; existing numeric
 cases retain coverage of empty tensors and special values.
 
+Then `maximum(relu(x), x) - y` on one-element inputs runs on C and must match
+its reference. GCC 13 at `-O2` once ran out of memory compiling that stage
+(#148), so a regression fails at the compile timeout.
+
 The test prints the seed and backend variant before running it and writes
 `graph.txt`, generated sources and plans to
 `build/<preset>/fuzz-work/<configuration>/seed-<seed>/`. The graph trace
