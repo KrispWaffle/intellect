@@ -255,6 +255,13 @@ void borrowed_state() {
   rejects<std::invalid_argument>([&] { program.run(state_input, results); }, "a state input passed to run");
   rejects<std::invalid_argument>([&] { upload(program, q_id, scale); }, "a borrowed input upload");
   rejects<std::invalid_argument>([&] { read(program, q_id); }, "a borrowed input download");
+  std::vector<float> stray(2);
+  const std::array<ProgramDownload, 1> swapped{{{next, stray}}};
+  rejects<std::invalid_argument>([&] { program.run(inputs, swapped); }, "a swapped state value as a run result");
+  same(read(program, p_id), {9, 40}, "a rejected run keeps the state");
+  const std::array<ProgramUpload, 2> mixed{{{p_id, std::as_bytes(std::span(state))}, {q_id, std::as_bytes(std::span(scale))}}};
+  rejects<std::invalid_argument>([&] { program.upload_inputs(mixed); }, "a batch with a borrowed input");
+  same(read(program, p_id), {9, 40}, "a rejected batch copies nothing");
 }
 void borrowed_results() {
   auto p = tensor({2}, {1, 2}), q = tensor({2}, {10, 20});

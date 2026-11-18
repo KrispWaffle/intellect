@@ -88,8 +88,6 @@ struct NativeProgram {
   void upload(ValueId id, std::span<const std::byte> data) {
     ready = false;
     validate_upload(id, data);
-    if (borrows(id))
-      reject("borrowed inputs are passed to run, not uploaded");
     if (!data.empty())
       std::memcpy(storage(id), data.data(), data.size());
     initialized[id] = true;
@@ -139,6 +137,8 @@ struct NativeProgram {
       const auto [id, data] = results[i];
       if (id >= plan.values.size() || plan.values[id].input)
         reject("run results must be produced values");
+      for (auto [current, next] : swaps)
+        if (next == id) reject("a swapped state value stays in the program");
       if (data.size() != numel(id) || (!data.empty() && !data.data()))
         reject("result size differs from value shape");
       for (size_t j = 0; j < i; ++j)
@@ -344,6 +344,7 @@ void ProgramExecutor::upload_inputs(std::span<const ProgramUpload> inputs, bool 
     std::vector<bool> seen(self.plan.values.size(), false);
     for (const auto &input : inputs) {
       self.native->validate_upload(input.value, input.data);
+      if (self.native->borrows(input.value)) reject("borrowed inputs are passed to run, not uploaded");
       if (seen[input.value]) reject("upload batch contains a duplicate input");
       seen[input.value] = true;
     }

@@ -253,6 +253,13 @@ void upload_versions() {
   for (size_t i = 0; i < actual.size(); ++i)
     check(std::bit_cast<uint32_t>(actual[i]) == std::bit_cast<uint32_t>(x->values()[i]),
           "upload cache preserves exact bits");
+  const std::span<float> kept = x->values();
+  e.upload_inputs(std::span(&input, 1), true);
+  const auto uploads = calls(probe.counters(), DriverCall::HtoD);
+  kept[0] = 1.0f;
+  e.upload_inputs(std::span(&input, 1), true);
+  check(calls(probe.counters(), DriverCall::HtoD) == uploads && read(e, id, 2)[0] != 1.0f,
+        "a write through a span kept from values() leaves the version, so no upload");
 }
 
 void resident_upload_counts(bool graphs) {
