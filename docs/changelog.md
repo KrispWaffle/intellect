@@ -71,6 +71,9 @@ collapsed. -->
       a stage's loop nest after each transformation, lowering as a diff, each rule's
       pattern and each pass's time, and a program's passes. ([#144](https://github.com/KrispWaffle/intellect/pull/144), [#154](https://github.com/KrispWaffle/intellect/pull/154), [#155](https://github.com/KrispWaffle/intellect/pull/155), [#160](https://github.com/KrispWaffle/intellect/pull/160),
       [#161](https://github.com/KrispWaffle/intellect/pull/161), [#162](https://github.com/KrispWaffle/intellect/pull/162), [#163](https://github.com/KrispWaffle/intellect/pull/163), [#164](https://github.com/KrispWaffle/intellect/pull/164), [#165](https://github.com/KrispWaffle/intellect/pull/165), [#171](https://github.com/KrispWaffle/intellect/pull/171), [#172](https://github.com/KrispWaffle/intellect/pull/172), [#173](https://github.com/KrispWaffle/intellect/pull/173), [#174](https://github.com/KrispWaffle/intellect/pull/174), [#175](https://github.com/KrispWaffle/intellect/pull/175), [#176](https://github.com/KrispWaffle/intellect/pull/176))
+    - `CudaJitKernel::compile_source` compiles a CUDA kernel you wrote yourself, from
+      its source, entry name, shapes and launch size, and runs it on device buffers.
+      ([#PR](https://github.com/KrispWaffle/intellect/pull/PR))
     - `CompileOptions::cuda.compile_cache_directory` turns on the PTX cache for
       kernels and programs. ([#193](https://github.com/KrispWaffle/intellect/pull/193))
     - `intellect list devices` prints a table that fits the terminal, with GPU names

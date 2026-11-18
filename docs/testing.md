@@ -558,11 +558,14 @@ that the helpers reject bad registrations and set the documented properties.
   source, access metadata, tuning candidates and keys, without a toolkit.
   `cuda.source` requires an f16 or bf16 input to be an `unsigned short`
   parameter whose every read widens it, on each read path, and
-  `cuda.tune.key` that storage types give different keys.
+  `cuda.tune.key` that storage types give different keys. `cuda.source` also
+  rejects each invalid hand-written kernel description before any CUDA work.
   In CUDA-enabled builds, `cuda.compile` needs NVRTC but no GPU; `cuda.smoke`
   independently exercises NVRTC and the driver; `cuda.hardware`,
   `cuda.residency` and `cuda.tuning` test the runtime and numerical behavior
-  on a device. `cuda.compile` and `cuda.hardware` include the schedule cases.
+  on a device. `cuda.residency` also runs hand-written kernels into poisoned
+  outputs, in a per-configuration PTX cache directory.
+  `cuda.compile` and `cuda.hardware` include the schedule cases.
   `cuda.nvrtc.cache` checks that every compile input changes the PTX cache
   key.
 - `webgpu.source`: WGSL source and plans without Dawn, such as output blocks,
@@ -619,8 +622,8 @@ that the helpers reject bad registrations and set the documented properties.
   `example.kernel_analysis` run their workers small and require verified
   results. `example.pytorch_bench` runs the native comparison worker, and
   `example.pytorch_driver` the comparison script without torch.
-- The CUDA examples run on a GPU: `example.cuda`, `example.schedule`,
-  `example.cuda_tuning`, `example.execution.cuda`, `example.function_jit.cuda`
+- The CUDA examples run on a GPU: `example.cuda`, `example.cuda_source`,
+  `example.schedule`, `example.cuda_tuning`, `example.execution.cuda`, `example.function_jit.cuda`
   and `example.kernel_analysis.cuda` run their programs, and
   `example.cuda_matmul_bench`, `example.cuda_residency_bench` and
   `example.cuda_bench` their benchmark workers. `example.cuda_residency_bench`
