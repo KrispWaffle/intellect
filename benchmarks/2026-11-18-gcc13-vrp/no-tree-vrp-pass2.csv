@@ -1,0 +1,45 @@
+case,plan,extrema,stages,compiler,base_ms,variant_ms,variant_over_base,other_cpus
+relu_1024,"",1,1,gcc-13.3.0,0.000748,0.000729,0.975,0.84
+maximum_1024,"",1,1,gcc-13.3.0,0.001000,0.001005,1.005,0.00
+minimum_1024,"",1,1,gcc-13.3.0,0.001002,0.000998,0.995,0.00
+clamp_1024,"",2,1,gcc-13.3.0,0.001884,0.001843,0.978,0.00
+relu_bias_1024,"",1,1,gcc-13.3.0,0.000981,0.000986,1.005,0.04
+relu_65536,"",1,1,gcc-13.3.0,0.216915,0.219445,1.012,0.13
+maximum_65536,"",1,1,gcc-13.3.0,0.229761,0.231562,1.008,0.06
+minimum_65536,"",1,1,gcc-13.3.0,0.228229,0.231992,1.016,0.07
+clamp_65536,"",2,1,gcc-13.3.0,0.125368,0.125917,1.004,0.12
+relu_bias_65536,"",1,1,gcc-13.3.0,0.255748,0.258470,1.011,0.45
+relu_1048576,"",1,1,gcc-13.3.0,3.467959,3.504974,1.011,0.00
+maximum_1048576,"",1,1,gcc-13.3.0,3.671938,3.644932,0.993,0.11
+minimum_1048576,"",1,1,gcc-13.3.0,3.718553,3.707032,0.997,0.08
+clamp_1048576,"",2,1,gcc-13.3.0,2.110739,2.159791,1.023,0.00
+relu_bias_1048576,"",1,1,gcc-13.3.0,4.204366,4.201157,0.999,0.11
+max_rows_1024x1024,"REDUCE:scalar",1,1,gcc-13.3.0,0.420240,0.419030,0.997,0.48
+min_rows_1024x1024,"REDUCE:scalar",1,1,gcc-13.3.0,0.403741,0.403699,1.000,0.15
+max_cols_1024x1024,"REDUCE:scalar",1,1,gcc-13.3.0,2.355967,2.324210,0.987,0.07
+softmax_1024x1024,"REDUCE:scalar | REDUCE:group(1,32)",1,4,gcc-13.3.0,2.889578,2.835278,0.981,0.00
+log_softmax_1024x1024,"REDUCE:scalar | REDUCE:scalar",1,4,gcc-13.3.0,2.690046,2.662633,0.990,0.01
+argmax_1024x1024,"REDUCE:scalar | REDUCE:scalar",2,2,gcc-13.3.0,1.626647,1.631174,1.003,0.15
+max_rows_64x4096,"REDUCE:scalar",1,1,gcc-13.3.0,0.091396,0.091625,1.003,0.13
+min_rows_64x4096,"REDUCE:scalar",1,1,gcc-13.3.0,0.091703,0.091522,0.998,0.00
+max_cols_64x4096,"REDUCE:scalar",1,1,gcc-13.3.0,0.310405,0.311079,1.002,0.00
+softmax_64x4096,"REDUCE:scalar | REDUCE:group(1,32)",1,4,gcc-13.3.0,0.685418,0.685330,1.000,0.00
+log_softmax_64x4096,"REDUCE:scalar | REDUCE:scalar",1,4,gcc-13.3.0,0.637302,0.634053,0.995,0.00
+argmax_64x4096,"REDUCE:scalar | REDUCE:scalar",2,2,gcc-13.3.0,0.391607,0.392715,1.003,0.00
+max_rows_4096x64,"REDUCE:scalar",1,1,gcc-13.3.0,0.234971,0.235014,1.000,0.00
+min_rows_4096x64,"REDUCE:scalar",1,1,gcc-13.3.0,0.235082,0.236722,1.007,0.20
+max_cols_4096x64,"REDUCE:scalar",1,1,gcc-13.3.0,0.201244,0.185909,0.924,0.00
+softmax_4096x64,"REDUCE:scalar | REDUCE:group(1,8)",1,4,gcc-13.3.0,0.872962,0.873440,1.001,0.38
+log_softmax_4096x64,"REDUCE:scalar | REDUCE:scalar",1,4,gcc-13.3.0,0.807979,0.829391,1.027,0.00
+argmax_4096x64,"REDUCE:scalar | REDUCE:scalar",2,2,gcc-13.3.0,0.595246,0.595186,1.000,0.40
+max_rows_16x16,"REDUCE:scalar",1,1,gcc-13.3.0,0.000228,0.000228,1.002,0.30
+min_rows_16x16,"REDUCE:scalar",1,1,gcc-13.3.0,0.000238,0.000238,1.001,0.06
+max_cols_16x16,"REDUCE:scalar",1,1,gcc-13.3.0,0.000242,0.000243,1.005,0.00
+softmax_16x16,"REDUCE:scalar | REDUCE:scalar",1,4,gcc-13.3.0,0.000891,0.000829,0.931,0.00
+log_softmax_16x16,"REDUCE:scalar | REDUCE:scalar",1,4,gcc-13.3.0,0.000916,0.000921,1.006,0.00
+argmax_16x16,"REDUCE:scalar | REDUCE:scalar",2,2,gcc-13.3.0,0.000584,0.000560,0.960,0.00
+matmul_relu_256x256x256,"MATMUL:unroll(0,32)+split(0,8)+unroll(0,2)",64,1,gcc-13.3.0,3.434976,3.548262,1.033,0.07
+matmul_relu_64x784x256,"MATMUL:unroll(0,32)+split(0,8)+unroll(0,2)",64,1,gcc-13.3.0,2.667694,2.668479,1.000,0.00
+matmul_relu_128x64x512,"MATMUL:unroll(0,32)+split(0,16)+unroll(0,2)",64,1,gcc-13.3.0,1.019924,1.021068,1.001,0.00
+conv_relu_n8_c32_hw32,"REDUCE:unroll(0,8)",8,2,gcc-13.3.0,12.030883,11.612932,0.965,0.00
+conv_relu_n1_c64_hw56,"REDUCE:unroll(0,8)",8,2,gcc-13.3.0,17.683976,17.093087,0.967,0.00
