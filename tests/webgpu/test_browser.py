@@ -26,7 +26,6 @@ NOT_FLOAT16 = -2049.0
 B = [NOT_FLOAT16 if j == 5 else (j - 8) / 16 for j in range(16)]
 STATE = [float(j - 5) for j in range(16)]
 STEP_RUNS = [[float(j % 4 + 1 + run) for j in range(16)] for run in range(2)]
-# Odd-length bf16 weights {1, -3, 0.15625, 3.140625, -0.5} times a page's x.
 ODD_BF16 = [0x3F80, 0xC040, 0x3E20, 0x4049, 0xBF00]
 ODD_X = [1.0, 2.0, -4.0, 0.5, 3.0]
 
@@ -40,7 +39,6 @@ def float_bits(value):
 
 
 def widened_bits(h, storage):
-    """The float32 bits of 16-bit pattern h, from the format's definition."""
     mantissa_bits = 10 if storage == "f16" else 7
     exponent_bits = 15 - mantissa_bits
     bias = (1 << (exponent_bits - 1)) - 1
@@ -130,7 +128,6 @@ class Unavailable(Exception):
 
 
 def expected():
-    """Each kernel's outputs, run by run, as float32 bits."""
     rows = []
     for x in X_RUNS:
         y = [[sum(Fraction(x[i][k]) * W[k][j] for k in range(8)) + Fraction(B[j]) for j in range(16)]
@@ -149,7 +146,6 @@ def expected():
 
 
 def differences(outputs, reference):
-    """The first few outputs that differ from the reference, as hex bits."""
     found = []
     for name, runs in reference.items():
         got_runs = outputs.get(name)

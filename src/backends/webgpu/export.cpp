@@ -177,8 +177,6 @@ void write_page(const Page &page, const fs::path &dir) {
   meta << "  \"limits\": {\"maxStorageBufferBindingSize\": " << largest << ", \"maxBufferSize\": " << largest
        << ", \"maxStorageBuffersPerShaderStage\": " << per_stage << "}\n}\n";
 
-  // A narrow input keeps its own dtype and bits; a float32 one is stored as
-  // float16 when that keeps it close enough.
   std::vector<bool> half;
   std::string header = "{";
   size_t offset = 0;

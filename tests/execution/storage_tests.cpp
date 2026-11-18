@@ -436,7 +436,10 @@ void bindings() {
                                       "a kernel named after a widening function", "codegen: ");
 }
 
-// The kernel multiplies bf16 {1, 2, -3} by float32 {1, 2, 3}.
+std::shared_ptr<Tensor> rebinding_graph() {
+  return tensor({3}, StorageType::BF16, {0x3F80, 0x4000, 0xC040}) * tensor({3}, {1, 2, 3});
+}
+
 template <class Kernel> void rebinding(Kernel &kernel, const std::string &prefix) {
   const std::string device = name(kernel.generated().backend) + ": ";
   auto invalid = [&](auto call, const std::string &what) {
@@ -462,10 +465,6 @@ void device_bindings(Kernel kernel, const Context &context, const std::string &p
   const auto message = rejects_exactly<std::invalid_argument>([&] { kernel.run_device(inputs, output); },
                                                               "a device buffer for a bf16 input", prefix);
   check(message.find("bf16") != std::string::npos, "a device buffer for a bf16 input names the storage: " + message);
-}
-
-std::shared_ptr<Tensor> rebinding_graph() {
-  return tensor({3}, StorageType::BF16, {0x3F80, 0x4000, 0xC040}) * tensor({3}, {1, 2, 3});
 }
 
 void device_bindings() {

@@ -83,8 +83,6 @@ function widenHalf(halves) {
 
 const NARROW_DTYPES = { f16: 'F16', bf16: 'BF16' };
 
-// Each tensor's loader takes its buffer's storage: an f16 or bf16 buffer gets
-// the file's bits as they are, any other buffer float32 values.
 function readSafetensors(bytes) {
   const length = Number(new DataView(bytes.buffer, bytes.byteOffset, 8).getBigUint64(0, true));
   const header = JSON.parse(new TextDecoder().decode(bytes.subarray(8, 8 + length)));

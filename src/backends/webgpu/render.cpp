@@ -72,15 +72,14 @@ constexpr const char *helper_source[HelperCount] = {
     "  let v = select(s, c, (quadrant & 1) == 1);\n"
     "  return select(v, -v, quadrant >= 2);\n"
     "}\n",
-    // Element i of a 16-bit array packed two to a u32. Float arithmetic could
-    // flush subnormals or assume no infinity or NaN, so the widenings keep
-    // every pattern's bits with integer steps and bitcast.
+    // Float arithmetic could flush subnormals or assume no infinity or NaN, so
+    // the widenings keep every pattern's bits with integer steps and bitcast.
     "fn widen_bf16(word: u32, i: u32) -> f32 {\n"
     "  return bitcast<f32>(select(word << 16u, word & 0xffff0000u, (i & 1u) == 1u));\n"
     "}\n",
     // unpack2x16float converts a normal f16 exactly in one instruction, but
-    // nothing promises it keeps subnormals or NaN payloads; those, zeros and
-    // infinities take integer steps. f16 subnormals are normal float32 values.
+    // nothing promises it keeps subnormals or NaN payloads. f16 subnormals are
+    // normal float32 values.
     "fn widen_f16(word: u32, i: u32) -> f32 {\n"
     "  let h = (word >> ((i & 1u) * 16u)) & 0xffffu;\n"
     "  let sign = (h & 0x8000u) << 16u;\n"
@@ -111,7 +110,6 @@ constexpr struct {
   Helper widen;
 } wgsl_widenings[] = {{StorageType::BF16, WidenBf16}, {StorageType::F16, WidenF16}};
 
-// Element index (any integer expression) of a global, as float32.
 std::string read_element(const std::string &name, StorageType storage, const std::string &index) {
   return storage == StorageType::F32 ? name + "[" + index + "]" : name + "_at(u32(" + index + "))";
 }
@@ -221,11 +219,13 @@ private:
   }
   std::unordered_map<int, std::string> val_map;
   size_t indent = 1;
-  // (global, index id) -> the value and block depth of a narrow element
-  // already widened. The lanes of an output block load the same element; a
-  // shader compiler merges repeated f32 loads but not repeated widenings,
-  // which left Stable Diffusion's steps with f16 weights 3.3 times slower.
-  std::map<std::pair<size_t, int>, std::pair<std::string, size_t>> widened;
+  // The lanes of an output block load the same element; a shader compiler
+  // merges repeated f32 loads but not repeated widenings.
+  struct Widened {
+    std::string value;
+    size_t depth;
+  };
+  std::map<std::pair<size_t, int>, Widened> widened_by_global_and_index;
 
   template <class... Parts> void emit(const Parts &...parts) {
     out << std::string(indent * 2, ' ');
@@ -354,7 +354,7 @@ private:
       if (std::find(spec.loops.begin(), spec.loops.end(), u->src[0]) == spec.loops.end()) {
         indent--;
         emit("}");
-        std::erase_if(widened, [&](const auto &entry) { return entry.second.second > indent; });
+        std::erase_if(widened_by_global_and_index, [&](const auto &entry) { return entry.second.depth > indent; });
       }
       if (tree_loop && u->src[0] == tree_loop)
         tree_combine(val(tree_acc));
@@ -395,12 +395,12 @@ private:
       const auto global = static_cast<size_t>(std::get<int>(u->src[0]->arg));
       const StorageType storage = info.storage[global];
       const std::pair key{global, u->src[1]->id};
-      if (const auto it = widened.find(key); it != widened.end()) {
-        val_map[u->id] = it->second.first;
+      if (const auto it = widened_by_global_and_index.find(key); it != widened_by_global_and_index.end()) {
+        val_map[u->id] = it->second.value;
         break;
       }
       emit("let ", name, " = ", read_element(val(u->src[0]), storage, val(u->src[1])), ";");
-      if (storage != StorageType::F32) widened[key] = {name, indent};
+      if (storage != StorageType::F32) widened_by_global_and_index[key] = {name, indent};
       val_map[u->id] = name;
       break;
     }
