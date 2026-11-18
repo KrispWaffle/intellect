@@ -17,7 +17,7 @@ selects. The ids are those of
 
 RTX 3060 Ti (driver 575.57.08, CUDA 12.9 NVRTC with the library's options),
 Intel Core i7-12700, Linux 6.8, GCC 13.3 for the host program, release build
-at `ffed028`. Two passes, fixed beforehand.
+at `56cc20a`. Two passes, fixed beforehand.
 
 Each kernel is compiled with `CudaJitKernel`. A sample is one
 `run_batched_into` batch of about 20 ms, timed between two GPU events. The
@@ -46,48 +46,51 @@ python3 analyze.py pass1.csv pass2.csv > analysis.txt
 
 ## Result
 
-The passes agree within 8.2% on every row, and 653 of 704 within 5%
+The passes agree within 12.1% on every row, and 695 of 720 within 5%
 (`analysis.txt` takes the slower of the two). `Default` takes `cuda_walk` on
-91 of the 176 shapes, and each runs in 0.02 to 0.67 of the time of the kernel
+91 of the 180 shapes, and each runs in 0.02 to 0.67 of the time of the kernel
 main's rule picks, median 0.30. None of them is slower. Some of them, with
 times in microseconds:
 
 | Table, ids | Main's kernel | `scalar` | `cuda_scatter` | `cuda_walk` |
 |---|---|---:|---:|---:|
 | 131072x1, 16 | scalar | 6.2 | 27.6 | 4.0 |
-| 200000x1, 256 | scalar | 105.5 | 82.9 | 35.1 |
-| 4194304x1, 1024 | scalar | 8513.5 | 12339.2 | 193.8 |
+| 200000x1, 256 | scalar | 105.4 | 82.9 | 33.3 |
+| 4194304x1, 1024 | scalar | 8513.5 | 12339.2 | 194.5 |
 | 131072x2, 256 | cuda_scatter | 135.4 | 55.8 | 31.4 |
-| 393216x2, 256 | cuda_scatter | 395.4 | 160.5 | 42.5 |
-| 2097152x2, 1024 | cuda_scatter | 8515.6 | 6183.5 | 185.3 |
-| 300000x3, 256 | cuda_scatter | 462.2 | 128.2 | 53.2 |
-| 131072x4, 256 | cuda_scatter | 268.9 | 55.8 | 36.4 |
-| 262144x6, 256 | cuda_scatter | 803.1 | 111.4 | 74.1 |
-| 524288x8, 1024 | cuda_scatter | 8515.6 | 1552.9 | 360.5 |
+| 393216x2, 256 | cuda_scatter | 399.5 | 157.8 | 42.0 |
+| 2097152x2, 1024 | cuda_scatter | 8515.6 | 6183.6 | 185.5 |
+| 300000x3, 256 | cuda_scatter | 445.8 | 122.9 | 52.2 |
+| 131072x4, 256 | cuda_scatter | 268.9 | 55.8 | 37.7 |
+| 262144x6, 256 | cuda_scatter | 803.1 | 111.4 | 74.3 |
+| 524288x8, 1024 | cuda_scatter | 8516.0 | 1553.0 | 360.9 |
 
 **The rule.** Rows of at most 8 elements; at least 131,072 rows for rows of
 up to 4, 262,144 for 5 or 6 and 524,288 for 7 or 8; at most 2^22 elements; 16
 to 1,024 ids; and a row count with a divisor that gives the walk at least
-1,024 threads. The row bounds are the smallest timed row counts at which the
+3,072 threads, the fewest timed winning for every id count (`[131072, 3]`).
+`[135061, 1]`, 131 x 1031 rows, gets 1,031 threads: that walk took 1.07 of the
+scalar stage's time with 16 ids, though 0.53 with 256.
+The row bounds are the smallest timed row counts at which the
 walk ran under 0.9 of main's kernel for every id count. One step shorter, it
-took 0.93 of the scalar stage at 65,536 rows of 1 with 16 ids, 1.05 of the
-ballot kernel at 65,536 rows of 2 with 256 ids, 1.16 at 131,072 rows of 6 and
+took 0.95 of the scalar stage at 65,536 rows of 1 with 16 ids, 1.05 of the
+ballot kernel at 65,536 rows of 2 with 256 ids, 1.15 at 131,072 rows of 6 and
 0.91 at 262,144 rows of 8. Widths 5 and 7 were not timed and take the next
 timed width's bound.
 
-**Left on main's kernel.** `analysis.txt` lists 44 shapes outside the rule
+**Left on main's kernel.** `analysis.txt` lists 45 shapes outside the rule
 where the walk ran under 0.9 of main's kernel: shorter tables at some id
 counts, 8 and 2048 ids, and tables of 2^23 elements. The rule stays inside
 what was timed winning for every id count. Where it loses, it loses on short
-tables: 3.1 times the ballot kernel on `[32768, 16]` with 256 ids, and 5.2
+tables: 3.1 times the ballot kernel on `[32768, 16]` with 256 ids, and 4.9
 times the scalar stage on `[131071, 1]`, a prime row count with one thread
 per column, which the thread bound keeps on main's kernel.
 
 **What the walk leaves.** `walk_sum_in_select` is the compiler's walk with
 its sum moved inside the select, `match ? __fadd_rn(element, value) :
 element`, where `nvcc` loads the value only on a match. On the shapes the
-walk takes, it took 0.50 to 1.07 of the walk's time: a median of 0.74 on rows
-of 8, 0.77 on rows of 6 and 1.02 on rows of 1. The renderer writes the sum as
+walk takes, it took 0.50 to 1.08 of the walk's time: a median of 0.75 on rows
+of 8, 0.78 on rows of 6 and 1.01 on rows of 1. The renderer writes the sum as
 its own statement, as it does every IR value, so the compiler's walk loads
 the value at every position. Rendering a select's single-use operands inside
 it would change every C and CUDA kernel with a `WHERE`, so it is left out.

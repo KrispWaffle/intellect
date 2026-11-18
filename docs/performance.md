@@ -1710,17 +1710,17 @@ That is the range in which the sweep timed it under 0.9 of the other kernels' ti
 and 16 to 1,024 ids, the walk took 0.02 to 0.67 of the time of the kernel the
 rule replaces on each of the 91 shapes it takes, median 0.30. A `[4194304, 1]`
 table with 1,024 ids took 0.194 ms against 8.51 ms for the scalar stage, and
-`[2097152, 2]` 0.185 ms against 6.18 ms for the ballot kernel. Outside the
+`[2097152, 2]` 0.186 ms against 6.18 ms for the ballot kernel. Outside the
 rule it loses where the table is short: up to 3.1 times the ballot kernel on
-`[32768, 16]` with 256 ids, and 5.2 times the scalar stage on `[131071, 1]`,
+`[32768, 16]` with 256 ids, and 4.9 times the scalar stage on `[131071, 1]`,
 whose prime row count leaves one thread per column.
 
 **What it leaves.** `nvcc` loads a position's value only where the id names
 the thread's row when the source writes `match ? __fadd_rn(element, value) :
 element`. The renderer writes the sum as its own statement, as it does every
 IR value, so every thread loads it. The hand-written kernel that loads it only
-on a match took 0.50 to 1.07 of the walk's time on those shapes: a median
-of 0.74 on rows of 8 and 1.02 on rows of 1, and 0.182 ms against 0.361 ms on
+on a match took 0.50 to 1.08 of the walk's time on those shapes: a median
+of 0.75 on rows of 8 and 1.01 on rows of 1, and 0.182 ms against 0.361 ms on
 `[524288, 8]` with 1,024 ids.
 
 The method and every row are in
