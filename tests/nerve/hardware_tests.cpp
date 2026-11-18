@@ -150,6 +150,27 @@ static void large_graphs_match_cuda() {
   check(shared > 0, "a kernel uses shared memory");
 }
 
+static void many_pointer_arguments() {
+  HostRandom rng(20261118);
+  for (size_t bindings : {544, 545, 4095}) {
+    const std::string name = std::to_string(bindings) + " pointer arguments";
+    TensorPtr out;
+    for (size_t i = 0; i + 1 < bindings; ++i) {
+      auto h = host_random(rng, {256});
+      auto x = std::make_shared<Tensor>(h.shape, h.values);
+      out = out ? out + x : x;
+    }
+    const auto generated = generate(out, GenerateOptions{genType::CUDA});
+    check(generated.launches.size() == 1 && generated.bindings.size() == bindings,
+          name + " are one stage: " + std::to_string(generated.launches.size()) + " stages, " +
+              std::to_string(generated.bindings.size()) + " bindings");
+    NerveOptions nerve;
+    nerve.context = shared_context();
+    equal_bits(run_resident_poisoned(NerveKernel::compile(generated, nerve), name),
+               run_poisoned(CudaJitKernel::compile(generated), name + " on CUDA"), name + " against the CUDA backend");
+  }
+}
+
 static void transfers() {
   NerveContext &context = shared_context();
   const size_t staging = (8u << 20) / sizeof(float);
@@ -798,6 +819,7 @@ int main(int argc, char **argv) {
     chained_stages_see_previous_stage_writes();
     numeric_corpus();
     large_graphs_match_cuda();
+    many_pointer_arguments();
     contexts_release();
     stack_growth();
     search_and_training();
