@@ -163,13 +163,24 @@ Comparing reads the input and its copy, so an unchanged input costs a pass over
 host memory instead of a transfer, and a changed one costs its transfer plus a
 copy. For GPT-2 on an RTX 5070, comparing its 498 MB of weights took 19 ms per
 call where uploading them took 28 ms, so a call went from about 35 ms to 25 ms;
-the first call took about 50 ms longer to make the copies. CUDA `jit()` functions
-follow the same rule. A function with
+the first call took about 50 ms longer to make the copies.
+
+CUDA `jit()` functions, which also run `Optimizer::compile` steps and
+[resident training](resident-training.md), keep no host copy and compare no
+bytes. A call uploads its inputs, and a captured tensor only when its `version`
+moved since its last upload, as Nerve and WebGPU programs do. Its writable
+`values()` moves the version, and so does every other way intellect writes a
+tensor, such as an optimizer's update. Writing through a span that an earlier
+`values()` call returned is not seen: call `values()` again before such a
+write. The byte comparison this replaced took most of a decoded token: without
+it, SmolLM2-1.7B with float32 weights went from 243 to 13.6 ms per token on an
+RTX 5070, the time of its kernels, and its peak host memory from 13.2 to 6.8 GiB
+([measurement](https://github.com/KrispWaffle/intellect/blob/main/benchmarks/2026-11-18-captured-weights/README.md)).
+A function with
 [`write_back`](api.md#updating-captured-tensors) downloads each new value into
-its host tensor, and the next call uploads it again without comparing, because
-every call rewrites it. `Optimizer::compile` steps work this way. A `resident` function, like a
-[resident training step](resident-training.md), keeps those tensors on the
-device and never compares or uploads them during calls.
+its host tensor, and the next call uploads it again without checking its
+version, because every call rewrites it. A `resident` function keeps those
+tensors on the device and never uploads them during calls.
 
 ## Device-resident execution
 
@@ -270,7 +281,8 @@ unrestricted. Callers launching source directly must also keep inputs disjoint
 from writable storage.
 
 There are no views, imported pointers, external streams or device-backed Tensors.
-Shape specialization still uses a host tensor, like `shape_input` above.
+Shape specialization still uses a host tensor, like `shape_input` above, unless
+the kernel is [hand-written](#hand-written-kernels).
 
 Device buffers hold float32, so a kernel with an f16 or bf16 input refuses
 `run_device` with `std::invalid_argument` naming the input's storage; run it on
@@ -295,6 +307,79 @@ its host tensor, or `widen()` the tensor before compiling.
 | After submission | The nonempty output is uninitialized; upload to it or overwrite it successfully before reading it. |
 | Fatal execution or context error | Poisons the shared context and propagates. Never retried silently. |
 | Recoverable argument, compile or allocation error | Unrelated owners stay valid. |
+
+## Hand-written kernels
+
+`CudaJitKernel::compile_source` compiles CUDA source you wrote yourself and runs it
+on the same path as a generated kernel: NVRTC with the
+[PTX cache](benchmarks.md#caches-and-output), device buffers, timings, CUDA graphs
+and the errors above. Describe the kernel with a `CudaSourceKernel`:
+
+```cpp
+#include "intellect.hpp"
+
+const char *source = R"(
+extern "C" __global__ void scaled_add(const float *x, const float *y, float *out) {
+  unsigned i = blockIdx.x * blockDim.x + threadIdx.x;
+  if (i < 8) out[i] = 2.0f * x[i] + y[i];
+})";
+auto context = CudaContext::create();
+CudaJitOptions options;
+options.context = context;
+auto kernel = CudaJitKernel::compile_source(
+    {.source = source, .entry = "scaled_add", .inputs = {{8}, {8}}, .output = {8},
+     .grid = 2, .block = 4},
+    options);
+auto x = context.allocate({8}), y = context.allocate({8}), out = context.allocate({8});
+x.upload(std::vector<float>{1, 2, 3, 4, 5, 6, 7, 8});
+y.upload(std::vector<float>{10, 20, 30, 40, 50, 60, 70, 80});
+CudaDeviceInput inputs[] = {{0, &x}, {1, &y}};
+kernel.run_device(inputs, out); // 12 24 36 ... 96
+```
+
+[examples/basics/cuda_source.cpp](https://github.com/KrispWaffle/intellect/blob/main/examples/basics/cuda_source.cpp)
+is the complete program. Run it with `intellect examples/basics/cuda_source.cpp`.
+
+- **Entry.** `entry` names an `extern "C" __global__` function in `source`. It
+  takes one pointer per input, in the order of `inputs`, then the output pointer.
+  Every buffer is contiguous float32. intellect checks the parameter count and
+  that PTX declares each parameter a 64-bit integer, as it does pointers, but
+  not that each is a `float *`. Input `i`
+  is argument index `i` in `CudaDeviceInput` and `bind_input`, and the output
+  is the last argument.
+- **Launch.** Every run launches `entry<<<grid, block, shared_bytes>>>` once,
+  with a one-dimensional grid and block. `shared_bytes` is dynamic shared
+  memory. intellect does not compare `grid * block` with the output size, so
+  the kernel must bound its own indices.
+- **Source.** NVRTC compiles it with the flags generated kernels use:
+  `--std=c++11 --fmad=false --ftz=false --prec-div=true` for the device's
+  compute target. Write constants into the source; the kernel takes no other
+  arguments.
+- **Host runs.** Inputs have no host Tensor. `run()` and `run_into()` throw
+  `std::invalid_argument` until you `bind_input` every input, and again after
+  `reset_inputs()`.
+- **Not checked.** intellect does not parse the source, so it cannot prove what
+  the kernel reads or writes. `scratch_info().verified_access` is false,
+  `reuse_scratch` changes nothing, and tuning reports `Skipped`. Fill the
+  output with NaN before a run you check, as the example does, so a skipped
+  element fails the check.
+
+`compile_source` throws `std::invalid_argument` before any CUDA work, even in a
+build without CUDA, when the description has:
+
+- an empty `source`, or an `entry` that is not a valid kernel name or that
+  `source` never names as a whole word;
+- an input or output dimension below 1, or more than `INT_MAX` elements;
+- a `grid` outside 1 to 2147483647, a `block` outside 1 to 1024, or more than
+  49152 `shared_bytes`.
+
+After NVRTC compiles the source, it throws `std::invalid_argument` when `entry`
+does not take exactly one 64-bit integer parameter per input plus the output,
+when the module defines no `extern "C"` function named `entry` (a C++ name is
+mangled), and when the launch exceeds the device's or the compiled function's
+limits, for example a block larger than `__launch_bounds__` allows. An NVRTC
+error throws `std::runtime_error` with NVRTC's log. None of these poison the
+context.
 
 ## Scratch sharing versus allocation retention
 
@@ -684,6 +769,9 @@ Generation validates stage dependencies against the IR. The runtime checks
 declared launch bounds, roles, producer order and device limits, but does not
 parse CUDA source to prove that the declarations match. A caller-supplied
 `GeneratedKernel` is trusted code, as with the native JIT, not a sandbox.
+A `GeneratedKernel` without a `plan` may name its entries freely, leave input
+Tensors null, and launch a stage with the default schedule at any nonzero grid
+and block. [Hand-written kernels](#hand-written-kernels) are built this way.
 
 A validated program with no outputs and no launches skips NVRTC, context
 creation and device resources at compile. `run_into` still validates the output

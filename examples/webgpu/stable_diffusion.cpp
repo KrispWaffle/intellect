@@ -50,7 +50,7 @@ namespace
   class Weights
   {
   public:
-    explicit Weights(const fs::path &file) : state(nn::load(file)), file(file) {}
+    explicit Weights(const fs::path &file) : state(nn::load(file, nn::HalfFloats::Widen)), file(file) {}
     T operator()(const std::string &name) const
     {
       auto it = state.find(name);

@@ -1,0 +1,123 @@
+ 09:26:31 up  2:09,  2 users,  load average: 1.90, 3.22, 3.18
+NVIDIA GeForce RTX 5070, 595.99.02
+== before bf16 run 1, load 1.92 3.17 3.16
+cuda bf16 weights, context 512, prompt 18 tokens, prefill and first token 4.00 s
+round 0: 32 tokens in 3.997 s, 8.01 tokens/s
+round 1: 32 tokens in 4.022 s, 7.96 tokens/s
+round 2: 32 tokens in 4.015 s, 7.97 tokens/s
+text: The lighthouse stood tall and proud, its beam slicing through the darkness like a scythe. It was a beacon of hope for the weary traveler, a guiding light in the vast expanse of the ocean. The keeper, a grizzled old man named Jack, tended to the light with a quiet devotion. He had been the keeper of this lighthouse for nigh on 20 years, and in that time, he had seen countless ships come and go, their crews safe and sound, thanks to the light that Jack had tended.
+
+It was a lonely job, to be sure. The sea was a harsh mistress, and she
+logits hash c538387f12821ec6
+peak host memory 7174612 KiB
+== after bf16 run 1, load 1.56 2.95 3.09
+cuda bf16 weights, context 512, prompt 18 tokens, prefill and first token 0.33 s
+round 0: 32 tokens in 0.327 s, 97.82 tokens/s
+round 1: 32 tokens in 0.327 s, 97.84 tokens/s
+round 2: 32 tokens in 0.327 s, 97.87 tokens/s
+text: The lighthouse stood tall and proud, its beam slicing through the darkness like a scythe. It was a beacon of hope for the weary traveler, a guiding light in the vast expanse of the ocean. The keeper, a grizzled old man named Jack, tended to the light with a quiet devotion. He had been the keeper of this lighthouse for nigh on 20 years, and in that time, he had seen countless ships come and go, their crews safe and sound, thanks to the light that Jack had tended.
+
+It was a lonely job, to be sure. The sea was a harsh mistress, and she
+logits hash c538387f12821ec6
+peak host memory 3830612 KiB
+== before f32 run 1, load 1.48 2.88 3.07
+cuda f32 weights, context 512, prompt 18 tokens, prefill and first token 43.14 s
+round 0: 32 tokens in 7.915 s, 4.04 tokens/s
+round 1: 32 tokens in 7.765 s, 4.12 tokens/s
+round 2: 32 tokens in 7.785 s, 4.11 tokens/s
+text: The lighthouse stood tall and proud, its beam slicing through the darkness like a scythe. It was a beacon of hope for the weary traveler, a guiding light in the vast expanse of the ocean. The keeper, a grizzled old man named Jack, tended to the light with a quiet devotion. He had been the keeper of this lighthouse for nigh on 20 years, and in that time, he had seen countless ships come and go, their crews safe and sound, thanks to the light that Jack had tended.
+
+It was a lonely job, to be sure. The sea was a harsh mistress, and she
+logits hash c538387f12821ec6
+peak host memory 13844724 KiB
+== after f32 run 1, load 1.29 2.43 2.88
+cuda f32 weights, context 512, prompt 18 tokens, prefill and first token 0.53 s
+round 0: 32 tokens in 0.437 s, 73.28 tokens/s
+round 1: 32 tokens in 0.437 s, 73.27 tokens/s
+round 2: 32 tokens in 0.437 s, 73.28 tokens/s
+text: The lighthouse stood tall and proud, its beam slicing through the darkness like a scythe. It was a beacon of hope for the weary traveler, a guiding light in the vast expanse of the ocean. The keeper, a grizzled old man named Jack, tended to the light with a quiet devotion. He had been the keeper of this lighthouse for nigh on 20 years, and in that time, he had seen countless ships come and go, their crews safe and sound, thanks to the light that Jack had tended.
+
+It was a lonely job, to be sure. The sea was a harsh mistress, and she
+logits hash c538387f12821ec6
+peak host memory 7172936 KiB
+== before bf16 run 2, load 1.26 2.33 2.84
+cuda bf16 weights, context 512, prompt 18 tokens, prefill and first token 3.76 s
+round 0: 32 tokens in 3.989 s, 8.02 tokens/s
+round 1: 32 tokens in 4.065 s, 7.87 tokens/s
+round 2: 32 tokens in 3.986 s, 8.03 tokens/s
+text: The lighthouse stood tall and proud, its beam slicing through the darkness like a scythe. It was a beacon of hope for the weary traveler, a guiding light in the vast expanse of the ocean. The keeper, a grizzled old man named Jack, tended to the light with a quiet devotion. He had been the keeper of this lighthouse for nigh on 20 years, and in that time, he had seen countless ships come and go, their crews safe and sound, thanks to the light that Jack had tended.
+
+It was a lonely job, to be sure. The sea was a harsh mistress, and she
+logits hash c538387f12821ec6
+peak host memory 7174508 KiB
+== after bf16 run 2, load 1.38 2.25 2.79
+cuda bf16 weights, context 512, prompt 18 tokens, prefill and first token 0.33 s
+round 0: 32 tokens in 0.327 s, 97.81 tokens/s
+round 1: 32 tokens in 0.327 s, 97.80 tokens/s
+round 2: 32 tokens in 0.327 s, 97.82 tokens/s
+text: The lighthouse stood tall and proud, its beam slicing through the darkness like a scythe. It was a beacon of hope for the weary traveler, a guiding light in the vast expanse of the ocean. The keeper, a grizzled old man named Jack, tended to the light with a quiet devotion. He had been the keeper of this lighthouse for nigh on 20 years, and in that time, he had seen countless ships come and go, their crews safe and sound, thanks to the light that Jack had tended.
+
+It was a lonely job, to be sure. The sea was a harsh mistress, and she
+logits hash c538387f12821ec6
+peak host memory 3830176 KiB
+== before f32 run 2, load 1.29 2.19 2.76
+cuda f32 weights, context 512, prompt 18 tokens, prefill and first token 8.52 s
+round 0: 32 tokens in 8.291 s, 3.86 tokens/s
+round 1: 32 tokens in 7.766 s, 4.12 tokens/s
+round 2: 32 tokens in 7.753 s, 4.13 tokens/s
+text: The lighthouse stood tall and proud, its beam slicing through the darkness like a scythe. It was a beacon of hope for the weary traveler, a guiding light in the vast expanse of the ocean. The keeper, a grizzled old man named Jack, tended to the light with a quiet devotion. He had been the keeper of this lighthouse for nigh on 20 years, and in that time, he had seen countless ships come and go, their crews safe and sound, thanks to the light that Jack had tended.
+
+It was a lonely job, to be sure. The sea was a harsh mistress, and she
+logits hash c538387f12821ec6
+peak host memory 13859532 KiB
+== after f32 run 2, load 1.24 2.00 2.66
+cuda f32 weights, context 512, prompt 18 tokens, prefill and first token 0.53 s
+round 0: 32 tokens in 0.437 s, 73.27 tokens/s
+round 1: 32 tokens in 0.437 s, 73.26 tokens/s
+round 2: 32 tokens in 0.437 s, 73.25 tokens/s
+text: The lighthouse stood tall and proud, its beam slicing through the darkness like a scythe. It was a beacon of hope for the weary traveler, a guiding light in the vast expanse of the ocean. The keeper, a grizzled old man named Jack, tended to the light with a quiet devotion. He had been the keeper of this lighthouse for nigh on 20 years, and in that time, he had seen countless ships come and go, their crews safe and sound, thanks to the light that Jack had tended.
+
+It was a lonely job, to be sure. The sea was a harsh mistress, and she
+logits hash c538387f12821ec6
+peak host memory 7173428 KiB
+== before bf16 run 3, load 0.96 1.73 2.51
+cuda bf16 weights, context 512, prompt 18 tokens, prefill and first token 4.15 s
+round 0: 32 tokens in 4.036 s, 7.93 tokens/s
+round 1: 32 tokens in 4.009 s, 7.98 tokens/s
+round 2: 32 tokens in 3.993 s, 8.01 tokens/s
+text: The lighthouse stood tall and proud, its beam slicing through the darkness like a scythe. It was a beacon of hope for the weary traveler, a guiding light in the vast expanse of the ocean. The keeper, a grizzled old man named Jack, tended to the light with a quiet devotion. He had been the keeper of this lighthouse for nigh on 20 years, and in that time, he had seen countless ships come and go, their crews safe and sound, thanks to the light that Jack had tended.
+
+It was a lonely job, to be sure. The sea was a harsh mistress, and she
+logits hash c538387f12821ec6
+peak host memory 7174680 KiB
+== after bf16 run 3, load 1.11 1.69 2.47
+cuda bf16 weights, context 512, prompt 18 tokens, prefill and first token 0.33 s
+round 0: 32 tokens in 0.327 s, 97.77 tokens/s
+round 1: 32 tokens in 0.327 s, 97.78 tokens/s
+round 2: 32 tokens in 0.327 s, 97.83 tokens/s
+text: The lighthouse stood tall and proud, its beam slicing through the darkness like a scythe. It was a beacon of hope for the weary traveler, a guiding light in the vast expanse of the ocean. The keeper, a grizzled old man named Jack, tended to the light with a quiet devotion. He had been the keeper of this lighthouse for nigh on 20 years, and in that time, he had seen countless ships come and go, their crews safe and sound, thanks to the light that Jack had tended.
+
+It was a lonely job, to be sure. The sea was a harsh mistress, and she
+logits hash c538387f12821ec6
+peak host memory 3830468 KiB
+== before f32 run 3, load 1.15 1.67 2.45
+cuda f32 weights, context 512, prompt 18 tokens, prefill and first token 8.07 s
+round 0: 32 tokens in 7.784 s, 4.11 tokens/s
+round 1: 32 tokens in 8.842 s, 3.62 tokens/s
+round 2: 32 tokens in 8.913 s, 3.59 tokens/s
+text: The lighthouse stood tall and proud, its beam slicing through the darkness like a scythe. It was a beacon of hope for the weary traveler, a guiding light in the vast expanse of the ocean. The keeper, a grizzled old man named Jack, tended to the light with a quiet devotion. He had been the keeper of this lighthouse for nigh on 20 years, and in that time, he had seen countless ships come and go, their crews safe and sound, thanks to the light that Jack had tended.
+
+It was a lonely job, to be sure. The sea was a harsh mistress, and she
+logits hash c538387f12821ec6
+peak host memory 13858772 KiB
+== after f32 run 3, load 1.88 2.91 2.87
+cuda f32 weights, context 512, prompt 18 tokens, prefill and first token 0.54 s
+round 0: 32 tokens in 0.437 s, 73.30 tokens/s
+round 1: 32 tokens in 0.437 s, 73.25 tokens/s
+round 2: 32 tokens in 0.437 s, 73.26 tokens/s
+text: The lighthouse stood tall and proud, its beam slicing through the darkness like a scythe. It was a beacon of hope for the weary traveler, a guiding light in the vast expanse of the ocean. The keeper, a grizzled old man named Jack, tended to the light with a quiet devotion. He had been the keeper of this lighthouse for nigh on 20 years, and in that time, he had seen countless ships come and go, their crews safe and sound, thanks to the light that Jack had tended.
+
+It was a lonely job, to be sure. The sea was a harsh mistress, and she
+logits hash c538387f12821ec6
+peak host memory 7172672 KiB
+ 09:43:09 up  2:26,  2 users,  load average: 1.78, 2.82, 2.84

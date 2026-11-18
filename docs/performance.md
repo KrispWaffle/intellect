@@ -23,8 +23,9 @@ stages across [CPU threads](#cpu-threads), and the lanes of a CPU block run
 fused matmul epilogues.
 
 Tuning stays disabled by default and is separate from source generation and
-schedule policy. Host CUDA calls upload the inputs whose bytes changed and
-download their output on every run. The explicit synchronous resident API does
+schedule policy. Host CUDA calls upload only
+[changed inputs](cuda.md#unchanged-inputs) and download their output on every
+run. The explicit synchronous resident API does
 not change that host behavior.
 
 No mode runs matmuls on Tensor Cores or enables FMA. Measured on
@@ -678,8 +679,33 @@ run in 32-thread blocks keeps 256-thread blocks when it evaluates a fused
 producer, because the 32-thread blocks were measured on stored operands only;
 its reason is `scalar reduction of a fused producer`. A min or max fuses its
 producer when it is a tree, and on the scalar path above 1,024 outputs
-(`cuda_minmax_scalar_prologue_output_cutoff`). CPU backends fuse without a
-cost guard.
+(`cuda_minmax_scalar_prologue_output_cutoff`).
+
+CPU backends fuse every eligible producer except a value the reduction reads
+more than once per element whose evaluation calls `exp`, `log`, `tanh`, `erf`,
+`pow`, `sin` or `cos`. Fused, the reduction would call those functions once for
+each output that reads the value, so every mode stores it in a stage of its own
+first. SmolLM2's MLP down projection in cached decode, `sum(W * m, {1})` with
+`W` [2048,8192] and `m = silu(gate) * up` [1,8192], called `expf` 2048 times per
+element of `m`. Its terms then call no math function, so under `Default` the
+sum [splits](#cpu-split-sums) instead of staying sequential, which reorders its
+additions as any split sum does; under `Baseline` the stored plan gives the
+fused plan's bits. On a Ryzen 7 7800X3D with 16 threads, GCC 15.2 for C and
+clang 21 for LLVM, release builds, median of 5 or 7 interleaved rounds:
+
+| Sum | Fused | Stored |
+|---|---|---|
+| C `Default`, `W` [2048,8192] bf16 | 6.32 ms | 0.80 ms |
+| C `Baseline`, `W` [2048,8192] | 6.15 ms | 0.72 ms |
+| LLVM `Default`, `W` [2048,8192] | 71.0 ms | 2.3 ms |
+| C `Default`, `W` [2,1024] | 0.0040 ms | 0.0029 ms |
+
+Storing was faster at every shape timed, from 2 to 2048 outputs and 64 to 8192
+terms, with `m` built from `silu`, `gelu`, `exp` or `tanh`: 1.3 to 34 times on
+C, 2.0 to 34 times on LLVM. `intellect profile` of SmolLM2-1.7B's decode with
+bf16 weights put its kernels at 226 ms per token before and 103 ms after. A re-read value without such a call stays
+fused: storing `g * u` ran 0.56 to 1.40 times as fast, and a division 0.60 to
+1.86 times. CUDA keeps the rules above; this rule is unmeasured there.
 
 Every backend stores a `pad` that a reduction reads more than once per
 element, because the reduction's operand has more elements than the pad, in a
@@ -709,10 +735,11 @@ times slower with LLVM.
 
 WebGPU plans also store the first elementwise value or permute that a
 reduction reads more than once per element, as a convolution without padding
-reads its input; see [output blocks](webgpu.md#output-blocks). C and CUDA plans
-keep the rules above, and an explicit plan on any backend may store such a
-value. A plan that stores such a value or a pad for another reason, such as two
-stages reading it, still counts views of it as views of stored data: two
+reads its input; see [output blocks](webgpu.md#output-blocks). CPU plans store
+only such values that call a math function, as above, CUDA plans keep the
+rules above, and an explicit plan on any backend may store such a value. A
+plan that stores such a value or a pad for another reason, such as two stages
+reading it, still counts views of it as views of stored data: two
 stages that read `expand(v)` each read it in place, and the plan does not store
 the expand.
 

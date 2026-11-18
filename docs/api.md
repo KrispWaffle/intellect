@@ -63,8 +63,9 @@ float32 ARRAY holding each element widened exactly, subnormals, `-0`,
 infinities and NaN payloads included, or `t` itself when it holds float32.
 Every load a kernel makes of such an input widens it the same way, and all
 arithmetic stays float32, so a run on narrow inputs gives the same bits as
-the run on their `widen()`ed copies. C, LLVM and CUDA read narrow inputs;
-for assembly and WGSL, `generate()` throws `std::invalid_argument` naming
+the run on their `widen()`ed copies, within WGSL's
+[floating-point latitude](webgpu.md#numerical-behavior) on WebGPU. C, LLVM, CUDA and WGSL read narrow
+inputs; for assembly, `generate()` throws `std::invalid_argument` naming
 the input binding, its shape and its storage, and no backend widens an input
 on the host. See [f16 and bf16 inputs](operations.md#f16-and-bf16-inputs).
 
@@ -115,7 +116,7 @@ CUDA driver library; see [Nerve](nerve.md) for where it runs.
 | `graph` | Unset: name `"kernel"`, optimize true, native x86 ABI, `ScheduleMode::Default`. Engage with `emplace()` only for expressions. |
 | `native` | CPU only. The `JitOptions` compiler path, work root, 60-second compile timeout, and artifact-retention settings. |
 | `cuda.context` | CUDA only. An optional shared `CudaContext`; its ordinal must equal the selected device. It does not select that device. |
-| `cuda.reuse_device_buffers` | True; CUDA host execution retains allocations and a host copy of each input, and uploads only [inputs whose bytes changed](cuda.md#unchanged-inputs). |
+| `cuda.reuse_device_buffers` | True; CUDA host execution retains allocations and skips [unchanged inputs](cuda.md#unchanged-inputs): a kernel compares each input with a host copy of its last upload, and a `jit()` function checks each captured tensor's `version`. |
 | `cuda.reuse_scratch` | False; CUDA scratch sharing is opt-in. |
 | `cuda.tune` | Disabled with a 250 ms budget; CUDA tuning is opt-in. |
 | `cuda.graphs` | False; replaying each kernel's launches as a [CUDA graph](cuda.md#cuda-graph-replay) is opt-in. |
@@ -262,10 +263,10 @@ specialization holds the values live at once rather than every value.
   values of `write_back` tensors keep their storage, because the call copies
   them into their tensors after the last stage. An output that is an input, a
   captured tensor or a repeat of an earlier output gets its own copy stage.
-- On CUDA, each call compares every input and captured ARRAY tensor with a
-  host copy of its last upload and uploads
-  [those whose bytes changed](cuda.md#unchanged-inputs), so unchanged
-  parameters stay on the device. It then runs the program's stages on one
+- On CUDA, each call uploads its inputs, and each captured ARRAY tensor only
+  when its `version` moved since its last upload
+  ([unchanged inputs](cuda.md#unchanged-inputs)), so unchanged parameters stay
+  on the device without a host copy or a comparison. It then runs the program's stages on one
   stream and downloads each output. Set `compile.cuda.graphs` to replay a
   call's launches as one CUDA graph. The program needs persistent device
   buffers and does not support tuning, so the constructor rejects
@@ -292,8 +293,10 @@ The function sees placeholder inputs while it is traced:
   and a kernel from `kernels()` runs only with its inputs bound.
 - ARRAY tensors the function closes over, such as parameters, stay live. Every
   call reads their current values, so updating `w->values()` changes the next
-  result without recompiling. A captured tensor may hold f16 or bf16 on C,
-  CUDA and Nerve: the kernels' loads widen it, and an output that is such a
+  result without recompiling. On CUDA, Nerve and WebGPU, call `values()` for
+  each update: writing through a span that an earlier `values()` call returned
+  leaves the tensor's `version`, so the next call does not upload it. A captured tensor may hold f16 or bf16 on C,
+  CUDA, Nerve and WebGPU: the kernels' loads widen it, and an output that is such a
   tensor gets a copy stage that widens it. Inputs, outputs and `write_back` tensors must
   hold float32, and an f16 or bf16 one throws `std::invalid_argument` naming
   its storage.
@@ -361,8 +364,8 @@ float loss = step({})[0]->values()[0]; // w now holds the updated weights
   Every kernel runs before any tensor is written, and `kernels()` lists them
   after the outputs. A resident WebGPU function runs as one program instead.
 - On CUDA, a call downloads the new values into the host tensors, and the next
-  call uploads them again. It does not compare them with their last upload,
-  as it does other inputs, because each call rewrites them.
+  call uploads them again without checking their `version`, because each call
+  rewrites them.
 
 Set `FunctionOptions::resident` to keep the listed tensors in the program
 between calls instead. It needs C on the CPU, CUDA, Nerve or WebGPU. Calls
@@ -958,7 +961,7 @@ leave parameters, moments and step count unchanged.
 `CompileOptions` apply to the whole step, so
 `optim.compile(loss, Device::cuda(0))` trains on the GPU. Each call uploads the
 parameters and optimizer state, which the previous call rewrote, and the other
-arrays the step reads [whose bytes changed](cuda.md#unchanged-inputs) since
+arrays the step reads [whose `version` moved](cuda.md#unchanged-inputs) since
 their last upload, so an unchanged batch stays on the device. It copies back
 the loss and the updated values together. A failed copy leaves every
 parameter and state array unchanged. The CUDA program needs persistent device
@@ -1124,16 +1127,19 @@ ARRAY tensors, like the dictionary PyTorch's `state_dict()` returns.
 `safetensors.torch.load_file` and the files `safetensors.torch.save_file` writes
 open with `nn::load`. `save` writes each tensor in its
 [storage type](#creating-tensors): F32, F16 or BF16. `load` reads F32 bit for
-bit and widens the dtypes float32 holds exactly: F16 and BF16 (subnormals,
-`-0`, infinities and NaN payloads included), BOOL, and the integers U8, I8,
-U16, I16, U32, I32, U64 and I64, so a file with int64 position ids, label
-tensors or boolean masks loads as float32 tensors, and saving it again writes
-F32. `nn::load(path, nn::HalfFloats::Keep)` instead returns each F16 and BF16
-tensor as an f16 or bf16 tensor holding the file's bits, in half the memory,
-for inference on a backend that reads them; `save` writes them back as F16
-and BF16, and other dtypes load as with the default `HalfFloats::Widen`.
-Training needs float32: an optimizer refuses an f16 or bf16 parameter, and
-optimizer and generator state refuses an f16 or bf16 entry. An integer outside `[-2^24, 2^24]` or a BOOL byte
+bit and returns each F16 and BF16 tensor as an
+[f16 or bf16 tensor](operations.md#f16-and-bf16-inputs) holding the file's
+bits, in half the memory, which `save` writes back as F16 and BF16. It widens
+BOOL and the integers U8, I8, U16, I16, U32, I32, U64 and I64, which float32
+holds exactly, so a file with int64 position ids, label tensors or boolean
+masks loads as float32 tensors, and saving it again writes F32.
+`nn::load(path, nn::HalfFloats::Widen)` also widens F16 and BF16 exactly
+(subnormals, `-0`, infinities and NaN payloads included), as `widen()` does.
+C, LLVM, CUDA, Nerve and WGSL kernels read f16 and bf16 inputs, but
+`generate()` refuses them for assembly, and training needs float32: an
+optimizer refuses an f16 or bf16 parameter, and optimizer and generator state
+refuses an f16 or bf16 entry. `Module::load_state_dict` widens an f16 or bf16
+entry into its float32 parameter. An integer outside `[-2^24, 2^24]` or a BOOL byte
 other than 0 or 1 is rejected with an error naming the tensor, the element and
 the value, because float32 would round it (see
 [integer and boolean values](operations.md#integer-and-boolean-values)). Any
@@ -1414,6 +1420,9 @@ describes its calls.
 `intellect.hpp` without CUDA headers in its public API. Native `JitKernel`
 rejects CUDA source. `CudaJitKernel::compile` accepts a tensor with
 `GenerateOptions{Backend::CUDA}`, or an existing CUDA `GeneratedKernel`.
+`CudaJitKernel::compile_source` takes CUDA source you wrote yourself, with its
+entry name, input and output shapes and launch size
+([hand-written kernels](cuda.md#hand-written-kernels)).
 `CudaJitOptions` selects `device` (default 0) and `reuse_device_buffers`
 (default true). The first nonempty run allocates input, scratch and output device
 buffers; the instance retains them until destruction, with a host copy of each

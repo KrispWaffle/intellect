@@ -20,6 +20,16 @@ Ref<WGPUBuffer> create_buffer(DeviceState &state, size_t bytes, WGPUBufferUsage 
   return Ref<WGPUBuffer>(p.DeviceCreateBuffer(state.device.get(), &descriptor), p.BufferRelease);
 }
 
+void write_buffer(DeviceState &state, WGPUBuffer buffer, std::span<const std::byte> bytes) {
+  const Procs &p = procs();
+  const size_t whole = bytes.size() / 4 * 4;
+  if (whole) p.QueueWriteBuffer(state.queue.get(), buffer, 0, bytes.data(), whole);
+  if (whole == bytes.size()) return;
+  std::byte last[4] = {};
+  std::memcpy(last, bytes.data() + whole, bytes.size() - whole);
+  p.QueueWriteBuffer(state.queue.get(), buffer, whole, last, sizeof last);
+}
+
 Dispatch create_dispatch(DeviceState &state, const KernelLaunch &launch,
                          std::span<const WGPUBuffer> buffers, std::span<const size_t> bytes) {
   Dispatch dispatch;

@@ -47,7 +47,6 @@ constexpr std::uint32_t libcuda_stack_top = 0xfffdc0;
 constexpr std::uint32_t stack_reserved_bytes = 0x240, shared_reserved_bytes = 0x400;
 constexpr std::uint32_t max_block = 1024, max_grid = 0x7fffffff;
 constexpr std::uint64_t warp_threads = 32, register_file = 65536, register_block = 256, warps_per_register_grant = 4;
-constexpr std::uint32_t invalidate_words = 2, start_words = 4;
 
 std::uint64_t round_up(std::uint64_t value, std::uint64_t to) { return (value + to - 1) / to * to; }
 
@@ -95,13 +94,6 @@ void write_when_finished(std::uint32_t *descriptor, const qmd::Format &format, s
   set(descriptor, format.release0_payload_lower, value);
   set(descriptor, format.release0_structure_size, qmd::RELEASE_STRUCTURE_SIZE_SEMAPHORE_ONE_WORD);
   set(descriptor, format.release0_enable, 1);
-}
-
-// Finishing `descriptor`'s launch writes 1 to the word at `signal`.
-void signal_host(std::uint32_t *descriptor, const qmd::Format &format, std::uint64_t signal) {
-  const std::uint32_t once_the_host_sees_its_writes = qmd::CWD_MEMBAR_TYPE_L1_SYSMEMBAR;
-  set(descriptor, format.cwd_membar_type, once_the_host_sees_its_writes);
-  write_when_finished(descriptor, format, signal, 1);
 }
 
 void rtc(nvrtcResult result, const char *call) {
@@ -165,7 +157,7 @@ struct NerveKernel::Impl {
   std::vector<std::uint64_t> own;
   bool own_inputs_and_output = false;
   Control control;
-  std::uint64_t blocks_at = 0, commands_at = 0, stride = 0;
+  std::uint64_t blocks_at = 0, stride = 0;
   struct Arguments {
     std::uint64_t at;
     std::vector<std::uint32_t> offsets;
@@ -266,8 +258,7 @@ struct NerveKernel::Impl {
     for (const KernelLaunch *launch : active)
       stride = std::max(stride, qmd_bytes + round_up(cubin.kernels.at(launch->entry_name).constant0.size(), 256));
     blocks_at = cubin.image.size();
-    commands_at = blocks_at + round_up(stride * active.size(), 256);
-    control = state->take_control(commands_at + (invalidate_words + start_words) * 4, 4096);
+    control = state->take_control(blocks_at + stride * active.size(), 4096);
     std::memcpy(control.host, cubin.image.data(), cubin.image.size());
     cubin.relocate(control.host, control.address);
 
@@ -321,34 +312,24 @@ struct NerveKernel::Impl {
         start_next(q.data(), format, descriptor_address + stride);
         write_when_finished(q.data(), format, state->finished_stages_signal(), static_cast<std::uint32_t>(i + 1));
       } else {
-        signal_host(q.data(), format, state->compute_signal());
+        const std::uint32_t once_the_host_sees_its_writes = qmd::CWD_MEMBAR_TYPE_L1_SYSMEMBAR;
+        set(q.data(), format.cwd_membar_type, once_the_host_sees_its_writes);
       }
       std::memcpy(blocks.data() + i * stride, q.data(), qmd_bytes);
     }
     if (!blocks.empty()) std::memcpy(control.host + blocks_at, blocks.data(), blocks.size());
-
-    using namespace nvidia_abi;
-    const std::uint32_t invalidate[invalidate_words] = {
-        method_header(SUBCHANNEL_COMPUTE, NVC6C0_INVALIDATE_SHADER_CACHES_NO_WFI, 1),
-        NVC6C0_INVALIDATE_SHADER_CACHES_NO_WFI_INSTRUCTION | NVC6C0_INVALIDATE_SHADER_CACHES_NO_WFI_GLOBAL_DATA |
-            NVC6C0_INVALIDATE_SHADER_CACHES_NO_WFI_CONSTANT};
-    const std::uint32_t start[start_words] = {
-        method_header(SUBCHANNEL_COMPUTE, NVC6C0_SEND_PCAS_A, 1), static_cast<std::uint32_t>((control.address + blocks_at) >> 8),
-        method_header(SUBCHANNEL_COMPUTE, NVC6C0_SEND_SIGNALING_PCAS2_B, 1), NVC6C0_SEND_SIGNALING_PCAS2_B_PCAS_ACTION_PREFETCH_SCHEDULE};
-    std::memcpy(control.host + commands_at, invalidate, sizeof invalidate);
-    std::memcpy(control.host + commands_at + sizeof invalidate, start, sizeof start);
   }
 
   bool rewrite(size_t a, std::uint64_t address) {
     if (address == bound[a]) return false;
+    state->drain();
     for (size_t i = 0; i < launches.size(); ++i)
       std::memcpy(control.host + blocks_at + i * stride + launches[i].at + launches[i].offsets[a], &address, 8);
     bound[a] = address;
     return true;
   }
   void start(bool invalidate, const std::string &what, std::span<const std::string> names) const {
-    const std::uint32_t skipped = invalidate ? 0 : invalidate_words;
-    state->run_until_signaled(control.address + commands_at + skipped * 4, invalidate_words + start_words - skipped, what, names);
+    state->launch(control.address + blocks_at, invalidate, what, names);
   }
   void launch(const std::vector<std::uint64_t> &addresses) {
     for (size_t a = 0; a < addresses.size(); ++a) stale |= rewrite(a, addresses[a]);
@@ -448,7 +429,7 @@ void NerveKernel::run_into(std::span<float> output) const {
     k.uploads[i] = {tensor, tensor ? tensor->version : 0};
   }
   k.launch(k.own);
-  if (out.byte_size) device.download(output.data(), k.own.back(), out.byte_size);
+  device.download(output.data(), k.own.back(), out.byte_size);
 }
 
 std::vector<float> NerveKernel::run() const {

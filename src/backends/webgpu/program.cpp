@@ -28,8 +28,7 @@ ProgramLayout lay_out(const program_detail::ProgramPlan &plan,
   }
   ProgramLayout layout;
   std::vector<size_t> bytes;
-  for (const auto &value : values)
-    bytes.push_back(static_cast<size_t>(checked_numel(value.shape)) * sizeof(float));
+  for (const auto &value : values) bytes.push_back(program_detail::value_bytes(value));
   auto &own = layout.owns_buffer;
   own.assign(values.size(), false);
   for (ValueId id = 0; id < values.size(); ++id) own[id] = values[id].input != nullptr;
@@ -125,8 +124,7 @@ struct ProgramExecutor::Impl {
   explicit Impl(const program_detail::ProgramPlan &plan) : plan(plan) {}
 
   void allocate() {
-    for (const auto &value : plan.values)
-      bytes.push_back(static_cast<size_t>(checked_numel(value.shape)) * sizeof(float));
+    for (const auto &value : plan.values) bytes.push_back(program_detail::value_bytes(value));
     for (size_t b = 0; b < layout.buffer_bytes.size(); ++b) {
       check_binding(*state, layout.buffer_bytes[b], "program buffer " + std::to_string(b));
       buffers.push_back(create_buffer(*state, layout.buffer_bytes[b],
@@ -194,7 +192,6 @@ void ProgramExecutor::upload_inputs(std::span<const program_detail::ProgramUploa
     if (seen[id]) reject("upload batch contains a duplicate input");
     seen[id] = true;
   }
-  const Procs &p = procs();
   std::lock_guard lock(self.state->mutex);
   scoped(lock, *self.state, "uploading program inputs", [&] {
     for (const auto &[id, data] : inputs) {
@@ -202,8 +199,7 @@ void ProgramExecutor::upload_inputs(std::span<const program_detail::ProgramUploa
       const bool captured = tensor.has_storage() && tensor.bytes().data() == data.data();
       if (skip_unchanged && captured && self.uploaded[id] && self.versions[id] == tensor.version) continue;
       self.uploaded[id] = false;
-      if (!data.empty())
-        p.QueueWriteBuffer(self.state->queue.get(), self.buffer(id), 0, data.data(), self.bytes[id]);
+      write_buffer(*self.state, self.buffer(id), data);
       self.versions[id] = captured ? std::optional(tensor.version) : std::nullopt;
     }
   });
@@ -216,6 +212,8 @@ void ProgramExecutor::download(std::span<const program_detail::ProgramDownload> 
   size_t total = 0;
   std::vector<size_t> offsets;
   for (const auto &[id, data] : outputs) {
+    if (id < values.size() && values[id].input && values[id].input->storage_type() != StorageType::F32)
+      reject("downloads are float32, so an f16 or bf16 input needs a copy stage");
     if (id >= values.size() || data.size() * sizeof(float) != self.bytes[id] || (!data.empty() && !data.data()))
       reject("download size differs from value shape");
     if (!self.layout.owns_buffer[id])

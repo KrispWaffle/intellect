@@ -2,6 +2,7 @@
 #include "backends/cuda/runtime_test.hpp"
 #include "support/check.hpp"
 #include "support/equal_bits.hpp"
+#include "support/poison.hpp"
 #include "support/numeric_cases.hpp"
 #include "support/schedule_cases.hpp"
 #include "support/strict_sums.hpp"
@@ -11,7 +12,9 @@
 #include <bit>
 #include <climits>
 #include <cmath>
+#include <chrono>
 #include <exception>
+#include <filesystem>
 #include <iostream>
 #include <map>
 #include <optional>
@@ -338,6 +341,118 @@ static void provenance_and_unread() {
   g.plan.buffer_specs.clear(); g.plan.stages.clear();
   prepared.run_device(pi.args,po);
   equal_bits(download(po),std::vector<float>(4,37),"runtime access facts survive mutable public plan nodes");
+}
+static std::filesystem::path nvrtc_cache;
+static void source_kernels() {
+  auto c = CudaContext::create(); CudaJitOptions o; o.context = c;
+  const CudaSourceKernel axpy{
+      "extern \"C\" __global__ void axpy(const float *x, const float *y, float *out) {\n"
+      "  int i = blockIdx.x * blockDim.x + threadIdx.x;\n"
+      "  if (i < 300) out[i] = 2.0f * x[i] + y[i];\n}\n",
+      "axpy", {{3,100},{300}}, {300}, 4, 96};
+  std::vector<float> x(300), y(300), expected(300);
+  for (size_t i = 0; i < 300; ++i) {
+    x[i] = static_cast<float>(i) * 0.37f - 20.0f; y[i] = 1.0f / static_cast<float>(i + 1);
+    float doubled = 2.0f * x[i]; expected[i] = doubled + y[i];
+  }
+  auto dx = c.allocate({3,100}), dy = c.allocate({300}), out = c.allocate({300});
+  dx.upload(x); dy.upload(y);
+  const std::vector<CudaDeviceInput> args{{0,&dx},{1,&dy}};
+  auto device_run = [&](const CudaJitKernel &k, const std::string &what) {
+    return poisoned(out.numel(), what, [&](std::span<float> host) {
+      out.upload(host); k.run_device(args,out); out.download(host);
+    });
+  };
+  auto k = CudaJitKernel::compile_source(axpy,o);
+  check(!k.scratch_info().verified_access && k.generated().launches[0].entry_name == "axpy",
+        "hand-written kernel compiled unverified under its own entry");
+  equal_bits(device_run(k,"hand-written kernel"),expected,"hand-written kernel on device buffers");
+
+  auto idle = axpy; idle.source = "extern \"C\" __global__ void axpy(const float *x, const float *y, float *out) {}";
+  auto silent = CudaJitKernel::compile_source(idle,o);
+  auto unwritten = rejects<std::runtime_error>([&] { device_run(silent,"idle kernel"); },"a kernel that writes nothing");
+  check(unwritten.find("not written") != std::string::npos,"poisoned output catches a kernel that writes nothing");
+
+  {
+    ScopedDriverProbe probe;
+    auto before = probe.counters();
+    auto unbound = rejects_exactly<std::invalid_argument>([&] { k.run(); },"run before bind_input","cuda jit: ");
+    check(unbound.find("input binding 0 has no tensor") != std::string::npos,"run names the unbound input");
+    check(probe.counters().calls == before.calls,"unbound run rejects before driver work");
+  }
+  k.bind_input(0,std::span<const float>(x)); k.bind_input(1,std::span<const float>(y));
+  equal_bits(k.run(),expected,"host run after bind_input");
+  k.reset_inputs();
+  rejects<std::invalid_argument>([&] { k.run(); },"run after reset_inputs");
+
+  const CudaSourceKernel reverse{
+      "extern \"C\" __global__ void reverse(const float *x, float *out) {\n"
+      "  extern __shared__ float tile[];\n"
+      "  unsigned t = threadIdx.x, base = blockIdx.x * blockDim.x;\n"
+      "  tile[t] = x[base + t];\n  __syncthreads();\n"
+      "  out[base + t] = tile[blockDim.x - 1 - t];\n}\n",
+      "reverse", {{128}}, {128}, 2, 64, 64 * sizeof(float)};
+  auto r = CudaJitKernel::compile_source(reverse,o);
+  auto rin = c.allocate({128}), rout = c.allocate({128});
+  rin.upload(std::span<const float>(x.data(),128));
+  auto reversed = poisoned(128,"shared memory kernel",[&](std::span<float> host) {
+    rout.upload(host); r.run_device(std::vector<CudaDeviceInput>{{0,&rin}},rout); rout.download(host);
+  });
+  std::vector<float> flipped(128);
+  for (size_t i = 0; i < 128; ++i) flipped[i] = x[i / 64 * 64 + 63 - i % 64];
+  equal_bits(reversed,flipped,"dynamic shared memory sized by shared_bytes");
+
+  auto broken = axpy; broken.source.insert(broken.source.find("if (i"),"out[0] = undefined_name;\n");
+  auto log = rejects_exactly<std::runtime_error>([&] { CudaJitKernel::compile_source(broken,o); },
+                                                 "NVRTC syntax error","cuda jit: nvrtcCompileProgram");
+  check(log.find("undefined_name") != std::string::npos,"NVRTC error carries its log");
+
+  auto mangled = axpy; mangled.source.erase(0,std::string("extern \"C\" ").size());
+  auto missing = rejects_exactly<std::invalid_argument>([&] { CudaJitKernel::compile_source(mangled,o); },
+                                                        "entry without C linkage","cuda jit: ");
+  check(missing.find("extern \"C\" __global__ function axpy") != std::string::npos,"missing entry is named");
+  equal_bits(device_run(CudaJitKernel::compile_source(axpy,o),"after missing entry"),expected,
+             "a missing entry leaves the context usable");
+
+  auto fewer = axpy; fewer.inputs.pop_back();
+  auto parameters = rejects_exactly<std::invalid_argument>([&] { CudaJitKernel::compile_source(fewer,o); },
+                                                           "description with fewer buffers than parameters","cuda jit: ");
+  check(parameters.find("entry axpy takes 3 parameters, expected 2 pointers") != std::string::npos,
+        "a parameter count the description does not match is refused");
+  auto macro = axpy;
+  macro.source = "#define KERNEL(name) extern \"C\" __global__ void name /* entry */ "
+                 "(const float *x, const float *y, float *out)\nKERNEL(axpy) " +
+                 axpy.source.substr(axpy.source.find('{'));
+  equal_bits(device_run(CudaJitKernel::compile_source(macro,o),"macro entry"),expected,
+             "an entry defined through a macro runs");
+
+  auto bounded = axpy; bounded.source.replace(bounded.source.find("void"),4,"__launch_bounds__(64) void");
+  auto statics = reverse;
+  statics.source.replace(statics.source.find("extern __shared__"),std::string("extern __shared__ float tile[];").size(),
+                         "__shared__ float tile[8256];");
+  statics.shared_bytes = 32 * 1024;
+  for (const auto &[name, refused] : {std::pair{"block above __launch_bounds__", bounded},
+                                      std::pair{"static and dynamic shared memory", statics}}) {
+    auto limit = rejects_exactly<std::invalid_argument>([&] { CudaJitKernel::compile_source(refused,o); },
+                                                        name,"cuda jit: launch " + refused.entry);
+    check(limit.find("loaded-function limits") != std::string::npos,std::string(name) + " is refused by the device");
+  }
+
+  auto go = o; go.graphs = true;
+  auto graphed = CudaJitKernel::compile_source(axpy,go);
+  equal_bits(device_run(graphed,"graph replay"),expected,"graph replays of a hand-written kernel");
+  check(graphed.graphs().replays == 2,"both checked runs replayed the graph");
+
+  auto cached = o; cached.compile_cache_directory = nvrtc_cache;
+  check(!CudaJitKernel::compile_source(axpy,cached).timings().nvrtc_cache_hit,"first compile fills the PTX cache");
+  auto hit = CudaJitKernel::compile_source(axpy,cached);
+  check(hit.timings().nvrtc_cache_hit,"second compile loads cached PTX");
+  equal_bits(device_run(hit,"cached PTX"),expected,"cached PTX runs the hand-written kernel");
+
+  auto tuned = o; tuned.tune.enabled = true;
+  auto skipped = CudaJitKernel::compile_source(axpy,tuned);
+  check(skipped.tuning().state == CudaTuneState::Skipped,"tuning skips a hand-written kernel");
+  equal_bits(device_run(skipped,"tuning skipped"),expected,"skipped tuning still runs");
 }
 static void cross_product(bool retain, bool sharing) {
   auto g = chain(); auto c = CudaContext::create();
@@ -726,13 +841,21 @@ int main(int argc, char **argv) {
     bool required = false;
     for (int i = 1; i < argc; ++i) {
       if (std::string(argv[i]) == "--require") required = true;
+      else if (std::string(argv[i]) == "--nvrtc-cache" && i + 1 < argc)
+        nvrtc_cache = std::filesystem::path(argv[++i]) /
+            ("run-" + std::to_string(std::chrono::steady_clock::now().time_since_epoch().count()));
       else throw std::invalid_argument("unknown argument: " + std::string(argv[i]));
     }
+    if (nvrtc_cache.empty()) throw std::invalid_argument("missing --nvrtc-cache <directory>");
+    struct Cleanup {
+      ~Cleanup() { std::error_code ignored; std::filesystem::remove_all(nvrtc_cache,ignored); }
+    } cleanup;
     auto available = CudaJitKernel::availability();
     if (!available.available) { std::cout << available.reason << '\n'; return required ? 1 : 77; }
     poison_device_memory(true);
     buffers(); descriptors(); unread_and_empty(); provenance_and_unread(); host_observation(); chaining_and_lifetime(); contexts();
     batched_host_launches();
+    source_kernels();
     one_output_residency();
     host_train_step();
     for (bool retain : {false,true}) for (bool sharing : {false,true}) {

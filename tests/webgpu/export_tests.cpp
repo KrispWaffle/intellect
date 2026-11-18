@@ -42,6 +42,11 @@ static float half_to_float(std::uint16_t h) {
 struct Safetensors {
   json::Value header;
   std::string data;
+  std::string bytes(const std::string &name) const {
+    const auto &offsets = member(member(header, name), "data_offsets").items;
+    const auto begin = static_cast<size_t>(offsets[0].number), end = static_cast<size_t>(offsets[1].number);
+    return data.substr(begin, end - begin);
+  }
   std::vector<float> values(const std::string &name) const {
     const auto &info = member(header, name);
     const auto &offsets = member(info, "data_offsets").items;
@@ -232,6 +237,69 @@ int main(int argc, char **argv) {
     rejects<std::invalid_argument>([&] { export_webgpu("bad", total, {{w * w, w}}, dir); }, "a lazy state");
     rejects<std::invalid_argument>([&] { export_webgpu("bad", total, {}, dir, {{"y", zeros({3})}}); },
                                    "a runtime input outside the program");
+    fs::remove_all(dir);
+
+    const std::vector<std::uint16_t> bf_bits{0x3F80, 0xFF81, 0x8001, 0x8000, 0x7F80}, f_bits{0x3C00, 0x7E01, 0x0001};
+    auto as_bytes = [](const std::vector<std::uint16_t> &bits) {
+      return std::string(reinterpret_cast<const char *>(bits.data()), bits.size() * 2);
+    };
+    auto bf = tensor({5}, StorageType::BF16, bf_bits), hf = tensor({3}, StorageType::F16, f_bits);
+    auto zero_bf = tensor({4}, StorageType::BF16, {0, 0, 0, 0}), nx = zeros({5});
+    auto narrow_kernel = generate(bf * nx + sum(hf) + sum(zero_bf), {genType::WGSL, "narrow"});
+    export_webgpu(narrow_kernel, dir, {{"x", nx}});
+    const auto narrow_meta = json::parse(read(dir / "narrow.json"));
+    const auto narrow_tensors = parse_safetensors(read(dir / "narrow.safetensors"));
+    std::map<std::string, const json::Value *> by_storage;
+    for (const auto &b : member(narrow_meta, "buffers").items) {
+      const auto *storage = b.find("storage");
+      if (!storage) {
+        check(!b.find("weight") || member(member(narrow_tensors.header, b.find("weight")->text), "dtype").text != "BF16",
+              "a buffer without storage holds float32");
+        continue;
+      }
+      check(member(b, "role").text == "input", "only inputs have a storage");
+      by_storage[storage->text + (b.find("weight") ? "" : " zero")] = &b;
+    }
+    check(by_storage.size() == 3, "the bf16, f16 and all-zero bf16 inputs name their storage");
+    auto kept = [&](const std::string &key, const char *dtype, const std::vector<std::uint16_t> &bits) {
+      const auto &b = *by_storage.at(key);
+      check(member(b, "bytes").number == (bits.size() * 2 + 3) / 4 * 4,
+            key + " buffer holds 2 bytes an element, padded to a whole word");
+      const auto &weight = member(b, "weight").text;
+      check(member(member(narrow_tensors.header, weight), "dtype").text == dtype, key + " is stored as " + dtype);
+      check(narrow_tensors.bytes(weight) == as_bytes(bits), key + " keeps its bits, NaN payloads included");
+    };
+    kept("bf16", "BF16", bf_bits);
+    kept("f16", "F16", f_bits);
+    check(!by_storage.at("bf16 zero")->find("weight") && member(*by_storage.at("bf16 zero"), "bytes").number == 8,
+          "an all-zero bf16 input is not stored");
+    const auto refused = [&](auto call, const std::string &what) {
+      const auto message = rejects_exactly<std::invalid_argument>(call, what, "export_webgpu: ");
+      check(message.find("bf16") != std::string::npos, what + " names the storage: " + message);
+    };
+    refused([&] { export_webgpu(narrow_kernel, dir, {{"w", bf}}); }, "a bf16 runtime input");
+    refused([&] { export_webgpu("bad", sum(bf), {{bf, bf + tensor(1.0f)}}, dir); }, "a bf16 state");
+
+    auto step = tensor({1}, {0});
+    export_webgpu("narrow_program", sum(hf * hf) + step, {{step, step + tensor(1.0f)}}, dir);
+    const auto narrow_program = json::parse(read(dir / "narrow_program.json"));
+    const auto program_tensors = parse_safetensors(read(dir / "narrow_program.safetensors"));
+    size_t f16_buffers = 0;
+    for (const auto &b : member(narrow_program, "buffers").items)
+      if (const auto *storage = b.find("storage")) {
+        ++f16_buffers;
+        check(storage->text == "f16" && member(b, "bytes").number == 8 &&
+                  program_tensors.bytes(member(b, "weight").text) == as_bytes(f_bits),
+              "a program's f16 input keeps its storage and bits");
+      }
+    check(f16_buffers == 1, "the program has one f16 buffer");
+
+    export_webgpu("narrow_output", hf, {{step, step + tensor(1.0f)}}, dir);
+    const auto narrow_output = json::parse(read(dir / "narrow_output.json"));
+    const auto &output_buffer =
+        member(narrow_output, "buffers").items.at(static_cast<size_t>(member(member(narrow_output, "output"), "buffer").number));
+    check(!output_buffer.find("storage") && member(output_buffer, "bytes").number == 12,
+          "a program that returns an f16 input reads back its float32 copy");
     fs::remove_all(dir);
     std::cout << "webgpu export tests passed: " << checks << " checks\n";
     return 0;

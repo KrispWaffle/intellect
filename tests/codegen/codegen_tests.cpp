@@ -728,6 +728,27 @@ static void test_lane_loop_vectorizer() {
         "lane loop vectorizer: an elementwise stage keeps it");
 }
 
+static void test_extremum_vrp() {
+  const auto a = tensor({4}, {1, 2, 3, 4}), b = tensor({4}, {4, 3, 2, 1});
+  check(contains(generate(relu(a) - b).source,
+                 "#if defined(__GNUC__) && !defined(__clang__) && __GNUC__ == 13\n"
+                 "__attribute__((optimize(\"no-tree-vrp\")))\n#endif\n"
+                 "void kernel_stage_0("),
+        "extremum VRP: a maximum turns it off on GCC 13");
+  check(!contains(generate(a - b).source, "optimize"),
+        "extremum VRP: an elementwise stage keeps it");
+  GenerateOptions options{genType::C};
+  options.schedule = ScheduleMode::Default;
+  const auto m = tensor({32, 32}, std::vector<float>(32 * 32, 0.5f));
+  check(contains(generate(relu(matmul(m, m)), options).source,
+                 "#if defined(__GNUC__) && !defined(__clang__) && __GNUC__ == 13\n"
+                 "__attribute__((optimize(\"no-tree-loop-vectorize\", \"no-tree-vrp\")))\n"
+                 "#elif defined(__GNUC__) && !defined(__clang__) && __GNUC__ < 15\n"
+                 "__attribute__((optimize(\"no-tree-loop-vectorize\")))\n#endif\n"
+                 "void kernel_stage_0("),
+        "extremum VRP: one attribute keeps a matmul's lanes off the vectorizer too");
+}
+
 static void test_binding_ownership() {
   std::weak_ptr<Tensor> weak_a, weak_out;
   GeneratedKernel k;
@@ -3041,6 +3062,7 @@ int main(int argc, char **argv) {
       {"stage_buffers", test_stage_buffers},
       {"stage_restrict", test_stage_restrict},
       {"lane_loop_vectorizer", test_lane_loop_vectorizer},
+      {"extremum_vrp", test_extremum_vrp},
       {"binding_ownership", test_binding_ownership},
       {"generator_reuse", test_generator_reuse},
       {"kernel_names", test_kernel_names},

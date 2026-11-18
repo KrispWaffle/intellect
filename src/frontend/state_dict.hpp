@@ -10,13 +10,14 @@
 
 namespace nn {
 // Name to tensor, as PyTorch's state_dict. Values are ARRAY tensors holding
-// float32, or f16 or bf16 as load(path, HalfFloats::Keep) returns them.
+// float32, f16 or bf16.
 using StateDict = std::map<std::string, std::shared_ptr<Tensor>>;
 
-// What load() does with F16 and BF16 tensors: widen them exactly to float32,
-// or keep their bits in f16 and bf16 tensors, which take half the memory and
-// which C, LLVM and CUDA kernels read directly. Training updates float32
-// tensors, so it needs Widen.
+// What load() does with F16 and BF16 tensors: keep their bits in f16 and bf16
+// tensors, which take half the memory and which C, LLVM, CUDA, Nerve and WGSL
+// kernels widen as they read them, or widen them exactly to float32. Optimizers
+// update float32 tensors and assembly cannot read narrow inputs, so training
+// from loaded tensors and assembly need Widen.
 enum class HalfFloats { Widen, Keep };
 
 // The safetensors format. save() writes each tensor in its storage type: F32,
@@ -29,7 +30,7 @@ enum class HalfFloats { Widen, Keep };
 // __metadata__. Both reject a name that is not valid UTF-8, and save()
 // replaces the file only once the new one is complete.
 void save(const StateDict &, const std::filesystem::path &);
-StateDict load(const std::filesystem::path &, HalfFloats halves = HalfFloats::Widen);
+StateDict load(const std::filesystem::path &, HalfFloats halves = HalfFloats::Keep);
 
 namespace detail {
 std::span<const float> checked_entry_values(const std::string &who, const std::string &key,

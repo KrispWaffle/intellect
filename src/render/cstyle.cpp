@@ -272,19 +272,32 @@ std::string c_entry_source(const std::string &kernel_name, const std::vector<Buf
 void CodegenC::emit_stage(const Linearizer &lin, const KernelInfo &info,
                           const std::string &name, const StageDescriptor &spec,
                           const std::vector<size_t> &buffers) {
+  const auto stage_has = [&](auto is_op) {
+    return std::any_of(lin.iops.begin() + static_cast<std::ptrdiff_t>(spec.instruction_begin),
+                       lin.iops.begin() + static_cast<std::ptrdiff_t>(spec.instruction_end),
+                       [&](const IOpPtr &u) { return is_op(u->op); });
+  };
   // GCC 15 at -O2 vectorizes powf(x, 0.5f) in a restrict loop as a vector
   // sqrt, even without -funsafe-math-optimizations: -inf gives NaN instead of
   // +inf, and the result can round differently from the scalar remainder's
   // powf. Any other powf stays a scalar call that keeps the loop scalar, so a
   // stage that calls powf loses nothing without restrict.
-  const bool calls_pow =
-      std::any_of(lin.iops.begin() + static_cast<std::ptrdiff_t>(spec.instruction_begin),
-                  lin.iops.begin() + static_cast<std::ptrdiff_t>(spec.instruction_end),
-                  [](const IOpPtr &u) { return u->op == Op::POW; });
-  if (lanes_share_a_load(lin, spec))
-    out << "#if defined(__GNUC__) && !defined(__clang__) && __GNUC__ < 15\n"
-           "__attribute__((optimize(\"no-tree-loop-vectorize\")))\n"
-           "#endif\n";
+  const bool calls_pow = stage_has([](Op op) { return op == Op::POW; });
+  const bool shares_load = lanes_share_a_load(lin, spec);
+  // GCC 13 at -O2 can run out of memory in VRP on a loop that takes a maximum
+  // or minimum, such as relu followed by maximum (#148). GCC applies only the
+  // last optimize attribute of a function, so GCC 13 gets one that names both.
+  const char *gcc = "defined(__GNUC__) && !defined(__clang__) && __GNUC__";
+  const char *no_vectorize = "__attribute__((optimize(\"no-tree-loop-vectorize\")))\n";
+  if (stage_has([](Op op) { return op == Op::MAXIMUM || op == Op::MINIMUM; })) {
+    out << "#if " << gcc << " == 13\n__attribute__((optimize("
+        << (shares_load ? "\"no-tree-loop-vectorize\", " : "") << "\"no-tree-vrp\")))\n";
+    if (shares_load)
+      out << "#elif " << gcc << " < 15\n" << no_vectorize;
+    out << "#endif\n";
+  } else if (shares_load) {
+    out << "#if " << gcc << " < 15\n" << no_vectorize << "#endif\n";
+  }
   out << "void " << name << "(";
   for (size_t b : buffers)
     out << c_pointer_type(info.storage[b]) << (calls_pow ? "" : "restrict ") << param_name(info, b)

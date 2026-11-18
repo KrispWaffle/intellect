@@ -207,6 +207,7 @@ void ProgramExecutor::run() {
                                           p.slots[p.slot(stage.binding_values[b.argument_index])].address);
   }
   if (!p.chain.empty()) ProgramAccess::run(p.stages[p.chain.front()], p.invalidate_caches, p.what, p.chain_stages);
+  p.device->drain();
   p.invalidate_caches = false;
   p.ready = std::move(ready);
   p.committable = true;

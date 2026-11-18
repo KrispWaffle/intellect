@@ -79,6 +79,18 @@ void rejection_cases(const fs::path &root, const fs::path &cc, const fs::path &c
   caught("constant-power", power.value, genType::C, power.ulps, "powf", 2, 2);
 }
 
+// GCC 13 at -O2 ran out of memory compiling this stage (#148, seed 5020).
+void relu_maximum_case(const fs::path &root, const fs::path &cc) {
+  const auto directory = root / "relu-maximum";
+  fs::create_directories(directory);
+  std::ofstream trace(directory / "graph.txt");
+  Graph graph{HostRandom(5020), {}, trace};
+  const auto x = graph.input({1}), y = graph.input({1});
+  const auto relu_x = graph.add(relu(x.tensor), host_binary('M', x.host, host_scalar(0.0f)), "relu", Kind::Extremum);
+  const auto out = graph.binary('-', graph.binary('M', relu_x, x), y);
+  compare(execute(generate(out.tensor), cc, directory, "relu-maximum"), out.host.values, 0, "relu-maximum");
+}
+
 }
 
 int main(int argc, char **argv) {
@@ -114,6 +126,7 @@ int main(int argc, char **argv) {
     rejects([&] { compare({std::nextafter(above_one, 2.0f)}, {1}, 1, "negative control"); },
             "two-ulp difference detected at one ulp");
     rejection_cases(root, cc, clang);
+    relu_maximum_case(root, cc);
     constexpr int kinds = static_cast<int>(Step::Count);
     size_t runs = 0, asm_rejections = 0, choice_points = 0, family_graphs[kinds]{}, split_graphs = 0;
     for (uint64_t index = 0; index <= cases; ++index) {

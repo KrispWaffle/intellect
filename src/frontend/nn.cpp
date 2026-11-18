@@ -64,6 +64,11 @@ TensorPtr scalar_array(float value) {
   return tensor(std::vector<int>{}, std::vector<float>{value});
 }
 
+void set_if_changed(Tensor &t, float value) {
+  if (std::bit_cast<std::uint32_t>(std::as_const(t).values()[0]) != std::bit_cast<std::uint32_t>(value))
+    t.values()[0] = value;
+}
+
 std::map<std::string, std::span<const float>> exact_entries(const std::string &who, const StateDict &dict,
                                                             const std::map<std::string, std::vector<int>> &shapes) {
   for (const auto &entry : dict)
@@ -997,7 +1002,7 @@ public:
   void fix_accumulation(int steps) noexcept { accumulation = steps; }
   void refresh_inputs() override {
     for (size_t g = 0; g < rates.size(); ++g)
-      learning_rates[g]->values()[0] = rates[g];
+      set_if_changed(*learning_rates[g], rates[g]);
   }
   const TensorPtr &learning_rate(size_t parameter) const {
     return learning_rates[group_of[parameter]];
@@ -1049,7 +1054,7 @@ protected:
   void on_prepare() override {
     next_microsteps = microsteps + 1 < accumulation ? microsteps + 1 : 0;
     next_updates = updating() ? updates + 1 : updates;
-    apply->values()[0] = updating() ? 1.0f : 0.0f;
+    set_if_changed(*apply, updating() ? 1.0f : 0.0f);
   }
   void on_commit() noexcept override {
     microsteps = next_microsteps;
@@ -1345,7 +1350,7 @@ Optimizer::Optimizer(std::vector<TensorPtr> parameters)
     if (p->storage_type() != StorageType::F32)
       throw std::invalid_argument(std::string("Optimizer: a parameter is stored as ") +
                                   storage_name(p->storage_type()) +
-                                  "; optimizers update float32 tensors, so widen() it");
+                                  "; optimizers update float32 tensors, so widen() it, or load it with nn::HalfFloats::Widen");
     if (!seen.insert(p.get()).second)
       throw std::invalid_argument("Optimizer: parameter listed twice");
   }
@@ -1668,8 +1673,8 @@ struct Adam::State : detail::BuiltinState {
     return inputs;
   }
   void correct(std::int64_t t) noexcept {
-    correction1->values()[0] = bias_correction(b1, t);
-    correction2->values()[0] = bias_correction(b2, t);
+    set_if_changed(*correction1, bias_correction(b1, t));
+    set_if_changed(*correction2, bias_correction(b2, t));
   }
   void on_prepare() override {
     BuiltinState::on_prepare();

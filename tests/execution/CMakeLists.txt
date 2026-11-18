@@ -23,6 +23,12 @@ intellect_test_work_dir(storage_work storage-work)
 intellect_add_test(execution.storage TIMEOUT 300 LABELS execution jit
     COMMAND intellect_storage_tests --work-root "${storage_work}" --cc "${INTELLECT_TEST_CC}"
         ${intellect_llvm_args})
+set(storage_webgpu_required)
+if(INTELLECT_REQUIRE_WEBGPU_TESTS)
+    set(storage_webgpu_required --require)
+endif()
+intellect_add_test(execution.storage_webgpu GPU TIMEOUT 600 LABELS execution webgpu
+    COMMAND intellect_storage_tests --webgpu ${storage_webgpu_required} PROPERTIES SKIP_RETURN_CODE 77)
 
 intellect_add_test_program(intellect_program_forest_tests STRICT_FP SOURCES program_forest_tests.cpp)
 intellect_add_test(execution.program_forest TIMEOUT 120 LABELS execution

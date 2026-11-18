@@ -121,6 +121,7 @@ class PrologueTests {
       {"deep_shared", sum((shared + rows) * (shared - bias), {1}, true) + sum(shared, {1}, true)},
       {"reshape_prologue", sum(reshape(x * x, {5, 39}), {1})},
       {"permute_prologue", sum(transpose(x * x), {1})},
+      {"reread_math_operand", sum(input({16, 40}) * (nn::silu(input({1, 40})) * input({1, 40})), {1})},
     };
     std::vector<float> special(6 * 65, 0.0f);
     special[64] = -0.0f;
@@ -273,6 +274,23 @@ public:
     nested_ownership();
     convolution_plans();
     unstored_product_plans();
+    reread_math_plans();
+  }
+
+  static void reread_math_plans() {
+    auto g = input({1, 40}), u = input({1, 40}), w = input({16, 40});
+    const auto math = sum(w * (nn::silu(g) * u), {1}), cheap = sum(w * (g * u), {1});
+    for (auto backend : {genType::C, genType::LLVM, genType::ASM, genType::CUDA})
+      for (auto mode : {ScheduleMode::Baseline, ScheduleMode::Default}) {
+        const bool stores = backend != genType::CUDA;
+        const auto stored = plan(math, backend, mode, true);
+        check(stored.stages.size() == (stores ? 2u : 1u) &&
+                  (!stores || (stored.stages[0].value->shape == std::vector<int>{1, 40} &&
+                               stored.stages[1].read_buffers.size() == 2)),
+              "CPU plans store silu(g) * u before the sum that reads it 16 times");
+        check(plan(cheap, backend, mode, true).stages.size() == 1,
+              "a re-read product without math calls stays fused");
+      }
   }
 
   static void unstored_product_plans() {
@@ -502,7 +520,7 @@ public:
         }
       }
     }
-    check(splits == backends * 28, "native kernels with split sums: " + std::to_string(splits));
+    check(splits == backends * 30, "native kernels with split sums: " + std::to_string(splits));
     unstored_product_runs(cc, clang);
   }
 

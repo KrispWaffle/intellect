@@ -1226,10 +1226,17 @@ struct State {
   struct Search {
     std::uint64_t kernel = 0;
     std::optional<size_t> stage;
+    struct Plan {
+      std::vector<std::string> schedules;
+      std::optional<double> ms;
+      std::optional<size_t> source;
+      std::string rejected;
+      bool kept = false;
+    };
     struct Batch {
       int round = 0;
       size_t stage = 0;
-      std::vector<SearchPlan> plans;
+      std::vector<Plan> plans;
       bool confirms = false;
     };
     std::vector<Batch> batches;
@@ -1240,6 +1247,31 @@ struct State {
   };
   std::vector<Search> searches;
   std::uint64_t cleared_searches = 0;
+  // Append-only, so a delta sends only the entries past sent_lines and
+  // sent_sources.
+  struct PlanSources {
+    std::unordered_map<std::string, size_t> line_index;
+    std::vector<const std::string *> lines;
+    std::map<std::vector<size_t>, size_t> source_index;
+    std::vector<const std::vector<size_t> *> sources;
+    size_t sent_lines = 0, sent_sources = 0;
+
+    size_t intern(std::string_view source) {
+      std::vector<size_t> indices;
+      for (size_t at = 0; at <= source.size();) {
+        const size_t end = std::min(source.find('\n', at), source.size());
+        const auto [line, added] = line_index.try_emplace(std::string(source.substr(at, end - at)), lines.size());
+        if (added)
+          lines.push_back(&line->first);
+        indices.push_back(line->second);
+        at = end + 1;
+      }
+      const auto [found, added] = source_index.try_emplace(std::move(indices), sources.size());
+      if (added)
+        sources.push_back(&found->first);
+      return found->second;
+    }
+  } plan_sources;
   std::map<std::string, std::map<std::string, std::string>> run_details;
   const double started_unix = std::chrono::duration<double>(
                                   std::chrono::system_clock::now().time_since_epoch())
@@ -1282,6 +1314,7 @@ struct State {
       c.sent = false;
     for (Search &q : searches)
       q.sent = false;
+    plan_sources.sent_lines = plan_sources.sent_sources = 0;
   }
 
   State() {
@@ -1723,7 +1756,7 @@ std::string trace_json(State &s, bool delta = false) {
       out += "\"round\":" + std::to_string(batch.round) + ",\"stage\":" + std::to_string(batch.stage) +
              (batch.confirms ? ",\"confirms\":true" : "") + ",\"plans\":[";
       for (size_t i = 0; i < batch.plans.size(); i++) {
-        const SearchPlan &plan = batch.plans[i];
+        const State::Search::Plan &plan = batch.plans[i];
         out += i ? ",{\"schedules\":[" : "{\"schedules\":[";
         for (size_t j = 0; j < plan.schedules.size(); j++) {
           if (j)
@@ -1732,6 +1765,12 @@ std::string trace_json(State &s, bool delta = false) {
         }
         out += "],\"ms\":";
         put_metric(out, plan.ms.value_or(std::numeric_limits<double>::quiet_NaN()));
+        if (plan.source)
+          out += ",\"source\":" + std::to_string(*plan.source);
+        if (!plan.rejected.empty()) {
+          put_key(out, "rejected");
+          put_string(out, plan.rejected);
+        }
         out += plan.kept ? ",\"kept\":true}" : "}";
       }
       out += "]}";
@@ -1742,6 +1781,37 @@ std::string trace_json(State &s, bool delta = false) {
   }
   if (!first_search)
     out += ']';
+  State::PlanSources &p = s.plan_sources;
+  const size_t first_line = delta ? p.sent_lines : 0;
+  if (first_line < p.lines.size()) {
+    if (delta) {
+      put_key(out, "lines_from");
+      out += std::to_string(first_line);
+    }
+    put_key(out, "lines");
+    out += '[';
+    for (size_t i = first_line; i < p.lines.size(); i++) {
+      if (i > first_line)
+        out += ',';
+      put_string(out, *p.lines[i]);
+    }
+    out += ']';
+  }
+  const size_t first_source = delta ? p.sent_sources : 0;
+  if (first_source < p.sources.size()) {
+    if (delta) {
+      put_key(out, "sources_from");
+      out += std::to_string(first_source);
+    }
+    put_key(out, "sources");
+    out += '[';
+    for (size_t i = first_source; i < p.sources.size(); i++) {
+      if (i > first_source)
+        out += ',';
+      put_ints(out, *p.sources[i]);
+    }
+    out += ']';
+  }
   if (s.dropped_metrics) {
     put_key(out, "dropped_metrics");
     out += std::to_string(s.dropped_metrics);
@@ -1749,6 +1819,8 @@ std::string trace_json(State &s, bool delta = false) {
   out += '}';
   if (delta) {
     s.sent_events = s.events.size();
+    p.sent_lines = p.lines.size();
+    p.sent_sources = p.sources.size();
     s.profile_sent = true;
     s.cleared = false;
   }
@@ -2111,6 +2183,7 @@ void clear() {
   s.checked_index.clear();
   s.cleared_searches += s.searches.size();
   s.searches.clear();
+  s.plan_sources = {};
   s.series.clear();
   s.series_index.clear();
   s.bin_us = 1000;
@@ -2260,7 +2333,12 @@ void search_batch(std::uint64_t search, int round, std::size_t stage, std::vecto
   if (!found)
     return;
   State::Search &q = *found;
-  q.batches.push_back({round, stage, std::move(plans), confirms});
+  std::vector<State::Search::Plan> rows;
+  for (SearchPlan &plan : plans)
+    rows.push_back({std::move(plan.schedules), plan.ms,
+                    plan.source.empty() ? std::nullopt : std::optional(s.plan_sources.intern(plan.source)),
+                    std::move(plan.rejected), plan.kept});
+  q.batches.push_back({round, stage, std::move(rows), confirms});
   q.sent = false;
 }
 

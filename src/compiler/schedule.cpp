@@ -30,6 +30,32 @@ bool is_elementwise(const IOp &node) {
   }
 }
 
+bool calls_math_library(const IOp &node) {
+  switch (node.op) {
+  case Op::EXP: case Op::LOG: case Op::TANH: case Op::ERF:
+  case Op::POW: case Op::SIN: case Op::COS:
+    return true;
+  default:
+    return false;
+  }
+}
+
+bool calls_math_library(const IOp &value, const std::unordered_set<const IOp *> &stored) {
+  std::vector<const IOp *> pending{&value};
+  std::unordered_set<const IOp *> seen;
+  while (!pending.empty()) {
+    const IOp *n = pending.back();
+    pending.pop_back();
+    if (!seen.insert(n).second || is_leaf(*n) || stored.count(n))
+      continue;
+    if (calls_math_library(*n))
+      return true;
+    for (const auto &source : n->src)
+      pending.push_back(source.get());
+  }
+  return false;
+}
+
 bool contiguous_reduction(const IOp &reduce) {
   const auto &shape = reduce.src[0]->shape;
   const auto &axes = reduce.reduction.axes;
@@ -1108,6 +1134,16 @@ std::unordered_set<const IOp *> reread_values(const GraphInfo &graph) {
   return values;
 }
 
+std::unordered_set<const IOp *> reread_math_values(const GraphInfo &graph) {
+  std::unordered_set<const IOp *> stages;
+  for (const auto &node : graph.order)
+    if (needs_stage(*node))
+      stages.insert(node.get());
+  auto values = reread_values(graph);
+  std::erase_if(values, [&](const IOp *value) { return !calls_math_library(*value, stages); });
+  return values;
+}
+
 std::unordered_set<const IOp *> rereadable_values(const GraphInfo &graph) {
   auto values = reread_values(graph);
   values.merge(smaller_inputs(stored_reduction_operands(graph), reread_pads(graph)));
@@ -1332,6 +1368,8 @@ Partition select_partition(std::span<const IOpPtr> roots, const GraphInfo &graph
   auto reread = reread_pads(graph);
   if (backend == genType::WGSL)
     reread.merge(reread_values(graph));
+  else if (backend != genType::CUDA)
+    reread.merge(reread_math_values(graph));
   const auto rereadable = rereadable_values(graph);
   auto result = partition(roots, graph.order, {}, {}, views);
   std::vector<Attention> attentions;

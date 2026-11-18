@@ -26,7 +26,7 @@ class ProgramExecutor {
 public:
   ProgramExecutor(ProgramPlan, const CompileOptions &,
                   std::vector<std::pair<ValueId, ValueId>> state_swaps = {},
-                  InputStorage = InputStorage::Owned);
+                  InputStorage = InputStorage::Owned, std::span<const ValueId> owned_inputs = {});
   ~ProgramExecutor() noexcept;
   ProgramExecutor(ProgramExecutor &&) noexcept;
   ProgramExecutor &operator=(ProgramExecutor &&) noexcept;

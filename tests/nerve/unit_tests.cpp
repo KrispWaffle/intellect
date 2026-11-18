@@ -125,6 +125,24 @@ extern "C" __global__ void second(const float *a, float *b, float *out) {
   check(cubin.kernels.at("first").text_offset != cubin.kernels.at("second").text_offset, "kernels do not overlap");
 }
 
+static void many_pointers(const Generation &g) {
+  for (size_t count : {544, 545, 4095}) {
+    std::string parameters, sum;
+    for (size_t i = 0; i < count; ++i) {
+      parameters += (i ? ", float *a" : "float *a") + std::to_string(i);
+      if (i) sum += (i > 1 ? " + a" : "a") + std::to_string(i) + "[threadIdx.x]";
+    }
+    const Cubin cubin = read_cubin(
+        compile("extern \"C\" __global__ void wide(" + parameters + ") { a0[threadIdx.x] = " + sum + "; }", g.target));
+    const CubinKernel &k = cubin.kernels.at("wide");
+    const std::string name = std::to_string(count) + " pointers on " + g.target;
+    check(k.argument_offsets.size() == count, name + " are all found: " + std::to_string(k.argument_offsets.size()));
+    for (size_t i = 0; i < count; ++i) check(k.argument_offsets[i] == 8 * i, name + ": pointer " + std::to_string(i) + " in order");
+    check(k.argument_base >= g.parameters.words * 4, name + " follow the driver's parameters");
+    check(k.constant0.size() >= k.argument_base + 8 * count, name + " fit in constant buffer 0");
+  }
+}
+
 static void tables_and_shared(const Generation &g) {
   const Cubin cubin = read_cubin(compile(R"(
 static const float table[5] = {1.5f, 2.5f, -3.0f, 4.25f, 9.0f};
@@ -217,6 +235,7 @@ int main() {
     for (const Chip *chip : {&gb205, &ga104}) {
       const Generation &g = generation(*chip);
       pointer_kernels(g);
+      many_pointers(g);
       tables_and_shared(g);
       own += own_constants(g);
       malformed(g);

@@ -69,8 +69,7 @@ int main(int argc, char **argv)
       throw std::runtime_error(usage);
 
     gpt2::Tokenizer tokenizer(dir);
-    const bool widen = f32 || device.kind() == Device::Kind::WebGPU || !webgpu_export_directory().empty();
-    auto weights = nn::load(dir / "model.safetensors", widen ? nn::HalfFloats::Widen : nn::HalfFloats::Keep);
+    auto weights = nn::load(dir / "model.safetensors", f32 ? nn::HalfFloats::Widen : nn::HalfFloats::Keep);
     const smollm::Model model(weights, smollm::read_config(dir), context);
     if (const auto out = webgpu_export_directory(); !out.empty())
     {

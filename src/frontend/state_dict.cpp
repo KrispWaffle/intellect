@@ -338,7 +338,7 @@ std::span<const float> detail::checked_entry_values(const std::string &who, cons
                                 ", expected " + shape_to_str(shape));
   if (value->storage_type() != StorageType::F32)
     throw std::invalid_argument(who + ": '" + key + "' is stored as " + storage_name(value->storage_type()) +
-                                ", not float32; widen() it, or load the file without HalfFloats::Keep");
+                                ", not float32; widen() it, or load the file with nn::HalfFloats::Widen");
   return std::as_const(*value).values();
 }
 
