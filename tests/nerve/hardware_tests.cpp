@@ -637,6 +637,105 @@ static GeneratedKernel two_stages(std::string source) {
   return kernel;
 }
 
+static GeneratedKernel add_one(const std::string &name, int elements, long long spin = 0) {
+  GeneratedKernel kernel;
+  kernel.backend = genType::CUDA;
+  kernel.kernel_name = name;
+  kernel.source = "extern \"C\" __global__ void " + name + "(const float *in, float *out) {\n"
+                  "  for (const long long start = clock64(); clock64() - start < " + std::to_string(spin) + "ll;) {}\n"
+                  "  const unsigned i = blockIdx.x * blockDim.x + threadIdx.x;\n"
+                  "  if (i < " + std::to_string(elements) + "u) out[i] = in[i] + 1.0f;\n}\n";
+  const size_t n = static_cast<size_t>(elements);
+  kernel.bindings.push_back({0, BufferRole::Input, Dtype::FLOAT, {elements}, n, n * 4, tensor({elements}, std::vector<float>(n))});
+  kernel.bindings.push_back({1, BufferRole::Output, Dtype::FLOAT, {elements}, n, n * 4, nullptr});
+  KernelLaunch launch;
+  launch.entry_name = name;
+  launch.block_x = 256;
+  launch.grid_x = static_cast<std::uint32_t>((elements + 255) / 256);
+  launch.output_numel = n;
+  launch.destination_buffer = 1;
+  launch.read_buffers = {0};
+  kernel.launches.push_back(launch);
+  return kernel;
+}
+
+static std::vector<float> downloaded(const NerveDeviceBuffer &buffer) {
+  std::vector<float> values(buffer.numel());
+  buffer.download(values);
+  return values;
+}
+
+static void queued_runs() {
+  NerveContext context = NerveContext::create();
+  NerveOptions options;
+  options.context = context;
+  constexpr int n = 1 << 20;
+  std::vector<NerveKernel> steps;
+  std::vector<NerveDeviceBuffer> ring;
+  for (int k = 0; k < 3; ++k) {
+    steps.push_back(NerveKernel::compile(add_one("step" + std::to_string(k), n), options));
+    ring.push_back(context.allocate({n}));
+    ring.back().upload(std::vector<float>(n, 0.0f));
+  }
+  constexpr int rounds = 300;
+  for (int round = 0; round < rounds; ++round)
+    for (int k = 0; k < 3; ++k) {
+      NerveDeviceInput in[] = {{0, &ring[k]}};
+      steps[k].run_device(in, ring[(k + 1) % 3]);
+    }
+  check(downloaded(ring[0]) == std::vector<float>(n, 3.0f * rounds),
+        "900 queued runs, more than the queue holds, each see the previous run's output");
+
+  auto a = context.allocate({n}), b = context.allocate({n});
+  a.upload(std::vector<float>(n, 0.0f));
+  for (int round = 0; round < 100; ++round) {
+    NerveDeviceInput from_a[] = {{0, &a}}, from_b[] = {{0, &b}};
+    steps[0].run_device(from_a, b);
+    steps[0].run_device(from_b, a);
+  }
+  check(downloaded(a) == std::vector<float>(n, 200.0f), "a kernel whose buffers swap on every run waits before rewriting them");
+
+  constexpr int slow_elements = 4096;
+  constexpr long long slow_cycles = 50'000'000;
+  auto slow = NerveKernel::compile(add_one("slow", slow_elements, slow_cycles), options);
+  auto out = context.allocate({slow_elements});
+  {
+    auto in = context.allocate({slow_elements});
+    in.upload(std::vector<float>(slow_elements, 41.0f));
+    NerveDeviceInput from[] = {{0, &in}};
+    slow.run_device(from, out);
+  }
+  check(downloaded(out) == std::vector<float>(slow_elements, 42.0f), "freeing an input waits for the launch reading it");
+}
+
+static void queued_fault() {
+  NerveContext context = NerveContext::create();
+  NerveOptions options;
+  options.context = context;
+  auto good = NerveKernel::compile(add_one("bump", 256), options);
+  auto bad = NerveKernel::compile(two_stages(R"(extern "C" __global__ void kernel_stage_0(const float *in, float *mid, float *out) {
+  mid[0] = in[0];
+}
+extern "C" __global__ void kernel_stage_1(const float *in, float *mid, float *out) {
+  volatile float *nowhere = (volatile float *)0x7f0000000000ull;
+  nowhere[threadIdx.x] = mid[0];
+  out[0] = 1.0f;
+})"), options);
+  auto x = context.allocate({256}), y = context.allocate({256}), one = context.allocate({1}), bad_out = context.allocate({1});
+  x.upload(std::vector<float>(256, 0.0f));
+  one.upload(std::vector<float>{1.0f});
+  NerveDeviceInput good_in[] = {{0, &x}}, bad_in[] = {{0, &one}};
+  for (int i = 0; i < 3; ++i) good.run_device(good_in, y);
+  bad.run_device(bad_in, bad_out);
+  for (int i = 0; i < 3; ++i) good.run_device(good_in, y);
+  const std::string error = rejects_exactly<std::runtime_error>([&] { downloaded(y); }, "a download after a queued fault", "nerve: ");
+  std::cout << "nerve fault among queued runs: " << error << '\n';
+  check(error.find("while running fault") != std::string::npos &&
+            error.find("stage kernel_stage_1 faulted writing 0x7f0000000000") != std::string::npos,
+        "the error names the queued kernel and stage that faulted: " + error);
+  check(error.find("bump") == std::string::npos, "the error names no kernel queued around it: " + error);
+}
+
 static TensorList half_and_center(const TensorList &in) {
   TensorPtr y = in.at(0);
   for (int step = 0; step < 3; ++step) y = y * tensor(0.5f) + mean(y, {0}, true) - mean(y, {1}, true);
@@ -802,7 +901,9 @@ int main(int argc, char **argv) {
     stack_growth();
     search_and_training();
     beside_cuda();
+    queued_runs();
     fault();
+    queued_fault();
     program_fault();
     std::cout << "nerve hardware tests passed: " << checks << " checks on " << available.reason << '\n';
     return 0;

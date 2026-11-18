@@ -55,6 +55,8 @@ struct Control {
   size_t slab = 0;
 };
 
+struct Commands;
+
 struct Device {
   explicit Device(int ordinal, bool identify_only = false);
   ~Device() noexcept;
@@ -77,9 +79,8 @@ struct Device {
   void upload(std::uint64_t address, const void *data, std::uint64_t bytes);
   void download(void *data, std::uint64_t address, std::uint64_t bytes);
   void need_stack(std::uint32_t bytes_per_thread);
-  void run_until_signaled(std::uint64_t address, std::uint32_t words, const std::string &what,
-                          std::span<const std::string> stages);
-  std::uint64_t compute_signal() const { return signal.address; }
+  void launch(std::uint64_t descriptor, bool invalidate, const std::string &what, std::span<const std::string> stages);
+  void drain();
   std::uint64_t finished_stages_signal() const;
   static constexpr std::uint64_t shared_window = 0x729400000000ull, stack_window = 0x729300000000ull;
 
@@ -108,6 +109,13 @@ private:
   Memory signal, staging, stack;
   bool poisoned = false;
   std::string poison;
+  static constexpr std::uint32_t command_slots = 64;
+  std::uint32_t submitted = 0, finished = 0, copies = 0;
+  struct Submission {
+    const std::string *what = nullptr;
+    std::span<const std::string> stages;
+  };
+  Submission submissions[command_slots];
 
   void identify();
   void bring_up();
@@ -125,7 +133,10 @@ private:
   void unmap_gpu(std::uint64_t address, std::uint64_t bytes) noexcept;
   void open_channel(Channel &, std::uint32_t engine_class);
   void submit(Channel &, std::uint64_t address, std::uint32_t words);
-  void wait(unsigned slot, const std::string &what, std::span<const std::string> stages = {});
+  void queue(const Commands &, const std::string &what, std::span<const std::string> stages);
+  void finish(std::uint32_t sequence);
+  void drain_before_free() noexcept;
+  void wait(unsigned slot, std::uint32_t sequence);
   void copy_bytes(std::uint64_t to, std::uint64_t from, std::uint32_t bytes);
 };
 

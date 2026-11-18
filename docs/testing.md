@@ -26,7 +26,7 @@ ctest --preset debug -R '^deep\.'            # by name
 | `tests/schedule/` | Kernel plans, loop transformations, prologue fusion, numeric cases under the default schedule, schedule moves and search | `schedule.*` |
 | `tests/execution/` | The device-first `Kernel` API, the function JIT, programs and their plans and storage, and the CLI on top of them | `execution`, `execution.*` |
 | `tests/cuda/` | CUDA source, metadata and tuning keys; NVRTC; GPU hardware | `cuda.*` |
-| `tests/nerve/` | Nerve: the device-code reader, generation selection, cubin cache keys and address ranges without a GPU; kernels, transfers, device buffers, the cubin cache, runs beside a CUDA context, and GPU faults that name their stage, address and access; f16 and bf16 inputs | `nerve.unit`, `nerve.hardware`, `nerve.storage` |
+| `tests/nerve/` | Nerve: the device-code reader, generation selection, cubin cache keys and address ranges without a GPU; kernels, transfers, device buffers, queued runs, the cubin cache, runs beside a CUDA context, and GPU faults that name their stage, address and access; f16 and bf16 inputs | `nerve.unit`, `nerve.hardware`, `nerve.storage` |
 | `tests/webgpu/` | WGSL source, browser export and `intellect export`; Dawn and headless Chromium runs on the GPU | `webgpu.*` |
 | `tests/tools/` | `tools/` scripts, and the policy check of the suite itself | `tools.*` |
 | `tests/examples/` | The programs in `examples/`, run through the CLI, the benchmark workers, and the benchmark artifact validator | `example.*` |
@@ -162,7 +162,8 @@ adapter, `webgpu.pages` skips without Chromium, and
 and `nerve.storage` skip where [Nerve does not run](nerve.md#requirements), and
 `-DINTELLECT_REQUIRE_NERVE_TESTS=ON` makes them fail instead; the same holds for
 `nn.resident_training.nerve`. `nerve.hardware` ends with kernels that read and
-write unmapped addresses and a program whose fifth stage does, which leave
+write unmapped addresses, one of them among queued runs, and a program whose
+fifth stage does, which leave
 `Xid 31` lines in the kernel log on every run. Verbose output
 (`ctest --preset debug -V`) shows skip reasons.
 

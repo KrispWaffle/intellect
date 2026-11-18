@@ -47,7 +47,7 @@ private:
 };
 
 // A move-only float32 allocation in GPU memory. A nonempty buffer starts
-// uninitialized; upload() or a completed NerveKernel::run_device() initializes it.
+// uninitialized; upload() or NerveKernel::run_device() initializes it.
 class NerveDeviceBuffer {
 public:
   ~NerveDeviceBuffer() noexcept;

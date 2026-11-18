@@ -134,15 +134,20 @@ int main() {
 `NerveDeviceBuffer` and `run_device` follow the
 [CUDA backend's contract](cuda.md#device-buffers):
 
-- A nonempty buffer starts uninitialized; `upload` or a completed `run_device`
+- A nonempty buffer starts uninitialized; `upload` or `run_device`
   initializes it. Downloading an uninitialized buffer throws `std::logic_error`.
 - Pass exactly one `NerveDeviceInput` per Input binding, identified by
   `BufferBinding::argument_index`. Every buffer must come from the kernel's
   context and match its binding's shape. Inputs must be initialized, and the
   output must not be an input.
-- `run_device` never reads host tensors or `bind_input` replacements, and it
-  returns when the last stage has finished. Operations on one context
-  serialize.
+- `run_device` never reads host tensors or `bind_input` replacements.
+- Unlike the CUDA backend's, `run_device` returns once its launches are
+  queued, as a launch on a CUDA stream does. The GPU runs queued launches one
+  after another, in the order they were queued. `upload` and `download` of a
+  nonempty buffer, `run`, a program call, freeing a buffer or kernel, and a
+  `run_device` that changes a kernel's buffers first wait for every queued
+  launch. Operations on one
+  context serialize.
 
 ## Run a program
 
@@ -214,7 +219,7 @@ flowchart LR
         direction TB
         r1["Write changed buffer addresses"] --> r2["Queue one entry, write the doorbell"]
         r2 --> r3["GPU runs stage after stage"]
-        r3 --> r4["Last stage sets a word in host memory"]
+        r3 --> r4["Channel writes the run's number in host memory"]
     end
     compile --> run
 ```
@@ -230,22 +235,25 @@ flowchart LR
   stage takes as arguments. Each descriptor names the next as its dependent,
   so finishing one stage starts the following one without the host. Each
   descriptor but the last also writes the number of stages finished to a word
-  in host memory, which names the stage that was running if the GPU reports
-  an error.
-- **Submission.** The host puts one entry in the channel's ring, advances the
-  put index, reads it back and writes the doorbell. These are memory accesses,
-  with no system call. The read returns once the GPU has taken the writes
-  before it; a doorbell that arrives ahead of them is lost, which happens when
-  another process is using the GPU.
-- **Completion.** The last descriptor releases a semaphore: the GPU writes a
-  word in host memory, which the host waits for by polling. A wait that
+  in host memory, which each run first sets to zero. It names the stage that
+  was running if the GPU reports an error.
+- **Submission.** The host writes the run's few commands into one of 64
+  slots, puts one entry in the channel's ring, advances the put index, reads
+  it back and writes the doorbell. These are memory accesses, with no system
+  call. The read returns once the GPU has taken the writes before it; a
+  doorbell that arrives ahead of them is lost, which happens when another
+  process is using the GPU. A 65th queued run waits for the oldest to finish.
+- **Completion.** The run's last command waits until the GPU is idle and then
+  writes the run's sequence number to a word in host memory. That wait also
+  holds back the next queued run, so runs never overlap. The host waits for a
+  run by polling the word until it reaches the run's number. A wait that
   outlasts about a millisecond starts yielding the CPU between polls.
 - **Transfers.** `upload` and `download` go through 8 MiB of pinned host
   memory and the GPU's copy engine, one piece at a time.
 
 `run_device` with the buffers of the previous call rewrites nothing. With
-other buffers it rewrites their addresses in every stage's constant buffer
-and asks the GPU to drop what it cached of them.
+other buffers it waits for the queued runs, then rewrites their addresses in
+every stage's constant buffer and asks the GPU to drop what it cached of them.
 
 ## Memory a context takes
 
@@ -273,6 +281,10 @@ For example: `nerve: the GPU reported error 31 while running fault: a kernel
 read or wrote an address nothing is mapped at; stage kernel_stage_1 faulted
 writing 0x7f0000000000; the context is now unusable`.
 
+A fault in a queued `run_device` is thrown by the next operation that waits
+for it, such as a `download`. The error names the kernel and stage that
+faulted, not the operation that waited or the runs queued after it.
+
 The kernel module resets the faulting channel and logs the same code as an
 `Xid` in the kernel log. The error reaches the waiting host within tens of
 milliseconds. The address comes from a debugger object each context attaches
@@ -287,8 +299,8 @@ to its compute engine.
   on `Device::cuda` and compile the kernel it returns on Nerve.
 - No equivalent of the CUDA backend's graphs, tuning or stage timing.
   `CompileOptions::cuda` options are rejected on Nerve.
-- Every run is synchronous, and one context runs one kernel or program at a
-  time. A wait has no timeout: a kernel that never finishes holds its context,
+- One context runs one kernel or program at a time: queued runs follow each
+  other and never overlap. A wait has no timeout: a kernel that never finishes holds its context,
   as it holds a CUDA stream.
 - A context cannot be recovered after a GPU error. Create another.
 
