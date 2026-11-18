@@ -7,9 +7,11 @@
 #include "support/cuda_division_cases.hpp"
 #include "support/schedule_cases.hpp"
 #include <climits>
+#include <functional>
 #include <iostream>
 #include <set>
 #include <stdexcept>
+#include <tuple>
 
 class ConstantDivisionSourceTests {
   static void arithmetic(const std::string &source, bool multiply, const std::string &name) {
@@ -351,8 +353,57 @@ static void narrow_sources() {
   auto f32 = generate(tensor({2}, {1, 2}) * tensor({2}, {3, 4}), {genType::CUDA}).source;
   check(f32.find("intellect_") == std::string::npos, "a float32 kernel defines no widening");
 }
+static void source_descriptions() {
+  const CudaSourceKernel scale{
+      "extern \"C\" __global__ void scale(const float *x, float *out) {\n"
+      "  unsigned i = blockIdx.x * blockDim.x + threadIdx.x;\n"
+      "  if (i < 6) out[i] = 2.0f * x[i];\n}\n",
+      "scale", {{2,3}}, {6}, 1, 32, 0};
+  using Mutation = std::function<void(CudaSourceKernel &)>;
+  const std::vector<std::tuple<std::string, Mutation, std::string>> rejected = {
+    {"empty source", [](auto &k) { k.source.clear(); }, "source is empty"},
+    {"entry starting with a digit", [](auto &k) { k.entry = "2scale"; }, "entry '2scale' is not a valid kernel name"},
+    {"keyword entry", [](auto &k) { k.entry = "float"; }, "entry 'float' is not a valid kernel name"},
+    {"empty entry", [](auto &k) { k.entry.clear(); }, "entry '' is not a valid kernel name"},
+    {"entry the source only contains", [](auto &k) { k.entry = "scal"; }, "source does not define entry 'scal'"},
+    {"entry inside another name", [](auto &k) { k.entry = "cale"; }, "source does not define entry 'cale'"},
+    {"entry the source never calls", [](auto &k) { k.entry = "x"; }, "source does not define entry 'x'"},
+    {"zero input dimension", [](auto &k) { k.inputs[0] = {2,0}; }, "input 0 has shape [2,0]; every dimension must be at least 1"},
+    {"negative input dimension", [](auto &k) { k.inputs[0] = {-6}; }, "input 0 has shape [-6]"},
+    {"zero second input", [](auto &k) { k.inputs.push_back({0}); }, "input 1 has shape [0]"},
+    {"zero output dimension", [](auto &k) { k.output = {6,0}; }, "output has shape [6,0]"},
+    {"negative output dimension", [](auto &k) { k.output = {-1}; }, "output has shape [-1]"},
+    {"input above INT_MAX elements", [](auto &k) { k.inputs[0] = {65536,32768}; },
+     "input 0 has shape [65536,32768] with more than INT_MAX elements"},
+    {"output above INT_MAX elements", [](auto &k) { k.output = {INT_MAX,2}; }, "output has shape"},
+    {"zero grid", [](auto &k) { k.grid = 0; }, "grid must be between 1 and 2147483647 blocks, got 0"},
+    {"grid above 2^31-1", [](auto &k) { k.grid = 1u << 31; }, "got 2147483648"},
+    {"zero block", [](auto &k) { k.block = 0; }, "block must be between 1 and 1024 threads, got 0"},
+    {"block above 1024", [](auto &k) { k.block = 1025; }, "got 1025"},
+    {"shared bytes above 48 KiB", [](auto &k) { k.shared_bytes = 48 * 1024 + 1; },
+     "shared_bytes must be at most 49152, got 49153"},
+  };
+  for (const auto &[name, mutate, expected] : rejected) {
+    auto bad = scale; mutate(bad);
+    auto message = rejects_exactly<std::invalid_argument>([&] { CudaJitKernel::compile_source(bad); }, name,
+                                                          "cuda jit: ");
+    check(message.find(expected) != std::string::npos, name + ": expected '" + expected + "', got: " + message);
+  }
+  auto edge = scale;
+  edge.source.replace(edge.source.find("scale("),6,"scale\n  (");
+  edge.grid = INT_MAX; edge.block = 1024; edge.shared_bytes = 48 * 1024; edge.output = {}; edge.inputs = {};
+  auto k = cuda_detail::source_kernel(edge);
+  check(k.launches.size() == 1 && k.launches[0].grid_x == static_cast<uint32_t>(INT_MAX) &&
+        k.launches[0].block_x == 1024 && k.launches[0].shared_bytes == 48 * 1024 &&
+        k.bindings.size() == 1 && k.bindings[0].numel == 1, "limits, a scalar output and no inputs are accepted");
+#if !INTELLECT_ENABLE_CUDA
+  rejects_exactly<std::runtime_error>([&] { CudaJitKernel::compile_source(scale); }, "disabled source compile",
+                                      "cuda jit: CUDA runtime disabled");
+#endif
+}
 int main() {
   try {
+    source_descriptions();
     ConstantDivisionSourceTests::run();
     auto lin = stages();
     validate_stages(lin, "test");

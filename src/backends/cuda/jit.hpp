@@ -116,6 +116,9 @@ public:
                               const GenerateOptions & = {genType::CUDA},
                               const CudaJitOptions & = {},
                               std::source_location = std::source_location::current());
+  // Inputs have no tensor: bind_input() each before run(), or use run_device().
+  static CudaJitKernel compile_source(CudaSourceKernel, const CudaJitOptions & = {},
+                                      std::source_location = std::source_location::current());
   ~CudaJitKernel() noexcept;
   CudaJitKernel(CudaJitKernel &&) noexcept;
   CudaJitKernel &operator=(CudaJitKernel &&) noexcept;
