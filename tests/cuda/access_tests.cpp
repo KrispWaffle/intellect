@@ -474,12 +474,15 @@ static void source_kernels() {
   check_entry_parameters(ptx, "axpy", 3); check_entry_parameters(ptx, "axpy2", 1);
   check_entry_parameters(ptx, "none", 0); check_entry_parameters(ptx, "absent", 2);
   check(true, "entries with one 64-bit parameter per binding, and absent entries, pass");
+  const std::string shadowed = "\t// .entry axpy(\n.visible .entry axpy(\n\t.param .u64 axpy_param_0,\n\t.param .u64 axpy_param_1\n)\n";
+  check_entry_parameters(shadowed, "axpy", 2);
+  rejects<std::invalid_argument>([&] { check_entry_parameters(shadowed, "axpy", 1); }, "an entry behind a PTX comment");
   const std::vector<std::tuple<std::string, size_t, std::string>> mismatched = {
     {"axpy", 2, "entry axpy takes 3 parameters, expected 2 pointers"},
     {"axpy2", 3, "entry axpy2 takes 1 parameters, expected 3 pointers"},
     {"none", 1, "entry none takes 0 parameters"},
-    {"st", 2, "entry st parameter 0 is not a pointer"},
-    {"lb", 2, "entry lb parameter 0 is not a pointer"},
+    {"st", 2, "entry st parameter 0 is not 64 bits wide"},
+    {"lb", 2, "entry lb parameter 0 is not 64 bits wide"},
   };
   for (const auto &[entry, pointers, expected] : mismatched) {
     auto message = rejects<std::invalid_argument>([&] { check_entry_parameters(ptx, entry, pointers); },

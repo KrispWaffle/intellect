@@ -466,7 +466,13 @@ BufferBinding source_binding(size_t i, BufferRole role, const std::vector<int> &
 
 void check_entry_parameters(std::string_view ptx, const std::string &entry, size_t pointers) {
   const std::string head = ".entry " + entry + "(";
-  const auto at = ptx.find(head);
+  auto at = ptx.find(head);
+  auto commented = [&](size_t at) {
+    const auto line = ptx.rfind('\n', at);
+    const auto start = line == std::string_view::npos ? 0 : line + 1;
+    return ptx.substr(start, at - start).find("//") != std::string_view::npos;
+  };
+  while (at != std::string_view::npos && commented(at)) at = ptx.find(head, at + 1);
   if (at == std::string_view::npos) return;
   const auto begin = at + head.size(), end = ptx.find(')', begin);
   if (end == std::string_view::npos) reject("PTX entry " + entry + " has no parameter list");
@@ -477,7 +483,7 @@ void check_entry_parameters(std::string_view ptx, const std::string &entry, size
     const auto param = list.substr(0, next);
     if ((param.rfind(".param .u64", 0) != 0 && param.rfind(".param .b64", 0) != 0) ||
         param.find('[') != std::string_view::npos)
-      reject("entry " + entry + " parameter " + std::to_string(count) + " is not a pointer");
+      reject("entry " + entry + " parameter " + std::to_string(count) + " is not 64 bits wide like a pointer");
     list = next == std::string_view::npos ? std::string_view{} : list.substr(next);
   }
   if (count != pointers)

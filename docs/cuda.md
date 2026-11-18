@@ -331,8 +331,10 @@ is the complete program. Run it with `intellect examples/basics/cuda_source.cpp`
 
 - **Entry.** `entry` names an `extern "C" __global__` function in `source`. It
   takes one pointer per input, in the order of `inputs`, then the output pointer.
-  Every buffer is contiguous float32. Input `i` is argument index `i` in
-  `CudaDeviceInput` and `bind_input`, and the output is the last argument.
+  Every buffer is contiguous float32. intellect checks the parameter count and
+  that each parameter is 64 bits wide, not that each is a `float *`. Input `i`
+  is argument index `i` in `CudaDeviceInput` and `bind_input`, and the output
+  is the last argument.
 - **Launch.** Every run launches `entry<<<grid, block, shared_bytes>>>` once,
   with a one-dimensional grid and block. `shared_bytes` is dynamic shared
   memory. intellect does not compare `grid * block` with the output size, so
@@ -360,10 +362,10 @@ build without CUDA, when the description has:
   49152 `shared_bytes`.
 
 After NVRTC compiles the source, it throws `std::invalid_argument` when `entry`
-does not take exactly one pointer per input plus the output, when the module
-defines no `extern "C"` function named `entry` (a C++ name is mangled), and when
-the launch exceeds the device's or the compiled function's limits, for example
-a block larger than `__launch_bounds__` allows. An NVRTC error throws `std::runtime_error`
+does not take exactly one 64-bit parameter per input plus the output, when the
+module defines no `extern "C"` function named `entry` (a C++ name is mangled),
+and when the launch exceeds the device's or the compiled function's limits, for
+example a block larger than `__launch_bounds__` allows. An NVRTC error throws `std::runtime_error`
 with NVRTC's log. None of these poison the context.
 
 ## Scratch sharing versus allocation retention
