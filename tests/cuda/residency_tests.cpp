@@ -414,6 +414,18 @@ static void source_kernels() {
   equal_bits(device_run(CudaJitKernel::compile_source(axpy,o),"after missing entry"),expected,
              "a missing entry leaves the context usable");
 
+  auto fewer = axpy; fewer.inputs.pop_back();
+  auto parameters = rejects_exactly<std::invalid_argument>([&] { CudaJitKernel::compile_source(fewer,o); },
+                                                           "description with fewer buffers than parameters","cuda jit: ");
+  check(parameters.find("entry axpy takes 3 parameters, expected 2 pointers") != std::string::npos,
+        "a parameter count the description does not match is refused");
+  auto macro = axpy;
+  macro.source = "#define KERNEL(name) extern \"C\" __global__ void name /* entry */ "
+                 "(const float *x, const float *y, float *out)\nKERNEL(axpy) " +
+                 axpy.source.substr(axpy.source.find('{'));
+  equal_bits(device_run(CudaJitKernel::compile_source(macro,o),"macro entry"),expected,
+             "an entry defined through a macro runs");
+
   auto bounded = axpy; bounded.source.replace(bounded.source.find("void"),4,"__launch_bounds__(64) void");
   auto statics = reverse;
   statics.source.replace(statics.source.find("extern __shared__"),std::string("extern __shared__ float tile[];").size(),

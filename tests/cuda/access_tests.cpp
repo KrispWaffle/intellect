@@ -8,6 +8,7 @@
 #include <climits>
 #include <iostream>
 #include <numeric>
+#include <tuple>
 #include <type_traits>
 
 using namespace cuda_detail;
@@ -463,6 +464,27 @@ static void source_kernels() {
   for (const auto &[name, mutate] : mutations) {
     auto bad = k; mutate(bad);
     rejects<std::invalid_argument>([&] { prepare_cuda_access(bad,{}); }, "plan-less launch with " + name);
+  }
+  const std::string ptx =
+      ".visible .entry axpy(\n\t.param .u64 axpy_param_0,\n\t.param .u64 axpy_param_1,\n\t.param .u64 axpy_param_2\n)\n"
+      ".visible .entry axpy2(\n\t.param .u64 axpy2_param_0\n)\n"
+      ".visible .entry st(\n\t.param .align 4 .b8 st_param_0[12],\n\t.param .u64 st_param_1\n)\n"
+      ".visible .entry lb(\n\t.param .u32 lb_param_0,\n\t.param .u64 lb_param_1\n)\n.maxntid 64, 1, 1\n"
+      ".visible .entry none()\n";
+  check_entry_parameters(ptx, "axpy", 3); check_entry_parameters(ptx, "axpy2", 1);
+  check_entry_parameters(ptx, "none", 0); check_entry_parameters(ptx, "absent", 2);
+  check(true, "entries with one 64-bit parameter per binding, and absent entries, pass");
+  const std::vector<std::tuple<std::string, size_t, std::string>> mismatched = {
+    {"axpy", 2, "entry axpy takes 3 parameters, expected 2 pointers"},
+    {"axpy2", 3, "entry axpy2 takes 1 parameters, expected 3 pointers"},
+    {"none", 1, "entry none takes 0 parameters"},
+    {"st", 2, "entry st parameter 0 is not a pointer"},
+    {"lb", 2, "entry lb parameter 0 is not a pointer"},
+  };
+  for (const auto &[entry, pointers, expected] : mismatched) {
+    auto message = rejects<std::invalid_argument>([&] { check_entry_parameters(ptx, entry, pointers); },
+                                                  "PTX parameters of " + entry);
+    check(message.find(expected) != std::string::npos, entry + ": expected '" + expected + "', got: " + message);
   }
   auto planned = chain(); planned.bindings[0].input.reset();
   rejects<std::invalid_argument>([&] { prepare_cuda_access(planned,{}); }, "planned input without its Tensor");

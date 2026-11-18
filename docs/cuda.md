@@ -354,15 +354,16 @@ is the complete program. Run it with `intellect examples/basics/cuda_source.cpp`
 build without CUDA, when the description has:
 
 - an empty `source`, or an `entry` that is not a valid kernel name or that
-  `source` never follows with `(`;
+  `source` never names as a whole word;
 - an input or output dimension below 1, or more than `INT_MAX` elements;
 - a `grid` outside 1 to 2147483647, a `block` outside 1 to 1024, or more than
   49152 `shared_bytes`.
 
-On the device, it throws `std::invalid_argument` when the launch exceeds the
-device's or the compiled function's limits, for example a block larger than
-`__launch_bounds__` allows, and when the module defines no `extern "C"` function
-named `entry` (a C++ name is mangled). An NVRTC error throws `std::runtime_error`
+After NVRTC compiles the source, it throws `std::invalid_argument` when `entry`
+does not take exactly one pointer per input plus the output, when the module
+defines no `extern "C"` function named `entry` (a C++ name is mangled), and when
+the launch exceeds the device's or the compiled function's limits, for example
+a block larger than `__launch_bounds__` allows. An NVRTC error throws `std::runtime_error`
 with NVRTC's log. None of these poison the context.
 
 ## Scratch sharing versus allocation retention

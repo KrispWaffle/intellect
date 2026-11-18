@@ -5,6 +5,7 @@
 #include "backends/cuda/scratch_plan.hpp"
 #include "backends/cuda/semantic_key.hpp"
 #include <memory>
+#include <string_view>
 
 namespace cuda_detail {
 struct CudaAccessRequest {
@@ -42,6 +43,9 @@ std::shared_ptr<const CudaAccessPlan>
 prepare_cuda_access(const GeneratedKernel &, CudaAccessRequest);
 
 GeneratedKernel source_kernel(CudaSourceKernel);
+// Rejects an entry whose PTX parameters are not exactly `pointers` 64-bit
+// values. An entry missing from the PTX is left to module loading.
+void check_entry_parameters(std::string_view ptx, const std::string &entry, size_t pointers);
 }
 
 #endif

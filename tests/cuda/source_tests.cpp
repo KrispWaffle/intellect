@@ -365,9 +365,9 @@ static void source_descriptions() {
     {"entry starting with a digit", [](auto &k) { k.entry = "2scale"; }, "entry '2scale' is not a valid kernel name"},
     {"keyword entry", [](auto &k) { k.entry = "float"; }, "entry 'float' is not a valid kernel name"},
     {"empty entry", [](auto &k) { k.entry.clear(); }, "entry '' is not a valid kernel name"},
-    {"entry the source only contains", [](auto &k) { k.entry = "scal"; }, "source does not define entry 'scal'"},
-    {"entry inside another name", [](auto &k) { k.entry = "cale"; }, "source does not define entry 'cale'"},
-    {"entry the source never calls", [](auto &k) { k.entry = "x"; }, "source does not define entry 'x'"},
+    {"entry the source only contains", [](auto &k) { k.entry = "scal"; }, "source never names entry 'scal'"},
+    {"entry inside another name", [](auto &k) { k.entry = "cale"; }, "source never names entry 'cale'"},
+    {"entry the source never names", [](auto &k) { k.entry = "missing"; }, "source never names entry 'missing'"},
     {"zero input dimension", [](auto &k) { k.inputs[0] = {2,0}; }, "input 0 has shape [2,0]; every dimension must be at least 1"},
     {"negative input dimension", [](auto &k) { k.inputs[0] = {-6}; }, "input 0 has shape [-6]"},
     {"zero second input", [](auto &k) { k.inputs.push_back({0}); }, "input 1 has shape [0]"},
@@ -396,6 +396,11 @@ static void source_descriptions() {
   check(k.launches.size() == 1 && k.launches[0].grid_x == static_cast<uint32_t>(INT_MAX) &&
         k.launches[0].block_x == 1024 && k.launches[0].shared_bytes == 48 * 1024 &&
         k.bindings.size() == 1 && k.bindings[0].numel == 1, "limits, a scalar output and no inputs are accepted");
+  auto macro = scale;
+  macro.source = "#define KERNEL(name) extern \"C\" __global__ void name /* entry */ (float *out)\n"
+                 "KERNEL(made) { out[threadIdx.x] = 1.0f; }\n";
+  macro.entry = "made"; macro.inputs = {};
+  check(cuda_detail::source_kernel(macro).launches[0].entry_name == "made", "an entry defined through a macro is accepted");
 #if !INTELLECT_ENABLE_CUDA
   rejects_exactly<std::runtime_error>([&] { CudaJitKernel::compile_source(scale); }, "disabled source compile",
                                       "cuda jit: CUDA runtime disabled");

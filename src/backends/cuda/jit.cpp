@@ -426,6 +426,9 @@ void CudaJitKernel::Impl::compile_executable(ContextOperation &op, Executable &e
       module_cache::store_bytes(options.compile_cache_directory, cache_key,
                                 std::string_view(ptx.data(), ptx.size()));
   }
+  for (const auto &l : e.launches)
+    cuda_detail::check_entry_parameters(std::string_view(ptx.data(), ptx.size()), l.entry_name,
+                                        e.kernel.bindings.size());
   t = Clock::now();
   char error_log[8192]{};
   CUjit_option jit_opts[] = {CU_JIT_ERROR_LOG_BUFFER, CU_JIT_ERROR_LOG_BUFFER_SIZE_BYTES};

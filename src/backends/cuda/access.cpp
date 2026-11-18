@@ -440,13 +440,12 @@ CudaCandidateCode CudaAccessPlan::candidate(CudaTuneCandidate choice,
 }
 
 namespace {
-bool defines(const std::string &source, const std::string &entry) {
+bool names(const std::string &source, const std::string &entry) {
   auto identifier = [](char c) { return std::isalnum(static_cast<unsigned char>(c)) || c == '_'; };
   for (auto at = source.find(entry); at != std::string::npos; at = source.find(entry, at + 1)) {
     auto end = at + entry.size();
-    if (at && identifier(source[at - 1])) continue;
-    while (end < source.size() && std::isspace(static_cast<unsigned char>(source[end]))) ++end;
-    if (end < source.size() && source[end] == '(') return true;
+    if ((!at || !identifier(source[at - 1])) && (end == source.size() || !identifier(source[end])))
+      return true;
   }
   return false;
 }
@@ -465,6 +464,27 @@ BufferBinding source_binding(size_t i, BufferRole role, const std::vector<int> &
 }
 }
 
+void check_entry_parameters(std::string_view ptx, const std::string &entry, size_t pointers) {
+  const std::string head = ".entry " + entry + "(";
+  const auto at = ptx.find(head);
+  if (at == std::string_view::npos) return;
+  const auto begin = at + head.size(), end = ptx.find(')', begin);
+  if (end == std::string_view::npos) reject("PTX entry " + entry + " has no parameter list");
+  size_t count = 0;
+  for (auto list = ptx.substr(begin, end - begin); list.find(".param") != std::string_view::npos; ++count) {
+    list.remove_prefix(list.find(".param"));
+    const auto next = list.find(',');
+    const auto param = list.substr(0, next);
+    if ((param.rfind(".param .u64", 0) != 0 && param.rfind(".param .b64", 0) != 0) ||
+        param.find('[') != std::string_view::npos)
+      reject("entry " + entry + " parameter " + std::to_string(count) + " is not a pointer");
+    list = next == std::string_view::npos ? std::string_view{} : list.substr(next);
+  }
+  if (count != pointers)
+    reject("entry " + entry + " takes " + std::to_string(count) + " parameters, expected " +
+           std::to_string(pointers) + " pointers: one per input, then the output");
+}
+
 GeneratedKernel source_kernel(CudaSourceKernel s) {
   constexpr std::uint32_t max_grid = std::numeric_limits<std::int32_t>::max(), max_block = 1024,
                           max_shared = 48 * 1024;
@@ -475,8 +495,8 @@ GeneratedKernel source_kernel(CudaSourceKernel s) {
   } catch (const std::exception &e) {
     reject("entry '" + s.entry + "' is not a valid kernel name (" + e.what() + ")");
   }
-  if (!defines(s.source, s.entry))
-    reject("source does not define entry '" + s.entry + "'");
+  if (!names(s.source, s.entry))
+    reject("source never names entry '" + s.entry + "'");
   if (!s.grid || s.grid > max_grid)
     reject("grid must be between 1 and " + std::to_string(max_grid) + " blocks, got " +
            std::to_string(s.grid));
