@@ -76,7 +76,7 @@ int main(int argc, char **argv)
       throw std::runtime_error(usage);
 
     gpt2::Tokenizer tokenizer(dir);
-    auto weights = nn::load(dir / "model.safetensors");
+    auto weights = nn::load(dir / "model.safetensors", nn::HalfFloats::Widen);
     const int max_context = gpt2::weight(weights, "wpe.weight")->shape[0];
     if (context > max_context)
       throw std::runtime_error("--context must be at most " + std::to_string(max_context));

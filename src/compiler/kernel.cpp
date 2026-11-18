@@ -32,7 +32,7 @@ static NarrowLoads narrow_loads(genType backend) {
   case genType::CUDA:
     return {"CUDA", true};
   case genType::WGSL:
-    return {"WGSL", false};
+    return {"WGSL", true};
   }
   return {"an unknown backend", false};
 }
@@ -50,7 +50,7 @@ static void refuse_unread_storage(const std::vector<BufferBinding> &bindings, ge
       throw std::invalid_argument(
           std::string("generate: ") + name + " source cannot read input binding " +
           std::to_string(b.argument_index) + " " + shape_to_str(b.shape) + ", stored as " +
-          storage_name(b.storage) + "; widen() it to float32" +
+          storage_name(b.storage) + "; widen() it to float32 or load it with nn::HalfFloats::Widen" +
           (readers.empty() ? "" : ", or generate " + readers));
     }
 }

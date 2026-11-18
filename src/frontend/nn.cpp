@@ -1350,7 +1350,7 @@ Optimizer::Optimizer(std::vector<TensorPtr> parameters)
     if (p->storage_type() != StorageType::F32)
       throw std::invalid_argument(std::string("Optimizer: a parameter is stored as ") +
                                   storage_name(p->storage_type()) +
-                                  "; optimizers update float32 tensors, so widen() it");
+                                  "; optimizers update float32 tensors, so widen() it, or load it with nn::HalfFloats::Widen");
     if (!seen.insert(p.get()).second)
       throw std::invalid_argument("Optimizer: parameter listed twice");
   }

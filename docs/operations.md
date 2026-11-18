@@ -571,10 +571,10 @@ ids and the indices `argmax` and `argmin` return are float32 integers, exact up
 to 2^24 in magnitude. Comparisons return `1.0f` or `0.0f`, and `where` treats
 any nonzero condition as true, so a mask is a float32 tensor of zeros and
 ones. There is no integer or boolean dtype and no integer arithmetic: `/`
-divides in float32 and does not truncate. `nn::load` widens integer, BOOL, F16
-and BF16 safetensors to float32, or keeps F16 and BF16 as
-[narrow inputs](#f16-and-bf16-inputs) when asked to, and rejects values
-float32 cannot hold exactly (see [checkpoint files](api.md#checkpoint-files)). Computing in float16 or
+divides in float32 and does not truncate. `nn::load` widens integer and BOOL
+safetensors to float32, keeps F16 and BF16 as
+[narrow inputs](#f16-and-bf16-inputs) unless asked to widen them, and rejects
+values float32 cannot hold exactly (see [checkpoint files](api.md#checkpoint-files)). Computing in float16 or
 bfloat16 is future work.
 
 ## f16 and bf16 inputs
@@ -582,14 +582,31 @@ bfloat16 is future work.
 An input built with `tensor(shape, StorageType::F16, bits)` or
 `StorageType::BF16` keeps its 16-bit patterns, and every kernel load of an
 element widens it exactly to float32: subnormals, `-0`, infinities and NaN
-payloads keep their values, and a signaling NaN stays signaling. Nothing else
-changes. Operations compute in float32 as on any input, and the plan does not
+payloads keep their values, and a signaling NaN stays signaling. On WebGPU
+this holds within WGSL's
+[floating-point latitude](webgpu.md#numerical-behavior), which every adapter
+the tests run keeps exact. Nothing else changes. Operations compute in float32 as on any input, and the plan does not
 depend on storage, so the kernel gives the same bits as the same graph on the
 `widen()`ed tensors, while reading half the input bytes.
 Generated C, LLVM IR and CUDA widen with integer operations and one exact
 multiply by 2^112 for f16, which needs subnormals to survive (no
-flush-to-zero; NVRTC runs with `--ftz=false`). C, LLVM and CUDA read narrow
-inputs; `generate()` refuses them for assembly and WGSL.
+flush-to-zero; NVRTC runs with `--ftz=false`). WebGPU may flush subnormals
+and assume no infinity or NaN in float arithmetic, so WGSL widens bf16 with
+integer operations and `bitcast`, and f16 with `unpack2x16float` for normal
+values and integer operations for zeros, subnormals, infinities and NaN; it
+reads each narrow input as packed `u32` words, two elements to a word. WGSL
+lets an implementation flush a subnormal that `bitcast` produces, so a bf16
+subnormal is exact on WebGPU only where the implementation keeps it, as every
+adapter the tests run does; see
+[numerical behavior](webgpu.md#numerical-behavior). C, LLVM, CUDA and WGSL
+read narrow inputs; `generate()` refuses them for assembly, and its error names
+`widen()` and `nn::load(path, nn::HalfFloats::Widen)`, which widen on the host.
+
+SmolLM2-1.7B with its bf16 weights kept decodes within 1e-4 of the largest
+logit of PyTorch's float32 run on the same weights, on the CPU, CUDA and
+WebGPU, and no farther from PyTorch's bf16 run than that run is from float32;
+[benchmarks/2026-11-18-smollm2-bf16-pytorch](https://github.com/KrispWaffle/intellect/tree/main/benchmarks/2026-11-18-smollm2-bf16-pytorch)
+has the comparison and its tolerances.
 
 ## Limits
 

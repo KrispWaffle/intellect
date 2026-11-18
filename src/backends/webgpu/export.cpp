@@ -84,6 +84,7 @@ struct Page {
     size_t bytes;
     const char *role;
     std::string weight;
+    StorageType storage = StorageType::F32;
   };
   struct Launch {
     const KernelLaunch *launch;
@@ -112,13 +113,17 @@ struct Page {
     const auto named =
         std::find_if(runtime.begin(), runtime.end(), [&](const auto &input) { return input.second == tensor; });
     if (named != runtime.end()) {
+      if (tensor->storage_type() != StorageType::F32)
+        reject("runtime input '" + named->first + "' is stored as " + storage_name(tensor->storage_type()) +
+               ", but a page sets float32 values");
       inputs.push_back({named->first, buffer, tensor->shape});
       if (!state) return;
     }
     if (!tensor || !tensor->has_storage())
       reject(weight + " has no array storage of its shape");
-    const auto v = tensor->values();
-    if (std::all_of(v.begin(), v.end(), [](float x) { return std::bit_cast<std::uint32_t>(x) == 0; })) return;
+    buffers[buffer].storage = tensor->storage_type();
+    const auto bytes = tensor->bytes();
+    if (std::all_of(bytes.begin(), bytes.end(), [](std::byte b) { return b == std::byte{0}; })) return;
     buffers[buffer].weight = weight;
     weights.emplace_back(weight, tensor);
   }
@@ -143,7 +148,9 @@ void write_page(const Page &page, const fs::path &dir) {
   for (size_t i = 0; i < page.buffers.size(); ++i) {
     const auto &b = page.buffers[i];
     meta << (i ? "," : "") << "\n    {\"bytes\": " << b.bytes << ", \"role\": \"" << b.role << '"'
-         << (b.weight.empty() ? "" : ", \"weight\": " + json::quote(b.weight)) << '}';
+         << (b.weight.empty() ? "" : ", \"weight\": " + json::quote(b.weight))
+         << (b.storage == StorageType::F32 ? "" : std::string(", \"storage\": \"") + storage_name(b.storage) + '"')
+         << '}';
   }
   meta << "\n  ],\n  \"launches\": [";
   for (size_t i = 0; i < page.launches.size(); ++i) {
@@ -174,9 +181,13 @@ void write_page(const Page &page, const fs::path &dir) {
   std::string header = "{";
   size_t offset = 0;
   for (const auto &[name, tensor] : page.weights) {
-    half.push_back(fits_half(tensor->values()));
-    const size_t bytes = static_cast<size_t>(tensor->numel()) * (half.back() ? 2 : 4);
-    header += (header.size() > 1 ? "," : "") + json::quote(name) + ":{\"dtype\":\"" + (half.back() ? "F16" : "F32") +
+    const StorageType storage = tensor->storage_type();
+    half.push_back(storage == StorageType::F32 && fits_half(tensor->values()));
+    const char *dtype = storage == StorageType::F16 || half.back() ? "F16"
+                        : storage == StorageType::BF16          ? "BF16"
+                                                                : "F32";
+    const size_t bytes = half.back() ? static_cast<size_t>(tensor->numel()) * 2 : tensor->bytes().size();
+    header += (header.size() > 1 ? "," : "") + json::quote(name) + ":{\"dtype\":\"" + dtype +
               "\",\"shape\":" + shape_json(tensor->shape) + ",\"data_offsets\":[" + std::to_string(offset) + "," +
               std::to_string(offset + bytes) + "]}";
     offset += bytes;
@@ -195,11 +206,13 @@ void write_page(const Page &page, const fs::path &dir) {
   tensors.write(header.data(), static_cast<std::streamsize>(header.size()));
   std::vector<std::uint16_t> halves;
   for (size_t i = 0; i < page.weights.size(); ++i) {
-    const auto v = page.weights[i].second->values();
+    const auto &tensor = *page.weights[i].second;
     if (!half[i]) {
-      tensors.write(reinterpret_cast<const char *>(v.data()), static_cast<std::streamsize>(v.size_bytes()));
+      const auto bytes = tensor.bytes();
+      tensors.write(reinterpret_cast<const char *>(bytes.data()), static_cast<std::streamsize>(bytes.size()));
       continue;
     }
+    const auto v = tensor.values();
     halves.resize(v.size());
     std::transform(v.begin(), v.end(), halves.begin(), to_half);
     tensors.write(reinterpret_cast<const char *>(halves.data()), static_cast<std::streamsize>(halves.size() * 2));
@@ -273,6 +286,9 @@ void export_webgpu(const std::string &name, const std::shared_ptr<Tensor> &outpu
     if (!tensor || tensor->op != Op::ARRAY || !next)
       reject("each state pairs an ARRAY tensor with its new value");
     if (!listed.insert(tensor.get()).second) reject("a state tensor is listed twice");
+    if (tensor->storage_type() != StorageType::F32)
+      reject("a state tensor is stored as " + std::string(storage_name(tensor->storage_type())) +
+             ", but a run writes float32 values over it");
     if (next->shape != tensor->shape)
       reject("a state's new value has shape " + shape_to_str(next->shape) + ", expected " +
              shape_to_str(tensor->shape));
@@ -280,6 +296,8 @@ void export_webgpu(const std::string &name, const std::shared_ptr<Tensor> &outpu
   }
   if (!output) reject("the output is null");
   auto plan = program_detail::plan_program(results, options);
+  if (const auto &input = plan.values[plan.results[0]].input; input && input->storage_type() != StorageType::F32)
+    plan.results[0] = program_detail::append_program_copy(plan, plan.results[0], options);
   std::vector<ValueId> taken{plan.results[0]};
   std::vector<std::pair<ValueId, ValueId>> swaps;
   for (size_t j = 0; j < state.size(); ++j) {

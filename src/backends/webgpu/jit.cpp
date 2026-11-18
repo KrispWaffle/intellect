@@ -3,6 +3,7 @@
 #include "backends/webgpu/dispatch.hpp"
 #include "backends/webgpu/render.hpp"
 #include "backends/webgpu/runtime_test.hpp"
+#include "compiler/kernel_internal.hpp"
 #include "runtime/capture_hooks.hpp"
 #include <atomic>
 #include <optional>
@@ -25,14 +26,8 @@ const BufferBinding &input_binding(const GeneratedKernel &kernel, size_t index) 
   return kernel.bindings[index];
 }
 
-const float *storage(const BufferBinding &b, const std::shared_ptr<const Tensor> &t) {
-  if (!t)
-    reject("input " + std::to_string(b.argument_index) + " must have array storage");
-  if (t->shape != b.shape)
-    reject("input " + std::to_string(b.argument_index) + " changed its shape");
-  if (!t->has_storage())
-    reject("input " + std::to_string(b.argument_index) + " has no storage");
-  return t->values().data();
+std::span<const std::byte> storage(const BufferBinding &b, const std::shared_ptr<const Tensor> &t) {
+  return kernel_detail::input_bytes(b, t, "webgpu", "input");
 }
 
 }
@@ -62,11 +57,11 @@ struct WebGpuKernel::Impl {
     return nullptr;
   }
 
-  const float *input_data(size_t i) const {
+  std::span<const std::byte> input_data(size_t i) const {
     const BufferBinding &b = kernel.bindings[i];
     const auto &r = replacements[i];
     if (!r) return storage(b, b.input);
-    if (auto *span = std::get_if<std::span<const float>>(&*r)) return span->data();
+    if (auto *span = std::get_if<std::span<const float>>(&*r)) return std::as_bytes(*span);
     return storage(b, std::get<std::shared_ptr<const Tensor>>(*r));
   }
 
@@ -157,6 +152,9 @@ const GeneratedKernel &WebGpuKernel::generated() const { return checked().kernel
 
 void WebGpuKernel::bind_input(size_t argument_index, std::span<const float> values) {
   const BufferBinding &b = input_binding(checked().kernel, argument_index);
+  if (b.storage != StorageType::F32)
+    reject("input " + std::to_string(argument_index) + " is stored as " + storage_name(b.storage) +
+           ", so it takes a Tensor of that storage, not float values");
   if (values.size() != b.numel || (!values.data() && b.numel))
     reject("replacement for input " + std::to_string(argument_index) + " has " +
            std::to_string(values.size()) + " elements, expected " + std::to_string(b.numel));
@@ -200,10 +198,10 @@ void WebGpuKernel::run_into(std::span<float> output) const {
       if (b.role != BufferRole::Input || !b.numel) continue;
       const size_t i = b.argument_index;
       const Tensor *tensor = k.input_tensor(i);
-      const float *data = k.input_data(i);
+      const auto data = k.input_data(i);
       const auto &last = k.uploads[i];
       if (tensor && last.tensor == tensor && last.version == tensor->version) continue;
-      p.QueueWriteBuffer(state.queue.get(), k.binding_buffers[i], 0, data, b.byte_size);
+      write_buffer(state, k.binding_buffers[i], data);
       k.uploads[i] = {tensor, tensor ? tensor->version : 0};
     }
     if (upload_output && out.byte_size)

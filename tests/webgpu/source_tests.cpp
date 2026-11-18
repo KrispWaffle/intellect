@@ -7,6 +7,7 @@
 #include <iostream>
 #include <limits>
 #include <optional>
+#include <set>
 #include <sstream>
 #include <string>
 #include <tuple>
@@ -409,6 +410,39 @@ static void helpers() {
   check(plain.source.find("fn erf_f32(") == std::string::npos, "unused helpers are omitted");
 }
 
+static void narrow_loads() {
+  auto w = tensor({3}, StorageType::BF16, {0x3F80, 0x4000, 0xC040});
+  auto h = tensor({3}, StorageType::F16, {0x3C00, 0x4000, 0xC200});
+  auto x = tensor({3}, {1, 2, 3});
+  const auto both = generate(w * x + h, {genType::WGSL}).source;
+  check(count(both, ": array<u32>;") == 2 && count(both, ": array<f32>;") == 2,
+        "each narrow input binds as packed u32 words, the others as f32");
+  check(count(both, "fn widen_bf16(") == 1 && count(both, "fn widen_f16(") == 1, "each widening is defined once");
+  const auto bf16 = generate(w * x, {genType::WGSL}).source;
+  check(bf16.find("fn s0_buf0_at(i: u32) -> f32 { return widen_bf16(s0_buf0[i >> 1u], i); }") != std::string::npos,
+        "a bf16 binding gets one reader:\n" + bf16);
+  check(bf16.find("s0_buf0_at(u32(") != std::string::npos, "loads go through the reader");
+  check(bf16.find("fn widen_f16(") == std::string::npos, "an unused widening is omitted");
+  const auto plain = generate(widen(w) * x, {genType::WGSL}).source;
+  check(plain.find("array<u32>") == std::string::npos && plain.find("widen_") == std::string::npos &&
+            plain.find("_at(") == std::string::npos,
+        "a float32 kernel declares and calls no widening");
+
+  const auto filters = tensor({64, 64, 3, 3}, StorageType::F16, std::vector<std::uint16_t>(64 * 64 * 9, 0x3C00));
+  const auto image = tensor({1, 64, 32, 32}, std::vector<float>(64 * 32 * 32, 0.5f));
+  const auto conv = generate(nn::conv2d(image, filters, nullptr, 1, 1), {genType::WGSL}).source;
+  const auto wide_conv = generate(nn::conv2d(image, widen(filters), nullptr, 1, 1), {genType::WGSL}).source;
+  const size_t defined = conv.find("fn s"), named = conv.find("_at(i: u32)", defined);
+  check(defined != std::string::npos && named != std::string::npos, "the f16 conv defines a reader:\n" + conv);
+  const std::string binding = conv.substr(defined + 3, named - defined - 3), reader = binding + "_at(u32(";
+  std::set<std::string> indices;
+  for (size_t at = conv.find(reader); at != std::string::npos; at = conv.find(reader, at + 1))
+    check(indices.insert(conv.substr(at, conv.find(')', at) - at)).second,
+          "an f16 filter element that several output lanes read is widened once:\n" + conv);
+  check(indices.size() > 1 && indices.size() < count(wide_conv, binding + "["),
+        "the f32 conv reads its filter more often than the f16 conv widens it");
+}
+
 static void devices() {
   CompileOptions c_on_webgpu{Device::webgpu()};
   c_on_webgpu.backend = Backend::C;
@@ -428,6 +462,7 @@ int main() {
     attention_sources();
     constants();
     helpers();
+    narrow_loads();
     devices();
     std::cout << "webgpu source tests passed: " << checks << " checks\n";
     return 0;

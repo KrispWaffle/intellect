@@ -141,7 +141,8 @@ void file_widens_other_dtypes() {
   std::string data;
   for (const std::uint32_t bits : {0x3C00, 0xC000, 0x0001, 0x03FF, 0x8000, 0x7BFF, 0x7C00, 0xFC00, 0x7E00, 0x7C01})
     data += little_endian(bits, 2);
-  same_bits(nn::load(raw_bytes("f16.safetensors", "{\"t\":" + info("F16", "[10]", 0, 20) + "}", data))
+  same_bits(nn::load(raw_bytes("f16.safetensors", "{\"t\":" + info("F16", "[10]", 0, 20) + "}", data),
+                     nn::HalfFloats::Widen)
                 .at("t")->values(),
             from_bits({0x3F800000, 0xC0000000, 0x33800000, 0x387FC000, 0x80000000, 0x477FE000, 0x7F800000,
                        0xFF800000, 0x7FC00000, 0x7F802000}),
@@ -149,7 +150,8 @@ void file_widens_other_dtypes() {
   data.clear();
   for (const std::uint32_t bits : {0x3F80, 0x8001, 0xFF80, 0x7FC1})
     data += little_endian(bits, 2);
-  same_bits(nn::load(raw_bytes("bf16.safetensors", "{\"t\":" + info("BF16", "[2,2]", 0, 8) + "}", data))
+  same_bits(nn::load(raw_bytes("bf16.safetensors", "{\"t\":" + info("BF16", "[2,2]", 0, 8) + "}", data),
+                     nn::HalfFloats::Widen)
                 .at("t")->values(),
             from_bits({0x3F800000, 0x80010000, 0xFF800000, 0x7FC10000}), "BF16 widens exactly");
 
@@ -193,17 +195,17 @@ void file_keeps_half_floats() {
                               "{\"h\":" + info("F16", "[2,3]", 0, 12) + ",\"b\":" + info("BF16", "[4]", 12, 20) +
                                   ",\"f\":" + info("F32", "[1]", 20, 24) + ",\"i\":" + info("I64", "[]", 24, 32) + "}",
                               data);
-  const auto kept = nn::load(path, nn::HalfFloats::Keep);
+  const auto kept = nn::load(path);
   check(kept.at("h")->storage_type() == StorageType::F16 && kept.at("h")->shape == std::vector<int>{2, 3} &&
             patterns(kept.at("h")) == half,
-        "Keep loads F16 bit for bit");
+        "the default load keeps F16 bit for bit");
   check(kept.at("b")->storage_type() == StorageType::BF16 && patterns(kept.at("b")) == brain,
-        "Keep loads BF16 bit for bit");
+        "the default load keeps BF16 bit for bit");
   check(kept.at("f")->storage_type() == StorageType::F32 && kept.at("i")->storage_type() == StorageType::F32,
-        "Keep loads F32 as it is and still widens integers");
-  const auto widened = nn::load(path);
+        "the default load reads F32 as it is and still widens integers");
+  const auto widened = nn::load(path, nn::HalfFloats::Widen);
   for (const auto &[key, value] : kept)
-    same_bits(widened.at(key)->values(), widen(value)->values(), "the default load widens " + key + " as widen() does");
+    same_bits(widened.at(key)->values(), widen(value)->values(), "Widen widens " + key + " as widen() does");
 
   const auto saved = files / "halves_saved.safetensors";
   nn::save(kept, saved);
@@ -215,27 +217,31 @@ void file_keeps_half_floats() {
   check(patterns(again.at("h")) == half && patterns(again.at("b")) == brain &&
             again.at("h")->shape == std::vector<int>{2, 3},
         "a kept dict round-trips its patterns");
-  same_dicts(widened, nn::load(saved), "a saved kept dict widens to the same values");
+  same_dicts(widened, nn::load(saved, nn::HalfFloats::Widen), "a saved kept dict widens to the same values");
 
   nn::Linear linear(3, 2);
   const nn::StateDict narrow{{"weight", tensor({2, 3}, StorageType::BF16, {0x3F80, 0xC000, 0x0001, 0x8000, 0x4040, 0x7F7F})},
                              {"bias", tensor({2}, StorageType::F16, {0x3555, 0x0001})}};
-  linear.load_state_dict(narrow);
+  const auto checkpoint = files / "linear_halves.safetensors";
+  nn::save(narrow, checkpoint);
+  linear.load_state_dict(nn::load(checkpoint));
   same_bits(linear.weight->values(), widen(narrow.at("weight"))->values(), "load_state_dict widens a bf16 entry");
   same_bits(linear.bias->values(), widen(narrow.at("bias"))->values(), "load_state_dict widens an f16 entry");
   check(linear.weight->storage_type() == StorageType::F32, "parameters stay float32");
 
   const auto message = rejects_exactly<std::invalid_argument>(
       [&] { nn::SGD optimizer({narrow.at("weight")}, 0.1f); }, "an optimizer of a bf16 parameter", "Optimizer: ");
-  check(message.find("bf16") != std::string::npos, "the optimizer names the storage: " + message);
+  check(message.find("bf16") != std::string::npos && message.find("nn::HalfFloats::Widen") != std::string::npos,
+        "the optimizer names the storage and how to widen at load: " + message);
   nn::Generator generator;
   const auto entry = rejects_exactly<std::invalid_argument>(
       [&] {
         generator.load_state_dict({{"seed", tensor({4}, StorageType::BF16, {0, 0, 0, 0})}, {"offset", zeros({4})}});
       },
       "a bf16 generator entry", "Generator::load_state_dict: ");
-  check(entry.find("'seed'") != std::string::npos && entry.find("bf16") != std::string::npos,
-        "a float32-only entry names its key and storage: " + entry);
+  check(entry.find("'seed'") != std::string::npos && entry.find("bf16") != std::string::npos &&
+            entry.find("nn::HalfFloats::Widen") != std::string::npos,
+        "a float32-only entry names its key, its storage and how to widen at load: " + entry);
 }
 
 void file_rejections() {

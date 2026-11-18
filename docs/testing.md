@@ -156,6 +156,7 @@ but `nn.pytorch_optimizers.cuda`, which runs in the same interpreter as
 `nn.pytorch_optimizers`. `webgpu.hardware` and
 `webgpu.smollm_cache` skip without Dawn or a WebGPU adapter,
 `webgpu.dawn_release` skips when `INTELLECT_DAWN` names no Dawn library,
+`execution.storage_webgpu` skips without Dawn or a WebGPU adapter,
 `webgpu.browser` skips without Chromium or when Chromium finds only a software
 adapter, `webgpu.pages` skips without Chromium, and
 `-DINTELLECT_REQUIRE_WEBGPU_TESTS=ON` makes them fail instead. `nerve.hardware`
@@ -536,8 +537,8 @@ that the helpers reject bad registrations and set the documented properties.
 - `execution.storage`: f16 and bf16 inputs. `widen()` matches the formats'
   definitions on all 65,536 patterns of each, and C and LLVM kernels copy
   every pattern to the bits `widen()` gives. Each read path (elementwise,
-  broadcast, a transposed matmul operand, a row sum, a row softmax, a gather
-  and a scatter table) runs under `Baseline` and `Default` on narrow inputs and on their
+  broadcast, an odd element count, a transposed matmul operand, a row sum, a
+  row softmax, a gather, a scatter table and an attention) runs under `Baseline` and `Default` on narrow inputs and on their
   `widen()`ed copies, with the same plan, and must give equal bits; the check
   itself must fail for a run compiled from widened values and for a reference
   that reads the patterns as numbers. Every backend `generate()` accepts,
@@ -560,7 +561,14 @@ that the helpers reject bad registrations and set the documented properties.
   keep the bits; and a schedule search of a bf16 mat-vec, whose `Baseline`
   result keeps the bits. `nerve.storage` runs it on Nerve, without the
   tuning and search Nerve does not run, and requires each kernel to give the
-  CUDA run's bits.
+  CUDA run's bits. `execution.storage_webgpu` runs it through Dawn: the
+  65,536-pattern copies, the read paths under both modes, borrowed and
+  resident `jit()` on captured narrow weights, rebinding, and the refusal of
+  float spans, with every output written past a poisoned output buffer. Its
+  read paths add a fused attention whose queries, keys and values are one
+  bf16 or f16 tensor, which must run as a `WgslAttention` stage under
+  `Default`, and a WebGPU program must read a 30-byte f16 upload and refuse a
+  float32 download of it.
 - `execution.program_forest`: optimizing a forest of roots, with shared and
   duplicate roots, deep chains without recursion, and the caller's graph left
   unchanged. `execution.program_plan`: program plans from a forest, their
@@ -588,7 +596,11 @@ that the helpers reject bad registrations and set the documented properties.
   key.
 - `webgpu.source`: WGSL source and plans without Dawn, such as output blocks,
   lanes, matmul and convolution blocks, and the fused attention stage.
-  `webgpu.export`: the files `export_webgpu` writes, its float16 rules, state,
+  `webgpu.source` also requires an f16 or bf16 input to bind as `array<u32>`
+  read through one reader function, and a float32 kernel to define no
+  widening. `webgpu.export`: the files `export_webgpu` writes, its float16
+  rules, f16 and bf16 inputs written with their own dtype and bits (an odd
+  element count included) and refused as runtime inputs or state, state,
   runtime inputs and the cap of 8 storage buffers per stage.
   `webgpu.export_cli`: `intellect export` moves what a program wrote into
   `-o` and fails when it wrote nothing. `webgpu.dawn_release`: intellect
@@ -602,7 +614,11 @@ that the helpers reject bad registrations and set the documented properties.
   that runs each twice through `intellect-webgpu.js` in headless Chromium, and
   compares the outputs bit for bit with a reference that
   `tests/webgpu/test_browser.py` computes. Its values make every float32 sum
-  exact, so the comparison needs no tolerance. The page posts its outputs and
+  exact, so the comparison needs no tolerance. It also exports kernels that
+  copy all 65,536 f16 and all 65,536 bf16 patterns and one that multiplies an
+  odd-length bf16 weight by a page's input; the page reports outputs as
+  float32 bits, and each pattern must widen to the bits the formats'
+  definitions give. The page posts its outputs and
   its device's adapter to the test's HTTP server, so the test needs only
   Python's standard library. Set the browser with
   `-DINTELLECT_CHROMIUM=/path/to/chrome`; it has run with Chromium 141. On
@@ -610,8 +626,8 @@ that the helpers reject bad registrations and set the documented properties.
   passes only when the page reports an adapter that is not a fallback. The
   page also loads a kernel whose weight is missing and checks that the load
   fails and leaves no error scope on the device. The test also checks that it
-  rejects an output one ulp off, a page that never reports, and the same page
-  on SwiftShader.
+  rejects an output one ulp off (in the rows, an f16 NaN pattern and a bf16
+  subnormal), a page that never reports, and the same page on SwiftShader.
 - `webgpu.pages`: opens the three example pages in `examples/webgpu/` in
   headless Chromium with loads that fail: without their model files, and
   without `intellect-webgpu.js`, so that the worker does not load. Each page

@@ -337,12 +337,19 @@ into a folder:
 | `intellect-webgpu.js` | The browser runtime that loads and runs them. |
 
 `runtime_inputs` names the inputs a page sets on each run, such as token ids,
-each tensor under one name. Every other input is stored as float16 unless a
+each tensor under one name. Every other input is stored with the values it
+holds. An [f16 or bf16 input](operations.md#f16-and-bf16-inputs) is stored as
+`F16` or `BF16` with its bits unchanged, and its buffer in `NAME.json` names
+its `storage`; the runtime uploads those bytes as they are, and the kernels
+widen each element as they load it, so the page holds the weights in half the
+GPU memory float32 takes. A float32 input is stored as float16 unless a
 finite value would overflow float16, an integer value would change, or a value
 would round by more than 2^-11 of the input's largest magnitude, as an epsilon
-of `1e-8` alone would round to 0; those inputs stay float32. An input
+of `1e-8` alone would round to 0; those inputs stay float32. The runtime
+widens these float16 values back to float32 when it loads. An input
 whose values are all +0 is not stored, since a new WebGPU buffer starts
-zeroed. The runtime widens float16 back to float32 when it loads.
+zeroed. A page passes `Float32Array`s, so export refuses an f16 or bf16 tensor
+named in `runtime_inputs`.
 
 `export_webgpu(name, output, state, dir, runtime_inputs)` writes a program
 with state instead, in the same files. `state` pairs each ARRAY tensor the
@@ -351,7 +358,8 @@ page keeps on the GPU with its new value, as a
 does. The output and the new values compile together into one program of
 WGSL stages, and each run computes them all from the old state, reads the
 output back, then copies each new value over its state on the GPU. A state
-starts with its tensor's current values, also when `runtime_inputs` names it:
+must be float32, since each run writes float32 values over it, and starts
+with its tensor's current values, also when `runtime_inputs` names it:
 a run that passes it overwrites it, and a run that does not keeps it.
 `NAME.json` lists each state's buffer, its new value's buffer and its shape
 under `state`, and the loaded object's `state` repeats that list.
@@ -441,13 +449,12 @@ layer is a sum over the weight's rows, `sum(weight * x, {1})`, which reads the
 weight in place: `matmul(x, transpose(weight))` stored a transposed copy of
 every weight on every token.
 
-On `--cpu` and `--cuda` the program loads the weights with
-`nn::HalfFloats::Keep`, so SmolLM2's bf16 weights stay
-[bf16](operations.md#f16-and-bf16-inputs) and each token reads half the
-bytes. Every load widens them exactly, so the logits are the same as from
-float32 weights. WebGPU and the browser export widen them as they load,
-since WGSL reads only float32 inputs, and `--f32` widens them on every
-device.
+`nn::load` keeps SmolLM2's bf16 weights, so they stay
+[bf16](operations.md#f16-and-bf16-inputs) on every device and in the browser
+export, and each token reads half the bytes. Every load widens
+them exactly, so the logits are the same as from float32 weights: on an
+RTX 5070 through Dawn, SmolLM2-360M gave the same logit bits from bf16 and
+widened weights for five cached tokens. `--f32` widens them on every device.
 
 `--no-cache` instead compiles one forward pass over the whole context and runs
 it again for every token, as `gpt2_chat` does. `intellect export` writes the
@@ -457,9 +464,10 @@ tokens its caches lack, as the terminal program does.
 logits at every position, including after a dropped turn and at a full
 context.
 
-On an RTX 5070 with Vulkan on Linux, context 512 and `--temperature 0`, the
-same four-message conversation gave the same replies token for token both
-ways. Each later reply, its prompt included, ran at:
+On an RTX 5070 with Vulkan on Linux, context 512, `--temperature 0` and
+float32 weights on the GPU, as `--f32` gives, the same four-message
+conversation gave the same replies token for token both ways. Each later
+reply, its prompt included, ran at:
 
 | Model | `--no-cache` | Cache | One cached token | GPU memory, `--no-cache` / cache |
 | --- | --- | --- | --- | --- |
@@ -469,9 +477,10 @@ ways. Each later reply, its prompt included, ran at:
 The first reply also uploads the weights. The page in headless Chromium 141
 gave the same four replies for SmolLM2-360M, with the temperature set to
 nearly 0 in its worker, at 22 to 103 tokens/s against 10.9 to 12.3 for the
-page that runs the whole context. It downloads 724 MB of float16 weights. The
-page cannot load SmolLM2-1.7B: its 3.4 GB of weights do not fit in one
-`ArrayBuffer`.
+page that runs the whole context, also with float32 weights on the GPU. The
+page downloads 724 MB of bf16 weights and keeps them as bf16 on the GPU,
+instead of 1.45 GB of float32. The page cannot load SmolLM2-1.7B: its
+3.4 GB of weights do not fit in one `ArrayBuffer`.
 With `--temperature 0`, an 80-token reply matched a float32 NumPy port of
 Hugging Face's Llama token for token.
 
@@ -493,7 +502,11 @@ batch 2 with and without the prompt, classifier-free guidance, and the update
 to the next latent `[1, 4, 64, 64]`), and the VAE decoder (latent to
 `[3, 512, 512]`), whose output the host writes as a PNG. GroupNorm, SiLU,
 GEGLU, nearest 2x upsampling, and attention are composed from intellect's
-operations in the example. Everything runs in float32.
+operations in the example. Everything runs in float32, and the example loads
+the fp16 files with `nn::HalfFloats::Widen`: kept as
+[f16](operations.md#f16-and-bf16-inputs), they gave the same image, but each
+step on an RTX 5070 took 0.40 s instead of 0.23 s and decoding 0.65 s instead
+of 0.37 s.
 
 On an RTX 5070 with Vulkan on Linux, a 20-step image takes about 14.5 s:
 compiling the three kernels 3 s (7 s before the driver has cached their
@@ -554,10 +567,22 @@ an RTX 3060 Ti with Vulkan:
 `tests/webgpu/hardware_tests.cpp` lists each corpus case that differs, with its
 reason, and still runs it to check that every output is written.
 
+An [f16 or bf16 input](operations.md#f16-and-bf16-inputs) binds as
+`array<u32>`, two elements to a word. Each load builds the float32 bits with
+integer operations and `bitcast`s them, except that an f16 normal value
+converts with `unpack2x16float`, so no float arithmetic touches a subnormal,
+`-0`, infinity or NaN. The WGSL specification still lets an implementation
+flush a subnormal that `bitcast` produces, where a float32 load keeps the
+stored one, so a bf16 subnormal is exact only on an implementation that keeps
+it. Infinities, NaN and the sign of zero have the latitude any float32 value
+has in WGSL. Every normal value is exact. On the adapters below, every pattern
+of both types keeps its bits. `execution.storage_webgpu` reads every pattern of each type bit for
+bit on an RTX 5070 with Vulkan on Linux, and `webgpu.browser` does in
+Chromium 141 on the same GPU, and on SwiftShader. A stage widens each element
+once where several lanes of an output block read it.
+
 ## Limits
 
-- WGSL does not read f16 or bf16 inputs: `generate()` refuses them, so
-  `widen()` such a tensor before compiling it for WebGPU.
 - An invocation adds the terms of its outputs sequentially; only a tree
   reduction splits a sum across invocations. Only an unmasked attention with
   heads of at most 80 [runs as one stage](#attention); a masked attention
