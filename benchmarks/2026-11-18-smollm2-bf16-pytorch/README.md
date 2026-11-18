@@ -51,7 +51,7 @@ position on, PyTorch's bf16 run moves the logits by 0.13 to 0.60 (median
 
 ## Tolerances
 
-`compare.py` fails a run unless all three hold:
+`compare.py` fails a run unless both hold:
 
 1. **Within 1e-4 of the largest logit of PyTorch f32**, 0.0048 here. Both
    compute the same float32 model and differ only in the order of float32
@@ -61,12 +61,12 @@ position on, PyTorch's bf16 run moves the logits by 0.13 to 0.60 (median
    than 25 times below the 0.13 that bf16 activations moved any position.
 2. **The same top token as PyTorch f32 at every position.** The smallest gap
    between PyTorch f32's top two logits was 0.020, four times the bound above.
-3. **No farther from PyTorch bf16 than PyTorch bf16 is from PyTorch f32, plus
-   the bound in 1, at every position.** bf16 activations round each value to
-   8 significant bits, so PyTorch's bf16 run is the reference that carries the
-   noise, and its distance from float32 is the tolerance it earns. intellect
-   does not compute at bf16, so it cannot be held closer to that run than the
-   run is to exact float32 arithmetic on the same weights.
+
+Against PyTorch at bf16 the script reports the distance and checks nothing
+more: bf16 activations round each value to 8 significant bits, so that run
+carries the noise, and its distance from float32 is the tolerance it earns.
+By the triangle inequality, check 1 already keeps intellect within that
+distance plus the bound in 1 at every position.
 
 Feeding PyTorch's bf16 logits to `compare.py` as if intellect wrote them
 fails check 1, as it should.

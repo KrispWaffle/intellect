@@ -7,12 +7,11 @@ int main(int argc, char **argv)
 {
   try
   {
-    const char *usage = "usage: logits MODEL_DIR OUT --cpu|--cuda|--webgpu [--f32] [--tokens N]";
+    const char *usage = "usage: logits MODEL_DIR OUT --cpu|--cuda|--webgpu [--tokens N]";
     if (argc < 4)
       throw std::runtime_error(usage);
     const std::filesystem::path dir = argv[1], out = argv[2];
     Device device = Device::cpu();
-    bool f32 = false;
     int tokens = 40;
     for (int i = 3; i < argc; ++i)
     {
@@ -23,15 +22,15 @@ int main(int argc, char **argv)
         device = Device::cuda();
       else if (arg == "--webgpu")
         device = Device::webgpu();
-      else if (arg == "--f32")
-        f32 = true;
       else if (arg == "--tokens" && i + 1 < argc)
         tokens = std::stoi(argv[++i]);
       else
         throw std::runtime_error(usage);
     }
     gpt2::Tokenizer tokenizer(dir);
-    const auto weights = nn::load(dir / "model.safetensors", f32 ? nn::HalfFloats::Widen : nn::HalfFloats::Keep);
+    const auto weights = nn::load(dir / "model.safetensors");
+    if (gpt2::weight(weights, "model.embed_tokens.weight")->storage_type() != StorageType::BF16)
+      throw std::runtime_error("the checkpoint's weights are not bf16");
     const int context = 128;
     const smollm::Model model(weights, smollm::read_config(dir), context);
     CompileOptions options{device};
@@ -63,7 +62,7 @@ int main(int argc, char **argv)
     std::string text;
     for (size_t i = ids.size() - size_t(tokens); i < ids.size(); ++i)
       text += tokenizer.decode(ids[i]);
-    std::printf("%s weights, %zu positions: %s\n", f32 ? "f32" : "bf16", logits.size(), text.c_str());
+    std::printf("%zu positions: %s\n", logits.size(), text.c_str());
 
     std::ofstream file(out, std::ios::binary);
     auto put = [&](std::int32_t v) { file.write(reinterpret_cast<const char *>(&v), 4); };

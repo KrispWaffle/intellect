@@ -55,7 +55,7 @@ int main(int argc, char **argv)
       throw std::runtime_error(usage);
 
     gpt2::Tokenizer tokenizer(dir);
-    auto weights = nn::load(dir / "model.safetensors");
+    auto weights = nn::load(dir / "model.safetensors", nn::HalfFloats::Widen);
     if (context > gpt2::weight(weights, "wpe.weight")->shape[0])
       throw std::runtime_error("--context is longer than the model's positions");
     auto tokens = zeros({context});
