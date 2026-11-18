@@ -1,6 +1,7 @@
 #ifndef CUDA_ACCESS_HPP
 #define CUDA_ACCESS_HPP
 
+#include "backends/cuda/jit.hpp"
 #include "backends/cuda/scratch_plan.hpp"
 #include "backends/cuda/semantic_key.hpp"
 #include <memory>
@@ -39,6 +40,10 @@ struct CudaCandidateCode {
 
 std::shared_ptr<const CudaAccessPlan>
 prepare_cuda_access(const GeneratedKernel &, CudaAccessRequest);
+
+// A plan-less GeneratedKernel with one launch of the hand-written entry.
+// Rejects an invalid description without touching CUDA.
+GeneratedKernel source_kernel(CudaSourceKernel);
 }
 
 #endif

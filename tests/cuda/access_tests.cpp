@@ -423,6 +423,50 @@ static void verification() {
   check(changed, "stale constant fixture");
   check(!prepare_cuda_access(stale,{.reuse_scratch = true})->verified_access(), "mutation before preparation cannot reuse stale source proof");
 }
+static void source_kernels() {
+  const CudaSourceKernel axpy{
+      "extern \"C\" __global__ void axpy(const float *x, const float *y, float *out) {\n"
+      "  unsigned i = blockIdx.x * blockDim.x + threadIdx.x;\n"
+      "  if (i < 6) out[i] = 2.0f * x[i] + y[i];\n}\n",
+      "axpy", {{2,3},{6}}, {6}, 3, 2, 0};
+  auto k = source_kernel(axpy);
+  check(k.kernel_name == "axpy" && k.backend == genType::CUDA && k.source == axpy.source &&
+        k.bindings.size() == 3 && k.launches.size() == 1, "source kernel has one launch over three buffers");
+  for (size_t i = 0; i < 2; ++i) {
+    const auto &b = k.bindings[i];
+    check(b.argument_index == i && b.role == BufferRole::Input && b.shape == axpy.inputs[i] && b.numel == 6 &&
+          b.byte_size == 24 && !b.input && b.storage == StorageType::F32,
+          "binding " + std::to_string(i) + " is input " + std::to_string(i));
+  }
+  check(k.bindings[2].role == BufferRole::Output && k.bindings[2].shape == axpy.output, "output binding last");
+  const auto &l = k.launches[0];
+  check(l.entry_name == "axpy" && l.grid_x == 3 && l.block_x == 2 && l.shared_bytes == 0 &&
+        l.output_numel == 6 && l.destination_buffer == 2 && l.read_buffers == std::vector<size_t>{0,1} &&
+        l.schedule == StageSchedule{}, "launch keeps the caller's geometry");
+  for (bool reuse : {false,true}) for (bool tuning : {false,true}) {
+    auto access = prepare_cuda_access(k,{.reuse_scratch = reuse, .tuning = tuning});
+    check(!access->verified_access() && !access->tuning_eligible() && access->physical_bytes() == 0,
+          "source kernel accepted unverified and never tuned");
+  }
+  auto fill = source_kernel({"extern \"C\" __global__ void fill(float *out) { out[threadIdx.x] = 1.0f; }",
+                             "fill", {}, {4}, 1, 4, 16});
+  check(fill.bindings.size() == 1 && fill.launches[0].read_buffers.empty() &&
+        !prepare_cuda_access(fill,{})->verified_access(), "zero-input source kernel accepted");
+  using Mutation = std::function<void(GeneratedKernel &)>;
+  const std::vector<std::pair<std::string, Mutation>> mutations = {
+    {"zero grid", [](auto &g) { g.launches[0].grid_x = 0; }},
+    {"zero block", [](auto &g) { g.launches[0].block_x = 0; }},
+    {"invalid entry", [](auto &g) { g.launches[0].entry_name = "1axpy"; }},
+    {"loop transformations", [](auto &g) { g.launches[0].schedule.transforms = {{TransformKind::Unroll,0,2}}; }},
+    {"row schedule", [](auto &g) { g.launches[0].schedule = {ScheduleKind::CudaTreeRow, 64, {}}; }},
+  };
+  for (const auto &[name, mutate] : mutations) {
+    auto bad = k; mutate(bad);
+    rejects<std::invalid_argument>([&] { prepare_cuda_access(bad,{}); }, "plan-less launch with " + name);
+  }
+  auto planned = chain(); planned.bindings[0].input.reset();
+  rejects<std::invalid_argument>([&] { prepare_cuda_access(planned,{}); }, "planned input without its Tensor");
+}
 static void deep_snapshot() {
   auto v = tensor({1},{1});
   for (int i = 0; i < 20000; ++i) v = v + v;
@@ -438,7 +482,7 @@ int main() {
   static_assert(std::is_nothrow_move_constructible_v<CudaDeviceBuffer>);
   static_assert(std::is_nothrow_move_assignable_v<CudaDeviceBuffer>);
   try {
-    allocations(); descriptors(); verification(); deep_snapshot();
+    allocations(); descriptors(); verification(); source_kernels(); deep_snapshot();
 #if !INTELLECT_ENABLE_CUDA
     rejects([] { CudaContext::create(); }, "disabled context API");
 #endif
