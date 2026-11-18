@@ -54,7 +54,9 @@ unchanged because a sum that starts at +0 is never -0. On C, LLVM and
 assembly the gradient is a [CPU scatter](performance.md#cpu-scatters): it
 writes the +0 table, then adds each position's gradient to the row its id
 names. Its work grows with the table plus the ids times the row width, the
-cost of a plain loop. On CUDA, rows of 8 or more, and narrower rows with
+cost of a plain loop. On CUDA, a tall table of narrow rows is a
+[CUDA walk](performance.md#cuda-walks): the same walk, with a thread for each
+column of a group of rows. Other rows of 8 or more, and narrower rows with
 enough ids, take a [CUDA scatter](performance.md#cuda-scatters): warps over
 each row's columns compare every id with the row once and add the gradient of
 each position that names it, without atomics or sorting. Narrower rows keep
@@ -95,8 +97,10 @@ gradient. The values gradient builds `arange(rows)` on the host to tell valid
 ids apart, so its kernel takes one extra input binding.
 
 On C, LLVM and assembly a scatter is a [CPU scatter](performance.md#cpu-scatters),
-which copies the table and then applies each id position to its row. On CUDA
-it is a [CUDA scatter](performance.md#cuda-scatters) when its rows are wide
+which copies the table and then applies each id position to its row. On CUDA,
+a tall table of narrow rows is a [CUDA walk](performance.md#cuda-walks): the
+same walk, with a thread for each column of a group of rows. Other CUDA
+scatters are a [CUDA scatter](performance.md#cuda-scatters) when their rows are wide
 enough: warps over each row's columns copy it and apply the positions whose id
 names it. Narrower CUDA rows, and WebGPU, compute each result element in its
 own thread, which compares every id with its row, so a scatter there does one

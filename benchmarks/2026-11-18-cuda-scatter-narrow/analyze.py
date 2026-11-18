@@ -1,13 +1,12 @@
-"""Summarizes narrow_sweep.cpp passes: python3 analyze.py pass1.csv pass2.csv
-
-For each shape: the kernel Default selects, each kernel's time (the slower of
-the passes), and the selected kernel's time over that of main's rule, which
-takes cuda_scatter for rows of 8 or more, or of 2 to 7 with width x ids of 256
-or more, and the scalar stage otherwise.
-"""
+"""Usage: python3 analyze.py pass1.csv pass2.csv"""
 import csv
 import sys
 from collections import defaultdict
+
+
+def main_rule(width, ids):
+    return 'cuda_scatter' if width >= 8 or (width >= 2 and width * ids >= 256) else 'scalar'
+
 
 times = defaultdict(lambda: defaultdict(list))
 selected = {}
@@ -20,17 +19,18 @@ for path in sys.argv[1:]:
 worst = max(max(v) / min(v) for t in times.values() for v in t.values())
 print(f'{len(times)} shapes, {len(sys.argv) - 1} passes, largest pass-to-pass ratio {worst:.3f}')
 print()
-print('| Table, ids | Selected | scalar us | cuda_scatter us | cuda_walk us | Selected / main |')
-print('|---|---|---:|---:|---:|---:|')
+print('| Table, ids | Selected | scalar us | cuda_scatter us | cuda_walk us | sum in select us | Selected / main |')
+print('|---|---|---:|---:|---:|---:|---:|')
 chosen, missed, beaten = [], [], []
 for (rows, width, ids), t in sorted(times.items(), key=lambda kv: (kv[0][1], kv[0][2], kv[0][0])):
     ms = {k: max(v) for k, v in t.items()}
-    main = 'cuda_scatter' if width >= 8 or (width >= 2 and width * ids >= 256) else 'scalar'
+    main = main_rule(width, ids)
     pick = selected[(rows, width, ids)]
     ratio = ms[pick] / ms[main]
     walk = f'{ms["cuda_walk"] * 1000:.1f}' if 'cuda_walk' in ms else 'n/a'
+    in_select = f'{ms["walk_sum_in_select"] * 1000:.1f}' if 'walk_sum_in_select' in ms else 'n/a'
     print(f'| {rows}x{width}, {ids} | {pick} | {ms["scalar"] * 1000:.1f} | {ms["cuda_scatter"] * 1000:.1f} '
-          f'| {walk} | {ratio:.2f} |')
+          f'| {walk} | {in_select} | {ratio:.2f} |')
     if pick == 'cuda_walk':
         chosen.append(ratio)
     elif 'cuda_walk' in ms and ms['cuda_walk'] < 0.9 * ms[main]:

@@ -2,6 +2,7 @@
 #include "compiler/schedule_internal.hpp"
 #include <algorithm>
 #include <cstdint>
+#include <iterator>
 #include <limits>
 #include <optional>
 #include <vector>
@@ -17,11 +18,9 @@ StageSchedule scalar(std::string &reason, const char *why) {
 
 constexpr std::uint64_t cuda_scatter_min_width = 8;
 constexpr std::uint64_t cuda_scatter_min_compares = 256;
-// The walk's range is what benchmarks/2026-11-18-cuda-scatter-narrow timed it
-// winning in. Its threads pay for every id position, more on wider rows, so a
-// table needs enough rows to cost the ballot kernel or the scalar stage more.
-constexpr std::uint64_t cuda_walk_max_width = 8;
-constexpr std::uint64_t cuda_walk_min_rows = 1 << 17, cuda_walk_min_rows_per_column = 1 << 16;
+// By row width: the fewest rows on which the walk takes a CUDA scatter.
+constexpr std::uint64_t cuda_walk_min_rows[] = {0,       1 << 17, 1 << 17, 1 << 17, 1 << 17,
+                                                1 << 18, 1 << 18, 1 << 19, 1 << 19};
 constexpr std::uint64_t cuda_walk_max_elements = std::uint64_t{1} << 22;
 constexpr std::uint64_t cuda_walk_min_ids = 16, cuda_walk_max_ids = 1024;
 constexpr int cuda_walk_min_threads = 1024;
@@ -38,11 +37,11 @@ std::optional<StageSchedule> scatter_lowering(const StagePlan &stage, genType ba
   const auto width = static_cast<std::uint64_t>(
       element_count(std::vector<int>(shape.begin() + stage.compute->axis + 1, shape.end())));
   const auto ids = static_cast<std::uint64_t>(element_count(stage.compute->src[0]->shape));
-  if (const auto walk = cuda_walk_columns(*stage.compute);
-      walk && width <= cuda_walk_max_width &&
-      static_cast<std::uint64_t>(walk->rows) >= std::max(cuda_walk_min_rows, cuda_walk_min_rows_per_column * width) &&
-      width * static_cast<std::uint64_t>(walk->rows) <= cuda_walk_max_elements &&
-      ids >= cuda_walk_min_ids && ids <= cuda_walk_max_ids && walk->threads() >= cuda_walk_min_threads) {
+  const auto walk = cuda_walk_columns(*stage.compute);
+  const auto rows = walk ? static_cast<std::uint64_t>(walk->rows) : 0;
+  if (walk && width < std::size(cuda_walk_min_rows) && rows >= cuda_walk_min_rows[width] &&
+      rows * width <= cuda_walk_max_elements && ids >= cuda_walk_min_ids &&
+      ids <= cuda_walk_max_ids && walk->threads() >= cuda_walk_min_threads) {
     reason = "CUDA walk by id position";
     return StageSchedule{ScheduleKind::CudaWalk};
   }

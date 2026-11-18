@@ -890,7 +890,8 @@ struct KernelRecord {
                               [&](const StagePlan &s) {
                                 return (s.schedule.kind == ScheduleKind::Scalar &&
                                         !(threads && groups_steps(s.schedule))) ||
-                                       s.schedule.kind == ScheduleKind::CpuScatter;
+                                       s.schedule.kind == ScheduleKind::CpuScatter ||
+                                       s.schedule.kind == ScheduleKind::CudaWalk;
                               });
     if (!scalar) {
       put_key(out, "note");

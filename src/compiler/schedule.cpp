@@ -2025,7 +2025,7 @@ CudaScatterChunks cuda_scatter_chunks(const IOp &scatter) {
 }
 
 std::optional<CudaWalkColumns> cuda_walk_columns(const IOp &scatter) {
-  if (scatter.axis != 0 || scatter.shape.empty())
+  if (scatter.axis != 0)
     return std::nullopt;
   const int rows = scatter.shape[0], width = checked_numel(scatter.shape) / rows;
   int groups = std::clamp(cuda_walk_threads / width, 1, rows);

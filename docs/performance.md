@@ -186,8 +186,9 @@ why a stage has its schedule:
 | `WGSL renders other stages as scalar loops` | a WebGPU elementwise stage, or a WebGPU matmul with a rank-1 operand, an empty output or zero K |
 | `scalar gather or scatter stage` | a gather, or a WebGPU scatter or gather's table gradient |
 | `CPU scatter by id position` | a C, LLVM or assembly [scatter](#cpu-scatters) or gather's table gradient, in every mode |
-| `CUDA scatter by table row` | a CUDA [scatter](#cuda-scatters) or gather's table gradient whose rows pass the threshold, in every mode |
-| `scalar scatter: rows below the CUDA scatter threshold` | a CUDA scatter with rows of 1, or of 2 to 7 with width x ids below 256 |
+| `CUDA walk by id position` | a CUDA scatter or gather's table gradient on a tall table of narrow rows that the [walk's rule](#cuda-walks) takes, in every mode |
+| `CUDA scatter by table row` | another CUDA [scatter](#cuda-scatters) or gather's table gradient whose rows pass the threshold, in every mode |
+| `scalar scatter: rows below the CUDA scatter threshold` | another CUDA scatter with rows of 1, or of 2 to 7 with width x ids below 256 |
 | `scalar backend` | assembly |
 | `vector matmul uses scalar promotion` | a rank-1 operand |
 | `empty output or zero K` | nothing to tile |
@@ -333,12 +334,13 @@ transformation:
   operation's loops: the renderer writes the block for whatever the group
   holds, and its sums fold as a `Group` of the block's threads does. It
   stays a kind by decision.
-- `CpuScatter` and `CudaScatter`, the [CPU](#cpu-scatters) and
-  [CUDA](#cuda-scatters) scatters. A scatter iterates over id positions by
-  table slices, not over a loop nest of its outputs, so the loop model is not
-  extended to express it. They stay separate lowerings by decision. The CPU
-  scatter is IR instructions. The CUDA scatter is a kernel the renderer
-  writes, because the IR has no instruction for its
+- `CpuScatter`, `CudaWalk` and `CudaScatter`, the [CPU](#cpu-scatters)
+  scatter, the [CUDA walk](#cuda-walks) and the [CUDA](#cuda-scatters)
+  scatter. A scatter iterates over id positions by parts of the table, not
+  over a loop nest of its outputs, so the loop model is not extended to
+  express it. They stay separate lowerings by decision. The CPU scatter and
+  the CUDA walk are IR instructions. The CUDA scatter is a kernel the
+  renderer writes, because the IR has no instruction for its
   [warp vote](#cuda-scatters).
 - `WgslAttention`, a WebGPU [fused attention](webgpu.md#attention). Like a row
   group, it fuses two matmuls and two reductions with their consumers in one
@@ -555,7 +557,7 @@ On every backend, before the rules of the stage's operation:
 | # | Stage | Schedule | Measured in |
 |---|---|---|---|
 | 1 | CUDA: a stage without a compute whose expression is a row group | `CudaTreeRow`: one block per row, of the smallest power of two of threads from 32 to 256 that covers the row's columns | [CUDA row groups](#cuda-row-groups) |
-| 2 | An unfused `scatter` or `scatter_add` with a nonempty result, off WebGPU | C, LLVM and assembly: `CpuScatter`. CUDA: `CudaScatter` for rows of 8 or more elements, or of 2 to 7 with width x ids of 256 or more, else scalar | [CPU scatters](#cpu-scatters), [CUDA scatters](#cuda-scatters) |
+| 2 | An unfused `scatter` or `scatter_add` with a nonempty result, off WebGPU | C, LLVM and assembly: `CpuScatter`. CUDA: `CudaWalk` where the [walk's rule](#cuda-walks) takes it, else `CudaScatter` for rows of 8 or more elements, or of 2 to 7 with width x ids of 256 or more, else scalar | [CPU scatters](#cpu-scatters), [CUDA scatters](#cuda-scatters) |
 | 3 | A gather, or any other scatter | scalar | |
 
 A C or LLVM reduction takes a rule only as a sum or mean with a nonempty
@@ -1571,9 +1573,11 @@ method are in
 [`benchmarks/2026-11-10-embedding-backward`](https://github.com/KrispWaffle/intellect/tree/main/benchmarks/2026-11-10-embedding-backward).
 
 An iteration reads and rewrites only its own slice of the stage's output. The
-IR verifier checks this: such an access must follow the loop that copied the
-slice, and its index must be the slice's start plus an offset that stays
-inside the slice. The C runtime can therefore split iterations across
+IR verifier checks this. The loop that copies the slice writes elements
+o * A + k * B of iteration o, for k below the slice's size, and must cover the
+output once: a slice has B = 1, and a [CUDA walk](#cuda-walks)'s column of
+rows has A = 1. An access after that loop must be o * A plus a multiple of B
+no larger than the last k times B. The C runtime can therefore split iterations across
 [threads](#cpu-threads). An axis-0 scatter still runs on one thread, because
 it has one slice. A scatter of a few rows into a large table copies the table
 on one thread, where the scalar form split its work across threads. CUDA
@@ -1611,9 +1615,9 @@ V * C * N / 32 compare steps and read and write V * D + N * D elements. The
 scalar form made V * D * N compares, one thread per element.
 
 **Selection rule.** In every mode, an unfused, nonempty CUDA `scatter` or
-`scatter_add` stage, including the table gradient of `gather`, takes
-`CudaScatter` when its rows are at least 8 wide, or 2 to 7 wide with width x
-ids of at least 256. Other scatters keep the scalar stage, with the reason
+`scatter_add` stage, including the table gradient of `gather`, that the
+[walk](#cuda-walks) does not take, takes `CudaScatter` when its rows are at
+least 8 wide, or 2 to 7 wide with width x ids of at least 256. Other scatters keep the scalar stage, with the reason
 `scalar scatter: rows below the CUDA scatter threshold`. On a row of one
 element, a warp compares as many ids as the per-element threads, and its copy
 is less coalesced.
@@ -1635,6 +1639,8 @@ the ballot kernel's time. A vote instruction would serve this one stage, so the 
 stays in the renderer, and the IR verifier checks the scalar program, not the
 kernel that runs. The candidate kernels and every row are in
 [`benchmarks/2026-11-16-cuda-scatter-ir`](https://github.com/KrispWaffle/intellect/tree/main/benchmarks/2026-11-16-cuda-scatter-ir).
+On tall tables of narrow rows the CPU scatter's walk does beat the vote, and
+those take the [CUDA walk](#cuda-walks).
 
 **Measurements.** On an RTX 3060 Ti (CUDA 12.9):
 
@@ -1652,6 +1658,62 @@ kernel that runs. The candidate kernels and every row are in
 
 The method and every row are in
 [`benchmarks/2026-11-10-embedding-backward`](https://github.com/KrispWaffle/intellect/tree/main/benchmarks/2026-11-10-embedding-backward).
+
+## CUDA walks
+
+`CudaWalk` (`cuda_walk`) is the [CPU scatter](#cpu-scatters)'s walk over id
+positions on CUDA, emitted from its linearized stage like any scalar stage. It
+takes a scatter whose scatter axis is the table's first: R rows of D elements.
+The ballot kernel spends a warp on each row and compares every id there, so a
+table of many narrow rows costs it R * N / 32 compare steps for N ids, with
+most of each warp's lanes idle. The scalar stage compares every id at every
+element.
+
+**Layout.** The stage's one loop runs G * D threads, G the largest divisor of
+R that keeps them at most 4,096. Thread q takes column q % D of the R / G rows
+r, r + G, r + 2G, ..., with r = q / D, so its elements are q + k * G * D and
+neighboring threads touch neighboring addresses.
+
+**Each thread:**
+1. Copies its elements from the table.
+2. Visits the id positions in ascending order. Each position finds the row its
+   id names as `gather` does, then the thread's row k: that row when the id
+   names one of the thread's rows, else the thread's first row. It rewrites
+   element k with `element + value` (or `value` for `scatter`) when the id
+   names row k, and writes its own bits back otherwise.
+
+Each element therefore gets the scalar form's updates in its order, and the
+results match it, the ballot kernel and the CPU scatters bit for bit. A thread
+pays for every id position whatever its rows, so the walk wins only where a
+table has enough rows to cost the other two more.
+
+**Checks.** The IR verifier proves that each thread reads and rewrites only
+the elements it copied, with the [CPU scatter's rule](#cpu-scatters): a
+thread's column has A = 1 and B = G * D. The runtime's launch check counts the
+threads from the plan. CPU backends and WebGPU reject `CudaWalk`, and so does a
+scatter along any axis but the first.
+
+**Selection rule.** In every mode, an unfused, nonempty CUDA `scatter` or
+`scatter_add` along a table's first axis takes `CudaWalk`, with the reason
+`CUDA walk by id position`, when all of these hold:
+
+- rows of at most 8 elements;
+- at least 131,072 rows, and at least 65,536 times the row's width;
+- at most 2^22 elements;
+- 16 to 1,024 ids;
+- at least 1,024 threads, so a row count with no divisor near 4,096 / D stays
+  on the other kernels.
+
+That is the range the sweep timed it winning in. {{SWEEP}}
+
+**What it leaves.** `nvcc` loads a position's value only where the id names
+the thread's row when the source writes `match ? __fadd_rn(element, value) :
+element`. The renderer writes the sum as its own statement, as it does every
+IR value, so every thread loads it. The hand-written kernel that loads it only
+on a match took {{HAND}}.
+
+The method and every row are in
+[`benchmarks/2026-11-18-cuda-scatter-narrow`](https://github.com/KrispWaffle/intellect/tree/main/benchmarks/2026-11-18-cuda-scatter-narrow).
 
 ## CPU threads
 

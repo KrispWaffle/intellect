@@ -1,24 +1,13 @@
-// CUDA scatters on narrow rows (#121): GPU time of
-// scatter_add(expand(0), ids, values, 0) into [rows, width] tables, with the
-// scatter stage forced to the scalar stage, the ballot kernel (CudaScatter)
-// and the walk (CudaWalk), next to the kind Default selects. The ids are those
-// of ../2026-11-10-embedding-backward/scatter_sweep.cpp, (i * 7919) %
-// max(1, rows / 3), so they repeat on tables of few rows.
-//
-// Each kernel is compiled with CudaJitKernel. A sample is one
-// run_batched_into batch of about 20 ms, timed between two GPU events; before
-// each sample the kernel runs once through run_device into a buffer poisoned
-// with NaN, and that output must equal a host loop bit for bit. Kernels take
-// turns in a rotating order; a row is the median of N samples, in ms per call.
 //   intellect narrow_sweep.cpp [--samples N] [--reject | --none] > pass.csv
 // --reject runs the walk with its add made a multiply, which must fail;
-// --none runs no shape.
+// --none runs no shape. README.md describes the method.
 #include "intellect.hpp"
 #include "backends/cuda/render.hpp"
 #include <algorithm>
 #include <cstdio>
 #include <cstring>
 #include <limits>
+#include <regex>
 #include <stdexcept>
 #include <string>
 #include <vector>
@@ -43,14 +32,31 @@ GeneratedKernel forced(const GeneratedKernel &generated, ScheduleKind kind) {
   return k;
 }
 
-// Tables of 2^15 rows up to 2^22 elements for each width, and shapes just
-// outside the walk's rule: 8 and 2048 ids, 2^23 elements, and row counts that
-// are not powers of two, one of them prime.
-std::vector<Shape> shapes() {
+// The walk as the renderer would write it if it put a select's single-use
+// sum inside the select, where nvcc loads the value only for the arm it takes.
+std::string sum_in_select(std::string source) {
+  const std::regex sum(R"(\n *float (v\d+) = (__fadd_rn\((v\d+), v\d+\));)");
+  std::smatch m;
+  if (!std::regex_search(source, m, sum)) throw std::runtime_error("the walk has no sum");
+  const std::string name = m[1], expression = m[2], current = m[3];
+  source.erase(size_t(m.position(0)), size_t(m.length(0)));
+  const std::string select = ") ? " + name + " : " + current + ";";
+  const size_t at = source.find(select);
+  if (at == std::string::npos) throw std::runtime_error("the walk's select is not sum : element");
+  source.replace(at, select.size(), ") ? " + expression + " : " + current + ";");
+  return source;
+}
+
+std::vector<Shape> walk_range() {
   std::vector<Shape> s;
   for (int width : {1, 2, 3, 4, 6, 8, 16})
     for (int rows = 1 << 15; static_cast<long long>(rows) * width <= 1 << 22; rows *= 2)
       for (int ids : {16, 64, 256, 1024}) s.push_back({rows, width, ids});
+  return s;
+}
+
+std::vector<Shape> outside_rule() {
+  std::vector<Shape> s;
   for (int ids : {8, 2048}) {
     s.push_back({1 << 20, 1, ids});
     s.push_back({1 << 19, 2, ids});
@@ -77,7 +83,9 @@ int main(int argc, char **argv) try {
     else throw std::invalid_argument("unknown option " + option);
   }
   std::printf("rows,width,ids,selected,kernel,ms\n");
-  for (const Shape &s : none ? std::vector<Shape>{} : shapes()) {
+  std::vector<Shape> all = walk_range();
+  for (const Shape &s : outside_rule()) all.push_back(s);
+  for (const Shape &s : none ? std::vector<Shape>{} : all) {
     std::vector<float> ids(size_t(s.ids)), values(size_t(s.ids) * size_t(s.width));
     for (int i = 0; i < s.ids; i++) ids[size_t(i)] = float(i * 7919LL % std::max(1, s.rows / 3));
     for (size_t i = 0; i < values.size(); i++)
@@ -104,13 +112,15 @@ int main(int argc, char **argv) try {
     kernels.push_back({"scalar", CudaJitKernel::compile(forced(generated, ScheduleKind::Scalar))});
     kernels.push_back({"cuda_scatter", CudaJitKernel::compile(forced(generated, ScheduleKind::CudaScatter))});
     if (cuda_walk_columns(*generated.plan.stages.back().compute)) {
-      GeneratedKernel walk = forced(generated, ScheduleKind::CudaWalk);
+      GeneratedKernel walk = forced(generated, ScheduleKind::CudaWalk), in_select = walk;
+      in_select.source = sum_in_select(walk.source);
       if (reject) {
         const auto add = walk.source.find("__fadd_rn(");
         if (add == std::string::npos) throw std::runtime_error("the walk has no __fadd_rn");
         walk.source.replace(add, 10, "__fmul_rn(");
       }
       kernels.push_back({"cuda_walk", CudaJitKernel::compile(std::move(walk))});
+      kernels.push_back({"walk_sum_in_select", CudaJitKernel::compile(std::move(in_select))});
     }
 
     std::vector<float> got(reference.size());

@@ -1,12 +1,9 @@
 #!/bin/sh
-# run_passes.sh PASS...: compiles narrow_sweep.cpp once, checks that the walk
-# with its add made a multiply fails, then runs one pass per name. Each pass
-# waits for a quiet machine (no compiler, cmake, ctest or nvcc, no GPU compute
-# process and a 1-minute load below 2.5, three checks 30 s apart) and holds
-# the machine's quiet and GPU locks. It writes PASS.csv and PASS.log here and
-# a line with the load to passes.log, and exits nonzero if any pass fails.
-# INTELLECT names the release build's intellect when it is not on PATH;
-# PASS_TIMEOUT bounds each pass (default 30m).
+# run_passes.sh PASS...: one pass of narrow_sweep.cpp per name, written to
+# PASS.csv and PASS.log, with a line per pass in passes.log; compile.log and
+# reject.log record the compile and the rejection check. Exits nonzero if any
+# pass fails. INTELLECT names the release build's intellect when it is not on
+# PATH; PASS_TIMEOUT bounds each pass (default 30m).
 #   ./run_passes.sh pass1 pass2
 INTELLECT=${INTELLECT:-intellect}
 cd "$(dirname "$0")" || exit 1

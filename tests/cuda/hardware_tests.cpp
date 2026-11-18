@@ -1653,9 +1653,6 @@ static size_t scatter_oracle(const std::vector<NumericCase> &cases, bool reuse) 
   return compared;
 }
 
-// Forces CudaWalk on every scatter stage along a table's first axis and
-// compares the result with the host reference: bit for bit on the narrow
-// tables, whose ids repeat heavily, and include ids that name no row.
 static size_t walk_oracle(const std::vector<NumericCase> &cases, bool reuse) {
   size_t compared = 0;
   auto walked = [&](const TensorPtr &output, bool optimize) {

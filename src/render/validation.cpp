@@ -343,10 +343,8 @@ static std::optional<size_t> lane_positions(const std::vector<const IOp *> &stor
   return static_cast<size_t>(*written);
 }
 
-// What each iteration o of a copy nest [o, k] owns when its STORE writes
-// o * first + k * apart, k below extent, and the iterations tile [0, count).
 struct OwnedElements {
-  long long first, apart, extent;
+  long long iteration_stride, element_stride, count;
 };
 
 static std::optional<OwnedElements> owned_elements(const IOp &index,
@@ -460,8 +458,6 @@ private:
   std::unordered_set<const IOp *> open;
   int stage_dest = -1;
   std::vector<const IOp *> stage_nest, stage_stores;
-  // Set once a stage's copy nest has written every element of its
-  // destination: what each iteration of the stage wrote.
   std::optional<OwnedElements> owned;
   size_t stages = 0;
   std::vector<size_t> covered;
@@ -474,18 +470,16 @@ private:
   void check_loop(const IOp &u);
   void check_endloop(const IOp &u);
   void check_access(const IOp &u);
-  // An index as first * (the stage's first loop) + rest, rest in range and a
-  // multiple of step (0 when rest is 0).
   struct Outer {
-    long long first;
+    long long loop_coefficient;
     Range rest;
-    long long step;
+    long long rest_divisor;
   };
   using OuterSplit = std::optional<Outer>;
   using OuterMemo = std::unordered_map<const IOp *, OuterSplit>;
   OuterSplit split_outer_node(const IOp &index, OuterMemo &memo) const;
   const OuterSplit &split_outer(const IOp &index, OuterMemo &memo) const;
-  void check_in_slice(const IOp &u, int buffer);
+  void check_owned(const IOp &u, int buffer);
   int buffer_of(const IOp &u);
   std::string describe(int buffer) const {
     return "buffer " + std::to_string(buffer) + " (" +
@@ -678,15 +672,17 @@ Verifier::OuterSplit Verifier::split_outer_node(const IOp &index, OuterMemo &mem
     if (!a || !b)
       return std::nullopt;
     if (index.op == Op::IADD)
-      return Outer{a->first + b->first,
+      return Outer{a->loop_coefficient + b->loop_coefficient,
                    {a->rest.lo + b->rest.lo, a->rest.hi + b->rest.hi},
-                   std::gcd(a->step, b->step)};
+                   std::gcd(a->rest_divisor, b->rest_divisor)};
     const IOp &lhs = *index.src[0], &rhs = *index.src[1];
     if (rhs.op != Op::CONST && lhs.op != Op::CONST)
-      return a->first || b->first ? std::nullopt : OuterSplit{Outer{0, ranges.at(&index), 1}};
+      return a->loop_coefficient || b->loop_coefficient ? std::nullopt
+                                                         : OuterSplit{Outer{0, ranges.at(&index), 1}};
     const auto &x = rhs.op == Op::CONST ? *a : *b;
     const long long factor = std::get<int>((rhs.op == Op::CONST ? rhs : lhs).arg);
-    return Outer{x.first * factor, {x.rest.lo * factor, x.rest.hi * factor}, x.step * factor};
+    return Outer{x.loop_coefficient * factor, {x.rest.lo * factor, x.rest.hi * factor},
+                 x.rest_divisor * factor};
   }
   if (index.op == Op::CONST)
     return Outer{0, ranges.at(&index), std::abs(static_cast<long long>(std::get<int>(index.arg)))};
@@ -700,22 +696,21 @@ const Verifier::OuterSplit &Verifier::split_outer(const IOp &index, OuterMemo &m
   if (auto known = memo.find(&index); known != memo.end())
     return known->second;
   OuterSplit split = split_outer_node(index, memo);
-  if (split && (outside_int(split->first) || outside_int(split->rest.lo) ||
-                outside_int(split->rest.hi) || outside_int(split->step)))
+  if (split && (outside_int(split->loop_coefficient) || outside_int(split->rest.lo) ||
+                outside_int(split->rest.hi) || outside_int(split->rest_divisor)))
     split.reset();
   return memo[&index] = std::move(split);
 }
 
-// The access must be at o * first + k * apart for some k below extent, the
-// elements iteration o of the stage's copy nest wrote.
-void Verifier::check_in_slice(const IOp &u, int buffer) {
+void Verifier::check_owned(const IOp &u, int buffer) {
   const long long bound = std::get<int>(loops.front()->src[0]->arg);
   OuterMemo memo;
   const OuterSplit &split = split_outer(*u.src[1], memo);
-  if (!split || (bound > 1 && split->first != owned->first) || split->rest.lo < 0 ||
-      split->rest.hi > (owned->extent - 1) * owned->apart || split->step % owned->apart)
+  if (!split || (bound > 1 && split->loop_coefficient != owned->iteration_stride) ||
+      split->rest.lo < 0 || split->rest.hi > (owned->count - 1) * owned->element_stride ||
+      split->rest_divisor % owned->element_stride)
     fail(where(u) + " accesses " + describe(buffer) + " outside the " +
-         std::to_string(owned->extent) + " elements, " + std::to_string(owned->apart) +
+         std::to_string(owned->count) + " elements, " + std::to_string(owned->element_stride) +
          " apart, that its stage's iteration wrote");
 }
 
@@ -753,7 +748,7 @@ void Verifier::check_access(const IOp &u) {
   if (owned && b == stage_dest) {
     if (!load)
       expect_float(u, *u.src[2]);
-    check_in_slice(u, b);
+    check_owned(u, b);
   } else if (load) {
     if (role == BufferRole::Output)
       fail(where(u) + " reads the output buffer");

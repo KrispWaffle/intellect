@@ -1162,12 +1162,8 @@ void Linearizer::emit_scatter_stage(const StagePlan &plan, const IOpPtr &global)
   for (int d = 0; d < axis; d++)
     outer *= node->shape[d];
   const int slice = numel / outer, inner = slice / rows;
-  // An iteration q owns elements first + k * apart for k below owned: a
-  // CpuScatter iteration its slice, a CudaWalk thread its column of rows.
   const auto walk = plan.schedule.kind == ScheduleKind::CudaWalk ? cuda_walk_columns(*node)
                                                                  : std::nullopt;
-  if (plan.schedule.kind == ScheduleKind::CudaWalk && !walk)
-    throw std::logic_error("a CUDA walk needs the scatter axis first");
   const int iterations = walk ? walk->threads() : outer, owned = numel / iterations;
   const int apart = walk ? walk->threads() : 1;
   size_t begin = iops.size();
@@ -1210,21 +1206,18 @@ void Linearizer::emit_scatter_stage(const StagePlan &plan, const IOpPtr &global)
       return valid;
     };
     if (walk) {
-      // The thread's k-th row, row lowest + k * groups: the id's row when the
-      // id names one of the thread's rows, else its first row (k = 0), which
-      // the id does not name. `stray` is 1 when the id's row lies in another
-      // thread's column; it pushes `home` past rows, where INDEX gives 0.
       const int groups = walk->groups;
       const Index lowest = digit(o, inner, groups), column = digit(o, 1, inner);
-      const IOpPtr first_row = lower(lowest);
-      auto above = emit(Op::INDEX, Dtype::INT, rows);
-      above->src = {row, first_row};
-      const Index offset = opaque(above, rows);
-      const Index stray = div(add(mod(offset, groups), Index{{}, groups - 1}), groups);
-      const IOpPtr pushed = lower(add(offset, times(stray, rows))), zero = iconst(0);
-      auto home = emit(Op::INDEX, Dtype::INT, rows);
-      home->src = {pushed, zero};
-      const Index own = div(opaque(home, rows), groups);
+      const IOpPtr lowest_row = lower(lowest);
+      auto from_lowest = emit(Op::INDEX, Dtype::INT, rows);
+      from_lowest->src = {row, lowest_row};
+      const Index distance = opaque(from_lowest, rows);
+      const Index in_other_column = div(add(mod(distance, groups), Index{{}, groups - 1}), groups);
+      const IOpPtr past_rows_if_other = lower(add(distance, times(in_other_column, rows)));
+      const IOpPtr zero = iconst(0);
+      auto own_distance = emit(Op::INDEX, Dtype::INT, rows);
+      own_distance->src = {past_rows_if_other, zero};
+      const Index own = div(opaque(own_distance, rows), groups);
       const IOpPtr valid = names(lower(add(lowest, times(own, groups))));
       apply(valid, lower(add(first, times(own, apart))),
             add(times(position, inner), column));

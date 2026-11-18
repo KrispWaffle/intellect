@@ -216,7 +216,6 @@ CudaScatterChunks cuda_scatter_chunks(const IOp &scatter);
 inline constexpr int cuda_walk_threads = 4096;
 struct CudaWalkColumns {
   int rows, width, groups;
-  int rows_per_thread() const { return rows / groups; }
   int threads() const { return groups * width; }
 };
 std::optional<CudaWalkColumns> cuda_walk_columns(const IOp &scatter);
