@@ -8,7 +8,7 @@ WebGPU.
 | File | What |
 |---|---|
 | `logits.cpp` | loads the checkpoint with its bf16 weights kept, runs a 21-token chat prompt one token at a time through SmolLM2's cached decode step (`examples/webgpu/smollm.hpp`, resident `jit()`), decodes 40 greedy tokens, and writes the token ids and every position's logits |
-| `compare.py` | runs Hugging Face's Llama in plain PyTorch on the same tokens twice, at bf16 and at float32, and checks each intellect run against both |
+| `compare.py` | runs Hugging Face's Llama in plain PyTorch on the same tokens twice, at bf16 and at float32, checks each intellect run against the float32 run and reports its distance from the bf16 run |
 | `results.txt` | its output for the three runs below |
 
 ```sh

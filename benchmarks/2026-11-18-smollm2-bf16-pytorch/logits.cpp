@@ -29,8 +29,9 @@ int main(int argc, char **argv)
     }
     gpt2::Tokenizer tokenizer(dir);
     const auto weights = nn::load(dir / "model.safetensors");
-    if (gpt2::weight(weights, "model.embed_tokens.weight")->storage_type() != StorageType::BF16)
-      throw std::runtime_error("the checkpoint's weights are not bf16");
+    for (const auto &[name, tensor] : weights)
+      if (tensor->storage_type() != StorageType::BF16)
+        throw std::runtime_error(name + " is stored as " + storage_name(tensor->storage_type()) + ", not bf16");
     const int context = 128;
     const smollm::Model model(weights, smollm::read_config(dir), context);
     CompileOptions options{device};
