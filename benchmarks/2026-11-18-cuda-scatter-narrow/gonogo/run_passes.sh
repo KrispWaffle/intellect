@@ -1,8 +1,6 @@
 #!/bin/sh
-# run_passes.sh PASS...: waits for a quiet machine (no compiler, cmake, ctest
-# or nvcc, no GPU compute process, 1-minute load below 2.5, three checks 30 s
-# apart), then runs one pass per name under the quiet and GPU locks, writing
-# PASS.csv, PASS.log and a line to passes.log with the load before and after.
+# run_passes.sh PASS...: one pass of ./narrow_gonogo per name, written to
+# PASS.csv and PASS.log, with a line per pass in passes.log.
 cd "$(dirname "$0")" || exit 1
 export LD_LIBRARY_PATH=/usr/local/cuda/lib64:$LD_LIBRARY_PATH
 quiet() {

@@ -26,9 +26,9 @@
 // A stage may instead write its destination from an inner loop, iteration o
 // of its outer loop writing o * A + k * B for each k of that loop: its slice
 // (B = 1) or a column of rows (A = 1). Then it may rewrite only the elements
-// that iteration wrote. A stage may be
-// two nests in a row: the first writes its destination from element 0 on and
-// the second, its tail, the elements that follow. A GPU stage may also hold
+// that iteration wrote. A stage may be two nests in a row: the first writes
+// its destination from element 0 on and the second, its tail, the elements
+// that follow. A GPU stage may also hold
 // DEFINE_SHARED arrays, each LOAD or STORE of one inside its bounds;
 // validate_stages checks them against the stage's block. A scratch buffer is
 // read only by stages after the one that writes it.

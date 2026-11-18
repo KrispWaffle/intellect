@@ -18,9 +18,8 @@ StageSchedule scalar(std::string &reason, const char *why) {
 
 constexpr std::uint64_t cuda_scatter_min_width = 8;
 constexpr std::uint64_t cuda_scatter_min_compares = 256;
-// By row width: the fewest rows on which the walk takes a CUDA scatter.
-constexpr std::uint64_t cuda_walk_min_rows[] = {0,       1 << 17, 1 << 17, 1 << 17, 1 << 17,
-                                                1 << 18, 1 << 18, 1 << 19, 1 << 19};
+constexpr std::uint64_t cuda_walk_min_rows_by_width[] = {
+    0, 1 << 17, 1 << 17, 1 << 17, 1 << 17, 1 << 18, 1 << 18, 1 << 19, 1 << 19};
 constexpr std::uint64_t cuda_walk_max_elements = std::uint64_t{1} << 22;
 constexpr std::uint64_t cuda_walk_min_ids = 16, cuda_walk_max_ids = 1024;
 constexpr int cuda_walk_min_threads = 3072;
@@ -39,7 +38,8 @@ std::optional<StageSchedule> scatter_lowering(const StagePlan &stage, genType ba
   const auto ids = static_cast<std::uint64_t>(element_count(stage.compute->src[0]->shape));
   const auto walk = cuda_walk_columns(*stage.compute);
   const auto rows = walk ? static_cast<std::uint64_t>(walk->rows) : 0;
-  if (walk && width < std::size(cuda_walk_min_rows) && rows >= cuda_walk_min_rows[width] &&
+  if (walk && width < std::size(cuda_walk_min_rows_by_width) &&
+      rows >= cuda_walk_min_rows_by_width[width] &&
       rows * width <= cuda_walk_max_elements && ids >= cuda_walk_min_ids &&
       ids <= cuda_walk_max_ids && walk->threads() >= cuda_walk_min_threads) {
     reason = "CUDA walk by id position";

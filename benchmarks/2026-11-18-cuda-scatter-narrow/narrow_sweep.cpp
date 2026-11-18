@@ -33,8 +33,6 @@ GeneratedKernel forced(const GeneratedKernel &generated, ScheduleKind kind) {
   return k;
 }
 
-// The walk as the renderer would write it if it put a select's single-use
-// sum inside the select, where nvcc loads the value only for the arm it takes.
 std::string sum_in_select(std::string source) {
   const std::regex sum(R"(\n *float (v\d+) = (__fadd_rn\((v\d+), v\d+\));)");
   std::smatch m;

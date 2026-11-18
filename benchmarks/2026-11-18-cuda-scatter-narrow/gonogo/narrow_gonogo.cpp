@@ -1,9 +1,4 @@
-// Go/no-go for #121 on this GPU: scatter_add(expand(0), ids, values) into
-// [rows, width] tables of narrow rows. Kernels: the scalar stage and the
-// ballot kernel as generate_cuda renders them (schedule forced), and the
-// hand-written walk L and fill+walk of benchmarks/2026-11-16-cuda-scatter-ir.
-// Every batch poisons the device output with NaN and is compared bit for bit
-// with a host loop. Rows are medians of N samples, ms per call.
+// ./narrow_gonogo [--samples N] [--reject] > pass.csv; ../README.md describes it.
 #include "intellect.hpp"
 #include "backends/cuda/render.hpp"
 #include "backends/cuda/jit.hpp"
@@ -84,10 +79,9 @@ Variant walk(const Shape &s, long long rows_per_thread) {
           {{"scatter", unsigned((threads + 255) / 256), 256}}};
 }
 
-// The arrangement emit_scatter_stage would emit: thread q = r * width + i of
-// groups * width owns column i of rows r, r + groups, ..., so its copy is
-// coalesced across neighbouring threads.
-Variant stride(const Shape &s, long long rows_per_thread, bool home) {
+enum class Stray { NearestRow, FirstRow };
+
+Variant stride(const Shape &s, long long rows_per_thread, Stray stray) {
   const long long groups = s.rows / rows_per_thread, threads = groups * s.width;
   std::ostringstream o;
   o << "extern \"C\" __global__ void scatter" << parameters << thread_index
@@ -101,7 +95,7 @@ Variant stride(const Shape &s, long long rows_per_thread, bool home) {
     << "    const float id = ids[p];\n"
     << "    const int row = (id >= 0.0f && id < " << s.rows << ".0f) ? __float2int_rz(id) : 0;\n"
     << "    const int above = (unsigned)(row - r) < " << s.rows << "u ? row - r : 0;\n"
-    << (home ? "    const int x = above + (above % " + std::to_string(groups) + " + " +
+    << (stray == Stray::FirstRow ? "    const int x = above + (above % " + std::to_string(groups) + " + " +
                    std::to_string(groups - 1) + ") / " + std::to_string(groups) + " * " +
                    std::to_string(s.rows) + ";\n    const int own = ((unsigned)x < " +
                    std::to_string(s.rows) + "u ? x : 0) / " + std::to_string(groups) + ";\n"
@@ -112,7 +106,7 @@ Variant stride(const Shape &s, long long rows_per_thread, bool home) {
     << "    const float value = values[p * " << s.width << " + i];\n"
     << "    out[at] = match ? __fadd_rn(current, value) : current;\n"
     << "  }\n}\n";
-  return {std::string(home ? "stride0 " : "stride ") + std::to_string(rows_per_thread), o.str(),
+  return {std::string(stray == Stray::FirstRow ? "stride0 " : "stride ") + std::to_string(rows_per_thread), o.str(),
           {{"scatter", unsigned((threads + 255) / 256), 256}}};
 }
 
@@ -236,8 +230,8 @@ int main(int argc, char **argv) try {
     for (long long rows_per_thread : {16ll, 64ll, 256ll, 1024ll})
       if (rows_per_thread * 2 <= s.rows) {
         variants.push_back(walk(s, rows_per_thread));
-        variants.push_back(stride(s, rows_per_thread, false));
-        variants.push_back(stride(s, rows_per_thread, true));
+        variants.push_back(stride(s, rows_per_thread, Stray::NearestRow));
+        variants.push_back(stride(s, rows_per_thread, Stray::FirstRow));
         if (reject) {
           std::string &source = variants.back().source;
           source.replace(source.find("__fadd_rn(current, value)"), 25, "current");
