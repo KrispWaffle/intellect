@@ -602,6 +602,12 @@ adapter the tests run does; see
 read narrow inputs; `generate()` refuses them for assembly, and its error names
 `widen()` and `nn::load(path, nn::HalfFloats::Widen)`, which widen on the host.
 
+SmolLM2-1.7B with its bf16 weights kept decodes within 1e-4 of the largest
+logit of PyTorch's float32 run on the same weights, on the CPU, CUDA and
+WebGPU, and no farther from PyTorch's bf16 run than that run is from float32;
+[benchmarks/2026-11-18-smollm2-bf16-pytorch](https://github.com/KrispWaffle/intellect/tree/main/benchmarks/2026-11-18-smollm2-bf16-pytorch)
+has the comparison and its tolerances.
+
 ## Limits
 
 Views that share storage, arbitrary strides, symbolic dynamic dimensions and
