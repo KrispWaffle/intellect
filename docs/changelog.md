@@ -53,7 +53,7 @@ collapsed. -->
     - `nn::load(path)` keeps F16 and BF16 tensors as f16 and bf16 tensors instead of
       widening them to float32. Optimizers and x86-64 assembly need float32: load with
       `nn::HalfFloats::Widen`, or `widen()` the tensor. `Module::load_state_dict` still
-      widens an f16 or bf16 entry into its float32 parameter. (#142)
+      widens an f16 or bf16 entry into its float32 parameter. ([#257](https://github.com/KrispWaffle/intellect/pull/257))
 
     ### Added
 
