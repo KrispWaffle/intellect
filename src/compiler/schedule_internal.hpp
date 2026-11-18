@@ -9,6 +9,8 @@
 namespace schedule_detail {
 bool is_leaf(const IOp &node);
 bool is_elementwise(const IOp &node);
+bool calls_math_library(const IOp &node);
+bool calls_math_library(const IOp &value, const std::unordered_set<const IOp *> &stored);
 bool contiguous_reduction(const IOp &reduce);
 bool transposed_view(const IOpPtr &operand);
 bool is_scatter_stage(const StagePlan &stage);
