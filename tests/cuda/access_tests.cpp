@@ -474,7 +474,8 @@ static void source_kernels() {
   check_entry_parameters(ptx, "axpy", 3); check_entry_parameters(ptx, "axpy2", 1);
   check_entry_parameters(ptx, "none", 0); check_entry_parameters(ptx, "absent", 2);
   check(true, "entries with one 64-bit parameter per binding, and absent entries, pass");
-  for (const std::string comment : {"\t// .entry axpy()\n", "/* .entry axpy() */\n", "/*\n.entry axpy()\n*/"}) {
+  for (const std::string comment : {"\t// .entry axpy()\n", "/* .entry axpy() */\n", "/*\n.entry axpy()\n*/",
+                                    ".file 1 \"a\\\"/*\"\n"}) {
     const auto shadowed = comment + ".visible .entry axpy(\n\t.param .u64 axpy_param_0, // .param .u32 x\n"
                           "\t.param .u64 axpy_param_1\n)\n";
     check_entry_parameters(shadowed, "axpy", 2);

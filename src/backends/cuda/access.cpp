@@ -469,7 +469,12 @@ void check_entry_parameters(std::string_view ptx, const std::string &entry, size
   for (size_t i = 0; i < ptx.size();) {
     if (ptx.substr(i, 2) == "//") i = std::min(ptx.find('\n', i), ptx.size());
     else if (ptx.substr(i, 2) == "/*") i = std::min(ptx.find("*/", i + 2), ptx.size() - 2) + 2;
-    else code += ptx[i++];
+    else if (ptx[i] == '"') {
+      const auto start = i++;
+      while (i < ptx.size() && ptx[i] != '"') i += ptx[i] == '\\' ? 2 : 1;
+      i = std::min(i + 1, ptx.size());
+      code.append(ptx.substr(start, i - start));
+    } else code += ptx[i++];
   }
   const std::string head = ".entry " + entry + "(";
   const auto at = code.find(head);
