@@ -480,7 +480,8 @@ on Linux. The CPU's name is read on Linux only.
 
 A trace with metrics has a **Metrics** tab: one chart per metric, its values
 against its steps, with the latest value, the number of steps and the lowest
-value above each chart, and a table of every metric below them.
+value above each chart, and a table of every metric below them in the same
+order. The charts fill the width of the window, as many to a row as fit.
 
 Training steps record their loss themselves, so a program that trains needs
 no changes: each `TrainStep` or `ResidentTrainStep` call adds a point to
@@ -514,8 +515,9 @@ worked out from when its steps were recorded, so a slowdown shows next to
 the loss it belongs to. With more than 512 points it measures over several
 steps at a time; the time between two steps alone is mostly noise.
 
-Under **System**, the tab charts what the recorder samples once a second
-while a program runs with `VIZ=1`, against time:
+Under **System**, below the training charts, the tab charts what the
+recorder samples once a second while a program runs with `VIZ=1`, against
+time:
 
 - `host memory (MiB)`: the process's resident memory;
 - `GPU N memory (MiB)` and `GPU N utilization (%)`, once the run has used

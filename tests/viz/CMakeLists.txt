@@ -10,8 +10,13 @@ intellect_add_test(viz.relay TIMEOUT 120 LABELS viz
     PROPERTIES SKIP_RETURN_CODE 77)
 
 if(INTELLECT_TEST_NODE)
-    intellect_add_test(viz.layout TIMEOUT 60 LABELS viz unit
-        COMMAND "${INTELLECT_TEST_NODE}" "${CMAKE_CURRENT_SOURCE_DIR}/test_viewer_layout.cjs")
+    set(viz_chromium)
+    if(INTELLECT_CHROMIUM)
+        set(viz_chromium --chromium "${INTELLECT_CHROMIUM}")
+    endif()
+    intellect_add_test(viz.layout TIMEOUT 300 LABELS viz unit
+        COMMAND "${INTELLECT_TEST_NODE}" "${CMAKE_CURRENT_SOURCE_DIR}/test_viewer_layout.cjs" ${viz_chromium}
+        PROPERTIES SKIP_RETURN_CODE 77)
     intellect_add_test(viz.profile TIMEOUT 60 LABELS viz unit
         COMMAND "${INTELLECT_TEST_NODE}" "${CMAKE_CURRENT_SOURCE_DIR}/test_viewer_profile.cjs")
     intellect_add_test(viz.download TIMEOUT 60 LABELS viz unit

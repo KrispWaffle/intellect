@@ -420,8 +420,14 @@ that the helpers reject bad registrations and set the documented properties.
   program's entry and one entry per stage, the rewrite sequence (the last
   snapshot must equal the scheduled graph), compile and run events, the
   2,000-entry limit, and the `VIZ=1` exit-time server over HTTP. `viz.layout`
-  runs the viewer's layout code under Node.js when it is installed, and
-  `viz.profile` its mapping and ranking of profile rows. `viz.download` checks
+  runs the viewer's layout code under Node.js when it is installed, then opens
+  the Metrics tab of a trace with training and system metrics, opened from a
+  file with a long name, in Chromium
+  (`-DINTELLECT_CHROMIUM`) at widths from 500 to 2560 pixels: no sideways
+  scrolling, every row of cards filled and of one kind, no negative axis
+  values for a metric that stays at 0, and the table in card order. Without
+  Chromium it skips after the Node.js checks. `viz.profile` checks its
+  mapping and ranking of profile rows. `viz.download` checks
   downloaded trace round trips, script escaping and the default profiler view.
   `viz.stages` checks stage entries and their merging, with a rejection case
   per rule, that merged stages in the trace `viz` writes have the same
