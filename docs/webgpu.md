@@ -449,9 +449,9 @@ layer is a sum over the weight's rows, `sum(weight * x, {1})`, which reads the
 weight in place: `matmul(x, transpose(weight))` stored a transposed copy of
 every weight on every token.
 
-The program loads the weights with `nn::HalfFloats::Keep`, so SmolLM2's bf16
-weights stay [bf16](operations.md#f16-and-bf16-inputs) on every device and in
-the browser export, and each token reads half the bytes. Every load widens
+`nn::load` keeps SmolLM2's bf16 weights, so they stay
+[bf16](operations.md#f16-and-bf16-inputs) on every device and in the browser
+export, and each token reads half the bytes. Every load widens
 them exactly, so the logits are the same as from float32 weights: on an
 RTX 5070 through Dawn, SmolLM2-360M gave the same logit bits from bf16 and
 widened weights for five cached tokens. `--f32` widens them on every device.
@@ -502,7 +502,11 @@ batch 2 with and without the prompt, classifier-free guidance, and the update
 to the next latent `[1, 4, 64, 64]`), and the VAE decoder (latent to
 `[3, 512, 512]`), whose output the host writes as a PNG. GroupNorm, SiLU,
 GEGLU, nearest 2x upsampling, and attention are composed from intellect's
-operations in the example. Everything runs in float32.
+operations in the example. Everything runs in float32, and the example loads
+the fp16 files with `nn::HalfFloats::Widen`: kept as
+[f16](operations.md#f16-and-bf16-inputs), they gave the same image, but each
+step on an RTX 5070 took 0.40 s instead of 0.23 s and decoding 0.65 s instead
+of 0.37 s.
 
 On an RTX 5070 with Vulkan on Linux, a 20-step image takes about 14.5 s:
 compiling the three kernels 3 s (7 s before the driver has cached their

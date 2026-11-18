@@ -1125,16 +1125,19 @@ ARRAY tensors, like the dictionary PyTorch's `state_dict()` returns.
 `safetensors.torch.load_file` and the files `safetensors.torch.save_file` writes
 open with `nn::load`. `save` writes each tensor in its
 [storage type](#creating-tensors): F32, F16 or BF16. `load` reads F32 bit for
-bit and widens the dtypes float32 holds exactly: F16 and BF16 (subnormals,
-`-0`, infinities and NaN payloads included), BOOL, and the integers U8, I8,
-U16, I16, U32, I32, U64 and I64, so a file with int64 position ids, label
-tensors or boolean masks loads as float32 tensors, and saving it again writes
-F32. `nn::load(path, nn::HalfFloats::Keep)` instead returns each F16 and BF16
-tensor as an f16 or bf16 tensor holding the file's bits, in half the memory,
-for inference on a backend that reads them; `save` writes them back as F16
-and BF16, and other dtypes load as with the default `HalfFloats::Widen`.
-Training needs float32: an optimizer refuses an f16 or bf16 parameter, and
-optimizer and generator state refuses an f16 or bf16 entry. An integer outside `[-2^24, 2^24]` or a BOOL byte
+bit and returns each F16 and BF16 tensor as an
+[f16 or bf16 tensor](operations.md#f16-and-bf16-inputs) holding the file's
+bits, in half the memory, which `save` writes back as F16 and BF16. It widens
+BOOL and the integers U8, I8, U16, I16, U32, I32, U64 and I64, which float32
+holds exactly, so a file with int64 position ids, label tensors or boolean
+masks loads as float32 tensors, and saving it again writes F32.
+`nn::load(path, nn::HalfFloats::Widen)` also widens F16 and BF16 exactly
+(subnormals, `-0`, infinities and NaN payloads included), as `widen()` does.
+C, LLVM, CUDA, Nerve and WGSL kernels read f16 and bf16 inputs, but
+`generate()` refuses them for assembly, and training needs float32: an
+optimizer refuses an f16 or bf16 parameter, and optimizer and generator state
+refuses an f16 or bf16 entry. `Module::load_state_dict` widens an f16 or bf16
+entry into its float32 parameter. An integer outside `[-2^24, 2^24]` or a BOOL byte
 other than 0 or 1 is rejected with an error naming the tensor, the element and
 the value, because float32 would round it (see
 [integer and boolean values](operations.md#integer-and-boolean-values)). Any

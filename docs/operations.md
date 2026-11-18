@@ -571,10 +571,10 @@ ids and the indices `argmax` and `argmin` return are float32 integers, exact up
 to 2^24 in magnitude. Comparisons return `1.0f` or `0.0f`, and `where` treats
 any nonzero condition as true, so a mask is a float32 tensor of zeros and
 ones. There is no integer or boolean dtype and no integer arithmetic: `/`
-divides in float32 and does not truncate. `nn::load` widens integer, BOOL, F16
-and BF16 safetensors to float32, or keeps F16 and BF16 as
-[narrow inputs](#f16-and-bf16-inputs) when asked to, and rejects values
-float32 cannot hold exactly (see [checkpoint files](api.md#checkpoint-files)). Computing in float16 or
+divides in float32 and does not truncate. `nn::load` widens integer and BOOL
+safetensors to float32, keeps F16 and BF16 as
+[narrow inputs](#f16-and-bf16-inputs) unless asked to widen them, and rejects
+values float32 cannot hold exactly (see [checkpoint files](api.md#checkpoint-files)). Computing in float16 or
 bfloat16 is future work.
 
 ## f16 and bf16 inputs
@@ -598,8 +598,9 @@ reads each narrow input as packed `u32` words, two elements to a word. WGSL
 lets an implementation flush a subnormal that `bitcast` produces, so a bf16
 subnormal is exact on WebGPU only where the implementation keeps it, as every
 adapter the tests run does; see
-[numerical behavior](webgpu.md#numerical-behavior). C, LLVM, CUDA and WGSL read narrow
-inputs; `generate()` refuses them for assembly.
+[numerical behavior](webgpu.md#numerical-behavior). C, LLVM, CUDA and WGSL
+read narrow inputs; `generate()` refuses them for assembly, and its error names
+`widen()` and `nn::load(path, nn::HalfFloats::Widen)`, which widen on the host.
 
 ## Limits
 

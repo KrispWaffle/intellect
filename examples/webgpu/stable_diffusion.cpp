@@ -50,7 +50,10 @@ namespace
   class Weights
   {
   public:
-    explicit Weights(const fs::path &file) : state(nn::load(file)), file(file) {}
+    // Kept as f16, the fp16 files give the same image, but on an RTX 5070 with
+    // WebGPU each step took 0.40 s instead of 0.23 s and decoding 0.65 s
+    // instead of 0.37 s, so they are widened to float32.
+    explicit Weights(const fs::path &file) : state(nn::load(file, nn::HalfFloats::Widen)), file(file) {}
     T operator()(const std::string &name) const
     {
       auto it = state.find(name);
