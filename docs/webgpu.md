@@ -564,10 +564,12 @@ an RTX 3060 Ti with Vulkan:
 reason, and still runs it to check that every output is written.
 
 An [f16 or bf16 input](operations.md#f16-and-bf16-inputs) binds as
-`array<u32>`, two elements to a word, and each load widens its element with
-integer operations and `bitcast` only, so no float arithmetic can flush or
+`array<u32>`, two elements to a word. Each load widens bf16 with integer
+operations and `bitcast`, and f16 with `unpack2x16float` when the value is
+normal and integer operations otherwise, so no float arithmetic can flush or
 assume anything: subnormals, `-0`, infinities and NaN payloads keep their
-values. `execution.storage_webgpu` reads every pattern of each type bit for
+values. A stage widens each element once where several lanes of an output
+block read it. `execution.storage_webgpu` reads every pattern of each type bit for
 bit on an RTX 5070 with Vulkan on Linux, and `webgpu.browser` does in
 Chromium 141 on the same GPU, and on SwiftShader.
 

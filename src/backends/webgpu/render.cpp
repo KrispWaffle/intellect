@@ -5,6 +5,7 @@
 #include <climits>
 #include <cstdio>
 #include <limits>
+#include <map>
 #include <sstream>
 #include <stdexcept>
 #include <unordered_map>
@@ -71,20 +72,22 @@ constexpr const char *helper_source[HelperCount] = {
     "  let v = select(s, c, (quadrant & 1) == 1);\n"
     "  return select(v, -v, quadrant >= 2);\n"
     "}\n",
-    // Element i of a 16-bit array packed two to a u32, widened with integer
-    // steps and bitcast only: float arithmetic could flush subnormals or
-    // assume no infinity or NaN, and these keep every pattern's bits.
+    // Element i of a 16-bit array packed two to a u32. Float arithmetic could
+    // flush subnormals or assume no infinity or NaN, so the widenings keep
+    // every pattern's bits with integer steps and bitcast.
     "fn widen_bf16(word: u32, i: u32) -> f32 {\n"
     "  return bitcast<f32>(select(word << 16u, word & 0xffff0000u, (i & 1u) == 1u));\n"
     "}\n",
-    // f16 subnormals are normal float32 values.
+    // unpack2x16float converts a normal f16 exactly in one instruction, but
+    // nothing promises it keeps subnormals or NaN payloads; those, zeros and
+    // infinities take integer steps. f16 subnormals are normal float32 values.
     "fn widen_f16(word: u32, i: u32) -> f32 {\n"
     "  let h = (word >> ((i & 1u) * 16u)) & 0xffffu;\n"
     "  let sign = (h & 0x8000u) << 16u;\n"
     "  let e = (h >> 10u) & 0x1fu;\n"
+    "  if (e != 0u && e != 31u) { return unpack2x16float(h).x; }\n"
     "  let m = h & 0x3ffu;\n"
     "  if (e == 31u) { return bitcast<f32>(sign | 0x7f800000u | (m << 13u)); }\n"
-    "  if (e != 0u) { return bitcast<f32>(sign | ((e + 112u) << 23u) | (m << 13u)); }\n"
     "  if (m == 0u) { return bitcast<f32>(sign); }\n"
     "  let p = firstLeadingBit(m);\n"
     "  return bitcast<f32>(sign | ((p + 103u) << 23u) | ((m << (23u - p)) & 0x7fffffu));\n"
@@ -218,6 +221,11 @@ private:
   }
   std::unordered_map<int, std::string> val_map;
   size_t indent = 1;
+  // (global, index id) -> the value and block depth of a narrow element
+  // already widened. The lanes of an output block load the same element; a
+  // shader compiler merges repeated f32 loads but not repeated widenings,
+  // which left Stable Diffusion's steps with f16 weights 3.3 times slower.
+  std::map<std::pair<size_t, int>, std::pair<std::string, size_t>> widened;
 
   template <class... Parts> void emit(const Parts &...parts) {
     out << std::string(indent * 2, ' ');
@@ -346,6 +354,7 @@ private:
       if (std::find(spec.loops.begin(), spec.loops.end(), u->src[0]) == spec.loops.end()) {
         indent--;
         emit("}");
+        std::erase_if(widened, [&](const auto &entry) { return entry.second.second > indent; });
       }
       if (tree_loop && u->src[0] == tree_loop)
         tree_combine(val(tree_acc));
@@ -383,8 +392,15 @@ private:
       val_map[u->id] = name;
       break;
     case Op::LOAD: {
-      const StorageType storage = info.storage[static_cast<size_t>(std::get<int>(u->src[0]->arg))];
+      const auto global = static_cast<size_t>(std::get<int>(u->src[0]->arg));
+      const StorageType storage = info.storage[global];
+      const std::pair key{global, u->src[1]->id};
+      if (const auto it = widened.find(key); it != widened.end()) {
+        val_map[u->id] = it->second.first;
+        break;
+      }
       emit("let ", name, " = ", read_element(val(u->src[0]), storage, val(u->src[1])), ";");
+      if (storage != StorageType::F32) widened[key] = {name, indent};
       val_map[u->id] = name;
       break;
     }

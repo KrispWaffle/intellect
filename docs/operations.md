@@ -588,10 +588,11 @@ depend on storage, so the kernel gives the same bits as the same graph on the
 `widen()`ed tensors, while reading half the input bytes.
 Generated C, LLVM IR and CUDA widen with integer operations and one exact
 multiply by 2^112 for f16, which needs subnormals to survive (no
-flush-to-zero; NVRTC runs with `--ftz=false`). WGSL widens with integer
-operations and `bitcast` only, since WebGPU may flush subnormals and assume
-no infinity or NaN in float arithmetic; it reads each narrow input as packed
-`u32` words, two elements to a word. C, LLVM, CUDA and WGSL read narrow
+flush-to-zero; NVRTC runs with `--ftz=false`). WebGPU may flush subnormals
+and assume no infinity or NaN in float arithmetic, so WGSL widens bf16 with
+integer operations and `bitcast`, and f16 with `unpack2x16float` for normal
+values and integer operations for zeros, subnormals, infinities and NaN; it
+reads each narrow input as packed `u32` words, two elements to a word. C, LLVM, CUDA and WGSL read narrow
 inputs; `generate()` refuses them for assembly.
 
 ## Limits
