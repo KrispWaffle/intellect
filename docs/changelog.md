@@ -18,9 +18,10 @@ collapsed. -->
 
     ### Breaking changes
 
-    - A CUDA kernel skips an input whose tensor's `version` has not moved since its
-      last upload, as Nerve and WebGPU kernels and CUDA `jit()` functions do, instead
-      of comparing it with a host copy. A write through a span kept from an earlier
+    - With `reuse_device_buffers`, a CUDA kernel skips an input whose tensor's
+      `version` has not moved since its last upload, as Nerve and WebGPU kernels do
+      and CUDA `jit()` functions do for captured tensors, instead of comparing it
+      with a host copy. A write through a span kept from an earlier
       `values()` call is no longer uploaded, and a span bound with `bind_input`
       uploads on every run.
     - `nn::Adam` and `nn::AdamW` take `betas` as one `std::pair<float, float>`, in

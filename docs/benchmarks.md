@@ -1028,7 +1028,7 @@ CSV columns are in milliseconds:
 |---|---|
 | NVRTC, module load | One compile cost each. |
 | Allocation | Median; excludes cleanup. Reused allocations are paid before sampling. |
-| Upload | Median; comparing inputs with their last upload, then synchronous pageable-host copies of the changed ones. Warmed reuse samples copy nothing. |
+| Upload | Median; synchronous pageable-host copies. Allocation samples copy every input; reuse samples copy only inputs whose tensor `version` moved, so warmed reuse samples copy nothing. |
 | Download | Median; synchronous pageable-host copy. |
 | Execution | GPU events around stage launches only. |
 | Wall | Median whole `run_into`, including validation, synchronization and cleanup; need not equal the sum of the components. |

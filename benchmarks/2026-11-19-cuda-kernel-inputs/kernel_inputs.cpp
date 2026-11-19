@@ -83,6 +83,8 @@ int main(int argc, char **argv) {
       else throw std::runtime_error("unknown argument " + arg);
     }
     const bool all = which == "all";
+    if (!all && which != "kernel" && which != "span" && which != "call")
+      throw std::runtime_error("unknown case " + which);
     CompileOptions retained{Device::cuda()}, fresh{Device::cuda()};
     fresh.cuda.reuse_device_buffers = false;
 
@@ -112,12 +114,12 @@ int main(int argc, char **argv) {
         kernel.run_into(output);
         Row row;
         for (int r = 0; r < rounds; ++r) {
-          if (span) span_weight[size_t(r)] += 0.5f;
+          previous = output;
+          if (span) span_weight[size_t(r) % span_weight.size()] += 0.5f;
           else x->values()[size_t(r) % size_t(width)] += 0.5f;
           std::fill(output.begin(), output.end(), std::nanf(""));
           kernel.run_into(output);
           if (output == previous) throw std::runtime_error(std::string(name) + ": the input change did not reach the output");
-          previous = output;
           require_same(output, reference.run(), name);
           double ms = 0, upload = 0, execute = 0;
           for (int i = 0; i < runs; ++i) {
@@ -153,12 +155,12 @@ int main(int argc, char **argv) {
         f.call_into(args, {out});
         Row row;
         for (int r = 0; r < rounds; ++r) {
-          input->values()[size_t(r)] += 0.5f;
+          previous.assign(out->values().begin(), out->values().end());
+          input->values()[size_t(r) % (size_t(rows) * size_t(width))] += 0.5f;
           std::fill(out->values().begin(), out->values().end(), std::nanf(""));
           f.call_into(args, {out});
           std::vector<float> got(out->values().begin(), out->values().end());
           if (got == previous) throw std::runtime_error("call: the input change did not reach the output");
-          previous = got;
           require_same(got, reference.run(), pass ? "captured" : "call");
           double ms = 0, upload = 0, execute = 0;
           for (int i = 0; i < runs; ++i) {
