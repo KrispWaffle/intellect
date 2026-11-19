@@ -522,7 +522,7 @@ int main(int argc, char **argv) {
     Totals totals;
     const auto pinned = device.type == genType::WGSL
                             ? std::vector<uint64_t>{630264003, 630264921, 3576538741, 3576539150, 3576539050,
-                                                    4284221184, 4284221648, 4284221996}
+                                                    4284221184, 4284221648, 4284221996, 2136109619}
                             : std::vector<uint64_t>{};
     for (uint64_t pin : pinned) run_case(device, root, "pinned-seed-" + std::to_string(pin), false, pin, 8, totals);
     for (uint64_t index = 0; index <= cases; ++index) {

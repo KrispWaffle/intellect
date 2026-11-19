@@ -899,7 +899,7 @@ them. A plan may offer at most 64 combinations. The test prints the choice
 points, the references rebuilt, and the outputs whose bits the plan's order
 changed.
 
-WebGPU runs Baseline and Default, after the two pinned cases
+WebGPU runs Baseline and Default, after the nine pinned cases
 [below](#a-seed-that-finds-a-bug). The generator records which kinds of
 operation each output drew. Measured on Dawn with Vulkan on an RTX 3060 Ti,
 WGSL computes minimum, maximum, ReLU, comparisons and `where`, gather,
@@ -1139,6 +1139,13 @@ The earlier finds show the pattern:
   of the tolerance and the bound propagated through the graph
   ([GPU graph fuzzing](#gpu-graph-fuzzing)), which the absolute error of
   `log` and the slope of `sqrt` near 0 widen.
+- Sweep seed 2136108716 (case 2136109619) failed a WebGPU output by 7%.
+  Vulkan folded `(x + y) - y` to `x`, so a later `x < v` came out false
+  where float32's rounding made it true, and `where` took its other operand.
+  A comparison whose operands lie within their bounds of each other may come
+  out either way, so the elements `where` chose there are only checked to be
+  written.
+  `codegen.fuzz.webgpu` runs it as a ninth pinned case.
 
 ## Sanitizers
 
