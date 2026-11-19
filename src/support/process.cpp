@@ -133,20 +133,15 @@ std::vector<Member> members(pid_t root) {
 std::vector<Member> members(pid_t root) { return {{root, 0, false}}; }
 #endif
 
-std::uint64_t tree_memory(pid_t root) {
-  std::uint64_t total = 0;
-  for (const auto &member : members(root)) total += member.bytes;
-  return total;
-}
-
-// Without a group, every descendant is found before any is killed: a compiler
-// driver killed first would leave its subprocesses running, no longer its
-// descendants.
-void kill_all(pid_t child, bool group) {
+// Without a group, the processes sampled over the limit die with every
+// descendant found now: a driver that exits first leaves its subprocesses
+// running, no longer its descendants.
+void kill_all(pid_t child, bool group, const std::vector<Member> &sampled) {
   if (group) {
     kill(-child, SIGKILL);
     return;
   }
+  for (const auto &member : sampled) kill(member.pid, SIGKILL);
   for (const auto &member : members(child)) kill(member.pid, SIGKILL);
 }
 #endif
@@ -642,6 +637,7 @@ Exit Child::wait() {
       }
   };
   std::optional<Exit> stopped;
+  std::vector<Member> sampled;
   if (!timeout && !memory_limit) {
     reap();
   } else {
@@ -650,12 +646,17 @@ Exit Child::wait() {
       auto until = memory_limit ? std::chrono::steady_clock::now() + memory_poll : started + *timeout;
       if (timeout) until = std::min(until, started + *timeout);
       if (reaped.wait_until(until) == std::future_status::ready) break;
+      if (memory_limit) {
+        sampled = members(pid);
+        std::uint64_t held = 0;
+        for (const auto &member : sampled) held += member.bytes;
+        if (held > *memory_limit) {
+          stopped = Exit{Exit::Kind::MemoryLimit, static_cast<long long>(*memory_limit)};
+          break;
+        }
+      }
       if (timeout && std::chrono::steady_clock::now() >= started + *timeout) {
         stopped = Exit{Exit::Kind::TimedOut, timeout->count()};
-        break;
-      }
-      if (memory_limit && tree_memory(pid) > *memory_limit) {
-        stopped = Exit{Exit::Kind::MemoryLimit, static_cast<long long>(*memory_limit)};
         break;
       }
     }
@@ -668,7 +669,7 @@ Exit Child::wait() {
         reaped.wait_for(report_grace);
       }
     }
-    if (stopped) kill_all(pid, group);
+    if (stopped) kill_all(pid, group, sampled);
     reaped.get();
   }
   if (group || (error && error != ECHILD)) signal(SIGKILL);
