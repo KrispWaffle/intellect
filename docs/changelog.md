@@ -88,7 +88,7 @@ collapsed. -->
       entry search skips comments and string literals. ([#261](https://github.com/KrispWaffle/intellect/pull/261))
     - `cuda_op()` runs a CUDA function you wrote yourself as an operation in a graph,
       over other tensors' values and feeding other operations, on CUDA and Nerve,
-      with an optional gradient of your own. (#150)
+      with an optional gradient of your own. ([#262](https://github.com/KrispWaffle/intellect/pull/262))
     - `CompileOptions::cuda.compile_cache_directory` turns on the PTX cache for
       kernels and programs. ([#193](https://github.com/KrispWaffle/intellect/pull/193))
     - `intellect list devices` prints a table that fits the terminal, with GPU names
