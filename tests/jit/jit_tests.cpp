@@ -627,8 +627,6 @@ void same_bits(const std::vector<float> &a, const std::vector<float> &b, const s
           what + " differs at " + std::to_string(i));
 }
 
-// Both loaders bind a kernel's calls to the same libm, so every math function
-// the renderers call gives the same bits through either.
 void loaders_agree(const JitOptions &opts, const fs::path &clang) {
   std::vector<float> values{0.0f, -0.0f, 1e-40f, 1e-30f, 0.5f, 88.5f, -100.0f, 1e30f,
                             std::numeric_limits<float>::infinity(), -std::numeric_limits<float>::infinity(),
@@ -654,8 +652,9 @@ void loaders_agree(const JitOptions &opts, const fs::path &clang) {
     for (const auto &[name, graph] : calls) {
       GenerateOptions go;
       go.backend = type;
-      if (type == genType::ASM && std::string_view(name) != "fabsf" && std::string_view(name) != "sqrtf")
-        continue; // the assembly renderer refuses the others and calls no library function
+      const bool assembly_renders = std::string_view(name) == "fabsf" || std::string_view(name) == "sqrtf";
+      if (type == genType::ASM && !assembly_renders)
+        continue;
       const auto kernel = generate(graph, go);
       const std::string what = std::string(name) + " in a " +
                                (type == genType::C ? "C" : type == genType::ASM ? "assembly" : "LLVM") + " kernel";
@@ -688,15 +687,13 @@ void in_memory_loading(const JitOptions &opts, const fs::path &root) {
   check(files() == std::set<std::string>{"compiler.log", "entry.c", "kernel.c", "module.so"},
         "shared_library links a module in the work directory");
 
-  // .reloc gives the object a relocation that the linker resolves and the
-  // in-memory loader does not know.
   const auto fallbacks = jit_detail::loader_fallbacks();
   GenerateOptions assembly;
   assembly.backend = genType::ASM;
-  auto unknown = generate(tensor({3}, {1, 2, 3}) + tensor(2.0f), assembly);
-  unknown.source += "\n.section .data.rel.ro,\"aw\"\n.p2align 3\n.reloc ., R_X86_64_SIZE64, " +
-                    unknown.kernel_name + "\n.quad 0\n";
-  equal(run_poisoned(JitKernel::compile(unknown, keep), "a kernel with an unknown relocation"), {3, 4, 5});
+  auto unknown_relocation = generate(tensor({3}, {1, 2, 3}) + tensor(2.0f), assembly);
+  unknown_relocation.source += "\n.section .data.rel.ro,\"aw\"\n.p2align 3\n.reloc ., R_X86_64_SIZE64, " +
+                    unknown_relocation.kernel_name + "\n.quad 0\n";
+  equal(run_poisoned(JitKernel::compile(unknown_relocation, keep), "a kernel with an unknown relocation"), {3, 4, 5});
   check(jit_detail::loader_fallbacks() == fallbacks + 1, "an unknown relocation falls back to the system loader");
   const auto fell_back = files();
   check(fell_back.count("module.so") && fell_back.count("kernel.o"),

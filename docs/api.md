@@ -612,9 +612,9 @@ writable, applies their relocations, then makes code read and execute only and
 constants read only, so no page is ever writable and executable. The objects'
 own global definitions bind first, as `-Wl,-Bsymbolic` binds a shared
 library's, then the process's symbols, then libm, so math functions run the
-same code as from a shared library. Destroying the kernel unmaps it. On a miss
-this saves the link: 9 to 26 ms of a 41 to 194 ms build on the card's
-measurements ([JIT loading](performance.md#jit-loading)).
+same code as from a shared library. Destroying the kernel unmaps it. A miss
+skips the link, and a JitKernel's entry compiles beside its kernel; a hit is
+as fast as before ([JIT loading](performance.md#jit-loading)).
 
 Elsewhere, and with `JitOptions::shared_library = true`, the JIT links a
 shared library (`module.so`, `module.dylib` or `module.dll`) and loads it with

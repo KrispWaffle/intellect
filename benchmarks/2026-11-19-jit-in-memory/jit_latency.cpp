@@ -9,7 +9,8 @@
 //   train   Adam::compile of a transformer's training step, which runs one step
 // "module" is the time from the start of a CPU program's module build to the
 // first kernel loaded from it; "total" is the whole call. Every result must
-// match the first round's bits, and layer must also match a host reference.
+// match the first round's bits; layer must also match a host reference, kernel
+// must overwrite an output poisoned with NaN, and train must change a parameter.
 #include "intellect.hpp"
 #include "runtime/capture_hooks.hpp"
 #include "../../examples/training/transformer.hpp"
@@ -21,6 +22,7 @@
 #include <functional>
 #include <iostream>
 #include <map>
+#include <span>
 #include <stdexcept>
 #include <string>
 #include <vector>
@@ -71,7 +73,7 @@ TensorList layer(const TensorList &in, const std::shared_ptr<Tensor> &gain) {
   return {nn::log_softmax(norm * gain)};
 }
 
-void check_layer(const std::vector<float> &out, const std::vector<float> &x, const std::vector<float> &gain) {
+void check_layer(std::span<const float> out, std::span<const float> x, std::span<const float> gain) {
   for (int row = 0; row < 4; ++row) {
     double m = 0, var = 0, z[16], top = -1e300, total = 0;
     for (int i = 0; i < 16; ++i) m += x[row * 16 + i] / 16.0;
@@ -92,9 +94,10 @@ struct Workload {
 std::vector<float> run_layer(const CompileOptions &options) {
   auto gain = batch({16}, 0.25f), x = batch({4, 16}, 0.5f);
   auto f = jit([&](const TensorList &in) { return layer(in, gain); }, options);
-  auto out = f({x})[0]->values();
-  check_layer(out, x->values(), gain->values());
-  return out;
+  const auto result = f({x});
+  const auto values = result[0]->values();
+  check_layer(values, x->values(), gain->values());
+  return {values.begin(), values.end()};
 }
 
 struct Model {
@@ -116,12 +119,20 @@ struct Model {
 
 std::vector<float> run_train(const CompileOptions &options) {
   Model m;
+  std::vector<float> before;
+  for (const auto &p : m.model->parameters()) before.push_back(p->values()[0]);
   nn::Adam optimizer(m.model->parameters(), 0.002f);
   auto step = optimizer.compile(m.loss, options);
   const float loss = step();
   if (!std::isfinite(loss)) throw std::runtime_error("the training step's loss is not finite");
   std::vector<float> out{loss};
-  for (const auto &p : m.model->parameters()) out.push_back(p->values().at(0));
+  bool updated = false;
+  for (size_t i = 0; i < m.model->parameters().size(); ++i) {
+    const float value = m.model->parameters()[i]->values()[0];
+    updated |= value != before[i];
+    out.push_back(value);
+  }
+  if (!updated) throw std::runtime_error("the training step changed no parameter");
   return out;
 }
 }
@@ -150,7 +161,13 @@ int main(int argc, char **argv) {
     std::vector<Workload> workloads{
         {"layer", run_layer},
         {"kernel",
-         [&](const CompileOptions &options) { return JitKernel::compile(logits, options.native).run(); }},
+         [&](const CompileOptions &options) {
+           std::vector<float> out(logits.bindings.back().numel, std::nanf(""));
+           JitKernel::compile(logits, options.native).run_into(out);
+           for (float v : out)
+             if (!std::isfinite(v)) throw std::runtime_error("the kernel left an output unwritten");
+           return out;
+         }},
         {"train", run_train}};
     std::map<std::string, std::vector<std::uint32_t>> expected;
     std::cout << "label,compiler,round,workload,cache,total_ms,module_ms\n";

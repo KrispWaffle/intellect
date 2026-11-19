@@ -1,6 +1,3 @@
-// The in-memory loader on objects from the JIT's compilers: relocations
-// across objects and to libm, page protections, unmapping, and objects it
-// must refuse whole, damaged ones included.
 #include "runtime/elf_loader.hpp"
 #include "support/check.hpp"
 #include <bit>
@@ -30,7 +27,6 @@ std::string compile(const std::string &compiler, const std::string &name, const 
   return {std::istreambuf_iterator<char>(in), {}};
 }
 
-// The permissions of the mapping that holds address, or empty when none does.
 std::string protection(const void *address) {
   std::ifstream maps("/proc/self/maps");
   const auto at = reinterpret_cast<std::uintptr_t>(address);

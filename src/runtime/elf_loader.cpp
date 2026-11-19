@@ -148,8 +148,6 @@ struct Definition {
   size_t object, symbol;
 };
 
-// What a relocation's symbol resolves to: a definition in the image, or an
-// address outside it.
 struct Target {
   std::optional<Definition> defined;
   std::uint64_t outside = 0;
@@ -342,14 +340,16 @@ Image::Image(std::span<const Object> objects) {
     const auto value = linker.address(slot.first);
     std::memcpy(at(ReadOnly, slot.second), &value, 8);
   }
+  constexpr unsigned char int3 = 0xcc;
+  constexpr std::byte jmp_rip_relative[]{std::byte{0xff}, std::byte{0x25}};
+  constexpr std::uint64_t jmp_size = sizeof jmp_rip_relative + 4;
   for (const auto &[key, stub] : stubs) {
-    // jmp *slot(%rip), then int3 padding.
     std::byte *code = at(Code, stub.second);
-    std::memset(code, 0xcc, stub_size);
-    code[0] = std::byte{0xff};
-    code[1] = std::byte{0x25};
+    std::memset(code, int3, stub_size);
+    std::memcpy(code, jmp_rip_relative, sizeof jmp_rip_relative);
     const auto slot = linker.start[ReadOnly] + slots.at(key).second;
-    put32(code + 2, static_cast<std::int64_t>(slot - (reinterpret_cast<std::uint64_t>(code) + 6)), true);
+    put32(code + sizeof jmp_rip_relative,
+          static_cast<std::int64_t>(slot - (reinterpret_cast<std::uint64_t>(code) + jmp_size)), true);
   }
   for (const auto &r : all) {
     const auto &placed = *linker.parsed[r.object].placed[r.section];

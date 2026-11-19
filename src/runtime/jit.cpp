@@ -26,8 +26,8 @@
 #include <functional>
 #include <iterator>
 #include <optional>
-#include <span>
 #include <random>
+#include <span>
 #include <sstream>
 #include <stdexcept>
 #include <string>
@@ -528,6 +528,10 @@ static fs::path object_file(const fs::path &dir, const SourceFile &source) {
   return dir / fs::path(source.name).replace_extension(".o");
 }
 
+static fs::path log_file(const fs::path &dir, const SourceFile &source) {
+  return dir / fs::path(source.name).replace_extension(".log");
+}
+
 // One compiler per source, because the driver writes several objects only
 // into its working directory.
 static std::vector<fs::path> object_args(const SourceFile &source, const fs::path &dir) {
@@ -684,7 +688,6 @@ static fs::path build_module(const fs::path &compiler, const ModuleSources &sour
   return module;
 }
 
-// A cache record holds one object per source, each after its size and a newline.
 static std::string pack(const std::vector<std::string> &objects) {
   std::string record;
   for (const auto &object : objects)
@@ -719,8 +722,6 @@ static std::unique_ptr<elf_loader::Image> link_in_memory(const ModuleSources &so
   return std::make_unique<elf_loader::Image>(named);
 }
 
-// Throws elf_loader::Rejected when the loader cannot take the objects the
-// compiler wrote. A cached record it cannot take is compiled again.
 static std::unique_ptr<elf_loader::Image> load_objects(const fs::path &compiler,
                                                        const ModuleSources &sources,
                                                        const fs::path &dir, const JitOptions &options,
@@ -748,15 +749,14 @@ static std::unique_ptr<elf_loader::Image> load_objects(const fs::path &compiler,
       }
   std::vector<std::unique_ptr<process::Child>> children;
   for (const auto &source : sources)
-    children.push_back(start_compiler(compiler, object_args(source, dir), dir / fs::path(source.name).replace_extension(".log"), options));
+    children.push_back(start_compiler(compiler, object_args(source, dir), log_file(dir, source), options));
   // A compiler killed while it runs leaves its temporary files behind.
   for (auto &child : children)
     child->wait();
   std::vector<std::string> objects;
   for (size_t i = 0; i < sources.size(); i++) {
     const auto object = object_file(dir, sources[i]);
-    finish_compiler(*children[i], object, dir / fs::path(sources[i].name).replace_extension(".log"),
-                    compiler, what);
+    finish_compiler(*children[i], object, log_file(dir, sources[i]), compiler, what);
     std::ifstream in(object, std::ios::binary);
     objects.emplace_back(std::istreambuf_iterator<char>(in), std::istreambuf_iterator<char>());
     if (!in)

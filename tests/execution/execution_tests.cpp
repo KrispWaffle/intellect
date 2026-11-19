@@ -100,7 +100,7 @@ fs::path work() { return config.root / "work"; }
 // Modules loaded from below work(): Linux maps name them after their files are
 // gone, and Windows keeps their directories until the kernel goes. Elsewhere
 // nothing shows them.
-std::optional<size_t> live_modules() {
+std::optional<size_t> mapped_module_files() {
 #if defined(__linux__)
   std::ifstream maps("/proc/self/maps");
   std::set<std::string> files;
@@ -578,7 +578,6 @@ void ownership() {
   auto a = tensor({3}, {1, 2, 3});
   auto graph = a + tensor(2.0f);
   auto o = native(Backend::C);
-  // live_modules() counts module files, which only shared libraries have.
   o.native.shared_library = true;
   using LE = std::logic_error;
   {
@@ -600,10 +599,10 @@ void ownership() {
     moved = std::move(self);
     equal_bits(moved.run(), {3, 4, 5}, "self-move assignment");
     auto other = Kernel::compile(a * tensor(2.0f), o);
-    const auto both = live_modules();
+    const auto both = mapped_module_files();
     if (both) check(*both == 2, "two live modules");
     other = std::move(moved);
-    const auto one = live_modules();
+    const auto one = mapped_module_files();
     if (one) check(*one == 1, "move assignment releases the destination module");
     equal_bits(other.run(), {3, 4, 5}, "move-assigned run");
     k = std::move(other);

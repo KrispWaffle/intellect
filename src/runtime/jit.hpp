@@ -37,9 +37,9 @@ struct JitOptions {
   bool keep_artifacts = false;
   // Modules built before, by any process, keyed by the compiler (its path and
   // its file's path, size and modification time), its arguments and every
-  // source byte. A hit
-  // starts no compiler. Empty disables the cache; cache errors never fail a
-  // build, and a record the loader cannot take is compiled again.
+  // source byte. A hit starts no compiler. Empty disables the cache; cache
+  // errors never fail a build, and a record the loader cannot take is
+  // compiled again.
   // Anyone who can write this directory can run code in this process.
   std::filesystem::path compile_cache_directory = default_jit_cache_directory();
   // On Linux x86-64 the compiler writes an object per source, which the JIT
