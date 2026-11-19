@@ -562,8 +562,8 @@ in the tooltip of its **Result** cell. The search tells three reasons apart:
 
 - the plan did not render, or its source did not compile. The reason is the
   error's message; a C or LLVM trial compile that runs past the search's
-  `compile_timeout` says it timed out, and one over its memory limit says so. A plan that did not render has no
-  source to show;
+  `compile_timeout` says it timed out, and one over its memory limit says so.
+  A plan that did not render has no source to show;
 - an output differs from the requested plan's: by more than the bound its
   reordered sums allow, or by any bit for a plan that adds its sums in the
   requested order. The reason names the first such output and both values;

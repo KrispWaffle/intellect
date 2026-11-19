@@ -841,7 +841,8 @@ cases retain coverage of empty tensors and special values.
 
 Then `maximum(relu(x), x) - y` on one-element inputs runs on C and must match
 its reference. GCC 13 at `-O2` once ran out of memory compiling that stage
-(#148), so a regression fails at the compile timeout.
+(#148), so a regression fails at the compile timeout or the compile memory
+limit, whichever it reaches first.
 
 The test prints the seed and backend variant before running it and writes
 `graph.txt`, generated sources and plans to

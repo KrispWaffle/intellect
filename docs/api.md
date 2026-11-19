@@ -596,7 +596,8 @@ starts hold together. It defaults to `default_compile_memory_limit()`: half the
 machine's physical memory, at most 16 GiB. With GCC 13.3, the largest kernel
 measured, a 96-layer transformer's training step, compiles in 9 GiB, while one
 generated kernel once grew past 50 GB, which the limit stops in under half a
-minute instead of at the timeout. Linux counts the resident and swapped memory
+minute instead of at the timeout
+([measurements](https://github.com/KrispWaffle/intellect/blob/main/benchmarks/2026-11-19-compiler-memory/README.md)). Linux counts the resident and swapped memory
 of the compiler and its descendants, macOS their physical footprint, and
 Windows the most the compiler's job has committed. A process whose parent
 exits before it is no longer a descendant and no longer counts. The JIT checks
@@ -610,7 +611,7 @@ gives the compiler up to a second to end. GCC then names the function it was
 compiling, and the error names that stage:
 
 ```text
-jit: compiling stage 6 of the C kernel 'kernel' with '/usr/bin/gcc' used more than its 8 GiB memory limit; raise JitOptions::compile_memory_limit
+jit: compiling stage 6 of the C kernel 'kernel' with '/usr/bin/gcc' used more than its 16 GiB memory limit; raise JitOptions::compile_memory_limit
 ```
 
 On POSIX the compiler runs with `TMPDIR` set to the compile's work directory,
