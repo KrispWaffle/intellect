@@ -133,6 +133,11 @@ collapsed. -->
 
     ### Performance
 
+    - WebGPU widens an f16 or bf16 element that a workgroup's invocations share once,
+      into workgroup memory, and f16 without a branch, so Stable Diffusion's step runs
+      as fast with its fp16 weights kept as with float32: 0.224 s on an RTX 5070,
+      against 0.40 s before. `stable_diffusion.cpp` keeps them, and `--f32` widens
+      them. ([#273](https://github.com/KrispWaffle/intellect/pull/273))
     - Under `Default`, WebGPU runs attention with heads up to 80 wide as one stage
       that stores no scores. ([#215](https://github.com/KrispWaffle/intellect/pull/215))
     - CPU programs plan storage by value lifetime, as CUDA programs do, and `jit()`

@@ -208,7 +208,7 @@ convolutions 1.4 to 1.9 times slower. With few invocations the GPU idles: a
 3x3 convolution to [2, 1280, 8, 8] took 1.48 ms in 5,120 invocations of 8 x 4
 and 0.87 ms in 20,480 of 2 x 4.
 
-Two more rules serve these stages, in every mode:
+Three more rules serve these stages, in every mode:
 
 - A reduction's steps run as nested loops, one for each axis the sum's index
   divides by, so a convolution's terms need no division. In flat loops the
@@ -224,6 +224,36 @@ Two more rules serve these stages, in every mode:
   channels first took 4.0 ms in blocks, against 0.62 ms with the permute
   stored, its copy included. Padded inputs were stored already
   ([reduction prologues](performance.md#reduction-prologues)).
+- Neighboring invocations that read one element of an
+  [f16 or bf16 input](operations.md#f16-and-bf16-inputs), as a convolution's
+  output columns read its weights, would each widen it on every step. When an
+  input's index is a sum of loop variables times constants and aligned groups
+  of invocations read the same element, the stage runs its outermost reduction
+  loop in chunks: the workgroup widens every element a chunk reads once into
+  a tile of workgroup memory, at most 16 KiB, between two barriers, and the
+  terms read the tile. Groups of 2 invocations or more get a tile for f16,
+  whose widening takes about a dozen operations, and of 64 or more for bf16,
+  whose widening takes three. A stage with tiles keeps the invocations past
+  its outputs so that the whole workgroup reaches each barrier, and skips
+  their stores; one with fewer than 2^16 invocations runs workgroups of 128,
+  so that twice as many hide each other's barriers. Elements that no two
+  invocations share, as a decode mat-vec reads its weights, are widened as
+  they load. A chain of 8 of Stable Diffusion's 3x3 convolutions, `x`
+  [2, C, S, S], ran in (ms, median of two interleaved passes of 15 runs):
+
+  | C, S | float32 | f16 per element | f16 tiles | bf16 per element | bf16 tiles |
+  | --- | ---: | ---: | ---: | ---: | ---: |
+  | 1280, 8 | 6.9 | 14.4 | 8.0 | 6.6 | 6.6, per element |
+  | 1280, 16 | 15.2 | 50.1 | 17.0 | 19.2 | 16.9 |
+  | 640, 32 | 14.7 | 35.4 | 14.4 | 18.3 | 14.3 |
+  | 320, 64 | 13.3 | 31.3 | 12.7 | 16.2 | 12.5 |
+
+  The per-element columns are the loads before tiles, when the f16 widening
+  also branched on the exponent; the branch alone made these convolutions up
+  to 1.5 times slower. Widened per element or through a tile, every element
+  keeps its exact bits, so the results match float32 weights widened on the
+  host
+  ([benchmarks/2026-11-19-wgsl-narrow-tiles](https://github.com/KrispWaffle/intellect/tree/main/benchmarks/2026-11-19-wgsl-narrow-tiles)).
 
 An explicit plan may put a block on any WGSL stage whose compute is a nonempty
 matmul, sum, mean, min or max: `unroll_axis(stage, axis, lanes)` returns the
@@ -502,16 +532,19 @@ batch 2 with and without the prompt, classifier-free guidance, and the update
 to the next latent `[1, 4, 64, 64]`), and the VAE decoder (latent to
 `[3, 512, 512]`), whose output the host writes as a PNG. GroupNorm, SiLU,
 GEGLU, nearest 2x upsampling, and attention are composed from intellect's
-operations in the example. Everything runs in float32, and the example loads
-the fp16 files with `nn::HalfFloats::Widen`: kept as
-[f16](operations.md#f16-and-bf16-inputs), they gave the same image, but each
-step on an RTX 5070 took 0.40 s instead of 0.23 s and decoding 0.65 s instead
-of 0.37 s.
+operations in the example. Everything computes in float32, and the example
+keeps the fp16 files' weights as [f16](operations.md#f16-and-bf16-inputs),
+which the kernels widen as they load: the UNet holds 1.7 GB of weights on the
+GPU instead of 3.4 GB. `--f32` widens them to float32 at load instead, and
+gives the same image. On an RTX 5070 each step takes 0.224 s either way, and
+decoding 0.32 s with f16 weights against 0.37 s; before
+[f16 tiles](#output-blocks) a step with f16 weights took 0.40 s
+([benchmarks/2026-11-19-wgsl-narrow-tiles](https://github.com/KrispWaffle/intellect/tree/main/benchmarks/2026-11-19-wgsl-narrow-tiles)).
 
 On an RTX 5070 with Vulkan on Linux, a 20-step image takes about 14.5 s:
 compiling the three kernels 3 s (7 s before the driver has cached their
 shaders), each step 0.23 s after a first of 1.2 s, decoding 0.37 s, and the
-rest loading weights. Before [fused attention](#attention) a step took
+rest loading weights (measured with float32 weights). Before [fused attention](#attention) a step took
 0.30 s and the image about 16 s. Before [output blocks](#output-blocks) a
 step took 1.31 s, decoding 2.0 s, and the image 39 s.
 
@@ -569,9 +602,9 @@ reason, and still runs it to check that every output is written.
 
 An [f16 or bf16 input](operations.md#f16-and-bf16-inputs) binds as
 `array<u32>`, two elements to a word. Each load builds the float32 bits with
-integer operations and `bitcast`s them, except that an f16 normal value
-converts with `unpack2x16float`, so no float arithmetic touches a subnormal,
-`-0`, infinity or NaN. The WGSL specification still lets an implementation
+integer operations and `bitcast`s them, except that an f16 subnormal, `m`
+times 2^-24, is `f32(m)` times 2^-24, exact and a normal float32, so no float
+arithmetic touches a subnormal, `-0`, infinity or NaN. The WGSL specification still lets an implementation
 flush a subnormal that `bitcast` produces, where a float32 load keeps the
 stored one, so a bf16 subnormal is exact only on an implementation that keeps
 it. Infinities, NaN and the sign of zero have the latitude any float32 value
@@ -579,7 +612,8 @@ has in WGSL. Every normal value is exact. On the adapters below, every pattern
 of both types keeps its bits. `execution.storage_webgpu` reads every pattern of each type bit for
 bit on an RTX 5070 with Vulkan on Linux, and `webgpu.browser` does in
 Chromium 141 on the same GPU, and on SwiftShader. A stage widens each element
-once where several lanes of an output block read it.
+once where several lanes of an output block read it, and once per workgroup
+where its invocations share it ([output blocks](#output-blocks)).
 
 ## Limits
 

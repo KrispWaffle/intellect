@@ -50,7 +50,7 @@ namespace
   class Weights
   {
   public:
-    explicit Weights(const fs::path &file) : state(nn::load(file, nn::HalfFloats::Widen)), file(file) {}
+    Weights(const fs::path &file, nn::HalfFloats halves) : state(nn::load(file, halves)), file(file) {}
     T operator()(const std::string &name) const
     {
       auto it = state.find(name);
@@ -456,7 +456,7 @@ int main(int argc, char **argv)
   try
   {
     const char *usage = "usage: stable_diffusion MODEL_DIR PROMPT... [-o FILE.png] [--steps N] [--guidance G] "
-                        "[--seed S] [--cpu|--cuda|--webgpu]";
+                        "[--seed S] [--cpu|--cuda|--webgpu] [--f32]";
     Device device = webgpu_availability().available        ? Device::webgpu()
                     : CudaJitKernel::availability().available ? Device::cuda()
                                                               : Device::cpu();
@@ -465,6 +465,7 @@ int main(int argc, char **argv)
     int steps = 20;
     float guidance_scale = 7.5f;
     unsigned seed = 0;
+    nn::HalfFloats halves = nn::HalfFloats::Keep;
     auto value = [&](int &i) {
       if (i + 1 >= argc)
         throw std::runtime_error(std::string(argv[i]) + " needs a value");
@@ -487,6 +488,8 @@ int main(int argc, char **argv)
         device = Device::cuda();
       else if (arg == "--webgpu")
         device = Device::webgpu();
+      else if (arg == "--f32")
+        halves = nn::HalfFloats::Widen;
       else if (arg == "--help")
       {
         std::cout << usage << '\n';
@@ -507,13 +510,13 @@ int main(int argc, char **argv)
         std::printf("exported %s\n", name);
       };
       {
-        Weights w(weights_file(dir / "text_encoder", "model"));
+        Weights w(weights_file(dir / "text_encoder", "model"), halves);
         auto ids = zeros({ClipTokenizer::length});
         save(text_model(w, ids), "text_model", {{"ids", ids}});
       }
       auto latent = zeros({1, 4, 64, 64});
       {
-        Weights w(weights_file(dir / "unet", "diffusion_pytorch_model"));
+        Weights w(weights_file(dir / "unet", "diffusion_pytorch_model"), halves);
         auto t = zeros({1}), alpha = zeros({1}), alpha_prev = zeros({1}), guidance = zeros({1});
         auto context = zeros({2, 77, 768});
         save(diffusor(w, latent, t, context, alpha, alpha_prev, guidance), "diffusor",
@@ -521,7 +524,7 @@ int main(int argc, char **argv)
               {"alpha_prev", alpha_prev}, {"guidance", guidance}});
       }
       {
-        Weights w(weights_file(dir / "vae", "diffusion_pytorch_model"));
+        Weights w(weights_file(dir / "vae", "diffusion_pytorch_model"), halves);
         save(decoder(w, latent), "decoder", {{"latent", latent}});
       }
       for (const auto &page : fs::directory_iterator(fs::path(__FILE__).parent_path() / "stable_diffusion"))
@@ -551,7 +554,7 @@ int main(int argc, char **argv)
     std::vector<float> contexts;
     {
       ClipTokenizer tokenizer(dir / "tokenizer");
-      Weights w(weights_file(dir / "text_encoder", "model"));
+      Weights w(weights_file(dir / "text_encoder", "model"), halves);
       auto ids = zeros({ClipTokenizer::length});
       auto text = compile(text_model(w, ids), "text_model");
       for (const std::string &p : {std::string(), prompt})
@@ -569,11 +572,11 @@ int main(int argc, char **argv)
     for (float &v : noise)
       v = normal(rng);
     auto latent = tensor({1, 4, 64, 64}, noise);
-    Weights vae(weights_file(dir / "vae", "diffusion_pytorch_model"));
+    Weights vae(weights_file(dir / "vae", "diffusion_pytorch_model"), halves);
     const auto decoded = decoder(vae, latent);
     {
       auto start = std::chrono::steady_clock::now();
-      Weights w(weights_file(dir / "unet", "diffusion_pytorch_model"));
+      Weights w(weights_file(dir / "unet", "diffusion_pytorch_model"), halves);
       std::printf("loaded the UNet in %.1f s\n", seconds_since(start));
       auto t = zeros({1}), alpha = zeros({1}), alpha_prev = zeros({1});
       auto context = tensor({2, 77, 768}, contexts);
@@ -601,7 +604,7 @@ int main(int argc, char **argv)
         alpha_prev->values()[0] = i ? float(cumulative[timesteps[i - 1]]) : 1.0f;
         const auto next = step.run();
         std::copy(next.begin(), next.end(), latent->values().begin());
-        std::printf("step %zu/%zu (t = %d): %.2f s\n", timesteps.size() - i, timesteps.size(), timesteps[i],
+        std::printf("step %zu/%zu (t = %d): %.3f s\n", timesteps.size() - i, timesteps.size(), timesteps[i],
                     seconds_since(start));
       }
     }
@@ -609,7 +612,7 @@ int main(int argc, char **argv)
     auto decode = compile(decoded, "decoder");
     const auto start = std::chrono::steady_clock::now();
     const auto image = decode.run();
-    std::printf("decoded in %.2f s\n", seconds_since(start));
+    std::printf("decoded in %.3f s\n", seconds_since(start));
     write_png(output, image, 512, 512);
     std::printf("wrote %s\n", output.string().c_str());
     return 0;

@@ -596,8 +596,8 @@ Generated C, LLVM IR and CUDA widen with integer operations and one exact
 multiply by 2^112 for f16, which needs subnormals to survive (no
 flush-to-zero; NVRTC runs with `--ftz=false`). WebGPU may flush subnormals
 and assume no infinity or NaN in float arithmetic, so WGSL widens bf16 with
-integer operations and `bitcast`, and f16 with `unpack2x16float` for normal
-values and integer operations for zeros, subnormals, infinities and NaN; it
+integer operations and `bitcast`, and f16 likewise, apart from a subnormal
+`m` times 2^-24, which it computes exactly as `f32(m)` times 2^-24; it
 reads each narrow input as packed `u32` words, two elements to a word. WGSL
 lets an implementation flush a subnormal that `bitcast` produces, so a bf16
 subnormal is exact on WebGPU only where the implementation keeps it, as every
