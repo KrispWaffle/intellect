@@ -1,4 +1,5 @@
 #include "backends/nerve/jit.hpp"
+#include "backends/cuda/access.hpp"
 #include "backends/cuda/scratch_plan.hpp"
 #include "backends/nerve/device_internal.hpp"
 #include "compiler/kernel_internal.hpp"
@@ -190,6 +191,8 @@ struct NerveKernel::Impl {
   const std::byte *input_data(size_t i) const {
     const BufferBinding &b = kernel.bindings[i];
     const auto &r = replacements[i];
+    if (!r && !b.input)
+      reject("input binding " + std::to_string(i) + " has no tensor; bind_input() it or use run_device()");
     if (!r) return storage(b, b.input);
     if (auto *span = std::get_if<std::span<const float>>(&*r)) return std::as_bytes(*span).data();
     return storage(b, std::get<std::shared_ptr<const Tensor>>(*r));
@@ -237,7 +240,8 @@ struct NerveKernel::Impl {
     for (const auto &launch : kernel.launches) {
       if (!launch.grid_x) continue;
       const auto found = cubin.kernels.find(launch.entry_name);
-      if (found == cubin.kernels.end()) fail("NVRTC produced no code for " + launch.entry_name);
+      if (found == cubin.kernels.end())
+        reject("the source defines no extern \"C\" __global__ function " + launch.entry_name);
       const CubinKernel &k = found->second;
       if (k.argument_offsets.size() != bindings.size() || k.argument_base < driver_parameter_bytes)
         fail(launch.entry_name + " does not take one pointer per binding after the driver's parameters");
@@ -532,3 +536,8 @@ void NerveKernel::run_into(std::span<float>) const { disabled(); }
 std::vector<float> NerveKernel::run() const { disabled(); }
 void NerveKernel::run_device(std::span<const NerveDeviceInput>, NerveDeviceBuffer &) const { disabled(); }
 #endif
+
+NerveKernel NerveKernel::compile_source(CudaSourceKernel source, const NerveOptions &options,
+                                        std::source_location where) {
+  return compile(cuda_detail::source_kernel(std::move(source), "nerve"), options, where);
+}

@@ -392,11 +392,14 @@ static void source_descriptions() {
     auto message = rejects_exactly<std::invalid_argument>([&] { CudaJitKernel::compile_source(bad); }, name,
                                                           "cuda jit: ");
     check(message.find(expected) != std::string::npos, name + ": expected '" + expected + "', got: " + message);
+    auto nerve = rejects_exactly<std::invalid_argument>([&] { NerveKernel::compile_source(bad); }, "Nerve: " + name,
+                                                        "nerve: ");
+    check(nerve.find(expected) != std::string::npos, "Nerve: " + name + ": expected '" + expected + "', got: " + nerve);
   }
   auto edge = scale;
   edge.source.replace(edge.source.find("scale("),6,"scale\n  (");
   edge.grid = INT_MAX; edge.block = 1024; edge.shared_bytes = 48 * 1024; edge.output = {}; edge.inputs = {};
-  auto k = cuda_detail::source_kernel(edge);
+  auto k = cuda_detail::source_kernel(edge, "cuda jit");
   check(k.launches.size() == 1 && k.launches[0].grid_x == static_cast<uint32_t>(INT_MAX) &&
         k.launches[0].block_x == 1024 && k.launches[0].shared_bytes == 48 * 1024 &&
         k.bindings.size() == 1 && k.bindings[0].numel == 1, "limits, a scalar output and no inputs are accepted");
@@ -404,14 +407,18 @@ static void source_descriptions() {
   macro.source = "#define KERNEL(name) extern \"C\" __global__ void name /* entry */ (float *out)\n"
                  "KERNEL(made) { out[threadIdx.x] = 1.0f; }\n";
   macro.entry = "made"; macro.inputs = {};
-  check(cuda_detail::source_kernel(macro).launches[0].entry_name == "made", "an entry defined through a macro is accepted");
+  check(cuda_detail::source_kernel(macro, "cuda jit").launches[0].entry_name == "made", "an entry defined through a macro is accepted");
   auto quoted = scale;
   quoted.source = "// the kernel's \"input\"\n__device__ const char quote = '\"';\n" + scale.source;
-  check(cuda_detail::source_kernel(quoted).launches[0].entry_name == "scale",
+  check(cuda_detail::source_kernel(quoted, "cuda jit").launches[0].entry_name == "scale",
         "an entry after comments and literals that hold quotes is found");
 #if !INTELLECT_ENABLE_CUDA
   rejects_exactly<std::runtime_error>([&] { CudaJitKernel::compile_source(scale); }, "disabled source compile",
                                       "cuda jit: CUDA runtime disabled");
+#endif
+#if !INTELLECT_ENABLE_NERVE
+  rejects_exactly<std::runtime_error>([&] { NerveKernel::compile_source(scale); }, "disabled Nerve source compile",
+                                      "nerve: built without Nerve support");
 #endif
 }
 int main() {

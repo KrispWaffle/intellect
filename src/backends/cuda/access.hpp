@@ -40,9 +40,10 @@ struct CudaCandidateCode {
 std::shared_ptr<const CudaAccessPlan>
 prepare_cuda_access(const GeneratedKernel &, CudaAccessRequest);
 
-// The source is followed by a static_assert that the entry takes one float
-// pointer per binding.
-GeneratedKernel source_kernel(CudaSourceKernel);
+// Throws std::invalid_argument("<who>: ...") for an invalid description. The
+// source is followed by a static_assert that the entry takes one float pointer
+// per binding.
+GeneratedKernel source_kernel(CudaSourceKernel, const std::string &who);
 }
 
 #endif

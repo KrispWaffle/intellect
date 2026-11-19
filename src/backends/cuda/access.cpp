@@ -466,19 +466,19 @@ BufferBinding source_binding(size_t i, BufferRole role, const std::vector<int> &
                              const std::string &name) {
   for (int d : shape)
     if (d < 1)
-      reject(name + " has shape " + shape_to_str(shape) + "; every dimension must be at least 1");
+      throw std::invalid_argument(name + " has shape " + shape_to_str(shape) + "; every dimension must be at least 1");
   size_t numel = 0;
   try {
     numel = static_cast<size_t>(checked_numel(shape));
   } catch (const std::overflow_error &) {
-    reject(name + " has shape " + shape_to_str(shape) + " with more than INT_MAX elements");
+    throw std::invalid_argument(name + " has shape " + shape_to_str(shape) + " with more than INT_MAX elements");
   }
   return {i, role, Dtype::FLOAT, shape, numel, numel * sizeof(float), nullptr};
 }
 }
 
-GeneratedKernel source_kernel(CudaSourceKernel s) {
-  check_cuda_launch("cuda jit", s.source, s.entry, s.grid, s.block, s.shared_bytes);
+GeneratedKernel source_kernel(CudaSourceKernel s, const std::string &who) {
+  check_cuda_launch(who, s.source, s.entry, s.grid, s.block, s.shared_bytes);
   GeneratedKernel k;
   k.source = std::move(s.source);
   k.kernel_name = s.entry;
@@ -487,10 +487,10 @@ GeneratedKernel source_kernel(CudaSourceKernel s) {
   const size_t n = s.inputs.size();
   std::vector<size_t> reads(n);
   for (size_t i = 0; i < n; ++i) {
-    k.bindings.push_back(source_binding(i, BufferRole::Input, s.inputs[i], "input " + std::to_string(i)));
+    k.bindings.push_back(source_binding(i, BufferRole::Input, s.inputs[i], who + ": input " + std::to_string(i)));
     reads[i] = i;
   }
-  k.bindings.push_back(source_binding(n, BufferRole::Output, s.output, "output"));
+  k.bindings.push_back(source_binding(n, BufferRole::Output, s.output, who + ": output"));
   k.launches.push_back({s.entry, s.grid, s.block, k.bindings.back().numel, n, std::move(reads), {},
                         s.shared_bytes});
   const std::string pointers = std::to_string(n + 1) + (n ? " float pointers" : " float pointer");

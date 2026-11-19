@@ -71,8 +71,9 @@ int main() {
 `Kernel` works as on every device: `bind_input`, `reset_inputs`, `run` and
 `run_into`. Each `run` uploads the inputs that changed since the last one,
 runs every stage, and downloads the output. `kernel.nerve()` returns the
-`NerveKernel` underneath, and `NerveKernel::compile` takes a `GeneratedKernel`
-whose backend is CUDA.
+`NerveKernel` underneath, `NerveKernel::compile` takes a `GeneratedKernel`
+whose backend is CUDA, and `NerveKernel::compile_source` takes
+[CUDA source you wrote](#run-a-hand-written-kernel).
 
 A tensor input counts as changed when its `version` moved, which every
 `values()` call that hands out writable storage does. As on WebGPU, a write
@@ -148,6 +149,49 @@ int main() {
   `run_device` that changes a kernel's buffers first wait for every queued
   launch. Operations on one
   context serialize.
+
+## Run a hand-written kernel
+
+`NerveKernel::compile_source` takes the same `CudaSourceKernel` as
+[`CudaJitKernel::compile_source`](cuda.md#hand-written-kernels) and runs it on
+Nerve:
+
+```cpp
+#include "intellect.hpp"
+#include <iostream>
+
+int main() {
+    const char *source = R"(
+extern "C" __global__ void scaled_add(const float *x, const float *y, float *out) {
+  unsigned i = blockIdx.x * blockDim.x + threadIdx.x;
+  if (i < 4) out[i] = 2.0f * x[i] + y[i];
+})";
+    auto context = NerveContext::create();
+    NerveOptions options;
+    options.context = context;
+    auto kernel = NerveKernel::compile_source(
+        {.source = source, .entry = "scaled_add", .inputs = {{4}, {4}}, .output = {4},
+         .grid = 1, .block = 4},
+        options);
+    auto x = context.allocate({4}), y = context.allocate({4}), out = context.allocate({4});
+    x.upload(std::vector<float>{1, 2, 3, 4});
+    y.upload(std::vector<float>{10, 20, 30, 40});
+    NerveDeviceInput inputs[] = {{0, &x}, {1, &y}};
+    kernel.run_device(inputs, out);
+    std::vector<float> values(4);
+    out.download(values);
+    for (float v : values) std::cout << v << ' '; // 12 24 36 48
+    std::cout << '\n';
+}
+```
+
+The description is checked as on CUDA, with the same messages under `nerve:`,
+and NVRTC compiles the source with the same appended parameter check. The inputs
+have no host tensor, so `run()` throws `std::invalid_argument` until you
+`bind_input` each one. An entry missing from the compiled code throws
+`std::invalid_argument`, as on CUDA. Nerve limits a block by the registers the
+entry uses and does not read `__launch_bounds__`, so a block larger than
+`__launch_bounds__` allows runs where CUDA refuses it.
 
 ## Run a program
 

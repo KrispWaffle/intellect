@@ -430,7 +430,7 @@ static void source_kernels() {
       "  unsigned i = blockIdx.x * blockDim.x + threadIdx.x;\n"
       "  if (i < 6) out[i] = 2.0f * x[i] + y[i];\n}\n",
       "axpy", {{2,3},{6}}, {6}, 3, 2, 0};
-  auto k = source_kernel(axpy);
+  auto k = source_kernel(axpy, "cuda jit");
   check(k.kernel_name == "axpy" && k.backend == genType::CUDA && k.source.starts_with(axpy.source) &&
         k.source.find("axpy must take 3 float pointers: one per input, then the output") != std::string::npos &&
         k.bindings.size() == 3 && k.launches.size() == 1,
@@ -452,7 +452,7 @@ static void source_kernels() {
           "source kernel accepted unverified and never tuned");
   }
   auto fill = source_kernel({"extern \"C\" __global__ void fill(float *out) { out[threadIdx.x] = 1.0f; }",
-                             "fill", {}, {4}, 1, 4, 16});
+                             "fill", {}, {4}, 1, 4, 16}, "cuda jit");
   check(fill.bindings.size() == 1 && fill.launches[0].read_buffers.empty() &&
         !prepare_cuda_access(fill,{})->verified_access(), "zero-input source kernel accepted");
   using Mutation = std::function<void(GeneratedKernel &)>;

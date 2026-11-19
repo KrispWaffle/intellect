@@ -83,6 +83,9 @@ collapsed. -->
     - `CudaJitKernel::compile_source` compiles a CUDA kernel you wrote yourself, from
       its source, entry name, shapes and launch size, and runs it on device buffers.
       ([#254](https://github.com/KrispWaffle/intellect/pull/254))
+    - `NerveKernel::compile_source` runs a hand-written CUDA kernel on Nerve. NVRTC
+      refuses an entry that does not take one float pointer per buffer, and the
+      entry search skips comments and string literals. (#150)
     - `CompileOptions::cuda.compile_cache_directory` turns on the PTX cache for
       kernels and programs. ([#193](https://github.com/KrispWaffle/intellect/pull/193))
     - `intellect list devices` prints a table that fits the terminal, with GPU names

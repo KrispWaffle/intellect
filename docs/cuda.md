@@ -339,6 +339,8 @@ kernel.run_device(inputs, out); // 12 24 36 ... 96
 
 [examples/basics/cuda_source.cpp](https://github.com/KrispWaffle/intellect/blob/main/examples/basics/cuda_source.cpp)
 is the complete program. Run it with `intellect examples/basics/cuda_source.cpp`.
+`NerveKernel::compile_source` runs the same description on
+[Nerve](nerve.md#run-a-hand-written-kernel).
 
 - **Entry.** `entry` names an `extern "C" __global__` function declared at
   global scope in `source`. It takes one `float *` or `const float *` per

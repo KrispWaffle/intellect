@@ -607,7 +607,7 @@ CudaJitKernel CudaJitKernel::compile(const std::shared_ptr<Tensor> &output,
 }
 CudaJitKernel CudaJitKernel::compile_source(CudaSourceKernel source, const CudaJitOptions &options,
                                            std::source_location where) {
-  return compile(cuda_detail::source_kernel(std::move(source)), options, where);
+  return compile(cuda_detail::source_kernel(std::move(source), "cuda jit"), options, where);
 }
 CudaJitKernel CudaJitKernel::compile(GeneratedKernel kernel, const CudaJitOptions &options,
                                     std::source_location where) {
