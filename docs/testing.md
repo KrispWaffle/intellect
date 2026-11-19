@@ -800,6 +800,15 @@ properties.
   where `bench --suite` does not run.
 - `tools.runner`, `tools.cuda_runner`: test artifact ownership, compiler
   routing, CUDA prerequisite routing, and failure/skip handling.
+  `tools.fuzz_sweep`, registered on Linux
+  only, runs `scripts/fuzz_sweep.py` against a fake fuzzer that fails unless
+  it runs under the memory cap and the locks, and checks that a failing case,
+  a failing pinned case, a skipped backend, a process that runs fewer cases
+  than it was given or prints another backend's summary line, a hang and a
+  fresh `.wanted` file each change the outcome. A fake `systemctl` stops the
+  hung process's scope, and the hang's child, in a process group of its own,
+  must be gone when the sweep returns. A GPU process waiting for the GPU lock
+  must leave the quiet lock free ([fresh-seed sweeps](#fresh-seed-sweeps)).
   `tools.cli_harness` runs both CLI
   harnesses against a fake CLI to check that a sanitizer report fails a check
   that expects an ordinary error. `tools.suite_policy`,
@@ -875,7 +884,8 @@ Each graph runs through C, native assembly and LLVM, with optimization on
 and off and both Baseline and Default scheduling. Every result must match
 the independent host reference bit for bit, with any NaN matching NaN. The
 reference calls the test process's float math functions (`std::exp(float)`
-calls `expf`), which C and LLVM kernels also call. Under
+calls `expf`), which C and LLVM kernels also call, except where the compiler
+knows the argument (below). Under
 Default the C and LLVM references add sums of 32 or more trailing terms in
 the split order those backends use (`HostSplitSums`). Default keeps a sum
 sequential when its terms call a math library function
@@ -898,13 +908,46 @@ by 1 ulp. It is a separate output of the graph, which later steps do not
 read, so every other output stays bitwise. Distances count floats apart in
 order, with -0 and +0 1 apart.
 
+A C or LLVM compiler that knows a math call's argument may evaluate the call
+itself, correctly rounded
+([Math and comparisons](operations.md#math-and-comparisons)). A kernel knows
+a value whose only leaves are constants, such as a constant or a
+`stateless_uniform` draw from a constant seed, and a padding fill. On some
+path it also knows any of these that a minimum, maximum or `where` picks, or
+that a copy, slice, or min or max reduction over axes of length 1 moves. A
+gather or scatter reads its operands from buffers an earlier stage stored,
+so no value passes through one known. Where an element of a math step's argument, both arguments
+for `pow`, has the bits of a value the argument may be known as, and the function computed in double and rounded to
+float gives another result than the call, that element is a fold point. Bits
+alone are not enough: `(x + u) - x` often has the bits of a draw `u`, though
+no compiler can know it, and counting such elements found 42 fold points in
+one of 20000 graphs of 16 steps. The reference is rebuilt for each
+combination of the call's result and the rounded one at every fold point,
+under Baseline too and with the sum orders above under Default, and the
+result must match one of them bit for bit. A fold changes the arguments of
+later calls, so each combination finds its own later fold points. A case with
+more than 12 fold points, 4096 combinations, fails as a limit of the fuzzer;
+of the same 20000 graphs, 4 had fold points and the most had 7. Softmax's
+calls take arguments computed by arithmetic, and constant-exponent `pow` is
+compared within 1 ulp, which covers a fold, so neither has fold points. A
+graph without fold points keeps its one reference; none of the 16 graphs from
+seed 20261023 has one. The test prints the fold points it found. A value
+computed from a known one, such as `u / 2` on the path where a minimum picked
+`u`, is not counted, so a compiler that evaluated a call of it would fail the
+test.
+
 Before the graphs, the test runs a slightly wrong kernel for convolution,
 the math functions, softmax and constant-exponent `pow` through the same
 generation, JIT and poisoned run under Baseline. Each must fail the
 comparison at its family's tolerance. A
 convolution summed over two halves of its channels, as a split of its sum
 would add, runs on C, assembly and LLVM. On C, `exp` and `softmax` run with
-`expf` 1 ulp high, and `pow(x, 2)` with `powf` 2 ulps high. LLVM is optional
+`expf` 1 ulp high, and `pow(x, 2)` with `powf` 2 ulps high; their arguments
+are inputs, so none is a fold point. `tanh` of an input runs with `tanhf` 2
+ulps high. As at a fold point, the test compares it with two references, its
+own and one 1 ulp higher, and it must fail against the closer one. The test
+builds the second reference itself, so the case does not depend on how
+closely the math library rounds `tanhf`. LLVM is optional
 locally and required by the CI presets. This covers small CPU graphs; existing numeric
 cases retain coverage of empty tensors and special values.
 
@@ -912,6 +955,18 @@ Then `maximum(relu(x), x) - y` on one-element inputs runs on C and must match
 its reference. GCC 13 at `-O2` once ran out of memory compiling that stage
 (#148), so a regression fails at the compile timeout or the compile memory
 limit, whichever it reaches first.
+
+Then `tanh` of a max over one element runs on C, where the max takes
+`minimum(relu(log_softmax(x) + u), u)` from case 632188619
+([below](#a-seed-that-finds-a-bug)). It must match its reference with or
+without the fold. Default puts the max in the call's stage as a copy, and on
+the path where the minimum is `u` GCC 13.3 evaluates `tanhf(u)` itself,
+giving `0x3ed00f16`. The case fails if the fold model stops at the
+reduction, which leaves only glibc's `0x3ed00f17`.
+
+Then case 632188619 runs at 16 steps as `pinned-seed-632188619`, whatever
+`--seed` and `--steps` say, like any other graph
+([below](#a-seed-that-finds-a-bug)).
 
 The test prints the seed and backend variant before running it and writes
 `graph.txt`, generated sources and plans to
@@ -966,28 +1021,87 @@ tree's own Group amounts, or for a row group those of
 `tree_reduction_schedule` of its threads. The reference is rebuilt for each
 combination of the sequential and offered orders, reusing the device's math
 values for arguments that did not change, and the output must equal one of
-them. A plan may offer at most 64 combinations. The test prints the choice
-points, the references rebuilt, and the outputs whose bits the plan's order
-changed.
+them. Each fold point ([Compiler regression tests](#compiler-regression-tests))
+doubles the combinations on CUDA and Nerve, where the call's result is the
+device's. WebGPU compares every output after a math function within a bound,
+so its graphs track no fold points. A fold can bring later fold points, so
+the test counts the references it rebuilds and fails an output that needs
+more than 4096, about 30 seconds of rebuilds. The test prints the choice
+points and fold points, the references rebuilt, and the outputs whose bits
+the plan's order or a fold changed.
 
-WebGPU runs Baseline and Default. The generator records which kinds of
+WebGPU runs Baseline and Default, after the eleven pinned cases
+[below](#a-seed-that-finds-a-bug). The generator records which kinds of
 operation each output drew. Measured on Dawn with Vulkan on an RTX 3060 Ti,
-WGSL computes add, subtract, minimum, maximum, ReLU, comparisons and `where`,
-gather, scatter and scatter-add, slices, padding, reshapes, transposes,
-uniform draws, sum, min and max reductions, and multiplication or division by
-a power of two bit for bit. An output that drew only these is compared bit for
-bit, in the plan's sum order where a Default workgroup tree reassociates a
-sum, as on CUDA. An output after a product, division, mean, matmul, convolution, math
-function or softmax is compared within the tolerance of
-[WebGPU's numerical behavior](webgpu.md#numerical-behavior): relative `1e-5`,
-or `1e-4` after a math function or softmax, plus absolute `1e-6`. Default's
-fused attention reorders its sums and stays within that tolerance. An output
+WGSL computes minimum, maximum, ReLU, comparisons and `where`, gather,
+scatter and scatter-add, slices, padding, reshapes, transposes, uniform
+draws, sum, min and max reductions, and multiplication or division by a power
+of two bit for bit. It computes addition and subtraction bit for bit too,
+unless the operands compute from a common input or from constants of equal
+value, which WGSL spells alike: the shader compiler cancels such terms within
+a stage, folding `(x + y) - x` to `y`. It also adds terms it can compute
+from constants alone first, such as two uniform draws of one element:
+`(x + c1) + c2` becomes `x + (c1 + c2)`, so such an addition is not compared
+bit for bit either. It was not seen to refold a sum of other independent
+terms, and `x + x` and `x - x` are exact whatever it does. An
+output that drew only these is compared bit for bit, in the plan's sum order
+where a Default workgroup tree reassociates a sum, as on CUDA. An output
+after an addition or subtraction that may cancel, a product, division, mean,
+matmul, convolution, math function or softmax is compared within a bound
+instead.
+
+Beside each value's reference, the generator carries a bound per element: how
+far from the reference WGSL's documented float behavior lets the device's
+value lie, given its operands' bounds. Each rule lets the device and the host
+round, contract or fold the operation differently, to first order in
+`u = 2^-24`. A sum of n terms in any order, fused or not, lies within
+`n u sum |term|` of the exact sum, so the bound holds for whatever order a
+plan picks. With operands `a` and `b` and their bounds `Ea` and `Eb`:
+
+- Inputs, constants, ids and uniform draws: 0.
+- Reshapes, transposes, gathers, slices, padding and scatters: the same
+  operation on the bounds.
+- `a + b` and `a - b`: `Ea + Eb + 2u(|a| + |b|)`.
+- `a * b`: `|a| Eb + |b| Ea + Ea Eb + 2u|ab|`.
+- `a / b`: `(|a| Eb + |b| Ea) / (|b| (|b| - Eb)) + 6u|a/b|`, and infinite
+  where `|b| <= Eb`. WGSL divides within 2.5 ulp, and an ulp is at most `2u`
+  of the result.
+- A matmul or convolution of n terms: `|A| Eb + Ea |B| + Ea Eb + 2nu |A||B|`.
+  A convolution's bias is one more term.
+- A sum or scatter-add of n terms: the sum of the bounds, plus `2nu` times the
+  sum of the magnitudes. A mean: that over n, plus `6u` times the mean of the
+  magnitudes.
+- Minimum, maximum, ReLU, and min and max reductions: the largest operand
+  bound.
+- `a < b` and `a == b`: 0 where `|a - b| > Ea + Eb`, where both bounds are 0,
+  or where `a` and `b` are the same value, else 1, since the comparison may
+  come out the other way. `a - a`: 0.
+- `where(m, c, o)`: the chosen side's bound where `m`'s is 0, else infinite.
+  A finite bound that spans both operands would accept any value between
+  them.
+- `exp`, `log`, `tanh`, `erf`, `sqrt` and `pow`: the largest `|f(x') - f(x)|`
+  for `x'` at `x - E`, at `x + E`, and at 0 if 0 lies between, plus
+  `1e-6 + 1e-4 |f(x)|`. `sin` and `cos`: `min(E, 2) + 1e-6 + 1e-4 |f(x)|`.
+  `abs`: `E`.
+- `softmax`: `min(s (e^(2E) - 1), 1) + (1e-4 + 2nu) s`, with `E` the largest
+  input bound on the axis and n its length. `log_softmax`:
+  `2E + 2nu + 1e-6 + 1e-4 (|x - max| + |log sum|)`. `2nu` is the rounding of
+  the sum over the axis, relative to the sum.
+
+`1e-6 + 1e-4 |f(x)|` is the documented tolerance of a math function, and
+needs its absolute part: WGSL bounds `log` absolutely on `[0.5, 2]`, and
+`tanh` follows `sinh` and `cosh`. A bound of `0 x infinity` is infinite. An
+element is compared within `1e-6` plus the larger of its bound and the
+tolerance of [WebGPU's numerical behavior](webgpu.md#numerical-behavior):
+relative `1e-5`, or `1e-4` after a math function or softmax. Where the output
+does not cancel, the tolerance decides; where it cancels, as in a dot product
+of large terms that sums near zero, the bound does. Default's fused attention
+reorders its sums and stays within the bound. An element whose bound is
+infinite, such as one divided by a value whose bound reaches zero or one
+`where` chose after a comparison that may flip, is only checked to be
+written, and the test prints how many there were. An output
 after any non-finite value is only checked to be written, since WGSL may
-assume no infinity or NaN. The blocked matmul's 65-term dot products can
-cancel, so on WebGPU each element is compared within `1e-6` plus `1e-5`
-times its sum of `|a||b|`: a fused multiply-add chain and the sequential sum
-of n products differ by up to about `2 n 2^-24` times that sum, below `1e-5`
-times it for n up to 83.
+assume no infinity or NaN.
 
 The test prints graphs per family, plans per GPU path (row group, min/max
 tree, sum tree, shared tile, reduction tile, CUDA scatter, WGSL read cap,
@@ -1005,9 +1119,15 @@ high fails. On CUDA and Nerve, `exp` and softmax with `expf` 1 ulp off the
 device's fail, the device's `exp` 4 ulps high fails its 3-ulp bound, and a
 Default sum of 64 terms, which the tree rounds differently from the
 sequential order, fails against the sequential reference alone and matches
-the plan's order. On WebGPU a product and an `exp` offset by 1.25 times their
-tolerance fail, and so does the blocked matmul offset by 1.25 times its
-largest tolerance. Artifacts go to
+the plan's order. On WebGPU a product, an `exp`, the blocked matmul and
+`(x + y) - x` with `|x|` near 1000, each offset by 1.25 times its largest
+allowance, fail. `(x + y) - x` first checks that its bound exceeds 10 times
+the tolerance, so the bound, not the tolerance, is what catches it. Two
+WebGPU checks need no device: `where` over `x < (x + y) - y` must give every
+element whose comparison may flip an infinite bound, and `log_softmax` of the
+row `[0, -17 x 63]`, whose sequential sum rounds the small terms away, must
+allow the reference summed as a tree, `2.6e-6` from the sequential one.
+Artifacts go to
 `build/<preset>/fuzz-gpu-work/<configuration>/<backend>/seed-<seed>/`, and
 `graph.txt` starts with the arguments that rerun the case.
 
@@ -1030,6 +1150,176 @@ uses fewer stages or less scratch passes. The cases and budgets live in
 `tests/schedule/compiler_structure_tests.cpp`. This measures planned scratch
 storage, not runtime allocator calls or GPU speed. Cross-commit generated-code
 replay is not implemented.
+
+### Fresh-seed sweeps
+
+The registered fuzz tests always start from seed 20261023, so every CTest run
+replays the same graphs. That keeps the suite deterministic, but the fuzzer
+bugs found so far came from other seeds. `scripts/fuzz_sweep.py` runs every
+fuzz backend the build has from a fresh seed, with more cases:
+
+```sh
+export INTELLECT_DAWN=/path/to/libwebgpu_dawn.so
+python3 scripts/fuzz_sweep.py build/debug           # quick
+python3 scripts/fuzz_sweep.py build/debug --long    # for an idle machine
+python3 scripts/fuzz_sweep.py build/debug --seed 1234567
+python3 scripts/fuzz_sweep.py build/debug --rerun cuda:1234601
+```
+
+The first line it prints is the seed. The sweep reads the build's
+`codegen.fuzz`, `codegen.fuzz.cuda`, `codegen.fuzz.nerve` and
+`codegen.fuzz.webgpu` from `ctest --show-only=json-v1`, so it runs the
+backends this build registers, with the compilers and `--require` flags CTest
+passes. It changes only `--seed`, `--cases`, `--steps` and `--work-root`, and
+drops `--require-families`, which a short run can fail by chance. Every
+backend starts at the same seed, so a case seed is the same graph on each.
+A registered backend that the budget table below does not name stops the
+sweep before it starts.
+
+| Backend | Steps | Quick | `--long` | Cases per process |
+|---|---|---|---|---|
+| cpu | 16 | 768 | 6144 | 64 |
+| cuda | 16 | 256 | 2048 | 128 |
+| nerve | 16 | 256 | 2048 | 128 |
+| webgpu | 8 | 1024 | 8192 | 128 |
+
+Run the quick sweep on each machine on the combined tree before a wave
+merges. It takes about 15 minutes. Run `--long` on an idle machine; it takes
+about two hours. Neither runs on a schedule.
+
+The sweep fails when a case fails, when a backend is skipped (exit 77, or
+"unavailable" under `--require`), when a process exits 0 without printing
+every case it was given or its backend's summary line, and when a process
+runs past 600 seconds. After a failing case, the process restarts at the next
+case, up to 3 failures per backend in each lane. Every process runs the
+backend's pinned cases first, so a failing pinned case stops its backend in
+the lane; its key reruns it like any other case, and pinned cases do not count
+toward the cases swept. The last line is the one to paste into a pull
+request:
+
+```text
+fuzz sweep seed 1234567, quick: cpu 768, cuda 256, nerve 256, webgpu 1024 cases: pass
+fuzz sweep seed 1234567, quick: cpu 768, cuda 256, nerve 256, webgpu 1024 cases: FAIL; rerun python3 scripts/fuzz_sweep.py build/debug --rerun cuda:1234601
+```
+
+`--rerun BACKEND:CASE` runs one case under the same limits. Above the last
+line, each failure also prints the fuzzer command without them, for a
+debugger, and the directory that keeps the case's `graph.txt`, sources and
+plans.
+
+The sweep shares the machine. It runs three CPU processes and one GPU process
+at a time. Each process holds `/tmp/intellect-quiet.lock` shared, and a GPU
+process also holds `/tmp/intellect-gpu.lock`; both are released between
+processes, and each process covers at most 128 cases, under 10 minutes. No
+process starts while `/tmp/intellect-quiet.wanted` is less than 45 minutes
+old: a thread that wants the machine quiet for timings creates that file. A
+GPU process waits for the GPU lock holding nothing, then only tries the quiet
+lock, and gives the GPU lock back if it cannot have it, so such a thread need
+not wait for the GPU.
+Each process runs in a scope of its own, `systemd-run --user --scope
+--unit=<name> -p MemoryMax=6G -p MemorySwapMax=0 -p OOMPolicy=continue`,
+because GCC 13.3 once took 56 GB compiling one fuzz kernel (#148). The cap
+kills only the compiler, and the fuzzer reports a compile failure. Without
+`OOMPolicy=continue`, systemd's default policy stops the whole scope after the
+kill, fuzzer included. The JIT's own `compile_memory_limit` (#162) does not
+replace the scope: the fuzzer enforces it while it runs, so it ends with a
+fuzzer the sweep kills, and four fuzzers may each reach its 16 GiB at once. A
+plain `ulimit -v` would break CUDA, which reserves a large address range. The sweep refuses to run where `systemd-run` cannot start
+a scope. After each process ends, times out or is interrupted, the sweep kills
+what is left in its scope with `systemctl --user kill --signal=KILL` and waits
+for `systemctl --user stop` before it releases the locks, because the native
+JIT runs its compiler in a process group of its own, which a kill of the
+fuzzer's group would miss.
+Fresh kernels go to a JIT cache under `<build>/fuzz-sweep/<seed>/`, not the
+shared one, and the sweep deletes that directory at the end except the
+artifacts of failing cases.
+
+#### A seed that finds a bug
+
+Classify each failure as a bug in the library, a tolerance that is too
+tight, or a bug in the fuzzer, with the evidence. Widen a tolerance only
+after showing that the old bound was wrong. The fix's pull request then pins
+the case in the suite that owns the fix, as a numeric case or a fixed seed,
+and records the sweep seed that found it. CTest's fuzz seed stays 20261023.
+The earlier finds show the pattern:
+
+- Seed 849 drew `(sum(t - x, {0}, true) + t) - y`, whose plan `partition()`
+  broke by inlining a boundary that a fused epilogue reads (PR #216). The
+  numeric case `reduce_epilogue_rereads_terms_input` pins it.
+- Seed 5020 made GCC 13.3 run out of memory compiling a C stage (#148, PR
+  #260). `codegen.fuzz` compiles that stage, `maximum(relu(x), x) - y` with
+  inputs from seed 5020, before its graphs.
+- Seed 9001 took a CUDA output to 1.32 times the reordered-sum bound after
+  `pow(attention, 3)` (PR #248). The bound holds for a sum but not for an
+  output computed from it, so the fuzzer now follows each plan's sum order
+  exactly, and the CUDA rejection case of a Default sum of 64 terms pins that
+  model.
+- Sweep seed 630263955 failed two WebGPU cases. Case 630264003 drew
+  `(x + y) - x` in one WGSL stage, which Vulkan's shader compiler folded to
+  `y`, 2 ulps from IEEE float32, after the fuzzer had compared outputs of
+  additions bit for bit. Case 630264921 ended in a 39-term dot product whose
+  terms add to 116.8 in magnitude and cancel to -0.00191, so a fused
+  multiply-add chain landed `2e-6` from the sequential sum, outside the
+  relative `1e-5`.
+- Sweep seeds 3576538186 (cases 3576538741, 3576539150 and 3576539050) and
+  4284220988 (cases 4284221184, 4284221648 and 4284221996) failed six more
+  WebGPU cases. In four, one WGSL stage adds or subtracts a value from an
+  expression that already holds it, such as `(x + y) - y`, `(x + y) + y` or
+  `x / 2 - x`, and the compiler's rewrite landed 1 to 4 ulps from float32 or
+  gave `-0` for `+0`. The other two take `sqrt` of the magnitude of a `log`
+  or `log_softmax` near 0, where WGSL's absolute error of `log` near 1 is far
+  beyond the relative `1e-4`. `codegen.fuzz.webgpu` runs all eight cases at
+  8 steps before its graphs, as `pinned-seed-<seed>`, whatever its `--seed`.
+  Since then an addition or subtraction whose operands share an input is not
+  compared bit for bit, and each WebGPU element is compared within the larger
+  of the tolerance and the bound propagated through the graph
+  ([GPU graph fuzzing](#gpu-graph-fuzzing)), which the absolute error of
+  `log` and the slope of `sqrt` near 0 widen.
+- Sweep seed 2136108716 (case 2136109619) failed a WebGPU output by 7%.
+  Vulkan folded `(x + y) - y` to `x`, so a later `x < v` came out false
+  where float32's rounding made it true, and `where` took its other operand.
+  A comparison whose operands lie within their bounds of each other may come
+  out either way, so the elements `where` chose there are only checked to be
+  written.
+  `codegen.fuzz.webgpu` runs it as a ninth pinned case.
+- Sweep seeds 3576538186, 2136108716 and 1517490953 failed CUDA and Nerve
+  cases 3576538422, 2136108935 and 1517491126 before comparing anything:
+  four softmax sums of one length, under a row group and a sum tree, offered
+  81 combinations of sum orders, above the cap of 64 then. The cap only
+  bounds the time spent rebuilding references, about 7 ms each, and with it
+  lifted all three matched one of their orders, as did every output of 512
+  fresh CUDA cases at 16 steps, where no plan offered more than 108. The cap
+  is 4096 since, and `codegen.fuzz.cuda` and `codegen.fuzz.nerve` run the
+  three cases at 16 steps before their graphs.
+- Sweep seeds 3553937648 (case 3553938432) and 492975734 (case 492975747)
+  failed WebGPU outputs by 1 ulp that were compared bit for bit. Each adds
+  two uniform draws of one element, which the shader computes from
+  constants, to a running sum, and Vulkan's compiler added the two draws
+  first: the device's value is `x + (c1 + c2)`. Such an addition is now
+  compared within the bound, and `codegen.fuzz.webgpu` pins both cases.
+- Sweep seed 632188064 failed CPU case 632188619 at 16 steps on C. Its output,
+  `tanh(minimum(relu(log_softmax(x) + u), u))` of one element, was
+  `0x3ed00f16` where glibc's `tanhf` gives `0x3ed00f17`. `u` is a
+  `stateless_uniform` draw from the constant seed 100, and `log_softmax` of one
+  element is 0, so the minimum is `u`. GCC 13.3 gave the path where the
+  minimum is `u` its own copy of the call and evaluated `tanhf(u)` at compile
+  time, correctly rounded; with `-fno-builtin-tanhf` the kernel gives
+  `0x3ed00f17`. `codegen.fuzz` runs the case at 16 steps before its graphs,
+  as `pinned-seed-632188619`. Math results may differ from the host's by a
+  few ulps ([Math and comparisons](operations.md#math-and-comparisons)), so
+  this was a fuzzer bug: it expected glibc's bits where the compiler knows the
+  argument. Since then each such element is a fold point, whose reference is
+  rebuilt with the correctly rounded value too
+  ([Compiler regression tests](#compiler-regression-tests)). With glibc 2.39
+  the case has one fold point. Its four C variants give `0x3ed00f16` and its
+  four LLVM variants `0x3ed00f17`. On CUDA and Nerve the same graph has one
+  fold point too, and every variant gives the device's `tanhf`, `0x3ed00f17`.
+  A correctly rounded `tanhf` gives `0x3ed00f16` itself, so with one the CPU
+  case has no fold point. `codegen.fuzz` passed with such a `tanhf` loaded
+  through `LD_PRELOAD`. The 4 of
+  20000 graphs of 16 steps from seed 1202005314 that have fold points, up to
+  7, pass on C and LLVM, each variant matching the reference without folds.
+  512 fresh CPU cases at 16 steps from seed 1438318589 had none and passed.
 
 ## Sanitizers
 

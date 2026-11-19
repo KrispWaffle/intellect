@@ -251,6 +251,19 @@ the sign bit clear where glibc's `powf` sets it. This was measured over every fl
 18.1 and glibc 2.39. Another compiler may replace other exponents, so
 `codegen.fuzz` compares constant-exponent `pow` within 1 ulp.
 
+A compiler that knows a math call's argument while it builds the kernel may
+also evaluate the call itself, correctly rounded, instead of calling the math
+library, so the result can differ from the library's by the library's error.
+It knows the argument where the kernel computes it from constants alone, such
+as a `stateless_uniform` draw from a constant seed, including on the side of a
+`minimum` or `maximum` that chose such a value. With GCC 13.3 and glibc 2.39,
+the C kernel of `tanh(minimum(y, u))`, with `u` a draw that the minimum chose,
+gives `0x3ed00f16` where glibc's `tanhf(u)` gives `0x3ed00f17`. GCC gave the
+path where the minimum is `u` its own copy of the call and evaluated it there.
+Clang 18 evaluates calls to `tanhf` and `llvm.exp` with a constant argument in
+LLVM IR the same way. `codegen.fuzz` accepts either result where a call's
+argument equals such a value.
+
 `sin` and `cos` stay accurate for arguments as large as `FLT_MAX` and near
 multiples of pi, and give NaN at infinities. `sin` keeps the sign of `-0` and
 stays accurate near zero, including subnormals.

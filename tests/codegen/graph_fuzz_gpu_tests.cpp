@@ -4,7 +4,6 @@
 #include "backends/webgpu/runtime_test.hpp"
 #include "compiler/moves.hpp"
 #include "support/cuda_poison.hpp"
-#include "support/gpu_tolerance.hpp"
 #include "support/strict_sums.hpp"
 #include <iostream>
 #include <map>
@@ -17,8 +16,8 @@ struct Target {
   std::function<std::vector<float>(GeneratedKernel, const std::string &context)> run_poisoned;
 };
 
-enum class Comparison { Exact, PlanOrder, Tolerance, Unchecked, Count };
-constexpr const char *comparison_names[] = {"exact", "exact in the plan's sum order", "tolerance",
+enum class Comparison { Exact, PlanOrder, Bounded, Unchecked, Count };
+constexpr const char *comparison_names[] = {"exact", "exact in the plan's sum order or a fold", "bounded",
                                             "unchecked non-finite"};
 static_assert(std::size(comparison_names) == static_cast<size_t>(Comparison::Count));
 
@@ -139,42 +138,48 @@ void return_first(GeneratedKernel &g) {
 Comparison compare_exact(const std::vector<float> &actual, const std::vector<std::vector<float>> &references,
                         const std::string &context) {
   const auto &closest = *std::ranges::min_element(references, {}, [&](const auto &r) { return max_ulps(actual, r); });
-  compare(actual, closest, 0, context + (references.size() > 1 ? " exact in the plan's sum order" : " exact"));
+  compare(actual, closest, 0, context + (references.size() > 1 ? " exact in the plan's sum order or a fold" : " exact"));
   return references.size() > 1 ? Comparison::PlanOrder : Comparison::Exact;
 }
 
 // Measured on Dawn with Vulkan on an RTX 3060 Ti: WGSL computes every other
-// kind bit for bit. The shader compiler fuses multiplies and adds, and
-// division, mean and the math builtins round their own way.
-constexpr uint32_t wgsl_rounded = bit(Kind::Product) | bit(Kind::Division) | bit(Kind::Mean) | bit(Kind::Matmul) |
-                                  bit(Kind::Conv) | bit(Kind::Math) | bit(Kind::Softmax);
+// kind bit for bit. The shader compiler fuses multiplies and adds, folds
+// (x + y) - x to y, and division, mean and the math builtins round their own
+// way. It was not seen to refold a sum of independent terms.
+constexpr uint32_t wgsl_rounded = bit(Kind::Add) | bit(Kind::Product) | bit(Kind::Division) | bit(Kind::Mean) |
+                                  bit(Kind::Matmul) | bit(Kind::Conv) | bit(Kind::Math) | bit(Kind::Softmax);
 
 float wgsl_tolerance(const Checked &output) {
   return output.kinds_drawn & (bit(Kind::Math) | bit(Kind::Softmax)) ? 1e-4f : 1e-5f;
 }
 
+double allowance(const Checked &output, size_t i) {
+  return 1e-6 + std::max(wgsl_tolerance(output) * std::fabs(double(output.value.host.values[i])),
+                         double(output.value.bound.values[i]));
+}
+
+std::string shown(double x) {
+  std::ostringstream out;
+  out << std::setprecision(9) << x;
+  return out.str();
+}
+
 // docs/webgpu.md: WGSL may assume no infinity or NaN, so an output after a
 // non-finite value is only checked to be written.
 Comparison compare_wgsl(const Checked &output, const std::vector<float> &actual, const std::string &context,
-                        const std::vector<std::vector<float>> &references, const std::vector<float> &magnitude = {}) {
+                        const std::vector<std::vector<float>> &references) {
   if (!output.finite) return Comparison::Unchecked;
-  const auto &want = output.value.host.values;
-  if (!magnitude.empty()) {
-    // A fused multiply-add chain and the sequential sum of n products differ
-    // by up to about 2 n u sum |a_i b_i| (u = 2^-24), under 1e-5 of that sum
-    // for n <= 83. Products that cancel leave the result far below the sum,
-    // so the tolerance scales with the sum rather than the result.
-    check(actual.size() == want.size(), context + " size");
-    for (size_t i = 0; i < want.size(); ++i)
-      check(std::fabs(double(actual[i]) - want[i]) <= 1e-6 + 1e-5 * magnitude[i],
-            context + " element " + std::to_string(i) + " within 1e-6 + 1e-5 x " + std::to_string(magnitude[i]) +
-                ": got " + std::to_string(actual[i]) + ", expected " + std::to_string(want[i]));
-    return Comparison::Tolerance;
-  }
   if (!(output.kinds_drawn & wgsl_rounded)) return compare_exact(actual, references, context);
-  const auto error = mismatch(actual, want, wgsl_tolerance(output));
-  check(error.empty(), context + " within " + std::to_string(wgsl_tolerance(output)) + ": " + error);
-  return Comparison::Tolerance;
+  const auto &want = output.value.host.values;
+  const auto &bound = output.value.bound.values;
+  check(actual.size() == want.size(), context + ": output size");
+  for (size_t i = 0; i < want.size(); ++i)
+    if (std::isfinite(bound[i]))
+      check(std::fabs(double(actual[i]) - want[i]) <= allowance(output, i),
+            context + ": element " + std::to_string(i) + " expected " + shown(want[i]) + ", got " + shown(actual[i]) +
+                ", allowed " + shown(allowance(output, i)) + " = 1e-6 + max(" + shown(wgsl_tolerance(output)) +
+                " x |expected|, bound " + shown(bound[i]) + ")");
+  return Comparison::Bounded;
 }
 
 GeneratedKernel moved(const GeneratedKernel &g, HostRandom &random) {
@@ -209,26 +214,18 @@ bool needs_read_cap(const TensorPtr &output) {
   return std::ranges::any_of(plan.stages, [](const StagePlan &s) { return s.read_buffers.size() > wgsl_max_stage_reads; });
 }
 
-std::vector<float> blocked_magnitude(const Graph &g) {
-  auto absolute = [](HostTensor t) {
-    for (float &v : t.values) v = std::fabs(v);
-    return t;
-  };
-  return host_matmul(absolute(g.values[0].host), absolute(g.values[1].host)).values;
-}
-
 struct Totals {
   size_t comparisons[std::size(variant_names)][static_cast<size_t>(Comparison::Count)]{};
   size_t paths[static_cast<size_t>(GpuPath::Count)]{};
   size_t families[static_cast<size_t>(Step::Count)]{};
-  size_t runs = 0, choice_points = 0, planned_points = 0, rebuilds = 0, reordered_bits = 0;
+  size_t runs = 0, choice_points = 0, fold_points = 0, planned_points = 0, rebuilds = 0, reordered_bits = 0,
+         unbounded = 0;
 };
 
-constexpr size_t max_sum_orders = 64;
+constexpr size_t max_sum_orders = 4096;
 
-void run_case(const Target &device, const fs::path &root, bool blocked, uint64_t case_seed, uint64_t steps,
-              Totals &totals) {
-  const std::string case_name = (blocked ? "blocked-matmul-seed-" : "seed-") + std::to_string(case_seed);
+void run_case(const Target &device, const fs::path &root, const std::string &case_name, bool blocked,
+              uint64_t case_seed, uint64_t steps, Totals &totals) {
   const auto directory = root / case_name;
   fs::create_directories(directory);
   std::cout << "Graph " << case_name << " steps=" << steps << " artifacts=" << directory.string() << std::endl;
@@ -238,6 +235,7 @@ void run_case(const Target &device, const fs::path &root, bool blocked, uint64_t
   MathCache math{device, {}};
   auto prepare = [&](Graph &g) {
     g.every_sum_chooses = true;
+    g.track_folds = device.type != genType::WGSL;
     if (device.type == genType::CUDA) g.evaluate = std::ref(math);
   };
   Graph graph{HostRandom(case_seed), {}, trace};
@@ -246,8 +244,7 @@ void run_case(const Target &device, const fs::path &root, bool blocked, uint64_t
   check(static_cast<bool>(trace), "could not write graph trace");
   for (size_t f = 0; f < std::size(totals.families); ++f) totals.families[f] += graph.families >> f & 1u;
   totals.choice_points += graph.choice_terms.size();
-  const auto magnitude =
-      blocked && device.type == genType::WGSL ? blocked_magnitude(graph) : std::vector<float>{};
+  totals.fold_points += graph.fold_points;
   HostRandom move_random(case_seed);
   const size_t variants = device.type == genType::CUDA ? 3 : 2;
   for (size_t k = 0; k < outputs.size(); ++k) {
@@ -266,26 +263,29 @@ void run_case(const Target &device, const fs::path &root, bool blocked, uint64_t
       write(directory / (name + ".source.txt"), generated.source);
       write(directory / (name + ".plan.txt"), pretty_print_plan(generated.plan));
       const auto actual = device.run_poisoned(generated, context);
-      const bool exact = device.type == genType::CUDA ||
-                         (output.finite && magnitude.empty() && !(output.kinds_drawn & wgsl_rounded));
+      const bool exact = device.type == genType::CUDA || (output.finite && !(output.kinds_drawn & wgsl_rounded));
       const auto choices = exact ? sum_choices(generated.plan, graph.choice_terms)
                                  : std::vector<std::vector<std::vector<size_t>>>{};
       size_t combinations = 1;
       for (const auto &orders : choices) combinations *= orders.size();
-      check(combinations <= max_sum_orders, context + ": " + std::to_string(combinations) +
-                                                " combinations of sum orders, above the cap of " +
-                                                std::to_string(max_sum_orders));
+      if (exact) combinations <<= graph.fold_points;
       std::vector<std::vector<float>> references{output.value.host.values};
       if (combinations > 1) {
-        references = sum_order_references(blocked, case_seed, steps, choices, prepare)[k];
-        totals.rebuilds += combinations;
+        size_t rebuilt = 0;
+        references = choice_references(blocked, case_seed, steps, choices, [&](Graph &g) {
+          check(++rebuilt <= max_sum_orders, context + ": more than " + std::to_string(max_sum_orders) +
+                                                 " combinations of sum orders and folds, above the cap");
+          prepare(g);
+        })[k];
+        totals.rebuilds += references.size();
         for (const auto &orders : choices) totals.planned_points += orders.size() > 1;
         totals.reordered_bits += actual != output.value.host.values;
       }
-      const auto comparison = device.type == genType::WGSL
-                                  ? compare_wgsl(output, actual, context, references, magnitude)
-                                  : compare_exact(actual, references, context);
+      const auto comparison = device.type == genType::WGSL ? compare_wgsl(output, actual, context, references)
+                                                           : compare_exact(actual, references, context);
       ++totals.comparisons[variant][static_cast<size_t>(comparison)];
+      if (comparison == Comparison::Bounded)
+        totals.unbounded += std::ranges::count_if(output.value.bound.values, [](float e) { return std::isinf(e); });
       ++totals.runs;
     }
   }
@@ -310,12 +310,11 @@ void rejection_cases(const Target &device, const fs::path &root) {
   const auto baseline = options(device.type, ScheduleMode::Baseline);
   const std::string prefix = device.name + " rejection case: ";
   auto caught = [&](const std::string &what, const Checked &output, const GeneratedKernel &generated,
-                    const std::function<std::string(const std::vector<float> &)> &distance,
-                    const std::vector<float> &magnitude = {}) {
+                    const std::function<std::string(const std::vector<float> &)> &distance) {
     const auto actual = device.run_poisoned(generated, prefix + what);
     std::cout << prefix << what << ": " << distance(actual) << std::endl;
     rejects([&] {
-      if (device.type == genType::WGSL) compare_wgsl(output, actual, prefix + what, {output.value.host.values}, magnitude);
+      if (device.type == genType::WGSL) compare_wgsl(output, actual, prefix + what, {output.value.host.values});
       else compare_exact(actual, {output.value.host.values}, prefix + what);
     }, prefix + what + " caught");
   };
@@ -338,7 +337,8 @@ void rejection_cases(const Target &device, const fs::path &root) {
     auto g = graph();
     HostTensor host{{4, 8}, {}};
     for (int i = 0; i < 32; ++i) host.values.push_back(static_cast<float>(g.random.below(64) - 32) / 128);
-    const auto x = g.add(std::make_shared<Tensor>(host.shape, host.values), host, "input", Kind::Copy);
+    const auto x = g.add(std::make_shared<Tensor>(host.shape, host.values), host, zero_bound(host.shape), "input",
+                         Kind::Copy);
     const auto sum = g.binary('+', x, g.constant(1.5f));
     auto output = g.output(sum, 0);
     output.value.tensor = sum.tensor + tensor(0x1p-23f);
@@ -373,40 +373,72 @@ void rejection_cases(const Target &device, const fs::path &root) {
       rejects([&] { within_bound(exp, wrong, x, x, prefix + "device exp"); }, prefix + "device exp beyond its bound caught");
     }
   } else {
+    auto offset = [&](const std::string &what, Checked output) {
+      double most = 0;
+      for (size_t i = 0; i < output.value.host.values.size(); ++i) most = std::max(most, allowance(output, i));
+      const auto value = output.value;
+      output.value.tensor = value.tensor + tensor(static_cast<float>(1.25 * most));
+      caught(what + " 1.25 times its largest allowance off", output, generate(output.value.tensor, baseline),
+             [&](const std::vector<float> &actual) {
+               double least = INFINITY;
+               for (size_t i = 0; i < actual.size(); ++i)
+                 least = std::min(least, std::fabs(double(actual[i]) - value.host.values[i]) / allowance(output, i));
+               return "at least " + shown(least) + " times the allowance";
+             });
+    };
     for (bool math : {false, true}) {
       auto g = graph();
       const auto a = g.input({4, 8});
-      const auto value = math ? g.math(math_function("exp"), a) : g.binary('*', a, g.input({4, 8}));
-      auto output = g.output(value, 0);
-      const float tolerance = wgsl_tolerance(output);
-      double largest = 0;
-      for (float v : value.host.values) largest = std::max(largest, std::fabs(double(v)));
-      output.value.tensor = value.tensor + tensor(static_cast<float>(1.25 * (1e-6 + tolerance * largest)));
-      caught(std::string(math ? "exp" : "a product") + " 1.25 times its tolerance off", output,
-             generate(output.value.tensor, baseline), [&](const std::vector<float> &actual) {
-               double least = INFINITY;
-               for (size_t i = 0; i < actual.size(); ++i)
-                 least = std::min(least, std::fabs(double(actual[i]) - value.host.values[i]) /
-                                             (1e-6 + tolerance * std::fabs(value.host.values[i])));
-               return "at least " + std::to_string(least) + " times the tolerance " + std::to_string(tolerance);
-             });
+      offset(math ? "exp" : "a product",
+             g.output(math ? g.math(math_function("exp"), a) : g.binary('*', a, g.input({4, 8})), 0));
     }
     {
       auto g = graph();
-      const auto value = g.blocked_matmul();
-      auto output = g.output(value, 0);
-      const auto magnitude = blocked_magnitude(g);
-      float offset = 0;
-      for (float m : magnitude) offset = std::max(offset, static_cast<float>(1.25 * (1e-6 + 1e-5 * m)));
-      output.value.tensor = value.tensor + tensor(offset);
-      caught("the blocked matmul 1.25 times its largest tolerance off", output, generate(output.value.tensor, baseline),
-             [&](const std::vector<float> &actual) {
-               double most = 0;
-               for (size_t i = 0; i < actual.size(); ++i)
-                 most = std::max(most, std::fabs(double(actual[i]) - value.host.values[i]) /
-                                           (1e-6 + 1e-5 * magnitude[i]));
-               return "up to " + std::to_string(most) + " times the tolerance 1e-6 + 1e-5 x sum |ab|";
-             }, magnitude);
+      offset("the blocked matmul", g.output(g.blocked_matmul(), 0));
+    }
+    {
+      auto g = graph();
+      HostTensor host{{4, 8}, {}};
+      for (int i = 0; i < 32; ++i) host.values.push_back(1024.0f + static_cast<float>(g.random.below(64)) / 8);
+      const auto x = g.add(std::make_shared<Tensor>(host.shape, host.values), host, zero_bound(host.shape), "input",
+                           Kind::Copy);
+      const auto output = g.output(g.binary('-', g.binary('+', x, g.input({4, 8})), x), 0);
+      for (size_t i = 0; i < host.values.size(); ++i)
+        check(output.value.bound.values[i] > 10 * wgsl_tolerance(output) * std::fabs(output.value.host.values[i]),
+              prefix + "(x + y) - x is bounded by its cancellation, not the tolerance");
+      offset("(x + y) - x with |x| near 1000", output);
+    }
+    {
+      auto g = graph();
+      const auto x = g.input({4, 8}), y = g.input({4, 8});
+      const auto mask = g.binary('<', x, g.binary('-', g.binary('+', x, y), y));
+      const auto chosen = g.select(mask, x, g.input({4, 8}));
+      size_t flips = 0;
+      for (size_t i = 0; i < mask.bound.values.size(); ++i) {
+        flips += mask.bound.values[i] != 0;
+        check(mask.bound.values[i] == 0 || std::isinf(chosen.bound.values[i]),
+              prefix + "where after a comparison that may flip is only checked to be written");
+      }
+      check(flips > 0, prefix + "x < (x + y) - y may flip");
+      std::cout << prefix << "where over x < (x + y) - y: " << flips << " of " << mask.bound.values.size()
+                << " elements may flip, their bound infinite" << std::endl;
+    }
+    {
+      auto log_softmax_row = [&](std::vector<std::vector<size_t>> orders) {
+        auto g = graph();
+        g.sum_orders = std::move(orders);
+        HostTensor host{{1, 64}, std::vector<float>(64, -17.0f)};
+        host.values[0] = 0;
+        const auto x = g.add(std::make_shared<Tensor>(host.shape, host.values), host, zero_bound(host.shape), "input",
+                             Kind::Copy);
+        return g.output(g.softmax(x, 1, true), 0);
+      };
+      const auto sequential = log_softmax_row({}), tree = log_softmax_row({{64}});
+      const double moved = std::fabs(double(tree.value.host.values[0]) - sequential.value.host.values[0]);
+      std::cout << prefix << "log_softmax of [0, -17 x 63] summed as a tree: " << shown(moved)
+                << " from the sequential sum, allowed " << shown(allowance(sequential, 0)) << std::endl;
+      check(moved > 0 && moved <= allowance(sequential, 0),
+            prefix + "log_softmax's allowance covers the order of its sum");
     }
   }
   {
@@ -415,7 +447,7 @@ void rejection_cases(const Target &device, const fs::path &root) {
       g.sum_orders = std::move(orders);
       const auto x = g.input({4, 64});
       return g.add(::sum(x.tensor, {1}, true), g.reduce_reference(x.host, ReduceKind::Sum, 1, true),
-                   "sum " + Graph::name(x), Kind::Add);
+                   reduce_bound(x, ReduceKind::Sum, 1, true), "sum " + Graph::name(x), Kind::Sum);
     };
     const auto sequential = sum_of_64({}).host.values;
     const auto generated = generate(sum_of_64({}).tensor, options(device.type, ScheduleMode::Default));
@@ -494,9 +526,19 @@ int main(int argc, char **argv) {
     }
     rejection_cases(device, root);
     Totals totals;
+    struct Pin { uint64_t seed, steps; };
+    const auto pinned = device.type == genType::WGSL
+                            ? std::vector<Pin>{{630264003, 8}, {630264921, 8}, {3576538741, 8}, {3576539150, 8},
+                                               {3576539050, 8}, {4284221184, 8}, {4284221648, 8}, {4284221996, 8},
+                                               {2136109619, 8}, {3553938432, 8}, {492975747, 8}}
+                            : std::vector<Pin>{{3576538422, 16}, {2136108935, 16}, {1517491126, 16}};
+    for (const auto &pin : pinned)
+      run_case(device, root, "pinned-seed-" + std::to_string(pin.seed), false, pin.seed, pin.steps, totals);
     for (uint64_t index = 0; index <= cases; ++index) {
       const bool blocked = index == cases;
-      run_case(device, root, blocked, blocked ? seed : seed + index, steps, totals);
+      const uint64_t case_seed = blocked ? seed : seed + index;
+      run_case(device, root, (blocked ? "blocked-matmul-seed-" : "seed-") + std::to_string(case_seed), blocked,
+               case_seed, steps, totals);
     }
     std::cout << "Graphs per family:";
     for (size_t f = 0; f < std::size(totals.families); ++f) std::cout << ' ' << step_names[f] << '=' << totals.families[f];
@@ -504,8 +546,9 @@ int main(int argc, char **argv) {
     for (size_t p = 0; p < std::size(totals.paths); ++p) std::cout << ' ' << path_names[p] << '=' << totals.paths[p];
     std::cout << '\n';
     std::cout << "Sum choice points: " << totals.choice_points << " in the graphs, " << totals.planned_points
-              << " offered a plan's order (counted per run), " << totals.rebuilds << " references rebuilt, "
-              << totals.reordered_bits << " outputs whose bits the plan's order changed\n";
+              << " offered a plan's order (counted per run); fold points: " << totals.fold_points << " in the graphs; "
+              << totals.rebuilds << " references rebuilt, " << totals.reordered_bits
+              << " outputs whose bits the plan's order or a fold changed\n";
     for (size_t v = 0; v < (device.type == genType::CUDA ? 3u : 2u); ++v) {
       std::cout << "Outputs compared, " << variant_names[v] << ':';
       for (size_t c = 0; c < static_cast<size_t>(Comparison::Count); ++c)
@@ -513,7 +556,9 @@ int main(int argc, char **argv) {
       std::cout << '\n';
     }
     if (device.type == genType::WGSL)
-      std::cout << "Unchecked non-finite outputs are only checked to be written: WGSL may assume no infinity or NaN\n";
+      std::cout << "Unchecked non-finite outputs are only checked to be written: WGSL may assume no infinity or NaN\n"
+                << "Elements of bounded outputs whose bound is infinite, only checked to be written: "
+                << totals.unbounded << '\n';
     if (require_families) {
       for (size_t f = 0; f < std::size(totals.families); ++f)
         check(totals.families[f] > 0, std::string("no graph drew ") + step_names[f]);
@@ -527,7 +572,8 @@ int main(int argc, char **argv) {
         exact += variant[static_cast<size_t>(Comparison::Exact)] + variant[static_cast<size_t>(Comparison::PlanOrder)];
       check(exact > 0, "no output was compared bit for bit");
     }
-    std::cout << "GPU graph fuzz on " << backend << ": " << cases << " graphs + 1 blocked matmul, " << totals.runs
+    std::cout << "GPU graph fuzz on " << backend << ": " << cases << " graphs + 1 blocked matmul + " << pinned.size()
+              << " pinned, " << totals.runs
               << " runs, " << checks << " checks\n";
     return 0;
   } catch (const std::exception &e) {
