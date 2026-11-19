@@ -6,6 +6,9 @@
 #include "backends/webgpu/render.hpp"
 #include "render/llvm.hpp"
 #include "viz/trace.hpp"
+#include <cctype>
+#include <cstdint>
+#include <limits>
 #include <stdexcept>
 #include <string>
 
@@ -111,6 +114,37 @@ std::vector<size_t> cpu_stage_outputs(const std::vector<BufferBinding> &bindings
     if (b.role != BufferRole::Input && b.numel)
       outputs.push_back(b.numel);
   return outputs;
+}
+
+void check_cuda_launch(const std::string &who, const std::string &source, const std::string &entry,
+                       std::uint32_t grid, std::uint32_t block, std::uint32_t shared_bytes) {
+  constexpr std::uint32_t max_grid = std::numeric_limits<std::int32_t>::max(), max_block = 1024,
+                          max_shared = 48 * 1024;
+  auto reject = [&](const std::string &message) { throw std::invalid_argument(who + ": " + message); };
+  auto identifier = [](char c) { return std::isalnum(static_cast<unsigned char>(c)) || c == '_'; };
+  auto names = [&] {
+    for (auto at = source.find(entry); at != std::string::npos; at = source.find(entry, at + 1)) {
+      auto end = at + entry.size();
+      if ((!at || !identifier(source[at - 1])) && (end == source.size() || !identifier(source[end])))
+        return true;
+    }
+    return false;
+  };
+  if (source.empty())
+    reject("source is empty");
+  try {
+    validate_kernel_name(entry);
+  } catch (const std::exception &e) {
+    reject("entry '" + entry + "' is not a valid kernel name (" + e.what() + ")");
+  }
+  if (!names())
+    reject("source never names entry '" + entry + "'");
+  if (!grid || grid > max_grid)
+    reject("grid must be between 1 and " + std::to_string(max_grid) + " blocks, got " + std::to_string(grid));
+  if (!block || block > max_block)
+    reject("block must be between 1 and " + std::to_string(max_block) + " threads, got " + std::to_string(block));
+  if (shared_bytes > max_shared)
+    reject("shared_bytes must be at most " + std::to_string(max_shared) + ", got " + std::to_string(shared_bytes));
 }
 
 GeneratedKernel generate(const std::shared_ptr<Tensor> &output,

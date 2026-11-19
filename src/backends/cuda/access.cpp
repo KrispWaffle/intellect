@@ -447,15 +447,6 @@ CudaCandidateCode CudaAccessPlan::candidate(CudaTuneCandidate choice,
 }
 
 namespace {
-bool names(const std::string &source, const std::string &entry) {
-  auto identifier = [](char c) { return std::isalnum(static_cast<unsigned char>(c)) || c == '_'; };
-  for (auto at = source.find(entry); at != std::string::npos; at = source.find(entry, at + 1)) {
-    auto end = at + entry.size();
-    if ((!at || !identifier(source[at - 1])) && (end == source.size() || !identifier(source[end])))
-      return true;
-  }
-  return false;
-}
 BufferBinding source_binding(size_t i, BufferRole role, const std::vector<int> &shape,
                              const std::string &name) {
   for (int d : shape)
@@ -506,26 +497,7 @@ void check_entry_parameters(std::string_view ptx, const std::string &entry, size
 }
 
 GeneratedKernel source_kernel(CudaSourceKernel s) {
-  constexpr std::uint32_t max_grid = std::numeric_limits<std::int32_t>::max(), max_block = 1024,
-                          max_shared = 48 * 1024;
-  if (s.source.empty())
-    reject("source is empty");
-  try {
-    validate_kernel_name(s.entry);
-  } catch (const std::exception &e) {
-    reject("entry '" + s.entry + "' is not a valid kernel name (" + e.what() + ")");
-  }
-  if (!names(s.source, s.entry))
-    reject("source never names entry '" + s.entry + "'");
-  if (!s.grid || s.grid > max_grid)
-    reject("grid must be between 1 and " + std::to_string(max_grid) + " blocks, got " +
-           std::to_string(s.grid));
-  if (!s.block || s.block > max_block)
-    reject("block must be between 1 and " + std::to_string(max_block) + " threads, got " +
-           std::to_string(s.block));
-  if (s.shared_bytes > max_shared)
-    reject("shared_bytes must be at most " + std::to_string(max_shared) + ", got " +
-           std::to_string(s.shared_bytes));
+  check_cuda_launch("cuda jit", s.source, s.entry, s.grid, s.block, s.shared_bytes);
   GeneratedKernel k;
   k.source = std::move(s.source);
   k.kernel_name = s.entry;

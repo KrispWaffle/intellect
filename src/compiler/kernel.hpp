@@ -99,6 +99,24 @@ struct GeneratedKernel {
   std::uint64_t viz_id = 0; // its entry in the viz trace; 0 when not traced
 };
 
+// source defines extern "C" __global__ void entry(const float *in0, ..., float *out):
+// one pointer per input, in order, then the output; each a contiguous float32 buffer.
+// Every run launches entry<<<grid, block, shared_bytes>>> once.
+struct CudaSourceKernel {
+  std::string source;
+  std::string entry;
+  std::vector<std::vector<int>> inputs;
+  std::vector<int> output;
+  std::uint32_t grid = 0, block = 0;  // 0 is rejected, so an unset field never runs
+  std::uint32_t shared_bytes = 0;     // dynamic shared memory
+};
+
+// Throws std::invalid_argument("<who>: ...") unless source is nonempty and names
+// entry, entry is a valid kernel name, and the launch fits every CUDA device:
+// grid 1 to 2^31 - 1 blocks, block 1 to 1024 threads, shared_bytes at most 48 KiB.
+void check_cuda_launch(const std::string &who, const std::string &source, const std::string &entry,
+                       std::uint32_t grid, std::uint32_t block, std::uint32_t shared_bytes);
+
 // Validates the graph, then optimizes (if requested), linearizes and renders
 // it. Only returns source text: nothing is printed, written or compiled.
 GeneratedKernel generate(const std::shared_ptr<Tensor> &output,
