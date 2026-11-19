@@ -1252,9 +1252,8 @@ void validate_schedule(const StagePlan &stage, genType backend) {
       throw std::invalid_argument("CUDA walk needs the CUDA backend");
     if (stage.schedule.row_threads)
       throw std::invalid_argument("CUDA walk schedule must have zero row threads");
-    if (!is_scatter_stage(stage) || !cuda_walk_columns(*stage.compute))
-      throw std::invalid_argument(
-          "CUDA walk schedule needs a nonempty unfused scatter stage along the table's first axis");
+    if (!is_scatter_stage(stage))
+      throw std::invalid_argument("CUDA walk schedule needs a nonempty unfused scatter stage");
     return;
   }
   const auto &s = stage.schedule;
@@ -2280,10 +2279,12 @@ CudaScatterChunks cuda_scatter_chunks(const IOp &scatter) {
   return c;
 }
 
-std::optional<CudaWalkColumns> cuda_walk_columns(const IOp &scatter) {
-  if (scatter.axis != 0)
-    return std::nullopt;
-  const int rows = scatter.shape[0], width = checked_numel(scatter.shape) / rows;
+CudaWalkColumns cuda_walk_columns(const IOp &scatter) {
+  const int rows = scatter.shape[scatter.axis];
+  int slices = 1;
+  for (int d = 0; d < scatter.axis; d++)
+    slices *= scatter.shape[d];
+  const int width = checked_numel(scatter.shape) / (slices * rows);
   int groups = std::clamp(cuda_walk_threads / width, 1, rows);
   while (rows % groups)
     groups--;

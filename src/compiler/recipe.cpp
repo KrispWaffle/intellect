@@ -18,11 +18,49 @@ StageSchedule scalar(std::string &reason, const char *why) {
 
 constexpr std::uint64_t cuda_scatter_min_width = 8;
 constexpr std::uint64_t cuda_scatter_min_compares = 256;
-constexpr std::uint64_t cuda_walk_min_rows_by_width[] = {
-    0, 1 << 17, 1 << 17, 1 << 17, 1 << 17, 1 << 18, 1 << 18, 1 << 19, 1 << 19};
-constexpr std::uint64_t cuda_walk_max_elements = std::uint64_t{1} << 22;
-constexpr std::uint64_t cuda_walk_min_ids = 16, cuda_walk_max_ids = 1024;
-constexpr int cuda_walk_min_threads = 3072;
+constexpr std::uint64_t never = std::numeric_limits<std::uint64_t>::max();
+constexpr std::uint64_t cuda_walk_max_elements = std::uint64_t{1} << 23;
+constexpr std::uint64_t cuda_walk_max_slices = 128;
+constexpr int cuda_walk_min_threads = 1733;
+
+// The fewest rows from which the walk ran under 0.9 of today's kernel on every
+// timed table of that width and id count with at least cuda_walk_min_threads
+// threads, on an RTX 3060 Ti and an RTX 5070 in every pass:
+// benchmarks/2026-11-19-cuda-walk-rule/rule.py prints this table.
+struct CudaWalkRows {
+  std::uint64_t width;
+  std::uint64_t min_rows[8];
+};
+constexpr std::uint64_t one_slice_ids[] = {4, 8, 16, 64, 256, 1024, 2048, 4096};
+constexpr CudaWalkRows one_slice_rows[] = {
+    {1, {never, 524288, 262144, 128256, 128256, 128256, 128256, 128256}},
+    {2, {never, 262144, 262144, 50257, 128256, 128256, 128256, 128256}},
+    {3, {never, 1048576, 65536, 65536, 128256, 128256, 128256, 128256}},
+    {4, {never, 128256, 65536, 65536, 128256, 128256, 128256, 128256}},
+    {5, {never, never, 65536, 128256, 128256, 128256, 128256, 128256}},
+    {6, {never, 524288, 32000, 128256, 131072, 128256, 128256, 128256}},
+    {7, {never, 131072, 32000, 128256, 131072, 128256, 128256, 128256}},
+    {8, {8192, 16384, 32000, 128256, 131072, 128256, 128256, 128256}},
+    {12, {32000, 65536, 128256, 262144, 262144, 128256, 128256, 128256}},
+    {16, {262144, 262144, 262144, 524288, 262144, 128256, 128256, 128256}}};
+constexpr std::uint64_t slices_ids[] = {16, 256, 1024};
+constexpr CudaWalkRows slices_rows[] = {{1, {262144, 32000, 32000}},
+                                        {2, {65536, 65536, 65536}},
+                                        {4, {65536, 262144, 65536}},
+                                        {8, {16384, 262144, 65536}},
+                                        {16, {65536, 262144, 65536}}};
+
+template <size_t N, size_t W>
+std::uint64_t cuda_walk_min_rows(const std::uint64_t (&timed_ids)[N], const CudaWalkRows (&table)[W],
+                                 std::uint64_t width, std::uint64_t ids) {
+  const auto row = std::find_if(std::begin(table), std::end(table),
+                                [&](const CudaWalkRows &r) { return r.width == width; });
+  const auto at = std::lower_bound(std::begin(timed_ids), std::end(timed_ids), ids);
+  if (row == std::end(table) || at == std::end(timed_ids) || (at == std::begin(timed_ids) && *at != ids))
+    return never;
+  const auto i = static_cast<size_t>(at - std::begin(timed_ids));
+  return *at == ids ? row->min_rows[i] : std::max(row->min_rows[i - 1], row->min_rows[i]);
+}
 
 std::optional<StageSchedule> scatter_lowering(const StagePlan &stage, genType backend,
                                               std::string &reason) {
@@ -37,11 +75,14 @@ std::optional<StageSchedule> scatter_lowering(const StagePlan &stage, genType ba
       element_count(std::vector<int>(shape.begin() + stage.compute->axis + 1, shape.end())));
   const auto ids = static_cast<std::uint64_t>(element_count(stage.compute->src[0]->shape));
   const auto walk = cuda_walk_columns(*stage.compute);
-  const auto rows = walk ? static_cast<std::uint64_t>(walk->rows) : 0;
-  if (walk && width < std::size(cuda_walk_min_rows_by_width) &&
-      rows >= cuda_walk_min_rows_by_width[width] &&
-      rows * width <= cuda_walk_max_elements && ids >= cuda_walk_min_ids &&
-      ids <= cuda_walk_max_ids && walk->threads() >= cuda_walk_min_threads) {
+  const auto rows = static_cast<std::uint64_t>(walk.rows);
+  const auto slices = static_cast<std::uint64_t>(
+      element_count(std::vector<int>(shape.begin(), shape.begin() + stage.compute->axis)));
+  const auto min_rows = slices == 1 ? cuda_walk_min_rows(one_slice_ids, one_slice_rows, width, ids)
+                        : slices <= cuda_walk_max_slices ? cuda_walk_min_rows(slices_ids, slices_rows, width, ids)
+                                                         : never;
+  if (rows >= min_rows && slices * rows * width <= cuda_walk_max_elements &&
+      walk.threads() >= cuda_walk_min_threads) {
     reason = "CUDA walk by id position";
     return StageSchedule{ScheduleKind::CudaWalk};
   }

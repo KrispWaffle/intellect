@@ -519,7 +519,9 @@ properties.
   the requested plan's bit for bit. The bench must reject a plan that writes
   nothing, computes another result or does not compile, and a requested kernel
   that writes nothing; a plan that reorders a sum of a `Default` kernel passes
-  within the sum's rounding bound and fails beyond it. The native runs take
+  within the sum's rounding bound and fails beyond it. On CUDA a scatter's
+  [walk](performance.md#cuda-walks) is one of its moves, and the bench rejects
+  a walk that writes nothing or computes another result. The native runs take
   each plan's time from `lanes_clock` in `tests/support/search_clock.hpp`
   through `schedule_search_detail::test_time`, which makes a plan faster the
   more outputs each iteration computes, so the same plans win on a loaded
@@ -688,9 +690,13 @@ properties.
   refuses an entry that does not take one float pointer per buffer.
   `cuda.compile` and `cuda.hardware` include the schedule cases.
   `cuda.hardware` also forces the [CUDA walk](performance.md#cuda-walks) on
-  every numeric case's scatter along a table's first axis and on narrow
-  tables whose ids repeat and name no row, and compares each with the host
+  every numeric case's scatter and on narrow tables along their first and
+  later axes whose ids repeat and name no row, and compares each with the host
   reference bit for bit; a walk that multiplies where it should add fails it.
+  On two tables the [walk's rule](performance.md#cuda-walks) takes,
+  `[32000, 8]` with 16 ids and `[8, 50257]` along its second axis with 256
+  ids, `Default`'s plan must be the walk and match the scalar stage and the
+  host reference bit for bit.
   `cuda.nvrtc.cache` checks that every compile input changes the PTX cache
   key.
 - `webgpu.source`: WGSL source and plans without Dawn, such as output blocks,
@@ -1017,7 +1023,9 @@ elementwise chains, matmul+bias, shared matmul, shared reduction, and the table
 gradients of `scatter` and `gather`, which read their broadcast constants with
 no buffer. It also
 checks that shared producers are computed once and checks CUDA launch counts
-without a toolkit or GPU. These are upper bounds, so an optimization that
+without a toolkit or GPU, and the kernel a CUDA scatter takes on both sides of
+each limit of the [walk's](performance.md#cuda-walks) and the
+[ballot kernel's](performance.md#cuda-scatters) rules. These are upper bounds, so an optimization that
 uses fewer stages or less scratch passes. The cases and budgets live in
 `tests/schedule/compiler_structure_tests.cpp`. This measures planned scratch
 storage, not runtime allocator calls or GPU speed. Cross-commit generated-code

@@ -39,8 +39,17 @@ process, no GPU compute process and a 1-minute load below 2.5 for three checks
 | `compile.log`, `reject.log` | the compile and the rejection check |
 | `analyze.py`, `analysis.txt` | every shape, against main's rule |
 
+Rerun it from a release build of main at `31d045b`, where it still compiles
+and its rejection check fails as `reject.log` records, because #161 makes
+`cuda_walk_columns` return the walk's columns instead of an optional and
+renders the sum inside the select that `sum_in_select` rewrites.
+
 ```sh
-INTELLECT=<release build>/intellect ./run_passes.sh pass1 pass2
+git checkout --detach 31d045b
+cmake --preset release -DBUILD_TESTING=OFF -DINTELLECT_ENABLE_CUDA=ON
+cmake --build --preset release --parallel --target intellect
+cd benchmarks/2026-11-18-cuda-scatter-narrow
+INTELLECT=../../build/release/intellect ./run_passes.sh pass1 pass2
 python3 analyze.py pass1.csv pass2.csv > analysis.txt
 ```
 
@@ -95,7 +104,7 @@ its own statement, as it does every IR value, so the compiler's walk loads
 the value at every position. Rendering a select's single-use operands inside
 it would change every C and CUDA kernel with a `WHERE`, so it is left out.
 
-**On the RTX 5070.** The same command reruns the passes there; #121 records
+**On the RTX 5070.** The same commands rerun the passes there; #121 records
 the result.
 
 ## Before building: the go/no-go sweep

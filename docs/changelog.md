@@ -132,6 +132,8 @@ collapsed. -->
       and memory sizes. ([#186](https://github.com/KrispWaffle/intellect/pull/186))
     - A schedule search step in the viewer opens the source each plan generated, as a
       diff against the requested plan's, and says why the search rejected a plan. ([#258](https://github.com/KrispWaffle/intellect/pull/258))
+    - The schedule search can move a CUDA scatter to the walk, which now takes a scatter
+      along any axis. ([#280](https://github.com/KrispWaffle/intellect/pull/280), [#281](https://github.com/KrispWaffle/intellect/pull/281))
 
     ### Changed
 
@@ -170,6 +172,8 @@ collapsed. -->
     - `examples/basics/jit.cpp` and `program_kernel.cpp` are gone; `simple.cpp` and
       `execution.cpp` cover them. `mnist.cpp` fails when its test accuracy is below 90%.
       ([#226](https://github.com/KrispWaffle/intellect/pull/226))
+    - A schedule search cached before this release is searched again once, so a CUDA
+      scatter can reach the walk. ([#280](https://github.com/KrispWaffle/intellect/pull/280))
 
     ### Performance
 
@@ -233,6 +237,14 @@ collapsed. -->
       a small embedding's table gradient over a large vocabulary, walks the id positions with
       a thread per column of a group of rows: 0.02 to 0.67 of the time on an RTX 3060 Ti, bit
       for bit the same. ([#259](https://github.com/KrispWaffle/intellect/pull/259))
+    - A scatter's select at each id position computes its sum only where it takes it, so
+      the CUDA walk loads a position's value only where the id names its row: 0.55 and 0.68
+      of the time on `[524288, 8]` with 1,024 ids on an RTX 3060 Ti and an RTX 5070, bit
+      for bit the same. ([#279](https://github.com/KrispWaffle/intellect/pull/279))
+    - The CUDA walk takes a scatter along any axis, with 4 to 4,096 ids and up to 2^23
+      elements, wherever it won on both an RTX 3060 Ti and an RTX 5070: 490 timed shapes,
+      at 0.01 to 0.90 of today's kernel's time, such as `[8, 50257]` along its second axis.
+      ([#286](https://github.com/KrispWaffle/intellect/pull/286))
 
     ### Fixed
 
@@ -295,6 +307,8 @@ collapsed. -->
     - The viewer's Metrics tab scrolled sideways and cut off cards in a window narrower
       than its header, left holes in rows of training and system cards, and drew
       negative values on the axis of a metric at 0. ([#258](https://github.com/KrispWaffle/intellect/pull/258))
+    - The IR verifier accepted a CPU scatter or CUDA walk stage whose descriptor dealt its
+      copy over a block's threads, which would race on one another's elements. ([#278](https://github.com/KrispWaffle/intellect/pull/278))
 
     ### Testing and CI
 
