@@ -676,6 +676,20 @@ that the helpers reject bad registrations and set the documented properties.
   fails and leaves no error scope on the device. The test also checks that it
   rejects an output one ulp off (in the rows, an f16 NaN pattern and a bf16
   subnormal), a page that never reports, and the same page on SwiftShader.
+- `webgpu.loader`: loads a kernel's weights through `intellect-webgpu.js`
+  under Node.js, with a device that records what each buffer receives and a
+  fetch that delivers the file in pieces of 7 bytes to the whole file. Each
+  weight must arrive with its bits: float32 tensors larger than the loader's
+  staging array, a float32 weight the export stored as float16 widened, f16
+  and an odd-length bf16 weight padded to a whole word. Every read must find
+  the bytes before it written to buffers already, but for one staging array
+  and one piece, so a loader that holds the whole file fails. Without a
+  `Content-Length`, progress must count toward the size the header gives. A
+  missing weight, a weight of another storage, one larger or smaller than its
+  buffer, a bf16 weight an element short of its buffer's count, a truncated file, an unsupported dtype, a reversed or partial byte
+  range, a write the device reports failing and a write that throws must each
+  be refused by name, with no error scope left pushed. A manifest from before
+  element counts must still load.
 - `webgpu.pages`: opens the three example pages in `examples/webgpu/` in
   headless Chromium with loads that fail: without their model files, and
   without `intellect-webgpu.js`, so that the worker does not load. Each page

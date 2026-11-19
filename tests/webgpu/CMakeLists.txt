@@ -28,6 +28,11 @@ intellect_add_test(webgpu.dawn_release GPU TIMEOUT 300 LABELS webgpu cli
         --cli "$<TARGET_FILE:intellect>" --config "$<TARGET_FILE_DIR:intellect>/intellect.toml"
         --scratch "${webgpu_dawn_work}" ${webgpu_required}
     PROPERTIES SKIP_RETURN_CODE 77)
+if(INTELLECT_TEST_NODE)
+    intellect_add_test(webgpu.loader TIMEOUT 60 LABELS webgpu unit
+        COMMAND "${INTELLECT_TEST_NODE}" "${CMAKE_CURRENT_SOURCE_DIR}/test_loader.cjs"
+            "${PROJECT_SOURCE_DIR}/src/backends/webgpu/intellect-webgpu.js")
+endif()
 set(INTELLECT_CHROMIUM "" CACHE FILEPATH "Chromium or Chrome binary for webgpu.browser")
 set(webgpu_chromium)
 if(INTELLECT_CHROMIUM)

@@ -1,0 +1,55 @@
+<!doctype html>
+<script type="module">
+import { fetchFile, loadKernel, loadMeta, requestDevice } from './intellect-webgpu.js';
+import { Tokenizer } from './tokenizer.js';
+const send = (report) => fetch('/report', { method: 'POST', body: JSON.stringify(report) });
+try {
+  // Chromium's first adapter request after it starts can come back empty.
+  for (let attempt = 0; attempt < 20; attempt++) {
+    if (await navigator.gpu?.requestAdapter({ powerPreference: 'high-performance' })) break;
+    await new Promise((resolve) => setTimeout(resolve, 250));
+  }
+  const params = new URL(location.href).searchParams;
+  const tokens = Number(params.get('tokens') ?? 8), rounds = Number(params.get('rounds') ?? 1);
+  const [vocab, merges] = await Promise.all([
+    fetchFile('vocab.json').then((r) => r.json()), fetchFile('merges.txt').then((r) => r.text())]);
+  const tokenizer = new Tokenizer(vocab, merges);
+  const encode = (text) => text.split(/(\d)/).filter(Boolean).flatMap((piece) => tokenizer.encode(piece));
+  const [imStart, imEnd] = ['<|im_start|>', '<|im_end|>'].map((s) => tokenizer.id(s));
+  const ids = [imStart, ...encode('user\nWrite a short story about a lighthouse keeper.'), imEnd, ...encode('\n'),
+               imStart, ...encode('assistant\n')];
+  const prompt = ids.length;
+  const meta = await loadMeta('smollm');
+  const context = meta.state[0].shape[1];
+  if (![tokens, rounds].every((n) => Number.isSafeInteger(n) && n > 0) || prompt + tokens * (rounds + 1) > context)
+    throw new Error(`${tokens} tokens and ${rounds} rounds after a ${prompt}-token prompt do not fit context ${context}`);
+  const device = await requestDevice([meta]);
+  const start = performance.now();
+  const kernel = await loadKernel('smollm', { device, meta });
+  const loadSeconds = (performance.now() - start) / 1000;
+  const mask = (1n << 64n) - 1n;
+  let hash = 0xcbf29ce484222325n, logits;
+  const step = async () => {
+    for (const bits of new Uint32Array(logits.buffer)) hash = ((hash ^ BigInt(bits)) * 0x100000001b3n) & mask;
+    let best = 0;
+    for (let i = 1; i < logits.length; i++) if (logits[i] > logits[best]) best = i;
+    ids.push(best);
+  };
+  const run = async (at) => kernel.run({ token: new Float32Array([ids[at]]), position: new Float32Array([at]) });
+  for (let at = 0; at < prompt; at++) logits = await run(at);
+  await step();
+  for (let warm = 1; warm < tokens; warm++) { logits = await run(ids.length - 1); await step(); }
+  const tokensPerSecond = [];
+  for (let round = 0; round < rounds; round++) {
+    const begin = performance.now();
+    for (let t = 0; t < tokens; t++) { logits = await run(ids.length - 1); await step(); }
+    tokensPerSecond.push(tokens / ((performance.now() - begin) / 1000));
+  }
+  const { vendor, architecture, isFallbackAdapter } = device.adapterInfo;
+  await send({ hash: hash.toString(16).padStart(16, '0'), prompt: ids.slice(0, prompt),
+               text: ids.slice(prompt).map((id) => new TextDecoder().decode(tokenizer.bytes(id))).join(''),
+               loadSeconds, tokensPerSecond, adapter: { vendor, architecture, isFallbackAdapter } });
+} catch (error) {
+  await send({ error: String(error?.stack ?? error) });
+}
+</script>

@@ -370,13 +370,14 @@ into a folder:
 each tensor under one name. Every other input is stored with the values it
 holds. An [f16 or bf16 input](operations.md#f16-and-bf16-inputs) is stored as
 `F16` or `BF16` with its bits unchanged, and its buffer in `NAME.json` names
-its `storage`; the runtime uploads those bytes as they are, and the kernels
+its `storage` and its number of `elements`; the runtime checks the stored
+tensor's size against them and uploads its bytes as they are, and the kernels
 widen each element as they load it, so the page holds the weights in half the
-GPU memory float32 takes. A float32 input is stored as float16 unless a
-finite value would overflow float16, an integer value would change, or a value
-would round by more than 2^-11 of the input's largest magnitude, as an epsilon
-of `1e-8` alone would round to 0; those inputs stay float32. The runtime
-widens these float16 values back to float32 when it loads. An input
+GPU memory float32 takes. A float32 input is stored as float16 when float16
+holds every one of its values bit for bit, as a mask of 0 and -infinity, and
+as float32 otherwise, so a page computes on the values the program held and
+gives the logits a native run gives. The runtime widens these float16 values
+back to float32 when it loads. An input
 whose values are all +0 is not stored, since a new WebGPU buffer starts
 zeroed. A page passes `Float32Array`s, so export refuses an f16 or bf16 tensor
 named in `runtime_inputs`.
@@ -512,8 +513,13 @@ gave the same four replies for SmolLM2-360M, with the temperature set to
 nearly 0 in its worker, at 22 to 103 tokens/s against 10.9 to 12.3 for the
 page that runs the whole context, also with float32 weights on the GPU. The
 page downloads 724 MB of bf16 weights and keeps them as bf16 on the GPU,
-instead of 1.45 GB of float32. The page cannot load SmolLM2-1.7B: its
-3.4 GB of weights do not fit in one `ArrayBuffer`.
+instead of 1.45 GB of float32. The runtime writes each tensor to its GPU
+buffer as its bytes arrive, so the page never holds the whole file, and it
+loads SmolLM2-1.7B's 3.4 GB: in headless Chromium 141 on the RTX 5070 it
+loaded in 4.8 to 6.6 s from a local server and decoded 128 tokens greedily with
+the same logits, bit for bit, as the terminal program, at 76 to 79 tokens/s
+against its 105
+([benchmarks/2026-11-19-smollm2-browser](https://github.com/KrispWaffle/intellect/tree/main/benchmarks/2026-11-19-smollm2-browser)).
 With `--temperature 0`, an 80-token reply matched a float32 NumPy port of
 Hugging Face's Llama token for token.
 
