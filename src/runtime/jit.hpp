@@ -4,6 +4,7 @@
 #include "compiler/kernel.hpp"
 #include <chrono>
 #include <cstddef>
+#include <cstdint>
 #include <filesystem>
 #include <memory>
 #include <source_location>
@@ -26,6 +27,10 @@ unsigned cpu_threads();
 // cache. See JitOptions::compile_cache_directory.
 std::filesystem::path default_jit_cache_directory();
 
+// Half the machine's physical memory, at most 16 GiB, or 16 GiB when its size
+// cannot be read. See JitOptions::compile_memory_limit.
+std::uint64_t default_compile_memory_limit();
+
 struct JitOptions {
   // Executable path or name, not a shell command. Empty uses the configured
   // INTELLECT_JIT_CLANG (LLVM) or INTELLECT_JIT_CC (C/ASM), then searches PATH.
@@ -34,6 +39,10 @@ struct JitOptions {
   // root, and must not be world-writable without the sticky bit.
   std::filesystem::path work_root;
   std::chrono::milliseconds compile_timeout{60000};
+  // Bytes the compiler and every process it starts may use together. A
+  // compile that uses more stops with an error that names the limit. Linux,
+  // macOS and Windows enforce it; see docs/api.md.
+  std::uint64_t compile_memory_limit = default_compile_memory_limit();
   bool keep_artifacts = false;
   // Modules built before, by any process, keyed by the compiler (its path and
   // its file's path, size and modification time), its arguments and every

@@ -153,7 +153,8 @@ void descriptors() {
   CompileOptions o;
   check(!o.device && !o.backend && !o.graph, "unset selectors");
   check(o.native.compiler.empty() && o.native.work_root.empty() &&
-        o.native.compile_timeout == 60000ms && !o.native.keep_artifacts, "native defaults");
+        o.native.compile_timeout == 60000ms && !o.native.keep_artifacts &&
+        o.native.compile_memory_limit == default_compile_memory_limit(), "native defaults");
   check(!o.cuda.context && o.cuda.reuse_device_buffers && !o.cuda.reuse_scratch &&
         !o.cuda.tune.enabled && o.cuda.tune.budget == 250ms && !o.cuda.graphs &&
         !o.cuda.stage_timing, "CUDA defaults");
@@ -348,6 +349,8 @@ void invalid() {
     {"work_root", [](auto &o) { o.native.work_root = work(); }},
     {"compile_timeout", [](auto &o) { o.native.compile_timeout = 1000ms; }},
     {"zero compile_timeout", [](auto &o) { o.native.compile_timeout = 0ms; }},
+    {"compile_memory_limit", [](auto &o) { o.native.compile_memory_limit /= 2; }},
+    {"zero compile_memory_limit", [](auto &o) { o.native.compile_memory_limit = 0; }},
     {"keep_artifacts", [](auto &o) { o.native.keep_artifacts = true; }},
     {"compile_cache_directory", [](auto &o) { o.native.compile_cache_directory = config.root / "cache"; }},
   };

@@ -42,7 +42,8 @@ intellect_add_test(execution.program_plan TIMEOUT 300 LABELS execution jit
 intellect_add_test_program(intellect_program_tests STRICT_FP SOURCES program_tests.cpp)
 intellect_test_work_dir(program_work program-work)
 intellect_add_test(execution.program TIMEOUT 300 LABELS execution jit
-    COMMAND intellect_program_tests --work-root "${program_work}/modules" --cc "${INTELLECT_TEST_CC}")
+    COMMAND intellect_program_tests --work-root "${program_work}/modules" --cc "${INTELLECT_TEST_CC}"
+        --hog "$<TARGET_FILE:intellect_jit_hog>")
 
 intellect_add_test_program(intellect_program_storage_tests SOURCES program_storage_tests.cpp)
 intellect_add_test(execution.program_storage TIMEOUT 120 LABELS execution unit

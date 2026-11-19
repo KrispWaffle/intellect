@@ -23,6 +23,7 @@
 #include <cstdlib>
 #include <fstream>
 #include <functional>
+#include <iterator>
 #include <optional>
 #include <random>
 #include <sstream>
@@ -504,6 +505,8 @@ struct SourceFile {
   std::string text;
 };
 using ModuleSources = std::vector<SourceFile>;
+// Each stage function's symbol in the compiled source, and how an error names it.
+using StageNames = std::vector<std::pair<std::string, std::string>>;
 
 static std::vector<fs::path> compiler_args(const ModuleSources &sources, const fs::path &dir) {
   // Generated code never reads errno. Without -fno-math-errno, GCC and clang
@@ -611,9 +614,32 @@ static std::string utf8(const fs::path &p) {
   return {text.begin(), text.end()};
 }
 
+// The stage whose function the log names last: a compiler that reports where
+// it was when stopped, as GCC's cc1 does on SIGABRT, names it last.
+static const std::string *stopped_stage(const fs::path &log, const StageNames &stages) {
+  std::ifstream in(log, std::ios::binary);
+  const std::string text{std::istreambuf_iterator<char>(in), std::istreambuf_iterator<char>()};
+  auto word_char = [](char c) { return std::isalnum(static_cast<unsigned char>(c)) || c == '_'; };
+  const std::string *found = nullptr;
+  size_t found_at = 0;
+  for (const auto &[symbol, description] : stages)
+    for (size_t at = text.rfind(symbol); at != std::string::npos;
+         at = at ? text.rfind(symbol, at - 1) : std::string::npos) {
+      const size_t end = at + symbol.size();
+      if ((at && word_char(text[at - 1])) || (end < text.size() && word_char(text[end])))
+        continue;
+      if (!found || at > found_at) {
+        found = &description;
+        found_at = at;
+      }
+      break;
+    }
+  return found;
+}
+
 static fs::path build_module(const fs::path &compiler, const ModuleSources &sources,
                              const fs::path &dir, const JitOptions &options,
-                             const std::string &what) {
+                             const std::string &what, const StageNames &stages) {
   for (const auto &[name, text] : sources)
     write_file(dir / name, text);
   const auto module = module_file(dir);
@@ -629,6 +655,8 @@ static fs::path build_module(const fs::path &compiler, const ModuleSources &sour
   for (const auto &arg : compiler_args(sources, dir))
     request.argv.push_back(utf8(arg));
   request.timeout = options.compile_timeout;
+  request.memory_limit = options.compile_memory_limit;
+  request.report_grace = std::chrono::seconds(1);
 #ifdef _WIN32
   // A configured MinGW gcc finds the DLLs of its own subprograms in its directory.
   auto environment = process::current_environment();
@@ -637,10 +665,23 @@ static fs::path build_module(const fs::path &compiler, const ModuleSources &sour
   environment["PATH"] = utf8(compiler.parent_path()) + rest;
   request.environment = &environment;
   request.directory = dir;
+#else
+  // The driver's temporary files and clang's crash reproducer then go with
+  // the work directory, even when the compiler is killed.
+  auto environment = process::current_environment();
+  environment["TMPDIR"] = utf8(dir);
+  request.environment = &environment;
 #endif
   const auto exit = process::Child(request).wait();
   const bool status_allows_module = exit.success() || exit.kind == process::Exit::Kind::Unknown;
   if (!status_allows_module || !fs::is_regular_file(module)) {
+    // A stopped compiler's log ends in its answer to SIGABRT, an internal
+    // compiler error that is not one to report, so it stays out.
+    if (exit.kind == process::Exit::Kind::TimedOut || exit.kind == process::Exit::Kind::MemoryLimit) {
+      const auto *stage = stopped_stage(log, stages);
+      fail("compiling " + (stage ? *stage : what) + " with '" + compiler.string() + "' " + exit.describe() +
+           (exit.kind == process::Exit::Kind::MemoryLimit ? "; raise JitOptions::compile_memory_limit" : ""));
+    }
     const auto diagnostics = read_log(log);
     fail("compiling " + what + " with '" + compiler.string() + "' " +
          (status_allows_module ? "produced no module" : exit.describe()) +
@@ -654,13 +695,13 @@ static fs::path build_module(const fs::path &compiler, const ModuleSources &sour
 class CompiledModule {
 public:
   CompiledModule(genType backend, const ModuleSources &sources, const JitOptions &options,
-                 const std::string &what) {
+                 const std::string &what, const StageNames &stages) {
     const auto compiler = jit_detail::compiler_path(options, backend);
     viz::run_detail("compilers", backend_name(backend), compiler.string());
     auto root = fs::absolute(options.work_root.empty() ? fs::temp_directory_path() : options.work_root);
     root.make_preferred();
     dir.create(root, options.keep_artifacts);
-    module.load(build_module(compiler, sources, dir.path, options, what));
+    module.load(build_module(compiler, sources, dir.path, options, what, stages));
 #ifndef _WIN32
     // The loaded module no longer needs its file, so a process that dies
     // before unloading it leaves nothing behind. Windows keeps a loaded DLL's
@@ -688,6 +729,8 @@ jit_detail::ProgramModule::ProgramModule(
   if (source_capture::on_unsupported) source_capture::on_unsupported("Program execution");
   if (options.compile_timeout.count() <= 0)
     reject("compile_timeout must be positive");
+  if (!options.compile_memory_limit)
+    reject("compile_memory_limit must be positive");
   if (kernels.empty())
     return;
   std::unordered_set<std::string> symbols;
@@ -700,6 +743,7 @@ jit_detail::ProgramModule::ProgramModule(
   }
   std::string combined;
   std::vector<std::vector<std::string>> entries;
+  StageNames stages;
   for (size_t k = 0; k < kernels.size(); k++) {
     const auto &kernel = *kernels[k];
     const auto base = "intellect_program_" + std::to_string(k);
@@ -708,6 +752,10 @@ jit_detail::ProgramModule::ProgramModule(
     for (size_t s = 0; s < source_stages(kernel); s++)
       renames.emplace_back(stage_name(kernel.kernel_name, s),
                            unique_symbol(stage_name(base, s), symbols));
+    for (size_t s = 0; s < source_stages(kernel); s++)
+      stages.emplace_back(renames[s + 1].second, "stage " + std::to_string(s) + " of kernel " +
+                                                     std::to_string(k) + " ('" + kernel.kernel_name +
+                                                     "') in the C program");
     auto &stage_entries = entries.emplace_back();
     for (size_t s = 0; s < calls[k].size(); s++)
       stage_entries.push_back(unique_symbol(base + "_entry_" + std::to_string(s), symbols));
@@ -718,7 +766,7 @@ jit_detail::ProgramModule::ProgramModule(
       combined += "#undef " + from + "\n";
     combined += "\n";
   }
-  impl->module.emplace(genType::C, ModuleSources{{"program.c", combined}}, options, "the C program");
+  impl->module.emplace(genType::C, ModuleSources{{"program.c", combined}}, options, "the C program", stages);
   for (size_t k = 0; k < kernels.size(); k++) {
     auto &loaded = impl->stages.emplace_back();
     for (size_t s = 0; s < calls[k].size(); s++)
@@ -740,8 +788,8 @@ void jit_detail::ProgramModule::run(size_t stage, float **arguments) const {
 
 struct JitKernel::Impl {
   Impl(genType backend, const ModuleSources &sources, const JitOptions &options,
-       const std::string &what)
-      : module(backend, sources, options, what) {}
+       const std::string &what, const StageNames &stages)
+      : module(backend, sources, options, what, stages) {}
 
   CompiledModule module;
   GeneratedKernel kernel;
@@ -791,6 +839,8 @@ JitKernel JitKernel::compile(GeneratedKernel kernel, const JitOptions &options,
   auto calls = stage_calls(kernel);
   if (options.compile_timeout.count() <= 0)
     reject("compile_timeout must be positive");
+  if (!options.compile_memory_limit)
+    reject("compile_memory_limit must be positive");
   std::unordered_set<std::string> symbols;
   insert_symbols(kernel, symbols);
   const auto internal = unique_symbol("intellect_jit_kernel", symbols);
@@ -799,6 +849,10 @@ JitKernel JitKernel::compile(GeneratedKernel kernel, const JitOptions &options,
   std::vector<std::string> entries;
   for (size_t s = 0; s < calls.size(); s++)
     entries.push_back(unique_symbol("intellect_jit_entry_" + std::to_string(s), symbols));
+  StageNames stages;
+  for (size_t s = 0; s < source_stages(kernel); s++)
+    stages.emplace_back(stage_name(kernel.kernel_name, s), "stage " + std::to_string(s) +
+                                                               " of the C kernel '" + kernel.kernel_name + "'");
   const char *extension = kernel.backend == genType::C      ? ".c"
                           : kernel.backend == genType::LLVM ? ".ll"
                                                             : ".s";
@@ -806,7 +860,7 @@ JitKernel JitKernel::compile(GeneratedKernel kernel, const JitOptions &options,
       kernel.backend,
       ModuleSources{{std::string("kernel") + extension, module_source(kernel, internal)},
                     {"entry.c", entry_source(kernel, calls, entries)}},
-      options, "the " + backend_name(kernel.backend) + " kernel '" + kernel.kernel_name + "'");
+      options, "the " + backend_name(kernel.backend) + " kernel '" + kernel.kernel_name + "'", stages);
   for (size_t s = 0; s < calls.size(); s++)
     impl->stages.push_back({impl->module.symbol(entries[s]), calls[s].iterations, calls[s].work});
   impl->replacements.resize(kernel.bindings.size());

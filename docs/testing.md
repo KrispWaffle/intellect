@@ -18,7 +18,7 @@ ctest --preset debug -R '^deep\.'            # by name
 
 | Directory | Owns | CTest names |
 |---|---|---|
-| `tests/support/` | Shared C++ code: `check.hpp`, host references, the numeric and schedule corpora, the sleeper program | none |
+| `tests/support/` | Shared C++ code: `check.hpp`, host references, the numeric and schedule corpora, the sleeper and hog programs | none |
 | `tests/codegen/` | API, IR and renderer checks, deep graphs, graph fuzzing, generated kernels run natively | `unit`, `deep.*`, `codegen.fuzz`, `codegen.fuzz.cuda`, `codegen.fuzz.nerve`, `codegen.fuzz.webgpu`, `c`, `asm-windows`, `asm-sysv`, `llvm`, `cli` |
 | `tests/jit/` | Native JIT compilation, loading, timeouts, CPU threads, `fork`, symbol binding | `jit`, `jit.*` |
 | `tests/nn/` | Math and shape ops, gradients, `detach`, nn modules, optimizers, learning rates, resident training, and comparisons with PyTorch | `nn`, `nn.*` |
@@ -316,7 +316,12 @@ that the helpers reject bad registrations and set the documented properties.
 - `cli`: option handling, exit codes, output files, and the neuron example
   compiled and run from C and assembly.
 - `jit`: native compilation and loading, compiler failures and timeouts (the
-  sleeper stands in for a compiler that never exits), and the configured
+  sleeper stands in for a compiler that never exits), the compile memory limit
+  (the hog stands in for a compiler that, with a child of its own, holds
+  384 MiB, more than its 256 MiB limit only as a group, and names the stage it
+  was compiling on SIGABRT, so the error must name the limit, the option and
+  the stage, a timeout must name the stage, and the default limit must let it
+  finish), and the configured
   default compilers. It also runs representative kernels in every schedule on
   one and on eight CPU threads, which must give the same bits and match host
   references, including from several calling threads at once.
@@ -332,7 +337,9 @@ that the helpers reject bad registrations and set the documented properties.
   hit must run the stored module and leave no `compiler.log`. They also cover
   damaged records, another compiler, an empty `compile_cache_directory`, eight
   threads building one kernel, and, with sparse files, the 512 MiB trim.
-  `execution.program` checks that a rebuilt program is a hit.
+  `execution.program` checks that a rebuilt program is a hit, and that a
+  program compile over its memory limit names the stage through the program's
+  renamed functions.
 - `jit.thread_limit`: with `RLIMIT_NPROC` at 0, so no worker thread can
   start, a kernel whose stages split still runs twice on eight CPU threads with
   the bits of one thread. The same wait, with a 1 s limit, times out there and
@@ -466,7 +473,8 @@ that the helpers reject bad registrations and set the documented properties.
   the path of moves each selection records, a budget that ends among a
   stage's moves or in the second round, and no plan measured twice. A
   compiler that hangs on every module after its first must cost each trial
-  only the search's `compile_timeout`, and the search must go on past it.
+  only the search's `compile_timeout` (and up to a second more for a compiler
+  that catches SIGABRT), and the search must go on past it.
   The native and CUDA runs compile each move of the strict sum order, and each
   move after it from a `Baseline` plan, and compare its poisoned output with
   the requested plan's bit for bit. The bench must reject a plan that writes
