@@ -62,6 +62,10 @@ collapsed. -->
       the launch descriptors write as they finish, in `timings().stage_ms` and in
       `nerve_timings()` for programs, as CUDA's `stage_timing` does. Off, Nerve
       runs exactly as before. ([#267](https://github.com/KrispWaffle/intellect/pull/267))
+    - **GPU stages in `intellect profile`:** a CUDA or Nerve program with stage
+      timing on reports each stage's GPU time in the profile's stage rows, which
+      the viewer's Hotspots ranks under **Stages**, formerly **Native stages**.
+      ([#268](https://github.com/KrispWaffle/intellect/pull/268))
     - **f16 and bf16 inputs:** `tensor(shape, StorageType::BF16, bits)` makes an input
       that keeps 16-bit patterns, and C, LLVM, CUDA, Nerve and WGSL kernels widen each
       element exactly as they load it, so they read half the bytes and compute in
