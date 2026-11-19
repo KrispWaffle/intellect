@@ -25,6 +25,7 @@
 #include <fstream>
 #include <functional>
 #include <iterator>
+#include <mutex>
 #include <optional>
 #include <random>
 #include <span>
@@ -768,9 +769,13 @@ static std::unique_ptr<elf_loader::Image> load_objects(const fs::path &compiler,
   return image;
 }
 
-static std::atomic<size_t> fallbacks{0};
+static std::mutex fallback_mutex;
+static size_t fallbacks = 0;
 
-size_t jit_detail::loader_fallbacks() { return fallbacks; }
+size_t jit_detail::loader_fallbacks() {
+  std::lock_guard lock(fallback_mutex);
+  return fallbacks;
+}
 
 class CompiledModule {
 public:
@@ -787,6 +792,7 @@ public:
         image = load_objects(compiler, sources, dir.path, options, what);
         loader = "in memory";
       } catch (const elf_loader::Rejected &e) {
+        std::lock_guard lock(fallback_mutex);
         viz::run_detail("loaders", "fallbacks",
                         std::to_string(++fallbacks) + ", the latest for " + backend_name(backend) + ": " + e.what());
       }
