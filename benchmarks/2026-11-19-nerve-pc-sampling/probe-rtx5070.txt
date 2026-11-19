@@ -1,0 +1,49 @@
+device NVIDIA GeForce RTX 5070, driver 595.99.02, euid 1000
+CapEff:	0000000000000000
+RmProfilingAdminOnly: 1
+Nerve handles: client 0xc1d0da95 subdevice 0xcaf00001 channel group 0xcaf00004 compute channel 0xcaf0000a debugger 0xcaf0000f
+
+class list                     GPU_GET_CLASSLIST on the device                                        0x00 NV_OK
+    class 0x90cc listed
+    class 0xb1cc listed
+    class 0xb2cc listed
+
+profiler object                MAXWELL_PROFILER_DEVICE on the subdevice, target = channel group       0x00 NV_OK
+PC sampler path                POWER_REQUEST_FEATURES (ELCG, BLCG, ELPG, idle slowdown, VAT off)      0x00 NV_OK
+    globalStatus 0x0 statusMask 0x0
+PC sampler path                ALLOC_PMA_STREAM (4 MiB pinned buffer, 4 KiB bytes-available buffer)   0x1f NV_ERR_INVALID_ARGUMENT
+PC sampler path                RESERVE_HWPM_LEGACY (ctxsw 0)                                          0x1b NV_ERR_INSUFFICIENT_PERMISSIONS
+PC sampler path                RESERVE_PM_AREA_PC_SAMPLER                                             0x1b NV_ERR_INSUFFICIENT_PERMISSIONS
+PC sampler path                BIND_PM_RESOURCES                                                      0x00 NV_OK
+PC sampler path                PMA_STREAM_UPDATE_GET_PUT (update available bytes, no wait)            0x3f (see nvstatuscodes.h)
+PC sampler path                RESERVE_HES type CWD (not PC sampling)                                 0x1b NV_ERR_INSUFFICIENT_PERMISSIONS
+PC sampler release             UNBIND_PM_RESOURCES                                                    0x00 NV_OK
+PC sampler release             POWER_RELEASE_FEATURES                                                 0x00 NV_OK
+PC sampler release             free MAXWELL_PROFILER_DEVICE                                           0x00 NV_OK
+profiler object                MAXWELL_PROFILER_DEVICE on the subdevice, no target                    0x00 NV_OK
+profiler object                MAXWELL_PROFILER_DEVICE on the device (a parent it refuses)            0x36 NV_ERR_INVALID_OBJECT_PARENT
+profiler object                MAXWELL_PROFILER_CONTEXT on the channel group                          0x00 NV_OK
+profiler object                MAXWELL_PROFILER_CONTEXT on the compute channel                        0x00 NV_OK
+profiler object                GF100_PROFILER on the subdevice                                        0x1b NV_ERR_INSUFFICIENT_PERMISSIONS
+profiler object                GF100_PROFILER on the channel group                                    0x1b NV_ERR_INSUFFICIENT_PERMISSIONS
+
+profiler control elsewhere     RESERVE_PM_AREA_PC_SAMPLER on the subdevice                            0x56 NV_ERR_NOT_SUPPORTED
+profiler control elsewhere     RESERVE_PM_AREA_PC_SAMPLER on the channel group                        0x56 NV_ERR_NOT_SUPPORTED
+profiler control elsewhere     RESERVE_PM_AREA_PC_SAMPLER on the debugger                             0x56 NV_ERR_NOT_SUPPORTED
+
+register reads                 DEBUG_EXEC_REG_OPS on Nerve's debugger, non-transactional              0x00 NV_OK
+    0x000000 NV_PMC_BOOT_0 (control)                            regStatus 0x00 value 0x1b5000a1
+    0x2b1128 PMASYS + 0x128, tinygrad writes 480                regStatus 0x00 value 0x00000000
+    0x2b0a10 PMAGPC + 0xa10, tinygrad writes 0x80000002         regStatus 0x00 value 0x00000000
+    0x2b0a24 PMAGPC + 0xa24, tinygrad writes 0x04000001         regStatus 0x00 value 0x07000000
+    0x424304 GR_GPC + 0x304, tinygrad's PC sampling enable      regStatus 0x00 value 0x00000000
+    0x200908 GPC 0 TPC 0 SM 0 + 0x108, tinygrad writes 0xa0     regStatus 0x00 value 0xbadf1002
+register reads                 GPU_EXEC_REG_OPS on the subdevice, non-transactional                   0x00 NV_OK
+    0x000000 NV_PMC_BOOT_0 (control)                            regStatus 0x04 value 0x00000000
+    0x2b1128 PMASYS + 0x128, tinygrad writes 480                regStatus 0x00 value 0x00000000
+    0x2b0a10 PMAGPC + 0xa10, tinygrad writes 0x80000002         regStatus 0x00 value 0x00000000
+    0x2b0a24 PMAGPC + 0xa24, tinygrad writes 0x04000001         regStatus 0x00 value 0x07000000
+    0x424304 GR_GPC + 0x304, tinygrad's PC sampling enable      regStatus 0x00 value 0x00000000
+    0x200908 GPC 0 TPC 0 SM 0 + 0x108, tinygrad writes 0xa0     regStatus 0x00 value 0xbadf1002
+
+verdict: PC sampler not reachable: the driver refused ALLOC_PMA_STREAM (0x1f NV_ERR_INVALID_ARGUMENT), RESERVE_HWPM_LEGACY (0x1b NV_ERR_INSUFFICIENT_PERMISSIONS), RESERVE_PM_AREA_PC_SAMPLER (0x1b NV_ERR_INSUFFICIENT_PERMISSIONS), PMA_STREAM_UPDATE_GET_PUT (0x3f (see nvstatuscodes.h))

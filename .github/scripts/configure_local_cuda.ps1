@@ -1,6 +1,6 @@
 param(
     [Parameter(Mandatory = $true)]
-    [ValidateSet('ci-cuda', 'benchmark')]
+    [ValidateSet('ci-cuda')]
     [string]$Preset
 )
 
@@ -21,13 +21,11 @@ if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 & $env:INTELLECT_GPU_CLANG --version
 if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
-$testCompiler = @()
-if ($Preset -eq 'ci-cuda') {
-    $testCompiler = @("-DINTELLECT_TEST_CC=$env:INTELLECT_GPU_CC", "-DINTELLECT_CLANG=$env:INTELLECT_GPU_CLANG",
-                      "-DPython3_EXECUTABLE=$env:INTELLECT_GPU_PYTHON")
-}
 cmake --preset $Preset -G "$env:INTELLECT_GPU_GENERATOR" -A x64 `
     "-DCUDAToolkit_ROOT=$env:INTELLECT_GPU_CUDA_ROOT" `
     "-DINTELLECT_JIT_CC=$env:INTELLECT_GPU_CC" `
-    "-DINTELLECT_JIT_CLANG=$env:INTELLECT_GPU_CLANG" @testCompiler
+    "-DINTELLECT_JIT_CLANG=$env:INTELLECT_GPU_CLANG" `
+    "-DINTELLECT_TEST_CC=$env:INTELLECT_GPU_CC" `
+    "-DINTELLECT_CLANG=$env:INTELLECT_GPU_CLANG" `
+    "-DPython3_EXECUTABLE=$env:INTELLECT_GPU_PYTHON"
 exit $LASTEXITCODE
