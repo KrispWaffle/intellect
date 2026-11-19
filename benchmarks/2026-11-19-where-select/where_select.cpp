@@ -5,8 +5,8 @@
 // with the kernel of sigmoid(-x) in its place, which must fail. README.md
 // describes the method.
 #include "intellect.hpp"
-#include "backends/cuda/runtime_test.hpp"
-#include "backends/nerve/device.hpp"
+#include "backends/cuda/runtime_internal.hpp"
+#include "nerve_poisoned.hpp"
 #include <algorithm>
 #include <bit>
 #include <chrono>
@@ -28,7 +28,7 @@ using namespace nn;
 
 namespace {
 constexpr uint32_t host_poison = 0xffa5a5a5u;
-constexpr uint32_t device_poison = 0x01010101u * cuda_detail::test::poison_byte;
+constexpr uint32_t device_poison = 0x7fa5a5a5u;
 
 uint64_t fnv1a(const void *data, size_t bytes, uint64_t h = 1469598103934665603ull) {
   for (size_t i = 0; i < bytes; i++) h = (h ^ static_cast<const unsigned char *>(data)[i]) * 1099511628211ull;
@@ -251,7 +251,7 @@ int main(int argc, char **argv) try {
   }
   set_cpu_threads(1);
   if (cpu_threads() != 1) throw std::runtime_error("could not limit the CPU kernels to one thread");
-  cuda_detail::test::poison_device_memory(true);
+  const cuda_detail::OutputFill device_fill(device_poison);
   manual_seed(161);
 
   std::vector<Target> targets{Target::C, Target::LLVM, Target::CUDA};
@@ -285,7 +285,10 @@ int main(int argc, char **argv) try {
   }
 
   for (Unit &u : units) {
-    run(u, 1);
+    if (u.target == Target::Nerve)
+      for (Part &p : u.parts) p.out = nerve_poisoned(std::get<Kernel>(p.executor).nerve(), u.label());
+    else
+      run(u, 1);
     u.output_hash = fnv1a(nullptr, 0);
     for (Part &p : u.parts) {
       check_written(u, p);

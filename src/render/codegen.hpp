@@ -107,7 +107,7 @@ inline std::vector<std::string> c_rand_hash(const std::string &h, const std::str
 // The C and CUDA renderers write these values inside the WHERE arm that reads
 // them, so nvcc loads v only where the select takes it: c ? f(e, v) : e, in a
 // loop of the stage's body, as a scatter's walk updates an element at each id
-// position. A select that each thread runs once only puts v's load behind c's.
+// position. Outside such a loop it only puts v's load behind c's.
 inline std::unordered_set<const IOp *> arms_inside_selects(const Linearizer &lin,
                                                            const StageDescriptor &stage) {
   std::unordered_map<const IOp *, int> readers;

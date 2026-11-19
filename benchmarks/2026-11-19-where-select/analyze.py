@@ -1,14 +1,17 @@
 """Usage: python3 analyze.py OUT
 
-Reads OUT/warm-{A,B}.csv and the timed passes OUT/A1.csv, OUT/B1.csv, ...
-written by run_passes.sh. Exits 1 if any output bits differ, or a side
-printed two source hashes for one kernel."""
+Reads OUT/warm-{A,B}.csv and the timed passes OUT/A1.csv, OUT/A2.csv,
+OUT/B1.csv and OUT/B2.csv written by run_passes.sh. Exits 1 unless those are
+exactly the CSVs and each holds one row per kernel of KERNELS.md on C, LLVM,
+CUDA and Nerve, with a median on every timed C, LLVM and CUDA row and none on
+Nerve's. Exits 1 if any output bits differ, or a side printed two source
+hashes for one kernel."""
 import csv
 import glob
 import os
 import re
 import sys
-from collections import defaultdict
+from collections import Counter, defaultdict
 
 out = sys.argv[1]
 here = os.path.dirname(os.path.abspath(__file__))
@@ -17,6 +20,8 @@ for line in open(os.path.join(here, 'KERNELS.md')):
     m = re.match(r'\| `(\w+)` \|.*\| (arm|control)[^|]*\|$', line.strip())
     if m:
         expected[m[1]] = m[2]
+CSVS = ('A1', 'A2', 'B1', 'B2', 'warm-A', 'warm-B')
+BACKENDS = ('C', 'LLVM', 'CUDA', 'Nerve')
 
 source: dict[tuple[str, str, str], set[str]] = defaultdict(set)
 bits: dict[tuple[str, str], set[str]] = defaultdict(set)
@@ -24,12 +29,26 @@ side_bits: dict[tuple[str, str, str], str] = {}
 ms: dict[tuple[str, str, str], list[float]] = defaultdict(list)
 order = []
 passes = {'A': [], 'B': []}
-for path in sorted(glob.glob(os.path.join(out, '*.csv'))):
+paths = sorted(glob.glob(os.path.join(out, '*.csv')))
+found = sorted(os.path.basename(p)[:-4] for p in paths)
+wrong = [] if found == sorted(CSVS) else [f'{out} holds {", ".join(found) or "no CSV"}, not {", ".join(CSVS)}']
+for path in paths:
     name = os.path.basename(path)[:-4]
     side = name[-1] if name.startswith('warm-') else name[0]
-    if not name.startswith('warm-'):
+    timed = not name.startswith('warm-')
+    if timed:
         passes[side].append(name)
-    for r in csv.DictReader(open(path)):
+    rows = list(csv.DictReader(open(path)))
+    count = Counter((r['kernel'], r['backend']) for r in rows)
+    for kernel in expected:
+        for backend in BACKENDS:
+            if count[(kernel, backend)] != 1:
+                wrong.append(f'{name} has {count[(kernel, backend)]} rows of {kernel} on {backend}')
+    wrong += [f'{name} has a row of {k} on {b}, not in KERNELS.md on {", ".join(BACKENDS)}'
+              for k, b in count if k not in expected or b not in BACKENDS]
+    wrong += [f'{name}: {r["kernel"]} on {r["backend"]} ' + ('has a median' if r['median_ms'] else 'lacks a median')
+              for r in rows if bool(r['median_ms']) != (timed and r['backend'] != 'Nerve')]
+    for r in rows:
         key = (r['kernel'], r['backend'])
         if key not in order:
             order.append(key)
@@ -38,6 +57,8 @@ for path in sorted(glob.glob(os.path.join(out, '*.csv'))):
         side_bits[key + (side,)] = r['output_hash']
         if r['median_ms']:
             ms[key + (side,)].append(float(r['median_ms']))
+if wrong:
+    sys.exit('Inventory: ' + '; '.join(wrong))
 
 failures = []
 for key in order:

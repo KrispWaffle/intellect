@@ -1743,13 +1743,26 @@ rule it loses where the table is short: up to 3.1 times the ballot kernel on
 `[32768, 16]` with 256 ids, and 4.9 times the scalar stage on `[131071, 1]`,
 whose prime row count leaves one thread per column.
 
-**What it leaves.** `nvcc` loads a position's value only where the id names
-the thread's row when the source writes `match ? __fadd_rn(element, value) :
-element`. The renderer writes the sum as its own statement, as it does every
-IR value, so every thread loads it. The hand-written kernel that loads it only
-on a match took 0.50 to 1.08 of the walk's time on those shapes: a median
-of 0.75 on rows of 8 and 1.01 on rows of 1, and 0.182 ms against 0.361 ms on
-`[524288, 8]` with 1,024 ids.
+**Selects.** In a loop of a stage's body, the C and CUDA renderers write an
+ADD, SUB, MUL or DIV that only the next instruction reads, as an arm of a
+`WHERE` whose other arm is one of its operands, inside that arm:
+`match ? __fadd_rn(element, value) : element`. `nvcc` then loads the walk's
+value only where the id names the thread's row. Every other value is its own
+statement. On `[524288, 8]` with 1,024 ids the walk took 0.55 of its time with
+the sum as a statement on an RTX 3060 Ti and 0.68 on an RTX 5070. A select
+outside the loops of a stage's body stays as it was: written for every such select,
+the rewrite made relu's gradient 1.34 times slower on the RTX 5070, where
+`nvcc` loaded the gradient only after the input had arrived and been
+compared, two dependent memory round trips instead of one, in a kernel whose
+working set sat in L2. Over 16 kernels with selects, chosen before timing, on
+C, LLVM and CUDA, on both GPUs (GCC 13.3 and 15.2), every kernel has main's
+text or text that moved no further than the timing's noise bound, except that
+walk, which got faster, and every output kept its bits. The change
+rewrites 27 of the 1,865 graphs of the shared numeric, schedule and PyTorch
+cases, forward and gradients; each still gives main's bits on C, CUDA and
+Nerve. LLVM's text does not change: its `select` takes values, not
+expressions. The kernels and every row are in
+[`benchmarks/2026-11-19-where-select`](https://github.com/KrispWaffle/intellect/tree/main/benchmarks/2026-11-19-where-select).
 
 The method and every row are in
 [`benchmarks/2026-11-18-cuda-scatter-narrow`](https://github.com/KrispWaffle/intellect/tree/main/benchmarks/2026-11-18-cuda-scatter-narrow).

@@ -2599,6 +2599,7 @@ static void test_cuda_walk() {
             cuda.launches[0].output_numel == 16384 && !contains(cuda.source, "__ballot_sync") &&
             contains(cuda.source, "if (tid >= 4096ull) return;"),
         "cuda walk: one launch of a thread for each column of each of 2048 row groups");
+  check(contains(cuda.source, "? __fadd_rn("), "cuda walk: the sum is computed only where the id names the row");
   for (auto backend : {genType::C, genType::LLVM, genType::ASM, genType::WGSL})
     expect_throw([&] { validate_plan(plan, backend); }, "cuda walk: rejected off CUDA");
   auto across = scatter_add(array({3, 5, 2}, std::vector<float>(30, 0.0f)), array({2}, {1.0f, 4.0f}),
@@ -2607,6 +2608,37 @@ static void test_cuda_walk() {
   auto inner_plan = plan_stages(inner.lower(across), genType::CUDA);
   inner_plan.stages.back().schedule = {ScheduleKind::CudaWalk};
   expect_throw([&] { validate_plan(inner_plan, genType::CUDA); }, "cuda walk: rejected off the first axis");
+}
+
+static void test_select_arms() {
+  auto x = array({64}, std::vector<float>(64, 1.5f)), y = array({64}, std::vector<float>(64, -2.0f));
+  const auto negative = less(x, tensor(0.0f));
+  for (const auto &[what, once] : {std::pair{"update or keep", where(negative, x * y, x)},
+                                   std::pair{"product or zero", where(negative, tensor(0.0f), x * y)}}) {
+    check(!contains(generate(once, options_for(genType::C, "k")).source, "? (") &&
+              !contains(generate(once, options_for(genType::CUDA, "k")).source, "? __fmul_rn("),
+          std::string("select arms: a select each thread runs once keeps its ") + what + " product a statement");
+  }
+  auto rows = array({8, 64}, std::vector<float>(512, 1.5f)), other = array({8, 64}, std::vector<float>(512, -2.0f));
+  const auto below = less(rows, tensor(0.0f));
+  const auto product = rows * other;
+  auto inside = [](const TensorPtr &t) {
+    const auto c = generate(t, options_for(genType::C, "k")).source;
+    const auto cuda = generate(t, options_for(genType::CUDA, "k")).source;
+    return contains(c, "? (tmp") || contains(c, ": (tmp") || contains(cuda, "? __fmul_rn(") ||
+           contains(cuda, ": __fmul_rn(");
+  };
+  check(inside(sum(where(below, product, rows), {1})),
+        "select arms: a sum's update or keep is computed inside its select in the sum's loop");
+  check(!inside(sum(where(below, product, other * tensor(3.0f)), {1})),
+        "select arms: a product whose select keeps an unrelated value stays a statement");
+  check(!inside(sum(where(below, product, rows) + product, {1})),
+        "select arms: a product read again stays a statement");
+  auto added = scatter_add(array({6, 2}, std::vector<float>(12, 1.0f)), array({3}, {4.0f, 1.0f, 4.0f}),
+                           array({3, 2}, std::vector<float>(6, 0.5f)), 0);
+  check(contains(generate(added, options_for(genType::C, "k")).source, "? (tmp") &&
+            contains(generate(added, options_for(genType::CUDA, "k")).source, "? __fadd_rn("),
+        "select arms: a scatter's sum at each id position is computed inside its select");
 }
 
 static void test_pad_bounds() {
@@ -3109,6 +3141,7 @@ int main(int argc, char **argv) {
       {"group_placement", test_group_placement},
       {"cpu_scatter", test_cpu_scatter},
       {"cuda_walk", test_cuda_walk},
+      {"select_arms", test_select_arms},
       {"pad_bounds", test_pad_bounds},
       {"cpu_schedules", test_cpu_schedules},
       {"feature_validation", test_feature_validation},
