@@ -342,7 +342,8 @@ that the helpers reject bad registrations and set the documented properties.
   `execution.program` checks that a rebuilt program is a hit, and that a
   program compile over its memory limit names the stage through the program's
   renamed functions. Both memory limit checks run on the in-memory path and
-  with `shared_library`. On Linux x86-64 every math function the renderers
+  with `shared_library`, and on the in-memory path an entry compile over the
+  limit stops while its kernel's slower compile still runs. On Linux x86-64 every math function the renderers
   call (`expf`, `logf`, `sqrtf`, `fabsf`, `tanhf`, `erff`, `powf`, `sinf`,
   `cosf`), in C, LLVM and, for the two it supports, assembly kernels, gives
   the same bits loaded in memory as from a `shared_library` build. A kernel whose object carries an unknown relocation

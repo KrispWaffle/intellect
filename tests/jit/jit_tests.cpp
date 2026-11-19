@@ -741,6 +741,7 @@ void memory_limit(JitOptions opts, const fs::path &hog) {
   check(JitOptions{}.compile_memory_limit == default_compile_memory_limit() &&
             default_compile_memory_limit() > 0 && default_compile_memory_limit() <= std::uint64_t{16} << 30,
         "the default compile memory limit is positive and at most 16 GiB");
+  const auto cc = opts.compiler;
   opts.compiler = hog;
   const auto staged = generate(nn::softmax(tensor({2, 3}, {1, 2, 3, 4, 5, 6}), 1));
   check(staged.cpu_stages.size() >= 2, "the kernel has several stages");
@@ -774,6 +775,22 @@ void memory_limit(JitOptions opts, const fs::path &hog) {
   rejects_exactly<std::invalid_argument>([&] { JitKernel::compile(staged, zero); }, "a zero compile memory limit",
                                          "jit:");
   check(entries(opts.work_root) == 0, "stopped compiles leave no work directory");
+#ifndef _WIN32
+  if (in_memory) {
+    const auto split = opts.work_root.parent_path() / "entry hog cc";
+    std::ofstream(split) << "#!/bin/sh\ncase \"$*\" in *entry.c*) exec '" << hog.string() << "' \"$@\";; esac\n"
+                         << "sleep 3\nexec '" << fs::absolute(cc).string() << "' \"$@\"\n";
+    fs::permissions(split, fs::perms::owner_all);
+    auto entry_only = limited;
+    entry_only.compiler = split;
+    message = rejects<std::runtime_error>([&] { JitKernel::compile(staged, entry_only); },
+                                          "an entry compile over its limit beside a slower kernel compile");
+    check(message.find("used more than its 256 MiB memory limit") != std::string::npos,
+          "the entry's compiler is held to the limit while the kernel's still runs: " + message);
+    fs::remove(split);
+    check(entries(opts.work_root) == 0, "a stopped entry compile leaves no work directory");
+  }
+#endif
 }
 
 int main(int argc, char **argv) {

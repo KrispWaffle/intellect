@@ -24,6 +24,7 @@
 #include <cstdlib>
 #include <fstream>
 #include <functional>
+#include <future>
 #include <iterator>
 #include <mutex>
 #include <optional>
@@ -790,9 +791,15 @@ static std::unique_ptr<elf_loader::Image> load_objects(const fs::path &compiler,
   std::vector<std::unique_ptr<process::Child>> children;
   for (const auto &source : sources)
     children.push_back(start_compiler(compiler, object_args(source, dir), log_file(dir, source), options));
-  // A compiler killed while it runs leaves its temporary files behind.
+  // Waiting is what samples a compiler's memory and enforces its timeout, so
+  // every compiler is waited for at once. All have ended before any failure
+  // is reported, since a compiler killed while it runs leaves its temporary
+  // files behind.
+  std::vector<std::future<process::Exit>> waits;
   for (auto &child : children)
-    child->wait();
+    waits.push_back(std::async(std::launch::async, [&child] { return child->wait(); }));
+  for (auto &wait : waits)
+    wait.get();
   std::vector<std::string> objects;
   for (size_t i = 0; i < sources.size(); i++) {
     const auto object = object_file(dir, sources[i]);
