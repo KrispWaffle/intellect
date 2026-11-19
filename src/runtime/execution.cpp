@@ -105,6 +105,8 @@ static void check_options(Device device, const CompileOptions &options) {
   if (device.kind() != Device::Kind::Nerve &&
       !options.nerve.compile_cache_directory.empty())
     reject("options.nerve.compile_cache_directory requires a Nerve device");
+  if (device.kind() != Device::Kind::Nerve && options.nerve.stage_timing)
+    reject("options.nerve.stage_timing requires a Nerve device");
   if (options.nerve.context) {
     if (device.kind() != Device::Kind::Nerve)
       reject("options.nerve.context requires an Nerve device");
@@ -123,10 +125,14 @@ static void check_options(Device device, const CompileOptions &options) {
     reject("options.native.work_root requires the CPU device");
   if (native.compile_timeout != defaults.compile_timeout)
     reject("options.native.compile_timeout requires the CPU device");
+  if (native.compile_memory_limit != defaults.compile_memory_limit)
+    reject("options.native.compile_memory_limit requires the CPU device");
   if (native.keep_artifacts != defaults.keep_artifacts)
     reject("options.native.keep_artifacts requires the CPU device");
   if (native.compile_cache_directory != defaults.compile_cache_directory)
     reject("options.native.compile_cache_directory requires the CPU device");
+  if (native.shared_library != defaults.shared_library)
+    reject("options.native.shared_library requires the CPU device");
   if (options.cuda.context) {
     int context_device = options.cuda.context->device();
     if (context_device != device.ordinal())
@@ -177,7 +183,8 @@ struct Kernel::Impl {
     } else if (device.kind() == Device::Kind::Nerve) {
       impl = std::make_unique<Impl>(
           device, NerveKernel::compile(std::move(kernel), NerveOptions{device.ordinal(), options.nerve.context,
-                                                               options.nerve.compile_cache_directory}));
+                                                               options.nerve.compile_cache_directory,
+                                                               options.nerve.stage_timing}));
     } else {
       CudaJitOptions cuda;
       cuda.device = device.ordinal();

@@ -55,7 +55,7 @@ main { padding-bottom: 24px; }
 </header>
 <main id="rows"></main>
 <div id="tip" hidden></div>
-<script id="data" type="application/json">{"generated":null,"records":[]}</script>
+<script id="data" type="application/json">{"generated":null,"records":[],"bands":[]}</script>
 <script>
 "use strict";
 const data = JSON.parse(document.getElementById('data').textContent);
@@ -64,8 +64,13 @@ const esc = s => String(s).replace(/[&<>"]/g, c => ({'&': '&amp;', '<': '&lt;', 
 const day = t => t.slice(0, 10);
 const num = v => Math.abs(v) >= 1000 ? v.toFixed(0) : Math.abs(v) >= 100 ? v.toFixed(1) : v.toPrecision(3);
 const pct = c => (c >= 0 ? '+' : '') + (100 * c).toFixed(1) + '%';
-const verdict = (c, better) => c === 0 ? 'same' : (c > 0) === (better === 'higher') ? 'better' : 'worse';
-const title = s => s.charAt(0).toUpperCase() + s.slice(1);
+const verdict = (value, previous, better, band) =>
+  value === previous ? 'same'
+  : band !== null && Math.max(value, previous) / Math.min(value, previous) - 1 <= band ? 'noise'
+  : (value > previous) === (better === 'higher') ? 'better' : 'worse';
+const titles = {llm: 'LLMs', diffusion: 'Stable Diffusion'};
+const title = s => titles[s] || s.charAt(0).toUpperCase() + s.slice(1);
+const bands = new Map(data.bands.map(b => [[b.series, b.name, b.device, b.unit].join('\u0000'), b.band]));
 
 const series = [...new Set(runs.map(r => r.series))];
 const color = s => `var(--s${series.indexOf(s) % 6})`;
@@ -81,10 +86,12 @@ runs.forEach((run, index) => {
     if (!panel.lines.has(run.series)) panel.lines.set(run.series, []);
     const line = panel.lines.get(run.series);
     const before = line[line.length - 1];
-    line.push({run: index, value: r.value, change: before ? r.value / before.value - 1 : null});
+    const band = bands.get([run.series, r.name, r.device, r.unit].join('\u0000')) ?? null;
+    line.push({run: index, value: r.value, change: before ? r.value / before.value - 1 : null, band,
+               word: before ? verdict(r.value, before.value, r.better, band) : null});
   }
 });
-const order = ['training', 'kernels'];
+const order = ['llm', 'diffusion', 'training', 'kernels', 'compile'];
 const rank = g => order.includes(g) ? order.indexOf(g) : order.length;
 const groups = new Map();
 for (const panel of [...panelsByKey.values()].sort((a, b) => a.name.localeCompare(b.name) || a.device.localeCompare(b.device))) {
@@ -125,7 +132,7 @@ function chart(panel, first) {
     const dash = rehearsal.has(l.series) ? ' stroke-dasharray="4 3"' : '';
     s += `<polyline fill="none" stroke="${c}" stroke-width="1.5"${dash} points="${l.points.map(p => `${x(p.run)},${y(p.value)}`).join(' ')}"/>`;
     for (const p of l.points)
-      s += `<circle r="4" fill="${c}" cx="${x(p.run)}" cy="${y(p.value)}" data-run="${p.run}" data-value="${p.value}" data-change="${p.change ?? ''}"/>`;
+      s += `<circle r="4" fill="${c}" cx="${x(p.run)}" cy="${y(p.value)}" data-run="${p.run}" data-value="${p.value}" data-change="${p.change ?? ''}" data-band="${p.band ?? ''}" data-word="${p.word ?? ''}"/>`;
   }
   return s + '</svg>';
 }
@@ -177,9 +184,8 @@ document.getElementById('legend').innerHTML = series.map(s => {
   }
   for (const panel of panelsByKey.values()) {
     const point = (panel.lines.get(s) || []).find(p => runs[p.run] === last);
-    if (!point || point.change === null || point.change === 0) continue;
-    if (verdict(point.change, panel.better) === 'better') better++;
-    else worse++;
+    if (point && point.word === 'better') better++;
+    else if (point && point.word === 'worse') worse++;
   }
   const detail = last ? `${day(last.time)}, ${last.commit.slice(0, 7)}: ${better} better, ${worse} worse` : '';
   return `<span title="${esc(detail)}"><i class="${rehearsal.has(s) ? 'rehearsal' : ''}" style="color: ${color(s)}"></i>` +
@@ -197,11 +203,13 @@ main.addEventListener('mouseover', e => {
   const panel = shown[dot.closest('.panel').dataset.panel];
   const run = runs[+dot.dataset.run];
   const change = dot.dataset.change === '' ? null : +dot.dataset.change;
-  const word = change === null ? '' : verdict(change, panel.better);
+  const band = dot.dataset.band === '' ? null : +dot.dataset.band;
+  const word = dot.dataset.word;
   tip.innerHTML = `<b>${esc(run.series)}</b> ${day(run.time)}<br>${esc(run.commit.slice(0, 7))} ${esc(run.subject)}` +
     `<br>${num(+dot.dataset.value)} ${esc(panel.unit)}` +
     (change === null ? '<br>first run of this series'
-                     : `<br><span class="${word}">${pct(change)} ${word}</span> since its previous run`);
+                     : `<br><span class="${word}">${pct(change)} ${word}</span> since its previous run` +
+                       (band === null ? '<br>no noise band yet' : `<br>noise band ${(100 * band).toFixed(1)}%`));
   tip.hidden = false;
   const r = dot.getBoundingClientRect();
   tip.style.left = Math.max(8, Math.min(r.right + 8, innerWidth - tip.offsetWidth - 8)) + 'px';

@@ -17,6 +17,11 @@ struct ProgramAccess {
   static bool rewrite(NerveKernel &, size_t argument, std::uint64_t address);
   static void run(const NerveKernel &first, bool invalidate, const std::string &what,
                   std::span<const std::string> stages);
+  static void clear_stamps(const NerveKernel &);
+  static std::uint64_t start_ns(const NerveKernel &);
+  // Returns the last launch's end.
+  static std::uint64_t append_times(const NerveKernel &, std::uint64_t since, std::vector<double> &ms);
+  static std::uint64_t capture_id(const NerveKernel &);
 };
 }
 

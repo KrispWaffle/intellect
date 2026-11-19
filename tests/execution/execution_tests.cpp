@@ -100,7 +100,7 @@ fs::path work() { return config.root / "work"; }
 // Modules loaded from below work(): Linux maps name them after their files are
 // gone, and Windows keeps their directories until the kernel goes. Elsewhere
 // nothing shows them.
-std::optional<size_t> live_modules() {
+std::optional<size_t> mapped_module_files() {
 #if defined(__linux__)
   std::ifstream maps("/proc/self/maps");
   std::set<std::string> files;
@@ -153,7 +153,8 @@ void descriptors() {
   CompileOptions o;
   check(!o.device && !o.backend && !o.graph, "unset selectors");
   check(o.native.compiler.empty() && o.native.work_root.empty() &&
-        o.native.compile_timeout == 60000ms && !o.native.keep_artifacts, "native defaults");
+        o.native.compile_timeout == 60000ms && !o.native.keep_artifacts &&
+        o.native.compile_memory_limit == default_compile_memory_limit(), "native defaults");
   check(!o.cuda.context && o.cuda.reuse_device_buffers && !o.cuda.reuse_scratch &&
         !o.cuda.tune.enabled && o.cuda.tune.budget == 250ms && !o.cuda.graphs &&
         !o.cuda.stage_timing, "CUDA defaults");
@@ -209,7 +210,9 @@ void defaults() {
 std::set<std::string> kept_sources(const fs::path &root) {
   std::set<std::string> found;
   for (const auto &e : fs::recursive_directory_iterator(root))
-    if (e.is_regular_file() && e.path().stem() == "kernel") found.insert(e.path().filename().string());
+    if (e.is_regular_file() && e.path().stem() == "kernel" && e.path().extension() != ".o" &&
+        e.path().extension() != ".log")
+      found.insert(e.path().filename().string());
   return found;
 }
 
@@ -348,8 +351,11 @@ void invalid() {
     {"work_root", [](auto &o) { o.native.work_root = work(); }},
     {"compile_timeout", [](auto &o) { o.native.compile_timeout = 1000ms; }},
     {"zero compile_timeout", [](auto &o) { o.native.compile_timeout = 0ms; }},
+    {"compile_memory_limit", [](auto &o) { o.native.compile_memory_limit /= 2; }},
+    {"zero compile_memory_limit", [](auto &o) { o.native.compile_memory_limit = 0; }},
     {"keep_artifacts", [](auto &o) { o.native.keep_artifacts = true; }},
     {"compile_cache_directory", [](auto &o) { o.native.compile_cache_directory = config.root / "cache"; }},
+    {"shared_library", [](auto &o) { o.native.shared_library = true; }},
   };
   auto c_kernel = generate(graph);
   auto cuda_kernel = generate(graph, gen(Backend::CUDA));
@@ -379,6 +385,9 @@ void invalid() {
     auto o = guarded(device, {});
     o.nerve.compile_cache_directory = config.root / "nerve cache";
     expression(o, std::string("nerve.compile_cache_directory on ") + name);
+    auto timed = guarded(device, {});
+    timed.nerve.stage_timing = true;
+    expression(timed, std::string("nerve.stage_timing on ") + name);
   }
 
   auto artifact = [&](const GeneratedKernel &g, const CompileOptions &o, const std::string &what) {
@@ -576,6 +585,7 @@ void ownership() {
   auto a = tensor({3}, {1, 2, 3});
   auto graph = a + tensor(2.0f);
   auto o = native(Backend::C);
+  o.native.shared_library = true;
   using LE = std::logic_error;
   {
     auto k = Kernel::compile(graph, o);
@@ -596,10 +606,10 @@ void ownership() {
     moved = std::move(self);
     equal_bits(moved.run(), {3, 4, 5}, "self-move assignment");
     auto other = Kernel::compile(a * tensor(2.0f), o);
-    const auto both = live_modules();
+    const auto both = mapped_module_files();
     if (both) check(*both == 2, "two live modules");
     other = std::move(moved);
-    const auto one = live_modules();
+    const auto one = mapped_module_files();
     if (one) check(*one == 1, "move assignment releases the destination module");
     equal_bits(other.run(), {3, 4, 5}, "move-assigned run");
     k = std::move(other);

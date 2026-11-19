@@ -1895,6 +1895,28 @@ model, medians of five runs fell from 15.47 to 3.62 ms for the loss and from
 At the default size those ten calls take about 0.3 ms, and the same binary's
 median moved by 2x between sessions, so they show no measurable difference.
 
+## JIT loading
+
+On Linux x86-64 the CPU JIT compiles each source to an object and loads the
+objects in memory ([loading modules](api.md#loading-modules)), so a miss runs
+no linker and a JitKernel's entry compiles at the same time as its kernel.
+Measured on 2026-11-19 on a Ryzen 7 7800X3D with GCC 15.2 and clang 21.1.8,
+Release builds, medians of 20 samples
+([benchmark](https://github.com/KrispWaffle/intellect/tree/main/benchmarks/2026-11-19-jit-in-memory)):
+
+| Miss | GCC before | GCC after | clang before | clang after |
+|---|---:|---:|---:|---:|
+| first `jit()` call, layer norm then log-softmax | 66.7 ms | 58.0 ms | 131.7 ms | 109.4 ms |
+| `JitKernel::compile` of a transformer's logits | 710 ms | 645 ms | 852 ms | 786 ms |
+| `Adam::compile` of its training step | 2285 ms | 2282 ms | 3532 ms | 3506 ms |
+
+The link costs 17 to 28 ms, and a JitKernel's entry, one function per stage,
+59 ms more for the transformer with GCC. A large program saves only the link,
+which is within the run-to-run variation of a 2 s GCC compile. Hits take the
+same time as before, within 0.25 ms: 0.6 to 0.9 ms for the first call and
+about 45 ms for the training step, most of it outside the module. Loading the
+training step's 470 KB object in memory takes 0.45 ms.
+
 ## CUDA reduction launch selection
 
 Under `Default`, the CUDA reduction rules of
@@ -2271,8 +2293,11 @@ The search has no limit on its rounds. It ends when:
 
 A trial's native compile (C and LLVM) may take `compile_timeout`, 10 s by
 default, or the `options.native.compile_timeout` the search was given if that
-is shorter. A compile that runs longer is stopped and its plan is rejected
-like one that fails to compile, and the search goes on with the next plan.
+is shorter, and holds at most the `options.native.compile_memory_limit` the
+search was given. A compile that runs longer or holds more is stopped and its
+plan is rejected like one that fails to compile, and the search goes on with
+the next plan. A compiler that catches SIGABRT, as GCC does, gets up to a
+second more to report where it was.
 NVRTC compiles CUDA plans inside the process and cannot be stopped, so CUDA
 trials have no compile timeout.
 
@@ -2353,8 +2378,8 @@ compiling or running anything and reports `cache_hit`. The key covers:
 - the requested kernel's source, which holds every shape, constant, stage and
   requested schedule, its backend, and the sum order of its mode
 - on the CPU, the processor's model (its brand string on x86; elsewhere only
-  the architecture), the thread count and the JIT compiler's path, size and
-  modification time
+  the architecture), the thread count, the compile memory limit and the JIT
+  compiler's path, size and modification time
 - on CUDA, the device's name
 - the intellect version
 
