@@ -12,7 +12,7 @@ int main(int argc, char **argv)
   try
   {
     if (argc < 3)
-      throw std::runtime_error("usage: decode MODEL_DIR --cpu|--cuda [--f32] [--context N] [--tokens N] "
+      throw std::runtime_error("usage: decode MODEL_DIR --cpu|--cuda|--webgpu [--f32] [--context N] [--tokens N] "
                                "[--rounds N]");
     const std::filesystem::path dir = argv[1];
     Device device = Device::cpu();
@@ -26,6 +26,8 @@ int main(int argc, char **argv)
         device = Device::cpu();
       else if (arg == "--cuda")
         device = Device::cuda();
+      else if (arg == "--webgpu")
+        device = Device::webgpu();
       else if (arg == "--f32")
         f32 = true;
       else if (arg == "--context")
@@ -69,7 +71,10 @@ int main(int argc, char **argv)
     step();
     const double prefill = std::chrono::duration<double>(std::chrono::steady_clock::now() - prefill_start).count();
     std::printf("%s %s weights, context %d, prompt %zu tokens, prefill and first token %.2f s\n",
-                device.kind() == Device::Kind::CUDA ? "cuda" : "cpu", f32 ? "f32" : "bf16", context,
+                device.kind() == Device::Kind::CUDA     ? "cuda"
+                : device.kind() == Device::Kind::WebGPU ? "webgpu"
+                                                        : "cpu",
+                f32 ? "f32" : "bf16", context,
                 ids.size() - 1, prefill);
     for (int warm = 1; warm < tokens; ++warm)
       step();

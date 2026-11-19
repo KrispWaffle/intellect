@@ -1,0 +1,75 @@
+ 12:44:13 up  3:49,  1 user,  load average: 2.84, 3.38, 2.84
+NVIDIA GeForce RTX 5070, 595.99.02
+== bf16 run 1
+Warning: ../src/amd/vulkan/radv_physical_device.c:2302: Could not open device /dev/dri/renderD129: Permission denied (VK_ERROR_INCOMPATIBLE_DRIVER)
+Warning: maxDynamicUniformBuffersPerPipelineLayout artificially reduced from 500000 to 16 to fit dynamic offset allocation limit.
+Warning: maxDynamicStorageBuffersPerPipelineLayout artificially reduced from 500000 to 16 to fit dynamic offset allocation limit.
+webgpu bf16 weights, context 512, prompt 18 tokens, prefill and first token 1.28 s
+round 0: 32 tokens in 0.303 s, 105.60 tokens/s
+round 1: 32 tokens in 0.303 s, 105.78 tokens/s
+round 2: 32 tokens in 0.305 s, 104.81 tokens/s
+text: The lighthouse stood tall and proud, its beam slicing through the darkness like a scythe. It was a beacon of hope for the weary traveler, a guiding light in the vast expanse of the ocean. The keeper, a grizzled old man named Jack, tended to the light with a quiet devotion. He had been the keeper of this lighthouse for nigh on 20 years, and in that time, he had seen countless ships come and go, their crews safe and sound, thanks to the light that Jack had tended.
+
+It was a lonely job, to be sure. The sea was a harsh mistress, and she
+logits hash 4ae17c146311260c
+== f32 run 1
+Warning: ../src/amd/vulkan/radv_physical_device.c:2302: Could not open device /dev/dri/renderD129: Permission denied (VK_ERROR_INCOMPATIBLE_DRIVER)
+Warning: maxDynamicUniformBuffersPerPipelineLayout artificially reduced from 500000 to 16 to fit dynamic offset allocation limit.
+Warning: maxDynamicStorageBuffersPerPipelineLayout artificially reduced from 500000 to 16 to fit dynamic offset allocation limit.
+webgpu f32 weights, context 512, prompt 18 tokens, prefill and first token 2.85 s
+round 0: 32 tokens in 0.480 s, 66.69 tokens/s
+round 1: 32 tokens in 0.481 s, 66.48 tokens/s
+round 2: 32 tokens in 0.485 s, 66.02 tokens/s
+text: The lighthouse stood tall and proud, its beam slicing through the darkness like a scythe. It was a beacon of hope for the weary traveler, a guiding light in the vast expanse of the ocean. The keeper, a grizzled old man named Jack, tended to the light with a quiet devotion. He had been the keeper of this lighthouse for nigh on 20 years, and in that time, he had seen countless ships come and go, their crews safe and sound, thanks to the light that Jack had tended.
+
+It was a lonely job, to be sure. The sea was a harsh mistress, and she
+logits hash 4ae17c146311260c
+== bf16 run 2
+Warning: ../src/amd/vulkan/radv_physical_device.c:2302: Could not open device /dev/dri/renderD129: Permission denied (VK_ERROR_INCOMPATIBLE_DRIVER)
+Warning: maxDynamicUniformBuffersPerPipelineLayout artificially reduced from 500000 to 16 to fit dynamic offset allocation limit.
+Warning: maxDynamicStorageBuffersPerPipelineLayout artificially reduced from 500000 to 16 to fit dynamic offset allocation limit.
+webgpu bf16 weights, context 512, prompt 18 tokens, prefill and first token 1.43 s
+round 0: 32 tokens in 0.308 s, 103.87 tokens/s
+round 1: 32 tokens in 0.306 s, 104.61 tokens/s
+round 2: 32 tokens in 0.303 s, 105.70 tokens/s
+text: The lighthouse stood tall and proud, its beam slicing through the darkness like a scythe. It was a beacon of hope for the weary traveler, a guiding light in the vast expanse of the ocean. The keeper, a grizzled old man named Jack, tended to the light with a quiet devotion. He had been the keeper of this lighthouse for nigh on 20 years, and in that time, he had seen countless ships come and go, their crews safe and sound, thanks to the light that Jack had tended.
+
+It was a lonely job, to be sure. The sea was a harsh mistress, and she
+logits hash 4ae17c146311260c
+== f32 run 2
+Warning: ../src/amd/vulkan/radv_physical_device.c:2302: Could not open device /dev/dri/renderD129: Permission denied (VK_ERROR_INCOMPATIBLE_DRIVER)
+Warning: maxDynamicUniformBuffersPerPipelineLayout artificially reduced from 500000 to 16 to fit dynamic offset allocation limit.
+Warning: maxDynamicStorageBuffersPerPipelineLayout artificially reduced from 500000 to 16 to fit dynamic offset allocation limit.
+webgpu f32 weights, context 512, prompt 18 tokens, prefill and first token 2.48 s
+round 0: 32 tokens in 0.480 s, 66.67 tokens/s
+round 1: 32 tokens in 0.484 s, 66.18 tokens/s
+round 2: 32 tokens in 0.481 s, 66.59 tokens/s
+text: The lighthouse stood tall and proud, its beam slicing through the darkness like a scythe. It was a beacon of hope for the weary traveler, a guiding light in the vast expanse of the ocean. The keeper, a grizzled old man named Jack, tended to the light with a quiet devotion. He had been the keeper of this lighthouse for nigh on 20 years, and in that time, he had seen countless ships come and go, their crews safe and sound, thanks to the light that Jack had tended.
+
+It was a lonely job, to be sure. The sea was a harsh mistress, and she
+logits hash 4ae17c146311260c
+== bf16 run 3
+Warning: ../src/amd/vulkan/radv_physical_device.c:2302: Could not open device /dev/dri/renderD129: Permission denied (VK_ERROR_INCOMPATIBLE_DRIVER)
+Warning: maxDynamicUniformBuffersPerPipelineLayout artificially reduced from 500000 to 16 to fit dynamic offset allocation limit.
+Warning: maxDynamicStorageBuffersPerPipelineLayout artificially reduced from 500000 to 16 to fit dynamic offset allocation limit.
+webgpu bf16 weights, context 512, prompt 18 tokens, prefill and first token 1.33 s
+round 0: 32 tokens in 0.305 s, 104.92 tokens/s
+round 1: 32 tokens in 0.310 s, 103.32 tokens/s
+round 2: 32 tokens in 0.310 s, 103.26 tokens/s
+text: The lighthouse stood tall and proud, its beam slicing through the darkness like a scythe. It was a beacon of hope for the weary traveler, a guiding light in the vast expanse of the ocean. The keeper, a grizzled old man named Jack, tended to the light with a quiet devotion. He had been the keeper of this lighthouse for nigh on 20 years, and in that time, he had seen countless ships come and go, their crews safe and sound, thanks to the light that Jack had tended.
+
+It was a lonely job, to be sure. The sea was a harsh mistress, and she
+logits hash 4ae17c146311260c
+== f32 run 3
+Warning: ../src/amd/vulkan/radv_physical_device.c:2302: Could not open device /dev/dri/renderD129: Permission denied (VK_ERROR_INCOMPATIBLE_DRIVER)
+Warning: maxDynamicUniformBuffersPerPipelineLayout artificially reduced from 500000 to 16 to fit dynamic offset allocation limit.
+Warning: maxDynamicStorageBuffersPerPipelineLayout artificially reduced from 500000 to 16 to fit dynamic offset allocation limit.
+webgpu f32 weights, context 512, prompt 18 tokens, prefill and first token 2.54 s
+round 0: 32 tokens in 0.479 s, 66.86 tokens/s
+round 1: 32 tokens in 0.482 s, 66.44 tokens/s
+round 2: 32 tokens in 0.483 s, 66.22 tokens/s
+text: The lighthouse stood tall and proud, its beam slicing through the darkness like a scythe. It was a beacon of hope for the weary traveler, a guiding light in the vast expanse of the ocean. The keeper, a grizzled old man named Jack, tended to the light with a quiet devotion. He had been the keeper of this lighthouse for nigh on 20 years, and in that time, he had seen countless ships come and go, their crews safe and sound, thanks to the light that Jack had tended.
+
+It was a lonely job, to be sure. The sea was a harsh mistress, and she
+logits hash 4ae17c146311260c
+ 12:45:11 up  3:50,  1 user,  load average: 1.73, 2.97, 2.73

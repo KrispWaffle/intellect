@@ -485,6 +485,9 @@ export, and each token reads half the bytes. Every load widens
 them exactly, so the logits are the same as from float32 weights: on an
 RTX 5070 through Dawn, SmolLM2-360M gave the same logit bits from bf16 and
 widened weights for five cached tokens. `--f32` widens them on every device.
+Cached decoding of SmolLM2-1.7B on that GPU ran at 105 tokens/s with bf16
+weights and 66 tokens/s with float32, with the same logits
+([benchmarks/2026-11-17-narrow-weights](https://github.com/KrispWaffle/intellect/tree/main/benchmarks/2026-11-17-narrow-weights)).
 
 `--no-cache` instead compiles one forward pass over the whole context and runs
 it again for every token, as `gpt2_chat` does. `intellect export` writes the
