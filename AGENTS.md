@@ -107,6 +107,12 @@ ctest --preset debug --parallel 4
 - Give every background test or benchmark command a `timeout`, and wait for it
   to finish instead of polling its log in a `sleep` loop. A command that runs
   well past its expected time is hung, so check it.
+- Treat a flaky test as a bug: don't rerun it until it passes, and don't add
+  sleeps or retries. Find the cause, or delete the test and record why. A
+  known cause with a documented fix, such as the stale benchmark binary after
+  editing `src/` mid-run, is not flakiness.
+- After three failed fix attempts on the same check, stop and bring in the
+  developer with what you tried.
 - Register tests in their area's `CMakeLists.txt` using `cmake/Testing.cmake`
   helpers. Preserve fixtures, timeouts, suite labels, and per-configuration
   artifact directories. Follow the area's existing assertion conventions.
