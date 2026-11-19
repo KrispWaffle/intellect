@@ -351,9 +351,14 @@ void scalar_stage(const Linearizer &lin, const KernelInfo &info,
     emit("if (tid >= ", stage.iterations, "ull) return;");
   Names val_map = bind_externals(lin, info, stage);
   auto val = [&](const IOpPtr &u) -> const std::string & { return val_map.at(u->id); };
+  const auto arms = arms_inside_selects(lin, stage);
 
   for (size_t pos = stage.instruction_begin; pos < stage.instruction_end; pos++) {
     const auto &u = lin.iops[pos];
+    if (arms.count(u.get())) {
+      val_map[u->id] = elementwise_expression(*u, {val(u->src[0]), val(u->src[1])});
+      continue;
+    }
     std::string id = std::to_string(u->id);
     std::string name = "v" + id;
     switch (u->op) {

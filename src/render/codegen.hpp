@@ -2,6 +2,7 @@
 #define CODEGEN_HPP
 
 #include "compiler/linearize.hpp"
+#include <algorithm>
 #include <bit>
 #include <cstdint>
 #include <cstdio>
@@ -9,6 +10,7 @@
 #include <stdexcept>
 #include <string>
 #include <unordered_map>
+#include <unordered_set>
 #include <vector>
 
 // What validate_kernel learned about an accepted program.
@@ -100,6 +102,44 @@ inline std::vector<std::string> c_rand_hash(const std::string &h, const std::str
           mix(h),
           h + " ^= " + key + ";",
           mix(h)};
+}
+
+// The C and CUDA renderers write these values inside the WHERE arm that reads
+// them, so nvcc loads v only where the select takes it: c ? f(e, v) : e, in a
+// loop of the stage's body, as a scatter's walk updates an element at each id
+// position. A select that each thread runs once only puts v's load behind c's.
+inline std::unordered_set<const IOp *> arms_inside_selects(const Linearizer &lin,
+                                                           const StageDescriptor &stage) {
+  std::unordered_map<const IOp *, int> readers;
+  for (size_t pos = stage.instruction_begin; pos < stage.instruction_end; pos++)
+    for (const IOpPtr &operand : lin.iops[pos]->src)
+      readers[operand.get()]++;
+  auto in_nest = [&](const IOp *loop) {
+    auto is = [&](const IOpPtr &l) { return l.get() == loop; };
+    return std::any_of(stage.loops.begin(), stage.loops.end(), is) ||
+           std::any_of(stage.tail.begin(), stage.tail.end(), is);
+  };
+  std::unordered_set<const IOp *> arms;
+  int body_loops = 0;
+  for (size_t pos = stage.instruction_begin; pos < stage.instruction_end; pos++) {
+    const IOp &select = *lin.iops[pos];
+    if (select.op == Op::LOOP && !in_nest(&select))
+      body_loops++;
+    else if (select.op == Op::ENDLOOP && !in_nest(select.src[0].get()))
+      body_loops--;
+    if (select.op != Op::WHERE || !body_loops)
+      continue;
+    const IOp &arm = *lin.iops[pos - 1];
+    const IOp *kept = select.src[1].get() == &arm   ? select.src[2].get()
+                      : select.src[2].get() == &arm ? select.src[1].get()
+                                                    : nullptr;
+    const bool arithmetic =
+        arm.op == Op::ADD || arm.op == Op::SUB || arm.op == Op::MUL || arm.op == Op::DIV;
+    if (kept && arithmetic && readers[&arm] == 1 &&
+        std::any_of(arm.src.begin(), arm.src.end(), [&](const IOpPtr &s) { return s.get() == kept; }))
+      arms.insert(&arm);
+  }
+  return arms;
 }
 
 // Parameter name of DEFINE_GLOBAL index i.
