@@ -842,6 +842,10 @@ Then `maximum(relu(x), x) - y` on one-element inputs runs on C and must match
 its reference. GCC 13 at `-O2` once ran out of memory compiling that stage
 (#148), so a regression fails at the compile timeout.
 
+Then case 632188619 runs at 16 steps as `pinned-seed-632188619`, whatever
+`--seed` and `--steps` say, like any other graph
+([below](#a-seed-that-finds-a-bug)).
+
 The test prints the seed and backend variant before running it and writes
 `graph.txt`, generated sources and plans to
 `build/<preset>/fuzz-work/<configuration>/seed-<seed>/`. The graph trace
@@ -1156,6 +1160,15 @@ The earlier finds show the pattern:
   fresh CUDA cases at 16 steps, where no plan offered more than 108. The cap
   is 4096 since, and `codegen.fuzz.cuda` and `codegen.fuzz.nerve` run the
   three cases at 16 steps before their graphs.
+- Sweep seed 632188064 failed CPU case 632188619 at 16 steps on C. Its output,
+  `tanh(minimum(relu(log_softmax(x) + u), u))` of one element, was
+  `0x3ed00f16` where glibc's `tanhf` gives `0x3ed00f17`. `u` is a
+  `stateless_uniform` draw from the constant seed 100, and `log_softmax` of one
+  element is 0, so the minimum is `u`. GCC 13.3 gave the path where the
+  minimum is `u` its own copy of the call and evaluated `tanhf(u)` at compile
+  time, correctly rounded; with `-fno-builtin-tanhf` the kernel gives
+  `0x3ed00f17`. `codegen.fuzz` runs the case at 16 steps before its graphs,
+  as `pinned-seed-632188619`.
 
 ## Sanitizers
 
