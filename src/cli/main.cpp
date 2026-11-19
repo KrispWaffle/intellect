@@ -279,8 +279,10 @@ Benchmark suite:
   --suite [DIR]    build, check and time every program in DIR (default:
                    benchmarks/suite, found from the current directory), record
                    the run, and print each number with its change since this
-                   machine's previous run; takes --device cpu or cuda, and
-                   INTELLECT_BENCH_HISTORY names the history folder
+                   machine's previous run; takes --device cpu, cuda, nerve or
+                   webgpu, and INTELLECT_BENCH_HISTORY names the history folder
+  --page           rewrite the history's stats page from its runs, pulling
+                   them first when the history is a git checkout
 )";
   if (command == "bench" || command == "inspect" || command == "profile")
     std::cout << R"(
@@ -589,7 +591,7 @@ int main(int argc, char **argv) try {
             return usage_error("--kernel is out of range");
         }
       } else if (arg != "--run" && arg != "--bindings" && arg != "--no-opt" &&
-                 arg != "--probe" && arg != "--p" && arg != "--suite") {
+                 arg != "--probe" && arg != "--p" && arg != "--suite" && arg != "--page") {
         return usage_error("unknown argument '" + arg + "'");
       }
     } else if (command.empty() &&
@@ -617,6 +619,12 @@ int main(int argc, char **argv) try {
         return usage_error("--viz and --no-viz take no value");
     }
     tail.emplace_back(arg);
+  }
+  if (std::find(kernel_args.begin(), kernel_args.end(), "--page") != kernel_args.end()) {
+    if (command != "bench") return usage_error("--page applies only to bench");
+    if (kernel_args.size() != 1 || !runner_args.empty() || !target.empty() || !tail.empty() || viz)
+      return usage_error("bench --page takes nothing else");
+    return bench_suite::rewrite_page();
   }
   if (std::find(kernel_args.begin(), kernel_args.end(), "--suite") != kernel_args.end()) {
     if (command != "bench") return usage_error("--suite applies only to bench");

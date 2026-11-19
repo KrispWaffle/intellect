@@ -57,6 +57,15 @@ collapsed. -->
 
     ### Added
 
+    - **`intellect bench --suite`** builds and checks every program in
+      `benchmarks/suite/` on the CPU, CUDA, Nerve and WebGPU, records the run per
+      machine and commit, prints each change with its noise band (the largest
+      spread between runs at one commit), and rewrites a static stats page. The
+      suite times GPT-2 and SmolLM2-360M decoding, a Stable Diffusion 1.5 UNet
+      step on WebGPU, two training steps, three kernels and the transformer's
+      compile, on seeded random weights in the real shapes. A history in a git
+      work tree is pulled, committed and pushed by each run, and `bench --page`
+      rewrites the page alone. ([#247](https://github.com/KrispWaffle/intellect/pull/247), [#265](https://github.com/KrispWaffle/intellect/pull/265))
     - **Compile memory limit:** every native JIT compile, schedule search trials
       included, runs under `JitOptions::compile_memory_limit`, half the machine's
       memory and at most 16 GiB by default, counted over all the compiler's processes

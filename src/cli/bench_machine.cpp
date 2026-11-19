@@ -12,6 +12,9 @@
 #include <sstream>
 #include <stdexcept>
 #include <system_error>
+#ifdef __APPLE__
+#include <sys/sysctl.h>
+#endif
 #ifndef _WIN32
 #include <cerrno>
 #include <fcntl.h>
@@ -32,7 +35,8 @@ std::string trim(std::string text) {
   return text;
 }
 
-std::optional<std::string> output_of(const std::vector<std::string> &argv) {
+std::optional<std::string> output_of(const std::vector<std::string> &argv,
+                                     std::chrono::seconds timeout = std::chrono::seconds(30)) {
   if (!process::find_program(argv[0])) return std::nullopt;
   struct Scratch {
     fs::path path = make_private_directory(fs::temp_directory_path(), "intellect-bench-");
@@ -41,7 +45,7 @@ std::optional<std::string> output_of(const std::vector<std::string> &argv) {
       fs::remove_all(path, ignored);
     }
   } scratch;
-  process::Request request{argv, process::Output::File, scratch.path / "output", nullptr, std::chrono::seconds(30)};
+  process::Request request{argv, process::Output::File, scratch.path / "output", nullptr, timeout};
   if (!process::Child(request).wait().success()) return std::nullopt;
   std::ifstream in(request.log, std::ios::binary);
   return std::string(std::istreambuf_iterator<char>(in), {});
@@ -70,6 +74,12 @@ std::string machine_name() {
 }
 
 std::string cpu_name() {
+#ifdef __APPLE__
+  char name[256] = {};
+  size_t size = sizeof name - 1;
+  if (sysctlbyname("machdep.cpu.brand_string", name, &size, nullptr, 0) != 0) return {};
+  return trim(name);
+#endif
   std::ifstream in("/proc/cpuinfo");
   for (std::string line; std::getline(in, line);)
     if (line.starts_with("model name"))
@@ -82,6 +92,11 @@ std::string gpu_name() {
   if (!output) return {};
   const auto lines = lines_of(*output);
   return lines.empty() ? std::string() : lines.front();
+}
+
+std::optional<std::string> git(const fs::path &dir, std::vector<std::string> args) {
+  args.insert(args.begin(), {"git", "-C", dir.string()});
+  return output_of(args, std::chrono::seconds(120));
 }
 
 std::optional<Commit> commit(const fs::path &checkout, const fs::path &suite) {
