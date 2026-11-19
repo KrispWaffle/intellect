@@ -446,9 +446,7 @@ CudaCandidateCode CudaAccessPlan::candidate(CudaTuneCandidate choice,
 }
 
 namespace {
-// Appended to hand-written source, so NVRTC refuses an entry that does not take
-// exactly one float * or const float * per binding. A function type drops each
-// parameter's top-level const and __restrict__.
+// A function type drops each parameter's top-level const and __restrict__.
 const std::string entry_check = R"(
 template <class T> struct intellect_buffer { enum { value = 0 }; };
 template <> struct intellect_buffer<float *> { enum { value = 1 }; };
@@ -478,7 +476,7 @@ BufferBinding source_binding(size_t i, BufferRole role, const std::vector<int> &
 }
 
 GeneratedKernel source_kernel(CudaSourceKernel s, const std::string &who) {
-  check_cuda_launch(who, s.source, s.entry, s.grid, s.block, s.shared_bytes);
+  kernel_detail::check_cuda_launch(who, s.source, s.entry, s.grid, s.block, s.shared_bytes);
   GeneratedKernel k;
   k.source = std::move(s.source);
   k.kernel_name = s.entry;

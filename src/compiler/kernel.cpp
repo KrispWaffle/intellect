@@ -118,8 +118,7 @@ std::vector<size_t> cpu_stage_outputs(const std::vector<BufferBinding> &bindings
   return outputs;
 }
 
-// The source with each comment and string or character literal replaced by a space.
-static std::string code_of(std::string_view source) {
+static std::string without_comments_or_literals(std::string_view source) {
   std::string code;
   for (size_t i = 0; i < source.size();) {
     if (source.substr(i, 2) == "//") {
@@ -149,7 +148,7 @@ static bool names(const std::string &code, const std::string &entry) {
   return false;
 }
 
-void check_cuda_launch(const std::string &who, const std::string &source, const std::string &entry,
+void kernel_detail::check_cuda_launch(const std::string &who, const std::string &source, const std::string &entry,
                        std::uint32_t grid, std::uint32_t block, std::uint32_t shared_bytes) {
   constexpr std::uint32_t max_grid = std::numeric_limits<std::int32_t>::max(), max_block = 1024,
                           max_shared = 48 * 1024;
@@ -161,7 +160,7 @@ void check_cuda_launch(const std::string &who, const std::string &source, const 
   } catch (const std::exception &e) {
     reject("entry '" + entry + "' is not a valid kernel name (" + e.what() + ")");
   }
-  if (!names(code_of(source), entry))
+  if (!names(without_comments_or_literals(source), entry))
     reject("source never names entry '" + entry + "'");
   if (!grid || grid > max_grid)
     reject("grid must be between 1 and " + std::to_string(max_grid) + " blocks, got " + std::to_string(grid));
