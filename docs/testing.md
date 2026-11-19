@@ -595,9 +595,12 @@ properties.
   program: transfers, outputs, graphs and eviction.
 - `execution.storage`: f16 and bf16 inputs. `widen()` matches the formats'
   definitions on all 65,536 patterns of each, and C and LLVM kernels copy
-  every pattern to the bits `widen()` gives. Each read path (elementwise,
+  every pattern to the bits `widen()` gives, as does the maximum that 64
+  neighboring outputs take of -infinity and each pattern, also in a workgroup
+  that runs past its outputs. Each read path (elementwise,
   broadcast, an odd element count, a transposed matmul operand, a row sum, a
-  row softmax, a gather, a scatter table and an attention) runs under `Baseline` and `Default` on narrow inputs and on their
+  row softmax, a convolution filter, a gather, a scatter table and an
+  attention) runs under `Baseline` and `Default` on narrow inputs and on their
   `widen()`ed copies, with the same plan, and must give equal bits; the check
   itself must fail for a run compiled from widened values and for a reference
   that reads the patterns as numbers. Every backend `generate()` accepts,
@@ -626,7 +629,9 @@ properties.
   float spans, with every output written past a poisoned output buffer. Its
   read paths add a fused attention whose queries, keys and values are one
   bf16 or f16 tensor, which must run as a `WgslAttention` stage under
-  `Default`, and a WebGPU program must read a 30-byte f16 upload and refuse a
+  `Default`, and a convolution, which must widen its filter into workgroup
+  memory in both modes, and a WebGPU program must read a 30-byte f16 upload
+  and refuse a
   float32 download of it.
 - `execution.program_forest`: optimizing a forest of roots, with shared and
   duplicate roots, deep chains without recursion, and the caller's graph left
@@ -686,8 +691,11 @@ properties.
 - `webgpu.source`: WGSL source and plans without Dawn, such as output blocks,
   lanes, matmul and convolution blocks, and the fused attention stage.
   `webgpu.source` also requires an f16 or bf16 input to bind as `array<u32>`
-  read through one reader function, and a float32 kernel to define no
-  widening. `webgpu.export`: the files `export_webgpu` writes, its float16
+  read through one reader function, a float32 kernel to define no widening, a
+  convolution to widen its f16 filter into workgroup memory between barriers
+  and read it there, three tiles to fit 16 KiB of workgroup memory once each
+  rounds up to 16 bytes, and a mat-vec, whose invocations share no weight, to
+  widen as it loads. `webgpu.export`: the files `export_webgpu` writes, its float16
   rules, f16 and bf16 inputs written with their own dtype and bits (an odd
   element count included) and refused as runtime inputs or state, state,
   runtime inputs and the cap of 8 storage buffers per stage.
@@ -704,8 +712,9 @@ properties.
   compares the outputs bit for bit with a reference that
   `tests/webgpu/test_browser.py` computes. Its values make every float32 sum
   exact, so the comparison needs no tolerance. It also exports kernels that
-  copy all 65,536 f16 and all 65,536 bf16 patterns and one that multiplies an
-  odd-length bf16 weight by a page's input; the page reports outputs as
+  copy all 65,536 f16 and all 65,536 bf16 patterns, one whose four outputs per
+  f16 pattern read it from workgroup memory, and one that multiplies
+  an odd-length bf16 weight by a page's input; the page reports outputs as
   float32 bits, and each pattern must widen to the bits the formats'
   definitions give. The page posts its outputs and
   its device's adapter to the test's HTTP server, so the test needs only
@@ -717,6 +726,20 @@ properties.
   fails and leaves no error scope on the device. The test also checks that it
   rejects an output one ulp off (in the rows, an f16 NaN pattern and a bf16
   subnormal), a page that never reports, and the same page on SwiftShader.
+- `webgpu.loader`: loads a kernel's weights through `intellect-webgpu.js`
+  under Node.js, with a device that records what each buffer receives and a
+  fetch that delivers the file in pieces of 7 bytes to the whole file. Each
+  weight must arrive with its bits: float32 tensors larger than the loader's
+  staging array, a float32 weight the export stored as float16 widened, f16
+  and an odd-length bf16 weight padded to a whole word. Every read must find
+  the bytes before it written to buffers already, but for one staging array
+  and one piece, so a loader that holds the whole file fails. Without a
+  `Content-Length`, progress must count toward the size the header gives. A
+  missing weight, a weight of another storage, one larger or smaller than its
+  buffer, a bf16 weight an element short of its buffer's count, a truncated file, an unsupported dtype, a reversed or partial byte
+  range, a write the device reports failing and a write that throws must each
+  be refused by name, with no error scope left pushed. A manifest from before
+  element counts must still load.
 - `webgpu.pages`: opens the three example pages in `examples/webgpu/` in
   headless Chromium with loads that fail: without their model files, and
   without `intellect-webgpu.js`, so that the worker does not load. Each page

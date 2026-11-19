@@ -16,8 +16,8 @@ namespace stable_diffusion
   class Weights
   {
   public:
-    explicit Weights(const std::filesystem::path &file)
-        : state(nn::load(file, nn::HalfFloats::Widen)), source(file.filename().string())
+    Weights(const std::filesystem::path &file, nn::HalfFloats halves)
+        : state(nn::load(file, halves)), source(file.filename().string())
     {
     }
     Weights(nn::StateDict state, std::string source) : state(std::move(state)), source(std::move(source)) {}

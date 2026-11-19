@@ -221,12 +221,21 @@ namespace gpt2
 
   inline T columns(const T &t, int rows, int begin, int width)
   {
-    int cols = t->shape.back();
-    auto source = t->values();
-    std::vector<float> out(size_t(rows) * width);
+    const size_t cols = size_t(t->shape.back()), size = storage_bytes(t->storage_type());
+    const auto source = t->bytes();
+    std::vector<std::byte> out(size_t(rows) * width * size);
     for (int r = 0; r < rows; ++r)
-      std::copy_n(source.begin() + size_t(r) * cols + begin, width, out.begin() + size_t(r) * width);
-    return rows == 1 ? tensor({width}, out) : tensor({rows, width}, out);
+      std::memcpy(out.data() + size_t(r) * width * size, source.data() + (size_t(r) * cols + begin) * size, width * size);
+    std::vector<int> shape = rows == 1 ? std::vector<int>{width} : std::vector<int>{rows, width};
+    if (t->storage_type() != StorageType::F32)
+    {
+      std::vector<std::uint16_t> bits(out.size() / 2);
+      std::memcpy(bits.data(), out.data(), out.size());
+      return tensor(std::move(shape), t->storage_type(), std::move(bits));
+    }
+    std::vector<float> values(out.size() / 4);
+    std::memcpy(values.data(), out.data(), out.size());
+    return tensor(std::move(shape), std::move(values));
   }
 
   inline T logits(const nn::StateDict &w, const T &tokens, const T &last, int context)

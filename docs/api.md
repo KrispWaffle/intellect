@@ -1205,6 +1205,14 @@ holds exactly, so a file with int64 position ids, label tensors or boolean
 masks loads as float32 tensors, and saving it again writes F32.
 `nn::load(path, nn::HalfFloats::Widen)` also widens F16 and BF16 exactly
 (subnormals, `-0`, infinities and NaN payloads included), as `widen()` does.
+`nn::load(path, nn::HalfFloats::Keep, nn::Float32s::RoundToBF16)` instead
+rounds each F32 element to the nearest bf16, ties to even, into a bf16 tensor
+of half the memory; a NaN stays a NaN with its sign and the top of its payload,
+and integer and BOOL tensors still widen to float32. It changes a float32
+checkpoint's values: GPT-2's logits move by up to 0.72% of the largest one and
+2 of 53 positions of a text change their most likely token
+([benchmarks/2026-11-19-gpt2-bf16](https://github.com/KrispWaffle/intellect/tree/main/benchmarks/2026-11-19-gpt2-bf16)).
+With `HalfFloats::Widen` it also widens the F16 and BF16 entries.
 C, LLVM, CUDA, Nerve and WGSL kernels read f16 and bf16 inputs, but
 `generate()` refuses them for assembly, and training needs float32: an
 optimizer refuses an f16 or bf16 parameter, and optimizer and generator state

@@ -89,6 +89,9 @@ collapsed. -->
       timing on reports each stage's GPU time in the profile's stage rows, which
       the viewer's Hotspots ranks under **Stages**, formerly **Native stages**.
       ([#268](https://github.com/KrispWaffle/intellect/pull/268))
+    - `nn::load(path, nn::HalfFloats::Keep, nn::Float32s::RoundToBF16)` rounds a float32
+      checkpoint to bf16 as it loads, and the GPT-2 programs take `--bf16`: GPT-2's
+      logits stay within 0.72% of the largest one. ([#276](https://github.com/KrispWaffle/intellect/pull/276))
     - **f16 and bf16 inputs:** `tensor(shape, StorageType::BF16, bits)` makes an input
       that keeps 16-bit patterns, and C, LLVM, CUDA, Nerve and WGSL kernels widen each
       element exactly as they load it, so they read half the bytes and compute in
@@ -130,6 +133,9 @@ collapsed. -->
 
     ### Changed
 
+    - `export_webgpu` stores a float32 input as float16 only when float16 holds every
+      value bit for bit, so a page computes the logits a native run does. A page's
+      float32 weights, such as GPT-2's, now download at full size. ([#275](https://github.com/KrispWaffle/intellect/pull/275))
     - `maximum` and `minimum` split the gradient on a tie and give a NaN's gradient to
       both operands, and `relu` passes the upstream gradient through a NaN input, as
       PyTorch does. ([#149](https://github.com/KrispWaffle/intellect/pull/149), [#190](https://github.com/KrispWaffle/intellect/pull/190), [#204](https://github.com/KrispWaffle/intellect/pull/204))
@@ -173,6 +179,14 @@ collapsed. -->
     - CUDA kernels check an input's `version` instead of comparing it with a host
       copy: a run over 1 GiB of float32 weights went from 38.9 to 3.0 ms on an
       RTX 5070, the time of its kernels, and holds 1 GiB less host memory. ([#270](https://github.com/KrispWaffle/intellect/pull/270))
+    - A WebGPU page writes each tensor to its GPU buffer as the bytes arrive, so it
+      loads weights larger than one `ArrayBuffer`, such as SmolLM2-1.7B's 3.4 GB.
+      ([#275](https://github.com/KrispWaffle/intellect/pull/275))
+    - WebGPU widens an f16 or bf16 element that a workgroup's invocations share once,
+      into workgroup memory, and f16 without a branch, so Stable Diffusion's step runs
+      as fast with its fp16 weights kept as with float32: 0.224 s on an RTX 5070,
+      against 0.40 s before. `stable_diffusion.cpp` keeps them, and `--f32` widens
+      them. ([#273](https://github.com/KrispWaffle/intellect/pull/273))
     - Under `Default`, WebGPU runs attention with heads up to 80 wide as one stage
       that stores no scores. ([#215](https://github.com/KrispWaffle/intellect/pull/215))
     - CPU programs plan storage by value lifetime, as CUDA programs do, and `jit()`

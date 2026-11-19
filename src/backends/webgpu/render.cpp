@@ -6,6 +6,8 @@
 #include <cstdio>
 #include <limits>
 #include <map>
+#include <set>
+#include <optional>
 #include <sstream>
 #include <stdexcept>
 #include <unordered_map>
@@ -77,19 +79,13 @@ constexpr const char *helper_source[HelperCount] = {
     "fn widen_bf16(word: u32, i: u32) -> f32 {\n"
     "  return bitcast<f32>(select(word << 16u, word & 0xffff0000u, (i & 1u) == 1u));\n"
     "}\n",
-    // unpack2x16float converts a normal f16 exactly in one instruction, but
-    // nothing promises it keeps subnormals or NaN payloads. f16 subnormals are
-    // normal float32 values.
     "fn widen_f16(word: u32, i: u32) -> f32 {\n"
     "  let h = (word >> ((i & 1u) * 16u)) & 0xffffu;\n"
-    "  let sign = (h & 0x8000u) << 16u;\n"
-    "  let e = (h >> 10u) & 0x1fu;\n"
-    "  if (e != 0u && e != 31u) { return unpack2x16float(h).x; }\n"
-    "  let m = h & 0x3ffu;\n"
-    "  if (e == 31u) { return bitcast<f32>(sign | 0x7f800000u | (m << 13u)); }\n"
-    "  if (m == 0u) { return bitcast<f32>(sign); }\n"
-    "  let p = firstLeadingBit(m);\n"
-    "  return bitcast<f32>(sign | ((p + 103u) << 23u) | ((m << (23u - p)) & 0x7fffffu));\n"
+    "  let n = (h & 0x7fffu) << 13u;\n"
+    "  let e = h & 0x7c00u;\n"
+    "  let wide = select(n + (112u << 23u), n + (224u << 23u), e == 0x7c00u);\n"
+    "  let tiny = bitcast<u32>(f32(n >> 13u) * 0x1p-24f);\n"
+    "  return bitcast<f32>(((h & 0x8000u) << 16u) | select(wide, tiny, e == 0u));\n"
     "}\n",
 };
 
@@ -159,6 +155,10 @@ public:
     globals = declare_bindings(info, launch, index, out, used);
     if (tree_loop)
       out << "var<workgroup> " << partial() << ": array<f32, " << launch.block_x << ">;\n";
+    else
+      plan_tiles();
+    for (const auto &tile : tiles)
+      out << "var<workgroup> " << tile.name << ": array<f32, " << tile_entries(tile) << ">;\n";
     out << "@compute @workgroup_size(" << launch.block_x << ")\n"
         << "fn " << launch.entry_name
         << "(@builtin(workgroup_id) wid: vec3<u32>, @builtin(num_workgroups) nwg: vec3<u32>,\n"
@@ -167,10 +167,18 @@ public:
       // One workgroup per output; the bound is uniform, so returning keeps
       // the barriers below in uniform control flow.
       emit("let tid = wid.y * nwg.x + wid.x;");
-    } else {
+    } else if (tiles.empty()) {
       emit("let tid = (wid.y * nwg.x + wid.x) * ", launch.block_x, "u + lid;");
+    } else {
+      // A workgroup barrier needs every invocation of the workgroup, so the
+      // invocations past the iterations stay, read as the last one does and
+      // skip their stores.
+      emit("let invocation = (wid.y * nwg.x + wid.x) * ", launch.block_x, "u + lid;");
+      emit("let in_range = invocation < ", spec.iterations, "u;");
+      emit("let tid = min(invocation, ", spec.iterations - 1, "u);");
     }
-    emit("if (tid >= ", spec.iterations, "u) { return; }");
+    if (tiles.empty())
+      emit("if (tid >= ", spec.iterations, "u) { return; }");
     for (const auto &u : lin.iops)
       if (u->op == Op::DEFINE_GLOBAL) {
         const auto global = static_cast<size_t>(std::get<int>(u->arg));
@@ -185,6 +193,8 @@ public:
     indent = 0;
     emit("}");
   }
+
+  bool tiled() const { return !tiles.empty(); }
 
 private:
   const Linearizer &lin;
@@ -217,6 +227,219 @@ private:
     emit("}");
     emit(acc, " = ", partial(), "[0];");
   }
+  struct Affine {
+    std::map<int, std::int64_t> coefficient_by_loop;
+    std::int64_t constant = 0;
+  };
+
+  std::map<int, const IOp *> loop_by_id;
+
+  std::optional<Affine> affine(const IOpPtr &u) {
+    if (u->op == Op::CONST && u->dtype == Dtype::INT)
+      return Affine{{}, std::get<int>(u->arg)};
+    if (u->op == Op::LOOP) {
+      loop_by_id[u->id] = u.get();
+      return Affine{{{u->id, 1}}, 0};
+    }
+    if (u->op != Op::IADD && u->op != Op::IMUL)
+      return std::nullopt;
+    auto a = affine(u->src[0]), b = affine(u->src[1]);
+    if (!a || !b)
+      return std::nullopt;
+    if (u->op == Op::IADD) {
+      for (const auto &[loop, c] : b->coefficient_by_loop)
+        a->coefficient_by_loop[loop] += c;
+      a->constant += b->constant;
+      return a;
+    }
+    if (!a->coefficient_by_loop.empty() && !b->coefficient_by_loop.empty())
+      return std::nullopt;
+    const auto &[scaled, factor] = a->coefficient_by_loop.empty() ? std::pair{*b, a->constant} : std::pair{*a, b->constant};
+    Affine product{{}, scaled.constant * factor};
+    for (const auto &[loop, c] : scaled.coefficient_by_loop)
+      product.coefficient_by_loop[loop] = c * factor;
+    return product;
+  }
+
+  size_t digit_stride(const IOp *loop) const {
+    size_t inner = 1;
+    for (auto l = spec.loops.rbegin(); l != spec.loops.rend() && l->get() != loop; ++l)
+      inner *= static_cast<size_t>(bound(*l));
+    return inner;
+  }
+
+  std::string digit(const IOp *loop, const std::string &t) const {
+    const size_t inner = digit_stride(loop);
+    std::string d = inner == 1 ? t : t + " / " + std::to_string(inner) + "u";
+    if (loop != spec.loops.front().get())
+      d = (inner == 1 ? d : "(" + d + ")") + " % " + std::to_string(std::get<int>(loop->src[0]->arg)) + "u";
+    return "i32(" + d + ")";
+  }
+
+  static int start(const IOpPtr &loop) { return std::get<int>(loop->arg); }
+
+  struct Tile {
+    std::string name;
+    size_t global;
+    int index_id;
+    Affine index;
+    std::vector<IOpPtr> loops;
+    std::uint32_t group_size, groups;
+    size_t inner_steps;
+  };
+  std::vector<Tile> tiles;
+  IOpPtr tiled_loop;
+  bool in_tiled_loop = false;
+  size_t tile_chunk = 0;
+  static constexpr size_t tile_bytes = 16384;
+  static constexpr size_t f16_tile_group = 2, bf16_tile_group = 64;
+
+  bool whole_groups(size_t group) const {
+    return group < launch.block_x ? launch.block_x % group == 0 : group == SIZE_MAX || group % launch.block_x == 0;
+  }
+
+  void plan_tiles() {
+    if (!spec.iterations)
+      return;
+    std::vector<IOpPtr> open;
+    std::set<std::pair<size_t, int>> loaded_before;
+    const auto in_nest = [&](const IOpPtr &loop) {
+      return std::find(spec.loops.begin(), spec.loops.end(), loop) != spec.loops.end();
+    };
+    for (size_t pos = spec.instruction_begin; pos < spec.instruction_end; pos++) {
+      const auto &u = lin.iops[pos];
+      if (u->op == Op::LOOP && !in_nest(u))
+        open.push_back(u);
+      else if (u->op == Op::ENDLOOP && !in_nest(u->src[0]))
+        open.pop_back();
+      if (u->op != Op::LOAD)
+        continue;
+      const auto global = static_cast<size_t>(std::get<int>(u->src[0]->arg));
+      if (open.empty())
+        loaded_before.emplace(global, u->src[1]->id);
+      if (open.empty() || (tiled_loop && open.front() != tiled_loop))
+        continue;
+      if (info.storage[global] == StorageType::F32 || loaded_before.count({global, u->src[1]->id}) ||
+          std::any_of(tiles.begin(), tiles.end(),
+                      [&](const Tile &t) { return t.global == global && t.index_id == u->src[1]->id; }))
+        continue;
+      auto at = affine(u->src[1]);
+      if (!at)
+        continue;
+      size_t group = SIZE_MAX;
+      for (const auto &[id, c] : at->coefficient_by_loop)
+        if (c && std::any_of(spec.loops.begin(), spec.loops.end(), [&](const IOpPtr &l) { return l->id == id; }))
+          group = std::min(group, digit_stride(loop_by_id.at(id)));
+      const size_t smallest = info.storage[global] == StorageType::BF16 ? bf16_tile_group : f16_tile_group;
+      if (group < smallest || !whole_groups(group))
+        continue;
+      size_t inner_steps = 1;
+      for (auto l = open.begin() + 1; l != open.end(); ++l)
+        inner_steps *= static_cast<size_t>(bound(*l) - start(*l));
+      const std::uint32_t groups = group >= launch.block_x ? 1 : launch.block_x / static_cast<std::uint32_t>(group);
+      tiled_loop = open.front();
+      tiles.push_back({"s" + std::to_string(index) + "_tile" + std::to_string(tiles.size()), global, u->src[1]->id,
+                       std::move(*at), open, static_cast<std::uint32_t>(std::min<size_t>(group, launch.block_x)),
+                       groups, inner_steps});
+    }
+    size_t per_step = 0;
+    for (const auto &t : tiles)
+      per_step += t.groups * t.inner_steps * sizeof(float);
+    const size_t steps = tiled_loop ? static_cast<size_t>(bound(tiled_loop) - start(tiled_loop)) : 0;
+    tile_chunk = per_step ? std::min(steps, tile_bytes / per_step) : 0;
+    // WebGPU rounds each workgroup variable up to 16 bytes.
+    const auto allocated = [&] {
+      size_t bytes = 0;
+      for (const auto &t : tiles)
+        bytes += (tile_entries(t) * sizeof(float) + 15) / 16 * 16;
+      return bytes;
+    };
+    while (tile_chunk && allocated() > tile_bytes)
+      --tile_chunk;
+    if (!tile_chunk) {
+      tiles.clear();
+      tiled_loop = nullptr;
+    }
+  }
+
+  size_t tile_entries(const Tile &t) const { return t.groups * tile_chunk * t.inner_steps; }
+  std::string chunk_name() const { return "c" + std::to_string(tiled_loop->id); }
+
+  struct TileElement {
+    std::string value, step;
+  };
+
+  TileElement tile_element(const Tile &t, const std::string &e, const std::string &chunk) {
+    const std::string prefix = t.name + "_", per_group = std::to_string(tile_chunk * t.inner_steps) + "u";
+    const std::string r = prefix + "r";
+    emit("let ", r, " = ", e, " % ", per_group, ";");
+    std::map<const IOp *, std::string> values;
+    size_t stride = t.inner_steps;
+    for (const auto &loop : t.loops) {
+      const std::string name = prefix + std::to_string(loop->id);
+      if (loop == t.loops.front()) {
+        emit("let ", name, " = ", chunk, " + i32(", r, " / ", t.inner_steps, "u);");
+      } else {
+        const size_t steps = static_cast<size_t>(bound(loop) - start(loop));
+        stride /= steps;
+        emit("let ", name, " = ", start(loop) ? int_literal(start(loop)) + " + " : "", "i32(", r, " / ", stride, "u % ",
+             steps, "u);");
+      }
+      values[loop.get()] = name;
+    }
+    const std::string thread = prefix + "t";
+    emit("let ", thread, " = min((wid.y * nwg.x + wid.x) * ", launch.block_x, "u + ", e, " / ", per_group, " * ",
+         t.group_size, "u, ", spec.iterations - 1, "u);");
+    std::string sum = t.index.constant ? int_literal(static_cast<int>(t.index.constant)) : "";
+    for (const auto &[id, c] : t.index.coefficient_by_loop) {
+      if (!c)
+        continue;
+      const IOp *loop = loop_by_id.at(id);
+      const auto found = values.find(loop);
+      sum += (sum.empty() ? "" : " + ") + (found != values.end() ? found->second : digit(loop, thread)) +
+             (c == 1 ? "" : " * " + int_literal(static_cast<int>(c)));
+    }
+    if (sum.empty())
+      sum = "0";
+    return {read_element(globals.at(t.global), info.storage[t.global], sum), values.at(t.loops.front().get())};
+  }
+
+  void open_tiled_loop(const IOpPtr &u, const std::string &i) {
+    const std::string chunk = chunk_name(), end = val(u->src[0]);
+    emit("for (var ", chunk, ": i32 = ", int_literal(start(u)), "; ", chunk, " < ", end, "; ", chunk, " += ",
+         tile_chunk, ") {");
+    indent++;
+    emit("workgroupBarrier();");
+    for (const auto &t : tiles) {
+      const std::string e = t.name + "_e";
+      emit("for (var ", e, ": u32 = lid; ", e, " < ", tile_entries(t), "u; ", e, " += ", launch.block_x, "u) {");
+      indent++;
+      const auto [value, step] = tile_element(t, e, chunk);
+      emit("if (", step, " < ", end, ") { ", t.name, "[", e, "] = ", value, "; }");
+      indent--;
+      emit("}");
+    }
+    emit("workgroupBarrier();");
+    emit("for (var ", i, ": i32 = ", chunk, "; ", i, " < min(", chunk, " + ", tile_chunk, ", ", end, "); ", i, "++) {");
+    indent++;
+  }
+
+  std::string tile_read(const Tile &t) {
+    std::string at;
+    if (t.groups > 1)
+      at += "lid / " + std::to_string(t.group_size) + "u * " + std::to_string(tile_chunk * t.inner_steps) + "u + ";
+    size_t stride = t.inner_steps;
+    for (const auto &loop : t.loops) {
+      const bool outer = loop == t.loops.front();
+      if (!outer)
+        stride /= static_cast<size_t>(bound(loop) - start(loop));
+      const std::string from = outer ? chunk_name() : int_literal(start(loop));
+      at += "u32(" + val(loop) + (from == "0" ? "" : " - " + from) + ")" +
+            (stride == 1 ? "" : " * " + std::to_string(stride) + "u") + (loop == t.loops.back() ? "" : " + ");
+    }
+    return t.name + "[" + at + "]";
+  }
+
   std::unordered_map<int, std::string> val_map;
   size_t indent = 1;
   // The lanes of an output block load the same element; a shader compiler
@@ -330,15 +553,11 @@ private:
     case Op::LOOP: {
       const std::string i = "idx" + std::to_string(u->id);
       val_map[u->id] = i;
-      if (const auto own = std::find(spec.loops.begin(), spec.loops.end(), u);
-          own != spec.loops.end()) {
-        size_t inner = 1;
-        for (auto loop = own + 1; loop != spec.loops.end(); ++loop)
-          inner *= static_cast<size_t>(bound(*loop));
-        std::string digit = inner == 1 ? "tid" : "tid / " + std::to_string(inner) + "u";
-        if (own != spec.loops.begin())
-          digit = (inner == 1 ? digit : "(" + digit + ")") + " % " + std::to_string(bound(u)) + "u";
-        emit("let ", i, " = i32(", digit, ");");
+      if (std::find(spec.loops.begin(), spec.loops.end(), u) != spec.loops.end()) {
+        emit("let ", i, " = ", digit(u.get(), "tid"), ";");
+      } else if (u == tiled_loop) {
+        open_tiled_loop(u, i);
+        in_tiled_loop = true;
       } else if (u == tree_loop) {
         emit("for (var ", i, ": i32 = ", int_literal(std::get<int>(u->arg)), " + i32(lid); ", i, " < ",
              val(u->src[0]), "; ", i, " += ", launch.block_x, ") {");
@@ -352,8 +571,12 @@ private:
     }
     case Op::ENDLOOP:
       if (std::find(spec.loops.begin(), spec.loops.end(), u->src[0]) == spec.loops.end()) {
-        indent--;
-        emit("}");
+        if (u->src[0] == tiled_loop)
+          in_tiled_loop = false;
+        for (int closed = u->src[0] == tiled_loop ? 2 : 1; closed > 0; closed--) {
+          indent--;
+          emit("}");
+        }
         std::erase_if(widened_by_global_and_index, [&](const auto &entry) { return entry.second.depth > indent; });
       }
       if (tree_loop && u->src[0] == tree_loop)
@@ -399,14 +622,18 @@ private:
         val_map[u->id] = it->second.value;
         break;
       }
-      emit("let ", name, " = ", read_element(val(u->src[0]), storage, val(u->src[1])), ";");
+      const auto tile = std::find_if(tiles.begin(), tiles.end(), [&](const Tile &t) {
+        return in_tiled_loop && t.global == global && t.index_id == u->src[1]->id;
+      });
+      emit("let ", name, " = ",
+           tile != tiles.end() ? tile_read(*tile) : read_element(val(u->src[0]), storage, val(u->src[1])), ";");
       if (storage != StorageType::F32) widened_by_global_and_index[key] = {name, indent};
       val_map[u->id] = name;
       break;
     }
     case Op::STORE:
-      emit(tree_loop ? "if (lid == 0u) { " : "", val(u->src[0]), "[", val(u->src[1]), "] = ", val(u->src[2]),
-           tree_loop ? "; }" : ";");
+      emit(tree_loop ? "if (lid == 0u) { " : tiles.empty() ? "" : "if (in_range) { ", val(u->src[0]), "[",
+           val(u->src[1]), "] = ", val(u->src[2]), tree_loop || !tiles.empty() ? "; }" : ";");
       break;
     case Op::DEFINE_ACC:
       emit("var ", name, ": f32 = ", val(u->src[0]), ";");
@@ -621,6 +848,8 @@ std::vector<size_t> wgsl_stage_bindings(const KernelLaunch &launch) {
   return bindings;
 }
 
+constexpr std::size_t wgsl_small_tiled_stage = std::size_t(1) << 16;
+
 WgslCode generate_wgsl(const KernelPlan &plan, const std::string &kernel_name) {
   validate_kernel_name(kernel_name);
   Linearizer lin;
@@ -661,10 +890,19 @@ WgslCode generate_wgsl(const KernelPlan &plan, const std::string &kernel_name) {
     launch.schedule = stage.schedule;
     std::ostringstream text;
     bool stage_used[HelperCount] = {};
-    if (a)
+    if (a) {
       attention_stage(plan, info, *a, launch, k, text, stage_used);
-    else
-      Stage(lin, info, spec, launch, k, text, stage_used).render();
+    } else {
+      Stage scalar(lin, info, spec, launch, k, text, stage_used);
+      scalar.render();
+      if (scalar.tiled() && spec.iterations < wgsl_small_tiled_stage) {
+        launch.block_x = wgsl_workgroup_size / 2;
+        launch.grid_x = static_cast<std::uint32_t>((spec.iterations + launch.block_x - 1) / launch.block_x);
+        text.str("");
+        std::fill(std::begin(stage_used), std::end(stage_used), false);
+        Stage(lin, info, spec, launch, k, text, stage_used).render();
+      }
+    }
     for (int h = 0; h < HelperCount; h++)
       used[h] = used[h] || stage_used[h];
     body += (k ? "\n" : "") + text.str();

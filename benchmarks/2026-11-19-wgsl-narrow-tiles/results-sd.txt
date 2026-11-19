@@ -1,0 +1,277 @@
+ 12:54:18 up  3:59,  1 user,  load average: 3.17, 4.04, 3.31
+NVIDIA GeForce RTX 5070, 595.99.02
+== before f16 run 1
+Stable Diffusion on WebGPU: "a lighthouse on a cliff at sunset", 20 steps, guidance 7.5, seed 0
+generated text_model: 562 stages in 0.0 s
+compiled text_model in 0.6 s
+loaded the UNet in 4.0 s
+built the diffusor graph in 0.0 s
+generated diffusor: 1684 stages in 0.5 s
+compiled diffusor in 2.6 s
+step 1/20 (t = 951): 0.846 s
+step 2/20 (t = 901): 0.400 s
+step 3/20 (t = 851): 0.399 s
+step 4/20 (t = 801): 0.400 s
+step 5/20 (t = 751): 0.399 s
+step 6/20 (t = 701): 0.400 s
+step 7/20 (t = 651): 0.400 s
+step 8/20 (t = 601): 0.399 s
+step 9/20 (t = 551): 0.400 s
+step 10/20 (t = 501): 0.401 s
+step 11/20 (t = 451): 0.401 s
+step 12/20 (t = 401): 0.399 s
+step 13/20 (t = 351): 0.399 s
+step 14/20 (t = 301): 0.399 s
+step 15/20 (t = 251): 0.399 s
+step 16/20 (t = 201): 0.400 s
+step 17/20 (t = 151): 0.400 s
+step 18/20 (t = 101): 0.401 s
+step 19/20 (t = 51): 0.400 s
+step 20/20 (t = 1): 0.400 s
+generated decoder: 340 stages in 0.1 s
+compiled decoder in 0.5 s
+decoded in 0.649 s
+wrote /tmp/tmp.cPUtXmUXPy/before-f16-1.png
+== before f32 run 1
+Stable Diffusion on WebGPU: "a lighthouse on a cliff at sunset", 20 steps, guidance 7.5, seed 0
+generated text_model: 562 stages in 0.0 s
+compiled text_model in 0.5 s
+loaded the UNet in 4.0 s
+built the diffusor graph in 0.0 s
+generated diffusor: 1684 stages in 0.5 s
+compiled diffusor in 2.4 s
+step 1/20 (t = 951): 1.186 s
+step 2/20 (t = 901): 0.224 s
+step 3/20 (t = 851): 0.224 s
+step 4/20 (t = 801): 0.225 s
+step 5/20 (t = 751): 0.223 s
+step 6/20 (t = 701): 0.224 s
+step 7/20 (t = 651): 0.224 s
+step 8/20 (t = 601): 0.225 s
+step 9/20 (t = 551): 0.225 s
+step 10/20 (t = 501): 0.224 s
+step 11/20 (t = 451): 0.224 s
+step 12/20 (t = 401): 0.224 s
+step 13/20 (t = 351): 0.224 s
+step 14/20 (t = 301): 0.224 s
+step 15/20 (t = 251): 0.224 s
+step 16/20 (t = 201): 0.224 s
+step 17/20 (t = 151): 0.224 s
+step 18/20 (t = 101): 0.224 s
+step 19/20 (t = 51): 0.224 s
+step 20/20 (t = 1): 0.224 s
+generated decoder: 340 stages in 0.1 s
+compiled decoder in 0.4 s
+decoded in 0.368 s
+wrote /tmp/tmp.cPUtXmUXPy/before-f32-1.png
+== after f16 run 1
+Stable Diffusion on WebGPU: "a lighthouse on a cliff at sunset", 20 steps, guidance 7.5, seed 0
+generated text_model: 562 stages in 0.0 s
+compiled text_model in 0.6 s
+loaded the UNet in 0.6 s
+built the diffusor graph in 0.0 s
+generated diffusor: 1684 stages in 0.5 s
+compiled diffusor in 2.7 s
+step 1/20 (t = 951): 0.686 s
+step 2/20 (t = 901): 0.224 s
+step 3/20 (t = 851): 0.225 s
+step 4/20 (t = 801): 0.225 s
+step 5/20 (t = 751): 0.225 s
+step 6/20 (t = 701): 0.223 s
+step 7/20 (t = 651): 0.223 s
+step 8/20 (t = 601): 0.223 s
+step 9/20 (t = 551): 0.223 s
+step 10/20 (t = 501): 0.224 s
+step 11/20 (t = 451): 0.223 s
+step 12/20 (t = 401): 0.223 s
+step 13/20 (t = 351): 0.223 s
+step 14/20 (t = 301): 0.223 s
+step 15/20 (t = 251): 0.223 s
+step 16/20 (t = 201): 0.223 s
+step 17/20 (t = 151): 0.223 s
+step 18/20 (t = 101): 0.223 s
+step 19/20 (t = 51): 0.223 s
+step 20/20 (t = 1): 0.223 s
+generated decoder: 340 stages in 0.1 s
+compiled decoder in 0.6 s
+decoded in 0.321 s
+wrote /tmp/tmp.cPUtXmUXPy/after-f16-1.png
+== after f32 run 1
+Stable Diffusion on WebGPU: "a lighthouse on a cliff at sunset", 20 steps, guidance 7.5, seed 0
+generated text_model: 562 stages in 0.0 s
+compiled text_model in 0.5 s
+loaded the UNet in 4.0 s
+built the diffusor graph in 0.0 s
+generated diffusor: 1684 stages in 0.4 s
+compiled diffusor in 2.3 s
+step 1/20 (t = 951): 1.189 s
+step 2/20 (t = 901): 0.224 s
+step 3/20 (t = 851): 0.225 s
+step 4/20 (t = 801): 0.225 s
+step 5/20 (t = 751): 0.225 s
+step 6/20 (t = 701): 0.224 s
+step 7/20 (t = 651): 0.225 s
+step 8/20 (t = 601): 0.225 s
+step 9/20 (t = 551): 0.225 s
+step 10/20 (t = 501): 0.224 s
+step 11/20 (t = 451): 0.225 s
+step 12/20 (t = 401): 0.225 s
+step 13/20 (t = 351): 0.225 s
+step 14/20 (t = 301): 0.225 s
+step 15/20 (t = 251): 0.224 s
+step 16/20 (t = 201): 0.223 s
+step 17/20 (t = 151): 0.225 s
+step 18/20 (t = 101): 0.226 s
+step 19/20 (t = 51): 0.225 s
+step 20/20 (t = 1): 0.225 s
+generated decoder: 340 stages in 0.1 s
+compiled decoder in 0.5 s
+decoded in 0.368 s
+wrote /tmp/tmp.cPUtXmUXPy/after-f32-1.png
+== before f16 run 2
+Stable Diffusion on WebGPU: "a lighthouse on a cliff at sunset", 20 steps, guidance 7.5, seed 0
+generated text_model: 562 stages in 0.0 s
+compiled text_model in 0.6 s
+loaded the UNet in 0.6 s
+built the diffusor graph in 0.0 s
+generated diffusor: 1684 stages in 0.5 s
+compiled diffusor in 2.6 s
+step 1/20 (t = 951): 0.844 s
+step 2/20 (t = 901): 0.397 s
+step 3/20 (t = 851): 0.398 s
+step 4/20 (t = 801): 0.398 s
+step 5/20 (t = 751): 0.398 s
+step 6/20 (t = 701): 0.397 s
+step 7/20 (t = 651): 0.396 s
+step 8/20 (t = 601): 0.397 s
+step 9/20 (t = 551): 0.397 s
+step 10/20 (t = 501): 0.398 s
+step 11/20 (t = 451): 0.397 s
+step 12/20 (t = 401): 0.397 s
+step 13/20 (t = 351): 0.398 s
+step 14/20 (t = 301): 0.398 s
+step 15/20 (t = 251): 0.396 s
+step 16/20 (t = 201): 0.397 s
+step 17/20 (t = 151): 0.396 s
+step 18/20 (t = 101): 0.397 s
+step 19/20 (t = 51): 0.397 s
+step 20/20 (t = 1): 0.397 s
+generated decoder: 340 stages in 0.1 s
+compiled decoder in 0.5 s
+decoded in 0.642 s
+wrote /tmp/tmp.cPUtXmUXPy/before-f16-2.png
+== before f32 run 2
+Stable Diffusion on WebGPU: "a lighthouse on a cliff at sunset", 20 steps, guidance 7.5, seed 0
+generated text_model: 562 stages in 0.0 s
+compiled text_model in 0.5 s
+loaded the UNet in 4.0 s
+built the diffusor graph in 0.0 s
+generated diffusor: 1684 stages in 0.5 s
+compiled diffusor in 2.2 s
+step 1/20 (t = 951): 1.216 s
+step 2/20 (t = 901): 0.224 s
+step 3/20 (t = 851): 0.225 s
+step 4/20 (t = 801): 0.225 s
+step 5/20 (t = 751): 0.225 s
+step 6/20 (t = 701): 0.225 s
+step 7/20 (t = 651): 0.225 s
+step 8/20 (t = 601): 0.225 s
+step 9/20 (t = 551): 0.225 s
+step 10/20 (t = 501): 0.225 s
+step 11/20 (t = 451): 0.224 s
+step 12/20 (t = 401): 0.225 s
+step 13/20 (t = 351): 0.225 s
+step 14/20 (t = 301): 0.225 s
+step 15/20 (t = 251): 0.225 s
+step 16/20 (t = 201): 0.225 s
+step 17/20 (t = 151): 0.224 s
+step 18/20 (t = 101): 0.225 s
+step 19/20 (t = 51): 0.224 s
+step 20/20 (t = 1): 0.225 s
+generated decoder: 340 stages in 0.1 s
+compiled decoder in 0.4 s
+decoded in 0.371 s
+wrote /tmp/tmp.cPUtXmUXPy/before-f32-2.png
+== after f16 run 2
+Stable Diffusion on WebGPU: "a lighthouse on a cliff at sunset", 20 steps, guidance 7.5, seed 0
+generated text_model: 562 stages in 0.0 s
+compiled text_model in 0.6 s
+loaded the UNet in 0.6 s
+built the diffusor graph in 0.0 s
+generated diffusor: 1684 stages in 0.5 s
+compiled diffusor in 2.6 s
+step 1/20 (t = 951): 0.680 s
+step 2/20 (t = 901): 0.224 s
+step 3/20 (t = 851): 0.224 s
+step 4/20 (t = 801): 0.224 s
+step 5/20 (t = 751): 0.224 s
+step 6/20 (t = 701): 0.224 s
+step 7/20 (t = 651): 0.224 s
+step 8/20 (t = 601): 0.225 s
+step 9/20 (t = 551): 0.224 s
+step 10/20 (t = 501): 0.226 s
+step 11/20 (t = 451): 0.225 s
+step 12/20 (t = 401): 0.225 s
+step 13/20 (t = 351): 0.224 s
+step 14/20 (t = 301): 0.224 s
+step 15/20 (t = 251): 0.224 s
+step 16/20 (t = 201): 0.224 s
+step 17/20 (t = 151): 0.224 s
+step 18/20 (t = 101): 0.224 s
+step 19/20 (t = 51): 0.223 s
+step 20/20 (t = 1): 0.224 s
+generated decoder: 340 stages in 0.1 s
+compiled decoder in 0.5 s
+decoded in 0.321 s
+wrote /tmp/tmp.cPUtXmUXPy/after-f16-2.png
+== after f32 run 2
+Stable Diffusion on WebGPU: "a lighthouse on a cliff at sunset", 20 steps, guidance 7.5, seed 0
+generated text_model: 562 stages in 0.0 s
+compiled text_model in 0.5 s
+loaded the UNet in 4.0 s
+built the diffusor graph in 0.0 s
+generated diffusor: 1684 stages in 0.5 s
+compiled diffusor in 2.2 s
+step 1/20 (t = 951): 1.198 s
+step 2/20 (t = 901): 0.224 s
+step 3/20 (t = 851): 0.225 s
+step 4/20 (t = 801): 0.225 s
+step 5/20 (t = 751): 0.225 s
+step 6/20 (t = 701): 0.225 s
+step 7/20 (t = 651): 0.225 s
+step 8/20 (t = 601): 0.225 s
+step 9/20 (t = 551): 0.225 s
+step 10/20 (t = 501): 0.225 s
+step 11/20 (t = 451): 0.225 s
+step 12/20 (t = 401): 0.225 s
+step 13/20 (t = 351): 0.225 s
+step 14/20 (t = 301): 0.224 s
+step 15/20 (t = 251): 0.225 s
+step 16/20 (t = 201): 0.225 s
+step 17/20 (t = 151): 0.225 s
+step 18/20 (t = 101): 0.225 s
+step 19/20 (t = 51): 0.225 s
+step 20/20 (t = 1): 0.225 s
+generated decoder: 340 stages in 0.1 s
+compiled decoder in 0.4 s
+decoded in 0.369 s
+wrote /tmp/tmp.cPUtXmUXPy/after-f32-2.png
+f674cc5000221eee603b36c93e4c987f  after-f16-1.png
+f674cc5000221eee603b36c93e4c987f  after-f16-2.png
+f674cc5000221eee603b36c93e4c987f  after-f32-1.png
+f674cc5000221eee603b36c93e4c987f  after-f32-2.png
+f674cc5000221eee603b36c93e4c987f  before-f16-1.png
+f674cc5000221eee603b36c93e4c987f  before-f16-2.png
+f674cc5000221eee603b36c93e4c987f  before-f32-1.png
+f674cc5000221eee603b36c93e4c987f  before-f32-2.png
+ 12:56:20 up  4:01,  1 user,  load average: 1.16, 3.02, 3.02
+
+Median step after the first, and decoding:
+after f16 1: median step 0.223 s, decode 0.321 s
+after f16 2: median step 0.224 s, decode 0.321 s
+after f32 1: median step 0.225 s, decode 0.368 s
+after f32 2: median step 0.225 s, decode 0.369 s
+before f16 1: median step 0.400 s, decode 0.649 s
+before f16 2: median step 0.397 s, decode 0.642 s
+before f32 1: median step 0.224 s, decode 0.368 s
+before f32 2: median step 0.225 s, decode 0.371 s
