@@ -3,6 +3,7 @@
 #include "compiler/recipe.hpp"
 #include "../../tests/support/schedule_cases.hpp"
 #include <algorithm>
+#include <bit>
 #include <chrono>
 #include <cmath>
 #include <cstdio>
@@ -157,10 +158,13 @@ int main(int argc, char **argv) {
     const auto magnitude = Kernel::compile(magnitude_root(), reference_options).run();
     for (const auto &output : out)
       for (size_t i = 0; i < outputs; i++)
-        if (!(std::fabs(output[i] - reference[i]) <= 2.0 * k * 0x1p-24 * magnitude[i] + 1e-6))
+        if (!(std::fabs(output[i] - reference[i]) <= 2.0 * k * 0x1p-24 * magnitude[i] + 1e-6) ||
+            (std::bit_cast<std::uint32_t>(output[i]) == 0 && reference[i] != 0))
           throw std::runtime_error("output " + std::to_string(i) + " is " + std::to_string(output[i]) +
                                    ", the C Baseline sum " + std::to_string(reference[i]));
   }
+  if (!equal && schedule == "baseline" && device != "wgsl")
+    throw std::runtime_error("Baseline plans that store and evaluate f give different bits");
   if (samples == 0) {
     std::printf("%s %s %s %d %d%s checked, bits %s\n", device.c_str(), schedule.c_str(), kind.c_str(), n, k,
                 j ? (" x " + std::to_string(j)).c_str() : "", equal ? "equal" : "differ");

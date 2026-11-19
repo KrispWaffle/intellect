@@ -3,6 +3,7 @@
 Usage: python analyze.py RESULTS...
 """
 import collections
+import itertools
 import math
 import re
 import sys
@@ -48,16 +49,27 @@ def score(rows, stores):
     return mean, max(ratios), sum(r > 1.05 for r in ratios)
 
 
-# The rows sweep_reread.sh writes into each file for each backend and
-# schedule: kinds x outputs x terms (x positions).
-INVENTORY = {"results-reread.txt": 8 * 4 * 3, "results-reread-cuda.txt": 11 * 3 * 3,
-             "results-reread-conv.txt": 7 * 3 * 2 * 2}
+# The cases sweep_reread.sh wrote into each file: backends, schedules, kinds,
+# outputs N, terms K and positions J.
+BOTH = ("baseline", "default")
+SWEEPS = {
+    "results-reread.txt": (("c", "llvm", "cuda", "wgsl"), BOTH,
+                           ("scale", "relu", "mul", "fma", "div", "sqrt", "silu", "exp"),
+                           (2, 16, 256, 2048), (64, 1024, 8192), (None,)),
+    "results-reread-cuda.txt": (("cuda",), BOTH,
+                                ("exp", "expu", "tanhu", "sigmoid", "silu", "gelu", "poly", "rational",
+                                 "div", "sqrt", "mul"),
+                                (16, 256, 2048), (256, 1024, 8192), (None,)),
+    "results-reread-conv.txt": (("c", "llvm", "cuda", "wgsl"), BOTH,
+                                ("scale", "mul", "div", "sqrt", "relu", "silu", "exp"),
+                                (2, 16, 128), (64, 320), (1024, 4096)),
+}
 
 
 def main():
     rows = collections.defaultdict(list)
     for path in sys.argv[1:]:
-        counts = collections.Counter()
+        cases = collections.Counter()
         for line in open(path):
             if line.startswith("failed") or "what()" in line:
                 sys.exit(f"{path}: a sweep case did not run: {line.strip()}")
@@ -65,14 +77,13 @@ def main():
             if not m:
                 continue
             device, schedule, kind, n, k, j, fused, stored = m.groups()
-            counts[(device, schedule)] += 1
+            cases[(device, schedule, kind, int(n), int(k), int(j) if j else None)] += 1
             if schedule == "baseline" and device != "wgsl" and line.rstrip().endswith("bits differ"):
                 sys.exit(f"{path}: Baseline plans must agree bit for bit: {line.strip()}")
             rows[(device, schedule, "conv" if j else "vector")].append((kind, int(n), float(fused), float(stored)))
-        expected = INVENTORY[path.split("/")[-1]]
-        for key, count in counts.items():
-            if count != expected:
-                sys.exit(f"{path}: {' '.join(key)} has {count} rows, the sweep writes {expected}")
+        expected = set(itertools.product(*SWEEPS[path.split("/")[-1]]))
+        if set(cases) != expected or any(count != 1 for count in cases.values()):
+            sys.exit(f"{path}: the rows are not the sweep's cases once each")
     for key in sorted(rows):
         device = key[0]
         print(" ".join(key), f"({len(rows[key])} rows)")

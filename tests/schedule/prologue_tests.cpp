@@ -318,10 +318,14 @@ public:
     for (auto backend : {genType::C, genType::LLVM, genType::ASM})
       check(plan(sum(input({2, 40}) * (f * f + f), {1}), backend, ScheduleMode::Baseline, true).stages.size() == 2,
             "f * f + f read twice is stored: the sum evaluates exp(g) for both readers");
-    auto m = expand(g * u, {2, 40}) * tensor(3.0f);
-    const auto twice = plan(shared_by_two_stages(m), genType::C, ScheduleMode::Baseline, true);
-    check(twice.stages.size() == 3 && twice.stages[0].value->shape == std::vector<int>{1, 40},
-          "g * u under a value two stages evaluate, each reading it twice per element, is stored");
+    auto spread = expand(g * u, {2, 40}), reshaped = spread;
+    for (int i = 0; i < 10; i++)
+      reshaped = reshape(reshaped, i % 2 ? std::vector<int>{2, 40} : std::vector<int>{4, 20});
+    for (const auto &m : {spread * tensor(3.0f), reshaped * tensor(3.0f)}) {
+      const auto twice = plan(shared_by_two_stages(m), genType::C, ScheduleMode::Baseline, true);
+      check(twice.stages.size() == 3 && twice.stages[0].value->shape == std::vector<int>{1, 40},
+            "g * u under a value two stages evaluate, each reading it twice per element, is stored");
+    }
     for (bool math : {false, true}) {
       auto halves = input({2, 2});
       for (int i = 0; i < 40; i++) {

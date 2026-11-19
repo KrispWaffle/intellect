@@ -40,6 +40,12 @@ vector layout, where storing the value lets the sum split and so reorders its
 additions, and 4 WebGPU `Default` rows of `silu` in the convolution layout,
 where the shader compiler may fuse a multiply and an add in one shader and
 not the other ([numerical behavior](../../docs/webgpu.md#numerical-behavior)).
+`reread.cpp` also holds both CUDA and WebGPU plans to the C `Baseline` sum,
+within the reordering bound of its terms' magnitudes, because an output a GPU
+plan leaves unwritten keeps the device's contents rather than the host's
+poison; with 0 samples it only checks. All 918 CUDA and WebGPU rows passed
+that check in a rerun, and `analyze.py` exits unless each file holds each of
+its sweep's cases exactly once.
 
 `analyze.txt` is `python analyze.py results-reread*.txt`: for each backend,
 schedule and layout, the geometric mean of the chosen plan's time over the

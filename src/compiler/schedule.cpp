@@ -363,7 +363,6 @@ class StoreCost {
 public:
   static constexpr int store_saving = 4;
   static constexpr size_t max_evaluations = 1024;
-  static constexpr int max_reader_depth = 8;
 
   // With `several`, a value two stages read counts as stored when the rule
   // would store it, as partition_once then does, and a reader that several
@@ -392,7 +391,10 @@ public:
   }
 
   bool recomputed(const IOp &value) {
-    return is_leaf(value) || needs_stage(value) || !stores(value, reads_per_element(value));
+    if (is_leaf(value) || needs_stage(value))
+      return true;
+    const auto [cost, expands] = evaluation(value);
+    return (cost == 0 && !expands) || !stores(value, reads_per_element(value));
   }
 
 private:
@@ -424,19 +426,38 @@ private:
   }
 
   // A reader that several stages evaluate reads value once in each, so its
-  // own reads multiply value's, through at most max_reader_depth such readers.
-  double reads_per_element(const IOp &value, int depth = 0) {
-    double total = 0;
-    const double elements = std::max<double>(1, double(element_count(value.shape)));
-    for (const IOp *reader : readers[&value]) {
-      double reads = reader->op == Op::REDUCE || reader->op == Op::PAD
-                         ? 1.0
-                         : double(element_count(reader->shape)) / elements;
-      if (several && several->count(reader) && depth < max_reader_depth)
-        reads *= std::max(1.0, reads_per_element(*reader, depth + 1));
-      total += reads;
+  // own reads multiply value's.
+  double reads_per_element(const IOp &value) {
+    std::unordered_map<const IOp *, double> known;
+    std::vector<std::pair<const IOp *, bool>> pending{{&value, false}};
+    while (!pending.empty()) {
+      const auto [node, expanded] = pending.back();
+      if (known.count(node)) {
+        pending.pop_back();
+        continue;
+      }
+      if (!expanded) {
+        pending.back().second = true;
+        if (several)
+          for (const IOp *reader : readers[node])
+            if (several->count(reader) && !known.count(reader))
+              pending.push_back({reader, false});
+        continue;
+      }
+      pending.pop_back();
+      double total = 0;
+      const double elements = std::max<double>(1, double(element_count(node->shape)));
+      for (const IOp *reader : readers[node]) {
+        double reads = reader->op == Op::REDUCE || reader->op == Op::PAD
+                           ? 1.0
+                           : double(element_count(reader->shape)) / elements;
+        if (several && several->count(reader))
+          reads *= std::max(1.0, known.at(reader));
+        total += reads;
+      }
+      known[node] = total;
     }
-    return total;
+    return known.at(&value);
   }
 
   // A CUDA row group evaluates its reductions instead of reading them stored.
