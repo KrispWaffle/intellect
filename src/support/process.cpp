@@ -67,8 +67,8 @@ std::vector<Member> members(pid_t root) {
   std::vector<std::pair<pid_t, pid_t>> parents;
   std::error_code unlisted;
   char buffer[4096], path[64];
-  for (const auto &entry : fs::directory_iterator("/proc", unlisted)) {
-    const auto name = entry.path().filename().string();
+  for (fs::directory_iterator entry("/proc", unlisted), end; !unlisted && entry != end; entry.increment(unlisted)) {
+    const auto name = entry->path().filename().string();
     pid_t pid = 0;
     const auto parsed = std::from_chars(name.data(), name.data() + name.size(), pid);
     if (parsed.ec != std::errc{} || parsed.ptr != name.data() + name.size()) continue;
@@ -133,16 +133,17 @@ std::vector<Member> members(pid_t root) {
 std::vector<Member> members(pid_t root) { return {{root, 0, false}}; }
 #endif
 
-// Without a group, the processes sampled over the limit die with every
-// descendant found now: a driver that exits first leaves its subprocesses
-// running, no longer its descendants.
+// Without a group, every descendant is found before any is killed, and the
+// processes sampled over the limit die too: a driver that exits leaves its
+// subprocesses running, no longer its descendants.
 void kill_all(pid_t child, bool group, const std::vector<Member> &sampled) {
   if (group) {
     kill(-child, SIGKILL);
     return;
   }
+  const auto found = members(child);
   for (const auto &member : sampled) kill(member.pid, SIGKILL);
-  for (const auto &member : members(child)) kill(member.pid, SIGKILL);
+  for (const auto &member : found) kill(member.pid, SIGKILL);
 }
 #endif
 
@@ -654,6 +655,8 @@ Exit Child::wait() {
           stopped = Exit{Exit::Kind::MemoryLimit, static_cast<long long>(*memory_limit)};
           break;
         }
+        // The child may have ended while the sample ran past the deadline.
+        if (reaped.wait_for(std::chrono::seconds(0)) == std::future_status::ready) break;
       }
       if (timeout && std::chrono::steady_clock::now() >= started + *timeout) {
         stopped = Exit{Exit::Kind::TimedOut, timeout->count()};
