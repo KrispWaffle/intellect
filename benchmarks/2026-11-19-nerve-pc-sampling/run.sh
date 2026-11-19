@@ -13,12 +13,14 @@ out=${OUT:-$here/probe.txt}
 
 # The probe uses only Nerve's objects from the archive, which call the kernel
 # module directly, so it links no CUDA library and needs no toolkit path.
-probe=$(mktemp)
-trap 'rm -f "$probe"' EXIT
+probe=$(mktemp) report=$(mktemp)
+trap 'rm -f "$probe" "$report"' EXIT
 g++ -std=c++20 -O2 -DINTELLECT_ENABLE_CUDA=1 -DINTELLECT_ENABLE_NERVE=1 \
   -I"$root/src" -o "$probe" "$here/pc_sampling_probe.cpp" "$lib" -ldl -lpthread
 
-flock -s /tmp/intellect-quiet.lock flock /tmp/intellect-gpu.lock timeout 120 "$probe" | tee "$out"
+flock -s /tmp/intellect-quiet.lock flock /tmp/intellect-gpu.lock timeout 120 "$probe" > "$report"
+cat "$report"
+mv "$report" "$out"
 
 # Optional: re-derive the struct layouts the probe asserts, from an
 # open-gpu-kernel-modules checkout (set OGKM to its root).

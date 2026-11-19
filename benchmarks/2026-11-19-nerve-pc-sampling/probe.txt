@@ -1,7 +1,7 @@
 device NVIDIA GeForce RTX 3060 Ti, driver 575.57.08, euid 1000
 CapEff:	0000000000000000
 RmProfilingAdminOnly: 1
-Nerve handles: client 0xc1d3c27c subdevice 0xcaf00001 channel group 0xcaf00004 compute channel 0xcaf0000a debugger 0xcaf0000f
+Nerve handles: client 0xc1d3ed88 subdevice 0xcaf00001 channel group 0xcaf00004 compute channel 0xcaf0000a debugger 0xcaf0000f
 
 class list                     GPU_GET_CLASSLIST on the device                                        0x00 NV_OK
     class 0x90cc not listed
@@ -22,7 +22,7 @@ profiler control elsewhere     RESERVE_PM_AREA_PC_SAMPLER on the debugger       
 
 register reads                 DEBUG_EXEC_REG_OPS on Nerve's debugger, non-transactional              0x00 NV_OK
     0x000000 NV_PMC_BOOT_0 (control)                            regStatus 0x00 value 0xb74000a1
-    0x009400 NV_PTIMER_TIME_0 (control)                         regStatus 0x00 value 0x3176b8c0
+    0x009400 NV_PTIMER_TIME_0 (control)                         regStatus 0x00 value 0x08a66580
     0x24a620 PMASYS + 0x620, tinygrad writes 0x2000007          regStatus 0x00 value 0x00000000
     0x24a65c PMASYS + 0x65c, tinygrad writes 0xffffffff         regStatus 0x00 value 0x00000000
     0x244000 PMAGPC + 0x0, tinygrad sets bit 8                  regStatus 0x00 value 0x00000004
@@ -30,7 +30,7 @@ register reads                 DEBUG_EXEC_REG_OPS on Nerve's debugger, non-trans
     0x180508 GPC 0 TPC 0 SM 0 + 0x108, tinygrad writes 0x20     regStatus 0x00 value 0x00000000
 register reads                 GPU_EXEC_REG_OPS on the subdevice, non-transactional                   0x00 NV_OK
     0x000000 NV_PMC_BOOT_0 (control)                            regStatus 0x04 value 0x00000000
-    0x009400 NV_PTIMER_TIME_0 (control)                         regStatus 0x00 value 0x317975e0
+    0x009400 NV_PTIMER_TIME_0 (control)                         regStatus 0x00 value 0x08a92c80
     0x24a620 PMASYS + 0x620, tinygrad writes 0x2000007          regStatus 0x00 value 0x00000000
     0x24a65c PMASYS + 0x65c, tinygrad writes 0xffffffff         regStatus 0x00 value 0x00000000
     0x244000 PMAGPC + 0x0, tinygrad sets bit 8                  regStatus 0x00 value 0x00000004

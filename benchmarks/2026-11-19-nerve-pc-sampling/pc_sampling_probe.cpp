@@ -272,10 +272,6 @@ std::string walk_sampler_path(Client &client, nerve_detail::Device &d, std::uint
        [&] { std::printf("    globalStatus 0x%x statusMask 0x%x\n", power.globalStatus, power.statusMask); },
        "POWER_RELEASE_FEATURES",
        [&] { return control(NVB0CC_CTRL_CMD_POWER_RELEASE_FEATURES, &power_release, sizeof power_release); }, true, false},
-      {"RESERVE_HWPM_LEGACY (ctxsw 0)", [&] { return control(NVB0CC_CTRL_CMD_RESERVE_HWPM_LEGACY, &hwpm, sizeof hwpm); }, {},
-       "RELEASE_HWPM_LEGACY", [&] { return control(NVB0CC_CTRL_CMD_RELEASE_HWPM_LEGACY, nullptr, 0); }, true, false},
-      {"RESERVE_PM_AREA_PC_SAMPLER", [&] { return control(NVB0CC_CTRL_CMD_RESERVE_PM_AREA_PC_SAMPLER, nullptr, 0); }, {},
-       "RELEASE_PM_AREA_PC_SAMPLER", [&] { return control(NVB0CC_CTRL_CMD_RELEASE_PM_AREA_PC_SAMPLER, nullptr, 0); }, true, true},
       {"ALLOC_PMA_STREAM (4 MiB pinned buffer, 4 KiB bytes-available buffer)",
        [&] { return control(NVB0CC_CTRL_CMD_ALLOC_PMA_STREAM, &stream, sizeof stream); },
        [&] {
@@ -288,8 +284,12 @@ std::string walk_sampler_path(Client &client, nerve_detail::Device &d, std::uint
          return control(NVB0CC_CTRL_CMD_FREE_PMA_STREAM, &free_stream, sizeof free_stream);
        },
        true, true},
+      {"RESERVE_HWPM_LEGACY (ctxsw 0)", [&] { return control(NVB0CC_CTRL_CMD_RESERVE_HWPM_LEGACY, &hwpm, sizeof hwpm); }, {},
+       "RELEASE_HWPM_LEGACY", [&] { return control(NVB0CC_CTRL_CMD_RELEASE_HWPM_LEGACY, nullptr, 0); }, true, false},
+      {"RESERVE_PM_AREA_PC_SAMPLER", [&] { return control(NVB0CC_CTRL_CMD_RESERVE_PM_AREA_PC_SAMPLER, nullptr, 0); }, {},
+       "RELEASE_PM_AREA_PC_SAMPLER", [&] { return control(NVB0CC_CTRL_CMD_RELEASE_PM_AREA_PC_SAMPLER, nullptr, 0); }, true, true},
       {"BIND_PM_RESOURCES", [&] { return control(NVB0CC_CTRL_CMD_BIND_PM_RESOURCES, nullptr, 0); }, {}, "UNBIND_PM_RESOURCES",
-       [&] { return control(NVB0CC_CTRL_CMD_UNBIND_PM_RESOURCES, nullptr, 0); }, true, false},
+       [&] { return control(NVB0CC_CTRL_CMD_UNBIND_PM_RESOURCES, nullptr, 0); }, true, true},
       {"PMA_STREAM_UPDATE_GET_PUT (update available bytes, no wait)",
        [&] {
          get_put.pmaChannelIdx = stream.pmaChannelIdx;
@@ -324,7 +324,8 @@ std::string walk_sampler_path(Client &client, nerve_detail::Device &d, std::uint
   d.release(bytes_available);
   d.release(buffer);
 
-  if (reachable) return std::string("PC sampler reservable ") + (geteuid() ? "without root" : "as root") + " on this GPU";
+  if (reachable)
+    return std::string("PC sampler reserved, streamed and bound ") + (geteuid() ? "without root" : "as root") + " on this GPU";
   return "PC sampler not reachable: the driver refused " + refused;
 }
 }

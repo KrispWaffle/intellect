@@ -35,13 +35,13 @@ bring-up in order, printing each status.
 
 1. `POWER_REQUEST_FEATURES`, turning off ELCG, BLCG, ELPG, idle slowdown and VAT
    as tinygrad does.
-2. `RESERVE_HWPM_LEGACY` with `ctxsw` 0.
-3. `RESERVE_PM_AREA_PC_SAMPLER`.
-4. `ALLOC_PMA_STREAM` on a 4 MiB buffer from Nerve's `allocate_pinned` and a
+2. `ALLOC_PMA_STREAM` on a 4 MiB buffer from Nerve's `allocate_pinned` and a
    4 KiB bytes-available buffer from Nerve's `allocate_notifier`. These are the
    kinds of memory object tinygrad allocates for `pma_buf` (host memory under an
    OS descriptor, noncontiguous, cached) and `pma_bytes` (uncached system memory
    of the notifier type, which tinygrad also marks read-only for the user).
+3. `RESERVE_HWPM_LEGACY` with `ctxsw` 0.
+4. `RESERVE_PM_AREA_PC_SAMPLER`.
 5. `BIND_PM_RESOURCES`.
 6. `PMA_STREAM_UPDATE_GET_PUT` with `bUpdateAvailableBytes` 1 and `bWait` 0.
 7. `RESERVE_HES` of type CWD. This is the unit the Blackwell exception below
@@ -49,8 +49,8 @@ bring-up in order, printing each status.
 
 It then releases whatever succeeded in reverse order, frees the object and the
 two buffers. The register reads use tinygrad's Ampere offsets on sm_86 and its
-Blackwell offsets on sm_120. Its last line is the verdict. "PC sampler reservable without root
-on this GPU" means steps 3 and 4 both succeeded. Otherwise the line names the
+Blackwell offsets on sm_120. Its last line is the verdict. "PC sampler reserved, streamed and
+bound without root on this GPU" means steps 2, 4 and 5 all succeeded. Otherwise the line names the
 object or the steps the driver refused, with their statuses.
 
 | File | Holds |
