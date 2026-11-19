@@ -1028,8 +1028,10 @@ Each process runs in a scope of its own, `systemd-run --user --scope
 because GCC 13.3 once took 56 GB compiling one fuzz kernel (#148). The cap
 kills only the compiler, and the fuzzer reports a compile failure. Without
 `OOMPolicy=continue`, systemd's default policy stops the whole scope after the
-kill, fuzzer included. A plain `ulimit -v` would break CUDA, which reserves a
-large address range. The sweep refuses to run where `systemd-run` cannot start
+kill, fuzzer included. The JIT's own `compile_memory_limit` (#162) does not
+replace the scope: the fuzzer enforces it while it runs, so it ends with a
+fuzzer the sweep kills, and four fuzzers may each reach its 16 GiB at once. A
+plain `ulimit -v` would break CUDA, which reserves a large address range. The sweep refuses to run where `systemd-run` cannot start
 a scope. After each process ends, times out or is interrupted, the sweep kills
 what is left in its scope with `systemctl --user kill --signal=KILL` and waits
 for `systemctl --user stop` before it releases the locks, because the native

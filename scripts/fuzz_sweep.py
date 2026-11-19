@@ -51,10 +51,11 @@ WANTED_FRESH = 45 * 60
 WANTED_POLL = 15
 CTEST = ['ctest']
 
-# Until #162 caps the compiler's memory inside the JIT, a GCC blowup (#148
-# reached 56 GB) must hit an outside limit. `ulimit -v` would break CUDA,
-# which reserves a large address range. Drop the memory properties once #162
-# lands. Each process gets a scope of its own for stop_scope to empty, because
+# A GCC blowup (#148 reached 56 GB) must hit a limit that outlives the fuzzer.
+# The JIT's compile_memory_limit (#162) is enforced from inside the fuzzer, so
+# it ends with a fuzzer the sweep kills, and four fuzzers may each use up to
+# its 16 GiB. `ulimit -v` would break CUDA, which reserves a large address
+# range. Each process gets a scope of its own for stop_scope to empty, because
 # the native JIT runs its compiler in a process group of its own, which a kill
 # of the fuzzer's group would miss.
 MEMORY_CAP = ['systemd-run', '--user', '--scope', '--quiet', '--unit={unit}',
