@@ -115,10 +115,12 @@ auto kernel = Kernel::compile(x * w + bias, options);
 The JIT creates temporary files in a private directory under the system's
 temporary directory and removes them once the module is loaded, or on Windows
 when the kernel is destroyed. Set `options.native.work_root` to use another
-directory. Built modules are cached in your user cache
-directory, such as `~/.cache/intellect/jit` on Linux, so building the same code
-again, in this process or a later one, copies the module instead of running
-the compiler. Set `options.native.compile_cache_directory` to move the cache or
+directory. On Linux x86-64 it loads the compiler's objects in memory without
+linking them; elsewhere, or with `options.native.shared_library` for gdb and
+profilers, it links and loads a shared library. Built modules are cached in
+your user cache directory, such as `~/.cache/intellect/jit` on Linux, so
+building the same code again, in this process or a later one, loads the stored
+module instead of running the compiler. Set `options.native.compile_cache_directory` to move the cache or
 clear it to always compile. See the [execution reference](docs/api.md#execution)
 for input rebinding, output reuse, and compiler options.
 

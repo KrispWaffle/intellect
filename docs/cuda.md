@@ -312,7 +312,7 @@ its host tensor, or `widen()` the tensor before compiling.
 
 `CudaJitKernel::compile_source` compiles CUDA source you wrote yourself and runs it
 on the same path as a generated kernel: NVRTC with the
-[PTX cache](benchmarks.md#caches-and-output), device buffers, timings, CUDA graphs
+[PTX cache](benchmarks.md#ptx-cache), device buffers, timings, CUDA graphs
 and the errors above. Describe the kernel with a `CudaSourceKernel`:
 
 ```cpp
@@ -429,7 +429,7 @@ is the complete program. Run it with `intellect examples/basics/cuda_op.cpp`.
   functions C++ linkage. A generated `__global__` stage calls the function
   with the operation's own buffers and no others. A comment above that stage
   and its `__launch_bounds__` spell out the grid, block and shared bytes, so the
-  [PTX cache](benchmarks.md#caches-and-output) and the
+  [PTX cache](benchmarks.md#ptx-cache) and the
   [schedule search's](performance.md#cached-selections) cache keys cover them.
   NVRTC compiles it with the flags of the hand-written kernels above.
 - **Inputs.** Each input holds at least one element. A computed input is stored

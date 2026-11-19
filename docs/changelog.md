@@ -57,6 +57,23 @@ collapsed. -->
 
     ### Added
 
+    - **`intellect bench --suite`** builds and checks every program in
+      `benchmarks/suite/` on the CPU, CUDA, Nerve and WebGPU, records the run per
+      machine and commit, prints each change with its noise band (the largest
+      spread between runs at one commit), and rewrites a static stats page. The
+      suite times GPT-2 and SmolLM2-360M decoding, a Stable Diffusion 1.5 UNet
+      step on WebGPU, two training steps, three kernels and the transformer's
+      compile, on seeded random weights in the real shapes. A history in a git
+      work tree is pulled, committed and pushed by each run, and `bench --page`
+      rewrites the page alone. ([#247](https://github.com/KrispWaffle/intellect/pull/247), [#265](https://github.com/KrispWaffle/intellect/pull/265))
+    - **Compile memory limit:** every native JIT compile, schedule search trials
+      included, runs under `JitOptions::compile_memory_limit`, half the machine's
+      memory and at most 16 GiB by default, counted over all the compiler's processes
+      on Linux, macOS and Windows. A compile over it fails with an error that names
+      the limit and the option that raises it. A compile that times out or exceeds the
+      limit names the stage the compiler was working on when the compiler reports it,
+      as GCC does. `intellect` applies the limit to its own compile of a C++ file too,
+      and `--compile-memory-limit SIZE` sets it. ([#271](https://github.com/KrispWaffle/intellect/pull/271))
     - **Nerve stage timing:** `CompileOptions::nerve.stage_timing`, or
       `NerveOptions::stage_timing`, records each launch's GPU time from timestamps
       the launch descriptors write as they finish, in `timings().stage_ms` and in
@@ -142,6 +159,11 @@ collapsed. -->
 
     ### Performance
 
+    - On Linux x86-64 the CPU JIT loads the compiler's objects in memory instead of
+      linking a shared library, so a cache miss skips the linker: the first `jit()` call
+      of a layer norm and log-softmax drops from 66.7 to 58.0 ms with GCC and from 131.7
+      to 109.4 ms with clang. `JitOptions::shared_library` links and loads a shared
+      library as before, for gdb and profilers; Windows and macOS always do. ([#266](https://github.com/KrispWaffle/intellect/pull/266))
     - Under `Default`, WebGPU runs attention with heads up to 80 wide as one stage
       that stores no scores. ([#215](https://github.com/KrispWaffle/intellect/pull/215))
     - CPU programs plan storage by value lifetime, as CUDA programs do, and `jit()`

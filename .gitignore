@@ -11,3 +11,4 @@
 /.enma/
 __pycache__/
 /examples/webgpu/out/
+/.claude/worktrees/

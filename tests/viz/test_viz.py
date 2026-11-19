@@ -6,6 +6,7 @@ Usage: test_viz.py --exe intellect_viz_tests --out DIR [--cc CC]
 import argparse
 import json
 import os
+import platform
 import re
 import socket
 import subprocess
@@ -352,6 +353,8 @@ def check_run(run, args):
         check(run.get("devices", {}).get("CPU"), f"the CPU is named: {run.get('devices')}")
     if args.cc:
         check(run.get("compilers", {}).get("C") == args.cc, f"the compiler the JIT ran is named: {run.get('compilers')}")
+        if sys.platform == "linux" and platform.machine() == "x86_64":
+            check(run.get("loaders", {}).get("C") == "in memory", f"the C module loads in memory: {run.get('loaders')}")
 
 
 def plan_source(trace, plan):

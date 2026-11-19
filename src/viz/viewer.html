@@ -3328,6 +3328,8 @@ function runFacts(trace, state) {
     ['intellect', [run.version, run.built_with && `built with ${run.built_with}`].filter(Boolean).join(' · ')]];
   for (const [lane, name] of Object.entries(run.devices || {})) facts.push([lane, name]);
   for (const [backend, path] of Object.entries(run.compilers || {})) facts.push([`${backend} compiler`, path]);
+  for (const [backend, how] of Object.entries(run.loaders || {}))
+    facts.push([backend === 'fallbacks' ? 'Loader fallbacks' : `${backend} loader`, how]);
   return facts.filter(([, value]) => value);
 }
 
