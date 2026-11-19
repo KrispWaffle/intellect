@@ -302,9 +302,13 @@ struct CudaJitKernel::Impl {
   mutable CudaTuneInfo tune;
   mutable CudaGraphInfo graph_info;
   using Replacement = std::variant<std::span<const float>, std::shared_ptr<const Tensor>>;
-  std::vector<std::optional<Replacement>> replacements;
+  struct Bound {
+    std::optional<Replacement> replacement;
+    std::optional<std::uint64_t> uploaded_version;
+  };
+  mutable std::vector<Bound> bound;
   const std::byte *input_data(size_t i) const {
-    const auto &r = replacements[i];
+    const auto &r = bound[i].replacement;
     if (!r && !bindings[i].input)
       reject("input binding " + std::to_string(i) + " has no tensor; bind_input() it or use run_device()");
     if (!r) return storage(bindings[i], bindings[i].input);
@@ -312,18 +316,11 @@ struct CudaJitKernel::Impl {
     return storage(bindings[i], std::get<std::shared_ptr<const Tensor>>(*r));
   }
   const Tensor *input_tensor(size_t i) const {
-    const auto &r = replacements[i];
+    const auto &r = bound[i].replacement;
     if (!r) return bindings[i].input.get();
     if (auto t = std::get_if<std::shared_ptr<const Tensor>>(&*r)) return t->get();
     return nullptr;
   }
-  // What each retained input buffer holds. bind_input() and reset_inputs()
-  // clear an entry, so its tensor is still bound and alive whenever it is set.
-  struct Upload {
-    const Tensor *tensor = nullptr;
-    std::uint64_t version = 0;
-  };
-  mutable std::vector<Upload> uploads;
   void reset_times() const {
     times.allocation_ms = times.upload_ms = times.execution_ms = times.download_ms = 0;
     times.stage_ms.clear();
@@ -646,8 +643,7 @@ CudaJitKernel CudaJitKernel::compile_impl(GeneratedKernel kernel, const CudaJitO
   p->owner = context.impl; p->options = options;
   p->bindings = kernel.bindings; p->requested_access = access;
   p->executable = std::make_unique<Executable>(std::move(kernel), access);
-  p->replacements.resize(p->bindings.size());
-  p->uploads.resize(p->bindings.size());
+  p->bound.resize(p->bindings.size());
   if (options.tune.enabled) {
     p->tune.state = access->tuning_eligible() ? CudaTuneState::Pending : CudaTuneState::Skipped;
     if (p->tune.state == CudaTuneState::Skipped) p->tune.reason = "ineligible or unverified source";
@@ -794,17 +790,13 @@ void CudaJitKernel::bind_input(size_t i, std::span<const float> values) {
     reject("input binding " + std::to_string(i) + " is stored as " + storage_name(b.storage) +
            ", so it takes a Tensor of that storage, not float values");
   if (values.size() != b.numel || (!values.data() && b.numel)) reject("replacement input size or storage is invalid");
-  impl->replacements[i] = values;
-  impl->uploads[i] = {};
+  impl->bound[i] = {values};
 }
 void CudaJitKernel::bind_input(size_t i, std::shared_ptr<const Tensor> input) {
-  storage(input_binding(checked().bindings, i), input); impl->replacements[i] = std::move(input);
-  impl->uploads[i] = {};
+  storage(input_binding(checked().bindings, i), input); impl->bound[i] = {std::move(input)};
 }
 void CudaJitKernel::reset_inputs() {
-  checked();
-  for (size_t i = 0; i < impl->replacements.size(); ++i)
-    if (impl->replacements[i]) { impl->replacements[i].reset(); impl->uploads[i] = {}; }
+  checked(); for (auto &b : impl->bound) if (b.replacement) b = {};
 }
 
 #if INTELLECT_ENABLE_CUDA
@@ -1191,10 +1183,9 @@ void CudaJitKernel::run_into_impl(std::span<float> output, size_t repetitions) c
     try {
       for (size_t i = 0; i < inputs.size(); ++i) if (p.bindings[i].role == BufferRole::Input) {
         const Tensor *tensor = p.input_tensor(i);
-        auto &last = p.uploads[i];
-        if (p.options.reuse_device_buffers && tensor && last.tensor == tensor && last.version == tensor->version)
-          continue;
-        last = {};
+        auto &uploaded = p.bound[i].uploaded_version;
+        if (p.options.reuse_device_buffers && tensor && uploaded == tensor->version) continue;
+        uploaded.reset();
         copy_htod(op, admitted[i], inputs[i], p.bindings[i].byte_size);
         changed.push_back(i);
       }
@@ -1204,7 +1195,7 @@ void CudaJitKernel::run_into_impl(std::span<float> output, size_t repetitions) c
     } catch (...) { cuda_detail::cleanup_result(cuda_detail::stream_sync(nullptr), op.state()); throw; }
     if (p.options.reuse_device_buffers)
       for (size_t i : changed)
-        if (const Tensor *tensor = p.input_tensor(i)) p.uploads[i] = {tensor, tensor->version};
+        if (const Tensor *tensor = p.input_tensor(i)) p.bound[i].uploaded_version = tensor->version;
     p.times.upload_ms = elapsed(t);
     p.maybe_tune(op, admitted);
     auto &selected = *p.executable;

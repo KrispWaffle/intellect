@@ -70,3 +70,15 @@ would extend the rule that a write through a kept span goes unseen to every
 input a caller passes, and a tensor that stays the same between calls is what
 capture is for. Captured, it costs no upload, and a call takes its kernel time.
 `docs/cuda.md` says so under unchanged inputs.
+
+## Stable Diffusion on CUDA still runs out of memory, before any input copy
+
+`examples/webgpu/stable_diffusion.cpp --cuda` runs its UNet as one
+`Kernel::compile` kernel, so its 3.4 GB of widened weights had a second host
+copy from the first run. That copy was not what filled this machine's 29 GB.
+With this change, under an 18 GB memory limit and no swap
+(`systemd-run --user --scope -p MemoryMax=18G -p MemorySwapMax=0`), the
+example printed `generated diffusor: 1228 stages in 0.6 s` and the kernel OOM
+killer stopped it 78 s later at the limit, without `compiled diffusor`: the
+memory goes to compiling the 1228-stage kernel, before its first run, where
+the host copy used to be made.

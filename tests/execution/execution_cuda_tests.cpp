@@ -673,13 +673,13 @@ static void changed_inputs() {
   b->values();
   step(b_bytes, "values() uploads what the kept span wrote");
   x->values()[3] = -0.0f;
-  step(x_bytes, "an equal value with different bits");
-  auto same = std::make_shared<Tensor>(w->shape, values_of(w));
-  k.bind_input(w_index, same);
+  step(x_bytes, "an edit of one input uploads only that input");
+  auto rebound = std::make_shared<Tensor>(w->shape, values_of(w));
+  k.bind_input(w_index, rebound);
   step(w_bytes, "rebinding to another tensor uploads it");
   step(0, "an unchanged rebound tensor stays on the device");
-  same->values()[2] = 7.0f;
-  reference.bind_input(w_index, same);
+  rebound->values()[2] = 7.0f;
+  reference.bind_input(w_index, rebound);
   step(w_bytes, "an edit of the rebound tensor");
   std::vector<float> borrowed = values_of(w);
   borrowed[11] = 4.0f;
