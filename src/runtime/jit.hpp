@@ -39,10 +39,6 @@ struct JitOptions {
   // root, and must not be world-writable without the sticky bit.
   std::filesystem::path work_root;
   std::chrono::milliseconds compile_timeout{60000};
-  // Bytes the compiler and every process it starts may use together. A
-  // compile that uses more stops with an error that names the limit. Linux,
-  // macOS and Windows enforce it; see docs/api.md.
-  std::uint64_t compile_memory_limit = default_compile_memory_limit();
   bool keep_artifacts = false;
   // Modules built before, by any process, keyed by the compiler (its path and
   // its file's path, size and modification time), its arguments and every
@@ -51,6 +47,10 @@ struct JitOptions {
   // compiler. Empty disables the cache; cache errors never fail a build.
   // Anyone who can write this directory can run code in this process.
   std::filesystem::path compile_cache_directory = default_jit_cache_directory();
+  // Bytes the compiler and every process it starts may use together. A
+  // compile that uses more stops with an error that names the limit. Linux,
+  // macOS and Windows enforce it; see docs/api.md.
+  std::uint64_t compile_memory_limit = default_compile_memory_limit();
 };
 
 // Compiles and loads a native module in its own directory below work_root.

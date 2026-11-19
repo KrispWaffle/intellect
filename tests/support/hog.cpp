@@ -63,7 +63,8 @@ std::string last_stage(int argc, char **argv) {
 std::unique_ptr<char[]> hold() {
   constexpr size_t bytes = size_t{192} << 20;
   std::unique_ptr<char[]> block(new char[bytes]);
-  std::memset(block.get(), 1, bytes);
+  volatile char *pages = block.get();
+  for (size_t at = 0; at < bytes; at += 4096) pages[at] = 1;
   return block;
 }
 }

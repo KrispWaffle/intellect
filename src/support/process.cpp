@@ -479,6 +479,12 @@ Exit Child::wait() {
   const auto elapsed = [&] {
     return std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - started).count();
   };
+  auto over_limit = [&] {
+    JOBOBJECT_EXTENDED_LIMIT_INFORMATION usage{};
+    return memory_limit &&
+           QueryInformationJobObject(job, JobObjectExtendedLimitInformation, &usage, sizeof(usage), nullptr) &&
+           usage.PeakJobMemoryUsed > *memory_limit;
+  };
   std::optional<Exit> stopped;
   DWORD waited;
   for (;;) {
@@ -490,10 +496,7 @@ Exit Child::wait() {
       stopped = Exit{Exit::Kind::TimedOut, timeout->count()};
       break;
     }
-    JOBOBJECT_EXTENDED_LIMIT_INFORMATION usage{};
-    if (memory_limit &&
-        QueryInformationJobObject(job, JobObjectExtendedLimitInformation, &usage, sizeof(usage), nullptr) &&
-        usage.PeakJobMemoryUsed > *memory_limit) {
+    if (over_limit()) {
       stopped = Exit{Exit::Kind::MemoryLimit, static_cast<long long>(*memory_limit)};
       break;
     }
@@ -509,6 +512,8 @@ Exit Child::wait() {
     DWORD code = 1;
     GetExitCodeProcess(process, &code);
     exit = {Exit::Kind::Exited, static_cast<long long>(code)};
+    // The job's peak also covers a failure between two polls.
+    if (code != 0 && over_limit()) exit = {Exit::Kind::MemoryLimit, static_cast<long long>(*memory_limit)};
   }
   if (job) {
     // Also ends anything the child left behind, before its files are read or
