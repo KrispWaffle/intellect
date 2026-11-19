@@ -148,7 +148,7 @@ with 77; `--require` makes missing CUDA an error.
 
 After one warm-up, it reports the average of 20 synchronous host calls for each
 schedule and the Baseline/Default time ratio. Times include execution, output
-downloads, and comparing the inputs with their last upload; the inputs do not
+downloads, and checking each input's `version`; the inputs do not
 change, so only the warm-up uploads them. Compilation, warm-up, verification,
 and printing are excluded. This is a simple end-to-end comparison; use the
 [finite CUDA benchmark](benchmarks.md#cuda-schedules-and-buffer-reuse) for GPU-only

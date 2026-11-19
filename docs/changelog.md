@@ -18,6 +18,12 @@ collapsed. -->
 
     ### Breaking changes
 
+    - With `reuse_device_buffers`, a CUDA kernel skips an input whose tensor's
+      `version` has not moved since its last upload, as Nerve and WebGPU kernels do
+      and CUDA `jit()` functions do for captured tensors, instead of comparing it
+      with a host copy. A write through a span kept from an earlier
+      `values()` call is no longer uploaded, and a span bound with `bind_input`
+      uploads on every run. ([#270](https://github.com/KrispWaffle/intellect/pull/270))
     - `nn::Adam` and `nn::AdamW` take `betas` as one `std::pair<float, float>`, in
       PyTorch's argument order: `Adam(params, lr, {b1, b2}, eps)`. A positional
       `nn::AdamW(params, 3e-4f, 0.01f)` no longer compiles; before, it set `b1` to
@@ -164,6 +170,9 @@ collapsed. -->
       of a layer norm and log-softmax drops from 66.7 to 58.0 ms with GCC and from 131.7
       to 109.4 ms with clang. `JitOptions::shared_library` links and loads a shared
       library as before, for gdb and profilers; Windows and macOS always do. ([#266](https://github.com/KrispWaffle/intellect/pull/266))
+    - CUDA kernels check an input's `version` instead of comparing it with a host
+      copy: a run over 1 GiB of float32 weights went from 38.9 to 3.0 ms on an
+      RTX 5070, the time of its kernels, and holds 1 GiB less host memory. ([#270](https://github.com/KrispWaffle/intellect/pull/270))
     - Under `Default`, WebGPU runs attention with heads up to 80 wide as one stage
       that stores no scores. ([#215](https://github.com/KrispWaffle/intellect/pull/215))
     - CPU programs plan storage by value lifetime, as CUDA programs do, and `jit()`

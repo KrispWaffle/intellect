@@ -77,7 +77,7 @@ whose backend is CUDA, and `NerveKernel::compile_source` takes
 
 A tensor input counts as changed when its `version` moved, which every
 `values()` call that hands out writable storage does. As on WebGPU, a write
-through a span kept from an earlier `values()` call goes unseen. A borrowed
+through a span kept from an earlier `values()` call goes unseen, as on CUDA. A borrowed
 span bound with `bind_input` is uploaded on every run.
 
 The source is the CUDA backend's, compiled with the same NVRTC options, so Nerve

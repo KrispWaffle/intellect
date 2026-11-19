@@ -359,8 +359,7 @@ parallel execution within each matmul; there is no CPU `--threads` option.
 
 Both throughput figures count `2*N^3` FLOPs per completed matmul:
 
-- **End-to-end** includes comparing the inputs with their last upload,
-  execution, downloads, synchronization and API overhead. The inputs do not
+- **End-to-end** includes checking each input's `version`, execution, downloads, synchronization and API overhead. The inputs do not
   change, so they upload only during warm-up. Use this for comparisons with the
   CPU benchmarks at the same matrix size.
 - **GPU execution** uses the sum of the backend's synchronized CUDA-event
@@ -448,7 +447,7 @@ build/cuda-msvc/examples/Release/cuda_bench.exe --require --schedule reductions 
 - `--mode both|allocate|reuse` defaults to `both`. `allocate` sets
   `reuse_device_buffers=false` and uploads every input on every run. `reuse`
   is the API default: the inputs do not change, so it uploads them only on the
-  first run, and later runs compare them with a host copy instead (see
+  first run, and later runs skip them because their `version` does not move (see
   [unchanged inputs](cuda.md#unchanged-inputs)). Reuse keeps each instance's
   device allocations until destruction, so idle kernels still hold device
   memory.
@@ -510,7 +509,7 @@ CSV columns are in milliseconds:
 |---|---|
 | NVRTC, module load | One compile cost each. |
 | Allocation | Median; excludes cleanup. Reused allocations are paid before sampling. |
-| Upload | Median; comparing inputs with their last upload, then synchronous pageable-host copies of the changed ones. Warmed reuse samples copy nothing. |
+| Upload | Median; synchronous pageable-host copies. Allocation samples copy every input; reuse samples copy only inputs whose tensor `version` moved, so warmed reuse samples copy nothing. |
 | Download | Median; synchronous pageable-host copy. |
 | Execution | GPU events around stage launches only. |
 | Wall | Median whole `run_into`, including validation, synchronization and cleanup; need not equal the sum of the components. |
@@ -585,8 +584,8 @@ sharing each have their own explicit false baseline.
 
 The host chain binds its second kernel to the actual host output of the first
 kernel. It therefore pays the intermediate download on every iteration. With
-`reuse_device_buffers=false` it also re-uploads the intermediate; with retention,
-the second kernel compares the unchanged intermediate instead.
+either setting it also re-uploads the intermediate, because a borrowed span has no
+`version` that would let a retained kernel skip it.
 The resident chain instead passes the caller-owned intermediate device output to
 the second kernel. Inputs upload once per case/policy and remain alive across all
 allocation combinations. The benchmark checks every stage output against

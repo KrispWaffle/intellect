@@ -116,7 +116,7 @@ CUDA driver library; see [Nerve](nerve.md) for where it runs.
 | `graph` | Unset: name `"kernel"`, optimize true, native x86 ABI, `ScheduleMode::Default`. Engage with `emplace()` only for expressions. |
 | `native` | CPU only. The `JitOptions` compiler path, work root, 60-second compile timeout, artifact-retention, module cache and `shared_library` settings. |
 | `cuda.context` | CUDA only. An optional shared `CudaContext`; its ordinal must equal the selected device. It does not select that device. |
-| `cuda.reuse_device_buffers` | True; CUDA host execution retains allocations and skips [unchanged inputs](cuda.md#unchanged-inputs): a kernel compares each input with a host copy of its last upload, and a `jit()` function checks each captured tensor's `version`. |
+| `cuda.reuse_device_buffers` | True; CUDA host execution retains allocations and skips [unchanged inputs](cuda.md#unchanged-inputs): a kernel skips a tensor input, and a `jit()` function a captured tensor, whose `version` has not moved since its last upload. |
 | `cuda.reuse_scratch` | False; CUDA scratch sharing is opt-in. |
 | `cuda.tune` | Disabled with a 250 ms budget; CUDA tuning is opt-in. |
 | `cuda.graphs` | False; replaying each kernel's launches as a [CUDA graph](cuda.md#cuda-graph-replay) is opt-in. |
@@ -160,9 +160,11 @@ fields after construction rather than using designated initializers.
 Tensor; [CPU execution](#cpu-execution) gives the rules. Use an input binding's
 `argument_index`; original binding metadata remains unchanged after rebinding.
 Span bindings borrow storage, and Tensor bindings retain their owners. Host execution reads the current values
-each call, including after borrowed storage changes. On WebGPU, a write through a
-span that an earlier `values()` call returned is not seen; call `values()` again
-before writing, as [what a run does](webgpu.md#what-a-run-does) describes.
+each call, including after borrowed storage changes. On CUDA, Nerve and WebGPU, a
+write through a span that an earlier `values()` call returned is not seen; call
+`values()` again before writing, as [unchanged inputs](cuda.md#unchanged-inputs)
+describes. A span bound with `bind_input` has no `version`, so those devices
+upload it on every run.
 Shapes are fixed at compile time. `reset_inputs()` restores original inputs. Output spans must have the exact
 size and must not overlap active inputs. Do not run or rebind one kernel concurrently.
 See [examples/basics/execution.cpp](https://github.com/KrispWaffle/intellect/blob/main/examples/basics/execution.cpp) for checked rebinding and
@@ -1496,10 +1498,10 @@ entry name, input and output shapes and launch size
 operation ([hand-written operations](cuda.md#hand-written-operations)).
 `CudaJitOptions` selects `device` (default 0) and `reuse_device_buffers`
 (default true). The first nonempty run allocates input, scratch and output device
-buffers; the instance retains them until destruction, with a host copy of each
-input's last upload. This saves repeated allocation and lets a run skip
-[inputs whose bytes did not change](cuda.md#unchanged-inputs), but holds device
-and host memory while the kernel is idle. Set the option to false before
+buffers; the instance retains them until destruction. This saves repeated
+allocation and lets a run skip
+[tensor inputs whose `version` did not move](cuda.md#unchanged-inputs), but holds
+device memory while the kernel is idle. Set the option to false before
 compiling for per-call allocation and release instead; every run then uploads
 every input. Both modes download the output on every nonempty run. See the [CUDA guide](cuda.md) for input
 lifetime, empty programs, timings, launch metadata and deployment requirements.

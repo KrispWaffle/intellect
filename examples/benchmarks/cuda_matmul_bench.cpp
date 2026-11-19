@@ -94,7 +94,7 @@ int main(int argc, char **argv) {
     if (stopped)
       return 0;
     std::cout << "Warm-up verified. Counting 2*N^3 FLOPs per matmul.\n"
-                 "End-to-end includes input comparison, execution, downloads and API overhead;\n"
+                 "End-to-end includes input version checks, execution, downloads and API overhead;\n"
                  "the inputs do not change, so only warm-up uploads them.\n"
                  "GPU execution uses CUDA events. Device allocations are reused.\n"
                  "Compilation, warm-up, result checks and printing are excluded.\n"

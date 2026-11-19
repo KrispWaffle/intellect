@@ -655,36 +655,46 @@ static void changed_inputs() {
   auto k = Kernel::compile(graph, Device::cuda(0));
   auto reference = Kernel::compile(graph, on_gpu(false));
   const auto w_index = input_index(k.generated(), w);
-  auto step = [&](uint64_t uploaded, const std::string &what) {
+  auto step = [&](uint64_t uploaded, const std::string &what, std::optional<std::vector<float>> expected = {}) {
     ScopedDriverProbe probe;
     const auto got = k.run();
     const auto bytes = probe.counters().htod_bytes;
     check(bytes == uploaded, what + ": uploaded " + std::to_string(bytes) + " bytes, expected " +
           std::to_string(uploaded));
-    equal_bits(got, reference.run(), what);
+    equal_bits(got, expected ? *expected : reference.run(), what);
   };
   step(x_bytes + w_bytes + b_bytes, "first run uploads every input");
   step(0, "unchanged inputs stay on the device");
   w->values()[5] += 1.0f;
   step(w_bytes, "edit through values()");
   auto kept = b->values();
-  step(0, "taking a span changes nothing");
+  step(b_bytes, "values() marks the tensor changed without a write");
+  const auto before_write = reference.run();
   kept[0] = 9.0f;
-  step(b_bytes, "edit through a span kept across runs");
+  step(0, "a write through a span kept across runs goes unseen", before_write);
+  b->values();
+  step(b_bytes, "values() uploads what the kept span wrote");
   x->values()[3] = -0.0f;
-  step(x_bytes, "an equal value with different bits");
-  k.bind_input(w_index, std::make_shared<Tensor>(w->shape, values_of(w)));
-  step(0, "rebinding to equal bytes");
+  step(x_bytes, "an edit of one input uploads only that input");
+  auto rebound = std::make_shared<Tensor>(w->shape, values_of(w));
+  k.bind_input(w_index, rebound);
+  step(w_bytes, "rebinding to another tensor uploads it");
+  step(0, "an unchanged rebound tensor stays on the device");
+  rebound->values()[2] = 7.0f;
+  reference.bind_input(w_index, rebound);
+  step(w_bytes, "an edit of the rebound tensor");
   std::vector<float> borrowed = values_of(w);
   borrowed[11] = 4.0f;
   k.bind_input(w_index, std::span<const float>(borrowed));
   reference.bind_input(w_index, std::span<const float>(borrowed));
   step(w_bytes, "rebinding to a borrowed span");
+  step(w_bytes, "a borrowed span uploads on every run");
   borrowed[12] = -4.0f;
   step(w_bytes, "edit of the borrowed span");
   k.reset_inputs();
   reference.reset_inputs();
   step(w_bytes, "reset to the original tensor");
+  step(0, "the original tensor stays on the device after a reset");
   {
     ScopedDriverProbe probe;
     reference.run();
