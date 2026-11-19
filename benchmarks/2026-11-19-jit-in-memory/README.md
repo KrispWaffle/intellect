@@ -88,6 +88,24 @@ a model while it is developed.
 
 ## GCC 13.3 on the i7-12700
 
+The same passes on the second machine: Intel Core i7-12700, GCC 13.3, Release
+builds of this branch at `c5f5449` against main at `31d045b`, run by the user
+with the command below. The one-minute load average was 2.90 at the start of
+pass 1 and 1.39 by pass 2's second run, so pass 1 shared the machine with other
+work; only the medians came back, not the per-pass spread. Medians of 20
+samples, in ms:
+
+| Workload | Miss, main | Miss, new | Saved | Hit, main | Hit, new |
+|---|---:|---:|---:|---:|---:|
+| layer, first `jit()` call | 65.82 | 54.30 | 11.52 (18%) | 0.90 | 0.84 |
+| kernel | 650.68 | 571.06 | 79.62 (12%) | 3.32 | 2.94 |
+| train | 1950.51 | 1931.19 | 19.32 (1.0%) | 56.65 | 55.83 |
+
+The module build alone saved 11.46 ms for the layer and 17.97 ms for the
+training step. The gains match the Ryzen's in kind and are somewhat larger:
+the layer's miss drops by 18% instead of 13%, the kernel's by 12% instead of 9%,
+and the training step saves about one link. Hits stay within 0.8 ms.
+
 To repeat the GCC passes on the second machine, from a checkout of this branch
 (the run replaces the GCC CSVs in that checkout):
 
