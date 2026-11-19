@@ -878,8 +878,7 @@ parallel execution within each matmul; there is no CPU `--threads` option.
 
 Both throughput figures count `2*N^3` FLOPs per completed matmul:
 
-- **End-to-end** includes comparing the inputs with their last upload,
-  execution, downloads, synchronization and API overhead. The inputs do not
+- **End-to-end** includes checking each input's `version`, execution, downloads, synchronization and API overhead. The inputs do not
   change, so they upload only during warm-up. Use this for comparisons with the
   CPU benchmarks at the same matrix size.
 - **GPU execution** uses the sum of the backend's synchronized CUDA-event

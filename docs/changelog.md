@@ -18,6 +18,11 @@ collapsed. -->
 
     ### Breaking changes
 
+    - A CUDA kernel skips an input whose tensor's `version` has not moved since its
+      last upload, as Nerve and WebGPU kernels and CUDA `jit()` functions do, instead
+      of comparing it with a host copy. A write through a span kept from an earlier
+      `values()` call is no longer uploaded, and a span bound with `bind_input`
+      uploads on every run.
     - `nn::Adam` and `nn::AdamW` take `betas` as one `std::pair<float, float>`, in
       PyTorch's argument order: `Adam(params, lr, {b1, b2}, eps)`. A positional
       `nn::AdamW(params, 3e-4f, 0.01f)` no longer compiles; before, it set `b1` to
@@ -133,6 +138,9 @@ collapsed. -->
 
     ### Performance
 
+    - CUDA kernels check an input's `version` instead of comparing it with a host
+      copy: a run over 1 GiB of float32 weights went from 38.9 to 3.0 ms on an
+      RTX 5070, the time of its kernels, and holds 1 GiB less host memory.
     - Under `Default`, WebGPU runs attention with heads up to 80 wide as one stage
       that stores no scores. ([#215](https://github.com/KrispWaffle/intellect/pull/215))
     - CPU programs plan storage by value lifetime, as CUDA programs do, and `jit()`
@@ -462,11 +470,8 @@ collapsed. -->
       rewrites are exact for NaN, infinities and signed zero ([#77](https://github.com/KrispWaffle/intellect/pull/77)).
     - `kaiming_uniform` on a shape of rank 3 or more uses convolution fans, and the
       examples' shuffles and loss curves differ from 0.2.0. ([#85](https://github.com/KrispWaffle/intellect/pull/85))
-    - CUDA `Kernel::run` and `jit()` skip an input whose tensor's `version` has not
-      moved since its last upload, as Nerve and WebGPU do, and keep no host copy of
-      their inputs. A write through a span kept from an earlier `values()` call is no
-      longer uploaded, and a span bound with `bind_input` uploads on every run.
-      ([#255](https://github.com/KrispWaffle/intellect/pull/255))
+    - CUDA `Kernel::run` and `jit()` keep a host copy of their inputs to skip
+      unchanged ones: 498 MB for GPT-2 small. ([#90](https://github.com/KrispWaffle/intellect/pull/90))
 
     ### Performance
 
@@ -494,9 +499,6 @@ collapsed. -->
       0.621 ms. ([#68](https://github.com/KrispWaffle/intellect/pull/68)) Cross-entropy sums rows first, and causal attention computes
       its mask in the kernel ([#75](https://github.com/KrispWaffle/intellect/pull/75)). `MultiheadAttention` slices its projection
       instead of gathering it: 2000 steps went from 53.2 to 46.5 s ([#69](https://github.com/KrispWaffle/intellect/pull/69)).
-    - CUDA kernels check an input's `version` instead of comparing it with a host
-      copy: a run over 1 GiB of float32 weights went from 38.9 to 3.0 ms, its kernel
-      time, and holds 1 GiB less host memory.
     - CUDA skips unchanged inputs: a repeated GPT-2 prompt uploads 0 bytes instead of
       497,776,132, at about 25 ms instead of 35 per call. ([#90](https://github.com/KrispWaffle/intellect/pull/90))
     - WebGPU builds each stage's pipeline from its own module: 549 stages went from

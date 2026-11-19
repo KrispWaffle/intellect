@@ -7,14 +7,15 @@
 // has no version, so every run uploads it.
 // call: a jit() function called with the same [--rows, width] input on every
 // call, and the same function with that tensor captured instead of passed.
-// memcmp is the host compare of that many bytes, the work each call did before
-// #255 to find an unchanged call input.
+// memcmp compares that many bytes with a heap copy, standing in for the
+// comparison with a pinned snapshot that each call did before #255.
 //
 // Rows are medians of --rounds rounds of --runs runs; ms is wall time per run,
 // upload and execute are CudaTimings of the run, averaged. Before each round,
-// every case checks one poisoned output against a kernel compiled without
-// retained device buffers, which uploads every input on every run, and exits 1
-// on a mismatch or an output that the input change did not reach.
+// every case changes one input (the span itself in the span case), checks a
+// poisoned output against a kernel compiled without retained device buffers,
+// which uploads every input on every run, and exits 1 on a mismatch or an
+// output that the change did not reach.
 //
 //   intellect kernel_inputs.cpp [--layers 16] [--width 4096] [--rows 16384]
 //                               [--rounds 9] [--runs 16] [--case kernel|span|call|all]
@@ -111,7 +112,8 @@ int main(int argc, char **argv) {
         kernel.run_into(output);
         Row row;
         for (int r = 0; r < rounds; ++r) {
-          x->values()[size_t(r) % size_t(width)] += 0.5f;
+          if (span) span_weight[size_t(r)] += 0.5f;
+          else x->values()[size_t(r) % size_t(width)] += 0.5f;
           std::fill(output.begin(), output.end(), std::nanf(""));
           kernel.run_into(output);
           if (output == previous) throw std::runtime_error(std::string(name) + ": the input change did not reach the output");

@@ -1184,7 +1184,8 @@ void CudaJitKernel::run_into_impl(std::span<float> output, size_t repetitions) c
       for (size_t i = 0; i < inputs.size(); ++i) if (p.bindings[i].role == BufferRole::Input) {
         const Tensor *tensor = p.input_tensor(i);
         auto &uploaded = p.bound[i].uploaded_version;
-        if (p.options.reuse_device_buffers && tensor && uploaded == tensor->version) continue;
+        if (!p.bindings[i].byte_size ||
+            (p.options.reuse_device_buffers && tensor && uploaded == tensor->version)) continue;
         uploaded.reset();
         copy_htod(op, admitted[i], inputs[i], p.bindings[i].byte_size);
         changed.push_back(i);

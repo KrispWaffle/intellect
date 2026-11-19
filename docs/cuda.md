@@ -119,8 +119,10 @@ missing. A bad device index or program is an error, not a skip. The CLI exits
 with 1 on execution errors; the example and benchmark return 77 only for missing
 prerequisites.
 
-**Inputs and outputs.** Every run uploads a bound tensor only when its `version`
-moved since its last upload, and a borrowed span on every run (see
+**Inputs and outputs.** With `reuse_device_buffers`, a run uploads a bound
+tensor on its first use, after `bind_input` or `reset_inputs` changes it, and
+when its `version` moved since its last upload; it uploads a borrowed span on
+every run. Without it, every run uploads every input (see
 [unchanged inputs](#unchanged-inputs)). Shapes are fixed; a new shape needs a
 new compile.
 
@@ -156,8 +158,9 @@ With `reuse_device_buffers`, a kernel uploads a bound tensor only when its
 `version` moved since its last upload, or when `bind_input` or `reset_inputs`
 changed what the input is bound to. Its writable `values()` moves the version,
 and so does every other way intellect writes a tensor, such as an optimizer's
-update. Writing through a span that an earlier `values()` call returned is not
-seen: call `values()` again before such a write. A span bound with `bind_input`
+update. Once a run has uploaded a tensor, writing through a span that an
+earlier `values()` call returned is not seen: call `values()` again before
+such a write. A span bound with `bind_input`
 has no version, so every run uploads it. An unchanged tensor costs no transfer,
 no host copy and no comparison, as on Nerve and WebGPU. Kernels used to compare
 each input with a host copy instead: a run over 1 GiB of float32 weights on an
@@ -960,7 +963,8 @@ RTX 5070 that instruction returned `0x7fffffff` for all 2,046 f16 NaN
 patterns, dropping their sign and payload.
 
 A run uploads the input's 2-byte elements. Such a tensor is immutable and its
-`version` stays 0, so it [uploads once](#unchanged-inputs) per binding. `bind_input` takes a Tensor of the same
+`version` stays 0, so with `reuse_device_buffers` it
+[uploads once](#unchanged-inputs) per binding. `bind_input` takes a Tensor of the same
 storage type, not a float span, and `run_device` refuses the kernel. In a
 program, such as a `jit()` function's, the input's value takes 2 bytes an
 element; a float32 download of it is refused, and a function that returns it

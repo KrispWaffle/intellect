@@ -62,9 +62,10 @@ one path and show its spread.
 | `memcmp` of 268 MB with a copy | 8.98 to 9.03 ms | | |
 
 Since #255, a call uploads every input passed to it. Before #255 it compared
-each with a host copy, the `memcmp` row, and skipped an unchanged one. So a
-caller that passes the same large tensor every call pays about 11 ms of upload
-where it paid 9 ms of comparison, and no longer holds a second copy of the
+each with a pinned host snapshot and skipped an unchanged one; the `memcmp`
+row, a comparison with a heap copy, stands in for that. So a caller that
+passes the same large tensor every call pays about 11 ms of upload where it
+paid about 9 ms of comparison, and no longer holds a second copy of the
 input. That difference does not earn a change: a version check on call inputs
 would extend the rule that a write through a kept span goes unseen to every
 input a caller passes, and a tensor that stays the same between calls is what
