@@ -377,7 +377,10 @@ GPU memory float32 takes. A float32 input is stored as float16 when float16
 holds every one of its values bit for bit, as a mask of 0 and -infinity, and
 as float32 otherwise, so a page computes on the values the program held and
 gives the logits a native run gives. The runtime widens these float16 values
-back to float32 when it loads. An input
+back to float32 when it loads. A float32 checkpoint downloads in half the
+bytes once it is rounded to bf16 at load
+([`nn::Float32s::RoundToBF16`](api.md#checkpoint-files), `--bf16` in the GPT-2
+programs), which changes its values. An input
 whose values are all +0 is not stored, since a new WebGPU buffer starts
 zeroed. A page passes `Float32Array`s, so export refuses an f16 or bf16 tensor
 named in `runtime_inputs`.
@@ -443,6 +446,10 @@ CPU otherwise. Pass `--webgpu` to run it on WebGPU:
 ```sh
 intellect examples/webgpu/gpt2.cpp path/to/gpt2 --webgpu The capital of France is
 ```
+
+Both GPT-2 programs take `--bf16`, which rounds the float32 checkpoint to bf16
+as it loads ([`nn::Float32s::RoundToBF16`](api.md#checkpoint-files)):
+half the memory, and logits within 0.72% of the largest one.
 
 ## SmolLM2 chat
 

@@ -8,13 +8,14 @@ int main(int argc, char **argv)
   try
   {
     const char *usage = "usage: gpt2_chat MODEL_DIR [--cpu|--cuda|--webgpu] [--context N] [--temperature T] "
-                        "[--top-k K] [--max-tokens N] [--seed S]";
+                        "[--top-k K] [--max-tokens N] [--seed S] [--bf16]";
     Device device = webgpu_availability().available        ? Device::webgpu()
                     : CudaJitKernel::availability().available ? Device::cuda()
                                                               : Device::cpu();
     int context = 256, top_k = 40, max_tokens = 64;
     float temperature = 0.8f;
     unsigned seed = std::random_device{}();
+    bool bf16 = false;
     std::filesystem::path dir;
     auto value = [&](int &i)
     {
@@ -41,6 +42,8 @@ int main(int argc, char **argv)
         max_tokens = std::stoi(value(i));
       else if (arg == "--seed")
         seed = unsigned(std::stoul(value(i)));
+      else if (arg == "--bf16")
+        bf16 = true;
       else if (arg == "--help")
       {
         std::cout << usage << '\n';
@@ -55,7 +58,8 @@ int main(int argc, char **argv)
       throw std::runtime_error(usage);
 
     gpt2::Tokenizer tokenizer(dir);
-    auto weights = nn::load(dir / "model.safetensors", nn::HalfFloats::Widen);
+    auto weights = bf16 ? nn::load(dir / "model.safetensors", nn::HalfFloats::Keep, nn::Float32s::RoundToBF16)
+                        : nn::load(dir / "model.safetensors", nn::HalfFloats::Widen);
     if (context > gpt2::weight(weights, "wpe.weight")->shape[0])
       throw std::runtime_error("--context is longer than the model's positions");
     auto tokens = zeros({context});
