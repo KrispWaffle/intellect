@@ -1604,8 +1604,9 @@ IR verifier checks this. The loop that copies the slice writes elements
 o * A + k * B of iteration o, for k below the slice's size, and must cover the
 output once: a slice has B = 1, and a [CUDA walk](#cuda-walks)'s column of
 rows has A = 1. An access after that loop must be o * A plus a multiple of B
-no larger than the last k times B. The C runtime can therefore split iterations across
-[threads](#cpu-threads). An axis-0 scatter still runs on one thread, because
+no larger than the last k times B, and the stage may have no Local loops, so
+one thread copies and rewrites each iteration's elements. The C runtime can
+therefore split iterations across [threads](#cpu-threads). An axis-0 scatter still runs on one thread, because
 it has one slice. A scatter of a few rows into a large table copies the table
 on one thread, where the scalar form split its work across threads. CUDA
 runs a [CUDA scatter](#cuda-scatters) instead. WebGPU keeps the scalar form,

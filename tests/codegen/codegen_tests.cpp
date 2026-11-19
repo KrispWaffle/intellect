@@ -2377,6 +2377,19 @@ static void test_group_placement() {
       "groups: partial maxima on C");
 }
 
+static void expect_writes_by_one_thread(const std::function<Linearizer()> &program,
+                                          const std::string &name) {
+  auto block = program();
+  block.stage_specs[0].local = 1;
+  expect_throw([&] { validate_stages(block, "k"); },
+               name + ": verifier rejects a stage that writes from an inner loop run as one block");
+  auto dealt = program();
+  dealt.stage_specs[0].local = 1;
+  dealt.stage_specs[0].dealt = {find_op(dealt, Op::LOOP, 1)};
+  expect_throw([&] { validate_stages(dealt, "k"); },
+               name + ": verifier rejects a stage whose copy is dealt over a block");
+}
+
 static void test_cpu_scatter() {
   const float nan = std::numeric_limits<float>::quiet_NaN();
   HostTensor table{{3, 5, 2}, {}}, values{{3, 6, 2}, {}};
@@ -2453,6 +2466,11 @@ static void test_cpu_scatter() {
   copy_nest.iterations = 30;
   expect_throw([&] { CodegenC().generate(two_loops, "k"); },
                "cpu scatter: C rejects a rewriting stage split over two loops");
+  expect_writes_by_one_thread([&] {
+    Linearizer l;
+    l.linearize(plan, genType::C, true);
+    return l;
+  }, "cpu scatter");
 
   ComputationGraph cuda_graph;
   auto cuda_per_element = plan_stages(cuda_graph.lower(out), genType::CUDA);
@@ -2557,6 +2575,14 @@ static void test_cuda_walk() {
        renumber(l);
      }},
   };
+  auto narrow = scatter_add(array({7, 4}, std::vector<float>(28, 1.0f)), array({3}, {6.0f, 0.0f, 6.0f}),
+                            array({3, 4}, std::vector<float>(12, 0.5f)), 0);
+  validate_stages(walk_program(narrow), "k");
+  expect_writes_by_one_thread([&] { return walk_program(narrow); }, "cuda walk");
+  auto copy_only = scatter_add(array({7, 4}, std::vector<float>(28, 1.0f)), array({0}, std::vector<float>{}),
+                               array({0, 4}, std::vector<float>{}), 0);
+  validate_stages(walk_program(copy_only), "k");
+  expect_writes_by_one_thread([&] { return walk_program(copy_only); }, "cuda walk with no ids");
   for (const auto &[name, mutate] : mutations) {
     auto bad = walk_program(out);
     mutate(bad);

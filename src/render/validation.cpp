@@ -1296,6 +1296,8 @@ KernelInfo validate_stages(const Linearizer &lin,
     }
     if (shared_floats != stage.shared_floats)
       fail("stage_specs shared_floats is not the sum of the stage's shared arrays");
+    if ((rewrites || store_nest != nest) && stage.local)
+      fail("stage_specs runs a stage that writes from an inner loop on a block's threads");
     reads.erase(destination);
     const size_t whole = stage.output_numel - tail_stores.size() * tail_count;
     if (((rewrites || store_nest != nest) &&
