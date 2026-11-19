@@ -326,6 +326,11 @@ std::vector<ReadPath> read_paths() {
        [](const KernelLaunch &l, ScheduleMode mode) {
          return mode == ScheduleMode::Baseline || l.schedule.kind == ScheduleKind::CudaTreeRow;
        }},
+      {"convolution filter, which neighboring invocations share", "reduce_sum", {64, 64, 3, 3},
+       {random_floats({2, 64, 16, 16}, 8)},
+       [](const Tensors &t) { return nn::conv2d(t[1], t[0], nullptr, 1, 1); },
+       {},
+       [](const KernelLaunch &l, ScheduleMode) { return l.source.find("var<workgroup>") != std::string::npos; }},
       {"gather table", "gather", {100, 16}, {ids}, [](const Tensors &t) { return gather(t[0], t[1]); }},
       {"scatter table", "scatter", {100, 16}, {ids, random_floats({6, 16}, 5)},
        [](const Tensors &t) { return scatter(t[0], t[1], t[2]); },
@@ -352,6 +357,44 @@ void conversions() {
       const auto wide = widen(patterns);
       same_bits(run(k, what + " copy"), {wide->values().begin(), wide->values().end()},
                 what + " loads every pattern as widen() does");
+    }
+}
+
+// Each pattern feeds this many neighboring outputs, enough for a bf16 tile.
+constexpr int readers_per_pattern = 64;
+
+// The maximum of -infinity and each pattern is the pattern's bits. The
+// reduction reads the pattern in its loop, which WGSL reads from a tile in
+// workgroup memory, and -infinity before it.
+void shared_read(Backend backend, StorageType type, const std::vector<std::uint16_t> &patterns,
+                 const std::string &what) {
+  const std::uint16_t minus_infinity = type == StorageType::F16 ? 0xFC00 : 0xFF80;
+  std::vector<std::uint16_t> pairs;
+  for (const auto h : patterns) pairs.insert(pairs.end(), {minus_infinity, h});
+  const int rows = static_cast<int>(patterns.size());
+  const auto input = tensor({rows, 1, 2}, type, pairs);
+  const auto k = generate(max(expand(input, {rows, readers_per_pattern, 2}), {2}), {backend});
+  if (backend == Backend::WGSL) {
+    const auto &source = k.launches.at(0).source;
+    const size_t body = source.find("workgroupBarrier();", source.find("workgroupBarrier();") + 1);
+    check(k.launches.size() == 1 && body != std::string::npos && source.find("_tile0[", body) != std::string::npos,
+          what + ": the reduction reads the patterns from workgroup memory:\n" + source);
+  }
+  std::vector<float> want;
+  for (const auto h : patterns) {
+    const std::uint32_t bits = tensor_detail::widen_bits(h, type);
+    want.insert(want.end(), readers_per_pattern, std::bit_cast<float>(bits));
+  }
+  same_bits(run(k, what), want, what + " gives every pattern as widen() does");
+}
+
+void shared_reads() {
+  for (const Backend backend : readers())
+    for (const StorageType type : narrow_types) {
+      const std::string what = name(backend) + " " + name(type) + " shared read";
+      shared_read(backend, type, all_patterns(), what);
+      // 192 invocations: the last workgroup of 128 runs past the outputs.
+      shared_read(backend, type, {0x0001, 0x7E01, 0x8000}, what + " in a partial workgroup");
     }
 }
 
@@ -596,14 +639,64 @@ void functions() {
       same_bits(floats(identity({x})[0]), floats(widen(w)), what + ": returning the weights widens them");
     }
 
+  for (const StorageType type : narrow_types)
+    for (const bool resident : {false, true}) {
+      const std::string what = std::string(resident ? "resident" : "borrowed") + " jit() called with " + name(type);
+      const auto w = random_narrow({63, 129}, type, 23), x = random_floats({129}, 24);
+      std::vector<float> rows[2], states[2];
+      for (int wide = 0; wide < 2; ++wide) {
+        const auto state = tensor({63}, std::vector<float>(63, 0.5f));
+        auto f = jit(
+            [x, state](const TensorList &in) {
+              const auto sums = sum(in[0] * x, {1});
+              return TensorList{sums, state + sums};
+            },
+            function_options(resident, state));
+        rows[wide] = floats(f({wide ? widen(w) : w})[0]);
+        if (resident) f.download_state();
+        states[wide] = floats(state);
+      }
+      same_bits(rows[0], rows[1], what + ": the narrow call input gives its widened copy's output");
+      same_bits(states[0], states[1], what + ": and its write_back");
+    }
+  auto echo = jit([](const TensorList &in) { return TensorList{in[0] * tensor(2.0f), in[0]}; },
+                  function_options(false, nullptr));
+  for (const StorageType type : narrow_types) {
+    const auto w = random_narrow({3, 5}, type, 25);
+    const auto out = echo({w});
+    same_bits(floats(out[1]), floats(widen(w)), name(type) + " call input returned unchanged comes back widened");
+    same_bits(floats(out[0]), floats(echo({widen(w)})[0]), name(type) + " call input computes as its widened copy");
+  }
+  const auto again = random_narrow({3, 5}, StorageType::BF16, 26);
+  same_bits(floats(echo({again})[1]), floats(widen(again)), "another bf16 call input runs the bf16 plan");
+  check(echo.specializations() == 3 && echo.traces() == 3,
+        "jit() traces one plan per input storage: f16, bf16 and float32 of one shape");
+
   if (config.target != Target::Native) return;
+  ScheduleSearchOptions search;
+  search.cache_directory = config.root / "search";
+  set_compile_search(search);
+  auto searched = jit([](const TensorList &in) { return TensorList{in[0] * tensor(2.0f)}; },
+                      function_options(false, nullptr));
+  check(searched({tensor({0}, StorageType::BF16, {})})[0]->shape == std::vector<int>{0},
+        "the compile search traces an empty bf16 call input");
+  set_compile_search(std::nullopt);
+
+  const auto state = tensor({2}, {0, 0});
+  auto resident = jit([state](const TensorList &in) { return TensorList{sum(in[0]), state + sum(in[0])}; },
+                      function_options(true, state));
+  resident({tensor({2}, StorageType::F16, {0x3C00, 0x4000})});
+  const auto message = rejects_exactly<std::invalid_argument>(
+      [&] { resident({tensor({2}, StorageType::BF16, {0x3F80, 0x4000})}); }, "a resident call with another storage",
+      "function jit: ");
+  check(message.find("storage types") != std::string::npos, "the refusal names storage types: " + message);
+
   const auto w = tensor({2}, StorageType::BF16, {0x3F80, 0x4000});
   auto f = jit([w](const TensorList &in) { return TensorList{in[0] * w}; }, function_options(false, nullptr));
   auto invalid = [](auto call, const std::string &what) {
     const auto message = rejects_exactly<std::invalid_argument>(call, what, "function jit: ");
     check(message.find("bf16") != std::string::npos, what + " names the storage: " + message);
   };
-  invalid([&] { f({w}); }, "a narrow call input");
   invalid([&] { f.call_into({tensor({2}, {1, 2})}, {tensor({2}, StorageType::BF16, {0, 0})}); }, "a narrow output");
   invalid([&] { jit([](const TensorList &in) { return in; }, function_options(false, w)); }, "a narrow write_back tensor");
 }
@@ -698,6 +791,7 @@ int main(int argc, char **argv) {
       }
       webgpu_detail::test::upload_output_before_run(true);
       conversions();
+      shared_reads();
       read_path_battery();
       device_bindings();
       functions();
@@ -716,6 +810,7 @@ int main(int argc, char **argv) {
         return config.required ? 1 : 77;
       }
       conversions();
+      shared_reads();
       read_path_battery();
       device_bindings();
       functions();
@@ -734,6 +829,7 @@ int main(int argc, char **argv) {
     tensors();
     backend_inventory();
     conversions();
+    shared_reads();
     read_path_battery();
     checker_rejections();
     bindings();

@@ -148,7 +148,7 @@ with 77; `--require` makes missing CUDA an error.
 
 After one warm-up, it reports the average of 20 synchronous host calls for each
 schedule and the Baseline/Default time ratio. Times include execution, output
-downloads, and comparing the inputs with their last upload; the inputs do not
+downloads, and checking each input's `version`; the inputs do not
 change, so only the warm-up uploads them. Compilation, warm-up, verification,
 and printing are excluded. This is a simple end-to-end comparison; use the
 [finite CUDA benchmark](benchmarks.md#cuda-schedules-and-buffer-reuse) for GPU-only
@@ -662,6 +662,75 @@ Against a separate epilogue stage, fusing ran `relu(m + b)` and `gelu(m + b)`
 and each run's results are in
 [benchmarks/2026-11-09-matmul-epilogues](https://github.com/KrispWaffle/intellect/tree/main/benchmarks/2026-11-09-matmul-epilogues).
 
+## Stored and recomputed values
+
+A stage evaluates every value it reads that no stage stores, in its own loop
+and at its own indices. So a plan that does not store a value two stages read
+evaluates it in both, and a reduction that reads a value through a broadcast
+evaluates it once for every output that reads it, as `sum(W * m, {1})` with
+`W` [N,K] and `m` [1,K] does for each of its N rows. Storing the value instead
+costs a stage, a write and one load per read. Every plan, in both modes,
+makes that choice by one rule, from the graph:
+
+- `r` is how many times the loops would evaluate each element of the value
+  if the plan does not store it: across its readers, each reader's element
+  count over the value's, and 1 for a reduction that reads it as its operand.
+  Two stages that each read it once make 2; the sum above makes N. A
+  reduction's reads are counted through the views between it and the value,
+  so a few outputs reading a slice of a longer value read the slice, not the
+  value, more than once per element, and the plan stores the slice.
+- `c` is what evaluating the value costs beyond the one load a stored copy
+  costs its reader, summed over its operations down to inputs and stored
+  values with the backend's costs below. Reshapes, permutes, slices and
+  broadcasts cost nothing, so a view of an input or a stored value is never
+  stored for being read. A `pad`'s bounds test and a random draw cost more
+  than any store on every backend.
+- The plan stores the value when `(r - 1) * c` is at least 4, and evaluates it
+  in every reader otherwise. A value of more than `INT_MAX` elements, which no
+  buffer holds, is always evaluated.
+
+| Operation | Cost | CUDA reduction reading the value through a broadcast |
+| --- | ---: | ---: |
+| each input or stored value it loads after the first | 1 | 0 |
+| add, subtract, multiply, absolute value | 1 | 0 |
+| comparison, select | 2 | 0 |
+| minimum, maximum: a comparison, a NaN test and a select | 4 | 0 |
+| division, square root | 2 | more than any store |
+| `exp`, `log`, `tanh`, `erf`, `pow`, `sin`, `cos` | more than any store | 0 |
+
+So the pool backward's mask `equal(chosen, k)`, which both the upstream
+gradient and the input gradient read, costs 2 and is read twice: each of the
+two stages evaluates it from the stored kept position, and `max_pool2d`'s
+backward takes 4 stages at every kernel size instead of `k * k + 4`.
+`x - max` in `log_softmax` is evaluated in the sum and again in the output. A
+sum on the CPU or WebGPU stores `silu(g) * u` as soon as two outputs read
+it, and `g * u` once three do. A CUDA reduction that reads a value through a
+broadcast evaluates its loads, arithmetic and math functions in time it
+otherwise spends waiting on memory, while CUDA's correctly rounded division
+and square root are long instruction sequences: it stores `silu(g) * u`,
+which divides, and evaluates `exp(g) * u`.
+WebGPU also stores a permute that a reduction reads more
+than once per element, whose loads lie a stride apart
+([output blocks](webgpu.md#output-blocks)).
+
+The costs come from the sweeps in
+[benchmarks/2026-11-19-store-or-recompute](https://github.com/KrispWaffle/intellect/blob/main/benchmarks/2026-11-19-store-or-recompute/README.md),
+which time a value read 2 to 2048 times per element, stored against
+evaluated, in a sum that streams a large operand and in a 1x1 convolution
+whose weights stay in cache, on every backend under both schedules. Against
+the faster of the two plans, the rule's choice took 1.00 to 1.16 times as
+long on average over each backend, schedule and layout. The rules before it,
+which stored such a value only when it called a math function on the CPU,
+always on WebGPU and never on CUDA, took 1.02 to 1.61 times as long, and
+were faster than the rule only for `Baseline` C sums and `Default` CUDA
+sums that stream a large operand, by at most 0.5%. Whether a store pays depends on more than these costs: on C a
+minimum or maximum in a sum's loop stops the sum from vectorizing, LLVM
+vectorizes it, and a sum that streams a large operand hides most of what
+evaluating the value costs on every backend. So the rule takes the large
+wins, up to 15 times on C and 5.5 on CUDA, and where it picks the slower
+plan that plan takes at most 2.2 times as long.
+
+## Reduction prologues
 ## Reduction prologues
 
 Every schedule can evaluate a single-consumer elementwise reduction input
@@ -682,10 +751,12 @@ producer when it is a tree, and on the scalar path above 1,024 outputs
 (`cuda_minmax_scalar_prologue_output_cutoff`).
 
 CPU backends fuse every eligible producer except a value the reduction reads
-more than once per element whose evaluation calls `exp`, `log`, `tanh`, `erf`,
-`pow`, `sin` or `cos`. Fused, the reduction would call those functions once for
-each output that reads the value, so every mode stores it in a stage of its own
-first. SmolLM2's MLP down projection in cached decode, `sum(W * m, {1})` with
+more than once per element that the
+[store rule](#stored-and-recomputed-values) stores, such as one whose
+evaluation calls `exp`, `log`, `tanh`, `erf`, `pow`, `sin` or `cos`. Fused,
+the reduction would call those functions once for each output that reads the
+value, so every mode stores it in a stage of its own first. SmolLM2's MLP
+down projection in cached decode, `sum(W * m, {1})` with
 `W` [2048,8192] and `m = silu(gate) * up` [1,8192], called `expf` 2048 times per
 element of `m`. Its terms then call no math function, so under `Default` the
 sum [splits](#cpu-split-sums) instead of staying sequential, which reorders its
@@ -703,9 +774,11 @@ clang 21 for LLVM, release builds, median of 5 or 7 interleaved rounds:
 Storing was faster at every shape timed, from 2 to 2048 outputs and 64 to 8192
 terms, with `m` built from `silu`, `gelu`, `exp` or `tanh`: 1.3 to 34 times on
 C, 2.0 to 34 times on LLVM. `intellect profile` of SmolLM2-1.7B's decode with
-bf16 weights put its kernels at 226 ms per token before and 103 ms after. A re-read value without such a call stays
-fused: storing `g * u` ran 0.56 to 1.40 times as fast, and a division 0.60 to
-1.86 times. CUDA keeps the rules above; this rule is unmeasured there.
+bf16 weights put its kernels at 226 ms per token before and 103 ms after. A
+re-read value without such a call is stored when the rule's costs say so:
+`g * u` once three outputs read it. CUDA stores one that divides or takes a
+square root, as `silu(g) * u` does, and fuses the rest
+([stored and recomputed values](#stored-and-recomputed-values)).
 
 Every backend stores a `pad` that a reduction reads more than once per
 element, because the reduction's operand has more elements than the pad, in a
@@ -733,11 +806,13 @@ stays fused: storing the two pads of `sum(concat({a * b, a - b}, 1), {1})`, `a`
 and `b` [4096,1024], made it 7.5 to 10.7 times slower with C and 1.5 to 2.8
 times slower with LLVM.
 
-WebGPU plans also store the first elementwise value or permute that a
-reduction reads more than once per element, as a convolution without padding
-reads its input; see [output blocks](webgpu.md#output-blocks). CPU plans store
-only such values that call a math function, as above, CUDA plans keep the
-rules above, and an explicit plan on any backend may store such a value. A
+The value a reduction reads more than once per element is the first
+elementwise value, permute or slice under a factor that is broadcast over the
+outputs, as a convolution without padding reads its input. The
+[store rule](#stored-and-recomputed-values) decides whether a plan stores
+it; WebGPU also stores such a permute (see
+[output blocks](webgpu.md#output-blocks)), and an explicit plan on any
+backend may store such a value. A
 plan that stores such a value or a pad for another reason, such as two stages
 reading it, still counts views of it as views of stored data: two
 stages that read `expand(v)` each read it in place, and the plan does not store
@@ -1468,7 +1543,10 @@ Both renderers repeat the shared part for every lane and leave merging the
 copies to the native compiler, which merges LLVM's `exp` intrinsics but not C
 math library calls. So with C a math library call in the shared part still runs
 once per lane: the C kernel of the first sum calls `expf` 16 times per 8 lanes,
-and its LLVM kernel 9 times.
+and its LLVM kernel 9 times. Those were plans that evaluated each `exp` in the
+sum. A plan now stores both, since the sum reads each more than once per
+element ([stored and recomputed values](#stored-and-recomputed-values)), and
+its lane parts call no math function.
 
 With C, 8 lanes along the columns of a padded window sum with 6 output
 channels, `x` `[8,32,32,32]` or `[1,64,56,56]`, ran 1.1 to 1.6 times slower
@@ -1948,6 +2026,28 @@ model, medians of five runs fell from 15.47 to 3.62 ms for the loss and from
 At the default size those ten calls take about 0.3 ms, and the same binary's
 median moved by 2x between sessions, so they show no measurable difference.
 
+## JIT loading
+
+On Linux x86-64 the CPU JIT compiles each source to an object and loads the
+objects in memory ([loading modules](api.md#loading-modules)), so a miss runs
+no linker and a JitKernel's entry compiles at the same time as its kernel.
+Measured on 2026-11-19 on a Ryzen 7 7800X3D with GCC 15.2 and clang 21.1.8,
+Release builds, medians of 20 samples
+([benchmark](https://github.com/KrispWaffle/intellect/tree/main/benchmarks/2026-11-19-jit-in-memory)):
+
+| Miss | GCC before | GCC after | clang before | clang after |
+|---|---:|---:|---:|---:|
+| first `jit()` call, layer norm then log-softmax | 66.7 ms | 58.0 ms | 131.7 ms | 109.4 ms |
+| `JitKernel::compile` of a transformer's logits | 710 ms | 645 ms | 852 ms | 786 ms |
+| `Adam::compile` of its training step | 2285 ms | 2282 ms | 3532 ms | 3506 ms |
+
+The link costs 17 to 28 ms, and a JitKernel's entry, one function per stage,
+59 ms more for the transformer with GCC. A large program saves only the link,
+which is within the run-to-run variation of a 2 s GCC compile. Hits take the
+same time as before, within 0.25 ms: 0.6 to 0.9 ms for the first call and
+about 45 ms for the training step, most of it outside the module. Loading the
+training step's 470 KB object in memory takes 0.45 ms.
+
 ## CUDA reduction launch selection
 
 Under `Default`, the CUDA reduction rules of
@@ -2326,8 +2426,11 @@ The search has no limit on its rounds. It ends when:
 
 A trial's native compile (C and LLVM) may take `compile_timeout`, 10 s by
 default, or the `options.native.compile_timeout` the search was given if that
-is shorter. A compile that runs longer is stopped and its plan is rejected
-like one that fails to compile, and the search goes on with the next plan.
+is shorter, and holds at most the `options.native.compile_memory_limit` the
+search was given. A compile that runs longer or holds more is stopped and its
+plan is rejected like one that fails to compile, and the search goes on with
+the next plan. A compiler that catches SIGABRT, as GCC does, gets up to a
+second more to report where it was.
 NVRTC compiles CUDA plans inside the process and cannot be stopped, so CUDA
 trials have no compile timeout.
 
@@ -2408,8 +2511,8 @@ compiling or running anything and reports `cache_hit`. The key covers:
 - the requested kernel's source, which holds every shape, constant, stage and
   requested schedule, its backend, and the sum order of its mode
 - on the CPU, the processor's model (its brand string on x86; elsewhere only
-  the architecture), the thread count and the JIT compiler's path, size and
-  modification time
+  the architecture), the thread count, the compile memory limit and the JIT
+  compiler's path, size and modification time
 - on CUDA, the device's name
 - the intellect version, and the search's own, raised when its moves change
 

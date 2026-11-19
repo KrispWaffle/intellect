@@ -129,5 +129,87 @@ class SuitePolicy(unittest.TestCase):
             self.assertEqual(self.broken("jit", command=["python", str(script)]), [])
 
 
+SKILL = """# Verify
+
+| Changed path | Labels |
+| --- | --- |
+| `src/top.hpp` | `unit` |
+| `src/compiler/` | `unit`, `schedule` |
+| `src/compiler/plan*` | `execution` |
+| `src/backends/cuda/`, `tests/cuda/` | `cuda`, `hardware` |
+
+| Changed path | Labels |
+| --- | --- |
+| `not/checked/` | `nowhere` |
+"""
+LABELS = ["unit", "schedule", "execution", "cuda", "hardware"]
+
+
+class VerifySkill(unittest.TestCase):
+    def setUp(self):
+        directory = tempfile.TemporaryDirectory()
+        self.addCleanup(directory.cleanup)
+        self.root = Path(directory.name)
+        for name in ("src/top.hpp", "src/compiler/plan.cpp", "src/backends/cuda/runtime.cpp",
+                     "tests/cuda/test.py"):
+            (self.root / name).parent.mkdir(parents=True, exist_ok=True)
+            (self.root / name).write_text("")
+
+    def problems(self, text=SKILL):
+        return policy.check_skill(policy.skill_rows(text), LABELS, self.root)
+
+    def assertCaught(self, problems, text):
+        self.assertTrue(any(text in p for p in problems), problems)
+
+    def test_sound_map_passes(self):
+        self.assertEqual(self.problems(), [])
+
+    def test_unknown_label_fails(self):
+        self.assertCaught(self.problems(SKILL.replace("`schedule`", "`scheduling`")),
+                          "verify skill: `src/compiler/` names label `scheduling`, which is not in INTELLECT_TEST_LABELS")
+
+    def test_row_without_path_or_label_fails(self):
+        self.assertCaught(self.problems(SKILL.replace("| `src/top.hpp` |", "| |")),
+                          "verify skill: row 1 names no path")
+        self.assertCaught(self.problems(SKILL.replace("| `execution` |", "| |")),
+                          "verify skill: `src/compiler/plan*` names no label")
+
+    def test_entry_outside_backticks_fails(self):
+        self.assertCaught(self.problems(SKILL.replace("`schedule` |", "`schedule`, nowhere |")),
+                          "verify skill: `src/compiler/` has 'nowhere', which is not one name in backticks")
+        self.assertCaught(self.problems(SKILL.replace("`src/top.hpp` |", "`src/top.hpp`, src/gone.cpp |")),
+                          "has 'src/gone.cpp', which is not one name in backticks")
+
+    def test_missing_directory_fails(self):
+        self.assertCaught(self.problems(SKILL.replace("`tests/cuda/`", "`tests/gpu/`")),
+                          "verify skill: `tests/gpu/` is not a directory")
+        self.assertCaught(self.problems(SKILL.replace("`src/compiler/`", "`src/top.hpp/`")),
+                          "verify skill: `src/top.hpp/` is not a directory")
+
+    def test_pattern_matching_nothing_fails(self):
+        self.assertCaught(self.problems(SKILL.replace("`src/compiler/plan*`", "`src/compiler/program*`")),
+                          "verify skill: `src/compiler/program*` matches no file")
+        self.assertCaught(self.problems(SKILL.replace("`tests/cuda/`", "`tests/cuda`")),
+                          "verify skill: `tests/cuda` matches no file")
+        self.assertCaught(self.problems(SKILL.replace("`src/top.hpp`", "`src/top.hp?`")),
+                          "verify skill: `src/top.hp?` uses a pattern other than *")
+
+    def test_source_directory_needs_its_own_row(self):
+        (self.root / "src/viz").mkdir()
+        (self.root / "src/viz/viewer.html").write_text("")
+        self.assertCaught(self.problems(), "verify skill: `src/viz/` has no row of its own")
+        (self.root / "src/compiler/passes").mkdir()
+        (self.root / "src/compiler/passes/fold.cpp").write_text("")
+        self.assertCaught(self.problems(), "verify skill: `src/compiler/passes/` has no row of its own")
+
+    def test_directory_without_files_needs_no_row(self):
+        (self.root / "src/empty/inner").mkdir(parents=True)
+        self.assertEqual(self.problems(), [])
+
+    def test_missing_table_fails(self):
+        self.assertEqual(self.problems(SKILL.replace("| Changed path | Labels |", "| Path | Labels |")),
+                         ["verify skill: no table with the header | Changed path | Labels |"])
+
+
 if __name__ == "__main__":
     unittest.main(verbosity=1)

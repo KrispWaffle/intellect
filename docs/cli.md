@@ -262,16 +262,19 @@ poison outputs. It accumulates call counts and durations instead of retaining
 an event for each call. Full graph tracing remains off unless enabled separately.
 Program stdout goes to stderr. The report is published only after a successful exit.
 
-Profile times are host wall-clock durations in milliseconds. Compilation is
-outside execution timing. Calls that perform first-run tuning or synchronous
-transfers include those costs. These are observations of the current run,
-not controlled benchmark samples. `--warmups`, `--samples`, and `--kernel`
-do not apply to `profile`.
+Profile times are host wall-clock durations in milliseconds, except the GPU
+stage rows described below. Compilation is outside execution timing. Calls that
+perform first-run tuning or synchronous transfers include those costs. These
+are observations of the current run, not controlled benchmark samples.
+`--warmups`, `--samples`, and `--kernel` do not apply to `profile`.
 
 CSV columns are `kind,kernel_id,kernel,backend,calls,failures,total_ms,mean_ms,min_ms,max_ms,source`.
-`kernel` rows summarize standalone calls; `stage` rows summarize native Program
-stages. A Program stage's name, in the `kernel` column of `profile` and
-`inspect` and in `emit`, says what it computes:
+`kernel` rows summarize standalone calls; `stage` rows summarize Program
+stages. A native stage row is host time. A CUDA or Nerve Program has stage rows
+only when it turns on [stage timing](cuda.md#per-stage-timing); each row is then
+the stage's GPU time, the sum of its launches' `stage_ms` entries. A Program
+stage's name, in the `kernel` column of `profile` and `inspect` and in `emit`,
+says what it computes:
 `<name>_stage_<k>_<op>_<shape>`. `<name>` is the program's kernel name,
 `kernel` by default, and `<k>` is the stage's index. `<op>` is its operation,
 such as `matmul`, `exp`, `permute`, or `copy`, with a reduction written as
@@ -285,8 +288,9 @@ execution, loss readback, and state commit. `function` rows cover a C or CUDA
 steps and resident steps run a `jit()` function, so each of their calls also
 adds a `function` row. The last four use their first stage's or kernel's ID
 and label the range. These
-durations overlap, so do not sum different kinds. CUDA Programs report aggregate executor time;
-profiling does not change graph replay or enable per-stage CUDA timing.
+durations overlap, so do not sum different kinds. Profiling does not turn stage
+timing on or change graph replay, so a GPU Program without stage timing reports
+only its aggregate rows.
 One `run_batched_into()` invocation counts as one host call, regardless of its
 number of launches.
 Successful calls contribute to the time statistics. Caught failures have their
@@ -337,7 +341,7 @@ threads have no capture ID, even if later called on the main thread.
 
 `intellect bench --suite` answers "is intellect faster or slower than last time
 on this machine?" It builds every program in `benchmarks/suite/`, runs each one
-on every device it can (the CPU, then CUDA), and each program checks its
+on every device it can (the CPU, CUDA, Nerve, then WebGPU), and each program checks its
 workloads against host references before timing them. The command prints every
 number with its change since this machine's previous run, records the run in a
 history, and rewrites a stats page from every run there.
@@ -345,7 +349,7 @@ history, and rewrites a stats page from every run there.
 
 ```sh
 build/release/intellect bench --suite                  # anywhere inside a checkout
-build/release/intellect bench --suite --device cuda    # one device: cpu or cuda
+build/release/intellect bench --suite --device cuda    # one device: cpu, cuda, nerve or webgpu
 build/release/intellect bench --suite ~/src/intellect/benchmarks/suite
 ```
 
@@ -356,25 +360,32 @@ so the programs use the same headers as the libraries. `--suite` accepts
 `--device`, `--config`, `--cache-dir` and `--verbose`, all before the folder.
 
 ```text
-cpu   kernels.matmul-1024                   212.4 GFLOP/s    +1.3%  better (was 209.7, 3cfcecc)
-cpu   training.mnist-step                   1.218 ms         +0.2%  worse  (was 1.216, 3cfcecc)
+cpu   kernels.matmul-1024                   212.4 GFLOP/s    +1.3%  noise  (was 209.7, 3cfcecc, noise 2.1%)
+cpu   training.mnist-step                   1.218 ms         +9.6%  worse  (was 1.111, 3cfcecc, noise 0.8%)
 cpu   training.transformer-step             2.731 ms       new
 ```
 
 Each line shows the device, the result, its value and unit, and the change
-since the previous run of the same series that ran that device, with `better`
-or `worse` from the result's direction and the commit it is compared with. A
-result that run did not have shows `new`, and the command then lists any result
-that run had and this one did not. Changes are not tested against noise, so
-read a few percent as no change until repeated runs agree. Results go to stdout
-and notes to stderr.
+since the previous run of the same series that ran that device, with the
+commit it is compared with. A result that run did not have shows `new`, and
+the command then lists any result that run had and this one did not. Results
+go to stdout and notes to stderr.
+
+**Noise band.** Two runs of one series at one commit differ only by noise, so
+the largest spread between such runs (the larger value over the smaller,
+minus 1) is that result's noise band on that machine; runs with uncommitted
+changes do not count. A change within the band prints `noise`, and one beyond
+it `better` or `worse` from the result's direction, with the band after the
+commit. A result with no band yet prints `better` or `worse` for any change
+and no band, so run the suite twice at one commit to set it; later repeats
+only widen it. The page labels its changes the same way.
 
 **Release builds measure.** A build whose `intellect.toml` says `Release`
 records a measurement only from a git checkout with no uncommitted changes to
 tracked files, no untracked files in the suite folder or `src/` that git does
 not ignore, and a build newer than every file in its `src/`; otherwise it lists
 the reasons and exits 1. Before building the programs it takes
-`/tmp/intellect-quiet.lock`, and `/tmp/intellect-gpu.lock` when CUDA is
+`/tmp/intellect-quiet.lock`, and `/tmp/intellect-gpu.lock` when a GPU device is
 planned, the locks the dated `benchmarks/*/run_passes.sh` scripts take, without
 waiting, so its own builds never disturb another holder's measurement. After
 building, it checks that no compiler, build tool, test runner or `intellect_*`
@@ -392,9 +403,12 @@ such as `anja (Debug)`. A series never shares a line or a change with another,
 so rehearsal numbers never mix with Release numbers. Rehearsals take no locks
 and report a busy machine without stopping.
 
-**Devices.** Without `--device`, the suite runs on every device and skips an
-unavailable one with a note. With `--device cuda`, an unavailable CUDA device
-exits 77 and records nothing, unless a program also failed, which exits 1.
+**Devices.** Without `--device`, the suite runs on the CPU, CUDA, Nerve and
+WebGPU (through Dawn, as `INTELLECT_DAWN` or the system loader finds it) and
+skips an unavailable device with a note. With `--device` naming one, an
+unavailable device exits 77 and records nothing, unless a program also failed,
+which exits 1. A program with no workload for a device, such as the Stable
+Diffusion step anywhere but WebGPU, is noted and skipped there.
 
 **Failures.** A program that fails to build or check, crashes, or prints no
 valid `result` line is reported with the end of its output, and nothing is
@@ -408,17 +422,26 @@ defaults to `$XDG_DATA_HOME/intellect/bench` or `~/.local/share/intellect/bench`
 JSON file in its `runs/` folder, named by time, machine, commit and, for a
 rehearsal, build, and written once. Delete a file to drop a run. A file there
 that does not parse stops the command with its name. Every recorded run
-rewrites `index.html` in the history folder from all the runs. It is one file
+rewrites `index.html` in the history folder from all the runs, and
+`intellect bench --page` rewrites it without running anything. It is one file
 with its script and styles inline and loads nothing from the network: a row of
-charts per program (Training, then Kernels, then others), one panel per result
-and device with one line per series, a slider for the last N runs, details on
-hover, and a System table of each series' CPU, GPU, compiler and last commit.
+charts per program (LLMs, Stable Diffusion, Training, Kernels, Compile, then
+others), one panel per result and device with one line per series, a slider
+for the last N runs, details on hover with the change and its noise band, and
+a System table of each series' CPU, GPU, compiler and last commit.
 
-Two machines never write the same run file, so one history can be shared by
-keeping it in a git branch:
+**Sharing the history.** Two machines never write the same run file, so one
+history is shared by keeping it in the repository's orphan branch
+`bench-history`. When the history folder is the top of a git work tree, every
+recorded run first pulls it (`git pull --rebase` when its branch has an
+upstream), then commits its own run file alone and pushes it, pulling once
+more and retrying if the push is rejected. Sharing never fails a run: the
+command says what it could not pull, commit or push, and the run stays
+recorded. `bench --page` pulls the same way before it rewrites the page. Set
+it up once:
 
 ```sh
-# once, from a checkout of the repository (git 2.42 or newer)
+# on the first machine, from a checkout of the repository (git 2.42 or newer)
 git worktree add --orphan -b bench-history ~/intellect-bench-history
 cd ~/intellect-bench-history && echo index.html > .gitignore && git add .gitignore
 git commit -m "Start the benchmark history" && git push -u origin bench-history
@@ -428,16 +451,24 @@ git fetch origin && git worktree add ~/intellect-bench-history bench-history
 
 # on every machine, in your shell profile
 export INTELLECT_BENCH_HISTORY=~/intellect-bench-history
-
-# each week, on each machine
-git -C ~/intellect-bench-history pull --rebase
-build/release/intellect bench --suite
-git -C ~/intellect-bench-history add runs
-git -C ~/intellect-bench-history commit -m "bench: $(hostname)" && git -C ~/intellect-bench-history push
 ```
 
-The page is derived, so it stays out of the branch; the next run rebuilds it
-from every machine's runs.
+The page is derived, so it stays out of the branch. Point a Debug build at
+another folder to keep its rehearsals off the shared branch.
+
+**Serving the page.** The page is one static file, so any file server works.
+On the tailnet, one machine serves it with Tailscale until
+`tailscale serve --https=8447 off`, and `bench --page` there picks up the other
+machines' runs:
+
+```sh
+tailscale serve --bg --https=8447 ~/intellect-bench-history/index.html
+```
+
+**When to run it.** By hand, on each machine, after each merge to `main` and
+from a clean checkout of it. No job runs it: the machines that record are
+shared with builds and tests most of the day, so a scheduled run would mostly
+find the quiet lock held or the machine busy and record nothing.
 
 | Exit | Meaning |
 | --- | --- |
@@ -518,6 +549,17 @@ overrides the cache directory: `%LOCALAPPDATA%\intellect\cache` on Windows,
 `~/Library/Caches/intellect` on macOS, and `$XDG_CACHE_HOME/intellect` or
 `~/.cache/intellect` elsewhere. Builds of different configurations share it
 without colliding. `--verbose` reports cache hits and compiler commands on stderr.
+
+`--compile-memory-limit SIZE`, such as `512M` or `8G`, bounds the memory each
+compiler step (the scan, the compile and the link) may hold with everything it
+starts, and sets the native JIT's
+[`compile_memory_limit`](api.md#cpu-execution) for built-in kernels and kernel
+files. It defaults to half the machine's memory, at most 16 GiB. A step over
+the limit prints its log and fails with status 1:
+
+```text
+intellect: error: the compiler's compile step used more than its 8 GiB memory limit; raise it with --compile-memory-limit SIZE
+```
 
 Cache keys include the source file's path and contents, the manifest, and the
 size and modification time of each linked library. A hit also checks the contents
@@ -663,6 +705,7 @@ clang tools/neuron_driver.c build/neuron.ll -o build/neuron
 | `--run` | Compile the kernel and print output values instead of source. |
 | `--compiler FILE` | Select a GCC-compatible compiler executable for native `--run`. |
 | `--work-root DIR` | Set the temporary JIT directory for native `--run`. |
+| `--compile-memory-limit SIZE` | Bound the memory of the native JIT's compile, such as `512M` or `8G`. |
 | `--device INDEX` | Select a nonnegative device index for `--emit cuda --run`. The default is `0`. |
 | `-h`, `--help` | Show usage. |
 

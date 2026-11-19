@@ -363,7 +363,7 @@ void pool_plans() {
     const std::tuple<const char *, TensorPtr, size_t, size_t> roots[] = {
         {"max_pool2d", max, 2, 2},
         {"avg_pool2d", avg, 2, 2},
-        {"max_pool2d backward", gradients(sum(max * max), {x})[0], size_t(k * k + 4), k == 3 ? 15u : 71u},
+        {"max_pool2d backward", gradients(sum(max * max), {x})[0], 4, 4},
         {"avg_pool2d backward", gradients(sum(avg * avg), {x})[0], size_t(k + 3), size_t(k + 3)},
         {"max_pool2d backward without y", gradients(sum(max), {x})[0], 3, 3}};
     for (auto backend : {genType::C, genType::LLVM, genType::ASM, genType::CUDA, genType::WGSL})

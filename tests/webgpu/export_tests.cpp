@@ -80,12 +80,15 @@ int main(int argc, char **argv) {
     const fs::path dir = argv[1];
     fs::remove_all(dir);
     const float inf = std::numeric_limits<float>::infinity();
-    auto weights = tensor({8}, {0.5f, -2.0f, 65504.0f, 1.0f + 0x1p-11f, 1.0f + 3 * 0x1p-11f, 0x1p-24f, -inf, 3.0f});
+    auto weights = tensor({8}, {0.5f, -2.0f, 65504.0f, 1.0f + 0x1p-10f, -0.0f, 0x1p-24f, -inf, 3.0f});
     auto unrepresentable_integer = tensor({2}, {4097.0f, 1.0f});
     auto float16_overflow = tensor({2}, {1e5f, -1.0f});
+    auto rounded = tensor({2}, {1.0f + 0x1p-11f, 0.5f});
+    auto not_a_number = tensor({2}, {std::bit_cast<float>(0x7fc00001u), 1.0f});
     auto tokens = tensor({8}, {0, 1, 2, 3, 4, 5, 6, 7});
     auto scale = tensor({1}, {2.0f});
-    auto out = (weights + tokens) * scale + sum(unrepresentable_integer) + sum(float16_overflow);
+    auto out = (weights + tokens) * scale + sum(unrepresentable_integer) + sum(float16_overflow) + sum(rounded) +
+               sum(not_a_number);
     GenerateOptions options{genType::WGSL, "toy"};
     const auto kernel = generate(out, options);
     export_webgpu(kernel, dir, {{"tokens", tokens}, {"scale", scale}});
@@ -135,17 +138,20 @@ int main(int argc, char **argv) {
     for (const auto &b : buffers)
       if (const auto *weight = b.find("weight"))
         dtypes[weight->text] = member(member(tensors.header, weight->text), "dtype").text;
-    check(dtypes.size() == 3, "only the unnamed inputs are weights");
+    check(dtypes.size() == 5, "only the unnamed inputs are weights");
     for (const auto &[name, dtype] : dtypes) {
       const auto v = tensors.values(name);
       if (v.size() == 8) {
-        check(dtype == "F16", "fractional weights are float16");
-        const std::vector<float> want{0.5f, -2.0f, 65504.0f, 1.0f, 1.0f + 0x1p-9f, 0x1p-24f, -inf, 3.0f};
+        check(dtype == "F16", "weights float16 holds exactly are float16");
+        const auto want = weights->values();
         for (size_t i = 0; i < 8; ++i)
-          check(v[i] == want[i], "float16 rounds weight " + std::to_string(i) + " to nearest even");
+          check(std::bit_cast<std::uint32_t>(v[i]) == std::bit_cast<std::uint32_t>(want[i]),
+                "float16 keeps weight " + std::to_string(i) + " bit for bit");
       } else {
-        check(dtype == "F32", "an integer float16 cannot hold or an overflow keeps float32");
-        check(v[0] == 4097.0f || v[0] == 1e5f, "float32 values are exact");
+        check(dtype == "F32",
+              "an integer float16 cannot hold, an overflow, a rounded value or a NaN payload keeps float32");
+        check(v[0] == 4097.0f || v[0] == 1e5f || v[0] == 1.0f + 0x1p-11f || std::isnan(v[0]),
+              "float32 values are exact");
       }
     }
 
@@ -162,9 +168,8 @@ int main(int argc, char **argv) {
     check(stored_as.count({1e-8f}) && stored_as.at({1e-8f}) == "F32", "an epsilon float16 would make 0 keeps float32");
     check(stored_as.count({3e-6f, -1e-6f}) && stored_as.at({3e-6f, -1e-6f}) == "F32",
           "values below float16's normal range keep float32");
-    check(stored_as.size() == 3 && std::any_of(stored_as.begin(), stored_as.end(), [](const auto &entry) {
-            return entry.second == "F16" && entry.first.size() == 2 && entry.first[0] == 0.5f && entry.first[1] == 0.0f;
-          }), "a tiny value beside a large one rounds as float16 rounds the large one");
+    check(stored_as.count({0.5f, 1e-8f}) && stored_as.at({0.5f, 1e-8f}) == "F32",
+          "a tiny value beside a large one keeps the input float32");
 
     rejects<std::invalid_argument>([&] { export_webgpu(generate(out, {genType::C}), dir); }, "a C kernel");
     rejects<std::invalid_argument>([&] { export_webgpu(kernel, dir, {{"x", zeros({8})}}); },
@@ -265,6 +270,7 @@ int main(int argc, char **argv) {
       const auto &b = *by_storage.at(key);
       check(member(b, "bytes").number == (bits.size() * 2 + 3) / 4 * 4,
             key + " buffer holds 2 bytes an element, padded to a whole word");
+      check(member(b, "elements").number == bits.size(), key + " buffer names its element count");
       const auto &weight = member(b, "weight").text;
       check(member(member(narrow_tensors.header, weight), "dtype").text == dtype, key + " is stored as " + dtype);
       check(narrow_tensors.bytes(weight) == as_bytes(bits), key + " keeps its bits, NaN payloads included");

@@ -7,6 +7,7 @@
 #include <cstring>
 #include <limits>
 #include <memory>
+#include <numeric>
 #include <optional>
 #include <stdexcept>
 #include <string>
@@ -452,6 +453,16 @@ void ProgramExecutor::run() {
   op.finish();
   p.ready = std::move(ready);
   p.committable = true;
+  if (p.options.stage_timing) {
+    auto times = p.times.stage_ms.cbegin();
+    for (const auto &module : p.modules) {
+      const auto count = static_cast<std::ptrdiff_t>(module.generated().launches.size());
+      if (count)
+        source_capture::stage_time(ProgramAccess::capture_id(module),
+                                   std::accumulate(times, times + count, 0.0));
+      times += count;
+    }
+  }
 #endif
 }
 

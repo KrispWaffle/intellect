@@ -1,0 +1,57 @@
+ 12:51:17 up  3:56,  1 user,  load average: 1.92, 2.46, 2.63
+NVIDIA GeForce RTX 5070, 595.99.02
+== before run 1
+cpu bf16 weights, context 512, prompt 18 tokens, prefill and first token 1.77 s
+round 0: 32 tokens in 3.027 s, 10.57 tokens/s
+round 1: 32 tokens in 3.047 s, 10.50 tokens/s
+round 2: 32 tokens in 3.040 s, 10.53 tokens/s
+text: The lighthouse stood tall and proud, its beam slicing through the darkness like a scythe. It was a beacon of hope for the weary traveler, a guiding light in the vast expanse of the ocean. The keeper, a grizzled old man named Jack, tended to the light with a quiet devotion. He had been the keeper of this lighthouse for nigh on 20 years, and in that time, he had seen countless ships come and go, their crews safe and sound, thanks to the light that Jack had tended.
+
+It was a lonely job, to be sure. The sea was a harsh mistress, and she
+logits hash a066b5a430863c92
+== after run 1
+cpu bf16 weights, context 512, prompt 18 tokens, prefill and first token 1.66 s
+round 0: 32 tokens in 2.856 s, 11.20 tokens/s
+round 1: 32 tokens in 2.860 s, 11.19 tokens/s
+round 2: 32 tokens in 2.841 s, 11.26 tokens/s
+text: The lighthouse stood tall and proud, its beam slicing through the darkness like a scythe. It was a beacon of hope for the weary traveler, a guiding light in the vast expanse of the ocean. The keeper, a grizzled old man named Jack, tended to the light with a quiet devotion. He had been the keeper of this lighthouse for nigh on 20 years, and in that time, he had seen countless ships come and go, their crews safe and sound, thanks to the light that Jack had tended.
+
+It was a lonely job, to be sure. The sea was a harsh mistress, and she
+logits hash a066b5a430863c92
+== before run 2
+cpu bf16 weights, context 512, prompt 18 tokens, prefill and first token 1.78 s
+round 0: 32 tokens in 2.999 s, 10.67 tokens/s
+round 1: 32 tokens in 3.001 s, 10.66 tokens/s
+round 2: 32 tokens in 2.990 s, 10.70 tokens/s
+text: The lighthouse stood tall and proud, its beam slicing through the darkness like a scythe. It was a beacon of hope for the weary traveler, a guiding light in the vast expanse of the ocean. The keeper, a grizzled old man named Jack, tended to the light with a quiet devotion. He had been the keeper of this lighthouse for nigh on 20 years, and in that time, he had seen countless ships come and go, their crews safe and sound, thanks to the light that Jack had tended.
+
+It was a lonely job, to be sure. The sea was a harsh mistress, and she
+logits hash a066b5a430863c92
+== after run 2
+cpu bf16 weights, context 512, prompt 18 tokens, prefill and first token 1.66 s
+round 0: 32 tokens in 2.832 s, 11.30 tokens/s
+round 1: 32 tokens in 3.012 s, 10.62 tokens/s
+round 2: 32 tokens in 2.996 s, 10.68 tokens/s
+text: The lighthouse stood tall and proud, its beam slicing through the darkness like a scythe. It was a beacon of hope for the weary traveler, a guiding light in the vast expanse of the ocean. The keeper, a grizzled old man named Jack, tended to the light with a quiet devotion. He had been the keeper of this lighthouse for nigh on 20 years, and in that time, he had seen countless ships come and go, their crews safe and sound, thanks to the light that Jack had tended.
+
+It was a lonely job, to be sure. The sea was a harsh mistress, and she
+logits hash a066b5a430863c92
+== before run 3
+cpu bf16 weights, context 512, prompt 18 tokens, prefill and first token 1.76 s
+round 0: 32 tokens in 3.045 s, 10.51 tokens/s
+round 1: 32 tokens in 2.982 s, 10.73 tokens/s
+round 2: 32 tokens in 2.994 s, 10.69 tokens/s
+text: The lighthouse stood tall and proud, its beam slicing through the darkness like a scythe. It was a beacon of hope for the weary traveler, a guiding light in the vast expanse of the ocean. The keeper, a grizzled old man named Jack, tended to the light with a quiet devotion. He had been the keeper of this lighthouse for nigh on 20 years, and in that time, he had seen countless ships come and go, their crews safe and sound, thanks to the light that Jack had tended.
+
+It was a lonely job, to be sure. The sea was a harsh mistress, and she
+logits hash a066b5a430863c92
+== after run 3
+cpu bf16 weights, context 512, prompt 18 tokens, prefill and first token 1.66 s
+round 0: 32 tokens in 2.880 s, 11.11 tokens/s
+round 1: 32 tokens in 2.836 s, 11.28 tokens/s
+round 2: 32 tokens in 2.835 s, 11.29 tokens/s
+text: The lighthouse stood tall and proud, its beam slicing through the darkness like a scythe. It was a beacon of hope for the weary traveler, a guiding light in the vast expanse of the ocean. The keeper, a grizzled old man named Jack, tended to the light with a quiet devotion. He had been the keeper of this lighthouse for nigh on 20 years, and in that time, he had seen countless ships come and go, their crews safe and sound, thanks to the light that Jack had tended.
+
+It was a lonely job, to be sure. The sea was a harsh mistress, and she
+logits hash a066b5a430863c92
+ 12:52:56 up  3:58,  1 user,  load average: 9.99, 5.04, 3.53

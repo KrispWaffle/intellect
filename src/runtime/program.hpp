@@ -41,6 +41,7 @@ public:
   void commit() noexcept;
   const CudaTimings &cuda_timings() const;
   const CudaGraphInfo &cuda_graphs() const;
+  const NerveTimings &nerve_timings() const;
 
 private:
   struct Impl;

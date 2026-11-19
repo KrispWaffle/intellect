@@ -68,6 +68,10 @@ int main() {{
   std::iota(patterns.begin(), patterns.end(), std::uint16_t(0));
   export_webgpu(generate(tensor({{65536}}, StorageType::F16, patterns), {{genType::WGSL, "f16_copy"}}), out);
   export_webgpu(generate(tensor({{65536}}, StorageType::BF16, patterns), {{genType::WGSL, "bf16_copy"}}), out);
+  std::vector<std::uint16_t> pairs;
+  for (const auto h : patterns) pairs.insert(pairs.end(), {{std::uint16_t(0xFC00), h}});
+  auto shared = tensor({{65536, 1, 2}}, StorageType::F16, pairs);
+  export_webgpu(generate(max(expand(shared, {{65536, 4, 2}}), {{2}}), {{genType::WGSL, "f16_shared"}}), out);
   auto odd = tensor({{5}}, StorageType::BF16, {{{", ".join(map(str, ODD_BF16))}}});
   auto odd_x = tensor({{5}}, std::vector<float>(5));
   export_webgpu(generate(odd * odd_x, {{genType::WGSL, "odd_bf16"}}), out, {{{{"x", odd_x}}}});
@@ -142,6 +146,7 @@ def expected():
     return {"rows": rows, "counter": counter,
             "f16_copy": [[widened_bits(h, "f16") for h in range(65536)]],
             "bf16_copy": [[widened_bits(h, "bf16") for h in range(65536)]],
+            "f16_shared": [[widened_bits(h, "f16") for h in range(65536) for _ in range(4)]],
             "odd_bf16": [odd]}
 
 
@@ -242,6 +247,10 @@ def main():
                               capture_output=True, text=True, timeout=600)
     assert exported.returncode == 0, (exported.stdout, exported.stderr)
 
+    shared = json.loads((out / "f16_shared.json").read_text(encoding="utf-8"))
+    wgsl = shared["launches"][0]["wgsl"]
+    terms = wgsl.find("workgroupBarrier();", wgsl.find("workgroupBarrier();") + 1)
+    assert terms > 0 and "_tile0[" in wgsl[terms:], "f16_shared reads its patterns from workgroup memory"
     rows = json.loads((out / "rows.json").read_text(encoding="utf-8"))
     assert len(rows["launches"]) > 1 and "scratch" in [b["role"] for b in rows["buffers"]], \
         "rows runs several stages through scratch"
@@ -266,7 +275,8 @@ def main():
     (out / "silent.html").write_text("<!doctype html><title>reports nothing</title>\n", encoding="utf-8")
     (out / "runs.json").write_text(json.dumps({"rows": [{"x": sum(x, [])} for x in X_RUNS],
                                                "counter": [{"step": step} for step in STEP_RUNS],
-                                               "f16_copy": [{}], "bf16_copy": [{}], "odd_bf16": [{"x": ODD_X}]}),
+                                               "f16_copy": [{}], "bf16_copy": [{}], "f16_shared": [{}],
+                                               "odd_bf16": [{"x": ODD_X}]}),
                                    encoding="utf-8")
     server = Server(out)
     try:
@@ -278,7 +288,8 @@ def main():
             unavailable(str(error))
         print(f"the page matched on {report['adapter']}")
 
-        for name, run, element in [("rows", 1, 3), ("f16_copy", 0, 0x7C01), ("bf16_copy", 0, 0x0001)]:
+        for name, run, element in [("rows", 1, 3), ("f16_copy", 0, 0x7C01), ("bf16_copy", 0, 0x0001),
+                                   ("f16_shared", 0, 4 * 0x0001)]:
             wrong = copy.deepcopy(reference)
             wrong[name][run][element] += 1
             try:

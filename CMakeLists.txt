@@ -67,6 +67,7 @@ add_library(intellect_core STATIC
     src/runtime/cpu_pool.cpp
     src/runtime/jit.cpp
     src/runtime/module_cache.cpp
+    src/runtime/elf_loader.cpp
     src/runtime/execution.cpp
     src/runtime/function.cpp
     src/runtime/program.cpp

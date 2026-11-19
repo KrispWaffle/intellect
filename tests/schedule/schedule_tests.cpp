@@ -894,8 +894,8 @@ static void cpu_output_lanes_policy() {
     {"nn::conv2d over 3 channels", nn::conv2d(t({1, 3, 8, 8}), t({16, 3, 3, 3}), nullptr, 1, 1), 8, 3},
     {"nn::conv2d along channels", nn::conv2d(t({1, 3, 6, 6}), t({8, 3, 3, 3}), nullptr, 1, 1), 8, 1},
     {"batched products along columns", sum(t({2, 4, 5, 1}) * t({2, 1, 5, 8}), {2}), 8, 2},
-    {"batched products of a sliced exp along rows",
-     sum(t({2, 4, 5, 1}) * slice(exp(t({2, 1, 5, 64})), 3, 0, 8), {2}), 4, 1, true},
+    {"batched products of a stored slice of an exp along columns",
+     sum(t({2, 4, 5, 1}) * slice(exp(t({2, 1, 5, 64})), 3, 0, 8), {2}), 8, 2, true},
     {"batched products of two exps along columns",
      sum(exp(t({2, 4, 5, 1})) * exp(t({2, 1, 5, 8})), {2}), 8, 2, true},
     {"column products", mean(t({16, 12}) * t({16, 1}), {0}), 4, 0},
@@ -1337,7 +1337,7 @@ static void strict_legality() {
     }
   }
   std::cout << "Strict legality: " << accepted << " accepted, " << rejected << " rejected\n";
-  check(accepted == 6512 && rejected == 122396, "legality matrix: 6512 accepted and 122396 rejected");
+  check(accepted == 6510 && rejected == 119966, "legality matrix: 6510 accepted and 119966 rejected");
 }
 
 static KernelPlan strict_plan(genType backend) {
@@ -2506,16 +2506,17 @@ static void row_fusion() {
     };
     auto norms = plan(nn::softmax(layers(x, 3)), genType::CUDA, ScheduleMode::Default);
     const auto group = group_of(norms);
-    check(row_stages(norms) == 1 && norms.stages.back().schedule.kind == ScheduleKind::CudaTreeRow && group &&
-          group->reductions.size() == 4 && stored(norms) == 4, "stacked norms keep four reductions in the group");
+    check(row_stages(norms) == 4 && norms.stages.back().schedule.kind == ScheduleKind::CudaTreeRow && group &&
+          group->reductions.size() == 2 && stored(norms) == 3,
+          "each norm's centering is a row group with its mean, its variance a stored reduction");
     std::vector<ReduceKind> kinds;
     for (const auto &reduce : group->reductions) kinds.push_back(reduce->reduction.kind);
-    check(kinds == std::vector<ReduceKind>{ReduceKind::Mean, ReduceKind::Mean, ReduceKind::Max, ReduceKind::Sum},
-          "the group keeps the last norm and the softmax");
+    check(kinds == std::vector<ReduceKind>{ReduceKind::Max, ReduceKind::Sum},
+          "the last group is the softmax, evaluating the last norm");
     auto stacked = plan(layers(x, 20), genType::CUDA, ScheduleMode::Default);
-    check(row_stages(stacked) == 1 && group_of(stacked)->reductions.size() == 4 && stored(stacked) == 36 &&
-          generate_cuda(stacked, "rows").launches.size() == stacked.stages.size(),
-          "40 stacked reductions store the first 36");
+    check(row_stages(stacked) == 20 && group_of(stacked)->reductions.size() == 2 && stored(stacked) == 19 &&
+          stacked.stages.size() == 39 && generate_cuda(stacked, "rows").launches.size() == stacked.stages.size(),
+          "20 stacked norms take a row group and a reduction each, the last group computing the last norm");
     auto chain = x;
     for (int i = 0; i < 20000; ++i)
       chain = chain + tensor(0.5f);
@@ -3857,9 +3858,11 @@ static void shared_views() {
       check(stored(plan_stages(graph.lower(columns(slice(reduced, 0, 0, 3))), backend, mode)) ==
                 std::vector<Op>{Op::REDUCE},
             tag + " a shared slice of a reduction reads the reduction's stage");
-      check(stored(plan_stages(graph.lower(columns(slice(x * x, 0, 0, 3))), backend, mode)) ==
+      check(stored(plan_stages(graph.lower(columns(slice(exp(x) / x, 0, 0, 3))), backend, mode)) ==
                 std::vector<Op>{Op::SLICE},
-            tag + " a shared slice of an expression is stored once");
+            tag + " a shared slice of an expression that costs more than a store is stored once");
+      check(stored(plan_stages(graph.lower(columns(slice(x * x, 0, 0, 3))), backend, mode)).empty(),
+            tag + " both slices of a shared slice of x * x evaluate it");
     }
 }
 

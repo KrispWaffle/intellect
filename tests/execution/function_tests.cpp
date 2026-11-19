@@ -306,17 +306,25 @@ void cuda_construction() {
   FunctionOptions timed{Device::cuda(0)};
   timed.compile.cuda.graphs = timed.compile.cuda.stage_timing = true;
   invalid([&] { jit(identity, timed); }, "CUDA function graphs with stage timing");
+  for (FunctionOptions elsewhere : {cpu(), FunctionOptions{Device::cuda(0)}}) {
+    elsewhere.compile.nerve.stage_timing = true;
+    invalid([&] { jit(identity, elsewhere); }, "Nerve stage timing on another device");
+  }
 
   auto gpu = jit(identity, Device::cuda(0));
   rejects_exactly<std::logic_error>([&] { gpu.kernels({{2}}); }, "CUDA function kernels",
                                     "function jit:");
   check(!gpu.cuda_graphs({{2}}) && !gpu.cuda_timings({{2}}), "no CUDA program for unseen shapes");
+  rejects_exactly<std::logic_error>([&] { gpu.nerve_timings({{2}}); }, "CUDA function Nerve timings",
+                                    "function jit:");
   auto host = jit(identity, cpu());
   rejects_exactly<std::logic_error>([&] { host.kernels({{2}}); }, "C function kernels",
                                     "function jit:");
   rejects_exactly<std::logic_error>([&] { host.cuda_graphs({{2}}); }, "CPU function CUDA graphs",
                                     "function jit:");
   rejects_exactly<std::logic_error>([&] { host.cuda_timings({{2}}); }, "CPU function CUDA timings",
+                                    "function jit:");
+  rejects_exactly<std::logic_error>([&] { host.nerve_timings({{2}}); }, "CPU function Nerve timings",
                                     "function jit:");
 }
 

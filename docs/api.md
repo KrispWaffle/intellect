@@ -114,16 +114,17 @@ CUDA driver library; see [Nerve](nerve.md) for where it runs.
 | `device` | Unset: CPU for expressions; infer kind from an existing artifact, with CUDA ordinal 0. |
 | `backend` | Unset: C on CPU, CUDA on CUDA; existing artifacts keep their recorded backend. |
 | `graph` | Unset: name `"kernel"`, optimize true, native x86 ABI, `ScheduleMode::Default`. Engage with `emplace()` only for expressions. |
-| `native` | CPU only. The `JitOptions` compiler path, work root, 60-second compile timeout, and artifact-retention settings. |
+| `native` | CPU only. The `JitOptions` compiler path, work root, 60-second compile timeout, artifact-retention, module cache and `shared_library` settings. |
 | `cuda.context` | CUDA only. An optional shared `CudaContext`; its ordinal must equal the selected device. It does not select that device. |
-| `cuda.reuse_device_buffers` | True; CUDA host execution retains allocations and skips [unchanged inputs](cuda.md#unchanged-inputs): a kernel compares each input with a host copy of its last upload, and a `jit()` function checks each captured tensor's `version`. |
+| `cuda.reuse_device_buffers` | True; CUDA host execution retains allocations and skips [unchanged inputs](cuda.md#unchanged-inputs): a kernel skips a tensor input, and a `jit()` function a captured tensor, whose `version` has not moved since its last upload. |
 | `cuda.reuse_scratch` | False; CUDA scratch sharing is opt-in. |
 | `cuda.tune` | Disabled with a 250 ms budget; CUDA tuning is opt-in. |
 | `cuda.graphs` | False; replaying each kernel's launches as a [CUDA graph](cuda.md#cuda-graph-replay) is opt-in. |
 | `cuda.stage_timing` | False; per-launch GPU times in `timings().stage_ms` are opt-in ([stage timing](cuda.md#per-stage-timing)). Cannot be combined with `cuda.graphs`. |
-| `cuda.compile_cache_directory` | Empty, which disables the PTX cache. A directory keeps NVRTC's PTX for later compiles of the same source, by any process ([caches](benchmarks.md#caches-and-output)). |
+| `cuda.compile_cache_directory` | Empty, which disables the PTX cache. A directory keeps NVRTC's PTX for later compiles of the same source, by any process ([caches](benchmarks.md#ptx-cache)). |
 | `nerve.context` | Nerve only. An optional shared [`NerveContext`](nerve.md#keep-buffers-on-the-device); its ordinal must equal the selected device. |
 | `nerve.compile_cache_directory` | Nerve only. Empty, which disables the cubin cache. A directory keeps NVRTC's device code for later compiles of the same source, by any process ([cache](nerve.md#cache-compiled-code)). |
+| `nerve.stage_timing` | Nerve only. False; per-launch GPU times in `timings().stage_ms` and `nerve_timings()` are opt-in ([stage timing](nerve.md#time-each-stage)). |
 
 Nondefault settings for the inactive executor are rejected rather than ignored.
 For example, CPU compilation rejects CUDA tuning, and CUDA compilation rejects a
@@ -159,9 +160,11 @@ fields after construction rather than using designated initializers.
 Tensor; [CPU execution](#cpu-execution) gives the rules. Use an input binding's
 `argument_index`; original binding metadata remains unchanged after rebinding.
 Span bindings borrow storage, and Tensor bindings retain their owners. Host execution reads the current values
-each call, including after borrowed storage changes. On WebGPU, a write through a
-span that an earlier `values()` call returned is not seen; call `values()` again
-before writing, as [what a run does](webgpu.md#what-a-run-does) describes.
+each call, including after borrowed storage changes. On CUDA, Nerve and WebGPU, a
+write through a span that an earlier `values()` call returned is not seen; call
+`values()` again before writing, as [unchanged inputs](cuda.md#unchanged-inputs)
+describes. A span bound with `bind_input` has no `version`, so those devices
+upload it on every run.
 Shapes are fixed at compile time. `reset_inputs()` restores original inputs. Output spans must have the exact
 size and must not overlap active inputs. Do not run or rebind one kernel concurrently.
 See [examples/basics/execution.cpp](https://github.com/KrispWaffle/intellect/blob/main/examples/basics/execution.cpp) for checked rebinding and
@@ -295,11 +298,14 @@ The function sees placeholder inputs while it is traced:
   call reads their current values, so updating `w->values()` changes the next
   result without recompiling. On CUDA, Nerve and WebGPU, call `values()` for
   each update: writing through a span that an earlier `values()` call returned
-  leaves the tensor's `version`, so the next call does not upload it. A captured tensor may hold f16 or bf16 on C,
-  CUDA, Nerve and WebGPU: the kernels' loads widen it, and an output that is such a
-  tensor gets a copy stage that widens it. Inputs, outputs and `write_back` tensors must
-  hold float32, and an f16 or bf16 one throws `std::invalid_argument` naming
-  its storage.
+  leaves the tensor's `version`, so the next call does not upload it. A captured tensor
+  or a call's input may hold f16 or bf16 on C, CUDA, Nerve and WebGPU: the
+  kernels' loads widen it, and an output that is such a tensor gets a copy stage that
+  widens it. A function traces a plan per input shapes and storage types, so a bf16
+  input and a float32 input of one shape run two plans; `compile()`, `kernels()`,
+  `cuda_timings()` and `cuda_graphs()` name the plan for float32 inputs of the shapes
+  they take. Outputs and `write_back` tensors hold float32, the values the kernels
+  compute, and an f16 or bf16 one throws `std::invalid_argument` naming its storage.
 - Tensors the function creates, and host values such as `tensor(scale)`, become
   constants of the trace.
 - With LLVM, assembly and WebGPU, outputs compile as separate kernels, so a
@@ -314,7 +320,9 @@ kernels, so `kernels()` throws `std::logic_error` for C and CUDA functions;
 `intellect inspect` lists a program's stages. For a CUDA function,
 `f.cuda_graphs(input_shapes)` and `f.cuda_timings(input_shapes)` return the
 program's graph counters and timings, or null when those shapes have no plan;
-they throw `std::logic_error` for other functions. Inspection does not count as a
+they throw `std::logic_error` for other functions. For a Nerve function,
+`f.nerve_timings(input_shapes)` returns the program's
+[stage times](nerve.md#time-each-stage) the same way. Inspection does not count as a
 call for eviction. A returned pointer stays valid while its plan is cached:
 calls that add plans keep it, and evicting that plan, `clear()` or destroying the
 function ends it. Moving a function moves its plans. `clear()` drops every plan.
@@ -380,8 +388,9 @@ the state stays on the device:
 | `upload_state()` | Replaces the program's values with the host tensors', discarding updates not yet downloaded. After a failed upload, calls and downloads throw `std::logic_error` until an upload succeeds. |
 | `clear()` or destruction | Discards updates not yet downloaded. |
 
-The state lives in one plan, so a call with input shapes other than the first
-call's throws. Before the first call, `download_state()` and `upload_state()`
+The state lives in one plan, so a call with input shapes or storage types other
+than the first call's throws; `compile(input_shapes)` traces that plan for
+float32 inputs. Before the first call, `download_state()` and `upload_state()`
 do nothing; a function without `resident` throws `std::logic_error` from both.
 `Optimizer::compile` on C, CUDA and Nerve builds a function whose `write_back` tensors
 are the optimizer's targets, and a [resident training step](resident-training.md)
@@ -587,9 +596,39 @@ must use the native ABI. Foreign assembly ABIs are rejected. Compiler selection
 uses `JitOptions::compiler`, then the configured `INTELLECT_JIT_CC` or
 `INTELLECT_JIT_CLANG`, then PATH.
 
-Compilation failures and timeouts throw exceptions with compiler diagnostics.
+Compilation failures throw exceptions with compiler diagnostics.
 `compile_timeout` defaults to 60 seconds. The JIT invokes the compiler directly,
 without a shell, so on Windows the compiler must be an `.exe`.
+
+`compile_memory_limit` bounds the bytes the compiler and every process it
+starts hold together. A JitKernel loaded in memory runs one compiler per
+source at once, its kernel's and its entry's, and each has the whole limit;
+the entry's needs little. It defaults to `default_compile_memory_limit()`: half the
+machine's physical memory, at most 16 GiB. With GCC 13.3, the largest kernel
+measured, a 96-layer transformer's training step, compiles in 9 GiB, while one
+generated kernel once grew past 50 GB, which the limit stops in under half a
+minute instead of at the timeout
+([measurements](https://github.com/KrispWaffle/intellect/blob/main/benchmarks/2026-11-19-compiler-memory/README.md)).
+Linux counts the resident and swapped memory of the compiler and its
+descendants, macOS their physical footprint, and Windows the most the
+compiler's job has committed. On Linux and macOS a process whose parent
+exits before it is no longer a descendant and no longer counts. The JIT checks every 200 ms, so on
+Linux and macOS a compile that ends sooner is never measured. Windows keeps
+the job's peak, so it also checks the limit when the compile ends. Other
+systems do not enforce the limit.
+
+A compile that times out or exceeds the limit throws an error that says which,
+without the compiler's output. On Linux and macOS the JIT first sends SIGABRT
+to the compiler process using the most memory among those that catch it, and
+gives the compiler up to a second to end. GCC then names the function it was
+compiling, and the error names that stage:
+
+```text
+jit: compiling stage 6 of the C kernel 'kernel' with '/usr/bin/gcc' used more than its 16 GiB memory limit; raise JitOptions::compile_memory_limit
+```
+
+On POSIX the compiler runs with `TMPDIR` set to the compile's work directory,
+so its temporary files go with that directory.
 Generated code runs with the host process's permissions.
 
 An empty `work_root` defaults to `temp_directory_path()`, which honors
@@ -600,13 +639,40 @@ behind; Windows keeps a loaded DLL's file, so its directory goes with the
 kernel. `keep_artifacts=true` retains it for inspection, including failures.
 On POSIX the JIT refuses a `work_root` that another user owns, or that others
 may write without the sticky bit, since they could replace the module before
-it loads. A cache hit copies the module into the work directory first, so
-these rules hold for cached modules too.
+it loads. A cache hit of a shared library copies it into the work directory
+first, so these rules hold for cached modules too.
+
+### Loading modules
+
+On Linux x86-64 the JIT compiles each source to an object (`kernel.o`,
+`entry.o`, or `program.o`, one compiler per source, at once) and loads the
+objects in memory: no linker and no module file. Its loader maps the objects
+writable, applies their relocations, then makes code read and execute only and
+constants read only, so no page is ever writable and executable. The objects'
+own global definitions bind first, as `-Wl,-Bsymbolic` binds a shared
+library's, then the process's symbols, then libm, so math functions run the
+same code as from a shared library. Destroying the kernel unmaps it. A miss
+skips the link, and a JitKernel's entry compiles beside its kernel; a hit is
+as fast as before ([JIT loading](performance.md#jit-loading)).
+
+Elsewhere, and with `JitOptions::shared_library = true`, the JIT links a
+shared library (`module.so`, `module.dylib` or `module.dll`) and loads it with
+`dlopen` or `LoadLibraryExW`. Set `shared_library` to debug or profile
+generated code: gdb, perf and other profilers find a shared library's
+symbols, but code loaded in memory has no file for them to read.
+
+The in-memory loader refuses objects it does not handle and the JIT then
+builds a shared library instead: thread-local storage, a constructor, a
+relocation type other than the ones GCC and clang write for `-fPIC` code, a
+symbol the process does not define, or a damaged object. Each refusal counts
+in `jit_detail::loader_fallbacks()`, and a [trace](viz.md) records the count
+and the latest reason in its run's `loaders`, under `fallbacks`, beside the
+loader each backend used last.
 
 ### Module cache
 
-`compile_cache_directory` keeps every module the JIT builds, for later builds
-in any process. It defaults to `default_jit_cache_directory()`:
+`compile_cache_directory` keeps every module the JIT builds, objects or a
+shared library, for later builds in any process. It defaults to `default_jit_cache_directory()`:
 `$XDG_CACHE_HOME/intellect/jit` when that variable is absolute, else
 `~/.cache/intellect/jit`; `~/Library/Caches/intellect/jit` on macOS; and
 `%LOCALAPPDATA%\intellect\cache\jit` on Windows. When the variable it needs is
@@ -616,11 +682,16 @@ build runs the compiler.
 A build's key is the SHA-256 of the intellect version, the process's
 architecture, the compiler's path as given or found, its file's canonical path,
 size and modification time, the compiler arguments, and every source file's
-name and text. On a hit the JIT copies the stored module into
-the build's work directory and loads that copy instead of starting the
-compiler. The work directory then holds the sources and the module but no
-`compiler.log`; `work_root`, `keep_artifacts` and cleanup on unload work as on
-a miss. Failed builds are not stored. Neither is a source that contains the word
+name and text. The arguments differ between objects (`-c`) and a shared
+library (`-shared`), so each has its own records, and records written before
+in-memory loading, which hold shared libraries, still serve only
+`shared_library` builds. On a hit the JIT loads the stored objects, or copies
+the stored shared library into the build's work directory and loads that
+copy, instead of starting the compiler. The work directory then holds the
+sources, with `keep_artifacts` the objects or the module, and no compiler
+log; `work_root`, `keep_artifacts` and cleanup on unload work as on a miss. A
+record of objects that the loader cannot take is compiled again and
+replaced. Failed builds are not stored. Neither is a source that contains the word
 `include`, `include_next`, `import`, `embed` or `incbin`, because the key cannot
 see the files that `#include`, `#include_next`, `#import`, `#embed` or an
 assembler `.include` or `.incbin` reads. A word inside a longer identifier,
@@ -1138,6 +1209,14 @@ holds exactly, so a file with int64 position ids, label tensors or boolean
 masks loads as float32 tensors, and saving it again writes F32.
 `nn::load(path, nn::HalfFloats::Widen)` also widens F16 and BF16 exactly
 (subnormals, `-0`, infinities and NaN payloads included), as `widen()` does.
+`nn::load(path, nn::HalfFloats::Keep, nn::Float32s::RoundToBF16)` instead
+rounds each F32 element to the nearest bf16, ties to even, into a bf16 tensor
+of half the memory; a NaN stays a NaN with its sign and the top of its payload,
+and integer and BOOL tensors still widen to float32. It changes a float32
+checkpoint's values: GPT-2's logits move by up to 0.72% of the largest one and
+2 of 53 positions of a text change their most likely token
+([benchmarks/2026-11-19-gpt2-bf16](https://github.com/KrispWaffle/intellect/tree/main/benchmarks/2026-11-19-gpt2-bf16)).
+With `HalfFloats::Widen` it also widens the F16 and BF16 entries.
 C, LLVM, CUDA, Nerve and WGSL kernels read f16 and bf16 inputs, but
 `generate()` refuses them for assembly, and training needs float32: an
 optimizer refuses an f16 or bf16 parameter, and optimizer and generator state
@@ -1431,10 +1510,10 @@ entry name, input and output shapes and launch size
 operation ([hand-written operations](cuda.md#hand-written-operations)).
 `CudaJitOptions` selects `device` (default 0) and `reuse_device_buffers`
 (default true). The first nonempty run allocates input, scratch and output device
-buffers; the instance retains them until destruction, with a host copy of each
-input's last upload. This saves repeated allocation and lets a run skip
-[inputs whose bytes did not change](cuda.md#unchanged-inputs), but holds device
-and host memory while the kernel is idle. Set the option to false before
+buffers; the instance retains them until destruction. This saves repeated
+allocation and lets a run skip
+[tensor inputs whose `version` did not move](cuda.md#unchanged-inputs), but holds
+device memory while the kernel is idle. Set the option to false before
 compiling for per-call allocation and release instead; every run then uploads
 every input. Both modes download the output on every nonempty run. See the [CUDA guide](cuda.md) for input
 lifetime, empty programs, timings, launch metadata and deployment requirements.

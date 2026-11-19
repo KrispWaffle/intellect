@@ -90,12 +90,20 @@ void start_next(std::uint32_t *descriptor, const qmd::Format &format, std::uint6
   set(descriptor, format.dependent_qmd0_enable, 1);
 }
 
-void write_when_finished(std::uint32_t *descriptor, const qmd::Format &format, std::uint64_t address, std::uint32_t value) {
-  set(descriptor, format.release0_address, address);
-  set(descriptor, format.release0_payload_lower, value);
-  set(descriptor, format.release0_structure_size, qmd::RELEASE_STRUCTURE_SIZE_SEMAPHORE_ONE_WORD);
-  set(descriptor, format.release0_enable, 1);
+void write_when_finished(std::uint32_t *descriptor, const qmd::Release &release, std::uint64_t address, std::uint32_t value,
+                         std::uint32_t structure_size) {
+  set(descriptor, release.address, address);
+  set(descriptor, release.payload_lower, value);
+  set(descriptor, release.structure_size, structure_size);
+  set(descriptor, release.enable, 1);
 }
+
+struct Stamp {
+  std::uint32_t payload, unused;
+  std::uint64_t ns;
+};
+static_assert(sizeof(Stamp) == 16);
+constexpr std::uint32_t end_payload(size_t launch) { return Device::start_stamp_payload + 1 + static_cast<std::uint32_t>(launch); }
 
 void rtc(nvrtcResult result, const char *call) {
   if (result != NVRTC_SUCCESS) fail(std::string(call) + ": " + nvrtcGetErrorString(result));
@@ -158,6 +166,8 @@ struct NerveKernel::Impl {
   std::vector<std::uint64_t> own;
   bool own_inputs_and_output = false;
   Control control;
+  Memory stamps;
+  NerveTimings timings;
   std::uint64_t blocks_at = 0, stride = 0;
   struct Arguments {
     std::uint64_t at;
@@ -179,6 +189,7 @@ struct NerveKernel::Impl {
     if (!state) return;
     std::lock_guard lock(state->mutex);
     for (Memory &m : owned) state->release(m);
+    state->release(stamps);
     state->give_control(control);
   }
 
@@ -229,7 +240,7 @@ struct NerveKernel::Impl {
     own_inputs_and_output = true;
   }
 
-  void load(const Cubin &cubin) {
+  void load(const Cubin &cubin, bool timed) {
     const auto &bindings = kernel.bindings;
     const Generation &generation = *state->generation;
     const qmd::Format &format = *generation.descriptor;
@@ -269,6 +280,7 @@ struct NerveKernel::Impl {
       stride = std::max(stride, qmd_bytes + round_up(cubin.kernels.at(launch->entry_name).constant0.size(), 256));
     blocks_at = cubin.image.size();
     control = state->take_control(blocks_at + stride * active.size(), 4096);
+    if (timed && !active.empty()) stamps = state->allocate_pinned(sizeof(Stamp) * (active.size() + 1));
     std::memcpy(control.host, cubin.image.data(), cubin.image.size());
     cubin.relocate(control.host, control.address);
 
@@ -320,11 +332,16 @@ struct NerveKernel::Impl {
         for (const CubinConstants &c : *list) constant_buffer(c.index, control.address + c.offset, c.bytes);
       if (i + 1 < active.size()) {
         start_next(q.data(), format, descriptor_address + stride);
-        write_when_finished(q.data(), format, state->finished_stages_signal(), static_cast<std::uint32_t>(i + 1));
+        write_when_finished(q.data(), format.release0, state->finished_stages_signal(), static_cast<std::uint32_t>(i + 1),
+                            qmd::RELEASE_STRUCTURE_SIZE_SEMAPHORE_ONE_WORD);
       } else {
         const std::uint32_t once_the_host_sees_its_writes = qmd::CWD_MEMBAR_TYPE_L1_SYSMEMBAR;
         set(q.data(), format.cwd_membar_type, once_the_host_sees_its_writes);
       }
+      // A four-word release writes the GPU's timer after the payload.
+      if (stamps.address)
+        write_when_finished(q.data(), format.release1, stamps.address + (i + 1) * sizeof(Stamp), end_payload(i),
+                            qmd::RELEASE_STRUCTURE_SIZE_SEMAPHORE_FOUR_WORDS);
       std::memcpy(blocks.data() + i * stride, q.data(), qmd_bytes);
     }
     if (!blocks.empty()) std::memcpy(control.host + blocks_at, blocks.data(), blocks.size());
@@ -339,13 +356,39 @@ struct NerveKernel::Impl {
     return true;
   }
   void start(bool invalidate, const std::string &what, std::span<const std::string> names) const {
-    state->launch(control.address + blocks_at, invalidate, what, names);
+    state->launch(control.address + blocks_at, invalidate, what, names, stamps.address);
+  }
+  void clear_stamps() const {
+    if (stamps.host) std::memset(stamps.host, 0, sizeof(Stamp) * (launches.size() + 1));
   }
   void launch(const std::vector<std::uint64_t> &addresses) {
     for (size_t a = 0; a < addresses.size(); ++a) stale |= rewrite(a, addresses[a]);
     if (launches.empty()) return;
+    clear_stamps();
     start(stale, what, stages);
     stale = false;
+  }
+  const volatile Stamp &stamp(size_t slot) const { return reinterpret_cast<const volatile Stamp *>(stamps.host)[slot]; }
+  std::uint64_t start_ns() const {
+    if (stamp(0).payload != Device::start_stamp_payload) fail("the timestamp of the run's start did not land while " + what);
+    return stamp(0).ns;
+  }
+  std::uint64_t append_times(std::uint64_t since, std::vector<double> &ms) const {
+    for (size_t i = 0; i < launches.size(); ++i) {
+      const volatile Stamp &end = stamp(i + 1);
+      if (end.payload != end_payload(i)) fail("the timestamp of stage " + stages[i] + " did not land while " + what);
+      const std::uint64_t ns = end.ns;
+      // A launch's end is stamped more coarsely than the run's start.
+      ms.push_back(ns > since ? static_cast<double>(ns - since) / 1e6 : 0.0);
+      since = std::max(since, ns);
+    }
+    return since;
+  }
+  void record_times() {
+    if (!stamps.host) return;
+    std::vector<double> ms;
+    append_times(start_ns(), ms);
+    timings.stage_ms = std::move(ms);
   }
 };
 
@@ -374,13 +417,14 @@ NerveKernel NerveKernel::compile(GeneratedKernel kernel, const NerveOptions &opt
   {
     std::lock_guard lock(impl->state->mutex);
     impl->state->throw_if_poisoned();
-    impl->load(cubin);
+    impl->load(cubin, options.stage_timing);
   }
   impl->capture.id = source_capture::compiled(impl->kernel);
   return NerveKernel(std::move(impl));
 }
 
 const GeneratedKernel &NerveKernel::generated() const { return checked().kernel; }
+const NerveTimings &NerveKernel::timings() const { return checked().timings; }
 NerveContext NerveKernel::context() const { return NerveContext(checked().state); }
 
 void NerveKernel::bind_input(size_t argument_index, std::span<const float> values) {
@@ -408,6 +452,7 @@ void NerveKernel::reset_inputs() {
 void NerveKernel::run_into(std::span<float> output) const {
   checked();
   Impl &k = *impl;
+  k.timings.stage_ms.clear();
   if (source_capture::on_run && !k.capture.sampled) {
     source_capture::on_run(k.capture, this,
                            [](const void *object, std::span<float> values) {
@@ -440,6 +485,7 @@ void NerveKernel::run_into(std::span<float> output) const {
   }
   k.launch(k.own);
   device.download(output.data(), k.own.back(), out.byte_size);
+  k.record_times();
 }
 
 std::vector<float> NerveKernel::run() const {
@@ -452,6 +498,7 @@ void NerveKernel::run_device(std::span<const NerveDeviceInput> inputs, NerveDevi
   if (source_capture::on_unsupported) source_capture::on_unsupported("run_device()");
   checked();
   Impl &k = *impl;
+  k.timings.stage_ms.clear();
   source_capture::Profile profile(source_capture::Kind::Kernel, k.capture.id, k.capture.id);
   const auto &bindings = k.kernel.bindings;
   NerveDeviceBuffer::Impl &out = output.checked();
@@ -486,6 +533,10 @@ void NerveKernel::run_device(std::span<const NerveDeviceInput> inputs, NerveDevi
   out.ready = false;
   k.launch(addresses);
   out.ready = true;
+  if (k.stamps.host) {
+    device.drain();
+    k.record_times();
+  }
 }
 
 namespace nerve_detail {
@@ -503,7 +554,8 @@ void ProgramAccess::link(NerveKernel &kernel, std::uint32_t offset, const NerveK
     std::uint8_t *descriptor = k.control.host + k.blocks_at + i * k.stride;
     std::memcpy(q.data(), descriptor, q.size() * 4);
     if (i + 1 == k.launches.size()) start_next(q.data(), format, next->impl->control.address + next->impl->blocks_at);
-    write_when_finished(q.data(), format, k.state->finished_stages_signal(), static_cast<std::uint32_t>(offset + i + 1));
+    write_when_finished(q.data(), format.release0, k.state->finished_stages_signal(), static_cast<std::uint32_t>(offset + i + 1),
+                        qmd::RELEASE_STRUCTURE_SIZE_SEMAPHORE_ONE_WORD);
     std::memcpy(descriptor, q.data(), q.size() * 4);
   }
 }
@@ -516,6 +568,16 @@ void ProgramAccess::run(const NerveKernel &first, bool invalidate, const std::st
                         std::span<const std::string> stages) {
   first.impl->start(invalidate, what, stages);
 }
+
+void ProgramAccess::clear_stamps(const NerveKernel &kernel) { kernel.impl->clear_stamps(); }
+
+std::uint64_t ProgramAccess::start_ns(const NerveKernel &kernel) { return kernel.impl->start_ns(); }
+
+std::uint64_t ProgramAccess::append_times(const NerveKernel &kernel, std::uint64_t since, std::vector<double> &ms) {
+  return kernel.impl->append_times(since, ms);
+}
+
+std::uint64_t ProgramAccess::capture_id(const NerveKernel &kernel) { return kernel.impl->capture.id; }
 }
 #else
 namespace {
@@ -534,6 +596,7 @@ const NerveKernel::Impl &NerveKernel::checked() const {
 }
 NerveKernel NerveKernel::compile(GeneratedKernel, const NerveOptions &, std::source_location) { disabled(); }
 const GeneratedKernel &NerveKernel::generated() const { return checked().kernel; }
+const NerveTimings &NerveKernel::timings() const { disabled(); }
 NerveContext NerveKernel::context() const { disabled(); }
 void NerveKernel::bind_input(size_t, std::span<const float>) { disabled(); }
 void NerveKernel::bind_input(size_t, std::shared_ptr<const Tensor>) { disabled(); }

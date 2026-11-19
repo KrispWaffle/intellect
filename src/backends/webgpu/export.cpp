@@ -11,7 +11,6 @@
 #include <cstdint>
 #include <cstdlib>
 #include <fstream>
-#include <limits>
 #include <span>
 #include <set>
 #include <sstream>
@@ -36,30 +35,10 @@ std::uint16_t to_half(float value) {
   return sign | static_cast<std::uint16_t>((rebased + 0x0fffu + ((rebased >> 13) & 1u)) >> 13);
 }
 
-float from_half(std::uint16_t half) {
-  const float sign = half & 0x8000u ? -1.0f : 1.0f;
-  const int exponent = (half >> 10) & 0x1f, fraction = half & 0x3ff;
-  if (exponent == 0) return sign * std::ldexp(static_cast<float>(fraction), -24);
-  if (exponent == 31) return fraction ? std::numeric_limits<float>::quiet_NaN() : sign * INFINITY;
-  return sign * std::ldexp(static_cast<float>(fraction + 1024), exponent - 25);
-}
-
-// float16 rounds a normal value by at most 2^-11 of itself, but a value
-// below 2^-14 by up to 2^-25 absolute, so an epsilon of 1e-8 becomes 0.
-constexpr float half_relative_rounding = 0x1p-11f;
-
-bool fits_half(std::span<const float> values) {
-  float largest = 0;
-  for (float v : values)
-    if (std::isfinite(v)) largest = std::max(largest, std::fabs(v));
-  if (largest >= 65520.0f) return false;
-  for (float v : values) {
-    if (!std::isfinite(v)) continue;
-    const float rounded = from_half(to_half(v));
-    if (v == std::trunc(v) && rounded != v) return false;
-    if (std::fabs(rounded - v) > largest * half_relative_rounding) return false;
-  }
-  return true;
+bool exact_half(std::span<const float> values) {
+  return std::all_of(values.begin(), values.end(), [](float v) {
+    return tensor_detail::widen_bits(to_half(v), StorageType::F16) == std::bit_cast<std::uint32_t>(v);
+  });
 }
 
 void write(const fs::path &path, std::string_view bytes) {
@@ -85,6 +64,7 @@ struct Page {
     const char *role;
     std::string weight;
     StorageType storage = StorageType::F32;
+    size_t elements = 0;
   };
   struct Launch {
     const KernelLaunch *launch;
@@ -122,6 +102,7 @@ struct Page {
     if (!tensor || !tensor->has_storage())
       reject(weight + " has no array storage of its shape");
     buffers[buffer].storage = tensor->storage_type();
+    buffers[buffer].elements = static_cast<size_t>(tensor->numel());
     const auto bytes = tensor->bytes();
     if (std::all_of(bytes.begin(), bytes.end(), [](std::byte b) { return b == std::byte{0}; })) return;
     buffers[buffer].weight = weight;
@@ -149,7 +130,9 @@ void write_page(const Page &page, const fs::path &dir) {
     const auto &b = page.buffers[i];
     meta << (i ? "," : "") << "\n    {\"bytes\": " << b.bytes << ", \"role\": \"" << b.role << '"'
          << (b.weight.empty() ? "" : ", \"weight\": " + json::quote(b.weight))
-         << (b.storage == StorageType::F32 ? "" : std::string(", \"storage\": \"") + storage_name(b.storage) + '"')
+         << (b.storage == StorageType::F32 ? ""
+                                            : std::string(", \"storage\": \"") + storage_name(b.storage) +
+                                                  "\", \"elements\": " + std::to_string(b.elements))
          << '}';
   }
   meta << "\n  ],\n  \"launches\": [";
@@ -182,7 +165,7 @@ void write_page(const Page &page, const fs::path &dir) {
   size_t offset = 0;
   for (const auto &[name, tensor] : page.weights) {
     const StorageType storage = tensor->storage_type();
-    half.push_back(storage == StorageType::F32 && fits_half(tensor->values()));
+    half.push_back(storage == StorageType::F32 && exact_half(tensor->values()));
     const char *dtype = storage == StorageType::F16 || half.back() ? "F16"
                         : storage == StorageType::BF16          ? "BF16"
                                                                 : "F32";

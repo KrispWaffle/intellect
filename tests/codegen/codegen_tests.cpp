@@ -2979,8 +2979,14 @@ static void deep_shared_remap(int depth) {
     for (int i = 0; i < depth; i++)
       y = (y + transpose(y)) * tensor(0.5f);
     deep_progress("built");
-    check_deep("shared_remap", y, 1, false, 2 * static_cast<size_t>(depth), expect,
-               static_cast<size_t>(depth) - 1);
+    const size_t levels = static_cast<size_t>(depth), stored_levels = (levels + 1) / 2;
+    const size_t operations = 2 * stored_levels + 4 * (levels - stored_levels);
+    check_deep("shared_remap", y, 1, false, operations, expect, stored_levels - 1);
+    for (genType backend : {genType::CUDA, genType::WGSL}) {
+      const size_t stages = generate(y, options_for(backend, "deep", false)).plan.stages.size();
+      check(stages >= levels / 3, "shared_remap: " + backend_name(backend) + " stores " +
+                                      std::to_string(stages) + " of " + std::to_string(levels) + " levels");
+    }
   }
   deep_progress("destroyed");
 }

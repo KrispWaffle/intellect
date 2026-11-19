@@ -2,6 +2,7 @@
 import argparse
 import csv
 import io
+import json
 import os
 from pathlib import Path
 import re
@@ -26,9 +27,9 @@ def main():
         fixture = Path(__file__).resolve().parent
         prefix = [args.cli, "--config", args.config, "--cache-dir", str(root / "cache")]
 
-        def run(*tail, code=0, may_skip=False):
+        def run(*tail, code=0, may_skip=False, env=None):
             result = subprocess.run([*prefix, *map(str, tail)], cwd=root,
-                                    env=dict(os.environ, VIZ="0"), capture_output=True,
+                                    env=dict(os.environ, VIZ="0", **(env or {})), capture_output=True,
                                     text=True, timeout=180)
             if may_skip and result.returncode == 77 and not args.require:
                 print(result.stderr, file=sys.stderr)
@@ -58,6 +59,26 @@ def main():
         assert all(r["kernel_id"] == inventory[0]["kernel_id"] for r in profile), profile
         refused = run("bench", resident, "cuda", code=1)
         assert "does not support CUDA Program execution" in refused.stderr and not refused.stdout
+
+        timed_inventory = list(csv.DictReader(io.StringIO(run("inspect", resident, "cuda-timed").stdout)))
+        assert [r["kernel"] for r in timed_inventory] == captured, timed_inventory
+        trace_path = root / "timed trace.json"
+        profiled = run("profile", "--viz", resident, "cuda-timed", env={"VIZ_PATH": str(trace_path)})
+        assert "resident CUDA stage times" in profiled.stderr, profiled.stderr
+        profile = list(csv.DictReader(io.StringIO(profiled.stdout)))
+        program = [r for r in profile if r["kind"] == "program"]
+        stages = [r for r in profile if r["kind"] == "stage"]
+        assert len(program) == 1 and program[0]["calls"] == "3", profile
+        assert [(r["kernel_id"], r["kernel"]) for r in stages] == [
+            (r["kernel_id"], r["kernel"]) for r in timed_inventory], profile
+        assert all(r["backend"] == "cuda" and r["calls"] == program[0]["calls"] and r["failures"] == "0"
+                   and float(r["min_ms"]) > 0 for r in stages), stages
+        assert sum(float(r["total_ms"]) for r in stages) <= float(program[0]["total_ms"]), profile
+        trace = json.loads(trace_path.read_text())
+        traced_stages = {r["id"] for r in trace["profile"] if r["kind"] == "stage" and r["backend"] == "cuda"}
+        assert traced_stages == {int(r["kernel_id"]) for r in stages}, trace["profile"]
+        assert traced_stages <= {i for kernel in trace["kernels"] for i in kernel.get("compiled_ids", [])}, \
+            "the viewer opens each GPU stage row's stage"
 
         step = fixture / "source_capture_step.cpp"
         profiled = run("profile", step, "cuda")

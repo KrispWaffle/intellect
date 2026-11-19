@@ -226,6 +226,7 @@ std::optional<std::string> cache_key(const GeneratedKernel &requested, Device de
       text("cpu");
       text(cpu_model());
       text(std::to_string(cpu_threads()));
+      text(std::to_string(options.native.compile_memory_limit));
       const auto compiler = jit_detail::compiler_path(options.native, requested.backend);
       const auto file = fs::canonical(compiler);
       text(compiler.string());
