@@ -12,6 +12,9 @@
 #include <sstream>
 #include <stdexcept>
 #include <system_error>
+#ifdef __APPLE__
+#include <sys/sysctl.h>
+#endif
 #ifndef _WIN32
 #include <cerrno>
 #include <fcntl.h>
@@ -71,6 +74,12 @@ std::string machine_name() {
 }
 
 std::string cpu_name() {
+#ifdef __APPLE__
+  char name[256] = {};
+  size_t size = sizeof name - 1;
+  if (sysctlbyname("machdep.cpu.brand_string", name, &size, nullptr, 0) != 0) return {};
+  return trim(name);
+#endif
   std::ifstream in("/proc/cpuinfo");
   for (std::string line; std::getline(in, line);)
     if (line.starts_with("model name"))
