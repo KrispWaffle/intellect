@@ -3,7 +3,7 @@
 # with stage timing off, and the branch with it on, under the exclusive locks.
 set -u
 here=$(cd "$(dirname "$0")" && pwd)
-out=${1:-$here/passes.txt}
+out=$(realpath -m "${1:-$here/passes.txt}")
 quiet=0
 while [ $quiet -lt 3 ]; do
   busy=$(pgrep -c -x 'ctest|cmake|cc1plus|cicc|ptxas|nvcc' || true)

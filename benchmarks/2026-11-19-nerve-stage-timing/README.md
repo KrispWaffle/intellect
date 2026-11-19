@@ -6,7 +6,7 @@ off, Nerve runs as fast as before: one launch, a 64-launch chain and a
 With it on, the training step costs 2.1 µs more (66.3 to 68.4 µs, 3%). A
 single `run_device` costs 5.2 µs instead of 2.2 µs, mostly because a timed run
 waits for its launch instead of returning once it is queued. Each stage's time
-reads 1 to 3 µs less than the CUDA backend's for the same kernel.
+reads 1.1 to 2.3 µs less than the CUDA backend's for the same kernels.
 
 ## Conditions
 
@@ -19,7 +19,7 @@ reads 1 to 3 µs less than the CUDA backend's for the same kernel.
   is under 2.5 for three checks 20 s apart. It then holds
   `/tmp/intellect-quiet.lock` and `/tmp/intellect-gpu.lock` exclusively for
   three interleaved passes. The load was 1.4 at the start and 1.6 at the end.
-  `compare` ran the same way, at a load of 0.9.
+  `compare` ran the same way, at a load of 1.0.
 - Rounds were fixed beforehand. Each line of `passes.txt` is the median of 7
   rounds of 2000 calls for a chain, or 500 steps for the training step, after
   200 or 100 warm-up calls.
@@ -27,17 +27,20 @@ reads 1 to 3 µs less than the CUDA backend's for the same kernel.
 ## Programs
 
 - `bench chain <n> [on]` runs an n-launch kernel through `run_device` on device
-  buffers, with each launch adding the input to the output. It checks the sum
-  after every call, so a call that launched nothing fails the run. Built with
+  buffers, with each launch adding the input to the output. After the timed
+  calls it checks the output's total, which counts every launch of every
+  call, so a call that launched nothing fails the run. Built with
   `-DSTAGE_TIMING`, `on` turns stage timing on and the program checks that
-  each call recorded one time per launch.
+  the last call recorded one time per launch; a timed call whose timestamps
+  did not all land throws.
 - `bench step 3 [on]` trains a three-layer MLP with Adam through
   `nn::compile_resident`: 32 stages on Nerve. It checks each of the 100
   warm-up steps' losses against a CPU step within 1e-4, and that the timed
   steps moved the loss.
 - `compare` runs five kernels with stage timing on both backends: spins of
   known length, `log_softmax`, `layer_norm` and two matmuls. It checks that
-  both outputs agree. It prints each stage's median over 201 runs, with each
+  both outputs agree, and that every sampled run returns its backend's
+  result. It prints each stage's median over 201 runs, with each
   backend in a block of its own, then Nerve again with a CUDA run before each
   of its runs.
 
@@ -65,7 +68,8 @@ Medians of the three passes, in µs per call (`passes.txt`):
 | 64 launches | 60.99, 61.89, 62.33 | 61.23, 61.32, 62.47 | 67.92, 68.27, 67.94 |
 | 32-stage training step | 66.09, 66.43, 66.28 | 66.13, 66.37, 66.18 | 68.09, 68.67, 68.36 |
 
-- **Off.** Every branch median lies inside `main`'s spread across passes. With
+- **Off.** Every branch median lies inside the range of `main`'s rounds in
+  the same pass (`passes.txt` lists each pass's minimum and maximum). With
   the option off, the launch descriptors, the command slot and the result of
   six graphs, and the descriptors of a linked pair, hash the same at `main`
   and at the branch head `df02318` (`identity-main.txt`, `identity-branch.txt`).
@@ -95,19 +99,19 @@ Medians of 201 runs, in µs (`compare.txt`):
 
 | Kernel and stage | CUDA | Nerve | Nerve after a CUDA run |
 |---|---|---|---|
-| spins 1x, stage 0 | 123.78 | 121.12 | 187.14 |
-| spins 3x, stage 1 | 363.90 | 361.47 | 348.16 |
-| spins 1x, stage 2 | 123.52 | 120.83 | 116.74 |
-| 20 short spins, stage 0 | 4.10 | 2.27 | 84.70 |
+| spins 1x, stage 0 | 123.58 | 121.28 | 188.19 |
+| spins 3x, stage 1 | 363.52 | 361.47 | 349.18 |
+| spins 1x, stage 2 | 122.88 | 120.83 | 116.74 |
+| 20 short spins, stage 0 | 4.10 | 2.30 | 84.74 |
 | 20 short spins, each later stage | 4.10 | 2.05 | 2.05 |
-| `log_softmax` 1024x1024, one stage | 29.70 | 28.61 | 112.80 |
-| `layer_norm` 512x1024, one stage | 27.65 | 26.69 | 111.04 |
-| matmul, stage 0 | 20.67 | 18.72 | 104.61 |
+| `log_softmax` 1024x1024, one stage | 29.70 | 28.48 | 112.77 |
+| `layer_norm` 512x1024, one stage | 27.65 | 26.56 | 111.04 |
+| matmul, stage 0 | 20.48 | 18.72 | 104.61 |
 | matmul, stage 1 | 20.48 | 18.43 | 19.46 |
 
-- **The same kernel, 1 to 3 µs apart.** Each Nerve stage reads 1.0 to 2.7 µs
+- **The same kernels, 1.1 to 2.3 µs apart.** Each Nerve stage reads 1.1 to 2.3 µs
   less than CUDA's. A CUDA stage runs from the event before it to the event
-  after it, so it also spans the host issuing the next launch and the event.
+  after it, so it can also span the host issuing the next launch and the event.
   A Nerve launch starts the next one from its descriptor on the GPU, with
   nothing in between.
 - **The same clock.** Single runs on both backends read in steps of
@@ -126,5 +130,5 @@ Medians of 201 runs, in µs (`compare.txt`):
   machine. `docs/nerve.md` states the effect instead. A program that uses
   Nerve alone does not see it, as the second column shows.
 - The spins count clock cycles, so their times follow the SM clock. The 3x
-  spin read 348 µs after a CUDA run against 361 µs alone, a clock difference,
+  spin read 349 µs after a CUDA run against 361 µs alone, a clock difference,
   not a timing one.

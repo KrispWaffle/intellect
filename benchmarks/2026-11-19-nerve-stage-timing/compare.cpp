@@ -66,11 +66,11 @@ void compare(const std::string &name, const GeneratedKernel &generated) {
   const size_t stages = generated.launches.size();
   std::vector<std::vector<double>> c(stages), n(stages), mixed(stages);
   std::vector<double> c_sum, n_sum;
-  auto collect = [&](const Kernel &kernel, std::vector<std::vector<double>> &per_stage, std::vector<double> *sums,
-                     const Kernel *between) {
+  auto collect = [&](const Kernel &kernel, const std::vector<float> &result, std::vector<std::vector<double>> &per_stage,
+                     std::vector<double> *sums, const Kernel *between) {
     for (int r = 0; r < warmup + runs; ++r) {
       if (between) between->run();
-      kernel.run();
+      if (kernel.run() != result) throw std::runtime_error(name + ": a sampled run returned another result");
       if (r < warmup) continue;
       const auto &ms = kernel.device() == Device::cuda() ? kernel.cuda().timings().stage_ms : kernel.nerve().timings().stage_ms;
       if (ms.size() != stages) throw std::runtime_error(name + ": missing stage times");
@@ -82,9 +82,9 @@ void compare(const std::string &name, const GeneratedKernel &generated) {
       if (sums) sums->push_back(sum);
     }
   };
-  collect(cuda, c, &c_sum, nullptr);
-  collect(nerve, n, &n_sum, nullptr);
-  collect(nerve, mixed, nullptr, &cuda);
+  collect(cuda, want, c, &c_sum, nullptr);
+  collect(nerve, got, n, &n_sum, nullptr);
+  collect(nerve, got, mixed, nullptr, &cuda);
   std::printf("%s (%zu stages): median sum CUDA %.2f us, Nerve %.2f us\n", name.c_str(), stages, median(c_sum), median(n_sum));
   for (size_t s = 0; s < stages; ++s)
     std::printf("  %-40s CUDA %9.2f us  Nerve %9.2f us  Nerve-CUDA %+8.2f us  Nerve after a CUDA run %9.2f us\n",
