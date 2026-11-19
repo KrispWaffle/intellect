@@ -11,7 +11,6 @@
 #include <filesystem>
 #include <iostream>
 #include <set>
-#include <tuple>
 
 namespace {
 class PrologueTests {
@@ -289,9 +288,12 @@ public:
   static void store_or_recompute_plans() {
     auto g = input({1, 40}), u = input({1, 40});
     auto x = input({3, 65}), bias = input({65}), rows = input({3, 1});
-    // Stages off CUDA, on CUDA, and under CUDA Default, which runs the rows
-    // of m - sum(m * m) as one row group.
-    const std::tuple<std::string, TensorPtr, size_t, size_t, size_t> cases[] = {
+    struct Expected {
+      std::string what;
+      TensorPtr root;
+      size_t stages, cuda_stages, cuda_row_group_stages;
+    };
+    const Expected cases[] = {
         {"silu(g) * u read 16 times is stored", sum(input({16, 40}) * (nn::silu(g) * u), {1}), 2, 2, 2},
         {"g * u read 16 times is stored off CUDA", sum(input({16, 40}) * (g * u), {1}), 2, 1, 1},
         {"g * u read twice is evaluated in the sum", sum(input({2, 40}) * (g * u), {1}), 1, 1, 1},
@@ -301,12 +303,12 @@ public:
          sum(input({4, 40}) * slice(exp(input({1, 400})), 1, 0, 40), {1}), 2, 1, 1},
         {"a product of a stored pad read twice is evaluated in the sum",
          sum(input({2, 40}) * (pad(exp(input({1, 38})), {{0, 0}, {1, 1}}) * u), {1}), 2, 2, 2}};
-    for (const auto &[what, root, stages, cuda_stages, cuda_default_stages] : cases)
+    for (const auto &[what, root, stages, cuda_stages, cuda_row_group_stages] : cases)
       for (auto backend : {genType::C, genType::LLVM, genType::ASM, genType::CUDA, genType::WGSL})
         for (auto mode : {ScheduleMode::Baseline, ScheduleMode::Default}) {
           const auto p = plan(root, backend, mode, true);
           const size_t expected = backend != genType::CUDA ? stages
-                                  : mode == ScheduleMode::Default ? cuda_default_stages
+                                  : mode == ScheduleMode::Default ? cuda_row_group_stages
                                                                   : cuda_stages;
           check(p.stages.size() == expected, what + ", backend " + std::to_string(static_cast<int>(backend)) +
                                                  ", schedule " + std::to_string(static_cast<int>(mode)));

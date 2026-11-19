@@ -73,6 +73,22 @@ KernelPlan with_value(KernelPlan plan, const IOpPtr &value, bool store, genType 
   return plan;
 }
 
+void check_gpu_output_against_c_baseline(const std::vector<float> &output, const TensorPtr &root,
+                                         const TensorPtr &term_magnitudes, int terms) {
+  CompileOptions options;
+  options.graph = GraphCompileOptions{};
+  options.graph->schedule = ScheduleMode::Baseline;
+  const auto reference = Kernel::compile(root, options).run();
+  const auto magnitude = Kernel::compile(term_magnitudes, options).run();
+  for (size_t i = 0; i < output.size(); i++) {
+    const double reordering_bound = 2.0 * terms * 0x1p-24 * magnitude[i] + 1e-6;
+    if (!(std::fabs(output[i] - reference[i]) <= reordering_bound) ||
+        (std::bit_cast<std::uint32_t>(output[i]) == 0 && reference[i] != 0))
+      throw std::runtime_error("output " + std::to_string(i) + " is " + std::to_string(output[i]) +
+                               ", the C Baseline sum " + std::to_string(reference[i]));
+  }
+}
+
 double median(std::vector<double> v) {
   std::sort(v.begin(), v.end());
   return v[v.size() / 2];
@@ -143,26 +159,12 @@ int main(int argc, char **argv) {
     for (float x : output)
       if (std::isnan(x)) throw std::runtime_error("unwritten output");
   const bool equal = std::memcmp(out[0].data(), out[1].data(), outputs * sizeof(float)) == 0;
-  if (device == "cuda" || device == "wgsl") {
-    // A GPU output a plan leaves unwritten keeps the device's contents, not
-    // the host's poison, so both plans are held to the C Baseline sum
-    // within the reordering bound of its terms' magnitudes.
-    CompileOptions reference_options;
-    reference_options.graph = GraphCompileOptions{};
-    reference_options.graph->schedule = ScheduleMode::Baseline;
-    const auto reference = Kernel::compile(root(), reference_options).run();
-    auto magnitude_root = [&] {
-      auto terms = j ? reshape(value(kind, g, u), {1, k, j}) * reshape(w, {n, k, 1}) : w * value(kind, g, u);
-      return sum(abs(terms), {1});
-    };
-    const auto magnitude = Kernel::compile(magnitude_root(), reference_options).run();
+  if (device == "cuda" || device == "wgsl")
     for (const auto &output : out)
-      for (size_t i = 0; i < outputs; i++)
-        if (!(std::fabs(output[i] - reference[i]) <= 2.0 * k * 0x1p-24 * magnitude[i] + 1e-6) ||
-            (std::bit_cast<std::uint32_t>(output[i]) == 0 && reference[i] != 0))
-          throw std::runtime_error("output " + std::to_string(i) + " is " + std::to_string(output[i]) +
-                                   ", the C Baseline sum " + std::to_string(reference[i]));
-  }
+      check_gpu_output_against_c_baseline(output, root(), [&] {
+        auto terms = j ? reshape(value(kind, g, u), {1, k, j}) * reshape(w, {n, k, 1}) : w * value(kind, g, u);
+        return sum(abs(terms), {1});
+      }(), k);
   if (!equal && schedule == "baseline" && device != "wgsl")
     throw std::runtime_error("Baseline plans that store and evaluate f give different bits");
   if (samples == 0) {

@@ -49,20 +49,19 @@ def score(rows, stores):
     return mean, max(ratios), sum(r > 1.05 for r in ratios)
 
 
-# The cases sweep_reread.sh wrote into each file: backends, schedules, kinds,
-# outputs N, terms K and positions J.
+Sweep = collections.namedtuple("Sweep", "backends schedules kinds outputs terms positions")
 BOTH = ("baseline", "default")
 SWEEPS = {
-    "results-reread.txt": (("c", "llvm", "cuda", "wgsl"), BOTH,
-                           ("scale", "relu", "mul", "fma", "div", "sqrt", "silu", "exp"),
-                           (2, 16, 256, 2048), (64, 1024, 8192), (None,)),
-    "results-reread-cuda.txt": (("cuda",), BOTH,
-                                ("exp", "expu", "tanhu", "sigmoid", "silu", "gelu", "poly", "rational",
-                                 "div", "sqrt", "mul"),
-                                (16, 256, 2048), (256, 1024, 8192), (None,)),
-    "results-reread-conv.txt": (("c", "llvm", "cuda", "wgsl"), BOTH,
-                                ("scale", "mul", "div", "sqrt", "relu", "silu", "exp"),
-                                (2, 16, 128), (64, 320), (1024, 4096)),
+    "results-reread.txt": Sweep(("c", "llvm", "cuda", "wgsl"), BOTH,
+                                ("scale", "relu", "mul", "fma", "div", "sqrt", "silu", "exp"),
+                                (2, 16, 256, 2048), (64, 1024, 8192), (None,)),
+    "results-reread-cuda.txt": Sweep(("cuda",), BOTH,
+                                     ("exp", "expu", "tanhu", "sigmoid", "silu", "gelu", "poly", "rational",
+                                      "div", "sqrt", "mul"),
+                                     (16, 256, 2048), (256, 1024, 8192), (None,)),
+    "results-reread-conv.txt": Sweep(("c", "llvm", "cuda", "wgsl"), BOTH,
+                                     ("scale", "mul", "div", "sqrt", "relu", "silu", "exp"),
+                                     (2, 16, 128), (64, 320), (1024, 4096)),
 }
 
 

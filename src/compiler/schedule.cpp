@@ -364,18 +364,16 @@ public:
   static constexpr int store_saving = 4;
   static constexpr size_t max_evaluations = 1024;
 
-  // With `several`, a value two stages read counts as stored when the rule
-  // would store it, as partition_once then does, and a reader that several
-  // stages evaluate reads its sources once per stage. Without it, only
-  // inputs, stages and `stored` count as stored.
   StoreCost(const std::vector<IOpPtr> &order, const std::unordered_map<const IOp *, size_t> &consumers,
-            const std::unordered_set<const IOp *> &stored, const RowReductions &rows,
-            const EvaluationCosts &costs, const std::unordered_set<const IOp *> *several = nullptr)
-      : consumers(consumers), stored_values(stored), rows(rows), costs(costs), several(several) {
+            const std::unordered_set<const IOp *> &stored, const RowReductions &row_group_reductions,
+            const EvaluationCosts &costs,
+            const std::unordered_set<const IOp *> *evaluated_by_several_stages = nullptr)
+      : consumers(consumers), stored_values(stored), row_group_reductions(row_group_reductions), costs(costs),
+        evaluated_by_several_stages(evaluated_by_several_stages) {
     for (const auto &node : order)
       for (const auto *source : distinct_sources(*node))
         readers[source].push_back(node.get());
-    if (several)
+    if (evaluated_by_several_stages)
       for (const auto &node : order)
         if (!is_leaf(*node) && consumers.find(node.get())->second > 1)
           evaluation(*node);
@@ -425,8 +423,6 @@ private:
     }
   }
 
-  // A reader that several stages evaluate reads value once in each, so its
-  // own reads multiply value's.
   double reads_per_element(const IOp &value) {
     std::unordered_map<const IOp *, double> known;
     std::vector<std::pair<const IOp *, bool>> pending{{&value, false}};
@@ -438,9 +434,9 @@ private:
       }
       if (!expanded) {
         pending.back().second = true;
-        if (several)
+        if (evaluated_by_several_stages)
           for (const IOp *reader : readers[node])
-            if (several->count(reader) && !known.count(reader))
+            if (evaluated_by_several_stages->count(reader) && !known.count(reader))
               pending.push_back({reader, false});
         continue;
       }
@@ -451,7 +447,7 @@ private:
         double reads = reader->op == Op::REDUCE || reader->op == Op::PAD
                            ? 1.0
                            : double(element_count(reader->shape)) / elements;
-        if (several && several->count(reader))
+        if (evaluated_by_several_stages && evaluated_by_several_stages->count(reader))
           reads *= std::max(1.0, known.at(reader));
         total += reads;
       }
@@ -460,12 +456,11 @@ private:
     return known.at(&value);
   }
 
-  // A CUDA row group evaluates its reductions instead of reading them stored.
   bool stored(const IOp &node) {
-    if (rows.count(&node))
+    if (row_group_reductions.count(&node))
       return false;
     return node.op == Op::ARRAY || needs_stage(node) || stored_values.count(&node) ||
-           (several && consumers.find(&node)->second > 1 &&
+           (evaluated_by_several_stages && consumers.find(&node)->second > 1 &&
             (node.op == Op::PAD || stores(node, reads_per_element(node))));
   }
 
@@ -501,9 +496,9 @@ private:
 
   const std::unordered_map<const IOp *, size_t> &consumers;
   const std::unordered_set<const IOp *> &stored_values;
-  const RowReductions &rows;
+  const RowReductions &row_group_reductions;
   const EvaluationCosts costs;
-  const std::unordered_set<const IOp *> *several;
+  const std::unordered_set<const IOp *> *evaluated_by_several_stages;
   std::unordered_map<const IOp *, std::vector<const IOp *>> readers;
   std::unordered_map<const IOp *, Evaluation> memo;
 };
@@ -1465,13 +1460,11 @@ bool same_fusions(const Partition &a, const Partition &b) {
 void cap_wgsl_reads(Partition &plan, std::span<const IOpPtr> roots, const std::vector<IOpPtr> &order,
                     const std::unordered_set<const IOp *> &reread,
                     const std::unordered_set<const IOp *> &rereadable) {
-  // validate_plan starts from every rereadable value the plan stores, so a
-  // split or a partition that stores a rereadable value restarts from there.
-  auto base = reread, stored = reread;
+  auto stored_rereadable = reread, stored = reread;
   while (const IOp *split = widest_fitting_value(plan.stages)) {
     if (rereadable.count(split)) {
-      base.insert(split);
-      stored = base;
+      stored_rereadable.insert(split);
+      stored = stored_rereadable;
     } else {
       stored.insert(split);
     }
@@ -1479,9 +1472,9 @@ void cap_wgsl_reads(Partition &plan, std::span<const IOpPtr> roots, const std::v
                           rereadable);
     bool restart = !same_fusions(next, plan);
     for (const auto &value : next.stages)
-      restart |= rereadable.count(value.get()) && base.insert(value.get()).second;
+      restart |= rereadable.count(value.get()) && stored_rereadable.insert(value.get()).second;
     if (restart) {
-      stored = base;
+      stored = stored_rereadable;
       next = partition(roots, order, next.epilogues, next.prologues, next.views, {}, stored,
                        rereadable);
     }
