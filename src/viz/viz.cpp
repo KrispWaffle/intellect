@@ -336,6 +336,8 @@ std::string iop_arg(const IOp &n) {
     return "starts=" + shape_to_str(n.starts) + " fill=" + float_text(std::get<float>(n.arg));
   if (n.op == Op::RAND && std::holds_alternative<int>(n.arg))
     return "stream=" + std::to_string(std::bit_cast<uint32_t>(std::get<int>(n.arg)));
+  if (n.op == Op::CUDA_OP)
+    return "entry=" + n.cuda_op->entry;
   if (std::holds_alternative<float>(n.arg))
     return float_text(std::get<float>(n.arg));
   if (std::holds_alternative<int>(n.arg)) {
@@ -543,6 +545,8 @@ struct KernelRecord {
         node.arg = "starts=" + shape_to_str(t->starts) + " fill=" + float_text(t->const_value);
       else if (t->op == Op::RAND)
         node.arg = "stream=" + std::to_string(t->stream);
+      else if (t->op == Op::CUDA_OP)
+        node.arg = "entry=" + t->cuda_op->entry;
       node.detail = preview(t);
       node.shape = t->shape;
       node.id = t->id;
@@ -891,12 +895,21 @@ struct KernelRecord {
                                 return (s.schedule.kind == ScheduleKind::Scalar &&
                                         !(threads && groups_steps(s.schedule))) ||
                                        s.schedule.kind == ScheduleKind::CpuScatter ||
-                                       s.schedule.kind == ScheduleKind::CudaWalk;
+                                       s.schedule.kind == ScheduleKind::CudaWalk ||
+                                       s.schedule.kind == ScheduleKind::CudaOp;
                               });
-    if (!scalar) {
+    std::string note;
+    if (!scalar)
+      note = "Grouped stages, and CUDA tree-row, CUDA scatter and WGSL attention stages, are "
+             "rendered from the stage plan; this is their scalar program.";
+    if (std::any_of(plan.stages.begin(), plan.stages.end(), [](const StagePlan &s) {
+          return s.schedule.kind == ScheduleKind::CudaOp;
+        }))
+      note += std::string(note.empty() ? "" : " ") +
+              "A hand-written CUDA operation's stage runs its own source and has no IR here.";
+    if (!note.empty()) {
       put_key(out, "note");
-      put_string(out, "Grouped stages, and CUDA tree-row, CUDA scatter and WGSL attention "
-                      "stages, are rendered from the stage plan; this is their scalar program.");
+      put_string(out, note);
     }
     steps.push_back(std::move(step));
   }

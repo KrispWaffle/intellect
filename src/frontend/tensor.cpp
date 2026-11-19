@@ -1,6 +1,7 @@
 #include "frontend/tensor.hpp"
 #include "compiler/graph.hpp"
 #include "compiler/kernel.hpp"
+#include "compiler/kernel_internal.hpp"
 #include <algorithm>
 #include <atomic>
 #include <bit>
@@ -701,6 +702,24 @@ std::shared_ptr<Tensor> stateless_uniform(const std::shared_ptr<Tensor> &seed,
   auto res = make_node(Op::RAND, {seed->shape.empty() ? seed : reshape(seed, {})},
                        std::move(shape));
   res->stream = stream;
+  return res;
+}
+TensorPtr cuda_op(CudaOp op, std::vector<TensorPtr> inputs, std::vector<int> output_shape) {
+  kernel_detail::check_cuda_launch("cuda_op", op.source, op.entry, op.grid, op.block, op.shared_bytes);
+  const std::string who = "cuda_op " + op.entry + ": ";
+  for (size_t i = 0; i < inputs.size(); ++i) {
+    if (!inputs[i])
+      throw std::invalid_argument(who + "input " + std::to_string(i) + " is null");
+    if (inputs[i]->numel() == 0)
+      throw std::invalid_argument(who + "input " + std::to_string(i) + " " +
+                                  shape_to_str(inputs[i]->shape) + " holds no elements");
+  }
+  if (std::any_of(output_shape.begin(), output_shape.end(), [](int d) { return d < 1; }))
+    throw std::invalid_argument(who + "output shape " + shape_to_str(output_shape) +
+                                " needs every dimension to be at least 1");
+  checked_numel(output_shape);
+  auto res = make_node(Op::CUDA_OP, std::move(inputs), std::move(output_shape));
+  res->cuda_op = std::make_shared<const CudaOp>(std::move(op));
   return res;
 }
 std::shared_ptr<Tensor> relu(const std::shared_ptr<Tensor> &a) {

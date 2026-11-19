@@ -398,6 +398,13 @@ std::optional<StageSchedule> wgsl_matmul(const StagePlan &stage) {
   const int rank = static_cast<int>(stage.value->shape.size());
   return gpu_block(stage, rank - 2, rank - 1);
 }
+
+std::optional<StageSchedule> hand_written(const StagePlan &stage, std::string &reason) {
+  if (!stage.compute || stage.compute->op != Op::CUDA_OP)
+    return std::nullopt;
+  reason = "hand-written CUDA " + stage.compute->cuda_op->entry;
+  return StageSchedule{ScheduleKind::CudaOp};
+}
 }
 
 StageSchedule cuda_row_group(int columns, std::string &reason) {
@@ -409,6 +416,8 @@ StageSchedule cuda_row_group(int columns, std::string &reason) {
 }
 
 StageSchedule baseline_recipe(const StagePlan &stage, genType backend, std::string &reason) {
+  if (auto op = hand_written(stage, reason))
+    return *op;
   if (auto scatter = scatter_lowering(stage, backend, reason))
     return *scatter;
   return scalar(reason, "baseline scalar schedule");
@@ -418,6 +427,8 @@ StageSchedule default_recipe(const StagePlan &stage, genType backend, const Stor
                              std::string &reason) {
   const IOp *compute = stage.compute.get();
   const bool cpu = backend == genType::C || backend == genType::LLVM;
+  if (auto op = hand_written(stage, reason))
+    return *op;
   if (auto scatter = scatter_lowering(stage, backend, reason))
     return *scatter;
   if (compute && has_axis(compute->op))

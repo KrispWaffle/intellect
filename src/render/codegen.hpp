@@ -30,8 +30,10 @@
 // its destination from element 0 on and the second, its tail, the elements
 // that follow. A GPU stage may also hold
 // DEFINE_SHARED arrays, each LOAD or STORE of one inside its bounds;
-// validate_stages checks them against the stage's block. A scratch buffer is
-// read only by stages after the one that writes it.
+// validate_stages checks them against the stage's block. A CUDA stage may
+// also be hand-written: no IR, only its StageDescriptor, which writes its
+// whole destination between two stages and reads its read_buffers. A
+// scratch buffer is read only by stages after the one that writes it.
 //
 // Kernel ABI: one pointer per global in binding order. Each must address
 // capacity[i] elements of storage[i]; scratch and output must not overlap any

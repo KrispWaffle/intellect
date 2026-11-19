@@ -385,6 +385,78 @@ no `extern "C"` function named `entry` (a C++ name is mangled), and when the
 launch exceeds the device's or the compiled function's limits, for example a
 block larger than `__launch_bounds__` allows. None of these poison the context.
 
+## Hand-written operations
+
+`cuda_op(op, inputs, output_shape)` puts a CUDA function you wrote yourself
+into a graph. Its inputs are other tensors' values and its output feeds
+ordinary operations, so it runs wherever a CUDA graph does: `Kernel::compile`,
+[`jit()`](api.md#function-jit) programs and CUDA graph replay. `intellect emit`
+and `inspect` show its stage.
+A `CudaOp` describes the function:
+
+```cpp
+#include "intellect.hpp"
+
+const char *source = R"(
+__device__ void scaled_add(const float *x, const float *y, float *out) {
+  unsigned i = blockIdx.x * blockDim.x + threadIdx.x;
+  if (i < 8) out[i] = __fadd_rn(__fmul_rn(2.0f, x[i]), y[i]);
+})";
+auto x = tensor({8}, {1, 2, 3, 4, 5, 6, 7, 8});
+auto y = tensor({8}, {10, 20, 30, 40, 50, 60, 70, 80});
+auto z = cuda_op({.source = source, .entry = "scaled_add", .grid = 2, .block = 4},
+                 {exp(x), y}, {8});
+auto kernel = Kernel::compile(z + tensor(1.0f), Device::cuda());
+```
+
+[examples/basics/cuda_op.cpp](https://github.com/KrispWaffle/intellect/blob/main/examples/basics/cuda_op.cpp)
+is the complete program. Run it with `intellect examples/basics/cuda_op.cpp`.
+
+- **Function.** `entry` names a `__device__` function in `source`, not a
+  `__global__` kernel. It takes one `const float *` per input, in the order of
+  `inputs`, then the `float *` output, which it writes in full. Each buffer is
+  contiguous float32 in row-major order. NVRTC compiles the call, so a wrong
+  parameter count, a non-const input or another pointer type is an NVRTC error
+  (`std::runtime_error` with its log).
+- **Launch.** Each evaluation launches the function once, in a stage of its
+  own: `grid` blocks of `block` threads with `shared_bytes` of dynamic shared
+  memory (`extern __shared__`). intellect never fuses it with another
+  operation. The function bounds its own indices.
+- **Source.** The module holds each distinct source once, inside a namespace of
+  its own, so two operations may give their functions one name and a source
+  cannot `#include` headers. A generated `__global__` stage calls the function
+  with the operation's own buffers and no others. A comment above that stage
+  and its `__launch_bounds__` spell out the grid, block and shared bytes, so the
+  [PTX cache](benchmarks.md#caches-and-output) and the
+  [schedule search's](performance.md#cached-selections) cache keys cover them.
+  NVRTC compiles it with the flags of the hand-written kernels above.
+- **Inputs.** Each input holds at least one element. A computed input is stored
+  before the operation runs. A constant such as `tensor(2.0f)` has no buffer;
+  pass a one-element tensor instead. An f16 or bf16 input must be `widen()`ed
+  first. `generate()` refuses both after optimization, naming the operation and
+  the input, so it also catches constants that fold together and an f16 input
+  behind a `reshape` to its own shape.
+- **Backends.** Only CUDA and Nerve run it. `generate()` for C, LLVM, assembly
+  or WGSL, and a program on the CPU or WebGPU, throws
+  `std::invalid_argument("cuda_op <entry> needs the CUDA backend; <backend>
+  cannot run hand-written CUDA source")`.
+- **What intellect assumes.** It cannot see what the function reads or writes,
+  so it trusts the description and keeps every optimization that depends on it
+  safe:
+    - [Scratch sharing](#scratch-sharing-versus-allocation-retention) stays on.
+      The operation's output never shares memory with a buffer it reads,
+      because that buffer's last read is the operation itself.
+    - [Tuning](#optional-autotuning) reports `Skipped` for a kernel with a
+      hand-written stage.
+    - The [schedule search](performance.md#schedule-search) has no move for its
+      stage, and a plan that gives it another schedule is invalid.
+
+`cuda_op()` throws `std::invalid_argument` before any CUDA work, even in a build
+without CUDA, for a launch description that `compile_source` would reject, with
+the message starting `cuda_op: `, and for a null input, an input with no
+elements or an output dimension below 1. An output of more than `INT_MAX`
+elements throws `std::overflow_error`.
+
 ## Scratch sharing versus allocation retention
 
 Two independent options. Neither changes schedules or arithmetic.

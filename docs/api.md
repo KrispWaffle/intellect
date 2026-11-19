@@ -1424,6 +1424,8 @@ rejects CUDA source. `CudaJitKernel::compile` accepts a tensor with
 entry name, input and output shapes and launch size
 ([hand-written kernels](cuda.md#hand-written-kernels)), and
 `NerveKernel::compile_source` runs it on [Nerve](nerve.md#run-a-hand-written-kernel).
+`cuda_op(op, inputs, output_shape)` puts such a function in a graph as an
+operation ([hand-written operations](cuda.md#hand-written-operations)).
 `CudaJitOptions` selects `device` (default 0) and `reuse_device_buffers`
 (default true). The first nonempty run allocates input, scratch and output device
 buffers; the instance retains them until destruction, with a host copy of each

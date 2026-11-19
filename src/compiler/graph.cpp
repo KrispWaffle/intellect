@@ -103,6 +103,8 @@ std::string op_to_str(Op op) {
     return "PAD";
   case Op::RAND:
     return "RAND";
+  case Op::CUDA_OP:
+    return "CUDA_OP";
   default:
     return "UNK";
   }
@@ -188,6 +190,8 @@ std::string intern_key(const IOpPtr &node) {
     oss << 'x' << node->axis;
   if (node->op == Op::SLICE || node->op == Op::PAD)
     oss << 'w' << shape_to_str(node->starts) << shape_to_str(node->steps);
+  if (node->op == Op::CUDA_OP)
+    oss << 'k' << static_cast<const void *>(node->cuda_op.get());
   for (auto &s : node->src)
     oss << '(' << static_cast<const void *>(s.get()) << ')';
   return oss.str();
@@ -251,7 +255,8 @@ IOpPtr ComputationGraph::lower(const std::shared_ptr<Tensor> &root) {
         op_to_str(t->op) + " tensor id " + std::to_string(t->id);
     if (!resolved && !visiting.insert(t.get()).second)
       throw std::invalid_argument("Tensor graph has a cycle through " + where);
-    if (size_t n = source_count(t->op); !resolved && n > 0) {
+    if (size_t n = t->op == Op::CUDA_OP ? t->src.size() : source_count(t->op);
+        !resolved && n > 0) {
       if (t->src.size() != n)
         throw std::invalid_argument(where + " needs " + std::to_string(n) +
                                     " sources, has " +
@@ -467,6 +472,14 @@ IOpPtr ComputationGraph::lower_node(const std::shared_ptr<Tensor> &t,
     node->src = {operand};
     break;
   }
+  case Op::CUDA_OP:
+    if (!t->cuda_op)
+      throw std::invalid_argument(where + " has no CudaOp");
+    for (const auto &s : t->src)
+      node->src.push_back(lowered.at(s.get()));
+    node->shape = t->shape;
+    node->cuda_op = t->cuda_op;
+    break;
   default:
     throw std::invalid_argument("unsupported op in " + where +
                                 "; generation supports ARRAY, CONST, ADD, "
@@ -474,7 +487,7 @@ IOpPtr ComputationGraph::lower_node(const std::shared_ptr<Tensor> &t,
                                 "CMPEQ, WHERE, EXP, LOG, SQRT, ABS, TANH, ERF, "
                                 "POW, SIN, COS, MATMUL, REDUCE, RESHAPE, PERMUTE, "
                                 "EXPAND, DETACH, SLICE, PAD, GATHER, SCATTER, "
-                                "SCATTER_ADD and RAND");
+                                "SCATTER_ADD, RAND and CUDA_OP");
   }
   return intern(node, interned);
 }

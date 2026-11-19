@@ -1365,6 +1365,7 @@ static std::optional<size_t> value_arity(Op op) {
   case Op::SLICE:
   case Op::PAD:
   case Op::RAND:
+  case Op::CUDA_OP:
     return 0;
   }
   return std::nullopt;

@@ -67,11 +67,16 @@ SumOrder sum_order(ScheduleMode mode, genType backend);
 // rescales whenever the maximum grows. It reorders the scores' dot products
 // and the softmax's and output's sums. Its linearized stage is the program
 // that stores no scores but computes each output in Baseline's order.
-enum class ScheduleKind { Scalar, CudaTreeRow, CpuScatter, CudaScatter, CudaWalk, WgslAttention };
+// CudaOp is exactly the schedule of an unfused CUDA_OP stage, on CUDA only: one
+// launch of the operation's grid and block that calls its hand-written
+// function on the stage's sources and destination. It has no linearized IR.
+enum class ScheduleKind {
+  Scalar, CudaTreeRow, CpuScatter, CudaScatter, CudaWalk, WgslAttention, CudaOp
+};
 inline constexpr ScheduleKind schedule_kinds[] = {ScheduleKind::Scalar, ScheduleKind::CudaTreeRow,
                                                    ScheduleKind::CpuScatter, ScheduleKind::CudaScatter,
                                                    ScheduleKind::CudaWalk,
-                                                   ScheduleKind::WgslAttention};
+                                                   ScheduleKind::WgslAttention, ScheduleKind::CudaOp};
 inline constexpr int cpu_split_sum_lanes = 8;
 inline constexpr int max_cpu_partial_sums = 64;
 

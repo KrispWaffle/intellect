@@ -463,8 +463,10 @@ private:
   std::vector<size_t> covered;
   int pending = -1;
   std::vector<bool> complete;
+  size_t next_stage = 0;
 
   void finish_globals();
+  void write_hand_written(size_t position);
   void check_operands(const IOp &u);
   void check_int_op(const IOp &u);
   void check_loop(const IOp &u);
@@ -535,6 +537,24 @@ void Verifier::finish_globals() {
       fail("buffer_specs entry " + std::to_string(i) + " has bad shape " +
            shape_to_str(d.shape) + ": " + e.what());
     }
+  }
+}
+
+void Verifier::write_hand_written(size_t position) {
+  for (; next_stage < lin.stage_specs.size(); next_stage++) {
+    const StageDescriptor &stage = lin.stage_specs[next_stage];
+    if (!stage.hand_written)
+      continue;
+    if (stage.instruction_begin != position)
+      return;
+    const size_t b = stage.destination_buffer;
+    if (!loops.empty() || b >= info.num_globals || info.roles[b] == BufferRole::Input ||
+        covered[b] || pending >= 0)
+      fail("hand-written stage " + std::to_string(next_stage) +
+           " must write a whole scratch or output buffer that no other stage writes, between "
+           "stages");
+    covered[b] = info.capacity[b];
+    complete[b] = true;
   }
 }
 
@@ -799,8 +819,10 @@ KernelInfo Verifier::run() {
       fail(where(*u) + " follows %" + std::to_string(lin.iops[i - 1]->id) +
            "; ids must be unique and increasing");
     check_operands(*u);
-    if (u->op != Op::DEFINE_GLOBAL)
+    if (u->op != Op::DEFINE_GLOBAL) {
       finish_globals();
+      write_hand_written(i);
+    }
     if (loops.empty() && u->op != Op::DEFINE_GLOBAL && u->op != Op::CONST &&
         u->op != Op::LOOP && u->op != Op::ENDLOOP)
       fail(where(*u) + " must be inside a LOOP");
@@ -951,8 +973,12 @@ KernelInfo Verifier::run() {
   }
 
   finish_globals();
+  write_hand_written(lin.iops.size());
   if (!loops.empty())
     fail(where(*loops.back()) + " is never closed by ENDLOOP");
+  for (; next_stage < lin.stage_specs.size(); next_stage++)
+    if (lin.stage_specs[next_stage].hand_written)
+      fail("hand-written stage " + std::to_string(next_stage) + " lies outside the program");
   for (size_t b = 0; b < info.num_globals; b++)
     if (info.roles[b] != BufferRole::Input && info.capacity[b] > 0 && !complete[b])
       fail(describe(static_cast<int>(b)) +
@@ -985,9 +1011,35 @@ KernelInfo validate_stages(const Linearizer &lin,
     }
   }
   std::vector<bool> produced(info.num_globals, false);
-  size_t next_interval = 0;
+  size_t next_interval = 0, previous_end = 0;
   for (size_t k = 0; k < lin.stage_specs.size(); k++) {
     const auto &stage = lin.stage_specs[k];
+    if (stage.hand_written) {
+      const size_t at = stage.instruction_begin, next = next_interval < intervals.size()
+                                                            ? intervals[next_interval].first
+                                                            : lin.iops.size();
+      if (!stage.loops.empty() || !stage.tail.empty() || stage.iterations ||
+          !stage.external_dependencies.empty() || stage.reduction || stage.local ||
+          !stage.dealt.empty() || !stage.shared_steps.empty() || stage.shared_floats ||
+          stage.instruction_end != at || at < previous_end || at > next)
+        fail("stage_specs hand-written stage " + std::to_string(k) +
+             " has IR or lies inside another stage");
+      const size_t destination = stage.destination_buffer;
+      if (destination >= info.num_globals || info.roles[destination] == BufferRole::Input ||
+          info.capacity[destination] != stage.output_numel || produced[destination])
+        fail("stage_specs has incorrect destination or capacity");
+      for (size_t r = 0; r < stage.read_buffers.size(); r++) {
+        const size_t b = stage.read_buffers[r];
+        if ((r && b <= stage.read_buffers[r - 1]) || b >= info.num_globals || b == destination ||
+            info.roles[b] == BufferRole::Output ||
+            (info.roles[b] == BufferRole::Scratch && !produced[b]))
+          fail("stage_specs hand-written stage " + std::to_string(k) +
+               " reads a buffer out of order or without a preceding producer");
+      }
+      produced[destination] = true;
+      previous_end = at;
+      continue;
+    }
     const size_t outer = stage.tail.empty() ? 1 : 2;
     if (next_interval + outer > intervals.size())
       fail("stage_specs does not cover every outer LOOP");
@@ -1273,6 +1325,7 @@ KernelInfo validate_stages(const Linearizer &lin,
       if (info.roles[b] == BufferRole::Scratch && !produced[b])
         fail("stage_specs reads scratch without a preceding producer");
     produced[destination] = true;
+    previous_end = end;
   }
   if (next_interval != intervals.size())
     fail("stage_specs does not cover every outer LOOP");

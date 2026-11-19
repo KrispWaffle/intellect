@@ -7,6 +7,7 @@
 #include <memory>
 #include <optional>
 #include <span>
+#include <string>
 #include <utility>
 #include <vector>
 
@@ -70,7 +71,9 @@ enum class Op {
   SCATTER,
   SLICE,
   PAD,
-  RAND
+  RAND,
+  // A hand-written CUDA function over its sources (see cuda_op()).
+  CUDA_OP
 };
 // The ops whose `axis` names the table axis their ids index.
 constexpr bool has_axis(Op op) {
@@ -106,6 +109,16 @@ const char *storage_name(StorageType type);
 struct Tensor;
 using TensorPtr = std::shared_ptr<Tensor>;
 
+// A hand-written CUDA operation. source defines
+//   __device__ void entry(const float *in0, ..., float *out)
+// taking one contiguous float32 buffer per input, in order, then the output,
+// which it must write in full. Each evaluation launches it once with this
+// one-dimensional grid and block and shared_bytes of dynamic shared memory.
+struct CudaOp {
+  std::string source, entry;
+  std::uint32_t grid = 0, block = 0, shared_bytes = 0;
+};
+
 // A composite operation's own adjoint: given the upstream gradient of the node
 // that holds it, the {source, gradient} pairs to add, each source reachable
 // from that node through src.
@@ -131,6 +144,8 @@ struct Tensor : std::enable_shared_from_this<Tensor> {
   int axis = 0;
   // RAND only: draws from one seed differ by stream.
   std::uint32_t stream = 0;
+  // CUDA_OP only.
+  std::shared_ptr<const CudaOp> cuda_op;
   // ARRAY only: refills the values once per optimizer step call, before the
   // call runs, so a random input such as dropout's seed changes for every
   // step while that call's loss and gradients share one draw.
@@ -349,6 +364,11 @@ std::shared_ptr<Tensor> sqrt(const std::shared_ptr<Tensor> &a);
 // Clears the sign bit, so abs(-0) is +0. The gradient is sign(x), which is 0
 // at both zeros and at NaN.
 std::shared_ptr<Tensor> abs(const std::shared_ptr<Tensor> &a);
+// op over inputs as one stage of output_shape that only CUDA and Nerve run;
+// other backends refuse it at generate(). Every input must hold at least one
+// element and be computed or a float32 ARRAY (not a CONST, nor f16 or bf16),
+// and every output dimension must be at least 1.
+TensorPtr cuda_op(CudaOp op, std::vector<TensorPtr> inputs, std::vector<int> output_shape);
 // Forward identity (stop_gradient); retains a live expression, not a copy.
 std::shared_ptr<Tensor> detach(const std::shared_ptr<Tensor> &a);
 // Uniform floats in [0, 1), each a multiple of 2^-24, that the kernel hashes
