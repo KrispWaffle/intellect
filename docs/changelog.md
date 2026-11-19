@@ -206,6 +206,13 @@ collapsed. -->
       tiles the copy where the size threshold tiles it, with M up to 64, N up to 1,024
       and K up to 16,384: 0.44 to 0.93 of the time on an RTX 3060 Ti. The 32x32 tile
       needs 17 or more of its blocks. ([#246](https://github.com/KrispWaffle/intellect/pull/246))
+    - One rule decides whether a plan stores a value its loops would evaluate more than
+      once per element or evaluates it in each, from what evaluating it costs on the
+      backend and how many times the loops read it. `max_pool2d`'s backward takes 4
+      stages instead of `k * k + 4`, 1.05 to 13.9 times as fast on C, LLVM, CUDA and
+      WebGPU and 0.84 to 0.92 on assembly; CUDA stores a value a
+      reduction rereads that divides, and SmolLM2-1.7B decodes 126 instead of 98 tokens/s
+      on an RTX 5070. ([#272](https://github.com/KrispWaffle/intellect/pull/272))
     - A CUDA scatter along the first axis of a tall table of rows of 1 to 8 elements, such as
       a small embedding's table gradient over a large vocabulary, walks the id positions with
       a thread per column of a group of rows: 0.02 to 0.67 of the time on an RTX 3060 Ti, bit
