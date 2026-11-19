@@ -6,8 +6,13 @@
 #include "backends/webgpu/render.hpp"
 #include "render/llvm.hpp"
 #include "viz/trace.hpp"
+#include <algorithm>
+#include <cctype>
+#include <cstdint>
+#include <limits>
 #include <stdexcept>
 #include <string>
+#include <string_view>
 
 static BufferBinding make_binding(size_t index, const BufferDescriptor &spec,
                                   std::shared_ptr<const Tensor> input) {
@@ -111,6 +116,60 @@ std::vector<size_t> cpu_stage_outputs(const std::vector<BufferBinding> &bindings
     if (b.role != BufferRole::Input && b.numel)
       outputs.push_back(b.numel);
   return outputs;
+}
+
+static std::string without_comments_or_literals(std::string_view source) {
+  std::string code;
+  for (size_t i = 0; i < source.size();) {
+    if (source.substr(i, 2) == "//") {
+      i = std::min(source.find('\n', i), source.size());
+    } else if (source.substr(i, 2) == "/*") {
+      i = std::min(source.find("*/", i + 2), source.size() - 2) + 2;
+      code += ' ';
+    } else if (source[i] == '"' || source[i] == '\'') {
+      const char quote = source[i++];
+      while (i < source.size() && source[i] != quote) i += source[i] == '\\' ? 2 : 1;
+      i = std::min(i + 1, source.size());
+      code += ' ';
+    } else {
+      code += source[i++];
+    }
+  }
+  return code;
+}
+
+static bool names(const std::string &code, const std::string &entry) {
+  auto identifier = [](char c) { return std::isalnum(static_cast<unsigned char>(c)) || c == '_'; };
+  for (auto at = code.find(entry); at != std::string::npos; at = code.find(entry, at + 1)) {
+    auto end = at + entry.size();
+    if ((!at || !identifier(code[at - 1])) && (end == code.size() || !identifier(code[end])))
+      return true;
+  }
+  return false;
+}
+
+void kernel_detail::check_cuda_launch(const std::string &who, const std::string &source, const std::string &entry,
+                       std::uint32_t grid, std::uint32_t block, std::uint32_t shared_bytes) {
+  constexpr std::uint32_t max_grid = std::numeric_limits<std::int32_t>::max(), max_block = 1024,
+                          max_shared = 48 * 1024;
+  auto reject = [&](const std::string &message) { throw std::invalid_argument(who + ": " + message); };
+  if (source.empty())
+    reject("source is empty");
+  if (source.find('\0') != std::string::npos)
+    reject("source contains a NUL character, where NVRTC would stop reading");
+  try {
+    validate_kernel_name(entry);
+  } catch (const std::exception &e) {
+    reject("entry '" + entry + "' is not a valid kernel name (" + e.what() + ")");
+  }
+  if (!names(without_comments_or_literals(source), entry))
+    reject("source never names entry '" + entry + "'");
+  if (!grid || grid > max_grid)
+    reject("grid must be between 1 and " + std::to_string(max_grid) + " blocks, got " + std::to_string(grid));
+  if (!block || block > max_block)
+    reject("block must be between 1 and " + std::to_string(max_block) + " threads, got " + std::to_string(block));
+  if (shared_bytes > max_shared)
+    reject("shared_bytes must be at most " + std::to_string(max_shared) + ", got " + std::to_string(shared_bytes));
 }
 
 GeneratedKernel generate(const std::shared_ptr<Tensor> &output,

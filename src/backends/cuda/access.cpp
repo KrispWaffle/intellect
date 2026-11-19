@@ -3,7 +3,6 @@
 #include "compiler/kernel_internal.hpp"
 #include <algorithm>
 #include <bit>
-#include <cctype>
 #include <cstdint>
 #include <limits>
 #include <optional>
@@ -447,85 +446,37 @@ CudaCandidateCode CudaAccessPlan::candidate(CudaTuneCandidate choice,
 }
 
 namespace {
-bool names(const std::string &source, const std::string &entry) {
-  auto identifier = [](char c) { return std::isalnum(static_cast<unsigned char>(c)) || c == '_'; };
-  for (auto at = source.find(entry); at != std::string::npos; at = source.find(entry, at + 1)) {
-    auto end = at + entry.size();
-    if ((!at || !identifier(source[at - 1])) && (end == source.size() || !identifier(source[end])))
-      return true;
-  }
-  return false;
-}
+// A function type drops each parameter's top-level const and __restrict__.
+const std::string entry_check = R"(
+template <class intellect_T> struct intellect_buffer { enum { intellect_value = 0 }; };
+template <> struct intellect_buffer<float *> { enum { intellect_value = 1 }; };
+template <> struct intellect_buffer<const float *> { enum { intellect_value = 1 }; };
+template <class... intellect_P> struct intellect_buffers { enum { intellect_value = 1 }; };
+template <class intellect_F, class... intellect_P> struct intellect_buffers<intellect_F, intellect_P...> {
+  enum { intellect_value = intellect_buffer<intellect_F>::intellect_value && intellect_buffers<intellect_P...>::intellect_value };
+};
+template <unsigned intellect_N, class intellect_F> struct intellect_entry { enum { intellect_value = 0 }; };
+template <unsigned intellect_N, class... intellect_P> struct intellect_entry<intellect_N, void (*)(intellect_P...)> {
+  enum { intellect_value = sizeof...(intellect_P) == intellect_N && intellect_buffers<intellect_P...>::intellect_value };
+};
+)";
 BufferBinding source_binding(size_t i, BufferRole role, const std::vector<int> &shape,
                              const std::string &name) {
   for (int d : shape)
     if (d < 1)
-      reject(name + " has shape " + shape_to_str(shape) + "; every dimension must be at least 1");
+      throw std::invalid_argument(name + " has shape " + shape_to_str(shape) + "; every dimension must be at least 1");
   size_t numel = 0;
   try {
     numel = static_cast<size_t>(checked_numel(shape));
   } catch (const std::overflow_error &) {
-    reject(name + " has shape " + shape_to_str(shape) + " with more than INT_MAX elements");
+    throw std::invalid_argument(name + " has shape " + shape_to_str(shape) + " with more than INT_MAX elements");
   }
   return {i, role, Dtype::FLOAT, shape, numel, numel * sizeof(float), nullptr};
 }
 }
 
-void check_entry_parameters(std::string_view ptx, const std::string &entry, size_t pointers) {
-  std::string code;
-  for (size_t i = 0; i < ptx.size();) {
-    if (ptx.substr(i, 2) == "//") i = std::min(ptx.find('\n', i), ptx.size());
-    else if (ptx.substr(i, 2) == "/*") i = std::min(ptx.find("*/", i + 2), ptx.size() - 2) + 2;
-    else if (ptx[i] == '"') {
-      const auto start = i++;
-      while (i < ptx.size() && ptx[i] != '"') i += ptx[i] == '\\' ? 2 : 1;
-      i = std::min(i + 1, ptx.size());
-      code.append(ptx.substr(start, i - start));
-    } else code += ptx[i++];
-  }
-  const std::string head = ".entry " + entry + "(";
-  const auto at = code.find(head);
-  if (at == std::string::npos) return;
-  const auto begin = at + head.size(), end = code.find(')', begin);
-  if (end == std::string::npos) reject("PTX entry " + entry + " has no parameter list");
-  size_t count = 0;
-  for (auto list = std::string_view(code).substr(begin, end - begin); list.find(".param") != std::string_view::npos;
-       ++count) {
-    list.remove_prefix(list.find(".param"));
-    const auto next = list.find(',');
-    const auto param = list.substr(0, next);
-    if ((param.rfind(".param .u64", 0) != 0 && param.rfind(".param .b64", 0) != 0) ||
-        param.find('[') != std::string_view::npos)
-      reject("entry " + entry + " parameter " + std::to_string(count) +
-             " is not a 64-bit integer (.u64 or .b64), as a pointer is");
-    list = next == std::string_view::npos ? std::string_view{} : list.substr(next);
-  }
-  if (count != pointers)
-    reject("entry " + entry + " takes " + std::to_string(count) + " parameters, expected " +
-           std::to_string(pointers) + " pointers: one per input, then the output");
-}
-
-GeneratedKernel source_kernel(CudaSourceKernel s) {
-  constexpr std::uint32_t max_grid = std::numeric_limits<std::int32_t>::max(), max_block = 1024,
-                          max_shared = 48 * 1024;
-  if (s.source.empty())
-    reject("source is empty");
-  try {
-    validate_kernel_name(s.entry);
-  } catch (const std::exception &e) {
-    reject("entry '" + s.entry + "' is not a valid kernel name (" + e.what() + ")");
-  }
-  if (!names(s.source, s.entry))
-    reject("source never names entry '" + s.entry + "'");
-  if (!s.grid || s.grid > max_grid)
-    reject("grid must be between 1 and " + std::to_string(max_grid) + " blocks, got " +
-           std::to_string(s.grid));
-  if (!s.block || s.block > max_block)
-    reject("block must be between 1 and " + std::to_string(max_block) + " threads, got " +
-           std::to_string(s.block));
-  if (s.shared_bytes > max_shared)
-    reject("shared_bytes must be at most " + std::to_string(max_shared) + ", got " +
-           std::to_string(s.shared_bytes));
+GeneratedKernel source_kernel(CudaSourceKernel s, const std::string &who) {
+  kernel_detail::check_cuda_launch(who, s.source, s.entry, s.grid, s.block, s.shared_bytes);
   GeneratedKernel k;
   k.source = std::move(s.source);
   k.kernel_name = s.entry;
@@ -534,12 +485,16 @@ GeneratedKernel source_kernel(CudaSourceKernel s) {
   const size_t n = s.inputs.size();
   std::vector<size_t> reads(n);
   for (size_t i = 0; i < n; ++i) {
-    k.bindings.push_back(source_binding(i, BufferRole::Input, s.inputs[i], "input " + std::to_string(i)));
+    k.bindings.push_back(source_binding(i, BufferRole::Input, s.inputs[i], who + ": input " + std::to_string(i)));
     reads[i] = i;
   }
-  k.bindings.push_back(source_binding(n, BufferRole::Output, s.output, "output"));
+  k.bindings.push_back(source_binding(n, BufferRole::Output, s.output, who + ": output"));
   k.launches.push_back({s.entry, s.grid, s.block, k.bindings.back().numel, n, std::move(reads), {},
                         s.shared_bytes});
+  const std::string pointers = std::to_string(n + 1) + (n ? " float pointers" : " float pointer");
+  k.source += entry_check + "static_assert(intellect_entry<" + std::to_string(n + 1) + ", decltype(&" + s.entry +
+              ")>::intellect_value,\n              \"" + s.entry + " must take " + pointers +
+              ": one per input, then the output\");\n";
   return k;
 }
 

@@ -1422,7 +1422,8 @@ rejects CUDA source. `CudaJitKernel::compile` accepts a tensor with
 `GenerateOptions{Backend::CUDA}`, or an existing CUDA `GeneratedKernel`.
 `CudaJitKernel::compile_source` takes CUDA source you wrote yourself, with its
 entry name, input and output shapes and launch size
-([hand-written kernels](cuda.md#hand-written-kernels)).
+([hand-written kernels](cuda.md#hand-written-kernels)), and
+`NerveKernel::compile_source` runs it on [Nerve](nerve.md#run-a-hand-written-kernel).
 `CudaJitOptions` selects `device` (default 0) and `reuse_device_buffers`
 (default true). The first nonempty run allocates input, scratch and output device
 buffers; the instance retains them until destruction, with a host copy of each

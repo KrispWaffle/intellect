@@ -375,6 +375,75 @@ static void kernel_api() {
   rejects<std::runtime_error>([&] { NerveContext::create(63); }, "a context on a GPU that does not exist");
 }
 
+static void source_kernels() {
+  NerveContext context = shared_context();
+  NerveOptions options;
+  options.context = context;
+  const CudaSourceKernel axpy{
+      "extern \"C\" __global__ void axpy(const float *x, const float *y, float *out) {\n"
+      "  int i = blockIdx.x * blockDim.x + threadIdx.x;\n"
+      "  if (i < 300) out[i] = 2.0f * x[i] + y[i];\n}\n",
+      "axpy", {{3, 100}, {300}}, {300}, 4, 96};
+  std::vector<float> x(300), y(300), expected(300);
+  for (size_t i = 0; i < 300; ++i) {
+    x[i] = static_cast<float>(i) * 0.37f - 20.0f;
+    y[i] = 1.0f / static_cast<float>(i + 1);
+    const float doubled = 2.0f * x[i];
+    expected[i] = doubled + y[i];
+  }
+  auto dx = context.allocate({3, 100}), dy = context.allocate({300}), out = context.allocate({300});
+  dx.upload(x);
+  dy.upload(y);
+  const std::vector<NerveDeviceInput> inputs{{0, &dx}, {1, &dy}};
+  auto device_run = [&](const NerveKernel &kernel, const std::string &what) {
+    return poisoned(out.numel(), what, [&](std::span<float> host) {
+      out.upload(host);
+      kernel.run_device(inputs, out);
+      out.download(host);
+    });
+  };
+  auto kernel = NerveKernel::compile_source(axpy, options);
+  equal_bits(device_run(kernel, "hand-written kernel"), expected, "a hand-written kernel on Nerve device buffers");
+
+  auto idle = axpy;
+  idle.source = "extern \"C\" __global__ void axpy(const float *x, const float *y, float *out) {}";
+  auto silent = NerveKernel::compile_source(idle, options);
+  auto unwritten = rejects<std::runtime_error>([&] { device_run(silent, "idle kernel"); }, "a kernel that writes nothing");
+  check(unwritten.find("not written") != std::string::npos, "poisoned output catches a kernel that writes nothing");
+
+  auto unbound = rejects_exactly<std::invalid_argument>([&] { kernel.run(); }, "run before bind_input", "nerve: ");
+  check(unbound.find("input binding 0 has no tensor; bind_input() it or use run_device()") != std::string::npos,
+        "run names the unbound input: " + unbound);
+  kernel.bind_input(0, std::span<const float>(x));
+  kernel.bind_input(1, std::span<const float>(y));
+  equal_bits(kernel.run(), expected, "host run after bind_input");
+
+  auto mangled = axpy;
+  mangled.source.erase(0, std::string("extern \"C\" ").size());
+  auto missing = rejects_exactly<std::invalid_argument>([&] { NerveKernel::compile_source(mangled, options); },
+                                                        "entry without C linkage", "nerve: ");
+  check(missing.find("defines no extern \"C\" __global__ function axpy") != std::string::npos,
+        "a missing entry is named: " + missing);
+  auto wide = axpy;
+  wide.source = "extern \"C\" __global__ void axpy(const float *x, const float *y, double *out) { out[0] = x[0] + y[0]; }";
+  auto log = rejects_exactly<std::runtime_error>([&] { NerveKernel::compile_source(wide, options); },
+                                                 "a double output pointer", "nerve: nvrtcCompileProgram");
+  check(log.find("axpy must take 3 float pointers: one per input, then the output") != std::string::npos,
+        "NVRTC refuses a mistyped parameter: " + log);
+  auto bounded = axpy;
+  bounded.source.replace(bounded.source.find("void axpy"), 4, "void __launch_bounds__(32)");
+  auto bounds = rejects_exactly<std::invalid_argument>([&] { NerveKernel::compile_source(bounded, options); },
+                                                       "a block above __launch_bounds__", "nerve: ");
+  check(bounds.find("axpy takes at most 32 threads per block by its __launch_bounds__, got block 96") !=
+            std::string::npos,
+        "a block above __launch_bounds__ is refused: " + bounds);
+  auto helper = axpy;
+  helper.source = "extern \"C\" __global__ void unused(float *out, int n) { out[0] = n; }\n" + axpy.source;
+  equal_bits(device_run(NerveKernel::compile_source(helper, options), "beside an unused kernel"), expected,
+             "an unused kernel with an int parameter does not stop the entry loading");
+  equal_bits(device_run(kernel, "after refusals"), expected, "refused compiles leave the context usable");
+}
+
 static void compile_cache(const std::filesystem::path &root) {
   namespace fs = std::filesystem;
   using cuda_detail::test::DriverCall;
@@ -925,6 +994,7 @@ int main(int argc, char **argv) {
   }
   try {
     kernel_api();
+    source_kernels();
     compile_cache(work);
     program_cache(work);
     transfers();

@@ -36,6 +36,7 @@ constexpr std::uint32_t progbits = 1, symtab = 2, rela = 4, nobits = 8, rel = 9;
 constexpr std::uint64_t allocated = 2;
 constexpr std::uint8_t format_sized = 4;
 constexpr std::uint8_t attr_param_cbank = 0x0a;  // {symbol, u16 offset, u16 bytes}
+constexpr std::uint8_t attr_max_threads = 0x05;  // {x, y, z} from __launch_bounds__
 constexpr std::uint8_t attr_min_stack = 0x12;
 constexpr std::uint8_t attr_kparam_info = 0x17;  // {index, u16 ordinal, u16 offset, flags}
 constexpr std::uint8_t attr_kparam_info_v2 = 0x45;  // the same first eight bytes; ptxas writes it past 4,352 parameter bytes
@@ -204,6 +205,10 @@ Cubin read_cubin(std::span<const std::uint8_t> blob) {
         const auto found = out.kernels.find(text_at(*symbol_names, symbols[first].name));
         if (found == out.kernels.end()) continue;
         (attribute == attr_regcount ? found->second.registers : found->second.stack_bytes) = second;
+      } else if (owner && attribute == attr_max_threads && size >= 12) {
+        std::uint32_t z;
+        std::memcpy(&z, payload + 8, 4);
+        owner->max_threads = std::uint64_t(first) * second * z;
       } else if (owner && attribute == attr_param_cbank && size >= 8) {
         owner->argument_base = second & 0xffff;
       } else if (owner && (attribute == attr_kparam_info || attribute == attr_kparam_info_v2) && size >= 8) {
@@ -213,12 +218,8 @@ Cubin read_cubin(std::span<const std::uint8_t> blob) {
       }
     }
   }
-  for (const auto &[name, k] : out.kernels) {
+  for (const auto &[name, k] : out.kernels)
     if (!k.text_bytes) fail("has no code for " + name);
-    for (std::uint32_t offset : k.argument_offsets)
-      if (std::uint64_t(k.argument_base) + offset + 8 > k.constant0.size())
-        fail("puts an argument of " + name + " outside constant buffer 0");
-  }
   constexpr std::uint64_t page = 0x1000, instruction_prefetch_overrun = page;
   out.image.resize((out.image.size() + page - 1) / page * page + instruction_prefetch_overrun, 0);
   return out;

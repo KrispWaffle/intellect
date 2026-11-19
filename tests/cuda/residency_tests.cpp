@@ -415,16 +415,30 @@ static void source_kernels() {
              "a missing entry leaves the context usable");
 
   auto fewer = axpy; fewer.inputs.pop_back();
-  auto parameters = rejects_exactly<std::invalid_argument>([&] { CudaJitKernel::compile_source(fewer,o); },
-                                                           "description with fewer buffers than parameters","cuda jit: ");
-  check(parameters.find("entry axpy takes 3 parameters, expected 2 pointers") != std::string::npos,
-        "a parameter count the description does not match is refused");
+  auto integer = fewer;
+  integer.source = "extern \"C\" __global__ void axpy(int n, float *out) { if (threadIdx.x < n) out[threadIdx.x] = 1.0f; }";
+  auto wide = fewer;
+  wide.source = "extern \"C\" __global__ void axpy(const float *x, double *out) { out[threadIdx.x] = x[threadIdx.x]; }";
+  for (const auto &[name, refused, pointers] : {std::tuple{"fewer buffers than parameters", fewer, "2 float pointers"},
+                                                std::tuple{"an integer parameter", integer, "2 float pointers"},
+                                                std::tuple{"a double pointer", wide, "2 float pointers"}}) {
+    auto log = rejects_exactly<std::runtime_error>([&] { CudaJitKernel::compile_source(refused,o); },
+                                                   name,"cuda jit: nvrtcCompileProgram");
+    check(log.find(std::string("axpy must take ") + pointers + ": one per input, then the output") != std::string::npos,
+          std::string(name) + " is refused by NVRTC: " + log);
+  }
   auto macro = axpy;
   macro.source = "#define KERNEL(name) extern \"C\" __global__ void name /* entry */ "
                  "(const float *x, const float *y, float *out)\nKERNEL(axpy) " +
                  axpy.source.substr(axpy.source.find('{'));
   equal_bits(device_run(CudaJitKernel::compile_source(macro,o),"macro entry"),expected,
              "an entry defined through a macro runs");
+  auto macros = axpy;
+  macros.source = "#define N 300\n#define T float\n#define F 2.0f\n#define P x\n#define value 1\n"
+                  "extern \"C\" __global__ void axpy(const T *P, const T *y, T *out) {\n"
+                  "  int i = blockIdx.x * blockDim.x + threadIdx.x;\n  if (i < N) out[i] = F * P[i] + y[i];\n}\n";
+  equal_bits(device_run(CudaJitKernel::compile_source(macros,o),"common macro names"),expected,
+             "macros named N, T, F, P and value leave the appended check intact");
 
   auto bounded = axpy; bounded.source.replace(bounded.source.find("void"),4,"__launch_bounds__(64) void");
   auto statics = reverse;

@@ -31,6 +31,10 @@ public:
   // where names the caller in `intellect inspect`, `profile`, and `bench`.
   static NerveKernel compile(GeneratedKernel kernel, const NerveOptions & = {},
                           std::source_location where = std::source_location::current());
+  // Hand-written CUDA source, checked as CudaJitKernel::compile_source checks it.
+  // Inputs have no tensor: bind_input() each before run(), or use run_device().
+  static NerveKernel compile_source(CudaSourceKernel source, const NerveOptions & = {},
+                                    std::source_location where = std::source_location::current());
   ~NerveKernel() noexcept;
   NerveKernel(NerveKernel &&) noexcept;
   NerveKernel &operator=(NerveKernel &&) noexcept;

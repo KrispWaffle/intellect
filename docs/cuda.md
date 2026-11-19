@@ -339,14 +339,16 @@ kernel.run_device(inputs, out); // 12 24 36 ... 96
 
 [examples/basics/cuda_source.cpp](https://github.com/KrispWaffle/intellect/blob/main/examples/basics/cuda_source.cpp)
 is the complete program. Run it with `intellect examples/basics/cuda_source.cpp`.
+`NerveKernel::compile_source` runs the same description on
+[Nerve](nerve.md#run-a-hand-written-kernel).
 
-- **Entry.** `entry` names an `extern "C" __global__` function in `source`. It
-  takes one pointer per input, in the order of `inputs`, then the output pointer.
-  Every buffer is contiguous float32. intellect checks the parameter count and
-  that PTX declares each parameter a 64-bit integer, as it does pointers, but
-  not that each is a `float *`. Input `i`
-  is argument index `i` in `CudaDeviceInput` and `bind_input`, and the output
-  is the last argument.
+- **Entry.** `entry` names an `extern "C" __global__` function declared at
+  global scope in `source`. It takes one `float *` or `const float *` per
+  input, in the order of `inputs`, then the output's `float *`. Every buffer is
+  contiguous float32. intellect appends a `static_assert` to the source that
+  checks the parameters, so `generated().source` is `source` followed by that
+  check. Input `i` is argument index `i` in `CudaDeviceInput` and `bind_input`,
+  and the output is the last argument.
 - **Launch.** Every run launches `entry<<<grid, block, shared_bytes>>>` once,
   with a one-dimensional grid and block. `shared_bytes` is dynamic shared
   memory. intellect does not compare `grid * block` with the output size, so
@@ -367,19 +369,21 @@ is the complete program. Run it with `intellect examples/basics/cuda_source.cpp`
 `compile_source` throws `std::invalid_argument` before any CUDA work, even in a
 build without CUDA, when the description has:
 
-- an empty `source`, or an `entry` that is not a valid kernel name or that
-  `source` never names as a whole word;
+- an empty `source` or one holding a NUL character, or an `entry` that is not
+  a valid kernel name or that `source` never names as a whole word outside
+  comments and string literals;
 - an input or output dimension below 1, or more than `INT_MAX` elements;
 - a `grid` outside 1 to 2147483647, a `block` outside 1 to 1024, or more than
   49152 `shared_bytes`.
 
-After NVRTC compiles the source, it throws `std::invalid_argument` when `entry`
-does not take exactly one 64-bit integer parameter per input plus the output,
-when the module defines no `extern "C"` function named `entry` (a C++ name is
-mangled), and when the launch exceeds the device's or the compiled function's
-limits, for example a block larger than `__launch_bounds__` allows. An NVRTC
-error throws `std::runtime_error` with NVRTC's log. None of these poison the
-context.
+An NVRTC error throws `std::runtime_error` with NVRTC's log. That includes an
+`entry` that does not take exactly one float pointer per input plus the
+output: the log reads `static assertion failed with "scaled_add must take 3
+float pointers: one per input, then the output"`. After NVRTC compiles the
+source, `compile_source` throws `std::invalid_argument` when the module defines
+no `extern "C"` function named `entry` (a C++ name is mangled), and when the
+launch exceeds the device's or the compiled function's limits, for example a
+block larger than `__launch_bounds__` allows. None of these poison the context.
 
 ## Scratch sharing versus allocation retention
 
