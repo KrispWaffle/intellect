@@ -57,6 +57,11 @@ collapsed. -->
 
     ### Added
 
+    - **Nerve stage timing:** `CompileOptions::nerve.stage_timing`, or
+      `NerveOptions::stage_timing`, records each launch's GPU time from timestamps
+      the launch descriptors write as they finish, in `timings().stage_ms` and in
+      `nerve_timings()` for programs, as CUDA's `stage_timing` does. Off, Nerve
+      runs exactly as before. ([#267](https://github.com/KrispWaffle/intellect/pull/267))
     - **f16 and bf16 inputs:** `tensor(shape, StorageType::BF16, bits)` makes an input
       that keeps 16-bit patterns, and C, LLVM, CUDA, Nerve and WGSL kernels widen each
       element exactly as they load it, so they read half the bytes and compute in
