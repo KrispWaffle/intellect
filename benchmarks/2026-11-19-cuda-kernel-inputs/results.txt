@@ -1,69 +1,69 @@
- 10:09:10 up  1:14,  1 user,  load average: 2.23, 3.76, 3.92
+ 11:48:52 up  2:54,  1 user,  load average: 3.74, 2.37, 2.82
 NVIDIA GeForce RTX 5070, 595.99.02
-== before kernel run 1, load 1.44 3.16 3.70
-kernel             1073.7 MB  ms   38.955 (38.835 to 39.402)  upload   35.963  execute    2.959
-peak host memory 2549900 KiB
-== after kernel run 1, load 1.95 2.80 3.49
-kernel             1073.7 MB  ms    2.976 (2.972 to 2.976)  upload    0.013  execute    2.949
-peak host memory 1501368 KiB
-== before span run 1, load 3.13 3.32 3.53
-span               1073.7 MB  ms   38.718 (38.676 to 39.780)  upload   35.719  execute    2.964
-peak host memory 2549976 KiB
-== after span run 1, load 2.19 3.06 3.41
-span               1073.7 MB  ms    5.480 (5.471 to 5.486)  upload    2.501  execute    2.950
-peak host memory 1500952 KiB
-== before call run 1, load 3.66 3.17 3.42
-call                268.4 MB  ms   12.311 (12.278 to 12.439)  upload   11.249  execute    1.028
+== before kernel run 1, load 2.73 2.26 2.77
+kernel             1073.7 MB  ms   38.925 (38.852 to 41.005)  upload   35.929  execute    2.964
+peak host memory 2549772 KiB
+== after kernel run 1, load 1.43 1.96 2.62
+kernel             1073.7 MB  ms    2.980 (2.977 to 2.982)  upload    0.013  execute    2.953
+peak host memory 1501140 KiB
+== before span run 1, load 2.23 2.77 2.86
+span               1073.7 MB  ms   38.848 (38.809 to 38.909)  upload   35.853  execute    2.964
+peak host memory 2549608 KiB
+== after span run 1, load 1.68 2.57 2.79
+span               1073.7 MB  ms    5.489 (5.485 to 5.494)  upload    2.508  execute    2.954
+peak host memory 1501396 KiB
+== before call run 1, load 1.14 2.05 2.78
+call                268.4 MB  ms   12.469 (12.419 to 12.606)  upload   11.410  execute    1.021
+captured            268.4 MB  ms    1.075 (1.073 to 1.077)  upload    0.000  execute    1.058
+memcmp              268.4 MB  ms    8.957 (8.937 to 8.994)  upload    0.000  execute    0.000
+peak host memory 1042672 KiB
+== after call run 1, load 4.47 2.70 2.97
+call                268.4 MB  ms   12.325 (12.289 to 12.402)  upload   11.265  execute    1.028
+captured            268.4 MB  ms    1.075 (1.072 to 1.077)  upload    0.000  execute    1.057
+memcmp              268.4 MB  ms    9.010 (8.989 to 9.027)  upload    0.000  execute    0.000
+peak host memory 1042152 KiB
+== before kernel run 2, load 5.03 3.42 3.21
+kernel             1073.7 MB  ms   38.952 (38.865 to 39.505)  upload   35.953  execute    2.966
+peak host memory 2549776 KiB
+== after kernel run 2, load 7.16 4.02 3.41
+kernel             1073.7 MB  ms    2.979 (2.978 to 2.981)  upload    0.013  execute    2.953
+peak host memory 1500752 KiB
+== before span run 2, load 8.28 4.52 3.59
+span               1073.7 MB  ms   39.055 (38.967 to 39.956)  upload   36.057  execute    2.964
+peak host memory 2549052 KiB
+== after span run 2, load 8.35 4.79 3.70
+span               1073.7 MB  ms    5.472 (5.469 to 5.476)  upload    2.498  execute    2.947
+peak host memory 1501540 KiB
+== before call run 2, load 8.57 5.09 3.83
+call                268.4 MB  ms   12.443 (12.421 to 12.514)  upload   11.386  execute    1.020
 captured            268.4 MB  ms    1.074 (1.072 to 1.077)  upload    0.000  execute    1.056
-memcmp              268.4 MB  ms    9.026 (9.015 to 9.068)  upload    0.000  execute    0.000
-peak host memory 1042956 KiB
-== after call run 1, load 2.59 2.98 3.32
-call                268.4 MB  ms   11.139 (11.110 to 11.261)  upload   10.090  execute    1.023
-captured            268.4 MB  ms    1.073 (1.072 to 1.075)  upload    0.000  execute    1.055
-memcmp              268.4 MB  ms    8.981 (8.951 to 9.199)  upload    0.000  execute    0.000
-peak host memory 1042612 KiB
-== before kernel run 2, load 1.40 2.50 3.18
-kernel             1073.7 MB  ms   38.788 (38.474 to 39.369)  upload   35.794  execute    2.963
-peak host memory 2549412 KiB
-== after kernel run 2, load 1.36 1.74 2.68
-kernel             1073.7 MB  ms    2.977 (2.974 to 2.979)  upload    0.013  execute    2.951
-peak host memory 1500680 KiB
-== before span run 2, load 1.42 1.63 2.51
-span               1073.7 MB  ms   39.091 (38.870 to 41.069)  upload   36.090  execute    2.965
-peak host memory 2549816 KiB
-== after span run 2, load 6.94 3.12 2.90
-span               1073.7 MB  ms    5.470 (5.468 to 5.482)  upload    2.494  execute    2.950
-peak host memory 1501196 KiB
-== before call run 2, load 6.76 3.62 3.07
-call                268.4 MB  ms   12.183 (12.143 to 12.235)  upload   11.124  execute    1.027
-captured            268.4 MB  ms    1.074 (1.073 to 1.075)  upload    0.000  execute    1.055
-memcmp              268.4 MB  ms    9.018 (8.986 to 9.046)  upload    0.000  execute    0.000
-peak host memory 1042772 KiB
-== after call run 2, load 3.08 3.18 2.96
-call                268.4 MB  ms   12.389 (12.315 to 12.406)  upload   11.331  execute    1.020
-captured            268.4 MB  ms    1.074 (1.072 to 1.075)  upload    0.000  execute    1.056
-memcmp              268.4 MB  ms    9.016 (8.994 to 9.033)  upload    0.000  execute    0.000
-peak host memory 1042712 KiB
-== before kernel run 3, load 1.17 2.24 2.63
-kernel             1073.7 MB  ms   38.900 (38.841 to 38.988)  upload   35.913  execute    2.956
-peak host memory 2550084 KiB
-== after kernel run 3, load 1.08 1.86 2.44
-kernel             1073.7 MB  ms    2.975 (2.975 to 2.976)  upload    0.013  execute    2.949
-peak host memory 1501156 KiB
-== before span run 3, load 1.14 1.65 2.29
-span               1073.7 MB  ms   38.965 (38.935 to 39.131)  upload   35.970  execute    2.964
-peak host memory 2549664 KiB
-== after span run 3, load 1.16 1.55 2.20
-span               1073.7 MB  ms    5.543 (5.472 to 5.571)  upload    2.561  execute    2.950
-peak host memory 1500824 KiB
-== before call run 3, load 1.80 1.66 2.22
-call                268.4 MB  ms   12.393 (12.359 to 12.429)  upload   11.336  execute    1.020
-captured            268.4 MB  ms    1.075 (1.073 to 1.077)  upload    0.000  execute    1.057
-memcmp              268.4 MB  ms    8.983 (8.958 to 9.027)  upload    0.000  execute    0.000
-peak host memory 1042376 KiB
-== after call run 3, load 1.46 1.55 2.11
-call                268.4 MB  ms   12.519 (12.473 to 12.922)  upload   11.461  execute    1.021
-captured            268.4 MB  ms    1.074 (1.074 to 1.076)  upload    0.000  execute    1.056
-memcmp              268.4 MB  ms    9.004 (8.952 to 9.172)  upload    0.000  execute    0.000
-peak host memory 1042580 KiB
- 11:03:14 up  2:08,  1 user,  load average: 1.42, 1.54, 2.11
+memcmp              268.4 MB  ms    9.196 (9.140 to 9.334)  upload    0.000  execute    0.000
+peak host memory 1042396 KiB
+== after call run 2, load 8.05 5.04 3.82
+call                268.4 MB  ms   12.530 (12.511 to 12.693)  upload   11.474  execute    1.019
+captured            268.4 MB  ms    1.076 (1.076 to 1.077)  upload    0.000  execute    1.058
+memcmp              268.4 MB  ms    8.998 (8.973 to 9.201)  upload    0.000  execute    0.000
+peak host memory 1042608 KiB
+== before kernel run 3, load 7.48 4.97 3.81
+kernel             1073.7 MB  ms   38.981 (38.802 to 39.467)  upload   35.980  execute    2.965
+peak host memory 2549604 KiB
+== after kernel run 3, load 3.54 4.29 3.64
+kernel             1073.7 MB  ms    2.977 (2.975 to 2.978)  upload    0.013  execute    2.950
+peak host memory 1500732 KiB
+== before span run 3, load 3.33 4.24 3.63
+span               1073.7 MB  ms   38.939 (38.815 to 39.708)  upload   35.943  execute    2.965
+peak host memory 2549520 KiB
+== after span run 3, load 5.66 4.62 3.78
+span               1073.7 MB  ms    5.478 (5.473 to 5.489)  upload    2.503  execute    2.950
+peak host memory 1501104 KiB
+== before call run 3, load 3.33 4.15 3.66
+call                268.4 MB  ms   12.370 (12.345 to 12.464)  upload   11.312  execute    1.021
+captured            268.4 MB  ms    1.075 (1.074 to 1.077)  upload    0.000  execute    1.057
+memcmp              268.4 MB  ms    9.232 (9.095 to 9.506)  upload    0.000  execute    0.000
+peak host memory 1042588 KiB
+== after call run 3, load 3.12 4.07 3.64
+call                268.4 MB  ms   12.216 (12.209 to 12.345)  upload   11.159  execute    1.027
+captured            268.4 MB  ms    1.073 (1.072 to 1.075)  upload    0.000  execute    1.056
+memcmp              268.4 MB  ms    9.137 (9.092 to 9.285)  upload    0.000  execute    0.000
+peak host memory 1042620 KiB
+ 12:12:27 up  3:18,  1 user,  load average: 3.03, 4.04, 3.63

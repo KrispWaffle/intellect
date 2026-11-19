@@ -30,9 +30,9 @@ through all 16 weights, like a decode step.
 
 | | Before | After |
 |---|---|---|
-| Per run | 38.79 to 38.96 ms | 2.975 to 2.977 ms |
-| Upload (`CudaTimings::upload_ms`) | 35.79 to 35.96 ms | 0.013 ms |
-| Kernels (`execution_ms`) | 2.96 ms | 2.95 ms |
+| Per run | 38.93 to 38.98 ms | 2.977 to 2.980 ms |
+| Upload (`CudaTimings::upload_ms`) | 35.93 to 35.98 ms | 0.013 ms |
+| Kernels (`execution_ms`) | 2.96 to 2.97 ms | 2.95 ms |
 | Peak host memory | 2.43 GiB | 1.43 GiB |
 
 Before, the run was the comparison: 1 GiB against its copy in 35.9 ms, two
@@ -43,8 +43,8 @@ copy is gone from host memory.
 
 | | Before | After |
 |---|---|---|
-| Per run | 38.72 to 39.09 ms | 5.47 to 5.54 ms |
-| Upload | 35.72 to 36.09 ms | 2.49 to 2.56 ms |
+| Per run | 38.85 to 39.06 ms | 5.47 to 5.49 ms |
+| Upload | 35.85 to 36.06 ms | 2.50 to 2.51 ms |
 
 A span has no `version`, so every run uploads its 67 MB, at 27 GB/s. Before,
 every run compared it, along with the other 1 GiB.
@@ -56,10 +56,10 @@ one path and show its spread.
 
 | | Per call | Upload | Kernel |
 |---|---|---|---|
-| Input passed to each call, before | 12.18 to 12.39 ms | 11.12 to 11.34 ms | 1.02 ms |
-| Input passed to each call, after | 11.14 to 12.52 ms | 10.09 to 11.46 ms | 1.02 ms |
-| The tensor captured instead of passed | 1.07 ms | 0 | 1.06 ms |
-| `memcmp` of 268 MB with a copy | 8.98 to 9.03 ms | | |
+| Input passed to each call, before | 12.37 to 12.47 ms | 11.31 to 11.41 ms | 1.02 ms |
+| Input passed to each call, after | 12.22 to 12.53 ms | 11.16 to 11.47 ms | 1.02 to 1.03 ms |
+| The tensor captured instead of passed | 1.07 to 1.08 ms | 0 | 1.06 ms |
+| `memcmp` of 268 MB with a copy | 8.96 to 9.23 ms | | |
 
 Since #255, a call uploads every input passed to it. Before #255 it compared
 each with a pinned host snapshot and skipped an unchanged one; the `memcmp`
