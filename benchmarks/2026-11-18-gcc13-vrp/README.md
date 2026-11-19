@@ -12,7 +12,7 @@ float m = (r > x || r != r) ? r : x;
 ## Cause
 
 `reduced.c` is the smallest C that shows it. `gcc -O2 -c reduced.c` with GCC
-13.3.0 or 13.4.0 allocates until memory runs out: run alone, cc1 held 17.8 GB
+13.3.0, 13.4.0 or 13.5.0 (`../2026-11-19-compiler-memory`) allocates until memory runs out: run alone, cc1 held 17.8 GB
 at 30 s, 37.9 GB at 60 s and 54.4 GB at 90 s. The last dump written is
 `vrp2`. Under `ulimit -v 4000000`, cc1 stops after about 5 s with `out of
 memory`, in `block_range_cache::set_bb_range` called from

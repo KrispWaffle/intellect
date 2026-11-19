@@ -1,0 +1,85 @@
+Passes: A A1, A2; B B1, B2; 16 kernels, backends C, CUDA, LLVM, Nerve
+
+| Kernel | Expected | Backend | Text changed | Bits equal | A ms | B ms | B/A | A spread | B spread | Moved |
+|---|---|---|---|---|---:|---:|---:|---:|---:|---|
+| sigmoid | arm | C | yes | yes | 2.1953 / 2.1962 | 2.1915 / 2.1865 | 0.998 | 0.0% | 0.2% | no |
+| sigmoid | arm | LLVM | no | yes | 1.9198 / 1.9229 | 1.9239 / 1.9202 | 1.001 | 0.2% | 0.2% | no |
+| sigmoid | arm | CUDA | yes | yes | 0.0065 / 0.0065 | 0.0068 / 0.0068 | 1.043 | 0.2% | 0.0% | yes |
+| sigmoid | arm | Nerve | yes | yes | | | | | | | |
+| huber_grad | arm | C | no | yes | 1.0659 / 1.0608 | 1.0675 / 1.0666 | 1.001 | 0.5% | 0.1% | no |
+| huber_grad | arm | LLVM | no | yes | 0.3093 / 0.3091 | 0.3103 / 0.3095 | 1.003 | 0.1% | 0.2% | no |
+| huber_grad | arm | CUDA | no | yes | 0.0056 / 0.0056 | 0.0056 / 0.0056 | 0.998 | 0.2% | 0.0% | no |
+| huber_grad | arm | Nerve | no | yes | | | | | | | |
+| bce_logits | arm | C | yes | yes | 4.3355 / 4.3335 | 4.3497 / 4.3381 | 1.003 | 0.0% | 0.3% | no |
+| bce_logits | arm | LLVM | no | yes | 4.9145 / 4.9167 | 4.9254 / 4.9144 | 1.002 | 0.0% | 0.2% | no |
+| bce_logits | arm | CUDA | yes | yes | 0.0064 / 0.0064 | 0.0064 / 0.0064 | 0.998 | 0.2% | 0.0% | no |
+| bce_logits | arm | Nerve | yes | yes | | | | | | | |
+| pow_grad | arm | C | yes | yes | 8.8315 / 8.7994 | 8.8546 / 8.7382 | 1.003 | 0.4% | 1.3% | no |
+| pow_grad | arm | LLVM | no | yes | 8.6016 / 8.4591 | 8.5019 / 8.4385 | 0.988 | 1.7% | 0.8% | no |
+| pow_grad | arm | CUDA | yes | yes | 0.0207 / 0.0206 | 0.0208 / 0.0208 | 1.007 | 0.2% | 0.0% | no |
+| pow_grad | arm | Nerve | yes | yes | | | | | | | |
+| maximum_grad | arm | C | yes | yes | 0.2986 / 0.3116 | 0.3218 / 0.3161 | 1.033 | 4.4% | 1.8% | no |
+| maximum_grad | arm | LLVM | no | yes | 0.3370 / 0.3284 | 0.3453 / 0.3287 | 1.025 | 2.6% | 5.0% | no |
+| maximum_grad | arm | CUDA | yes | yes | 0.0108 / 0.0108 | 0.0108 / 0.0107 | 0.998 | 0.2% | 0.1% | no |
+| maximum_grad | arm | Nerve | yes | yes | | | | | | | |
+| relu_grad | control | C | yes | yes | 0.6162 / 0.7081 | 0.7149 / 0.7098 | 1.010 | 14.9% | 0.7% | no |
+| relu_grad | control | LLVM | no | yes | 0.1576 / 0.1648 | 0.1622 / 0.1698 | 1.030 | 4.5% | 4.7% | no |
+| relu_grad | control | CUDA | yes | yes | 0.0054 / 0.0054 | 0.0073 / 0.0073 | 1.344 | 0.2% | 0.1% | yes |
+| relu_grad | control | Nerve | yes | yes | | | | | | | |
+| leaky_relu_grad | control | C | no | yes | 0.4949 / 0.4987 | 0.4954 / 0.4974 | 0.997 | 0.8% | 0.4% | no |
+| leaky_relu_grad | control | LLVM | no | yes | 0.1413 / 0.1407 | 0.1411 / 0.1398 | 0.999 | 0.4% | 1.0% | no |
+| leaky_relu_grad | control | CUDA | no | yes | 0.0054 / 0.0054 | 0.0054 / 0.0054 | 0.998 | 0.2% | 0.2% | no |
+| leaky_relu_grad | control | Nerve | no | yes | | | | | | | |
+| dropout | control | C | no | yes | 1.0601 / 1.0601 | 1.0586 / 1.0588 | 0.999 | 0.0% | 0.0% | no |
+| dropout | control | LLVM | no | yes | 1.1283 / 1.1280 | 1.1282 / 1.1273 | 1.000 | 0.0% | 0.1% | no |
+| dropout | control | CUDA | no | yes | 0.0053 / 0.0053 | 0.0053 / 0.0053 | 0.998 | 0.2% | 0.0% | no |
+| dropout | control | Nerve | no | yes | | | | | | | |
+| max_pool_grad | control | C | no | yes | 10.8430 / 10.7926 | 10.8383 / 10.9096 | 1.006 | 0.5% | 0.7% | no |
+| max_pool_grad | control | LLVM | no | yes | 2.2320 / 2.2107 | 2.2158 / 2.2074 | 0.993 | 1.0% | 0.4% | no |
+| max_pool_grad | control | CUDA | no | yes | 0.0228 / 0.0228 | 0.0228 / 0.0228 | 0.998 | 0.2% | 0.0% | no |
+| max_pool_grad | control | Nerve | no | yes | | | | | | | |
+| causal_softmax | control | C | no | yes | 4.8783 / 4.8784 | 4.8881 / 4.8765 | 1.002 | 0.0% | 0.2% | no |
+| causal_softmax | control | LLVM | no | yes | 5.8219 / 5.7730 | 5.7925 / 5.7453 | 0.995 | 0.8% | 0.8% | no |
+| causal_softmax | control | CUDA | no | yes | 0.0492 / 0.0491 | 0.0491 / 0.0491 | 0.997 | 0.4% | 0.0% | no |
+| causal_softmax | control | Nerve | no | yes | | | | | | | |
+| cross_entropy_grad | control | C | no | yes | 9.8086 / 9.7511 | 9.7620 / 9.7586 | 0.995 | 0.6% | 0.0% | no |
+| cross_entropy_grad | control | LLVM | no | yes | 12.4474 / 12.4623 | 12.4248 / 12.4186 | 0.997 | 0.1% | 0.0% | no |
+| cross_entropy_grad | control | CUDA | no | yes | 0.1218 / 0.1218 | 0.1218 / 0.1218 | 1.000 | 0.0% | 0.0% | no |
+| cross_entropy_grad | control | Nerve | no | yes | | | | | | | |
+| clamp_grad | control | C | no | yes | 0.5802 / 0.5799 | 0.5678 / 0.5756 | 0.992 | 0.1% | 1.4% | no |
+| clamp_grad | control | LLVM | no | yes | 0.1283 / 0.1271 | 0.1270 / 0.1284 | 1.001 | 1.0% | 1.1% | no |
+| clamp_grad | control | CUDA | no | yes | 0.0054 / 0.0054 | 0.0054 / 0.0054 | 0.998 | 0.2% | 0.0% | no |
+| clamp_grad | control | Nerve | no | yes | | | | | | | |
+| scatter_narrow | arm | C | yes | yes | 0.2867 / 0.2882 | 0.2868 / 0.2880 | 0.999 | 0.5% | 0.4% | no |
+| scatter_narrow | arm | LLVM | no | yes | 0.2801 / 0.2960 | 0.2841 / 0.2793 | 0.960 | 5.7% | 1.7% | no |
+| scatter_narrow | arm | CUDA | yes | yes | 0.1463 / 0.1460 | 0.0998 / 0.0998 | 0.682 | 0.2% | 0.0% | yes |
+| scatter_narrow | arm | Nerve | yes | yes | | | | | | | |
+| scatter_axis1 | arm | C | yes | yes | 0.0984 / 0.0871 | 0.0862 / 0.0880 | 0.895 | 13.0% | 2.1% | no |
+| scatter_axis1 | arm | LLVM | no | yes | 0.0865 / 0.0863 | 0.0863 / 0.0852 | 0.998 | 0.3% | 1.4% | no |
+| scatter_axis1 | arm | CUDA | yes | yes | 0.0648 / 0.0646 | 0.0644 / 0.0644 | 0.994 | 0.3% | 0.0% | no |
+| scatter_axis1 | arm | Nerve | yes | yes | | | | | | | |
+| embedding_grad | arm | C | yes | yes | 0.0545 / 0.0549 | 0.0549 / 0.0539 | 0.999 | 0.8% | 1.8% | no |
+| embedding_grad | arm | LLVM | no | yes | 0.0288 / 0.0288 | 0.0290 / 0.0289 | 1.005 | 0.1% | 0.4% | no |
+| embedding_grad | arm | CUDA | no | yes | 0.0123 / 0.0123 | 0.0123 / 0.0123 | 0.999 | 0.1% | 0.1% | no |
+| embedding_grad | arm | Nerve | no | yes | | | | | | | |
+| pad | control | C | no | yes | 2.6227 / 2.6212 | 2.6200 / 2.6212 | 0.999 | 0.1% | 0.0% | no |
+| pad | control | LLVM | no | yes | 1.8212 / 1.8227 | 1.8224 / 1.8224 | 1.000 | 0.1% | 0.0% | no |
+| pad | control | CUDA | no | yes | 0.0207 / 0.0207 | 0.0207 / 0.0207 | 0.999 | 0.1% | 0.0% | no |
+| pad | control | Nerve | no | yes | | | | | | | |
+
+LLVM text identical on 16 of 16 kernels
+C text changed on 8: sigmoid, bce_logits, pow_grad, maximum_grad, relu_grad, scatter_narrow, scatter_axis1, embedding_grad
+CUDA text changed on 7: sigmoid, bce_logits, pow_grad, maximum_grad, relu_grad, scatter_narrow, scatter_axis1
+LLVM text changed on 0: none
+Nerve text changed on 7: sigmoid, bce_logits, pow_grad, maximum_grad, relu_grad, scatter_narrow, scatter_axis1
+Expected arm but C and CUDA text unchanged: huber_grad
+Expected control but C or CUDA text changed: relu_grad
+Nerve bits equal CUDA bits on side A: 16 of 16
+Nerve bits equal CUDA bits on side B: 16 of 16
+
+Moved by more than max(3%, the larger pass-to-pass spread):
+  sigmoid on CUDA: B/A 1.043 (slower), A 0.0065 0.0065 ms, B 0.0068 0.0068 ms, noise 3.0%
+  relu_grad on CUDA: B/A 1.344 (slower), A 0.0054 0.0054 ms, B 0.0073 0.0073 ms, noise 3.0%
+  scatter_narrow on CUDA: B/A 0.682 (faster), A 0.1463 0.1460 ms, B 0.0998 0.0998 ms, noise 3.0%
+
+Failures (source hashes that disagree within a side, output bits that differ): none

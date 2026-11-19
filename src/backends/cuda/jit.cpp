@@ -302,14 +302,24 @@ struct CudaJitKernel::Impl {
   mutable CudaTuneInfo tune;
   mutable CudaGraphInfo graph_info;
   using Replacement = std::variant<std::span<const float>, std::shared_ptr<const Tensor>>;
-  std::vector<std::optional<Replacement>> replacements;
+  struct Bound {
+    std::optional<Replacement> replacement;
+    std::optional<std::uint64_t> uploaded_version;
+  };
+  mutable std::vector<Bound> bound;
   const std::byte *input_data(size_t i) const {
-    const auto &r = replacements[i];
+    const auto &r = bound[i].replacement;
     if (!r && !bindings[i].input)
       reject("input binding " + std::to_string(i) + " has no tensor; bind_input() it or use run_device()");
     if (!r) return storage(bindings[i], bindings[i].input);
     if (auto p = std::get_if<std::span<const float>>(&*r)) return std::as_bytes(*p).data();
     return storage(bindings[i], std::get<std::shared_ptr<const Tensor>>(*r));
+  }
+  const Tensor *input_tensor(size_t i) const {
+    const auto &r = bound[i].replacement;
+    if (!r) return bindings[i].input.get();
+    if (auto t = std::get_if<std::shared_ptr<const Tensor>>(&*r)) return t->get();
+    return nullptr;
   }
   void reset_times() const {
     times.allocation_ms = times.upload_ms = times.execution_ms = times.download_ms = 0;
@@ -326,7 +336,6 @@ struct CudaJitKernel::Impl {
   std::optional<cuda_detail::CudaSemanticKey> key;
   std::vector<size_t> host_sizes;
   mutable Allocations retained_host;
-  mutable std::vector<std::vector<std::byte>> uploaded;
   void compile_executable(ContextOperation &, Executable &, Budget *, CudaTimings *) const;
   void prepare_graph(ContextOperation &, Executable &, std::vector<void *> &) const;
   double execute(ContextOperation &, Executable &, std::vector<void *> &, Budget * = nullptr,
@@ -634,7 +643,7 @@ CudaJitKernel CudaJitKernel::compile_impl(GeneratedKernel kernel, const CudaJitO
   p->owner = context.impl; p->options = options;
   p->bindings = kernel.bindings; p->requested_access = access;
   p->executable = std::make_unique<Executable>(std::move(kernel), access);
-  p->replacements.resize(p->bindings.size());
+  p->bound.resize(p->bindings.size());
   if (options.tune.enabled) {
     p->tune.state = access->tuning_eligible() ? CudaTuneState::Pending : CudaTuneState::Skipped;
     if (p->tune.state == CudaTuneState::Skipped) p->tune.reason = "ineligible or unverified source";
@@ -646,7 +655,6 @@ CudaJitKernel CudaJitKernel::compile_impl(GeneratedKernel kernel, const CudaJitO
   p->host_sizes.resize(p->bindings.size());
   for (size_t i = 0; i < p->bindings.size(); ++i)
     if (p->bindings[i].role != BufferRole::Scratch) p->host_sizes[i] = p->bindings[i].byte_size;
-  p->uploaded.resize(p->bindings.size());
   ContextOperation op(p->owner->state);
   auto &id = p->identity;
   auto attr = [&](int &value, CUdevice_attribute a) {
@@ -733,6 +741,9 @@ std::shared_ptr<ContextState> ProgramAccess::state(const CudaContext &context) {
 const ScratchAllocationPlan &ProgramAccess::scratch(const CudaJitKernel &kernel) {
   return kernel.checked().executable->access->allocation();
 }
+std::uint64_t ProgramAccess::capture_id(const CudaJitKernel &kernel) {
+  return kernel.checked().capture.id;
+}
 void ProgramAccess::abandon(CudaJitKernel &kernel) noexcept {
   if (kernel.impl && kernel.impl->executable)
     kernel.impl->executable->module = nullptr;
@@ -782,13 +793,13 @@ void CudaJitKernel::bind_input(size_t i, std::span<const float> values) {
     reject("input binding " + std::to_string(i) + " is stored as " + storage_name(b.storage) +
            ", so it takes a Tensor of that storage, not float values");
   if (values.size() != b.numel || (!values.data() && b.numel)) reject("replacement input size or storage is invalid");
-  impl->replacements[i] = values;
+  impl->bound[i] = {values};
 }
 void CudaJitKernel::bind_input(size_t i, std::shared_ptr<const Tensor> input) {
-  storage(input_binding(checked().bindings, i), input); impl->replacements[i] = std::move(input);
+  storage(input_binding(checked().bindings, i), input); impl->bound[i] = {std::move(input)};
 }
 void CudaJitKernel::reset_inputs() {
-  checked(); for (auto &r : impl->replacements) r.reset();
+  checked(); for (auto &b : impl->bound) if (b.replacement) b = {};
 }
 
 #if INTELLECT_ENABLE_CUDA
@@ -1174,12 +1185,12 @@ void CudaJitKernel::run_into_impl(std::span<float> output, size_t repetitions) c
     std::vector<size_t> changed;
     try {
       for (size_t i = 0; i < inputs.size(); ++i) if (p.bindings[i].role == BufferRole::Input) {
-        const size_t bytes = p.bindings[i].byte_size;
-        auto &last = p.uploaded[i];
-        if (p.options.reuse_device_buffers && last.size() == bytes &&
-            (!bytes || std::memcmp(last.data(), inputs[i], bytes) == 0)) continue;
-        last.clear();
-        copy_htod(op, admitted[i], inputs[i], bytes);
+        const Tensor *tensor = p.input_tensor(i);
+        auto &uploaded = p.bound[i].uploaded_version;
+        if (!p.bindings[i].byte_size ||
+            (p.options.reuse_device_buffers && tensor && uploaded == tensor->version)) continue;
+        uploaded.reset();
+        copy_htod(op, admitted[i], inputs[i], p.bindings[i].byte_size);
         changed.push_back(i);
       }
       // Pageable HtoD can return before default-stream DMA completes.
@@ -1187,7 +1198,8 @@ void CudaJitKernel::run_into_impl(std::span<float> output, size_t repetitions) c
         check(cuda_detail::stream_sync(nullptr), "cuStreamSynchronize upload", &op.state());
     } catch (...) { cuda_detail::cleanup_result(cuda_detail::stream_sync(nullptr), op.state()); throw; }
     if (p.options.reuse_device_buffers)
-      for (size_t i : changed) p.uploaded[i].assign(inputs[i], inputs[i] + p.bindings[i].byte_size);
+      for (size_t i : changed)
+        if (const Tensor *tensor = p.input_tensor(i)) p.bound[i].uploaded_version = tensor->version;
     p.times.upload_ms = elapsed(t);
     p.maybe_tune(op, admitted);
     auto &selected = *p.executable;

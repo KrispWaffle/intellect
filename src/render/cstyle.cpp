@@ -305,6 +305,7 @@ void CodegenC::emit_stage(const Linearizer &lin, const KernelInfo &info,
   out << "int begin, int end) {\n";
   indent_level = 1;
   read_by_name.clear();
+  arms = arms_inside_selects(lin, spec);
   for (size_t pos = spec.instruction_end; pos-- > spec.instruction_begin;) {
     const IOp &u = *lin.iops[pos];
     if (declares_int(u) && !read_by_name.count(&u))
@@ -574,8 +575,13 @@ void CodegenC::emit_op(const KernelInfo &info, const IOp &u) {
                       : u.op == Op::SUB ? " - "
                       : u.op == Op::MUL ? " * "
                                         : " / ";
+    const std::string value = val(u.src[0]) + sym + val(u.src[1]);
+    if (arms.count(&u)) {
+      val_map[u.id] = "(" + value + ")";
+      break;
+    }
     std::string name = alloc_tmp();
-    emit("float " + name + " = " + val(u.src[0]) + sym + val(u.src[1]) + ";");
+    emit("float " + name + " = " + value + ";");
     val_map[u.id] = name;
     break;
   }

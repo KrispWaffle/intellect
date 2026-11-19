@@ -7,6 +7,7 @@
 #include "cli/object.hpp"
 #include "cli/process.hpp"
 #include "cli/report.hpp"
+#include "runtime/jit.hpp"
 #include <algorithm>
 #include <cctype>
 #include <chrono>
@@ -507,15 +508,21 @@ struct Toolchain {
   Environment env;
   fs::path scratch;
   bool verbose;
+  std::uint64_t memory_limit;
 
   void compile(std::vector<std::string> args, const std::string &step) const {
     args.insert(args.begin(), cxx.string());
     if (verbose) std::cerr << "intellect: " << step << ' ' << process::quote_command(args) << std::endl;
     const auto log = scratch / (step + ".log");
-    const auto result = cli_process::run({args, process::Output::File, log, &env});
+    process::Request request{args, process::Output::File, log, &env};
+    request.memory_limit = memory_limit;
+    const auto result = cli_process::run(request);
     if (result.signal) throw cli_process::Interrupted{result.signal};
     if (result.status) {
       std::cerr << read_file(log);
+      if (result.exit.kind == process::Exit::Kind::MemoryLimit)
+        throw std::runtime_error("the compiler's " + step + " step " + result.exit.describe() +
+                                 "; raise it with --compile-memory-limit SIZE");
       throw std::runtime_error("compiler failed with exit " + std::to_string(result.status));
     }
   }
@@ -607,8 +614,9 @@ struct Built {
   std::string kind;
 };
 
-Built build(const fs::path &source, const Manifest &m, const fs::path &root, const Environment &run_env,
-            bool verbose) {
+Built build(const fs::path &source, const Manifest &m, const Settings &settings, const Environment &run_env) {
+  const auto root = cache_path(settings);
+  const bool verbose = settings.verbose;
   const auto limit = cache_limit();
   const auto source_digest = sha256::file(source);
   Digests inputs{{source.string(), source_digest}, {m.path.string(), m.digest}};
@@ -635,7 +643,8 @@ Built build(const fs::path &source, const Manifest &m, const fs::path &root, con
   if (verbose) std::cerr << "intellect: cache miss " << source.string() << std::endl;
 
   ScratchDirectory scratch(root, "compile-");
-  Toolchain tools{m, compiler_path(m), run_env, scratch.path, verbose};
+  Toolchain tools{m, compiler_path(m), run_env, scratch.path, verbose,
+                  settings.compile_memory_limit.value_or(default_compile_memory_limit())};
   add_msvc_environment(m, tools.env, scratch.path);
   check_identity(m, tools.cxx, tools.env, scratch.path);
   const auto before = hash_files(tools.scan(source));
@@ -864,7 +873,7 @@ int run(const Settings &settings, std::string_view command, const fs::path &file
   const auto manifest = load_manifest(config_path(settings));
   const auto env = execution_environment(manifest);
   cli_process::SignalScope signals;
-  const auto built = build(source, manifest, cache_path(settings), env, settings.verbose);
+  const auto built = build(source, manifest, settings, env);
   if (built.kind == "program") {
     if (command != "run") return capture_program(built.executable, command, program_options, tail, env);
     if (!program_options.empty())
@@ -873,7 +882,11 @@ int run(const Settings &settings, std::string_view command, const fs::path &file
     throw UsageError("kernel targets take no arguments after the target; put kernel options before it");
   }
   std::vector<std::string> args{built.executable.string()};
-  if (built.kind == "kernel") args.insert(args.end(), kernel_args.begin(), kernel_args.end());
+  if (built.kind == "kernel") {
+    args.insert(args.end(), kernel_args.begin(), kernel_args.end());
+    if (const auto limit = settings.compile_memory_limit)
+      args.insert(args.end(), {"--compile-memory-limit", std::to_string(*limit >> 20) + "M"});
+  }
   args.insert(args.end(), tail.begin(), tail.end());
   return cli_process::run({args, process::Output::Inherit, {}, &env}).status;
 }
@@ -884,7 +897,7 @@ int export_program(const Settings &settings, const fs::path &file, const fs::pat
   const auto manifest = load_manifest(config_path(settings));
   auto env = execution_environment(manifest);
   cli_process::SignalScope signals;
-  const auto built = build(source, manifest, cache_path(settings), env, settings.verbose);
+  const auto built = build(source, manifest, settings, env);
   if (built.kind != "program") throw UsageError("export needs a program with main()");
   const auto destination = fs::absolute(output).lexically_normal();
   if (fs::exists(destination) && !fs::is_directory(destination))
@@ -930,7 +943,7 @@ Program compile_program(const Settings &settings, const fs::path &file) {
   const auto manifest = load_manifest(config_path(settings));
   auto env = execution_environment(manifest);
   cli_process::SignalScope signals;
-  const auto built = build(source, manifest, cache_path(settings), env, settings.verbose);
+  const auto built = build(source, manifest, settings, env);
   if (built.kind != "program") throw UsageError(file.string() + " has no main()");
   return {built.executable, std::move(env)};
 }

@@ -51,7 +51,7 @@ public:
 
 private:
   int next_tmp = 0;
-  std::unordered_set<const IOp *> read_by_name;
+  std::unordered_set<const IOp *> read_by_name, arms;
 
   static std::string int_literal(int val);
   std::string alloc_tmp();

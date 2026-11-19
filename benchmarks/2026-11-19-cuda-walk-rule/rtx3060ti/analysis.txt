@@ -1,0 +1,2721 @@
+## rtx3060ti
+
+| Shape, ids | Default | scalar us | cuda_scatter us | cuda_walk us | spread | winner | walk / today |
+|---|---|---:|---:|---:|---:|---|---:|
+| 8192x1 axis 0, 4 | scalar | 1.9 | 3.4 | 2.2 | 3.8% | scalar | 1.14 |
+| 16384x1 axis 0, 4 | scalar | 1.9 | 5.0 | 2.2 | 3.3% | scalar | 1.14 |
+| 32000x1 axis 0, 4 | scalar | 2.0 | 9.0 | 2.3 | 4.7% | scalar | 1.16 |
+| 32768x1 axis 0, 4 | scalar | 2.0 | 8.3 | 2.3 | 2.0% | scalar | 1.14 |
+| 50257x1 axis 0, 4 | scalar | 2.2 | 11.7 | 2.6 | 4.9% | scalar | 1.22 |
+| 65536x1 axis 0, 4 | scalar | 2.3 | 14.7 | 2.3 | 4.5% | cuda_walk | 0.99 |
+| 128256x1 axis 0, 4 | scalar | 3.0 | 27.7 | 2.6 | 3.1% | cuda_walk | 0.89 |
+| 131072x1 axis 0, 4 | scalar | 3.0 | 27.7 | 2.6 | 2.8% | cuda_walk | 0.86 |
+| 151936x1 axis 0, 4 | scalar | 3.1 | 32.5 | 3.4 | 0.3% | scalar | 1.07 |
+| 262144x1 axis 0, 4 | scalar | 4.3 | 53.5 | 3.2 | 1.6% | cuda_walk | 0.74 |
+| 524288x1 axis 0, 4 | scalar | 7.0 | 105.2 | 4.5 | 0.4% | cuda_walk | 0.63 |
+| 1048576x1 axis 0, 4 | scalar | 12.8 | 209.2 | 12.4 | 3.0% | cuda_walk | 0.97 |
+| 2097152x1 axis 0, 4 | scalar | 23.6 | 416.1 | 22.9 | 0.3% | cuda_walk | 0.97 |
+| 4194304x1 axis 0, 4 | scalar | 44.9 | 821.3 | 44.2 | 0.3% | cuda_walk | 0.98 |
+| 8388608x1 axis 0, 4 | scalar | 87.7 | 1657.5 | 86.4 | 0.0% | cuda_walk | 0.98 |
+| 8192x1 axis 0, 8 | scalar | 2.0 | 3.4 | 2.5 | 5.3% | scalar | 1.24 |
+| 16384x1 axis 0, 8 | scalar | 2.0 | 5.0 | 2.5 | 4.7% | scalar | 1.27 |
+| 32000x1 axis 0, 8 | scalar | 2.3 | 9.0 | 2.8 | 4.5% | scalar | 1.19 |
+| 32768x1 axis 0, 8 | scalar | 2.3 | 8.3 | 2.6 | 4.5% | scalar | 1.13 |
+| 50257x1 axis 0, 8 | scalar | 2.6 | 11.7 | 3.0 | 4.7% | scalar | 1.15 |
+| 65536x1 axis 0, 8 | scalar | 2.8 | 14.7 | 2.6 | 3.1% | cuda_walk | 0.94 |
+| 128256x1 axis 0, 8 | scalar | 4.0 | 27.7 | 3.0 | 1.0% | cuda_walk | 0.77 |
+| 131072x1 axis 0, 8 | scalar | 4.0 | 27.7 | 2.9 | 2.1% | cuda_walk | 0.73 |
+| 151936x1 axis 0, 8 | scalar | 4.4 | 32.5 | 3.8 | 6.1% | cuda_walk | 0.87 |
+| 262144x1 axis 0, 8 | scalar | 6.4 | 53.5 | 3.5 | 1.8% | cuda_walk | 0.55 |
+| 524288x1 axis 0, 8 | scalar | 11.1 | 105.2 | 4.8 | 1.7% | cuda_walk | 0.43 |
+| 1048576x1 axis 0, 8 | scalar | 20.9 | 209.2 | 12.9 | 0.2% | cuda_walk | 0.62 |
+| 2097152x1 axis 0, 8 | scalar | 39.9 | 405.2 | 23.0 | 1.2% | cuda_walk | 0.58 |
+| 4194304x1 axis 0, 8 | scalar | 77.8 | 829.9 | 44.6 | 1.6% | cuda_walk | 0.57 |
+| 8388608x1 axis 0, 8 | scalar | 153.6 | 1657.5 | 86.8 | 0.2% | cuda_walk | 0.56 |
+| 8192x1 axis 0, 16 | scalar | 2.1 | 3.4 | 3.5 | 3.0% | scalar | 1.70 |
+| 16384x1 axis 0, 16 | scalar | 2.2 | 5.1 | 3.6 | 2.8% | scalar | 1.63 |
+| 32000x1 axis 0, 16 | scalar | 2.8 | 9.0 | 3.7 | 2.8% | scalar | 1.31 |
+| 32768x1 axis 0, 16 | scalar | 2.8 | 8.3 | 3.7 | 1.1% | scalar | 1.29 |
+| 50257x1 axis 0, 16 | scalar | 3.5 | 11.7 | 4.4 | 2.8% | scalar | 1.28 |
+| 65536x1 axis 0, 16 | scalar | 3.9 | 14.8 | 3.8 | 1.1% | cuda_walk | 0.98 |
+| 128256x1 axis 0, 16 | scalar | 6.1 | 27.7 | 4.5 | 0.5% | cuda_walk | 0.73 |
+| 131072x1 axis 0, 16 | cuda_walk | 6.2 | 27.7 | 4.2 | 1.8% | cuda_walk | 0.67 |
+| 151936x1 axis 0, 16 | scalar | 6.9 | 32.5 | 5.1 | 4.3% | cuda_walk | 0.74 |
+| 262144x1 axis 0, 16 | cuda_walk | 10.5 | 53.5 | 4.8 | 0.3% | cuda_walk | 0.46 |
+| 524288x1 axis 0, 16 | cuda_walk | 19.4 | 105.2 | 6.0 | 0.5% | cuda_walk | 0.31 |
+| 1048576x1 axis 0, 16 | cuda_walk | 37.5 | 209.2 | 13.9 | 3.9% | cuda_walk | 0.37 |
+| 2097152x1 axis 0, 16 | cuda_walk | 73.1 | 416.1 | 24.3 | 1.9% | cuda_walk | 0.33 |
+| 4194304x1 axis 0, 16 | cuda_walk | 144.1 | 830.0 | 45.6 | 0.7% | cuda_walk | 0.32 |
+| 8388608x1 axis 0, 16 | scalar | 286.1 | 1657.6 | 87.8 | 0.1% | cuda_walk | 0.31 |
+| 8192x1 axis 0, 64 | scalar | 3.1 | 3.8 | 9.1 | 0.4% | scalar | 2.89 |
+| 16384x1 axis 0, 64 | scalar | 4.1 | 5.7 | 9.2 | 3.6% | scalar | 2.23 |
+| 32000x1 axis 0, 64 | scalar | 6.6 | 10.0 | 10.1 | 7.3% | scalar | 1.54 |
+| 32768x1 axis 0, 64 | scalar | 6.6 | 9.4 | 9.2 | 0.7% | scalar | 1.39 |
+| 50257x1 axis 0, 64 | scalar | 9.1 | 14.4 | 10.6 | 0.4% | scalar | 1.17 |
+| 65536x1 axis 0, 64 | scalar | 10.3 | 16.9 | 9.3 | 0.3% | cuda_walk | 0.90 |
+| 128256x1 axis 0, 64 | scalar | 19.1 | 30.1 | 10.3 | 2.8% | cuda_walk | 0.54 |
+| 131072x1 axis 0, 64 | cuda_walk | 19.1 | 32.0 | 9.7 | 6.2% | cuda_walk | 0.50 |
+| 151936x1 axis 0, 64 | scalar | 21.7 | 35.4 | 11.4 | 0.4% | cuda_walk | 0.53 |
+| 262144x1 axis 0, 64 | cuda_walk | 35.5 | 62.2 | 10.3 | 0.6% | cuda_walk | 0.29 |
+| 524288x1 axis 0, 64 | cuda_walk | 69.4 | 122.5 | 11.5 | 0.4% | cuda_walk | 0.17 |
+| 1048576x1 axis 0, 64 | cuda_walk | 137.3 | 243.8 | 19.8 | 2.9% | cuda_walk | 0.14 |
+| 2097152x1 axis 0, 64 | cuda_walk | 272.6 | 484.9 | 29.8 | 1.7% | cuda_walk | 0.11 |
+| 4194304x1 axis 0, 64 | cuda_walk | 543.1 | 961.0 | 50.9 | 0.1% | cuda_walk | 0.09 |
+| 8388608x1 axis 0, 64 | scalar | 1083.1 | 1932.0 | 93.1 | 0.1% | cuda_walk | 0.09 |
+| 8192x1 axis 0, 256 | scalar | 7.0 | 6.1 | 31.3 | 3.2% | cuda_scatter | 4.45 |
+| 16384x1 axis 0, 256 | scalar | 11.6 | 9.5 | 31.4 | 0.4% | cuda_scatter | 2.70 |
+| 32000x1 axis 0, 256 | scalar | 21.5 | 16.6 | 35.2 | 0.4% | cuda_scatter | 1.64 |
+| 32768x1 axis 0, 256 | scalar | 21.5 | 16.2 | 31.3 | 0.2% | cuda_scatter | 1.46 |
+| 50257x1 axis 0, 256 | scalar | 31.4 | 24.0 | 35.9 | 2.9% | cuda_scatter | 1.14 |
+| 65536x1 axis 0, 256 | scalar | 36.4 | 29.5 | 31.5 | 0.1% | cuda_scatter | 0.86 |
+| 128256x1 axis 0, 256 | scalar | 71.0 | 54.2 | 35.7 | 5.7% | cuda_walk | 0.50 |
+| 131072x1 axis 0, 256 | cuda_walk | 71.0 | 56.3 | 31.9 | 0.2% | cuda_walk | 0.45 |
+| 151936x1 axis 0, 256 | scalar | 80.9 | 63.6 | 36.5 | 6.2% | cuda_walk | 0.45 |
+| 262144x1 axis 0, 256 | cuda_walk | 135.5 | 109.7 | 32.5 | 0.1% | cuda_walk | 0.24 |
+| 524288x1 axis 0, 256 | cuda_walk | 269.1 | 216.5 | 33.7 | 5.5% | cuda_walk | 0.13 |
+| 1048576x1 axis 0, 256 | cuda_walk | 536.5 | 431.8 | 45.1 | 3.3% | cuda_walk | 0.08 |
+| 2097152x1 axis 0, 256 | cuda_walk | 1066.9 | 839.1 | 53.6 | 0.1% | cuda_walk | 0.05 |
+| 4194304x1 axis 0, 256 | cuda_walk | 2138.2 | 1713.2 | 73.3 | 0.4% | cuda_walk | 0.03 |
+| 8388608x1 axis 0, 256 | scalar | 4272.3 | 3421.8 | 115.3 | 0.0% | cuda_walk | 0.03 |
+| 8192x1 axis 0, 1024 | scalar | 22.9 | 28.0 | 120.4 | 0.1% | scalar | 5.25 |
+| 16384x1 axis 0, 1024 | scalar | 41.4 | 52.2 | 120.5 | 0.1% | scalar | 2.91 |
+| 32000x1 axis 0, 1024 | scalar | 80.9 | 99.3 | 135.2 | 0.6% | scalar | 1.67 |
+| 32768x1 axis 0, 1024 | scalar | 80.9 | 100.4 | 120.2 | 0.0% | scalar | 1.49 |
+| 50257x1 axis 0, 1024 | scalar | 120.3 | 152.9 | 136.7 | 3.6% | scalar | 1.14 |
+| 65536x1 axis 0, 1024 | scalar | 140.1 | 196.8 | 120.3 | 0.4% | cuda_walk | 0.86 |
+| 128256x1 axis 0, 1024 | scalar | 277.9 | 380.9 | 135.9 | 5.3% | cuda_walk | 0.49 |
+| 131072x1 axis 0, 1024 | cuda_walk | 278.1 | 389.5 | 120.7 | 0.0% | cuda_walk | 0.43 |
+| 151936x1 axis 0, 1024 | scalar | 317.5 | 450.5 | 136.5 | 0.0% | cuda_walk | 0.43 |
+| 262144x1 axis 0, 1024 | cuda_walk | 534.5 | 775.1 | 121.2 | 3.4% | cuda_walk | 0.23 |
+| 524288x1 axis 0, 1024 | cuda_walk | 1066.8 | 1545.6 | 122.6 | 0.2% | cuda_walk | 0.11 |
+| 1048576x1 axis 0, 1024 | cuda_walk | 2131.3 | 3091.6 | 147.9 | 0.0% | cuda_walk | 0.07 |
+| 2097152x1 axis 0, 1024 | cuda_walk | 4259.6 | 6174.0 | 156.8 | 0.1% | cuda_walk | 0.04 |
+| 4194304x1 axis 0, 1024 | cuda_walk | 8515.6 | 12339.2 | 174.7 | 0.1% | cuda_walk | 0.02 |
+| 8388608x1 axis 0, 1024 | scalar | 17008.6 | 24667.1 | 211.4 | 0.1% | cuda_walk | 0.01 |
+| 8192x1 axis 0, 2048 | scalar | 44.0 | 53.1 | 239.7 | 0.0% | scalar | 5.45 |
+| 16384x1 axis 0, 2048 | scalar | 81.1 | 100.3 | 239.9 | 0.0% | scalar | 2.96 |
+| 32000x1 axis 0, 2048 | scalar | 159.9 | 191.5 | 269.2 | 0.7% | scalar | 1.68 |
+| 32768x1 axis 0, 2048 | scalar | 160.0 | 194.5 | 239.0 | 0.2% | scalar | 1.49 |
+| 50257x1 axis 0, 2048 | scalar | 238.8 | 296.5 | 271.8 | 0.5% | scalar | 1.14 |
+| 65536x1 axis 0, 2048 | scalar | 278.3 | 382.9 | 237.8 | 5.4% | cuda_walk | 0.85 |
+| 128256x1 axis 0, 2048 | scalar | 553.8 | 742.8 | 269.8 | 0.4% | cuda_walk | 0.49 |
+| 131072x1 axis 0, 2048 | scalar | 554.0 | 759.5 | 239.7 | 0.0% | cuda_walk | 0.43 |
+| 151936x1 axis 0, 2048 | scalar | 632.8 | 878.8 | 270.5 | 5.9% | cuda_walk | 0.43 |
+| 262144x1 axis 0, 2048 | scalar | 1066.5 | 1513.4 | 240.4 | 0.0% | cuda_walk | 0.23 |
+| 524288x1 axis 0, 2048 | scalar | 2130.2 | 3019.3 | 239.9 | 1.8% | cuda_walk | 0.11 |
+| 1048576x1 axis 0, 2048 | scalar | 4257.5 | 6039.9 | 284.0 | 3.2% | cuda_walk | 0.07 |
+| 2097152x1 axis 0, 2048 | scalar | 8511.5 | 12064.8 | 292.9 | 0.9% | cuda_walk | 0.03 |
+| 4194304x1 axis 0, 2048 | scalar | 17018.7 | 24109.1 | 309.6 | 0.1% | cuda_walk | 0.02 |
+| 8388608x1 axis 0, 2048 | scalar | 33993.7 | 48199.7 | 346.7 | 0.1% | cuda_walk | 0.01 |
+| 8192x1 axis 0, 4096 | scalar | 86.1 | 103.3 | 477.6 | 0.0% | scalar | 5.55 |
+| 16384x1 axis 0, 4096 | scalar | 160.5 | 196.6 | 478.1 | 5.2% | scalar | 2.98 |
+| 32000x1 axis 0, 4096 | scalar | 318.0 | 375.9 | 536.5 | 0.0% | scalar | 1.69 |
+| 32768x1 axis 0, 4096 | scalar | 318.1 | 382.9 | 476.1 | 0.0% | scalar | 1.50 |
+| 50257x1 axis 0, 4096 | scalar | 475.7 | 583.6 | 541.3 | 0.0% | scalar | 1.14 |
+| 65536x1 axis 0, 4096 | scalar | 554.6 | 755.1 | 476.4 | 0.0% | cuda_walk | 0.86 |
+| 128256x1 axis 0, 4096 | scalar | 1105.5 | 1466.6 | 537.2 | 5.2% | cuda_walk | 0.49 |
+| 131072x1 axis 0, 4096 | scalar | 1105.7 | 1499.6 | 455.6 | 2.4% | cuda_walk | 0.41 |
+| 151936x1 axis 0, 4096 | scalar | 1263.3 | 1735.6 | 537.9 | 5.2% | cuda_walk | 0.43 |
+| 262144x1 axis 0, 4096 | scalar | 2130.3 | 2990.3 | 478.3 | 5.1% | cuda_walk | 0.22 |
+| 524288x1 axis 0, 4096 | scalar | 4257.0 | 5970.9 | 480.4 | 0.0% | cuda_walk | 0.11 |
+| 1048576x1 axis 0, 4096 | scalar | 8509.4 | 11938.8 | 556.3 | 3.1% | cuda_walk | 0.07 |
+| 2097152x1 axis 0, 4096 | scalar | 17014.8 | 23628.8 | 556.5 | 0.9% | cuda_walk | 0.03 |
+| 4194304x1 axis 0, 4096 | scalar | 33721.3 | 47224.8 | 574.3 | 0.0% | cuda_walk | 0.02 |
+| 8388608x1 axis 0, 4096 | scalar | 67964.9 | 95266.8 | 615.3 | 0.5% | cuda_walk | 0.01 |
+| 8192x2 axis 0, 4 | scalar | 1.9 | 3.4 | 2.2 | 3.8% | scalar | 1.14 |
+| 16384x2 axis 0, 4 | scalar | 2.0 | 5.1 | 2.2 | 4.2% | scalar | 1.11 |
+| 32000x2 axis 0, 4 | scalar | 2.3 | 9.2 | 2.4 | 4.0% | scalar | 1.04 |
+| 32768x2 axis 0, 4 | scalar | 2.3 | 8.3 | 2.3 | 5.5% | cuda_walk | 1.00 |
+| 50257x2 axis 0, 4 | scalar | 2.7 | 12.9 | 2.8 | 1.8% | scalar | 1.04 |
+| 65536x2 axis 0, 4 | scalar | 3.0 | 14.9 | 2.6 | 2.4% | cuda_walk | 0.85 |
+| 128256x2 axis 0, 4 | scalar | 4.3 | 28.0 | 3.5 | 3.3% | cuda_walk | 0.81 |
+| 131072x2 axis 0, 4 | scalar | 4.4 | 27.8 | 3.2 | 1.9% | cuda_walk | 0.73 |
+| 151936x2 axis 0, 4 | scalar | 4.7 | 32.8 | 5.0 | 1.2% | scalar | 1.07 |
+| 262144x2 axis 0, 4 | scalar | 7.1 | 53.9 | 4.5 | 6.2% | cuda_walk | 0.63 |
+| 524288x2 axis 0, 4 | scalar | 12.9 | 106.6 | 12.5 | 4.2% | cuda_walk | 0.96 |
+| 1048576x2 axis 0, 4 | scalar | 23.7 | 210.8 | 22.9 | 0.6% | cuda_walk | 0.96 |
+| 2097152x2 axis 0, 4 | scalar | 45.4 | 419.3 | 44.2 | 1.8% | cuda_walk | 0.98 |
+| 4194304x2 axis 0, 4 | scalar | 88.5 | 836.2 | 86.4 | 0.0% | cuda_walk | 0.98 |
+| 8192x2 axis 0, 8 | scalar | 2.0 | 3.4 | 2.6 | 4.7% | scalar | 1.28 |
+| 16384x2 axis 0, 8 | scalar | 2.3 | 5.1 | 2.6 | 4.5% | scalar | 1.14 |
+| 32000x2 axis 0, 8 | scalar | 2.9 | 9.2 | 2.8 | 3.3% | cuda_walk | 0.98 |
+| 32768x2 axis 0, 8 | scalar | 2.9 | 8.3 | 2.7 | 1.7% | cuda_walk | 0.91 |
+| 50257x2 axis 0, 8 | scalar | 3.5 | 12.9 | 3.2 | 1.3% | cuda_walk | 0.92 |
+| 65536x2 axis 0, 8 | scalar | 4.1 | 14.9 | 2.9 | 0.7% | cuda_walk | 0.71 |
+| 128256x2 axis 0, 8 | scalar | 6.4 | 28.0 | 3.8 | 2.1% | cuda_walk | 0.60 |
+| 131072x2 axis 0, 8 | scalar | 6.4 | 27.8 | 3.5 | 1.4% | cuda_walk | 0.55 |
+| 151936x2 axis 0, 8 | scalar | 7.2 | 32.8 | 5.5 | 2.4% | cuda_walk | 0.77 |
+| 262144x2 axis 0, 8 | scalar | 11.1 | 53.9 | 4.8 | 0.5% | cuda_walk | 0.43 |
+| 524288x2 axis 0, 8 | scalar | 21.1 | 106.6 | 12.9 | 0.1% | cuda_walk | 0.61 |
+| 1048576x2 axis 0, 8 | scalar | 40.2 | 210.8 | 23.3 | 4.1% | cuda_walk | 0.58 |
+| 2097152x2 axis 0, 8 | scalar | 78.5 | 419.3 | 44.6 | 1.1% | cuda_walk | 0.57 |
+| 4194304x2 axis 0, 8 | scalar | 154.9 | 836.3 | 86.8 | 0.2% | cuda_walk | 0.56 |
+| 8192x2 axis 0, 16 | scalar | 2.3 | 3.4 | 3.7 | 2.7% | scalar | 1.62 |
+| 16384x2 axis 0, 16 | scalar | 2.8 | 5.1 | 3.8 | 1.6% | scalar | 1.34 |
+| 32000x2 axis 0, 16 | scalar | 3.9 | 9.2 | 4.1 | 3.5% | scalar | 1.06 |
+| 32768x2 axis 0, 16 | scalar | 3.9 | 8.3 | 3.9 | 1.8% | cuda_walk | 0.99 |
+| 50257x2 axis 0, 16 | scalar | 5.2 | 13.0 | 4.4 | 0.7% | cuda_walk | 0.86 |
+| 65536x2 axis 0, 16 | scalar | 6.2 | 14.9 | 4.1 | 1.8% | cuda_walk | 0.67 |
+| 128256x2 axis 0, 16 | scalar | 10.5 | 28.0 | 5.3 | 0.3% | cuda_walk | 0.50 |
+| 131072x2 axis 0, 16 | cuda_walk | 10.5 | 27.8 | 4.8 | 2.8% | cuda_walk | 0.46 |
+| 151936x2 axis 0, 16 | scalar | 12.1 | 32.4 | 6.3 | 1.3% | cuda_walk | 0.52 |
+| 262144x2 axis 0, 16 | cuda_walk | 19.4 | 53.9 | 6.0 | 0.8% | cuda_walk | 0.31 |
+| 524288x2 axis 0, 16 | cuda_walk | 37.6 | 106.6 | 14.0 | 4.5% | cuda_walk | 0.37 |
+| 1048576x2 axis 0, 16 | cuda_walk | 73.2 | 210.9 | 24.5 | 0.5% | cuda_walk | 0.33 |
+| 2097152x2 axis 0, 16 | cuda_walk | 144.4 | 419.4 | 45.7 | 1.7% | cuda_walk | 0.32 |
+| 4194304x2 axis 0, 16 | scalar | 286.7 | 836.4 | 87.9 | 0.2% | cuda_walk | 0.31 |
+| 8192x2 axis 0, 64 | scalar | 4.1 | 3.8 | 9.5 | 1.9% | cuda_scatter | 2.31 |
+| 16384x2 axis 0, 64 | scalar | 6.6 | 5.6 | 9.0 | 0.8% | cuda_scatter | 1.36 |
+| 32000x2 axis 0, 64 | scalar | 10.4 | 10.0 | 10.1 | 0.1% | cuda_scatter | 0.97 |
+| 32768x2 axis 0, 64 | scalar | 10.5 | 9.4 | 9.5 | 0.2% | cuda_scatter | 0.91 |
+| 50257x2 axis 0, 64 | scalar | 15.5 | 13.9 | 10.6 | 0.4% | cuda_walk | 0.69 |
+| 65536x2 axis 0, 64 | scalar | 19.2 | 16.9 | 9.8 | 4.7% | cuda_walk | 0.51 |
+| 128256x2 axis 0, 64 | scalar | 35.6 | 30.8 | 11.3 | 0.4% | cuda_walk | 0.32 |
+| 131072x2 axis 0, 64 | cuda_walk | 35.6 | 31.9 | 10.3 | 3.0% | cuda_walk | 0.29 |
+| 151936x2 axis 0, 64 | scalar | 41.9 | 36.0 | 12.8 | 0.5% | cuda_walk | 0.31 |
+| 262144x2 axis 0, 64 | cuda_walk | 69.6 | 61.9 | 11.7 | 0.3% | cuda_walk | 0.17 |
+| 524288x2 axis 0, 64 | cuda_walk | 137.9 | 122.7 | 20.4 | 2.8% | cuda_walk | 0.15 |
+| 1048576x2 axis 0, 64 | cuda_walk | 273.8 | 242.7 | 30.4 | 0.1% | cuda_walk | 0.11 |
+| 2097152x2 axis 0, 64 | cuda_walk | 545.6 | 482.8 | 51.5 | 0.4% | cuda_walk | 0.09 |
+| 4194304x2 axis 0, 64 | scalar | 1087.9 | 963.0 | 93.7 | 0.1% | cuda_walk | 0.09 |
+| 8192x2 axis 0, 256 | cuda_scatter | 11.9 | 6.0 | 32.6 | 1.3% | cuda_scatter | 5.39 |
+| 16384x2 axis 0, 256 | cuda_scatter | 21.9 | 9.4 | 32.7 | 0.1% | cuda_scatter | 3.49 |
+| 32000x2 axis 0, 256 | cuda_scatter | 37.1 | 16.5 | 33.8 | 1.7% | cuda_scatter | 2.05 |
+| 32768x2 axis 0, 256 | cuda_scatter | 37.1 | 16.1 | 32.0 | 0.6% | cuda_scatter | 1.98 |
+| 50257x2 axis 0, 256 | cuda_scatter | 57.1 | 23.5 | 35.4 | 0.1% | cuda_scatter | 1.50 |
+| 65536x2 axis 0, 256 | cuda_scatter | 72.2 | 29.4 | 32.3 | 0.2% | cuda_scatter | 1.10 |
+| 128256x2 axis 0, 256 | cuda_scatter | 137.5 | 55.1 | 35.9 | 0.1% | cuda_walk | 0.65 |
+| 131072x2 axis 0, 256 | cuda_walk | 137.8 | 55.9 | 32.8 | 0.1% | cuda_walk | 0.59 |
+| 151936x2 axis 0, 256 | cuda_scatter | 162.6 | 64.7 | 37.4 | 0.1% | cuda_walk | 0.58 |
+| 262144x2 axis 0, 256 | cuda_walk | 273.4 | 108.8 | 34.2 | 0.1% | cuda_walk | 0.31 |
+| 524288x2 axis 0, 256 | cuda_walk | 544.9 | 216.6 | 47.2 | 0.0% | cuda_walk | 0.22 |
+| 1048576x2 axis 0, 256 | cuda_walk | 1086.9 | 428.5 | 55.5 | 0.7% | cuda_walk | 0.13 |
+| 2097152x2 axis 0, 256 | cuda_walk | 2170.4 | 852.5 | 75.0 | 0.4% | cuda_walk | 0.09 |
+| 4194304x2 axis 0, 256 | cuda_scatter | 4333.8 | 1700.2 | 116.8 | 0.0% | cuda_walk | 0.07 |
+| 8192x2 axis 0, 1024 | cuda_scatter | 42.1 | 28.0 | 125.2 | 6.1% | cuda_scatter | 4.47 |
+| 16384x2 axis 0, 1024 | cuda_scatter | 82.1 | 52.2 | 125.4 | 0.0% | cuda_scatter | 2.40 |
+| 32000x2 axis 0, 1024 | cuda_scatter | 142.2 | 99.6 | 133.4 | 0.0% | cuda_scatter | 1.34 |
+| 32768x2 axis 0, 1024 | cuda_scatter | 142.2 | 100.5 | 122.1 | 0.2% | cuda_scatter | 1.21 |
+| 50257x2 axis 0, 1024 | cuda_scatter | 222.2 | 153.3 | 134.5 | 2.5% | cuda_walk | 0.88 |
+| 65536x2 axis 0, 1024 | cuda_scatter | 282.3 | 197.1 | 120.7 | 4.5% | cuda_walk | 0.61 |
+| 128256x2 axis 0, 1024 | cuda_scatter | 542.5 | 381.6 | 134.4 | 5.2% | cuda_walk | 0.35 |
+| 131072x2 axis 0, 1024 | cuda_walk | 542.9 | 390.2 | 123.0 | 0.0% | cuda_walk | 0.32 |
+| 151936x2 axis 0, 1024 | cuda_scatter | 642.5 | 451.3 | 136.0 | 0.0% | cuda_walk | 0.30 |
+| 262144x2 axis 0, 1024 | cuda_walk | 1083.5 | 776.0 | 124.2 | 1.5% | cuda_walk | 0.16 |
+| 524288x2 axis 0, 1024 | cuda_walk | 2164.6 | 1552.7 | 155.2 | 2.9% | cuda_walk | 0.10 |
+| 1048576x2 axis 0, 1024 | cuda_walk | 4326.1 | 3096.9 | 164.2 | 0.7% | cuda_walk | 0.05 |
+| 2097152x2 axis 0, 1024 | cuda_walk | 8648.2 | 6183.9 | 182.2 | 0.2% | cuda_walk | 0.03 |
+| 4194304x2 axis 0, 1024 | cuda_scatter | 17273.9 | 12359.5 | 219.0 | 0.1% | cuda_walk | 0.02 |
+| 8192x2 axis 0, 2048 | cuda_scatter | 82.2 | 53.0 | 249.3 | 4.1% | cuda_scatter | 4.70 |
+| 16384x2 axis 0, 2048 | cuda_scatter | 162.3 | 100.3 | 249.4 | 0.7% | cuda_scatter | 2.49 |
+| 32000x2 axis 0, 2048 | cuda_scatter | 282.3 | 191.9 | 265.4 | 5.2% | cuda_scatter | 1.38 |
+| 32768x2 axis 0, 2048 | cuda_scatter | 282.3 | 194.6 | 242.9 | 0.0% | cuda_scatter | 1.25 |
+| 50257x2 axis 0, 2048 | cuda_scatter | 442.3 | 296.9 | 267.2 | 0.0% | cuda_walk | 0.90 |
+| 65536x2 axis 0, 2048 | cuda_scatter | 562.4 | 383.0 | 243.3 | 0.0% | cuda_walk | 0.64 |
+| 128256x2 axis 0, 2048 | cuda_scatter | 1082.5 | 743.3 | 264.8 | 4.4% | cuda_walk | 0.36 |
+| 131072x2 axis 0, 2048 | cuda_scatter | 1082.9 | 760.1 | 244.1 | 0.0% | cuda_walk | 0.32 |
+| 151936x2 axis 0, 2048 | cuda_scatter | 1282.7 | 879.7 | 259.2 | 2.8% | cuda_walk | 0.29 |
+| 262144x2 axis 0, 2048 | cuda_scatter | 2163.5 | 1513.9 | 245.4 | 0.1% | cuda_walk | 0.16 |
+| 524288x2 axis 0, 2048 | cuda_scatter | 4324.4 | 3029.0 | 299.5 | 3.2% | cuda_walk | 0.10 |
+| 1048576x2 axis 0, 2048 | cuda_scatter | 8644.6 | 6042.6 | 308.3 | 0.0% | cuda_walk | 0.05 |
+| 2097152x2 axis 0, 2048 | cuda_scatter | 17285.1 | 12068.7 | 325.4 | 0.1% | cuda_walk | 0.03 |
+| 4194304x2 axis 0, 2048 | cuda_scatter | 34526.2 | 24117.2 | 362.5 | 0.1% | cuda_walk | 0.02 |
+| 8192x2 axis 0, 4096 | cuda_scatter | 162.2 | 103.2 | 496.9 | 5.3% | cuda_scatter | 4.81 |
+| 16384x2 axis 0, 4096 | cuda_scatter | 322.4 | 196.6 | 496.9 | 0.6% | cuda_scatter | 2.53 |
+| 32000x2 axis 0, 4096 | cuda_scatter | 562.4 | 376.6 | 525.3 | 5.4% | cuda_scatter | 1.40 |
+| 32768x2 axis 0, 4096 | cuda_scatter | 562.3 | 382.8 | 484.0 | 0.3% | cuda_scatter | 1.26 |
+| 50257x2 axis 0, 4096 | cuda_scatter | 882.3 | 584.0 | 529.3 | 4.9% | cuda_walk | 0.91 |
+| 65536x2 axis 0, 4096 | cuda_scatter | 1122.4 | 755.0 | 484.2 | 6.1% | cuda_walk | 0.64 |
+| 128256x2 axis 0, 4096 | cuda_scatter | 2162.2 | 1466.9 | 529.7 | 5.0% | cuda_walk | 0.36 |
+| 131072x2 axis 0, 4096 | cuda_scatter | 2162.9 | 1500.2 | 485.8 | 0.0% | cuda_walk | 0.32 |
+| 151936x2 axis 0, 4096 | cuda_scatter | 2562.2 | 1730.1 | 506.3 | 0.7% | cuda_walk | 0.29 |
+| 262144x2 axis 0, 4096 | cuda_scatter | 4322.8 | 2990.8 | 487.9 | 0.8% | cuda_walk | 0.16 |
+| 524288x2 axis 0, 4096 | cuda_scatter | 8643.1 | 5981.5 | 587.3 | 2.9% | cuda_walk | 0.10 |
+| 1048576x2 axis 0, 4096 | cuda_scatter | 17127.4 | 11933.5 | 589.5 | 0.9% | cuda_walk | 0.05 |
+| 2097152x2 axis 0, 4096 | cuda_scatter | 34555.9 | 23833.6 | 610.4 | 0.0% | cuda_walk | 0.03 |
+| 4194304x2 axis 0, 4096 | cuda_scatter | 69028.9 | 47636.5 | 647.3 | 0.1% | cuda_walk | 0.01 |
+| 8192x3 axis 0, 4 | scalar | 1.9 | 3.5 | 2.2 | 4.2% | scalar | 1.18 |
+| 16384x3 axis 0, 4 | scalar | 2.1 | 5.2 | 2.3 | 4.4% | scalar | 1.07 |
+| 32000x3 axis 0, 4 | scalar | 2.6 | 9.5 | 2.4 | 2.4% | cuda_walk | 0.94 |
+| 32768x3 axis 0, 4 | scalar | 2.7 | 8.6 | 2.6 | 3.2% | cuda_walk | 0.97 |
+| 50257x3 axis 0, 4 | scalar | 3.1 | 13.1 | 14.6 | 1.2% | scalar | 4.62 |
+| 65536x3 axis 0, 4 | scalar | 3.6 | 15.5 | 3.2 | 1.6% | cuda_walk | 0.88 |
+| 128256x3 axis 0, 4 | scalar | 5.6 | 29.2 | 4.2 | 6.1% | cuda_walk | 0.74 |
+| 131072x3 axis 0, 4 | scalar | 5.8 | 29.1 | 4.6 | 2.7% | cuda_walk | 0.80 |
+| 151936x3 axis 0, 4 | scalar | 6.4 | 34.3 | 5.4 | 0.2% | cuda_walk | 0.85 |
+| 262144x3 axis 0, 4 | scalar | 10.4 | 56.8 | 9.8 | 0.7% | cuda_walk | 0.95 |
+| 524288x3 axis 0, 4 | scalar | 18.5 | 111.5 | 17.6 | 0.1% | cuda_walk | 0.96 |
+| 1048576x3 axis 0, 4 | scalar | 34.8 | 220.8 | 33.3 | 0.1% | cuda_walk | 0.96 |
+| 2097152x3 axis 0, 4 | scalar | 67.6 | 438.8 | 64.9 | 0.4% | cuda_walk | 0.96 |
+| 8192x3 axis 0, 8 | scalar | 2.2 | 3.5 | 2.6 | 4.9% | scalar | 1.23 |
+| 16384x3 axis 0, 8 | scalar | 2.6 | 5.2 | 2.6 | 1.2% | scalar | 1.04 |
+| 32000x3 axis 0, 8 | scalar | 3.3 | 9.5 | 2.8 | 2.9% | cuda_walk | 0.85 |
+| 32768x3 axis 0, 8 | scalar | 3.5 | 8.6 | 2.9 | 3.2% | cuda_walk | 0.83 |
+| 50257x3 axis 0, 8 | scalar | 4.4 | 13.1 | 15.0 | 1.6% | scalar | 3.38 |
+| 65536x3 axis 0, 8 | scalar | 5.3 | 15.5 | 3.5 | 2.4% | cuda_walk | 0.66 |
+| 128256x3 axis 0, 8 | scalar | 8.7 | 29.2 | 4.5 | 0.7% | cuda_walk | 0.51 |
+| 131072x3 axis 0, 8 | scalar | 8.8 | 29.1 | 4.9 | 0.2% | cuda_walk | 0.56 |
+| 151936x3 axis 0, 8 | scalar | 10.0 | 34.3 | 5.8 | 1.0% | cuda_walk | 0.58 |
+| 262144x3 axis 0, 8 | scalar | 16.4 | 56.8 | 10.3 | 0.2% | cuda_walk | 0.63 |
+| 524288x3 axis 0, 8 | scalar | 30.8 | 111.5 | 18.1 | 0.1% | cuda_walk | 0.59 |
+| 1048576x3 axis 0, 8 | scalar | 59.6 | 220.0 | 33.6 | 1.0% | cuda_walk | 0.56 |
+| 2097152x3 axis 0, 8 | scalar | 117.1 | 438.8 | 65.3 | 0.5% | cuda_walk | 0.56 |
+| 8192x3 axis 0, 16 | scalar | 2.5 | 3.5 | 3.7 | 1.4% | scalar | 1.44 |
+| 16384x3 axis 0, 16 | scalar | 3.5 | 5.2 | 3.8 | 3.8% | scalar | 1.11 |
+| 32000x3 axis 0, 16 | scalar | 4.9 | 9.5 | 4.3 | 2.9% | cuda_walk | 0.86 |
+| 32768x3 axis 0, 16 | scalar | 5.2 | 8.7 | 4.1 | 1.2% | cuda_walk | 0.80 |
+| 50257x3 axis 0, 16 | scalar | 6.9 | 13.1 | 15.3 | 2.7% | scalar | 2.23 |
+| 65536x3 axis 0, 16 | scalar | 8.5 | 15.5 | 4.8 | 6.2% | cuda_walk | 0.56 |
+| 128256x3 axis 0, 16 | scalar | 14.8 | 29.2 | 5.9 | 3.3% | cuda_walk | 0.40 |
+| 131072x3 axis 0, 16 | cuda_walk | 15.1 | 29.1 | 6.1 | 0.5% | cuda_walk | 0.40 |
+| 151936x3 axis 0, 16 | cuda_walk | 17.1 | 34.3 | 6.7 | 0.7% | cuda_walk | 0.39 |
+| 262144x3 axis 0, 16 | cuda_walk | 28.7 | 56.8 | 11.2 | 0.1% | cuda_walk | 0.39 |
+| 524288x3 axis 0, 16 | cuda_walk | 55.4 | 111.5 | 19.1 | 0.1% | cuda_walk | 0.34 |
+| 1048576x3 axis 0, 16 | cuda_walk | 108.8 | 220.6 | 34.7 | 0.7% | cuda_walk | 0.32 |
+| 2097152x3 axis 0, 16 | scalar | 215.4 | 438.9 | 66.4 | 0.0% | cuda_walk | 0.31 |
+| 8192x3 axis 0, 64 | scalar | 5.4 | 3.8 | 9.3 | 1.9% | cuda_scatter | 1.72 |
+| 16384x3 axis 0, 64 | scalar | 9.1 | 5.8 | 9.5 | 3.6% | cuda_scatter | 1.04 |
+| 32000x3 axis 0, 64 | scalar | 14.2 | 9.9 | 10.3 | 4.1% | cuda_scatter | 0.72 |
+| 32768x3 axis 0, 64 | scalar | 15.4 | 9.5 | 9.8 | 0.1% | cuda_scatter | 0.64 |
+| 50257x3 axis 0, 64 | scalar | 21.8 | 14.0 | 21.5 | 1.6% | cuda_scatter | 0.99 |
+| 65536x3 axis 0, 64 | scalar | 28.0 | 17.2 | 10.5 | 0.5% | cuda_walk | 0.37 |
+| 128256x3 axis 0, 64 | scalar | 52.0 | 31.6 | 12.1 | 0.7% | cuda_walk | 0.23 |
+| 131072x3 axis 0, 64 | cuda_walk | 53.3 | 32.5 | 11.7 | 0.3% | cuda_walk | 0.22 |
+| 151936x3 axis 0, 64 | cuda_walk | 60.9 | 37.1 | 12.7 | 1.0% | cuda_walk | 0.21 |
+| 262144x3 axis 0, 64 | cuda_walk | 104.1 | 63.6 | 16.8 | 0.1% | cuda_walk | 0.16 |
+| 524288x3 axis 0, 64 | cuda_walk | 206.1 | 124.7 | 25.0 | 0.0% | cuda_walk | 0.12 |
+| 1048576x3 axis 0, 64 | cuda_walk | 410.2 | 246.9 | 40.4 | 0.3% | cuda_walk | 0.10 |
+| 2097152x3 axis 0, 64 | scalar | 817.5 | 490.7 | 72.0 | 0.1% | cuda_walk | 0.09 |
+| 8192x3 axis 0, 256 | cuda_scatter | 16.9 | 6.1 | 31.9 | 3.2% | cuda_scatter | 5.22 |
+| 16384x3 axis 0, 256 | cuda_scatter | 31.8 | 9.5 | 32.0 | 2.3% | cuda_scatter | 3.37 |
+| 32000x3 axis 0, 256 | cuda_scatter | 52.0 | 16.8 | 35.2 | 3.6% | cuda_scatter | 2.09 |
+| 32768x3 axis 0, 256 | cuda_scatter | 56.9 | 16.3 | 32.3 | 2.1% | cuda_scatter | 1.98 |
+| 50257x3 axis 0, 256 | cuda_scatter | 82.0 | 23.9 | 47.7 | 0.3% | cuda_scatter | 2.00 |
+| 65536x3 axis 0, 256 | cuda_scatter | 107.0 | 29.8 | 32.9 | 5.6% | cuda_scatter | 1.11 |
+| 128256x3 axis 0, 256 | cuda_scatter | 202.2 | 55.8 | 36.8 | 0.4% | cuda_walk | 0.66 |
+| 131072x3 axis 0, 256 | cuda_walk | 207.2 | 56.7 | 34.3 | 0.1% | cuda_walk | 0.60 |
+| 151936x3 axis 0, 256 | cuda_walk | 237.4 | 65.5 | 37.7 | 0.6% | cuda_walk | 0.57 |
+| 262144x3 axis 0, 256 | cuda_walk | 408.0 | 112.2 | 42.1 | 3.7% | cuda_walk | 0.38 |
+| 524288x3 axis 0, 256 | cuda_walk | 807.7 | 216.5 | 49.4 | 0.9% | cuda_walk | 0.23 |
+| 1048576x3 axis 0, 256 | cuda_walk | 1623.1 | 434.6 | 64.1 | 0.7% | cuda_walk | 0.15 |
+| 2097152x3 axis 0, 256 | cuda_scatter | 3239.1 | 864.8 | 93.8 | 0.1% | cuda_walk | 0.11 |
+| 8192x3 axis 0, 1024 | cuda_scatter | 61.9 | 27.8 | 122.2 | 6.1% | cuda_scatter | 4.39 |
+| 16384x3 axis 0, 1024 | cuda_scatter | 121.6 | 51.9 | 122.0 | 0.0% | cuda_scatter | 2.35 |
+| 32000x3 axis 0, 1024 | cuda_scatter | 201.7 | 99.0 | 134.4 | 0.6% | cuda_scatter | 1.36 |
+| 32768x3 axis 0, 1024 | cuda_scatter | 221.3 | 100.0 | 122.4 | 0.0% | cuda_scatter | 1.22 |
+| 50257x3 axis 0, 1024 | cuda_scatter | 321.3 | 152.3 | 150.2 | 6.2% | cuda_walk | 0.99 |
+| 65536x3 axis 0, 1024 | cuda_scatter | 420.8 | 196.0 | 123.1 | 0.1% | cuda_walk | 0.63 |
+| 128256x3 axis 0, 1024 | cuda_scatter | 799.9 | 379.5 | 135.9 | 0.0% | cuda_walk | 0.36 |
+| 131072x3 axis 0, 1024 | cuda_walk | 819.7 | 387.9 | 124.5 | 0.2% | cuda_walk | 0.32 |
+| 151936x3 axis 0, 1024 | cuda_walk | 939.7 | 448.8 | 136.9 | 0.0% | cuda_walk | 0.30 |
+| 262144x3 axis 0, 1024 | cuda_walk | 1618.2 | 776.9 | 147.6 | 3.7% | cuda_walk | 0.19 |
+| 524288x3 axis 0, 1024 | cuda_walk | 3232.9 | 1543.8 | 155.8 | 0.0% | cuda_walk | 0.10 |
+| 1048576x3 axis 0, 1024 | cuda_walk | 6461.4 | 3078.7 | 168.5 | 0.8% | cuda_walk | 0.05 |
+| 2097152x3 axis 0, 1024 | cuda_scatter | 12901.4 | 6147.5 | 194.0 | 0.1% | cuda_walk | 0.03 |
+| 8192x3 axis 0, 2048 | cuda_scatter | 121.9 | 52.7 | 243.0 | 0.7% | cuda_scatter | 4.61 |
+| 16384x3 axis 0, 2048 | cuda_scatter | 241.5 | 99.7 | 242.8 | 6.0% | cuda_scatter | 2.44 |
+| 32000x3 axis 0, 2048 | cuda_scatter | 401.1 | 190.6 | 267.0 | 5.2% | cuda_scatter | 1.40 |
+| 32768x3 axis 0, 2048 | cuda_scatter | 440.7 | 193.4 | 243.2 | 1.8% | cuda_scatter | 1.26 |
+| 50257x3 axis 0, 2048 | cuda_scatter | 640.2 | 294.9 | 285.6 | 5.5% | cuda_walk | 0.97 |
+| 65536x3 axis 0, 2048 | cuda_scatter | 839.3 | 380.6 | 243.6 | 0.4% | cuda_walk | 0.64 |
+| 128256x3 axis 0, 2048 | cuda_scatter | 1596.6 | 738.8 | 268.5 | 4.2% | cuda_walk | 0.36 |
+| 131072x3 axis 0, 2048 | cuda_scatter | 1636.4 | 755.6 | 245.0 | 0.0% | cuda_walk | 0.32 |
+| 151936x3 axis 0, 2048 | cuda_scatter | 1876.1 | 874.3 | 269.9 | 4.3% | cuda_walk | 0.31 |
+| 262144x3 axis 0, 2048 | cuda_scatter | 3231.4 | 1514.0 | 287.8 | 1.8% | cuda_walk | 0.19 |
+| 524288x3 axis 0, 2048 | cuda_scatter | 6458.4 | 3010.6 | 295.7 | 1.6% | cuda_walk | 0.10 |
+| 1048576x3 axis 0, 2048 | cuda_scatter | 12913.7 | 6005.4 | 306.2 | 0.1% | cuda_walk | 0.05 |
+| 2097152x3 axis 0, 2048 | cuda_scatter | 25783.3 | 11995.1 | 333.5 | 0.1% | cuda_walk | 0.03 |
+| 8192x3 axis 0, 4096 | cuda_scatter | 241.8 | 102.5 | 484.6 | 4.7% | cuda_scatter | 4.73 |
+| 16384x3 axis 0, 4096 | cuda_scatter | 481.0 | 195.2 | 483.5 | 0.6% | cuda_scatter | 2.48 |
+| 32000x3 axis 0, 4096 | cuda_scatter | 799.9 | 374.0 | 532.1 | 6.0% | cuda_scatter | 1.42 |
+| 32768x3 axis 0, 4096 | cuda_scatter | 879.1 | 380.3 | 460.1 | 4.1% | cuda_scatter | 1.21 |
+| 50257x3 axis 0, 4096 | cuda_scatter | 1277.8 | 579.9 | 561.3 | 0.6% | cuda_walk | 0.97 |
+| 65536x3 axis 0, 4096 | cuda_scatter | 1675.9 | 750.2 | 484.3 | 1.2% | cuda_walk | 0.65 |
+| 128256x3 axis 0, 4096 | cuda_scatter | 3190.1 | 1458.9 | 534.4 | 0.5% | cuda_walk | 0.37 |
+| 131072x3 axis 0, 4096 | cuda_scatter | 3269.5 | 1490.8 | 484.1 | 4.5% | cuda_walk | 0.32 |
+| 151936x3 axis 0, 4096 | cuda_scatter | 3748.2 | 1726.3 | 536.0 | 0.5% | cuda_walk | 0.31 |
+| 262144x3 axis 0, 4096 | cuda_scatter | 6457.7 | 2987.9 | 568.7 | 4.0% | cuda_walk | 0.19 |
+| 524288x3 axis 0, 4096 | cuda_scatter | 12909.6 | 5944.0 | 572.6 | 1.8% | cuda_walk | 0.10 |
+| 1048576x3 axis 0, 4096 | cuda_scatter | 25814.0 | 11860.0 | 583.7 | 0.0% | cuda_walk | 0.05 |
+| 2097152x3 axis 0, 4096 | cuda_scatter | 51545.1 | 23686.1 | 610.7 | 0.1% | cuda_walk | 0.03 |
+| 8192x4 axis 0, 4 | scalar | 2.0 | 3.4 | 2.3 | 4.7% | scalar | 1.16 |
+| 16384x4 axis 0, 4 | scalar | 2.3 | 5.1 | 2.3 | 7.4% | cuda_walk | 1.00 |
+| 32000x4 axis 0, 4 | scalar | 3.0 | 9.2 | 2.6 | 2.8% | cuda_walk | 0.86 |
+| 32768x4 axis 0, 4 | scalar | 3.0 | 8.3 | 2.6 | 9.4% | cuda_walk | 0.86 |
+| 50257x4 axis 0, 4 | scalar | 3.6 | 12.9 | 21.5 | 2.1% | scalar | 5.90 |
+| 65536x4 axis 0, 4 | scalar | 4.3 | 14.8 | 3.2 | 1.9% | cuda_walk | 0.74 |
+| 128256x4 axis 0, 4 | scalar | 6.9 | 28.0 | 4.9 | 5.2% | cuda_walk | 0.71 |
+| 131072x4 axis 0, 4 | scalar | 7.1 | 27.8 | 4.5 | 0.9% | cuda_walk | 0.63 |
+| 151936x4 axis 0, 4 | scalar | 7.9 | 32.9 | 24.8 | 1.1% | scalar | 3.15 |
+| 262144x4 axis 0, 4 | scalar | 12.9 | 54.5 | 12.5 | 0.2% | cuda_walk | 0.97 |
+| 524288x4 axis 0, 4 | scalar | 23.7 | 106.6 | 22.9 | 0.2% | cuda_walk | 0.97 |
+| 1048576x4 axis 0, 4 | scalar | 45.2 | 210.8 | 44.3 | 1.7% | cuda_walk | 0.98 |
+| 2097152x4 axis 0, 4 | scalar | 88.3 | 419.2 | 86.4 | 0.2% | cuda_walk | 0.98 |
+| 8192x4 axis 0, 8 | scalar | 2.3 | 3.4 | 2.7 | 4.5% | scalar | 1.15 |
+| 16384x4 axis 0, 8 | scalar | 2.9 | 5.1 | 2.7 | 2.1% | cuda_walk | 0.94 |
+| 32000x4 axis 0, 8 | scalar | 4.0 | 9.2 | 3.0 | 3.5% | cuda_walk | 0.75 |
+| 32768x4 axis 0, 8 | scalar | 4.0 | 8.2 | 3.0 | 8.0% | cuda_walk | 0.75 |
+| 50257x4 axis 0, 8 | scalar | 5.3 | 12.9 | 21.9 | 0.6% | scalar | 4.17 |
+| 65536x4 axis 0, 8 | scalar | 6.4 | 14.8 | 3.5 | 2.6% | cuda_walk | 0.55 |
+| 128256x4 axis 0, 8 | scalar | 10.9 | 28.0 | 5.3 | 0.2% | cuda_walk | 0.48 |
+| 131072x4 axis 0, 8 | scalar | 11.1 | 27.8 | 4.9 | 0.6% | cuda_walk | 0.44 |
+| 151936x4 axis 0, 8 | scalar | 12.6 | 32.8 | 25.1 | 4.4% | scalar | 1.99 |
+| 262144x4 axis 0, 8 | scalar | 20.9 | 54.4 | 12.9 | 0.4% | cuda_walk | 0.62 |
+| 524288x4 axis 0, 8 | scalar | 39.9 | 106.7 | 23.3 | 4.3% | cuda_walk | 0.58 |
+| 1048576x4 axis 0, 8 | scalar | 77.9 | 210.8 | 44.6 | 0.2% | cuda_walk | 0.57 |
+| 2097152x4 axis 0, 8 | scalar | 153.6 | 419.3 | 86.8 | 0.2% | cuda_walk | 0.56 |
+| 8192x4 axis 0, 16 | scalar | 2.9 | 3.5 | 3.8 | 3.0% | scalar | 1.33 |
+| 16384x4 axis 0, 16 | scalar | 3.9 | 5.0 | 3.8 | 1.2% | cuda_walk | 0.98 |
+| 32000x4 axis 0, 16 | scalar | 6.2 | 9.2 | 4.3 | 1.3% | cuda_walk | 0.70 |
+| 32768x4 axis 0, 16 | scalar | 6.2 | 8.3 | 4.2 | 1.8% | cuda_walk | 0.67 |
+| 50257x4 axis 0, 16 | scalar | 8.5 | 12.9 | 23.2 | 1.1% | scalar | 2.72 |
+| 65536x4 axis 0, 16 | scalar | 10.5 | 14.9 | 4.8 | 0.5% | cuda_walk | 0.46 |
+| 128256x4 axis 0, 16 | scalar | 19.1 | 28.0 | 6.6 | 0.9% | cuda_walk | 0.34 |
+| 131072x4 axis 0, 16 | cuda_walk | 19.4 | 27.8 | 6.1 | 0.5% | cuda_walk | 0.31 |
+| 151936x4 axis 0, 16 | scalar | 22.4 | 32.9 | 26.1 | 0.2% | scalar | 1.17 |
+| 262144x4 axis 0, 16 | cuda_walk | 37.6 | 54.6 | 14.1 | 4.4% | cuda_walk | 0.38 |
+| 524288x4 axis 0, 16 | cuda_walk | 73.3 | 106.7 | 24.5 | 1.4% | cuda_walk | 0.33 |
+| 1048576x4 axis 0, 16 | cuda_walk | 144.5 | 210.9 | 45.7 | 1.9% | cuda_walk | 0.32 |
+| 2097152x4 axis 0, 16 | scalar | 286.8 | 419.4 | 87.9 | 0.0% | cuda_walk | 0.31 |
+| 8192x4 axis 0, 64 | cuda_scatter | 6.7 | 3.7 | 9.5 | 4.9% | cuda_scatter | 2.56 |
+| 16384x4 axis 0, 64 | cuda_scatter | 10.5 | 5.6 | 9.5 | 0.4% | cuda_scatter | 1.69 |
+| 32000x4 axis 0, 64 | cuda_scatter | 19.2 | 10.0 | 10.5 | 4.6% | cuda_scatter | 1.05 |
+| 32768x4 axis 0, 64 | cuda_scatter | 19.2 | 9.4 | 9.6 | 2.6% | cuda_scatter | 1.02 |
+| 50257x4 axis 0, 64 | cuda_scatter | 28.0 | 13.9 | 27.8 | 2.6% | cuda_scatter | 2.00 |
+| 65536x4 axis 0, 64 | cuda_scatter | 35.6 | 16.9 | 10.4 | 1.9% | cuda_walk | 0.61 |
+| 128256x4 axis 0, 64 | cuda_scatter | 68.4 | 30.8 | 12.2 | 2.9% | cuda_walk | 0.40 |
+| 131072x4 axis 0, 64 | cuda_walk | 69.6 | 31.9 | 11.7 | 5.8% | cuda_walk | 0.37 |
+| 151936x4 axis 0, 64 | cuda_scatter | 80.9 | 36.0 | 30.7 | 3.2% | cuda_walk | 0.85 |
+| 262144x4 axis 0, 64 | cuda_walk | 138.0 | 62.7 | 20.4 | 0.0% | cuda_walk | 0.32 |
+| 524288x4 axis 0, 64 | cuda_walk | 273.8 | 122.2 | 30.2 | 0.2% | cuda_walk | 0.25 |
+| 1048576x4 axis 0, 64 | cuda_walk | 545.7 | 242.7 | 51.4 | 0.0% | cuda_walk | 0.21 |
+| 2097152x4 axis 0, 64 | cuda_scatter | 1088.2 | 482.8 | 93.6 | 0.0% | cuda_walk | 0.19 |
+| 8192x4 axis 0, 256 | cuda_scatter | 21.9 | 6.0 | 32.6 | 0.7% | cuda_scatter | 5.46 |
+| 16384x4 axis 0, 256 | cuda_scatter | 37.1 | 9.4 | 32.1 | 0.1% | cuda_scatter | 3.42 |
+| 32000x4 axis 0, 256 | cuda_scatter | 72.2 | 16.5 | 35.1 | 0.2% | cuda_scatter | 2.13 |
+| 32768x4 axis 0, 256 | cuda_scatter | 72.3 | 16.1 | 32.3 | 0.4% | cuda_scatter | 2.00 |
+| 50257x4 axis 0, 256 | cuda_scatter | 107.5 | 23.5 | 49.7 | 0.1% | cuda_scatter | 2.11 |
+| 65536x4 axis 0, 256 | cuda_scatter | 137.8 | 29.4 | 33.0 | 0.0% | cuda_scatter | 1.12 |
+| 128256x4 axis 0, 256 | cuda_scatter | 268.4 | 55.1 | 37.3 | 1.0% | cuda_walk | 0.68 |
+| 131072x4 axis 0, 256 | cuda_walk | 273.5 | 55.9 | 34.1 | 2.6% | cuda_walk | 0.61 |
+| 151936x4 axis 0, 256 | cuda_scatter | 318.4 | 64.8 | 54.2 | 0.1% | cuda_walk | 0.84 |
+| 262144x4 axis 0, 256 | cuda_walk | 545.0 | 110.8 | 47.2 | 0.0% | cuda_walk | 0.43 |
+| 524288x4 axis 0, 256 | cuda_walk | 1086.9 | 216.5 | 56.3 | 0.0% | cuda_walk | 0.26 |
+| 1048576x4 axis 0, 256 | cuda_walk | 2170.4 | 428.7 | 74.9 | 0.5% | cuda_walk | 0.17 |
+| 2097152x4 axis 0, 256 | cuda_scatter | 4333.8 | 852.6 | 116.2 | 0.0% | cuda_walk | 0.14 |
+| 8192x4 axis 0, 1024 | cuda_scatter | 82.1 | 28.0 | 125.4 | 0.1% | cuda_scatter | 4.47 |
+| 16384x4 axis 0, 1024 | cuda_scatter | 142.3 | 52.2 | 122.1 | 0.7% | cuda_scatter | 2.34 |
+| 32000x4 axis 0, 1024 | cuda_scatter | 282.2 | 99.6 | 133.7 | 0.0% | cuda_scatter | 1.34 |
+| 32768x4 axis 0, 1024 | cuda_scatter | 282.4 | 100.5 | 122.4 | 6.1% | cuda_scatter | 1.22 |
+| 50257x4 axis 0, 1024 | cuda_scatter | 422.6 | 153.3 | 148.0 | 1.4% | cuda_walk | 0.97 |
+| 65536x4 axis 0, 1024 | cuda_scatter | 543.0 | 197.1 | 123.1 | 0.0% | cuda_walk | 0.62 |
+| 128256x4 axis 0, 1024 | cuda_scatter | 1063.4 | 381.6 | 135.9 | 0.2% | cuda_walk | 0.36 |
+| 131072x4 axis 0, 1024 | cuda_walk | 1083.6 | 390.1 | 124.5 | 0.0% | cuda_walk | 0.32 |
+| 151936x4 axis 0, 1024 | cuda_scatter | 1263.3 | 451.3 | 145.3 | 3.3% | cuda_walk | 0.32 |
+| 262144x4 axis 0, 1024 | cuda_walk | 2164.8 | 781.8 | 154.7 | 2.8% | cuda_walk | 0.20 |
+| 524288x4 axis 0, 1024 | cuda_walk | 4326.4 | 1552.9 | 163.2 | 1.4% | cuda_walk | 0.11 |
+| 1048576x4 axis 0, 1024 | cuda_walk | 8648.7 | 3096.8 | 182.3 | 0.2% | cuda_walk | 0.06 |
+| 2097152x4 axis 0, 1024 | cuda_scatter | 17274.9 | 6183.9 | 218.8 | 0.0% | cuda_walk | 0.04 |
+| 8192x4 axis 0, 2048 | cuda_scatter | 162.3 | 53.1 | 249.3 | 0.0% | cuda_scatter | 4.70 |
+| 16384x4 axis 0, 2048 | cuda_scatter | 282.4 | 100.3 | 242.9 | 0.0% | cuda_scatter | 2.42 |
+| 32000x4 axis 0, 2048 | cuda_scatter | 562.4 | 191.9 | 265.6 | 0.1% | cuda_scatter | 1.38 |
+| 32768x4 axis 0, 2048 | cuda_scatter | 562.5 | 187.2 | 229.2 | 0.2% | cuda_scatter | 1.22 |
+| 50257x4 axis 0, 2048 | cuda_scatter | 842.6 | 297.0 | 278.9 | 0.0% | cuda_walk | 0.94 |
+| 65536x4 axis 0, 2048 | cuda_scatter | 1083.1 | 383.1 | 244.1 | 0.0% | cuda_walk | 0.64 |
+| 128256x4 axis 0, 2048 | cuda_scatter | 2123.3 | 743.5 | 268.1 | 0.0% | cuda_walk | 0.36 |
+| 131072x4 axis 0, 2048 | cuda_scatter | 2163.7 | 760.2 | 245.4 | 0.0% | cuda_walk | 0.32 |
+| 151936x4 axis 0, 2048 | cuda_scatter | 2523.3 | 855.9 | 258.3 | 1.2% | cuda_walk | 0.30 |
+| 262144x4 axis 0, 2048 | cuda_scatter | 4324.9 | 1524.0 | 299.3 | 3.1% | cuda_walk | 0.20 |
+| 524288x4 axis 0, 2048 | cuda_scatter | 8645.6 | 3029.3 | 308.0 | 1.7% | cuda_walk | 0.10 |
+| 1048576x4 axis 0, 2048 | cuda_scatter | 17286.1 | 6043.0 | 325.2 | 0.0% | cuda_walk | 0.05 |
+| 2097152x4 axis 0, 2048 | cuda_scatter | 34528.3 | 12068.9 | 362.3 | 0.0% | cuda_walk | 0.03 |
+| 8192x4 axis 0, 4096 | cuda_scatter | 322.6 | 103.2 | 496.8 | 0.0% | cuda_scatter | 4.81 |
+| 16384x4 axis 0, 4096 | cuda_scatter | 562.6 | 196.6 | 483.8 | 0.5% | cuda_scatter | 2.46 |
+| 32000x4 axis 0, 4096 | cuda_scatter | 1122.5 | 376.5 | 528.9 | 0.0% | cuda_scatter | 1.40 |
+| 32768x4 axis 0, 4096 | cuda_scatter | 1122.6 | 382.8 | 483.9 | 0.0% | cuda_scatter | 1.26 |
+| 50257x4 axis 0, 4096 | cuda_scatter | 1682.7 | 584.2 | 541.5 | 0.0% | cuda_walk | 0.93 |
+| 65536x4 axis 0, 4096 | cuda_scatter | 2163.1 | 755.7 | 486.1 | 5.2% | cuda_walk | 0.64 |
+| 128256x4 axis 0, 4096 | cuda_scatter | 4242.9 | 1468.0 | 532.3 | 0.3% | cuda_walk | 0.36 |
+| 131072x4 axis 0, 4096 | cuda_scatter | 4323.6 | 1500.9 | 487.8 | 0.0% | cuda_walk | 0.33 |
+| 151936x4 axis 0, 4096 | cuda_scatter | 5042.8 | 1737.1 | 510.6 | 0.3% | cuda_walk | 0.29 |
+| 262144x4 axis 0, 4096 | cuda_scatter | 8643.6 | 3008.7 | 587.4 | 3.2% | cuda_walk | 0.20 |
+| 524288x4 axis 0, 4096 | cuda_scatter | 17282.9 | 5982.2 | 596.1 | 0.1% | cuda_walk | 0.10 |
+| 1048576x4 axis 0, 4096 | cuda_scatter | 34559.0 | 11934.7 | 611.8 | 0.3% | cuda_walk | 0.05 |
+| 2097152x4 axis 0, 4096 | cuda_scatter | 69034.0 | 23834.6 | 647.8 | 0.0% | cuda_walk | 0.03 |
+| 8192x5 axis 0, 4 | scalar | 2.1 | 3.5 | 2.3 | 5.0% | scalar | 1.13 |
+| 16384x5 axis 0, 4 | scalar | 2.5 | 5.2 | 2.6 | 1.5% | scalar | 1.03 |
+| 32000x5 axis 0, 4 | scalar | 3.3 | 9.5 | 2.7 | 2.7% | cuda_walk | 0.81 |
+| 32768x5 axis 0, 4 | scalar | 3.3 | 8.6 | 3.2 | 6.3% | cuda_walk | 0.97 |
+| 50257x5 axis 0, 4 | scalar | 4.3 | 13.1 | 31.5 | 0.9% | scalar | 7.36 |
+| 65536x5 axis 0, 4 | scalar | 5.1 | 15.5 | 4.4 | 5.2% | cuda_walk | 0.87 |
+| 128256x5 axis 0, 4 | scalar | 8.3 | 29.1 | 6.5 | 3.3% | cuda_walk | 0.78 |
+| 131072x5 axis 0, 4 | scalar | 8.5 | 29.1 | 7.1 | 0.7% | cuda_walk | 0.83 |
+| 151936x5 axis 0, 4 | scalar | 10.0 | 33.6 | 24.4 | 1.8% | scalar | 2.43 |
+| 262144x5 axis 0, 4 | scalar | 15.8 | 56.9 | 15.0 | 0.1% | cuda_walk | 0.95 |
+| 524288x5 axis 0, 4 | scalar | 29.4 | 111.5 | 27.3 | 0.0% | cuda_walk | 0.93 |
+| 1048576x5 axis 0, 4 | scalar | 56.8 | 220.6 | 52.0 | 0.8% | cuda_walk | 0.92 |
+| 8192x5 axis 0, 8 | scalar | 2.5 | 3.5 | 2.6 | 5.1% | scalar | 1.06 |
+| 16384x5 axis 0, 8 | scalar | 3.1 | 5.2 | 2.9 | 2.4% | cuda_walk | 0.94 |
+| 32000x5 axis 0, 8 | scalar | 4.6 | 9.5 | 3.2 | 7.4% | cuda_walk | 0.70 |
+| 32768x5 axis 0, 8 | scalar | 4.6 | 8.7 | 3.5 | 1.4% | cuda_walk | 0.76 |
+| 50257x5 axis 0, 8 | scalar | 6.2 | 13.1 | 35.0 | 7.1% | scalar | 5.62 |
+| 65536x5 axis 0, 8 | scalar | 7.6 | 15.5 | 4.8 | 0.8% | cuda_walk | 0.62 |
+| 128256x5 axis 0, 8 | scalar | 13.4 | 29.2 | 7.2 | 5.3% | cuda_walk | 0.54 |
+| 131072x5 axis 0, 8 | scalar | 13.6 | 29.1 | 7.5 | 0.1% | cuda_walk | 0.55 |
+| 151936x5 axis 0, 8 | scalar | 15.9 | 34.7 | 25.4 | 0.3% | scalar | 1.59 |
+| 262144x5 axis 0, 8 | scalar | 25.9 | 56.4 | 15.4 | 0.7% | cuda_walk | 0.59 |
+| 524288x5 axis 0, 8 | scalar | 50.2 | 111.5 | 27.7 | 0.3% | cuda_walk | 0.55 |
+| 1048576x5 axis 0, 8 | scalar | 98.1 | 220.6 | 52.3 | 0.9% | cuda_walk | 0.53 |
+| 8192x5 axis 0, 16 | scalar | 3.1 | 3.5 | 3.8 | 1.4% | scalar | 1.22 |
+| 16384x5 axis 0, 16 | scalar | 4.5 | 5.2 | 4.1 | 3.0% | cuda_walk | 0.91 |
+| 32000x5 axis 0, 16 | scalar | 7.2 | 9.5 | 4.5 | 0.4% | cuda_walk | 0.62 |
+| 32768x5 axis 0, 16 | scalar | 7.2 | 8.7 | 4.8 | 1.3% | cuda_walk | 0.66 |
+| 50257x5 axis 0, 16 | scalar | 10.1 | 13.1 | 33.2 | 5.0% | scalar | 3.27 |
+| 65536x5 axis 0, 16 | scalar | 12.8 | 15.5 | 6.1 | 2.2% | cuda_walk | 0.47 |
+| 128256x5 axis 0, 16 | scalar | 23.4 | 29.2 | 8.1 | 4.4% | cuda_walk | 0.34 |
+| 131072x5 axis 0, 16 | scalar | 24.0 | 29.1 | 8.6 | 0.5% | cuda_walk | 0.36 |
+| 151936x5 axis 0, 16 | scalar | 28.0 | 34.8 | 26.3 | 0.6% | cuda_walk | 0.94 |
+| 262144x5 axis 0, 16 | scalar | 46.6 | 57.0 | 16.6 | 0.1% | cuda_walk | 0.36 |
+| 524288x5 axis 0, 16 | scalar | 91.2 | 111.5 | 28.7 | 2.6% | cuda_walk | 0.31 |
+| 1048576x5 axis 0, 16 | scalar | 180.2 | 220.6 | 53.4 | 0.8% | cuda_walk | 0.30 |
+| 8192x5 axis 0, 64 | cuda_scatter | 7.9 | 3.8 | 9.5 | 1.6% | cuda_scatter | 2.47 |
+| 16384x5 axis 0, 64 | cuda_scatter | 12.9 | 5.7 | 9.8 | 1.1% | cuda_scatter | 1.71 |
+| 32000x5 axis 0, 64 | cuda_scatter | 23.0 | 10.0 | 10.6 | 0.2% | cuda_scatter | 1.06 |
+| 32768x5 axis 0, 64 | cuda_scatter | 23.0 | 9.3 | 9.8 | 0.3% | cuda_scatter | 1.05 |
+| 50257x5 axis 0, 64 | cuda_scatter | 34.4 | 14.0 | 39.3 | 0.5% | cuda_scatter | 2.80 |
+| 65536x5 axis 0, 64 | cuda_scatter | 44.5 | 17.2 | 11.6 | 0.6% | cuda_walk | 0.67 |
+| 128256x5 axis 0, 64 | cuda_scatter | 84.9 | 31.7 | 14.2 | 1.3% | cuda_walk | 0.45 |
+| 131072x5 axis 0, 64 | cuda_scatter | 87.3 | 32.5 | 14.2 | 4.4% | cuda_walk | 0.44 |
+| 151936x5 axis 0, 64 | cuda_scatter | 101.5 | 37.9 | 31.4 | 1.7% | cuda_walk | 0.83 |
+| 262144x5 axis 0, 64 | cuda_scatter | 172.1 | 63.5 | 22.7 | 3.7% | cuda_walk | 0.36 |
+| 524288x5 axis 0, 64 | cuda_scatter | 342.3 | 124.7 | 34.8 | 0.0% | cuda_walk | 0.28 |
+| 1048576x5 axis 0, 64 | cuda_scatter | 682.4 | 246.7 | 59.2 | 0.0% | cuda_walk | 0.24 |
+| 8192x5 axis 0, 256 | cuda_scatter | 26.9 | 6.1 | 32.0 | 2.9% | cuda_scatter | 5.24 |
+| 16384x5 axis 0, 256 | cuda_scatter | 46.9 | 9.5 | 32.3 | 2.7% | cuda_scatter | 3.40 |
+| 32000x5 axis 0, 256 | cuda_scatter | 87.0 | 16.8 | 35.4 | 5.3% | cuda_scatter | 2.11 |
+| 32768x5 axis 0, 256 | cuda_scatter | 87.1 | 16.3 | 32.9 | 0.2% | cuda_scatter | 2.01 |
+| 50257x5 axis 0, 256 | cuda_scatter | 132.2 | 24.0 | 64.3 | 5.3% | cuda_scatter | 2.68 |
+| 65536x5 axis 0, 256 | cuda_scatter | 172.2 | 29.8 | 34.0 | 0.1% | cuda_scatter | 1.14 |
+| 128256x5 axis 0, 256 | cuda_scatter | 332.6 | 55.8 | 39.4 | 0.0% | cuda_walk | 0.71 |
+| 131072x5 axis 0, 256 | cuda_scatter | 342.3 | 56.7 | 37.2 | 4.4% | cuda_walk | 0.66 |
+| 151936x5 axis 0, 256 | cuda_scatter | 397.4 | 66.5 | 53.6 | 0.2% | cuda_walk | 0.81 |
+| 262144x5 axis 0, 256 | cuda_scatter | 678.1 | 112.2 | 48.5 | 0.1% | cuda_walk | 0.43 |
+| 524288x5 axis 0, 256 | cuda_scatter | 1353.2 | 219.7 | 61.0 | 0.0% | cuda_walk | 0.28 |
+| 1048576x5 axis 0, 256 | cuda_scatter | 2699.3 | 434.6 | 85.4 | 0.3% | cuda_walk | 0.20 |
+| 8192x5 axis 0, 1024 | cuda_scatter | 101.8 | 27.8 | 122.2 | 0.0% | cuda_scatter | 4.39 |
+| 16384x5 axis 0, 1024 | cuda_scatter | 181.6 | 51.9 | 122.4 | 0.5% | cuda_scatter | 2.36 |
+| 32000x5 axis 0, 1024 | cuda_scatter | 341.2 | 99.0 | 134.6 | 0.0% | cuda_scatter | 1.36 |
+| 32768x5 axis 0, 1024 | cuda_scatter | 341.4 | 98.5 | 116.0 | 1.8% | cuda_scatter | 1.18 |
+| 50257x5 axis 0, 1024 | cuda_scatter | 520.9 | 152.3 | 162.9 | 5.3% | cuda_scatter | 1.07 |
+| 65536x5 axis 0, 1024 | cuda_scatter | 680.3 | 196.0 | 124.1 | 0.4% | cuda_walk | 0.63 |
+| 128256x5 axis 0, 1024 | cuda_scatter | 1318.8 | 379.4 | 134.6 | 1.6% | cuda_walk | 0.35 |
+| 131072x5 axis 0, 1024 | cuda_scatter | 1358.0 | 387.9 | 129.6 | 0.0% | cuda_walk | 0.33 |
+| 151936x5 axis 0, 1024 | cuda_scatter | 1577.3 | 452.5 | 146.6 | 0.0% | cuda_walk | 0.32 |
+| 262144x5 axis 0, 1024 | cuda_scatter | 2694.6 | 776.6 | 153.7 | 3.0% | cuda_walk | 0.20 |
+| 524288x5 axis 0, 1024 | cuda_scatter | 5385.6 | 1544.0 | 165.9 | 0.6% | cuda_walk | 0.11 |
+| 1048576x5 axis 0, 1024 | cuda_scatter | 10751.0 | 3078.7 | 189.7 | 0.0% | cuda_walk | 0.06 |
+| 8192x5 axis 0, 2048 | cuda_scatter | 201.8 | 52.7 | 242.9 | 5.9% | cuda_scatter | 4.61 |
+| 16384x5 axis 0, 2048 | cuda_scatter | 361.1 | 99.7 | 243.1 | 0.0% | cuda_scatter | 2.44 |
+| 32000x5 axis 0, 2048 | cuda_scatter | 680.0 | 190.6 | 267.6 | 0.0% | cuda_scatter | 1.40 |
+| 32768x5 axis 0, 2048 | cuda_scatter | 680.2 | 193.4 | 242.8 | 4.7% | cuda_scatter | 1.26 |
+| 50257x5 axis 0, 2048 | cuda_scatter | 1038.9 | 295.0 | 296.1 | 0.4% | cuda_scatter | 1.00 |
+| 65536x5 axis 0, 2048 | cuda_scatter | 1357.6 | 380.9 | 244.9 | 0.0% | cuda_walk | 0.64 |
+| 128256x5 axis 0, 2048 | cuda_scatter | 2633.3 | 723.9 | 263.9 | 1.6% | cuda_walk | 0.36 |
+| 131072x5 axis 0, 2048 | cuda_scatter | 2712.4 | 755.6 | 252.7 | 0.1% | cuda_walk | 0.33 |
+| 151936x5 axis 0, 2048 | cuda_scatter | 3150.5 | 882.9 | 280.0 | 3.1% | cuda_walk | 0.32 |
+| 262144x5 axis 0, 2048 | cuda_scatter | 5383.2 | 1513.3 | 292.4 | 2.1% | cuda_walk | 0.19 |
+| 524288x5 axis 0, 2048 | cuda_scatter | 10762.2 | 3011.2 | 306.4 | 0.8% | cuda_walk | 0.10 |
+| 1048576x5 axis 0, 2048 | cuda_scatter | 21482.6 | 6005.4 | 329.2 | 0.1% | cuda_walk | 0.05 |
+| 8192x5 axis 0, 4096 | cuda_scatter | 401.4 | 102.5 | 484.1 | 0.0% | cuda_scatter | 4.72 |
+| 16384x5 axis 0, 4096 | cuda_scatter | 719.9 | 195.2 | 483.9 | 0.3% | cuda_scatter | 2.48 |
+| 32000x5 axis 0, 4096 | cuda_scatter | 1357.4 | 374.0 | 532.3 | 6.0% | cuda_scatter | 1.42 |
+| 32768x5 axis 0, 4096 | cuda_scatter | 1357.7 | 380.3 | 484.7 | 0.0% | cuda_scatter | 1.27 |
+| 50257x5 axis 0, 4096 | cuda_scatter | 2074.8 | 580.2 | 560.2 | 1.8% | cuda_walk | 0.97 |
+| 65536x5 axis 0, 4096 | cuda_scatter | 2712.1 | 751.0 | 486.4 | 0.0% | cuda_walk | 0.65 |
+| 128256x5 axis 0, 4096 | cuda_scatter | 5262.7 | 1458.8 | 546.2 | 2.9% | cuda_walk | 0.37 |
+| 131072x5 axis 0, 4096 | cuda_scatter | 5420.7 | 1491.4 | 499.3 | 0.0% | cuda_walk | 0.33 |
+| 151936x5 axis 0, 4096 | cuda_scatter | 6296.6 | 1741.8 | 549.9 | 2.6% | cuda_walk | 0.32 |
+| 262144x5 axis 0, 4096 | cuda_scatter | 10760.2 | 2987.4 | 572.9 | 0.9% | cuda_walk | 0.19 |
+| 524288x5 axis 0, 4096 | cuda_scatter | 21513.2 | 5944.0 | 581.8 | 0.9% | cuda_walk | 0.10 |
+| 1048576x5 axis 0, 4096 | cuda_scatter | 42945.2 | 11860.0 | 606.5 | 0.1% | cuda_walk | 0.05 |
+| 8192x6 axis 0, 4 | scalar | 2.1 | 3.5 | 2.3 | 3.9% | scalar | 1.08 |
+| 16384x6 axis 0, 4 | scalar | 2.6 | 5.2 | 2.5 | 0.8% | cuda_walk | 0.95 |
+| 32000x6 axis 0, 4 | scalar | 3.6 | 9.5 | 2.9 | 2.1% | cuda_walk | 0.79 |
+| 32768x6 axis 0, 4 | scalar | 3.6 | 8.6 | 3.1 | 5.7% | cuda_walk | 0.86 |
+| 50257x6 axis 0, 4 | scalar | 4.8 | 13.1 | 36.6 | 2.0% | scalar | 7.67 |
+| 65536x6 axis 0, 4 | scalar | 5.8 | 15.4 | 4.4 | 1.4% | cuda_walk | 0.76 |
+| 128256x6 axis 0, 4 | scalar | 10.1 | 29.6 | 9.1 | 0.3% | cuda_walk | 0.90 |
+| 131072x6 axis 0, 4 | scalar | 10.4 | 29.6 | 9.8 | 2.9% | cuda_walk | 0.95 |
+| 151936x6 axis 0, 4 | scalar | 11.8 | 34.9 | 25.5 | 3.5% | scalar | 2.16 |
+| 262144x6 axis 0, 4 | scalar | 18.5 | 56.9 | 17.7 | 1.6% | cuda_walk | 0.96 |
+| 524288x6 axis 0, 4 | scalar | 34.8 | 111.7 | 33.4 | 0.2% | cuda_walk | 0.96 |
+| 1048576x6 axis 0, 4 | scalar | 67.6 | 220.6 | 65.0 | 0.0% | cuda_walk | 0.96 |
+| 8192x6 axis 0, 8 | scalar | 2.5 | 3.5 | 2.7 | 2.6% | scalar | 1.07 |
+| 16384x6 axis 0, 8 | scalar | 3.5 | 5.2 | 2.9 | 1.4% | cuda_walk | 0.83 |
+| 32000x6 axis 0, 8 | scalar | 5.2 | 9.5 | 3.2 | 2.2% | cuda_walk | 0.62 |
+| 32768x6 axis 0, 8 | scalar | 5.3 | 8.7 | 3.5 | 1.2% | cuda_walk | 0.66 |
+| 50257x6 axis 0, 8 | scalar | 7.1 | 13.1 | 37.9 | 2.2% | scalar | 5.37 |
+| 65536x6 axis 0, 8 | scalar | 8.8 | 15.5 | 4.9 | 0.5% | cuda_walk | 0.56 |
+| 128256x6 axis 0, 8 | scalar | 16.1 | 29.6 | 9.5 | 2.7% | cuda_walk | 0.59 |
+| 131072x6 axis 0, 8 | scalar | 16.4 | 29.6 | 10.2 | 0.2% | cuda_walk | 0.63 |
+| 151936x6 axis 0, 8 | scalar | 18.9 | 34.9 | 25.9 | 1.4% | scalar | 1.37 |
+| 262144x6 axis 0, 8 | scalar | 30.8 | 56.9 | 18.1 | 1.3% | cuda_walk | 0.59 |
+| 524288x6 axis 0, 8 | scalar | 59.6 | 111.5 | 33.8 | 1.1% | cuda_walk | 0.57 |
+| 1048576x6 axis 0, 8 | scalar | 117.1 | 220.6 | 65.4 | 0.5% | cuda_walk | 0.56 |
+| 8192x6 axis 0, 16 | scalar | 3.5 | 3.5 | 3.9 | 2.3% | scalar | 1.13 |
+| 16384x6 axis 0, 16 | scalar | 5.2 | 5.2 | 4.1 | 0.7% | cuda_walk | 0.80 |
+| 32000x6 axis 0, 16 | scalar | 8.2 | 9.5 | 4.6 | 1.0% | cuda_walk | 0.57 |
+| 32768x6 axis 0, 16 | scalar | 8.5 | 8.7 | 4.8 | 1.1% | cuda_walk | 0.56 |
+| 50257x6 axis 0, 16 | scalar | 11.8 | 13.1 | 38.2 | 0.6% | scalar | 3.23 |
+| 65536x6 axis 0, 16 | scalar | 15.1 | 15.5 | 6.1 | 0.5% | cuda_walk | 0.40 |
+| 128256x6 axis 0, 16 | scalar | 28.3 | 29.6 | 10.6 | 0.9% | cuda_walk | 0.38 |
+| 131072x6 axis 0, 16 | scalar | 28.7 | 29.6 | 11.2 | 2.4% | cuda_walk | 0.39 |
+| 151936x6 axis 0, 16 | scalar | 33.1 | 34.7 | 26.8 | 0.6% | cuda_walk | 0.81 |
+| 262144x6 axis 0, 16 | cuda_walk | 55.4 | 57.0 | 19.1 | 3.6% | cuda_walk | 0.35 |
+| 524288x6 axis 0, 16 | cuda_walk | 108.8 | 111.6 | 34.7 | 0.5% | cuda_walk | 0.32 |
+| 1048576x6 axis 0, 16 | scalar | 215.4 | 219.5 | 66.3 | 0.0% | cuda_walk | 0.31 |
+| 8192x6 axis 0, 64 | cuda_scatter | 9.1 | 3.8 | 9.5 | 1.6% | cuda_scatter | 2.47 |
+| 16384x6 axis 0, 64 | cuda_scatter | 15.4 | 5.8 | 9.7 | 1.0% | cuda_scatter | 1.69 |
+| 32000x6 axis 0, 64 | cuda_scatter | 26.8 | 10.0 | 10.8 | 4.0% | cuda_scatter | 1.08 |
+| 32768x6 axis 0, 64 | cuda_scatter | 28.0 | 9.5 | 10.3 | 0.2% | cuda_scatter | 1.09 |
+| 50257x6 axis 0, 64 | cuda_scatter | 40.7 | 14.0 | 44.9 | 0.9% | cuda_scatter | 3.21 |
+| 65536x6 axis 0, 64 | cuda_scatter | 53.3 | 17.2 | 11.8 | 0.5% | cuda_walk | 0.68 |
+| 128256x6 axis 0, 64 | cuda_scatter | 102.8 | 32.2 | 16.8 | 0.2% | cuda_walk | 0.52 |
+| 131072x6 axis 0, 64 | cuda_scatter | 104.0 | 33.1 | 16.8 | 3.3% | cuda_walk | 0.51 |
+| 151936x6 axis 0, 64 | cuda_scatter | 120.5 | 37.9 | 32.8 | 0.2% | cuda_walk | 0.86 |
+| 262144x6 axis 0, 64 | cuda_walk | 206.1 | 63.7 | 25.1 | 2.0% | cuda_walk | 0.39 |
+| 524288x6 axis 0, 64 | cuda_walk | 410.2 | 125.0 | 40.3 | 0.1% | cuda_walk | 0.32 |
+| 1048576x6 axis 0, 64 | cuda_scatter | 817.5 | 246.8 | 71.8 | 0.4% | cuda_walk | 0.29 |
+| 8192x6 axis 0, 256 | cuda_scatter | 31.8 | 6.1 | 32.1 | 1.0% | cuda_scatter | 5.26 |
+| 16384x6 axis 0, 256 | cuda_scatter | 56.8 | 9.5 | 32.3 | 0.0% | cuda_scatter | 3.40 |
+| 32000x6 axis 0, 256 | cuda_scatter | 102.1 | 16.8 | 35.6 | 0.2% | cuda_scatter | 2.12 |
+| 32768x6 axis 0, 256 | cuda_scatter | 107.0 | 16.3 | 32.9 | 0.3% | cuda_scatter | 2.02 |
+| 50257x6 axis 0, 256 | cuda_scatter | 157.4 | 24.0 | 69.5 | 3.2% | cuda_scatter | 2.89 |
+| 65536x6 axis 0, 256 | cuda_scatter | 207.2 | 29.8 | 34.2 | 2.1% | cuda_scatter | 1.15 |
+| 128256x6 axis 0, 256 | cuda_scatter | 402.4 | 57.5 | 42.1 | 3.9% | cuda_walk | 0.73 |
+| 131072x6 axis 0, 256 | cuda_scatter | 408.0 | 58.4 | 42.4 | 0.1% | cuda_walk | 0.72 |
+| 151936x6 axis 0, 256 | cuda_scatter | 472.9 | 66.1 | 56.1 | 0.6% | cuda_walk | 0.85 |
+| 262144x6 axis 0, 256 | cuda_walk | 813.1 | 112.2 | 49.9 | 0.3% | cuda_walk | 0.44 |
+| 524288x6 axis 0, 256 | cuda_walk | 1623.2 | 219.8 | 64.1 | 0.6% | cuda_walk | 0.29 |
+| 1048576x6 axis 0, 256 | cuda_scatter | 3239.1 | 434.8 | 93.7 | 0.2% | cuda_walk | 0.22 |
+| 8192x6 axis 0, 1024 | cuda_scatter | 121.6 | 27.8 | 122.4 | 4.4% | cuda_scatter | 4.40 |
+| 16384x6 axis 0, 1024 | cuda_scatter | 221.3 | 51.9 | 118.0 | 4.3% | cuda_scatter | 2.27 |
+| 32000x6 axis 0, 1024 | cuda_scatter | 401.2 | 99.0 | 134.8 | 0.0% | cuda_scatter | 1.36 |
+| 32768x6 axis 0, 1024 | cuda_scatter | 420.8 | 100.0 | 123.2 | 2.3% | cuda_scatter | 1.23 |
+| 50257x6 axis 0, 1024 | cuda_scatter | 620.9 | 152.4 | 168.1 | 3.7% | cuda_scatter | 1.10 |
+| 65536x6 axis 0, 1024 | cuda_scatter | 819.7 | 195.9 | 124.0 | 0.1% | cuda_walk | 0.63 |
+| 128256x6 axis 0, 1024 | cuda_scatter | 1597.2 | 384.6 | 149.2 | 3.7% | cuda_walk | 0.39 |
+| 131072x6 axis 0, 1024 | cuda_scatter | 1618.1 | 387.7 | 142.3 | 0.8% | cuda_walk | 0.37 |
+| 151936x6 axis 0, 1024 | cuda_scatter | 1877.2 | 454.2 | 161.5 | 3.1% | cuda_walk | 0.36 |
+| 262144x6 axis 0, 1024 | cuda_walk | 3232.6 | 776.4 | 155.5 | 2.2% | cuda_walk | 0.20 |
+| 524288x6 axis 0, 1024 | cuda_walk | 6461.4 | 1543.7 | 167.7 | 0.0% | cuda_walk | 0.11 |
+| 1048576x6 axis 0, 1024 | cuda_scatter | 12902.4 | 3078.8 | 194.0 | 0.2% | cuda_walk | 0.06 |
+| 8192x6 axis 0, 2048 | cuda_scatter | 241.5 | 52.7 | 243.5 | 0.0% | cuda_scatter | 4.62 |
+| 16384x6 axis 0, 2048 | cuda_scatter | 440.8 | 99.7 | 243.5 | 5.2% | cuda_scatter | 2.44 |
+| 32000x6 axis 0, 2048 | cuda_scatter | 799.7 | 190.6 | 267.4 | 0.0% | cuda_scatter | 1.40 |
+| 32768x6 axis 0, 2048 | cuda_scatter | 839.3 | 193.4 | 244.1 | 0.0% | cuda_scatter | 1.26 |
+| 50257x6 axis 0, 2048 | cuda_scatter | 1238.8 | 295.1 | 300.0 | 0.3% | cuda_scatter | 1.02 |
+| 65536x6 axis 0, 2048 | cuda_scatter | 1636.3 | 380.9 | 245.0 | 0.0% | cuda_walk | 0.64 |
+| 128256x6 axis 0, 2048 | cuda_scatter | 3190.3 | 748.9 | 292.4 | 2.5% | cuda_walk | 0.39 |
+| 131072x6 axis 0, 2048 | cuda_scatter | 3231.5 | 765.9 | 277.1 | 0.5% | cuda_walk | 0.36 |
+| 151936x6 axis 0, 2048 | cuda_scatter | 3749.3 | 884.5 | 298.7 | 3.2% | cuda_walk | 0.34 |
+| 262144x6 axis 0, 2048 | cuda_scatter | 6458.9 | 1513.8 | 295.5 | 0.0% | cuda_walk | 0.20 |
+| 524288x6 axis 0, 2048 | cuda_scatter | 12913.7 | 3010.6 | 306.5 | 0.0% | cuda_walk | 0.10 |
+| 1048576x6 axis 0, 2048 | cuda_scatter | 25783.3 | 6005.8 | 333.8 | 0.2% | cuda_walk | 0.06 |
+| 8192x6 axis 0, 4096 | cuda_scatter | 480.9 | 101.5 | 481.4 | 5.3% | cuda_scatter | 4.74 |
+| 16384x6 axis 0, 4096 | cuda_scatter | 879.2 | 195.2 | 484.5 | 0.2% | cuda_scatter | 2.48 |
+| 32000x6 axis 0, 4096 | cuda_scatter | 1596.6 | 374.1 | 532.1 | 4.9% | cuda_scatter | 1.42 |
+| 32768x6 axis 0, 4096 | cuda_scatter | 1676.0 | 380.5 | 485.2 | 0.0% | cuda_scatter | 1.27 |
+| 50257x6 axis 0, 4096 | cuda_scatter | 2474.0 | 580.5 | 564.5 | 2.1% | cuda_walk | 0.97 |
+| 65536x6 axis 0, 4096 | cuda_scatter | 3269.5 | 751.0 | 483.9 | 3.8% | cuda_walk | 0.64 |
+| 128256x6 axis 0, 4096 | cuda_scatter | 6358.6 | 1425.2 | 557.1 | 2.8% | cuda_walk | 0.39 |
+| 131072x6 axis 0, 4096 | cuda_scatter | 6457.3 | 1511.9 | 568.8 | 0.5% | cuda_walk | 0.38 |
+| 151936x6 axis 0, 4096 | cuda_scatter | 7493.1 | 1744.7 | 573.0 | 0.0% | cuda_walk | 0.33 |
+| 262144x6 axis 0, 4096 | cuda_scatter | 12910.3 | 2977.6 | 566.3 | 0.8% | cuda_walk | 0.19 |
+| 524288x6 axis 0, 4096 | cuda_scatter | 25815.0 | 5944.0 | 584.0 | 0.0% | cuda_walk | 0.10 |
+| 1048576x6 axis 0, 4096 | cuda_scatter | 51545.1 | 11860.0 | 611.6 | 0.0% | cuda_walk | 0.05 |
+| 8192x7 axis 0, 4 | scalar | 2.2 | 3.5 | 2.3 | 3.1% | scalar | 1.07 |
+| 16384x7 axis 0, 4 | scalar | 2.8 | 5.2 | 2.6 | 3.2% | cuda_walk | 0.91 |
+| 32000x7 axis 0, 4 | scalar | 4.0 | 9.5 | 3.5 | 1.2% | cuda_walk | 0.88 |
+| 32768x7 axis 0, 4 | scalar | 4.0 | 8.7 | 3.2 | 1.9% | cuda_walk | 0.81 |
+| 50257x7 axis 0, 4 | scalar | 5.3 | 13.1 | 40.5 | 1.4% | scalar | 7.66 |
+| 65536x7 axis 0, 4 | scalar | 6.4 | 15.5 | 4.5 | 0.5% | cuda_walk | 0.70 |
+| 128256x7 axis 0, 4 | scalar | 11.4 | 30.0 | 11.1 | 0.7% | cuda_walk | 0.97 |
+| 131072x7 axis 0, 4 | scalar | 11.8 | 29.7 | 11.2 | 0.9% | cuda_walk | 0.95 |
+| 151936x7 axis 0, 4 | scalar | 13.1 | 34.9 | 25.5 | 1.3% | scalar | 1.94 |
+| 262144x7 axis 0, 4 | scalar | 21.0 | 56.9 | 19.9 | 3.5% | cuda_walk | 0.95 |
+| 524288x7 axis 0, 4 | scalar | 39.8 | 111.4 | 37.2 | 0.1% | cuda_walk | 0.93 |
+| 1048576x7 axis 0, 4 | scalar | 77.6 | 220.6 | 71.8 | 0.5% | cuda_walk | 0.92 |
+| 8192x7 axis 0, 8 | scalar | 2.6 | 3.5 | 2.6 | 2.7% | scalar | 1.00 |
+| 16384x7 axis 0, 8 | scalar | 3.6 | 5.2 | 2.9 | 2.1% | cuda_walk | 0.79 |
+| 32000x7 axis 0, 8 | scalar | 5.8 | 9.5 | 4.0 | 2.3% | cuda_walk | 0.68 |
+| 32768x7 axis 0, 8 | scalar | 5.8 | 8.7 | 3.5 | 6.0% | cuda_walk | 0.61 |
+| 50257x7 axis 0, 8 | scalar | 8.1 | 13.1 | 41.0 | 0.4% | scalar | 5.05 |
+| 65536x7 axis 0, 8 | scalar | 10.0 | 15.5 | 4.8 | 4.6% | cuda_walk | 0.48 |
+| 128256x7 axis 0, 8 | scalar | 18.5 | 30.0 | 11.5 | 0.7% | cuda_walk | 0.62 |
+| 131072x7 axis 0, 8 | scalar | 19.1 | 29.7 | 11.7 | 2.3% | cuda_walk | 0.61 |
+| 151936x7 axis 0, 8 | scalar | 21.7 | 34.9 | 25.9 | 4.1% | scalar | 1.19 |
+| 262144x7 axis 0, 8 | scalar | 35.5 | 56.9 | 20.2 | 1.6% | cuda_walk | 0.57 |
+| 524288x7 axis 0, 8 | scalar | 69.1 | 111.4 | 37.5 | 1.0% | cuda_walk | 0.54 |
+| 1048576x7 axis 0, 8 | scalar | 136.3 | 220.0 | 72.2 | 0.2% | cuda_walk | 0.53 |
+| 8192x7 axis 0, 16 | scalar | 3.6 | 3.5 | 3.8 | 2.1% | cuda_scatter | 1.08 |
+| 16384x7 axis 0, 16 | scalar | 5.6 | 5.2 | 4.1 | 2.0% | cuda_walk | 0.74 |
+| 32000x7 axis 0, 16 | scalar | 9.5 | 9.5 | 5.4 | 0.4% | cuda_walk | 0.56 |
+| 32768x7 axis 0, 16 | scalar | 9.5 | 8.6 | 4.7 | 4.9% | cuda_walk | 0.49 |
+| 50257x7 axis 0, 16 | scalar | 13.7 | 13.1 | 44.1 | 0.4% | cuda_scatter | 3.21 |
+| 65536x7 axis 0, 16 | scalar | 17.5 | 15.5 | 6.1 | 0.5% | cuda_walk | 0.35 |
+| 128256x7 axis 0, 16 | scalar | 32.6 | 29.0 | 12.4 | 0.7% | cuda_walk | 0.38 |
+| 131072x7 axis 0, 16 | scalar | 33.7 | 29.7 | 12.7 | 1.2% | cuda_walk | 0.38 |
+| 151936x7 axis 0, 16 | scalar | 38.6 | 34.9 | 26.8 | 0.7% | cuda_walk | 0.69 |
+| 262144x7 axis 0, 16 | scalar | 64.5 | 56.2 | 21.2 | 0.3% | cuda_walk | 0.33 |
+| 524288x7 axis 0, 16 | cuda_walk | 127.2 | 111.5 | 38.6 | 0.1% | cuda_walk | 0.30 |
+| 1048576x7 axis 0, 16 | scalar | 252.2 | 219.8 | 73.2 | 0.0% | cuda_walk | 0.29 |
+| 8192x7 axis 0, 64 | cuda_scatter | 9.2 | 3.8 | 9.5 | 1.6% | cuda_scatter | 2.48 |
+| 16384x7 axis 0, 64 | cuda_scatter | 16.7 | 5.8 | 9.8 | 6.2% | cuda_scatter | 1.70 |
+| 32000x7 axis 0, 64 | cuda_scatter | 31.8 | 10.0 | 11.4 | 0.9% | cuda_scatter | 1.14 |
+| 32768x7 axis 0, 64 | cuda_scatter | 31.8 | 9.5 | 10.3 | 0.2% | cuda_scatter | 1.08 |
+| 50257x7 axis 0, 64 | cuda_scatter | 48.1 | 14.0 | 50.1 | 1.0% | cuda_scatter | 3.57 |
+| 65536x7 axis 0, 64 | cuda_scatter | 61.9 | 17.2 | 11.6 | 1.7% | cuda_walk | 0.67 |
+| 128256x7 axis 0, 64 | cuda_scatter | 119.0 | 32.7 | 18.7 | 0.7% | cuda_walk | 0.57 |
+| 131072x7 axis 0, 64 | cuda_scatter | 121.6 | 33.2 | 18.7 | 3.1% | cuda_walk | 0.56 |
+| 151936x7 axis 0, 64 | cuda_scatter | 140.5 | 38.0 | 32.2 | 0.1% | cuda_walk | 0.85 |
+| 262144x7 axis 0, 64 | cuda_scatter | 239.8 | 63.7 | 27.2 | 0.1% | cuda_walk | 0.43 |
+| 524288x7 axis 0, 64 | cuda_walk | 477.4 | 124.7 | 44.3 | 0.8% | cuda_walk | 0.36 |
+| 1048576x7 axis 0, 64 | cuda_scatter | 951.7 | 246.7 | 78.8 | 0.2% | cuda_walk | 0.32 |
+| 8192x7 axis 0, 256 | cuda_scatter | 32.0 | 6.1 | 32.2 | 1.0% | cuda_scatter | 5.26 |
+| 16384x7 axis 0, 256 | cuda_scatter | 62.1 | 9.5 | 32.3 | 3.4% | cuda_scatter | 3.40 |
+| 32000x7 axis 0, 256 | cuda_scatter | 121.8 | 16.8 | 36.1 | 0.6% | cuda_scatter | 2.15 |
+| 32768x7 axis 0, 256 | cuda_scatter | 122.1 | 16.3 | 32.9 | 5.4% | cuda_scatter | 2.01 |
+| 50257x7 axis 0, 256 | cuda_scatter | 187.0 | 24.0 | 73.2 | 5.0% | cuda_scatter | 3.05 |
+| 65536x7 axis 0, 256 | cuda_scatter | 242.0 | 29.8 | 34.2 | 0.3% | cuda_scatter | 1.15 |
+| 128256x7 axis 0, 256 | cuda_scatter | 467.6 | 57.8 | 43.9 | 0.2% | cuda_walk | 0.76 |
+| 131072x7 axis 0, 256 | cuda_scatter | 477.5 | 58.5 | 43.3 | 3.5% | cuda_walk | 0.74 |
+| 151936x7 axis 0, 256 | cuda_scatter | 552.6 | 67.5 | 54.2 | 1.0% | cuda_walk | 0.80 |
+| 262144x7 axis 0, 256 | cuda_scatter | 947.9 | 111.8 | 52.0 | 1.2% | cuda_walk | 0.46 |
+| 524288x7 axis 0, 256 | cuda_walk | 1892.5 | 219.6 | 66.9 | 0.5% | cuda_walk | 0.30 |
+| 1048576x7 axis 0, 256 | cuda_scatter | 3777.9 | 434.6 | 101.1 | 0.0% | cuda_walk | 0.23 |
+| 8192x7 axis 0, 1024 | cuda_scatter | 122.0 | 27.8 | 122.5 | 0.0% | cuda_scatter | 4.40 |
+| 16384x7 axis 0, 1024 | cuda_scatter | 241.6 | 51.9 | 122.5 | 0.6% | cuda_scatter | 2.36 |
+| 32000x7 axis 0, 1024 | cuda_scatter | 480.3 | 99.0 | 135.3 | 5.1% | cuda_scatter | 1.37 |
+| 32768x7 axis 0, 1024 | cuda_scatter | 480.8 | 100.0 | 123.3 | 0.0% | cuda_scatter | 1.23 |
+| 50257x7 axis 0, 1024 | cuda_scatter | 739.6 | 152.4 | 172.5 | 1.5% | cuda_scatter | 1.13 |
+| 65536x7 axis 0, 1024 | cuda_scatter | 958.8 | 196.0 | 124.4 | 0.8% | cuda_walk | 0.63 |
+| 128256x7 axis 0, 1024 | cuda_scatter | 1856.3 | 380.9 | 149.8 | 2.2% | cuda_walk | 0.39 |
+| 131072x7 axis 0, 1024 | cuda_scatter | 1896.2 | 393.6 | 149.2 | 0.1% | cuda_walk | 0.38 |
+| 151936x7 axis 0, 1024 | cuda_scatter | 2195.1 | 453.9 | 148.2 | 0.9% | cuda_walk | 0.33 |
+| 262144x7 axis 0, 1024 | cuda_scatter | 3770.3 | 776.6 | 157.0 | 0.0% | cuda_walk | 0.20 |
+| 524288x7 axis 0, 1024 | cuda_walk | 7536.6 | 1544.1 | 171.8 | 0.4% | cuda_walk | 0.11 |
+| 1048576x7 axis 0, 1024 | cuda_scatter | 15050.8 | 3078.8 | 201.1 | 0.0% | cuda_walk | 0.07 |
+| 8192x7 axis 0, 2048 | cuda_scatter | 241.8 | 52.7 | 243.5 | 6.1% | cuda_scatter | 4.62 |
+| 16384x7 axis 0, 2048 | cuda_scatter | 480.9 | 99.7 | 243.3 | 6.1% | cuda_scatter | 2.44 |
+| 32000x7 axis 0, 2048 | cuda_scatter | 958.4 | 190.7 | 268.0 | 0.0% | cuda_scatter | 1.41 |
+| 32768x7 axis 0, 2048 | cuda_scatter | 959.0 | 193.4 | 244.2 | 0.0% | cuda_scatter | 1.26 |
+| 50257x7 axis 0, 2048 | cuda_scatter | 1476.6 | 295.1 | 302.9 | 0.1% | cuda_scatter | 1.03 |
+| 65536x7 axis 0, 2048 | cuda_scatter | 1914.8 | 380.9 | 245.5 | 0.0% | cuda_walk | 0.64 |
+| 128256x7 axis 0, 2048 | cuda_scatter | 3708.1 | 749.1 | 297.0 | 0.3% | cuda_walk | 0.40 |
+| 131072x7 axis 0, 2048 | cuda_scatter | 3787.6 | 766.2 | 289.8 | 0.5% | cuda_walk | 0.38 |
+| 151936x7 axis 0, 2048 | cuda_scatter | 4385.3 | 884.0 | 282.7 | 0.0% | cuda_walk | 0.32 |
+| 262144x7 axis 0, 2048 | cuda_scatter | 7533.4 | 1513.9 | 296.9 | 0.0% | cuda_walk | 0.20 |
+| 524288x7 axis 0, 2048 | cuda_scatter | 15061.0 | 3011.1 | 311.1 | 0.1% | cuda_walk | 0.10 |
+| 1048576x7 axis 0, 2048 | cuda_scatter | 30078.0 | 6005.8 | 340.9 | 0.0% | cuda_walk | 0.06 |
+| 8192x7 axis 0, 4096 | cuda_scatter | 481.2 | 102.5 | 484.8 | 6.1% | cuda_scatter | 4.73 |
+| 16384x7 axis 0, 4096 | cuda_scatter | 959.2 | 195.2 | 484.1 | 5.2% | cuda_scatter | 2.48 |
+| 32000x7 axis 0, 4096 | cuda_scatter | 1914.4 | 374.2 | 533.1 | 4.1% | cuda_scatter | 1.42 |
+| 32768x7 axis 0, 4096 | cuda_scatter | 1915.0 | 380.4 | 485.9 | 5.1% | cuda_scatter | 1.28 |
+| 50257x7 axis 0, 4096 | cuda_scatter | 2950.1 | 579.7 | 559.5 | 4.4% | cuda_walk | 0.97 |
+| 65536x7 axis 0, 4096 | cuda_scatter | 3826.3 | 750.9 | 487.5 | 5.1% | cuda_walk | 0.65 |
+| 128256x7 axis 0, 4096 | cuda_scatter | 7411.2 | 1476.9 | 588.7 | 0.2% | cuda_walk | 0.40 |
+| 131072x7 axis 0, 4096 | cuda_scatter | 7570.4 | 1510.7 | 570.6 | 0.2% | cuda_walk | 0.38 |
+| 151936x7 axis 0, 4096 | cuda_scatter | 8765.0 | 1743.1 | 551.8 | 3.4% | cuda_walk | 0.32 |
+| 262144x7 axis 0, 4096 | cuda_scatter | 15058.8 | 2988.4 | 576.9 | 1.7% | cuda_walk | 0.19 |
+| 524288x7 axis 0, 4096 | cuda_scatter | 30108.7 | 5944.0 | 588.4 | 0.1% | cuda_walk | 0.10 |
+| 1048576x7 axis 0, 4096 | cuda_scatter | 60133.4 | 11860.0 | 619.1 | 0.1% | cuda_walk | 0.05 |
+| 8192x8 axis 0, 4 | cuda_scatter | 2.3 | 3.4 | 2.3 | 4.0% | cuda_walk | 0.67 |
+| 16384x8 axis 0, 4 | cuda_scatter | 3.0 | 5.1 | 2.6 | 3.2% | cuda_walk | 0.50 |
+| 32000x8 axis 0, 4 | cuda_scatter | 4.3 | 9.2 | 3.2 | 1.6% | cuda_walk | 0.35 |
+| 32768x8 axis 0, 4 | cuda_scatter | 4.3 | 8.2 | 3.1 | 1.4% | cuda_walk | 0.38 |
+| 50257x8 axis 0, 4 | cuda_scatter | 5.8 | 12.9 | 37.8 | 0.7% | scalar | 2.92 |
+| 65536x8 axis 0, 4 | cuda_scatter | 7.0 | 14.7 | 4.4 | 4.2% | cuda_walk | 0.30 |
+| 128256x8 axis 0, 4 | cuda_scatter | 12.8 | 28.6 | 12.2 | 0.3% | cuda_walk | 0.43 |
+| 131072x8 axis 0, 4 | cuda_scatter | 12.9 | 28.6 | 12.5 | 0.6% | cuda_walk | 0.44 |
+| 151936x8 axis 0, 4 | cuda_scatter | 14.6 | 33.4 | 25.6 | 4.1% | scalar | 0.76 |
+| 262144x8 axis 0, 4 | cuda_scatter | 23.7 | 54.7 | 22.9 | 0.9% | cuda_walk | 0.42 |
+| 524288x8 axis 0, 4 | cuda_scatter | 45.3 | 106.6 | 44.2 | 1.8% | cuda_walk | 0.42 |
+| 1048576x8 axis 0, 4 | cuda_scatter | 88.3 | 210.8 | 86.4 | 0.0% | cuda_walk | 0.41 |
+| 8192x8 axis 0, 8 | cuda_scatter | 2.9 | 3.4 | 2.7 | 2.6% | cuda_walk | 0.79 |
+| 16384x8 axis 0, 8 | cuda_scatter | 4.0 | 5.1 | 2.9 | 2.1% | cuda_walk | 0.58 |
+| 32000x8 axis 0, 8 | cuda_scatter | 6.2 | 9.2 | 3.6 | 2.5% | cuda_walk | 0.39 |
+| 32768x8 axis 0, 8 | cuda_scatter | 6.4 | 8.3 | 3.5 | 5.2% | cuda_walk | 0.42 |
+| 50257x8 axis 0, 8 | cuda_scatter | 8.9 | 12.9 | 38.3 | 1.2% | scalar | 2.96 |
+| 65536x8 axis 0, 8 | cuda_scatter | 11.1 | 14.8 | 4.8 | 0.8% | cuda_walk | 0.32 |
+| 128256x8 axis 0, 8 | cuda_scatter | 20.7 | 28.6 | 12.7 | 0.7% | cuda_walk | 0.44 |
+| 131072x8 axis 0, 8 | cuda_scatter | 20.9 | 28.6 | 12.9 | 0.6% | cuda_walk | 0.45 |
+| 151936x8 axis 0, 8 | cuda_scatter | 23.9 | 33.3 | 25.9 | 4.0% | scalar | 0.78 |
+| 262144x8 axis 0, 8 | cuda_scatter | 39.9 | 54.6 | 23.3 | 0.2% | cuda_walk | 0.43 |
+| 524288x8 axis 0, 8 | cuda_scatter | 77.9 | 106.6 | 44.6 | 0.1% | cuda_walk | 0.42 |
+| 1048576x8 axis 0, 8 | cuda_scatter | 153.6 | 210.8 | 86.8 | 0.1% | cuda_walk | 0.41 |
+| 8192x8 axis 0, 16 | cuda_scatter | 3.9 | 3.4 | 3.9 | 3.5% | cuda_scatter | 1.15 |
+| 16384x8 axis 0, 16 | cuda_scatter | 6.2 | 5.1 | 4.2 | 2.1% | cuda_walk | 0.82 |
+| 32000x8 axis 0, 16 | cuda_scatter | 10.4 | 9.2 | 4.9 | 0.9% | cuda_walk | 0.54 |
+| 32768x8 axis 0, 16 | cuda_scatter | 10.5 | 8.3 | 4.8 | 0.4% | cuda_walk | 0.58 |
+| 50257x8 axis 0, 16 | cuda_scatter | 15.4 | 13.0 | 39.6 | 0.4% | cuda_scatter | 3.05 |
+| 65536x8 axis 0, 16 | cuda_scatter | 19.4 | 14.9 | 6.1 | 0.6% | cuda_walk | 0.41 |
+| 128256x8 axis 0, 16 | cuda_scatter | 36.9 | 28.6 | 13.8 | 1.5% | cuda_walk | 0.48 |
+| 131072x8 axis 0, 16 | cuda_scatter | 37.6 | 28.6 | 14.2 | 6.0% | cuda_walk | 0.50 |
+| 151936x8 axis 0, 16 | cuda_scatter | 43.2 | 33.5 | 26.8 | 0.8% | cuda_walk | 0.80 |
+| 262144x8 axis 0, 16 | cuda_scatter | 73.3 | 54.7 | 24.4 | 4.4% | cuda_walk | 0.45 |
+| 524288x8 axis 0, 16 | cuda_walk | 144.5 | 106.6 | 45.7 | 1.0% | cuda_walk | 0.43 |
+| 1048576x8 axis 0, 16 | cuda_scatter | 286.8 | 210.9 | 87.9 | 0.0% | cuda_walk | 0.42 |
+| 8192x8 axis 0, 64 | cuda_scatter | 10.5 | 3.7 | 9.5 | 4.9% | cuda_scatter | 2.56 |
+| 16384x8 axis 0, 64 | cuda_scatter | 19.3 | 5.6 | 9.8 | 0.1% | cuda_scatter | 1.74 |
+| 32000x8 axis 0, 64 | cuda_scatter | 35.6 | 10.0 | 11.0 | 1.8% | cuda_scatter | 1.10 |
+| 32768x8 axis 0, 64 | cuda_scatter | 35.6 | 9.4 | 10.4 | 0.4% | cuda_scatter | 1.11 |
+| 50257x8 axis 0, 64 | cuda_scatter | 54.5 | 13.9 | 48.1 | 1.3% | cuda_scatter | 3.45 |
+| 65536x8 axis 0, 64 | cuda_scatter | 69.6 | 16.9 | 11.7 | 5.1% | cuda_walk | 0.69 |
+| 128256x8 axis 0, 64 | cuda_scatter | 135.4 | 31.6 | 20.2 | 0.0% | cuda_walk | 0.64 |
+| 131072x8 axis 0, 64 | cuda_scatter | 138.0 | 32.8 | 20.8 | 0.4% | cuda_walk | 0.63 |
+| 151936x8 axis 0, 64 | cuda_scatter | 159.4 | 36.9 | 33.1 | 0.1% | cuda_walk | 0.90 |
+| 262144x8 axis 0, 64 | cuda_scatter | 273.9 | 62.5 | 30.2 | 1.0% | cuda_walk | 0.48 |
+| 524288x8 axis 0, 64 | cuda_walk | 545.7 | 122.7 | 51.4 | 0.8% | cuda_walk | 0.42 |
+| 1048576x8 axis 0, 64 | cuda_scatter | 1088.2 | 242.5 | 93.6 | 0.0% | cuda_walk | 0.39 |
+| 8192x8 axis 0, 256 | cuda_scatter | 37.1 | 6.0 | 32.0 | 1.0% | cuda_scatter | 5.29 |
+| 16384x8 axis 0, 256 | cuda_scatter | 72.2 | 9.4 | 32.3 | 0.2% | cuda_scatter | 3.45 |
+| 32000x8 axis 0, 256 | cuda_scatter | 137.5 | 16.5 | 35.7 | 3.5% | cuda_scatter | 2.17 |
+| 32768x8 axis 0, 256 | cuda_scatter | 137.8 | 16.1 | 31.7 | 3.9% | cuda_scatter | 1.96 |
+| 50257x8 axis 0, 256 | cuda_scatter | 212.9 | 23.6 | 70.2 | 0.3% | cuda_scatter | 2.97 |
+| 65536x8 axis 0, 256 | cuda_scatter | 273.5 | 29.4 | 34.2 | 1.4% | cuda_scatter | 1.17 |
+| 128256x8 axis 0, 256 | cuda_scatter | 534.7 | 57.0 | 45.6 | 3.6% | cuda_walk | 0.80 |
+| 131072x8 axis 0, 256 | cuda_scatter | 545.0 | 57.8 | 47.4 | 0.1% | cuda_walk | 0.82 |
+| 151936x8 axis 0, 256 | cuda_scatter | 630.5 | 66.7 | 59.2 | 0.0% | cuda_walk | 0.89 |
+| 262144x8 axis 0, 256 | cuda_scatter | 1087.0 | 110.7 | 56.3 | 1.5% | cuda_walk | 0.51 |
+| 524288x8 axis 0, 256 | cuda_walk | 2170.4 | 216.7 | 74.9 | 0.5% | cuda_walk | 0.35 |
+| 1048576x8 axis 0, 256 | cuda_scatter | 4333.8 | 428.6 | 116.1 | 0.0% | cuda_walk | 0.27 |
+| 8192x8 axis 0, 1024 | cuda_scatter | 142.3 | 28.0 | 122.1 | 0.1% | cuda_scatter | 4.36 |
+| 16384x8 axis 0, 1024 | cuda_scatter | 282.4 | 52.3 | 122.5 | 6.1% | cuda_scatter | 2.34 |
+| 32000x8 axis 0, 1024 | cuda_scatter | 542.6 | 99.7 | 134.3 | 2.6% | cuda_scatter | 1.35 |
+| 32768x8 axis 0, 1024 | cuda_scatter | 543.0 | 100.3 | 122.5 | 4.7% | cuda_scatter | 1.22 |
+| 50257x8 axis 0, 1024 | cuda_scatter | 842.9 | 153.3 | 171.1 | 0.0% | cuda_scatter | 1.12 |
+| 65536x8 axis 0, 1024 | cuda_scatter | 1083.6 | 197.0 | 124.4 | 0.5% | cuda_walk | 0.63 |
+| 128256x8 axis 0, 1024 | cuda_scatter | 2124.5 | 386.9 | 154.2 | 0.0% | cuda_walk | 0.40 |
+| 131072x8 axis 0, 1024 | cuda_scatter | 2164.8 | 395.9 | 156.0 | 0.8% | cuda_walk | 0.39 |
+| 151936x8 axis 0, 1024 | cuda_scatter | 2505.6 | 456.6 | 166.1 | 0.0% | cuda_walk | 0.36 |
+| 262144x8 axis 0, 1024 | cuda_scatter | 4326.4 | 781.2 | 163.7 | 0.0% | cuda_walk | 0.21 |
+| 524288x8 axis 0, 1024 | cuda_walk | 8648.8 | 1553.0 | 182.2 | 0.3% | cuda_walk | 0.12 |
+| 1048576x8 axis 0, 1024 | cuda_scatter | 17274.9 | 3096.9 | 218.8 | 0.0% | cuda_walk | 0.07 |
+| 8192x8 axis 0, 2048 | cuda_scatter | 282.5 | 53.1 | 242.8 | 4.0% | cuda_scatter | 4.57 |
+| 16384x8 axis 0, 2048 | cuda_scatter | 562.4 | 100.3 | 243.2 | 0.1% | cuda_scatter | 2.42 |
+| 32000x8 axis 0, 2048 | cuda_scatter | 1082.6 | 192.0 | 266.4 | 5.1% | cuda_scatter | 1.39 |
+| 32768x8 axis 0, 2048 | cuda_scatter | 1083.1 | 194.7 | 244.1 | 0.0% | cuda_scatter | 1.25 |
+| 50257x8 axis 0, 2048 | cuda_scatter | 1682.9 | 297.1 | 308.4 | 0.5% | cuda_scatter | 1.04 |
+| 65536x8 axis 0, 2048 | cuda_scatter | 2163.6 | 383.2 | 245.5 | 0.0% | cuda_walk | 0.64 |
+| 128256x8 axis 0, 2048 | cuda_scatter | 4244.0 | 753.7 | 300.1 | 3.3% | cuda_walk | 0.40 |
+| 131072x8 axis 0, 2048 | cuda_scatter | 4324.6 | 771.1 | 299.9 | 0.0% | cuda_walk | 0.39 |
+| 151936x8 axis 0, 2048 | cuda_scatter | 5005.3 | 889.9 | 307.6 | 0.3% | cuda_walk | 0.35 |
+| 262144x8 axis 0, 2048 | cuda_scatter | 8645.6 | 1523.2 | 308.2 | 0.0% | cuda_walk | 0.20 |
+| 524288x8 axis 0, 2048 | cuda_scatter | 17286.1 | 3029.9 | 325.7 | 0.1% | cuda_walk | 0.11 |
+| 1048576x8 axis 0, 2048 | cuda_scatter | 34528.3 | 6042.6 | 362.6 | 0.2% | cuda_walk | 0.06 |
+| 8192x8 axis 0, 4096 | cuda_scatter | 562.6 | 103.2 | 483.7 | 0.9% | cuda_scatter | 4.69 |
+| 16384x8 axis 0, 4096 | cuda_scatter | 1122.6 | 196.6 | 483.9 | 0.0% | cuda_scatter | 2.46 |
+| 32000x8 axis 0, 4096 | cuda_scatter | 2162.6 | 376.9 | 530.4 | 0.0% | cuda_scatter | 1.41 |
+| 32768x8 axis 0, 4096 | cuda_scatter | 2163.1 | 383.2 | 486.2 | 0.0% | cuda_scatter | 1.27 |
+| 50257x8 axis 0, 4096 | cuda_scatter | 3362.6 | 584.6 | 578.1 | 0.1% | cuda_walk | 0.99 |
+| 65536x8 axis 0, 4096 | cuda_scatter | 4323.8 | 755.8 | 487.7 | 0.3% | cuda_walk | 0.65 |
+| 128256x8 axis 0, 4096 | cuda_scatter | 8482.8 | 1487.1 | 592.2 | 3.2% | cuda_walk | 0.40 |
+| 131072x8 axis 0, 4096 | cuda_scatter | 8643.6 | 1521.4 | 583.3 | 3.2% | cuda_walk | 0.38 |
+| 151936x8 axis 0, 4096 | cuda_scatter | 10005.5 | 1754.9 | 589.0 | 0.4% | cuda_walk | 0.34 |
+| 262144x8 axis 0, 4096 | cuda_scatter | 17282.8 | 3005.8 | 592.1 | 0.0% | cuda_walk | 0.20 |
+| 524288x8 axis 0, 4096 | cuda_scatter | 34558.0 | 5981.5 | 610.2 | 0.0% | cuda_walk | 0.10 |
+| 1048576x8 axis 0, 4096 | cuda_scatter | 69034.0 | 11934.7 | 648.8 | 0.1% | cuda_walk | 0.05 |
+| 8192x12 axis 0, 4 | cuda_scatter | 2.6 | 3.5 | 2.6 | 3.2% | cuda_walk | 0.73 |
+| 16384x12 axis 0, 4 | cuda_scatter | 3.6 | 5.2 | 3.1 | 3.0% | cuda_walk | 0.60 |
+| 32000x12 axis 0, 4 | cuda_scatter | 5.6 | 9.5 | 4.0 | 7.9% | cuda_walk | 0.42 |
+| 32768x12 axis 0, 4 | cuda_scatter | 5.8 | 8.7 | 4.5 | 1.1% | cuda_walk | 0.51 |
+| 50257x12 axis 0, 4 | cuda_scatter | 7.9 | 13.1 | 43.2 | 0.5% | scalar | 3.29 |
+| 65536x12 axis 0, 4 | cuda_scatter | 10.4 | 15.9 | 9.9 | 0.8% | cuda_walk | 0.62 |
+| 128256x12 axis 0, 4 | cuda_scatter | 18.1 | 29.9 | 17.4 | 0.1% | cuda_walk | 0.58 |
+| 131072x12 axis 0, 4 | cuda_scatter | 18.5 | 29.1 | 17.6 | 0.9% | cuda_walk | 0.60 |
+| 151936x12 axis 0, 4 | cuda_scatter | 21.1 | 34.9 | 25.5 | 0.7% | scalar | 0.73 |
+| 262144x12 axis 0, 4 | cuda_scatter | 34.8 | 57.2 | 33.4 | 1.4% | cuda_walk | 0.58 |
+| 524288x12 axis 0, 4 | cuda_scatter | 67.6 | 111.5 | 65.0 | 0.0% | cuda_walk | 0.58 |
+| 8192x12 axis 0, 8 | cuda_scatter | 3.5 | 3.5 | 3.0 | 4.2% | cuda_walk | 0.84 |
+| 16384x12 axis 0, 8 | cuda_scatter | 5.3 | 5.2 | 3.5 | 3.9% | cuda_walk | 0.66 |
+| 32000x12 axis 0, 8 | cuda_scatter | 8.7 | 9.5 | 4.6 | 2.2% | cuda_walk | 0.49 |
+| 32768x12 axis 0, 8 | cuda_scatter | 8.9 | 8.7 | 4.8 | 1.0% | cuda_walk | 0.56 |
+| 50257x12 axis 0, 8 | cuda_scatter | 12.6 | 13.1 | 43.6 | 0.4% | scalar | 3.32 |
+| 65536x12 axis 0, 8 | cuda_scatter | 16.4 | 15.9 | 10.3 | 0.8% | cuda_walk | 0.65 |
+| 128256x12 axis 0, 8 | cuda_scatter | 30.2 | 29.9 | 17.7 | 0.7% | cuda_walk | 0.59 |
+| 131072x12 axis 0, 8 | cuda_scatter | 30.8 | 29.7 | 18.2 | 0.1% | cuda_walk | 0.61 |
+| 151936x12 axis 0, 8 | cuda_scatter | 35.4 | 34.9 | 25.9 | 2.3% | cuda_walk | 0.74 |
+| 262144x12 axis 0, 8 | cuda_scatter | 59.6 | 57.2 | 33.8 | 0.2% | cuda_walk | 0.59 |
+| 524288x12 axis 0, 8 | cuda_scatter | 117.2 | 111.5 | 65.4 | 0.0% | cuda_walk | 0.59 |
+| 8192x12 axis 0, 16 | cuda_scatter | 5.2 | 3.5 | 4.1 | 1.4% | cuda_scatter | 1.18 |
+| 16384x12 axis 0, 16 | cuda_scatter | 8.4 | 5.3 | 4.8 | 0.8% | cuda_walk | 0.91 |
+| 32000x12 axis 0, 16 | cuda_scatter | 14.8 | 9.5 | 5.7 | 0.3% | cuda_walk | 0.60 |
+| 32768x12 axis 0, 16 | cuda_scatter | 15.1 | 8.7 | 6.1 | 0.7% | cuda_walk | 0.70 |
+| 50257x12 axis 0, 16 | cuda_scatter | 22.1 | 13.1 | 45.8 | 0.7% | cuda_scatter | 3.48 |
+| 65536x12 axis 0, 16 | cuda_scatter | 28.7 | 15.6 | 11.1 | 0.9% | cuda_walk | 0.71 |
+| 128256x12 axis 0, 16 | cuda_scatter | 54.5 | 29.9 | 19.0 | 2.8% | cuda_walk | 0.64 |
+| 131072x12 axis 0, 16 | cuda_scatter | 55.5 | 29.7 | 19.1 | 0.1% | cuda_walk | 0.64 |
+| 151936x12 axis 0, 16 | cuda_scatter | 64.1 | 34.9 | 26.9 | 2.4% | cuda_walk | 0.77 |
+| 262144x12 axis 0, 16 | cuda_scatter | 109.0 | 57.2 | 34.8 | 1.6% | cuda_walk | 0.61 |
+| 524288x12 axis 0, 16 | cuda_scatter | 215.8 | 111.6 | 66.4 | 0.4% | cuda_walk | 0.59 |
+| 8192x12 axis 0, 64 | cuda_scatter | 15.4 | 3.8 | 9.8 | 1.6% | cuda_scatter | 2.55 |
+| 16384x12 axis 0, 64 | cuda_scatter | 28.0 | 5.8 | 10.4 | 3.4% | cuda_scatter | 1.81 |
+| 32000x12 axis 0, 64 | cuda_scatter | 52.0 | 10.0 | 12.0 | 0.8% | cuda_scatter | 1.20 |
+| 32768x12 axis 0, 64 | cuda_scatter | 53.3 | 9.5 | 11.7 | 0.5% | cuda_scatter | 1.23 |
+| 50257x12 axis 0, 64 | cuda_scatter | 79.8 | 14.0 | 51.8 | 1.5% | cuda_scatter | 3.71 |
+| 65536x12 axis 0, 64 | cuda_scatter | 104.1 | 17.9 | 16.9 | 0.2% | cuda_walk | 0.94 |
+| 128256x12 axis 0, 64 | cuda_scatter | 202.4 | 32.5 | 25.2 | 0.1% | cuda_walk | 0.78 |
+| 131072x12 axis 0, 64 | cuda_scatter | 206.2 | 33.2 | 24.9 | 0.0% | cuda_walk | 0.75 |
+| 151936x12 axis 0, 64 | cuda_scatter | 238.9 | 37.9 | 32.9 | 0.0% | cuda_walk | 0.87 |
+| 262144x12 axis 0, 64 | cuda_scatter | 410.3 | 63.9 | 40.1 | 0.7% | cuda_walk | 0.63 |
+| 524288x12 axis 0, 64 | cuda_scatter | 817.8 | 124.8 | 71.6 | 0.5% | cuda_walk | 0.57 |
+| 8192x12 axis 0, 256 | cuda_scatter | 56.9 | 6.1 | 32.4 | 1.0% | cuda_scatter | 5.30 |
+| 16384x12 axis 0, 256 | cuda_scatter | 106.9 | 9.5 | 33.0 | 0.0% | cuda_scatter | 3.47 |
+| 32000x12 axis 0, 256 | cuda_scatter | 202.2 | 16.8 | 37.1 | 0.2% | cuda_scatter | 2.21 |
+| 32768x12 axis 0, 256 | cuda_scatter | 207.2 | 16.3 | 34.1 | 0.2% | cuda_scatter | 2.09 |
+| 50257x12 axis 0, 256 | cuda_scatter | 312.7 | 24.0 | 75.5 | 0.0% | cuda_scatter | 3.14 |
+| 65536x12 axis 0, 256 | cuda_scatter | 408.0 | 31.6 | 42.4 | 0.0% | cuda_scatter | 1.34 |
+| 128256x12 axis 0, 256 | cuda_scatter | 797.8 | 57.8 | 50.4 | 0.0% | cuda_walk | 0.87 |
+| 131072x12 axis 0, 256 | cuda_scatter | 813.2 | 58.7 | 50.5 | 2.5% | cuda_walk | 0.86 |
+| 151936x12 axis 0, 256 | cuda_scatter | 943.0 | 67.4 | 58.4 | 0.1% | cuda_walk | 0.87 |
+| 262144x12 axis 0, 256 | cuda_scatter | 1623.1 | 111.5 | 63.6 | 0.1% | cuda_walk | 0.57 |
+| 524288x12 axis 0, 256 | cuda_scatter | 3239.2 | 219.9 | 93.7 | 0.0% | cuda_walk | 0.43 |
+| 8192x12 axis 0, 1024 | cuda_scatter | 221.3 | 27.8 | 122.7 | 6.1% | cuda_scatter | 4.41 |
+| 16384x12 axis 0, 1024 | cuda_scatter | 420.8 | 52.0 | 123.4 | 4.6% | cuda_scatter | 2.37 |
+| 32000x12 axis 0, 1024 | cuda_scatter | 799.9 | 99.0 | 138.1 | 0.0% | cuda_scatter | 1.39 |
+| 32768x12 axis 0, 1024 | cuda_scatter | 819.7 | 100.0 | 124.5 | 0.0% | cuda_scatter | 1.25 |
+| 50257x12 axis 0, 1024 | cuda_scatter | 1239.3 | 152.3 | 177.0 | 0.1% | cuda_scatter | 1.16 |
+| 65536x12 axis 0, 1024 | cuda_scatter | 1618.1 | 201.4 | 143.4 | 3.8% | cuda_walk | 0.71 |
+| 128256x12 axis 0, 1024 | cuda_scatter | 3172.2 | 384.5 | 157.9 | 0.8% | cuda_walk | 0.41 |
+| 131072x12 axis 0, 1024 | cuda_scatter | 3214.7 | 389.4 | 153.3 | 0.0% | cuda_walk | 0.39 |
+| 151936x12 axis 0, 1024 | cuda_scatter | 3750.8 | 453.8 | 161.1 | 3.2% | cuda_walk | 0.36 |
+| 262144x12 axis 0, 1024 | cuda_scatter | 6461.8 | 777.0 | 168.3 | 0.0% | cuda_walk | 0.22 |
+| 524288x12 axis 0, 1024 | cuda_scatter | 12902.4 | 1544.0 | 194.1 | 0.2% | cuda_walk | 0.13 |
+| 8192x12 axis 0, 2048 | cuda_scatter | 440.7 | 52.7 | 243.6 | 4.2% | cuda_scatter | 4.62 |
+| 16384x12 axis 0, 2048 | cuda_scatter | 839.3 | 99.7 | 244.5 | 0.0% | cuda_scatter | 2.45 |
+| 32000x12 axis 0, 2048 | cuda_scatter | 1596.7 | 190.8 | 273.4 | 0.0% | cuda_scatter | 1.43 |
+| 32768x12 axis 0, 2048 | cuda_scatter | 1636.3 | 193.5 | 245.4 | 4.4% | cuda_scatter | 1.27 |
+| 50257x12 axis 0, 2048 | cuda_scatter | 2474.4 | 295.1 | 311.0 | 0.0% | cuda_scatter | 1.05 |
+| 65536x12 axis 0, 2048 | cuda_scatter | 3218.8 | 380.4 | 278.8 | 0.3% | cuda_walk | 0.73 |
+| 128256x12 axis 0, 2048 | cuda_scatter | 6338.3 | 748.6 | 300.7 | 3.1% | cuda_walk | 0.40 |
+| 131072x12 axis 0, 2048 | cuda_scatter | 6458.7 | 765.8 | 295.8 | 3.2% | cuda_walk | 0.39 |
+| 151936x12 axis 0, 2048 | cuda_scatter | 7495.2 | 883.6 | 298.0 | 0.0% | cuda_walk | 0.34 |
+| 262144x12 axis 0, 2048 | cuda_scatter | 12913.7 | 1514.5 | 308.0 | 0.7% | cuda_walk | 0.20 |
+| 524288x12 axis 0, 2048 | cuda_scatter | 25783.3 | 3011.6 | 334.1 | 0.2% | cuda_walk | 0.11 |
+| 8192x12 axis 0, 4096 | cuda_scatter | 879.2 | 102.5 | 484.9 | 0.0% | cuda_scatter | 4.73 |
+| 16384x12 axis 0, 4096 | cuda_scatter | 1676.0 | 195.4 | 487.0 | 0.0% | cuda_scatter | 2.49 |
+| 32000x12 axis 0, 4096 | cuda_scatter | 3190.1 | 374.4 | 544.1 | 0.3% | cuda_scatter | 1.45 |
+| 32768x12 axis 0, 4096 | cuda_scatter | 3269.5 | 380.8 | 486.5 | 5.0% | cuda_scatter | 1.28 |
+| 50257x12 axis 0, 4096 | cuda_scatter | 4943.9 | 580.5 | 578.5 | 4.9% | cuda_walk | 1.00 |
+| 65536x12 axis 0, 4096 | cuda_scatter | 6457.3 | 771.6 | 569.6 | 3.3% | cuda_walk | 0.74 |
+| 128256x12 axis 0, 4096 | cuda_scatter | 12671.0 | 1474.2 | 583.2 | 1.1% | cuda_walk | 0.40 |
+| 131072x12 axis 0, 4096 | cuda_scatter | 12910.6 | 1509.7 | 576.3 | 2.5% | cuda_walk | 0.38 |
+| 151936x12 axis 0, 4096 | cuda_scatter | 14981.1 | 1742.8 | 571.3 | 0.0% | cuda_walk | 0.33 |
+| 262144x12 axis 0, 4096 | cuda_scatter | 25814.7 | 2987.9 | 583.4 | 0.0% | cuda_walk | 0.20 |
+| 524288x12 axis 0, 4096 | cuda_scatter | 51546.1 | 5944.7 | 612.7 | 0.1% | cuda_walk | 0.10 |
+| 8192x16 axis 0, 4 | cuda_scatter | 3.0 | 3.4 | 2.6 | 6.6% | cuda_walk | 0.74 |
+| 16384x16 axis 0, 4 | cuda_scatter | 4.3 | 5.1 | 3.1 | 1.6% | cuda_walk | 0.62 |
+| 32000x16 axis 0, 4 | cuda_scatter | 6.9 | 9.2 | 4.6 | 1.5% | cuda_walk | 0.50 |
+| 32768x16 axis 0, 4 | cuda_scatter | 7.1 | 8.2 | 4.5 | 4.7% | cuda_walk | 0.54 |
+| 50257x16 axis 0, 4 | cuda_scatter | 10.4 | 13.5 | 40.0 | 1.0% | scalar | 2.96 |
+| 65536x16 axis 0, 4 | cuda_scatter | 12.9 | 15.5 | 12.5 | 0.5% | cuda_walk | 0.81 |
+| 128256x16 axis 0, 4 | cuda_scatter | 23.2 | 28.5 | 22.8 | 1.0% | cuda_walk | 0.80 |
+| 131072x16 axis 0, 4 | cuda_scatter | 23.7 | 28.4 | 22.9 | 0.1% | cuda_walk | 0.81 |
+| 151936x16 axis 0, 4 | cuda_scatter | 27.2 | 33.3 | 25.6 | 0.8% | cuda_walk | 0.77 |
+| 262144x16 axis 0, 4 | cuda_scatter | 45.3 | 54.5 | 44.3 | 0.7% | cuda_walk | 0.81 |
+| 524288x16 axis 0, 4 | cuda_scatter | 88.3 | 106.6 | 86.4 | 0.0% | cuda_walk | 0.81 |
+| 8192x16 axis 0, 8 | cuda_scatter | 4.0 | 3.4 | 2.9 | 2.4% | cuda_walk | 0.85 |
+| 16384x16 axis 0, 8 | cuda_scatter | 6.4 | 5.1 | 3.6 | 1.8% | cuda_walk | 0.70 |
+| 32000x16 axis 0, 8 | cuda_scatter | 10.9 | 9.2 | 4.9 | 0.3% | cuda_walk | 0.54 |
+| 32768x16 axis 0, 8 | cuda_scatter | 11.1 | 8.3 | 4.9 | 0.8% | cuda_walk | 0.59 |
+| 50257x16 axis 0, 8 | cuda_scatter | 16.5 | 13.4 | 40.5 | 3.8% | cuda_scatter | 3.02 |
+| 65536x16 axis 0, 8 | cuda_scatter | 20.9 | 15.6 | 13.0 | 1.2% | cuda_walk | 0.83 |
+| 128256x16 axis 0, 8 | cuda_scatter | 39.1 | 28.5 | 23.2 | 1.1% | cuda_walk | 0.81 |
+| 131072x16 axis 0, 8 | cuda_scatter | 39.9 | 28.4 | 23.3 | 0.5% | cuda_walk | 0.82 |
+| 151936x16 axis 0, 8 | cuda_scatter | 45.9 | 33.5 | 26.1 | 0.1% | cuda_walk | 0.78 |
+| 262144x16 axis 0, 8 | cuda_scatter | 77.8 | 54.5 | 44.6 | 0.1% | cuda_walk | 0.82 |
+| 524288x16 axis 0, 8 | cuda_scatter | 153.6 | 106.6 | 86.8 | 0.1% | cuda_walk | 0.81 |
+| 8192x16 axis 0, 16 | cuda_scatter | 6.2 | 3.5 | 4.2 | 3.0% | cuda_scatter | 1.20 |
+| 16384x16 axis 0, 16 | cuda_scatter | 10.5 | 5.1 | 4.8 | 6.0% | cuda_walk | 0.94 |
+| 32000x16 axis 0, 16 | cuda_scatter | 19.1 | 9.2 | 5.9 | 3.1% | cuda_walk | 0.64 |
+| 32768x16 axis 0, 16 | cuda_scatter | 19.4 | 8.3 | 6.1 | 0.5% | cuda_walk | 0.73 |
+| 50257x16 axis 0, 16 | cuda_scatter | 29.4 | 13.5 | 42.7 | 2.3% | cuda_scatter | 3.16 |
+| 65536x16 axis 0, 16 | cuda_scatter | 37.6 | 15.6 | 14.1 | 7.2% | cuda_walk | 0.90 |
+| 128256x16 axis 0, 16 | cuda_scatter | 71.6 | 28.3 | 23.7 | 0.2% | cuda_walk | 0.84 |
+| 131072x16 axis 0, 16 | cuda_scatter | 73.3 | 28.4 | 24.5 | 3.5% | cuda_walk | 0.86 |
+| 151936x16 axis 0, 16 | cuda_scatter | 84.5 | 33.6 | 27.1 | 0.1% | cuda_walk | 0.81 |
+| 262144x16 axis 0, 16 | cuda_scatter | 144.5 | 54.5 | 45.6 | 1.1% | cuda_walk | 0.84 |
+| 524288x16 axis 0, 16 | cuda_scatter | 286.8 | 106.6 | 87.9 | 0.0% | cuda_walk | 0.82 |
+| 8192x16 axis 0, 64 | cuda_scatter | 19.2 | 3.8 | 9.7 | 1.3% | cuda_scatter | 2.58 |
+| 16384x16 axis 0, 64 | cuda_scatter | 35.6 | 5.7 | 10.4 | 0.5% | cuda_scatter | 1.84 |
+| 32000x16 axis 0, 64 | cuda_scatter | 68.4 | 10.0 | 10.9 | 4.0% | cuda_scatter | 1.10 |
+| 32768x16 axis 0, 64 | cuda_scatter | 69.6 | 9.4 | 11.7 | 0.3% | cuda_scatter | 1.25 |
+| 50257x16 axis 0, 64 | cuda_scatter | 106.5 | 14.7 | 48.7 | 0.8% | cuda_scatter | 3.32 |
+| 65536x16 axis 0, 64 | cuda_scatter | 138.0 | 17.9 | 20.5 | 1.6% | cuda_scatter | 1.14 |
+| 128256x16 axis 0, 64 | cuda_scatter | 267.6 | 31.5 | 29.4 | 3.4% | cuda_walk | 0.93 |
+| 131072x16 axis 0, 64 | cuda_scatter | 273.8 | 32.5 | 30.1 | 0.7% | cuda_walk | 0.93 |
+| 151936x16 axis 0, 64 | cuda_scatter | 316.8 | 37.0 | 33.5 | 2.4% | cuda_walk | 0.90 |
+| 262144x16 axis 0, 64 | cuda_scatter | 545.7 | 62.7 | 51.2 | 0.1% | cuda_walk | 0.82 |
+| 524288x16 axis 0, 64 | cuda_scatter | 1088.2 | 122.7 | 93.2 | 0.1% | cuda_walk | 0.76 |
+| 8192x16 axis 0, 256 | cuda_scatter | 72.2 | 6.0 | 32.3 | 0.7% | cuda_scatter | 5.33 |
+| 16384x16 axis 0, 256 | cuda_scatter | 137.8 | 9.4 | 32.9 | 1.0% | cuda_scatter | 3.51 |
+| 32000x16 axis 0, 256 | cuda_scatter | 268.3 | 16.5 | 34.0 | 0.2% | cuda_scatter | 2.06 |
+| 32768x16 axis 0, 256 | cuda_scatter | 273.5 | 16.1 | 34.2 | 4.6% | cuda_scatter | 2.12 |
+| 50257x16 axis 0, 256 | cuda_scatter | 419.3 | 25.4 | 73.6 | 3.9% | cuda_scatter | 2.90 |
+| 65536x16 axis 0, 256 | cuda_scatter | 545.0 | 31.6 | 47.4 | 0.4% | cuda_scatter | 1.50 |
+| 128256x16 axis 0, 256 | cuda_scatter | 1062.3 | 56.9 | 54.6 | 0.1% | cuda_walk | 0.96 |
+| 131072x16 axis 0, 256 | cuda_scatter | 1086.8 | 57.1 | 56.1 | 1.5% | cuda_walk | 0.98 |
+| 151936x16 axis 0, 256 | cuda_scatter | 1257.9 | 66.6 | 60.0 | 0.2% | cuda_walk | 0.90 |
+| 262144x16 axis 0, 256 | cuda_scatter | 2170.4 | 110.9 | 74.9 | 0.6% | cuda_walk | 0.68 |
+| 524288x16 axis 0, 256 | cuda_scatter | 4333.8 | 216.7 | 116.0 | 0.1% | cuda_walk | 0.54 |
+| 8192x16 axis 0, 1024 | cuda_scatter | 282.4 | 28.0 | 122.4 | 0.1% | cuda_scatter | 4.37 |
+| 16384x16 axis 0, 1024 | cuda_scatter | 543.0 | 52.3 | 123.1 | 0.2% | cuda_scatter | 2.35 |
+| 32000x16 axis 0, 1024 | cuda_scatter | 1063.3 | 99.5 | 124.5 | 0.0% | cuda_scatter | 1.25 |
+| 32768x16 axis 0, 1024 | cuda_scatter | 1083.6 | 100.5 | 124.4 | 3.6% | cuda_scatter | 1.24 |
+| 50257x16 axis 0, 1024 | cuda_scatter | 1664.3 | 158.8 | 177.6 | 0.0% | cuda_scatter | 1.12 |
+| 65536x16 axis 0, 1024 | cuda_scatter | 2164.8 | 202.7 | 155.6 | 0.8% | cuda_walk | 0.77 |
+| 128256x16 axis 0, 1024 | cuda_scatter | 4227.1 | 386.4 | 158.5 | 0.0% | cuda_walk | 0.41 |
+| 131072x16 axis 0, 1024 | cuda_scatter | 4326.1 | 395.4 | 164.3 | 0.7% | cuda_walk | 0.42 |
+| 151936x16 axis 0, 1024 | cuda_scatter | 5007.4 | 456.5 | 164.4 | 0.8% | cuda_walk | 0.36 |
+| 262144x16 axis 0, 1024 | cuda_scatter | 8648.7 | 781.6 | 182.7 | 0.3% | cuda_walk | 0.23 |
+| 524288x16 axis 0, 1024 | cuda_scatter | 17274.9 | 1553.1 | 218.9 | 0.0% | cuda_walk | 0.14 |
+| 8192x16 axis 0, 2048 | cuda_scatter | 562.5 | 53.1 | 232.7 | 1.6% | cuda_scatter | 4.38 |
+| 16384x16 axis 0, 2048 | cuda_scatter | 1083.1 | 100.4 | 244.2 | 0.0% | cuda_scatter | 2.43 |
+| 32000x16 axis 0, 2048 | cuda_scatter | 2123.2 | 192.0 | 245.6 | 0.7% | cuda_scatter | 1.28 |
+| 32768x16 axis 0, 2048 | cuda_scatter | 2163.6 | 194.7 | 245.4 | 0.0% | cuda_scatter | 1.26 |
+| 50257x16 axis 0, 2048 | cuda_scatter | 3323.9 | 307.7 | 322.8 | 4.0% | cuda_scatter | 1.05 |
+| 65536x16 axis 0, 2048 | cuda_scatter | 4324.8 | 394.0 | 299.4 | 2.4% | cuda_walk | 0.76 |
+| 128256x16 axis 0, 2048 | cuda_scatter | 8447.0 | 752.5 | 297.3 | 0.1% | cuda_walk | 0.40 |
+| 131072x16 axis 0, 2048 | cuda_scatter | 8645.1 | 770.0 | 308.5 | 0.1% | cuda_walk | 0.40 |
+| 151936x16 axis 0, 2048 | cuda_scatter | 10007.2 | 889.2 | 306.6 | 0.8% | cuda_walk | 0.34 |
+| 262144x16 axis 0, 2048 | cuda_scatter | 17286.0 | 1523.7 | 326.5 | 0.1% | cuda_walk | 0.21 |
+| 524288x16 axis 0, 2048 | cuda_scatter | 34528.3 | 3029.3 | 362.5 | 0.0% | cuda_walk | 0.12 |
+| 8192x16 axis 0, 4096 | cuda_scatter | 1122.5 | 103.3 | 483.9 | 5.2% | cuda_scatter | 4.69 |
+| 16384x16 axis 0, 4096 | cuda_scatter | 2163.1 | 196.8 | 485.0 | 1.1% | cuda_scatter | 2.46 |
+| 32000x16 axis 0, 4096 | cuda_scatter | 4242.9 | 377.0 | 488.3 | 0.0% | cuda_scatter | 1.30 |
+| 32768x16 axis 0, 4096 | cuda_scatter | 4323.6 | 383.2 | 487.8 | 0.4% | cuda_scatter | 1.27 |
+| 50257x16 axis 0, 4096 | cuda_scatter | 6643.0 | 605.5 | 619.5 | 0.5% | cuda_scatter | 1.02 |
+| 65536x16 axis 0, 4096 | cuda_scatter | 8644.1 | 776.4 | 588.0 | 0.1% | cuda_walk | 0.76 |
+| 128256x16 axis 0, 4096 | cuda_scatter | 16883.7 | 1484.7 | 574.9 | 2.4% | cuda_walk | 0.39 |
+| 131072x16 axis 0, 4096 | cuda_scatter | 17283.1 | 1518.8 | 594.4 | 0.5% | cuda_walk | 0.39 |
+| 151936x16 axis 0, 4096 | cuda_scatter | 20003.4 | 1753.0 | 583.5 | 0.0% | cuda_walk | 0.33 |
+| 262144x16 axis 0, 4096 | cuda_scatter | 34558.7 | 3007.0 | 611.2 | 0.1% | cuda_walk | 0.20 |
+| 524288x16 axis 0, 4096 | cuda_scatter | 69033.0 | 5981.5 | 648.3 | 0.1% | cuda_walk | 0.11 |
+| 2x1024x1 axis 1, 16 | scalar | 2.0 | 2.2 | 3.1 | 3.8% | scalar | 1.55 |
+| 2x4096x1 axis 1, 16 | scalar | 2.1 | 3.4 | 3.1 | 3.9% | scalar | 1.47 |
+| 2x16384x1 axis 1, 16 | scalar | 2.9 | 8.3 | 4.1 | 2.0% | scalar | 1.43 |
+| 2x65536x1 axis 1, 16 | scalar | 6.2 | 27.7 | 4.5 | 1.3% | cuda_walk | 0.72 |
+| 2x262144x1 axis 1, 16 | scalar | 19.4 | 105.2 | 6.4 | 1.7% | cuda_walk | 0.33 |
+| 2x1048576x1 axis 1, 16 | scalar | 73.4 | 416.2 | 24.7 | 1.1% | cuda_walk | 0.34 |
+| 2x4194304x1 axis 1, 16 | scalar | 287.5 | 1657.6 | 88.9 | 0.2% | cuda_walk | 0.31 |
+| 2x1024x1 axis 1, 256 | scalar | 7.6 | 3.7 | 23.5 | 0.5% | cuda_scatter | 3.08 |
+| 2x4096x1 axis 1, 256 | scalar | 7.5 | 6.1 | 23.4 | 1.0% | cuda_scatter | 3.10 |
+| 2x16384x1 axis 1, 256 | scalar | 21.5 | 16.3 | 37.5 | 0.3% | cuda_scatter | 1.74 |
+| 2x65536x1 axis 1, 256 | scalar | 71.0 | 56.5 | 38.0 | 0.1% | cuda_walk | 0.53 |
+| 2x262144x1 axis 1, 256 | scalar | 269.0 | 216.7 | 39.7 | 0.1% | cuda_walk | 0.15 |
+| 2x1048576x1 axis 1, 256 | scalar | 1070.2 | 859.0 | 60.1 | 1.5% | cuda_walk | 0.06 |
+| 2x4194304x1 axis 1, 256 | scalar | 4268.5 | 3422.1 | 128.9 | 0.0% | cuda_walk | 0.03 |
+| 2x1024x1 axis 1, 1024 | scalar | 25.4 | 13.4 | 88.9 | 6.5% | cuda_scatter | 3.50 |
+| 2x4096x1 axis 1, 1024 | scalar | 24.8 | 28.1 | 88.5 | 0.1% | scalar | 3.57 |
+| 2x16384x1 axis 1, 1024 | scalar | 80.8 | 100.4 | 144.2 | 6.0% | scalar | 1.79 |
+| 2x65536x1 axis 1, 1024 | scalar | 277.9 | 389.6 | 144.7 | 0.6% | cuda_walk | 0.52 |
+| 2x262144x1 axis 1, 1024 | scalar | 1066.6 | 1545.8 | 146.2 | 0.4% | cuda_walk | 0.14 |
+| 2x1048576x1 axis 1, 1024 | scalar | 4259.3 | 6173.4 | 178.3 | 0.9% | cuda_walk | 0.04 |
+| 2x4194304x1 axis 1, 1024 | scalar | 17008.6 | 24667.1 | 248.0 | 0.0% | cuda_walk | 0.01 |
+| 2x1024x2 axis 1, 16 | scalar | 2.2 | 2.2 | 3.1 | 4.9% | scalar | 1.45 |
+| 2x4096x2 axis 1, 16 | scalar | 2.4 | 3.5 | 4.1 | 2.4% | scalar | 1.75 |
+| 2x16384x2 axis 1, 16 | scalar | 3.9 | 8.3 | 4.3 | 0.8% | scalar | 1.09 |
+| 2x65536x2 axis 1, 16 | scalar | 10.5 | 27.9 | 5.3 | 0.3% | cuda_walk | 0.50 |
+| 2x262144x2 axis 1, 16 | scalar | 37.7 | 106.6 | 14.4 | 0.1% | cuda_walk | 0.38 |
+| 2x1048576x2 axis 1, 16 | scalar | 144.7 | 419.4 | 46.7 | 0.0% | cuda_walk | 0.32 |
+| 2x1024x2 axis 1, 256 | cuda_scatter | 8.9 | 3.7 | 24.7 | 0.8% | cuda_scatter | 6.75 |
+| 2x4096x2 axis 1, 256 | cuda_scatter | 11.9 | 6.1 | 38.6 | 1.0% | cuda_scatter | 6.31 |
+| 2x16384x2 axis 1, 256 | cuda_scatter | 36.7 | 16.2 | 38.6 | 0.1% | cuda_scatter | 2.39 |
+| 2x65536x2 axis 1, 256 | cuda_scatter | 136.1 | 56.0 | 39.7 | 0.6% | cuda_walk | 0.71 |
+| 2x262144x2 axis 1, 256 | cuda_scatter | 538.5 | 216.9 | 52.0 | 3.3% | cuda_walk | 0.24 |
+| 2x1048576x2 axis 1, 256 | cuda_scatter | 2145.4 | 850.5 | 84.1 | 0.1% | cuda_walk | 0.10 |
+| 2x1024x2 axis 1, 1024 | cuda_scatter | 30.3 | 13.1 | 92.8 | 2.3% | cuda_scatter | 7.06 |
+| 2x4096x2 axis 1, 1024 | cuda_scatter | 42.0 | 28.2 | 148.8 | 0.6% | cuda_scatter | 5.28 |
+| 2x16384x2 axis 1, 1024 | cuda_scatter | 140.9 | 100.6 | 148.4 | 0.1% | cuda_scatter | 1.48 |
+| 2x65536x2 axis 1, 1024 | cuda_scatter | 536.8 | 387.4 | 142.6 | 2.0% | cuda_walk | 0.37 |
+| 2x262144x2 axis 1, 1024 | cuda_scatter | 2139.2 | 1553.0 | 174.2 | 0.0% | cuda_walk | 0.11 |
+| 2x1048576x2 axis 1, 1024 | cuda_scatter | 8545.4 | 6183.9 | 208.0 | 0.3% | cuda_walk | 0.03 |
+| 2x1024x4 axis 1, 16 | scalar | 2.2 | 2.2 | 3.1 | 4.9% | scalar | 1.45 |
+| 2x4096x4 axis 1, 16 | scalar | 2.9 | 3.5 | 4.1 | 2.4% | scalar | 1.44 |
+| 2x16384x4 axis 1, 16 | scalar | 6.2 | 8.3 | 4.6 | 0.8% | cuda_walk | 0.74 |
+| 2x65536x4 axis 1, 16 | scalar | 19.4 | 27.8 | 6.5 | 1.2% | cuda_walk | 0.34 |
+| 2x262144x4 axis 1, 16 | scalar | 73.3 | 106.8 | 24.9 | 0.1% | cuda_walk | 0.34 |
+| 2x1048576x4 axis 1, 16 | scalar | 287.1 | 419.4 | 88.9 | 0.1% | cuda_walk | 0.31 |
+| 2x1024x4 axis 1, 256 | cuda_scatter | 8.9 | 3.7 | 24.5 | 1.1% | cuda_scatter | 6.67 |
+| 2x4096x4 axis 1, 256 | cuda_scatter | 21.8 | 6.1 | 38.6 | 1.0% | cuda_scatter | 6.33 |
+| 2x16384x4 axis 1, 256 | cuda_scatter | 71.5 | 16.2 | 39.2 | 0.2% | cuda_scatter | 2.42 |
+| 2x65536x4 axis 1, 256 | cuda_scatter | 270.2 | 56.0 | 40.8 | 4.6% | cuda_walk | 0.73 |
+| 2x262144x4 axis 1, 256 | cuda_scatter | 1074.3 | 216.8 | 61.0 | 2.4% | cuda_walk | 0.28 |
+| 2x1048576x4 axis 1, 256 | cuda_scatter | 4283.6 | 852.8 | 124.8 | 0.0% | cuda_walk | 0.15 |
+| 2x1024x4 axis 1, 1024 | cuda_scatter | 30.5 | 13.5 | 92.8 | 0.4% | cuda_scatter | 6.87 |
+| 2x4096x4 axis 1, 1024 | cuda_scatter | 81.4 | 28.2 | 148.9 | 6.0% | cuda_scatter | 5.29 |
+| 2x16384x4 axis 1, 1024 | cuda_scatter | 279.3 | 100.6 | 149.8 | 0.0% | cuda_scatter | 1.49 |
+| 2x65536x4 axis 1, 1024 | cuda_scatter | 1070.9 | 390.2 | 151.3 | 0.1% | cuda_walk | 0.39 |
+| 2x262144x4 axis 1, 1024 | cuda_scatter | 4275.2 | 1553.1 | 182.7 | 1.3% | cuda_walk | 0.12 |
+| 2x1048576x4 axis 1, 1024 | cuda_scatter | 17069.1 | 6183.9 | 244.0 | 0.0% | cuda_walk | 0.04 |
+| 2x1024x8 axis 1, 16 | cuda_scatter | 2.4 | 2.2 | 4.1 | 3.8% | cuda_scatter | 1.86 |
+| 2x4096x8 axis 1, 16 | cuda_scatter | 3.9 | 3.5 | 4.3 | 2.4% | cuda_scatter | 1.25 |
+| 2x16384x8 axis 1, 16 | cuda_scatter | 10.5 | 8.4 | 5.2 | 6.7% | cuda_walk | 0.63 |
+| 2x65536x8 axis 1, 16 | cuda_scatter | 37.7 | 28.4 | 14.5 | 4.4% | cuda_walk | 0.51 |
+| 2x262144x8 axis 1, 16 | cuda_scatter | 144.7 | 106.6 | 46.5 | 0.7% | cuda_walk | 0.44 |
+| 2x1024x8 axis 1, 256 | cuda_scatter | 11.9 | 3.7 | 38.6 | 0.8% | cuda_scatter | 10.53 |
+| 2x4096x8 axis 1, 256 | cuda_scatter | 36.8 | 6.1 | 38.7 | 0.8% | cuda_scatter | 6.34 |
+| 2x16384x8 axis 1, 256 | cuda_scatter | 136.2 | 16.2 | 39.8 | 1.1% | cuda_scatter | 2.45 |
+| 2x65536x8 axis 1, 256 | cuda_scatter | 538.5 | 57.8 | 51.6 | 3.0% | cuda_walk | 0.89 |
+| 2x262144x8 axis 1, 256 | cuda_scatter | 2145.4 | 217.1 | 82.3 | 0.3% | cuda_walk | 0.38 |
+| 2x1024x8 axis 1, 1024 | cuda_scatter | 42.0 | 13.4 | 148.8 | 6.0% | cuda_scatter | 11.11 |
+| 2x4096x8 axis 1, 1024 | cuda_scatter | 140.9 | 28.2 | 148.6 | 0.1% | cuda_scatter | 5.27 |
+| 2x16384x8 axis 1, 1024 | cuda_scatter | 536.7 | 100.4 | 149.8 | 0.2% | cuda_scatter | 1.49 |
+| 2x65536x8 axis 1, 1024 | cuda_scatter | 2139.3 | 396.0 | 173.6 | 0.0% | cuda_walk | 0.44 |
+| 2x262144x8 axis 1, 1024 | cuda_scatter | 8545.7 | 1553.3 | 207.7 | 0.4% | cuda_walk | 0.13 |
+| 2x1024x16 axis 1, 16 | cuda_scatter | 2.9 | 2.2 | 4.2 | 3.7% | cuda_scatter | 1.89 |
+| 2x4096x16 axis 1, 16 | cuda_scatter | 6.2 | 3.4 | 4.6 | 2.9% | cuda_scatter | 1.35 |
+| 2x16384x16 axis 1, 16 | cuda_scatter | 19.4 | 8.4 | 6.5 | 1.0% | cuda_walk | 0.78 |
+| 2x65536x16 axis 1, 16 | cuda_scatter | 73.3 | 28.5 | 24.8 | 0.3% | cuda_walk | 0.87 |
+| 2x262144x16 axis 1, 16 | cuda_scatter | 287.1 | 106.6 | 88.7 | 0.0% | cuda_walk | 0.83 |
+| 2x1024x16 axis 1, 256 | cuda_scatter | 21.8 | 3.6 | 38.5 | 5.7% | cuda_scatter | 10.68 |
+| 2x4096x16 axis 1, 256 | cuda_scatter | 71.5 | 6.1 | 39.2 | 0.8% | cuda_scatter | 6.43 |
+| 2x16384x16 axis 1, 256 | cuda_scatter | 270.2 | 16.2 | 41.0 | 0.1% | cuda_scatter | 2.53 |
+| 2x65536x16 axis 1, 256 | cuda_scatter | 1074.3 | 58.1 | 61.2 | 0.1% | cuda_scatter | 1.05 |
+| 2x262144x16 axis 1, 256 | cuda_scatter | 4283.9 | 217.1 | 123.1 | 0.0% | cuda_walk | 0.57 |
+| 2x1024x16 axis 1, 1024 | cuda_scatter | 81.4 | 13.4 | 148.8 | 0.2% | cuda_scatter | 11.10 |
+| 2x4096x16 axis 1, 1024 | cuda_scatter | 279.3 | 28.2 | 149.9 | 4.3% | cuda_scatter | 5.32 |
+| 2x16384x16 axis 1, 1024 | cuda_scatter | 1070.9 | 100.5 | 151.7 | 0.6% | cuda_scatter | 1.51 |
+| 2x65536x16 axis 1, 1024 | cuda_scatter | 4274.9 | 395.6 | 182.7 | 0.1% | cuda_walk | 0.46 |
+| 2x262144x16 axis 1, 1024 | cuda_scatter | 17069.1 | 1553.2 | 243.4 | 0.0% | cuda_walk | 0.16 |
+| 8x1024x1 axis 1, 16 | scalar | 2.1 | 3.5 | 7.4 | 3.0% | scalar | 3.58 |
+| 8x4096x1 axis 1, 16 | scalar | 3.0 | 8.4 | 7.6 | 0.7% | scalar | 2.54 |
+| 8x16384x1 axis 1, 16 | scalar | 6.2 | 27.8 | 6.9 | 0.8% | scalar | 1.11 |
+| 8x32000x1 axis 1, 16 | scalar | 10.5 | 53.6 | 7.7 | 0.7% | cuda_walk | 0.74 |
+| 8x50257x1 axis 1, 16 | scalar | 15.4 | 83.1 | 12.2 | 1.4% | cuda_walk | 0.79 |
+| 8x65536x1 axis 1, 16 | scalar | 19.4 | 105.4 | 8.8 | 3.2% | cuda_walk | 0.45 |
+| 8x262144x1 axis 1, 16 | scalar | 73.4 | 416.2 | 26.8 | 0.1% | cuda_walk | 0.37 |
+| 8x1048576x1 axis 1, 16 | scalar | 287.5 | 1657.7 | 91.1 | 0.2% | cuda_walk | 0.32 |
+| 8x1024x1 axis 1, 256 | scalar | 7.7 | 6.3 | 80.7 | 0.6% | cuda_scatter | 10.47 |
+| 8x4096x1 axis 1, 256 | scalar | 21.6 | 16.8 | 74.5 | 0.1% | cuda_scatter | 3.45 |
+| 8x16384x1 axis 1, 256 | scalar | 71.0 | 57.3 | 72.6 | 5.1% | cuda_scatter | 1.02 |
+| 8x32000x1 axis 1, 256 | scalar | 135.3 | 106.5 | 75.5 | 0.0% | cuda_walk | 0.56 |
+| 8x50257x1 axis 1, 256 | scalar | 209.4 | 164.9 | 84.5 | 1.0% | cuda_walk | 0.40 |
+| 8x65536x1 axis 1, 256 | scalar | 269.0 | 217.9 | 74.3 | 0.0% | cuda_walk | 0.28 |
+| 8x262144x1 axis 1, 256 | scalar | 1070.1 | 857.1 | 89.8 | 1.1% | cuda_walk | 0.08 |
+| 8x1048576x1 axis 1, 256 | scalar | 4268.5 | 3423.8 | 163.7 | 0.0% | cuda_walk | 0.04 |
+| 8x1024x1 axis 1, 1024 | scalar | 25.8 | 29.0 | 313.1 | 0.1% | scalar | 12.16 |
+| 8x4096x1 axis 1, 1024 | scalar | 80.9 | 100.9 | 289.7 | 0.0% | scalar | 3.58 |
+| 8x16384x1 axis 1, 1024 | scalar | 278.0 | 390.1 | 281.7 | 0.0% | scalar | 1.01 |
+| 8x32000x1 axis 1, 1024 | scalar | 534.1 | 757.1 | 291.7 | 4.9% | cuda_walk | 0.55 |
+| 8x50257x1 axis 1, 1024 | scalar | 829.7 | 1186.4 | 314.0 | 0.1% | cuda_walk | 0.38 |
+| 8x65536x1 axis 1, 1024 | scalar | 1066.6 | 1546.3 | 283.2 | 0.1% | cuda_walk | 0.27 |
+| 8x262144x1 axis 1, 1024 | scalar | 4259.3 | 6174.0 | 292.8 | 1.0% | cuda_walk | 0.07 |
+| 8x1048576x1 axis 1, 1024 | scalar | 17008.6 | 24668.2 | 379.5 | 0.1% | cuda_walk | 0.02 |
+| 8x1024x2 axis 1, 16 | scalar | 2.4 | 3.5 | 7.9 | 1.7% | scalar | 3.35 |
+| 8x4096x2 axis 1, 16 | scalar | 4.0 | 8.4 | 6.7 | 0.5% | scalar | 1.67 |
+| 8x16384x2 axis 1, 16 | scalar | 10.5 | 28.0 | 7.6 | 0.3% | cuda_walk | 0.72 |
+| 8x65536x2 axis 1, 16 | scalar | 37.7 | 106.8 | 16.5 | 0.1% | cuda_walk | 0.44 |
+| 8x262144x2 axis 1, 16 | scalar | 144.7 | 418.2 | 48.7 | 1.6% | cuda_walk | 0.34 |
+| 8x1024x2 axis 1, 256 | cuda_scatter | 12.4 | 6.3 | 85.8 | 0.5% | cuda_scatter | 13.62 |
+| 8x4096x2 axis 1, 256 | cuda_scatter | 36.8 | 16.7 | 73.0 | 0.2% | cuda_scatter | 4.37 |
+| 8x16384x2 axis 1, 256 | cuda_scatter | 136.2 | 57.0 | 73.5 | 0.0% | cuda_scatter | 1.29 |
+| 8x65536x2 axis 1, 256 | cuda_scatter | 538.5 | 218.2 | 82.3 | 0.0% | cuda_walk | 0.38 |
+| 8x262144x2 axis 1, 256 | cuda_scatter | 2145.4 | 854.1 | 116.2 | 0.4% | cuda_walk | 0.14 |
+| 8x1024x2 axis 1, 1024 | cuda_scatter | 42.8 | 29.2 | 325.0 | 0.8% | cuda_scatter | 11.15 |
+| 8x4096x2 axis 1, 1024 | cuda_scatter | 141.0 | 101.2 | 285.0 | 0.0% | cuda_scatter | 2.82 |
+| 8x16384x2 axis 1, 1024 | cuda_scatter | 536.7 | 391.0 | 283.5 | 4.1% | cuda_walk | 0.73 |
+| 8x65536x2 axis 1, 1024 | cuda_scatter | 2139.2 | 1553.6 | 291.2 | 0.0% | cuda_walk | 0.19 |
+| 8x262144x2 axis 1, 1024 | cuda_scatter | 8545.6 | 6184.3 | 324.1 | 0.1% | cuda_walk | 0.05 |
+| 8x1024x4 axis 1, 16 | scalar | 3.0 | 3.5 | 8.0 | 1.7% | scalar | 2.68 |
+| 8x4096x4 axis 1, 16 | scalar | 6.2 | 8.4 | 7.0 | 3.5% | scalar | 1.13 |
+| 8x16384x4 axis 1, 16 | scalar | 19.4 | 28.0 | 8.9 | 3.9% | cuda_walk | 0.46 |
+| 8x65536x4 axis 1, 16 | scalar | 73.3 | 106.9 | 26.8 | 0.1% | cuda_walk | 0.37 |
+| 8x262144x4 axis 1, 16 | scalar | 287.1 | 419.6 | 91.1 | 0.2% | cuda_walk | 0.32 |
+| 8x1024x4 axis 1, 256 | cuda_scatter | 21.9 | 6.3 | 80.4 | 1.0% | cuda_scatter | 12.70 |
+| 8x4096x4 axis 1, 256 | cuda_scatter | 71.5 | 16.7 | 74.0 | 0.2% | cuda_scatter | 4.43 |
+| 8x16384x4 axis 1, 256 | cuda_scatter | 270.2 | 57.0 | 75.5 | 0.0% | cuda_scatter | 1.33 |
+| 8x65536x4 axis 1, 256 | cuda_scatter | 1074.3 | 218.3 | 91.7 | 0.0% | cuda_walk | 0.42 |
+| 8x262144x4 axis 1, 256 | cuda_scatter | 4283.9 | 854.5 | 159.5 | 0.1% | cuda_walk | 0.19 |
+| 8x1024x4 axis 1, 1024 | cuda_scatter | 81.9 | 29.2 | 309.9 | 0.0% | cuda_scatter | 10.63 |
+| 8x4096x4 axis 1, 1024 | cuda_scatter | 279.3 | 101.2 | 287.1 | 0.0% | cuda_scatter | 2.84 |
+| 8x16384x4 axis 1, 1024 | cuda_scatter | 1071.0 | 390.9 | 287.4 | 0.1% | cuda_walk | 0.74 |
+| 8x65536x4 axis 1, 1024 | cuda_scatter | 4274.9 | 1553.6 | 299.3 | 0.0% | cuda_walk | 0.19 |
+| 8x262144x4 axis 1, 1024 | cuda_scatter | 17069.1 | 6184.6 | 370.3 | 0.0% | cuda_walk | 0.06 |
+| 8x1024x8 axis 1, 16 | cuda_scatter | 4.0 | 3.5 | 6.7 | 1.4% | cuda_scatter | 1.91 |
+| 8x4096x8 axis 1, 16 | cuda_scatter | 10.5 | 8.4 | 7.6 | 2.3% | cuda_walk | 0.91 |
+| 8x16384x8 axis 1, 16 | cuda_scatter | 37.7 | 28.8 | 16.4 | 1.1% | cuda_walk | 0.57 |
+| 8x65536x8 axis 1, 16 | cuda_scatter | 144.7 | 106.8 | 48.6 | 1.9% | cuda_walk | 0.46 |
+| 8x1024x8 axis 1, 256 | cuda_scatter | 36.8 | 6.3 | 74.2 | 5.9% | cuda_scatter | 11.83 |
+| 8x4096x8 axis 1, 256 | cuda_scatter | 136.2 | 16.7 | 74.4 | 2.8% | cuda_scatter | 4.47 |
+| 8x16384x8 axis 1, 256 | cuda_scatter | 538.6 | 59.5 | 82.0 | 1.0% | cuda_scatter | 1.38 |
+| 8x65536x8 axis 1, 256 | cuda_scatter | 2145.4 | 218.8 | 114.7 | 0.0% | cuda_walk | 0.52 |
+| 8x1024x8 axis 1, 1024 | cuda_scatter | 140.9 | 29.2 | 290.0 | 2.7% | cuda_scatter | 9.94 |
+| 8x4096x8 axis 1, 1024 | cuda_scatter | 536.8 | 101.3 | 286.2 | 0.0% | cuda_scatter | 2.83 |
+| 8x16384x8 axis 1, 1024 | cuda_scatter | 2139.2 | 396.7 | 292.4 | 3.2% | cuda_walk | 0.74 |
+| 8x65536x8 axis 1, 1024 | cuda_scatter | 8545.8 | 1553.9 | 327.3 | 0.0% | cuda_walk | 0.21 |
+| 8x1024x16 axis 1, 16 | cuda_scatter | 6.2 | 3.5 | 7.0 | 4.0% | cuda_scatter | 2.00 |
+| 8x4096x16 axis 1, 16 | cuda_scatter | 19.4 | 8.4 | 8.9 | 1.4% | cuda_scatter | 1.06 |
+| 8x16384x16 axis 1, 16 | cuda_scatter | 73.3 | 27.8 | 26.6 | 1.2% | cuda_walk | 0.96 |
+| 8x65536x16 axis 1, 16 | cuda_scatter | 287.1 | 106.8 | 91.7 | 0.2% | cuda_walk | 0.86 |
+| 8x1024x16 axis 1, 256 | cuda_scatter | 71.5 | 6.3 | 73.9 | 0.6% | cuda_scatter | 11.69 |
+| 8x4096x16 axis 1, 256 | cuda_scatter | 270.2 | 16.7 | 75.6 | 4.0% | cuda_scatter | 4.54 |
+| 8x16384x16 axis 1, 256 | cuda_scatter | 1074.3 | 59.5 | 91.8 | 0.1% | cuda_scatter | 1.54 |
+| 8x65536x16 axis 1, 256 | cuda_scatter | 4283.9 | 218.9 | 159.2 | 0.1% | cuda_walk | 0.73 |
+| 8x1024x16 axis 1, 1024 | cuda_scatter | 279.2 | 29.2 | 286.3 | 0.0% | cuda_scatter | 9.81 |
+| 8x4096x16 axis 1, 1024 | cuda_scatter | 1071.0 | 101.1 | 287.1 | 0.2% | cuda_scatter | 2.84 |
+| 8x16384x16 axis 1, 1024 | cuda_scatter | 4274.9 | 396.2 | 300.1 | 0.0% | cuda_walk | 0.76 |
+| 8x65536x16 axis 1, 1024 | cuda_scatter | 17069.1 | 1553.8 | 377.9 | 0.0% | cuda_walk | 0.24 |
+| 32x1024x1 axis 1, 16 | scalar | 3.0 | 8.6 | 24.3 | 0.7% | scalar | 8.13 |
+| 32x4096x1 axis 1, 16 | scalar | 6.2 | 28.1 | 24.7 | 1.3% | scalar | 3.95 |
+| 32x16384x1 axis 1, 16 | scalar | 19.4 | 105.7 | 20.2 | 0.1% | scalar | 1.04 |
+| 32x65536x1 axis 1, 16 | scalar | 73.4 | 409.0 | 38.5 | 1.1% | cuda_walk | 0.52 |
+| 32x262144x1 axis 1, 16 | scalar | 287.5 | 1658.2 | 102.1 | 0.0% | cuda_walk | 0.36 |
+| 32x1024x1 axis 1, 256 | scalar | 22.0 | 17.5 | 310.0 | 6.1% | cuda_scatter | 14.07 |
+| 32x4096x1 axis 1, 256 | scalar | 71.1 | 59.2 | 282.7 | 1.0% | cuda_scatter | 3.98 |
+| 32x16384x1 axis 1, 256 | scalar | 268.9 | 221.6 | 255.7 | 2.5% | cuda_scatter | 0.95 |
+| 32x65536x1 axis 1, 256 | scalar | 1070.2 | 865.4 | 274.3 | 2.4% | cuda_walk | 0.26 |
+| 32x262144x1 axis 1, 256 | scalar | 4268.5 | 3429.8 | 340.5 | 0.0% | cuda_walk | 0.08 |
+| 32x1024x1 axis 1, 1024 | scalar | 82.3 | 102.9 | 1218.4 | 0.0% | scalar | 14.80 |
+| 32x4096x1 axis 1, 1024 | scalar | 278.1 | 392.1 | 1117.1 | 0.0% | scalar | 4.02 |
+| 32x16384x1 axis 1, 1024 | scalar | 1066.6 | 1548.4 | 1008.2 | 0.0% | cuda_walk | 0.95 |
+| 32x65536x1 axis 1, 1024 | scalar | 4259.3 | 6176.4 | 1026.7 | 0.9% | cuda_walk | 0.24 |
+| 32x262144x1 axis 1, 1024 | scalar | 17008.6 | 24670.2 | 1093.0 | 0.0% | cuda_walk | 0.06 |
+| 32x1024x2 axis 1, 16 | scalar | 4.0 | 8.6 | 26.5 | 0.5% | scalar | 6.62 |
+| 32x4096x2 axis 1, 16 | scalar | 10.6 | 28.4 | 21.2 | 0.3% | scalar | 2.00 |
+| 32x16384x2 axis 1, 16 | scalar | 37.7 | 107.2 | 28.3 | 0.1% | cuda_walk | 0.75 |
+| 32x65536x2 axis 1, 16 | scalar | 144.7 | 420.0 | 60.3 | 1.7% | cuda_walk | 0.42 |
+| 32x1024x2 axis 1, 256 | cuda_scatter | 37.1 | 17.5 | 311.9 | 4.2% | cuda_scatter | 17.87 |
+| 32x4096x2 axis 1, 256 | cuda_scatter | 136.1 | 59.0 | 254.9 | 0.5% | cuda_scatter | 4.32 |
+| 32x16384x2 axis 1, 256 | cuda_scatter | 538.5 | 222.5 | 272.5 | 0.2% | cuda_scatter | 1.22 |
+| 32x65536x2 axis 1, 256 | cuda_scatter | 2145.4 | 857.9 | 294.7 | 0.2% | cuda_walk | 0.34 |
+| 32x1024x2 axis 1, 1024 | cuda_scatter | 141.8 | 103.8 | 1198.9 | 0.0% | cuda_scatter | 11.55 |
+| 32x4096x2 axis 1, 1024 | cuda_scatter | 536.8 | 393.5 | 1008.6 | 0.0% | cuda_scatter | 2.56 |
+| 32x16384x2 axis 1, 1024 | cuda_scatter | 2139.2 | 1556.0 | 1029.6 | 0.1% | cuda_walk | 0.66 |
+| 32x65536x2 axis 1, 1024 | cuda_scatter | 8545.3 | 6187.0 | 1046.9 | 0.0% | cuda_walk | 0.17 |
+| 32x1024x4 axis 1, 16 | scalar | 6.3 | 8.7 | 26.0 | 0.6% | scalar | 4.12 |
+| 32x4096x4 axis 1, 16 | scalar | 19.4 | 28.4 | 19.7 | 1.6% | scalar | 1.01 |
+| 32x16384x4 axis 1, 16 | scalar | 73.3 | 107.4 | 38.8 | 3.8% | cuda_walk | 0.53 |
+| 32x65536x4 axis 1, 16 | scalar | 287.1 | 420.1 | 102.1 | 0.0% | cuda_walk | 0.36 |
+| 32x1024x4 axis 1, 256 | cuda_scatter | 71.6 | 17.5 | 291.6 | 0.3% | cuda_scatter | 16.66 |
+| 32x4096x4 axis 1, 256 | cuda_scatter | 270.2 | 58.9 | 256.2 | 4.5% | cuda_scatter | 4.35 |
+| 32x16384x4 axis 1, 256 | cuda_scatter | 1074.3 | 223.0 | 273.7 | 2.5% | cuda_scatter | 1.23 |
+| 32x65536x4 axis 1, 256 | cuda_scatter | 4283.6 | 860.5 | 337.0 | 0.0% | cuda_walk | 0.39 |
+| 32x1024x4 axis 1, 1024 | cuda_scatter | 279.6 | 103.8 | 1139.8 | 5.7% | cuda_scatter | 10.98 |
+| 32x4096x4 axis 1, 1024 | cuda_scatter | 1070.9 | 393.4 | 1009.8 | 0.0% | cuda_scatter | 2.57 |
+| 32x16384x4 axis 1, 1024 | cuda_scatter | 4274.9 | 1556.4 | 1027.6 | 0.0% | cuda_walk | 0.66 |
+| 32x65536x4 axis 1, 1024 | cuda_scatter | 17069.1 | 6187.4 | 1089.9 | 0.0% | cuda_walk | 0.18 |
+| 32x1024x8 axis 1, 16 | cuda_scatter | 10.6 | 8.7 | 19.0 | 0.7% | cuda_scatter | 2.19 |
+| 32x4096x8 axis 1, 16 | cuda_scatter | 37.7 | 29.2 | 28.5 | 3.2% | cuda_walk | 0.98 |
+| 32x16384x8 axis 1, 16 | cuda_scatter | 144.7 | 107.3 | 60.2 | 0.2% | cuda_walk | 0.56 |
+| 32x1024x8 axis 1, 256 | cuda_scatter | 136.2 | 17.5 | 254.9 | 0.2% | cuda_scatter | 14.56 |
+| 32x4096x8 axis 1, 256 | cuda_scatter | 538.6 | 63.1 | 272.1 | 2.9% | cuda_scatter | 4.31 |
+| 32x16384x8 axis 1, 256 | cuda_scatter | 2145.4 | 224.6 | 295.1 | 0.1% | cuda_scatter | 1.31 |
+| 32x1024x8 axis 1, 1024 | cuda_scatter | 536.8 | 103.7 | 1008.6 | 0.0% | cuda_scatter | 9.72 |
+| 32x4096x8 axis 1, 1024 | cuda_scatter | 2139.3 | 398.7 | 1028.7 | 1.9% | cuda_scatter | 2.58 |
+| 32x16384x8 axis 1, 1024 | cuda_scatter | 8545.6 | 1556.6 | 1049.2 | 0.0% | cuda_walk | 0.67 |
+| 32x1024x16 axis 1, 16 | cuda_scatter | 19.4 | 8.6 | 20.2 | 0.5% | cuda_scatter | 2.34 |
+| 32x4096x16 axis 1, 16 | cuda_scatter | 73.3 | 29.2 | 38.7 | 0.1% | cuda_scatter | 1.32 |
+| 32x16384x16 axis 1, 16 | cuda_scatter | 287.1 | 107.2 | 101.9 | 0.0% | cuda_walk | 0.95 |
+| 32x1024x16 axis 1, 256 | cuda_scatter | 270.2 | 17.5 | 256.2 | 0.2% | cuda_scatter | 14.65 |
+| 32x4096x16 axis 1, 256 | cuda_scatter | 1074.3 | 63.2 | 274.4 | 2.5% | cuda_scatter | 4.34 |
+| 32x16384x16 axis 1, 256 | cuda_scatter | 4283.9 | 224.9 | 339.3 | 0.1% | cuda_scatter | 1.51 |
+| 32x1024x16 axis 1, 1024 | cuda_scatter | 1071.3 | 109.6 | 1011.1 | 0.0% | cuda_scatter | 9.23 |
+| 32x4096x16 axis 1, 1024 | cuda_scatter | 4274.9 | 398.5 | 1028.6 | 0.9% | cuda_scatter | 2.58 |
+| 32x16384x16 axis 1, 1024 | cuda_scatter | 17069.1 | 1556.7 | 1094.4 | 0.0% | cuda_walk | 0.70 |
+| 64x32000x1 axis 1, 16 | scalar | 71.7 | 417.0 | 57.0 | 0.5% | cuda_walk | 0.80 |
+| 64x50257x1 axis 1, 16 | scalar | 111.4 | 653.0 | 103.8 | 1.7% | cuda_walk | 0.93 |
+| 64x32000x1 axis 1, 256 | scalar | 1045.5 | 836.2 | 542.8 | 0.7% | cuda_walk | 0.52 |
+| 64x50257x1 axis 1, 256 | scalar | 1639.0 | 1298.9 | 729.4 | 0.2% | cuda_walk | 0.45 |
+| 64x32000x1 axis 1, 1024 | scalar | 4160.8 | 5977.4 | 2059.2 | 0.6% | cuda_walk | 0.49 |
+| 64x50257x1 axis 1, 1024 | scalar | 6525.6 | 9465.3 | 2733.4 | 0.1% | cuda_walk | 0.42 |
+| 128x1024x1 axis 1, 16 | scalar | 6.2 | 28.9 | 73.4 | 6.5% | scalar | 11.75 |
+| 128x4096x1 axis 1, 16 | scalar | 19.6 | 107.3 | 70.8 | 5.6% | scalar | 3.61 |
+| 128x16384x1 axis 1, 16 | scalar | 73.4 | 418.2 | 96.7 | 2.1% | scalar | 1.32 |
+| 128x65536x1 axis 1, 16 | scalar | 287.5 | 1660.0 | 166.1 | 0.2% | cuda_walk | 0.58 |
+| 128x1024x1 axis 1, 256 | scalar | 71.4 | 62.2 | 1058.2 | 5.6% | cuda_scatter | 14.82 |
+| 128x4096x1 axis 1, 256 | scalar | 269.0 | 229.2 | 1053.4 | 1.4% | cuda_scatter | 3.92 |
+| 128x16384x1 axis 1, 256 | scalar | 1070.1 | 881.5 | 1085.8 | 0.4% | cuda_scatter | 1.01 |
+| 128x65536x1 axis 1, 256 | scalar | 4268.5 | 3449.9 | 1156.4 | 0.0% | cuda_walk | 0.27 |
+| 128x1024x1 axis 1, 1024 | scalar | 279.1 | 398.8 | 4209.7 | 5.5% | scalar | 15.08 |
+| 128x4096x1 axis 1, 1024 | scalar | 1066.7 | 1556.4 | 4204.8 | 0.0% | scalar | 3.94 |
+| 128x16384x1 axis 1, 1024 | scalar | 4259.1 | 6184.3 | 4246.8 | 1.0% | cuda_walk | 1.00 |
+| 128x65536x1 axis 1, 1024 | scalar | 17008.6 | 24678.4 | 4362.0 | 1.0% | cuda_walk | 0.26 |
+| 128x1024x2 axis 1, 16 | scalar | 10.6 | 29.2 | 75.8 | 0.1% | scalar | 7.12 |
+| 128x4096x2 axis 1, 16 | scalar | 37.8 | 109.0 | 92.5 | 5.0% | scalar | 2.45 |
+| 128x16384x2 axis 1, 16 | scalar | 144.7 | 421.8 | 119.2 | 0.6% | cuda_walk | 0.82 |
+| 128x1024x2 axis 1, 256 | cuda_scatter | 136.5 | 62.2 | 1073.7 | 0.1% | cuda_scatter | 17.27 |
+| 128x4096x2 axis 1, 256 | cuda_scatter | 538.5 | 236.5 | 1211.2 | 5.8% | cuda_scatter | 5.12 |
+| 128x16384x2 axis 1, 256 | cuda_scatter | 2145.4 | 877.1 | 1118.7 | 0.4% | cuda_scatter | 1.28 |
+| 128x1024x2 axis 1, 1024 | cuda_scatter | 537.9 | 402.4 | 4221.1 | 4.4% | cuda_scatter | 10.49 |
+| 128x4096x2 axis 1, 1024 | cuda_scatter | 2139.2 | 1566.3 | 4550.7 | 3.6% | cuda_scatter | 2.91 |
+| 128x16384x2 axis 1, 1024 | cuda_scatter | 8545.3 | 6197.4 | 4338.9 | 0.2% | cuda_walk | 0.70 |
+| 128x1024x4 axis 1, 16 | scalar | 19.6 | 29.2 | 72.1 | 3.3% | scalar | 3.68 |
+| 128x4096x4 axis 1, 16 | scalar | 73.3 | 109.4 | 96.5 | 2.0% | scalar | 1.32 |
+| 128x16384x4 axis 1, 16 | scalar | 287.1 | 422.0 | 160.6 | 0.2% | cuda_walk | 0.56 |
+| 128x1024x4 axis 1, 256 | cuda_scatter | 270.3 | 62.1 | 1067.5 | 1.3% | cuda_scatter | 17.19 |
+| 128x4096x4 axis 1, 256 | cuda_scatter | 1074.3 | 237.9 | 1105.7 | 0.3% | cuda_scatter | 4.65 |
+| 128x16384x4 axis 1, 256 | cuda_scatter | 4283.6 | 879.8 | 1166.3 | 0.2% | cuda_scatter | 1.33 |
+| 128x1024x4 axis 1, 1024 | cuda_scatter | 1071.5 | 407.9 | 4232.2 | 0.0% | cuda_scatter | 10.38 |
+| 128x4096x4 axis 1, 1024 | cuda_scatter | 4274.9 | 1566.7 | 4339.4 | 0.6% | cuda_scatter | 2.77 |
+| 128x16384x4 axis 1, 1024 | cuda_scatter | 17069.1 | 6197.9 | 4386.5 | 0.0% | cuda_walk | 0.71 |
+| 128x1024x8 axis 1, 16 | cuda_scatter | 38.2 | 30.5 | 94.0 | 4.2% | cuda_scatter | 3.08 |
+| 128x4096x8 axis 1, 16 | cuda_scatter | 144.7 | 109.6 | 118.3 | 0.9% | cuda_scatter | 1.08 |
+| 128x1024x8 axis 1, 256 | cuda_scatter | 538.6 | 66.6 | 1227.3 | 4.7% | cuda_scatter | 18.43 |
+| 128x4096x8 axis 1, 256 | cuda_scatter | 2145.4 | 239.3 | 1123.0 | 0.4% | cuda_scatter | 4.69 |
+| 128x1024x8 axis 1, 1024 | cuda_scatter | 2139.5 | 408.3 | 4839.4 | 0.1% | cuda_scatter | 11.85 |
+| 128x4096x8 axis 1, 1024 | cuda_scatter | 8545.8 | 1566.7 | 4340.0 | 0.5% | cuda_scatter | 2.77 |
+| 128x1024x16 axis 1, 16 | cuda_scatter | 73.4 | 30.7 | 97.8 | 0.2% | cuda_scatter | 3.18 |
+| 128x4096x16 axis 1, 16 | cuda_scatter | 287.1 | 109.8 | 159.6 | 0.3% | cuda_scatter | 1.45 |
+| 128x1024x16 axis 1, 256 | cuda_scatter | 1074.3 | 67.0 | 1101.7 | 0.1% | cuda_scatter | 16.45 |
+| 128x4096x16 axis 1, 256 | cuda_scatter | 4283.9 | 240.2 | 1162.3 | 0.0% | cuda_scatter | 4.84 |
+| 128x1024x16 axis 1, 1024 | cuda_scatter | 4275.0 | 408.0 | 4313.9 | 0.0% | cuda_scatter | 10.57 |
+| 128x4096x16 axis 1, 1024 | cuda_scatter | 17069.1 | 1567.0 | 4382.5 | 0.0% | cuda_scatter | 2.80 |
+
+1270 shapes, 2 passes; largest pass-to-pass spread 9.4%, 1182 of 1270 shapes within 5%
+Default takes the walk on 96 shapes; slower there than today's kernel: none
+Walk under 0.9 of today's kernel on 719 shapes:
+  128256x1 axis 0, 4: 0.89
+  131072x1 axis 0, 4: 0.86
+  262144x1 axis 0, 4: 0.74
+  524288x1 axis 0, 4: 0.63
+  128256x1 axis 0, 8: 0.77
+  131072x1 axis 0, 8: 0.73
+  151936x1 axis 0, 8: 0.87
+  262144x1 axis 0, 8: 0.55
+  524288x1 axis 0, 8: 0.43
+  1048576x1 axis 0, 8: 0.62
+  2097152x1 axis 0, 8: 0.58
+  4194304x1 axis 0, 8: 0.57
+  8388608x1 axis 0, 8: 0.56
+  128256x1 axis 0, 16: 0.73
+  131072x1 axis 0, 16: 0.67 (rule)
+  151936x1 axis 0, 16: 0.74
+  262144x1 axis 0, 16: 0.46 (rule)
+  524288x1 axis 0, 16: 0.31 (rule)
+  1048576x1 axis 0, 16: 0.37 (rule)
+  2097152x1 axis 0, 16: 0.33 (rule)
+  4194304x1 axis 0, 16: 0.32 (rule)
+  8388608x1 axis 0, 16: 0.31
+  128256x1 axis 0, 64: 0.54
+  131072x1 axis 0, 64: 0.50 (rule)
+  151936x1 axis 0, 64: 0.53
+  262144x1 axis 0, 64: 0.29 (rule)
+  524288x1 axis 0, 64: 0.17 (rule)
+  1048576x1 axis 0, 64: 0.14 (rule)
+  2097152x1 axis 0, 64: 0.11 (rule)
+  4194304x1 axis 0, 64: 0.09 (rule)
+  8388608x1 axis 0, 64: 0.09
+  65536x1 axis 0, 256: 0.86
+  128256x1 axis 0, 256: 0.50
+  131072x1 axis 0, 256: 0.45 (rule)
+  151936x1 axis 0, 256: 0.45
+  262144x1 axis 0, 256: 0.24 (rule)
+  524288x1 axis 0, 256: 0.13 (rule)
+  1048576x1 axis 0, 256: 0.08 (rule)
+  2097152x1 axis 0, 256: 0.05 (rule)
+  4194304x1 axis 0, 256: 0.03 (rule)
+  8388608x1 axis 0, 256: 0.03
+  65536x1 axis 0, 1024: 0.86
+  128256x1 axis 0, 1024: 0.49
+  131072x1 axis 0, 1024: 0.43 (rule)
+  151936x1 axis 0, 1024: 0.43
+  262144x1 axis 0, 1024: 0.23 (rule)
+  524288x1 axis 0, 1024: 0.11 (rule)
+  1048576x1 axis 0, 1024: 0.07 (rule)
+  2097152x1 axis 0, 1024: 0.04 (rule)
+  4194304x1 axis 0, 1024: 0.02 (rule)
+  8388608x1 axis 0, 1024: 0.01
+  65536x1 axis 0, 2048: 0.85
+  128256x1 axis 0, 2048: 0.49
+  131072x1 axis 0, 2048: 0.43
+  151936x1 axis 0, 2048: 0.43
+  262144x1 axis 0, 2048: 0.23
+  524288x1 axis 0, 2048: 0.11
+  1048576x1 axis 0, 2048: 0.07
+  2097152x1 axis 0, 2048: 0.03
+  4194304x1 axis 0, 2048: 0.02
+  8388608x1 axis 0, 2048: 0.01
+  65536x1 axis 0, 4096: 0.86
+  128256x1 axis 0, 4096: 0.49
+  131072x1 axis 0, 4096: 0.41
+  151936x1 axis 0, 4096: 0.43
+  262144x1 axis 0, 4096: 0.22
+  524288x1 axis 0, 4096: 0.11
+  1048576x1 axis 0, 4096: 0.07
+  2097152x1 axis 0, 4096: 0.03
+  4194304x1 axis 0, 4096: 0.02
+  8388608x1 axis 0, 4096: 0.01
+  65536x2 axis 0, 4: 0.85
+  128256x2 axis 0, 4: 0.81
+  131072x2 axis 0, 4: 0.73
+  262144x2 axis 0, 4: 0.63
+  65536x2 axis 0, 8: 0.71
+  128256x2 axis 0, 8: 0.60
+  131072x2 axis 0, 8: 0.55
+  151936x2 axis 0, 8: 0.77
+  262144x2 axis 0, 8: 0.43
+  524288x2 axis 0, 8: 0.61
+  1048576x2 axis 0, 8: 0.58
+  2097152x2 axis 0, 8: 0.57
+  4194304x2 axis 0, 8: 0.56
+  50257x2 axis 0, 16: 0.86
+  65536x2 axis 0, 16: 0.67
+  128256x2 axis 0, 16: 0.50
+  131072x2 axis 0, 16: 0.46 (rule)
+  151936x2 axis 0, 16: 0.52
+  262144x2 axis 0, 16: 0.31 (rule)
+  524288x2 axis 0, 16: 0.37 (rule)
+  1048576x2 axis 0, 16: 0.33 (rule)
+  2097152x2 axis 0, 16: 0.32 (rule)
+  4194304x2 axis 0, 16: 0.31
+  50257x2 axis 0, 64: 0.69
+  65536x2 axis 0, 64: 0.51
+  128256x2 axis 0, 64: 0.32
+  131072x2 axis 0, 64: 0.29 (rule)
+  151936x2 axis 0, 64: 0.31
+  262144x2 axis 0, 64: 0.17 (rule)
+  524288x2 axis 0, 64: 0.15 (rule)
+  1048576x2 axis 0, 64: 0.11 (rule)
+  2097152x2 axis 0, 64: 0.09 (rule)
+  4194304x2 axis 0, 64: 0.09
+  128256x2 axis 0, 256: 0.65
+  131072x2 axis 0, 256: 0.59 (rule)
+  151936x2 axis 0, 256: 0.58
+  262144x2 axis 0, 256: 0.31 (rule)
+  524288x2 axis 0, 256: 0.22 (rule)
+  1048576x2 axis 0, 256: 0.13 (rule)
+  2097152x2 axis 0, 256: 0.09 (rule)
+  4194304x2 axis 0, 256: 0.07
+  50257x2 axis 0, 1024: 0.88
+  65536x2 axis 0, 1024: 0.61
+  128256x2 axis 0, 1024: 0.35
+  131072x2 axis 0, 1024: 0.32 (rule)
+  151936x2 axis 0, 1024: 0.30
+  262144x2 axis 0, 1024: 0.16 (rule)
+  524288x2 axis 0, 1024: 0.10 (rule)
+  1048576x2 axis 0, 1024: 0.05 (rule)
+  2097152x2 axis 0, 1024: 0.03 (rule)
+  4194304x2 axis 0, 1024: 0.02
+  65536x2 axis 0, 2048: 0.64
+  128256x2 axis 0, 2048: 0.36
+  131072x2 axis 0, 2048: 0.32
+  151936x2 axis 0, 2048: 0.29
+  262144x2 axis 0, 2048: 0.16
+  524288x2 axis 0, 2048: 0.10
+  1048576x2 axis 0, 2048: 0.05
+  2097152x2 axis 0, 2048: 0.03
+  4194304x2 axis 0, 2048: 0.02
+  65536x2 axis 0, 4096: 0.64
+  128256x2 axis 0, 4096: 0.36
+  131072x2 axis 0, 4096: 0.32
+  151936x2 axis 0, 4096: 0.29
+  262144x2 axis 0, 4096: 0.16
+  524288x2 axis 0, 4096: 0.10
+  1048576x2 axis 0, 4096: 0.05
+  2097152x2 axis 0, 4096: 0.03
+  4194304x2 axis 0, 4096: 0.01
+  65536x3 axis 0, 4: 0.88
+  128256x3 axis 0, 4: 0.74
+  131072x3 axis 0, 4: 0.80
+  151936x3 axis 0, 4: 0.85
+  32000x3 axis 0, 8: 0.85
+  32768x3 axis 0, 8: 0.83
+  65536x3 axis 0, 8: 0.66
+  128256x3 axis 0, 8: 0.51
+  131072x3 axis 0, 8: 0.56
+  151936x3 axis 0, 8: 0.58
+  262144x3 axis 0, 8: 0.63
+  524288x3 axis 0, 8: 0.59
+  1048576x3 axis 0, 8: 0.56
+  2097152x3 axis 0, 8: 0.56
+  32000x3 axis 0, 16: 0.86
+  32768x3 axis 0, 16: 0.80
+  65536x3 axis 0, 16: 0.56
+  128256x3 axis 0, 16: 0.40
+  131072x3 axis 0, 16: 0.40 (rule)
+  151936x3 axis 0, 16: 0.39 (rule)
+  262144x3 axis 0, 16: 0.39 (rule)
+  524288x3 axis 0, 16: 0.34 (rule)
+  1048576x3 axis 0, 16: 0.32 (rule)
+  2097152x3 axis 0, 16: 0.31
+  32000x3 axis 0, 64: 0.72
+  32768x3 axis 0, 64: 0.64
+  65536x3 axis 0, 64: 0.37
+  128256x3 axis 0, 64: 0.23
+  131072x3 axis 0, 64: 0.22 (rule)
+  151936x3 axis 0, 64: 0.21 (rule)
+  262144x3 axis 0, 64: 0.16 (rule)
+  524288x3 axis 0, 64: 0.12 (rule)
+  1048576x3 axis 0, 64: 0.10 (rule)
+  2097152x3 axis 0, 64: 0.09
+  128256x3 axis 0, 256: 0.66
+  131072x3 axis 0, 256: 0.60 (rule)
+  151936x3 axis 0, 256: 0.57 (rule)
+  262144x3 axis 0, 256: 0.38 (rule)
+  524288x3 axis 0, 256: 0.23 (rule)
+  1048576x3 axis 0, 256: 0.15 (rule)
+  2097152x3 axis 0, 256: 0.11
+  65536x3 axis 0, 1024: 0.63
+  128256x3 axis 0, 1024: 0.36
+  131072x3 axis 0, 1024: 0.32 (rule)
+  151936x3 axis 0, 1024: 0.30 (rule)
+  262144x3 axis 0, 1024: 0.19 (rule)
+  524288x3 axis 0, 1024: 0.10 (rule)
+  1048576x3 axis 0, 1024: 0.05 (rule)
+  2097152x3 axis 0, 1024: 0.03
+  65536x3 axis 0, 2048: 0.64
+  128256x3 axis 0, 2048: 0.36
+  131072x3 axis 0, 2048: 0.32
+  151936x3 axis 0, 2048: 0.31
+  262144x3 axis 0, 2048: 0.19
+  524288x3 axis 0, 2048: 0.10
+  1048576x3 axis 0, 2048: 0.05
+  2097152x3 axis 0, 2048: 0.03
+  65536x3 axis 0, 4096: 0.65
+  128256x3 axis 0, 4096: 0.37
+  131072x3 axis 0, 4096: 0.32
+  151936x3 axis 0, 4096: 0.31
+  262144x3 axis 0, 4096: 0.19
+  524288x3 axis 0, 4096: 0.10
+  1048576x3 axis 0, 4096: 0.05
+  2097152x3 axis 0, 4096: 0.03
+  32000x4 axis 0, 4: 0.86
+  32768x4 axis 0, 4: 0.86
+  65536x4 axis 0, 4: 0.74
+  128256x4 axis 0, 4: 0.71
+  131072x4 axis 0, 4: 0.63
+  32000x4 axis 0, 8: 0.75
+  32768x4 axis 0, 8: 0.75
+  65536x4 axis 0, 8: 0.55
+  128256x4 axis 0, 8: 0.48
+  131072x4 axis 0, 8: 0.44
+  262144x4 axis 0, 8: 0.62
+  524288x4 axis 0, 8: 0.58
+  1048576x4 axis 0, 8: 0.57
+  2097152x4 axis 0, 8: 0.56
+  32000x4 axis 0, 16: 0.70
+  32768x4 axis 0, 16: 0.67
+  65536x4 axis 0, 16: 0.46
+  128256x4 axis 0, 16: 0.34
+  131072x4 axis 0, 16: 0.31 (rule)
+  262144x4 axis 0, 16: 0.38 (rule)
+  524288x4 axis 0, 16: 0.33 (rule)
+  1048576x4 axis 0, 16: 0.32 (rule)
+  2097152x4 axis 0, 16: 0.31
+  65536x4 axis 0, 64: 0.61
+  128256x4 axis 0, 64: 0.40
+  131072x4 axis 0, 64: 0.37 (rule)
+  151936x4 axis 0, 64: 0.85
+  262144x4 axis 0, 64: 0.32 (rule)
+  524288x4 axis 0, 64: 0.25 (rule)
+  1048576x4 axis 0, 64: 0.21 (rule)
+  2097152x4 axis 0, 64: 0.19
+  128256x4 axis 0, 256: 0.68
+  131072x4 axis 0, 256: 0.61 (rule)
+  151936x4 axis 0, 256: 0.84
+  262144x4 axis 0, 256: 0.43 (rule)
+  524288x4 axis 0, 256: 0.26 (rule)
+  1048576x4 axis 0, 256: 0.17 (rule)
+  2097152x4 axis 0, 256: 0.14
+  65536x4 axis 0, 1024: 0.62
+  128256x4 axis 0, 1024: 0.36
+  131072x4 axis 0, 1024: 0.32 (rule)
+  151936x4 axis 0, 1024: 0.32
+  262144x4 axis 0, 1024: 0.20 (rule)
+  524288x4 axis 0, 1024: 0.11 (rule)
+  1048576x4 axis 0, 1024: 0.06 (rule)
+  2097152x4 axis 0, 1024: 0.04
+  65536x4 axis 0, 2048: 0.64
+  128256x4 axis 0, 2048: 0.36
+  131072x4 axis 0, 2048: 0.32
+  151936x4 axis 0, 2048: 0.30
+  262144x4 axis 0, 2048: 0.20
+  524288x4 axis 0, 2048: 0.10
+  1048576x4 axis 0, 2048: 0.05
+  2097152x4 axis 0, 2048: 0.03
+  65536x4 axis 0, 4096: 0.64
+  128256x4 axis 0, 4096: 0.36
+  131072x4 axis 0, 4096: 0.33
+  151936x4 axis 0, 4096: 0.29
+  262144x4 axis 0, 4096: 0.20
+  524288x4 axis 0, 4096: 0.10
+  1048576x4 axis 0, 4096: 0.05
+  2097152x4 axis 0, 4096: 0.03
+  32000x5 axis 0, 4: 0.81
+  65536x5 axis 0, 4: 0.87
+  128256x5 axis 0, 4: 0.78
+  131072x5 axis 0, 4: 0.83
+  32000x5 axis 0, 8: 0.70
+  32768x5 axis 0, 8: 0.76
+  65536x5 axis 0, 8: 0.62
+  128256x5 axis 0, 8: 0.54
+  131072x5 axis 0, 8: 0.55
+  262144x5 axis 0, 8: 0.59
+  524288x5 axis 0, 8: 0.55
+  1048576x5 axis 0, 8: 0.53
+  32000x5 axis 0, 16: 0.62
+  32768x5 axis 0, 16: 0.66
+  65536x5 axis 0, 16: 0.47
+  128256x5 axis 0, 16: 0.34
+  131072x5 axis 0, 16: 0.36
+  262144x5 axis 0, 16: 0.36
+  524288x5 axis 0, 16: 0.31
+  1048576x5 axis 0, 16: 0.30
+  65536x5 axis 0, 64: 0.67
+  128256x5 axis 0, 64: 0.45
+  131072x5 axis 0, 64: 0.44
+  151936x5 axis 0, 64: 0.83
+  262144x5 axis 0, 64: 0.36
+  524288x5 axis 0, 64: 0.28
+  1048576x5 axis 0, 64: 0.24
+  128256x5 axis 0, 256: 0.71
+  131072x5 axis 0, 256: 0.66
+  151936x5 axis 0, 256: 0.81
+  262144x5 axis 0, 256: 0.43
+  524288x5 axis 0, 256: 0.28
+  1048576x5 axis 0, 256: 0.20
+  65536x5 axis 0, 1024: 0.63
+  128256x5 axis 0, 1024: 0.35
+  131072x5 axis 0, 1024: 0.33
+  151936x5 axis 0, 1024: 0.32
+  262144x5 axis 0, 1024: 0.20
+  524288x5 axis 0, 1024: 0.11
+  1048576x5 axis 0, 1024: 0.06
+  65536x5 axis 0, 2048: 0.64
+  128256x5 axis 0, 2048: 0.36
+  131072x5 axis 0, 2048: 0.33
+  151936x5 axis 0, 2048: 0.32
+  262144x5 axis 0, 2048: 0.19
+  524288x5 axis 0, 2048: 0.10
+  1048576x5 axis 0, 2048: 0.05
+  65536x5 axis 0, 4096: 0.65
+  128256x5 axis 0, 4096: 0.37
+  131072x5 axis 0, 4096: 0.33
+  151936x5 axis 0, 4096: 0.32
+  262144x5 axis 0, 4096: 0.19
+  524288x5 axis 0, 4096: 0.10
+  1048576x5 axis 0, 4096: 0.05
+  32000x6 axis 0, 4: 0.79
+  32768x6 axis 0, 4: 0.86
+  65536x6 axis 0, 4: 0.76
+  16384x6 axis 0, 8: 0.83
+  32000x6 axis 0, 8: 0.62
+  32768x6 axis 0, 8: 0.66
+  65536x6 axis 0, 8: 0.56
+  128256x6 axis 0, 8: 0.59
+  131072x6 axis 0, 8: 0.63
+  262144x6 axis 0, 8: 0.59
+  524288x6 axis 0, 8: 0.57
+  1048576x6 axis 0, 8: 0.56
+  16384x6 axis 0, 16: 0.80
+  32000x6 axis 0, 16: 0.57
+  32768x6 axis 0, 16: 0.56
+  65536x6 axis 0, 16: 0.40
+  128256x6 axis 0, 16: 0.38
+  131072x6 axis 0, 16: 0.39
+  151936x6 axis 0, 16: 0.81
+  262144x6 axis 0, 16: 0.35 (rule)
+  524288x6 axis 0, 16: 0.32 (rule)
+  1048576x6 axis 0, 16: 0.31
+  65536x6 axis 0, 64: 0.68
+  128256x6 axis 0, 64: 0.52
+  131072x6 axis 0, 64: 0.51
+  151936x6 axis 0, 64: 0.86
+  262144x6 axis 0, 64: 0.39 (rule)
+  524288x6 axis 0, 64: 0.32 (rule)
+  1048576x6 axis 0, 64: 0.29
+  128256x6 axis 0, 256: 0.73
+  131072x6 axis 0, 256: 0.72
+  151936x6 axis 0, 256: 0.85
+  262144x6 axis 0, 256: 0.44 (rule)
+  524288x6 axis 0, 256: 0.29 (rule)
+  1048576x6 axis 0, 256: 0.22
+  65536x6 axis 0, 1024: 0.63
+  128256x6 axis 0, 1024: 0.39
+  131072x6 axis 0, 1024: 0.37
+  151936x6 axis 0, 1024: 0.36
+  262144x6 axis 0, 1024: 0.20 (rule)
+  524288x6 axis 0, 1024: 0.11 (rule)
+  1048576x6 axis 0, 1024: 0.06
+  65536x6 axis 0, 2048: 0.64
+  128256x6 axis 0, 2048: 0.39
+  131072x6 axis 0, 2048: 0.36
+  151936x6 axis 0, 2048: 0.34
+  262144x6 axis 0, 2048: 0.20
+  524288x6 axis 0, 2048: 0.10
+  1048576x6 axis 0, 2048: 0.06
+  65536x6 axis 0, 4096: 0.64
+  128256x6 axis 0, 4096: 0.39
+  131072x6 axis 0, 4096: 0.38
+  151936x6 axis 0, 4096: 0.33
+  262144x6 axis 0, 4096: 0.19
+  524288x6 axis 0, 4096: 0.10
+  1048576x6 axis 0, 4096: 0.05
+  32000x7 axis 0, 4: 0.88
+  32768x7 axis 0, 4: 0.81
+  65536x7 axis 0, 4: 0.70
+  16384x7 axis 0, 8: 0.79
+  32000x7 axis 0, 8: 0.68
+  32768x7 axis 0, 8: 0.61
+  65536x7 axis 0, 8: 0.48
+  128256x7 axis 0, 8: 0.62
+  131072x7 axis 0, 8: 0.61
+  262144x7 axis 0, 8: 0.57
+  524288x7 axis 0, 8: 0.54
+  1048576x7 axis 0, 8: 0.53
+  16384x7 axis 0, 16: 0.74
+  32000x7 axis 0, 16: 0.56
+  32768x7 axis 0, 16: 0.49
+  65536x7 axis 0, 16: 0.35
+  128256x7 axis 0, 16: 0.38
+  131072x7 axis 0, 16: 0.38
+  151936x7 axis 0, 16: 0.69
+  262144x7 axis 0, 16: 0.33
+  524288x7 axis 0, 16: 0.30 (rule)
+  1048576x7 axis 0, 16: 0.29
+  65536x7 axis 0, 64: 0.67
+  128256x7 axis 0, 64: 0.57
+  131072x7 axis 0, 64: 0.56
+  151936x7 axis 0, 64: 0.85
+  262144x7 axis 0, 64: 0.43
+  524288x7 axis 0, 64: 0.36 (rule)
+  1048576x7 axis 0, 64: 0.32
+  128256x7 axis 0, 256: 0.76
+  131072x7 axis 0, 256: 0.74
+  151936x7 axis 0, 256: 0.80
+  262144x7 axis 0, 256: 0.46
+  524288x7 axis 0, 256: 0.30 (rule)
+  1048576x7 axis 0, 256: 0.23
+  65536x7 axis 0, 1024: 0.63
+  128256x7 axis 0, 1024: 0.39
+  131072x7 axis 0, 1024: 0.38
+  151936x7 axis 0, 1024: 0.33
+  262144x7 axis 0, 1024: 0.20
+  524288x7 axis 0, 1024: 0.11 (rule)
+  1048576x7 axis 0, 1024: 0.07
+  65536x7 axis 0, 2048: 0.64
+  128256x7 axis 0, 2048: 0.40
+  131072x7 axis 0, 2048: 0.38
+  151936x7 axis 0, 2048: 0.32
+  262144x7 axis 0, 2048: 0.20
+  524288x7 axis 0, 2048: 0.10
+  1048576x7 axis 0, 2048: 0.06
+  65536x7 axis 0, 4096: 0.65
+  128256x7 axis 0, 4096: 0.40
+  131072x7 axis 0, 4096: 0.38
+  151936x7 axis 0, 4096: 0.32
+  262144x7 axis 0, 4096: 0.19
+  524288x7 axis 0, 4096: 0.10
+  1048576x7 axis 0, 4096: 0.05
+  8192x8 axis 0, 4: 0.67
+  16384x8 axis 0, 4: 0.50
+  32000x8 axis 0, 4: 0.35
+  32768x8 axis 0, 4: 0.38
+  65536x8 axis 0, 4: 0.30
+  128256x8 axis 0, 4: 0.43
+  131072x8 axis 0, 4: 0.44
+  151936x8 axis 0, 4: 0.76
+  262144x8 axis 0, 4: 0.42
+  524288x8 axis 0, 4: 0.42
+  1048576x8 axis 0, 4: 0.41
+  8192x8 axis 0, 8: 0.79
+  16384x8 axis 0, 8: 0.58
+  32000x8 axis 0, 8: 0.39
+  32768x8 axis 0, 8: 0.42
+  65536x8 axis 0, 8: 0.32
+  128256x8 axis 0, 8: 0.44
+  131072x8 axis 0, 8: 0.45
+  151936x8 axis 0, 8: 0.78
+  262144x8 axis 0, 8: 0.43
+  524288x8 axis 0, 8: 0.42
+  1048576x8 axis 0, 8: 0.41
+  16384x8 axis 0, 16: 0.82
+  32000x8 axis 0, 16: 0.54
+  32768x8 axis 0, 16: 0.58
+  65536x8 axis 0, 16: 0.41
+  128256x8 axis 0, 16: 0.48
+  131072x8 axis 0, 16: 0.50
+  151936x8 axis 0, 16: 0.80
+  262144x8 axis 0, 16: 0.45
+  524288x8 axis 0, 16: 0.43 (rule)
+  1048576x8 axis 0, 16: 0.42
+  65536x8 axis 0, 64: 0.69
+  128256x8 axis 0, 64: 0.64
+  131072x8 axis 0, 64: 0.63
+  151936x8 axis 0, 64: 0.90
+  262144x8 axis 0, 64: 0.48
+  524288x8 axis 0, 64: 0.42 (rule)
+  1048576x8 axis 0, 64: 0.39
+  128256x8 axis 0, 256: 0.80
+  131072x8 axis 0, 256: 0.82
+  151936x8 axis 0, 256: 0.89
+  262144x8 axis 0, 256: 0.51
+  524288x8 axis 0, 256: 0.35 (rule)
+  1048576x8 axis 0, 256: 0.27
+  65536x8 axis 0, 1024: 0.63
+  128256x8 axis 0, 1024: 0.40
+  131072x8 axis 0, 1024: 0.39
+  151936x8 axis 0, 1024: 0.36
+  262144x8 axis 0, 1024: 0.21
+  524288x8 axis 0, 1024: 0.12 (rule)
+  1048576x8 axis 0, 1024: 0.07
+  65536x8 axis 0, 2048: 0.64
+  128256x8 axis 0, 2048: 0.40
+  131072x8 axis 0, 2048: 0.39
+  151936x8 axis 0, 2048: 0.35
+  262144x8 axis 0, 2048: 0.20
+  524288x8 axis 0, 2048: 0.11
+  1048576x8 axis 0, 2048: 0.06
+  65536x8 axis 0, 4096: 0.65
+  128256x8 axis 0, 4096: 0.40
+  131072x8 axis 0, 4096: 0.38
+  151936x8 axis 0, 4096: 0.34
+  262144x8 axis 0, 4096: 0.20
+  524288x8 axis 0, 4096: 0.10
+  1048576x8 axis 0, 4096: 0.05
+  8192x12 axis 0, 4: 0.73
+  16384x12 axis 0, 4: 0.60
+  32000x12 axis 0, 4: 0.42
+  32768x12 axis 0, 4: 0.51
+  65536x12 axis 0, 4: 0.62
+  128256x12 axis 0, 4: 0.58
+  131072x12 axis 0, 4: 0.60
+  151936x12 axis 0, 4: 0.73
+  262144x12 axis 0, 4: 0.58
+  524288x12 axis 0, 4: 0.58
+  8192x12 axis 0, 8: 0.84
+  16384x12 axis 0, 8: 0.66
+  32000x12 axis 0, 8: 0.49
+  32768x12 axis 0, 8: 0.56
+  65536x12 axis 0, 8: 0.65
+  128256x12 axis 0, 8: 0.59
+  131072x12 axis 0, 8: 0.61
+  151936x12 axis 0, 8: 0.74
+  262144x12 axis 0, 8: 0.59
+  524288x12 axis 0, 8: 0.59
+  32000x12 axis 0, 16: 0.60
+  32768x12 axis 0, 16: 0.70
+  65536x12 axis 0, 16: 0.71
+  128256x12 axis 0, 16: 0.64
+  131072x12 axis 0, 16: 0.64
+  151936x12 axis 0, 16: 0.77
+  262144x12 axis 0, 16: 0.61
+  524288x12 axis 0, 16: 0.59
+  128256x12 axis 0, 64: 0.78
+  131072x12 axis 0, 64: 0.75
+  151936x12 axis 0, 64: 0.87
+  262144x12 axis 0, 64: 0.63
+  524288x12 axis 0, 64: 0.57
+  128256x12 axis 0, 256: 0.87
+  131072x12 axis 0, 256: 0.86
+  151936x12 axis 0, 256: 0.87
+  262144x12 axis 0, 256: 0.57
+  524288x12 axis 0, 256: 0.43
+  65536x12 axis 0, 1024: 0.71
+  128256x12 axis 0, 1024: 0.41
+  131072x12 axis 0, 1024: 0.39
+  151936x12 axis 0, 1024: 0.36
+  262144x12 axis 0, 1024: 0.22
+  524288x12 axis 0, 1024: 0.13
+  65536x12 axis 0, 2048: 0.73
+  128256x12 axis 0, 2048: 0.40
+  131072x12 axis 0, 2048: 0.39
+  151936x12 axis 0, 2048: 0.34
+  262144x12 axis 0, 2048: 0.20
+  524288x12 axis 0, 2048: 0.11
+  65536x12 axis 0, 4096: 0.74
+  128256x12 axis 0, 4096: 0.40
+  131072x12 axis 0, 4096: 0.38
+  151936x12 axis 0, 4096: 0.33
+  262144x12 axis 0, 4096: 0.20
+  524288x12 axis 0, 4096: 0.10
+  8192x16 axis 0, 4: 0.74
+  16384x16 axis 0, 4: 0.62
+  32000x16 axis 0, 4: 0.50
+  32768x16 axis 0, 4: 0.54
+  65536x16 axis 0, 4: 0.81
+  128256x16 axis 0, 4: 0.80
+  131072x16 axis 0, 4: 0.81
+  151936x16 axis 0, 4: 0.77
+  262144x16 axis 0, 4: 0.81
+  524288x16 axis 0, 4: 0.81
+  8192x16 axis 0, 8: 0.85
+  16384x16 axis 0, 8: 0.70
+  32000x16 axis 0, 8: 0.54
+  32768x16 axis 0, 8: 0.59
+  65536x16 axis 0, 8: 0.83
+  128256x16 axis 0, 8: 0.81
+  131072x16 axis 0, 8: 0.82
+  151936x16 axis 0, 8: 0.78
+  262144x16 axis 0, 8: 0.82
+  524288x16 axis 0, 8: 0.81
+  32000x16 axis 0, 16: 0.64
+  32768x16 axis 0, 16: 0.73
+  128256x16 axis 0, 16: 0.84
+  131072x16 axis 0, 16: 0.86
+  151936x16 axis 0, 16: 0.81
+  262144x16 axis 0, 16: 0.84
+  524288x16 axis 0, 16: 0.82
+  262144x16 axis 0, 64: 0.82
+  524288x16 axis 0, 64: 0.76
+  262144x16 axis 0, 256: 0.68
+  524288x16 axis 0, 256: 0.54
+  65536x16 axis 0, 1024: 0.77
+  128256x16 axis 0, 1024: 0.41
+  131072x16 axis 0, 1024: 0.42
+  151936x16 axis 0, 1024: 0.36
+  262144x16 axis 0, 1024: 0.23
+  524288x16 axis 0, 1024: 0.14
+  65536x16 axis 0, 2048: 0.76
+  128256x16 axis 0, 2048: 0.40
+  131072x16 axis 0, 2048: 0.40
+  151936x16 axis 0, 2048: 0.34
+  262144x16 axis 0, 2048: 0.21
+  524288x16 axis 0, 2048: 0.12
+  65536x16 axis 0, 4096: 0.76
+  128256x16 axis 0, 4096: 0.39
+  131072x16 axis 0, 4096: 0.39
+  151936x16 axis 0, 4096: 0.33
+  262144x16 axis 0, 4096: 0.20
+  524288x16 axis 0, 4096: 0.11
+  2x65536x1 axis 1, 16: 0.72
+  2x262144x1 axis 1, 16: 0.33
+  2x1048576x1 axis 1, 16: 0.34
+  2x4194304x1 axis 1, 16: 0.31
+  2x65536x1 axis 1, 256: 0.53
+  2x262144x1 axis 1, 256: 0.15
+  2x1048576x1 axis 1, 256: 0.06
+  2x4194304x1 axis 1, 256: 0.03
+  2x65536x1 axis 1, 1024: 0.52
+  2x262144x1 axis 1, 1024: 0.14
+  2x1048576x1 axis 1, 1024: 0.04
+  2x4194304x1 axis 1, 1024: 0.01
+  2x65536x2 axis 1, 16: 0.50
+  2x262144x2 axis 1, 16: 0.38
+  2x1048576x2 axis 1, 16: 0.32
+  2x65536x2 axis 1, 256: 0.71
+  2x262144x2 axis 1, 256: 0.24
+  2x1048576x2 axis 1, 256: 0.10
+  2x65536x2 axis 1, 1024: 0.37
+  2x262144x2 axis 1, 1024: 0.11
+  2x1048576x2 axis 1, 1024: 0.03
+  2x16384x4 axis 1, 16: 0.74
+  2x65536x4 axis 1, 16: 0.34
+  2x262144x4 axis 1, 16: 0.34
+  2x1048576x4 axis 1, 16: 0.31
+  2x65536x4 axis 1, 256: 0.73
+  2x262144x4 axis 1, 256: 0.28
+  2x1048576x4 axis 1, 256: 0.15
+  2x65536x4 axis 1, 1024: 0.39
+  2x262144x4 axis 1, 1024: 0.12
+  2x1048576x4 axis 1, 1024: 0.04
+  2x16384x8 axis 1, 16: 0.63
+  2x65536x8 axis 1, 16: 0.51
+  2x262144x8 axis 1, 16: 0.44
+  2x65536x8 axis 1, 256: 0.89
+  2x262144x8 axis 1, 256: 0.38
+  2x65536x8 axis 1, 1024: 0.44
+  2x262144x8 axis 1, 1024: 0.13
+  2x16384x16 axis 1, 16: 0.78
+  2x65536x16 axis 1, 16: 0.87
+  2x262144x16 axis 1, 16: 0.83
+  2x262144x16 axis 1, 256: 0.57
+  2x65536x16 axis 1, 1024: 0.46
+  2x262144x16 axis 1, 1024: 0.16
+  8x32000x1 axis 1, 16: 0.74
+  8x50257x1 axis 1, 16: 0.79
+  8x65536x1 axis 1, 16: 0.45
+  8x262144x1 axis 1, 16: 0.37
+  8x1048576x1 axis 1, 16: 0.32
+  8x32000x1 axis 1, 256: 0.56
+  8x50257x1 axis 1, 256: 0.40
+  8x65536x1 axis 1, 256: 0.28
+  8x262144x1 axis 1, 256: 0.08
+  8x1048576x1 axis 1, 256: 0.04
+  8x32000x1 axis 1, 1024: 0.55
+  8x50257x1 axis 1, 1024: 0.38
+  8x65536x1 axis 1, 1024: 0.27
+  8x262144x1 axis 1, 1024: 0.07
+  8x1048576x1 axis 1, 1024: 0.02
+  8x16384x2 axis 1, 16: 0.72
+  8x65536x2 axis 1, 16: 0.44
+  8x262144x2 axis 1, 16: 0.34
+  8x65536x2 axis 1, 256: 0.38
+  8x262144x2 axis 1, 256: 0.14
+  8x16384x2 axis 1, 1024: 0.73
+  8x65536x2 axis 1, 1024: 0.19
+  8x262144x2 axis 1, 1024: 0.05
+  8x16384x4 axis 1, 16: 0.46
+  8x65536x4 axis 1, 16: 0.37
+  8x262144x4 axis 1, 16: 0.32
+  8x65536x4 axis 1, 256: 0.42
+  8x262144x4 axis 1, 256: 0.19
+  8x16384x4 axis 1, 1024: 0.74
+  8x65536x4 axis 1, 1024: 0.19
+  8x262144x4 axis 1, 1024: 0.06
+  8x16384x8 axis 1, 16: 0.57
+  8x65536x8 axis 1, 16: 0.46
+  8x65536x8 axis 1, 256: 0.52
+  8x16384x8 axis 1, 1024: 0.74
+  8x65536x8 axis 1, 1024: 0.21
+  8x65536x16 axis 1, 16: 0.86
+  8x65536x16 axis 1, 256: 0.73
+  8x16384x16 axis 1, 1024: 0.76
+  8x65536x16 axis 1, 1024: 0.24
+  32x65536x1 axis 1, 16: 0.52
+  32x262144x1 axis 1, 16: 0.36
+  32x65536x1 axis 1, 256: 0.26
+  32x262144x1 axis 1, 256: 0.08
+  32x65536x1 axis 1, 1024: 0.24
+  32x262144x1 axis 1, 1024: 0.06
+  32x16384x2 axis 1, 16: 0.75
+  32x65536x2 axis 1, 16: 0.42
+  32x65536x2 axis 1, 256: 0.34
+  32x16384x2 axis 1, 1024: 0.66
+  32x65536x2 axis 1, 1024: 0.17
+  32x16384x4 axis 1, 16: 0.53
+  32x65536x4 axis 1, 16: 0.36
+  32x65536x4 axis 1, 256: 0.39
+  32x16384x4 axis 1, 1024: 0.66
+  32x65536x4 axis 1, 1024: 0.18
+  32x16384x8 axis 1, 16: 0.56
+  32x16384x8 axis 1, 1024: 0.67
+  32x16384x16 axis 1, 1024: 0.70
+  64x32000x1 axis 1, 16: 0.80
+  64x32000x1 axis 1, 256: 0.52
+  64x50257x1 axis 1, 256: 0.45
+  64x32000x1 axis 1, 1024: 0.49
+  64x50257x1 axis 1, 1024: 0.42
+  128x65536x1 axis 1, 16: 0.58
+  128x65536x1 axis 1, 256: 0.27
+  128x65536x1 axis 1, 1024: 0.26
+  128x16384x2 axis 1, 16: 0.82
+  128x16384x2 axis 1, 1024: 0.70
+  128x16384x4 axis 1, 16: 0.56
+  128x16384x4 axis 1, 1024: 0.71
+
+## Walk under 0.9 of today's kernel on every GPU (rtx3060ti): 719 shapes
+
+| Shape, ids | Default | rtx3060ti walk / today |
+|---|---|---:|
+| 128256x1 axis 0, 4 | scalar | 0.89 |
+| 131072x1 axis 0, 4 | scalar | 0.86 |
+| 262144x1 axis 0, 4 | scalar | 0.74 |
+| 524288x1 axis 0, 4 | scalar | 0.63 |
+| 128256x1 axis 0, 8 | scalar | 0.77 |
+| 131072x1 axis 0, 8 | scalar | 0.73 |
+| 151936x1 axis 0, 8 | scalar | 0.87 |
+| 262144x1 axis 0, 8 | scalar | 0.55 |
+| 524288x1 axis 0, 8 | scalar | 0.43 |
+| 1048576x1 axis 0, 8 | scalar | 0.62 |
+| 2097152x1 axis 0, 8 | scalar | 0.58 |
+| 4194304x1 axis 0, 8 | scalar | 0.57 |
+| 8388608x1 axis 0, 8 | scalar | 0.56 |
+| 128256x1 axis 0, 16 | scalar | 0.73 |
+| 131072x1 axis 0, 16 | cuda_walk | 0.67 |
+| 151936x1 axis 0, 16 | scalar | 0.74 |
+| 262144x1 axis 0, 16 | cuda_walk | 0.46 |
+| 524288x1 axis 0, 16 | cuda_walk | 0.31 |
+| 1048576x1 axis 0, 16 | cuda_walk | 0.37 |
+| 2097152x1 axis 0, 16 | cuda_walk | 0.33 |
+| 4194304x1 axis 0, 16 | cuda_walk | 0.32 |
+| 8388608x1 axis 0, 16 | scalar | 0.31 |
+| 128256x1 axis 0, 64 | scalar | 0.54 |
+| 131072x1 axis 0, 64 | cuda_walk | 0.50 |
+| 151936x1 axis 0, 64 | scalar | 0.53 |
+| 262144x1 axis 0, 64 | cuda_walk | 0.29 |
+| 524288x1 axis 0, 64 | cuda_walk | 0.17 |
+| 1048576x1 axis 0, 64 | cuda_walk | 0.14 |
+| 2097152x1 axis 0, 64 | cuda_walk | 0.11 |
+| 4194304x1 axis 0, 64 | cuda_walk | 0.09 |
+| 8388608x1 axis 0, 64 | scalar | 0.09 |
+| 65536x1 axis 0, 256 | scalar | 0.86 |
+| 128256x1 axis 0, 256 | scalar | 0.50 |
+| 131072x1 axis 0, 256 | cuda_walk | 0.45 |
+| 151936x1 axis 0, 256 | scalar | 0.45 |
+| 262144x1 axis 0, 256 | cuda_walk | 0.24 |
+| 524288x1 axis 0, 256 | cuda_walk | 0.13 |
+| 1048576x1 axis 0, 256 | cuda_walk | 0.08 |
+| 2097152x1 axis 0, 256 | cuda_walk | 0.05 |
+| 4194304x1 axis 0, 256 | cuda_walk | 0.03 |
+| 8388608x1 axis 0, 256 | scalar | 0.03 |
+| 65536x1 axis 0, 1024 | scalar | 0.86 |
+| 128256x1 axis 0, 1024 | scalar | 0.49 |
+| 131072x1 axis 0, 1024 | cuda_walk | 0.43 |
+| 151936x1 axis 0, 1024 | scalar | 0.43 |
+| 262144x1 axis 0, 1024 | cuda_walk | 0.23 |
+| 524288x1 axis 0, 1024 | cuda_walk | 0.11 |
+| 1048576x1 axis 0, 1024 | cuda_walk | 0.07 |
+| 2097152x1 axis 0, 1024 | cuda_walk | 0.04 |
+| 4194304x1 axis 0, 1024 | cuda_walk | 0.02 |
+| 8388608x1 axis 0, 1024 | scalar | 0.01 |
+| 65536x1 axis 0, 2048 | scalar | 0.85 |
+| 128256x1 axis 0, 2048 | scalar | 0.49 |
+| 131072x1 axis 0, 2048 | scalar | 0.43 |
+| 151936x1 axis 0, 2048 | scalar | 0.43 |
+| 262144x1 axis 0, 2048 | scalar | 0.23 |
+| 524288x1 axis 0, 2048 | scalar | 0.11 |
+| 1048576x1 axis 0, 2048 | scalar | 0.07 |
+| 2097152x1 axis 0, 2048 | scalar | 0.03 |
+| 4194304x1 axis 0, 2048 | scalar | 0.02 |
+| 8388608x1 axis 0, 2048 | scalar | 0.01 |
+| 65536x1 axis 0, 4096 | scalar | 0.86 |
+| 128256x1 axis 0, 4096 | scalar | 0.49 |
+| 131072x1 axis 0, 4096 | scalar | 0.41 |
+| 151936x1 axis 0, 4096 | scalar | 0.43 |
+| 262144x1 axis 0, 4096 | scalar | 0.22 |
+| 524288x1 axis 0, 4096 | scalar | 0.11 |
+| 1048576x1 axis 0, 4096 | scalar | 0.07 |
+| 2097152x1 axis 0, 4096 | scalar | 0.03 |
+| 4194304x1 axis 0, 4096 | scalar | 0.02 |
+| 8388608x1 axis 0, 4096 | scalar | 0.01 |
+| 65536x2 axis 0, 4 | scalar | 0.85 |
+| 128256x2 axis 0, 4 | scalar | 0.81 |
+| 131072x2 axis 0, 4 | scalar | 0.73 |
+| 262144x2 axis 0, 4 | scalar | 0.63 |
+| 65536x2 axis 0, 8 | scalar | 0.71 |
+| 128256x2 axis 0, 8 | scalar | 0.60 |
+| 131072x2 axis 0, 8 | scalar | 0.55 |
+| 151936x2 axis 0, 8 | scalar | 0.77 |
+| 262144x2 axis 0, 8 | scalar | 0.43 |
+| 524288x2 axis 0, 8 | scalar | 0.61 |
+| 1048576x2 axis 0, 8 | scalar | 0.58 |
+| 2097152x2 axis 0, 8 | scalar | 0.57 |
+| 4194304x2 axis 0, 8 | scalar | 0.56 |
+| 50257x2 axis 0, 16 | scalar | 0.86 |
+| 65536x2 axis 0, 16 | scalar | 0.67 |
+| 128256x2 axis 0, 16 | scalar | 0.50 |
+| 131072x2 axis 0, 16 | cuda_walk | 0.46 |
+| 151936x2 axis 0, 16 | scalar | 0.52 |
+| 262144x2 axis 0, 16 | cuda_walk | 0.31 |
+| 524288x2 axis 0, 16 | cuda_walk | 0.37 |
+| 1048576x2 axis 0, 16 | cuda_walk | 0.33 |
+| 2097152x2 axis 0, 16 | cuda_walk | 0.32 |
+| 4194304x2 axis 0, 16 | scalar | 0.31 |
+| 50257x2 axis 0, 64 | scalar | 0.69 |
+| 65536x2 axis 0, 64 | scalar | 0.51 |
+| 128256x2 axis 0, 64 | scalar | 0.32 |
+| 131072x2 axis 0, 64 | cuda_walk | 0.29 |
+| 151936x2 axis 0, 64 | scalar | 0.31 |
+| 262144x2 axis 0, 64 | cuda_walk | 0.17 |
+| 524288x2 axis 0, 64 | cuda_walk | 0.15 |
+| 1048576x2 axis 0, 64 | cuda_walk | 0.11 |
+| 2097152x2 axis 0, 64 | cuda_walk | 0.09 |
+| 4194304x2 axis 0, 64 | scalar | 0.09 |
+| 128256x2 axis 0, 256 | cuda_scatter | 0.65 |
+| 131072x2 axis 0, 256 | cuda_walk | 0.59 |
+| 151936x2 axis 0, 256 | cuda_scatter | 0.58 |
+| 262144x2 axis 0, 256 | cuda_walk | 0.31 |
+| 524288x2 axis 0, 256 | cuda_walk | 0.22 |
+| 1048576x2 axis 0, 256 | cuda_walk | 0.13 |
+| 2097152x2 axis 0, 256 | cuda_walk | 0.09 |
+| 4194304x2 axis 0, 256 | cuda_scatter | 0.07 |
+| 50257x2 axis 0, 1024 | cuda_scatter | 0.88 |
+| 65536x2 axis 0, 1024 | cuda_scatter | 0.61 |
+| 128256x2 axis 0, 1024 | cuda_scatter | 0.35 |
+| 131072x2 axis 0, 1024 | cuda_walk | 0.32 |
+| 151936x2 axis 0, 1024 | cuda_scatter | 0.30 |
+| 262144x2 axis 0, 1024 | cuda_walk | 0.16 |
+| 524288x2 axis 0, 1024 | cuda_walk | 0.10 |
+| 1048576x2 axis 0, 1024 | cuda_walk | 0.05 |
+| 2097152x2 axis 0, 1024 | cuda_walk | 0.03 |
+| 4194304x2 axis 0, 1024 | cuda_scatter | 0.02 |
+| 65536x2 axis 0, 2048 | cuda_scatter | 0.64 |
+| 128256x2 axis 0, 2048 | cuda_scatter | 0.36 |
+| 131072x2 axis 0, 2048 | cuda_scatter | 0.32 |
+| 151936x2 axis 0, 2048 | cuda_scatter | 0.29 |
+| 262144x2 axis 0, 2048 | cuda_scatter | 0.16 |
+| 524288x2 axis 0, 2048 | cuda_scatter | 0.10 |
+| 1048576x2 axis 0, 2048 | cuda_scatter | 0.05 |
+| 2097152x2 axis 0, 2048 | cuda_scatter | 0.03 |
+| 4194304x2 axis 0, 2048 | cuda_scatter | 0.02 |
+| 65536x2 axis 0, 4096 | cuda_scatter | 0.64 |
+| 128256x2 axis 0, 4096 | cuda_scatter | 0.36 |
+| 131072x2 axis 0, 4096 | cuda_scatter | 0.32 |
+| 151936x2 axis 0, 4096 | cuda_scatter | 0.29 |
+| 262144x2 axis 0, 4096 | cuda_scatter | 0.16 |
+| 524288x2 axis 0, 4096 | cuda_scatter | 0.10 |
+| 1048576x2 axis 0, 4096 | cuda_scatter | 0.05 |
+| 2097152x2 axis 0, 4096 | cuda_scatter | 0.03 |
+| 4194304x2 axis 0, 4096 | cuda_scatter | 0.01 |
+| 65536x3 axis 0, 4 | scalar | 0.88 |
+| 128256x3 axis 0, 4 | scalar | 0.74 |
+| 131072x3 axis 0, 4 | scalar | 0.80 |
+| 151936x3 axis 0, 4 | scalar | 0.85 |
+| 32000x3 axis 0, 8 | scalar | 0.85 |
+| 32768x3 axis 0, 8 | scalar | 0.83 |
+| 65536x3 axis 0, 8 | scalar | 0.66 |
+| 128256x3 axis 0, 8 | scalar | 0.51 |
+| 131072x3 axis 0, 8 | scalar | 0.56 |
+| 151936x3 axis 0, 8 | scalar | 0.58 |
+| 262144x3 axis 0, 8 | scalar | 0.63 |
+| 524288x3 axis 0, 8 | scalar | 0.59 |
+| 1048576x3 axis 0, 8 | scalar | 0.56 |
+| 2097152x3 axis 0, 8 | scalar | 0.56 |
+| 32000x3 axis 0, 16 | scalar | 0.86 |
+| 32768x3 axis 0, 16 | scalar | 0.80 |
+| 65536x3 axis 0, 16 | scalar | 0.56 |
+| 128256x3 axis 0, 16 | scalar | 0.40 |
+| 131072x3 axis 0, 16 | cuda_walk | 0.40 |
+| 151936x3 axis 0, 16 | cuda_walk | 0.39 |
+| 262144x3 axis 0, 16 | cuda_walk | 0.39 |
+| 524288x3 axis 0, 16 | cuda_walk | 0.34 |
+| 1048576x3 axis 0, 16 | cuda_walk | 0.32 |
+| 2097152x3 axis 0, 16 | scalar | 0.31 |
+| 32000x3 axis 0, 64 | scalar | 0.72 |
+| 32768x3 axis 0, 64 | scalar | 0.64 |
+| 65536x3 axis 0, 64 | scalar | 0.37 |
+| 128256x3 axis 0, 64 | scalar | 0.23 |
+| 131072x3 axis 0, 64 | cuda_walk | 0.22 |
+| 151936x3 axis 0, 64 | cuda_walk | 0.21 |
+| 262144x3 axis 0, 64 | cuda_walk | 0.16 |
+| 524288x3 axis 0, 64 | cuda_walk | 0.12 |
+| 1048576x3 axis 0, 64 | cuda_walk | 0.10 |
+| 2097152x3 axis 0, 64 | scalar | 0.09 |
+| 128256x3 axis 0, 256 | cuda_scatter | 0.66 |
+| 131072x3 axis 0, 256 | cuda_walk | 0.60 |
+| 151936x3 axis 0, 256 | cuda_walk | 0.57 |
+| 262144x3 axis 0, 256 | cuda_walk | 0.38 |
+| 524288x3 axis 0, 256 | cuda_walk | 0.23 |
+| 1048576x3 axis 0, 256 | cuda_walk | 0.15 |
+| 2097152x3 axis 0, 256 | cuda_scatter | 0.11 |
+| 65536x3 axis 0, 1024 | cuda_scatter | 0.63 |
+| 128256x3 axis 0, 1024 | cuda_scatter | 0.36 |
+| 131072x3 axis 0, 1024 | cuda_walk | 0.32 |
+| 151936x3 axis 0, 1024 | cuda_walk | 0.30 |
+| 262144x3 axis 0, 1024 | cuda_walk | 0.19 |
+| 524288x3 axis 0, 1024 | cuda_walk | 0.10 |
+| 1048576x3 axis 0, 1024 | cuda_walk | 0.05 |
+| 2097152x3 axis 0, 1024 | cuda_scatter | 0.03 |
+| 65536x3 axis 0, 2048 | cuda_scatter | 0.64 |
+| 128256x3 axis 0, 2048 | cuda_scatter | 0.36 |
+| 131072x3 axis 0, 2048 | cuda_scatter | 0.32 |
+| 151936x3 axis 0, 2048 | cuda_scatter | 0.31 |
+| 262144x3 axis 0, 2048 | cuda_scatter | 0.19 |
+| 524288x3 axis 0, 2048 | cuda_scatter | 0.10 |
+| 1048576x3 axis 0, 2048 | cuda_scatter | 0.05 |
+| 2097152x3 axis 0, 2048 | cuda_scatter | 0.03 |
+| 65536x3 axis 0, 4096 | cuda_scatter | 0.65 |
+| 128256x3 axis 0, 4096 | cuda_scatter | 0.37 |
+| 131072x3 axis 0, 4096 | cuda_scatter | 0.32 |
+| 151936x3 axis 0, 4096 | cuda_scatter | 0.31 |
+| 262144x3 axis 0, 4096 | cuda_scatter | 0.19 |
+| 524288x3 axis 0, 4096 | cuda_scatter | 0.10 |
+| 1048576x3 axis 0, 4096 | cuda_scatter | 0.05 |
+| 2097152x3 axis 0, 4096 | cuda_scatter | 0.03 |
+| 32000x4 axis 0, 4 | scalar | 0.86 |
+| 32768x4 axis 0, 4 | scalar | 0.86 |
+| 65536x4 axis 0, 4 | scalar | 0.74 |
+| 128256x4 axis 0, 4 | scalar | 0.71 |
+| 131072x4 axis 0, 4 | scalar | 0.63 |
+| 32000x4 axis 0, 8 | scalar | 0.75 |
+| 32768x4 axis 0, 8 | scalar | 0.75 |
+| 65536x4 axis 0, 8 | scalar | 0.55 |
+| 128256x4 axis 0, 8 | scalar | 0.48 |
+| 131072x4 axis 0, 8 | scalar | 0.44 |
+| 262144x4 axis 0, 8 | scalar | 0.62 |
+| 524288x4 axis 0, 8 | scalar | 0.58 |
+| 1048576x4 axis 0, 8 | scalar | 0.57 |
+| 2097152x4 axis 0, 8 | scalar | 0.56 |
+| 32000x4 axis 0, 16 | scalar | 0.70 |
+| 32768x4 axis 0, 16 | scalar | 0.67 |
+| 65536x4 axis 0, 16 | scalar | 0.46 |
+| 128256x4 axis 0, 16 | scalar | 0.34 |
+| 131072x4 axis 0, 16 | cuda_walk | 0.31 |
+| 262144x4 axis 0, 16 | cuda_walk | 0.38 |
+| 524288x4 axis 0, 16 | cuda_walk | 0.33 |
+| 1048576x4 axis 0, 16 | cuda_walk | 0.32 |
+| 2097152x4 axis 0, 16 | scalar | 0.31 |
+| 65536x4 axis 0, 64 | cuda_scatter | 0.61 |
+| 128256x4 axis 0, 64 | cuda_scatter | 0.40 |
+| 131072x4 axis 0, 64 | cuda_walk | 0.37 |
+| 151936x4 axis 0, 64 | cuda_scatter | 0.85 |
+| 262144x4 axis 0, 64 | cuda_walk | 0.32 |
+| 524288x4 axis 0, 64 | cuda_walk | 0.25 |
+| 1048576x4 axis 0, 64 | cuda_walk | 0.21 |
+| 2097152x4 axis 0, 64 | cuda_scatter | 0.19 |
+| 128256x4 axis 0, 256 | cuda_scatter | 0.68 |
+| 131072x4 axis 0, 256 | cuda_walk | 0.61 |
+| 151936x4 axis 0, 256 | cuda_scatter | 0.84 |
+| 262144x4 axis 0, 256 | cuda_walk | 0.43 |
+| 524288x4 axis 0, 256 | cuda_walk | 0.26 |
+| 1048576x4 axis 0, 256 | cuda_walk | 0.17 |
+| 2097152x4 axis 0, 256 | cuda_scatter | 0.14 |
+| 65536x4 axis 0, 1024 | cuda_scatter | 0.62 |
+| 128256x4 axis 0, 1024 | cuda_scatter | 0.36 |
+| 131072x4 axis 0, 1024 | cuda_walk | 0.32 |
+| 151936x4 axis 0, 1024 | cuda_scatter | 0.32 |
+| 262144x4 axis 0, 1024 | cuda_walk | 0.20 |
+| 524288x4 axis 0, 1024 | cuda_walk | 0.11 |
+| 1048576x4 axis 0, 1024 | cuda_walk | 0.06 |
+| 2097152x4 axis 0, 1024 | cuda_scatter | 0.04 |
+| 65536x4 axis 0, 2048 | cuda_scatter | 0.64 |
+| 128256x4 axis 0, 2048 | cuda_scatter | 0.36 |
+| 131072x4 axis 0, 2048 | cuda_scatter | 0.32 |
+| 151936x4 axis 0, 2048 | cuda_scatter | 0.30 |
+| 262144x4 axis 0, 2048 | cuda_scatter | 0.20 |
+| 524288x4 axis 0, 2048 | cuda_scatter | 0.10 |
+| 1048576x4 axis 0, 2048 | cuda_scatter | 0.05 |
+| 2097152x4 axis 0, 2048 | cuda_scatter | 0.03 |
+| 65536x4 axis 0, 4096 | cuda_scatter | 0.64 |
+| 128256x4 axis 0, 4096 | cuda_scatter | 0.36 |
+| 131072x4 axis 0, 4096 | cuda_scatter | 0.33 |
+| 151936x4 axis 0, 4096 | cuda_scatter | 0.29 |
+| 262144x4 axis 0, 4096 | cuda_scatter | 0.20 |
+| 524288x4 axis 0, 4096 | cuda_scatter | 0.10 |
+| 1048576x4 axis 0, 4096 | cuda_scatter | 0.05 |
+| 2097152x4 axis 0, 4096 | cuda_scatter | 0.03 |
+| 32000x5 axis 0, 4 | scalar | 0.81 |
+| 65536x5 axis 0, 4 | scalar | 0.87 |
+| 128256x5 axis 0, 4 | scalar | 0.78 |
+| 131072x5 axis 0, 4 | scalar | 0.83 |
+| 32000x5 axis 0, 8 | scalar | 0.70 |
+| 32768x5 axis 0, 8 | scalar | 0.76 |
+| 65536x5 axis 0, 8 | scalar | 0.62 |
+| 128256x5 axis 0, 8 | scalar | 0.54 |
+| 131072x5 axis 0, 8 | scalar | 0.55 |
+| 262144x5 axis 0, 8 | scalar | 0.59 |
+| 524288x5 axis 0, 8 | scalar | 0.55 |
+| 1048576x5 axis 0, 8 | scalar | 0.53 |
+| 32000x5 axis 0, 16 | scalar | 0.62 |
+| 32768x5 axis 0, 16 | scalar | 0.66 |
+| 65536x5 axis 0, 16 | scalar | 0.47 |
+| 128256x5 axis 0, 16 | scalar | 0.34 |
+| 131072x5 axis 0, 16 | scalar | 0.36 |
+| 262144x5 axis 0, 16 | scalar | 0.36 |
+| 524288x5 axis 0, 16 | scalar | 0.31 |
+| 1048576x5 axis 0, 16 | scalar | 0.30 |
+| 65536x5 axis 0, 64 | cuda_scatter | 0.67 |
+| 128256x5 axis 0, 64 | cuda_scatter | 0.45 |
+| 131072x5 axis 0, 64 | cuda_scatter | 0.44 |
+| 151936x5 axis 0, 64 | cuda_scatter | 0.83 |
+| 262144x5 axis 0, 64 | cuda_scatter | 0.36 |
+| 524288x5 axis 0, 64 | cuda_scatter | 0.28 |
+| 1048576x5 axis 0, 64 | cuda_scatter | 0.24 |
+| 128256x5 axis 0, 256 | cuda_scatter | 0.71 |
+| 131072x5 axis 0, 256 | cuda_scatter | 0.66 |
+| 151936x5 axis 0, 256 | cuda_scatter | 0.81 |
+| 262144x5 axis 0, 256 | cuda_scatter | 0.43 |
+| 524288x5 axis 0, 256 | cuda_scatter | 0.28 |
+| 1048576x5 axis 0, 256 | cuda_scatter | 0.20 |
+| 65536x5 axis 0, 1024 | cuda_scatter | 0.63 |
+| 128256x5 axis 0, 1024 | cuda_scatter | 0.35 |
+| 131072x5 axis 0, 1024 | cuda_scatter | 0.33 |
+| 151936x5 axis 0, 1024 | cuda_scatter | 0.32 |
+| 262144x5 axis 0, 1024 | cuda_scatter | 0.20 |
+| 524288x5 axis 0, 1024 | cuda_scatter | 0.11 |
+| 1048576x5 axis 0, 1024 | cuda_scatter | 0.06 |
+| 65536x5 axis 0, 2048 | cuda_scatter | 0.64 |
+| 128256x5 axis 0, 2048 | cuda_scatter | 0.36 |
+| 131072x5 axis 0, 2048 | cuda_scatter | 0.33 |
+| 151936x5 axis 0, 2048 | cuda_scatter | 0.32 |
+| 262144x5 axis 0, 2048 | cuda_scatter | 0.19 |
+| 524288x5 axis 0, 2048 | cuda_scatter | 0.10 |
+| 1048576x5 axis 0, 2048 | cuda_scatter | 0.05 |
+| 65536x5 axis 0, 4096 | cuda_scatter | 0.65 |
+| 128256x5 axis 0, 4096 | cuda_scatter | 0.37 |
+| 131072x5 axis 0, 4096 | cuda_scatter | 0.33 |
+| 151936x5 axis 0, 4096 | cuda_scatter | 0.32 |
+| 262144x5 axis 0, 4096 | cuda_scatter | 0.19 |
+| 524288x5 axis 0, 4096 | cuda_scatter | 0.10 |
+| 1048576x5 axis 0, 4096 | cuda_scatter | 0.05 |
+| 32000x6 axis 0, 4 | scalar | 0.79 |
+| 32768x6 axis 0, 4 | scalar | 0.86 |
+| 65536x6 axis 0, 4 | scalar | 0.76 |
+| 16384x6 axis 0, 8 | scalar | 0.83 |
+| 32000x6 axis 0, 8 | scalar | 0.62 |
+| 32768x6 axis 0, 8 | scalar | 0.66 |
+| 65536x6 axis 0, 8 | scalar | 0.56 |
+| 128256x6 axis 0, 8 | scalar | 0.59 |
+| 131072x6 axis 0, 8 | scalar | 0.63 |
+| 262144x6 axis 0, 8 | scalar | 0.59 |
+| 524288x6 axis 0, 8 | scalar | 0.57 |
+| 1048576x6 axis 0, 8 | scalar | 0.56 |
+| 16384x6 axis 0, 16 | scalar | 0.80 |
+| 32000x6 axis 0, 16 | scalar | 0.57 |
+| 32768x6 axis 0, 16 | scalar | 0.56 |
+| 65536x6 axis 0, 16 | scalar | 0.40 |
+| 128256x6 axis 0, 16 | scalar | 0.38 |
+| 131072x6 axis 0, 16 | scalar | 0.39 |
+| 151936x6 axis 0, 16 | scalar | 0.81 |
+| 262144x6 axis 0, 16 | cuda_walk | 0.35 |
+| 524288x6 axis 0, 16 | cuda_walk | 0.32 |
+| 1048576x6 axis 0, 16 | scalar | 0.31 |
+| 65536x6 axis 0, 64 | cuda_scatter | 0.68 |
+| 128256x6 axis 0, 64 | cuda_scatter | 0.52 |
+| 131072x6 axis 0, 64 | cuda_scatter | 0.51 |
+| 151936x6 axis 0, 64 | cuda_scatter | 0.86 |
+| 262144x6 axis 0, 64 | cuda_walk | 0.39 |
+| 524288x6 axis 0, 64 | cuda_walk | 0.32 |
+| 1048576x6 axis 0, 64 | cuda_scatter | 0.29 |
+| 128256x6 axis 0, 256 | cuda_scatter | 0.73 |
+| 131072x6 axis 0, 256 | cuda_scatter | 0.72 |
+| 151936x6 axis 0, 256 | cuda_scatter | 0.85 |
+| 262144x6 axis 0, 256 | cuda_walk | 0.44 |
+| 524288x6 axis 0, 256 | cuda_walk | 0.29 |
+| 1048576x6 axis 0, 256 | cuda_scatter | 0.22 |
+| 65536x6 axis 0, 1024 | cuda_scatter | 0.63 |
+| 128256x6 axis 0, 1024 | cuda_scatter | 0.39 |
+| 131072x6 axis 0, 1024 | cuda_scatter | 0.37 |
+| 151936x6 axis 0, 1024 | cuda_scatter | 0.36 |
+| 262144x6 axis 0, 1024 | cuda_walk | 0.20 |
+| 524288x6 axis 0, 1024 | cuda_walk | 0.11 |
+| 1048576x6 axis 0, 1024 | cuda_scatter | 0.06 |
+| 65536x6 axis 0, 2048 | cuda_scatter | 0.64 |
+| 128256x6 axis 0, 2048 | cuda_scatter | 0.39 |
+| 131072x6 axis 0, 2048 | cuda_scatter | 0.36 |
+| 151936x6 axis 0, 2048 | cuda_scatter | 0.34 |
+| 262144x6 axis 0, 2048 | cuda_scatter | 0.20 |
+| 524288x6 axis 0, 2048 | cuda_scatter | 0.10 |
+| 1048576x6 axis 0, 2048 | cuda_scatter | 0.06 |
+| 65536x6 axis 0, 4096 | cuda_scatter | 0.64 |
+| 128256x6 axis 0, 4096 | cuda_scatter | 0.39 |
+| 131072x6 axis 0, 4096 | cuda_scatter | 0.38 |
+| 151936x6 axis 0, 4096 | cuda_scatter | 0.33 |
+| 262144x6 axis 0, 4096 | cuda_scatter | 0.19 |
+| 524288x6 axis 0, 4096 | cuda_scatter | 0.10 |
+| 1048576x6 axis 0, 4096 | cuda_scatter | 0.05 |
+| 32000x7 axis 0, 4 | scalar | 0.88 |
+| 32768x7 axis 0, 4 | scalar | 0.81 |
+| 65536x7 axis 0, 4 | scalar | 0.70 |
+| 16384x7 axis 0, 8 | scalar | 0.79 |
+| 32000x7 axis 0, 8 | scalar | 0.68 |
+| 32768x7 axis 0, 8 | scalar | 0.61 |
+| 65536x7 axis 0, 8 | scalar | 0.48 |
+| 128256x7 axis 0, 8 | scalar | 0.62 |
+| 131072x7 axis 0, 8 | scalar | 0.61 |
+| 262144x7 axis 0, 8 | scalar | 0.57 |
+| 524288x7 axis 0, 8 | scalar | 0.54 |
+| 1048576x7 axis 0, 8 | scalar | 0.53 |
+| 16384x7 axis 0, 16 | scalar | 0.74 |
+| 32000x7 axis 0, 16 | scalar | 0.56 |
+| 32768x7 axis 0, 16 | scalar | 0.49 |
+| 65536x7 axis 0, 16 | scalar | 0.35 |
+| 128256x7 axis 0, 16 | scalar | 0.38 |
+| 131072x7 axis 0, 16 | scalar | 0.38 |
+| 151936x7 axis 0, 16 | scalar | 0.69 |
+| 262144x7 axis 0, 16 | scalar | 0.33 |
+| 524288x7 axis 0, 16 | cuda_walk | 0.30 |
+| 1048576x7 axis 0, 16 | scalar | 0.29 |
+| 65536x7 axis 0, 64 | cuda_scatter | 0.67 |
+| 128256x7 axis 0, 64 | cuda_scatter | 0.57 |
+| 131072x7 axis 0, 64 | cuda_scatter | 0.56 |
+| 151936x7 axis 0, 64 | cuda_scatter | 0.85 |
+| 262144x7 axis 0, 64 | cuda_scatter | 0.43 |
+| 524288x7 axis 0, 64 | cuda_walk | 0.36 |
+| 1048576x7 axis 0, 64 | cuda_scatter | 0.32 |
+| 128256x7 axis 0, 256 | cuda_scatter | 0.76 |
+| 131072x7 axis 0, 256 | cuda_scatter | 0.74 |
+| 151936x7 axis 0, 256 | cuda_scatter | 0.80 |
+| 262144x7 axis 0, 256 | cuda_scatter | 0.46 |
+| 524288x7 axis 0, 256 | cuda_walk | 0.30 |
+| 1048576x7 axis 0, 256 | cuda_scatter | 0.23 |
+| 65536x7 axis 0, 1024 | cuda_scatter | 0.63 |
+| 128256x7 axis 0, 1024 | cuda_scatter | 0.39 |
+| 131072x7 axis 0, 1024 | cuda_scatter | 0.38 |
+| 151936x7 axis 0, 1024 | cuda_scatter | 0.33 |
+| 262144x7 axis 0, 1024 | cuda_scatter | 0.20 |
+| 524288x7 axis 0, 1024 | cuda_walk | 0.11 |
+| 1048576x7 axis 0, 1024 | cuda_scatter | 0.07 |
+| 65536x7 axis 0, 2048 | cuda_scatter | 0.64 |
+| 128256x7 axis 0, 2048 | cuda_scatter | 0.40 |
+| 131072x7 axis 0, 2048 | cuda_scatter | 0.38 |
+| 151936x7 axis 0, 2048 | cuda_scatter | 0.32 |
+| 262144x7 axis 0, 2048 | cuda_scatter | 0.20 |
+| 524288x7 axis 0, 2048 | cuda_scatter | 0.10 |
+| 1048576x7 axis 0, 2048 | cuda_scatter | 0.06 |
+| 65536x7 axis 0, 4096 | cuda_scatter | 0.65 |
+| 128256x7 axis 0, 4096 | cuda_scatter | 0.40 |
+| 131072x7 axis 0, 4096 | cuda_scatter | 0.38 |
+| 151936x7 axis 0, 4096 | cuda_scatter | 0.32 |
+| 262144x7 axis 0, 4096 | cuda_scatter | 0.19 |
+| 524288x7 axis 0, 4096 | cuda_scatter | 0.10 |
+| 1048576x7 axis 0, 4096 | cuda_scatter | 0.05 |
+| 8192x8 axis 0, 4 | cuda_scatter | 0.67 |
+| 16384x8 axis 0, 4 | cuda_scatter | 0.50 |
+| 32000x8 axis 0, 4 | cuda_scatter | 0.35 |
+| 32768x8 axis 0, 4 | cuda_scatter | 0.38 |
+| 65536x8 axis 0, 4 | cuda_scatter | 0.30 |
+| 128256x8 axis 0, 4 | cuda_scatter | 0.43 |
+| 131072x8 axis 0, 4 | cuda_scatter | 0.44 |
+| 151936x8 axis 0, 4 | cuda_scatter | 0.76 |
+| 262144x8 axis 0, 4 | cuda_scatter | 0.42 |
+| 524288x8 axis 0, 4 | cuda_scatter | 0.42 |
+| 1048576x8 axis 0, 4 | cuda_scatter | 0.41 |
+| 8192x8 axis 0, 8 | cuda_scatter | 0.79 |
+| 16384x8 axis 0, 8 | cuda_scatter | 0.58 |
+| 32000x8 axis 0, 8 | cuda_scatter | 0.39 |
+| 32768x8 axis 0, 8 | cuda_scatter | 0.42 |
+| 65536x8 axis 0, 8 | cuda_scatter | 0.32 |
+| 128256x8 axis 0, 8 | cuda_scatter | 0.44 |
+| 131072x8 axis 0, 8 | cuda_scatter | 0.45 |
+| 151936x8 axis 0, 8 | cuda_scatter | 0.78 |
+| 262144x8 axis 0, 8 | cuda_scatter | 0.43 |
+| 524288x8 axis 0, 8 | cuda_scatter | 0.42 |
+| 1048576x8 axis 0, 8 | cuda_scatter | 0.41 |
+| 16384x8 axis 0, 16 | cuda_scatter | 0.82 |
+| 32000x8 axis 0, 16 | cuda_scatter | 0.54 |
+| 32768x8 axis 0, 16 | cuda_scatter | 0.58 |
+| 65536x8 axis 0, 16 | cuda_scatter | 0.41 |
+| 128256x8 axis 0, 16 | cuda_scatter | 0.48 |
+| 131072x8 axis 0, 16 | cuda_scatter | 0.50 |
+| 151936x8 axis 0, 16 | cuda_scatter | 0.80 |
+| 262144x8 axis 0, 16 | cuda_scatter | 0.45 |
+| 524288x8 axis 0, 16 | cuda_walk | 0.43 |
+| 1048576x8 axis 0, 16 | cuda_scatter | 0.42 |
+| 65536x8 axis 0, 64 | cuda_scatter | 0.69 |
+| 128256x8 axis 0, 64 | cuda_scatter | 0.64 |
+| 131072x8 axis 0, 64 | cuda_scatter | 0.63 |
+| 151936x8 axis 0, 64 | cuda_scatter | 0.90 |
+| 262144x8 axis 0, 64 | cuda_scatter | 0.48 |
+| 524288x8 axis 0, 64 | cuda_walk | 0.42 |
+| 1048576x8 axis 0, 64 | cuda_scatter | 0.39 |
+| 128256x8 axis 0, 256 | cuda_scatter | 0.80 |
+| 131072x8 axis 0, 256 | cuda_scatter | 0.82 |
+| 151936x8 axis 0, 256 | cuda_scatter | 0.89 |
+| 262144x8 axis 0, 256 | cuda_scatter | 0.51 |
+| 524288x8 axis 0, 256 | cuda_walk | 0.35 |
+| 1048576x8 axis 0, 256 | cuda_scatter | 0.27 |
+| 65536x8 axis 0, 1024 | cuda_scatter | 0.63 |
+| 128256x8 axis 0, 1024 | cuda_scatter | 0.40 |
+| 131072x8 axis 0, 1024 | cuda_scatter | 0.39 |
+| 151936x8 axis 0, 1024 | cuda_scatter | 0.36 |
+| 262144x8 axis 0, 1024 | cuda_scatter | 0.21 |
+| 524288x8 axis 0, 1024 | cuda_walk | 0.12 |
+| 1048576x8 axis 0, 1024 | cuda_scatter | 0.07 |
+| 65536x8 axis 0, 2048 | cuda_scatter | 0.64 |
+| 128256x8 axis 0, 2048 | cuda_scatter | 0.40 |
+| 131072x8 axis 0, 2048 | cuda_scatter | 0.39 |
+| 151936x8 axis 0, 2048 | cuda_scatter | 0.35 |
+| 262144x8 axis 0, 2048 | cuda_scatter | 0.20 |
+| 524288x8 axis 0, 2048 | cuda_scatter | 0.11 |
+| 1048576x8 axis 0, 2048 | cuda_scatter | 0.06 |
+| 65536x8 axis 0, 4096 | cuda_scatter | 0.65 |
+| 128256x8 axis 0, 4096 | cuda_scatter | 0.40 |
+| 131072x8 axis 0, 4096 | cuda_scatter | 0.38 |
+| 151936x8 axis 0, 4096 | cuda_scatter | 0.34 |
+| 262144x8 axis 0, 4096 | cuda_scatter | 0.20 |
+| 524288x8 axis 0, 4096 | cuda_scatter | 0.10 |
+| 1048576x8 axis 0, 4096 | cuda_scatter | 0.05 |
+| 8192x12 axis 0, 4 | cuda_scatter | 0.73 |
+| 16384x12 axis 0, 4 | cuda_scatter | 0.60 |
+| 32000x12 axis 0, 4 | cuda_scatter | 0.42 |
+| 32768x12 axis 0, 4 | cuda_scatter | 0.51 |
+| 65536x12 axis 0, 4 | cuda_scatter | 0.62 |
+| 128256x12 axis 0, 4 | cuda_scatter | 0.58 |
+| 131072x12 axis 0, 4 | cuda_scatter | 0.60 |
+| 151936x12 axis 0, 4 | cuda_scatter | 0.73 |
+| 262144x12 axis 0, 4 | cuda_scatter | 0.58 |
+| 524288x12 axis 0, 4 | cuda_scatter | 0.58 |
+| 8192x12 axis 0, 8 | cuda_scatter | 0.84 |
+| 16384x12 axis 0, 8 | cuda_scatter | 0.66 |
+| 32000x12 axis 0, 8 | cuda_scatter | 0.49 |
+| 32768x12 axis 0, 8 | cuda_scatter | 0.56 |
+| 65536x12 axis 0, 8 | cuda_scatter | 0.65 |
+| 128256x12 axis 0, 8 | cuda_scatter | 0.59 |
+| 131072x12 axis 0, 8 | cuda_scatter | 0.61 |
+| 151936x12 axis 0, 8 | cuda_scatter | 0.74 |
+| 262144x12 axis 0, 8 | cuda_scatter | 0.59 |
+| 524288x12 axis 0, 8 | cuda_scatter | 0.59 |
+| 32000x12 axis 0, 16 | cuda_scatter | 0.60 |
+| 32768x12 axis 0, 16 | cuda_scatter | 0.70 |
+| 65536x12 axis 0, 16 | cuda_scatter | 0.71 |
+| 128256x12 axis 0, 16 | cuda_scatter | 0.64 |
+| 131072x12 axis 0, 16 | cuda_scatter | 0.64 |
+| 151936x12 axis 0, 16 | cuda_scatter | 0.77 |
+| 262144x12 axis 0, 16 | cuda_scatter | 0.61 |
+| 524288x12 axis 0, 16 | cuda_scatter | 0.59 |
+| 128256x12 axis 0, 64 | cuda_scatter | 0.78 |
+| 131072x12 axis 0, 64 | cuda_scatter | 0.75 |
+| 151936x12 axis 0, 64 | cuda_scatter | 0.87 |
+| 262144x12 axis 0, 64 | cuda_scatter | 0.63 |
+| 524288x12 axis 0, 64 | cuda_scatter | 0.57 |
+| 128256x12 axis 0, 256 | cuda_scatter | 0.87 |
+| 131072x12 axis 0, 256 | cuda_scatter | 0.86 |
+| 151936x12 axis 0, 256 | cuda_scatter | 0.87 |
+| 262144x12 axis 0, 256 | cuda_scatter | 0.57 |
+| 524288x12 axis 0, 256 | cuda_scatter | 0.43 |
+| 65536x12 axis 0, 1024 | cuda_scatter | 0.71 |
+| 128256x12 axis 0, 1024 | cuda_scatter | 0.41 |
+| 131072x12 axis 0, 1024 | cuda_scatter | 0.39 |
+| 151936x12 axis 0, 1024 | cuda_scatter | 0.36 |
+| 262144x12 axis 0, 1024 | cuda_scatter | 0.22 |
+| 524288x12 axis 0, 1024 | cuda_scatter | 0.13 |
+| 65536x12 axis 0, 2048 | cuda_scatter | 0.73 |
+| 128256x12 axis 0, 2048 | cuda_scatter | 0.40 |
+| 131072x12 axis 0, 2048 | cuda_scatter | 0.39 |
+| 151936x12 axis 0, 2048 | cuda_scatter | 0.34 |
+| 262144x12 axis 0, 2048 | cuda_scatter | 0.20 |
+| 524288x12 axis 0, 2048 | cuda_scatter | 0.11 |
+| 65536x12 axis 0, 4096 | cuda_scatter | 0.74 |
+| 128256x12 axis 0, 4096 | cuda_scatter | 0.40 |
+| 131072x12 axis 0, 4096 | cuda_scatter | 0.38 |
+| 151936x12 axis 0, 4096 | cuda_scatter | 0.33 |
+| 262144x12 axis 0, 4096 | cuda_scatter | 0.20 |
+| 524288x12 axis 0, 4096 | cuda_scatter | 0.10 |
+| 8192x16 axis 0, 4 | cuda_scatter | 0.74 |
+| 16384x16 axis 0, 4 | cuda_scatter | 0.62 |
+| 32000x16 axis 0, 4 | cuda_scatter | 0.50 |
+| 32768x16 axis 0, 4 | cuda_scatter | 0.54 |
+| 65536x16 axis 0, 4 | cuda_scatter | 0.81 |
+| 128256x16 axis 0, 4 | cuda_scatter | 0.80 |
+| 131072x16 axis 0, 4 | cuda_scatter | 0.81 |
+| 151936x16 axis 0, 4 | cuda_scatter | 0.77 |
+| 262144x16 axis 0, 4 | cuda_scatter | 0.81 |
+| 524288x16 axis 0, 4 | cuda_scatter | 0.81 |
+| 8192x16 axis 0, 8 | cuda_scatter | 0.85 |
+| 16384x16 axis 0, 8 | cuda_scatter | 0.70 |
+| 32000x16 axis 0, 8 | cuda_scatter | 0.54 |
+| 32768x16 axis 0, 8 | cuda_scatter | 0.59 |
+| 65536x16 axis 0, 8 | cuda_scatter | 0.83 |
+| 128256x16 axis 0, 8 | cuda_scatter | 0.81 |
+| 131072x16 axis 0, 8 | cuda_scatter | 0.82 |
+| 151936x16 axis 0, 8 | cuda_scatter | 0.78 |
+| 262144x16 axis 0, 8 | cuda_scatter | 0.82 |
+| 524288x16 axis 0, 8 | cuda_scatter | 0.81 |
+| 32000x16 axis 0, 16 | cuda_scatter | 0.64 |
+| 32768x16 axis 0, 16 | cuda_scatter | 0.73 |
+| 128256x16 axis 0, 16 | cuda_scatter | 0.84 |
+| 131072x16 axis 0, 16 | cuda_scatter | 0.86 |
+| 151936x16 axis 0, 16 | cuda_scatter | 0.81 |
+| 262144x16 axis 0, 16 | cuda_scatter | 0.84 |
+| 524288x16 axis 0, 16 | cuda_scatter | 0.82 |
+| 262144x16 axis 0, 64 | cuda_scatter | 0.82 |
+| 524288x16 axis 0, 64 | cuda_scatter | 0.76 |
+| 262144x16 axis 0, 256 | cuda_scatter | 0.68 |
+| 524288x16 axis 0, 256 | cuda_scatter | 0.54 |
+| 65536x16 axis 0, 1024 | cuda_scatter | 0.77 |
+| 128256x16 axis 0, 1024 | cuda_scatter | 0.41 |
+| 131072x16 axis 0, 1024 | cuda_scatter | 0.42 |
+| 151936x16 axis 0, 1024 | cuda_scatter | 0.36 |
+| 262144x16 axis 0, 1024 | cuda_scatter | 0.23 |
+| 524288x16 axis 0, 1024 | cuda_scatter | 0.14 |
+| 65536x16 axis 0, 2048 | cuda_scatter | 0.76 |
+| 128256x16 axis 0, 2048 | cuda_scatter | 0.40 |
+| 131072x16 axis 0, 2048 | cuda_scatter | 0.40 |
+| 151936x16 axis 0, 2048 | cuda_scatter | 0.34 |
+| 262144x16 axis 0, 2048 | cuda_scatter | 0.21 |
+| 524288x16 axis 0, 2048 | cuda_scatter | 0.12 |
+| 65536x16 axis 0, 4096 | cuda_scatter | 0.76 |
+| 128256x16 axis 0, 4096 | cuda_scatter | 0.39 |
+| 131072x16 axis 0, 4096 | cuda_scatter | 0.39 |
+| 151936x16 axis 0, 4096 | cuda_scatter | 0.33 |
+| 262144x16 axis 0, 4096 | cuda_scatter | 0.20 |
+| 524288x16 axis 0, 4096 | cuda_scatter | 0.11 |
+| 2x65536x1 axis 1, 16 | scalar | 0.72 |
+| 2x262144x1 axis 1, 16 | scalar | 0.33 |
+| 2x1048576x1 axis 1, 16 | scalar | 0.34 |
+| 2x4194304x1 axis 1, 16 | scalar | 0.31 |
+| 2x65536x1 axis 1, 256 | scalar | 0.53 |
+| 2x262144x1 axis 1, 256 | scalar | 0.15 |
+| 2x1048576x1 axis 1, 256 | scalar | 0.06 |
+| 2x4194304x1 axis 1, 256 | scalar | 0.03 |
+| 2x65536x1 axis 1, 1024 | scalar | 0.52 |
+| 2x262144x1 axis 1, 1024 | scalar | 0.14 |
+| 2x1048576x1 axis 1, 1024 | scalar | 0.04 |
+| 2x4194304x1 axis 1, 1024 | scalar | 0.01 |
+| 2x65536x2 axis 1, 16 | scalar | 0.50 |
+| 2x262144x2 axis 1, 16 | scalar | 0.38 |
+| 2x1048576x2 axis 1, 16 | scalar | 0.32 |
+| 2x65536x2 axis 1, 256 | cuda_scatter | 0.71 |
+| 2x262144x2 axis 1, 256 | cuda_scatter | 0.24 |
+| 2x1048576x2 axis 1, 256 | cuda_scatter | 0.10 |
+| 2x65536x2 axis 1, 1024 | cuda_scatter | 0.37 |
+| 2x262144x2 axis 1, 1024 | cuda_scatter | 0.11 |
+| 2x1048576x2 axis 1, 1024 | cuda_scatter | 0.03 |
+| 2x16384x4 axis 1, 16 | scalar | 0.74 |
+| 2x65536x4 axis 1, 16 | scalar | 0.34 |
+| 2x262144x4 axis 1, 16 | scalar | 0.34 |
+| 2x1048576x4 axis 1, 16 | scalar | 0.31 |
+| 2x65536x4 axis 1, 256 | cuda_scatter | 0.73 |
+| 2x262144x4 axis 1, 256 | cuda_scatter | 0.28 |
+| 2x1048576x4 axis 1, 256 | cuda_scatter | 0.15 |
+| 2x65536x4 axis 1, 1024 | cuda_scatter | 0.39 |
+| 2x262144x4 axis 1, 1024 | cuda_scatter | 0.12 |
+| 2x1048576x4 axis 1, 1024 | cuda_scatter | 0.04 |
+| 2x16384x8 axis 1, 16 | cuda_scatter | 0.63 |
+| 2x65536x8 axis 1, 16 | cuda_scatter | 0.51 |
+| 2x262144x8 axis 1, 16 | cuda_scatter | 0.44 |
+| 2x65536x8 axis 1, 256 | cuda_scatter | 0.89 |
+| 2x262144x8 axis 1, 256 | cuda_scatter | 0.38 |
+| 2x65536x8 axis 1, 1024 | cuda_scatter | 0.44 |
+| 2x262144x8 axis 1, 1024 | cuda_scatter | 0.13 |
+| 2x16384x16 axis 1, 16 | cuda_scatter | 0.78 |
+| 2x65536x16 axis 1, 16 | cuda_scatter | 0.87 |
+| 2x262144x16 axis 1, 16 | cuda_scatter | 0.83 |
+| 2x262144x16 axis 1, 256 | cuda_scatter | 0.57 |
+| 2x65536x16 axis 1, 1024 | cuda_scatter | 0.46 |
+| 2x262144x16 axis 1, 1024 | cuda_scatter | 0.16 |
+| 8x32000x1 axis 1, 16 | scalar | 0.74 |
+| 8x50257x1 axis 1, 16 | scalar | 0.79 |
+| 8x65536x1 axis 1, 16 | scalar | 0.45 |
+| 8x262144x1 axis 1, 16 | scalar | 0.37 |
+| 8x1048576x1 axis 1, 16 | scalar | 0.32 |
+| 8x32000x1 axis 1, 256 | scalar | 0.56 |
+| 8x50257x1 axis 1, 256 | scalar | 0.40 |
+| 8x65536x1 axis 1, 256 | scalar | 0.28 |
+| 8x262144x1 axis 1, 256 | scalar | 0.08 |
+| 8x1048576x1 axis 1, 256 | scalar | 0.04 |
+| 8x32000x1 axis 1, 1024 | scalar | 0.55 |
+| 8x50257x1 axis 1, 1024 | scalar | 0.38 |
+| 8x65536x1 axis 1, 1024 | scalar | 0.27 |
+| 8x262144x1 axis 1, 1024 | scalar | 0.07 |
+| 8x1048576x1 axis 1, 1024 | scalar | 0.02 |
+| 8x16384x2 axis 1, 16 | scalar | 0.72 |
+| 8x65536x2 axis 1, 16 | scalar | 0.44 |
+| 8x262144x2 axis 1, 16 | scalar | 0.34 |
+| 8x65536x2 axis 1, 256 | cuda_scatter | 0.38 |
+| 8x262144x2 axis 1, 256 | cuda_scatter | 0.14 |
+| 8x16384x2 axis 1, 1024 | cuda_scatter | 0.73 |
+| 8x65536x2 axis 1, 1024 | cuda_scatter | 0.19 |
+| 8x262144x2 axis 1, 1024 | cuda_scatter | 0.05 |
+| 8x16384x4 axis 1, 16 | scalar | 0.46 |
+| 8x65536x4 axis 1, 16 | scalar | 0.37 |
+| 8x262144x4 axis 1, 16 | scalar | 0.32 |
+| 8x65536x4 axis 1, 256 | cuda_scatter | 0.42 |
+| 8x262144x4 axis 1, 256 | cuda_scatter | 0.19 |
+| 8x16384x4 axis 1, 1024 | cuda_scatter | 0.74 |
+| 8x65536x4 axis 1, 1024 | cuda_scatter | 0.19 |
+| 8x262144x4 axis 1, 1024 | cuda_scatter | 0.06 |
+| 8x16384x8 axis 1, 16 | cuda_scatter | 0.57 |
+| 8x65536x8 axis 1, 16 | cuda_scatter | 0.46 |
+| 8x65536x8 axis 1, 256 | cuda_scatter | 0.52 |
+| 8x16384x8 axis 1, 1024 | cuda_scatter | 0.74 |
+| 8x65536x8 axis 1, 1024 | cuda_scatter | 0.21 |
+| 8x65536x16 axis 1, 16 | cuda_scatter | 0.86 |
+| 8x65536x16 axis 1, 256 | cuda_scatter | 0.73 |
+| 8x16384x16 axis 1, 1024 | cuda_scatter | 0.76 |
+| 8x65536x16 axis 1, 1024 | cuda_scatter | 0.24 |
+| 32x65536x1 axis 1, 16 | scalar | 0.52 |
+| 32x262144x1 axis 1, 16 | scalar | 0.36 |
+| 32x65536x1 axis 1, 256 | scalar | 0.26 |
+| 32x262144x1 axis 1, 256 | scalar | 0.08 |
+| 32x65536x1 axis 1, 1024 | scalar | 0.24 |
+| 32x262144x1 axis 1, 1024 | scalar | 0.06 |
+| 32x16384x2 axis 1, 16 | scalar | 0.75 |
+| 32x65536x2 axis 1, 16 | scalar | 0.42 |
+| 32x65536x2 axis 1, 256 | cuda_scatter | 0.34 |
+| 32x16384x2 axis 1, 1024 | cuda_scatter | 0.66 |
+| 32x65536x2 axis 1, 1024 | cuda_scatter | 0.17 |
+| 32x16384x4 axis 1, 16 | scalar | 0.53 |
+| 32x65536x4 axis 1, 16 | scalar | 0.36 |
+| 32x65536x4 axis 1, 256 | cuda_scatter | 0.39 |
+| 32x16384x4 axis 1, 1024 | cuda_scatter | 0.66 |
+| 32x65536x4 axis 1, 1024 | cuda_scatter | 0.18 |
+| 32x16384x8 axis 1, 16 | cuda_scatter | 0.56 |
+| 32x16384x8 axis 1, 1024 | cuda_scatter | 0.67 |
+| 32x16384x16 axis 1, 1024 | cuda_scatter | 0.70 |
+| 64x32000x1 axis 1, 16 | scalar | 0.80 |
+| 64x32000x1 axis 1, 256 | scalar | 0.52 |
+| 64x50257x1 axis 1, 256 | scalar | 0.45 |
+| 64x32000x1 axis 1, 1024 | scalar | 0.49 |
+| 64x50257x1 axis 1, 1024 | scalar | 0.42 |
+| 128x65536x1 axis 1, 16 | scalar | 0.58 |
+| 128x65536x1 axis 1, 256 | scalar | 0.27 |
+| 128x65536x1 axis 1, 1024 | scalar | 0.26 |
+| 128x16384x2 axis 1, 16 | scalar | 0.82 |
+| 128x16384x2 axis 1, 1024 | cuda_scatter | 0.70 |
+| 128x16384x4 axis 1, 16 | scalar | 0.56 |
+| 128x16384x4 axis 1, 1024 | cuda_scatter | 0.71 |

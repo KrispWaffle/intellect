@@ -148,7 +148,7 @@ with 77; `--require` makes missing CUDA an error.
 
 After one warm-up, it reports the average of 20 synchronous host calls for each
 schedule and the Baseline/Default time ratio. Times include execution, output
-downloads, and comparing the inputs with their last upload; the inputs do not
+downloads, and checking each input's `version`; the inputs do not
 change, so only the warm-up uploads them. Compilation, warm-up, verification,
 and printing are excluded. This is a simple end-to-end comparison; use the
 [finite CUDA benchmark](benchmarks.md#cuda-schedules-and-buffer-reuse) for GPU-only
@@ -662,6 +662,75 @@ Against a separate epilogue stage, fusing ran `relu(m + b)` and `gelu(m + b)`
 and each run's results are in
 [benchmarks/2026-11-09-matmul-epilogues](https://github.com/KrispWaffle/intellect/tree/main/benchmarks/2026-11-09-matmul-epilogues).
 
+## Stored and recomputed values
+
+A stage evaluates every value it reads that no stage stores, in its own loop
+and at its own indices. So a plan that does not store a value two stages read
+evaluates it in both, and a reduction that reads a value through a broadcast
+evaluates it once for every output that reads it, as `sum(W * m, {1})` with
+`W` [N,K] and `m` [1,K] does for each of its N rows. Storing the value instead
+costs a stage, a write and one load per read. Every plan, in both modes,
+makes that choice by one rule, from the graph:
+
+- `r` is how many times the loops would evaluate each element of the value
+  if the plan does not store it: across its readers, each reader's element
+  count over the value's, and 1 for a reduction that reads it as its operand.
+  Two stages that each read it once make 2; the sum above makes N. A
+  reduction's reads are counted through the views between it and the value,
+  so a few outputs reading a slice of a longer value read the slice, not the
+  value, more than once per element, and the plan stores the slice.
+- `c` is what evaluating the value costs beyond the one load a stored copy
+  costs its reader, summed over its operations down to inputs and stored
+  values with the backend's costs below. Reshapes, permutes, slices and
+  broadcasts cost nothing, so a view of an input or a stored value is never
+  stored for being read. A `pad`'s bounds test and a random draw cost more
+  than any store on every backend.
+- The plan stores the value when `(r - 1) * c` is at least 4, and evaluates it
+  in every reader otherwise. A value of more than `INT_MAX` elements, which no
+  buffer holds, is always evaluated.
+
+| Operation | Cost | CUDA reduction reading the value through a broadcast |
+| --- | ---: | ---: |
+| each input or stored value it loads after the first | 1 | 0 |
+| add, subtract, multiply, absolute value | 1 | 0 |
+| comparison, select | 2 | 0 |
+| minimum, maximum: a comparison, a NaN test and a select | 4 | 0 |
+| division, square root | 2 | more than any store |
+| `exp`, `log`, `tanh`, `erf`, `pow`, `sin`, `cos` | more than any store | 0 |
+
+So the pool backward's mask `equal(chosen, k)`, which both the upstream
+gradient and the input gradient read, costs 2 and is read twice: each of the
+two stages evaluates it from the stored kept position, and `max_pool2d`'s
+backward takes 4 stages at every kernel size instead of `k * k + 4`.
+`x - max` in `log_softmax` is evaluated in the sum and again in the output. A
+sum on the CPU or WebGPU stores `silu(g) * u` as soon as two outputs read
+it, and `g * u` once three do. A CUDA reduction that reads a value through a
+broadcast evaluates its loads, arithmetic and math functions in time it
+otherwise spends waiting on memory, while CUDA's correctly rounded division
+and square root are long instruction sequences: it stores `silu(g) * u`,
+which divides, and evaluates `exp(g) * u`.
+WebGPU also stores a permute that a reduction reads more
+than once per element, whose loads lie a stride apart
+([output blocks](webgpu.md#output-blocks)).
+
+The costs come from the sweeps in
+[benchmarks/2026-11-19-store-or-recompute](https://github.com/KrispWaffle/intellect/blob/main/benchmarks/2026-11-19-store-or-recompute/README.md),
+which time a value read 2 to 2048 times per element, stored against
+evaluated, in a sum that streams a large operand and in a 1x1 convolution
+whose weights stay in cache, on every backend under both schedules. Against
+the faster of the two plans, the rule's choice took 1.00 to 1.16 times as
+long on average over each backend, schedule and layout. The rules before it,
+which stored such a value only when it called a math function on the CPU,
+always on WebGPU and never on CUDA, took 1.02 to 1.61 times as long, and
+were faster than the rule only for `Baseline` C sums and `Default` CUDA
+sums that stream a large operand, by at most 0.5%. Whether a store pays depends on more than these costs: on C a
+minimum or maximum in a sum's loop stops the sum from vectorizing, LLVM
+vectorizes it, and a sum that streams a large operand hides most of what
+evaluating the value costs on every backend. So the rule takes the large
+wins, up to 15 times on C and 5.5 on CUDA, and where it picks the slower
+plan that plan takes at most 2.2 times as long.
+
+## Reduction prologues
 ## Reduction prologues
 
 Every schedule can evaluate a single-consumer elementwise reduction input
@@ -682,10 +751,12 @@ producer when it is a tree, and on the scalar path above 1,024 outputs
 (`cuda_minmax_scalar_prologue_output_cutoff`).
 
 CPU backends fuse every eligible producer except a value the reduction reads
-more than once per element whose evaluation calls `exp`, `log`, `tanh`, `erf`,
-`pow`, `sin` or `cos`. Fused, the reduction would call those functions once for
-each output that reads the value, so every mode stores it in a stage of its own
-first. SmolLM2's MLP down projection in cached decode, `sum(W * m, {1})` with
+more than once per element that the
+[store rule](#stored-and-recomputed-values) stores, such as one whose
+evaluation calls `exp`, `log`, `tanh`, `erf`, `pow`, `sin` or `cos`. Fused,
+the reduction would call those functions once for each output that reads the
+value, so every mode stores it in a stage of its own first. SmolLM2's MLP
+down projection in cached decode, `sum(W * m, {1})` with
 `W` [2048,8192] and `m = silu(gate) * up` [1,8192], called `expf` 2048 times per
 element of `m`. Its terms then call no math function, so under `Default` the
 sum [splits](#cpu-split-sums) instead of staying sequential, which reorders its
@@ -703,9 +774,11 @@ clang 21 for LLVM, release builds, median of 5 or 7 interleaved rounds:
 Storing was faster at every shape timed, from 2 to 2048 outputs and 64 to 8192
 terms, with `m` built from `silu`, `gelu`, `exp` or `tanh`: 1.3 to 34 times on
 C, 2.0 to 34 times on LLVM. `intellect profile` of SmolLM2-1.7B's decode with
-bf16 weights put its kernels at 226 ms per token before and 103 ms after. A re-read value without such a call stays
-fused: storing `g * u` ran 0.56 to 1.40 times as fast, and a division 0.60 to
-1.86 times. CUDA keeps the rules above; this rule is unmeasured there.
+bf16 weights put its kernels at 226 ms per token before and 103 ms after. A
+re-read value without such a call is stored when the rule's costs say so:
+`g * u` once three outputs read it. CUDA stores one that divides or takes a
+square root, as `silu(g) * u` does, and fuses the rest
+([stored and recomputed values](#stored-and-recomputed-values)).
 
 Every backend stores a `pad` that a reduction reads more than once per
 element, because the reduction's operand has more elements than the pad, in a
@@ -733,11 +806,13 @@ stays fused: storing the two pads of `sum(concat({a * b, a - b}, 1), {1})`, `a`
 and `b` [4096,1024], made it 7.5 to 10.7 times slower with C and 1.5 to 2.8
 times slower with LLVM.
 
-WebGPU plans also store the first elementwise value or permute that a
-reduction reads more than once per element, as a convolution without padding
-reads its input; see [output blocks](webgpu.md#output-blocks). CPU plans store
-only such values that call a math function, as above, CUDA plans keep the
-rules above, and an explicit plan on any backend may store such a value. A
+The value a reduction reads more than once per element is the first
+elementwise value, permute or slice under a factor that is broadcast over the
+outputs, as a convolution without padding reads its input. The
+[store rule](#stored-and-recomputed-values) decides whether a plan stores
+it; WebGPU also stores such a permute (see
+[output blocks](webgpu.md#output-blocks)), and an explicit plan on any
+backend may store such a value. A
 plan that stores such a value or a pad for another reason, such as two stages
 reading it, still counts views of it as views of stored data: two
 stages that read `expand(v)` each read it in place, and the plan does not store
@@ -1468,7 +1543,10 @@ Both renderers repeat the shared part for every lane and leave merging the
 copies to the native compiler, which merges LLVM's `exp` intrinsics but not C
 math library calls. So with C a math library call in the shared part still runs
 once per lane: the C kernel of the first sum calls `expf` 16 times per 8 lanes,
-and its LLVM kernel 9 times.
+and its LLVM kernel 9 times. Those were plans that evaluated each `exp` in the
+sum. A plan now stores both, since the sum reads each more than once per
+element ([stored and recomputed values](#stored-and-recomputed-values)), and
+its lane parts call no math function.
 
 With C, 8 lanes along the columns of a padded window sum with 6 output
 channels, `x` `[8,32,32,32]` or `[1,64,56,56]`, ran 1.1 to 1.6 times slower
@@ -1604,8 +1682,9 @@ IR verifier checks this. The loop that copies the slice writes elements
 o * A + k * B of iteration o, for k below the slice's size, and must cover the
 output once: a slice has B = 1, and a [CUDA walk](#cuda-walks)'s column of
 rows has A = 1. An access after that loop must be o * A plus a multiple of B
-no larger than the last k times B. The C runtime can therefore split iterations across
-[threads](#cpu-threads). An axis-0 scatter still runs on one thread, because
+no larger than the last k times B, and the stage may have no Local loops, so
+one thread copies and rewrites each iteration's elements. The C runtime can
+therefore split iterations across [threads](#cpu-threads). An axis-0 scatter still runs on one thread, because
 it has one slice. A scatter of a few rows into a large table copies the table
 on one thread, where the scalar form split its work across threads. CUDA
 runs a [CUDA scatter](#cuda-scatters) instead. WebGPU keeps the scalar form,
@@ -1690,25 +1769,26 @@ The method and every row are in
 
 `CudaWalk` (`cuda_walk`) is the [CPU scatter](#cpu-scatters)'s walk over id
 positions on CUDA, emitted from its linearized stage like any scalar stage. It
-takes a scatter whose scatter axis is the table's first: R rows of D elements.
-The ballot kernel spends a warp on each row and compares every id there, so a
-table of many narrow rows costs it R * N / 32 compare steps for N ids, with
-most of each warp's lanes idle. The scalar stage compares every id at every
-element.
+sees the table as S slices of R rows of D elements: R along the scatter axis,
+S the product of the axes before it, D of the axes after it. The ballot kernel
+spends a warp on each row of each slice and compares every id there, so a
+table of many narrow rows costs it S * R * N / 32 compare steps for N ids,
+with most of each warp's lanes idle. The scalar stage compares every id at
+every element.
 
 **Layout.** The stage's one loop runs G * D threads, G the largest divisor of
 R that keeps them at most 4,096. Thread q takes column q % D of the R / G rows
-r, r + G, r + 2G, ..., with r = q / D, so its elements are q + k * G * D and
-neighboring threads touch neighboring addresses.
+r, r + G, r + 2G, ..., with r = q / D, in every slice, so its elements are
+q + k * G * D and neighboring threads touch neighboring addresses.
 
 **Each thread:**
 1. Copies its elements from the table.
 2. Visits the id positions in ascending order. Each position takes the row
    that an id in range truncates to, as `gather` does, and picks row k of
    the thread: that row when it is one of the thread's, else the thread's
-   first row. It rewrites element k with `element + value` (or `value` for
-   `scatter`) when the id names row k exactly, and writes its own bits back
-   otherwise.
+   first row. In each slice it rewrites that row's element with
+   `element + value` (or `value` for `scatter`) when the id names the row
+   exactly, and writes its own bits back otherwise.
 
 Each element therefore gets the scalar form's updates in its order, and the
 results match it, the ballot kernel and the CPU scatters bit for bit. A thread
@@ -1717,38 +1797,89 @@ table has enough rows to cost the other two more.
 
 **Checks.** The IR verifier proves that each thread reads and rewrites only
 the elements it copied, with the [CPU scatter's rule](#cpu-scatters): a
-thread's column has A = 1 and B = G * D. The runtime's launch check counts the
-threads from the plan. CPU backends and WebGPU reject `CudaWalk`, and so does a
-scatter along any axis but the first.
+thread's column has A = 1 and B = G * D, slices included, since a slice is
+R / G multiples of B. The runtime's launch check counts the threads from the
+plan. CPU backends and WebGPU reject `CudaWalk`.
 
 **Selection rule.** In every mode, an unfused, nonempty CUDA `scatter` or
-`scatter_add` along a table's first axis takes `CudaWalk`, with the reason
-`CUDA walk by id position`, when all of these hold:
+`scatter_add` takes `CudaWalk`, with the reason `CUDA walk by id position`,
+when all of these hold:
 
-- rows of at most 8 elements, and at least 131,072 rows for rows of up to 4
-  elements, 262,144 for 5 or 6 and 524,288 for 7 or 8;
-- at most 2^22 elements;
-- 16 to 1,024 ids;
-- at least 3,072 threads, so a row count with no divisor near 4,096 / D stays
+- its table has one slice (every axis before the scatter axis has size 1), or
+  2 to 128;
+- its rows are a width the sweep timed, and its id count lies within the
+  timed ones: for one slice, widths 1 to 8, 12 and 16 and 4 to 4,096 ids; for
+  more slices, widths 1, 2, 4, 8 and 16 and 16 to 1,024 ids;
+- it has at least the rows the table below gives for its width and id count.
+  An id count between two timed ones takes the larger of their two entries;
+- at most 2^23 elements;
+- at least 1,733 threads, so a row count with no divisor near 4,096 / D stays
   on the other kernels.
 
-That is the range in which the sweep timed it under 0.9 of the other kernels' time for every id count. On an RTX 3060 Ti (CUDA
-12.9), over tables of 32,768 rows up to 2^22 elements with rows of 1 to 16
-and 16 to 1,024 ids, the walk took 0.02 to 0.67 of the time of the kernel the
-rule replaces on each of the 91 shapes it takes, median 0.30. A `[4194304, 1]`
-table with 1,024 ids took 0.194 ms against 8.51 ms for the scalar stage, and
-`[2097152, 2]` 0.186 ms against 6.18 ms for the ballot kernel. Outside the
-rule it loses where the table is short: up to 3.1 times the ballot kernel on
-`[32768, 16]` with 256 ids, and 4.9 times the scalar stage on `[131071, 1]`,
-whose prime row count leaves one thread per column.
+| Slices | Width | Rows at each timed id count |
+|---|---|---|
+| 1 | | ids 4, 8, 16, 64, 256, 1,024, 2,048, 4,096 |
+| 1 | 1 | -, 524288, 262144, 128256, 128256, 128256, 128256, 128256 |
+| 1 | 2 | -, 262144, 262144, 50257, 128256, 128256, 128256, 128256 |
+| 1 | 3 | -, 1048576, 65536, 65536, 128256, 128256, 128256, 128256 |
+| 1 | 4 | -, 128256, 65536, 65536, 128256, 128256, 128256, 128256 |
+| 1 | 5 | -, -, 65536, 128256, 128256, 128256, 128256, 128256 |
+| 1 | 6 | -, 524288, 32000, 128256, 131072, 128256, 128256, 128256 |
+| 1 | 7 | -, 131072, 32000, 128256, 131072, 128256, 128256, 128256 |
+| 1 | 8 | 8192, 16384, 32000, 128256, 131072, 128256, 128256, 128256 |
+| 1 | 12 | 32000, 65536, 128256, 262144, 262144, 128256, 128256, 128256 |
+| 1 | 16 | 262144, 262144, 262144, 524288, 262144, 128256, 128256, 128256 |
+| 2 to 128 | | ids 16, 256, 1,024 |
+| 2 to 128 | 1 | 262144, 32000, 32000 |
+| 2 to 128 | 2 | 65536, 65536, 65536 |
+| 2 to 128 | 4 | 65536, 262144, 65536 |
+| 2 to 128 | 8 | 16384, 262144, 65536 |
+| 2 to 128 | 16 | 65536, 262144, 65536 |
 
-**What it leaves.** `nvcc` loads a position's value only where the id names
-the thread's row when the source writes `match ? __fadd_rn(element, value) :
-element`. The renderer writes the sum as its own statement, as it does every
-IR value, so every thread loads it. The hand-written kernel that loads it only
-on a match took 0.50 to 1.08 of the walk's time on those shapes: a median
-of 0.75 on rows of 8 and 1.01 on rows of 1, and 0.182 ms against 0.361 ms on
-`[524288, 8]` with 1,024 ids.
+A dash is no row count. Each entry is the fewest timed rows from which the
+walk ran under 0.9 of today's kernel on every timed table of that width and
+id count with at least 1,733 threads, in each of two passes on an RTX 3060 Ti
+(CUDA 12.9, driver 575) and on an RTX 5070 (driver 595). The sweep timed 1,270
+shapes: tables of 8,192 rows up to 2^23 elements along the first axis, and of
+2 to 128 slices of 1,024 rows and up along the second, plus vocabulary-sized
+row counts. The walk won on 534 of them on both GPUs; the rule takes 490 and
+no shape that did not win. On those it took 0.01 to 0.87 of today's kernel's
+time on the RTX 3060 Ti (median 0.34) and 0.01 to 0.90 on the RTX 5070
+(median 0.48). `[8388608, 1]` with 64 ids took 0.09 and 0.10 of the scalar
+stage's time, and `[8, 50257]` along its second axis with 256 ids 0.40 and
+0.69. 184 shapes won on the RTX 3060 Ti alone and none on the RTX 5070 alone;
+they keep today's kernel. Between timed row counts, id counts and slice
+counts, and above a width's largest timed row count up to 2^23 elements, the
+rule assumes the walk keeps winning; the sweep timed only the shapes in its
+list. The method, every row and the script that derives the
+table are in
+[`benchmarks/2026-11-19-cuda-walk-rule`](https://github.com/KrispWaffle/intellect/tree/main/benchmarks/2026-11-19-cuda-walk-rule).
+The walk loses on short tables, where its threads
+each visit every id position for little work: 5.6 and 4.6 times the scalar
+stage on `[8192, 1]` with 4,096 ids on the RTX 3060 Ti and RTX 5070, and up to
+18 and 106 times today's kernel on 128 slices of 1,024 rows. A prime row count leaves one thread per column, as on
+`[131071, 1]`.
+
+**Selects.** In a loop of a stage's body, the C and CUDA renderers write an
+ADD, SUB, MUL or DIV that only the next instruction reads, as an arm of a
+`WHERE` whose other arm is one of its operands, inside that arm:
+`match ? __fadd_rn(element, value) : element`. `nvcc` then loads the walk's
+value only where the id names the thread's row. Every other value is its own
+statement. On `[524288, 8]` with 1,024 ids the walk took 0.55 of its time with
+the sum as a statement on an RTX 3060 Ti and 0.68 on an RTX 5070. A select
+outside the loops of a stage's body stays as it was: written for every such select,
+the rewrite made relu's gradient 1.34 times slower on the RTX 5070, where
+`nvcc` loaded the gradient only after the input had arrived and been
+compared, two dependent memory round trips instead of one, in a kernel whose
+working set sat in L2. Over 16 kernels with selects, chosen before timing, on
+C, LLVM and CUDA, on both GPUs (GCC 13.3 and 15.2), every kernel has main's
+text or text that moved no further than the timing's noise bound, except that
+walk, which got faster, and every output kept its bits. The change
+rewrites 27 of the 1,865 graphs of the shared numeric, schedule and PyTorch
+cases, forward and gradients; each still gives main's bits on C, CUDA and
+Nerve. LLVM's text does not change: its `select` takes values, not
+expressions. The kernels and every row are in
+[`benchmarks/2026-11-19-where-select`](https://github.com/KrispWaffle/intellect/tree/main/benchmarks/2026-11-19-where-select).
 
 The method and every row are in
 [`benchmarks/2026-11-18-cuda-scatter-narrow`](https://github.com/KrispWaffle/intellect/tree/main/benchmarks/2026-11-18-cuda-scatter-narrow).
@@ -1894,6 +2025,28 @@ model, medians of five runs fell from 15.47 to 3.62 ms for the loss and from
 15.42 to 6.90 ms for the prediction, whose runs ranged from 3.58 to 8.49 ms.
 At the default size those ten calls take about 0.3 ms, and the same binary's
 median moved by 2x between sessions, so they show no measurable difference.
+
+## JIT loading
+
+On Linux x86-64 the CPU JIT compiles each source to an object and loads the
+objects in memory ([loading modules](api.md#loading-modules)), so a miss runs
+no linker and a JitKernel's entry compiles at the same time as its kernel.
+Measured on 2026-11-19 on a Ryzen 7 7800X3D with GCC 15.2 and clang 21.1.8,
+Release builds, medians of 20 samples
+([benchmark](https://github.com/KrispWaffle/intellect/tree/main/benchmarks/2026-11-19-jit-in-memory)):
+
+| Miss | GCC before | GCC after | clang before | clang after |
+|---|---:|---:|---:|---:|
+| first `jit()` call, layer norm then log-softmax | 66.7 ms | 58.0 ms | 131.7 ms | 109.4 ms |
+| `JitKernel::compile` of a transformer's logits | 710 ms | 645 ms | 852 ms | 786 ms |
+| `Adam::compile` of its training step | 2285 ms | 2282 ms | 3532 ms | 3506 ms |
+
+The link costs 17 to 28 ms, and a JitKernel's entry, one function per stage,
+59 ms more for the transformer with GCC. A large program saves only the link,
+which is within the run-to-run variation of a 2 s GCC compile. Hits take the
+same time as before, within 0.25 ms: 0.6 to 0.9 ms for the first call and
+about 45 ms for the training step, most of it outside the module. Loading the
+training step's 470 KB object in memory takes 0.45 ms.
 
 ## CUDA reduction launch selection
 
@@ -2201,7 +2354,9 @@ left at its end; and the schedule without any.
 
 The kinds that are [no transformation](#loop-transformations) keep simple
 moves: a CUDA row group moves to its other thread counts (32, 64, 128, 256),
-and an unfused scatter between its lowering and the scalar stage. An
+and an unfused scatter among the scalar stage and its lowerings: the
+[CPU scatter](#cpu-scatters) off CUDA; on CUDA the
+[ballot kernel](#cuda-scatters) and the [walk](#cuda-walks). An
 elementwise stage, a gather, and a stage with an empty output or domain have
 no move. Assembly lowers no transformation, so its stages have only the
 scatter's move, and WGSL stages have none: a WGSL kernel comes back
@@ -2271,8 +2426,11 @@ The search has no limit on its rounds. It ends when:
 
 A trial's native compile (C and LLVM) may take `compile_timeout`, 10 s by
 default, or the `options.native.compile_timeout` the search was given if that
-is shorter. A compile that runs longer is stopped and its plan is rejected
-like one that fails to compile, and the search goes on with the next plan.
+is shorter, and holds at most the `options.native.compile_memory_limit` the
+search was given. A compile that runs longer or holds more is stopped and its
+plan is rejected like one that fails to compile, and the search goes on with
+the next plan. A compiler that catches SIGABRT, as GCC does, gets up to a
+second more to report where it was.
 NVRTC compiles CUDA plans inside the process and cannot be stopped, so CUDA
 trials have no compile timeout.
 
@@ -2353,10 +2511,10 @@ compiling or running anything and reports `cache_hit`. The key covers:
 - the requested kernel's source, which holds every shape, constant, stage and
   requested schedule, its backend, and the sum order of its mode
 - on the CPU, the processor's model (its brand string on x86; elsewhere only
-  the architecture), the thread count and the JIT compiler's path, size and
-  modification time
+  the architecture), the thread count, the compile memory limit and the JIT
+  compiler's path, size and modification time
 - on CUDA, the device's name
-- the intellect version
+- the intellect version, and the search's own, raised when its moves change
 
 Input values are not part of the key. A record is text: the line
 `intellect-schedule-moves-2`, then one line per stage with the schedules the

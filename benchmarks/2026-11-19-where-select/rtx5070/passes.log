@@ -1,0 +1,4 @@
+A1: exit 0 rows 64 waited 74 s load before 0.48 1.77 2.07 after 0.67 1.75 2.06
+B1: exit 0 rows 64 waited 73 s load before 0.24 1.43 1.93 after 0.36 1.41 1.92
+A2: exit 0 rows 64 waited 73 s load before 0.28 1.18 1.81 after 0.44 1.17 1.79
+B2: exit 0 rows 64 waited 73 s load before 0.16 0.96 1.68 after 0.35 0.96 1.67

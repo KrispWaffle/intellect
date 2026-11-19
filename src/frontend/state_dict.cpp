@@ -132,6 +132,12 @@ template <class T> std::uint32_t widen_integer(std::uint64_t raw, std::string &b
   return std::bit_cast<std::uint32_t>(static_cast<float>(value));
 }
 
+std::uint16_t round_to_bf16(std::uint32_t bits) {
+  if ((bits & 0x7fffffffu) > 0x7f800000u)
+    return static_cast<std::uint16_t>(bits >> 16 | 0x0040u);
+  return static_cast<std::uint16_t>((bits + 0x7fffu + (bits >> 16 & 1u)) >> 16);
+}
+
 StorageType half_storage(const Dtype &dtype) {
   return dtype.name == "F16" ? StorageType::F16 : dtype.name == "BF16" ? StorageType::BF16 : StorageType::F32;
 }
@@ -164,8 +170,8 @@ struct Entry {
 
 class Reader {
 public:
-  Reader(const fs::path &path, std::ifstream &in, std::uint64_t size, HalfFloats halves)
-      : path(path), in(in), size(size), halves(halves) {}
+  Reader(const fs::path &path, std::ifstream &in, std::uint64_t size, HalfFloats halves, Float32s floats)
+      : path(path), in(in), size(size), halves(halves), floats(floats) {}
 
   StateDict read() {
     if (size < 8)
@@ -221,6 +227,10 @@ public:
         dict.emplace(e.name, tensor(e.shape, kept, std::move(bits)));
         continue;
       }
+      if (floats == Float32s::RoundToBF16 && !e.dtype->widen) {
+        dict.emplace(e.name, tensor(e.shape, StorageType::BF16, read_rounded(e)));
+        continue;
+      }
       auto value = zeros(e.shape);
       if (e.dtype->widen) {
         widen(e, value->values());
@@ -240,10 +250,23 @@ private:
   std::ifstream &in;
   const std::uint64_t size;
   const HalfFloats halves;
+  const Float32s floats;
 
   void take(char *out, std::uint64_t count) {
     if (count && !in.read(out, static_cast<std::streamsize>(count)))
       throw std::runtime_error("load: cannot read " + path.string());
+  }
+
+  std::vector<std::uint16_t> read_rounded(const Entry &e) {
+    std::vector<std::uint16_t> out((e.end - e.begin) / 4);
+    char chunk[4096];
+    for (size_t at = 0; at < out.size(); at += sizeof chunk / 4) {
+      const size_t count = std::min(sizeof chunk / 4, out.size() - at);
+      take(chunk, count * 4);
+      for (size_t i = 0; i < count; ++i)
+        out[at + i] = round_to_bf16(static_cast<std::uint32_t>(get_le(chunk + i * 4, 4)));
+    }
+    return out;
   }
 
   void widen(const Entry &e, std::span<float> out) {
@@ -419,11 +442,11 @@ void save(const StateDict &dict, const fs::path &path) {
   }
 }
 
-StateDict load(const fs::path &path, HalfFloats halves) {
+StateDict load(const fs::path &path, HalfFloats halves, Float32s floats) {
   std::ifstream in(path, std::ios::binary | std::ios::ate);
   const auto size = in ? static_cast<std::streamoff>(in.tellg()) : -1;
   if (size < 0 || !in.seekg(0))
     throw std::runtime_error("load: cannot open " + path.string());
-  return Reader(path, in, static_cast<std::uint64_t>(size), halves).read();
+  return Reader(path, in, static_cast<std::uint64_t>(size), halves, floats).read();
 }
 }

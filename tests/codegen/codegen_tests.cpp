@@ -2377,6 +2377,19 @@ static void test_group_placement() {
       "groups: partial maxima on C");
 }
 
+static void expect_writes_by_one_thread(const std::function<Linearizer()> &program,
+                                          const std::string &name) {
+  auto block = program();
+  block.stage_specs[0].local = 1;
+  expect_throw([&] { validate_stages(block, "k"); },
+               name + ": verifier rejects a stage that writes from an inner loop run as one block");
+  auto dealt = program();
+  dealt.stage_specs[0].local = 1;
+  dealt.stage_specs[0].dealt = {find_op(dealt, Op::LOOP, 1)};
+  expect_throw([&] { validate_stages(dealt, "k"); },
+               name + ": verifier rejects a stage whose copy is dealt over a block");
+}
+
 static void test_cpu_scatter() {
   const float nan = std::numeric_limits<float>::quiet_NaN();
   HostTensor table{{3, 5, 2}, {}}, values{{3, 6, 2}, {}};
@@ -2453,6 +2466,11 @@ static void test_cpu_scatter() {
   copy_nest.iterations = 30;
   expect_throw([&] { CodegenC().generate(two_loops, "k"); },
                "cpu scatter: C rejects a rewriting stage split over two loops");
+  expect_writes_by_one_thread([&] {
+    Linearizer l;
+    l.linearize(plan, genType::C, true);
+    return l;
+  }, "cpu scatter");
 
   ComputationGraph cuda_graph;
   auto cuda_per_element = plan_stages(cuda_graph.lower(out), genType::CUDA);
@@ -2486,30 +2504,37 @@ static Linearizer walk_program(const TensorPtr &out) {
 
 static void test_cuda_walk() {
   const float nan = std::numeric_limits<float>::quiet_NaN();
-  struct Table { std::vector<int> table, ids; int groups; };
-  for (const Table &t : {Table{{7, 4}, {12}, 7}, Table{{6000, 1}, {40}, 3000}, Table{{12288, 3}, {5, 8}, 1024}}) {
-    const int rows = t.table[0], width = t.table[1];
-    HostTensor table{t.table, {}}, ids{t.ids, {}}, values{t.ids, {}};
-    values.shape.push_back(width);
-    for (int i = 0; i < rows * width; i++)
+  struct Table { std::vector<int> table, ids; int groups, axis = 0; };
+  for (const Table &t : {Table{{7, 4}, {12}, 7}, Table{{6000, 1}, {40}, 3000}, Table{{12288, 3}, {5, 8}, 1024},
+                         Table{{3, 7, 4}, {12}, 7, 1}, Table{{5, 6000}, {40}, 3000, 1},
+                         Table{{2, 3, 1024, 2}, {5, 8}, 1024, 2}}) {
+    const int rows = t.table[t.axis], numel = static_cast<int>(host_count(t.table));
+    int width = 1;
+    for (size_t d = static_cast<size_t>(t.axis) + 1; d < t.table.size(); d++)
+      width *= t.table[d];
+    HostTensor table{t.table, {}}, ids{t.ids, {}}, values{{}, {}};
+    values.shape.assign(t.table.begin(), t.table.begin() + t.axis);
+    values.shape.insert(values.shape.end(), t.ids.begin(), t.ids.end());
+    values.shape.insert(values.shape.end(), t.table.begin() + t.axis + 1, t.table.end());
+    for (int i = 0; i < numel; i++)
       table.values.push_back(i % 7 == 3 ? -0.0f : i == 5 ? nan : 0.5f * static_cast<float>(i % 23) - 4.0f);
     const float strays[] = {-1.0f, static_cast<float>(rows), 2.5f, nan, -0.0f};
     for (size_t p = 0; p < host_count(t.ids); p++)
       ids.values.push_back(p % 6 == 5 ? strays[p / 6 % 5] : static_cast<float>(p * 7 % 5 + rows / 2 * (p % 2)));
     for (size_t i = 0; i < host_count(values.shape); i++)
       values.values.push_back(i == 3 ? nan : i % 4 == 1 ? -0.0f : 0.25f * static_cast<float>(i % 13) - 1.5f);
-    const std::string name = "cuda walk " + std::to_string(rows) + "x" + std::to_string(width);
+    const std::string name = "cuda walk " + shape_to_str(t.table) + " along " + std::to_string(t.axis);
     for (bool add : {false, true}) {
       auto into = array(table.shape, table.values), at = array(ids.shape, ids.values),
            from = array(values.shape, values.values);
-      auto out = add ? scatter_add(into, at, from, 0) : scatter(into, at, from, 0);
+      auto out = add ? scatter_add(into, at, from, t.axis) : scatter(into, at, from, t.axis);
       auto lin = walk_program(out);
       const auto &stage = lin.stage_specs.at(0);
       check(stage.loops.size() == 1 && stage.iterations == static_cast<size_t>(t.groups * width),
             name + ": a thread for each column of each row group");
       validate_stages(lin, "k");
-      const auto got = interpret(lin, static_cast<size_t>(rows * width));
-      const auto want = host_scatter(table, ids, values, 0, add).values;
+      const auto got = interpret(lin, static_cast<size_t>(numel));
+      const auto want = host_scatter(table, ids, values, t.axis, add).values;
       for (size_t i = 0; i < got.size(); i++)
         check(same_float(got[i], want[i]), name + (add ? " add" : " write") + ": host bits " + std::to_string(i));
     }
@@ -2557,6 +2582,14 @@ static void test_cuda_walk() {
        renumber(l);
      }},
   };
+  auto narrow = scatter_add(array({7, 4}, std::vector<float>(28, 1.0f)), array({3}, {6.0f, 0.0f, 6.0f}),
+                            array({3, 4}, std::vector<float>(12, 0.5f)), 0);
+  validate_stages(walk_program(narrow), "k");
+  expect_writes_by_one_thread([&] { return walk_program(narrow); }, "cuda walk");
+  auto copy_only = scatter_add(array({7, 4}, std::vector<float>(28, 1.0f)), array({0}, std::vector<float>{}),
+                               array({0, 4}, std::vector<float>{}), 0);
+  validate_stages(walk_program(copy_only), "k");
+  expect_writes_by_one_thread([&] { return walk_program(copy_only); }, "cuda walk with no ids");
   for (const auto &[name, mutate] : mutations) {
     auto bad = walk_program(out);
     mutate(bad);
@@ -2573,14 +2606,49 @@ static void test_cuda_walk() {
             cuda.launches[0].output_numel == 16384 && !contains(cuda.source, "__ballot_sync") &&
             contains(cuda.source, "if (tid >= 4096ull) return;"),
         "cuda walk: one launch of a thread for each column of each of 2048 row groups");
+  check(contains(cuda.source, "? __fadd_rn("), "cuda walk: the sum is computed only where the id names the row");
   for (auto backend : {genType::C, genType::LLVM, genType::ASM, genType::WGSL})
     expect_throw([&] { validate_plan(plan, backend); }, "cuda walk: rejected off CUDA");
   auto across = scatter_add(array({3, 5, 2}, std::vector<float>(30, 0.0f)), array({2}, {1.0f, 4.0f}),
                             array({3, 2, 2}, std::vector<float>(12, 1.0f)), 1);
-  ComputationGraph inner;
-  auto inner_plan = plan_stages(inner.lower(across), genType::CUDA);
-  inner_plan.stages.back().schedule = {ScheduleKind::CudaWalk};
-  expect_throw([&] { validate_plan(inner_plan, genType::CUDA); }, "cuda walk: rejected off the first axis");
+  auto later = generate(across, options_for(genType::CUDA, "k"));
+  check(later.plan.stages.back().schedule.kind != ScheduleKind::CudaWalk,
+        "cuda walk: Default leaves a scatter along a later axis on today's kernel");
+  later.plan.stages.back().schedule = {ScheduleKind::CudaWalk};
+  render_test_plan(later);
+  check(later.launches.size() == 1 && later.launches[0].grid_x == 1 && contains(later.source, "if (tid >= 10ull) return;"),
+        "cuda walk: a scatter along a later axis takes a thread for each of 5 rows by 2 columns");
+}
+
+static void test_select_arms() {
+  auto x = array({64}, std::vector<float>(64, 1.5f)), y = array({64}, std::vector<float>(64, -2.0f));
+  const auto negative = less(x, tensor(0.0f));
+  for (const auto &[what, once] : {std::pair{"update or keep", where(negative, x * y, x)},
+                                   std::pair{"product or zero", where(negative, tensor(0.0f), x * y)}}) {
+    check(!contains(generate(once, options_for(genType::C, "k")).source, "? (") &&
+              !contains(generate(once, options_for(genType::CUDA, "k")).source, "? __fmul_rn("),
+          std::string("select arms: a select each thread runs once keeps its ") + what + " product a statement");
+  }
+  auto rows = array({8, 64}, std::vector<float>(512, 1.5f)), other = array({8, 64}, std::vector<float>(512, -2.0f));
+  const auto below = less(rows, tensor(0.0f));
+  const auto product = rows * other;
+  auto inside = [](const TensorPtr &t) {
+    const auto c = generate(t, options_for(genType::C, "k")).source;
+    const auto cuda = generate(t, options_for(genType::CUDA, "k")).source;
+    return contains(c, "? (tmp") || contains(c, ": (tmp") || contains(cuda, "? __fmul_rn(") ||
+           contains(cuda, ": __fmul_rn(");
+  };
+  check(inside(sum(where(below, product, rows), {1})),
+        "select arms: a sum's update or keep is computed inside its select in the sum's loop");
+  check(!inside(sum(where(below, product, other * tensor(3.0f)), {1})),
+        "select arms: a product whose select keeps an unrelated value stays a statement");
+  check(!inside(sum(where(below, product, rows) + product, {1})),
+        "select arms: a product read again stays a statement");
+  auto added = scatter_add(array({6, 2}, std::vector<float>(12, 1.0f)), array({3}, {4.0f, 1.0f, 4.0f}),
+                           array({3, 2}, std::vector<float>(6, 0.5f)), 0);
+  check(contains(generate(added, options_for(genType::C, "k")).source, "? (tmp") &&
+            contains(generate(added, options_for(genType::CUDA, "k")).source, "? __fadd_rn("),
+        "select arms: a scatter's sum at each id position is computed inside its select");
 }
 
 static void test_pad_bounds() {
@@ -2911,8 +2979,14 @@ static void deep_shared_remap(int depth) {
     for (int i = 0; i < depth; i++)
       y = (y + transpose(y)) * tensor(0.5f);
     deep_progress("built");
-    check_deep("shared_remap", y, 1, false, 2 * static_cast<size_t>(depth), expect,
-               static_cast<size_t>(depth) - 1);
+    const size_t levels = static_cast<size_t>(depth), stored_levels = (levels + 1) / 2;
+    const size_t operations = 2 * stored_levels + 4 * (levels - stored_levels);
+    check_deep("shared_remap", y, 1, false, operations, expect, stored_levels - 1);
+    for (genType backend : {genType::CUDA, genType::WGSL}) {
+      const size_t stages = generate(y, options_for(backend, "deep", false)).plan.stages.size();
+      check(stages >= levels / 3, "shared_remap: " + backend_name(backend) + " stores " +
+                                      std::to_string(stages) + " of " + std::to_string(levels) + " levels");
+    }
   }
   deep_progress("destroyed");
 }
@@ -3083,6 +3157,7 @@ int main(int argc, char **argv) {
       {"group_placement", test_group_placement},
       {"cpu_scatter", test_cpu_scatter},
       {"cuda_walk", test_cuda_walk},
+      {"select_arms", test_select_arms},
       {"pad_bounds", test_pad_bounds},
       {"cpu_schedules", test_cpu_schedules},
       {"feature_validation", test_feature_validation},

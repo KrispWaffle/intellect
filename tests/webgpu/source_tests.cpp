@@ -180,7 +180,7 @@ static void reread_values() {
   check(stored(nn::conv2d(x, w), genType::WGSL).empty(), "a convolution reads an input in place");
   check(stored(nn::conv2d(x * x, w), genType::WGSL) == Ops{Op::MUL},
         "WGSL stores the product a 1x1 convolution reads 16 times");
-  check(stored(nn::conv2d(x * x, w), genType::C).empty(), "C fuses the same product");
+  check(stored(nn::conv2d(x * x, w), genType::C) == Ops{Op::MUL}, "C stores the same product");
   auto t = filled({2, 256, 8});
   check(stored(nn::conv2d(reshape(permute(t + t, {0, 2, 1}), {2, 8, 16, 16}), w), genType::WGSL) ==
             Ops{Op::PERMUTE},
@@ -430,17 +430,52 @@ static void narrow_loads() {
 
   const auto filters = tensor({64, 64, 3, 3}, StorageType::F16, std::vector<std::uint16_t>(64 * 64 * 9, 0x3C00));
   const auto image = tensor({1, 64, 32, 32}, std::vector<float>(64 * 32 * 32, 0.5f));
-  const auto conv = generate(nn::conv2d(image, filters, nullptr, 1, 1), {genType::WGSL}).source;
-  const auto wide_conv = generate(nn::conv2d(image, widen(filters), nullptr, 1, 1), {genType::WGSL}).source;
-  const size_t defined = conv.find("fn s"), named = conv.find("_at(i: u32)", defined);
-  check(defined != std::string::npos && named != std::string::npos, "the f16 conv defines a reader:\n" + conv);
-  const std::string binding = conv.substr(defined + 3, named - defined - 3), reader = binding + "_at(u32(";
+  const auto conv = generate(nn::conv2d(image, filters, nullptr, 1, 1), {genType::WGSL});
+  const auto wide_conv = generate(nn::conv2d(image, widen(filters), nullptr, 1, 1), {genType::WGSL});
+  check(conv.launches.size() == wide_conv.launches.size(), "the f16 conv runs the f32 conv's stages");
+  const auto &tiled = conv.launches.back().source;
+  const size_t fill = tiled.find("workgroupBarrier();"), body = tiled.find("workgroupBarrier();", fill + 1);
+  check(tiled.find("var<workgroup> ") != std::string::npos && fill != std::string::npos && body != std::string::npos,
+        "the conv widens its f16 filter into workgroup memory between two barriers:\n" + tiled);
+  check(tiled.find("_at(u32(", body) == std::string::npos && tiled.find("_tile0[", body) != std::string::npos,
+        "the conv's terms read the widened filter from workgroup memory:\n" + tiled);
+  check(tiled.find("return;") == std::string::npos && tiled.find("if (in_range) {") != std::string::npos,
+        "every invocation reaches the barriers, and only those of an output store");
+  check(wide_conv.launches.back().source.find("var<workgroup>") == std::string::npos,
+        "a float32 filter is read in place");
+
+  std::vector<std::shared_ptr<Tensor>> scales;
+  for (int i = 0; i < 3; ++i)
+    scales.push_back(tensor({4096, 1}, StorageType::F16, std::vector<std::uint16_t>(4096, 0x3C00)));
+  const auto activations = zeros({4096, 64});
+  const auto scaled = generate(sum(activations * scales[0] * scales[1] * scales[2], {0}), {genType::WGSL}).source;
+  size_t workgroup_bytes = 0, tiles = 0;
+  std::istringstream lines(scaled);
+  for (std::string line; std::getline(lines, line);)
+    if (line.rfind("var<workgroup> ", 0) == 0 && line.find("_tile") != std::string::npos) {
+      workgroup_bytes += (std::stoul(line.substr(line.find("array<f32, ") + 11)) * 4 + 15) / 16 * 16;
+      ++tiles;
+    }
+  check(tiles == 3 && workgroup_bytes <= 16384,
+        "three tiles fit WebGPU's 16 KiB of workgroup memory once each rounds up to 16 bytes:\n" + scaled);
+
+  const auto right = tensor({64, 256}, StorageType::F16, std::vector<std::uint16_t>(64 * 256, 0x3C00));
+  const auto left = tensor({512, 64}, std::vector<float>(512 * 64, 0.5f));
+  const auto product = generate(matmul(left, right), {genType::WGSL}).source;
+  const auto wide_product = generate(matmul(left, widen(right)), {genType::WGSL}).source;
+  const std::string reader = "s0_buf1_at(u32(";
   std::set<std::string> indices;
-  for (size_t at = conv.find(reader); at != std::string::npos; at = conv.find(reader, at + 1))
-    check(indices.insert(conv.substr(at, conv.find(')', at) - at)).second,
-          "an f16 filter element that several output lanes read is widened once:\n" + conv);
-  check(indices.size() > 1 && indices.size() < count(wide_conv, binding + "["),
-        "the f32 conv reads its filter more often than the f16 conv widens it");
+  for (size_t at = product.find(reader); at != std::string::npos; at = product.find(reader, at + 1))
+    check(indices.insert(product.substr(at, product.find(')', at) - at)).second,
+          "an f16 element that several output lanes read is widened once:\n" + product);
+  check(indices.size() > 1 && indices.size() < count(wide_product, "s0_buf1["),
+        "the f32 matmul reads its right operand more often than the f16 matmul widens it");
+
+  const auto rows = tensor({64, 256}, StorageType::F16, std::vector<std::uint16_t>(64 * 256, 0x3C00));
+  const auto matvec = generate(sum(rows * tensor({256}, std::vector<float>(256, 1)), {1}), {genType::WGSL});
+  check(matvec.launches.size() == 1 && matvec.launches[0].source.find("s0_buf0_at(u32(") != std::string::npos &&
+            matvec.source.find("_tile") == std::string::npos,
+        "a mat-vec widens its f16 weights as it loads them:\n" + matvec.source);
 }
 
 static void devices() {

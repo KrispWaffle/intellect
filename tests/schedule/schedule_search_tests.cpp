@@ -308,9 +308,18 @@ void moves() {
     const auto scatter = generate(scattered, options(backend, ScheduleMode::Baseline));
     check(scatter.plan.stages.size() == 1 && scatter.plan.stages[0].schedule == lowering,
           "Baseline lowers the scatter");
-    same_moves(schedule_moves(scatter.plan, 0, backend), {{}}, "a lowered scatter");
-    same_moves(schedule_moves(with_schedule(scatter, 0, {}).plan, 0, backend), {lowering}, "a scalar scatter");
+    const bool cuda = backend == Backend::CUDA;
+    const StageSchedule walk{ScheduleKind::CudaWalk};
+    same_moves(schedule_moves(scatter.plan, 0, backend), cuda ? List{{}, walk} : List{{}}, "a lowered scatter");
+    same_moves(schedule_moves(with_schedule(scatter, 0, {}).plan, 0, backend),
+               cuda ? List{lowering, walk} : List{lowering}, "a scalar scatter");
   }
+  const auto across = generate(scatter_add(zeros({24, 16}), tensor({3}, {1.0f, 4.0f, 1.0f}), random(rng, {24, 3}), 1),
+                               options(Backend::CUDA, ScheduleMode::Baseline));
+  check(across.plan.stages.size() == 1 && across.plan.stages[0].schedule == StageSchedule{},
+        "a CUDA scatter of rows of one along a later axis stays scalar");
+  same_moves(schedule_moves(across.plan, 0, Backend::CUDA), {{ScheduleKind::CudaScatter}, {ScheduleKind::CudaWalk}},
+             "a scalar scatter along a later axis");
 }
 
 bool starts(const StageSchedule &prefix, const StageSchedule &whole) {
@@ -407,7 +416,7 @@ void legality() {
             << reordering[Backend::C] << ", CUDA " << reordering[Backend::CUDA] << '\n';
   check(strict_moves[Backend::C] == 674 && strict_moves[Backend::LLVM] == strict_moves[Backend::C],
         "C and LLVM stages have 674 moves");
-  check(strict_moves[Backend::CUDA] == 1545, "CUDA stages have 1545 moves");
+  check(strict_moves[Backend::CUDA] == 1547, "CUDA stages have 1547 moves");
   check(strict_moves[Backend::ASM] == 2, "assembly scatters have 2 moves");
   check(strict_moves[Backend::WGSL] == 0, "WGSL has none");
   check(reordering[Backend::C] == 53 && reordering[Backend::LLVM] == reordering[Backend::C] &&
@@ -843,6 +852,41 @@ void bench_rejections(const GeneratedKernel &kernel, const CompileOptions &compi
         tag + ": an expired budget compiles nothing");
 }
 
+void walk_rejections() {
+  HostRandom rng(20261119);
+  std::vector<float> ids(40);
+  for (size_t i = 0; i < ids.size(); ++i)
+    ids[i] = static_cast<float>((i * 37) % 4096);
+  const auto kernel = generate(scatter_add(zeros({4096, 2}), tensor({40}, ids), random(rng, {40, 2}), 0),
+                               options(Backend::CUDA, ScheduleMode::Baseline));
+  const StageSchedule walk{ScheduleKind::CudaWalk};
+  const auto list = schedule_moves(kernel.plan, 0, Backend::CUDA);
+  check(kernel.plan.stages[0].schedule == StageSchedule{} && std::find(list.begin(), list.end(), walk) != list.end(),
+        "CUDA walk: a move of the scalar scatter");
+  KernelPlan candidate = kernel.plan;
+  candidate.stages[0].schedule = walk;
+  auto never = [] { return false; };
+  {
+    Bench bench(kernel, {}, never);
+    const auto times = bench.measure({kernel.plan, candidate});
+    check(times.size() == 2 && times[0] && times[1] && bench.measured() == 2 && bench.rejected() == 0,
+          "CUDA walk: a correct walk is measured");
+  }
+  for (const Mutant &mutant : {Mutant{"a walk that writes nothing", "  output[", "  if (0) output["},
+                               Mutant{"a walk with another result", "__fadd_rn(", "__fmul_rn("}}) {
+    Bench bench(kernel, {}, never);
+    const auto render = bench.render;
+    bench.render = [&, render](KernelPlan plan) {
+      auto rendered = render(std::move(plan));
+      rendered.source = replaced(rendered.source, mutant.from, mutant.to);
+      return rendered;
+    };
+    const auto times = bench.measure({kernel.plan, candidate});
+    check(times.size() == 2 && times[0] && !times[1] && bench.measured() == 1 && bench.rejected() == 1,
+          "CUDA walk: rejects " + mutant.name);
+  }
+}
+
 std::string stored(std::string source, const std::string &before, const std::string &after) {
   size_t count = 0;
   for (size_t at = source.find("output["); at != std::string::npos; at = source.find("output[", at)) {
@@ -1198,17 +1242,18 @@ void two_steps(Backend backend, int extent, const CompileOptions &compile, const
   auto root = [](std::shared_ptr<Tensor> x) { return sqrt(sqrt(sqrt(std::move(x)))); };
   const auto kernel = generate(sum(root(positive({extent, 1, 32})) * root(positive({1, extent, 32})), {2}),
                                options(backend, ScheduleMode::Baseline));
-  check(kernel.plan.stages.size() == 1 && kernel.plan.stages[0].schedule == StageSchedule{},
-        tag + ": one scalar stage evaluates the factors and their sum");
+  const size_t total = stage_of(kernel.plan, Op::REDUCE);
+  check(kernel.plan.stages.size() == 3 && kernel.plan.stages[total].schedule == StageSchedule{},
+        tag + ": a scalar stage sums the products of the two stored factors");
   fs::remove_all(cache);
   ScheduleSearchOptions search;
   search.cache_directory = cache;
   search.budget = std::chrono::seconds(120);
   const auto reference = run(kernel);
   const auto found = search_schedule(kernel, compile, search);
-  const StagePlan &selected = found.kernel.plan.stages[0];
+  const StagePlan &selected = found.kernel.plan.stages[total];
   const std::string name = schedule_text(selected.schedule);
-  const auto first = schedule_moves(kernel.plan, 0, backend);
+  const auto first = schedule_moves(kernel.plan, total, backend);
   check(std::none_of(first.begin(), first.end(), [](const StageSchedule &s) {
           return std::count_if(s.transforms.begin(), s.transforms.end(), [](const Transform &t) {
                    return t.kind != TransformKind::Split && t.kind != TransformKind::Pad;
@@ -1223,7 +1268,7 @@ void two_steps(Backend backend, int extent, const CompileOptions &compile, const
   check(same_bits(run(found.kernel), reference), tag + ": " + name + " keeps every bit");
   const auto hit = search_schedule(kernel, compile, search);
   check(hit.cache_hit && hit.measured == 0 && hit.kernel.source == found.kernel.source &&
-            hit.kernel.plan.stages[0].schedule == selected.schedule,
+            hit.kernel.plan.stages[total].schedule == selected.schedule,
         tag + ": the record of " + name + " is applied");
 
   auto unrolls = [](const StageSchedule &s) {
@@ -1233,23 +1278,26 @@ void two_steps(Backend backend, int extent, const CompileOptions &compile, const
   const auto one = std::find_if(first.begin(), first.end(), [&](const StageSchedule &s) { return unrolls(s) == 1; });
   check(one != first.end(), tag + ": a move unrolls the output once");
   KernelPlan once = kernel.plan;
-  once.stages[0].schedule = *one;
-  const auto second = schedule_moves(once, 0, backend);
+  once.stages[total].schedule = *one;
+  const auto second = schedule_moves(once, total, backend);
   const auto two = std::find_if(second.begin(), second.end(), [&](const StageSchedule &s) { return unrolls(s) == 2; });
   check(two != second.end() && std::find(first.begin(), first.end(), *two) == first.end(),
         tag + ": a second move unrolls it again, to a schedule no single move makes");
   KernelPlan twice = kernel.plan;
-  twice.stages[0].schedule = *two;
+  twice.stages[total].schedule = *two;
   Bench bench(kernel, compile, [] { return false; });
   const auto times = bench.measure({kernel.plan, once, twice});
   check(times.size() == 3 && times[0] && times[1] && times[2] && bench.measured() == 3 && bench.rejected() == 0,
         tag + ": the plan two steps away is compiled, checked and timed");
-  const auto deep = with_schedule(kernel, 0, *two);
+  const auto deep = with_schedule(kernel, total, *two);
   check(same_bits(run(deep), reference), tag + ": " + schedule_text(*two) + " keeps every bit");
   std::string key;
   for (const auto &record : records(cache)) key = record.filename().string();
-  const auto taken = cached(kernel, compile, search, key, record_format + line(List{{}, *one, *two}));
-  check(taken && taken->plan.stages[0].schedule == *two && taken->source == deep.source,
+  std::string record = record_format;
+  for (size_t i = 0; i < kernel.plan.stages.size(); ++i)
+    record += i == total ? line(List{{}, *one, *two}) : line(kernel.plan.stages[i].schedule);
+  const auto taken = cached(kernel, compile, search, key, record);
+  check(taken && taken->plan.stages[total].schedule == *two && taken->source == deep.source,
         tag + ": the record of " + schedule_text(*two) + " is applied");
 }
 
@@ -1380,9 +1428,11 @@ void hanging_compiles(const JitOptions &cc) {
   const fs::path dir = cc.work_root / "hanging-compiler";
   fs::remove_all(dir);
   fs::create_directories(dir);
-  const fs::path compiler = dir / "cc", first = dir / "compiled once";
-  std::ofstream(compiler) << "#!/bin/sh\n[ -e '" << first.string() << "' ] && exec sleep 60\n: > '"
-                          << first.string() << "'\nexec '" << cc.compiler.string() << "' \"$@\"\n";
+  const fs::path compiler = dir / "cc", first = dir / "first work directory";
+  std::ofstream(compiler) << "#!/bin/sh\nfor a; do case \"$a\" in *.c) work=$(dirname \"$a\");; esac; done\n"
+                          << "if [ -e '" << first.string() << "' ]; then [ \"$(cat '" << first.string()
+                          << "')\" = \"$work\" ] || exec sleep 60; else printf %s \"$work\" > \"$work.$$\" && mv \"$work.$$\" '"
+                          << first.string() << "'; fi\nexec '" << cc.compiler.string() << "' \"$@\"\n";
   fs::permissions(compiler, fs::perms::owner_all);
   CompileOptions compile;
   compile.native = cc;
@@ -1542,7 +1592,7 @@ int cuda(bool required, const fs::path &work_root) {
   auto run = [](const GeneratedKernel &kernel) {
     return run_cuda_poisoned(CudaJitKernel::compile(kernel), "CUDA");
   };
-  move_bits(Backend::CUDA, "CUDA", run, 248, 322, {"matmul bias relu", "max last axis", "convolution"});
+  move_bits(Backend::CUDA, "CUDA", run, 249, 322, {"matmul bias relu", "max last axis", "convolution"});
   HostRandom rng(20261112);
   const auto kernel = generate(matmul(random(rng, {1024, 1024}), random(rng, {1024, 1024})),
                                options(Backend::CUDA, ScheduleMode::Baseline));
@@ -1555,6 +1605,7 @@ int cuda(bool required, const fs::path &work_root) {
                                       random(rng, {1024, 1024})),
                                options(Backend::CUDA, ScheduleMode::Baseline));
   bench_rejections(narrow, {}, "CUDA with a bf16 input");
+  walk_rejections();
   using T = TransformKind;
   const StageSchedule blocks = recipe({{T::Split, 0, 1024}, {T::Local, 0, 16}, {T::Local, 2, 16}});
   end_to_end(kernel, {}, work_root / "schedule-cache",

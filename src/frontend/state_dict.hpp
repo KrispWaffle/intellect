@@ -20,6 +20,11 @@ using StateDict = std::map<std::string, std::shared_ptr<Tensor>>;
 // from loaded tensors and assembly need Widen.
 enum class HalfFloats { Widen, Keep };
 
+// What load() does with F32 tensors: keep them bit for bit, or round each
+// element to the nearest bf16, ties to even, into a bf16 tensor of half the
+// memory. Integer and BOOL tensors stay float32 either way.
+enum class Float32s { Keep, RoundToBF16 };
+
 // The safetensors format. save() writes each tensor in its storage type: F32,
 // F16 or BF16. load() reads F32 bit for bit, F16 and BF16 as halves says, and
 // widens BOOL and 8- to 64-bit integers to float32, rejecting an integer
@@ -30,7 +35,8 @@ enum class HalfFloats { Widen, Keep };
 // __metadata__. Both reject a name that is not valid UTF-8, and save()
 // replaces the file only once the new one is complete.
 void save(const StateDict &, const std::filesystem::path &);
-StateDict load(const std::filesystem::path &, HalfFloats halves = HalfFloats::Keep);
+StateDict load(const std::filesystem::path &, HalfFloats halves = HalfFloats::Keep,
+               Float32s floats = Float32s::Keep);
 
 namespace detail {
 std::span<const float> checked_entry_values(const std::string &who, const std::string &key,

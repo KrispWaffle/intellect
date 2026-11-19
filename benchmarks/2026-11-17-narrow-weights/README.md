@@ -10,11 +10,13 @@ same bits. This folder measures decode tokens per second with both.
 |---|---|
 | `decode.cpp` | loads the checkpoint with bf16 weights, or float32 with `--f32`, compiles SmolLM2's cached decode step (`examples/webgpu/smollm.hpp`, resident `jit()`), prefills an 18-token chat prompt, decodes `--tokens` greedy tokens to warm up, then times `--rounds` rounds of `--tokens` tokens. The last line hashes every logit of every step |
 | `run.sh` | runs bf16 and `--f32` alternately, 3 processes each, under the quiet and GPU locks, into `results-DEVICE.txt` |
-| `results-cpu.txt`, `results-cuda.txt` | its output on the CPU and on CUDA |
+| `results-cpu.txt`, `results-cuda.txt`, `results-webgpu.txt` | its output on the CPU, on CUDA and on WebGPU |
 
 ```sh
 INTELLECT=build/release/intellect benchmarks/2026-11-17-narrow-weights/run.sh cpu MODEL_DIR
 INTELLECT=build/release/intellect benchmarks/2026-11-17-narrow-weights/run.sh cuda MODEL_DIR
+INTELLECT_DAWN=path/to/libwebgpu_dawn.so INTELLECT=build/release/intellect \
+  benchmarks/2026-11-17-narrow-weights/run.sh webgpu MODEL_DIR
 ```
 
 ## CPU
@@ -74,3 +76,25 @@ the ones that did not change, so each token compares 6.8 GB of float32 or
 3.4 GB of bf16 (inferred from the code and the time, not profiled). Without
 that comparison, decode on this GPU would be bound by its 10 to 14 ms of
 kernels.
+
+## WebGPU
+
+Card #160. The same machine, RTX 5070 with Dawn on Vulkan (driver 595.99.02),
+release build at this card's head, 2026-11-19, with no other build, test or
+GPU job running: each process held the machine's quiet lock exclusively. Every
+bf16 and f32 process printed the same 128 tokens as on the CPU and the same
+logits hash, `4ae17c146311260c`: WebGPU too computes the bf16 run bit for bit
+as the float32 one. The hash differs from CUDA's and the CPU's because each
+backend adds its sums in its own order.
+
+| Weights | Tokens/s, median (range) |
+|---|---|
+| float32 | 66.5 (66.0 to 66.9) |
+| bf16 | 104.8 (103.3 to 105.8) |
+
+1.58x. Per token, bf16 takes 9.5 ms to read 3.42 GB of weights and float32
+15.0 ms to read 6.84 GB. If both stream their weights at one rate, the extra
+3.42 GB cost 5.5 ms, 622 GB/s or 93% of the card's 672 GB/s, and about 4 ms of
+each token does not grow with the weights: the stages' dispatches, attention
+over the cache and the logits' readback. That split is inferred from these two
+points; `intellect profile` does not time WebGPU programs.

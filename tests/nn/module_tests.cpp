@@ -244,6 +244,35 @@ void file_keeps_half_floats() {
         "a float32-only entry names its key, its storage and how to widen at load: " + entry);
 }
 
+void file_rounds_float32_to_bf16() {
+  const std::vector<std::uint32_t> floats{0x3F800000, 0x3F808000, 0x3F818000, 0x3F807FFF, 0x3F808001, 0x7F7FFFFF,
+                                          0xFF800000, 0x7F800001, 0xFFC12345, 0x80000000, 0x00008000, 0x00018000};
+  const std::vector<std::uint16_t> rounded{0x3F80, 0x3F80, 0x3F82, 0x3F80, 0x3F81, 0x7F80,
+                                           0xFF80, 0x7FC0, 0xFFC1, 0x8000, 0x0000, 0x0002};
+  std::string data;
+  for (const auto bits : floats) data += little_endian(bits, 4);
+  data += little_endian(0x3C01, 2) + little_endian(0x3F81, 2) + little_endian(7, 8);
+  const auto path = raw_bytes("floats.safetensors",
+                              "{\"f\":" + info("F32", "[3,4]", 0, 48) + ",\"h\":" + info("F16", "[1]", 48, 50) +
+                                  ",\"b\":" + info("BF16", "[1]", 50, 52) + ",\"i\":" + info("I64", "[]", 52, 60) + "}",
+                              data);
+  const auto narrow = nn::load(path, nn::HalfFloats::Keep, nn::Float32s::RoundToBF16);
+  check(narrow.at("f")->storage_type() == StorageType::BF16 && narrow.at("f")->shape == std::vector<int>{3, 4} &&
+            patterns(narrow.at("f")) == rounded,
+        "RoundToBF16 rounds each float32 to the nearest bf16, ties to even, and keeps NaN a NaN");
+  check(narrow.at("h")->storage_type() == StorageType::F16 && patterns(narrow.at("h")) == std::vector<std::uint16_t>{0x3C01} &&
+            narrow.at("b")->storage_type() == StorageType::BF16 &&
+            patterns(narrow.at("b")) == std::vector<std::uint16_t>{0x3F81},
+        "RoundToBF16 keeps F16 and BF16 entries as they are");
+  check(narrow.at("i")->storage_type() == StorageType::F32 && narrow.at("i")->values()[0] == 7.0f,
+        "RoundToBF16 widens integers to float32 as before");
+  check(nn::load(path).at("f")->storage_type() == StorageType::F32, "load keeps float32 by default");
+  const auto both = nn::load(path, nn::HalfFloats::Widen, nn::Float32s::RoundToBF16);
+  check(both.at("f")->storage_type() == StorageType::BF16 && both.at("h")->storage_type() == StorageType::F32 &&
+            both.at("b")->storage_type() == StorageType::F32,
+        "Widen and RoundToBF16 each apply to their own entries");
+}
+
 void file_rejections() {
   auto rejected = [](const fs::path &path, const std::string &what) {
     return rejects_exactly<std::invalid_argument>([&] { nn::load(path); }, what, "load: ");
@@ -2276,6 +2305,7 @@ int main(int argc, char **argv) {
     file_accepts_valid_layouts();
     file_widens_other_dtypes();
     file_keeps_half_floats();
+    file_rounds_float32_to_bf16();
     file_rejections();
     files_stream_their_data();
     failed_save_keeps_the_old_file();

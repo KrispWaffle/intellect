@@ -2,8 +2,8 @@
 // browser with WebGPU. <name>.json lists the buffers, the stages with each
 // stage's WGSL module, the named inputs and any state; <name>.safetensors
 // holds the other inputs' values: f16 and bf16 inputs as they are, which the
-// kernels read and widen, and float32 inputs as float16 where that kept them
-// exact enough.
+// kernels read and widen, and float32 inputs as float16 where float16 holds
+// them bit for bit.
 // A program's state stays on the GPU: each run copies the state's new values
 // over it after computing the output.
 //
@@ -43,77 +43,164 @@ export async function fetchFile(url) {
   return response;
 }
 
-// Content-Length counts the bytes sent, which a compressing server makes
-// fewer than the file's, so the array grows when the file is longer.
-async function download(url, onProgress) {
-  const response = await fetchFile(url);
-  const total = Number(response.headers.get('Content-Length')) || 0;
-  if (!response.body || !total) return new Uint8Array(await response.arrayBuffer());
-  let bytes = new Uint8Array(total);
-  const reader = response.body.getReader();
-  for (let received = 0; ;) {
-    const { done, value } = await reader.read();
-    if (done) return bytes.subarray(0, received);
-    if (received + value.length > bytes.length) {
-      const grown = new Uint8Array(Math.max(2 * bytes.length, received + value.length));
-      grown.set(bytes.subarray(0, received));
-      bytes = grown;
-    }
-    bytes.set(value, received);
-    received += value.length;
-    onProgress?.(received, Math.max(total, received));
-  }
-}
-
-let halfTable;
-function widenHalf(halves) {
-  if (!halfTable) {
-    halfTable = new Float32Array(65536);
+let halfBits;
+function widenHalf(h) {
+  if (!halfBits) {
+    halfBits = new Uint32Array(65536);
+    const float = new Float32Array(1), bits = new Uint32Array(float.buffer);
     for (let h = 0; h < 65536; h++) {
-      const sign = h & 0x8000 ? -1 : 1, exponent = (h >> 10) & 0x1f, fraction = h & 0x3ff;
-      halfTable[h] = exponent === 0 ? sign * fraction * 2 ** -24
-        : exponent === 31 ? (fraction ? NaN : sign * Infinity)
-        : sign * (1 + fraction / 1024) * 2 ** (exponent - 15);
+      const sign = (h & 0x8000) << 16, exponent = (h >> 10) & 0x1f, mantissa = h & 0x3ff;
+      float[0] = mantissa * 2 ** -24;
+      halfBits[h] = sign | (exponent === 0 ? bits[0] : exponent === 31 ? 0x7f800000 | mantissa << 13
+                                                                       : (exponent + 112) << 23 | mantissa << 13);
     }
   }
-  const out = new Float32Array(halves.length);
-  for (let i = 0; i < halves.length; i++) out[i] = halfTable[halves[i]];
-  return out;
+  return halfBits[h];
 }
 
 const NARROW_DTYPES = { f16: 'F16', bf16: 'BF16' };
+const STAGING_BYTES = 1 << 23;
+// The limit of safetensors' own reader and nn::load.
+const HEADER_LIMIT = 100000000;
 
-function readSafetensors(bytes) {
-  const length = Number(new DataView(bytes.buffer, bytes.byteOffset, 8).getBigUint64(0, true));
-  const header = JSON.parse(new TextDecoder().decode(bytes.subarray(8, 8 + length)));
-  const data = 8 + length;
-  const tensors = new Map();
-  for (const [name, info] of Object.entries(header)) {
-    if (name === '__metadata__') continue;
-    const [begin, end] = info.data_offsets;
-    const at = bytes.byteOffset + data + begin;
-    const view = (Type) => at % Type.BYTES_PER_ELEMENT === 0
-      ? new Type(bytes.buffer, at, (end - begin) / Type.BYTES_PER_ELEMENT)
-      : new Type(bytes.slice(data + begin, data + end).buffer);
-    if (!['F16', 'BF16', 'F32'].includes(info.dtype))
-      throw new Error(`Unsupported safetensors dtype ${info.dtype} for ${name}`);
-    tensors.set(name, (storage) => {
-      if (storage) {
-        if (info.dtype !== NARROW_DTYPES[storage])
-          throw new Error(`${name} is ${info.dtype}, but its buffer holds ${storage}`);
-        const halves = view(Uint16Array);
-        if (halves.length % 2 === 0) return halves;
-        // writeBuffer takes whole 4-byte words.
-        const padded = new Uint16Array(halves.length + 1);
-        padded.set(halves);
-        return padded;
-      }
-      if (info.dtype === 'F16') return widenHalf(view(Uint16Array));
-      if (info.dtype === 'F32') return view(Float32Array);
-      throw new Error(`${name} is ${info.dtype}, but its buffer holds float32`);
-    });
+// writeBuffer takes whole 4-byte words at 4-byte offsets, so bytes wait in a
+// staging array until a word is complete, and an odd-length f16 or bf16 tensor
+// ends padded with zeros.
+class TensorWriter {
+  constructor(device, buffer, widen, errors) {
+    this.device = device;
+    this.errors = errors;
+    this.buffer = buffer;
+    this.widen = widen;
+    this.staged = new Uint8Array(STAGING_BYTES);
+    this.used = 0;
+    this.offset = 0;
+    this.odd = -1;
   }
-  return tensors;
+
+  write(bytes) {
+    if (!this.widen) {
+      for (let at = 0; at < bytes.length;) {
+        const n = Math.min(bytes.length - at, this.staged.length - this.used);
+        this.staged.set(bytes.subarray(at, at + n), this.used);
+        this.used += n;
+        at += n;
+        if (this.used === this.staged.length) this.flush(this.used);
+      }
+      return;
+    }
+    const words = new Uint32Array(this.staged.buffer);
+    for (let at = 0; at < bytes.length; at++) {
+      if (this.odd < 0) { this.odd = bytes[at]; continue; }
+      words[this.used / 4] = widenHalf(this.odd | bytes[at] << 8);
+      this.odd = -1;
+      this.used += 4;
+      if (this.used === this.staged.length) this.flush(this.used);
+    }
+  }
+
+  end() {
+    const whole = Math.ceil(this.used / 4) * 4;
+    this.staged.fill(0, this.used, whole);
+    this.flush(whole);
+  }
+
+  flush(bytes) {
+    const words = bytes - bytes % 4;
+    this.device.pushErrorScope('validation');
+    this.device.pushErrorScope('out-of-memory');
+    try {
+      this.device.queue.writeBuffer(this.buffer, this.offset, this.staged, 0, words);
+    } finally {
+      for (let scope = 0; scope < 2; scope++)
+        this.errors.push(this.device.popErrorScope().catch((error) => error));
+    }
+    this.offset += words;
+    this.staged.copyWithin(0, words, bytes);
+    this.used = bytes - words;
+  }
+}
+
+// A large model's file does not fit one ArrayBuffer, so no more than a few
+// staging arrays of it are ever in memory.
+// Content-Length counts the bytes sent, which a compressing server makes
+// fewer than the file's, so once the header gives the file's size progress
+// reports that.
+async function streamWeights(url, name, device, targets, onProgress) {
+  const response = await fetchFile(url);
+  let total = Number(response.headers.get('Content-Length')) || 0;
+  const reader = response.body.getReader();
+  let chunk = new Uint8Array(0), at = 0, received = 0;
+  const next = async () => {
+    const { done, value } = await reader.read();
+    if (done) throw new Error(`${name}.safetensors ends early`);
+    received += value.length;
+    if (total) onProgress?.(received, Math.max(total, received));
+    chunk = value;
+    at = 0;
+  };
+  const take = async (count, use) => {
+    while (count > 0) {
+      if (at === chunk.length) await next();
+      const n = Math.min(count, chunk.length - at);
+      use(chunk.subarray(at, at + n));
+      at += n;
+      count -= n;
+    }
+  };
+  const gather = async (count) => {
+    const bytes = new Uint8Array(count);
+    let filled = 0;
+    await take(count, (piece) => { bytes.set(piece, filled); filled += piece.length; });
+    return bytes;
+  };
+  try {
+    const lengthBytes = await gather(8);
+    const length = Number(new DataView(lengthBytes.buffer).getBigUint64(0, true));
+    if (length > HEADER_LIMIT) throw new Error(`${name}.safetensors declares a ${length}-byte header`);
+    const header = JSON.parse(new TextDecoder().decode(await gather(length)));
+    for (const weight of targets.keys())
+      if (!(weight in header) || weight === '__metadata__') throw new Error(`${name}.safetensors has no ${weight}`);
+    const entries = Object.entries(header).filter(([key]) => key !== '__metadata__')
+      .sort(([, a], [, b]) => a.data_offsets[0] - b.data_offsets[0]);
+    total = 8 + length;
+    for (const [, info] of entries) total = Math.max(total, 8 + length + info.data_offsets[1]);
+    onProgress?.(received, Math.max(total, received));
+    const errors = [];
+    let position = 0;
+    for (const [key, info] of entries) {
+      const [begin, end] = info.data_offsets;
+      if (!['F16', 'BF16', 'F32'].includes(info.dtype))
+        throw new Error(`Unsupported safetensors dtype ${info.dtype} for ${key}`);
+      if (!Number.isSafeInteger(begin) || !Number.isSafeInteger(end) || end < begin ||
+          (end - begin) % (info.dtype === 'F32' ? 4 : 2))
+        throw new Error(`${name}.safetensors gives ${key} the bytes [${begin}, ${end}), not whole elements`);
+      if (begin !== position) throw new Error(`${name}.safetensors leaves a gap before ${key}`);
+      position = end;
+      const target = targets.get(key);
+      if (!target) {
+        await take(end - begin, () => {});
+        continue;
+      }
+      if (target.storage ? info.dtype !== NARROW_DTYPES[target.storage] : info.dtype === 'BF16')
+        throw new Error(`${key} is ${info.dtype}, but its buffer holds ${target.storage ?? 'float32'}`);
+      const widen = !target.storage && info.dtype === 'F16';
+      // A manifest from before element counts pads a narrow tensor to a word.
+      const counted = target.storage && target.elements !== undefined;
+      const bytes = widen ? 2 * (end - begin) : counted || !target.storage ? end - begin
+        : Math.ceil((end - begin) / 4) * 4;
+      const expected = counted ? 2 * target.elements : target.buffer.size;
+      if (bytes !== expected)
+        throw new Error(`${key} holds ${bytes} bytes for a buffer of ${expected}`);
+      const writer = new TensorWriter(device, target.buffer, widen, errors);
+      await take(end - begin, (piece) => writer.write(piece));
+      writer.end();
+    }
+    const failed = (await Promise.all(errors)).find(Boolean);
+    if (failed) throw new Error(`Uploading ${name}'s weights failed: ${failed.message}`);
+  } finally {
+    reader.cancel().catch(() => {});
+  }
 }
 
 // <name>.json, the kernel's metadata, for requestDevice() before loading
@@ -158,7 +245,6 @@ export async function loadKernel(name, { device, meta, scratch, base = location.
   const shared = scratch?.layouts.get(meta);
   if (scratch && !shared) throw new Error(`createScratch() was not given the meta that ${name} loads with.`);
   device ??= await requestDevice([meta]);
-  const weights = readSafetensors(await download(url('.safetensors'), onProgress));
 
   // Popped before anything awaits, and also when preparing throws, so no
   // other work on the device runs inside these scopes.
@@ -173,12 +259,6 @@ export async function loadKernel(name, { device, meta, scratch, base = location.
       return slot ? { buffer: scratch.bins[slot.bin], offset: slot.offset, size: slot.size }
                   : { buffer: device.createBuffer({ size: b.bytes, usage: usage[b.role] }) };
     });
-    for (const [i, b] of meta.buffers.entries()) {
-      if (!b.weight) continue;
-      const load = weights.get(b.weight);
-      if (!load) throw new Error(`${name}.safetensors has no ${b.weight}`);
-      device.queue.writeBuffer(bindings[i].buffer, 0, load(b.storage));
-    }
     prepared = meta.launches.map((launch) => {
       // A dispatch may not read and write one buffer, even different ranges of
       // it, but it may write it twice: ranges of a shared scratch buffer bind
@@ -215,6 +295,9 @@ export async function loadKernel(name, { device, meta, scratch, base = location.
   if (failure) throw failure;
   for (const [scope, error] of [['out-of-memory', outOfMemory], ['validation', validation]])
     if (error) throw new Error(`Preparing ${name} failed (${scope}): ${error.message}`);
+  const targets = new Map(meta.buffers.flatMap((b, i) =>
+    b.weight ? [[b.weight, { buffer: bindings[i].buffer, storage: b.storage, elements: b.elements }]] : []));
+  await streamWeights(url('.safetensors'), name, device, targets, onProgress);
 
   const buffers = bindings.map((b) => b.buffer);
   const perDimension = device.limits.maxComputeWorkgroupsPerDimension;

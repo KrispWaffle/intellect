@@ -180,7 +180,7 @@ void rows() {
       auto stacked = x;
       for (int layer = 0; layer < 3; ++layer)
         stacked = norm(stacked, gain, bias);
-      compare_rows(nn::softmax(stacked), 1, "stacked " + name, positive);
+      compare_rows(nn::softmax(stacked), 4, "stacked " + name, positive);
     }
   }
 }
