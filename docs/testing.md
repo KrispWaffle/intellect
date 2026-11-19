@@ -805,7 +805,8 @@ Each graph runs through C, native assembly and LLVM, with optimization on
 and off and both Baseline and Default scheduling. Every result must match
 the independent host reference bit for bit, with any NaN matching NaN. The
 reference calls the test process's float math functions (`std::exp(float)`
-calls `expf`), which C and LLVM kernels also call. Under
+calls `expf`), which C and LLVM kernels also call, except where the compiler
+knows the argument (below). Under
 Default the C and LLVM references add sums of 32 or more trailing terms in
 the split order those backends use (`HostSplitSums`). Default keeps a sum
 sequential when its terms call a math library function
@@ -828,19 +829,60 @@ by 1 ulp. It is a separate output of the graph, which later steps do not
 read, so every other output stays bitwise. Distances count floats apart in
 order, with -0 and +0 1 apart.
 
+A C or LLVM compiler that knows a math call's argument may evaluate the call
+itself, correctly rounded
+([Math and comparisons](operations.md#math-and-comparisons)). A kernel knows
+a value whose only leaves are constants, such as a constant or a
+`stateless_uniform` draw from a constant seed, and a padding fill. On some
+path it also knows any of these that a minimum, maximum or `where` picks, or
+that a copy, slice, or min or max reduction over axes of length 1 moves. A
+gather or scatter reads its operands from buffers an earlier stage stored,
+so no value passes through one known. Where an element of a math step's argument, both arguments
+for `pow`, has the bits of a value the argument may be known as, and the function computed in double and rounded to
+float gives another result than the call, that element is a fold point. Bits
+alone are not enough: `(x + u) - x` often has the bits of a draw `u`, though
+no compiler can know it, and counting such elements found 42 fold points in
+one of 20000 graphs of 16 steps. The reference is rebuilt for each
+combination of the call's result and the rounded one at every fold point,
+under Baseline too and with the sum orders above under Default, and the
+result must match one of them bit for bit. A fold changes the arguments of
+later calls, so each combination finds its own later fold points. A case with
+more than 12 fold points, 4096 combinations, fails as a limit of the fuzzer;
+of the same 20000 graphs, 4 had fold points and the most had 7. Softmax's
+calls take arguments computed by arithmetic, and constant-exponent `pow` is
+compared within 1 ulp, which covers a fold, so neither has fold points. A
+graph without fold points keeps its one reference; none of the 16 graphs from
+seed 20261023 has one. The test prints the fold points it found. A value
+computed from a known one, such as `u / 2` on the path where a minimum picked
+`u`, is not counted, so a compiler that evaluated a call of it would fail the
+test.
+
 Before the graphs, the test runs a slightly wrong kernel for convolution,
 the math functions, softmax and constant-exponent `pow` through the same
 generation, JIT and poisoned run under Baseline. Each must fail the
 comparison at its family's tolerance. A
 convolution summed over two halves of its channels, as a split of its sum
 would add, runs on C, assembly and LLVM. On C, `exp` and `softmax` run with
-`expf` 1 ulp high, and `pow(x, 2)` with `powf` 2 ulps high. LLVM is optional
+`expf` 1 ulp high, and `pow(x, 2)` with `powf` 2 ulps high; their arguments
+are inputs, so none is a fold point. `tanh` of an input runs with `tanhf` 2
+ulps high. As at a fold point, the test compares it with two references, its
+own and one 1 ulp higher, and it must fail against the closer one. The test
+builds the second reference itself, so the case does not depend on how
+closely the math library rounds `tanhf`. LLVM is optional
 locally and required by the CI presets. This covers small CPU graphs; existing numeric
 cases retain coverage of empty tensors and special values.
 
 Then `maximum(relu(x), x) - y` on one-element inputs runs on C and must match
 its reference. GCC 13 at `-O2` once ran out of memory compiling that stage
 (#148), so a regression fails at the compile timeout.
+
+Then `tanh` of a max over one element runs on C, where the max takes
+`minimum(relu(log_softmax(x) + u), u)` from case 632188619
+([below](#a-seed-that-finds-a-bug)). It must match its reference with or
+without the fold. Default puts the max in the call's stage as a copy, and on
+the path where the minimum is `u` GCC 13.3 evaluates `tanhf(u)` itself,
+giving `0x3ed00f16`. The case fails if the fold model stops at the
+reduction, which leaves only glibc's `0x3ed00f17`.
 
 Then case 632188619 runs at 16 steps as `pinned-seed-632188619`, whatever
 `--seed` and `--steps` say, like any other graph
@@ -899,10 +941,14 @@ tree's own Group amounts, or for a row group those of
 `tree_reduction_schedule` of its threads. The reference is rebuilt for each
 combination of the sequential and offered orders, reusing the device's math
 values for arguments that did not change, and the output must equal one of
-them. A plan may offer at most 4096 combinations, about 30 seconds of
-rebuilds. The test prints the choice
-points, the references rebuilt, and the outputs whose bits the plan's order
-changed.
+them. Each fold point ([Compiler regression tests](#compiler-regression-tests))
+doubles the combinations on CUDA and Nerve, where the call's result is the
+device's. WebGPU compares every output after a math function within a bound,
+so its graphs track no fold points. A fold can bring later fold points, so
+the test counts the references it rebuilds and fails an output that needs
+more than 4096, about 30 seconds of rebuilds. The test prints the choice
+points and fold points, the references rebuilt, and the outputs whose bits
+the plan's order or a fold changed.
 
 WebGPU runs Baseline and Default, after the nine pinned cases
 [below](#a-seed-that-finds-a-bug). The generator records which kinds of
@@ -1168,7 +1214,21 @@ The earlier finds show the pattern:
   minimum is `u` its own copy of the call and evaluated `tanhf(u)` at compile
   time, correctly rounded; with `-fno-builtin-tanhf` the kernel gives
   `0x3ed00f17`. `codegen.fuzz` runs the case at 16 steps before its graphs,
-  as `pinned-seed-632188619`.
+  as `pinned-seed-632188619`. Math results may differ from the host's by a
+  few ulps ([Math and comparisons](operations.md#math-and-comparisons)), so
+  this was a fuzzer bug: it expected glibc's bits where the compiler knows the
+  argument. Since then each such element is a fold point, whose reference is
+  rebuilt with the correctly rounded value too
+  ([Compiler regression tests](#compiler-regression-tests)). With glibc 2.39
+  the case has one fold point. Its four C variants give `0x3ed00f16` and its
+  four LLVM variants `0x3ed00f17`. On CUDA and Nerve the same graph has one
+  fold point too, and every variant gives the device's `tanhf`, `0x3ed00f17`.
+  A correctly rounded `tanhf` gives `0x3ed00f16` itself, so with one the CPU
+  case has no fold point. `codegen.fuzz` passed with such a `tanhf` loaded
+  through `LD_PRELOAD`. The 4 of
+  20000 graphs of 16 steps from seed 1202005314 that have fold points, up to
+  7, pass on C and LLVM, each variant matching the reference without folds.
+  512 fresh CPU cases at 16 steps from seed 1438318589 had none and passed.
 
 ## Sanitizers
 

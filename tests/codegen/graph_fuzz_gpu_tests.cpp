@@ -17,7 +17,7 @@ struct Target {
 };
 
 enum class Comparison { Exact, PlanOrder, Bounded, Unchecked, Count };
-constexpr const char *comparison_names[] = {"exact", "exact in the plan's sum order", "bounded",
+constexpr const char *comparison_names[] = {"exact", "exact in the plan's sum order or a fold", "bounded",
                                             "unchecked non-finite"};
 static_assert(std::size(comparison_names) == static_cast<size_t>(Comparison::Count));
 
@@ -138,7 +138,7 @@ void return_first(GeneratedKernel &g) {
 Comparison compare_exact(const std::vector<float> &actual, const std::vector<std::vector<float>> &references,
                         const std::string &context) {
   const auto &closest = *std::ranges::min_element(references, {}, [&](const auto &r) { return max_ulps(actual, r); });
-  compare(actual, closest, 0, context + (references.size() > 1 ? " exact in the plan's sum order" : " exact"));
+  compare(actual, closest, 0, context + (references.size() > 1 ? " exact in the plan's sum order or a fold" : " exact"));
   return references.size() > 1 ? Comparison::PlanOrder : Comparison::Exact;
 }
 
@@ -218,7 +218,8 @@ struct Totals {
   size_t comparisons[std::size(variant_names)][static_cast<size_t>(Comparison::Count)]{};
   size_t paths[static_cast<size_t>(GpuPath::Count)]{};
   size_t families[static_cast<size_t>(Step::Count)]{};
-  size_t runs = 0, choice_points = 0, planned_points = 0, rebuilds = 0, reordered_bits = 0, unbounded = 0;
+  size_t runs = 0, choice_points = 0, fold_points = 0, planned_points = 0, rebuilds = 0, reordered_bits = 0,
+         unbounded = 0;
 };
 
 constexpr size_t max_sum_orders = 4096;
@@ -234,6 +235,7 @@ void run_case(const Target &device, const fs::path &root, const std::string &cas
   MathCache math{device, {}};
   auto prepare = [&](Graph &g) {
     g.every_sum_chooses = true;
+    g.track_folds = device.type != genType::WGSL;
     if (device.type == genType::CUDA) g.evaluate = std::ref(math);
   };
   Graph graph{HostRandom(case_seed), {}, trace};
@@ -242,6 +244,7 @@ void run_case(const Target &device, const fs::path &root, const std::string &cas
   check(static_cast<bool>(trace), "could not write graph trace");
   for (size_t f = 0; f < std::size(totals.families); ++f) totals.families[f] += graph.families >> f & 1u;
   totals.choice_points += graph.choice_terms.size();
+  totals.fold_points += graph.fold_points;
   HostRandom move_random(case_seed);
   const size_t variants = device.type == genType::CUDA ? 3 : 2;
   for (size_t k = 0; k < outputs.size(); ++k) {
@@ -265,13 +268,16 @@ void run_case(const Target &device, const fs::path &root, const std::string &cas
                                  : std::vector<std::vector<std::vector<size_t>>>{};
       size_t combinations = 1;
       for (const auto &orders : choices) combinations *= orders.size();
-      check(combinations <= max_sum_orders, context + ": " + std::to_string(combinations) +
-                                                " combinations of sum orders, above the cap of " +
-                                                std::to_string(max_sum_orders));
+      if (exact) combinations <<= graph.fold_points;
       std::vector<std::vector<float>> references{output.value.host.values};
       if (combinations > 1) {
-        references = sum_order_references(blocked, case_seed, steps, choices, prepare)[k];
-        totals.rebuilds += combinations;
+        size_t rebuilt = 0;
+        references = choice_references(blocked, case_seed, steps, choices, [&](Graph &g) {
+          check(++rebuilt <= max_sum_orders, context + ": more than " + std::to_string(max_sum_orders) +
+                                                 " combinations of sum orders and folds, above the cap");
+          prepare(g);
+        })[k];
+        totals.rebuilds += references.size();
         for (const auto &orders : choices) totals.planned_points += orders.size() > 1;
         totals.reordered_bits += actual != output.value.host.values;
       }
@@ -540,8 +546,9 @@ int main(int argc, char **argv) {
     for (size_t p = 0; p < std::size(totals.paths); ++p) std::cout << ' ' << path_names[p] << '=' << totals.paths[p];
     std::cout << '\n';
     std::cout << "Sum choice points: " << totals.choice_points << " in the graphs, " << totals.planned_points
-              << " offered a plan's order (counted per run), " << totals.rebuilds << " references rebuilt, "
-              << totals.reordered_bits << " outputs whose bits the plan's order changed\n";
+              << " offered a plan's order (counted per run); fold points: " << totals.fold_points << " in the graphs; "
+              << totals.rebuilds << " references rebuilt, " << totals.reordered_bits
+              << " outputs whose bits the plan's order or a fold changed\n";
     for (size_t v = 0; v < (device.type == genType::CUDA ? 3u : 2u); ++v) {
       std::cout << "Outputs compared, " << variant_names[v] << ':';
       for (size_t c = 0; c < static_cast<size_t>(Comparison::Count); ++c)

@@ -11,7 +11,7 @@ std::vector<std::vector<std::vector<float>>> split_sum_references(bool blocked, 
   HostSplitSums sums;
   std::vector<std::vector<std::vector<size_t>>> choices;
   for (size_t n : terms) choices.push_back({{host_split_partials(n)}, {}});
-  return sum_order_references(blocked, seed, steps, choices);
+  return choice_references(blocked, seed, steps, choices);
 }
 
 std::vector<float> execute(GeneratedKernel generated, const fs::path &compiler, const fs::path &directory,
@@ -52,7 +52,8 @@ void rejection_cases(const fs::path &root, const fs::path &cc, const fs::path &c
   Graph graph{HostRandom(20261115), {}, trace};
   graph.max_elements = 80;
   auto caught = [&](const std::string &family, const Value &kernel, genType backend, uint64_t ulps,
-                    const std::string &function = {}, int arity = 0, int wrong_ulps = 0) {
+                    const std::string &function = {}, int arity = 0, int wrong_ulps = 0,
+                    std::vector<std::vector<float>> references = {}) {
     GenerateOptions go;
     go.backend = backend;
     go.schedule = ScheduleMode::Baseline;
@@ -60,8 +61,12 @@ void rejection_cases(const fs::path &root, const fs::path &cc, const fs::path &c
     if (!function.empty()) generated.source = wrong_libm(generated.source, function, arity, wrong_ulps);
     const auto context = family + " rejection case";
     const auto actual = execute(std::move(generated), backend == genType::LLVM ? clang : cc, directory, context);
-    std::cout << context << ": " << max_ulps(actual, kernel.host.values) << " ulps from the reference" << std::endl;
-    rejects([&] { compare(actual, kernel.host.values, ulps, context); }, context + " caught");
+    references.insert(references.begin(), kernel.host.values);
+    std::cout << context << ": ";
+    for (size_t i = 0; i < references.size(); ++i) std::cout << (i ? ", " : "") << max_ulps(actual, references[i]);
+    std::cout << " ulps from the reference" << (references.size() > 1 ? "s" : "") << std::endl;
+    const auto &closest = *std::ranges::min_element(references, {}, [&](const auto &r) { return max_ulps(actual, r); });
+    rejects([&] { compare(actual, closest, ulps, context); }, context + " caught");
   };
   const auto &absolute = math_function("abs");
   const auto x = graph.math(absolute, graph.input({1, 4, 4, 4})), w = graph.math(absolute, graph.input({2, 4, 3, 3}));
@@ -77,6 +82,11 @@ void rejection_cases(const fs::path &root, const fs::path &cc, const fs::path &c
   caught("softmax", graph.softmax(graph.input({2, 40}), 1, false), genType::C, 0, "expf", 1, 1);
   const auto power = graph.power(graph.input({1, 32}), 2.0f);
   caught("constant-power", power.value, genType::C, power.ulps, "powf", 2, 2);
+  const auto tanh_of_input = graph.math(math_function("tanh"), graph.input({1, 32}));
+  auto one_ulp_up = tanh_of_input.host.values;
+  for (float &x : one_ulp_up) x = std::nextafter(x, INFINITY);
+  caught("fold", tanh_of_input, genType::C, 0, "tanhf", 1, 2, {one_ulp_up});
+  check(graph.fold_points == 0, "a math call of inputs is no fold point");
 }
 
 // GCC 13 at -O2 ran out of memory compiling this stage (#148, seed 5020).
@@ -92,9 +102,37 @@ void relu_maximum_case(const fs::path &root, const fs::path &cc) {
   compare(execute(generate(out.tensor), cc, directory, "relu-maximum"), out.host.values, 0, "relu-maximum");
 }
 
+// GCC 13.3 evaluated tanhf(u) itself under Default, where the max over one
+// element joins the call's stage, on the path where the minimum is u.
+void singleton_max_case(const fs::path &root, const fs::path &cc) {
+  const auto directory = root / "singleton-max";
+  fs::create_directories(directory);
+  std::ofstream trace(directory / "graph.txt");
+  auto build = [&](bool fold) {
+    Graph g{HostRandom(632188619), {}, trace};
+    g.folds = {fold};
+    const auto u = g.add(stateless_uniform(tensor(100.0f), {1}, 2), host_uniform(100.0f, 2, {1}), zero_bound({1}),
+                         "uniform seed=100 stream=2", Kind::Random);
+    const auto s = g.binary('+', g.softmax(g.input({1}), 0, true), u);
+    const auto r = g.add(relu(s.tensor), host_binary('M', s.host, host_scalar(0.0f)), s.bound, "relu", Kind::Extremum);
+    const auto m = g.add(minimum(r.tensor, u.tensor),
+                         host_map(r.host, u.host, [](float a, float b) { return a < b || a != a ? a : b; }),
+                         zero_bound({1}), "minimum", Kind::Extremum);
+    const auto top = g.add(reduce(m.tensor, ReduceKind::Max, std::vector<int>{0}, true),
+                           host_reduce(m.host, ReduceKind::Max, {0}, true), zero_bound({1}), "max", Kind::Extremum);
+    return g.math(math_function("tanh"), top);
+  };
+  const auto computed = build(false), folded = build(true);
+  const auto actual = execute(generate(computed.tensor), cc, directory, "singleton-max");
+  compare(actual,
+          max_ulps(actual, folded.host.values) < max_ulps(actual, computed.host.values) ? folded.host.values
+                                                                                        : computed.host.values,
+          0, "singleton-max");
+}
+
 struct Totals {
   size_t family_graphs[static_cast<size_t>(Step::Count)]{};
-  size_t runs = 0, asm_rejections = 0, choice_points = 0, split_graphs = 0;
+  size_t runs = 0, asm_rejections = 0, choice_points = 0, fold_points = 0, split_graphs = 0;
 };
 
 void run_case(const fs::path &root, const fs::path &cc, const fs::path &clang, const std::string &case_name,
@@ -108,8 +146,10 @@ void run_case(const fs::path &root, const fs::path &cc, const fs::path &clang, c
   const auto outputs = build_case(graph, blocked, case_seed, steps);
   check(static_cast<bool>(trace), "could not write graph trace");
   totals.choice_points += graph.choice_terms.size();
+  totals.fold_points += graph.fold_points;
   for (int f = 0; f < static_cast<int>(Step::Count); ++f) totals.family_graphs[f] += graph.families >> f & 1u;
   const auto split = split_sum_references(blocked, case_seed, steps, graph.choice_terms);
+  const auto sequential = choice_references(blocked, case_seed, steps, {});
   bool splits = false;
   for (auto backend : {genType::C, genType::ASM, genType::LLVM}) {
     if (backend == genType::LLVM && clang.empty()) continue;
@@ -147,7 +187,7 @@ void run_case(const fs::path &root, const fs::path &cc, const fs::path &clang, c
         write(directory / (name + ".plan.txt"), pretty_print_plan(generated.plan));
         const auto actual = execute(std::move(generated), backend == genType::LLVM ? clang : cc, directory, context);
         const bool default_split_sums = schedule == ScheduleMode::Default && backend != genType::ASM;
-        const auto candidates = default_split_sums ? split[k] : std::vector<std::vector<float>>{output.value.host.values};
+        const auto &candidates = default_split_sums ? split[k] : sequential[k];
         compare(actual, *std::ranges::min_element(candidates, {}, [&](const auto &e) { return max_ulps(actual, e); }),
                 output.ulps, context + " reference");
         ++totals.runs;
@@ -193,6 +233,7 @@ int main(int argc, char **argv) {
             "two-ulp difference detected at one ulp");
     rejection_cases(root, cc, clang);
     relu_maximum_case(root, cc);
+    singleton_max_case(root, cc);
     constexpr int kinds = static_cast<int>(Step::Count);
     Totals totals;
     run_case(root, cc, clang, "pinned-seed-632188619", false, 632188619, 16, totals);
@@ -213,7 +254,7 @@ int main(int argc, char **argv) {
     std::cout << "Graph fuzz: " << cases << " small graphs + 1 blocked matmul + 1 pinned, " << totals.runs
               << " native executions, " << totals.asm_rejections
               << " asm variants rejected for calling the math library, " << totals.choice_points
-              << " sum choice points, " << checks << " checks\n";
+              << " sum choice points, " << totals.fold_points << " fold points, " << checks << " checks\n";
     return 0;
   } catch (const std::exception &e) {
     std::cerr << "Graph fuzz failure: " << e.what() << '\n';

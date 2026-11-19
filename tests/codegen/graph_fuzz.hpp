@@ -76,27 +76,30 @@ struct MathFunction {
   const char *name;
   TensorPtr (*op)(const TensorPtr &, const TensorPtr &);
   float (*host)(float, float);
+  double (*in_double)(double, double);
   bool positive, binary, libm;
   uint64_t cuda_ulps;
   Wgsl wgsl;
 };
 
 // The host functions are the float overloads, so they call the same libm
-// functions as C and LLVM kernels do in this process.
+// functions as C and LLVM kernels do in this process. in_double rounded to
+// float is what LLVM computes when it evaluates a call itself, and GCC's
+// correctly rounded value except where rounding twice differs.
 // cuda_ulps bounds how far CUDA's function may be from glibc's: the sum of the
 // maximum errors in NVIDIA's CUDA C++ Programming Guide (Mathematical
 // Functions, single precision) and in glibc 2.39's
 // sysdeps/x86_64/fpu/libm-test-ulps.
 inline constexpr MathFunction math_functions[] = {
-  {"exp", [](const TensorPtr &x, const TensorPtr &) { return exp(x); }, [](float x, float) { return std::exp(x); }, false, false, true, 3, Wgsl::Monotone},
-  {"log", [](const TensorPtr &x, const TensorPtr &) { return log(x); }, [](float x, float) { return std::log(x); }, true, false, true, 2, Wgsl::Monotone},
-  {"tanh", [](const TensorPtr &x, const TensorPtr &) { return tanh(x); }, [](float x, float) { return std::tanh(x); }, false, false, true, 4, Wgsl::Monotone},
-  {"erf", [](const TensorPtr &x, const TensorPtr &) { return erf(x); }, [](float x, float) { return std::erf(x); }, false, false, true, 3, Wgsl::Monotone},
-  {"sin", [](const TensorPtr &x, const TensorPtr &) { return sin(x); }, [](float x, float) { return std::sin(x); }, false, false, true, 3, Wgsl::Periodic},
-  {"cos", [](const TensorPtr &x, const TensorPtr &) { return cos(x); }, [](float x, float) { return std::cos(x); }, false, false, true, 3, Wgsl::Periodic},
-  {"sqrt", [](const TensorPtr &x, const TensorPtr &) { return sqrt(x); }, [](float x, float) { return std::sqrt(x); }, true, false, false, 0, Wgsl::Monotone},
-  {"abs", [](const TensorPtr &x, const TensorPtr &) { return abs(x); }, [](float x, float) { return std::fabs(x); }, false, false, false, 0, Wgsl::Exact},
-  {"pow", [](const TensorPtr &x, const TensorPtr &y) { return pow(x, y); }, [](float x, float y) { return std::pow(x, y); }, true, true, true, 5, Wgsl::Monotone},
+  {"exp", [](const TensorPtr &x, const TensorPtr &) { return exp(x); }, [](float x, float) { return std::exp(x); }, [](double x, double) { return std::exp(x); }, false, false, true, 3, Wgsl::Monotone},
+  {"log", [](const TensorPtr &x, const TensorPtr &) { return log(x); }, [](float x, float) { return std::log(x); }, [](double x, double) { return std::log(x); }, true, false, true, 2, Wgsl::Monotone},
+  {"tanh", [](const TensorPtr &x, const TensorPtr &) { return tanh(x); }, [](float x, float) { return std::tanh(x); }, [](double x, double) { return std::tanh(x); }, false, false, true, 4, Wgsl::Monotone},
+  {"erf", [](const TensorPtr &x, const TensorPtr &) { return erf(x); }, [](float x, float) { return std::erf(x); }, [](double x, double) { return std::erf(x); }, false, false, true, 3, Wgsl::Monotone},
+  {"sin", [](const TensorPtr &x, const TensorPtr &) { return sin(x); }, [](float x, float) { return std::sin(x); }, [](double x, double) { return std::sin(x); }, false, false, true, 3, Wgsl::Periodic},
+  {"cos", [](const TensorPtr &x, const TensorPtr &) { return cos(x); }, [](float x, float) { return std::cos(x); }, [](double x, double) { return std::cos(x); }, false, false, true, 3, Wgsl::Periodic},
+  {"sqrt", [](const TensorPtr &x, const TensorPtr &) { return sqrt(x); }, [](float x, float) { return std::sqrt(x); }, [](double x, double) { return std::sqrt(x); }, true, false, false, 0, Wgsl::Monotone},
+  {"abs", [](const TensorPtr &x, const TensorPtr &) { return abs(x); }, [](float x, float) { return std::fabs(x); }, [](double x, double) { return std::fabs(x); }, false, false, false, 0, Wgsl::Exact},
+  {"pow", [](const TensorPtr &x, const TensorPtr &y) { return pow(x, y); }, [](float x, float y) { return std::pow(x, y); }, [](double x, double y) { return std::pow(x, y); }, true, true, true, 5, Wgsl::Monotone},
 };
 
 inline const MathFunction &math_function(std::string_view name) {
@@ -263,21 +266,22 @@ inline constexpr const char *kind_names[] = {
 static_assert(std::size(kind_names) == static_cast<size_t>(Kind::Count));
 constexpr uint32_t bit(Kind kind) { return 1u << static_cast<int>(kind); }
 
+inline std::set<std::pair<const Tensor *, uint32_t>> leaves(const Tensor &root) {
+  std::set<std::pair<const Tensor *, uint32_t>> found;
+  std::set<const Tensor *> seen;
+  std::vector<const Tensor *> stack{&root};
+  while (!stack.empty()) {
+    const Tensor *t = stack.back();
+    stack.pop_back();
+    if (!seen.insert(t).second) continue;
+    if (t->op == Op::CONST) found.emplace(nullptr, std::bit_cast<uint32_t>(t->const_value));
+    else if (t->src.empty()) found.emplace(t, 0);
+    for (const auto &s : t->src) stack.push_back(s.get());
+  }
+  return found;
+}
+
 inline bool shares_leaf(const Tensor &a, const Tensor &b) {
-  auto leaves = [](const Tensor &root) {
-    std::set<std::pair<const Tensor *, uint32_t>> found;
-    std::set<const Tensor *> seen;
-    std::vector<const Tensor *> stack{&root};
-    while (!stack.empty()) {
-      const Tensor *t = stack.back();
-      stack.pop_back();
-      if (!seen.insert(t).second) continue;
-      if (t->op == Op::CONST) found.emplace(nullptr, std::bit_cast<uint32_t>(t->const_value));
-      else if (t->src.empty()) found.emplace(t, 0);
-      for (const auto &s : t->src) stack.push_back(s.get());
-    }
-    return found;
-  };
   const auto from_a = leaves(a);
   return std::ranges::any_of(leaves(b), [&](const auto &leaf) { return from_a.contains(leaf); });
 }
@@ -301,6 +305,10 @@ struct Graph {
   bool every_sum_chooses = false;
   std::vector<std::vector<size_t>> sum_orders;
   std::vector<size_t> choice_terms;
+  std::vector<bool> folds;
+  size_t fold_points = 0;
+  // WebGPU compares math within a bound, so it needs no fold points.
+  bool track_folds = true;
   std::function<HostTensor(const MathFunction &, const HostTensor &x, const HostTensor &y)> evaluate = {};
 
   Value add(TensorPtr tensor, HostTensor host, HostTensor bound, const std::string &operation, Kind kind) {
@@ -423,11 +431,62 @@ struct Graph {
     return evaluate ? evaluate(f, x, y) : host_map(x, y, f.host);
   }
 
+  std::set<uint32_t> compile_time_bits(const Tensor &root) const {
+    std::set<uint32_t> bits;
+    std::set<const Tensor *> seen;
+    std::vector<const Tensor *> stack{&root};
+    while (!stack.empty()) {
+      const Tensor *t = stack.back();
+      stack.pop_back();
+      if (!seen.insert(t).second) continue;
+      const auto value = std::ranges::find_if(values, [&](const Value &v) { return v.tensor.get() == t; });
+      if (value != values.end() && std::ranges::all_of(leaves(*t), [](const auto &leaf) { return !leaf.first; })) {
+        for (float x : value->host.values) bits.insert(std::bit_cast<uint32_t>(x));
+        continue;
+      }
+      if (t->op == Op::CONST || t->op == Op::PAD) bits.insert(std::bit_cast<uint32_t>(t->const_value));
+      auto picks = [&](std::initializer_list<size_t> sources) {
+        for (size_t s : sources) stack.push_back(t->src[s].get());
+      };
+      switch (t->op) {
+      case Op::MINIMUM: case Op::MAXIMUM: picks({0, 1}); break;
+      case Op::WHERE: picks({1, 2}); break;
+      case Op::RESHAPE: case Op::PERMUTE: case Op::EXPAND: case Op::SLICE: case Op::PAD: picks({0}); break;
+      case Op::REDUCE:
+        if ((t->reduction.kind == ReduceKind::Min || t->reduction.kind == ReduceKind::Max) &&
+            std::ranges::all_of(t->reduction.axes, [&](int a) { return t->src[0]->shape[static_cast<size_t>(a)] == 1; }))
+          picks({0});
+        break;
+      default: break;
+      }
+    }
+    return bits;
+  }
+
+  // A C or LLVM compiler that knows a math call's argument may evaluate the
+  // call itself.
+  void fold(const MathFunction &f, const Value &x, const Value &y, HostTensor &out) {
+    if (!track_folds) return;
+    const auto xs = compile_time_bits(*x.tensor), ys = compile_time_bits(*y.tensor);
+    host_each(out.shape, [&](const std::vector<int> &at) {
+      const float a = host_at_broadcast(x.host, at), b = host_at_broadcast(y.host, at);
+      if (!xs.contains(std::bit_cast<uint32_t>(a)) || !ys.contains(std::bit_cast<uint32_t>(b))) return;
+      float &value = out.values[host_offset(at, out.shape)];
+      const auto folded = static_cast<float>(f.in_double(a, b));
+      if (ulps_apart(folded, value) == 0) return;
+      check(fold_points < 12, "fuzzer exceeded its 12 fold points");
+      if (fold_points < folds.size() && folds[fold_points]) value = folded;
+      ++fold_points;
+    });
+  }
+
   Value math(const MathFunction &f, Value x) {
     if (f.positive) x = math(math_function("abs"), x);
     const auto y = f.binary ? input(x.host.shape) : x;
     libm = libm || f.libm;
-    return add(f.op(x.tensor, y.tensor), call(f, x.host, y.host), math_bound(f, x, y.host, f.positive),
+    auto out = call(f, x.host, y.host);
+    fold(f, x, y, out);
+    return add(f.op(x.tensor, y.tensor), std::move(out), math_bound(f, x, y.host, f.positive),
                f.name + (" " + name(x)) + (f.binary ? "," + name(y) : ""), Kind::Math);
   }
 
@@ -699,18 +758,26 @@ inline std::vector<Checked> build_case(Graph &graph, bool blocked, uint64_t seed
   return graph.build(seed, static_cast<int>(steps));
 }
 
-inline std::vector<std::vector<std::vector<float>>> sum_order_references(
+inline std::vector<std::vector<std::vector<float>>> choice_references(
     bool blocked, uint64_t seed, uint64_t steps, const std::vector<std::vector<std::vector<size_t>>> &choices,
     const std::function<void(Graph &)> &prepare = {}) {
   std::vector<std::vector<std::vector<float>>> references;
+  std::vector<bool> folds;
   for (std::vector<size_t> at(choices.size(), 0);;) {
     std::ostringstream discard;
     Graph graph{HostRandom(seed), {}, discard};
     if (prepare) prepare(graph);
     for (size_t i = 0; i < choices.size(); ++i) graph.sum_orders.push_back(choices[i][at[i]]);
+    graph.folds = folds;
     const auto outputs = build_case(graph, blocked, seed, steps);
     references.resize(outputs.size());
     for (size_t k = 0; k < outputs.size(); ++k) references[k].push_back(outputs[k].value.host.values);
+    folds.resize(graph.fold_points);
+    while (!folds.empty() && folds.back()) folds.pop_back();
+    if (!folds.empty()) {
+      folds.back() = true;
+      continue;
+    }
     size_t i = 0;
     for (; i < at.size() && ++at[i] == choices[i].size(); ++i) at[i] = 0;
     if (i == at.size()) return references;
