@@ -609,11 +609,49 @@ void compile_cache(JitOptions opts, const fs::path &root, const fs::path &sleepe
 }
 }
 
+void memory_limit(JitOptions opts, const fs::path &hog) {
+  using namespace std::chrono_literals;
+  check(JitOptions{}.compile_memory_limit == default_compile_memory_limit() &&
+            default_compile_memory_limit() > 0 && default_compile_memory_limit() <= std::uint64_t{16} << 30,
+        "the default compile memory limit is positive and at most 16 GiB");
+  opts.compiler = hog;
+  const auto staged = generate(nn::softmax(tensor({2, 3}, {1, 2, 3, 4, 5, 6}), 1));
+  check(staged.cpu_stages.size() >= 2, "the kernel has several stages");
+  const auto stage = "compiling stage " + std::to_string(staged.cpu_stages.size() - 1) + " of the C kernel '" +
+                     staged.kernel_name + "' with";
+  auto limited = opts;
+  limited.compile_memory_limit = std::uint64_t{256} << 20;
+  auto message = rejects<std::runtime_error>([&] { JitKernel::compile(staged, limited); },
+                                             "a compile over its memory limit");
+  check(message.find("used more than its 256 MiB memory limit; raise JitOptions::compile_memory_limit") !=
+                std::string::npos && message.find("timed out") == std::string::npos,
+        "the error names the memory limit and the option that raises it: " + message);
+  check(message.find("In function") == std::string::npos, "a stopped compiler's report stays out: " + message);
+#ifndef _WIN32
+  check(message.find(stage) != std::string::npos, "the error names the stage the compiler reported: " + message);
+#endif
+  message = rejects<std::runtime_error>([&] { JitKernel::compile(staged, opts); }, "the hog under the default limit");
+  check(message.find("produced no module") != std::string::npos, "the default limit leaves 384 MiB: " + message);
+  auto slow = opts;
+  slow.compile_timeout = 700ms;
+  message = rejects<std::runtime_error>([&] { JitKernel::compile(staged, slow); }, "a compile past its timeout");
+  check(message.find("timed out after 700 ms") != std::string::npos && message.find("used more than") == std::string::npos,
+        "the timeout error says it timed out: " + message);
+#ifndef _WIN32
+  check(message.find(stage) != std::string::npos, "the timeout error names the stage: " + message);
+#endif
+  auto zero = opts;
+  zero.compile_memory_limit = 0;
+  rejects_exactly<std::invalid_argument>([&] { JitKernel::compile(staged, zero); }, "a zero compile memory limit",
+                                         "jit:");
+  check(entries(opts.work_root) == 0, "stopped compiles leave no work directory");
+}
+
 int main(int argc, char **argv) {
   static_assert(!std::is_copy_constructible_v<JitKernel>);
   static_assert(std::is_nothrow_move_constructible_v<JitKernel>);
   try {
-    fs::path root, cc, clang, sleeper;
+    fs::path root, cc, clang, sleeper, hog;
     bool required=false, default_cc=false, default_clang=false;
     for (int i=1;i<argc;++i) {
       std::string a=argv[i];
@@ -624,9 +662,10 @@ int main(int argc, char **argv) {
       else if (i+1<argc && a=="--cc") cc=argv[++i];
       else if (i+1<argc && a=="--clang") clang=argv[++i];
       else if (i+1<argc && a=="--sleeper") sleeper=argv[++i];
+      else if (i+1<argc && a=="--hog") hog=argv[++i];
       else throw std::runtime_error("unknown/incomplete argument: " + a);
     }
-    check(!root.empty() && !cc.empty() && !sleeper.empty(), "required test arguments");
+    check(!root.empty() && !cc.empty() && !sleeper.empty() && !hog.empty(), "required test arguments");
     root=fs::absolute(root); fs::remove_all(root); fs::create_directories(root);
     JitOptions opts; opts.compiler=cc; opts.work_root=root / "native tests & shell ; $()";
     opts.compile_cache_directory.clear();
@@ -782,6 +821,7 @@ int main(int argc, char **argv) {
     check(timeout_message.find("time")!=std::string::npos,"timeout diagnostic");
     fs::remove_all(sleeper_dir);
     check(entries(opts.work_root)==0,"failure cleanup");
+    memory_limit(opts, hog);
     { auto lifetime_input=tensor({2},{8,9});
       auto lifetime_graph=lifetime_input+tensor(1.0f);
       auto k=JitKernel::compile(lifetime_graph,go,opts);

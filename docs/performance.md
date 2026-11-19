@@ -2271,8 +2271,11 @@ The search has no limit on its rounds. It ends when:
 
 A trial's native compile (C and LLVM) may take `compile_timeout`, 10 s by
 default, or the `options.native.compile_timeout` the search was given if that
-is shorter. A compile that runs longer is stopped and its plan is rejected
-like one that fails to compile, and the search goes on with the next plan.
+is shorter, and holds at most the `options.native.compile_memory_limit` the
+search was given. A compile that runs longer or holds more is stopped and its
+plan is rejected like one that fails to compile, and the search goes on with
+the next plan. A compiler that catches SIGABRT, as GCC does, gets up to a
+second more to report where it was.
 NVRTC compiles CUDA plans inside the process and cannot be stopped, so CUDA
 trials have no compile timeout.
 
@@ -2353,8 +2356,8 @@ compiling or running anything and reports `cache_hit`. The key covers:
 - the requested kernel's source, which holds every shape, constant, stage and
   requested schedule, its backend, and the sum order of its mode
 - on the CPU, the processor's model (its brand string on x86; elsewhere only
-  the architecture), the thread count and the JIT compiler's path, size and
-  modification time
+  the architecture), the thread count, the compile memory limit and the JIT
+  compiler's path, size and modification time
 - on CUDA, the device's name
 - the intellect version
 

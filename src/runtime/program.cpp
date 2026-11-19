@@ -239,6 +239,7 @@ GenerateOptions generate_options(const CompileOptions &options) {
     const auto &native = options.native;
     if (native.compiler != defaults.compiler || native.work_root != defaults.work_root ||
         native.compile_timeout != defaults.compile_timeout ||
+        native.compile_memory_limit != defaults.compile_memory_limit ||
         native.keep_artifacts != defaults.keep_artifacts ||
         native.compile_cache_directory != defaults.compile_cache_directory)
       reject("native options require the CPU device");

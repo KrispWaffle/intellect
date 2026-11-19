@@ -269,6 +269,7 @@ static void invalid() {
     {"compiler", [](auto &o) { o.native.compiler = "gcc"; }},
     {"work_root", [](auto &o) { o.native.work_root = "work"; }},
     {"compile_timeout", [](auto &o) { o.native.compile_timeout = 1000ms; }},
+    {"compile_memory_limit", [](auto &o) { o.native.compile_memory_limit /= 2; }},
     {"keep_artifacts", [](auto &o) { o.native.keep_artifacts = true; }},
   };
   for (const auto &[field, mutate] : natives) {

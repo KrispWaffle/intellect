@@ -8,13 +8,13 @@
 
 #if !defined(_WIN32)
 #include <pthread.h>
+#include <unistd.h>
 #endif
 #if defined(__linux__)
 #include <cmath>
 #include <fstream>
 #include <sched.h>
 #include <string>
-#include <unistd.h>
 #elif defined(_WIN32)
 #include <bit>
 #ifndef NOMINMAX
@@ -211,6 +211,20 @@ Pool &pool() {
 
 void set_cpu_threads(unsigned threads) {
   requested_threads.store(threads ? std::min(threads, available_cpus()) : 0, std::memory_order_relaxed);
+}
+
+std::uint64_t default_compile_memory_limit() {
+  constexpr std::uint64_t most = std::uint64_t{16} << 30;
+  std::uint64_t physical = 0;
+#ifdef _WIN32
+  MEMORYSTATUSEX status{};
+  status.dwLength = sizeof status;
+  if (GlobalMemoryStatusEx(&status)) physical = status.ullTotalPhys;
+#else
+  const long pages = sysconf(_SC_PHYS_PAGES), page = sysconf(_SC_PAGE_SIZE);
+  if (pages > 0 && page > 0) physical = static_cast<std::uint64_t>(pages) * static_cast<std::uint64_t>(page);
+#endif
+  return physical ? std::min(physical / 2, most) : most;
 }
 
 unsigned cpu_threads() {

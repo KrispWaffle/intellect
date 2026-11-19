@@ -587,9 +587,37 @@ must use the native ABI. Foreign assembly ABIs are rejected. Compiler selection
 uses `JitOptions::compiler`, then the configured `INTELLECT_JIT_CC` or
 `INTELLECT_JIT_CLANG`, then PATH.
 
-Compilation failures and timeouts throw exceptions with compiler diagnostics.
+Compilation failures throw exceptions with compiler diagnostics.
 `compile_timeout` defaults to 60 seconds. The JIT invokes the compiler directly,
 without a shell, so on Windows the compiler must be an `.exe`.
+
+`compile_memory_limit` bounds the bytes the compiler and every process it
+starts hold together. It defaults to `default_compile_memory_limit()`: half the
+machine's physical memory, at most 16 GiB. With GCC 13.3, the largest kernel
+measured, a 96-layer transformer's training step, compiles in 9 GiB, while one
+generated kernel once grew past 50 GB, which the limit stops in under half a
+minute instead of at the timeout
+([measurements](https://github.com/KrispWaffle/intellect/blob/main/benchmarks/2026-11-19-compiler-memory/README.md)).
+Linux counts the resident and swapped memory of the compiler and its
+descendants, macOS their physical footprint, and Windows the most the
+compiler's job has committed. On Linux and macOS a process whose parent
+exits before it is no longer a descendant and no longer counts. The JIT checks every 200 ms, so on
+Linux and macOS a compile that ends sooner is never measured. Windows keeps
+the job's peak, so it also checks the limit when the compile ends. Other
+systems do not enforce the limit.
+
+A compile that times out or exceeds the limit throws an error that says which,
+without the compiler's output. On Linux and macOS the JIT first sends SIGABRT
+to the compiler process using the most memory among those that catch it, and
+gives the compiler up to a second to end. GCC then names the function it was
+compiling, and the error names that stage:
+
+```text
+jit: compiling stage 6 of the C kernel 'kernel' with '/usr/bin/gcc' used more than its 16 GiB memory limit; raise JitOptions::compile_memory_limit
+```
+
+On POSIX the compiler runs with `TMPDIR` set to the compile's work directory,
+so its temporary files go with that directory.
 Generated code runs with the host process's permissions.
 
 An empty `work_root` defaults to `temp_directory_path()`, which honors
