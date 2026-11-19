@@ -15,7 +15,8 @@
 // every case changes one input (the span itself in the span case), checks a
 // poisoned output against a kernel compiled without retained device buffers,
 // which uploads every input on every run, and exits 1 on a mismatch or an
-// output that the change did not reach.
+// output that the change did not reach. Each change negates one element, so
+// values stay bounded and a change always reaches the output.
 //
 //   intellect kernel_inputs.cpp [--layers 16] [--width 4096] [--rows 16384]
 //                               [--rounds 9] [--runs 16] [--case kernel|span|call|all]
@@ -115,8 +116,9 @@ int main(int argc, char **argv) {
         Row row;
         for (int r = 0; r < rounds; ++r) {
           previous = output;
-          if (span) span_weight[size_t(r) % span_weight.size()] += 0.5f;
-          else x->values()[size_t(r) % size_t(width)] += 0.5f;
+          float &changed = span ? span_weight[size_t(r) % span_weight.size()]
+                                : x->values()[size_t(r) % size_t(width)];
+          changed = -changed;
           std::fill(output.begin(), output.end(), std::nanf(""));
           kernel.run_into(output);
           if (output == previous) throw std::runtime_error(std::string(name) + ": the input change did not reach the output");
@@ -124,7 +126,8 @@ int main(int argc, char **argv) {
           double ms = 0, upload = 0, execute = 0;
           for (int i = 0; i < runs; ++i) {
             const auto start = Clock::now();
-            x->values()[size_t(i) % size_t(width)] += 0.25f;
+            float &changed = x->values()[size_t(i) % size_t(width)];
+            changed = -changed;
             kernel.run_into(output);
             ms += ms_since(start);
             upload += kernel.cuda().timings().upload_ms;
@@ -156,7 +159,8 @@ int main(int argc, char **argv) {
         Row row;
         for (int r = 0; r < rounds; ++r) {
           previous.assign(out->values().begin(), out->values().end());
-          input->values()[size_t(r) % (size_t(rows) * size_t(width))] += 0.5f;
+          float &changed = input->values()[size_t(r) % (size_t(rows) * size_t(width))];
+          changed = -changed;
           std::fill(out->values().begin(), out->values().end(), std::nanf(""));
           f.call_into(args, {out});
           std::vector<float> got(out->values().begin(), out->values().end());
