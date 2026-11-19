@@ -55,18 +55,6 @@
       "binaryDir": "${sourceDir}/build/ci-sanitize"
     },
     {
-      "name": "benchmark",
-      "displayName": "Local CPU and CUDA benchmarks (Release)",
-      "inherits": "release",
-      "binaryDir": "${sourceDir}/build/benchmark",
-      "cacheVariables": {
-        "BUILD_TESTING": false,
-        "INTELLECT_BUILD_EXAMPLES": true,
-        "INTELLECT_ENABLE_CUDA": true,
-        "INTELLECT_ENABLE_SANITIZERS": false
-      }
-    },
-    {
       "name": "ci-cuda",
       "displayName": "CUDA CI Release (GPU required)",
       "inherits": "release",
@@ -86,9 +74,7 @@
     { "name": "ci-debug", "configurePreset": "ci-debug", "configuration": "Debug" },
     { "name": "ci-release", "configurePreset": "ci-release", "configuration": "Release" },
     { "name": "ci-sanitize", "configurePreset": "ci-sanitize", "configuration": "Debug" },
-    { "name": "ci-cuda", "configurePreset": "ci-cuda", "configuration": "Release" },
-    { "name": "benchmark", "configurePreset": "benchmark", "configuration": "Release",
-      "targets": ["example_cpu_schedule_bench", "example_cuda_bench"] }
+    { "name": "ci-cuda", "configurePreset": "ci-cuda", "configuration": "Release" }
   ],
   "testPresets": [
     {

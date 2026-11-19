@@ -243,7 +243,7 @@ and writing launch descriptors still happen on every compile.
 
 A record's key covers the complete source, the NVRTC options including the
 target (`sm_86` or `sm_120`), the NVRTC version, and the build fingerprint of
-the CUDA backend's [PTX cache](benchmarks.md#caches-and-output). GPUs of
+the CUDA backend's [PTX cache](benchmarks.md#ptx-cache). GPUs of
 different generations, and the CUDA backend, can share one directory without
 reading each other's records. Records use the
 [module cache](api.md#module-cache) format: a damaged record compiles again,

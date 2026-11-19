@@ -690,7 +690,7 @@ that the helpers reject bad registrations and set the documented properties.
   its seeds and that e-means reaches Lloyd's 25-epoch mse within 5 epochs.
   Examples that are not about CUDA use the GPU when it is available,
   so their native-JIT tests set `CUDA_VISIBLE_DEVICES=-1`. `example.cpu_schedule_bench`, `example.cpu_schedule_bench.corpus` and the CUDA benchmark tests run
-  smoke captures through `tests/examples/test_cuda_bench.py`, which validates
+  smoke runs through `tests/examples/test_cuda_bench.py`, which validates
   their artifacts. `example.matmul_bench`, `example.matmul_bench_aot` and
   `example.kernel_analysis` run their workers small and require verified
   results. `example.pytorch_bench` runs the native comparison worker, and
@@ -712,23 +712,15 @@ that the helpers reject bad registrations and set the documented properties.
   Windows, where `bench --suite` does not run.
 - `tools.runner`, `tools.cuda_runner`: test artifact ownership, compiler
   routing, CUDA prerequisite routing, and failure/skip handling.
-  `tools.record_performance` checks that `scripts/record_performance.py`
-  fingerprints the benchmark sources under `tests/support/` and reports a
-  change to them during a capture. `tools.cli_harness` runs both CLI
+  `tools.cli_harness` runs both CLI
   harnesses against a fake CLI to check that a sanitizer report fails a check
   that expects an ordinary error. `tools.suite_policy`,
   `tools.suite_policy_rules` and `tools.cmake_helpers` are described above.
   `tools.benchmark_validator` runs the benchmark artifact validator's
   rejection cases in `tests/examples/test_cuda_bench.py` on synthetic CPU and
-  CUDA captures, without an executable or GPU, so it runs with examples off.
+  CUDA artifacts, without an executable or GPU, so it runs with examples off.
   `tools.build_detection` configures small projects to check automatic
-  toolchain and CUDA selection. `tools.benchmark_report` checks that benchmark
-  comparisons reject incompatible runs and missing coverage.
-  `tools.benchmark_stopping`, `tools.adaptive_bench`,
-  `tools.benchmark_calibration`, `tools.aa_runner` and
-  `tools.aa_noise_advisory` check the
-  benchmark tools' stopping rules, adaptive runner, A/A calibration and stored
-  A/A evidence on synthetic or recorded data, without a GPU.
+  toolchain and CUDA selection.
 
 Assembly routing inspects a compiled object header. It does not assume the C
 compiler targets the same platform as the C++ compiler:
@@ -748,7 +740,6 @@ The Python checks take a scratch directory and need no build:
 ```sh
 python tests/tools/test_runner.py build/scratch/runner
 python tests/tools/test_cuda_runner.py build/scratch/cuda_runner
-python tests/tools/test_record_performance.py build/scratch/record_performance
 python tests/tools/test_suite_policy.py
 python tests/tools/test_cmake_helpers.py build/scratch/cmake_helpers
 ```
@@ -1115,11 +1106,6 @@ and on Ubuntu; no CI job runs them. Setting `INTELLECT_DAWN` in the runner
 environment, and configuring `INTELLECT_CHROMIUM` for the browser test, would
 let them run. Run them locally on a machine with Dawn and a GPU, as
 [WebGPU](webgpu.md) describes.
-
-The separate manual **Benchmarks** workflow uses the same runner and GPU queue.
-It captures CPU and CUDA timings, validates results and uploads measurements
-with an optional comparison against an earlier run. See
-[Manual local workflow](benchmarks.md#manual-local-workflow).
 
 The `ci-cuda` preset enables CUDA and `INTELLECT_REQUIRE_CUDA_TESTS`, so missing
 hardware or runtime prerequisites fail instead of skipping. Examples are on,
