@@ -60,7 +60,7 @@ leaves a directory under `src/` without its own row.
 | `examples/` | `examples` |
 | `examples/basics/cuda*`, `tests/examples/test_cuda_bench.py` | `examples`, `hardware` |
 | `examples/webgpu/` | `webgpu`, `hardware` |
-| `tests/examples/`, `examples/benchmarks/`, `benchmarks/aa/`, `benchmarks/calibration/`, `benchmarks/*.json` | `examples`, `tools` |
+| `tests/examples/`, `examples/benchmarks/` | `examples`, `tools` |
 | `benchmarks/suite/` | `cli` |
 | `tests/tools/`, `tools/`, `scripts/`, `cmake/`, `CMakeLists.txt`, `tests/CMakeLists.txt`, `CMakePresets.json`, `.github/workflows/`, `docs/testing.md`, `.claude/skills/verify/` | `tools` |
 | `tools/run_tests.py`, `tools/neuron_driver.c` | `unit`, `backend`, `cli` |
@@ -199,9 +199,11 @@ under "The following tests did not run" before you call a run clean.
   once to warm it, or report the cold and warm times separately.
 - GCC 13 at `-O2` can use tens of gigabytes on one generated C kernel
   (`benchmarks/2026-11-18-gcc13-vrp`: 54 GB after 90 s). The renderer avoids
-  the known case. If the C compiler is GCC 13, run any compile of generated
-  code outside the suite, such as a sweep or a fuzz run with new seeds, under
-  a memory limit:
+  the known case, and the JIT stops a compiler that passes
+  `JitOptions::compile_memory_limit` (by default half the machine's memory, at
+  most 16 GiB) with an error that names the stage. A compiler you start
+  yourself has no such limit. If it is GCC 13 and it compiles generated code,
+  run it under one:
   `systemd-run --user --scope -q -p MemoryMax=8G -p MemorySwapMax=0 <command>`.
 - The `benchmarks/2026-11-13-*/run_passes.sh` scripts wait for a quiet machine
   with `pgrep -f`, which matches whole command lines. If the shell that starts
@@ -223,7 +225,13 @@ under "The following tests did not run" before you call a run clean.
   `ctest --preset debug -N -V -R '^codegen\.fuzz$'` prints the full command
   line. For more seeds, run that command with another `--seed` and up to
   `--cases 128`. Drop `--require-families` for a run of a few seeds, because it
-  fails when the run draws too few kinds of operation. The GPU fuzzers write each graph to
+  fails when the run draws too few kinds of operation.
+  `python3 scripts/fuzz_sweep.py build/debug` draws a fresh seed, prints it,
+  and runs every fuzz backend the build has with more cases, under the locks
+  and a memory cap; `--long` is for an idle machine. Run the quick sweep once
+  on each machine before a set of pull requests merges, and paste its last
+  line into the pull request. A seed that finds a bug becomes a pinned case in
+  the owning suite (`docs/testing.md`, "Fresh-seed sweeps"). The GPU fuzzers write each graph to
   `build/debug/fuzz-gpu-work/<config>/<backend>/seed-<seed>/graph.txt`, whose
   first line is the arguments that rerun it.
 - **WebGPU pages in headless Chromium.** Use the flags in
