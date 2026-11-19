@@ -720,15 +720,16 @@ void Device::queue(const Commands &body, const std::string &what, std::span<cons
 }
 
 void Device::launch(std::uint64_t descriptor, bool invalidate, const std::string &what, std::span<const std::string> stages,
-                    std::uint64_t started) {
+                    std::uint64_t start_stamp) {
   Commands c;
   if (invalidate)
     c.add(SUBCHANNEL_COMPUTE, NVC6C0_INVALIDATE_SHADER_CACHES_NO_WFI,
           {NVC6C0_INVALIDATE_SHADER_CACHES_NO_WFI_INSTRUCTION | NVC6C0_INVALIDATE_SHADER_CACHES_NO_WFI_GLOBAL_DATA |
            NVC6C0_INVALIDATE_SHADER_CACHES_NO_WFI_CONSTANT});
-  // The previous submission's last release already waited for the GPU to go idle.
-  if (started)
-    c.add(SUBCHANNEL_HOST, NVC56F_SEM_ADDR_LO, {low(started), high(started), 1, 0, NVC56F_SEM_EXECUTE_RELEASE_TIMESTAMP});
+  if (start_stamp)
+    c.add(SUBCHANNEL_HOST, NVC56F_SEM_ADDR_LO,
+          {low(start_stamp), high(start_stamp), start_stamp_payload, 0,
+           NVC56F_SEM_EXECUTE_RELEASE_WFI | NVC56F_SEM_EXECUTE_PAYLOAD_SIZE_64BIT | NVC56F_SEM_EXECUTE_RELEASE_TIMESTAMP});
   c.add(SUBCHANNEL_COMPUTE, NVC6C0_SEND_PCAS_A, {static_cast<std::uint32_t>(descriptor >> 8)});
   c.add(SUBCHANNEL_COMPUTE, NVC6C0_SEND_SIGNALING_PCAS2_B, {NVC6C0_SEND_SIGNALING_PCAS2_B_PCAS_ACTION_PREFETCH_SCHEDULE});
   queue(c, what, stages);

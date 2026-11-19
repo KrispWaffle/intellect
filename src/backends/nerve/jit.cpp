@@ -98,10 +98,12 @@ void write_when_finished(std::uint32_t *descriptor, const qmd::Release &release,
   set(descriptor, release.enable, 1);
 }
 
-// Slot 0 of a timed kernel's stamps holds the run's start and slot i + 1 the
-// end of launch i. Each slot holds the payload slot + 1, then the GPU's
-// nanosecond timer.
-constexpr std::uint64_t stamp_bytes = 16, stamp_timer_offset = 8;
+struct Stamp {
+  std::uint32_t payload, unused;
+  std::uint64_t ns;
+};
+static_assert(sizeof(Stamp) == 16);
+constexpr std::uint32_t end_payload(size_t launch) { return Device::start_stamp_payload + 1 + static_cast<std::uint32_t>(launch); }
 
 void rtc(nvrtcResult result, const char *call) {
   if (result != NVRTC_SUCCESS) fail(std::string(call) + ": " + nvrtcGetErrorString(result));
@@ -278,7 +280,7 @@ struct NerveKernel::Impl {
       stride = std::max(stride, qmd_bytes + round_up(cubin.kernels.at(launch->entry_name).constant0.size(), 256));
     blocks_at = cubin.image.size();
     control = state->take_control(blocks_at + stride * active.size(), 4096);
-    if (timed && !active.empty()) stamps = state->allocate_pinned(stamp_bytes * (active.size() + 1));
+    if (timed && !active.empty()) stamps = state->allocate_pinned(sizeof(Stamp) * (active.size() + 1));
     std::memcpy(control.host, cubin.image.data(), cubin.image.size());
     cubin.relocate(control.host, control.address);
 
@@ -338,7 +340,7 @@ struct NerveKernel::Impl {
       }
       // A four-word release writes the GPU's timer after the payload.
       if (stamps.address)
-        write_when_finished(q.data(), format.release1, stamps.address + (i + 1) * stamp_bytes, static_cast<std::uint32_t>(i + 2),
+        write_when_finished(q.data(), format.release1, stamps.address + (i + 1) * sizeof(Stamp), end_payload(i),
                             qmd::RELEASE_STRUCTURE_SIZE_SEMAPHORE_FOUR_WORDS);
       std::memcpy(blocks.data() + i * stride, q.data(), qmd_bytes);
     }
@@ -357,7 +359,7 @@ struct NerveKernel::Impl {
     state->launch(control.address + blocks_at, invalidate, what, names, stamps.address);
   }
   void clear_stamps() const {
-    if (stamps.host) std::memset(stamps.host, 0, stamp_bytes * (launches.size() + 1));
+    if (stamps.host) std::memset(stamps.host, 0, sizeof(Stamp) * (launches.size() + 1));
   }
   void launch(const std::vector<std::uint64_t> &addresses) {
     timings.stage_ms.clear();
@@ -367,30 +369,26 @@ struct NerveKernel::Impl {
     start(stale, what, stages);
     stale = false;
   }
-  // Appends each launch's time since `previous`, or since the run's start for
-  // the kernel that started the run. Unlike the run's last release, the
-  // launches' releases do not wait for the GPU to go idle, so every run checks
-  // that each timestamp landed.
-  void read_stamps(bool started_run, std::uint64_t &previous, std::vector<double> &ms) const {
-    for (size_t slot = started_run ? 0 : 1; slot <= launches.size(); ++slot) {
-      const std::uint8_t *at = stamps.host + slot * stamp_bytes;
-      const std::uint32_t payload = *reinterpret_cast<const volatile std::uint32_t *>(at);
-      const std::uint64_t ns = *reinterpret_cast<const volatile std::uint64_t *>(at + stamp_timer_offset);
-      const std::string stamp = "the timestamp of " + (slot ? "stage " + stages[slot - 1] : std::string("the run's start"));
-      if (payload != slot + 1) fail(stamp + " did not land while " + what);
-      // The start is stamped more finely than a launch's end, so a first
-      // launch that ends within the end stamp's resolution can read earlier.
-      const bool after_start = started_run && slot == 1;
-      if (ns < previous && !after_start) fail(stamp + " is earlier than the one before it while " + what);
-      if (slot) ms.push_back(ns > previous ? static_cast<double>(ns - previous) / 1e6 : 0.0);
-      previous = ns;
+  const volatile Stamp &stamp(size_t slot) const { return reinterpret_cast<const volatile Stamp *>(stamps.host)[slot]; }
+  std::uint64_t start_ns() const {
+    if (stamp(0).payload != Device::start_stamp_payload) fail("the timestamp of the run's start did not land while " + what);
+    return stamp(0).ns;
+  }
+  std::uint64_t append_times(std::uint64_t since, std::vector<double> &ms) const {
+    for (size_t i = 0; i < launches.size(); ++i) {
+      const volatile Stamp &end = stamp(i + 1);
+      if (end.payload != end_payload(i)) fail("the timestamp of stage " + stages[i] + " did not land while " + what);
+      const std::uint64_t ns = end.ns;
+      // A launch's end is stamped more coarsely than the run's start.
+      ms.push_back(ns > since ? static_cast<double>(ns - since) / 1e6 : 0.0);
+      since = ns;
     }
+    return since;
   }
   void record_times() {
     if (!stamps.host) return;
-    std::uint64_t previous = 0;
     std::vector<double> ms;
-    read_stamps(true, previous, ms);
+    append_times(start_ns(), ms);
     timings.stage_ms = std::move(ms);
   }
 };
@@ -572,8 +570,10 @@ void ProgramAccess::run(const NerveKernel &first, bool invalidate, const std::st
 
 void ProgramAccess::clear_stamps(const NerveKernel &kernel) { kernel.impl->clear_stamps(); }
 
-void ProgramAccess::read_stamps(const NerveKernel &kernel, bool started_run, std::uint64_t &previous, std::vector<double> &ms) {
-  kernel.impl->read_stamps(started_run, previous, ms);
+std::uint64_t ProgramAccess::start_ns(const NerveKernel &kernel) { return kernel.impl->start_ns(); }
+
+std::uint64_t ProgramAccess::append_times(const NerveKernel &kernel, std::uint64_t since, std::vector<double> &ms) {
+  return kernel.impl->append_times(since, ms);
 }
 
 std::uint64_t ProgramAccess::capture_id(const NerveKernel &kernel) { return kernel.impl->capture.id; }

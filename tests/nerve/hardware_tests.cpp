@@ -826,9 +826,7 @@ static std::vector<float> downloaded(const NerveDeviceBuffer &buffer) {
   return values;
 }
 
-// One launch per spin, each adding one to the previous launch's output after
-// spinning that many cycles.
-static GeneratedKernel spinning_stages(const std::string &name, int elements, const std::vector<long long> &spins) {
+static GeneratedKernel spin_then_add_one(const std::string &name, int elements, const std::vector<long long> &spins) {
   GeneratedKernel kernel;
   kernel.backend = genType::CUDA;
   kernel.kernel_name = name;
@@ -860,7 +858,7 @@ static void stage_timing() {
   NerveOptions options;
   options.context = shared_context();
   constexpr long long cycles = 2'000'000;
-  const auto spins = spinning_stages("spins", 4096, {cycles, 3 * cycles, cycles});
+  const auto spins = spin_then_add_one("spins", 4096, {cycles, 3 * cycles, cycles});
   auto plain = NerveKernel::compile(spins, options);
   options.stage_timing = true;
   auto timed = NerveKernel::compile(spins, options);
@@ -887,8 +885,6 @@ static void stage_timing() {
   check(empty.run().empty() && empty.timings().stage_ms.empty(), "a run without launches records no stage times");
 }
 
-// Timed runs in a cycle of kernels, each checking that every timestamp landed,
-// between untimed runs that stay queued.
 static void timed_runs() {
   NerveContext context = NerveContext::create();
   NerveOptions options;
@@ -899,12 +895,11 @@ static void timed_runs() {
   std::vector<NerveKernel> steps;
   std::vector<NerveDeviceBuffer> ring;
   for (int k = 0; k < kernels; ++k) {
-    steps.push_back(NerveKernel::compile(spinning_stages("timed" + std::to_string(k), n, {0, 2000 * k, 0}), options));
+    steps.push_back(NerveKernel::compile(spin_then_add_one("timed" + std::to_string(k), n, {0, 2000 * k, 0}), options));
     ring.push_back(context.allocate({n}));
     ring.back().upload(std::vector<float>(n, 0.0f));
   }
-  // One block per launch, the shortest a launch gets.
-  auto quick = NerveKernel::compile(spinning_stages("quick", 32, {0, 0, 0, 0}), options);
+  auto one_block = NerveKernel::compile(spin_then_add_one("one_block", 32, {0, 0, 0, 0}), options);
   NerveDeviceBuffer pair[] = {context.allocate({32}), context.allocate({32})};
   pair[0].upload(std::vector<float>(32, 0.0f));
   auto x = context.allocate({n}), y = context.allocate({n});
@@ -921,8 +916,8 @@ static void timed_runs() {
       times += steps[k].timings().stage_ms.size();
     }
     NerveDeviceInput in[] = {{0, &pair[round % 2]}};
-    quick.run_device(in, pair[(round + 1) % 2]);
-    times += quick.timings().stage_ms.size();
+    one_block.run_device(in, pair[(round + 1) % 2]);
+    times += one_block.timings().stage_ms.size();
   }
   std::cout << "nerve timed runs: " << (kernels + 1) * rounds << " runs, " << times << " stage times in "
             << std::chrono::duration<double>(std::chrono::steady_clock::now() - started).count() << " s\n";
@@ -998,13 +993,12 @@ extern "C" __global__ void kernel_stage_1(const float *in, float *mid, float *ou
   for (int i = 0; i < 3; ++i) good.run_device(good_in, y);
   check(good.timings().stage_ms.size() == (timed ? 1u : 0u), "the runs before the fault are timed only with stage timing");
   bad.run_device(bad_in, bad_out);
-  // A timed run waits, so the first run after the fault throws it.
-  const std::string error = rejects_exactly<std::runtime_error>(
-      [&] {
-        for (int i = 0; i < 3; ++i) good.run_device(good_in, y);
-        downloaded(y);
-      },
-      "a wait after a queued fault", "nerve: ");
+  const std::string error =
+      timed ? rejects_exactly<std::runtime_error>([&] { good.run_device(good_in, y); }, "a timed run after a queued fault", "nerve: ")
+            : [&] {
+                for (int i = 0; i < 3; ++i) good.run_device(good_in, y);
+                return rejects_exactly<std::runtime_error>([&] { downloaded(y); }, "a download after a queued fault", "nerve: ");
+              }();
   std::cout << "nerve fault among queued" << (timed ? " and timed" : "") << " runs: " << error << '\n';
   check(error.find("while running fault") != std::string::npos &&
             error.find("stage kernel_stage_1 faulted writing 0x7f0000000000") != std::string::npos,

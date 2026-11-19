@@ -352,8 +352,8 @@ inline constexpr std::uint32_t SET_OBJECT = 0x0;
 // low and high words, and SEM_EXECUTE.
 inline constexpr std::uint32_t NVC56F_SEM_ADDR_LO = 0x5c;
 inline constexpr std::uint32_t NVC56F_SEM_EXECUTE_RELEASE = 1u, NVC56F_SEM_EXECUTE_RELEASE_WFI = 1u | (1u << 20);
-// Writes the 64-bit payload, then the GPU's nanosecond timer.
-inline constexpr std::uint32_t NVC56F_SEM_EXECUTE_RELEASE_TIMESTAMP = 1u | (1u << 24) | (1u << 25);
+// A release with the timestamp bit writes the payload, then the GPU's nanosecond timer.
+inline constexpr std::uint32_t NVC56F_SEM_EXECUTE_PAYLOAD_SIZE_64BIT = 1u << 24, NVC56F_SEM_EXECUTE_RELEASE_TIMESTAMP = 1u << 25;
 inline constexpr std::uint32_t NVC6C0_SET_SHADER_SHARED_MEMORY_WINDOW_A = 0x2a0, NVC6C0_SEND_PCAS_A = 0x2b4,
                                NVC6C0_SEND_SIGNALING_PCAS2_B = 0x2c0, NVC6C0_SET_SHADER_LOCAL_MEMORY_NON_THROTTLED_A = 0x2e4,
                                NVC6C0_SET_SHADER_LOCAL_MEMORY_A = 0x790, NVC6C0_SET_SHADER_LOCAL_MEMORY_WINDOW_A = 0x7b0;
@@ -502,7 +502,6 @@ inline constexpr Format version5{
     .dependent_qmd0_action = {339, 337},
     .dependent_qmd0_prefetch = {340, 340},
     .dependent_qmd0_pointer = {415, 384, 8},
-    // RELEASE_SEMAPHORE0_* and RELEASE_SEMAPHORE1_*
     .release0 = {.address = {{511, 480}, {536, 512}}, .payload_lower = {575, 544}, .structure_size = {290, 289}, .enable = {288, 288}},
     .release1 = {.address = {{799, 768}, {824, 800}}, .payload_lower = {863, 832}, .structure_size = {306, 305}, .enable = {304, 304}},
 };

@@ -218,11 +218,13 @@ void ProgramExecutor::run() {
   p.device->drain();
   p.invalidate_caches = false;
   std::vector<double> ms, stage_totals;
-  std::uint64_t previous = 0;
-  for (size_t c = 0; p.timed && c < p.chain.size(); ++c) {
-    const size_t before = ms.size();
-    ProgramAccess::read_stamps(p.stages[p.chain[c]], c == 0, previous, ms);
-    stage_totals.push_back(std::accumulate(ms.begin() + before, ms.end(), 0.0));
+  if (p.timed && !p.chain.empty()) {
+    std::uint64_t since = ProgramAccess::start_ns(p.stages[p.chain.front()]);
+    for (size_t i : p.chain) {
+      const size_t before = ms.size();
+      since = ProgramAccess::append_times(p.stages[i], since, ms);
+      stage_totals.push_back(std::accumulate(ms.begin() + before, ms.end(), 0.0));
+    }
   }
   p.ready = std::move(ready);
   p.committable = true;

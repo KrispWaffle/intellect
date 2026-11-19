@@ -18,9 +18,9 @@ struct ProgramAccess {
   static void run(const NerveKernel &first, bool invalidate, const std::string &what,
                   std::span<const std::string> stages);
   static void clear_stamps(const NerveKernel &);
-  // Appends each launch's time since `previous`, or since the run's start for
-  // the kernel that started the run.
-  static void read_stamps(const NerveKernel &, bool started_run, std::uint64_t &previous, std::vector<double> &ms);
+  static std::uint64_t start_ns(const NerveKernel &);
+  // Returns the last launch's end.
+  static std::uint64_t append_times(const NerveKernel &, std::uint64_t since, std::vector<double> &ms);
   static std::uint64_t capture_id(const NerveKernel &);
 };
 }
