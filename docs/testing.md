@@ -472,7 +472,9 @@ that the helpers reject bad registrations and set the documented properties.
   the requested plan's bit for bit. The bench must reject a plan that writes
   nothing, computes another result or does not compile, and a requested kernel
   that writes nothing; a plan that reorders a sum of a `Default` kernel passes
-  within the sum's rounding bound and fails beyond it. The native runs take
+  within the sum's rounding bound and fails beyond it. On CUDA a scatter's
+  [walk](performance.md#cuda-walks) is one of its moves, and the bench rejects
+  a walk that writes nothing or computes another result. The native runs take
   each plan's time from `lanes_clock` in `tests/support/search_clock.hpp`
   through `schedule_search_detail::test_time`, which makes a plan faster the
   more outputs each iteration computes, so the same plans win on a loaded

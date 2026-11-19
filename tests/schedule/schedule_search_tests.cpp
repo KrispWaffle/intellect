@@ -308,9 +308,18 @@ void moves() {
     const auto scatter = generate(scattered, options(backend, ScheduleMode::Baseline));
     check(scatter.plan.stages.size() == 1 && scatter.plan.stages[0].schedule == lowering,
           "Baseline lowers the scatter");
-    same_moves(schedule_moves(scatter.plan, 0, backend), {{}}, "a lowered scatter");
-    same_moves(schedule_moves(with_schedule(scatter, 0, {}).plan, 0, backend), {lowering}, "a scalar scatter");
+    const bool cuda = backend == Backend::CUDA;
+    const StageSchedule walk{ScheduleKind::CudaWalk};
+    same_moves(schedule_moves(scatter.plan, 0, backend), cuda ? List{{}, walk} : List{{}}, "a lowered scatter");
+    same_moves(schedule_moves(with_schedule(scatter, 0, {}).plan, 0, backend),
+               cuda ? List{lowering, walk} : List{lowering}, "a scalar scatter");
   }
+  const auto across = generate(scatter_add(zeros({24, 16}), tensor({3}, {1.0f, 4.0f, 1.0f}), random(rng, {24, 3}), 1),
+                               options(Backend::CUDA, ScheduleMode::Baseline));
+  check(across.plan.stages.size() == 1 && across.plan.stages[0].schedule == StageSchedule{},
+        "a CUDA scatter of rows of one along a later axis stays scalar");
+  same_moves(schedule_moves(across.plan, 0, Backend::CUDA), {{ScheduleKind::CudaScatter}},
+             "a scatter along a later axis has no walk");
 }
 
 bool starts(const StageSchedule &prefix, const StageSchedule &whole) {
@@ -407,7 +416,7 @@ void legality() {
             << reordering[Backend::C] << ", CUDA " << reordering[Backend::CUDA] << '\n';
   check(strict_moves[Backend::C] == 674 && strict_moves[Backend::LLVM] == strict_moves[Backend::C],
         "C and LLVM stages have 674 moves");
-  check(strict_moves[Backend::CUDA] == 1545, "CUDA stages have 1545 moves");
+  check(strict_moves[Backend::CUDA] == 1547, "CUDA stages have 1547 moves");
   check(strict_moves[Backend::ASM] == 2, "assembly scatters have 2 moves");
   check(strict_moves[Backend::WGSL] == 0, "WGSL has none");
   check(reordering[Backend::C] == 53 && reordering[Backend::LLVM] == reordering[Backend::C] &&
@@ -841,6 +850,41 @@ void bench_rejections(const GeneratedKernel &kernel, const CompileOptions &compi
   Bench expired(kernel, compile, [] { return true; });
   check(expired.measure({kernel.plan, candidate}).empty() && expired.measured() == 0,
         tag + ": an expired budget compiles nothing");
+}
+
+void walk_rejections() {
+  HostRandom rng(20261119);
+  std::vector<float> ids(40);
+  for (size_t i = 0; i < ids.size(); ++i)
+    ids[i] = static_cast<float>((i * 37) % 4096);
+  const auto kernel = generate(scatter_add(zeros({4096, 2}), tensor({40}, ids), random(rng, {40, 2}), 0),
+                               options(Backend::CUDA, ScheduleMode::Baseline));
+  const StageSchedule walk{ScheduleKind::CudaWalk};
+  const auto list = schedule_moves(kernel.plan, 0, Backend::CUDA);
+  check(kernel.plan.stages[0].schedule == StageSchedule{} && std::find(list.begin(), list.end(), walk) != list.end(),
+        "CUDA walk: a move of the scalar scatter");
+  KernelPlan candidate = kernel.plan;
+  candidate.stages[0].schedule = walk;
+  auto never = [] { return false; };
+  {
+    Bench bench(kernel, {}, never);
+    const auto times = bench.measure({kernel.plan, candidate});
+    check(times.size() == 2 && times[0] && times[1] && bench.measured() == 2 && bench.rejected() == 0,
+          "CUDA walk: a correct walk is measured");
+  }
+  for (const Mutant &mutant : {Mutant{"a walk that writes nothing", "  output[", "  if (0) output["},
+                               Mutant{"a walk with another result", "__fadd_rn(", "__fmul_rn("}}) {
+    Bench bench(kernel, {}, never);
+    const auto render = bench.render;
+    bench.render = [&, render](KernelPlan plan) {
+      auto rendered = render(std::move(plan));
+      rendered.source = replaced(rendered.source, mutant.from, mutant.to);
+      return rendered;
+    };
+    const auto times = bench.measure({kernel.plan, candidate});
+    check(times.size() == 2 && times[0] && !times[1] && bench.measured() == 1 && bench.rejected() == 1,
+          "CUDA walk: rejects " + mutant.name);
+  }
 }
 
 std::string stored(std::string source, const std::string &before, const std::string &after) {
@@ -1542,7 +1586,7 @@ int cuda(bool required, const fs::path &work_root) {
   auto run = [](const GeneratedKernel &kernel) {
     return run_cuda_poisoned(CudaJitKernel::compile(kernel), "CUDA");
   };
-  move_bits(Backend::CUDA, "CUDA", run, 248, 322, {"matmul bias relu", "max last axis", "convolution"});
+  move_bits(Backend::CUDA, "CUDA", run, 249, 322, {"matmul bias relu", "max last axis", "convolution"});
   HostRandom rng(20261112);
   const auto kernel = generate(matmul(random(rng, {1024, 1024}), random(rng, {1024, 1024})),
                                options(Backend::CUDA, ScheduleMode::Baseline));
@@ -1555,6 +1599,7 @@ int cuda(bool required, const fs::path &work_root) {
                                       random(rng, {1024, 1024})),
                                options(Backend::CUDA, ScheduleMode::Baseline));
   bench_rejections(narrow, {}, "CUDA with a bf16 input");
+  walk_rejections();
   using T = TransformKind;
   const StageSchedule blocks = recipe({{T::Split, 0, 1024}, {T::Local, 0, 16}, {T::Local, 2, 16}});
   end_to_end(kernel, {}, work_root / "schedule-cache",

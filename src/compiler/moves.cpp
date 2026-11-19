@@ -179,7 +179,12 @@ std::vector<StageSchedule> schedule_moves(const KernelPlan &plan, size_t index, 
       menu.push_back({ScheduleKind::CudaTreeRow, threads});
   } else if (is_scatter_stage(stage)) {
     menu.push_back({});
-    menu.push_back({backend == genType::CUDA ? ScheduleKind::CudaScatter : ScheduleKind::CpuScatter});
+    if (backend == genType::CUDA) {
+      menu.push_back({ScheduleKind::CudaScatter});
+      menu.push_back({ScheduleKind::CudaWalk});
+    } else {
+      menu.push_back({ScheduleKind::CpuScatter});
+    }
   } else if (own.kind == ScheduleKind::Scalar && loop_stage(stage) && backend != genType::ASM) {
     if (own.transforms.empty())
       seeds(plan, stage, backend, menu);

@@ -214,7 +214,7 @@ std::optional<std::string> cache_key(const GeneratedKernel &requested, Device de
       digest.update(std::to_string(s.size()) + ":");
       digest.update(s);
     };
-    text("intellect-schedule-search-2");
+    text("intellect-schedule-search-3");
     text(INTELLECT_VERSION);
     text(std::to_string(static_cast<int>(requested.backend)));
     text(std::to_string(static_cast<int>(sum_order(requested.schedule, requested.backend))));

@@ -2215,7 +2215,10 @@ left at its end; and the schedule without any.
 
 The kinds that are [no transformation](#loop-transformations) keep simple
 moves: a CUDA row group moves to its other thread counts (32, 64, 128, 256),
-and an unfused scatter between its lowering and the scalar stage. An
+and an unfused scatter among the scalar stage and its lowerings: the
+[CPU scatter](#cpu-scatters) off CUDA; on CUDA the
+[ballot kernel](#cuda-scatters) and, along the table's first axis, the
+[walk](#cuda-walks). An
 elementwise stage, a gather, and a stage with an empty output or domain have
 no move. Assembly lowers no transformation, so its stages have only the
 scatter's move, and WGSL stages have none: a WGSL kernel comes back
@@ -2370,7 +2373,7 @@ compiling or running anything and reports `cache_hit`. The key covers:
   the architecture), the thread count and the JIT compiler's path, size and
   modification time
 - on CUDA, the device's name
-- the intellect version
+- the intellect version, and the search's own, raised when its moves change
 
 Input values are not part of the key. A record is text: the line
 `intellect-schedule-moves-2`, then one line per stage with the schedules the

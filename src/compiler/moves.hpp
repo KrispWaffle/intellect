@@ -37,8 +37,9 @@
 //    the Splits and Pads then left at its end, which serve nothing), and
 //    without any.
 // A CUDA row group moves to its other thread counts, and an unfused scatter
-// between its lowering and the scalar stage. Other stages, and every WGSL
-// stage, have no move; an assembly stage has only the scatter's.
+// among the scalar stage and its lowerings: CpuScatter off CUDA; CudaScatter
+// and, along the table's first axis, CudaWalk on CUDA. Other stages, and every
+// WGSL stage, have no move; an assembly stage has only the scatter's.
 //
 // Under SumOrder::Strict no move reassociates (see reassociates), and a stage
 // whose own schedule does has none: every other schedule would change its
