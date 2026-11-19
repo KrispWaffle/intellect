@@ -433,6 +433,12 @@ static void source_kernels() {
                  axpy.source.substr(axpy.source.find('{'));
   equal_bits(device_run(CudaJitKernel::compile_source(macro,o),"macro entry"),expected,
              "an entry defined through a macro runs");
+  auto macros = axpy;
+  macros.source = "#define N 300\n#define T float\n#define F 2.0f\n#define P x\n#define value 1\n"
+                  "extern \"C\" __global__ void axpy(const T *P, const T *y, T *out) {\n"
+                  "  int i = blockIdx.x * blockDim.x + threadIdx.x;\n  if (i < N) out[i] = F * P[i] + y[i];\n}\n";
+  equal_bits(device_run(CudaJitKernel::compile_source(macros,o),"common macro names"),expected,
+             "macros named N, T, F, P and value leave the appended check intact");
 
   auto bounded = axpy; bounded.source.replace(bounded.source.find("void"),4,"__launch_bounds__(64) void");
   auto statics = reverse;

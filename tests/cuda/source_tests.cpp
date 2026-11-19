@@ -370,6 +370,8 @@ static void source_descriptions() {
     {"entry the source never names", [](auto &k) { k.entry = "missing"; }, "source never names entry 'missing'"},
     {"entry only in comments", [](auto &k) { k.source += "// doubled\n/* doubled */\n"; k.entry = "doubled"; },
      "source never names entry 'doubled'"},
+    {"NUL inside the source", [](auto &k) { k.source += std::string(1, '\0'); },
+     "source contains a NUL character"},
     {"entry only in a string", [](auto &k) { k.source += "const char *name = \"doubled\";\n"; k.entry = "doubled"; },
      "source never names entry 'doubled'"},
     {"zero input dimension", [](auto &k) { k.inputs[0] = {2,0}; }, "input 0 has shape [2,0]; every dimension must be at least 1"},

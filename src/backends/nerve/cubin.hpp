@@ -18,6 +18,7 @@ struct CubinKernel {
   std::uint32_t registers = 0;
   std::uint32_t stack_bytes = 0;
   std::uint32_t static_shared_bytes = 0;
+  std::uint64_t max_threads = 0; // 0 without __launch_bounds__
   std::vector<std::uint8_t> constant0;
   std::uint32_t argument_base = 0;
   std::vector<std::uint32_t> argument_offsets;

@@ -448,16 +448,16 @@ CudaCandidateCode CudaAccessPlan::candidate(CudaTuneCandidate choice,
 namespace {
 // A function type drops each parameter's top-level const and __restrict__.
 const std::string entry_check = R"(
-template <class T> struct intellect_buffer { enum { value = 0 }; };
-template <> struct intellect_buffer<float *> { enum { value = 1 }; };
-template <> struct intellect_buffer<const float *> { enum { value = 1 }; };
-template <class... P> struct intellect_buffers { enum { value = 1 }; };
-template <class F, class... P> struct intellect_buffers<F, P...> {
-  enum { value = intellect_buffer<F>::value && intellect_buffers<P...>::value };
+template <class intellect_T> struct intellect_buffer { enum { intellect_value = 0 }; };
+template <> struct intellect_buffer<float *> { enum { intellect_value = 1 }; };
+template <> struct intellect_buffer<const float *> { enum { intellect_value = 1 }; };
+template <class... intellect_P> struct intellect_buffers { enum { intellect_value = 1 }; };
+template <class intellect_F, class... intellect_P> struct intellect_buffers<intellect_F, intellect_P...> {
+  enum { intellect_value = intellect_buffer<intellect_F>::intellect_value && intellect_buffers<intellect_P...>::intellect_value };
 };
-template <unsigned N, class F> struct intellect_entry { enum { value = 0 }; };
-template <unsigned N, class... P> struct intellect_entry<N, void (*)(P...)> {
-  enum { value = sizeof...(P) == N && intellect_buffers<P...>::value };
+template <unsigned intellect_N, class intellect_F> struct intellect_entry { enum { intellect_value = 0 }; };
+template <unsigned intellect_N, class... intellect_P> struct intellect_entry<intellect_N, void (*)(intellect_P...)> {
+  enum { intellect_value = sizeof...(intellect_P) == intellect_N && intellect_buffers<intellect_P...>::intellect_value };
 };
 )";
 BufferBinding source_binding(size_t i, BufferRole role, const std::vector<int> &shape,
@@ -493,7 +493,7 @@ GeneratedKernel source_kernel(CudaSourceKernel s, const std::string &who) {
                         s.shared_bytes});
   const std::string pointers = std::to_string(n + 1) + (n ? " float pointers" : " float pointer");
   k.source += entry_check + "static_assert(intellect_entry<" + std::to_string(n + 1) + ", decltype(&" + s.entry +
-              ")>::value,\n              \"" + s.entry + " must take " + pointers +
+              ")>::intellect_value,\n              \"" + s.entry + " must take " + pointers +
               ": one per input, then the output\");\n";
   return k;
 }

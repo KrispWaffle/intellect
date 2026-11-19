@@ -155,6 +155,8 @@ void kernel_detail::check_cuda_launch(const std::string &who, const std::string 
   auto reject = [&](const std::string &message) { throw std::invalid_argument(who + ": " + message); };
   if (source.empty())
     reject("source is empty");
+  if (source.find('\0') != std::string::npos)
+    reject("source contains a NUL character, where NVRTC would stop reading");
   try {
     validate_kernel_name(entry);
   } catch (const std::exception &e) {

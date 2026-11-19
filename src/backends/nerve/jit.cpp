@@ -245,6 +245,12 @@ struct NerveKernel::Impl {
       const CubinKernel &k = found->second;
       if (k.argument_offsets.size() != bindings.size() || k.argument_base < driver_parameter_bytes)
         fail(launch.entry_name + " does not take one pointer per binding after the driver's parameters");
+      for (std::uint32_t offset : k.argument_offsets)
+        if (std::uint64_t(k.argument_base) + offset + 8 > k.constant0.size())
+          fail("puts an argument of " + launch.entry_name + " outside constant buffer 0");
+      if (k.max_threads && launch.block_x > k.max_threads)
+        reject(launch.entry_name + " takes at most " + std::to_string(k.max_threads) +
+               " threads per block by its __launch_bounds__, got block " + std::to_string(launch.block_x));
       const std::uint64_t warps = register_file / round_up(std::max<std::uint64_t>(k.registers, 1) * warp_threads, register_block);
       const std::uint64_t threads = warps / warps_per_register_grant * warps_per_register_grant * warp_threads;
       if (launch.block_x > max_block || launch.block_x > threads || launch.grid_x > max_grid)

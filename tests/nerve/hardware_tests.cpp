@@ -430,10 +430,17 @@ static void source_kernels() {
                                                  "a double output pointer", "nerve: nvrtcCompileProgram");
   check(log.find("axpy must take 3 float pointers: one per input, then the output") != std::string::npos,
         "NVRTC refuses a mistyped parameter: " + log);
-  auto shapeless = axpy;
-  shapeless.output = {0};
-  rejects_exactly<std::invalid_argument>([&] { NerveKernel::compile_source(shapeless, options); },
-                                         "an empty output", "nerve: output has shape [0]");
+  auto bounded = axpy;
+  bounded.source.replace(bounded.source.find("void axpy"), 4, "void __launch_bounds__(32)");
+  auto bounds = rejects_exactly<std::invalid_argument>([&] { NerveKernel::compile_source(bounded, options); },
+                                                       "a block above __launch_bounds__", "nerve: ");
+  check(bounds.find("axpy takes at most 32 threads per block by its __launch_bounds__, got block 96") !=
+            std::string::npos,
+        "a block above __launch_bounds__ is refused: " + bounds);
+  auto helper = axpy;
+  helper.source = "extern \"C\" __global__ void unused(float *out, int n) { out[0] = n; }\n" + axpy.source;
+  equal_bits(device_run(NerveKernel::compile_source(helper, options), "beside an unused kernel"), expected,
+             "an unused kernel with an int parameter does not stop the entry loading");
   equal_bits(device_run(kernel, "after refusals"), expected, "refused compiles leave the context usable");
 }
 

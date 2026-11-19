@@ -189,9 +189,8 @@ The description is checked as on CUDA, with the same messages under `nerve:`,
 and NVRTC compiles the source with the same appended parameter check. The inputs
 have no host tensor, so `run()` throws `std::invalid_argument` until you
 `bind_input` each one. An entry missing from the compiled code throws
-`std::invalid_argument`, as on CUDA. Nerve limits a block by the registers the
-entry uses and does not read `__launch_bounds__`, so a block larger than
-`__launch_bounds__` allows runs where CUDA refuses it.
+`std::invalid_argument`, as on CUDA, and so does a block larger than the
+entry's `__launch_bounds__`.
 
 ## Run a program
 
