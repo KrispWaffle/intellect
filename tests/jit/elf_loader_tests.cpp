@@ -132,6 +132,9 @@ void refuses(const std::string &compiler) {
   const auto ctors = compile(compiler, "ctors.c", "int f(void) { return 1; }\n__asm__(\".section .ctors,\\\"aw\\\"\\n"
                                                   ".quad 0\\n.text\");\n");
   contains({{"ctors.c", ctors}}, "runs at load or unload", "a legacy constructor table");
+  const auto numbered = compile(compiler, "numbered.c", "int f(void) { return 1; }\n__asm__(\".section .init_array.5,"
+                                                        "\\\"aw\\\",@progbits\\n.quad 0\\n.text\");\n");
+  contains({{"numbered.c", numbered}}, "section .init_array.5 ", "a constructor array typed as plain data");
   const auto hidden = compile(compiler, "hidden.c", "__attribute__((visibility(\"hidden\"))) void abort(void);\n"
                                                     "void stop(void) { abort(); }\n");
   contains({{"hidden.c", hidden}}, "no object defines", "a hidden symbol that only the host defines");

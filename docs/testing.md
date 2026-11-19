@@ -363,7 +363,7 @@ that the helpers reject bad registrations and set the documented properties.
   read and write, and destruction unmaps them. It refuses an undefined symbol,
   a hidden symbol that only the host defines, a symbol defined twice, a short
   file, another machine, thread-local storage, a constructor, a `.ctors`
-  table, an unknown relocation, relocations for a section the object lacks,
+  table, an `.init_array.5` that clang types as plain data, an unknown relocation, relocations for a section the object lacks,
   and relocation or symbol tables that end inside an entry. Every truncation
   of an object and every inverted byte in it either loads or is refused. The `sanitize` preset checks
   that none of them reads outside the object. It skips with 77 off Linux

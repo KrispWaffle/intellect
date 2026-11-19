@@ -131,7 +131,8 @@ void place(Parsed &p, std::uint64_t (&sizes)[Regions]) {
         s.sh_type != SHT_X86_64_UNWIND)
       reject(where + " has type " + std::to_string(s.sh_type));
     // The system loader runs these; the in-memory loader never does.
-    for (std::string_view runs : {".init", ".fini", ".ctors", ".dtors"})
+    for (std::string_view runs :
+         {".init", ".fini", ".ctors", ".dtors", ".init_array", ".fini_array", ".preinit_array"})
       if (name == runs || (name.starts_with(runs) && name[runs.size()] == '.'))
         reject(where + " holds code that runs at load or unload");
     if (s.sh_flags & SHF_TLS)
@@ -272,11 +273,13 @@ std::vector<Relocation> relocations(Linker &linker) {
       const auto where = p.name + " section " + std::string(p.section_names[i]);
       if (s.sh_info >= p.sections.size())
         reject(where + " relocates section " + std::to_string(s.sh_info) + ", which the object does not have");
+      if (s.sh_type == SHT_REL || s.sh_entsize != sizeof(Elf64_Rela) || s.sh_size % sizeof(Elf64_Rela) ||
+          s.sh_link != p.symtab)
+        reject(where + " holds relocations the loader does not read");
       if (!p.placed[s.sh_info])
         continue;
-      if (s.sh_type == SHT_REL || s.sh_entsize != sizeof(Elf64_Rela) || s.sh_size % sizeof(Elf64_Rela) ||
-          s.sh_link != p.symtab || p.sections[s.sh_info].sh_type == SHT_NOBITS)
-        reject(where + " holds relocations the loader does not read");
+      if (p.sections[s.sh_info].sh_type == SHT_NOBITS)
+        reject(where + " relocates a section without bytes");
       for (std::uint64_t r = 0; r < s.sh_size / sizeof(Elf64_Rela); r++) {
         const auto rela = read<Elf64_Rela>(p.bytes, s.sh_offset + r * sizeof(Elf64_Rela), where);
         const auto type = ELF64_R_TYPE(rela.r_info);

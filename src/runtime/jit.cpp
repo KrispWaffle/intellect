@@ -787,8 +787,8 @@ public:
         image = load_objects(compiler, sources, dir.path, options, what);
         loader = "in memory";
       } catch (const elf_loader::Rejected &e) {
-        ++fallbacks;
-        viz::run_detail("loaders", backend_name(backend) + " fallback", e.what());
+        viz::run_detail("loaders", "fallbacks",
+                        std::to_string(++fallbacks) + ", the latest for " + backend_name(backend) + ": " + e.what());
       }
     }
     viz::run_detail("loaders", backend_name(backend), loader);
