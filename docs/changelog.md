@@ -64,7 +64,7 @@ collapsed. -->
       the limit and the option that raises it. A compile that times out or exceeds the
       limit names the stage the compiler was working on when the compiler reports it,
       as GCC does. `intellect` applies the limit to its own compile of a C++ file too,
-      and `--compile-memory-limit SIZE` sets it.
+      and `--compile-memory-limit SIZE` sets it. ([#271](https://github.com/KrispWaffle/intellect/pull/271))
     - **f16 and bf16 inputs:** `tensor(shape, StorageType::BF16, bits)` makes an input
       that keeps 16-bit patterns, and C, LLVM, CUDA, Nerve and WGSL kernels widen each
       element exactly as they load it, so they read half the bytes and compute in
