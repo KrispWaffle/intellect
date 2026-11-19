@@ -600,8 +600,8 @@ minute instead of at the timeout
 ([measurements](https://github.com/KrispWaffle/intellect/blob/main/benchmarks/2026-11-19-compiler-memory/README.md)).
 Linux counts the resident and swapped memory of the compiler and its
 descendants, macOS their physical footprint, and Windows the most the
-compiler's job has committed. A process whose parent exits before it is no
-longer a descendant and no longer counts. The JIT checks every 200 ms, so on
+compiler's job has committed. On Linux and macOS a process whose parent
+exits before it is no longer a descendant and no longer counts. The JIT checks every 200 ms, so on
 Linux and macOS a compile that ends sooner is never measured. Windows keeps
 the job's peak, so it also checks the limit when the compile ends. Other
 systems do not enforce the limit.

@@ -512,9 +512,6 @@ Exit Child::wait() {
     DWORD code = 1;
     GetExitCodeProcess(process, &code);
     exit = {Exit::Kind::Exited, static_cast<long long>(code)};
-    // The job keeps its peak, so a job that passed the limit between two
-    // polls is caught when it ends.
-    if (over_limit()) exit = {Exit::Kind::MemoryLimit, static_cast<long long>(*memory_limit)};
   }
   if (job) {
     // Also ends anything the child left behind, before its files are read or
@@ -529,6 +526,9 @@ Exit Child::wait() {
         break;
       Sleep(10);
     }
+    // The job keeps its peak, so this also catches a job that passed the
+    // limit after the last poll, whatever the child's result.
+    if (over_limit()) exit = {Exit::Kind::MemoryLimit, static_cast<long long>(*memory_limit)};
   }
   result = exit;
   return exit;
