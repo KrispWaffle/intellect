@@ -262,6 +262,15 @@ kernel.nerve().timings().stage_ms; // one GPU time per launch, in launch order
 - The RTX 3060 Ti records the end of a launch to 1.024 µs and the run's start
   to 32 ns, so a stage time is good to about a microsecond. A launch that ends
   within that microsecond of the timestamp before it reads 0.
+- On the RTX 3060 Ti, each stage reads 1 to 3 µs less than the CUDA backend's
+  stage time for the same kernel: a CUDA stage also spans the host issuing the
+  next launch, while a Nerve launch starts the next one on the GPU. The
+  [measurements](https://github.com/KrispWaffle/intellect/tree/main/benchmarks/2026-11-19-nerve-stage-timing)
+  list both per stage.
+- The run's start is stamped before the GPU switches to this context. When
+  another context ran on the GPU since the last run, such as a CUDA context
+  in the same process, the first launch's time includes that switch: about
+  80 µs on the RTX 3060 Ti.
 - A GPU error names the same stage with stage timing on. A run that throws,
   and a run without launches, leave `stage_ms` empty.
 - A program times every launch of every stage. `nerve_timings()` on a `jit()`
