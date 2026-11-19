@@ -2853,7 +2853,7 @@ function openKernel(k, kind = 'schedule') {
   selectKernel(k.index, at >= 0 ? at : 0);
 }
 
-const KIND_TITLES = { kernel: 'Kernels', stage: 'Native stages', program: 'Programs', resident: 'Resident steps', function: 'Functions', step: 'Training steps' };
+const KIND_TITLES = { kernel: 'Kernels', stage: 'Stages', program: 'Programs', resident: 'Resident steps', function: 'Functions', step: 'Training steps' };
 function profileLabel(r) {
   const what = { kernel: 'Kernel', stage: 'Stage', program: 'Program', resident: 'Resident step', function: 'Function', step: 'Training step' }[r.kind] || r.kind;
   return SPANS_STAGES.has(r.kind) ? `${what}, ${r.kernel}` : `${what} ${r.id}`;
@@ -2871,7 +2871,7 @@ function renderHotspots() {
   box.replaceChildren();
   const kinds = Object.keys(KIND_TITLES).filter(kind => T.profile.some(r => r.kind === kind));
   box.append(h('p', { class: 'para', text: 'Measured by intellect profile: the calls this run made, slowest first. ' +
-    'Compilation is excluded; first-call setup and transfers are included. Click a kernel to see its graph and shapes, or its generated code.' }));
+    'Compilation is excluded; first-call setup and transfers are included. The stages of CUDA and Nerve programs that turn on stage timing are GPU time. Click a kernel to see its graph and shapes, or its generated code.' }));
   if (kinds.length > 1) box.append(h('p', { class: 'para', text: 'Sections overlap: programs include their stages. Do not add times across sections.' }));
   for (const kind of kinds) {
     const body = rankedProfile(T.profile, kind).map(({ row: r, share }, i) => {

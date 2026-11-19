@@ -12,10 +12,28 @@ function section(from, to) {
 }
 const code = section('let T = null;',
                      'const S = {') +
-  section('function rankedProfile(', 'function renderHotspots') +
-  '\n({ prepare, rankedProfile })';
-const context = vm.createContext({ shapeText: shape => '[' + (shape || []).join(',') + ']' });
-const { prepare, rankedProfile } = vm.runInContext(code, context);
+  section('function table(', 'const measure =') +
+  section('const KIND_TITLES', 'const metrics = {') +
+  '\n({ prepare, rankedProfile, renderHotspots, show: trace => { T = trace; } })';
+class Node {
+  constructor(tag, props = {}) { Object.assign(this, { tag, props, children: [], listeners: {} }); }
+  append(...nodes) { this.children.push(...nodes.flat().filter(n => n != null && n !== false)); }
+  replaceChildren(...nodes) { this.children = []; this.append(...nodes); }
+  addEventListener(type, f) { this.listeners[type] = f; }
+  text() { return typeof this.props.text === 'string' || typeof this.props.text === 'number' ? String(this.props.text) :
+    this.children.map(c => c instanceof Node ? c.text() : String(c)).join(''); }
+  find(f) { return f(this) ? this : this.children.filter(c => c instanceof Node).map(c => c.find(f)).find(Boolean); }
+}
+const hotspots = new Node('div');
+const opened = [];
+const context = vm.createContext({
+  shapeText: shape => '[' + (shape || []).join(',') + ']',
+  h: (tag, props, ...children) => { const n = new Node(tag, props || {}); n.append(...children); return n; },
+  $: selector => (assert.equal(selector, '#hotspots'), hotspots),
+  fmtUs: us => `${us} us`,
+  openKernel: k => opened.push(k.id),
+});
+const { prepare, rankedProfile, renderHotspots, show } = vm.runInContext(code, context);
 
 const kernel = (id, compiled, sources) => ({ id, name: 'kernel', root_op: 'REDUCE', shape: [], steps: [],
   compiled_ids: compiled, compiled_sources: sources });
@@ -59,4 +77,27 @@ assert.equal(ranked[0].share, 50 / 86, 'share is of the same kind');
 assert.equal(ranked.at(-1).share, 0);
 assert.deepEqual(rankedProfile(trace.profile, 'program').map(x => x.share), [1]);
 assert.equal(rankedProfile(prepare({ kernels: [], events: [] }).profile, 'kernel').length, 0, 'old traces have no profile');
+
+const stage = (id, name, compiled) => ({ id, parent: 1, name, root_op: 'SUB', shape: [2], steps: [],
+  compiled_ids: [compiled], compiled_sources: ['train.cpp:9'] });
+show(prepare({
+  kernels: [{ id: 1, name: 'kernel', root_op: 'program', shape: [], steps: [], compiled_ids: [], compiled_sources: [] },
+            stage(2, 'kernel_stage_0_sub_2', 1), stage(3, 'kernel_stage_1_reduce_sum_scalar', 2)],
+  events: [],
+  profile: [
+    row('stage', 1, 40, 3, { backend: 'cuda', kernel: 'kernel_stage_0_sub_2' }),
+    row('stage', 2, 60, 3, { backend: 'cuda', kernel: 'kernel_stage_1_reduce_sum_scalar' }),
+    row('program', 1, 300, 3, { last: 2, backend: 'cuda', kernel: 'stages 1-2' }),
+  ],
+}));
+renderHotspots();
+const sections = hotspots.children.filter(n => n.tag === 'section');
+assert.deepEqual(sections.map(n => n.find(c => c.tag === 'h3').text()), ['Stages', 'Programs'],
+  'GPU stage rows get their own Stages section');
+const stageRows = sections[0].find(n => n.tag === 'tbody').children;
+assert.deepEqual(stageRows.map(tr => tr.children[1].text()), ['2', '1'], 'GPU stages rank by their GPU time');
+assert(stageRows.every(tr => tr.children[4].text() === 'cuda'), 'each row names its backend');
+stageRows[0].find(n => n.tag === 'button').props.onclick({ stopPropagation() {} });
+stageRows[1].listeners.click();
+assert.deepEqual(opened, [3, 2], 'a GPU stage row opens the stage it was compiled from');
 console.log('viewer profile checks passed');
