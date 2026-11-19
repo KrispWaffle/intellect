@@ -494,6 +494,9 @@ collapsed. -->
       0.621 ms. ([#68](https://github.com/KrispWaffle/intellect/pull/68)) Cross-entropy sums rows first, and causal attention computes
       its mask in the kernel ([#75](https://github.com/KrispWaffle/intellect/pull/75)). `MultiheadAttention` slices its projection
       instead of gathering it: 2000 steps went from 53.2 to 46.5 s ([#69](https://github.com/KrispWaffle/intellect/pull/69)).
+    - CUDA kernels check an input's `version` instead of comparing it with a host
+      copy: a run over 1 GiB of float32 weights went from 38.9 to 3.0 ms, its kernel
+      time, and holds 1 GiB less host memory.
     - CUDA skips unchanged inputs: a repeated GPT-2 prompt uploads 0 bytes instead of
       497,776,132, at about 25 ms instead of 35 per call. ([#90](https://github.com/KrispWaffle/intellect/pull/90))
     - WebGPU builds each stage's pipeline from its own module: 549 stages went from

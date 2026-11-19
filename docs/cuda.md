@@ -159,16 +159,23 @@ and so does every other way intellect writes a tensor, such as an optimizer's
 update. Writing through a span that an earlier `values()` call returned is not
 seen: call `values()` again before such a write. A span bound with `bind_input`
 has no version, so every run uploads it. An unchanged tensor costs no transfer,
-no host copy and no comparison, as on Nerve and WebGPU.
+no host copy and no comparison, as on Nerve and WebGPU. Kernels used to compare
+each input with a host copy instead: a run over 1 GiB of float32 weights on an
+RTX 5070 took 38.9 ms, of which the comparison took 35.9, and now takes the
+3.0 ms of its kernels, with 1 GiB less host memory
+([measurement](https://github.com/KrispWaffle/intellect/blob/main/benchmarks/2026-11-19-cuda-kernel-inputs/README.md)).
 
 CUDA `jit()` functions, which also run `Optimizer::compile` steps and
 [resident training](resident-training.md), follow the same rule for each
-captured tensor, as Nerve and WebGPU programs do, and upload the inputs passed
-to a call on every call. The byte comparison this rule replaced took most of a
-decoded token: without it, SmolLM2-1.7B with float32 weights went from 243 to
-13.6 ms per token on an RTX 5070, the time of its kernels, and its peak host
-memory from 13.2 to 6.8 GiB
+captured tensor, as Nerve and WebGPU programs do. The byte comparison this
+rule replaced took most of a decoded token: without it, SmolLM2-1.7B with
+float32 weights went from 243 to 13.6 ms per token on an RTX 5070, the time of
+its kernels, and its peak host memory from 13.2 to 6.8 GiB
 ([measurement](https://github.com/KrispWaffle/intellect/blob/main/benchmarks/2026-11-18-captured-weights/README.md)).
+A function uploads the inputs passed to a call on every call. Capture a large
+tensor that stays the same between calls instead of passing it: passed, 268 MB
+costs an 11 ms upload per call on an RTX 5070, and captured, nothing
+([measurement](https://github.com/KrispWaffle/intellect/blob/main/benchmarks/2026-11-19-cuda-kernel-inputs/README.md)).
 A function with
 [`write_back`](api.md#updating-captured-tensors) downloads each new value into
 its host tensor, and the next call uploads it again without checking its
