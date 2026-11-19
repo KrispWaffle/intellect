@@ -105,6 +105,8 @@ static void check_options(Device device, const CompileOptions &options) {
   if (device.kind() != Device::Kind::Nerve &&
       !options.nerve.compile_cache_directory.empty())
     reject("options.nerve.compile_cache_directory requires a Nerve device");
+  if (device.kind() != Device::Kind::Nerve && options.nerve.stage_timing)
+    reject("options.nerve.stage_timing requires a Nerve device");
   if (options.nerve.context) {
     if (device.kind() != Device::Kind::Nerve)
       reject("options.nerve.context requires an Nerve device");
@@ -177,7 +179,8 @@ struct Kernel::Impl {
     } else if (device.kind() == Device::Kind::Nerve) {
       impl = std::make_unique<Impl>(
           device, NerveKernel::compile(std::move(kernel), NerveOptions{device.ordinal(), options.nerve.context,
-                                                               options.nerve.compile_cache_directory}));
+                                                               options.nerve.compile_cache_directory,
+                                                               options.nerve.stage_timing}));
     } else {
       CudaJitOptions cuda;
       cuda.device = device.ordinal();

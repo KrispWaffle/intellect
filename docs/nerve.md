@@ -230,21 +230,23 @@ int main() {
 - A GPU error names the stage that faulted, counted across the whole program,
   and the address and access, as [for a kernel](#errors).
 - `cuda_timings()` and `cuda_graphs()` throw on Nerve, as they do on the CPU.
+  `nerve_timings()` returns the program's [stage times](#time-each-stage).
 - `nerve.compile_cache_directory` reaches every stage, so a second compile of
   the same program in any process makes no NVRTC call.
 
 ## Time each stage
 
-Set `NerveOptions::stage_timing` to have each launch write a GPU timestamp as
-it finishes. `timings().stage_ms` then holds one GPU time per launch of the
-last run, in launch order, as with [CUDA's stage timing](cuda.md#per-stage-timing):
+Set `CompileOptions::nerve.stage_timing`, or `NerveOptions::stage_timing`, to
+have each launch write a GPU timestamp as it finishes. `timings().stage_ms`
+then holds one GPU time per launch of the last run, in launch order, as with
+[CUDA's stage timing](cuda.md#per-stage-timing):
 
 ```cpp
-NerveOptions options;
-options.stage_timing = true;
-auto kernel = NerveKernel::compile(generate(nn::log_softmax(x), {genType::CUDA}), options);
+CompileOptions options{Device::nerve()};
+options.nerve.stage_timing = true;
+auto kernel = Kernel::compile(nn::log_softmax(x), options);
 kernel.run();
-kernel.timings().stage_ms; // one GPU time per launch, in launch order
+kernel.nerve().timings().stage_ms; // one GPU time per launch, in launch order
 ```
 
 - Each entry runs from the end of the previous launch to the end of its own.
@@ -262,6 +264,12 @@ kernel.timings().stage_ms; // one GPU time per launch, in launch order
   to 32 ns.
 - A GPU error names the same stage with stage timing on. A run that throws,
   and a run without launches, leave `stage_ms` empty.
+- A program times every launch of every stage. `nerve_timings()` on a `jit()`
+  function, given its input shapes, or on a `ResidentTrainStep` returns one
+  entry per launch of the whole program, in order. Each stage's first launch
+  runs from the end of the previous stage's last launch. `nerve_timings()`
+  throws `std::logic_error` on another device, as `cuda_timings()` does on
+  Nerve.
 
 ## Cache compiled code
 
@@ -341,7 +349,7 @@ every stage's constant buffer and asks the GPU to drop what it cached of them.
 |---|---|---|
 | Kernel stacks | 162 MiB on an RTX 5070 for kernels with small frames; grows with the largest frame | GPU, allocated by the first compile |
 | Transfer staging | 8 MiB | Host, pinned |
-| Stage timestamps | 16 bytes per launch plus 16, rounded up to 4 KiB, for each kernel compiled with stage timing | Host, pinned |
+| Stage timestamps | 16 bytes per launch plus 16, rounded up to 4 KiB, for each kernel or program stage compiled with stage timing | Host, pinned |
 | Control memory (rings, code, launch descriptors) | 2 MiB slabs, as needed | GPU, mapped into the process |
 | Each device buffer and scratch buffer | Its size, rounded up to 4 KiB, or to 2 MiB from 8 MiB | GPU |
 

@@ -245,6 +245,8 @@ GenerateOptions generate_options(const CompileOptions &options) {
   }
   if (device.kind() != Device::Kind::Nerve && !options.nerve.compile_cache_directory.empty())
     reject("options.nerve.compile_cache_directory requires a Nerve device");
+  if (device.kind() != Device::Kind::Nerve && options.nerve.stage_timing)
+    reject("options.nerve.stage_timing requires a Nerve device");
   if (options.nerve.context && (device.kind() != Device::Kind::Nerve ||
                                 options.nerve.context->device() != device.ordinal()))
     reject("Nerve context belongs to another device");
@@ -303,7 +305,8 @@ ProgramExecutor::ProgramExecutor(ProgramPlan plan, const CompileOptions &options
     impl->lane = "Nerve device " + std::to_string(device.ordinal());
     viz::Span span("compile", impl->viz_id, impl->lane);
     impl->nerve = std::make_unique<nerve_detail::ProgramExecutor>(
-        impl->plan, NerveOptions{device.ordinal(), options.nerve.context, options.nerve.compile_cache_directory},
+        impl->plan,
+        NerveOptions{device.ordinal(), options.nerve.context, options.nerve.compile_cache_directory, options.nerve.stage_timing},
         std::move(swaps));
   } else {
     CudaJitOptions cuda;
@@ -396,5 +399,10 @@ const CudaGraphInfo &ProgramExecutor::cuda_graphs() const {
   const auto &self = checked();
   if (!self.cuda) throw std::logic_error("program: only a CUDA program has CUDA graphs");
   return self.cuda->graphs();
+}
+const NerveTimings &ProgramExecutor::nerve_timings() const {
+  const auto &self = checked();
+  if (!self.nerve) throw std::logic_error("program: only a Nerve program has Nerve timings");
+  return self.nerve->timings();
 }
 }

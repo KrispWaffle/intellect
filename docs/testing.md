@@ -26,7 +26,7 @@ ctest --preset debug -R '^deep\.'            # by name
 | `tests/schedule/` | Kernel plans, loop transformations, prologue fusion, numeric cases under the default schedule, schedule moves and search | `schedule.*` |
 | `tests/execution/` | The device-first `Kernel` API, the function JIT, programs and their plans and storage, and the CLI on top of them | `execution`, `execution.*` |
 | `tests/cuda/` | CUDA source, metadata and tuning keys; NVRTC; GPU hardware | `cuda.*` |
-| `tests/nerve/` | Nerve: the device-code reader, generation selection, cubin cache keys and address ranges without a GPU; kernels, hand-written kernels, transfers, device buffers, queued runs, the cubin cache, runs beside a CUDA context, and GPU faults that name their stage, address and access; f16 and bf16 inputs | `nerve.unit`, `nerve.hardware`, `nerve.storage` |
+| `tests/nerve/` | Nerve: the device-code reader, generation selection, cubin cache keys and address ranges without a GPU; kernels, hand-written kernels, transfers, device buffers, queued runs, stage timing, the cubin cache, runs beside a CUDA context, and GPU faults that name their stage, address and access; f16 and bf16 inputs | `nerve.unit`, `nerve.hardware`, `nerve.storage` |
 | `tests/webgpu/` | WGSL source, browser export and `intellect export`; Dawn and headless Chromium runs on the GPU | `webgpu.*` |
 | `tests/tools/` | `tools/` scripts, and the policy check of the suite itself | `tools.*` |
 | `tests/examples/` | The programs in `examples/`, run through the CLI, the benchmark workers, and the benchmark artifact validator | `example.*` |
@@ -166,10 +166,11 @@ and `nerve.storage` skip where [Nerve does not run](nerve.md#requirements), and
 [hand-written operations](cuda.md#hand-written-operations) in kernels, their
 gradients and a `jit()` program, each bit for bit with the same graph of
 ordinary ops on Nerve, and requires an operation that writes nothing to leave
-its poisoned output. It ends with kernels that read and
-write unmapped addresses, one of them among queued runs, and a program whose
-fifth stage does, which leave
-`Xid 31` lines in the kernel log on every run. Verbose output
+its poisoned output. It checks that 100,000 timed runs in a cycle of kernels
+each record every launch's time. It ends with kernels that read and write
+unmapped addresses, one of them among queued runs, and a program whose fifth
+stage does, each with and without stage timing, which leave `Xid 31` lines in
+the kernel log on every run. Verbose output
 (`ctest --preset debug -V`) shows skip reasons.
 
 The PyTorch checks need a minimum torch version and exit 77 with a message on

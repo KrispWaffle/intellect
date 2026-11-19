@@ -47,9 +47,11 @@ public:
   void download_state();
   Device device() const;
   const ResidentProgramInfo &info() const;
-  // CUDA only; throws for CPU sessions. References remain owned by the session.
+  // The CUDA accessors throw on another device, as nerve_timings() does off
+  // Nerve. References remain owned by the session.
   const CudaTimings &cuda_timings() const;
   const CudaGraphInfo &cuda_graphs() const;
+  const NerveTimings &nerve_timings() const;
 
 private:
   friend ResidentTrainStep compile_resident(Optimizer &, const TensorPtr &,

@@ -566,6 +566,14 @@ void ProgramAccess::run(const NerveKernel &first, bool invalidate, const std::st
                         std::span<const std::string> stages) {
   first.impl->start(invalidate, what, stages);
 }
+
+void ProgramAccess::clear_stamps(const NerveKernel &kernel) { kernel.impl->clear_stamps(); }
+
+void ProgramAccess::read_stamps(const NerveKernel &kernel, bool started_run, std::uint64_t &previous, std::vector<double> &ms) {
+  kernel.impl->read_stamps(started_run, previous, ms);
+}
+
+std::uint64_t ProgramAccess::capture_id(const NerveKernel &kernel) { return kernel.impl->capture.id; }
 }
 #else
 namespace {

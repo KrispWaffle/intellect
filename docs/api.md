@@ -124,6 +124,7 @@ CUDA driver library; see [Nerve](nerve.md) for where it runs.
 | `cuda.compile_cache_directory` | Empty, which disables the PTX cache. A directory keeps NVRTC's PTX for later compiles of the same source, by any process ([caches](benchmarks.md#caches-and-output)). |
 | `nerve.context` | Nerve only. An optional shared [`NerveContext`](nerve.md#keep-buffers-on-the-device); its ordinal must equal the selected device. |
 | `nerve.compile_cache_directory` | Nerve only. Empty, which disables the cubin cache. A directory keeps NVRTC's device code for later compiles of the same source, by any process ([cache](nerve.md#cache-compiled-code)). |
+| `nerve.stage_timing` | Nerve only. False; per-launch GPU times in `timings().stage_ms` and `nerve_timings()` are opt-in ([stage timing](nerve.md#time-each-stage)). |
 
 Nondefault settings for the inactive executor are rejected rather than ignored.
 For example, CPU compilation rejects CUDA tuning, and CUDA compilation rejects a
@@ -314,7 +315,9 @@ kernels, so `kernels()` throws `std::logic_error` for C and CUDA functions;
 `intellect inspect` lists a program's stages. For a CUDA function,
 `f.cuda_graphs(input_shapes)` and `f.cuda_timings(input_shapes)` return the
 program's graph counters and timings, or null when those shapes have no plan;
-they throw `std::logic_error` for other functions. Inspection does not count as a
+they throw `std::logic_error` for other functions. For a Nerve function,
+`f.nerve_timings(input_shapes)` returns the program's
+[stage times](nerve.md#time-each-stage) the same way. Inspection does not count as a
 call for eviction. A returned pointer stays valid while its plan is cached:
 calls that add plans keep it, and evicting that plan, `clear()` or destroying the
 function ends it. Moving a function moves its plans. `clear()` drops every plan.
