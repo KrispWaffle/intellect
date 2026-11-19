@@ -7,6 +7,7 @@
 #include <charconv>
 #include <fstream>
 #include <iostream>
+#include <limits>
 #include <locale>
 #include <sstream>
 #include <string>
@@ -46,6 +47,19 @@ static Example broadcast_example() {
   auto a = tensor({2, 1}, {10, 20});
   auto b = tensor({3}, {1, 2, 3});
   return {a + b, {{"a", a}, {"b", b}}};
+}
+
+std::optional<std::uint64_t> parse_memory_size(std::string_view size) {
+  if (size.size() < 2 || (size.back() != 'M' && size.back() != 'G'))
+    return std::nullopt;
+  const int shift = size.back() == 'M' ? 20 : 30;
+  std::uint64_t count = 0;
+  const char *end = size.data() + size.size() - 1;
+  const auto parsed = std::from_chars(size.data(), end, count);
+  if (parsed.ec != std::errc{} || parsed.ptr != end || !count ||
+      count > static_cast<std::uint64_t>(std::numeric_limits<long long>::max()) >> shift)
+    return std::nullopt;
+  return count << shift;
 }
 
 static int usage_error(const std::string &message) {
@@ -99,6 +113,7 @@ int intellect_kernel_command(int argc, char **argv, TensorPtr user_kernel) {
   int warmups = 3, samples = 15;
   bool has_device = false, has_compiler = false, has_work_root = false;
   std::string compiler, work_root, device;
+  std::optional<std::uint64_t> memory_limit;
   int device_ordinal = 0;
   CompileOptions execution_options;
   GenerateOptions options;
@@ -160,6 +175,10 @@ int intellect_kernel_command(int argc, char **argv, TensorPtr user_kernel) {
       has_compiler = true;
       if (!value(compiler))
         return usage_error("--compiler needs a value");
+    } else if (arg == "--compile-memory-limit") {
+      std::string size;
+      if (!value(size) || !(memory_limit = parse_memory_size(size)))
+        return usage_error(compile_memory_limit_usage);
     } else if (arg == "--work-root") {
       has_work_root = true;
       if (!value(work_root))
@@ -236,6 +255,8 @@ int intellect_kernel_command(int argc, char **argv, TensorPtr user_kernel) {
   if ((options.backend == genType::CUDA || options.backend == genType::WGSL) &&
       (has_compiler || has_work_root))
     return usage_error("--compiler and --work-root apply only to native execution");
+  if (memory_limit && options.backend != genType::CUDA && options.backend != genType::WGSL)
+    execution_options.native.compile_memory_limit = *memory_limit;
   if (has_device) {
     if (!run || options.backend != genType::CUDA)
       return usage_error("--device requires --emit cuda --run");

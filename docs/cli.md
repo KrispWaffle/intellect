@@ -519,6 +519,17 @@ overrides the cache directory: `%LOCALAPPDATA%\intellect\cache` on Windows,
 `~/.cache/intellect` elsewhere. Builds of different configurations share it
 without colliding. `--verbose` reports cache hits and compiler commands on stderr.
 
+`--compile-memory-limit SIZE`, such as `512M` or `8G`, bounds the memory each
+compiler step (the scan, the compile and the link) may hold with everything it
+starts, and sets the native JIT's
+[`compile_memory_limit`](api.md#cpu-execution) for built-in kernels and kernel
+files. It defaults to half the machine's memory, at most 16 GiB. A step over
+the limit prints its log and fails with status 1:
+
+```text
+intellect: error: the compiler's compile step used more than its 8 GiB memory limit; raise it with --compile-memory-limit SIZE
+```
+
 Cache keys include the source file's path and contents, the manifest, and the
 size and modification time of each linked library. A hit also checks the contents
 of every file the compiler reported reading, so header changes invalidate it even
@@ -663,6 +674,7 @@ clang tools/neuron_driver.c build/neuron.ll -o build/neuron
 | `--run` | Compile the kernel and print output values instead of source. |
 | `--compiler FILE` | Select a GCC-compatible compiler executable for native `--run`. |
 | `--work-root DIR` | Set the temporary JIT directory for native `--run`. |
+| `--compile-memory-limit SIZE` | Bound the memory of the native JIT's compile, such as `512M` or `8G`. |
 | `--device INDEX` | Select a nonnegative device index for `--emit cuda --run`. The default is `0`. |
 | `-h`, `--help` | Show usage. |
 

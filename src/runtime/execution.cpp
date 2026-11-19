@@ -123,6 +123,8 @@ static void check_options(Device device, const CompileOptions &options) {
     reject("options.native.work_root requires the CPU device");
   if (native.compile_timeout != defaults.compile_timeout)
     reject("options.native.compile_timeout requires the CPU device");
+  if (native.compile_memory_limit != defaults.compile_memory_limit)
+    reject("options.native.compile_memory_limit requires the CPU device");
   if (native.keep_artifacts != defaults.keep_artifacts)
     reject("options.native.keep_artifacts requires the CPU device");
   if (native.compile_cache_directory != defaults.compile_cache_directory)

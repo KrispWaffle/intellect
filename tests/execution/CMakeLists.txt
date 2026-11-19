@@ -42,7 +42,8 @@ intellect_add_test(execution.program_plan TIMEOUT 300 LABELS execution jit
 intellect_add_test_program(intellect_program_tests STRICT_FP SOURCES program_tests.cpp)
 intellect_test_work_dir(program_work program-work)
 intellect_add_test(execution.program TIMEOUT 300 LABELS execution jit
-    COMMAND intellect_program_tests --work-root "${program_work}/modules" --cc "${INTELLECT_TEST_CC}")
+    COMMAND intellect_program_tests --work-root "${program_work}/modules" --cc "${INTELLECT_TEST_CC}"
+        --hog "$<TARGET_FILE:intellect_jit_hog>")
 
 intellect_add_test_program(intellect_program_storage_tests SOURCES program_storage_tests.cpp)
 intellect_add_test(execution.program_storage TIMEOUT 120 LABELS execution unit
@@ -73,7 +74,7 @@ intellect_add_test(execution.source_runner TIMEOUT 600 LABELS execution cli
     COMMAND Python3::Interpreter "${CMAKE_CURRENT_SOURCE_DIR}/test_source_runner.py"
         --cli "$<TARGET_FILE:intellect>" --config "$<TARGET_FILE_DIR:intellect>/intellect.toml"
         --cc "${INTELLECT_TEST_CC}" --scratch "${source_runner_work}"
-        --shim "$<TARGET_FILE:intellect_compiler_shim>")
+        --shim "$<TARGET_FILE:intellect_compiler_shim>" --hog "$<TARGET_FILE:intellect_jit_hog>")
 if(NOT WIN32)
     intellect_test_work_dir(bench_suite_work bench-suite)
     intellect_add_test(execution.bench_suite TIMEOUT 600 LABELS execution cli

@@ -9,6 +9,7 @@
 #include <array>
 #include <bit>
 #include <cmath>
+#include <cstdint>
 #include <filesystem>
 #include <fstream>
 #include <iostream>
@@ -548,6 +549,29 @@ void combined_module() {
   same(read(input_only, input_only.plan().results[0]), {4, 3},
        "program with no stages needs no compiler");
 }
+void memory_limit(const fs::path &hog, bool shared_library) {
+  auto x = tensor({2}, {2, 3});
+  const auto plan = plan_program({sum(x * x), exp(x)}, generate_options(options));
+  auto limited = options;
+  limited.native.shared_library = shared_library;
+  limited.native.compiler = hog;
+  limited.native.compile_memory_limit = std::uint64_t{256} << 20;
+  const auto error = rejects<std::runtime_error>([&] { ProgramExecutor program(plan, limited); },
+                                                 "a program compile over its memory limit");
+  check(error.find("used more than its 256 MiB memory limit; raise JitOptions::compile_memory_limit") !=
+            std::string::npos,
+        "the error names the memory limit and the option that raises it: " + error);
+#ifndef _WIN32
+  const auto &last = plan.stages.back().kernel;
+  const auto stage = "compiling stage " + std::to_string(last.cpu_stages.size() - 1) + " of kernel " +
+                     std::to_string(plan.stages.size() - 1) + " ('" + last.kernel_name + "') in the C program with";
+  check(error.find(stage) != std::string::npos, "the error names the stage the compiler reported: " + error);
+#endif
+  limited.native.compile_memory_limit = 0;
+  rejects_exactly<std::invalid_argument>([&] { ProgramExecutor program(plan, limited); },
+                                         "a zero compile memory limit", "jit:");
+  check(fs::is_empty(options.native.work_root), "a stopped program compile leaves no directory");
+}
 void cached_module() {
   auto cached = options;
   const auto root = fs::absolute(options.native.work_root).parent_path();
@@ -619,16 +643,20 @@ void parallel_stages() {
 }
 int main(int argc, char **argv) {
   try {
+    fs::path hog;
     for (int i = 1; i < argc; ++i) {
       const std::string arg = argv[i];
       if (i + 1 < argc && arg == "--work-root") options.native.work_root = argv[++i];
       else if (i + 1 < argc && arg == "--cc") options.native.compiler = argv[++i];
+      else if (i + 1 < argc && arg == "--hog") hog = argv[++i];
       else throw std::invalid_argument("unknown argument " + arg);
     }
-    check(!options.native.work_root.empty() && !options.native.compiler.empty(), "test arguments");
+    check(!options.native.work_root.empty() && !options.native.compiler.empty() && !hog.empty(), "test arguments");
     fs::remove_all(options.native.work_root);
     fs::create_directories(options.native.work_root);
     differential(); transaction(); edges(); borrowed_inputs(); borrowed_state(); borrowed_results(); recycled_storage(); traced_placeholders(); stage_names(); combined_module();
+    memory_limit(hog, false);
+    memory_limit(hog, true);
     cached_module(); parallel_stages();
     check(fs::is_empty(options.native.work_root), "program JIT artifacts cleaned up");
     std::cout << "Program execution: " << checks << " checks passed\n";

@@ -57,6 +57,14 @@ collapsed. -->
 
     ### Added
 
+    - **Compile memory limit:** every native JIT compile, schedule search trials
+      included, runs under `JitOptions::compile_memory_limit`, half the machine's
+      memory and at most 16 GiB by default, counted over all the compiler's processes
+      on Linux, macOS and Windows. A compile over it fails with an error that names
+      the limit and the option that raises it. A compile that times out or exceeds the
+      limit names the stage the compiler was working on when the compiler reports it,
+      as GCC does. `intellect` applies the limit to its own compile of a C++ file too,
+      and `--compile-memory-limit SIZE` sets it. ([#271](https://github.com/KrispWaffle/intellect/pull/271))
     - **f16 and bf16 inputs:** `tensor(shape, StorageType::BF16, bits)` makes an input
       that keeps 16-bit patterns, and C, LLVM, CUDA, Nerve and WGSL kernels widen each
       element exactly as they load it, so they read half the bytes and compute in

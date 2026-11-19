@@ -4,6 +4,7 @@
 #include "compiler/kernel.hpp"
 #include <chrono>
 #include <cstddef>
+#include <cstdint>
 #include <filesystem>
 #include <memory>
 #include <source_location>
@@ -25,6 +26,10 @@ unsigned cpu_threads();
 // on Windows. Empty when the variable it needs is unset, which disables the
 // cache. See JitOptions::compile_cache_directory.
 std::filesystem::path default_jit_cache_directory();
+
+// Half the machine's physical memory, at most 16 GiB, or 16 GiB when its size
+// cannot be read. See JitOptions::compile_memory_limit.
+std::uint64_t default_compile_memory_limit();
 
 struct JitOptions {
   // Executable path or name, not a shell command. Empty uses the configured
@@ -50,6 +55,11 @@ struct JitOptions {
   // and a trace's "loaders" says why, when the in-memory loader refuses an
   // object.
   bool shared_library = false;
+  // Bytes the compiler and every process it starts may use together, for
+  // each compiler the JIT runs. A compile that uses more stops with an error
+  // that names the limit. Linux, macOS and Windows enforce it; see
+  // docs/api.md.
+  std::uint64_t compile_memory_limit = default_compile_memory_limit();
 };
 
 // Compiles and loads a native module in its own directory below work_root.
