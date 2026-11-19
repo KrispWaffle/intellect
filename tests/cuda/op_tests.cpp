@@ -102,6 +102,15 @@ static void signatures() {
   }
 }
 
+static void overloads() {
+  auto x = tensor({8}, {1, 2, 3, 4, 5, 6, 7, 8});
+  const CudaOp pick{"template <class T> __device__ void pick(const T *x, float *out) {\n"
+                    "  out[threadIdx.x] = x[threadIdx.x] * 2.0f;\n}\n"
+                    "__device__ int pick(const float *x, float *out) { out[threadIdx.x] = 0.0f; return 0; }\n",
+                    "pick", 1, 8, 0};
+  same(cuda_op(pick, {x}, {8}), x * tensor(2.0f), on_cuda(), "the overload of the required signature runs");
+}
+
 static void scratch_sharing() {
   HostRandom rng(7);
   auto x = small(rng, {256});
@@ -235,6 +244,7 @@ int main(int argc, char **argv) {
     forward();
     unwritten();
     signatures();
+    overloads();
     scratch_sharing();
     program();
     gradient_values();

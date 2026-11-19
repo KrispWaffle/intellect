@@ -468,7 +468,7 @@ static void cuda_op_sources() {
         count(text, "namespace intellect_op_1 {\n" + plus.source + "\n}\n") == 1 &&
         count(text, "namespace intellect_op_") == 2 && text.find("intellect_op_0 {") < text.find("intellect_op_1 {"),
         "each distinct source is in the module once, in first-use order, in a namespace of its own");
-  check(count(text, "intellect_op_0::scale(") == 2 && count(text, "intellect_op_1::scale(") == 1,
+  check(count(text, "intellect_op_0::scale)(") == 2 && count(text, "intellect_op_1::scale)(") == 1,
         "two operations with one entry name and different bodies each call their own");
   check(three.launches.size() == 4 && three.launches[0].grid_x == 1 && three.launches[0].block_x == 64 &&
         three.launches[0].shared_bytes == 0 && three.launches[0].schedule.kind == ScheduleKind::CudaOp,
@@ -480,12 +480,12 @@ static void cuda_op_sources() {
   const CudaOp pair = elementwise("pair", {"p", "q"}, "__fsub_rn(p[i], q[i])", 8);
   const auto mixed = generate(x + cuda_op(pair, {y, x}, {8}) + cuda_op(pair, {x, x}, {8}), cuda);
   check(mixed.bindings[0].input == x && mixed.bindings[1].input == y, "inputs bind in first-use order");
-  check(mixed.source.find("intellect_op_0::pair((const float *)buf1, (const float *)buf0, scratch2);") != std::string::npos &&
-        mixed.source.find("intellect_op_0::pair((const float *)buf0, (const float *)buf0, scratch3);") != std::string::npos,
+  check(mixed.source.find("intellect_op_0::pair)((const float *)buf1, (const float *)buf0, scratch2);") != std::string::npos &&
+        mixed.source.find("intellect_op_0::pair)((const float *)buf0, (const float *)buf0, scratch3);") != std::string::npos,
         "the call passes the operation's inputs in its order, repeats kept, then its destination");
   const auto staged = generate(cuda_op(scale, {exp(x)}, {8}), cuda);
   check(staged.launches.size() == 2 && staged.launches[1].read_buffers == std::vector<size_t>{1} &&
-        staged.source.find("intellect_op_0::scale((const float *)scratch1, output);") != std::string::npos,
+        staged.source.find("intellect_op_0::scale)((const float *)scratch1, output);") != std::string::npos,
         "a computed input is stored first and passed as const");
 
   auto source_with = [&](const std::function<void(CudaOp &)> &mutate) {
