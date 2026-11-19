@@ -733,6 +733,9 @@ std::shared_ptr<ContextState> ProgramAccess::state(const CudaContext &context) {
 const ScratchAllocationPlan &ProgramAccess::scratch(const CudaJitKernel &kernel) {
   return kernel.checked().executable->access->allocation();
 }
+std::uint64_t ProgramAccess::capture_id(const CudaJitKernel &kernel) {
+  return kernel.checked().capture.id;
+}
 void ProgramAccess::abandon(CudaJitKernel &kernel) noexcept {
   if (kernel.impl && kernel.impl->executable)
     kernel.impl->executable->module = nullptr;

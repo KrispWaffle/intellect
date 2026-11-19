@@ -2,6 +2,7 @@
 #define INTELLECT_BENCHMARKS_SUITE_BENCH_HPP
 #include "intellect.hpp"
 #include "backends/cuda/runtime_test.hpp"
+#include "backends/webgpu/runtime_test.hpp"
 #include "../../tests/support/poison.hpp"
 #include "../../tests/support/reference.hpp"
 #include <algorithm>
@@ -12,14 +13,20 @@
 #include <cstdio>
 #include <functional>
 #include <memory>
+#include <optional>
 #include <span>
 #include <stdexcept>
 #include <string>
 #include <string_view>
+#include <type_traits>
 #include <vector>
 
 namespace bench {
 constexpr int warmups = 3, samples = 15;
+
+struct Rounds {
+  int warmups = bench::warmups, samples = bench::samples;
+};
 
 using RunInto = std::function<void(std::span<float>)>;
 using Parameters = std::vector<std::shared_ptr<Tensor>>;
@@ -44,6 +51,14 @@ inline void require_updated(const std::vector<std::vector<float>> &before, const
   }
 }
 
+struct PoisonedOutputs {
+  cuda_detail::test::PoisonedDeviceMemory cuda;
+  PoisonedOutputs() noexcept { webgpu_detail::test::upload_output_before_run(true); }
+  ~PoisonedOutputs() { webgpu_detail::test::upload_output_before_run(false); }
+  PoisonedOutputs(const PoisonedOutputs &) = delete;
+  PoisonedOutputs &operator=(const PoisonedOutputs &) = delete;
+};
+
 class Run {
 public:
   explicit Run(Device device) : device_(device) {}
@@ -61,10 +76,9 @@ public:
   }
 
   // A small instance against its host reference. run_into fills two
-  // differently poisoned outputs and must write the same bits to both; device
-  // memory is poisoned too, so a device kernel that writes nothing fails.
+  // differently poisoned outputs and must write the same bits to both.
   void check(const std::string &what, const RunInto &run_into, const std::vector<float> &want, float tolerance) {
-    cuda_detail::test::PoisonedDeviceMemory poison;
+    PoisonedOutputs poison;
     compare(what, poisoned(want.size(), what, run_into), want, tolerance);
   }
 
@@ -72,30 +86,23 @@ public:
   // poisoned before every call, outside the timer, and a call that leaves any
   // element poisoned fails the workload.
   double seconds(std::span<float> out, const RunInto &call) {
-    return median_seconds(out, [] {}, [&] { call(out); }, [] {});
+    return median_seconds(out, [] {}, [&] { call(out); }, [] {}, {});
   }
 
-  // Median seconds of one call of kernel, compiled for this run's device. On
-  // CUDA the inputs are uploaded once and every call runs on device buffers.
+  double seconds(std::span<float> out, const std::function<void()> &call, const RunInto &read_back, Rounds rounds) {
+    return median_seconds(out, [] {}, call, [&] { read_back(out); }, rounds);
+  }
+
+  // Median seconds of one call of kernel, compiled for this run's device.
   double kernel_seconds(const Kernel &kernel) {
-    std::vector<float> out(output_binding(kernel.generated()).numel);
-    if (device_.kind() != Device::Kind::CUDA)
+    switch (device_.kind()) {
+    case Device::Kind::CUDA: return device_seconds<CudaDeviceInput>(kernel.cuda());
+    case Device::Kind::Nerve: return device_seconds<NerveDeviceInput>(kernel.nerve());
+    default: {
+      std::vector<float> out(output_binding(kernel.generated()).numel);
       return seconds(out, [&](std::span<float> o) { kernel.run_into(o); });
-    const auto &cuda = kernel.cuda();
-    const auto context = cuda.context();
-    std::vector<CudaDeviceBuffer> buffers;
-    std::vector<size_t> arguments;
-    for (const auto &binding : cuda.generated().bindings)
-      if (binding.role == BufferRole::Input) {
-        buffers.push_back(context.allocate(binding.shape));
-        buffers.back().upload(binding.input->values());
-        arguments.push_back(binding.argument_index);
-      }
-    std::vector<CudaDeviceInput> inputs;
-    for (size_t i = 0; i < buffers.size(); ++i) inputs.push_back({arguments[i], &buffers[i]});
-    auto output = context.allocate(output_binding(cuda.generated()).shape);
-    return median_seconds(out, [&] { output.upload(out); }, [&] { cuda.run_device(inputs, output); },
-                          [&] { output.download(out); });
+    }
+    }
   }
 
   // Median seconds of one training step, whose returned loss is checked as
@@ -113,6 +120,36 @@ public:
   int timings() const { return timings_; }
 
 private:
+  template <class Input, class DeviceKernel> double device_seconds(const DeviceKernel &kernel) {
+    const auto context = kernel.context();
+    using Buffer = decltype(context.allocate(std::vector<int>{}));
+    std::vector<Buffer> buffers;
+    std::vector<size_t> arguments;
+    for (const auto &binding : kernel.generated().bindings)
+      if (binding.role == BufferRole::Input) {
+        buffers.push_back(context.allocate(binding.shape));
+        buffers.back().upload(binding.input->values());
+        arguments.push_back(binding.argument_index);
+      }
+    std::vector<Input> inputs;
+    for (size_t i = 0; i < buffers.size(); ++i) inputs.push_back({arguments[i], &buffers[i]});
+    const auto &result = output_binding(kernel.generated());
+    std::vector<float> out(result.numel);
+    auto output = context.allocate(result.shape);
+    auto fence = context.allocate({1});
+    float done[1] = {};
+    fence.upload(done);
+    return median_seconds(
+        out, [&] { output.upload(out); },
+        [&] {
+          kernel.run_device(inputs, output);
+          // Nerve's run_device returns once the launches are queued; a transfer
+          // waits for them. CUDA's returns when they finish.
+          if constexpr (std::is_same_v<DeviceKernel, NerveKernel>) fence.download(done);
+        },
+        [&] { output.download(out); }, {});
+  }
+
   static const BufferBinding &output_binding(const GeneratedKernel &kernel) {
     for (const auto &binding : kernel.bindings)
       if (binding.role == BufferRole::Output) return binding;
@@ -120,10 +157,10 @@ private:
   }
 
   double median_seconds(std::span<float> out, const std::function<void()> &poison_target,
-                        const std::function<void()> &call, const std::function<void()> &read_back) {
+                        const std::function<void()> &call, const std::function<void()> &read_back, Rounds rounds) {
     constexpr uint32_t poison = 0x7fc0deadu;
     std::vector<double> times;
-    for (int i = 0; i < warmups + samples; ++i) {
+    for (int i = 0; i < rounds.warmups + rounds.samples; ++i) {
       std::fill(out.begin(), out.end(), std::bit_cast<float>(poison));
       poison_target();
       const auto start = std::chrono::steady_clock::now();
@@ -133,11 +170,11 @@ private:
       for (size_t j = 0; j < out.size(); ++j)
         if (std::bit_cast<uint32_t>(out[j]) == poison)
           throw std::runtime_error("output " + std::to_string(j) + " not written by a timed call");
-      if (i >= warmups) times.push_back(elapsed.count());
+      if (i >= rounds.warmups) times.push_back(elapsed.count());
     }
-    std::nth_element(times.begin(), times.begin() + samples / 2, times.end());
+    std::nth_element(times.begin(), times.begin() + rounds.samples / 2, times.end());
     ++timings_;
-    return times[samples / 2];
+    return times[rounds.samples / 2];
   }
 
   Device device_;
@@ -151,31 +188,49 @@ struct Workload {
   const char *unit;
   Better better;
   double (*measure)(Run &);
+  const char *only = nullptr;
 };
 
+inline std::optional<Device> open_device(std::string_view name) {
+  auto unavailable = [&](const std::string &reason) {
+    std::fprintf(stderr, "%.*s unavailable: %s\n", int(name.size()), name.data(), reason.c_str());
+    return std::nullopt;
+  };
+  if (name == "cpu") return Device::cpu();
+  if (name == "cuda") {
+    const auto cuda = CudaJitKernel::availability();
+    return cuda.available ? std::optional(Device::cuda()) : unavailable(cuda.reason);
+  }
+  if (name == "nerve") {
+    const auto nerve = nerve_availability();
+    return nerve.available ? std::optional(Device::nerve()) : unavailable(nerve.reason);
+  }
+  const auto webgpu = webgpu_availability();
+  return webgpu.available ? std::optional(Device::webgpu()) : unavailable(webgpu.reason);
+}
+
 inline int main(const char *program, std::span<const Workload> workloads, int argc, char **argv) {
-  if (argc != 3 || std::string_view(argv[1]) != "--device") {
-    std::fprintf(stderr, "usage: %s --device cpu|cuda\n", program);
+  constexpr std::string_view devices[]{"cpu", "cuda", "nerve", "webgpu"};
+  if (argc != 3 || std::string_view(argv[1]) != "--device" ||
+      std::find(std::begin(devices), std::end(devices), std::string_view(argv[2])) == std::end(devices)) {
+    std::fprintf(stderr, "usage: %s --device cpu|cuda|nerve|webgpu\n", program);
     return 2;
   }
   const std::string_view name = argv[2];
-  Device device = Device::cpu();
-  if (name == "cuda") {
-    const auto cuda = CudaJitKernel::availability();
-    if (!cuda.available) {
-      std::fprintf(stderr, "cuda unavailable: %s\n", cuda.reason.c_str());
-      return 77;
-    }
-    device = Device::cuda();
-  } else if (name != "cpu") {
-    std::fprintf(stderr, "%s: unknown device %s\n", program, argv[2]);
-    return 2;
+  if (std::none_of(workloads.begin(), workloads.end(), [&](const Workload &w) { return !w.only || w.only == name; })) {
+    std::printf("skip %s\n", program);
+    std::fprintf(stderr, "%s: no workload runs on %s\n", program, argv[2]);
+    return 0;
   }
+  const auto device = open_device(name);
+  if (!device) return 77;
+  set_compile_search(std::nullopt);
   int status = 0;
   for (const auto &workload : workloads) {
+    if (workload.only && workload.only != name) continue;
     try {
       nn::manual_seed(0);
-      Run run(device);
+      Run run(*device);
       const double value = workload.measure(run);
       if (!run.checks()) throw std::runtime_error("never checked a small instance");
       if (!run.timings()) throw std::runtime_error("never ran a timed call");

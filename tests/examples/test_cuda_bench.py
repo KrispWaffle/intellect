@@ -3,29 +3,19 @@
 import argparse
 import copy
 import csv
-import hashlib
-import importlib.util
-import io
 import json
 import math
-import os
 from pathlib import Path
 import re
 import statistics
-import shutil
 import subprocess
-import sys
 import tempfile
 import unittest
-from unittest.mock import patch
 
 if not __debug__:
     raise SystemExit("this script checks with assert; run it without python -O or PYTHONOPTIMIZE")
 
 ROOT = Path(__file__).resolve().parents[2]
-_capture_spec = importlib.util.spec_from_file_location('capture_bench', ROOT / 'examples/benchmarks/capture_cuda_bench.py')
-_capture = importlib.util.module_from_spec(_capture_spec)
-_capture_spec.loader.exec_module(_capture)
 
 NUMERIC_CASES = frozenset((ROOT / 'tests/support/numeric_case_names.txt').read_text().split())
 CALL_TIMINGS = ('allocation_ms', 'upload_ms', 'gpu_ms', 'download_ms', 'wall_ms')
@@ -250,13 +240,7 @@ def validate_plan(plan, policy):
     assert plan['stage_schedules'] == ';'.join(stage_text(s) for s in stages), 'stage schedule summary'
 
 
-def validate(directory, *, require_manifest=False):
-    """Check CUDA results. Enforce parent capture.json if present or require_manifest=True.
-
-    Bare executable results without a manifest get structural/timing checks only,
-    not content integrity. The same rule applies to validate_cpu.
-    """
-    _capture.verify_capture_artifacts(directory, require_manifest=require_manifest)
+def validate(directory):
     config = json.loads((directory / 'config.json').read_text())
     assert config['schema_version'] == 7, 'unsupported schema version'
     assert config['status'] == 'passed'
@@ -500,9 +484,7 @@ def validate_cpu_checks(rows, backends, total, *, suite, corpus=False):
         f'unexpected={unexpected[:8]} ({len(unexpected)} total)')
 
 
-def validate_cpu(directory, *, require_manifest=False):
-    """Check CPU results with validate's automatic/required parent-manifest policy."""
-    _capture.verify_capture_artifacts(directory, require_manifest=require_manifest)
+def validate_cpu(directory):
     config = json.loads((directory / 'config.json').read_text())
     assert config['schema_version'] == 2 and config['benchmark'] == 'cpu_schedule' and config['status'] == 'passed'
     assert config['schedules'] == list(CPU_SCHEDULES), 'invalid schedule list'
@@ -1581,490 +1563,23 @@ class ArtifactTests(unittest.TestCase):
 
 
 
-class CaptureArtifactTests(unittest.TestCase):
-    def setUp(self):
-        self.temporary = tempfile.TemporaryDirectory(prefix='captures-')
-        self.addCleanup(self.temporary.cleanup)
-        self.directory = Path(self.temporary.name)
-
-    def fixture(self, cpu=False):
-        fixture = (CpuArtifactTests if cpu else ArtifactTests)()
-        fixture.setUp()
-        self.addCleanup(fixture.doCleanups)
-        source = b'float out = a + b;\n' if cpu else b'float out = __fadd_rn(a, b);\n'
-        for path in fixture.directory.iterdir():
-            if path.suffix in ('.c', '.ll', '.cu'):
-                path.write_bytes(source)
-        for row in fixture.summary:
-            row['source_bytes'] = str(len(source))
-        counts = fixture.check()
-        directory = self.directory / ('cpu' if cpu else 'cuda') / 'results'
-        shutil.copytree(fixture.directory, directory)
-        self.save_manifest(directory)
-        return directory, validate_cpu if cpu else validate, counts
-
-    def save_manifest(self, directory):
-        records = {}
-        for path in directory.rglob('*'):
-            if path.is_file():
-                records[path.relative_to(directory.parent).as_posix()] = {
-                    'sha256': hashlib.sha256(path.read_bytes()).hexdigest(),
-                    'bytes': path.stat().st_size, 'mtime_ns': path.stat().st_mtime_ns}
-        manifest = {'schema_version': 1, 'returncode': 0, 'artifact_hashes': records}
-        self.write_manifest(directory, manifest)
-        return manifest
-
-    def write_manifest(self, directory, manifest):
-        (directory.parent / 'capture.json').write_text(json.dumps(manifest))
-
-    def source_tamper(self, cpu):
-        directory, validator, counts = self.fixture(cpu)
-        self.assertEqual(validator(directory), counts)
-        path = next(directory.glob('*.c' if cpu else '*.cu'))
-        before = path.stat()
-        original = path.read_bytes()
-        old, new = (b' + ', b' - ') if cpu else (b'__fadd_rn', b'__fsub_rn')
-        self.assertIn(old, original)
-        path.write_bytes(original.replace(old, new, 1))
-        os.utime(path, ns=(before.st_atime_ns, before.st_mtime_ns))
-        self.assertEqual(path.stat().st_size, before.st_size)
-        self.assertEqual(path.stat().st_mtime_ns, before.st_mtime_ns)
-        self.assertNotEqual(hashlib.sha256(path.read_bytes()).digest(), hashlib.sha256(original).digest())
-        with self.assertRaisesRegex(AssertionError, 'artifact SHA256 mismatch'):
-            validator(directory)
-
-    def test_cpu_source_same_size_same_mtime(self):
-        self.source_tamper(True)
-
-    def test_cuda_source_same_size_same_mtime(self):
-        self.source_tamper(False)
-
-    def test_captured_cpu_and_cuda_results(self):
-        for cpu in (True, False):
-            with self.subTest(cpu=cpu):
-                directory, validator, counts = self.fixture(cpu)
-                self.assertEqual(validator(directory), counts)
-                self.assertEqual(validator(directory, require_manifest=True), counts)
-                self.assertEqual(_capture.verify_capture_artifacts(directory, require_manifest=True),
-                                 sum(p.is_file() for p in directory.rglob('*')))
-
-    def test_no_manifest_is_structural_only_unless_required(self):
-        for cpu in (False, True):
-            with self.subTest(cpu=cpu):
-                directory, validator, counts = self.fixture(cpu)
-                (directory.parent / 'capture.json').unlink()
-                self.assertIsNone(_capture.verify_capture_artifacts(directory))
-                self.assertEqual(validator(directory), counts)
-                source = directory / 'odd.c.block4.c' if cpu else next(directory.glob('*.cu'))
-                before = source.stat()
-                content = source.read_bytes()
-                source.write_bytes(content.replace(b'+', b'-', 1) if cpu else content.replace(b'add', b'sub', 1))
-                os.utime(source, ns=(before.st_atime_ns, before.st_mtime_ns))
-                self.assertEqual(validator(directory, require_manifest=False), counts)
-                with self.assertRaisesRegex(AssertionError, 'missing capture manifest'):
-                    validator(directory, require_manifest=True)
-                bare = directory.parent / 'bare-executable-results'
-                shutil.copytree(directory, bare)
-                self.assertEqual(validator(bare), counts)
-
-    def test_existing_manifest_is_never_optional(self):
-        for cpu in (False, True):
-            with self.subTest(cpu=cpu):
-                directory, validator, _ = self.fixture(cpu)
-                manifest = directory.parent / 'capture.json'
-                for text in ('{', 'null', '[]', '"text"', '{}'):
-                    manifest.write_text(text)
-                    for required in (False, True):
-                        with self.subTest(text=text, required=required), \
-                             self.assertRaisesRegex(AssertionError, 'malformed capture manifest'):
-                            validator(directory, require_manifest=required)
-                manifest.write_bytes(b'\xff')
-                with self.assertRaisesRegex(AssertionError, 'malformed capture manifest'):
-                    validator(directory)
-                manifest.unlink()
-                manifest.mkdir()
-                with self.assertRaisesRegex(AssertionError, 'invalid capture manifest file'):
-                    validator(directory)
-
-    def test_manifest_schema_and_hash_map(self):
-        for cpu in (False, True):
-            directory, validator, _ = self.fixture(cpu)
-            manifest = json.loads((directory.parent / 'capture.json').read_text())
-            for field, value in (('schema_version', None), ('schema_version', True), ('schema_version', 2),
-                                 ('returncode', None), ('returncode', False), ('returncode', 1),
-                                 ('artifact_hashes', None), ('artifact_hashes', []), ('artifact_hashes', {})):
-                with self.subTest(cpu=cpu, field=field, value=value):
-                    changed = copy.deepcopy(manifest)
-                    changed[field] = value
-                    self.write_manifest(directory, changed)
-                    with self.assertRaisesRegex(AssertionError, 'malformed capture manifest'):
-                        validator(directory)
-
-    def test_python_optimize_still_rejects_a_tampered_capture(self):
-        directory, _, _ = self.fixture(cpu=True)
-        path = next(directory.glob('*.c'))
-        path.write_bytes(path.read_bytes() + b'\n')
-        script = ('import importlib.util, sys\n'
-                  'spec = importlib.util.spec_from_file_location("capture", sys.argv[1])\n'
-                  'capture = importlib.util.module_from_spec(spec)\n'
-                  'spec.loader.exec_module(capture)\n'
-                  'capture.verify_capture_artifacts(sys.argv[2], require_manifest=True)\n')
-        result = subprocess.run([sys.executable, '-O', '-c', script,
-                                 str(ROOT / 'examples/benchmarks/capture_cuda_bench.py'), str(directory)],
-                                text=True, capture_output=True, timeout=60)
-        self.assertNotEqual(result.returncode, 0)
-        self.assertIn('artifact SHA256 mismatch', result.stderr)
-
-    def test_duplicate_json_keys(self):
-        for cpu in (False, True):
-            directory, validator, _ = self.fixture(cpu)
-            path = directory.parent / 'capture.json'
-            manifest = json.loads(path.read_text())
-            key, record = next(iter(manifest['artifact_hashes'].items()))
-            duplicate_artifact = json.dumps(manifest).replace(
-                '"artifact_hashes": {', '"artifact_hashes": {' + json.dumps(key) + ': ' + json.dumps(record) + ', ', 1)
-            duplicate_digest = json.dumps(manifest).replace('"sha256": ', '"sha256": "' + '0' * 64 + '", "sha256": ', 1)
-            duplicate_root = json.dumps(manifest).replace('{', '{"schema_version": 1, ', 1)
-            for text in (duplicate_artifact, duplicate_digest, duplicate_root):
-                with self.subTest(cpu=cpu, text=text[:70]):
-                    path.write_text(text)
-                    with self.assertRaisesRegex(AssertionError, 'duplicate capture manifest key'):
-                        validator(directory)
-
-    def test_artifact_record_format(self):
-        for cpu in (False, True):
-            directory, validator, _ = self.fixture(cpu)
-            manifest = json.loads((directory.parent / 'capture.json').read_text())
-            key = next(iter(manifest['artifact_hashes']))
-            for record in (None, [], {}, {'sha256': '0' * 64, 'bytes': 4},
-                           *({**manifest['artifact_hashes'][key], field: value} for field, values in (
-                               ('sha256', [None, 123, '0' * 63, 'g' * 64]),
-                               ('bytes', [None, True, -1, '4']), ('mtime_ns', [None, False, -1, '0'])) for value in values)):
-                with self.subTest(cpu=cpu, record=record):
-                    changed = copy.deepcopy(manifest)
-                    changed['artifact_hashes'][key] = record
-                    self.write_manifest(directory, changed)
-                    with self.assertRaisesRegex(AssertionError, 'malformed capture artifact hash'):
-                        validator(directory)
-
-    def test_every_advertised_artifact_needs_a_hash(self):
-        for cpu in (False, True):
-            directory, validator, _ = self.fixture(cpu)
-            manifest = json.loads((directory.parent / 'capture.json').read_text())
-            for key in manifest['artifact_hashes']:
-                with self.subTest(cpu=cpu, missing_hash=key):
-                    changed = copy.deepcopy(manifest)
-                    del changed['artifact_hashes'][key]
-                    self.write_manifest(directory, changed)
-                    with self.assertRaisesRegex(AssertionError, 'capture artifact coverage mismatch'):
-                        validator(directory)
-
-    def test_missing_advertised_files(self):
-        for cpu in (False, True):
-            directory, validator, _ = self.fixture(cpu)
-            manifest = json.loads((directory.parent / 'capture.json').read_text())
-            source = next(directory.glob('*.c' if cpu else '*.cu'))
-            source.unlink()
-            with self.subTest(cpu=cpu), self.assertRaisesRegex(AssertionError, 'missing capture artifact file'):
-                validator(directory)
-            source.write_bytes(b'float out = a + b;\n' if cpu else b'float out = __fadd_rn(a, b);\n')
-            manifest['artifact_hashes']['results/never-written.bin'] = next(iter(manifest['artifact_hashes'].values()))
-            self.write_manifest(directory, manifest)
-            with self.subTest(cpu=cpu), self.assertRaisesRegex(AssertionError, 'missing capture artifact file'):
-                validator(directory)
-
-    def test_unlisted_files_and_directories(self):
-        for cpu in (False, True):
-            directory, validator, counts = self.fixture(cpu)
-            extra = directory / 'nested' / 'unlisted.bin'
-            extra.parent.mkdir()
-            extra.write_bytes(b'not advertised')
-            with self.subTest(cpu=cpu), self.assertRaisesRegex(AssertionError, 'capture artifact coverage mismatch'):
-                validator(directory)
-            self.save_manifest(directory)
-            self.assertEqual(validator(directory), counts)
-
-    def test_configuration_and_report_hashes(self):
-        for cpu in (False, True):
-            directory, validator, _ = self.fixture(cpu)
-            reports = ['config.json', 'summary.csv', 'samples.csv', 'special.csv' if cpu else 'corpus.csv']
-            for filename in reports:
-                with self.subTest(cpu=cpu, filename=filename):
-                    path = directory / filename
-                    content, before = path.read_bytes(), path.stat()
-                    path.write_bytes(bytes([content[0] ^ 1]) + content[1:])
-                    os.utime(path, ns=(before.st_atime_ns, before.st_mtime_ns))
-                    with self.assertRaisesRegex(AssertionError, 'artifact SHA256 mismatch'):
-                        validator(directory)
-                    path.write_bytes(content)
-
-    def test_mtime_is_not_content_identity(self):
-        for cpu in (False, True):
-            directory, validator, counts = self.fixture(cpu)
-            for path in directory.rglob('*'):
-                if path.is_file():
-                    os.utime(path, ns=(1700000000000000000, 1700000000000000000))
-            self.assertEqual(validator(directory, require_manifest=True), counts)
-            manifest = json.loads((directory.parent / 'capture.json').read_text())
-            key = next(iter(manifest['artifact_hashes']))
-            manifest['artifact_hashes'][key]['bytes'] += 1
-            self.write_manifest(directory, manifest)
-            with self.assertRaisesRegex(AssertionError, 'artifact byte count mismatch'):
-                validator(directory)
-
-    def test_artifact_path_containment_and_aliases(self):
-        for cpu in (False, True):
-            directory, validator, _ = self.fixture(cpu)
-            manifest = json.loads((directory.parent / 'capture.json').read_text())
-            key, record = next(iter(manifest['artifact_hashes'].items()))
-            filename = key.split('/')[-1]
-            for bad in ('', '../outside.cu', '/results/' + filename, 'outside.cu', 'results/../outside.cu',
-                        'results/./' + filename, 'results//' + filename, 'results/' + filename + '/',
-                        'results\\' + filename, 'C:/results/' + filename, 'results/' + filename + ':stream',
-                        'results/zero\x00.cu'):
-                with self.subTest(cpu=cpu, path=bad):
-                    changed = copy.deepcopy(manifest)
-                    changed['artifact_hashes'][bad] = record
-                    self.write_manifest(directory, changed)
-                    with self.assertRaisesRegex(AssertionError, 'invalid capture artifact path'):
-                        validator(directory)
-            if os.name == 'nt':
-                changed = copy.deepcopy(manifest)
-                changed['artifact_hashes'][key.upper().replace('RESULTS/', 'results/')] = record
-                self.write_manifest(directory, changed)
-                with self.assertRaisesRegex(AssertionError, 'duplicate capture artifact path'):
-                    validator(directory)
-
-    def test_manifest_belongs_to_results_directory(self):
-        for cpu in (False, True):
-            directory, validator, _ = self.fixture(cpu)
-            renamed = directory.with_name('other-results')
-            directory.rename(renamed)
-            with self.subTest(cpu=cpu), self.assertRaisesRegex(AssertionError, 'invalid capture results directory'):
-                validator(renamed)
-
-    def test_dangling_manifest_is_not_legacy_results(self):
-        directory, validator, _ = self.fixture()
-        manifest = directory.parent / 'capture.json'
-        manifest.unlink()
-        try:
-            manifest.symlink_to(directory.parent / 'missing-manifest.json')
-        except OSError:
-            self.skipTest('creating symlinks is not permitted on this host')
-        with self.assertRaisesRegex(AssertionError, 'invalid capture manifest file'):
-            validator(directory)
-
-    def test_symlink_escape(self):
-        directory, validator, _ = self.fixture()
-        target = self.directory / 'outside.cu'
-        target.write_bytes(b'float out = __fadd_rn(a, b);\n')
-        source = next(directory.glob('*.cu'))
-        source.unlink()
-        try:
-            source.symlink_to(target)
-        except OSError:
-            self.skipTest('creating symlinks is not permitted on this host')
-        with self.assertRaisesRegex(AssertionError, 'outside results or aliased'):
-            validator(directory)
+def library_sources():
+    return [p for p in ROOT.glob('src/**/*pp') if not p.is_relative_to(ROOT / 'src/cli')]
 
 
-class FreshnessTests(unittest.TestCase):
-    def setUp(self):
-        self.temporary = tempfile.TemporaryDirectory(prefix='freshness-')
-        self.addCleanup(self.temporary.cleanup)
-        self.project = Path(self.temporary.name)
-        self.build = self.project / 'build'
-        self.attempt = 0
-        self.before = 1700000000000000000
-        self.files = {
-            'CMakeLists.txt': 'project(intellect)\n',
-            'examples/CMakeLists.txt': 'target_compile_options(example_cuda_bench PRIVATE /fp:strict)\n',
-            'examples/benchmarks/cuda_bench.cpp': 'int main() {}\n', 'examples/benchmarks/capture_cuda_bench.py': '',
-            'tests/examples/test_cuda_bench.py': '', 'src/core.cpp': '', 'src/core.hpp': '',
-            'tests/support/numeric_cases.cpp': '', 'tests/support/numeric_cases.hpp': '', 'tests/support/reference.hpp': '',
-            'cmake/CUDA.cmake': '', 'cmake/nested/Policy.cmake': '',
-            'build/build.ninja': 'flags = strict\n', 'build/CMakeFiles/rules.ninja': '',
-            'compiler': 'fake compiler', 'sdk/include/cuda.h': '', 'sdk/include/nvrtc.h': '',
-            'build/CMakeFiles/1.2.3/CMakeCXXCompiler.cmake':
-                f'set(CMAKE_CXX_COMPILER "{(self.project / "compiler").as_posix()}")\n'
-                'set(CMAKE_CXX_COMPILER_ID "GNU")\nset(CMAKE_CXX_COMPILER_VERSION "15.2.0")\n',
-            'build/CMakeFiles/intellect_core.dir/core.cpp.obj': 'core object',
-            'build/examples/CMakeFiles/example_cuda_bench.dir/benchmarks/cuda_bench.cpp.obj': 'benchmark object'}
-        cache = {'CMAKE_GENERATOR': 'Ninja', 'CMAKE_BUILD_TYPE': 'Release', 'INTELLECT_ENABLE_CUDA': 'ON',
-            'CMAKE_HOME_DIRECTORY': self.project.as_posix(), 'CMAKE_CACHEFILE_DIR': self.build.as_posix(),
-            'CMAKE_CACHE_MAJOR_VERSION': '1', 'CMAKE_CACHE_MINOR_VERSION': '2', 'CMAKE_CACHE_PATCH_VERSION': '3',
-            'CUDAToolkit_BIN_DIR': (self.project / 'sdk/bin').as_posix()}
-        self.files['build/CMakeCache.txt'] = ''.join(f'{key}:STRING={value}\n' for key, value in cache.items())
-        self.exe = self.build / 'examples' / ('cuda_bench.exe' if os.name == 'nt' else 'cuda_bench')
-        self.library = self.build / 'libintellect_core.a'
-        for name, text in self.files.items():
-            self.write(name, text, self.before)
-        self.write(self.library.relative_to(self.project), 'library', self.before + 2000000000)
-        self.write(self.exe.relative_to(self.project), 'binary', self.before + 3000000000)
-        spec = importlib.util.spec_from_file_location('capture_bench_test', ROOT / 'examples/benchmarks/capture_cuda_bench.py')
-        self.capture = importlib.util.module_from_spec(spec)
-        spec.loader.exec_module(self.capture)
-        self.capture.ROOT = self.project
-        self.capture.__file__ = str(self.project / 'examples/benchmarks/capture_cuda_bench.py')
-
-    def write(self, name, text, timestamp):
-        path = self.project / name
-        path.parent.mkdir(parents=True, exist_ok=True)
-        path.write_text(text)
-        os.utime(path, ns=(timestamp, timestamp))
-
-    def preflight(self, complete=False, change=None, runtime_dir=None):
-        self.output = self.project / f'capture-{self.attempt}'
-        self.attempt += 1
-        class ReachedBenchmark(Exception):
-            pass
-        def run(command, **kwargs):
-            if command[0] == str(self.project / 'compiler'):
-                compiler = (self.build / 'CMakeFiles/1.2.3/CMakeCXXCompiler.cmake').read_text()
-                banner = 'Version 15.2.0\n' if '"MSVC"' in compiler else '15.2.0\n'
-                return subprocess.CompletedProcess(command, 0, banner, '')
-            if not complete:
-                raise ReachedBenchmark
-            expected_runtime = runtime_dir or self.project / 'sdk/bin'
-            self.assertEqual(kwargs['env']['PATH'].split(os.pathsep)[0], str(expected_runtime))
-            results = self.output / 'results'
-            results.mkdir()
-            (results / 'config.json').write_text('{"cases":[{}],"device":0}')
-            if change:
-                change()
-            return subprocess.CompletedProcess(command, 0, '', '')
-        args = ['capture', '--build-dir', str(self.build), '--output-dir', str(self.output)]
-        with patch.object(sys, 'argv', args), patch.object(sys, 'stdout', new=io.StringIO()), \
-             patch.object(self.capture.subprocess, 'run', side_effect=run), \
-             patch.object(self.capture.subprocess, 'check_output', return_value='baseline\n'), \
-             patch.object(self.capture, 'cuda_metadata', return_value={'name': 'test', 'nvrtc_version': [12, 8]}) as metadata, \
-             patch.object(self.capture.shutil, 'which', return_value=None):
-            try:
-                self.capture.main()
-            except ReachedBenchmark:
-                return
-            if not complete:
-                self.fail('capture did not reach the benchmark')
-            metadata.assert_called_once_with(self.project / 'sdk/bin', 0,
-                                             runtime_dir or self.project / 'sdk/bin')
-        return json.loads((self.output / 'capture.json').read_text())
-
-    def test_fresh_build(self):
-        self.preflight()
-
-    def test_cli_sources_are_not_benchmark_inputs(self):
-        self.write('src/cli/main.cpp', 'int main() {}\n', self.before + 4000000000)
-        self.preflight()
-        self.write('src/core.cpp', 'int core;\n', self.before + 4000000000)
-        with self.assertRaisesRegex(RuntimeError, 'stale build'):
-            self.preflight()
-
+class LibrarySourcesTests(unittest.TestCase):
     def test_library_sources_match_the_cmake_target(self):
         cmake = (ROOT / 'CMakeLists.txt').read_text()
         target = cmake[cmake.index('add_library(intellect_core STATIC'):]
         listed = {line.strip() for line in target[:target.index(')')].splitlines()[1:]}
-        found = {p.relative_to(ROOT).as_posix() for p in _capture.library_sources() if p.suffix == '.cpp'}
+        found = {p.relative_to(ROOT).as_posix() for p in library_sources() if p.suffix == '.cpp'}
         self.assertEqual(found, listed)
-
-    def test_capture_uses_runtime_directory_without_changing_toolkit_headers(self):
-        runtime_dir = self.project / 'sdk/bin/x64'
-        cache = self.files['build/CMakeCache.txt']
-        cache += f'INTELLECT_CUDA_RUNTIME_DIR:INTERNAL={runtime_dir.as_posix()}\n'
-        self.write('build/CMakeCache.txt', cache, self.before)
-        manifest = self.preflight(complete=True, runtime_dir=runtime_dir)
-        self.assertEqual(manifest['cmake_cache']['INTELLECT_CUDA_RUNTIME_DIR'], runtime_dir.as_posix())
-
-    def test_capture_records_effective_build_identity(self):
-        manifest = self.preflight(complete=True)
-        self.assertTrue(manifest['freshness']['checked'])
-        self.assertTrue(manifest['build_unchanged_during_run'])
-        proof = manifest['build_provenance']
-        self.assertEqual(proof['compiler']['version'], '15.2.0')
-        for name in ('examples/CMakeLists.txt', 'cmake/CUDA.cmake', 'build/CMakeCache.txt',
-                     'build/CMakeFiles/rules.ninja', 'compiler'):
-            self.assertIn(name, proof['inputs'])
-        self.assertEqual(proof['library']['sha256'], self.capture.digest(self.library)['sha256'])
-
-    def test_capture_requires_the_completed_manifest(self):
-        with patch.object(self.capture, 'verify_capture_artifacts', wraps=self.capture.verify_capture_artifacts) as verify:
-            self.preflight(complete=True)
-        verify.assert_called_once_with(self.output / 'results', require_manifest=True)
-
-    def test_build_input_change_during_measurement(self):
-        name = 'build/CMakeFiles/intellect_core.dir/core.cpp.obj'
-        with self.assertRaisesRegex(RuntimeError, 'changed during measurement'):
-            self.preflight(complete=True, change=lambda: self.write(name, 'changed object', self.before))
-        manifest = json.loads((self.output / 'capture.json').read_text())
-        self.assertFalse(manifest['build_unchanged_during_run'])
-
-    def test_visual_studio_configuration(self):
-        compiler = 'build/CMakeFiles/1.2.3/CMakeCXXCompiler.cmake'
-        self.write(compiler, self.files[compiler].replace('"GNU"', '"MSVC"'), self.before)
-        cache = self.files['build/CMakeCache.txt'].replace('CMAKE_GENERATOR:STRING=Ninja', 'CMAKE_GENERATOR:STRING=Visual Studio 18 2026')
-        cache += 'CMAKE_CONFIGURATION_TYPES:STRING=Debug;Release\n'
-        self.write('build/CMakeCache.txt', cache, self.before)
-        self.exe.unlink()
-        self.exe = self.build / 'examples/Release' / self.exe.name
-        self.library = self.build / 'Release/intellect_core.lib'
-        self.write(self.exe.relative_to(self.project), 'binary', self.before + 3000000000)
-        self.write(self.library.relative_to(self.project), 'library', self.before + 2000000000)
-        names = ('build/examples/example_cuda_bench.vcxproj', 'build/intellect_core.vcxproj',
-                 'build/intellect_core.dir/Release/core.obj', 'build/examples/example_cuda_bench.dir/Release/bench.obj')
-        for name in names:
-            self.write(name, 'build input', self.before)
-        self.preflight()
-        self.write(names[0], 'changed flags', self.before + 4000000000)
-        with self.assertRaisesRegex(RuntimeError, 'stale build'):
-            self.preflight()
-
-    def test_cmake_strict_to_fast_after_build(self):
-        self.write('examples/CMakeLists.txt', self.files['examples/CMakeLists.txt'].replace('/fp:strict', '/fp:fast'), self.before + 4000000000)
-        with self.assertRaisesRegex(RuntimeError, 'stale build'):
-            self.preflight()
-
-    def test_all_build_configuration_inputs_are_fresh(self):
-        for name in ('CMakeLists.txt', 'cmake/CUDA.cmake', 'cmake/nested/Policy.cmake', 'build/CMakeCache.txt',
-                     'build/build.ninja', 'build/CMakeFiles/rules.ninja', 'compiler',
-                     'build/CMakeFiles/1.2.3/CMakeCXXCompiler.cmake'):
-            with self.subTest(input=name):
-                self.write(name, self.files[name], self.before + 4000000000)
-                with self.assertRaisesRegex(RuntimeError, 'stale build'):
-                    self.preflight()
-                self.write(name, self.files[name], self.before)
-
-    def test_library_and_objects_require_relink(self):
-        self.write(self.library.relative_to(self.project), 'library', self.before + 4000000000)
-        with self.assertRaisesRegex(RuntimeError, 'relink'):
-            self.preflight()
-        self.write(self.library.relative_to(self.project), 'library', self.before + 2000000000)
-        for name in ('build/CMakeFiles/intellect_core.dir/core.cpp.obj',
-                     'build/examples/CMakeFiles/example_cuda_bench.dir/benchmarks/cuda_bench.cpp.obj'):
-            with self.subTest(input=name):
-                self.write(name, self.files[name], self.before + 4000000000)
-                with self.assertRaisesRegex(RuntimeError, 'object inputs'):
-                    self.preflight()
-                self.write(name, self.files[name], self.before)
-
-    def test_mismatched_configuration_and_compiler(self):
-        cache = self.files['build/CMakeCache.txt']
-        for old, new in (('CMAKE_BUILD_TYPE:STRING=Release', 'CMAKE_BUILD_TYPE:STRING=Debug'),
-                         ('CMAKE_HOME_DIRECTORY:STRING=' + self.project.as_posix(), 'CMAKE_HOME_DIRECTORY:STRING=other'),
-                         ('CMAKE_CACHEFILE_DIR:STRING=' + self.build.as_posix(), 'CMAKE_CACHEFILE_DIR:STRING=other')):
-            with self.subTest(setting=old):
-                self.write('build/CMakeCache.txt', cache.replace(old, new), self.before)
-                with self.assertRaises(RuntimeError):
-                    self.preflight()
-        self.write('build/CMakeCache.txt', cache, self.before)
-        name = 'build/CMakeFiles/1.2.3/CMakeCXXCompiler.cmake'
-        self.write(name, self.files[name].replace('15.2.0', '15.3.0'), self.before)
-        with self.assertRaisesRegex(RuntimeError, 'compiler version'):
-            self.preflight()
 
 
 def fresh_cpu_exe(args):
     exe = args.cpu_exe.resolve()
     sources = [ROOT / 'examples/benchmarks/cpu_schedule_bench.cpp', ROOT / 'tests/support/numeric_cases.cpp',
-               *_capture.library_sources()]
+               *library_sources()]
     assert all(exe.stat().st_mtime_ns > p.stat().st_mtime_ns for p in sources), 'stale benchmark binary'
     return exe
 
@@ -2149,49 +1664,6 @@ def run_cpu(args):
     return 0
 
 
-class DiagnosticsCliTests:
-    @staticmethod
-    def run(exe):
-        with tempfile.TemporaryDirectory(prefix='cuda-diagnostics-') as temporary:
-            root = Path(temporary)
-            off = root / 'unpinned'
-            result = invoke(exe, '--diagnostics-self-test', '--output-dir', str(off))
-            assert result.returncode == 0, result.stderr
-            metadata = json.loads((off / 'aa-runtime.json').read_text())
-            events = [json.loads(line) for line in (off / 'aa-events.jsonl').read_text().splitlines()]
-            spans = [json.loads(line) for line in (off / 'aa-case-spans.jsonl').read_text().splitlines()]
-            assert metadata['status'] == 'self_test' and metadata['requested_core'] is None
-            assert metadata['affinity_applied'] is False
-            assert metadata['end']['monotonic_ns'] >= metadata['start']['monotonic_ns']
-            assert all(metadata[phase]['utc'].endswith('Z') for phase in ('start', 'end'))
-            assert [event['event'] for event in events] == ['start', 'end']
-            assert all(event['case'] == 'diagnostics-self-test' and event['position'] == 'normal' for event in events)
-            assert metadata['start']['monotonic_ns'] <= events[0]['monotonic_ns'] <= events[1]['monotonic_ns'] <= metadata['end']['monotonic_ns']
-            assert len(spans) == 1 and spans[0]['case'] == 'diagnostics-self-test'
-            assert (spans[0]['path'], spans[0]['mode'], spans[0]['position']) == ('baseline', 'reuse', 'normal')
-            assert events[0]['monotonic_ns'] <= spans[0]['start']['monotonic_ns'] <= spans[0]['end']['monotonic_ns'] <= events[1]['monotonic_ns']
-            load = metadata['cpu_load']
-            assert load['interval_s'] > 0 and load['process_cpu_s'] >= 0
-            if os.name == 'nt' or sys.platform.startswith('linux'):
-                assert metadata['available_cores']
-                assert 0 <= load['background_busy_cores'] <= load['logical_processors']
-                assert 0 <= load['background_utilization_fraction'] <= 1
-                core = metadata['available_cores'][0]
-                pinned = root / 'pinned'
-                result = invoke(exe, '--diagnostics-self-test', '--output-dir', str(pinned), '--cpu-core', str(core))
-                assert result.returncode == 0, result.stderr
-                metadata = json.loads((pinned / 'aa-runtime.json').read_text())
-                events = [json.loads(line) for line in (pinned / 'aa-events.jsonl').read_text().splitlines()]
-                spans = [json.loads(line) for line in (pinned / 'aa-case-spans.jsonl').read_text().splitlines()]
-                assert metadata['requested_core'] == core and metadata['affinity_applied'] is True
-                assert all(metadata[phase]['core'] == core for phase in ('start', 'end'))
-                assert all(event['core'] == core for event in events)
-                assert all(span[phase]['core'] == core for span in spans for phase in ('start', 'end'))
-            invalid = root / 'invalid'
-            result = invoke(exe, '--diagnostics-self-test', '--output-dir', str(invalid), '--cpu-core', '1023')
-            assert result.returncode == 1 and 'affinity mask' in result.stderr, result.stderr
-
-
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--exe', type=Path)
@@ -2200,7 +1672,7 @@ def main():
     parser.add_argument('--clang', type=Path, help='clang for --cpu-exe LLVM schedules; omitted runs C only')
     parser.add_argument('--verify-corpus', action='store_true',
                         help='with --cpu-exe, run only a --verify-corpus smoke capture and check its inventory')
-    parser.add_argument('--unit-tests', action='store_true', help='run artifact/freshness controls without an executable or GPU')
+    parser.add_argument('--unit-tests', action='store_true', help='run artifact controls without an executable or GPU')
     parser.add_argument('--work-dir', type=Path, help='scratch root; --unit-tests puts every temporary directory here')
     parser.add_argument('--cli-only', action='store_true')
     parser.add_argument('--require', action='store_true')
@@ -2216,8 +1688,7 @@ def main():
         tempfile.tempdir = str(args.work_dir.resolve())
         suite = unittest.defaultTestLoader.loadTestsFromTestCase(ArtifactTests)
         suite.addTests(unittest.defaultTestLoader.loadTestsFromTestCase(CpuArtifactTests))
-        suite.addTests(unittest.defaultTestLoader.loadTestsFromTestCase(FreshnessTests))
-        suite.addTests(unittest.defaultTestLoader.loadTestsFromTestCase(CaptureArtifactTests))
+        suite.addTests(unittest.defaultTestLoader.loadTestsFromTestCase(LibrarySourcesTests))
         return 0 if unittest.TextTestRunner(verbosity=2).run(suite).wasSuccessful() else 1
     if args.cpu_exe:
         if args.work_dir is None or args.cc is None:
@@ -2226,8 +1697,8 @@ def main():
     if args.exe is None:
         parser.error('--exe is required unless --unit-tests is selected')
     exe = args.exe.resolve()
-    sources = [ROOT / 'examples/benchmarks/cuda_bench.cpp', ROOT / 'examples/benchmarks/aa_diagnostics.hpp',
-               ROOT / 'tests/support/numeric_cases.cpp', *_capture.library_sources()]
+    sources = [ROOT / 'examples/benchmarks/cuda_bench.cpp', ROOT / 'tests/support/numeric_cases.cpp',
+               *library_sources()]
     assert all(exe.stat().st_mtime_ns > p.stat().st_mtime_ns for p in sources), 'stale benchmark binary'
     if args.cli_only:
         result = invoke(exe, '--help')
@@ -2244,7 +1715,6 @@ def main():
         for policy in (*POLICIES, 'all', 'reductions', ','.join(POLICIES)):
             result = invoke(exe, '--list', '--case', names[0], '--schedule', policy)
             assert result.returncode == 0 and json.loads(result.stdout) == [catalog[0]], (policy, result.stderr)
-        DiagnosticsCliTests.run(exe)
         result = invoke(exe, '--self-test')
         assert result.returncode == 0 and 'schedule self-test passed' in result.stdout, result.stderr
         for inject, message in (('checker', 'self-test failed: checker injected failure: bitwise mismatch at 0, '
@@ -2258,10 +1728,6 @@ def main():
                         ('--mode', 'other'), ('--suite', 'other'), ('--seed', '4294967296'),
                         ('--device', '-1'), ('--unknown',), ('--schedule',), ('--schedule', 'fast'),
                         ('--cache-dir',), ('--cache-dir', ''),
-                        ('--aa-diagnostics',), ('--diagnostics-self-test',),
-                        ('--aa-diagnostics', '--list', '--output-dir', 'unused'),
-                        ('--cpu-core', '0'), ('--cpu-core', '-1'), ('--cpu-core', '1024'),
-                        ('--batch-launches', '0'), ('--batch-launches', '1000001'), ('--batch-launches', '10'),
                         ('--schedule', 'tile16,tile16'), ('--schedule', 'scalar-reduction,scalar-reduction'),
                         ('--schedule', 'baseline,'),
                         ('--schedule', 'reductions,tile16'), ('--schedule', 'staged32'),

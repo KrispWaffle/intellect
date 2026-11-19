@@ -2,7 +2,6 @@
 #include "backends/cuda/render.hpp"
 #include "backends/cuda/runtime_test.hpp"
 #include "support/numeric_cases.hpp"
-#include "aa_diagnostics.hpp"
 #include <algorithm>
 #include <bit>
 #include <charconv>
@@ -23,11 +22,8 @@ namespace {
 using Clock = std::chrono::steady_clock;
 struct Options {
   int device = 0, warmups = 3, samples = 15;
-  size_t batch_launches = 100;
-  std::optional<int> cpu_core;
   uint32_t seed = 20261017;
   bool required = false, corpus = false, smoke = false, list = false;
-  bool aa_diagnostics = false, diagnostics_self_test = false, batch_explicit = false;
   std::string mode = "both", selected;
   std::vector<std::string> schedules{"baseline"};
   std::filesystem::path directory, cache_directory;
@@ -861,8 +857,7 @@ void case_json(std::ostream &out, const Workload &c, const HostTensor &expected,
 
 void measure(const Workload &c, const std::vector<Variant> &variants, const HostTensor &expected,
              double reference_ms, bool reuse, const Options &o,
-             std::ostream &summary, std::ostream *raw, bool publish_stdout = true,
-             AaDiagnostics *diagnostics = nullptr, const char *position = "normal") {
+             std::ostream &summary, std::ostream *raw) {
   const std::string mode = reuse ? "reuse" : "allocate";
   const size_t count = variants.size();
   std::vector<CudaJitKernel> kernels;
@@ -883,11 +878,7 @@ void measure(const Workload &c, const std::vector<Variant> &variants, const Host
     return sample;
   };
   std::vector<Sample> first;
-  std::vector<AaDiagnostics::Stamp> starts(count), ends(count);
-  for (size_t k = 0; k < count; ++k) {
-    if (diagnostics) starts[k] = AaDiagnostics::stamp();
-    first.push_back(call(k, "first"));
-  }
+  for (size_t k = 0; k < count; ++k) first.push_back(call(k, "first"));
   for (size_t i = 0; i < size_t(o.warmups); ++i)
     for (size_t p = 0; p < count; ++p) call((i + p) % count, "warmup");
   std::vector<std::vector<Sample>> samples(count);
@@ -895,7 +886,6 @@ void measure(const Workload &c, const std::vector<Variant> &variants, const Host
     for (size_t p = 0; p < count; ++p) {
       const size_t k = (i + p) % count;
       samples[k].push_back(call(k, "sample"));
-      if (diagnostics && i + 1 == size_t(o.samples)) ends[k] = AaDiagnostics::stamp();
     }
   }
   {
@@ -904,7 +894,6 @@ void measure(const Workload &c, const std::vector<Variant> &variants, const Host
   }
   for (size_t k = 0; k < count; ++k) {
     const auto &v = variants[k];
-    if (diagnostics) diagnostics->case_span(c.numeric.name, v.policy, mode, position, starts[k], ends[k]);
     if (raw) for (size_t i = 0; i < samples[k].size(); ++i) {
       *raw << c.numeric.name << ',' << v.policy << ',' << mode << ',' << i << ',';
       timing_csv(*raw, samples[k][i]);
@@ -924,59 +913,10 @@ void measure(const Workload &c, const std::vector<Variant> &variants, const Host
     row << ",passed," << csv_string(stage_schedules(v.g.plan)) << ',' << v.tiled << ',' << v.fused
         << ',' << (compile[k].nvrtc_cache_hit ? 1 : 0) << '\n';
     summary << row.str();
-    if (publish_stdout && &summary != &std::cout) std::cout << row.str();
+    if (&summary != &std::cout) std::cout << row.str();
   }
 }
 
-class TinyDiagnostics {
-public:
-  static bool selected(const Workload &c) {
-    return c.numeric.name == "elementwise-256" || c.numeric.name == "matmul-7x13x11";
-  }
-
-  static void batch(const Workload &c, const std::vector<Variant> &variants, const HostTensor &expected,
-                    const Options &o, std::ostream &raw, AaDiagnostics &diagnostics) {
-    if (o.mode == "allocate") return;
-    std::vector<CudaJitKernel> kernels;
-    for (const auto &v : variants)
-      kernels.push_back(CudaJitKernel::compile(v.g, BenchmarkOptions::jit(o, true)));
-    std::vector<float> output(expected.values.size());
-    auto call = [&](size_t k) {
-      std::fill(output.begin(), output.end(), std::numeric_limits<float>::quiet_NaN());
-      const auto start = Clock::now();
-      kernels[k].run_batched_into(output, o.batch_launches);
-      const double wall = elapsed(start);
-      check(output, expected.values, c.numeric.name + "/" + variants[k].policy + "/batched", 0,
-            variants[k].reorder);
-      return Sample{wall, kernels[k].timings()};
-    };
-    const size_t count = kernels.size();
-    std::vector<AaDiagnostics::Stamp> starts(count), ends(count);
-    for (size_t k = 0; k < count; ++k) {
-      starts[k] = AaDiagnostics::stamp();
-      call(k);
-    }
-    for (size_t i = 0; i < size_t(o.warmups); ++i)
-      for (size_t p = 0; p < count; ++p) call((i + p) % count);
-    for (size_t i = 0; i < size_t(o.samples); ++i) {
-      for (size_t p = 0; p < count; ++p) {
-        const size_t k = (i + p) % count;
-        const auto sample = call(k);
-        if (i + 1 == size_t(o.samples)) ends[k] = AaDiagnostics::stamp();
-        raw << c.numeric.name << ',' << variants[k].policy << ",reuse,after_late," << i << ','
-            << o.batch_launches << ',' << sample.times.execution_ms << ',' << sample.wall << ','
-            << sample.times.execution_ms / o.batch_launches << ',' << sample.wall / o.batch_launches
-            << ",passed\n";
-      }
-    }
-    {
-      cuda_detail::test::PoisonedDeviceMemory poison;
-      for (size_t k = 0; k < count; ++k) call(k);
-    }
-    for (size_t k = 0; k < count; ++k)
-      diagnostics.case_span(c.numeric.name, variants[k].policy, "reuse", "after_late", starts[k], ends[k]);
-  }
-};
 size_t verify_corpus(const Options &o, std::ostream *report) {
   size_t configurations = 0;
   std::vector<size_t> forced(o.schedules.size());
@@ -1039,10 +979,8 @@ int main(int argc, char **argv) {
                      "                  [--seed N] [--mode both|allocate|reuse] [--suite representative|smoke]\n"
                   << "                  [--schedule " << choices << "all|reductions|LIST]\n"
                   << "                  [--case NAME] [--verify-corpus] [--output-dir NEW_DIR] [--cache-dir DIR]\n"
-                     "                  [--aa-diagnostics [--batch-launches N] [--cpu-core N]]\n"
                      "       cuda_bench --list [--suite representative|smoke] [--case NAME]\n"
                      "       cuda_bench --self-test [--inject-failure checker|schedule]\n"
-                     "       cuda_bench --diagnostics-self-test --output-dir NEW_DIR [--cpu-core N]\n"
                      "Finite by default: representative suite, seed 20261017, 3 warmups, 15 samples, both modes,\n"
                      "baseline schedule. LIST is comma-separated; schedules are measured in rotating paired order.\n"
                      "default: automatic tiles, reduction launches and fusion. tile16: default plan with every\n"
@@ -1063,34 +1001,21 @@ int main(int argc, char **argv) {
                      "--list emits the workload catalog as JSON without initializing CUDA.\n"
                      "Smoke retains every workload. Use --warmups and --samples to reduce its budget.\n"
                      "--cache-dir reuses NVRTC PTX across processes; CUDA_CACHE_PATH controls the driver cache.\n"
-                     "--aa-diagnostics requires --output-dir; adds late tiny cases, separately labelled batched\n"
-                     "launch samples, case timestamps, observed CPU cores, and background CPU load telemetry.\n"
-                     "--batch-launches is 1..1000000, default 100, and never changes the original timing metric.\n"
-                     "--cpu-core optionally pins the worker process/thread to one plain core index; off by default.\n"
-                     "--diagnostics-self-test checks telemetry and affinity without initializing CUDA.\n"
                      "Unavailable CUDA exits 77, or 1 with --require.\n";
         return 0;
       }
       if (option == "--require") { o.required = true; continue; }
       if (option == "--verify-corpus") { o.corpus = true; continue; }
       if (option == "--list") { o.list = true; continue; }
-      if (option == "--aa-diagnostics") { o.aa_diagnostics = true; continue; }
-      if (option == "--diagnostics-self-test") { o.diagnostics_self_test = true; continue; }
       if (option != "--device" && option != "--warmups" && option != "--samples" &&
           option != "--seed" && option != "--mode" && option != "--suite" &&
-          option != "--case" && option != "--output-dir" && option != "--schedule" && option != "--cache-dir" &&
-          option != "--batch-launches" && option != "--cpu-core")
+          option != "--case" && option != "--output-dir" && option != "--schedule" && option != "--cache-dir")
         throw std::invalid_argument("unknown option: " + std::string(option));
       if (++i == argc) throw std::invalid_argument("missing value for " + std::string(option));
       const std::string value = argv[i];
       if (option == "--device") o.device = static_cast<int>(number(value, 0, std::numeric_limits<int>::max()));
       else if (option == "--warmups") o.warmups = static_cast<int>(number(value, 0, 100));
       else if (option == "--samples") o.samples = static_cast<int>(number(value, 1, 1000));
-      else if (option == "--batch-launches") {
-        o.batch_launches = number(value, 1, 1000000);
-        o.batch_explicit = true;
-      }
-      else if (option == "--cpu-core") o.cpu_core = static_cast<int>(number(value, 0, 1023));
       else if (option == "--seed") o.seed = number(value, 0, std::numeric_limits<uint32_t>::max());
       else if (option == "--mode") {
         if (value != "both" && value != "allocate" && value != "reuse")
@@ -1108,32 +1033,14 @@ int main(int argc, char **argv) {
       }
       else o.directory = value;
     }
-    if ((o.aa_diagnostics || o.diagnostics_self_test) && (o.directory.empty() || o.list))
-      throw std::invalid_argument("diagnostics requires --output-dir and cannot be combined with --list");
-    if ((o.cpu_core || o.batch_explicit) && !o.aa_diagnostics && !o.diagnostics_self_test)
-      throw std::invalid_argument("--cpu-core and --batch-launches require diagnostics");
   } catch (const std::invalid_argument &e) {
     std::cerr << "cuda_bench: " << e.what() << " (see --help)\n";
     return 2;
   }
-  std::unique_ptr<AaDiagnostics> diagnostics;
   try {
     if (!o.directory.empty() && std::filesystem::exists(o.directory) &&
         !std::filesystem::is_empty(o.directory))
       throw std::invalid_argument("output directory must be new or empty");
-    if (o.aa_diagnostics || o.diagnostics_self_test) {
-      std::filesystem::create_directories(o.directory);
-      diagnostics = std::make_unique<AaDiagnostics>(o.directory, o.cpu_core);
-    }
-    if (o.diagnostics_self_test) {
-      diagnostics->event("diagnostics-self-test", "normal", "start");
-      const auto self_start = AaDiagnostics::stamp();
-      diagnostics->case_span("diagnostics-self-test", "baseline", "reuse", "normal", self_start, AaDiagnostics::stamp());
-      diagnostics->event("diagnostics-self-test", "normal", "end");
-      diagnostics->finish("self_test");
-      std::cout << "CUDA benchmark diagnostics self-test passed\n";
-      return 0;
-    }
     auto cases = workloads(o);
     if (!o.selected.empty()) {
       std::erase_if(cases, [&](const auto &c) { return c.numeric.name != o.selected; });
@@ -1153,11 +1060,10 @@ int main(int argc, char **argv) {
     const auto available = CudaJitKernel::availability(o.device);
     if (!available.available) {
       std::cerr << "CUDA unavailable: " << available.reason << '\n';
-      if (diagnostics) diagnostics->finish("failed");
       return o.required ? 1 : 77;
     }
     const char *header = "case,kind,size_class,path,mode,seed,input_shapes,output_shape,warmups,samples,output_elements,launch_count,logical_scratch_bytes,source_bytes,reference_ms,codegen_ms,compile_wall_ms,nvrtc_ms,module_load_ms,first_allocation_ms,first_upload_ms,first_gpu_ms,first_download_ms,first_wall_ms,allocation_ms,upload_ms,gpu_ms,download_ms,wall_ms,correctness,stage_schedules,tiled_stages,fused_stages,nvrtc_cache_hit\n";
-    std::ofstream summary, raw, config, corpus, late_summary, late_raw, batch_raw;
+    std::ofstream summary, raw, config, corpus;
     if (!o.directory.empty()) {
       std::filesystem::create_directories(o.directory);
       summary = file(o.directory / "summary.csv");
@@ -1165,14 +1071,6 @@ int main(int argc, char **argv) {
       config = file(o.directory / "config.json");
       summary << header;
       raw << "case,path,mode,sample,allocation_ms,upload_ms,gpu_ms,download_ms,wall_ms,order\n";
-      if (diagnostics) {
-        late_summary = file(o.directory / "late-summary.csv");
-        late_raw = file(o.directory / "late-samples.csv");
-        batch_raw = file(o.directory / "batch-samples.csv");
-        late_summary << header;
-        late_raw << "case,path,mode,sample,allocation_ms,upload_ms,gpu_ms,download_ms,wall_ms,order\n";
-        batch_raw << "case,path,mode,position,sample,launch_repetitions,gpu_total_ms,wall_total_ms,gpu_per_launch_ms,wall_per_launch_ms,correctness\n";
-      }
       config << "{\"schema_version\":7,\"schedule\":" << json_string(joined(o.schedules, ""))
              << ",\"schedules\":[" << joined(o.schedules, "\"") << "],\"schedule_policies\":{"
                 "\"baseline\":\"ScheduleMode::Baseline; scalar stages, reduction prologues only\","
@@ -1197,8 +1095,6 @@ int main(int argc, char **argv) {
              << ",\"warmups\":" << o.warmups << ",\"samples\":" << o.samples
              << ",\"suite\":\"" << (o.smoke ? "smoke" : "representative") << "\",\"mode\":" << json_string(o.mode)
              << ",\"compile_cache_directory\":" << json_string(o.cache_directory.string())
-             << ",\"aa_diagnostics\":" << (o.aa_diagnostics ? "true" : "false")
-             << ",\"diagnostic_batch_launches\":" << o.batch_launches
              << ",\"verify_corpus\":" << (o.corpus ? "true" : "false") << ",\"cases\":[";
       if (o.corpus) {
         corpus = file(o.directory / "corpus.csv");
@@ -1208,7 +1104,6 @@ int main(int argc, char **argv) {
     std::cout << header;
     for (size_t i = 0; i < cases.size(); ++i) {
       const auto &c = cases[i];
-      if (diagnostics) diagnostics->event(c.numeric.name, "normal", "start");
       auto start = Clock::now();
       auto expected = c.numeric.ref(c.numeric.inputs);
       const double reference_ms = elapsed(start);
@@ -1225,43 +1120,14 @@ int main(int argc, char **argv) {
       }
       for (bool reuse : modes(o))
         measure(c, variants, expected, reference_ms, reuse, o,
-                summary.is_open() ? summary : std::cout, raw.is_open() ? &raw : nullptr, true, diagnostics.get());
-      if (diagnostics) diagnostics->event(c.numeric.name, "normal", "end");
-    }
-    if (diagnostics) {
-      for (const auto &c : cases) {
-        if (!TinyDiagnostics::selected(c)) continue;
-        diagnostics->event(c.numeric.name, "late", "start");
-        const auto start = Clock::now();
-        const auto expected = c.numeric.ref(c.numeric.inputs);
-        const double reference_ms = elapsed(start);
-        std::vector<Variant> variants;
-        for (const auto &policy : o.schedules) variants.push_back(variant(c.numeric, policy, true, expected));
-        for (bool reuse : modes(o))
-          measure(c, variants, expected, reference_ms, reuse, o, late_summary, &late_raw, false, diagnostics.get(), "late");
-        diagnostics->event(c.numeric.name, "late", "end");
-      }
-      for (const auto &c : cases) {
-        if (!TinyDiagnostics::selected(c) || o.mode == "allocate") continue;
-        diagnostics->event(c.numeric.name, "after_late", "start");
-        const auto expected = c.numeric.ref(c.numeric.inputs);
-        std::vector<Variant> variants;
-        for (const auto &policy : o.schedules) variants.push_back(variant(c.numeric, policy, true, expected));
-        TinyDiagnostics::batch(c, variants, expected, o, batch_raw, *diagnostics);
-        diagnostics->event(c.numeric.name, "after_late", "end");
-      }
+                summary.is_open() ? summary : std::cout, raw.is_open() ? &raw : nullptr);
     }
     size_t verified = o.corpus ? verify_corpus(o, corpus.is_open() ? &corpus : nullptr) : 0;
     if (config.is_open()) config << "],\"corpus_configurations\":" << verified << ",\"status\":\"passed\"}\n";
     std::cerr << "Benchmark: " << cases.size() << " workloads, " << o.samples
               << " checked samples per mode and schedule, schedules " << joined(o.schedules, "") << '\n';
-    if (diagnostics) diagnostics->finish("completed");
   } catch (const std::exception &e) {
     std::cerr << "cuda_bench: " << e.what() << '\n';
-    if (diagnostics) {
-      try { diagnostics->finish("failed"); }
-      catch (const std::exception &telemetry_error) { std::cerr << "diagnostics: " << telemetry_error.what() << '\n'; }
-    }
     return 1;
   }
   return 0;

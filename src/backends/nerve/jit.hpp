@@ -17,6 +17,15 @@ struct NerveOptions {
   // Cubins from earlier compiles, by any process. Empty disables disk caching;
   // cache errors never fail a compile.
   std::filesystem::path compile_cache_directory;
+  // Each launch writes a GPU timestamp as it finishes, so timings().stage_ms
+  // holds each launch's GPU time. A timed run waits for its launches.
+  bool stage_timing = false;
+};
+struct NerveTimings {
+  // With NerveOptions::stage_timing, one entry per launch of the last run, in
+  // launch order; otherwise empty. Each spans the previous launch's end, or the
+  // run's start, to this launch's end.
+  std::vector<double> stage_ms;
 };
 struct NerveDeviceInput {
   size_t argument_index;
@@ -42,6 +51,7 @@ public:
   NerveKernel &operator=(const NerveKernel &) = delete;
 
   const GeneratedKernel &generated() const;
+  const NerveTimings &timings() const;
   NerveContext context() const;
   void bind_input(size_t argument_index, std::span<const float> values);
   void bind_input(size_t argument_index, std::shared_ptr<const Tensor> input);
@@ -53,9 +63,10 @@ public:
   // per Input binding; every buffer must come from this kernel's context,
   // inputs must be initialized, and the output must not overlap an input.
   // Never reads host tensors or bind_input replacements. Returns once the
-  // launches are queued. Transfers, run(), program calls, freeing a buffer or
-  // kernel, and a run_device that changes a kernel's buffers wait for all
-  // queued launches first. All but freeing throw the GPU error one of them met.
+  // launches are queued, or with stage timing once they finish. Transfers,
+  // run(), program calls, freeing a buffer or kernel, and a run_device that
+  // changes a kernel's buffers wait for all queued launches first. All but
+  // freeing throw the GPU error one of them met.
   void run_device(std::span<const NerveDeviceInput> inputs, NerveDeviceBuffer &output) const;
 
 private:

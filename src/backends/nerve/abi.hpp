@@ -352,6 +352,8 @@ inline constexpr std::uint32_t SET_OBJECT = 0x0;
 // low and high words, and SEM_EXECUTE.
 inline constexpr std::uint32_t NVC56F_SEM_ADDR_LO = 0x5c;
 inline constexpr std::uint32_t NVC56F_SEM_EXECUTE_RELEASE = 1u, NVC56F_SEM_EXECUTE_RELEASE_WFI = 1u | (1u << 20);
+// A release with the timestamp bit writes the payload, then the GPU's nanosecond timer.
+inline constexpr std::uint32_t NVC56F_SEM_EXECUTE_PAYLOAD_SIZE_64BIT = 1u << 24, NVC56F_SEM_EXECUTE_RELEASE_TIMESTAMP = 1u << 25;
 inline constexpr std::uint32_t NVC6C0_SET_SHADER_SHARED_MEMORY_WINDOW_A = 0x2a0, NVC6C0_SEND_PCAS_A = 0x2b4,
                                NVC6C0_SEND_SIGNALING_PCAS2_B = 0x2c0, NVC6C0_SET_SHADER_LOCAL_MEMORY_NON_THROTTLED_A = 0x2e4,
                                NVC6C0_SET_SHADER_LOCAL_MEMORY_A = 0x790, NVC6C0_SET_SHADER_LOCAL_MEMORY_WINDOW_A = 0x7b0;
@@ -384,6 +386,10 @@ struct Setting {
   Field field;
   std::uint32_t value;
 };
+struct Release {
+  Split address;
+  Field payload_lower, structure_size, enable;
+};
 struct Format {
   unsigned words;
   std::span<const Setting> fixed;
@@ -395,12 +401,12 @@ struct Format {
   Split constant_buffer_addr;
   Field constant_buffer_size, constant_buffer_valid, constant_buffer_invalidate;
   Field cwd_membar_type, dependent_qmd0_enable, dependent_qmd0_action, dependent_qmd0_prefetch, dependent_qmd0_pointer;
-  Split release0_address;
-  Field release0_payload_lower, release0_structure_size, release0_enable;
+  Release release0, release1;
 };
 inline constexpr unsigned constant_buffers = 8;
 inline constexpr std::uint32_t CWD_MEMBAR_TYPE_L1_SYSMEMBAR = 1, CWD_MEMBAR_TYPE_L1_MEMBAR = 3,
-                               DEPENDENT_QMD_ACTION_QMD_SCHEDULE = 1, RELEASE_STRUCTURE_SIZE_SEMAPHORE_ONE_WORD = 1;
+                               DEPENDENT_QMD_ACTION_QMD_SCHEDULE = 1, RELEASE_STRUCTURE_SIZE_SEMAPHORE_FOUR_WORDS = 0,
+                               RELEASE_STRUCTURE_SIZE_SEMAPHORE_ONE_WORD = 1;
 
 inline constexpr std::uint32_t QMD_TYPE_GRID_CTA = 2, API_VISIBLE_CALL_LIMIT_NO_CHECK = 1, SAMPLER_INDEX_VIA_HEADER_INDEX = 1;
 inline constexpr std::uint32_t sm_shared_memory_kib[] = {32, 64, 100};
@@ -450,10 +456,8 @@ inline constexpr Format version3{
     .dependent_qmd0_action = {515, 513},
     .dependent_qmd0_prefetch = {516, 516},
     .dependent_qmd0_pointer = {511, 480, 8},
-    .release0_address = {{799, 768}, {807, 800}},
-    .release0_payload_lower = {863, 832},
-    .release0_structure_size = {831, 830},
-    .release0_enable = {823, 823},
+    .release0 = {.address = {{799, 768}, {807, 800}}, .payload_lower = {863, 832}, .structure_size = {831, 830}, .enable = {823, 823}},
+    .release1 = {.address = {{927, 896}, {935, 928}}, .payload_lower = {991, 960}, .structure_size = {959, 958}, .enable = {951, 951}},
 };
 
 namespace v5 {
@@ -498,10 +502,8 @@ inline constexpr Format version5{
     .dependent_qmd0_action = {339, 337},
     .dependent_qmd0_prefetch = {340, 340},
     .dependent_qmd0_pointer = {415, 384, 8},
-    .release0_address = {{511, 480}, {536, 512}}, // RELEASE_SEMAPHORE0_ADDR
-    .release0_payload_lower = {575, 544},         // RELEASE_SEMAPHORE0_PAYLOAD_LOWER
-    .release0_structure_size = {290, 289},
-    .release0_enable = {288, 288},
+    .release0 = {.address = {{511, 480}, {536, 512}}, .payload_lower = {575, 544}, .structure_size = {290, 289}, .enable = {288, 288}},
+    .release1 = {.address = {{799, 768}, {824, 800}}, .payload_lower = {863, 832}, .structure_size = {306, 305}, .enable = {304, 304}},
 };
 }
 }
