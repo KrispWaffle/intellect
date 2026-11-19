@@ -97,8 +97,8 @@ public:
 
   size_t traces() const; // calls of fn so far
   size_t specializations() const;
-  // Inspect the cached plan for these input shapes, or nullptr when they have
-  // none. Inspection does not count as a call for eviction. kernels() lists an
+  // Inspect the cached plan for float32 inputs of these shapes, or nullptr
+  // when they have none. Inspection does not count as a call for eviction. kernels() lists an
   // LLVM, ASM or WebGPU plan's kernels in output order, then one per write_back
   // tensor, and throws std::logic_error for a program; the CUDA
   // accessors throw std::logic_error for the others. A returned pointer stays

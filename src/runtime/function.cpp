@@ -6,6 +6,7 @@
 #include "viz/trace.hpp"
 #include <algorithm>
 #include <cstdint>
+#include <cstring>
 #include <functional>
 #include <iterator>
 #include <list>
@@ -18,7 +19,10 @@
 #include <variant>
 
 struct TensorAccess {
-  static void release_storage(Tensor &t) { std::vector<float>().swap(t.storage); }
+  static void release_storage(Tensor &t) {
+    std::vector<float>().swap(t.storage);
+    std::vector<std::uint16_t>().swap(t.narrow);
+  }
 };
 
 [[noreturn]] static void reject(const std::string &msg) {
@@ -26,6 +30,8 @@ struct TensorAccess {
 }
 
 namespace {
+std::vector<StorageType> float32(size_t inputs) { return std::vector<StorageType>(inputs, StorageType::F32); }
+
 using program_detail::no_value;
 using program_detail::ValueId;
 
@@ -47,7 +53,7 @@ Storage storage(const Tensor &t, std::string_view kind, std::optional<size_t> in
 void require_float(const Tensor &t, std::string_view kind, std::optional<size_t> index = {}) {
   if (t.storage_type() != StorageType::F32)
     reject(described(kind, index) + " is stored as " + storage_name(t.storage_type()) +
-           "; a function takes and writes float32 tensors, so capture this one or widen() it");
+           "; a function writes float32 values, which no operation narrows, so pass a float32 tensor");
 }
 
 Storage float_storage(const Tensor &t, std::string_view kind, std::optional<size_t> index = {}) {
@@ -89,6 +95,7 @@ struct Program {
 
 struct Plan {
   std::vector<std::vector<int>> input_shapes;
+  std::vector<StorageType> input_storage;
   std::vector<std::vector<int>> output_shapes;
   std::vector<std::vector<int>> write_shapes;
   std::variant<Kernels, Program> execution;
@@ -123,11 +130,19 @@ struct CompiledFunction::Impl {
 
   // With the compile search on, a trace for a call fills the placeholders with
   // that call's inputs: the search checks and times each plan on them.
-  Plan trace(std::vector<std::vector<int>> shapes, const TensorList *call = nullptr) {
+  Plan trace(std::vector<std::vector<int>> shapes, std::vector<StorageType> storage,
+             const TensorList *call = nullptr) {
     viz::Scope scope("jit trace");
     const bool call_values = call && searched();
     TensorList placeholders;
     for (size_t i = 0; i < shapes.size(); ++i) {
+      if (storage[i] != StorageType::F32) {
+        std::vector<std::uint16_t> bits(static_cast<size_t>(checked_numel(shapes[i])));
+        if (call_values && !bits.empty())
+          std::memcpy(bits.data(), (*call)[i]->bytes().data(), bits.size() * sizeof bits[0]);
+        placeholders.push_back(tensor(shapes[i], storage[i], std::move(bits)));
+        continue;
+      }
       const auto values =
           call_values ? std::as_const(*(*call)[i]).values() : std::span<const float>{};
       placeholders.push_back(call_values ? tensor(shapes[i], {values.begin(), values.end()})
@@ -145,6 +160,7 @@ struct CompiledFunction::Impl {
     const size_t count = results.size() - targets.size();
     Plan plan;
     plan.input_shapes = std::move(shapes);
+    plan.input_storage = std::move(storage);
     for (size_t i = 0; i < results.size(); i++) {
       const std::string what = i < count ? "output " + std::to_string(i)
                                          : "the new value of write_back tensor " +
@@ -265,15 +281,16 @@ struct CompiledFunction::Impl {
     return plan;
   }
 
-  Plan &plan_for(std::vector<std::vector<int>> shapes, const TensorList *call = nullptr) {
+  Plan &plan_for(std::vector<std::vector<int>> shapes, std::vector<StorageType> storage,
+                 const TensorList *call = nullptr) {
     auto found = std::find_if(plans.begin(), plans.end(), [&](const Plan &p) {
-      return p.input_shapes == shapes;
+      return p.input_shapes == shapes && p.input_storage == storage;
     });
     if (found == plans.end()) {
       if (options.resident && !plans.empty())
         reject("a resident function keeps its state in one plan, traced for other input "
-               "shapes");
-      Plan plan = trace(std::move(shapes), call);
+               "shapes or storage types");
+      Plan plan = trace(std::move(shapes), std::move(storage), call);
       if (plans.size() >= options.max_specializations)
         plans.erase(std::min_element(
             plans.begin(), plans.end(), [](const Plan &a, const Plan &b) {
@@ -288,14 +305,16 @@ struct CompiledFunction::Impl {
 
   Plan &plan_for(const TensorList &inputs) {
     std::vector<std::vector<int>> shapes;
+    std::vector<StorageType> types;
     for (size_t i = 0; i < inputs.size(); i++) {
       std::string what = "input " + std::to_string(i);
       if (!inputs[i])
         reject(what + " is null");
-      float_storage(*inputs[i], what);
+      storage(*inputs[i], what);
       shapes.push_back(inputs[i]->shape);
+      types.push_back(inputs[i]->storage_type());
     }
-    return plan_for(std::move(shapes), &inputs);
+    return plan_for(std::move(shapes), std::move(types), &inputs);
   }
 
   static std::vector<Storage> reads(const Kernels &plan, const TensorList &inputs) {
@@ -460,9 +479,11 @@ struct CompiledFunction::Impl {
       throw std::logic_error("function jit: only a resident function keeps state");
   }
 
-  const Plan *find(const std::vector<std::vector<int>> &shapes) const {
+  const Plan *find_float32(const std::vector<std::vector<int>> &shapes) const {
     for (const auto &plan : plans)
-      if (plan.input_shapes == shapes)
+      if (plan.input_shapes == shapes &&
+          std::all_of(plan.input_storage.begin(), plan.input_storage.end(),
+                      [](StorageType type) { return type == StorageType::F32; }))
         return &plan;
     return nullptr;
   }
@@ -470,7 +491,7 @@ struct CompiledFunction::Impl {
   const Program *inspect_cuda(const std::vector<std::vector<int>> &shapes) const {
     if (!program || options.compile.device.value_or(Device::cpu()).kind() != Device::Kind::CUDA)
       throw std::logic_error("function jit: only CUDA functions have CUDA graphs and timings");
-    const Plan *plan = find(shapes);
+    const Plan *plan = find_float32(shapes);
     return plan ? &std::get<Program>(plan->execution) : nullptr;
   }
 };
@@ -545,7 +566,7 @@ void CompiledFunction::compile(const std::vector<std::vector<int>> &input_shapes
   // The compile search needs the values of a call to check and time plans on.
   if (!input_shapes.empty() && self.searched())
     return;
-  self.plan_for(input_shapes);
+  self.plan_for(input_shapes, float32(input_shapes.size()));
 }
 
 void CompiledFunction::download_state() {
@@ -573,7 +594,7 @@ const std::vector<Kernel> *CompiledFunction::kernels(
   const Impl &self = checked();
   if (self.program)
     throw std::logic_error("function jit: C, CUDA and resident WebGPU functions run as one program, not kernels");
-  const Plan *plan = self.find(input_shapes);
+  const Plan *plan = self.find_float32(input_shapes);
   return plan ? &std::get<Kernels>(plan->execution).kernels : nullptr;
 }
 
@@ -594,7 +615,7 @@ void CompiledFunction::clear() { checked().plans.clear(); }
 const program_detail::ProgramPlan *
 FunctionAccess::plan(const CompiledFunction &function,
                      const std::vector<std::vector<int>> &shapes) {
-  const Plan *plan = function.checked().find(shapes);
+  const Plan *plan = function.checked().find_float32(shapes);
   const Program *program = plan ? std::get_if<Program>(&plan->execution) : nullptr;
   return program ? &program->executor.plan() : nullptr;
 }

@@ -558,13 +558,17 @@ that the helpers reject bad registrations and set the documented properties.
   borrowed and in a resident C program, read by several stages of one module,
   with the same plan and bits as on their widened copy, and returns them
   widened; a program sizes and uploads a narrow input by its bytes and
-  refuses a float32 download of it; `jit()` refuses narrow inputs, outputs
-  and `write_back` tensors. `execution.storage_cuda` runs the same binary on
+  refuses a float32 download of it. A narrow call input must give the bits
+  its `widen()`ed copy gives, borrowed and resident, and one function called
+  with f16, bf16 and float32 inputs of one shape must trace three plans;
+  `jit()` refuses narrow outputs and `write_back` tensors.
+  `execution.storage_cuda` runs the same binary on
   a GPU: the 65,536-pattern copies, and the read paths under both modes, each
   also required to take its CUDA form under `Default` (shared tiles for the
   matmul, `CudaTreeRow` for the softmax, `CudaScatter` for the scatter) and to
   write every element past the device poison; borrowed and resident `jit()`
-  on captured narrow weights; rebinding, which must upload a tensor that
+  on captured narrow weights and narrow call inputs; rebinding, which must
+  upload a tensor that
   differs only in its last element; the refusal of float spans and device
   buffers; tuning of a bf16 matmul, which must measure both candidates and
   keep the bits; and a schedule search of a bf16 mat-vec, whose `Baseline`
@@ -572,7 +576,8 @@ that the helpers reject bad registrations and set the documented properties.
   tuning and search Nerve does not run, and requires each kernel to give the
   CUDA run's bits. `execution.storage_webgpu` runs it through Dawn: the
   65,536-pattern copies, the read paths under both modes, borrowed and
-  resident `jit()` on captured narrow weights, rebinding, and the refusal of
+  resident `jit()` on captured narrow weights and narrow call inputs,
+  rebinding, and the refusal of
   float spans, with every output written past a poisoned output buffer. Its
   read paths add a fused attention whose queries, keys and values are one
   bf16 or f16 tensor, which must run as a `WgslAttention` stage under

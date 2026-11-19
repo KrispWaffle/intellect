@@ -297,11 +297,14 @@ The function sees placeholder inputs while it is traced:
   call reads their current values, so updating `w->values()` changes the next
   result without recompiling. On CUDA, Nerve and WebGPU, call `values()` for
   each update: writing through a span that an earlier `values()` call returned
-  leaves the tensor's `version`, so the next call does not upload it. A captured tensor may hold f16 or bf16 on C,
-  CUDA, Nerve and WebGPU: the kernels' loads widen it, and an output that is such a
-  tensor gets a copy stage that widens it. Inputs, outputs and `write_back` tensors must
-  hold float32, and an f16 or bf16 one throws `std::invalid_argument` naming
-  its storage.
+  leaves the tensor's `version`, so the next call does not upload it. A captured tensor
+  or a call's input may hold f16 or bf16 on C, CUDA, Nerve and WebGPU: the
+  kernels' loads widen it, and an output that is such a tensor gets a copy stage that
+  widens it. A function traces a plan per input shapes and storage types, so a bf16
+  input and a float32 input of one shape run two plans; `compile()`, `kernels()`,
+  `cuda_timings()` and `cuda_graphs()` name the plan for float32 inputs of the shapes
+  they take. Outputs and `write_back` tensors hold float32, the values the kernels
+  compute, and an f16 or bf16 one throws `std::invalid_argument` naming its storage.
 - Tensors the function creates, and host values such as `tensor(scale)`, become
   constants of the trace.
 - With LLVM, assembly and WebGPU, outputs compile as separate kernels, so a
@@ -382,8 +385,9 @@ the state stays on the device:
 | `upload_state()` | Replaces the program's values with the host tensors', discarding updates not yet downloaded. After a failed upload, calls and downloads throw `std::logic_error` until an upload succeeds. |
 | `clear()` or destruction | Discards updates not yet downloaded. |
 
-The state lives in one plan, so a call with input shapes other than the first
-call's throws. Before the first call, `download_state()` and `upload_state()`
+The state lives in one plan, so a call with input shapes or storage types other
+than the first call's throws; `compile(input_shapes)` traces that plan for
+float32 inputs. Before the first call, `download_state()` and `upload_state()`
 do nothing; a function without `resident` throws `std::logic_error` from both.
 `Optimizer::compile` on C, CUDA and Nerve builds a function whose `write_back` tensors
 are the optimizer's targets, and a [resident training step](resident-training.md)

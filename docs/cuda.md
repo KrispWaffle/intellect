@@ -289,7 +289,10 @@ the kernel is [hand-written](#hand-written-kernels).
 
 Device buffers hold float32, so a kernel with an f16 or bf16 input refuses
 `run_device` with `std::invalid_argument` naming the input's storage; run it on
-its host tensor, or `widen()` the tensor before compiling.
+its host tensor, or `widen()` the tensor before compiling. Narrow device buffers
+would hold nothing a run does not keep already: every kernel writes float32, and
+an f16 or bf16 tensor never changes, so with `reuse_device_buffers`, the
+default, a run uploads it once and then [skips it](#unchanged-inputs).
 
 ### Synchronization
 
