@@ -1089,7 +1089,9 @@ static void timed_programs() {
   const size_t launches = launch_count(*FunctionAccess::plan(on_nv, {shape}));
   check(times && times->stage_ms.size() == launches && launches >= 6, "a timed function records a time for each launch of its program");
   check(times->stage_ms.size() == on_cuda.cuda_timings({shape})->stage_ms.size(), "as many as the CUDA program records");
-  for (double ms : times->stage_ms) check(ms > 0, "every launch of the program takes time");
+  check(std::all_of(times->stage_ms.begin(), times->stage_ms.end(), [](double ms) { return ms >= 0; }) &&
+            std::accumulate(times->stage_ms.begin(), times->stage_ms.end(), 0.0) > 0,
+        "the program's launches take time and none is negative");
   check(plain.nerve_timings({shape}) && plain.nerve_timings({shape})->stage_ms.empty(), "an untimed function records no stage times");
   check(!on_nv.nerve_timings({{5, 5}}), "no Nerve program for unseen shapes");
   rejects<std::logic_error>([&] { on_cuda.nerve_timings({shape}); }, "Nerve timings of a CUDA function");
@@ -1130,7 +1132,9 @@ static void timed_programs() {
   const auto stepped = step_times(nerve);
   check(stepped.size() > 1 && stepped.size() == step_times(cuda).size(),
         "a timed training step records a time for each launch, as on CUDA: " + std::to_string(stepped.size()));
-  for (double ms : stepped) check(ms > 0, "every launch of the training step takes time");
+  check(std::all_of(stepped.begin(), stepped.end(), [](double ms) { return ms >= 0; }) &&
+            std::accumulate(stepped.begin(), stepped.end(), 0.0) > 0,
+        "the training step's launches take time and none is negative");
   check(step_times(untimed).empty(), "an untimed training step records no stage times");
 }
 

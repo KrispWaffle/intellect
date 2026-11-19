@@ -257,11 +257,12 @@ kernel.nerve().timings().stage_ms; // one GPU time per launch, in launch order
 - Without the option, a run sends no extra command and its launch descriptors
   write no timestamps.
 - The timestamps do not wait for the GPU to go idle, as the run's final write
-  does, so every timed run checks them. A timestamp that did not land, or that
-  is earlier than the one before it, throws `std::runtime_error` naming its
-  stage.
+  does, so every timed run checks them. A timestamp that did not land, or a
+  launch's end earlier than the previous launch's end, throws
+  `std::runtime_error` naming its stage.
 - The RTX 3060 Ti records the end of a launch to 1.024 µs and the run's start
-  to 32 ns.
+  to 32 ns, so a stage time is good to about a microsecond. A first launch
+  that ends within that microsecond of the start reads 0.
 - A GPU error names the same stage with stage timing on. A run that throws,
   and a run without launches, leave `stage_ms` empty.
 - A program times every launch of every stage. `nerve_timings()` on a `jit()`

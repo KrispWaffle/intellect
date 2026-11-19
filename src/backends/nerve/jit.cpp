@@ -378,8 +378,11 @@ struct NerveKernel::Impl {
       const std::uint64_t ns = *reinterpret_cast<const volatile std::uint64_t *>(at + stamp_timer_offset);
       const std::string stamp = "the timestamp of " + (slot ? "stage " + stages[slot - 1] : std::string("the run's start"));
       if (payload != slot + 1) fail(stamp + " did not land while " + what);
-      if (ns < previous) fail(stamp + " is earlier than the one before it while " + what);
-      if (slot) ms.push_back(static_cast<double>(ns - previous) / 1e6);
+      // The start is stamped more finely than a launch's end, so a first
+      // launch that ends within the end stamp's resolution can read earlier.
+      const bool after_start = started_run && slot == 1;
+      if (ns < previous && !after_start) fail(stamp + " is earlier than the one before it while " + what);
+      if (slot) ms.push_back(ns > previous ? static_cast<double>(ns - previous) / 1e6 : 0.0);
       previous = ns;
     }
   }
