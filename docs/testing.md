@@ -279,9 +279,15 @@ label goes in `INTELLECT_TEST_LABELS` and the table above.
 - is not named, in backticks, on this page. Describe a new test under
   [Coverage](#coverage) in the same change that registers it.
 
+`tools.suite_policy` also checks the path table in the verify skill
+(`.claude/skills/verify/SKILL.md`). It fails if the table names a label outside
+`INTELLECT_TEST_LABELS` or a path that does not exist, or if a directory under
+`src/` that holds files has no row of its own.
+
 `tools.suite_policy_rules` checks each of those rules against a known-bad
-inventory, and `tools.cmake_helpers` configures throwaway projects to check
-that the helpers reject bad registrations and set the documented properties.
+inventory or table, and `tools.cmake_helpers` configures throwaway projects to
+check that the helpers reject bad registrations and set the documented
+properties.
 
 ## Coverage
 

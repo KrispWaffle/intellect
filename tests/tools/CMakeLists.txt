@@ -13,10 +13,13 @@ intellect_add_test(tools.build_detection TIMEOUT 120 LABELS tools
         --cmake "${CMAKE_COMMAND}" "${scratch}/build_detection")
 
 string(REPLACE ";" "," suites "${INTELLECT_TEST_SUITES}")
+string(REPLACE ";" "," labels "${INTELLECT_TEST_LABELS}")
 intellect_add_test(tools.suite_policy TIMEOUT 60 LABELS tools
     COMMAND Python3::Interpreter "${CMAKE_CURRENT_SOURCE_DIR}/suite_policy.py"
         --ctest "${CMAKE_CTEST_COMMAND}" --build-dir "${PROJECT_BINARY_DIR}" --config "$<CONFIG>"
-        --suites "${suites}" --doc "${PROJECT_SOURCE_DIR}/docs/testing.md")
+        --suites "${suites}" --doc "${PROJECT_SOURCE_DIR}/docs/testing.md"
+        --skill "${PROJECT_SOURCE_DIR}/.claude/skills/verify/SKILL.md"
+        --labels "${labels}" --source-dir "${PROJECT_SOURCE_DIR}")
 intellect_add_test(tools.suite_policy_rules TIMEOUT 60 LABELS tools
     COMMAND Python3::Interpreter "${CMAKE_CURRENT_SOURCE_DIR}/test_suite_policy.py")
 
