@@ -281,6 +281,23 @@ inline std::set<std::pair<const Tensor *, uint32_t>> leaves(const Tensor &root) 
   return found;
 }
 
+inline bool known(const Tensor &t) {
+  return std::ranges::all_of(leaves(t), [](const auto &leaf) { return !leaf.first; });
+}
+
+// A shader compiler adds terms it knows at compile time first, rewriting
+// (x + c1) + c2 as x + (c1 + c2).
+inline bool adds_known(const Tensor &t) {
+  switch (t.op) {
+  case Op::ADD: case Op::SUB:
+    return std::ranges::any_of(t.src, [](const auto &s) { return known(*s) || adds_known(*s); });
+  case Op::RESHAPE: case Op::PERMUTE: case Op::EXPAND: case Op::SLICE: case Op::PAD:
+    return adds_known(*t.src[0]);
+  default:
+    return false;
+  }
+}
+
 inline bool shares_leaf(const Tensor &a, const Tensor &b) {
   const auto from_a = leaves(a);
   return std::ranges::any_of(leaves(b), [&](const auto &leaf) { return from_a.contains(leaf); });
@@ -362,7 +379,9 @@ struct Graph {
     else t = maximum(a.tensor, b.tensor);
     int exponent = 0;
     const bool power_of_two = b.host.shape.empty() && std::frexp(b.host.values[0], &exponent) == 0.5f;
-    const bool cancels = a.tensor != b.tensor && shares_leaf(*a.tensor, *b.tensor);
+    const bool cancels = a.tensor != b.tensor &&
+                         (shares_leaf(*a.tensor, *b.tensor) || (known(*b.tensor) && adds_known(*a.tensor)) ||
+                          (known(*a.tensor) && adds_known(*b.tensor)));
     const Kind kind = op == '+' || op == '-' ? (cancels ? Kind::Add : Kind::Sum)
                       : op == '<' ? Kind::Select : op == 'M' ? Kind::Extremum
                       : power_of_two ? Kind::PowerOfTwo : op == '*' ? Kind::Product : Kind::Division;
@@ -440,7 +459,7 @@ struct Graph {
       stack.pop_back();
       if (!seen.insert(t).second) continue;
       const auto value = std::ranges::find_if(values, [&](const Value &v) { return v.tensor.get() == t; });
-      if (value != values.end() && std::ranges::all_of(leaves(*t), [](const auto &leaf) { return !leaf.first; })) {
+      if (value != values.end() && known(*t)) {
         for (float x : value->host.values) bits.insert(std::bit_cast<uint32_t>(x));
         continue;
       }

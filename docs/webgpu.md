@@ -559,6 +559,8 @@ an RTX 3060 Ti with Vulkan:
   one stage to `y`. float32 rounds `x + y` first, so the two differ by up to
   half an ulp of `x + y`, far beyond the tolerance of `y` when `|x|` is much
   larger.
+- The same compiler adds terms it can compute from constants first, as
+  `(x + c1) + c2` to `x + (c1 + c2)`, which can differ by an ulp.
 - WGSL lets an implementation assume no infinity or NaN occurs. On D3D12
   infinities keep their sign and NaN stays NaN. On Vulkan the compiler folds
   `x - x` to 0, so softmax over a single `inf` or NaN gives 1 instead of NaN.

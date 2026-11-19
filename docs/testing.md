@@ -950,7 +950,7 @@ more than 4096, about 30 seconds of rebuilds. The test prints the choice
 points and fold points, the references rebuilt, and the outputs whose bits
 the plan's order or a fold changed.
 
-WebGPU runs Baseline and Default, after the nine pinned cases
+WebGPU runs Baseline and Default, after the eleven pinned cases
 [below](#a-seed-that-finds-a-bug). The generator records which kinds of
 operation each output drew. Measured on Dawn with Vulkan on an RTX 3060 Ti,
 WGSL computes minimum, maximum, ReLU, comparisons and `where`, gather,
@@ -959,8 +959,11 @@ draws, sum, min and max reductions, and multiplication or division by a power
 of two bit for bit. It computes addition and subtraction bit for bit too,
 unless the operands compute from a common input or from constants of equal
 value, which WGSL spells alike: the shader compiler cancels such terms within
-a stage, folding `(x + y) - x` to `y`. It was not seen to refold a sum of
-independent terms, and `x + x` and `x - x` are exact whatever it does. An
+a stage, folding `(x + y) - x` to `y`. It also adds terms it can compute
+from constants alone first, such as two uniform draws of one element:
+`(x + c1) + c2` becomes `x + (c1 + c2)`, so such an addition is not compared
+bit for bit either. It was not seen to refold a sum of other independent
+terms, and `x + x` and `x - x` are exact whatever it does. An
 output that drew only these is compared bit for bit, in the plan's sum order
 where a Default workgroup tree reassociates a sum, as on CUDA. An output
 after an addition or subtraction that may cancel, a product, division, mean,
@@ -1206,6 +1209,12 @@ The earlier finds show the pattern:
   fresh CUDA cases at 16 steps, where no plan offered more than 108. The cap
   is 4096 since, and `codegen.fuzz.cuda` and `codegen.fuzz.nerve` run the
   three cases at 16 steps before their graphs.
+- Sweep seeds 3553937648 (case 3553938432) and 492975734 (case 492975747)
+  failed WebGPU outputs by 1 ulp that were compared bit for bit. Each adds
+  two uniform draws of one element, which the shader computes from
+  constants, to a running sum, and Vulkan's compiler added the two draws
+  first: the device's value is `x + (c1 + c2)`. Such an addition is now
+  compared within the bound, and `codegen.fuzz.webgpu` pins both cases.
 - Sweep seed 632188064 failed CPU case 632188619 at 16 steps on C. Its output,
   `tanh(minimum(relu(log_softmax(x) + u), u))` of one element, was
   `0x3ed00f16` where glibc's `tanhf` gives `0x3ed00f17`. `u` is a
