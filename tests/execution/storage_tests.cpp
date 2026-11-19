@@ -326,6 +326,11 @@ std::vector<ReadPath> read_paths() {
        [](const KernelLaunch &l, ScheduleMode mode) {
          return mode == ScheduleMode::Baseline || l.schedule.kind == ScheduleKind::CudaTreeRow;
        }},
+      {"convolution filter, which neighboring invocations share", "reduce_sum", {64, 64, 3, 3},
+       {random_floats({2, 64, 16, 16}, 8)},
+       [](const Tensors &t) { return nn::conv2d(t[1], t[0], nullptr, 1, 1); },
+       {},
+       [](const KernelLaunch &l, ScheduleMode) { return l.source.find("var<workgroup>") != std::string::npos; }},
       {"gather table", "gather", {100, 16}, {ids}, [](const Tensors &t) { return gather(t[0], t[1]); }},
       {"scatter table", "scatter", {100, 16}, {ids, random_floats({6, 16}, 5)},
        [](const Tensors &t) { return scatter(t[0], t[1], t[2]); },
@@ -352,6 +357,44 @@ void conversions() {
       const auto wide = widen(patterns);
       same_bits(run(k, what + " copy"), {wide->values().begin(), wide->values().end()},
                 what + " loads every pattern as widen() does");
+    }
+}
+
+// Each pattern feeds this many neighboring outputs, enough for a bf16 tile.
+constexpr int readers_per_pattern = 64;
+
+// The maximum of -infinity and each pattern is the pattern's bits. The
+// reduction reads the pattern in its loop, which WGSL reads from a tile in
+// workgroup memory, and -infinity before it.
+void shared_read(Backend backend, StorageType type, const std::vector<std::uint16_t> &patterns,
+                 const std::string &what) {
+  const std::uint16_t minus_infinity = type == StorageType::F16 ? 0xFC00 : 0xFF80;
+  std::vector<std::uint16_t> pairs;
+  for (const auto h : patterns) pairs.insert(pairs.end(), {minus_infinity, h});
+  const int rows = static_cast<int>(patterns.size());
+  const auto input = tensor({rows, 1, 2}, type, pairs);
+  const auto k = generate(max(expand(input, {rows, readers_per_pattern, 2}), {2}), {backend});
+  if (backend == Backend::WGSL) {
+    const auto &source = k.launches.at(0).source;
+    const size_t body = source.find("workgroupBarrier();", source.find("workgroupBarrier();") + 1);
+    check(k.launches.size() == 1 && body != std::string::npos && source.find("_tile0[", body) != std::string::npos,
+          what + ": the reduction reads the patterns from workgroup memory:\n" + source);
+  }
+  std::vector<float> want;
+  for (const auto h : patterns) {
+    const std::uint32_t bits = tensor_detail::widen_bits(h, type);
+    want.insert(want.end(), readers_per_pattern, std::bit_cast<float>(bits));
+  }
+  same_bits(run(k, what), want, what + " gives every pattern as widen() does");
+}
+
+void shared_reads() {
+  for (const Backend backend : readers())
+    for (const StorageType type : narrow_types) {
+      const std::string what = name(backend) + " " + name(type) + " shared read";
+      shared_read(backend, type, all_patterns(), what);
+      // 192 invocations: the last workgroup of 128 runs past the outputs.
+      shared_read(backend, type, {0x0001, 0x7E01, 0x8000}, what + " in a partial workgroup");
     }
 }
 
@@ -748,6 +791,7 @@ int main(int argc, char **argv) {
       }
       webgpu_detail::test::upload_output_before_run(true);
       conversions();
+      shared_reads();
       read_path_battery();
       device_bindings();
       functions();
@@ -766,6 +810,7 @@ int main(int argc, char **argv) {
         return config.required ? 1 : 77;
       }
       conversions();
+      shared_reads();
       read_path_battery();
       device_bindings();
       functions();
@@ -784,6 +829,7 @@ int main(int argc, char **argv) {
     tensors();
     backend_inventory();
     conversions();
+    shared_reads();
     read_path_battery();
     checker_rejections();
     bindings();

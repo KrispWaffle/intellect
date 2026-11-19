@@ -68,6 +68,10 @@ C++ file options:
   --config FILE    build-generated intellect.toml
   --cache-dir DIR  compiled program cache
   --verbose        show compilation commands and cache hits
+  --compile-memory-limit SIZE
+                   memory each compile may use, such as 512M or 8G (default:
+                   half the machine's memory, at most 16G); also limits the
+                   native JIT for built-in kernels and kernel files
 )";
 
 constexpr const char *cache_help = R"(Usage: intellect cache clean [options]
@@ -275,8 +279,10 @@ Benchmark suite:
   --suite [DIR]    build, check and time every program in DIR (default:
                    benchmarks/suite, found from the current directory), record
                    the run, and print each number with its change since this
-                   machine's previous run; takes --device cpu or cuda, and
-                   INTELLECT_BENCH_HISTORY names the history folder
+                   machine's previous run; takes --device cpu, cuda, nerve or
+                   webgpu, and INTELLECT_BENCH_HISTORY names the history folder
+  --page           rewrite the history's stats page from its runs, pulling
+                   them first when the history is a git checkout
 )";
   if (command == "bench" || command == "inspect" || command == "profile")
     std::cout << R"(
@@ -534,6 +540,7 @@ int main(int argc, char **argv) try {
   bool kernel_selection = false;
   bool report_format = false;
   std::optional<std::string> emit_backend;
+  std::optional<std::string> memory_limit;
   int i = 1;
   for (; i < argc; ++i) {
     std::string arg = argv[i];
@@ -555,6 +562,11 @@ int main(int argc, char **argv) try {
       if (++i == argc) return usage_error(arg + " needs a value");
       runner_args.insert(runner_args.end(), {arg, argv[i]});
       (arg == "--config" ? settings.config : settings.cache) = argv[i];
+    } else if (arg == "--compile-memory-limit") {
+      if (++i == argc) return usage_error(arg + " needs a value");
+      settings.compile_memory_limit = parse_memory_size(argv[i]);
+      if (!settings.compile_memory_limit) return usage_error(compile_memory_limit_usage);
+      memory_limit = argv[i];
     } else if (arg == "--verbose") {
       runner_args.push_back(arg);
       settings.verbose = verbose_option = true;
@@ -579,7 +591,7 @@ int main(int argc, char **argv) try {
             return usage_error("--kernel is out of range");
         }
       } else if (arg != "--run" && arg != "--bindings" && arg != "--no-opt" &&
-                 arg != "--probe" && arg != "--p" && arg != "--suite") {
+                 arg != "--probe" && arg != "--p" && arg != "--suite" && arg != "--page") {
         return usage_error("unknown argument '" + arg + "'");
       }
     } else if (command.empty() &&
@@ -608,6 +620,12 @@ int main(int argc, char **argv) try {
     }
     tail.emplace_back(arg);
   }
+  if (std::find(kernel_args.begin(), kernel_args.end(), "--page") != kernel_args.end()) {
+    if (command != "bench") return usage_error("--page applies only to bench");
+    if (kernel_args.size() != 1 || !runner_args.empty() || !target.empty() || !tail.empty() || viz)
+      return usage_error("bench --page takes nothing else");
+    return bench_suite::rewrite_page();
+  }
   if (std::find(kernel_args.begin(), kernel_args.end(), "--suite") != kernel_args.end()) {
     if (command != "bench") return usage_error("--suite applies only to bench");
     if (viz) return usage_error("bench --suite does not accept --viz or --no-viz");
@@ -624,6 +642,8 @@ int main(int argc, char **argv) try {
     }
     return bench_suite::run(settings, target, device);
   }
+  if (memory_limit && (command == "list" || command == "cache" || command == "doctor"))
+    return usage_error("--compile-memory-limit does not apply to " + command);
   if (command == "list") {
     if (viz) return usage_error("list does not accept --viz or --no-viz");
     kernel_args.insert(kernel_args.end(), runner_args.begin(), runner_args.end());
@@ -663,6 +683,7 @@ int main(int argc, char **argv) try {
   if (target.empty()) {
     std::vector<std::string> args{argv[0]};
     args.insert(args.end(), kernel_args.begin(), kernel_args.end());
+    if (memory_limit) args.insert(args.end(), {"--compile-memory-limit", *memory_limit});
     return with_arguments(std::move(args), [](int count, char **values) {
       return intellect_kernel_command(count, values);
     });
@@ -747,6 +768,7 @@ int main(int argc, char **argv) try {
   if (!tail.empty()) return usage_error("kernel targets take no arguments after the target; put kernel options before it");
   std::vector<std::string> args{argv[0], "--example", target};
   args.insert(args.end(), kernel_args.begin(), kernel_args.end());
+  if (memory_limit) args.insert(args.end(), {"--compile-memory-limit", *memory_limit});
   return with_arguments(std::move(args), [](int count, char **values) {
     return intellect_kernel_command(count, values);
   });

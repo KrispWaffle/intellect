@@ -1,0 +1,34 @@
+start 2026-11-19T04:17:18-08:00 load 1.05 1.15 1.88
+spins 1x 3x 1x (3 stages): median sum CUDA 609.66 us, Nerve 604.13 us
+  spins_stage_0                            CUDA    122.88 us  Nerve    121.25 us  Nerve-CUDA    -1.63 us  Nerve after a CUDA run    190.75 us
+  spins_stage_1                            CUDA    363.52 us  Nerve    361.47 us  Nerve-CUDA    -2.05 us  Nerve after a CUDA run    355.33 us
+  spins_stage_2                            CUDA    122.88 us  Nerve    120.83 us  Nerve-CUDA    -2.05 us  Nerve after a CUDA run    118.78 us
+spins 20x short (20 stages): median sum CUDA 86.02 us, Nerve 48.16 us
+  spins_stage_0                            CUDA      4.10 us  Nerve      2.34 us  Nerve-CUDA    -1.76 us  Nerve after a CUDA run     84.93 us
+  spins_stage_1                            CUDA      4.10 us  Nerve      2.05 us  Nerve-CUDA    -2.05 us  Nerve after a CUDA run      2.05 us
+  spins_stage_2                            CUDA      4.10 us  Nerve      2.05 us  Nerve-CUDA    -2.05 us  Nerve after a CUDA run      2.05 us
+  spins_stage_3                            CUDA      4.10 us  Nerve      2.05 us  Nerve-CUDA    -2.05 us  Nerve after a CUDA run      2.05 us
+  spins_stage_4                            CUDA      4.10 us  Nerve      2.05 us  Nerve-CUDA    -2.05 us  Nerve after a CUDA run      2.05 us
+  spins_stage_5                            CUDA      4.10 us  Nerve      2.05 us  Nerve-CUDA    -2.05 us  Nerve after a CUDA run      2.05 us
+  spins_stage_6                            CUDA      4.10 us  Nerve      2.05 us  Nerve-CUDA    -2.05 us  Nerve after a CUDA run      2.05 us
+  spins_stage_7                            CUDA      4.10 us  Nerve      2.05 us  Nerve-CUDA    -2.05 us  Nerve after a CUDA run      2.05 us
+  spins_stage_8                            CUDA      4.10 us  Nerve      2.05 us  Nerve-CUDA    -2.05 us  Nerve after a CUDA run      2.05 us
+  spins_stage_9                            CUDA      4.10 us  Nerve      2.05 us  Nerve-CUDA    -2.05 us  Nerve after a CUDA run      2.05 us
+  spins_stage_10                           CUDA      4.10 us  Nerve      2.05 us  Nerve-CUDA    -2.05 us  Nerve after a CUDA run      2.05 us
+  spins_stage_11                           CUDA      4.10 us  Nerve      2.05 us  Nerve-CUDA    -2.05 us  Nerve after a CUDA run      2.05 us
+  spins_stage_12                           CUDA      4.10 us  Nerve      2.05 us  Nerve-CUDA    -2.05 us  Nerve after a CUDA run      2.05 us
+  spins_stage_13                           CUDA      4.10 us  Nerve      2.05 us  Nerve-CUDA    -2.05 us  Nerve after a CUDA run      2.05 us
+  spins_stage_14                           CUDA      4.10 us  Nerve      2.05 us  Nerve-CUDA    -2.05 us  Nerve after a CUDA run      2.05 us
+  spins_stage_15                           CUDA      4.10 us  Nerve      2.05 us  Nerve-CUDA    -2.05 us  Nerve after a CUDA run      2.05 us
+  spins_stage_16                           CUDA      4.10 us  Nerve      2.05 us  Nerve-CUDA    -2.05 us  Nerve after a CUDA run      2.05 us
+  spins_stage_17                           CUDA      4.10 us  Nerve      2.05 us  Nerve-CUDA    -2.05 us  Nerve after a CUDA run      2.05 us
+  spins_stage_18                           CUDA      4.10 us  Nerve      2.05 us  Nerve-CUDA    -2.05 us  Nerve after a CUDA run      2.05 us
+  spins_stage_19                           CUDA      4.10 us  Nerve      2.05 us  Nerve-CUDA    -2.05 us  Nerve after a CUDA run      2.05 us
+log_softmax 1024x1024 (1 stages): median sum CUDA 29.70 us, Nerve 28.61 us
+  kernel_stage_0                           CUDA     29.70 us  Nerve     28.61 us  Nerve-CUDA    -1.09 us  Nerve after a CUDA run    112.83 us
+layer_norm 512x1024 (1 stages): median sum CUDA 27.65 us, Nerve 26.50 us
+  kernel_stage_0                           CUDA     27.65 us  Nerve     26.50 us  Nerve-CUDA    -1.15 us  Nerve after a CUDA run    110.94 us
+matmul chain 256 (2 stages): median sum CUDA 41.18 us, Nerve 37.54 us
+  kernel_stage_0                           CUDA     20.48 us  Nerve     18.85 us  Nerve-CUDA    -1.63 us  Nerve after a CUDA run    104.93 us
+  kernel_stage_1                           CUDA     20.48 us  Nerve     18.43 us  Nerve-CUDA    -2.05 us  Nerve after a CUDA run     19.46 us
+end 2026-11-19T04:17:23-08:00

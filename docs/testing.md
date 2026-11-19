@@ -18,7 +18,7 @@ ctest --preset debug -R '^deep\.'            # by name
 
 | Directory | Owns | CTest names |
 |---|---|---|
-| `tests/support/` | Shared C++ code: `check.hpp`, host references, the numeric and schedule corpora, the sleeper program | none |
+| `tests/support/` | Shared C++ code: `check.hpp`, host references, the numeric and schedule corpora, the sleeper and hog programs | none |
 | `tests/codegen/` | API, IR and renderer checks, deep graphs, graph fuzzing, generated kernels run natively | `unit`, `deep.*`, `codegen.fuzz`, `codegen.fuzz.cuda`, `codegen.fuzz.nerve`, `codegen.fuzz.webgpu`, `c`, `asm-windows`, `asm-sysv`, `llvm`, `cli` |
 | `tests/jit/` | Native JIT compilation, loading, timeouts, CPU threads, `fork`, symbol binding | `jit`, `jit.*` |
 | `tests/nn/` | Math and shape ops, gradients, `detach`, nn modules, optimizers, learning rates, resident training, and comparisons with PyTorch | `nn`, `nn.*` |
@@ -26,7 +26,7 @@ ctest --preset debug -R '^deep\.'            # by name
 | `tests/schedule/` | Kernel plans, loop transformations, prologue fusion, numeric cases under the default schedule, schedule moves and search | `schedule.*` |
 | `tests/execution/` | The device-first `Kernel` API, the function JIT, programs and their plans and storage, and the CLI on top of them | `execution`, `execution.*` |
 | `tests/cuda/` | CUDA source, metadata and tuning keys; NVRTC; GPU hardware | `cuda.*` |
-| `tests/nerve/` | Nerve: the device-code reader, generation selection, cubin cache keys and address ranges without a GPU; kernels, hand-written kernels, transfers, device buffers, queued runs, the cubin cache, runs beside a CUDA context, and GPU faults that name their stage, address and access; f16 and bf16 inputs | `nerve.unit`, `nerve.hardware`, `nerve.storage` |
+| `tests/nerve/` | Nerve: the device-code reader, generation selection, cubin cache keys and address ranges without a GPU; kernels, hand-written kernels, transfers, device buffers, queued runs, stage timing, the cubin cache, runs beside a CUDA context, and GPU faults that name their stage, address and access; f16 and bf16 inputs | `nerve.unit`, `nerve.hardware`, `nerve.storage` |
 | `tests/webgpu/` | WGSL source, browser export and `intellect export`; Dawn and headless Chromium runs on the GPU | `webgpu.*` |
 | `tests/tools/` | `tools/` scripts, and the policy check of the suite itself | `tools.*` |
 | `tests/examples/` | The programs in `examples/`, run through the CLI, the benchmark workers, and the benchmark artifact validator | `example.*` |
@@ -57,27 +57,37 @@ requests no GPU slot; in CUDA builds the hardware test
 `execution.list_devices.cuda` repeats it with a CUDA device discovered and
 probed. `execution.source_runner` compiles and runs real files:
 cache hits and misses, header edits during compilation, Ctrl+C and killed
-builds, pruning and the cache size limit, Unicode file names and arguments, and
-long paths. `execution.install` installs the CLI, moves the installed tree, and
+builds, pruning and the cache size limit, Unicode file names and arguments,
+long paths, and `--compile-memory-limit`: a scan through the hog fails with the
+flag's message at `256M`, finishes without it, and a malformed size is a usage
+error. `execution.install` installs the CLI, moves the installed tree, and
 runs a program from it. `execution.commands` checks command routing, help, and
 `cache clean`. `execution.bench_suite`, registered off Windows like the
 suite itself, runs `bench --suite` on fixture programs
 in `tests/execution/bench_suite/` with a copy of the manifest that says Debug,
-so it rehearses in any configuration, with CUDA hidden. Each fixture breaks one
-rule of `benchmarks/suite/bench.hpp`: it never times, never checks, times a
-call that writes nothing, times a training step that changes no parameter, or
-prints no result line. The test requires each
-failure's own message, and that only the correct program is recorded. It then
-checks the change printed against the series' latest earlier run (and not
-another machine's), the results missing since that run, that the page holds
-every run file and loads nothing, that another machine's run file is left
-untouched, that a damaged run file stops the command, that an unavailable
-`--device cuda` exits 77, or 1 when a program before it failed, and the usage
-errors. Last, it commits a one-program scratch checkout with an untracked file
+so it rehearses in any configuration, on the CPU with CUDA hidden. Each fixture
+breaks one rule of `benchmarks/suite/bench.hpp`: it never times, never checks,
+times a call that writes nothing, times a training step that changes no
+parameter, prints no result line, or prints a result line and a skip line. The
+test requires each failure's own message, that a program whose only workload
+runs on WebGPU is skipped on the CPU without failing, and that only the
+correct program is recorded. It then checks the change printed against the
+series' latest earlier run (and not another machine's), the results missing
+since that run, that two clean runs at one commit set the noise band that
+labels the next change `noise` and that the page holds (and a dirty run at
+that commit does not widen it), that the page holds every run file and loads
+nothing, that another machine's run file is left untouched, that a damaged run
+file stops the command, that an unavailable `--device cuda` exits 77, or 1 when
+a program before it failed, that a run without `--device` notes each of the
+four devices skipped by a program that exits 77, and the usage errors. It
+commits a one-program scratch checkout with an untracked file a one-program scratch checkout with an untracked file
 outside its suite and `src/`, runs it with a Release copy of the manifest while
 holding `/tmp/intellect-quiet.lock`, and requires exit 75 with nothing compiled
 into the cache or recorded. It then adds an untracked program to the scratch
-suite and requires exit 1 naming that file as an uncommitted change. Capture
+suite and requires exit 1 naming that file as an uncommitted change. Last, it
+clones a scratch bare repository twice as a shared history, requires a run
+into the first clone to commit and push its run file and nothing else, and
+`bench --page` in the second clone to pull it into the page. Capture
 regressions also cover custom numeric locales, signed-zero repeat checking, and
 rejected CUDA outputs.
 
@@ -166,10 +176,11 @@ and `nerve.storage` skip where [Nerve does not run](nerve.md#requirements), and
 [hand-written operations](cuda.md#hand-written-operations) in kernels, their
 gradients and a `jit()` program, each bit for bit with the same graph of
 ordinary ops on Nerve, and requires an operation that writes nothing to leave
-its poisoned output. It ends with kernels that read and
-write unmapped addresses, one of them among queued runs, and a program whose
-fifth stage does, which leave
-`Xid 31` lines in the kernel log on every run. Verbose output
+its poisoned output. It checks that 100,000 timed runs in a cycle of kernels
+each record every launch's time. It ends with kernels that read and write
+unmapped addresses, one of them among queued runs, and a program whose fifth
+stage does, each with and without stage timing, which leave `Xid 31` lines in
+the kernel log on every run. Verbose output
 (`ctest --preset debug -V`) shows skip reasons.
 
 The PyTorch checks need a minimum torch version and exit 77 with a message on
@@ -271,9 +282,15 @@ label goes in `INTELLECT_TEST_LABELS` and the table above.
 - is not named, in backticks, on this page. Describe a new test under
   [Coverage](#coverage) in the same change that registers it.
 
+`tools.suite_policy` also checks the path table in the verify skill
+(`.claude/skills/verify/SKILL.md`). It fails if the table names a label outside
+`INTELLECT_TEST_LABELS` or a path that does not exist, or if a directory under
+`src/` that holds files has no row of its own.
+
 `tools.suite_policy_rules` checks each of those rules against a known-bad
-inventory, and `tools.cmake_helpers` configures throwaway projects to check
-that the helpers reject bad registrations and set the documented properties.
+inventory or table, and `tools.cmake_helpers` configures throwaway projects to
+check that the helpers reject bad registrations and set the documented
+properties.
 
 ## Coverage
 
@@ -316,10 +333,15 @@ that the helpers reject bad registrations and set the documented properties.
 - `cli`: option handling, exit codes, output files, and the neuron example
   compiled and run from C and assembly.
 - `jit`: native compilation and loading, compiler failures and timeouts (the
-  sleeper stands in for a compiler that never exits), and the configured
-  default compilers. It also runs representative kernels in every schedule on
-  one and on eight CPU threads, which must give the same bits and match host
-  references, including from several calling threads at once.
+  sleeper stands in for a compiler that never exits), the compile memory limit
+  (the hog stands in for a compiler that holds 192 MiB and starts a child
+  that holds 192 MiB more, so only the two together exceed its 256 MiB limit,
+  and names the stage it was compiling on SIGABRT, so the error must name the
+  limit, the option and the stage, a timeout must name the stage, and the
+  default limit must let it finish), and the configured default compilers. It
+  also runs representative kernels in every schedule on one and on eight CPU
+  threads, which must give the same bits and match host references, including
+  from several calling threads at once.
   `tests/support/stage_log.hpp` wraps each stage function so every call logs
   its range, thread and start and stop ticks. The log shows that large stages
   ran as several ranges, that each stage's ranges covered its iterations once, and
@@ -329,10 +351,22 @@ that the helpers reject bad registrations and set the documented properties.
   second thread enters the stage. `execution.program` checks the same for a
   CPU program, and `nn` checks that training steps give the same bits on one
   and eight threads. The module cache checks swap two kernels' records, so a
-  hit must run the stored module and leave no `compiler.log`. They also cover
+  hit must run the stored module and start no compiler. They also cover
   damaged records, another compiler, an empty `compile_cache_directory`, eight
   threads building one kernel, and, with sparse files, the 512 MiB trim.
-  `execution.program` checks that a rebuilt program is a hit.
+  `execution.program` checks that a rebuilt program is a hit, and that a
+  program compile over its memory limit names the stage through the program's
+  renamed functions. Both memory limit checks run on the in-memory path and
+  with `shared_library`, and on the in-memory path an entry compile over the
+  limit stops while its kernel's slower compile still runs. On Linux x86-64 every math function the renderers
+  call (`expf`, `logf`, `sqrtf`, `fabsf`, `tanhf`, `erff`, `powf`, `sinf`,
+  `cosf`), in C, LLVM and, for the two it supports, assembly kernels, gives
+  the same bits loaded in memory as from a `shared_library` build. A kernel whose object carries an unknown relocation
+  falls back to a shared library and runs correctly. Records of objects that
+  hold no objects, one object too few, or an object for another machine are
+  compiled again without a fallback, and a shared library's record never loads
+  as objects. Only that kernel and the stage-logged ones, whose
+  `_Thread_local` needs the system loader's thread-local storage, fall back.
 - `jit.thread_limit`: with `RLIMIT_NPROC` at 0, so no worker thread can
   start, a kernel whose stages split still runs twice on eight CPU threads with
   the bits of one thread. The same wait, with a 1 s limit, times out there and
@@ -347,6 +381,18 @@ that the helpers reject bad registrations and set the documented properties.
   skips with 77 on Windows and on one CPU. `jit.host_symbols`: a host that
   exports functions named like a kernel's entry and stages does not receive
   the module's own calls, for C, staged C, LLVM and assembly kernels.
+- `jit.elf_loader`: the in-memory loader on two objects from each of GCC and
+  clang that call each other, read each other's variables and call libm
+  through a table: results match the host's bits, code is mapped read and
+  execute only, constants and the relocated table read only, and variables
+  read and write, and destruction unmaps them. It refuses an undefined symbol,
+  a hidden symbol that only the host defines, a symbol defined twice, a short
+  file, another machine, thread-local storage, a constructor, a `.ctors`
+  table, an `.init_array.5` that clang types as plain data, an unknown relocation, relocations for a section the object lacks,
+  and relocation or symbol tables that end inside an entry. Every truncation
+  of an object and every inverted byte in it either loads or is refused. The `sanitize` preset checks
+  that none of them reads outside the object. It skips with 77 off Linux
+  x86-64.
 - `nn`: the math, comparison and shape operations on C (and LLVM when clang
   is found) against host values, generated x86 assembly and CUDA source for
   them, finite-difference checks of every gradient rule, and the nn module
@@ -466,7 +512,8 @@ that the helpers reject bad registrations and set the documented properties.
   the path of moves each selection records, a budget that ends among a
   stage's moves or in the second round, and no plan measured twice. A
   compiler that hangs on every module after its first must cost each trial
-  only the search's `compile_timeout`, and the search must go on past it.
+  only the search's `compile_timeout` (and up to a second more for a compiler
+  that catches SIGABRT), and the search must go on past it.
   The native and CUDA runs compile each move of the strict sum order, and each
   move after it from a `Baseline` plan, and compare its poisoned output with
   the requested plan's bit for bit. The bench must reject a plan that writes
@@ -532,8 +579,11 @@ that the helpers reject bad registrations and set the documented properties.
 - `schedule.prologue.plan`, `schedule.prologue.native`,
   `schedule.prologue.cuda`: which permutes, broadcasts and random draws a
   reduction or matmul fuses as its prologue on each backend, and which it
-  stores, including convolutions without padding. The native and CUDA runs
-  compare the fused plans with `Baseline`.
+  stores, including convolutions without padding, and the stage counts the
+  [store rule](performance.md#stored-and-recomputed-values) gives values that
+  a sum reads several times, through a slice or above a stored pad, or that
+  two stages read. The native and CUDA runs compare the fused plans with
+  `Baseline`.
 - `execution`, `execution.cli`: the `Kernel` API on CPU backends, and the CLI's
   device options. `execution` hides every GPU, so in a CUDA build it also
   checks that an explicit CUDA request fails instead of running on the CPU.
@@ -545,9 +595,12 @@ that the helpers reject bad registrations and set the documented properties.
   program: transfers, outputs, graphs and eviction.
 - `execution.storage`: f16 and bf16 inputs. `widen()` matches the formats'
   definitions on all 65,536 patterns of each, and C and LLVM kernels copy
-  every pattern to the bits `widen()` gives. Each read path (elementwise,
+  every pattern to the bits `widen()` gives, as does the maximum that 64
+  neighboring outputs take of -infinity and each pattern, also in a workgroup
+  that runs past its outputs. Each read path (elementwise,
   broadcast, an odd element count, a transposed matmul operand, a row sum, a
-  row softmax, a gather, a scatter table and an attention) runs under `Baseline` and `Default` on narrow inputs and on their
+  row softmax, a convolution filter, a gather, a scatter table and an
+  attention) runs under `Baseline` and `Default` on narrow inputs and on their
   `widen()`ed copies, with the same plan, and must give equal bits; the check
   itself must fail for a run compiled from widened values and for a reference
   that reads the patterns as numbers. Every backend `generate()` accepts,
@@ -581,7 +634,9 @@ that the helpers reject bad registrations and set the documented properties.
   float spans, with every output written past a poisoned output buffer. Its
   read paths add a fused attention whose queries, keys and values are one
   bf16 or f16 tensor, which must run as a `WgslAttention` stage under
-  `Default`, and a WebGPU program must read a 30-byte f16 upload and refuse a
+  `Default`, and a convolution, which must widen its filter into workgroup
+  memory in both modes, and a WebGPU program must read a 30-byte f16 upload
+  and refuse a
   float32 download of it.
 - `execution.program_forest`: optimizing a forest of roots, with shared and
   duplicate roots, deep chains without recursion, and the caller's graph left
@@ -641,8 +696,11 @@ that the helpers reject bad registrations and set the documented properties.
 - `webgpu.source`: WGSL source and plans without Dawn, such as output blocks,
   lanes, matmul and convolution blocks, and the fused attention stage.
   `webgpu.source` also requires an f16 or bf16 input to bind as `array<u32>`
-  read through one reader function, and a float32 kernel to define no
-  widening. `webgpu.export`: the files `export_webgpu` writes, its float16
+  read through one reader function, a float32 kernel to define no widening, a
+  convolution to widen its f16 filter into workgroup memory between barriers
+  and read it there, three tiles to fit 16 KiB of workgroup memory once each
+  rounds up to 16 bytes, and a mat-vec, whose invocations share no weight, to
+  widen as it loads. `webgpu.export`: the files `export_webgpu` writes, its float16
   rules, f16 and bf16 inputs written with their own dtype and bits (an odd
   element count included) and refused as runtime inputs or state, state,
   runtime inputs and the cap of 8 storage buffers per stage.
@@ -659,8 +717,9 @@ that the helpers reject bad registrations and set the documented properties.
   compares the outputs bit for bit with a reference that
   `tests/webgpu/test_browser.py` computes. Its values make every float32 sum
   exact, so the comparison needs no tolerance. It also exports kernels that
-  copy all 65,536 f16 and all 65,536 bf16 patterns and one that multiplies an
-  odd-length bf16 weight by a page's input; the page reports outputs as
+  copy all 65,536 f16 and all 65,536 bf16 patterns, one whose four outputs per
+  f16 pattern read it from workgroup memory, and one that multiplies
+  an odd-length bf16 weight by a page's input; the page reports outputs as
   float32 bits, and each pattern must widen to the bits the formats'
   definitions give. The page posts its outputs and
   its device's adapter to the test's HTTP server, so the test needs only
@@ -672,6 +731,20 @@ that the helpers reject bad registrations and set the documented properties.
   fails and leaves no error scope on the device. The test also checks that it
   rejects an output one ulp off (in the rows, an f16 NaN pattern and a bf16
   subnormal), a page that never reports, and the same page on SwiftShader.
+- `webgpu.loader`: loads a kernel's weights through `intellect-webgpu.js`
+  under Node.js, with a device that records what each buffer receives and a
+  fetch that delivers the file in pieces of 7 bytes to the whole file. Each
+  weight must arrive with its bits: float32 tensors larger than the loader's
+  staging array, a float32 weight the export stored as float16 widened, f16
+  and an odd-length bf16 weight padded to a whole word. Every read must find
+  the bytes before it written to buffers already, but for one staging array
+  and one piece, so a loader that holds the whole file fails. Without a
+  `Content-Length`, progress must count toward the size the header gives. A
+  missing weight, a weight of another storage, one larger or smaller than its
+  buffer, a bf16 weight an element short of its buffer's count, a truncated file, an unsupported dtype, a reversed or partial byte
+  range, a write the device reports failing and a write that throws must each
+  be refused by name, with no error scope left pushed. A manifest from before
+  element counts must still load.
 - `webgpu.pages`: opens the three example pages in `examples/webgpu/` in
   headless Chromium with loads that fail: without their model files, and
   without `intellect-webgpu.js`, so that the worker does not load. Each page
@@ -695,7 +768,7 @@ that the helpers reject bad registrations and set the documented properties.
   its seeds and that e-means reaches Lloyd's 25-epoch mse within 5 epochs.
   Examples that are not about CUDA use the GPU when it is available,
   so their native-JIT tests set `CUDA_VISIBLE_DEVICES=-1`. `example.cpu_schedule_bench`, `example.cpu_schedule_bench.corpus` and the CUDA benchmark tests run
-  smoke captures through `tests/examples/test_cuda_bench.py`, which validates
+  smoke runs through `tests/examples/test_cuda_bench.py`, which validates
   their artifacts. `example.matmul_bench`, `example.matmul_bench_aot` and
   `example.kernel_analysis` run their workers small and require verified
   results. `example.pytorch_bench` runs the native comparison worker, and
@@ -712,28 +785,24 @@ that the helpers reject bad registrations and set the documented properties.
   tests without a GPU.
 - `example.bench_suite` runs the real `benchmarks/suite` through
   `bench --suite --device cpu` as a rehearsal, and requires the recorded results
-  to equal the five workloads its script lists. `example.bench_suite.cuda`
-  does the same on a GPU with `--device cuda`. Neither is registered on
-  Windows, where `bench --suite` does not run.
+  to equal the workloads its script lists for that device, and the diffusion
+  program to report no workload there. `example.bench_suite.cuda`,
+  `example.bench_suite.nerve` and `example.bench_suite.webgpu` do the same on
+  the GPU with `--device cuda`, `nerve` and `webgpu`; the WebGPU list adds the
+  Stable Diffusion step, whose first run peaks at about 10.5 GB of host memory
+  while it uploads the UNet's 3.4 GB of weights. None is registered on Windows,
+  where `bench --suite` does not run.
 - `tools.runner`, `tools.cuda_runner`: test artifact ownership, compiler
   routing, CUDA prerequisite routing, and failure/skip handling.
-  `tools.record_performance` checks that `scripts/record_performance.py`
-  fingerprints the benchmark sources under `tests/support/` and reports a
-  change to them during a capture. `tools.cli_harness` runs both CLI
+  `tools.cli_harness` runs both CLI
   harnesses against a fake CLI to check that a sanitizer report fails a check
   that expects an ordinary error. `tools.suite_policy`,
   `tools.suite_policy_rules` and `tools.cmake_helpers` are described above.
   `tools.benchmark_validator` runs the benchmark artifact validator's
   rejection cases in `tests/examples/test_cuda_bench.py` on synthetic CPU and
-  CUDA captures, without an executable or GPU, so it runs with examples off.
+  CUDA artifacts, without an executable or GPU, so it runs with examples off.
   `tools.build_detection` configures small projects to check automatic
-  toolchain and CUDA selection. `tools.benchmark_report` checks that benchmark
-  comparisons reject incompatible runs and missing coverage.
-  `tools.benchmark_stopping`, `tools.adaptive_bench`,
-  `tools.benchmark_calibration`, `tools.aa_runner` and
-  `tools.aa_noise_advisory` check the
-  benchmark tools' stopping rules, adaptive runner, A/A calibration and stored
-  A/A evidence on synthetic or recorded data, without a GPU.
+  toolchain and CUDA selection.
 
 Assembly routing inspects a compiled object header. It does not assume the C
 compiler targets the same platform as the C++ compiler:
@@ -753,7 +822,6 @@ The Python checks take a scratch directory and need no build:
 ```sh
 python tests/tools/test_runner.py build/scratch/runner
 python tests/tools/test_cuda_runner.py build/scratch/cuda_runner
-python tests/tools/test_record_performance.py build/scratch/record_performance
 python tests/tools/test_suite_policy.py
 python tests/tools/test_cmake_helpers.py build/scratch/cmake_helpers
 ```
@@ -836,7 +904,8 @@ cases retain coverage of empty tensors and special values.
 
 Then `maximum(relu(x), x) - y` on one-element inputs runs on C and must match
 its reference. GCC 13 at `-O2` once ran out of memory compiling that stage
-(#148), so a regression fails at the compile timeout.
+(#148), so a regression fails at the compile timeout or the compile memory
+limit, whichever it reaches first.
 
 The test prints the seed and backend variant before running it and writes
 `graph.txt`, generated sources and plans to
@@ -1120,11 +1189,6 @@ and on Ubuntu; no CI job runs them. Setting `INTELLECT_DAWN` in the runner
 environment, and configuring `INTELLECT_CHROMIUM` for the browser test, would
 let them run. Run them locally on a machine with Dawn and a GPU, as
 [WebGPU](webgpu.md) describes.
-
-The separate manual **Benchmarks** workflow uses the same runner and GPU queue.
-It captures CPU and CUDA timings, validates results and uploads measurements
-with an optional comparison against an earlier run. See
-[Manual local workflow](benchmarks.md#manual-local-workflow).
 
 The `ci-cuda` preset enables CUDA and `INTELLECT_REQUIRE_CUDA_TESTS`, so missing
 hardware or runtime prerequisites fail instead of skipping. Examples are on,

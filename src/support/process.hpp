@@ -2,6 +2,7 @@
 #define INTELLECT_SUPPORT_PROCESS_HPP
 
 #include <chrono>
+#include <cstdint>
 #include <filesystem>
 #include <map>
 #include <optional>
@@ -57,6 +58,22 @@ struct Request {
   // is killed when it ends. Without a timeout or own_group it stays in our
   // group, where a terminal's Ctrl+C and a kill of our group reach it.
   std::optional<std::chrono::milliseconds> timeout;
+  // Output::File only. Bytes the child and everything it starts may hold
+  // together, measured every 200 ms. On Linux and macOS that is the child and
+  // its descendants, found through each process's parent, so a process whose
+  // parent exits before it is no longer counted: on Linux their resident and
+  // swapped memory, on macOS their physical footprint. On Windows it is the
+  // most the child's job has committed. Other systems do not enforce it. Over
+  // the limit, the child and the descendants found then are killed, or its
+  // group when a timeout gave it one. The limit leaves the child's process
+  // group as it is.
+  std::optional<std::uint64_t> memory_limit;
+  // POSIX. Before a timeout or the memory limit kills the child, the process
+  // holding the most memory among the child and its descendants that catch
+  // SIGABRT gets one and this long for the child to end, so a compiler such as
+  // GCC's cc1 can report the function it was compiling. A process that does
+  // not catch SIGABRT never gets it, since it would dump core. 0: none.
+  std::chrono::milliseconds report_grace{0};
 #ifdef _WIN32
   // Empty: ours. Windows also searches the child's directory for DLLs.
   std::filesystem::path directory;
@@ -75,6 +92,7 @@ struct Exit {
     Exited,   // value is the exit code
     Signaled, // value is the signal
     TimedOut, // value is the timeout in milliseconds
+    MemoryLimit, // value is the memory limit in bytes
     Unknown,  // the host ignores SIGCHLD or reaped the child itself
   };
   Kind kind = Kind::Unknown;
@@ -86,7 +104,7 @@ struct Exit {
 };
 
 // Throws std::runtime_error when argv[0] is not a program,
-// std::invalid_argument for a timeout without Output::File, and
+// std::invalid_argument for a timeout or memory limit without Output::File, and
 // std::system_error when it cannot start.
 class Child {
 public:
@@ -95,8 +113,8 @@ public:
   Child &operator=(const Child &) = delete;
   ~Child(); // kills and reaps a child that wait() has not returned for
 
-  // Until the child ends or the request's timeout passes. Later calls return
-  // the first result.
+  // Until the child ends, the request's timeout passes or it exceeds the
+  // memory limit. Later calls return the first result.
   Exit wait();
 #ifdef _WIN32
   // Ends an Output::File child's job. Safe from a console control handler.
@@ -108,6 +126,7 @@ public:
 
 private:
   std::optional<std::chrono::milliseconds> timeout;
+  std::optional<std::uint64_t> memory_limit;
   std::chrono::steady_clock::time_point started;
   std::optional<Exit> result;
 #ifdef _WIN32
@@ -116,6 +135,7 @@ private:
 #else
   pid_t pid = 0;
   bool group = false;
+  std::chrono::milliseconds report_grace{0};
 #endif
 };
 }

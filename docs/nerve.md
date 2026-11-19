@@ -230,8 +230,58 @@ int main() {
 - A GPU error names the stage that faulted, counted across the whole program,
   and the address and access, as [for a kernel](#errors).
 - `cuda_timings()` and `cuda_graphs()` throw on Nerve, as they do on the CPU.
+  `nerve_timings()` returns the program's [stage times](#time-each-stage).
 - `nerve.compile_cache_directory` reaches every stage, so a second compile of
   the same program in any process makes no NVRTC call.
+
+## Time each stage
+
+Set `CompileOptions::nerve.stage_timing`, or `NerveOptions::stage_timing`, to
+have each launch write a GPU timestamp as it finishes. `timings().stage_ms`
+then holds one GPU time per launch of the last run, in launch order, as with
+[CUDA's stage timing](cuda.md#per-stage-timing):
+
+```cpp
+CompileOptions options{Device::nerve()};
+options.nerve.stage_timing = true;
+auto kernel = Kernel::compile(nn::log_softmax(x), options);
+kernel.run();
+kernel.nerve().timings().stage_ms; // one GPU time per launch, in launch order
+```
+
+- Each entry runs from the end of the previous launch to the end of its own.
+  The first runs from the run's start, which the channel records just before
+  the first launch.
+- A timed run waits for its launches: `run_device` returns once they finish,
+  not once they are queued. Untimed runs queued before it finish first.
+- Without the option, a run sends no extra command and its launch descriptors
+  write no timestamps.
+- The timestamps do not wait for the GPU to go idle, as the run's final write
+  does, so every timed run checks that each one landed and throws
+  `std::runtime_error` naming the stage whose timestamp did not.
+- The RTX 3060 Ti records the end of a launch to 1.024 µs and the run's start
+  to 32 ns, so a stage time is good to about a microsecond. A launch that ends
+  within that microsecond of the timestamp before it reads 0.
+- In five kernels measured on the RTX 3060 Ti, each stage read 1.1 to 2.1 µs less
+  than the CUDA backend's stage time for the same kernel. A CUDA stage runs
+  from one event to the next, which can include the host submitting the
+  launch, while a Nerve launch starts the next one on the GPU. The
+  [measurements](https://github.com/KrispWaffle/intellect/tree/main/benchmarks/2026-11-19-nerve-stage-timing)
+  list both per stage.
+- The run's start is stamped before the GPU switches to this context. When
+  another context ran on the GPU since the last run, such as a CUDA context
+  in the same process, the first launch's time includes that switch: about
+  80 µs on the RTX 3060 Ti.
+- A GPU error names the same stage with stage timing on. A run that throws,
+  and a run without launches, leave `stage_ms` empty.
+- A program times every launch of every stage. `nerve_timings()` on a `jit()`
+  function, given its input shapes, or on a `ResidentTrainStep` returns one
+  entry per launch of the whole program, in order. Each stage's first launch
+  runs from the end of the previous stage's last launch. `nerve_timings()`
+  throws `std::logic_error` on another device, as `cuda_timings()` does on
+  Nerve. It reports the program's last run: a call rejected before the
+  program runs, such as one with the wrong number of outputs, leaves it as it
+  was, as with `cuda_timings()`.
 
 ## Cache compiled code
 
@@ -243,7 +293,7 @@ and writing launch descriptors still happen on every compile.
 
 A record's key covers the complete source, the NVRTC options including the
 target (`sm_86` or `sm_120`), the NVRTC version, and the build fingerprint of
-the CUDA backend's [PTX cache](benchmarks.md#caches-and-output). GPUs of
+the CUDA backend's [PTX cache](benchmarks.md#ptx-cache). GPUs of
 different generations, and the CUDA backend, can share one directory without
 reading each other's records. Records use the
 [module cache](api.md#module-cache) format: a damaged record compiles again,
@@ -293,6 +343,11 @@ flowchart LR
   holds back the next queued run, so runs never overlap. The host waits for a
   run by polling the word until it reaches the run's number. A wait that
   outlasts about a millisecond starts yielding the CPU between polls.
+- **Timestamps.** With [stage timing](#time-each-stage), each launch
+  descriptor also writes the launch's number and then the GPU's nanosecond
+  timer to pinned host memory as the launch finishes. A command before the
+  first launch waits for the GPU to go idle and writes the run's start the same way. The host clears them
+  before the run and reads them after the run's sequence number arrives.
 - **Transfers.** `upload` and `download` go through 8 MiB of pinned host
   memory and the GPU's copy engine, one piece at a time.
 
@@ -306,6 +361,7 @@ every stage's constant buffer and asks the GPU to drop what it cached of them.
 |---|---|---|
 | Kernel stacks | 162 MiB on an RTX 5070 for kernels with small frames; grows with the largest frame | GPU, allocated by the first compile |
 | Transfer staging | 8 MiB | Host, pinned |
+| Stage timestamps | 16 bytes per launch plus 16, rounded up to 4 KiB, for each kernel or program stage compiled with stage timing | Host, pinned |
 | Control memory (rings, code, launch descriptors) | 2 MiB slabs, as needed | GPU, mapped into the process |
 | Each device buffer and scratch buffer | Its size, rounded up to 4 KiB, or to 2 MiB from 8 MiB | GPU |
 
@@ -342,7 +398,7 @@ to its compute engine.
   through the CUDA driver library, so a compile for Nerve keeps its plan with
   the compile search on, and `search_schedule` rejects a Nerve device. Search
   on `Device::cuda` and compile the kernel it returns on Nerve.
-- No equivalent of the CUDA backend's graphs, tuning or stage timing.
+- No equivalent of the CUDA backend's graphs or tuning.
   `CompileOptions::cuda` options are rejected on Nerve.
 - One context runs one kernel or program at a time: queued runs follow each
   other and never overlap. A wait has no timeout: a kernel that never finishes holds its context,

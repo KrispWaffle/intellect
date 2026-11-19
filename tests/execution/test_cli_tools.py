@@ -323,7 +323,7 @@ int main() {
         failed_table = source("profile", "--format", "table", program, "fail-only").stdout
         assert "Failed" in failed_table and re.search(r"\b0\s+1\s+-\s+-", failed_table), failed_table
         nested = source("profile", "--format", "table", resident).stdout
-        assert all(label in nested for label in ("Native stages", "Programs", "Resident steps")), nested
+        assert all(f"\n{label}\n" in nested for label in ("Stages", "Programs", "Resident steps")), nested
         assert "Do not sum" in nested, nested
         graph_table = run("inspect", "--format", "table", "matmul").stdout
         assert "[2,3]" in graph_table and "[3,2]" in graph_table and "[2,2]" in graph_table, graph_table

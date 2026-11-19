@@ -26,7 +26,7 @@ else()
 endif()
 
 find_program(INTELLECT_TEST_NODE NAMES node nodejs
-    DOC "Optional Node.js runtime for viewer layout tests")
+    DOC "Optional Node.js runtime for the viewer and WebGPU loader tests")
 
 set(INTELLECT_TEST_SUITES codegen jit nn viz schedule execution cuda webgpu tools examples)
 set(INTELLECT_TEST_LABELS ${INTELLECT_TEST_SUITES}

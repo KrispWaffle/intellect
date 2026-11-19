@@ -455,13 +455,15 @@ the permuted input, and the sum reads it in place
 
 With stride 1, padding 1 and the default options, a 3x3 pool takes 2
 stages forward, the padded input and then the windows read from it. Backward
-through `sum(y * y)`, `avg_pool2d` takes 6 stages and `max_pool2d` 13. With a
-7x7 kernel and padding 3 they take 10 and 53. On WGSL, `max_pool2d` takes 15
-and 71. For each kernel position, the
-upstream gradient `2y` and the input gradient both read the mask of windows
-whose kept maximum sits there, so `max_pool2d` stores the `k * k` masks and
-takes `k * k + 4` stages. A backward that does not read `y`, such as through
-`sum(y)`, takes 3.
+through `sum(y * y)`, `avg_pool2d` takes 6 stages and `max_pool2d` 4: the
+padded input, the kernel position each window keeps, `y`, and the input
+gradient. With a 7x7 kernel and padding 3 they take 10 and 4, on every
+backend. For each kernel position, the upstream gradient `2y` and the input
+gradient both read the mask of windows whose kept maximum sits there, one
+comparison of the stored kept position with a constant, so each of the two
+stages evaluates the mask instead of reading it stored
+([stored and recomputed values](performance.md#stored-and-recomputed-values)).
+A backward that does not read `y`, such as through `sum(y)`, takes 3.
 
 The shared numeric cases hold every backend, x86 assembly and CUDA included, bit
 for bit to references that add in the orders above, including NaN, infinities,
@@ -506,18 +508,21 @@ nothing in every schedule mode: fused loops read the operand at the broadcast
 index for `expand`, the same flat index for `reshape`, and the permuted index
 for `permute`. An operand that is an expression is evaluated at that index.
 On the CPU, those indices are sums of [loop indices](performance.md#cpu-loop-nests). A
-value below a fused `reshape` or `permute` that also has another consumer is
-stored once, so no value is evaluated once per path. A node that reads a value
+value below a fused `reshape` or `permute` that also has another consumer, or
+that two stages read, is evaluated once per path unless the plan stores it,
+and the plan stores it when evaluating it twice costs more than a store
+([stored and recomputed values](performance.md#stored-and-recomputed-values)).
+A node that reads a value
 twice, as `d * d` does, evaluates it once and counts as one consumer, so
 `transpose(d * d)` is one stage. A fused `slice` reads its
 operand at `start + step * c` on each axis, and a fused `pad` at `c - before`,
 selecting `value` where that falls outside the operand. Index arithmetic has no
 signed values, so `pad` tests `c - before` as an unsigned int and reads a
-clamped index. A value below a `slice` or `pad` that has another consumer is
-stored once too, unless it is only reshapes, permutes, slices and broadcasts
-of an input, of a stored result, or of a shared `pad`, which is stored: each
-consumer then reads that data in place, as every window of the pools reads
-the stored padded input. A `pad` that a sum reads more than once per element
+clamped index. The same rule applies below a `slice` or `pad` that has
+another consumer. Reshapes, permutes, slices and broadcasts of an input, of a
+stored result, or of a shared `pad`, which is stored, cost no more than the
+load a stored copy would: each consumer reads that data in place, as every
+window of the pools reads the stored padded input. A `pad` that a sum reads more than once per element
 is stored too, so the sum's terms read it in place. Such a view of stored data
 is read in place even when two stages evaluate it, as two convolutions of one
 input share a window view. A matmul never reads a `slice` or `pad` in place, and neither
@@ -596,8 +601,8 @@ Generated C, LLVM IR and CUDA widen with integer operations and one exact
 multiply by 2^112 for f16, which needs subnormals to survive (no
 flush-to-zero; NVRTC runs with `--ftz=false`). WebGPU may flush subnormals
 and assume no infinity or NaN in float arithmetic, so WGSL widens bf16 with
-integer operations and `bitcast`, and f16 with `unpack2x16float` for normal
-values and integer operations for zeros, subnormals, infinities and NaN; it
+integer operations and `bitcast`, and f16 likewise, apart from a subnormal
+`m` times 2^-24, which it computes exactly as `f32(m)` times 2^-24; it
 reads each narrow input as packed `u32` words, two elements to a word. WGSL
 lets an implementation flush a subnormal that `bitcast` produces, so a bf16
 subnormal is exact on WebGPU only where the implementation keeps it, as every

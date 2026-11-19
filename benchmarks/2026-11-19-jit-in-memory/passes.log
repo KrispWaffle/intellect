@@ -1,0 +1,8 @@
+pass 1 base gcc 2026-11-19T10:27:11Z load 5.95 5.07 4.14
+pass 1 new gcc 2026-11-19T10:41:54Z load 1.19 2.29 3.08
+pass 2 base gcc 2026-11-19T10:46:13Z load 1.63 1.76 2.64
+pass 2 new gcc 2026-11-19T10:48:32Z load 1.24 1.55 2.44
+pass 1 base clang 2026-11-19T10:53:06Z load 2.49 3.04 2.91
+pass 1 new clang 2026-11-19T10:56:47Z load 1.20 2.04 2.53
+pass 2 base clang 2026-11-19T10:58:40Z load 1.33 1.77 2.37
+pass 2 new clang 2026-11-19T11:00:39Z load 1.26 1.59 2.23

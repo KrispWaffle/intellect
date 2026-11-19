@@ -12,6 +12,7 @@
 #include <cstdint>
 #include <limits>
 #include <mutex>
+#include <numeric>
 #include <optional>
 
 namespace nerve_detail {
@@ -33,9 +34,11 @@ struct ProgramExecutor::Impl {
   std::vector<std::optional<std::uint64_t>> versions;
   std::vector<ValueId> state_inputs;
   std::string what;
+  NerveTimings times;
   unsigned parity = 0;
   bool has_swaps = false, committable = false;
   bool invalidate_caches = true;
+  bool timed = false;
 
   explicit Impl(program_detail::ProgramPlan plan) : plan(std::move(plan)) {}
   ~Impl() noexcept {
@@ -94,9 +97,11 @@ ProgramExecutor::ProgramExecutor(program_detail::ProgramPlan program, NerveOptio
 
   const NerveContext context = options.context ? *options.context : NerveContext::create(options.device);
   p.device = ProgramAccess::state(context);
+  p.timed = options.stage_timing;
   p.stages.reserve(plan.stages.size());
   for (const auto &stage : plan.stages) {
-    p.stages.push_back(NerveKernel::compile(stage.kernel, NerveOptions{options.device, context, options.compile_cache_directory}));
+    p.stages.push_back(NerveKernel::compile(
+        stage.kernel, NerveOptions{options.device, context, options.compile_cache_directory, options.stage_timing}));
     if (ProgramAccess::has_launches(p.stages.back())) p.chain.push_back(p.stages.size() - 1);
   }
   p.what = "running a program of " + std::to_string(plan.stages.size()) + " stages";
@@ -179,6 +184,7 @@ void ProgramExecutor::download(std::span<const program_detail::ProgramDownload> 
 
 void ProgramExecutor::run() {
   Impl &p = checked();
+  p.times.stage_ms.clear();
   const auto &values = p.plan.values;
   p.committable = false;
   for (ValueId id = 0; id < values.size(); ++id)
@@ -206,12 +212,28 @@ void ProgramExecutor::run() {
         p.invalidate_caches |= ProgramAccess::rewrite(p.stages[i], b.argument_index,
                                           p.slots[p.slot(stage.binding_values[b.argument_index])].address);
   }
+  if (p.timed)
+    for (size_t i : p.chain) ProgramAccess::clear_stamps(p.stages[i]);
   if (!p.chain.empty()) ProgramAccess::run(p.stages[p.chain.front()], p.invalidate_caches, p.what, p.chain_stages);
   p.device->drain();
   p.invalidate_caches = false;
+  std::vector<double> ms, stage_totals;
+  if (p.timed && !p.chain.empty()) {
+    std::uint64_t since = ProgramAccess::start_ns(p.stages[p.chain.front()]);
+    for (size_t i : p.chain) {
+      const size_t before = ms.size();
+      since = ProgramAccess::append_times(p.stages[i], since, ms);
+      stage_totals.push_back(std::accumulate(ms.begin() + before, ms.end(), 0.0));
+    }
+  }
   p.ready = std::move(ready);
   p.committable = true;
+  p.times.stage_ms = std::move(ms);
+  for (size_t c = 0; c < stage_totals.size(); ++c)
+    source_capture::stage_time(ProgramAccess::capture_id(p.stages[p.chain[c]]), stage_totals[c]);
 }
+
+const NerveTimings &ProgramExecutor::timings() const { return checked().times; }
 
 void ProgramExecutor::commit() noexcept {
   if (!impl || !impl->committable) return;
@@ -241,5 +263,6 @@ void ProgramExecutor::upload_inputs(std::span<const program_detail::ProgramUploa
 void ProgramExecutor::download(std::span<const program_detail::ProgramDownload>) const { disabled(); }
 void ProgramExecutor::run() { disabled(); }
 void ProgramExecutor::commit() noexcept {}
+const NerveTimings &ProgramExecutor::timings() const { disabled(); }
 }
 #endif

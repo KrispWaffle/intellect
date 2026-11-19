@@ -35,9 +35,10 @@ int main(int argc, char **argv)
 {
   try
   {
-    const char *usage = "usage: gpt2 MODEL_DIR [--cpu|--cuda|--webgpu] [--context N] [--top K] [PROMPT...]";
+    const char *usage = "usage: gpt2 MODEL_DIR [--cpu|--cuda|--webgpu] [--context N] [--top K] [--bf16] [PROMPT...]";
     Device device = CudaJitKernel::availability().available ? Device::cuda() : Device::cpu();
     int context = 64, top = 10;
+    bool bf16 = false;
     std::filesystem::path dir;
     std::string prompt;
     auto number = [&](int &i)
@@ -62,6 +63,8 @@ int main(int argc, char **argv)
         context = number(i);
       else if (arg == "--top")
         top = number(i);
+      else if (arg == "--bf16")
+        bf16 = true;
       else if (arg == "--help")
       {
         std::cout << usage << '\n';
@@ -76,7 +79,8 @@ int main(int argc, char **argv)
       throw std::runtime_error(usage);
 
     gpt2::Tokenizer tokenizer(dir);
-    auto weights = nn::load(dir / "model.safetensors", nn::HalfFloats::Widen);
+    auto weights = bf16 ? nn::load(dir / "model.safetensors", nn::HalfFloats::Keep, nn::Float32s::RoundToBF16)
+                        : nn::load(dir / "model.safetensors", nn::HalfFloats::Widen);
     const int max_context = gpt2::weight(weights, "wpe.weight")->shape[0];
     if (context > max_context)
       throw std::runtime_error("--context must be at most " + std::to_string(max_context));

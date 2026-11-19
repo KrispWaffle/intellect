@@ -109,6 +109,9 @@ const CudaTimings &ResidentTrainStep::cuda_timings() const {
 const CudaGraphInfo &ResidentTrainStep::cuda_graphs() const {
   return *checked().function.cuda_graphs({});
 }
+const NerveTimings &ResidentTrainStep::nerve_timings() const {
+  return *checked().function.nerve_timings({});
+}
 
 ResidentTrainStep compile_resident(Optimizer &optimizer, const TensorPtr &loss,
                                    const CompileOptions &options, std::source_location where) {

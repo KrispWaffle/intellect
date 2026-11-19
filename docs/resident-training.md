@@ -137,7 +137,9 @@ const auto &activity = train.cuda_graphs();
 loss and one new value per state target) and the logical size of one copy of
 the state targets. The size excludes alternate buffers, intermediates and
 scratch. `cuda_timings()` and `cuda_graphs()` report CUDA diagnostics and
-throw for a CPU session. The returned references belong to the session.
+throw for a CPU or Nerve session. `nerve_timings()` reports a Nerve session's
+[stage times](nerve.md#time-each-stage) and throws on other devices. The
+returned references belong to the session.
 
 Returning a scalar loss requires synchronization and a small readback on every
 step. Batch inputs, the learning rates and Adam's correction scalars are refreshed
