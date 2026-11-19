@@ -682,6 +682,9 @@ back to the elements it read and +0 to the rest, as a `pad`, with a reshape
 that spaces the gradient out for a step above 1. `pad` sends its operand the
 gradient of the copied elements and nothing to `value`. `concat`, `stack` and
 `split` differentiate through the pads, reshapes and slices they build.
+A [hand-written operation](cuda.md#hand-written-operations) has only the
+gradient you pass to `cuda_op()`. Without one, `gradients()` throws
+`std::invalid_argument` naming the operation when a parameter lies below it.
 
 `detach(x)` is a forward identity that stops gradients at
 that node (`stop_gradient`). It retains the live expression, so later input

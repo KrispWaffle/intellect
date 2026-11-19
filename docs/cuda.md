@@ -390,8 +390,8 @@ block larger than `__launch_bounds__` allows. None of these poison the context.
 `cuda_op(op, inputs, output_shape)` puts a CUDA function you wrote yourself
 into a graph. Its inputs are other tensors' values and its output feeds
 ordinary operations, so it runs wherever a CUDA graph does: `Kernel::compile`,
-[`jit()`](api.md#function-jit) programs and CUDA graph replay. `intellect emit`
-and `inspect` show its stage.
+[`jit()`](api.md#function-jit) programs, training steps and CUDA graph replay.
+`intellect emit` and `inspect` show its stage.
 A `CudaOp` describes the function:
 
 ```cpp
@@ -450,6 +450,27 @@ is the complete program. Run it with `intellect examples/basics/cuda_op.cpp`.
       hand-written stage.
     - The [schedule search](performance.md#schedule-search) has no move for its
       stage, and a plan that gives it another schedule is invalid.
+- **Gradients.** `cuda_op(op, inputs, output_shape, gradient)` takes the
+  operation's gradient as a function of its inputs, its output and the
+  gradient of its output, returning one tensor per input, each of that input's
+  shape, or `nullptr` for an input that gets none. It may build them from
+  ordinary operations or from further hand-written ones, and must not capture
+  the output, which it is passed. Without a gradient, `gradients()` throws
+  `std::invalid_argument("gradients: cuda_op <entry> has no gradient; pass one
+  to cuda_op() to differentiate through it")` when a parameter lies below the
+  operation, and is unaffected otherwise. A gradient that returns another count
+  or a tensor of another shape throws `std::invalid_argument`.
+
+```cpp
+auto w = tensor({8}, std::vector<float>(8, 0.5f));
+auto z = cuda_op({.source = source, .entry = "scaled_add", .grid = 2, .block = 4},
+                 {w, y}, {8},
+                 [](const TensorList &in, const TensorPtr &, const TensorPtr &g) -> TensorList {
+                   return {g * tensor(2.0f), g};
+                 });
+nn::SGD sgd({w}, 0.01f);
+auto step = sgd.compile(sum(z * z), Device::cuda());
+```
 
 `cuda_op()` throws `std::invalid_argument` before any CUDA work, even in a build
 without CUDA, for a launch description that `compile_source` would reject, with

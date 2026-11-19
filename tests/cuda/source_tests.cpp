@@ -590,10 +590,47 @@ static void cuda_op_protections() {
   }
 }
 
+static void cuda_op_gradients() {
+  auto x = tensor({8}, {1, 2, 3, 4, 5, 6, 7, 8}), w = tensor({8}, {8, 7, 6, 5, 4, 3, 2, 1});
+  const std::string refused = "gradients: cuda_op twice has no gradient; pass one to cuda_op() to differentiate through it";
+  rejects_exactly<std::invalid_argument>([&] { gradients(sum(cuda_ops::twice(w)), {w}); },
+                                         "a parameter below an operation without a gradient", refused);
+  rejects_exactly<std::invalid_argument>([&] { gradients(sum(cuda_ops::twice(w * x)), {x}); },
+                                         "a parameter two steps below", refused);
+  check(gradients(sum(cuda_ops::twice(x) * w), {w}).size() == 1, "an operation above no parameter needs no gradient");
+  const auto scalar = cuda_op(cuda_ops::elementwise("twice", {"x"}, "__fmul_rn(x[i], 2.0f)", 1), {sum(x)}, {});
+  check(gradients(scalar, {w}).size() == 1, "an output that is an operation above no parameter needs no gradient");
+
+  std::vector<TensorPtr> seen_inputs;
+  TensorPtr seen_output, seen_upstream;
+  auto ab = [&](CudaOpGradient gradient) {
+    auto op = cuda_op(cuda_ops::elementwise("times", {"a", "b"}, "__fmul_rn(a[i], b[i])", 8), {x, w}, {8},
+                      std::move(gradient));
+    return std::pair{op, sum(op)};
+  };
+  auto mark = tensor({8}, std::vector<float>(8, 3.0f));
+  auto [op, loss] = ab([&](const auto &inputs, const auto &output, const auto &upstream) {
+    seen_inputs = inputs; seen_output = output; seen_upstream = upstream;
+    return std::vector<TensorPtr>{mark, nullptr};
+  });
+  const auto grads = gradients(loss, {x, w});
+  check(seen_inputs == op->src && seen_output == op && seen_upstream && seen_upstream->shape == op->shape,
+        "the gradient gets the operation's inputs, the operation and an upstream gradient of its shape");
+  check(grads[0] == mark, "an input's gradient is the one the operation's gradient returns");
+  check(gradients(loss, {w})[0]->shape == w->shape, "an input given nullptr gets the zero gradient of its shape");
+  rejects_exactly<std::invalid_argument>(
+      [&] { gradients(ab([](const auto &, const auto &, const auto &upstream) { return TensorList{upstream}; }).second, {x}); },
+      "a gradient of one tensor for two inputs", "gradients: cuda_op times's gradient returned 1 tensors for 2 inputs");
+  rejects_exactly<std::invalid_argument>(
+      [&] { gradients(ab([](const auto &, const auto &, const auto &) { return TensorList{tensor(1.0f), nullptr}; }).second, {x}); },
+      "a gradient of another shape", "gradients: cuda_op times's gradient 0 has shape [], its input [8]");
+}
+
 int main() {
   try {
     source_descriptions();
     cuda_op_descriptions();
+    cuda_op_gradients();
     cuda_op_sources();
     cuda_op_protections();
     ConstantDivisionSourceTests::run();

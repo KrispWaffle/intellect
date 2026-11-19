@@ -704,7 +704,8 @@ std::shared_ptr<Tensor> stateless_uniform(const std::shared_ptr<Tensor> &seed,
   res->stream = stream;
   return res;
 }
-TensorPtr cuda_op(CudaOp op, std::vector<TensorPtr> inputs, std::vector<int> output_shape) {
+TensorPtr cuda_op(CudaOp op, std::vector<TensorPtr> inputs, std::vector<int> output_shape,
+                  CudaOpGradient gradient) {
   kernel_detail::check_cuda_launch("cuda_op", op.source, op.entry, op.grid, op.block, op.shared_bytes);
   const std::string who = "cuda_op " + op.entry + ": ";
   for (size_t i = 0; i < inputs.size(); ++i) {
@@ -720,6 +721,28 @@ TensorPtr cuda_op(CudaOp op, std::vector<TensorPtr> inputs, std::vector<int> out
   checked_numel(output_shape);
   auto res = make_node(Op::CUDA_OP, std::move(inputs), std::move(output_shape));
   res->cuda_op = std::make_shared<const CudaOp>(std::move(op));
+  if (gradient)
+    res->gradient = [gradient = std::move(gradient),
+                     node = std::weak_ptr<Tensor>(res)](const TensorPtr &upstream) {
+      const auto self = node.lock();
+      const auto &inputs = self->src;
+      const std::string who = "gradients: cuda_op " + self->cuda_op->entry + "'s gradient ";
+      const auto grads = gradient(inputs, self, upstream);
+      if (grads.size() != inputs.size())
+        throw std::invalid_argument(who + "returned " + std::to_string(grads.size()) +
+                                    " tensors for " + std::to_string(inputs.size()) + " inputs");
+      std::vector<std::pair<TensorPtr, TensorPtr>> result;
+      for (size_t i = 0; i < grads.size(); ++i) {
+        if (!grads[i])
+          continue;
+        if (grads[i]->shape != inputs[i]->shape)
+          throw std::invalid_argument(who + std::to_string(i) + " has shape " +
+                                      shape_to_str(grads[i]->shape) + ", its input " +
+                                      shape_to_str(inputs[i]->shape));
+        result.push_back({inputs[i], grads[i]});
+      }
+      return result;
+    };
   return res;
 }
 std::shared_ptr<Tensor> relu(const std::shared_ptr<Tensor> &a) {

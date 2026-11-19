@@ -364,11 +364,18 @@ std::shared_ptr<Tensor> sqrt(const std::shared_ptr<Tensor> &a);
 // Clears the sign bit, so abs(-0) is +0. The gradient is sign(x), which is 0
 // at both zeros and at NaN.
 std::shared_ptr<Tensor> abs(const std::shared_ptr<Tensor> &a);
+// One gradient per input, each of its input's shape or nullptr for an input
+// that gets none, given the operation's inputs, its output and the gradient of
+// its output. It must not capture that output, which is passed in.
+using CudaOpGradient = std::function<std::vector<TensorPtr>(
+    const std::vector<TensorPtr> &inputs, const TensorPtr &output, const TensorPtr &upstream)>;
 // op over inputs as one stage of output_shape that only CUDA and Nerve run;
 // other backends refuse it at generate(). Every input must hold at least one
 // element and be computed or a float32 ARRAY (not a CONST, nor f16 or bf16),
-// and every output dimension must be at least 1.
-TensorPtr cuda_op(CudaOp op, std::vector<TensorPtr> inputs, std::vector<int> output_shape);
+// and every output dimension must be at least 1. gradients() through it calls
+// gradient, and without one throws when a requested parameter lies below it.
+TensorPtr cuda_op(CudaOp op, std::vector<TensorPtr> inputs, std::vector<int> output_shape,
+                  CudaOpGradient gradient = {});
 // Forward identity (stop_gradient); retains a live expression, not a copy.
 std::shared_ptr<Tensor> detach(const std::shared_ptr<Tensor> &a);
 // Uniform floats in [0, 1), each a multiple of 2^-24, that the kernel hashes

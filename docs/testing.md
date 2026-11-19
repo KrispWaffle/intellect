@@ -600,14 +600,21 @@ that the helpers reject bad registrations and set the documented properties.
   operation, and constant and f16 inputs, also behind const folding, a reshape
   or `detach`, to be refused; rejects launches that disagree with the
   operation; requires tuning to skip the kernel and the scratch plan to keep
-  each operation's output apart from what it reads; and rejects forged
-  hand-written stage descriptors. `cuda.op` runs operations on a GPU and
+  each operation's output apart from what it reads; rejects forged
+  hand-written stage descriptors; and requires `gradients()` to refuse an
+  operation without a gradient only when a parameter lies below it, to pass a
+  gradient the operation's inputs, output and upstream gradient, and to reject
+  a gradient of another count or shape. `cuda.op` runs operations on a GPU and
   compares every output, poisoned first, with the same graph of ordinary ops
   bit for bit, through host and device buffers: at the root, between
   elementwise stages, after a reduction, under a matmul, reading one value
   twice, without inputs, with dynamic shared memory, with CUDA graphs, with
   shared scratch, in `jit()` programs, beside tuning, and with one entry name
-  and two bodies in a shared PTX cache. An operation that writes nothing must
+  and two bodies in a shared PTX cache. It compares gradients built from
+  ordinary ops and from further operations, and an input's zero gradient from
+  `nullptr`, with the ordinary graph's, and the parameters after three SGD
+  steps through an operation with those of the same steps through ordinary
+  ops. An operation that writes nothing must
   fail the comparison.
   In CUDA-enabled builds, `cuda.compile` needs NVRTC but no GPU; `cuda.smoke`
   independently exercises NVRTC and the driver; `cuda.hardware`,

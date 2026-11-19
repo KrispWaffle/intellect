@@ -287,6 +287,13 @@ std::vector<TensorPtr> gradients(const TensorPtr &output,
                                   : g);
       break;
     }
+    case Op::CUDA_OP:
+      if (std::any_of(t->src.begin(), t->src.end(),
+                      [&](const TensorPtr &s) { return needs.count(s.get()) != 0; }))
+        throw std::invalid_argument("gradients: cuda_op " + t->cuda_op->entry +
+                                    " has no gradient; pass one to cuda_op() to "
+                                    "differentiate through it");
+      break;
     default:
       throw std::invalid_argument("gradients: cannot differentiate " +
                                   op_to_str(t->op));

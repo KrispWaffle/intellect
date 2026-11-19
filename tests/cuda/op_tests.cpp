@@ -136,6 +136,58 @@ static void program() {
     check(std::bit_cast<std::uint32_t>(v) == 0xdedededeu, "a program's unwritten output keeps its poison");
 }
 
+// a * x + y with the gradients the ordinary ops would get: g * x for a, g * a
+// for x and g for y, from ordinary ops or from further operations.
+static TensorPtr differentiable_axpy(const TensorPtr &a, const TensorPtr &x, const TensorPtr &y, bool by_op) {
+  return cuda_op(elementwise("axpy", {"a", "x", "y"}, "__fadd_rn(__fmul_rn(a[i], x[i]), y[i])", a->numel()),
+                 {a, x, y}, a->shape,
+                 [by_op](const TensorList &in, const TensorPtr &, const TensorPtr &g) -> TensorList {
+                   if (by_op)
+                     return {times(g, in[1]), times(g, in[0]), g};
+                   return {g * in[1], g * in[0], g};
+                 });
+}
+
+static void gradient_values() {
+  HostRandom rng(17);
+  auto a = random(rng, {4, 37}), x = random(rng, {4, 37}), y = random(rng, {4, 37});
+  for (bool by_op : {false, true}) {
+    const std::string how = by_op ? " from operations" : " from ordinary ops";
+    auto z = differentiable_axpy(a, x, y, by_op), twin = a * x + y;
+    const auto got = gradients(sum(exp(z * tensor(1e-4f)) * z), {a, x, y});
+    const auto want = gradients(sum(exp(twin * tensor(1e-4f)) * twin), {a, x, y});
+    for (size_t i = 0; i < got.size(); ++i)
+      same(got[i], want[i], on_cuda(), "gradient " + std::to_string(i) + how);
+  }
+  auto partial = cuda_op(elementwise("times", {"a", "b"}, "__fmul_rn(a[i], b[i])", a->numel()), {a, x}, a->shape,
+                         [](const TensorList &in, const TensorPtr &, const TensorPtr &g) -> TensorList {
+                           return {g * in[1], nullptr};
+                         });
+  const auto got = gradients(sum(partial), {a, x}), want = gradients(sum(a * detach(x)), {a, x});
+  same(got[0], want[0], on_cuda(), "the gradient of an input that gets one");
+  same(got[1], want[1], on_cuda(), "the zero gradient of an input given nullptr");
+}
+
+static void training() {
+  HostRandom rng(19);
+  const auto a0 = host_random(rng, {4, 37}), y0 = host_random(rng, {4, 37});
+  auto x = random(rng, {4, 37});
+  std::vector<TensorList> parameters;
+  for (bool by_op : {false, true}) {
+    auto a = tensor(a0.shape, a0.values), y = tensor(y0.shape, y0.values);
+    auto z = by_op ? differentiable_axpy(a, x, y, true) : a * x + y;
+    nn::SGD sgd({a, y}, 1e-5f);
+    auto step = sgd.compile(sum(z * z), Device::cuda());
+    for (int i = 0; i < 3; ++i) step();
+    parameters.push_back({a, y});
+  }
+  for (size_t i = 0; i < 2; ++i)
+    equal_bits(std::as_const(*parameters[1][i]).values(), std::as_const(*parameters[0][i]).values(),
+               "parameter " + std::to_string(i) + " after three SGD steps through an operation");
+  const auto moved = std::as_const(*parameters[1][0]).values();
+  check(std::isfinite(moved[0]) && moved[0] != a0.values[0], "the steps moved the parameters and kept them finite");
+}
+
 static void tuning() {
   HostRandom rng(13);
   auto a = random(rng, {64, 64}), b = random(rng, {64, 64});
@@ -186,6 +238,8 @@ int main(int argc, char **argv) {
     unwritten();
     scratch_sharing();
     program();
+    gradient_values();
+    training();
     tuning();
     compile_cache();
     std::cout << "CUDA operations: " << checks << " checks passed\n";
