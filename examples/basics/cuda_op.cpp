@@ -8,8 +8,6 @@
 #include <string>
 #include <vector>
 
-// The function rounds as intellect's own CUDA does (__fmul_rn, __fadd_rn), so
-// the same graph of ordinary ops gives the same bits.
 static const char *source = R"(
 __device__ void scaled_add(const float *x, const float *y, float *out) {
   unsigned i = blockIdx.x * blockDim.x + threadIdx.x;
@@ -39,7 +37,6 @@ int main(int argc, char **argv) {
     const std::vector<float> xs{1, 2, 3, 4, 5, 6, 7, 8}, ys{10, 20, 30, 40, 50, 60, 70, 80};
     auto x = tensor({8}, xs), y = tensor({8}, ys);
 
-    // The operation reads x * x, which an earlier stage of the kernel computes.
     auto kernel = Kernel::compile(cuda_op(scaled_add, {x * x, y}, {8}), Device::cuda());
     auto context = kernel.cuda().context();
     auto dx = context.allocate({8}), dy = context.allocate({8}), out = context.allocate({8});
@@ -53,8 +50,6 @@ int main(int argc, char **argv) {
     same_bits(result, Kernel::compile(x * x * tensor(2.0f) + y, Device::cuda()).run(),
               "the operation's output");
 
-    // Its gradient, from ordinary ops: 2 for x and 1 for y. One SGD step
-    // through it moves w as one through the same ordinary ops does.
     auto w = tensor({8}, std::vector<float>(8, 0.5f)), w_twin = tensor({8}, std::vector<float>(8, 0.5f));
     auto z = cuda_op(scaled_add, {w, y}, {8},
                      [](const TensorList &in, const TensorPtr &, const TensorPtr &g) -> TensorList {

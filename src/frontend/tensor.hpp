@@ -72,7 +72,6 @@ enum class Op {
   SLICE,
   PAD,
   RAND,
-  // A hand-written CUDA function over its sources (see cuda_op()).
   CUDA_OP
 };
 // The ops whose `axis` names the table axis their ids index.
@@ -144,7 +143,6 @@ struct Tensor : std::enable_shared_from_this<Tensor> {
   int axis = 0;
   // RAND only: draws from one seed differ by stream.
   std::uint32_t stream = 0;
-  // CUDA_OP only.
   std::shared_ptr<const CudaOp> cuda_op;
   // ARRAY only: refills the values once per optimizer step call, before the
   // call runs, so a random input such as dropout's seed changes for every

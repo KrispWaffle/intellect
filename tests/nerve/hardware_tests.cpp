@@ -725,8 +725,6 @@ static void search_and_training() {
   check(std::vector<float>(after.begin(), after.end()) == std::vector<float>({0.5f, 1.0f, 1.5f}), "an SGD step on Nerve updates the parameter");
 }
 
-// Hand-written operations run on Nerve through the CUDA source, forward and
-// backward, as the same graph of ordinary ops does, bit for bit.
 static void hand_written_operations() {
   HostRandom rng(23);
   auto small = [&](std::vector<int> shape) {

@@ -546,17 +546,21 @@ void scatter_stage(const KernelPlan &plan, const KernelInfo &info, const StagePl
       << "}\n";
 }
 
-// Each distinct source goes in once, in a namespace of its own, so two operations
-// may define functions of the same name.
+std::string emit_source_once_in_namespace(const std::string &source, std::vector<std::string> &sources,
+                                          CudaText &out) {
+  const auto known = std::find(sources.begin(), sources.end(), source);
+  const std::string space = "intellect_op_" + std::to_string(known - sources.begin());
+  if (known == sources.end()) {
+    sources.push_back(source);
+    out << "namespace " << space << " {\n" << source << "\n}\n";
+  }
+  return space;
+}
+
 void op_stage(const KernelPlan &plan, const KernelInfo &info, const StagePlan &stage,
               const KernelLaunch &launch, std::vector<std::string> &sources, CudaText &out) {
   const CudaOp &op = *stage.compute->cuda_op;
-  const auto known = std::find(sources.begin(), sources.end(), op.source);
-  const std::string space = "intellect_op_" + std::to_string(known - sources.begin());
-  if (known == sources.end()) {
-    sources.push_back(op.source);
-    out << "namespace " << space << " {\n" << op.source << "\n}\n";
-  }
+  const std::string space = emit_source_once_in_namespace(op.source, sources, out);
   out << "// " << op.entry << " runs with grid " << op.grid << ", block " << op.block << " and "
       << op.shared_bytes << " bytes of dynamic shared memory.\n"
       << "extern \"C\" __global__ void __launch_bounds__(" << op.block << ") "

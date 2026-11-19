@@ -289,8 +289,6 @@ std::optional<StageSchedule> tile16(const StagePlan &stage) {
 bool tile_eligible(const StagePlan &stage) { return tile16(stage).has_value(); }
 
 bool tuning_admitted(const GeneratedKernel &k) {
-  // Tuning compares candidates by their semantic key, which cannot describe
-  // hand-written source.
   if (std::any_of(k.plan.stages.begin(), k.plan.stages.end(), [](const StagePlan &stage) {
         return stage.schedule.kind == ScheduleKind::CudaOp;
       }))

@@ -17,8 +17,7 @@
 using namespace cuda_ops;
 static std::filesystem::path nvrtc_cache;
 
-// Values within 2.25 in magnitude, so exp and products stay finite.
-static TensorPtr random(HostRandom &rng, std::vector<int> shape) {
+static TensorPtr small(HostRandom &rng, std::vector<int> shape) {
   auto host = host_random(rng, std::move(shape));
   for (float &v : host.values) v *= 1.0f / 64.0f;
   return tensor(host.shape, host.values);
@@ -31,8 +30,6 @@ static CompileOptions on_cuda(ScheduleMode mode = ScheduleMode::Default) {
   return options;
 }
 
-// The graph with hand-written stages and its twin of ordinary ops, each run
-// into poisoned outputs through host and device buffers, give the same bits.
 static void same(const TensorPtr &op, const TensorPtr &ordinary, const CompileOptions &options,
                  const std::string &what) {
   const auto twin = Kernel::compile(ordinary, options), kernel = Kernel::compile(op, options);
@@ -45,7 +42,7 @@ static void same(const TensorPtr &op, const TensorPtr &ordinary, const CompileOp
 
 static void forward() {
   HostRandom rng(20261118);
-  auto a = random(rng, {4, 37}), x = random(rng, {4, 37}), y = random(rng, {4, 37});
+  auto a = small(rng, {4, 37}), x = small(rng, {4, 37}), y = small(rng, {4, 37});
   for (bool graphs : {false, true})
     for (bool sharing : {false, true}) {
       auto options = on_cuda();
@@ -60,7 +57,7 @@ static void forward() {
   same(times(x, x), x * x, on_cuda(), "an operation reading one input twice");
   auto e = exp(x);
   same(times(e, e), e * e, on_cuda(), "an operation reading one stored value twice");
-  auto m = random(rng, {16, 33}), w = random(rng, {16, 16});
+  auto m = small(rng, {16, 33}), w = small(rng, {16, 16});
   for (auto mode : {ScheduleMode::Baseline, ScheduleMode::Default}) {
     same(exp(twice(sum(m, {1}))) + tensor(1.0f), exp(sum(m, {1}) * tensor(2.0f)) + tensor(1.0f),
          on_cuda(mode), "an operation after a reduction, before elementwise ops");
@@ -94,11 +91,11 @@ static void unwritten() {
 
 static void scratch_sharing() {
   HostRandom rng(7);
-  auto x = random(rng, {256});
+  auto x = small(rng, {256});
   auto options = on_cuda();
   options.cuda.reuse_scratch = true;
   const auto ids = reversed_ids(256);
-  const auto op = (reversed(reversed(exp(x))) + tensor(1.0f)) * tensor(2.0f);
+  const auto op = (sequential_reverse(sequential_reverse(exp(x))) + tensor(1.0f)) * tensor(2.0f);
   const auto ordinary = (gather(gather(exp(x), ids), ids) + tensor(1.0f)) * tensor(2.0f);
   const auto kernel = Kernel::compile(op, options);
   const auto &info = kernel.cuda().scratch_info();
@@ -110,7 +107,7 @@ static void scratch_sharing() {
 
 static void program() {
   HostRandom rng(11);
-  auto gain = random(rng, {3, 8});
+  auto gain = small(rng, {3, 8});
   for (bool graphs : {false, true}) {
     FunctionOptions on{Device::cuda()};
     on.compile.cuda.graphs = graphs;
@@ -121,7 +118,7 @@ static void program() {
       return {gain * in[0] + in[1], sum(in[0] * tensor(2.0f), {1})};
     }, on);
     for (int call = 0; call < 2; ++call) {
-      const TensorList inputs{random(rng, {3, 8}), random(rng, {3, 8})};
+      const TensorList inputs{small(rng, {3, 8}), small(rng, {3, 8})};
       const auto got = with_op(inputs), want = ordinary(inputs);
       for (size_t i = 0; i < got.size(); ++i)
         equal_bits(std::as_const(*got[i]).values(), std::as_const(*want[i]).values(),
@@ -138,7 +135,7 @@ static void program() {
 
 static void gradient_values() {
   HostRandom rng(17);
-  auto a = random(rng, {4, 37}), x = random(rng, {4, 37}), y = random(rng, {4, 37});
+  auto a = small(rng, {4, 37}), x = small(rng, {4, 37}), y = small(rng, {4, 37});
   for (bool by_op : {false, true}) {
     const std::string how = by_op ? " from operations" : " from ordinary ops";
     auto z = axpy(a, x, y, by_op), twin = a * x + y;
@@ -159,7 +156,7 @@ static void gradient_values() {
 static void training() {
   HostRandom rng(19);
   const auto a0 = host_random(rng, {4, 37}), y0 = host_random(rng, {4, 37});
-  auto x = random(rng, {4, 37});
+  auto x = small(rng, {4, 37});
   std::vector<TensorList> parameters;
   for (bool by_op : {false, true}) {
     auto a = tensor(a0.shape, a0.values), y = tensor(y0.shape, y0.values);
@@ -178,7 +175,7 @@ static void training() {
 
 static void tuning() {
   HostRandom rng(13);
-  auto a = random(rng, {64, 64}), b = random(rng, {64, 64});
+  auto a = small(rng, {64, 64}), b = small(rng, {64, 64});
   auto options = on_cuda();
   options.cuda.tune.enabled = true;
   const auto kernel = Kernel::compile(matmul(twice(a), b), options);

@@ -550,7 +550,8 @@ static void cuda_op_protections() {
         "tuning admits a matmul over ordinary ops but not one beside a hand-written stage");
 
   auto e = exp(tensor({64}, std::vector<float>(values.begin(), values.begin() + 64)));
-  const auto chain = generate((cuda_ops::reversed(cuda_ops::reversed(e)) + tensor(1.0f)) * tensor(2.0f), cuda);
+  const auto chain = generate(
+      (cuda_ops::sequential_reverse(cuda_ops::sequential_reverse(e)) + tensor(1.0f)) * tensor(2.0f), cuda);
   const auto shared = cuda_detail::prepare_cuda_access(chain, {true, false});
   check(shared->verified_access() && shared->physical_bytes() < shared->logical_bytes(),
         "a kernel with hand-written stages shares scratch");

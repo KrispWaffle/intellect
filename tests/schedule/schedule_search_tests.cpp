@@ -1514,8 +1514,6 @@ void cuda_sum_search(const fs::path &cache, Run run) {
           "CUDA: the Default selection stays within its reordering bound at " + std::to_string(i));
 }
 
-// A search over a plan with a hand-written stage moves only the matmul beside
-// it, and every plan it measures keeps the operation and the result's bits.
 template <class Run>
 void cuda_op_search(const fs::path &cache, Run run) {
   HostRandom rng(20261118);
