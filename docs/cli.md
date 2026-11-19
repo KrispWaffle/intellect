@@ -337,7 +337,7 @@ threads have no capture ID, even if later called on the main thread.
 
 `intellect bench --suite` answers "is intellect faster or slower than last time
 on this machine?" It builds every program in `benchmarks/suite/`, runs each one
-on every device it can (the CPU, then CUDA), and each program checks its
+on every device it can (the CPU, CUDA, Nerve, then WebGPU), and each program checks its
 workloads against host references before timing them. The command prints every
 number with its change since this machine's previous run, records the run in a
 history, and rewrites a stats page from every run there.
@@ -345,7 +345,7 @@ history, and rewrites a stats page from every run there.
 
 ```sh
 build/release/intellect bench --suite                  # anywhere inside a checkout
-build/release/intellect bench --suite --device cuda    # one device: cpu or cuda
+build/release/intellect bench --suite --device cuda    # one device: cpu, cuda, nerve or webgpu
 build/release/intellect bench --suite ~/src/intellect/benchmarks/suite
 ```
 
@@ -356,25 +356,32 @@ so the programs use the same headers as the libraries. `--suite` accepts
 `--device`, `--config`, `--cache-dir` and `--verbose`, all before the folder.
 
 ```text
-cpu   kernels.matmul-1024                   212.4 GFLOP/s    +1.3%  better (was 209.7, 3cfcecc)
-cpu   training.mnist-step                   1.218 ms         +0.2%  worse  (was 1.216, 3cfcecc)
+cpu   kernels.matmul-1024                   212.4 GFLOP/s    +1.3%  noise  (was 209.7, 3cfcecc, noise 2.1%)
+cpu   training.mnist-step                   1.218 ms         +9.6%  worse  (was 1.111, 3cfcecc, noise 0.8%)
 cpu   training.transformer-step             2.731 ms       new
 ```
 
 Each line shows the device, the result, its value and unit, and the change
-since the previous run of the same series that ran that device, with `better`
-or `worse` from the result's direction and the commit it is compared with. A
-result that run did not have shows `new`, and the command then lists any result
-that run had and this one did not. Changes are not tested against noise, so
-read a few percent as no change until repeated runs agree. Results go to stdout
-and notes to stderr.
+since the previous run of the same series that ran that device, with the
+commit it is compared with. A result that run did not have shows `new`, and
+the command then lists any result that run had and this one did not. Results
+go to stdout and notes to stderr.
+
+**Noise band.** Two runs of one series at one commit differ only by noise, so
+the largest spread between such runs (the larger value over the smaller,
+minus 1) is that result's noise band on that machine; runs with uncommitted
+changes do not count. A change within the band prints `noise`, and one beyond
+it `better` or `worse` from the result's direction, with the band after the
+commit. A result with no band yet prints `better` or `worse` for any change
+and no band, so run the suite twice at one commit to set it; later repeats
+only widen it. The page labels its changes the same way.
 
 **Release builds measure.** A build whose `intellect.toml` says `Release`
 records a measurement only from a git checkout with no uncommitted changes to
 tracked files, no untracked files in the suite folder or `src/` that git does
 not ignore, and a build newer than every file in its `src/`; otherwise it lists
 the reasons and exits 1. Before building the programs it takes
-`/tmp/intellect-quiet.lock`, and `/tmp/intellect-gpu.lock` when CUDA is
+`/tmp/intellect-quiet.lock`, and `/tmp/intellect-gpu.lock` when a GPU device is
 planned, the locks the dated `benchmarks/*/run_passes.sh` scripts take, without
 waiting, so its own builds never disturb another holder's measurement. After
 building, it checks that no compiler, build tool, test runner or `intellect_*`
@@ -392,9 +399,12 @@ such as `anja (Debug)`. A series never shares a line or a change with another,
 so rehearsal numbers never mix with Release numbers. Rehearsals take no locks
 and report a busy machine without stopping.
 
-**Devices.** Without `--device`, the suite runs on every device and skips an
-unavailable one with a note. With `--device cuda`, an unavailable CUDA device
-exits 77 and records nothing, unless a program also failed, which exits 1.
+**Devices.** Without `--device`, the suite runs on the CPU, CUDA, Nerve and
+WebGPU (through Dawn, as `INTELLECT_DAWN` or the system loader finds it) and
+skips an unavailable device with a note. With `--device` naming one, an
+unavailable device exits 77 and records nothing, unless a program also failed,
+which exits 1. A program with no workload for a device, such as the Stable
+Diffusion step anywhere but WebGPU, is noted and skipped there.
 
 **Failures.** A program that fails to build or check, crashes, or prints no
 valid `result` line is reported with the end of its output, and nothing is
@@ -408,17 +418,26 @@ defaults to `$XDG_DATA_HOME/intellect/bench` or `~/.local/share/intellect/bench`
 JSON file in its `runs/` folder, named by time, machine, commit and, for a
 rehearsal, build, and written once. Delete a file to drop a run. A file there
 that does not parse stops the command with its name. Every recorded run
-rewrites `index.html` in the history folder from all the runs. It is one file
+rewrites `index.html` in the history folder from all the runs, and
+`intellect bench --page` rewrites it without running anything. It is one file
 with its script and styles inline and loads nothing from the network: a row of
-charts per program (Training, then Kernels, then others), one panel per result
-and device with one line per series, a slider for the last N runs, details on
-hover, and a System table of each series' CPU, GPU, compiler and last commit.
+charts per program (LLMs, Stable Diffusion, Training, Kernels, Compile, then
+others), one panel per result and device with one line per series, a slider
+for the last N runs, details on hover with the change and its noise band, and
+a System table of each series' CPU, GPU, compiler and last commit.
 
-Two machines never write the same run file, so one history can be shared by
-keeping it in a git branch:
+**Sharing the history.** Two machines never write the same run file, so one
+history is shared by keeping it in the repository's orphan branch
+`bench-history`. When the history folder is the top of a git work tree, every
+recorded run first pulls it (`git pull --rebase` when its branch has an
+upstream), then commits its own run file alone and pushes it, pulling once
+more and retrying if the push is rejected. Sharing never fails a run: the
+command says what it could not pull, commit or push, and the run stays
+recorded. `bench --page` pulls the same way before it rewrites the page. Set
+it up once:
 
 ```sh
-# once, from a checkout of the repository (git 2.42 or newer)
+# on the first machine, from a checkout of the repository (git 2.42 or newer)
 git worktree add --orphan -b bench-history ~/intellect-bench-history
 cd ~/intellect-bench-history && echo index.html > .gitignore && git add .gitignore
 git commit -m "Start the benchmark history" && git push -u origin bench-history
@@ -428,16 +447,24 @@ git fetch origin && git worktree add ~/intellect-bench-history bench-history
 
 # on every machine, in your shell profile
 export INTELLECT_BENCH_HISTORY=~/intellect-bench-history
-
-# each week, on each machine
-git -C ~/intellect-bench-history pull --rebase
-build/release/intellect bench --suite
-git -C ~/intellect-bench-history add runs
-git -C ~/intellect-bench-history commit -m "bench: $(hostname)" && git -C ~/intellect-bench-history push
 ```
 
-The page is derived, so it stays out of the branch; the next run rebuilds it
-from every machine's runs.
+The page is derived, so it stays out of the branch. Point a Debug build at
+another folder to keep its rehearsals off the shared branch.
+
+**Serving the page.** The page is one static file, so any file server works.
+On the tailnet, one machine serves it with Tailscale until
+`tailscale serve --https=8447 off`, and `bench --page` there picks up the other
+machines' runs:
+
+```sh
+tailscale serve --bg --https=8447 ~/intellect-bench-history/index.html
+```
+
+**When to run it.** By hand, on each machine, after each merge to `main` and
+from a clean checkout of it. No job runs it: the machines that record are
+shared with builds and tests most of the day, so a scheduled run would mostly
+find the quiet lock held or the machine busy and record nothing.
 
 | Exit | Meaning |
 | --- | --- |

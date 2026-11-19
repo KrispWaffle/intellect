@@ -65,21 +65,29 @@ runs a program from it. `execution.commands` checks command routing, help, and
 `cache clean`. `execution.bench_suite`, registered off Windows like the
 suite itself, runs `bench --suite` on fixture programs
 in `tests/execution/bench_suite/` with a copy of the manifest that says Debug,
-so it rehearses in any configuration, with CUDA hidden. Each fixture breaks one
-rule of `benchmarks/suite/bench.hpp`: it never times, never checks, times a
-call that writes nothing, times a training step that changes no parameter, or
-prints no result line. The test requires each
-failure's own message, and that only the correct program is recorded. It then
-checks the change printed against the series' latest earlier run (and not
-another machine's), the results missing since that run, that the page holds
-every run file and loads nothing, that another machine's run file is left
-untouched, that a damaged run file stops the command, that an unavailable
-`--device cuda` exits 77, or 1 when a program before it failed, and the usage
-errors. Last, it commits a one-program scratch checkout with an untracked file
+so it rehearses in any configuration, on the CPU with CUDA hidden. Each fixture
+breaks one rule of `benchmarks/suite/bench.hpp`: it never times, never checks,
+times a call that writes nothing, times a training step that changes no
+parameter, prints no result line, or prints a result line and a skip line. The
+test requires each failure's own message, that a program whose only workload
+runs on WebGPU is skipped on the CPU without failing, and that only the
+correct program is recorded. It then checks the change printed against the
+series' latest earlier run (and not another machine's), the results missing
+since that run, that two clean runs at one commit set the noise band that
+labels the next change `noise` and that the page holds (and a dirty run at
+that commit does not widen it), that the page holds every run file and loads
+nothing, that another machine's run file is left untouched, that a damaged run
+file stops the command, that an unavailable `--device cuda` exits 77, or 1 when
+a program before it failed, that a run without `--device` notes each of the
+four devices skipped by a program that exits 77, and the usage errors. It
+commits a one-program scratch checkout with an untracked file a one-program scratch checkout with an untracked file
 outside its suite and `src/`, runs it with a Release copy of the manifest while
 holding `/tmp/intellect-quiet.lock`, and requires exit 75 with nothing compiled
 into the cache or recorded. It then adds an untracked program to the scratch
-suite and requires exit 1 naming that file as an uncommitted change. Capture
+suite and requires exit 1 naming that file as an uncommitted change. Last, it
+clones a scratch bare repository twice as a shared history, requires a run
+into the first clone to commit and push its run file and nothing else, and
+`bench --page` in the second clone to pull it into the page. Capture
 regressions also cover custom numeric locales, signed-zero repeat checking, and
 rejected CUDA outputs.
 
@@ -273,9 +281,15 @@ label goes in `INTELLECT_TEST_LABELS` and the table above.
 - is not named, in backticks, on this page. Describe a new test under
   [Coverage](#coverage) in the same change that registers it.
 
+`tools.suite_policy` also checks the path table in the verify skill
+(`.claude/skills/verify/SKILL.md`). It fails if the table names a label outside
+`INTELLECT_TEST_LABELS` or a path that does not exist, or if a directory under
+`src/` that holds files has no row of its own.
+
 `tools.suite_policy_rules` checks each of those rules against a known-bad
-inventory, and `tools.cmake_helpers` configures throwaway projects to check
-that the helpers reject bad registrations and set the documented properties.
+inventory or table, and `tools.cmake_helpers` configures throwaway projects to
+check that the helpers reject bad registrations and set the documented
+properties.
 
 ## Coverage
 
@@ -700,7 +714,7 @@ that the helpers reject bad registrations and set the documented properties.
   its seeds and that e-means reaches Lloyd's 25-epoch mse within 5 epochs.
   Examples that are not about CUDA use the GPU when it is available,
   so their native-JIT tests set `CUDA_VISIBLE_DEVICES=-1`. `example.cpu_schedule_bench`, `example.cpu_schedule_bench.corpus` and the CUDA benchmark tests run
-  smoke captures through `tests/examples/test_cuda_bench.py`, which validates
+  smoke runs through `tests/examples/test_cuda_bench.py`, which validates
   their artifacts. `example.matmul_bench`, `example.matmul_bench_aot` and
   `example.kernel_analysis` run their workers small and require verified
   results. `example.pytorch_bench` runs the native comparison worker, and
@@ -717,28 +731,24 @@ that the helpers reject bad registrations and set the documented properties.
   tests without a GPU.
 - `example.bench_suite` runs the real `benchmarks/suite` through
   `bench --suite --device cpu` as a rehearsal, and requires the recorded results
-  to equal the five workloads its script lists. `example.bench_suite.cuda`
-  does the same on a GPU with `--device cuda`. Neither is registered on
-  Windows, where `bench --suite` does not run.
+  to equal the workloads its script lists for that device, and the diffusion
+  program to report no workload there. `example.bench_suite.cuda`,
+  `example.bench_suite.nerve` and `example.bench_suite.webgpu` do the same on
+  the GPU with `--device cuda`, `nerve` and `webgpu`; the WebGPU list adds the
+  Stable Diffusion step, whose first run peaks at about 10.5 GB of host memory
+  while it uploads the UNet's 3.4 GB of weights. None is registered on Windows,
+  where `bench --suite` does not run.
 - `tools.runner`, `tools.cuda_runner`: test artifact ownership, compiler
   routing, CUDA prerequisite routing, and failure/skip handling.
-  `tools.record_performance` checks that `scripts/record_performance.py`
-  fingerprints the benchmark sources under `tests/support/` and reports a
-  change to them during a capture. `tools.cli_harness` runs both CLI
+  `tools.cli_harness` runs both CLI
   harnesses against a fake CLI to check that a sanitizer report fails a check
   that expects an ordinary error. `tools.suite_policy`,
   `tools.suite_policy_rules` and `tools.cmake_helpers` are described above.
   `tools.benchmark_validator` runs the benchmark artifact validator's
   rejection cases in `tests/examples/test_cuda_bench.py` on synthetic CPU and
-  CUDA captures, without an executable or GPU, so it runs with examples off.
+  CUDA artifacts, without an executable or GPU, so it runs with examples off.
   `tools.build_detection` configures small projects to check automatic
-  toolchain and CUDA selection. `tools.benchmark_report` checks that benchmark
-  comparisons reject incompatible runs and missing coverage.
-  `tools.benchmark_stopping`, `tools.adaptive_bench`,
-  `tools.benchmark_calibration`, `tools.aa_runner` and
-  `tools.aa_noise_advisory` check the
-  benchmark tools' stopping rules, adaptive runner, A/A calibration and stored
-  A/A evidence on synthetic or recorded data, without a GPU.
+  toolchain and CUDA selection.
 
 Assembly routing inspects a compiled object header. It does not assume the C
 compiler targets the same platform as the C++ compiler:
@@ -758,7 +768,6 @@ The Python checks take a scratch directory and need no build:
 ```sh
 python tests/tools/test_runner.py build/scratch/runner
 python tests/tools/test_cuda_runner.py build/scratch/cuda_runner
-python tests/tools/test_record_performance.py build/scratch/record_performance
 python tests/tools/test_suite_policy.py
 python tests/tools/test_cmake_helpers.py build/scratch/cmake_helpers
 ```
@@ -1126,11 +1135,6 @@ and on Ubuntu; no CI job runs them. Setting `INTELLECT_DAWN` in the runner
 environment, and configuring `INTELLECT_CHROMIUM` for the browser test, would
 let them run. Run them locally on a machine with Dawn and a GPU, as
 [WebGPU](webgpu.md) describes.
-
-The separate manual **Benchmarks** workflow uses the same runner and GPU queue.
-It captures CPU and CUDA timings, validates results and uploads measurements
-with an optional comparison against an earlier run. See
-[Manual local workflow](benchmarks.md#manual-local-workflow).
 
 The `ci-cuda` preset enables CUDA and `INTELLECT_REQUIRE_CUDA_TESTS`, so missing
 hardware or runtime prerequisites fail instead of skipping. Examples are on,
