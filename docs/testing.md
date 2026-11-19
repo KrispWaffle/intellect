@@ -350,12 +350,22 @@ properties.
   second thread enters the stage. `execution.program` checks the same for a
   CPU program, and `nn` checks that training steps give the same bits on one
   and eight threads. The module cache checks swap two kernels' records, so a
-  hit must run the stored module and leave no `compiler.log`. They also cover
+  hit must run the stored module and start no compiler. They also cover
   damaged records, another compiler, an empty `compile_cache_directory`, eight
   threads building one kernel, and, with sparse files, the 512 MiB trim.
   `execution.program` checks that a rebuilt program is a hit, and that a
   program compile over its memory limit names the stage through the program's
-  renamed functions.
+  renamed functions. Both memory limit checks run on the in-memory path and
+  with `shared_library`, and on the in-memory path an entry compile over the
+  limit stops while its kernel's slower compile still runs. On Linux x86-64 every math function the renderers
+  call (`expf`, `logf`, `sqrtf`, `fabsf`, `tanhf`, `erff`, `powf`, `sinf`,
+  `cosf`), in C, LLVM and, for the two it supports, assembly kernels, gives
+  the same bits loaded in memory as from a `shared_library` build. A kernel whose object carries an unknown relocation
+  falls back to a shared library and runs correctly. Records of objects that
+  hold no objects, one object too few, or an object for another machine are
+  compiled again without a fallback, and a shared library's record never loads
+  as objects. Only that kernel and the stage-logged ones, whose
+  `_Thread_local` needs the system loader's thread-local storage, fall back.
 - `jit.thread_limit`: with `RLIMIT_NPROC` at 0, so no worker thread can
   start, a kernel whose stages split still runs twice on eight CPU threads with
   the bits of one thread. The same wait, with a 1 s limit, times out there and
@@ -370,6 +380,18 @@ properties.
   skips with 77 on Windows and on one CPU. `jit.host_symbols`: a host that
   exports functions named like a kernel's entry and stages does not receive
   the module's own calls, for C, staged C, LLVM and assembly kernels.
+- `jit.elf_loader`: the in-memory loader on two objects from each of GCC and
+  clang that call each other, read each other's variables and call libm
+  through a table: results match the host's bits, code is mapped read and
+  execute only, constants and the relocated table read only, and variables
+  read and write, and destruction unmaps them. It refuses an undefined symbol,
+  a hidden symbol that only the host defines, a symbol defined twice, a short
+  file, another machine, thread-local storage, a constructor, a `.ctors`
+  table, an `.init_array.5` that clang types as plain data, an unknown relocation, relocations for a section the object lacks,
+  and relocation or symbol tables that end inside an entry. Every truncation
+  of an object and every inverted byte in it either loads or is refused. The `sanitize` preset checks
+  that none of them reads outside the object. It skips with 77 off Linux
+  x86-64.
 - `nn`: the math, comparison and shape operations on C (and LLVM when clang
   is found) against host values, generated x86 assembly and CUDA source for
   them, finite-difference checks of every gradient rule, and the nn module

@@ -25,3 +25,9 @@ intellect_test_work_dir(host_symbol_work host-symbol-work)
 intellect_add_test(jit.host_symbols TIMEOUT 120 LABELS jit
     COMMAND intellect_host_symbol_tests --work-root "${host_symbol_work}" --cc "${INTELLECT_TEST_CC}"
         ${intellect_llvm_args})
+intellect_add_test_program(intellect_elf_loader_tests SOURCES elf_loader_tests.cpp)
+intellect_test_work_dir(elf_loader_work elf-loader-work)
+intellect_add_test(jit.elf_loader TIMEOUT 120 LABELS jit
+    COMMAND intellect_elf_loader_tests --work-root "${elf_loader_work}" --cc "${INTELLECT_TEST_CC}"
+        ${intellect_llvm_args}
+    PROPERTIES SKIP_RETURN_CODE 77)

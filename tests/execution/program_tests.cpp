@@ -549,10 +549,11 @@ void combined_module() {
   same(read(input_only, input_only.plan().results[0]), {4, 3},
        "program with no stages needs no compiler");
 }
-void memory_limit(const fs::path &hog) {
+void memory_limit(const fs::path &hog, bool shared_library) {
   auto x = tensor({2}, {2, 3});
   const auto plan = plan_program({sum(x * x), exp(x)}, generate_options(options));
   auto limited = options;
+  limited.native.shared_library = shared_library;
   limited.native.compiler = hog;
   limited.native.compile_memory_limit = std::uint64_t{256} << 20;
   const auto error = rejects<std::runtime_error>([&] { ProgramExecutor program(plan, limited); },
@@ -591,7 +592,7 @@ void cached_module() {
   size_t builds = 0, compiled = 0;
   for (const auto &entry : fs::directory_iterator(cached.native.work_root)) {
     ++builds;
-    compiled += fs::exists(entry.path() / "compiler.log");
+    compiled += fs::exists(entry.path() / "compiler.log") || fs::exists(entry.path() / "program.log");
     check(fs::exists(entry.path() / "program.c"), "every build writes its program source");
   }
   check(builds == 2 && compiled == 1, "the second build of a program is a cache hit");
@@ -654,7 +655,8 @@ int main(int argc, char **argv) {
     fs::remove_all(options.native.work_root);
     fs::create_directories(options.native.work_root);
     differential(); transaction(); edges(); borrowed_inputs(); borrowed_state(); borrowed_results(); recycled_storage(); traced_placeholders(); stage_names(); combined_module();
-    memory_limit(hog);
+    memory_limit(hog, false);
+    memory_limit(hog, true);
     cached_module(); parallel_stages();
     check(fs::is_empty(options.native.work_root), "program JIT artifacts cleaned up");
     std::cout << "Program execution: " << checks << " checks passed\n";

@@ -241,7 +241,8 @@ GenerateOptions generate_options(const CompileOptions &options) {
         native.compile_timeout != defaults.compile_timeout ||
         native.compile_memory_limit != defaults.compile_memory_limit ||
         native.keep_artifacts != defaults.keep_artifacts ||
-        native.compile_cache_directory != defaults.compile_cache_directory)
+        native.compile_cache_directory != defaults.compile_cache_directory ||
+        native.shared_library != defaults.shared_library)
       reject("native options require the CPU device");
   }
   if (device.kind() != Device::Kind::Nerve && !options.nerve.compile_cache_directory.empty())
