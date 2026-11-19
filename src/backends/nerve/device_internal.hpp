@@ -73,13 +73,17 @@ struct Device {
 
   void throw_if_poisoned() const;
   Memory allocate(std::uint64_t bytes);
+  Memory allocate_pinned(std::uint64_t bytes);
   void release(Memory &) noexcept;
   Control take_control(std::uint64_t bytes, std::uint64_t alignment);
   void give_control(Control &) noexcept;
   void upload(std::uint64_t address, const void *data, std::uint64_t bytes);
   void download(void *data, std::uint64_t address, std::uint64_t bytes);
   void need_stack(std::uint32_t bytes_per_thread);
-  void launch(std::uint64_t descriptor, bool invalidate, const std::string &what, std::span<const std::string> stages);
+  // A nonzero `started` receives the payload 1 and then the GPU's nanosecond
+  // timer, just before the first launch.
+  void launch(std::uint64_t descriptor, bool invalidate, const std::string &what, std::span<const std::string> stages,
+              std::uint64_t started = 0);
   void drain();
   std::uint64_t finished_stages_signal() const;
   static constexpr std::uint64_t shared_window = 0x729400000000ull, stack_window = 0x729300000000ull;
@@ -126,7 +130,6 @@ private:
   template <class T> void rm_control(std::uint32_t object, std::uint32_t command, T &params, const char *what);
   Memory allocate_video(std::uint64_t bytes, bool contiguous);
   Memory allocate_notifier();
-  Memory allocate_pinned(std::uint64_t bytes);
   void map_host(Memory &, std::uint32_t flags, bool system);
   void map_gpu(Memory &);
   void add_slab(std::uint64_t bytes);

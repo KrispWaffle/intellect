@@ -13,6 +13,7 @@
 #include <algorithm>
 #include <atomic>
 #include <bit>
+#include <chrono>
 #include <cmath>
 #include <cstring>
 #include <filesystem>
@@ -823,6 +824,113 @@ static std::vector<float> downloaded(const NerveDeviceBuffer &buffer) {
   return values;
 }
 
+// One launch per spin, each adding one to the previous launch's output after
+// spinning that many cycles.
+static GeneratedKernel spinning_stages(const std::string &name, int elements, const std::vector<long long> &spins) {
+  GeneratedKernel kernel;
+  kernel.backend = genType::CUDA;
+  kernel.kernel_name = name;
+  const size_t n = static_cast<size_t>(elements), count = spins.size();
+  for (size_t s = 0; s < count; ++s) {
+    kernel.source += "extern \"C\" __global__ void " + name + "_" + std::to_string(s) + "(";
+    for (size_t b = 0; b <= count; ++b) kernel.source += (b ? ", float *b" : "const float *b") + std::to_string(b);
+    kernel.source += ") {\n  for (const long long start = clock64(); clock64() - start < " + std::to_string(spins[s]) +
+                     "ll;) {}\n  const unsigned i = blockIdx.x * blockDim.x + threadIdx.x;\n  if (i < " + std::to_string(elements) +
+                     "u) b" + std::to_string(s + 1) + "[i] = b" + std::to_string(s) + "[i] + 1.0f;\n}\n";
+  }
+  kernel.bindings.push_back({0, BufferRole::Input, Dtype::FLOAT, {elements}, n, n * 4, tensor({elements}, std::vector<float>(n))});
+  for (size_t b = 1; b <= count; ++b)
+    kernel.bindings.push_back({b, b < count ? BufferRole::Scratch : BufferRole::Output, Dtype::FLOAT, {elements}, n, n * 4, nullptr});
+  for (size_t s = 0; s < count; ++s) {
+    KernelLaunch launch;
+    launch.entry_name = name + "_" + std::to_string(s);
+    launch.block_x = 256;
+    launch.grid_x = static_cast<std::uint32_t>((elements + 255) / 256);
+    launch.output_numel = n;
+    launch.destination_buffer = s + 1;
+    launch.read_buffers = {s};
+    kernel.launches.push_back(launch);
+  }
+  return kernel;
+}
+
+static void stage_timing() {
+  NerveOptions options;
+  options.context = shared_context();
+  constexpr long long cycles = 2'000'000;
+  const auto spins = spinning_stages("spins", 4096, {cycles, 3 * cycles, cycles});
+  auto plain = NerveKernel::compile(spins, options);
+  options.stage_timing = true;
+  auto timed = NerveKernel::compile(spins, options);
+  check(plain.run() == std::vector<float>(4096, 3.0f) && plain.timings().stage_ms.empty(), "an untimed kernel records no stage times");
+  check(timed.run() == std::vector<float>(4096, 3.0f), "a timed kernel computes the same");
+  check(timed.timings().stage_ms.size() == 3, "run() records one time per launch");
+
+  auto in = shared_context().allocate({4096}), out = shared_context().allocate({4096});
+  in.upload(std::vector<float>(4096, 1.0f));
+  NerveDeviceInput from[] = {{0, &in}};
+  const auto before = std::chrono::steady_clock::now();
+  timed.run_device(from, out);
+  const double wall = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - before).count();
+  const auto ms = timed.timings().stage_ms;
+  std::cout << "nerve stage times of 1x, 3x and 1x " << cycles << " cycles: " << ms.at(0) << ", " << ms.at(1) << ", " << ms.at(2)
+            << " ms in a run of " << wall << " ms\n";
+  check(ms.size() == 3, "run_device records one time per launch");
+  for (double each : {ms[0], ms[2]})
+    check(ms[1] >= 2 * each && ms[1] <= 4 * each, "the launch that spins three times as long takes about three times as long");
+  check(ms[0] > 0 && ms[0] + ms[1] + ms[2] <= wall, "the launches fit in the host's time for the run");
+  check(downloaded(out) == std::vector<float>(4096, 4.0f), "run_device returns with the output written");
+
+  auto empty = NerveKernel::compile(generate(tensor({0, 4}, std::vector<float>{}) * tensor(2.0f), {genType::CUDA}), options);
+  check(empty.run().empty() && empty.timings().stage_ms.empty(), "a run without launches records no stage times");
+}
+
+// Timed runs in a cycle of kernels, each checking that every timestamp landed,
+// between untimed runs that stay queued.
+static void timed_runs() {
+  NerveContext context = NerveContext::create();
+  NerveOptions options;
+  options.context = context;
+  constexpr int n = 1 << 16, kernels = 3, rounds = 25000;
+  auto forward = NerveKernel::compile(add_one("forward", n), options), back = NerveKernel::compile(add_one("back", n), options);
+  options.stage_timing = true;
+  std::vector<NerveKernel> steps;
+  std::vector<NerveDeviceBuffer> ring;
+  for (int k = 0; k < kernels; ++k) {
+    steps.push_back(NerveKernel::compile(spinning_stages("timed" + std::to_string(k), n, {0, 2000 * k, 0}), options));
+    ring.push_back(context.allocate({n}));
+    ring.back().upload(std::vector<float>(n, 0.0f));
+  }
+  // One block per launch, the shortest a launch gets.
+  auto quick = NerveKernel::compile(spinning_stages("quick", 32, {0, 0, 0, 0}), options);
+  NerveDeviceBuffer pair[] = {context.allocate({32}), context.allocate({32})};
+  pair[0].upload(std::vector<float>(32, 0.0f));
+  auto x = context.allocate({n}), y = context.allocate({n});
+  x.upload(std::vector<float>(n, 0.0f));
+  NerveDeviceInput from_x[] = {{0, &x}}, from_y[] = {{0, &y}};
+  size_t times = 0;
+  const auto started = std::chrono::steady_clock::now();
+  for (int round = 0; round < rounds; ++round) {
+    for (int k = 0; k < kernels; ++k) {
+      if (k == 0) forward.run_device(from_x, y);
+      if (k == 1) back.run_device(from_y, x);
+      NerveDeviceInput in[] = {{0, &ring[k]}};
+      steps[k].run_device(in, ring[(k + 1) % kernels]);
+      times += steps[k].timings().stage_ms.size();
+    }
+    NerveDeviceInput in[] = {{0, &pair[round % 2]}};
+    quick.run_device(in, pair[(round + 1) % 2]);
+    times += quick.timings().stage_ms.size();
+  }
+  std::cout << "nerve timed runs: " << (kernels + 1) * rounds << " runs, " << times << " stage times in "
+            << std::chrono::duration<double>(std::chrono::steady_clock::now() - started).count() << " s\n";
+  check(times == (3u * kernels + 4u) * rounds, "every timed run records a time for each of its launches");
+  check(downloaded(ring[0]) == std::vector<float>(n, 9.0f * rounds), "each timed run sees the previous run's output");
+  check(downloaded(pair[rounds % 2]) == std::vector<float>(32, 4.0f * rounds), "and so does each run of one-block launches");
+  check(downloaded(x) == std::vector<float>(n, 2.0f * rounds), "the untimed runs between them all ran, in order");
+  check(forward.timings().stage_ms.empty(), "an untimed kernel beside timed ones records no stage times");
+}
+
 static void queued_runs() {
   NerveContext context = NerveContext::create();
   NerveOptions options;
@@ -866,11 +974,13 @@ static void queued_runs() {
   check(downloaded(out) == std::vector<float>(slow_elements, 42.0f), "freeing an input waits for the launch reading it");
 }
 
-static void queued_fault() {
+static void queued_fault(bool timed) {
   NerveContext context = NerveContext::create();
   NerveOptions options;
   options.context = context;
-  auto good = NerveKernel::compile(add_one("bump", 256), options);
+  NerveOptions good_options = options;
+  good_options.stage_timing = timed;
+  auto good = NerveKernel::compile(add_one("bump", 256), good_options);
   auto bad = NerveKernel::compile(two_stages(R"(extern "C" __global__ void kernel_stage_0(const float *in, float *mid, float *out) {
   mid[0] = in[0];
 }
@@ -884,10 +994,16 @@ extern "C" __global__ void kernel_stage_1(const float *in, float *mid, float *ou
   one.upload(std::vector<float>{1.0f});
   NerveDeviceInput good_in[] = {{0, &x}}, bad_in[] = {{0, &one}};
   for (int i = 0; i < 3; ++i) good.run_device(good_in, y);
+  check(good.timings().stage_ms.size() == (timed ? 1u : 0u), "the runs before the fault are timed only with stage timing");
   bad.run_device(bad_in, bad_out);
-  for (int i = 0; i < 3; ++i) good.run_device(good_in, y);
-  const std::string error = rejects_exactly<std::runtime_error>([&] { downloaded(y); }, "a download after a queued fault", "nerve: ");
-  std::cout << "nerve fault among queued runs: " << error << '\n';
+  // A timed run waits, so the first run after the fault throws it.
+  const std::string error = rejects_exactly<std::runtime_error>(
+      [&] {
+        for (int i = 0; i < 3; ++i) good.run_device(good_in, y);
+        downloaded(y);
+      },
+      "a wait after a queued fault", "nerve: ");
+  std::cout << "nerve fault among queued" << (timed ? " and timed" : "") << " runs: " << error << '\n';
   check(error.find("while running fault") != std::string::npos &&
             error.find("stage kernel_stage_1 faulted writing 0x7f0000000000") != std::string::npos,
         "the error names the queued kernel and stage that faulted: " + error);
@@ -966,7 +1082,7 @@ static void program_fault() {
             "the error names no other stage: " + error);
 }
 
-static void fault() {
+static void fault(bool timed) {
   const GeneratedKernel writes_late = two_stages(R"(extern "C" __global__ void kernel_stage_0(const float *in, float *mid, float *out) {
   mid[0] = in[0];
 }
@@ -988,9 +1104,11 @@ extern "C" __global__ void kernel_stage_1(const float *in, float *mid, float *ou
   auto context = NerveContext::create();
   NerveOptions options;
   options.context = context;
+  options.stage_timing = timed;
   auto x = tensor({3}, {1, 2, 3});
   auto good = NerveKernel::compile(generate(x + tensor(1.0f), {genType::CUDA}), options);
   check(good.run() == std::vector<float>({2, 3, 4}), "the context works before the fault");
+  check(good.timings().stage_ms.size() == (timed ? 1u : 0u), "the run before the fault is timed only with stage timing");
   auto kernel = NerveKernel::compile(writes_late, options);
   const std::string wrote = rejects_exactly<std::runtime_error>([&] { kernel.run(); }, "a kernel writing an unmapped address", "nerve: ");
   check(wrote.find("error 31") != std::string::npos && wrote.find("fault") != std::string::npos,
@@ -1010,7 +1128,8 @@ extern "C" __global__ void kernel_stage_1(const float *in, float *mid, float *ou
   check(reader.run() == std::vector<float>({0.0f}), "both stages finish before the read faults");
   reader.bind_input(0, faulting);
   const std::string read = rejects_exactly<std::runtime_error>([&] { reader.run(); }, "a rerun reading an unmapped address", "nerve: ");
-  std::cout << "nerve fault on a write: " << wrote << "\nnerve fault on a read: " << read << '\n';
+  std::cout << "nerve fault on a" << (timed ? " timed" : "") << " write: " << wrote << "\nnerve fault on a" << (timed ? " timed" : "")
+            << " read: " << read << '\n';
 
   check(wrote.find("stage kernel_stage_1 faulted writing 0x7f0000000000") != std::string::npos,
         "the error names the stage, access and address of a write: " + wrote);
@@ -1064,8 +1183,12 @@ int main(int argc, char **argv) {
     hand_written_operations();
     beside_cuda();
     queued_runs();
-    fault();
-    queued_fault();
+    stage_timing();
+    timed_runs();
+    for (bool timed : {false, true}) {
+      fault(timed);
+      queued_fault(timed);
+    }
     program_fault();
     std::cout << "nerve hardware tests passed: " << checks << " checks on " << available.reason << '\n';
     return 0;
