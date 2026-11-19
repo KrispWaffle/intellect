@@ -133,6 +133,11 @@ collapsed. -->
 
     ### Performance
 
+    - On Linux x86-64 the CPU JIT loads the compiler's objects in memory instead of
+      linking a shared library, so a cache miss skips the linker: the first `jit()` call
+      of a layer norm and log-softmax drops from 66.7 to 58.0 ms with GCC and from 131.7
+      to 109.4 ms with clang. `JitOptions::shared_library` links and loads a shared
+      library as before, for gdb and profilers; Windows and macOS always do. ([#266](https://github.com/KrispWaffle/intellect/pull/266))
     - Under `Default`, WebGPU runs attention with heads up to 80 wide as one stage
       that stores no scores. ([#215](https://github.com/KrispWaffle/intellect/pull/215))
     - CPU programs plan storage by value lifetime, as CUDA programs do, and `jit()`
