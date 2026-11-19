@@ -197,9 +197,9 @@ bool validate_metadata(const GeneratedKernel &k) {
     } else if (s.kind == ScheduleKind::CudaWalk) {
       if (!has_plan)
         reject("CUDA walk schedule requires its stage plan");
-      const auto walk = cuda_walk_columns(*planned[i]->compute);
-      if (!walk || l.shared_bytes || l.block_x != 256 ||
-          (static_cast<uint64_t>(walk->threads()) + 255) / 256 != l.grid_x)
+      if (l.shared_bytes || l.block_x != 256 ||
+          (static_cast<uint64_t>(cuda_walk_columns(*planned[i]->compute).threads()) + 255) / 256 !=
+              l.grid_x)
         reject("invalid CUDA walk schedule or grid");
     } else if (s.kind == ScheduleKind::CudaOp) {
       if (!has_plan)

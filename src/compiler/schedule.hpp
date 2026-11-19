@@ -56,9 +56,9 @@ SumOrder sum_order(ScheduleMode mode, genType backend);
 // and adds (or writes) each position whose id names the row, in ascending
 // order, skipping the rest. Its linearized stage stays the scalar per-element
 // program.
-// CudaWalk is the CPU scatter's walk on CUDA, for a table whose scatter axis is
-// its first: one thread per column of the rows that CudaWalkColumns deals it,
-// which copies them, then applies every id position in ascending order. It
+// CudaWalk is the CPU scatter's walk on CUDA: one thread per column of the
+// rows that CudaWalkColumns deals it in every slice of the table, which copies
+// them, then applies every id position in ascending order. It
 // matches the scalar schedule bit for bit; see Linearizer::emit_scatter_stage.
 // WgslAttention is a fused attention (see Attention), rendered from the plan:
 // one WGSL invocation per query row, wgsl_attention_rows rows of one lead to
@@ -213,17 +213,17 @@ struct CudaScatterChunks {
 };
 CudaScatterChunks cuda_scatter_chunks(const IOp &scatter);
 
-// How a CudaWalk deals a scatter's table of rows x width elements: thread q of
-// groups * width takes column q % width of rows q / width + k * groups for k
-// below rows / groups. groups is the largest divisor of rows that keeps the
-// threads at most cuda_walk_threads, or 1 for a row wider than that. nullopt
-// where the scatter axis is not the table's first.
+// How a CudaWalk deals a nonempty scatter's table of slices x rows x width
+// elements, rows along the scatter axis: thread q of groups * width takes
+// column q % width of rows q / width + k * groups for k below rows / groups,
+// in every slice. groups is the largest divisor of rows that keeps the threads
+// at most cuda_walk_threads, or 1 for a row wider than that.
 inline constexpr int cuda_walk_threads = 4096;
 struct CudaWalkColumns {
   int rows, width, groups;
   int threads() const { return groups * width; }
 };
-std::optional<CudaWalkColumns> cuda_walk_columns(const IOp &scatter);
+CudaWalkColumns cuda_walk_columns(const IOp &scatter);
 
 // Sees the planner's first partition, made before it fuses an epilogue or a
 // prologue into a matmul or a reduction: the values it would store then, in

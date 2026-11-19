@@ -37,11 +37,11 @@ std::optional<StageSchedule> scatter_lowering(const StagePlan &stage, genType ba
       element_count(std::vector<int>(shape.begin() + stage.compute->axis + 1, shape.end())));
   const auto ids = static_cast<std::uint64_t>(element_count(stage.compute->src[0]->shape));
   const auto walk = cuda_walk_columns(*stage.compute);
-  const auto rows = walk ? static_cast<std::uint64_t>(walk->rows) : 0;
-  if (walk && width < std::size(cuda_walk_min_rows_by_width) &&
+  const auto rows = static_cast<std::uint64_t>(walk.rows);
+  if (stage.compute->axis == 0 && width < std::size(cuda_walk_min_rows_by_width) &&
       rows >= cuda_walk_min_rows_by_width[width] &&
       rows * width <= cuda_walk_max_elements && ids >= cuda_walk_min_ids &&
-      ids <= cuda_walk_max_ids && walk->threads() >= cuda_walk_min_threads) {
+      ids <= cuda_walk_max_ids && walk.threads() >= cuda_walk_min_threads) {
     reason = "CUDA walk by id position";
     return StageSchedule{ScheduleKind::CudaWalk};
   }

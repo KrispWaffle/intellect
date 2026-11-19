@@ -630,8 +630,8 @@ that the helpers reject bad registrations and set the documented properties.
   refuses an entry that does not take one float pointer per buffer.
   `cuda.compile` and `cuda.hardware` include the schedule cases.
   `cuda.hardware` also forces the [CUDA walk](performance.md#cuda-walks) on
-  every numeric case's scatter along a table's first axis and on narrow
-  tables whose ids repeat and name no row, and compares each with the host
+  every numeric case's scatter and on narrow tables along their first and
+  later axes whose ids repeat and name no row, and compares each with the host
   reference bit for bit; a walk that multiplies where it should add fails it.
   `cuda.nvrtc.cache` checks that every compile input changes the PTX cache
   key.

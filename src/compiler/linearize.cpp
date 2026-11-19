@@ -1162,8 +1162,9 @@ void Linearizer::emit_scatter_stage(const StagePlan &plan, const IOpPtr &global)
   for (int d = 0; d < axis; d++)
     outer *= node->shape[d];
   const int slice = numel / outer, inner = slice / rows;
-  const auto walk = plan.schedule.kind == ScheduleKind::CudaWalk ? cuda_walk_columns(*node)
-                                                                 : std::nullopt;
+  const auto walk = plan.schedule.kind == ScheduleKind::CudaWalk
+                        ? std::optional<CudaWalkColumns>(cuda_walk_columns(*node))
+                        : std::nullopt;
   const int iterations = walk ? walk->threads() : outer, owned = numel / iterations;
   const int apart = walk ? walk->threads() : 1;
   size_t begin = iops.size();
@@ -1219,8 +1220,13 @@ void Linearizer::emit_scatter_stage(const StagePlan &plan, const IOpPtr &global)
       own_distance->src = {past_rows_if_other, zero};
       const Index own = div(opaque(own_distance, rows), groups);
       const IOpPtr valid = names(lower(add(lowest, times(own, groups))));
-      apply(valid, lower(add(first, times(own, apart))),
-            add(times(position, inner), column));
+      const int s = outer > 1 ? open_nest(outer) : -1;
+      const Index slice_index = s < 0 ? Index{} : digit(s, 1, outer);
+      apply(valid, lower(add(first, times(add(own, times(slice_index, rows / groups)), apart))),
+            add(add(times(slice_index, static_cast<long long>(count) * inner), times(position, inner)),
+                column));
+      if (s >= 0)
+        close_nest(s);
     } else {
       const IOpPtr valid = names(row);
       const Index row_start = add(first, times(opaque(row, rows), inner));

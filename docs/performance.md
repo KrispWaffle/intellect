@@ -1691,25 +1691,26 @@ The method and every row are in
 
 `CudaWalk` (`cuda_walk`) is the [CPU scatter](#cpu-scatters)'s walk over id
 positions on CUDA, emitted from its linearized stage like any scalar stage. It
-takes a scatter whose scatter axis is the table's first: R rows of D elements.
-The ballot kernel spends a warp on each row and compares every id there, so a
-table of many narrow rows costs it R * N / 32 compare steps for N ids, with
-most of each warp's lanes idle. The scalar stage compares every id at every
-element.
+sees the table as S slices of R rows of D elements: R along the scatter axis,
+S the product of the axes before it, D of the axes after it. The ballot kernel
+spends a warp on each row of each slice and compares every id there, so a
+table of many narrow rows costs it S * R * N / 32 compare steps for N ids,
+with most of each warp's lanes idle. The scalar stage compares every id at
+every element.
 
 **Layout.** The stage's one loop runs G * D threads, G the largest divisor of
 R that keeps them at most 4,096. Thread q takes column q % D of the R / G rows
-r, r + G, r + 2G, ..., with r = q / D, so its elements are q + k * G * D and
-neighboring threads touch neighboring addresses.
+r, r + G, r + 2G, ..., with r = q / D, in every slice, so its elements are
+q + k * G * D and neighboring threads touch neighboring addresses.
 
 **Each thread:**
 1. Copies its elements from the table.
 2. Visits the id positions in ascending order. Each position takes the row
    that an id in range truncates to, as `gather` does, and picks row k of
    the thread: that row when it is one of the thread's, else the thread's
-   first row. It rewrites element k with `element + value` (or `value` for
-   `scatter`) when the id names row k exactly, and writes its own bits back
-   otherwise.
+   first row. In each slice it rewrites that row's element with
+   `element + value` (or `value` for `scatter`) when the id names the row
+   exactly, and writes its own bits back otherwise.
 
 Each element therefore gets the scalar form's updates in its order, and the
 results match it, the ballot kernel and the CPU scatters bit for bit. A thread
@@ -1718,9 +1719,9 @@ table has enough rows to cost the other two more.
 
 **Checks.** The IR verifier proves that each thread reads and rewrites only
 the elements it copied, with the [CPU scatter's rule](#cpu-scatters): a
-thread's column has A = 1 and B = G * D. The runtime's launch check counts the
-threads from the plan. CPU backends and WebGPU reject `CudaWalk`, and so does a
-scatter along any axis but the first.
+thread's column has A = 1 and B = G * D, slices included, since a slice is
+R / G multiples of B. The runtime's launch check counts the threads from the
+plan. CPU backends and WebGPU reject `CudaWalk`.
 
 **Selection rule.** In every mode, an unfused, nonempty CUDA `scatter` or
 `scatter_add` along a table's first axis takes `CudaWalk`, with the reason
@@ -2217,8 +2218,7 @@ The kinds that are [no transformation](#loop-transformations) keep simple
 moves: a CUDA row group moves to its other thread counts (32, 64, 128, 256),
 and an unfused scatter among the scalar stage and its lowerings: the
 [CPU scatter](#cpu-scatters) off CUDA; on CUDA the
-[ballot kernel](#cuda-scatters) and, along the table's first axis, the
-[walk](#cuda-walks). An
+[ballot kernel](#cuda-scatters) and the [walk](#cuda-walks). An
 elementwise stage, a gather, and a stage with an empty output or domain have
 no move. Assembly lowers no transformation, so its stages have only the
 scatter's move, and WGSL stages have none: a WGSL kernel comes back

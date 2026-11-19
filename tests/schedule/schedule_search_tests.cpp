@@ -318,8 +318,8 @@ void moves() {
                                options(Backend::CUDA, ScheduleMode::Baseline));
   check(across.plan.stages.size() == 1 && across.plan.stages[0].schedule == StageSchedule{},
         "a CUDA scatter of rows of one along a later axis stays scalar");
-  same_moves(schedule_moves(across.plan, 0, Backend::CUDA), {{ScheduleKind::CudaScatter}},
-             "a scatter along a later axis has no walk");
+  same_moves(schedule_moves(across.plan, 0, Backend::CUDA), {{ScheduleKind::CudaScatter}, {ScheduleKind::CudaWalk}},
+             "a scalar scatter along a later axis");
 }
 
 bool starts(const StageSchedule &prefix, const StageSchedule &whole) {
