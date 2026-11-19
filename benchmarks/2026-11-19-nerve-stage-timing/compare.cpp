@@ -2,6 +2,7 @@
 // stage's median GPU time on both, after checking both outputs agree: each
 // backend in a block of its own, then Nerve with a CUDA run before each run.
 #include "intellect.hpp"
+#include "backends/nerve/jit.hpp"
 #include <algorithm>
 #include <cmath>
 #include <cstdio>
@@ -53,12 +54,45 @@ TensorPtr filled(std::vector<int> shape, float scale) {
   return tensor(shape, v);
 }
 
+// One backend's timed kernel on device buffers, with its output poisoned
+// before every call so a launch that writes nothing cannot pass.
+template <class Kernel, class Context, class Buffer, class Input> struct OnDevice {
+  Kernel kernel;
+  std::vector<Buffer> buffers;
+  std::vector<Input> inputs;
+  Buffer output;
+
+  OnDevice(Kernel compiled, const Context &context, const GeneratedKernel &generated)
+      : kernel(std::move(compiled)), output(context.allocate(generated.bindings.back().shape)) {
+    buffers.reserve(generated.bindings.size());
+    for (const auto &b : generated.bindings)
+      if (b.role == BufferRole::Input) {
+        buffers.push_back(context.allocate(b.shape));
+        buffers.back().upload(b.input->values());
+        inputs.push_back({b.argument_index, &buffers.back()});
+      }
+  }
+  void poison() { output.upload(std::vector<float>(output.numel(), std::nanf(""))); }
+  std::vector<float> run() {
+    poison();
+    kernel.run_device(inputs, output);
+    std::vector<float> values(output.numel());
+    output.download(values);
+    return values;
+  }
+};
+
 void compare(const std::string &name, const GeneratedKernel &generated) {
-  CompileOptions on_cuda{Device::cuda()}, on_nerve{Device::nerve()};
-  on_cuda.cuda.stage_timing = true;
-  on_nerve.nerve.stage_timing = true;
-  auto cuda = Kernel::compile(generated, on_cuda);
-  auto nerve = Kernel::compile(generated, on_nerve);
+  const CudaContext cuda_context = CudaContext::create();
+  const NerveContext nerve_context = NerveContext::create();
+  CudaJitOptions on_cuda;
+  on_cuda.context = cuda_context;
+  on_cuda.stage_timing = true;
+  NerveOptions on_nerve;
+  on_nerve.context = nerve_context;
+  on_nerve.stage_timing = true;
+  OnDevice<CudaJitKernel, CudaContext, CudaDeviceBuffer, CudaDeviceInput> cuda(CudaJitKernel::compile(generated, on_cuda), cuda_context, generated);
+  OnDevice<NerveKernel, NerveContext, NerveDeviceBuffer, NerveDeviceInput> nerve(NerveKernel::compile(generated, on_nerve), nerve_context, generated);
   const auto want = cuda.run(), got = nerve.run();
   for (size_t i = 0; i < want.size(); ++i)
     if (!(std::fabs(want[i] - got[i]) <= 1e-4f * (1 + std::fabs(want[i]))))
@@ -66,13 +100,14 @@ void compare(const std::string &name, const GeneratedKernel &generated) {
   const size_t stages = generated.launches.size();
   std::vector<std::vector<double>> c(stages), n(stages), mixed(stages);
   std::vector<double> c_sum, n_sum;
-  auto collect = [&](const Kernel &kernel, const std::vector<float> &result, std::vector<std::vector<double>> &per_stage,
-                     std::vector<double> *sums, const Kernel *between) {
+  auto collect = [&](auto &on, const std::vector<float> &result, std::vector<std::vector<double>> &per_stage,
+                     std::vector<double> *sums, bool after_cuda) {
     for (int r = 0; r < warmup + runs; ++r) {
-      if (between) between->run();
-      if (kernel.run() != result) throw std::runtime_error(name + ": a sampled run returned another result");
+      on.poison();
+      if (after_cuda && cuda.run() != want) throw std::runtime_error(name + ": a CUDA run returned another result");
+      if (on.run() != result) throw std::runtime_error(name + ": a sampled run returned another result");
       if (r < warmup) continue;
-      const auto &ms = kernel.device() == Device::cuda() ? kernel.cuda().timings().stage_ms : kernel.nerve().timings().stage_ms;
+      const auto &ms = on.kernel.timings().stage_ms;
       if (ms.size() != stages) throw std::runtime_error(name + ": missing stage times");
       double sum = 0;
       for (size_t s = 0; s < stages; ++s) {
@@ -82,9 +117,9 @@ void compare(const std::string &name, const GeneratedKernel &generated) {
       if (sums) sums->push_back(sum);
     }
   };
-  collect(cuda, want, c, &c_sum, nullptr);
-  collect(nerve, got, n, &n_sum, nullptr);
-  collect(nerve, got, mixed, nullptr, &cuda);
+  collect(cuda, want, c, &c_sum, false);
+  collect(nerve, got, n, &n_sum, false);
+  collect(nerve, got, mixed, nullptr, true);
   std::printf("%s (%zu stages): median sum CUDA %.2f us, Nerve %.2f us\n", name.c_str(), stages, median(c_sum), median(n_sum));
   for (size_t s = 0; s < stages; ++s)
     std::printf("  %-40s CUDA %9.2f us  Nerve %9.2f us  Nerve-CUDA %+8.2f us  Nerve after a CUDA run %9.2f us\n",

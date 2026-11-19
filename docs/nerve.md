@@ -262,7 +262,7 @@ kernel.nerve().timings().stage_ms; // one GPU time per launch, in launch order
 - The RTX 3060 Ti records the end of a launch to 1.024 µs and the run's start
   to 32 ns, so a stage time is good to about a microsecond. A launch that ends
   within that microsecond of the timestamp before it reads 0.
-- In five kernels measured on the RTX 3060 Ti, each stage read 1.1 to 2.3 µs less
+- In five kernels measured on the RTX 3060 Ti, each stage read 1.1 to 2.1 µs less
   than the CUDA backend's stage time for the same kernel. A CUDA stage runs
   from one event to the next, which can include the host submitting the
   launch, while a Nerve launch starts the next one on the GPU. The
