@@ -90,10 +90,10 @@ ctest --preset debug --parallel 4
 - Requirements: CMake 3.21+, a C++20 compiler, Python 3.9+, and GCC or clang
   for generated-code tests and native JIT execution. MSVC can build the library,
   but does not replace that runtime compiler. Clang 15+ enables LLVM tests.
-- While iterating, select the affected CTest labels and leave the GPU out, for
-  example `ctest --preset debug -L schedule -LE hardware --output-on-failure`.
-  Use `-N` to list tests. Broaden coverage for shared graph, numerical, codegen,
-  or runtime changes.
+- Before you test, read [the verify skill](.claude/skills/verify/SKILL.md). It
+  maps changed paths to CTest labels and gives the commands for a machine other
+  agents share, the configure switches that turn skips into failures, the known
+  test traps, and what a pull request's Verification section says.
 - Run the full suite once per pull request, on its final head. Don't run it for
   a baseline on main, for each commit, or again after a rebase or review fix
   that the affected labels cover. In a stack, run it on the top branch only.
@@ -107,6 +107,12 @@ ctest --preset debug --parallel 4
 - Give every background test or benchmark command a `timeout`, and wait for it
   to finish instead of polling its log in a `sleep` loop. A command that runs
   well past its expected time is hung, so check it.
+- Treat a flaky test as a bug: don't rerun it until it passes, and don't add
+  sleeps or retries. Find the cause, or delete the test and record why. A
+  known cause with a documented fix, such as the stale benchmark binary after
+  editing `src/` mid-run, is not flakiness.
+- After three failed fix attempts on the same check, stop and bring in the
+  developer with what you tried.
 - Register tests in their area's `CMakeLists.txt` using `cmake/Testing.cmake`
   helpers. Preserve fixtures, timeouts, suite labels, and per-configuration
   artifact directories. Follow the area's existing assertion conventions.

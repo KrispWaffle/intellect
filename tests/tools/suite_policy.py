@@ -2,7 +2,7 @@
 """Check the registered CTest suite against the rules in docs/testing.md.
 
     python tests/tools/suite_policy.py --ctest CTEST --build-dir DIR --config CONFIG --suites a,b
-        --doc docs/testing.md
+        --doc docs/testing.md --skill .claude/skills/verify/SKILL.md --labels a,b --source-dir ROOT
 
 Reads `ctest --show-only=json-v1` and reports every test that lacks a timeout
 or suite label, requests GPU slots without the hardware label (or the reverse),
@@ -11,11 +11,16 @@ nobody sets up, writes generated files outside a per-configuration directory,
 shares a work directory with an unrelated test, names a script that does
 not exist, runs a Python script that checks with assert yet keeps running
 under `python -O`, which strips every assert, or is not named in docs/testing.md.
+
+It also checks the verify skill's table of changed paths and the labels they
+need: every label must be one a test can carry, every path must exist, and each
+directory under src/ that holds files must have a row of its own.
 """
 
 import argparse
 import ast
 import json
+import re
 import subprocess
 import sys
 from collections import defaultdict
@@ -26,6 +31,7 @@ GPU_REQUESTS = [[{"requirements": [{".type": "gpu", "slots": slots}]}] for slots
 SKIP = 77
 WORK_OPTIONS = ("--artifacts", "--work-root", "--scratch", "--out", "--work-dir")
 SCRIPTS = (".py", ".cjs", ".cmake")
+SKILL_HEADER = ["Changed path", "Labels"]
 
 
 def load(ctest, build_dir, config):
@@ -112,6 +118,69 @@ def check(tests, suites, config, doc):
     return problems
 
 
+def cells(line):
+    return [cell.strip() for cell in line.strip().strip("|").split("|")]
+
+
+def entries(cell):
+    return [entry.strip() for entry in cell.split(",") if entry.strip()]
+
+
+def skill_rows(text):
+    lines = text.splitlines()
+    for i, line in enumerate(lines):
+        if line.lstrip().startswith("|") and cells(line) == SKILL_HEADER:
+            rows = []
+            for row in lines[i + 2:]:
+                if not row.lstrip().startswith("|"):
+                    break
+                path_cell, label_cell = (cells(row) + ["", ""])[:2]
+                rows.append((entries(path_cell), entries(label_cell)))
+            return rows
+    return None
+
+
+def check_skill(rows, labels, root):
+    if rows is None:
+        return [f"verify skill: no table with the header | {' | '.join(SKILL_HEADER)} |"]
+    problems = []
+    named = set()
+    for number, (path_entries, label_entries) in enumerate(rows, 1):
+        row = ", ".join(path_entries) or f"row {number}"
+        for entry in path_entries + label_entries:
+            if not re.fullmatch(r"`[^`]+`", entry):
+                problems.append(f"verify skill: {row} has {entry!r}, which is not one name in backticks")
+        paths = [entry.strip("`") for entry in path_entries]
+        row_labels = [entry.strip("`") for entry in label_entries]
+        if not paths:
+            problems.append(f"verify skill: {row} names no path")
+        if not row_labels:
+            problems.append(f"verify skill: {row} names no label")
+        for label in row_labels:
+            if label not in labels:
+                problems.append(f"verify skill: {row} names label `{label}`, "
+                                "which is not in INTELLECT_TEST_LABELS")
+        for path in paths:
+            if path.endswith("/"):
+                named.add(path)
+                if not (root / path).is_dir():
+                    problems.append(f"verify skill: `{path}` is not a directory")
+            elif any(character in path for character in "?[]"):
+                problems.append(f"verify skill: `{path}` uses a pattern other than *")
+            elif not any(match.is_file() for match in root.glob(path)):
+                problems.append(f"verify skill: `{path}` matches no file")
+    for path in source_directories_without_own_row(root, named):
+        problems.append(f"verify skill: `{path}` has no row of its own")
+    return problems
+
+
+def source_directories_without_own_row(root, named):
+    for directory in sorted(d for d in (root / "src").rglob("*") if d.is_dir()):
+        path = directory.relative_to(root).as_posix() + "/"
+        if path not in named and any(f.is_file() for f in directory.iterdir()):
+            yield path
+
+
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__,
                                      formatter_class=argparse.RawDescriptionHelpFormatter)
@@ -120,10 +189,16 @@ def main(argv=None):
     parser.add_argument("--config", required=True)
     parser.add_argument("--suites", required=True, help="comma-separated suite labels")
     parser.add_argument("--doc", required=True, type=Path, help="docs/testing.md")
+    parser.add_argument("--skill", required=True, type=Path, help=".claude/skills/verify/SKILL.md")
+    parser.add_argument("--labels", required=True, help="comma-separated labels a test may carry")
+    parser.add_argument("--source-dir", required=True, type=Path, help="repository root")
     args = parser.parse_args(argv)
     suites = [s for s in args.suites.split(",") if s]
+    labels = [label for label in args.labels.split(",") if label]
     tests = load(args.ctest, args.build_dir, args.config)
     problems = check(tests, suites, args.config, args.doc.read_text(encoding="utf-8"))
+    rows = skill_rows(args.skill.read_text(encoding="utf-8"))
+    problems += check_skill(rows, labels, args.source_dir)
     for problem in problems:
         print("FAIL " + problem)
     if problems:
@@ -131,7 +206,7 @@ def main(argv=None):
     if not tests:
         print("FAIL no tests registered")
         return 1
-    print(f"{len(tests)} tests satisfy the suite policy")
+    print(f"{len(tests)} tests and {len(rows)} verify skill rows satisfy the suite policy")
     return 0
 
 
