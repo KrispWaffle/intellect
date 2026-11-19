@@ -364,19 +364,29 @@ public:
   static constexpr int store_saving = 4;
   static constexpr size_t max_evaluations = 1024;
 
+  // With `several`, a value two stages read counts as stored when the rule
+  // would store it, as partition_once then does, and a reader that several
+  // stages evaluate reads its sources once per stage. Without it, only
+  // inputs, stages and `stored` count as stored.
   StoreCost(const std::vector<IOpPtr> &order, const std::unordered_map<const IOp *, size_t> &consumers,
             const std::unordered_set<const IOp *> &stored, const RowReductions &rows,
-            const EvaluationCosts &costs)
-      : consumers(consumers), stored_values(stored), rows(rows), costs(costs) {
+            const EvaluationCosts &costs, const std::unordered_set<const IOp *> *several = nullptr)
+      : consumers(consumers), stored_values(stored), rows(rows), costs(costs), several(several) {
     for (const auto &node : order)
       for (const auto *source : distinct_sources(*node))
         readers[source].push_back(node.get());
+    if (several)
+      for (const auto &node : order)
+        if (!is_leaf(*node) && consumers.find(node.get())->second > 1)
+          evaluation(*node);
   }
 
   bool stores(const IOp &value, double reads_per_element) {
-    if (reads_per_element <= 1 || element_count(value.shape) > std::numeric_limits<int>::max())
+    if (element_count(value.shape) > std::numeric_limits<int>::max())
       return false;
-    const int cost = cost_beyond_load(value);
+    const auto [cost, expands] = evaluation(value);
+    if (reads_per_element <= 1)
+      return expands;
     return cost >= unbounded_cost || (reads_per_element - 1) * cost >= store_saving;
   }
 
@@ -386,6 +396,10 @@ public:
 
 private:
   using ViewChain = std::uint64_t;
+  struct Evaluation {
+    int cost;
+    bool expands;
+  };
 
   static ViewChain through(ViewChain chain, const IOp &view) {
     return (chain ^ reinterpret_cast<std::uintptr_t>(&view)) * 1099511628211ull;
@@ -411,56 +425,63 @@ private:
   double reads_per_element(const IOp &value) {
     double total = 0;
     const double elements = std::max<double>(1, double(element_count(value.shape)));
-    for (const IOp *reader : readers[&value])
-      total += reader->op == Op::REDUCE || reader->op == Op::PAD
-                   ? 1.0
-                   : double(element_count(reader->shape)) / elements;
+    for (const IOp *reader : readers[&value]) {
+      double reads = reader->op == Op::REDUCE || reader->op == Op::PAD
+                         ? 1.0
+                         : double(element_count(reader->shape)) / elements;
+      if (several && several->count(reader))
+        reads *= std::max(1.0, reads_per_element(*reader));
+      total += reads;
+    }
     return total;
   }
 
   // A CUDA row group evaluates its reductions instead of reading them stored.
   bool stored(const IOp &node) {
-    return node.op == Op::ARRAY || (needs_stage(node) && !rows.count(&node)) ||
-           stored_values.count(&node) ||
-           (consumers.find(&node)->second > 1 &&
+    if (rows.count(&node))
+      return false;
+    return node.op == Op::ARRAY || needs_stage(node) || stored_values.count(&node) ||
+           (several && consumers.find(&node)->second > 1 &&
             (node.op == Op::PAD || stores(node, reads_per_element(node))));
   }
 
-  int cost_beyond_load(const IOp &value) {
+  Evaluation evaluation(const IOp &value) {
     if (auto known = memo.find(&value); known != memo.end())
       return known->second;
-    using Evaluation = std::pair<const IOp *, ViewChain>;
-    std::set<Evaluation> loads, seen;
-    int cost = 0;
-    std::vector<Evaluation> pending{{&value, 0}};
-    while (cost < unbounded_cost && !pending.empty()) {
+    using Site = std::pair<const IOp *, ViewChain>;
+    std::set<Site> loads, seen;
+    Evaluation result{0, false};
+    std::vector<Site> pending{{&value, 0}};
+    while (result.cost < unbounded_cost && !pending.empty()) {
       const auto [node, chain] = pending.back();
       pending.pop_back();
       if (node->op == Op::CONST || broadcast_constant(*node) || !seen.insert({node, chain}).second)
         continue;
       if (seen.size() > max_evaluations) {
-        cost = unbounded_cost;
+        result = {unbounded_cost, true};
       } else if (node != &value && stored(*node)) {
         loads.insert({node, chain});
       } else if (is_movement(*node) || node->op == Op::SLICE || node->op == Op::EXPAND) {
         pending.push_back({node->src[0].get(), through(chain, *node)});
       } else {
-        cost = std::min(unbounded_cost, cost + weight(*node));
+        result.cost = std::min(unbounded_cost, result.cost + weight(*node));
         for (const auto &source : node->src)
           pending.push_back({source.get(), chain});
       }
     }
-    cost = std::min<int>(unbounded_cost, cost + costs.load * std::max<int>(0, int(loads.size()) - 1));
-    memo.emplace(&value, cost);
-    return cost;
+    result.cost = std::min<int>(unbounded_cost,
+                                result.cost + costs.load * std::max<int>(0, int(loads.size()) - 1));
+    memo.emplace(&value, result);
+    return result;
   }
 
   const std::unordered_map<const IOp *, size_t> &consumers;
   const std::unordered_set<const IOp *> &stored_values;
   const RowReductions &rows;
   const EvaluationCosts costs;
+  const std::unordered_set<const IOp *> *several;
   std::unordered_map<const IOp *, std::vector<const IOp *>> readers;
-  std::unordered_map<const IOp *, int> memo;
+  std::unordered_map<const IOp *, Evaluation> memo;
 };
 
 struct Partition {
@@ -498,7 +519,8 @@ Partition partition_once(std::span<const IOpPtr> roots,
                          const RowReductions &rows,
                          const std::unordered_set<const IOp *> &reread) {
   auto consumers = count_consumers(roots, order);
-  StoreCost cost(order, consumers, reread, rows, evaluation_costs);
+  std::unordered_set<const IOp *> evaluated_by_several;
+  StoreCost cost(order, consumers, reread, rows, evaluation_costs, &evaluated_by_several);
   std::unordered_set<const IOp *> stored = reread, seen;
   std::vector<const IOp *> pending;
   for (const auto &node : order)
@@ -535,7 +557,6 @@ Partition partition_once(std::span<const IOpPtr> roots,
     owner.emplace(root.get(), root.get());
   for (const auto *node : stored)
     owner.emplace(node, node);
-  std::unordered_set<const IOp *> evaluated_by_several;
   for (auto it = order.rbegin(); it != order.rend(); ++it) {
     const IOp *node = it->get();
     if (is_leaf(*node))
@@ -1266,7 +1287,8 @@ std::unordered_set<const IOp *> reread_pads(const GraphInfo &graph) {
   walk_operands(stored_reduction_operands(graph), [&](const IOp &node, std::int64_t reads) {
     if (node.op != Op::PAD)
       return true;
-    if (reads > element_count(node.shape))
+    if (reads > element_count(node.shape) &&
+        element_count(node.shape) <= std::numeric_limits<int>::max())
       pads.insert(&node);
     return false;
   });
@@ -1419,13 +1441,20 @@ bool same_fusions(const Partition &a, const Partition &b) {
 void cap_wgsl_reads(Partition &plan, std::span<const IOpPtr> roots, const std::vector<IOpPtr> &order,
                     const std::unordered_set<const IOp *> &reread,
                     const std::unordered_set<const IOp *> &rereadable) {
-  auto stored = reread;
+  // validate_plan starts from every rereadable value the plan stores, so a
+  // rereadable split restarts the splits from there.
+  auto base = reread, stored = reread;
   while (const IOp *split = widest_fitting_value(plan.stages)) {
-    stored.insert(split);
+    if (rereadable.count(split)) {
+      base.insert(split);
+      stored = base;
+    } else {
+      stored.insert(split);
+    }
     auto next = partition(roots, order, plan.epilogues, plan.prologues, plan.views, {}, stored,
                           rereadable);
     if (!same_fusions(next, plan)) {
-      stored = reread;
+      stored = base;
       next = partition(roots, order, next.epilogues, next.prologues, next.views, {}, stored,
                        rereadable);
     }

@@ -718,12 +718,12 @@ The costs come from the sweeps in
 which time a value read 2 to 2048 times per element, stored against
 evaluated, in a sum that streams a large operand and in a 1x1 convolution
 whose weights stay in cache, on every backend under both schedules. Against
-the faster of the two plans, the rule's choice took 1.01 to 1.14 times as
+the faster of the two plans, the rule's choice took 1.00 to 1.16 times as
 long on average over each backend, schedule and layout. The rules before it,
 which stored such a value only when it called a math function on the CPU,
-always on WebGPU and never on CUDA, took 1.02 to 1.61 times as long, and as
-long as the rule, within 0.5%, only for CUDA sums that stream a large
-operand. Whether a store pays depends on more than these costs: on C a
+always on WebGPU and never on CUDA, took 1.02 to 1.61 times as long, and
+were faster than the rule only for `Baseline` C sums and `Default` CUDA
+sums that stream a large operand, by at most 0.5%. Whether a store pays depends on more than these costs: on C a
 minimum or maximum in a sum's loop stops the sum from vectorizing, LLVM
 vectorizes it, and a sum that streams a large operand hides most of what
 evaluating the value costs on every backend. So the rule takes the large
