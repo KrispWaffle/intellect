@@ -967,7 +967,7 @@ build/cuda-msvc/examples/Release/cuda_bench.exe --require --schedule reductions 
 - `--mode both|allocate|reuse` defaults to `both`. `allocate` sets
   `reuse_device_buffers=false` and uploads every input on every run. `reuse`
   is the API default: the inputs do not change, so it uploads them only on the
-  first run, and later runs compare them with a host copy instead (see
+  first run, and later runs skip them because their `version` does not move (see
   [unchanged inputs](cuda.md#unchanged-inputs)). Reuse keeps each instance's
   device allocations until destruction, so idle kernels still hold device
   memory.
@@ -1091,8 +1091,8 @@ sharing each have their own explicit false baseline.
 
 The host chain binds its second kernel to the actual host output of the first
 kernel. It therefore pays the intermediate download on every iteration. With
-`reuse_device_buffers=false` it also re-uploads the intermediate; with retention,
-the second kernel compares the unchanged intermediate instead.
+either setting it also re-uploads the intermediate, because a borrowed span has no
+`version` that would let a retained kernel skip it.
 The resident chain instead passes the caller-owned intermediate device output to
 the second kernel. Inputs upload once per case/policy and remain alive across all
 allocation combinations. The benchmark checks every stage output against

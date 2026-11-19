@@ -462,8 +462,11 @@ collapsed. -->
       rewrites are exact for NaN, infinities and signed zero ([#77](https://github.com/KrispWaffle/intellect/pull/77)).
     - `kaiming_uniform` on a shape of rank 3 or more uses convolution fans, and the
       examples' shuffles and loss curves differ from 0.2.0. ([#85](https://github.com/KrispWaffle/intellect/pull/85))
-    - CUDA `Kernel::run` and `jit()` keep a host copy of their inputs to skip
-      unchanged ones: 498 MB for GPT-2 small. ([#90](https://github.com/KrispWaffle/intellect/pull/90))
+    - CUDA `Kernel::run` and `jit()` skip an input whose tensor's `version` has not
+      moved since its last upload, as Nerve and WebGPU do, and keep no host copy of
+      their inputs. A write through a span kept from an earlier `values()` call is no
+      longer uploaded, and a span bound with `bind_input` uploads on every run.
+      ([#255](https://github.com/KrispWaffle/intellect/pull/255))
 
     ### Performance
 

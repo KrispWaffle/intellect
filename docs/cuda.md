@@ -119,8 +119,8 @@ missing. A bad device index or program is an error, not a skip. The CLI exits
 with 1 on execution errors; the example and benchmark return 77 only for missing
 prerequisites.
 
-**Inputs and outputs.** Every run reads the current host inputs but uploads only
-those whose bytes changed since their last upload (see
+**Inputs and outputs.** Every run uploads a bound tensor only when its `version`
+moved since its last upload, and a borrowed span on every run (see
 [unchanged inputs](#unchanged-inputs)). Shapes are fixed; a new shape needs a
 new compile.
 
@@ -144,37 +144,30 @@ Set `reuse_device_buffers` before compiling:
 |---|---|---|
 | Allocation | First nonempty run allocates input, scratch and output storage | Allocates and frees on every run |
 | Held between runs | Until destruction, even while idle or after `reset_inputs()` | Nothing |
-| Inputs uploaded | Those whose bytes changed since their last upload | All of them, every run |
-| Memory per kernel | Sum of `bindings[i].byte_size` (with `reuse_scratch=false`), plus context and module overhead; on the host, a copy of every input | Context and module overhead |
+| Inputs uploaded | Tensors whose `version` moved since their last upload, and every span | All of them, every run |
+| Memory per kernel | Sum of `bindings[i].byte_size` (with `reuse_scratch=false`), plus context and module overhead | Context and module overhead |
 
 Each live kernel keeps its own storage. In both modes, every nonempty run
 downloads the output, and scratch stays on the device between stages.
 
 ### Unchanged inputs
 
-With `reuse_device_buffers`, a kernel keeps a host copy of the bytes each input
-last uploaded. Each run compares every input with its copy and uploads only the
-ones that differ. Bytes decide, not tensor identity or `values()` calls, so a run
-sees every change: through `values()`, a span kept from an earlier call, a
-borrowed span, or `bind_input`. Rebinding to other storage with the same bytes
-uploads nothing.
-
-Comparing reads the input and its copy, so an unchanged input costs a pass over
-host memory instead of a transfer, and a changed one costs its transfer plus a
-copy. For GPT-2 on an RTX 5070, comparing its 498 MB of weights took 19 ms per
-call where uploading them took 28 ms, so a call went from about 35 ms to 25 ms;
-the first call took about 50 ms longer to make the copies.
+With `reuse_device_buffers`, a kernel uploads a bound tensor only when its
+`version` moved since its last upload, or when `bind_input` or `reset_inputs`
+changed what the input is bound to. Its writable `values()` moves the version,
+and so does every other way intellect writes a tensor, such as an optimizer's
+update. Writing through a span that an earlier `values()` call returned is not
+seen: call `values()` again before such a write. A span bound with `bind_input`
+has no version, so every run uploads it. An unchanged tensor costs no transfer,
+no host copy and no comparison, as on Nerve and WebGPU.
 
 CUDA `jit()` functions, which also run `Optimizer::compile` steps and
-[resident training](resident-training.md), keep no host copy and compare no
-bytes. A call uploads its inputs, and a captured tensor only when its `version`
-moved since its last upload, as Nerve and WebGPU programs do. Its writable
-`values()` moves the version, and so does every other way intellect writes a
-tensor, such as an optimizer's update. Writing through a span that an earlier
-`values()` call returned is not seen: call `values()` again before such a
-write. The byte comparison this replaced took most of a decoded token: without
-it, SmolLM2-1.7B with float32 weights went from 243 to 13.6 ms per token on an
-RTX 5070, the time of its kernels, and its peak host memory from 13.2 to 6.8 GiB
+[resident training](resident-training.md), follow the same rule for each
+captured tensor, as Nerve and WebGPU programs do, and upload the inputs passed
+to a call on every call. The byte comparison this rule replaced took most of a
+decoded token: without it, SmolLM2-1.7B with float32 weights went from 243 to
+13.6 ms per token on an RTX 5070, the time of its kernels, and its peak host
+memory from 13.2 to 6.8 GiB
 ([measurement](https://github.com/KrispWaffle/intellect/blob/main/benchmarks/2026-11-18-captured-weights/README.md)).
 A function with
 [`write_back`](api.md#updating-captured-tensors) downloads each new value into
@@ -486,7 +479,7 @@ Two independent options. Neither changes schedules or arithmetic.
 
 | Option | Default | Effect |
 |---|---|---|
-| `reuse_device_buffers` | `true` | Keeps private allocations across calls: inputs, scratch and output for host calls; only private scratch for resident calls. Host calls also keep a host copy of each input and [skip unchanged ones](#unchanged-inputs). Caller-owned buffers are unaffected. |
+| `reuse_device_buffers` | `true` | Keeps private allocations across calls: inputs, scratch and output for host calls; only private scratch for resident calls. Host calls also [skip unchanged inputs](#unchanged-inputs). Caller-owned buffers are unaffected. |
 | `reuse_scratch` | `false` | Lets scratch bindings within one kernel share physical slots when their lifetimes don't overlap. Inputs and the output never share; kernels never share pools. |
 
 Sharing is only applied after verification:
@@ -959,9 +952,8 @@ change. bf16 widens with a shift. f16 widens with integer operations and one
 RTX 5070 that instruction returned `0x7fffffff` for all 2,046 f16 NaN
 patterns, dropping their sign and payload.
 
-A run uploads the input's 2-byte elements, and [unchanged
-inputs](#unchanged-inputs) work as for float32: the host copy holds the bytes
-last uploaded, half the float32 size. `bind_input` takes a Tensor of the same
+A run uploads the input's 2-byte elements. Such a tensor is immutable and its
+`version` stays 0, so it [uploads once](#unchanged-inputs) per binding. `bind_input` takes a Tensor of the same
 storage type, not a float span, and `run_device` refuses the kernel. In a
 program, such as a `jit()` function's, the input's value takes 2 bytes an
 element; a float32 download of it is refused, and a function that returns it
