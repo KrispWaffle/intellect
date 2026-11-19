@@ -14,7 +14,9 @@ per machine. The Ampere answer was measured on an Intel Core i7-12700 with an
 NVIDIA GeForce RTX 3060 Ti (sm_86), driver 575.57.08, Linux 6.8 and GCC 13.3,
 against a release build of `intellect_core` at this worktree's head. The probe
 ran as uid 1000 with no capabilities (`CapEff: 0000000000000000`). The Blackwell
-answer waits on a run on the RTX 5070 (GB205) with driver 595.99.02.
+answer was measured the same way on an NVIDIA GeForce RTX 5070 (GB205), driver
+595.99.02, against a release build of `main`'s Nerve, also as uid 1000 with no
+capabilities.
 
 ## The experiment
 
@@ -57,7 +59,8 @@ object or the steps the driver refused, with their statuses.
 |---|---|
 | `pc_sampling_probe.cpp` | the probe |
 | `run.sh` | compiles it against `build/release/libintellect_core.a` and runs it under both locks |
-| `probe.txt` | the probe's output on the RTX 3060 Ti, the Ampere evidence below |
+| `probe-rtx3060ti.txt` | the probe's output on the RTX 3060 Ti, the Ampere evidence below |
+| `probe-rtx5070.txt` | the probe's output on the RTX 5070, the Blackwell evidence below |
 | `layouts.c`, `layouts.txt` | the struct sizes, offsets and command numbers the probe asserts |
 
 `layouts.c` prints byte-identical output from NVIDIA's headers at 575.57.08 and
@@ -126,10 +129,41 @@ NVIDIA kernel module, and no sudo is available here.
 
 ## Question 1 on Blackwell (RTX 5070, driver 595)
 
-Pending the RTX 5070 run. This is what the 595.99.02 source says, not yet
-measured. The allocation should succeed
-for a normal user. Whether the PC sampler can then be reserved is decided by the
-GSP firmware, whose code is closed, so only a run on the RTX 5070 can answer it.
+No. Measured. The kernel module grants a normal user the profiler object, as
+the source below predicts, but the GPU's firmware then refuses the controls PC
+sampling needs. The verdict line reads "PC sampler not reachable".
+
+| Request, in the probe's order | Status |
+|---|---|
+| `MAXWELL_PROFILER_DEVICE` on the subdevice, target = channel group | `0x00 NV_OK` |
+| `POWER_REQUEST_FEATURES` | `0x00 NV_OK` |
+| `ALLOC_PMA_STREAM` | `0x1f NV_ERR_INVALID_ARGUMENT` |
+| `RESERVE_HWPM_LEGACY` | `0x1b NV_ERR_INSUFFICIENT_PERMISSIONS` |
+| `RESERVE_PM_AREA_PC_SAMPLER` | `0x1b NV_ERR_INSUFFICIENT_PERMISSIONS` |
+| `BIND_PM_RESOURCES` | `0x00 NV_OK` |
+| `PMA_STREAM_UPDATE_GET_PUT` | `0x3f NV_ERR_INVALID_REQUEST` |
+| `RESERVE_HES` type CWD (not PC sampling) | `0x1b NV_ERR_INSUFFICIENT_PERMISSIONS` |
+| `MAXWELL_PROFILER_CONTEXT` on the channel group or the compute channel | `0x00 NV_OK` |
+| `GF100_PROFILER` on the subdevice or the channel group | `0x1b NV_ERR_INSUFFICIENT_PERMISSIONS` |
+
+- The PC sampler reservation is refused for permission, which settles the
+  question: tinygrad's path needs it, and no other object takes it. The legacy
+  performance-monitor reservation and even the `HES_CWD` reservation, the unit
+  the allocation exception exists for, are refused the same way.
+- `ALLOC_PMA_STREAM` fails with an invalid argument, not a permission error.
+  That may be the probe's buffers rather than the firmware's gate (a guess:
+  the probe gives a pinned host buffer, and the firmware may want another
+  kind of memory). It does not change the answer, because the stream
+  is useless without the sampler reservation.
+- `BIND_PM_RESOURCES` succeeds with nothing reserved, so it binds nothing.
+  `PMA_STREAM_UPDATE_GET_PUT` returns `NV_ERR_INVALID_REQUEST` because no
+  stream exists.
+- The register reads through Nerve's debugger work as on Ampere, except the
+  SM sampler register, which reads `0xbadf1002`. NVIDIA GPUs return values of
+  the form `0xbadf....` for a register read that fails, so that register is
+  closed to this user too (inferred from the pattern).
+
+The source explains what the run shows, as follows.
 
 The allocation. `profilerDevConstruct_IMPL` (line 360 of 595's
 `kern_profiler_v2.c`) refuses only when `profilerBaseQueryCapabilities_IMPL`
@@ -158,8 +192,8 @@ route-to-physical (0x40), so the firmware executes them directly.
 `RESERVE_HWPM_LEGACY`, `ALLOC_PMA_STREAM` and `BIND_PM_RESOURCES` run a handler
 in `kern_profiler_v2_ctrl.c` that forwards to the firmware's internal control of
 the same name, and that file contains no permission check. Each step therefore
-reaches the firmware, which either honors the forwarded permissions or does not.
-Only the run shows which.
+reaches the firmware, which honors the forwarded permissions: the run above
+shows it refusing every reservation.
 
 ## Why not program the sampler through the debugger
 
@@ -183,9 +217,9 @@ or non-admin users when using a Windows 419.17 or Linux 418.43 or later driver."
 
 ## Questions 2 and 3
 
-**Question 2. Not measured.** On Ampere there is nothing to time, because the
-object cannot be created. On Blackwell it is open until the RTX 5070 run shows
-whether steps 3 and 4 pass. Inferred from tinygrad's path, the setup would cost
+**Question 2. Not measured, on either GPU.** There is nothing to time: on
+Ampere the object is refused, and on Blackwell the PC sampler reservation is.
+Inferred from tinygrad's path, the setup would cost
 the allocation, a PMA buffer (tinygrad defaults to 512 MB, this probe uses
 4 MiB) and a register program of a few dozen writes. Each run would cost one
 `PMA_STREAM_UPDATE_GET_PUT` readback and the decode of its records.
@@ -205,12 +239,15 @@ available to clear it. A profiler built on this path would refuse to start for
 the user who owns this machine. The register reads that do work are not PC
 sampling.
 
-**Blackwell.** The decision follows the RTX 5070 output, and none is written
-for it yet.
+**Blackwell.** Close it too. The RTX 5070 grants the profiler object to a
+normal user, but its firmware refuses the PC sampler reservation, with the
+same `RmProfilingAdminOnly` setting. PC sampling stays out of `intellect
+profile` on both GPUs. A machine whose owner clears the setting, or runs the
+profiler as root, can start from this probe.
 
-## On the RTX 5070
+## Run it on another machine
 
-From the repository root, with this worktree's files:
+From the repository root:
 
 ```sh
 cmake --preset release -DINTELLECT_ENABLE_CUDA=ON
@@ -220,7 +257,6 @@ benchmarks/2026-11-19-nerve-pc-sampling/run.sh
 
 If CMake turns CUDA off because it found a stub `libcuda.so`, add
 `-DCUDA_cuda_driver_LIBRARY=<path to the driver's libcuda.so>` to the first
-command. Run it as the normal user, not with sudo. `run.sh` overwrites
-`probe.txt` with that machine's output; send that file back. Its last line is the
-verdict. The probe releases the power request and every reservation it takes and
-frees the object before it exits.
+command. Run it as the normal user, not with sudo. `run.sh` writes `probe.txt`;
+its last line is the verdict. The probe releases the power request and every
+reservation it takes and frees the object before it exits.
