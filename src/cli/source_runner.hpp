@@ -2,7 +2,9 @@
 #define INTELLECT_SOURCE_RUNNER_HPP
 
 #include "support/process.hpp"
+#include <cstdint>
 #include <filesystem>
+#include <optional>
 #include <stdexcept>
 #include <string>
 #include <string_view>
@@ -17,6 +19,8 @@ struct Settings {
   std::filesystem::path config;
   std::filesystem::path cache;
   bool verbose = false;
+  // Bytes; empty: default_compile_memory_limit().
+  std::optional<std::uint64_t> compile_memory_limit;
 };
 
 std::filesystem::path config_path(const Settings &settings);

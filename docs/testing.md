@@ -57,8 +57,10 @@ requests no GPU slot; in CUDA builds the hardware test
 `execution.list_devices.cuda` repeats it with a CUDA device discovered and
 probed. `execution.source_runner` compiles and runs real files:
 cache hits and misses, header edits during compilation, Ctrl+C and killed
-builds, pruning and the cache size limit, Unicode file names and arguments, and
-long paths. `execution.install` installs the CLI, moves the installed tree, and
+builds, pruning and the cache size limit, Unicode file names and arguments,
+long paths, and `--compile-memory-limit`: a scan through the hog fails with the
+flag's message at `256M`, finishes without it, and a malformed size is a usage
+error. `execution.install` installs the CLI, moves the installed tree, and
 runs a program from it. `execution.commands` checks command routing, help, and
 `cache clean`. `execution.bench_suite`, registered off Windows like the
 suite itself, runs `bench --suite` on fixture programs

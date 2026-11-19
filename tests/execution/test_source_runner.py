@@ -23,6 +23,7 @@ def main():
     parser.add_argument("--config", required=True, type=Path)
     parser.add_argument("--cc", required=True)
     parser.add_argument("--shim", required=True, type=Path)
+    parser.add_argument("--hog", required=True, type=Path)
     parser.add_argument("--scratch", required=True, type=Path)
     args = parser.parse_args()
     args.scratch.mkdir(parents=True, exist_ok=True)
@@ -557,6 +558,26 @@ int main(int argc, char **argv) {
             result = subprocess.run([*prefix, str(closed)], cwd=root, env=environment, capture_output=True,
                                     text=True, timeout=180, preexec_fn=lambda: os.close(0))
             assert result.returncode == 0 and "cache miss" in result.stderr, result
+
+        # The hog holds 384 MiB only together with its child, and the shim runs
+        # the hog, so a 256 MiB limit stops the step only when it counts the
+        # compiler's grandchildren.
+        hogging = shim("hogging", manifest["cxx"])
+        Path(f"{hogging}.steps").write_text(str(args.hog))
+        hog_config = config_with("hog.toml", hogging)
+        hungry = root / "hungry.cpp"
+        hungry.write_text("int main() { return 0; }\n")
+        markers = {"TMPDIR": str(root), "TMP": str(root), "TEMP": str(root)}
+        scratch_before = set(cache.glob("compile-*"))
+        run("--config", hog_config, "--compile-memory-limit", "256M", hungry, code=1, env=markers,
+            error="intellect: error: the compiler's scan step used more than its 256 MiB memory limit; "
+                  "raise it with --compile-memory-limit SIZE")
+        result = run("--config", hog_config, hungry, code=1, env=markers)
+        assert "memory limit" not in result.stderr, result.stderr
+        for size in ("256", "0M", "1.5G", "8g", "-1G"):
+            run("--compile-memory-limit", size, hungry, code=2,
+                error="--compile-memory-limit takes a size such as 512M or 8G")
+        assert set(cache.glob("compile-*")) == scratch_before, "a stopped build leaves no scratch directory"
 
         compiler = shim("compiler", manifest["cxx"])
         manifest["cxx"] = str(compiler)
