@@ -18,6 +18,12 @@ collapsed. -->
 
     ### Breaking changes
 
+    - With `reuse_device_buffers`, a CUDA kernel skips an input whose tensor's
+      `version` has not moved since its last upload, as Nerve and WebGPU kernels do
+      and CUDA `jit()` functions do for captured tensors, instead of comparing it
+      with a host copy. A write through a span kept from an earlier
+      `values()` call is no longer uploaded, and a span bound with `bind_input`
+      uploads on every run. ([#270](https://github.com/KrispWaffle/intellect/pull/270))
     - `nn::Adam` and `nn::AdamW` take `betas` as one `std::pair<float, float>`, in
       PyTorch's argument order: `Adam(params, lr, {b1, b2}, eps)`. A positional
       `nn::AdamW(params, 3e-4f, 0.01f)` no longer compiles; before, it set `b1` to
@@ -57,6 +63,32 @@ collapsed. -->
 
     ### Added
 
+    - **`intellect bench --suite`** builds and checks every program in
+      `benchmarks/suite/` on the CPU, CUDA, Nerve and WebGPU, records the run per
+      machine and commit, prints each change with its noise band (the largest
+      spread between runs at one commit), and rewrites a static stats page. The
+      suite times GPT-2 and SmolLM2-360M decoding, a Stable Diffusion 1.5 UNet
+      step on WebGPU, two training steps, three kernels and the transformer's
+      compile, on seeded random weights in the real shapes. A history in a git
+      work tree is pulled, committed and pushed by each run, and `bench --page`
+      rewrites the page alone. ([#247](https://github.com/KrispWaffle/intellect/pull/247), [#265](https://github.com/KrispWaffle/intellect/pull/265))
+    - **Compile memory limit:** every native JIT compile, schedule search trials
+      included, runs under `JitOptions::compile_memory_limit`, half the machine's
+      memory and at most 16 GiB by default, counted over all the compiler's processes
+      on Linux, macOS and Windows. A compile over it fails with an error that names
+      the limit and the option that raises it. A compile that times out or exceeds the
+      limit names the stage the compiler was working on when the compiler reports it,
+      as GCC does. `intellect` applies the limit to its own compile of a C++ file too,
+      and `--compile-memory-limit SIZE` sets it. ([#271](https://github.com/KrispWaffle/intellect/pull/271))
+    - **Nerve stage timing:** `CompileOptions::nerve.stage_timing`, or
+      `NerveOptions::stage_timing`, records each launch's GPU time from timestamps
+      the launch descriptors write as they finish, in `timings().stage_ms` and in
+      `nerve_timings()` for programs, as CUDA's `stage_timing` does. Off, Nerve
+      runs exactly as before. ([#267](https://github.com/KrispWaffle/intellect/pull/267))
+    - **GPU stages in `intellect profile`:** a CUDA or Nerve program with stage
+      timing on reports each stage's GPU time in the profile's stage rows, which
+      the viewer's Hotspots ranks under **Stages**, formerly **Native stages**.
+      ([#268](https://github.com/KrispWaffle/intellect/pull/268))
     - `nn::load(path, nn::HalfFloats::Keep, nn::Float32s::RoundToBF16)` rounds a float32
       checkpoint to bf16 as it loads, and the GPT-2 programs take `--bf16`: GPT-2's
       logits stay within 0.72% of the largest one. ([#276](https://github.com/KrispWaffle/intellect/pull/276))
@@ -139,6 +171,14 @@ collapsed. -->
 
     ### Performance
 
+    - On Linux x86-64 the CPU JIT loads the compiler's objects in memory instead of
+      linking a shared library, so a cache miss skips the linker: the first `jit()` call
+      of a layer norm and log-softmax drops from 66.7 to 58.0 ms with GCC and from 131.7
+      to 109.4 ms with clang. `JitOptions::shared_library` links and loads a shared
+      library as before, for gdb and profilers; Windows and macOS always do. ([#266](https://github.com/KrispWaffle/intellect/pull/266))
+    - CUDA kernels check an input's `version` instead of comparing it with a host
+      copy: a run over 1 GiB of float32 weights went from 38.9 to 3.0 ms on an
+      RTX 5070, the time of its kernels, and holds 1 GiB less host memory. ([#270](https://github.com/KrispWaffle/intellect/pull/270))
     - A WebGPU page writes each tensor to its GPU buffer as the bytes arrive, so it
       loads weights larger than one `ArrayBuffer`, such as SmolLM2-1.7B's 3.4 GB.
       ([#275](https://github.com/KrispWaffle/intellect/pull/275))
@@ -180,6 +220,13 @@ collapsed. -->
       tiles the copy where the size threshold tiles it, with M up to 64, N up to 1,024
       and K up to 16,384: 0.44 to 0.93 of the time on an RTX 3060 Ti. The 32x32 tile
       needs 17 or more of its blocks. ([#246](https://github.com/KrispWaffle/intellect/pull/246))
+    - One rule decides whether a plan stores a value its loops would evaluate more than
+      once per element or evaluates it in each, from what evaluating it costs on the
+      backend and how many times the loops read it. `max_pool2d`'s backward takes 4
+      stages instead of `k * k + 4`, 1.05 to 13.9 times as fast on C, LLVM, CUDA and
+      WebGPU and 0.84 to 0.92 on assembly; CUDA stores a value a
+      reduction rereads that divides, and SmolLM2-1.7B decodes 126 instead of 98 tokens/s
+      on an RTX 5070. ([#272](https://github.com/KrispWaffle/intellect/pull/272))
     - A CUDA scatter along the first axis of a tall table of rows of 1 to 8 elements, such as
       a small embedding's table gradient over a large vocabulary, walks the id positions with
       a thread per column of a group of rows: 0.02 to 0.67 of the time on an RTX 3060 Ti, bit

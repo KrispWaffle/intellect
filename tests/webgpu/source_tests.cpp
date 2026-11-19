@@ -180,7 +180,7 @@ static void reread_values() {
   check(stored(nn::conv2d(x, w), genType::WGSL).empty(), "a convolution reads an input in place");
   check(stored(nn::conv2d(x * x, w), genType::WGSL) == Ops{Op::MUL},
         "WGSL stores the product a 1x1 convolution reads 16 times");
-  check(stored(nn::conv2d(x * x, w), genType::C).empty(), "C fuses the same product");
+  check(stored(nn::conv2d(x * x, w), genType::C) == Ops{Op::MUL}, "C stores the same product");
   auto t = filled({2, 256, 8});
   check(stored(nn::conv2d(reshape(permute(t + t, {0, 2, 1}), {2, 8, 16, 16}), w), genType::WGSL) ==
             Ops{Op::PERMUTE},

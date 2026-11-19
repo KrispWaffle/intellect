@@ -214,8 +214,10 @@ Three more rules serve these stages, in every mode:
   divides by, so a convolution's terms need no division. In flat loops the
   3x3 convolutions above ran 1.3 to 1.5 times slower.
 - A WGSL plan stores a value that a reduction reads more than once per
-  element: the first elementwise value or permute under a factor that is
-  broadcast over the outputs. A convolution without padding reads each input
+  element, the first elementwise value or permute under a factor that is
+  broadcast over the outputs, as the
+  [store rule](performance.md#stored-and-recomputed-values) decides, and
+  always such a permute. A convolution without padding reads each input
   element once per output channel and kernel tap, so a producer fused into it
   runs that often. A 1x1 convolution of 320 channels over a group norm's
   result, [2, 320, 64, 64], took 13.7 ms with the norm's division in every

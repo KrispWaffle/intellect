@@ -92,6 +92,30 @@ if(NOT WIN32)
             --cli "$<TARGET_FILE:intellect>" --config "$<TARGET_FILE_DIR:intellect>/intellect.toml"
             --suite "${PROJECT_SOURCE_DIR}/benchmarks/suite" --scratch "${bench_suite_dir}" --device cpu
         PROPERTIES ${cpu_only})
+    if(INTELLECT_ENABLE_NERVE)
+        set(bench_suite_nerve_required)
+        if(INTELLECT_REQUIRE_NERVE_TESTS)
+            set(bench_suite_nerve_required --require)
+        endif()
+        intellect_test_work_dir(bench_suite_nerve_dir examples/bench-suite-nerve-test)
+        intellect_add_test(example.bench_suite.nerve GPU TIMEOUT 900 LABELS examples cuda nerve cli
+            COMMAND Python3::Interpreter "${CMAKE_CURRENT_SOURCE_DIR}/test_bench_suite.py"
+                --cli "$<TARGET_FILE:intellect>" --config "$<TARGET_FILE_DIR:intellect>/intellect.toml"
+                --suite "${PROJECT_SOURCE_DIR}/benchmarks/suite" --scratch "${bench_suite_nerve_dir}"
+                --device nerve ${bench_suite_nerve_required}
+            PROPERTIES SKIP_RETURN_CODE 77)
+    endif()
+    set(bench_suite_webgpu_required)
+    if(INTELLECT_REQUIRE_WEBGPU_TESTS)
+        set(bench_suite_webgpu_required --require)
+    endif()
+    intellect_test_work_dir(bench_suite_webgpu_dir examples/bench-suite-webgpu-test)
+    intellect_add_test(example.bench_suite.webgpu GPU TIMEOUT 900 LABELS examples webgpu cli
+        COMMAND Python3::Interpreter "${CMAKE_CURRENT_SOURCE_DIR}/test_bench_suite.py"
+            --cli "$<TARGET_FILE:intellect>" --config "$<TARGET_FILE_DIR:intellect>/intellect.toml"
+            --suite "${PROJECT_SOURCE_DIR}/benchmarks/suite" --scratch "${bench_suite_webgpu_dir}"
+            --device webgpu ${bench_suite_webgpu_required}
+        PROPERTIES SKIP_RETURN_CODE 77)
 endif()
 
 intellect_test_work_dir(matmul_dir examples/matmul-bench-test)

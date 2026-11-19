@@ -7,6 +7,7 @@
 #include "support/private_directory.hpp"
 #include <algorithm>
 #include <cctype>
+#include <charconv>
 #include <chrono>
 #include <cmath>
 #include <cstdio>
@@ -14,6 +15,7 @@
 #include <fstream>
 #include <iostream>
 #include <iterator>
+#include <map>
 #include <optional>
 #include <set>
 #include <sstream>
@@ -30,11 +32,11 @@ struct SuiteDevice {
   std::string_view name;
   bool gpu;
 };
-constexpr SuiteDevice suite_devices[]{{"cpu", false}, {"cuda", true}};
+constexpr SuiteDevice suite_devices[]{{"cpu", false}, {"cuda", true}, {"nerve", true}, {"webgpu", true}};
 
 constexpr const char *quiet_lock = "/tmp/intellect-quiet.lock";
 constexpr const char *gpu_lock = "/tmp/intellect-gpu.lock";
-constexpr std::string_view empty_page_data = R"({"generated":null,"records":[]})";
+constexpr std::string_view empty_page_data = R"({"generated":null,"records":[],"bands":[]})";
 
 enum class Better { Higher, Lower };
 
@@ -94,8 +96,7 @@ void write_atomically(const fs::path &file, std::string_view contents) {
 
 std::string format_number(double value) {
   char text[32];
-  std::snprintf(text, sizeof text, "%.15g", value);
-  return text;
+  return {text, std::to_chars(text, text + sizeof text, value).ptr};
 }
 
 const char *word(Better better) { return better == Better::Higher ? "higher" : "lower"; }
@@ -107,12 +108,22 @@ bool all_of(std::string_view text, std::string_view extra, bool upper) {
   });
 }
 
-std::vector<Result> parse_results(std::string_view stem, std::string_view device, const std::string &log) {
+struct Output {
   std::vector<Result> results;
+  bool skipped = false;
+};
+
+Output parse_output(std::string_view stem, std::string_view device, const std::string &log) {
+  Output output;
+  auto &results = output.results;
   std::set<std::string> names;
   std::istringstream lines(log);
   for (std::string line; std::getline(lines, line);) {
     if (line.ends_with('\r')) line.pop_back();
+    if (line == "skip " + std::string(stem)) {
+      output.skipped = true;
+      continue;
+    }
     if (!line.starts_with("result ")) continue;
     auto fail = [&](const std::string &reason) { throw std::runtime_error(reason + ": " + line); };
     std::vector<std::string> fields;
@@ -139,8 +150,9 @@ std::vector<Result> parse_results(std::string_view stem, std::string_view device
     if (!names.insert(result.name).second) fail("a result name appears once");
     results.push_back(std::move(result));
   }
-  if (results.empty()) throw std::runtime_error("printed no result lines");
-  return results;
+  if (output.skipped && !results.empty()) throw std::runtime_error("printed result lines and a skip line");
+  if (!output.skipped && results.empty()) throw std::runtime_error("printed no result lines");
+  return output;
 }
 
 std::string to_json(const Record &r, std::string_view series_label = {}) {
@@ -207,6 +219,43 @@ fs::path history_directory() {
   return data / "bench";
 }
 
+bool shared_through_git(const fs::path &history) {
+  auto top = bench_machine::git(history, {"rev-parse", "--show-toplevel"});
+  if (!top) return false;
+  while (!top->empty() && std::isspace(static_cast<unsigned char>(top->back()))) top->pop_back();
+  std::error_code error;
+  return fs::equivalent(*top, history, error);
+}
+
+bool has_upstream(const fs::path &history) {
+  return bench_machine::git(history, {"rev-parse", "--abbrev-ref", "@{upstream}"}).has_value();
+}
+
+void pull(const fs::path &history) {
+  if (has_upstream(history) && !bench_machine::git(history, {"pull", "--rebase", "--quiet"}))
+    std::cerr << "intellect: git pull failed in " << history.string() << "; using the runs it holds" << std::endl;
+}
+
+void share(const fs::path &history, const fs::path &file, const std::string &message) {
+  using bench_machine::git;
+  const auto run = fs::relative(file, history).generic_string();
+  if (!git(history, {"add", "--", run}) || !git(history, {"commit", "--quiet", "-m", message, "--", run})) {
+    std::cerr << "intellect: could not commit " << run << " in " << history.string() << std::endl;
+    return;
+  }
+  if (!has_upstream(history)) {
+    std::cerr << "intellect: committed " << run << " in " << history.string() << " (no upstream to push to)\n";
+    return;
+  }
+  if (git(history, {"push", "--quiet"}) ||
+      (git(history, {"pull", "--rebase", "--quiet"}) && git(history, {"push", "--quiet"}))) {
+    std::cerr << "intellect: committed and pushed " << run << '\n';
+    return;
+  }
+  std::cerr << "intellect: committed " << run << " but could not push it; run git -C " << history.string()
+            << " push\n";
+}
+
 fs::path write_run(const fs::path &history, const Record &record) {
   std::string time;
   for (char c : record.time)
@@ -225,9 +274,41 @@ fs::path write_run(const fs::path &history, const Record &record) {
   return file;
 }
 
+double spread(double a, double b) { return std::max(a, b) / std::min(a, b) - 1; }
+
+struct BandKey {
+  std::string series, device, name, unit;
+  auto operator<=>(const BandKey &) const = default;
+};
+
+std::map<BandKey, double> noise_bands(const std::vector<Record> &records) {
+  std::map<std::pair<std::string, std::string>, std::vector<const Record *>> repeats;
+  for (const auto &record : records)
+    if (!record.dirty && record.commit != "unknown") repeats[{series(record), record.commit}].push_back(&record);
+  std::map<BandKey, double> bands;
+  for (const auto &[key, runs] : repeats)
+    for (size_t i = 0; i < runs.size(); ++i)
+      for (size_t j = i + 1; j < runs.size(); ++j)
+        for (const auto &a : runs[i]->results)
+          for (const auto &b : runs[j]->results)
+            if (a.device == b.device && a.name == b.name && a.unit == b.unit) {
+              double &band = bands[{key.first, a.device, a.name, a.unit}];
+              band = std::max(band, spread(a.value, b.value));
+            }
+  return bands;
+}
+
 std::string render_page(const std::vector<Record> &records, const std::string &generated) {
   std::string data = "{\"generated\": " + json::quote(generated) + ", \"records\": [";
   for (size_t i = 0; i < records.size(); ++i) data += (i ? ",\n" : "\n") + to_json(records[i], series(records[i]));
+  data += "],\n\"bands\": [";
+  bool first = true;
+  for (const auto &[key, band] : noise_bands(records)) {
+    data += std::string(first ? "\n" : ",\n") + "{\"series\": " + json::quote(key.series) +
+            ", \"device\": " + json::quote(key.device) + ", \"name\": " + json::quote(key.name) +
+            ", \"unit\": " + json::quote(key.unit) + ", \"band\": " + format_number(band) + "}";
+    first = false;
+  }
   data += "]}";
   std::string escaped;
   for (char c : data) escaped += c == '<' ? std::string("\\u003c") : std::string(1, c);
@@ -250,7 +331,7 @@ std::string readable(double value) {
   return text;
 }
 
-void print_result(const Result &result, const Record *before) {
+void print_result(const Result &result, const Record *before, std::optional<double> band) {
   char line[256];
   std::snprintf(line, sizeof line, "%-5s %-32s %10s %-8s", result.device.c_str(), result.name.c_str(),
                 readable(result.value).c_str(), result.unit.c_str());
@@ -260,12 +341,18 @@ void print_result(const Result &result, const Record *before) {
       if (was.device == result.device && was.name == result.name && was.unit == result.unit) {
         const double ratio = result.value / was.value - 1;
         const char *verdict = result.value == was.value                                ? "same"
+                              : band && spread(result.value, was.value) <= *band        ? "noise"
                               : (ratio > 0) == (result.better == Better::Higher) ? "better"
                                                                                        : "worse";
-        char text[128];
-        std::snprintf(text, sizeof text, "%+6.1f%%  %-6s (was %s, %s)", 100 * ratio, verdict,
+        char text[160];
+        std::snprintf(text, sizeof text, "%+6.1f%%  %-6s (was %s, %s", 100 * ratio, verdict,
                       readable(was.value).c_str(), before->commit.substr(0, 7).c_str());
         change = text;
+        if (band) {
+          std::snprintf(text, sizeof text, ", noise %.1f%%", 100 * *band);
+          change += text;
+        }
+        change += ")";
       }
   std::cout << line << ' ' << change << std::endl;
 }
@@ -358,7 +445,7 @@ int run(const source_runner::Settings &settings, const fs::path &suite_argument,
   std::vector<SuiteDevice> devices;
   for (const auto &known : suite_devices)
     if (device.empty() || device == known.name) devices.push_back(known);
-  if (devices.empty()) throw UsageError("--device for --suite is cpu or cuda");
+  if (devices.empty()) throw UsageError("--device for --suite is cpu, cuda, nerve or webgpu");
   const bool gpu = std::any_of(devices.begin(), devices.end(), [](const SuiteDevice &d) { return d.gpu; });
 
   const auto config = source_runner::config_path(settings);
@@ -391,7 +478,24 @@ int run(const source_runner::Settings &settings, const fs::path &suite_argument,
     std::cerr << "intellect: not a Release build: recording as \"" << label
               << "\", which never shares a line with Release runs; no locks or quiet check" << std::endl;
   const auto history_dir = history_directory();
+  const bool shared = shared_through_git(history_dir);
+  if (shared) pull(history_dir);
   const auto history = read_history(history_dir);
+  const auto bands = noise_bands(history);
+  // The band the page will show once this run is recorded: the history's,
+  // widened by this run's spread from earlier clean runs at its commit.
+  auto band_of = [&](const Result &result) {
+    std::optional<double> band;
+    if (const auto found = bands.find({label, result.device, result.name, result.unit}); found != bands.end())
+      band = found->second;
+    if (!record.dirty && record.commit != "unknown")
+      for (const auto &old : history)
+        if (series(old) == label && old.commit == record.commit && !old.dirty)
+          for (const auto &was : old.results)
+            if (was.device == result.device && was.name == result.name && was.unit == result.unit)
+              band = std::max(band.value_or(0), spread(result.value, was.value));
+    return band;
+  };
 
   bench_machine::Locks locks;
   std::vector<const char *> needed{quiet_lock};
@@ -456,17 +560,21 @@ int run(const source_runner::Settings &settings, const fs::path &suite_argument,
         failed = true;
         continue;
       }
-      std::vector<Result> results;
+      Output output;
       try {
-        results = parse_results(stem, name, read_file(log));
+        output = parse_output(stem, name, read_file(log));
       } catch (const std::exception &failure) {
         std::cerr << "intellect: " << source.filename().string() << " on " << name << ": " << failure.what()
                   << "; nothing recorded for it there\n";
         failed = true;
         continue;
       }
-      for (const auto &r : results) {
-        print_result(r, before);
+      if (output.skipped) {
+        std::cerr << "intellect: " << source.filename().string() << " has no workload for " << name << std::endl;
+        continue;
+      }
+      for (const auto &r : output.results) {
+        print_result(r, before, band_of(r));
         reported.insert(r.name);
         record.results.push_back(r);
       }
@@ -490,6 +598,7 @@ int run(const source_runner::Settings &settings, const fs::path &suite_argument,
     std::cerr << "intellect: nothing recorded\n";
   } else {
     const auto file = write_run(history_dir, record);
+    if (shared) share(history_dir, file, "bench: " + label + " at " + record.commit.substr(0, 7));
     const auto page = history_dir / "index.html";
     write_atomically(page, render_page(read_history(history_dir), utc_now()));
     std::vector<std::string> ran;
@@ -501,5 +610,15 @@ int run(const source_runner::Settings &settings, const fs::path &suite_argument,
               << "intellect: page " << page.string() << '\n';
   }
   return failed ? 1 : unavailable ? 77 : 0;
+}
+
+int rewrite_page() {
+  const auto history = history_directory();
+  if (shared_through_git(history)) pull(history);
+  fs::create_directories(history);
+  const auto page = history / "index.html";
+  write_atomically(page, render_page(read_history(history), utc_now()));
+  std::cerr << "intellect: page " << page.string() << '\n';
+  return 0;
 }
 }

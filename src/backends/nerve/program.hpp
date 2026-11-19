@@ -24,6 +24,7 @@ public:
   void download(std::span<const program_detail::ProgramDownload>) const;
   void run();
   void commit() noexcept;
+  const NerveTimings &timings() const;
 
 private:
   struct Impl;
