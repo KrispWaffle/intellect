@@ -11,6 +11,7 @@
 #include <filesystem>
 #include <iostream>
 #include <set>
+#include <tuple>
 
 namespace {
 class PrologueTests {
@@ -27,6 +28,8 @@ class PrologueTests {
       values[i] = static_cast<float>(static_cast<int>(i % 23) - 11) / 16.0f;
     return tensor(std::move(shape), std::move(values));
   }
+
+  static TensorPtr shared_by_two_stages(const TensorPtr &m) { return m - sum(m * m, {1}, true); }
 
   static GenerateOptions options(genType backend, ScheduleMode mode, bool optimize = true) {
     GenerateOptions result{backend};
@@ -122,6 +125,12 @@ class PrologueTests {
       {"reshape_prologue", sum(reshape(x * x, {5, 39}), {1})},
       {"permute_prologue", sum(transpose(x * x), {1})},
       {"reread_math_operand", sum(input({16, 40}) * (nn::silu(input({1, 40})) * input({1, 40})), {1})},
+      {"reread_product", sum(input({16, 40}) * (input({1, 40}) * input({1, 40}) + tensor(0.5f)), {1})},
+      {"reread_math_slice", sum(input({4, 40}) * slice(exp(input({1, 400})), 1, 0, 40), {1})},
+      {"reread_product_of_stored_pad",
+       sum(input({2, 40}) * (pad(exp(input({1, 38})), {{0, 0}, {1, 1}}) * input({1, 40})), {1})},
+      {"recomputed_by_two_stages", shared_by_two_stages(x * tensor(3.0f))},
+      {"stored_for_two_stages", shared_by_two_stages(x * bias + rows * x)},
     };
     std::vector<float> special(6 * 65, 0.0f);
     special[64] = -0.0f;
@@ -274,23 +283,46 @@ public:
     nested_ownership();
     convolution_plans();
     unstored_product_plans();
-    reread_math_plans();
+    store_or_recompute_plans();
   }
 
-  static void reread_math_plans() {
-    auto g = input({1, 40}), u = input({1, 40}), w = input({16, 40});
-    const auto math = sum(w * (nn::silu(g) * u), {1}), cheap = sum(w * (g * u), {1});
-    for (auto backend : {genType::C, genType::LLVM, genType::ASM, genType::CUDA})
-      for (auto mode : {ScheduleMode::Baseline, ScheduleMode::Default}) {
-        const bool stores = backend != genType::CUDA;
-        const auto stored = plan(math, backend, mode, true);
-        check(stored.stages.size() == (stores ? 2u : 1u) &&
-                  (!stores || (stored.stages[0].value->shape == std::vector<int>{1, 40} &&
-                               stored.stages[1].read_buffers.size() == 2)),
-              "CPU plans store silu(g) * u before the sum that reads it 16 times");
-        check(plan(cheap, backend, mode, true).stages.size() == 1,
-              "a re-read product without math calls stays fused");
-      }
+  static void store_or_recompute_plans() {
+    auto g = input({1, 40}), u = input({1, 40});
+    auto x = input({3, 65}), bias = input({65}), rows = input({3, 1});
+    const std::tuple<std::string, TensorPtr, size_t, size_t> cases[] = {
+        {"silu(g) * u read 16 times is stored", sum(input({16, 40}) * (nn::silu(g) * u), {1}), 2, 2},
+        {"g * u read 16 times is stored off CUDA", sum(input({16, 40}) * (g * u), {1}), 2, 1},
+        {"g * u read twice is evaluated in the sum", sum(input({2, 40}) * (g * u), {1}), 1, 1},
+        {"x * 3 that two stages read is evaluated in both", shared_by_two_stages(x * tensor(3.0f)), 2, 2},
+        {"x * bias + rows * x that two stages read is stored", shared_by_two_stages(x * bias + rows * x), 3, 3},
+        {"a slice of exp(x) read 4 times is stored off CUDA, not exp(x)",
+         sum(input({4, 40}) * slice(exp(input({1, 400})), 1, 0, 40), {1}), 2, 1},
+        {"a product of a stored pad read twice is evaluated in the sum",
+         sum(input({2, 40}) * (pad(exp(input({1, 38})), {{0, 0}, {1, 1}}) * u), {1}), 2, 2}};
+    for (const auto &[what, root, stages, cuda_stages] : cases)
+      for (auto backend : {genType::C, genType::LLVM, genType::ASM, genType::CUDA, genType::WGSL})
+        for (auto mode : {ScheduleMode::Baseline, ScheduleMode::Default}) {
+          // CUDA Default runs these rows of 40 and 65 as row groups.
+          if (backend == genType::CUDA && mode == ScheduleMode::Default)
+            continue;
+          const auto p = plan(root, backend, mode, true);
+          check(p.stages.size() == (backend == genType::CUDA ? cuda_stages : stages),
+                what + ", backend " + std::to_string(static_cast<int>(backend)) + ", schedule " +
+                    std::to_string(static_cast<int>(mode)));
+          if (what.starts_with("a slice") && backend != genType::CUDA)
+            check(p.stages[0].value->op == Op::SLICE && p.stages[0].value->shape == std::vector<int>{1, 40},
+                  what + ": the stored value is the slice");
+        }
+    auto huge = exp(expand(input({1, 1}), {65536, 32768}));
+    const auto too_large = sum(reshape(huge, {1, 65536, 32768}) * input({2, 1, 1}), {1});
+    for (auto backend : {genType::C, genType::LLVM, genType::ASM})
+      for (auto mode : {ScheduleMode::Baseline, ScheduleMode::Default})
+        try {
+          check(plan(too_large, backend, mode, false).stages.size() == 1,
+                "a re-read math value of more than INT_MAX elements stays fused");
+        } catch (const std::exception &e) {
+          check(false, std::string("a re-read math value of more than INT_MAX elements: ") + e.what());
+        }
   }
 
   static void unstored_product_plans() {
@@ -520,7 +552,7 @@ public:
         }
       }
     }
-    check(splits == backends * 30, "native kernels with split sums: " + std::to_string(splits));
+    check(splits == backends * 40, "native kernels with split sums: " + std::to_string(splits));
     unstored_product_runs(cc, clang);
   }
 

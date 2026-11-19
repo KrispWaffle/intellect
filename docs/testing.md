@@ -532,8 +532,11 @@ that the helpers reject bad registrations and set the documented properties.
 - `schedule.prologue.plan`, `schedule.prologue.native`,
   `schedule.prologue.cuda`: which permutes, broadcasts and random draws a
   reduction or matmul fuses as its prologue on each backend, and which it
-  stores, including convolutions without padding. The native and CUDA runs
-  compare the fused plans with `Baseline`.
+  stores, including convolutions without padding, and the stage counts the
+  [store rule](performance.md#stored-and-recomputed-values) gives values that
+  a sum reads several times, through a slice or above a stored pad, or that
+  two stages read. The native and CUDA runs compare the fused plans with
+  `Baseline`.
 - `execution`, `execution.cli`: the `Kernel` API on CPU backends, and the CLI's
   device options. `execution` hides every GPU, so in a CUDA build it also
   checks that an explicit CUDA request fails instead of running on the CPU.
