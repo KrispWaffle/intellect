@@ -7,8 +7,11 @@ Card #161 sets the rule that sends a CUDA `scatter_add` to the walk
 also saw it win on 45 shapes outside the rule: 8 and 2,048 ids, tables of
 2^23 elements, and shorter tables at some id counts. The walk now also takes
 a scatter along any axis, but `Default` still sends a later-axis scatter to
-today's kernel. This sweep times both ranges. Shapes it does not time stay on
-today's kernel.
+today's kernel. This sweep times both ranges. Outside the timed widths, id
+counts and slice counts, and below each entry's row count, `Default` keeps
+today's kernel. Between timed values, and above a width's largest timed row
+count up to the cap of 2^23 elements, the rule assumes the walk keeps winning
+(see [The rule](#the-rule)).
 
 `walk_sweep.cpp` times `scatter_add(expand(0), ids, values, axis)` with the
 scatter stage forced to each kernel the compiler emits: `scalar`,
@@ -88,7 +91,9 @@ and 90% lie between 0.97 and 1.03. `analysis.txt` takes the slower pass.
 
 `Default` takes the walk on 96 shapes and is never slower there than today's
 kernel. The walk ran under 0.9 of today's kernel on 719 shapes, listed at the
-end of `analysis.txt`.
+end of `analysis.txt`. These counts compare each kernel's slower pass; the
+rule below asks for a win in each pass, which on this GPU alone gives 718
+shapes, and 507 rather than 508 outside #121's rule on the first axis.
 
 **What sets the walk's time.** At most 4,096 threads each visit every id
 position once per slice, so the walk's time grows with ids x slices and
@@ -97,7 +102,7 @@ hardly with rows. With 1,024 ids and 8 slices it took 283 us on
 Today's kernels grow with the table, so the walk wins on tall tables and
 loses on short ones.
 
-**Axis 0 outside the rule.** Of 904 shapes, the walk ran under 0.9 of today's
+**Axis 0 outside #121's rule.** Of 904 shapes, the walk ran under 0.9 of today's
 kernel on 508 and over 1.1 on 289, median 0.81.
 
 - Tables of 2^23 elements win at every id count from 8 up, at most 0.82:
@@ -143,11 +148,15 @@ of today's kernel on 115 and over 1.1 on 138, median 1.23.
 
 ## RTX 5070
 
-Run the same passes on anja (Ryzen 7 7800X3D, RTX 5070, driver 595) with a
-release build of this branch at the commit that adds this directory. The commands need a POSIX shell with
-`flock`, `pgrep`, `timeout`, `nvidia-smi` and `/proc/loadavg`. The rounds are
-fixed: one untimed warm pass with one sample a row, then two passes of 7
-samples a row.
+RTX 5070 (driver 595.99.02), AMD Ryzen 7 7800X3D, GCC 15.2 for the host
+program, release build of the commit that adds `walk_sweep.cpp`, the same
+rounds: one untimed warm pass with one sample a row (removed), then two passes
+of 7 samples a row. All 18 chunks exited 0 with their full row counts. The
+warm chunks ran 102 to 105 s and the timed ones 166 to 173 s, and the
+one-minute load before each timed chunk was 0.36 to 0.57
+(`rtx5070/passes.log`). The rejection check failed as it should
+(`rtx5070/reject.log`). The passes agree within 11.5% on every shape and
+within 5% on 1,266 of 1,270.
 
 ```sh
 git fetch origin feat/cuda-walk-later-axes-161
@@ -159,10 +168,53 @@ SAMPLES=1 INTELLECT=../../build/release/intellect ./run_passes.sh rtx5070 warm
 rm rtx5070/warm.csv rtx5070/warm.log
 INTELLECT=../../build/release/intellect ./run_passes.sh rtx5070 pass1 pass2
 python3 analyze.py rtx5070 > rtx5070/analysis.txt
-python3 analyze.py rtx3060ti rtx5070 | sed -n '/on every GPU/,$p'
 ```
 
-Send back `rtx5070/pass1.csv`, `rtx5070/pass2.csv`, `rtx5070/passes.log`,
-`rtx5070/compile.log` and `rtx5070/reject.log`. The last command prints the
-shapes where the walk ran under 0.9 of today's kernel on both GPUs, from
-which #161 sets the rule.
+The walk does less well against today's kernel there. Along the first axis
+it ran under 0.9 of today's kernel on 441 of 1,000 shapes and over 1.1 on 459,
+median 1.05; along the second, on 93 and 164 of 270, median 1.69. Short tables
+lose harder: 128 slices of 1,024 rows of 2 with 256 ids took 106 times the
+ballot kernel's time, against 18 times at worst on the RTX 3060 Ti.
+
+## The rule
+
+```sh
+python3 rule.py rtx3060ti rtx5070 > rule.txt
+```
+
+A shape wins when the walk ran under 0.9 of today's kernel in each pass on
+each GPU. Every timed shape the rule takes won; between timed row counts, id
+counts and slice counts the rule assumes the walk keeps winning, which the
+sweep did not test. The data bounds that assumption: `[2, 65536, 16]` along
+its second axis lost at 256 ids (1.23 of the ballot kernel's time on the RTX
+5070) though it won at 16 and 1,024, which is why an id count between two
+timed ones takes the larger of their row counts rather than either. Above a
+width's largest timed row count, up to 2^23 elements (`[655360, 12]` with
+1,024 ids, for one), the rule extrapolates: the walk's time follows ids and
+slices, not rows, while today's kernels grow with the table, and every entry
+won on its width's largest timed table. The walk won on 534 shapes on both GPUs, on 184 more on the RTX 3060
+Ti alone, and on none on the RTX 5070 alone. A shape that wins on one GPU and
+loses on the other keeps today's kernel.
+
+`rule.py` gives each timed width and id count the fewest timed rows from which
+every timed table with at least 1,733 threads won, separately for one slice
+and for 2 to 128 slices, since the walk's time and today's both grow with the
+slices. `scatter_lowering` in `src/compiler/recipe.cpp` holds `rule.txt` as its
+table. It takes a scatter only at a timed width and an id count within the
+timed ones, between two timed id counts at the larger of their row counts, up
+to 2^23 elements and 128 slices, with at least 1,733 threads. Tables with few
+threads lose at few ids, so a lower bound raises other thresholds: with
+`MIN_THREADS` at 1,024, 1,733, 2,374, 2,560 and 3,072 the rule takes 465, 490,
+491, 483 and 460 shapes. 1,733 takes `[8, 50257]` and `[64, 50257]` along
+their second axis (50257 is 29 x 1733), which won on both GPUs at 256 and
+1,024 ids; 2,374 would take one shape more and leave those out. The cost is
+width 16 at 4 to 16 ids, which starts at 262,144 rows rather than 65,536
+(4 and 8 ids) or 128,256 (16 ids) because `[151936, 16]`, with 2,048 threads, lost there.
+
+The rule takes 490 of the 1,270 timed shapes, all of them wins: 406 along the
+first axis and 84 along the second. On them the walk took 0.01 to 0.87 of
+today's kernel's time on the RTX 3060 Ti (median 0.34) and 0.01 to 0.90 on the
+RTX 5070 (median 0.48). Of the 96 timed shapes #121's rule took, it keeps 94.
+`[131072, 1]` with 16 ids ran at 0.9 to 1.0 of the scalar stage, and
+`[131072, 2]` with 16 ids won but `[151936, 2]` above it did not, so both
+keep today's kernel.

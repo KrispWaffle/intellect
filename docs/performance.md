@@ -1724,25 +1724,63 @@ R / G multiples of B. The runtime's launch check counts the threads from the
 plan. CPU backends and WebGPU reject `CudaWalk`.
 
 **Selection rule.** In every mode, an unfused, nonempty CUDA `scatter` or
-`scatter_add` along a table's first axis takes `CudaWalk`, with the reason
-`CUDA walk by id position`, when all of these hold:
+`scatter_add` takes `CudaWalk`, with the reason `CUDA walk by id position`,
+when all of these hold:
 
-- rows of at most 8 elements, and at least 131,072 rows for rows of up to 4
-  elements, 262,144 for 5 or 6 and 524,288 for 7 or 8;
-- at most 2^22 elements;
-- 16 to 1,024 ids;
-- at least 3,072 threads, so a row count with no divisor near 4,096 / D stays
+- its table has one slice (every axis before the scatter axis has size 1), or
+  2 to 128;
+- its rows are a width the sweep timed, and its id count lies within the
+  timed ones: for one slice, widths 1 to 8, 12 and 16 and 4 to 4,096 ids; for
+  more slices, widths 1, 2, 4, 8 and 16 and 16 to 1,024 ids;
+- it has at least the rows the table below gives for its width and id count.
+  An id count between two timed ones takes the larger of their two entries;
+- at most 2^23 elements;
+- at least 1,733 threads, so a row count with no divisor near 4,096 / D stays
   on the other kernels.
 
-That is the range in which the sweep timed it under 0.9 of the other kernels' time for every id count. On an RTX 3060 Ti (CUDA
-12.9), over tables of 32,768 rows up to 2^22 elements with rows of 1 to 16
-and 16 to 1,024 ids, the walk took 0.02 to 0.67 of the time of the kernel the
-rule replaces on each of the 91 shapes it takes, median 0.30. A `[4194304, 1]`
-table with 1,024 ids took 0.194 ms against 8.51 ms for the scalar stage, and
-`[2097152, 2]` 0.186 ms against 6.18 ms for the ballot kernel. Outside the
-rule it loses where the table is short: up to 3.1 times the ballot kernel on
-`[32768, 16]` with 256 ids, and 4.9 times the scalar stage on `[131071, 1]`,
-whose prime row count leaves one thread per column.
+| Slices | Width | Rows at each timed id count |
+|---|---|---|
+| 1 | | ids 4, 8, 16, 64, 256, 1,024, 2,048, 4,096 |
+| 1 | 1 | -, 524288, 262144, 128256, 128256, 128256, 128256, 128256 |
+| 1 | 2 | -, 262144, 262144, 50257, 128256, 128256, 128256, 128256 |
+| 1 | 3 | -, 1048576, 65536, 65536, 128256, 128256, 128256, 128256 |
+| 1 | 4 | -, 128256, 65536, 65536, 128256, 128256, 128256, 128256 |
+| 1 | 5 | -, -, 65536, 128256, 128256, 128256, 128256, 128256 |
+| 1 | 6 | -, 524288, 32000, 128256, 131072, 128256, 128256, 128256 |
+| 1 | 7 | -, 131072, 32000, 128256, 131072, 128256, 128256, 128256 |
+| 1 | 8 | 8192, 16384, 32000, 128256, 131072, 128256, 128256, 128256 |
+| 1 | 12 | 32000, 65536, 128256, 262144, 262144, 128256, 128256, 128256 |
+| 1 | 16 | 262144, 262144, 262144, 524288, 262144, 128256, 128256, 128256 |
+| 2 to 128 | | ids 16, 256, 1,024 |
+| 2 to 128 | 1 | 262144, 32000, 32000 |
+| 2 to 128 | 2 | 65536, 65536, 65536 |
+| 2 to 128 | 4 | 65536, 262144, 65536 |
+| 2 to 128 | 8 | 16384, 262144, 65536 |
+| 2 to 128 | 16 | 65536, 262144, 65536 |
+
+A dash is no row count. Each entry is the fewest timed rows from which the
+walk ran under 0.9 of today's kernel on every timed table of that width and
+id count with at least 1,733 threads, in each of two passes on an RTX 3060 Ti
+(CUDA 12.9, driver 575) and on an RTX 5070 (driver 595). The sweep timed 1,270
+shapes: tables of 8,192 rows up to 2^23 elements along the first axis, and of
+2 to 128 slices of 1,024 rows and up along the second, plus vocabulary-sized
+row counts. The walk won on 534 of them on both GPUs; the rule takes 490 and
+no shape that did not win. On those it took 0.01 to 0.87 of today's kernel's
+time on the RTX 3060 Ti (median 0.34) and 0.01 to 0.90 on the RTX 5070
+(median 0.48). `[8388608, 1]` with 64 ids took 0.09 and 0.10 of the scalar
+stage's time, and `[8, 50257]` along its second axis with 256 ids 0.40 and
+0.69. 184 shapes won on the RTX 3060 Ti alone and none on the RTX 5070 alone;
+they keep today's kernel. Between timed row counts, id counts and slice
+counts, and above a width's largest timed row count up to 2^23 elements, the
+rule assumes the walk keeps winning; the sweep timed only the shapes in its
+list. The method, every row and the script that derives the
+table are in
+[`benchmarks/2026-11-19-cuda-walk-rule`](https://github.com/KrispWaffle/intellect/tree/main/benchmarks/2026-11-19-cuda-walk-rule).
+The walk loses on short tables, where its threads
+each visit every id position for little work: 5.6 and 4.6 times the scalar
+stage on `[8192, 1]` with 4,096 ids on the RTX 3060 Ti and RTX 5070, and up to
+18 and 106 times today's kernel on 128 slices of 1,024 rows. A prime row count leaves one thread per column, as on
+`[131071, 1]`.
 
 **Selects.** In a loop of a stage's body, the C and CUDA renderers write an
 ADD, SUB, MUL or DIV that only the next instruction reads, as an arm of a

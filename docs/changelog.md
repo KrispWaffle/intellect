@@ -96,8 +96,7 @@ collapsed. -->
     - A schedule search step in the viewer opens the source each plan generated, as a
       diff against the requested plan's, and says why the search rejected a plan. ([#258](https://github.com/KrispWaffle/intellect/pull/258))
     - The schedule search can move a CUDA scatter to the walk, which now takes a scatter
-      along any axis when a plan or the search picks it; `Default` still picks it only along
-      the first axis. ([#280](https://github.com/KrispWaffle/intellect/pull/280), [#281](https://github.com/KrispWaffle/intellect/pull/281))
+      along any axis. ([#280](https://github.com/KrispWaffle/intellect/pull/280), [#281](https://github.com/KrispWaffle/intellect/pull/281))
 
     ### Changed
 
@@ -179,6 +178,10 @@ collapsed. -->
       the CUDA walk loads a position's value only where the id names its row: 0.55 and 0.68
       of the time on `[524288, 8]` with 1,024 ids on an RTX 3060 Ti and an RTX 5070, bit
       for bit the same. ([#279](https://github.com/KrispWaffle/intellect/pull/279))
+    - The CUDA walk takes a scatter along any axis, with 4 to 4,096 ids and up to 2^23
+      elements, wherever it won on both an RTX 3060 Ti and an RTX 5070: 490 timed shapes,
+      at 0.01 to 0.90 of today's kernel's time, such as `[8, 50257]` along its second axis.
+      ([#286](https://github.com/KrispWaffle/intellect/pull/286))
 
     ### Fixed
 

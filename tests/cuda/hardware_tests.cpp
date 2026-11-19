@@ -1738,6 +1738,31 @@ static size_t walk_oracle(const std::vector<NumericCase> &cases, bool reuse) {
       exact(run(std::move(w.walk)), scalar, want, 0.0f, name + " CUDA walk");
       ++compared;
     }
+  struct Taken { std::vector<int> table, ids; int axis; };
+  for (const Taken &n : {Taken{{8, 50257}, {256}, 1}, Taken{{32000, 8}, {16}, 0}}) {
+    HostTensor table = host_random(rng, n.table), ids{n.ids, {}};
+    table.values[1] = -0.0f;
+    const int rows = n.table[n.axis];
+    for (size_t p = 0; p < host_count(n.ids); ++p)
+      ids.values.push_back(static_cast<float>(p * 7919 % std::max(1, rows / 3)));
+    std::vector<int> values_shape(n.table.begin(), n.table.begin() + n.axis);
+    values_shape.insert(values_shape.end(), n.ids.begin(), n.ids.end());
+    values_shape.insert(values_shape.end(), n.table.begin() + n.axis + 1, n.table.end());
+    HostTensor values = host_random(rng, values_shape);
+    auto t = [](const HostTensor &h) { return std::make_shared<Tensor>(h.shape, h.values); };
+    GenerateOptions go{genType::CUDA};
+    go.kernel_name = "walk_rule";
+    auto chosen = generate(scatter_add(t(table), t(ids), t(values), n.axis), go);
+    const std::string name = "scatter_add " + shape_to_str(n.table) + " along " + std::to_string(n.axis) + " with " +
+                             std::to_string(host_count(n.ids)) + " ids";
+    check(chosen.plan.stages.back().schedule.kind == ScheduleKind::CudaWalk, name + ": Default takes the walk");
+    auto scalar = chosen;
+    scalar.plan.stages.back().schedule = {};
+    render_test_plan(scalar);
+    exact(run(std::move(chosen)), run(std::move(scalar)), host_scatter(table, ids, values, n.axis, true).values,
+          0.0f, name + " Default's walk");
+    ++compared;
+  }
   return compared;
 }
 
@@ -1874,7 +1899,7 @@ int main(int argc,char **argv) {
         check(scattered == 48, "CUDA scatter kernels: " + std::to_string(scattered));
         runs += scattered;
         const size_t walked = walk_oracle(cases, reuse);
-        check(walked == 60, "CUDA walk kernels: " + std::to_string(walked));
+        check(walked == 62, "CUDA walk kernels: " + std::to_string(walked));
         runs += walked;
       }
       automatic_tile(reuse);

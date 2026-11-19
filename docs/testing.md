@@ -633,6 +633,10 @@ that the helpers reject bad registrations and set the documented properties.
   every numeric case's scatter and on narrow tables along their first and
   later axes whose ids repeat and name no row, and compares each with the host
   reference bit for bit; a walk that multiplies where it should add fails it.
+  On two tables the [walk's rule](performance.md#cuda-walks) takes,
+  `[32000, 8]` with 16 ids and `[8, 50257]` along its second axis with 256
+  ids, `Default`'s plan must be the walk and match the scalar stage and the
+  host reference bit for bit.
   `cuda.nvrtc.cache` checks that every compile input changes the PTX cache
   key.
 - `webgpu.source`: WGSL source and plans without Dawn, such as output blocks,
@@ -945,7 +949,9 @@ elementwise chains, matmul+bias, shared matmul, shared reduction, and the table
 gradients of `scatter` and `gather`, which read their broadcast constants with
 no buffer. It also
 checks that shared producers are computed once and checks CUDA launch counts
-without a toolkit or GPU. These are upper bounds, so an optimization that
+without a toolkit or GPU, and the kernel a CUDA scatter takes on both sides of
+each limit of the [walk's](performance.md#cuda-walks) and the
+[ballot kernel's](performance.md#cuda-scatters) rules. These are upper bounds, so an optimization that
 uses fewer stages or less scratch passes. The cases and budgets live in
 `tests/schedule/compiler_structure_tests.cpp`. This measures planned scratch
 storage, not runtime allocator calls or GPU speed. Cross-commit generated-code
