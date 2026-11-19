@@ -2356,8 +2356,8 @@ compiling or running anything and reports `cache_hit`. The key covers:
 - the requested kernel's source, which holds every shape, constant, stage and
   requested schedule, its backend, and the sum order of its mode
 - on the CPU, the processor's model (its brand string on x86; elsewhere only
-  the architecture), the thread count and the JIT compiler's path, size and
-  modification time
+  the architecture), the thread count, the compile memory limit and the JIT
+  compiler's path, size and modification time
 - on CUDA, the device's name
 - the intellect version
 

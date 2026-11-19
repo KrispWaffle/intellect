@@ -492,12 +492,12 @@ Exit Child::wait() {
     if (timeout) chunk = std::min(chunk, std::max<long long>(0, timeout->count() - elapsed()));
     waited = WaitForSingleObject(process, timeout || memory_limit ? static_cast<DWORD>(chunk) : INFINITE);
     if (waited != WAIT_TIMEOUT) break;
-    if (timeout && elapsed() >= timeout->count()) {
-      stopped = Exit{Exit::Kind::TimedOut, timeout->count()};
-      break;
-    }
     if (over_limit()) {
       stopped = Exit{Exit::Kind::MemoryLimit, static_cast<long long>(*memory_limit)};
+      break;
+    }
+    if (timeout && elapsed() >= timeout->count()) {
+      stopped = Exit{Exit::Kind::TimedOut, timeout->count()};
       break;
     }
   }
@@ -512,8 +512,9 @@ Exit Child::wait() {
     DWORD code = 1;
     GetExitCodeProcess(process, &code);
     exit = {Exit::Kind::Exited, static_cast<long long>(code)};
-    // The job's peak also covers a failure between two polls.
-    if (code != 0 && over_limit()) exit = {Exit::Kind::MemoryLimit, static_cast<long long>(*memory_limit)};
+    // The job keeps its peak, so a job that passed the limit between two
+    // polls is caught when it ends.
+    if (over_limit()) exit = {Exit::Kind::MemoryLimit, static_cast<long long>(*memory_limit)};
   }
   if (job) {
     // Also ends anything the child left behind, before its files are read or
