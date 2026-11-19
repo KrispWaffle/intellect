@@ -92,6 +92,8 @@ collapsed. -->
     - `nn::load(path, nn::HalfFloats::Keep, nn::Float32s::RoundToBF16)` rounds a float32
       checkpoint to bf16 as it loads, and the GPT-2 programs take `--bf16`: GPT-2's
       logits stay within 0.72% of the largest one. ([#276](https://github.com/KrispWaffle/intellect/pull/276))
+    - A `jit()` call takes f16 and bf16 inputs on C, CUDA, Nerve and WebGPU, with a plan
+      for each input storage. ([#277](https://github.com/KrispWaffle/intellect/pull/277))
     - **f16 and bf16 inputs:** `tensor(shape, StorageType::BF16, bits)` makes an input
       that keeps 16-bit patterns, and C, LLVM, CUDA, Nerve and WGSL kernels widen each
       element exactly as they load it, so they read half the bytes and compute in

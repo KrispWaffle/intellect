@@ -639,14 +639,64 @@ void functions() {
       same_bits(floats(identity({x})[0]), floats(widen(w)), what + ": returning the weights widens them");
     }
 
+  for (const StorageType type : narrow_types)
+    for (const bool resident : {false, true}) {
+      const std::string what = std::string(resident ? "resident" : "borrowed") + " jit() called with " + name(type);
+      const auto w = random_narrow({63, 129}, type, 23), x = random_floats({129}, 24);
+      std::vector<float> rows[2], states[2];
+      for (int wide = 0; wide < 2; ++wide) {
+        const auto state = tensor({63}, std::vector<float>(63, 0.5f));
+        auto f = jit(
+            [x, state](const TensorList &in) {
+              const auto sums = sum(in[0] * x, {1});
+              return TensorList{sums, state + sums};
+            },
+            function_options(resident, state));
+        rows[wide] = floats(f({wide ? widen(w) : w})[0]);
+        if (resident) f.download_state();
+        states[wide] = floats(state);
+      }
+      same_bits(rows[0], rows[1], what + ": the narrow call input gives its widened copy's output");
+      same_bits(states[0], states[1], what + ": and its write_back");
+    }
+  auto echo = jit([](const TensorList &in) { return TensorList{in[0] * tensor(2.0f), in[0]}; },
+                  function_options(false, nullptr));
+  for (const StorageType type : narrow_types) {
+    const auto w = random_narrow({3, 5}, type, 25);
+    const auto out = echo({w});
+    same_bits(floats(out[1]), floats(widen(w)), name(type) + " call input returned unchanged comes back widened");
+    same_bits(floats(out[0]), floats(echo({widen(w)})[0]), name(type) + " call input computes as its widened copy");
+  }
+  const auto again = random_narrow({3, 5}, StorageType::BF16, 26);
+  same_bits(floats(echo({again})[1]), floats(widen(again)), "another bf16 call input runs the bf16 plan");
+  check(echo.specializations() == 3 && echo.traces() == 3,
+        "jit() traces one plan per input storage: f16, bf16 and float32 of one shape");
+
   if (config.target != Target::Native) return;
+  ScheduleSearchOptions search;
+  search.cache_directory = config.root / "search";
+  set_compile_search(search);
+  auto searched = jit([](const TensorList &in) { return TensorList{in[0] * tensor(2.0f)}; },
+                      function_options(false, nullptr));
+  check(searched({tensor({0}, StorageType::BF16, {})})[0]->shape == std::vector<int>{0},
+        "the compile search traces an empty bf16 call input");
+  set_compile_search(std::nullopt);
+
+  const auto state = tensor({2}, {0, 0});
+  auto resident = jit([state](const TensorList &in) { return TensorList{sum(in[0]), state + sum(in[0])}; },
+                      function_options(true, state));
+  resident({tensor({2}, StorageType::F16, {0x3C00, 0x4000})});
+  const auto message = rejects_exactly<std::invalid_argument>(
+      [&] { resident({tensor({2}, StorageType::BF16, {0x3F80, 0x4000})}); }, "a resident call with another storage",
+      "function jit: ");
+  check(message.find("storage types") != std::string::npos, "the refusal names storage types: " + message);
+
   const auto w = tensor({2}, StorageType::BF16, {0x3F80, 0x4000});
   auto f = jit([w](const TensorList &in) { return TensorList{in[0] * w}; }, function_options(false, nullptr));
   auto invalid = [](auto call, const std::string &what) {
     const auto message = rejects_exactly<std::invalid_argument>(call, what, "function jit: ");
     check(message.find("bf16") != std::string::npos, what + " names the storage: " + message);
   };
-  invalid([&] { f({w}); }, "a narrow call input");
   invalid([&] { f.call_into({tensor({2}, {1, 2})}, {tensor({2}, StorageType::BF16, {0, 0})}); }, "a narrow output");
   invalid([&] { jit([](const TensorList &in) { return in; }, function_options(false, w)); }, "a narrow write_back tensor");
 }
