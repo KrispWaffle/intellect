@@ -5,6 +5,7 @@
 #include "backends/nerve/program_internal.hpp"
 #include "runtime/program.hpp"
 #include "support/check.hpp"
+#include "support/cuda_ops.hpp"
 #include "support/numeric_cases.hpp"
 #include "support/poison.hpp"
 #include "support/reference.hpp"
@@ -724,6 +725,57 @@ static void search_and_training() {
   check(std::vector<float>(after.begin(), after.end()) == std::vector<float>({0.5f, 1.0f, 1.5f}), "an SGD step on Nerve updates the parameter");
 }
 
+// Hand-written operations run on Nerve through the CUDA source, forward and
+// backward, as the same graph of ordinary ops does, bit for bit.
+static void hand_written_operations() {
+  HostRandom rng(23);
+  auto small = [&](std::vector<int> shape) {
+    auto host = host_random(rng, std::move(shape));
+    for (float &v : host.values) v *= 1.0f / 64.0f;
+    return tensor(host.shape, host.values);
+  };
+  auto a = small({4, 37}), x = small({4, 37}), y = small({4, 37});
+  CompileOptions options{Device::nerve()};
+  options.nerve.context = shared_context();
+  auto same = [&](const TensorPtr &op, const TensorPtr &ordinary, const std::string &what) {
+    const auto twin = Kernel::compile(ordinary, options), kernel = Kernel::compile(op, options);
+    const auto want = run_resident_poisoned(twin.nerve(), what + ", ordinary ops");
+    for (float v : want)
+      check(std::isfinite(v), what + ": the ordinary ops give finite values");
+    equal_bits(run_resident_poisoned(kernel.nerve(), what), want, what);
+    equal_bits(run_poisoned(kernel, what + " through the host"), want, what + " through the host");
+  };
+  same(cuda_ops::axpy(a, x, y), a * x + y, "an operation at the root");
+  same(exp(cuda_ops::axpy(a, exp(x), y)) + tensor(1.0f), exp(a * exp(x) + y) + tensor(1.0f),
+       "an operation between elementwise stages");
+  auto e = exp(x);
+  same(cuda_ops::times(e, e), e * e, "an operation reading one stored value twice");
+  for (bool by_op : {false, true}) {
+    auto z = cuda_ops::axpy(a, x, y, by_op), twin = a * x + y;
+    const auto got = gradients(sum(exp(z * tensor(1e-4f)) * z), {a, x, y});
+    const auto want = gradients(sum(exp(twin * tensor(1e-4f)) * twin), {a, x, y});
+    for (size_t i = 0; i < got.size(); ++i)
+      same(got[i], want[i], "gradient " + std::to_string(i) + (by_op ? " from operations" : " from ordinary ops"));
+  }
+  const CudaOp nothing{"__device__ void nothing(const float *x, float *out) {}\n", "nothing", 1, 32, 0};
+  const auto unwritten = Kernel::compile(cuda_op(nothing, {x}, {4, 37}), options);
+  rejects<std::runtime_error>([&] { run_resident_poisoned(unwritten.nerve(), "nothing"); },
+                              "an operation that writes nothing");
+
+  auto with_op = jit([&](const TensorList &in) -> TensorList {
+    return {cuda_ops::axpy(a, in[0], in[1]), sum(cuda_ops::twice(in[0]), {1})};
+  }, Device::nerve());
+  auto ordinary = jit([&](const TensorList &in) -> TensorList {
+    return {a * in[0] + in[1], sum(in[0] * tensor(2.0f), {1})};
+  }, Device::nerve());
+  for (int call = 0; call < 2; ++call) {
+    const TensorList inputs{small({4, 37}), small({4, 37})};
+    const auto got = with_op(inputs), want = ordinary(inputs);
+    for (size_t i = 0; i < got.size(); ++i)
+      equal_bits(flat(got[i]), flat(want[i]), "program output " + std::to_string(i) + " with operations");
+  }
+}
+
 static GeneratedKernel two_stages(std::string source) {
   GeneratedKernel kernel;
   kernel.backend = genType::CUDA;
@@ -1011,6 +1063,7 @@ int main(int argc, char **argv) {
     contexts_release();
     stack_growth();
     search_and_training();
+    hand_written_operations();
     beside_cuda();
     queued_runs();
     fault();

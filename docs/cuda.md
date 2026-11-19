@@ -390,8 +390,8 @@ block larger than `__launch_bounds__` allows. None of these poison the context.
 `cuda_op(op, inputs, output_shape)` puts a CUDA function you wrote yourself
 into a graph. Its inputs are other tensors' values and its output feeds
 ordinary operations, so it runs wherever a CUDA graph does: `Kernel::compile`,
-[`jit()`](api.md#function-jit) programs, training steps and CUDA graph replay.
-`intellect emit` and `inspect` show its stage.
+[`jit()`](api.md#function-jit) programs, training steps, CUDA graph replay and
+[Nerve](nerve.md#run-a-kernel). `intellect emit` and `inspect` show its stage.
 A `CudaOp` describes the function:
 
 ```cpp

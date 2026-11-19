@@ -617,7 +617,7 @@ has the comparison and its tolerances.
 `cuda_op(op, inputs, output_shape)` is a `CUDA_OP` node: a CUDA function you
 wrote yourself, run as a stage of its own over its inputs' stored values. Its
 source decides every bit of its output, so nothing on this page describes it,
-and only CUDA runs it; every other backend refuses it at `generate()`. See
+and only CUDA and Nerve run it; every other backend refuses it at `generate()`. See
 [hand-written operations](cuda.md#hand-written-operations).
 
 ## Limits

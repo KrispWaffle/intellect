@@ -82,7 +82,9 @@ span bound with `bind_input` is uploaded on every run.
 
 The source is the CUDA backend's, compiled with the same NVRTC options, so Nerve
 and CUDA run the same arithmetic. `nerve.hardware` checks that they return the
-same bits on its large graphs.
+same bits on its large graphs. A graph with
+[hand-written operations](cuda.md#hand-written-operations) runs too, kernels,
+programs and gradients alike, since their source is part of the module.
 
 An [f16 or bf16 input](operations.md#f16-and-bf16-inputs) runs as on
 [CUDA](cuda.md#f16-and-bf16-inputs): the run uploads its 2-byte elements and

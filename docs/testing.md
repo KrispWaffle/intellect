@@ -162,7 +162,11 @@ adapter, `webgpu.pages` skips without Chromium, and
 `-DINTELLECT_REQUIRE_WEBGPU_TESTS=ON` makes them fail instead. `nerve.hardware`
 and `nerve.storage` skip where [Nerve does not run](nerve.md#requirements), and
 `-DINTELLECT_REQUIRE_NERVE_TESTS=ON` makes them fail instead; the same holds for
-`nn.resident_training.nerve`. `nerve.hardware` ends with kernels that read and
+`nn.resident_training.nerve`. `nerve.hardware` runs
+[hand-written operations](cuda.md#hand-written-operations) in kernels, their
+gradients and a `jit()` program, each bit for bit with the same graph of
+ordinary ops on Nerve, and requires an operation that writes nothing to leave
+its poisoned output. It ends with kernels that read and
 write unmapped addresses, one of them among queued runs, and a program whose
 fifth stage does, which leave
 `Xid 31` lines in the kernel log on every run. Verbose output

@@ -20,16 +20,24 @@ inline CudaOp elementwise(const std::string &entry, const std::vector<std::strin
           entry, static_cast<std::uint32_t>((n + block - 1) / block), block, 0};
 }
 
-// a * x + y
-inline TensorPtr axpy(const TensorPtr &a, const TensorPtr &x, const TensorPtr &y) {
-  return cuda_op(elementwise("axpy", {"a", "x", "y"}, "__fadd_rn(__fmul_rn(a[i], x[i]), y[i])",
-                             a->numel()),
-                 {a, x, y}, a->shape);
-}
 // a * b
 inline TensorPtr times(const TensorPtr &a, const TensorPtr &b) {
   return cuda_op(elementwise("times", {"a", "b"}, "__fmul_rn(a[i], b[i])", a->numel()), {a, b},
                  a->shape);
+}
+// a * x + y, with the gradients the ordinary ops get, g * x for a, g * a for x
+// and g for y, built from ordinary ops or from further operations.
+inline TensorPtr axpy(const TensorPtr &a, const TensorPtr &x, const TensorPtr &y,
+                      bool gradient_by_op = false) {
+  return cuda_op(elementwise("axpy", {"a", "x", "y"}, "__fadd_rn(__fmul_rn(a[i], x[i]), y[i])",
+                             a->numel()),
+                 {a, x, y}, a->shape,
+                 [gradient_by_op](const std::vector<TensorPtr> &in, const TensorPtr &,
+                                  const TensorPtr &g) -> std::vector<TensorPtr> {
+                   if (gradient_by_op)
+                     return {times(g, in[1]), times(g, in[0]), g};
+                   return {g * in[1], g * in[0], g};
+                 });
 }
 // x * tensor(2.0f)
 inline TensorPtr twice(const TensorPtr &x) {

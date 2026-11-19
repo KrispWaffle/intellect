@@ -136,24 +136,12 @@ static void program() {
     check(std::bit_cast<std::uint32_t>(v) == 0xdedededeu, "a program's unwritten output keeps its poison");
 }
 
-// a * x + y with the gradients the ordinary ops would get: g * x for a, g * a
-// for x and g for y, from ordinary ops or from further operations.
-static TensorPtr differentiable_axpy(const TensorPtr &a, const TensorPtr &x, const TensorPtr &y, bool by_op) {
-  return cuda_op(elementwise("axpy", {"a", "x", "y"}, "__fadd_rn(__fmul_rn(a[i], x[i]), y[i])", a->numel()),
-                 {a, x, y}, a->shape,
-                 [by_op](const TensorList &in, const TensorPtr &, const TensorPtr &g) -> TensorList {
-                   if (by_op)
-                     return {times(g, in[1]), times(g, in[0]), g};
-                   return {g * in[1], g * in[0], g};
-                 });
-}
-
 static void gradient_values() {
   HostRandom rng(17);
   auto a = random(rng, {4, 37}), x = random(rng, {4, 37}), y = random(rng, {4, 37});
   for (bool by_op : {false, true}) {
     const std::string how = by_op ? " from operations" : " from ordinary ops";
-    auto z = differentiable_axpy(a, x, y, by_op), twin = a * x + y;
+    auto z = axpy(a, x, y, by_op), twin = a * x + y;
     const auto got = gradients(sum(exp(z * tensor(1e-4f)) * z), {a, x, y});
     const auto want = gradients(sum(exp(twin * tensor(1e-4f)) * twin), {a, x, y});
     for (size_t i = 0; i < got.size(); ++i)
@@ -175,7 +163,7 @@ static void training() {
   std::vector<TensorList> parameters;
   for (bool by_op : {false, true}) {
     auto a = tensor(a0.shape, a0.values), y = tensor(y0.shape, y0.values);
-    auto z = by_op ? differentiable_axpy(a, x, y, true) : a * x + y;
+    auto z = by_op ? axpy(a, x, y, true) : a * x + y;
     nn::SGD sgd({a, y}, 1e-5f);
     auto step = sgd.compile(sum(z * z), Device::cuda());
     for (int i = 0; i < 3; ++i) step();
