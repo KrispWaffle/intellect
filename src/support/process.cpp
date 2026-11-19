@@ -2,7 +2,9 @@
 #include <algorithm>
 #include <cerrno>
 #include <charconv>
+#include <cstdio>
 #include <cstdlib>
+#include <cstring>
 #include <future>
 #include <stdexcept>
 #include <system_error>
@@ -24,6 +26,10 @@
 #include <spawn.h>
 #include <sys/wait.h>
 #include <unistd.h>
+#ifdef __APPLE__
+#include <libproc.h>
+#include <sys/sysctl.h>
+#endif
 extern char **environ;
 #endif
 
@@ -31,6 +37,96 @@ namespace fs = std::filesystem;
 
 namespace process {
 namespace {
+constexpr std::chrono::milliseconds memory_poll{200};
+
+std::string memory_size(unsigned long long bytes) {
+  constexpr unsigned long long mib = 1ull << 20, gib = 1ull << 30;
+  if (bytes >= gib && bytes % gib == 0) return std::to_string(bytes / gib) + " GiB";
+  if (bytes >= mib) return std::to_string(bytes / mib) + " MiB";
+  return std::to_string(bytes) + " bytes";
+}
+
+#ifndef _WIN32
+struct Member {
+  pid_t pid;
+  std::uint64_t bytes;
+  bool catches_abort;
+};
+
+#if defined(__linux__)
+// A small /proc file as a C string, read without a stream: this runs every
+// poll for every process on the machine.
+const char *read_proc(const char *path, char (&buffer)[4096]) {
+  const int fd = open(path, O_RDONLY | O_CLOEXEC);
+  if (fd < 0) return nullptr;
+  const auto size = read(fd, buffer, sizeof buffer - 1);
+  close(fd);
+  buffer[size > 0 ? size : 0] = '\0';
+  return buffer;
+}
+
+std::vector<Member> members(pid_t group) {
+  std::vector<Member> out;
+  std::error_code unlisted;
+  char buffer[4096], path[64];
+  for (const auto &entry : fs::directory_iterator("/proc", unlisted)) {
+    const auto name = entry.path().filename().string();
+    pid_t pid = 0;
+    const auto parsed = std::from_chars(name.data(), name.data() + name.size(), pid);
+    if (parsed.ec != std::errc{} || parsed.ptr != name.data() + name.size()) continue;
+    std::snprintf(path, sizeof path, "/proc/%d/stat", static_cast<int>(pid));
+    // The command name in parentheses may hold anything; the state, the
+    // parent and the group follow the last ')'.
+    const char *stat = read_proc(path, buffer);
+    const char *fields = stat ? std::strrchr(stat, ')') : nullptr;
+    char state = 0;
+    long long parent = 0, pgrp = 0;
+    if (!fields || std::sscanf(fields + 1, " %c %lld %lld", &state, &parent, &pgrp) != 3 || pgrp != group) continue;
+    Member member{pid, 0, false};
+    std::snprintf(path, sizeof path, "/proc/%d/status", static_cast<int>(pid));
+    for (const char *line = read_proc(path, buffer); line && *line;) {
+      if (!std::strncmp(line, "VmRSS:", 6) || !std::strncmp(line, "VmSwap:", 7))
+        member.bytes += std::strtoull(std::strchr(line, ':') + 1, nullptr, 10) * 1024;
+      else if (!std::strncmp(line, "SigCgt:", 7))
+        member.catches_abort = (std::strtoull(line + 7, nullptr, 16) >> (SIGABRT - 1)) & 1;
+      const char *next = std::strchr(line, '\n');
+      line = next ? next + 1 : nullptr;
+    }
+    out.push_back(member);
+  }
+  return out;
+}
+#elif defined(__APPLE__)
+std::vector<Member> members(pid_t group) {
+  std::vector<pid_t> pids(64);
+  int count = 0;
+  while ((count = proc_listpgrppids(group, pids.data(), static_cast<int>(pids.size() * sizeof(pid_t)))) >=
+         static_cast<int>(pids.size()))
+    pids.resize(pids.size() * 2);
+  std::vector<Member> out;
+  for (int i = 0; i < count; ++i) {
+    rusage_info_v2 usage{};
+    if (proc_pid_rusage(pids[i], RUSAGE_INFO_V2, reinterpret_cast<rusage_info_t *>(&usage)) != 0) continue;
+    kinfo_proc info{};
+    size_t size = sizeof info;
+    int name[]{CTL_KERN, KERN_PROC, KERN_PROC_PID, pids[i]};
+    const bool catches = sysctl(name, 4, &info, &size, nullptr, 0) == 0 && size == sizeof info &&
+                         (info.kp_proc.p_sigcatch & (1u << (SIGABRT - 1)));
+    out.push_back({pids[i], usage.ri_phys_footprint, catches});
+  }
+  return out;
+}
+#else
+std::vector<Member> members(pid_t) { return {}; }
+#endif
+
+std::uint64_t group_memory(pid_t group) {
+  std::uint64_t total = 0;
+  for (const auto &member : members(group)) total += member.bytes;
+  return total;
+}
+#endif
+
 #ifdef _WIN32
 [[noreturn]] void fail(const std::string &what) {
   throw std::system_error(static_cast<int>(GetLastError()), std::system_category(), what);
@@ -194,6 +290,7 @@ int Exit::status() const {
   case Kind::Signaled:
     return 128 + static_cast<int>(value);
   case Kind::TimedOut:
+  case Kind::MemoryLimit:
   case Kind::Unknown:
     break;
   }
@@ -208,6 +305,8 @@ std::string Exit::describe() const {
     return "killed by signal " + std::to_string(value);
   case Kind::TimedOut:
     return "timed out after " + std::to_string(value) + " ms";
+  case Kind::MemoryLimit:
+    return "used more than its " + memory_size(static_cast<unsigned long long>(value)) + " memory limit";
   case Kind::Unknown:
     break;
   }
@@ -216,8 +315,8 @@ std::string Exit::describe() const {
 
 static fs::path resolve(const Request &request) {
   if (request.argv.empty()) throw std::invalid_argument("no program to run");
-  if (request.timeout && request.output != Output::File)
-    throw std::invalid_argument("a timeout needs Output::File");
+  if ((request.timeout || request.memory_limit) && request.output != Output::File)
+    throw std::invalid_argument("a timeout or memory limit needs Output::File");
   const auto &text = request.argv.front();
 #ifdef _WIN32
   const fs::path name = widen(text);
@@ -238,7 +337,7 @@ static fs::path resolve(const Request &request) {
 }
 
 #ifdef _WIN32
-Child::Child(const Request &request) : timeout(request.timeout) {
+Child::Child(const Request &request) : timeout(request.timeout), memory_limit(request.memory_limit) {
   const auto program = resolve(request);
   const std::wstring exe = program.wstring();
   std::wstring command = L"\"" + exe + L"\""; // a Windows path cannot hold a quote
@@ -353,27 +452,35 @@ void Child::terminate() const noexcept {
 
 Exit Child::wait() {
   if (result) return *result;
+  const auto elapsed = [&] {
+    return std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - started).count();
+  };
+  std::optional<Exit> stopped;
   DWORD waited;
-  if (!timeout) {
-    waited = WaitForSingleObject(process, INFINITE);
-  } else {
-    const long long ms = timeout->count();
-    do {
-      const auto elapsed =
-          std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - started).count();
-      const auto remaining = std::max<long long>(0, ms - elapsed);
-      const auto chunk = static_cast<DWORD>(std::min<long long>(remaining, INFINITE - 1));
-      waited = WaitForSingleObject(process, chunk);
-      if (remaining <= chunk) break;
-    } while (waited == WAIT_TIMEOUT);
+  for (;;) {
+    long long chunk = memory_limit ? memory_poll.count() : INFINITE - 1;
+    if (timeout) chunk = std::min(chunk, std::max<long long>(0, timeout->count() - elapsed()));
+    waited = WaitForSingleObject(process, timeout || memory_limit ? static_cast<DWORD>(chunk) : INFINITE);
+    if (waited != WAIT_TIMEOUT) break;
+    if (timeout && elapsed() >= timeout->count()) {
+      stopped = Exit{Exit::Kind::TimedOut, timeout->count()};
+      break;
+    }
+    JOBOBJECT_EXTENDED_LIMIT_INFORMATION usage{};
+    if (memory_limit &&
+        QueryInformationJobObject(job, JobObjectExtendedLimitInformation, &usage, sizeof(usage), nullptr) &&
+        usage.PeakJobMemoryUsed > *memory_limit) {
+      stopped = Exit{Exit::Kind::MemoryLimit, static_cast<long long>(*memory_limit)};
+      break;
+    }
   }
   if (waited == WAIT_FAILED) {
     const DWORD error = GetLastError();
     throw std::system_error(static_cast<int>(error), std::system_category(), "cannot wait for a child process");
   }
   Exit exit;
-  if (waited == WAIT_TIMEOUT) {
-    exit = {Exit::Kind::TimedOut, timeout->count()};
+  if (stopped) {
+    exit = *stopped;
   } else {
     DWORD code = 1;
     GetExitCodeProcess(process, &code);
@@ -397,7 +504,9 @@ Exit Child::wait() {
   return exit;
 }
 #else
-Child::Child(const Request &request) : timeout(request.timeout), group(request.timeout.has_value()) {
+Child::Child(const Request &request)
+    : timeout(request.timeout), memory_limit(request.memory_limit),
+      group(request.timeout.has_value() || request.memory_limit.has_value()), report_grace(request.report_grace) {
   const auto program = resolve(request);
   posix_spawn_file_actions_t actions;
   posix_spawn_file_actions_init(&actions);
@@ -502,17 +611,36 @@ Exit Child::wait() {
         return;
       }
   };
-  bool timed_out = false;
-  if (!timeout) {
+  std::optional<Exit> stopped;
+  if (!timeout && !memory_limit) {
     reap();
   } else {
-    // Another thread waits, so the timeout needs no polling. Killing the
-    // group ends its wait.
+    // Another thread waits, so only the memory limit needs polling. Killing
+    // the group ends its wait.
     auto reaped = std::async(std::launch::async, reap);
-    if (reaped.wait_until(started + *timeout) == std::future_status::timeout) {
-      timed_out = true;
-      signal(SIGKILL);
+    for (;;) {
+      auto until = memory_limit ? std::chrono::steady_clock::now() + memory_poll : started + *timeout;
+      if (timeout) until = std::min(until, started + *timeout);
+      if (reaped.wait_until(until) == std::future_status::ready) break;
+      if (timeout && std::chrono::steady_clock::now() >= started + *timeout) {
+        stopped = Exit{Exit::Kind::TimedOut, timeout->count()};
+        break;
+      }
+      if (memory_limit && group_memory(pid) > *memory_limit) {
+        stopped = Exit{Exit::Kind::MemoryLimit, static_cast<long long>(*memory_limit)};
+        break;
+      }
     }
+    if (stopped && report_grace.count() > 0) {
+      std::optional<Member> reporter;
+      for (const auto &member : members(pid))
+        if (member.catches_abort && (!reporter || member.bytes > reporter->bytes)) reporter = member;
+      if (reporter) {
+        kill(reporter->pid, SIGABRT);
+        reaped.wait_for(report_grace);
+      }
+    }
+    if (stopped) signal(SIGKILL);
     reaped.get();
   }
   if (group || (error && error != ECHILD)) signal(SIGKILL);
@@ -521,8 +649,8 @@ Exit Child::wait() {
     result = exit;
     throw std::system_error(error, std::generic_category(), "cannot wait for a child process");
   }
-  if (timed_out)
-    exit = {Exit::Kind::TimedOut, timeout->count()};
+  if (stopped)
+    exit = *stopped;
   else if (!error)
     exit = WIFSIGNALED(status) ? Exit{Exit::Kind::Signaled, WTERMSIG(status)}
                                : Exit{Exit::Kind::Exited, WEXITSTATUS(status)};
