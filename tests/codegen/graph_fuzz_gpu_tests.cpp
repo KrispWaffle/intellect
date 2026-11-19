@@ -221,11 +221,7 @@ struct Totals {
   size_t runs = 0, choice_points = 0, planned_points = 0, rebuilds = 0, reordered_bits = 0, unbounded = 0;
 };
 
-// Rebuilding a 16-step reference takes about 7 ms on an i7-12700, so 4096
-// orders stay under 30 s. Over 512 fresh CUDA cases at 16 steps no plan
-// offered more than 108; four softmax sums of one length under a row group
-// and a sum tree offer 81.
-constexpr size_t max_sum_orders = 64;
+constexpr size_t max_sum_orders = 4096;
 
 void run_case(const Target &device, const fs::path &root, const std::string &case_name, bool blocked,
               uint64_t case_seed, uint64_t steps, Totals &totals) {

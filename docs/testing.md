@@ -895,7 +895,8 @@ tree's own Group amounts, or for a row group those of
 `tree_reduction_schedule` of its threads. The reference is rebuilt for each
 combination of the sequential and offered orders, reusing the device's math
 values for arguments that did not change, and the output must equal one of
-them. A plan may offer at most 64 combinations. The test prints the choice
+them. A plan may offer at most 4096 combinations, about 30 seconds of
+rebuilds. The test prints the choice
 points, the references rebuilt, and the outputs whose bits the plan's order
 changed.
 
@@ -1146,6 +1147,15 @@ The earlier finds show the pattern:
   out either way, so the elements `where` chose there are only checked to be
   written.
   `codegen.fuzz.webgpu` runs it as a ninth pinned case.
+- Sweep seeds 3576538186, 2136108716 and 1517490953 failed CUDA and Nerve
+  cases 3576538422, 2136108935 and 1517491126 before comparing anything:
+  four softmax sums of one length, under a row group and a sum tree, offered
+  81 combinations of sum orders, above the cap of 64 then. The cap only
+  bounds the time spent rebuilding references, about 7 ms each, and with it
+  lifted all three matched one of their orders, as did every output of 512
+  fresh CUDA cases at 16 steps, where no plan offered more than 108. The cap
+  is 4096 since, and `codegen.fuzz.cuda` and `codegen.fuzz.nerve` run the
+  three cases at 16 steps before their graphs.
 
 ## Sanitizers
 
