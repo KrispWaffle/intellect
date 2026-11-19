@@ -714,7 +714,16 @@ that the helpers reject bad registrations and set the documented properties.
   routing, CUDA prerequisite routing, and failure/skip handling.
   `tools.record_performance` checks that `scripts/record_performance.py`
   fingerprints the benchmark sources under `tests/support/` and reports a
-  change to them during a capture. `tools.cli_harness` runs both CLI
+  change to them during a capture. `tools.fuzz_sweep`, registered on Linux
+  only, runs `scripts/fuzz_sweep.py` against a fake fuzzer that fails unless
+  it runs under the memory cap and the locks, and checks that a failing case,
+  a failing pinned case, a skipped backend, a process that runs fewer cases
+  than it was given or prints another backend's summary line, a hang and a
+  fresh `.wanted` file each change the outcome. A fake `systemctl` stops the
+  hung process's scope, and the hang's child, in a process group of its own,
+  must be gone when the sweep returns. A GPU process waiting for the GPU lock
+  must leave the quiet lock free ([fresh-seed sweeps](#fresh-seed-sweeps)).
+  `tools.cli_harness` runs both CLI
   harnesses against a fake CLI to check that a sanitizer report fails a check
   that expects an ordinary error. `tools.suite_policy`,
   `tools.suite_policy_rules` and `tools.cmake_helpers` are described above.
@@ -948,6 +957,108 @@ uses fewer stages or less scratch passes. The cases and budgets live in
 `tests/schedule/compiler_structure_tests.cpp`. This measures planned scratch
 storage, not runtime allocator calls or GPU speed. Cross-commit generated-code
 replay is not implemented.
+
+### Fresh-seed sweeps
+
+The registered fuzz tests always start from seed 20261023, so every CTest run
+replays the same graphs. That keeps the suite deterministic, but the fuzzer
+bugs found so far came from other seeds. `scripts/fuzz_sweep.py` runs every
+fuzz backend the build has from a fresh seed, with more cases:
+
+```sh
+export INTELLECT_DAWN=/path/to/libwebgpu_dawn.so
+python3 scripts/fuzz_sweep.py build/debug           # quick
+python3 scripts/fuzz_sweep.py build/debug --long    # for an idle machine
+python3 scripts/fuzz_sweep.py build/debug --seed 1234567
+python3 scripts/fuzz_sweep.py build/debug --rerun cuda:1234601
+```
+
+The first line it prints is the seed. The sweep reads the build's
+`codegen.fuzz`, `codegen.fuzz.cuda`, `codegen.fuzz.nerve` and
+`codegen.fuzz.webgpu` from `ctest --show-only=json-v1`, so it runs the
+backends this build registers, with the compilers and `--require` flags CTest
+passes. It changes only `--seed`, `--cases`, `--steps` and `--work-root`, and
+drops `--require-families`, which a short run can fail by chance. Every
+backend starts at the same seed, so a case seed is the same graph on each.
+A registered backend that the budget table below does not name stops the
+sweep before it starts.
+
+| Backend | Steps | Quick | `--long` | Cases per process |
+|---|---|---|---|---|
+| cpu | 16 | 768 | 6144 | 64 |
+| cuda | 16 | 256 | 2048 | 128 |
+| nerve | 16 | 256 | 2048 | 128 |
+| webgpu | 8 | 1024 | 8192 | 128 |
+
+Run the quick sweep on each machine on the combined tree before a wave
+merges. It takes about 15 minutes. Run `--long` on an idle machine; it takes
+about two hours. Neither runs on a schedule.
+
+The sweep fails when a case fails, when a backend is skipped (exit 77, or
+"unavailable" under `--require`), when a process exits 0 without printing
+every case it was given or its backend's summary line, and when a process
+runs past 600 seconds. After a failing case, the process restarts at the next
+case, up to 3 failures per backend in each lane. Every process runs the
+backend's pinned cases first, so a failing pinned case stops its backend in
+the lane; its key reruns it like any other case, and pinned cases do not count
+toward the cases swept. The last line is the one to paste into a pull
+request:
+
+```text
+fuzz sweep seed 1234567, quick: cpu 768, cuda 256, nerve 256, webgpu 1024 cases: pass
+fuzz sweep seed 1234567, quick: cpu 768, cuda 256, nerve 256, webgpu 1024 cases: FAIL; rerun python3 scripts/fuzz_sweep.py build/debug --rerun cuda:1234601
+```
+
+`--rerun BACKEND:CASE` runs one case under the same limits. Above the last
+line, each failure also prints the fuzzer command without them, for a
+debugger, and the directory that keeps the case's `graph.txt`, sources and
+plans.
+
+The sweep shares the machine. It runs three CPU processes and one GPU process
+at a time. Each process holds `/tmp/intellect-quiet.lock` shared, and a GPU
+process also holds `/tmp/intellect-gpu.lock`; both are released between
+processes, and each process covers at most 128 cases, under 10 minutes. No
+process starts while `/tmp/intellect-quiet.wanted` is less than 45 minutes
+old: a thread that wants the machine quiet for timings creates that file. A
+GPU process waits for the GPU lock holding nothing, then only tries the quiet
+lock, and gives the GPU lock back if it cannot have it, so such a thread need
+not wait for the GPU.
+Each process runs in a scope of its own, `systemd-run --user --scope
+--unit=<name> -p MemoryMax=6G -p MemorySwapMax=0 -p OOMPolicy=continue`,
+because GCC 13.3 once took 56 GB compiling one fuzz kernel (#148). The cap
+kills only the compiler, and the fuzzer reports a compile failure. Without
+`OOMPolicy=continue`, systemd's default policy stops the whole scope after the
+kill, fuzzer included. A plain `ulimit -v` would break CUDA, which reserves a
+large address range. The sweep refuses to run where `systemd-run` cannot start
+a scope. After each process ends, times out or is interrupted, the sweep kills
+what is left in its scope with `systemctl --user kill --signal=KILL` and waits
+for `systemctl --user stop` before it releases the locks, because the native
+JIT runs its compiler in a process group of its own, which a kill of the
+fuzzer's group would miss.
+Fresh kernels go to a JIT cache under `<build>/fuzz-sweep/<seed>/`, not the
+shared one, and the sweep deletes that directory at the end except the
+artifacts of failing cases.
+
+#### A seed that finds a bug
+
+Classify each failure as a bug in the library, a tolerance that is too
+tight, or a bug in the fuzzer, with the evidence. Widen a tolerance only
+after showing that the old bound was wrong. The fix's pull request then pins
+the case in the suite that owns the fix, as a numeric case or a fixed seed,
+and records the sweep seed that found it. CTest's fuzz seed stays 20261023.
+The earlier finds show the pattern:
+
+- Seed 849 drew `(sum(t - x, {0}, true) + t) - y`, whose plan `partition()`
+  broke by inlining a boundary that a fused epilogue reads (PR #216). The
+  numeric case `reduce_epilogue_rereads_terms_input` pins it.
+- Seed 5020 made GCC 13.3 run out of memory compiling a C stage (#148, PR
+  #260). `codegen.fuzz` compiles that stage, `maximum(relu(x), x) - y` with
+  inputs from seed 5020, before its graphs.
+- Seed 9001 took a CUDA output to 1.32 times the reordered-sum bound after
+  `pow(attention, 3)` (PR #248). The bound holds for a sum but not for an
+  output computed from it, so the fuzzer now follows each plan's sum order
+  exactly, and the CUDA rejection case of a Default sum of 64 terms pins that
+  model.
 
 ## Sanitizers
 

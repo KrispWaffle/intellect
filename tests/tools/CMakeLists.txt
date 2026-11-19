@@ -1,5 +1,10 @@
 intellect_test_work_dir(scratch tool-tests)
-foreach(suite runner cuda_runner record_performance cli_harness)
+set(tool_suites runner cuda_runner record_performance cli_harness)
+# The sweep needs systemd-run, and its test fcntl and /proc.
+if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
+    list(APPEND tool_suites fuzz_sweep)
+endif()
+foreach(suite ${tool_suites})
     intellect_add_test(tools.${suite} TIMEOUT 60 LABELS tools
         COMMAND Python3::Interpreter "${CMAKE_CURRENT_SOURCE_DIR}/test_${suite}.py"
             "${scratch}/${suite}")
