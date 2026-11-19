@@ -899,24 +899,75 @@ them. A plan may offer at most 64 combinations. The test prints the choice
 points, the references rebuilt, and the outputs whose bits the plan's order
 changed.
 
-WebGPU runs Baseline and Default. The generator records which kinds of
+WebGPU runs Baseline and Default, after the two pinned cases
+[below](#a-seed-that-finds-a-bug). The generator records which kinds of
 operation each output drew. Measured on Dawn with Vulkan on an RTX 3060 Ti,
-WGSL computes add, subtract, minimum, maximum, ReLU, comparisons and `where`,
-gather, scatter and scatter-add, slices, padding, reshapes, transposes,
-uniform draws, sum, min and max reductions, and multiplication or division by
-a power of two bit for bit. An output that drew only these is compared bit for
-bit, in the plan's sum order where a Default workgroup tree reassociates a
-sum, as on CUDA. An output after a product, division, mean, matmul, convolution, math
-function or softmax is compared within the tolerance of
-[WebGPU's numerical behavior](webgpu.md#numerical-behavior): relative `1e-5`,
-or `1e-4` after a math function or softmax, plus absolute `1e-6`. Default's
-fused attention reorders its sums and stays within that tolerance. An output
+WGSL computes minimum, maximum, ReLU, comparisons and `where`, gather,
+scatter and scatter-add, slices, padding, reshapes, transposes, uniform
+draws, sum, min and max reductions, and multiplication or division by a power
+of two bit for bit. It computes addition and subtraction bit for bit too,
+unless the operands compute from a common input or from constants of equal
+value, which WGSL spells alike: the shader compiler cancels such terms within
+a stage, folding `(x + y) - x` to `y`. It was not seen to refold a sum of
+independent terms, and `x + x` and `x - x` are exact whatever it does. An
+output that drew only these is compared bit for bit, in the plan's sum order
+where a Default workgroup tree reassociates a sum, as on CUDA. An output
+after an addition or subtraction that may cancel, a product, division, mean,
+matmul, convolution, math function or softmax is compared within a bound
+instead.
+
+Beside each value's reference, the generator carries a bound per element: how
+far from the reference WGSL's documented float behavior lets the device's
+value lie, given its operands' bounds. Each rule lets the device and the host
+round, contract or fold the operation differently, to first order in
+`u = 2^-24`. A sum of n terms in any order, fused or not, lies within
+`n u sum |term|` of the exact sum, so the bound holds for whatever order a
+plan picks. With operands `a` and `b` and their bounds `Ea` and `Eb`:
+
+- Inputs, constants, ids and uniform draws: 0.
+- Reshapes, transposes, gathers, slices, padding and scatters: the same
+  operation on the bounds.
+- `a + b` and `a - b`: `Ea + Eb + 2u(|a| + |b|)`.
+- `a * b`: `|a| Eb + |b| Ea + Ea Eb + 2u|ab|`.
+- `a / b`: `(|a| Eb + |b| Ea) / (|b| (|b| - Eb)) + 6u|a/b|`, and infinite
+  where `|b| <= Eb`. WGSL divides within 2.5 ulp, and an ulp is at most `2u`
+  of the result.
+- A matmul or convolution of n terms: `|A| Eb + Ea |B| + Ea Eb + 2nu |A||B|`.
+  A convolution's bias is one more term.
+- A sum or scatter-add of n terms: the sum of the bounds, plus `2nu` times the
+  sum of the magnitudes. A mean: that over n, plus `6u` times the mean of the
+  magnitudes.
+- Minimum, maximum, ReLU, and min and max reductions: the largest operand
+  bound.
+- `a < b` and `a == b`: 0 where `|a - b| > Ea + Eb`, where both bounds are 0,
+  or where `a` and `b` are the same value, else 1, since the comparison may
+  come out the other way. `a - a`: 0.
+- `where(m, c, o)`: the chosen side's bound where `m`'s is 0, else infinite.
+  A finite bound that spans both operands would accept any value between
+  them.
+- `exp`, `log`, `tanh`, `erf`, `sqrt` and `pow`: the largest `|f(x') - f(x)|`
+  for `x'` at `x - E`, at `x + E`, and at 0 if 0 lies between, plus
+  `1e-6 + 1e-4 |f(x)|`. `sin` and `cos`: `min(E, 2) + 1e-6 + 1e-4 |f(x)|`.
+  `abs`: `E`.
+- `softmax`: `min(s (e^(2E) - 1), 1) + (1e-4 + 2nu) s`, with `E` the largest
+  input bound on the axis and n its length. `log_softmax`:
+  `2E + 2nu + 1e-6 + 1e-4 (|x - max| + |log sum|)`. `2nu` is the rounding of
+  the sum over the axis, relative to the sum.
+
+`1e-6 + 1e-4 |f(x)|` is the documented tolerance of a math function, and
+needs its absolute part: WGSL bounds `log` absolutely on `[0.5, 2]`, and
+`tanh` follows `sinh` and `cosh`. A bound of `0 x infinity` is infinite. An
+element is compared within `1e-6` plus the larger of its bound and the
+tolerance of [WebGPU's numerical behavior](webgpu.md#numerical-behavior):
+relative `1e-5`, or `1e-4` after a math function or softmax. Where the output
+does not cancel, the tolerance decides; where it cancels, as in a dot product
+of large terms that sums near zero, the bound does. Default's fused attention
+reorders its sums and stays within the bound. An element whose bound is
+infinite, such as one divided by a value whose bound reaches zero or one
+`where` chose after a comparison that may flip, is only checked to be
+written, and the test prints how many there were. An output
 after any non-finite value is only checked to be written, since WGSL may
-assume no infinity or NaN. The blocked matmul's 65-term dot products can
-cancel, so on WebGPU each element is compared within `1e-6` plus `1e-5`
-times its sum of `|a||b|`: a fused multiply-add chain and the sequential sum
-of n products differ by up to about `2 n 2^-24` times that sum, below `1e-5`
-times it for n up to 83.
+assume no infinity or NaN.
 
 The test prints graphs per family, plans per GPU path (row group, min/max
 tree, sum tree, shared tile, reduction tile, CUDA scatter, WGSL read cap,
@@ -934,9 +985,15 @@ high fails. On CUDA and Nerve, `exp` and softmax with `expf` 1 ulp off the
 device's fail, the device's `exp` 4 ulps high fails its 3-ulp bound, and a
 Default sum of 64 terms, which the tree rounds differently from the
 sequential order, fails against the sequential reference alone and matches
-the plan's order. On WebGPU a product and an `exp` offset by 1.25 times their
-tolerance fail, and so does the blocked matmul offset by 1.25 times its
-largest tolerance. Artifacts go to
+the plan's order. On WebGPU a product, an `exp`, the blocked matmul and
+`(x + y) - x` with `|x|` near 1000, each offset by 1.25 times its largest
+allowance, fail. `(x + y) - x` first checks that its bound exceeds 10 times
+the tolerance, so the bound, not the tolerance, is what catches it. Two
+WebGPU checks need no device: `where` over `x < (x + y) - y` must give every
+element whose comparison may flip an infinite bound, and `log_softmax` of the
+row `[0, -17 x 63]`, whose sequential sum rounds the small terms away, must
+allow the reference summed as a tree, `2.6e-6` from the sequential one.
+Artifacts go to
 `build/<preset>/fuzz-gpu-work/<configuration>/<backend>/seed-<seed>/`, and
 `graph.txt` starts with the arguments that rerun the case.
 
@@ -1077,6 +1134,11 @@ The earlier finds show the pattern:
   or `log_softmax` near 0, where WGSL's absolute error of `log` near 1 is far
   beyond the relative `1e-4`. `codegen.fuzz.webgpu` runs all eight cases at
   8 steps before its graphs, as `pinned-seed-<seed>`, whatever its `--seed`.
+  Since then an addition or subtraction whose operands share an input is not
+  compared bit for bit, and each WebGPU element is compared within the larger
+  of the tolerance and the bound propagated through the graph
+  ([GPU graph fuzzing](#gpu-graph-fuzzing)), which the absolute error of
+  `log` and the slope of `sqrt` near 0 widen.
 
 ## Sanitizers
 

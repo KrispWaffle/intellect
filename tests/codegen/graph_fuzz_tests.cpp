@@ -67,7 +67,7 @@ void rejection_cases(const fs::path &root, const fs::path &cc, const fs::path &c
   const auto x = graph.math(absolute, graph.input({1, 4, 4, 4})), w = graph.math(absolute, graph.input({2, 4, 3, 3}));
   auto half = [](const Value &v, int from) { return slice(v.tensor, 1, from, from + 2, 1); };
   const auto split = graph.add(nn::conv2d(half(x, 0), half(w, 0)) + nn::conv2d(half(x, 2), half(w, 2)),
-                               host_conv2d(x.host, w.host, nullptr, {3}, {3}, 1),
+                               host_conv2d(x.host, w.host, nullptr, {3}, {3}, 1), conv_bound(x, w, nullptr, {3}, {3}, 1),
                                "conv2d " + Graph::name(x) + "," + Graph::name(w) + " summed over two channel halves",
                                Kind::Conv);
   caught("conv c", split, genType::C, 0);
@@ -86,7 +86,8 @@ void relu_maximum_case(const fs::path &root, const fs::path &cc) {
   std::ofstream trace(directory / "graph.txt");
   Graph graph{HostRandom(5020), {}, trace};
   const auto x = graph.input({1}), y = graph.input({1});
-  const auto relu_x = graph.add(relu(x.tensor), host_binary('M', x.host, host_scalar(0.0f)), "relu", Kind::Extremum);
+  const auto relu_x =
+      graph.add(relu(x.tensor), host_binary('M', x.host, host_scalar(0.0f)), x.bound, "relu", Kind::Extremum);
   const auto out = graph.binary('-', graph.binary('M', relu_x, x), y);
   compare(execute(generate(out.tensor), cc, directory, "relu-maximum"), out.host.values, 0, "relu-maximum");
 }

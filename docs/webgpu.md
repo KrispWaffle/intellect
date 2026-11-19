@@ -555,6 +555,10 @@ an RTX 3060 Ti with Vulkan:
 - The shader compiler may fuse a multiply and an add into one rounding. A sum
   of large products that cancels, or a result that divides by one, can then
   differ by more than the tolerance.
+- On the RTX 3060 Ti with Vulkan the shader compiler folds `(x + y) - x` in
+  one stage to `y`. float32 rounds `x + y` first, so the two differ by up to
+  half an ulp of `x + y`, far beyond the tolerance of `y` when `|x|` is much
+  larger.
 - WGSL lets an implementation assume no infinity or NaN occurs. On D3D12
   infinities keep their sign and NaN stays NaN. On Vulkan the compiler folds
   `x - x` to 0, so softmax over a single `inf` or NaN gives 1 instead of NaN.
