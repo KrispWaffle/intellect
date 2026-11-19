@@ -431,8 +431,10 @@ by total time, one table per section of the [profile report](cli.md#profiling-no
 with each row's source location, calls, total, mean, minimum and maximum time,
 and share of its section. Click a row to open that kernel's graph, or **code**
 for its generated source. The kernel list then shows each profiled kernel's
-total, and its details list its profile rows. Stage rows open their stage;
-program, function, training step and resident rows open the program. **Timeline** returns to the timeline described next;
+total, and its details list its profile rows. **Stages** ranks native stages
+and the stages of CUDA and Nerve programs that turn on stage timing; a stage row
+opens its stage. Program, function, training step and resident rows open the
+program. **Timeline** returns to the timeline described next;
 traces without a profile show only the timeline.
 
 The **Profiler** tab's timeline has a lane per device: `host` holds

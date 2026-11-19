@@ -43,6 +43,10 @@ private:
   bool outer;
 };
 
+inline void stage_time(std::uint64_t id, double ms) noexcept {
+  if (on_profile && id) on_profile(Kind::Stage, id, id, ms, false);
+}
+
 inline std::uint64_t compiled(const GeneratedKernel &kernel) {
   if (!on_compile) return 0;
   last_id = on_compile(kernel);

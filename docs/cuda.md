@@ -596,6 +596,9 @@ kernel.cuda().timings().stage_ms; // one GPU time per launch, in launch order
 - Stage timing needs direct launches: `Kernel::compile` rejects it together with
   `graphs`. Tuning trials record no stage times, and runs without launches leave
   `stage_ms` empty.
+- A timed Program's stages appear as `stage` rows in
+  [`intellect profile`](cli.md#profiling-normal-execution), each the sum of its
+  launches' entries. A standalone kernel's launch times stay in `stage_ms`.
 
 ## Optional autotuning
 

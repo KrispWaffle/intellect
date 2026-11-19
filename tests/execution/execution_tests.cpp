@@ -385,6 +385,9 @@ void invalid() {
     auto o = guarded(device, {});
     o.nerve.compile_cache_directory = config.root / "nerve cache";
     expression(o, std::string("nerve.compile_cache_directory on ") + name);
+    auto timed = guarded(device, {});
+    timed.nerve.stage_timing = true;
+    expression(timed, std::string("nerve.stage_timing on ") + name);
   }
 
   auto artifact = [&](const GeneratedKernel &g, const CompileOptions &o, const std::string &what) {

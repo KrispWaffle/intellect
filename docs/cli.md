@@ -262,16 +262,19 @@ poison outputs. It accumulates call counts and durations instead of retaining
 an event for each call. Full graph tracing remains off unless enabled separately.
 Program stdout goes to stderr. The report is published only after a successful exit.
 
-Profile times are host wall-clock durations in milliseconds. Compilation is
-outside execution timing. Calls that perform first-run tuning or synchronous
-transfers include those costs. These are observations of the current run,
-not controlled benchmark samples. `--warmups`, `--samples`, and `--kernel`
-do not apply to `profile`.
+Profile times are host wall-clock durations in milliseconds, except the GPU
+stage rows described below. Compilation is outside execution timing. Calls that
+perform first-run tuning or synchronous transfers include those costs. These
+are observations of the current run, not controlled benchmark samples.
+`--warmups`, `--samples`, and `--kernel` do not apply to `profile`.
 
 CSV columns are `kind,kernel_id,kernel,backend,calls,failures,total_ms,mean_ms,min_ms,max_ms,source`.
-`kernel` rows summarize standalone calls; `stage` rows summarize native Program
-stages. A Program stage's name, in the `kernel` column of `profile` and
-`inspect` and in `emit`, says what it computes:
+`kernel` rows summarize standalone calls; `stage` rows summarize Program
+stages. A native stage row is host time. A CUDA or Nerve Program has stage rows
+only when it turns on [stage timing](cuda.md#per-stage-timing); each row is then
+the stage's GPU time, the sum of its launches' `stage_ms` entries. A Program
+stage's name, in the `kernel` column of `profile` and `inspect` and in `emit`,
+says what it computes:
 `<name>_stage_<k>_<op>_<shape>`. `<name>` is the program's kernel name,
 `kernel` by default, and `<k>` is the stage's index. `<op>` is its operation,
 such as `matmul`, `exp`, `permute`, or `copy`, with a reduction written as
@@ -285,8 +288,9 @@ execution, loss readback, and state commit. `function` rows cover a C or CUDA
 steps and resident steps run a `jit()` function, so each of their calls also
 adds a `function` row. The last four use their first stage's or kernel's ID
 and label the range. These
-durations overlap, so do not sum different kinds. CUDA Programs report aggregate executor time;
-profiling does not change graph replay or enable per-stage CUDA timing.
+durations overlap, so do not sum different kinds. Profiling does not turn stage
+timing on or change graph replay, so a GPU Program without stage timing reports
+only its aggregate rows.
 One `run_batched_into()` invocation counts as one host call, regardless of its
 number of launches.
 Successful calls contribute to the time statistics. Caught failures have their

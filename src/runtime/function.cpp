@@ -467,9 +467,9 @@ struct CompiledFunction::Impl {
     return nullptr;
   }
 
-  const Program *inspect_cuda(const std::vector<std::vector<int>> &shapes) const {
-    if (!program || options.compile.device.value_or(Device::cpu()).kind() != Device::Kind::CUDA)
-      throw std::logic_error("function jit: only CUDA functions have CUDA graphs and timings");
+  const Program *inspect(const std::vector<std::vector<int>> &shapes, Device::Kind kind, const char *only) const {
+    if (!program || options.compile.device.value_or(Device::cpu()).kind() != kind)
+      throw std::logic_error(std::string("function jit: ") + only);
     const Plan *plan = find(shapes);
     return plan ? &std::get<Program>(plan->execution) : nullptr;
   }
@@ -579,14 +579,23 @@ const std::vector<Kernel> *CompiledFunction::kernels(
 
 const CudaTimings *CompiledFunction::cuda_timings(
     const std::vector<std::vector<int>> &input_shapes) const {
-  const Program *program = checked().inspect_cuda(input_shapes);
+  const Program *program =
+      checked().inspect(input_shapes, Device::Kind::CUDA, "only CUDA functions have CUDA graphs and timings");
   return program ? &program->executor.cuda_timings() : nullptr;
 }
 
 const CudaGraphInfo *CompiledFunction::cuda_graphs(
     const std::vector<std::vector<int>> &input_shapes) const {
-  const Program *program = checked().inspect_cuda(input_shapes);
+  const Program *program =
+      checked().inspect(input_shapes, Device::Kind::CUDA, "only CUDA functions have CUDA graphs and timings");
   return program ? &program->executor.cuda_graphs() : nullptr;
+}
+
+const NerveTimings *CompiledFunction::nerve_timings(
+    const std::vector<std::vector<int>> &input_shapes) const {
+  const Program *program =
+      checked().inspect(input_shapes, Device::Kind::Nerve, "only Nerve functions have Nerve timings");
+  return program ? &program->executor.nerve_timings() : nullptr;
 }
 
 void CompiledFunction::clear() { checked().plans.clear(); }
