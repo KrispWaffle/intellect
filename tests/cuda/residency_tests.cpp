@@ -415,10 +415,18 @@ static void source_kernels() {
              "a missing entry leaves the context usable");
 
   auto fewer = axpy; fewer.inputs.pop_back();
-  auto parameters = rejects_exactly<std::invalid_argument>([&] { CudaJitKernel::compile_source(fewer,o); },
-                                                           "description with fewer buffers than parameters","cuda jit: ");
-  check(parameters.find("entry axpy takes 3 parameters, expected 2 pointers") != std::string::npos,
-        "a parameter count the description does not match is refused");
+  auto integer = fewer;
+  integer.source = "extern \"C\" __global__ void axpy(int n, float *out) { if (threadIdx.x < n) out[threadIdx.x] = 1.0f; }";
+  auto wide = fewer;
+  wide.source = "extern \"C\" __global__ void axpy(const float *x, double *out) { out[threadIdx.x] = x[threadIdx.x]; }";
+  for (const auto &[name, refused, pointers] : {std::tuple{"fewer buffers than parameters", fewer, "2 float pointers"},
+                                                std::tuple{"an integer parameter", integer, "2 float pointers"},
+                                                std::tuple{"a double pointer", wide, "2 float pointers"}}) {
+    auto log = rejects_exactly<std::runtime_error>([&] { CudaJitKernel::compile_source(refused,o); },
+                                                   name,"cuda jit: nvrtcCompileProgram");
+    check(log.find(std::string("axpy must take ") + pointers + ": one per input, then the output") != std::string::npos,
+          std::string(name) + " is refused by NVRTC: " + log);
+  }
   auto macro = axpy;
   macro.source = "#define KERNEL(name) extern \"C\" __global__ void name /* entry */ "
                  "(const float *x, const float *y, float *out)\nKERNEL(axpy) " +

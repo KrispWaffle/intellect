@@ -1,11 +1,9 @@
 #ifndef CUDA_ACCESS_HPP
 #define CUDA_ACCESS_HPP
 
-#include "backends/cuda/jit.hpp"
 #include "backends/cuda/scratch_plan.hpp"
 #include "backends/cuda/semantic_key.hpp"
 #include <memory>
-#include <string_view>
 
 namespace cuda_detail {
 struct CudaAccessRequest {
@@ -42,10 +40,9 @@ struct CudaCandidateCode {
 std::shared_ptr<const CudaAccessPlan>
 prepare_cuda_access(const GeneratedKernel &, CudaAccessRequest);
 
+// The source is followed by a static_assert that the entry takes one float
+// pointer per binding.
 GeneratedKernel source_kernel(CudaSourceKernel);
-// Rejects an entry whose PTX parameters are not exactly `pointers` 64-bit
-// values. An entry missing from the PTX is left to module loading.
-void check_entry_parameters(std::string_view ptx, const std::string &entry, size_t pointers);
 }
 
 #endif

@@ -590,7 +590,8 @@ that the helpers reject bad registrations and set the documented properties.
   independently exercises NVRTC and the driver; `cuda.hardware`,
   `cuda.residency` and `cuda.tuning` test the runtime and numerical behavior
   on a device. `cuda.residency` also runs hand-written kernels into poisoned
-  outputs, in a per-configuration PTX cache directory.
+  outputs, in a per-configuration PTX cache directory, and checks that NVRTC
+  refuses an entry that does not take one float pointer per buffer.
   `cuda.compile` and `cuda.hardware` include the schedule cases.
   `cuda.hardware` also forces the [CUDA walk](performance.md#cuda-walks) on
   every numeric case's scatter along a table's first axis and on narrow

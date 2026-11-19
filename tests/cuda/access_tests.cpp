@@ -431,8 +431,10 @@ static void source_kernels() {
       "  if (i < 6) out[i] = 2.0f * x[i] + y[i];\n}\n",
       "axpy", {{2,3},{6}}, {6}, 3, 2, 0};
   auto k = source_kernel(axpy);
-  check(k.kernel_name == "axpy" && k.backend == genType::CUDA && k.source == axpy.source &&
-        k.bindings.size() == 3 && k.launches.size() == 1, "source kernel has one launch over three buffers");
+  check(k.kernel_name == "axpy" && k.backend == genType::CUDA && k.source.starts_with(axpy.source) &&
+        k.source.find("axpy must take 3 float pointers: one per input, then the output") != std::string::npos &&
+        k.bindings.size() == 3 && k.launches.size() == 1,
+        "source kernel has one launch over three buffers, and its source ends with the entry's check");
   for (size_t i = 0; i < 2; ++i) {
     const auto &b = k.bindings[i];
     check(b.argument_index == i && b.role == BufferRole::Input && b.shape == axpy.inputs[i] && b.numel == 6 &&
@@ -464,35 +466,6 @@ static void source_kernels() {
   for (const auto &[name, mutate] : mutations) {
     auto bad = k; mutate(bad);
     rejects<std::invalid_argument>([&] { prepare_cuda_access(bad,{}); }, "plan-less launch with " + name);
-  }
-  const std::string ptx =
-      ".visible .entry axpy(\n\t.param .u64 axpy_param_0,\n\t.param .u64 axpy_param_1,\n\t.param .u64 axpy_param_2\n)\n"
-      ".visible .entry axpy2(\n\t.param .u64 axpy2_param_0\n)\n"
-      ".visible .entry st(\n\t.param .align 4 .b8 st_param_0[12],\n\t.param .u64 st_param_1\n)\n"
-      ".visible .entry lb(\n\t.param .u32 lb_param_0,\n\t.param .u64 lb_param_1\n)\n.maxntid 64, 1, 1\n"
-      ".visible .entry none()\n";
-  check_entry_parameters(ptx, "axpy", 3); check_entry_parameters(ptx, "axpy2", 1);
-  check_entry_parameters(ptx, "none", 0); check_entry_parameters(ptx, "absent", 2);
-  check(true, "entries with one 64-bit parameter per binding, and absent entries, pass");
-  for (const std::string comment : {"\t// .entry axpy()\n", "/* .entry axpy() */\n", "/*\n.entry axpy()\n*/",
-                                    ".file 1 \"a\\\"/*\"\n"}) {
-    const auto shadowed = comment + ".visible .entry axpy(\n\t.param .u64 axpy_param_0, // .param .u32 x\n"
-                          "\t.param .u64 axpy_param_1\n)\n";
-    check_entry_parameters(shadowed, "axpy", 2);
-    rejects<std::invalid_argument>([&] { check_entry_parameters(shadowed, "axpy", 1); },
-                                   "an entry behind the PTX comment " + comment);
-  }
-  const std::vector<std::tuple<std::string, size_t, std::string>> mismatched = {
-    {"axpy", 2, "entry axpy takes 3 parameters, expected 2 pointers"},
-    {"axpy2", 3, "entry axpy2 takes 1 parameters, expected 3 pointers"},
-    {"none", 1, "entry none takes 0 parameters"},
-    {"st", 2, "entry st parameter 0 is not a 64-bit integer"},
-    {"lb", 2, "entry lb parameter 0 is not a 64-bit integer"},
-  };
-  for (const auto &[entry, pointers, expected] : mismatched) {
-    auto message = rejects<std::invalid_argument>([&] { check_entry_parameters(ptx, entry, pointers); },
-                                                  "PTX parameters of " + entry);
-    check(message.find(expected) != std::string::npos, entry + ": expected '" + expected + "', got: " + message);
   }
   auto planned = chain(); planned.bindings[0].input.reset();
   rejects<std::invalid_argument>([&] { prepare_cuda_access(planned,{}); }, "planned input without its Tensor");

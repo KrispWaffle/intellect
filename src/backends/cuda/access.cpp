@@ -3,7 +3,6 @@
 #include "compiler/kernel_internal.hpp"
 #include <algorithm>
 #include <bit>
-#include <cctype>
 #include <cstdint>
 #include <limits>
 #include <optional>
@@ -447,6 +446,22 @@ CudaCandidateCode CudaAccessPlan::candidate(CudaTuneCandidate choice,
 }
 
 namespace {
+// Appended to hand-written source, so NVRTC refuses an entry that does not take
+// exactly one float * or const float * per binding. A function type drops each
+// parameter's top-level const and __restrict__.
+const std::string entry_check = R"(
+template <class T> struct intellect_buffer { enum { value = 0 }; };
+template <> struct intellect_buffer<float *> { enum { value = 1 }; };
+template <> struct intellect_buffer<const float *> { enum { value = 1 }; };
+template <class... P> struct intellect_buffers { enum { value = 1 }; };
+template <class F, class... P> struct intellect_buffers<F, P...> {
+  enum { value = intellect_buffer<F>::value && intellect_buffers<P...>::value };
+};
+template <unsigned N, class F> struct intellect_entry { enum { value = 0 }; };
+template <unsigned N, class... P> struct intellect_entry<N, void (*)(P...)> {
+  enum { value = sizeof...(P) == N && intellect_buffers<P...>::value };
+};
+)";
 BufferBinding source_binding(size_t i, BufferRole role, const std::vector<int> &shape,
                              const std::string &name) {
   for (int d : shape)
@@ -460,40 +475,6 @@ BufferBinding source_binding(size_t i, BufferRole role, const std::vector<int> &
   }
   return {i, role, Dtype::FLOAT, shape, numel, numel * sizeof(float), nullptr};
 }
-}
-
-void check_entry_parameters(std::string_view ptx, const std::string &entry, size_t pointers) {
-  std::string code;
-  for (size_t i = 0; i < ptx.size();) {
-    if (ptx.substr(i, 2) == "//") i = std::min(ptx.find('\n', i), ptx.size());
-    else if (ptx.substr(i, 2) == "/*") i = std::min(ptx.find("*/", i + 2), ptx.size() - 2) + 2;
-    else if (ptx[i] == '"') {
-      const auto start = i++;
-      while (i < ptx.size() && ptx[i] != '"') i += ptx[i] == '\\' ? 2 : 1;
-      i = std::min(i + 1, ptx.size());
-      code.append(ptx.substr(start, i - start));
-    } else code += ptx[i++];
-  }
-  const std::string head = ".entry " + entry + "(";
-  const auto at = code.find(head);
-  if (at == std::string::npos) return;
-  const auto begin = at + head.size(), end = code.find(')', begin);
-  if (end == std::string::npos) reject("PTX entry " + entry + " has no parameter list");
-  size_t count = 0;
-  for (auto list = std::string_view(code).substr(begin, end - begin); list.find(".param") != std::string_view::npos;
-       ++count) {
-    list.remove_prefix(list.find(".param"));
-    const auto next = list.find(',');
-    const auto param = list.substr(0, next);
-    if ((param.rfind(".param .u64", 0) != 0 && param.rfind(".param .b64", 0) != 0) ||
-        param.find('[') != std::string_view::npos)
-      reject("entry " + entry + " parameter " + std::to_string(count) +
-             " is not a 64-bit integer (.u64 or .b64), as a pointer is");
-    list = next == std::string_view::npos ? std::string_view{} : list.substr(next);
-  }
-  if (count != pointers)
-    reject("entry " + entry + " takes " + std::to_string(count) + " parameters, expected " +
-           std::to_string(pointers) + " pointers: one per input, then the output");
 }
 
 GeneratedKernel source_kernel(CudaSourceKernel s) {
@@ -512,6 +493,10 @@ GeneratedKernel source_kernel(CudaSourceKernel s) {
   k.bindings.push_back(source_binding(n, BufferRole::Output, s.output, "output"));
   k.launches.push_back({s.entry, s.grid, s.block, k.bindings.back().numel, n, std::move(reads), {},
                         s.shared_bytes});
+  const std::string pointers = std::to_string(n + 1) + (n ? " float pointers" : " float pointer");
+  k.source += entry_check + "static_assert(intellect_entry<" + std::to_string(n + 1) + ", decltype(&" + s.entry +
+              ")>::value,\n              \"" + s.entry + " must take " + pointers +
+              ": one per input, then the output\");\n";
   return k;
 }
 
