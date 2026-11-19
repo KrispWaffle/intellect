@@ -568,7 +568,7 @@ void cached_module() {
   size_t builds = 0, compiled = 0;
   for (const auto &entry : fs::directory_iterator(cached.native.work_root)) {
     ++builds;
-    compiled += fs::exists(entry.path() / "compiler.log");
+    compiled += fs::exists(entry.path() / "compiler.log") || fs::exists(entry.path() / "program.log");
     check(fs::exists(entry.path() / "program.c"), "every build writes its program source");
   }
   check(builds == 2 && compiled == 1, "the second build of a program is a cache hit");

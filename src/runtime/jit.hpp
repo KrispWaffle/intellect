@@ -38,10 +38,18 @@ struct JitOptions {
   // Modules built before, by any process, keyed by the compiler (its path and
   // its file's path, size and modification time), its arguments and every
   // source byte. A hit
-  // copies the module into the work directory instead of starting the
-  // compiler. Empty disables the cache; cache errors never fail a build.
+  // starts no compiler. Empty disables the cache; cache errors never fail a
+  // build, and a record the loader cannot take is compiled again.
   // Anyone who can write this directory can run code in this process.
   std::filesystem::path compile_cache_directory = default_jit_cache_directory();
+  // On Linux x86-64 the compiler writes an object per source, which the JIT
+  // links and loads in memory without a temporary module file. true links a
+  // shared library in the work directory and loads it with the system
+  // loader instead, as other platforms always do, so that gdb, perf and
+  // other profilers find the kernel's symbols. The JIT also takes that path,
+  // and a trace's "loaders" says why, when the in-memory loader refuses an
+  // object.
+  bool shared_library = false;
 };
 
 // Compiles and loads a native module in its own directory below work_root.

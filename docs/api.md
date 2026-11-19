@@ -114,7 +114,7 @@ CUDA driver library; see [Nerve](nerve.md) for where it runs.
 | `device` | Unset: CPU for expressions; infer kind from an existing artifact, with CUDA ordinal 0. |
 | `backend` | Unset: C on CPU, CUDA on CUDA; existing artifacts keep their recorded backend. |
 | `graph` | Unset: name `"kernel"`, optimize true, native x86 ABI, `ScheduleMode::Default`. Engage with `emplace()` only for expressions. |
-| `native` | CPU only. The `JitOptions` compiler path, work root, 60-second compile timeout, and artifact-retention settings. |
+| `native` | CPU only. The `JitOptions` compiler path, work root, 60-second compile timeout, artifact-retention, module cache and `shared_library` settings. |
 | `cuda.context` | CUDA only. An optional shared `CudaContext`; its ordinal must equal the selected device. It does not select that device. |
 | `cuda.reuse_device_buffers` | True; CUDA host execution retains allocations and skips [unchanged inputs](cuda.md#unchanged-inputs): a kernel compares each input with a host copy of its last upload, and a `jit()` function checks each captured tensor's `version`. |
 | `cuda.reuse_scratch` | False; CUDA scratch sharing is opt-in. |
@@ -600,13 +600,39 @@ behind; Windows keeps a loaded DLL's file, so its directory goes with the
 kernel. `keep_artifacts=true` retains it for inspection, including failures.
 On POSIX the JIT refuses a `work_root` that another user owns, or that others
 may write without the sticky bit, since they could replace the module before
-it loads. A cache hit copies the module into the work directory first, so
-these rules hold for cached modules too.
+it loads. A cache hit of a shared library copies it into the work directory
+first, so these rules hold for cached modules too.
+
+### Loading modules
+
+On Linux x86-64 the JIT compiles each source to an object (`kernel.o`,
+`entry.o`, or `program.o`, one compiler per source, at once) and loads the
+objects in memory: no linker and no module file. Its loader maps the objects
+writable, applies their relocations, then makes code read and execute only and
+constants read only, so no page is ever writable and executable. The objects'
+own global definitions bind first, as `-Wl,-Bsymbolic` binds a shared
+library's, then the process's symbols, then libm, so math functions run the
+same code as from a shared library. Destroying the kernel unmaps it. On a miss
+this saves the link: 9 to 26 ms of a 41 to 194 ms build on the card's
+measurements ([JIT loading](performance.md#jit-loading)).
+
+Elsewhere, and with `JitOptions::shared_library = true`, the JIT links a
+shared library (`module.so`, `module.dylib` or `module.dll`) and loads it with
+`dlopen` or `LoadLibraryExW`. Set `shared_library` to debug or profile
+generated code: gdb, perf and other profilers find a shared library's
+symbols, but code loaded in memory has no file for them to read.
+
+The in-memory loader refuses objects it does not handle and the JIT then
+builds a shared library instead: thread-local storage, a constructor, a
+relocation type other than the ones GCC and clang write for `-fPIC` code, a
+symbol the process does not define, or a damaged object. Each refusal counts
+in `jit_detail::loader_fallbacks()`, and a [trace](viz.md) records the reason
+in its run's `loaders`, beside `compilers`.
 
 ### Module cache
 
-`compile_cache_directory` keeps every module the JIT builds, for later builds
-in any process. It defaults to `default_jit_cache_directory()`:
+`compile_cache_directory` keeps every module the JIT builds, objects or a
+shared library, for later builds in any process. It defaults to `default_jit_cache_directory()`:
 `$XDG_CACHE_HOME/intellect/jit` when that variable is absolute, else
 `~/.cache/intellect/jit`; `~/Library/Caches/intellect/jit` on macOS; and
 `%LOCALAPPDATA%\intellect\cache\jit` on Windows. When the variable it needs is
@@ -616,11 +642,16 @@ build runs the compiler.
 A build's key is the SHA-256 of the intellect version, the process's
 architecture, the compiler's path as given or found, its file's canonical path,
 size and modification time, the compiler arguments, and every source file's
-name and text. On a hit the JIT copies the stored module into
-the build's work directory and loads that copy instead of starting the
-compiler. The work directory then holds the sources and the module but no
-`compiler.log`; `work_root`, `keep_artifacts` and cleanup on unload work as on
-a miss. Failed builds are not stored. Neither is a source that contains the word
+name and text. The arguments differ between objects (`-c`) and a shared
+library (`-shared`), so each has its own records, and records written before
+in-memory loading, which hold shared libraries, still serve only
+`shared_library` builds. On a hit the JIT loads the stored objects, or copies
+the stored shared library into the build's work directory and loads that
+copy, instead of starting the compiler. The work directory then holds the
+sources, with `keep_artifacts` the objects or the module, and no compiler
+log; `work_root`, `keep_artifacts` and cleanup on unload work as on a miss. A
+record of objects that the loader cannot take is compiled again and
+replaced. Failed builds are not stored. Neither is a source that contains the word
 `include`, `include_next`, `import`, `embed` or `incbin`, because the key cannot
 see the files that `#include`, `#include_next`, `#import`, `#embed` or an
 assembler `.include` or `.incbin` reads. A word inside a longer identifier,

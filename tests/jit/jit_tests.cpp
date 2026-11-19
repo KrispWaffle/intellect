@@ -1,4 +1,7 @@
+#include "runtime/elf_loader.hpp"
 #include "runtime/jit.hpp"
+#include "runtime/jit_internal.hpp"
+#include "runtime/module_cache.hpp"
 #include "support/check.hpp"
 #include "support/poison.hpp"
 #include "support/reference.hpp"
@@ -18,6 +21,8 @@
 #include <iterator>
 #include <limits>
 #include <optional>
+#include <set>
+#include <bit>
 #include <stdexcept>
 #include <string>
 #include <thread>
@@ -306,6 +311,11 @@ std::string read_bytes(const fs::path &p) {
 void write_bytes(const fs::path &p, const std::string &bytes) {
   std::ofstream(p, std::ios::binary) << bytes;
 }
+bool ran_compiler(const fs::path &dir) {
+  for (const auto &e : fs::directory_iterator(dir))
+    if (e.path().extension() == ".log") return true;
+  return false;
+}
 bool has_file(const fs::path &dir, const std::string &stem) {
   for (const auto &e : fs::directory_iterator(dir))
     if (e.path().stem() == stem) return true;
@@ -474,8 +484,11 @@ void compile_cache(JitOptions opts, const fs::path &root, const fs::path &sleepe
   const auto kept = only_directory(opts.work_root);
   check(read_bytes(kept / "kernel.c") == "#define kernel intellect_jit_kernel\n" + plus.source,
         "a hit writes the kernel source, which the module defines under its internal name");
-  check(fs::exists(kept / "entry.c") && has_file(kept, "module"), "a hit writes the entry and the module");
-  check(!fs::exists(kept / "compiler.log"), "a hit starts no compiler");
+  check(fs::exists(kept / "entry.c") &&
+            (elf_loader::supported ? fs::exists(kept / "kernel.o") && fs::exists(kept / "entry.o")
+                                   : has_file(kept, "module")),
+        "a hit writes the entry and what it loads");
+  check(!ran_compiler(kept), "a hit starts no compiler");
   fs::remove_all(kept);
   equal(run_poisoned(JitKernel::compile(plus, opts), "plus hit without keep_artifacts"), {-1, 0, 1});
   check(entries(opts.work_root) == 0, "a hit's work directory is removed on unload");
@@ -546,7 +559,7 @@ void compile_cache(JitOptions opts, const fs::path &root, const fs::path &sleepe
   for (int build = 0; build < 2; ++build) {
     equal(run_poisoned(JitKernel::compile(plus, off), "plus without the cache"), {3, 4, 5});
     const auto compiled = only_directory(opts.work_root);
-    check(fs::exists(compiled / "compiler.log"), "an empty compile_cache_directory always compiles");
+    check(ran_compiler(compiled), "an empty compile_cache_directory always compiles");
     fs::remove_all(compiled);
   }
 
@@ -607,6 +620,123 @@ void compile_cache(JitOptions opts, const fs::path &root, const fs::path &sleepe
 #endif
   fs::remove_all(cache);
 }
+void same_bits(const std::vector<float> &a, const std::vector<float> &b, const std::string &what) {
+  check(a.size() == b.size(), what + " size");
+  for (size_t i = 0; i < a.size(); ++i)
+    check(std::bit_cast<std::uint32_t>(a[i]) == std::bit_cast<std::uint32_t>(b[i]),
+          what + " differs at " + std::to_string(i));
+}
+
+// Both loaders bind a kernel's calls to the same libm, so every math function
+// the renderers call gives the same bits through either.
+void loaders_agree(const JitOptions &opts, const fs::path &clang) {
+  std::vector<float> values{0.0f, -0.0f, 1e-40f, 1e-30f, 0.5f, 88.5f, -100.0f, 1e30f,
+                            std::numeric_limits<float>::infinity(), -std::numeric_limits<float>::infinity(),
+                            std::numeric_limits<float>::quiet_NaN()};
+  for (int i = 0; i < 64; ++i) values.push_back(-6.0f + 0.1875f * static_cast<float>(i));
+  std::vector<float> exponents(values.size());
+  for (size_t i = 0; i < values.size(); ++i) exponents[i] = -3.0f + 0.25f * static_cast<float>(i % 25);
+  const int n = static_cast<int>(values.size());
+  const auto x = tensor({n}, values), y = tensor({n}, exponents);
+  const std::pair<const char *, std::shared_ptr<Tensor>> calls[] = {
+      {"expf", exp(x)}, {"logf", log(x)}, {"sqrtf", sqrt(x)}, {"fabsf", abs(x)}, {"tanhf", tanh(x)},
+      {"erff", erf(x)}, {"powf", pow(x, y)}, {"sinf", sin(x)}, {"cosf", cos(x)}};
+  std::vector<std::pair<genType, JitOptions>> backends{{genType::C, opts}};
+#if defined(__x86_64__) && !defined(__APPLE__) && !defined(_WIN32)
+  backends.push_back({genType::ASM, opts});
+#endif
+  if (!clang.empty()) {
+    auto with_clang = opts;
+    with_clang.compiler = clang;
+    backends.push_back({genType::LLVM, with_clang});
+  }
+  for (const auto &[type, options] : backends)
+    for (const auto &[name, graph] : calls) {
+      GenerateOptions go;
+      go.backend = type;
+      if (type == genType::ASM && std::string_view(name) != "fabsf" && std::string_view(name) != "sqrtf")
+        continue; // the assembly renderer refuses the others and calls no library function
+      const auto kernel = generate(graph, go);
+      const std::string what = std::string(name) + " in a " +
+                               (type == genType::C ? "C" : type == genType::ASM ? "assembly" : "LLVM") + " kernel";
+      if (type == genType::C)
+        check(kernel.source.find(name) != std::string::npos, what + " calls " + name);
+      auto linked = options;
+      linked.shared_library = true;
+      same_bits(run_poisoned(JitKernel::compile(kernel, options), what),
+                run_poisoned(JitKernel::compile(kernel, linked), what + " from a shared library"), what);
+    }
+}
+
+void in_memory_loading(const JitOptions &opts, const fs::path &root) {
+  const auto plus = generate(tensor({3}, {1, 2, 3}) + tensor(2.0f));
+  auto keep = opts;
+  keep.keep_artifacts = true;
+  auto files = [&] {
+    const auto dir = only_directory(opts.work_root);
+    std::set<std::string> names;
+    for (const auto &e : fs::directory_iterator(dir)) names.insert(e.path().filename().string());
+    fs::remove_all(dir);
+    return names;
+  };
+  equal(run_poisoned(JitKernel::compile(plus, keep), "a kept in-memory build"), {3, 4, 5});
+  check(files() == std::set<std::string>{"entry.c", "entry.log", "entry.o", "kernel.c", "kernel.log", "kernel.o"},
+        "an in-memory build compiles an object per source and links no module");
+  auto linked = keep;
+  linked.shared_library = true;
+  equal(run_poisoned(JitKernel::compile(plus, linked), "a kept shared library"), {3, 4, 5});
+  check(files() == std::set<std::string>{"compiler.log", "entry.c", "kernel.c", "module.so"},
+        "shared_library links a module in the work directory");
+
+  // .reloc gives the object a relocation that the linker resolves and the
+  // in-memory loader does not know.
+  const auto fallbacks = jit_detail::loader_fallbacks();
+  GenerateOptions assembly;
+  assembly.backend = genType::ASM;
+  auto unknown = generate(tensor({3}, {1, 2, 3}) + tensor(2.0f), assembly);
+  unknown.source += "\n.section .data.rel.ro,\"aw\"\n.p2align 3\n.reloc ., R_X86_64_SIZE64, " +
+                    unknown.kernel_name + "\n.quad 0\n";
+  equal(run_poisoned(JitKernel::compile(unknown, keep), "a kernel with an unknown relocation"), {3, 4, 5});
+  check(jit_detail::loader_fallbacks() == fallbacks + 1, "an unknown relocation falls back to the system loader");
+  const auto fell_back = files();
+  check(fell_back.count("module.so") && fell_back.count("kernel.o"),
+        "the fallback links a module after the loader refuses the object");
+
+  auto cached = opts;
+  cached.compile_cache_directory = root / "object cache";
+  const auto &cache = cached.compile_cache_directory;
+  fs::remove_all(cache);
+  auto cached_keep = cached;
+  cached_keep.keep_artifacts = true;
+  auto shared = cached_keep;
+  shared.shared_library = true;
+  equal(run_poisoned(JitKernel::compile(plus, shared), "a shared library on a miss"), {3, 4, 5});
+  files();
+  equal(run_poisoned(JitKernel::compile(plus, cached_keep), "objects beside a shared library's record"), {3, 4, 5});
+  check(files().count("kernel.log") && records(cache).size() == 2,
+        "a shared library's record is never loaded as objects");
+  equal(run_poisoned(JitKernel::compile(plus, cached_keep), "objects on a hit"), {3, 4, 5});
+  check(!files().count("kernel.log"), "objects come from their record on a hit");
+
+  fs::remove_all(cache);
+  equal(run_poisoned(JitKernel::compile(plus, cached), "objects stored"), {3, 4, 5});
+  const auto key = records(cache).at(0).filename().string();
+  const auto good = module_cache::load(cache, key).value();
+  const auto first = good.find('\n') + 1;
+  const auto one_object = good.substr(0, first + std::stoull(good.substr(0, first)));
+  auto wrong_machine = good;
+  wrong_machine[first + 18] = 3;
+  for (const auto &[what, damage] : {std::pair<std::string, std::string>{"a record that holds no objects", "garbage"},
+                                     {"a record of one object", one_object},
+                                     {"a record whose object is for another machine", wrong_machine}}) {
+    module_cache::store_bytes(cache, key, damage);
+    equal(run_poisoned(JitKernel::compile(plus, cached_keep), what), {3, 4, 5});
+    check(files().count("kernel.log"), what + " is compiled again");
+    check(module_cache::load(cache, key) == good, what + " is replaced");
+  }
+  check(jit_detail::loader_fallbacks() == fallbacks + 1, "a damaged record never falls back to the system loader");
+  fs::remove_all(cache);
+}
 }
 
 int main(int argc, char **argv) {
@@ -634,6 +764,9 @@ int main(int argc, char **argv) {
     backend(genType::C, opts);
     backend(genType::ASM, opts);
     parallel_kernels(opts, root);
+    // The stage log's _Thread_local needs the system loader's thread-local storage.
+    const auto stage_logs = jit_detail::loader_fallbacks();
+    check((stage_logs > 0) == elf_loader::supported, "stage-logged kernels fall back to a shared library");
 #ifndef _WIN32
     reaped_compiler(opts, clang);
 #endif
@@ -801,6 +934,10 @@ int main(int argc, char **argv) {
 #endif
     sha256_digests();
     compile_cache(opts, root, sleeper);
+    loaders_agree(opts, clang);
+    if (elf_loader::supported) in_memory_loading(opts, root);
+    check(jit_detail::loader_fallbacks() == stage_logs + (elf_loader::supported ? 1 : 0),
+          "the in-memory loader takes every other module but the one with an unknown relocation");
     fs::remove_all(opts.work_root);
     std::cout << "JIT: " << checks << " checks passed\n";
     return 0;

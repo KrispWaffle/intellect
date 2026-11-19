@@ -1380,9 +1380,12 @@ void hanging_compiles(const JitOptions &cc) {
   const fs::path dir = cc.work_root / "hanging-compiler";
   fs::remove_all(dir);
   fs::create_directories(dir);
-  const fs::path compiler = dir / "cc", first = dir / "compiled once";
-  std::ofstream(compiler) << "#!/bin/sh\n[ -e '" << first.string() << "' ] && exec sleep 60\n: > '"
-                          << first.string() << "'\nexec '" << cc.compiler.string() << "' \"$@\"\n";
+  // The first module's compiles, one per source in its work directory, finish.
+  const fs::path compiler = dir / "cc", first = dir / "first work directory";
+  std::ofstream(compiler) << "#!/bin/sh\nfor a; do case \"$a\" in *.c) work=$(dirname \"$a\");; esac; done\n"
+                          << "if [ -e '" << first.string() << "' ]; then [ \"$(cat '" << first.string()
+                          << "')\" = \"$work\" ] || exec sleep 60; else printf %s \"$work\" > '" << first.string()
+                          << "'; fi\nexec '" << cc.compiler.string() << "' \"$@\"\n";
   fs::permissions(compiler, fs::perms::owner_all);
   CompileOptions compile;
   compile.native = cc;

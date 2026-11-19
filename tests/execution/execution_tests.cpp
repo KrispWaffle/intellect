@@ -209,7 +209,9 @@ void defaults() {
 std::set<std::string> kept_sources(const fs::path &root) {
   std::set<std::string> found;
   for (const auto &e : fs::recursive_directory_iterator(root))
-    if (e.is_regular_file() && e.path().stem() == "kernel") found.insert(e.path().filename().string());
+    if (e.is_regular_file() && e.path().stem() == "kernel" && e.path().extension() != ".o" &&
+        e.path().extension() != ".log")
+      found.insert(e.path().filename().string());
   return found;
 }
 
@@ -576,6 +578,8 @@ void ownership() {
   auto a = tensor({3}, {1, 2, 3});
   auto graph = a + tensor(2.0f);
   auto o = native(Backend::C);
+  // live_modules() counts module files, which only shared libraries have.
+  o.native.shared_library = true;
   using LE = std::logic_error;
   {
     auto k = Kernel::compile(graph, o);

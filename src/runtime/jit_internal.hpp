@@ -6,6 +6,9 @@
 namespace jit_detail {
 std::filesystem::path compiler_path(const JitOptions &, genType);
 std::string random_hex();
+// Modules the in-memory loader refused, so that the system loader loaded a
+// shared library instead. A trace's "loaders" names the reason.
+size_t loader_fallbacks();
 
 class ProgramModule {
 public:
