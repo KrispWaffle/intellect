@@ -65,8 +65,8 @@ const char *read_proc(const char *path, char (&buffer)[4096]) {
   return buffer;
 }
 
-std::vector<Member> members(pid_t group) {
-  std::vector<Member> out;
+std::vector<Member> members(pid_t root) {
+  std::vector<std::pair<pid_t, pid_t>> parents; // (parent, pid), sorted
   std::error_code unlisted;
   char buffer[4096], path[64];
   for (const auto &entry : fs::directory_iterator("/proc", unlisted)) {
@@ -75,16 +75,28 @@ std::vector<Member> members(pid_t group) {
     const auto parsed = std::from_chars(name.data(), name.data() + name.size(), pid);
     if (parsed.ec != std::errc{} || parsed.ptr != name.data() + name.size()) continue;
     std::snprintf(path, sizeof path, "/proc/%d/stat", static_cast<int>(pid));
-    // The command name in parentheses may hold anything; the state, the
-    // parent and the group follow the last ')'.
+    // The command name in parentheses may hold anything; the state and the
+    // parent follow the last ')'.
     const char *stat = read_proc(path, buffer);
     const char *fields = stat ? std::strrchr(stat, ')') : nullptr;
     char state = 0;
-    long long parent = 0, pgrp = 0;
-    if (!fields || std::sscanf(fields + 1, " %c %lld %lld", &state, &parent, &pgrp) != 3 || pgrp != group) continue;
-    Member member{pid, 0, false};
+    long long parent = 0;
+    if (fields && std::sscanf(fields + 1, " %c %lld", &state, &parent) == 2)
+      parents.emplace_back(static_cast<pid_t>(parent), pid);
+  }
+  std::sort(parents.begin(), parents.end());
+  std::vector<pid_t> tree{root};
+  for (size_t i = 0; i < tree.size(); ++i)
+    for (auto it = std::lower_bound(parents.begin(), parents.end(), std::pair<pid_t, pid_t>{tree[i], 0});
+         it != parents.end() && it->first == tree[i]; ++it)
+      tree.push_back(it->second);
+  std::vector<Member> out;
+  for (const pid_t pid : tree) {
     std::snprintf(path, sizeof path, "/proc/%d/status", static_cast<int>(pid));
-    for (const char *line = read_proc(path, buffer); line && *line;) {
+    const char *line = read_proc(path, buffer);
+    if (!line) continue;
+    Member member{pid, 0, false};
+    while (line && *line) {
       if (!std::strncmp(line, "VmRSS:", 6) || !std::strncmp(line, "VmSwap:", 7))
         member.bytes += std::strtoull(std::strchr(line, ':') + 1, nullptr, 10) * 1024;
       else if (!std::strncmp(line, "SigCgt:", 7))
@@ -97,33 +109,47 @@ std::vector<Member> members(pid_t group) {
   return out;
 }
 #elif defined(__APPLE__)
-std::vector<Member> members(pid_t group) {
-  std::vector<pid_t> pids(64);
-  int count = 0;
-  while ((count = proc_listpgrppids(group, pids.data(), static_cast<int>(pids.size() * sizeof(pid_t)))) >=
-         static_cast<int>(pids.size()))
-    pids.resize(pids.size() * 2);
+std::vector<Member> members(pid_t root) {
+  std::vector<pid_t> tree{root}, children(64);
+  for (size_t i = 0; i < tree.size(); ++i) {
+    int count = 0;
+    while ((count = proc_listchildpids(tree[i], children.data(), static_cast<int>(children.size() * sizeof(pid_t)))) >=
+           static_cast<int>(children.size()))
+      children.resize(children.size() * 2);
+    tree.insert(tree.end(), children.begin(), children.begin() + std::max(count, 0));
+  }
   std::vector<Member> out;
-  for (int i = 0; i < count; ++i) {
+  for (const pid_t pid : tree) {
     rusage_info_v2 usage{};
-    if (proc_pid_rusage(pids[i], RUSAGE_INFO_V2, reinterpret_cast<rusage_info_t *>(&usage)) != 0) continue;
+    if (proc_pid_rusage(pid, RUSAGE_INFO_V2, reinterpret_cast<rusage_info_t *>(&usage)) != 0) continue;
     kinfo_proc info{};
     size_t size = sizeof info;
-    int name[]{CTL_KERN, KERN_PROC, KERN_PROC_PID, pids[i]};
+    int name[]{CTL_KERN, KERN_PROC, KERN_PROC_PID, pid};
     const bool catches = sysctl(name, 4, &info, &size, nullptr, 0) == 0 && size == sizeof info &&
                          (info.kp_proc.p_sigcatch & (1u << (SIGABRT - 1)));
-    out.push_back({pids[i], usage.ri_phys_footprint, catches});
+    out.push_back({pid, usage.ri_phys_footprint, catches});
   }
   return out;
 }
 #else
-std::vector<Member> members(pid_t) { return {}; }
+std::vector<Member> members(pid_t root) { return {{root, 0, false}}; }
 #endif
 
-std::uint64_t group_memory(pid_t group) {
+std::uint64_t tree_memory(pid_t root) {
   std::uint64_t total = 0;
-  for (const auto &member : members(group)) total += member.bytes;
+  for (const auto &member : members(root)) total += member.bytes;
   return total;
+}
+
+// Kills the child's group when it has one. Otherwise the child and every
+// descendant found now, all in one pass: a compiler driver killed first would
+// leave its subprocesses running, no longer its descendants.
+void kill_all(pid_t child, bool group) {
+  if (group) {
+    kill(-child, SIGKILL);
+    return;
+  }
+  for (const auto &member : members(child)) kill(member.pid, SIGKILL);
 }
 #endif
 
@@ -506,7 +532,7 @@ Exit Child::wait() {
 #else
 Child::Child(const Request &request)
     : timeout(request.timeout), memory_limit(request.memory_limit),
-      group(request.timeout.has_value() || request.memory_limit.has_value()), report_grace(request.report_grace) {
+      group(request.timeout.has_value()), report_grace(request.report_grace) {
   const auto program = resolve(request);
   posix_spawn_file_actions_t actions;
   posix_spawn_file_actions_init(&actions);
@@ -616,7 +642,7 @@ Exit Child::wait() {
     reap();
   } else {
     // Another thread waits, so only the memory limit needs polling. Killing
-    // the group ends its wait.
+    // the child ends its wait.
     auto reaped = std::async(std::launch::async, reap);
     for (;;) {
       auto until = memory_limit ? std::chrono::steady_clock::now() + memory_poll : started + *timeout;
@@ -626,7 +652,7 @@ Exit Child::wait() {
         stopped = Exit{Exit::Kind::TimedOut, timeout->count()};
         break;
       }
-      if (memory_limit && group_memory(pid) > *memory_limit) {
+      if (memory_limit && tree_memory(pid) > *memory_limit) {
         stopped = Exit{Exit::Kind::MemoryLimit, static_cast<long long>(*memory_limit)};
         break;
       }
@@ -640,7 +666,7 @@ Exit Child::wait() {
         reaped.wait_for(report_grace);
       }
     }
-    if (stopped) signal(SIGKILL);
+    if (stopped) kill_all(pid, group);
     reaped.get();
   }
   if (group || (error && error != ECHILD)) signal(SIGKILL);

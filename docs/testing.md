@@ -317,14 +317,14 @@ that the helpers reject bad registrations and set the documented properties.
   compiled and run from C and assembly.
 - `jit`: native compilation and loading, compiler failures and timeouts (the
   sleeper stands in for a compiler that never exits), the compile memory limit
-  (the hog stands in for a compiler that, with a child of its own, holds
-  384 MiB, more than its 256 MiB limit only as a group, and names the stage it
-  was compiling on SIGABRT, so the error must name the limit, the option and
-  the stage, a timeout must name the stage, and the default limit must let it
-  finish), and the configured
-  default compilers. It also runs representative kernels in every schedule on
-  one and on eight CPU threads, which must give the same bits and match host
-  references, including from several calling threads at once.
+  (the hog stands in for a compiler that holds 192 MiB and starts a child
+  that holds 192 MiB more, so only the two together exceed its 256 MiB limit,
+  and names the stage it was compiling on SIGABRT, so the error must name the
+  limit, the option and the stage, a timeout must name the stage, and the
+  default limit must let it finish), and the configured default compilers. It
+  also runs representative kernels in every schedule on one and on eight CPU
+  threads, which must give the same bits and match host references, including
+  from several calling threads at once.
   `tests/support/stage_log.hpp` wraps each stage function so every call logs
   its range, thread and start and stop ticks. The log shows that large stages
   ran as several ranges, that each stage's ranges covered its iterations once, and

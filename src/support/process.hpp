@@ -55,21 +55,24 @@ struct Request {
   const Environment *environment = nullptr; // null: ours
   // Output::File only. On POSIX the child then gets its own process group, so
   // the timeout kills everything it started, and whatever it leaves running
-  // is killed when it ends. Without a timeout, memory limit or own_group it
-  // stays in our group, where a terminal's Ctrl+C and a kill of our group
-  // reach it.
+  // is killed when it ends. Without a timeout or own_group it stays in our
+  // group, where a terminal's Ctrl+C and a kill of our group reach it.
   std::optional<std::chrono::milliseconds> timeout;
   // Output::File only. Bytes the child and everything it starts may hold
-  // together, measured every 200 ms: on Linux the resident and swapped memory
-  // of its process group, on macOS the group's physical footprint, on Windows
-  // the most its job has committed. Other systems do not enforce it. On POSIX
-  // the child then gets its own process group, as with a timeout.
+  // together, measured every 200 ms. On Linux and macOS that is the child and
+  // its descendants, found through each process's parent, so a process whose
+  // parent exits before it is no longer counted: on Linux their resident and
+  // swapped memory, on macOS their physical footprint. On Windows it is the
+  // most the child's job has committed. Other systems do not enforce it. Over
+  // the limit, the child and the descendants found then are killed, or its
+  // group when a timeout gave it one. The limit leaves the child's process
+  // group as it is.
   std::optional<std::uint64_t> memory_limit;
-  // POSIX. Before a timeout or the memory limit kills the child's group, the
-  // member holding the most memory among those that catch SIGABRT gets one
-  // and this long for the child to end, so a compiler such as GCC's cc1 can
-  // report the function it was compiling. A process that does not catch
-  // SIGABRT never gets it, since it would dump core. 0: none.
+  // POSIX. Before a timeout or the memory limit kills the child, the process
+  // holding the most memory among the child and its descendants that catch
+  // SIGABRT gets one and this long for the child to end, so a compiler such as
+  // GCC's cc1 can report the function it was compiling. A process that does
+  // not catch SIGABRT never gets it, since it would dump core. 0: none.
   std::chrono::milliseconds report_grace{0};
 #ifdef _WIN32
   // Empty: ours. Windows also searches the child's directory for DLLs.
@@ -110,8 +113,8 @@ public:
   Child &operator=(const Child &) = delete;
   ~Child(); // kills and reaps a child that wait() has not returned for
 
-  // Until the child ends, the request's timeout passes or its group exceeds
-  // the memory limit. Later calls return the first result.
+  // Until the child ends, the request's timeout passes or it exceeds the
+  // memory limit. Later calls return the first result.
   Exit wait();
 #ifdef _WIN32
   // Ends an Output::File child's job. Safe from a console control handler.
@@ -119,10 +122,6 @@ public:
 #else
   // To the child, or to its process group when it has one. Async-signal-safe.
   void signal(int) const noexcept;
-  // Whether signal() reaches a process group of the child's own, which a
-  // timeout or memory limit gives it. A terminal's Ctrl+C misses that group.
-  // Async-signal-safe.
-  bool own_group() const noexcept { return group; }
 #endif
 
 private:

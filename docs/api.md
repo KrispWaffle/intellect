@@ -597,10 +597,11 @@ machine's physical memory, at most 16 GiB. With GCC 13.3, the largest kernel
 measured, a 96-layer transformer's training step, compiles in 9 GiB, while one
 generated kernel once grew past 50 GB, which the limit stops in under half a
 minute instead of at the timeout. Linux counts the resident and swapped memory
-of the compiler's process group, macOS the group's physical footprint, and
-Windows the most the compiler's job has committed. The JIT checks every
-200 ms, so a compile that ends sooner is never measured. Other systems do not
-enforce the limit.
+of the compiler and its descendants, macOS their physical footprint, and
+Windows the most the compiler's job has committed. A process whose parent
+exits before it is no longer a descendant and no longer counts. The JIT checks
+every 200 ms, so a compile that ends sooner is never measured. Other systems do
+not enforce the limit.
 
 A compile that times out or exceeds the limit throws an error that says which,
 without the compiler's output. On Linux and macOS the JIT first sends SIGABRT

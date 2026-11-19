@@ -1,10 +1,10 @@
 // A compiler stand-in that needs more memory than one process holds. It starts
-// a copy of itself; each touches 192 MiB, and once both hold it the first
-// waits two seconds and exits 0 without writing a module. Only the two
-// together exceed a 256 MiB limit. When the files among its arguments define
-// a stage function (`void <name>_stage_<k>(`, renamed by any #define), it
-// answers SIGABRT as GCC's cc1 does: it prints "In function '<the last one>'"
-// and exits 4.
+// a copy of itself as its child; each touches 192 MiB, and once both hold it
+// the first waits two seconds, ends the child and exits 0 without writing a
+// module. Only the two together exceed a 256 MiB limit. When the files among
+// its arguments define a stage function (`void <name>_stage_<k>(`, renamed by
+// any #define), it answers SIGABRT as GCC's cc1 does: it prints
+// "In function '<the last one>'" and exits 4.
 #include <chrono>
 #include <cstdlib>
 #include <cstring>
@@ -19,7 +19,10 @@
 #include <process.h>
 #else
 #include <csignal>
+#include <spawn.h>
+#include <sys/wait.h>
 #include <unistd.h>
+extern char **environ;
 #endif
 
 namespace fs = std::filesystem;
@@ -84,18 +87,27 @@ int main(int argc, char **argv) {
   const auto block = hold();
   const auto ready = fs::temp_directory_path() / ("intellect-hog-" + std::to_string(pid));
   fs::remove(ready);
-  std::string child = "\"" + std::string(argv[0]) + "\" --child \"" + ready.string() + "\"";
 #ifdef _WIN32
-  // cmd /c strips the outer quotes and keeps the inner ones.
-  child = "\"start \"\" /b " + child + "\"";
-#else
-  child += " &";
-#endif
+  // cmd /c strips the outer quotes and keeps the inner ones. The job we run
+  // in counts the child and ends it.
+  const auto child = "\"start \"\" /b \"" + std::string(argv[0]) + "\" --child \"" + ready.string() + "\"\"";
   if (std::system(child.c_str()) != 0) return 1;
+#else
+  // A direct child: a memory limit counts descendants, and a shell that
+  // backgrounds the child orphans it when it exits.
+  std::string flag = "--child", path = ready.string();
+  char *child_argv[]{argv[0], flag.data(), path.data(), nullptr};
+  pid_t child = 0;
+  if (posix_spawn(&child, argv[0], nullptr, nullptr, child_argv, environ) != 0) return 1;
+#endif
   const auto give_up = std::chrono::steady_clock::now() + std::chrono::seconds(30);
   while (!fs::exists(ready) && std::chrono::steady_clock::now() < give_up)
     std::this_thread::sleep_for(std::chrono::milliseconds(10));
   std::this_thread::sleep_for(std::chrono::seconds(2));
   fs::remove(ready);
+#ifndef _WIN32
+  kill(child, SIGKILL);
+  waitpid(child, nullptr, 0);
+#endif
   return 0;
 }
