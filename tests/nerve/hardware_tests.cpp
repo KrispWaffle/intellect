@@ -880,6 +880,9 @@ static void stage_timing() {
     check(ms[1] >= 2 * each && ms[1] <= 4 * each, "the launch that spins three times as long takes about three times as long");
   check(ms[0] > 0 && ms[0] + ms[1] + ms[2] <= wall, "the launches fit in the host's time for the run");
   check(downloaded(out) == std::vector<float>(4096, 4.0f), "run_device returns with the output written");
+  std::vector<float> too_short(1);
+  rejects<std::invalid_argument>([&] { timed.run_into(too_short); }, "a timed run into a span of the wrong size");
+  check(timed.timings().stage_ms.empty(), "a rejected run after a timed one records no stage times");
 
   auto empty = NerveKernel::compile(generate(tensor({0, 4}, std::vector<float>{}) * tensor(2.0f), {genType::CUDA}), options);
   check(empty.run().empty() && empty.timings().stage_ms.empty(), "a run without launches records no stage times");

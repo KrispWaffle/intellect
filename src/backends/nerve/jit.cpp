@@ -362,7 +362,6 @@ struct NerveKernel::Impl {
     if (stamps.host) std::memset(stamps.host, 0, sizeof(Stamp) * (launches.size() + 1));
   }
   void launch(const std::vector<std::uint64_t> &addresses) {
-    timings.stage_ms.clear();
     for (size_t a = 0; a < addresses.size(); ++a) stale |= rewrite(a, addresses[a]);
     if (launches.empty()) return;
     clear_stamps();
@@ -381,7 +380,7 @@ struct NerveKernel::Impl {
       const std::uint64_t ns = end.ns;
       // A launch's end is stamped more coarsely than the run's start.
       ms.push_back(ns > since ? static_cast<double>(ns - since) / 1e6 : 0.0);
-      since = ns;
+      since = std::max(since, ns);
     }
     return since;
   }
@@ -453,6 +452,7 @@ void NerveKernel::reset_inputs() {
 void NerveKernel::run_into(std::span<float> output) const {
   checked();
   Impl &k = *impl;
+  k.timings.stage_ms.clear();
   if (source_capture::on_run && !k.capture.sampled) {
     source_capture::on_run(k.capture, this,
                            [](const void *object, std::span<float> values) {
@@ -498,6 +498,7 @@ void NerveKernel::run_device(std::span<const NerveDeviceInput> inputs, NerveDevi
   if (source_capture::on_unsupported) source_capture::on_unsupported("run_device()");
   checked();
   Impl &k = *impl;
+  k.timings.stage_ms.clear();
   source_capture::Profile profile(source_capture::Kind::Kernel, k.capture.id, k.capture.id);
   const auto &bindings = k.kernel.bindings;
   NerveDeviceBuffer::Impl &out = output.checked();

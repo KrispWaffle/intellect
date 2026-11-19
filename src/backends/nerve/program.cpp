@@ -184,6 +184,7 @@ void ProgramExecutor::download(std::span<const program_detail::ProgramDownload> 
 
 void ProgramExecutor::run() {
   Impl &p = checked();
+  p.times.stage_ms.clear();
   const auto &values = p.plan.values;
   p.committable = false;
   for (ValueId id = 0; id < values.size(); ++id)
@@ -202,7 +203,6 @@ void ProgramExecutor::run() {
   for (ValueId id : p.plan.results)
     if (!ready[p.slot(id)]) throw std::logic_error("nerve program: result is uninitialized");
 
-  p.times.stage_ms.clear();
   std::lock_guard lock(p.device->mutex);
   p.device->throw_if_poisoned();
   for (size_t i : p.chain) {
