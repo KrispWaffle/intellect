@@ -43,6 +43,12 @@ private:
   bool outer;
 };
 
+// A GPU program stage measured by stage timing, reported as the stage row of
+// the kernel the stage compiled to, as a native program's stage is.
+inline void stage_time(std::uint64_t id, double ms) noexcept {
+  if (on_profile && id) on_profile(Kind::Stage, id, id, ms, false);
+}
+
 inline std::uint64_t compiled(const GeneratedKernel &kernel) {
   if (!on_compile) return 0;
   last_id = on_compile(kernel);
