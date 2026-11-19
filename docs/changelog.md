@@ -57,6 +57,15 @@ collapsed. -->
 
     ### Added
 
+    - **`intellect bench --suite`** builds and checks every program in
+      `benchmarks/suite/` on the CPU, CUDA, Nerve and WebGPU, records the run per
+      machine and commit, prints each change with its noise band (the largest
+      spread between runs at one commit), and rewrites a static stats page. The
+      suite times GPT-2 and SmolLM2-360M decoding, a Stable Diffusion 1.5 UNet
+      step on WebGPU, two training steps, three kernels and the transformer's
+      compile, on seeded random weights in the real shapes. A history in a git
+      work tree is pulled, committed and pushed by each run, and `bench --page`
+      rewrites the page alone. ([#247](https://github.com/KrispWaffle/intellect/pull/247), [#265](https://github.com/KrispWaffle/intellect/pull/265))
     - **f16 and bf16 inputs:** `tensor(shape, StorageType::BF16, bits)` makes an input
       that keeps 16-bit patterns, and C, LLVM, CUDA, Nerve and WGSL kernels widen each
       element exactly as they load it, so they read half the bytes and compute in

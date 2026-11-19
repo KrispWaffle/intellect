@@ -63,21 +63,29 @@ runs a program from it. `execution.commands` checks command routing, help, and
 `cache clean`. `execution.bench_suite`, registered off Windows like the
 suite itself, runs `bench --suite` on fixture programs
 in `tests/execution/bench_suite/` with a copy of the manifest that says Debug,
-so it rehearses in any configuration, with CUDA hidden. Each fixture breaks one
-rule of `benchmarks/suite/bench.hpp`: it never times, never checks, times a
-call that writes nothing, times a training step that changes no parameter, or
-prints no result line. The test requires each
-failure's own message, and that only the correct program is recorded. It then
-checks the change printed against the series' latest earlier run (and not
-another machine's), the results missing since that run, that the page holds
-every run file and loads nothing, that another machine's run file is left
-untouched, that a damaged run file stops the command, that an unavailable
-`--device cuda` exits 77, or 1 when a program before it failed, and the usage
-errors. Last, it commits a one-program scratch checkout with an untracked file
+so it rehearses in any configuration, on the CPU with CUDA hidden. Each fixture
+breaks one rule of `benchmarks/suite/bench.hpp`: it never times, never checks,
+times a call that writes nothing, times a training step that changes no
+parameter, prints no result line, or prints a result line and a skip line. The
+test requires each failure's own message, that a program whose only workload
+runs on WebGPU is skipped on the CPU without failing, and that only the
+correct program is recorded. It then checks the change printed against the
+series' latest earlier run (and not another machine's), the results missing
+since that run, that two clean runs at one commit set the noise band that
+labels the next change `noise` and that the page holds (and a dirty run at
+that commit does not widen it), that the page holds every run file and loads
+nothing, that another machine's run file is left untouched, that a damaged run
+file stops the command, that an unavailable `--device cuda` exits 77, or 1 when
+a program before it failed, that a run without `--device` notes each of the
+four devices skipped by a program that exits 77, and the usage errors. It
+commits a one-program scratch checkout with an untracked file a one-program scratch checkout with an untracked file
 outside its suite and `src/`, runs it with a Release copy of the manifest while
 holding `/tmp/intellect-quiet.lock`, and requires exit 75 with nothing compiled
 into the cache or recorded. It then adds an untracked program to the scratch
-suite and requires exit 1 naming that file as an uncommitted change. Capture
+suite and requires exit 1 naming that file as an uncommitted change. Last, it
+clones a scratch bare repository twice as a shared history, requires a run
+into the first clone to commit and push its run file and nothing else, and
+`bench --page` in the second clone to pull it into the page. Capture
 regressions also cover custom numeric locales, signed-zero repeat checking, and
 rejected CUDA outputs.
 
@@ -707,9 +715,13 @@ that the helpers reject bad registrations and set the documented properties.
   tests without a GPU.
 - `example.bench_suite` runs the real `benchmarks/suite` through
   `bench --suite --device cpu` as a rehearsal, and requires the recorded results
-  to equal the five workloads its script lists. `example.bench_suite.cuda`
-  does the same on a GPU with `--device cuda`. Neither is registered on
-  Windows, where `bench --suite` does not run.
+  to equal the workloads its script lists for that device, and the diffusion
+  program to report no workload there. `example.bench_suite.cuda`,
+  `example.bench_suite.nerve` and `example.bench_suite.webgpu` do the same on
+  the GPU with `--device cuda`, `nerve` and `webgpu`; the WebGPU list adds the
+  Stable Diffusion step, whose first run peaks at about 10.5 GB of host memory
+  while it uploads the UNet's 3.4 GB of weights. None is registered on Windows,
+  where `bench --suite` does not run.
 - `tools.runner`, `tools.cuda_runner`: test artifact ownership, compiler
   routing, CUDA prerequisite routing, and failure/skip handling.
   `tools.cli_harness` runs both CLI

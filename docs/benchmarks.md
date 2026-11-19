@@ -17,32 +17,59 @@ reference.
 `benchmarks/suite/` holds the programs that
 [`intellect bench --suite`](cli.md#benchmark-suite) runs to answer "did
 intellect get faster or slower since last week?" on each machine. Each times
-its workloads with the Default schedule, on random data seeded in the program:
+its workloads with the Default schedule, on random data and weights seeded in
+the program, so nothing is downloaded and every machine runs the same thing.
+The page shows one row per program, in this order:
 
 | Result | Unit | Workload | Checked on |
 | --- | --- | --- | --- |
+| `llm.gpt2-124m-decode` | tok/s | next-token probabilities of GPT-2 small (124M parameters, float32) over a 64-token context, recomputed for every token as `examples/webgpu/gpt2.cpp` does | 2 layers of width 128, 4 tokens, against a double host forward pass |
+| `llm.smollm2-360m-decode` | tok/s | one token through SmolLM2-360M's key-value cache (bf16 weights, context 512), as `examples/webgpu/smollm_chat.cpp` decodes | 2 layers of width 64, 3 tokens through the cache, each against a double host forward pass |
+| `diffusion.unet-step` | s | one denoising step of `examples/webgpu/stable_diffusion.cpp`: the Stable Diffusion 1.5 UNet (float32) on both contexts, guidance, and the update of a 64x64 latent; WebGPU only | the UNet with channels 32 to 64 on an 8x8 latent, against the CPU |
+| `training.mnist-step` | ms | one Adam step of `mnist::mlp()` on a batch of 128 | batch 4 |
+| `training.transformer-step` | ms | one Adam step of the example transformer's default `Config` on one window | `Config{4, 8, 2, 1}` |
 | `kernels.matmul-1024` | GFLOP/s | 1024x1024 by 1024x1024 matmul | 64x64, against a host matmul |
 | `kernels.sum-8192x8192-axis1` | GB/s read | row sums of 8192x8192 (256 MB, larger than a desktop last-level cache) | 64x128, against a double sum |
 | `kernels.attention-1024x8` | ms | causal attention over [1024, 1024] in 8 heads, as `examples/benchmarks/kernel_analysis.cpp` builds it | n = 32 in 2 heads, against a double host attention |
-| `training.mnist-step` | ms | one Adam step of `mnist::mlp()` on a batch of 128 | batch 4 |
-| `training.transformer-step` | ms | one Adam step of the example transformer's default `Config` on one window | `Config{4, 8, 2, 1}` |
+| `compile.transformer-step` | s | compiling the example transformer's Adam step: gradients, planning, code generation and the device's compiler, with intellect's disk caches off | the compiled `Config{4, 8, 2, 1}` step's loss and update |
 
-A Kernels result times the kernel alone. On CUDA its inputs are uploaded to
-device buffers once, and each timed call is one `run_device` into a device
-output, so no host copy, compare or download is inside the timer. On the CPU
-each timed call is one host `run_into`, which has no transfers. A Training
-result times one full optimizer step end to end, as a training loop calls it:
-uploads, the forward and backward kernels, the update, and the download of the
-loss and parameters. Each result is the median of 15 calls after 3 warmups. A
-training step's check compares the loss it returns, which comes from the
-weights before its update, with a double-precision host forward pass, and
-requires the update to change every parameter and leave it finite. The
-full-size step passes the same parameter check after its last timed call. The
-models come from `examples/training/mnist.hpp` and `transformer.hpp`, which the
-examples also use.
+The models come from the examples' own headers, `examples/webgpu/gpt2.hpp`,
+`smollm.hpp` and `stable_diffusion.hpp`, and `examples/training/mnist.hpp` and
+`transformer.hpp`, so the suite runs the code the examples run. The random
+tensors have the real models' names and shapes in the precision each example
+loads: dense kernels do the same work whatever the values. The UNet's 686
+tensors match the `stable-diffusion-v1-5` safetensors header name for name.
+
+Stable Diffusion runs on WebGPU only. When the example last ran on CUDA
+(2026-11-11, main `3b2750c`), compiling the step held 25 GB of host memory and
+had not finished after 17 minutes on a 30 GB machine; on the CPU one step
+would take minutes. Its first WebGPU
+run peaks at about 10.5 GB of host memory while it uploads the 3.4 GB of
+weights, and holds 4.2 GB afterwards.
+
+A Kernels result times the kernel alone. On CUDA and Nerve its inputs are
+uploaded to device buffers once, and each timed call is one `run_device` into
+a device output. CUDA's returns when the launches finish; Nerve's returns once
+they are queued, so on Nerve the call ends with a one-float download from
+another buffer, which waits for them. No compare or output download is inside
+the timer. On WebGPU, which has no
+device-buffer calls, each timed call is one `run_into`: it skips uploading the
+unchanged inputs but reads the output back. On the CPU each timed call is one
+host `run_into`, which has no transfers. The other results time whole calls as
+the examples make them: a training step with its uploads, kernels, update and
+the download of the loss and parameters; a decoded token from its upload to
+its logits on the host; a denoising step from the latent's upload to the next
+latent on the host. Each result is the median of 15 calls after 3 warmups,
+except the compile, the median of 5 compiles after 1. On CUDA the warmup
+compiles fill the driver's own cache (`~/.nv/ComputeCache`), so the compile
+result measures a warm driver cache. A training step's check compares the
+loss it returns, which comes from the weights before its update, with a
+double-precision host forward pass, and requires the update to change every
+parameter and leave it finite. The full-size step passes the same parameter
+check after its last timed call.
 
 Run a program by hand with `intellect benchmarks/suite/kernels.cpp --device cpu`
-(or `cuda`). It prints one line per number on stdout:
+(or `cuda`, `nerve`, `webgpu`). It prints one line per number on stdout:
 
 ```text
 result kernels.matmul-1024 GFLOP/s 212.4 higher
@@ -50,28 +77,33 @@ result kernels.matmul-1024 GFLOP/s 212.4 higher
 
 The fields are the result name, the unit, the value, and whether `higher` or
 `lower` is better. A name is the file's stem, a dot, and the workload, in
-lowercase letters, digits, `.` and `-`.
+lowercase letters, digits, `.` and `-`. A program with no workload for the
+device prints the single line `skip STEM` instead.
 
 ### Writing a suite program
 
 A suite program is a table of workloads handed to `bench::main` from
 `benchmarks/suite/bench.hpp`. Each workload checks a small instance against a
-host reference with `run.check` (or `run.compare` for values a step already
-returned), times the full-size kernel with `run.kernel_seconds` (a training
-step with `run.step_seconds`, or a whole call with `run.seconds`), and returns
-its number. `bench::main` fails a
-workload that never checks or never times. `run.check` runs the call into two
-differently poisoned outputs, with CUDA device memory poisoned as well, so a
-call that writes nothing fails. Both timers poison the output before every
-timed call, outside the timer, and fail a call that leaves any of it unwritten;
-`run.kernel_seconds` on CUDA poisons the device output and downloads it after
-the call. `run.step_seconds` checks the loss each step returns the same way,
-and after the timed steps requires every parameter it was given to be finite
-and changed, so a step whose update writes nothing fails. A small instance's
-step checks its update with `bench::snapshot` and `bench::require_updated`.
+host reference with `run.check` (or `run.compare` for values a call already
+returned), times the full-size work with `run.kernel_seconds` (a training
+step with `run.step_seconds`, a whole call with `run.seconds`, or a call such
+as a compile whose result is read afterwards with the four-argument
+`run.seconds`), and returns its number. `bench::main` fails a workload that
+never checks or never times. `run.check` runs the call into two differently
+poisoned outputs while `bench::PoisonedOutputs` poisons fresh CUDA memory and
+makes WebGPU upload the poisoned output before each run, so a call that writes
+nothing fails. Both timers poison the output before every timed call, outside
+the timer, and fail a call that leaves any of it unwritten;
+`run.kernel_seconds` on CUDA and Nerve poisons the device output and downloads
+it after the call. `run.step_seconds` checks the loss each step returns the same
+way, and after the timed steps requires every parameter it was given to be
+finite and changed, so a step whose update writes nothing fails. A small
+instance's step checks its update with `bench::snapshot` and
+`bench::require_updated`. A workload's last field names the one device it runs
+on, as `"webgpu"` does for Stable Diffusion; `bench::main` skips it elsewhere.
 `bench::main` exits 77 when the device is unavailable and 2 for a device it does
 not know. A new `.cpp` in the folder joins the suite with no other
-registration.
+registration; `example.bench_suite` then needs its result names.
 
 ## Compare with PyTorch
 

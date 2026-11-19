@@ -11,6 +11,8 @@ std::string machine_name();
 std::string cpu_name();
 std::string gpu_name();
 
+std::optional<std::string> git(const std::filesystem::path &dir, std::vector<std::string> args);
+
 struct Commit {
   std::string id, subject;
   std::vector<std::string> uncommitted;

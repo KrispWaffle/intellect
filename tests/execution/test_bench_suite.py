@@ -16,12 +16,14 @@ if not __debug__:
 
 FAILURES = {
     "blank.cpp": "blank.sum-1024: output 0 not written by a timed call",
+    "doubled.cpp": "doubled.cpp on cpu: printed result lines and a skip line",
     "frozen.cpp": "frozen.step: parameter 0 did not change in the timed steps",
     "silent.cpp": "silent.cpp on cpu: printed no result lines",
     "skips.cpp": "skips.sum-1024: never ran a timed call",
     "unchecked.cpp": "unchecked.sum-1024: never checked a small instance",
 }
-PROGRAMS = sorted([*FAILURES, "good.cpp"])
+PROGRAMS = sorted([*FAILURES, "good.cpp", "only.cpp"])
+DEVICES = ["cpu", "cuda", "nerve", "webgpu"]
 FORBIDDEN_IN_PAGE = ("src=", "href=", "http:", "https:", "@import", "url(")
 
 
@@ -46,7 +48,7 @@ def page_records(page):
         assert needle not in text, f"the page loads something: {needle}"
     found = re.search(r'<script id="data" type="application/json">(.*?)</script>', text, re.S)
     assert found, "the page has no data"
-    return json.loads(found.group(1))["records"]
+    return json.loads(found.group(1))
 
 
 def older_than_the_build(path):
@@ -95,6 +97,49 @@ def release_runs_refuse(cli, config, root):
     assert not (history / "runs").exists() or not any((history / "runs").iterdir())
 
 
+def shared_history(args, options, root):
+    bare, first, second = root / "shared.git", root / "shared-first", root / "shared-second"
+    suite = root / "shared-suite"
+    suite.mkdir()
+    bench = args.suite.resolve().parents[2] / "benchmarks" / "suite" / "bench.hpp"
+    (suite / "good.cpp").write_text((args.suite / "good.cpp").read_text())
+    (suite / "sum.hpp").write_text((args.suite / "sum.hpp").read_text().replace(
+        '"../../../benchmarks/suite/bench.hpp"', json.dumps(str(bench))))
+    global_config = root / "gitconfig"
+    global_config.write_text("[user]\n\tname = test\n\temail = test@example.com\n")
+    environment = dict(os.environ, VIZ="0", CUDA_VISIBLE_DEVICES="-1", GIT_CONFIG_GLOBAL=str(global_config),
+                       GIT_CONFIG_NOSYSTEM="1")
+
+    def git(*argv, cwd=root):
+        return subprocess.run(["git", *map(str, argv)], cwd=cwd, env=environment, check=True,
+                              capture_output=True, text=True).stdout
+
+    git("init", "-q", "--bare", bare)
+    git("clone", "-q", bare, first)
+    (first / ".gitignore").write_text("index.html\n")
+    git("add", ".gitignore", cwd=first)
+    git("commit", "-q", "-m", "start", cwd=first)
+    git("push", "-q", "-u", "origin", "HEAD", cwd=first)
+    git("clone", "-q", bare, second)
+
+    def intellect(*argv, history):
+        result = subprocess.run([args.cli, *map(str, argv)], cwd=root, capture_output=True, text=True, timeout=300,
+                                env=dict(environment, INTELLECT_BENCH_HISTORY=str(history)))
+        assert result.returncode == 0, (argv, result.returncode, result.stdout, result.stderr)
+        return result
+
+    ran = intellect("bench", "--suite", *options, "--device", "cpu", suite, history=first)
+    [run] = (first / "runs").glob("*.json")
+    assert f"committed and pushed runs/{run.name}" in ran.stderr, ran.stderr
+    assert git("ls-tree", "-r", "--name-only", "HEAD", cwd=bare).split() == [".gitignore", f"runs/{run.name}"]
+    assert git("status", "--porcelain", cwd=first) == ""
+
+    rebuilt = intellect("bench", "--page", history=second)
+    assert f"page {second / 'index.html'}" in rebuilt.stderr, rebuilt.stderr
+    assert [r["commit"] for r in page_records(second / "index.html")["records"]] == \
+        [json.loads(run.read_text())["commit"]]
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--cli", required=True)
@@ -126,12 +171,12 @@ def main():
             return sorted(runs.glob("*.json"))
 
         series = f"{machine_name()} (Debug)"
-        first = suite(code=1)
+        first = suite("--device", "cpu", code=1)
         assert f"suite {args.suite.resolve()}: {', '.join(PROGRAMS)}\n" in first.stderr, first.stderr
         for message in FAILURES.values():
             assert first.stderr.count(message) == 1, (message, first.stderr)
         assert f'recording as "{series}"' in first.stderr, first.stderr
-        assert "cuda is unavailable; skipped it" in first.stderr, first.stderr
+        assert "only.cpp has no workload for cpu" in first.stderr, first.stderr
         lines = first.stdout.splitlines()
         assert len(lines) == 1 and re.fullmatch(r"cpu +good\.sum-1024 +\S+ ms +new", lines[0]), first.stdout
         [file] = recorded()
@@ -142,7 +187,11 @@ def main():
         assert file.name.endswith(f"-{machine_name()}-{record['commit'][:8]}-Debug.json"), file.name
 
         second = suite("--device", "cpu", code=1)
-        assert re.search(r"^cpu +good\.sum-1024 .*%  (better|worse|same) +\(was ", second.stdout, re.M), second.stdout
+        if record["dirty"] or record["commit"] == "unknown":
+            expected = r"^cpu +good\.sum-1024 .*%  (better|worse|same) +\(was \S+, \S+\)$"
+        else:
+            expected = r"^cpu +good\.sum-1024 .*%  (noise|same) +\(was \S+, \S+, noise \S+%\)$"
+        assert re.search(expected, second.stdout, re.M), second.stdout
         assert len(recorded()) == 2
 
         own = dict(record, time=utc_now(), commit="seeded0" * 6,
@@ -156,21 +205,34 @@ def main():
         other_bytes = other_file.read_bytes()
         (runs / ".interrupted.json.tmp").write_text("{")
         third = suite("--device", "cpu", code=1)
-        assert re.search(r"^cpu +good\.sum-1024 .*%  better +\(was 1000000000, seeded0\)$", third.stdout, re.M), \
-            third.stdout
+        assert re.search(r"^cpu +good\.sum-1024 .*%  better +\(was 1000000000, seeded0(, noise \S+%)?\)$", third.stdout,
+                         re.M), third.stdout
         assert "missing since the previous run on cpu: good.gone\n" in third.stderr, third.stderr
         assert other_file.read_bytes() == other_bytes
 
-        records = page_records(history / "index.html")
+        repeats = [dict(record, time=f"2000-01-0{day}T00:00:00.000Z", commit="a" * 40, dirty=False,
+                        results=[dict(record["results"][0], value=value)]) for day, value in ((1, 1.0), (2, 1000.0))]
+        for number, repeat in enumerate(repeats):
+            (runs / f"repeat{number}.json").write_text(json.dumps(repeat))
+        (runs / "dirty.json").write_text(json.dumps(dict(repeats[0], dirty=True, time="2000-01-03T00:00:00.000Z",
+                                                         results=[dict(record["results"][0], value=1e-30)])))
+        noisy = suite("--device", "cpu", code=1)
+        assert re.search(r"^cpu +good\.sum-1024 .*%  (noise|same) +\(was \S+, \S+, noise 99900\.0%\)$",
+                         noisy.stdout, re.M), noisy.stdout
+
+        page = page_records(history / "index.html")
+        assert page["bands"] == [{"series": series, "device": "cpu", "name": "good.sum-1024", "unit": "ms",
+                                  "band": 999}], page["bands"]
+        records = page["records"]
         stored = sorted((json.loads(p.read_text()) for p in recorded()), key=lambda r: r["time"])
         assert [{k: v for k, v in r.items() if k != "series"} for r in records] == stored, (records, stored)
-        assert [r["series"] for r in records] == [series, series, series, "other", series], records
+        assert [r["series"] for r in records] == [series] * 6 + ["other"] + [series] * 2, records
 
         broken = runs / "broken.json"
         broken.write_text("{")
         failed = suite("--device", "cpu", code=1)
         assert f"cannot read the recorded run {broken}" in failed.stderr, failed.stderr
-        assert not failed.stdout and len(recorded()) == 6
+        assert not failed.stdout and len(recorded()) == 10
         broken.unlink()
 
         before = recorded()
@@ -184,6 +246,13 @@ def main():
         failed_first = run("bench", "--suite", *options, "--device", "cuda", mixed, code=1)
         assert "early.cpp on cuda: printed no result lines" in failed_first.stderr, failed_first.stderr
         assert "cuda is unavailable; nothing ran" in failed_first.stderr, failed_first.stderr
+        nowhere = root / "nowhere"
+        nowhere.mkdir()
+        (nowhere / "later.cpp").write_text("int main() { return 77; }\n")
+        skipped = run("bench", "--suite", *options, nowhere, code=0)
+        notes = re.findall(r"^intellect: (\S+) is unavailable; skipped it:$", skipped.stderr, re.M)
+        assert notes == DEVICES, skipped.stderr
+        assert "nothing recorded" in skipped.stderr and recorded() == before, skipped.stderr
 
         empty = Path(outside, "empty")
         empty.mkdir()
@@ -192,7 +261,11 @@ def main():
         (checkoutless / "benchmarks" / "suite" / "x.cpp").write_text("int main() {}\n")
         for argv, message, cwd in (
                 (["bench", "--suite", "--warmups", "3", args.suite], "accepts only --device", root),
-                (["bench", "--suite", "--device", "webgpu", args.suite], "--device for --suite is cpu or cuda", root),
+                (["bench", "--suite", "--device", "tpu", args.suite],
+                 "--device for --suite is cpu, cuda, nerve or webgpu", root),
+                (["bench", "--page", args.suite], "bench --page takes nothing else", root),
+                (["bench", "--page", "--verbose"], "bench --page takes nothing else", root),
+                (["run", "--page"], "--page applies only to bench", root),
                 (["bench", "--suite", args.suite, "--device", "cpu"], "put options before it", root),
                 (["run", "--suite", args.suite], "--suite applies only to bench", root),
                 (["bench", "--suite", "--viz", args.suite], "does not accept --viz", root),
@@ -203,6 +276,7 @@ def main():
         assert recorded() == before
 
         release_runs_refuse(args.cli, args.config, root)
+        shared_history(args, options, root)
 
 
 if __name__ == "__main__":
