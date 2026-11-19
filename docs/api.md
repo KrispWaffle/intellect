@@ -682,6 +682,9 @@ back to the elements it read and +0 to the rest, as a `pad`, with a reshape
 that spaces the gradient out for a step above 1. `pad` sends its operand the
 gradient of the copied elements and nothing to `value`. `concat`, `stack` and
 `split` differentiate through the pads, reshapes and slices they build.
+A [hand-written operation](cuda.md#hand-written-operations) has only the
+gradient you pass to `cuda_op()`. Without one, `gradients()` throws
+`std::invalid_argument` naming the operation when a parameter lies below it.
 
 `detach(x)` is a forward identity that stops gradients at
 that node (`stop_gradient`). It retains the live expression, so later input
@@ -1424,6 +1427,8 @@ rejects CUDA source. `CudaJitKernel::compile` accepts a tensor with
 entry name, input and output shapes and launch size
 ([hand-written kernels](cuda.md#hand-written-kernels)), and
 `NerveKernel::compile_source` runs it on [Nerve](nerve.md#run-a-hand-written-kernel).
+`cuda_op(op, inputs, output_shape)` puts such a function in a graph as an
+operation ([hand-written operations](cuda.md#hand-written-operations)).
 `CudaJitOptions` selects `device` (default 0) and `reuse_device_buffers`
 (default true). The first nonempty run allocates input, scratch and output device
 buffers; the instance retains them until destruction, with a host copy of each

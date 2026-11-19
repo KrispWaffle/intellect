@@ -546,6 +546,35 @@ void scatter_stage(const KernelPlan &plan, const KernelInfo &info, const StagePl
       << "}\n";
 }
 
+std::string emit_source_once_in_namespace(const std::string &source, std::vector<std::string> &sources,
+                                          CudaText &out) {
+  const auto known = std::find(sources.begin(), sources.end(), source);
+  const std::string space = "intellect_op_" + std::to_string(known - sources.begin());
+  if (known == sources.end()) {
+    sources.push_back(source);
+    out << "namespace " << space << " {\n" << source << "\n}\n";
+  }
+  return space;
+}
+
+void op_stage(const KernelPlan &plan, const KernelInfo &info, const StagePlan &stage,
+              const KernelLaunch &launch, std::vector<std::string> &sources, CudaText &out) {
+  const CudaOp &op = *stage.compute->cuda_op;
+  const std::string space = emit_source_once_in_namespace(op.source, sources, out);
+  out << "// " << op.entry << " runs with grid " << op.grid << ", block " << op.block << " and "
+      << op.shared_bytes << " bytes of dynamic shared memory.\n"
+      << "extern \"C\" __global__ void __launch_bounds__(" << op.block << ") "
+      << launch.entry_name << "(";
+  parameters(info, out);
+  out << ") {\n  static_cast<void (*)(";
+  for (size_t i = 0; i < stage.compute->src.size(); ++i)
+    out << "const float *, ";
+  out << "float *)>(&" << space << "::" << op.entry << ")(";
+  for (const auto &input : stage.compute->src)
+    out << "(const float *)" << param_name(info, buffer_index(plan, input)) << ", ";
+  out << param_name(info, stage.destination_buffer) << ");\n}\n";
+}
+
 void row_stage(const KernelPlan &plan, const KernelInfo &info, const StagePlan &stage,
                const RowGroup &group, const std::unordered_set<const IOp *> &materialized,
                const KernelLaunch &launch, CudaText &out) {
@@ -788,6 +817,11 @@ std::vector<KernelLaunch> stage_launches(const KernelPlan &plan, const Linearize
       launch.block_x = static_cast<uint32_t>(t);
     } else if (s.kind == ScheduleKind::CudaScatter) {
       grid = (cuda_scatter_chunks(*stage.compute).warps() + 7) / 8;
+    } else if (s.kind == ScheduleKind::CudaOp) {
+      const CudaOp &op = *stage.compute->cuda_op;
+      grid = op.grid;
+      launch.block_x = op.block;
+      launch.shared_bytes = op.shared_bytes;
     } else if (s.kind != ScheduleKind::Scalar && s.kind != ScheduleKind::CudaWalk) {
       throw std::invalid_argument("CUDA: unsupported stage schedule");
     }
@@ -820,10 +854,13 @@ CudaCode generate_cuda(const KernelPlan &plan, const std::string &kernel_name,
   for (const auto &w : cuda_widenings)
     if (std::find(info.storage.begin(), info.storage.end(), w.storage) != info.storage.end())
       text << w.definition;
+  std::vector<std::string> sources;
   for (size_t emitted = 0; emitted < stages.size(); emitted++) {
     const auto &stage = *stages[emitted];
     const auto &launch = code.launches[emitted];
-    if (stage.schedule.kind == ScheduleKind::CudaTreeRow)
+    if (stage.schedule.kind == ScheduleKind::CudaOp)
+      op_stage(plan, info, stage, launch, sources, text);
+    else if (stage.schedule.kind == ScheduleKind::CudaTreeRow)
       row_stage(plan, info, stage, *groups[static_cast<size_t>(&stage - plan.stages.data())],
                 materialized, launch, text);
     else if (stage.schedule.kind == ScheduleKind::CudaScatter)

@@ -1249,6 +1249,16 @@ void Linearizer::emit_stage(const StagePlan &plan, const IOpPtr &global,
   const auto &schedule = plan.schedule;
   if (schedule.kind == ScheduleKind::CpuScatter || schedule.kind == ScheduleKind::CudaWalk)
     return emit_scatter_stage(plan, global);
+  if (schedule.kind == ScheduleKind::CudaOp) {
+    StageDescriptor stage{};
+    stage.destination_buffer = static_cast<size_t>(std::get<int>(global->arg));
+    stage.output_numel = static_cast<size_t>(numel);
+    stage.instruction_begin = stage.instruction_end = iops.size();
+    stage.read_buffers = plan.read_buffers;
+    stage.hand_written = true;
+    stage_specs.push_back(std::move(stage));
+    return;
+  }
   struct Level {
     int lanes, stride;
   };
@@ -1537,7 +1547,7 @@ void Linearizer::linearize(const KernelPlan &plan, genType target, bool loop_nes
 
 static uint64_t fingerprint(const IOp &node) {
   const auto &[op, dtype, arg, id, src, shape, tensor, reduction, permutation, axis, starts,
-               steps] = node;
+               steps, cuda_op] = node;
   const auto &[kind, axes, keepdims] = reduction;
   uint64_t h = 0xcbf29ce484222325ull;
   auto mix = [&](uint64_t word) { h = (h ^ word) * 0x100000001b3ull; };
@@ -1568,6 +1578,7 @@ static uint64_t fingerprint(const IOp &node) {
   mix(static_cast<uint32_t>(axis));
   ints(starts);
   ints(steps);
+  mix(reinterpret_cast<uintptr_t>(cuda_op.get()));
   return h;
 }
 

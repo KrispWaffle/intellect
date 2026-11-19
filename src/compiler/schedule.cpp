@@ -95,7 +95,7 @@ namespace {
 using namespace schedule_detail;
 
 bool needs_stage(const IOp &node) {
-  return node.op == Op::MATMUL || has_axis(node.op) ||
+  return node.op == Op::MATMUL || has_axis(node.op) || node.op == Op::CUDA_OP ||
          (node.op == Op::REDUCE && !node.reduction.axes.empty());
 }
 
@@ -180,6 +180,11 @@ void validate_node(const IOp &node, const std::string &where) {
       throw std::invalid_argument(where + " must have an int stream");
     arity = 1;
     break;
+  case Op::CUDA_OP:
+    if (!node.cuda_op)
+      throw std::invalid_argument(where + " has no CudaOp");
+    arity = node.src.size();
+    break;
   case Op::REDUCE:
   case Op::EXP:
   case Op::LOG:
@@ -219,7 +224,7 @@ void validate_node(const IOp &node, const std::string &where) {
                                 "MUL, DIV, MINIMUM, MAXIMUM, CMPLT, CMPEQ, WHERE, "
                                 "EXP, LOG, SQRT, ABS, TANH, ERF, POW, SIN, COS, "
                                 "REDUCE, MATMUL, RESHAPE, PERMUTE, EXPAND, SLICE, "
-                                "PAD, GATHER, SCATTER, SCATTER_ADD and RAND");
+                                "PAD, GATHER, SCATTER, SCATTER_ADD, RAND and CUDA_OP");
   }
   if (node.src.size() != arity)
     throw std::invalid_argument(where + " needs " + std::to_string(arity) +
@@ -271,6 +276,8 @@ void validate_result(const IOp &node, const std::string &where) {
     } else if (node.op == Op::RAND) {
       if (!node.src[0]->shape.empty())
         throw std::invalid_argument("seed is not a scalar");
+      expect = node.shape;
+    } else if (node.op == Op::CUDA_OP) {
       expect = node.shape;
     } else if (node.op == Op::WHERE) {
       expect = broadcast_shape(node.src[0]->shape,
@@ -997,7 +1004,38 @@ void validate_groups(const StagePlan &stage, const LoopNest &nest, genType backe
     throw std::invalid_argument("CUDA reduction split across blocks has too many outputs");
 }
 
+void validate_cuda_op(const StagePlan &stage, genType backend) {
+  const IOp &compute = *stage.compute;
+  const std::string who = "cuda_op " + compute.cuda_op->entry;
+  if (backend != genType::CUDA)
+    throw std::invalid_argument(who + " needs the CUDA backend; " +
+                                (backend == genType::C      ? "C"
+                                 : backend == genType::LLVM ? "LLVM"
+                                 : backend == genType::ASM  ? "assembly"
+                                                            : "WGSL") +
+                                " cannot run hand-written CUDA source");
+  if (stage.value != stage.compute || stage.schedule != StageSchedule{ScheduleKind::CudaOp})
+    throw std::invalid_argument(who + " takes no fusion, row threads or transformations");
+  for (size_t i = 0; i < compute.src.size(); ++i) {
+    const IOp &input = *compute.src[i];
+    const std::string which = who + " input " + std::to_string(i);
+    if (input.op == Op::CONST)
+      throw std::invalid_argument(which + " is a constant, which has no buffer; pass a "
+                                          "one-element tensor instead");
+    if (input.op == Op::ARRAY && input.tensor && input.tensor->storage_type() != StorageType::F32)
+      throw std::invalid_argument(which + " is stored as " +
+                                  storage_name(input.tensor->storage_type()) +
+                                  "; widen() it to float32 first");
+  }
+}
+
 void validate_schedule(const StagePlan &stage, genType backend) {
+  const bool hand_written = stage.compute && stage.compute->op == Op::CUDA_OP;
+  if (hand_written != (stage.schedule.kind == ScheduleKind::CudaOp))
+    throw std::invalid_argument(hand_written ? "a CUDA_OP stage takes the cuda_op schedule"
+                                             : "the cuda_op schedule needs a CUDA_OP stage");
+  if (hand_written)
+    return validate_cuda_op(stage, backend);
   if (!stage.schedule.transforms.empty()) {
     if (stage.schedule.kind != ScheduleKind::Scalar)
       throw std::invalid_argument("only a scalar schedule takes loop transformations");
@@ -2086,6 +2124,8 @@ std::string schedule_name(ScheduleKind kind) {
     return "cuda_walk";
   case ScheduleKind::WgslAttention:
     return "wgsl_attention";
+  case ScheduleKind::CudaOp:
+    return "cuda_op";
   default:
     throw std::invalid_argument("unknown stage schedule kind");
   }

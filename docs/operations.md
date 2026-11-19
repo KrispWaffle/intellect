@@ -612,6 +612,14 @@ WebGPU, and no farther from PyTorch's bf16 run than that run is from float32;
 [benchmarks/2026-11-18-smollm2-bf16-pytorch](https://github.com/KrispWaffle/intellect/tree/main/benchmarks/2026-11-18-smollm2-bf16-pytorch)
 has the comparison and its tolerances.
 
+## Hand-written CUDA operations
+
+`cuda_op(op, inputs, output_shape)` is a `CUDA_OP` node: a CUDA function you
+wrote yourself, run as a stage of its own over its inputs' stored values. Its
+source decides every bit of its output, so nothing on this page describes it,
+and only CUDA and Nerve run it; every other backend refuses it at `generate()`. See
+[hand-written operations](cuda.md#hand-written-operations).
+
 ## Limits
 
 Views that share storage, arbitrary strides, symbolic dynamic dimensions and

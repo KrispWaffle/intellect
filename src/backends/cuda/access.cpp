@@ -201,6 +201,9 @@ bool validate_metadata(const GeneratedKernel &k) {
       if (!walk || l.shared_bytes || l.block_x != 256 ||
           (static_cast<uint64_t>(walk->threads()) + 255) / 256 != l.grid_x)
         reject("invalid CUDA walk schedule or grid");
+    } else if (s.kind == ScheduleKind::CudaOp) {
+      if (!has_plan)
+        reject("CUDA operation schedule requires its stage plan");
     } else if (s.kind == ScheduleKind::CudaTreeRow) {
       if (!has_plan)
         reject("CUDA row schedule requires its stage plan");
@@ -282,6 +285,10 @@ std::optional<StageSchedule> tile16(const StagePlan &stage) {
 bool tile_eligible(const StagePlan &stage) { return tile16(stage).has_value(); }
 
 bool tuning_admitted(const GeneratedKernel &k) {
+  if (std::any_of(k.plan.stages.begin(), k.plan.stages.end(), [](const StagePlan &stage) {
+        return stage.schedule.kind == ScheduleKind::CudaOp;
+      }))
+    return false;
   if (k.launches.empty() || k.launches.size() > candidate_launch_limit ||
       k.source.size() > candidate_source_limit ||
       k.kernel_name.size() > candidate_source_limit || k.bindings.size() > 256 ||

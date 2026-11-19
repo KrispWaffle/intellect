@@ -2,9 +2,11 @@
 #include "backends/cuda/jit.hpp"
 #include "backends/cuda/access.hpp"
 #include "backends/cuda/render.hpp"
+#include "compiler/program_plan.hpp"
 #include "compiler/schedule_internal.hpp"
 #include "support/check.hpp"
 #include "support/cuda_division_cases.hpp"
+#include "support/cuda_ops.hpp"
 #include "support/schedule_cases.hpp"
 #include <climits>
 #include <functional>
@@ -423,9 +425,215 @@ static void source_descriptions() {
                                       "nerve: built without Nerve support");
 #endif
 }
+static void cuda_op_descriptions() {
+  auto x = tensor({8}, {1, 2, 3, 4, 5, 6, 7, 8});
+  const CudaOp scale = cuda_ops::elementwise("scale", {"x"}, "__fmul_rn(x[i], 2.0f)", 8);
+  using Mutation = std::function<void(CudaOp &)>;
+  const std::vector<std::tuple<std::string, Mutation, std::string>> launches = {
+    {"empty source", [](auto &op) { op.source.clear(); }, "cuda_op: source is empty"},
+    {"keyword entry", [](auto &op) { op.entry = "float"; }, "cuda_op: entry 'float' is not a valid kernel name"},
+    {"zero grid", [](auto &op) { op.grid = 0; }, "cuda_op: grid must be between 1 and 2147483647 blocks, got 0"},
+    {"block above 1024", [](auto &op) { op.block = 1025; }, "cuda_op: block must be between 1 and 1024 threads, got 1025"},
+    {"shared bytes above 48 KiB", [](auto &op) { op.shared_bytes = 49153; },
+     "cuda_op: shared_bytes must be at most 49152, got 49153"},
+  };
+  for (const auto &[name, mutate, expected] : launches) {
+    auto bad = scale; mutate(bad);
+    rejects_exactly<std::invalid_argument>([&] { cuda_op(bad, {x}, {8}); }, name, expected);
+  }
+  rejects_exactly<std::invalid_argument>([&] { cuda_op(scale, {x, nullptr}, {8}); }, "a null input",
+                                         "cuda_op scale: input 1 is null");
+  rejects_exactly<std::invalid_argument>([&] { cuda_op(scale, {zeros({2, 0})}, {8}); }, "an empty input",
+                                         "cuda_op scale: input 0 [2,0] holds no elements");
+  rejects_exactly<std::invalid_argument>([&] { cuda_op(scale, {x}, {8, 0}); }, "an empty output",
+                                         "cuda_op scale: output shape [8,0] needs every dimension to be at least 1");
+  rejects_exactly<std::overflow_error>([&] { cuda_op(scale, {x}, {INT_MAX, 2}); }, "an output past INT_MAX",
+                                       "element count");
+  auto op = cuda_op(scale, {x}, {2, 4});
+  check(op->op == Op::CUDA_OP && op->shape == std::vector<int>({2, 4}) && op->src.size() == 1 &&
+        op->cuda_op && op->cuda_op->entry == "scale", "cuda_op() builds a CUDA_OP node over its inputs");
+  check(cuda_op(cuda_ops::elementwise("iota", {}, "(float)i", 8), {}, {8})->src.empty(),
+        "an operation may have no inputs");
+}
+
+static void cuda_op_sources() {
+  using cuda_ops::elementwise;
+  GenerateOptions cuda{genType::CUDA};
+  auto x = tensor({8}, {1, 2, 3, 4, 5, 6, 7, 8}), y = tensor({8}, {8, 7, 6, 5, 4, 3, 2, 1});
+  const CudaOp scale = elementwise("scale", {"x"}, "__fmul_rn(x[i], 2.0f)", 8);
+  const CudaOp plus = elementwise("scale", {"x"}, "__fadd_rn(x[i], 1.0f)", 8);
+  const auto three = generate(cuda_op(scale, {x}, {8}) + cuda_op(scale, {y}, {8}) + cuda_op(plus, {y}, {8}), cuda);
+  const auto &text = three.source;
+  check(count(text, "namespace intellect_op_0 {\n" + scale.source + "\n}\n") == 1 &&
+        count(text, "namespace intellect_op_1 {\n" + plus.source + "\n}\n") == 1 &&
+        count(text, "namespace intellect_op_") == 2 && text.find("intellect_op_0 {") < text.find("intellect_op_1 {"),
+        "each distinct source is in the module once, in first-use order, in a namespace of its own");
+  check(count(text, "intellect_op_0::scale)(") == 2 && count(text, "intellect_op_1::scale)(") == 1,
+        "two operations with one entry name and different bodies each call their own");
+  check(three.launches.size() == 4 && three.launches[0].grid_x == 1 && three.launches[0].block_x == 64 &&
+        three.launches[0].shared_bytes == 0 && three.launches[0].schedule.kind == ScheduleKind::CudaOp,
+        "an operation's launch is its grid, block and shared bytes");
+  check(text.find("// scale runs with grid 1, block 64 and 0 bytes of dynamic shared memory.\n"
+                  "extern \"C\" __global__ void __launch_bounds__(64) kernel_stage_0(") != std::string::npos,
+        "the wrapper names the launch and bounds its block");
+
+  const CudaOp pair = elementwise("pair", {"p", "q"}, "__fsub_rn(p[i], q[i])", 8);
+  const auto mixed = generate(x + cuda_op(pair, {y, x}, {8}) + cuda_op(pair, {x, x}, {8}), cuda);
+  check(mixed.bindings[0].input == x && mixed.bindings[1].input == y, "inputs bind in first-use order");
+  check(mixed.source.find("intellect_op_0::pair)((const float *)buf1, (const float *)buf0, scratch2);") != std::string::npos &&
+        mixed.source.find("intellect_op_0::pair)((const float *)buf0, (const float *)buf0, scratch3);") != std::string::npos,
+        "the call passes the operation's inputs in its order, repeats kept, then its destination");
+  const auto staged = generate(cuda_op(scale, {exp(x)}, {8}), cuda);
+  check(staged.launches.size() == 2 && staged.launches[1].read_buffers == std::vector<size_t>{1} &&
+        staged.source.find("intellect_op_0::scale)((const float *)scratch1, output);") != std::string::npos,
+        "a computed input is stored first and passed as const");
+
+  auto source_with = [&](const std::function<void(CudaOp &)> &mutate) {
+    auto op = scale; mutate(op);
+    return generate(cuda_op(op, {x}, {8}), cuda).source;
+  };
+  const auto base = source_with([](CudaOp &) {});
+  check(source_with([](CudaOp &op) { op.grid = 2; }) != base &&
+        source_with([](CudaOp &op) { op.block = 32; }) != base &&
+        source_with([](CudaOp &op) { op.shared_bytes = 4; }) != base,
+        "the grid, block and shared bytes each change the module text that cache keys hash");
+
+  const std::string refused = "cuda_op scale needs the CUDA backend; ";
+  for (auto [backend, name] : {std::pair{genType::C, "C"}, {genType::LLVM, "LLVM"}, {genType::ASM, "assembly"},
+                               {genType::WGSL, "WGSL"}})
+    rejects_exactly<std::invalid_argument>([&] { generate(cuda_op(scale, {x}, {8}) + y, {backend}); },
+                                           std::string("generate() on ") + name,
+                                           refused + name + " cannot run hand-written CUDA source");
+  for (auto [backend, name] : {std::pair{genType::C, "C"}, {genType::WGSL, "WGSL"}})
+    rejects_exactly<std::invalid_argument>(
+        [&] { program_detail::plan_program({cuda_op(scale, {x}, {8}) + y}, {backend}); },
+        std::string("a program on ") + name, refused + name + " cannot run hand-written CUDA source");
+  program_detail::plan_program({cuda_op(scale, {x}, {8}) + y}, {genType::CUDA});
+
+  const std::string constant = "cuda_op scale input 0 is a constant, which has no buffer; pass a one-element tensor instead";
+  rejects_exactly<std::invalid_argument>([&] { generate(cuda_op(scale, {tensor(2.0f)}, {8}), cuda); },
+                                         "a constant input", constant);
+  rejects_exactly<std::invalid_argument>([&] { generate(cuda_op(scale, {tensor(1.0f) + tensor(2.0f)}, {8}), cuda); },
+                                         "an input that folds to a constant", constant);
+  GenerateOptions unoptimized = cuda; unoptimized.optimize = false;
+  generate(cuda_op(scale, {tensor(1.0f) + tensor(2.0f)}, {8}), unoptimized);
+  auto half = tensor({8}, StorageType::F16, std::vector<std::uint16_t>(8, 0x3c00));
+  for (const auto &[name, input] : {std::pair{"an f16 input", half}, {"an f16 input behind a reshape", reshape(half, {8})},
+                                    {"an f16 input behind detach", detach(half)}})
+    rejects_exactly<std::invalid_argument>([&] { generate(cuda_op(scale, {input}, {8}), cuda); }, name,
+                                           "cuda_op scale input 0 is stored as f16; widen() it to float32 first");
+  generate(cuda_op(scale, {widen(half)}, {8}), cuda);
+  generate(cuda_op(scale, {half * tensor(1.0f)}, {8}), cuda);
+}
+
+static void cuda_op_protections() {
+  GenerateOptions cuda{genType::CUDA};
+  auto x = tensor({8}, {1, 2, 3, 4, 5, 6, 7, 8});
+  const auto k = generate(exp(cuda_ops::twice(x)), cuda);
+  cuda_detail::prepare_cuda_access(k, {});
+  using Mutation = std::function<void(KernelLaunch &)>;
+  for (const auto &[name, mutate] : std::vector<std::pair<std::string, Mutation>>{
+           {"grid", [](auto &l) { ++l.grid_x; }}, {"block", [](auto &l) { l.block_x = 32; }},
+           {"shared bytes", [](auto &l) { l.shared_bytes = 4; }}}) {
+    auto bad = k; mutate(bad.launches[0]);
+    rejects_exactly<std::invalid_argument>([&] { cuda_detail::prepare_cuda_access(bad, {}); },
+                                           "an operation's launch with another " + name,
+                                           "cuda jit: plan and launch metadata disagree");
+  }
+
+  std::vector<float> values(64 * 64);
+  for (size_t i = 0; i < values.size(); ++i) values[i] = static_cast<float>(i % 17) - 8.0f;
+  auto m = tensor({64, 64}, values), w = tensor({64, 64}, values);
+  const auto ordinary = cuda_detail::prepare_cuda_access(generate(matmul(m * tensor(2.0f), w), cuda), {false, true});
+  const auto op = cuda_detail::prepare_cuda_access(generate(matmul(cuda_ops::twice(m), w), cuda), {false, true});
+  check(ordinary->tuning_eligible() && !op->tuning_eligible(),
+        "tuning admits a matmul over ordinary ops but not one beside a hand-written stage");
+
+  auto e = exp(tensor({64}, std::vector<float>(values.begin(), values.begin() + 64)));
+  const auto chain = generate(
+      (cuda_ops::sequential_reverse(cuda_ops::sequential_reverse(e)) + tensor(1.0f)) * tensor(2.0f), cuda);
+  const auto shared = cuda_detail::prepare_cuda_access(chain, {true, false});
+  check(shared->verified_access() && shared->physical_bytes() < shared->logical_bytes(),
+        "a kernel with hand-written stages shares scratch");
+  const auto &slots = shared->allocation().binding_slots;
+  size_t hand_written = 0;
+  for (const auto &l : chain.launches) {
+    if (l.schedule.kind != ScheduleKind::CudaOp) continue;
+    ++hand_written;
+    check(!l.read_buffers.empty(), "an operation reads its input");
+    for (size_t r : l.read_buffers)
+      check(slots[r] != slots[l.destination_buffer], "an operation's output never shares memory with a buffer it reads");
+  }
+  check(hand_written == 2, "both operations are checked");
+
+  Linearizer lin;
+  lin.linearize(chain.plan, genType::CUDA);
+  validate_stages(lin, "k");
+  size_t h = 0;
+  while (!lin.stage_specs[h].hand_written) ++h;
+  check(h == 1 && lin.stage_specs[h].loops.empty() &&
+        lin.stage_specs[h].instruction_begin == lin.stage_specs[h - 1].instruction_end,
+        "a hand-written stage has no IR and sits where it runs");
+  using Forgery = std::function<void(StageDescriptor &, const Linearizer &)>;
+  for (const auto &[name, forge] : std::vector<std::pair<std::string, Forgery>>{
+           {"iterations", [](auto &s, auto &) { s.iterations = 1; }},
+           {"a read of its destination", [](auto &s, auto &) { s.read_buffers.push_back(s.destination_buffer); }},
+           {"a read of a later stage's scratch", [](auto &s, auto &) { s.read_buffers = {s.destination_buffer + 1}; }},
+           {"a place before the program", [](auto &s, auto &) { s.instruction_begin = s.instruction_end = 0; }},
+           {"a place inside the stage before it",
+            [h](auto &s, auto &l) { s.instruction_begin = s.instruction_end = l.stage_specs[h - 1].instruction_begin + 1; }},
+           {"a place after the stage that reads it",
+            [h](auto &s, auto &l) { s.instruction_begin = s.instruction_end = l.stage_specs[h + 2].instruction_end; }},
+           {"no hand-written flag", [](auto &s, auto &) { s.hand_written = false; }}}) {
+    auto bad = lin;
+    forge(bad.stage_specs[h], lin);
+    rejects([&] { validate_stages(bad, "k"); }, "a hand-written stage with " + name);
+  }
+}
+
+static void cuda_op_gradients() {
+  auto x = tensor({8}, {1, 2, 3, 4, 5, 6, 7, 8}), w = tensor({8}, {8, 7, 6, 5, 4, 3, 2, 1});
+  const std::string refused = "gradients: cuda_op twice has no gradient; pass one to cuda_op() to differentiate through it";
+  rejects_exactly<std::invalid_argument>([&] { gradients(sum(cuda_ops::twice(w)), {w}); },
+                                         "a parameter below an operation without a gradient", refused);
+  rejects_exactly<std::invalid_argument>([&] { gradients(sum(cuda_ops::twice(w * x)), {x}); },
+                                         "a parameter two steps below", refused);
+  check(gradients(sum(cuda_ops::twice(x) * w), {w}).size() == 1, "an operation above no parameter needs no gradient");
+  const auto scalar = cuda_op(cuda_ops::elementwise("twice", {"x"}, "__fmul_rn(x[i], 2.0f)", 1), {sum(x)}, {});
+  check(gradients(scalar, {w}).size() == 1, "an output that is an operation above no parameter needs no gradient");
+
+  std::vector<TensorPtr> seen_inputs;
+  TensorPtr seen_output, seen_upstream;
+  auto ab = [&](CudaOpGradient gradient) {
+    auto op = cuda_op(cuda_ops::elementwise("times", {"a", "b"}, "__fmul_rn(a[i], b[i])", 8), {x, w}, {8},
+                      std::move(gradient));
+    return std::pair{op, sum(op)};
+  };
+  auto mark = tensor({8}, std::vector<float>(8, 3.0f));
+  auto [op, loss] = ab([&](const auto &inputs, const auto &output, const auto &upstream) {
+    seen_inputs = inputs; seen_output = output; seen_upstream = upstream;
+    return std::vector<TensorPtr>{mark, nullptr};
+  });
+  const auto grads = gradients(loss, {x, w});
+  check(seen_inputs == op->src && seen_output == op && seen_upstream && seen_upstream->shape == op->shape,
+        "the gradient gets the operation's inputs, the operation and an upstream gradient of its shape");
+  check(grads[0] == mark, "an input's gradient is the one the operation's gradient returns");
+  check(gradients(loss, {w})[0]->shape == w->shape, "an input given nullptr gets the zero gradient of its shape");
+  rejects_exactly<std::invalid_argument>(
+      [&] { gradients(ab([](const auto &, const auto &, const auto &upstream) { return TensorList{upstream}; }).second, {x}); },
+      "a gradient of one tensor for two inputs", "gradients: cuda_op times's gradient returned 1 tensors for 2 inputs");
+  rejects_exactly<std::invalid_argument>(
+      [&] { gradients(ab([](const auto &, const auto &, const auto &) { return TensorList{tensor(1.0f), nullptr}; }).second, {x}); },
+      "a gradient of another shape", "gradients: cuda_op times's gradient 0 has shape [], its input [8]");
+}
+
 int main() {
   try {
     source_descriptions();
+    cuda_op_descriptions();
+    cuda_op_gradients();
+    cuda_op_sources();
+    cuda_op_protections();
     ConstantDivisionSourceTests::run();
     auto lin = stages();
     validate_stages(lin, "test");

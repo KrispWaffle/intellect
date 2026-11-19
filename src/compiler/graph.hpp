@@ -33,6 +33,7 @@ struct IOp {
   int axis = 0; // GATHER, SCATTER and SCATTER_ADD: normalized table axis
   // SLICE and PAD windows, as on Tensor. PAD keeps its fill in arg.
   std::vector<int> starts{}, steps{};
+  std::shared_ptr<const CudaOp> cuda_op{};
   ~IOp();
 };
 // rewrite returns the node that replaces its argument, or nullptr when the

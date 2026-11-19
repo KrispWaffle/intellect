@@ -1,4 +1,5 @@
 #include "support/check.hpp"
+#include "support/cuda_ops.hpp"
 #include "support/cuda_poison.hpp"
 #include "support/schedule_cases.hpp"
 #include "support/search_clock.hpp"
@@ -170,6 +171,22 @@ void moves() {
              {tile16 + unroll(2, 4), tile16 + unroll(2, 2), tile16 + unroll(0, 4), tile16 + unroll(0, 2),
               rows + local(0, 16) + local(2, 16), {}},
              "a CUDA matmul in 16x16 tiles");
+
+  const auto beside = generate(matmul(cuda_ops::twice(a), b), options(Backend::CUDA, ScheduleMode::Default));
+  const size_t op = stage_of(beside.plan, Op::CUDA_OP), product = stage_of(beside.plan, Op::MATMUL);
+  for (auto sums : {strict, reordered})
+    check(schedule_moves(beside.plan, op, Backend::CUDA, sums).empty() &&
+              !schedule_moves(beside.plan, product, Backend::CUDA, sums).empty(),
+          "a hand-written stage has no move, and the matmul beside it has moves");
+  for (const auto &[stage, schedule, why] :
+       {std::tuple{op, StageSchedule{}, "a CUDA_OP stage takes the cuda_op schedule"},
+        {op, tile16, "a CUDA_OP stage takes the cuda_op schedule"},
+        {product, StageSchedule{ScheduleKind::CudaOp}, "the cuda_op schedule needs a CUDA_OP stage"}}) {
+    KernelPlan moved = beside.plan;
+    moved.stages[stage].schedule = schedule;
+    rejects_exactly<std::invalid_argument>([&] { validate_plan(moved, Backend::CUDA); },
+                                           "another schedule on a hand-written stage", why);
+  }
   auto has = [](const List &list, const StageSchedule &s) {
     return std::find(list.begin(), list.end(), s) != list.end();
   };
@@ -1497,6 +1514,25 @@ void cuda_sum_search(const fs::path &cache, Run run) {
           "CUDA: the Default selection stays within its reordering bound at " + std::to_string(i));
 }
 
+template <class Run>
+void cuda_op_search(const fs::path &cache, Run run) {
+  HostRandom rng(20261118);
+  auto a = random(rng, {64, 64}), b = random(rng, {64, 64});
+  fs::remove_all(cache);
+  ScheduleSearchOptions search;
+  search.cache_directory = cache;
+  search.budget = std::chrono::seconds(120);
+  const auto requested = generate(matmul(cuda_ops::twice(a), b), options(Backend::CUDA, ScheduleMode::Baseline));
+  const auto reference = run(generate(matmul(a * tensor(2.0f), b), options(Backend::CUDA, ScheduleMode::Baseline)));
+  check(same_bits(run(requested), reference), "CUDA: the requested plan matches the graph of ordinary ops");
+  const auto found = search_schedule(requested, {}, search);
+  const size_t op = stage_of(found.kernel.plan, Op::CUDA_OP);
+  check(found.complete && found.measured >= 1 && found.rejected == 0 &&
+            found.kernel.plan.stages[op].schedule == StageSchedule{ScheduleKind::CudaOp} &&
+            same_bits(run(found.kernel), reference),
+        "CUDA: a search beside a hand-written stage keeps it and every bit");
+}
+
 int cuda(bool required, const fs::path &work_root) {
   const auto available = CudaJitKernel::availability();
   if (!available.available) {
@@ -1528,6 +1564,7 @@ int cuda(bool required, const fs::path &work_root) {
   two_steps(Backend::CUDA, 1024, {}, work_root / "two-step-cache", "CUDA", run);
   reordering_bench(Backend::CUDA, {}, "CUDA", run);
   cuda_sum_search(work_root / "sum-order-cache", run);
+  cuda_op_search(work_root / "cuda-op-cache", run);
   return 0;
 }
 }

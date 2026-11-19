@@ -162,7 +162,11 @@ adapter, `webgpu.pages` skips without Chromium, and
 `-DINTELLECT_REQUIRE_WEBGPU_TESTS=ON` makes them fail instead. `nerve.hardware`
 and `nerve.storage` skip where [Nerve does not run](nerve.md#requirements), and
 `-DINTELLECT_REQUIRE_NERVE_TESTS=ON` makes them fail instead; the same holds for
-`nn.resident_training.nerve`. `nerve.hardware` ends with kernels that read and
+`nn.resident_training.nerve`. `nerve.hardware` runs
+[hand-written operations](cuda.md#hand-written-operations) in kernels, their
+gradients and a `jit()` program, each bit for bit with the same graph of
+ordinary ops on Nerve, and requires an operation that writes nothing to leave
+its poisoned output. It ends with kernels that read and
 write unmapped addresses, one of them among queued runs, and a program whose
 fifth stage does, which leave
 `Xid 31` lines in the kernel log on every run. Verbose output
@@ -481,7 +485,12 @@ that the helpers reject bad registrations and set the documented properties.
   illegal schedule, an amount no move makes, a path that skips a move or
   starts at a schedule the stage did not request, a reordered sum under a
   `Baseline` key, the format before paths, the format without its first
-  line), a damaged record, another thread count and another shape.
+  line), a damaged record, another thread count and another shape. A
+  [hand-written operation's](cuda.md#hand-written-operations) stage has no
+  move while the matmul beside it has some, and `validate_plan` rejects it
+  under any other schedule and the operation's schedule on another stage; the
+  CUDA run searches that matmul and keeps the operation and every bit of the
+  same graph of ordinary ops.
 - `schedule.compile_search.plan`, `schedule.compile_search.native`,
   `schedule.compile_search.cuda`: the
   [switch that searches every compile](performance.md#searching-every-compile).
@@ -587,6 +596,30 @@ that the helpers reject bad registrations and set the documented properties.
   `cuda.tune.key` that storage types give different keys. `cuda.source` also
   rejects each invalid hand-written kernel description, for CUDA and for Nerve,
   before any device work, and an entry named only in a comment or a string.
+  For [hand-written operations](cuda.md#hand-written-operations) it rejects
+  each invalid `cuda_op()` call; checks the module text (each distinct source
+  once in its own namespace, the call's buffers in the operation's input order
+  with repeats, a grid, block or shared size that changes the text); requires
+  C, LLVM, assembly and WGSL kernels and C and WGSL programs to refuse the
+  operation, and constant and f16 inputs, also behind const folding, a reshape
+  or `detach`, to be refused; rejects launches that disagree with the
+  operation; requires tuning to skip the kernel and the scratch plan to keep
+  each operation's output apart from what it reads; rejects forged
+  hand-written stage descriptors; and requires `gradients()` to refuse an
+  operation without a gradient only when a parameter lies below it, to pass a
+  gradient the operation's inputs, output and upstream gradient, and to reject
+  a gradient of another count or shape. `cuda.op` runs operations on a GPU and
+  compares every output, poisoned first, with the same graph of ordinary ops
+  bit for bit, through host and device buffers: at the root, between
+  elementwise stages, after a reduction, under a matmul, reading one value
+  twice, without inputs, with dynamic shared memory, with CUDA graphs, with
+  shared scratch, in `jit()` programs, beside tuning, and with one entry name
+  and two bodies in a shared PTX cache. It compares gradients built from
+  ordinary ops and from further operations, and an input's zero gradient from
+  `nullptr`, with the ordinary graph's, and the parameters after three SGD
+  steps through an operation with those of the same steps through ordinary
+  ops. An operation that writes nothing must
+  fail the comparison.
   In CUDA-enabled builds, `cuda.compile` needs NVRTC but no GPU; `cuda.smoke`
   independently exercises NVRTC and the driver; `cuda.hardware`,
   `cuda.residency` and `cuda.tuning` test the runtime and numerical behavior
@@ -662,7 +695,7 @@ that the helpers reject bad registrations and set the documented properties.
   `example.kernel_analysis` run their workers small and require verified
   results. `example.pytorch_bench` runs the native comparison worker, and
   `example.pytorch_driver` the comparison script without torch.
-- The CUDA examples run on a GPU: `example.cuda`, `example.cuda_source`,
+- The CUDA examples run on a GPU: `example.cuda`, `example.cuda_source`, `example.cuda_op`,
   `example.schedule`, `example.cuda_tuning`, `example.execution.cuda`, `example.function_jit.cuda`
   and `example.kernel_analysis.cuda` run their programs, and
   `example.cuda_matmul_bench`, `example.cuda_residency_bench` and

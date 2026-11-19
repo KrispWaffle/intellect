@@ -71,6 +71,10 @@ struct StageDescriptor {
   std::vector<IOpPtr> dealt;
   std::vector<IOpPtr> shared_steps;
   size_t shared_floats = 0;
+  // A CudaOp stage, which runs hand-written source and has no IR: no loops,
+  // no iterations, no dependencies and an empty instruction range at the
+  // point in the program where it runs. read_buffers are its plan's.
+  bool hand_written = false;
 };
 
 class Linearizer {
