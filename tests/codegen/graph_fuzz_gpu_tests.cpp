@@ -226,9 +226,8 @@ struct Totals {
 
 constexpr size_t max_sum_orders = 64;
 
-void run_case(const Target &device, const fs::path &root, bool blocked, uint64_t case_seed, uint64_t steps,
-              Totals &totals) {
-  const std::string case_name = (blocked ? "blocked-matmul-seed-" : "seed-") + std::to_string(case_seed);
+void run_case(const Target &device, const fs::path &root, const std::string &case_name, bool blocked,
+              uint64_t case_seed, uint64_t steps, Totals &totals) {
   const auto directory = root / case_name;
   fs::create_directories(directory);
   std::cout << "Graph " << case_name << " steps=" << steps << " artifacts=" << directory.string() << std::endl;
@@ -494,9 +493,16 @@ int main(int argc, char **argv) {
     }
     rejection_cases(device, root);
     Totals totals;
+    const auto pinned = device.type == genType::WGSL
+                            ? std::vector<uint64_t>{630264003, 630264921, 3576538741, 3576539150, 3576539050,
+                                                    4284221184, 4284221648, 4284221996}
+                            : std::vector<uint64_t>{};
+    for (uint64_t pin : pinned) run_case(device, root, "pinned-seed-" + std::to_string(pin), false, pin, 8, totals);
     for (uint64_t index = 0; index <= cases; ++index) {
       const bool blocked = index == cases;
-      run_case(device, root, blocked, blocked ? seed : seed + index, steps, totals);
+      const uint64_t case_seed = blocked ? seed : seed + index;
+      run_case(device, root, (blocked ? "blocked-matmul-seed-" : "seed-") + std::to_string(case_seed), blocked,
+               case_seed, steps, totals);
     }
     std::cout << "Graphs per family:";
     for (size_t f = 0; f < std::size(totals.families); ++f) std::cout << ' ' << step_names[f] << '=' << totals.families[f];
@@ -527,7 +533,8 @@ int main(int argc, char **argv) {
         exact += variant[static_cast<size_t>(Comparison::Exact)] + variant[static_cast<size_t>(Comparison::PlanOrder)];
       check(exact > 0, "no output was compared bit for bit");
     }
-    std::cout << "GPU graph fuzz on " << backend << ": " << cases << " graphs + 1 blocked matmul, " << totals.runs
+    std::cout << "GPU graph fuzz on " << backend << ": " << cases << " graphs + 1 blocked matmul + " << pinned.size()
+              << " pinned, " << totals.runs
               << " runs, " << checks << " checks\n";
     return 0;
   } catch (const std::exception &e) {

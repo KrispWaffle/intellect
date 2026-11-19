@@ -1061,6 +1061,22 @@ The earlier finds show the pattern:
   output computed from it, so the fuzzer now follows each plan's sum order
   exactly, and the CUDA rejection case of a Default sum of 64 terms pins that
   model.
+- Sweep seed 630263955 failed two WebGPU cases. Case 630264003 drew
+  `(x + y) - x` in one WGSL stage, which Vulkan's shader compiler folded to
+  `y`, 2 ulps from IEEE float32, after the fuzzer had compared outputs of
+  additions bit for bit. Case 630264921 ended in a 39-term dot product whose
+  terms add to 116.8 in magnitude and cancel to -0.00191, so a fused
+  multiply-add chain landed `2e-6` from the sequential sum, outside the
+  relative `1e-5`.
+- Sweep seeds 3576538186 (cases 3576538741, 3576539150 and 3576539050) and
+  4284220988 (cases 4284221184, 4284221648 and 4284221996) failed six more
+  WebGPU cases. In four, one WGSL stage adds or subtracts a value from an
+  expression that already holds it, such as `(x + y) - y`, `(x + y) + y` or
+  `x / 2 - x`, and the compiler's rewrite landed 1 to 4 ulps from float32 or
+  gave `-0` for `+0`. The other two take `sqrt` of the magnitude of a `log`
+  or `log_softmax` near 0, where WGSL's absolute error of `log` near 1 is far
+  beyond the relative `1e-4`. `codegen.fuzz.webgpu` runs all eight cases at
+  8 steps before its graphs, as `pinned-seed-<seed>`, whatever its `--seed`.
 
 ## Sanitizers
 
