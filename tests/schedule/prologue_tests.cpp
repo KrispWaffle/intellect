@@ -322,12 +322,24 @@ public:
     const auto twice = plan(shared_by_two_stages(m), genType::C, ScheduleMode::Baseline, true);
     check(twice.stages.size() == 3 && twice.stages[0].value->shape == std::vector<int>{1, 40},
           "g * u under a value two stages evaluate, each reading it twice per element, is stored");
-    auto halves = input({2, 2});
-    for (int i = 0; i < 40; i++)
-      halves = expand(slice(halves, 0, 0, 1) + slice(halves, 0, 1, 2), {2, 2});
-    for (auto backend : {genType::C, genType::CUDA, genType::WGSL})
-      check(generate(halves, options(backend, ScheduleMode::Baseline, false)).source.size() < 1'000'000,
-            "40 values that each read the one below through two slices stay linear in the source");
+    for (bool math : {false, true}) {
+      auto halves = input({2, 2});
+      for (int i = 0; i < 40; i++) {
+        auto both = slice(halves, 0, 0, 1) + slice(halves, 0, 1, 2);
+        halves = expand(math ? sin(both) : both, {2, 2});
+      }
+      for (auto backend : {genType::C, genType::CUDA, genType::WGSL})
+        check(generate(halves, options(backend, ScheduleMode::Baseline, false)).source.size() < 1'000'000,
+              "40 values that each read the one below through two slices stay linear in the source");
+    }
+    auto y = g * u, x8 = y + input({2, 40}) + input({2, 40}) + input({2, 40}) + input({2, 40}) + input({2, 40});
+    for (auto mode : {ScheduleMode::Baseline, ScheduleMode::Default})
+      try {
+        generate(sum(x8 + (y + input({2, 40})), {1}), options(genType::WGSL, mode));
+      } catch (const std::exception &e) {
+        check(false, std::string("a WGSL split that stores a re-read value plans what validation accepts: ") +
+                         e.what());
+      }
     auto padded = pad(expand(input({1, 1, 1}), {1, 65536, 32766}), {{0, 0}, {0, 0}, {1, 1}});
     try {
       check(plan(sum(padded * input({2, 1, 1}), {1}), genType::C, ScheduleMode::Baseline, false).stages.size() == 1,

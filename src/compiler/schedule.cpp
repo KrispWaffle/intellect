@@ -363,6 +363,7 @@ class StoreCost {
 public:
   static constexpr int store_saving = 4;
   static constexpr size_t max_evaluations = 1024;
+  static constexpr int max_reader_depth = 8;
 
   // With `several`, a value two stages read counts as stored when the rule
   // would store it, as partition_once then does, and a reader that several
@@ -422,15 +423,17 @@ private:
     }
   }
 
-  double reads_per_element(const IOp &value) {
+  // A reader that several stages evaluate reads value once in each, so its
+  // own reads multiply value's, through at most max_reader_depth such readers.
+  double reads_per_element(const IOp &value, int depth = 0) {
     double total = 0;
     const double elements = std::max<double>(1, double(element_count(value.shape)));
     for (const IOp *reader : readers[&value]) {
       double reads = reader->op == Op::REDUCE || reader->op == Op::PAD
                          ? 1.0
                          : double(element_count(reader->shape)) / elements;
-      if (several && several->count(reader))
-        reads *= std::max(1.0, reads_per_element(*reader));
+      if (several && several->count(reader) && depth < max_reader_depth)
+        reads *= std::max(1.0, reads_per_element(*reader, depth + 1));
       total += reads;
     }
     return total;
@@ -452,7 +455,7 @@ private:
     std::set<Site> loads, seen;
     Evaluation result{0, false};
     std::vector<Site> pending{{&value, 0}};
-    while (result.cost < unbounded_cost && !pending.empty()) {
+    while (!result.expands && !pending.empty()) {
       const auto [node, chain] = pending.back();
       pending.pop_back();
       if (node->op == Op::CONST || broadcast_constant(*node) || !seen.insert({node, chain}).second)
@@ -1442,7 +1445,7 @@ void cap_wgsl_reads(Partition &plan, std::span<const IOpPtr> roots, const std::v
                     const std::unordered_set<const IOp *> &reread,
                     const std::unordered_set<const IOp *> &rereadable) {
   // validate_plan starts from every rereadable value the plan stores, so a
-  // rereadable split restarts the splits from there.
+  // split or a partition that stores a rereadable value restarts from there.
   auto base = reread, stored = reread;
   while (const IOp *split = widest_fitting_value(plan.stages)) {
     if (rereadable.count(split)) {
@@ -1453,7 +1456,10 @@ void cap_wgsl_reads(Partition &plan, std::span<const IOpPtr> roots, const std::v
     }
     auto next = partition(roots, order, plan.epilogues, plan.prologues, plan.views, {}, stored,
                           rereadable);
-    if (!same_fusions(next, plan)) {
+    bool restart = !same_fusions(next, plan);
+    for (const auto &value : next.stages)
+      restart |= rereadable.count(value.get()) && base.insert(value.get()).second;
+    if (restart) {
       stored = base;
       next = partition(roots, order, next.epilogues, next.prologues, next.views, {}, stored,
                        rereadable);
