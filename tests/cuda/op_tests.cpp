@@ -89,6 +89,19 @@ static void unwritten() {
       "an operation that leaves its scratch unwritten");
 }
 
+static void signatures() {
+  auto x = tensor({8}, {1, 2, 3, 4, 5, 6, 7, 8});
+  for (const auto &[what, signature] : std::vector<std::pair<std::string, std::string>>{
+           {"a const void * input", "const void *x, float *out"},
+           {"a const float * output", "const float *x, const float *out"},
+           {"an extra defaulted parameter", "const float *x, float *out, int n = 8"}}) {
+    const CudaOp mistyped{"__device__ void mistyped(" + signature + ") {}\n", "mistyped", 1, 32, 0};
+    auto log = rejects<std::runtime_error>([&] { CudaJitKernel::compile(cuda_op(mistyped, {x}, {8}), {genType::CUDA}); },
+                                           "an operation taking " + what);
+    check(log.find("nvrtcCompileProgram") != std::string::npos, what + " fails in NVRTC: " + log);
+  }
+}
+
 static void scratch_sharing() {
   HostRandom rng(7);
   auto x = small(rng, {256});
@@ -221,6 +234,7 @@ int main(int argc, char **argv) {
     cuda_detail::test::poison_device_memory(true);
     forward();
     unwritten();
+    signatures();
     scratch_sharing();
     program();
     gradient_values();

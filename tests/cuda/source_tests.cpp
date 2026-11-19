@@ -538,7 +538,7 @@ static void cuda_op_protections() {
     auto bad = k; mutate(bad.launches[0]);
     rejects_exactly<std::invalid_argument>([&] { cuda_detail::prepare_cuda_access(bad, {}); },
                                            "an operation's launch with another " + name,
-                                           "cuda jit: CUDA operation launch disagrees with its cuda_op's grid, block or shared bytes");
+                                           "cuda jit: plan and launch metadata disagree");
   }
 
   std::vector<float> values(64 * 64);

@@ -204,9 +204,6 @@ bool validate_metadata(const GeneratedKernel &k) {
     } else if (s.kind == ScheduleKind::CudaOp) {
       if (!has_plan)
         reject("CUDA operation schedule requires its stage plan");
-      const CudaOp &op = *planned[i]->compute->cuda_op;
-      if (l.grid_x != op.grid || l.block_x != op.block || l.shared_bytes != op.shared_bytes)
-        reject("CUDA operation launch disagrees with its cuda_op's grid, block or shared bytes");
     } else if (s.kind == ScheduleKind::CudaTreeRow) {
       if (!has_plan)
         reject("CUDA row schedule requires its stage plan");
@@ -248,7 +245,6 @@ KernelPlan snapshot_plan(const KernelPlan &plan) {
     copy->starts = node->starts;
     copy->steps = node->steps;
     copy->tensor = node->op == Op::ARRAY ? node->tensor : nullptr;
-    copy->cuda_op = node->cuda_op;
     copies.emplace(node.get(), copy);
     pending.push_back(node.get());
     return copy;

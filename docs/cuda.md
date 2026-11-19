@@ -415,16 +415,18 @@ is the complete program. Run it with `intellect examples/basics/cuda_op.cpp`.
 - **Function.** `entry` names a `__device__` function in `source`, not a
   `__global__` kernel. It takes one `const float *` per input, in the order of
   `inputs`, then the `float *` output, which it writes in full. Each buffer is
-  contiguous float32 in row-major order. NVRTC compiles the call, so a wrong
-  parameter count, a non-const input or another pointer type is an NVRTC error
-  (`std::runtime_error` with its log).
+  contiguous float32 in row-major order. The generated stage converts the
+  function's address to exactly that type, so any other signature, a default
+  argument included, is an NVRTC error (`std::runtime_error` with its log).
 - **Launch.** Each evaluation launches the function once, in a stage of its
   own: `grid` blocks of `block` threads with `shared_bytes` of dynamic shared
   memory (`extern __shared__`). intellect never fuses it with another
   operation. The function bounds its own indices.
 - **Source.** The module holds each distinct source once, inside a namespace of
   its own, so two operations may give their functions one name and a source
-  cannot `#include` headers. A generated `__global__` stage calls the function
+  cannot `#include` headers. Sources still share one preprocessor and one
+  `extern "C"` name space: `#undef` the macros a source defines, and give its
+  functions C++ linkage. A generated `__global__` stage calls the function
   with the operation's own buffers and no others. A comment above that stage
   and its `__launch_bounds__` spell out the grid, block and shared bytes, so the
   [PTX cache](benchmarks.md#caches-and-output) and the

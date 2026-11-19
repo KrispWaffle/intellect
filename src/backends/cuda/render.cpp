@@ -566,7 +566,10 @@ void op_stage(const KernelPlan &plan, const KernelInfo &info, const StagePlan &s
       << "extern \"C\" __global__ void __launch_bounds__(" << op.block << ") "
       << launch.entry_name << "(";
   parameters(info, out);
-  out << ") {\n  " << space << "::" << op.entry << "(";
+  out << ") {\n  (void)static_cast<void (*)(";
+  for (size_t i = 0; i < stage.compute->src.size(); ++i)
+    out << "const float *, ";
+  out << "float *)>(&" << space << "::" << op.entry << ");\n  " << space << "::" << op.entry << "(";
   for (const auto &input : stage.compute->src)
     out << "(const float *)" << param_name(info, buffer_index(plan, input)) << ", ";
   out << param_name(info, stage.destination_buffer) << ");\n}\n";
