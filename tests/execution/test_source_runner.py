@@ -559,9 +559,6 @@ int main(int argc, char **argv) {
                                     text=True, timeout=180, preexec_fn=lambda: os.close(0))
             assert result.returncode == 0 and "cache miss" in result.stderr, result
 
-        # The hog holds 384 MiB only together with its child, and the shim runs
-        # the hog, so a 256 MiB limit stops the step only when it counts the
-        # compiler's grandchildren.
         hogging = shim("hogging", manifest["cxx"])
         Path(f"{hogging}.steps").write_text(str(args.hog))
         hog_config = config_with("hog.toml", hogging)

@@ -19,7 +19,6 @@ struct Settings {
   std::filesystem::path config;
   std::filesystem::path cache;
   bool verbose = false;
-  // Bytes; empty: default_compile_memory_limit().
   std::optional<std::uint64_t> compile_memory_limit;
 };
 

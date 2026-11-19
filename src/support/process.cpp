@@ -54,8 +54,6 @@ struct Member {
 };
 
 #if defined(__linux__)
-// A small /proc file as a C string, read without a stream: this runs every
-// poll for every process on the machine.
 const char *read_proc(const char *path, char (&buffer)[4096]) {
   const int fd = open(path, O_RDONLY | O_CLOEXEC);
   if (fd < 0) return nullptr;
@@ -66,7 +64,7 @@ const char *read_proc(const char *path, char (&buffer)[4096]) {
 }
 
 std::vector<Member> members(pid_t root) {
-  std::vector<std::pair<pid_t, pid_t>> parents; // (parent, pid), sorted
+  std::vector<std::pair<pid_t, pid_t>> parents;
   std::error_code unlisted;
   char buffer[4096], path[64];
   for (const auto &entry : fs::directory_iterator("/proc", unlisted)) {
@@ -141,9 +139,9 @@ std::uint64_t tree_memory(pid_t root) {
   return total;
 }
 
-// Kills the child's group when it has one. Otherwise the child and every
-// descendant found now, all in one pass: a compiler driver killed first would
-// leave its subprocesses running, no longer its descendants.
+// Without a group, every descendant is found before any is killed: a compiler
+// driver killed first would leave its subprocesses running, no longer its
+// descendants.
 void kill_all(pid_t child, bool group) {
   if (group) {
     kill(-child, SIGKILL);
@@ -641,8 +639,6 @@ Exit Child::wait() {
   if (!timeout && !memory_limit) {
     reap();
   } else {
-    // Another thread waits, so only the memory limit needs polling. Killing
-    // the child ends its wait.
     auto reaped = std::async(std::launch::async, reap);
     for (;;) {
       auto until = memory_limit ? std::chrono::steady_clock::now() + memory_poll : started + *timeout;

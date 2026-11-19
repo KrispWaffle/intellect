@@ -884,7 +884,6 @@ int run(const Settings &settings, std::string_view command, const fs::path &file
   std::vector<std::string> args{built.executable.string()};
   if (built.kind == "kernel") {
     args.insert(args.end(), kernel_args.begin(), kernel_args.end());
-    // Every SIZE is a whole number of MiB.
     if (const auto limit = settings.compile_memory_limit)
       args.insert(args.end(), {"--compile-memory-limit", std::to_string(*limit >> 20) + "M"});
   }

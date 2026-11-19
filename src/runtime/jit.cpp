@@ -505,7 +505,6 @@ struct SourceFile {
   std::string text;
 };
 using ModuleSources = std::vector<SourceFile>;
-// Each stage function's symbol in the compiled source, and how an error names it.
 using StageNames = std::vector<std::pair<std::string, std::string>>;
 
 static std::vector<fs::path> compiler_args(const ModuleSources &sources, const fs::path &dir) {

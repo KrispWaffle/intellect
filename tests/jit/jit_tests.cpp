@@ -609,8 +609,6 @@ void compile_cache(JitOptions opts, const fs::path &root, const fs::path &sleepe
 }
 }
 
-// The hog holds 384 MiB only together with its child, so a 256 MiB limit
-// stops it only when the limit counts the compiler's whole process group.
 void memory_limit(JitOptions opts, const fs::path &hog) {
   using namespace std::chrono_literals;
   check(JitOptions{}.compile_memory_limit == default_compile_memory_limit() &&

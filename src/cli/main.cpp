@@ -562,7 +562,7 @@ int main(int argc, char **argv) try {
       (arg == "--config" ? settings.config : settings.cache) = argv[i];
     } else if (arg == "--compile-memory-limit") {
       if (++i == argc) return usage_error(arg + " needs a value");
-      settings.compile_memory_limit = compile_memory_limit(argv[i]);
+      settings.compile_memory_limit = parse_memory_size(argv[i]);
       if (!settings.compile_memory_limit) return usage_error(compile_memory_limit_usage);
       memory_limit = argv[i];
     } else if (arg == "--verbose") {

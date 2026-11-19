@@ -49,14 +49,13 @@ static Example broadcast_example() {
   return {a + b, {{"a", a}, {"b", b}}};
 }
 
-std::optional<std::uint64_t> compile_memory_limit(std::string_view size) {
+std::optional<std::uint64_t> parse_memory_size(std::string_view size) {
   if (size.size() < 2 || (size.back() != 'M' && size.back() != 'G'))
     return std::nullopt;
   const int shift = size.back() == 'M' ? 20 : 30;
   std::uint64_t count = 0;
   const char *end = size.data() + size.size() - 1;
   const auto parsed = std::from_chars(size.data(), end, count);
-  // process::Exit carries the limit in a long long.
   if (parsed.ec != std::errc{} || parsed.ptr != end || !count ||
       count > static_cast<std::uint64_t>(std::numeric_limits<long long>::max()) >> shift)
     return std::nullopt;
@@ -178,7 +177,7 @@ int intellect_kernel_command(int argc, char **argv, TensorPtr user_kernel) {
         return usage_error("--compiler needs a value");
     } else if (arg == "--compile-memory-limit") {
       std::string size;
-      if (!value(size) || !(memory_limit = compile_memory_limit(size)))
+      if (!value(size) || !(memory_limit = parse_memory_size(size)))
         return usage_error(compile_memory_limit_usage);
     } else if (arg == "--work-root") {
       has_work_root = true;
@@ -256,8 +255,6 @@ int intellect_kernel_command(int argc, char **argv, TensorPtr user_kernel) {
   if ((options.backend == genType::CUDA || options.backend == genType::WGSL) &&
       (has_compiler || has_work_root))
     return usage_error("--compiler and --work-root apply only to native execution");
-  // A CUDA or WGSL kernel accepts the limit, which also bounds its C++ file's
-  // compile, but starts no native compiler.
   if (memory_limit && options.backend != genType::CUDA && options.backend != genType::WGSL)
     execution_options.native.compile_memory_limit = *memory_limit;
   if (has_device) {

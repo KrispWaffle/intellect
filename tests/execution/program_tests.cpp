@@ -549,8 +549,6 @@ void combined_module() {
   same(read(input_only, input_only.plan().results[0]), {4, 3},
        "program with no stages needs no compiler");
 }
-// The hog holds 384 MiB only together with its child, and reports the last
-// stage function of the program's source under the program's #define names.
 void memory_limit(const fs::path &hog) {
   auto x = tensor({2}, {2, 3});
   const auto plan = plan_program({sum(x * x), exp(x)}, generate_options(options));
