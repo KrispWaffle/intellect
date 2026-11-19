@@ -7,6 +7,7 @@
 
 namespace bench_suite {
 int run(const source_runner::Settings &settings, const std::filesystem::path &suite, std::string_view device);
+int rewrite_page();
 }
 
 #endif

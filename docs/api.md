@@ -121,7 +121,7 @@ CUDA driver library; see [Nerve](nerve.md) for where it runs.
 | `cuda.tune` | Disabled with a 250 ms budget; CUDA tuning is opt-in. |
 | `cuda.graphs` | False; replaying each kernel's launches as a [CUDA graph](cuda.md#cuda-graph-replay) is opt-in. |
 | `cuda.stage_timing` | False; per-launch GPU times in `timings().stage_ms` are opt-in ([stage timing](cuda.md#per-stage-timing)). Cannot be combined with `cuda.graphs`. |
-| `cuda.compile_cache_directory` | Empty, which disables the PTX cache. A directory keeps NVRTC's PTX for later compiles of the same source, by any process ([caches](benchmarks.md#caches-and-output)). |
+| `cuda.compile_cache_directory` | Empty, which disables the PTX cache. A directory keeps NVRTC's PTX for later compiles of the same source, by any process ([caches](benchmarks.md#ptx-cache)). |
 | `nerve.context` | Nerve only. An optional shared [`NerveContext`](nerve.md#keep-buffers-on-the-device); its ordinal must equal the selected device. |
 | `nerve.compile_cache_directory` | Nerve only. Empty, which disables the cubin cache. A directory keeps NVRTC's device code for later compiles of the same source, by any process ([cache](nerve.md#cache-compiled-code)). |
 
