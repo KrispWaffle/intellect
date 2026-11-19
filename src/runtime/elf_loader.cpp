@@ -49,6 +49,7 @@ struct Parsed {
   std::string name;
   std::string_view bytes;
   std::vector<Elf64_Shdr> sections;
+  std::vector<std::string_view> section_names;
   std::vector<std::optional<Placed>> placed;
   std::vector<Elf64_Sym> symbols;
   std::vector<std::string_view> names;
@@ -56,7 +57,7 @@ struct Parsed {
 };
 
 Parsed parse(const Object &object) {
-  Parsed p{std::string(object.name), object.bytes, {}, {}, {}, {}, 0};
+  Parsed p{std::string(object.name), object.bytes, {}, {}, {}, {}, {}, 0};
   const auto &bytes = object.bytes;
   const auto header = read<Elf64_Ehdr>(bytes, 0, p.name + "'s header");
   if (std::memcmp(header.e_ident, ELFMAG, SELFMAG) != 0 || header.e_ident[EI_CLASS] != ELFCLASS64 ||
@@ -81,9 +82,20 @@ Parsed parse(const Object &object) {
   }
   if (!p.symtab)
     reject(p.name + " has no symbol table");
+  if (header.e_shstrndx >= p.sections.size() || p.sections[header.e_shstrndx].sh_type != SHT_STRTAB)
+    reject(p.name + " has no section names");
+  const auto &shstrtab = p.sections[header.e_shstrndx];
+  const auto section_strings = bytes.substr(shstrtab.sh_offset, shstrtab.sh_size);
+  for (size_t i = 0; i < p.sections.size(); i++) {
+    const auto at = p.sections[i].sh_name;
+    const auto end = at < section_strings.size() ? section_strings.find('\0', at) : section_strings.npos;
+    if (end == section_strings.npos)
+      reject(p.name + " section " + std::to_string(i) + " has no name");
+    p.section_names.push_back(section_strings.substr(at, end - at));
+  }
   const auto &symtab = p.sections[p.symtab];
-  if (symtab.sh_entsize != sizeof(Elf64_Sym) || symtab.sh_link >= p.sections.size() ||
-      p.sections[symtab.sh_link].sh_type != SHT_STRTAB)
+  if (symtab.sh_entsize != sizeof(Elf64_Sym) || symtab.sh_size % sizeof(Elf64_Sym) ||
+      symtab.sh_link >= p.sections.size() || p.sections[symtab.sh_link].sh_type != SHT_STRTAB)
     reject(p.name + " has a symbol table the loader does not read");
   const auto &strtab = p.sections[symtab.sh_link];
   const auto strings = bytes.substr(strtab.sh_offset, strtab.sh_size);
@@ -113,10 +125,15 @@ void place(Parsed &p, std::uint64_t (&sizes)[Regions]) {
     const auto &s = p.sections[i];
     if (!(s.sh_flags & SHF_ALLOC))
       continue;
-    const auto where = p.name + " section " + std::to_string(i);
+    const auto name = p.section_names[i];
+    const auto where = p.name + " section " + std::string(name);
     if (s.sh_type != SHT_PROGBITS && s.sh_type != SHT_NOBITS && s.sh_type != SHT_NOTE &&
         s.sh_type != SHT_X86_64_UNWIND)
       reject(where + " has type " + std::to_string(s.sh_type));
+    // The system loader runs these; the in-memory loader never does.
+    for (std::string_view runs : {".init", ".fini", ".ctors", ".dtors"})
+      if (name == runs || (name.starts_with(runs) && name[runs.size()] == '.'))
+        reject(where + " holds code that runs at load or unload");
     if (s.sh_flags & SHF_TLS)
       reject(where + " holds thread-local data");
     if ((s.sh_flags & SHF_WRITE) && (s.sh_flags & SHF_EXECINSTR))
@@ -124,7 +141,11 @@ void place(Parsed &p, std::uint64_t (&sizes)[Regions]) {
     const std::uint64_t alignment = std::max<std::uint64_t>(s.sh_addralign, 1);
     if (alignment > page || (alignment & (alignment - 1)))
       reject(where + " has alignment " + std::to_string(s.sh_addralign));
-    const Region region = s.sh_flags & SHF_EXECINSTR ? Code : s.sh_flags & SHF_WRITE ? Writable : ReadOnly;
+    // Written only by relocations, as the linker's RELRO segment is.
+    const bool relro = name == ".data.rel.ro" || name.starts_with(".data.rel.ro.");
+    const Region region = s.sh_flags & SHF_EXECINSTR             ? Code
+                          : (s.sh_flags & SHF_WRITE) && !relro ? Writable
+                                                               : ReadOnly;
     const auto offset = round_up(sizes[region], alignment);
     sizes[region] = round_up(offset + std::min<std::uint64_t>(s.sh_size, image_limit + 1), 1);
     p.placed[i] = Placed{region, offset};
@@ -197,6 +218,8 @@ public:
     if (sym.st_shndx != SHN_UNDEF)
       return {Definition{object, index}, 0};
     const std::string name(p.names[index]);
+    if (ELF64_ST_VISIBILITY(sym.st_other) != STV_DEFAULT)
+      reject(p.name + " needs " + name + ", which no object defines and the process may not provide");
     if (auto known = outside.find(name); known != outside.end())
       return {std::nullopt, known->second};
     void *found = host_symbol(name);
@@ -246,11 +269,13 @@ std::vector<Relocation> relocations(Linker &linker) {
       const auto &s = p.sections[i];
       if (s.sh_type != SHT_RELA && s.sh_type != SHT_REL)
         continue;
-      if (s.sh_info >= p.sections.size() || !p.placed[s.sh_info])
+      const auto where = p.name + " section " + std::string(p.section_names[i]);
+      if (s.sh_info >= p.sections.size())
+        reject(where + " relocates section " + std::to_string(s.sh_info) + ", which the object does not have");
+      if (!p.placed[s.sh_info])
         continue;
-      const auto where = p.name + " section " + std::to_string(i);
-      if (s.sh_type == SHT_REL || s.sh_entsize != sizeof(Elf64_Rela) || s.sh_link != p.symtab ||
-          p.sections[s.sh_info].sh_type == SHT_NOBITS)
+      if (s.sh_type == SHT_REL || s.sh_entsize != sizeof(Elf64_Rela) || s.sh_size % sizeof(Elf64_Rela) ||
+          s.sh_link != p.symtab || p.sections[s.sh_info].sh_type == SHT_NOBITS)
         reject(where + " holds relocations the loader does not read");
       for (std::uint64_t r = 0; r < s.sh_size / sizeof(Elf64_Rela); r++) {
         const auto rela = read<Elf64_Rela>(p.bytes, s.sh_offset + r * sizeof(Elf64_Rela), where);

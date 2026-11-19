@@ -270,6 +270,7 @@ static void invalid() {
     {"work_root", [](auto &o) { o.native.work_root = "work"; }},
     {"compile_timeout", [](auto &o) { o.native.compile_timeout = 1000ms; }},
     {"keep_artifacts", [](auto &o) { o.native.keep_artifacts = true; }},
+    {"shared_library", [](auto &o) { o.native.shared_library = true; }},
   };
   for (const auto &[field, mutate] : natives) {
     CompileOptions o{Device::cuda(0)}; o.cuda.context = context; mutate(o);

@@ -11,12 +11,17 @@
 #include <sstream>
 #include <string>
 #include <vector>
+#if defined(__linux__) && defined(__x86_64__)
+#include <cstring>
+#include <elf.h>
+#endif
 
 namespace fs = std::filesystem;
 
 namespace {
 fs::path work;
 
+#if defined(__linux__) && defined(__x86_64__)
 std::string compile(const std::string &compiler, const std::string &name, const std::string &source) {
   const auto file = work / name, object = work / (name + ".o");
   std::ofstream(file) << source;
@@ -69,7 +74,7 @@ template <class F> F *function(const elf_loader::Image &image, const char *name)
 
 void loads_and_runs(const std::string &compiler) {
   const auto a = compile(compiler, "first.c", first), b = compile(compiler, "second.c", second);
-  const void *code = nullptr, *table = nullptr, *data = nullptr;
+  const void *code = nullptr, *constant = nullptr, *table = nullptr, *data = nullptr;
   {
     const elf_loader::Object objects[]{{"first.c", a}, {"second.c", b}};
     elf_loader::Image image(objects);
@@ -85,10 +90,12 @@ void loads_and_runs(const std::string &compiler) {
     check(!image.symbol("twice") && !image.symbol("expf") && !image.symbol("missing"),
           compiler + ": only the objects' globals are exported");
     code = image.symbol("combined");
-    table = image.symbol("limits");
+    constant = image.symbol("limits");
+    table = image.symbol("operations");
     data = image.symbol("counter");
     check(protection(code) == "r-x", compiler + ": code is read and execute only, not " + protection(code));
-    check(protection(table) == "r--", compiler + ": constants are read only, not " + protection(table));
+    check(protection(constant) == "r--", compiler + ": constants are read only, not " + protection(constant));
+    check(protection(table) == "r--", compiler + ": relocated constants are read only, not " + protection(table));
     check(protection(data) == "rw-", compiler + ": variables are read and write, not " + protection(data));
   }
   check(protection(code).empty() && protection(data).empty(), compiler + ": destruction unmaps the image");
@@ -122,6 +129,33 @@ void refuses(const std::string &compiler) {
                             "int f(void) { return 1; }\n__asm__(\".section .data.rel.ro,\\\"aw\\\"\\n"
                             ".p2align 3\\n.reloc ., R_X86_64_SIZE64, f\\n.quad 0\\n.text\");\n");
   contains({{"size.c", size}}, "relocation type 33", "an unknown relocation");
+  const auto ctors = compile(compiler, "ctors.c", "int f(void) { return 1; }\n__asm__(\".section .ctors,\\\"aw\\\"\\n"
+                                                  ".quad 0\\n.text\");\n");
+  contains({{"ctors.c", ctors}}, "runs at load or unload", "a legacy constructor table");
+  const auto hidden = compile(compiler, "hidden.c", "__attribute__((visibility(\"hidden\"))) void abort(void);\n"
+                                                    "void stop(void) { abort(); }\n");
+  contains({{"hidden.c", hidden}}, "no object defines", "a hidden symbol that only the host defines");
+  auto edit_section = [&](const std::string &bytes, Elf64_Word type, auto change) {
+    auto edited = bytes;
+    Elf64_Ehdr header;
+    std::memcpy(&header, edited.data(), sizeof header);
+    for (size_t i = 0; i < header.e_shnum; ++i) {
+      Elf64_Shdr section;
+      auto *at = edited.data() + header.e_shoff + i * sizeof section;
+      std::memcpy(&section, at, sizeof section);
+      if (section.sh_type != type) continue;
+      change(section);
+      std::memcpy(at, &section, sizeof section);
+      return edited;
+    }
+    throw std::runtime_error("no section of type " + std::to_string(type));
+  };
+  contains({{"first.c", edit_section(a, SHT_RELA, [](Elf64_Shdr &s) { s.sh_info = 999; })}},
+           "which the object does not have", "relocations for a section the object does not have");
+  contains({{"first.c", edit_section(a, SHT_RELA, [](Elf64_Shdr &s) { s.sh_size -= 1; })}},
+           "relocations the loader does not read", "a relocation table that ends inside an entry");
+  contains({{"first.c", edit_section(a, SHT_SYMTAB, [](Elf64_Shdr &s) { s.sh_size -= 1; })}},
+           "symbol table the loader does not read", "a symbol table that ends inside an entry");
 
   // Damage anywhere must be refused or give an image, never read outside
   // the object; the sanitize preset checks the reads.
@@ -144,22 +178,27 @@ void refuses(const std::string &compiler) {
   check(damaged >= a.size() && loaded > 0, compiler + ": " + std::to_string(damaged) +
                                                " damaged objects refused, " + std::to_string(loaded) + " loaded");
 }
+#endif
 }
 
 int main(int argc, char **argv) {
   try {
     std::vector<std::string> compilers;
+    bool require_llvm = false, have_clang = false;
     for (int i = 1; i < argc; ++i) {
       const std::string flag = argv[i];
-      if (i + 1 < argc && flag == "--work-root") work = argv[++i];
-      else if (i + 1 < argc && (flag == "--cc" || flag == "--clang")) compilers.push_back(argv[++i]);
+      if (flag == "--require-llvm") require_llvm = true;
+      else if (i + 1 < argc && flag == "--work-root") work = argv[++i];
+      else if (i + 1 < argc && flag == "--cc") compilers.push_back(argv[++i]);
+      else if (i + 1 < argc && flag == "--clang") compilers.push_back(argv[++i]), have_clang = true;
       else throw std::runtime_error("unknown or incomplete argument: " + flag);
     }
     check(!work.empty() && !compilers.empty(), "--work-root and --cc are required");
-    if (!elf_loader::supported) {
-      std::cout << "the in-memory loader runs on Linux x86-64 only\n";
-      return 77;
-    }
+    check(have_clang || !require_llvm, "required LLVM compiler absent");
+#if !(defined(__linux__) && defined(__x86_64__))
+    std::cout << "the in-memory loader runs on Linux x86-64 only\n";
+    return 77;
+#else
     fs::remove_all(work);
     fs::create_directories(work);
     for (const auto &compiler : compilers) {
@@ -169,6 +208,7 @@ int main(int argc, char **argv) {
     fs::remove_all(work);
     std::cout << checks << " in-memory loader checks passed\n";
     return 0;
+#endif
   } catch (const std::exception &e) {
     std::cerr << "FAIL: " << e.what() << '\n';
     return 1;

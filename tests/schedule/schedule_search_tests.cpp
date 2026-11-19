@@ -1383,8 +1383,8 @@ void hanging_compiles(const JitOptions &cc) {
   const fs::path compiler = dir / "cc", first = dir / "first work directory";
   std::ofstream(compiler) << "#!/bin/sh\nfor a; do case \"$a\" in *.c) work=$(dirname \"$a\");; esac; done\n"
                           << "if [ -e '" << first.string() << "' ]; then [ \"$(cat '" << first.string()
-                          << "')\" = \"$work\" ] || exec sleep 60; else printf %s \"$work\" > '" << first.string()
-                          << "'; fi\nexec '" << cc.compiler.string() << "' \"$@\"\n";
+                          << "')\" = \"$work\" ] || exec sleep 60; else printf %s \"$work\" > \"$work.$$\" && mv \"$work.$$\" '"
+                          << first.string() << "'; fi\nexec '" << cc.compiler.string() << "' \"$@\"\n";
   fs::permissions(compiler, fs::perms::owner_all);
   CompileOptions compile;
   compile.native = cc;

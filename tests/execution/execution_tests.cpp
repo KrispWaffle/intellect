@@ -352,6 +352,7 @@ void invalid() {
     {"zero compile_timeout", [](auto &o) { o.native.compile_timeout = 0ms; }},
     {"keep_artifacts", [](auto &o) { o.native.keep_artifacts = true; }},
     {"compile_cache_directory", [](auto &o) { o.native.compile_cache_directory = config.root / "cache"; }},
+    {"shared_library", [](auto &o) { o.native.shared_library = true; }},
   };
   auto c_kernel = generate(graph);
   auto cuda_kernel = generate(graph, gen(Backend::CUDA));

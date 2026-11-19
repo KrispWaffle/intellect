@@ -359,11 +359,13 @@ that the helpers reject bad registrations and set the documented properties.
 - `jit.elf_loader`: the in-memory loader on two objects from each of GCC and
   clang that call each other, read each other's variables and call libm
   through a table: results match the host's bits, code is mapped read and
-  execute only, constants read only, and variables read and write, and
-  destruction unmaps them. It refuses an undefined symbol, a symbol defined
-  twice, a short file, another machine, thread-local storage, a constructor
-  and an unknown relocation, and every truncation of an object and every
-  inverted byte in it either loads or is refused. The `sanitize` preset checks
+  execute only, constants and the relocated table read only, and variables
+  read and write, and destruction unmaps them. It refuses an undefined symbol,
+  a hidden symbol that only the host defines, a symbol defined twice, a short
+  file, another machine, thread-local storage, a constructor, a `.ctors`
+  table, an unknown relocation, relocations for a section the object lacks,
+  and relocation or symbol tables that end inside an entry. Every truncation
+  of an object and every inverted byte in it either loads or is refused. The `sanitize` preset checks
   that none of them reads outside the object. It skips with 77 off Linux
   x86-64.
 - `nn`: the math, comparison and shape operations on C (and LLVM when clang

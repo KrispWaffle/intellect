@@ -788,7 +788,7 @@ public:
         loader = "in memory";
       } catch (const elf_loader::Rejected &e) {
         ++fallbacks;
-        loader += " (" + std::string(e.what()) + ")";
+        viz::run_detail("loaders", backend_name(backend) + " fallback", e.what());
       }
     }
     viz::run_detail("loaders", backend_name(backend), loader);

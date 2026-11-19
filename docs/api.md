@@ -626,8 +626,8 @@ The in-memory loader refuses objects it does not handle and the JIT then
 builds a shared library instead: thread-local storage, a constructor, a
 relocation type other than the ones GCC and clang write for `-fPIC` code, a
 symbol the process does not define, or a damaged object. Each refusal counts
-in `jit_detail::loader_fallbacks()`, and a [trace](viz.md) records the reason
-in its run's `loaders`, beside `compilers`.
+in `jit_detail::loader_fallbacks()`, and a [trace](viz.md) records the latest
+reason for each backend in its run's `loaders`, as `C fallback` beside `C`.
 
 ### Module cache
 

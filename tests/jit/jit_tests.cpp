@@ -931,8 +931,10 @@ int main(int argc, char **argv) {
 #endif
     sha256_digests();
     compile_cache(opts, root, sleeper);
-    loaders_agree(opts, clang);
-    if (elf_loader::supported) in_memory_loading(opts, root);
+    if (elf_loader::supported) {
+      loaders_agree(opts, clang);
+      in_memory_loading(opts, root);
+    }
     check(jit_detail::loader_fallbacks() == stage_logs + (elf_loader::supported ? 1 : 0),
           "the in-memory loader takes every other module but the one with an unknown relocation");
     fs::remove_all(opts.work_root);
