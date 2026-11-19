@@ -695,7 +695,7 @@ that the helpers reject bad registrations and set the documented properties.
   `example.kernel_analysis` run their workers small and require verified
   results. `example.pytorch_bench` runs the native comparison worker, and
   `example.pytorch_driver` the comparison script without torch.
-- The CUDA examples run on a GPU: `example.cuda`, `example.cuda_source`,
+- The CUDA examples run on a GPU: `example.cuda`, `example.cuda_source`, `example.cuda_op`,
   `example.schedule`, `example.cuda_tuning`, `example.execution.cuda`, `example.function_jit.cuda`
   and `example.kernel_analysis.cuda` run their programs, and
   `example.cuda_matmul_bench`, `example.cuda_residency_bench` and

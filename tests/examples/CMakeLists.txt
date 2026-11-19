@@ -149,6 +149,11 @@ if(INTELLECT_ENABLE_CUDA)
         EXPECT_OUTPUT "^12 24 36 48 60 72 84 96\n$"
         TIMEOUT 90 LABELS examples cuda WORKING_DIRECTORY "${example_dir}"
         PROPERTIES FIXTURES_REQUIRED cuda_driver)
+    intellect_add_cuda_test(example.cuda_op intellect
+        ARGS --cache-dir "${example_cache}" "${examples}/basics/cuda_op.cpp"
+        EXPECT_OUTPUT "^12 28 48 72 100 132 168 208\n$"
+        TIMEOUT 90 LABELS examples cuda WORKING_DIRECTORY "${example_dir}"
+        PROPERTIES FIXTURES_REQUIRED cuda_driver)
     intellect_add_cuda_test(example.cuda_matmul_bench example_cuda_matmul_bench ARGS --size 16 --reports 1
         TIMEOUT 90 LABELS examples cuda WORKING_DIRECTORY "${example_dir}"
         PROPERTIES FIXTURES_REQUIRED cuda_driver)
