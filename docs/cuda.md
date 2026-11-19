@@ -368,7 +368,7 @@ is the complete program. Run it with `intellect examples/basics/cuda_source.cpp`
 build without CUDA, when the description has:
 
 - an empty `source`, or an `entry` that is not a valid kernel name or that
-  `source` never names as a whole word;
+  `source` never names as a whole word outside comments and string literals;
 - an input or output dimension below 1, or more than `INT_MAX` elements;
 - a `grid` outside 1 to 2147483647, a `block` outside 1 to 1024, or more than
   49152 `shared_bytes`.

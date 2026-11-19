@@ -368,6 +368,10 @@ static void source_descriptions() {
     {"entry the source only contains", [](auto &k) { k.entry = "scal"; }, "source never names entry 'scal'"},
     {"entry inside another name", [](auto &k) { k.entry = "cale"; }, "source never names entry 'cale'"},
     {"entry the source never names", [](auto &k) { k.entry = "missing"; }, "source never names entry 'missing'"},
+    {"entry only in comments", [](auto &k) { k.source += "// doubled\n/* doubled */\n"; k.entry = "doubled"; },
+     "source never names entry 'doubled'"},
+    {"entry only in a string", [](auto &k) { k.source += "const char *name = \"doubled\";\n"; k.entry = "doubled"; },
+     "source never names entry 'doubled'"},
     {"zero input dimension", [](auto &k) { k.inputs[0] = {2,0}; }, "input 0 has shape [2,0]; every dimension must be at least 1"},
     {"negative input dimension", [](auto &k) { k.inputs[0] = {-6}; }, "input 0 has shape [-6]"},
     {"zero second input", [](auto &k) { k.inputs.push_back({0}); }, "input 1 has shape [0]"},
@@ -401,6 +405,10 @@ static void source_descriptions() {
                  "KERNEL(made) { out[threadIdx.x] = 1.0f; }\n";
   macro.entry = "made"; macro.inputs = {};
   check(cuda_detail::source_kernel(macro).launches[0].entry_name == "made", "an entry defined through a macro is accepted");
+  auto quoted = scale;
+  quoted.source = "// the kernel's \"input\"\n__device__ const char quote = '\"';\n" + scale.source;
+  check(cuda_detail::source_kernel(quoted).launches[0].entry_name == "scale",
+        "an entry after comments and literals that hold quotes is found");
 #if !INTELLECT_ENABLE_CUDA
   rejects_exactly<std::runtime_error>([&] { CudaJitKernel::compile_source(scale); }, "disabled source compile",
                                       "cuda jit: CUDA runtime disabled");
