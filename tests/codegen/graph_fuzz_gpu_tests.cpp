@@ -221,6 +221,10 @@ struct Totals {
   size_t runs = 0, choice_points = 0, planned_points = 0, rebuilds = 0, reordered_bits = 0, unbounded = 0;
 };
 
+// Rebuilding a 16-step reference takes about 7 ms on an i7-12700, so 4096
+// orders stay under 30 s. Over 512 fresh CUDA cases at 16 steps no plan
+// offered more than 108; four softmax sums of one length under a row group
+// and a sum tree offer 81.
 constexpr size_t max_sum_orders = 64;
 
 void run_case(const Target &device, const fs::path &root, const std::string &case_name, bool blocked,
@@ -520,11 +524,14 @@ int main(int argc, char **argv) {
     }
     rejection_cases(device, root);
     Totals totals;
+    struct Pin { uint64_t seed, steps; };
     const auto pinned = device.type == genType::WGSL
-                            ? std::vector<uint64_t>{630264003, 630264921, 3576538741, 3576539150, 3576539050,
-                                                    4284221184, 4284221648, 4284221996, 2136109619}
-                            : std::vector<uint64_t>{};
-    for (uint64_t pin : pinned) run_case(device, root, "pinned-seed-" + std::to_string(pin), false, pin, 8, totals);
+                            ? std::vector<Pin>{{630264003, 8}, {630264921, 8}, {3576538741, 8}, {3576539150, 8},
+                                               {3576539050, 8}, {4284221184, 8}, {4284221648, 8}, {4284221996, 8},
+                                               {2136109619, 8}}
+                            : std::vector<Pin>{{3576538422, 16}, {2136108935, 16}, {1517491126, 16}};
+    for (const auto &pin : pinned)
+      run_case(device, root, "pinned-seed-" + std::to_string(pin.seed), false, pin.seed, pin.steps, totals);
     for (uint64_t index = 0; index <= cases; ++index) {
       const bool blocked = index == cases;
       const uint64_t case_seed = blocked ? seed : seed + index;
