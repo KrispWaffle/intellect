@@ -124,6 +124,16 @@ upload on every token. A training step that updates only the last layer of a
 took 3.04 MB
 ([measurement](https://github.com/KrispWaffle/intellect/blob/main/benchmarks/2026-11-15-webgpu-step-uploads/README.md)).
 
+Dawn copies every buffer write into a staging buffer that it keeps until the
+GPU has run the copy, so uploads wait for the queue whenever 64 MiB of writes
+are in flight. Without that wait, the first run of the Stable Diffusion step
+in `benchmarks/suite` held a staging copy of all 3.4 GB of its float32
+weights, and its process peaked at 10.3 GB; now it peaks at 3.9 GB, 0.2 GB
+above what it holds before the run, and the first upload takes as long as
+before
+([measurement](https://github.com/KrispWaffle/intellect/blob/main/benchmarks/2026-11-22-webgpu-upload-memory/README.md)).
+Neither kernels nor programs keep a host copy of an input after uploading it.
+
 ## Generate WGSL
 
 `generate(expression, {Backend::WGSL})` returns one WGSL module with an entry
