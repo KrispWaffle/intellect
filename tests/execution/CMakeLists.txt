@@ -132,3 +132,13 @@ if(INTELLECT_ENABLE_CUDA)
     intellect_add_cuda_test(execution.row_cuda intellect_row_cuda_tests
         TIMEOUT 600 LABELS execution cuda schedule PROPERTIES FIXTURES_REQUIRED cuda_driver)
 endif()
+
+set(c_export_cxx)
+if(CMAKE_CXX_COMPILER_ID MATCHES "^(GNU|Clang|AppleClang)$")
+    set(c_export_cxx --cxx "${CMAKE_CXX_COMPILER}")
+endif()
+intellect_test_work_dir(c_export_work c-export)
+intellect_add_test(execution.c_export TIMEOUT 600 LABELS execution cli
+    COMMAND Python3::Interpreter "${CMAKE_CURRENT_SOURCE_DIR}/test_c_export.py"
+        --cli "$<TARGET_FILE:intellect>" --config "$<TARGET_FILE_DIR:intellect>/intellect.toml"
+        --scratch "${c_export_work}" --cc "${INTELLECT_TEST_CC}" ${c_export_cxx})

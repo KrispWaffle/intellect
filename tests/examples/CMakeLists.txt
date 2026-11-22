@@ -18,7 +18,8 @@ intellect_add_test(example.ir TIMEOUT 60 LABELS examples schedule WORKING_DIRECT
 intellect_test_work_dir(emit_dir examples/emit_program-test)
 intellect_add_test(example.emit_program TIMEOUT 60 LABELS examples WORKING_DIRECTORY "${example_dir}"
     COMMAND "${CMAKE_COMMAND}" "-DINTELLECT=$<TARGET_FILE:intellect>" "-DCACHE=${example_cache}"
-        "-DEXAMPLE=${examples}/codegen/emit_program.cpp" "-DCC=${INTELLECT_TEST_CC}" "-DWORK_DIR=${emit_dir}"
+        "-DEXAMPLE=${examples}/codegen/emit_program.cpp" "-DMAIN=${examples}/codegen/emit_program_main.c"
+        "-DCC=${INTELLECT_TEST_CC}" "-DWORK_DIR=${emit_dir}"
         -P "${CMAKE_CURRENT_SOURCE_DIR}/run_emit_program.cmake"
     EXPECT_OUTPUT "^-2 -2 10 4 10\n$")
 

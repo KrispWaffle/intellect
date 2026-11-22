@@ -35,7 +35,7 @@ Commands:
   bench TARGET     time kernel calls
   inspect TARGET   list kernel IDs, backends, and argument shapes
   profile TARGET   summarize actual execution without repeating calls
-  export FILE      write a program's WebGPU kernels and page for the browser
+  export FILE      write a program as C source or for the browser
   doctor           check the local compiler, runtime, and source runner
   list SUBJECT     discover cache entries, devices, or saved traces
   relay            keep --viz traces for other machines to open by code
@@ -188,10 +188,11 @@ Options:
   if (command == "export") {
     std::cout << R"(Usage: intellect export [options] <file.cpp> [program arguments...] -o DIR
 
-Run a program with main() so it can write its WebGPU kernels for a browser.
-The program sees the folder through webgpu_export_directory() and writes it
-with export_webgpu(), plus any page files it copies there. A program that
-writes nothing fails. Existing files in DIR with the same names are replaced.
+Run a program with main() so it can write itself into a folder: as C source
+with export_c(), or as WebGPU kernels for a browser with export_webgpu(). The
+program sees the folder through export_directory() and writes it, plus any
+files it copies there. A program that writes nothing fails. Existing files in
+DIR with the same names are replaced.
 
 Options:
   -o, --output DIR  folder to write (also accepted after the program arguments)
