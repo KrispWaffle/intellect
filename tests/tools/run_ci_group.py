@@ -15,8 +15,8 @@ import subprocess
 
 GROUPS = {
     "codegen": ["-L", "^(codegen|nn|cuda|webgpu)$", "-LE", "^schedule$"],
-    "execution": ["-L", "^(jit|execution|examples)$", "-LE", "^(codegen|nn|cuda|schedule|viz)$"],
-    "schedule": ["-L", "^schedule$"],
+    "execution": ["-L", "^(jit|execution|examples)$", "-LE", "^(codegen|nn|cuda|webgpu|schedule|viz)$"],
+    "schedule": ["-L", "^schedule$", "--fixture-exclude-any", "^cuda_driver$"],
     "tools": ["-L", "^(tools|viz)$"],
 }
 
@@ -42,6 +42,14 @@ def selected_labels(groups):
 
 def check_labels(label_counts):
     return [f"{label}: no tests registered" for label, count in sorted(label_counts.items()) if not count]
+
+
+def unset_fixtures(tests):
+    """Fixtures the group's tests require that no test in the group sets up."""
+    def fixtures(test, name):
+        return {f for p in test.get("properties", []) if p["name"] == name for f in p["value"]}
+    required = set().union(*(fixtures(t, "FIXTURES_REQUIRED") for t in tests))
+    return sorted(required - set().union(*(fixtures(t, "FIXTURES_SETUP") for t in tests)))
 
 
 def check_shards(shards, groups):
@@ -91,6 +99,11 @@ def main():
         return 0
     if args.build_dir is None:
         parser.error("--build-dir is required for a test run")
+    listed = subprocess.run(base + GROUPS[args.group] + ["--show-only=json-v1"], check=True,
+                            capture_output=True, text=True)
+    if missing := unset_fixtures(json.loads(listed.stdout)["tests"]):
+        parser.exit(1, f"{args.group}: its tests need fixtures it does not set up ({', '.join(missing)}); "
+                       "run GPU configurations with ctest directly\n")
     # Separate reports and logs prevent later CTest invocations overwriting a
     # failed group's diagnostics. CTest still applies the preset's environment.
     results = args.build_dir.resolve() / "ci-results" / args.group

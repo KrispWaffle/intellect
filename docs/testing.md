@@ -290,8 +290,19 @@ label goes in `INTELLECT_TEST_LABELS` and the table above.
 `INTELLECT_TEST_LABELS` or a path that does not exist, or if a directory under
 `src/` that holds files has no row of its own.
 
+It runs the CI groups' coverage check (below) on the build's own inventory, so
+a configuration with CUDA or WebGPU tests fails as soon as a test or fixture
+lands in two groups. Last, it configures the source three times into its work
+directory, with the build's generator, compilers and `INTELLECT_*` options:
+with tests, with `BUILD_TESTING=OFF`, and through `add_subdirectory()` as a
+consumer does. It reads each configuration's targets through CMake's File API
+and fails if a target that a user configuration builds compiles another set of
+sources, or any source with other flags, defines or include directories, than
+with tests. A test-only definition on the library, such as the CUDA test hooks
+that PR #208 removed, fails it.
+
 `tools.suite_policy_rules` checks each of those rules against a known-bad
-inventory or table, and `tools.cmake_helpers` configures throwaway projects to
+inventory, table or pair of compile models, and `tools.cmake_helpers` configures throwaway projects to
 check that the helpers reject bad registrations and set the documented
 properties.
 
@@ -1369,7 +1380,10 @@ ctest --preset sanitize --parallel 4
 Not covered: kernels the JIT and the backend tests generate and compile at run
 time are built by `INTELLECT_TEST_CC`, `INTELLECT_CLANG` or the JIT default
 compiler without sanitizer flags, programs registered with `STANDALONE` (such
-as the sleeper) are not instrumented, and nothing on the GPU is checked.
+as the sleeper) are not instrumented, and nothing on the GPU is checked. On a
+machine with Dawn and a GPU, LeakSanitizer reports allocations that the Vulkan
+driver makes through `libdbus`, so `example.bench_suite.webgpu` fails in a sanitizer build
+there. Hosted CI has no Dawn, so its sanitizer job skips those tests.
 
 ## Continuous integration
 
@@ -1378,6 +1392,22 @@ without a CUDA toolkit or GPU. In GitHub, open **Actions > CI > Run workflow**,
 select the branch, and start the run. Pushes and pull requests do not trigger
 it. The manual trigger must be present on the default branch for GitHub to
 show the Run workflow button.
+
+Nothing gates a pull request automatically. No workflow runs on a pull
+request, none runs tests on a push (`docs.yml` only builds and publishes these
+docs from `main`), the repository has no required checks or branch protection, and
+every hosted job since 2026-11-09 has stopped within seconds on the account's
+failed billing, so the matrix below costs nothing until someone dispatches it.
+A pull request is ready to merge when two things hold on its final head: the
+full local suite passes, configured with every prerequisite the machine has
+and its `REQUIRE` switches on, and the pull request's Verification section
+records it as `Full suite on <sha>: N tests, 0 failed` with the machine and
+each skipped test (`.claude/skills/verify/SKILL.md` has the commands); and an
+independent review of the final diff by another model, the `sol-loop` skill,
+has no open finding. Before a set of pull requests merges, the developer runs
+the full suite on them merged together. That gate is kept by people, not by a
+tool: nothing stops a pull request that skips it, and nothing runs the suite
+on Windows, macOS, MSVC or a GPU other than the developer's two.
 
 | Configuration | Preset | C++ compiler | Generated C/asm and JIT C | LLVM IR and JIT clang |
 |---|---|---|---|---|
@@ -1433,9 +1463,7 @@ The split rests on measured step times. In CI runs 41978357186 and
 497 and 484 s against 440 and 376 s for the other three groups together. The
 Release and GCC Debug jobs' two shards finished within 60 s of each other. The extra build took 2 to
 13 s with a warm cache. A cold build takes 104 to 306 s per job, and both
-shards pay it in parallel. Those runs had examples off. With examples on, each
-job also builds the benchmark workers and runs the examples, which no
-CI run has measured yet. Rebalance `SHARDS` when the step times in a run's job
+shards pay it in parallel. Those runs had examples off. Rebalance `SHARDS` when the step times in a run's job
 summaries drift apart.
 
 `tests/tools/run_ci_group.py` owns the label filters. Its `--check` mode asks
@@ -1447,8 +1475,14 @@ matrix lists each shard in `SHARDS` and that the filters name every suite in
 `INTELLECT_TEST_SUITES`.
 The configuration step runs this check, so a newly added suite cannot silently
 lose CI coverage. Examples run in the execution group unless another of their
-labels places them; a
-configuration with CUDA hardware tests may need different groups. Later groups
+labels places them. `cuda` and `webgpu` tests belong to the codegen group,
+except those with the `schedule` label, which the schedule group lists with
+`--fixture-exclude-any ^cuda_driver$` so that `cuda.smoke`, which sets up the
+CUDA driver fixture, counts once. `tools.suite_policy` runs the same check on
+every local build, so configurations with GPU tests are checked as well. A
+`--group` run refuses a group whose tests need a fixture it does not set up,
+as the schedule group's do in a CUDA build: the groups are for the CPU
+configurations above, and GPU tests run through `ctest` directly. Later groups
 still run after a test failure, provided the build succeeded and the job was
 not cancelled. Any failed group fails the job.
 
