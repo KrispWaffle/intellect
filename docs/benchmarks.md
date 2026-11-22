@@ -531,7 +531,9 @@ contains the complete generated source, compiler options including architecture,
 NVRTC version, and the host/toolkit build fingerprint. Entries share the CPU
 [module cache](api.md#module-cache) format: each is named by the SHA-256 of its
 key and checks a SHA-256 of its PTX. A damaged entry compiles again, and a
-failed write never fails a compile. The cache is opt-in through
+failed write never fails a compile. The trim that keeps the directory within
+512 MiB also deletes the `<16 hex digits>.ptx-cache` files and stale `.tmp-`
+directories that the PTX cache wrote before it used this format. The cache is opt-in through
 `CudaJitOptions::compile_cache_directory`, or `cuda.compile_cache_directory` in
 `CompileOptions`. Reconfigure and rebuild after a
 toolkit upgrade; replacing runtime libraries after the build is unsupported.
