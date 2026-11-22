@@ -47,9 +47,9 @@ static void equal_bits(const std::vector<float> &a, const std::vector<float> &b,
 
 static void numeric_corpus() {
   const auto cases = numeric_cases();
-  size_t runs = 0, launches = 0, reordered = 0;
+  size_t runs = 0, launches = 0, reordered = 0, failures = 0;
   for (auto mode : {ScheduleMode::Baseline, ScheduleMode::Default})
-    for (const auto &c : cases) {
+    for (const auto &c : cases) each_case(failures, c.name + (mode == ScheduleMode::Baseline ? " baseline" : " default"), [&] {
       Tensors inputs;
       for (const auto &h : c.inputs) inputs.push_back(std::make_shared<Tensor>(h.shape, h.values));
       GenerateOptions options{genType::CUDA};
@@ -73,7 +73,8 @@ static void numeric_corpus() {
         equal_bits(got, kernel.run(), name + " repeat");
       }
       ++runs;
-    }
+    });
+  check(failures == 0, "every numeric case matches its host reference");
   check(runs == 2 * cases.size() && cases.size() > 100, "the whole numeric corpus ran under both schedules");
   check(launches > runs, "the corpus has multi-stage kernels");
   std::cout << "nerve numeric corpus: " << runs << " kernels, " << launches << " launches, " << reordered << " with reordered sums\n";

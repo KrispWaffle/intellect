@@ -202,6 +202,13 @@ gradient of 1 at a value equal to a bound, where intellect gives 0.
    prints it and returns 1, then prints `checks` on success. The `codegen`,
    `nn` and `viz` programs keep their own checks that collect all failures
    before exiting, because their runners parse that summary.
+   A failed `check` ends the program, because later checks often rely on it,
+   as an index read relies on the size check before it. A loop over
+   independent cases instead runs each through `each_case(failures, name,
+   body)`: a failure ends that case and is printed, the loop goes on, and the
+   loop then checks that `failures` is 0, so one run reports every failing
+   case. The numeric corpora of `cuda.hardware` and `nerve.hardware` do;
+   `webgpu.hardware` collects its corpus's failures the same way by hand.
    Check a compiled kernel's output through `run_poisoned(kernel, what)` from
    `tests/support/poison.hpp`, not `run()`: `run()` returns a zero-filled
    vector, so a kernel that writes nothing still matches an expected zero.

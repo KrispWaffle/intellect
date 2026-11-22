@@ -263,6 +263,14 @@ int main(int argc, char **argv) {
     compare({above_one}, {1}, 1, "one ulp within one ulp");
     rejects([&] { compare({std::nextafter(above_one, 2.0f)}, {1}, 1, "negative control"); },
             "two-ulp difference detected at one ulp");
+    size_t failures = 0, reached = 0;
+    for (int i = 0; i < 3; ++i)
+      each_case(failures, "negative control " + std::to_string(i), [&] {
+        check(i != 1, "a failed precondition");
+        ++reached;
+        check(i != 2, "a failed check");
+      });
+    check(failures == 2 && reached == 2, "each_case counts every failing case and ends a case at its failure");
     rejection_cases(root, cc, clang);
     sequential_split_case(root, cc);
     relu_maximum_case(root, cc);
