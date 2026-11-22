@@ -209,25 +209,6 @@ template <class T> struct MathFunctions {
     return select(d == 0.0f, -infinity(), r);
   }
 
-  static F powf(F x, F y) {
-    const F ay = abs(y);
-    const B big = ay >= 16777216.0f;
-    const I yi = to_int(select(ay < 16777216.0f, y, F(0.0f)));
-    const B yisint = to_float(yi) == y || big;
-    const B yisodd = (yi & 1) == 1 && yisint && !big;
-    F r = expk(mul(logk(abs(x)), y));
-    r = select(r != r, infinity(), r);
-    r = r * select(x > 0.0f, F(1.0f), select(yisint, select(yisodd, F(-1.0f), F(1.0f)), nan()));
-    const F efx = mulsign(abs(x) - 1.0f, y);
-    r = select(ay == infinity(), select(efx < 0.0f, F(0.0f), select(efx == 0.0f, F(1.0f), infinity())), r);
-    const B zero = x == 0.0f;
-    const B negative_y = (bits(y) >> 31) == 1u;
-    r = select(abs(x) == infinity() || zero,
-               mulsign(select(negative_y != zero, F(0.0f), infinity()), select(yisodd, x, F(1.0f))), r);
-    r = select(x != x || y != y, nan(), r);
-    return select(y == 0.0f || x == 1.0f, F(1.0f), r);
-  }
-
   static constexpr float tanh_linear_below = 0x1p-13f, tanh_one_from = 9.010913347f;
   static constexpr float erf_linear_below = 1e-4f;
 
@@ -427,23 +408,6 @@ private:
     DoubleFloat t = add(s, mul(square(s), u));
     t = add(F(1.0f), t);
     return select(d.x < -104.0f, F(0.0f), ldexp(t.x + t.y, q));
-  }
-
-  static DoubleFloat logk(F d) {
-    const B tiny = d < 1.17549435e-38f;
-    d = select(tiny, d * 18446744073709551616.0f, d);
-    I e = ilogb2k(d * (1.0f / 0.75f));
-    const F m = ldexp3(d, I(0) - e);
-    e = select(tiny, e - 64, e);
-    const DoubleFloat x = div(add2(F(-1.0f), m), add2(F(1.0f), m));
-    const DoubleFloat x2 = square(x);
-    F t = F(0.240320354700088500976562f);
-    t = t * x2.x + 0.285112679004669189453125f;
-    t = t * x2.x + 0.400007992982864379882812f;
-    const DoubleFloat c{F(0.66666662693023681640625f), F(3.69183861259614332084311e-09f)};
-    DoubleFloat s = mul(DoubleFloat{F(0.69314718246459960938f), F(-1.904654323148236017e-09f)}, to_float(e));
-    s = add(s, scale(x, 2.0f));
-    return add(s, mul(mul(x2, x), add2(mul(x2, t), c)));
   }
 
   static DoubleFloat expk2(const DoubleFloat &d) {

@@ -134,16 +134,14 @@ using Functions = MathFunctions<RecordedMath>;
 const struct {
   Op op;
   const char *name;
-  int arity;
-  RF (*body)(RF, RF);
+  RF (*body)(RF);
 } functions[] = {
-    {Op::EXP, "intellect_expf", 1, [](RF x, RF) { return Functions::expf(x); }},
-    {Op::LOG, "intellect_logf", 1, [](RF x, RF) { return Functions::logf(x); }},
-    {Op::TANH, "intellect_tanhf", 1, [](RF x, RF) { return Functions::tanhf(x); }},
-    {Op::ERF, "intellect_erff", 1, [](RF x, RF) { return Functions::erff(x); }},
-    {Op::POW, "intellect_powf", 2, [](RF x, RF y) { return Functions::powf(x, y); }},
-    {Op::SIN, "intellect_sinf", 1, [](RF x, RF) { return Functions::sinf(x); }},
-    {Op::COS, "intellect_cosf", 1, [](RF x, RF) { return Functions::cosf(x); }},
+    {Op::EXP, "intellect_expf", [](RF x) { return Functions::expf(x); }},
+    {Op::LOG, "intellect_logf", [](RF x) { return Functions::logf(x); }},
+    {Op::TANH, "intellect_tanhf", [](RF x) { return Functions::tanhf(x); }},
+    {Op::ERF, "intellect_erff", [](RF x) { return Functions::erff(x); }},
+    {Op::SIN, "intellect_sinf", [](RF x) { return Functions::sinf(x); }},
+    {Op::COS, "intellect_cosf", [](RF x) { return Functions::cosf(x); }},
 };
 
 using Function = std::remove_cvref_t<decltype(functions[0])>;
@@ -160,8 +158,7 @@ Body body_of(const Function &f) {
   Body b;
   Recording r;
   recording = &r;
-  const RF x(record(Code::Param, Kind::F, {}, 0u)), y(record(Code::Param, Kind::F, {}, 1u));
-  b.result = f.body(x, y).id;
+  b.result = f.body(RF(record(Code::Param, Kind::F, {}, 0u))).id;
   recording = nullptr;
   b.nodes = std::move(r.nodes);
   std::vector<bool> seen(b.nodes.size());
@@ -189,16 +186,16 @@ std::vector<const Function *> called(const std::vector<Op> &ops) {
 
 std::string c_type(Kind k) { return k == Kind::F ? "float" : k == Kind::U ? "unsigned" : "int"; }
 
-std::string c_function(const char *name, int arity, const Body &b) {
+std::string c_function(const char *name, const Body &b) {
   std::vector<std::string> names(b.nodes.size());
-  std::string out = std::string(inline_macro) + " float " + name + (arity == 1 ? "(float x) {\n" : "(float x, float y) {\n");
+  std::string out = std::string(inline_macro) + " float " + name + "(float x) {\n";
   int next = 0;
   for (int n : b.order) {
     const Node &node = b.nodes[n];
     auto a = [&](int i) { return names[node.args[i]]; };
     std::string value;
     switch (node.code) {
-    case Code::Param: names[n] = node.immediate ? "y" : "x"; continue;
+    case Code::Param: names[n] = "x"; continue;
     case Code::Const:
       if (node.kind == Kind::F) {
         const std::string literal = CodegenC::float_literal(std::bit_cast<float>(node.immediate));
@@ -315,7 +312,7 @@ std::string c_math_source(const std::vector<Op> &ops) {
       out += "\n};\n#endif\n";
     }
     out += std::string("#ifndef ") + f->name + "\n#define " + f->name + " " + f->name + "\n" +
-           c_function(f->name, f->arity, b) + "#endif\n";
+           c_function(f->name, b) + "#endif\n";
   }
   return out;
 }

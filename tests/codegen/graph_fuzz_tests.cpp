@@ -35,8 +35,9 @@ std::string wrong_calls(std::string source, const std::string &function, int ari
   }
   check(calls > 0, "the kernel calls " + function);
   const size_t guard = source.find("#define " + function + " ");
-  check(guard != std::string::npos, "the kernel defines " + function);
-  const size_t end = source.find("#endif\n", guard) + 7;
+  const size_t declaration = source.find("float " + function + "(float");
+  check(guard != std::string::npos || declaration != std::string::npos, "the kernel defines or declares " + function);
+  const size_t end = guard != std::string::npos ? source.find("#endif\n", guard) + 7 : source.find('\n', declaration) + 1;
   return source.insert(end, "float nextafterf(float, float);\nstatic float wrong_" + function + "(" + parameters +
                                 ") { return " + result + "; }\n");
 }
@@ -79,7 +80,7 @@ void rejection_cases(const fs::path &root, const fs::path &cc, const fs::path &c
   caught("math", graph.math(math_function("exp"), graph.input({1, 32})), genType::C, 0, "intellect_expf", 1, 1);
   caught("softmax", graph.softmax(graph.input({2, 40}), 1, false), genType::C, 0, "intellect_expf", 1, 1);
   const auto power = graph.power(graph.input({1, 32}), 3.0f);
-  caught("constant-power", power.value, genType::C, power.ulps, "intellect_powf", 2, 2);
+  caught("constant-power", power.value, genType::C, power.ulps, "powf", 2, 2);
   const auto tanh_of_input = graph.math(math_function("tanh"), graph.input({1, 32}));
   auto one_ulp_up = tanh_of_input.host.values;
   for (float &v : one_ulp_up) v = std::nextafter(v, INFINITY);
@@ -157,7 +158,8 @@ void singleton_max_case(const fs::path &root, const fs::path &cc) {
 
 struct Totals {
   size_t family_graphs[static_cast<size_t>(Step::Count)]{};
-  size_t runs = 0, asm_rejections = 0, choice_points = 0, planned_points = 0, fold_points = 0, split_graphs = 0;
+  size_t runs = 0, asm_rejections = 0, choice_points = 0, planned_points = 0, fold_points = 0, llvm_fold_points = 0,
+         split_graphs = 0;
 };
 
 void run_case(const fs::path &root, const fs::path &cc, const fs::path &clang, const std::string &case_name,
@@ -172,12 +174,13 @@ void run_case(const fs::path &root, const fs::path &cc, const fs::path &clang, c
   const auto outputs = build_case(graph, blocked, case_seed, steps);
   check(static_cast<bool>(trace), "could not write graph trace");
   totals.choice_points += graph.choice_terms.size();
+  totals.fold_points += graph.fold_points;
   for (int f = 0; f < static_cast<int>(Step::Count); ++f) totals.family_graphs[f] += graph.families >> f & 1u;
   if (!clang.empty()) {
     std::ostringstream discard;
     Graph library{HostRandom(case_seed), {}, discard};
     build_case(library, blocked, case_seed, steps);
-    totals.fold_points += library.fold_points;
+    totals.llvm_fold_points += library.fold_points;
   }
   std::map<std::pair<bool, std::vector<std::vector<size_t>>>, std::vector<std::vector<std::vector<float>>>> references;
   auto planned = [&](const KernelPlan &plan, bool library_math) -> const std::vector<std::vector<std::vector<float>>> & {
@@ -229,7 +232,6 @@ void run_case(const fs::path &root, const fs::path &cc, const fs::path &clang, c
         write(directory / (name + ".plan.txt"), pretty_print_plan(generated.plan));
         const bool library_math = backend == genType::LLVM;
         const auto &candidates = planned(generated.plan, library_math)[k];
-        check(library_math || candidates.size() == 1, context + ": C's reference has no fold points");
         const auto actual = execute(std::move(generated), backend == genType::LLVM ? clang : cc, directory, context);
         compare(actual, *std::ranges::min_element(candidates, {}, [&](const auto &e) { return max_ulps(actual, e); }),
                 output.ulps, context + " reference");
@@ -307,7 +309,8 @@ int main(int argc, char **argv) {
               << " native executions, " << totals.asm_rejections
               << " asm variants rejected for calling the math library, " << totals.choice_points
               << " sum choice points (" << totals.planned_points << " in a plan's order, counted per run), "
-              << totals.fold_points << " fold points in LLVM's references, " << checks << " checks\n";
+              << totals.fold_points << " fold points in C's references and " << totals.llvm_fold_points
+              << " in LLVM's, " << checks << " checks\n";
     return 0;
   } catch (const std::exception &e) {
     std::cerr << "Graph fuzz failure: " << e.what() << '\n';

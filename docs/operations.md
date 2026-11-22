@@ -216,7 +216,7 @@ Selection preserves the chosen value without multiplying the unchosen value
 by zero. Both input expressions may still be evaluated.
 
 `sqrt` is correctly rounded and `abs` is exact on every backend. In C
-kernels, `exp`, `log`, `tanh`, `erf`, `pow`, `sin` and `cos` are intellect's
+kernels, `exp`, `log`, `tanh`, `erf`, `sin` and `cos` are intellect's
 own float32 functions, `intellect_expf` to `intellect_cosf`, which each
 kernel defines before its stages and the native compiler inlines. They are
 straight-line float and integer arithmetic with no library call or branch,
@@ -235,10 +235,9 @@ exact result, measured against a float64 reference:
 | `erf` | 0.764 ulp | every float32 input |
 | `sin` | 0.904 ulp | every float32 input |
 | `cos` | 0.936 ulp | every float32 input |
-| `pow` | 0.770 ulp | the special values below and 2^20 random pairs whose result is a float32 |
 
 The functions follow SLEEF 4.0.0's float32 functions of 1-ulp accuracy
-(`xexpf`, `xlogf_u1`, `xtanhf`, `xerff_u1`, `xpowf`, `xsinf_u1`,
+(`xexpf`, `xlogf_u1`, `xtanhf`, `xerff_u1`, `xsinf_u1`,
 `xcosf_u1` in `src/libm/sleefsimdsp.c`, with the double-float arithmetic of
 `src/common/df.h` on its path without fused multiply-add), under the Boost
 Software License 1.0, whose text `src/render/math_functions.hpp` carries.
@@ -250,11 +249,15 @@ product rounds it twice, 1.98 ulp off. And every select is a select, never a
 branch, with each float-to-int conversion of a value bounded first, because
 C leaves an out-of-range conversion undefined. tinygrad's
 `tinygrad/codegen/decomp/transcendental.py` (MIT licence) ports the same SLEEF
-code but computes `exp(x)` as `exp2(x * log2(e))` and `pow(x, y)` as
-`exp2(y * log2(x))`: rounding the product to float32 errs by up to half an
-ulp of it, which multiplies the result by up to `2^(2^-24 |x log2 e|)`, tens
-of ulps for results near the float32 range. intellect keeps SLEEF's
-Cody-Waite reduction of `exp` and its double-float `pow`.
+code but computes `exp(x)` as `exp2(x * log2(e))`: rounding the product to
+float32 errs by up to half an ulp of it, which multiplies the result by up to
+`2^(2^-24 |x log2 e|)`, tens of ulps for results near the float32 range.
+intellect keeps SLEEF's Cody-Waite reduction.
+
+C kernels call the C library's `powf`, since SLEEF's double-float `pow`
+ported the same way ran no faster than it at `-march=native` on a Ryzen 7
+7800X3D and at 0.68 of its speed on a Core i7-12700
+([Math function measurements](performance.md#math-function-measurements)).
 
 A compiler that knows a call's argument while it builds a C kernel, such as a
 `stateless_uniform` draw from a constant seed, may evaluate the call itself,
@@ -271,7 +274,7 @@ baseline x86-64 target, where SSE2's four lanes run all but `exp` slower than
 the C library, and a GPU's own functions are 3 to 11 times as fast as them
 ([Math function measurements](performance.md#math-function-measurements)).
 A compiler that knows a library call's argument while it builds an LLVM
-kernel may evaluate the call itself, correctly rounded, so the result can
+kernel, or a C kernel's `powf`, may evaluate the call itself, correctly rounded, so the result can
 differ from the library's by the library's error: clang 18 does so for
 `tanhf` and `llvm.exp` with a constant argument. `codegen.fuzz` accepts either
 result where a call's argument equals such a value. The tests hold every
@@ -287,17 +290,15 @@ even for NaN `x`, `pow(1, y)` is 1 even for NaN `y`, and `pow(-1, +-inf)` is 1.
 A negative finite base with a finite non-integer exponent gives NaN. An odd
 integer exponent keeps the sign of a negative base or `-0`, through overflow
 and underflow: `pow(-0, -1)` is `-inf` and `pow(-2, -201)` is `-0`. Results
-beyond the float32 range overflow to infinity. `intellect_powf` gives glibc
-2.43's `powf` bits at every special value of `codegen.math`'s grid, NaN
-payloads aside.
+beyond the float32 range overflow to infinity.
 
 C kernels write `pow` with a constant exponent of 1 as `x`, 2 as `x * x`, -1
 as `1 / x` and 0.5 as `fabsf(sqrtf(x))`, or `+inf` for `-inf`, exactly or
 correctly rounded as a C compiler writes them from `powf`; every other
-exponent calls `intellect_powf`. In LLVM IR clang compiles an exponent of 2
+exponent calls `powf`. In LLVM IR clang compiles an exponent of 2
 as `x * x`, -1 as `1 / x` and 0.5 as a square root, and exponents 0 and 1
 become `1` and `x`. A correctly rounded result can differ from
-`intellect_powf`'s or the library's `powf` by 1 ulp, and the square root of a
+the library's `powf` by 1 ulp, and the square root of a
 finite negative base gives a NaN with the sign bit clear where glibc's `powf`
 sets it. This was measured over every float32 input with clang 21.1 and
 glibc 2.43, and on sampled inputs with clang 18.1 and glibc 2.39. Another

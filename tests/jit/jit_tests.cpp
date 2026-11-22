@@ -672,7 +672,7 @@ void loaders_agree(const JitOptions &opts, const fs::path &clang) {
   const std::pair<const char *, std::shared_ptr<Tensor>> calls[] = {
       {"intellect_expf", exp(x)},  {"intellect_logf", log(x)},     {"sqrtf", sqrt(x)},
       {"fabsf", abs(x)},           {"intellect_tanhf", tanh(x)},   {"intellect_erff", erf(x)},
-      {"intellect_powf", pow(x, y)}, {"intellect_sinf", sin(x)}, {"intellect_cosf", cos(x)}};
+      {"powf", pow(x, y)}, {"intellect_sinf", sin(x)}, {"intellect_cosf", cos(x)}};
   std::vector<std::pair<genType, JitOptions>> backends{{genType::C, opts}};
 #if defined(__x86_64__) && !defined(__APPLE__) && !defined(_WIN32)
   backends.push_back({genType::ASM, opts});

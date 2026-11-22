@@ -17,7 +17,7 @@ static char *read_file(const char *path) {
   return text;
 }
 
-static const char kernels[] = "#define N (1 << 24)\n#define CHAIN 32\n#define K(name, expr)                                                          \\\n  extern \"C\" __global__ void name##_mem(float *o, const float *a, const float *b) {       \\\n    int i = blockIdx.x * blockDim.x + threadIdx.x;                             \\\n    if (i < N) { float x = a[i], y = b[i]; o[i] = expr; }                      \\\n  }                                                                            \\\n  extern \"C\" __global__ void name##_chain(float *o, const float *a, const float *b) {     \\\n    int i = blockIdx.x * blockDim.x + threadIdx.x;                             \\\n    if (i < N) { float x = a[i], y = b[i], s = 0;                              \\\n      for (int k = 0; k < CHAIN; k++) { s += expr; x = x * 0.999f + 0.001f; }  \\\n      o[i] = s; }                                                              \\\n  }\nK(own_exp, intellect_expf(x)) K(lib_exp, expf(x))\nK(own_log, intellect_logf(x)) K(lib_log, logf(x))\nK(own_tanh, intellect_tanhf(x)) K(lib_tanh, tanhf(x))\nK(own_erf, intellect_erff(x)) K(lib_erf, erff(x))\nK(own_sin, intellect_sinf(x)) K(lib_sin, sinf(x))\nK(own_cos, intellect_cosf(x)) K(lib_cos, cosf(x))\nK(own_pow, intellect_powf(x, y)) K(lib_pow, powf(x, y))\n";
+static const char kernels[] = "#define N (1 << 24)\n#define CHAIN 32\n#define K(name, expr)                                                          \\\n  extern \"C\" __global__ void name##_mem(float *o, const float *a, const float *b) {       \\\n    int i = blockIdx.x * blockDim.x + threadIdx.x;                             \\\n    if (i < N) { float x = a[i], y = b[i]; o[i] = expr; }                      \\\n  }                                                                            \\\n  extern \"C\" __global__ void name##_chain(float *o, const float *a, const float *b) {     \\\n    int i = blockIdx.x * blockDim.x + threadIdx.x;                             \\\n    if (i < N) { float x = a[i], y = b[i], s = 0;                              \\\n      for (int k = 0; k < CHAIN; k++) { s += expr; x = x * 0.999f + 0.001f; }  \\\n      o[i] = s; }                                                              \\\n  }\nK(own_exp, intellect_expf(x)) K(lib_exp, expf(x))\nK(own_log, intellect_logf(x)) K(lib_log, logf(x))\nK(own_tanh, intellect_tanhf(x)) K(lib_tanh, tanhf(x))\nK(own_erf, intellect_erff(x)) K(lib_erf, erff(x))\nK(own_sin, intellect_sinf(x)) K(lib_sin, sinf(x))\nK(own_cos, intellect_cosf(x)) K(lib_cos, cosf(x))\n";
 
 static char *device_source(void) {
   char *math = read_file("intellect_math.h");
@@ -57,10 +57,10 @@ int main(void) {
   CK(cuModuleLoadData(&mod, ptx));
   CUdeviceptr a, b, o; CK(cuMemAlloc(&a, N * 4)); CK(cuMemAlloc(&b, N * 4)); CK(cuMemAlloc(&o, N * 4));
   float *h = malloc(N * 4), *g = malloc(N * 4);
-  const char *names[] = {"exp", "log", "tanh", "erf", "sin", "cos", "pow"};
-  float lo[] = {-10, 1e-3f, -5, -3, -10, -10, 1e-3f}, hi[] = {10, 100, 5, 3, 10, 10, 10};
+  const char *names[] = {"exp", "log", "tanh", "erf", "sin", "cos"};
+  float lo[] = {-10, 1e-3f, -5, -3, -10, -10}, hi[] = {10, 100, 5, 3, 10, 10};
   unsigned s = 1;
-  for (int c = 0; c < 7; c++) {
+  for (int c = 0; c < 6; c++) {
     for (int i = 0; i < N; i++) { s = s * 1664525u + 1013904223u; h[i] = lo[c] + (hi[c] - lo[c]) * (s >> 8) * 0x1p-24f;
                                   s = s * 1664525u + 1013904223u; g[i] = -3 + 6 * (s >> 8) * 0x1p-24f; }
     cuMemcpyHtoD(a, h, N * 4); cuMemcpyHtoD(b, g, N * 4);

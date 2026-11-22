@@ -9,7 +9,7 @@
 #define N (1 << 20)
 #define ROUNDS 21
 
-static float a[N], b[N], out[N];
+static float a[N], out[N];
 
 #define LOOP1(name, f)                                                              \
   __attribute__((noinline)) static void name(float *restrict o, const float *restrict x) { \
@@ -28,14 +28,6 @@ LOOP1(own_sin, intellect_sinf)
 LOOP1(lib_sin, sinf)
 LOOP1(own_cos, intellect_cosf)
 LOOP1(lib_cos, cosf)
-__attribute__((noinline)) static void own_pow(float *restrict o, const float *restrict x, const float *restrict y) {
-  for (int i = 0; i < N; i++)
-    o[i] = intellect_powf(x[i], y[i]);
-}
-__attribute__((noinline)) static void lib_pow(float *restrict o, const float *restrict x, const float *restrict y) {
-  for (int i = 0; i < N; i++)
-    o[i] = powf(x[i], y[i]);
-}
 
 static double now(void) {
   struct timespec t;
@@ -51,8 +43,6 @@ static void fill(float lo, float hi) {
   for (int i = 0; i < N; i++) {
     s = s * 1664525u + 1013904223u;
     a[i] = lo + (hi - lo) * (float)(s >> 8) * 0x1p-24f;
-    s = s * 1664525u + 1013904223u;
-    b[i] = -3.0f + 6.0f * (float)(s >> 8) * 0x1p-24f;
   }
 }
 
@@ -63,17 +53,6 @@ static double time1(l1 f) {
   for (int r = 0; r < ROUNDS; r++) {
     double s = now();
     f(out, a);
-    t[r] = now() - s;
-  }
-  qsort(t, ROUNDS, sizeof t[0], cmp);
-  return t[ROUNDS / 2] * 1e3;
-}
-static double time_pow(void (*f)(float *restrict, const float *restrict, const float *restrict)) {
-  double t[ROUNDS];
-  f(out, a, b);
-  for (int r = 0; r < ROUNDS; r++) {
-    double s = now();
-    f(out, a, b);
     t[r] = now() - s;
   }
   qsort(t, ROUNDS, sizeof t[0], cmp);
@@ -95,8 +74,5 @@ int main(int argc, char **argv) {
     double o = time1(cases[c].own), l = time1(cases[c].lib);
     printf("%s %-9s libm %7.3f ms  own %7.3f ms  %5.2fx\n", tag, cases[c].name, l, o, l / o);
   }
-  fill(1e-3f, 10);
-  double o = time_pow(own_pow), l = time_pow(lib_pow);
-  printf("%s %-9s libm %7.3f ms  own %7.3f ms  %5.2fx\n", tag, "pow", l, o, l / o);
   return 0;
 }

@@ -26,11 +26,12 @@ collapsed. -->
       `INTELLECT_CLANG` and `INTELLECT_REQUIRE_LLVM` are gone;
       `INTELLECT_JIT_CLANG` names the compiler for the JIT and the tests.
       ([#303](https://github.com/KrispWaffle/intellect/pull/303))
-    - C kernels compute `exp`, `log`, `tanh`, `erf`, `pow`, `sin` and `cos` with
+    - C kernels compute `exp`, `log`, `tanh`, `erf`, `sin` and `cos` with
       intellect's own float32 functions instead of the C library's, so their
       results can differ from before by 1 ulp; each is within 1 ulp of the exact
-      result over every float32 input. `pow` with a constant exponent of 1, 2,
-      -1 or 0.5 is `x`, `x * x`, `1 / x` or a square root whatever the compiler.
+      result over every float32 input. `pow` still calls `powf`, except that a
+      constant exponent of 1, 2, -1 or 0.5 is `x`, `x * x`, `1 / x` or a square
+      root whatever the compiler.
       A kernel can no longer be named after a name generated C defines, such
       as `intellect_expf`.
       ([#305](https://github.com/KrispWaffle/intellect/pull/305))

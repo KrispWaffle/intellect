@@ -697,15 +697,19 @@ static void test_stage_buffers() {
         "stage buffers: source grows linearly with stages");
 }
 
-// restrict lets GCC vectorize an elementwise stage at -O2.
+// restrict lets GCC vectorize an elementwise stage at -O2. A stage that calls
+// powf omits it: GCC vectorizes powf(x, 0.5f) as a sqrt, which the c suite's
+// pow_half cases reject. The C renderer writes pow(x, 0.5f) as a square root.
 static void test_stage_restrict() {
   auto a = tensor({4}, {1, 2, 3, 4}), b = tensor({4}, {4, 3, 2, 1});
   check(contains(generate(a + b).source,
                  "void kernel_stage_0(float *restrict buf0, float *restrict buf1, "
                  "float *restrict output, int begin, int end)"),
         "stage restrict: elementwise stage pointers");
-  check(contains(generate(pow(a, b) + b).source, "float *restrict buf0"),
-        "stage restrict: a pow stage takes restrict pointers");
+  check(!contains(generate(pow(a, b) + b).source, "restrict"),
+        "stage restrict: a powf stage keeps plain pointers");
+  check(contains(generate(pow(a, 0.5f) + b).source, "float *restrict buf0"),
+        "stage restrict: a square root keeps restrict pointers");
 }
 
 static void test_lane_loop_vectorizer() {

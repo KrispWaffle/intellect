@@ -1,5 +1,4 @@
 #include "intellect.hpp"
-#include "render/math_functions.hpp"
 #include "support/check.hpp"
 #include "support/poison.hpp"
 #include <bit>
@@ -8,7 +7,6 @@
 #include <functional>
 #include <iostream>
 #include <limits>
-#include <random>
 #include <string>
 #include <vector>
 
@@ -124,45 +122,17 @@ void pow_values() {
       xs.push_back(x);
       ys.push_back(y);
     }
-  const size_t grid = xs.size();
-  std::mt19937 random(20261122);
-  while (xs.size() < grid + (1u << 20)) {
-    const float x = std::bit_cast<float>(static_cast<std::uint32_t>(random()));
-    if (std::isnan(x))
-      continue;
-    const double range = 160 / std::max(std::fabs(std::log2(std::fabs(static_cast<double>(x)))), 1e-6);
-    const float y = random() & 1 ? std::bit_cast<float>(static_cast<std::uint32_t>(random()) & 0xbfffffffu)
-                                 : static_cast<float>(std::uniform_real_distribution<double>(-range, range)(random));
-    if (std::isnan(y))
-      continue;
-    xs.push_back(x);
-    ys.push_back(y);
-  }
   const int n = static_cast<int>(xs.size());
   const auto got = run(pow(tensor({n}, xs), tensor({n}, ys)), "pow");
-  double worst = 0;
   for (size_t i = 0; i < xs.size(); i++) {
-    const auto what = [&] { return "pow(" + show(xs[i]) + ", " + show(ys[i]) + ") is " + show(got[i]); };
-    if (i < grid && (std::isinf(xs[i]) || std::isnan(xs[i]) || xs[i] == 0 || std::fabs(xs[i]) == 1 ||
-                     std::isinf(ys[i]) || std::isnan(ys[i]) || ys[i] == 0 ||
-                     (xs[i] < 0 && ys[i] != std::trunc(ys[i])))) {
-      const float want = std::pow(xs[i], ys[i]);
-      check(std::bit_cast<std::uint32_t>(got[i]) == std::bit_cast<std::uint32_t>(want) ||
-                (std::isnan(got[i]) && std::isnan(want)),
-            what() + ", where C's powf gives " + show(want));
-      continue;
-    }
-    const double e = ulps(got[i], std::pow(static_cast<double>(xs[i]), static_cast<double>(ys[i])));
-    worst = std::max(worst, e);
-    if (!(e <= 1.0))
-      check(false, what() + ", " + std::to_string(e) + " ulp from float64");
-    const float host = intellect_math::Host::powf(xs[i], ys[i]);
-    if (std::bit_cast<std::uint32_t>(got[i]) != std::bit_cast<std::uint32_t>(host) &&
-        !(std::isnan(got[i]) && std::isnan(host)))
-      check(false, what() + ", where intellect_math::Host::powf gives " + show(host));
+    const float want = std::pow(xs[i], ys[i]);
+    if (std::bit_cast<std::uint32_t>(got[i]) != std::bit_cast<std::uint32_t>(want) &&
+        !(std::isnan(got[i]) && std::isnan(want)))
+      check(false, "pow(" + show(xs[i]) + ", " + show(ys[i]) + ") is " + show(got[i]) + ", where C's powf gives " +
+                       show(want));
   }
   check(true, "pow");
-  std::cout << "pow: " << n << " pairs, worst " << worst << " ulp\n";
+  std::cout << "pow: " << n << " pairs, all C's powf\n";
 }
 
 void pow_constants() {

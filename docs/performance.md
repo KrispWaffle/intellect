@@ -1447,49 +1447,53 @@ thresholds and still undergo schedule validation.
 
 ## Math function measurements
 
-C kernels compute intellect's own `exp`, `log`, `tanh`, `erf`, `pow`, `sin`
-and `cos` ([Math and comparisons](operations.md#math-and-comparisons)); LLVM
-and CUDA kernels call their target's math library. Each choice is the faster
-one for that backend's target. On a Ryzen 7 7800X3D with clang 21 and glibc
-2.43, one call per element over 2^20 floats in a `restrict` loop with the
-JIT's flags, median of 21 runs, the C library's time over intellect's
-(`micro.c`):
+C kernels compute intellect's own `exp`, `log`, `tanh`, `erf`, `sin` and
+`cos` ([Math and comparisons](operations.md#math-and-comparisons)) and call
+the C library's `powf`; LLVM and CUDA kernels call their target's math
+library. Each choice is the faster one for that backend's target on both
+CPUs measured: a Ryzen 7 7800X3D (Zen 4) with clang 21.1 and glibc 2.43, and
+a Core i7-12700 (Alder Lake, AVX2 without AVX-512) with clang 18.1. One call
+per element over 2^20 floats in a `restrict` loop with the JIT's flags,
+median of 21 runs, each machine's C library's time over intellect's
+(`micro.c`; the `pow` row times SLEEF's `xpowf` ported like the others,
+which these numbers kept out of C kernels):
 
-| Function | Baseline x86-64 | `-march=native` |
-|---|---:|---:|
-| `exp` | 1.56 | 5.58 |
-| `log` | 0.95 | 2.85 |
-| `tanh` | 0.51 | 1.52 |
-| `erf` | 0.42 | 1.36 |
-| `sin` | 0.68 | 1.66 |
-| `cos` | 0.66 | 1.67 |
-| `pow` | 0.31 | 0.99 |
+| Function | Ryzen, baseline x86-64 | Ryzen, `-march=native` | i7, baseline x86-64 | i7, `-march=native` |
+|---|---:|---:|---:|---:|
+| `exp` | 1.56 | 5.58 | 1.52 | 2.53 |
+| `log` | 0.95 | 2.85 | 0.76 | 1.46 |
+| `tanh` | 0.51 | 1.52 | 1.67 | 3.21 |
+| `erf` | 0.42 | 1.36 | 0.84 | 2.18 |
+| `sin` | 0.68 | 1.66 | 0.76 | 1.44 |
+| `cos` | 0.66 | 1.67 | 0.74 | 1.47 |
+| `pow` | 0.31 | 0.99 | 0.37 | 0.68 |
 
 The functions are straight-line arithmetic in double-float precision, tens of
 operations per element: in 4 SSE2 lanes with 16 registers they lose to the
-C library's scalar code except for `exp`, and in 8 AVX2 lanes they win,
-`pow` aside, which ties. C
-kernels compile with `-march=native`
+C library's scalar code except for `exp` (and `tanh` on the i7, whose C
+library's `tanhf` is three times as slow as the Ryzen's), and in 8 AVX2
+lanes they win, except `pow`, which ties on the Ryzen and loses on the i7.
+C kernels compile with `-march=native`
 ([floating-point behavior](operations.md#floating-point-behavior)), and LLVM IR
-for the baseline target, so C takes intellect's functions and LLVM keeps the
-library. GCC 15.2 vectorizes none of these loops at `-O2`, and they ran 0.07
-to 0.44 times as fast as its C library calls.
+for the baseline target, so C takes intellect's functions but `pow`, and LLVM
+keeps the library. GCC vectorizes none of these loops at `-O2`, and they ran
+0.07 to 0.44 times as fast as its C library calls (GCC 15.2 on the Ryzen).
 
 Whole C stages, one thread, the branch before them (the C library) against
 intellect's functions, microseconds per call, median of 3 rounds of the
 median of 15 calls (`stages.cpp`); softmax and log-softmax rows of 1,024
 over 256 rows, the activations over 2^18 elements, a transformer of context
-64, width 128, 4 heads and 2 layers:
+64, width 128, 4 heads and 2 layers. None of these stages calls `pow`.
 
-| Stage | C library | intellect | Speedup |
-|---|---:|---:|---:|
-| `softmax` | 687 | 366 | 1.88 |
-| `log_softmax` | 1361 | 859 | 1.58 |
-| `gelu` (`erf`) | 883 | 844 | 1.05 |
-| `gelu_tanh` | 744 | 607 | 1.22 |
-| `silu` | 452 | 139 | 3.26 |
-| transformer forward | 1250 | 1216 | 1.03 |
-| transformer Adam step | 4159 | 4101 | 1.01 |
+| Stage | Ryzen, C library | Ryzen, intellect | Ryzen speedup | i7, C library | i7, intellect | i7 speedup |
+|---|---:|---:|---:|---:|---:|---:|
+| `softmax` | 687 | 366 | 1.88 | 1067 | 736 | 1.45 |
+| `log_softmax` | 1361 | 859 | 1.58 | 1262 | 1185 | 1.07 |
+| `gelu` (`erf`) | 883 | 844 | 1.05 | 2281 | 1284 | 1.78 |
+| `gelu_tanh` | 744 | 607 | 1.22 | 2599 | 969 | 2.68 |
+| `silu` | 452 | 139 | 3.26 | 516 | 238 | 2.17 |
+| transformer forward | 1250 | 1216 | 1.03 | 1764 | 1719 | 1.03 |
+| transformer Adam step | 4159 | 4101 | 1.01 | 4892 | 4854 | 1.01 |
 
 `log_softmax` gains only because its sum of `exp` terms
 [splits](#cpu-split-sums): kept sequential, the function ran one term at a

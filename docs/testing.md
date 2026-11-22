@@ -359,8 +359,7 @@ properties.
   `125` and the floats nearest `k pi/2`), each with its neighbors; every
   result must lie within 1 ulp of float64 and keep the sign of a zero or
   infinite reference. `pow` runs a grid of special values, which must give
-  the C library's `powf` bits, and 2^20 random pairs within 1 ulp and with
-  `intellect_math::Host::powf`'s bits, and the
+  the C library's `powf` bits, as C kernels call it, and the
   constant exponents 1, 2, -1, 0.5 and 0 must give `x`, `x * x`, `1 / x`,
   the square root rule and 1 bit for bit. The test prints each function's
   worst error and where.
@@ -935,13 +934,14 @@ Each graph runs through C, native assembly and LLVM, with optimization on
 and off and both Baseline and Default scheduling. Every result must match
 the independent host reference bit for bit, with any NaN matching NaN. C and
 assembly kernels are compared with a reference that computes `exp`, `log`,
-`tanh`, `erf`, `pow`, `sin` and `cos` with `intellect_math::Host`, the host
+`tanh`, `erf`, `sin` and `cos` with `intellect_math::Host`, the host
 instance of the functions C kernels define (`src/render/math_functions.hpp`),
 so it has their bits; a compiler that evaluates a call itself, where it knows
-the argument, gets the same bits through the same arithmetic. LLVM kernels
-are compared with a reference that calls the test process's float math
-functions (`std::exp(float)` calls `expf`), which LLVM kernels also call,
-except where the compiler knows the argument (below). Every sum,
+the argument, gets the same bits through the same arithmetic. For `pow`,
+which C kernels take from the C library, and for every function in LLVM
+kernels, the reference calls the test process's float math functions
+(`std::exp(float)` calls `expf`), which the kernels also call, except where
+the compiler knows the argument (below). Every sum,
 mean and convolution in a graph is a choice point that records the id of the
 Tensor whose sum it is, which the lowered IOp keeps. Where a stage of the
 kernel's plan reassociates that reduction, the reference adds it in the
@@ -962,12 +962,12 @@ library function, and runs the rest, `sqrt` and `abs` included.
 `pow` with a constant exponent is the one result compared within 1 ulp. C
 kernels write exponents 2, -1 and 0.5 as `x*x`, `1/x` and a square root, and
 clang may compile LLVM's the same way, each correctly rounded, while the
-reference's `intellect_powf` or glibc's `powf` errs by less than 1 ulp, so the
+reference's `powf` errs by less than 1 ulp, so the
 two can differ by 1 ulp. It is a separate output of the graph, which later steps do not
 read, so every other output stays bitwise. Distances count floats apart in
 order, with -0 and +0 1 apart.
 
-Clang for an LLVM kernel, and NVRTC on CUDA and Nerve
+Clang, for an LLVM kernel or a C kernel's `powf`, and NVRTC on CUDA and Nerve
 ([GPU graph fuzzing](#gpu-graph-fuzzing)), may evaluate a math library call
 whose argument it knows itself, correctly rounded
 ([Math and comparisons](operations.md#math-and-comparisons)). A kernel knows a value whose only
@@ -985,9 +985,10 @@ each combination of the call's result and the rounded one at every fold
 point, and the result must match one of them bit for bit. A fold changes the
 arguments of later calls, so each combination finds its own later fold
 points. A case with more than 12 fold points, 4096 combinations, fails as a
-limit of the fuzzer. LLVM's references and the GPU graphs track fold points;
-C's reference needs none, and none of the 16 graphs from seed 20261023 has
-one in LLVM's. The test prints the fold points it found. A value computed
+limit of the fuzzer. Fold points are tracked for every library call: `pow`
+in C's references, every function in LLVM's, and the GPU graphs'. None of
+the 16 graphs from seed 20261023 has one on C or LLVM. The test prints the
+fold points it found in C's and LLVM's references. A value computed
 from a known one, such as `u / 2` on the path where a minimum picked `u`, is
 not counted, so a compiler that evaluated a call of it would fail the test.
 
@@ -997,7 +998,7 @@ generation, JIT and poisoned run under Baseline. Each must fail the
 comparison at its family's tolerance. A
 convolution summed over two halves of its channels, as a split of its sum
 would add, runs on C, assembly and LLVM. On C, `exp` and `softmax` run with
-`intellect_expf` 1 ulp high, and `pow(x, 3)` with `intellect_powf` 2 ulps
+`intellect_expf` 1 ulp high, and `pow(x, 3)` with `powf` 2 ulps
 high against its 1-ulp tolerance. `tanh` of an input runs with
 `intellect_tanhf` 2 ulps high. As at a fold point, the test compares it with
 two references, its own and one 1 ulp higher, and it must fail against the

@@ -11,7 +11,8 @@
 static const struct {
   Op op;
   const char *name;
-} builtin_functions[] = {{Op::SQRT, "sqrtf"}, {Op::ABS, "fabsf"}};
+  const char *parameters;
+} builtin_functions[] = {{Op::SQRT, "sqrtf", "float"}, {Op::ABS, "fabsf", "float"}, {Op::POW, "powf", "float, float"}};
 
 // Built from two halves rather than shifted, bf16 kept SmolLM2-1.7B's CPU
 // decode kernels at 224 ms per token under GCC 15 -O2, against 284 ms. For an
@@ -240,7 +241,7 @@ CCode CodegenC::render(const Linearizer &lin, const KernelInfo &info,
       ops.insert(ops.end(), {Op::SQRT, Op::ABS});
   for (const auto &f : builtin_functions)
     if (std::find(ops.begin(), ops.end(), f.op) != ops.end())
-      out << "float " << f.name << "(float);\n";
+      out << "float " << f.name << "(" << f.parameters << ");\n";
   out << c_math_source(ops);
 
   std::vector<CpuStage> stages;
@@ -286,6 +287,15 @@ void CodegenC::emit_stage(const Linearizer &lin, const KernelInfo &info,
                        lin.iops.begin() + static_cast<std::ptrdiff_t>(spec.instruction_end),
                        [&](const IOpPtr &u) { return is_op(u->op); });
   };
+  // GCC 15 at -O2 vectorizes powf(x, 0.5f) in a restrict loop as a vector
+  // sqrt, even without -funsafe-math-optimizations: -inf gives NaN instead of
+  // +inf, and the result can round differently from the scalar remainder's
+  // powf. Any other powf stays a scalar call that keeps the loop scalar, so a
+  // stage that calls powf loses nothing without restrict.
+  const bool calls_pow = std::any_of(
+      lin.iops.begin() + static_cast<std::ptrdiff_t>(spec.instruction_begin),
+      lin.iops.begin() + static_cast<std::ptrdiff_t>(spec.instruction_end),
+      [](const IOpPtr &u) { return u->op == Op::POW && !exact_exponent(*u); });
   const bool shares_load = lanes_share_a_load(lin, spec);
   // GCC 13 at -O2 can run out of memory in VRP on a loop that takes a maximum
   // or minimum, such as relu followed by maximum (#148). GCC applies only the
@@ -303,7 +313,7 @@ void CodegenC::emit_stage(const Linearizer &lin, const KernelInfo &info,
   }
   out << "void " << name << "(";
   for (size_t b : buffers)
-    out << c_pointer_type(info.storage[b]) << "restrict " << param_name(info, b)
+    out << c_pointer_type(info.storage[b]) << (calls_pow ? "" : "restrict ") << param_name(info, b)
         << ", ";
   out << "int begin, int end) {\n";
   indent_level = 1;

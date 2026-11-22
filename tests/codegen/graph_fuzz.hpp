@@ -84,8 +84,9 @@ struct MathFunction {
   Wgsl wgsl;
 };
 
-// in_double rounded to float is what clang or NVRTC computes when it
-// evaluates a call itself.
+// c_kernel is intellect's function, which C kernels compute; they call the C
+// library for the others. in_double rounded to float is what clang or NVRTC
+// computes when it evaluates a library call itself.
 // cuda_ulps bounds how far CUDA's function may be from glibc's: the sum of the
 // maximum errors in NVIDIA's CUDA C++ Programming Guide (Mathematical
 // Functions, single precision) and in glibc 2.39's
@@ -97,9 +98,9 @@ inline constexpr MathFunction math_functions[] = {
   {"erf", [](const TensorPtr &x, const TensorPtr &) { return erf(x); }, [](float x, float) { return std::erf(x); }, [](float x, float) { return intellect_math::Host::erff(x); }, [](double x, double) { return std::erf(x); }, false, false, true, 3, Wgsl::Monotone},
   {"sin", [](const TensorPtr &x, const TensorPtr &) { return sin(x); }, [](float x, float) { return std::sin(x); }, [](float x, float) { return intellect_math::Host::sinf(x); }, [](double x, double) { return std::sin(x); }, false, false, true, 3, Wgsl::Periodic},
   {"cos", [](const TensorPtr &x, const TensorPtr &) { return cos(x); }, [](float x, float) { return std::cos(x); }, [](float x, float) { return intellect_math::Host::cosf(x); }, [](double x, double) { return std::cos(x); }, false, false, true, 3, Wgsl::Periodic},
-  {"sqrt", [](const TensorPtr &x, const TensorPtr &) { return sqrt(x); }, [](float x, float) { return std::sqrt(x); }, [](float x, float) { return std::sqrt(x); }, [](double x, double) { return std::sqrt(x); }, true, false, false, 0, Wgsl::Monotone},
-  {"abs", [](const TensorPtr &x, const TensorPtr &) { return abs(x); }, [](float x, float) { return std::fabs(x); }, [](float x, float) { return std::fabs(x); }, [](double x, double) { return std::fabs(x); }, false, false, false, 0, Wgsl::Exact},
-  {"pow", [](const TensorPtr &x, const TensorPtr &y) { return pow(x, y); }, [](float x, float y) { return std::pow(x, y); }, [](float x, float y) { return intellect_math::Host::powf(x, y); }, [](double x, double y) { return std::pow(x, y); }, true, true, true, 5, Wgsl::Monotone},
+  {"sqrt", [](const TensorPtr &x, const TensorPtr &) { return sqrt(x); }, [](float x, float) { return std::sqrt(x); }, nullptr, [](double x, double) { return std::sqrt(x); }, true, false, false, 0, Wgsl::Monotone},
+  {"abs", [](const TensorPtr &x, const TensorPtr &) { return abs(x); }, [](float x, float) { return std::fabs(x); }, nullptr, [](double x, double) { return std::fabs(x); }, false, false, false, 0, Wgsl::Exact},
+  {"pow", [](const TensorPtr &x, const TensorPtr &y) { return pow(x, y); }, [](float x, float y) { return std::pow(x, y); }, nullptr, [](double x, double y) { return std::pow(x, y); }, true, true, true, 5, Wgsl::Monotone},
 };
 
 inline const MathFunction &math_function(std::string_view name) {
@@ -327,6 +328,8 @@ struct Graph {
   size_t fold_points = 0;
   // WebGPU compares math within a bound, so it needs no fold points.
   bool track_folds = true;
+  // C kernels: intellect's functions, which no compiler folds, where c_kernel is set.
+  bool own_math = false;
   std::function<HostTensor(const MathFunction &, const HostTensor &x, const HostTensor &y)> evaluate = {};
 
   Value add(TensorPtr tensor, HostTensor host, HostTensor bound, const std::string &operation, Kind kind) {
@@ -464,6 +467,7 @@ struct Graph {
   }
 
   HostTensor call(const MathFunction &f, const HostTensor &x, const HostTensor &y) const {
+    if (own_math && f.c_kernel) return host_map(x, y, f.c_kernel);
     return evaluate ? evaluate(f, x, y) : host_map(x, y, f.host);
   }
 
@@ -499,10 +503,10 @@ struct Graph {
     return bits;
   }
 
-  // Clang for an LLVM kernel, or NVRTC, when it knows a math library call's
-  // argument, may evaluate the call itself.
+  // Clang or NVRTC, when it knows a math library call's argument, may
+  // evaluate the call itself.
   void fold(const MathFunction &f, const Value &x, const Value &y, HostTensor &out) {
-    if (!track_folds) return;
+    if (!track_folds || (own_math && f.c_kernel)) return;
     const auto xs = compile_time_bits(*x.tensor), ys = compile_time_bits(*y.tensor);
     host_each(out.shape, [&](const std::vector<int> &at) {
       const float a = host_at_broadcast(x.host, at), b = host_at_broadcast(y.host, at);
@@ -794,12 +798,7 @@ inline std::vector<Checked> build_case(Graph &graph, bool blocked, uint64_t seed
   return graph.build(seed, static_cast<int>(steps));
 }
 
-inline void c_kernel_math(Graph &g) {
-  g.track_folds = false;
-  g.evaluate = [](const MathFunction &f, const HostTensor &x, const HostTensor &y) {
-    return host_map(x, y, f.c_kernel);
-  };
-}
+inline void c_kernel_math(Graph &g) { g.own_math = true; }
 
 inline std::vector<std::vector<std::vector<float>>> choice_references(
     bool blocked, uint64_t seed, uint64_t steps, const std::vector<std::vector<size_t>> &orders,
