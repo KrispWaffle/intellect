@@ -358,8 +358,13 @@ RTX 3060 Ti, and 106.04 against 95.26 µs on the RTX 5070. A step's stages take
 3060 Ti every descriptor field and channel method in which Nerve differs from
 libcuda was tried alone, and none closes the gap
 ([measurements](https://github.com/KrispWaffle/intellect/tree/main/benchmarks/2026-11-22-nerve-chain-barrier#where-the-mean-chains-difference-goes)).
-On the RTX 5070 the descriptors still differ in those same fields, and in one
-more: each block asks for 1 KiB more shared memory than libcuda gives it.
+On the RTX 5070 the descriptors differ in those same fields, and in
+`FREE_CTA_SLOTS_EMPTY_SM`, which made no difference there. Each block also
+asked for 1 KiB more shared memory than libcuda gives it, because Nerve
+counted the driver's reservation twice in sm_120 code. Nerve now asks for what
+the code uses, as libcuda does; on the RTX 5070 that changed no timing beyond
+the spread between passes, and on the RTX 3060 Ti it changes nothing
+([measurements](https://github.com/KrispWaffle/intellect/tree/main/benchmarks/2026-11-22-nerve-blackwell-shared)).
 
 ## Cache compiled code
 

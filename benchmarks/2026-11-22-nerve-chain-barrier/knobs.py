@@ -7,6 +7,7 @@ libintellect_core.a. Unset variables keep Nerve's settings.
 NERVE_LINK_MEMBAR      CWD_MEMBAR_TYPE of a launch that starts the next: 0 none, 3 L1_MEMBAR
 NERVE_DATA_INVALIDATE  INVALIDATE_SHADER_DATA_CACHE on every launch: 0 or 1
 NERVE_TASK_CHASING     the format's starts_next settings (CWD_MEMBAR_TASK_CHASING_ENABLE on Blackwell): 0 or 1
+NERVE_EXTRA_SHARED     bytes added to every block's shared memory: 1024 on Blackwell counts the driver's reservation twice again
 """
 import sys
 
@@ -25,6 +26,9 @@ edits = [
      "      for (const qmd::Setting &s : format.fixed) set(q.data(), s.field, s.value);\n"
      "      set(q.data(), &format == &qmd::version3 ? qmd::v3::INVALIDATE_SHADER_DATA_CACHE : qmd::v5::INVALIDATE_SHADER_DATA_CACHE,\n"
      f"          {env('NERVE_DATA_INVALIDATE', 1)});\n"),
+    ("      const std::uint64_t shared = round_up(std::uint64_t(shared_reserved_bytes) + k.static_shared_bytes + launch.shared_bytes, 128);\n",
+     "      const std::uint64_t shared = round_up(std::uint64_t(shared_reserved_bytes) + k.static_shared_bytes + launch.shared_bytes +\n"
+     f"                                            {env('NERVE_EXTRA_SHARED', 0)}, 128);\n"),
     ("  for (const qmd::Setting &s : format.starts_next) set(descriptor, s.field, s.value);\n",
      f"  if ({env('NERVE_TASK_CHASING', 1)})\n"
      "    for (const qmd::Setting &s : format.starts_next) set(descriptor, s.field, s.value);\n"),

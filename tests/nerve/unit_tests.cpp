@@ -179,7 +179,7 @@ extern "C" __global__ void staged(const float *a, float *out) {
     check(address == base + r.target, "relocating writes the loaded address");
   }
   const CubinKernel &staged = cubin.kernels.at("staged");
-  check(staged.static_shared_bytes >= 1024, "shared variables are counted");
+  check(staged.static_shared_bytes == 1024, "shared variables are counted without the driver's reservation");
   check(staged.stack_bytes >= 1200, "the frame is counted");
   check(cubin.kernels.at("lookup").stack_bytes == 0, "a kernel without a frame needs no stack");
 }

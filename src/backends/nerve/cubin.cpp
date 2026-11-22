@@ -104,6 +104,10 @@ Cubin read_cubin(std::span<const std::uint8_t> blob) {
     return found->second;
   };
 
+  // From sm_90 on a cubin has a .nv.shared.reserved section, and each kernel's
+  // shared section starts with the driver's reservation, ahead of its variables.
+  const bool reservation_in_kernel_sections =
+      std::any_of(names.begin(), names.end(), [](const std::string &n) { return starts_with(n, ".nv.shared.reserved"); });
   constexpr std::uint64_t unplaced = ~0ull;
   std::vector<std::uint64_t> placed(sections.size(), unplaced);
   for (size_t i = 0; i < sections.size(); ++i) {
@@ -128,7 +132,13 @@ Cubin read_cubin(std::span<const std::uint8_t> blob) {
         continue;
       }
     } else if (starts_with(name, shared)) {
-      if (!starts_with(name, ".nv.shared.reserved")) kernel(name.substr(shared.size())).static_shared_bytes = static_cast<std::uint32_t>(s.bytes);
+      if (starts_with(name, ".nv.shared.reserved")) continue;
+      std::uint64_t bytes = s.bytes;
+      if (reservation_in_kernel_sections) {
+        if (bytes < shared_reserved_bytes) fail("has " + name + " smaller than the driver's shared reservation");
+        bytes -= shared_reserved_bytes;
+      }
+      kernel(name.substr(shared.size())).static_shared_bytes = static_cast<std::uint32_t>(bytes);
       continue;
     }
     if (!data || !(s.flags & allocated)) continue;

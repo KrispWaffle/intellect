@@ -46,7 +46,7 @@ void require_float(const BufferBinding &b, const std::string &why) {
 }
 
 constexpr std::uint32_t libcuda_stack_top = 0xfffdc0;
-constexpr std::uint32_t stack_reserved_bytes = 0x240, shared_reserved_bytes = 0x400;
+constexpr std::uint32_t stack_reserved_bytes = 0x240;
 constexpr std::uint32_t max_block = 1024, max_grid = 0x7fffffff;
 constexpr std::uint64_t warp_threads = 32, register_file = 65536, register_block = 256, warps_per_register_grant = 4;
 

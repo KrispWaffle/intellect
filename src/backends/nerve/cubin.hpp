@@ -9,6 +9,7 @@
 #include <vector>
 
 namespace nerve_detail {
+inline constexpr std::uint32_t shared_reserved_bytes = 0x400;
 struct CubinConstants {
   unsigned index;
   std::uint64_t offset, bytes;
