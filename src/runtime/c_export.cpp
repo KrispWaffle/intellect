@@ -344,10 +344,9 @@ void export_c(const std::string &name, const CProgram &program, const fs::path &
          << " * -freciprocal-math, which it cannot detect. Compilers turn powf with a\n"
          << " * constant exponent, such as powf(x, 2.0f) or powf(x, 0.5f), into a multiply\n"
          << " * or a square root, depending on the compiler and its flags, and either can\n"
-         << " * differ from libm's powf in the last bit; such a power matches only when\n"
-         << " * this file is built with the compiler of the run it is compared with and the\n"
-         << " * JIT's flags: -std=c11 -O2 -fno-fast-math -ffp-contract=off\n"
-         << " * -fno-math-errno. A thread that\n"
+         << " * differ from libm's powf in the last bit. intellect's JIT is clang at -O2\n"
+         << " * with -fno-math-errno, so such a power matches only in a clang build at -O1\n"
+         << " * or more with -fno-math-errno; GCC calls powf(x, 0.5f). A thread that\n"
          << " * flushes subnormals to zero gets other results for subnormal values.\n *\n"
          << " * " << declaration << "\n * takes:\n" << documented
          << " * Each value starts at a multiple of " << macro << "_ALIGNMENT bytes from the start\n"

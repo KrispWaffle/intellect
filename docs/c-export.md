@@ -162,18 +162,18 @@ bits as the CPU's thread pool. That holds under these conditions:
 - The same libm. `expf`, `logf`, `tanhf`, `erff`, `powf`, `sinf` and `cosf`
   come from the C library the program links. Another libm may round them
   differently in the last bit; `sqrtf` and `fabsf` are exact everywhere.
-- For `pow` with a constant exponent, the same compiler and flags.
+- For `pow` with a constant exponent, clang at `-O1` or more with
+  `-fno-math-errno`.
   Compilers turn `powf(x, c)` into arithmetic for the exponents they know,
   depending on the compiler and its flags, and either result can differ from
   libm's `powf` in the last bit. GCC and clang at `-O1` or more compute
   `powf(x, 2.0f)` as `x * x`, and at `-O0` call `powf`, which differs at
   `x = 0x3e912aa3`; clang at `-O1` or more with `-fno-math-errno` computes
   `powf(x, 0.5f)` as a square root, where GCC calls `powf`, which differs at
-  `x = 0x40462168`. So intellect's own CPU results for such a power depend
-  on its JIT compiler, and a program that has one matches them when `NAME.c`
-  is built with the compiler the compared run used (`intellect doctor` names
-  the default, which `JitOptions::compiler` overrides) and the JIT's flags,
-  `-std=c11 -O2 -fno-fast-math -ffp-contract=off -fno-math-errno`.
+  `x = 0x40462168`. intellect's JIT is clang at `-O2` with `-fno-math-errno`,
+  so a program with such a power matches intellect's results in a clang build
+  of `NAME.c` at `-O1` or more with `-fno-math-errno`, and a GCC build can
+  differ in the last bit.
 - No flushing of subnormals. A thread with flush-to-zero or
   denormals-are-zero set, as audio code often sets, gets other results for
   subnormal values, and the f16 widening of a subnormal input reads 0.
@@ -186,8 +186,8 @@ with every GCC and clang on the test machine, at `-O0`, at `-O2` with C99 and
 -march=native` with the compiler's own float defaults, and with GCC also at
 `-O3 -march=native -ffp-contract=fast`, and checks each call against the host
 bit for bit. Its powers have the exponent 1.5, which GCC and clang leave a call,
-and it builds a program with `pow(x, 0.5f)` with the JIT's compiler and flags
-only ([tests](testing.md#coverage)).
+and it builds a program with `pow(x, 0.5f)` with clang at `-O1
+-fno-math-errno` only ([tests](testing.md#coverage)).
 
 ## Other compilers and platforms
 

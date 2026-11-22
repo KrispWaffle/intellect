@@ -719,17 +719,19 @@ properties.
   `execution.program_storage`: the storage plan that gives each value a slot
   for its lifetime, and readback that rejects an overwritten value.
   `execution.c_export`: `intellect export` writes an inference program (f16
-  and bf16 inputs, math functions, an input no stage reads, results that are
-  an input or repeat another, an empty result, swapped and unchanged state)
-  and an Adam step with dropout as C. Every GCC and clang on `PATH` builds
-  each with only the export folder on its include path, at the C export's
-  sets of flags ([C export](c-export.md#same-results-as-intellect)), and each
-  call must match the host's `jit()` or `TrainStep` bit for bit, with results
-  and workspace poisoned first. A third program, `powf(x, 0.5f)` at an input
-  where clang's square root differs from libm's `powf`, must match when built
-  with the JIT's compiler and flags. The test counts each driver's matches against the
-  references the host wrote, and fails when a driver that skips the call
-  passes or when `-ffast-math` builds the source.
+  and bf16 inputs, math functions, sums split into partials and into lanes,
+  a matmul whose lanes take two rows, an input no stage reads, results that
+  are an input or repeat another, an empty result, swapped and unchanged
+  state) and an Adam step with dropout as C. Every GCC and clang on `PATH`
+  builds each with only the export folder on its include path, at the C
+  export's sets of flags ([C export](c-export.md#same-results-as-intellect)),
+  and each call must match the host's `jit()` or `TrainStep` bit for bit,
+  with results and workspace poisoned first. A third program, `powf(x, 0.5f)`
+  at an input where clang's square root differs from libm's `powf`, must
+  match when the JIT's clang builds it at `-O1 -fno-math-errno`. The test
+  counts each driver's matches against the references the host wrote, and
+  fails when a driver that skips the call passes or when `-ffast-math` builds
+  the source.
   `execution.program_cuda` runs programs on a GPU, including batched uploads,
   Adam steps, and recovery from injected faults. `execution.row_cuda` runs
   CUDA row groups, such as softmax, `logsumexp`, norms and causal attention,
