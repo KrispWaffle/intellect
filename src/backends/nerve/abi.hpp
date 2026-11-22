@@ -393,6 +393,7 @@ struct Release {
 struct Format {
   unsigned words;
   std::span<const Setting> fixed;
+  std::span<const Setting> starts_next;
   Field sass_version, register_count, shared_memory_size, min_sm_config_shared_mem_size,
       target_sm_config_shared_mem_size, shader_local_memory_high_size, grid_width, grid_height, grid_depth,
       cta_thread_dimension0, cta_thread_dimension1, cta_thread_dimension2;
@@ -460,9 +461,9 @@ inline constexpr Format version3{
 };
 
 namespace v5 {
-inline constexpr Field QMD_GROUP_ID{149, 144}, QMD_TYPE{153, 151}, API_VISIBLE_CALL_LIMIT{456, 456}, SAMPLER_INDEX{457, 457},
-    QMD_MAJOR_VERSION{471, 468}, INVALIDATE_SHADER_DATA_CACHE{475, 475}, BARRIER_COUNT{1141, 1137},
-    MAX_SM_CONFIG_SHARED_MEM_SIZE{1174, 1169};
+inline constexpr Field QMD_GROUP_ID{149, 144}, QMD_TYPE{153, 151}, CWD_MEMBAR_TASK_CHASING_ENABLE{350, 350},
+    API_VISIBLE_CALL_LIMIT{456, 456}, SAMPLER_INDEX{457, 457}, QMD_MAJOR_VERSION{471, 468},
+    INVALIDATE_SHADER_DATA_CACHE{475, 475}, BARRIER_COUNT{1141, 1137}, MAX_SM_CONFIG_SHARED_MEM_SIZE{1174, 1169};
 }
 inline constexpr Setting version5_fixed[] = {
     {v5::QMD_MAJOR_VERSION, 5},
@@ -474,9 +475,12 @@ inline constexpr Setting version5_fixed[] = {
     {v5::MAX_SM_CONFIG_SHARED_MEM_SIZE, sm_config_shared_mem_size(100)},
     {v5::INVALIDATE_SHADER_DATA_CACHE, 1},
 };
+// libcuda sets this on each link of a CUDA graph that ends with L1_MEMBAR.
+inline constexpr Setting version5_starts_next[] = {{v5::CWD_MEMBAR_TASK_CHASING_ENABLE, 1}};
 inline constexpr Format version5{
     .words = 0x60,
     .fixed = version5_fixed,
+    .starts_next = version5_starts_next,
     .sass_version = {455, 448},
     .register_count = {1136, 1128},
     .shared_memory_size = {1162, 1152, 7},

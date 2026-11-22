@@ -1,0 +1,36 @@
+Nerve as it is:
+10000 calls of 64 launches of 512 blocks, plain loads: 0 stale reads in 83886080000
+Nerve as it is, FREE_CTA_SLOTS_EMPTY_SM 12:
+2000 calls of 64 launches of 512 blocks, plain loads: 0 stale reads in 16777216000
+no data cache invalidate at each launch (control):
+500 calls of 64 launches of 512 blocks, plain loads: 251853946 stale reads in 4194304000
+NERVE_TASK_CHASING=0 chain add 64                       nerve, waits                                  47.97  (47.92, 47.97, 47.98)
+NERVE_TASK_CHASING=0 chain add 64                       libcuda graph, waits                          43.09  (43.01, 43.09, 43.09)
+NERVE_TASK_CHASING=0 chain mean 64                      nerve, waits                                 110.87  (110.88, 110.87, 110.85)
+NERVE_TASK_CHASING=0 chain mean 64                      libcuda graph, waits                          95.26  (95.30, 95.26, 95.26)
+NERVE_TASK_CHASING=1 chain add 64                       nerve, waits                                  43.21  (43.14, 43.21, 43.21)
+NERVE_TASK_CHASING=1 chain add 64                       libcuda graph, waits                          43.09  (43.07, 43.09, 43.14)
+NERVE_TASK_CHASING=1 chain mean 64                      nerve, waits                                 106.04  (106.04, 106.02, 106.12)
+NERVE_TASK_CHASING=1 chain mean 64                      libcuda graph, waits                          95.26  (95.22, 95.26, 95.36)
+NERVE_TASK_CHASING=1 NERVE_FREE_CTA=12 chain add 64     nerve, waits                                  43.20  (43.15, 43.20, 43.20)
+NERVE_TASK_CHASING=1 NERVE_FREE_CTA=12 chain add 64     libcuda graph, waits                          43.08  (43.02, 43.08, 43.14)
+NERVE_TASK_CHASING=1 NERVE_FREE_CTA=12 chain mean 64    nerve, waits                                 106.04  (106.04, 106.01, 106.15)
+NERVE_TASK_CHASING=1 NERVE_FREE_CTA=12 chain mean 64    libcuda graph, waits                          95.24  (95.24, 95.23, 95.29)
+NERVE_TASK_CHASING=0 step                               cuda backend, direct                          65.63  (65.52, 65.63, 65.64)
+NERVE_TASK_CHASING=0 step                               cuda backend, direct, function call           64.73  (64.62, 64.73, 64.73)
+NERVE_TASK_CHASING=0 step                               cuda backend, direct, program run()           56.19  (56.09, 56.19, 56.21)
+NERVE_TASK_CHASING=0 step                               cuda backend, graphs                          61.63  (61.70, 61.63, 61.57)
+NERVE_TASK_CHASING=0 step                               cuda backend, graphs, function call           60.74  (60.81, 60.74, 60.69)
+NERVE_TASK_CHASING=0 step                               cuda backend, graphs, program run()           52.25  (52.36, 52.25, 52.23)
+NERVE_TASK_CHASING=0 step                               nerve                                         58.22  (58.13, 58.22, 58.42)
+NERVE_TASK_CHASING=0 step                               nerve, function call                          57.43  (57.34, 57.43, 57.61)
+NERVE_TASK_CHASING=0 step                               nerve, program run()                          56.94  (56.84, 56.94, 57.10)
+NERVE_TASK_CHASING=1 step                               cuda backend, direct                          65.57  (65.60, 65.57, 65.50)
+NERVE_TASK_CHASING=1 step                               cuda backend, direct, function call           64.64  (64.68, 64.64, 64.59)
+NERVE_TASK_CHASING=1 step                               cuda backend, direct, program run()           56.11  (56.15, 56.11, 56.10)
+NERVE_TASK_CHASING=1 step                               cuda backend, graphs                          61.67  (61.67, 61.74, 61.67)
+NERVE_TASK_CHASING=1 step                               cuda backend, graphs, function call           60.78  (60.78, 60.80, 60.77)
+NERVE_TASK_CHASING=1 step                               cuda backend, graphs, program run()           52.28  (52.28, 52.23, 52.31)
+NERVE_TASK_CHASING=1 step                               nerve                                         56.01  (56.05, 56.01, 55.98)
+NERVE_TASK_CHASING=1 step                               nerve, function call                          55.21  (55.26, 55.21, 55.20)
+NERVE_TASK_CHASING=1 step                               nerve, program run()                          54.70  (54.76, 54.70, 54.69)

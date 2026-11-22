@@ -314,9 +314,14 @@ RTX 5070 (Blackwell), driver 595:
 |---|---:|---:|---:|---:|
 | One launch, queued | 1.34 | 2.05 | | |
 | One launch, waited for | 4.23 | 4.52 | 7.17 | 6.47 |
-| 64 dependent launches of an add-one kernel | 47.92 | 43.04 | 93.85 | 48.31 |
-| 64 dependent launches of a mean kernel | 110.86 | 95.25 | 114.00 | 103.63 |
-| A resident Adam step of a 784-128-10 MLP, batch 64 | 58.57 | | 65.49 | 61.65 |
+| 64 dependent launches of an add-one kernel | 43.21 | 43.09 | 93.85 | 48.31 |
+| 64 dependent launches of a mean kernel | 106.04 | 95.26 | 114.00 | 103.63 |
+| A resident Adam step of a 784-128-10 MLP, batch 64 | 56.01 | | 65.57 | 61.67 |
+
+On the RTX 5070 the Nerve and libcuda chain rows and the step row come from
+the [task chasing run](https://github.com/KrispWaffle/intellect/tree/main/benchmarks/2026-11-22-nerve-task-chasing).
+The other rows come from the run before it, which differs only in a field that
+single launches and the CUDA backend do not use.
 
 - A Nerve run returns once its launches are queued; "waited for" adds a wait
   until they finish, which is what the CUDA backend's `run_device` always
@@ -325,19 +330,16 @@ RTX 5070 (Blackwell), driver 595:
 - **One launch.** On the RTX 5070 Nerve waits for a launch faster than
   libcuda does; on the RTX 3060 Ti libcuda is faster.
 - **Chained launches.** Nerve chains its launches on the GPU as a libcuda
-  graph does, with the same [barriers](#what-a-run-does). On the RTX 3060 Ti a
-  link costs what libcuda's does. On the RTX 5070, 64 add-one launches still
-  take 4.9 µs longer than in a libcuda graph, about as long as the CUDA
-  backend's graphs. The mean kernel's 64 launches run longer on Nerve than in
-  a libcuda graph on both GPUs: 10% on the RTX 3060 Ti and 16% on the RTX
-  5070. On the RTX 3060 Ti none of the descriptor fields and channel methods
-  the [measurements](https://github.com/KrispWaffle/intellect/tree/main/benchmarks/2026-11-22-nerve-chain-barrier) tried
-  closes it. On the RTX 5070 libcuda's links also set two descriptor fields
-  that Nerve's do not, which have not been tried there.
+  graph does, with the same [barriers](#what-a-run-does), and a link costs
+  what libcuda's does on both GPUs: 64 add-one launches tie a libcuda graph.
+  On the RTX 5070 that took task chasing, which libcuda's links enable there
+  and Ampere's descriptors have no field for. A link costs 0.076 µs more
+  without it. The mean kernel's 64 launches still run longer on Nerve than in
+  a libcuda graph: 10% on the RTX 3060 Ti and 11% on the RTX 5070.
 - **The training step.** On the RTX 5070 Nerve is the fastest: a step takes
-  5% less time than with the CUDA backend's graphs and 11% less than with its
+  9% less time than with the CUDA backend's graphs and 15% less than with its
   direct launches. Its stages take longer on the GPU than a CUDA graph's (a
-  `run()` of 57.2 against 52.3 µs), and it makes up for that because a step
+  `run()` of 54.7 against 52.3 µs), and it makes up for that because a step
   makes no copy-engine transfer: the host's part of a step, its uploads, the
   loss's download and checks, takes 8.5 µs with CUDA graphs and 0.5 µs on
   Nerve. On the RTX 3060 Ti Nerve is faster than the direct
@@ -347,6 +349,17 @@ RTX 5070 (Blackwell), driver 595:
   saved 6.1 µs on each GPU.
 - Every path computes the same results bit for bit, the step's losses
   included.
+
+What is still unexplained is GPU time on both GPUs. The same cubin's 64 mean
+launches take 148.95 µs on Nerve against 135.47 µs in a libcuda graph on the
+RTX 3060 Ti, and 106.04 against 95.26 µs on the RTX 5070. A step's stages take
+116.6 µs on Nerve against a CUDA graph's whole `run()` of 104.9 µs on the RTX
+3060 Ti, and a `run()` of 54.70 against 52.28 µs on the RTX 5070. On the RTX
+3060 Ti every descriptor field and channel method in which Nerve differs from
+libcuda was tried alone, and none closes the gap
+([measurements](https://github.com/KrispWaffle/intellect/tree/main/benchmarks/2026-11-22-nerve-chain-barrier#where-the-mean-chains-difference-goes)).
+On the RTX 5070 the descriptors still differ in those same fields, and in one
+more: each block asks for 1 KiB more shared memory than libcuda gives it.
 
 ## Cache compiled code
 
@@ -397,7 +410,9 @@ flowchart LR
   descriptor that starts another ends with a barrier that makes its writes
   visible to every SM, and the last with one that makes them visible to the
   host: the barriers libcuda puts on the launches of a CUDA graph
-  ([measurements](https://github.com/KrispWaffle/intellect/tree/main/benchmarks/2026-11-22-nerve-chain-barrier)). Each
+  ([measurements](https://github.com/KrispWaffle/intellect/tree/main/benchmarks/2026-11-22-nerve-chain-barrier)).
+  On Blackwell the barrier between two stages also enables task chasing, as
+  libcuda's does. Each
   descriptor but the last also writes the number of stages finished to a word
   in host memory, which each run first sets to zero. It names the stage that
   was running if the GPU reports an error.

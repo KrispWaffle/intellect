@@ -85,6 +85,7 @@ void write_driver_parameters(std::uint8_t *constants, const DriverParameters &la
 void start_next(std::uint32_t *descriptor, const qmd::Format &format, std::uint64_t next) {
   const std::uint32_t once_every_sm_sees_its_writes = qmd::CWD_MEMBAR_TYPE_L1_MEMBAR;
   set(descriptor, format.cwd_membar_type, once_every_sm_sees_its_writes);
+  for (const qmd::Setting &s : format.starts_next) set(descriptor, s.field, s.value);
   set(descriptor, format.dependent_qmd0_pointer, next);
   set(descriptor, format.dependent_qmd0_action, qmd::DEPENDENT_QMD_ACTION_QMD_SCHEDULE);
   set(descriptor, format.dependent_qmd0_prefetch, 1);
