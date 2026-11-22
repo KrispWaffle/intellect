@@ -590,11 +590,12 @@ as the C renderer writes it, which runs each stage over its iterations. To run a
 entry you changed, clear `cpu_stages`: the JIT then calls the entry once on
 the caller's thread, as it does for LLVM and assembly.
 
-JIT needs a native GCC-compatible driver, such as GCC or clang, even when the
-library is built with MSVC. C is the default; LLVM needs clang, and assembly
-must use the native ABI. Foreign assembly ABIs are rejected. Compiler selection
-uses `JitOptions::compiler`, then the configured `INTELLECT_JIT_CC` or
-`INTELLECT_JIT_CLANG`, then PATH.
+The JIT compiles every backend's kernels with clang, even when the library is
+built with GCC or MSVC. C is the default, and assembly must use the native ABI.
+Foreign assembly ABIs are rejected. Compiler selection uses
+`JitOptions::compiler`, then the configured `INTELLECT_JIT_CLANG`, then `clang`
+on PATH. A compiler that is not clang, such as GCC, fails the compile with an
+error that says to install clang.
 
 Compilation failures throw exceptions with compiler diagnostics.
 `compile_timeout` defaults to 60 seconds. The JIT invokes the compiler directly,
@@ -620,11 +621,12 @@ systems do not enforce the limit.
 A compile that times out or exceeds the limit throws an error that says which,
 without the compiler's output. On Linux and macOS the JIT first sends SIGABRT
 to the compiler process using the most memory among those that catch it, and
-gives the compiler up to a second to end. GCC then names the function it was
-compiling, and the error names that stage:
+gives the compiler up to a second to end. clang then names the function it was
+compiling, a stage or the program entry it was inlined into, and the error names
+that stage:
 
 ```text
-jit: compiling stage 6 of the C kernel 'kernel' with '/usr/bin/gcc' used more than its 16 GiB memory limit; raise JitOptions::compile_memory_limit
+jit: compiling stage 6 of the C kernel 'kernel' with '/usr/bin/clang' used more than its 16 GiB memory limit; raise JitOptions::compile_memory_limit
 ```
 
 On POSIX the compiler runs with `TMPDIR` set to the compile's work directory,
@@ -663,7 +665,7 @@ symbols, but code loaded in memory has no file for them to read.
 
 The in-memory loader refuses objects it does not handle and the JIT then
 builds a shared library instead: thread-local storage, a constructor, a
-relocation type other than the ones GCC and clang write for `-fPIC` code, a
+relocation type other than the ones clang writes for `-fPIC` code, a
 symbol the process does not define, or a damaged object. Each refusal counts
 in `jit_detail::loader_fallbacks()`, and a [trace](viz.md) records the count
 and the latest reason in its run's `loaders`, under `fallbacks`, beside the

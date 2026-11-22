@@ -657,8 +657,8 @@ intellect --example broadcast --run --work-root build/jit-work
 # 11 12 13 21 22 23
 ```
 
-Native execution needs GCC or clang. Use clang for `--emit llvm`.
-Pass `--compiler FILE` to select a compiler executable and `--work-root DIR`
+Native execution needs clang, for every backend.
+Pass `--compiler FILE` to select a clang executable and `--work-root DIR`
 to choose where the JIT creates temporary files.
 
 ### Generate source
@@ -703,7 +703,7 @@ clang tools/neuron_driver.c build/neuron.ll -o build/neuron
 | `--no-opt` | Skip graph optimization. |
 | `--abi ABI` | Select `native`, `sysv`, or `windows` for `--emit asm`. The default is `native`. |
 | `--run` | Compile the kernel and print output values instead of source. |
-| `--compiler FILE` | Select a GCC-compatible compiler executable for native `--run`. |
+| `--compiler FILE` | Select the clang executable for native `--run`. |
 | `--work-root DIR` | Set the temporary JIT directory for native `--run`. |
 | `--compile-memory-limit SIZE` | Bound the memory of the native JIT's compile, such as `512M` or `8G`. |
 | `--device INDEX` | Select a nonnegative device index for `--emit cuda --run`. The default is `0`. |

@@ -19,7 +19,6 @@ def main():
     parser.add_argument('--cc', required=True)
     parser.add_argument('--scratch', required=True)
     parser.add_argument('--cuda', required=True, choices=['0', '1'])
-    parser.add_argument('--default-cc', action='store_true')
     args = parser.parse_args()
     scratch = Path(args.scratch).resolve()
     shutil.rmtree(scratch, ignore_errors=True)
@@ -86,11 +85,10 @@ def main():
             expect(f"disabled {' '.join(argv)}", argv, 1, stderr_has="CUDA runtime disabled",
                    stdout_empty=True, cwd=cwd)
             no_native_work(f"disabled {' '.join(argv)}", cwd)
-    if args.default_cc:
-        cwd = scratch / "default"
-        cwd.mkdir()
-        expect("default native --run", ["--run"], 0, stdout_has=NEURON, cwd=cwd)
-        no_native_work("default native --run cleanup", cwd)
+    cwd = scratch / "default"
+    cwd.mkdir()
+    expect("default native --run", ["--run"], 0, stdout_has=NEURON, cwd=cwd)
+    no_native_work("default native --run cleanup", cwd)
 
     if failed:
         print(f"execution.cli: {len(passed)} passed, {len(failed)} failed\n  " + "\n  ".join(failed))

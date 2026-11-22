@@ -87,9 +87,9 @@ cmake --build --preset debug --parallel
 ctest --preset debug --parallel 4
 ```
 
-- Requirements: CMake 3.21+, a C++20 compiler, Python 3.9+, and GCC or clang
-  for generated-code tests and native JIT execution. MSVC can build the library,
-  but does not replace that runtime compiler. Clang 15+ enables LLVM tests.
+- Requirements: CMake 3.21+, a C++20 compiler, Python 3.9+, and clang for
+  generated-code tests and native JIT execution. GCC and MSVC can build the
+  library, but do not replace that runtime compiler. Clang 15+ enables LLVM tests.
 - Before you test, read [the verify skill](.claude/skills/verify/SKILL.md). It
   maps changed paths to CTest labels and gives the commands for a machine other
   agents share, the configure switches that turn skips into failures, the known

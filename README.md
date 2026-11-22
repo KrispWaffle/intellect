@@ -45,7 +45,7 @@ program again. See the [CLI guide](docs/cli.md).
 ## Embed in your project
 
 You need CMake 3.21+ and a C++20 compiler. To run kernels with the native JIT,
-you also need GCC or Clang, even if you build your application with MSVC.
+you also need clang, even if you build your application with GCC or MSVC.
 CMake searches PATH and standard Windows LLVM installations automatically.
 Generating source alone does not need a runtime compiler or LLVM libraries.
 
@@ -108,7 +108,7 @@ shapes requires recompiling. Besides `tensor(shape, values)`, `zeros`, `ones`,
 
 ```cpp
 CompileOptions options{Device::cpu()};
-options.native.compiler = "/path/to/gcc"; // A single executable path.
+options.native.compiler = "/path/to/clang"; // A single executable path.
 auto kernel = Kernel::compile(x * w + bias, options);
 ```
 
@@ -414,7 +414,7 @@ cmake --build --preset debug --parallel
 ctest --preset debug --parallel 4
 ```
 
-Tests need Python 3.9+ and GCC or clang. Clang 15+ enables LLVM execution tests.
+Tests need Python 3.9+ and clang. Clang 15+ enables LLVM execution tests.
 
 ## Documentation
 

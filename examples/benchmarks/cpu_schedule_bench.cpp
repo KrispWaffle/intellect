@@ -702,7 +702,7 @@ int main(int argc, char **argv) {
                 "generate_c/generate_llvm; illegal stages keep scalar with a recorded reason\","
                 "\"block8\":\"as block4 with output_block 8\"},"
                 "\"compilers\":{\"c\":" << json_string(o.cc.string()) << ",\"llvm\":" << json_string(o.clang.string())
-             << "},\"compiler_note\":\"empty means JitKernel discovery (configured INTELLECT_JIT_CC/CLANG, then PATH)\","
+             << "},\"compiler_note\":\"empty means JitKernel discovery (configured INTELLECT_JIT_CLANG, then PATH)\","
                 "\"host_compiler\":" << json_string(host_compiler()) << ",\"affinity\":\"not pinned\","
                 "\"pairing\":\"per case and backend: compile scalar and each schedule that blocks a stage, one "
                 "checked first call each, then warmups and samples rotate so sample i runs schedule (i+p)%S "

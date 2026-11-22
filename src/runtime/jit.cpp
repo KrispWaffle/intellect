@@ -67,6 +67,11 @@ using cpu_detail::RangeEntry;
   throw std::invalid_argument("jit: " + msg);
 }
 
+static constexpr const char *install_clang =
+    "install clang (the clang package on Linux, Xcode's command line tools on macOS, the LLVM "
+    "installer on Windows), and set JitOptions::compiler or INTELLECT_JIT_CLANG to it if it is not "
+    "on PATH";
+
 static std::string backend_name(genType backend) {
   switch (backend) {
   case genType::C:
@@ -190,35 +195,17 @@ fs::path jit_detail::compiler_path(const JitOptions &options, genType backend) {
       fail("compiler '" + p.string() + "' is not an executable file");
     return p;
   }
-  std::vector<fs::path> configured;
-  std::vector<std::string> names;
-  if (backend == genType::LLVM) {
 #ifdef INTELLECT_JIT_CLANG
-    configured.emplace_back(INTELLECT_JIT_CLANG);
+  const fs::path configured = INTELLECT_JIT_CLANG;
+  if (configured.is_absolute() && process::is_program(configured))
+    return fs::path(configured).make_preferred();
+  const std::string tried = "'" + configured.string() + "', then 'clang' on PATH";
+#else
+  const std::string tried = "'clang' on PATH";
 #endif
-    names = {"clang"};
-  } else {
-#ifdef INTELLECT_JIT_CC
-    configured.emplace_back(INTELLECT_JIT_CC);
-#endif
-    names = {"cc", "gcc", "clang"};
-  }
-  for (auto &p : configured) {
-    if (p.is_absolute() && process::is_program(p))
-      return fs::path(p).make_preferred();
-  }
-  for (auto &n : names) {
-    if (auto found = process::find_program(n))
-      return found->make_preferred();
-  }
-  std::string tried;
-  for (auto &p : configured)
-    tried += "'" + p.string() + "', ";
-  for (auto &n : names)
-    tried += "'" + n + "' on PATH, ";
-  tried.resize(tried.size() - 2);
-  fail("no compiler for the " + backend_name(backend) + " backend (tried " +
-       tried + "); set JitOptions::compiler");
+  if (auto found = process::find_program("clang"))
+    return found->make_preferred();
+  fail("no clang for the " + backend_name(backend) + " backend (tried " + tried + "); " + install_clang);
 }
 
 #ifndef _WIN32
@@ -463,9 +450,9 @@ static std::string unique_symbol(std::string name, std::unordered_set<std::strin
   return name;
 }
 
-// GCC and clang add library calls the source never names, such as memcpy for
-// a copy loop and exp2f for powf(2, x), and those bind to a same-named
-// definition in the module.
+// clang adds library calls the source never names, such as memcpy for a copy
+// loop and exp2f for powf(2, x), and those bind to a same-named definition in
+// the module.
 static std::string module_source(const GeneratedKernel &k, const std::string &internal) {
   const std::string &name = k.kernel_name;
   if (k.backend == genType::C)
@@ -512,8 +499,8 @@ using ModuleSources = std::vector<SourceFile>;
 using StageNames = std::vector<std::pair<std::string, std::string>>;
 
 static std::vector<fs::path> common_args(std::span<const SourceFile> sources) {
-  // Generated code never reads errno. Without -fno-math-errno, GCC and clang
-  // keep sqrtf a call that may set it, so its loops do not vectorize.
+  // Generated code never reads errno. Without -fno-math-errno, clang keeps
+  // sqrtf a call that may set it, so its loops do not vectorize.
   std::vector<fs::path> args{"-std=c11", "-O2", "-fno-fast-math", "-ffp-contract=off",
                              "-fno-math-errno"};
 #ifndef _WIN32
@@ -619,7 +606,7 @@ static std::optional<std::string> cache_key(const fs::path &compiler, const Modu
   text("intellect-jit-1");
   text(INTELLECT_VERSION);
   text(host_architecture);
-  // Links such as clang++ or ccache's gcc resolve to one file but compile differently.
+  // Links such as clang++ or ccache's clang resolve to one file but compile differently.
   path(compiler);
   path(file);
   text(std::to_string(size));
@@ -639,8 +626,8 @@ static std::string utf8(const fs::path &p) {
   return {text.begin(), text.end()};
 }
 
-// The stage whose function the log names last: a compiler that reports where
-// it was when stopped, as GCC's cc1 does on SIGABRT, names it last.
+// The stage whose function the log names last: clang, stopped by SIGABRT,
+// ends its log with the function it was compiling.
 static const std::string *stopped_stage(const fs::path &log, const StageNames &stages) {
   std::ifstream in(log, std::ios::binary);
   const std::string text{std::istreambuf_iterator<char>(in), std::istreambuf_iterator<char>()};
@@ -672,12 +659,6 @@ static std::unique_ptr<process::Child> start_compiler(const fs::path &compiler,
   request.memory_limit = options.compile_memory_limit;
   request.report_grace = std::chrono::seconds(1);
 #ifdef _WIN32
-  // A configured MinGW gcc finds the DLLs of its own subprograms in its directory.
-  auto environment = process::current_environment();
-  const auto path = environment.find("PATH");
-  const auto rest = path == environment.end() || path->second.empty() ? "" : ";" + path->second;
-  environment["PATH"] = utf8(compiler.parent_path()) + rest;
-  request.environment = &environment;
   request.directory = log.parent_path();
 #else
   // The driver's temporary files and clang's crash reproducer then go with
@@ -823,10 +804,21 @@ size_t jit_detail::loader_fallbacks() {
   return fallbacks;
 }
 
+// Every module has a C source, and this stops any compiler but clang with a
+// message that says what to install.
+static ModuleSources clang_only(ModuleSources sources) {
+  for (auto &[name, text] : sources)
+    if (fs::path(name).extension() == ".c")
+      text = std::string("#ifndef __clang__\n#error \"intellect's CPU JIT compiles with clang: ") +
+             install_clang + "\"\n#endif\n" + text;
+  return sources;
+}
+
 class CompiledModule {
 public:
-  CompiledModule(genType backend, const ModuleSources &sources, const JitOptions &options,
+  CompiledModule(genType backend, const ModuleSources &unchecked, const JitOptions &options,
                  const std::string &what, const StageNames &stages) {
+    const auto sources = clang_only(unchecked);
     const auto compiler = jit_detail::compiler_path(options, backend);
     viz::run_detail("compilers", backend_name(backend), compiler.string());
     auto root = fs::absolute(options.work_root.empty() ? fs::temp_directory_path() : options.work_root);
@@ -904,13 +896,20 @@ jit_detail::ProgramModule::ProgramModule(
     for (size_t s = 0; s < source_stages(kernel); s++)
       renames.emplace_back(stage_name(kernel.kernel_name, s),
                            unique_symbol(stage_name(base, s), symbols));
+    const auto described = [&](size_t s) {
+      return "stage " + std::to_string(s) + " of kernel " + std::to_string(k) + " ('" + kernel.kernel_name +
+             "') in the C program";
+    };
     for (size_t s = 0; s < source_stages(kernel); s++)
-      stages.emplace_back(renames[s + 1].second, "stage " + std::to_string(s) + " of kernel " +
-                                                     std::to_string(k) + " ('" + kernel.kernel_name +
-                                                     "') in the C program");
+      stages.emplace_back(renames[s + 1].second, described(s));
     auto &stage_entries = entries.emplace_back();
-    for (size_t s = 0; s < calls[k].size(); s++)
+    for (size_t s = 0; s < calls[k].size(); s++) {
       stage_entries.push_back(unique_symbol(base + "_entry_" + std::to_string(s), symbols));
+      // clang inlines a stage into its entry, its only caller, and then names
+      // the entry when stopped.
+      if (calls[k][s].ranged)
+        stages.emplace_back(stage_entries.back(), described(s));
+    }
     for (const auto &[from, to] : renames)
       combined += "#define " + from + " " + to + "\n";
     combined += kernel.source + "\n" + entry_source(kernel, calls[k], stage_entries);

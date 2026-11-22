@@ -18,7 +18,7 @@ intellect_add_test(example.ir TIMEOUT 60 LABELS examples schedule WORKING_DIRECT
 intellect_test_work_dir(emit_dir examples/emit_program-test)
 intellect_add_test(example.emit_program TIMEOUT 60 LABELS examples WORKING_DIRECTORY "${example_dir}"
     COMMAND "${CMAKE_COMMAND}" "-DINTELLECT=$<TARGET_FILE:intellect>" "-DCACHE=${example_cache}"
-        "-DEXAMPLE=${examples}/codegen/emit_program.cpp" "-DCC=${INTELLECT_TEST_CC}" "-DWORK_DIR=${emit_dir}"
+        "-DEXAMPLE=${examples}/codegen/emit_program.cpp" "-DCC=${INTELLECT_JIT_CLANG}" "-DWORK_DIR=${emit_dir}"
         -P "${CMAKE_CURRENT_SOURCE_DIR}/run_emit_program.cmake"
     EXPECT_OUTPUT "^-2 -2 10 4 10\n$")
 
@@ -27,21 +27,19 @@ intellect_test_work_dir(execution_dir examples/execution-test)
 intellect_add_test(example.execution TIMEOUT 90 LABELS examples execution jit
     WORKING_DIRECTORY "${example_dir}"
     COMMAND ${run_example} "${examples}/basics/execution.cpp"
-        --compiler "${INTELLECT_TEST_CC}" --work-root "${execution_dir}/c"
+        --compiler "${INTELLECT_JIT_CLANG}" --work-root "${execution_dir}/c"
     EXPECT_OUTPUT "19 21 23")
-if(INTELLECT_CLANG)
-    intellect_add_test(example.execution.llvm TIMEOUT 90 LABELS examples execution jit llvm
-        WORKING_DIRECTORY "${example_dir}"
-        COMMAND ${run_example} "${examples}/basics/execution.cpp"
-            --backend llvm --compiler "${INTELLECT_CLANG}"
-            --work-root "${execution_dir}/llvm"
-        EXPECT_OUTPUT "19 21 23")
-endif()
+intellect_add_test(example.execution.llvm TIMEOUT 90 LABELS examples execution jit llvm
+    WORKING_DIRECTORY "${example_dir}"
+    COMMAND ${run_example} "${examples}/basics/execution.cpp"
+        --backend llvm --compiler "${INTELLECT_JIT_CLANG}"
+        --work-root "${execution_dir}/llvm"
+    EXPECT_OUTPUT "19 21 23")
 if(CMAKE_SYSTEM_PROCESSOR MATCHES "^(x86_64|AMD64|amd64)$")
     intellect_add_test(example.execution.asm TIMEOUT 90 LABELS examples execution jit asm
         WORKING_DIRECTORY "${example_dir}"
         COMMAND ${run_example} "${examples}/basics/execution.cpp"
-            --backend asm --compiler "${INTELLECT_TEST_CC}"
+            --backend asm --compiler "${INTELLECT_JIT_CLANG}"
             --work-root "${execution_dir}/asm"
         EXPECT_OUTPUT "19 21 23")
 endif()
@@ -121,27 +119,25 @@ endif()
 intellect_test_work_dir(matmul_dir examples/matmul-bench-test)
 intellect_add_test(example.matmul_bench TIMEOUT 90 LABELS examples jit WORKING_DIRECTORY "${example_dir}"
     COMMAND example_matmul_bench --size 16 --reports 1 --threads 2 --kernel-threads 2
-        --work-root "${matmul_dir}" --compiler "${INTELLECT_TEST_CC}"
+        --work-root "${matmul_dir}" --compiler "${INTELLECT_JIT_CLANG}"
     EXPECT_OUTPUT "Each call may use (2 kernel threads|1 kernel threads, every CPU).*GFLOP/s.*Timed results verified")
 intellect_add_test(example.matmul_bench_aot TIMEOUT 90 LABELS examples WORKING_DIRECTORY "${example_dir}"
     COMMAND example_matmul_bench_aot --reports 1 --threads 2
     EXPECT_OUTPUT "GFLOP/s.*Timed results verified")
 set(cpu_bench_clang)
-if(INTELLECT_CLANG)
-    list(APPEND cpu_bench_clang --clang "${INTELLECT_CLANG}")
-endif()
+set(cpu_bench_clang --clang "${INTELLECT_JIT_CLANG}")
 intellect_test_work_dir(cpu_bench_dir examples/cpu-schedule-bench-test)
 intellect_add_test(example.cpu_schedule_bench TIMEOUT 600 LABELS examples jit schedule
     WORKING_DIRECTORY "${example_dir}"
     COMMAND Python3::Interpreter "${CMAKE_CURRENT_SOURCE_DIR}/test_cuda_bench.py"
         --cpu-exe "$<TARGET_FILE:example_cpu_schedule_bench>" --work-dir "${cpu_bench_dir}"
-        --cc "${INTELLECT_TEST_CC}" ${cpu_bench_clang})
+        --cc "${INTELLECT_JIT_CLANG}" ${cpu_bench_clang})
 intellect_test_work_dir(cpu_corpus_dir examples/cpu-schedule-bench-corpus-test)
 intellect_add_test(example.cpu_schedule_bench.corpus TIMEOUT 600 LABELS examples jit schedule
     WORKING_DIRECTORY "${example_dir}"
     COMMAND Python3::Interpreter "${CMAKE_CURRENT_SOURCE_DIR}/test_cuda_bench.py"
         --cpu-exe "$<TARGET_FILE:example_cpu_schedule_bench>" --work-dir "${cpu_corpus_dir}"
-        --cc "${INTELLECT_TEST_CC}" ${cpu_bench_clang} --verify-corpus)
+        --cc "${INTELLECT_JIT_CLANG}" ${cpu_bench_clang} --verify-corpus)
 
 intellect_add_test(example.kernel_analysis TIMEOUT 120 LABELS examples jit WORKING_DIRECTORY "${example_dir}"
     COMMAND example_kernel_analysis --size 8 --samples 3
@@ -152,7 +148,7 @@ intellect_add_test(example.pytorch_bench TIMEOUT 120 LABELS examples jit
     WORKING_DIRECTORY "${example_dir}"
     COMMAND Python3::Interpreter "${CMAKE_CURRENT_SOURCE_DIR}/test_pytorch_bench.py"
         --exe "$<TARGET_FILE:example_pytorch_bench>" --work-dir "${pytorch_bench_dir}"
-        --compiler "${INTELLECT_TEST_CC}")
+        --compiler "${INTELLECT_JIT_CLANG}")
 intellect_add_test(example.pytorch_driver TIMEOUT 60 LABELS examples
     COMMAND Python3::Interpreter "${CMAKE_CURRENT_SOURCE_DIR}/test_pytorch_driver.py")
 

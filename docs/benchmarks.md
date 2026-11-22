@@ -115,8 +115,8 @@ cmake -S . -B build/comparison -DCMAKE_BUILD_TYPE=Release -DINTELLECT_ENABLE_CUD
 cmake --build build/comparison --config Release --target example_pytorch_bench --parallel 4
 ```
 
-Use a GCC-compatible compiler on PATH for the CPU C JIT, or configure
-`INTELLECT_JIT_CC` / pass `--compiler /path/to/clang`. On Windows, use the local
+Put clang on PATH for the CPU JIT, or configure `INTELLECT_JIT_CLANG` / pass
+`--compiler /path/to/clang`. On Windows, use the local
 Visual Studio generator and CUDA configuration described in [testing](testing.md#local-gpu-runner).
 The executable is `build/comparison/examples/pytorch_bench` for single-configuration
 generators, or `build/comparison/examples/Release/pytorch_bench.exe` for Visual Studio.

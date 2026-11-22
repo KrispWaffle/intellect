@@ -482,7 +482,9 @@ void compile_cache(JitOptions opts, const fs::path &root, const fs::path &sleepe
   fs::copy_file(minus_record, plus_record, fs::copy_options::overwrite_existing);
   equal(run_poisoned(JitKernel::compile(plus, keep), "plus from minus's record"), {-1, 0, 1});
   const auto kept = only_directory(opts.work_root);
-  check(read_bytes(kept / "kernel.c") == "#define kernel intellect_jit_kernel\n" + plus.source,
+  const auto kept_source = read_bytes(kept / "kernel.c");
+  check(kept_source.starts_with("#ifndef __clang__\n") &&
+            kept_source.ends_with("#endif\n#define kernel intellect_jit_kernel\n" + plus.source),
         "a hit writes the kernel source, which the module defines under its internal name");
   check(fs::exists(kept / "entry.c") &&
             (elf_loader::supported ? fs::exists(kept / "kernel.o") && fs::exists(kept / "entry.o")
@@ -754,7 +756,7 @@ void memory_limit(JitOptions opts, const fs::path &hog) {
   check(message.find("used more than its 256 MiB memory limit; raise JitOptions::compile_memory_limit") !=
                 std::string::npos && message.find("timed out") == std::string::npos,
         "the error names the memory limit and the option that raises it: " + message);
-  check(message.find("In function") == std::string::npos, "a stopped compiler's report stays out: " + message);
+  check(message.find("Running pass") == std::string::npos, "a stopped compiler's report stays out: " + message);
 #ifndef _WIN32
   check(message.find(stage) != std::string::npos, "the error names the stage the compiler reported: " + message);
 #endif
@@ -798,12 +800,10 @@ int main(int argc, char **argv) {
   static_assert(std::is_nothrow_move_constructible_v<JitKernel>);
   try {
     fs::path root, cc, clang, sleeper, hog;
-    bool required=false, default_cc=false, default_clang=false;
+    bool required=false;
     for (int i=1;i<argc;++i) {
       std::string a=argv[i];
       if (a=="--require-llvm") required=true;
-      else if (a=="--default-cc") default_cc=true;
-      else if (a=="--default-clang") default_clang=true;
       else if (i+1<argc && a=="--work-root") root=argv[++i];
       else if (i+1<argc && a=="--cc") cc=argv[++i];
       else if (i+1<argc && a=="--clang") clang=argv[++i];
@@ -905,8 +905,23 @@ int main(int argc, char **argv) {
       auto other=JitKernel::compile(graph,go,opts); other=std::move(moved); equal(other.run(),{3,4,5});
     }
     check(entries(opts.work_root)==0,"move unload cleanup");
-    if (default_cc) { auto d=opts; d.compiler.clear(); auto k=JitKernel::compile(graph,go,d); equal(k.run(),{3,4,5}); }
-    if (default_clang) { auto d=opts; d.compiler.clear(); auto lg=go; lg.backend=genType::LLVM; auto k=JitKernel::compile(graph,lg,d); equal(k.run(),{3,4,5}); }
+    { auto d=opts; d.compiler.clear(); auto k=JitKernel::compile(graph,go,d); equal(k.run(),{3,4,5}); }
+#ifndef _WIN32
+    {
+      const auto not_clang=opts.work_root.parent_path()/"not clang";
+      std::ofstream(not_clang) << "#!/bin/sh\nexec '" << fs::absolute(cc).string() << "' -U__clang__ \"$@\"\n";
+      fs::permissions(not_clang,fs::perms::owner_all);
+      auto d=opts; d.compiler=not_clang;
+      for (auto backend : {genType::C, genType::LLVM}) {
+        auto g=go; g.backend=backend;
+        const auto message=rejects<std::runtime_error>([&]{ JitKernel::compile(graph,g,d); },"a compiler that is not clang");
+        check(message.find("intellect's CPU JIT compiles with clang: install clang")!=std::string::npos,
+              "the error says to install clang: "+message);
+      }
+      fs::remove(not_clang);
+    }
+#endif
+    { auto d=opts; d.compiler.clear(); auto lg=go; lg.backend=genType::LLVM; auto k=JitKernel::compile(graph,lg,d); equal(k.run(),{3,4,5}); }
     auto generated=generate(graph);
     auto mutant=generated;
     mutant.source="void " + mutant.kernel_name + "(float *a, float *out) { for(int i=0;i<3;++i) out[i]=a[i]-2.0f; }";

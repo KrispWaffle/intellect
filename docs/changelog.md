@@ -18,6 +18,14 @@ collapsed. -->
 
     ### Breaking changes
 
+    - The CPU JIT compiles C, assembly and LLVM IR kernels with clang only. GCC
+      and other compilers are refused with an error that says to install clang:
+      the `clang` package on Linux (Ubuntu's `build-essential` ships GCC only),
+      Xcode's command line tools on macOS, LLVM's installer on Windows in place
+      of MinGW GCC. The CMake settings `INTELLECT_JIT_CC`, `INTELLECT_TEST_CC`,
+      `INTELLECT_CLANG` and `INTELLECT_REQUIRE_LLVM` are gone;
+      `INTELLECT_JIT_CLANG` names the compiler for the JIT and the tests.
+      ([#PR_CLANG](https://github.com/KrispWaffle/intellect/pull/PR_CLANG))
     - With `reuse_device_buffers`, a CUDA kernel skips an input whose tensor's
       `version` has not moved since its last upload, as Nerve and WebGPU kernels do
       and CUDA `jit()` functions do for captured tensors, instead of comparing it

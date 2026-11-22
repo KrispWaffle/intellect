@@ -142,16 +142,14 @@ set_property(SOURCE src/runtime/jit.cpp src/runtime/schedule_search.cpp src/viz/
     COMPILE_DEFINITIONS "INTELLECT_VERSION=\"${PROJECT_VERSION}\"")
 
 include(cmake/Compilers.cmake)
-foreach(variable INTELLECT_JIT_CC INTELLECT_JIT_CLANG)
-    if(${variable})
-        file(TO_CMAKE_PATH "${${variable}}" jit_compiler)
-        set_property(SOURCE src/runtime/jit.cpp APPEND PROPERTY
-            COMPILE_DEFINITIONS "${variable}=\"${jit_compiler}\"")
-        message(STATUS "JIT default ${variable}: ${jit_compiler}")
-    else()
-        message(STATUS "JIT default ${variable}: not configured (searched on PATH at run time)")
-    endif()
-endforeach()
+if(INTELLECT_JIT_CLANG)
+    file(TO_CMAKE_PATH "${INTELLECT_JIT_CLANG}" jit_compiler)
+    set_property(SOURCE src/runtime/jit.cpp APPEND PROPERTY
+        COMPILE_DEFINITIONS "INTELLECT_JIT_CLANG=\"${jit_compiler}\"")
+    message(STATUS "JIT default INTELLECT_JIT_CLANG: ${jit_compiler}")
+else()
+    message(STATUS "JIT default INTELLECT_JIT_CLANG: not configured (searched on PATH at run time)")
+endif()
 
 option(INTELLECT_BUILD_CLI "Build the intellect command-line tool" ${PROJECT_IS_TOP_LEVEL})
 if(INTELLECT_BUILD_CLI)

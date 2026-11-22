@@ -93,7 +93,7 @@ std::string name(Backend b) {
 
 struct Config {
   fs::path root, cc, clang, sleeper;
-  bool required_llvm = false, default_cc = false, default_clang = false;
+  bool required_llvm = false;
 } config;
 
 fs::path work() { return config.root / "work"; }
@@ -170,7 +170,7 @@ void defaults() {
   auto a = tensor({3}, {1, 2, 3});
   auto graph = a + tensor(2.0f);
   const auto jit_dir = fs::temp_directory_path();
-  if (config.default_cc) {
+  {
     auto expected = generate(graph);
     auto verify = [&](Kernel k, const std::string &what) {
       check(k.device() == Device::cpu() && k.backend() == Backend::C, what + " selects CPU/C");
@@ -194,7 +194,6 @@ void defaults() {
     fs::remove_all(fs::directory_iterator(jit_dir)->path());
   }
   for (auto backend : {Backend::C, Backend::ASM, Backend::LLVM}) {
-    if (!(backend == Backend::LLVM ? config.default_clang : config.default_cc)) continue;
     auto g = generate(graph, gen(backend));
     for (int form = 0; form < 2; ++form) {
       auto k = form ? Kernel::compile(g, {}) : Kernel::compile(g);
@@ -708,8 +707,6 @@ int main(int argc, char **argv) {
     for (int i = 1; i < argc; ++i) {
       std::string a = argv[i];
       if (a == "--require-llvm") config.required_llvm = true;
-      else if (a == "--default-cc") config.default_cc = true;
-      else if (a == "--default-clang") config.default_clang = true;
       else if (i + 1 < argc && a == "--work-root") config.root = argv[++i];
       else if (i + 1 < argc && a == "--cc") config.cc = argv[++i];
       else if (i + 1 < argc && a == "--clang") config.clang = argv[++i];
@@ -745,9 +742,7 @@ int main(int argc, char **argv) {
           "final cleanup");
     fs::current_path(original);
     fs::remove_all(config.root);
-    std::cout << "Execution: " << checks << " checks passed (default C "
-              << (config.default_cc ? "on" : "off") << ", default LLVM " << (config.default_clang ? "on" : "off")
-              << ", LLVM " << (config.clang.empty() ? "absent" : "on") << ", CUDA runtime "
+    std::cout << "Execution: " << checks << " checks passed (LLVM " << (config.clang.empty() ? "absent" : "on") << ", CUDA runtime "
               << (INTELLECT_ENABLE_CUDA ? "enabled" : "disabled") << ")\n";
     return 0;
   } catch (const std::exception &e) {

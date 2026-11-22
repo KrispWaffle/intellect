@@ -29,10 +29,9 @@
     {
       "name": "ci",
       "hidden": true,
-      "description": "Ninja, LLVM tests required, examples on. Compilers come from the command line.",
+      "description": "Ninja, examples on. Compilers come from the command line.",
       "generator": "Ninja",
       "cacheVariables": {
-        "INTELLECT_REQUIRE_LLVM": true,
         "INTELLECT_BUILD_EXAMPLES": true
       }
     },
@@ -62,8 +61,7 @@
       "cacheVariables": {
         "INTELLECT_BUILD_EXAMPLES": true,
         "INTELLECT_ENABLE_CUDA": true,
-        "INTELLECT_REQUIRE_CUDA_TESTS": true,
-        "INTELLECT_REQUIRE_LLVM": true
+        "INTELLECT_REQUIRE_CUDA_TESTS": true
       }
     }
   ],
