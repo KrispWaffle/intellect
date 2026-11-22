@@ -602,9 +602,8 @@ Compilation failures throw exceptions with compiler diagnostics.
 without a shell, so on Windows the compiler must be an `.exe`.
 
 `compile_memory_limit` bounds the bytes the compiler and every process it
-starts hold together. A JitKernel loaded in memory runs one compiler per
-source at once, its kernel's and its entry's, and each has the whole limit;
-the entry's needs little. It defaults to `default_compile_memory_limit()`: half the
+starts hold together. The JIT runs one compiler per source at once (see
+[loading modules](#loading-modules)), and each has the whole limit. It defaults to `default_compile_memory_limit()`: half the
 machine's physical memory, at most 16 GiB. With GCC 13.3, the largest kernel
 measured, a 96-layer transformer's training step, compiles in 9 GiB, while one
 generated kernel once grew past 50 GB, which the limit stops in under half a
@@ -646,9 +645,21 @@ first, so these rules hold for cached modules too.
 
 ### Loading modules
 
-On Linux x86-64 the JIT compiles each source to an object (`kernel.o`,
-`entry.o`, or `program.o`, one compiler per source, at once) and loads the
-objects in memory: no linker and no module file. Its loader maps the objects
+clang spends a compile in `-O2`'s passes over the whole file, so the JIT
+splits a large C kernel and a CPU program into several files and compiles
+them at once. A C kernel splits before its stage functions, a program between
+its kernels and before each kernel's stage functions. Each file holds about an
+equal share of the source and at least about 2 KB, and there are at most as
+many files as the process may use CPUs: `kernel-0.c` to `kernel-<n>.c` or
+`program-0.c` to `program-<n>.c`, or `kernel.c` or `program.c` when one file
+holds it all. Every file starts with the text before the kernel's first stage
+function and a prototype of each stage. On the Ryzen 7 7800X3D a two-layer
+transformer's training step compiles in about a fifth of the time it takes in
+one file ([measurements](https://github.com/KrispWaffle/intellect/blob/main/benchmarks/2026-11-22-clang-compile-time/README.md)).
+
+On Linux x86-64 the JIT compiles each source to an object (`kernel.o` or
+`kernel-<i>.o`, `entry.o`, `program.o` or `program-<i>.o`, one compiler per
+source, at once) and loads the objects in memory: no linker and no module file. Its loader maps the objects
 writable, applies their relocations, then makes code read and execute only and
 constants read only, so no page is ever writable and executable. The objects'
 own global definitions bind first, as `-Wl,-Bsymbolic` binds a shared
@@ -657,9 +668,9 @@ same code as from a shared library. Destroying the kernel unmaps it. A miss
 skips the link, and a JitKernel's entry compiles beside its kernel; a hit is
 as fast as before ([JIT loading](performance.md#jit-loading)).
 
-Elsewhere, and with `JitOptions::shared_library = true`, the JIT links a
-shared library (`module.so`, `module.dylib` or `module.dll`) and loads it with
-`dlopen` or `LoadLibraryExW`. Set `shared_library` to debug or profile
+Elsewhere, and with `JitOptions::shared_library = true`, the JIT compiles the
+same objects at once, links them into a shared library (`module.so`,
+`module.dylib` or `module.dll`) and loads it with `dlopen` or `LoadLibraryExW`. Set `shared_library` to debug or profile
 generated code: gdb, perf and other profilers find a shared library's
 symbols, but code loaded in memory has no file for them to read.
 

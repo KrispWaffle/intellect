@@ -13,6 +13,10 @@ struct LoadedStage {
 };
 
 void run(const LoadedStage &, float **arguments);
+
+// The CPUs the process may run on: on Linux its main thread's affinity mask,
+// capped by a cgroup v2 CPU quota.
+unsigned available_cpus();
 }
 
 #endif

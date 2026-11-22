@@ -444,12 +444,15 @@ void combined_module() {
     for (const auto &entry : fs::directory_iterator(options.native.work_root))
       if (entry.is_directory()) directories.push_back(entry.path());
     check(directories.size() == 1, "all program stages share one JIT module directory");
-    std::ifstream file(directories.front() / "program.c", std::ios::binary);
-    check(file.good(), "program emits one C translation unit");
-    const std::string source{std::istreambuf_iterator<char>(file), {}};
+    std::string source;
+    for (const auto &entry : fs::directory_iterator(directories.front()))
+      if (entry.path().extension() == ".c" && entry.path().stem().string().starts_with("program")) {
+        std::ifstream file(entry.path(), std::ios::binary);
+        source.append(std::istreambuf_iterator<char>(file), {});
+      }
     for (const auto &stage : plan.stages)
       check(source.find("void " + stage.kernel.kernel_name + "(") != std::string::npos,
-            "translation unit contains every stage");
+            "the program's C files define every stage");
     upload_inputs(program);
     program.run();
     same(read(program, plan.results[0]), {13}, "combined module reduction");
@@ -592,8 +595,13 @@ void cached_module() {
   size_t builds = 0, compiled = 0;
   for (const auto &entry : fs::directory_iterator(cached.native.work_root)) {
     ++builds;
-    compiled += fs::exists(entry.path() / "compiler.log") || fs::exists(entry.path() / "program.log");
-    check(fs::exists(entry.path() / "program.c"), "every build writes its program source");
+    compiled += std::any_of(fs::directory_iterator(entry.path()), fs::directory_iterator(),
+                            [](const fs::directory_entry &file) { return file.path().extension() == ".log"; });
+    check(std::any_of(fs::directory_iterator(entry.path()), fs::directory_iterator(),
+                      [](const fs::directory_entry &file) {
+                        return file.path().extension() == ".c" && file.path().stem().string().starts_with("program");
+                      }),
+          "every build writes its program source");
   }
   check(builds == 2 && compiled == 1, "the second build of a program is a cache hit");
   check(std::distance(fs::directory_iterator(cached.native.compile_cache_directory),

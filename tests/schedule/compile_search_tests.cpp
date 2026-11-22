@@ -83,14 +83,17 @@ fs::path breaking_compiler(const fs::path &dir, const fs::path &compiler,
     std::ofstream(file, std::ios::binary) << spared[i];
     sources += " '" + file.string() + "'";
   }
-  // The JIT writes a C module as a #define of the kernel's internal symbol and
-  // then the generated source, so a spared source is the end of kernel.c.
+  // The JIT writes a C kernel as one or more files, each a header (the clang
+  // guard, the kernel's internal #define, its prelude and, when split, stage
+  // prototypes) and then a run of the generated source from a stage's
+  // definition on. A file is spared when that run is part of a spared source.
   const fs::path script = dir / "cc";
-  std::ofstream(script) << "#!/bin/sh\nfor a in \"$@\"; do case \"$a\" in *kernel.c)\n"
+  std::ofstream(script) << "#!/bin/sh\nfor a in \"$@\"; do case \"$a\" in *kernel.c|*kernel-*.c)\n"
                         << "  grep -qF '" << required_text << "' \"$a\" || continue\n"
                         << "  for r in" << sources
-                        << "; do tail -c \"$(wc -c < \"$r\")\" \"$a\" | cmp -s - \"$r\" && continue 2; done\n"
-                        << "  sed -i '" << edit << "' \"$a\" && echo \"$a\" >> '" << (dir / "broken.log").string()
+                        << "; do awk 'FNR == NR { s = s $0 \"\\n\"; next } /^void .*[)] [{]$/ { on = 1 }"
+                        << " on { b = b $0 \"\\n\" } END { exit !index(s, b) }' \"$r\" \"$a\" && continue 2; done\n"
+                        << "  sed -i '" << edit << "' \"$a\" && dirname \"$a\" >> '" << (dir / "broken.log").string()
                         << "';;\nesac; done\nexec '" << compiler.string() << "' \"$@\"\n";
   fs::permissions(script, fs::perms::owner_all);
   return script;
@@ -98,10 +101,10 @@ fs::path breaking_compiler(const fs::path &dir, const fs::path &compiler,
 
 size_t broken_modules(const fs::path &dir) {
   std::ifstream in(dir / "broken.log");
-  size_t n = 0;
+  std::set<std::string> modules;
   for (std::string line; std::getline(in, line);)
-    ++n;
-  return n;
+    modules.insert(line);
+  return modules.size();
 }
 
 std::shared_ptr<Tensor> uniform(std::vector<int> shape) { return nn::uniform(std::move(shape), -1.0f, 1.0f); }

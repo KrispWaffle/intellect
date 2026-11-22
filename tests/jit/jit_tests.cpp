@@ -1,3 +1,4 @@
+#include "runtime/cpu_pool.hpp"
 #include "runtime/elf_loader.hpp"
 #include "runtime/jit.hpp"
 #include "runtime/jit_internal.hpp"
@@ -686,8 +687,9 @@ void in_memory_loading(const JitOptions &opts, const fs::path &root) {
   auto linked = keep;
   linked.shared_library = true;
   equal(run_poisoned(JitKernel::compile(plus, linked), "a kept shared library"), {3, 4, 5});
-  check(files() == std::set<std::string>{"compiler.log", "entry.c", "kernel.c", "module.so"},
-        "shared_library links a module in the work directory");
+  check(files() == std::set<std::string>{"compiler.log", "entry.c", "entry.log", "entry.o", "kernel.c",
+                                         "kernel.log", "kernel.o", "module.so"},
+        "shared_library links the objects into a module in the work directory");
 
   const auto fallbacks = jit_detail::loader_fallbacks();
   GenerateOptions assembly;
@@ -738,6 +740,32 @@ void in_memory_loading(const JitOptions &opts, const fs::path &root) {
 }
 }
 
+// A C kernel of several stages compiles as several files at once, one per
+// run of stages, with the bits of the same source compiled whole.
+void split_kernel(const JitOptions &opts) {
+  nn::manual_seed(29);
+  auto x = nn::uniform({16, 64}), w = nn::uniform({64, 48});
+  const auto staged = generate(nn::softmax(relu(matmul(x, w)), 1) + mean(x, {1}, true));
+  check(staged.cpu_stages.size() >= 4, "the kernel has several stages");
+  for (bool shared : {false, true}) {
+    auto kept = opts;
+    kept.keep_artifacts = true;
+    kept.shared_library = shared;
+    const std::string what = shared ? "a split kernel's shared library" : "a split kernel";
+    const auto split = run_poisoned(JitKernel::compile(staged, kept), what);
+    size_t files = 0;
+    const auto dir = only_directory(opts.work_root);
+    for (const auto &entry : fs::directory_iterator(dir))
+      files += entry.path().stem().string().starts_with("kernel-") && entry.path().extension() == ".c";
+    fs::remove_all(dir);
+    check(cpu_detail::available_cpus() == 1 ? files == 0 : files >= 2, what + " compiles as several files");
+    auto whole = staged;
+    whole.cpu_stages.clear();
+    same_bits(split, run_poisoned(JitKernel::compile(whole, opts), "the kernel compiled whole"),
+              what + " gives the bits of the kernel compiled whole");
+  }
+}
+
 void memory_limit(JitOptions opts, const fs::path &hog) {
   using namespace std::chrono_literals;
   check(JitOptions{}.compile_memory_limit == default_compile_memory_limit() &&
@@ -747,8 +775,12 @@ void memory_limit(JitOptions opts, const fs::path &hog) {
   opts.compiler = hog;
   const auto staged = generate(nn::softmax(tensor({2, 3}, {1, 2, 3, 4, 5, 6}), 1));
   check(staged.cpu_stages.size() >= 2, "the kernel has several stages");
-  const auto stage = "compiling stage " + std::to_string(staged.cpu_stages.size() - 1) + " of the C kernel '" +
-                     staged.kernel_name + "' with";
+  // The kernel's files compile at once, so the first file's last stage is
+  // the one the error names.
+  const auto names_stage = [&](const std::string &message) {
+    return message.starts_with("jit: compiling stage ") &&
+           message.find(" of the C kernel '" + staged.kernel_name + "' with") != std::string::npos;
+  };
   auto limited = opts;
   limited.compile_memory_limit = std::uint64_t{256} << 20;
   auto message = rejects<std::runtime_error>([&] { JitKernel::compile(staged, limited); },
@@ -758,19 +790,18 @@ void memory_limit(JitOptions opts, const fs::path &hog) {
         "the error names the memory limit and the option that raises it: " + message);
   check(message.find("Running pass") == std::string::npos, "a stopped compiler's report stays out: " + message);
 #ifndef _WIN32
-  check(message.find(stage) != std::string::npos, "the error names the stage the compiler reported: " + message);
+  check(names_stage(message), "the error names the stage the compiler reported: " + message);
 #endif
   message = rejects<std::runtime_error>([&] { JitKernel::compile(staged, opts); }, "the hog under the default limit");
   const bool in_memory = elf_loader::supported && !opts.shared_library;
-  check(message.find(in_memory ? "produced no kernel.o" : "produced no module") != std::string::npos,
-        "the default limit leaves 384 MiB: " + message);
+  check(message.find("produced no kernel") != std::string::npos, "the default limit leaves 384 MiB: " + message);
   auto slow = opts;
   slow.compile_timeout = 700ms;
   message = rejects<std::runtime_error>([&] { JitKernel::compile(staged, slow); }, "a compile past its timeout");
   check(message.find("timed out after 700 ms") != std::string::npos && message.find("used more than") == std::string::npos,
         "the timeout error says it timed out: " + message);
 #ifndef _WIN32
-  check(message.find(stage) != std::string::npos, "the timeout error names the stage: " + message);
+  check(names_stage(message), "the timeout error names the stage: " + message);
 #endif
   auto zero = opts;
   zero.compile_memory_limit = 0;
@@ -1008,6 +1039,7 @@ int main(int argc, char **argv) {
     default_cache_directory();
 #endif
     sha256_digests();
+    split_kernel(opts);
     compile_cache(opts, root, sleeper);
     if (elf_loader::supported) {
       loaders_agree(opts, clang);

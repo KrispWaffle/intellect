@@ -36,10 +36,13 @@ inline void log_stages(GeneratedKernel &k, const std::filesystem::path &log,
   const std::string path = log.generic_string();
   if (k.backend != genType::C || path.find_first_of("\"\\") != std::string::npos)
     throw std::invalid_argument("log_stages needs C source and a plain log path");
+  // The clock and the thread count are weak, so a program the JIT compiles as
+  // several files keeps one of each.
   std::string head =
       "#include <stdio.h>\n#include <time.h>\n#ifndef STAGE_LOG\n#define STAGE_LOG\n"
-      "static unsigned long stage_log_clock;\nstatic int stage_log_threads, stage_log_lock;\n"
-      "static _Thread_local int stage_log_thread;\n"
+      "__attribute__((weak)) unsigned long stage_log_clock;\n"
+      "__attribute__((weak)) int stage_log_threads, stage_log_lock;\n"
+      "__attribute__((weak)) _Thread_local int stage_log_thread;\n"
       "static void stage_log_wait(unsigned long long *entered, unsigned long long alone,\n"
       "                           int seconds, const char *name) {\n"
       "  struct timespec start, now;\n"
