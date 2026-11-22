@@ -12,7 +12,9 @@ cd "$(dirname "$0")" || exit 1
 mkdir -p "$OUT" || exit 1
 CACHE=$(mktemp -d) || exit 1
 cleanup() {
-  [ -e "$CACHE/wanted" ] && rm -f "$QUIET_REQUEST"
+  kill "$!" 2> /dev/null && wait "$!"
+  rm -f "$QUIET_REQUEST.$$"
+  [ "$(cat "$QUIET_REQUEST" 2> /dev/null)" = $$ ] && rm -f "$QUIET_REQUEST"
   rm -rf "$CACHE"
 }
 trap cleanup EXIT
@@ -50,8 +52,9 @@ for pass in 1 2; do
   for side in A B; do
     eval program=\$program_$side
     waited=$(date +%s)
-    (sleep 1800 && [ ! -e "$QUIET_REQUEST" ] && touch "$QUIET_REQUEST" "$CACHE/wanted") &
-    watcher=$!
+    (sleep 1800 & s=$!; trap 'kill $s 2> /dev/null' TERM
+      wait $s && echo $$ > "$QUIET_REQUEST.$$" && ln "$QUIET_REQUEST.$$" "$QUIET_REQUEST" 2> /dev/null
+      rm -f "$QUIET_REQUEST.$$") &
     calm=0
     while [ $calm -lt 3 ]; do
       if quiet; then calm=$((calm + 1)); else calm=0; sleep 30; fi
@@ -59,10 +62,11 @@ for pass in 1 2; do
     done
     before=$(cut -d' ' -f1-3 /proc/loadavg)
     flock /tmp/intellect-quiet.lock flock /tmp/intellect-gpu.lock \
-      sh -c 'kill "$0" 2> /dev/null; exec "$@"' "$watcher" \
+      sh -c 'kill "$0" 2> /dev/null; exec "$@"' "$!" \
       $SCOPE timeout 10m \
       "$program" --cache "$CACHE/kernels" > "$OUT/$side$pass.csv" 2> "$OUT/$side$pass.log"
     status=$?
+    kill "$!" 2> /dev/null; wait "$!"
     [ $status -eq 0 ] || failed=1
     echo "$side$pass: exit $status rows $(tail -n +2 "$OUT/$side$pass.csv" | wc -l)" \
       "waited $(($(date +%s) - waited)) s load before $before after $(cut -d' ' -f1-3 /proc/loadavg)" >> "$OUT/passes.log"

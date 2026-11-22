@@ -78,6 +78,15 @@ run that compiles generated code runs in a `systemd-run --user --scope -p
 MemoryMax=16G` scope. A1 waited 35 minutes for a quiet window
 (`passes.log`).
 
+`run_passes.sh` changed after these runs (#172). A run stopped by INT or TERM
+during the quiet wait left its watchdog alive, and the watchdog created
+`/tmp/intellect-quiet.wanted` 30 minutes later with nothing left to remove it.
+Every pass also left the watchdog's `sleep 1800` behind. The exit trap now
+stops the watchdog and waits for it, the watchdog kills its own sleep, and it
+creates the request only when no other timer's exists, with the script's PID in
+it, which the exit trap checks before it removes the file. The recorded numbers
+came from the old script. The code that times a pass is unchanged.
+
 | File | Holds |
 |---|---|
 | `KERNELS.md` | the kernel set, fixed before timing |
