@@ -11,6 +11,7 @@ the queue whenever 64 MiB of writes are in flight.
 |---|---|
 | `memtrace.py` | runs a command and samples its process tree every 50 ms: VmRSS split into anonymous, file and shared memory, VmHWM, and the machine's used memory (`MemTotal - MemAvailable`) against its value at the start |
 | `upload_probe.cpp` | a kernel's first run over 16 inputs of 64 MB (1 GiB): VmHWM before and after it, and how long it took |
+| `results-budget.txt` | the probe at four budgets, from a build with a temporary variable for the budget |
 | `run.sh` | the diffusion suite program under `memtrace.py` twice per build and the probe three times per build, alternating `BEFORE` and `AFTER`, into `results.txt` and `trace-*.tsv` |
 
 ```sh
@@ -51,17 +52,19 @@ versions.
 |---|---|---|
 | Peak VmHWM, diffusion suite program | 10.28 GB, 10.28 GB | 3.90 GB, 3.94 GB |
 | Peak machine's used memory, over start | 7.1 GB, 6.8 GB | 3.7 GB, 3.6 GB |
-| `unet-step`, median of 15 steps | 0.234, 0.219 s | 0.233, 0.233 s |
+| `unet-step`, median of 15 steps after 3 warm-ups | 0.234, 0.219 s | 0.233, 0.233 s |
 | Probe: VmHWM rise over 1 GiB | 2051, 2052, 2051 MB | 255, 256, 256 MB |
 | Probe: first run | 352.7, 347.5, 353.0 ms | 345.6, 341.0, 345.1 ms |
 
-The step runs at 0.219 s or 0.233 s from one process to the next on both
-builds. Draining every 64 MiB adds no time to the first upload.
+The timed steps come after the warm-ups, so they upload nothing and do not
+measure this change; their medians differ from process to process. The probe
+times a first run: over 1 GiB of inputs it took 341 to 346 ms with the change
+and 348 to 353 ms without it.
 
 ## The budget
 
-With a temporary environment switch for the budget, three rounds of the probe
-gave (VmHWM rise, first run):
+With a temporary environment variable for the budget, three rounds of the
+probe gave (VmHWM rise, first run; `results-budget.txt`):
 
 | Budget | Rise | First run |
 |---|---|---|
@@ -71,8 +74,8 @@ gave (VmHWM rise, first run):
 | 1024 MiB | 2050 MB | 318 to 321 ms |
 | main | 2050 MB | 327 to 330 ms |
 
-A wait costs only the copies it waits for, so a budget between 64 and 1024
-MiB costs no time, and 16 MiB costs about 5%. 64 MiB holds a quarter of what
+Between 64 and 1024 MiB the budget made no difference to the first run's
+time, and 16 MiB cost about 5%. 64 MiB holds a quarter of what
 256 MiB does. The draining needed the empty `QueueSubmit`: waiting on
 `OnSubmittedWorkDone` alone left the staging allocated, because the writes
 had not been submitted.

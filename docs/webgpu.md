@@ -129,8 +129,8 @@ GPU has run the copy, so uploads wait for the queue whenever 64 MiB of writes
 are in flight. Without that wait, the first run of the Stable Diffusion step
 in `benchmarks/suite` held a staging copy of all 3.4 GB of its float32
 weights, and its process peaked at 10.3 GB; now it peaks at 3.9 GB, 0.2 GB
-above what it holds before the run, and the first upload takes as long as
-before
+above what it holds before the run. A first run over 1 GiB of inputs takes
+as long as before
 ([measurement](https://github.com/KrispWaffle/intellect/blob/main/benchmarks/2026-11-22-webgpu-upload-memory/README.md)).
 Neither kernels nor programs keep a host copy of an input after uploading it.
 

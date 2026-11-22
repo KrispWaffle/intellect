@@ -679,9 +679,13 @@ static long status_kb(const char *field) {
 }
 
 static void upload_memory() {
-  constexpr int count = 4, numel = 64 << 20;
+  constexpr int count = 8, numel = 32 << 20;
   std::vector<TensorPtr> parts;
-  for (int i = 0; i < count; ++i) parts.push_back(full({numel}, float(i + 1)));
+  for (int i = 0; i < count; ++i) {
+    std::vector<float> values(numel, float(i + 1));
+    std::fill(values.begin() + numel / 2, values.end(), float(3 * (i + 1)));
+    parts.push_back(tensor({numel}, values));
+  }
   auto total = parts[0];
   for (int i = 1; i < count; ++i) total = total + parts[i];
   const auto kernel = Kernel::compile(sum(total), Device::webgpu());
@@ -692,7 +696,7 @@ static void upload_memory() {
   const long before = status_kb("VmRSS:");
   const float got = kernel.run()[0];
   const long growth_mb = (status_kb("VmHWM:") - before) / 1024;
-  const double want = double(numel) * count * (count + 1) / 2;
+  const double want = 2.0 * numel * count * (count + 1) / 2;
   check(std::fabs(got - want) <= 1e-4 * want, "the upload sums to " + std::to_string(want));
   check(growth_mb < 512, "the first run over 1024 MB of inputs raised peak memory by " +
                              std::to_string(growth_mb) + " MB, under 512");
