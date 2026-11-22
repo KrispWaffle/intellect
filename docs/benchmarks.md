@@ -271,7 +271,7 @@ single-thread measurements. Timing includes `JitKernel::run_into` overhead and
 worker scheduling; it excludes compilation and warm-up. Workers keep running
 while the main thread prints reports. The benchmark uses the C backend and the JIT's default compiler settings.
 Each worker reuses the same inputs for every call. It does not measure peak hardware throughput.
-Use `--compiler FILE` to select a GCC-compatible compiler and `--work-root DIR`
+Use `--compiler FILE` to select the clang executable and `--work-root DIR`
 to change the default artifact directory, `build/matmul-bench-jit`.
 
 `--kernel-threads N` calls `set_cpu_threads(N)`, so each call may split across
@@ -331,11 +331,12 @@ with `cmake --preset release -DINTELLECT_MATMUL_BENCH_SIZE=512`, then rebuild
 CMake's C compiler compiles the AOT kernel with `-O2 -fno-fast-math
 -ffp-contract=off -fno-math-errno`, or `/O2 /fp:strict` for MSVC (`/fp:strict`
 alone in Debug, where `/O2` conflicts with `/RTC1`). The build fails if these
-options do not reach the kernel. The JIT uses
-its configured GCC-compatible compiler. Thus the default Visual Studio build compares MSVC
-AOT code with GCC JIT code, including compiler differences. To compare using
-the same compiler, configure a separate CMake build using GCC for C and G++
-for C++, and pass that GCC executable to the JIT's `--compiler` option.
+options do not reach the kernel. The JIT uses clang with
+`-march=native -fno-unroll-loops` besides those flags. Thus the default Visual
+Studio build compares MSVC AOT code with clang JIT code, including compiler
+differences. To compare using the same compiler, configure a separate CMake
+build using clang for C and clang++ for C++; the JIT's two target flags still
+differ.
 Neither benchmark includes compilation time in its throughput measurement.
 
 ## Continuous CUDA matmul
@@ -379,13 +380,13 @@ Without CUDA support or an available device, the program exits with 77;
 ## Finite CPU schedule latency benchmark
 
 `example_cpu_schedule_bench` is a finite public-API latency benchmark,
-separate from the continuous throughput examples above. It needs a native JIT
+separate from the continuous throughput examples above. It needs clang for the JIT
 compiler, but no CUDA toolkit or GPU:
 
 ```sh
 cmake --build --preset release --target example_cpu_schedule_bench --parallel 4
 build/release/examples/cpu_schedule_bench --self-test
-build/release/examples/cpu_schedule_bench --cc /usr/bin/gcc --clang /usr/bin/clang --output-dir build/cpu-schedule-results
+build/release/examples/cpu_schedule_bench --cc /usr/bin/clang --clang /usr/bin/clang --output-dir build/cpu-schedule-results
 ```
 
 On Windows, add `.exe`; multi-configuration builds also need `Release/` before

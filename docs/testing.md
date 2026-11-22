@@ -976,7 +976,7 @@ a case with the arguments printed in `graph.txt`, for example on Linux:
 ```sh
 build/ci-debug/tests/codegen/intellect_graph_fuzz_tests \
   --work-root build/ci-debug/fuzz-work/Debug \
-  --cc gcc-13 --clang clang-18 --require-llvm \
+  --cc clang-18 --clang clang-18 --require-llvm \
   --seed 20261023 --cases 1 --steps 8
 ```
 

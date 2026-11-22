@@ -1428,8 +1428,7 @@ fields. For LLVM, generate with `Backend::LLVM` and assign the source text that
 `generate_llvm` returns; LLVM kernels have no CPU stages. The functions are
 declared in `render/cstyle.hpp` and `render/llvm.hpp`, also included by
 `intellect.hpp`.
-The JIT needs GCC-compatible C compilation or Clang for LLVM; source generation
-alone does not. Set `JitOptions::compiler` for an explicit executable path.
+The JIT needs clang; source generation alone does not. Set `JitOptions::compiler` for an explicit executable path.
 
 To force another width, pass it to `unroll_flat`; for lanes along rows and
 columns at once, use `unroll_axis` once per axis. To force unblocked

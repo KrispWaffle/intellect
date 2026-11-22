@@ -34,6 +34,7 @@
 #include <sstream>
 #include <stdexcept>
 #include <string>
+#include <string_view>
 #include <system_error>
 #include <thread>
 #include <unordered_set>
@@ -206,6 +207,9 @@ fs::path jit_detail::compiler_path(const JitOptions &options, genType backend) {
   const fs::path configured = INTELLECT_JIT_CLANG;
   if (configured.is_absolute() && process::is_program(configured))
     return fs::path(configured).make_preferred();
+  if (!configured.has_parent_path())
+    if (auto found = process::find_program(configured))
+      return found->make_preferred();
   const std::string tried = "'" + configured.string() + "', then 'clang' on PATH";
 #else
   const std::string tried = "'clang' on PATH";
@@ -544,7 +548,7 @@ public:
     for (const auto &piece : pieces)
       total += piece.second.size();
     const size_t parts = std::min({size_t{cpu_detail::available_cpus()}, pieces.size(),
-                                   std::max<size_t>(1, (total + smallest - 1) / smallest)});
+                                   std::max<size_t>(1, total / smallest)});
     if (parts == 1) {
       std::string text;
       for (const auto &group : groups)
@@ -582,10 +586,13 @@ public:
 private:
   // Where each stage's definition starts, when the text is the renderer's:
   // its stages defined in order, then the kernel function c_entry_source
-  // writes. Empty otherwise, and the text stays whole.
+  // writes, and nothing at file scope but functions and preprocessor lines.
+  // Empty otherwise, and the text stays whole, since a file-scope variable
+  // would be copied into every file.
   static std::vector<size_t> stage_definitions(const std::string &text, const GeneratedKernel &k,
                                                const std::vector<StageCall> &calls) {
-    if (k.backend != genType::C || k.cpu_stages.empty() || !text.ends_with(kernel_function(k)))
+    if (k.backend != genType::C || k.cpu_stages.empty() || !text.ends_with(kernel_function(k)) ||
+        !only_functions_at_file_scope(text))
       return {};
     std::vector<size_t> starts;
     for (const auto &call : calls) {
@@ -598,6 +605,20 @@ private:
       starts.push_back(at ? at + 1 : 0);
     }
     return starts;
+  }
+
+  static bool only_functions_at_file_scope(const std::string &text) {
+    for (size_t at = 0; at < text.size();) {
+      const auto end = std::min(text.find('\n', at), text.size());
+      const std::string_view line(text.data() + at, end - at);
+      at = end + 1;
+      if (line.empty() || std::isspace(static_cast<unsigned char>(line[0])) || line[0] == '#' ||
+          line[0] == '}' || line.starts_with("__attribute__"))
+        continue;
+      if (line.find('(') == line.npos || !(line.ends_with("{") || line.ends_with(");")))
+        return false;
+    }
+    return true;
   }
 
   static std::string kernel_function(const GeneratedKernel &k) {
@@ -728,7 +749,7 @@ std::string jit_detail::host_cpu() {
   add(leaf1[0]);
   add(leaf1[2]);
   add(leaf1[3]);
-  const std::pair<unsigned, unsigned> leaves[] = {{7, 0}, {7, 1}, {0xD, 1}, {0x14, 0}, {0x19, 0}, {0x24, 0}};
+  const std::pair<unsigned, unsigned> leaves[] = {{7, 0}, {7, 1}, {0xD, 1}, {0x14, 0}, {0x19, 0}, {0x1E, 1}, {0x24, 0}};
   for (const auto &[leaf, sub] : leaves)
     if (leaf <= basic[0])
       for (unsigned v : cpuid(leaf, sub))
@@ -897,9 +918,13 @@ static void compile_objects(const fs::path &compiler, const ModuleSources &sourc
   for (const auto &source : sources)
     children.push_back(start_compiler(compiler, object_args(source, dir), log_file(dir, source), options));
   wait_all(children);
-  for (size_t i = 0; i < sources.size(); i++)
-    finish_compiler(*children[i], object_file(dir, sources[i]), log_file(dir, sources[i]), compiler, what,
-                    stages);
+  // C sources first: only they hold the clang guard, and a compiler that is
+  // not clang may write no object for the others without saying why.
+  for (bool c : {true, false})
+    for (size_t i = 0; i < sources.size(); i++)
+      if ((fs::path(sources[i].name).extension() == ".c") == c)
+        finish_compiler(*children[i], object_file(dir, sources[i]), log_file(dir, sources[i]), compiler, what,
+                        stages);
 }
 
 static fs::path build_module(const fs::path &compiler, const ModuleSources &sources,

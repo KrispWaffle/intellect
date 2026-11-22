@@ -792,6 +792,17 @@ void split_kernel(const JitOptions &opts) {
     same_bits(split, run_poisoned(JitKernel::compile(whole, opts), "the kernel compiled whole"),
               what + " gives the bits of the kernel compiled whole");
   }
+  auto stateful = staged;
+  stateful.source = "static float shared_by_stages;\n" + stateful.source;
+  auto kept = opts;
+  kept.keep_artifacts = true;
+  same_bits(run_poisoned(JitKernel::compile(stateful, kept), "a kernel with file-scope state"),
+            run_poisoned(JitKernel::compile(staged, opts), "the kernel without it"),
+            "a kernel with file-scope state runs as generated");
+  const auto dir = only_directory(opts.work_root);
+  check(fs::exists(dir / "kernel.c") && !fs::exists(dir / "kernel-0.c"),
+        "a kernel with file-scope state compiles as one file, so its stages share that state");
+  fs::remove_all(dir);
 }
 
 void memory_limit(JitOptions opts, const fs::path &hog) {
@@ -966,7 +977,9 @@ int main(int argc, char **argv) {
 #ifndef _WIN32
     {
       const auto not_clang=opts.work_root.parent_path()/"not clang";
-      std::ofstream(not_clang) << "#!/bin/sh\nexec '" << fs::absolute(cc).string() << "' -U__clang__ \"$@\"\n";
+      // Like GCC, it writes no object for LLVM IR and exits 0.
+      std::ofstream(not_clang) << "#!/bin/sh\ncase \"$*\" in *.ll*) exit 0;; esac\nexec '"
+                               << fs::absolute(cc).string() << "' -U__clang__ \"$@\"\n";
       fs::permissions(not_clang,fs::perms::owner_all);
       auto d=opts; d.compiler=not_clang;
       for (auto backend : {genType::C, genType::LLVM}) {
