@@ -185,6 +185,10 @@ collapsed. -->
     - CUDA kernels check an input's `version` instead of comparing it with a host
       copy: a run over 1 GiB of float32 weights went from 38.9 to 3.0 ms on an
       RTX 5070, the time of its kernels, and holds 1 GiB less host memory. ([#270](https://github.com/KrispWaffle/intellect/pull/270))
+    - A WebGPU upload waits for the queue whenever 64 MiB of writes are in flight, so
+      Dawn no longer holds a staging copy of every input of a first run: the benchmark
+      suite's Stable Diffusion step peaks at 3.9 GB of host memory instead of 10.3 GB.
+      ([#289](https://github.com/KrispWaffle/intellect/pull/289))
     - A WebGPU page writes each tensor to its GPU buffer as the bytes arrive, so it
       loads weights larger than one `ArrayBuffer`, such as SmolLM2-1.7B's 3.4 GB.
       ([#275](https://github.com/KrispWaffle/intellect/pull/275))
