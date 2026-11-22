@@ -5,13 +5,17 @@
 # /tmp/intellect-quiet.wanted while it waits for and holds the lock, as
 # .claude/skills/verify/SKILL.md asks. The program compiles once, holding the
 # lock shared, into a cache of its own. INTELLECT names the release build's intellect
-# when it is not on PATH.
+# when it is not on PATH. Holding the lock, a run first waits up to 5 minutes for
+# the one-minute load to fall below QUIET_LOAD (1.5), since a build that just
+# released the lock still holds the average up, and passes.log records the
+# load it started at.
 #
 # Estimated from --samples 1 runs of every case, plus 6 more batches per variant:
 # a 16-thread run takes about 1.6 minutes and a 1-thread run about 2, so the
 # four runs hold the lock for about 8 minutes. Compiling the transformer step's
 # six variants takes about half of each run.
 INTELLECT=${INTELLECT:-intellect}
+QUIET_LOAD=${QUIET_LOAD:-1.5}
 cd "$(dirname "$0")" || exit 1
 CACHE=$(mktemp -d) || exit 1
 trap 'rm -rf "$CACHE"' EXIT
@@ -32,7 +36,15 @@ run() {
   (
     trap 'rm -f /tmp/intellect-quiet.wanted' EXIT
     trap 'exit 1' INT TERM
-    flock -x /tmp/intellect-quiet.lock \
+    flock -x /tmp/intellect-quiet.lock sh -c '
+      waited=0
+      while [ $waited -lt 300 ] && awk -v max="$1" "{ exit !(\$1 >= max) }" /proc/loadavg; do
+        sleep 10
+        waited=$((waited + 10))
+      done
+      echo "$2: start load $(cut -d" " -f1-3 /proc/loadavg) after $waited s" >> passes.log
+      shift 2
+      exec "$@"' sh "$QUIET_LOAD" "$name" \
       "$INTELLECT" --cache-dir "$CACHE" march_sweep.cpp "$@" --out "$name.csv" > "$name.log" 2>&1
   )
   status=$?

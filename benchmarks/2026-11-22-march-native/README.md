@@ -16,7 +16,11 @@ unrolling. The module cache key records the CPU (see "Cache").
 - AMD Ryzen 7 7800X3D (Zen 4, AVX-512, 8 cores, 16 threads), Linux 7.0, clang
   21.1.8, 2026-11-22. Release build of `feat/jit-clang-only-169` at `ee69d09`,
   whose JIT passes no target flag; each variant is a compiler wrapper that
-  appends its flags after the JIT's.
+  appends its flags after the JIT's. The wrapper now also drops the JIT's own
+  `-march=native` and `-fno-unroll-loops`, so `baseline` means the base ISA
+  on any commit, and the sweep skips a variant whose flags define an
+  instruction set macro that `-march=native` does not (a `# skipped` line in
+  the run's log names the macros).
 - Every case runs the plan `Default` picks (the CSVs' `plan` column). A
   sample is the wall time of `reps` `run_into` calls sized to about 20 ms; the
   median of 7 samples after one warm-up, the variant order rotating each
@@ -121,8 +125,13 @@ load instructions the CPU lacks.
 
 ## Second CPU
 
-The same passes on user1pc's Intel Core i7-12700 (no AVX-512, clang 18) are a
-handback on card #106; their results go here.
+The same passes on user1pc's Intel Core i7-12700 (8 performance and 4
+efficiency cores, AVX2 and no AVX-512, clang 18.1.3) are a handback on card
+#106. The first attempt, at `a1bd3e8`, stopped in all four runs with SIGILL
+(exit 132) at the first attention case: `v4` (`-march=x86-64-v4`) emits
+AVX-512, which that CPU lacks. Its partial rows, the matmul cases, are on the
+branch `data/handback-106-march-user1pc` and are not used here. The sweep now
+skips `v4` on such a CPU, and the rerun's results go here.
 
 ## Files
 

@@ -2,7 +2,9 @@
 // Default picks.
 //
 // One generated source per case and backend, compiled once per variant through
-// a wrapper that appends the variant's flags after the JIT's own:
+// a wrapper that drops the JIT's own target flags (-march=native and
+// -fno-unroll-loops, which the JIT passes for C since 1fc63ea) and appends the
+// variant's flags after the rest:
 //   baseline   the JIT's flags, so x86-64's base ISA (SSE2)
 //   native     -march=native
 //   native256  -march=native -mprefer-vector-width=256
@@ -28,7 +30,10 @@
 //   intellect march_sweep.cpp --threads 16 --out cpu16.csv
 //   intellect march_sweep.cpp --case "matmul 256^3" --variants native,v3 --samples 1
 // --case keeps the cases whose name contains NAME, so `--case none` only
-// compiles the program. baseline always runs, first.
+// compiles the program. baseline always runs, first. A variant whose flags
+// define an instruction set macro (__AVX512F__ and the like) that
+// -march=native does not is skipped, with a `# skipped` line naming them, since
+// its code could stop the run with SIGILL on this CPU.
 #include "intellect.hpp"
 #include "../../examples/training/transformer.hpp"
 #include <algorithm>
@@ -36,6 +41,8 @@
 #include <chrono>
 #include <cmath>
 #include <cstdint>
+#include <cctype>
+#include <cstdio>
 #include <cstring>
 #include <ctime>
 #include <filesystem>
@@ -323,9 +330,32 @@ double median(std::vector<double> v) {
 
 fs::path wrapper(const fs::path &dir, const Variant &v) {
   const fs::path file = dir / ("clang-" + v.name);
-  std::ofstream(file) << "#!/bin/sh\nexec " << clang << " \"$@\" " << v.flags << "\n";
+  std::ofstream(file) << "#!/bin/sh\n"
+                      << "for a do shift; case $a in -march=native|-fno-unroll-loops) ;; *) set -- \"$@\" \"$a\";; esac; done\n"
+                      << "exec " << clang << " \"$@\" " << v.flags << "\n";
   fs::permissions(file, fs::perms::owner_all);
   return file;
+}
+
+// The all-capital macros set to 1 that clang predefines for these flags, such
+// as __AVX2__ and __AVX512F__.
+std::vector<std::string> isa_macros(const std::string &flags) {
+  const std::string command = std::string(clang) + " " + flags + " -dM -E -x c /dev/null";
+  std::unique_ptr<FILE, int (*)(FILE *)> pipe(popen(command.c_str(), "r"), pclose);
+  if (!pipe) throw std::runtime_error("cannot run " + command);
+  std::vector<std::string> macros;
+  char line[512];
+  while (std::fgets(line, sizeof line, pipe.get())) {
+    std::istringstream in(line);
+    std::string define, name, value;
+    in >> define >> name >> value;
+    if (define == "#define" && value == "1" && name.size() > 4 && name.starts_with("__") && name.ends_with("__") &&
+        std::all_of(name.begin(), name.end(), [](char c) { return std::isupper(static_cast<unsigned char>(c)) ||
+                                                                std::isdigit(static_cast<unsigned char>(c)) || c == '_'; }))
+      macros.push_back(name);
+  }
+  std::sort(macros.begin(), macros.end());
+  return macros;
 }
 } // namespace
 
@@ -351,12 +381,20 @@ int main(int argc, char **argv) try {
   fs::create_directories(tools);
   struct Cleanup { fs::path dir; ~Cleanup() { std::error_code ec; fs::remove_all(dir, ec); } } cleanup{tools};
   std::vector<Compiler> compilers;
+  const auto host = isa_macros("-march=native");
   std::stringstream names("baseline," + chosen);
   for (std::string name; std::getline(names, name, ',');) {
     if (std::any_of(compilers.begin(), compilers.end(), [&](const Compiler &c) { return c.variant == name; }))
       continue;
     const auto v = std::find_if(variants.begin(), variants.end(), [&](const Variant &x) { return x.name == name; });
     if (v == variants.end()) throw std::invalid_argument("unknown variant " + name);
+    std::string lacks;
+    for (const auto &macro : isa_macros(v->flags))
+      if (!std::binary_search(host.begin(), host.end(), macro)) lacks += " " + macro;
+    if (!lacks.empty()) {
+      std::cout << "# skipped " << name << " (" << v->flags << "): this CPU lacks" << lacks << std::endl;
+      continue;
+    }
     JitOptions options;
     options.compiler = wrapper(tools, *v);
     options.compile_cache_directory.clear();
