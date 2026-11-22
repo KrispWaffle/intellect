@@ -1,0 +1,34 @@
+ 12:17:42 up  3:26,  1 user,  load average: 5.92, 5.25, 5.13
+clang exp       libm   2.459 ms  own   1.572 ms   1.56x
+clang log       libm   2.262 ms  own   2.392 ms   0.95x
+clang tanh      libm   3.545 ms  own   6.989 ms   0.51x
+clang erf       libm   4.537 ms  own  10.903 ms   0.42x
+clang sin       libm   6.347 ms  own   9.377 ms   0.68x
+clang cos       libm   6.272 ms  own   9.549 ms   0.66x
+clang sin-large libm   7.551 ms  own   9.353 ms   0.81x
+clang pow       libm   3.590 ms  own  11.714 ms   0.31x
+clang-native exp       libm   2.392 ms  own   0.428 ms   5.58x
+clang-native log       libm   2.398 ms  own   0.843 ms   2.85x
+clang-native tanh      libm   3.433 ms  own   2.253 ms   1.52x
+clang-native erf       libm   4.523 ms  own   3.325 ms   1.36x
+clang-native sin       libm   6.339 ms  own   3.827 ms   1.66x
+clang-native cos       libm   6.430 ms  own   3.852 ms   1.67x
+clang-native sin-large libm   7.623 ms  own   3.827 ms   1.99x
+clang-native pow       libm   3.491 ms  own   3.534 ms   0.99x
+gcc exp       libm   2.300 ms  own   6.031 ms   0.38x
+gcc log       libm   2.300 ms  own   9.473 ms   0.24x
+gcc tanh      libm   3.341 ms  own  38.138 ms   0.09x
+gcc erf       libm   4.520 ms  own  48.310 ms   0.09x
+gcc sin       libm   6.220 ms  own  32.279 ms   0.19x
+gcc cos       libm   6.287 ms  own  39.766 ms   0.16x
+gcc sin-large libm   7.736 ms  own  37.548 ms   0.21x
+gcc pow       libm   3.577 ms  own  54.645 ms   0.07x
+gcc-native exp       libm   2.299 ms  own   5.263 ms   0.44x
+gcc-native log       libm   2.300 ms  own   8.028 ms   0.29x
+gcc-native tanh      libm   3.336 ms  own  28.105 ms   0.12x
+gcc-native erf       libm   4.521 ms  own  44.072 ms   0.10x
+gcc-native sin       libm   6.218 ms  own  29.702 ms   0.21x
+gcc-native cos       libm   6.288 ms  own  36.422 ms   0.17x
+gcc-native sin-large libm   7.730 ms  own  35.375 ms   0.22x
+gcc-native pow       libm   3.544 ms  own  48.465 ms   0.07x
+ 12:18:00 up  3:26,  1 user,  load average: 4.59, 4.99, 5.05

@@ -1,0 +1,12 @@
+exp c [0x000000000, 0x100000000): worst 0.9515 ulp at 0xc0bb1299, C library worst 0.5016 ulp at 0xbbe7328f, 18062482 differ from the C library, 0 differ from the host template
+exp llvm [0x000000000, 0x100000000): worst 0.9515 ulp at 0xc0bb1299, C library worst 0.5016 ulp at 0xbbe7328f, 18062482 differ from the C library, 0 differ from the host template
+log c [0x000000000, 0x100000000): worst 0.6283 ulp at 0x3f3fe59f, C library worst 0.8177 ulp at 0x3f830083, 1031636 differ from the C library, 0 differ from the host template
+log llvm [0x000000000, 0x100000000): worst 0.6283 ulp at 0x3f3fe59f, C library worst 0.8177 ulp at 0x3f830083, 1031636 differ from the C library, 0 differ from the host template
+erf c [0x000000000, 0x100000000): worst 0.7644 ulp at 0x01624a3a, C library worst 0.5000 ulp at 0x3940ead6, 122066072 differ from the C library, 0 differ from the host template
+erf llvm [0x000000000, 0x100000000): worst 0.7644 ulp at 0x01624a3a, C library worst 0.5000 ulp at 0x3940ead6, 122066072 differ from the C library, 0 differ from the host template
+sin c [0x000000000, 0x100000000): worst 0.9036 ulp at 0x426878c1, C library worst 0.5607 ulp at 0x3f0602e6, 111504064 differ from the C library, 0 differ from the host template
+sin llvm [0x000000000, 0x100000000): worst 0.9036 ulp at 0x426878c1, C library worst 0.5607 ulp at 0x3f0602e6, 111504064 differ from the C library, 0 differ from the host template
+cos c [0x000000000, 0x100000000): worst 0.9362 ulp at 0x3b2c3aff, C library worst 0.5607 ulp at 0x597f9410, 136257492 differ from the C library, 0 differ from the host template
+cos llvm [0x000000000, 0x100000000): worst 0.9362 ulp at 0x3b2c3aff, C library worst 0.5607 ulp at 0x597f9410, 136257492 differ from the C library, 0 differ from the host template
+tanh c [0x000000000, 0x100000000): worst 0.5143 ulp at 0x3e6f31ec, C library worst 0.5000 ulp at 0x3ac37de2, 344724 differ from the C library, 0 differ from the host template
+tanh llvm [0x000000000, 0x100000000): worst 0.5143 ulp at 0x3e6f31ec, C library worst 0.5000 ulp at 0x3ac37de2, 344724 differ from the C library, 0 differ from the host template
