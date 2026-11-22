@@ -24,7 +24,7 @@ and kept, changed or settled.
 | Default | Where | State | Evidence |
 |---|---|---|---|
 | Split sums | `cpu_split_sum_partials`, `recipe.cpp` | Changed: 8 partials from 16 terms (was 32), 16 from 128; no 32 from 1,024 | `split-sums/analysis.txt` |
-| Two rows of matmul lanes | `cpu_matmul`, `recipe.cpp` | Kept: on C where lanes are 8 or more, fewer than N, and 2 divides M | `cpu-matmul/`, `two_rows.py`, "Matmul lanes and two rows" |
+| Two rows of matmul lanes | `cpu_matmul`, `recipe.cpp` | Changed: on C where lanes are 8 or more, fewer than N, and 2 divides M, but not on x86-64 without AVX-512 (`cpu_two_matmul_rows`) | `cpu-matmul/`, `cpu-matmul/i7-12700/`, "Second CPU" |
 | Matmul lanes | `cpu_matmul`, `recipe.cpp` | Changed: 4 lanes from 4 outputs, without the K = 32 floor | `cpu-matmul/`, `cpu_matmul_rule.py` |
 | CPU threads cut | `min_range_work`, `cpu_pool.cpp` | Kept at 20,000 | `threads-cut/regret.txt` |
 | bf16 load | `c_widenings`, `cstyle.cpp` | Kept: clang compiles both forms to the same code | `bf16-load/compare_asm.sh` |
@@ -139,6 +139,30 @@ for GCC 13.3's single file. The default stays.
 
 ## Second CPU
 
-These sweeps ran on the Ryzen only. The `cpu-matmul` passes on user1pc's Intel
-Core i7-12700 are a handback on card #106, because the lane rule differed by
-machine before (#95).
+The `cpu-matmul` passes also ran on user1pc's Intel Core i7-12700 (8
+performance and 4 efficiency cores, AVX2 and no AVX-512), clang 18.1.3, at
+`beeb172`, whose JIT compiles C with `-march=native -fno-unroll-loops`: three
+one-thread passes and two at 16 threads, exit 0, loads 1.0 to 2.5
+(`cpu-matmul/i7-12700/`; the Ryzen's files stay in `cpu-matmul/`). Scored the
+same way:
+
+- **4 lanes at any K holds.** On C it picked the slower of scalar and lanes on
+  4 of 220 shapes (by up to 1.07) at one thread, against 15 (by up to 3.71)
+  with the K = 32 floor, and on 1 shape at 16 threads against 1. LLVM, which
+  keeps the base ISA, came out even: 35 slower picks (by up to 1.84) against
+  32 (by up to 4.00), and 5 against 3 at 16 threads.
+- **Two rows do not hold without AVX-512.** On C two rows of lanes fewer than
+  N took 0.64 to 1.90 of one row's time (median 1.48, 81 of 105 shapes more
+  than 3% slower), and of whole-row lanes 0.98 to 2.86 (median 1.86). No
+  shape size separates the wins from the losses (256^3 1.29, 256x128x256 0.85,
+  1024^3 0.64). LLVM ran them at a median 1.16 on both CPUs. What the slower
+  runs share is 16 vector registers: C at AVX2 on the i7, LLVM at the base ISA
+  on both machines; with AVX-512's 32, C ran two rows at a median 0.76 on the
+  Ryzen. Two rows of 32 lanes need 8 `ymm` accumulators beside the operands,
+  against 4 `zmm` (inferred, not counted in the assembly). On the Ryzen they
+  still pay end to end: without them the two-layer transformer's forward took
+  1.94 ms against 1.24 on one thread, and its step 6.07 to 6.16 ms against
+  4.26 to 4.28; at 16 threads the step took 2.17 to 2.22 against 2.08. So C
+  takes two rows only when `cpu_two_matmul_rows()` holds: everywhere but
+  x86-64 without AVX-512. The plan, not the bits, then depends on the host:
+  each lane still adds its products in ascending K.
