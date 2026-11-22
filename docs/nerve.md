@@ -293,21 +293,24 @@ RTX 3060 Ti (Ampere), driver 575:
 
 | | Nerve | libcuda graph | CUDA backend | CUDA backend, graphs |
 |---|---:|---:|---:|---:|
-| One launch, queued | 2.44 | 1.63 | | |
-| One launch, waited for | 4.82 | 4.14 | 7.44 | 7.21 |
-| 64 dependent launches of an add-one kernel | 71.01 | 57.11 | 105.53 | 63.24 |
-| 64 dependent launches of a mean kernel | 148.51 | 134.85 | 198.60 | 154.47 |
-| A resident Adam step of a 784-128-10 MLP, batch 64 | 124.69 | | 132.14 | 115.15 |
+| One launch, queued | 2.26 | 1.63 | | |
+| One launch, waited for | 4.60 | 4.11 | 7.41 | 7.19 |
+| 64 dependent launches of an add-one kernel | 57.11 | 57.28 | 105.38 | 62.59 |
+| 64 dependent launches of a mean kernel | 148.48 | 134.87 | 197.81 | 154.13 |
+| A resident Adam step of a 784-128-10 MLP, batch 64 | 124.54 | | 131.88 | 115.23 |
 
 RTX 5070 (Blackwell), driver 595:
 
 | | Nerve | libcuda graph | CUDA backend | CUDA backend, graphs |
 |---|---:|---:|---:|---:|
-| One launch, queued | 1.42 | 2.05 | | |
-| One launch, waited for | 4.31 | 4.50 | 7.25 | 6.50 |
-| 64 dependent launches of an add-one kernel | 53.52 | 42.93 | 93.27 | 48.29 |
-| 64 dependent launches of a mean kernel | 110.55 | 94.94 | 113.32 | 103.61 |
-| A resident Adam step of a 784-128-10 MLP, batch 64 | 64.63 | | 65.56 | 61.14 |
+| One launch, queued | 1.34 | 2.05 | | |
+| One launch, waited for | 4.23 | 4.52 | 7.17 | 6.47 |
+| 64 dependent launches of an add-one kernel | 47.92 | 43.04 | 93.85 | 48.31 |
+| 64 dependent launches of a mean kernel | 110.86 | 95.25 | 114.00 | 103.63 |
+
+The RTX 5070 rows come from the run of the next change, which leaves
+launches as they are here; its step was measured at that change and before
+this one.
 
 - A Nerve run returns once its launches are queued; "waited for" adds a wait
   until they finish, which is what the CUDA backend's `run_device` always
@@ -316,12 +319,18 @@ RTX 5070 (Blackwell), driver 595:
 - **One launch.** On the RTX 5070 Nerve waits for a launch faster than
   libcuda does; on the RTX 3060 Ti libcuda is faster.
 - **Chained launches.** Nerve chains its launches on the GPU as a libcuda
-  graph does, but each link costs more: 0.22 µs on the RTX 3060 Ti and 0.17 µs
-  on the RTX 5070, over 64 add-one launches. Every Nerve launch descriptor
-  invalidates its constant buffers, and none of a libcuda graph's does.
-- **The training step.** On both GPUs it is faster on Nerve than on the CUDA
-  backend's direct launches and slower than with its graphs. About 7 µs of a
-  Nerve step on either GPU is host work, most of it a copy-engine transfer each
+  graph does, with the same [barriers](#what-a-run-does). On the RTX 3060 Ti a
+  link costs what libcuda's does. On the RTX 5070, 64 add-one launches still
+  take 4.9 µs longer than in a libcuda graph, about as long as the CUDA
+  backend's graphs. The mean kernel's 64 launches run longer on Nerve than in
+  a libcuda graph on both GPUs: 10% on the RTX 3060 Ti and 16% on the RTX
+  5070. On the RTX 3060 Ti none of the descriptor fields and channel methods
+  the [measurements](https://github.com/KrispWaffle/intellect/tree/main/benchmarks/2026-11-22-nerve-chain-barrier) tried
+  closes it. On the RTX 5070 libcuda's links also set two descriptor fields
+  that Nerve's do not, which have not been tried there.
+- **The training step.** On the RTX 3060 Ti it is faster on Nerve than on
+  the CUDA backend's direct launches and slower than with its graphs. About
+  7.5 µs of a Nerve step is host work, most of it a copy-engine transfer each
   for the input that changed and for the loss.
 - Every path computes the same results bit for bit, the step's losses
   included.
@@ -371,7 +380,11 @@ flowchart LR
   its constant buffer, which holds the driver's parameters (block and grid
   sizes, where shared and stack memory are) and then the buffer pointers the
   stage takes as arguments. Each descriptor names the next as its dependent,
-  so finishing one stage starts the following one without the host. Each
+  so finishing one stage starts the following one without the host. A
+  descriptor that starts another ends with a barrier that makes its writes
+  visible to every SM, and the last with one that makes them visible to the
+  host: the barriers libcuda puts on the launches of a CUDA graph
+  ([measurements](https://github.com/KrispWaffle/intellect/tree/main/benchmarks/2026-11-22-nerve-chain-barrier)). Each
   descriptor but the last also writes the number of stages finished to a word
   in host memory, which each run first sets to zero. It names the stage that
   was running if the GPU reports an error.

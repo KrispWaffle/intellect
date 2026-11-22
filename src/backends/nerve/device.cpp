@@ -719,10 +719,10 @@ void Device::queue(const Commands &body, const std::string &what, std::span<cons
   ++compute_submissions;
 }
 
-void Device::launch(std::uint64_t descriptor, bool invalidate, const std::string &what, std::span<const std::string> stages,
+void Device::launch(std::uint64_t descriptor, const std::string &what, std::span<const std::string> stages,
                     std::uint64_t start_stamp) {
   Commands c;
-  if (invalidate)
+  if (caches_stale)
     c.add(SUBCHANNEL_COMPUTE, NVC6C0_INVALIDATE_SHADER_CACHES_NO_WFI,
           {NVC6C0_INVALIDATE_SHADER_CACHES_NO_WFI_INSTRUCTION | NVC6C0_INVALIDATE_SHADER_CACHES_NO_WFI_GLOBAL_DATA |
            NVC6C0_INVALIDATE_SHADER_CACHES_NO_WFI_CONSTANT});
@@ -733,6 +733,7 @@ void Device::launch(std::uint64_t descriptor, bool invalidate, const std::string
   c.add(SUBCHANNEL_COMPUTE, NVC6C0_SEND_PCAS_A, {static_cast<std::uint32_t>(descriptor >> 8)});
   c.add(SUBCHANNEL_COMPUTE, NVC6C0_SEND_SIGNALING_PCAS2_B, {NVC6C0_SEND_SIGNALING_PCAS2_B_PCAS_ACTION_PREFETCH_SCHEDULE});
   queue(c, what, stages);
+  caches_stale = false;
 }
 
 void Device::finish(std::uint32_t sequence) {

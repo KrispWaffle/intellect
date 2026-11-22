@@ -21,6 +21,7 @@ namespace {
 #include "backends/nerve/program_internal.hpp"
 #include "runtime/module_cache.hpp"
 #include <cstring>
+#include <immintrin.h>
 #include <nvrtc.h>
 
 using namespace nerve_detail;
@@ -175,7 +176,6 @@ struct NerveKernel::Impl {
   };
   std::vector<Arguments> launches;
   std::vector<std::uint64_t> bound;
-  bool stale = true;
   using Replacement = std::variant<std::span<const float>, std::shared_ptr<const Tensor>>;
   std::vector<std::optional<Replacement>> replacements;
   source_capture::Token capture;
@@ -325,7 +325,6 @@ struct NerveKernel::Impl {
         set(q.data(), format.constant_buffer_addr.at(index), address);
         set(q.data(), format.constant_buffer_size.at(index), round_up(bytes, 16));
         set(q.data(), format.constant_buffer_valid.at(index), 1);
-        set(q.data(), format.constant_buffer_invalidate.at(index), 1);
       };
       constant_buffer(0, constants_address, k.constant0.size());
       for (const auto *list : {&cubin.constants, &k.constants})
@@ -345,28 +344,29 @@ struct NerveKernel::Impl {
       std::memcpy(blocks.data() + i * stride, q.data(), qmd_bytes);
     }
     if (!blocks.empty()) std::memcpy(control.host + blocks_at, blocks.data(), blocks.size());
+    _mm_sfence();
+    state->caches_stale = true;
   }
 
-  bool rewrite(size_t a, std::uint64_t address) {
-    if (address == bound[a]) return false;
+  void rewrite(size_t a, std::uint64_t address) {
+    if (address == bound[a]) return;
     state->drain();
     for (size_t i = 0; i < launches.size(); ++i)
       std::memcpy(control.host + blocks_at + i * stride + launches[i].at + launches[i].offsets[a], &address, 8);
     bound[a] = address;
-    return true;
+    state->caches_stale = true;
   }
-  void start(bool invalidate, const std::string &what, std::span<const std::string> names) const {
-    state->launch(control.address + blocks_at, invalidate, what, names, stamps.address);
+  void start(const std::string &what, std::span<const std::string> names) const {
+    state->launch(control.address + blocks_at, what, names, stamps.address);
   }
   void clear_stamps() const {
     if (stamps.host) std::memset(stamps.host, 0, sizeof(Stamp) * (launches.size() + 1));
   }
   void launch(const std::vector<std::uint64_t> &addresses) {
-    for (size_t a = 0; a < addresses.size(); ++a) stale |= rewrite(a, addresses[a]);
+    for (size_t a = 0; a < addresses.size(); ++a) rewrite(a, addresses[a]);
     if (launches.empty()) return;
     clear_stamps();
-    start(stale, what, stages);
-    stale = false;
+    start(what, stages);
   }
   const volatile Stamp &stamp(size_t slot) const { return reinterpret_cast<const volatile Stamp *>(stamps.host)[slot]; }
   std::uint64_t start_ns() const {
@@ -558,15 +558,16 @@ void ProgramAccess::link(NerveKernel &kernel, std::uint32_t offset, const NerveK
                         qmd::RELEASE_STRUCTURE_SIZE_SEMAPHORE_ONE_WORD);
     std::memcpy(descriptor, q.data(), q.size() * 4);
   }
+  _mm_sfence();
+  k.state->caches_stale = true;
 }
 
-bool ProgramAccess::rewrite(NerveKernel &kernel, size_t argument, std::uint64_t address) {
-  return kernel.impl->rewrite(argument, address);
+void ProgramAccess::rewrite(NerveKernel &kernel, size_t argument, std::uint64_t address) {
+  kernel.impl->rewrite(argument, address);
 }
 
-void ProgramAccess::run(const NerveKernel &first, bool invalidate, const std::string &what,
-                        std::span<const std::string> stages) {
-  first.impl->start(invalidate, what, stages);
+void ProgramAccess::run(const NerveKernel &first, const std::string &what, std::span<const std::string> stages) {
+  first.impl->start(what, stages);
 }
 
 void ProgramAccess::clear_stamps(const NerveKernel &kernel) { kernel.impl->clear_stamps(); }

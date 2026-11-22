@@ -70,6 +70,13 @@ struct Device {
   std::uint32_t sass_version = 0;
   std::uint32_t stack_bytes = 0;
   std::uint64_t compute_submissions = 0;
+  // Set when the host writes code, launch descriptors or constant buffers,
+  // which the GPU may hold in its caches; the next launch drops them first.
+  // Those writes go through write-combined mappings, and a fence empties only
+  // its own CPU's buffers. A writer that does not launch next, under the same
+  // lock, fences before setting it, since the launch may come from another
+  // thread; a launch's own submission fences the writes before it.
+  bool caches_stale = true;
 
   void throw_if_poisoned() const;
   Memory allocate(std::uint64_t bytes);
@@ -81,7 +88,7 @@ struct Device {
   void download(void *data, std::uint64_t address, std::uint64_t bytes);
   void need_stack(std::uint32_t bytes_per_thread);
   static constexpr std::uint32_t start_stamp_payload = 1;
-  void launch(std::uint64_t descriptor, bool invalidate, const std::string &what, std::span<const std::string> stages,
+  void launch(std::uint64_t descriptor, const std::string &what, std::span<const std::string> stages,
               std::uint64_t start_stamp = 0);
   void drain();
   std::uint64_t finished_stages_signal() const;

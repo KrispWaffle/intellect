@@ -37,7 +37,6 @@ struct ProgramExecutor::Impl {
   NerveTimings times;
   unsigned parity = 0;
   bool has_swaps = false, committable = false;
-  bool invalidate_caches = true;
   bool timed = false;
 
   explicit Impl(program_detail::ProgramPlan plan) : plan(std::move(plan)) {}
@@ -209,14 +208,12 @@ void ProgramExecutor::run() {
     const auto &stage = p.plan.stages[i];
     for (const auto &b : stage.kernel.bindings)
       if (b.role != BufferRole::Scratch)
-        p.invalidate_caches |= ProgramAccess::rewrite(p.stages[i], b.argument_index,
-                                          p.slots[p.slot(stage.binding_values[b.argument_index])].address);
+        ProgramAccess::rewrite(p.stages[i], b.argument_index, p.slots[p.slot(stage.binding_values[b.argument_index])].address);
   }
   if (p.timed)
     for (size_t i : p.chain) ProgramAccess::clear_stamps(p.stages[i]);
-  if (!p.chain.empty()) ProgramAccess::run(p.stages[p.chain.front()], p.invalidate_caches, p.what, p.chain_stages);
+  if (!p.chain.empty()) ProgramAccess::run(p.stages[p.chain.front()], p.what, p.chain_stages);
   p.device->drain();
-  p.invalidate_caches = false;
   std::vector<double> ms, stage_totals;
   if (p.timed && !p.chain.empty()) {
     std::uint64_t since = ProgramAccess::start_ns(p.stages[p.chain.front()]);

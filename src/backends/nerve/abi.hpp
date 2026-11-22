@@ -399,7 +399,7 @@ struct Format {
   Split program_address, program_prefetch_addr;
   Field program_prefetch_size;
   Split constant_buffer_addr;
-  Field constant_buffer_size, constant_buffer_valid, constant_buffer_invalidate;
+  Field constant_buffer_size, constant_buffer_valid;
   Field cwd_membar_type, dependent_qmd0_enable, dependent_qmd0_action, dependent_qmd0_prefetch, dependent_qmd0_pointer;
   Release release0, release1;
 };
@@ -450,7 +450,6 @@ inline constexpr Format version3{
     .constant_buffer_addr = {{1055, 1024, 0, 64}, {1072, 1056, 0, 64}},
     .constant_buffer_size = {1087, 1075, 4, 64},
     .constant_buffer_valid = {640, 640, 0, 1},
-    .constant_buffer_invalidate = {1074, 1074, 0, 64},
     .cwd_membar_type = {369, 368},
     .dependent_qmd0_enable = {512, 512},
     .dependent_qmd0_action = {515, 513},
@@ -496,7 +495,6 @@ inline constexpr Format version5{
     .constant_buffer_addr = {{1375, 1344, 6, 64}, {1394, 1376, 0, 64}},
     .constant_buffer_size = {1407, 1395, 4, 64},
     .constant_buffer_valid = {1856, 1856, 0, 4},
-    .constant_buffer_invalidate = {1859, 1859, 0, 4},
     .cwd_membar_type = {625, 624},
     .dependent_qmd0_enable = {336, 336},
     .dependent_qmd0_action = {339, 337},
