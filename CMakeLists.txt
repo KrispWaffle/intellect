@@ -63,6 +63,7 @@ add_library(intellect_core STATIC
     src/render/asm.cpp
     src/render/cstyle.cpp
     src/render/llvm.cpp
+    src/render/math.cpp
     src/render/validation.cpp
     src/runtime/cpu_pool.cpp
     src/runtime/jit.cpp

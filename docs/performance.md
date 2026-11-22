@@ -206,7 +206,6 @@ why a stage has its schedule:
 | `CPU output lanes` | a C or LLVM sum in [output lanes](#cpu-output-lanes): an `unroll` |
 | `WGSL output block` | a WebGPU matmul or sum of a product in [output blocks](webgpu.md#output-blocks): one or two `unroll`s |
 | `CUDA output block` | a CUDA sum of a product in an [output block](#cuda-output-blocks): one or two `unroll`s |
-| `sequential sum of math library calls` | a C or LLVM sum of 16 or more terms over trailing axes that call `exp`, `log` or another math function |
 | `CUDA reduction tile` | a CUDA reduction in the [reduction tile](#explicit-cuda-reduction-schedules): `local`, `share` and, where 64 does not divide the outputs, `pad` |
 | `reassociated tree sum`, `exact tree min/max` | a CUDA [tree reduction](#cuda-tree-reductions): one to three `group`s |
 | `reduction below tree threshold` | a CUDA reduction of fewer than 32 terms, or with an empty output |
@@ -566,8 +565,8 @@ output; min and max stay scalar:
 
 | # | Condition | Transformations | Measured in |
 |---|---|---|---|
-| 1 | 16 or more terms over trailing axes | `{Group, 1, P}`, P 8, or 16 from 128 terms; scalar when its terms call a math library function | [CPU split sums](#cpu-split-sums) |
-| 2 | 4 or more terms over other axes, and an output axis that 8 or 4 divides along which part of the operand is broadcast | an `Unroll` of 8 lanes, else 4, along the innermost such axis, preferring one whose lanes call no math library function | [CPU output lanes](#cpu-output-lanes) |
+| 1 | 16 or more terms over trailing axes | `{Group, 1, P}`, P 8, or 16 from 128 terms; 8 when its terms call a math function | [CPU split sums](#cpu-split-sums) |
+| 2 | 4 or more terms over other axes, and an output axis that 8 or 4 divides along which part of the operand is broadcast | an `Unroll` of 8 lanes, else 4, along the innermost such axis, preferring one whose lanes call no math function | [CPU output lanes](#cpu-output-lanes) |
 
 "Over trailing axes" means adjacent reduction axes followed only by
 dimensions of 1, so that an output's terms are neighbors in memory.
@@ -728,7 +727,14 @@ minimum or maximum in a sum's loop stops the sum from vectorizing, LLVM
 vectorizes it, and a sum that streams a large operand hides most of what
 evaluating the value costs on every backend. So the rule takes the large
 wins, up to 15 times on C and 5.5 on CUDA, and where it picks the slower
-plan that plan takes at most 2.2 times as long.
+plan that plan takes at most 2.2 times as long. C kernels compute
+intellect's own math functions inline, and a math call still counts as more
+than any store there: rerun with `exp`, `exp(g) * u`, `tanh(g) * u`, `gelu`
+and `silu` values on C `Default` and `Baseline`, and on LLVM `Default`
+computing the same functions, at the baseline x86-64 target and with
+`-march=native`, the stored plan ran 1.85 to 187 times as fast as evaluating
+the value in the sum in all 360 rows, with geometric means of 7.5 to 20
+([benchmarks/2026-11-22-own-math](https://github.com/KrispWaffle/intellect/tree/main/benchmarks/2026-11-22-own-math)).
 
 ## Reduction prologues
 ## Reduction prologues
@@ -1439,6 +1445,78 @@ execution, leave the `Baseline` plan unchanged, or reset `stage.schedule = {}`
 before regenerating the source. Explicit plan choices bypass the automatic
 thresholds and still undergo schedule validation.
 
+## Math function measurements
+
+C kernels compute intellect's own `exp`, `log`, `tanh`, `erf`, `pow`, `sin`
+and `cos` ([Math and comparisons](operations.md#math-and-comparisons)); LLVM
+and CUDA kernels call their target's math library. Each choice is the faster
+one for that backend's target. On a Ryzen 7 7800X3D with clang 21 and glibc
+2.43, one call per element over 2^20 floats in a `restrict` loop with the
+JIT's flags, median of 21 runs, the C library's time over intellect's
+(`micro.c`):
+
+| Function | Baseline x86-64 | `-march=native` |
+|---|---:|---:|
+| `exp` | 1.56 | 5.58 |
+| `log` | 0.95 | 2.85 |
+| `tanh` | 0.51 | 1.52 |
+| `erf` | 0.42 | 1.36 |
+| `sin` | 0.68 | 1.66 |
+| `cos` | 0.66 | 1.67 |
+| `pow` | 0.31 | 0.99 |
+
+The functions are straight-line arithmetic in double-float precision, tens of
+operations per element: in 4 SSE2 lanes with 16 registers they lose to the
+C library's scalar code except for `exp`, and in 8 AVX2 lanes they win,
+`pow` aside, which ties. C
+kernels compile with `-march=native`
+([floating-point behavior](operations.md#floating-point-behavior)), and LLVM IR
+for the baseline target, so C takes intellect's functions and LLVM keeps the
+library. GCC 15.2 vectorizes none of these loops at `-O2`, and they ran 0.07
+to 0.44 times as fast as its C library calls.
+
+Whole C stages, one thread, the branch before them (the C library) against
+intellect's functions, microseconds per call, median of 3 rounds of the
+median of 15 calls (`stages.cpp`); softmax and log-softmax rows of 1,024
+over 256 rows, the activations over 2^18 elements, a transformer of context
+64, width 128, 4 heads and 2 layers:
+
+| Stage | C library | intellect | Speedup |
+|---|---:|---:|---:|
+| `softmax` | 687 | 366 | 1.88 |
+| `log_softmax` | 1361 | 859 | 1.58 |
+| `gelu` (`erf`) | 883 | 844 | 1.05 |
+| `gelu_tanh` | 744 | 607 | 1.22 |
+| `silu` | 452 | 139 | 3.26 |
+| transformer forward | 1250 | 1216 | 1.03 |
+| transformer Adam step | 4159 | 4101 | 1.01 |
+
+`log_softmax` gains only because its sum of `exp` terms
+[splits](#cpu-split-sums): kept sequential, the function ran one term at a
+time, scalar, at half the C library's speed. A loop the native compiler
+cannot vectorize runs intellect's functions scalar, 2.2 (`exp`) to 14 (`sin`)
+times slower than the C library: `tanh` of 2^20 terms in a sequential sum
+took 24 ms in a C kernel, against 3.4 ms calling `tanhf` in an LLVM kernel
+(`split_math.cpp`).
+
+On the RTX 5070 (driver 595), NVRTC with intellect's flags, CUDA's library
+ran 32 calls per element 3.1 (`exp`) to 10.8 (`tanh`) times as fast as
+intellect's functions, and one call per element of 2^24 at the same speed or
+up to 1.6 times as fast (`cuda_math.c`), so CUDA and Nerve keep CUDA's
+library. WebGPU keeps its builtins and its own `erf`, `pow` and trigonometry:
+WGSL lets a shader compiler fuse a multiply and an add, which the
+double-float arithmetic of intellect's functions cannot allow, and the same
+GPU ran its own functions faster under CUDA.
+
+A kernel that calls a math function compiles a little longer, since each of
+its files carries the functions it calls (`print_math.cpp` prints them).
+Median of 3 rounds of `jit_latency.cpp`, a compile miss of layer norm and
+log-softmax took 41.7 ms against 37.1, the transformer's forward kernel 156
+against 144 ms and its Adam step program 679 against 690 ms; hits stayed
+within 0.3 ms. The measurements, programs and the exhaustive accuracy run are
+in
+[benchmarks/2026-11-22-own-math](https://github.com/KrispWaffle/intellect/tree/main/benchmarks/2026-11-22-own-math).
+
 ## CPU split sums
 
 A sequential sum waits for each addition before starting the next, and the
@@ -1449,7 +1527,9 @@ terms over a run of trailing axes, such as a row sum, the
 adds the terms into P partial sums and combines them in the fixed order given
 under [reductions](operations.md#reductions): 8, and 16 from 128 terms
 (`cpu_split_sum_partials` in `recipe.cpp`, measured
-[below](#how-many-partials)). The split is part of the stage's scalar lowering, so the
+[below](#how-many-partials)), and 8 whatever the length when the terms call
+`exp`, `log`, `tanh`, `erf`, `pow`, `sin` or `cos`
+([measured below](#split-sum-measurements)). The split is part of the stage's scalar lowering, so the
 renderers need nothing new, and a split stage still nests its loops and splits
 its outputs across [CPU threads](#cpu-threads). Prologues and epilogues fuse as
 before.
@@ -1464,10 +1544,7 @@ Automatic selection never splits:
   column sum ran no faster split, and a split convolution ran 1.5 to 4 times
   slower: once term `r` goes to partial sum `r % 8`, its step no longer folds
   into [loop indices](#cpu-loop-nests). Such sums of a broadcast product take
-  [output lanes](#cpu-output-lanes) instead;
-- sums whose terms call `exp`, `log`, `tanh`, `erf`, `pow`, `sin` or `cos`,
-  with the reason `sequential sum of math library calls`. Each call clobbers
-  every vector register, so the partial sums would be spilled around it.
+  [output lanes](#cpu-output-lanes) instead.
 
 Matmuls keep one ascending sum per output. Each output reads its column of B
 N floats apart, so splitting K does not let the compiler use vector registers,
@@ -1487,10 +1564,26 @@ sums; [how many partials](#how-many-partials) compares 4 to 64.
 On one performance core of an Intel Core i7-12700, with GCC 13.3 and clang
 18.1.3, 8 partial sums ran `sum(x, {1})` of `x` [1024,4096] 5.1 times as fast
 as the sequential sum on C and 4.5 times on LLVM, and layer normalization of
-[1024,1024] 1.6 and 2.1 times. Split, a sum of `exp` terms ran 19% slower on
-C and 3% on LLVM, which is why such sums stay sequential. A column sum of the
+[1024,1024] 1.6 and 2.1 times. A column sum of the
 same `x` ran in the same time split, because memory, not the chain of
 additions, sets its time.
+
+A sum whose terms call `exp`, `tanh`, `erf` or `sin` splits too, into 8
+partial sums. C kernels compute those functions inline
+([Math and comparisons](operations.md#math-and-comparisons)), so a sequential
+sum evaluates them one term at a time and a split sum in vector lanes. On a
+Ryzen 7 7800X3D, one thread, clang 21 with the JIT's flags,
+`sum(f(x), {1})` of 2^20 terms in rows of 64, 1,024 or 4,096 ran 2.02 to
+2.80 times as fast in 8 partial sums as sequentially on C. 16 partials ran
+`exp` and `sin` sums up to 13% faster than 8, and `tanh` 9% and `erf` 1.89
+times slower: the partial sums and `erf`'s temporaries no longer fit in the
+registers. LLVM kernels call the C library, and 8 partials ran their sums at
+0.98 to 1.46 times the sequential sum's speed, `tanh` the one below 1, with
+16 or 32 within 8% of 8
+([benchmarks/2026-11-22-own-math](https://github.com/KrispWaffle/intellect/tree/main/benchmarks/2026-11-22-own-math)).
+Earlier, on an Intel Core i7-12700 with GCC 13.3 and clang 18, such sums
+stayed sequential: split, a sum of `exp` library calls ran 19% slower on C
+and 3% on LLVM.
 
 A hand-written row sum in the generated C's style, compiled with the JIT's
 flags, set the threshold of 32 terms: 8 partial sums ran a row of 24 terms
@@ -1556,8 +1649,9 @@ part, once per lane. A fused `pad` in the lane part rules the candidate out,
 because each lane then tests its own coordinates and loads conditionally; a
 pad the sum reads more than once per element is
 [stored first](#reduction-prologues) and is no longer fused. The stage takes
-the innermost candidate whose lane part calls no math library function, such
-as `exp` or `tanh`, else the innermost candidate. The innermost axis reads
+the innermost candidate whose lane part calls no math function, such as
+`exp` or `tanh`, else the innermost candidate: each costs tens of operations
+per lane. The innermost axis reads
 neighbors in memory. So `nn::conv2d`, the window sum
 `sum(window(x) * w, {C, kH, kW})` of its stored padded input, takes lanes along
 the innermost of its output columns, rows and channels that 8 or 4 divides:
@@ -1571,11 +1665,11 @@ times as fast as one sum with LLVM and 7% to 10% faster with C. In
 `sum(x * exp(y), {2})`, lanes along rows, whose lane part is plain, ran 4.9
 times as fast as lanes along columns with LLVM and within 4% of them with C.
 Both renderers repeat the shared part for every lane and leave merging the
-copies to the native compiler, which merges LLVM's `exp` intrinsics but not C
-math library calls. So with C a math library call in the shared part still runs
-once per lane: the C kernel of the first sum calls `expf` 16 times per 8 lanes,
-and its LLVM kernel 9 times. Those were plans that evaluated each `exp` in the
-sum. A plan now stores both, since the sum reads each more than once per
+copies to the native compiler, which then merged LLVM's `exp` intrinsics but
+not C's calls of the C library's `expf`: the C kernel of the first sum called
+`expf` 16 times per 8 lanes, and its LLVM kernel 9 times. Those were plans that
+evaluated each `exp` in the sum, before C and LLVM kernels computed intellect's
+own math functions, which the native compiler merges like any arithmetic. A plan now stores both, since the sum reads each more than once per
 element ([stored and recomputed values](#stored-and-recomputed-values)), and
 its lane parts call no math function.
 

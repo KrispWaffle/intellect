@@ -429,8 +429,9 @@ GeneratedKernel k = generate(x * w + b, options);
 
 `kernel_name` starts with an ASCII letter and holds only ASCII letters, digits
 and underscores. C reserves names that start with an underscore, and clang on
-Windows takes some, such as `_cdecl`, as keywords. C keywords, `main`, and the
-math functions generated code calls are also rejected. Other C library names,
+Windows takes some, such as `_cdecl`, as keywords. C keywords, `main`, C's
+float math functions, which LLVM and CUDA kernels call, and the names
+generated C defines, such as `intellect_expf`, are also rejected. Other C library names,
 such as `memcpy` or `exit`, are allowed: a JIT module defines the kernel under
 an internal symbol, so the library calls its compiler adds, such as `memcpy`
 for a copy loop, still reach the library.
@@ -495,8 +496,7 @@ may overlap each other. Elementwise kernels without scratch take the inputs
 followed by the output. C stage functions declare their pointers `restrict`,
 which lets the C compiler vectorize their loops without checking for overlap,
 so passing an output that overlaps an input there is undefined behavior, not
-only a wrong result. A stage that calls `powf` keeps plain pointers: GCC
-vectorizes `powf(x, 0.5f)` as a square root, which gives NaN for `-inf`. Inputs may still alias each other, because a stage only
+only a wrong result. Inputs may still alias each other, because a stage only
 reads them. `Kernel`, `JitKernel`, programs and `jit()` functions keep their
 buffers apart. Their `run_into` and `call_into` reject an output that
 overlaps an input, each scratch buffer has its own allocation, and a program

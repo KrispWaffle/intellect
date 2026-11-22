@@ -36,7 +36,7 @@ std::string c_entry_source(const std::string &kernel_name, const std::vector<Buf
 // int end), taking only the buffers the stage reads and writes, so the source
 // grows with the stages and not with stages times buffers. restrict lets GCC
 // vectorize an elementwise stage at -O2, whose cost model adds no runtime
-// alias checks; a stage that calls powf omits it. Then
+// alias checks. Then
 // void name(float *buf0, ..., float *scratchK, ..., float *output), which
 // calls every stage over its full range. Like CUDA, it renders per stage, so it
 // rejects IR whose stage_specs, which Linearizer::linearize always fills, are
@@ -60,6 +60,7 @@ private:
   void emit_stage(const Linearizer &lin, const KernelInfo &info, const std::string &name,
                   const StageDescriptor &spec, const std::vector<size_t> &buffers);
   void emit_op(const KernelInfo &info, const IOp &u);
+  std::string exact_power(const IOp &u);
 
   friend CCode generate_c(const KernelPlan &, const std::string &);
 };

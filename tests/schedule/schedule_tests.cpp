@@ -794,7 +794,7 @@ static void cpu_split_sum_policy() {
     return std::make_shared<Tensor>(shape, std::vector<float>(checked_numel(shape), 1.0f));
   };
   const std::string split = "split CPU sum", scalar = "scalar elementwise or reduction stage",
-                    calls = "sequential sum of math library calls", prologue = "; fused reduction prologue";
+                    prologue = "; fused reduction prologue";
   auto x = t({3, 16}), shared = exp(t({3, 16}));
   struct Case { const char *name; TensorPtr output; std::string reason; bool math = false; };
   const Case cases[] = {
@@ -811,8 +811,8 @@ static void cpu_split_sum_policy() {
     {"empty output", sum(t({0, 32}), {1}), scalar},
     {"prologue", sum(x * x, {1}), split + prologue},
     {"epilogue", sqrt(mean(x, {1})), split + "; fused reduction epilogue"},
-    {"exp prologue", sum(exp(x), {1}), calls + prologue, true},
-    {"log prologue", mean(log(x) * x, {1}), calls + prologue, true},
+    {"exp prologue", sum(exp(x), {1}), split + prologue, true},
+    {"log prologue", mean(log(x) * x, {1}), split + prologue, true},
     {"stored exp", sum(shared, {1}, true) * shared, split, true},
   };
   for (const auto &c : cases)
@@ -846,6 +846,18 @@ static void cpu_split_sum_policy() {
           check(reduce != plan.stages.end() && reduce->reason == c.reason,
                 tag + " reason: " + (reduce == plan.stages.end() ? "none" : reduce->reason));
         }
+
+  auto split_of = [](const TensorPtr &out) {
+    GenerateOptions options{genType::C};
+    options.schedule = ScheduleMode::Default;
+    for (const auto &stage : generate(out, options).plan.stages)
+      if (stage.compute && stage.compute->op == Op::REDUCE) return stage.schedule.transforms;
+    return std::vector<Transform>{};
+  };
+  check(split_of(sum(t({3, 1024}), {1})) == std::vector<Transform>{{TransformKind::Group, 1, 16}},
+        "1,024 plain terms split into 16 partial sums");
+  check(split_of(sum(exp(t({3, 1024})), {1})) == std::vector<Transform>{{TransformKind::Group, 1, 8}},
+        "1,024 terms that call exp split into 8 partial sums");
 
   auto short_sum = generate(sum(t({3, 2}), {1}), {genType::C});
   auto good = short_sum.plan;

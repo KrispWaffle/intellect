@@ -3,6 +3,7 @@
 
 #include "intellect.hpp"
 #include "support/check.hpp"
+#include "render/math_functions.hpp"
 #include "support/reference.hpp"
 #include <algorithm>
 #include <bit>
@@ -76,30 +77,29 @@ struct MathFunction {
   const char *name;
   TensorPtr (*op)(const TensorPtr &, const TensorPtr &);
   float (*host)(float, float);
+  float (*c_kernel)(float, float);
   double (*in_double)(double, double);
   bool positive, binary, libm;
   uint64_t cuda_ulps;
   Wgsl wgsl;
 };
 
-// The host functions are the float overloads, so they call the same libm
-// functions as C and LLVM kernels do in this process. in_double rounded to
-// float is what LLVM computes when it evaluates a call itself, and GCC's
-// correctly rounded value except where rounding twice differs.
+// in_double rounded to float is what clang or NVRTC computes when it
+// evaluates a call itself.
 // cuda_ulps bounds how far CUDA's function may be from glibc's: the sum of the
 // maximum errors in NVIDIA's CUDA C++ Programming Guide (Mathematical
 // Functions, single precision) and in glibc 2.39's
 // sysdeps/x86_64/fpu/libm-test-ulps.
 inline constexpr MathFunction math_functions[] = {
-  {"exp", [](const TensorPtr &x, const TensorPtr &) { return exp(x); }, [](float x, float) { return std::exp(x); }, [](double x, double) { return std::exp(x); }, false, false, true, 3, Wgsl::Monotone},
-  {"log", [](const TensorPtr &x, const TensorPtr &) { return log(x); }, [](float x, float) { return std::log(x); }, [](double x, double) { return std::log(x); }, true, false, true, 2, Wgsl::Monotone},
-  {"tanh", [](const TensorPtr &x, const TensorPtr &) { return tanh(x); }, [](float x, float) { return std::tanh(x); }, [](double x, double) { return std::tanh(x); }, false, false, true, 4, Wgsl::Monotone},
-  {"erf", [](const TensorPtr &x, const TensorPtr &) { return erf(x); }, [](float x, float) { return std::erf(x); }, [](double x, double) { return std::erf(x); }, false, false, true, 3, Wgsl::Monotone},
-  {"sin", [](const TensorPtr &x, const TensorPtr &) { return sin(x); }, [](float x, float) { return std::sin(x); }, [](double x, double) { return std::sin(x); }, false, false, true, 3, Wgsl::Periodic},
-  {"cos", [](const TensorPtr &x, const TensorPtr &) { return cos(x); }, [](float x, float) { return std::cos(x); }, [](double x, double) { return std::cos(x); }, false, false, true, 3, Wgsl::Periodic},
-  {"sqrt", [](const TensorPtr &x, const TensorPtr &) { return sqrt(x); }, [](float x, float) { return std::sqrt(x); }, [](double x, double) { return std::sqrt(x); }, true, false, false, 0, Wgsl::Monotone},
-  {"abs", [](const TensorPtr &x, const TensorPtr &) { return abs(x); }, [](float x, float) { return std::fabs(x); }, [](double x, double) { return std::fabs(x); }, false, false, false, 0, Wgsl::Exact},
-  {"pow", [](const TensorPtr &x, const TensorPtr &y) { return pow(x, y); }, [](float x, float y) { return std::pow(x, y); }, [](double x, double y) { return std::pow(x, y); }, true, true, true, 5, Wgsl::Monotone},
+  {"exp", [](const TensorPtr &x, const TensorPtr &) { return exp(x); }, [](float x, float) { return std::exp(x); }, [](float x, float) { return intellect_math::Host::expf(x); }, [](double x, double) { return std::exp(x); }, false, false, true, 3, Wgsl::Monotone},
+  {"log", [](const TensorPtr &x, const TensorPtr &) { return log(x); }, [](float x, float) { return std::log(x); }, [](float x, float) { return intellect_math::Host::logf(x); }, [](double x, double) { return std::log(x); }, true, false, true, 2, Wgsl::Monotone},
+  {"tanh", [](const TensorPtr &x, const TensorPtr &) { return tanh(x); }, [](float x, float) { return std::tanh(x); }, [](float x, float) { return intellect_math::Host::tanhf(x); }, [](double x, double) { return std::tanh(x); }, false, false, true, 4, Wgsl::Monotone},
+  {"erf", [](const TensorPtr &x, const TensorPtr &) { return erf(x); }, [](float x, float) { return std::erf(x); }, [](float x, float) { return intellect_math::Host::erff(x); }, [](double x, double) { return std::erf(x); }, false, false, true, 3, Wgsl::Monotone},
+  {"sin", [](const TensorPtr &x, const TensorPtr &) { return sin(x); }, [](float x, float) { return std::sin(x); }, [](float x, float) { return intellect_math::Host::sinf(x); }, [](double x, double) { return std::sin(x); }, false, false, true, 3, Wgsl::Periodic},
+  {"cos", [](const TensorPtr &x, const TensorPtr &) { return cos(x); }, [](float x, float) { return std::cos(x); }, [](float x, float) { return intellect_math::Host::cosf(x); }, [](double x, double) { return std::cos(x); }, false, false, true, 3, Wgsl::Periodic},
+  {"sqrt", [](const TensorPtr &x, const TensorPtr &) { return sqrt(x); }, [](float x, float) { return std::sqrt(x); }, [](float x, float) { return std::sqrt(x); }, [](double x, double) { return std::sqrt(x); }, true, false, false, 0, Wgsl::Monotone},
+  {"abs", [](const TensorPtr &x, const TensorPtr &) { return abs(x); }, [](float x, float) { return std::fabs(x); }, [](float x, float) { return std::fabs(x); }, [](double x, double) { return std::fabs(x); }, false, false, false, 0, Wgsl::Exact},
+  {"pow", [](const TensorPtr &x, const TensorPtr &y) { return pow(x, y); }, [](float x, float y) { return std::pow(x, y); }, [](float x, float y) { return intellect_math::Host::powf(x, y); }, [](double x, double y) { return std::pow(x, y); }, true, true, true, 5, Wgsl::Monotone},
 };
 
 inline const MathFunction &math_function(std::string_view name) {
@@ -434,7 +434,7 @@ struct Graph {
     const bool trailing = std::all_of(a.shape.begin() + axis + 1, a.shape.end(), [](int d) { return d == 1; });
     auto reference = [&] { return host_reduce(a, kind, {axis}, keep); };
     if ((kind != ReduceKind::Sum && kind != ReduceKind::Mean) ||
-        !(every_sum_chooses || (libm && terms >= 16 && trailing)))
+        !(every_sum_chooses || (libm && terms >= 128 && trailing)))
       return reference();
     return choose(terms, reference);
   }
@@ -482,8 +482,8 @@ struct Graph {
     return bits;
   }
 
-  // A C or LLVM compiler that knows a math call's argument may evaluate the
-  // call itself.
+  // Clang for an LLVM kernel, or NVRTC, when it knows a math library call's
+  // argument, may evaluate the call itself.
   void fold(const MathFunction &f, const Value &x, const Value &y, HostTensor &out) {
     if (!track_folds) return;
     const auto xs = compile_time_bits(*x.tensor), ys = compile_time_bits(*y.tensor);
@@ -520,10 +520,10 @@ struct Graph {
                (log ? "log_softmax " : "softmax ") + name(x) + " axis=" + std::to_string(axis), Kind::Softmax);
   }
 
-  // A pow whose exponent the C or LLVM compiler can see may become x*x, 1/x or
-  // a square root. Each is correctly rounded and glibc's powf errs by under
-  // 1 ulp. Both are then one of the two floats around the exact value, at
-  // most 1 ulp apart.
+  // A pow whose exponent the renderer or compiler can see may become x*x, 1/x
+  // or a square root. Each is correctly rounded, and the reference's powf
+  // errs by under 1 ulp. Both are then one of the two floats around the exact
+  // value, at most 1 ulp apart.
   Checked power(const Value &x, float exponent) {
     const auto before = std::pair{kinds_drawn, finite};
     const auto &f = math_function("pow");
@@ -775,6 +775,13 @@ struct Graph {
 inline std::vector<Checked> build_case(Graph &graph, bool blocked, uint64_t seed, uint64_t steps) {
   if (blocked) return {graph.output(graph.blocked_matmul(), 0)};
   return graph.build(seed, static_cast<int>(steps));
+}
+
+inline void c_kernel_math(Graph &g) {
+  g.track_folds = false;
+  g.evaluate = [](const MathFunction &f, const HostTensor &x, const HostTensor &y) {
+    return host_map(x, y, f.c_kernel);
+  };
 }
 
 inline std::vector<std::vector<std::vector<float>>> choice_references(
