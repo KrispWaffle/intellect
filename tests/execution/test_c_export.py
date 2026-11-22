@@ -103,18 +103,21 @@ static void inference(const fs::path &out) {
 
 // Where glibc's powf differs from a square root (the first value) and from
 // x * x (the second), as a compiler rewrites a libm call by its flags, and
-// the special cases of pow(x, 0.5).
+// the special cases of pow(x, 0.5). Those powers are written out exactly;
+// any other power is libm's powf, as general is.
 static void power(const fs::path &out) {
   auto p = std::make_shared<Tensor>(
       std::vector<int>{5}, std::vector<float>{std::bit_cast<float>(0x40462168u), std::bit_cast<float>(0x3e912aa3u),
                                               -INFINITY, -0.0f, 0.75f});
-  auto root = pow(p, 0.5f), square = pow(p, 2.0f);
-  export_c("power", {.inputs = {{"p", p}}, .results = {{"root", root}, {"square", square}}}, out);
-  auto f = jit([=](const TensorList &) { return TensorList{root, square}; });
+  auto root = pow(p, 0.5f), square = pow(p, 2.0f), general = pow(abs(p), 1.5f);
+  export_c("power", {.inputs = {{"p", p}}, .results = {{"root", root}, {"square", square}, {"general", general}}},
+           out);
+  auto f = jit([=](const TensorList &) { return TensorList{root, square, general}; });
   const auto got = f({});
   save("power.0.p", p->bytes());
   expect("power.0.root", got[0]->bytes());
   expect("power.0.square", got[1]->bytes());
+  expect("power.0.general", got[2]->bytes());
 }
 
 static void training(const fs::path &out) {
@@ -409,21 +412,26 @@ POWER = r"""
 #include "power.h"
 
 int main(int argc, char **argv) {
-  float root[POWER_ROOT_ELEMENTS], square[POWER_SQUARE_ELEMENTS];
+  float root[POWER_ROOT_ELEMENTS], square[POWER_SQUARE_ELEMENTS], general[POWER_GENERAL_ELEMENTS];
   char id[256];
   int call = 0;
   if (argc != 3) return 2;
   refs = argv[1];
   memset(root, 0xa5, sizeof root);
   memset(square, 0xa5, sizeof square);
+  memset(general, 0xa5, sizeof general);
 #ifndef SKIP_CALL
-  power(reference(ID("p"), POWER_P_ELEMENTS * 4), root, square);
+  power(reference(ID("p"), POWER_P_ELEMENTS * 4), root, square, general);
 #endif
   check(ID("root"), root, sizeof root);
   check(ID("square"), square, sizeof square);
+  check(ID("general"), general, sizeof general);
   return failures ? 1 : 0;
 }
 """
+
+# A powf no libm has: what NAME.c gets from libm shows as a changed result.
+OTHER_POWF = "float powf(float x, float y) { return x + y; }\n"
 
 HEADERS_IN_CPP = '#include "infer.h"\n#include "train.h"\nint main() { return 0; }\n'
 
@@ -485,8 +493,8 @@ def main():
         assert sorted(p.name for p in out.iterdir()) == [
             "infer.bin", "infer.c", "infer.h", "power.bin", "power.c", "power.h", "train.bin", "train.c", "train.h"], list(out.iterdir())
         inventory = (refs / "inventory.txt").read_text(encoding="utf-8").split()
-        assert len(inventory) == 2 * 13 + 2 + 3 * 12, inventory
-        for name, text in [("driver.h", DRIVER), ("infer_main.c", INFER), ("train_main.c", TRAIN), ("power_main.c", POWER),
+        assert len(inventory) == 2 * 13 + 3 + 3 * 12, inventory
+        for name, text in [("driver.h", DRIVER), ("infer_main.c", INFER), ("train_main.c", TRAIN), ("power_main.c", POWER), ("other_powf.c", OTHER_POWF),
                            ("headers.cpp", HEADERS_IN_CPP)]:
             (root / name).write_text(text, encoding="utf-8")
         if args.cxx:
@@ -521,6 +529,11 @@ def main():
             result = run([skipped / "infer", refs, out / "infer.bin"], code=None)
             assert result.returncode != 0 and "mismatch infer.0.y" in result.stdout, \
                 ("a driver that never calls the program passed", cc, result.stdout[-2000:])
+            run([cc, "-O2", "-I", out, "-include", root / "driver.h", root / "power_main.c", out / "power.c",
+                 root / "other_powf.c", "-lm", "-o", skipped / "power"])
+            result = run([skipped / "power", refs, out / "power.bin"], code=None)
+            assert sorted(re.findall(r"^mismatch (power\.0\.\w+)", result.stdout, re.M)) == ["power.0.general"], \
+                ("only the power by 1.5 may come from libm's powf", cc, result.stdout)
             rejected = run([cc, "-ffast-math", "-I", out, "-c", out / "infer.c", "-o", skipped / "fast.o"], code=None)
             assert rejected.returncode != 0 and "-ffast-math" in rejected.stderr, (cc, rejected.stderr[-2000:])
         print(f"compiled with {', '.join(used)}")

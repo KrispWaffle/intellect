@@ -728,7 +728,9 @@ properties.
   and each call must match the host's `jit()` or `TrainStep` bit for bit,
   with results and workspace poisoned first. A third program, `pow(x, 0.5f)` and
   `pow(x, 2.0f)` at inputs where libm's `powf` differs from a square root and
-  from `x * x`, and at -inf and -0, must match in the same builds. The test
+  from `x * x`, and at -inf and -0, and a power by 1.5, must match in the same
+  builds. Linked against a `powf` of the test's own, only the power by 1.5 may
+  change, so a power written out exactly that calls libm again fails. The test
   counts each driver's matches against the references the host wrote, and
   fails when a driver that skips the call passes or when `-ffast-math` builds
   the source.
