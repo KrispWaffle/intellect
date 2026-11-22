@@ -504,9 +504,10 @@ Two independent options. Neither changes schedules or arithmetic.
 | `reuse_device_buffers` | `true` | Keeps private allocations across calls: inputs, scratch and output for host calls; only private scratch for resident calls. Host calls also [skip unchanged inputs](#unchanged-inputs). Caller-owned buffers are unaffected. |
 | `reuse_scratch` | `true` | Lets scratch bindings within one kernel share physical slots when their lifetimes don't overlap. Inputs and the output never share; kernels never share pools. |
 
-On an RTX 3060 Ti, sharing cuts the example transformer's 43-launch logits
-kernel from 1.76 to 0.31 MiB of scratch at width 128 and from 13.5 to 1.25 MiB
-at width 256 with 4 layers, and the smaller kernel runs about 9% faster
+On an RTX 3060 Ti and an RTX 5070 alike, sharing cuts the example
+transformer's 43-launch logits kernel from 1.76 to 0.31 MiB of scratch at width
+128 and from 13.5 to 1.25 MiB at width 256 with 4 layers. The smaller kernel
+runs about 9% faster on the RTX 3060 Ti and as fast as before on the RTX 5070
 ([measurements](https://github.com/KrispWaffle/intellect/tree/main/benchmarks/2026-11-22-cuda-scratch-reuse)).
 A program's stages, such as a `jit()` function's or a training step's, are
 one-stage kernels with no scratch, so programs never verify or share.

@@ -11,7 +11,8 @@ then turns sharing on by default.
 | File | What |
 |---|---|
 | `training_step.cpp` | the example transformer (`examples/training/transformer.hpp`) with `reuse_scratch` off or on. It compiles the logits and the loss as one `Kernel` each and reports their scratch (`scratch_info()`), compile time and the median of 50 runs. The runtime fills the last run's output with `0xde` bytes before its launches, and that output must match a CPU compile of the same graph within 1e-4 relative, or the program exits 1. It then compiles an Adam step (`Optimizer::compile`) and reports each program stage's scratch with and without sharing, the device memory the step holds (`cuMemGetInfo`), its compile time, the median and 90th percentile of 50 steps, and a hash of the 50 losses |
-| `results-user1pc.txt`, `kernel-analysis-user1pc-*/` | this machine's run |
+| `results-user1pc.txt`, `kernel-analysis-user1pc-*/` | the RTX 3060 Ti run |
+| `results-anja.txt`, `kernel-analysis-anja-*/` | the RTX 5070 run, as `run.sh` wrote it |
 | `run.sh` | runs `examples/benchmarks/kernel_analysis` (`--cuda --require --samples 100`, N=512 and 1024), then `training_step.cpp` at two sizes with reuse off and on, 3 processes each, into `results-<host>.txt` and `kernel-analysis-<host>-<N>/`. Each process holds the quiet lock exclusively and the GPU lock |
 
 ```sh
@@ -64,12 +65,52 @@ only cost the verification, which regenerates each stage's source: 187 against
 (`results-user1pc-programs-verified.txt`). Programs no longer ask, so the
 compile times above match.
 
+## RTX 5070
+
+anja: Ryzen 7 7800X3D, RTX 5070 (driver 595.99.02), release build of the
+same commit, the same `run.sh`. Another thread was building: the one-minute
+load was 2.0 at the start and 1.3 at the end (`results-anja.txt`). The run
+times below are GPU-bound, and each side's three processes agree within
+0.003 ms, so that load does not separate on from off.
+
+- Scratch is the same as on the RTX 3060 Ti in every row: `kernel_analysis`
+  has nothing to share at N=512 or 1024, the transformer's kernels go from
+  1.76 to 0.31 MiB and from 13.5 to 1.25 MiB, and the Adam steps have none.
+- Run time does not change. The 9% the RTX 3060 Ti gained on the small
+  kernels does not show here.
+
+| Kernel | Run off | Run on | Compile off | Compile on |
+|---|---|---|---|---|
+| logits, width 128, context 64, 2 layers | 0.122 | 0.122 | 660 | 663 |
+| loss, same | 0.128 | 0.128 | 621 | 617 |
+| logits, width 256, context 128, 4 layers | 0.521 | 0.521 | 1423 | 1404 |
+| loss, same | 0.529 | 0.528 | 1374 | 1361 |
+
+| Adam step | Step off | Step on | Compile off | Compile on |
+|---|---|---|---|---|
+| width 128, context 64, 2 layers | 1.721 | 1.705 | 1241 | 1234 |
+| width 256, context 128, 4 layers | 8.909 | 8.925 | 2800 | 2797 |
+
+`kernel_analysis` GPU medians match within 1.4% (attention at N=512), with the
+same scratch layout on both sides. As on the RTX 3060 Ti, each shape's first
+process ran with reuse off on a driver cache that had not seen it (1.1 to 4.7 s)
+and is left out of the compile medians. Compiles take about six times as long
+as on the RTX 3060 Ti with sharing on and off alike; that difference is not
+this option's, and this run does not explain it. The RTX 5070's 48 MB L2 holds
+the small kernels' 1.76 MiB of scratch either way, where the RTX 3060 Ti's
+4 MB may not, which would account for the speedup showing on only one of them
+(a guess, not measured).
+
 ## Why the default changes
+
+The default rests on memory, measured the same on both GPUs. Sharing takes 82
+to 91% of the scratch away from the kernels that have scratch left to share,
+and changes nothing where there is none. Run time is no worse on either GPU:
+the RTX 3060 Ti ran the small kernels about 9% faster, and the RTX 5070 ran
+them the same. Compile time moves by under 4 ms on the RTX 3060 Ti and within
+noise on the RTX 5070.
 
 Sharing is applied only after the runtime regenerates the kernel's source from
 its plan and finds it identical, and two bindings share only if the first's
 last read comes before the second's producer (`docs/cuda.md`, "Scratch sharing
 versus allocation retention"). The hardware suites pass with it on by default.
-On the kernels with scratch left to share it takes 82 to 91% of their scratch
-away and makes the small ones faster, for about 1 to 4 ms of compile; where
-there is nothing to share it changes nothing.
