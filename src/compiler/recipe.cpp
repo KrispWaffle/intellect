@@ -359,14 +359,11 @@ StageSchedule wgsl_reduction(const StagePlan &stage, const Stored &stored, std::
   return group_sum(stage, threads);
 }
 
-constexpr int cpu_split_sum_min_terms = 32;
+constexpr int cpu_split_sum_min_terms = 16;
 constexpr std::uint64_t cpu_split_sum_16_min_terms = 128;
-constexpr std::uint64_t cpu_split_sum_32_min_terms = 1024;
 
 int cpu_split_sum_partials(std::uint64_t terms) {
-  return terms >= cpu_split_sum_32_min_terms   ? 32
-         : terms >= cpu_split_sum_16_min_terms ? 16
-                                               : cpu_split_sum_lanes;
+  return terms >= cpu_split_sum_16_min_terms ? 16 : cpu_split_sum_lanes;
 }
 constexpr int cpu_output_lanes_min_terms = 4;
 
@@ -414,21 +411,20 @@ StageSchedule cpu_reduction(const StagePlan &stage, const Stored &stored, std::s
   return scalar(reason, "scalar elementwise or reduction stage");
 }
 
-constexpr std::uint64_t cpu_narrow_lanes_min_k = 32;
-
 StageSchedule cpu_matmul(const StagePlan &stage, genType backend, std::string &reason) {
   if (const char *why = no_matmul_nest(stage))
     return scalar(reason, why);
   const Matmul mm(*stage.compute);
   const int lanes = mm.n % 32 == 0 ? 32 : mm.n % 16 == 0 ? 16 : mm.n % 8 == 0 ? 8 : 4;
-  if (lanes == 4 && (mm.k < cpu_narrow_lanes_min_k || mm.batches * mm.m * mm.n < 4))
+  if (lanes == 4 && mm.batches * mm.m * mm.n < 4)
     return scalar(reason, "matmul too small for 4 CPU lanes");
   reason = "CPU matmul output block";
   StagePlan laned = stage;
   laned.schedule = unroll_flat(lanes);
-  // Two rows share each load of the right operand. GCC ran them faster on
-  // every such C shape measured; clang lost on most LLVM ones (#95).
-  if (backend == genType::C && lanes >= 8 && std::uint64_t(lanes) < mm.n && mm.m % 2 == 0)
+  // Two rows share each load of the right operand. clang with -march=native
+  // ran them faster on every C shape measured, and slower on most LLVM ones
+  // (benchmarks/2026-11-22-clang-defaults/cpu-matmul).
+  if (backend == genType::C && lanes >= 8 && mm.m % 2 == 0)
     return unroll_axis(laned, static_cast<int>(stage.value->shape.size()) - 2, 2);
   return laned.schedule;
 }

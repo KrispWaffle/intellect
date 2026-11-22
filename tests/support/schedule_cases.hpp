@@ -676,18 +676,20 @@ inline StageSchedule cpu_block_schedule(int width) {
   return {ScheduleKind::Scalar, 0, {{TransformKind::Unroll, 0, width}}};
 }
 // Lanes along the flat output, alone or, as Default gives a C matmul, in two
-// rows: unroll(0,w), or unroll(0,w)+split(0,n/w)+unroll(0,2).
+// rows: unroll(0,w), unroll(0,w)+unroll(0,2) where the lanes are the whole row,
+// or unroll(0,w)+split(0,n/w)+unroll(0,2).
 inline bool is_cpu_block(const StageSchedule &s, int width = 0) {
   const auto &t = s.transforms;
-  const bool two_rows = t.size() == 3 && t[1].kind == TransformKind::Split && t[1].axis == 0 &&
-                        t[2].kind == TransformKind::Unroll && t[2].axis == 0 && t[2].amount == 2;
+  const bool split_rows = t.size() == 3 && t[1].kind == TransformKind::Split && t[1].axis == 0;
+  const bool two_rows = (t.size() == 2 || split_rows) && t.back().kind == TransformKind::Unroll &&
+                        t.back().axis == 0 && t.back().amount == 2;
   return s.kind == ScheduleKind::Scalar && (t.size() == 1 || two_rows) &&
          t[0].kind == TransformKind::Unroll && t[0].axis == 0 &&
          (width ? t[0].amount == width : t[0].amount >= 2) && !s.row_threads;
 }
 // Default's schedule for a C or LLVM matmul stage that takes `width` lanes
-// (0 for none): on C, where they are 8 or more and fewer than the output's
-// columns and 2 divides its rows, two rows of them.
+// (0 for none): on C, where they are 8 or more and 2 divides the output's rows,
+// two rows of them.
 inline StageSchedule cpu_matmul_lanes(const StagePlan &stage, genType backend, int width) {
   if (!width)
     return {};
@@ -695,7 +697,7 @@ inline StageSchedule cpu_matmul_lanes(const StagePlan &stage, genType backend, i
   laned.schedule = unroll_flat(width);
   const auto &shape = stage.value->shape;
   const int rank = static_cast<int>(shape.size());
-  if (backend == genType::C && width >= 8 && width < shape.back() && rank >= 2 && shape[rank - 2] % 2 == 0)
+  if (backend == genType::C && width >= 8 && rank >= 2 && shape[rank - 2] % 2 == 0)
     return unroll_axis(laned, rank - 2, 2);
   return laned.schedule;
 }
@@ -799,7 +801,7 @@ inline std::vector<OneOutputCase> one_output_cases() {
     cases.push_back({{"one_" + name, {std::move(x)},
                       [=](const Tensors &t) { return reduce(t[0], kind, axes, keepdims); },
                       [=](const Hosts &h) { return host_reduce(h[0], kind, axes, keepdims); }},
-                     terms >= 32, moved});
+                     terms >= 16, moved});
   };
   const float nan = std::numeric_limits<float>::quiet_NaN();
   const float inf = std::numeric_limits<float>::infinity();
@@ -1010,7 +1012,7 @@ inline bool automatic_reduction_allowed(const StagePlan &stage, genType backend,
   const bool cpu = backend == genType::C || backend == genType::LLVM;
   const bool sum = kind == ReduceKind::Sum || kind == ReduceKind::Mean;
   if (cpu)
-    for (int partials : {cpu_split_sum_lanes, 16, 32})
+    for (int partials : {cpu_split_sum_lanes, 16})
       if (stage.schedule == StageSchedule{ScheduleKind::Scalar, 0, {{TransformKind::Group, 1, partials}}})
         return sum;
   if (backend == genType::CUDA && groups_steps(stage.schedule))

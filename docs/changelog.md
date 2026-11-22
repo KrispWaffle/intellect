@@ -197,6 +197,15 @@ collapsed. -->
       faster. The module cache key records the CPU, so a cache shared between
       machines never loads a module built for instructions the CPU lacks.
       ([#PR_CLANG](https://github.com/KrispWaffle/intellect/pull/PR_CLANG))
+    - Re-measured with clang, `Default` splits a C or LLVM sum or mean from 16
+      terms instead of 32, into 8 partials or 16 from 128 terms; the 32 partials
+      from 1,024 terms are gone. A matmul takes 4 lanes at any K from 4 outputs,
+      and a C matmul takes two rows of lanes wherever 2 divides M. The threads
+      cut, the bf16 load, the store-or-recompute costs, the select arms and the
+      compile memory limit stay. Sums and means of 16 to 31 terms and of 1,024 or
+      more add in another order, so they can round differently; matmul lanes
+      keep their bits.
+      ([#PR_CLANG](https://github.com/KrispWaffle/intellect/pull/PR_CLANG))
     - On Linux x86-64 the CPU JIT loads the compiler's objects in memory instead of
       linking a shared library, so a cache miss skips the linker: the first `jit()` call
       of a layer norm and log-softmax drops from 66.7 to 58.0 ms with GCC and from 131.7

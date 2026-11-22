@@ -604,8 +604,11 @@ without a shell, so on Windows the compiler must be an `.exe`.
 `compile_memory_limit` bounds the bytes the compiler and every process it
 starts hold together. The JIT runs one compiler per source at once (see
 [loading modules](#loading-modules)), and each has the whole limit. It defaults to `default_compile_memory_limit()`: half the
-machine's physical memory, at most 16 GiB. With GCC 13.3, the largest kernel
-measured, a 96-layer transformer's training step, compiles in 9 GiB, while one
+machine's physical memory, at most 16 GiB. The largest kernel measured, a
+96-layer transformer's training step, compiles with clang 21 in 16 files of
+at most 0.31 GiB each, 4.85 GiB together
+([measurements](https://github.com/KrispWaffle/intellect/blob/main/benchmarks/2026-11-22-clang-defaults/README.md#compile-memory-limit)).
+GCC 13.3, which the JIT ran before, compiled it as one file in 9 GiB, and one
 generated kernel once grew past 50 GB, which the limit stops in under half a
 minute instead of at the timeout
 ([measurements](https://github.com/KrispWaffle/intellect/blob/main/benchmarks/2026-11-19-compiler-memory/README.md)).

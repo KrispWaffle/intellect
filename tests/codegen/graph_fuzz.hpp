@@ -434,7 +434,7 @@ struct Graph {
     const bool trailing = std::all_of(a.shape.begin() + axis + 1, a.shape.end(), [](int d) { return d == 1; });
     auto reference = [&] { return host_reduce(a, kind, {axis}, keep); };
     if ((kind != ReduceKind::Sum && kind != ReduceKind::Mean) ||
-        !(every_sum_chooses || (libm && terms >= 32 && trailing)))
+        !(every_sum_chooses || (libm && terms >= 16 && trailing)))
       return reference();
     return choose(terms, reference);
   }

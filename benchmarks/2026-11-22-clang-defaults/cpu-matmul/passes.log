@@ -1,0 +1,8 @@
+pass1-a: exit 0 rows 224 load 1.38 3.37 3.78 2026-11-22T12:50:39Z
+pass1-b: exit 0 rows 216 load 1.00 1.90 3.03 2026-11-22T12:55:29Z
+pass2-a: exit 0 rows 224 load 1.16 1.49 2.60 2026-11-22T12:59:18Z
+pass2-b: exit 0 rows 216 load 1.18 1.27 2.20 2026-11-22T13:04:09Z
+pass3-a: exit 0 rows 224 load 1.00 1.12 1.92 2026-11-22T13:07:57Z
+pass3-b: exit 0 rows 216 load 1.01 1.05 1.67 2026-11-22T13:12:46Z
+threads16-pass1: exit 0 rows 48 load 2.45 1.47 1.76 2026-11-22T13:14:20Z
+threads16-pass2: exit 0 rows 48 load 4.98 2.30 2.01 2026-11-22T13:15:53Z

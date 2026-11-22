@@ -200,13 +200,13 @@ why a stage has its schedule:
 | `matmul whose padded tiles exceed the int index range` | a matmul above its tile threshold whose output, padded to whole 16x16 tiles, has more than 2^31 - 1 positions; scalar |
 | `strict 16x16x16 matmul reads a transposed operand in place` | ordinary 2D with M, N >= 32, tiled to read a transpose in place |
 | `strict 64x64x16 register-tiled matmul reads a transposed operand in place` | the same, with at least 24 tiles of 64x64 outputs |
-| `matmul too small for 4 CPU lanes` | a C or LLVM matmul whose N 8 does not divide, with K below 32 or fewer than 4 outputs |
+| `matmul too small for 4 CPU lanes` | a C or LLVM matmul whose N 8 does not divide, with fewer than 4 outputs |
 | `CPU matmul output block` | a C or LLVM [output block](#cpu-matmul-selection) of 4 to 32 lanes, selected automatically: `unroll(0,N)`, on C also in two rows, `unroll(0,N)+split(0,M)+unroll(0,2)` |
-| `split CPU sum` | a C or LLVM [split sum](#cpu-split-sums): `group(1,8)`, `group(1,16)` from 128 terms, `group(1,32)` from 1,024 |
+| `split CPU sum` | a C or LLVM [split sum](#cpu-split-sums): `group(1,8)`, `group(1,16)` from 128 terms |
 | `CPU output lanes` | a C or LLVM sum in [output lanes](#cpu-output-lanes): an `unroll` |
 | `WGSL output block` | a WebGPU matmul or sum of a product in [output blocks](webgpu.md#output-blocks): one or two `unroll`s |
 | `CUDA output block` | a CUDA sum of a product in an [output block](#cuda-output-blocks): one or two `unroll`s |
-| `sequential sum of math library calls` | a C or LLVM sum of 32 or more terms over trailing axes that call `exp`, `log` or another math function |
+| `sequential sum of math library calls` | a C or LLVM sum of 16 or more terms over trailing axes that call `exp`, `log` or another math function |
 | `CUDA reduction tile` | a CUDA reduction in the [reduction tile](#explicit-cuda-reduction-schedules): `local`, `share` and, where 64 does not divide the outputs, `pad` |
 | `reassociated tree sum`, `exact tree min/max` | a CUDA [tree reduction](#cuda-tree-reductions): one to three `group`s |
 | `reduction below tree threshold` | a CUDA reduction of fewer than 32 terms, or with an empty output |
@@ -566,7 +566,7 @@ output; min and max stay scalar:
 
 | # | Condition | Transformations | Measured in |
 |---|---|---|---|
-| 1 | 32 or more terms over trailing axes | `{Group, 1, P}`, P 8, or 16 from 128 terms and 32 from 1,024; scalar when its terms call a math library function | [CPU split sums](#cpu-split-sums) |
+| 1 | 16 or more terms over trailing axes | `{Group, 1, P}`, P 8, or 16 from 128 terms; scalar when its terms call a math library function | [CPU split sums](#cpu-split-sums) |
 | 2 | 4 or more terms over other axes, and an output axis that 8 or 4 divides along which part of the operand is broadcast | an `Unroll` of 8 lanes, else 4, along the innermost such axis, preferring one whose lanes call no math library function | [CPU output lanes](#cpu-output-lanes) |
 
 "Over trailing axes" means adjacent reduction axes followed only by
@@ -577,8 +577,8 @@ a nonempty output and K of at least 1. On C and LLVM:
 
 | # | Condition | Transformations | Measured in |
 |---|---|---|---|
-| 1 | 8 divides N | `{Unroll, 0, L}`, L the widest of 32, 16 and 8 that divides N; on C, where L is below N and 2 divides M, those lanes in two rows: `unroll_axis` of 2 along M after them | [CPU matmul selection](#cpu-matmul-selection) |
-| 2 | K of 32 or more, and 4 or more outputs | `{Unroll, 0, 4}` | [CPU matmul selection](#cpu-matmul-selection) |
+| 1 | 8 divides N | `{Unroll, 0, L}`, L the widest of 32, 16 and 8 that divides N; on C, where 2 divides M, those lanes in two rows: `unroll_axis` of 2 along M after them | [CPU matmul selection](#cpu-matmul-selection) |
+| 2 | 4 or more outputs | `{Unroll, 0, 4}` | [CPU matmul selection](#cpu-matmul-selection) |
 
 A CUDA reduction:
 
@@ -1279,14 +1279,13 @@ K and N of one of its matrices ([batched CPU blocks](#batched-cpu-blocks)):
 - Where 8 divides N, the block has the widest of 32, 16 and 8 lanes that
   divides N. Its lanes lie along one output row, share that row's element of
   the left operand and read neighboring elements of the right one. On C,
-  where those lanes are fewer than N and 2 divides M, the block takes them in
-  two rows, which share each element of the right operand they read
+  where 2 divides M, the block takes them in two rows, which share each
+  element of the right operand they read
   ([lanes in two rows](#lanes-in-two-rows)).
-- Elsewhere it has 4 lanes, from K = 32 (`cpu_narrow_lanes_min_k`) and 4
-  outputs: a group of 4 may cross into the next row, where each lane reads its
-  own operands, and a [tail](#loop-transformations) computes the outputs left
-  over.
-- Any other matmul stays scalar, as `9x21x13` and `300x17x300` do.
+- Elsewhere it has 4 lanes, from 4 outputs: a group of 4 may cross into the
+  next row, where each lane reads its own operands, and a
+  [tail](#loop-transformations) computes the outputs left over.
+- A matmul of fewer than 4 outputs stays scalar.
 
 Only nonempty matmuls with positive K whose operands both have rank 2 or more
 qualify. A qualifying matmul
@@ -1303,11 +1302,21 @@ of C and LLVM, on one thread of a Ryzen 7 7800X3D with GCC 15.2.0 and clang
 21.1.8. Lanes along a row took 0.02 to 0.95 of the scalar stage's time on all
 366 such shapes. Four lanes that cross rows took 0.28 to 0.82 of it from
 K = 47, but below K = 32 they lost on some shapes, by up to 1.54 on LLVM, so
-they start at K = 32 (`cpu_narrow_lanes_min_k`). The rule picked the faster of
+they started at K = 32 then. The rule picked the faster of
 scalar and lanes on more shapes than the per-backend tables it replaced, and
 no slower than them on any shape of that machine. `cpu_matmul_rule.py` and
 every changed shape are in
 [benchmarks/2026-11-13-default-recipe](https://github.com/KrispWaffle/intellect/tree/main/benchmarks/2026-11-13-default-recipe).
+
+With clang as the only JIT compiler and C compiled with `-march=native
+-fno-unroll-loops`, the same shapes were timed again on 2026-11-22 on the
+Ryzen, clang 21.1.8, three passes at one thread and two at 16. Taking lanes on
+every shape picked the slower of scalar and lanes on 1 C shape (by 1.01) and 8
+LLVM shapes (by up to 1.55) at one thread, against 18 C shapes (by up to
+4.24) and 9 LLVM shapes (by up to 3.35) for the K = 32 floor, and at 16
+threads on 1 shape per backend against 8 and 3. So 4 lanes no longer wait for
+K = 32
+([benchmark](https://github.com/KrispWaffle/intellect/tree/main/benchmarks/2026-11-22-clang-defaults/cpu-matmul)).
 
 The sweep of PR #185 timed the same shapes on an Intel Core i7-12700, one
 thread, GCC 13.3.0 and clang 18.1.3. The rule still picked the faster on more
@@ -1345,6 +1354,14 @@ LLVM it timed 0.81 to 0.88 and 0.95. So `Default` takes the two rows on C,
 where both machines ran them faster, and not on LLVM, where clang 18 lost on
 most shapes. Results keep `Baseline`'s bits: each lane still adds its
 products in ascending K.
+
+The 2026-11-22 sweep, clang 21.1.8 with C at `-march=native -fno-unroll-loops`,
+timed two rows on C at 0.24 to 0.92 of one row's time where the lanes are
+fewer than N (105 shapes, median 0.76, none slower by more than 3%), and at
+0.55 to 1.00 where the lanes are all of N (74 shapes, median 0.77, none
+slower). The condition that the lanes be fewer than N came from GCC 13.3,
+which spilled two rows of whole-row lanes, so C now takes two rows wherever 2
+divides M. LLVM still ran them slower, median 1.25 on the first 105 shapes.
 
 ### Batched CPU blocks
 
@@ -1424,14 +1441,13 @@ thresholds and still undergo schedule validation.
 
 A sequential sum waits for each addition before starting the next, and the
 native compiler may not reorder float additions to use vector registers.
-`Default` therefore gives a C or LLVM sum or mean stage of 32 or more
+`Default` therefore gives a C or LLVM sum or mean stage of 16 or more
 terms over a run of trailing axes, such as a row sum, the
 [transformation](#loop-transformations) `{TransformKind::Group, 1, P}`, which
 adds the terms into P partial sums and combines them in the fixed order given
-under [reductions](operations.md#reductions): 8, 16 from 128 terms and 32 from
-1,024 (`cpu_split_sum_partials` in `recipe.cpp`, measured
-[below](#how-many-partials)). On x86-64, GCC keeps the partial sums in
-two SSE registers of four floats, and clang in four of two. The split is part of the stage's scalar lowering, so the
+under [reductions](operations.md#reductions): 8, and 16 from 128 terms
+(`cpu_split_sum_partials` in `recipe.cpp`, measured
+[below](#how-many-partials)). The split is part of the stage's scalar lowering, so the
 renderers need nothing new, and a split stage still nests its loops and splits
 its outputs across [CPU threads](#cpu-threads). Prologues and epilogues fuse as
 before.
@@ -1497,6 +1513,19 @@ direction on a Ryzen 7 7800X3D, 32 partials at 0.57 of 8 on C and 16 at 0.80
 on LLVM for 4,096 rows of 1,024 terms; no sweep there covers the other row
 lengths. The program, the passes and the scoring are in
 [benchmarks/2026-11-14-cpu-split-sums](https://github.com/KrispWaffle/intellect/tree/main/benchmarks/2026-11-14-cpu-split-sums).
+
+With clang as the only JIT compiler and C compiled with `-march=native
+-fno-unroll-loops`, the rule changed on 2026-11-22. On a Ryzen 7 7800X3D, one
+thread, clang 21.1.8, 27 row lengths of 16 to 4,096 terms per backend, three
+passes: C sums of 16 and 24 terms took 2.0 to 2.7 times as long sequentially
+as in 8 partials, and from 1,024 terms 16 partials took 0.77 to 0.83 of 8's
+time against 0.92 to 0.99 for 32, on both backends. Of the rules scored,
+8 partials from 16 terms and 16 from 128 left the fewest cases more than 3%
+slower than the best partial count (5 on C, 4 on LLVM), at 0.84 of the former
+rule's time on C and 0.94 on LLVM (geometric means). Its worst case against
+the former rule is LLVM's 16-term sum, 2% slower, which had run within 2% of 8
+partials sequentially
+([benchmark](https://github.com/KrispWaffle/intellect/tree/main/benchmarks/2026-11-22-clang-defaults/split-sums)).
 
 ## CPU output lanes
 
@@ -1959,6 +1988,17 @@ same unsplit 4096-element exp measured 6.2 us in one run and 19.6 in another,
 so differences under 2x at that size are noise. One thread after idle is also
 slower, probably because the `powersave` governor starts the core at a low
 clock; the clock was not sampled in that run.
+
+With clang compiling C at `-march=native`, the cut was timed again on
+2026-11-22 on a Ryzen 7 7800X3D at 16 threads, against 5,000 to 100,000
+units. A unit now costs 0.34 ns in `exp` and 0.003 to 0.009 ns in a matmul,
+which vectorizes 16 lanes per instruction, so 20,000 splits the 32^3 to 64^3
+matmuls, which then lose about 10 us each, while a higher cut leaves
+mid-sized `exp` stages whole, which lose more. Summed over the stages, each
+stage's time above its best cut was 52.9 us back to back and 65.4 us after
+idle at 20,000, the least or within 0.5 us of the least of the six cuts, so the
+cut stays
+([benchmark](https://github.com/KrispWaffle/intellect/tree/main/benchmarks/2026-11-22-clang-defaults/threads-cut)).
 
 Eight ranges per thread let threads on fast cores claim more. In two
 interleaved rounds, while another process held one logical processor, one

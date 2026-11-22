@@ -885,11 +885,11 @@ the independent host reference bit for bit, with any NaN matching NaN. The
 reference calls the test process's float math functions (`std::exp(float)`
 calls `expf`), which C and LLVM kernels also call, except where the compiler
 knows the argument (below). Under
-Default the C and LLVM references add sums of 32 or more trailing terms in
+Default the C and LLVM references add sums of 16 or more trailing terms in
 the split order those backends use (`HostSplitSums`). Default keeps a sum
 sequential when its terms call a math library function
 ([CPU split sums](performance.md#cpu-split-sums)), and whether a call fuses
-into the sum is the plan's choice. So a sum or mean of 32 or more trailing
+into the sum is the plan's choice. So a sum or mean of 16 or more trailing
 terms after a graph's first math library call may take either order. The
 reference is rebuilt for each combination of these choices, and the result
 must match one of them. A quarter of the graphs start from a row of 32 to
@@ -1130,8 +1130,8 @@ Artifacts go to
 `build/<preset>/fuzz-gpu-work/<configuration>/<backend>/seed-<seed>/`, and
 `graph.txt` starts with the arguments that rerun the case.
 
-`execution.function` replays `[8,16] * [16,N]` at N=7 and N=8 to cross the C
-boundary between a scalar matmul and one in 8 lanes, and to revisit both
+`execution.function` replays `[1,16] * [16,N]` at N=3 and N=4 to cross the C
+boundary between a scalar matmul and one in 4 lanes, and to revisit both
 cached specializations.
 `execution.program_numerical` checks both a single matmul-plus-bias root and a
 shared matmul exported as a second root. Only the unshared matmul fuses its add,

@@ -1,0 +1,135 @@
+# GCC-tuned CPU defaults, re-measured with clang
+
+Card #169 makes clang the only CPU JIT compiler, and #106 compiles C with
+`-march=native -fno-unroll-loops`. Eight defaults had been set by timing
+GCC-compiled kernels. Each is re-measured here with the JIT as it now ships,
+and kept, changed or settled.
+
+## Conditions
+
+- AMD Ryzen 7 7800X3D (Zen 4, 8 cores, 16 threads), Linux 7.0, clang 21.1.8,
+  2026-11-22. Release build of `feat/jit-clang-only-169` at `1fc63ea`, so C
+  kernels compile with `-march=native -fno-unroll-loops` and LLVM IR at the
+  base ISA.
+- Every timed run held `/tmp/intellect-quiet.lock` exclusively, after
+  announcing itself in `/tmp/intellect-quiet.wanted`; each directory's
+  `passes.log` gives the load when its runs started. Each program keeps the
+  original's checks: NaN-poisoned outputs and bit comparisons between plans.
+- Each directory holds the program, the script that ran it with its rounds
+  fixed, the raw passes and the scorer. The commands are in each script's
+  header.
+
+## Results
+
+| Default | Where | State | Evidence |
+|---|---|---|---|
+| Split sums | `cpu_split_sum_partials`, `recipe.cpp` | Changed: 8 partials from 16 terms (was 32), 16 from 128; no 32 from 1,024 | `split-sums/analysis.txt` |
+| Two rows of matmul lanes | `cpu_matmul`, `recipe.cpp` | Changed: on C wherever lanes are 8 or more and 2 divides M (the lanes-below-N condition is gone) | `cpu-matmul/`, `two_rows.py` |
+| Matmul lanes | `cpu_matmul`, `recipe.cpp` | Changed: 4 lanes from 4 outputs, without the K = 32 floor | `cpu-matmul/`, `cpu_matmul_rule.py` |
+| CPU threads cut | `min_range_work`, `cpu_pool.cpp` | Kept at 20,000 | `threads-cut/regret.txt` |
+| bf16 load | `c_widenings`, `cstyle.cpp` | Kept: clang compiles both forms to the same code | `bf16-load/compare_asm.sh` |
+| Store-or-recompute threshold and costs | `evaluation_costs`, `store_saving`, `schedule.cpp` | Kept | `store-or-recompute/clang21/` |
+| Select arms | `arms_inside_selects`, `codegen.hpp` | Kept | `where-select/clang21/` |
+| Compile memory limit | `default_compile_memory_limit`, `cpu_pool.cpp` | Kept | `compile-memory/summary-96.txt` |
+
+### Split sums
+
+27 row lengths of 16 to 4,096 terms per backend, two sizes each, one
+thread, three passes. Against 8 partials: C sums of 16 and 24 terms took 2.0
+to 2.7 times as long sequentially; from 1,024 terms 16 partials took 0.77 to
+0.83 of 8's time against 0.92 to 0.99 for 32, on both backends. Of the 14
+rules scored, "8 from 16 terms, 16 from 128" left the fewest cases more than
+3% slower than the best partial count (5 of 27 on C, 4 on LLVM), at 0.84 of
+the former rule's time on C and 0.94 on LLVM (geometric means). Its worst case
+against the former rule is LLVM's 16,384 rows of 16 terms, 2% slower, which
+had run within 2% of 8 partials sequentially. The host reference follows
+the rule (`tests/support/reference.hpp`).
+
+### Matmul lanes and two rows
+
+The 2026-11-14 sweep's 220 shapes per backend, three one-thread passes and
+two at 16 threads.
+
+- **Two rows on C.** Where the lanes are fewer than N, two rows took 0.24 to
+  0.92 of one row's time (105 shapes, median 0.76, none more than 3% slower);
+  where the lanes are all of N, 0.55 to 1.00 (74 shapes, median 0.77, none
+  slower). The lanes-below-N condition came from GCC 13.3, which spilled
+  two rows of whole-row lanes. LLVM still loses with two rows (median 1.25)
+  and keeps one. With two rows wherever 2 divides M, `lane_rule.py` counts 30
+  C shapes more than 5% slower than the fastest variant, against 95 before.
+- **4 lanes without the K floor.** Taking lanes on every shape picked the
+  slower of scalar and lanes on 1 C shape (by 1.01) and 8 LLVM shapes (by up
+  to 1.55) at one thread, against 18 C shapes (by up to 4.24) and 9 LLVM
+  shapes (by up to 3.35) with lanes only from K = 32; at 16 threads 1 shape
+  per backend against 8 and 3.
+- **Whole-row lanes stay.** Halving lanes that span a whole row ran 1.11 to
+  1.98 times as long on C.
+
+### CPU threads cut
+
+`threads_cut.cpp` scales a stage's `CpuStage::work` so the pool splits it as
+each cut would, on `exp` of 4,096 to 262,144 outputs and matmuls of 16^3 to
+128^3, at 16 threads, back to back and after 2 ms idle, two passes, every
+split's bits equal to the unsplit run's. A unit of work now costs 0.34 ns in
+`exp` (a libm call per element) and 0.003 to 0.009 ns in a matmul (512-bit
+vectors), so no single cut fits both: 20,000 splits the 32^3 to 64^3 matmuls,
+which then lose about 10 us each, and a higher cut leaves the 16,384 to
+65,536-output `exp` stages whole, which lose more. Summing each stage's loss
+against its best cut (`regret.py`), 20,000 loses 52.9 us back to back and
+65.4 us after idle, against 53.1 and 64.9 for 10,000, 56.6 and 76.1 for
+40,000, and 104.9 and 129.1 for 100,000. It stays.
+
+### bf16 load
+
+`compare_asm.sh` compiles the four bf16 stage shapes of SmolLM2-1.7B's
+decode, each with the widening built from two halves (today) and with a
+shift, using the JIT's flags with and without `-march=native`. clang emits the
+same assembly for both forms in every case, with and without; GCC 15.2 does not (3,646 lines
+differ), so the comparison does tell the forms apart. The halves form stays
+because generated C is also compiled by users' own compilers (#165), where
+GCC 15 ran it at 224 ms per token against 284 ms for the shift.
+
+### Store-or-recompute
+
+The C rows of PR #272's reread sweep (264 cases, Default and Baseline, vector
+and convolution layouts), minus the math-function kinds that #168
+re-measures. Mean time over the per-row best, Default:
+
+| Threshold | Vector (72 rows) | Convolution (60 rows) | Both |
+|---|---:|---:|---:|
+| 2 | 1.027 | 1.192 | 1.102 |
+| 4 (today) | 1.018 | 1.205 | 1.103 |
+| 8 | 1.044 | 1.123 | 1.080 |
+| 16 | 1.049 | 1.116 | 1.079 |
+
+Today's threshold is still the best on the vector layouts. On convolution
+layouts clang favors recomputing (storing `relu`, `scale` or `sqrt` never paid
+there). No threshold is best on both: the best combined, 16, is 2% better on
+the mean, with a worse worst row (2.40 against 2.27) and as many rows more
+than 5% slower (37 against 39). That is no case for a change. The select cost
+has no C case left once the math kinds go to #168; its cases are `silu`
+(#168) and the CUDA-only `sigmoid`, so it does not depend on the C compiler
+here.
+
+### Select arms
+
+Two passes of PR #279's kernels on C in three texts: no arms (A), today's
+narrowed rule (N) and the first, broader rule (B). Kernels whose three texts
+are identical moved by up to 15% (`huber_grad`, 0.853), which sets the noise.
+N ran no kernel slower than A (`scatter_narrow` 0.951 faster), and B's one
+gain, `relu_grad` at 0.968, is inside that noise. The narrowed rule stays.
+
+### Compile memory limit
+
+The 96-layer transformer (width 256, 8 heads, context 64) that sized the
+default under GCC 13.3, compiled through the JIT with a wrapper that records
+each compiler's peak. The training step compiles in 16 files in 22 s; the
+largest file peaks at 0.31 GiB, 2% of the default of half this machine's
+memory (15.0 GiB), and all 16 together held at most 4.85 GiB, against 9 GiB
+for GCC 13.3's single file. The default stays.
+
+## Second CPU
+
+These sweeps ran on the Ryzen only. The `cpu-matmul` passes on user1pc's Intel
+Core i7-12700 are a handback on card #106, because the lane rule differed by
+machine before (#95).

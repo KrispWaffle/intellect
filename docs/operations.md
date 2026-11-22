@@ -129,9 +129,9 @@ first element, propagate NaNs, and select the right operand on ties, including
 signed zeros. Operations with zero-element outputs do not read or write any buffers.
 
 Under `Default`, the default schedule, C and LLVM kernels split a sum or
-mean of 32 or more terms over a run of trailing axes, such as a row, into `n`
-partial sums, which the native compiler can keep in vector registers: 8, 16
-from 128 terms and 32 from 1,024. Numbering the terms in the row-major order
+mean of 16 or more terms over a run of trailing axes, such as a row, into `n`
+partial sums, which the native compiler can keep in vector registers: 8, and 16
+from 128 terms. Numbering the terms in the row-major order
 above, term `r` adds into partial sum `s[r % n]`, each partial sum adds its
 terms in ascending order from +0, and `s[j + h]` then adds into `s[j]` for
 `h = n/2, n/4, ..., 1`; for 8 partial sums that is

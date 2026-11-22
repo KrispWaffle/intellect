@@ -171,8 +171,8 @@ void matmul_selection_boundary() {
   auto f = jit(expression, selected), baseline = jit(expression, reference);
   Compiled compiled;
   int iteration = 0;
-  for (int n : {7, 8, 7, 8}) {
-    auto a = zeros({8, 16}), b = zeros({16, n});
+  for (int n : {3, 4, 3, 4}) {
+    auto a = zeros({1, 16}), b = zeros({16, n});
     for (size_t i = 0; i < a->values().size(); ++i)
       a->values()[i] = static_cast<float>(static_cast<int>((i + iteration) % 17) - 8) / 7.0f;
     for (size_t i = 0; i < b->values().size(); ++i)
@@ -185,7 +185,7 @@ void matmul_selection_boundary() {
     if (fresh) {
       const auto &plan = compiled.kernels().back().plan;
       check(plan.stages.size() == 1, "matmul specialization has one stage");
-      const int width = n == 7 ? 0 : 8;
+      const int width = n == 3 ? 0 : 4;
       check(plan.stages[0].schedule == (width ? unroll_flat(width) : StageSchedule{}),
             "matmul specialization crosses the automatic block boundary");
     }
