@@ -1,0 +1,154 @@
+pass,case,path,median_us,min_us,max_us
+1,"chain add 1","nerve, waits",4.30,4.19,4.35
+1,"chain add 1","nerve, queued",1.42,1.42,1.42
+1,"chain add 1","cuda backend, direct",7.20,7.18,7.31
+1,"chain add 1","cuda backend, graphs",6.46,6.41,6.67
+1,"chain add 1","libcuda direct, waits",4.94,4.91,4.99
+1,"chain add 1","libcuda direct, queued",1.30,1.29,1.31
+1,"chain add 1","libcuda graph, waits",4.52,4.43,4.53
+1,"chain add 1","libcuda graph, queued",2.05,2.04,2.05
+1,"chain add 64","nerve, waits",53.22,53.20,53.24
+1,"chain add 64","nerve, queued",50.12,50.12,50.12
+1,"chain add 64","cuda backend, direct",93.27,92.79,93.61
+1,"chain add 64","cuda backend, graphs",46.94,46.89,47.01
+1,"chain add 64","libcuda direct, waits",87.13,87.07,87.46
+1,"chain add 64","libcuda direct, queued",84.92,84.76,87.68
+1,"chain add 64","libcuda graph, waits",42.69,42.68,42.72
+1,"chain add 64","libcuda graph, queued",40.94,40.94,40.94
+1,"chain mean 64","nerve, waits",109.79,109.77,109.82
+1,"chain mean 64","nerve, queued",106.32,106.31,106.34
+1,"chain mean 64","cuda backend, direct",113.09,112.94,113.26
+1,"chain mean 64","cuda backend, graphs",101.72,101.68,101.75
+1,"chain mean 64","libcuda direct, waits",106.08,105.88,106.64
+1,"chain mean 64","libcuda direct, queued",102.58,102.56,102.59
+1,"chain mean 64","libcuda graph, waits",94.30,94.28,94.32
+1,"chain mean 64","libcuda graph, queued",92.12,92.12,92.12
+1,"step","cuda backend, direct",64.85,64.62,64.98
+1,"step","cuda backend, direct, function call",63.95,63.71,64.10
+1,"step","cuda backend, direct, program run()",55.51,55.17,55.58
+1,"step","cuda backend, graphs",60.24,60.05,60.45
+1,"step","cuda backend, graphs, function call",59.35,59.15,59.55
+1,"step","cuda backend, graphs, program run()",50.96,50.74,51.03
+1,"step","nerve",64.07,63.99,65.20
+1,"step","nerve, function call",63.29,63.19,64.41
+1,"step","nerve, program run()",56.16,56.06,56.19
+1,"tinygrad CUDA add1","tinygrad CUDA launch by launch, waits",7.62,7.60,7.65
+1,"tinygrad CUDA add1","tinygrad CUDA launch by launch, queued",4.26,4.25,4.29
+1,"tinygrad NV add1","tinygrad NV launch by launch, waits",38.62,38.02,38.92
+1,"tinygrad NV add1","tinygrad NV launch by launch, queued",34.73,34.13,35.30
+1,"tinygrad NV add1","tinygrad NV one queue, waits",36.64,36.20,37.50
+1,"tinygrad NV add1","tinygrad NV one queue, queued",32.02,31.61,32.92
+1,"tinygrad CUDA add64","tinygrad CUDA launch by launch, waits",807.75,791.83,817.58
+1,"tinygrad CUDA add64","tinygrad CUDA launch by launch, queued",812.74,802.04,816.44
+1,"tinygrad NV add64","tinygrad NV launch by launch, waits",2653.91,2632.16,2677.31
+1,"tinygrad NV add64","tinygrad NV launch by launch, queued",2648.92,2632.71,2662.49
+1,"tinygrad NV add64","tinygrad NV one queue, waits",1937.37,1926.89,1945.31
+1,"tinygrad NV add64","tinygrad NV one queue, queued",1874.23,1867.01,1885.06
+1,"tinygrad CUDA mean64","tinygrad CUDA launch by launch, waits",822.63,819.92,826.71
+1,"tinygrad CUDA mean64","tinygrad CUDA launch by launch, queued",817.48,813.49,822.03
+1,"tinygrad NV mean64","tinygrad NV launch by launch, waits",2656.98,2640.57,2672.99
+1,"tinygrad NV mean64","tinygrad NV launch by launch, queued",2642.19,2629.03,2668.06
+1,"tinygrad NV mean64","tinygrad NV one queue, waits",1994.83,1968.45,2001.21
+1,"tinygrad NV mean64","tinygrad NV one queue, queued",1881.21,1858.48,1897.80
+2,"chain add 1","nerve, waits",4.31,4.27,4.34
+2,"chain add 1","nerve, queued",1.42,1.42,1.42
+2,"chain add 1","cuda backend, direct",7.30,7.26,7.33
+2,"chain add 1","cuda backend, graphs",6.90,6.74,6.93
+2,"chain add 1","libcuda direct, waits",4.95,4.90,5.05
+2,"chain add 1","libcuda direct, queued",1.31,1.30,1.44
+2,"chain add 1","libcuda graph, waits",4.50,4.42,4.55
+2,"chain add 1","libcuda graph, queued",2.05,2.05,2.05
+2,"chain add 64","nerve, waits",53.52,53.41,53.59
+2,"chain add 64","nerve, queued",50.42,50.30,50.42
+2,"chain add 64","cuda backend, direct",93.21,92.96,98.70
+2,"chain add 64","cuda backend, graphs",48.29,48.04,48.30
+2,"chain add 64","libcuda direct, waits",88.13,88.03,88.25
+2,"chain add 64","libcuda direct, queued",84.72,84.66,84.86
+2,"chain add 64","libcuda graph, waits",42.93,42.93,42.98
+2,"chain add 64","libcuda graph, queued",40.94,40.94,40.94
+2,"chain mean 64","nerve, waits",110.55,110.53,110.59
+2,"chain mean 64","nerve, queued",107.05,107.03,107.06
+2,"chain mean 64","cuda backend, direct",113.32,113.22,113.37
+2,"chain mean 64","cuda backend, graphs",103.61,103.59,103.64
+2,"chain mean 64","libcuda direct, waits",106.96,106.38,107.31
+2,"chain mean 64","libcuda direct, queued",103.25,103.23,103.26
+2,"chain mean 64","libcuda graph, waits",94.94,94.89,94.96
+2,"chain mean 64","libcuda graph, queued",92.21,92.20,92.21
+2,"step","cuda backend, direct",65.56,65.45,65.66
+2,"step","cuda backend, direct, function call",64.65,64.52,64.76
+2,"step","cuda backend, direct, program run()",56.17,55.95,56.22
+2,"step","cuda backend, graphs",61.14,60.93,61.38
+2,"step","cuda backend, graphs, function call",60.22,60.05,60.47
+2,"step","cuda backend, graphs, program run()",51.74,51.62,51.90
+2,"step","nerve",64.63,64.52,65.75
+2,"step","nerve, function call",63.79,63.70,64.91
+2,"step","nerve, program run()",56.64,56.59,56.70
+2,"tinygrad CUDA add1","tinygrad CUDA launch by launch, waits",7.66,7.62,7.70
+2,"tinygrad CUDA add1","tinygrad CUDA launch by launch, queued",4.28,4.27,4.29
+2,"tinygrad NV add1","tinygrad NV launch by launch, waits",38.64,38.33,39.03
+2,"tinygrad NV add1","tinygrad NV launch by launch, queued",35.10,35.00,35.23
+2,"tinygrad NV add1","tinygrad NV one queue, waits",36.77,36.68,37.22
+2,"tinygrad NV add1","tinygrad NV one queue, queued",32.25,32.03,33.11
+2,"tinygrad CUDA add64","tinygrad CUDA launch by launch, waits",803.79,794.72,814.27
+2,"tinygrad CUDA add64","tinygrad CUDA launch by launch, queued",800.08,796.49,811.19
+2,"tinygrad NV add64","tinygrad NV launch by launch, waits",2641.94,2623.02,2667.56
+2,"tinygrad NV add64","tinygrad NV launch by launch, queued",2638.12,2628.37,2650.23
+2,"tinygrad NV add64","tinygrad NV one queue, waits",1926.79,1922.99,1948.53
+2,"tinygrad NV add64","tinygrad NV one queue, queued",1866.91,1857.02,1873.45
+2,"tinygrad CUDA mean64","tinygrad CUDA launch by launch, waits",822.41,819.44,823.66
+2,"tinygrad CUDA mean64","tinygrad CUDA launch by launch, queued",817.41,815.77,819.54
+2,"tinygrad NV mean64","tinygrad NV launch by launch, waits",2650.24,2639.51,2676.86
+2,"tinygrad NV mean64","tinygrad NV launch by launch, queued",2640.94,2618.73,2653.89
+2,"tinygrad NV mean64","tinygrad NV one queue, waits",2016.52,1999.60,2023.14
+2,"tinygrad NV mean64","tinygrad NV one queue, queued",1893.50,1880.04,1910.59
+3,"chain add 1","nerve, waits",4.34,4.25,4.36
+3,"chain add 1","nerve, queued",1.43,1.42,1.43
+3,"chain add 1","cuda backend, direct",7.25,7.20,7.32
+3,"chain add 1","cuda backend, graphs",6.50,6.45,7.25
+3,"chain add 1","libcuda direct, waits",4.95,4.92,4.99
+3,"chain add 1","libcuda direct, queued",1.35,1.34,1.42
+3,"chain add 1","libcuda graph, waits",4.46,4.42,4.53
+3,"chain add 1","libcuda graph, queued",2.05,2.05,2.05
+3,"chain add 64","nerve, waits",53.64,53.63,53.66
+3,"chain add 64","nerve, queued",50.54,50.54,50.55
+3,"chain add 64","cuda backend, direct",93.90,93.62,94.72
+3,"chain add 64","cuda backend, graphs",48.31,48.30,48.32
+3,"chain add 64","libcuda direct, waits",88.99,88.90,90.09
+3,"chain add 64","libcuda direct, queued",85.75,85.56,86.01
+3,"chain add 64","libcuda graph, waits",43.02,43.01,43.04
+3,"chain add 64","libcuda graph, queued",40.94,40.94,40.94
+3,"chain mean 64","nerve, waits",110.70,110.70,110.95
+3,"chain mean 64","nerve, queued",107.22,107.21,107.43
+3,"chain mean 64","cuda backend, direct",113.54,113.42,114.12
+3,"chain mean 64","cuda backend, graphs",103.63,103.61,103.66
+3,"chain mean 64","libcuda direct, waits",106.86,106.63,107.49
+3,"chain mean 64","libcuda direct, queued",103.41,103.41,103.60
+3,"chain mean 64","libcuda graph, waits",95.11,95.09,95.27
+3,"chain mean 64","libcuda graph, queued",92.20,92.20,92.21
+3,"step","cuda backend, direct",65.56,65.45,65.70
+3,"step","cuda backend, direct, function call",64.68,64.53,64.79
+3,"step","cuda backend, direct, program run()",56.19,55.93,56.26
+3,"step","cuda backend, graphs",61.55,61.33,61.65
+3,"step","cuda backend, graphs, function call",60.68,60.45,60.77
+3,"step","cuda backend, graphs, program run()",52.21,51.95,52.28
+3,"step","nerve",64.77,64.71,65.94
+3,"step","nerve, function call",63.99,63.93,65.15
+3,"step","nerve, program run()",56.83,56.78,56.88
+3,"tinygrad CUDA add1","tinygrad CUDA launch by launch, waits",7.63,7.57,7.65
+3,"tinygrad CUDA add1","tinygrad CUDA launch by launch, queued",4.24,4.24,4.25
+3,"tinygrad NV add1","tinygrad NV launch by launch, waits",39.11,38.29,39.35
+3,"tinygrad NV add1","tinygrad NV launch by launch, queued",35.16,35.02,35.63
+3,"tinygrad NV add1","tinygrad NV one queue, waits",36.85,36.63,37.32
+3,"tinygrad NV add1","tinygrad NV one queue, queued",32.24,31.91,32.54
+3,"tinygrad CUDA add64","tinygrad CUDA launch by launch, waits",809.05,808.67,809.92
+3,"tinygrad CUDA add64","tinygrad CUDA launch by launch, queued",805.97,805.31,806.47
+3,"tinygrad NV add64","tinygrad NV launch by launch, waits",2660.75,2652.10,2668.87
+3,"tinygrad NV add64","tinygrad NV launch by launch, queued",2655.64,2637.67,2664.80
+3,"tinygrad NV add64","tinygrad NV one queue, waits",1933.85,1917.46,1942.61
+3,"tinygrad NV add64","tinygrad NV one queue, queued",1874.26,1851.26,1888.20
+3,"tinygrad CUDA mean64","tinygrad CUDA launch by launch, waits",857.75,829.29,865.15
+3,"tinygrad CUDA mean64","tinygrad CUDA launch by launch, queued",854.04,852.40,856.08
+3,"tinygrad NV mean64","tinygrad NV launch by launch, waits",2654.24,2639.96,2681.04
+3,"tinygrad NV mean64","tinygrad NV launch by launch, queued",2650.27,2622.88,2659.54
+3,"tinygrad NV mean64","tinygrad NV one queue, waits",1993.77,1990.31,2004.03
+3,"tinygrad NV mean64","tinygrad NV one queue, queued",1879.45,1871.23,1886.63

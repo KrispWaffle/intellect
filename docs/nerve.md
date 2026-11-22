@@ -283,6 +283,49 @@ kernel.nerve().timings().stage_ms; // one GPU time per launch, in launch order
   program runs, such as one with the wrong number of outputs, leaves it as it
   was, as with `cuda_timings()`.
 
+## How fast it runs
+
+Measured with nothing else running on the machine, in µs per call, the median
+of three passes of the [benchmark](https://github.com/KrispWaffle/intellect/tree/main/benchmarks/2026-11-22-nerve-launches-and-step)
+that runs the same kernels each way, on the two verified configurations.
+
+RTX 3060 Ti (Ampere), driver 575:
+
+| | Nerve | libcuda graph | CUDA backend | CUDA backend, graphs |
+|---|---:|---:|---:|---:|
+| One launch, queued | 2.44 | 1.63 | | |
+| One launch, waited for | 4.82 | 4.14 | 7.44 | 7.21 |
+| 64 dependent launches of an add-one kernel | 71.01 | 57.11 | 105.53 | 63.24 |
+| 64 dependent launches of a mean kernel | 148.51 | 134.85 | 198.60 | 154.47 |
+| A resident Adam step of a 784-128-10 MLP, batch 64 | 124.69 | | 132.14 | 115.15 |
+
+RTX 5070 (Blackwell), driver 595:
+
+| | Nerve | libcuda graph | CUDA backend | CUDA backend, graphs |
+|---|---:|---:|---:|---:|
+| One launch, queued | 1.42 | 2.05 | | |
+| One launch, waited for | 4.31 | 4.50 | 7.25 | 6.50 |
+| 64 dependent launches of an add-one kernel | 53.52 | 42.93 | 93.27 | 48.29 |
+| 64 dependent launches of a mean kernel | 110.55 | 94.94 | 113.32 | 103.61 |
+| A resident Adam step of a 784-128-10 MLP, batch 64 | 64.63 | | 65.56 | 61.14 |
+
+- A Nerve run returns once its launches are queued; "waited for" adds a wait
+  until they finish, which is what the CUDA backend's `run_device` always
+  does. The libcuda column is `cuGraphLaunch` of the same cubin, then
+  `cuStreamSynchronize`.
+- **One launch.** On the RTX 5070 Nerve waits for a launch faster than
+  libcuda does; on the RTX 3060 Ti libcuda is faster.
+- **Chained launches.** Nerve chains its launches on the GPU as a libcuda
+  graph does, but each link costs more: 0.22 µs on the RTX 3060 Ti and 0.17 µs
+  on the RTX 5070, over 64 add-one launches. Every Nerve launch descriptor
+  invalidates its constant buffers, and none of a libcuda graph's does.
+- **The training step.** On both GPUs it is faster on Nerve than on the CUDA
+  backend's direct launches and slower than with its graphs. About 7 µs of a
+  Nerve step on either GPU is host work, most of it a copy-engine transfer each
+  for the input that changed and for the loss.
+- Every path computes the same results bit for bit, the step's losses
+  included.
+
 ## Cache compiled code
 
 `CompileOptions::nerve.compile_cache_directory`, or
