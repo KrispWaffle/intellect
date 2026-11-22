@@ -2446,12 +2446,13 @@ at most half the threads, and a machine of 16 or more compiles a whole batch
 at once. Set it lower on a machine that builds or tests at the same time; for
 the compile search, pass it to `set_compile_search`. The plans are then
 checked and timed one at a time, as before. A plan's compile limits do not
-depend on the job count, so the same plans are rejected, measured and
-selected, and the same record is stored, with any job count, unless a `budget`
-ends the search; only `compile_timeout`, which counts wall time, can reject a
-plan sooner on a loaded machine, as it already could. CUDA plans compile one
-at a time: `CudaJitKernel::compile` holds its context's lock from NVRTC to the
-module load, and every plan of a search shares one context.
+depend on the job count, so the job count changes no plan's compile outcome,
+and for the same timings the same plans are measured and selected and the same
+record is stored, unless a `budget` ends the search. Only `compile_timeout`,
+which counts wall time, can reject a plan sooner on a loaded machine, as it
+already could. CUDA plans compile one at a time: `CudaJitKernel::compile`
+holds its context's lock from NVRTC to the module load, and every plan of a
+search shares one context.
 
 Each new plan is rendered and compiled like any other kernel, then run twice
 on the values the kernel's input tensors hold, into an output filled with a
@@ -2533,7 +2534,8 @@ compiling or running anything and reports `cache_hit`. The key covers:
   the architecture), the thread count, the compile memory limit and the JIT
   compiler's path, size and modification time
 - on CUDA, the device's name
-- the intellect version, and the search's own, raised when its moves change
+- the intellect version, and the search's own, raised when its moves or what
+  its trials may hold change
 
 Input values are not part of the key. A record is text: the line
 `intellect-schedule-moves-2`, then one line per stage with the schedules the
