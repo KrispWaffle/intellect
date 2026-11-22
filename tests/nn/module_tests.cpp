@@ -2019,7 +2019,7 @@ void optimizer_state_dict_timing() {
 }
 
 void describe(std::ostream &out, const Config &c) {
-  out << std::setprecision(9) << "{\"name\":\"" << c.name << "\",\"optimizer\":\"" << c.optimizer
+  out << std::setprecision(std::numeric_limits<float>::max_digits10) << "{\"name\":\"" << c.name << "\",\"optimizer\":\"" << c.optimizer
       << "\",\"lr\":" << c.lr << ",\"momentum\":" << c.momentum << ",\"weight_decay\":" << c.weight_decay
       << ",\"nesterov\":" << (c.nesterov ? "true" : "false") << ",\"b1\":" << c.b1 << ",\"b2\":" << c.b2
       << ",\"eps\":" << c.eps << ",\"alpha\":" << c.alpha
