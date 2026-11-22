@@ -594,7 +594,8 @@ the page needed about 6.9 GB of GPU memory before
 less free, it reports the error instead of drawing. Its noise generator differs from the C++ example's, so
 one seed gives different images in the two. In headless Chromium 141 on an
 RTX 5070, the page loads its weights from a local server in 4.6 to 4.8 s,
-takes 0.43 s a step, and draws a 20-step image in 9.0 s
+takes 0.43 s a step, and turns a prompt into a 20-step image's pixels in
+9.0 s
 ([measurement](https://github.com/KrispWaffle/intellect/blob/main/benchmarks/2026-11-22-sd-browser/README.md)).
 Native Dawn runs the same step in 0.22 s.
 
@@ -672,8 +673,8 @@ where its invocations share it ([output blocks](#output-blocks)).
   its device may allow more: 16 on an RTX 5070 with Vulkan. No model
   intellect runs on WebGPU reaches the cap: Stable Diffusion, GPT-2, SmolLM2
   and every `benchmarks/suite` program plan the same with 16. On graphs built
-  to exceed it, the extra stages cost 3 to 7 µs a run, or 6% of a 12-way
-  `concat` of 4 MB tensors
+  to exceed it, the extra stages add up to 7 µs to a small kernel's run and
+  6% to a 12-way `concat` of 4 MB tensors
   ([measurement](https://github.com/KrispWaffle/intellect/blob/main/benchmarks/2026-11-22-wgsl-buffer-cap/README.md)).
 - Each buffer may hold at most the adapter's `maxStorageBufferBindingSize`
   bytes. Compiling checks it, and the adapter's

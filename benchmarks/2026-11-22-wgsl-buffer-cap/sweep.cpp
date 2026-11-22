@@ -1,7 +1,9 @@
 // Plans every shared test graph for WGSL under both schedules and prints one
 // line per plan: name, schedule, stages, launches, widest binding count.
 // With --time, also runs each named plan on Dawn (adapter 0) and prints its
-// median microseconds per run and its largest error against the CPU.
+// median microseconds per run and its largest error against the CPU, from a
+// run into a NaN-poisoned output after the timed ones. Exits 1 when a plan
+// fails, mismatches the CPU, or a named plan is missing.
 //   sweep.cpp                 list every plan
 //   sweep.cpp --time NAMES... time the plans whose "name|schedule" key is listed
 #include "intellect.hpp"
@@ -9,7 +11,9 @@
 #include "../../tests/support/schedule_cases.hpp"
 #include <algorithm>
 #include <chrono>
+#include <cmath>
 #include <cstdio>
+#include <limits>
 #include <set>
 
 namespace {
@@ -146,6 +150,8 @@ double time_us(const Kernel &kernel, std::span<float> out) {
 
 int main(int argc, char **argv) {
   std::set<std::string> timed;
+  size_t found = 0;
+  int failures = 0;
   const bool time = argc > 1 && std::string(argv[1]) == "--time";
   for (int i = 2; i < argc; ++i) timed.insert(argv[i]);
   for (const auto &g : graphs())
@@ -167,15 +173,32 @@ int main(int argc, char **argv) {
           const auto kernel = Kernel::compile(g.root, compile);
           std::vector<float> out(kernel.generated().bindings.back().numel);
           const double us = time_us(kernel, out);
+          std::fill(out.begin(), out.end(), std::numeric_limits<float>::quiet_NaN());
+          kernel.run_into(out);
           const auto want = Kernel::compile(g.root, Device::cpu()).run();
           double error = 0;
-          for (size_t i = 0; i < want.size(); ++i)
+          bool matches = out.size() == want.size();
+          for (size_t i = 0; matches && i < want.size(); ++i) {
+            if (!std::isfinite(want[i])) {
+              matches = std::isnan(want[i]) ? std::isnan(out[i]) : out[i] == want[i];
+              continue;
+            }
             error = std::max(error, std::fabs(double(out[i]) - want[i]) / std::max(1.0, std::fabs(double(want[i]))));
-          std::printf("\tus=%.2f\terror=%.3g", us, error);
+            matches = std::isfinite(out[i]) && error <= 1e-4;
+          }
+          ++found;
+          failures += !matches;
+          std::printf("\tus=%.2f\terror=%.3g%s", us, error, matches ? "" : "\tMISMATCH");
         }
         std::printf("\n");
       } catch (const std::exception &e) {
+        ++failures;
         std::printf("%s\terror=%s\n", key.c_str(), e.what());
       }
     }
+  if (time && found != timed.size()) {
+    std::fprintf(stderr, "timed %zu of the %zu named plans\n", found, timed.size());
+    return 1;
+  }
+  return failures ? 1 : 0;
 }

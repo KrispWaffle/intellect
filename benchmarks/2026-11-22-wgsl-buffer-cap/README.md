@@ -9,14 +9,17 @@ on the RTX 5070, whose Dawn device allows 16 buffers per stage.
 | File | What |
 |---|---|
 | `cap.patch` | for this experiment only: reads the cap from `INTELLECT_EXP_WGSL_READS` instead of 7, and prints `EXP cap split` to stderr each time the cap splits a stage |
-| `sweep.cpp` | plans every shared numeric, schedule, strict, lane and one-output case, the gradients of an MLP, layer norm, RMS norm, attention, five convolutions and four pools, PR #201's binding cases and two large wide graphs, as WGSL under `Baseline` and `Default`, and prints each plan's stages and widest binding. With `--time` it runs the named plans on Dawn: 20 warm-up runs, then the median of 15 rounds of 50 runs, and the largest relative error against the CPU |
-| `run.sh` | lists every plan with the cap at 7 reads and at 15, then times the plans that differ, 3 rounds alternating the caps |
-| `results-sweep-diff.txt`, `results-plans.txt` | its output |
+| `sweep.cpp` | plans every shared numeric, schedule, strict, lane and one-output case, the gradients of an MLP, layer norm, RMS norm, attention, five convolutions and four pools, PR #201's binding cases and two large wide graphs, as WGSL under `Baseline` and `Default`, and prints each plan's stages and widest binding. With `--time` it runs the named plans on Dawn, 20 warm-up runs and then the median of 15 rounds of 50 runs, then runs once more into a NaN-poisoned output and exits 1 unless that matches the CPU within 1e-4 relative |
+| `run.sh` | lists every plan with the cap at 7 reads and at 15, then times the plans that differ, 3 rounds alternating the caps; fails when no plan differs |
+| `models.sh` | counts the cap's splits in real WebGPU programs: Stable Diffusion and GPT-2 with both caps, SmolLM2, every `benchmarks/suite` program, and `sweep.cpp` as a control |
+| `results-sweep-diff.txt`, `results-plans.txt`, `results-models.txt` | their output |
 
 ```sh
 git apply benchmarks/2026-11-22-wgsl-buffer-cap/cap.patch   # in a scratch checkout
 cmake --preset release && cmake --build --preset release --target intellect
-INTELLECT_DAWN=path/to/libwebgpu_dawn.so benchmarks/2026-11-22-wgsl-buffer-cap/run.sh .
+export INTELLECT_DAWN=path/to/libwebgpu_dawn.so
+benchmarks/2026-11-22-wgsl-buffer-cap/run.sh .
+for group in examples suite control; do benchmarks/2026-11-22-wgsl-buffer-cap/models.sh . path/to/models $group; done
 ```
 
 anja: Ryzen 7 7800X3D, RTX 5070 (driver 595, Dawn `v20261016.190333` on
@@ -29,52 +32,49 @@ Of 1498 plans (749 graphs under two schedules), 23 change when the cap is
 the device's 16 buffers instead of 8: the numeric cases `inputs_9` and
 `inputs_12`, which add 9 and 12 inputs, PR #201's binding cases, which exist
 to exceed the cap, and the two large graphs, which do the same at 4 MB a
-tensor. Each loses one or two stages. No MLP,
-norm, attention, convolution or pool gradient changes, and with the cap
-lifted to 1000 two binding cases bind 17 and 19 buffers, which this device
-refuses.
+tensor. Each loses one or two stages. No MLP, norm, attention, convolution
+or pool gradient changes.
 
-No real workload reaches the cap. With the split counter on, these print no
-`EXP cap split`:
+No real workload reaches the cap. `results-models.txt` counts no
+`EXP cap split` in:
 
-- `examples/webgpu/stable_diffusion.cpp --webgpu` (text model, the 1499-stage
-  denoising step, decoder), and with the cap at 1000 the step keeps its 1499
-  stages and writes the same PNG, byte for byte.
-- `examples/webgpu/gpt2.cpp --webgpu`, whose `intellect emit` output is also
-  byte-identical with the cap at 7 and 15.
+- `examples/webgpu/stable_diffusion.cpp --webgpu` with its fp16 weights: the
+  526-stage text model, the 1499-stage denoising step and the 265-stage
+  decoder. With the cap at 15 the stage counts are the same, the PNG is the
+  same byte for byte, and steps 2 to 6 take 0.219 to 0.220 s under both caps.
+- `examples/webgpu/gpt2.cpp --webgpu`, whose `intellect emit` output, 402
+  entry points, is the same with the cap at 7 and 15.
 - `examples/webgpu/smollm_chat.cpp --webgpu` with SmolLM2-360M and
-  SmolLM2-1.7B, which runs as a resident program.
+  SmolLM2-1.7B, a resident program.
 - every `benchmarks/suite` program with `--device webgpu`: kernels, training,
   compile, llm and diffusion.
 
-A control run of `sweep.cpp` prints 82 splits.
+The same counter prints 82 splits while `sweep.cpp` plans its graphs.
 
 ## What the extra stages cost
 
-Median microseconds per run, the range over 3 processes; every plan matches
-the CPU under both caps (largest relative error 2.8e-6).
+Median microseconds per run, the range over 3 processes. Every timed plan
+matches the CPU under both caps (largest relative error 2.8e-6).
 
-| Plan | Stages, 8 / 16 | 8 buffers | 16 buffers | Ratio |
-|---|---|---|---|---|
-| `inputs_9`, `inputs_12` (4 plans) | 2 / 1 | 39.5 to 41.4 | 32.2 to 38.0 | 1.17 to 1.22 |
-| binding cases with 4x64 tensors (15 plans) | 2-4 / 1-2 | 39.9 to 51.4 | 32.4 to 52.3 | 1.00 to 1.22 |
-| `concat` of 12 tensors of 4 MB (2 plans) | 2 / 1 | 3786 to 3875 | 3652 to 3702 | 1.04 to 1.06 |
-| sum of 12 products of 4 MB tensors (2 plans) | 3 / 1 | 397 to 410 | 392 to 401 | 1.02 to 1.03 |
+| Plan | Stages, 8 / 16 | 8 buffers | 16 buffers | Ratio | Difference |
+|---|---|---|---|---|---|
+| `inputs_9`, `inputs_12` (4 plans) | 2 / 1 | 39.8 to 52.3 | 32.5 to 39.2 | 1.16 to 1.20 | 5.4 to 6.7 us |
+| binding cases with 4x64 tensors (15 plans) | 2-4 / 1-2 | 39.9 to 55.5 | 32.8 to 42.8 | 1.00 to 1.16 | 0.1 to 5.9 us |
+| `concat` of 12 tensors of 4 MB (2 plans) | 2 / 1 | 3852 to 3938 | 3656 to 3683 | 1.05 to 1.06 | 197 to 223 us |
+| sum of 12 products of 4 MB tensors (2 plans) | 3 / 1 | 400 to 405 | 392 to 402 | 1.01 to 1.02 | 2.4 to 5.9 us |
 
-The ratio compares each plan's median process under the two caps.
-`results-plans.txt` has every row. A small kernel's run is a submit and a
-readback of about 33 us; each extra stage adds about 3 to 7 us to it. On the
-large graphs the extra stage writes an intermediate and reads it back, 4 to 6% of a
-concat's time and 2 to 3% of the products'.
-
-The Stable Diffusion step takes 0.217 to 0.218 s with either cap (steps 2 to 6
-of two 6-step runs per cap, fp16 weights), since its plan does not change.
+The ratio and the difference compare each plan's middle process under the
+two caps. `results-plans.txt` has every row. A small kernel's whole run, a
+submit and a readback, takes about 33 us with one stage; the cap's extra
+stages add up to 7 us to it, and some add nothing measurable. On the large
+graphs the extra stage writes an intermediate and reads it back: 5 to 6% of
+the concat's run and 1 to 2% of the products'.
 
 ## Decision
 
 One cap for both. The cap changes no plan of any model intellect runs on
-WebGPU, and on the graphs built to exceed it the cost is a few microseconds a
-run or 6% at most. Giving native Dawn the device's limit would make the
+WebGPU. On the graphs built to exceed it, it adds up to 7 us to a small
+kernel's run and 6% to the large concat's. Giving native Dawn the device's limit would make the
 native plan and the exported page's plan differ for the same graph, so a
 native run would no longer check what the page runs, and it would add a
 planner option for a limit that is 16 here, not unlimited. `docs/webgpu.md`

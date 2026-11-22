@@ -27,6 +27,6 @@ the GPU lock.
 | A 20-step image, prompt to pixels | 9.02, 8.99 s | 9.00, 8.99 s |
 
 The first step of each image is as fast as the others. The same step takes
-0.217 to 0.218 s in `stable_diffusion.cpp --webgpu` on native Dawn with the
-same plans (`benchmarks/2026-11-22-wgsl-buffer-cap`), so Chromium runs it at
+0.219 to 0.220 s in `stable_diffusion.cpp --webgpu` on native Dawn with the
+same plans (`benchmarks/2026-11-22-wgsl-buffer-cap/results-models.txt`), so Chromium runs it at
 about half the native speed.

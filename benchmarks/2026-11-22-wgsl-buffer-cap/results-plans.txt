@@ -1,138 +1,138 @@
-round=1 cap=7	inputs_9|baseline	stages=2	launches=2	widest=8	us=40.42	error=0
-round=1 cap=7	inputs_9|default	stages=2	launches=2	widest=8	us=41.24	error=0
-round=1 cap=7	inputs_12|baseline	stages=2	launches=2	widest=8	us=41.35	error=0
-round=1 cap=7	inputs_12|default	stages=2	launches=2	widest=8	us=40.83	error=0
-round=1 cap=7	binding concat of 12|baseline	stages=2	launches=2	widest=8	us=41.20	error=0
-round=1 cap=7	binding concat of 12|default	stages=2	launches=2	widest=8	us=41.02	error=0
+round=1 cap=7	inputs_9|baseline	stages=2	launches=2	widest=8	us=39.94	error=0
+round=1 cap=7	inputs_9|default	stages=2	launches=2	widest=8	us=39.97	error=0
+round=1 cap=7	inputs_12|baseline	stages=2	launches=2	widest=8	us=40.34	error=0
+round=1 cap=7	inputs_12|default	stages=2	launches=2	widest=8	us=40.62	error=0
+round=1 cap=7	binding concat of 12|baseline	stages=2	launches=2	widest=8	us=41.09	error=0
+round=1 cap=7	binding concat of 12|default	stages=2	launches=2	widest=8	us=41.05	error=0
 round=1 cap=7	binding 12 products with a shared factor|baseline	stages=3	launches=3	widest=8	us=41.91	error=7.15e-07
-round=1 cap=7	binding 12 products with a shared factor|default	stages=3	launches=3	widest=8	us=42.06	error=7.15e-07
-round=1 cap=7	binding a reduction of a product of 9|baseline	stages=2	launches=2	widest=8	us=40.13	error=3.1e-07
-round=1 cap=7	binding a reduction of a product of 9|default	stages=2	launches=2	widest=8	us=39.92	error=0
-round=1 cap=7	binding a matmul epilogue reading 9|baseline	stages=3	launches=3	widest=8	us=41.22	error=3.51e-07
-round=1 cap=7	binding a matmul epilogue reading 9|default	stages=2	launches=2	widest=8	us=40.02	error=3.51e-07
-round=1 cap=7	binding a reduction epilogue reading 9|baseline	stages=4	launches=4	widest=8	us=44.75	error=0
-round=1 cap=7	binding a reduction epilogue reading 9|default	stages=3	launches=3	widest=8	us=43.41	error=0
-round=1 cap=7	binding a stored prologue under a wide epilogue|baseline	stages=3	launches=3	widest=8	us=43.55	error=3.71e-07
-round=1 cap=7	binding a stored prologue under a wide epilogue|default	stages=3	launches=3	widest=8	us=42.89	error=2.03e-07
-round=1 cap=7	binding a matmul read twice in its epilogue|baseline	stages=3	launches=3	widest=8	us=41.10	error=1.07e-06
-round=1 cap=7	binding a matmul read twice in its epilogue|default	stages=3	launches=3	widest=8	us=41.88	error=1.07e-06
-round=1 cap=7	binding a side value read again past the split|default	stages=2	launches=2	widest=8	us=39.99	error=4.77e-07
-round=1 cap=7	large concat of 12 x 1M|baseline	stages=2	launches=2	widest=8	us=3785.64	error=0
-round=1 cap=7	large concat of 12 x 1M|default	stages=2	launches=2	widest=8	us=3835.06	error=0
-round=1 cap=7	large 12 products with a shared factor x 1M|baseline	stages=3	launches=3	widest=8	us=410.05	error=2.77e-06
-round=1 cap=7	large 12 products with a shared factor x 1M|default	stages=3	launches=3	widest=8	us=401.53	error=2.77e-06
-round=1 cap=15	inputs_9|baseline	stages=1	launches=1	widest=10	us=34.07	error=0
-round=1 cap=15	inputs_9|default	stages=1	launches=1	widest=10	us=32.19	error=0
-round=1 cap=15	inputs_12|baseline	stages=1	launches=1	widest=13	us=34.33	error=0
-round=1 cap=15	inputs_12|default	stages=1	launches=1	widest=13	us=33.95	error=0
-round=1 cap=15	binding concat of 12|baseline	stages=1	launches=1	widest=13	us=37.77	error=0
-round=1 cap=15	binding concat of 12|default	stages=1	launches=1	widest=13	us=36.54	error=0
-round=1 cap=15	binding 12 products with a shared factor|baseline	stages=1	launches=1	widest=14	us=35.23	error=6.56e-07
-round=1 cap=15	binding 12 products with a shared factor|default	stages=1	launches=1	widest=14	us=34.72	error=6.56e-07
-round=1 cap=15	binding a reduction of a product of 9|baseline	stages=1	launches=1	widest=10	us=40.00	error=3.1e-07
-round=1 cap=15	binding a reduction of a product of 9|default	stages=1	launches=1	widest=10	us=37.61	error=0
-round=1 cap=15	binding a matmul epilogue reading 9|baseline	stages=2	launches=2	widest=10	us=40.13	error=3.51e-07
-round=1 cap=15	binding a matmul epilogue reading 9|default	stages=1	launches=1	widest=11	us=35.18	error=3.51e-07
-round=1 cap=15	binding a reduction epilogue reading 9|baseline	stages=2	launches=2	widest=11	us=42.15	error=0
-round=1 cap=15	binding a reduction epilogue reading 9|default	stages=2	launches=2	widest=16	us=41.67	error=0
-round=1 cap=15	binding a stored prologue under a wide epilogue|baseline	stages=2	launches=2	widest=11	us=41.84	error=3.71e-07
-round=1 cap=15	binding a stored prologue under a wide epilogue|default	stages=2	launches=2	widest=16	us=41.36	error=2.03e-07
-round=1 cap=15	binding a matmul read twice in its epilogue|baseline	stages=2	launches=2	widest=12	us=39.98	error=1.07e-06
-round=1 cap=15	binding a matmul read twice in its epilogue|default	stages=1	launches=1	widest=13	us=35.40	error=1.07e-06
-round=1 cap=15	binding a side value read again past the split|default	stages=1	launches=1	widest=9	us=32.77	error=4.77e-07
-round=1 cap=15	large concat of 12 x 1M|baseline	stages=1	launches=1	widest=13	us=3651.46	error=0
-round=1 cap=15	large concat of 12 x 1M|default	stages=1	launches=1	widest=13	us=3690.56	error=0
-round=1 cap=15	large 12 products with a shared factor x 1M|baseline	stages=1	launches=1	widest=14	us=392.47	error=2.29e-06
-round=1 cap=15	large 12 products with a shared factor x 1M|default	stages=1	launches=1	widest=14	us=392.14	error=2.29e-06
-round=2 cap=7	inputs_9|baseline	stages=2	launches=2	widest=8	us=39.50	error=0
-round=2 cap=7	inputs_9|default	stages=2	launches=2	widest=8	us=39.61	error=0
-round=2 cap=7	inputs_12|baseline	stages=2	launches=2	widest=8	us=40.19	error=0
-round=2 cap=7	inputs_12|default	stages=2	launches=2	widest=8	us=40.30	error=0
-round=2 cap=7	binding concat of 12|baseline	stages=2	launches=2	widest=8	us=41.63	error=0
-round=2 cap=7	binding concat of 12|default	stages=2	launches=2	widest=8	us=41.10	error=0
-round=2 cap=7	binding 12 products with a shared factor|baseline	stages=3	launches=3	widest=8	us=41.96	error=7.15e-07
-round=2 cap=7	binding 12 products with a shared factor|default	stages=3	launches=3	widest=8	us=41.69	error=7.15e-07
-round=2 cap=7	binding a reduction of a product of 9|baseline	stages=2	launches=2	widest=8	us=39.88	error=3.1e-07
-round=2 cap=7	binding a reduction of a product of 9|default	stages=2	launches=2	widest=8	us=40.01	error=0
-round=2 cap=7	binding a matmul epilogue reading 9|baseline	stages=3	launches=3	widest=8	us=41.16	error=3.51e-07
-round=2 cap=7	binding a matmul epilogue reading 9|default	stages=2	launches=2	widest=8	us=39.96	error=3.51e-07
-round=2 cap=7	binding a reduction epilogue reading 9|baseline	stages=4	launches=4	widest=8	us=44.87	error=0
-round=2 cap=7	binding a reduction epilogue reading 9|default	stages=3	launches=3	widest=8	us=42.93	error=0
-round=2 cap=7	binding a stored prologue under a wide epilogue|baseline	stages=3	launches=3	widest=8	us=43.32	error=3.71e-07
-round=2 cap=7	binding a stored prologue under a wide epilogue|default	stages=3	launches=3	widest=8	us=42.59	error=2.03e-07
-round=2 cap=7	binding a matmul read twice in its epilogue|baseline	stages=3	launches=3	widest=8	us=41.55	error=1.07e-06
-round=2 cap=7	binding a matmul read twice in its epilogue|default	stages=3	launches=3	widest=8	us=40.97	error=1.07e-06
-round=2 cap=7	binding a side value read again past the split|default	stages=2	launches=2	widest=8	us=51.44	error=4.77e-07
-round=2 cap=7	large concat of 12 x 1M|baseline	stages=2	launches=2	widest=8	us=3874.72	error=0
-round=2 cap=7	large concat of 12 x 1M|default	stages=2	launches=2	widest=8	us=3838.87	error=0
-round=2 cap=7	large 12 products with a shared factor x 1M|baseline	stages=3	launches=3	widest=8	us=401.06	error=2.77e-06
-round=2 cap=7	large 12 products with a shared factor x 1M|default	stages=3	launches=3	widest=8	us=397.13	error=2.77e-06
-round=2 cap=15	inputs_9|baseline	stages=1	launches=1	widest=10	us=32.75	error=0
-round=2 cap=15	inputs_9|default	stages=1	launches=1	widest=10	us=32.91	error=0
-round=2 cap=15	inputs_12|baseline	stages=1	launches=1	widest=13	us=34.47	error=0
-round=2 cap=15	inputs_12|default	stages=1	launches=1	widest=13	us=34.40	error=0
-round=2 cap=15	binding concat of 12|baseline	stages=1	launches=1	widest=13	us=38.85	error=0
-round=2 cap=15	binding concat of 12|default	stages=1	launches=1	widest=13	us=38.89	error=0
-round=2 cap=15	binding 12 products with a shared factor|baseline	stages=1	launches=1	widest=14	us=34.56	error=6.56e-07
-round=2 cap=15	binding 12 products with a shared factor|default	stages=1	launches=1	widest=14	us=35.55	error=6.56e-07
-round=2 cap=15	binding a reduction of a product of 9|baseline	stages=1	launches=1	widest=10	us=40.12	error=3.1e-07
-round=2 cap=15	binding a reduction of a product of 9|default	stages=1	launches=1	widest=10	us=40.74	error=0
-round=2 cap=15	binding a matmul epilogue reading 9|baseline	stages=2	launches=2	widest=10	us=41.36	error=3.51e-07
-round=2 cap=15	binding a matmul epilogue reading 9|default	stages=1	launches=1	widest=11	us=35.61	error=3.51e-07
-round=2 cap=15	binding a reduction epilogue reading 9|baseline	stages=2	launches=2	widest=11	us=42.96	error=0
-round=2 cap=15	binding a reduction epilogue reading 9|default	stages=2	launches=2	widest=16	us=41.89	error=0
-round=2 cap=15	binding a stored prologue under a wide epilogue|baseline	stages=2	launches=2	widest=11	us=45.50	error=3.71e-07
-round=2 cap=15	binding a stored prologue under a wide epilogue|default	stages=2	launches=2	widest=16	us=42.98	error=2.03e-07
-round=2 cap=15	binding a matmul read twice in its epilogue|baseline	stages=2	launches=2	widest=12	us=52.33	error=1.07e-06
-round=2 cap=15	binding a matmul read twice in its epilogue|default	stages=1	launches=1	widest=13	us=39.65	error=1.07e-06
-round=2 cap=15	binding a side value read again past the split|default	stages=1	launches=1	widest=9	us=34.12	error=4.77e-07
-round=2 cap=15	large concat of 12 x 1M|baseline	stages=1	launches=1	widest=13	us=3655.88	error=0
-round=2 cap=15	large concat of 12 x 1M|default	stages=1	launches=1	widest=13	us=3676.94	error=0
-round=2 cap=15	large 12 products with a shared factor x 1M|baseline	stages=1	launches=1	widest=14	us=401.16	error=2.29e-06
-round=2 cap=15	large 12 products with a shared factor x 1M|default	stages=1	launches=1	widest=14	us=401.45	error=2.29e-06
-round=3 cap=7	inputs_9|baseline	stages=2	launches=2	widest=8	us=39.94	error=0
-round=3 cap=7	inputs_9|default	stages=2	launches=2	widest=8	us=39.83	error=0
-round=3 cap=7	inputs_12|baseline	stages=2	launches=2	widest=8	us=40.08	error=0
-round=3 cap=7	inputs_12|default	stages=2	launches=2	widest=8	us=39.99	error=0
-round=3 cap=7	binding concat of 12|baseline	stages=2	launches=2	widest=8	us=40.70	error=0
-round=3 cap=7	binding concat of 12|default	stages=2	launches=2	widest=8	us=40.72	error=0
-round=3 cap=7	binding 12 products with a shared factor|baseline	stages=3	launches=3	widest=8	us=41.57	error=7.15e-07
-round=3 cap=7	binding 12 products with a shared factor|default	stages=3	launches=3	widest=8	us=41.67	error=7.15e-07
-round=3 cap=7	binding a reduction of a product of 9|baseline	stages=2	launches=2	widest=8	us=40.16	error=3.1e-07
-round=3 cap=7	binding a reduction of a product of 9|default	stages=2	launches=2	widest=8	us=39.91	error=0
-round=3 cap=7	binding a matmul epilogue reading 9|baseline	stages=3	launches=3	widest=8	us=40.69	error=3.51e-07
-round=3 cap=7	binding a matmul epilogue reading 9|default	stages=2	launches=2	widest=8	us=40.09	error=3.51e-07
-round=3 cap=7	binding a reduction epilogue reading 9|baseline	stages=4	launches=4	widest=8	us=44.57	error=0
-round=3 cap=7	binding a reduction epilogue reading 9|default	stages=3	launches=3	widest=8	us=42.92	error=0
-round=3 cap=7	binding a stored prologue under a wide epilogue|baseline	stages=3	launches=3	widest=8	us=42.96	error=3.71e-07
-round=3 cap=7	binding a stored prologue under a wide epilogue|default	stages=3	launches=3	widest=8	us=42.68	error=2.03e-07
-round=3 cap=7	binding a matmul read twice in its epilogue|baseline	stages=3	launches=3	widest=8	us=41.51	error=1.07e-06
-round=3 cap=7	binding a matmul read twice in its epilogue|default	stages=3	launches=3	widest=8	us=40.66	error=1.07e-06
-round=3 cap=7	binding a side value read again past the split|default	stages=2	launches=2	widest=8	us=40.01	error=4.77e-07
-round=3 cap=7	large concat of 12 x 1M|baseline	stages=2	launches=2	widest=8	us=3856.54	error=0
-round=3 cap=7	large concat of 12 x 1M|default	stages=2	launches=2	widest=8	us=3827.39	error=0
-round=3 cap=7	large 12 products with a shared factor x 1M|baseline	stages=3	launches=3	widest=8	us=407.81	error=2.77e-06
-round=3 cap=7	large 12 products with a shared factor x 1M|default	stages=3	launches=3	widest=8	us=406.17	error=2.77e-06
-round=3 cap=15	inputs_9|baseline	stages=1	launches=1	widest=10	us=34.29	error=0
-round=3 cap=15	inputs_9|default	stages=1	launches=1	widest=10	us=32.71	error=0
-round=3 cap=15	inputs_12|baseline	stages=1	launches=1	widest=13	us=37.96	error=0
-round=3 cap=15	inputs_12|default	stages=1	launches=1	widest=13	us=33.79	error=0
-round=3 cap=15	binding concat of 12|baseline	stages=1	launches=1	widest=13	us=36.33	error=0
-round=3 cap=15	binding concat of 12|default	stages=1	launches=1	widest=13	us=36.78	error=0
-round=3 cap=15	binding 12 products with a shared factor|baseline	stages=1	launches=1	widest=14	us=35.00	error=6.56e-07
-round=3 cap=15	binding 12 products with a shared factor|default	stages=1	launches=1	widest=14	us=34.65	error=6.56e-07
-round=3 cap=15	binding a reduction of a product of 9|baseline	stages=1	launches=1	widest=10	us=40.15	error=3.1e-07
-round=3 cap=15	binding a reduction of a product of 9|default	stages=1	launches=1	widest=10	us=38.01	error=0
-round=3 cap=15	binding a matmul epilogue reading 9|baseline	stages=2	launches=2	widest=10	us=40.15	error=3.51e-07
-round=3 cap=15	binding a matmul epilogue reading 9|default	stages=1	launches=1	widest=11	us=39.47	error=3.51e-07
-round=3 cap=15	binding a reduction epilogue reading 9|baseline	stages=2	launches=2	widest=11	us=43.20	error=0
-round=3 cap=15	binding a reduction epilogue reading 9|default	stages=2	launches=2	widest=16	us=40.92	error=0
-round=3 cap=15	binding a stored prologue under a wide epilogue|baseline	stages=2	launches=2	widest=11	us=42.15	error=3.71e-07
-round=3 cap=15	binding a stored prologue under a wide epilogue|default	stages=2	launches=2	widest=16	us=40.70	error=2.03e-07
-round=3 cap=15	binding a matmul read twice in its epilogue|baseline	stages=2	launches=2	widest=12	us=40.42	error=1.07e-06
-round=3 cap=15	binding a matmul read twice in its epilogue|default	stages=1	launches=1	widest=13	us=35.96	error=1.07e-06
-round=3 cap=15	binding a side value read again past the split|default	stages=1	launches=1	widest=9	us=32.40	error=4.77e-07
-round=3 cap=15	large concat of 12 x 1M|baseline	stages=1	launches=1	widest=13	us=3661.38	error=0
-round=3 cap=15	large concat of 12 x 1M|default	stages=1	launches=1	widest=13	us=3702.13	error=0
-round=3 cap=15	large 12 products with a shared factor x 1M|baseline	stages=1	launches=1	widest=14	us=396.09	error=2.29e-06
-round=3 cap=15	large 12 products with a shared factor x 1M|default	stages=1	launches=1	widest=14	us=394.76	error=2.29e-06
+round=1 cap=7	binding 12 products with a shared factor|default	stages=3	launches=3	widest=8	us=42.01	error=7.15e-07
+round=1 cap=7	binding a reduction of a product of 9|baseline	stages=2	launches=2	widest=8	us=39.99	error=3.1e-07
+round=1 cap=7	binding a reduction of a product of 9|default	stages=2	launches=2	widest=8	us=39.86	error=0
+round=1 cap=7	binding a matmul epilogue reading 9|baseline	stages=3	launches=3	widest=8	us=41.18	error=3.51e-07
+round=1 cap=7	binding a matmul epilogue reading 9|default	stages=2	launches=2	widest=8	us=40.27	error=3.51e-07
+round=1 cap=7	binding a reduction epilogue reading 9|baseline	stages=4	launches=4	widest=8	us=44.71	error=0
+round=1 cap=7	binding a reduction epilogue reading 9|default	stages=3	launches=3	widest=8	us=43.17	error=0
+round=1 cap=7	binding a stored prologue under a wide epilogue|baseline	stages=3	launches=3	widest=8	us=43.17	error=3.71e-07
+round=1 cap=7	binding a stored prologue under a wide epilogue|default	stages=3	launches=3	widest=8	us=42.70	error=2.03e-07
+round=1 cap=7	binding a matmul read twice in its epilogue|baseline	stages=3	launches=3	widest=8	us=41.42	error=1.07e-06
+round=1 cap=7	binding a matmul read twice in its epilogue|default	stages=3	launches=3	widest=8	us=41.60	error=1.07e-06
+round=1 cap=7	binding a side value read again past the split|default	stages=2	launches=2	widest=8	us=39.90	error=4.77e-07
+round=1 cap=7	large concat of 12 x 1M|baseline	stages=2	launches=2	widest=8	us=3851.73	error=0
+round=1 cap=7	large concat of 12 x 1M|default	stages=2	launches=2	widest=8	us=3896.24	error=0
+round=1 cap=7	large 12 products with a shared factor x 1M|baseline	stages=3	launches=3	widest=8	us=404.26	error=2.77e-06
+round=1 cap=7	large 12 products with a shared factor x 1M|default	stages=3	launches=3	widest=8	us=405.07	error=2.77e-06
+round=1 cap=15	inputs_9|baseline	stages=1	launches=1	widest=10	us=34.60	error=0
+round=1 cap=15	inputs_9|default	stages=1	launches=1	widest=10	us=33.45	error=0
+round=1 cap=15	inputs_12|baseline	stages=1	launches=1	widest=13	us=35.46	error=0
+round=1 cap=15	inputs_12|default	stages=1	launches=1	widest=13	us=35.56	error=0
+round=1 cap=15	binding concat of 12|baseline	stages=1	launches=1	widest=13	us=39.25	error=0
+round=1 cap=15	binding concat of 12|default	stages=1	launches=1	widest=13	us=40.17	error=0
+round=1 cap=15	binding 12 products with a shared factor|baseline	stages=1	launches=1	widest=14	us=37.39	error=6.56e-07
+round=1 cap=15	binding 12 products with a shared factor|default	stages=1	launches=1	widest=14	us=36.61	error=6.56e-07
+round=1 cap=15	binding a reduction of a product of 9|baseline	stages=1	launches=1	widest=10	us=40.20	error=3.1e-07
+round=1 cap=15	binding a reduction of a product of 9|default	stages=1	launches=1	widest=10	us=38.71	error=0
+round=1 cap=15	binding a matmul epilogue reading 9|baseline	stages=2	launches=2	widest=10	us=40.48	error=3.51e-07
+round=1 cap=15	binding a matmul epilogue reading 9|default	stages=1	launches=1	widest=11	us=35.43	error=3.51e-07
+round=1 cap=15	binding a reduction epilogue reading 9|baseline	stages=2	launches=2	widest=11	us=42.82	error=0
+round=1 cap=15	binding a reduction epilogue reading 9|default	stages=2	launches=2	widest=16	us=42.27	error=0
+round=1 cap=15	binding a stored prologue under a wide epilogue|baseline	stages=2	launches=2	widest=11	us=42.48	error=3.71e-07
+round=1 cap=15	binding a stored prologue under a wide epilogue|default	stages=2	launches=2	widest=16	us=41.77	error=2.03e-07
+round=1 cap=15	binding a matmul read twice in its epilogue|baseline	stages=2	launches=2	widest=12	us=40.23	error=1.07e-06
+round=1 cap=15	binding a matmul read twice in its epilogue|default	stages=1	launches=1	widest=13	us=36.15	error=1.07e-06
+round=1 cap=15	binding a side value read again past the split|default	stages=1	launches=1	widest=9	us=35.05	error=4.77e-07
+round=1 cap=15	large concat of 12 x 1M|baseline	stages=1	launches=1	widest=13	us=3672.06	error=0
+round=1 cap=15	large concat of 12 x 1M|default	stages=1	launches=1	widest=13	us=3673.56	error=0
+round=1 cap=15	large 12 products with a shared factor x 1M|baseline	stages=1	launches=1	widest=14	us=397.27	error=2.29e-06
+round=1 cap=15	large 12 products with a shared factor x 1M|default	stages=1	launches=1	widest=14	us=392.22	error=2.29e-06
+round=2 cap=7	inputs_9|baseline	stages=2	launches=2	widest=8	us=40.00	error=0
+round=2 cap=7	inputs_9|default	stages=2	launches=2	widest=8	us=39.79	error=0
+round=2 cap=7	inputs_12|baseline	stages=2	launches=2	widest=8	us=40.60	error=0
+round=2 cap=7	inputs_12|default	stages=2	launches=2	widest=8	us=40.35	error=0
+round=2 cap=7	binding concat of 12|baseline	stages=2	launches=2	widest=8	us=40.98	error=0
+round=2 cap=7	binding concat of 12|default	stages=2	launches=2	widest=8	us=41.16	error=0
+round=2 cap=7	binding 12 products with a shared factor|baseline	stages=3	launches=3	widest=8	us=42.12	error=7.15e-07
+round=2 cap=7	binding 12 products with a shared factor|default	stages=3	launches=3	widest=8	us=42.05	error=7.15e-07
+round=2 cap=7	binding a reduction of a product of 9|baseline	stages=2	launches=2	widest=8	us=40.25	error=3.1e-07
+round=2 cap=7	binding a reduction of a product of 9|default	stages=2	launches=2	widest=8	us=40.11	error=0
+round=2 cap=7	binding a matmul epilogue reading 9|baseline	stages=3	launches=3	widest=8	us=41.02	error=3.51e-07
+round=2 cap=7	binding a matmul epilogue reading 9|default	stages=2	launches=2	widest=8	us=40.18	error=3.51e-07
+round=2 cap=7	binding a reduction epilogue reading 9|baseline	stages=4	launches=4	widest=8	us=44.58	error=0
+round=2 cap=7	binding a reduction epilogue reading 9|default	stages=3	launches=3	widest=8	us=43.54	error=0
+round=2 cap=7	binding a stored prologue under a wide epilogue|baseline	stages=3	launches=3	widest=8	us=43.48	error=3.71e-07
+round=2 cap=7	binding a stored prologue under a wide epilogue|default	stages=3	launches=3	widest=8	us=43.03	error=2.03e-07
+round=2 cap=7	binding a matmul read twice in its epilogue|baseline	stages=3	launches=3	widest=8	us=41.80	error=1.07e-06
+round=2 cap=7	binding a matmul read twice in its epilogue|default	stages=3	launches=3	widest=8	us=41.68	error=1.07e-06
+round=2 cap=7	binding a side value read again past the split|default	stages=2	launches=2	widest=8	us=40.20	error=4.77e-07
+round=2 cap=7	large concat of 12 x 1M|baseline	stages=2	launches=2	widest=8	us=3874.25	error=0
+round=2 cap=7	large concat of 12 x 1M|default	stages=2	launches=2	widest=8	us=3871.09	error=0
+round=2 cap=7	large 12 products with a shared factor x 1M|baseline	stages=3	launches=3	widest=8	us=401.46	error=2.77e-06
+round=2 cap=7	large 12 products with a shared factor x 1M|default	stages=3	launches=3	widest=8	us=400.21	error=2.77e-06
+round=2 cap=15	inputs_9|baseline	stages=1	launches=1	widest=10	us=33.71	error=0
+round=2 cap=15	inputs_9|default	stages=1	launches=1	widest=10	us=33.31	error=0
+round=2 cap=15	inputs_12|baseline	stages=1	launches=1	widest=13	us=34.67	error=0
+round=2 cap=15	inputs_12|default	stages=1	launches=1	widest=13	us=34.71	error=0
+round=2 cap=15	binding concat of 12|baseline	stages=1	launches=1	widest=13	us=38.91	error=0
+round=2 cap=15	binding concat of 12|default	stages=1	launches=1	widest=13	us=39.52	error=0
+round=2 cap=15	binding 12 products with a shared factor|baseline	stages=1	launches=1	widest=14	us=37.41	error=6.56e-07
+round=2 cap=15	binding 12 products with a shared factor|default	stages=1	launches=1	widest=14	us=37.48	error=6.56e-07
+round=2 cap=15	binding a reduction of a product of 9|baseline	stages=1	launches=1	widest=10	us=39.91	error=3.1e-07
+round=2 cap=15	binding a reduction of a product of 9|default	stages=1	launches=1	widest=10	us=37.69	error=0
+round=2 cap=15	binding a matmul epilogue reading 9|baseline	stages=2	launches=2	widest=10	us=40.17	error=3.51e-07
+round=2 cap=15	binding a matmul epilogue reading 9|default	stages=1	launches=1	widest=11	us=35.22	error=3.51e-07
+round=2 cap=15	binding a reduction epilogue reading 9|baseline	stages=2	launches=2	widest=11	us=42.62	error=0
+round=2 cap=15	binding a reduction epilogue reading 9|default	stages=2	launches=2	widest=16	us=41.27	error=0
+round=2 cap=15	binding a stored prologue under a wide epilogue|baseline	stages=2	launches=2	widest=11	us=42.50	error=3.71e-07
+round=2 cap=15	binding a stored prologue under a wide epilogue|default	stages=2	launches=2	widest=16	us=40.77	error=2.03e-07
+round=2 cap=15	binding a matmul read twice in its epilogue|baseline	stages=2	launches=2	widest=12	us=40.00	error=1.07e-06
+round=2 cap=15	binding a matmul read twice in its epilogue|default	stages=1	launches=1	widest=13	us=35.10	error=1.07e-06
+round=2 cap=15	binding a side value read again past the split|default	stages=1	launches=1	widest=9	us=34.77	error=4.77e-07
+round=2 cap=15	large concat of 12 x 1M|baseline	stages=1	launches=1	widest=13	us=3683.18	error=0
+round=2 cap=15	large concat of 12 x 1M|default	stages=1	launches=1	widest=13	us=3656.30	error=0
+round=2 cap=15	large 12 products with a shared factor x 1M|baseline	stages=1	launches=1	widest=14	us=397.08	error=2.29e-06
+round=2 cap=15	large 12 products with a shared factor x 1M|default	stages=1	launches=1	widest=14	us=398.00	error=2.29e-06
+round=3 cap=7	inputs_9|baseline	stages=2	launches=2	widest=8	us=41.79	error=0
+round=3 cap=7	inputs_9|default	stages=2	launches=2	widest=8	us=52.29	error=0
+round=3 cap=7	inputs_12|baseline	stages=2	launches=2	widest=8	us=42.03	error=0
+round=3 cap=7	inputs_12|default	stages=2	launches=2	widest=8	us=42.10	error=0
+round=3 cap=7	binding concat of 12|baseline	stages=2	launches=2	widest=8	us=41.07	error=0
+round=3 cap=7	binding concat of 12|default	stages=2	launches=2	widest=8	us=41.43	error=0
+round=3 cap=7	binding 12 products with a shared factor|baseline	stages=3	launches=3	widest=8	us=42.34	error=7.15e-07
+round=3 cap=7	binding 12 products with a shared factor|default	stages=3	launches=3	widest=8	us=42.10	error=7.15e-07
+round=3 cap=7	binding a reduction of a product of 9|baseline	stages=2	launches=2	widest=8	us=40.17	error=3.1e-07
+round=3 cap=7	binding a reduction of a product of 9|default	stages=2	launches=2	widest=8	us=39.85	error=0
+round=3 cap=7	binding a matmul epilogue reading 9|baseline	stages=3	launches=3	widest=8	us=46.79	error=3.51e-07
+round=3 cap=7	binding a matmul epilogue reading 9|default	stages=2	launches=2	widest=8	us=41.17	error=3.51e-07
+round=3 cap=7	binding a reduction epilogue reading 9|baseline	stages=4	launches=4	widest=8	us=45.53	error=0
+round=3 cap=7	binding a reduction epilogue reading 9|default	stages=3	launches=3	widest=8	us=55.54	error=0
+round=3 cap=7	binding a stored prologue under a wide epilogue|baseline	stages=3	launches=3	widest=8	us=43.52	error=3.71e-07
+round=3 cap=7	binding a stored prologue under a wide epilogue|default	stages=3	launches=3	widest=8	us=43.87	error=2.03e-07
+round=3 cap=7	binding a matmul read twice in its epilogue|baseline	stages=3	launches=3	widest=8	us=42.21	error=1.07e-06
+round=3 cap=7	binding a matmul read twice in its epilogue|default	stages=3	launches=3	widest=8	us=42.22	error=1.07e-06
+round=3 cap=7	binding a side value read again past the split|default	stages=2	launches=2	widest=8	us=40.27	error=4.77e-07
+round=3 cap=7	large concat of 12 x 1M|baseline	stages=2	launches=2	widest=8	us=3870.43	error=0
+round=3 cap=7	large concat of 12 x 1M|default	stages=2	launches=2	widest=8	us=3937.95	error=0
+round=3 cap=7	large 12 products with a shared factor x 1M|baseline	stages=3	launches=3	widest=8	us=403.12	error=2.77e-06
+round=3 cap=7	large 12 products with a shared factor x 1M|default	stages=3	launches=3	widest=8	us=400.42	error=2.77e-06
+round=3 cap=15	inputs_9|baseline	stages=1	launches=1	widest=10	us=39.16	error=0
+round=3 cap=15	inputs_9|default	stages=1	launches=1	widest=10	us=32.47	error=0
+round=3 cap=15	inputs_12|baseline	stages=1	launches=1	widest=13	us=34.30	error=0
+round=3 cap=15	inputs_12|default	stages=1	launches=1	widest=13	us=34.16	error=0
+round=3 cap=15	binding concat of 12|baseline	stages=1	launches=1	widest=13	us=37.02	error=0
+round=3 cap=15	binding concat of 12|default	stages=1	launches=1	widest=13	us=37.71	error=0
+round=3 cap=15	binding 12 products with a shared factor|baseline	stages=1	launches=1	widest=14	us=34.91	error=6.56e-07
+round=3 cap=15	binding 12 products with a shared factor|default	stages=1	launches=1	widest=14	us=34.95	error=6.56e-07
+round=3 cap=15	binding a reduction of a product of 9|baseline	stages=1	launches=1	widest=10	us=40.12	error=3.1e-07
+round=3 cap=15	binding a reduction of a product of 9|default	stages=1	launches=1	widest=10	us=37.87	error=0
+round=3 cap=15	binding a matmul epilogue reading 9|baseline	stages=2	launches=2	widest=10	us=40.29	error=3.51e-07
+round=3 cap=15	binding a matmul epilogue reading 9|default	stages=1	launches=1	widest=11	us=35.32	error=3.51e-07
+round=3 cap=15	binding a reduction epilogue reading 9|baseline	stages=2	launches=2	widest=11	us=42.00	error=0
+round=3 cap=15	binding a reduction epilogue reading 9|default	stages=2	launches=2	widest=16	us=41.40	error=0
+round=3 cap=15	binding a stored prologue under a wide epilogue|baseline	stages=2	launches=2	widest=11	us=42.04	error=3.71e-07
+round=3 cap=15	binding a stored prologue under a wide epilogue|default	stages=2	launches=2	widest=16	us=41.09	error=2.03e-07
+round=3 cap=15	binding a matmul read twice in its epilogue|baseline	stages=2	launches=2	widest=12	us=40.02	error=1.07e-06
+round=3 cap=15	binding a matmul read twice in its epilogue|default	stages=1	launches=1	widest=13	us=35.81	error=1.07e-06
+round=3 cap=15	binding a side value read again past the split|default	stages=1	launches=1	widest=9	us=32.77	error=4.77e-07
+round=3 cap=15	large concat of 12 x 1M|baseline	stages=1	launches=1	widest=13	us=3673.38	error=0
+round=3 cap=15	large concat of 12 x 1M|default	stages=1	launches=1	widest=13	us=3673.48	error=0
+round=3 cap=15	large 12 products with a shared factor x 1M|baseline	stages=1	launches=1	widest=14	us=401.62	error=2.29e-06
+round=3 cap=15	large 12 products with a shared factor x 1M|default	stages=1	launches=1	widest=14	us=401.48	error=2.29e-06
