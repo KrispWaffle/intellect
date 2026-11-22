@@ -191,13 +191,13 @@ collapsed. -->
       3,532 ms in one file with clang and 2,315 ms with GCC, and its forward
       kernel in 140 ms, against 821 and 648 ms. Only a kernel whose source is what
       the renderer writes for its plan splits.
-      ([#PR_CLANG](https://github.com/KrispWaffle/intellect/pull/PR_CLANG))
+      ([#304](https://github.com/KrispWaffle/intellect/pull/304))
     - On x86-64 the CPU JIT compiles C with `-march=native -fno-unroll-loops`, with
       the same bits. The transformer's training step runs in about 0.6 of the time on
       one thread. LLVM IR keeps the base instruction set, on which its matmuls run
       faster. The module cache key records the CPU, so a cache shared between
       machines never loads a module built for instructions the CPU lacks.
-      ([#PR_CLANG](https://github.com/KrispWaffle/intellect/pull/PR_CLANG))
+      ([#304](https://github.com/KrispWaffle/intellect/pull/304))
     - Re-measured with clang, `Default` splits a C or LLVM sum or mean from 16
       terms instead of 32, into 8 partials or 16 from 128 terms; the 32 partials
       from 1,024 terms are gone. A matmul takes 4 lanes at any K from 4 outputs.
@@ -206,7 +206,7 @@ collapsed. -->
       compile memory limit stay. Sums and means of 16 to 31 terms and of 1,024 or
       more add in another order, so they can round differently; matmul lanes
       keep their bits.
-      ([#PR_CLANG](https://github.com/KrispWaffle/intellect/pull/PR_CLANG))
+      ([#304](https://github.com/KrispWaffle/intellect/pull/304))
     - On Linux x86-64 the CPU JIT loads the compiler's objects in memory instead of
       linking a shared library, so a cache miss skips the linker: the first `jit()` call
       of a layer norm and log-softmax drops from 66.7 to 58.0 ms with GCC and from 131.7
