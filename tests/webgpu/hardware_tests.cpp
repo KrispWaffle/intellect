@@ -684,20 +684,23 @@ static void upload_memory() {
   for (int i = 0; i < count; ++i) {
     std::vector<float> values(numel, float(i + 1));
     std::fill(values.begin() + numel / 2, values.end(), float(3 * (i + 1)));
-    parts.push_back(tensor({numel}, values));
+    parts.push_back(tensor({2, numel / 2}, values));
   }
   auto total = parts[0];
   for (int i = 1; i < count; ++i) total = total + parts[i];
-  const auto kernel = Kernel::compile(sum(total), Device::webgpu());
+  const auto kernel = Kernel::compile(sum(total, {1}), Device::webgpu());
   std::ofstream reset("/proc/self/clear_refs");
   reset << "5";
   reset.close();
   check(!reset.fail(), "reset the peak memory through /proc/self/clear_refs");
   const long before = status_kb("VmRSS:");
-  const float got = kernel.run()[0];
+  const auto got = kernel.run();
   const long growth_mb = (status_kb("VmHWM:") - before) / 1024;
-  const double want = 2.0 * numel * count * (count + 1) / 2;
-  check(std::fabs(got - want) <= 1e-4 * want, "the upload sums to " + std::to_string(want));
+  for (int half : {0, 1}) {
+    const double want = (half ? 3.0 : 1.0) * numel / 2 * count * (count + 1) / 2;
+    check(std::fabs(got[half] - want) <= 1e-4 * want,
+          "half " + std::to_string(half) + " of the upload sums to " + std::to_string(want));
+  }
   check(growth_mb < 512, "the first run over 1024 MB of inputs raised peak memory by " +
                              std::to_string(growth_mb) + " MB, under 512");
 }

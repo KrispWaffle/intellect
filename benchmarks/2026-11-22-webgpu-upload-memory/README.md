@@ -56,8 +56,9 @@ versions.
 | Probe: VmHWM rise over 1 GiB | 2051, 2052, 2051 MB | 255, 256, 256 MB |
 | Probe: first run | 352.7, 347.5, 353.0 ms | 345.6, 341.0, 345.1 ms |
 
-The timed steps come after the warm-ups, so they upload nothing and do not
-measure this change; their medians differ from process to process. The probe
+The timed steps come after the warm-ups, so the weights stay on the GPU and
+each step uploads only its 64 KB latent; the step does not measure this
+change, and its median differs from process to process. The probe
 times a first run: over 1 GiB of inputs it took 341 to 346 ms with the change
 and 348 to 353 ms without it.
 
@@ -74,8 +75,8 @@ probe gave (VmHWM rise, first run; `results-budget.txt`):
 | 1024 MiB | 2050 MB | 318 to 321 ms |
 | main | 2050 MB | 327 to 330 ms |
 
-Between 64 and 1024 MiB the budget made no difference to the first run's
-time, and 16 MiB cost about 5%. 64 MiB holds a quarter of what
+64 MiB took 3 to 8 ms (1 to 2%) longer than 1024 MiB, which never drains
+here, and 16 MiB about 5% longer. 64 MiB holds a quarter of what
 256 MiB does. The draining needed the empty `QueueSubmit`: waiting on
 `OnSubmittedWorkDone` alone left the staging allocated, because the writes
 had not been submitted.
