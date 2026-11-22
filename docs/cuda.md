@@ -47,6 +47,14 @@ does not cover PTX JIT. For example, CUDA 13.4 builds fine with driver 610.88,
 but that driver implements CUDA 13.3 and rejects the PTX with
 `CUDA_ERROR_UNSUPPORTED_PTX_VERSION`.
 
+`CudaJitKernel::availability()` reports this case as unavailable, and the
+CUDA tests then exit with 77, with a reason that names both versions. When
+`cuDriverGetVersion` reports an older CUDA than `nvrtcVersion`, it compiles and
+loads one empty kernel and reports unavailable only if the load returns
+`CUDA_ERROR_UNSUPPORTED_PTX_VERSION`. The versions alone cannot decide:
+NVRTC 12.6 writes the PTX ISA of CUDA 12.5, so a 12.5 driver loads it.
+A driver as new as NVRTC costs no probe.
+
 Fix it by upgrading the driver or choosing an older toolkit. Do not mix NVRTC
 DLLs from different versions.
 

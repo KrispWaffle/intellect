@@ -248,6 +248,12 @@ collapsed. -->
 
     ### Fixed
 
+    - `CudaJitKernel::availability()` reports a driver that rejects NVRTC's PTX as
+      unavailable, naming both versions, so CUDA tests skip with 77 instead of failing
+      every compile. A driver older than NVRTC is checked with one load, because some
+      NVRTC releases write the previous release's PTX ISA. ([#292](https://github.com/KrispWaffle/intellect/pull/292))
+    - The module cache's trim deletes the `<16 hex>.ptx-cache` files and `.tmp-`
+      directories that the PTX cache wrote before it used the module cache. ([#292](https://github.com/KrispWaffle/intellect/pull/292))
     - `intellect --cache-dir DIR` could delete the user's files in `DIR`. ([#147](https://github.com/KrispWaffle/intellect/pull/147))
     - `intellect file.cpp` compiles the file before any header the CLI adds, so a
       macro defined before the first include takes effect. ([#195](https://github.com/KrispWaffle/intellect/pull/195))

@@ -1,6 +1,7 @@
 #include "backends/cuda/jit.hpp"
 #include "runtime/capture_hooks.hpp"
 #include "backends/cuda/access.hpp"
+#include "backends/cuda/driver_version.hpp"
 #include "backends/cuda/runtime_internal.hpp"
 #include "backends/cuda/program_internal.hpp"
 #include "backends/cuda/tune_cache.hpp"
@@ -17,6 +18,8 @@
 #include <cstdint>
 #include <cstring>
 #include <exception>
+#include <map>
+#include <optional>
 #include <stdexcept>
 #include <variant>
 
@@ -591,6 +594,57 @@ int cuda_detail::nvrtc_compute_target(int capability) {
   return target;
 }
 #endif
+namespace {
+std::optional<int> assumed_driver_version;
+}
+void cuda_detail::test::assume_driver_version(std::optional<int> version) noexcept {
+  assumed_driver_version = version;
+}
+#if INTELLECT_ENABLE_CUDA
+namespace {
+std::optional<bool> rejects_ptx_version(CUdevice device) {
+  int major = 0, minor = 0;
+  check(cuDeviceGetAttribute(&major, CU_DEVICE_ATTRIBUTE_COMPUTE_CAPABILITY_MAJOR, device), "cuDeviceGetAttribute");
+  check(cuDeviceGetAttribute(&minor, CU_DEVICE_ATTRIBUTE_COMPUTE_CAPABILITY_MINOR, device), "cuDeviceGetAttribute");
+  std::vector<std::string> options;
+  try {
+    options = cuda_detail::nvrtc_options(cuda_detail::nvrtc_compute_target(major * 10 + minor));
+  } catch (const std::runtime_error &) {
+    // A device NVRTC cannot target fails its compiles, not work that compiles nothing.
+    return std::nullopt;
+  }
+  std::vector<const char *> pointers;
+  for (const auto &option : options) pointers.push_back(option.c_str());
+  Program program;
+  rtc(nvrtcCreateProgram(&program.value, "extern \"C\" __global__ void intellect_probe() {}",
+                         "probe.cu", 0, nullptr, nullptr), "nvrtcCreateProgram");
+  cuda_detail::test::record_call(cuda_detail::test::DriverCall::Compile);
+  rtc(nvrtcCompileProgram(program.value, static_cast<int>(pointers.size()), pointers.data()),
+      "nvrtcCompileProgram");
+  size_t size = 0;
+  rtc(nvrtcGetPTXSize(program.value, &size), "nvrtcGetPTXSize");
+  std::vector<char> ptx(size);
+  rtc(nvrtcGetPTX(program.value, ptx.data()), "nvrtcGetPTX");
+  CUcontext context = nullptr;
+  if (cuDevicePrimaryCtxRetain(&context, device) != CUDA_SUCCESS) return std::nullopt;
+  auto loaded = CUDA_SUCCESS, restored = CUDA_SUCCESS;
+  const bool pushed = cuCtxPushCurrent(context) == CUDA_SUCCESS;
+  if (pushed) {
+    CUmodule module = nullptr;
+    loaded = cuModuleLoadData(&module, ptx.data());
+    if (module) cuModuleUnload(module);
+    CUcontext popped = nullptr;
+    restored = cuCtxPopCurrent(&popped);
+  }
+  cuDevicePrimaryCtxRelease(device);
+  check(restored, "cuCtxPopCurrent");
+  if (!pushed) return std::nullopt;
+  if (loaded == CUDA_ERROR_UNSUPPORTED_PTX_VERSION) return true;
+  if (loaded == CUDA_SUCCESS) return false;
+  return std::nullopt;
+}
+}
+#endif
 CudaAvailability CudaJitKernel::availability(int device) {
   if (device < 0) reject("device index must be nonnegative");
 #if INTELLECT_ENABLE_CUDA
@@ -603,6 +657,30 @@ CudaAvailability CudaJitKernel::availability(int device) {
   check(cuDeviceGetCount(&count), "cuDeviceGetCount");
   if (!count) return {false, "no CUDA devices"};
   if (device >= count) reject("device index out of range");
+  int driver = 0, nvrtc_major = 0, nvrtc_minor = 0;
+  if (cuDriverGetVersion(&driver) != CUDA_SUCCESS) driver = 0;
+  if (assumed_driver_version) driver = *assumed_driver_version;
+  if (nvrtcVersion(&nvrtc_major, &nvrtc_minor) != NVRTC_SUCCESS) nvrtc_major = 0;
+  if (cuda_detail::driver_predates_nvrtc(driver, nvrtc_major, nvrtc_minor)) {
+    // The driver and NVRTC cannot change while the process runs, so a
+    // conclusive probe holds for every later call.
+    static std::mutex mutex;
+    static std::map<int, bool> rejected;
+    std::optional<bool> known;
+    {
+      std::lock_guard lock(mutex);
+      if (const auto found = rejected.find(device); found != rejected.end()) known = found->second;
+    }
+    if (!known) {
+      CUdevice handle;
+      check(cuDeviceGet(&handle, device), "cuDeviceGet");
+      known = rejects_ptx_version(handle);
+      std::lock_guard lock(mutex);
+      if (known) rejected.emplace(device, *known);
+    }
+    if (known.value_or(false))
+      return {false, cuda_detail::driver_rejects_ptx(driver, nvrtc_major, nvrtc_minor)};
+  }
   return {true, ""};
 #else
   return {false, "CUDA runtime disabled (INTELLECT_ENABLE_CUDA=0)"};

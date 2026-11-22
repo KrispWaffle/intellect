@@ -1870,6 +1870,16 @@ int main(int argc,char **argv) {
     } cleanup;
     auto available=CudaJitKernel::availability();
     if(!available.available) {std::cout<<available.reason<<'\n'; return required?1:77;}
+    cuda_detail::test::assume_driver_version(1000);
+    const auto probed=CudaJitKernel::availability();
+    {
+      cuda_detail::test::ScopedDriverProbe probe;
+      const auto again=CudaJitKernel::availability();
+      check(again.available && !probe.counters().calls[static_cast<size_t>(cuda_detail::test::DriverCall::Compile)],
+            "a conclusive probe runs once per device");
+    }
+    cuda_detail::test::assume_driver_version(std::nullopt);
+    check(probed.available,"a driver older than NVRTC that loads its PTX stays available: "+probed.reason);
     cuda_detail::test::poison_device_memory(true);
     if (!schedule_only) for(bool reuse:{false,true}) contexts(reuse);
     if (!schedule_only) std::cout<<"CUDA context stacks: 2 reuse modes, "<<checks<<" checks passed\n";
