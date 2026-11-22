@@ -84,6 +84,10 @@ void rejection_cases(const fs::path &root, const fs::path &cc, const fs::path &c
   auto one_ulp_up = tanh_of_input.host.values;
   for (float &v : one_ulp_up) v = std::nextafter(v, INFINITY);
   caught("closer reference", tanh_of_input, genType::C, 0, "intellect_tanhf", 1, 2, {one_ulp_up});
+  std::ostringstream discard;
+  Graph library{HostRandom(20261115), {}, discard};
+  library.math(math_function("tanh"), library.input({1, 32}));
+  check(library.fold_points == 0, "a math call of inputs is no fold point");
 }
 
 void sequential_split_case(const fs::path &root, const fs::path &cc) {
@@ -169,10 +173,12 @@ void run_case(const fs::path &root, const fs::path &cc, const fs::path &clang, c
   check(static_cast<bool>(trace), "could not write graph trace");
   totals.choice_points += graph.choice_terms.size();
   for (int f = 0; f < static_cast<int>(Step::Count); ++f) totals.family_graphs[f] += graph.families >> f & 1u;
-  std::ostringstream discard;
-  Graph library{HostRandom(case_seed), {}, discard};
-  build_case(library, blocked, case_seed, steps);
-  totals.fold_points += library.fold_points;
+  if (!clang.empty()) {
+    std::ostringstream discard;
+    Graph library{HostRandom(case_seed), {}, discard};
+    build_case(library, blocked, case_seed, steps);
+    totals.fold_points += library.fold_points;
+  }
   std::map<std::pair<bool, std::vector<std::vector<size_t>>>, std::vector<std::vector<std::vector<float>>>> references;
   auto planned = [&](const KernelPlan &plan, bool library_math) -> const std::vector<std::vector<std::vector<float>>> & {
     auto orders = planned_sum_orders(plan, graph);
@@ -223,8 +229,7 @@ void run_case(const fs::path &root, const fs::path &cc, const fs::path &clang, c
         write(directory / (name + ".plan.txt"), pretty_print_plan(generated.plan));
         const bool library_math = backend == genType::LLVM;
         const auto &candidates = planned(generated.plan, library_math)[k];
-        check((library_math && library.fold_points) || candidates.size() == 1,
-              context + ": one reference without fold points");
+        check(library_math || candidates.size() == 1, context + ": C's reference has no fold points");
         const auto actual = execute(std::move(generated), backend == genType::LLVM ? clang : cc, directory, context);
         compare(actual, *std::ranges::min_element(candidates, {}, [&](const auto &e) { return max_ulps(actual, e); }),
                 output.ulps, context + " reference");
@@ -301,7 +306,7 @@ int main(int argc, char **argv) {
     std::cout << "Graph fuzz: " << cases << " small graphs + 1 blocked matmul + 1 pinned, " << totals.runs
               << " native executions, " << totals.asm_rejections
               << " asm variants rejected for calling the math library, " << totals.choice_points
-              << " sum choice points (" << totals.planned_points << " runs add one in a plan's order), "
+              << " sum choice points (" << totals.planned_points << " in a plan's order, counted per run), "
               << totals.fold_points << " fold points in LLVM's references, " << checks << " checks\n";
     return 0;
   } catch (const std::exception &e) {

@@ -952,8 +952,8 @@ kernel that adds a split sum's terms in sequence fails
 (`sequential-split`, 27 ulps from the plan's order), and so does a plan that
 reorders a sum the graph has no choice point for. A quarter of the graphs
 start from a row of 32 to 64 elements so that split sums occur; the test
-prints how many graphs' Default plans split one, and how many runs add a sum
-in a plan's order. Inputs are
+prints how many graphs' Default plans split one, and how many sums are added
+in a plan's order, counted per run. Inputs are
 `k / 7 / 64` in float32 for integers `k` from -1000 to 1000, enough distinct
 mantissa bits that adding in another order changes the result's bits. A size
 mismatch fails. The assembly backend must reject an output that calls a math
