@@ -209,9 +209,10 @@ void defaults() {
 std::set<std::string> kept_sources(const fs::path &root) {
   std::set<std::string> found;
   for (const auto &e : fs::recursive_directory_iterator(root))
-    if (e.is_regular_file() && e.path().stem() == "kernel" && e.path().extension() != ".o" &&
-        e.path().extension() != ".log")
-      found.insert(e.path().filename().string());
+    if (const auto stem = e.path().stem().string();
+        e.is_regular_file() && (stem == "kernel" || stem.starts_with("kernel-")) &&
+        e.path().extension() != ".o" && e.path().extension() != ".log")
+      found.insert("kernel" + e.path().extension().string());
   return found;
 }
 

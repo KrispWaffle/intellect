@@ -512,9 +512,10 @@ public:
   // A C kernel's text, split before each stage's definition when it defines
   // the stages in order and ends with the kernel function c_entry_source
   // writes; otherwise one piece. The header then also takes the text before
-  // stage 0 and every stage's prototype, for the kernel function and the
-  // entries in `tail`, which follow the last stage. A stage's GCC-only
-  // attribute lines, which clang skips, stay at the end of the piece before.
+  // stage 0. The last piece starts with every stage's prototype, for the
+  // kernel function and the entries in `tail` that follow the last stage. A
+  // stage's GCC-only attribute lines, which clang skips, stay at the end of
+  // the piece before.
   void add(std::string header, const std::string &text, const GeneratedKernel &k,
            const std::vector<StageCall> &calls, const std::string &tail, std::string footer) {
     const size_t group = groups.size();
@@ -538,13 +539,16 @@ public:
       return;
     }
     header += text.substr(0, starts[0]);
-    for (const auto &call : calls)
-      header += declaration(k, call);
     groups.push_back({std::move(whole), std::move(header), std::move(footer)});
+    std::string prototypes;
+    for (const auto &call : calls)
+      prototypes += declaration(k, call);
     starts.push_back(text.size());
-    for (size_t s = 0; s + 1 < starts.size(); s++)
-      pieces.emplace_back(group, text.substr(starts[s], starts[s + 1] - starts[s]) +
-                                     (s + 2 == starts.size() ? tail : ""));
+    for (size_t s = 0; s + 1 < starts.size(); s++) {
+      const bool last = s + 2 == starts.size();
+      pieces.emplace_back(group, (last ? prototypes : "") + text.substr(starts[s], starts[s + 1] - starts[s]) +
+                                     (last ? tail : ""));
+    }
   }
 
   // At most one file per CPU, of about equal size and no smaller than about
@@ -815,6 +819,8 @@ static void finish_compiler(process::Child &child, const fs::path &output, const
 // compiler killed while it runs leaves its temporary files behind.
 static void compile_objects(const fs::path &compiler, const ModuleSources &sources, const fs::path &dir,
                             const JitOptions &options, const std::string &what, const StageNames &stages) {
+  for (const auto &[name, text] : sources)
+    write_file(dir / name, text);
   std::vector<std::unique_ptr<process::Child>> children;
   for (const auto &source : sources)
     children.push_back(start_compiler(compiler, object_args(source, dir), log_file(dir, source), options));
@@ -831,8 +837,6 @@ static void compile_objects(const fs::path &compiler, const ModuleSources &sourc
 static fs::path build_module(const fs::path &compiler, const ModuleSources &sources,
                              const fs::path &dir, const JitOptions &options,
                              const std::string &what, const StageNames &stages) {
-  for (const auto &[name, text] : sources)
-    write_file(dir / name, text);
   const auto module = module_file(dir);
   const auto &cache = options.compile_cache_directory;
   auto args = all_object_args(sources);
@@ -842,6 +846,9 @@ static fs::path build_module(const fs::path &compiler, const ModuleSources &sour
   if (key)
     if (const auto bytes = module_cache::load(cache, *key)) {
       write_file(module, *bytes);
+      if (options.keep_artifacts)
+        for (const auto &[name, text] : sources)
+          write_file(dir / name, text);
       return module;
     }
   compile_objects(compiler, sources, dir, options, what, stages);
@@ -891,8 +898,6 @@ static std::unique_ptr<elf_loader::Image> load_objects(const fs::path &compiler,
                                                        const ModuleSources &sources,
                                                        const fs::path &dir, const JitOptions &options,
                                                        const std::string &what, const StageNames &stages) {
-  for (const auto &[name, text] : sources)
-    write_file(dir / name, text);
   const auto &cache = options.compile_cache_directory;
   const auto key = cache.empty() ? std::nullopt : cache_key(compiler, sources, all_object_args(sources));
   if (key)
@@ -901,8 +906,10 @@ static std::unique_ptr<elf_loader::Image> load_objects(const fs::path &compiler,
         try {
           auto image = link_in_memory(sources, *objects);
           if (options.keep_artifacts)
-            for (size_t i = 0; i < sources.size(); i++)
+            for (size_t i = 0; i < sources.size(); i++) {
+              write_file(dir / sources[i].name, sources[i].text);
               write_file(object_file(dir, sources[i]), (*objects)[i]);
+            }
           return image;
         } catch (const elf_loader::Rejected &) {
         }
