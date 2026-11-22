@@ -75,8 +75,8 @@ probe gave (VmHWM rise, first run; `results-budget.txt`):
 | 1024 MiB | 2050 MB | 318 to 321 ms |
 | main | 2050 MB | 327 to 330 ms |
 
-64 MiB took 3 to 8 ms (1 to 2%) longer than 1024 MiB, which never drains
-here, and 16 MiB about 5% longer. 64 MiB holds a quarter of what
+In each round 64 MiB took 3 to 8 ms (1 to 2%) longer than 1024 MiB, which
+never drains here, and 16 MiB 5 to 11% longer. 64 MiB holds a quarter of what
 256 MiB does. The draining needed the empty `QueueSubmit`: waiting on
 `OnSubmittedWorkDone` alone left the staging allocated, because the writes
 had not been submitted.
