@@ -2452,7 +2452,13 @@ record is stored, unless a `budget` ends the search. Only `compile_timeout`,
 which counts wall time, can reject a plan sooner on a loaded machine, as it
 already could. CUDA plans compile one at a time: `CudaJitKernel::compile`
 holds its context's lock from NVRTC to the module load, and every plan of a
-search shares one context.
+search shares one context. On an Intel Core i7-12700 (20 threads, so four
+jobs), compiles took 75 to 81% of a first C search of the transformer
+example's kernels and Adam step, with GCC 13.3 and with clang 18, and four
+jobs cut that search from 78 s to 48 to 50 s. Its LLVM step, whose kernels
+share most stages so that the JIT cache answers most trials within the run,
+gained 1.5%
+([benchmarks/2026-11-22-search-compile-share](https://github.com/KrispWaffle/intellect/tree/main/benchmarks/2026-11-22-search-compile-share)).
 
 Each new plan is rendered and compiled like any other kernel, then run twice
 on the values the kernel's input tensors hold, into an output filled with a
