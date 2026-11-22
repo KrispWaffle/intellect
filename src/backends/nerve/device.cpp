@@ -769,6 +769,7 @@ void Device::copy_bytes(std::uint64_t to, std::uint64_t from, std::uint32_t byte
   std::memcpy(copy.commands.host, c.words, c.count * 4);
   submit(copy, copy.commands.address, c.count);
   copy.bound = true;
+  ++copy_submissions;
   wait(copy_slot, sequence);
 }
 

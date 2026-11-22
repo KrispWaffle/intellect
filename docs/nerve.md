@@ -224,9 +224,18 @@ int main() {
   keeps two buffers per state tensor and swaps them after each call. The swap
   rewrites those buffers' addresses in the stages that read or write them and
   asks the GPU to drop what it cached of them, in the same submission.
-- A call uploads its inputs through the copy engine, and a captured tensor only
-  when its `version` moved since its last upload. It downloads the outputs
-  the same way, so a call is one compute submission plus its transfers.
+- A call uploads its inputs, and a captured tensor only when its `version`
+  moved since its last upload, then downloads its outputs. An input or output
+  of up to 4 KiB, such as a learning rate, Adam's correction scalars or a loss,
+  needs no transfer: the host writes the input into GPU memory itself, and the
+  GPU writes the output into pinned host memory, which the host reads once the
+  call has finished. A value that is both, such as an input a function returns
+  unchanged, lives in pinned host memory. A larger value goes through the copy
+  engine, a submission and a wait of its own (3.3 µs for 4 bytes on the RTX
+  3060 Ti). A training step whose changed inputs and outputs all fit in 4 KiB,
+  such as one whose batch stays the same, is then one compute submission and
+  nothing else. State a resident program swaps stays in GPU
+  memory at any size.
 - A GPU error names the stage that faulted, counted across the whole program,
   and the address and access, as [for a kernel](#errors).
 - `cuda_timings()` and `cuda_graphs()` throw on Nerve, as they do on the CPU.
@@ -293,11 +302,11 @@ RTX 3060 Ti (Ampere), driver 575:
 
 | | Nerve | libcuda graph | CUDA backend | CUDA backend, graphs |
 |---|---:|---:|---:|---:|
-| One launch, queued | 2.26 | 1.63 | | |
-| One launch, waited for | 4.60 | 4.11 | 7.41 | 7.19 |
-| 64 dependent launches of an add-one kernel | 57.11 | 57.28 | 105.38 | 62.59 |
-| 64 dependent launches of a mean kernel | 148.48 | 134.87 | 197.81 | 154.13 |
-| A resident Adam step of a 784-128-10 MLP, batch 64 | 124.54 | | 131.88 | 115.23 |
+| One launch, queued | 2.27 | 1.57 | | |
+| One launch, waited for | 4.61 | 4.10 | 7.39 | 7.13 |
+| 64 dependent launches of an add-one kernel | 56.99 | 57.14 | 106.29 | 63.33 |
+| 64 dependent launches of a mean kernel | 148.95 | 135.47 | 199.73 | 155.41 |
+| A resident Adam step of a 784-128-10 MLP, batch 64 | 118.61 | | 131.43 | 114.76 |
 
 RTX 5070 (Blackwell), driver 595:
 
@@ -307,10 +316,7 @@ RTX 5070 (Blackwell), driver 595:
 | One launch, waited for | 4.23 | 4.52 | 7.17 | 6.47 |
 | 64 dependent launches of an add-one kernel | 47.92 | 43.04 | 93.85 | 48.31 |
 | 64 dependent launches of a mean kernel | 110.86 | 95.25 | 114.00 | 103.63 |
-
-The RTX 5070 rows come from the run of the next change, which leaves
-launches as they are here; its step was measured at that change and before
-this one.
+| A resident Adam step of a 784-128-10 MLP, batch 64 | 58.57 | | 65.49 | 61.65 |
 
 - A Nerve run returns once its launches are queued; "waited for" adds a wait
   until they finish, which is what the CUDA backend's `run_device` always
@@ -328,10 +334,17 @@ this one.
   the [measurements](https://github.com/KrispWaffle/intellect/tree/main/benchmarks/2026-11-22-nerve-chain-barrier) tried
   closes it. On the RTX 5070 libcuda's links also set two descriptor fields
   that Nerve's do not, which have not been tried there.
-- **The training step.** On the RTX 3060 Ti it is faster on Nerve than on
-  the CUDA backend's direct launches and slower than with its graphs. About
-  7.5 µs of a Nerve step is host work, most of it a copy-engine transfer each
-  for the input that changed and for the loss.
+- **The training step.** On the RTX 5070 Nerve is the fastest: a step takes
+  5% less time than with the CUDA backend's graphs and 11% less than with its
+  direct launches. Its stages take longer on the GPU than a CUDA graph's (a
+  `run()` of 57.2 against 52.3 µs), and it makes up for that because a step
+  makes no copy-engine transfer: the host's part of a step, its uploads, the
+  loss's download and checks, takes 8.5 µs with CUDA graphs and 0.5 µs on
+  Nerve. On the RTX 3060 Ti Nerve is faster than the direct
+  launches and 3.4% slower than the graphs: its stages take 116.6 µs on the
+  GPU, while a CUDA graph's whole run takes 104.9 µs. The
+  [transfers](https://github.com/KrispWaffle/intellect/tree/main/benchmarks/2026-11-22-nerve-step-transfers) a step no longer makes
+  saved 6.1 µs on each GPU.
 - Every path computes the same results bit for bit, the step's losses
   included.
 
@@ -405,7 +418,8 @@ flowchart LR
   first launch waits for the GPU to go idle and writes the run's start the same way. The host clears them
   before the run and reads them after the run's sequence number arrives.
 - **Transfers.** `upload` and `download` go through 8 MiB of pinned host
-  memory and the GPU's copy engine, one piece at a time.
+  memory and the GPU's copy engine, one piece at a time. A program's small
+  inputs and outputs [skip the copy engine](#run-a-program).
 
 `run_device` with the buffers of the previous call rewrites nothing. With
 other buffers it waits for the queued runs, then rewrites their addresses in
@@ -420,6 +434,8 @@ every stage's constant buffer and asks the GPU to drop what it cached of them.
 | Stage timestamps | 16 bytes per launch plus 16, rounded up to 4 KiB, for each kernel or program stage compiled with stage timing | Host, pinned |
 | Control memory (rings, code, launch descriptors) | 2 MiB slabs, as needed | GPU, mapped into the process |
 | Each device buffer and scratch buffer | Its size, rounded up to 4 KiB, or to 2 MiB from 8 MiB | GPU |
+| Each program input of up to 4 KiB | Its size, rounded up to 64 bytes | GPU, in control memory |
+| Each program output of up to 4 KiB | 4 KiB | Host, pinned |
 
 The stack memory is sized for every thread the GPU can run at once, as
 `libcuda` sizes it. `run` allocates the kernel's own input and output buffers

@@ -570,12 +570,16 @@ static void resident_programs() {
     check(step.info().stages > 1, "the training step has several stages");
     std::vector<float> losses;
     const auto submitted = device.compute_submissions;
+    std::uint64_t copied = 0;
     for (int i = 0; i < 6; ++i) {
       x->values()[1] = static_cast<float>(i);
       losses.push_back(step());
+      if (i == 0) copied = device.copy_submissions;
     }
-    if (options.device->kind() == Device::Kind::Nerve)
+    if (options.device->kind() == Device::Kind::Nerve) {
       check(device.compute_submissions - submitted == 6, "each training step is one submission");
+      check(device.copy_submissions == copied, "a step after the first copies nothing: x, Adam's scalars and the loss are host-visible");
+    }
     step.download_state();
     losses.insert(losses.end(), w->values().begin(), w->values().end());
     return losses;
@@ -612,6 +616,38 @@ static void resident_uploads() {
   equal_bits(values(), {15, 6}, "a write that skips values() leaves the version, so no upload");
   p->values();
   equal_bits(values(), {15, 21}, "values() marks the tensor changed");
+}
+
+static void host_visible_values() {
+  FunctionOptions options{Device::nerve()};
+  options.compile.nerve.context = shared_context();
+  auto f = jit([](const TensorList &in) -> TensorList { return {in.at(0) * tensor(2.0f) + tensor(1.0f), sum(in.at(0), {-1}, true)}; },
+               options);
+  const auto &device = *nerve_detail::ProgramAccess::state(shared_context());
+  auto x = tensor({4}, {0, 0, 0, 0});
+  f({x});
+  const auto copied = device.copy_submissions;
+  for (int call = 0; call < 2000; ++call) {
+    const float c = static_cast<float>(call);
+    const std::vector<float> in{c, c + 0.5f, -c, 3};
+    std::copy(in.begin(), in.end(), x->values().begin());
+    const auto out = f({x});
+    equal_bits(flat(out[0]), {2 * c + 1, 2 * c + 2, 1 - 2 * c, 7}, "call " + std::to_string(call) + "'s elementwise result");
+    equal_bits(flat(out[1]), {c + 3.5f}, "call " + std::to_string(call) + "'s sum");
+  }
+  check(device.copy_submissions == copied, "2000 calls with a changing input of 16 bytes copy nothing");
+
+  auto passed = jit([](const TensorList &in) -> TensorList { return {in.at(0), in.at(0) * tensor(3.0f)}; }, options);
+  passed({x});
+  const auto before = device.copy_submissions;
+  for (int call = 0; call < 100; ++call) {
+    const std::vector<float> in{static_cast<float>(call), -1.5f, 0.25f, 7};
+    std::copy(in.begin(), in.end(), x->values().begin());
+    const auto out = passed({x});
+    equal_bits(flat(out[0]), in, "call " + std::to_string(call) + " returns its input");
+    equal_bits(flat(out[1]), {3.0f * call, -4.5f, 0.75f, 21}, "call " + std::to_string(call) + " scales it");
+  }
+  check(device.copy_submissions == before, "an input that is also a result copies nothing");
 }
 
 static void chained_stages_see_previous_stage_writes() {
@@ -1262,6 +1298,7 @@ int main(int argc, char **argv) {
     traced_function();
     resident_programs();
     resident_uploads();
+    host_visible_values();
     chained_stages_see_previous_stage_writes();
     numeric_corpus();
     large_graphs_match_cuda();

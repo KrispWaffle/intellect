@@ -69,7 +69,7 @@ struct Device {
   std::mutex mutex;
   std::uint32_t sass_version = 0;
   std::uint32_t stack_bytes = 0;
-  std::uint64_t compute_submissions = 0;
+  std::uint64_t compute_submissions = 0, copy_submissions = 0;
   // Set when the host writes code, launch descriptors or constant buffers,
   // which the GPU may hold in its caches; the next launch drops them first.
   // Those writes go through write-combined mappings, and a fence empties only
