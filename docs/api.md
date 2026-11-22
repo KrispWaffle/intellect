@@ -656,8 +656,12 @@ equal share of the source and at least about 2 KB, and there are at most as
 many files as the process may use CPUs: `kernel-0.c` to `kernel-<n>.c` or
 `program-0.c` to `program-<n>.c`, or `kernel.c` or `program.c` when one file
 holds it all. Every file starts with the text before the kernel's first stage
-function, and the file with the kernel function also declares every stage. On the Ryzen 7 7800X3D a two-layer
-transformer's training step compiles in 629 ms, against 3,528 ms in one file ([measurements](https://github.com/KrispWaffle/intellect/blob/main/benchmarks/2026-11-22-clang-compile-time/README.md)).
+function, and the file with the kernel function also declares every stage.
+A kernel splits only when its source is what the renderer writes for its
+`plan`, checked by rendering the plan again on a cache miss; any other
+source, such as one you edited, compiles as one file, so state it keeps at
+file scope stays shared. On the Ryzen 7 7800X3D a two-layer transformer's
+training step compiles in 629 ms, against 3,528 ms in one file ([measurements](https://github.com/KrispWaffle/intellect/blob/main/benchmarks/2026-11-22-clang-compile-time/README.md)).
 
 On Linux x86-64 the JIT compiles each source to an object (`kernel.o` or
 `kernel-<i>.o`, `entry.o`, `program.o` or `program-<i>.o`, one compiler per
@@ -697,7 +701,9 @@ build runs the compiler.
 A build's key is the SHA-256 of the intellect version, the process's
 architecture, on x86-64 the CPU as CPUID reports it, the compiler's path as
 given or found, its file's canonical path, size and modification time, the
-compiler arguments, and every source file's name and text. The CPU part holds
+compiler arguments, and every source file's name and text, before any split:
+a record holds the objects of however many files the miss compiled, and a hit
+loads them without splitting the source again. The CPU part holds
 the leaves and register state that `-march=native` resolves from, so a record
 compiled for one CPU model, in a cache directory that several machines share,
 is never found by a process on a CPU that lacks its instructions. It leaves

@@ -753,8 +753,9 @@ void in_memory_loading(const JitOptions &opts, const fs::path &root) {
   equal(run_poisoned(JitKernel::compile(plus, cached), "objects stored"), {3, 4, 5});
   const auto key = records(cache).at(0).filename().string();
   const auto good = module_cache::load(cache, key).value();
-  const auto first = good.find('\n') + 1;
-  const auto one_object = good.substr(0, first + std::stoull(good.substr(0, first)));
+  const auto count = good.find('\n') + 1;
+  const auto first = good.find('\n', count) + 1;
+  const auto one_object = good.substr(0, first + std::stoull(good.substr(count, first - count)));
   auto wrong_machine = good;
   wrong_machine[first + 18] = 3;
   for (const auto &[what, damage] : {std::pair<std::string, std::string>{"a record that holds no objects", "garbage"},
@@ -792,7 +793,8 @@ void split_kernel(const JitOptions &opts) {
     same_bits(split, run_poisoned(JitKernel::compile(whole, opts), "the kernel compiled whole"),
               what + " gives the bits of the kernel compiled whole");
   }
-  for (const char *state : {"static float shared_by_stages;\n", "  static int shared_by_stages = 5;\n"}) {
+  for (const char *state : {"static float shared_by_stages;\n", "  static int shared_by_stages = 5;\n",
+                            "static int shared_by_stages __attribute__((used));\n"}) {
     auto stateful = staged;
     stateful.source = state + stateful.source;
     auto kept = opts;
