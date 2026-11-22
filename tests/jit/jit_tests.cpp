@@ -792,17 +792,19 @@ void split_kernel(const JitOptions &opts) {
     same_bits(split, run_poisoned(JitKernel::compile(whole, opts), "the kernel compiled whole"),
               what + " gives the bits of the kernel compiled whole");
   }
-  auto stateful = staged;
-  stateful.source = "static float shared_by_stages;\n" + stateful.source;
-  auto kept = opts;
-  kept.keep_artifacts = true;
-  same_bits(run_poisoned(JitKernel::compile(stateful, kept), "a kernel with file-scope state"),
-            run_poisoned(JitKernel::compile(staged, opts), "the kernel without it"),
-            "a kernel with file-scope state runs as generated");
-  const auto dir = only_directory(opts.work_root);
-  check(fs::exists(dir / "kernel.c") && !fs::exists(dir / "kernel-0.c"),
-        "a kernel with file-scope state compiles as one file, so its stages share that state");
-  fs::remove_all(dir);
+  for (const char *state : {"static float shared_by_stages;\n", "  static int shared_by_stages = 5;\n"}) {
+    auto stateful = staged;
+    stateful.source = state + stateful.source;
+    auto kept = opts;
+    kept.keep_artifacts = true;
+    same_bits(run_poisoned(JitKernel::compile(stateful, kept), "a kernel with file-scope state"),
+              run_poisoned(JitKernel::compile(staged, opts), "the kernel without it"),
+              "a kernel with file-scope state runs as generated");
+    const auto dir = only_directory(opts.work_root);
+    check(fs::exists(dir / "kernel.c") && !fs::exists(dir / "kernel-0.c"),
+          std::string("a kernel with file-scope state compiles as one file: ") + state);
+    fs::remove_all(dir);
+  }
 }
 
 void memory_limit(JitOptions opts, const fs::path &hog) {

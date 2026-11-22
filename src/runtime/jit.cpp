@@ -566,7 +566,8 @@ public:
       }
       texts.back() += text;
       done += text.size();
-      if (texts.size() < parts && done * parts >= total * texts.size()) {
+      if (texts.size() < parts && done * parts >= total * texts.size() && texts.back().size() >= smallest &&
+          total - done >= smallest) {
         texts.back() += groups[open].footer;
         texts.emplace_back();
         open = groups.size();
@@ -607,18 +608,61 @@ private:
     return starts;
   }
 
+  // A function's head: a name, then its parameters, and no initializer.
+  static bool function_head(std::string_view head) {
+    while (!head.empty() && std::isspace(static_cast<unsigned char>(head.back())))
+      head.remove_suffix(1);
+    const auto open = head.find('(');
+    if (head.empty() || head.back() != ')' || head.find('=') != head.npos || open == head.npos || !open)
+      return false;
+    const unsigned char before = static_cast<unsigned char>(head[open - 1]);
+    return std::isalnum(before) || before == '_';
+  }
+
   static bool only_functions_at_file_scope(const std::string &text) {
-    for (size_t at = 0; at < text.size();) {
-      const auto end = std::min(text.find('\n', at), text.size());
-      const std::string_view line(text.data() + at, end - at);
-      at = end + 1;
-      if (line.empty() || std::isspace(static_cast<unsigned char>(line[0])) || line[0] == '#' ||
-          line[0] == '}' || line.starts_with("__attribute__"))
+    std::string head;
+    int depth = 0;
+    for (size_t i = 0; i < text.size(); i++) {
+      const char c = text[i];
+      const bool line_start = i == 0 || text[i - 1] == '\n';
+      if (line_start && depth == 0 && text.find_first_not_of(" \t", i) < text.size() &&
+          text[text.find_first_not_of(" \t", i)] == '#') {
+        i = std::min(text.find('\n', i), text.size());
         continue;
-      if (line.find('(') == line.npos || !(line.ends_with("{") || line.ends_with(");")))
+      }
+      if (text.compare(i, 2, "//") == 0) {
+        i = std::min(text.find('\n', i), text.size());
+        continue;
+      }
+      if (text.compare(i, 2, "/*") == 0) {
+        const auto close = text.find("*/", i + 2);
+        if (close == text.npos)
+          return false;
+        i = close + 1;
+        continue;
+      }
+      if (c == '"' || c == '\'') {
+        for (i++; i < text.size() && text[i] != c; i++)
+          i += text[i] == '\\';
+        head += depth ? "" : "x";
+        continue;
+      }
+      if (depth) {
+        depth += c == '{' ? 1 : c == '}' ? -1 : 0;
+        continue;
+      }
+      if (c == '{' || c == ';') {
+        if (!function_head(head))
+          return false;
+        head.clear();
+        depth = c == '{';
+      } else if (c == '}') {
         return false;
+      } else {
+        head += c;
+      }
     }
-    return true;
+    return depth == 0 && head.find_first_not_of(" \t\n") == head.npos;
   }
 
   static std::string kernel_function(const GeneratedKernel &k) {
