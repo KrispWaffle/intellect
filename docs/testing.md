@@ -904,17 +904,19 @@ and off and both Baseline and Default scheduling. Every result must match
 the independent host reference bit for bit, with any NaN matching NaN. The
 reference calls the test process's float math functions (`std::exp(float)`
 calls `expf`), which C and LLVM kernels also call, except where the compiler
-knows the argument (below). Under
-Default the C and LLVM references add sums of 32 or more trailing terms in
-the split order those backends use (`HostSplitSums`). Default keeps a sum
-sequential when its terms call a math library function
-([CPU split sums](performance.md#cpu-split-sums)), and whether a call fuses
-into the sum is the plan's choice. So a sum or mean of 32 or more trailing
-terms after a graph's first math library call may take either order. The
-reference is rebuilt for each combination of these choices, and the result
-must match one of them. A quarter of the graphs start from a row of 32 to
-64 elements so that such sums can occur; about one graph in 30 splits one,
-and the test prints how many did. Inputs are
+knows the argument (below). Every sum,
+mean and convolution in a graph is a choice point that records the id of the
+Tensor whose sum it is, which the lowered IOp keeps. Where a stage of the
+kernel's plan reassociates that reduction, the reference adds it in the
+stage's order, `host_group_sum` over the stage's Group amounts, such as a
+split CPU sum's partials ([CPU split sums](performance.md#cpu-split-sums)).
+Every other sum stays sequential. So each sum has one order, the plan's: a
+kernel that adds a split sum's terms in sequence fails
+(`sequential-split`, 27 ulps from the plan's order), and so does a plan that
+reorders a sum the graph has no choice point for. A quarter of the graphs
+start from a row of 32 to 64 elements so that split sums occur; the test
+prints how many graphs' Default plans split one, and how many runs add a sum
+in a plan's order. Inputs are
 `k / 7 / 64` in float32 for integers `k` from -1000 to 1000, enough distinct
 mantissa bits that adding in another order changes the result's bits. A size
 mismatch fails. The assembly backend must reject an output that calls a math
@@ -1034,18 +1036,16 @@ glibc 2.39's `libm-test-ulps`. NVRTC compiles without fast math and with
 `--fmad=false`, so a fused kernel computes the function with the same bits,
 and every output is compared bit for bit. Where a plan reassociates a sum,
 the reference takes the plan's order. Every sum, mean and convolution is a
-choice point. A stage that reassociates a sum of n terms offers, at each
-choice point of n terms, `host_group_sum`'s order over its groups: a sum
+choice point linked to its reduction, as in `codegen.fuzz`. The stage that
+reassociates it gives its order, `host_group_sum` over its groups: a sum
 tree's own Group amounts, or for a row group those of
-`tree_reduction_schedule` of its threads. The reference is rebuilt for each
-combination of the sequential and offered orders, reusing the device's math
-values for arguments that did not change, and the output must equal one of
-them. Each fold point ([Compiler regression tests](#compiler-regression-tests))
+`tree_reduction_schedule` of its threads. Two stages that add one sum in
+different orders fail. The reference is rebuilt in those orders, reusing the
+device's math values for arguments that did not change. A kernel that adds a
+planned tree's 64 terms in sequence must fail. Each fold point ([Compiler regression tests](#compiler-regression-tests))
 doubles the combinations on CUDA and Nerve, where the call's result is the
 device's. WebGPU compares every output after a math function within a bound,
-so its graphs track no fold points. A fold can bring later fold points, so
-the test counts the references it rebuilds and fails an output that needs
-more than 4096, about 30 seconds of rebuilds. The test prints the choice
+so its graphs track no fold points. The test prints the choice
 points and fold points, the references rebuilt, and the outputs whose bits
 the plan's order or a fold changed.
 
@@ -1307,8 +1307,9 @@ The earlier finds show the pattern:
   81 combinations of sum orders, above the cap of 64 then. The cap only
   bounds the time spent rebuilding references, about 7 ms each, and with it
   lifted all three matched one of their orders, as did every output of 512
-  fresh CUDA cases at 16 steps, where no plan offered more than 108. The cap
-  is 4096 since, and `codegen.fuzz.cuda` and `codegen.fuzz.nerve` run the
+  fresh CUDA cases at 16 steps, where no plan offered more than 108. Each sum
+  now takes only the order of the stage that adds it, so there is no cap, and
+  `codegen.fuzz.cuda` and `codegen.fuzz.nerve` run the
   three cases at 16 steps before their graphs.
 - Sweep seeds 3553937648 (case 3553938432) and 492975734 (case 492975747)
   failed WebGPU outputs by 1 ulp that were compared bit for bit. Each adds
