@@ -577,7 +577,7 @@ a nonempty output and K of at least 1. On C and LLVM:
 
 | # | Condition | Transformations | Measured in |
 |---|---|---|---|
-| 1 | 8 divides N | `{Unroll, 0, L}`, L the widest of 32, 16 and 8 that divides N; on C, where 2 divides M, those lanes in two rows: `unroll_axis` of 2 along M after them | [CPU matmul selection](#cpu-matmul-selection) |
+| 1 | 8 divides N | `{Unroll, 0, L}`, L the widest of 32, 16 and 8 that divides N; on C, where L is below N and 2 divides M, those lanes in two rows: `unroll_axis` of 2 along M after them | [CPU matmul selection](#cpu-matmul-selection) |
 | 2 | 4 or more outputs | `{Unroll, 0, 4}` | [CPU matmul selection](#cpu-matmul-selection) |
 
 A CUDA reduction:
@@ -1279,8 +1279,8 @@ K and N of one of its matrices ([batched CPU blocks](#batched-cpu-blocks)):
 - Where 8 divides N, the block has the widest of 32, 16 and 8 lanes that
   divides N. Its lanes lie along one output row, share that row's element of
   the left operand and read neighboring elements of the right one. On C,
-  where 2 divides M, the block takes them in two rows, which share each
-  element of the right operand they read
+  where those lanes are fewer than N and 2 divides M, the block takes them in
+  two rows, which share each element of the right operand they read
   ([lanes in two rows](#lanes-in-two-rows)).
 - Elsewhere it has 4 lanes, from 4 outputs: a group of 4 may cross into the
   next row, where each lane reads its own operands, and a
@@ -1359,9 +1359,12 @@ The 2026-11-22 sweep, clang 21.1.8 with C at `-march=native -fno-unroll-loops`,
 timed two rows on C at 0.24 to 0.92 of one row's time where the lanes are
 fewer than N (105 shapes, median 0.76, none slower by more than 3%), and at
 0.55 to 1.00 where the lanes are all of N (74 shapes, median 0.77, none
-slower). The condition that the lanes be fewer than N came from GCC 13.3,
-which spilled two rows of whole-row lanes, so C now takes two rows wherever 2
-divides M. LLVM still ran them slower, median 1.25 on the first 105 shapes.
+slower). LLVM still ran them slower, median 1.25 on the first 105 shapes. The
+condition that the lanes be fewer than N, which came from GCC 13.3's spills,
+stays for another reason: two rows of whole-row lanes made a two-layer
+transformer's training step 1.65 MB of C instead of 1.16 MB and its cache hit
+67 ms instead of 51, for no gain in its run time
+([benchmark](https://github.com/KrispWaffle/intellect/tree/main/benchmarks/2026-11-22-clang-defaults/README.md#matmul-lanes-and-two-rows)).
 
 ### Batched CPU blocks
 

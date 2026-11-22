@@ -422,9 +422,12 @@ StageSchedule cpu_matmul(const StagePlan &stage, genType backend, std::string &r
   StagePlan laned = stage;
   laned.schedule = unroll_flat(lanes);
   // Two rows share each load of the right operand. clang with -march=native
-  // ran them faster on every C shape measured, and slower on most LLVM ones
+  // ran them faster on every C shape measured, and slower on most LLVM ones.
+  // Where the lanes span the whole row, two rows also ran faster alone, but
+  // they made a transformer's training step 42% more C and its cache hit 35%
+  // slower for no gain in its run time
   // (benchmarks/2026-11-22-clang-defaults/cpu-matmul).
-  if (backend == genType::C && lanes >= 8 && mm.m % 2 == 0)
+  if (backend == genType::C && lanes >= 8 && std::uint64_t(lanes) < mm.n && mm.m % 2 == 0)
     return unroll_axis(laned, static_cast<int>(stage.value->shape.size()) - 2, 2);
   return laned.schedule;
 }

@@ -442,6 +442,7 @@ void split_program() {
   check(plan.stages.size() >= 4, "split program fixture has several kernels");
   auto kept = options;
   kept.native.keep_artifacts = true;
+  kept.native.compile_cache_directory.clear();
   auto results = [&](const ProgramPlan &p, const std::string &what) {
     for (const auto &entry : fs::directory_iterator(options.native.work_root)) fs::remove_all(entry.path());
     ProgramExecutor program(p, kept);

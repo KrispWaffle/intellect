@@ -24,7 +24,7 @@ and kept, changed or settled.
 | Default | Where | State | Evidence |
 |---|---|---|---|
 | Split sums | `cpu_split_sum_partials`, `recipe.cpp` | Changed: 8 partials from 16 terms (was 32), 16 from 128; no 32 from 1,024 | `split-sums/analysis.txt` |
-| Two rows of matmul lanes | `cpu_matmul`, `recipe.cpp` | Changed: on C wherever lanes are 8 or more and 2 divides M (the lanes-below-N condition is gone) | `cpu-matmul/`, `two_rows.py` |
+| Two rows of matmul lanes | `cpu_matmul`, `recipe.cpp` | Kept: on C where lanes are 8 or more, fewer than N, and 2 divides M | `cpu-matmul/`, `two_rows.py`, "Matmul lanes and two rows" |
 | Matmul lanes | `cpu_matmul`, `recipe.cpp` | Changed: 4 lanes from 4 outputs, without the K = 32 floor | `cpu-matmul/`, `cpu_matmul_rule.py` |
 | CPU threads cut | `min_range_work`, `cpu_pool.cpp` | Kept at 20,000 | `threads-cut/regret.txt` |
 | bf16 load | `c_widenings`, `cstyle.cpp` | Kept: clang compiles both forms to the same code | `bf16-load/compare_asm.sh` |
@@ -53,10 +53,19 @@ two at 16 threads.
 - **Two rows on C.** Where the lanes are fewer than N, two rows took 0.24 to
   0.92 of one row's time (105 shapes, median 0.76, none more than 3% slower);
   where the lanes are all of N, 0.55 to 1.00 (74 shapes, median 0.77, none
-  slower). The lanes-below-N condition came from GCC 13.3, which spilled
-  two rows of whole-row lanes. LLVM still loses with two rows (median 1.25)
-  and keeps one. With two rows wherever 2 divides M, `lane_rule.py` counts 30
-  C shapes more than 5% slower than the fastest variant, against 95 before.
+  slower). LLVM still loses with two rows (median 1.25) and keeps one. The
+  lanes-below-N condition came from GCC 13.3, which spilled two rows of
+  whole-row lanes, and with it dropped `lane_rule.py` counts 30 C shapes more
+  than 5% slower than the fastest variant, against 95. It stays anyway: on the
+  two-layer transformer's training step (`benchmarks/2026-11-19-jit-in-memory`)
+  two rows of whole-row lanes grew the C from 1.16 to 1.65 MB, and the cache
+  hit from 51 to 67 ms (one ballpark run each, shared machine), while the
+  step's run time did not move. With all three changes the step took 4.10 to
+  4.13 ms on one thread against 4.22 to 4.24 for the old rules, and 2.15 to
+  2.24 ms on 16 against 2.09 to 2.22, while its hit took 65.3 ms against 48.2.
+  Without the whole-row two rows, under the exclusive lock, two passes each:
+  step 4.13 to 4.22 ms against 4.15 (one thread) and 2.08 to 2.09 against
+  2.07 to 2.09 (16 threads), hit 48.8 to 49.4 ms against 48.0 to 48.2.
 - **4 lanes without the K floor.** Taking lanes on every shape picked the
   slower of scalar and lanes on 1 C shape (by 1.01) and 8 LLVM shapes (by up
   to 1.55) at one thread, against 18 C shapes (by up to 4.24) and 9 LLVM
