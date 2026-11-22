@@ -11,14 +11,23 @@
 // default_jit_cache_directory(). Empty when that is.
 std::filesystem::path default_schedule_cache_directory();
 
+// A quarter of the hardware threads, from 1 to 4. See
+// ScheduleSearchOptions::compile_jobs.
+int default_compile_jobs();
+
 struct ScheduleSearchOptions {
   // Time the search may spend compiling and measuring; none by default. It is
-  // checked before each batch of plans, each compile and each timing round, so
-  // a search overruns it by at most one of those.
+  // checked before each batch of plans, each set of compiles that run at once
+  // and each timing round, so a search overruns it by at most one of those.
   std::optional<std::chrono::milliseconds> budget;
   // Time one trial's C or LLVM compile may take before its plan is rejected.
   // NVRTC compiles CUDA plans in this process and has no timeout.
   std::chrono::milliseconds compile_timeout{10000};
+  // C and LLVM plans of a batch compiled at once, from 1. A batch has at
+  // most 4 new plans, each two compilers. Whatever the job count, each
+  // trial keeps compile_timeout and holds at most a quarter of
+  // options.native.compile_memory_limit. CUDA plans compile one at a time.
+  int compile_jobs = default_compile_jobs();
   // Plans kept after each batch, from 1.
   int beam = 2;
   // Where finished searches store the schedules they selected. Empty disables

@@ -2417,22 +2417,40 @@ The search has no limit on its rounds. It ends when:
   so it means the same for a kernel of microseconds and one of seconds;
 - a `budget`, when one is set, is spent. A search has none by default. A
   budget bounds the time spent compiling and measuring and is checked before
-  each batch, each compile and each timing round, so a search overruns it by
-  at most one of those. The unfinished batch is dropped, the selection so far
-  stands, and `complete` is false. A budget of 0 returns the requested kernel
-  without compiling anything.
+  each batch, each set of plans compiled at once (below) and each timing
+  round, so a search overruns it by at most one of those: with the default
+  compile jobs, one batch's compiles. The unfinished batch is dropped, the
+  selection so far stands, and `complete` is false. A budget of 0 returns the
+  requested kernel without compiling anything.
 
 `ScheduleSearch::rounds` counts the rounds that measured a plan.
 
 A trial's native compile (C and LLVM) may take `compile_timeout`, 10 s by
 default, or the `options.native.compile_timeout` the search was given if that
-is shorter, and holds at most the `options.native.compile_memory_limit` the
-search was given. A compile that runs longer or holds more is stopped and its
-plan is rejected like one that fails to compile, and the search goes on with
-the next plan. A compiler that catches SIGABRT, as GCC does, gets up to a
+is shorter, and each of its two compilers holds at most a quarter of the
+`options.native.compile_memory_limit` the search was given, so a batch's four
+plans compiled at once hold together what one kernel's compile may. The check
+of a kernel of several stages with its stages' selections compiles alone and
+holds the whole limit. A compile that runs longer or holds more is stopped and
+its plan is rejected like one that fails to compile, and the search goes on
+with the next plan. A compiler that catches SIGABRT, as GCC does, gets up to a
 second more to report where it was.
 NVRTC compiles CUDA plans inside the process and cannot be stopped, so CUDA
 trials have no compile timeout.
+
+A batch's new C and LLVM plans compile at once, `compile_jobs` of them at a
+time (`ScheduleSearchOptions::compile_jobs`). Each plan runs two compilers,
+its kernel's and its entry's. The default is a quarter of the machine's
+hardware threads, from 1 to 4, so the compilers take at most half the threads,
+and a machine of 16 or more compiles a whole batch at once. Set it lower on a
+machine that builds or tests at the same time; for the compile search, pass it
+to `set_compile_search`. The plans are then checked and timed one at a time,
+as before. A plan's compile limits do not depend on the job count, so the same
+plans are rejected, measured and selected, and the same record is stored, with
+any job count; only `compile_timeout`, which counts wall time, can reject a
+plan sooner on a loaded machine, as it already could. CUDA plans compile one
+at a time: `CudaJitKernel::compile` holds its context's lock from NVRTC to the
+module load, and every plan of a search shares one context.
 
 Each new plan is rendered and compiled like any other kernel, then run twice
 on the values the kernel's input tensors hold, into an output filled with a
