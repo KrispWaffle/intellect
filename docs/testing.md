@@ -709,7 +709,17 @@ properties.
   convolution to widen its f16 filter into workgroup memory between barriers
   and read it there, three tiles to fit 16 KiB of workgroup memory once each
   rounds up to 16 bytes, and a mat-vec, whose invocations share no weight, to
-  widen as it loads. `webgpu.export`: the files `export_webgpu` writes, its float16
+  widen as it loads. `webgpu.wgsl` runs the same checks, then compiles every
+  module they generate through Dawn's WGSL front end on its Null backend,
+  which needs no GPU. It builds each stage's pipeline and bind group as the
+  runtime does, on a device with WebGPU's default limits, so a module must
+  parse, type-check, bind as the runtime binds it and fit the limits every
+  adapter supports. It must also reject mutated modules: a constant-expression
+  infinity, a written binding declared read-only, a syntax error, a call of an
+  undefined function, 4 bytes of workgroup storage past 16 KiB and a ninth
+  storage binding. It needs only Dawn, so it skips with 77 when Dawn does not
+  load and fails then under `INTELLECT_REQUIRE_WEBGPU_TESTS`.
+  `webgpu.export`: the files `export_webgpu` writes, its float16
   rules, f16 and bf16 inputs written with their own dtype and bits (an odd
   element count included) and refused as runtime inputs or state, state,
   runtime inputs and the cap of 8 storage buffers per stage.
