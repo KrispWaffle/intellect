@@ -9,6 +9,7 @@
 //   v3         -march=x86-64-v3
 //   v4         -march=x86-64-v4
 //   nounroll   -fno-unroll-loops, on the base ISA
+//   native-nounroll  -march=native -fno-unroll-loops (not in the default set)
 // The transformer step compiles through nn::Adam::compile with the wrapper as
 // CompileOptions.native.compiler, so every kernel of the step gets the flags.
 //
@@ -68,6 +69,7 @@ const std::vector<Variant> variants = {
     {"v3", "-march=x86-64-v3"},
     {"v4", "-march=x86-64-v4"},
     {"nounroll", "-fno-unroll-loops"},
+    {"native-nounroll", "-march=native -fno-unroll-loops"},
 };
 
 // The JIT options that compile one variant.

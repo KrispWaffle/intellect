@@ -1,0 +1,145 @@
+case,backend,variant,threads,samples,median_ms,min_ms,max_ms,reps,bits,hash,plan,other_cpus
+"matmul 256^3",c,baseline,1,7,1.13607,1.13471,1.15421,37,same,bc0cd13466ceb251,"matmul unroll(0,32)+split(0,8)+unroll(0,2)",0.011
+"matmul 256^3",c,native,1,7,0.418662,0.395862,0.422873,37,same,bc0cd13466ceb251,"matmul unroll(0,32)+split(0,8)+unroll(0,2)",0.011
+"matmul 256^3",c,native256,1,7,0.441975,0.440266,0.459509,37,same,bc0cd13466ceb251,"matmul unroll(0,32)+split(0,8)+unroll(0,2)",0.011
+"matmul 256^3",c,v3,1,7,0.454882,0.447679,0.462799,37,same,bc0cd13466ceb251,"matmul unroll(0,32)+split(0,8)+unroll(0,2)",0.011
+"matmul 256^3",c,v4,1,7,0.454579,0.453536,0.459547,37,same,bc0cd13466ceb251,"matmul unroll(0,32)+split(0,8)+unroll(0,2)",0.011
+"matmul 256^3",c,nounroll,1,7,1.15242,1.15171,1.15887,37,same,bc0cd13466ceb251,"matmul unroll(0,32)+split(0,8)+unroll(0,2)",0.011
+"matmul 256^3",llvm,baseline,1,7,0.888791,0.87149,0.907979,26,same,bc0cd13466ceb251,"matmul unroll(0,32)",0.025
+"matmul 256^3",llvm,native,1,7,0.818525,0.81096,0.863968,26,same,bc0cd13466ceb251,"matmul unroll(0,32)",0.025
+"matmul 256^3",llvm,native256,1,7,0.807533,0.801698,0.863808,26,same,bc0cd13466ceb251,"matmul unroll(0,32)",0.025
+"matmul 256^3",llvm,v3,1,7,0.701595,0.693176,0.709499,26,same,bc0cd13466ceb251,"matmul unroll(0,32)",0.025
+"matmul 256^3",llvm,v4,1,7,0.69604,0.693074,0.703038,26,same,bc0cd13466ceb251,"matmul unroll(0,32)",0.025
+"matmul 256^3",llvm,nounroll,1,7,0.913602,0.902611,0.92299,26,same,bc0cd13466ceb251,"matmul unroll(0,32)",0.025
+"matmul 512^3",c,baseline,1,7,8.94482,8.92943,9.03515,4,same,6711d4d1b05df054,"matmul unroll(0,32)+split(0,16)+unroll(0,2)",0.034
+"matmul 512^3",c,native,1,7,4.19044,4.11979,4.23136,4,same,6711d4d1b05df054,"matmul unroll(0,32)+split(0,16)+unroll(0,2)",0.034
+"matmul 512^3",c,native256,1,7,4.61326,4.5106,4.62095,4,same,6711d4d1b05df054,"matmul unroll(0,32)+split(0,16)+unroll(0,2)",0.034
+"matmul 512^3",c,v3,1,7,4.8732,4.80192,4.93311,4,same,6711d4d1b05df054,"matmul unroll(0,32)+split(0,16)+unroll(0,2)",0.034
+"matmul 512^3",c,v4,1,7,4.87502,4.81428,4.88655,4,same,6711d4d1b05df054,"matmul unroll(0,32)+split(0,16)+unroll(0,2)",0.034
+"matmul 512^3",c,nounroll,1,7,9.08464,9.04285,9.15351,4,same,6711d4d1b05df054,"matmul unroll(0,32)+split(0,16)+unroll(0,2)",0.034
+"matmul 512^3",llvm,baseline,1,7,9.47546,9.41837,10.0614,3,same,6711d4d1b05df054,"matmul unroll(0,32)",0.021
+"matmul 512^3",llvm,native,1,7,11.105,8.03214,11.1413,3,same,6711d4d1b05df054,"matmul unroll(0,32)",0.021
+"matmul 512^3",llvm,native256,1,7,10.9801,8.13354,11.0178,3,same,6711d4d1b05df054,"matmul unroll(0,32)",0.021
+"matmul 512^3",llvm,v3,1,7,6.13678,5.59348,6.21496,3,same,6711d4d1b05df054,"matmul unroll(0,32)",0.021
+"matmul 512^3",llvm,v4,1,7,6.04211,5.65978,6.09026,3,same,6711d4d1b05df054,"matmul unroll(0,32)",0.021
+"matmul 512^3",llvm,nounroll,1,7,9.54287,9.5051,10.1003,3,same,6711d4d1b05df054,"matmul unroll(0,32)",0.021
+"matmul 1024^3",c,baseline,1,7,75.8804,75.752,76.9978,1,same,09988dfd018e4ce3,"matmul unroll(0,32)+split(0,32)+unroll(0,2)",0.032
+"matmul 1024^3",c,native,1,7,72.156,71.6785,72.4913,1,same,09988dfd018e4ce3,"matmul unroll(0,32)+split(0,32)+unroll(0,2)",0.032
+"matmul 1024^3",c,native256,1,7,53.7297,53.5784,54.0564,1,same,09988dfd018e4ce3,"matmul unroll(0,32)+split(0,32)+unroll(0,2)",0.032
+"matmul 1024^3",c,v3,1,7,48.2607,48.1273,48.4884,1,same,09988dfd018e4ce3,"matmul unroll(0,32)+split(0,32)+unroll(0,2)",0.032
+"matmul 1024^3",c,v4,1,7,48.2843,48.1201,48.4301,1,same,09988dfd018e4ce3,"matmul unroll(0,32)+split(0,32)+unroll(0,2)",0.032
+"matmul 1024^3",c,nounroll,1,7,76.0886,75.9943,76.3078,1,same,09988dfd018e4ce3,"matmul unroll(0,32)+split(0,32)+unroll(0,2)",0.032
+"matmul 1024^3",llvm,baseline,1,7,93.3957,89.3085,93.7899,1,same,09988dfd018e4ce3,"matmul unroll(0,32)",0.038
+"matmul 1024^3",llvm,native,1,7,239.988,239.696,267.293,1,same,09988dfd018e4ce3,"matmul unroll(0,32)",0.038
+"matmul 1024^3",llvm,native256,1,7,240.153,239.945,265.819,1,same,09988dfd018e4ce3,"matmul unroll(0,32)",0.038
+"matmul 1024^3",llvm,v3,1,7,161.148,151.98,161.318,1,same,09988dfd018e4ce3,"matmul unroll(0,32)",0.038
+"matmul 1024^3",llvm,v4,1,7,165.049,155.728,165.271,1,same,09988dfd018e4ce3,"matmul unroll(0,32)",0.038
+"matmul 1024^3",llvm,nounroll,1,7,93.5485,89.0652,95.65,1,same,09988dfd018e4ce3,"matmul unroll(0,32)",0.038
+"matmul 64x256x512",c,baseline,1,7,0.561074,0.559449,0.570459,78,same,dae1f2065dad544f,"matmul unroll(0,32)+split(0,16)+unroll(0,2)",0.028
+"matmul 64x256x512",c,native,1,7,0.228991,0.21319,0.235631,78,same,dae1f2065dad544f,"matmul unroll(0,32)+split(0,16)+unroll(0,2)",0.028
+"matmul 64x256x512",c,native256,1,7,0.225325,0.223121,0.23938,78,same,dae1f2065dad544f,"matmul unroll(0,32)+split(0,16)+unroll(0,2)",0.028
+"matmul 64x256x512",c,v3,1,7,0.242429,0.236848,0.245113,78,same,dae1f2065dad544f,"matmul unroll(0,32)+split(0,16)+unroll(0,2)",0.028
+"matmul 64x256x512",c,v4,1,7,0.242493,0.231837,0.243876,78,same,dae1f2065dad544f,"matmul unroll(0,32)+split(0,16)+unroll(0,2)",0.028
+"matmul 64x256x512",c,nounroll,1,7,0.571859,0.569828,0.575248,78,same,dae1f2065dad544f,"matmul unroll(0,32)+split(0,16)+unroll(0,2)",0.028
+"matmul 64x256x512",llvm,baseline,1,7,0.454192,0.453183,0.503629,47,same,dae1f2065dad544f,"matmul unroll(0,32)",0.039
+"matmul 64x256x512",llvm,native,1,7,0.713566,0.652358,0.733489,47,same,dae1f2065dad544f,"matmul unroll(0,32)",0.039
+"matmul 64x256x512",llvm,native256,1,7,0.704952,0.646062,0.721376,47,same,dae1f2065dad544f,"matmul unroll(0,32)",0.039
+"matmul 64x256x512",llvm,v3,1,7,0.416891,0.338648,0.422717,47,same,dae1f2065dad544f,"matmul unroll(0,32)",0.039
+"matmul 64x256x512",llvm,v4,1,7,0.419364,0.338335,0.424583,47,same,dae1f2065dad544f,"matmul unroll(0,32)",0.039
+"matmul 64x256x512",llvm,nounroll,1,7,0.474709,0.460099,0.495172,47,same,dae1f2065dad544f,"matmul unroll(0,32)",0.039
+"attention QK^T 12x512x64x512",c,baseline,1,7,13.7898,13.7582,13.9717,3,same,3185ffdc0eb2deae,"matmul unroll(0,32)+split(0,16)+unroll(0,2)",0.035
+"attention QK^T 12x512x64x512",c,native,1,7,5.42897,5.28759,5.50225,3,same,3185ffdc0eb2deae,"matmul unroll(0,32)+split(0,16)+unroll(0,2)",0.035
+"attention QK^T 12x512x64x512",c,native256,1,7,5.91901,5.88716,6.14561,3,same,3185ffdc0eb2deae,"matmul unroll(0,32)+split(0,16)+unroll(0,2)",0.035
+"attention QK^T 12x512x64x512",c,v3,1,7,5.14804,5.10598,5.32876,3,same,3185ffdc0eb2deae,"matmul unroll(0,32)+split(0,16)+unroll(0,2)",0.035
+"attention QK^T 12x512x64x512",c,v4,1,7,5.88898,5.86347,5.99471,3,same,3185ffdc0eb2deae,"matmul unroll(0,32)+split(0,16)+unroll(0,2)",0.035
+"attention QK^T 12x512x64x512",c,nounroll,1,7,13.991,13.962,14.0662,3,same,3185ffdc0eb2deae,"matmul unroll(0,32)+split(0,16)+unroll(0,2)",0.035
+"attention QK^T 12x512x64x512",llvm,baseline,1,7,11.1342,10.9655,11.7215,1,same,3185ffdc0eb2deae,"matmul unroll(0,32)",0.026
+"attention QK^T 12x512x64x512",llvm,native,1,7,17.4434,17.3852,17.561,1,same,3185ffdc0eb2deae,"matmul unroll(0,32)",0.026
+"attention QK^T 12x512x64x512",llvm,native256,1,7,17.0217,16.9606,17.3232,1,same,3185ffdc0eb2deae,"matmul unroll(0,32)",0.026
+"attention QK^T 12x512x64x512",llvm,v3,1,7,11.2376,11.2322,11.4853,1,same,3185ffdc0eb2deae,"matmul unroll(0,32)",0.026
+"attention QK^T 12x512x64x512",llvm,v4,1,7,11.4086,11.3579,11.6938,1,same,3185ffdc0eb2deae,"matmul unroll(0,32)",0.026
+"attention QK^T 12x512x64x512",llvm,nounroll,1,7,11.7594,11.1981,11.8745,1,same,3185ffdc0eb2deae,"matmul unroll(0,32)",0.026
+"attention PV 12x512x512x64",c,baseline,1,7,13.8039,13.5529,14.2556,4,same,309c97482c58e4d1,"matmul unroll(0,32)+split(0,2)+unroll(0,2)",0.072
+"attention PV 12x512x512x64",c,native,1,7,4.5477,4.21398,4.947,4,same,309c97482c58e4d1,"matmul unroll(0,32)+split(0,2)+unroll(0,2)",0.072
+"attention PV 12x512x512x64",c,native256,1,7,4.31131,4.16872,5.07154,4,same,309c97482c58e4d1,"matmul unroll(0,32)+split(0,2)+unroll(0,2)",0.072
+"attention PV 12x512x512x64",c,v3,1,7,4.82964,4.15096,5.11521,4,same,309c97482c58e4d1,"matmul unroll(0,32)+split(0,2)+unroll(0,2)",0.072
+"attention PV 12x512x512x64",c,v4,1,7,4.18305,3.97227,5.12572,4,same,309c97482c58e4d1,"matmul unroll(0,32)+split(0,2)+unroll(0,2)",0.072
+"attention PV 12x512x512x64",c,nounroll,1,7,14.0421,13.84,14.1864,4,same,309c97482c58e4d1,"matmul unroll(0,32)+split(0,2)+unroll(0,2)",0.072
+"attention PV 12x512x512x64",llvm,baseline,1,7,8.6457,8.57573,10.866,3,same,309c97482c58e4d1,"matmul unroll(0,32)",0.25
+"attention PV 12x512x512x64",llvm,native,1,7,5.50195,5.43372,8.12753,3,same,309c97482c58e4d1,"matmul unroll(0,32)",0.25
+"attention PV 12x512x512x64",llvm,native256,1,7,5.49235,5.42657,8.06774,3,same,309c97482c58e4d1,"matmul unroll(0,32)",0.25
+"attention PV 12x512x512x64",llvm,v3,1,7,6.0227,5.63821,8.03126,3,same,309c97482c58e4d1,"matmul unroll(0,32)",0.25
+"attention PV 12x512x512x64",llvm,v4,1,7,5.62184,5.56784,7.97965,3,same,309c97482c58e4d1,"matmul unroll(0,32)",0.25
+"attention PV 12x512x512x64",llvm,nounroll,1,7,9.39985,8.51547,10.7049,3,same,309c97482c58e4d1,"matmul unroll(0,32)",0.25
+"attention softmax(QK^T/8)V 12x512x64",c,baseline,1,7,31.5542,31.3843,31.7779,1,same,f751a60d4964aeca,"matmul unroll(0,32)+split(0,16)+unroll(0,2); scalar; group(1,16); matmul unroll(0,32)+split(0,2)+unroll(0,2)",0.6
+"attention softmax(QK^T/8)V 12x512x64",c,native,1,7,20.2185,19.5917,20.4063,1,same,f751a60d4964aeca,"matmul unroll(0,32)+split(0,16)+unroll(0,2); scalar; group(1,16); matmul unroll(0,32)+split(0,2)+unroll(0,2)",0.6
+"attention softmax(QK^T/8)V 12x512x64",c,native256,1,7,20.2174,19.3674,20.3759,1,same,f751a60d4964aeca,"matmul unroll(0,32)+split(0,16)+unroll(0,2); scalar; group(1,16); matmul unroll(0,32)+split(0,2)+unroll(0,2)",0.6
+"attention softmax(QK^T/8)V 12x512x64",c,v3,1,7,19.1396,18.6906,19.9385,1,same,f751a60d4964aeca,"matmul unroll(0,32)+split(0,16)+unroll(0,2); scalar; group(1,16); matmul unroll(0,32)+split(0,2)+unroll(0,2)",0.6
+"attention softmax(QK^T/8)V 12x512x64",c,v4,1,7,20.5803,19.8981,21.0961,1,same,f751a60d4964aeca,"matmul unroll(0,32)+split(0,16)+unroll(0,2); scalar; group(1,16); matmul unroll(0,32)+split(0,2)+unroll(0,2)",0.6
+"attention softmax(QK^T/8)V 12x512x64",c,nounroll,1,7,32.2236,31.911,32.4204,1,same,f751a60d4964aeca,"matmul unroll(0,32)+split(0,16)+unroll(0,2); scalar; group(1,16); matmul unroll(0,32)+split(0,2)+unroll(0,2)",0.6
+"attention softmax(QK^T/8)V 12x512x64",llvm,baseline,1,7,30.2236,28.4154,30.3841,1,same,f751a60d4964aeca,"matmul unroll(0,32); scalar; group(1,16); matmul unroll(0,32)",0.02
+"attention softmax(QK^T/8)V 12x512x64",llvm,native,1,7,31.4278,28.8547,31.8724,1,same,f751a60d4964aeca,"matmul unroll(0,32); scalar; group(1,16); matmul unroll(0,32)",0.02
+"attention softmax(QK^T/8)V 12x512x64",llvm,native256,1,7,33.8831,31.6004,34.1816,1,same,f751a60d4964aeca,"matmul unroll(0,32); scalar; group(1,16); matmul unroll(0,32)",0.02
+"attention softmax(QK^T/8)V 12x512x64",llvm,v3,1,7,23.3596,20.942,23.6351,1,same,f751a60d4964aeca,"matmul unroll(0,32); scalar; group(1,16); matmul unroll(0,32)",0.02
+"attention softmax(QK^T/8)V 12x512x64",llvm,v4,1,7,27.8268,25.8334,28.1355,1,same,f751a60d4964aeca,"matmul unroll(0,32); scalar; group(1,16); matmul unroll(0,32)",0.02
+"attention softmax(QK^T/8)V 12x512x64",llvm,nounroll,1,7,30.7564,29.0296,31.4363,1,same,f751a60d4964aeca,"matmul unroll(0,32); scalar; group(1,16); matmul unroll(0,32)",0.02
+"relu(x @ w + b) 512x1024x1024",c,baseline,1,7,30.2008,29.9463,34.3901,1,same,32aba0ffaaa71e0d,"matmul unroll(0,32)+split(0,32)+unroll(0,2)",0.019
+"relu(x @ w + b) 512x1024x1024",c,native,1,7,27.2167,27.0714,38.3481,1,same,32aba0ffaaa71e0d,"matmul unroll(0,32)+split(0,32)+unroll(0,2)",0.019
+"relu(x @ w + b) 512x1024x1024",c,native256,1,7,23.2651,21.1369,23.2943,1,same,32aba0ffaaa71e0d,"matmul unroll(0,32)+split(0,32)+unroll(0,2)",0.019
+"relu(x @ w + b) 512x1024x1024",c,v3,1,7,20.725,20.0508,20.9126,1,same,32aba0ffaaa71e0d,"matmul unroll(0,32)+split(0,32)+unroll(0,2)",0.019
+"relu(x @ w + b) 512x1024x1024",c,v4,1,7,20.7273,20.057,20.804,1,same,32aba0ffaaa71e0d,"matmul unroll(0,32)+split(0,32)+unroll(0,2)",0.019
+"relu(x @ w + b) 512x1024x1024",c,nounroll,1,7,30.2568,30.0505,34.3677,1,same,32aba0ffaaa71e0d,"matmul unroll(0,32)+split(0,32)+unroll(0,2)",0.019
+"relu(x @ w + b) 512x1024x1024",llvm,baseline,1,7,47.4272,47.251,47.7831,1,same,32aba0ffaaa71e0d,"matmul unroll(0,32)",0.02
+"relu(x @ w + b) 512x1024x1024",llvm,native,1,7,64.6058,64.4734,152.864,1,same,32aba0ffaaa71e0d,"matmul unroll(0,32)",0.02
+"relu(x @ w + b) 512x1024x1024",llvm,native256,1,7,64.6916,64.5955,152.785,1,same,32aba0ffaaa71e0d,"matmul unroll(0,32)",0.02
+"relu(x @ w + b) 512x1024x1024",llvm,v3,1,7,53.6541,53.4946,65.9084,1,same,32aba0ffaaa71e0d,"matmul unroll(0,32)",0.02
+"relu(x @ w + b) 512x1024x1024",llvm,v4,1,7,62.0722,61.8867,151.391,1,same,32aba0ffaaa71e0d,"matmul unroll(0,32)",0.02
+"relu(x @ w + b) 512x1024x1024",llvm,nounroll,1,7,47.4973,47.3882,47.5692,1,same,32aba0ffaaa71e0d,"matmul unroll(0,32)",0.02
+"row dot sum(x * y, 1) 4096x4096",c,baseline,1,7,2.8263,2.80938,2.83243,7,same,a16a44ed21963be8,"group(1,32)",0.055
+"row dot sum(x * y, 1) 4096x4096",c,native,1,7,2.79966,2.7165,2.86337,7,same,a16a44ed21963be8,"group(1,32)",0.055
+"row dot sum(x * y, 1) 4096x4096",c,native256,1,7,2.79466,2.748,2.80509,7,same,a16a44ed21963be8,"group(1,32)",0.055
+"row dot sum(x * y, 1) 4096x4096",c,v3,1,7,2.9501,2.93942,2.96315,7,same,a16a44ed21963be8,"group(1,32)",0.055
+"row dot sum(x * y, 1) 4096x4096",c,v4,1,7,2.79643,2.78829,2.81245,7,same,a16a44ed21963be8,"group(1,32)",0.055
+"row dot sum(x * y, 1) 4096x4096",c,nounroll,1,7,2.81837,2.81593,2.82476,7,same,a16a44ed21963be8,"group(1,32)",0.055
+"row dot sum(x * y, 1) 4096x4096",llvm,baseline,1,7,2.76008,2.75141,2.82939,7,same,a16a44ed21963be8,"group(1,32)",0.029
+"row dot sum(x * y, 1) 4096x4096",llvm,native,1,7,2.71839,2.70312,2.78677,7,same,a16a44ed21963be8,"group(1,32)",0.029
+"row dot sum(x * y, 1) 4096x4096",llvm,native256,1,7,2.71341,2.70286,2.81345,7,same,a16a44ed21963be8,"group(1,32)",0.029
+"row dot sum(x * y, 1) 4096x4096",llvm,v3,1,7,2.85608,2.84688,2.94748,7,same,a16a44ed21963be8,"group(1,32)",0.029
+"row dot sum(x * y, 1) 4096x4096",llvm,v4,1,7,2.71261,2.69902,2.79644,7,same,a16a44ed21963be8,"group(1,32)",0.029
+"row dot sum(x * y, 1) 4096x4096",llvm,nounroll,1,7,2.75423,2.75031,2.83773,7,same,a16a44ed21963be8,"group(1,32)",0.029
+"row sum sum(x, 1) 4096x4096",c,baseline,1,7,2.20759,2.20323,2.23457,17,same,bc4ee491c004cda7,"group(1,32)",0.093
+"row sum sum(x, 1) 4096x4096",c,native,1,7,1.0385,1.01179,1.15153,17,same,bc4ee491c004cda7,"group(1,32)",0.093
+"row sum sum(x, 1) 4096x4096",c,native256,1,7,1.07723,0.93934,1.1193,17,same,bc4ee491c004cda7,"group(1,32)",0.093
+"row sum sum(x, 1) 4096x4096",c,v3,1,7,2.23644,2.21029,2.25704,17,same,bc4ee491c004cda7,"group(1,32)",0.093
+"row sum sum(x, 1) 4096x4096",c,v4,1,7,1.04535,0.970249,1.08069,17,same,bc4ee491c004cda7,"group(1,32)",0.093
+"row sum sum(x, 1) 4096x4096",c,nounroll,1,7,2.22672,2.20392,2.25872,17,same,bc4ee491c004cda7,"group(1,32)",0.093
+"row sum sum(x, 1) 4096x4096",llvm,baseline,1,7,1.31552,1.30988,1.34478,17,same,bc4ee491c004cda7,"group(1,32)",0.073
+"row sum sum(x, 1) 4096x4096",llvm,native,1,7,1.01943,0.981771,1.13332,17,same,bc4ee491c004cda7,"group(1,32)",0.073
+"row sum sum(x, 1) 4096x4096",llvm,native256,1,7,0.961971,0.958226,1.04643,17,same,bc4ee491c004cda7,"group(1,32)",0.073
+"row sum sum(x, 1) 4096x4096",llvm,v3,1,7,1.33979,1.32913,1.36151,17,same,bc4ee491c004cda7,"group(1,32)",0.073
+"row sum sum(x, 1) 4096x4096",llvm,v4,1,7,1.0056,1.00208,1.02168,17,same,bc4ee491c004cda7,"group(1,32)",0.073
+"row sum sum(x, 1) 4096x4096",llvm,nounroll,1,7,1.32907,1.32392,1.33854,17,same,bc4ee491c004cda7,"group(1,32)",0.073
+"x * y + z 16M",c,baseline,1,7,5.78272,5.75825,6.48578,3,same,4ba9766ba7699321,"",0.04
+"x * y + z 16M",c,native,1,7,5.65623,5.4098,5.83367,3,same,4ba9766ba7699321,"",0.04
+"x * y + z 16M",c,native256,1,7,5.73477,5.62324,6.06592,3,same,4ba9766ba7699321,"",0.04
+"x * y + z 16M",c,v3,1,7,5.72168,5.53885,6.19911,3,same,4ba9766ba7699321,"",0.04
+"x * y + z 16M",c,v4,1,7,5.75618,5.63544,6.20559,3,same,4ba9766ba7699321,"",0.04
+"x * y + z 16M",c,nounroll,1,7,5.87302,5.69976,6.2086,3,same,4ba9766ba7699321,"",0.04
+"x * y + z 16M",llvm,baseline,1,7,5.88854,5.83282,6.51003,3,same,4ba9766ba7699321,"",0.009
+"x * y + z 16M",llvm,native,1,7,5.775,5.49596,5.89779,3,same,4ba9766ba7699321,"",0.009
+"x * y + z 16M",llvm,native256,1,7,5.52604,5.21776,5.72852,3,same,4ba9766ba7699321,"",0.009
+"x * y + z 16M",llvm,v3,1,7,5.79857,5.69923,6.14443,3,same,4ba9766ba7699321,"",0.009
+"x * y + z 16M",llvm,v4,1,7,5.80173,5.70717,6.10857,3,same,4ba9766ba7699321,"",0.009
+"x * y + z 16M",llvm,nounroll,1,7,5.94434,5.83541,6.18116,3,same,4ba9766ba7699321,"",0.009
+"transformer forward",c,baseline,1,7,1.74243,1.73939,1.75176,15,same,6be152965c68e124,"scalar; scalar; scalar; scalar; group(1,16); group(1,16); matmul unroll(0,32)+split(0,4)+unroll(0,2); matmul unroll(0,32)+split(0,4)+unroll(0,2); matmul unroll(0,32)+split(0,2)+unroll(0,2); scalar; group(1,8); matmul unroll(0,32)+split(0,4)+unroll(0,2); matmul unroll(0,32); matmul unroll(0,32)+split(0,4)+unroll(0,2); scalar; scalar; group(1,16); group(1,16); matmul unroll(0,32)+split(0,16)+unroll(0,2); matmul unroll(0,32)+split(0,4)+unroll(0,2); scalar; scalar; group(1,16); group(1,16); matmul unroll(0,32)+split(0,4)+unroll(0,2); matmul unroll(0,32)+split(0,4)+unroll(0,2); matmul unroll(0,32)+split(0,2)+unroll(0,2); scalar; group(1,8); matmul unroll(0,32)+split(0,4)+unroll(0,2); matmul unroll(0,32); matmul unroll(0,32)+split(0,4)+unroll(0,2); scalar; scalar; group(1,16); group(1,16); matmul unroll(0,32)+split(0,16)+unroll(0,2); matmul unroll(0,32)+split(0,4)+unroll(0,2); scalar; scalar; group(1,16); group(1,16); matmul unroll(0,4)",0
+"transformer forward",c,native,1,7,1.22417,1.21788,1.23081,15,same,6be152965c68e124,"scalar; scalar; scalar; scalar; group(1,16); group(1,16); matmul unroll(0,32)+split(0,4)+unroll(0,2); matmul unroll(0,32)+split(0,4)+unroll(0,2); matmul unroll(0,32)+split(0,2)+unroll(0,2); scalar; group(1,8); matmul unroll(0,32)+split(0,4)+unroll(0,2); matmul unroll(0,32); matmul unroll(0,32)+split(0,4)+unroll(0,2); scalar; scalar; group(1,16); group(1,16); matmul unroll(0,32)+split(0,16)+unroll(0,2); matmul unroll(0,32)+split(0,4)+unroll(0,2); scalar; scalar; group(1,16); group(1,16); matmul unroll(0,32)+split(0,4)+unroll(0,2); matmul unroll(0,32)+split(0,4)+unroll(0,2); matmul unroll(0,32)+split(0,2)+unroll(0,2); scalar; group(1,8); matmul unroll(0,32)+split(0,4)+unroll(0,2); matmul unroll(0,32); matmul unroll(0,32)+split(0,4)+unroll(0,2); scalar; scalar; group(1,16); group(1,16); matmul unroll(0,32)+split(0,16)+unroll(0,2); matmul unroll(0,32)+split(0,4)+unroll(0,2); scalar; scalar; group(1,16); group(1,16); matmul unroll(0,4)",0
+"transformer forward",c,native256,1,7,1.27029,1.26461,1.32477,15,same,6be152965c68e124,"scalar; scalar; scalar; scalar; group(1,16); group(1,16); matmul unroll(0,32)+split(0,4)+unroll(0,2); matmul unroll(0,32)+split(0,4)+unroll(0,2); matmul unroll(0,32)+split(0,2)+unroll(0,2); scalar; group(1,8); matmul unroll(0,32)+split(0,4)+unroll(0,2); matmul unroll(0,32); matmul unroll(0,32)+split(0,4)+unroll(0,2); scalar; scalar; group(1,16); group(1,16); matmul unroll(0,32)+split(0,16)+unroll(0,2); matmul unroll(0,32)+split(0,4)+unroll(0,2); scalar; scalar; group(1,16); group(1,16); matmul unroll(0,32)+split(0,4)+unroll(0,2); matmul unroll(0,32)+split(0,4)+unroll(0,2); matmul unroll(0,32)+split(0,2)+unroll(0,2); scalar; group(1,8); matmul unroll(0,32)+split(0,4)+unroll(0,2); matmul unroll(0,32); matmul unroll(0,32)+split(0,4)+unroll(0,2); scalar; scalar; group(1,16); group(1,16); matmul unroll(0,32)+split(0,16)+unroll(0,2); matmul unroll(0,32)+split(0,4)+unroll(0,2); scalar; scalar; group(1,16); group(1,16); matmul unroll(0,4)",0
+"transformer forward",c,v3,1,7,1.33133,1.32667,1.36339,15,same,6be152965c68e124,"scalar; scalar; scalar; scalar; group(1,16); group(1,16); matmul unroll(0,32)+split(0,4)+unroll(0,2); matmul unroll(0,32)+split(0,4)+unroll(0,2); matmul unroll(0,32)+split(0,2)+unroll(0,2); scalar; group(1,8); matmul unroll(0,32)+split(0,4)+unroll(0,2); matmul unroll(0,32); matmul unroll(0,32)+split(0,4)+unroll(0,2); scalar; scalar; group(1,16); group(1,16); matmul unroll(0,32)+split(0,16)+unroll(0,2); matmul unroll(0,32)+split(0,4)+unroll(0,2); scalar; scalar; group(1,16); group(1,16); matmul unroll(0,32)+split(0,4)+unroll(0,2); matmul unroll(0,32)+split(0,4)+unroll(0,2); matmul unroll(0,32)+split(0,2)+unroll(0,2); scalar; group(1,8); matmul unroll(0,32)+split(0,4)+unroll(0,2); matmul unroll(0,32); matmul unroll(0,32)+split(0,4)+unroll(0,2); scalar; scalar; group(1,16); group(1,16); matmul unroll(0,32)+split(0,16)+unroll(0,2); matmul unroll(0,32)+split(0,4)+unroll(0,2); scalar; scalar; group(1,16); group(1,16); matmul unroll(0,4)",0
+"transformer forward",c,v4,1,7,1.34686,1.34416,1.36449,15,same,6be152965c68e124,"scalar; scalar; scalar; scalar; group(1,16); group(1,16); matmul unroll(0,32)+split(0,4)+unroll(0,2); matmul unroll(0,32)+split(0,4)+unroll(0,2); matmul unroll(0,32)+split(0,2)+unroll(0,2); scalar; group(1,8); matmul unroll(0,32)+split(0,4)+unroll(0,2); matmul unroll(0,32); matmul unroll(0,32)+split(0,4)+unroll(0,2); scalar; scalar; group(1,16); group(1,16); matmul unroll(0,32)+split(0,16)+unroll(0,2); matmul unroll(0,32)+split(0,4)+unroll(0,2); scalar; scalar; group(1,16); group(1,16); matmul unroll(0,32)+split(0,4)+unroll(0,2); matmul unroll(0,32)+split(0,4)+unroll(0,2); matmul unroll(0,32)+split(0,2)+unroll(0,2); scalar; group(1,8); matmul unroll(0,32)+split(0,4)+unroll(0,2); matmul unroll(0,32); matmul unroll(0,32)+split(0,4)+unroll(0,2); scalar; scalar; group(1,16); group(1,16); matmul unroll(0,32)+split(0,16)+unroll(0,2); matmul unroll(0,32)+split(0,4)+unroll(0,2); scalar; scalar; group(1,16); group(1,16); matmul unroll(0,4)",0
+"transformer forward",c,nounroll,1,7,1.81794,1.81452,1.82809,15,same,6be152965c68e124,"scalar; scalar; scalar; scalar; group(1,16); group(1,16); matmul unroll(0,32)+split(0,4)+unroll(0,2); matmul unroll(0,32)+split(0,4)+unroll(0,2); matmul unroll(0,32)+split(0,2)+unroll(0,2); scalar; group(1,8); matmul unroll(0,32)+split(0,4)+unroll(0,2); matmul unroll(0,32); matmul unroll(0,32)+split(0,4)+unroll(0,2); scalar; scalar; group(1,16); group(1,16); matmul unroll(0,32)+split(0,16)+unroll(0,2); matmul unroll(0,32)+split(0,4)+unroll(0,2); scalar; scalar; group(1,16); group(1,16); matmul unroll(0,32)+split(0,4)+unroll(0,2); matmul unroll(0,32)+split(0,4)+unroll(0,2); matmul unroll(0,32)+split(0,2)+unroll(0,2); scalar; group(1,8); matmul unroll(0,32)+split(0,4)+unroll(0,2); matmul unroll(0,32); matmul unroll(0,32)+split(0,4)+unroll(0,2); scalar; scalar; group(1,16); group(1,16); matmul unroll(0,32)+split(0,16)+unroll(0,2); matmul unroll(0,32)+split(0,4)+unroll(0,2); scalar; scalar; group(1,16); group(1,16); matmul unroll(0,4)",0
+"transformer step",c,baseline,1,7,6.8978,6.87229,6.96627,4,same,15bdefb2540e9a9f,"",0.079
+"transformer step",c,native,1,7,4.16494,4.144,4.17871,4,same,15bdefb2540e9a9f,"",0.079
+"transformer step",c,native256,1,7,4.29913,4.26507,4.36127,4,same,15bdefb2540e9a9f,"",0.079
+"transformer step",c,v3,1,7,4.50412,4.42204,4.58937,4,same,15bdefb2540e9a9f,"",0.079
+"transformer step",c,v4,1,7,4.39,4.38453,4.45768,4,same,15bdefb2540e9a9f,"",0.079
+"transformer step",c,nounroll,1,7,6.97982,6.94302,7.09301,4,same,15bdefb2540e9a9f,"",0.079

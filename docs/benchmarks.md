@@ -166,9 +166,10 @@ No changes to the library or existing benchmarks are needed.
   All arithmetic tensors are float32. Class IDs are stored as float32 by intellect
   and converted to PyTorch's required int64 outside timing. TF32 is disabled;
   PyTorch uses IEEE float32 matmul. Autocast, `torch.compile`, and CUDA graphs are off.
-- The CPU comparison is **intellect's generated C compiled with `-O2`, without
-  `-march`, versus PyTorch's MKL/oneDNN implementations** in the tested wheel.
-  Intellect also uses `-fno-fast-math -ffp-contract=off -fno-math-errno`; the Python
+- The CPU comparison is **intellect's generated C compiled by clang with `-O2
+  -march=native -fno-unroll-loops`, versus PyTorch's MKL/oneDNN
+  implementations** in the tested wheel. Intellect also uses
+  `-fno-fast-math -ffp-contract=off -fno-math-errno`; the Python
   report records PyTorch's actual build configuration because other wheels can use different
   backends. This is the current default C JIT, not a CPU kernel tuned to match MKL.
   Both engines use **one** thread. The intellect worker calls `set_cpu_threads(1)`,

@@ -693,16 +693,21 @@ unset the default is empty. An empty directory disables the cache, so every
 build runs the compiler.
 
 A build's key is the SHA-256 of the intellect version, the process's
-architecture, the compiler's path as given or found, its file's canonical path,
-size and modification time, the compiler arguments, and every source file's
-name and text. The arguments differ between objects (`-c`) and a shared
+architecture, on x86-64 the CPU as CPUID reports it, the compiler's path as
+given or found, its file's canonical path, size and modification time, the
+compiler arguments, and every source file's name and text. The CPU part holds
+the leaves and register state that `-march=native` resolves from, so a record
+compiled for one CPU model, in a cache directory that several machines share,
+is never found by a process on a CPU that lacks its instructions. It leaves
+out the core's APIC ID, so every core of one machine, including a hybrid
+CPU's performance and efficiency cores, finds the same records. The arguments differ between objects (`-c`) and a shared
 library (`-shared`), so each has its own records, and records written before
 in-memory loading, which hold shared libraries, still serve only
 `shared_library` builds. On a hit the JIT loads the stored objects, or copies
 the stored shared library into the build's work directory and loads that
-copy, instead of starting the compiler. The work directory then holds the
-sources, with `keep_artifacts` the objects or the module, and no compiler
-log; `work_root`, `keep_artifacts` and cleanup on unload work as on a miss. A
+copy, instead of starting the compiler. With `keep_artifacts` the work
+directory then holds the sources and the objects or the module, and no
+compiler log; `work_root`, `keep_artifacts` and cleanup on unload work as on a miss. A
 record of objects that the loader cannot take is compiled again and
 replaced. Failed builds are not stored. Neither is a source that contains the word
 `include`, `include_next`, `import`, `embed` or `incbin`, because the key cannot

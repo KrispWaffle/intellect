@@ -649,9 +649,10 @@ IR are rejected.
 Kernels use float32 arithmetic. The generator assumes the default
 round-to-nearest mode and no fast-math options. Generated C and LLVM IR
 do not enforce stricter floating-point settings. The JIT compiles them with
-`-fno-fast-math -ffp-contract=off -fno-math-errno`. Compile `intellect emit` C
-the same way to get the same bits, because GCC contracts multiply-adds into FMA
-by default. Generated code never reads `errno`, and `-fno-math-errno` lets clang
+`-fno-fast-math -ffp-contract=off -fno-math-errno`, and C with
+`-march=native -fno-unroll-loops` on x86-64, which give the same bits as the
+baseline target. Compile `intellect emit` C with the first three flags to get
+the same bits, because GCC contracts multiply-adds into FMA by default. Generated code never reads `errno`, and `-fno-math-errno` lets clang
 vectorize `sqrtf`; it also lets clang compile C's `pow` with an exponent of 0.5
 as a square root, as [described above](#math-and-comparisons).
 The optimizer folds `+`, `-`, `*` and `/` of two constants on the host and

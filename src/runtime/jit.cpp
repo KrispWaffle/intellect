@@ -14,6 +14,7 @@
 #include "support/process.hpp"
 #include "support/sha256.hpp"
 #include <algorithm>
+#include <array>
 #include <atomic>
 #include <bit>
 #include <cctype>
@@ -52,6 +53,12 @@
 #include <dlfcn.h>
 #include <sys/stat.h>
 #include <unistd.h>
+#endif
+
+#if defined(_MSC_VER) && defined(_M_X64)
+#include <intrin.h>
+#elif defined(__x86_64__)
+#include <cpuid.h>
 #endif
 
 namespace fs = std::filesystem;
@@ -614,18 +621,28 @@ private:
   std::vector<std::pair<size_t, std::string>> pieces;
 };
 
-static std::vector<fs::path> common_args(std::span<const SourceFile> sources) {
+static std::vector<fs::path> common_args(const SourceFile &source) {
   // Generated code never reads errno. Without -fno-math-errno, clang keeps
   // sqrtf a call that may set it, so its loops do not vectorize.
   std::vector<fs::path> args{"-std=c11", "-O2", "-fno-fast-math", "-ffp-contract=off",
                              "-fno-math-errno"};
+  const auto extension = fs::path(source.name).extension();
+  // C kernels ran 0.33 to 1.00 times as long with the host's instructions,
+  // with the same bits, and without unrolling 0.75 to 1.06 times as long
+  // again, compiled in a quarter less time. An LLVM matmul's 32 accumulators
+  // fit in 2 AVX-512 registers, too few dependent chains to hide the add's
+  // latency, so LLVM ran up to 3 times as long and keeps the base ISA
+  // (benchmarks/2026-11-22-march-native).
+  if (extension == ".c") {
+#if defined(__x86_64__) || defined(_M_X64)
+    args.emplace_back("-march=native");
+#endif
+    args.emplace_back("-fno-unroll-loops");
+  }
 #ifndef _WIN32
   args.emplace_back("-fPIC");
-  for (const auto &[name, text] : sources)
-    if (fs::path(name).extension() == ".s") {
-      args.emplace_back("-Wa,--noexecstack"); // else dlopen may refuse it
-      break;
-    }
+  if (extension == ".s")
+    args.emplace_back("-Wa,--noexecstack"); // else dlopen may refuse it
 #endif
   return args;
 }
@@ -641,7 +658,7 @@ static fs::path log_file(const fs::path &dir, const SourceFile &source) {
 // One compiler per source, because the driver writes several objects only
 // into its working directory.
 static std::vector<fs::path> object_args(const SourceFile &source, const fs::path &dir) {
-  auto args = common_args({&source, 1});
+  auto args = common_args(source);
   args.insert(args.end(), {"-c", dir / source.name, "-o", object_file(dir, source)});
   return args;
 }
@@ -690,6 +707,59 @@ static constexpr std::string_view host_architecture =
     "unknown";
 #endif
 
+// The CPUID leaves and register state clang reads to resolve -march=native
+// (llvm::sys::getHostCPUName and getHostCPUFeatures), so a module cached on
+// one CPU loads only on a CPU that resolves it the same way. Leaf 1's EBX is
+// left out: it holds the APIC ID of whichever core ran the instruction.
+std::string jit_detail::host_cpu() {
+#if defined(__x86_64__) || defined(_M_X64)
+  const auto cpuid = [](unsigned leaf, unsigned sub) {
+    std::array<unsigned, 4> r{};
+#ifdef _MSC_VER
+    int out[4];
+    __cpuidex(out, static_cast<int>(leaf), static_cast<int>(sub));
+    for (int i = 0; i < 4; i++)
+      r[i] = static_cast<unsigned>(out[i]);
+#else
+    __cpuid_count(leaf, sub, r[0], r[1], r[2], r[3]);
+#endif
+    return r;
+  };
+  std::string out;
+  const auto add = [&](unsigned value) { out += std::to_string(value) + ","; };
+  const auto basic = cpuid(0, 0);
+  for (unsigned v : basic)
+    add(v);
+  const auto leaf1 = cpuid(1, 0);
+  add(leaf1[0]);
+  add(leaf1[2]);
+  add(leaf1[3]);
+  const std::pair<unsigned, unsigned> leaves[] = {{7, 0}, {7, 1}, {0xD, 1}, {0x14, 0}, {0x19, 0}, {0x24, 0}};
+  for (const auto &[leaf, sub] : leaves)
+    if (leaf <= basic[0])
+      for (unsigned v : cpuid(leaf, sub))
+        add(v);
+  const auto extended = cpuid(0x80000000, 0);
+  add(extended[0]);
+  for (unsigned leaf : {0x80000001u, 0x80000008u})
+    if (leaf <= extended[0])
+      for (unsigned v : cpuid(leaf, 0))
+        add(v);
+  if (leaf1[2] & (1u << 27)) {
+#ifdef _MSC_VER
+    add(static_cast<unsigned>(_xgetbv(0)));
+#else
+    unsigned low, high;
+    __asm__("xgetbv" : "=a"(low), "=d"(high) : "c"(0));
+    add(low);
+#endif
+  }
+  return out;
+#else
+  return {};
+#endif
+}
+
 static bool reads_other_files(std::string_view text) {
   auto word_char = [](char c) { return std::isalnum(static_cast<unsigned char>(c)) || c == '_'; };
   for (size_t at = 0; at < text.size();) {
@@ -730,6 +800,8 @@ static std::optional<std::string> cache_key(const fs::path &compiler, const Modu
   text("intellect-jit-1");
   text(INTELLECT_VERSION);
   text(host_architecture);
+  static const std::string cpu = jit_detail::host_cpu();
+  text(cpu);
   // Links such as clang++ or ccache's clang resolve to one file but compile differently.
   path(compiler);
   path(file);

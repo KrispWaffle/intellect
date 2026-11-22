@@ -7,6 +7,8 @@ namespace jit_detail {
 std::filesystem::path compiler_path(const JitOptions &, genType);
 std::string random_hex();
 size_t loader_fallbacks();
+// What the cache key records of the CPU, which -march=native compiles for.
+std::string host_cpu();
 
 class ProgramModule {
 public:

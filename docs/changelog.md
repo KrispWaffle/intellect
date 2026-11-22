@@ -185,6 +185,17 @@ collapsed. -->
 
     ### Performance
 
+    - The CPU JIT compiles a C kernel or program as several files at once, at most
+      one per CPU, split between kernels and before stage functions. On a Ryzen 7
+      7800X3D a two-layer transformer's training step compiles in 574 ms instead
+      of 3,534 ms with clang, and its forward kernel in 139 ms instead of 820 ms.
+      ([#PR_CLANG](https://github.com/KrispWaffle/intellect/pull/PR_CLANG))
+    - On x86-64 the CPU JIT compiles C with `-march=native -fno-unroll-loops`, with
+      the same bits. The transformer's training step runs in about 0.6 of the time on
+      one thread. LLVM IR keeps the base instruction set, on which its matmuls run
+      faster. The module cache key records the CPU, so a cache shared between
+      machines never loads a module built for instructions the CPU lacks.
+      ([#PR_CLANG](https://github.com/KrispWaffle/intellect/pull/PR_CLANG))
     - On Linux x86-64 the CPU JIT loads the compiler's objects in memory instead of
       linking a shared library, so a cache miss skips the linker: the first `jit()` call
       of a layer norm and log-softmax drops from 66.7 to 58.0 ms with GCC and from 131.7

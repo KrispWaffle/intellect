@@ -39,8 +39,10 @@ run() {
   [ $status -eq 0 ] || failed=1
   echo "$name: exit $status rows $(wc -l < "$name.csv") load $(cut -d' ' -f1-3 /proc/loadavg) $(date -u +%FT%TZ)" >> passes.log
 }
+# VARIANTS and PREFIX run another set of variants into files of their own,
+# such as VARIANTS=native,native-nounroll PREFIX=unroll-.
 for pass in 1 2; do
-  run "cpu16-pass$pass" --threads 16
-  run "cpu1-pass$pass" --threads 1
+  run "${PREFIX:-}cpu16-pass$pass" --threads 16 ${VARIANTS:+--variants "$VARIANTS"}
+  run "${PREFIX:-}cpu1-pass$pass" --threads 1 ${VARIANTS:+--variants "$VARIANTS"}
 done
 exit $failed

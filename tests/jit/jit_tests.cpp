@@ -35,6 +35,10 @@
 #include <sys/wait.h>
 #include <unistd.h>
 #endif
+#ifdef __linux__
+#include <pthread.h>
+#include <sched.h>
+#endif
 
 namespace fs = std::filesystem;
 namespace {
@@ -448,6 +452,35 @@ void default_cache_directory() {
   if (home) setenv("HOME", home->c_str(), 1);
 }
 #endif
+
+// The cache key records the CPU that -march=native compiles for. Every core
+// must report it alike, or a hybrid CPU's cores would miss each other's
+// records.
+void host_cpu_key() {
+  const auto here = jit_detail::host_cpu();
+#if defined(__x86_64__) || defined(_M_X64)
+  check(!here.empty(), "the cache key records an x86-64 CPU");
+#endif
+#ifdef __linux__
+  cpu_set_t allowed;
+  check(sched_getaffinity(0, sizeof allowed, &allowed) == 0, "read the CPUs the process may use");
+  size_t cores = 0;
+  for (int cpu = 0; cpu < CPU_SETSIZE; ++cpu)
+    if (CPU_ISSET(cpu, &allowed)) {
+      std::string seen;
+      std::thread([&] {
+        cpu_set_t one;
+        CPU_ZERO(&one);
+        CPU_SET(cpu, &one);
+        check(pthread_setaffinity_np(pthread_self(), sizeof one, &one) == 0, "pin a thread to one CPU");
+        seen = jit_detail::host_cpu();
+      }).join();
+      check(seen == here, "CPU " + std::to_string(cpu) + " reports the CPU the cache key records");
+      ++cores;
+    }
+  check(cores > 0, "the process may use a CPU");
+#endif
+}
 
 void sha256_digests() {
   check(sha256::text("") == "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
@@ -1039,6 +1072,7 @@ int main(int argc, char **argv) {
     default_cache_directory();
 #endif
     sha256_digests();
+    host_cpu_key();
     split_kernel(opts);
     compile_cache(opts, root, sleeper);
     if (elf_loader::supported) {

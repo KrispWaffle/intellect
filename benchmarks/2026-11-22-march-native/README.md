@@ -1,0 +1,134 @@
+# Target flags for clang-compiled CPU kernels
+
+Card #106: the CPU JIT compiled every kernel for baseline x86-64 (SSE2). With
+clang as the only JIT compiler (#169), this directory measures what a target
+flag does to run time, on #99's cases, #62's 64x256x512 matmul and a
+transformer's forward kernel and training step. It also measures whether
+`-fno-unroll-loops`, which cuts clang's compile time by a fifth to a quarter
+(`benchmarks/2026-11-22-clang-compile-time`), costs run time.
+
+**Decision.** On x86-64 the JIT compiles C sources with `-march=native
+-fno-unroll-loops`. LLVM IR keeps the base instruction set and the default
+unrolling. The module cache key records the CPU (see "Cache").
+
+## Conditions
+
+- AMD Ryzen 7 7800X3D (Zen 4, AVX-512, 8 cores, 16 threads), Linux 7.0, clang
+  21.1.8, 2026-11-22. Release build of `feat/jit-clang-only-169` at `ee69d09`,
+  whose JIT passes no target flag; each variant is a compiler wrapper that
+  appends its flags after the JIT's.
+- Every case runs the plan `Default` picks (the CSVs' `plan` column). A
+  sample is the wall time of `reps` `run_into` calls sized to about 20 ms; the
+  median of 7 samples after one warm-up, the variant order rotating each
+  sample. Every batch alternates two input sets into a NaN-poisoned output
+  and must equal that variant's first output bit for bit, and every variant
+  must equal `baseline` bit for bit, or the program exits 1.
+- `run_passes.sh` ran two passes at 16 threads and at 1, each run holding
+  `/tmp/intellect-quiet.lock` exclusively. The `other_cpus` column (CPU time
+  of other processes during a row, in cores) stayed at or under 0.6 in the
+  main passes and 1.4 in the unrolling passes, 0.15 on average.
+- The `hash` column, an FNV-1a of the first output's bits, has one value per
+  case across every variant, backend and thread count.
+
+```sh
+INTELLECT=$PWD/../../build/release/intellect ./run_passes.sh
+INTELLECT=$PWD/../../build/release/intellect VARIANTS=native,native-nounroll PREFIX=unroll- ./run_passes.sh
+python3 analyze.py cpu16-pass1.csv cpu16-pass2.csv cpu1-pass1.csv cpu1-pass2.csv > analysis.md
+```
+
+## Results
+
+Each variant's time over `baseline`'s, mean of the two passes (each pass in
+`analysis.md`). Below 1 is faster.
+
+| Case | Backend | native, 16 thr | native, 1 thr | native256, 1 thr | v3, 1 thr |
+|---|---|---:|---:|---:|---:|
+| matmul 256^3 | C | 0.45 | 0.37 | 0.39 | 0.40 |
+| matmul 512^3 | C | 0.46 | 0.47 | 0.51 | 0.54 |
+| matmul 1024^3 | C | 0.82 | 0.95 | 0.71 | 0.64 |
+| matmul 64x256x512 | C | 0.47 | 0.41 | 0.41 | 0.44 |
+| attention QK^T | C | 0.42 | 0.39 | 0.43 | 0.37 |
+| attention PV | C | 0.42 | 0.33 | 0.31 | 0.35 |
+| softmax(QK^T/8)V | C | 0.61 | 0.64 | 0.64 | 0.61 |
+| relu(x @ w + b) | C | 0.97 | 0.90 | 0.77 | 0.68 |
+| row dot | C | 1.00 | 0.99 | 0.99 | 1.05 |
+| row sum | C | 0.67 | 0.48 | 0.47 | 1.01 |
+| x * y + z, 16M | C | 0.98 | 0.97 | 0.99 | 0.98 |
+| transformer forward | C | 0.86 | 0.69 | 0.74 | 0.75 |
+| transformer step | C | 0.85 | 0.60 | 0.63 | 0.64 |
+| matmul 512^3 | LLVM | 1.02 | 1.17 | 1.16 | 0.64 |
+| matmul 1024^3 | LLVM | 2.95 | 2.71 | 2.71 | 1.70 |
+| matmul 64x256x512 | LLVM | 1.55 | 1.53 | 1.51 | 0.89 |
+| attention QK^T | LLVM | 1.57 | 1.59 | 1.55 | 1.03 |
+| relu(x @ w + b) | LLVM | 3.02 | 1.38 | 1.38 | 1.14 |
+| attention PV | LLVM | 0.77 | 0.64 | 0.63 | 0.69 |
+| row sum | LLVM | 0.75 | 0.76 | 0.73 | 1.01 |
+
+- **C.** `-march=native` is faster than or equal to baseline on every case at
+  both thread counts, 0.33 to 1.00 of its time; the transformer's step takes
+  0.60 of it on one thread and 0.85 on 16. 256-bit vectors win on the two
+  largest matmuls and lose on most of the rest, the transformer included;
+  `x86-64-v3` loses the row sum's gain. Memory-bound cases (row dot,
+  `x * y + z`) do not move.
+- **LLVM.** Every target flag loses on the large matmuls, up to 3.0 times
+  baseline's time. The LLVM plan keeps 32 accumulators, one per output lane
+  (`unroll(0,32)`). At baseline they take 8 SSE registers, so each k step adds
+  into 8 independent chains. With `-march=native` they pack into 2 `zmm`
+  registers (`clang -S` of the 1024^3 kernel: `vaddps` into `zmm0` and `zmm1`
+  only), so each step waits on 2 dependent chains of the add's latency;
+  `-mprefer-vector-width=256` and `x86-64-v3` leave 4. C's plan puts two
+  rows of lanes in each block (`unroll(0,32)+split(0,8)+unroll(0,2)` at
+  256^3), which doubles the chains, so C loses this way only at 1024^3 on one
+  thread, where 256-bit vectors beat 512-bit ones (0.71 against 0.95). That
+  the two rows explain the difference is inferred from the plans, not
+  measured.
+
+## Unrolling
+
+`native-nounroll` against `native`, both passes (`unroll-analysis.md`):
+
+| Case | C, 16 threads | C, 1 thread | LLVM, 1 thread |
+|---|---:|---:|---:|
+| matmul 1024^3 | 0.78 | 0.83 | 0.91 |
+| relu(x @ w + b) | 0.97 | 0.78 | 0.89 |
+| attention QK^T | 1.05 | 0.80 | 1.69 |
+| matmul 256^3 | 1.06 | 1.01 | 1.00 |
+| matmul 64x256x512 | 1.05 | 1.03 | 0.87 |
+| transformer forward | 1.00 | 0.99 | |
+| transformer step | 1.00 | 1.03 | |
+
+At the baseline target `-fno-unroll-loops` alone ran C at 0.98 to 1.02 of
+baseline's time and LLVM up to 1.15. Compile time, the kernel of
+`benchmarks/2026-11-22-clang-compile-time` (`native-flags.csv` there, 5
+rounds): `-march=native` takes 1,038 ms in one file and 182 ms in 8;
+adding `-fno-unroll-loops` takes 770 ms and 146 ms, which is what baseline
+took before (818 and 147 ms). So C gets both: the target flag's run time, at
+the old compile time, with C kernels from 0.75 to 1.06 of `native`'s time
+and the transformer within 4%. LLVM, on its base target, loses up to 1.69
+without unrolling on attention QK^T and keeps it.
+
+## Cache
+
+`-march=native` resolves to the CPU that compiles. The module cache key
+already hashed every compiler argument and the process's architecture; it now
+also hashes the CPUID leaves and register state clang reads to resolve
+`native` (vendor and family, leaves 1, 7.0, 7.1, 0xD.1, 0x14, 0x19, 0x24,
+0x80000001, 0x80000008 and XCR0). Leaf 1's EBX is left out, because it holds
+the APIC ID of the core that ran it: `jit` checks that every core the process
+may use reports the same key part. A record built on one CPU model is then
+never found on another, so a cache directory shared between machines cannot
+load instructions the CPU lacks.
+
+## Second CPU
+
+The same passes on user1pc's Intel Core i7-12700 (no AVX-512, clang 18) are a
+handback on card #106; their results go here.
+
+## Files
+
+| File | Holds |
+|---|---|
+| `march_sweep.cpp`, `run_passes.sh` | the program and the passes |
+| `cpu{16,1}-pass{1,2}.csv`, `*.log`, `passes.log` | the main passes |
+| `unroll-cpu{16,1}-pass{1,2}.csv` | `native` against `native-nounroll` |
+| `analyze.py`, `analysis.md`, `unroll-analysis.md` | ratios per case |
