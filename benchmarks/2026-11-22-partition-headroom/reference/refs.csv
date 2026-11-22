@@ -1,0 +1,17 @@
+pass,device,program,mode,step_ms
+1,cpu,train,default,2.60755
+1,cpu,infer,default,0.881373
+1,cpu,train,one-thread,8.50897
+1,cpu,infer,one-thread,3.80793
+1,cuda,train,default,1.74314
+1,cuda,infer,default,0.122535
+1,cuda,train,graphs,1.69705
+1,cuda,infer,graphs,0.115827
+2,cpu,train,default,2.6362
+2,cpu,infer,default,0.857373
+2,cpu,train,one-thread,8.47386
+2,cpu,infer,one-thread,3.81443
+2,cuda,train,default,1.74176
+2,cuda,infer,default,0.12257
+2,cuda,train,graphs,1.6992
+2,cuda,infer,graphs,0.11598

@@ -1,7 +1,6 @@
 Open work. docs/changelog.md records what is done.
 
 1. Schedule search
-    - Partition and fusion are fixed before the search; make them search choices.
     - WGSL stages have no moves, so WebGPU kernels are never searched.
     - Replace the first-run CUDA matmul tuner (CudaTuneOptions) with the search.
 

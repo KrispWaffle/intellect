@@ -2665,7 +2665,24 @@ search selected; programs reject tuning, with the switch on or off.
   program is partitioned into stages, and does not time the program as a
   whole.
 - Partition and fusion are fixed by the requested plan; the search does not
-  compare `Baseline` stages with `Default` stages.
+  compare `Baseline` stages with `Default` stages. They are not search
+  choices because no other partition kept a gain when timed again, on CUDA
+  and on C compiled by clang with `-march=native`.
+  [benchmarks/2026-11-22-partition-headroom](https://github.com/KrispWaffle/intellect/blob/main/benchmarks/2026-11-22-partition-headroom/README.md)
+  forced 34 to 127 other partitions of each program of
+  [the compile search transformer](https://github.com/KrispWaffle/intellect/blob/main/benchmarks/2026-11-15-compile-search/README.md):
+  other thresholds of the [store rule](#stored-and-recomputed-values), each
+  kind of fusion off, and each stored value recomputed or fusion split alone.
+  Those that beat `Default` in two passes were timed again, alternating with
+  `Default`. On CUDA none then gained more than 0.1%. The training step's
+  301 kernels run back to back, and 1.28 of its 1.74 ms is spent outside the
+  executor, in transfers and host work. With clang and `-march=native`, the
+  one variant that passed that test, at +2.0%, failed both repeats. With
+  clang's base instruction set, a store threshold of 64 kept 0.8 to 3.4% on
+  inference and lost on the training step. Under GCC 15.2, splitting matmul
+  epilogues made inference up to 15% faster, because GCC does not vectorize
+  a CPU matmul output block that also evaluates an epilogue. Clang
+  vectorizes it, and there the fused stage is the faster one.
 - A `Baseline` kernel's search never tries a move that reassociates, so it
   does not choose between a strict and a split or tree sum. Generate with
   `Default` for that.
