@@ -141,6 +141,117 @@ in ms, range in parentheses (`jit-summary.md`):
 
 | Workload | main, GCC | main, clang | branch, clang |
 |---|---:|---:|---:|
+| layer, first `jit()` call, miss | 53.6 (52.2-55.1) | 77.6 (76.7-79.4) | 43.0 (42.0-49.6) |
+| kernel, miss | 647.5 (644.4-655.7) | 820.9 (816.9-830.9) | 140.1 (131.4-158.7) |
+| train, miss | 2,315.3 (2,308.4-2,340.5) | 3,531.5 (3,522.0-3,548.0) | 683.3 (648.5-703.0) |
+| layer, hit | 0.7 | 0.6 | 1.0 |
+| kernel, hit | 3.0 | 3.0 | 3.0 |
+| train, hit | 47.8 | 48.8 | 49.1 |
+
+So clang-only compiles misses faster than GCC did on all three workloads: 1.2
+times as fast on the layer, 4.6 on the kernel and 3.4 on the training step.
+`-march=native` costs compile time (the kernel in 8 files: 182 ms against 147
+at the baseline target, `native-flags.csv`) and `-fno-unroll-loops` takes it
+back (146 ms).
+
+A miss also renders each kernel's plan again, to split only what the
+renderer wrote (an edited source compiles as one file): about 6 ms of the
+layer's miss and 50 ms of the training step's. Hits cost what main's do,
+within 0.4 ms. They load the record without splitting or rendering, because
+the cache key covers the sources before any split. An earlier version keyed
+the split files, which repeated each kernel's prelude and made the kernel's
+hit 3.58 ms against 2.54.
+
+## Files per compile
+
+Medians of 5 rounds, wall time in ms (`summary.txt` has ranges). CPU is the
+user and system time of all compilers together.
+
+| Workload | Compiler | 1 file | 2 | 4 or 5 | 8 | 16 | CPU, 1 file | CPU, 8 files |
+|---|---|---:|---:|---:|---:|---:|---:|---:|
+| layer | GCC | 51.6 | | 20.5 (5) | | | 51.6 | |
+| layer | clang | 73.7 | 46.4 | 32.7 (5) | | | 73.7 | 129.6 (5 files) |
+| kernel | GCC | 646.2 | | | 197.0 | 223.5 | 646.1 | 1,170.6 |
+| kernel | clang | 818.4 | 386.3 | 230.8 (4) | 146.5 | 132.7 | 818.2 | 815.7 |
+| train | GCC | 2,261.1 | | | 543.9 | 498.9 | 2,260.8 | 3,255.0 |
+| train | clang | 3,479.7 | 1,753.2 | 1,057.4 (4) | 627.4 | 514.0 | 3,479.1 | 3,621.0 |
+
+The layer has only 6 kernels, so it splits into at most 5 files of about equal
+size; 3 files gave 46.3 ms.
+
+- **Split, clang beats today's GCC.** In 8 files clang compiles the kernel in
+  147 ms against GCC's 646 ms in one, and the training step in 627 ms against
+  2,261 ms. In 5 files it compiles the layer in 33 ms against 52 ms.
+- **Why not 8 times faster.** Up to 8 files clang's CPU time for the kernel and
+  the training step stays within 5% of one file's, so the wall time is the
+  largest file plus process start: the training step's largest kernel alone
+  is 43 KB. At 16 files two compilers share each core, and the CPU time rises
+  48% (train) and 56% (kernel) over 8 files' for a further 18% (train) or 9%
+  (kernel) off the wall time. The layer's files are so small that process
+  start dominates: 5 files take 76% more CPU time than one.
+- **GCC gains too.** Split into 8 files, GCC compiles the training step 13%
+  faster than clang (544 against 627 ms) and the kernel 34% slower (197
+  against 147 ms). Splitting does not bring back a reason to keep GCC.
+
+## Flags
+
+The kernel in one file, clang, 5 rounds:
+
+| Flags added | ms | vs. today |
+|---|---:|---:|
+| none | 818.4 | |
+| `-fno-unroll-loops` | 650.4 | -21% |
+| `-fno-vectorize` | 633.8 | -23% |
+| `-fno-slp-vectorize` | 821.0 | +0.3% |
+| `-O1` | 528.7 | -35% |
+| `-march=native` | 1,036.4 | +27% |
+| `-march=native -mprefer-vector-width=256` | 1,013.6 | +24% |
+
+Every flag that saves compile time changes the code. `-fno-vectorize` and
+`-O1` give up vectorization, which the C stages are written for, so they are
+not candidates. `-fno-unroll-loops` also turns off the loop vectorizer's
+interleaving; its run-time cost is measured with the `-march` variants in
+`benchmarks/2026-11-22-march-native`.
+
+## What tinygrad does
+
+tinygrad at `cdabdcb` (2026-11-22):
+
+- **C backend.** It runs `clang -c -x c -O2 -fPIC -ffreestanding
+  -fno-math-errno -nostdlib -fno-ident --target=<arch>-none-unknown-elf` with
+  `-march=native` as a subprocess per kernel. The source goes in on stdin and
+  the object comes out on stdout (`tinygrad/runtime/support/compiler_cpu.py:18-22`),
+  and its own ELF loader links it. Pipes and the freestanding flags save
+  milliseconds at most. PR #266 rejected `-ffreestanding -nostdlib` for the JIT,
+  which already loads objects in memory.
+- **LLVM backend.** It runs libLLVM in the process through ctypes, with the
+  `default<O2>` pipeline and `VerifyEach` on (`compiler_llvm.py:21-29`). That
+  would save clang's 13 ms process start and the front end's 4% or less. The
+  optimizer and code generation would stay, and the library would gain a
+  libLLVM dependency, so it does not pay here.
+- **Granularity.** One small kernel per compile, compiled on a process pool
+  with one worker per CPU (`tinygrad/engine/realize.py:211-235`,
+  `tinygrad/helpers.py:285`), and a disk cache keyed on the source. This is
+  what keeps its misses short, and it is the remedy measured above.
+
+## Decision
+
+The JIT splits a C program at kernel boundaries and a C kernel at its stage
+functions, into at most as many files as the process may use CPUs and at
+least about 2 KB each, and compiles them at once.
+
+## In the JIT
+
+`jit_passes.sh` times PR #266's `jit_latency.cpp` (its three workloads, a miss
+with the module cache off and a hit from a warm cache) on main `2390260` with
+GCC and with clang, and on this branch with clang, which splits and compiles C
+with `-march=native -fno-unroll-loops` (`benchmarks/2026-11-22-march-native`).
+Two passes of 10 rounds after a warm-up, the three alternating, each run
+holding the quiet lock exclusively (`jit-passes.log`). Medians of 20 samples
+in ms, range in parentheses (`jit-summary.md`):
+
+| Workload | main, GCC | main, clang | branch, clang |
+|---|---:|---:|---:|
 | layer, first `jit()` call, miss | 53.8 (52.2-54.7) | 77.7 (76.6-78.7) | 36.5 (36.0-37.6) |
 | kernel, miss | 645.9 (643.9-648.6) | 818.1 (816.1-824.0) | 130.9 (126.0-144.8) |
 | train, miss | 2,311.8 (2,303.8-2,325.2) | 3,527.8 (3,516.7-3,544.5) | 628.5 (589.1-648.5) |

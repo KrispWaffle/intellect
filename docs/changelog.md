@@ -187,9 +187,10 @@ collapsed. -->
 
     - The CPU JIT compiles a C kernel or program as several files at once, at most
       one per CPU, split between kernels and before stage functions. On a Ryzen 7
-      7800X3D a two-layer transformer's training step compiles in 629 ms, against
-      3,528 ms in one file with clang and 2,312 ms with GCC, and its forward
-      kernel in 131 ms, against 818 and 646 ms.
+      7800X3D a two-layer transformer's training step compiles in 683 ms, against
+      3,532 ms in one file with clang and 2,315 ms with GCC, and its forward
+      kernel in 140 ms, against 821 and 648 ms. Only a kernel whose source is what
+      the renderer writes for its plan splits.
       ([#PR_CLANG](https://github.com/KrispWaffle/intellect/pull/PR_CLANG))
     - On x86-64 the CPU JIT compiles C with `-march=native -fno-unroll-loops`, with
       the same bits. The transformer's training step runs in about 0.6 of the time on

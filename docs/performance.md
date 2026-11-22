@@ -2099,12 +2099,11 @@ compiles C with `-march=native -fno-unroll-loops`; medians of 20 samples
 
 | Miss | GCC, one file | clang, one file | clang, split |
 |---|---:|---:|---:|
-| first `jit()` call, layer norm then log-softmax | 53.8 ms | 77.7 ms | 36.5 ms |
-| `JitKernel::compile` of a transformer's logits | 646 ms | 818 ms | 131 ms |
-| `Adam::compile` of its training step | 2312 ms | 3528 ms | 629 ms |
+| first `jit()` call, layer norm then log-softmax | 53.6 ms | 77.6 ms | 43.0 ms |
+| `JitKernel::compile` of a transformer's logits | 648 ms | 821 ms | 140 ms |
+| `Adam::compile` of its training step | 2315 ms | 3532 ms | 683 ms |
 
-Hits take 0.1 to 0.4 ms longer, for splitting the source and hashing the
-prelude each file repeats.
+Hits take what they took before, within 0.4 ms.
 
 ## CUDA reduction launch selection
 

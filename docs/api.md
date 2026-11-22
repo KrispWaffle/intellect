@@ -661,7 +661,7 @@ A kernel splits only when its source is what the renderer writes for its
 `plan`, checked by rendering the plan again on a cache miss; any other
 source, such as one you edited, compiles as one file, so state it keeps at
 file scope stays shared. On the Ryzen 7 7800X3D a two-layer transformer's
-training step compiles in 629 ms, against 3,528 ms in one file ([measurements](https://github.com/KrispWaffle/intellect/blob/main/benchmarks/2026-11-22-clang-compile-time/README.md)).
+training step compiles in 683 ms, against 3,532 ms in one file ([measurements](https://github.com/KrispWaffle/intellect/blob/main/benchmarks/2026-11-22-clang-compile-time/README.md)).
 
 On Linux x86-64 the JIT compiles each source to an object (`kernel.o` or
 `kernel-<i>.o`, `entry.o`, `program.o` or `program-<i>.o`, one compiler per
