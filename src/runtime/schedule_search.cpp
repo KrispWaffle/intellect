@@ -599,7 +599,6 @@ struct Bench::Impl {
                tolerance * std::max(std::abs(double(want)), scale);
   }
 
-  // A plan's source, and its kernel or the error that rejects it.
   struct Built {
     std::string source;
     std::optional<Kernel> kernel;
@@ -607,16 +606,13 @@ struct Bench::Impl {
   };
 
   Built build(const KernelPlan &plan, const std::function<GeneratedKernel(KernelPlan)> &render,
-              bool in_batch) const {
+              std::uint64_t memory_limit) const {
     Built built;
     try {
       CompileOptions capped = options;
       if (!cuda && requested.backend != Backend::WGSL) {
         capped.native.compile_timeout = std::min(capped.native.compile_timeout, compile_timeout);
-        // A batch's compilers together then hold at most what one kernel's
-        // may, whatever compile_jobs is.
-        if (in_batch)
-          capped.native.compile_memory_limit /= batch_moves;
+        capped.native.compile_memory_limit = memory_limit;
       }
       GeneratedKernel generated = render(plan);
       built.source = generated.source;
@@ -627,32 +623,23 @@ struct Bench::Impl {
     return built;
   }
 
-  // CudaJitKernel::compile holds the context's lock, so CUDA plans would
-  // only wait for each other.
+  std::uint64_t batch_memory_limit() const { return options.native.compile_memory_limit / batch_moves; }
+
   std::vector<Built> build_all(const std::vector<const KernelPlan *> &plans,
                                const std::function<GeneratedKernel(KernelPlan)> &render) const {
     std::vector<Built> built(plans.size());
-    if (cuda || compile_jobs == 1 || plans.size() == 1) {
-      for (size_t i = 0; i < plans.size(); ++i)
-        built[i] = build(*plans[i], render, true);
+    if (plans.size() == 1) {
+      built[0] = build(*plans[0], render, batch_memory_limit());
       return built;
     }
-    std::vector<std::exception_ptr> failures(plans.size());
     {
       std::vector<std::jthread> workers;
       for (size_t i = 0; i < plans.size(); ++i)
         workers.emplace_back([&, i] {
           QuietCapture quiet;
-          try {
-            built[i] = build(*plans[i], render, true);
-          } catch (...) {
-            failures[i] = std::current_exception();
-          }
+          built[i] = build(*plans[i], render, batch_memory_limit());
         });
     }
-    for (const auto &failure : failures)
-      if (failure)
-        std::rethrow_exception(failure);
     return built;
   }
 
@@ -707,11 +694,11 @@ Bench::Bench(GeneratedKernel requested, CompileOptions options, std::function<bo
     return kernel_detail::render_plan(std::move(plan), generate);
   };
   impl->cuda = requested.backend == Backend::CUDA;
+  impl->compile_jobs = impl->cuda ? 1 : compile_jobs;
   impl->requested = std::move(requested);
   impl->options = std::move(options);
   impl->expired = std::move(expired);
   impl->compile_timeout = compile_timeout;
-  impl->compile_jobs = compile_jobs;
   impl->hold_inputs = std::move(hold_inputs);
 }
 Bench::~Bench() = default;
@@ -813,7 +800,7 @@ Bench::Verdict Bench::check(const KernelPlan &plan) {
     p.prepare();
   if (p.expired())
     return Verdict::Expired;
-  return p.check(encode(plan), plan, p.build(plan, render, false)).kernel ? Verdict::Accepted
+  return p.check(encode(plan), plan, p.build(plan, render, p.options.native.compile_memory_limit)).kernel ? Verdict::Accepted
                                                                            : Verdict::Rejected;
 }
 

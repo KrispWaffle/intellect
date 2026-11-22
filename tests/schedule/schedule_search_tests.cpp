@@ -854,8 +854,6 @@ void bench_rejections(const GeneratedKernel &kernel, const CompileOptions &compi
 
 std::string first_line(const std::string &text) { return text.substr(0, text.find('\n')); }
 
-// Plans compiled at once are checked, counted and kept as plans compiled one
-// at a time are.
 void batch_jobs(const GeneratedKernel &kernel, const CompileOptions &compile, const std::string &tag) {
   const size_t stage = stage_of(kernel.plan, Op::MATMUL);
   const auto list = schedule_moves(kernel.plan, stage, kernel.backend);
@@ -1147,10 +1145,9 @@ std::optional<GeneratedKernel> cached(const GeneratedKernel &kernel, const Compi
   return std::nullopt;
 }
 
-// The same trials, choices and record with any job count, under a clock
-// that gives every plan the same time each run.
 void same_search_with_jobs(const GeneratedKernel &kernel, const CompileOptions &compile, const fs::path &cache,
                            const std::string &tag) {
+  schedule_search_detail::test_time = lanes_clock;
   std::vector<std::pair<ScheduleSearch, std::string>> runs;
   for (int jobs : {1, 4}) {
     fs::remove_all(cache);
@@ -1526,29 +1523,24 @@ void hanging_compiles(const JitOptions &cc) {
 }
 
 #ifndef _WIN32
-// A compiler that runs each kernel source after the shell commands before
-// it, and passes the entry's through.
-fs::path wrapped_compiler(const JitOptions &cc, const fs::path &dir, const std::string &before) {
+fs::path compiler_with_kernel_prelude(const JitOptions &cc, const fs::path &dir, const std::string &prelude) {
   fs::remove_all(dir);
   fs::create_directories(dir);
   const fs::path compiler = dir / "cc";
   std::ofstream(compiler) << "#!/bin/sh\ncase \"$*\" in *kernel.c*) ;; *) exec '" << cc.compiler.string()
-                          << "' \"$@\";; esac\n" << before << "'" << cc.compiler.string() << "' \"$@\"\n";
+                          << "' \"$@\";; esac\n" << prelude << "'" << cc.compiler.string() << "' \"$@\"\n";
   fs::permissions(compiler, fs::perms::owner_all);
   return compiler;
 }
 
-// A kernel compile that waits up to a second for another to start marks
-// that one did, so a batch compiled on four jobs marks it and one compiled on
-// one does not.
 void overlapping_compiles(const JitOptions &cc) {
   const fs::path dir = cc.work_root / "overlapping-compiler", running = dir / "running",
                  overlapped = dir / "overlapped";
-  const auto compiler = wrapped_compiler(
-      cc, dir,
+  const std::string mark_overlap_within_a_second =
       "mkdir '" + running.string() + "/'$$\ni=0\nwhile [ $i -lt 20 ]; do\n  [ $(ls '" + running.string() +
-          "' | wc -l) -ge 2 ] && { : > '" + overlapped.string() + "'; break; }\n  sleep 0.05; i=$((i+1))\ndone\n" +
-          "trap \"rmdir '" + running.string() + "/'$$\" EXIT\n");
+      "' | wc -l) -ge 2 ] && { : > '" + overlapped.string() + "'; break; }\n  sleep 0.05; i=$((i+1))\ndone\n" +
+      "trap \"rmdir '" + running.string() + "/'$$\" EXIT\n";
+  const auto compiler = compiler_with_kernel_prelude(cc, dir, mark_overlap_within_a_second);
   fs::create_directories(running);
   CompileOptions compile;
   compile.native = cc;
@@ -1578,14 +1570,12 @@ void overlapping_compiles(const JitOptions &cc) {
   fs::remove_all(dir);
 }
 
-// A trial in a batch holds at most a quarter of compile_memory_limit; the
-// check of a whole kernel, which compiles alone, holds all of it.
 void trial_memory(const JitOptions &cc) {
   const fs::path dir = cc.work_root / "large-compiler";
   CompileOptions compile;
   compile.native = cc;
   compile.native.compiler =
-      wrapped_compiler(cc, dir, "{ head -c 300000000 /dev/zero; sleep 1; } | tail -n 1 > /dev/null\n");
+      compiler_with_kernel_prelude(cc, dir, "{ head -c 300000000 /dev/zero; sleep 1; } | tail -n 1 > /dev/null\n");
   compile.native.compile_cache_directory.clear();
   compile.native.compile_memory_limit = std::uint64_t{800} << 20;
   HostRandom rng(20261122);
