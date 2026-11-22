@@ -1152,21 +1152,24 @@ void same_search_with_jobs(const GeneratedKernel &kernel, const CompileOptions &
   for (int jobs : {1, 4}) {
     fs::remove_all(cache);
     ScheduleSearchOptions search;
-    search.cache_directory = cache;
+    search.cache_directory = cache / "schedules";
     search.compile_jobs = jobs;
-    auto found = search_schedule(kernel, compile, search);
-    const auto stored = records(cache);
+    CompileOptions cold = compile;
+    cold.native.compile_cache_directory = cache / "modules";
+    auto found = search_schedule(kernel, cold, search);
+    const auto stored = records(search.cache_directory);
     check(found.complete && found.measured >= 5 && stored.size() == 1,
           tag + ": a search with " + std::to_string(jobs) + " compile jobs measures and stores one record");
     std::ifstream in(stored.at(0), std::ios::binary);
-    runs.emplace_back(std::move(found), std::string(std::istreambuf_iterator<char>(in), {}));
+    runs.emplace_back(std::move(found), stored.at(0).filename().string() + "\n" +
+                                            std::string(std::istreambuf_iterator<char>(in), {}));
   }
   const auto &[one, one_record] = runs[0];
   const auto &[four, four_record] = runs[1];
   check(one.kernel.source == four.kernel.source && one.measured == four.measured &&
             one.rejected == four.rejected && one.rounds == four.rounds,
         tag + ": one compile job and four measure the same plans and select the same one");
-  check(one_record == four_record, tag + ": and store the same record");
+  check(one_record == four_record, tag + ": and store the same record under the same key");
 }
 
 template <class Run>

@@ -19,6 +19,7 @@
 #include <cstdlib>
 #include <cstring>
 #include <functional>
+#include <future>
 #include <map>
 #include <mutex>
 #include <numeric>
@@ -627,19 +628,19 @@ struct Bench::Impl {
 
   std::vector<Built> build_all(const std::vector<const KernelPlan *> &plans,
                                const std::function<GeneratedKernel(KernelPlan)> &render) const {
-    std::vector<Built> built(plans.size());
+    std::vector<Built> built;
     if (plans.size() == 1) {
-      built[0] = build(*plans[0], render, batch_memory_limit());
+      built.push_back(build(*plans[0], render, batch_memory_limit()));
       return built;
     }
-    {
-      std::vector<std::jthread> workers;
-      for (size_t i = 0; i < plans.size(); ++i)
-        workers.emplace_back([&, i] {
-          QuietCapture quiet;
-          built[i] = build(*plans[i], render, batch_memory_limit());
-        });
-    }
+    std::vector<std::future<Built>> builds;
+    for (const KernelPlan *plan : plans)
+      builds.push_back(std::async(std::launch::async, [&, plan] {
+        QuietCapture quiet;
+        return build(*plan, render, batch_memory_limit());
+      }));
+    for (auto &future : builds)
+      built.push_back(future.get());
     return built;
   }
 
