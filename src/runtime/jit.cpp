@@ -510,35 +510,14 @@ struct SourceFile {
 using ModuleSources = std::vector<SourceFile>;
 using StageNames = std::vector<std::pair<std::string, std::string>>;
 
-// C that the JIT compiles as several files at once: clang spends a compile in
-// -O2's passes over the whole file, so files on several cores finish sooner
-// (benchmarks/2026-11-22-clang-compile-time). A piece lands in one file, after
-// its group's header and before its footer.
+// clang spends a compile in -O2's passes over the whole file, so files on
+// several cores finish sooner (benchmarks/2026-11-22-clang-compile-time).
 class SplitC {
 public:
-  // A C kernel's text, split before each stage's definition when it defines
-  // the stages in order and ends with the kernel function c_entry_source
-  // writes; otherwise one piece. The header then also takes the text before
-  // stage 0. The last piece starts with every stage's prototype, for the
-  // kernel function and the entries in `tail` that follow the last stage. A
-  // stage's GCC-only attribute lines, which clang skips, stay at the end of
-  // the piece before.
   void add(std::string header, const std::string &text, const GeneratedKernel &k,
            const std::vector<StageCall> &calls, const std::string &tail, std::string footer) {
     const size_t group = groups.size();
-    std::vector<size_t> starts;
-    if (k.backend == genType::C && !k.cpu_stages.empty() && text.ends_with(kernel_function(k)))
-      for (const auto &call : calls) {
-        const std::string definition = "void " + call.callee + "(";
-        const auto at = starts.empty() && text.starts_with(definition)
-                            ? 0
-                            : text.find("\n" + definition, starts.empty() ? 0 : starts.back());
-        if (at == std::string::npos) {
-          starts.clear();
-          break;
-        }
-        starts.push_back(at ? at + 1 : 0);
-      }
+    auto starts = stage_definitions(text, k, calls);
     std::string whole = header + text + tail + footer;
     if (starts.empty()) {
       groups.push_back({std::move(whole), std::move(header), std::move(footer)});
@@ -558,10 +537,7 @@ public:
     }
   }
 
-  // At most one file per CPU, of about equal size and no smaller than about
-  // 2 KB, which compiles in about the 13 ms clang takes to start. One file is
-  // the text as given; in several, consecutive pieces of a group share one
-  // copy of its header and footer.
+  // About 2 KB compiles in the 13 ms clang takes to start.
   ModuleSources files(const std::string &stem) const {
     constexpr size_t smallest = 2048;
     size_t total = 0;
@@ -604,6 +580,26 @@ public:
   }
 
 private:
+  // Where each stage's definition starts, when the text is the renderer's:
+  // its stages defined in order, then the kernel function c_entry_source
+  // writes. Empty otherwise, and the text stays whole.
+  static std::vector<size_t> stage_definitions(const std::string &text, const GeneratedKernel &k,
+                                               const std::vector<StageCall> &calls) {
+    if (k.backend != genType::C || k.cpu_stages.empty() || !text.ends_with(kernel_function(k)))
+      return {};
+    std::vector<size_t> starts;
+    for (const auto &call : calls) {
+      const std::string definition = "void " + call.callee + "(";
+      const auto at = starts.empty() && text.starts_with(definition)
+                          ? 0
+                          : text.find("\n" + definition, starts.empty() ? 0 : starts.back());
+      if (at == std::string::npos)
+        return {};
+      starts.push_back(at ? at + 1 : 0);
+    }
+    return starts;
+  }
+
   static std::string kernel_function(const GeneratedKernel &k) {
     std::vector<BufferRole> roles;
     std::vector<StorageType> storage;
@@ -621,24 +617,22 @@ private:
   std::vector<std::pair<size_t, std::string>> pieces;
 };
 
+// C only: LLVM IR ran up to 3 times as long with -march=native and keeps the
+// base ISA (benchmarks/2026-11-22-march-native).
+static const std::vector<fs::path> host_tuned_c{
+#if defined(__x86_64__) || defined(_M_X64)
+    "-march=native",
+#endif
+    "-fno-unroll-loops"};
+
 static std::vector<fs::path> common_args(const SourceFile &source) {
   // Generated code never reads errno. Without -fno-math-errno, clang keeps
   // sqrtf a call that may set it, so its loops do not vectorize.
   std::vector<fs::path> args{"-std=c11", "-O2", "-fno-fast-math", "-ffp-contract=off",
                              "-fno-math-errno"};
   const auto extension = fs::path(source.name).extension();
-  // C kernels ran 0.33 to 1.00 times as long with the host's instructions,
-  // with the same bits, and without unrolling 0.75 to 1.06 times as long
-  // again, compiled in a quarter less time. An LLVM matmul's 32 accumulators
-  // fit in 2 AVX-512 registers, too few dependent chains to hide the add's
-  // latency, so LLVM ran up to 3 times as long and keeps the base ISA
-  // (benchmarks/2026-11-22-march-native).
-  if (extension == ".c") {
-#if defined(__x86_64__) || defined(_M_X64)
-    args.emplace_back("-march=native");
-#endif
-    args.emplace_back("-fno-unroll-loops");
-  }
+  if (extension == ".c")
+    args.insert(args.end(), host_tuned_c.begin(), host_tuned_c.end());
 #ifndef _WIN32
   args.emplace_back("-fPIC");
   if (extension == ".s")
@@ -822,8 +816,7 @@ static std::string utf8(const fs::path &p) {
   return {text.begin(), text.end()};
 }
 
-// The stage whose function the log names last: clang, stopped by SIGABRT,
-// ends its log with the function it was compiling.
+// clang, stopped by SIGABRT, ends its log with the function it was compiling.
 static const std::string *stopped_stage(const fs::path &log, const StageNames &stages) {
   std::ifstream in(log, std::ios::binary);
   const std::string text{std::istreambuf_iterator<char>(in), std::istreambuf_iterator<char>()};
@@ -885,10 +878,17 @@ static void finish_compiler(process::Child &child, const fs::path &output, const
   }
 }
 
-// Starts one compiler per source at once. Waiting is what samples a
-// compiler's memory and enforces its timeout, so every compiler is waited for
-// at once, and all have ended before any failure is reported, since a
-// compiler killed while it runs leaves its temporary files behind.
+// A child's wait is what enforces its timeout and memory limit.
+static void wait_all(std::vector<std::unique_ptr<process::Child>> &children) {
+  std::vector<std::future<process::Exit>> waits;
+  for (auto &child : children)
+    waits.push_back(std::async(std::launch::async, [&child] { return child->wait(); }));
+  for (auto &wait : waits)
+    wait.get();
+}
+
+// A compiler killed while it runs leaves its temporary files behind, so all
+// have ended before any failure is reported.
 static void compile_objects(const fs::path &compiler, const ModuleSources &sources, const fs::path &dir,
                             const JitOptions &options, const std::string &what, const StageNames &stages) {
   for (const auto &[name, text] : sources)
@@ -896,11 +896,7 @@ static void compile_objects(const fs::path &compiler, const ModuleSources &sourc
   std::vector<std::unique_ptr<process::Child>> children;
   for (const auto &source : sources)
     children.push_back(start_compiler(compiler, object_args(source, dir), log_file(dir, source), options));
-  std::vector<std::future<process::Exit>> waits;
-  for (auto &child : children)
-    waits.push_back(std::async(std::launch::async, [&child] { return child->wait(); }));
-  for (auto &wait : waits)
-    wait.get();
+  wait_all(children);
   for (size_t i = 0; i < sources.size(); i++)
     finish_compiler(*children[i], object_file(dir, sources[i]), log_file(dir, sources[i]), compiler, what,
                     stages);
@@ -1009,8 +1005,6 @@ size_t jit_detail::loader_fallbacks() {
   return fallbacks;
 }
 
-// Every module has a C source, and this stops any compiler but clang with a
-// message that says what to install.
 static ModuleSources clang_only(ModuleSources sources) {
   for (auto &[name, text] : sources)
     if (fs::path(name).extension() == ".c")

@@ -453,9 +453,6 @@ void default_cache_directory() {
 }
 #endif
 
-// The cache key records the CPU that -march=native compiles for. Every core
-// must report it alike, or a hybrid CPU's cores would miss each other's
-// records.
 void host_cpu_key() {
   const auto here = jit_detail::host_cpu();
 #if defined(__x86_64__) || defined(_M_X64)
@@ -773,8 +770,6 @@ void in_memory_loading(const JitOptions &opts, const fs::path &root) {
 }
 }
 
-// A C kernel of several stages compiles as several files at once, one per
-// run of stages, with the bits of the same source compiled whole.
 void split_kernel(const JitOptions &opts) {
   nn::manual_seed(29);
   auto x = nn::uniform({16, 64}), w = nn::uniform({64, 48});
@@ -808,8 +803,6 @@ void memory_limit(JitOptions opts, const fs::path &hog) {
   opts.compiler = hog;
   const auto staged = generate(nn::softmax(tensor({2, 3}, {1, 2, 3, 4, 5, 6}), 1));
   check(staged.cpu_stages.size() >= 2, "the kernel has several stages");
-  // The kernel's files compile at once, so the first file's last stage is
-  // the one the error names.
   const auto names_stage = [&](const std::string &message) {
     return message.starts_with("jit: compiling stage ") &&
            message.find(" of the C kernel '" + staged.kernel_name + "' with") != std::string::npos;

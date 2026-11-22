@@ -83,16 +83,15 @@ fs::path breaking_compiler(const fs::path &dir, const fs::path &compiler,
     std::ofstream(file, std::ios::binary) << spared[i];
     sources += " '" + file.string() + "'";
   }
-  // The JIT writes a C kernel as one or more files, each a header (the clang
-  // guard, the kernel's internal #define, its prelude and, when split, stage
-  // prototypes) and then a run of the generated source from a stage's
-  // definition on. A file is spared when that run is part of a spared source.
   const fs::path script = dir / "cc";
-  std::ofstream(script) << "#!/bin/sh\nfor a in \"$@\"; do case \"$a\" in *kernel.c|*kernel-*.c)\n"
+  std::ofstream(script) << "#!/bin/sh\n"
+                        << "from_first_definition_within() {\n"
+                        << "  awk 'FNR == NR { s = s $0 \"\\n\"; next } /^void .*[)] [{]$/ { on = 1 }"
+                        << " on { b = b $0 \"\\n\" } END { exit !index(s, b) }' \"$2\" \"$1\"\n}\n"
+                        << "for a in \"$@\"; do case \"$a\" in *kernel.c|*kernel-*.c)\n"
                         << "  grep -qF '" << required_text << "' \"$a\" || continue\n"
                         << "  for r in" << sources
-                        << "; do awk 'FNR == NR { s = s $0 \"\\n\"; next } /^void .*[)] [{]$/ { on = 1 }"
-                        << " on { b = b $0 \"\\n\" } END { exit !index(s, b) }' \"$r\" \"$a\" && continue 2; done\n"
+                        << "; do from_first_definition_within \"$a\" \"$r\" && continue 2; done\n"
                         << "  sed -i '" << edit << "' \"$a\" && dirname \"$a\" >> '" << (dir / "broken.log").string()
                         << "';;\nesac; done\nexec '" << compiler.string() << "' \"$@\"\n";
   fs::permissions(script, fs::perms::owner_all);
