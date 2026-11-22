@@ -200,8 +200,9 @@ collapsed. -->
       ([#304](https://github.com/KrispWaffle/intellect/pull/304))
     - Re-measured with clang, `Default` splits a C or LLVM sum or mean from 16
       terms instead of 32, into 8 partials or 16 from 128 terms; the 32 partials
-      from 1,024 terms are gone. A matmul takes 4 lanes at any K from 4 outputs.
-      The threads
+      from 1,024 terms are gone. A matmul takes 4 lanes at any K from 4 outputs,
+      and a C matmul takes no second row of lanes on x86-64 without AVX-512,
+      where two rows ran a median 1.48 times as long. The threads
       cut, the bf16 load, the store-or-recompute costs, the select arms and the
       compile memory limit stay. Sums and means of 16 to 31 terms and of 1,024 or
       more add in another order, so they can round differently; matmul lanes

@@ -577,7 +577,7 @@ a nonempty output and K of at least 1. On C and LLVM:
 
 | # | Condition | Transformations | Measured in |
 |---|---|---|---|
-| 1 | 8 divides N | `{Unroll, 0, L}`, L the widest of 32, 16 and 8 that divides N; on C, where L is below N and 2 divides M, those lanes in two rows: `unroll_axis` of 2 along M after them | [CPU matmul selection](#cpu-matmul-selection) |
+| 1 | 8 divides N | `{Unroll, 0, L}`, L the widest of 32, 16 and 8 that divides N; on C, where L is below N, 2 divides M and the host is not x86-64 without AVX-512, those lanes in two rows: `unroll_axis` of 2 along M after them | [CPU matmul selection](#cpu-matmul-selection) |
 | 2 | 4 or more outputs | `{Unroll, 0, 4}` | [CPU matmul selection](#cpu-matmul-selection) |
 
 A CUDA reduction:
@@ -1280,7 +1280,9 @@ K and N of one of its matrices ([batched CPU blocks](#batched-cpu-blocks)):
   divides N. Its lanes lie along one output row, share that row's element of
   the left operand and read neighboring elements of the right one. On C,
   where those lanes are fewer than N and 2 divides M, the block takes them in
-  two rows, which share each element of the right operand they read
+  two rows, unless the host is x86-64 without AVX-512
+  (`cpu_two_matmul_rows`). The two rows share each element of the right
+  operand they read
   ([lanes in two rows](#lanes-in-two-rows)).
 - Elsewhere it has 4 lanes, from 4 outputs: a group of 4 may cross into the
   next row, where each lane reads its own operands, and a
@@ -1365,6 +1367,16 @@ stays for another reason: two rows of whole-row lanes made a two-layer
 transformer's training step 1.65 MB of C instead of 1.16 MB and its cache hit
 67 ms instead of 51, for no gain in its run time
 ([benchmark](https://github.com/KrispWaffle/intellect/tree/main/benchmarks/2026-11-22-clang-defaults/README.md#matmul-lanes-and-two-rows)).
+
+The same sweep on an Intel Core i7-12700, which has AVX2 and no AVX-512, with
+clang 18.1.3, timed two rows on C at 0.64 to 1.90 of one row's time where the
+lanes are fewer than N (median 1.48, 81 of 105 shapes more than 3% slower).
+What the slower runs share is 16 vector registers, where AVX-512 has 32, so C
+takes two rows only where `cpu_two_matmul_rows()` holds, everywhere but
+x86-64 without AVX-512. On the Ryzen two rows still made a two-layer
+transformer's training step run in 4.27 ms instead of 6.1 on one thread. The
+plan then depends on the host, its bits do not
+([benchmark](https://github.com/KrispWaffle/intellect/tree/main/benchmarks/2026-11-22-clang-defaults/README.md#second-cpu)).
 
 ### Batched CPU blocks
 
