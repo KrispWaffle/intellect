@@ -409,6 +409,15 @@ void file_rejections() {
       "saving into a missing directory", "save: ");
 }
 
+#if defined(__SANITIZE_ADDRESS__)
+#define ADDRESS_SANITIZER 1
+#elif defined(__has_feature)
+#if __has_feature(address_sanitizer)
+#define ADDRESS_SANITIZER 1
+#endif
+#endif
+
+#ifndef ADDRESS_SANITIZER
 long long memory(const std::string &field) {
   std::ifstream status("/proc/self/status");
   for (std::string line; std::getline(status, line);)
@@ -421,13 +430,6 @@ bool reset_peak() {
   std::ofstream clear("/proc/self/clear_refs");
   return clear << "5" && clear.flush() && memory("VmHWM") >= 0;
 }
-
-#if defined(__SANITIZE_ADDRESS__)
-#define ADDRESS_SANITIZER 1
-#elif defined(__has_feature)
-#if __has_feature(address_sanitizer)
-#define ADDRESS_SANITIZER 1
-#endif
 #endif
 
 void files_stream_their_data() {
