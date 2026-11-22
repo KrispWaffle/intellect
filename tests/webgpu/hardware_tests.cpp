@@ -1,6 +1,7 @@
 #include "intellect.hpp"
 #include "backends/webgpu/jit.hpp"
 #include "backends/webgpu/render.hpp"
+#include "backends/webgpu/runtime_test.hpp"
 #include "support/check.hpp"
 #include "support/gpu_tolerance.hpp"
 #include "support/numeric_cases.hpp"
@@ -21,7 +22,8 @@ enum class Difference {
   FlushSubnormals, // the reference of the inputs with subnormals flushed to zero
   TrigRange,       // every output except those of first inputs beyond 1e5
   Cancelling,      // relative tolerance 1e-3: fused multiply-adds round differently
-  AssumesFinite,   // every output whose reference is finite: WGSL may assume no inf or NaN
+  AssumesFinite,   // every output whose reference is finite: WGSL may assume no inf or NaN,
+                   // and may leave such an output unwritten
 };
 static const std::map<std::string, Difference> documented_differences{
     {"log_specials", Difference::FlushSubnormals},
@@ -109,6 +111,9 @@ static void numeric_corpus() {
       inputs.push_back(std::make_shared<Tensor>(h.shape, h.values));
     const auto expected = c.ref(c.inputs).values;
     const auto difference = documented_differences.find(c.name);
+    std::vector<bool> may_keep;
+    if (difference != documented_differences.end() && difference->second == Difference::AssumesFinite)
+      for (float want : expected) may_keep.push_back(!std::isfinite(want));
     for (const char *variant : {"baseline", "default", "blocks"}) {
       const std::string name = c.name + " " + variant;
       const bool blocks = std::strcmp(variant, "blocks") == 0;
@@ -121,12 +126,12 @@ static void numeric_corpus() {
           auto generated = generate(c.build(inputs), options);
           if (!force_blocks(generated)) continue;
           ++blocked;
-          got = run_poisoned(WebGpuKernel::compile(std::move(generated)), name);
+          got = run_poisoned(WebGpuKernel::compile(std::move(generated)), name, may_keep);
         } else {
           CompileOptions options{Device::webgpu()};
           options.graph = GraphCompileOptions{};
           options.graph->schedule = variant[0] == 'b' ? ScheduleMode::Baseline : ScheduleMode::Default;
-          got = run_poisoned(Kernel::compile(c.build(inputs), options), name);
+          got = run_poisoned(Kernel::compile(c.build(inputs), options), name, may_keep);
         }
         if (difference == documented_differences.end()) {
           error = mismatch(got, expected, c.calls_math_library ? 1e-4f : 1e-5f);
@@ -351,11 +356,20 @@ static void computed_constants() {
   for (size_t i = 0; i < std::size(cases); ++i) {
     std::string error;
     try {
-      const auto got = run_poisoned(Kernel::compile(cases[i].second, Device::webgpu()), cases[i].first);
-      error = mismatch(got, {want[i], want[i]}, 0.0f);
-      // A driver may evaluate exp(100) while compiling the shader and replace
-      // the infinity it computes with 0 (docs/webgpu.md#numerical-behavior).
-      if (!error.empty() && want[i] == inf && mismatch(got, {0.0f, 0.0f}, 0.0f).empty()) error.clear();
+      // A driver may evaluate exp(100) while compiling the shader and store
+      // nothing (docs/webgpu.md#numerical-behavior).
+      const auto kernel = Kernel::compile(cases[i].second, Device::webgpu());
+      std::vector<std::vector<float>> runs;
+      poisoned(2, cases[i].first, [&](std::span<float> out) {
+        kernel.run_into(out);
+        runs.emplace_back(out.begin(), out.end());
+      }, std::vector<bool>(2, want[i] == inf));
+      auto kept = runs.at(0);
+      for (size_t k = 0; k < kept.size(); ++k)
+        if (std::bit_cast<std::uint32_t>(runs[0][k]) == first_poison &&
+            std::bit_cast<std::uint32_t>(runs[1][k]) == second_poison)
+          kept[k] = inf;
+      error = mismatch(kept, {want[i], want[i]}, 0.0f);
     } catch (const std::exception &e) {
       error = std::string("threw: ") + e.what();
     }
@@ -669,6 +683,15 @@ static void resident_uploads() {
   check(values() == std::vector<float>{15, 21}, "values() marks the tensor changed");
 }
 
+static void unwritten_output() {
+  auto g = generate(tensor({4}, {1, 2, 3, 4}) * tensor(2.0f), {genType::WGSL});
+  auto &launch = g.launches.at(0);
+  launch.source.insert(launch.source.find('{', launch.source.find("fn " + launch.entry_name + "(")) + 1, " return; ");
+  const auto kernel = WebGpuKernel::compile(std::move(g));
+  rejects<std::runtime_error>([&] { run_poisoned(kernel, "a kernel that returns first"); },
+                              "a kernel that writes nothing");
+}
+
 int main(int argc, char **argv) {
   const bool require = argc > 1 && std::strcmp(argv[1], "--require") == 0;
   const auto available = webgpu_availability();
@@ -676,7 +699,9 @@ int main(int argc, char **argv) {
     std::cerr << "webgpu: " << available.reason << '\n';
     return require ? 1 : 77;
   }
+  webgpu_detail::test::upload_output_before_run(true);
   try {
+    unwritten_output();
     numeric_corpus();
     computed_constants();
     split_stages_match_cpu();

@@ -206,7 +206,10 @@ gradient of 1 at a value equal to a bound, where intellect gives 0.
    `tests/support/poison.hpp`, not `run()`: `run()` returns a zero-filled
    vector, so a kernel that writes nothing still matches an expected zero.
    `run_poisoned` runs into two buffers with different fill patterns and fails
-   on any element left unwritten. CUDA's `run_into` downloads the device output
+   on any element left unwritten. Dawn zero-fills new buffers, so on WebGPU it
+   reaches the device only after `webgpu_detail::test::upload_output_before_run(true)`,
+   which `webgpu.hardware`, the WebGPU fuzzer and the storage tests turn on.
+   CUDA's `run_into` downloads the device output
    over the host buffer, so CUDA tests poison the device output with
    `poisoned()` and `run_device`. A test can instead call
    `cuda_detail::test::poison_device_memory(true)`, or hold a
