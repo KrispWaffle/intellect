@@ -516,9 +516,10 @@ using StageNames = std::vector<std::pair<std::string, std::string>>;
 
 // clang spends a compile in -O2's passes over the whole file, so files on
 // several cores finish sooner (benchmarks/2026-11-22-clang-compile-time).
-// A kernel splits before its stage functions only when its source is what
-// the renderer writes for its plan: an edited source may keep state at file
-// scope, which a split would copy into every file.
+// The text splits only when every kernel's source is what the renderer
+// writes for its plan: an edited source may declare something at file scope
+// that its own stages or another kernel read, which a split would copy into
+// every file or leave out of some.
 class SplitC {
 public:
   // `text` holds `k`, renamed by `header`; `tail` follows its last stage,
@@ -540,11 +541,14 @@ public:
   // 2 KB, which compiles in about the 13 ms clang takes to start.
   ModuleSources files(const std::string &stem) const {
     constexpr size_t smallest = 2048;
+    if (!std::all_of(groups.begin(), groups.end(), [](const Group &g) { return rendered(*g.kernel); }))
+      return {{stem + ".c", whole()}};
     std::vector<std::string> headers;
     std::vector<std::pair<size_t, std::string>> pieces;
     for (size_t g = 0; g < groups.size(); g++) {
       const auto &group = groups[g];
-      auto starts = rendered(*group.kernel) ? stage_definitions(group.text, group.calls) : std::vector<size_t>{};
+      auto starts = group.kernel->cpu_stages.empty() ? std::vector<size_t>{}
+                                                     : stage_definitions(group.text, group.calls);
       if (starts.empty()) {
         headers.push_back(group.header);
         pieces.emplace_back(g, group.text + group.tail);
@@ -600,7 +604,7 @@ public:
 
 private:
   static bool rendered(const GeneratedKernel &k) {
-    if (k.backend != genType::C || k.cpu_stages.empty() || !k.plan.root)
+    if (k.backend != genType::C || !k.plan.root)
       return false;
     try {
       return generate_c(k.plan, k.kernel_name).source == k.source;

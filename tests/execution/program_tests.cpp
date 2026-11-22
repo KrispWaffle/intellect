@@ -1,5 +1,6 @@
 #include "runtime/program.hpp"
 #include "runtime/function.hpp"
+#include "runtime/cpu_pool.hpp"
 #include "runtime/program_storage.hpp"
 #include "frontend/autograd.hpp"
 #include "frontend/nn.hpp"
@@ -430,6 +431,40 @@ void stage_names() {
     check(last.kernel_name == name, "a CUDA row stage is named " + name + ", not " + last.kernel_name);
   }
 }
+// A program splits between its kernels only while every kernel's source is
+// the renderer's, since one kernel may read what another declares.
+void split_program() {
+  std::vector<float> values(64 * 64);
+  for (size_t i = 0; i < values.size(); ++i) values[i] = 0.01f * static_cast<float>(i % 97);
+  auto x = tensor({64, 64}, values);
+  const auto plan = plan_program({sum(x * x, {1}), exp(x) + x, sqrt(x * x + tensor(1.0f)), relu(x - tensor(1.0f))},
+                                 generate_options(options));
+  check(plan.stages.size() >= 4, "split program fixture has several kernels");
+  auto kept = options;
+  kept.native.keep_artifacts = true;
+  auto results = [&](const ProgramPlan &p, const std::string &what) {
+    for (const auto &entry : fs::directory_iterator(options.native.work_root)) fs::remove_all(entry.path());
+    ProgramExecutor program(p, kept);
+    upload_inputs(program);
+    program.run();
+    std::vector<std::vector<float>> out;
+    for (auto id : p.results) out.push_back(read(program, id));
+    const auto dir = fs::directory_iterator(options.native.work_root)->path();
+    check(fs::exists(dir / "program.c") != fs::exists(dir / "program-0.c"), what + " writes one layout");
+    return std::pair(out, fs::exists(dir / "program-0.c"));
+  };
+  const auto [plain, split] = results(plan, "the renderer's program");
+  check(split || cpu_detail::available_cpus() == 1, "the renderer's program compiles as several files");
+  auto edited = plan;
+  edited.stages[0].kernel.source = "static const float shared_by_kernels = 2.0f;\n" + edited.stages[0].kernel.source;
+  edited.stages[1].kernel.source =
+      "static const float *const reads_shared = &shared_by_kernels;\n" + edited.stages[1].kernel.source;
+  const auto [shared, edited_split] = results(edited, "an edited program");
+  check(!edited_split, "a program with an edited kernel compiles as one file");
+  for (size_t i = 0; i < plain.size(); ++i) same(shared[i], plain[i], "an edited program's result");
+  for (const auto &entry : fs::directory_iterator(options.native.work_root)) fs::remove_all(entry.path());
+}
+
 void combined_module() {
   auto x = tensor({2}, {2, 3});
   auto shared = x * x;
@@ -662,7 +697,7 @@ int main(int argc, char **argv) {
     check(!options.native.work_root.empty() && !options.native.compiler.empty() && !hog.empty(), "test arguments");
     fs::remove_all(options.native.work_root);
     fs::create_directories(options.native.work_root);
-    differential(); transaction(); edges(); borrowed_inputs(); borrowed_state(); borrowed_results(); recycled_storage(); traced_placeholders(); stage_names(); combined_module();
+    differential(); transaction(); edges(); borrowed_inputs(); borrowed_state(); borrowed_results(); recycled_storage(); traced_placeholders(); stage_names(); split_program(); combined_module();
     memory_limit(hog, false);
     memory_limit(hog, true);
     cached_module(); parallel_stages();
