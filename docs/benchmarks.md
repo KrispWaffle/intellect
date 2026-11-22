@@ -539,6 +539,19 @@ directories that the PTX cache wrote before it used this format. The cache is op
 toolkit upgrade; replacing runtime libraries after the build is unsupported.
 `summary.csv` records `nvrtc_cache_hit`; `nvrtc_ms` is zero on a hit.
 
+A CUDA program, such as a `jit()` function's or a training step's, compiles
+its stages as one NVRTC translation unit and loads one module, so its entry
+covers the whole program and a change to any stage compiles every stage again.
+A stage with a hand-written [`cuda_op`](cuda.md#hand-written-operations) keeps
+its own module and entry. The driver's cache keys that module the same way. On an RTX 3060 Ti one
+module made a 305-stage training step compile 3.6 times faster on an empty
+driver cache and 11 times faster on a warm one
+([measurements](https://github.com/KrispWaffle/intellect/tree/main/benchmarks/2026-11-22-cuda-program-compile)).
+NVRTC 12.9 compiles a kernel it compiled before about 3 times faster when
+`CUDA_CACHE_PATH` names the same directory, in the same process or a later
+one, so time a first compile in a fresh process with an empty
+`CUDA_CACHE_PATH`.
+
 ## Resident CUDA benchmark
 
 `example_cuda_residency_bench` is a separate finite executable. Its default run

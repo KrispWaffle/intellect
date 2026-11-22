@@ -138,7 +138,7 @@ private:
   const Impl &checked() const;
   void run_into_impl(std::span<float>, size_t repetitions) const;
   static CudaJitKernel compile_impl(GeneratedKernel, const CudaJitOptions &,
-                                    bool standalone_resources);
+                                    bool standalone_resources, bool load = true);
   friend struct cuda_detail::ProgramAccess;
 };
 

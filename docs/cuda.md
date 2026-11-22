@@ -440,7 +440,9 @@ is the complete program. Run it with `intellect examples/basics/cuda_op.cpp`.
   its own, so two operations may give their functions one name and a source
   cannot `#include` headers. Sources still share one preprocessor and one
   `extern "C"` name space: `#undef` the macros a source defines, and give its
-  functions C++ linkage. A generated `__global__` stage calls the function
+  functions C++ linkage. A program, such as a `jit()` function's or a training
+  step's, compiles each stage that holds a hand-written operation into a module
+  of its own and the other stages into one. A generated `__global__` stage calls the function
   with the operation's own buffers and no others. A comment above that stage
   and its `__launch_bounds__` spell out the grid, block and shared bytes, so the
   [PTX cache](benchmarks.md#ptx-cache) and the

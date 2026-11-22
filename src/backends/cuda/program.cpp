@@ -57,6 +57,7 @@ struct ProgramExecutor::Impl {
 #if INTELLECT_ENABLE_CUDA
   std::shared_ptr<ContextState> state;
   std::vector<CudaJitKernel> modules;
+  CUmodule module = nullptr;
   std::vector<DeviceAllocation> values;
   std::vector<std::shared_ptr<CapturedCopy>> copies;
   std::vector<std::vector<DeviceAllocation>> scratch;
@@ -81,6 +82,9 @@ struct ProgramExecutor::Impl {
       cleanup_result(drained, op.state());
       if (drained != CUDA_SUCCESS)
         for (auto &module : modules) ProgramAccess::abandon(module);
+      if (module && drained == CUDA_SUCCESS && unload_module(module, op.state()) != CUDA_SUCCESS)
+        retain_module(op.state(), module);
+      module = nullptr;
       for (auto &g : graph) if (g) {
         cleanup_result(cuGraphExecDestroy(g), op.state()); g = nullptr;
       }
@@ -97,6 +101,7 @@ struct ProgramExecutor::Impl {
       if (stream) cleanup_result(cuStreamDestroy(stream), op.state());
     } catch (...) {
       for (auto &module : modules) ProgramAccess::abandon(module);
+      module = nullptr;
       for (auto &v : values) v.abandon();
       abandon_copies();
       for (auto &slots : scratch) for (auto &s : slots) s.abandon();
@@ -245,15 +250,16 @@ ProgramExecutor::ProgramExecutor(program_detail::ProgramPlan plan, CudaJitOption
   auto module_options = p.options;
   module_options.context = context;
   module_options.graphs = module_options.stage_timing = false;
-  p.modules.reserve(p.plan.stages.size());
-  p.times.nvrtc_cache_hit = !p.plan.stages.empty();
-  for (const auto &stage : p.plan.stages) {
-    p.modules.push_back(ProgramAccess::compile_stage(stage.kernel, module_options));
-    p.times.nvrtc_ms += p.modules.back().timings().nvrtc_ms;
-    p.times.module_load_ms += p.modules.back().timings().module_load_ms;
-    p.times.nvrtc_cache_hit &= p.modules.back().timings().nvrtc_cache_hit;
-    p.launch_count += p.modules.back().generated().launches.size();
-  }
+  std::vector<GeneratedKernel> kernels;
+  kernels.reserve(p.plan.stages.size());
+  for (const auto &stage : p.plan.stages) kernels.push_back(stage.kernel);
+  auto compiled = ProgramAccess::compile_program(std::move(kernels), module_options);
+  p.modules = std::move(compiled.stages);
+  p.module = compiled.module;
+  p.times.nvrtc_ms = compiled.times.nvrtc_ms;
+  p.times.module_load_ms = compiled.times.module_load_ms;
+  p.times.nvrtc_cache_hit = compiled.times.nvrtc_cache_hit;
+  for (const auto &module : p.modules) p.launch_count += module.generated().launches.size();
   const auto allocation_start = Clock::now();
   ContextOperation op(p.state);
   check(cuStreamCreate(&p.stream, CU_STREAM_NON_BLOCKING), "cuStreamCreate program", &op.state());

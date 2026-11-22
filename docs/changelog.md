@@ -177,6 +177,10 @@ collapsed. -->
 
     ### Performance
 
+    - A CUDA program, such as a training step or a `jit()` function, compiles its
+      stages as one NVRTC translation unit and loads one module. A 305-stage Adam step
+      compiles in 1.7 s instead of 6.2 s on an empty driver cache and in 0.15 s instead
+      of 1.7 s on a warm one (RTX 3060 Ti). ([#294](https://github.com/KrispWaffle/intellect/pull/294))
     - A CUDA `jit()` function's shape specializations share one context and one
       device copy of each captured tensor. GPT-2 at a second prompt length adds 294 MiB
       instead of 734 MiB, or 871 MiB without a given context (RTX 3060 Ti). ([#293](https://github.com/KrispWaffle/intellect/pull/293))
