@@ -645,7 +645,13 @@ properties.
   float32 download of it.
 - `execution.program_forest`: optimizing a forest of roots, with shared and
   duplicate roots, deep chains without recursion, and the caller's graph left
-  unchanged. `execution.program_plan`: program plans from a forest, their
+  unchanged. It also draws 400 random forests from seed 20261122 (`--seed`
+  and `--forests` change them) and plans each on C, CUDA and WGSL, under both
+  schedules, optimized or not. Every stage `plan_program` records must equal
+  the plan of its cut graph alone: the same compute, schedule, reason, reads
+  and rendered source. Reverting #123's fix in `lane_fit` fails it at forest
+  261. The comparison must reject a stage whose schedule, reason or source
+  differs from its cut graph's. `execution.program_plan`: program plans from a forest, their
   stages, which keep the compute and schedule the forest's partition chose,
   copies and validation, on C and in CUDA and WGSL source.
   `execution.program_storage`: the storage plan that gives each value a slot
