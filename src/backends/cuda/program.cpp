@@ -249,7 +249,7 @@ ProgramExecutor::ProgramExecutor(program_detail::ProgramPlan plan, CudaJitOption
   p.state = ProgramAccess::state(context);
   auto module_options = p.options;
   module_options.context = context;
-  module_options.graphs = module_options.stage_timing = false;
+  module_options.graphs = module_options.stage_timing = module_options.reuse_scratch = false;
   std::vector<GeneratedKernel> kernels;
   kernels.reserve(p.plan.stages.size());
   for (const auto &stage : p.plan.stages) kernels.push_back(stage.kernel);

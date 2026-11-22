@@ -41,7 +41,7 @@ struct CudaJitOptions {
   int device = 0;
   bool reuse_device_buffers = true;
   std::optional<CudaContext> context;
-  bool reuse_scratch = false;
+  bool reuse_scratch = true;
   CudaTuneOptions tune;
   // Captures the launch sequence as a CUDA graph and replays it with one
   // cuGraphLaunch. A run whose device pointers changed recaptures and updates

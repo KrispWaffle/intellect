@@ -137,6 +137,11 @@ collapsed. -->
 
     ### Changed
 
+    - `CudaJitOptions::reuse_scratch` and `CompileOptions::cuda.reuse_scratch`
+      default to `true`, so a verified kernel's scratch bindings share memory when
+      their lifetimes allow: the example transformer's logits kernel needs 0.31 MiB of
+      scratch instead of 1.76 MiB. Program stages have no scratch and no longer ask
+      for it. ([#295](https://github.com/KrispWaffle/intellect/pull/295))
     - `export_webgpu` stores a float32 input as float16 only when float16 holds every
       value bit for bit, so a page computes the logits a native run does. A page's
       float32 weights, such as GPT-2's, now download at full size. ([#275](https://github.com/KrispWaffle/intellect/pull/275))

@@ -155,7 +155,7 @@ Set `reuse_device_buffers` before compiling:
 | Allocation | First nonempty run allocates input, scratch and output storage | Allocates and frees on every run |
 | Held between runs | Until destruction, even while idle or after `reset_inputs()` | Nothing |
 | Inputs uploaded | Tensors whose `version` moved since their last upload, and every span | All of them, every run |
-| Memory per kernel | Sum of `bindings[i].byte_size` (with `reuse_scratch=false`), plus context and module overhead | Context and module overhead |
+| Memory per kernel | Inputs and output, `scratch_info().physical_bytes` of scratch, plus context and module overhead | Context and module overhead |
 
 Each live kernel keeps its own storage. In both modes, every nonempty run
 downloads the output, and scratch stays on the device between stages.
@@ -234,7 +234,6 @@ int main() {
     auto context = CudaContext::create();
     CudaJitOptions options;
     options.context = context;
-    options.reuse_scratch = true;
     auto x = tensor({2, 3}, {1, 2, 3, 4, 5, 6});
     auto shape_input = tensor({2, 3}, {0, 0, 0, 0, 0, 0});
     auto first = CudaJitKernel::compile(x * tensor(2.0f), {Backend::CUDA}, options);
@@ -503,7 +502,14 @@ Two independent options. Neither changes schedules or arithmetic.
 | Option | Default | Effect |
 |---|---|---|
 | `reuse_device_buffers` | `true` | Keeps private allocations across calls: inputs, scratch and output for host calls; only private scratch for resident calls. Host calls also [skip unchanged inputs](#unchanged-inputs). Caller-owned buffers are unaffected. |
-| `reuse_scratch` | `false` | Lets scratch bindings within one kernel share physical slots when their lifetimes don't overlap. Inputs and the output never share; kernels never share pools. |
+| `reuse_scratch` | `true` | Lets scratch bindings within one kernel share physical slots when their lifetimes don't overlap. Inputs and the output never share; kernels never share pools. |
+
+On an RTX 3060 Ti, sharing cuts the example transformer's 43-launch logits
+kernel from 1.76 to 0.31 MiB of scratch at width 128 and from 13.5 to 1.25 MiB
+at width 256 with 4 layers, and the smaller kernel runs about 9% faster
+([measurements](https://github.com/KrispWaffle/intellect/tree/main/benchmarks/2026-11-22-cuda-scratch-reuse)).
+A program's stages, such as a `jit()` function's or a training step's, are
+one-stage kernels with no scratch, so programs never verify or share.
 
 Sharing is only applied after verification:
 

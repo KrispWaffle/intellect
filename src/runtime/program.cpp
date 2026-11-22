@@ -320,7 +320,6 @@ ProgramExecutor::ProgramExecutor(ProgramPlan plan, const CompileOptions &options
     cuda.device = options.device.value_or(Device::cpu()).ordinal();
     cuda.context = options.cuda.context;
     cuda.reuse_device_buffers = options.cuda.reuse_device_buffers;
-    cuda.reuse_scratch = options.cuda.reuse_scratch;
     cuda.tune = options.cuda.tune;
     cuda.graphs = options.cuda.graphs;
     cuda.stage_timing = options.cuda.stage_timing;
