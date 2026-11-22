@@ -11,6 +11,7 @@
 #include <cstdint>
 #include <optional>
 #include <cstring>
+#include <fstream>
 #include <iostream>
 #include <limits>
 #include <map>
@@ -669,6 +670,35 @@ static void resident_uploads() {
   check(values() == std::vector<float>{15, 21}, "values() marks the tensor changed");
 }
 
+#ifdef __linux__
+static long status_kb(const char *field) {
+  std::ifstream status("/proc/self/status");
+  for (std::string line; std::getline(status, line);)
+    if (line.rfind(field, 0) == 0) return std::stol(line.substr(std::strlen(field)));
+  throw std::runtime_error(std::string("no ") + field + " in /proc/self/status");
+}
+
+static void upload_memory() {
+  constexpr int count = 4, numel = 64 << 20;
+  std::vector<TensorPtr> parts;
+  for (int i = 0; i < count; ++i) parts.push_back(full({numel}, float(i + 1)));
+  auto total = parts[0];
+  for (int i = 1; i < count; ++i) total = total + parts[i];
+  const auto kernel = Kernel::compile(sum(total), Device::webgpu());
+  std::ofstream reset("/proc/self/clear_refs");
+  reset << "5";
+  reset.close();
+  check(!reset.fail(), "reset the peak memory through /proc/self/clear_refs");
+  const long before = status_kb("VmRSS:");
+  const float got = kernel.run()[0];
+  const long growth_mb = (status_kb("VmHWM:") - before) / 1024;
+  const double want = double(numel) * count * (count + 1) / 2;
+  check(std::fabs(got - want) <= 1e-4 * want, "the upload sums to " + std::to_string(want));
+  check(growth_mb < 512, "the first run over 1024 MB of inputs raised peak memory by " +
+                             std::to_string(growth_mb) + " MB, under 512");
+}
+#endif
+
 int main(int argc, char **argv) {
   const bool require = argc > 1 && std::strcmp(argv[1], "--require") == 0;
   const auto available = webgpu_availability();
@@ -689,6 +719,9 @@ int main(int argc, char **argv) {
     resident_function();
     resident_program_storage();
     resident_uploads();
+#ifdef __linux__
+    upload_memory();
+#endif
     std::cout << "webgpu hardware tests passed: " << checks << " checks on " << available.reason << '\n';
     return 0;
   } catch (const std::exception &e) {
