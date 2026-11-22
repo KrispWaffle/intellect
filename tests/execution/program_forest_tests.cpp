@@ -1,5 +1,10 @@
+#include "intellect.hpp"
 #include "compiler/graph.hpp"
+#include "compiler/kernel_internal.hpp"
+#include "compiler/program_plan.hpp"
 #include "support/check.hpp"
+#include "support/reference.hpp"
+#include <algorithm>
 #include <bit>
 #include <cstdint>
 #include <iostream>
@@ -230,10 +235,279 @@ void deep_forest() {
   check(cursor->op == Op::ARRAY && cursor->tensor == leaf->tensor,
         "deep forest reaches the original ARRAY without recursion");
 }
+
+struct Forest {
+  HostRandom &random;
+  std::vector<TensorPtr> values;
+  std::string text;
+  std::vector<TensorPtr> constants{tensor(0.5f), tensor(1.5f), tensor(2.5f)};
+  TensorPtr spread;
+
+  int pick(int n) { return random.below(n); }
+  TensorPtr input(std::vector<int> shape) {
+    std::vector<float> data(static_cast<size_t>(checked_numel(shape)));
+    for (float &v : data) v = random.value();
+    return std::make_shared<Tensor>(shape, data);
+  }
+  void add(TensorPtr t, const std::string &what) {
+    text += "v" + std::to_string(values.size()) + "=" + what + "; ";
+    values.push_back(std::move(t));
+  }
+
+  void grow() {
+    const int n = static_cast<int>(values.size());
+    const int index = n - 1 - std::min(n - 1, pick(4) == 0 ? pick(n) : pick(3));
+    const TensorPtr a = values[static_cast<size_t>(index)];
+    const std::string at = "v" + std::to_string(index);
+    const int rank = static_cast<int>(a->shape.size());
+    switch (pick(19)) {
+    case 0: add(exp(a), "exp(" + at + ")"); break;
+    case 1: add(relu(a), "relu(" + at + ")"); break;
+    case 2: add(tanh(a), "tanh(" + at + ")"); break;
+    case 3: add(sqrt(abs(a)), "sqrt(abs(" + at + "))"); break;
+    case 4: case 5: {
+      auto broadcasts = [&](const std::vector<int> &shape) {
+        if (shape.size() != a->shape.size()) return false;
+        for (size_t d = 0; d < shape.size(); ++d)
+          if (shape[d] != a->shape[d] && shape[d] != 1) return false;
+        return true;
+      };
+      std::vector<int> same;
+      for (int i = 0; i < n; ++i)
+        if (i != index && broadcasts(values[static_cast<size_t>(i)]->shape)) same.push_back(i);
+      TensorPtr b;
+      std::string other;
+      if (!same.empty() && pick(3)) {
+        const int i = same[static_cast<size_t>(pick(static_cast<int>(same.size())))];
+        b = values[static_cast<size_t>(i)];
+        other = "v" + std::to_string(i);
+      } else if (pick(2)) {
+        const int c = pick(3);
+        b = constants[static_cast<size_t>(c)];
+        other = "c" + std::to_string(c);
+      } else {
+        b = input(a->shape);
+        other = "input";
+      }
+      const int op = pick(4);
+      add(op == 0 ? a + b : op == 1 ? a * b : op == 2 ? a - b : maximum(a, b),
+          std::string(1, "+*-m"[op]) + "(" + at + "," + other + ")");
+      break;
+    }
+    case 6: case 7: {
+      if (!rank) break;
+      const int axis = pick(rank);
+      const bool keep = pick(2);
+      const int kind = pick(3);
+      add(kind == 0 ? sum(a, {axis}, keep) : kind == 1 ? max(a, {axis}, keep) : mean(a, {axis}, keep),
+          std::string(kind == 0 ? "sum" : kind == 1 ? "max" : "mean") + "(" + at + "," + std::to_string(axis) +
+              (keep ? ",keep" : "") + ")");
+      if (keep && pick(2)) add(a - values.back(), "-(" + at + ",v" + std::to_string(values.size() - 1) + ")");
+      break;
+    }
+    case 8: case 9: {
+      if (!rank) break;
+      const int columns = std::vector<int>{1, 3, 8, 17, 64}[static_cast<size_t>(pick(5))];
+      add(matmul(a, input({a->shape.back(), columns})), "matmul(" + at + "," + std::to_string(columns) + ")");
+      break;
+    }
+    case 10:
+      if (rank >= 2) add(transpose(a), "transpose(" + at + ")");
+      break;
+    case 11:
+      if (rank) add(nn::softmax(a, -1), "softmax(" + at + ")");
+      break;
+    case 12:
+      if (rank) add(reshape(a, {checked_numel(a->shape)}), "flat(" + at + ")");
+      break;
+    case 13:
+      if (rank && a->shape[0] > 0) {
+        std::vector<float> ids;
+        for (int i = 0, count = 1 + pick(5); i < count; ++i) ids.push_back(static_cast<float>(pick(a->shape[0])));
+        const int count = static_cast<int>(ids.size());
+        add(gather(a, pick(2) ? tensor({count}, ids) : input({count}) * tensor(0.0f), 0), "gather(" + at + ")");
+      }
+      break;
+    case 14:
+      if (rank && a->shape.back() > 1) add(slice(a, rank - 1, 1, a->shape.back()), "slice(" + at + ")");
+      break;
+    case 15:
+      if (rank) {
+        std::vector<std::pair<int, int>> widths(static_cast<size_t>(rank), {0, 0});
+        widths.back() = {1, 2};
+        add(pad(a, widths), "pad(" + at + ")");
+      }
+      break;
+    case 16: {
+      auto unit = a->shape, wide = a->shape;
+      unit.insert(unit.begin(), 1);
+      wide.insert(wide.begin(), 3);
+      add(expand(reshape(a, unit), wide), "expand3(" + at + ")");
+      break;
+    }
+    case 17:
+      if (rank) add(cumsum(a, rank - 1), "cumsum(" + at + ")");
+      break;
+    case 18:
+      if (rank && spread && spread->shape.size() == a->shape.size() && spread->shape[0] == a->shape[0]) {
+        const int axis = pick(rank);
+        add(sum(a * spread, {axis}), "sum(" + at + "*expand(c)," + std::to_string(axis) + ")");
+      }
+      break;
+    }
+  }
+
+  std::vector<TensorPtr> roots() {
+    const std::vector<std::vector<int>> shapes{{4, 16}, {3, 33}, {8, 64}, {2, 3, 16}, {17}, {1, 300}, {64, 512}, {5, 1}};
+    auto shape = [&] { return shapes[static_cast<size_t>(pick(static_cast<int>(shapes.size())))]; };
+    for (int i = 0, count = 1 + pick(2); i < count; ++i) add(input(shape()), "input");
+    if (pick(2)) {
+      auto column = values[0]->shape;
+      column.back() = 1;
+      spread = expand(constants[static_cast<size_t>(pick(3))], column);
+      add(spread, "expand(c)");
+    }
+    for (int i = 0, count = 1 + pick(10); i < count; ++i) {
+      try {
+        grow();
+      } catch (const std::invalid_argument &) {
+      }
+    }
+    const int n = static_cast<int>(values.size());
+    std::vector<TensorPtr> out;
+    for (int i = 0, count = 1 + pick(4); i < count; ++i) {
+      const int r = n - 1 - std::min(n - 1, pick(2) ? 0 : pick(n));
+      out.push_back(values[static_cast<size_t>(r)]);
+      text += "root v" + std::to_string(r) + "; ";
+    }
+    if (pick(3) == 0) {
+      std::vector<TensorPtr> inputs;
+      for (const auto &v : values)
+        if (v->op == Op::ARRAY) inputs.push_back(v);
+      const auto last = values.back();
+      for (const auto &g : gradients(sum(last * last), inputs)) out.push_back(g);
+      text += "gradients of sum(v" + std::to_string(n - 1) + "^2); ";
+    }
+    if (spread && pick(2)) {
+      out.push_back(spread);
+      text += "root expand(c); ";
+    }
+    if (pick(4) == 0) {
+      const int c = pick(3);
+      out.push_back(constants[static_cast<size_t>(c)]);
+      text += "root c" + std::to_string(c) + "; ";
+    }
+    return out;
+  }
+};
+
+std::string cut_graph_difference(const program_detail::ProgramStage &stage, const GenerateOptions &options) {
+  const KernelPlan &recorded = stage.kernel.plan;
+  KernelPlan alone;
+  try {
+    alone = plan_stages(recorded.root, options.backend, options.schedule);
+  } catch (const std::exception &e) {
+    return std::string("the cut graph does not plan: ") + e.what();
+  }
+  if (alone.stages.size() != recorded.stages.size())
+    return "the cut graph plans " + std::to_string(alone.stages.size()) + " stages, not " +
+           std::to_string(recorded.stages.size());
+  const StagePlan &a = alone.stages[0], &b = recorded.stages.at(0);
+  const std::string plans = "\nalone:\n" + pretty_print_plan(alone) + "recorded:\n" + pretty_print_plan(recorded);
+  if (a.compute != b.compute) return "the compute differs" + plans;
+  if (a.destination_buffer != b.destination_buffer) return "the destination differs" + plans;
+  if (!(a.schedule == b.schedule)) return "the schedule differs" + plans;
+  if (a.reason != b.reason) return "the reason differs: " + a.reason + " alone, " + b.reason + " recorded";
+  if (a.read_buffers != b.read_buffers) return "the reads differ" + plans;
+  if (pretty_print_plan(alone) != pretty_print_plan(recorded)) return "the plan differs" + plans;
+  if (alone.buffer_specs.size() != recorded.buffer_specs.size()) return "the buffers differ" + plans;
+  for (size_t i = 0; i < alone.buffer_specs.size(); ++i) {
+    const auto &x = alone.buffer_specs[i], &y = recorded.buffer_specs[i];
+    if (x.role != y.role || x.shape != y.shape || x.source != y.source) return "buffer " + std::to_string(i) + " differs" + plans;
+  }
+  GenerateOptions named = options;
+  named.kernel_name = stage.kernel.kernel_name;
+  if (kernel_detail::render_plan(alone, named).source != stage.kernel.source) return "the source differs" + plans;
+  return {};
 }
 
-int main() {
+void forest_stages_match_cut_graphs(uint64_t seed, int forests) {
+  size_t programs = 0, stages = 0, multi_stage = 0, scheduled = 0, fused = 0;
+  HostRandom random(seed);
+  for (int f = 0; f < forests; ++f) {
+    Forest forest{random, {}, {}};
+    const auto roots = forest.roots();
+    for (const auto &[backend, backend_name] : {std::pair{genType::C, "C"}, std::pair{genType::CUDA, "CUDA"},
+                                                 std::pair{genType::WGSL, "WGSL"}})
+      for (auto mode : {ScheduleMode::Baseline, ScheduleMode::Default})
+        for (bool optimize : {false, true}) {
+          GenerateOptions options{backend};
+          options.schedule = mode;
+          options.optimize = optimize;
+          const auto plan = program_detail::plan_program(roots, options);
+          const std::string where = "forest " + std::to_string(f) + " of seed " + std::to_string(seed) + " (" +
+                                    backend_name + (mode == ScheduleMode::Baseline ? ", Baseline" : ", Default") +
+                                    (optimize ? ", optimized): " : "): ") + forest.text;
+          ++programs;
+          multi_stage += plan.stages.size() > 1;
+          for (size_t s = 0; s < plan.stages.size(); ++s) {
+            const auto &stage = plan.stages[s].kernel.plan.stages.at(0);
+            scheduled += !(stage.schedule == StageSchedule{});
+            fused += stage.compute && stage.compute != stage.value;
+            const auto difference = cut_graph_difference(plan.stages[s], options);
+            check(difference.empty(), "stage " + std::to_string(s) + " of " + where + ": " + difference);
+            ++stages;
+          }
+        }
+  }
+  std::cout << "Forest fuzz seed " << seed << ": " << forests << " forests, " << programs << " programs, "
+            << multi_stage << " with several stages, " << stages << " stages, "
+            << scheduled << " scheduled, " << fused << " fused\n";
+  check(multi_stage > 0 && scheduled > 0 && fused > 0, "the forests reach multi-stage, scheduled and fused stages");
+}
+
+void cut_graph_difference_rejects() {
+  GenerateOptions options{genType::C};
+  options.schedule = ScheduleMode::Default;
+  auto plan = program_detail::plan_program({matmul(tensor({64, 512}, std::vector<float>(64 * 512, 1)),
+                                                   tensor({512, 64}, std::vector<float>(512 * 64, 1)))},
+                                           options);
+  auto &stage = plan.stages.at(0);
+  check(cut_graph_difference(stage, options).empty(), "a planned stage matches its cut graph");
+  check(!(stage.kernel.plan.stages.at(0).schedule == StageSchedule{}), "the C matmul takes a schedule");
+  auto unscheduled = stage;
+  unscheduled.kernel.plan.stages.at(0).schedule = {};
+  check(cut_graph_difference(unscheduled, options).find("the schedule differs") == 0,
+        "a stage without the cut graph's schedule is rejected");
+  auto renamed = stage;
+  renamed.kernel.plan.stages.at(0).reason += " (changed)";
+  check(cut_graph_difference(renamed, options).find("the reason differs") == 0,
+        "a stage with another reason is rejected");
+  auto moved = stage;
+  ++moved.kernel.plan.stages.at(0).destination_buffer;
+  check(cut_graph_difference(moved, options).find("the destination differs") == 0,
+        "a stage with another destination is rejected");
+  auto twice = stage;
+  twice.kernel.plan.stages.push_back(twice.kernel.plan.stages.at(0));
+  check(cut_graph_difference(twice, options).find("the cut graph plans 1 stages, not 2") == 0,
+        "a recorded plan with another stage count is rejected");
+  auto edited = stage;
+  edited.kernel.source += "\n";
+  check(cut_graph_difference(edited, options).find("the source differs") == 0,
+        "a stage with other source is rejected");
+}
+}
+
+int main(int argc, char **argv) {
   try {
+    uint64_t seed = 20261122;
+    int forests = 400;
+    for (int i = 1; i < argc; i += 2) {
+      const std::string arg = argv[i];
+      if (i + 1 < argc && arg == "--seed") seed = std::stoull(argv[i + 1]);
+      else if (i + 1 < argc && arg == "--forests") forests = std::stoi(argv[i + 1]);
+      else throw std::invalid_argument("unknown or incomplete argument: " + arg);
+    }
     shared_forward();
     canonical_roots();
     arithmetic_order();
@@ -241,6 +515,8 @@ int main() {
     failure_recovery();
     rule_returns_its_argument();
     deep_forest();
+    cut_graph_difference_rejects();
+    forest_stages_match_cut_graphs(seed, forests);
     std::cout << "Program forest: " << checks << " checks passed\n";
     return 0;
   } catch (const std::exception &error) {
