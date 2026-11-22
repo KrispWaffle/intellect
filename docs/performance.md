@@ -2048,6 +2048,22 @@ same time as before, within 0.25 ms: 0.6 to 0.9 ms for the first call and
 about 45 ms for the training step, most of it outside the module. Loading the
 training step's 470 KB object in memory takes 0.45 ms.
 
+Since then clang is the only JIT compiler, and the JIT compiles a large C
+kernel or program as several files at once
+([loading modules](api.md#loading-modules)). Measured on 2026-11-22 on the same
+machine, main with GCC 15.2 and clang 21.1.8 against the change, which also
+compiles C with `-march=native -fno-unroll-loops`; medians of 20 samples
+([benchmark](https://github.com/KrispWaffle/intellect/tree/main/benchmarks/2026-11-22-clang-compile-time)):
+
+| Miss | GCC, one file | clang, one file | clang, split |
+|---|---:|---:|---:|
+| first `jit()` call, layer norm then log-softmax | 53.8 ms | 77.7 ms | 36.5 ms |
+| `JitKernel::compile` of a transformer's logits | 646 ms | 818 ms | 131 ms |
+| `Adam::compile` of its training step | 2312 ms | 3528 ms | 629 ms |
+
+Hits take 0.1 to 0.4 ms longer, for splitting the source and hashing the
+prelude each file repeats.
+
 ## CUDA reduction launch selection
 
 Under `Default`, the CUDA reduction rules of

@@ -654,8 +654,7 @@ many files as the process may use CPUs: `kernel-0.c` to `kernel-<n>.c` or
 `program-0.c` to `program-<n>.c`, or `kernel.c` or `program.c` when one file
 holds it all. Every file starts with the text before the kernel's first stage
 function, and the file with the kernel function also declares every stage. On the Ryzen 7 7800X3D a two-layer
-transformer's training step compiles in about a fifth of the time it takes in
-one file ([measurements](https://github.com/KrispWaffle/intellect/blob/main/benchmarks/2026-11-22-clang-compile-time/README.md)).
+transformer's training step compiles in 629 ms, against 3,528 ms in one file ([measurements](https://github.com/KrispWaffle/intellect/blob/main/benchmarks/2026-11-22-clang-compile-time/README.md)).
 
 On Linux x86-64 the JIT compiles each source to an object (`kernel.o` or
 `kernel-<i>.o`, `entry.o`, `program.o` or `program-<i>.o`, one compiler per
