@@ -31,13 +31,14 @@ struct CProgram {
 // Writes the program as portable C into dir, creating it if needed:
 //   NAME.h    declares void NAME(inputs..., results..., weights, state,
 //             workspace) and the sizes and offsets the caller needs
-//   NAME.c    the stages, called in order on one thread; it allocates
-//             nothing and calls only the libm functions its stages use
+//   NAME.c    the stages, called in order on one thread, and intellect's own
+//             math functions they use; it allocates nothing and calls only
+//             sqrtf and fabsf from libm
 //   NAME.bin  every other ARRAY the program reads, with the values it holds
 //             now, then each state's values, little-endian
 // The results equal a jit() function's on the CPU bit for bit when NAME.c is
-// built against the same libm without fast-math; docs/c-export.md lists the
-// conditions. Needs no C compiler.
+// built without fast-math; docs/c-export.md lists the conditions. Needs no C
+// compiler.
 void export_c(const std::string &name, const CProgram &program, const std::filesystem::path &dir);
 
 #endif
