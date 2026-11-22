@@ -270,7 +270,10 @@ specialization holds the values live at once rather than every value.
   when its `version` moved since its last upload
   ([unchanged inputs](cuda.md#unchanged-inputs)), so unchanged parameters stay
   on the device without a host copy or a comparison. It then runs the program's stages on one
-  stream and downloads each output. Set `compile.cuda.graphs` to replay a
+  stream and downloads each output. The function's specializations run in one
+  context, `compile.cuda.context` or one its first trace creates, and share one
+  device copy of each captured ARRAY tensor, so another input shape adds only
+  its own values ([measurements](https://github.com/KrispWaffle/intellect/tree/main/benchmarks/2026-11-22-jit-captured-copies)). Set `compile.cuda.graphs` to replay a
   call's launches as one CUDA graph. The program needs persistent device
   buffers and does not support tuning, so the constructor rejects
   `compile.cuda.tune.enabled`,

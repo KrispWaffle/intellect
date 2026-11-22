@@ -2,6 +2,7 @@
 #include "backends/cuda/program_internal.hpp"
 #include "runtime/program_storage.hpp"
 #include "runtime/capture_hooks.hpp"
+#include <algorithm>
 #include <array>
 #include <chrono>
 #include <cstring>
@@ -26,6 +27,17 @@ double elapsed(Clock::time_point start) {
 #endif
 }
 
+#if INTELLECT_ENABLE_CUDA
+struct CapturedCopy {
+  DeviceAllocation memory;
+  size_t bytes;
+  std::optional<std::uint64_t> uploaded_version;
+  // Set when a program that read it could not drain: never free it.
+  bool abandoned = false;
+  ~CapturedCopy() { if (abandoned) memory.abandon(); }
+};
+#endif
+
 struct ProgramExecutor::Impl {
   program_detail::ProgramPlan plan;
   CudaJitOptions options;
@@ -46,6 +58,7 @@ struct ProgramExecutor::Impl {
   std::shared_ptr<ContextState> state;
   std::vector<CudaJitKernel> modules;
   std::vector<DeviceAllocation> values;
+  std::vector<std::shared_ptr<CapturedCopy>> copies;
   std::vector<std::vector<DeviceAllocation>> scratch;
   struct Arguments {
     std::vector<CUdeviceptr> pointers;
@@ -74,6 +87,7 @@ struct ProgramExecutor::Impl {
       for (auto &v : values) {
         if (drained == CUDA_SUCCESS) v.clear(op); else v.abandon();
       }
+      if (drained != CUDA_SUCCESS) abandon_copies();
       for (auto &slots : scratch) for (auto &s : slots) {
         if (drained == CUDA_SUCCESS) s.clear(op); else s.abandon();
       }
@@ -84,15 +98,29 @@ struct ProgramExecutor::Impl {
     } catch (...) {
       for (auto &module : modules) ProgramAccess::abandon(module);
       for (auto &v : values) v.abandon();
+      abandon_copies();
       for (auto &slots : scratch) for (auto &s : slots) s.abandon();
     }
+  }
+
+  void abandon_copies() noexcept {
+    for (auto &copy : copies)
+      if (copy) copy->abandoned = true;
+  }
+
+  CUdeviceptr pointer(ValueId id, unsigned side) const {
+    return copies[id] ? copies[id]->memory.pointer() : values[mapping[side][id]].pointer();
   }
 
   void failed(ContextOperation &op) noexcept {
     committable = false;
     const auto drained = stream_sync(stream);
     cleanup_result(drained, op.state());
-    if (drained != CUDA_SUCCESS) usable = false;
+    if (drained == CUDA_SUCCESS) return;
+    usable = false;
+    // Its undrained uploads may still write copies that other programs read.
+    if (std::any_of(copies.begin(), copies.end(), [](const auto &copy) { return bool(copy); }))
+      op.state().poisoned = true;
   }
 
   void enqueue(ContextOperation &op, bool capture, bool timed) {
@@ -157,13 +185,20 @@ struct ProgramExecutor::Impl {
 };
 
 ProgramExecutor::ProgramExecutor(program_detail::ProgramPlan plan, CudaJitOptions options,
-    std::vector<std::pair<ValueId, ValueId>> swaps) : impl(std::make_unique<Impl>()) {
+    std::vector<std::pair<ValueId, ValueId>> swaps, std::shared_ptr<CapturedCopies> captured,
+    std::span<const ValueId> captured_values) : impl(std::make_unique<Impl>()) {
   if (source_capture::on_unsupported) source_capture::on_unsupported("CUDA Program execution");
   program_detail::validate_program(plan);
   if (options.device < 0) reject("device index must be nonnegative");
   if (options.context && options.context->device() != options.device)
     reject("context belongs to another device");
   if (!options.reuse_device_buffers) reject("persistent device buffers are required");
+  if (!captured_values.empty() && !captured) reject("captured values require captured copies");
+  if (captured && options.context &&
+      ProgramAccess::state(*options.context) != ProgramAccess::state(captured->context))
+    reject("captured copies belong to another context");
+  if (captured && captured->context.device() != options.device)
+    reject("captured copies belong to another device");
   if (options.tune.enabled) reject("program tuning is not supported");
   if (options.tune.budget.count() < 0 || options.tune.budget.count() > 5000)
     reject("tuning budget must be between 0 and 5000 milliseconds");
@@ -186,6 +221,12 @@ ProgramExecutor::ProgramExecutor(program_detail::ProgramPlan plan, CudaJitOption
     swapped[before] = swapped[after] = true;
     p.state_inputs.push_back(before);
   }
+  std::vector<bool> sharing(plan.values.size(), false);
+  for (ValueId id : captured_values) {
+    if (id >= plan.values.size() || !plan.values[id].input || swapped[id] || sharing[id])
+      reject("captured values must be distinct external inputs outside state swaps");
+    sharing[id] = true;
+  }
   p.plan = std::move(plan);
   p.options = std::move(options);
   for (const auto &value : p.plan.values) p.bytes.push_back(program_detail::value_bytes(value));
@@ -198,7 +239,8 @@ ProgramExecutor::ProgramExecutor(program_detail::ProgramPlan plan, CudaJitOption
   p.readable = storage.readable;
   p.uploaded_versions.resize(p.plan.values.size());
 #if INTELLECT_ENABLE_CUDA
-  auto context = p.options.context ? *p.options.context : CudaContext::create(p.options.device);
+  auto context = captured ? captured->context
+                          : p.options.context ? *p.options.context : CudaContext::create(p.options.device);
   p.state = ProgramAccess::state(context);
   auto module_options = p.options;
   module_options.context = context;
@@ -217,10 +259,26 @@ ProgramExecutor::ProgramExecutor(program_detail::ProgramPlan plan, CudaJitOption
   check(cuStreamCreate(&p.stream, CU_STREAM_NON_BLOCKING), "cuStreamCreate program", &op.state());
   check(cuEventCreate(&p.start, CU_EVENT_DEFAULT), "cuEventCreate program", &op.state());
   check(cuEventCreate(&p.stop, CU_EVENT_DEFAULT), "cuEventCreate program", &op.state());
+  std::vector<bool> borrowed(storage.slot_bytes.size(), false);
+  for (ValueId id : captured_values) borrowed[p.mapping[0][id]] = true;
   p.values.reserve(storage.slot_bytes.size());
-  for (auto bytes : storage.slot_bytes) {
-    p.values.emplace_back(p.state); p.values.back().allocate(op, bytes);
+  for (size_t slot = 0; slot < storage.slot_bytes.size(); ++slot) {
+    p.values.emplace_back(p.state);
+    if (!borrowed[slot]) p.values.back().allocate(op, storage.slot_bytes[slot]);
   }
+  p.copies.resize(p.plan.values.size());
+  for (ValueId id : captured_values) {
+    auto &entry = captured->copies[p.plan.values[id].input.get()];
+    auto &copy = p.copies[id];
+    copy = entry.lock();
+    if (!copy || copy->bytes != p.bytes[id]) {
+      copy = std::make_shared<CapturedCopy>(DeviceAllocation(p.state), p.bytes[id]);
+      copy->memory.allocate(op, p.bytes[id]);
+      entry = copy;
+    }
+  }
+  if (captured)
+    std::erase_if(captured->copies, [](const auto &entry) { return entry.second.expired(); });
   p.scratch.resize(p.modules.size());
   for (size_t i = 0; i < p.modules.size(); ++i) {
     const auto &sizes = ProgramAccess::scratch(p.modules[i]).slot_bytes;
@@ -253,7 +311,7 @@ ProgramExecutor::ProgramExecutor(program_detail::ProgramPlan plan, CudaJitOption
             a.pointers[b.argument_index] = p.scratch[i][*slot].pointer();
         }
         else
-          a.pointers[b.argument_index] = p.values[p.mapping[parity][stage.binding_values[b.argument_index]]].pointer();
+          a.pointers[b.argument_index] = p.pointer(stage.binding_values[b.argument_index], parity);
       }
       for (size_t j = 0; j < a.pointers.size(); ++j) a.addresses[j] = &a.pointers[j];
     }
@@ -303,14 +361,20 @@ void ProgramExecutor::upload_inputs(std::span<const program_detail::ProgramUploa
     const auto id = entry.value;
     const Tensor &tensor = *p.plan.values[id].input;
     const bool captured = tensor.has_storage() && tensor.bytes().data() == entry.data.data();
-    if (skip_unchanged && captured && p.ready[p.slot(id)] && p.uploaded_versions[id] == tensor.version)
+    const auto &copy = p.copies[id];
+    const bool current = copy ? copy->uploaded_version == tensor.version
+                              : p.ready[p.slot(id)] && p.uploaded_versions[id] == tensor.version;
+    if (skip_unchanged && captured && current) {
+      p.ready[p.slot(id)] = true;
       continue;
+    }
     changed.push_back(entry);
     versions.push_back(skip_unchanged && captured ? std::optional(tensor.version) : std::nullopt);
   }
   if (!changed.empty()) {
     for (const auto &[id, input] : changed) {
       p.uploaded_versions[id].reset();
+      if (p.copies[id]) p.copies[id]->uploaded_version.reset();
       p.ready[p.slot(id)] = false;
     }
     try {
@@ -320,7 +384,7 @@ void ProgramExecutor::upload_inputs(std::span<const program_detail::ProgramUploa
         if (!bytes) continue;
         // The driver stages a pageable async source before the call returns.
         test::record_call(test::DriverCall::HtoD);
-        check(cuMemcpyHtoDAsync(p.values[p.slot(id)].pointer(), input.data(), bytes, p.stream),
+        check(cuMemcpyHtoDAsync(p.pointer(id, p.parity), input.data(), bytes, p.stream),
               "cuMemcpyHtoDAsync program", &op.state());
         enqueued = true;
         test::record_transfer(test::DriverCall::HtoD, bytes);
@@ -333,7 +397,7 @@ void ProgramExecutor::upload_inputs(std::span<const program_detail::ProgramUploa
   for (size_t i = 0; i < changed.size(); ++i) {
     const auto id = changed[i].value;
     p.ready[p.slot(id)] = true;
-    p.uploaded_versions[id] = versions[i];
+    (p.copies[id] ? p.copies[id]->uploaded_version : p.uploaded_versions[id]) = versions[i];
   }
   if (!p.uploads_pending) p.times.upload_ms = 0;
   if (!inputs.empty()) {
@@ -371,7 +435,7 @@ void ProgramExecutor::download(std::span<const program_detail::ProgramDownload> 
           if (!bytes) continue;
           test::record_call(test::DriverCall::DtoH);
           check(cuMemcpyDtoHAsync(p.download_staging.data() + offsets[i],
-                                  p.values[p.slot(id)].pointer(), bytes, p.stream),
+                                  p.pointer(id, p.parity), bytes, p.stream),
                 "cuMemcpyDtoHAsync program", &op.state());
           test::record_transfer(test::DriverCall::DtoH, bytes);
           if (test::fault(test::FaultPoint::ProgramDownload))

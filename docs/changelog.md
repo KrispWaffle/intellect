@@ -177,6 +177,9 @@ collapsed. -->
 
     ### Performance
 
+    - A CUDA `jit()` function's shape specializations share one context and one
+      device copy of each captured tensor. GPT-2 at a second prompt length adds 294 MiB
+      instead of 734 MiB, or 871 MiB without a given context (RTX 3060 Ti). ([#293](https://github.com/KrispWaffle/intellect/pull/293))
     - On Linux x86-64 the CPU JIT loads the compiler's objects in memory instead of
       linking a shared library, so a cache miss skips the linker: the first `jit()` call
       of a layer norm and log-softmax drops from 66.7 to 58.0 ms with GCC and from 131.7

@@ -631,6 +631,41 @@ void function_write_back(bool graphs) {
   }
 }
 
+void undrained_copies() {
+  auto w = tensor({3}, {1, 2, 3});
+  auto a = plan_program({w + tensor({3}, {4, 5, 6})}, code());
+  auto b = plan_program({sum(w * tensor({3}, {7, 8, 9}))}, code());
+  auto copies = std::make_shared<cuda_detail::CapturedCopies>(CudaContext::create());
+  const ValueId wa = input_id(a, w), wb = input_id(b, w);
+  CudaJitOptions elsewhere;
+  elsewhere.device = 1;
+  rejects<std::invalid_argument>([&] { ProgramExecutor e(a, elsewhere, {}, copies, std::span(&wa, 1)); },
+                                 "captured copies on another device");
+  auto first = std::make_unique<ProgramExecutor>(a, CudaJitOptions{}, std::vector<std::pair<ValueId, ValueId>>{},
+                                                 copies, std::span(&wa, 1));
+  std::unique_ptr<ProgramExecutor> second;
+  uint64_t owned = 0;
+  {
+    ScopedDriverProbe probe;
+    second = std::make_unique<ProgramExecutor>(b, CudaJitOptions{}, std::vector<std::pair<ValueId, ValueId>>{},
+                                               copies, std::span(&wb, 1));
+    owned = calls(probe.counters(), DriverCall::Allocate);
+  }
+  {
+    ScopedDriverProbe probe;
+    probe.fail_on(FaultPoint::Drain);
+    first.reset();
+    check(probe.counters().injected_failures == 1 && calls(probe.counters(), DriverCall::ModuleUnload) == 0,
+          "a program that cannot drain unloads nothing");
+  }
+  {
+    ScopedDriverProbe probe;
+    second.reset();
+    check(calls(probe.counters(), DriverCall::Free) == owned,
+          "the last program sharing a copy an undrained program read frees only its own memory");
+  }
+}
+
 void context_owned_host_cleanup() {
   CallerContext caller;
   ScopedDriverProbe probe;
@@ -689,6 +724,7 @@ int main(int argc, char **argv) {
     allocation_and_execution_failure();
     adam_transaction(false); adam_transaction(true);
     function_write_back(false); function_write_back(true);
+    undrained_copies();
     context_owned_host_cleanup();
     std::cout << "CUDA program: " << checks << " checks passed\n";
     return 0;
