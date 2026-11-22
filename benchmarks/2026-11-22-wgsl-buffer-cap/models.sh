@@ -52,6 +52,10 @@ suite)
 control)
   run control 7 $intellect "$HERE/sweep.cpp"
   echo "control: $(grep -c '|' "$WORK/control-7.log") plans" >> "$OUT"
+  if ! grep -q 'EXP cap split' "$WORK/control-7.log"; then
+    echo "the control printed no split: is cap.patch applied?" >&2
+    exit 1
+  fi
   ;;
 *) echo "GROUP is examples, suite or control" >&2; exit 2 ;;
 esac

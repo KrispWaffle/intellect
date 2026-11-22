@@ -2,11 +2,12 @@
 // line per plan: name, schedule, stages, launches, widest binding count.
 // With --time, also runs each named plan on Dawn (adapter 0) and prints its
 // median microseconds per run and its largest error against the CPU, from a
-// run into a NaN-poisoned output after the timed ones. Exits 1 when a plan
+// run after the timed ones whose host and device outputs hold NaN. Exits 1 when a plan
 // fails, mismatches the CPU, or a named plan is missing.
 //   sweep.cpp                 list every plan
 //   sweep.cpp --time NAMES... time the plans whose "name|schedule" key is listed
 #include "intellect.hpp"
+#include "backends/webgpu/runtime_test.hpp"
 #include "../../tests/support/numeric_cases.cpp"
 #include "../../tests/support/schedule_cases.hpp"
 #include <algorithm>
@@ -132,6 +133,13 @@ std::vector<Graph> graphs() {
   return out;
 }
 
+// Uploads the NaN-filled output into the kernel's device output before the
+// run, so a dispatch that writes nothing reads back NaN.
+struct DevicePoison {
+  DevicePoison() { webgpu_detail::test::upload_output_before_run(true); }
+  ~DevicePoison() { webgpu_detail::test::upload_output_before_run(false); }
+};
+
 const char *mode_name(ScheduleMode mode) { return mode == ScheduleMode::Baseline ? "baseline" : "default"; }
 
 double time_us(const Kernel &kernel, std::span<float> out) {
@@ -173,8 +181,11 @@ int main(int argc, char **argv) {
           const auto kernel = Kernel::compile(g.root, compile);
           std::vector<float> out(kernel.generated().bindings.back().numel);
           const double us = time_us(kernel, out);
-          std::fill(out.begin(), out.end(), std::numeric_limits<float>::quiet_NaN());
-          kernel.run_into(out);
+          {
+            DevicePoison poison;
+            std::fill(out.begin(), out.end(), std::numeric_limits<float>::quiet_NaN());
+            kernel.run_into(out);
+          }
           const auto want = Kernel::compile(g.root, Device::cpu()).run();
           double error = 0;
           bool matches = out.size() == want.size();

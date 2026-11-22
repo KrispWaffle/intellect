@@ -9,9 +9,9 @@ on the RTX 5070, whose Dawn device allows 16 buffers per stage.
 | File | What |
 |---|---|
 | `cap.patch` | for this experiment only: reads the cap from `INTELLECT_EXP_WGSL_READS` instead of 7, and prints `EXP cap split` to stderr each time the cap splits a stage |
-| `sweep.cpp` | plans every shared numeric, schedule, strict, lane and one-output case, the gradients of an MLP, layer norm, RMS norm, attention, five convolutions and four pools, PR #201's binding cases and two large wide graphs, as WGSL under `Baseline` and `Default`, and prints each plan's stages and widest binding. With `--time` it runs the named plans on Dawn, 20 warm-up runs and then the median of 15 rounds of 50 runs, then runs once more into a NaN-poisoned output and exits 1 unless that matches the CPU within 1e-4 relative |
+| `sweep.cpp` | plans every shared numeric, schedule, strict, lane and one-output case, the gradients of an MLP, layer norm, RMS norm, attention, five convolutions and four pools, PR #201's binding cases and two large wide graphs, as WGSL under `Baseline` and `Default`, and prints each plan's stages and widest binding. With `--time` it runs the named plans on Dawn, 20 warm-up runs and then the median of 15 rounds of 50 runs, then runs once more with NaN in its host and device outputs and exits 1 unless that matches the CPU within 1e-4 relative |
 | `run.sh` | lists every plan with the cap at 7 reads and at 15, then times the plans that differ, 3 rounds alternating the caps; fails when no plan differs |
-| `models.sh` | counts the cap's splits in real WebGPU programs: Stable Diffusion and GPT-2 with both caps, SmolLM2, every `benchmarks/suite` program, and `sweep.cpp` as a control |
+| `models.sh` | counts the cap's splits in real WebGPU programs: Stable Diffusion and GPT-2 with both caps, SmolLM2, every `benchmarks/suite` program, and `sweep.cpp` as a control, which fails unless it splits |
 | `results-sweep-diff.txt`, `results-plans.txt`, `results-models.txt` | their output |
 
 ```sh
@@ -58,10 +58,10 @@ matches the CPU under both caps (largest relative error 2.8e-6).
 
 | Plan | Stages, 8 / 16 | 8 buffers | 16 buffers | Ratio | Difference |
 |---|---|---|---|---|---|
-| `inputs_9`, `inputs_12` (4 plans) | 2 / 1 | 39.8 to 52.3 | 32.5 to 39.2 | 1.16 to 1.20 | 5.4 to 6.7 us |
-| binding cases with 4x64 tensors (15 plans) | 2-4 / 1-2 | 39.9 to 55.5 | 32.8 to 42.8 | 1.00 to 1.16 | 0.1 to 5.9 us |
-| `concat` of 12 tensors of 4 MB (2 plans) | 2 / 1 | 3852 to 3938 | 3656 to 3683 | 1.05 to 1.06 | 197 to 223 us |
-| sum of 12 products of 4 MB tensors (2 plans) | 3 / 1 | 400 to 405 | 392 to 402 | 1.01 to 1.02 | 2.4 to 5.9 us |
+| `inputs_9`, `inputs_12` (4 plans) | 2 / 1 | 39.8 to 40.7 | 32.5 to 34.5 | 1.18 to 1.22 | 6.0 to 7.1 us |
+| binding cases with 4x64 tensors (15 plans) | 2-4 / 1-2 | 39.9 to 54.3 | 32.8 to 42.5 | 1.00 to 1.20 | 0.1 to 6.8 us |
+| `concat` of 12 tensors of 4 MB (2 plans) | 2 / 1 | 3801 to 3934 | 3663 to 3733 | 1.05 to 1.06 | 176 to 208 us |
+| sum of 12 products of 4 MB tensors (2 plans) | 3 / 1 | 400 to 403 | 393 to 400 | 1.01 to 1.02 | 4.9 to 8.2 us |
 
 The ratio and the difference compare each plan's middle process under the
 two caps. `results-plans.txt` has every row. A small kernel's whole run, a
