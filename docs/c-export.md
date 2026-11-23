@@ -42,9 +42,9 @@ keyword, and is none of `weights`, `state` and `workspace`. No two names may
 be the same in capitals, since each also names macros:
 
 - `inputs` are ARRAY tensors the caller passes on every call. A float32
-  input is a `const float *`; an [f16 or bf16 input](operations.md#f16-and-bf16-inputs)
-  is a `const unsigned short *` to its bit patterns, which the stages widen as
-  they load. An input no stage reads stays a parameter, which the call
+  input is a `const float *`; an [f16 or bf16 input](operations.md#narrow-inputs)
+  is a `const unsigned short *` to its bit patterns, and a u8 or u4 input a
+  `const unsigned char *` to its bytes, which the stages widen as they load. An input no stage reads stays a parameter, which the call
   ignores.
 - `results` are values each call writes in full, each a `float *`. A result
   that is an input, or another result, gets a copy stage of its own.
@@ -81,7 +81,7 @@ and shape and each weight's offset, type and shape.
 Every value starts at a multiple of `NAME_ALIGNMENT` (64) bytes within its
 block, so no two values share a cache line, but a block needs only float
 alignment, which `malloc` gives. `NAME.c` reads each value through its own
-type, `float` or `unsigned short`, so back the blocks with memory that has no
+type, `float`, `unsigned short` or `unsigned char`, so back the blocks with memory that has no
 declared C type: `malloc`'d memory that `fread` fills, as below, or a linker
 section that holds `NAME.bin` in flash and that the program reaches through a
 pointer. An array declared with another type, such as the `unsigned char` array

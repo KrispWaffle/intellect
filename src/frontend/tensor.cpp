@@ -265,6 +265,10 @@ std::shared_ptr<Tensor> tensor(std::vector<int> shape, StorageType type,
                                std::vector<std::uint16_t> bits) {
   return std::make_shared<Tensor>(std::move(shape), type, std::move(bits));
 }
+std::shared_ptr<Tensor> packed(std::vector<int> shape, StorageType type,
+                               std::vector<std::uint8_t> bytes) {
+  return std::make_shared<Tensor>(std::move(shape), type, std::move(bytes));
+}
 
 const char *storage_name(StorageType type) {
   switch (type) {
@@ -274,12 +278,19 @@ const char *storage_name(StorageType type) {
     return "f16";
   case StorageType::BF16:
     return "bf16";
+  case StorageType::U8:
+    return "u8";
+  case StorageType::U4:
+    return "u4";
   }
   return "an unknown storage type";
 }
 
 std::uint32_t tensor_detail::element_code(std::span<const std::byte> bytes, StorageType type, size_t i) {
-  if (storage_bits(type) == 16) {
+  const int bits = storage_bits(type);
+  if (bits <= 8)
+    return std::to_integer<std::uint32_t>(bytes[i * bits / 8]) >> (i * bits % 8) & (0xFFu >> (8 - bits));
+  if (bits == 16) {
     std::uint16_t code;
     std::memcpy(&code, bytes.data() + i * sizeof code, sizeof code);
     return code;
@@ -303,6 +314,9 @@ std::uint32_t tensor_detail::widen_bits(std::uint32_t code, StorageType type) {
       return sign | 0x7F800000 | mantissa << 13;
     return sign | (exponent + 112) << 23 | mantissa << 13;
   }
+  case StorageType::U8:
+  case StorageType::U4:
+    return std::bit_cast<std::uint32_t>(static_cast<float>(code));
   }
   throw std::logic_error(std::string("widen_bits of ") + storage_name(type) + " storage");
 }
@@ -385,7 +399,7 @@ Tensor::Tensor(std::vector<int> shape_, std::vector<float> values)
 Tensor::Tensor(std::vector<int> shape_, StorageType type, std::vector<std::uint16_t> bits)
     : Tensor(Op::ARRAY, std::move(shape_)) {
   checked_numel(shape);
-  if (type != StorageType::F16 && type != StorageType::BF16)
+  if (storage_bits(type) != 16)
     throw std::invalid_argument(std::string("a tensor of 16-bit patterns needs f16 or bf16 "
                                             "storage, not ") + storage_name(type));
   if (bits.size() != static_cast<size_t>(numel()))
@@ -396,6 +410,24 @@ Tensor::Tensor(std::vector<int> shape_, StorageType type, std::vector<std::uint1
   narrow.resize(bits.size() * sizeof bits[0]);
   if (!bits.empty())
     std::memcpy(narrow.data(), bits.data(), narrow.size());
+}
+
+Tensor::Tensor(std::vector<int> shape_, StorageType type, std::vector<std::uint8_t> bytes)
+    : Tensor(Op::ARRAY, std::move(shape_)) {
+  const auto count = static_cast<size_t>(checked_numel(shape));
+  const int bits = storage_bits(type);
+  if (bits > 8)
+    throw std::invalid_argument(std::string("packed() needs a storage type of 8 bits or fewer, not ") +
+                                storage_name(type));
+  if (bytes.size() != storage_size(type, count))
+    throw std::invalid_argument("packed() of shape " + shape_to_str(shape) + " needs " +
+                                std::to_string(storage_size(type, count)) + " bytes of " + storage_name(type) +
+                                ", got " + std::to_string(bytes.size()));
+  if (const size_t used = count * bits % 8; used && bytes.back() >> used)
+    throw std::invalid_argument(std::string("packed(): the bits past the last ") + storage_name(type) +
+                                " element of the last byte must be zero");
+  stored = type;
+  narrow = std::move(bytes);
 }
 static const std::shared_ptr<Tensor> &operand(const std::shared_ptr<Tensor> &a,
                                               const char *what) {
@@ -444,7 +476,7 @@ std::span<const float> Tensor::values() const {
                            op_to_str(op));
   if (stored != StorageType::F32)
     throw std::logic_error(std::string("values() of a ") + storage_name(stored) +
-                           " ARRAY, which holds 16-bit patterns: read bytes(), or "
+                           " ARRAY, which holds no float32 values: read bytes(), or "
                            "widen() it to float32");
   if (!has_storage())
     throw std::logic_error("values() of an ARRAY placeholder without storage");

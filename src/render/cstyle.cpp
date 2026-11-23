@@ -14,14 +14,17 @@ static const struct {
   const char *parameters;
 } builtin_functions[] = {{Op::SQRT, "sqrtf", "float"}, {Op::ABS, "fabsf", "float"}, {Op::POW, "powf", "float, float"}};
 
-// Built from two halves rather than shifted, bf16 kept SmolLM2-1.7B's CPU
-// decode kernels at 224 ms per token under GCC 15 -O2, against 284 ms. For an
-// f16 subnormal the f16 multiply reads a float32 subnormal, so it is exact
-// only without denormals-are-zero.
+// name(code) widens a narrow element's code, with definition emitted once
+// before the stages. Built from two halves rather than shifted, bf16 kept
+// SmolLM2-1.7B's CPU decode kernels at 224 ms per token under GCC 15 -O2,
+// against 284 ms. For an f16 subnormal the f16 multiply reads a float32
+// subnormal, so it is exact only without denormals-are-zero.
 static const struct {
   StorageType storage;
   const char *name, *definition;
 } c_widenings[] = {
+    {StorageType::U8, "(float)", ""},
+    {StorageType::U4, "(float)", ""},
     {StorageType::BF16, "intellect_bf16",
      "#ifndef intellect_bf16\n"
      "#define intellect_bf16 intellect_bf16\n"
@@ -61,7 +64,7 @@ static std::optional<float> exact_exponent(const IOp &pow) {
 }
 
 std::string c_pointer_type(StorageType storage) {
-  return storage == StorageType::F32 ? "float *" : "const unsigned short *";
+  return storage == StorageType::F32 ? "float *" : std::string("const ") + c_element_type(storage) + " *";
 }
 
 std::string CodegenC::float_literal(float val) {
@@ -512,8 +515,8 @@ void CodegenC::emit_op(const KernelInfo &info, const IOp &u) {
     const std::string at = spelled_by_load(index)
                                ? "(long long)" + val(index.src[0]) + " + " + val(index.src[1])
                                : val(u.src[1]);
-    std::string read = val(u.src[0]) + "[" + at + "]";
     const StorageType storage = info.storage[std::get<int>(u.src[0]->arg)];
+    std::string read = c_element_code(val(u.src[0]), at, storage);
     for (const auto &w : c_widenings)
       if (w.storage == storage)
         read = std::string(w.name) + "(" + read + ")";

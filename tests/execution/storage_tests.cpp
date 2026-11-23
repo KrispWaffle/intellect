@@ -39,22 +39,40 @@ struct Config {
   bool required = false;
 } config;
 
-constexpr StorageType narrow_types[] = {StorageType::F16, StorageType::BF16};
+constexpr StorageType narrow_types[] = {StorageType::F16, StorageType::BF16, StorageType::U8, StorageType::U4};
 
 std::string name(StorageType type) { return storage_name(type); }
 
-std::vector<std::uint16_t> all_patterns() {
-  std::vector<std::uint16_t> bits(65536);
-  for (size_t i = 0; i < bits.size(); ++i)
-    bits[i] = static_cast<std::uint16_t>(i);
-  return bits;
+bool integer(StorageType type) { return type == StorageType::U8 || type == StorageType::U4; }
+
+std::vector<std::uint32_t> all_codes(StorageType type) {
+  std::vector<std::uint32_t> codes(size_t(1) << storage_bits(type));
+  for (size_t i = 0; i < codes.size(); ++i)
+    codes[i] = static_cast<std::uint32_t>(i);
+  return codes;
 }
 
-std::shared_ptr<Tensor> every_pattern(StorageType type) { return tensor({65536}, type, all_patterns()); }
+// Element i of a type narrower than a byte is bits i * b % 8 of byte i * b / 8.
+std::shared_ptr<Tensor> codes_tensor(std::vector<int> shape, StorageType type, const std::vector<std::uint32_t> &codes) {
+  const int bits = storage_bits(type);
+  if (bits == 16) return tensor(std::move(shape), type, std::vector<std::uint16_t>(codes.begin(), codes.end()));
+  std::vector<std::uint8_t> bytes((codes.size() * bits + 7) / 8);
+  for (size_t i = 0; i < codes.size(); ++i)
+    bytes[i * bits / 8] = static_cast<std::uint8_t>(bytes[i * bits / 8] | codes[i] << (i * bits % 8));
+  return packed(std::move(shape), type, std::move(bytes));
+}
+
+std::shared_ptr<Tensor> every_code(StorageType type) {
+  const auto codes = all_codes(type);
+  return codes_tensor({static_cast<int>(codes.size())}, type, codes);
+}
 
 std::uint32_t bits_of(float value) { return std::bit_cast<std::uint32_t>(value); }
 
-std::uint32_t defined_bits(std::uint16_t h, StorageType type) {
+std::vector<float> floats(const std::shared_ptr<Tensor> &t) { return {t->values().begin(), t->values().end()}; }
+
+std::uint32_t defined_bits(std::uint32_t h, StorageType type) {
+  if (integer(type)) return bits_of(static_cast<float>(h));
   const int mantissa_bits = type == StorageType::F16 ? 10 : 7;
   const int exponent_bits = 15 - mantissa_bits, bias = (1 << (exponent_bits - 1)) - 1;
   const std::uint32_t sign = h >> 15, exponent = (h >> mantissa_bits) & ((1u << exponent_bits) - 1),
@@ -69,17 +87,19 @@ std::uint32_t defined_bits(std::uint16_t h, StorageType type) {
 
 void widen_matches_definition() {
   for (const StorageType type : narrow_types) {
-    const auto wide = widen(every_pattern(type));
-    check(wide->storage_type() == StorageType::F32 && wide->shape == std::vector<int>{65536},
+    const int count = 1 << storage_bits(type);
+    const auto wide = widen(every_code(type));
+    check(wide->storage_type() == StorageType::F32 && wide->shape == std::vector<int>{count},
           name(type) + " widens to a float32 ARRAY of its shape");
     const auto values = wide->values();
     for (size_t i = 0; i < values.size(); ++i)
-      check(bits_of(values[i]) == defined_bits(static_cast<std::uint16_t>(i), type),
-            name(type) + " pattern " + std::to_string(i) + " widens to its defined value");
+      check(bits_of(values[i]) == defined_bits(static_cast<std::uint32_t>(i), type),
+            name(type) + " code " + std::to_string(i) + " widens to its defined value");
   }
   check(defined_bits(0x0001, StorageType::F16) == bits_of(0x1p-24f) &&
             defined_bits(0x7C01, StorageType::F16) == 0x7F802000u &&
-            defined_bits(0x8001, StorageType::BF16) == 0x80010000u,
+            defined_bits(0x8001, StorageType::BF16) == 0x80010000u &&
+            defined_bits(15, StorageType::U4) == bits_of(15.0f),
         "the definition itself gives known values");
 }
 
@@ -103,7 +123,7 @@ void tensors() {
         "constants, placeholders and every operation are float32");
 
   for (const StorageType type : narrow_types) {
-    const auto t = tensor({2}, type, {1, 2});
+    const auto t = codes_tensor({2}, type, {1, 2});
     const auto message = rejects<std::logic_error>([&] { t->values(); }, "values() of " + name(type));
     check(message.find(name(type)) != std::string::npos && message.find("widen") != std::string::npos,
           "values() names the storage and widen(): " + message);
@@ -122,6 +142,27 @@ void tensors() {
   const auto empty = tensor({0, 3}, StorageType::F16, {});
   check(empty->has_storage() && empty->bytes().empty() && widen(empty)->shape == std::vector<int>{0, 3},
         "an empty f16 tensor widens to an empty float32 tensor");
+
+  const auto q = packed({5}, StorageType::U4, {0x21, 0x43, 0x05});
+  const auto q_bytes = q->bytes();
+  check(q->op == Op::ARRAY && q->has_storage() && q->storage_type() == StorageType::U4 && q_bytes.size() == 3 &&
+            std::to_integer<int>(q_bytes[1]) == 0x43,
+        "a u4 tensor holds its bytes as given");
+  check(floats(widen(q)) == std::vector<float>{1, 2, 3, 4, 5}, "u4 packs two codes a byte, the low nibble first");
+  check(floats(widen(packed({3}, StorageType::U8, {0, 200, 255}))) == std::vector<float>{0, 200, 255},
+        "u8 codes widen to their values");
+  rejects_exactly<std::invalid_argument>([] { packed({5}, StorageType::U4, {0x21, 0x43}); }, "too few u4 bytes");
+  rejects_exactly<std::invalid_argument>([] { packed({5}, StorageType::U4, {0x21, 0x43, 0x05, 0}); },
+                                         "too many u4 bytes");
+  rejects_exactly<std::invalid_argument>([] { packed({5}, StorageType::U4, {0x21, 0x43, 0x15}); },
+                                         "a set bit past the last u4 element");
+  rejects_exactly<std::invalid_argument>([] { packed({2}, StorageType::U8, {1}); }, "too few u8 bytes");
+  rejects_exactly<std::invalid_argument>([] { packed({2}, StorageType::F16, {0, 0, 0, 0}); }, "f16 from bytes");
+  rejects_exactly<std::invalid_argument>([] { packed({1}, StorageType::F32, {0, 0, 0, 0}); }, "f32 from bytes");
+  rejects_exactly<std::invalid_argument>([] { tensor({2}, StorageType::U8, {1, 2}); }, "u8 from 16-bit patterns");
+  const auto empty_u4 = packed({0, 3}, StorageType::U4, {});
+  check(empty_u4->has_storage() && empty_u4->bytes().empty() && widen(empty_u4)->shape == std::vector<int>{0, 3},
+        "an empty u4 tensor widens to an empty float32 tensor");
 }
 
 enum class Expect { Converts, Refuses };
@@ -154,7 +195,7 @@ void backend_inventory() {
     const auto row = expected.find(backend);
     check(row != expected.end(), "backend " + std::to_string(int(backend)) + " is classified");
     for (const StorageType type : narrow_types) {
-      const auto w = tensor({2, 3}, type, {1, 2, 3, 4, 5, 6});
+      const auto w = codes_tensor({2, 3}, type, {1, 2, 3, 4, 5, 6});
       const auto graph = w * tensor({3}, {1, 2, 3});
       const std::string what = "backend " + std::to_string(int(backend)) + " with a " + name(type) + " input";
       if (row->second == Expect::Refuses) {
@@ -163,14 +204,14 @@ void backend_inventory() {
         check(message.find(name(type)) != std::string::npos && message.find("[2,3]") != std::string::npos,
               what + " names the storage and shape: " + message);
         check(message.find("widen()") != std::string::npos &&
-                  message.find("nn::HalfFloats::Widen") != std::string::npos,
-              what + " names both ways to widen: " + message);
+                  (integer(type) || message.find("nn::HalfFloats::Widen") != std::string::npos),
+              what + " names the ways to widen: " + message);
         continue;
       }
       const auto k = generate(graph, {backend});
       check(k.bindings[0].input == w && k.bindings[0].storage == type &&
-                k.bindings[0].byte_size == storage_size(type, 6),
-            what + " declares its storage");
+                k.bindings[0].byte_size == (integer(type) ? 6u * storage_bits(type) / 8 : 12u),
+            what + " declares its storage and byte size");
     }
   }
 }
@@ -243,6 +284,13 @@ std::vector<float> run(const GeneratedKernel &k, const std::string &what) {
 
 std::shared_ptr<Tensor> random_narrow(std::vector<int> shape, StorageType type, std::uint32_t seed) {
   std::mt19937 random(seed);
+  if (integer(type)) {
+    const std::uint32_t top = (1u << storage_bits(type)) - 1;
+    std::vector<std::uint32_t> codes(static_cast<size_t>(checked_numel(shape)));
+    for (auto &c : codes) c = random() & top;
+    if (codes.size() > 1) codes.front() = top, codes.back() = top;
+    return codes_tensor(std::move(shape), type, codes);
+  }
   const int mantissa_bits = type == StorageType::F16 ? 10 : 7, bias = type == StorageType::F16 ? 15 : 127;
   std::vector<std::uint16_t> bits(static_cast<size_t>(checked_numel(shape)));
   for (auto &h : bits) {
@@ -285,7 +333,7 @@ void expect_widened_bits(const std::string &what, const Build &build, const Tens
   const auto narrow = generate(build(inputs), options), wide = generate(build(references), options);
   bool declared = false;
   for (const auto &b : narrow.bindings)
-    declared |= b.input == inputs[0] && b.storage == type && b.byte_size == b.numel * 2;
+    declared |= b.input == inputs[0] && b.storage == type && b.byte_size == storage_size(type, b.numel);
   check(declared, what + ": the narrow input's binding declares " + name(type));
   check(same_plan(narrow.plan, wide.plan), what + ": narrow and widened plans take the same stages");
   bool took = false;
@@ -304,8 +352,12 @@ struct ReadPath {
   Tensors others;
   Build build;
   std::function<bool(const KernelLaunch &, ScheduleMode)> cuda = {};
-  std::function<bool(const KernelLaunch &, ScheduleMode)> wgsl = {};
+  std::function<bool(const KernelLaunch &, ScheduleMode, StorageType)> wgsl = {};
 };
+
+// WGSL widens an f16 or bf16 element that neighboring invocations share once
+// into workgroup memory; u8 and u4 are read where they are used.
+bool tiles(StorageType type) { return storage_bits(type) == 16; }
 
 std::vector<ReadPath> read_paths() {
   const auto ids = tensor({6}, {3, 0, 99, 3, 41, 7});
@@ -330,7 +382,9 @@ std::vector<ReadPath> read_paths() {
        {random_floats({2, 64, 16, 16}, 8)},
        [](const Tensors &t) { return nn::conv2d(t[1], t[0], nullptr, 1, 1); },
        {},
-       [](const KernelLaunch &l, ScheduleMode) { return l.source.find("var<workgroup>") != std::string::npos; }},
+       [](const KernelLaunch &l, ScheduleMode, StorageType type) {
+         return !tiles(type) || l.source.find("var<workgroup>") != std::string::npos;
+       }},
       {"gather table", "gather", {100, 16}, {ids}, [](const Tensors &t) { return gather(t[0], t[1]); }},
       {"scatter table", "scatter", {100, 16}, {ids, random_floats({6, 16}, 5)},
        [](const Tensors &t) { return scatter(t[0], t[1], t[2]); },
@@ -340,7 +394,7 @@ std::vector<ReadPath> read_paths() {
          return matmul(nn::softmax(matmul(t[0], permute(t[0], {0, 2, 1})) * tensor(0.25f)), t[0]);
        },
        {},
-       [](const KernelLaunch &l, ScheduleMode mode) {
+       [](const KernelLaunch &l, ScheduleMode mode, StorageType) {
          return mode == ScheduleMode::Baseline || l.schedule.kind == ScheduleKind::WgslAttention;
        }},
   };
@@ -350,51 +404,59 @@ void conversions() {
   for (const Backend backend : readers())
     for (const StorageType type : narrow_types) {
       const std::string what = name(backend) + " " + name(type);
-      const auto patterns = every_pattern(type);
-      const auto k = generate(patterns, {backend});
-      check(k.bindings[0].storage == type && k.bindings[0].byte_size == 65536 * 2,
-            what + " copy reads 2-byte elements");
-      const auto wide = widen(patterns);
-      same_bits(run(k, what + " copy"), {wide->values().begin(), wide->values().end()},
-                what + " loads every pattern as widen() does");
+      const auto codes = every_code(type);
+      const auto k = generate(codes, {backend});
+      check(k.bindings[0].storage == type &&
+                k.bindings[0].byte_size == (size_t(1) << storage_bits(type)) * storage_bits(type) / 8,
+            what + " copy reads " + std::to_string(storage_bits(type)) + "-bit elements");
+      same_bits(run(k, what + " copy"), floats(widen(codes)), what + " loads every code as widen() does");
     }
+  for (const Backend backend : readers()) {
+    const std::string what = name(backend) + " u4 copy of 15 codes, the last alone in its byte";
+    const auto codes = codes_tensor({15}, StorageType::U4, {15, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14});
+    const auto k = generate(codes, {backend});
+    check(k.bindings[0].byte_size == 8, what + ": 8 bytes");
+    same_bits(run(k, what), {15, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14}, what);
+    same_bits(run(generate(codes_tensor({0}, StorageType::U4, {}) * tensor({0}, {}), {backend}), "empty u4"), {},
+              name(backend) + " empty u4 input");
+  }
 }
 
-// Each pattern feeds this many neighboring outputs, enough for a bf16 tile.
-constexpr int readers_per_pattern = 64;
+// Each code feeds this many neighboring outputs, enough for a bf16 tile.
+constexpr int readers_per_code = 64;
 
-// The maximum of -infinity and each pattern is the pattern's bits. The
-// reduction reads the pattern in its loop, which WGSL reads from a tile in
-// workgroup memory, and -infinity before it.
-void shared_read(Backend backend, StorageType type, const std::vector<std::uint16_t> &patterns,
+// The maximum of the lowest value and each code is the code's widened bits.
+// The reduction reads the code in its loop, which WGSL reads from a tile in
+// workgroup memory for types it tiles, and the lowest value before it.
+void shared_read(Backend backend, StorageType type, const std::vector<std::uint32_t> &codes,
                  const std::string &what) {
-  const std::uint16_t minus_infinity = type == StorageType::F16 ? 0xFC00 : 0xFF80;
-  std::vector<std::uint16_t> pairs;
-  for (const auto h : patterns) pairs.insert(pairs.end(), {minus_infinity, h});
-  const int rows = static_cast<int>(patterns.size());
-  const auto input = tensor({rows, 1, 2}, type, pairs);
-  const auto k = generate(max(expand(input, {rows, readers_per_pattern, 2}), {2}), {backend});
-  if (backend == Backend::WGSL) {
+  const std::uint32_t lowest = type == StorageType::F16 ? 0xFC00 : type == StorageType::BF16 ? 0xFF80 : 0;
+  std::vector<std::uint32_t> pairs;
+  for (const auto h : codes) pairs.insert(pairs.end(), {lowest, h});
+  const int rows = static_cast<int>(codes.size());
+  const auto input = codes_tensor({rows, 1, 2}, type, pairs);
+  const auto k = generate(max(expand(input, {rows, readers_per_code, 2}), {2}), {backend});
+  if (backend == Backend::WGSL && tiles(type)) {
     const auto &source = k.launches.at(0).source;
     const size_t body = source.find("workgroupBarrier();", source.find("workgroupBarrier();") + 1);
     check(k.launches.size() == 1 && body != std::string::npos && source.find("_tile0[", body) != std::string::npos,
-          what + ": the reduction reads the patterns from workgroup memory:\n" + source);
+          what + ": the reduction reads the codes from workgroup memory:\n" + source);
   }
   std::vector<float> want;
-  for (const auto h : patterns) {
-    const std::uint32_t bits = tensor_detail::widen_bits(h, type);
-    want.insert(want.end(), readers_per_pattern, std::bit_cast<float>(bits));
-  }
-  same_bits(run(k, what), want, what + " gives every pattern as widen() does");
+  for (const auto h : codes) want.insert(want.end(), readers_per_code, std::bit_cast<float>(defined_bits(h, type)));
+  same_bits(run(k, what), want, what + " gives every code its defined value");
 }
 
 void shared_reads() {
   for (const Backend backend : readers())
     for (const StorageType type : narrow_types) {
       const std::string what = name(backend) + " " + name(type) + " shared read";
-      shared_read(backend, type, all_patterns(), what);
+      shared_read(backend, type, all_codes(type), what);
       // 192 invocations: the last workgroup of 128 runs past the outputs.
-      shared_read(backend, type, {0x0001, 0x7E01, 0x8000}, what + " in a partial workgroup");
+      const std::vector<std::uint32_t> few =
+          integer(type) ? std::vector<std::uint32_t>{1, (1u << storage_bits(type)) - 1, 0}
+                        : std::vector<std::uint32_t>{0x0001, 0x7E01, 0x8000};
+      shared_read(backend, type, few, what + " in a partial workgroup");
     }
 }
 
@@ -412,8 +474,9 @@ void read_path_battery() {
           GenerateOptions options{backend};
           options.schedule = mode;
           Launch launch;
-          const auto &form = backend == Backend::CUDA ? path.cuda : backend == Backend::WGSL ? path.wgsl : nullptr;
-          if (form) launch = [&](const KernelLaunch &l) { return form(l, mode); };
+          if (backend == Backend::CUDA && path.cuda) launch = [&](const KernelLaunch &l) { return path.cuda(l, mode); };
+          if (backend == Backend::WGSL && path.wgsl)
+            launch = [&](const KernelLaunch &l) { return path.wgsl(l, mode, type); };
           expect_widened_bits(what, path.build, inputs, references, type, options, path.stage, launch);
         }
 }
@@ -442,6 +505,17 @@ void checker_rejections() {
                             {Backend::C}, path.stage);
       },
       "the check rejects a reference that reads the patterns as numbers");
+  const auto q = random_narrow(path.narrow_shape, StorageType::U4, 98);
+  std::vector<float> high_first;
+  for (const std::byte b : q->bytes())
+    high_first.insert(high_first.end(), {float(std::to_integer<int>(b) >> 4), float(std::to_integer<int>(b) & 15)});
+  rejects<std::runtime_error>(
+      [&] {
+        expect_widened_bits("u4 nibbles high first", path.build, {q, path.others[0]},
+                            {tensor(path.narrow_shape, high_first), path.others[0]}, StorageType::U4,
+                            {Backend::C}, path.stage);
+      },
+      "the check rejects a reference that reads each byte's high nibble first");
 }
 
 void bindings() {
@@ -480,55 +554,87 @@ void bindings() {
   invalid([&] { JitKernel::compile(resized, native(Backend::C)); }, "a bf16 binding sized as float32");
   rejects_exactly<std::runtime_error>([] { generate(tensor({1}, {1}), {Backend::C, "intellect_bf16"}); },
                                       "a kernel named after a widening function", "codegen: ");
+
+  const auto q = packed({5}, StorageType::U4, {0x21, 0x43, 0x0F});
+  const auto y = tensor({5}, {1, 2, 3, 4, 5});
+  auto packed_kernel = generate(q * y);
+  check(packed_kernel.source.find("const unsigned char *restrict buf0") != std::string::npos,
+        "C declares the u4 parameter as bytes");
+  auto u4 = JitKernel::compile(packed_kernel, native(Backend::C));
+  same_bits(u4.run(), {1, 4, 9, 16, 75}, "a u4 kernel runs");
+  u4.bind_input(0, packed({5}, StorageType::U4, {0x00, 0x00, 0x01}));
+  same_bits(u4.run(), {0, 0, 0, 0, 5}, "a rebound u4 tensor");
+  const auto other = invalid([&] { u4.bind_input(0, packed({5}, StorageType::U8, {1, 2, 3, 4, 5})); },
+                             "a u8 tensor for a u4 input");
+  check(other.find("u8") != std::string::npos && other.find("u4") != std::string::npos,
+        "a tensor of another storage names both: " + other);
+  auto sized = packed_kernel;
+  sized.bindings[0].byte_size = 5;
+  invalid([&] { JitKernel::compile(sized, native(Backend::C)); }, "a u4 binding sized as u8");
 }
 
-std::shared_ptr<Tensor> rebinding_graph() {
-  return tensor({3}, StorageType::BF16, {0x3F80, 0x4000, 0xC040}) * tensor({3}, {1, 2, 3});
+// A narrow input times {1, 2, 3}, then another tensor that differs in its last
+// element, which a u4 input holds alone in its last byte.
+struct Rebinding {
+  StorageType type;
+  std::vector<std::uint32_t> codes, changed;
+  std::vector<float> want, want_changed;
+};
+const Rebinding rebindings[] = {
+    {StorageType::BF16, {0x3F80, 0x4000, 0xC040}, {0x3F80, 0x4000, 0x4000}, {1, 4, -9}, {1, 4, 6}},
+    {StorageType::U4, {1, 2, 15}, {1, 2, 3}, {1, 4, 45}, {1, 4, 9}},
+};
+
+std::shared_ptr<Tensor> rebinding_graph(const Rebinding &r) {
+  return codes_tensor({3}, r.type, r.codes) * tensor({3}, {1, 2, 3});
 }
 
-template <class Kernel> void rebinding(Kernel &kernel, const std::string &prefix) {
-  const std::string device = name(kernel.generated().backend) + ": ";
+template <class Kernel> void rebinding(Kernel &kernel, const Rebinding &r, const std::string &prefix) {
+  const std::string device = name(kernel.generated().backend) + " " + name(r.type) + ": ";
   auto invalid = [&](auto call, const std::string &what) {
     const auto message = rejects_exactly<std::invalid_argument>(call, device + what, prefix);
-    check(message.find("bf16") != std::string::npos, device + what + " names the storage: " + message);
+    check(message.find(name(r.type)) != std::string::npos, device + what + " names the storage: " + message);
   };
-  same_bits(kernel.run(), {1, 4, -9}, device + "a bf16 kernel runs");
+  same_bits(kernel.run(), r.want, device + "a narrow kernel runs");
   const std::vector<float> values{1, 2, 3};
-  invalid([&] { kernel.bind_input(0, values); }, "float values for a bf16 input");
-  invalid([&] { kernel.bind_input(0, tensor({3}, {1, 2, 3})); }, "a float32 tensor for a bf16 input");
-  kernel.bind_input(0, tensor({3}, StorageType::BF16, {0x3F80, 0x4000, 0x4000}));
-  same_bits(kernel.run(), {1, 4, 6}, device + "a rebound bf16 tensor that differs in its last element");
+  invalid([&] { kernel.bind_input(0, values); }, "float values for a narrow input");
+  invalid([&] { kernel.bind_input(0, tensor({3}, {1, 2, 3})); }, "a float32 tensor for a narrow input");
+  kernel.bind_input(0, codes_tensor({3}, r.type, r.changed));
+  same_bits(kernel.run(), r.want_changed, device + "a rebound tensor that differs in its last element");
   kernel.reset_inputs();
-  same_bits(kernel.run(), {1, 4, -9}, device + "the retained bf16 tensor after reset");
+  same_bits(kernel.run(), r.want, device + "the retained tensor after reset");
 }
 
 template <class Input, class Kernel, class Context>
-void device_bindings(Kernel kernel, const Context &context, const std::string &prefix) {
-  rebinding(kernel, prefix);
+void device_bindings(Kernel kernel, const Rebinding &r, const Context &context, const std::string &prefix) {
+  rebinding(kernel, r, prefix);
   auto buffer = context.allocate({3}), output = context.allocate({3});
   buffer.upload(std::vector<float>{1, 2, 3});
   const Input inputs[] = {{0, &buffer}};
   const auto message = rejects_exactly<std::invalid_argument>([&] { kernel.run_device(inputs, output); },
-                                                              "a device buffer for a bf16 input", prefix);
-  check(message.find("bf16") != std::string::npos, "a device buffer for a bf16 input names the storage: " + message);
+                                                              "a device buffer for a narrow input", prefix);
+  check(message.find(name(r.type)) != std::string::npos,
+        "a device buffer for a narrow input names the storage: " + message);
 }
 
 void device_bindings() {
-  if (config.target == Target::WebGpu) {
-    auto kernel = WebGpuKernel::compile(generate(rebinding_graph(), {Backend::WGSL}));
-    rebinding(kernel, "webgpu: ");
-    return;
+  for (const auto &r : rebindings) {
+    if (config.target == Target::WebGpu) {
+      auto kernel = WebGpuKernel::compile(generate(rebinding_graph(r), {Backend::WGSL}));
+      rebinding(kernel, r, "webgpu: ");
+      continue;
+    }
+    const auto generated = generate(rebinding_graph(r), {Backend::CUDA});
+    if (config.target == Target::Nerve) {
+      NerveOptions options;
+      options.context = nerve_context();
+      device_bindings<NerveDeviceInput>(NerveKernel::compile(generated, options), r, nerve_context(), "nerve: ");
+      continue;
+    }
+    CudaJitOptions options;
+    options.context = cuda_context();
+    device_bindings<CudaDeviceInput>(CudaJitKernel::compile(generated, options), r, cuda_context(), "cuda jit: ");
   }
-  const auto generated = generate(rebinding_graph(), {Backend::CUDA});
-  if (config.target == Target::Nerve) {
-    NerveOptions options;
-    options.context = nerve_context();
-    device_bindings<NerveDeviceInput>(NerveKernel::compile(generated, options), nerve_context(), "nerve: ");
-    return;
-  }
-  CudaJitOptions options;
-  options.context = cuda_context();
-  device_bindings<CudaDeviceInput>(CudaJitKernel::compile(generated, options), cuda_context(), "cuda jit: ");
 }
 
 void cuda_tuning() {
@@ -592,8 +698,6 @@ std::vector<const GeneratedKernel *> compiled_kernels(const CompiledFunction &f,
     for (const auto &kernel : *compiled) kernels.push_back(&kernel.generated());
   return kernels;
 }
-
-std::vector<float> floats(const std::shared_ptr<Tensor> &t) { return {t->values().begin(), t->values().end()}; }
 
 void functions() {
   for (const StorageType type : narrow_types)
@@ -669,8 +773,8 @@ void functions() {
   }
   const auto again = random_narrow({3, 5}, StorageType::BF16, 26);
   same_bits(floats(echo({again})[1]), floats(widen(again)), "another bf16 call input runs the bf16 plan");
-  check(echo.specializations() == 3 && echo.traces() == 3,
-        "jit() traces one plan per input storage: f16, bf16 and float32 of one shape");
+  check(echo.specializations() == std::size(narrow_types) + 1 && echo.traces() == std::size(narrow_types) + 1,
+        "jit() traces one plan per input storage: each narrow type and float32 of one shape");
 
   if (config.target != Target::Native) return;
   ScheduleSearchOptions search;
@@ -680,6 +784,9 @@ void functions() {
                       function_options(false, nullptr));
   check(searched({tensor({0}, StorageType::BF16, {})})[0]->shape == std::vector<int>{0},
         "the compile search traces an empty bf16 call input");
+  const auto odd = random_narrow({3, 3}, StorageType::U4, 27);
+  same_bits(floats(searched({odd})[0]), floats(searched({widen(odd)})[0]),
+            "the compile search traces an odd-length u4 call input with its values");
   set_compile_search(std::nullopt);
 
   const auto state = tensor({2}, {0, 0});
@@ -701,59 +808,76 @@ void functions() {
   invalid([&] { jit([](const TensorList &in) { return in; }, function_options(false, w)); }, "a narrow write_back tensor");
 }
 
+// A program value's bytes: 2 an element for f16, and 9 u4 codes in 5 bytes,
+// which end inside a 4-byte word.
+struct ProgramInput {
+  StorageType type;
+  std::vector<int> shape;
+  size_t bytes;
+};
+const ProgramInput program_inputs[] = {{StorageType::F16, {3, 5}, 30}, {StorageType::U4, {3, 3}, 5}};
+
 void programs() {
   using namespace program_detail;
-  const auto w = random_narrow({3, 5}, StorageType::F16, 31), x = random_floats({5}, 32);
-  CompileOptions options{Device::cpu()};
-  options.native.compiler = config.cc;
-  options.native.work_root = config.root;
-  auto plan = plan_program({w * x}, generate_options(options));
-  ValueId id = 0;
-  while (plan.values[id].input != w) ++id;
-  check(value_bytes(plan.values[id]) == 30, "an f16 value takes 2 bytes an element");
-  const auto result = plan.results[0];
-  ProgramExecutor program(std::move(plan), options);
-  std::vector<ProgramUpload> uploads;
-  for (ValueId v = 0; v < program.plan().values.size(); ++v)
-    if (const auto input = program.plan().values[v].input) uploads.push_back({v, input->bytes()});
-  program.upload_inputs(uploads);
-  program.run();
-  std::vector<float> got(15);
-  const ProgramDownload download{result, got};
-  program.download(std::span(&download, 1));
-  same_bits(got, JitKernel::compile(widen(w) * x, {}, native(Backend::C)).run(),
-            "an owned program reads its f16 upload");
-  const ProgramUpload wrong{id, std::as_bytes(std::span(got)).first(28)};
-  rejects<std::invalid_argument>([&] { program.upload_inputs(std::span(&wrong, 1)); }, "an upload of another size");
-  std::vector<float> narrow_input(15);
-  const ProgramDownload input_download{id, narrow_input};
-  rejects<std::invalid_argument>([&] { program.download(std::span(&input_download, 1)); },
-                                 "a float32 download of an f16 input");
+  for (const auto &[type, shape, bytes] : program_inputs) {
+    const std::string what = name(type) + " " + std::to_string(bytes) + "-byte value";
+    const auto w = random_narrow(shape, type, 31), x = random_floats({shape[1]}, 32);
+    const size_t count = static_cast<size_t>(w->numel());
+    CompileOptions options{Device::cpu()};
+    options.native.compiler = config.cc;
+    options.native.work_root = config.root;
+    auto plan = plan_program({w * x}, generate_options(options));
+    ValueId id = 0;
+    while (plan.values[id].input != w) ++id;
+    check(value_bytes(plan.values[id]) == bytes, what + ": its size");
+    const auto result = plan.results[0];
+    ProgramExecutor program(std::move(plan), options);
+    std::vector<ProgramUpload> uploads;
+    for (ValueId v = 0; v < program.plan().values.size(); ++v)
+      if (const auto input = program.plan().values[v].input) uploads.push_back({v, input->bytes()});
+    program.upload_inputs(uploads);
+    program.run();
+    std::vector<float> got(count);
+    const ProgramDownload download{result, got};
+    program.download(std::span(&download, 1));
+    same_bits(got, JitKernel::compile(widen(w) * x, {}, native(Backend::C)).run(),
+              what + ": an owned program reads its upload");
+    const ProgramUpload wrong{id, std::as_bytes(std::span(got)).first(bytes - 1)};
+    rejects<std::invalid_argument>([&] { program.upload_inputs(std::span(&wrong, 1)); }, what + ": a short upload");
+    std::vector<float> narrow_input(count);
+    const ProgramDownload input_download{id, narrow_input};
+    rejects<std::invalid_argument>([&] { program.download(std::span(&input_download, 1)); },
+                                   what + ": a float32 download of the narrow input");
+  }
 }
 
 void webgpu_programs() {
   using namespace program_detail;
-  const auto w = random_narrow({3, 5}, StorageType::F16, 31), x = random_floats({5}, 32);
-  const auto plan = plan_program({w * x}, {Backend::WGSL});
-  ValueId id = 0;
-  while (plan.values[id].input != w) ++id;
-  webgpu_detail::ProgramExecutor program(plan, 0);
-  std::vector<ProgramUpload> uploads;
-  for (ValueId v = 0; v < plan.values.size(); ++v)
-    if (const auto input = plan.values[v].input) uploads.push_back({v, input->bytes()});
-  program.upload_inputs(uploads);
-  program.run();
-  std::vector<float> got(15);
-  const ProgramDownload download{plan.results[0], got};
-  program.download(std::span(&download, 1));
-  same_bits(got, run(generate(widen(w) * x, {Backend::WGSL}), "WebGPU on widened weights"),
-            "a WebGPU program reads its 30-byte f16 upload");
-  std::vector<float> narrow_input(15);
-  const ProgramDownload input_download{id, narrow_input};
-  const auto message = rejects_exactly<std::invalid_argument>(
-      [&] { program.download(std::span(&input_download, 1)); }, "a float32 download of an f16 input",
-      "webgpu program: ");
-  check(message.find("f16") != std::string::npos, "the refused download names the storage: " + message);
+  for (const auto &[type, shape, bytes] : program_inputs) {
+    const std::string what = name(type) + " " + std::to_string(bytes) + "-byte value";
+    const auto w = random_narrow(shape, type, 31), x = random_floats({shape[1]}, 32);
+    const size_t count = static_cast<size_t>(w->numel());
+    const auto plan = plan_program({w * x}, {Backend::WGSL});
+    ValueId id = 0;
+    while (plan.values[id].input != w) ++id;
+    webgpu_detail::ProgramExecutor program(plan, 0);
+    std::vector<ProgramUpload> uploads;
+    for (ValueId v = 0; v < plan.values.size(); ++v)
+      if (const auto input = plan.values[v].input) uploads.push_back({v, input->bytes()});
+    program.upload_inputs(uploads);
+    program.run();
+    std::vector<float> got(count);
+    const ProgramDownload download{plan.results[0], got};
+    program.download(std::span(&download, 1));
+    same_bits(got, run(generate(widen(w) * x, {Backend::WGSL}), "WebGPU on widened weights"),
+              what + ": a WebGPU program reads its upload");
+    std::vector<float> narrow_input(count);
+    const ProgramDownload input_download{id, narrow_input};
+    const auto message = rejects_exactly<std::invalid_argument>(
+        [&] { program.download(std::span(&input_download, 1)); }, what + ": a float32 download of the narrow input",
+        "webgpu program: ");
+    check(message.find(name(type)) != std::string::npos, "the refused download names the storage: " + message);
+  }
 }
 
 void viewer_preview() {
@@ -766,6 +890,14 @@ void viewer_preview() {
   std::ifstream in(trace);
   const std::string text((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
   check(text.find("f16 values [1, -2]") != std::string::npos, "the viewer previews an f16 input widened");
+  viz::enable();
+  generate(packed({3}, StorageType::U4, {0xF1, 0x07}) * tensor({3}, {1, 1, 1}));
+  viz::save(trace);
+  viz::enable(false);
+  viz::clear();
+  std::ifstream packed_in(trace);
+  const std::string packed_text((std::istreambuf_iterator<char>(packed_in)), std::istreambuf_iterator<char>());
+  check(packed_text.find("u4 values [1, 15, 7]") != std::string::npos, "the viewer previews a u4 input widened");
 }
 }
 

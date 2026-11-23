@@ -99,6 +99,8 @@ uint8_t storage_tag(StorageType storage) {
   case StorageType::F32: return 1;
   case StorageType::F16: return 2;
   case StorageType::BF16: return 3;
+  case StorageType::U8: return 4;
+  case StorageType::U4: return 5;
   }
   reject("unknown storage type");
 }

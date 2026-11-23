@@ -129,7 +129,7 @@ ctest --preset debug --parallel 4
 ## Contracts to preserve
 
 - Inputs are contiguous arrays with shapes fixed at graph construction. They
-  hold float32, or f16 or bf16 that every kernel load widens exactly to
+  hold float32, or f16, bf16, u8 or u4 that every kernel load widens exactly to
   float32; all arithmetic is float32. A backend that cannot load a narrow
   input refuses it at `generate()` and never widens it on the host.
   Dynamic shapes, arbitrary strides, and multi-output kernels are unsupported.

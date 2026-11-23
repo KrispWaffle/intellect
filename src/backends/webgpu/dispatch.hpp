@@ -15,8 +15,8 @@ inline std::uint64_t buffer_bytes(size_t bytes) {
 }
 
 Ref<WGPUBuffer> create_buffer(DeviceState &state, size_t bytes, WGPUBufferUsage usage);
-// writeBuffer takes whole 4-byte words, so a partial last word, as an
-// odd-length f16 or bf16 input has, is padded with zeros.
+// writeBuffer takes whole 4-byte words, so a partial last word, as a narrow
+// input can have, is padded with zeros.
 void write_buffer(DeviceState &state, WGPUBuffer buffer, std::span<const std::byte> bytes);
 
 struct Dispatch {

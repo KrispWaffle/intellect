@@ -213,7 +213,8 @@ void ProgramExecutor::download(std::span<const program_detail::ProgramDownload> 
   std::vector<size_t> offsets;
   for (const auto &[id, data] : outputs) {
     if (id < values.size() && values[id].input && values[id].input->storage_type() != StorageType::F32)
-      reject("downloads are float32, so an f16 or bf16 input needs a copy stage");
+      reject(std::string("downloads are float32, so a ") + storage_name(values[id].input->storage_type()) +
+             " input needs a copy stage");
     if (id >= values.size() || data.size() * sizeof(float) != self.bytes[id] || (!data.empty() && !data.data()))
       reject("download size differs from value shape");
     if (!self.layout.owns_buffer[id])

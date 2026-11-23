@@ -660,51 +660,58 @@ properties.
   `execution.cuda` runs the API on a GPU, including CUDA graph capture, replay,
   in-place updates and capture failures, and the function JIT's shared CUDA
   program: transfers, outputs, graphs and eviction.
-- `execution.storage`: f16 and bf16 inputs. `widen()` matches the formats'
-  definitions on all 65,536 patterns of each, and C and LLVM kernels copy
-  every pattern to the bits `widen()` gives, as does the maximum that 64
-  neighboring outputs take of -infinity and each pattern, also in a workgroup
-  that runs past its outputs. Each read path (elementwise,
+- `execution.storage`: f16, bf16, u8 and u4 inputs. `widen()` matches the
+  formats' definitions on all 65,536 patterns of each 16-bit type and every
+  u8 and u4 code, and C and LLVM kernels copy every code to the bits `widen()`
+  gives, as does the maximum that 64 neighboring outputs take of the lowest
+  value and each code, also in a workgroup that runs past its outputs. A u4
+  copy of 15 codes must read the last one alone in its byte, and an empty u4
+  input must run. `packed()` must keep its bytes, read u4 codes low nibble
+  first, and refuse a wrong byte count, a set bit past the last element and a
+  16- or 32-bit type. Each read path (elementwise,
   broadcast, an odd element count, a transposed matmul operand, a row sum, a
   row softmax, a convolution filter, a gather, a scatter table and an
   attention) runs under `Baseline` and `Default` on narrow inputs and on their
   `widen()`ed copies, with the same plan, and must give equal bits; the check
-  itself must fail for a run compiled from widened values and for a reference
-  that reads the patterns as numbers. Every backend `generate()` accepts,
+  itself must fail for a run compiled from widened values, for a reference
+  that reads the patterns as numbers, and for one that reads each u4 byte's
+  high nibble first. Every backend `generate()` accepts,
   found by probing the `Backend` values until one is unsupported, must appear
   in the suite's table, and those that do not convert must refuse a narrow
   input with an error naming its storage. Rebinding checks the storage, and a
-  narrow tensor refuses `values()`. `jit()` runs captured narrow weights in a
+  narrow tensor refuses `values()`; a C kernel takes its u4 input as bytes
+  and refuses a u8 tensor and a binding sized as u8. `jit()` runs captured narrow weights in a
   borrowed and in a resident C program, read by several stages of one module,
   with the same plan and bits as on their widened copy, and returns them
-  widened; a program sizes and uploads a narrow input by its bytes and
-  refuses a float32 download of it. A narrow call input must give the bits
-  its `widen()`ed copy gives, borrowed and resident, and one function called
-  with f16, bf16 and float32 inputs of one shape must trace three plans;
-  `jit()` refuses narrow outputs and `write_back` tensors.
+  widened; a program sizes and uploads a narrow input by its bytes, 30 for
+  f16 and 5 for 9 u4 codes, and refuses a float32 download of it. A narrow
+  call input must give the bits its `widen()`ed copy gives, borrowed and
+  resident, one function called with each narrow type and float32 inputs of
+  one shape must trace five plans, and the compile search must trace an
+  odd-length u4 call input with its values; `jit()` refuses narrow outputs
+  and `write_back` tensors.
   `execution.storage_cuda` runs the same binary on
-  a GPU: the 65,536-pattern copies, and the read paths under both modes, each
+  a GPU: the copies of every code, and the read paths under both modes, each
   also required to take its CUDA form under `Default` (shared tiles for the
   matmul, `CudaTreeRow` for the softmax, `CudaScatter` for the scatter) and to
   write every element past the device poison; borrowed and resident `jit()`
-  on captured narrow weights and narrow call inputs; rebinding, which must
-  upload a tensor that
+  on captured narrow weights and narrow call inputs; rebinding of a bf16 and
+  a u4 input, which must upload a tensor that
   differs only in its last element; the refusal of float spans and device
   buffers; tuning of a bf16 matmul, which must measure both candidates and
   keep the bits; and a schedule search of a bf16 mat-vec, whose `Baseline`
   result keeps the bits. `nerve.storage` runs it on Nerve, without the
   tuning and search Nerve does not run, and requires each kernel to give the
   CUDA run's bits. `execution.storage_webgpu` runs it through Dawn: the
-  65,536-pattern copies, the read paths under both modes, borrowed and
+  copies of every code, the read paths under both modes, borrowed and
   resident `jit()` on captured narrow weights and narrow call inputs,
   rebinding, and the refusal of
   float spans, with every output written past a poisoned output buffer. Its
   read paths add a fused attention whose queries, keys and values are one
   bf16 or f16 tensor, which must run as a `WgslAttention` stage under
-  `Default`, and a convolution, which must widen its filter into workgroup
-  memory in both modes, and a WebGPU program must read a 30-byte f16 upload
-  and refuse a
-  float32 download of it.
+  `Default`, and a convolution, which must widen an f16 or bf16 filter into
+  workgroup memory in both modes, and a WebGPU program must read a 30-byte f16
+  upload and a 5-byte u4 one and refuse a float32 download of either.
 - `execution.program_forest`: optimizing a forest of roots, with shared and
   duplicate roots, deep chains without recursion, and the caller's graph left
   unchanged. It also draws 400 random forests from seed 20261122 (`--seed`
@@ -718,10 +725,11 @@ properties.
   copies and validation, on C and in CUDA and WGSL source.
   `execution.program_storage`: the storage plan that gives each value a slot
   for its lifetime, and readback that rejects an overwritten value.
-  `execution.c_export`: `intellect export` writes an inference program (f16
-  and bf16 inputs, math functions, sums split into partials and into lanes,
-  a matmul whose lanes take two rows, an input no stage reads, results that
-  are an input or repeat another, an empty result, swapped and unchanged
+  `execution.c_export`: `intellect export` writes an inference program (f16,
+  bf16 and u4 inputs, a u4 weight, math functions, sums split into partials
+  and into lanes, a matmul whose lanes take two rows, an input no stage
+  reads, results that are an input or repeat another, an empty result,
+  swapped and unchanged
   state) and an Adam step with dropout as C. Every GCC and clang on `PATH`
   builds each with only the export folder on its include path, at the C
   export's sets of flags ([C export](c-export.md#same-results-as-intellect)),

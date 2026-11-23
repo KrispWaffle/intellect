@@ -237,7 +237,7 @@ Three more rules serve these stages, in every mode:
   stored, its copy included. Padded inputs were stored already
   ([reduction prologues](performance.md#reduction-prologues)).
 - Neighboring invocations that read one element of an
-  [f16 or bf16 input](operations.md#f16-and-bf16-inputs), as a convolution's
+  [f16 or bf16 input](operations.md#narrow-inputs), as a convolution's
   output columns read its weights, would each widen it on every step. When an
   input's index is a sum of loop variables times constants and aligned groups
   of invocations read the same element, the stage runs its outermost reduction
@@ -245,7 +245,8 @@ Three more rules serve these stages, in every mode:
   a tile of workgroup memory, at most 16 KiB, between two barriers, and the
   terms read the tile. Groups of 2 invocations or more get a tile for f16,
   whose widening takes about a dozen operations, and of 64 or more for bf16,
-  whose widening takes three. A stage with tiles keeps the invocations past
+  whose widening takes three. u8 and u4 inputs get no tiles: their widening
+  is a shift, a mask and a conversion, and no tile was timed for them. A stage with tiles keeps the invocations past
   its outputs so that the whole workgroup reaches each barrier, and skips
   their stores; one with fewer than 2^16 invocations runs workgroups of 128,
   so that twice as many hide each other's barriers. Elements that no two
@@ -380,7 +381,7 @@ into a folder:
 
 `runtime_inputs` names the inputs a page sets on each run, such as token ids,
 each tensor under one name. Every other input is stored with the values it
-holds. An [f16 or bf16 input](operations.md#f16-and-bf16-inputs) is stored as
+holds. An [f16 or bf16 input](operations.md#narrow-inputs) is stored as
 `F16` or `BF16` with its bits unchanged, and its buffer in `NAME.json` names
 its `storage` and its number of `elements`; the runtime checks the stored
 tensor's size against them and uploads its bytes as they are, and the kernels
@@ -500,7 +501,7 @@ weight in place: `matmul(x, transpose(weight))` stored a transposed copy of
 every weight on every token.
 
 `nn::load` keeps SmolLM2's bf16 weights, so they stay
-[bf16](operations.md#f16-and-bf16-inputs) on every device and in the browser
+[bf16](operations.md#narrow-inputs) on every device and in the browser
 export, and each token reads half the bytes. Every load widens
 them exactly, so the logits are the same as from float32 weights: on an
 RTX 5070 through Dawn, SmolLM2-360M gave the same logit bits from bf16 and
@@ -561,7 +562,7 @@ to the next latent `[1, 4, 64, 64]`), and the VAE decoder (latent to
 `[3, 512, 512]`), whose output the host writes as a PNG. GroupNorm, SiLU,
 GEGLU, nearest 2x upsampling, and attention are composed from intellect's
 operations in the example. Everything computes in float32, and the example
-keeps the fp16 files' weights as [f16](operations.md#f16-and-bf16-inputs),
+keeps the fp16 files' weights as [f16](operations.md#narrow-inputs),
 which the kernels widen as they load: the UNet holds 1.7 GB of weights on the
 GPU instead of 3.4 GB. `--f32` widens them to float32 at load instead, and
 gives the same image. On an RTX 5070 each step takes 0.224 s either way, and
@@ -639,8 +640,10 @@ an RTX 3060 Ti with Vulkan:
 reason, and still runs it to check that every output whose reference is finite
 is written.
 
-An [f16 or bf16 input](operations.md#f16-and-bf16-inputs) binds as
-`array<u32>`, two elements to a word. Each load builds the float32 bits with
+A [narrow input](operations.md#narrow-inputs) binds as
+`array<u32>`, two f16 or bf16 elements to a word, four u8 or eight u4. A u8
+or u4 load shifts and masks its integer out of the word and converts it, which
+is exact. An f16 or bf16 load builds the float32 bits with
 integer operations and `bitcast`s them, except that an f16 subnormal, `m`
 times 2^-24, is `f32(m)` times 2^-24, exact and a normal float32, so no float
 arithmetic touches a subnormal, `-0`, infinity or NaN. The WGSL specification still lets an implementation
@@ -648,9 +651,9 @@ flush a subnormal that `bitcast` produces, where a float32 load keeps the
 stored one, so a bf16 subnormal is exact only on an implementation that keeps
 it. Infinities, NaN and the sign of zero have the latitude any float32 value
 has in WGSL. Every normal value is exact. On the adapters below, every pattern
-of both types keeps its bits. `execution.storage_webgpu` reads every pattern of each type bit for
-bit on an RTX 5070 with Vulkan on Linux, and `webgpu.browser` does in
-Chromium 141 on the same GPU, and on SwiftShader. A stage widens each element
+of both types keeps its bits. `execution.storage_webgpu` reads every pattern of each type, and
+every u8 and u4 code, bit for bit on an RTX 5070 with Vulkan on Linux, and
+`webgpu.browser` does in Chromium 141 on the same GPU, and on SwiftShader. A stage widens each element
 once where several lanes of an output block read it, and once per workgroup
 where its invocations share it ([output blocks](#output-blocks)).
 

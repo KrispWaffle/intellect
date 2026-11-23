@@ -54,6 +54,25 @@ inline void require_float_globals(const KernelInfo &info, const std::string &ren
                              storage_name(info.storage[i]) + ", which its loads cannot read");
 }
 
+// The C and CUDA type of one element of storage, or of the byte that packs
+// several.
+inline const char *c_element_type(StorageType storage) {
+  const int bits = storage_bits(storage);
+  return bits == 32 ? "float" : bits == 16 ? "unsigned short" : "unsigned char";
+}
+
+// The C and CUDA expression reading element index of array, an array of
+// c_element_type(storage): the float, or a narrow type's code as an integer.
+inline std::string c_element_code(const std::string &array, const std::string &index, StorageType storage) {
+  const int bits = storage_bits(storage);
+  if (bits >= 8)
+    return array + "[" + index + "]";
+  const int per_byte = 8 / bits;
+  return "(" + array + "[(" + index + ") >> " + std::to_string(std::countr_zero(unsigned(per_byte))) + "] >> (((" +
+         index + ") & " + std::to_string(per_byte - 1) + ") * " + std::to_string(bits) + ") & " +
+         std::to_string((1 << bits) - 1) + ")";
+}
+
 // Throws std::runtime_error unless name is a plain C identifier usable as a
 // symbol by every backend.
 void validate_kernel_name(const std::string &name);

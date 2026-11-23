@@ -103,32 +103,58 @@ std::string CodegenLLVM::render(const Linearizer &lin, const KernelInfo &info,
   return out.str();
 }
 
-// Integer steps and one exact multiply, as in C: fpext from half could quiet a
+// Reads the element's code into res.w, then widens it. f16 widens with integer
+// steps and one exact multiply, as in C: fpext from half could quiet a
 // signaling NaN and becomes a library call on targets without F16C.
 void CodegenLLVM::emit_narrow_load(const std::string &res, const std::string &ptr,
                                    const std::string &buffer, const std::string &index,
                                    StorageType storage) {
-  emit(ptr + " = getelementptr inbounds i16, ptr " + buffer + ", i64 " + index);
-  emit(res + ".h = load i16, ptr " + ptr + ", align 2");
-  emit(res + ".w = zext i16 " + res + ".h to i32");
-  if (storage == StorageType::BF16) {
+  const int bits = storage_bits(storage);
+  if (bits >= 8) {
+    const std::string type = "i" + std::to_string(bits);
+    emit(ptr + " = getelementptr inbounds " + type + ", ptr " + buffer + ", i64 " + index);
+    emit(res + ".h = load " + type + ", ptr " + ptr + ", align " + std::to_string(bits / 8));
+    emit(res + ".w = zext " + type + " " + res + ".h to i32");
+  } else {
+    const int per_byte = 8 / bits;
+    emit(res + ".at = lshr i64 " + index + ", " + std::to_string(std::countr_zero(unsigned(per_byte))));
+    emit(ptr + " = getelementptr inbounds i8, ptr " + buffer + ", i64 " + res + ".at");
+    emit(res + ".h = load i8, ptr " + ptr + ", align 1");
+    emit(res + ".byte = zext i8 " + res + ".h to i32");
+    emit(res + ".i = trunc i64 " + index + " to i32");
+    emit(res + ".k = and i32 " + res + ".i, " + std::to_string(per_byte - 1));
+    emit(res + ".sh = mul i32 " + res + ".k, " + std::to_string(bits));
+    emit(res + ".v = lshr i32 " + res + ".byte, " + res + ".sh");
+    emit(res + ".w = and i32 " + res + ".v, " + std::to_string((1 << bits) - 1));
+  }
+  switch (storage) {
+  case StorageType::F32:
+    break;
+  case StorageType::BF16:
     emit(res + ".b = shl i32 " + res + ".w, 16");
     emit(res + " = bitcast i32 " + res + ".b to float");
     return;
+  case StorageType::U8:
+  case StorageType::U4:
+    emit(res + " = uitofp i32 " + res + ".w to float");
+    return;
+  case StorageType::F16:
+    emit(res + ".m = and i32 " + res + ".w, 32767");
+    emit(res + ".s = shl i32 " + res + ".m, 13");
+    emit(res + ".f = bitcast i32 " + res + ".s to float");
+    emit(res + ".x = fmul float " + res + ".f, " + float_constant(0x1p112f));
+    emit(res + ".xb = bitcast float " + res + ".x to i32");
+    emit(res + ".e = and i32 " + res + ".w, 31744");
+    emit(res + ".special = icmp eq i32 " + res + ".e, 31744");
+    emit(res + ".o = or i32 " + res + ".xb, 2139095040");
+    emit(res + ".y = select i1 " + res + ".special, i32 " + res + ".o, i32 " + res + ".xb");
+    emit(res + ".g = and i32 " + res + ".w, 32768");
+    emit(res + ".gs = shl i32 " + res + ".g, 16");
+    emit(res + ".z = or i32 " + res + ".y, " + res + ".gs");
+    emit(res + " = bitcast i32 " + res + ".z to float");
+    return;
   }
-  emit(res + ".m = and i32 " + res + ".w, 32767");
-  emit(res + ".s = shl i32 " + res + ".m, 13");
-  emit(res + ".f = bitcast i32 " + res + ".s to float");
-  emit(res + ".x = fmul float " + res + ".f, " + float_constant(0x1p112f));
-  emit(res + ".xb = bitcast float " + res + ".x to i32");
-  emit(res + ".e = and i32 " + res + ".w, 31744");
-  emit(res + ".special = icmp eq i32 " + res + ".e, 31744");
-  emit(res + ".o = or i32 " + res + ".xb, 2139095040");
-  emit(res + ".y = select i1 " + res + ".special, i32 " + res + ".o, i32 " + res + ".xb");
-  emit(res + ".g = and i32 " + res + ".w, 32768");
-  emit(res + ".gs = shl i32 " + res + ".g, 16");
-  emit(res + ".z = or i32 " + res + ".y, " + res + ".gs");
-  emit(res + " = bitcast i32 " + res + ".z to float");
+  throw std::logic_error(std::string("LLVM: no widening of ") + storage_name(storage));
 }
 
 void CodegenLLVM::emit_op(const KernelInfo &info, const IOp &u) {

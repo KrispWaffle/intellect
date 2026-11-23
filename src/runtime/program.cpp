@@ -97,7 +97,8 @@ struct NativeProgram {
       reject("borrowed inputs cannot be downloaded");
     if (id < plan.values.size() && plan.values[id].input &&
         plan.values[id].input->storage_type() != StorageType::F32)
-      reject("downloads are float32, so an f16 or bf16 input needs a copy stage");
+      reject(std::string("downloads are float32, so a ") + storage_name(plan.values[id].input->storage_type()) +
+             " input needs a copy stage");
     if (id >= plan.values.size() || data.size() != numel(id) ||
         (!data.empty() && !data.data()))
       reject("download size differs from value shape");

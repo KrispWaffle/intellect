@@ -139,10 +139,18 @@ struct CompiledFunction::Impl {
     TensorList placeholders;
     for (size_t i = 0; i < shapes.size(); ++i) {
       if (storage[i] != StorageType::F32) {
-        std::vector<std::uint16_t> bits(static_cast<size_t>(checked_numel(shapes[i])));
-        if (call_values && !bits.empty())
-          std::memcpy(bits.data(), (*call)[i]->bytes().data(), bits.size() * sizeof bits[0]);
-        placeholders.push_back(tensor(shapes[i], storage[i], std::move(bits)));
+        const auto count = static_cast<size_t>(checked_numel(shapes[i]));
+        std::vector<std::uint8_t> bytes(storage_size(storage[i], count));
+        if (call_values && !bytes.empty())
+          std::memcpy(bytes.data(), (*call)[i]->bytes().data(), bytes.size());
+        if (storage_bits(storage[i]) <= 8) {
+          placeholders.push_back(packed(shapes[i], storage[i], std::move(bytes)));
+        } else {
+          std::vector<std::uint16_t> bits(count);
+          if (count)
+            std::memcpy(bits.data(), bytes.data(), bytes.size());
+          placeholders.push_back(tensor(shapes[i], storage[i], std::move(bits)));
+        }
         continue;
       }
       const auto values =

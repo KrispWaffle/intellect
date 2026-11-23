@@ -55,11 +55,15 @@ static void inference(const fs::path &out) {
   auto x = zeros({3, 5}), ex = zeros({0, 3});
   fill(x, 0.1f);
   auto t = narrow({3, 8}, StorageType::BF16), b1 = narrow({8}, StorageType::F16);
+  std::vector<std::uint8_t> codes(12), weight_codes(4);
+  for (size_t i = 0; i < codes.size(); ++i) codes[i] = static_cast<std::uint8_t>(0x1F + 37 * i);
+  for (size_t i = 0; i < weight_codes.size(); ++i) weight_codes[i] = static_cast<std::uint8_t>(0xE3 + 53 * i);
+  auto q = packed({3, 8}, StorageType::U4, codes), qw = packed({8}, StorageType::U4, weight_codes);
   auto w1 = zeros({5, 8}), w2 = zeros({8, 4});
   fill(w1, 0.7f);
   fill(w2, 1.3f);
   auto sa = tensor({2}, {1, 2}), sb = tensor({2}, {3, 4}), count = tensor({1}, {0}), keep = tensor({3}, {5, 6, 7});
-  auto a = matmul(x, w1) + b1 + t;
+  auto a = matmul(x, w1) + b1 + t + (q - qw) * tensor(0.0625f);
   auto h = relu(a) + erf(a) * tensor(0.5f) + sin(a) * cos(a);
   auto centered = h - mean(h, {1}, true);
   auto n = centered / sqrt(mean(centered * centered, {1}, true) + tensor(1e-5f));
@@ -77,7 +81,7 @@ static void inference(const fs::path &out) {
   auto s_long = sum(u, {1}), s_mid = mean(v * v, {1}), rows2 = matmul(xm, wm);
   auto next_count = count + sum(x);
   export_c("infer",
-           {.inputs = {{"x", x}, {"t", t}, {"ex", ex}, {"spare", spare}},
+           {.inputs = {{"x", x}, {"t", t}, {"ex", ex}, {"spare", spare}, {"q", q}},
             .results = {{"y", y}, {"h", h}, {"z", z}, {"echo", x}, {"y_again", y}, {"ez", ez},
                         {"s_long", s_long}, {"s_mid", s_mid}, {"rows2", rows2}},
             .state = {{"sa", sa, sb}, {"sb", sb, sa}, {"count", count, next_count}, {"keep", keep, keep}}},
@@ -94,6 +98,7 @@ static void inference(const fs::path &out) {
     save(prefix + "t", t->bytes());
     save(prefix + "ex", ex->bytes());
     save(prefix + "spare", spare->bytes());
+    save(prefix + "q", q->bytes());
     const auto got = f({});
     for (size_t r = 0; r < got.size(); ++r) expect(prefix + results[r], got[r]->bytes());
     for (const auto &[name, state] : {std::pair{"sa", sa}, {"sb", sb}, {"count", count}, {"keep", keep}})
@@ -327,6 +332,7 @@ int main(int argc, char **argv) {
     const unsigned short *t = reference(ID("t"), INFER_T_ELEMENTS * 2);
     const float *ex = reference(ID("ex"), INFER_EX_ELEMENTS * 4);
     const float *spare = reference(ID("spare"), INFER_SPARE_ELEMENTS * 4);
+    const unsigned char *q = reference(ID("q"), INFER_Q_ELEMENTS / 2);
     memset(y, 0xa5, INFER_Y_ELEMENTS * 4);
     memset(h, 0xa5, INFER_H_ELEMENTS * 4);
     memset(z, 0xa5, INFER_Z_ELEMENTS * 4);
@@ -337,7 +343,7 @@ int main(int argc, char **argv) {
     memset(rows2, 0xa5, INFER_ROWS2_ELEMENTS * 4);
     memset(workspace, 0xa5, INFER_WORKSPACE_BYTES);
 #ifndef SKIP_CALL
-    infer(x, t, ex, spare, y, h, z, echo, y_again, ez, s_long, s_mid, rows2, file, state, workspace);
+    infer(x, t, ex, spare, q, y, h, z, echo, y_again, ez, s_long, s_mid, rows2, file, state, workspace);
 #endif
     check(ID("y"), y, INFER_Y_ELEMENTS * 4);
     check(ID("h"), h, INFER_H_ELEMENTS * 4);

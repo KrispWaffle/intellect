@@ -192,20 +192,23 @@ void emit_instruction(const IOp &u, Names &names, Emit &emit) {
 void parameters(const KernelInfo &info, CudaText &out) {
   for (size_t i = 0; i < info.num_globals; ++i) {
     if (i) out << ", ";
-    out << (info.roles[i] != BufferRole::Input        ? "float *"
-            : info.storage[i] == StorageType::F32 ? "const float *__restrict__ "
-                                                  : "const unsigned short *__restrict__ ")
+    out << (info.roles[i] != BufferRole::Input ? "float *"
+                                               : std::string("const ") + c_element_type(info.storage[i]) +
+                                                     " *__restrict__ ")
         << param_name(info, i);
   }
 }
 
-// PTX cvt.f32.f16 would widen f16 in one instruction, but it turns every NaN
-// into 0x7fffffff, so f16 widens as generated C does; the multiply by 2^112 is
-// exact because NVRTC keeps subnormals (--ftz=false).
+// As in C, name(code) widens a narrow element's code. PTX cvt.f32.f16 would
+// widen f16 in one instruction, but it turns every NaN into 0x7fffffff, so f16
+// widens as generated C does; the multiply by 2^112 is exact because NVRTC
+// keeps subnormals (--ftz=false).
 const struct {
   StorageType storage;
   const char *name, *definition;
 } cuda_widenings[] = {
+    {StorageType::U8, "(float)", ""},
+    {StorageType::U4, "(float)", ""},
     {StorageType::BF16, "intellect_bf16",
      "__device__ __forceinline__ float intellect_bf16(unsigned short h) {\n"
      "  return __uint_as_float((unsigned)h << 16);\n"
@@ -219,7 +222,7 @@ const struct {
      "}\n"}};
 
 std::string global_read(const KernelInfo &info, size_t buffer, const std::string &index) {
-  std::string read = param_name(info, buffer) + "[" + index + "]";
+  std::string read = c_element_code(param_name(info, buffer), index, info.storage[buffer]);
   for (const auto &w : cuda_widenings)
     if (w.storage == info.storage[buffer])
       read = std::string(w.name) + "(" + read + ")";
