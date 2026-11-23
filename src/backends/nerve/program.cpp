@@ -32,7 +32,7 @@ struct Slot {
 
 struct ProgramExecutor::Impl {
   program_detail::ProgramPlan plan;
-  std::shared_ptr<Device> device;
+  std::shared_ptr<Gpu> device;
   std::vector<NerveKernel> stages;
   std::vector<size_t> chain;
   std::vector<std::string> chain_stages;

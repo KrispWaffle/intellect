@@ -169,7 +169,7 @@ bool Ranges::whole(std::uint64_t base, std::uint64_t bytes) const {
   return free.size() == 1 && free.begin()->first == base && free.begin()->second == bytes;
 }
 
-std::uint32_t Device::rm_alloc(std::uint32_t parent, std::uint32_t object_class, void *params, const char *what) {
+std::uint32_t Gpu::rm_alloc(std::uint32_t parent, std::uint32_t object_class, void *params, const char *what) {
   NVOS21_PARAMETERS p{};
   p.hRoot = root;
   p.hObjectParent = parent;
@@ -179,13 +179,13 @@ std::uint32_t Device::rm_alloc(std::uint32_t parent, std::uint32_t object_class,
   if (p.status) fail_status(what, p.status);
   return p.hObjectNew;
 }
-void Device::rm_free(std::uint32_t handle) noexcept {
+void Gpu::rm_free(std::uint32_t handle) noexcept {
   NVOS00_PARAMETERS p{};
   p.hRoot = root;
   p.hObjectOld = handle;
   retried_ioctl(ctl, _IOWR(NV_IOCTL_MAGIC, NV_ESC_RM_FREE, NVOS00_PARAMETERS), &p);
 }
-template <class T> void Device::rm_control(std::uint32_t object, std::uint32_t command, T &params, const char *what) {
+template <class T> void Gpu::rm_control(std::uint32_t object, std::uint32_t command, T &params, const char *what) {
   NVOS54_PARAMETERS p{};
   p.hClient = root;
   p.hObject = object;
@@ -198,7 +198,7 @@ template <class T> void Device::rm_control(std::uint32_t object, std::uint32_t c
 
 // The module ties each host mapping to the file descriptor it was requested
 // on, so every mapping takes a descriptor of its own.
-int Device::device_fd() {
+int Gpu::device_fd() {
   const std::string path = "/dev/nvidia" + std::to_string(minor);
   const int fd = ::open(path.c_str(), O_RDWR | O_CLOEXEC);
   if (fd < 0) fail("opening " + path + ": " + errno_text());
@@ -211,7 +211,7 @@ int Device::device_fd() {
   return fd;
 }
 
-void Device::map_host(Memory &m, std::uint32_t flags, bool system) {
+void Gpu::map_host(Memory &m, std::uint32_t flags, bool system) {
   m.map_fd = system ? ::open("/dev/nvidiactl", O_RDWR | O_CLOEXEC) : device_fd();
   if (m.map_fd < 0) fail("opening /dev/nvidiactl: " + errno_text());
   nv_ioctl_nvos33_parameters_with_fd p{};
@@ -234,7 +234,7 @@ void Device::map_host(Memory &m, std::uint32_t flags, bool system) {
   }
 }
 
-void Device::map_gpu(Memory &m) {
+void Gpu::map_gpu(Memory &m) {
   const std::uint64_t alignment = m.bytes >= 4 * huge_page ? huge_page : page;
   const auto address = addresses.take(m.bytes, alignment);
   if (!address) fail("out of GPU address space");
@@ -266,7 +266,7 @@ void Device::map_gpu(Memory &m) {
   }
 }
 
-void Device::unmap_gpu(std::uint64_t address, std::uint64_t bytes) noexcept {
+void Gpu::unmap_gpu(std::uint64_t address, std::uint64_t bytes) noexcept {
   if (branch == 575) {
     UVM_FREE_PARAMS_575 p{};
     p.base = address;
@@ -279,7 +279,7 @@ void Device::unmap_gpu(std::uint64_t address, std::uint64_t bytes) noexcept {
   }
 }
 
-Memory Device::allocate_video(std::uint64_t bytes, bool contiguous) {
+Memory Gpu::allocate_video(std::uint64_t bytes, bool contiguous) {
   const bool huge = bytes >= 4 * huge_page;
   Memory m;
   m.bytes = round_up(bytes, huge ? huge_page : page);
@@ -307,7 +307,7 @@ Memory Device::allocate_video(std::uint64_t bytes, bool contiguous) {
   return m;
 }
 
-Memory Device::allocate(std::uint64_t bytes) {
+Memory Gpu::allocate(std::uint64_t bytes) {
   Memory m = allocate_video(bytes, false);
   try {
     map_gpu(m);
@@ -318,7 +318,7 @@ Memory Device::allocate(std::uint64_t bytes) {
   return m;
 }
 
-Memory Device::allocate_notifier() {
+Memory Gpu::allocate_notifier() {
   Memory m;
   m.bytes = page;
   NV_MEMORY_ALLOCATION_PARAMS p{};
@@ -344,7 +344,7 @@ Memory Device::allocate_notifier() {
   return m;
 }
 
-Memory Device::allocate_pinned(std::uint64_t bytes) {
+Memory Gpu::allocate_pinned(std::uint64_t bytes) {
   Memory m;
   m.bytes = round_up(bytes, page);
   m.pinned = true;
@@ -373,7 +373,7 @@ Memory Device::allocate_pinned(std::uint64_t bytes) {
   return m;
 }
 
-void Device::release(Memory &m) noexcept {
+void Gpu::release(Memory &m) noexcept {
   if (!m.handle) return;
   drain_before_free();
   if (m.host && !m.pinned) munmap(m.host, m.bytes);
@@ -387,7 +387,7 @@ void Device::release(Memory &m) noexcept {
   m = {};
 }
 
-void Device::add_slab(std::uint64_t bytes) {
+void Gpu::add_slab(std::uint64_t bytes) {
   Slab slab;
   slab.memory = allocate_video(std::max(slab_bytes, round_up(bytes, slab_bytes)), true);
   try {
@@ -405,7 +405,7 @@ void Device::add_slab(std::uint64_t bytes) {
   slabs.push_back(std::move(slab));
 }
 
-Control Device::take_control(std::uint64_t bytes, std::uint64_t alignment) {
+Control Gpu::take_control(std::uint64_t bytes, std::uint64_t alignment) {
   bytes = round_up(bytes, 64);
   std::optional<std::uint64_t> at;
   size_t i = 0;
@@ -422,7 +422,7 @@ Control Device::take_control(std::uint64_t bytes, std::uint64_t alignment) {
   return c;
 }
 
-void Device::give_control(Control &c) noexcept {
+void Gpu::give_control(Control &c) noexcept {
   if (!c.host) return;
   drain_before_free();
   Slab &slab = slabs[c.slab];
@@ -430,7 +430,7 @@ void Device::give_control(Control &c) noexcept {
   c = {};
 }
 
-void Device::open_channel(Channel &c, std::uint32_t engine_class) {
+void Gpu::open_channel(Channel &c, std::uint32_t engine_class) {
   c.notifier = allocate_notifier();
   c.ring = take_control(ring_entries * 8, page);
   c.userd = take_control(page, page);
@@ -462,7 +462,7 @@ void Device::open_channel(Channel &c, std::uint32_t engine_class) {
   uvm_call(uvm, UVM_REGISTER_CHANNEL, registration, "registering a channel");
 }
 
-void Device::identify() {
+void Gpu::identify() {
   auto unavailable = [](const std::string &why) { throw Unavailable("nerve: " + why); };
   ctl = ::open("/dev/nvidiactl", O_RDWR | O_CLOEXEC);
   if (ctl < 0) unavailable("opening /dev/nvidiactl: " + errno_text() + " (is NVIDIA's kernel module loaded?)");
@@ -527,7 +527,7 @@ void Device::identify() {
   sass_version = ((sm_version & 0xf00) >> 4) | (sm_version & 0xf);
 }
 
-void Device::bring_up() {
+void Gpu::bring_up() {
   UVM_INITIALIZE_PARAMS initialize{};
   uvm_call(uvm, UVM_INITIALIZE, initialize, "initializing UVM");
   UVM_MM_INITIALIZE_PARAMS mm{};
@@ -591,7 +591,7 @@ void Device::bring_up() {
   staging = allocate_pinned(staging_bytes);
 }
 
-void Device::close() noexcept {
+void Gpu::close() noexcept {
   // Freeing the client frees every object under it; the mappings and file
   // descriptors are this process's to drop.
   for (Memory *m : {&signal, &staging})
@@ -616,7 +616,7 @@ void Device::close() noexcept {
     if (fd >= 0) ::close(fd);
 }
 
-Device::Device(int ordinal, bool identify_only) : ordinal(ordinal) {
+Gpu::Gpu(int ordinal, bool identify_only) : ordinal(ordinal) {
   try {
     identify();
     if (!identify_only) bring_up();
@@ -625,13 +625,13 @@ Device::Device(int ordinal, bool identify_only) : ordinal(ordinal) {
     throw;
   }
 }
-Device::~Device() noexcept { close(); }
+Gpu::~Gpu() noexcept { close(); }
 
-void Device::throw_if_poisoned() const {
+void Gpu::throw_if_poisoned() const {
   if (poisoned) fail("the context is unusable after an earlier GPU error: " + poison);
 }
 
-void Device::submit(Channel &c, std::uint64_t address, std::uint32_t words) {
+void Gpu::submit(Channel &c, std::uint64_t address, std::uint32_t words) {
   std::uint64_t entry = gpfifo_entry(address, words);
   std::memcpy(c.ring.host + c.put * 8, &entry, 8);
   c.put = (c.put + 1) % ring_entries;
@@ -652,7 +652,7 @@ void Device::submit(Channel &c, std::uint64_t address, std::uint32_t words) {
   registers[USERMODE_DOORBELL / 4] = c.token;
 }
 
-void Device::wait(unsigned slot, std::uint32_t sequence) {
+void Gpu::wait(unsigned slot, std::uint32_t sequence) {
   const volatile std::uint32_t *signals = reinterpret_cast<const volatile std::uint32_t *>(signal.host);
   constexpr std::uint32_t spins_per_error_check = 1024;
   constexpr auto spin_before_yielding = std::chrono::milliseconds(1);
@@ -699,7 +699,7 @@ void Device::wait(unsigned slot, std::uint32_t sequence) {
   }
 }
 
-void Device::queue(const Commands &body, const std::string &what, std::span<const std::string> stages) {
+void Gpu::queue(const Commands &body, const std::string &what, std::span<const std::string> stages) {
   const std::uint32_t sequence = submitted + 1;
   finish(sequence - command_slots);
   const std::uint64_t stages_word = finished_stages_signal(), sequence_word = signal.address + compute_slot * 4;
@@ -719,7 +719,7 @@ void Device::queue(const Commands &body, const std::string &what, std::span<cons
   ++compute_submissions;
 }
 
-void Device::launch(std::uint64_t descriptor, const std::string &what, std::span<const std::string> stages,
+void Gpu::launch(std::uint64_t descriptor, const std::string &what, std::span<const std::string> stages,
                     std::uint64_t start_stamp) {
   Commands c;
   if (caches_stale)
@@ -736,25 +736,25 @@ void Device::launch(std::uint64_t descriptor, const std::string &what, std::span
   caches_stale = false;
 }
 
-void Device::finish(std::uint32_t sequence) {
+void Gpu::finish(std::uint32_t sequence) {
   if (static_cast<std::int32_t>(finished - sequence) >= 0) return;
   throw_if_poisoned();
   wait(compute_slot, sequence);
   finished = sequence;
 }
-void Device::drain() { finish(submitted); }
+void Gpu::drain() { finish(submitted); }
 
 // After a fault the channel has stopped, so no launch still uses the memory.
-void Device::drain_before_free() noexcept {
+void Gpu::drain_before_free() noexcept {
   try {
     drain();
   } catch (const std::exception &) {
   }
 }
 
-std::uint64_t Device::finished_stages_signal() const { return signal.address + finished_stages_slot * 4; }
+std::uint64_t Gpu::finished_stages_signal() const { return signal.address + finished_stages_slot * 4; }
 
-void Device::copy_bytes(std::uint64_t to, std::uint64_t from, std::uint32_t bytes) {
+void Gpu::copy_bytes(std::uint64_t to, std::uint64_t from, std::uint32_t bytes) {
   const std::uint64_t released = signal.address + copy_slot * 4;
   const std::uint32_t sequence = ++copies;
   Commands c;
@@ -773,7 +773,7 @@ void Device::copy_bytes(std::uint64_t to, std::uint64_t from, std::uint32_t byte
   wait(copy_slot, sequence);
 }
 
-void Device::upload(std::uint64_t address, const void *data, std::uint64_t bytes) {
+void Gpu::upload(std::uint64_t address, const void *data, std::uint64_t bytes) {
   drain();
   for (std::uint64_t done = 0; done < bytes; done += staging.bytes) {
     const std::uint64_t part = std::min(staging.bytes, bytes - done);
@@ -781,7 +781,7 @@ void Device::upload(std::uint64_t address, const void *data, std::uint64_t bytes
     copy_bytes(address + done, staging.address, static_cast<std::uint32_t>(part));
   }
 }
-void Device::download(void *data, std::uint64_t address, std::uint64_t bytes) {
+void Gpu::download(void *data, std::uint64_t address, std::uint64_t bytes) {
   drain();
   for (std::uint64_t done = 0; done < bytes; done += staging.bytes) {
     const std::uint64_t part = std::min(staging.bytes, bytes - done);
@@ -790,7 +790,7 @@ void Device::download(void *data, std::uint64_t address, std::uint64_t bytes) {
   }
 }
 
-void Device::need_stack(std::uint32_t bytes_per_thread) {
+void Gpu::need_stack(std::uint32_t bytes_per_thread) {
   bytes_per_thread = static_cast<std::uint32_t>(round_up(bytes_per_thread, 32));
   if (bytes_per_thread <= stack_bytes) return;
   const std::uint64_t per_tpc = round_up(round_up(std::uint64_t(bytes_per_thread) * 32, 0x200) * warps_per_sm * sms_per_tpc, 0x8000);
@@ -823,7 +823,7 @@ void Device::need_stack(std::uint32_t bytes_per_thread) {
 NerveAvailability nerve_availability(int device) {
 #if INTELLECT_ENABLE_NERVE
   try {
-    const nerve_detail::Device identified(device, true);
+    const nerve_detail::Gpu identified(device, true);
     return {true, identified.name + ", driver " + identified.driver};
   } catch (const nerve_detail::Unavailable &e) {
     return {false, e.what()};
@@ -834,14 +834,14 @@ NerveAvailability nerve_availability(int device) {
 #endif
 }
 
-NerveContext::NerveContext(std::shared_ptr<nerve_detail::Device> state) : state(std::move(state)) {}
+NerveContext::NerveContext(std::shared_ptr<nerve_detail::Gpu> state) : state(std::move(state)) {}
 NerveContext::~NerveContext() noexcept = default;
 NerveContext::NerveContext(const NerveContext &) noexcept = default;
 NerveContext &NerveContext::operator=(const NerveContext &) noexcept = default;
 NerveContext::NerveContext(NerveContext &&) noexcept = default;
 NerveContext &NerveContext::operator=(NerveContext &&) noexcept = default;
 
-const std::shared_ptr<nerve_detail::Device> &NerveContext::checked() const {
+const std::shared_ptr<nerve_detail::Gpu> &NerveContext::checked() const {
   if (!state) throw std::logic_error("nerve: context was moved from");
   return state;
 }
@@ -862,7 +862,7 @@ size_t NerveDeviceBuffer::byte_size() const { return checked().bytes; }
 bool NerveDeviceBuffer::initialized() const { return checked().ready || !checked().bytes; }
 
 #if INTELLECT_ENABLE_NERVE
-NerveContext NerveContext::create(int device) { return NerveContext(std::make_shared<nerve_detail::Device>(device)); }
+NerveContext NerveContext::create(int device) { return NerveContext(std::make_shared<nerve_detail::Gpu>(device)); }
 int NerveContext::device() const { return checked()->ordinal; }
 std::string NerveContext::device_name() const { return checked()->name; }
 std::string NerveContext::driver_version() const { return checked()->driver; }

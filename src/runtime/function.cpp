@@ -1,6 +1,7 @@
 #include "runtime/function.hpp"
 #include "backends/cuda/program.hpp"
 #include "runtime/capture_hooks.hpp"
+#include "runtime/placement.hpp"
 #include "runtime/program.hpp"
 #include "runtime/schedule_search_internal.hpp"
 #include "support/memory.hpp"
@@ -11,6 +12,7 @@
 #include <functional>
 #include <iterator>
 #include <list>
+#include <map>
 #include <optional>
 #include <stdexcept>
 #include <string>
@@ -84,14 +86,28 @@ struct Kernels {
   std::vector<std::vector<float>> next;
 };
 
+// One write_back tensor a program updates: its index in the list, the value
+// that holds it, and the value a call computes for it, if any.
+struct Update {
+  size_t target;
+  ValueId state, next;
+};
+
 struct Program {
   program_detail::ProgramExecutor executor;
+  bool cpu = false;
   std::vector<std::optional<size_t>> inputs;
-  std::vector<ValueId> writes;
-  std::vector<ValueId> state;
+  std::vector<Update> updates;
   std::vector<bool> is_state;
   bool uploaded = false;
   std::uint64_t first_id = 0, last_id = 0;
+};
+
+// A program that placed tensors move to their device. A call downloads its
+// result i into handoff[i], which the programs after it read.
+struct DevicePart {
+  Program program;
+  TensorList handoff;
 };
 
 struct Plan {
@@ -99,9 +115,27 @@ struct Plan {
   std::vector<StorageType> input_storage;
   std::vector<std::vector<int>> output_shapes;
   std::vector<std::vector<int>> write_shapes;
+  std::vector<DevicePart> parts;
   std::variant<Kernels, Program> execution;
   std::uint64_t last_used = 0;
 };
+
+void add_arrays_read(const TensorList &roots, std::unordered_set<const Tensor *> &arrays) {
+  std::unordered_set<const Tensor *> seen;
+  std::vector<const Tensor *> pending;
+  for (const auto &root : roots)
+    pending.push_back(root.get());
+  while (!pending.empty()) {
+    const Tensor *t = pending.back();
+    pending.pop_back();
+    if (!t || !seen.insert(t).second)
+      continue;
+    if (t->op == Op::ARRAY)
+      arrays.insert(t);
+    for (const auto &source : t->src)
+      pending.push_back(source.get());
+  }
+}
 
 struct Unbind {
   Kernel &kernel;
@@ -118,7 +152,7 @@ struct CompiledFunction::Impl {
   Function fn;
   FunctionOptions options;
   std::optional<GenerateOptions> program;
-  std::shared_ptr<cuda_detail::CapturedCopies> captured;
+  std::map<int, std::shared_ptr<cuda_detail::CapturedCopies>> captured;
   std::list<Plan> plans;
   size_t traces = 0;
   std::uint64_t clock = 0;
@@ -135,6 +169,7 @@ struct CompiledFunction::Impl {
   Plan trace(std::vector<std::vector<int>> shapes, std::vector<StorageType> storage,
              const TensorList *call = nullptr) {
     viz::Scope scope("jit trace");
+    const int traced_from = tensor_detail::next_id();
     const bool call_values = call && searched();
     TensorList placeholders;
     for (size_t i = 0; i < shapes.size(); ++i) {
@@ -179,15 +214,40 @@ struct CompiledFunction::Impl {
                shape_to_str(shape));
       plan.write_shapes.push_back(shape);
     }
-    const Device device = options.compile.device.value_or(Device::cpu());
-    if (program && device.kind() == Device::Kind::CUDA && !captured)
-      captured = std::make_shared<cuda_detail::CapturedCopies>(
-          options.compile.cuda.context ? *options.compile.cuda.context
-                                       : CudaContext::create(device.ordinal()));
+    placement_detail::Updates updates;
+    for (size_t j = 0; options.resident && j < targets.size(); ++j)
+      updates.emplace_back(targets[j].get(), results[count + j].get());
+    auto split = placement_detail::split_by_device(results, traced_from,
+                                                   options.compile.device.value_or(Device::cpu()), updates);
+    const TensorList outputs(split.results.begin(), split.results.begin() + count),
+        next(split.results.begin() + count, split.results.end());
+    if (split.placed_elsewhere && !program && options.compile.device.value_or(Device::cpu()) == Device::cpu())
+      reject("tensors placed on another device need C on the CPU: their CPU programs cannot run as LLVM "
+             "or assembly kernels");
+    const auto owners = state_owners(split.parts, outputs, next);
+    TensorList own_next;
+    std::vector<size_t> own_targets;
+    for (size_t j = 0; j < targets.size(); ++j)
+      if (!owners[j]) {
+        own_targets.push_back(j);
+        own_next.push_back(next[j]);
+      }
+    TensorList own = outputs;
+    own.insert(own.end(), own_next.begin(), own_next.end());
+    auto work = part_work(split.parts, own, next, owners);
+    for (size_t p = 0; p < work.size(); ++p) {
+      if (work[p].outputs.empty() && work[p].targets.empty())
+        continue;
+      const CompileOptions where = part_options(split.parts[p].device);
+      plan.parts.push_back({trace_program(where, program_detail::generate_options(where), placeholders,
+                                          work[p].outputs, work[p].targets, work[p].next),
+                            std::move(work[p].handoff)});
+    }
     if (program)
-      plan.execution = trace_program(placeholders, results, count);
+      plan.execution = trace_program(options.compile, *program, placeholders, outputs, own_targets, own_next);
     else
-      plan.execution = trace_kernels(placeholders, results, count);
+      plan.execution = trace_kernels(placeholders, split.results, count);
+    reject_stale_state_reads(plan);
     for (const auto &placeholder : placeholders)
       TensorAccess::release_storage(*placeholder);
     if (options.resident)
@@ -195,13 +255,129 @@ struct CompiledFunction::Impl {
     return plan;
   }
 
-  Program trace_program(const TensorList &placeholders, const TensorList &results,
-                        size_t count) const {
-    auto planned = program_detail::plan_program(results, *program);
+  template <class P, class F> static void each_program(P &plan, F &&f) {
+    for (auto &part : plan.parts)
+      f(part.program);
+    if (auto *own = std::get_if<Program>(&plan.execution))
+      f(*own);
+  }
+
+  // For each write_back tensor of a resident function, the part that keeps
+  // it on its device: the one whose handoff is the tensor's new value, or for
+  // a tensor the function leaves unchanged, the one part that reads it.
+  std::vector<std::optional<size_t>> state_owners(const std::vector<placement_detail::Part> &parts,
+                                                  const TensorList &outputs, const TensorList &next) const {
+    std::vector<std::optional<size_t>> owners(next.size());
+    if (!options.resident || parts.empty())
+      return owners;
+    std::unordered_set<const Tensor *> own_reads;
+    add_arrays_read(outputs, own_reads);
+    std::vector<std::unordered_set<const Tensor *>> part_reads(parts.size());
+    for (size_t p = 0; p < parts.size(); ++p)
+      add_arrays_read(parts[p].values, part_reads[p]);
+    for (size_t j = 0; j < next.size(); ++j) {
+      const Tensor *target = options.write_back[j].get();
+      const bool unchanged = next[j].get() == target && !own_reads.contains(target);
+      size_t readers = 0;
+      for (size_t p = 0; p < parts.size(); ++p) {
+        if (std::find(parts[p].handoff.begin(), parts[p].handoff.end(), next[j]) != parts[p].handoff.end())
+          owners[j] = p;
+        readers += unchanged && part_reads[p].contains(target);
+      }
+      for (size_t p = 0; readers == 1 && p < parts.size(); ++p)
+        if (part_reads[p].contains(target))
+          owners[j] = p;
+    }
+    return owners;
+  }
+
+  struct PartWork {
+    TensorList outputs, handoff, next;
+    std::vector<size_t> targets;
+  };
+
+  // What each part computes: the values that a later part or the function's
+  // own execution reads, then the new values of the state it owns.
+  static std::vector<PartWork> part_work(const std::vector<placement_detail::Part> &parts,
+                                         const TensorList &own, const TensorList &next,
+                                         const std::vector<std::optional<size_t>> &owners) {
+    std::vector<PartWork> work(parts.size());
+    std::unordered_set<const Tensor *> read;
+    if (!parts.empty())
+      add_arrays_read(own, read);
+    for (size_t p = parts.size(); p-- > 0;) {
+      const auto &[device, values, handoff] = parts[p];
+      for (size_t i = 0; i < values.size(); ++i)
+        if (read.contains(handoff[i].get())) {
+          work[p].outputs.push_back(values[i]);
+          work[p].handoff.push_back(handoff[i]);
+        }
+      for (size_t j = 0; j < next.size(); ++j)
+        if (owners[j] == p) {
+          work[p].targets.push_back(j);
+          const auto computed = std::find(handoff.begin(), handoff.end(), next[j]);
+          work[p].next.push_back(computed == handoff.end() ? next[j] : values[size_t(computed - handoff.begin())]);
+        }
+      add_arrays_read(work[p].outputs, read);
+      add_arrays_read(work[p].next, read);
+    }
+    return work;
+  }
+
+  CompileOptions part_options(Device device) const {
+    CompileOptions where = device;
+    where.graph = options.compile.graph;
+    if (device == options.compile.device.value_or(Device::cpu())) {
+      where.native = options.compile.native;
+      where.cuda = options.compile.cuda;
+      where.nerve = options.compile.nerve;
+    }
+    return where;
+  }
+
+  void reject_stale_state_reads(const Plan &plan) const {
     const auto &targets = options.write_back;
-    const bool cpu = program->backend == genType::C, resident = options.resident;
+    each_program(plan, [&](const Program &reader) {
+      for (size_t j = 0; options.resident && j < targets.size(); ++j) {
+        if (std::any_of(reader.updates.begin(), reader.updates.end(),
+                        [&](const Update &update) { return update.target == j; }))
+          continue;
+        for (const auto &value : reader.executor.plan().values)
+          if (value.input == targets[j])
+            reject("resident write_back tensor " + std::to_string(j) +
+                   " is read on another device than the one that computes its new value, where a call "
+                   "would see its stale host value");
+      }
+    });
+  }
+
+  std::shared_ptr<cuda_detail::CapturedCopies> captured_for(const CompileOptions &where) {
+    const Device device = where.device.value_or(Device::cpu());
+    if (device.kind() != Device::Kind::CUDA)
+      return nullptr;
+    auto &copies = captured[device.ordinal()];
+    if (!copies)
+      copies = std::make_shared<cuda_detail::CapturedCopies>(
+          where.cuda.context ? *where.cuda.context : CudaContext::create(device.ordinal()));
+    return copies;
+  }
+
+  // One program on one device: its outputs, and the new value next[i] of
+  // write_back tensor updated[i].
+  Program trace_program(const CompileOptions &where, const GenerateOptions &generate,
+                        const TensorList &placeholders, const TensorList &outputs,
+                        const std::vector<size_t> &updated, const TensorList &next_values) {
+    const size_t count = outputs.size();
+    TensorList results = outputs;
+    results.insert(results.end(), next_values.begin(), next_values.end());
+    auto planned = program_detail::plan_program(results, generate);
+    TensorList targets;
+    for (size_t j : updated)
+      targets.push_back(options.write_back[j]);
+    const bool cpu = generate.backend == genType::C, resident = options.resident;
+    const auto captured = captured_for(where);
     auto copy = [&](ValueId id) {
-      return program_detail::append_program_copy(planned, id, *program);
+      return program_detail::append_program_copy(planned, id, generate);
     };
     auto narrow = [&](ValueId id) {
       const auto &input = planned.values[id].input;
@@ -246,7 +422,7 @@ struct CompiledFunction::Impl {
       for (size_t j = 0; j < placeholders.size(); j++)
         if (planned.values[id].input == placeholders[j])
           inputs[id] = j;
-    CompileOptions compile = options.compile;
+    CompileOptions compile = where;
     if (captured)
       compile.cuda.context = captured->context;
     if (const auto search = compile_search()) {
@@ -259,9 +435,9 @@ struct CompiledFunction::Impl {
     for (ValueId id : state)
       if (id != no_value)
         is_state[id] = true;
-    std::vector<ValueId> owned;
+    std::vector<ValueId> held;
     if (cpu && resident)
-      owned = state;
+      held = state;
     std::vector<ValueId> captured_values;
     if (captured) {
       for (ValueId id = 0; id < planned.values.size(); ++id)
@@ -271,10 +447,13 @@ struct CompiledFunction::Impl {
     const auto before = source_capture::last_id;
     program_detail::ProgramExecutor executor(
         std::move(planned), compile, std::move(swaps),
-        cpu ? program_detail::InputStorage::Borrowed : program_detail::InputStorage::Owned, owned,
+        cpu ? program_detail::InputStorage::Borrowed : program_detail::InputStorage::Owned, held,
         captured, captured_values);
-    return {std::move(executor), std::move(inputs), std::move(writes), std::move(state),
-            std::move(is_state), false, before + 1, source_capture::last_id};
+    std::vector<Update> updates;
+    for (size_t j = 0; j < updated.size(); ++j)
+      updates.push_back({updated[j], state[j], writes[j]});
+    return {std::move(executor), cpu, std::move(inputs), std::move(updates), std::move(is_state), false,
+            before + 1, source_capture::last_id};
   }
 
   Kernels trace_kernels(const TensorList &placeholders, const TensorList &results,
@@ -415,40 +594,39 @@ struct CompiledFunction::Impl {
         if (overlaps(written[i], target))
           reject("output " + std::to_string(i) + " overlaps a write_back tensor");
     const auto &write_back = options.write_back;
-    if (auto *program = std::get_if<Program>(&plan.execution)) {
-      if (options.resident && !program->uploaded)
+    each_program(plan, [&](const Program &program) {
+      if (options.resident && !program.uploaded)
         throw std::logic_error("function jit: retry upload_state() before calling");
-      const auto uploaded = uploads(*program, inputs);
-      std::vector<Storage> read;
+    });
+    auto read = [&](const Program &program) {
+      auto uploaded = uploads(program, inputs);
+      std::vector<Storage> spans;
       for (const auto &u : uploaded)
-        read.push_back(u.data);
-      unread(read, written);
-      auto &executor = program->executor;
+        spans.push_back(u.data);
+      unread(spans, written);
+      return uploaded;
+    };
+    std::vector<std::vector<program_detail::ProgramUpload>> part_reads;
+    for (const auto &part : plan.parts)
+      part_reads.push_back(read(part.program));
+    for (size_t p = 0; p < plan.parts.size(); ++p) {
+      auto &[part, handoff] = plan.parts[p];
+      std::vector<program_detail::ProgramDownload> handed;
+      for (size_t i = 0; i < handoff.size(); ++i)
+        handed.push_back({part.executor.plan().results[i], handoff[i]->values()});
+      run_uncommitted(part, part_reads[p], std::move(handed), {});
+    }
+    if (auto *program = std::get_if<Program>(&plan.execution)) {
+      const auto uploaded = read(*program);
       std::vector<program_detail::ProgramDownload> downloads, writes;
       for (size_t i = 0; i < outputs.size(); i++)
-        downloads.push_back({executor.plan().results[i], outputs[i]->values()});
+        downloads.push_back({program->executor.plan().results[i], outputs[i]->values()});
       if (!options.resident)
-        for (size_t j = 0; j < write_back.size(); j++)
-          if (program->writes[j] != no_value)
-            writes.push_back({program->writes[j], write_back[j]->values()});
-      source_capture::Profile profile(source_capture::Kind::Function, program->first_id,
-                                      program->last_id);
-      std::vector<program_detail::ProgramUpload> compared, rewritten;
-      for (const auto &upload : uploaded)
-        (program->is_state[upload.value] ? rewritten : compared).push_back(upload);
-      if (this->program->backend == genType::C) {
-        executor.run(options.resident ? compared : uploaded, downloads);
-        executor.download(writes);
-        executor.commit();
-        return;
-      }
-      if (!options.resident)
-        executor.upload_inputs(rewritten);
-      executor.upload_inputs(compared, true);
-      executor.run();
-      downloads.insert(downloads.end(), writes.begin(), writes.end());
-      executor.download(downloads);
-      executor.commit();
+        for (const Update &update : program->updates)
+          if (update.next != no_value)
+            writes.push_back({update.next, write_back[update.target]->values()});
+      run_uncommitted(*program, uploaded, std::move(downloads), writes);
+      each_program(plan, [](Program &ran) { ran.executor.commit(); });
       return;
     }
     auto &kernels = std::get<Kernels>(plan.execution);
@@ -466,28 +644,75 @@ struct CompiledFunction::Impl {
     for (size_t j = 0; j < write_back.size(); j++)
       std::copy(kernels.next[j].begin(), kernels.next[j].end(),
                 write_back[j]->values().begin());
+    for (auto &part : plan.parts)
+      part.program.executor.commit();
+  }
+
+  // A call commits its programs together once all of them have run, so a
+  // failure in one leaves every program's state as it was.
+  void run_uncommitted(Program &program, const std::vector<program_detail::ProgramUpload> &uploaded,
+                       std::vector<program_detail::ProgramDownload> downloads,
+                       const std::vector<program_detail::ProgramDownload> &writes) {
+    source_capture::Profile profile(source_capture::Kind::Function, program.first_id, program.last_id);
+    std::vector<program_detail::ProgramUpload> compared, rewritten;
+    for (const auto &upload : uploaded)
+      (program.is_state[upload.value] ? rewritten : compared).push_back(upload);
+    auto &executor = program.executor;
+    if (program.cpu) {
+      executor.run(options.resident ? compared : uploaded, downloads);
+      executor.download(writes);
+      return;
+    }
+    if (!options.resident)
+      executor.upload_inputs(rewritten);
+    executor.upload_inputs(compared, true);
+    executor.run();
+    downloads.insert(downloads.end(), writes.begin(), writes.end());
+    executor.download(downloads);
   }
 
   void upload_state(Plan &plan) {
-    auto &program = std::get<Program>(plan.execution);
     const auto targets = this->targets(plan);
-    std::vector<program_detail::ProgramUpload> uploads;
-    for (size_t j = 0; j < targets.size(); ++j)
-      uploads.push_back({program.state[j], targets[j]});
-    program.uploaded = false;
-    program.executor.upload_inputs(uploads);
-    program.uploaded = true;
+    each_program(plan, [&](Program &program) {
+      std::vector<program_detail::ProgramUpload> uploads;
+      for (const Update &update : program.updates)
+        uploads.push_back({update.state, targets[update.target]});
+      program.uploaded = false;
+      if (!uploads.empty())
+        program.executor.upload_inputs(uploads);
+      program.uploaded = true;
+    });
   }
 
   void download_state(Plan &plan) {
-    auto &program = std::get<Program>(plan.execution);
-    if (!program.uploaded)
-      throw std::logic_error("function jit: retry upload_state() before downloading");
-    const auto targets = this->targets(plan);
-    std::vector<program_detail::ProgramDownload> downloads;
-    for (size_t j = 0; j < targets.size(); ++j)
-      downloads.push_back({program.state[j], options.write_back[j]->values()});
-    program.executor.download(downloads);
+    each_program(plan, [](const Program &program) {
+      if (!program.uploaded)
+        throw std::logic_error("function jit: retry upload_state() before downloading");
+    });
+    this->targets(plan);
+    const auto &write_back = options.write_back;
+    size_t holders = 0;
+    each_program(plan, [&](const Program &program) { holders += !program.updates.empty(); });
+    // One program's download is all or nothing. State on several devices is
+    // downloaded beside the host tensors first, so a download that fails
+    // leaves all of them as they were.
+    std::vector<std::vector<float>> staged(holders > 1 ? write_back.size() : 0);
+    each_program(plan, [&](Program &program) {
+      if (program.updates.empty())
+        return;
+      std::vector<program_detail::ProgramDownload> downloads;
+      for (const Update &update : program.updates) {
+        if (staged.empty()) {
+          downloads.push_back({update.state, write_back[update.target]->values()});
+          continue;
+        }
+        staged[update.target].resize(static_cast<size_t>(write_back[update.target]->numel()));
+        downloads.push_back({update.state, staged[update.target]});
+      }
+      program.executor.download(downloads);
+    });
+    for (size_t j = 0; j < staged.size(); ++j)
+      std::copy(staged[j].begin(), staged[j].end(), write_back[j]->values().begin());
   }
 
   void require_resident() const {
@@ -638,7 +863,7 @@ const NerveTimings *CompiledFunction::nerve_timings(
 void CompiledFunction::clear() {
   auto &impl = checked();
   impl.plans.clear();
-  impl.captured.reset();
+  impl.captured.clear();
 }
 
 const program_detail::ProgramPlan *
@@ -647,4 +872,14 @@ FunctionAccess::plan(const CompiledFunction &function,
   const Plan *plan = function.checked().find_float32(shapes);
   const Program *program = plan ? std::get_if<Program>(&plan->execution) : nullptr;
   return program ? &program->executor.plan() : nullptr;
+}
+
+std::vector<const program_detail::ProgramPlan *>
+FunctionAccess::parts(const CompiledFunction &function,
+                      const std::vector<std::vector<int>> &shapes) {
+  std::vector<const program_detail::ProgramPlan *> plans;
+  if (const Plan *plan = function.checked().find_float32(shapes))
+    for (const DevicePart &part : plan->parts)
+      plans.push_back(&part.program.executor.plan());
+  return plans;
 }

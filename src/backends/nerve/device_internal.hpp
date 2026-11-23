@@ -57,11 +57,11 @@ struct Control {
 
 struct Commands;
 
-struct Device {
-  explicit Device(int ordinal, bool identify_only = false);
-  ~Device() noexcept;
-  Device(const Device &) = delete;
-  Device &operator=(const Device &) = delete;
+struct Gpu {
+  explicit Gpu(int ordinal, bool identify_only = false);
+  ~Gpu() noexcept;
+  Gpu(const Gpu &) = delete;
+  Gpu &operator=(const Gpu &) = delete;
 
   const int ordinal;
   std::string name, driver;
@@ -157,7 +157,7 @@ const Generation &generation_of(const std::string &gpu, std::span<const std::uin
 }
 
 struct NerveDeviceBuffer::Impl {
-  std::shared_ptr<nerve_detail::Device> state;
+  std::shared_ptr<nerve_detail::Gpu> state;
   std::vector<int> shape;
   size_t count = 0, bytes = 0;
   bool ready = false;

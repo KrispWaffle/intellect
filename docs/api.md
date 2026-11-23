@@ -410,6 +410,75 @@ over its state on the device.
 [smollm_chat.cpp](https://github.com/KrispWaffle/intellect/blob/main/examples/webgpu/smollm_chat.cpp)
 keeps a language model's keys and values this way.
 
+### One model on two devices
+
+`place(tensor, device)` says where a `jit()` function keeps an ARRAY tensor,
+as llama.cpp's `--n-gpu-layers` gives each layer's weights a device. A
+function whose tensors live on two devices runs on both, so a model whose
+weights do not all fit in a GPU's memory can still run some of its layers
+there. The model's code does not change:
+
+```cpp
+for (const auto &[name, weight] : weights) // layers 6 to 17 on the GPU
+  if (in_layers(name, 6, 18))
+    place(weight, Device::cuda());
+auto step = jit([&](const TensorList &in) -> TensorList { return {model(in[0])}; }, Device::cpu());
+```
+
+The function decides where each operation runs from the tensors it reads:
+
+- A tensor the function captures lives on the device it was placed on. An
+  unplaced one lives on the function's own device, the one in its options.
+- An operation that reads captured tensors runs on their device. A view of
+  one captured tensor, which is a value computed from that tensor and
+  constants such as `transpose(weight)` or `weight * tensor(2.0f)`, counts as
+  the tensor, so `matmul(x, transpose(weight))` runs with the weight and only
+  `x` crosses. One operation over tensors or views on two devices throws
+  `std::invalid_argument` that names both. A view the function returns is
+  computed by the one program that already reads its tensor, or by the one
+  that replaces a resident tensor, or else on the tensor's device.
+- Any other operation runs where its operands were computed. When they come
+  from two devices, it runs on the one that puts the fewest hand-overs behind
+  it, so in `h + layer(h)` the sum runs with the layer, and a tie goes to the
+  function's own device. A value computed from several captured tensors, such
+  as `weight + matmul(a, b)`, is such an operand and may cross.
+- The function's inputs, and the tensors it creates while it is traced, live
+  on no device. An operation over those alone is computed by every program
+  that reads it.
+
+The function compiles each run of operations that share a device into one
+program. A call runs the programs in order and hands each value that another
+program reads through host memory: one download and one upload. A device
+holds only the tensors its own programs read, and the host keeps every
+tensor's values as well. A program on the function's own device takes the
+function's device options; a program on another device takes that device's
+defaults and the function's graph options. `intellect profile` prints a
+`function` row for each program, while `cuda_graphs()`, `cuda_timings()` and
+`nerve_timings()` describe the function's own program alone. The programs on
+the CPU are C, so a function compiled with LLVM or assembly refuses tensors
+placed on another device. With the
+[compile search](performance.md#searching-every-compile) on, a program is
+searched before the programs ahead of it have run, on zeros for the values
+they hand it.
+
+With `resident`, a `write_back` tensor stays on the device that computes its
+new value. An operation on another device that reads it would see a stale
+value, so the trace throws `std::invalid_argument`. Without `resident`, a
+call writes every new value back on the host as before. A tensor the
+function returns unchanged stays with the one program that reads it.
+`download_state()` stays all or nothing with state on several devices.
+
+Only `jit()` functions read a tensor's device. `Kernel::compile` runs a
+graph on its one device wherever its tensors are placed.
+[smollm.hpp](https://github.com/KrispWaffle/intellect/blob/main/examples/webgpu/smollm.hpp)
+places SmolLM2's layers for `--gpu-layers`. With layers 6 to 17 of
+SmolLM2-1.7B's 24 on an RTX 5070 through CUDA, the function is three
+programs, on the CPU, the GPU and the CPU, and one that copies the logits out.
+Decoding ran at 22.9 tokens/s against 13.3 on the CPU alone, the fastest
+calls of the four add up to 42.5 of a token's 43.6 ms, and the fastest GPU
+call took 0.08 ms longer than the fastest run of its stages
+([measurements](https://github.com/KrispWaffle/intellect/tree/main/benchmarks/2026-11-23-split-layers)).
+
 ## Source generation
 
 ```cpp
@@ -1527,7 +1596,7 @@ builds, by default when intellect is the top-level project. Turn them off with
 the `basics/`, `codegen/` and `training/` examples through the CLI, apart from
 `basics/user_kernel.cpp`, and it also
 compiles and runs `emit_program_main.c` with the `emit_program` export. Of `examples/webgpu/`, `smollm.hpp`
-runs in `webgpu.smollm_cache` on a small random model, and `webgpu.pages` opens
+runs in `webgpu.smollm_cache` and `cuda.smollm_cache` on a small random model, and `webgpu.pages` opens
 the three chat and image pages in headless Chromium with model loads that fail.
 
 ## Source printing shortcut

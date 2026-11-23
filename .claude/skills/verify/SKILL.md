@@ -34,6 +34,7 @@ leaves a directory under `src/` without its own row.
 | `src/render/` | `unit`, `backend`, `fuzz`, `execution` |
 | `src/runtime/` | `jit`, `execution` |
 | `src/runtime/schedule_search*` | `schedule` |
+| `src/runtime/function*`, `src/runtime/placement*` | `cuda`, `nerve`, `webgpu`, `hardware` |
 | `src/backends/cuda/` | `cuda`, `hardware` |
 | `src/backends/nerve/` | `nerve`, `hardware` |
 | `src/backends/webgpu/` | `webgpu`, `hardware` |
@@ -54,6 +55,7 @@ leaves a directory under `src/` without its own row.
 | `tests/schedule/` | `schedule` |
 | `tests/execution/` | `execution` |
 | `tests/execution/*cuda*` | `execution`, `hardware` |
+| `tests/execution/placement*` | `execution`, `nerve`, `hardware` |
 | `tests/cuda/` | `cuda`, `hardware` |
 | `tests/nerve/` | `nerve`, `hardware` |
 | `tests/webgpu/` | `webgpu`, `hardware` |

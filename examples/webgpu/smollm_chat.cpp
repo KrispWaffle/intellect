@@ -13,13 +13,15 @@ int main(int argc, char **argv)
   try
   {
     const char *usage = "usage: smollm_chat MODEL_DIR [--cpu|--cuda|--webgpu] [--f32] [--context N] "
-                        "[--temperature T] [--top-k K] [--max-tokens N] [--seed S] [--system TEXT] [--no-cache]";
+                        "[--temperature T] [--top-k K] [--max-tokens N] [--seed S] [--system TEXT] [--no-cache] "
+                        "[--gpu-layers N|BEGIN:END]";
     Device device = webgpu_availability().available        ? Device::webgpu()
                     : CudaJitKernel::availability().available ? Device::cuda()
                                                               : Device::cpu();
     int context = 512, top_k = 40, max_tokens = 256;
     float temperature = 0.2f;
     bool cache = true, f32 = false;
+    std::string gpu_layers;
     unsigned seed = std::random_device{}();
     // The system turn SmolLM2's chat template adds when a chat has none.
     std::string system = "You are a helpful AI assistant named SmolLM, trained by Hugging Face";
@@ -55,6 +57,11 @@ int main(int argc, char **argv)
         cache = false;
       else if (arg == "--f32")
         f32 = true;
+      else if (arg == "--gpu-layers")
+      {
+        if ((gpu_layers = value(i)).empty())
+          throw std::runtime_error(usage);
+      }
       else if (arg == "--help")
       {
         std::cout << usage << '\n';
@@ -65,14 +72,18 @@ int main(int argc, char **argv)
       else
         throw std::runtime_error(usage);
     }
-    if (dir.empty() || context < 2 || top_k < 1 || max_tokens < 1 || temperature < 0)
+    if (dir.empty() || context < 2 || top_k < 1 || max_tokens < 1 || temperature < 0 ||
+        (!gpu_layers.empty() && !cache))
       throw std::runtime_error(usage);
 
     gpt2::Tokenizer tokenizer(dir);
     auto weights = nn::load(dir / "model.safetensors", f32 ? nn::HalfFloats::Widen : nn::HalfFloats::Keep);
-    const smollm::Model model(weights, smollm::read_config(dir), context);
+    const smollm::Config config = smollm::read_config(dir);
+    const smollm::Model model(weights, config, context);
     if (const auto out = export_directory(); !out.empty())
     {
+      if (!gpu_layers.empty())
+        throw std::runtime_error("--gpu-layers does not apply to an export, which runs every layer in the browser");
       auto token = zeros({1}), position = zeros({1});
       const auto caches = model.caches();
       const auto step = model.step(token, position, caches);
@@ -90,15 +101,24 @@ int main(int argc, char **argv)
       std::cout << "Exported SmolLM2 for the browser, context " << context << '\n';
       return 0;
     }
+    if (!gpu_layers.empty())
+    {
+      if (device == Device::cpu())
+        throw std::runtime_error("--gpu-layers needs --cuda or --webgpu");
+      smollm::place_layers(weights, smollm::parse_gpu_layers(gpu_layers, config.layers), device);
+    }
+    CompileOptions options{gpu_layers.empty() ? device : Device::cpu()};
+    options.graph = GraphCompileOptions{};
+    options.graph->kernel_name = "smollm";
     const char *target = device.kind() == Device::Kind::CUDA     ? "CUDA"
                          : device.kind() == Device::Kind::WebGPU ? "WebGPU"
                                                                  : "the CPU";
-    std::cout << "Compiling SmolLM2 for " << target << ", context " << context << ", "
+    std::cout << "Compiling SmolLM2 for " << target;
+    if (!gpu_layers.empty())
+      std::cout << " (" << gpu_layers << " of " << config.layers << " layers, the rest on the CPU)";
+    std::cout << ", context " << context << ", "
               << storage_name(gpt2::weight(weights, "model.embed_tokens.weight")->storage_type()) << " weights"
               << (cache ? ", with a key and value cache" : ", recomputing every position") << "..." << std::endl;
-    CompileOptions options{device};
-    options.graph = GraphCompileOptions{};
-    options.graph->kernel_name = "smollm";
     using Runner = std::variant<smollm::Cached, smollm::Recompute>;
     Runner runner = cache ? Runner(std::in_place_type<smollm::Cached>, model, context, options)
                           : Runner(std::in_place_type<smollm::Recompute>, model, context, options);

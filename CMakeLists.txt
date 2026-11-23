@@ -71,6 +71,7 @@ add_library(intellect_core STATIC
     src/runtime/elf_loader.cpp
     src/runtime/execution.cpp
     src/runtime/function.cpp
+    src/runtime/placement.cpp
     src/runtime/program.cpp
     src/runtime/c_export.cpp
     src/runtime/schedule_search.cpp

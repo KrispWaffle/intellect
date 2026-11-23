@@ -316,6 +316,20 @@ std::shared_ptr<Tensor> full(std::vector<int> shape, float value) {
 std::shared_ptr<Tensor> zeros(std::vector<int> shape) {
   return full(std::move(shape), 0.0f);
 }
+std::shared_ptr<Tensor> tensor_detail::with_sources(const Tensor &node,
+                                                    std::vector<std::shared_ptr<Tensor>> src) {
+  std::shared_ptr<Tensor> copy(new Tensor(node));
+  copy->id = ids++;
+  copy->src = std::move(src);
+  return copy;
+}
+int tensor_detail::next_id() { return ids; }
+std::shared_ptr<Tensor> place(const std::shared_ptr<Tensor> &array, Device device) {
+  if (!array || array->op != Op::ARRAY)
+    throw std::invalid_argument("place: only an ARRAY tensor has a device");
+  array->device = device;
+  return array;
+}
 std::shared_ptr<Tensor> ones(std::vector<int> shape) {
   return full(std::move(shape), 1.0f);
 }

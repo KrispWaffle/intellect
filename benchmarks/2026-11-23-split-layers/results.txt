@@ -1,0 +1,196 @@
+ 23:02:58 up 16:31,  1 user,  load average: 1.29, 2.95, 3.74
+NVIDIA GeForce RTX 5070, 595.99.02, 18 MiB
+== --cpu --logits cpu.logits
+cpu, context 512, prompt 18 tokens, prefill and first token 1.42 s
+round 0: 32 tokens in 2.406 s, 13.30 tokens/s
+round 1: 32 tokens in 2.411 s, 13.27 tokens/s
+round 2: 32 tokens in 2.405 s, 13.30 tokens/s
+text: The lighthouse stood tall and proud, its beam slicing through the darkness like a scythe. It was a beacon of hope for the weary traveler, a guiding light in the vast expanse of the ocean. The keeper, a grizzled old man named Jack, tended to the light with a quiet devotion. He had been the keeper of this lighthouse for nigh on 20 years, and in that time, he had seen countless ships come and go, their crews safe and sound, thanks to the light that Jack had tended.
+
+It was a lonely job, to be sure. The sea was a harsh mistress, and she
+peak host memory 4037236 KB
+peak GPU memory 18 MiB
+== --cpu --compare cpu.logits
+cpu, context 512, prompt 18 tokens, prefill and first token 1.42 s
+round 0: 32 tokens in 2.426 s, 13.19 tokens/s
+round 1: 32 tokens in 2.433 s, 13.15 tokens/s
+round 2: 32 tokens in 2.430 s, 13.17 tokens/s
+text: The lighthouse stood tall and proud, its beam slicing through the darkness like a scythe. It was a beacon of hope for the weary traveler, a guiding light in the vast expanse of the ocean. The keeper, a grizzled old man named Jack, tended to the light with a quiet devotion. He had been the keeper of this lighthouse for nigh on 20 years, and in that time, he had seen countless ships come and go, their crews safe and sound, thanks to the light that Jack had tended.
+
+It was a lonely job, to be sure. The sea was a harsh mistress, and she
+128 positions against cpu.logits: the same bits, largest logit difference 0.00e+00 of the position's largest logit, 0 other greedy tokens
+peak host memory 4061760 KB
+peak GPU memory 18 MiB
+== --cuda --compare cpu.logits
+cuda, context 512, prompt 18 tokens, prefill and first token 0.29 s
+round 0: 32 tokens in 0.253 s, 126.38 tokens/s
+round 1: 32 tokens in 0.253 s, 126.29 tokens/s
+round 2: 32 tokens in 0.253 s, 126.59 tokens/s
+text: The lighthouse stood tall and proud, its beam slicing through the darkness like a scythe. It was a beacon of hope for the weary traveler, a guiding light in the vast expanse of the ocean. The keeper, a grizzled old man named Jack, tended to the light with a quiet devotion. He had been the keeper of this lighthouse for nigh on 20 years, and in that time, he had seen countless ships come and go, their crews safe and sound, thanks to the light that Jack had tended.
+
+It was a lonely job, to be sure. The sea was a harsh mistress, and she
+128 positions against cpu.logits: other bits, largest logit difference 1.14e-06 of the position's largest logit, 0 other greedy tokens
+peak host memory 3947884 KB
+peak GPU memory 3844 MiB
+== --cuda --gpu-layers 6:18 --compare cpu.logits
+cuda layers 6:18 of 24, the rest on the cpu, context 512, prompt 18 tokens, prefill and first token 0.85 s
+round 0: 32 tokens in 1.403 s, 22.80 tokens/s
+round 1: 32 tokens in 1.425 s, 22.45 tokens/s
+round 2: 32 tokens in 1.391 s, 23.01 tokens/s
+text: The lighthouse stood tall and proud, its beam slicing through the darkness like a scythe. It was a beacon of hope for the weary traveler, a guiding light in the vast expanse of the ocean. The keeper, a grizzled old man named Jack, tended to the light with a quiet devotion. He had been the keeper of this lighthouse for nigh on 20 years, and in that time, he had seen countless ships come and go, their crews safe and sound, thanks to the light that Jack had tended.
+
+It was a lonely job, to be sure. The sea was a harsh mistress, and she
+128 positions against cpu.logits: other bits, largest logit difference 1.04e-06 of the position's largest logit, 0 other greedy tokens
+peak host memory 4186336 KB
+peak GPU memory 1928 MiB
+== --webgpu --compare cpu.logits
+webgpu, context 512, prompt 18 tokens, prefill and first token 1.32 s
+round 0: 32 tokens in 0.308 s, 103.88 tokens/s
+round 1: 32 tokens in 0.307 s, 104.34 tokens/s
+round 2: 32 tokens in 0.299 s, 106.93 tokens/s
+text: The lighthouse stood tall and proud, its beam slicing through the darkness like a scythe. It was a beacon of hope for the weary traveler, a guiding light in the vast expanse of the ocean. The keeper, a grizzled old man named Jack, tended to the light with a quiet devotion. He had been the keeper of this lighthouse for nigh on 20 years, and in that time, he had seen countless ships come and go, their crews safe and sound, thanks to the light that Jack had tended.
+
+It was a lonely job, to be sure. The sea was a harsh mistress, and she
+128 positions against cpu.logits: other bits, largest logit difference 1.14e-06 of the position's largest logit, 0 other greedy tokens
+peak host memory 4214680 KB
+peak GPU memory 3713 MiB
+== --webgpu --gpu-layers 6:18 --compare cpu.logits
+webgpu layers 6:18 of 24, the rest on the cpu, context 512, prompt 18 tokens, prefill and first token 1.34 s
+round 0: 32 tokens in 1.430 s, 22.38 tokens/s
+round 1: 32 tokens in 1.431 s, 22.36 tokens/s
+round 2: 32 tokens in 1.432 s, 22.34 tokens/s
+text: The lighthouse stood tall and proud, its beam slicing through the darkness like a scythe. It was a beacon of hope for the weary traveler, a guiding light in the vast expanse of the ocean. The keeper, a grizzled old man named Jack, tended to the light with a quiet devotion. He had been the keeper of this lighthouse for nigh on 20 years, and in that time, he had seen countless ships come and go, their crews safe and sound, thanks to the light that Jack had tended.
+
+It was a lonely job, to be sure. The sea was a harsh mistress, and she
+128 positions against cpu.logits: other bits, largest logit difference 1.12e-06 of the position's largest logit, 0 other greedy tokens
+peak host memory 4334988 KB
+peak GPU memory 1797 MiB
+== --cpu --compare cpu.logits
+cpu, context 512, prompt 18 tokens, prefill and first token 1.40 s
+round 0: 32 tokens in 2.405 s, 13.30 tokens/s
+round 1: 32 tokens in 2.413 s, 13.26 tokens/s
+round 2: 32 tokens in 2.399 s, 13.34 tokens/s
+text: The lighthouse stood tall and proud, its beam slicing through the darkness like a scythe. It was a beacon of hope for the weary traveler, a guiding light in the vast expanse of the ocean. The keeper, a grizzled old man named Jack, tended to the light with a quiet devotion. He had been the keeper of this lighthouse for nigh on 20 years, and in that time, he had seen countless ships come and go, their crews safe and sound, thanks to the light that Jack had tended.
+
+It was a lonely job, to be sure. The sea was a harsh mistress, and she
+128 positions against cpu.logits: the same bits, largest logit difference 0.00e+00 of the position's largest logit, 0 other greedy tokens
+peak host memory 4062048 KB
+peak GPU memory 18 MiB
+== --cuda --compare cpu.logits
+cuda, context 512, prompt 18 tokens, prefill and first token 0.29 s
+round 0: 32 tokens in 0.253 s, 126.48 tokens/s
+round 1: 32 tokens in 0.259 s, 123.59 tokens/s
+round 2: 32 tokens in 0.255 s, 125.66 tokens/s
+text: The lighthouse stood tall and proud, its beam slicing through the darkness like a scythe. It was a beacon of hope for the weary traveler, a guiding light in the vast expanse of the ocean. The keeper, a grizzled old man named Jack, tended to the light with a quiet devotion. He had been the keeper of this lighthouse for nigh on 20 years, and in that time, he had seen countless ships come and go, their crews safe and sound, thanks to the light that Jack had tended.
+
+It was a lonely job, to be sure. The sea was a harsh mistress, and she
+128 positions against cpu.logits: other bits, largest logit difference 1.14e-06 of the position's largest logit, 0 other greedy tokens
+peak host memory 3972148 KB
+peak GPU memory 3844 MiB
+== --cuda --gpu-layers 6:18 --compare cpu.logits
+cuda layers 6:18 of 24, the rest on the cpu, context 512, prompt 18 tokens, prefill and first token 0.85 s
+round 0: 32 tokens in 1.389 s, 23.04 tokens/s
+round 1: 32 tokens in 1.395 s, 22.93 tokens/s
+round 2: 32 tokens in 1.392 s, 22.99 tokens/s
+text: The lighthouse stood tall and proud, its beam slicing through the darkness like a scythe. It was a beacon of hope for the weary traveler, a guiding light in the vast expanse of the ocean. The keeper, a grizzled old man named Jack, tended to the light with a quiet devotion. He had been the keeper of this lighthouse for nigh on 20 years, and in that time, he had seen countless ships come and go, their crews safe and sound, thanks to the light that Jack had tended.
+
+It was a lonely job, to be sure. The sea was a harsh mistress, and she
+128 positions against cpu.logits: other bits, largest logit difference 1.04e-06 of the position's largest logit, 0 other greedy tokens
+peak host memory 4185164 KB
+peak GPU memory 1928 MiB
+== --webgpu --compare cpu.logits
+webgpu, context 512, prompt 18 tokens, prefill and first token 1.31 s
+round 0: 32 tokens in 0.298 s, 107.27 tokens/s
+round 1: 32 tokens in 0.304 s, 105.21 tokens/s
+round 2: 32 tokens in 0.298 s, 107.44 tokens/s
+text: The lighthouse stood tall and proud, its beam slicing through the darkness like a scythe. It was a beacon of hope for the weary traveler, a guiding light in the vast expanse of the ocean. The keeper, a grizzled old man named Jack, tended to the light with a quiet devotion. He had been the keeper of this lighthouse for nigh on 20 years, and in that time, he had seen countless ships come and go, their crews safe and sound, thanks to the light that Jack had tended.
+
+It was a lonely job, to be sure. The sea was a harsh mistress, and she
+128 positions against cpu.logits: other bits, largest logit difference 1.14e-06 of the position's largest logit, 0 other greedy tokens
+peak host memory 4214660 KB
+peak GPU memory 3713 MiB
+== --webgpu --gpu-layers 6:18 --compare cpu.logits
+webgpu layers 6:18 of 24, the rest on the cpu, context 512, prompt 18 tokens, prefill and first token 1.35 s
+round 0: 32 tokens in 1.441 s, 22.21 tokens/s
+round 1: 32 tokens in 1.432 s, 22.34 tokens/s
+round 2: 32 tokens in 1.429 s, 22.39 tokens/s
+text: The lighthouse stood tall and proud, its beam slicing through the darkness like a scythe. It was a beacon of hope for the weary traveler, a guiding light in the vast expanse of the ocean. The keeper, a grizzled old man named Jack, tended to the light with a quiet devotion. He had been the keeper of this lighthouse for nigh on 20 years, and in that time, he had seen countless ships come and go, their crews safe and sound, thanks to the light that Jack had tended.
+
+It was a lonely job, to be sure. The sea was a harsh mistress, and she
+128 positions against cpu.logits: other bits, largest logit difference 1.12e-06 of the position's largest logit, 0 other greedy tokens
+peak host memory 4334464 KB
+peak GPU memory 1797 MiB
+== --cpu --compare cpu.logits
+cpu, context 512, prompt 18 tokens, prefill and first token 1.41 s
+round 0: 32 tokens in 2.413 s, 13.26 tokens/s
+round 1: 32 tokens in 2.423 s, 13.21 tokens/s
+round 2: 32 tokens in 2.408 s, 13.29 tokens/s
+text: The lighthouse stood tall and proud, its beam slicing through the darkness like a scythe. It was a beacon of hope for the weary traveler, a guiding light in the vast expanse of the ocean. The keeper, a grizzled old man named Jack, tended to the light with a quiet devotion. He had been the keeper of this lighthouse for nigh on 20 years, and in that time, he had seen countless ships come and go, their crews safe and sound, thanks to the light that Jack had tended.
+
+It was a lonely job, to be sure. The sea was a harsh mistress, and she
+128 positions against cpu.logits: the same bits, largest logit difference 0.00e+00 of the position's largest logit, 0 other greedy tokens
+peak host memory 4061700 KB
+peak GPU memory 18 MiB
+== --cuda --compare cpu.logits
+cuda, context 512, prompt 18 tokens, prefill and first token 0.29 s
+round 0: 32 tokens in 0.253 s, 126.46 tokens/s
+round 1: 32 tokens in 0.259 s, 123.73 tokens/s
+round 2: 32 tokens in 0.254 s, 125.76 tokens/s
+text: The lighthouse stood tall and proud, its beam slicing through the darkness like a scythe. It was a beacon of hope for the weary traveler, a guiding light in the vast expanse of the ocean. The keeper, a grizzled old man named Jack, tended to the light with a quiet devotion. He had been the keeper of this lighthouse for nigh on 20 years, and in that time, he had seen countless ships come and go, their crews safe and sound, thanks to the light that Jack had tended.
+
+It was a lonely job, to be sure. The sea was a harsh mistress, and she
+128 positions against cpu.logits: other bits, largest logit difference 1.14e-06 of the position's largest logit, 0 other greedy tokens
+peak host memory 3972584 KB
+peak GPU memory 3844 MiB
+== --cuda --gpu-layers 6:18 --compare cpu.logits
+cuda layers 6:18 of 24, the rest on the cpu, context 512, prompt 18 tokens, prefill and first token 0.86 s
+round 0: 32 tokens in 1.404 s, 22.79 tokens/s
+round 1: 32 tokens in 1.398 s, 22.89 tokens/s
+round 2: 32 tokens in 1.390 s, 23.03 tokens/s
+text: The lighthouse stood tall and proud, its beam slicing through the darkness like a scythe. It was a beacon of hope for the weary traveler, a guiding light in the vast expanse of the ocean. The keeper, a grizzled old man named Jack, tended to the light with a quiet devotion. He had been the keeper of this lighthouse for nigh on 20 years, and in that time, he had seen countless ships come and go, their crews safe and sound, thanks to the light that Jack had tended.
+
+It was a lonely job, to be sure. The sea was a harsh mistress, and she
+128 positions against cpu.logits: other bits, largest logit difference 1.04e-06 of the position's largest logit, 0 other greedy tokens
+peak host memory 4185648 KB
+peak GPU memory 1928 MiB
+== --webgpu --compare cpu.logits
+webgpu, context 512, prompt 18 tokens, prefill and first token 1.32 s
+round 0: 32 tokens in 0.301 s, 106.36 tokens/s
+round 1: 32 tokens in 0.305 s, 105.06 tokens/s
+round 2: 32 tokens in 0.302 s, 105.82 tokens/s
+text: The lighthouse stood tall and proud, its beam slicing through the darkness like a scythe. It was a beacon of hope for the weary traveler, a guiding light in the vast expanse of the ocean. The keeper, a grizzled old man named Jack, tended to the light with a quiet devotion. He had been the keeper of this lighthouse for nigh on 20 years, and in that time, he had seen countless ships come and go, their crews safe and sound, thanks to the light that Jack had tended.
+
+It was a lonely job, to be sure. The sea was a harsh mistress, and she
+128 positions against cpu.logits: other bits, largest logit difference 1.14e-06 of the position's largest logit, 0 other greedy tokens
+peak host memory 4214132 KB
+peak GPU memory 3713 MiB
+== --webgpu --gpu-layers 6:18 --compare cpu.logits
+webgpu layers 6:18 of 24, the rest on the cpu, context 512, prompt 18 tokens, prefill and first token 1.35 s
+round 0: 32 tokens in 1.431 s, 22.37 tokens/s
+round 1: 32 tokens in 1.441 s, 22.20 tokens/s
+round 2: 32 tokens in 1.427 s, 22.42 tokens/s
+text: The lighthouse stood tall and proud, its beam slicing through the darkness like a scythe. It was a beacon of hope for the weary traveler, a guiding light in the vast expanse of the ocean. The keeper, a grizzled old man named Jack, tended to the light with a quiet devotion. He had been the keeper of this lighthouse for nigh on 20 years, and in that time, he had seen countless ships come and go, their crews safe and sound, thanks to the light that Jack had tended.
+
+It was a lonely job, to be sure. The sea was a harsh mistress, and she
+128 positions against cpu.logits: other bits, largest logit difference 1.12e-06 of the position's largest logit, 0 other greedy tokens
+peak host memory 4334916 KB
+peak GPU memory 1797 MiB
+== profile --cpu
+kind,kernel_id,kernel,backend,calls,failures,total_ms,mean_ms,min_ms,max_ms
+program,1,stages 1-631,c,33,0,2508.6206,76.0188059,73.481858,132.381233
+function,1,stages 1-631,c,33,0,2508.73762,76.0223521,73.485475,132.385371
+== profile --cuda
+kind,kernel_id,kernel,backend,calls,failures,total_ms,mean_ms,min_ms,max_ms
+program,1,stages 1-510,cuda,33,0,257.830042,7.81303158,7.788269,7.909359
+function,1,stages 1-510,cuda,33,0,408.665067,12.3837899,7.827823,157.446358
+== profile --cuda --gpu-layers 6:18
+kind,kernel_id,kernel,backend,calls,failures,total_ms,mean_ms,min_ms,max_ms
+program,1,stages 1-179,c,33,0,588.169762,17.8233261,17.270564,19.316302
+program,180,stages 180-432,cuda,33,0,124.751352,3.780344,3.766035,3.812234
+program,433,stages 433-590,c,33,0,717.258646,21.7351105,21.33633,22.545514
+program,591,stage 591,c,33,0,0.367398,0.0111332727,0.009658,0.016982
+function,1,stages 1-179,c,33,0,588.233729,17.8252645,17.271666,19.319047
+function,180,stages 180-432,cuda,33,0,198.412337,6.01249506,3.848352,74.581473
+function,433,stages 433-590,c,33,0,717.358269,21.7381294,21.338565,22.549612
+function,591,stage 591,c,33,0,0.384636,0.0116556364,0.010009,0.017303
+ 23:05:47 up 16:34,  1 user,  load average: 6.82, 4.83, 4.34
