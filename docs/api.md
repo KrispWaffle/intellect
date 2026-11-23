@@ -1262,13 +1262,24 @@ ARRAY tensors, like the dictionary PyTorch's `state_dict()` returns.
 `-0`, infinities, rank-0 and empty tensors. The files open with
 `safetensors.torch.load_file` and the files `safetensors.torch.save_file` writes
 open with `nn::load`. `save` writes each tensor in its
-[storage type](#creating-tensors): F32, F16 or BF16. `load` reads F32 bit for
+[storage type](#creating-tensors): F32, F16 or BF16, and U8 and U4 as U8 bytes,
+so a u4 tensor `[n, k]` is U8 `[n, k / 2]` in the file and `save` throws
+`std::invalid_argument` for an odd `k` or a u4 scalar. `load` reads F32 bit for
 bit and returns each F16 and BF16 tensor as an
 [f16 or bf16 tensor](operations.md#narrow-inputs) holding the file's
 bits, in half the memory, which `save` writes back as F16 and BF16. It widens
 BOOL and the integers U8, I8, U16, I16, U32, I32, U64 and I64, which float32
 holds exactly, so a file with int64 position ids, label tensors or boolean
 masks loads as float32 tensors, and saving it again writes F32.
+`nn::load(path, halves, floats, integers)` asks `integers`, an
+`nn::IntegerStorage` that takes a tensor's name, which storage type to keep
+each U8, U16, U32 and U64 tensor's bytes in. `StorageType::F32` widens it as
+before, and `U8` or `U4` keeps the file's bytes, unchanged, as codes, which
+multiplies the last dimension by the file's bits per element over the codes',
+so MLX's 4-bit weights, U32 `[n, k / 8]`, load as u4 `[n, k]`. Any other answer, and
+a scalar whose last dimension it would scale, throws `std::invalid_argument`
+naming the tensor. With the same `integers`, `load` reads back the u8 and u4
+tensors `save` wrote.
 `nn::load(path, nn::HalfFloats::Widen)` also widens F16 and BF16 exactly
 (subnormals, `-0`, infinities and NaN payloads included), as `widen()` does.
 `nn::load(path, nn::HalfFloats::Keep, nn::Float32s::RoundToBF16)` instead

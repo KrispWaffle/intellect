@@ -107,6 +107,10 @@ std::string escaped(std::string_view text) {
 struct Dtype {
   std::string_view name;
   int size;
+  // The storage type load() keeps the file's bits in, unless asked to widen.
+  StorageType kept;
+  // Whether an IntegerStorage callback names this dtype's storage type.
+  bool unsigned_integer;
   std::uint32_t (*widen)(std::uint64_t raw, std::string &bad);
 };
 
@@ -138,24 +142,35 @@ std::uint16_t round_to_bf16(std::uint32_t bits) {
   return static_cast<std::uint16_t>((bits + 0x7fffu + (bits >> 16 & 1u)) >> 16);
 }
 
-StorageType half_storage(const Dtype &dtype) {
-  return dtype.name == "F16" ? StorageType::F16 : dtype.name == "BF16" ? StorageType::BF16 : StorageType::F32;
-}
-
 constexpr Dtype dtypes[] = {
-    {"F32", 4, nullptr},
-    {"F16", 2, widen_f16},
-    {"BF16", 2, widen_bf16},
-    {"BOOL", 1, widen_bool},
-    {"U8", 1, widen_integer<std::uint8_t>},
-    {"I8", 1, widen_integer<std::int8_t>},
-    {"U16", 2, widen_integer<std::uint16_t>},
-    {"I16", 2, widen_integer<std::int16_t>},
-    {"U32", 4, widen_integer<std::uint32_t>},
-    {"I32", 4, widen_integer<std::int32_t>},
-    {"U64", 8, widen_integer<std::uint64_t>},
-    {"I64", 8, widen_integer<std::int64_t>},
+    {"F32", 4, StorageType::F32, false, nullptr},
+    {"F16", 2, StorageType::F16, false, widen_f16},
+    {"BF16", 2, StorageType::BF16, false, widen_bf16},
+    {"BOOL", 1, StorageType::F32, false, widen_bool},
+    {"U8", 1, StorageType::F32, true, widen_integer<std::uint8_t>},
+    {"I8", 1, StorageType::F32, false, widen_integer<std::int8_t>},
+    {"U16", 2, StorageType::F32, true, widen_integer<std::uint16_t>},
+    {"I16", 2, StorageType::F32, false, widen_integer<std::int16_t>},
+    {"U32", 4, StorageType::F32, true, widen_integer<std::uint32_t>},
+    {"I32", 4, StorageType::F32, false, widen_integer<std::int32_t>},
+    {"U64", 8, StorageType::F32, true, widen_integer<std::uint64_t>},
+    {"I64", 8, StorageType::F32, false, widen_integer<std::int64_t>},
 };
+
+const char *saved_dtype(StorageType type) {
+  switch (type) {
+  case StorageType::F32:
+    return "F32";
+  case StorageType::F16:
+    return "F16";
+  case StorageType::BF16:
+    return "BF16";
+  case StorageType::U8:
+  case StorageType::U4:
+    return "U8";
+  }
+  throw std::logic_error(std::string("save: no dtype for ") + storage_name(type));
+}
 
 // safetensors' own reader rejects a longer header.
 constexpr std::uint64_t max_header_bytes = 100'000'000;
@@ -170,8 +185,9 @@ struct Entry {
 
 class Reader {
 public:
-  Reader(const fs::path &path, std::ifstream &in, std::uint64_t size, HalfFloats halves, Float32s floats)
-      : path(path), in(in), size(size), halves(halves), floats(floats) {}
+  Reader(const fs::path &path, std::ifstream &in, std::uint64_t size, HalfFloats halves, Float32s floats,
+         const IntegerStorage &integers)
+      : path(path), in(in), size(size), halves(halves), floats(floats), integers(integers) {}
 
   StateDict read() {
     if (size < 8)
@@ -217,14 +233,21 @@ public:
       fail(std::to_string(data_size - at) + " bytes after the last tensor belong to none");
     StateDict dict;
     for (const auto &e : entries) {
-      const StorageType kept = half_storage(*e.dtype);
-      if (halves == HalfFloats::Keep && kept != StorageType::F32) {
+      const StorageType kept = kept_type(e);
+      if (storage_bits(kept) == 16) {
         std::vector<std::uint16_t> bits((e.end - e.begin) / 2);
         auto *bytes = reinterpret_cast<char *>(bits.data());
         take(bytes, e.end - e.begin);
         if constexpr (std::endian::native == std::endian::big)
           swap_elements(bytes, e.end - e.begin, 2);
         dict.emplace(e.name, tensor(e.shape, kept, std::move(bits)));
+        continue;
+      }
+      if (kept != StorageType::F32) {
+        auto shape = kept_shape(e, kept);
+        std::vector<std::uint8_t> bytes(e.end - e.begin);
+        take(reinterpret_cast<char *>(bytes.data()), bytes.size());
+        dict.emplace(e.name, packed(std::move(shape), kept, std::move(bytes)));
         continue;
       }
       if (floats == Float32s::RoundToBF16 && !e.dtype->widen) {
@@ -251,6 +274,7 @@ private:
   const std::uint64_t size;
   const HalfFloats halves;
   const Float32s floats;
+  const IntegerStorage &integers;
 
   void take(char *out, std::uint64_t count) {
     if (count && !in.read(out, static_cast<std::streamsize>(count)))
@@ -287,6 +311,35 @@ private:
 
   [[noreturn]] void fail(const std::string &what) const {
     throw std::invalid_argument("load: " + path.string() + ": " + what);
+  }
+
+  std::string asked(const Entry &e, StorageType type) const {
+    return "'" + e.name + "', " + std::string(e.dtype->name) + " " + shape_to_str(e.shape) +
+           ", is asked to be kept as " + storage_name(type);
+  }
+
+  StorageType kept_type(const Entry &e) const {
+    if (!e.dtype->unsigned_integer || !integers)
+      return halves == HalfFloats::Keep ? e.dtype->kept : StorageType::F32;
+    const StorageType type = integers(e.name);
+    if (type != StorageType::F32 && storage_bits(type) > 8)
+      fail(asked(e, type) + "; an integer tensor's bytes are kept as codes of 8 bits or fewer");
+    return type;
+  }
+
+  // The shape of an integer tensor's bytes kept as codes of type. Every code
+  // type is 8 or 4 bits, so whole codes fill each element.
+  std::vector<int> kept_shape(const Entry &e, StorageType type) const {
+    const int bits = storage_bits(type), file_bits = 8 * e.dtype->size;
+    auto shape = e.shape;
+    if (file_bits == bits)
+      return shape;
+    const std::int64_t last = shape.empty() ? -1 : std::int64_t(shape.back()) * (file_bits / bits);
+    if (last < 0 || last > INT_MAX)
+      fail(asked(e, type) + ", which needs a last dimension of at most INT_MAX / " +
+           std::to_string(file_bits / bits));
+    shape.back() = static_cast<int>(last);
+    return shape;
   }
 
   // JSON readers resolve a repeated name differently, so no object may have one.
@@ -393,14 +446,22 @@ void save(const StateDict &dict, const fs::path &path) {
     if (!value)
       throw std::invalid_argument("save: '" + key + "' is null");
     const StorageType type = value->storage_type();
+    const int bits = storage_bits(type);
+    auto shape = value->shape;
+    if (bits < 8) {
+      if (shape.empty() || std::int64_t(shape.back()) * bits % 8)
+        throw std::invalid_argument("save: '" + key + "' holds " + storage_name(type) + " " +
+                                    shape_to_str(shape) + ", whose last dimension does not fill whole bytes");
+      shape.back() = static_cast<int>(std::int64_t(shape.back()) * bits / 8);
+    }
     data.emplace_back(type == StorageType::F32
                           ? std::as_bytes(detail::checked_entry_values("save", key, value, value->shape))
                           : value->bytes(),
-                      storage_bits(type) / 8);
+                      std::max(bits / 8, 1));
     std::string dims;
-    for (int d : value->shape)
+    for (int d : shape)
       dims += (dims.empty() ? "" : ",") + std::to_string(d);
-    const char *dtype = type == StorageType::F16 ? "F16" : type == StorageType::BF16 ? "BF16" : "F32";
+    const char *dtype = saved_dtype(type);
     const std::uint64_t end = offset + data.back().first.size();
     header += (header.size() > 1 ? "," : "") + json::quote(key) + ":{\"dtype\":\"" + dtype +
               "\",\"shape\":[" + dims + "],\"data_offsets\":[" + std::to_string(offset) + "," +
@@ -444,11 +505,11 @@ void save(const StateDict &dict, const fs::path &path) {
   }
 }
 
-StateDict load(const fs::path &path, HalfFloats halves, Float32s floats) {
+StateDict load(const fs::path &path, HalfFloats halves, Float32s floats, const IntegerStorage &integers) {
   std::ifstream in(path, std::ios::binary | std::ios::ate);
   const auto size = in ? static_cast<std::streamoff>(in.tellg()) : -1;
   if (size < 0 || !in.seekg(0))
     throw std::runtime_error("load: cannot open " + path.string());
-  return Reader(path, in, static_cast<std::uint64_t>(size), halves, floats).read();
+  return Reader(path, in, static_cast<std::uint64_t>(size), halves, floats, integers).read();
 }
 }

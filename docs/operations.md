@@ -636,7 +636,8 @@ any nonzero condition as true, so a mask is a float32 tensor of zeros and
 ones. There is no integer or boolean dtype and no integer arithmetic: `/`
 divides in float32 and does not truncate. u8 and u4 inputs hold unsigned
 integers, but each load widens them to float32 as well. `nn::load` widens
-integer and BOOL safetensors to float32, keeps F16 and BF16 as
+integer and BOOL safetensors to float32 unless asked to keep an unsigned
+integer's bytes as u8 or u4 codes, keeps F16 and BF16 as
 [narrow inputs](#narrow-inputs) unless asked to widen them, and rejects
 values float32 cannot hold exactly (see [checkpoint files](api.md#checkpoint-files)). Computing in float16 or
 bfloat16 is future work.

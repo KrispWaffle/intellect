@@ -244,6 +244,88 @@ void file_keeps_half_floats() {
         "a float32-only entry names its key, its storage and how to widen at load: " + entry);
 }
 
+std::string bytes_of(const TensorPtr &t) {
+  return {reinterpret_cast<const char *>(t->bytes().data()), t->bytes().size()};
+}
+
+void file_keeps_packed_integers() {
+  // Two U32 words of eight 4-bit codes each, as MLX packs them: code j of a
+  // word in bits 4 * j.
+  const std::vector<std::uint32_t> words{0x76543210, 0xFEDCBA98};
+  std::string data;
+  for (const auto w : words) data += little_endian(w, 4);
+  data += little_endian(0x0201, 2) + std::string{'\x07', '\x00', '\xff'} + little_endian(9, 4) +
+          little_endian(std::bit_cast<std::uint32_t>(1.5f), 4);
+  const auto path = raw_bytes("packed.safetensors",
+                              "{\"w\":" + info("U32", "[2,1]", 0, 8) + ",\"h\":" + info("U16", "[1]", 8, 10) +
+                                  ",\"c\":" + info("U8", "[3]", 10, 13) + ",\"n\":" + info("U32", "[1]", 13, 17) +
+                                  ",\"f\":" + info("F32", "[1]", 17, 21) + "}",
+                              data);
+  std::vector<std::string> asked;
+  const auto loaded = nn::load(path, nn::HalfFloats::Keep, nn::Float32s::Keep, [&](const std::string &name) {
+    asked.push_back(name);
+    return name == "w" || name == "h" ? StorageType::U4 : name == "c" ? StorageType::U8 : StorageType::F32;
+  });
+  std::sort(asked.begin(), asked.end());
+  check(asked == std::vector<std::string>{"c", "h", "n", "w"}, "load asks only about unsigned-integer tensors");
+  const auto &w = loaded.at("w");
+  check(w->storage_type() == StorageType::U4 && w->shape == std::vector<int>{2, 8} && bytes_of(w) == data.substr(0, 8),
+        "U32 [2, 1] kept as u4 is [2, 8] holding the file's bytes");
+  same_bits(widen(w)->values(), std::vector<float>{0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15},
+            "each U32 word's codes widen low bits first");
+  check(loaded.at("h")->shape == std::vector<int>{4}, "U16 [1] kept as u4 is [4]");
+  same_bits(widen(loaded.at("h"))->values(), std::vector<float>{1, 0, 2, 0}, "U16 codes widen low bits first");
+  check(loaded.at("c")->storage_type() == StorageType::U8 && loaded.at("c")->shape == std::vector<int>{3} &&
+            bytes_of(loaded.at("c")) == std::string{'\x07', '\x00', '\xff'},
+        "U8 kept as u8 keeps its shape and bytes");
+  check(loaded.at("n")->storage_type() == StorageType::F32 && loaded.at("n")->values()[0] == 9.0f &&
+            loaded.at("f")->storage_type() == StorageType::F32,
+        "an integer the callback answers F32 for widens as before");
+
+  auto rejected = [&](const std::string &name, const std::string &header, const std::string &bytes,
+                      StorageType type, const std::string &what) {
+    const auto file = raw_bytes(name, header, bytes);
+    const auto message = rejects_exactly<std::invalid_argument>(
+        [&] { nn::load(file, nn::HalfFloats::Keep, nn::Float32s::Keep, [&](const std::string &) { return type; }); },
+        what, "load: ");
+    check(message.find("'t'") != std::string::npos && message.find(storage_name(type)) != std::string::npos,
+          what + " names the tensor and the type asked for: " + message);
+  };
+  rejected("wide.safetensors", "{\"t\":" + info("U32", "[1]", 0, 4) + "}", little_endian(1, 4), StorageType::BF16,
+           "an integer kept as bf16");
+  rejected("scalar.safetensors", "{\"t\":" + info("U32", "[]", 0, 4) + "}", little_endian(1, 4), StorageType::U4,
+           "a scalar U32 kept as u4");
+  rejected("long.safetensors", "{\"t\":" + info("U32", "[0,268435456]", 0, 0) + "}", "", StorageType::U4,
+           "a U32 row whose u4 length passes INT_MAX");
+
+  const nn::StateDict dict{{"q", packed({2, 4}, StorageType::U4, {0x21, 0x43, 0x65, 0x87})},
+                           {"c", packed({3}, StorageType::U8, {7, 0, 255})},
+                           {"none", packed({0, 6}, StorageType::U4, {})},
+                           {"s", tensor({2}, {0.5f, -2})}};
+  const auto saved = files / "packed_saved.safetensors";
+  nn::save(dict, saved);
+  const auto plain = nn::load(saved);
+  check(plain.at("q")->storage_type() == StorageType::F32 && plain.at("q")->shape == std::vector<int>{2, 2},
+        "save writes u4 [2, 4] as U8 bytes [2, 2]");
+  same_bits(plain.at("q")->values(), std::vector<float>{0x21, 0x43, 0x65, 0x87}, "save writes u4 codes as their bytes");
+  same_bits(plain.at("c")->values(), std::vector<float>{7, 0, 255}, "save writes u8 codes as U8");
+  const auto again = nn::load(saved, nn::HalfFloats::Keep, nn::Float32s::Keep, [](const std::string &name) {
+    return name == "c" ? StorageType::U8 : StorageType::U4;
+  });
+  for (const auto &key : {"q", "c", "none"})
+    check(again.at(key)->storage_type() == dict.at(key)->storage_type() && again.at(key)->shape == dict.at(key)->shape &&
+              bytes_of(again.at(key)) == bytes_of(dict.at(key)),
+          std::string("load with the same storage reads back ") + key);
+  same_bits(again.at("s")->values(), dict.at("s")->values(), "float32 entries round-trip beside them");
+  for (const auto &[what, t] : std::vector<std::pair<std::string, TensorPtr>>{
+           {"an odd u4 row", packed({2, 3}, StorageType::U4, {0x21, 0x43, 0x65})},
+           {"a u4 scalar", packed({}, StorageType::U4, {0x05})}}) {
+    const auto message = rejects_exactly<std::invalid_argument>([&] { nn::save({{"t", t}}, saved); }, what, "save: ");
+    check(message.find("'t'") != std::string::npos && message.find("u4") != std::string::npos,
+          what + " names the tensor and its storage: " + message);
+  }
+}
+
 void file_rounds_float32_to_bf16() {
   const std::vector<std::uint32_t> floats{0x3F800000, 0x3F808000, 0x3F818000, 0x3F807FFF, 0x3F808001, 0x7F7FFFFF,
                                           0xFF800000, 0x7F800001, 0xFFC12345, 0x80000000, 0x00008000, 0x00018000};
@@ -2308,6 +2390,7 @@ int main(int argc, char **argv) {
     file_widens_other_dtypes();
     file_keeps_half_floats();
     file_rounds_float32_to_bf16();
+    file_keeps_packed_integers();
     file_rejections();
     files_stream_their_data();
     failed_save_keeps_the_old_file();

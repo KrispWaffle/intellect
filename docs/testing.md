@@ -463,7 +463,9 @@ properties.
   `nn.learning_rate`: a changed learning rate reaches the next host or
   resident step without a compile, with and without groups. `nn.module`:
   modules, `state_dict` loads and saves, safetensors files (F16 and BF16
-  kept bit for bit and saved back, or widened as `widen()` does), dropout, and
+  kept bit for bit and saved back, or widened as `widen()` does; U32, U16 and
+  U8 bytes kept as u4 or u8 codes when asked, u8 and u4 saved as U8 and read
+  back, and the refusals of both), dropout, and
   resuming a run bit for bit; it is also the worker the PyTorch module and
   dropout scripts drive. `nn.resident_training`: resident steps against host
   steps, checkpoints, the optimizer lease, lifetimes and rejected inputs.
