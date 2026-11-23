@@ -4,7 +4,7 @@ import re
 import unittest
 from pathlib import Path
 
-from run_ci_group import GROUPS, SHARDS, check_coverage, check_labels, check_shards, selected_labels
+from run_ci_group import GROUPS, SHARDS, check_coverage, check_labels, check_shards, selected_labels, unset_fixtures
 
 
 class CoverageTests(unittest.TestCase):
@@ -25,6 +25,20 @@ class CoverageTests(unittest.TestCase):
         problems = check_coverage({"a"}, {"first": {"a", "extra"}, "second": set()})
         self.assertIn("second: no tests selected", problems)
         self.assertIn("extra: absent from full inventory", problems)
+
+
+class FixtureTests(unittest.TestCase):
+    @staticmethod
+    def entry(name, **properties):
+        return {"name": name, "properties": [{"name": k, "value": v} for k, v in properties.items()]}
+
+    def test_group_with_its_setup_runs(self):
+        self.assertEqual(unset_fixtures([self.entry("smoke", FIXTURES_SETUP=["driver"]),
+                                         self.entry("gpu", FIXTURES_REQUIRED=["driver"])]), [])
+
+    def test_group_without_its_setup_is_refused(self):
+        self.assertEqual(unset_fixtures([self.entry("gpu", FIXTURES_REQUIRED=["driver"]), self.entry("cpu")]),
+                         ["driver"])
 
 
 class LabelTests(unittest.TestCase):

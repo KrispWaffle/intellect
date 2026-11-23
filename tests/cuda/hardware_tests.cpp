@@ -1884,13 +1884,15 @@ int main(int argc,char **argv) {
     if (!schedule_only) for(bool reuse:{false,true}) contexts(reuse);
     if (!schedule_only) std::cout<<"CUDA context stacks: 2 reuse modes, "<<checks<<" checks passed\n";
     ConstantDivisionHardwareTests::run();
-    size_t runs=0, reductions=0, trees=0; auto cases=numeric_cases(); auto schedules=schedule_cases();
+    size_t runs=0, reductions=0, trees=0, failures=0; auto cases=numeric_cases(); auto schedules=schedule_cases();
     std::set<std::string> reordered;
     auto stricts=strict_schedule_cases();
     for(bool reuse:{false,true}) {
       if (!schedule_only) api(reuse);
       for (auto mode : {ScheduleMode::Baseline, ScheduleMode::Default})
-        for(bool optimize:{false,true}) if (!schedule_only) for(const auto &c:cases) {
+        for(bool optimize:{false,true}) if (!schedule_only) for(const auto &c:cases)
+          each_case(failures, c.name + (mode == ScheduleMode::Baseline ? " baseline" : " default") +
+                                  (optimize ? " optimized" : "") + (reuse ? " reused" : ""), [&] {
         Tensors inputs;
         for(const auto &h:c.inputs) inputs.push_back(std::make_shared<Tensor>(h.shape,h.values));
         GenerateOptions go{genType::CUDA}; go.optimize=optimize; go.schedule=mode; go.kernel_name="test_"+c.name;
@@ -1903,7 +1905,7 @@ int main(int argc,char **argv) {
         matches(first,c.ref(c.inputs).values,c.tolerance(),c.name,reordered_sum_bound(generated.plan));
         equal_bits(k.run(),first,c.name+" repeat");
         ++runs;
-      }
+      });
       if (!schedule_only) {
         const size_t scattered = scatter_oracle(cases, reuse);
         check(scattered == 48, "CUDA scatter kernels: " + std::to_string(scattered));
@@ -1977,6 +1979,7 @@ int main(int argc,char **argv) {
       tree_epilogues(reuse);
       reduction_contexts(reuse);
     }
+    check(failures == 0, "every numeric case matches its host reference");
     if (!schedule_only)
       check(reordered == std::set<std::string>{"reduce_sum_long_rows", "reduce_mean_long_rows",
                                                "conv2d_lanes_grad_input", "uniform_sum_axis1"},

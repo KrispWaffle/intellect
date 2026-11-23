@@ -7,6 +7,7 @@
 #include "runtime/program.hpp"
 #include "support/check.hpp"
 #include "support/cuda_ops.hpp"
+#include "support/cuda_poison.hpp"
 #include "support/numeric_cases.hpp"
 #include "support/poison.hpp"
 #include "support/reference.hpp"
@@ -44,38 +45,11 @@ static void equal_bits(const std::vector<float> &a, const std::vector<float> &b,
       check(false, name + " element " + std::to_string(i) + ": " + std::to_string(a[i]) + " and " + std::to_string(b[i]));
 }
 
-static std::vector<float> run_resident_poisoned(const NerveKernel &kernel, const std::string &what) {
-  NerveContext context = kernel.context();
-  const auto &bindings = kernel.generated().bindings;
-  std::vector<NerveDeviceBuffer> buffers;
-  buffers.reserve(bindings.size());
-  std::vector<NerveDeviceInput> inputs;
-  for (const auto &b : bindings) {
-    if (b.role != BufferRole::Input) continue;
-    buffers.push_back(context.allocate(b.shape));
-    const auto values = b.input->values();
-    buffers.back().upload(values);
-    inputs.push_back({b.argument_index, &buffers.back()});
-  }
-  auto output = context.allocate(bindings.back().shape);
-  std::vector<float> first(output.numel()), second(output.numel());
-  constexpr std::uint32_t poison_of_run[] = {0x7fc0deadu, 0xdeadbeefu};
-  int run = 0;
-  for (auto *result : {&first, &second}) {
-    output.upload(std::vector<float>(output.numel(), std::bit_cast<float>(poison_of_run[run++])));
-    kernel.run_device(inputs, output);
-    output.download(*result);
-  }
-  for (size_t i = 0; i < first.size(); ++i)
-    check(std::bit_cast<std::uint32_t>(first[i]) == std::bit_cast<std::uint32_t>(second[i]), what + ": output " + std::to_string(i) + " not written");
-  return first;
-}
-
 static void numeric_corpus() {
   const auto cases = numeric_cases();
-  size_t runs = 0, launches = 0, reordered = 0;
+  size_t runs = 0, launches = 0, reordered = 0, failures = 0;
   for (auto mode : {ScheduleMode::Baseline, ScheduleMode::Default})
-    for (const auto &c : cases) {
+    for (const auto &c : cases) each_case(failures, c.name + (mode == ScheduleMode::Baseline ? " baseline" : " default"), [&] {
       Tensors inputs;
       for (const auto &h : c.inputs) inputs.push_back(std::make_shared<Tensor>(h.shape, h.values));
       GenerateOptions options{genType::CUDA};
@@ -89,7 +63,7 @@ static void numeric_corpus() {
       auto kernel = NerveKernel::compile(generated, nerve);
       launches += kernel.generated().launches.size();
       const auto got = run_poisoned(kernel, name);
-      equal_bits(run_resident_poisoned(kernel, name + " on device buffers"), got, name + " on device buffers");
+      equal_bits(run_cuda_poisoned<NerveKernel, NerveDeviceInput>(kernel, name + " on device buffers"), got, name + " on device buffers");
       if (std::none_of(generated.plan.stages.begin(), generated.plan.stages.end(), reassociates)) {
         matches(got, expected, c.tolerance(), name);
       } else {
@@ -99,7 +73,8 @@ static void numeric_corpus() {
         equal_bits(got, kernel.run(), name + " repeat");
       }
       ++runs;
-    }
+    });
+  check(failures == 0, "every numeric case matches its host reference");
   check(runs == 2 * cases.size() && cases.size() > 100, "the whole numeric corpus ran under both schedules");
   check(launches > runs, "the corpus has multi-stage kernels");
   std::cout << "nerve numeric corpus: " << runs << " kernels, " << launches << " launches, " << reordered << " with reordered sums\n";
@@ -170,7 +145,7 @@ static void many_pointer_arguments() {
               std::to_string(generated.bindings.size()) + " bindings");
     NerveOptions nerve;
     nerve.context = shared_context();
-    equal_bits(run_resident_poisoned(NerveKernel::compile(generated, nerve), name),
+    equal_bits(run_cuda_poisoned<NerveKernel, NerveDeviceInput>(NerveKernel::compile(generated, nerve), name),
                run_poisoned(CudaJitKernel::compile(generated), name + " on CUDA"), name + " against the CUDA backend");
   }
 }
@@ -691,7 +666,7 @@ static void stack_growth() {
   framed.launches.push_back(launch);
   auto kernel = NerveKernel::compile(framed, options);
   check(run_poisoned(kernel, "a kernel with a frame") == want, "a kernel with a 640 byte frame reads its own stack");
-  check(run_resident_poisoned(kernel, "a kernel with a frame on device buffers") == want, "and again on device buffers");
+  check(run_cuda_poisoned<NerveKernel, NerveDeviceInput>(kernel, "a kernel with a frame on device buffers") == want, "and again on device buffers");
   check(small.run() == std::vector<float>({2, 3, 4}), "the earlier kernel runs on the regrown stacks");
 }
 
@@ -740,10 +715,10 @@ static void hand_written_operations() {
   options.nerve.context = shared_context();
   auto same = [&](const TensorPtr &op, const TensorPtr &ordinary, const std::string &what) {
     const auto twin = Kernel::compile(ordinary, options), kernel = Kernel::compile(op, options);
-    const auto want = run_resident_poisoned(twin.nerve(), what + ", ordinary ops");
+    const auto want = run_cuda_poisoned<NerveKernel, NerveDeviceInput>(twin.nerve(), what + ", ordinary ops");
     for (float v : want)
       check(std::isfinite(v), what + ": the ordinary ops give finite values");
-    equal_bits(run_resident_poisoned(kernel.nerve(), what), want, what);
+    equal_bits(run_cuda_poisoned<NerveKernel, NerveDeviceInput>(kernel.nerve(), what), want, what);
     equal_bits(run_poisoned(kernel, what + " through the host"), want, what + " through the host");
   };
   same(cuda_ops::axpy(a, x, y), a * x + y, "an operation at the root");
@@ -760,7 +735,7 @@ static void hand_written_operations() {
   }
   const CudaOp nothing{"__device__ void nothing(const float *x, float *out) {}\n", "nothing", 1, 32, 0};
   const auto unwritten = Kernel::compile(cuda_op(nothing, {x}, {4, 37}), options);
-  rejects<std::runtime_error>([&] { run_resident_poisoned(unwritten.nerve(), "nothing"); },
+  rejects<std::runtime_error>([&] { run_cuda_poisoned<NerveKernel, NerveDeviceInput>(unwritten.nerve(), "nothing"); },
                               "an operation that writes nothing");
 
   auto with_op = jit([&](const TensorList &in) -> TensorList {

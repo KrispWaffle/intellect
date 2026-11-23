@@ -628,14 +628,16 @@ an RTX 3060 Ti with Vulkan:
 - WGSL lets an implementation assume no infinity or NaN occurs. On D3D12
   infinities keep their sign and NaN stays NaN. On Vulkan the compiler folds
   `x - x` to 0, so softmax over a single `inf` or NaN gives 1 instead of NaN.
-  An RTX 5070 with Vulkan on Linux (driver 595) also makes an infinity that
-  the shader holds as a constant, or computes from constants, 0, and folds
-  `0 * x` to 0: `x * inf` gives 0, leaky ReLU with slope 0 gives 0 for `-inf`,
-  and `pow(-inf, 0.5)` gives NaN instead of `inf`. An infinity read from a
-  buffer keeps its value.
+  An RTX 5070 with Vulkan on Linux (driver 595) also drops a store whose
+  value it computes from an infinity that the shader holds as a constant, or
+  computes from constants: `x * inf` and `x * exp(100)` write nothing, so the
+  output keeps what its buffer held before the call. It folds `0 * x` to 0:
+  leaky ReLU with slope 0 gives 0 for `-inf`, and `pow(-inf, 0.5)` gives NaN
+  instead of `inf`. An infinity read from a buffer keeps its value.
 
 `tests/webgpu/hardware_tests.cpp` lists each corpus case that differs, with its
-reason, and still runs it to check that every output is written.
+reason, and still runs it to check that every output whose reference is finite
+is written.
 
 An [f16 or bf16 input](operations.md#f16-and-bf16-inputs) binds as
 `array<u32>`, two elements to a word. Each load builds the float32 bits with
