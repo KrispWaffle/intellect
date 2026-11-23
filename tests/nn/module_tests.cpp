@@ -324,6 +324,77 @@ void file_keeps_packed_integers() {
   }
 }
 
+void file_keeps_microscaling_codes() {
+  const std::string e4m3{'\x38', '\x01', '\x7F', '\xFF', '\x80', '\x7E'}, e2m1{'\x21', '\xF8', '\x07', '\x90'},
+      e8m0{'\x00', '\x7F', '\xFF'};
+  const auto path = raw_bytes("microscaling.safetensors",
+                              "{\"v\":" + info("F8_E4M3", "[2,3]", 0, 6) + ",\"q\":" + info("U8", "[2,2]", 6, 10) +
+                                  ",\"s\":" + info("U8", "[3]", 10, 13) + "}",
+                              e4m3 + e2m1 + e8m0);
+  std::vector<std::string> asked;
+  const nn::IntegerStorage codes = [&](const std::string &name) {
+    asked.push_back(name);
+    return name == "q" ? StorageType::E2M1 : StorageType::E8M0;
+  };
+  const auto kept = nn::load(path, nn::HalfFloats::Keep, nn::Float32s::Keep, codes);
+  std::sort(asked.begin(), asked.end());
+  check(asked == std::vector<std::string>{"q", "s"}, "load asks about the U8 tensors, not the F8_E4M3 one");
+  const std::vector<std::uint32_t> e4m3_bits{0x3F800000, 0x3B000000, 0x7FF00000, 0xFFF00000, 0x80000000, 0x43E00000};
+  check(kept.at("v")->storage_type() == StorageType::E4M3 && kept.at("v")->shape == std::vector<int>{2, 3} &&
+            bytes_of(kept.at("v")) == e4m3,
+        "F8_E4M3 is kept as e4m3 holding the file's bytes");
+  same_bits(widen(kept.at("v"))->values(), from_bits(e4m3_bits),
+            "e4m3 widens 1, 2^-9, the NaNs as PyTorch does, -0 and 448");
+  same_bits(nn::load(path, nn::HalfFloats::Widen, nn::Float32s::Keep, codes).at("v")->values(), from_bits(e4m3_bits),
+            "HalfFloats::Widen widens F8_E4M3 as widen() does");
+  check(kept.at("q")->storage_type() == StorageType::E2M1 && kept.at("q")->shape == std::vector<int>{2, 4} &&
+            bytes_of(kept.at("q")) == e2m1,
+        "U8 [2, 2] kept as e2m1 is [2, 4] holding the file's bytes");
+  same_bits(widen(kept.at("q"))->values(), std::vector<float>{0.5f, 1, -0.0f, -6, 6, 0, 0, -0.5f},
+            "each byte holds two e2m1 codes, the low nibble first");
+  check(kept.at("s")->storage_type() == StorageType::E8M0 && kept.at("s")->shape == std::vector<int>{3},
+        "U8 kept as e8m0 keeps its shape");
+  same_bits(widen(kept.at("s"))->values(), from_bits({0x00400000, 0x3F800000, 0x7FC00000}),
+            "e8m0 codes widen to 2^-127, 1 and the quiet NaN");
+
+  const auto saved = files / "microscaling_saved.safetensors";
+  nn::save(kept, saved);
+  const auto plain = nn::load(saved, nn::HalfFloats::Widen);
+  check(plain.at("q")->shape == std::vector<int>{2, 2} && plain.at("s")->shape == std::vector<int>{3},
+        "save writes e2m1 [2, 4] as U8 [2, 2] and e8m0 as U8");
+  same_bits(plain.at("s")->values(), std::vector<float>{0, 127, 255}, "save writes e8m0 codes as their bytes");
+  same_bits(plain.at("v")->values(), from_bits(e4m3_bits), "save writes e4m3 as F8_E4M3");
+  const auto again = nn::load(saved, nn::HalfFloats::Keep, nn::Float32s::Keep, codes);
+  for (const auto &key : {"v", "q", "s"})
+    check(again.at(key)->storage_type() == kept.at(key)->storage_type() && again.at(key)->shape == kept.at(key)->shape &&
+              bytes_of(again.at(key)) == bytes_of(kept.at(key)),
+          std::string("load with the same storage reads back ") + key);
+  const auto message = rejects_exactly<std::invalid_argument>(
+      [&] { nn::save({{"t", packed({1, 3}, StorageType::E2M1, {0x21, 0x03})}}, saved); }, "an odd e2m1 row", "save: ");
+  check(message.find("'t'") != std::string::npos && message.find("e2m1") != std::string::npos,
+        "an odd e2m1 row names the tensor and its storage: " + message);
+  const auto scalar_path = raw_bytes("scalar_codes.safetensors", "{\"t\":" + info("U8", "[]", 0, 1) + "}", "\x21");
+  const auto scalar = rejects_exactly<std::invalid_argument>(
+      [&] {
+        nn::load(scalar_path, nn::HalfFloats::Keep, nn::Float32s::Keep,
+                 [](const std::string &) { return StorageType::E2M1; });
+      },
+      "a U8 scalar kept as e2m1", "load: ");
+  check(scalar.find("'t'") != std::string::npos && scalar.find("e2m1") != std::string::npos,
+        "a U8 scalar kept as e2m1 names the tensor and the type: " + scalar);
+
+  const auto e4m3_parameter = rejects_exactly<std::invalid_argument>(
+      [&] { nn::SGD optimizer({kept.at("v")}, 0.1f); }, "an optimizer of an e4m3 parameter", "Optimizer: ");
+  check(e4m3_parameter.find("e4m3") != std::string::npos &&
+            e4m3_parameter.find("nn::HalfFloats::Widen") != std::string::npos,
+        "an e4m3 parameter names how to widen at load: " + e4m3_parameter);
+  const auto e2m1_parameter = rejects_exactly<std::invalid_argument>(
+      [&] { nn::SGD optimizer({kept.at("q")}, 0.1f); }, "an optimizer of an e2m1 parameter", "Optimizer: ");
+  check(e2m1_parameter.find("widen()") != std::string::npos &&
+            e2m1_parameter.find("HalfFloats") == std::string::npos,
+        "an e2m1 parameter, which no float dtype loads as, names only widen(): " + e2m1_parameter);
+}
+
 void file_rounds_float32_to_bf16() {
   const std::vector<std::uint32_t> floats{0x3F800000, 0x3F808000, 0x3F818000, 0x3F807FFF, 0x3F808001, 0x7F7FFFFF,
                                           0xFF800000, 0x7F800001, 0xFFC12345, 0x80000000, 0x00008000, 0x00018000};
@@ -2452,6 +2523,7 @@ int main(int argc, char **argv) {
     file_keeps_half_floats();
     file_rounds_float32_to_bf16();
     file_keeps_packed_integers();
+    file_keeps_microscaling_codes();
     file_rejections();
     files_stream_their_data();
     failed_save_keeps_the_old_file();

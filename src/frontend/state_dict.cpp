@@ -112,12 +112,8 @@ struct Dtype {
   std::uint32_t (*widen)(std::uint64_t raw, std::string &bad);
 };
 
-std::uint32_t widen_f16(std::uint64_t raw, std::string &) {
-  return tensor_detail::widen_bits(static_cast<std::uint16_t>(raw), StorageType::F16);
-}
-
-std::uint32_t widen_bf16(std::uint64_t raw, std::string &) {
-  return tensor_detail::widen_bits(static_cast<std::uint16_t>(raw), StorageType::BF16);
+template <StorageType type> std::uint32_t widen_float(std::uint64_t raw, std::string &) {
+  return tensor_detail::widen_bits(static_cast<std::uint32_t>(raw), type);
 }
 
 std::uint32_t widen_bool(std::uint64_t raw, std::string &bad) {
@@ -142,8 +138,9 @@ std::uint16_t round_to_bf16(std::uint32_t bits) {
 
 constexpr Dtype dtypes[] = {
     {"F32", 4, StorageType::F32, false, nullptr},
-    {"F16", 2, StorageType::F16, false, widen_f16},
-    {"BF16", 2, StorageType::BF16, false, widen_bf16},
+    {"F16", 2, StorageType::F16, false, widen_float<StorageType::F16>},
+    {"BF16", 2, StorageType::BF16, false, widen_float<StorageType::BF16>},
+    {"F8_E4M3", 1, StorageType::E4M3, false, widen_float<StorageType::E4M3>},
     {"BOOL", 1, StorageType::F32, false, widen_bool},
     {"U8", 1, StorageType::F32, true, widen_integer<std::uint8_t>},
     {"I8", 1, StorageType::F32, false, widen_integer<std::int8_t>},
@@ -154,6 +151,11 @@ constexpr Dtype dtypes[] = {
     {"U64", 8, StorageType::F32, true, widen_integer<std::uint64_t>},
     {"I64", 8, StorageType::F32, false, widen_integer<std::int64_t>},
 };
+static_assert(std::all_of(std::begin(dtypes), std::end(dtypes),
+                          [](const Dtype &d) {
+                            return (d.kept != StorageType::F32) == tensor_detail::has_float_dtype(d.kept);
+                          }),
+              "errors suggest HalfFloats::Widen for exactly the types a float dtype keeps");
 
 const char *saved_dtype(StorageType type) {
   switch (type) {
@@ -163,13 +165,13 @@ const char *saved_dtype(StorageType type) {
     return "F16";
   case StorageType::BF16:
     return "BF16";
+  case StorageType::E4M3:
+    return "F8_E4M3";
   case StorageType::U8:
   case StorageType::U4:
-    return "U8";
   case StorageType::E2M1:
-  case StorageType::E4M3:
   case StorageType::E8M0:
-    break;
+    return "U8";
   }
   throw std::logic_error(std::string("save: no dtype for ") + storage_name(type));
 }
@@ -415,8 +417,9 @@ std::span<const float> detail::checked_entry_values(const std::string &who, cons
   if (value->storage_type() != StorageType::F32)
     throw std::invalid_argument(who + ": '" + key + "' is stored as " + storage_name(value->storage_type()) +
                                 ", not float32; widen() it" +
-                                (storage_bits(value->storage_type()) == 16 ? ", or load the file with nn::HalfFloats::Widen"
-                                                                           : ""));
+                                (tensor_detail::has_float_dtype(value->storage_type())
+                                     ? ", or load the file with nn::HalfFloats::Widen"
+                                     : ""));
   return std::as_const(*value).values();
 }
 

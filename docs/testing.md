@@ -462,10 +462,12 @@ properties.
   hooks, steps that share a recipe, and resident checkpoints.
   `nn.learning_rate`: a changed learning rate reaches the next host or
   resident step without a compile, with and without groups. `nn.module`:
-  modules, `state_dict` loads and saves, safetensors files (F16 and BF16
-  kept bit for bit and saved back, or widened as `widen()` does; U32, U16 and
-  U8 bytes kept as u4 or u8 codes when asked, u8 and u4 saved as U8 and read
-  back, and the refusals of both), `nn::dequantize` against a float32 host
+  modules, `state_dict` loads and saves, safetensors files (F16, BF16 and
+  F8_E4M3 kept bit for bit and saved back, or widened as `widen()` does; U32,
+  U16 and U8 bytes kept as u4 or u8 codes, and U8 bytes as e2m1 or e8m0 codes,
+  when asked, each saved as U8 and read back; the refusals of both; and an
+  optimizer's error for an e4m3 parameter, which names `nn::HalfFloats::Widen`,
+  and for an e2m1 one, which names only `widen()`), `nn::dequantize` against a float32 host
   computation, gathered rows included, with no float32 copy of a gathered
   table or of a summed matrix, dropout, and
   resuming a run bit for bit; it is also the worker the PyTorch module and

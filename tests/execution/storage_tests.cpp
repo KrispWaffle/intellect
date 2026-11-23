@@ -243,7 +243,8 @@ void backend_inventory() {
         check(message.find(name(type)) != std::string::npos && message.find("[2,3]") != std::string::npos,
               what + " names the storage and shape: " + message);
         check(message.find("widen()") != std::string::npos &&
-                  (storage_bits(type) != 16 || message.find("nn::HalfFloats::Widen") != std::string::npos),
+                  ((storage_bits(type) != 16 && type != StorageType::E4M3) ||
+                   message.find("nn::HalfFloats::Widen") != std::string::npos),
               what + " names the ways to widen: " + message);
         continue;
       }

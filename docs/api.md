@@ -912,7 +912,9 @@ Kernel::compile(dw, Device::cpu()).run(); // 2 * w * x^2 = {1, 4}
 - `dequantize(q, scales, biases, group)` is MLX's affine dequantization:
   element `j` of the last axis of the codes `q [..., n]`, such as a u4 input,
   times `scales[..., j / group]` plus `biases[..., j / group]`, in float32.
-  `scales` and `biases` are `[..., n / group]`, and null `biases` add nothing.
+  `scales` and `biases` are `[..., n / group]`, and null `biases` add nothing,
+  which makes it NVFP4's and MXFP8's block scaling: e2m1 codes with e4m3
+  scales in groups of 16, and e4m3 values with e8m0 scales in groups of 32.
   A group that does not divide `n`, or scales or biases of another shape,
   throw `std::invalid_argument`. Gather `q`, `scales` and `biases` before
   dequantizing to keep a table packed; see
@@ -1276,27 +1278,32 @@ ARRAY tensors, like the dictionary PyTorch's `state_dict()` returns.
 `-0`, infinities, rank-0 and empty tensors. The files open with
 `safetensors.torch.load_file` and the files `safetensors.torch.save_file` writes
 open with `nn::load`. `save` writes each tensor in its
-[storage type](#creating-tensors): F32, F16 or BF16, and U8 and U4 as U8 bytes,
-so a u4 tensor `[n, k]` is U8 `[n, k / 2]` in the file and `save` throws
-`std::invalid_argument` for an odd `k` or a u4 scalar. `load` reads F32 bit for
-bit and returns each F16 and BF16 tensor as an
-[f16 or bf16 tensor](operations.md#narrow-inputs) holding the file's
-bits, in half the memory, which `save` writes back as F16 and BF16. It widens
+[storage type](#creating-tensors): F32, F16, BF16 or F8_E4M3, and U8, U4, E2M1
+and E8M0 as U8 bytes, so a u4 or e2m1 tensor `[n, k]` is U8 `[n, k / 2]` in the
+file and `save` throws `std::invalid_argument` for an odd `k` or a scalar of
+either. `load` reads F32 bit for bit and returns each F16, BF16 and F8_E4M3
+tensor as an [f16, bf16 or e4m3 tensor](operations.md#narrow-inputs) holding
+the file's bits, in a half or a quarter of the memory, which `save` writes
+back as F16, BF16 and F8_E4M3. It widens
 BOOL and the integers U8, I8, U16, I16, U32, I32, U64 and I64, which float32
 holds exactly, so a file with int64 position ids, label tensors or boolean
 masks loads as float32 tensors, and saving it again writes F32.
 `nn::load(path, halves, floats, integers)` asks `integers`, an
 `nn::IntegerStorage` that takes a tensor's name, which storage type to keep
 each U8, U16, U32 and U64 tensor's bytes in. `StorageType::F32` widens it as
-before, and `U8` or `U4` keeps the file's bytes, unchanged, as codes, which
+before, and a type of 8 or 4 bits, `U8`, `U4`, `E2M1`, `E4M3` or `E8M0`, keeps
+the file's bytes, unchanged, as codes, which
 multiplies the last dimension by the file's bits per element over the codes',
-so MLX's 4-bit weights, U32 `[n, k / 8]`, load as u4 `[n, k]` (see
-[quantized weights](operations.md#quantized-weights)). Any other answer, and
+so MLX's 4-bit weights, U32 `[n, k / 8]`, load as u4 `[n, k]`, and NVFP4's
+codes, U8 `[n, k / 2]`, as e2m1 `[n, k]` (see
+[quantized weights](operations.md#quantized-weights)). A file does not say
+which U8 tensors hold e2m1 codes or e8m0 scales, so `integers` must. Any other answer, and
 a scalar whose last dimension it would scale, throws `std::invalid_argument`
-naming the tensor. With the same `integers`, `load` reads back the u8 and u4
-tensors `save` wrote.
-`nn::load(path, nn::HalfFloats::Widen)` also widens F16 and BF16 exactly
-(subnormals, `-0`, infinities and NaN payloads included), as `widen()` does.
+naming the tensor. With the same `integers`, `load` reads back the u8, u4,
+e2m1 and e8m0 tensors `save` wrote.
+`nn::load(path, nn::HalfFloats::Widen)` also widens F16, BF16 and F8_E4M3
+exactly (subnormals, `-0`, infinities and NaN payloads included), as `widen()`
+does.
 `nn::load(path, nn::HalfFloats::Keep, nn::Float32s::RoundToBF16)` instead
 rounds each F32 element to the nearest bf16, ties to even, into a bf16 tensor
 of half the memory; a NaN stays a NaN with its sign and the top of its payload,
@@ -1304,7 +1311,7 @@ and integer and BOOL tensors still widen to float32. It changes a float32
 checkpoint's values: GPT-2's logits move by up to 0.72% of the largest one and
 2 of 53 positions of a text change their most likely token
 ([benchmarks/2026-11-19-gpt2-bf16](https://github.com/KrispWaffle/intellect/tree/main/benchmarks/2026-11-19-gpt2-bf16)).
-With `HalfFloats::Widen` it also widens the F16 and BF16 entries.
+With `HalfFloats::Widen` it also widens the F16, BF16 and F8_E4M3 entries.
 C, LLVM, CUDA, Nerve and WGSL kernels read narrow inputs, but
 `generate()` refuses them for assembly, and training needs float32: an
 optimizer refuses a narrow parameter, and optimizer and generator state

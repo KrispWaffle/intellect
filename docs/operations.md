@@ -638,7 +638,8 @@ ones. There is no integer or boolean dtype and no integer arithmetic: `/`
 divides in float32 and does not truncate. u8 and u4 inputs hold unsigned
 integers, but each load widens them to float32 as well. `nn::load` widens
 integer and BOOL safetensors to float32 unless asked to keep an unsigned
-integer's bytes as u8 or u4 codes, keeps F16 and BF16 as
+integer's bytes as u8, u4, e2m1, e4m3 or e8m0 codes, keeps F16, BF16 and
+F8_E4M3 as
 [narrow inputs](#narrow-inputs) unless asked to widen them, and rejects
 values float32 cannot hold exactly (see [checkpoint files](api.md#checkpoint-files)). Computing in float16 or
 bfloat16 is future work.
@@ -688,7 +689,7 @@ only where the implementation keeps them, as every adapter the tests run
 does; see
 [numerical behavior](webgpu.md#numerical-behavior). C, LLVM, CUDA and WGSL
 read narrow inputs; `generate()` refuses them for assembly, and its error names
-`widen()`, which widens on the host, and for f16 and bf16 also
+`widen()`, which widens on the host, and for f16, bf16 and e4m3 also
 `nn::load(path, nn::HalfFloats::Widen)`.
 
 SmolLM2-1.7B with its bf16 weights kept decodes within 1e-4 of the largest
@@ -714,6 +715,27 @@ a stage of its own that stores it in float32, so gather `q`, `scales` and
 `biases` with the same ids and dequantize the gathered rows, which keeps the
 table packed. `examples/webgpu/smollm.hpp` does both for weights stored under
 MLX's names, `NAME.weight` beside `NAME.scales` and `NAME.biases`.
+
+NVFP4 and MXFP8 weights, as Inkling-2-Mini's experts ship, scale blocks of
+the last axis, and `nn::dequantize` without biases computes them. An NVFP4
+weight is `dequantize(q, scales, nullptr, 16) * factor`: e2m1 codes
+`q [..., k]`, one e4m3 scale per 16 of them, `[..., k / 16]`, and one float32
+factor per expert, which Inkling stores as `amax / denominator`. An MXFP8
+weight is `dequantize(values, scales, nullptr, 32)`: e4m3 values and one e8m0
+power of two per 32 of them. Each e2m1 code times its e4m3 scale, and each
+e4m3 value times a power of two that does not overflow, is exact in float32,
+so only NVFP4's factor rounds. The safetensors file stores e2m1 codes, two a
+byte, and e8m0 scales as U8, so `nn::load` keeps them only when its
+`integers` callback names their types, while F8_E4M3 tensors load as e4m3
+unless `HalfFloats::Widen` widens them:
+
+```cpp
+auto weights = nn::load(path, nn::HalfFloats::Keep, nn::Float32s::Keep, [](const std::string &name) {
+  if (name.ends_with("_weight")) return StorageType::E2M1;        // NVFP4 codes, U8 [..., k / 2]
+  if (name.ends_with("_weight_scale")) return StorageType::E8M0;  // MXFP8 scales, U8 [..., k / 32]
+  return StorageType::F32;
+});
+```
 
 Kernels compute a quantized model like any float32 graph: the benchmark
 suite's SmolLM2 check decodes with u4 weights within 1e-4 of a double host

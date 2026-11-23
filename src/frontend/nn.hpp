@@ -152,7 +152,9 @@ TensorPtr rms_norm(const TensorPtr &x, const std::vector<int> &normalized_shape,
 // MLX's affine dequantization: element j of q [..., n] times scales[..., j /
 // group] plus biases[..., j / group], in float32, where q holds codes such as a
 // U4 ARRAY and scales and biases [..., n / group] one value per group of group
-// consecutive elements. Null biases add nothing. A gather table or matmul
+// consecutive elements. Null biases add nothing, which makes it NVFP4's and
+// MXFP8's block scaling: E2M1 codes with E4M3 scales in groups of 16, and E4M3
+// values with E8M0 scales in groups of 32. A gather table or matmul
 // operand that is an expression takes a stage of its own that stores float32,
 // so gather q, scales and biases and dequantize the gathered rows, which keeps
 // the table packed; a reduction such as sum(dequantize(...) * x, {1}) reads

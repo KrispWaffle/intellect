@@ -56,7 +56,7 @@ static void refuse_unread_storage(const std::vector<BufferBinding> &bindings, ge
           std::string("generate: ") + name + " source cannot read input binding " +
           std::to_string(b.argument_index) + " " + shape_to_str(b.shape) + ", stored as " +
           storage_name(b.storage) + "; widen() it to float32" +
-          (storage_bits(b.storage) == 16 ? " or load it with nn::HalfFloats::Widen" : "") +
+          (tensor_detail::has_float_dtype(b.storage) ? " or load it with nn::HalfFloats::Widen" : "") +
           (readers.empty() ? "" : ", or generate " + readers));
     }
 }
