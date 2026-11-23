@@ -28,6 +28,9 @@ STATE = [float(j - 5) for j in range(16)]
 STEP_RUNS = [[float(j % 4 + 1 + run) for j in range(16)] for run in range(2)]
 ODD_BF16 = [0x3F80, 0xC040, 0x3E20, 0x4049, 0xBF00]
 ODD_X = [1.0, 2.0, -4.0, 0.5, 3.0]
+# 17 u4 codes in 9 bytes, low nibble first: the last code sits alone in a word.
+ODD_U4 = [(5 * i + 3) % 16 for i in range(17)]
+ODD_U4_BYTES = [ODD_U4[i] | (ODD_U4[i + 1] << 4 if i + 1 < len(ODD_U4) else 0) for i in range(0, len(ODD_U4), 2)]
 
 
 def floats(values):
@@ -75,6 +78,11 @@ int main() {{
   auto odd = tensor({{5}}, StorageType::BF16, {{{", ".join(map(str, ODD_BF16))}}});
   auto odd_x = tensor({{5}}, std::vector<float>(5));
   export_webgpu(generate(odd * odd_x, {{genType::WGSL, "odd_bf16"}}), out, {{{{"x", odd_x}}}});
+  std::vector<std::uint8_t> bytes(256);
+  std::iota(bytes.begin(), bytes.end(), std::uint8_t(0));
+  export_webgpu(generate(packed({{256}}, StorageType::U8, bytes), {{genType::WGSL, "u8_copy"}}), out);
+  auto odd_u4 = packed({{{len(ODD_U4)}}}, StorageType::U4, {{{", ".join(map(str, ODD_U4_BYTES))}}});
+  export_webgpu(generate(odd_u4, {{genType::WGSL, "u4_odd"}}), out);
 }}
 """
 
@@ -147,7 +155,9 @@ def expected():
             "f16_copy": [[widened_bits(h, "f16") for h in range(65536)]],
             "bf16_copy": [[widened_bits(h, "bf16") for h in range(65536)]],
             "f16_shared": [[widened_bits(h, "f16") for h in range(65536) for _ in range(4)]],
-            "odd_bf16": [odd]}
+            "odd_bf16": [odd],
+            "u8_copy": [[float_bits(c) for c in range(256)]],
+            "u4_odd": [[float_bits(c) for c in ODD_U4]]}
 
 
 def differences(outputs, reference):
@@ -259,15 +269,17 @@ def main():
               json.loads(header[8:8 + int.from_bytes(header[:8], "little")]).items()}
     assert sorted(dtypes.values()) == ["F16", "F32"], f"W is float16 and B float32: {dtypes}"
     assert json.loads((out / "counter.json").read_text(encoding="utf-8"))["state"], "counter keeps state"
-    for name, storage, dtype, count in [("f16_copy", "f16", "F16", 65536), ("bf16_copy", "bf16", "BF16", 65536),
-                                        ("odd_bf16", "bf16", "BF16", 5)]:
+    for name, storage, dtype, count, size in [("f16_copy", "f16", "F16", 65536, 131072),
+                                              ("bf16_copy", "bf16", "BF16", 65536, 131072),
+                                              ("odd_bf16", "bf16", "BF16", 5, 10), ("u8_copy", "u8", "U8", 256, 256),
+                                              ("u4_odd", "u4", "U8", len(ODD_U4), len(ODD_U4_BYTES))]:
         meta = json.loads((out / f"{name}.json").read_text(encoding="utf-8"))
         narrow = [b for b in meta["buffers"] if b.get("storage")]
-        assert [(b["storage"], b["bytes"]) for b in narrow] == [(storage, (count * 2 + 3) // 4 * 4)], \
-            f"{name} has one {storage} buffer of 2 bytes an element: {meta['buffers']}"
+        assert [(b["storage"], b["bytes"], b["elements"]) for b in narrow] == [(storage, (size + 3) // 4 * 4, count)], \
+            f"{name} has one {storage} buffer of {size} bytes, padded to a word: {meta['buffers']}"
         data = (out / f"{name}.safetensors").read_bytes()
         info = json.loads(data[8:8 + int.from_bytes(data[:8], "little")])[narrow[0]["weight"]]
-        assert info["dtype"] == dtype and info["data_offsets"][1] - info["data_offsets"][0] == count * 2, \
+        assert info["dtype"] == dtype and info["data_offsets"][1] - info["data_offsets"][0] == size, \
             f"{name} stores its {storage} weight as {dtype}: {info}"
 
     reference = expected()
@@ -276,7 +288,7 @@ def main():
     (out / "runs.json").write_text(json.dumps({"rows": [{"x": sum(x, [])} for x in X_RUNS],
                                                "counter": [{"step": step} for step in STEP_RUNS],
                                                "f16_copy": [{}], "bf16_copy": [{}], "f16_shared": [{}],
-                                               "odd_bf16": [{"x": ODD_X}]}),
+                                               "odd_bf16": [{"x": ODD_X}], "u8_copy": [{}], "u4_odd": [{}]}),
                                    encoding="utf-8")
     server = Server(out)
     try:
@@ -289,7 +301,7 @@ def main():
         print(f"the page matched on {report['adapter']}")
 
         for name, run, element in [("rows", 1, 3), ("f16_copy", 0, 0x7C01), ("bf16_copy", 0, 0x0001),
-                                   ("f16_shared", 0, 4 * 0x0001)]:
+                                   ("f16_shared", 0, 4 * 0x0001), ("u4_odd", 0, len(ODD_U4) - 1)]:
             wrong = copy.deepcopy(reference)
             wrong[name][run][element] += 1
             try:

@@ -1,9 +1,9 @@
 // Runs a kernel or program that intellect's export_webgpu() wrote, in a
 // browser with WebGPU. <name>.json lists the buffers, the stages with each
 // stage's WGSL module, the named inputs and any state; <name>.safetensors
-// holds the other inputs' values: f16 and bf16 inputs as they are, which the
-// kernels read and widen, and float32 inputs as float16 where float16 holds
-// them bit for bit.
+// holds the other inputs' values: narrow inputs as they are, which the kernels
+// read and widen, and float32 inputs as float16 where float16 holds them bit
+// for bit.
 // A program's state stays on the GPU: each run copies the state's new values
 // over it after computing the output.
 //
@@ -58,14 +58,16 @@ function widenHalf(h) {
   return halfBits[h];
 }
 
-const NARROW_DTYPES = { f16: 'F16', bf16: 'BF16' };
+// Each narrow storage type's safetensors dtype and bits per element.
+const NARROW = { f16: ['F16', 16], bf16: ['BF16', 16], u8: ['U8', 8], u4: ['U8', 4] };
+const DTYPE_BYTES = { F32: 4, F16: 2, BF16: 2, U8: 1 };
 const STAGING_BYTES = 1 << 23;
 // The limit of safetensors' own reader and nn::load.
 const HEADER_LIMIT = 100000000;
 
 // writeBuffer takes whole 4-byte words at 4-byte offsets, so bytes wait in a
-// staging array until a word is complete, and an odd-length f16 or bf16 tensor
-// ends padded with zeros.
+// staging array until a word is complete, and a narrow tensor that ends inside
+// a word ends padded with zeros.
 class TensorWriter {
   constructor(device, buffer, widen, errors) {
     this.device = device;
@@ -170,10 +172,10 @@ async function streamWeights(url, name, device, targets, onProgress) {
     let position = 0;
     for (const [key, info] of entries) {
       const [begin, end] = info.data_offsets;
-      if (!['F16', 'BF16', 'F32'].includes(info.dtype))
+      if (!(info.dtype in DTYPE_BYTES))
         throw new Error(`Unsupported safetensors dtype ${info.dtype} for ${key}`);
       if (!Number.isSafeInteger(begin) || !Number.isSafeInteger(end) || end < begin ||
-          (end - begin) % (info.dtype === 'F32' ? 4 : 2))
+          (end - begin) % DTYPE_BYTES[info.dtype])
         throw new Error(`${name}.safetensors gives ${key} the bytes [${begin}, ${end}), not whole elements`);
       if (begin !== position) throw new Error(`${name}.safetensors leaves a gap before ${key}`);
       position = end;
@@ -182,14 +184,14 @@ async function streamWeights(url, name, device, targets, onProgress) {
         await take(end - begin, () => {});
         continue;
       }
-      if (target.storage ? info.dtype !== NARROW_DTYPES[target.storage] : info.dtype === 'BF16')
+      if (target.storage ? info.dtype !== NARROW[target.storage]?.[0] : !['F32', 'F16'].includes(info.dtype))
         throw new Error(`${key} is ${info.dtype}, but its buffer holds ${target.storage ?? 'float32'}`);
       const widen = !target.storage && info.dtype === 'F16';
       // A manifest from before element counts pads a narrow tensor to a word.
       const counted = target.storage && target.elements !== undefined;
       const bytes = widen ? 2 * (end - begin) : counted || !target.storage ? end - begin
         : Math.ceil((end - begin) / 4) * 4;
-      const expected = counted ? 2 * target.elements : target.buffer.size;
+      const expected = counted ? Math.ceil(target.elements * NARROW[target.storage][1] / 8) : target.buffer.size;
       if (bytes !== expected)
         throw new Error(`${key} holds ${bytes} bytes for a buffer of ${expected}`);
       const writer = new TensorWriter(device, target.buffer, widen, errors);

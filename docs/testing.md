@@ -817,7 +817,8 @@ properties.
   load and fails then under `INTELLECT_REQUIRE_WEBGPU_TESTS`.
   `webgpu.export`: the files `export_webgpu` writes, its float16
   rules, f16 and bf16 inputs written with their own dtype and bits (an odd
-  element count included) and refused as runtime inputs or state, state,
+  element count included), u8 and u4 inputs written as their U8 bytes with
+  their element counts, narrow inputs refused as runtime inputs or state, state,
   runtime inputs and the cap of 8 storage buffers per stage.
   `webgpu.export_cli`: `intellect export` moves what a program wrote into
   `-o` and fails when it wrote nothing. `webgpu.dawn_release`: intellect
@@ -835,9 +836,10 @@ properties.
   `tests/webgpu/test_browser.py` computes. Its values make every float32 sum
   exact, so the comparison needs no tolerance. It also exports kernels that
   copy all 65,536 f16 and all 65,536 bf16 patterns, one whose four outputs per
-  f16 pattern read it from workgroup memory, and one that multiplies
-  an odd-length bf16 weight by a page's input; the page reports outputs as
-  float32 bits, and each pattern must widen to the bits the formats'
+  f16 pattern read it from workgroup memory, one that multiplies
+  an odd-length bf16 weight by a page's input, and ones that copy all 256 u8
+  codes and 17 u4 codes in 9 bytes; the page reports outputs as
+  float32 bits, and each code must widen to the bits the formats'
   definitions give. The page posts its outputs and
   its device's adapter to the test's HTTP server, so the test needs only
   Python's standard library. Set the browser with
@@ -846,19 +848,20 @@ properties.
   passes only when the page reports an adapter that is not a fallback. The
   page also loads a kernel whose weight is missing and checks that the load
   fails and leaves no error scope on the device. The test also checks that it
-  rejects an output one ulp off (in the rows, an f16 NaN pattern and a bf16
-  subnormal), a page that never reports, and the same page on SwiftShader.
+  rejects an output one ulp off (in the rows, an f16 NaN pattern, a bf16
+  subnormal and the last u4 code), a page that never reports, and the same page on SwiftShader.
 - `webgpu.loader`: loads a kernel's weights through `intellect-webgpu.js`
   under Node.js, with a device that records what each buffer receives and a
   fetch that delivers the file in pieces of 7 bytes to the whole file. Each
   weight must arrive with its bits: float32 tensors larger than the loader's
-  staging array, a float32 weight the export stored as float16 widened, f16
-  and an odd-length bf16 weight padded to a whole word. Every read must find
+  staging array, a float32 weight the export stored as float16 widened, f16,
+  and an odd-length bf16 weight and 9 u4 codes padded to a whole word. Every read must find
   the bytes before it written to buffers already, but for one staging array
   and one piece, so a loader that holds the whole file fails. Without a
   `Content-Length`, progress must count toward the size the header gives. A
   missing weight, a weight of another storage, one larger or smaller than its
-  buffer, a bf16 weight an element short of its buffer's count, a truncated file, an unsupported dtype, a reversed or partial byte
+  buffer, a bf16 weight an element short of its buffer's count, a u4 weight two
+  codes short, a U8 weight for a float32 buffer, a truncated file, an unsupported dtype, a reversed or partial byte
   range, a write the device reports failing and a write that throws must each
   be refused by name, with no error scope left pushed. A manifest from before
   element counts must still load.

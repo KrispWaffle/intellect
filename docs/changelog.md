@@ -88,7 +88,8 @@ collapsed. -->
     - **u8 and u4 inputs:** `packed(shape, StorageType::U4, bytes)` makes an input
       that keeps 4-bit unsigned integers two to a byte, low nibble first as MLX
       packs them, and `StorageType::U8` one to a byte. C, LLVM, CUDA, Nerve and
-      WGSL kernels widen each to its integer value as they load it.
+      WGSL kernels widen each to its integer value as they load it, and
+      `export_webgpu` writes them for the page to upload unchanged.
     - **`export_c`** writes a whole program as C source, a header and a weights
       file that any C99 compiler builds with no intellect header or library, for
       a C or C++ application to ship: inputs and results are named pointer

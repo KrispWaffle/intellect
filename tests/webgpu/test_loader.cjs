@@ -106,9 +106,9 @@ async function main() {
 
   const f32 = noise(STAGING + 4 * 3, 1);
   const halves = noise(STAGING / 2 + 2, 2);
-  const bf16 = noise(2 * 5, 3), f16 = noise(STAGING + 2 * 7, 4), unused = noise(10, 5);
+  const bf16 = noise(2 * 5, 3), f16 = noise(STAGING + 2 * 7, 4), unused = noise(10, 5), nibbles = noise(5, 7);
   const file = safetensors([['big', 'F32', f32], ['unused', 'F16', unused], ['odd', 'BF16', bf16],
-                            ['halves', 'F16', halves], ['narrow', 'F16', f16]]);
+                            ['halves', 'F16', halves], ['narrow', 'F16', f16], ['nibbles', 'U8', nibbles]]);
   const widened = new Uint8Array(new Uint32Array(Array.from(new Uint16Array(halves.buffer), halfBits)).buffer);
   const meta = {
     kernel: 'k',
@@ -117,11 +117,12 @@ async function main() {
       { bytes: 12, role: 'input', weight: 'odd', storage: 'bf16', elements: 5 },
       { bytes: widened.length, role: 'input', weight: 'halves' },
       { bytes: f16.length + 2, role: 'input', weight: 'narrow', storage: 'f16', elements: f16.length / 2 },
+      { bytes: 8, role: 'input', weight: 'nibbles', storage: 'u4', elements: 9 },
       { bytes: 4, role: 'output' },
     ],
-    launches: [{ entry: 'k_stage_0', workgroups: 1, buffers: [0, 1, 2, 3, 4], wgsl: '' }],
+    launches: [{ entry: 'k_stage_0', workgroups: 1, buffers: [0, 1, 2, 3, 4, 5], wgsl: '' }],
     inputs: {},
-    output: { buffer: 4, shape: [1] },
+    output: { buffer: 5, shape: [1] },
     limits: {},
   };
 
@@ -135,6 +136,7 @@ async function main() {
     assert.deepEqual(at(1), padded(bf16, 12), `${piece}-byte pieces: an odd bf16 weight ends padded with zeros`);
     assert.deepEqual(at(2), widened, `${piece}-byte pieces: a float32 weight stored as F16 is widened`);
     assert.deepEqual(at(3), padded(f16, f16.length + 2), `${piece}-byte pieces: an f16 weight keeps its bits`);
+    assert.deepEqual(at(4), padded(nibbles, 8), `${piece}-byte pieces: 9 u4 codes keep their 5 bytes, padded`);
     assert.deepEqual(progress.at(-1), [file.length, file.length], `${piece}-byte pieces: progress reaches the file's length`);
     assert.equal(scopesLeft(), 0, `${piece}-byte pieces: no error scope stays pushed`);
   }
@@ -168,13 +170,16 @@ async function main() {
     ['a bf16 weight an element short', file, { 1: { elements: 6 } }, 'odd holds 10 bytes for a buffer of 12'],
     ['a bf16 weight short of a manifest without counts', file, { 1: { elements: undefined, bytes: 16 } },
      'odd holds 12 bytes for a buffer of 16'],
+    ['a u4 weight two codes short', file, { 4: { elements: 11 } }, 'nibbles holds 5 bytes for a buffer of 6'],
+    ['a U8 weight for a float32 buffer', file, { 4: { storage: undefined } }, 'nibbles is U8, but its buffer holds float32'],
     ['a truncated file', file.slice(0, file.length - 3), {}, 'k.safetensors ends early'],
     ['a reversed byte range', reversed, {}, 'not whole elements'],
     ['a partial element', safetensors([['big', 'F32', noise(6, 6)], ['unused', 'F16', unused], ['odd', 'BF16', bf16],
-                                        ['halves', 'F16', halves], ['narrow', 'F16', f16]]),
+                                        ['halves', 'F16', halves], ['narrow', 'F16', f16], ['nibbles', 'U8', nibbles]]),
      {}, 'not whole elements'],
     ['an unsupported dtype', safetensors([['big', 'F32', f32], ['unused', 'I8', unused], ['odd', 'BF16', bf16],
-                                           ['halves', 'F16', halves], ['narrow', 'F16', f16]]),
+                                           ['halves', 'F16', halves], ['narrow', 'F16', f16],
+                                           ['nibbles', 'U8', nibbles]]),
      {}, 'Unsupported safetensors dtype I8'],
   ];
   for (const [what, bytes, changes, message, failures] of [

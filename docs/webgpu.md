@@ -382,11 +382,12 @@ into a folder:
 `runtime_inputs` names the inputs a page sets on each run, such as token ids,
 each tensor under one name. Every other input is stored with the values it
 holds. An [f16 or bf16 input](operations.md#narrow-inputs) is stored as
-`F16` or `BF16` with its bits unchanged, and its buffer in `NAME.json` names
-its `storage` and its number of `elements`; the runtime checks the stored
+`F16` or `BF16` with its bits unchanged, and a u8 or u4 input as `U8`, a
+one-dimensional tensor of its bytes. Its buffer in `NAME.json` names its
+`storage` and its number of `elements`; the runtime checks the stored
 tensor's size against them and uploads its bytes as they are, and the kernels
-widen each element as they load it, so the page holds the weights in half the
-GPU memory float32 takes. A float32 input is stored as float16 when float16
+widen each element as they load it, so the page holds the weights in a half,
+a quarter or an eighth of the GPU memory float32 takes. A float32 input is stored as float16 when float16
 holds every one of its values bit for bit, as a mask of 0 and -infinity, and
 as float32 otherwise, so a page computes on the values the program held and
 gives the logits a native run gives. The runtime widens these float16 values
@@ -395,7 +396,7 @@ bytes once it is rounded to bf16 at load
 ([`nn::Float32s::RoundToBF16`](api.md#checkpoint-files), `--bf16` in the GPT-2
 programs), which changes its values. An input
 whose values are all +0 is not stored, since a new WebGPU buffer starts
-zeroed. A page passes `Float32Array`s, so export refuses an f16 or bf16 tensor
+zeroed. A page passes `Float32Array`s, so export refuses a narrow tensor
 named in `runtime_inputs`.
 
 `export_webgpu(name, output, state, dir, runtime_inputs)` writes a program
