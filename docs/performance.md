@@ -1374,8 +1374,10 @@ lanes are fewer than N (median 1.48, 81 of 105 shapes more than 3% slower).
 What the slower runs share is 16 vector registers, where AVX-512 has 32, so C
 takes two rows only where `cpu_two_matmul_rows()` holds, everywhere but
 x86-64 without AVX-512. On the Ryzen two rows still made a two-layer
-transformer's training step run in 4.27 ms instead of 6.1 on one thread. The
-plan then depends on the host, its bits do not
+transformer's training step run in 4.27 ms instead of 6.1 on one thread. On
+the i7 one row makes that transformer's step faster (4.78 ms against 5.10 on
+one thread) but the large 2-D matmuls 1.5 to 2.2 times as slow (1024^3 in
+101 ms against 58). The plan then depends on the host, its bits do not
 ([benchmark](https://github.com/KrispWaffle/intellect/tree/main/benchmarks/2026-11-22-clang-defaults/README.md#second-cpu)).
 
 ### Batched CPU blocks

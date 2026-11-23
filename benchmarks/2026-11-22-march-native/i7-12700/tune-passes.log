@@ -1,0 +1,8 @@
+tune-cpu16-pass1: start load 0.85 0.60 0.25 after 0 s
+tune-cpu16-pass1: exit 0 rows 121 load 4.68 1.57 0.59 2026-11-23T09:28:53Z
+tune-cpu1-pass1: start load 1.45 1.24 0.54 after 70 s
+tune-cpu1-pass1: exit 0 rows 121 load 1.25 1.22 0.57 2026-11-23T09:30:53Z
+tune-cpu16-pass2: start load 1.25 1.22 0.57 after 0 s
+tune-cpu16-pass2: exit 0 rows 121 load 1.17 1.20 0.60 2026-11-23T09:31:32Z
+tune-cpu1-pass2: start load 1.17 1.20 0.60 after 0 s
+tune-cpu1-pass2: exit 0 rows 121 load 1.14 1.19 0.63 2026-11-23T09:32:20Z

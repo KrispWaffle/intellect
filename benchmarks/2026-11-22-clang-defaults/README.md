@@ -166,3 +166,11 @@ same way:
   takes two rows only when `cpu_two_matmul_rows()` holds: everywhere but
   x86-64 without AVX-512. The plan, not the bits, then depends on the host:
   each lane still adds its products in ascending K.
+- **Large matmuls lose with one row on the i7.** The tuning sweep in
+  `../2026-11-22-march-native` ("Two rows on the i7-12700") timed the shipped
+  flags at both plans: one row ran the 512^3 and 1024^3 matmuls and
+  `relu(x @ w + b)` (512x1024x1024) 1.5 to 2.2 times as long as two rows on
+  one thread, while the transformer's step took 4.78 ms against 5.10. This
+  sweep agrees on those shapes (two rows at 0.73 and 0.64 of one row's time
+  at 512^3 and 1024^3); its median loss comes from the many smaller and
+  attention-shaped products.
