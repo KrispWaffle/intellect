@@ -47,6 +47,14 @@ does not cover PTX JIT. For example, CUDA 13.4 builds fine with driver 610.88,
 but that driver implements CUDA 13.3 and rejects the PTX with
 `CUDA_ERROR_UNSUPPORTED_PTX_VERSION`.
 
+`CudaJitKernel::availability()` reports this case as unavailable, and the
+CUDA tests then exit with 77, with a reason that names both versions. When
+`cuDriverGetVersion` reports an older CUDA than `nvrtcVersion`, it compiles and
+loads one empty kernel and reports unavailable only if the load returns
+`CUDA_ERROR_UNSUPPORTED_PTX_VERSION`. The versions alone cannot decide:
+NVRTC 12.6 writes the PTX ISA of CUDA 12.5, so a 12.5 driver loads it.
+A driver as new as NVRTC costs no probe.
+
 Fix it by upgrading the driver or choosing an older toolkit. Do not mix NVRTC
 DLLs from different versions.
 
@@ -147,7 +155,7 @@ Set `reuse_device_buffers` before compiling:
 | Allocation | First nonempty run allocates input, scratch and output storage | Allocates and frees on every run |
 | Held between runs | Until destruction, even while idle or after `reset_inputs()` | Nothing |
 | Inputs uploaded | Tensors whose `version` moved since their last upload, and every span | All of them, every run |
-| Memory per kernel | Sum of `bindings[i].byte_size` (with `reuse_scratch=false`), plus context and module overhead | Context and module overhead |
+| Memory per kernel | Inputs and output, `scratch_info().physical_bytes` of scratch, plus context and module overhead | Context and module overhead |
 
 Each live kernel keeps its own storage. In both modes, every nonempty run
 downloads the output, and scratch stays on the device between stages.
@@ -226,7 +234,6 @@ int main() {
     auto context = CudaContext::create();
     CudaJitOptions options;
     options.context = context;
-    options.reuse_scratch = true;
     auto x = tensor({2, 3}, {1, 2, 3, 4, 5, 6});
     auto shape_input = tensor({2, 3}, {0, 0, 0, 0, 0, 0});
     auto first = CudaJitKernel::compile(x * tensor(2.0f), {Backend::CUDA}, options);
@@ -432,7 +439,9 @@ is the complete program. Run it with `intellect examples/basics/cuda_op.cpp`.
   its own, so two operations may give their functions one name and a source
   cannot `#include` headers. Sources still share one preprocessor and one
   `extern "C"` name space: `#undef` the macros a source defines, and give its
-  functions C++ linkage. A generated `__global__` stage calls the function
+  functions C++ linkage. A program, such as a `jit()` function's or a training
+  step's, compiles each stage that holds a hand-written operation into a module
+  of its own and the other stages into one. A generated `__global__` stage calls the function
   with the operation's own buffers and no others. A comment above that stage
   and its `__launch_bounds__` spell out the grid, block and shared bytes, so the
   [PTX cache](benchmarks.md#ptx-cache) and the
@@ -493,7 +502,15 @@ Two independent options. Neither changes schedules or arithmetic.
 | Option | Default | Effect |
 |---|---|---|
 | `reuse_device_buffers` | `true` | Keeps private allocations across calls: inputs, scratch and output for host calls; only private scratch for resident calls. Host calls also [skip unchanged inputs](#unchanged-inputs). Caller-owned buffers are unaffected. |
-| `reuse_scratch` | `false` | Lets scratch bindings within one kernel share physical slots when their lifetimes don't overlap. Inputs and the output never share; kernels never share pools. |
+| `reuse_scratch` | `true` | Lets scratch bindings within one kernel share physical slots when their lifetimes don't overlap. Inputs and the output never share; kernels never share pools. |
+
+On an RTX 3060 Ti and an RTX 5070 alike, sharing cuts the example
+transformer's 43-launch logits kernel from 1.76 to 0.31 MiB of scratch at width
+128 and from 13.5 to 1.25 MiB at width 256 with 4 layers. The smaller kernel
+runs about 9% faster on the RTX 3060 Ti and as fast as before on the RTX 5070
+([measurements](https://github.com/KrispWaffle/intellect/tree/main/benchmarks/2026-11-22-cuda-scratch-reuse)).
+A program's stages, such as a `jit()` function's or a training step's, are
+one-stage kernels with no scratch, so programs never verify or share.
 
 Sharing is only applied after verification:
 

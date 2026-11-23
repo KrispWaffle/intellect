@@ -326,8 +326,9 @@ void forward_pass(float *buf0, float *buf1, float *buf2, float *output) {
 `generated.bindings` lists the function's arguments in call order: inputs,
 any scratch buffers, then output. If you call the generated function yourself,
 allocate scratch and output buffers using those bindings. See the
-[buffer allocation rules](docs/api.md#source-generation) and
-[complete C program example](examples/codegen/emit_program.cpp).
+[buffer allocation rules](docs/api.md#source-generation). To ship a whole
+program, with its weights and any training state, as C source and a header
+that any C99 compiler builds, use [`export_c`](docs/c-export.md).
 
 ## Visualize compilation
 

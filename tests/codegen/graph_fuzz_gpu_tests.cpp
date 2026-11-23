@@ -76,26 +76,6 @@ struct MathCache {
   }
 };
 
-std::vector<std::vector<std::vector<size_t>>> sum_choices(const KernelPlan &plan, const std::vector<size_t> &terms) {
-  std::vector<std::pair<uint64_t, std::vector<size_t>>> reordered;
-  for (size_t i = 0; i < plan.stages.size(); ++i) {
-    if (!reassociates(plan.stages[i])) continue;
-    const auto &s = plan.stages[i].schedule;
-    const auto grouped = s.kind == ScheduleKind::CudaTreeRow ? tree_reduction_schedule(s.row_threads) : s;
-    std::vector<size_t> groups;
-    for (const Transform &t : grouped.transforms)
-      if (t.kind == TransformKind::Group) groups.push_back(static_cast<size_t>(t.amount));
-    reordered.emplace_back(reordered_terms(plan, i), std::move(groups));
-  }
-  std::vector<std::vector<std::vector<size_t>>> choices;
-  for (size_t n : terms) {
-    auto &orders = choices.emplace_back(1);
-    for (const auto &[count, groups] : reordered)
-      if (count == n && std::ranges::find(orders, groups) == orders.end()) orders.push_back(groups);
-  }
-  return choices;
-}
-
 std::string nudge_calls_up(std::string source, const std::string &function, int ulps) {
   size_t calls = 0;
   for (size_t at = source.find(function + "("); at != std::string::npos; at = source.find(function + "(", at)) {
@@ -222,8 +202,6 @@ struct Totals {
          unbounded = 0;
 };
 
-constexpr size_t max_sum_orders = 4096;
-
 void run_case(const Target &device, const fs::path &root, const std::string &case_name, bool blocked,
               uint64_t case_seed, uint64_t steps, Totals &totals) {
   const auto directory = root / case_name;
@@ -234,7 +212,6 @@ void run_case(const Target &device, const fs::path &root, const std::string &cas
         << steps << '\n';
   MathCache math{device, {}};
   auto prepare = [&](Graph &g) {
-    g.every_sum_chooses = true;
     g.track_folds = device.type != genType::WGSL;
     if (device.type == genType::CUDA) g.evaluate = std::ref(math);
   };
@@ -264,21 +241,14 @@ void run_case(const Target &device, const fs::path &root, const std::string &cas
       write(directory / (name + ".plan.txt"), pretty_print_plan(generated.plan));
       const auto actual = device.run_poisoned(generated, context);
       const bool exact = device.type == genType::CUDA || (output.finite && !(output.kinds_drawn & wgsl_rounded));
-      const auto choices = exact ? sum_choices(generated.plan, graph.choice_terms)
-                                 : std::vector<std::vector<std::vector<size_t>>>{};
-      size_t combinations = 1;
-      for (const auto &orders : choices) combinations *= orders.size();
-      if (exact) combinations <<= graph.fold_points;
+      const auto orders = exact ? planned_sum_orders(generated.plan, graph) : std::vector<std::vector<size_t>>{};
+      const bool reordered = std::ranges::any_of(orders, [](const auto &groups) { return !groups.empty(); });
       std::vector<std::vector<float>> references{output.value.host.values};
-      if (combinations > 1) {
-        size_t rebuilt = 0;
-        references = choice_references(blocked, case_seed, steps, choices, [&](Graph &g) {
-          check(++rebuilt <= max_sum_orders, context + ": more than " + std::to_string(max_sum_orders) +
-                                                 " combinations of sum orders and folds, above the cap");
-          prepare(g);
-        })[k];
+      if (reordered || (exact && graph.fold_points)) {
+        references = choice_references(blocked, case_seed, steps, orders, prepare)[k];
+        check(graph.fold_points || references.size() == 1, context + ": one reference without fold points");
         totals.rebuilds += references.size();
-        for (const auto &orders : choices) totals.planned_points += orders.size() > 1;
+        for (const auto &groups : orders) totals.planned_points += !groups.empty();
         totals.reordered_bits += actual != output.value.host.values;
       }
       const auto comparison = device.type == genType::WGSL ? compare_wgsl(output, actual, context, references)
@@ -299,7 +269,6 @@ void rejection_cases(const Target &device, const fs::path &root) {
   auto graph = [&] {
     Graph g{HostRandom(20261117), {}, trace};
     g.max_elements = 256;
-    g.every_sum_chooses = true;
     if (device.type == genType::CUDA) {
       g.evaluate = [&](const MathFunction &f, const HostTensor &x, const HostTensor &y) {
         return checked_device_math(device, f, x, y);
@@ -442,27 +411,31 @@ void rejection_cases(const Target &device, const fs::path &root) {
     }
   }
   {
-    auto sum_of_64 = [&](std::vector<std::vector<size_t>> orders) {
-      auto g = graph();
-      g.sum_orders = std::move(orders);
-      const auto x = g.input({4, 64});
-      return g.add(::sum(x.tensor, {1}, true), g.reduce_reference(x.host, ReduceKind::Sum, 1, true),
-                   reduce_bound(x, ReduceKind::Sum, 1, true), "sum " + Graph::name(x), Kind::Sum);
-    };
-    const auto sequential = sum_of_64({}).host.values;
-    const auto generated = generate(sum_of_64({}).tensor, options(device.type, ScheduleMode::Default));
-    const auto choices = sum_choices(generated.plan, {64});
-    check(choices[0].size() == 2, prefix + "Default adds a sum of 64 terms in one other order");
-    const auto planned = sum_of_64({choices[0][1]}).host.values;
+    auto g = graph();
+    const auto x = g.input({4, 64});
+    const auto sum = g.add(::sum(x.tensor, {1}, true), g.reduce_reference(x.host, ReduceKind::Sum, 1, true),
+                           reduce_bound(x, ReduceKind::Sum, 1, true), "sum " + Graph::name(x), Kind::Sum);
+    const auto generated = generate(sum.tensor, options(device.type, ScheduleMode::Default));
+    const auto orders = planned_sum_orders(generated.plan, g);
+    check(orders.size() == 1 && !orders[0].empty(), prefix + "Default adds a sum of 64 terms in another order");
+    auto again = graph();
+    again.sum_orders = orders;
+    const auto planned = again.reduce_reference(again.input({4, 64}).host, ReduceKind::Sum, 1, true).values;
+    const auto &sequential = sum.host.values;
     check(planned != sequential, prefix + "the plan's order and the sequential order round 64 terms differently");
     const auto actual = device.run_poisoned(generated, prefix + "a sum of 64 terms");
     std::string groups;
-    for (size_t n : choices[0][1]) groups += (groups.empty() ? "" : ",") + std::to_string(n);
+    for (size_t n : orders[0]) groups += (groups.empty() ? "" : ",") + std::to_string(n);
     std::cout << prefix << "a Default sum of 64 terms in groups " << groups << ": " << max_ulps(actual, sequential)
               << " ulps from the sequential order, " << max_ulps(actual, planned) << " from the plan's" << std::endl;
-    rejects([&] { compare_exact(actual, {sequential}, prefix + "a Default sum of 64 terms in sequence"); },
-            prefix + "a Default sum of 64 terms against the sequential order alone caught");
-    compare_exact(actual, {sequential, planned}, prefix + "a Default sum of 64 terms in the plan's order");
+    compare_exact(actual, {planned}, prefix + "a Default sum of 64 terms in the plan's order");
+    KernelPlan scalar = generated.plan;
+    for (auto &stage : scalar.stages) stage.schedule = {};
+    const auto ignored = device.run_poisoned(render_like(std::move(scalar), generated), prefix + "a sequential sum");
+    std::cout << prefix << "the same plan's sum of 64 terms in sequence: " << max_ulps(ignored, sequential)
+              << " ulps from the sequential order, " << max_ulps(ignored, planned) << " from the plan's" << std::endl;
+    rejects([&] { compare_exact(ignored, {planned}, prefix + "a kernel that ignores its tree"); },
+            prefix + "a kernel that adds a planned tree's terms in sequence caught");
   }
 }
 }
@@ -546,7 +519,7 @@ int main(int argc, char **argv) {
     for (size_t p = 0; p < std::size(totals.paths); ++p) std::cout << ' ' << path_names[p] << '=' << totals.paths[p];
     std::cout << '\n';
     std::cout << "Sum choice points: " << totals.choice_points << " in the graphs, " << totals.planned_points
-              << " offered a plan's order (counted per run); fold points: " << totals.fold_points << " in the graphs; "
+              << " in a plan's order (counted per run); fold points: " << totals.fold_points << " in the graphs; "
               << totals.rebuilds << " references rebuilt, " << totals.reordered_bits
               << " outputs whose bits the plan's order or a fold changed\n";
     for (size_t v = 0; v < (device.type == genType::CUDA ? 3u : 2u); ++v) {

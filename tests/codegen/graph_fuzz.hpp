@@ -319,9 +319,10 @@ struct Graph {
   std::vector<Checked> side_outputs;
   bool libm = false, finite = true;
   uint32_t families = 0, kinds_drawn = 0;
-  bool every_sum_chooses = false;
   std::vector<std::vector<size_t>> sum_orders;
   std::vector<size_t> choice_terms;
+  std::vector<int> choice_tensor_ids;
+  std::set<const Tensor *> reached;
   std::vector<bool> folds;
   size_t fold_points = 0;
   // WebGPU compares math within a bound, so it needs no fold points.
@@ -342,7 +343,28 @@ struct Graph {
     for (float x : value.host.values) trace << x << ',';
     trace << "]\n" << std::flush;
     values.push_back(value);
+    link_choices(*value.tensor);
     return value;
+  }
+
+  void link_choices(const Tensor &root) {
+    std::vector<const Tensor *> sums, stack{&root};
+    while (!stack.empty()) {
+      const Tensor *t = stack.back();
+      stack.pop_back();
+      if (!reached.insert(t).second) continue;
+      if (t->op == Op::REDUCE && (t->reduction.kind == ReduceKind::Sum || t->reduction.kind == ReduceKind::Mean))
+        sums.push_back(t);
+      for (const auto &s : t->src) stack.push_back(s.get());
+    }
+    std::ranges::sort(sums, {}, [](const Tensor *t) { return t->id; });
+    for (const Tensor *t : sums) {
+      if (choice_tensor_ids.size() == choice_terms.size()) break;
+      check(static_cast<size_t>(reduction_size(t->src[0]->shape, t->reduction.axes)) == choice_terms[choice_tensor_ids.size()],
+            "a sum choice point and its Tensor add as many terms");
+      choice_tensor_ids.push_back(t->id);
+    }
+    check(choice_tensor_ids.size() == choice_terms.size(), "every sum choice point has a Tensor");
   }
 
   Value input(std::vector<int> shape) {
@@ -430,19 +452,14 @@ struct Graph {
   }
 
   HostTensor reduce_reference(const HostTensor &a, ReduceKind kind, int axis, bool keep) {
-    const auto terms = static_cast<size_t>(a.shape[static_cast<size_t>(axis)]);
-    const bool trailing = std::all_of(a.shape.begin() + axis + 1, a.shape.end(), [](int d) { return d == 1; });
     auto reference = [&] { return host_reduce(a, kind, {axis}, keep); };
-    if ((kind != ReduceKind::Sum && kind != ReduceKind::Mean) ||
-        !(every_sum_chooses || (libm && terms >= 16 && trailing)))
-      return reference();
-    return choose(terms, reference);
+    if (kind != ReduceKind::Sum && kind != ReduceKind::Mean) return reference();
+    return choose(static_cast<size_t>(a.shape[static_cast<size_t>(axis)]), reference);
   }
 
   HostTensor conv_reference(const HostTensor &x, const HostTensor &w, const HostTensor *bias, const HostAxis &ah,
                             const HostAxis &aw, int groups) {
     auto reference = [&] { return host_conv2d(x, w, bias, ah, aw, groups); };
-    if (!every_sum_chooses) return reference();
     return choose(static_cast<size_t>(w.shape[1] * w.shape[2] * w.shape[3]), reference);
   }
 
@@ -778,29 +795,55 @@ inline std::vector<Checked> build_case(Graph &graph, bool blocked, uint64_t seed
 }
 
 inline std::vector<std::vector<std::vector<float>>> choice_references(
-    bool blocked, uint64_t seed, uint64_t steps, const std::vector<std::vector<std::vector<size_t>>> &choices,
+    bool blocked, uint64_t seed, uint64_t steps, const std::vector<std::vector<size_t>> &orders,
     const std::function<void(Graph &)> &prepare = {}) {
   std::vector<std::vector<std::vector<float>>> references;
-  std::vector<bool> folds;
-  for (std::vector<size_t> at(choices.size(), 0);;) {
+  for (std::vector<bool> folds;;) {
     std::ostringstream discard;
     Graph graph{HostRandom(seed), {}, discard};
     if (prepare) prepare(graph);
-    for (size_t i = 0; i < choices.size(); ++i) graph.sum_orders.push_back(choices[i][at[i]]);
+    graph.sum_orders = orders;
     graph.folds = folds;
     const auto outputs = build_case(graph, blocked, seed, steps);
     references.resize(outputs.size());
     for (size_t k = 0; k < outputs.size(); ++k) references[k].push_back(outputs[k].value.host.values);
     folds.resize(graph.fold_points);
     while (!folds.empty() && folds.back()) folds.pop_back();
-    if (!folds.empty()) {
-      folds.back() = true;
-      continue;
-    }
-    size_t i = 0;
-    for (; i < at.size() && ++at[i] == choices[i].size(); ++i) at[i] = 0;
-    if (i == at.size()) return references;
+    if (folds.empty()) return references;
+    folds.back() = true;
   }
+}
+
+inline std::vector<std::vector<size_t>> planned_sum_orders(const KernelPlan &plan, const Graph &graph) {
+  std::vector<std::vector<size_t>> orders(graph.choice_tensor_ids.size());
+  std::vector<bool> planned(orders.size());
+  const auto rows = row_groups(plan);
+  for (size_t i = 0; i < plan.stages.size(); ++i) {
+    const StagePlan &stage = plan.stages[i];
+    if (!reassociates(stage)) continue;
+    check(stage.schedule.kind != ScheduleKind::WgslAttention, "a WGSL attention's sum order is not modeled");
+    const bool tree = stage.schedule.kind == ScheduleKind::CudaTreeRow;
+    std::vector<size_t> groups;
+    for (const Transform &t : (tree ? tree_reduction_schedule(stage.schedule.row_threads) : stage.schedule).transforms)
+      if (t.kind == TransformKind::Group) groups.push_back(static_cast<size_t>(t.amount));
+    std::vector<const IOp *> reductions;
+    if (tree) {
+      for (const auto &r : rows[i].value().reductions)
+        if (r->reduction.kind == ReduceKind::Sum || r->reduction.kind == ReduceKind::Mean) reductions.push_back(r.get());
+    } else {
+      reductions.push_back(stage.compute.get());
+    }
+    for (const IOp *r : reductions) {
+      const auto point = std::ranges::find(graph.choice_tensor_ids, r->id);
+      check(point != graph.choice_tensor_ids.end(), "the plan reorders a sum that is no choice point: IOp " +
+                                                 std::to_string(r->id));
+      const auto p = static_cast<size_t>(point - graph.choice_tensor_ids.begin());
+      check(!planned[p] || orders[p] == groups, "two stages add one sum in different orders");
+      orders[p] = groups;
+      planned[p] = true;
+    }
+  }
+  return orders;
 }
 
 inline uint64_t number(const std::string &s) {

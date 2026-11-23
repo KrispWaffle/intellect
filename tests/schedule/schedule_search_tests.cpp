@@ -857,6 +857,48 @@ void bench_rejections(const GeneratedKernel &kernel, const CompileOptions &compi
         tag + ": an expired budget compiles nothing");
 }
 
+std::string first_line(const std::string &text) { return text.substr(0, text.find('\n')); }
+
+void batch_jobs(const GeneratedKernel &kernel, const CompileOptions &compile, const std::string &tag) {
+  const size_t stage = stage_of(kernel.plan, Op::MATMUL);
+  const auto list = schedule_moves(kernel.plan, stage, kernel.backend);
+  check(list.size() >= 4, tag + ": the matmul has four moves");
+  std::vector<KernelPlan> batch{kernel.plan};
+  for (size_t i = 0; i < 4; ++i) {
+    batch.push_back(kernel.plan);
+    batch.back().stages[stage].schedule = list[i];
+  }
+  const auto broken = mutants(kernel.backend);
+  const std::pair<size_t, Mutant> mutated[] = {{2, broken.front()}, {4, broken.back()}};
+  auto reasons = [&](int jobs) {
+    Bench bench(kernel, compile, [] { return false; }, ScheduleSearchOptions{}.compile_timeout, {}, jobs);
+    const auto render = bench.render;
+    bench.render = [&, render](KernelPlan plan) {
+      auto rendered = render(plan);
+      for (const auto &[at, mutant] : mutated)
+        if (plan.stages[stage].schedule == batch[at].stages[stage].schedule)
+          rendered.source = replaced(rendered.source, mutant.from, mutant.to);
+      return rendered;
+    };
+    const auto times = bench.measure(batch);
+    std::vector<std::string> found;
+    for (size_t i = 0; i < batch.size(); ++i) {
+      const bool rejected = i == 2 || i == 4;
+      check(times.at(i).has_value() != rejected && bench.trial(batch[i]).rejected.empty() != rejected,
+            tag + ", " + std::to_string(jobs) + " compile jobs: plan " + std::to_string(i) +
+                (rejected ? " is rejected with its reason" : " is measured"));
+      found.push_back(bench.trial(batch[i]).rejected);
+    }
+    check(bench.measured() == 3 && bench.rejected() == 2,
+          tag + ", " + std::to_string(jobs) + " compile jobs: three plans measured and two rejected");
+    return found;
+  };
+  const auto one = reasons(1), four = reasons(4);
+  for (size_t i = 0; i < batch.size(); ++i)
+    check(first_line(one[i]) == first_line(four[i]),
+          tag + ": plan " + std::to_string(i) + "'s verdict is the same with one compile job and four");
+}
+
 void walk_rejections() {
   HostRandom rng(20261119);
   std::vector<float> ids(40);
@@ -1106,6 +1148,33 @@ std::optional<GeneratedKernel> cached(const GeneratedKernel &kernel, const Compi
     return found.kernel;
   check(!found.complete && found.measured == 0, "a search that refuses its record starts measuring");
   return std::nullopt;
+}
+
+void same_search_with_jobs(const GeneratedKernel &kernel, const CompileOptions &compile, const fs::path &cache,
+                           const std::string &tag) {
+  schedule_search_detail::test_time = lanes_clock;
+  std::vector<std::pair<ScheduleSearch, std::string>> runs;
+  for (int jobs : {1, 4}) {
+    fs::remove_all(cache);
+    ScheduleSearchOptions search;
+    search.cache_directory = cache / "schedules";
+    search.compile_jobs = jobs;
+    CompileOptions cold = compile;
+    cold.native.compile_cache_directory = cache / "modules";
+    auto found = search_schedule(kernel, cold, search);
+    const auto stored = records(search.cache_directory);
+    check(found.complete && found.measured >= 5 && stored.size() == 1,
+          tag + ": a search with " + std::to_string(jobs) + " compile jobs measures and stores one record");
+    std::ifstream in(stored.at(0), std::ios::binary);
+    runs.emplace_back(std::move(found), stored.at(0).filename().string() + "\n" +
+                                            std::string(std::istreambuf_iterator<char>(in), {}));
+  }
+  const auto &[one, one_record] = runs[0];
+  const auto &[four, four_record] = runs[1];
+  check(one.kernel.source == four.kernel.source && one.measured == four.measured &&
+            one.rejected == four.rejected && one.rounds == four.rounds,
+        tag + ": one compile job and four measure the same plans and select the same one");
+  check(one_record == four_record, tag + ": and store the same record under the same key");
 }
 
 template <class Run>
@@ -1462,6 +1531,78 @@ void hanging_compiles(const JitOptions &cc) {
 #endif
 }
 
+#ifndef _WIN32
+fs::path compiler_with_kernel_prelude(const JitOptions &cc, const fs::path &dir, const std::string &prelude) {
+  fs::remove_all(dir);
+  fs::create_directories(dir);
+  const fs::path compiler = dir / "cc";
+  std::ofstream(compiler) << "#!/bin/sh\ncase \"$*\" in *kernel.c*) ;; *) exec '" << cc.compiler.string()
+                          << "' \"$@\";; esac\n" << prelude << "'" << cc.compiler.string() << "' \"$@\"\n";
+  fs::permissions(compiler, fs::perms::owner_all);
+  return compiler;
+}
+
+void overlapping_compiles(const JitOptions &cc) {
+  const fs::path dir = cc.work_root / "overlapping-compiler", running = dir / "running",
+                 overlapped = dir / "overlapped";
+  const std::string mark_overlap_within_a_second =
+      "mkdir '" + running.string() + "/'$$\ni=0\nwhile [ $i -lt 20 ]; do\n  [ $(ls '" + running.string() +
+      "' | wc -l) -ge 2 ] && { : > '" + overlapped.string() + "'; break; }\n  sleep 0.05; i=$((i+1))\ndone\n" +
+      "trap \"rmdir '" + running.string() + "/'$$\" EXIT\n";
+  const auto compiler = compiler_with_kernel_prelude(cc, dir, mark_overlap_within_a_second);
+  fs::create_directories(running);
+  CompileOptions compile;
+  compile.native = cc;
+  compile.native.compiler = compiler;
+  compile.native.compile_cache_directory.clear();
+  HostRandom rng(20261122);
+  const auto kernel = generate(matmul(random(rng, {32, 32}), random(rng, {32, 32})),
+                               options(Backend::C, ScheduleMode::Baseline));
+  std::vector<KernelPlan> batch{kernel.plan};
+  for (const auto &move : schedule_moves(kernel.plan, 0, Backend::C)) {
+    if (batch.size() == 5)
+      break;
+    batch.push_back(kernel.plan);
+    batch.back().stages[0].schedule = move;
+  }
+  check(batch.size() == 5, "the matmul has four moves");
+  for (int jobs : {1, 4}) {
+    fs::remove(overlapped);
+    Bench bench(kernel, compile, [] { return false; }, std::chrono::seconds(30), {}, jobs);
+    const auto times = bench.measure(batch);
+    check(bench.measured() == batch.size() && bench.rejected() == 0,
+          std::to_string(jobs) + " compile jobs measure the batch");
+    check(fs::exists(overlapped) == (jobs > 1),
+          jobs > 1 ? "four compile jobs compile a batch's plans at once"
+                   : "one compile job compiles a batch's plans one at a time");
+  }
+  fs::remove_all(dir);
+}
+
+void trial_memory(const JitOptions &cc) {
+  const fs::path dir = cc.work_root / "large-compiler";
+  CompileOptions compile;
+  compile.native = cc;
+  compile.native.compiler =
+      compiler_with_kernel_prelude(cc, dir, "{ head -c 300000000 /dev/zero; sleep 1; } | tail -n 1 > /dev/null\n");
+  compile.native.compile_cache_directory.clear();
+  compile.native.compile_memory_limit = std::uint64_t{800} << 20;
+  HostRandom rng(20261122);
+  const auto kernel = generate(matmul(random(rng, {32, 32}), random(rng, {32, 32})),
+                               options(Backend::C, ScheduleMode::Baseline));
+  KernelPlan candidate = kernel.plan;
+  candidate.stages[0].schedule = schedule_moves(kernel.plan, 0, Backend::C).at(0);
+  Bench bench(kernel, compile, [] { return false; });
+  const auto times = bench.measure({kernel.plan, candidate});
+  check(times.size() == 2 && times[0] && !times[1] && bench.rejected() == 1 &&
+            bench.trial(candidate).rejected.find("compile_memory_limit") != std::string::npos,
+        "a trial that holds 300 MB of a 800 MB limit is stopped at its quarter: " + bench.trial(candidate).rejected);
+  Bench alone(kernel, compile, [] { return false; });
+  check(alone.check(candidate) == Bench::Verdict::Accepted, "and the same plan checked alone compiles");
+  fs::remove_all(dir);
+}
+#endif
+
 void native(const JitOptions &cc, const JitOptions &clang) {
   HostRandom rng(20261112);
   auto a = random(rng, {256, 256}), b = random(rng, {256, 256});
@@ -1479,6 +1620,8 @@ void native(const JitOptions &cc, const JitOptions &clang) {
     move_bits(backend, name, run, 112, 262);
     const auto kernel = generate(matmul(a, b), options(backend, ScheduleMode::Baseline));
     bench_rejections(kernel, compile, name);
+    batch_jobs(kernel, compile, name);
+    same_search_with_jobs(kernel, compile, jit.work_root / "jobs-cache", name);
     budget_before_timing(kernel, compile);
     using T = TransformKind;
     end_to_end(kernel, compile, jit.work_root / "schedule-cache",
@@ -1498,6 +1641,10 @@ void native(const JitOptions &cc, const JitOptions &clang) {
   schedule_search_detail::test_time = nullptr;
   set_cpu_threads(0);
   hanging_compiles(cc);
+#ifndef _WIN32
+  overlapping_compiles(cc);
+  trial_memory(cc);
+#endif
 
   CompileOptions compile;
   compile.native = cc;

@@ -43,9 +43,9 @@ tensors match the `stable-diffusion-v1-5` safetensors header name for name.
 Stable Diffusion runs on WebGPU only. When the example last ran on CUDA
 (2026-11-11, main `3b2750c`), compiling the step held 25 GB of host memory and
 had not finished after 17 minutes on a 30 GB machine; on the CPU one step
-would take minutes. Its first WebGPU
-run peaks at about 10.5 GB of host memory while it uploads the 3.4 GB of
-weights, and holds 4.2 GB afterwards.
+would take minutes. Its process peaks
+at about 3.9 GB of host memory with the 3.4 GB of weights
+([measurement](https://github.com/KrispWaffle/intellect/blob/main/benchmarks/2026-11-22-webgpu-upload-memory/README.md)).
 
 A Kernels result times the kernel alone. On CUDA and Nerve its inputs are
 uploaded to device buffers once, and each timed call is one `run_device` into
@@ -534,11 +534,26 @@ contains the complete generated source, compiler options including architecture,
 NVRTC version, and the host/toolkit build fingerprint. Entries share the CPU
 [module cache](api.md#module-cache) format: each is named by the SHA-256 of its
 key and checks a SHA-256 of its PTX. A damaged entry compiles again, and a
-failed write never fails a compile. The cache is opt-in through
+failed write never fails a compile. The trim that keeps the directory within
+512 MiB also deletes the `<16 hex digits>.ptx-cache` files and stale `.tmp-`
+directories that the PTX cache wrote before it used this format. The cache is opt-in through
 `CudaJitOptions::compile_cache_directory`, or `cuda.compile_cache_directory` in
 `CompileOptions`. Reconfigure and rebuild after a
 toolkit upgrade; replacing runtime libraries after the build is unsupported.
 `summary.csv` records `nvrtc_cache_hit`; `nvrtc_ms` is zero on a hit.
+
+A CUDA program, such as a `jit()` function's or a training step's, compiles
+its stages as one NVRTC translation unit and loads one module, so its entry
+covers the whole program and a change to any stage compiles every stage again.
+A stage with a hand-written [`cuda_op`](cuda.md#hand-written-operations) keeps
+its own module and entry. The driver's cache keys that module the same way. On an RTX 3060 Ti one
+module made a 305-stage training step compile 3.6 times faster on an empty
+driver cache and 11 times faster on a warm one
+([measurements](https://github.com/KrispWaffle/intellect/tree/main/benchmarks/2026-11-22-cuda-program-compile)).
+NVRTC 12.9 compiles a kernel it compiled before about 3 times faster when
+`CUDA_CACHE_PATH` names the same directory, in the same process or a later
+one, so time a first compile in a fresh process with an empty
+`CUDA_CACHE_PATH`.
 
 ## Resident CUDA benchmark
 

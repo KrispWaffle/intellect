@@ -1,0 +1,9 @@
+stage 0 -> buffer 3 REDUCE %66 [512,1] schedule=scalar reads=[2] baseline scalar schedule
+stage 1 -> buffer 4 EXP %69 [512,512] schedule=scalar reads=[2,3] baseline scalar schedule
+stage 2 -> buffer 5 REDUCE %70 [512,1] schedule=scalar reads=[4] baseline scalar schedule
+stage 3 -> buffer 6 WHERE %77 [512,512] schedule=scalar reads=[0,1,2,3,5] baseline scalar schedule
+stage 4 -> buffer 7 REDUCE %82 [512,1] schedule=scalar reads=[6] baseline scalar schedule
+stage 5 -> buffer 8 GATHER %80 [512] schedule=scalar reads=[0] baseline scalar schedule
+stage 6 -> buffer 9 ADD %83 [512,1] schedule=scalar reads=[7,8] baseline scalar schedule
+stage 7 -> buffer 10 REDUCE %84 [] schedule=scalar reads=[9] baseline scalar schedule
+stage 8 -> buffer 11 DIV %86 [] schedule=scalar reads=[10] baseline scalar schedule

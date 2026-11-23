@@ -81,6 +81,9 @@ void resident(bool graphs) {
   ScopedDriverProbe probe;
   ProgramExecutor e(t.plan, options, t.swaps());
   caller.preserved("compile");
+  check(t.plan.stages.size() > 1 && calls(probe.counters(), DriverCall::Compile) == 1 &&
+        calls(probe.counters(), DriverCall::ModuleLoad) == 1,
+        "every stage compiles into one module");
   check(calls(probe.counters(), DriverCall::HtoD) == 0, "constructor uploads nothing");
   rejects<std::logic_error>([&] { e.run(); }, "uninitialized program inputs");
   rejects<std::logic_error>([&] { read(e, t.weights, 3); }, "uninitialized external download");
@@ -631,6 +634,42 @@ void function_write_back(bool graphs) {
   }
 }
 
+void undrained_copies() {
+  auto w = tensor({3}, {1, 2, 3});
+  auto a = plan_program({w + tensor({3}, {4, 5, 6})}, code());
+  auto b = plan_program({sum(w * tensor({3}, {7, 8, 9}))}, code());
+  auto copies = std::make_shared<cuda_detail::CapturedCopies>(CudaContext::create());
+  const ValueId wa = input_id(a, w), wb = input_id(b, w);
+  CudaJitOptions elsewhere;
+  elsewhere.device = 1;
+  rejects<std::invalid_argument>([&] { ProgramExecutor e(a, elsewhere, {}, copies, std::span(&wa, 1)); },
+                                 "captured copies on another device");
+  auto first = std::make_unique<ProgramExecutor>(a, CudaJitOptions{}, std::vector<std::pair<ValueId, ValueId>>{},
+                                                 copies, std::span(&wa, 1));
+  std::unique_ptr<ProgramExecutor> second;
+  uint64_t owned = 0;
+  {
+    ScopedDriverProbe probe;
+    second = std::make_unique<ProgramExecutor>(b, CudaJitOptions{}, std::vector<std::pair<ValueId, ValueId>>{},
+                                               copies, std::span(&wb, 1));
+    owned = calls(probe.counters(), DriverCall::Allocate);
+  }
+  {
+    ScopedDriverProbe probe;
+    probe.fail_on(FaultPoint::Drain);
+    first.reset();
+    check(probe.counters().injected_failures == 1 && calls(probe.counters(), DriverCall::ModuleUnload) == 0,
+          "a program that cannot drain unloads nothing");
+  }
+  {
+    ScopedDriverProbe probe;
+    second.reset();
+    check(calls(probe.counters(), DriverCall::ModuleUnload) == 1 &&
+          calls(probe.counters(), DriverCall::Free) == owned,
+          "the last program sharing a copy an undrained program read frees only its own memory");
+  }
+}
+
 void context_owned_host_cleanup() {
   CallerContext caller;
   ScopedDriverProbe probe;
@@ -651,17 +690,51 @@ void context_owned_host_cleanup() {
     Training t;
     CudaJitOptions options; options.context = context;
     {
-      auto module = cuda_detail::ProgramAccess::compile_stage(t.plan.stages.front().kernel, options);
-      cuda_detail::ProgramAccess::abandon(module);
-      cuda_detail::ProgramAccess::abandon(module);
+      auto program = cuda_detail::ProgramAccess::compile_program({t.plan.stages.front().kernel}, options);
+      check(program.module != nullptr, "a stage with launches loads a module");
     }
     check(calls(probe.counters(), DriverCall::ModuleUnload) == 0,
-          "abandoned stage module is not unloaded before context destruction");
+          "stages leave the module their caller owns to the context's destruction");
   }
   check(lifetime.expired(), "abandoned staging does not retain context");
   check(calls(probe.counters(), DriverCall::ContextDestroy) == 1,
         "owning context destroyed once to reclaim abandoned staging");
   caller.preserved("context-owned staging cleanup");
+}
+
+void hand_written_stages() {
+  const CudaOp op{R"(
+__constant__ float offsets[12000];
+__device__ void shift(const float *x, float *out) {
+  const unsigned i = threadIdx.x;
+  if (i < 4) out[i] = __fadd_rn(x[i], offsets[i]);
+})", "shift", 1, 4};
+  auto x = tensor({4}, {1, 2, 3, 4}), y = tensor({4}, {10, 20, 30, 40});
+  auto plan = plan_program({cuda_op(op, {x}, {4}) * cuda_op(op, {y}, {4})}, code());
+  ScopedDriverProbe probe;
+  ProgramExecutor e(plan, {});
+  check(calls(probe.counters(), DriverCall::ModuleLoad) == 3,
+        "each hand-written stage keeps its own module, beside one for the rest");
+  upload(e, input_id(plan, x), x->values());
+  upload(e, input_id(plan, y), y->values());
+  e.run();
+  equal_bits(read(e, plan.results[0], 4), std::vector<float>{10, 40, 90, 160},
+             "two stages of one operation with 48 KB of constants each");
+}
+
+void narrow_stages() {
+  auto h = tensor({4}, StorageType::BF16, {0x3F80, 0x4000, 0xBF80, 0x4040});
+  auto plan = plan_program({sum(h), h * tensor(2.0f)}, code());
+  size_t readers = 0;
+  for (const auto &stage : plan.stages)
+    readers += stage.kernel.source.find("float intellect_bf16(") != std::string::npos;
+  check(readers >= 2, "two stages define the bf16 reader");
+  ProgramExecutor e(plan, {});
+  const ProgramUpload one{input_id(plan, h), h->bytes()};
+  e.upload_inputs(std::span(&one, 1));
+  e.run();
+  equal_bits(read(e, plan.results[0], 1), std::vector<float>{5}, "sum of a bf16 input");
+  equal_bits(read(e, plan.results[1], 4), std::vector<float>{2, 4, -2, 6}, "doubled bf16 input");
 }
 }
 
@@ -689,7 +762,10 @@ int main(int argc, char **argv) {
     allocation_and_execution_failure();
     adam_transaction(false); adam_transaction(true);
     function_write_back(false); function_write_back(true);
+    undrained_copies();
     context_owned_host_cleanup();
+    narrow_stages();
+    hand_written_stages();
     std::cout << "CUDA program: " << checks << " checks passed\n";
     return 0;
   } catch (const std::exception &e) {

@@ -1,0 +1,738 @@
+Kernel analysis: N=512 heads=1 samples=100, two warmups per path
+Forward operations, and the embedding table gradient; size N means NxN
+activations/weights, N tokens and N features, and a vocabulary of N.
+Wall timings are whole-call measurements, not arithmetic costs or GPU occupancy.
+CUDA execution events span all launches and any gaps between them. Compare schedules by
+GPU execution medians: wall times add host launch and synchronization jitter.
+Host calls check input versions and download output; resident calls exclude both.
+Allocation buffers persist across warm calls; scratch reuse shares storage across nonoverlapping lifetimes.
+Samples interleave every variant and path round-robin, so interference spreads evenly;
+consecutive calls of one path do not share warm caches.
+Percentiles use nearest rank; small sample sets and GPU clocks can make comparisons noisy.
+Per-stage CUDA times come from a separate build with an event after each launch;
+each includes any idle gap while the host issued that launch. CPU has no stage times.
+Correctness: independent double host reference, abs/rel tolerance 2e-4.
+
+=== matmul / baseline / CUDA ===
+Compile wall ms=107.237505 (graph lowering, source generation, compilation, loading)
+NVRTC ms=26.045371 module load ms=3.876533
+Stages=2 CUDA launches=2 signature buffers=5 source bytes=1191
+Logical bytes: input=2099200 scratch=1048576 output=1048576 peak live scratch=1048576
+Peak live scratch includes both reads and writes at a stage; it is not an allocation measurement.
+Stages: used args include reads and destination; footprint counts each referenced buffer once,
+not actual memory traffic.
+  0 MATMUL shape=[512,512] schedule=scalar reads=[0,1] writes=3 used_args=3/5 footprint_bytes=3145728 launch=kernel_stage_0 grid=1024 block=256 outputs=262144 shared_bytes=0 output_threads=262144/262144
+  1 ADD shape=[512,512] schedule=scalar reads=[2,3] writes=4 used_args=3/5 footprint_bytes=2099200 launch=kernel_stage_1 grid=1024 block=256 outputs=262144 shared_bytes=0 output_threads=262144/262144
+Buffers: producer/last-read are stage indices; -1 means no stage.
+  0 input shape=[512,512] bytes=1048576 name=x producer=-1 last_read=0 reader_stages=1
+  1 input shape=[512,512] bytes=1048576 name=weights producer=-1 last_read=0 reader_stages=1
+  2 input shape=[512] bytes=2048 name=bias producer=-1 last_read=1 reader_stages=1
+  3 scratch shape=[512,512] bytes=1048576 producer=0 last_read=1 reader_stages=1
+  4 output shape=[512,512] bytes=1048576 producer=1 last_read=-1 reader_stages=0
+Host run_into() wall ms: min=0.236761 median=0.246901 p95=0.250287
+  GPU execution ms: min=0.152736 median=0.154880 p95=0.157280
+  mean CUDA ms: allocation=0.000089 upload=0.000024 execution=0.154730 download=0.086155
+CUDA scratch plan: logical_bytes=1048576 physical_bytes=1048576 allocations=1 verified_access=0
+Resident buffer setup/upload ms=0.284101 (excluded from samples)
+Device-resident run_device() wall ms: min=0.158562 median=0.164073 p95=0.166297
+  GPU execution ms: min=0.153184 median=0.154144 p95=0.156128
+  mean CUDA ms: allocation=0.000089 upload=0.000000 execution=0.154651 download=0.000000
+Host/resident median ratio=1.504824
+Per-stage GPU ms (resident, stage-timed build), slowest first; sum of medians=0.155648
+  0 MATMUL launch=kernel_stage_0 median=0.151552 p95=0.153632 share=97.4%
+  1 ADD launch=kernel_stage_1 median=0.004096 p95=0.004096 share=2.6%
+Reference check passed; max absolute error=7.509430e-06
+
+=== matmul / default / CUDA ===
+Compile wall ms=56.445415 (graph lowering, source generation, compilation, loading)
+NVRTC ms=51.102962 module load ms=4.618555
+Stages=1 CUDA launches=1 signature buffers=4 source bytes=7298
+Logical bytes: input=2099200 scratch=0 output=1048576 peak live scratch=0
+Peak live scratch includes both reads and writes at a stage; it is not an allocation measurement.
+Stages: used args include reads and destination; footprint counts each referenced buffer once,
+not actual memory traffic.
+  0 MATMUL+ADD shape=[512,512] schedule=split(0,512)+local(0,16)+unroll(0,4)+local(3,16)+unroll(3,4)+share(6,16) reads=[0,1,2] writes=3 used_args=4/4 footprint_bytes=3147776 launch=kernel_stage_0 grid=64 block=256 outputs=262144 shared_bytes=8192
+Buffers: producer/last-read are stage indices; -1 means no stage.
+  0 input shape=[512,512] bytes=1048576 name=x producer=-1 last_read=0 reader_stages=1
+  1 input shape=[512,512] bytes=1048576 name=weights producer=-1 last_read=0 reader_stages=1
+  2 input shape=[512] bytes=2048 name=bias producer=-1 last_read=0 reader_stages=1
+  3 output shape=[512,512] bytes=1048576 producer=0 last_read=-1 reader_stages=0
+Host run_into() wall ms: min=0.126110 median=0.136160 p95=0.143714
+  GPU execution ms: min=0.042400 median=0.042912 p95=0.044672
+  mean CUDA ms: allocation=0.000089 upload=0.000019 execution=0.043108 download=0.080612
+CUDA scratch plan: logical_bytes=0 physical_bytes=0 allocations=0 verified_access=0
+Resident buffer setup/upload ms=0.297196 (excluded from samples)
+Device-resident run_device() wall ms: min=0.050086 median=0.054945 p95=0.055927
+  GPU execution ms: min=0.042784 median=0.044704 p95=0.045216
+  mean CUDA ms: allocation=0.000058 upload=0.000000 execution=0.044403 download=0.000000
+Host/resident median ratio=2.478114
+Per-stage GPU ms (resident, stage-timed build), slowest first; sum of medians=0.044864
+  0 MATMUL launch=kernel_stage_0 median=0.044864 p95=0.045312 share=100.0%
+Reference check passed; max absolute error=7.509430e-06
+
+=== matmul / default-reuse / CUDA ===
+Compile wall ms=52.253522 (graph lowering, source generation, compilation, loading)
+NVRTC ms=50.989145 module load ms=0.143253
+Stages=1 CUDA launches=1 signature buffers=4 source bytes=7298
+Logical bytes: input=2099200 scratch=0 output=1048576 peak live scratch=0
+Peak live scratch includes both reads and writes at a stage; it is not an allocation measurement.
+Stages: used args include reads and destination; footprint counts each referenced buffer once,
+not actual memory traffic.
+  0 MATMUL+ADD shape=[512,512] schedule=split(0,512)+local(0,16)+unroll(0,4)+local(3,16)+unroll(3,4)+share(6,16) reads=[0,1,2] writes=3 used_args=4/4 footprint_bytes=3147776 launch=kernel_stage_0 grid=64 block=256 outputs=262144 shared_bytes=8192
+Buffers: producer/last-read are stage indices; -1 means no stage.
+  0 input shape=[512,512] bytes=1048576 name=x producer=-1 last_read=0 reader_stages=1
+  1 input shape=[512,512] bytes=1048576 name=weights producer=-1 last_read=0 reader_stages=1
+  2 input shape=[512] bytes=2048 name=bias producer=-1 last_read=0 reader_stages=1
+  3 output shape=[512,512] bytes=1048576 producer=0 last_read=-1 reader_stages=0
+Host run_into() wall ms: min=0.127964 median=0.130539 p95=0.137903
+  GPU execution ms: min=0.042784 median=0.044672 p95=0.044992
+  mean CUDA ms: allocation=0.000087 upload=0.000020 execution=0.044558 download=0.080777
+CUDA scratch plan: logical_bytes=0 physical_bytes=0 allocations=0 verified_access=1
+Resident buffer setup/upload ms=0.303518 (excluded from samples)
+Device-resident run_device() wall ms: min=0.047901 median=0.054815 p95=0.055425
+  GPU execution ms: min=0.043136 median=0.044832 p95=0.045280
+  mean CUDA ms: allocation=0.000058 upload=0.000000 execution=0.044700 download=0.000000
+Host/resident median ratio=2.381447
+Per-stage GPU ms (resident, stage-timed build), slowest first; sum of medians=0.044992
+  0 MATMUL launch=kernel_stage_0 median=0.044992 p95=0.045312 share=100.0%
+Reference check passed; max absolute error=7.509430e-06
+
+=== norm / baseline / CUDA ===
+Compile wall ms=51.537338 (graph lowering, source generation, compilation, loading)
+NVRTC ms=29.663992 module load ms=21.664167
+Stages=4 CUDA launches=4 signature buffers=7 source bytes=2662
+Logical bytes: input=1052672 scratch=1052672 output=1048576 peak live scratch=1052672
+Peak live scratch includes both reads and writes at a stage; it is not an allocation measurement.
+Stages: used args include reads and destination; footprint counts each referenced buffer once,
+not actual memory traffic.
+  0 REDUCE shape=[512,1] schedule=scalar reads=[0] writes=3 used_args=2/7 footprint_bytes=1050624 reduction=Mean axes=[1] launch=kernel_stage_0 grid=2 block=256 outputs=512 shared_bytes=0 output_threads=512/512
+  1 MUL shape=[512,512] schedule=scalar reads=[0,3] writes=4 used_args=3/7 footprint_bytes=2099200 launch=kernel_stage_1 grid=1024 block=256 outputs=262144 shared_bytes=0 output_threads=262144/262144
+  2 REDUCE shape=[512,1] schedule=scalar reads=[4] writes=5 used_args=2/7 footprint_bytes=1050624 reduction=Mean axes=[1] launch=kernel_stage_2 grid=2 block=256 outputs=512 shared_bytes=0 output_threads=512/512
+  3 ADD shape=[512,512] schedule=scalar reads=[0,1,2,3,5] writes=6 used_args=6/7 footprint_bytes=2105344 launch=kernel_stage_3 grid=1024 block=256 outputs=262144 shared_bytes=0 output_threads=262144/262144
+Buffers: producer/last-read are stage indices; -1 means no stage.
+  0 input shape=[512,512] bytes=1048576 name=x producer=-1 last_read=3 reader_stages=3
+  1 input shape=[512] bytes=2048 name=gain producer=-1 last_read=3 reader_stages=1
+  2 input shape=[512] bytes=2048 name=bias producer=-1 last_read=3 reader_stages=1
+  3 scratch shape=[512,1] bytes=2048 producer=0 last_read=3 reader_stages=2
+  4 scratch shape=[512,512] bytes=1048576 producer=1 last_read=2 reader_stages=1
+  5 scratch shape=[512,1] bytes=2048 producer=2 last_read=3 reader_stages=1
+  6 output shape=[512,512] bytes=1048576 producer=3 last_read=-1 reader_stages=0
+Host run_into() wall ms: min=0.182728 median=0.192056 p95=0.197175
+  GPU execution ms: min=0.099456 median=0.100192 p95=0.101600
+  mean CUDA ms: allocation=0.000095 upload=0.000021 execution=0.100320 download=0.086539
+CUDA scratch plan: logical_bytes=1052672 physical_bytes=1052672 allocations=3 verified_access=0
+Resident buffer setup/upload ms=0.214177 (excluded from samples)
+Device-resident run_device() wall ms: min=0.105211 median=0.110290 p95=0.111723
+  GPU execution ms: min=0.099392 median=0.100800 p95=0.101344
+  mean CUDA ms: allocation=0.000121 upload=0.000000 execution=0.100809 download=0.000000
+Host/resident median ratio=1.741373
+Per-stage GPU ms (resident, stage-timed build), slowest first; sum of medians=0.106112
+  2 REDUCE launch=kernel_stage_2 median=0.049184 p95=0.049184 share=46.4%
+  0 REDUCE launch=kernel_stage_0 median=0.048800 p95=0.049408 share=46.0%
+  1 MUL launch=kernel_stage_1 median=0.004064 p95=0.004128 share=3.8%
+  3 ADD launch=kernel_stage_3 median=0.004064 p95=0.004096 share=3.8%
+Reference check passed; max absolute error=4.910763e-07
+
+=== norm / default / CUDA ===
+Compile wall ms=39.238806 (graph lowering, source generation, compilation, loading)
+NVRTC ms=37.555761 module load ms=1.497922
+Stages=1 CUDA launches=1 signature buffers=4 source bytes=2882
+Logical bytes: input=1052672 scratch=0 output=1048576 peak live scratch=0
+Peak live scratch includes both reads and writes at a stage; it is not an allocation measurement.
+Stages: used args include reads and destination; footprint counts each referenced buffer once,
+not actual memory traffic.
+  0 ADD shape=[512,512] schedule=cuda_tree_row reads=[0,1,2] writes=3 used_args=4/4 footprint_bytes=2101248 launch=kernel_stage_0 grid=512 block=256 outputs=262144 shared_bytes=0
+Buffers: producer/last-read are stage indices; -1 means no stage.
+  0 input shape=[512,512] bytes=1048576 name=x producer=-1 last_read=0 reader_stages=1
+  1 input shape=[512] bytes=2048 name=gain producer=-1 last_read=0 reader_stages=1
+  2 input shape=[512] bytes=2048 name=bias producer=-1 last_read=0 reader_stages=1
+  3 output shape=[512,512] bytes=1048576 producer=0 last_read=-1 reader_stages=0
+Host run_into() wall ms: min=0.093127 median=0.100331 p95=0.104840
+  GPU execution ms: min=0.007616 median=0.008128 p95=0.008224
+  mean CUDA ms: allocation=0.000091 upload=0.000025 execution=0.008127 download=0.079954
+CUDA scratch plan: logical_bytes=0 physical_bytes=0 allocations=0 verified_access=0
+Resident buffer setup/upload ms=0.222394 (excluded from samples)
+Device-resident run_device() wall ms: min=0.011281 median=0.017894 p95=0.020640
+  GPU execution ms: min=0.006240 median=0.007904 p95=0.008256
+  mean CUDA ms: allocation=0.000054 upload=0.000000 execution=0.007692 download=0.000000
+Host/resident median ratio=5.606963
+Per-stage GPU ms (resident, stage-timed build), slowest first; sum of medians=0.008096
+  0 ADD launch=kernel_stage_0 median=0.008096 p95=0.008416 share=100.0%
+Reference check passed; max absolute error=1.692930e-07
+
+=== norm / default-reuse / CUDA ===
+Compile wall ms=37.999827 (graph lowering, source generation, compilation, loading)
+NVRTC ms=37.663977 module load ms=0.131491
+Stages=1 CUDA launches=1 signature buffers=4 source bytes=2882
+Logical bytes: input=1052672 scratch=0 output=1048576 peak live scratch=0
+Peak live scratch includes both reads and writes at a stage; it is not an allocation measurement.
+Stages: used args include reads and destination; footprint counts each referenced buffer once,
+not actual memory traffic.
+  0 ADD shape=[512,512] schedule=cuda_tree_row reads=[0,1,2] writes=3 used_args=4/4 footprint_bytes=2101248 launch=kernel_stage_0 grid=512 block=256 outputs=262144 shared_bytes=0
+Buffers: producer/last-read are stage indices; -1 means no stage.
+  0 input shape=[512,512] bytes=1048576 name=x producer=-1 last_read=0 reader_stages=1
+  1 input shape=[512] bytes=2048 name=gain producer=-1 last_read=0 reader_stages=1
+  2 input shape=[512] bytes=2048 name=bias producer=-1 last_read=0 reader_stages=1
+  3 output shape=[512,512] bytes=1048576 producer=0 last_read=-1 reader_stages=0
+Host run_into() wall ms: min=0.090853 median=0.092195 p95=0.096824
+  GPU execution ms: min=0.006304 median=0.007872 p95=0.008096
+  mean CUDA ms: allocation=0.000089 upload=0.000019 execution=0.007808 download=0.079448
+CUDA scratch plan: logical_bytes=0 physical_bytes=0 allocations=0 verified_access=1
+Resident buffer setup/upload ms=0.166648 (excluded from samples)
+Device-resident run_device() wall ms: min=0.013035 median=0.017854 p95=0.018536
+  GPU execution ms: min=0.006304 median=0.007936 p95=0.008320
+  mean CUDA ms: allocation=0.000060 upload=0.000000 execution=0.007699 download=0.000000
+Host/resident median ratio=5.163829
+Per-stage GPU ms (resident, stage-timed build), slowest first; sum of medians=0.008096
+  0 ADD launch=kernel_stage_0 median=0.008096 p95=0.008320 share=100.0%
+Reference check passed; max absolute error=1.692930e-07
+
+=== attention / baseline / CUDA ===
+Compile wall ms=50.059514 (graph lowering, source generation, compilation, loading)
+NVRTC ms=43.889814 module load ms=5.818380
+Stages=8 CUDA launches=8 signature buffers=13 source bytes=6220
+Logical bytes: input=3149824 scratch=5246976 output=1048576 peak live scratch=2099200
+Peak live scratch includes both reads and writes at a stage; it is not an allocation measurement.
+Stages: used args include reads and destination; footprint counts each referenced buffer once,
+not actual memory traffic.
+  0 PERMUTE shape=[512,512] schedule=scalar reads=[1] writes=5 used_args=2/13 footprint_bytes=2097152 launch=kernel_stage_0 grid=1024 block=256 outputs=262144 shared_bytes=0 output_threads=262144/262144
+  1 MATMUL shape=[512,512] schedule=scalar reads=[0,5] writes=6 used_args=3/13 footprint_bytes=3145728 launch=kernel_stage_1 grid=1024 block=256 outputs=262144 shared_bytes=0 output_threads=262144/262144
+  2 ADD shape=[512,512] schedule=scalar reads=[2,3,6] writes=7 used_args=4/13 footprint_bytes=2101248 launch=kernel_stage_2 grid=1024 block=256 outputs=262144 shared_bytes=0 output_threads=262144/262144
+  3 REDUCE shape=[512,1] schedule=scalar reads=[7] writes=8 used_args=2/13 footprint_bytes=1050624 reduction=Max axes=[1] launch=kernel_stage_3 grid=2 block=256 outputs=512 shared_bytes=0 output_threads=512/512
+  4 EXP shape=[512,512] schedule=scalar reads=[7,8] writes=9 used_args=3/13 footprint_bytes=2099200 launch=kernel_stage_4 grid=1024 block=256 outputs=262144 shared_bytes=0 output_threads=262144/262144
+  5 REDUCE shape=[512,1] schedule=scalar reads=[9] writes=10 used_args=2/13 footprint_bytes=1050624 reduction=Sum axes=[1] launch=kernel_stage_5 grid=2 block=256 outputs=512 shared_bytes=0 output_threads=512/512
+  6 DIV shape=[512,512] schedule=scalar reads=[9,10] writes=11 used_args=3/13 footprint_bytes=2099200 launch=kernel_stage_6 grid=1024 block=256 outputs=262144 shared_bytes=0 output_threads=262144/262144
+  7 MATMUL shape=[512,512] schedule=scalar reads=[4,11] writes=12 used_args=3/13 footprint_bytes=3145728 launch=kernel_stage_7 grid=1024 block=256 outputs=262144 shared_bytes=0 output_threads=262144/262144
+Buffers: producer/last-read are stage indices; -1 means no stage.
+  0 input shape=[512,512] bytes=1048576 name=query producer=-1 last_read=1 reader_stages=1
+  1 input shape=[512,512] bytes=1048576 name=key producer=-1 last_read=0 reader_stages=1
+  2 input shape=[512] bytes=2048 name=generated_constant producer=-1 last_read=2 reader_stages=1
+  3 input shape=[512] bytes=2048 name=generated_constant producer=-1 last_read=2 reader_stages=1
+  4 input shape=[512,512] bytes=1048576 name=value producer=-1 last_read=7 reader_stages=1
+  5 scratch shape=[512,512] bytes=1048576 producer=0 last_read=1 reader_stages=1
+  6 scratch shape=[512,512] bytes=1048576 producer=1 last_read=2 reader_stages=1
+  7 scratch shape=[512,512] bytes=1048576 producer=2 last_read=4 reader_stages=2
+  8 scratch shape=[512,1] bytes=2048 producer=3 last_read=4 reader_stages=1
+  9 scratch shape=[512,512] bytes=1048576 producer=4 last_read=6 reader_stages=2
+  10 scratch shape=[512,1] bytes=2048 producer=5 last_read=6 reader_stages=1
+  11 scratch shape=[512,512] bytes=1048576 producer=6 last_read=7 reader_stages=1
+  12 output shape=[512,512] bytes=1048576 producer=7 last_read=-1 reader_stages=0
+Host run_into() wall ms: min=0.493430 median=0.496906 p95=0.505813
+  GPU execution ms: min=0.408992 median=0.411584 p95=0.413952
+  mean CUDA ms: allocation=0.000102 upload=0.000023 execution=0.411731 download=0.079609
+CUDA scratch plan: logical_bytes=5246976 physical_bytes=5246976 allocations=7 verified_access=0
+Resident buffer setup/upload ms=0.426191 (excluded from samples)
+Device-resident run_device() wall ms: min=0.414168 median=0.420832 p95=0.423507
+  GPU execution ms: min=0.407136 median=0.411072 p95=0.413632
+  mean CUDA ms: allocation=0.000225 upload=0.000000 execution=0.411204 download=0.000000
+Host/resident median ratio=1.180770
+Per-stage GPU ms (resident, stage-timed build), slowest first; sum of medians=0.422208
+  1 MATMUL launch=kernel_stage_1 median=0.151584 p95=0.153984 share=35.9%
+  7 MATMUL launch=kernel_stage_7 median=0.151584 p95=0.153632 share=35.9%
+  3 REDUCE launch=kernel_stage_3 median=0.049184 p95=0.049184 share=11.6%
+  5 REDUCE launch=kernel_stage_5 median=0.049184 p95=0.049184 share=11.6%
+  0 PERMUTE launch=kernel_stage_0 median=0.008480 p95=0.008736 share=2.0%
+  2 ADD launch=kernel_stage_2 median=0.004064 p95=0.004704 share=1.0%
+  4 EXP launch=kernel_stage_4 median=0.004064 p95=0.004096 share=1.0%
+  6 DIV launch=kernel_stage_6 median=0.004064 p95=0.004096 share=1.0%
+Reference check passed; max absolute error=6.944146e-08
+
+=== attention / default / CUDA ===
+Compile wall ms=148.878026 (graph lowering, source generation, compilation, loading)
+NVRTC ms=137.322238 module load ms=9.905735
+Stages=3 CUDA launches=3 signature buffers=8 source bytes=21971
+Logical bytes: input=3149824 scratch=2097152 output=1048576 peak live scratch=2097152
+Peak live scratch includes both reads and writes at a stage; it is not an allocation measurement.
+Stages: used args include reads and destination; footprint counts each referenced buffer once,
+not actual memory traffic.
+  0 MATMUL+ADD shape=[512,512] schedule=split(0,512)+local(0,16)+unroll(0,4)+local(3,16)+unroll(3,4)+share(6,16) reads=[0,1,2,3] writes=5 used_args=5/8 footprint_bytes=3149824 launch=kernel_stage_0 grid=64 block=256 outputs=262144 shared_bytes=8192
+  1 DIV shape=[512,512] schedule=cuda_tree_row reads=[5] writes=6 used_args=2/8 footprint_bytes=2097152 launch=kernel_stage_1 grid=512 block=256 outputs=262144 shared_bytes=0
+  2 MATMUL shape=[512,512] schedule=split(0,512)+local(0,16)+unroll(0,4)+local(3,16)+unroll(3,4)+share(6,16) reads=[4,6] writes=7 used_args=3/8 footprint_bytes=3145728 launch=kernel_stage_2 grid=64 block=256 outputs=262144 shared_bytes=8192
+Buffers: producer/last-read are stage indices; -1 means no stage.
+  0 input shape=[512,512] bytes=1048576 name=query producer=-1 last_read=0 reader_stages=1
+  1 input shape=[512,512] bytes=1048576 name=key producer=-1 last_read=0 reader_stages=1
+  2 input shape=[512] bytes=2048 name=generated_constant producer=-1 last_read=0 reader_stages=1
+  3 input shape=[512] bytes=2048 name=generated_constant producer=-1 last_read=0 reader_stages=1
+  4 input shape=[512,512] bytes=1048576 name=value producer=-1 last_read=2 reader_stages=1
+  5 scratch shape=[512,512] bytes=1048576 producer=0 last_read=1 reader_stages=1
+  6 scratch shape=[512,512] bytes=1048576 producer=1 last_read=2 reader_stages=1
+  7 output shape=[512,512] bytes=1048576 producer=2 last_read=-1 reader_stages=0
+Host run_into() wall ms: min=0.177928 median=0.186615 p95=0.192337
+  GPU execution ms: min=0.093408 median=0.094496 p95=0.095968
+  mean CUDA ms: allocation=0.000105 upload=0.000023 execution=0.094588 download=0.080709
+CUDA scratch plan: logical_bytes=2097152 physical_bytes=2097152 allocations=2 verified_access=0
+Resident buffer setup/upload ms=0.445669 (excluded from samples)
+Device-resident run_device() wall ms: min=0.099750 median=0.105591 p95=0.108006
+  GPU execution ms: min=0.093952 median=0.094944 p95=0.096608
+  mean CUDA ms: allocation=0.000130 upload=0.000000 execution=0.095418 download=0.000000
+Host/resident median ratio=1.767338
+Per-stage GPU ms (resident, stage-timed build), slowest first; sum of medians=0.100064
+  0 MATMUL launch=kernel_stage_0 median=0.046816 p95=0.047232 share=46.8%
+  2 MATMUL launch=kernel_stage_2 median=0.043008 p95=0.045056 share=43.0%
+  1 DIV launch=kernel_stage_1 median=0.010240 p95=0.010240 share=10.2%
+Reference check passed; max absolute error=5.977509e-08
+
+=== attention / default-reuse / CUDA ===
+Compile wall ms=140.115277 (graph lowering, source generation, compilation, loading)
+NVRTC ms=137.301679 module load ms=0.268862
+Stages=3 CUDA launches=3 signature buffers=8 source bytes=21971
+Logical bytes: input=3149824 scratch=2097152 output=1048576 peak live scratch=2097152
+Peak live scratch includes both reads and writes at a stage; it is not an allocation measurement.
+Stages: used args include reads and destination; footprint counts each referenced buffer once,
+not actual memory traffic.
+  0 MATMUL+ADD shape=[512,512] schedule=split(0,512)+local(0,16)+unroll(0,4)+local(3,16)+unroll(3,4)+share(6,16) reads=[0,1,2,3] writes=5 used_args=5/8 footprint_bytes=3149824 launch=kernel_stage_0 grid=64 block=256 outputs=262144 shared_bytes=8192
+  1 DIV shape=[512,512] schedule=cuda_tree_row reads=[5] writes=6 used_args=2/8 footprint_bytes=2097152 launch=kernel_stage_1 grid=512 block=256 outputs=262144 shared_bytes=0
+  2 MATMUL shape=[512,512] schedule=split(0,512)+local(0,16)+unroll(0,4)+local(3,16)+unroll(3,4)+share(6,16) reads=[4,6] writes=7 used_args=3/8 footprint_bytes=3145728 launch=kernel_stage_2 grid=64 block=256 outputs=262144 shared_bytes=8192
+Buffers: producer/last-read are stage indices; -1 means no stage.
+  0 input shape=[512,512] bytes=1048576 name=query producer=-1 last_read=0 reader_stages=1
+  1 input shape=[512,512] bytes=1048576 name=key producer=-1 last_read=0 reader_stages=1
+  2 input shape=[512] bytes=2048 name=generated_constant producer=-1 last_read=0 reader_stages=1
+  3 input shape=[512] bytes=2048 name=generated_constant producer=-1 last_read=0 reader_stages=1
+  4 input shape=[512,512] bytes=1048576 name=value producer=-1 last_read=2 reader_stages=1
+  5 scratch shape=[512,512] bytes=1048576 producer=0 last_read=1 reader_stages=1
+  6 scratch shape=[512,512] bytes=1048576 producer=1 last_read=2 reader_stages=1
+  7 output shape=[512,512] bytes=1048576 producer=2 last_read=-1 reader_stages=0
+Host run_into() wall ms: min=0.180003 median=0.183249 p95=0.190823
+  GPU execution ms: min=0.094176 median=0.095072 p95=0.096448
+  mean CUDA ms: allocation=0.000108 upload=0.000022 execution=0.095232 download=0.082386
+CUDA scratch plan: logical_bytes=2097152 physical_bytes=2097152 allocations=2 verified_access=1
+Resident buffer setup/upload ms=0.392607 (excluded from samples)
+Device-resident run_device() wall ms: min=0.099690 median=0.105852 p95=0.106533
+  GPU execution ms: min=0.094112 median=0.096224 p95=0.096672
+  mean CUDA ms: allocation=0.000126 upload=0.000000 execution=0.095805 download=0.000000
+Host/resident median ratio=1.731181
+Per-stage GPU ms (resident, stage-timed build), slowest first; sum of medians=0.099968
+  0 MATMUL launch=kernel_stage_0 median=0.046752 p95=0.047360 share=46.8%
+  2 MATMUL launch=kernel_stage_2 median=0.043008 p95=0.045088 share=43.0%
+  1 DIV launch=kernel_stage_1 median=0.010208 p95=0.010240 share=10.2%
+Reference check passed; max absolute error=5.977509e-08
+
+=== attention_exp_log_softmax / baseline / CUDA ===
+Compile wall ms=73.198590 (graph lowering, source generation, compilation, loading)
+NVRTC ms=46.090766 module load ms=26.733923
+Stages=8 CUDA launches=8 signature buffers=13 source bytes=6342
+Logical bytes: input=3149824 scratch=5246976 output=1048576 peak live scratch=2101248
+Peak live scratch includes both reads and writes at a stage; it is not an allocation measurement.
+Stages: used args include reads and destination; footprint counts each referenced buffer once,
+not actual memory traffic.
+  0 PERMUTE shape=[512,512] schedule=scalar reads=[1] writes=5 used_args=2/13 footprint_bytes=2097152 launch=kernel_stage_0 grid=1024 block=256 outputs=262144 shared_bytes=0 output_threads=262144/262144
+  1 MATMUL shape=[512,512] schedule=scalar reads=[0,5] writes=6 used_args=3/13 footprint_bytes=3145728 launch=kernel_stage_1 grid=1024 block=256 outputs=262144 shared_bytes=0 output_threads=262144/262144
+  2 ADD shape=[512,512] schedule=scalar reads=[2,3,6] writes=7 used_args=4/13 footprint_bytes=2101248 launch=kernel_stage_2 grid=1024 block=256 outputs=262144 shared_bytes=0 output_threads=262144/262144
+  3 REDUCE shape=[512,1] schedule=scalar reads=[7] writes=8 used_args=2/13 footprint_bytes=1050624 reduction=Max axes=[1] launch=kernel_stage_3 grid=2 block=256 outputs=512 shared_bytes=0 output_threads=512/512
+  4 EXP shape=[512,512] schedule=scalar reads=[7,8] writes=9 used_args=3/13 footprint_bytes=2099200 launch=kernel_stage_4 grid=1024 block=256 outputs=262144 shared_bytes=0 output_threads=262144/262144
+  5 REDUCE shape=[512,1] schedule=scalar reads=[9] writes=10 used_args=2/13 footprint_bytes=1050624 reduction=Sum axes=[1] launch=kernel_stage_5 grid=2 block=256 outputs=512 shared_bytes=0 output_threads=512/512
+  6 EXP shape=[512,512] schedule=scalar reads=[7,8,10] writes=11 used_args=4/13 footprint_bytes=2101248 launch=kernel_stage_6 grid=1024 block=256 outputs=262144 shared_bytes=0 output_threads=262144/262144
+  7 MATMUL shape=[512,512] schedule=scalar reads=[4,11] writes=12 used_args=3/13 footprint_bytes=3145728 launch=kernel_stage_7 grid=1024 block=256 outputs=262144 shared_bytes=0 output_threads=262144/262144
+Buffers: producer/last-read are stage indices; -1 means no stage.
+  0 input shape=[512,512] bytes=1048576 name=query producer=-1 last_read=1 reader_stages=1
+  1 input shape=[512,512] bytes=1048576 name=key producer=-1 last_read=0 reader_stages=1
+  2 input shape=[512] bytes=2048 name=generated_constant producer=-1 last_read=2 reader_stages=1
+  3 input shape=[512] bytes=2048 name=generated_constant producer=-1 last_read=2 reader_stages=1
+  4 input shape=[512,512] bytes=1048576 name=value producer=-1 last_read=7 reader_stages=1
+  5 scratch shape=[512,512] bytes=1048576 producer=0 last_read=1 reader_stages=1
+  6 scratch shape=[512,512] bytes=1048576 producer=1 last_read=2 reader_stages=1
+  7 scratch shape=[512,512] bytes=1048576 producer=2 last_read=6 reader_stages=3
+  8 scratch shape=[512,1] bytes=2048 producer=3 last_read=6 reader_stages=2
+  9 scratch shape=[512,512] bytes=1048576 producer=4 last_read=5 reader_stages=1
+  10 scratch shape=[512,1] bytes=2048 producer=5 last_read=6 reader_stages=1
+  11 scratch shape=[512,512] bytes=1048576 producer=6 last_read=7 reader_stages=1
+  12 output shape=[512,512] bytes=1048576 producer=7 last_read=-1 reader_stages=0
+Host run_into() wall ms: min=0.492478 median=0.496576 p95=0.505993
+  GPU execution ms: min=0.408352 median=0.411616 p95=0.414432
+  mean CUDA ms: allocation=0.000120 upload=0.000022 execution=0.411686 download=0.079144
+CUDA scratch plan: logical_bytes=5246976 physical_bytes=5246976 allocations=7 verified_access=0
+Resident buffer setup/upload ms=0.425049 (excluded from samples)
+Device-resident run_device() wall ms: min=0.414089 median=0.420851 p95=0.423216
+  GPU execution ms: min=0.408288 median=0.411200 p95=0.413568
+  mean CUDA ms: allocation=0.000232 upload=0.000000 execution=0.411123 download=0.000000
+Host/resident median ratio=1.179933
+Per-stage GPU ms (resident, stage-timed build), slowest first; sum of medians=0.421632
+  1 MATMUL launch=kernel_stage_1 median=0.151584 p95=0.155648 share=36.0%
+  7 MATMUL launch=kernel_stage_7 median=0.151584 p95=0.153632 share=36.0%
+  3 REDUCE launch=kernel_stage_3 median=0.049184 p95=0.049184 share=11.7%
+  5 REDUCE launch=kernel_stage_5 median=0.049184 p95=0.049184 share=11.7%
+  0 PERMUTE launch=kernel_stage_0 median=0.007904 p95=0.008704 share=1.9%
+  2 ADD launch=kernel_stage_2 median=0.004064 p95=0.004576 share=1.0%
+  4 EXP launch=kernel_stage_4 median=0.004064 p95=0.004096 share=1.0%
+  6 EXP launch=kernel_stage_6 median=0.004064 p95=0.004096 share=1.0%
+Reference check passed; max absolute error=8.434262e-08
+
+=== attention_exp_log_softmax / default / CUDA ===
+Compile wall ms=146.315396 (graph lowering, source generation, compilation, loading)
+NVRTC ms=138.739857 module load ms=5.913412
+Stages=3 CUDA launches=3 signature buffers=8 source bytes=22002
+Logical bytes: input=3149824 scratch=2097152 output=1048576 peak live scratch=2097152
+Peak live scratch includes both reads and writes at a stage; it is not an allocation measurement.
+Stages: used args include reads and destination; footprint counts each referenced buffer once,
+not actual memory traffic.
+  0 MATMUL+ADD shape=[512,512] schedule=split(0,512)+local(0,16)+unroll(0,4)+local(3,16)+unroll(3,4)+share(6,16) reads=[0,1,2,3] writes=5 used_args=5/8 footprint_bytes=3149824 launch=kernel_stage_0 grid=64 block=256 outputs=262144 shared_bytes=8192
+  1 EXP shape=[512,512] schedule=cuda_tree_row reads=[5] writes=6 used_args=2/8 footprint_bytes=2097152 launch=kernel_stage_1 grid=512 block=256 outputs=262144 shared_bytes=0
+  2 MATMUL shape=[512,512] schedule=split(0,512)+local(0,16)+unroll(0,4)+local(3,16)+unroll(3,4)+share(6,16) reads=[4,6] writes=7 used_args=3/8 footprint_bytes=3145728 launch=kernel_stage_2 grid=64 block=256 outputs=262144 shared_bytes=8192
+Buffers: producer/last-read are stage indices; -1 means no stage.
+  0 input shape=[512,512] bytes=1048576 name=query producer=-1 last_read=0 reader_stages=1
+  1 input shape=[512,512] bytes=1048576 name=key producer=-1 last_read=0 reader_stages=1
+  2 input shape=[512] bytes=2048 name=generated_constant producer=-1 last_read=0 reader_stages=1
+  3 input shape=[512] bytes=2048 name=generated_constant producer=-1 last_read=0 reader_stages=1
+  4 input shape=[512,512] bytes=1048576 name=value producer=-1 last_read=2 reader_stages=1
+  5 scratch shape=[512,512] bytes=1048576 producer=0 last_read=1 reader_stages=1
+  6 scratch shape=[512,512] bytes=1048576 producer=1 last_read=2 reader_stages=1
+  7 output shape=[512,512] bytes=1048576 producer=2 last_read=-1 reader_stages=0
+Host run_into() wall ms: min=0.177277 median=0.186765 p95=0.190242
+  GPU execution ms: min=0.092768 median=0.094528 p95=0.096416
+  mean CUDA ms: allocation=0.000114 upload=0.000021 execution=0.094661 download=0.080010
+CUDA scratch plan: logical_bytes=2097152 physical_bytes=2097152 allocations=2 verified_access=0
+Resident buffer setup/upload ms=0.438164 (excluded from samples)
+Device-resident run_device() wall ms: min=0.097896 median=0.104368 p95=0.108136
+  GPU execution ms: min=0.093376 median=0.094624 p95=0.096256
+  mean CUDA ms: allocation=0.000126 upload=0.000000 execution=0.094800 download=0.000000
+Host/resident median ratio=1.789485
+Per-stage GPU ms (resident, stage-timed build), slowest first; sum of medians=0.097984
+  0 MATMUL launch=kernel_stage_0 median=0.046816 p95=0.047520 share=47.8%
+  2 MATMUL launch=kernel_stage_2 median=0.043008 p95=0.043040 share=43.9%
+  1 EXP launch=kernel_stage_1 median=0.008160 p95=0.009088 share=8.3%
+Reference check passed; max absolute error=5.723223e-08
+
+=== attention_exp_log_softmax / default-reuse / CUDA ===
+Compile wall ms=142.031777 (graph lowering, source generation, compilation, loading)
+NVRTC ms=139.163284 module load ms=0.243955
+Stages=3 CUDA launches=3 signature buffers=8 source bytes=22002
+Logical bytes: input=3149824 scratch=2097152 output=1048576 peak live scratch=2097152
+Peak live scratch includes both reads and writes at a stage; it is not an allocation measurement.
+Stages: used args include reads and destination; footprint counts each referenced buffer once,
+not actual memory traffic.
+  0 MATMUL+ADD shape=[512,512] schedule=split(0,512)+local(0,16)+unroll(0,4)+local(3,16)+unroll(3,4)+share(6,16) reads=[0,1,2,3] writes=5 used_args=5/8 footprint_bytes=3149824 launch=kernel_stage_0 grid=64 block=256 outputs=262144 shared_bytes=8192
+  1 EXP shape=[512,512] schedule=cuda_tree_row reads=[5] writes=6 used_args=2/8 footprint_bytes=2097152 launch=kernel_stage_1 grid=512 block=256 outputs=262144 shared_bytes=0
+  2 MATMUL shape=[512,512] schedule=split(0,512)+local(0,16)+unroll(0,4)+local(3,16)+unroll(3,4)+share(6,16) reads=[4,6] writes=7 used_args=3/8 footprint_bytes=3145728 launch=kernel_stage_2 grid=64 block=256 outputs=262144 shared_bytes=8192
+Buffers: producer/last-read are stage indices; -1 means no stage.
+  0 input shape=[512,512] bytes=1048576 name=query producer=-1 last_read=0 reader_stages=1
+  1 input shape=[512,512] bytes=1048576 name=key producer=-1 last_read=0 reader_stages=1
+  2 input shape=[512] bytes=2048 name=generated_constant producer=-1 last_read=0 reader_stages=1
+  3 input shape=[512] bytes=2048 name=generated_constant producer=-1 last_read=0 reader_stages=1
+  4 input shape=[512,512] bytes=1048576 name=value producer=-1 last_read=2 reader_stages=1
+  5 scratch shape=[512,512] bytes=1048576 producer=0 last_read=1 reader_stages=1
+  6 scratch shape=[512,512] bytes=1048576 producer=1 last_read=2 reader_stages=1
+  7 output shape=[512,512] bytes=1048576 producer=2 last_read=-1 reader_stages=0
+Host run_into() wall ms: min=0.177437 median=0.179292 p95=0.187006
+  GPU execution ms: min=0.093792 median=0.094464 p95=0.096064
+  mean CUDA ms: allocation=0.000109 upload=0.000022 execution=0.094697 download=0.079117
+CUDA scratch plan: logical_bytes=2097152 physical_bytes=2097152 allocations=2 verified_access=1
+Resident buffer setup/upload ms=0.383079 (excluded from samples)
+Device-resident run_device() wall ms: min=0.099780 median=0.104479 p95=0.106042
+  GPU execution ms: min=0.094048 median=0.094688 p95=0.096352
+  mean CUDA ms: allocation=0.000132 upload=0.000000 execution=0.095018 download=0.000000
+Host/resident median ratio=1.716058
+Per-stage GPU ms (resident, stage-timed build), slowest first; sum of medians=0.097984
+  0 MATMUL launch=kernel_stage_0 median=0.046784 p95=0.047392 share=47.7%
+  2 MATMUL launch=kernel_stage_2 median=0.043040 p95=0.044736 share=43.9%
+  1 EXP launch=kernel_stage_1 median=0.008160 p95=0.008192 share=8.3%
+Reference check passed; max absolute error=5.723223e-08
+
+=== loss / baseline / CUDA ===
+Compile wall ms=71.750913 (graph lowering, source generation, compilation, loading)
+NVRTC ms=43.711574 module load ms=27.685805
+Stages=9 CUDA launches=9 signature buffers=12 source bytes=6173
+Logical bytes: input=1052672 scratch=2107396 output=4 peak live scratch=1052672
+Peak live scratch includes both reads and writes at a stage; it is not an allocation measurement.
+Stages: used args include reads and destination; footprint counts each referenced buffer once,
+not actual memory traffic.
+  0 REDUCE shape=[512,1] schedule=scalar reads=[2] writes=3 used_args=2/12 footprint_bytes=1050624 reduction=Max axes=[1] launch=kernel_stage_0 grid=2 block=256 outputs=512 shared_bytes=0 output_threads=512/512
+  1 EXP shape=[512,512] schedule=scalar reads=[2,3] writes=4 used_args=3/12 footprint_bytes=2099200 launch=kernel_stage_1 grid=1024 block=256 outputs=262144 shared_bytes=0 output_threads=262144/262144
+  2 REDUCE shape=[512,1] schedule=scalar reads=[4] writes=5 used_args=2/12 footprint_bytes=1050624 reduction=Sum axes=[1] launch=kernel_stage_2 grid=2 block=256 outputs=512 shared_bytes=0 output_threads=512/512
+  3 WHERE shape=[512,512] schedule=scalar reads=[0,1,2,3,5] writes=6 used_args=6/12 footprint_bytes=2105344 launch=kernel_stage_3 grid=1024 block=256 outputs=262144 shared_bytes=0 output_threads=262144/262144
+  4 REDUCE shape=[512,1] schedule=scalar reads=[6] writes=7 used_args=2/12 footprint_bytes=1050624 reduction=Sum axes=[1] launch=kernel_stage_4 grid=2 block=256 outputs=512 shared_bytes=0 output_threads=512/512
+  5 GATHER shape=[512] schedule=scalar reads=[0] writes=8 used_args=2/12 footprint_bytes=4096 launch=kernel_stage_5 grid=2 block=256 outputs=512 shared_bytes=0 output_threads=512/512
+  6 ADD shape=[512,1] schedule=scalar reads=[7,8] writes=9 used_args=3/12 footprint_bytes=6144 launch=kernel_stage_6 grid=2 block=256 outputs=512 shared_bytes=0 output_threads=512/512
+  7 REDUCE shape=[] schedule=scalar reads=[9] writes=10 used_args=2/12 footprint_bytes=2052 reduction=Sum axes=[0,1] launch=kernel_stage_7 grid=1 block=256 outputs=1 shared_bytes=0 output_threads=1/256
+  8 DIV shape=[] schedule=scalar reads=[10] writes=11 used_args=2/12 footprint_bytes=8 launch=kernel_stage_8 grid=1 block=256 outputs=1 shared_bytes=0 output_threads=1/256
+Buffers: producer/last-read are stage indices; -1 means no stage.
+  0 input shape=[512] bytes=2048 name=labels producer=-1 last_read=5 reader_stages=2
+  1 input shape=[512] bytes=2048 name=generated_constant producer=-1 last_read=3 reader_stages=1
+  2 input shape=[512,512] bytes=1048576 name=x producer=-1 last_read=3 reader_stages=3
+  3 scratch shape=[512,1] bytes=2048 producer=0 last_read=3 reader_stages=2
+  4 scratch shape=[512,512] bytes=1048576 producer=1 last_read=2 reader_stages=1
+  5 scratch shape=[512,1] bytes=2048 producer=2 last_read=3 reader_stages=1
+  6 scratch shape=[512,512] bytes=1048576 producer=3 last_read=4 reader_stages=1
+  7 scratch shape=[512,1] bytes=2048 producer=4 last_read=6 reader_stages=1
+  8 scratch shape=[512] bytes=2048 producer=5 last_read=6 reader_stages=1
+  9 scratch shape=[512,1] bytes=2048 producer=6 last_read=7 reader_stages=1
+  10 scratch shape=[] bytes=4 producer=7 last_read=8 reader_stages=1
+  11 output shape=[] bytes=4 producer=8 last_read=-1 reader_stages=0
+Host run_into() wall ms: min=0.160466 median=0.161959 p95=0.165134
+  GPU execution ms: min=0.152704 median=0.153376 p95=0.154848
+  mean CUDA ms: allocation=0.000077 upload=0.000021 execution=0.153455 download=0.004352
+CUDA scratch plan: logical_bytes=2107396 physical_bytes=2107396 allocations=8 verified_access=0
+Resident buffer setup/upload ms=0.160005 (excluded from samples)
+Device-resident run_device() wall ms: min=0.156969 median=0.157430 p95=0.160426
+  GPU execution ms: min=0.152768 median=0.153152 p95=0.154656
+  mean CUDA ms: allocation=0.000172 upload=0.000000 execution=0.153381 download=0.000000
+Host/resident median ratio=1.028768
+Per-stage GPU ms (resident, stage-timed build), slowest first; sum of medians=0.168736
+  0 REDUCE launch=kernel_stage_0 median=0.049952 p95=0.050144 share=29.6%
+  2 REDUCE launch=kernel_stage_2 median=0.049184 p95=0.049184 share=29.1%
+  4 REDUCE launch=kernel_stage_4 median=0.049184 p95=0.049184 share=29.1%
+  7 REDUCE launch=kernel_stage_7 median=0.006144 p95=0.006144 share=3.6%
+  1 EXP launch=kernel_stage_1 median=0.004064 p95=0.004128 share=2.4%
+  3 WHERE launch=kernel_stage_3 median=0.004064 p95=0.004096 share=2.4%
+  5 GATHER launch=kernel_stage_5 median=0.002048 p95=0.002048 share=1.2%
+  6 ADD launch=kernel_stage_6 median=0.002048 p95=0.002048 share=1.2%
+  8 DIV launch=kernel_stage_8 median=0.002048 p95=0.002048 share=1.2%
+Reference check passed; max absolute error=4.348044e-06
+
+=== loss / default / CUDA ===
+Compile wall ms=102.471908 (graph lowering, source generation, compilation, loading)
+NVRTC ms=57.456380 module load ms=44.662756
+Stages=3 CUDA launches=3 signature buffers=6 source bytes=6292
+Logical bytes: input=1052672 scratch=4096 output=4 peak live scratch=4096
+Peak live scratch includes both reads and writes at a stage; it is not an allocation measurement.
+Stages: used args include reads and destination; footprint counts each referenced buffer once,
+not actual memory traffic.
+  0 GATHER shape=[512] schedule=scalar reads=[0] writes=3 used_args=2/6 footprint_bytes=4096 launch=kernel_stage_0 grid=2 block=256 outputs=512 shared_bytes=0 output_threads=512/512
+  1 ADD shape=[512,1] schedule=cuda_tree_row reads=[0,1,2,3] writes=4 used_args=5/6 footprint_bytes=1056768 launch=kernel_stage_1 grid=512 block=256 outputs=512 shared_bytes=0
+  2 REDUCE+DIV shape=[] schedule=group(1,32)+group(1,2) reads=[4] writes=5 used_args=2/6 footprint_bytes=2052 reduction=Sum axes=[0,1] launch=kernel_stage_2 grid=1 block=64 outputs=1 shared_bytes=0
+Buffers: producer/last-read are stage indices; -1 means no stage.
+  0 input shape=[512] bytes=2048 name=labels producer=-1 last_read=1 reader_stages=2
+  1 input shape=[512] bytes=2048 name=generated_constant producer=-1 last_read=1 reader_stages=1
+  2 input shape=[512,512] bytes=1048576 name=x producer=-1 last_read=1 reader_stages=1
+  3 scratch shape=[512] bytes=2048 producer=0 last_read=1 reader_stages=1
+  4 scratch shape=[512,1] bytes=2048 producer=1 last_read=2 reader_stages=1
+  5 output shape=[] bytes=4 producer=2 last_read=-1 reader_stages=0
+Host run_into() wall ms: min=0.019036 median=0.020188 p95=0.022292
+  GPU execution ms: min=0.010880 median=0.011328 p95=0.013216
+  mean CUDA ms: allocation=0.000063 upload=0.000020 execution=0.011739 download=0.004306
+CUDA scratch plan: logical_bytes=4096 physical_bytes=4096 allocations=2 verified_access=0
+Resident buffer setup/upload ms=0.162369 (excluded from samples)
+Device-resident run_device() wall ms: min=0.015148 median=0.016070 p95=0.023274
+  GPU execution ms: min=0.010880 median=0.011808 p95=0.015008
+  mean CUDA ms: allocation=0.000072 upload=0.000000 execution=0.012434 download=0.000000
+Host/resident median ratio=1.256254
+Per-stage GPU ms (resident, stage-timed build), slowest first; sum of medians=0.017248
+  1 ADD launch=kernel_stage_1 median=0.010240 p95=0.010688 share=59.4%
+  2 REDUCE launch=kernel_stage_2 median=0.004096 p95=0.004128 share=23.7%
+  0 GATHER launch=kernel_stage_0 median=0.002912 p95=0.003168 share=16.9%
+Reference check passed; max absolute error=4.203277e-07
+
+=== loss / default-reuse / CUDA ===
+Compile wall ms=58.268127 (graph lowering, source generation, compilation, loading)
+NVRTC ms=57.713791 module load ms=0.163692
+Stages=3 CUDA launches=3 signature buffers=6 source bytes=6292
+Logical bytes: input=1052672 scratch=4096 output=4 peak live scratch=4096
+Peak live scratch includes both reads and writes at a stage; it is not an allocation measurement.
+Stages: used args include reads and destination; footprint counts each referenced buffer once,
+not actual memory traffic.
+  0 GATHER shape=[512] schedule=scalar reads=[0] writes=3 used_args=2/6 footprint_bytes=4096 launch=kernel_stage_0 grid=2 block=256 outputs=512 shared_bytes=0 output_threads=512/512
+  1 ADD shape=[512,1] schedule=cuda_tree_row reads=[0,1,2,3] writes=4 used_args=5/6 footprint_bytes=1056768 launch=kernel_stage_1 grid=512 block=256 outputs=512 shared_bytes=0
+  2 REDUCE+DIV shape=[] schedule=group(1,32)+group(1,2) reads=[4] writes=5 used_args=2/6 footprint_bytes=2052 reduction=Sum axes=[0,1] launch=kernel_stage_2 grid=1 block=64 outputs=1 shared_bytes=0
+Buffers: producer/last-read are stage indices; -1 means no stage.
+  0 input shape=[512] bytes=2048 name=labels producer=-1 last_read=1 reader_stages=2
+  1 input shape=[512] bytes=2048 name=generated_constant producer=-1 last_read=1 reader_stages=1
+  2 input shape=[512,512] bytes=1048576 name=x producer=-1 last_read=1 reader_stages=1
+  3 scratch shape=[512] bytes=2048 producer=0 last_read=1 reader_stages=1
+  4 scratch shape=[512,1] bytes=2048 producer=1 last_read=2 reader_stages=1
+  5 output shape=[] bytes=4 producer=2 last_read=-1 reader_stages=0
+Host run_into() wall ms: min=0.019177 median=0.020208 p95=0.027352
+  GPU execution ms: min=0.010752 median=0.011520 p95=0.018560
+  mean CUDA ms: allocation=0.000072 upload=0.000020 execution=0.012322 download=0.004370
+CUDA scratch plan: logical_bytes=4096 physical_bytes=4096 allocations=2 verified_access=1
+Resident buffer setup/upload ms=0.161528 (excluded from samples)
+Device-resident run_device() wall ms: min=0.015219 median=0.016091 p95=0.017303
+  GPU execution ms: min=0.010688 median=0.011936 p95=0.013152
+  mean CUDA ms: allocation=0.000069 upload=0.000000 execution=0.012073 download=0.000000
+Host/resident median ratio=1.255857
+Per-stage GPU ms (resident, stage-timed build), slowest first; sum of medians=0.017248
+  1 ADD launch=kernel_stage_1 median=0.010208 p95=0.010624 share=59.2%
+  2 REDUCE launch=kernel_stage_2 median=0.004096 p95=0.006144 share=23.7%
+  0 GATHER launch=kernel_stage_0 median=0.002944 p95=0.003136 share=17.1%
+Reference check passed; max absolute error=4.203277e-07
+
+=== embedding / baseline / CUDA ===
+Compile wall ms=30.406857 (graph lowering, source generation, compilation, loading)
+NVRTC ms=20.770475 module load ms=9.486066
+Stages=3 CUDA launches=3 signature buffers=5 source bytes=2498
+Logical bytes: input=1050624 scratch=2097152 output=1048576 peak live scratch=2097152
+Peak live scratch includes both reads and writes at a stage; it is not an allocation measurement.
+Stages: used args include reads and destination; footprint counts each referenced buffer once,
+not actual memory traffic.
+  0 GATHER shape=[512,512] schedule=scalar reads=[0,1] writes=2 used_args=3/5 footprint_bytes=2099200 launch=kernel_stage_0 grid=1024 block=256 outputs=262144 shared_bytes=0 output_threads=262144/262144
+  1 ADD shape=[512,512] schedule=scalar reads=[2] writes=3 used_args=2/5 footprint_bytes=2097152 launch=kernel_stage_1 grid=1024 block=256 outputs=262144 shared_bytes=0 output_threads=262144/262144
+  2 SCATTER_ADD shape=[512,512] schedule=cuda_scatter reads=[0,3] writes=4 used_args=3/5 footprint_bytes=2099200 launch=kernel_stage_2 grid=64 block=256 outputs=262144 shared_bytes=0
+Buffers: producer/last-read are stage indices; -1 means no stage.
+  0 input shape=[512] bytes=2048 name=ids producer=-1 last_read=2 reader_stages=2
+  1 input shape=[512,512] bytes=1048576 name=table producer=-1 last_read=0 reader_stages=1
+  2 scratch shape=[512,512] bytes=1048576 producer=0 last_read=1 reader_stages=1
+  3 scratch shape=[512,512] bytes=1048576 producer=1 last_read=2 reader_stages=1
+  4 output shape=[512,512] bytes=1048576 producer=2 last_read=-1 reader_stages=0
+Host run_into() wall ms: min=0.096925 median=0.098538 p95=0.105611
+  GPU execution ms: min=0.016000 median=0.016992 p95=0.017504
+  mean CUDA ms: allocation=0.000094 upload=0.000027 execution=0.016890 download=0.076647
+CUDA scratch plan: logical_bytes=2097152 physical_bytes=2097152 allocations=2 verified_access=0
+Resident buffer setup/upload ms=0.147330 (excluded from samples)
+Device-resident run_device() wall ms: min=0.020699 median=0.026010 p95=0.026580
+  GPU execution ms: min=0.015776 median=0.016736 p95=0.017184
+  mean CUDA ms: allocation=0.000104 upload=0.000000 execution=0.016741 download=0.000000
+Host/resident median ratio=3.788466
+Per-stage GPU ms (resident, stage-timed build), slowest first; sum of medians=0.020512
+  2 SCATTER_ADD launch=kernel_stage_2 median=0.012320 p95=0.012320 share=60.1%
+  0 GATHER launch=kernel_stage_0 median=0.004096 p95=0.004384 share=20.0%
+  1 ADD launch=kernel_stage_1 median=0.004096 p95=0.008640 share=20.0%
+Reference check passed; max absolute error=1.525879e-05
+
+=== embedding / default / CUDA ===
+Compile wall ms=21.084855 (graph lowering, source generation, compilation, loading)
+NVRTC ms=20.807466 module load ms=0.116993
+Stages=3 CUDA launches=3 signature buffers=5 source bytes=2498
+Logical bytes: input=1050624 scratch=2097152 output=1048576 peak live scratch=2097152
+Peak live scratch includes both reads and writes at a stage; it is not an allocation measurement.
+Stages: used args include reads and destination; footprint counts each referenced buffer once,
+not actual memory traffic.
+  0 GATHER shape=[512,512] schedule=scalar reads=[0,1] writes=2 used_args=3/5 footprint_bytes=2099200 launch=kernel_stage_0 grid=1024 block=256 outputs=262144 shared_bytes=0 output_threads=262144/262144
+  1 ADD shape=[512,512] schedule=scalar reads=[2] writes=3 used_args=2/5 footprint_bytes=2097152 launch=kernel_stage_1 grid=1024 block=256 outputs=262144 shared_bytes=0 output_threads=262144/262144
+  2 SCATTER_ADD shape=[512,512] schedule=cuda_scatter reads=[0,3] writes=4 used_args=3/5 footprint_bytes=2099200 launch=kernel_stage_2 grid=64 block=256 outputs=262144 shared_bytes=0
+Buffers: producer/last-read are stage indices; -1 means no stage.
+  0 input shape=[512] bytes=2048 name=ids producer=-1 last_read=2 reader_stages=2
+  1 input shape=[512,512] bytes=1048576 name=table producer=-1 last_read=0 reader_stages=1
+  2 scratch shape=[512,512] bytes=1048576 producer=0 last_read=1 reader_stages=1
+  3 scratch shape=[512,512] bytes=1048576 producer=1 last_read=2 reader_stages=1
+  4 output shape=[512,512] bytes=1048576 producer=2 last_read=-1 reader_stages=0
+Generated source is identical to baseline; timing differences from baseline are measurement noise.
+Host run_into() wall ms: min=0.096463 median=0.099249 p95=0.108306
+  GPU execution ms: min=0.016128 median=0.016928 p95=0.017536
+  mean CUDA ms: allocation=0.000093 upload=0.000020 execution=0.016951 download=0.077953
+CUDA scratch plan: logical_bytes=2097152 physical_bytes=2097152 allocations=2 verified_access=0
+Resident buffer setup/upload ms=0.208487 (excluded from samples)
+Device-resident run_device() wall ms: min=0.021851 median=0.026009 p95=0.026651
+  GPU execution ms: min=0.016224 median=0.016736 p95=0.017120
+  mean CUDA ms: allocation=0.000111 upload=0.000000 execution=0.016733 download=0.000000
+Host/resident median ratio=3.815948
+Per-stage GPU ms (resident, stage-timed build), slowest first; sum of medians=0.020512
+  2 SCATTER_ADD launch=kernel_stage_2 median=0.012320 p95=0.012320 share=60.1%
+  0 GATHER launch=kernel_stage_0 median=0.004096 p95=0.004256 share=20.0%
+  1 ADD launch=kernel_stage_1 median=0.004096 p95=0.012256 share=20.0%
+Reference check passed; max absolute error=1.525879e-05
+
+=== embedding / default-reuse / CUDA ===
+Compile wall ms=21.060518 (graph lowering, source generation, compilation, loading)
+NVRTC ms=20.768973 module load ms=0.117514
+Stages=3 CUDA launches=3 signature buffers=5 source bytes=2498
+Logical bytes: input=1050624 scratch=2097152 output=1048576 peak live scratch=2097152
+Peak live scratch includes both reads and writes at a stage; it is not an allocation measurement.
+Stages: used args include reads and destination; footprint counts each referenced buffer once,
+not actual memory traffic.
+  0 GATHER shape=[512,512] schedule=scalar reads=[0,1] writes=2 used_args=3/5 footprint_bytes=2099200 launch=kernel_stage_0 grid=1024 block=256 outputs=262144 shared_bytes=0 output_threads=262144/262144
+  1 ADD shape=[512,512] schedule=scalar reads=[2] writes=3 used_args=2/5 footprint_bytes=2097152 launch=kernel_stage_1 grid=1024 block=256 outputs=262144 shared_bytes=0 output_threads=262144/262144
+  2 SCATTER_ADD shape=[512,512] schedule=cuda_scatter reads=[0,3] writes=4 used_args=3/5 footprint_bytes=2099200 launch=kernel_stage_2 grid=64 block=256 outputs=262144 shared_bytes=0
+Buffers: producer/last-read are stage indices; -1 means no stage.
+  0 input shape=[512] bytes=2048 name=ids producer=-1 last_read=2 reader_stages=2
+  1 input shape=[512,512] bytes=1048576 name=table producer=-1 last_read=0 reader_stages=1
+  2 scratch shape=[512,512] bytes=1048576 producer=0 last_read=1 reader_stages=1
+  3 scratch shape=[512,512] bytes=1048576 producer=1 last_read=2 reader_stages=1
+  4 output shape=[512,512] bytes=1048576 producer=2 last_read=-1 reader_stages=0
+Generated source is identical to baseline; only scratch storage differs.
+Host run_into() wall ms: min=0.097025 median=0.098507 p95=0.107935
+  GPU execution ms: min=0.015936 median=0.016896 p95=0.017472
+  mean CUDA ms: allocation=0.000098 upload=0.000020 execution=0.016872 download=0.077106
+CUDA scratch plan: logical_bytes=2097152 physical_bytes=2097152 allocations=2 verified_access=1
+Resident buffer setup/upload ms=0.156068 (excluded from samples)
+Device-resident run_device() wall ms: min=0.020880 median=0.026030 p95=0.026560
+  GPU execution ms: min=0.016192 median=0.016704 p95=0.017120
+  mean CUDA ms: allocation=0.000117 upload=0.000000 execution=0.016720 download=0.000000
+Host/resident median ratio=3.784364
+Per-stage GPU ms (resident, stage-timed build), slowest first; sum of medians=0.020576
+  2 SCATTER_ADD launch=kernel_stage_2 median=0.012320 p95=0.012320 share=59.9%
+  0 GATHER launch=kernel_stage_0 median=0.004160 p95=0.004416 share=20.2%
+  1 ADD launch=kernel_stage_1 median=0.004096 p95=0.012256 share=19.9%
+Reference check passed; max absolute error=1.525879e-05
+
+=== embedding_onehot / baseline / CUDA ===
+Compile wall ms=40.156805 (graph lowering, source generation, compilation, loading)
+NVRTC ms=28.991562 module load ms=10.995229
+Stages=4 CUDA launches=4 signature buffers=6 source bytes=2427
+Logical bytes: input=2097152 scratch=3145728 output=1048576 peak live scratch=3145728
+Peak live scratch includes both reads and writes at a stage; it is not an allocation measurement.
+Stages: used args include reads and destination; footprint counts each referenced buffer once,
+not actual memory traffic.
+  0 PERMUTE shape=[512,512] schedule=scalar reads=[0] writes=2 used_args=2/6 footprint_bytes=2097152 launch=kernel_stage_0 grid=1024 block=256 outputs=262144 shared_bytes=0 output_threads=262144/262144
+  1 MATMUL shape=[512,512] schedule=scalar reads=[0,1] writes=3 used_args=3/6 footprint_bytes=3145728 launch=kernel_stage_1 grid=1024 block=256 outputs=262144 shared_bytes=0 output_threads=262144/262144
+  2 ADD shape=[512,512] schedule=scalar reads=[3] writes=4 used_args=2/6 footprint_bytes=2097152 launch=kernel_stage_2 grid=1024 block=256 outputs=262144 shared_bytes=0 output_threads=262144/262144
+  3 MATMUL shape=[512,512] schedule=scalar reads=[2,4] writes=5 used_args=3/6 footprint_bytes=3145728 launch=kernel_stage_3 grid=1024 block=256 outputs=262144 shared_bytes=0 output_threads=262144/262144
+Buffers: producer/last-read are stage indices; -1 means no stage.
+  0 input shape=[512,512] bytes=1048576 name=one_hot producer=-1 last_read=1 reader_stages=2
+  1 input shape=[512,512] bytes=1048576 name=table producer=-1 last_read=1 reader_stages=1
+  2 scratch shape=[512,512] bytes=1048576 producer=0 last_read=3 reader_stages=1
+  3 scratch shape=[512,512] bytes=1048576 producer=1 last_read=2 reader_stages=1
+  4 scratch shape=[512,512] bytes=1048576 producer=2 last_read=3 reader_stages=1
+  5 output shape=[512,512] bytes=1048576 producer=3 last_read=-1 reader_stages=0
+Host run_into() wall ms: min=0.388651 median=0.392547 p95=0.397256
+  GPU execution ms: min=0.307296 median=0.310400 p95=0.312480
+  mean CUDA ms: allocation=0.000095 upload=0.000022 execution=0.310341 download=0.076704
+CUDA scratch plan: logical_bytes=3145728 physical_bytes=3145728 allocations=3 verified_access=0
+Resident buffer setup/upload ms=0.277228 (excluded from samples)
+Device-resident run_device() wall ms: min=0.315420 median=0.319188 p95=0.322364
+  GPU execution ms: min=0.307200 median=0.309888 p95=0.312224
+  mean CUDA ms: allocation=0.000132 upload=0.000000 execution=0.310064 download=0.000000
+Host/resident median ratio=1.229830
+Per-stage GPU ms (resident, stage-timed build), slowest first; sum of medians=0.315264
+  1 MATMUL launch=kernel_stage_1 median=0.151552 p95=0.153632 share=48.1%
+  3 MATMUL launch=kernel_stage_3 median=0.151552 p95=0.153600 share=48.1%
+  0 PERMUTE launch=kernel_stage_0 median=0.008064 p95=0.008416 share=2.6%
+  2 ADD launch=kernel_stage_2 median=0.004096 p95=0.004096 share=1.3%
+Reference check passed; max absolute error=1.525879e-05
+
+=== embedding_onehot / default / CUDA ===
+Compile wall ms=145.698259 (graph lowering, source generation, compilation, loading)
+NVRTC ms=96.756815 module load ms=47.617433
+Stages=2 CUDA launches=2 signature buffers=4 source bytes=14407
+Logical bytes: input=2097152 scratch=1048576 output=1048576 peak live scratch=1048576
+Peak live scratch includes both reads and writes at a stage; it is not an allocation measurement.
+Stages: used args include reads and destination; footprint counts each referenced buffer once,
+not actual memory traffic.
+  0 MATMUL+ADD shape=[512,512] schedule=split(0,512)+local(0,16)+unroll(0,4)+local(3,16)+unroll(3,4)+share(6,16) reads=[0,1] writes=2 used_args=3/4 footprint_bytes=3145728 launch=kernel_stage_0 grid=64 block=256 outputs=262144 shared_bytes=8192
+  1 MATMUL shape=[512,512] schedule=split(0,512)+local(0,16)+unroll(0,4)+local(3,16)+unroll(3,4)+share(6,16) reads=[0,2] writes=3 used_args=3/4 footprint_bytes=3145728 launch=kernel_stage_1 grid=64 block=256 outputs=262144 shared_bytes=8192
+Buffers: producer/last-read are stage indices; -1 means no stage.
+  0 input shape=[512,512] bytes=1048576 name=one_hot producer=-1 last_read=1 reader_stages=2
+  1 input shape=[512,512] bytes=1048576 name=table producer=-1 last_read=0 reader_stages=1
+  2 scratch shape=[512,512] bytes=1048576 producer=0 last_read=1 reader_stages=1
+  3 output shape=[512,512] bytes=1048576 producer=1 last_read=-1 reader_stages=0
+Host run_into() wall ms: min=0.181816 median=0.183700 p95=0.193038
+  GPU execution ms: min=0.100512 median=0.101536 p95=0.102528
+  mean CUDA ms: allocation=0.000105 upload=0.000023 execution=0.101533 download=0.076897
+CUDA scratch plan: logical_bytes=1048576 physical_bytes=1048576 allocations=1 verified_access=0
+Resident buffer setup/upload ms=0.292327 (excluded from samples)
+Device-resident run_device() wall ms: min=0.106613 median=0.112474 p95=0.113065
+  GPU execution ms: min=0.101248 median=0.102400 p95=0.102912
+  mean CUDA ms: allocation=0.000088 upload=0.000000 execution=0.102403 download=0.000000
+Host/resident median ratio=1.633266
+Per-stage GPU ms (resident, stage-timed build), slowest first; sum of medians=0.104416
+  1 MATMUL launch=kernel_stage_1 median=0.061440 p95=0.061472 share=58.8%
+  0 MATMUL launch=kernel_stage_0 median=0.042976 p95=0.044448 share=41.2%
+Reference check passed; max absolute error=1.525879e-05
+
+=== embedding_onehot / default-reuse / CUDA ===
+Compile wall ms=99.486964 (graph lowering, source generation, compilation, loading)
+NVRTC ms=97.158941 module load ms=0.176686
+Stages=2 CUDA launches=2 signature buffers=4 source bytes=14407
+Logical bytes: input=2097152 scratch=1048576 output=1048576 peak live scratch=1048576
+Peak live scratch includes both reads and writes at a stage; it is not an allocation measurement.
+Stages: used args include reads and destination; footprint counts each referenced buffer once,
+not actual memory traffic.
+  0 MATMUL+ADD shape=[512,512] schedule=split(0,512)+local(0,16)+unroll(0,4)+local(3,16)+unroll(3,4)+share(6,16) reads=[0,1] writes=2 used_args=3/4 footprint_bytes=3145728 launch=kernel_stage_0 grid=64 block=256 outputs=262144 shared_bytes=8192
+  1 MATMUL shape=[512,512] schedule=split(0,512)+local(0,16)+unroll(0,4)+local(3,16)+unroll(3,4)+share(6,16) reads=[0,2] writes=3 used_args=3/4 footprint_bytes=3145728 launch=kernel_stage_1 grid=64 block=256 outputs=262144 shared_bytes=8192
+Buffers: producer/last-read are stage indices; -1 means no stage.
+  0 input shape=[512,512] bytes=1048576 name=one_hot producer=-1 last_read=1 reader_stages=2
+  1 input shape=[512,512] bytes=1048576 name=table producer=-1 last_read=0 reader_stages=1
+  2 scratch shape=[512,512] bytes=1048576 producer=0 last_read=1 reader_stages=1
+  3 output shape=[512,512] bytes=1048576 producer=1 last_read=-1 reader_stages=0
+Host run_into() wall ms: min=0.182338 median=0.183870 p95=0.189180
+  GPU execution ms: min=0.100768 median=0.101888 p95=0.102624
+  mean CUDA ms: allocation=0.000104 upload=0.000019 execution=0.101882 download=0.077058
+CUDA scratch plan: logical_bytes=1048576 physical_bytes=1048576 allocations=1 verified_access=1
+Resident buffer setup/upload ms=0.278781 (excluded from samples)
+Device-resident run_device() wall ms: min=0.106884 median=0.112565 p95=0.113205
+  GPU execution ms: min=0.101856 median=0.102464 p95=0.102944
+  mean CUDA ms: allocation=0.000082 upload=0.000000 execution=0.102446 download=0.000000
+Host/resident median ratio=1.633456
+Per-stage GPU ms (resident, stage-timed build), slowest first; sum of medians=0.104480
+  1 MATMUL launch=kernel_stage_1 median=0.061440 p95=0.061472 share=58.8%
+  0 MATMUL launch=kernel_stage_0 median=0.043040 p95=0.044960 share=41.2%
+Reference check passed; max absolute error=1.525879e-05
+
+All reference checks passed.

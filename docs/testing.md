@@ -201,11 +201,21 @@ gradient of 1 at a value equal to a bound, where intellect gives 0.
    prints it and returns 1, then prints `checks` on success. The `codegen`,
    `nn` and `viz` programs keep their own checks that collect all failures
    before exiting, because their runners parse that summary.
+   A failed `check` ends the program, because later checks often rely on it,
+   as an index read relies on the size check before it. A loop over
+   independent cases instead runs each through `each_case(failures, name,
+   body)`: a failure ends that case and is printed, the loop goes on, and the
+   loop then checks that `failures` is 0, so one run reports every failing
+   case. The numeric corpora of `cuda.hardware` and `nerve.hardware` do;
+   `webgpu.hardware` collects its corpus's failures the same way by hand.
    Check a compiled kernel's output through `run_poisoned(kernel, what)` from
    `tests/support/poison.hpp`, not `run()`: `run()` returns a zero-filled
    vector, so a kernel that writes nothing still matches an expected zero.
    `run_poisoned` runs into two buffers with different fill patterns and fails
-   on any element left unwritten. CUDA's `run_into` downloads the device output
+   on any element left unwritten. Dawn zero-fills new buffers, so on WebGPU it
+   reaches the device only after `webgpu_detail::test::upload_output_before_run(true)`,
+   which `webgpu.hardware`, the WebGPU fuzzer and the storage tests turn on.
+   CUDA's `run_into` downloads the device output
    over the host buffer, so CUDA tests poison the device output with
    `poisoned()` and `run_device`. A test can instead call
    `cuda_detail::test::poison_device_memory(true)`, or hold a
@@ -286,8 +296,19 @@ label goes in `INTELLECT_TEST_LABELS` and the table above.
 `INTELLECT_TEST_LABELS` or a path that does not exist, or if a directory under
 `src/` that holds files has no row of its own.
 
+It runs the CI groups' coverage check (below) on the build's own inventory, so
+a configuration with CUDA or WebGPU tests fails as soon as a test or fixture
+lands in two groups. Last, it configures the source three times into its work
+directory, with the build's generator, compilers and `INTELLECT_*` options:
+with tests, with `BUILD_TESTING=OFF`, and through `add_subdirectory()` as a
+consumer does. It reads each configuration's targets through CMake's File API
+and fails if a target that a user configuration builds compiles another set of
+sources, or any source with other flags, defines or include directories, than
+with tests. A test-only definition on the library, such as the CUDA test hooks
+that PR #208 removed, fails it.
+
 `tools.suite_policy_rules` checks each of those rules against a known-bad
-inventory or table, and `tools.cmake_helpers` configures throwaway projects to
+inventory, table or pair of compile models, and `tools.cmake_helpers` configures throwaway projects to
 check that the helpers reject bad registrations and set the documented
 properties.
 
@@ -512,7 +533,13 @@ properties.
   stage's moves or in the second round, and no plan measured twice. A
   compiler that hangs on every module after its first must cost each trial
   only the search's `compile_timeout` (and up to a second more for a compiler
-  that catches SIGABRT), and the search must go on past it.
+  that catches SIGABRT), and the search must go on past it. A batch's plans
+  compiled on four jobs must overlap (a compiler that waits for another
+  trial's to start sees one) and on one job must not, must be rejected and
+  measured as on one job with the same reasons, and a search must measure the
+  same plans and store the same record with one job and four. A trial
+  compiler that holds 300 MB is stopped under a limit of 800 MB, a quarter
+  each, and the same plan checked alone compiles.
   The native and CUDA runs compile each move of the strict sum order, and each
   move after it from a `Baseline` plan, and compare its poisoned output with
   the requested plan's bit for bit. The bench must reject a plan that writes
@@ -641,11 +668,29 @@ properties.
   float32 download of it.
 - `execution.program_forest`: optimizing a forest of roots, with shared and
   duplicate roots, deep chains without recursion, and the caller's graph left
-  unchanged. `execution.program_plan`: program plans from a forest, their
+  unchanged. It also draws 400 random forests from seed 20261122 (`--seed`
+  and `--forests` change them) and plans each on C, CUDA and WGSL, under both
+  schedules, optimized or not. Every stage `plan_program` records must equal
+  the plan of its cut graph alone: the same compute, schedule, reason, reads
+  and rendered source. Reverting #123's fix in `lane_fit` fails it at forest
+  261. The comparison must reject a stage whose schedule, reason or source
+  differs from its cut graph's. `execution.program_plan`: program plans from a forest, their
   stages, which keep the compute and schedule the forest's partition chose,
   copies and validation, on C and in CUDA and WGSL source.
   `execution.program_storage`: the storage plan that gives each value a slot
   for its lifetime, and readback that rejects an overwritten value.
+  `execution.c_export`: `intellect export` writes an inference program (f16
+  and bf16 inputs, math functions, an input no stage reads, results that are
+  an input or repeat another, an empty result, swapped and unchanged state)
+  and an Adam step with dropout as C. Every GCC and clang on `PATH` builds
+  each with only the export folder on its include path, at the C export's
+  sets of flags ([C export](c-export.md#same-results-as-intellect)), and each
+  call must match the host's `jit()` or `TrainStep` bit for bit, with results
+  and workspace poisoned first. A third program, `powf(x, 0.5f)` at an input
+  where clang's square root differs from libm's `powf`, must match when built
+  with the JIT's compiler and flags. The test counts each driver's matches against the
+  references the host wrote, and fails when a driver that skips the call
+  passes or when `-ffast-math` builds the source.
   `execution.program_cuda` runs programs on a GPU, including batched uploads,
   Adam steps, and recovery from injected faults. `execution.row_cuda` runs
   CUDA row groups, such as softmax, `logsumexp`, norms and causal attention,
@@ -698,6 +743,10 @@ properties.
   host reference bit for bit.
   `cuda.nvrtc.cache` checks that every compile input changes the PTX cache
   key.
+  `cuda.driver_version` checks which driver and NVRTC versions call for the
+  load probe in `CudaJitKernel::availability` and that its message names both;
+  `cuda.hardware` checks that a driver taken as older than NVRTC, but loading
+  its PTX, stays available.
 - `webgpu.source`: WGSL source and plans without Dawn, such as output blocks,
   lanes, matmul and convolution blocks, and the fused attention stage.
   `webgpu.source` also requires an f16 or bf16 input to bind as `array<u32>`
@@ -705,7 +754,17 @@ properties.
   convolution to widen its f16 filter into workgroup memory between barriers
   and read it there, three tiles to fit 16 KiB of workgroup memory once each
   rounds up to 16 bytes, and a mat-vec, whose invocations share no weight, to
-  widen as it loads. `webgpu.export`: the files `export_webgpu` writes, its float16
+  widen as it loads. `webgpu.wgsl` runs the same checks, then compiles every
+  module they generate through Dawn's WGSL front end on its Null backend,
+  which needs no GPU. It builds each stage's pipeline and bind group as the
+  runtime does, on a device with WebGPU's default limits, so a module must
+  parse, type-check, bind as the runtime binds it and fit the limits every
+  adapter supports. It must also reject mutated modules: a constant-expression
+  infinity, a written binding declared read-only, a syntax error, a call of an
+  undefined function, 4 bytes of workgroup storage past 16 KiB and a ninth
+  storage binding. It needs only Dawn, so it skips with 77 when Dawn does not
+  load and fails then under `INTELLECT_REQUIRE_WEBGPU_TESTS`.
+  `webgpu.export`: the files `export_webgpu` writes, its float16
   rules, f16 and bf16 inputs written with their own dtype and bits (an odd
   element count included) and refused as runtime inputs or state, state,
   runtime inputs and the cap of 8 storage buffers per stage.
@@ -713,7 +772,9 @@ properties.
   `-o` and fails when it wrote nothing. `webgpu.dawn_release`: intellect
   refuses a Dawn library whose `dawn-release.json` names another release.
   `webgpu.hardware` runs kernels, functions and training steps on a GPU
-  through Dawn against host references. `webgpu.smollm_cache` runs SmolLM2's
+  through Dawn against host references. On Linux it also fails when a
+  kernel's first run over 1 GiB of inputs raises the process's peak memory by
+  512 MB or more, as it did while Dawn held a staging copy of every input. `webgpu.smollm_cache` runs SmolLM2's
   cached decoding and its whole-context step on a small random model and
   compares them.
 - `webgpu.browser`: exports a kernel that runs several stages through scratch
@@ -764,7 +825,8 @@ properties.
   match a line of their output. The examples outside `examples/benchmarks/`
   run as users run them, through `intellect FILE.cpp`, with one program cache
   per build configuration.
-  `example.emit_program` also compiles and runs the C program it writes.
+  `example.emit_program` also compiles `emit_program_main.c` with the C the
+  example exports and runs it.
   `example.linear_regression`, `example.spiral` and `example.mnist` check that
   training converges; `example.mnist` uses its random-batch mode, which needs
   no dataset. `example.mnist_idx` runs the dataset mode on generated IDX files
@@ -794,8 +856,9 @@ properties.
   program to report no workload there. `example.bench_suite.cuda`,
   `example.bench_suite.nerve` and `example.bench_suite.webgpu` do the same on
   the GPU with `--device cuda`, `nerve` and `webgpu`; the WebGPU list adds the
-  Stable Diffusion step, whose first run peaks at about 10.5 GB of host memory
-  while it uploads the UNet's 3.4 GB of weights. None is registered on Windows,
+  Stable Diffusion step, whose process peaks at about 3.9 GB of host memory
+  with the UNet's 3.4 GB of random weights, so the test takes one GPU slot and
+  runs beside the others. None is registered on Windows,
   where `bench --suite` does not run.
 - `tools.runner`, `tools.cuda_runner`: test artifact ownership, compiler
   routing, CUDA prerequisite routing, and failure/skip handling.
@@ -884,17 +947,19 @@ and off and both Baseline and Default scheduling. Every result must match
 the independent host reference bit for bit, with any NaN matching NaN. The
 reference calls the test process's float math functions (`std::exp(float)`
 calls `expf`), which C and LLVM kernels also call, except where the compiler
-knows the argument (below). Under
-Default the C and LLVM references add sums of 16 or more trailing terms in
-the split order those backends use (`HostSplitSums`). Default keeps a sum
-sequential when its terms call a math library function
-([CPU split sums](performance.md#cpu-split-sums)), and whether a call fuses
-into the sum is the plan's choice. So a sum or mean of 16 or more trailing
-terms after a graph's first math library call may take either order. The
-reference is rebuilt for each combination of these choices, and the result
-must match one of them. A quarter of the graphs start from a row of 32 to
-64 elements so that such sums can occur; about one graph in 30 splits one,
-and the test prints how many did. Inputs are
+knows the argument (below). Every sum,
+mean and convolution in a graph is a choice point that records the id of the
+Tensor whose sum it is, which the lowered IOp keeps. Where a stage of the
+kernel's plan reassociates that reduction, the reference adds it in the
+stage's order, `host_group_sum` over the stage's Group amounts, such as a
+split CPU sum's partials ([CPU split sums](performance.md#cpu-split-sums)).
+Every other sum stays sequential. So each sum has one order, the plan's: a
+kernel that adds a split sum's terms in sequence fails
+(`sequential-split`, 27 ulps from the plan's order), and so does a plan that
+reorders a sum the graph has no choice point for. A quarter of the graphs
+start from a row of 32 to 64 elements so that split sums occur; the test
+prints how many graphs' Default plans split one, and how many runs add a sum
+in a plan's order. Inputs are
 `k / 7 / 64` in float32 for integers `k` from -1000 to 1000, enough distinct
 mantissa bits that adding in another order changes the result's bits. A size
 mismatch fails. The assembly backend must reject an output that calls a math
@@ -1014,18 +1079,16 @@ glibc 2.39's `libm-test-ulps`. NVRTC compiles without fast math and with
 `--fmad=false`, so a fused kernel computes the function with the same bits,
 and every output is compared bit for bit. Where a plan reassociates a sum,
 the reference takes the plan's order. Every sum, mean and convolution is a
-choice point. A stage that reassociates a sum of n terms offers, at each
-choice point of n terms, `host_group_sum`'s order over its groups: a sum
+choice point linked to its reduction, as in `codegen.fuzz`. The stage that
+reassociates it gives its order, `host_group_sum` over its groups: a sum
 tree's own Group amounts, or for a row group those of
-`tree_reduction_schedule` of its threads. The reference is rebuilt for each
-combination of the sequential and offered orders, reusing the device's math
-values for arguments that did not change, and the output must equal one of
-them. Each fold point ([Compiler regression tests](#compiler-regression-tests))
+`tree_reduction_schedule` of its threads. Two stages that add one sum in
+different orders fail. The reference is rebuilt in those orders, reusing the
+device's math values for arguments that did not change. A kernel that adds a
+planned tree's 64 terms in sequence must fail. Each fold point ([Compiler regression tests](#compiler-regression-tests))
 doubles the combinations on CUDA and Nerve, where the call's result is the
 device's. WebGPU compares every output after a math function within a bound,
-so its graphs track no fold points. A fold can bring later fold points, so
-the test counts the references it rebuilds and fails an output that needs
-more than 4096, about 30 seconds of rebuilds. The test prints the choice
+so its graphs track no fold points. The test prints the choice
 points and fold points, the references rebuilt, and the outputs whose bits
 the plan's order or a fold changed.
 
@@ -1287,8 +1350,9 @@ The earlier finds show the pattern:
   81 combinations of sum orders, above the cap of 64 then. The cap only
   bounds the time spent rebuilding references, about 7 ms each, and with it
   lifted all three matched one of their orders, as did every output of 512
-  fresh CUDA cases at 16 steps, where no plan offered more than 108. The cap
-  is 4096 since, and `codegen.fuzz.cuda` and `codegen.fuzz.nerve` run the
+  fresh CUDA cases at 16 steps, where no plan offered more than 108. Each sum
+  now takes only the order of the stage that adds it, so there is no cap, and
+  `codegen.fuzz.cuda` and `codegen.fuzz.nerve` run the
   three cases at 16 steps before their graphs.
 - Sweep seeds 3553937648 (case 3553938432) and 492975734 (case 492975747)
   failed WebGPU outputs by 1 ulp that were compared bit for bit. Each adds
@@ -1348,7 +1412,10 @@ ctest --preset sanitize --parallel 4
 Not covered: kernels the JIT and the backend tests generate and compile at run
 time are built by `INTELLECT_JIT_CLANG` or the JIT default compiler without
 sanitizer flags, programs registered with `STANDALONE` (such
-as the sleeper) are not instrumented, and nothing on the GPU is checked.
+as the sleeper) are not instrumented, and nothing on the GPU is checked. On a
+machine with Dawn and a GPU, LeakSanitizer reports allocations that the Vulkan
+driver makes through `libdbus`, so `example.bench_suite.webgpu` fails in a sanitizer build
+there. Hosted CI has no Dawn, so its sanitizer job skips those tests.
 
 ## Continuous integration
 
@@ -1357,6 +1424,22 @@ without a CUDA toolkit or GPU. In GitHub, open **Actions > CI > Run workflow**,
 select the branch, and start the run. Pushes and pull requests do not trigger
 it. The manual trigger must be present on the default branch for GitHub to
 show the Run workflow button.
+
+Nothing gates a pull request automatically. No workflow runs on a pull
+request, none runs tests on a push (`docs.yml` only builds and publishes these
+docs from `main`), the repository has no required checks or branch protection, and
+every hosted job since 2026-11-09 has stopped within seconds on the account's
+failed billing, so the matrix below costs nothing until someone dispatches it.
+A pull request is ready to merge when two things hold on its final head: the
+full local suite passes, configured with every prerequisite the machine has
+and its `REQUIRE` switches on, and the pull request's Verification section
+records it as `Full suite on <sha>: N tests, 0 failed` with the machine and
+each skipped test (`.claude/skills/verify/SKILL.md` has the commands); and an
+independent review of the final diff by another model, the `sol-loop` skill,
+has no open finding. Before a set of pull requests merges, the developer runs
+the full suite on them merged together. That gate is kept by people, not by a
+tool: nothing stops a pull request that skips it, and nothing runs the suite
+on Windows, macOS, MSVC or a GPU other than the developer's two.
 
 | Configuration | Preset | C++ compiler | JIT and test compiler |
 |---|---|---|---|
@@ -1411,9 +1494,7 @@ The split rests on measured step times. In CI runs 41978357186 and
 497 and 484 s against 440 and 376 s for the other three groups together. The
 Release and GCC Debug jobs' two shards finished within 60 s of each other. The extra build took 2 to
 13 s with a warm cache. A cold build takes 104 to 306 s per job, and both
-shards pay it in parallel. Those runs had examples off. With examples on, each
-job also builds the benchmark workers and runs the examples, which no
-CI run has measured yet. Rebalance `SHARDS` when the step times in a run's job
+shards pay it in parallel. Those runs had examples off. Rebalance `SHARDS` when the step times in a run's job
 summaries drift apart.
 
 `tests/tools/run_ci_group.py` owns the label filters. Its `--check` mode asks
@@ -1425,8 +1506,14 @@ matrix lists each shard in `SHARDS` and that the filters name every suite in
 `INTELLECT_TEST_SUITES`.
 The configuration step runs this check, so a newly added suite cannot silently
 lose CI coverage. Examples run in the execution group unless another of their
-labels places them; a
-configuration with CUDA hardware tests may need different groups. Later groups
+labels places them. `cuda` and `webgpu` tests belong to the codegen group,
+except those with the `schedule` label, which the schedule group lists with
+`--fixture-exclude-any ^cuda_driver$` so that `cuda.smoke`, which sets up the
+CUDA driver fixture, counts once. `tools.suite_policy` runs the same check on
+every local build, so configurations with GPU tests are checked as well. A
+`--group` run refuses a group whose tests need a fixture it does not set up,
+as the schedule group's do in a CUDA build: the groups are for the CPU
+configurations above, and GPU tests run through `ctest` directly. Later groups
 still run after a test failure, provided the build succeeded and the job was
 not cancelled. Any failed group fails the job.
 

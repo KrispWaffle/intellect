@@ -719,6 +719,53 @@ static void changed_inputs() {
   call(x, x_bytes + w_bytes, "values() marks a captured weight changed");
   x->values()[1] = 5.0f;
   call(x, x_bytes, "edited input");
+  auto wide = ramp({16, 256}, 0.5f);
+  const uint64_t wide_bytes = 16 * 256 * sizeof(float);
+  call(wide, wide_bytes, "a second shape shares the first one's copies of the captured tensors");
+  b->values()[4] = -2.0f;
+  call(x, x_bytes + b_bytes, "an edited captured tensor uploads once");
+  call(wide, wide_bytes, "for every shape");
+
+  FunctionOptions one{Device::cuda(0)};
+  one.max_specializations = 1;
+  auto g = jit([&](const TensorList &in) -> TensorList { return {matmul(in.at(0), w) + b}; }, one);
+  g({x});
+  g({wide});
+  {
+    ScopedDriverProbe probe;
+    const auto out = g({x});
+    check(g.specializations() == 1 && probe.counters().htod_bytes == x_bytes,
+          "an evicted plan's copies stay with the plan that shares them");
+    equal_bits(values_of(out[0]), Kernel::compile(matmul(x, w) + b, on_gpu(false)).run(), "jit after eviction");
+  }
+
+  auto h = jit([&](const TensorList &in) -> TensorList { return {matmul(in.at(0), w) + b}; },
+               Device::cuda(0));
+  h({x});
+  {
+    ScopedDriverProbe probe;
+    probe.fail_on(FaultPoint::ExecutionSync);
+    rejects<std::runtime_error>([&] { h({x}); }, "a jit call whose execution fails");
+  }
+  rejects<std::runtime_error>([&] { h({x}); }, "the failure poisons the function's context");
+  h.clear();
+  equal_bits(values_of(h({x})[0]), Kernel::compile(matmul(x, w) + b, on_gpu(false)).run(),
+             "clear() drops the poisoned context with the plans");
+
+  auto total = tensor({1}, {0.0f});
+  FunctionOptions accumulate{Device::cuda(0)};
+  accumulate.write_back = {total};
+  auto add = jit([&](const TensorList &in) -> TensorList { return {sum(in.at(0)), total + sum(in.at(0))}; },
+                 accumulate);
+  std::vector<uint64_t> allocations;
+  for (const auto &values : std::vector<std::vector<float>>{{1, 2}, {3, 4, 5}, {6, 7}}) {
+    ScopedDriverProbe probe;
+    add({tensor({static_cast<int>(values.size())}, values)});
+    allocations.push_back(calls(probe.counters(), DriverCall::Allocate));
+  }
+  check(allocations[1] + 1 == allocations[0],
+        "a second shape shares the first one's copy of a write_back tensor");
+  check(values_of(total)[0] == 28.0f, "a write_back tensor that two shapes share sees every call's update");
 }
 
 static void ptx_cache(const std::filesystem::path &root) {
