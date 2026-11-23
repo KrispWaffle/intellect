@@ -1,0 +1,5 @@
+matmul 256^3 0.786307 ms
+matmul 512^3 8.41394 ms
+matmul 1024^3 234.107 ms
+relu(x @ w + b) 512x1024x1024 118.383 ms
+transformer step 8.36152 ms
