@@ -1189,6 +1189,72 @@ void rms_norm_values() {
                                          "an input that does not end in normalized_shape", "rms_norm:");
 }
 
+// MLX's affine dequantization in float32: code times its group's scale, plus
+// its group's bias.
+std::vector<float> dequantized(const std::vector<float> &codes, const std::vector<float> &scales,
+                               const std::vector<float> &biases, int group) {
+  std::vector<float> out;
+  for (size_t i = 0; i < codes.size(); ++i) {
+    const float scaled = codes[i] * scales[i / group];
+    out.push_back(biases.empty() ? scaled : scaled + biases[i / group]);
+  }
+  return out;
+}
+
+void dequantize_values() {
+  const std::vector<float> codes{0, 1, 2, 15, 7, 8, 9, 3, 14, 13, 12, 11, 4, 5, 6, 10};
+  std::vector<std::uint8_t> bytes;
+  for (size_t i = 0; i < codes.size(); i += 2)
+    bytes.push_back(static_cast<std::uint8_t>(int(codes[i]) | int(codes[i + 1]) << 4));
+  const auto q = packed({2, 8}, StorageType::U4, bytes);
+  const std::vector<float> scales{0.1f, -3e-3f, 1.0f / 3, 2.5f}, biases{-0.7f, 1e-3f, 0.25f, -8.0f};
+  const auto s = tensor({2, 2}, scales), b = tensor({2, 2}, biases);
+  same_bits(run(nn::dequantize(q, s, b, 4)), dequantized(codes, scales, biases, 4),
+            "dequantize multiplies each code by its group's scale, then adds its bias");
+  same_bits(run(nn::dequantize(q, s, nullptr, 4)), dequantized(codes, scales, {}, 4), "null biases add nothing");
+  check(nn::dequantize(q, s, b, 4)->shape == std::vector<int>{2, 8}, "dequantize keeps the codes' shape");
+
+  // Five rows of 16 codes in groups of 8, gathered by three ids.
+  std::vector<float> table_codes;
+  std::vector<std::uint8_t> table_bytes;
+  for (int i = 0; i < 80; ++i) table_codes.push_back(float((i * 7 + i / 16) % 16));
+  for (int i = 0; i < 80; i += 2)
+    table_bytes.push_back(static_cast<std::uint8_t>(int(table_codes[i]) | int(table_codes[i + 1]) << 4));
+  std::vector<float> table_scales, table_biases;
+  for (int i = 0; i < 10; ++i) table_scales.push_back(0.01f * float(i + 1)), table_biases.push_back(-0.03f * float(i));
+  const auto table = packed({5, 16}, StorageType::U4, table_bytes);
+  const auto ts = tensor({5, 2}, table_scales), tb = tensor({5, 2}, table_biases), ids = tensor({3}, {4, 0, 2});
+  std::vector<float> want;
+  for (const int row : {4, 0, 2}) {
+    const auto rows = dequantized({table_codes.begin() + row * 16, table_codes.begin() + row * 16 + 16},
+                                  {table_scales.begin() + row * 2, table_scales.begin() + row * 2 + 2},
+                                  {table_biases.begin() + row * 2, table_biases.begin() + row * 2 + 2}, 8);
+    want.insert(want.end(), rows.begin(), rows.end());
+  }
+  const auto gathered = nn::dequantize(gather(table, ids), gather(ts, ids), gather(tb, ids), 8);
+  same_bits(run(gathered), want, "dequantizing gathered rows gives the dequantized table's rows");
+  same_bits(run(gather(nn::dequantize(table, ts, tb, 8), ids)), want, "gathering the dequantized table agrees");
+  auto largest_scratch = [](const TensorPtr &e) {
+    size_t largest = 0;
+    for (const auto &binding : generate(e, {genType::C}).bindings)
+      if (binding.role == BufferRole::Scratch) largest = std::max(largest, binding.numel);
+    return largest;
+  };
+  check(largest_scratch(gathered) < 80, "gathering codes first stores no float32 table");
+  check(largest_scratch(sum(nn::dequantize(table, ts, tb, 8) * tensor({16}, std::vector<float>(16, 0.5f)), {1})) == 0,
+        "a sum over dequantized codes reads them as it goes");
+  check(largest_scratch(gather(nn::dequantize(table, ts, tb, 8), ids)) >= 80,
+        "a dequantized gather table takes a stage that stores it in float32");
+
+  rejects_exactly<std::invalid_argument>([&] { nn::dequantize(q, s, b, 3); }, "a group that does not divide a row",
+                                         "dequantize: ");
+  rejects_exactly<std::invalid_argument>([&] { nn::dequantize(q, tensor({2, 4}, std::vector<float>(8)), b, 4); },
+                                         "scales of another shape", "dequantize: ");
+  rejects_exactly<std::invalid_argument>([&] { nn::dequantize(q, s, tensor({2}, {0, 0}), 4); },
+                                         "biases of another shape", "dequantize: ");
+  rejects_exactly<std::invalid_argument>([&] { nn::dequantize(q, nullptr, b, 4); }, "null scales", "dequantize: ");
+}
+
 TensorPtr rows_of(const TensorPtr &x, int begin, int end) {
   auto shape = x->shape;
   const auto width = x->values().size() / shape[0];
@@ -2406,6 +2472,7 @@ int main(int argc, char **argv) {
     embedding_values();
     layer_norm_values();
     rms_norm_values();
+    dequantize_values();
     attention_values();
     module_round_trip();
     load_is_in_place();

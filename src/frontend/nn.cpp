@@ -465,6 +465,28 @@ TensorPtr rms_norm(const TensorPtr &x, const std::vector<int> &normalized_shape,
   return weight ? y * weight : y;
 }
 
+TensorPtr dequantize(const TensorPtr &q, const TensorPtr &scales, const TensorPtr &biases, int group) {
+  if (!q || !scales)
+    throw std::invalid_argument("dequantize: codes and scales must not be null");
+  if (q->shape.empty() || group < 1 || q->shape.back() % group)
+    throw std::invalid_argument("dequantize: codes of shape " + shape_to_str(q->shape) +
+                                " need a last dimension that groups of " + std::to_string(group) + " divide");
+  auto grouped = q->shape, per_group = q->shape;
+  grouped.back() /= group;
+  for (const auto &t : {scales, biases})
+    if (t && t->shape != grouped)
+      throw std::invalid_argument("dequantize: scales and biases of codes " + shape_to_str(q->shape) +
+                                  " in groups of " + std::to_string(group) + " have shape " +
+                                  shape_to_str(grouped) + ", not " + shape_to_str(t->shape));
+  per_group.back() = group;
+  per_group.insert(per_group.end() - 1, grouped.back());
+  grouped.push_back(1);
+  auto w = reshape(q, per_group) * reshape(scales, grouped);
+  if (biases)
+    w = w + reshape(biases, grouped);
+  return reshape(w, q->shape);
+}
+
 TensorPtr dropout(const TensorPtr &x, float p, bool training) {
   if (!x)
     throw std::invalid_argument("dropout: input is null");

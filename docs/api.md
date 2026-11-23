@@ -903,6 +903,14 @@ Kernel::compile(dw, Device::cpu()).run(); // 2 * w * x^2 = {1, 4}
   `bias`, when given, must have exactly that shape. See
   [normalization](operations.md#normalization) for constant rows, overflow,
   NaN and infinities.
+- `dequantize(q, scales, biases, group)` is MLX's affine dequantization:
+  element `j` of the last axis of the codes `q [..., n]`, such as a u4 input,
+  times `scales[..., j / group]` plus `biases[..., j / group]`, in float32.
+  `scales` and `biases` are `[..., n / group]`, and null `biases` add nothing.
+  A group that does not divide `n`, or scales or biases of another shape,
+  throw `std::invalid_argument`. Gather `q`, `scales` and `biases` before
+  dequantizing to keep a table packed; see
+  [quantized weights](operations.md#quantized-weights).
 - `dropout(x, p = 0.5, training = true)` is `torch.nn.functional.dropout`. In
   training with `0 < p < 1` it returns `x * mask`, where `mask` is 0 where
   [`stateless_uniform(seed, x's shape)`](operations.md#random-numbers)
@@ -1276,7 +1284,8 @@ masks loads as float32 tensors, and saving it again writes F32.
 each U8, U16, U32 and U64 tensor's bytes in. `StorageType::F32` widens it as
 before, and `U8` or `U4` keeps the file's bytes, unchanged, as codes, which
 multiplies the last dimension by the file's bits per element over the codes',
-so MLX's 4-bit weights, U32 `[n, k / 8]`, load as u4 `[n, k]`. Any other answer, and
+so MLX's 4-bit weights, U32 `[n, k / 8]`, load as u4 `[n, k]` (see
+[quantized weights](operations.md#quantized-weights)). Any other answer, and
 a scalar whose last dimension it would scale, throws `std::invalid_argument`
 naming the tensor. With the same `integers`, `load` reads back the u8 and u4
 tensors `save` wrote.

@@ -679,6 +679,28 @@ WebGPU, and no farther from PyTorch's bf16 run than that run is from float32;
 [benchmarks/2026-11-18-smollm2-bf16-pytorch](https://github.com/KrispWaffle/intellect/tree/main/benchmarks/2026-11-18-smollm2-bf16-pytorch)
 has the comparison and its tolerances.
 
+## Quantized weights
+
+`nn::dequantize(q, scales, biases, group)` is MLX's affine dequantization in
+float32: element `j` of the last axis of `q`, codes such as a u4 input, gives
+`q[..., j] * scales[..., j / group] + biases[..., j / group]`, a multiply and
+an add each rounded to float32, and null `biases` add nothing. MLX's
+`mx.dequantize` returns its scales' dtype, so with bf16 scales its values
+round once more.
+`nn::load` keeps the U32 words of an MLX checkpoint as u4 codes when asked (see
+[checkpoint files](api.md#checkpoint-files)), so its weights stay packed in
+memory and on the device. A reduction reads dequantized codes as it goes: a
+decode step's `sum(dequantize(q, s, b, g) * x, {1})` is one stage over the
+codes. A [gather table](#gather) or matmul operand that is an expression takes
+a stage of its own that stores it in float32, so gather `q`, `scales` and
+`biases` with the same ids and dequantize the gathered rows, which keeps the
+table packed.
+
+Kernels compute a quantized model like any float32 graph. The quantized
+model is not the float model, though: 4-bit codes move its logits far more
+than float32 rounding does, so compare a quantized model with its float one
+before relying on it.
+
 ## Hand-written CUDA operations
 
 `cuda_op(op, inputs, output_shape)` is a `CUDA_OP` node: a CUDA function you

@@ -92,7 +92,10 @@ collapsed. -->
       writes them as U8 bytes, and `export_webgpu` writes them for the page to
       upload unchanged. `nn::load(path, halves, floats, integers)` keeps an
       unsigned-integer tensor's bytes as u8 or u4 codes when `integers` asks,
-      so MLX's U32 words load as u4 weights.
+      so MLX's U32 words load as u4 weights, and `nn::dequantize(q, scales,
+      biases, group)` computes MLX's affine dequantization in float32. A decode
+      step reads the codes where it uses them, so 4-bit weights stream an eighth
+      of float32's bytes plus their scales and biases.
     - **`export_c`** writes a whole program as C source, a header and a weights
       file that any C99 compiler builds with no intellect header or library, for
       a C or C++ application to ship: inputs and results are named pointer
