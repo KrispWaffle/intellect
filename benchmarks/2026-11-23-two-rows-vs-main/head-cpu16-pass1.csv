@@ -1,6 +1,6 @@
 case,threads,samples,median_ms,min_ms,max_ms,reps,hash,plan,other_cpus
-"matmul 256^3",16,7,0.0677913,0.0673534,0.0722225,209,bc0cd13466ceb251,"unroll(0,32)+split(0,8)+unroll(0,2)",0
-"matmul 512^3",16,7,0.53091,0.521591,0.549657,35,6711d4d1b05df054,"unroll(0,32)+split(0,16)+unroll(0,2)",0
-"matmul 1024^3",16,7,6.36752,6.18021,6.5582,2,09988dfd018e4ce3,"unroll(0,32)+split(0,32)+unroll(0,2)",0
-"relu(x @ w + b) 512x1024x1024",16,7,2.3906,2.23357,3.20069,9,32aba0ffaaa71e0d,"unroll(0,32)+split(0,32)+unroll(0,2)",0
-"transformer step",16,7,2.16246,2.07367,2.27231,8,4b2ef6a46e3b1df8,"",0
+"matmul 256^3",16,7,0.0680632,0.0677722,0.0710717,218,bc0cd13466ceb251,"unroll(0,32)+split(0,8)+unroll(0,2)",0
+"matmul 512^3",16,7,0.527866,0.517662,0.537512,36,6711d4d1b05df054,"unroll(0,32)+split(0,16)+unroll(0,2)",0.16
+"matmul 1024^3",16,7,6.43108,6.02089,6.56986,2,09988dfd018e4ce3,"unroll(0,32)+split(0,32)+unroll(0,2)",0.072
+"relu(x @ w + b) 512x1024x1024",16,7,2.38925,2.30875,3.26929,8,32aba0ffaaa71e0d,"unroll(0,32)+split(0,32)+unroll(0,2)",0
+"transformer step",16,7,2.05533,2.03128,2.28,8,4b2ef6a46e3b1df8,"",0

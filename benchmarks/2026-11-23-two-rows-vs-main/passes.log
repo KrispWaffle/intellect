@@ -1,16 +1,16 @@
-main-cpu16-pass1: start load 1.49 1.16 1.47 after 10 s
-main-cpu16-pass1: exit 0 rows 6 load 1.45 1.16 1.47 2026-11-23T10:07:03Z
-head-cpu16-pass1: start load 1.45 1.16 1.47 after 0 s
-head-cpu16-pass1: exit 0 rows 6 load 2.61 1.40 1.55 2026-11-23T10:07:05Z
-main-cpu1-pass1: start load 1.34 1.23 1.48 after 40 s
-main-cpu1-pass1: exit 0 rows 6 load 1.39 1.24 1.48 2026-11-23T10:07:54Z
-head-cpu1-pass1: start load 1.39 1.24 1.48 after 0 s
-head-cpu1-pass1: exit 0 rows 6 load 1.33 1.23 1.48 2026-11-23T10:08:00Z
-head-cpu16-pass2: start load 1.33 1.23 1.48 after 0 s
-head-cpu16-pass2: exit 0 rows 6 load 1.33 1.23 1.48 2026-11-23T10:08:02Z
-main-cpu16-pass2: start load 1.33 1.23 1.48 after 0 s
-main-cpu16-pass2: exit 0 rows 6 load 1.30 1.23 1.48 2026-11-23T10:08:07Z
-head-cpu1-pass2: start load 1.30 1.23 1.48 after 0 s
-head-cpu1-pass2: exit 0 rows 6 load 1.28 1.22 1.47 2026-11-23T10:08:13Z
-main-cpu1-pass2: start load 1.28 1.22 1.47 after 0 s
-main-cpu1-pass2: exit 0 rows 6 load 1.24 1.22 1.47 2026-11-23T10:08:22Z
+main-cpu16-pass1: start load 1.37 1.79 2.02 after 40 s
+main-cpu16-pass1: exit 0 rows 6 load 1.34 1.78 2.02 2026-11-23T10:37:47Z
+head-cpu16-pass1: start load 1.34 1.78 2.02 after 0 s
+head-cpu16-pass1: exit 0 rows 6 load 1.34 1.78 2.02 2026-11-23T10:37:49Z
+main-cpu1-pass1: start load 1.34 1.78 2.02 after 0 s
+main-cpu1-pass1: exit 0 rows 6 load 1.37 1.77 2.01 2026-11-23T10:37:57Z
+head-cpu1-pass1: start load 1.37 1.77 2.01 after 0 s
+head-cpu1-pass1: exit 0 rows 6 load 1.34 1.75 2.00 2026-11-23T10:38:04Z
+head-cpu16-pass2: start load 1.34 1.75 2.00 after 0 s
+head-cpu16-pass2: exit 0 rows 6 load 2.52 1.99 2.08 2026-11-23T10:38:05Z
+main-cpu16-pass2: start load 1.49 1.79 2.00 after 40 s
+main-cpu16-pass2: exit 0 rows 6 load 1.45 1.77 2.00 2026-11-23T10:38:51Z
+head-cpu1-pass2: start load 1.45 1.77 2.00 after 0 s
+head-cpu1-pass2: exit 0 rows 6 load 1.42 1.76 1.99 2026-11-23T10:38:57Z
+main-cpu1-pass2: start load 1.42 1.76 1.99 after 0 s
+main-cpu1-pass2: exit 0 rows 6 load 1.35 1.74 1.98 2026-11-23T10:39:06Z

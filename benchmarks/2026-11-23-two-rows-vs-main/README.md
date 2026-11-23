@@ -35,24 +35,61 @@ python3 compare.py > compare-ryzen.md
 ## Ryzen 7 7800X3D
 
 AMD Ryzen 7 7800X3D (AVX-512, 32 vector registers), Linux 7.0, 2026-11-23.
-main at `2390260` with its JIT on GCC 15.2; #304 with this rule, clang 21.1.8.
-All eight runs exited 0; they started at one-minute loads of 1.24 to 1.49,
-two after waits of 10 and 40 s. Other processes used at most 0.3 cores during
-a row. Mean of the two passes (`compare-ryzen.md`):
+main at `2390260` with its JIT on GCC 15.2; #304 with clang 21.1.8, at the
+commit that adds `-mtune=generic` without AVX-512 (no change on this CPU). All
+eight runs exited 0; they started at one-minute loads of 1.34 to 1.49, two
+after waits of 40 s. Other processes used at most 0.2 cores during a row. Mean
+of the two passes (`compare-ryzen.md`):
 
 | Case | Threads | main ms | #304 ms | #304 / main | Bits |
 |---|---:|---:|---:|---:|---|
-| matmul 256^3 | 16 / 1 | 0.119 / 0.760 | 0.067 / 0.407 | 0.57 / 0.53 | same |
-| matmul 512^3 | 16 / 1 | 0.957 / 7.99 | 0.530 / 4.22 | 0.55 / 0.53 | same |
-| matmul 1024^3 | 16 / 1 | 30.7 / 235 | 6.46 / 60.4 | 0.21 / 0.26 | same |
-| relu(x @ w + b) 512x1024x1024 | 16 / 1 | 15.1 / 118 | 2.41 / 30.1 | 0.16 / 0.26 | same |
-| transformer step | 16 / 1 | 2.71 / 8.37 | 2.13 / 4.13 | 0.79 / 0.49 | differ |
+| matmul 256^3 | 16 / 1 | 0.122 / 0.732 | 0.068 / 0.406 | 0.56 / 0.56 | same |
+| matmul 512^3 | 16 / 1 | 1.02 / 7.47 | 0.522 / 4.18 | 0.51 / 0.56 | same |
+| matmul 1024^3 | 16 / 1 | 30.8 / 234 | 6.41 / 60.3 | 0.21 / 0.26 | same |
+| relu(x @ w + b) 512x1024x1024 | 16 / 1 | 14.9 / 118 | 2.37 / 30.2 | 0.16 / 0.26 | same |
+| transformer step | 16 / 1 | 2.61 / 8.36 | 2.16 / 4.10 | 0.83 / 0.49 | differ |
 
 #304 is faster on every case at both thread counts, by more than the spread
-between passes. The matmuls keep main's bits. The step's differ because
-`Default` now splits sums of 16 to 31 terms and of 1,024 or more, which add in
-another order (`../2026-11-22-clang-defaults`); each lane of a matmul still
-adds its products in ascending K, whichever rows it takes.
+between passes. The matmuls keep main's bits. The step's differ because of
+one rule: `Default` now splits sums from 16 terms instead of 32 and drops
+main's 32 partials from 1,024 terms (`../2026-11-22-clang-defaults`), and the
+step's cross-entropy sums 30 classes. Built with main's split-sum constants
+and nothing else changed, #304's step gives main's hash (`15bdefb2540e9a9f`).
+
+## i7-12700, at `fb160e3`
+
+user1pc's Intel Core i7-12700 (AVX2, 16 vector registers, 8 performance and 4
+efficiency cores), main's JIT on GCC 13.3.0 and #304's on clang 18.1.3,
+2026-11-23 (`i7-12700/`, `compare-i7-12700.md`). All eight runs exited 0 and
+started at one-minute loads of 0.62 to 1.49:
+
+| Case | Threads | main ms | #304 ms | #304 / main |
+|---|---:|---:|---:|---:|
+| matmul 256^3 | 16 / 1 | 0.0893 / 0.667 | 0.102 / 0.633 | **1.14** / 0.95 |
+| matmul 512^3 | 16 / 1 | 0.740 / 6.17 | 0.725 / 5.28 | 0.98 / 0.86 |
+| matmul 1024^3 | 16 / 1 | 9.72 / 86.4 | 8.99 / 73.6 | 0.92 / 0.85 |
+| relu(x @ w + b) 512x1024x1024 | 16 / 1 | 13.2 / 111 | 4.72 / 40.3 | 0.36 / 0.36 |
+| transformer step | 16 / 1 | 2.23 / 7.33 | 1.92 / 4.47 | 0.86 / 0.61 |
+
+The 256^3 matmul at 16 threads ran slower than main in both passes (0.1023
+and 0.1012 ms against 0.0893 and 0.0892).
+
+- **Not the plan or the split.** Both commits give 256^3 the same plan,
+  `unroll(0,32)+split(0,8)+unroll(0,2)`, and #304 does not change how the
+  pool divides a stage.
+- **The compiler's tuning.** At `a1bd3e8`, whose plan also took two rows at
+  256^3, the `-march` sweep timed it on this CPU at 16 threads at 0.93 of the
+  base ISA's time with `-march=native`, which tunes for Alder Lake, and 0.56
+  with `x86-64-v3`, which tunes generically (`../2026-11-22-march-native`,
+  "Second CPU"; one thread: 0.75 and 0.52). With one row (`fedca38`) the
+  tuning made no difference, which is why the tuning sweep there found none.
+  The two-row rule brought the kernel back that Alder Lake's tuning compiles
+  poorly; main's GCC, at the base ISA, ran it at about the same speed.
+- **The fix.** Without AVX-512, C now compiles with `-march=native
+  -mtune=generic -fno-unroll-loops` (`c_target_args`, `jit.cpp`). With
+  AVX-512 the tuning stays native, since generic tuning ran the Ryzen's 512^3
+  and 1024^3 matmuls 4 to 8% slower. Its i7 numbers are a handback on card
+  #169.
 
 ## The plans
 
@@ -68,16 +105,11 @@ products). Before this rule, `5bd023f` to `c4f2cd7`, a 16-register host took
 one row on every matmul: the `plan` column of
 `../2026-11-22-march-native/i7-12700/tune-*.csv`.
 
-## i7-12700
-
-The same comparison on user1pc's Intel Core i7-12700 (AVX2, 16 vector
-registers), main's JIT on GCC 13.3 and #304's on clang 18.1.3, is a handback on
-card #169. Its results go in `i7-12700/` and here.
-
 ## Files
 
 | File | Holds |
 |---|---|
 | `vs_main.cpp`, `run_passes.sh`, `compare.py` | the program, the passes and the comparison |
 | `{main,head}-cpu{16,1}-pass{1,2}.csv`, `*.log`, `passes.log`, `compare-ryzen.md` | the Ryzen's runs |
+| `i7-12700/`, `compare-i7-12700.md` | the i7-12700's runs at `fb160e3` |
 | `dump_plans.cpp`, `plans-{16,32}-registers.txt` | `Default`'s matmul plans with 16 and 32 vector registers |
