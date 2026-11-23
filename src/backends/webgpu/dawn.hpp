@@ -21,7 +21,8 @@ namespace webgpu_detail {
   X(ComputePassEncoderSetPipeline) X(ComputePassEncoderSetBindGroup)                               \
   X(ComputePassEncoderDispatchWorkgroups) X(ComputePassEncoderEnd) X(ComputePassEncoderRelease)    \
   X(CommandEncoderCopyBufferToBuffer) X(CommandEncoderFinish) X(CommandEncoderRelease)             \
-  X(CommandBufferRelease) X(QueueSubmit) X(QueueWriteBuffer) X(QueueRelease) X(BufferMapAsync)     \
+  X(CommandBufferRelease) X(QueueSubmit) X(QueueWriteBuffer) X(QueueOnSubmittedWorkDone)          \
+  X(QueueRelease) X(BufferMapAsync)                                                                \
   X(BufferGetConstMappedRange) X(BufferUnmap) X(BufferRelease) X(ShaderModuleRelease)              \
   X(ComputePipelineRelease) X(BindGroupLayoutRelease) X(PipelineLayoutRelease) X(BindGroupRelease)
 
@@ -72,6 +73,7 @@ struct DeviceState {
   // Dawn's C API is not documented as thread-safe; one call sequence at a time.
   std::mutex mutex;
   std::string lost;
+  size_t queued_upload_bytes = 0;
 };
 
 std::shared_ptr<DeviceState> device(int ordinal);

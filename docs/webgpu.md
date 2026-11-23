@@ -124,6 +124,16 @@ upload on every token. A training step that updates only the last layer of a
 took 3.04 MB
 ([measurement](https://github.com/KrispWaffle/intellect/blob/main/benchmarks/2026-11-15-webgpu-step-uploads/README.md)).
 
+Dawn copies every buffer write into a staging buffer that it keeps until the
+GPU has run the copy, so uploads wait for the queue whenever 64 MiB of writes
+are in flight. Without that wait, the first run of the Stable Diffusion step
+in `benchmarks/suite` held a staging copy of all 3.4 GB of its float32
+weights, and its process peaked at 10.3 GB; now it peaks at 3.9 GB, 0.2 GB
+above what it holds before the run. A first run over 1 GiB of inputs takes
+as long as before
+([measurement](https://github.com/KrispWaffle/intellect/blob/main/benchmarks/2026-11-22-webgpu-upload-memory/README.md)).
+Neither kernels nor programs keep a host copy of an input after uploading it.
+
 ## Generate WGSL
 
 `generate(expression, {Backend::WGSL})` returns one WGSL module with an entry
@@ -407,7 +417,7 @@ intellect export examples/webgpu/gpt2_chat.cpp path/to/gpt2 -o examples/webgpu/o
 python -m http.server --directory examples/webgpu/out/gpt2-chat
 ```
 
-The program reads the folder with `webgpu_export_directory()`, which is empty
+The program reads the folder with `export_directory()`, which is empty
 when the program runs any other way, and writes it with `export_webgpu()`
 along with any page files it copies there. The CLI runs the program in a fresh
 folder and copies its files into `-o` only after a successful exit. A program
@@ -582,9 +592,12 @@ share one GPU device and one pool of scratch memory (`createScratch()`), so
 the page needed about 6.9 GB of GPU memory before
 [fused attention](#attention); its memory has not been measured since. With
 less free, it reports the error instead of drawing. Its noise generator differs from the C++ example's, so
-one seed gives different images in the two. In headless Chrome on an RTX 5070
-the page loaded in about 17 s from a local server and generated a 20-step
-image in about 33 s before output blocks; it has not been timed since.
+one seed gives different images in the two. In headless Chromium 141 on an
+RTX 5070, the page loads its weights from a local server in 4.6 to 4.8 s,
+takes 0.43 s a step, and turns a prompt into a 20-step image's pixels in
+9.0 s
+([measurement](https://github.com/KrispWaffle/intellect/blob/main/benchmarks/2026-11-22-sd-browser/README.md)).
+Native Dawn runs the same step in 0.22 s.
 
 ## Numerical behavior
 
@@ -657,7 +670,14 @@ where its invocations share it ([output blocks](#output-blocks)).
   [matmul epilogue](performance.md#matmul-epilogues) or
   [reduction epilogue](performance.md#reduction-epilogues) may end at it, the
   epilogue ends there and the rest of the chain becomes the next stage.
-  Otherwise the matmul or reduction gets a stage of its own.
+  Otherwise the matmul or reduction gets a stage of its own. Native Dawn runs
+  the same plans, so a native run checks what an exported page runs, though
+  its device may allow more: 16 on an RTX 5070 with Vulkan. No model
+  intellect runs on WebGPU reaches the cap: Stable Diffusion, GPT-2, SmolLM2
+  and every `benchmarks/suite` program plan the same with 16. On graphs built
+  to exceed it, the extra stages add up to 7 µs to a small kernel's run and
+  6% to a 12-way `concat` of 4 MB tensors
+  ([measurement](https://github.com/KrispWaffle/intellect/blob/main/benchmarks/2026-11-22-wgsl-buffer-cap/README.md)).
 - Each buffer may hold at most the adapter's `maxStorageBufferBindingSize`
   bytes. Compiling checks it, and the adapter's
   `maxStorageBuffersPerShaderStage` for a plan edited past 8 buffers.

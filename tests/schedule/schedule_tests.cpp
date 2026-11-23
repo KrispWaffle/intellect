@@ -552,6 +552,7 @@ static constexpr CpuMatmulShape cpu_matmul_boundary_shapes[] = {
     {7, 13, 11, 4}, {12, 12, 12, 4},
     {300, 17, 300, 4},
     {1, 32, 3, 0}, {3, 40, 1, 0}, {1, 64, 1, 0}, {1, 32, 4, 4}, {2, 32, 2, 4},
+    {8, 255, 256, 32}, {8, 256, 256, 32}, {8, 127, 512, 32}, {8, 128, 512, 32},
 };
 struct CpuBatchedShape { std::vector<int> a, b; int width; };
 static const CpuBatchedShape cpu_batched_matmul_shapes[] = {
@@ -563,6 +564,7 @@ static const CpuBatchedShape cpu_batched_matmul_shapes[] = {
     {{2, 32, 256}, {2, 256, 512}, 32},  {{12, 64, 16}, {12, 16, 64}, 32},
     {{4, 300, 17}, {4, 17, 300}, 4},    {{4, 7, 13}, {4, 13, 11}, 4},
     {{2, 1, 32}, {2, 32, 1}, 0},        {{4, 1, 32}, {4, 32, 1}, 4},
+    {{4, 8, 256}, {4, 256, 128}, 32},   {{4, 8, 256}, {4, 256, 256}, 32},
 };
 static std::string dims_name(const std::vector<int> &shape) {
   std::string text;
@@ -634,6 +636,18 @@ static void cpu_matmul_policy() {
         check(stage.schedule == StageSchedule{} && stage.reason == c.reason,
               std::string(c.name) + " CPU scalar exclusion");
       }
+}
+// Two rows of C matmul lanes: always with 32 vector registers, and with 16
+// (x86-64 without AVX-512) from a right operand of 65,536 elements per matrix.
+static void two_matmul_rows_policy() {
+  check(!cpu_two_matmul_rows(255, 256, false) && cpu_two_matmul_rows(256, 256, false),
+        "16 registers take two rows from K x N = 65,536");
+  check(!cpu_two_matmul_rows(127, 512, false) && cpu_two_matmul_rows(128, 512, false),
+        "16 registers count K times N");
+  check(cpu_two_matmul_rows(1024, 1024, false) && cpu_two_matmul_rows(4096, 4096, false),
+        "16 registers keep two rows above the largest timed K x N");
+  check(cpu_two_matmul_rows(16, 64, true) && cpu_two_matmul_rows(256, 256, true),
+        "32 registers take two rows at any K x N");
 }
 static void recipe_is_the_plan() {
   auto t = [](std::vector<int> shape) {
@@ -1592,6 +1606,33 @@ static void native_cpu_matmul(const JitOptions &cc, const JitOptions &clang) {
     }
   }
   std::cout << "Native automatic matmul: " << runs << " distinct kernels plus compiled baseline oracles\n";
+}
+// Both plans of a matmul at the two-row boundary give Baseline's bits, whichever
+// one this host's Default takes.
+static void native_two_matmul_rows(const JitOptions &cc) {
+  HostRandom rng(23);
+  NumericCase c{"two_rows_8x256_by_256x256", {host_random(rng, {8, 256}), host_random(rng, {256, 256})},
+                [](const Tensors &t) { return matmul(t[0], t[1]); },
+                [](const Hosts &h) { return host_matmul(h[0], h[1]); }};
+  auto inputs = host_inputs(c);
+  auto output = c.build(inputs);
+  const auto expected = c.ref(c.inputs).values;
+  GenerateOptions options{genType::C};
+  options.schedule = ScheduleMode::Default;
+  auto generated = generate(output, options);
+  StagePlan laned = generated.plan.stages[0];
+  laned.schedule = unroll_flat(32);
+  const StageSchedule plans[] = {laned.schedule, unroll_axis(laned, 0, 2)};
+  check(generated.plan.stages[0].schedule == plans[0] || generated.plan.stages[0].schedule == plans[1],
+        "Default takes one or two rows of 32 lanes at the boundary");
+  for (const auto &schedule : plans) {
+    auto forced = generated;
+    forced.plan.stages[0].schedule = schedule;
+    render_test_plan(forced);
+    const std::string tag = c.name + " " + schedule_text(schedule);
+    auto kernel = JitKernel::compile(std::move(forced), cc);
+    equal_bits(run_poisoned(kernel, tag), expected, tag);
+  }
 }
 static void native_epilogues(const JitOptions &cc, const JitOptions &clang) {
   HostTensor input{{3, 37}, std::vector<float>(3 * 37)};
@@ -3922,12 +3963,14 @@ int main(int argc, char **argv) {
       native_lanes(cc, clang);
       native_transformations(cc, clang);
       native_cpu_matmul(cc, clang);
+      native_two_matmul_rows(cc);
       native_cpu_matmul_epilogue(cc, clang);
       native_epilogues(cc, clang);
       native_matmul_views(cc, clang);
     } else {
       structure();
       cpu_matmul_policy();
+      two_matmul_rows_policy();
       recipe_is_the_plan();
       cpu_matmul_epilogue_policy();
       cpu_split_sum_policy();

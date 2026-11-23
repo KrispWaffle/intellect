@@ -3,6 +3,7 @@
 
 #include "numeric_cases.hpp"
 #include "poison.hpp"
+#include "compiler/recipe.hpp"
 #include "render/cstyle.hpp"
 #include "backends/cuda/render.hpp"
 #include "render/llvm.hpp"
@@ -689,7 +690,8 @@ inline bool is_cpu_block(const StageSchedule &s, int width = 0) {
 }
 // Default's schedule for a C or LLVM matmul stage that takes `width` lanes
 // (0 for none): on C, where they are 8 or more and fewer than the output's
-// columns and 2 divides its rows, two rows of them.
+// columns, 2 divides its rows and cpu_two_matmul_rows holds for its K and N on
+// this host, two rows of them.
 inline StageSchedule cpu_matmul_lanes(const StagePlan &stage, genType backend, int width) {
   if (!width)
     return {};
@@ -697,7 +699,9 @@ inline StageSchedule cpu_matmul_lanes(const StagePlan &stage, genType backend, i
   laned.schedule = unroll_flat(width);
   const auto &shape = stage.value->shape;
   const int rank = static_cast<int>(shape.size());
-  if (backend == genType::C && width >= 8 && width < shape.back() && rank >= 2 && shape[rank - 2] % 2 == 0)
+  const auto k = std::uint64_t(stage.compute->src[0]->shape.back()), n = std::uint64_t(shape.back());
+  if (backend == genType::C && width >= 8 && width < shape.back() && rank >= 2 && shape[rank - 2] % 2 == 0 &&
+      cpu_two_matmul_rows(k, n, cpu_32_vector_registers()))
     return unroll_axis(laned, rank - 2, 2);
   return laned.schedule;
 }

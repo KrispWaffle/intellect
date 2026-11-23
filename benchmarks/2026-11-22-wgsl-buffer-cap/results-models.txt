@@ -1,0 +1,44 @@
+sd cap=7: exit 0, 0 splits
+  generated text_model: 526 stages in 0.0 s
+  generated diffusor: 1499 stages in 0.5 s
+  step 1/6 (t = 831): 0.702 s
+  step 2/6 (t = 665): 0.219 s
+  step 3/6 (t = 499): 0.219 s
+  step 4/6 (t = 333): 0.220 s
+  step 5/6 (t = 167): 0.219 s
+  step 6/6 (t = 1): 0.219 s
+  generated decoder: 265 stages in 0.1 s
+gpt2 cap=7: exit 0, 0 splits
+gpt2-emit cap=7: exit 0, 0 splits
+sd cap=15: exit 0, 0 splits
+  generated text_model: 526 stages in 0.0 s
+  generated diffusor: 1499 stages in 0.5 s
+  step 1/6 (t = 831): 0.669 s
+  step 2/6 (t = 665): 0.220 s
+  step 3/6 (t = 499): 0.219 s
+  step 4/6 (t = 333): 0.219 s
+  step 5/6 (t = 167): 0.220 s
+  step 6/6 (t = 1): 0.219 s
+  generated decoder: 265 stages in 0.1 s
+gpt2 cap=15: exit 0, 0 splits
+gpt2-emit cap=15: exit 0, 0 splits
+sd: same PNG with both caps
+gpt2: same emitted WGSL with both caps (402 entry points)
+smollm2-360m cap=7: exit 0, 0 splits
+smollm2-1.7b cap=7: exit 0, 0 splits
+suite-kernels cap=7: exit 0, 0 splits
+  result kernels.matmul-1024 GFLOP/s 3518.24 higher
+  result kernels.sum-8192x8192-axis1 GB/s 583.138 higher
+  result kernels.attention-1024x8 ms 1.14828 lower
+suite-training cap=7: exit 0, 0 splits
+  result training.mnist-step ms 1.56414 lower
+  result training.transformer-step ms 17.3215 lower
+suite-compile cap=7: exit 0, 0 splits
+  result compile.transformer-step s 2.73806 lower
+suite-llm cap=7: exit 0, 0 splits
+  result llm.gpt2-124m-decode tok/s 126.989 higher
+  result llm.smollm2-360m-decode tok/s 201.07 higher
+suite-diffusion cap=7: exit 0, 0 splits
+  result diffusion.unet-step s 0.219384 lower
+control cap=7: exit 0, 82 splits
+control: 1498 plans

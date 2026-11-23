@@ -18,6 +18,8 @@ collapsed. -->
 
     ### Breaking changes
 
+    - `webgpu_export_directory()` is now `export_directory()`, since `intellect
+      export` also writes C. ([#288](https://github.com/KrispWaffle/intellect/pull/288))
     - The CPU JIT compiles C, assembly and LLVM IR kernels with clang only. GCC
       and other compilers are refused with an error that says to install clang:
       the `clang` package on Linux (Ubuntu's `build-essential` ships GCC only),
@@ -80,6 +82,15 @@ collapsed. -->
 
     ### Added
 
+    - **`export_c`** writes a whole program as C source, a header and a weights
+      file that any C99 compiler builds with no intellect header or library, for
+      a C or C++ application to ship: inputs and results are named pointer
+      arguments, and captured weights, state and a workspace are blocks the
+      caller owns. `nn::step_program` turns an optimizer step into such a
+      program, so a training step exports with its parameters and optimizer state
+      as state. With the same libm and without fast-math, results match the CPU
+      bit for bit; the source turns off fused multiply-adds itself. See
+      [Export a program as C](c-export.md). ([#288](https://github.com/KrispWaffle/intellect/pull/288))
     - **`intellect bench --suite`** builds and checks every program in
       `benchmarks/suite/` on the CPU, CUDA, Nerve and WebGPU, records the run per
       machine and commit, prints each change with its noise band (the largest
@@ -154,6 +165,11 @@ collapsed. -->
 
     ### Changed
 
+    - `CudaJitOptions::reuse_scratch` and `CompileOptions::cuda.reuse_scratch`
+      default to `true`, so a verified kernel's scratch bindings share memory when
+      their lifetimes allow: the example transformer's logits kernel needs 0.31 MiB of
+      scratch instead of 1.76 MiB. Program stages have no scratch and no longer ask
+      for it. ([#295](https://github.com/KrispWaffle/intellect/pull/295))
     - `export_webgpu` stores a float32 input as float16 only when float16 holds every
       value bit for bit, so a page computes the logits a native run does. A page's
       float32 weights, such as GPT-2's, now download at full size. ([#275](https://github.com/KrispWaffle/intellect/pull/275))
@@ -194,6 +210,22 @@ collapsed. -->
 
     ### Performance
 
+    - A schedule search compiles a batch's new C, LLVM and assembly plans at once,
+      `ScheduleSearchOptions::compile_jobs` at a time (a quarter of the hardware
+      threads, 1 to 4), then checks and times them one at a time as before: a first C
+      search of the transformer example's compiles drops from 78 s to 48 to 50 s on a
+      20-thread i7-12700. Each trial's compilers hold a quarter of
+      `compile_memory_limit`, whatever the job count, and the schedule cache's key
+      changes, so selections stored before are searched again. CUDA plans still
+      compile one at a time.
+      ([#291](https://github.com/KrispWaffle/intellect/pull/291))
+    - A CUDA program, such as a training step or a `jit()` function, compiles its
+      stages as one NVRTC translation unit and loads one module. A 305-stage Adam step
+      compiles in 1.7 s instead of 6.2 s on an empty driver cache and in 0.15 s instead
+      of 1.7 s on a warm one (RTX 3060 Ti). ([#294](https://github.com/KrispWaffle/intellect/pull/294))
+    - A CUDA `jit()` function's shape specializations share one context and one
+      device copy of each captured tensor. GPT-2 at a second prompt length adds 294 MiB
+      instead of 734 MiB, or 871 MiB without a given context (RTX 3060 Ti). ([#293](https://github.com/KrispWaffle/intellect/pull/293))
     - C kernels' math functions vectorize, and a sum whose terms call one splits
       into 8 partial sums: on a Ryzen 7 7800X3D, one thread, softmax ran 1.88
       times as fast, log-softmax 1.58, gelu_tanh 1.22 and silu 3.26.
@@ -205,16 +237,27 @@ collapsed. -->
       kernel in 140 ms, against 821 and 648 ms. Only a kernel whose source is what
       the renderer writes for its plan splits.
       ([#304](https://github.com/KrispWaffle/intellect/pull/304))
-    - On x86-64 the CPU JIT compiles C with `-march=native -fno-unroll-loops`, with
-      the same bits. The transformer's training step runs in about 0.6 of the time on
-      one thread. LLVM IR keeps the base instruction set, on which its matmuls run
-      faster. The module cache key records the CPU, so a cache shared between
-      machines never loads a module built for instructions the CPU lacks.
+    - On x86-64 the CPU JIT compiles C with `-march=native -fno-unroll-loops`, and
+      without AVX-512 with `-mtune=generic` as well, with the same bits. The
+      transformer's training step runs in about 0.6 of the time on one thread on a
+      Ryzen 7 7800X3D (AVX-512), and 0.77 on an Intel Core i7-12700 (AVX2) with
+      clang 18, where C is tuned generically: Alder Lake's tuning ran its
+      two-row matmuls up to 1.8 times as long. Against main's GCC JIT, the large
+      2-D matmuls and the step run in 0.16 to 0.83 of main's time on both CPUs,
+      the matmuls with main's bits. LLVM IR keeps the base instruction set, on which its matmuls run
+      faster. The module cache key records the CPUID bits that change what
+      `-march=native` generates, so a cache shared between machines never loads
+      a module built for instructions the CPU lacks, and a hybrid CPU's core
+      types share records. Where cores differ in those bits, C keeps the base
+      instruction set.
       ([#304](https://github.com/KrispWaffle/intellect/pull/304))
     - Re-measured with clang, `Default` splits a C or LLVM sum or mean from 16
       terms instead of 32, into 8 partials or 16 from 128 terms; the 32 partials
-      from 1,024 terms are gone. A matmul takes 4 lanes at any K from 4 outputs.
-      The threads
+      from 1,024 terms are gone. A matmul takes 4 lanes at any K from 4 outputs,
+      and on x86-64 without AVX-512 a C matmul takes a second row of lanes only
+      where one matrix of its right operand holds 65,536 elements or more:
+      below 16,384 two rows ran 1.44 to 1.90 times as long on an i7-12700, and
+      at 512^3 and 1024^3 in 0.73 and 0.64 of the time. The threads
       cut, the bf16 load, the store-or-recompute costs, the select arms and the
       compile memory limit stay. Sums and means of 16 to 31 terms and of 1,024 or
       more add in another order, so they can round differently; matmul lanes
@@ -228,6 +271,10 @@ collapsed. -->
     - CUDA kernels check an input's `version` instead of comparing it with a host
       copy: a run over 1 GiB of float32 weights went from 38.9 to 3.0 ms on an
       RTX 5070, the time of its kernels, and holds 1 GiB less host memory. ([#270](https://github.com/KrispWaffle/intellect/pull/270))
+    - A WebGPU upload waits for the queue whenever 64 MiB of writes are in flight, so
+      Dawn no longer holds a staging copy of every input of a first run: the benchmark
+      suite's Stable Diffusion step peaks at 3.9 GB of host memory instead of 10.3 GB.
+      ([#289](https://github.com/KrispWaffle/intellect/pull/289))
     - A WebGPU page writes each tensor to its GPU buffer as the bytes arrive, so it
       loads weights larger than one `ArrayBuffer`, such as SmolLM2-1.7B's 3.4 GB.
       ([#275](https://github.com/KrispWaffle/intellect/pull/275))
@@ -291,6 +338,12 @@ collapsed. -->
 
     ### Fixed
 
+    - `CudaJitKernel::availability()` reports a driver that rejects NVRTC's PTX as
+      unavailable, naming both versions, so CUDA tests skip with 77 instead of failing
+      every compile. A driver older than NVRTC is checked with one load, because some
+      NVRTC releases write the previous release's PTX ISA. ([#292](https://github.com/KrispWaffle/intellect/pull/292))
+    - The module cache's trim deletes the `<16 hex>.ptx-cache` files and `.tmp-`
+      directories that the PTX cache wrote before it used the module cache. ([#292](https://github.com/KrispWaffle/intellect/pull/292))
     - `intellect --cache-dir DIR` could delete the user's files in `DIR`. ([#147](https://github.com/KrispWaffle/intellect/pull/147))
     - `intellect file.cpp` compiles the file before any header the CLI adds, so a
       macro defined before the first include takes effect. ([#195](https://github.com/KrispWaffle/intellect/pull/195))

@@ -6,6 +6,9 @@
 #include <limits>
 #include <optional>
 #include <vector>
+#if defined(_MSC_VER) && defined(_M_X64)
+#include <intrin.h>
+#endif
 
 namespace {
 using namespace schedule_detail;
@@ -422,12 +425,19 @@ StageSchedule cpu_matmul(const StagePlan &stage, genType backend, std::string &r
   StagePlan laned = stage;
   laned.schedule = unroll_flat(lanes);
   // Two rows share each load of the right operand. clang with -march=native
-  // ran them faster on every C shape measured, and slower on most LLVM ones.
-  // Where the lanes span the whole row, two rows also ran faster alone, but
-  // they made a transformer's training step 42% more C and its cache hit 35%
-  // slower for no gain in its run time
-  // (benchmarks/2026-11-22-clang-defaults/cpu-matmul).
-  if (backend == genType::C && lanes >= 8 && std::uint64_t(lanes) < mm.n && mm.m % 2 == 0)
+  // ran them faster on every C shape measured with AVX-512 (32 vector
+  // registers), and slower on most LLVM ones, which stay on the base ISA. With
+  // AVX2's 16 registers (an i7-12700, clang 18), two rows ran 1.44 to 1.90
+  // times as long where K x N is below 16,384, 0.76 to 1.48 from there to
+  // 262,143 (the same size flipping with the batch), and 0.73 and 0.64 at
+  // 512^3 and 1024^3, the largest timed. From 65,536 they ran the 105 shapes
+  // in 1.04 of the faster plan's total time, against 1.25 with one row
+  // everywhere and 1.10 with two. Larger K x N keeps two rows. Where the
+  // lanes span the whole row, two rows also ran faster alone, but they made a
+  // transformer's training step 42% more C and its cache hit 35% slower for
+  // no gain in its run time (benchmarks/2026-11-22-clang-defaults/cpu-matmul).
+  if (backend == genType::C && lanes >= 8 && std::uint64_t(lanes) < mm.n && mm.m % 2 == 0 &&
+      cpu_two_matmul_rows(mm.k, mm.n, cpu_32_vector_registers()))
     return unroll_axis(laned, static_cast<int>(stage.value->shape.size()) - 2, 2);
   return laned.schedule;
 }
@@ -495,4 +505,24 @@ StageSchedule default_recipe(const StagePlan &stage, genType backend, const Stor
   }
   return scalar(reason, backend == genType::WGSL ? "WGSL renders other stages as scalar loops"
                                                  : "scalar elementwise or reduction stage");
+}
+
+bool cpu_32_vector_registers() {
+#if defined(__x86_64__) || defined(_M_X64)
+#ifdef _MSC_VER
+  static const bool wide = [] {
+    int regs[4];
+    __cpuidex(regs, 1, 0);
+    if (!(regs[2] & (1 << 27)))
+      return false;
+    __cpuidex(regs, 7, 0);
+    return (regs[1] & (1 << 16)) && (_xgetbv(0) & 0xE6) == 0xE6;
+  }();
+#else
+  static const bool wide = (__builtin_cpu_init(), __builtin_cpu_supports("avx512f"));
+#endif
+  return wide;
+#else
+  return true;
+#endif
 }

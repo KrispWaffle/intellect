@@ -576,7 +576,7 @@ a nonempty output and K of at least 1. On C and LLVM:
 
 | # | Condition | Transformations | Measured in |
 |---|---|---|---|
-| 1 | 8 divides N | `{Unroll, 0, L}`, L the widest of 32, 16 and 8 that divides N; on C, where L is below N and 2 divides M, those lanes in two rows: `unroll_axis` of 2 along M after them | [CPU matmul selection](#cpu-matmul-selection) |
+| 1 | 8 divides N | `{Unroll, 0, L}`, L the widest of 32, 16 and 8 that divides N; on C, where L is below N, 2 divides M and the host is not x86-64 without AVX-512, those lanes in two rows: `unroll_axis` of 2 along M after them | [CPU matmul selection](#cpu-matmul-selection) |
 | 2 | 4 or more outputs | `{Unroll, 0, 4}` | [CPU matmul selection](#cpu-matmul-selection) |
 
 A CUDA reduction:
@@ -1286,7 +1286,10 @@ K and N of one of its matrices ([batched CPU blocks](#batched-cpu-blocks)):
   divides N. Its lanes lie along one output row, share that row's element of
   the left operand and read neighboring elements of the right one. On C,
   where those lanes are fewer than N and 2 divides M, the block takes them in
-  two rows, which share each element of the right operand they read
+  two rows, except on a host with 16 vector registers (x86-64 without
+  AVX-512) where one matrix of the right operand holds fewer than 65,536
+  elements (`cpu_two_matmul_rows`). The two rows share each element of the
+  right operand they read
   ([lanes in two rows](#lanes-in-two-rows)).
 - Elsewhere it has 4 lanes, from 4 outputs: a group of 4 may cross into the
   next row, where each lane reads its own operands, and a
@@ -1371,6 +1374,31 @@ stays for another reason: two rows of whole-row lanes made a two-layer
 transformer's training step 1.65 MB of C instead of 1.16 MB and its cache hit
 67 ms instead of 51, for no gain in its run time
 ([benchmark](https://github.com/KrispWaffle/intellect/tree/main/benchmarks/2026-11-22-clang-defaults/README.md#matmul-lanes-and-two-rows)).
+
+The same sweep on an Intel Core i7-12700, which has AVX2's 16 vector
+registers and no AVX-512, with clang 18.1.3, timed two rows on C where the
+lanes are fewer than N against one matrix's K x N of the right operand:
+
+| K x N | Shapes | Two rows over one row |
+|---|---:|---|
+| below 16,384 | 53 | 1.44 to 1.90 (median 1.67) |
+| 16,384 to 262,143 | 50 | 0.76 to 1.48 (median 1.14); one size runs either way as the batch changes |
+| 262,144 (512^3) and 1,048,576 (1024^3) | 2 | 0.73 and 0.64 |
+
+Taking two rows from K x N = 65,536 ran the 105 shapes in 1.04 of the faster
+plan's total time, against 1.25 with one row everywhere and 1.10 with two
+everywhere. So with 16 vector registers C takes two rows from 65,536 elements
+of the right operand per matrix, and above 1,048,576, the largest timed, it
+keeps them. With 32 (AVX-512, and every target but x86-64) it takes them at
+any size: on the Ryzen two rows made a two-layer transformer's training step
+run in 4.27 ms instead of 6.1 on one thread. With these plans, and C tuned
+generically without AVX-512, the 256^3 to 1024^3 matmuls,
+`relu(x @ w + b)` (512x1024x1024) and that step ran in 0.27 to 0.83 of main's
+time on the i7 and 0.16 to 0.83 on the Ryzen, at 1 and 16 threads, against
+main's GCC JIT
+([benchmark](https://github.com/KrispWaffle/intellect/tree/main/benchmarks/2026-11-23-two-rows-vs-main/README.md)).
+The plan then depends on the host, its bits do not
+([benchmark](https://github.com/KrispWaffle/intellect/tree/main/benchmarks/2026-11-22-clang-defaults/README.md#second-cpu)).
 
 ### Batched CPU blocks
 
@@ -2572,22 +2600,48 @@ The search has no limit on its rounds. It ends when:
   so it means the same for a kernel of microseconds and one of seconds;
 - a `budget`, when one is set, is spent. A search has none by default. A
   budget bounds the time spent compiling and measuring and is checked before
-  each batch, each compile and each timing round, so a search overruns it by
-  at most one of those. The unfinished batch is dropped, the selection so far
-  stands, and `complete` is false. A budget of 0 returns the requested kernel
-  without compiling anything.
+  each batch, each set of plans compiled at once (below) and each timing
+  round, so a search overruns it by at most one of those: with the default
+  compile jobs, one batch's compiles and their checks. The unfinished batch is dropped, the
+  selection so far stands, and `complete` is false. A budget of 0 returns the
+  requested kernel without compiling anything.
 
 `ScheduleSearch::rounds` counts the rounds that measured a plan.
 
 A trial's native compile (C and LLVM) may take `compile_timeout`, 10 s by
 default, or the `options.native.compile_timeout` the search was given if that
-is shorter, and holds at most the `options.native.compile_memory_limit` the
-search was given. A compile that runs longer or holds more is stopped and its
-plan is rejected like one that fails to compile, and the search goes on with
-the next plan. A compiler that catches SIGABRT, as GCC does, gets up to a
+is shorter, and each of its two compilers holds at most a quarter of the
+`options.native.compile_memory_limit` the search was given, so a batch's four
+plans compiled at once hold together what one kernel's compile may. The check
+of a kernel of several stages with its stages' selections compiles alone and
+holds the whole limit. A compile that runs longer or holds more is stopped and
+its plan is rejected like one that fails to compile, and the search goes on
+with the next plan. A compiler that catches SIGABRT, as GCC does, gets up to a
 second more to report where it was.
 NVRTC compiles CUDA plans inside the process and cannot be stopped, so CUDA
 trials have no compile timeout.
+
+A batch's new native plans (C, LLVM and assembly) compile at once,
+`compile_jobs` of them at a time (`ScheduleSearchOptions::compile_jobs`). Each
+plan runs two compilers, its kernel's and its entry's. The default is a
+quarter of the machine's hardware threads, from 1 to 4, so the compilers take
+at most half the threads, and a machine of 16 or more compiles a whole batch
+at once. Set it lower on a machine that builds or tests at the same time; for
+the compile search, pass it to `set_compile_search`. The plans are then
+checked and timed one at a time, as before. A plan's compile limits do not
+depend on the job count, so the job count changes no plan's compile outcome,
+and for the same timings the same plans are measured and selected and the same
+record is stored, unless a `budget` ends the search. Only `compile_timeout`,
+which counts wall time, can reject a plan sooner on a loaded machine, as it
+already could. CUDA plans compile one at a time: `CudaJitKernel::compile`
+holds its context's lock from NVRTC to the module load, and every plan of a
+search shares one context. On an Intel Core i7-12700 (20 threads, so four
+jobs), compiles took 75 to 81% of a first C search of the transformer
+example's kernels and Adam step, with GCC 13.3 and with clang 18, and four
+jobs cut that search from 78 s to 48 to 50 s. Its LLVM step, whose kernels
+share most stages so that the JIT cache answers most trials within the run,
+gained 1.5%
+([benchmarks/2026-11-22-search-compile-share](https://github.com/KrispWaffle/intellect/tree/main/benchmarks/2026-11-22-search-compile-share)).
 
 Each new plan is rendered and compiled like any other kernel, then run twice
 on the values the kernel's input tensors hold, into an output filled with a
@@ -2669,7 +2723,8 @@ compiling or running anything and reports `cache_hit`. The key covers:
   the architecture), the thread count, the compile memory limit and the JIT
   compiler's path, size and modification time
 - on CUDA, the device's name
-- the intellect version, and the search's own, raised when its moves change
+- the intellect version, and the search's own, raised when its moves or what
+  its trials may hold change
 
 Input values are not part of the key. A record is text: the line
 `intellect-schedule-moves-2`, then one line per stage with the schedules the

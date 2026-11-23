@@ -53,7 +53,7 @@ struct GraphCompileOptions {
 struct CudaExecutionOptions {
   std::optional<CudaContext> context;
   bool reuse_device_buffers = true;
-  bool reuse_scratch = false;
+  bool reuse_scratch = true;
   CudaTuneOptions tune;
   bool graphs = false; // CudaJitOptions::graphs
   bool stage_timing = false; // CudaJitOptions::stage_timing

@@ -19,6 +19,7 @@
 #include <cstdlib>
 #include <cstring>
 #include <functional>
+#include <future>
 #include <map>
 #include <mutex>
 #include <numeric>
@@ -26,6 +27,7 @@
 #include <sstream>
 #include <stdexcept>
 #include <string>
+#include <thread>
 #include <utility>
 #if defined(__x86_64__) || defined(_M_X64) || defined(__i386__) || defined(_M_IX86)
 #ifdef _MSC_VER
@@ -214,7 +216,7 @@ std::optional<std::string> cache_key(const GeneratedKernel &requested, Device de
       digest.update(std::to_string(s.size()) + ":");
       digest.update(s);
     };
-    text("intellect-schedule-search-3");
+    text("intellect-schedule-search-4");
     text(INTELLECT_VERSION);
     text(std::to_string(static_cast<int>(requested.backend)));
     text(std::to_string(static_cast<int>(sum_order(requested.schedule, requested.backend))));
@@ -310,6 +312,8 @@ void validate(const ScheduleSearchOptions &search) {
     reject("budget must not be negative");
   if (search.compile_timeout.count() <= 0)
     reject("compile_timeout must be positive");
+  if (search.compile_jobs < 1)
+    reject("compile_jobs must be at least 1");
 }
 
 std::function<bool()> expiry(const ScheduleSearchOptions &search) {
@@ -389,6 +393,11 @@ constexpr int confirming_rounds = 7;
 fs::path default_schedule_cache_directory() {
   const auto root = user_cache_directory();
   return root.empty() ? root : root / "schedules";
+}
+
+int default_compile_jobs() {
+  return static_cast<int>(std::clamp<unsigned>(std::thread::hardware_concurrency() / 4, 1,
+                                               schedule_search_detail::batch_moves));
 }
 
 namespace schedule_search_detail {
@@ -502,6 +511,7 @@ struct Bench::Impl {
   CompileOptions options;
   std::function<bool()> expired;
   std::chrono::milliseconds compile_timeout;
+  int compile_jobs = 1;
   HoldInputs hold_inputs;
   std::shared_ptr<void> held_inputs;
   bool cuda = false;
@@ -590,16 +600,59 @@ struct Bench::Impl {
                tolerance * std::max(std::abs(double(want)), scale);
   }
 
-  Bench::Trial compile(std::string key, const KernelPlan &plan,
-                       const std::function<GeneratedKernel(KernelPlan)> &render) {
-    Bench::Trial trial{std::move(key)};
+  struct Built {
+    std::string source;
+    std::optional<Kernel> kernel;
+    std::string error;
+  };
+
+  Built build(const KernelPlan &plan, const std::function<GeneratedKernel(KernelPlan)> &render,
+              std::uint64_t memory_limit) const {
+    Built built;
     try {
       CompileOptions capped = options;
-      if (!cuda && requested.backend != Backend::WGSL)
+      if (!cuda && requested.backend != Backend::WGSL) {
         capped.native.compile_timeout = std::min(capped.native.compile_timeout, compile_timeout);
+        capped.native.compile_memory_limit = memory_limit;
+      }
       GeneratedKernel generated = render(plan);
-      trial.source = generated.source;
-      Kernel kernel = Kernel::compile(std::move(generated), capped);
+      built.source = generated.source;
+      built.kernel = Kernel::compile(std::move(generated), capped);
+    } catch (const std::exception &error) {
+      built.error = error.what();
+    }
+    return built;
+  }
+
+  std::uint64_t batch_memory_limit() const { return options.native.compile_memory_limit / batch_moves; }
+
+  std::vector<Built> build_all(const std::vector<const KernelPlan *> &plans,
+                               const std::function<GeneratedKernel(KernelPlan)> &render) const {
+    std::vector<Built> built;
+    if (plans.size() == 1) {
+      built.push_back(build(*plans[0], render, batch_memory_limit()));
+      return built;
+    }
+    std::vector<std::future<Built>> builds;
+    for (const KernelPlan *plan : plans)
+      builds.push_back(std::async(std::launch::async, [&, plan] {
+        QuietCapture quiet;
+        return build(*plan, render, batch_memory_limit());
+      }));
+    for (auto &future : builds)
+      built.push_back(future.get());
+    return built;
+  }
+
+  Bench::Trial check(std::string key, const KernelPlan &plan, Built built) {
+    Bench::Trial trial{std::move(key), {}, std::move(built.source)};
+    if (!built.kernel) {
+      ++rejected;
+      trial.rejected = std::move(built.error);
+      return trial;
+    }
+    try {
+      const Kernel &kernel = *built.kernel;
       const double tolerance = reorder_tolerance(
           requested.plan, plan, sum_order(requested.schedule, requested.backend));
       std::vector<float> first;
@@ -621,7 +674,7 @@ struct Bench::Impl {
                                        float_text(first[i]) + ", then " + float_text(output[i]));
       }
       ++measured;
-      trial.kernel = std::move(kernel);
+      trial.kernel = std::move(built.kernel);
     } catch (const std::exception &error) {
       ++rejected;
       trial.rejected = error.what();
@@ -631,7 +684,7 @@ struct Bench::Impl {
 };
 
 Bench::Bench(GeneratedKernel requested, CompileOptions options, std::function<bool()> expired,
-             std::chrono::milliseconds compile_timeout, HoldInputs hold_inputs)
+             std::chrono::milliseconds compile_timeout, HoldInputs hold_inputs, int compile_jobs)
     : impl(std::make_unique<Impl>()) {
   GenerateOptions generate;
   generate.backend = requested.backend;
@@ -642,6 +695,7 @@ Bench::Bench(GeneratedKernel requested, CompileOptions options, std::function<bo
     return kernel_detail::render_plan(std::move(plan), generate);
   };
   impl->cuda = requested.backend == Backend::CUDA;
+  impl->compile_jobs = impl->cuda ? 1 : compile_jobs;
   impl->requested = std::move(requested);
   impl->options = std::move(options);
   impl->expired = std::move(expired);
@@ -671,24 +725,37 @@ std::vector<std::optional<double>> Bench::time(const std::vector<KernelPlan> &pl
       return {};
     p.prepare();
   }
-  std::vector<Trial> batch;
-  for (const auto &plan : plans) {
-    auto key = encode(plan);
-    auto known = std::find_if(p.trials.begin(), p.trials.end(),
-                              [&](const Trial &trial) { return trial.key == key; });
-    if (known != p.trials.end()) {
-      batch.push_back(std::move(*known));
-      p.trials.erase(known);
+  std::vector<std::optional<Trial>> batch(plans.size());
+  std::vector<size_t> fresh;
+  for (size_t i = 0; i < plans.size(); ++i) {
+    const auto key = encode(plans[i]);
+    const auto known = std::find_if(p.trials.begin(), p.trials.end(),
+                                    [&](const Trial &trial) { return trial.key == key; });
+    if (known == p.trials.end()) {
+      fresh.push_back(i);
       continue;
     }
+    batch[i] = std::move(*known);
+    p.trials.erase(known);
+  }
+  const auto jobs = static_cast<size_t>(p.compile_jobs);
+  for (size_t at = 0; at < fresh.size(); at += jobs) {
     if (p.expired()) {
       for (auto &trial : batch)
-        p.trials.push_back(std::move(trial));
+        if (trial)
+          p.trials.push_back(std::move(*trial));
       return {};
     }
-    batch.push_back(p.compile(std::move(key), plan, render));
+    std::vector<const KernelPlan *> wave;
+    for (size_t k = at; k < std::min(at + jobs, fresh.size()); ++k)
+      wave.push_back(&plans[fresh[k]]);
+    auto built = p.build_all(wave, render);
+    for (size_t k = 0; k < wave.size(); ++k)
+      batch[fresh[at + k]] = p.check(encode(*wave[k]), *wave[k], std::move(built[k]));
   }
-  p.trials = std::move(batch);
+  p.trials.clear();
+  for (auto &trial : batch)
+    p.trials.push_back(std::move(*trial));
   if (p.expired())
     return {};
 
@@ -734,7 +801,8 @@ Bench::Verdict Bench::check(const KernelPlan &plan) {
     p.prepare();
   if (p.expired())
     return Verdict::Expired;
-  return p.compile(encode(plan), plan, render).kernel ? Verdict::Accepted : Verdict::Rejected;
+  return p.check(encode(plan), plan, p.build(plan, render, p.options.native.compile_memory_limit)).kernel ? Verdict::Accepted
+                                                                           : Verdict::Rejected;
 }
 
 std::optional<Bench::Confirmation> Bench::confirm(const KernelPlan &requested,
@@ -793,7 +861,8 @@ static ScheduleSearch search_kernel(GeneratedKernel requested, const CompileOpti
   const std::uint64_t traced = viz::search_begin(viz_kernel, viz_stage);
   QuietCapture quiet;
   const auto expired = expiry(search);
-  Bench bench(requested, options, expired, search.compile_timeout, std::move(hold_inputs));
+  Bench bench(requested, options, expired, search.compile_timeout, std::move(hold_inputs),
+              search.compile_jobs);
   const auto selected = [&](const KernelPlan &plan) {
     if (same_schedules(plan, requested.plan))
       return requested;
@@ -992,7 +1061,10 @@ void search_program(program_detail::ProgramPlan &plan, CompileOptions &options,
   using program_detail::ValueId;
   if (plan.stages.empty() || plan.stages[0].kernel.backend == Backend::WGSL || unsearched(options))
     return;
-  const CompileOptions trial = trial_options(options, plan.stages[0].kernel.backend);
+  CompileOptions trial = trial_options(options, plan.stages[0].kernel.backend);
+  // Every trial is a one-stage kernel, which has no scratch to share.
+  if (trial.device && trial.device->kind() == Device::Kind::CUDA)
+    trial.cuda.reuse_scratch = false;
   std::vector<size_t> producer(plan.values.size(), plan.stages.size());
   for (size_t s = 0; s < plan.stages.size(); ++s)
     for (size_t i = 0; i < plan.stages[s].kernel.bindings.size(); ++i)

@@ -1,0 +1,21 @@
+ 05:41:55 up 12 days,  6:44,  2 users,  load average: 1.15, 2.29, 2.97
+NVIDIA GeForce RTX 3060 Ti, 575.57.08
+train layers 2 driver cache cold process 1: library compile 1715.88 ms (driver cache as found)
+train layers 2 driver cache warm process 1: library compile 150.652 ms (driver cache as found)
+forward layers 2 driver cache cold process 1: library compile 745.085 ms (driver cache as found)
+forward layers 2 driver cache warm process 1: library compile 95.6425 ms (driver cache as found)
+train layers 4 driver cache cold process 1: library compile 3105.93 ms (driver cache as found)
+train layers 4 driver cache warm process 1: library compile 206.342 ms (driver cache as found)
+train layers 2 driver cache cold process 2: library compile 1721.92 ms (driver cache as found)
+train layers 2 driver cache warm process 2: library compile 154.551 ms (driver cache as found)
+forward layers 2 driver cache cold process 2: library compile 738.511 ms (driver cache as found)
+forward layers 2 driver cache warm process 2: library compile 100.222 ms (driver cache as found)
+train layers 4 driver cache cold process 2: library compile 3119.63 ms (driver cache as found)
+train layers 4 driver cache warm process 2: library compile 214.003 ms (driver cache as found)
+train layers 2 driver cache cold process 3: library compile 1732.36 ms (driver cache as found)
+train layers 2 driver cache warm process 3: library compile 152.896 ms (driver cache as found)
+forward layers 2 driver cache cold process 3: library compile 741.554 ms (driver cache as found)
+forward layers 2 driver cache warm process 3: library compile 100.093 ms (driver cache as found)
+train layers 4 driver cache cold process 3: library compile 3174.3 ms (driver cache as found)
+train layers 4 driver cache warm process 3: library compile 226.234 ms (driver cache as found)
+ 05:42:17 up 12 days,  6:44,  2 users,  load average: 1.27, 2.24, 2.94

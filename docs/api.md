@@ -117,7 +117,7 @@ CUDA driver library; see [Nerve](nerve.md) for where it runs.
 | `native` | CPU only. The `JitOptions` compiler path, work root, 60-second compile timeout, artifact-retention, module cache and `shared_library` settings. |
 | `cuda.context` | CUDA only. An optional shared `CudaContext`; its ordinal must equal the selected device. It does not select that device. |
 | `cuda.reuse_device_buffers` | True; CUDA host execution retains allocations and skips [unchanged inputs](cuda.md#unchanged-inputs): a kernel skips a tensor input, and a `jit()` function a captured tensor, whose `version` has not moved since its last upload. |
-| `cuda.reuse_scratch` | False; CUDA scratch sharing is opt-in. |
+| `cuda.reuse_scratch` | True; a kernel's scratch bindings share memory when their lifetimes allow ([scratch sharing](cuda.md#scratch-sharing-versus-allocation-retention)). A program's stages have no scratch, so `jit()` functions and training steps ignore it. |
 | `cuda.tune` | Disabled with a 250 ms budget; CUDA tuning is opt-in. |
 | `cuda.graphs` | False; replaying each kernel's launches as a [CUDA graph](cuda.md#cuda-graph-replay) is opt-in. |
 | `cuda.stage_timing` | False; per-launch GPU times in `timings().stage_ms` are opt-in ([stage timing](cuda.md#per-stage-timing)). Cannot be combined with `cuda.graphs`. |
@@ -270,7 +270,10 @@ specialization holds the values live at once rather than every value.
   when its `version` moved since its last upload
   ([unchanged inputs](cuda.md#unchanged-inputs)), so unchanged parameters stay
   on the device without a host copy or a comparison. It then runs the program's stages on one
-  stream and downloads each output. Set `compile.cuda.graphs` to replay a
+  stream and downloads each output. The function's specializations run in one
+  context, `compile.cuda.context` or one its first trace creates, and share one
+  device copy of each captured ARRAY tensor, so another input shape adds only
+  its own values ([measurements](https://github.com/KrispWaffle/intellect/tree/main/benchmarks/2026-11-22-jit-captured-copies)). Set `compile.cuda.graphs` to replay a
   call's launches as one CUDA graph. The program needs persistent device
   buffers and does not support tuning, so the constructor rejects
   `compile.cuda.tune.enabled`,
@@ -700,16 +703,36 @@ unset the default is empty. An empty directory disables the cache, so every
 build runs the compiler.
 
 A build's key is the SHA-256 of the intellect version, the process's
-architecture, on x86-64 the CPU as CPUID reports it, the compiler's path as
+architecture, on x86-64 the CPU (below), the compiler's path as
 given or found, its file's canonical path, size and modification time, the
 compiler arguments, and every source file's name and text, before any split:
 a record holds the objects of however many files the miss compiled, and a hit
-loads them without splitting the source again. The CPU part holds
-the leaves and register state that `-march=native` resolves from, so a record
-compiled for one CPU model, in a cache directory that several machines share,
-is never found by a process on a CPU that lacks its instructions. It leaves
-out the core's APIC ID, so every core of one machine, including a hybrid
-CPU's performance and efficiency cores, finds the same records. The arguments differ between objects (`-c`) and a shared
+loads them without splitting the source again.
+
+The CPU part describes what code compiled with `-march=native` may use. It
+holds the CPUID and XCR0 bits that can change the code clang generates from
+intellect's C, which holds no intrinsics or assembly: the vendor, family and
+model that pick the CPU's tuning, the instruction sets clang emits on its own
+(SSE to AVX-512, AVX10 and APX, FMA, BMI and the like), and the vector state
+the OS saves, as clang 18 to 22 read them. A record compiled for one CPU, in a
+cache directory that several machines share, is then never found by a
+process on a CPU that lacks its instructions. Every other bit is left out,
+because it does not change the code and can differ between the cores of one
+CPU: instructions only an intrinsic or assembly emits (WBNOINVD, which an
+Intel Core Ultra 9 285H's low-power cores lack, PTWRITE, AES, SHA, AMX,
+XSAVE and others), and data that is not a feature, such as the APIC ID, the
+stepping, the cache and topology leaves, the hybrid core type (leaf 0x1A) and
+Processor Trace's capabilities, which differ between an Intel Core
+i7-12700's performance and efficiency cores. So every core of those CPUs
+finds the same records.
+
+clang resolves `native` on whichever core runs it, and the compiler, the
+calling thread and the thread pool may run on any core the process can be
+moved to. So before its first compile the JIT reads the key on every such CPU
+(each one a thread can be pinned to, on Linux and Windows), which takes about
+0.5 ms on 16 CPUs. If two cores give different keys, or a CPU cannot be
+visited, C compiles for the base instruction set, without `-march=native`,
+so no thread can meet an instruction its core lacks. The arguments differ between objects (`-c`) and a shared
 library (`-shared`), so each has its own records, and records written before
 in-memory loading, which hold shared libraries, still serve only
 `shared_library` builds. On a hit the JIT loads the stored objects, or copies
@@ -1466,13 +1489,14 @@ intellect examples/training/mnist.cpp DIR
 - `ir.cpp` prints the internal graph and linearized IR before and after
   optimization for matmul + broadcast bias + row reduction. Its final section
   prints explicit CPU/CUDA schedules and CUDA launch metadata; it requires no GPU.
-- `emit_program.cpp` writes a complete C program (the kernel plus a `main` that
-  fills the inputs from `k.bindings`) that you can compile and run:
+- `emit_program.cpp` exports a small program as C with
+  [`export_c`](c-export.md), and `emit_program_main.c` is a C `main` that
+  loads its weights and calls it:
 
 ```sh
-intellect examples/codegen/emit_program.cpp build/program.c
-gcc -std=c11 build/program.c -o build/program
-build/program    # -2 -2 10 4 10
+intellect export examples/codegen/emit_program.cpp -o build/normalize
+cc -std=c99 -I build/normalize examples/codegen/emit_program_main.c build/normalize/normalize.c -lm -o build/normalize/program
+(cd build/normalize && ./program)    # -2 -2 10 4 10
 ```
 
 `examples/training/` trains models:
@@ -1502,7 +1526,7 @@ builds, by default when intellect is the top-level project. Turn them off with
 `-DINTELLECT_BUILD_EXAMPLES=OFF`, which also skips the example tests. CTest runs
 the `basics/`, `codegen/` and `training/` examples through the CLI, apart from
 `basics/user_kernel.cpp`, and it also
-compiles and runs the `emit_program` output. Of `examples/webgpu/`, `smollm.hpp`
+compiles and runs `emit_program_main.c` with the `emit_program` export. Of `examples/webgpu/`, `smollm.hpp`
 runs in `webgpu.smollm_cache` on a small random model, and `webgpu.pages` opens
 the three chat and image pages in headless Chromium with model loads that fail.
 

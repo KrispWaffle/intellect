@@ -998,7 +998,17 @@ public:
       group_of.insert(group_of.end(), groups[g].size(), g);
     }
   }
-  std::vector<TensorPtr> step_inputs() const override { return learning_rates; }
+  std::vector<TensorPtr> step_inputs() const final {
+    std::vector<TensorPtr> inputs;
+    for (const auto &[name, input] : named_step_inputs()) inputs.push_back(input);
+    return inputs;
+  }
+  virtual std::vector<std::pair<std::string, TensorPtr>> named_step_inputs() const {
+    std::vector<std::pair<std::string, TensorPtr>> inputs;
+    for (size_t g = 0; g < learning_rates.size(); ++g)
+      inputs.emplace_back(learning_rates.size() == 1 ? "lr" : "lr_" + std::to_string(g), learning_rates[g]);
+    return inputs;
+  }
   void fix_accumulation(int steps) noexcept { accumulation = steps; }
   void refresh_inputs() override {
     for (size_t g = 0; g < rates.size(); ++g)
@@ -1424,11 +1434,13 @@ detail::TrainingRecipe detail::prepare_recipe(Optimizer &optimizer,
       recipe.updates.push_back(std::move(assignment));
       recipe.update_labels.push_back("param " + std::to_string(i) + " update " +
                                      std::to_string(index++));
+      recipe.update_parameter_indices.push_back(i);
     }
     if (accumulating) {
       recipe.updates.push_back({builtin->accumulated[i],
                                 where(builtin->apply, tensor(0.0f), sums[i])});
       recipe.update_labels.push_back("param " + std::to_string(i) + " accumulated gradient");
+      recipe.update_parameter_indices.push_back(i);
     }
   }
   if (builtin) {
@@ -1454,6 +1466,31 @@ CompiledFunction detail::step_function(const TrainingRecipe &recipe,
   }
   return CompiledFunction([results](const TensorList &) { return results; },
                           std::move(function));
+}
+
+CProgram step_program(Optimizer &optimizer, const TensorPtr &loss) {
+  auto recipe = detail::prepare_recipe(optimizer, loss, false);
+  if (!recipe.owns_optimizer_state)
+    throw std::invalid_argument("step_program: a custom optimizer runs host code before each update; "
+                                "export a step of SGD, Adam, AdamW or RMSprop");
+  detail::recipe_compiled(recipe);
+  CProgram program;
+  program.results = {{"loss", loss}};
+  for (auto &input : static_cast<const detail::BuiltinState &>(*recipe.state).named_step_inputs())
+    program.inputs.emplace_back(std::move(input));
+  if (recipe.accumulation_steps > 1) program.inputs.emplace_back("apply", recipe.step_inputs.back());
+  for (size_t k = 0; k < recipe.resampled.size(); ++k)
+    program.inputs.emplace_back("seed_" + std::to_string(k), recipe.resampled[k]);
+  std::vector<size_t> arrays(recipe.parameters.size());
+  for (size_t u = 0; u < recipe.updates.size(); ++u) {
+    const size_t i = recipe.update_parameter_indices[u];
+    const std::string parameter = "param_" + std::to_string(i);
+    const auto &[target, value] = recipe.updates[u];
+    program.state.push_back(
+        {target == recipe.parameters[i] ? parameter : parameter + "_state_" + std::to_string(arrays[i]++),
+         target, value});
+  }
+  return program;
 }
 
 TrainStep Optimizer::compile(const TensorPtr &loss,
@@ -1667,9 +1704,9 @@ struct Adam::State : detail::BuiltinState {
       v.push_back(zeros(p->shape));
     }
   }
-  std::vector<TensorPtr> step_inputs() const override {
-    auto inputs = BuiltinState::step_inputs();
-    inputs.insert(inputs.begin(), {correction1, correction2});
+  std::vector<std::pair<std::string, TensorPtr>> named_step_inputs() const override {
+    auto inputs = BuiltinState::named_step_inputs();
+    inputs.insert(inputs.begin(), {{"correction1", correction1}, {"correction2", correction2}});
     return inputs;
   }
   void correct(std::int64_t t) noexcept {

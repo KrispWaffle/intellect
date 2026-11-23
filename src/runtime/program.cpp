@@ -281,7 +281,9 @@ struct ProgramExecutor::Impl {
 };
 ProgramExecutor::ProgramExecutor(ProgramPlan plan, const CompileOptions &options,
                                std::vector<std::pair<ValueId, ValueId>> swaps, InputStorage inputs,
-                               std::span<const ValueId> owned_inputs)
+                               std::span<const ValueId> owned_inputs,
+                               std::shared_ptr<cuda_detail::CapturedCopies> captured,
+                               std::span<const ValueId> captured_values)
     : impl(std::make_unique<Impl>()) {
   const auto generated = generate_options(options);
   for (const auto &stage : plan.stages)
@@ -291,6 +293,9 @@ ProgramExecutor::ProgramExecutor(ProgramPlan plan, const CompileOptions &options
     reject("borrowed inputs require the CPU");
   if (inputs != InputStorage::Borrowed && !owned_inputs.empty())
     reject("owned inputs require borrowed inputs");
+  if ((captured || !captured_values.empty()) &&
+      options.device.value_or(Device::cpu()).kind() != Device::Kind::CUDA)
+    reject("captured copies require a CUDA device");
   impl->plan = std::move(plan);
   impl->viz_id = viz::program(impl->plan, generated);
   const auto before = source_capture::last_id;
@@ -315,7 +320,6 @@ ProgramExecutor::ProgramExecutor(ProgramPlan plan, const CompileOptions &options
     cuda.device = options.device.value_or(Device::cpu()).ordinal();
     cuda.context = options.cuda.context;
     cuda.reuse_device_buffers = options.cuda.reuse_device_buffers;
-    cuda.reuse_scratch = options.cuda.reuse_scratch;
     cuda.tune = options.cuda.tune;
     cuda.graphs = options.cuda.graphs;
     cuda.stage_timing = options.cuda.stage_timing;
@@ -323,7 +327,7 @@ ProgramExecutor::ProgramExecutor(ProgramPlan plan, const CompileOptions &options
     impl->lane = "CUDA device " + std::to_string(cuda.device);
     viz::Span span("compile", impl->viz_id, impl->lane);
     impl->cuda = std::make_unique<cuda_detail::ProgramExecutor>(
-        impl->plan, cuda, std::move(swaps));
+        impl->plan, cuda, std::move(swaps), std::move(captured), captured_values);
   }
   impl->first_id = before + 1;
   impl->last_id = source_capture::last_id;

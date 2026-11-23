@@ -1,0 +1,40 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>Stable Diffusion step timing</title>
+<script type="module">
+  // Loads the exported Stable Diffusion page's worker, generates ?rounds=
+  // images of ?steps= steps, and posts the worker's timings to /report.
+  const params = new URLSearchParams(location.search);
+  const steps = Number(params.get('steps') || 20), rounds = Number(params.get('rounds') || 1);
+  const report = (body) => fetch('report', { method: 'POST', body: JSON.stringify(body) });
+  try {
+    // The first request after Chromium starts can return null.
+    let adapter = null;
+    for (let i = 0; i < 40 && !adapter; i++) {
+      adapter = await navigator.gpu?.requestAdapter({ powerPreference: 'high-performance' });
+      if (!adapter) await new Promise((done) => setTimeout(done, 250));
+    }
+    if (!adapter) throw new Error('no WebGPU adapter');
+    if (adapter.info.isFallbackAdapter) throw new Error('only a fallback adapter');
+    const start = performance.now();
+    const result = { adapter: `${adapter.info.vendor} ${adapter.info.architecture}`, steps: [], images: [] };
+    const worker = new Worker('worker.js', { type: 'module' });
+    const generate = () => worker.postMessage({ prompt: 'a photo of an astronaut riding a horse', steps, guidance: 7.5, seed: 1 });
+    worker.onmessage = ({ data }) => {
+      if (data.error) report({ ...result, error: data.error });
+      if (data.ready) {
+        result.load_seconds = (performance.now() - start) / 1000;
+        generate();
+      }
+      if (data.step) result.steps.push(data.step.seconds);
+      if (data.image) {
+        result.images.push(data.seconds);
+        if (result.images.length < rounds) generate();
+        else report(result);
+      }
+    };
+    worker.onerror = (event) => report({ ...result, error: event.message || 'the worker did not load' });
+  } catch (error) {
+    report({ error: error.message });
+  }
+</script>
