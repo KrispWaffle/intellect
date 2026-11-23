@@ -706,24 +706,29 @@ a record holds the objects of however many files the miss compiled, and a hit
 loads them without splitting the source again.
 
 The CPU part describes what code compiled with `-march=native` may use. It
-holds exactly the CPUID and XCR0 bits that clang reads to resolve `native`
-(LLVM 18 to 22): the instruction set flags, the vendor, family and model that
-pick the CPU's tuning, and the register state the OS saves. A record compiled
-for one CPU, in a cache directory that several machines share, is then never
-found by a process on a CPU that lacks its instructions. Every other bit is
-left out, because it does not change the code and can differ between the
-cores of one CPU: the APIC ID, the stepping, the cache and topology leaves,
-the hybrid core type (leaf 0x1A), and Processor Trace's capabilities, which
-differ between an Intel Core i7-12700's performance and efficiency cores. So
-every core of a hybrid CPU finds the same records.
+holds the CPUID and XCR0 bits that can change the code clang generates from
+intellect's C, which holds no intrinsics or assembly: the vendor, family and
+model that pick the CPU's tuning, the instruction sets clang emits on its own
+(SSE to AVX-512, AVX10 and APX, FMA, BMI and the like), and the vector state
+the OS saves, as clang 18 to 22 read them. A record compiled for one CPU, in a
+cache directory that several machines share, is then never found by a
+process on a CPU that lacks its instructions. Every other bit is left out,
+because it does not change the code and can differ between the cores of one
+CPU: instructions only an intrinsic or assembly emits (WBNOINVD, which an
+Intel Core Ultra 9 285H's low-power cores lack, PTWRITE, AES, SHA, AMX,
+XSAVE and others), and data that is not a feature, such as the APIC ID, the
+stepping, the cache and topology leaves, the hybrid core type (leaf 0x1A) and
+Processor Trace's capabilities, which differ between an Intel Core
+i7-12700's performance and efficiency cores. So every core of those CPUs
+finds the same records.
 
-clang resolves `native` on whichever core runs it, and the thread pool runs
-stages on every core. So the JIT reads the key on each CPU the process may
-use (its affinity on Linux and Windows) before its first compile, which takes
-about 0.5 ms on 16 CPUs. If two cores give different keys, C compiles for the
-base instruction set, without `-march=native`, so no thread can meet an
-instruction its core lacks. Intel's and AMD's hybrid CPUs report one
-instruction set on every core, so this only happens on a CPU that does not. The arguments differ between objects (`-c`) and a shared
+clang resolves `native` on whichever core runs it, and the compiler, the
+calling thread and the thread pool may run on any core the process can be
+moved to. So before its first compile the JIT reads the key on every such CPU
+(each one a thread can be pinned to, on Linux and Windows), which takes about
+0.5 ms on 16 CPUs. If two cores give different keys, or a CPU cannot be
+visited, C compiles for the base instruction set, without `-march=native`,
+so no thread can meet an instruction its core lacks. The arguments differ between objects (`-c`) and a shared
 library (`-shared`), so each has its own records, and records written before
 in-memory loading, which hold shared libraries, still serve only
 `shared_library` builds. On a hit the JIT loads the stored objects, or copies

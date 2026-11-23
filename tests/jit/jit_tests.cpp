@@ -456,7 +456,8 @@ void default_cache_directory() {
 #endif
 
 // A performance core of an Intel Core i7-12700, and an efficiency core that
-// differs where that CPU's cores do: Processor Trace's ECX bit 31, the hybrid
+// differs where hybrid CPUs' cores do: Processor Trace's ECX bit 31 (the
+// i7-12700), WBNOINVD (a Core Ultra 9 285H's low-power cores), the hybrid
 // core type, the APIC ID and the cache and topology leaves.
 using Leaves = std::map<std::pair<unsigned, unsigned>, std::array<unsigned, 4>>;
 const Leaves p_core{
@@ -473,7 +474,7 @@ const Leaves p_core{
     {{0x1F, 0}, {1, 2, 0x100, 0x08}},
     {{0x80000000, 0}, {0x80000008, 0, 0, 0}},
     {{0x80000001, 0}, {0, 0, 0x121, 0x2c100800}},
-    {{0x80000008, 0}, {0x3027, 0, 0, 0}},
+    {{0x80000008, 0}, {0x3027, 1u << 9, 0, 0}},
 };
 
 jit_detail::Cpuid cpuid_of(const Leaves &leaves) {
@@ -493,6 +494,7 @@ void cpu_key_bits() {
   e_core[{0x14, 0}][2] |= 1u << 31;
   e_core[{0x1A, 0}][0] = 0x20000001;
   e_core[{0x1F, 0}][3] = 0x20;
+  e_core[{0x80000008, 0}][1] = 0;
   check(jit_detail::cpu_key(cpuid_of(e_core), avx_state) == key,
         "cores that differ outside what -march=native reads give one key");
   auto stepping = p_core;
@@ -521,28 +523,30 @@ void cpu_key_bits() {
 
 void host_cpu_key() {
   const auto here = jit_detail::host_cpu();
-  check(here.has_value(), "every core the process may use reports one key");
-#if defined(__x86_64__) || defined(_M_X64)
-  check(here && !here->empty(), "the cache key records an x86-64 CPU");
-#endif
-#ifdef __linux__
+#if defined(__x86_64__) && defined(__linux__)
+  // What every CPU reports, read here one CPU at a time, decides the answer:
+  // one key, or none where two CPUs differ.
   cpu_set_t allowed;
   check(sched_getaffinity(0, sizeof allowed, &allowed) == 0, "read the CPUs the process may use");
-  size_t cores = 0;
+  std::set<std::string> seen;
   for (int cpu = 0; cpu < CPU_SETSIZE; ++cpu)
-    if (CPU_ISSET(cpu, &allowed)) {
-      std::string seen;
+    if (CPU_ISSET(cpu, &allowed))
       std::thread([&] {
         cpu_set_t one;
         CPU_ZERO(&one);
         CPU_SET(cpu, &one);
         check(pthread_setaffinity_np(pthread_self(), sizeof one, &one) == 0, "pin a thread to one CPU");
-        seen = jit_detail::this_cpu_key();
+        seen.insert(jit_detail::this_cpu_key());
       }).join();
-      check(here && seen == *here, "CPU " + std::to_string(cpu) + " reports the CPU the cache key records");
-      ++cores;
-    }
-  check(cores > 0, "the process may use a CPU");
+  check(!seen.empty(), "the process may use a CPU");
+  std::cout << "JIT: " << (here ? "one CPU key on every core" : "cores differ, C compiles without -march=native")
+            << "\n";
+  if (seen.size() == 1)
+    check(here == *seen.begin(), "every CPU reports the CPU the cache key records");
+  else
+    check(!here, "CPUs that differ in what -march=native reads give no key");
+#elif defined(__x86_64__) || defined(_M_X64)
+  check(here && !here->empty(), "the cache key records an x86-64 CPU");
 #endif
 }
 

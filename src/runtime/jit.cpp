@@ -744,12 +744,15 @@ constexpr unsigned bits(std::initializer_list<int> positions) {
   return mask;
 }
 
-// A register's bits that clang's -march=native reads (llvm/lib/TargetParser/
-// Host.cpp, getHostCPUName and getHostCPUFeatures, LLVM 18 to 22): the
-// instruction sets, the family and model that pick the tuning, and XCR0's
-// saved register state. Other bits, such as leaf 0x14 ECX's trace payload
-// format, can differ between a hybrid CPU's core types and stay out. Bits a
-// later clang reads must be added here.
+// The CPUID bits that can change the code clang's -march=native generates
+// from intellect's C, which holds no intrinsics or assembly: the vendor,
+// family and model that pick the tuning, and the instruction sets clang emits
+// on its own (llvm/lib/TargetParser/Host.cpp, LLVM 18 to 22). Left out:
+// instructions only an intrinsic or assembly emits, such as WBNOINVD, which an
+// Intel Core Ultra 9 285H's low-power cores lack, PTWRITE, AES, SHA, AMX and
+// XSAVE, and data that is not a feature, such as the APIC ID or leaf 0x14
+// ECX, which differ between a hybrid CPU's cores. Instruction sets a later
+// clang reads must be added here.
 struct CpuidField {
   unsigned leaf, subleaf, reg, mask;
 };
@@ -759,25 +762,20 @@ constexpr CpuidField native_fields[] = {
     {0, 0, ecx, ~0u},
     {0, 0, edx, ~0u},
     {1, 0, eax, 0x0fff0ff0}, // family, model and their extensions; not stepping
-    {1, 0, ecx, bits({0, 1, 9, 12, 13, 19, 20, 22, 23, 25, 26, 27, 28, 29, 30})},
-    {1, 0, edx, bits({8, 15, 23, 24, 25, 26})},
-    {7, 0, ebx, bits({0, 2, 3, 5, 8, 10, 11, 16, 17, 18, 19, 21, 23, 24, 26, 27, 28, 29, 30, 31})},
-    {7, 0, ecx, bits({0, 1, 4, 5, 6, 7, 8, 9, 10, 11, 12, 14, 22, 23, 25, 27, 28, 29})},
-    {7, 0, edx, bits({2, 3, 5, 8, 14, 16, 18, 22, 23, 24, 25})},
-    {7, 1, eax, bits({0, 1, 2, 3, 4, 5, 7, 21, 22, 23, 31})},
-    {7, 1, edx, bits({4, 5, 8, 10, 14, 15, 19, 21})},
-    {0xD, 1, eax, bits({0, 1, 3})},
-    {0x14, 0, ebx, bits({4})},
-    {0x19, 0, ebx, bits({2})},
-    {0x1E, 1, eax, bits({4, 5, 6, 7, 8})},
+    {1, 0, ecx, bits({0, 1, 9, 12, 13, 19, 20, 22, 23, 27, 28, 29})},
+    {1, 0, edx, bits({8, 15, 23, 25, 26})},
+    {7, 0, ebx, bits({3, 5, 8, 16, 17, 19, 21, 26, 27, 28, 30, 31})},
+    {7, 0, ecx, bits({0, 1, 6, 8, 9, 10, 11, 12, 14})},
+    {7, 0, edx, bits({2, 3, 8, 23})},
+    {7, 1, eax, bits({4, 5, 23})},
+    {7, 1, edx, bits({4, 5, 10, 19, 21})},
     {0x24, 0, ebx, 0xff | bits({18})},
     {0x24, 1, ecx, bits({3})},
-    {0x80000001, 0, ecx, bits({0, 5, 6, 8, 11, 15, 16, 21, 29})},
+    {0x80000001, 0, ecx, bits({0, 5, 6, 8, 11, 16, 21})},
     {0x80000001, 0, edx, bits({29})},
-    {0x80000008, 0, ebx, bits({0, 4, 9})},
-    {0x80000021, 0, eax, bits({20, 23})},
+    {0x80000021, 0, eax, bits({23})},
 };
-constexpr std::uint64_t native_xcr0 = 0xe00e6; // SSE, AVX, AVX-512, AMX and APX state
+constexpr std::uint64_t native_xcr0 = 0x800e6; // SSE, AVX, AVX-512 and APX state
 }
 
 std::string jit_detail::this_cpu_key() {
@@ -815,9 +813,9 @@ std::string jit_detail::cpu_key(const Cpuid &cpuid, std::uint64_t xcr0) {
   const auto present = [&](unsigned leaf, unsigned subleaf) {
     if (leaf >= 0x80000000)
       return leaf <= extended;
-    // Leaves 7 and 0x24 give their last subleaf in subleaf 0's EAX.
-    const bool counted = leaf == 7 || leaf == 0x24;
-    return leaf <= basic && (!counted || subleaf == 0 || cpuid(leaf, 0)[eax] >= subleaf);
+    // Leaves 7 and 0x24, the ones with a subleaf above 0, give their last
+    // subleaf in subleaf 0's EAX.
+    return leaf <= basic && (subleaf == 0 || cpuid(leaf, 0)[eax] >= subleaf);
   };
   std::string out;
   for (const auto &f : native_fields)
@@ -829,31 +827,41 @@ std::string jit_detail::cpu_key(const Cpuid &cpuid, std::uint64_t xcr0) {
 
 std::optional<std::string> jit_detail::host_cpu() {
 #if defined(__x86_64__) || defined(_M_X64)
+  // One thread visits every CPU any thread of this process could be moved
+  // to, including the compiler's and the pool's, so the calling thread keeps
+  // its affinity. A CPU it cannot visit makes the answer unknown.
   std::vector<std::string> keys;
-  // One thread visits every CPU the thread pool may run on, so the calling
-  // thread keeps its affinity.
+  bool covered = true;
   std::thread([&] {
 #ifdef __linux__
-    cpu_set_t allowed;
-    if (sched_getaffinity(getpid(), sizeof allowed, &allowed) == 0)
-      for (int cpu = 0; cpu < CPU_SETSIZE; ++cpu)
-        if (CPU_ISSET(cpu, &allowed)) {
-          cpu_set_t one;
-          CPU_ZERO(&one);
-          CPU_SET(cpu, &one);
-          if (pthread_setaffinity_np(pthread_self(), sizeof one, &one) == 0)
-            keys.push_back(jit_detail::this_cpu_key());
-        }
+    const long configured = sysconf(_SC_NPROCESSORS_CONF);
+    for (int cpu = 0; cpu < std::min<long>(configured, CPU_SETSIZE); ++cpu) {
+      cpu_set_t one;
+      CPU_ZERO(&one);
+      CPU_SET(cpu, &one);
+      // EINVAL: the CPU is offline or outside the process's cpuset.
+      if (const int error = pthread_setaffinity_np(pthread_self(), sizeof one, &one); error == 0)
+        keys.push_back(jit_detail::this_cpu_key());
+      else if (error != EINVAL)
+        covered = false;
+    }
 #elif defined(_WIN32)
-    DWORD_PTR process = 0, system = 0;
-    if (GetProcessAffinityMask(GetCurrentProcess(), &process, &system))
-      for (DWORD_PTR cpu = 1; cpu && cpu <= process; cpu <<= 1)
-        if ((process & cpu) && SetThreadAffinityMask(GetCurrentThread(), cpu))
+    for (WORD group = 0; group < GetActiveProcessorGroupCount(); ++group)
+      for (DWORD cpu = 0; cpu < GetActiveProcessorCount(group); ++cpu) {
+        GROUP_AFFINITY one{};
+        one.Group = group;
+        one.Mask = KAFFINITY(1) << cpu;
+        if (SetThreadGroupAffinity(GetCurrentThread(), &one, nullptr))
           keys.push_back(jit_detail::this_cpu_key());
+        else
+          covered = false;
+      }
+#else
+    keys.push_back(jit_detail::this_cpu_key());
 #endif
-    if (keys.empty())
-      keys.push_back(jit_detail::this_cpu_key());
   }).join();
+  if (!covered || keys.empty())
+    return std::nullopt;
   for (const auto &key : keys)
     if (key != keys.front())
       return std::nullopt;

@@ -196,10 +196,11 @@ collapsed. -->
       the same bits. The transformer's training step runs in about 0.6 of the time on
       one thread on a Ryzen 7 7800X3D (AVX-512), and 0.83 on an Intel Core i7-12700
       (AVX2) with unrolling on. LLVM IR keeps the base instruction set, on which its matmuls run
-      faster. The module cache key records the CPUID bits `-march=native` reads,
-      so a cache shared between machines never loads a module built for
-      instructions the CPU lacks, and a hybrid CPU's core types share records.
-      Where cores report different instruction sets, C keeps the base one.
+      faster. The module cache key records the CPUID bits that change what
+      `-march=native` generates, so a cache shared between machines never loads
+      a module built for instructions the CPU lacks, and a hybrid CPU's core
+      types share records. Where cores differ in those bits, C keeps the base
+      instruction set.
       ([#304](https://github.com/KrispWaffle/intellect/pull/304))
     - Re-measured with clang, `Default` splits a C or LLVM sum or mean from 16
       terms instead of 32, into 8 partials or 16 from 128 terms; the 32 partials
