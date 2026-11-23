@@ -148,6 +148,11 @@ collapsed. -->
 
     ### Changed
 
+    - `CudaJitOptions::reuse_scratch` and `CompileOptions::cuda.reuse_scratch`
+      default to `true`, so a verified kernel's scratch bindings share memory when
+      their lifetimes allow: the example transformer's logits kernel needs 0.31 MiB of
+      scratch instead of 1.76 MiB. Program stages have no scratch and no longer ask
+      for it. ([#295](https://github.com/KrispWaffle/intellect/pull/295))
     - `export_webgpu` stores a float32 input as float16 only when float16 holds every
       value bit for bit, so a page computes the logits a native run does. A page's
       float32 weights, such as GPT-2's, now download at full size. ([#275](https://github.com/KrispWaffle/intellect/pull/275))
@@ -197,6 +202,13 @@ collapsed. -->
       changes, so selections stored before are searched again. CUDA plans still
       compile one at a time.
       ([#291](https://github.com/KrispWaffle/intellect/pull/291))
+    - A CUDA program, such as a training step or a `jit()` function, compiles its
+      stages as one NVRTC translation unit and loads one module. A 305-stage Adam step
+      compiles in 1.7 s instead of 6.2 s on an empty driver cache and in 0.15 s instead
+      of 1.7 s on a warm one (RTX 3060 Ti). ([#294](https://github.com/KrispWaffle/intellect/pull/294))
+    - A CUDA `jit()` function's shape specializations share one context and one
+      device copy of each captured tensor. GPT-2 at a second prompt length adds 294 MiB
+      instead of 734 MiB, or 871 MiB without a given context (RTX 3060 Ti). ([#293](https://github.com/KrispWaffle/intellect/pull/293))
     - On Linux x86-64 the CPU JIT loads the compiler's objects in memory instead of
       linking a shared library, so a cache miss skips the linker: the first `jit()` call
       of a layer norm and log-softmax drops from 66.7 to 58.0 ms with GCC and from 131.7
@@ -272,6 +284,12 @@ collapsed. -->
 
     ### Fixed
 
+    - `CudaJitKernel::availability()` reports a driver that rejects NVRTC's PTX as
+      unavailable, naming both versions, so CUDA tests skip with 77 instead of failing
+      every compile. A driver older than NVRTC is checked with one load, because some
+      NVRTC releases write the previous release's PTX ISA. ([#292](https://github.com/KrispWaffle/intellect/pull/292))
+    - The module cache's trim deletes the `<16 hex>.ptx-cache` files and `.tmp-`
+      directories that the PTX cache wrote before it used the module cache. ([#292](https://github.com/KrispWaffle/intellect/pull/292))
     - `intellect --cache-dir DIR` could delete the user's files in `DIR`. ([#147](https://github.com/KrispWaffle/intellect/pull/147))
     - `intellect file.cpp` compiles the file before any header the CLI adds, so a
       macro defined before the first include takes effect. ([#195](https://github.com/KrispWaffle/intellect/pull/195))

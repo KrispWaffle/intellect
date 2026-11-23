@@ -1061,7 +1061,10 @@ void search_program(program_detail::ProgramPlan &plan, CompileOptions &options,
   using program_detail::ValueId;
   if (plan.stages.empty() || plan.stages[0].kernel.backend == Backend::WGSL || unsearched(options))
     return;
-  const CompileOptions trial = trial_options(options, plan.stages[0].kernel.backend);
+  CompileOptions trial = trial_options(options, plan.stages[0].kernel.backend);
+  // Every trial is a one-stage kernel, which has no scratch to share.
+  if (trial.device && trial.device->kind() == Device::Kind::CUDA)
+    trial.cuda.reuse_scratch = false;
   std::vector<size_t> producer(plan.values.size(), plan.stages.size());
   for (size_t s = 0; s < plan.stages.size(); ++s)
     for (size_t i = 0; i < plan.stages[s].kernel.bindings.size(); ++i)

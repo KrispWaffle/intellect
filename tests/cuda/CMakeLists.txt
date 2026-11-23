@@ -1,6 +1,9 @@
 intellect_add_test_program(intellect_cuda_nvrtc_cache_tests SOURCES nvrtc_cache_tests.cpp)
 intellect_add_test(cuda.nvrtc.cache TIMEOUT 60 LABELS cuda source unit
     COMMAND intellect_cuda_nvrtc_cache_tests)
+intellect_add_test_program(intellect_cuda_driver_version_tests SOURCES driver_version_tests.cpp)
+intellect_add_test(cuda.driver_version TIMEOUT 60 LABELS cuda source unit
+    COMMAND intellect_cuda_driver_version_tests)
 intellect_add_test_program(intellect_cuda_source_tests SOURCES source_tests.cpp)
 intellect_add_test(cuda.source TIMEOUT 120 LABELS cuda source COMMAND intellect_cuda_source_tests)
 intellect_add_test_program(intellect_cuda_access_tests SOURCES access_tests.cpp)

@@ -1,0 +1,2 @@
+stage 0 -> buffer 2 ADD %109 [512,512] schedule=split(0,512)+local(0,16)+unroll(0,4)+local(3,16)+unroll(3,4)+share(6,16) compute=%102 reads=[0,1] strict 64x64x16 register-tiled matmul; fused matmul epilogue
+stage 1 -> buffer 3 MATMUL %111 [512,512] schedule=split(0,512)+local(0,16)+unroll(0,4)+local(3,16)+unroll(3,4)+share(6,16) reads=[0,2] strict 64x64x16 register-tiled matmul reads a transposed operand in place

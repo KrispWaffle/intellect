@@ -117,7 +117,7 @@ CUDA driver library; see [Nerve](nerve.md) for where it runs.
 | `native` | CPU only. The `JitOptions` compiler path, work root, 60-second compile timeout, artifact-retention, module cache and `shared_library` settings. |
 | `cuda.context` | CUDA only. An optional shared `CudaContext`; its ordinal must equal the selected device. It does not select that device. |
 | `cuda.reuse_device_buffers` | True; CUDA host execution retains allocations and skips [unchanged inputs](cuda.md#unchanged-inputs): a kernel skips a tensor input, and a `jit()` function a captured tensor, whose `version` has not moved since its last upload. |
-| `cuda.reuse_scratch` | False; CUDA scratch sharing is opt-in. |
+| `cuda.reuse_scratch` | True; a kernel's scratch bindings share memory when their lifetimes allow ([scratch sharing](cuda.md#scratch-sharing-versus-allocation-retention)). A program's stages have no scratch, so `jit()` functions and training steps ignore it. |
 | `cuda.tune` | Disabled with a 250 ms budget; CUDA tuning is opt-in. |
 | `cuda.graphs` | False; replaying each kernel's launches as a [CUDA graph](cuda.md#cuda-graph-replay) is opt-in. |
 | `cuda.stage_timing` | False; per-launch GPU times in `timings().stage_ms` are opt-in ([stage timing](cuda.md#per-stage-timing)). Cannot be combined with `cuda.graphs`. |
@@ -270,7 +270,10 @@ specialization holds the values live at once rather than every value.
   when its `version` moved since its last upload
   ([unchanged inputs](cuda.md#unchanged-inputs)), so unchanged parameters stay
   on the device without a host copy or a comparison. It then runs the program's stages on one
-  stream and downloads each output. Set `compile.cuda.graphs` to replay a
+  stream and downloads each output. The function's specializations run in one
+  context, `compile.cuda.context` or one its first trace creates, and share one
+  device copy of each captured ARRAY tensor, so another input shape adds only
+  its own values ([measurements](https://github.com/KrispWaffle/intellect/tree/main/benchmarks/2026-11-22-jit-captured-copies)). Set `compile.cuda.graphs` to replay a
   call's launches as one CUDA graph. The program needs persistent device
   buffers and does not support tuning, so the constructor rejects
   `compile.cuda.tune.enabled`,

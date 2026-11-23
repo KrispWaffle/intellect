@@ -717,6 +717,10 @@ properties.
   host reference bit for bit.
   `cuda.nvrtc.cache` checks that every compile input changes the PTX cache
   key.
+  `cuda.driver_version` checks which driver and NVRTC versions call for the
+  load probe in `CudaJitKernel::availability` and that its message names both;
+  `cuda.hardware` checks that a driver taken as older than NVRTC, but loading
+  its PTX, stays available.
 - `webgpu.source`: WGSL source and plans without Dawn, such as output blocks,
   lanes, matmul and convolution blocks, and the fused attention stage.
   `webgpu.source` also requires an f16 or bf16 input to bind as `array<u32>`

@@ -155,7 +155,7 @@ void descriptors() {
   check(o.native.compiler.empty() && o.native.work_root.empty() &&
         o.native.compile_timeout == 60000ms && !o.native.keep_artifacts &&
         o.native.compile_memory_limit == default_compile_memory_limit(), "native defaults");
-  check(!o.cuda.context && o.cuda.reuse_device_buffers && !o.cuda.reuse_scratch &&
+  check(!o.cuda.context && o.cuda.reuse_device_buffers && o.cuda.reuse_scratch &&
         !o.cuda.tune.enabled && o.cuda.tune.budget == 250ms && !o.cuda.graphs &&
         !o.cuda.stage_timing, "CUDA defaults");
   CompileOptions selected = Device::cuda(2);
@@ -338,7 +338,7 @@ void invalid() {
   using Mutation = std::function<void(CompileOptions &)>;
   const std::pair<const char *, Mutation> inactive_cuda[] = {
     {"reuse_device_buffers", [](auto &o) { o.cuda.reuse_device_buffers = false; }},
-    {"reuse_scratch", [](auto &o) { o.cuda.reuse_scratch = true; }},
+    {"reuse_scratch", [](auto &o) { o.cuda.reuse_scratch = false; }},
     {"tune.enabled", [](auto &o) { o.cuda.tune.enabled = true; }},
     {"tune.budget 0", [](auto &o) { o.cuda.tune.budget = 0ms; }},
     {"tune.budget 251", [](auto &o) { o.cuda.tune.budget = 251ms; }},
@@ -421,7 +421,7 @@ void invalid() {
 
   auto defaults = native(Backend::C);
   defaults.cuda.reuse_device_buffers = true;
-  defaults.cuda.reuse_scratch = false;
+  defaults.cuda.reuse_scratch = true;
   defaults.cuda.tune.enabled = false;
   defaults.cuda.tune.budget = 250ms;
   defaults.cuda.graphs = false;
@@ -678,7 +678,7 @@ void cuda_source_only() {
   disabled([&] { Kernel::compile(g, Device::cuda(2)); }, "disabled CUDA artifact ordinal 2");
   CompileOptions o{Device::cuda(0)};
   o.backend = Backend::CUDA;
-  o.cuda.reuse_scratch = true;
+  o.cuda.reuse_scratch = false;
   o.cuda.tune.enabled = true;
   o.graph.emplace().schedule = ScheduleMode::Default;
   disabled([&] { Kernel::compile(graph, o); }, "disabled CUDA with advanced options");

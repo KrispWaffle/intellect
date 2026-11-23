@@ -7,6 +7,10 @@
 #include <span>
 #include <utility>
 
+namespace cuda_detail {
+class CapturedCopies;
+}
+
 namespace program_detail {
 GenerateOptions generate_options(const CompileOptions &);
 
@@ -26,7 +30,9 @@ class ProgramExecutor {
 public:
   ProgramExecutor(ProgramPlan, const CompileOptions &,
                   std::vector<std::pair<ValueId, ValueId>> state_swaps = {},
-                  InputStorage = InputStorage::Owned, std::span<const ValueId> owned_inputs = {});
+                  InputStorage = InputStorage::Owned, std::span<const ValueId> owned_inputs = {},
+                  std::shared_ptr<cuda_detail::CapturedCopies> captured = {},
+                  std::span<const ValueId> captured_values = {});
   ~ProgramExecutor() noexcept;
   ProgramExecutor(ProgramExecutor &&) noexcept;
   ProgramExecutor &operator=(ProgramExecutor &&) noexcept;
