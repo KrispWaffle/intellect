@@ -86,7 +86,7 @@ std::vector<Config> cases() {
 }
 
 void describe(std::ostream &out, const Config &c) {
-  out << std::setprecision(9) << "{\"name\":\"" << c.name << "\",\"optimizer\":\""
+  out << std::setprecision(std::numeric_limits<float>::max_digits10) << "{\"name\":\"" << c.name << "\",\"optimizer\":\""
       << c.optimizer << "\",\"lr\":" << c.lr << ",\"lr2\":";
   if (c.lr2) out << *c.lr2;
   else out << "null";

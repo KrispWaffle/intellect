@@ -154,11 +154,10 @@ a plain `ctest` honors it. `--resource-spec-file` overrides it.
 ### Exit codes and skips
 
 A test passes with 0 and fails otherwise. Exit code 77 means *skipped* and is
-reserved for missing prerequisites: an assembly target the C compiler cannot
-build, a missing optional clang, or no CUDA driver or device. Compilation and
-numerical failures always fail. `-DINTELLECT_REQUIRE_LLVM=ON` turns the missing
-clang skip into a configuration error, and `-DINTELLECT_REQUIRE_CUDA_TESTS=ON`
-turns CUDA prerequisite skips into failures. The `nn.pytorch*` tests skip when
+reserved for missing prerequisites: an assembly target clang cannot build, or
+no CUDA driver or device. Compilation and numerical failures always fail.
+Configuring tests without clang is an error, so LLVM tests never skip, and
+`-DINTELLECT_REQUIRE_CUDA_TESTS=ON` turns CUDA prerequisite skips into failures. The `nn.pytorch*` tests skip when
 the configured Python (`-DINTELLECT_TORCH_PYTHON`) cannot import PyTorch or
 safetensors or has an older torch than they need (below).
 `-DINTELLECT_REQUIRE_TORCH=ON` turns those skips into failures for all of them
@@ -202,11 +201,21 @@ gradient of 1 at a value equal to a bound, where intellect gives 0.
    prints it and returns 1, then prints `checks` on success. The `codegen`,
    `nn` and `viz` programs keep their own checks that collect all failures
    before exiting, because their runners parse that summary.
+   A failed `check` ends the program, because later checks often rely on it,
+   as an index read relies on the size check before it. A loop over
+   independent cases instead runs each through `each_case(failures, name,
+   body)`: a failure ends that case and is printed, the loop goes on, and the
+   loop then checks that `failures` is 0, so one run reports every failing
+   case. The numeric corpora of `cuda.hardware` and `nerve.hardware` do;
+   `webgpu.hardware` collects its corpus's failures the same way by hand.
    Check a compiled kernel's output through `run_poisoned(kernel, what)` from
    `tests/support/poison.hpp`, not `run()`: `run()` returns a zero-filled
    vector, so a kernel that writes nothing still matches an expected zero.
    `run_poisoned` runs into two buffers with different fill patterns and fails
-   on any element left unwritten. CUDA's `run_into` downloads the device output
+   on any element left unwritten. Dawn zero-fills new buffers, so on WebGPU it
+   reaches the device only after `webgpu_detail::test::upload_output_before_run(true)`,
+   which `webgpu.hardware`, the WebGPU fuzzer and the storage tests turn on.
+   CUDA's `run_into` downloads the device output
    over the host buffer, so CUDA tests poison the device output with
    `poisoned()` and `run_device`. A test can instead call
    `cuda_detail::test::poison_device_memory(true)`, or hold a
@@ -227,7 +236,7 @@ gradient of 1 at a value equal to a bound, where intellect gives 0.
 intellect_add_test_program(intellect_widget_tests NUMERIC_CASES SOURCES widget_tests.cpp)
 intellect_test_work_dir(work widget-work)
 intellect_add_test(widget TIMEOUT 120 LABELS codegen unit
-    COMMAND intellect_widget_tests --work-root "${work}" --cc "${INTELLECT_TEST_CC}")
+    COMMAND intellect_widget_tests --work-root "${work}" --cc "${INTELLECT_JIT_CLANG}")
 ```
 
 `intellect_add_test_program` links `intellect::intellect`, includes from
@@ -287,8 +296,19 @@ label goes in `INTELLECT_TEST_LABELS` and the table above.
 `INTELLECT_TEST_LABELS` or a path that does not exist, or if a directory under
 `src/` that holds files has no row of its own.
 
+It runs the CI groups' coverage check (below) on the build's own inventory, so
+a configuration with CUDA or WebGPU tests fails as soon as a test or fixture
+lands in two groups. Last, it configures the source three times into its work
+directory, with the build's generator, compilers and `INTELLECT_*` options:
+with tests, with `BUILD_TESTING=OFF`, and through `add_subdirectory()` as a
+consumer does. It reads each configuration's targets through CMake's File API
+and fails if a target that a user configuration builds compiles another set of
+sources, or any source with other flags, defines or include directories, than
+with tests. A test-only definition on the library, such as the CUDA test hooks
+that PR #208 removed, fails it.
+
 `tools.suite_policy_rules` checks each of those rules against a known-bad
-inventory or table, and `tools.cmake_helpers` configures throwaway projects to
+inventory, table or pair of compile models, and `tools.cmake_helpers` configures throwaway projects to
 check that the helpers reject bad registrations and set the documented
 properties.
 
@@ -320,8 +340,9 @@ properties.
   compares every output bit-for-bit against a host reference (any NaN matches
   NaN). Cases that call `exp`, `log`, `tanh`, `erf`, `pow`,
   `sin` or `cos` match a float64 reference within `1e-6 * max(1, |reference|)`
-  instead, with NaN and infinities still exact, because each math library rounds
-  those functions its own way; the assembly groups check that the assembly backend rejects them
+  instead, with NaN and infinities still exact, because C kernels compute
+  intellect's float32 functions and LLVM kernels the C library's, each with
+  its own rounding; the assembly groups check that the assembly backend rejects them
   with an error naming the C and LLVM backends. The `c` group also calls each
   stage function over three uneven ranges of its iterations, last range first, and requires the
   same bits as the whole-kernel call (any NaN matches NaN). It checks output bounds and
@@ -330,6 +351,18 @@ properties.
   assembly. `unit` writes each driver's check count to `driver-checks.txt`,
   and the group fails unless the driver passes exactly that many, so a
   driver that skips cases fails.
+- `codegen.math`: C kernels of `exp`, `log`, `tanh`, `erf`, `sin`
+  and `cos` over every 4099th float32 bit pattern of both signs, and the
+  special values, subnormals, `FLT_MIN`, `FLT_MAX` and the inputs where a
+  function changes method (`exp`'s overflow and underflow edges, `tanh`'s
+  `2^-13` and `13 ln 2`, `erf`'s `1e-4`, `2.5` and `6`, and for `sin` and `cos`
+  `125` and the floats nearest `k pi/2`), each with its neighbors; every
+  result must lie within 1 ulp of float64 and keep the sign of a zero or
+  infinite reference. `pow` runs a grid of special values, which must give
+  the C library's `powf` bits, as C kernels call it, and the
+  constant exponents 1, 2, -1, 0.5 and 0 must give `x`, `x * x`, `1 / x`,
+  the square root rule and 1 bit for bit. The test prints each function's
+  worst error and where.
 - `cli`: option handling, exit codes, output files, and the neuron example
   compiled and run from C and assembly.
 - `jit`: native compilation and loading, compiler failures and timeouts (the
@@ -359,9 +392,10 @@ properties.
   renamed functions. Both memory limit checks run on the in-memory path and
   with `shared_library`, and on the in-memory path an entry compile over the
   limit stops while its kernel's slower compile still runs. On Linux x86-64 every math function the renderers
-  call (`expf`, `logf`, `sqrtf`, `fabsf`, `tanhf`, `erff`, `powf`, `sinf`,
-  `cosf`), in C, LLVM and, for the two it supports, assembly kernels, gives
-  the same bits loaded in memory as from a `shared_library` build. A kernel whose object carries an unknown relocation
+  use (C's `intellect_expf` to `intellect_cosf`, `sqrtf` and `fabsf`, LLVM's
+  intrinsics and calls of `tanhf` and `erff`, and the two that assembly
+  kernels support) gives the same bits loaded in memory as from a
+  `shared_library` build. A kernel whose object carries an unknown relocation
   falls back to a shared library and runs correctly. Records of objects that
   hold no objects, one object too few, or an object for another machine are
   compiled again without a fallback, and a shared library's record never loads
@@ -381,8 +415,8 @@ properties.
   skips with 77 on Windows and on one CPU. `jit.host_symbols`: a host that
   exports functions named like a kernel's entry and stages does not receive
   the module's own calls, for C, staged C, LLVM and assembly kernels.
-- `jit.elf_loader`: the in-memory loader on two objects from each of GCC and
-  clang that call each other, read each other's variables and call libm
+- `jit.elf_loader`: the in-memory loader on two objects from clang that call
+  each other, read each other's variables and call libm
   through a table: results match the host's bits, code is mapped read and
   execute only, constants and the relocated table read only, and variables
   read and write, and destruction unmaps them. It refuses an undefined symbol,
@@ -513,7 +547,13 @@ properties.
   stage's moves or in the second round, and no plan measured twice. A
   compiler that hangs on every module after its first must cost each trial
   only the search's `compile_timeout` (and up to a second more for a compiler
-  that catches SIGABRT), and the search must go on past it.
+  that catches SIGABRT), and the search must go on past it. A batch's plans
+  compiled on four jobs must overlap (a compiler that waits for another
+  trial's to start sees one) and on one job must not, must be rejected and
+  measured as on one job with the same reasons, and a search must measure the
+  same plans and store the same record with one job and four. A trial
+  compiler that holds 300 MB is stopped under a limit of 800 MB, a quarter
+  each, and the same plan checked alone compiles.
   The native and CUDA runs compile each move of the strict sum order, and each
   move after it from a `Baseline` plan, and compare its poisoned output with
   the requested plan's bit for bit. The bench must reject a plan that writes
@@ -642,11 +682,29 @@ properties.
   float32 download of it.
 - `execution.program_forest`: optimizing a forest of roots, with shared and
   duplicate roots, deep chains without recursion, and the caller's graph left
-  unchanged. `execution.program_plan`: program plans from a forest, their
+  unchanged. It also draws 400 random forests from seed 20261122 (`--seed`
+  and `--forests` change them) and plans each on C, CUDA and WGSL, under both
+  schedules, optimized or not. Every stage `plan_program` records must equal
+  the plan of its cut graph alone: the same compute, schedule, reason, reads
+  and rendered source. Reverting #123's fix in `lane_fit` fails it at forest
+  261. The comparison must reject a stage whose schedule, reason or source
+  differs from its cut graph's. `execution.program_plan`: program plans from a forest, their
   stages, which keep the compute and schedule the forest's partition chose,
   copies and validation, on C and in CUDA and WGSL source.
   `execution.program_storage`: the storage plan that gives each value a slot
   for its lifetime, and readback that rejects an overwritten value.
+  `execution.c_export`: `intellect export` writes an inference program (f16
+  and bf16 inputs, math functions, an input no stage reads, results that are
+  an input or repeat another, an empty result, swapped and unchanged state)
+  and an Adam step with dropout as C. Every GCC and clang on `PATH` builds
+  each with only the export folder on its include path, at the C export's
+  sets of flags ([C export](c-export.md#same-results-as-intellect)), and each
+  call must match the host's `jit()` or `TrainStep` bit for bit, with results
+  and workspace poisoned first. A third program, `powf(x, 0.5f)` at an input
+  where clang's square root differs from libm's `powf`, must match when built
+  with the JIT's compiler and flags. The test counts each driver's matches against the
+  references the host wrote, and fails when a driver that skips the call
+  passes or when `-ffast-math` builds the source.
   `execution.program_cuda` runs programs on a GPU, including batched uploads,
   Adam steps, and recovery from injected faults. `execution.row_cuda` runs
   CUDA row groups, such as softmax, `logsumexp`, norms and causal attention,
@@ -699,6 +757,10 @@ properties.
   host reference bit for bit.
   `cuda.nvrtc.cache` checks that every compile input changes the PTX cache
   key.
+  `cuda.driver_version` checks which driver and NVRTC versions call for the
+  load probe in `CudaJitKernel::availability` and that its message names both;
+  `cuda.hardware` checks that a driver taken as older than NVRTC, but loading
+  its PTX, stays available.
 - `webgpu.source`: WGSL source and plans without Dawn, such as output blocks,
   lanes, matmul and convolution blocks, and the fused attention stage.
   `webgpu.source` also requires an f16 or bf16 input to bind as `array<u32>`
@@ -706,7 +768,17 @@ properties.
   convolution to widen its f16 filter into workgroup memory between barriers
   and read it there, three tiles to fit 16 KiB of workgroup memory once each
   rounds up to 16 bytes, and a mat-vec, whose invocations share no weight, to
-  widen as it loads. `webgpu.export`: the files `export_webgpu` writes, its float16
+  widen as it loads. `webgpu.wgsl` runs the same checks, then compiles every
+  module they generate through Dawn's WGSL front end on its Null backend,
+  which needs no GPU. It builds each stage's pipeline and bind group as the
+  runtime does, on a device with WebGPU's default limits, so a module must
+  parse, type-check, bind as the runtime binds it and fit the limits every
+  adapter supports. It must also reject mutated modules: a constant-expression
+  infinity, a written binding declared read-only, a syntax error, a call of an
+  undefined function, 4 bytes of workgroup storage past 16 KiB and a ninth
+  storage binding. It needs only Dawn, so it skips with 77 when Dawn does not
+  load and fails then under `INTELLECT_REQUIRE_WEBGPU_TESTS`.
+  `webgpu.export`: the files `export_webgpu` writes, its float16
   rules, f16 and bf16 inputs written with their own dtype and bits (an odd
   element count included) and refused as runtime inputs or state, state,
   runtime inputs and the cap of 8 storage buffers per stage.
@@ -714,7 +786,9 @@ properties.
   `-o` and fails when it wrote nothing. `webgpu.dawn_release`: intellect
   refuses a Dawn library whose `dawn-release.json` names another release.
   `webgpu.hardware` runs kernels, functions and training steps on a GPU
-  through Dawn against host references. `webgpu.smollm_cache` runs SmolLM2's
+  through Dawn against host references. On Linux it also fails when a
+  kernel's first run over 1 GiB of inputs raises the process's peak memory by
+  512 MB or more, as it did while Dawn held a staging copy of every input. `webgpu.smollm_cache` runs SmolLM2's
   cached decoding and its whole-context step on a small random model and
   compares them.
 - `webgpu.browser`: exports a kernel that runs several stages through scratch
@@ -765,7 +839,8 @@ properties.
   match a line of their output. The examples outside `examples/benchmarks/`
   run as users run them, through `intellect FILE.cpp`, with one program cache
   per build configuration.
-  `example.emit_program` also compiles and runs the C program it writes.
+  `example.emit_program` also compiles `emit_program_main.c` with the C the
+  example exports and runs it.
   `example.linear_regression`, `example.spiral` and `example.mnist` check that
   training converges; `example.mnist` uses its random-batch mode, which needs
   no dataset. `example.mnist_idx` runs the dataset mode on generated IDX files
@@ -795,8 +870,9 @@ properties.
   program to report no workload there. `example.bench_suite.cuda`,
   `example.bench_suite.nerve` and `example.bench_suite.webgpu` do the same on
   the GPU with `--device cuda`, `nerve` and `webgpu`; the WebGPU list adds the
-  Stable Diffusion step, whose first run peaks at about 10.5 GB of host memory
-  while it uploads the UNet's 3.4 GB of weights. None is registered on Windows,
+  Stable Diffusion step, whose process peaks at about 3.9 GB of host memory
+  with the UNet's 3.4 GB of random weights, so the test takes one GPU slot and
+  runs beside the others. None is registered on Windows,
   where `bench --suite` does not run.
 - `tools.runner`, `tools.cuda_runner`: test artifact ownership, compiler
   routing, CUDA prerequisite routing, and failure/skip handling.
@@ -882,59 +958,65 @@ walks unchanged and writes its trace, sources and plans to
 
 Each graph runs through C, native assembly and LLVM, with optimization on
 and off and both Baseline and Default scheduling. Every result must match
-the independent host reference bit for bit, with any NaN matching NaN. The
-reference calls the test process's float math functions (`std::exp(float)`
-calls `expf`), which C and LLVM kernels also call, except where the compiler
-knows the argument (below). Under
-Default the C and LLVM references add sums of 32 or more trailing terms in
-the split order those backends use (`HostSplitSums`). Default keeps a sum
-sequential when its terms call a math library function
-([CPU split sums](performance.md#cpu-split-sums)), and whether a call fuses
-into the sum is the plan's choice. So a sum or mean of 32 or more trailing
-terms after a graph's first math library call may take either order. The
-reference is rebuilt for each combination of these choices, and the result
-must match one of them. A quarter of the graphs start from a row of 32 to
-64 elements so that such sums can occur; about one graph in 30 splits one,
-and the test prints how many did. Inputs are
+the independent host reference bit for bit, with any NaN matching NaN. C and
+assembly kernels are compared with a reference that computes `exp`, `log`,
+`tanh`, `erf`, `sin` and `cos` with `intellect_math::Host`, the host
+instance of the functions C kernels define (`src/render/math_functions.hpp`),
+so it has their bits; a compiler that evaluates a call itself, where it knows
+the argument, gets the same bits through the same arithmetic. For `pow`,
+which C kernels take from the C library, and for every function in LLVM
+kernels, the reference calls the test process's float math functions
+(`std::exp(float)` calls `expf`), which the kernels also call, except where
+the compiler knows the argument (below). Every sum,
+mean and convolution in a graph is a choice point that records the id of the
+Tensor whose sum it is, which the lowered IOp keeps. Where a stage of the
+kernel's plan reassociates that reduction, the reference adds it in the
+stage's order, `host_group_sum` over the stage's Group amounts, such as a
+split CPU sum's partials ([CPU split sums](performance.md#cpu-split-sums)).
+Every other sum stays sequential. So each sum has one order, the plan's: a
+kernel that adds a split sum's terms in sequence fails
+(`sequential-split`, 27 ulps from the plan's order), and so does a plan that
+reorders a sum the graph has no choice point for. A quarter of the graphs
+start from a row of 32 to 64 elements so that split sums occur; the test
+prints how many graphs' Default plans split one, and how many sums are added
+in a plan's order, counted per run. Inputs are
 `k / 7 / 64` in float32 for integers `k` from -1000 to 1000, enough distinct
 mantissa bits that adding in another order changes the result's bits. A size
 mismatch fails. The assembly backend must reject an output that calls a math
 library function, and runs the rest, `sqrt` and `abs` included.
 
-`pow` with a constant exponent is the one result compared within 1 ulp. GCC
-and clang may compile it as `x*x`, `1/x` or a square root, each correctly
-rounded, while glibc's `powf` errs by less than 1 ulp, so the two can differ
-by 1 ulp. It is a separate output of the graph, which later steps do not
+`pow` with a constant exponent is the one result compared within 1 ulp. C
+kernels write exponents 2, -1 and 0.5 as `x*x`, `1/x` and a square root, and
+clang may compile LLVM's the same way, each correctly rounded, while the
+reference's `powf` errs by less than 1 ulp, so the
+two can differ by 1 ulp. It is a separate output of the graph, which later steps do not
 read, so every other output stays bitwise. Distances count floats apart in
 order, with -0 and +0 1 apart.
 
-A C or LLVM compiler that knows a math call's argument may evaluate the call
-itself, correctly rounded
-([Math and comparisons](operations.md#math-and-comparisons)). A kernel knows
-a value whose only leaves are constants, such as a constant or a
-`stateless_uniform` draw from a constant seed, and a padding fill. On some
-path it also knows any of these that a minimum, maximum or `where` picks, or
-that a copy, slice, or min or max reduction over axes of length 1 moves. A
-gather or scatter reads its operands from buffers an earlier stage stored,
-so no value passes through one known. Where an element of a math step's argument, both arguments
-for `pow`, has the bits of a value the argument may be known as, and the function computed in double and rounded to
-float gives another result than the call, that element is a fold point. Bits
-alone are not enough: `(x + u) - x` often has the bits of a draw `u`, though
-no compiler can know it, and counting such elements found 42 fold points in
-one of 20000 graphs of 16 steps. The reference is rebuilt for each
-combination of the call's result and the rounded one at every fold point,
-under Baseline too and with the sum orders above under Default, and the
-result must match one of them bit for bit. A fold changes the arguments of
-later calls, so each combination finds its own later fold points. A case with
-more than 12 fold points, 4096 combinations, fails as a limit of the fuzzer;
-of the same 20000 graphs, 4 had fold points and the most had 7. Softmax's
-calls take arguments computed by arithmetic, and constant-exponent `pow` is
-compared within 1 ulp, which covers a fold, so neither has fold points. A
-graph without fold points keeps its one reference; none of the 16 graphs from
-seed 20261023 has one. The test prints the fold points it found. A value
-computed from a known one, such as `u / 2` on the path where a minimum picked
-`u`, is not counted, so a compiler that evaluated a call of it would fail the
-test.
+Clang, for an LLVM kernel or a C kernel's `powf`, and NVRTC on CUDA and Nerve
+([GPU graph fuzzing](#gpu-graph-fuzzing)), may evaluate a math library call
+whose argument it knows itself, correctly rounded
+([Math and comparisons](operations.md#math-and-comparisons)). A kernel knows a value whose only
+leaves are constants, such as a constant or a `stateless_uniform` draw from a
+constant seed, and a padding fill. On some path it also knows any of these
+that a minimum, maximum or `where` picks, or that a copy, slice, or min or max
+reduction over axes of length 1 moves. A gather or scatter reads its operands
+from buffers an earlier stage stored, so no value passes through one known.
+Where an element of a math step's argument, both arguments for `pow`, has the
+bits of a value the argument may be known as, and the function computed in
+double and rounded to float gives another result than the call, that element
+is a fold point. Bits alone are not enough: `(x + u) - x` often has the bits
+of a draw `u`, though no compiler can know it. The reference is rebuilt for
+each combination of the call's result and the rounded one at every fold
+point, and the result must match one of them bit for bit. A fold changes the
+arguments of later calls, so each combination finds its own later fold
+points. A case with more than 12 fold points, 4096 combinations, fails as a
+limit of the fuzzer. Fold points are tracked for every library call: `pow`
+in C's references, every function in LLVM's, and the GPU graphs'. None of
+the 16 graphs from seed 20261023 has one on C or LLVM. The test prints the
+fold points it found in C's and LLVM's references. A value computed
+from a known one, such as `u / 2` on the path where a minimum picked `u`, is
+not counted, so a compiler that evaluated a call of it would fail the test.
 
 Before the graphs, the test runs a slightly wrong kernel for convolution,
 the math functions, softmax and constant-exponent `pow` through the same
@@ -942,12 +1024,11 @@ generation, JIT and poisoned run under Baseline. Each must fail the
 comparison at its family's tolerance. A
 convolution summed over two halves of its channels, as a split of its sum
 would add, runs on C, assembly and LLVM. On C, `exp` and `softmax` run with
-`expf` 1 ulp high, and `pow(x, 2)` with `powf` 2 ulps high; their arguments
-are inputs, so none is a fold point. `tanh` of an input runs with `tanhf` 2
-ulps high. As at a fold point, the test compares it with two references, its
-own and one 1 ulp higher, and it must fail against the closer one. The test
-builds the second reference itself, so the case does not depend on how
-closely the math library rounds `tanhf`. LLVM is optional
+`intellect_expf` 1 ulp high, and `pow(x, 3)` with `powf` 2 ulps
+high against its 1-ulp tolerance. `tanh` of an input runs with
+`intellect_tanhf` 2 ulps high. As at a fold point, the test compares it with
+two references, its own and one 1 ulp higher, and it must fail against the
+closer one. LLVM is optional
 locally and required by the CI presets. This covers small CPU graphs; existing numeric
 cases retain coverage of empty tensors and special values.
 
@@ -958,11 +1039,11 @@ limit, whichever it reaches first.
 
 Then `tanh` of a max over one element runs on C, where the max takes
 `minimum(relu(log_softmax(x) + u), u)` from case 632188619
-([below](#a-seed-that-finds-a-bug)). It must match its reference with or
-without the fold. Default puts the max in the call's stage as a copy, and on
-the path where the minimum is `u` GCC 13.3 evaluates `tanhf(u)` itself,
-giving `0x3ed00f16`. The case fails if the fold model stops at the
-reduction, which leaves only glibc's `0x3ed00f17`.
+([below](#a-seed-that-finds-a-bug)), and must match its reference bit for
+bit. Default puts the max in the call's stage as a copy, and on the path where
+the minimum is `u` GCC 13.3 evaluated a call of `tanhf(u)` itself, correctly
+rounded, where glibc's `tanhf` differs by 1 ulp. A compiler that evaluates
+`intellect_tanhf(u)` gets the kernel's bits.
 
 Then case 632188619 runs at 16 steps as `pinned-seed-632188619`, whatever
 `--seed` and `--steps` say, like any other graph
@@ -977,7 +1058,7 @@ a case with the arguments printed in `graph.txt`, for example on Linux:
 ```sh
 build/ci-debug/tests/codegen/intellect_graph_fuzz_tests \
   --work-root build/ci-debug/fuzz-work/Debug \
-  --cc gcc-13 --clang clang-18 --require-llvm \
+  --cc clang-18 --clang clang-18 --require-llvm \
   --seed 20261023 --cases 1 --steps 8
 ```
 
@@ -1015,18 +1096,16 @@ glibc 2.39's `libm-test-ulps`. NVRTC compiles without fast math and with
 `--fmad=false`, so a fused kernel computes the function with the same bits,
 and every output is compared bit for bit. Where a plan reassociates a sum,
 the reference takes the plan's order. Every sum, mean and convolution is a
-choice point. A stage that reassociates a sum of n terms offers, at each
-choice point of n terms, `host_group_sum`'s order over its groups: a sum
+choice point linked to its reduction, as in `codegen.fuzz`. The stage that
+reassociates it gives its order, `host_group_sum` over its groups: a sum
 tree's own Group amounts, or for a row group those of
-`tree_reduction_schedule` of its threads. The reference is rebuilt for each
-combination of the sequential and offered orders, reusing the device's math
-values for arguments that did not change, and the output must equal one of
-them. Each fold point ([Compiler regression tests](#compiler-regression-tests))
+`tree_reduction_schedule` of its threads. Two stages that add one sum in
+different orders fail. The reference is rebuilt in those orders, reusing the
+device's math values for arguments that did not change. A kernel that adds a
+planned tree's 64 terms in sequence must fail. Each fold point ([Compiler regression tests](#compiler-regression-tests))
 doubles the combinations on CUDA and Nerve, where the call's result is the
 device's. WebGPU compares every output after a math function within a bound,
-so its graphs track no fold points. A fold can bring later fold points, so
-the test counts the references it rebuilds and fails an output that needs
-more than 4096, about 30 seconds of rebuilds. The test prints the choice
+so its graphs track no fold points. The test prints the choice
 points and fold points, the references rebuilt, and the outputs whose bits
 the plan's order or a fold changed.
 
@@ -1131,8 +1210,8 @@ Artifacts go to
 `build/<preset>/fuzz-gpu-work/<configuration>/<backend>/seed-<seed>/`, and
 `graph.txt` starts with the arguments that rerun the case.
 
-`execution.function` replays `[8,16] * [16,N]` at N=7 and N=8 to cross the C
-boundary between a scalar matmul and one in 8 lanes, and to revisit both
+`execution.function` replays `[1,16] * [16,N]` at N=3 and N=4 to cross the C
+boundary between a scalar matmul and one in 4 lanes, and to revisit both
 cached specializations.
 `execution.program_numerical` checks both a single matmul-plus-bias root and a
 shared matmul exported as a second root. Only the unshared matmul fuses its add,
@@ -1288,8 +1367,9 @@ The earlier finds show the pattern:
   81 combinations of sum orders, above the cap of 64 then. The cap only
   bounds the time spent rebuilding references, about 7 ms each, and with it
   lifted all three matched one of their orders, as did every output of 512
-  fresh CUDA cases at 16 steps, where no plan offered more than 108. The cap
-  is 4096 since, and `codegen.fuzz.cuda` and `codegen.fuzz.nerve` run the
+  fresh CUDA cases at 16 steps, where no plan offered more than 108. Each sum
+  now takes only the order of the stage that adds it, so there is no cap, and
+  `codegen.fuzz.cuda` and `codegen.fuzz.nerve` run the
   three cases at 16 steps before their graphs.
 - Sweep seeds 3553937648 (case 3553938432) and 492975734 (case 492975747)
   failed WebGPU outputs by 1 ulp that were compared bit for bit. Each adds
@@ -1311,15 +1391,11 @@ The earlier finds show the pattern:
   argument. Since then each such element is a fold point, whose reference is
   rebuilt with the correctly rounded value too
   ([Compiler regression tests](#compiler-regression-tests)). With glibc 2.39
-  the case has one fold point. Its four C variants give `0x3ed00f16` and its
-  four LLVM variants `0x3ed00f17`. On CUDA and Nerve the same graph has one
-  fold point too, and every variant gives the device's `tanhf`, `0x3ed00f17`.
-  A correctly rounded `tanhf` gives `0x3ed00f16` itself, so with one the CPU
-  case has no fold point. `codegen.fuzz` passed with such a `tanhf` loaded
-  through `LD_PRELOAD`. The 4 of
-  20000 graphs of 16 steps from seed 1202005314 that have fold points, up to
-  7, pass on C and LLVM, each variant matching the reference without folds.
-  512 fresh CPU cases at 16 steps from seed 1438318589 had none and passed.
+  the case had one fold point; its four LLVM variants gave glibc's
+  `0x3ed00f17`. On CUDA and Nerve the same graph has one fold point too, and
+  every variant gives the device's `tanhf`, `0x3ed00f17`. C kernels now
+  compute `intellect_tanhf`, so a compiler that evaluates the call gets the
+  kernel's bits, and C's reference has no fold point.
 
 ## Sanitizers
 
@@ -1347,9 +1423,12 @@ ctest --preset sanitize --parallel 4
 ```
 
 Not covered: kernels the JIT and the backend tests generate and compile at run
-time are built by `INTELLECT_TEST_CC`, `INTELLECT_CLANG` or the JIT default
-compiler without sanitizer flags, programs registered with `STANDALONE` (such
-as the sleeper) are not instrumented, and nothing on the GPU is checked.
+time are built by `INTELLECT_JIT_CLANG` or the JIT default compiler without
+sanitizer flags, programs registered with `STANDALONE` (such
+as the sleeper) are not instrumented, and nothing on the GPU is checked. On a
+machine with Dawn and a GPU, LeakSanitizer reports allocations that the Vulkan
+driver makes through `libdbus`, so `example.bench_suite.webgpu` fails in a sanitizer build
+there. Hosted CI has no Dawn, so its sanitizer job skips those tests.
 
 ## Continuous integration
 
@@ -1359,14 +1438,29 @@ select the branch, and start the run. Pushes and pull requests do not trigger
 it. The manual trigger must be present on the default branch for GitHub to
 show the Run workflow button.
 
-| Configuration | Preset | C++ compiler | Generated C/asm and JIT C | LLVM IR and JIT clang |
-|---|---|---|---|---|
-| `gcc-13-debug` | `ci-debug` | `g++-13` | `gcc-13` | `clang-18` |
-| `clang-18-release` | `ci-release` | `clang++-18` | `clang-18` | `clang-18` |
-| `clang-18-asan-ubsan` | `ci-sanitize` | `clang++-18` | `clang-18` | `clang-18` |
+Nothing gates a pull request automatically. No workflow runs on a pull
+request, none runs tests on a push (`docs.yml` only builds and publishes these
+docs from `main`), the repository has no required checks or branch protection, and
+every hosted job since 2026-11-09 has stopped within seconds on the account's
+failed billing, so the matrix below costs nothing until someone dispatches it.
+A pull request is ready to merge when two things hold on its final head: the
+full local suite passes, configured with every prerequisite the machine has
+and its `REQUIRE` switches on, and the pull request's Verification section
+records it as `Full suite on <sha>: N tests, 0 failed` with the machine and
+each skipped test (`.claude/skills/verify/SKILL.md` has the commands); and an
+independent review of the final diff by another model, the `sol-loop` skill,
+has no open finding. Before a set of pull requests merges, the developer runs
+the full suite on them merged together. That gate is kept by people, not by a
+tool: nothing stops a pull request that skips it, and nothing runs the suite
+on Windows, macOS, MSVC or a GPU other than the developer's two.
 
-The `ci-*` presets use Ninja, set `INTELLECT_REQUIRE_LLVM=ON` so the `llvm`
-groups cannot skip, and turn examples on. Each configuration runs the whole registered
+| Configuration | Preset | C++ compiler | JIT and test compiler |
+|---|---|---|---|
+| `gcc-13-debug` | `ci-debug` | `g++-13` | `clang-18` |
+| `clang-18-release` | `ci-release` | `clang++-18` | `clang-18` |
+| `clang-18-asan-ubsan` | `ci-sanitize` | `clang++-18` | `clang-18` |
+
+The `ci-*` presets use Ninja and turn examples on. Each configuration runs the whole registered
 suite, including `deep.*`, the examples, the CUDA source checks and the viewer's
 Node.js tests (the job fails if Node.js is not found). CUDA hardware and NVRTC tests are not
 registered without `INTELLECT_ENABLE_CUDA`, and `asm-windows` skips on Linux;
@@ -1413,9 +1507,7 @@ The split rests on measured step times. In CI runs 41978357186 and
 497 and 484 s against 440 and 376 s for the other three groups together. The
 Release and GCC Debug jobs' two shards finished within 60 s of each other. The extra build took 2 to
 13 s with a warm cache. A cold build takes 104 to 306 s per job, and both
-shards pay it in parallel. Those runs had examples off. With examples on, each
-job also builds the benchmark workers and runs the examples, which no
-CI run has measured yet. Rebalance `SHARDS` when the step times in a run's job
+shards pay it in parallel. Those runs had examples off. Rebalance `SHARDS` when the step times in a run's job
 summaries drift apart.
 
 `tests/tools/run_ci_group.py` owns the label filters. Its `--check` mode asks
@@ -1427,8 +1519,14 @@ matrix lists each shard in `SHARDS` and that the filters name every suite in
 `INTELLECT_TEST_SUITES`.
 The configuration step runs this check, so a newly added suite cannot silently
 lose CI coverage. Examples run in the execution group unless another of their
-labels places them; a
-configuration with CUDA hardware tests may need different groups. Later groups
+labels places them. `cuda` and `webgpu` tests belong to the codegen group,
+except those with the `schedule` label, which the schedule group lists with
+`--fixture-exclude-any ^cuda_driver$` so that `cuda.smoke`, which sets up the
+CUDA driver fixture, counts once. `tools.suite_policy` runs the same check on
+every local build, so configurations with GPU tests are checked as well. A
+`--group` run refuses a group whose tests need a fixture it does not set up,
+as the schedule group's do in a CUDA build: the groups are for the CPU
+configurations above, and GPU tests run through `ctest` directly. Later groups
 still run after a test failure, provided the build succeeded and the job was
 not cancelled. Any failed group fails the job.
 
@@ -1446,8 +1544,7 @@ the workflow:
 
 ```sh
 cmake --preset ci-debug -DCMAKE_CXX_COMPILER=g++-13 -DCMAKE_C_COMPILER=gcc-13 \
-  -DINTELLECT_TEST_CC=gcc-13 -DINTELLECT_JIT_CC=gcc-13 \
-  -DINTELLECT_CLANG=clang-18 -DINTELLECT_JIT_CLANG=clang-18
+  -DINTELLECT_JIT_CLANG=clang-18
 cmake --build --preset ci-debug --parallel
 ctest --preset ci-debug --parallel 4
 ```
@@ -1504,7 +1601,7 @@ the runner account's permissions; dispatch only code you trust.
 ### Machine prerequisites
 
 Install Git, CMake with support for your Visual Studio version, MSVC x64,
-Python 3.9+, a GCC-compatible C compiler, Clang 15+, an NVIDIA driver, and CUDA
+Python 3.9+, Clang 15+, an NVIDIA driver, and CUDA
 headers/import libraries plus NVRTC and its builtins library. A complete CUDA
 toolkit works; this project uses NVRTC and the Driver API, so `nvcc` is not
 required. The current machine uses the existing assembled CUDA 12.8.1 SDK,
@@ -1515,8 +1612,7 @@ locally generated import libraries.
 Set these environment variables before starting the runner:
 
 - `INTELLECT_GPU_CUDA_ROOT`: CUDA SDK root containing `include`, `lib` and `bin`.
-- `INTELLECT_GPU_CC`: path to gcc or clang for generated C/assembly.
-- `INTELLECT_GPU_CLANG`: path to clang for generated LLVM IR.
+- `INTELLECT_GPU_CLANG`: path to clang, for the JIT and the tests.
 - `INTELLECT_GPU_PYTHON`: path to the Python executable.
 - `INTELLECT_GPU_GENERATOR`: installed Visual Studio CMake generator, such as
   `Visual Studio 18 2026`.
@@ -1550,9 +1646,6 @@ is:
 cmake --preset ci-cuda -G "$env:INTELLECT_GPU_GENERATOR" -A x64 `
   "-DCUDAToolkit_ROOT=$env:INTELLECT_GPU_CUDA_ROOT" `
   "-DPython3_EXECUTABLE=$env:INTELLECT_GPU_PYTHON" `
-  "-DINTELLECT_TEST_CC=$env:INTELLECT_GPU_CC" `
-  "-DINTELLECT_JIT_CC=$env:INTELLECT_GPU_CC" `
-  "-DINTELLECT_CLANG=$env:INTELLECT_GPU_CLANG" `
   "-DINTELLECT_JIT_CLANG=$env:INTELLECT_GPU_CLANG"
 cmake --build --preset ci-cuda --parallel 2
 ctest --preset ci-cuda -L '^cuda$' -LE '^hardware$' --parallel 2

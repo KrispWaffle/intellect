@@ -1,0 +1,1 @@
+stage 0 -> buffer 3 ADD %4 [1024,1024] schedule=split(0,1024)+local(0,16)+unroll(0,4)+local(3,16)+unroll(3,4)+share(6,16) compute=%3 reads=[0,1,2] strict 64x64x16 register-tiled matmul; fused matmul epilogue

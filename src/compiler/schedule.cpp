@@ -31,7 +31,7 @@ bool is_elementwise(const IOp &node) {
   }
 }
 
-bool calls_math_library(const IOp &node) {
+bool calls_math_function(const IOp &node) {
   switch (node.op) {
   case Op::EXP: case Op::LOG: case Op::TANH: case Op::ERF:
   case Op::POW: case Op::SIN: case Op::COS:
@@ -41,7 +41,7 @@ bool calls_math_library(const IOp &node) {
   }
 }
 
-bool calls_math_library(const IOp &value, const std::unordered_set<const IOp *> &stored) {
+bool calls_math_function(const IOp &value, const std::unordered_set<const IOp *> &stored) {
   std::vector<const IOp *> pending{&value};
   std::unordered_set<const IOp *> seen;
   while (!pending.empty()) {
@@ -49,7 +49,7 @@ bool calls_math_library(const IOp &value, const std::unordered_set<const IOp *> 
     pending.pop_back();
     if (!seen.insert(n).second || is_leaf(*n) || stored.count(n))
       continue;
-    if (calls_math_library(*n))
+    if (calls_math_function(*n))
       return true;
     for (const auto &source : n->src)
       pending.push_back(source.get());
@@ -407,7 +407,7 @@ private:
   }
 
   int weight(const IOp &node) const {
-    if (calls_math_library(node))
+    if (calls_math_function(node))
       return costs.math;
     switch (node.op) {
     case Op::ADD: case Op::SUB: case Op::MUL: case Op::ABS:

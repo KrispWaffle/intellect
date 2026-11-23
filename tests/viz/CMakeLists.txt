@@ -2,7 +2,7 @@ intellect_add_test_program(intellect_viz_tests SOURCES viz_tests.cpp)
 intellect_test_work_dir(out viz-test)
 intellect_add_test(viz TIMEOUT 300 LABELS viz jit
     COMMAND Python3::Interpreter "${CMAKE_CURRENT_SOURCE_DIR}/test_viz.py"
-        --exe "$<TARGET_FILE:intellect_viz_tests>" --out "${out}" --cc "${INTELLECT_TEST_CC}"
+        --exe "$<TARGET_FILE:intellect_viz_tests>" --out "${out}" --cc "${INTELLECT_JIT_CLANG}"
     PROPERTIES ENVIRONMENT "VIZ=0" FIXTURES_SETUP viz_trace)
 intellect_add_test(viz.relay TIMEOUT 120 LABELS viz
     COMMAND Python3::Interpreter "${CMAKE_CURRENT_SOURCE_DIR}/test_relay.py"

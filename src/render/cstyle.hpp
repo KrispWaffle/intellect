@@ -60,6 +60,7 @@ private:
   void emit_stage(const Linearizer &lin, const KernelInfo &info, const std::string &name,
                   const StageDescriptor &spec, const std::vector<size_t> &buffers);
   void emit_op(const KernelInfo &info, const IOp &u);
+  std::string exact_power(const IOp &u);
 
   friend CCode generate_c(const KernelPlan &, const std::string &);
 };

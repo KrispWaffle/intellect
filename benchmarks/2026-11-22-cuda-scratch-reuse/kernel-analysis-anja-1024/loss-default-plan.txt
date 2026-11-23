@@ -1,0 +1,3 @@
+stage 0 -> buffer 3 GATHER %80 [1024] schedule=scalar reads=[0] scalar gather or scatter stage
+stage 1 -> buffer 4 ADD %83 [1024,1] schedule=cuda_tree_row threads=256 reads=[0,1,2,3] row group with tree sums
+stage 2 -> buffer 5 DIV %86 [] schedule=group(1,32)+group(1,4) compute=%84 reads=[4] reassociated tree sum; fused reduction epilogue

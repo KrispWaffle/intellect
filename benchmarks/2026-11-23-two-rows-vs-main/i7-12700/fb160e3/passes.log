@@ -1,0 +1,16 @@
+main-cpu16-pass1: start load 0.62 0.67 0.38 after 0 s
+main-cpu16-pass1: exit 0 rows 6 load 0.62 0.67 0.38 2026-11-23T10:12:24Z
+head-cpu16-pass1: start load 0.62 0.67 0.38 after 0 s
+head-cpu16-pass1: exit 0 rows 6 load 1.85 0.92 0.46 2026-11-23T10:12:26Z
+main-cpu1-pass1: start load 1.33 0.86 0.45 after 20 s
+main-cpu1-pass1: exit 0 rows 6 load 1.30 0.86 0.45 2026-11-23T10:12:52Z
+head-cpu1-pass1: start load 1.30 0.86 0.45 after 0 s
+head-cpu1-pass1: exit 0 rows 6 load 1.28 0.87 0.46 2026-11-23T10:12:58Z
+head-cpu16-pass2: start load 1.28 0.87 0.46 after 0 s
+head-cpu16-pass2: exit 0 rows 6 load 2.46 1.12 0.54 2026-11-23T10:13:00Z
+main-cpu16-pass2: start load 1.49 1.01 0.52 after 30 s
+main-cpu16-pass2: exit 0 rows 6 load 1.49 1.01 0.52 2026-11-23T10:13:34Z
+head-cpu1-pass2: start load 1.49 1.01 0.52 after 0 s
+head-cpu1-pass2: exit 0 rows 6 load 1.41 1.01 0.53 2026-11-23T10:13:40Z
+main-cpu1-pass2: start load 1.41 1.01 0.53 after 0 s
+main-cpu1-pass2: exit 0 rows 6 load 1.38 1.01 0.53 2026-11-23T10:13:46Z

@@ -57,7 +57,7 @@ class Bench {
 public:
   Bench(GeneratedKernel requested, CompileOptions options, std::function<bool()> expired,
         std::chrono::milliseconds compile_timeout = ScheduleSearchOptions{}.compile_timeout,
-        HoldInputs hold_inputs = {});
+        HoldInputs hold_inputs = {}, int compile_jobs = 1);
   ~Bench();
   std::vector<std::optional<double>> measure(const std::vector<KernelPlan> &plans);
   enum class Verdict { Accepted, Rejected, Expired };

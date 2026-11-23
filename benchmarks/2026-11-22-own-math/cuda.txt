@@ -1,0 +1,10 @@
+ 12:18:00 up  3:26,  1 user,  load average: 4.59, 4.99, 5.05
+NVIDIA GeForce RTX 5070, 595.99.02
+exp   16M: driver 0.221 ms own 0.222 ms | 32 calls each: driver 0.453 ms own 1.409 ms (own 3.11x the driver's time)
+log   16M: driver 0.227 ms own 0.233 ms | 32 calls each: driver 0.927 ms own 3.417 ms (own 3.69x the driver's time)
+tanh  16M: driver 0.221 ms own 0.281 ms | 32 calls each: driver 0.655 ms own 7.067 ms (own 10.78x the driver's time)
+erf   16M: driver 0.221 ms own 0.354 ms | 32 calls each: driver 0.954 ms own 9.843 ms (own 10.31x the driver's time)
+sin   16M: driver 0.221 ms own 0.316 ms | 32 calls each: driver 1.144 ms own 8.068 ms (own 7.05x the driver's time)
+cos   16M: driver 0.222 ms own 0.330 ms | 32 calls each: driver 1.201 ms own 8.430 ms (own 7.02x the driver's time)
+pow   16M: driver 0.334 ms own 0.408 ms | 32 calls each: driver 2.924 ms own 10.021 ms (own 3.43x the driver's time)
+ 12:18:03 up  3:26,  1 user,  load average: 4.59, 4.99, 5.05

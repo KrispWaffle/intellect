@@ -15,12 +15,22 @@ under `python -O`, which strips every assert, or is not named in docs/testing.md
 It also checks the verify skill's table of changed paths and the labels they
 need: every label must be one a test can carry, every path must exist, and each
 directory under src/ that holds files must have a row of its own.
+
+It runs run_ci_group.py's coverage check on this build's inventory, so a
+configuration with GPU tests cannot put a test or fixture in two CI groups.
+
+Last, it configures the source three ways, with the build's own options: with
+tests, with BUILD_TESTING=OFF, and through add_subdirectory() as a consumer
+would. Every target the last two build must compile each source with the
+flags, defines and include directories the test configuration uses, so tests
+check the library users build.
 """
 
 import argparse
 import ast
 import json
 import re
+import shutil
 import subprocess
 import sys
 from collections import defaultdict
@@ -181,6 +191,116 @@ def source_directories_without_own_row(root, named):
             yield path
 
 
+def ci_group_problems(ctest, build_dir, config):
+    import run_ci_group
+
+    def inventory(filters):
+        result = subprocess.run([ctest, "--test-dir", str(build_dir), "-C", config, *filters,
+                                 "--show-only=json-v1"], check=True, capture_output=True, text=True)
+        return {t["name"] for t in json.loads(result.stdout)["tests"]}
+    groups = {name: inventory(filters) for name, filters in run_ci_group.GROUPS.items()}
+    return ["CI groups: " + problem for problem in run_ci_group.check_coverage(inventory([]), groups)]
+
+
+FORWARDED = re.compile(r"^(INTELLECT_\w+|CMAKE_BUILD_TYPE|CMAKE_CONFIGURATION_TYPES|CMAKE_(C|CXX|CUDA)_COMPILER|CMAKE_(C|CXX)_FLAGS\w*|"
+                       r"CUDA\w*|CUDAToolkit_ROOT)$")
+
+
+DEFAULTED_FOR_CONSUMERS = ("-DINTELLECT_BUILD_CLI:", "-DINTELLECT_BUILD_EXAMPLES:")
+
+
+def cache_options(build_dir):
+    options = []
+    for line in (build_dir / "CMakeCache.txt").read_text(encoding="utf-8").splitlines():
+        match = re.match(r"^([\w-]+):(\w+)=(.*)$", line)
+        if not match:
+            continue
+        name, kind, value = match.groups()
+        if name == "CMAKE_GENERATOR":
+            options += ["-G", value]
+        elif kind not in ("INTERNAL", "STATIC") and FORWARDED.match(name):
+            options.append(f"-D{name}:{kind}={value}")
+    return options
+
+
+def compiled(build, intellect_binary_dir, source_dir, config):
+    reply = build / ".cmake" / "api" / "v1" / "reply"
+    index = json.loads(max(reply.glob("index-*.json")).read_text(encoding="utf-8"))
+    model = json.loads((reply / index["reply"]["codemodel-v2"]["jsonFile"]).read_text(encoding="utf-8"))
+    configuration = next((c for c in model["configurations"] if c["name"] in (config, "")), None)
+    if configuration is None:
+        raise SystemExit(f"{build}: CMake generated no {config} configuration")
+    top = Path(model["paths"]["source"])
+
+    def plain(text):
+        return text.replace(str(intellect_binary_dir), "<build>").replace(str(source_dir), "<source>")
+    targets = {}
+    for entry in configuration["targets"]:
+        target = json.loads((reply / entry["jsonFile"]).read_text(encoding="utf-8"))
+        groups = [tuple([f"{group['language']} flag " + plain(f["fragment"])
+                         for f in group.get("compileCommandFragments", [])]
+                        + ["define " + d["define"] for d in group.get("defines", [])]
+                        + [("system include " if i.get("isSystem") else "include ") + plain(i["path"])
+                           for i in group.get("includes", [])])
+                  for group in target.get("compileGroups", [])]
+        if groups:
+            targets[target["name"]] = {plain(str(top / source["path"])): groups[source["compileGroupIndex"]]
+                                       for source in target["sources"] if "compileGroupIndex" in source}
+    return targets
+
+
+def compile_differences(tested, built, where):
+    problems = []
+    for name, sources in sorted(built.items()):
+        if name not in tested:
+            problems.append(f"{where}: {name} is not built with tests")
+            continue
+        if sources.keys() != tested[name].keys():
+            problems.append(f"{where}: {name} compiles other sources than with tests: "
+                            f"{sorted(sources.keys() ^ tested[name].keys())}")
+        differ = sorted(path for path in sources.keys() & tested[name].keys() if sources[path] != tested[name][path])
+        if differ:
+            ours, theirs = tested[name][differ[0]], sources[differ[0]]
+            change = (f"with tests adds {sorted(set(ours) - set(theirs))} and lacks {sorted(set(theirs) - set(ours))}"
+                      if set(ours) != set(theirs) else f"with tests orders them {list(ours)}, not {list(theirs)}")
+            problems.append(f"{where}: {name} compiles {len(differ)} of {len(sources)} sources differently, "
+                            f"such as {differ[0]}: {change}")
+    return problems
+
+
+def missing_library(models):
+    return [f"{where}: builds no intellect_core" for where, model in models.items() if "intellect_core" not in model]
+
+
+def library_problems(cmake, build_dir, source_dir, config, work_dir):
+    if work_dir.exists():
+        shutil.rmtree(work_dir)
+    options = cache_options(build_dir)
+    consumer = work_dir / "consumer"
+    consumer.mkdir(parents=True)
+    (consumer / "CMakeLists.txt").write_text(
+        "cmake_minimum_required(VERSION 3.21)\nproject(consumer C CXX)\n"
+        f"add_subdirectory(\"{source_dir.as_posix()}\" intellect)\n", encoding="utf-8")
+    models = {}
+    for where, source, testing in (("with tests", source_dir, "ON"), ("BUILD_TESTING=OFF", source_dir, "OFF"),
+                                   ("add_subdirectory()", consumer, "OFF")):
+        build = work_dir / testing.lower() / ("consumer" if source == consumer else "top")
+        query = build / ".cmake" / "api" / "v1" / "query"
+        query.mkdir(parents=True)
+        (query / "codemodel-v2").touch()
+        chosen = [o for o in options if source != consumer or not o.startswith(DEFAULTED_FOR_CONSUMERS)]
+        result = subprocess.run([cmake, "-S", str(source), "-B", str(build), *chosen, f"-DBUILD_TESTING={testing}",
+                                 f"-DPython3_EXECUTABLE={sys.executable}"],
+                                capture_output=True, text=True)
+        if result.returncode:
+            return [f"{where}: configure failed:\n{result.stdout}{result.stderr}"]
+        models[where] = compiled(build, build / "intellect" if source == consumer else build, source_dir, config)
+    if missing := missing_library(models):
+        return missing
+    tested = models.pop("with tests")
+    return [p for where, built in models.items() for p in compile_differences(tested, built, where)]
+
+
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__,
                                      formatter_class=argparse.RawDescriptionHelpFormatter)
@@ -192,6 +312,8 @@ def main(argv=None):
     parser.add_argument("--skill", required=True, type=Path, help=".claude/skills/verify/SKILL.md")
     parser.add_argument("--labels", required=True, help="comma-separated labels a test may carry")
     parser.add_argument("--source-dir", required=True, type=Path, help="repository root")
+    parser.add_argument("--cmake", required=True)
+    parser.add_argument("--work-dir", required=True, type=Path, help="scratch for the three configurations")
     args = parser.parse_args(argv)
     suites = [s for s in args.suites.split(",") if s]
     labels = [label for label in args.labels.split(",") if label]
@@ -199,6 +321,8 @@ def main(argv=None):
     problems = check(tests, suites, args.config, args.doc.read_text(encoding="utf-8"))
     rows = skill_rows(args.skill.read_text(encoding="utf-8"))
     problems += check_skill(rows, labels, args.source_dir)
+    problems += ci_group_problems(args.ctest, args.build_dir, args.config)
+    problems += library_problems(args.cmake, args.build_dir, args.source_dir.resolve(), args.config, args.work_dir)
     for problem in problems:
         print("FAIL " + problem)
     if problems:

@@ -1,4 +1,5 @@
 #include "runtime/function.hpp"
+#include "backends/cuda/program.hpp"
 #include "runtime/capture_hooks.hpp"
 #include "runtime/program.hpp"
 #include "runtime/schedule_search_internal.hpp"
@@ -117,6 +118,7 @@ struct CompiledFunction::Impl {
   Function fn;
   FunctionOptions options;
   std::optional<GenerateOptions> program;
+  std::shared_ptr<cuda_detail::CapturedCopies> captured;
   std::list<Plan> plans;
   size_t traces = 0;
   std::uint64_t clock = 0;
@@ -177,6 +179,11 @@ struct CompiledFunction::Impl {
                shape_to_str(shape));
       plan.write_shapes.push_back(shape);
     }
+    const Device device = options.compile.device.value_or(Device::cpu());
+    if (program && device.kind() == Device::Kind::CUDA && !captured)
+      captured = std::make_shared<cuda_detail::CapturedCopies>(
+          options.compile.cuda.context ? *options.compile.cuda.context
+                                       : CudaContext::create(device.ordinal()));
     if (program)
       plan.execution = trace_program(placeholders, results, count);
     else
@@ -240,6 +247,8 @@ struct CompiledFunction::Impl {
         if (planned.values[id].input == placeholders[j])
           inputs[id] = j;
     CompileOptions compile = options.compile;
+    if (captured)
+      compile.cuda.context = captured->context;
     if (const auto search = compile_search()) {
       compile.device = compile.device.value_or(Device::cpu());
       for (auto &stage : planned.stages)
@@ -253,10 +262,17 @@ struct CompiledFunction::Impl {
     std::vector<ValueId> owned;
     if (cpu && resident)
       owned = state;
+    std::vector<ValueId> captured_values;
+    if (captured) {
+      for (ValueId id = 0; id < planned.values.size(); ++id)
+        if (planned.values[id].input && !inputs[id] && !(resident && is_state[id]))
+          captured_values.push_back(id);
+    }
     const auto before = source_capture::last_id;
     program_detail::ProgramExecutor executor(
         std::move(planned), compile, std::move(swaps),
-        cpu ? program_detail::InputStorage::Borrowed : program_detail::InputStorage::Owned, owned);
+        cpu ? program_detail::InputStorage::Borrowed : program_detail::InputStorage::Owned, owned,
+        captured, captured_values);
     return {std::move(executor), std::move(inputs), std::move(writes), std::move(state),
             std::move(is_state), false, before + 1, source_capture::last_id};
   }
@@ -619,7 +635,11 @@ const NerveTimings *CompiledFunction::nerve_timings(
   return program ? &program->executor.nerve_timings() : nullptr;
 }
 
-void CompiledFunction::clear() { checked().plans.clear(); }
+void CompiledFunction::clear() {
+  auto &impl = checked();
+  impl.plans.clear();
+  impl.captured.reset();
+}
 
 const program_detail::ProgramPlan *
 FunctionAccess::plan(const CompiledFunction &function,

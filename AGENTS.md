@@ -60,8 +60,8 @@ developer's explicit instructions and preferences take precedence over them.
   CUDA driver library (`abi.hpp` is the module's interface); `src/backends/webgpu/`:
   WGSL rendering, the Dawn runtime, and browser export.
 - `src/runtime/`: native JIT, device-first execution, traced function replay,
-  multi-output program execution, and the measured schedule search
-  (`schedule_search`). `capture_hooks.hpp` declares the hooks the library
+  multi-output program execution, a whole program's export as C source
+  (`c_export`), and the measured schedule search (`schedule_search`). `capture_hooks.hpp` declares the hooks the library
   calls on each compile and run.
 - `src/cli/`: the `intellect` command. `main.cpp` dispatches commands;
   `source_runner.*` compiles, caches, and runs C++ files with the toolchain
@@ -87,9 +87,9 @@ cmake --build --preset debug --parallel
 ctest --preset debug --parallel 4
 ```
 
-- Requirements: CMake 3.21+, a C++20 compiler, Python 3.9+, and GCC or clang
-  for generated-code tests and native JIT execution. MSVC can build the library,
-  but does not replace that runtime compiler. Clang 15+ enables LLVM tests.
+- Requirements: CMake 3.21+, a C++20 compiler, Python 3.9+, and clang for
+  generated-code tests and native JIT execution. GCC and MSVC can build the
+  library, but do not replace that runtime compiler. Clang 15+ enables LLVM tests.
 - Before you test, read [the verify skill](.claude/skills/verify/SKILL.md). It
   maps changed paths to CTest labels and gives the commands for a machine other
   agents share, the configure switches that turn skips into failures, the known
