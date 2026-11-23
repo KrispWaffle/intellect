@@ -163,14 +163,15 @@ flock -s /tmp/intellect-quiet.lock flock /tmp/intellect-gpu.lock \
 ```
 
 Another worktree's run then waits for the whole run, CPU-only tests included.
-On the RTX 3060 Ti that costs no time
+On both GPUs measured, an RTX 3060 Ti and an RTX 5070, that costs no time
 ([`benchmarks/2026-11-22-gpu-lock-sharing`](https://github.com/KrispWaffle/intellect/tree/main/benchmarks/2026-11-22-gpu-lock-sharing)).
 A run already runs its CPU-only tests beside its GPU tests, and its GPU tests
 held both GPU slots for nearly all of it: two tests at a time, then the
 `GPU_EXCLUSIVE` tests one by one. With each GPU test taking the lock itself
-instead, two full suites started together finished in 1177 s against 1143 s,
-and the first of them at 943 s instead of 571 s. In one sitting with four
-GPU slots, `cuda.hardware`, `nerve.hardware` and `cuda.residency` took two to
+instead, two full suites started together finished in 1177 s against 1143 s
+on the RTX 3060 Ti and 1472 s against 1475 s on the RTX 5070, and the first
+of them at 943 s instead of 571 s, and at 1471 s instead of 735 s. In one sitting with four
+GPU slots on the RTX 3060 Ti, `cuda.hardware`, `nerve.hardware` and `cuda.residency` took two to
 three times as long and `example.bench_suite.cuda` ran the 8 GB card out of
 memory. A run without hardware tests (`-LE '^hardware$'`) takes only the
 quiet lock.

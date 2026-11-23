@@ -99,10 +99,10 @@ ctest --preset debug --parallel 4
   that the affected labels cover. In a stack, run it on the top branch only.
 - Run `hardware` tests only when the change touches a CUDA or WebGPU path, and
   in the final full run. Run one GPU job at a time on a machine: wrap the whole
-  `ctest` run in the GPU lock. On the RTX 3060 Ti a run's GPU tests hold the
-  GPU for nearly all of it, so two worktrees sharing it only finished later,
-  and more tests on the GPU at once slowed each other and ran it out of memory
-  ([testing](docs/testing.md#the-gpu-lock)).
+  `ctest` run in the GPU lock. On the RTX 3060 Ti and the RTX 5070 a run's GPU
+  tests hold the GPU for nearly all of it, so two worktrees sharing it only
+  finished later, and more tests on the GPU at once slowed each other and ran
+  it out of memory ([testing](docs/testing.md#the-gpu-lock)).
 - Benchmark only while nothing else is building, testing, or using the GPU on
   the machine, and fix the number of rounds before starting. If the machine
   stays busy, report the number as unmeasured instead of adding rounds.

@@ -3,8 +3,9 @@
 Card #173 asked whether two worktrees finish their full suites sooner if each
 GPU test took `/tmp/intellect-gpu.lock` itself, instead of each run wrapping
 the whole `ctest` in it, so that one run's CPU-only tests could overlap the
-other run's GPU tests. On this machine they do not, and the average run
-finishes later, so `ctest` keeps the whole-run lock
+other run's GPU tests. On both GPUs measured, an RTX 3060 Ti and an
+RTX 5070, they do not, and the average run finishes later, so `ctest` keeps
+the whole-run lock
 ([`docs/testing.md`](../../docs/testing.md#the-gpu-lock)).
 
 ## What was compared
@@ -38,7 +39,7 @@ clang 18, CMake 3.28, every `INTELLECT_REQUIRE_*` switch on. Each run passed
 where noted. Each sitting directory keeps the two CTest logs, the summary and
 the samples; `python3 analyze.py rtx3060ti/*` prints the figures below.
 
-## Results
+## Results on the RTX 3060 Ti
 
 | Sitting (`rtx3060ti/`) | First run done | Second run done | Both done | CTest test time per run |
 | --- | --- | --- | --- | --- |
@@ -79,6 +80,33 @@ and `example.bench_suite.cuda` failed with `CUDA_ERROR_OUT_OF_MEMORY` on the
 there too, because they check the two-slot patch. Its wall times are not
 comparable (below).
 
+## Results on the RTX 5070
+
+Run on 2026-11-23 from the Reproduce block below, on an AMD Ryzen 7 7800X3D
+with an RTX 5070 12 GB (driver 595.99.02), GCC 15.2, clang 21, every
+`INTELLECT_REQUIRE_*` switch on, trees built with `--parallel 16`, and nothing
+else running. Both untimed runs passed 168 of 168. The first staggered
+`per-test` sitting was stopped 17 minutes in by the runner's two-hour limit
+and repeated straight afterwards; only the repeat is here. No sitting saw an
+outside process hold the GPU lock exclusively.
+
+| Sitting (`rtx5070/`) | First run done | Second run done | Both done | CTest test time per run |
+| --- | --- | --- | --- | --- |
+| `together-whole` | 735 s | 1473 s | 1475 s | 1976 s, 1980 s |
+| `together-per-test` | 1471 s | 1471 s | 1472 s | 1992 s, 2017 s |
+| `staggered-whole` (second run starts at 300 s) | 737 s | 1474 s | 1474 s | 1985 s, 1981 s |
+| `staggered-per-test` (second run starts at 300 s) | 1211 s | 1471 s | 1471 s | 1988 s, 1984 s |
+
+A run alone takes about 735 s here and two take about 1,472 s whichever lock
+is used. Per-test locks finished the first run at 1471 s instead of 735 s when
+the runs started together, so the mean time to a finished run went from
+1104 s to 1471 s. Started 300 s apart, the later run finished 911 s after its
+start instead of 1174 s, but the earlier one at 1471 s instead of 737 s: a
+mean of 1191 s instead of 956 s. In the `per-test` sittings both runs had
+tests going in 730 of 731 samples (together) and 452 of 730 (staggered), and
+two tests held GPU slots in 470 and 475 samples, so the CPU-only tests did
+overlap; the two-slot GPU chain still set the total, as on the RTX 3060 Ti.
+
 ## What these numbers do not show
 
 - Two staggered `per-test` sittings (`staggered-per-test-contended-1` and
@@ -94,8 +122,8 @@ comparable (below).
   tests of ctest processes that a test starts itself (12 at one point in
   `staggered-whole`); `sample.py` now matches each run's `--test-dir`. The slot
   counts were not affected: only the measured runs' tests hold slots.
-- The RTX 5070 machine was not measured. If its GPU tests take a smaller share
-  of a run, sharing could pay off there; the commands are in #173.
+- Each sitting is one sample on each GPU, and the RTX 5070 sittings ran on
+  `97d27dd6` with the patch; the four-slot variant was not tried there.
 
 ## Reproduce
 
