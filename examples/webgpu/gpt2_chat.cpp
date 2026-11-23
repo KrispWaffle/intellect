@@ -65,7 +65,7 @@ int main(int argc, char **argv)
     auto tokens = zeros({context});
     auto last = zeros({1});
     auto logits = gpt2::logits(weights, tokens, last, context);
-    if (const auto out = webgpu_export_directory(); !out.empty())
+    if (const auto out = export_directory(); !out.empty())
     {
       export_webgpu(generate(logits, {Backend::WGSL, "gpt2"}), out, {{"tokens", tokens}, {"last", last}});
       namespace fs = std::filesystem;

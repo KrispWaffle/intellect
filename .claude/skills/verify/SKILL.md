@@ -31,7 +31,7 @@ leaves a directory under `src/` without its own row.
 | `src/frontend/resident_training*` | `residency`, `hardware` |
 | `src/compiler/` | `unit`, `backend`, `deep`, `fuzz`, `schedule`, `source` |
 | `src/compiler/program_plan*` | `execution` |
-| `src/render/` | `unit`, `backend`, `fuzz` |
+| `src/render/` | `unit`, `backend`, `fuzz`, `execution` |
 | `src/runtime/` | `jit`, `execution` |
 | `src/runtime/schedule_search*` | `schedule` |
 | `src/backends/cuda/` | `cuda`, `hardware` |

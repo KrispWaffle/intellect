@@ -417,7 +417,7 @@ intellect export examples/webgpu/gpt2_chat.cpp path/to/gpt2 -o examples/webgpu/o
 python -m http.server --directory examples/webgpu/out/gpt2-chat
 ```
 
-The program reads the folder with `webgpu_export_directory()`, which is empty
+The program reads the folder with `export_directory()`, which is empty
 when the program runs any other way, and writes it with `export_webgpu()`
 along with any page files it copies there. The CLI runs the program in a fresh
 folder and copies its files into `-o` only after a successful exit. A program
