@@ -726,7 +726,9 @@ properties.
   `-o` and fails when it wrote nothing. `webgpu.dawn_release`: intellect
   refuses a Dawn library whose `dawn-release.json` names another release.
   `webgpu.hardware` runs kernels, functions and training steps on a GPU
-  through Dawn against host references. `webgpu.smollm_cache` runs SmolLM2's
+  through Dawn against host references. On Linux it also fails when a
+  kernel's first run over 1 GiB of inputs raises the process's peak memory by
+  512 MB or more, as it did while Dawn held a staging copy of every input. `webgpu.smollm_cache` runs SmolLM2's
   cached decoding and its whole-context step on a small random model and
   compares them.
 - `webgpu.browser`: exports a kernel that runs several stages through scratch
@@ -808,8 +810,9 @@ properties.
   program to report no workload there. `example.bench_suite.cuda`,
   `example.bench_suite.nerve` and `example.bench_suite.webgpu` do the same on
   the GPU with `--device cuda`, `nerve` and `webgpu`; the WebGPU list adds the
-  Stable Diffusion step, whose first run peaks at about 10.5 GB of host memory
-  while it uploads the UNet's 3.4 GB of weights. None is registered on Windows,
+  Stable Diffusion step, whose process peaks at about 3.9 GB of host memory
+  with the UNet's 3.4 GB of random weights, so the test takes one GPU slot and
+  runs beside the others. None is registered on Windows,
   where `bench --suite` does not run.
 - `tools.runner`, `tools.cuda_runner`: test artifact ownership, compiler
   routing, CUDA prerequisite routing, and failure/skip handling.

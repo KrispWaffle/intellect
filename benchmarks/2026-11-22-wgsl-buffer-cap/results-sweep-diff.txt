@@ -1,0 +1,52 @@
+133,136c133,136
+< inputs_9|baseline	stages=2	launches=2	widest=8
+< inputs_9|default	stages=2	launches=2	widest=8
+< inputs_12|baseline	stages=2	launches=2	widest=8
+< inputs_12|default	stages=2	launches=2	widest=8
+---
+> inputs_9|baseline	stages=1	launches=1	widest=10
+> inputs_9|default	stages=1	launches=1	widest=10
+> inputs_12|baseline	stages=1	launches=1	widest=13
+> inputs_12|default	stages=1	launches=1	widest=13
+1479,1492c1479,1492
+< binding concat of 12|baseline	stages=2	launches=2	widest=8
+< binding concat of 12|default	stages=2	launches=2	widest=8
+< binding 12 products with a shared factor|baseline	stages=3	launches=3	widest=8
+< binding 12 products with a shared factor|default	stages=3	launches=3	widest=8
+< binding a reduction of a product of 9|baseline	stages=2	launches=2	widest=8
+< binding a reduction of a product of 9|default	stages=2	launches=2	widest=8
+< binding a matmul epilogue reading 9|baseline	stages=3	launches=3	widest=8
+< binding a matmul epilogue reading 9|default	stages=2	launches=2	widest=8
+< binding a reduction epilogue reading 9|baseline	stages=4	launches=4	widest=8
+< binding a reduction epilogue reading 9|default	stages=3	launches=3	widest=8
+< binding a stored prologue under a wide epilogue|baseline	stages=3	launches=3	widest=8
+< binding a stored prologue under a wide epilogue|default	stages=3	launches=3	widest=8
+< binding a matmul read twice in its epilogue|baseline	stages=3	launches=3	widest=8
+< binding a matmul read twice in its epilogue|default	stages=3	launches=3	widest=8
+---
+> binding concat of 12|baseline	stages=1	launches=1	widest=13
+> binding concat of 12|default	stages=1	launches=1	widest=13
+> binding 12 products with a shared factor|baseline	stages=1	launches=1	widest=14
+> binding 12 products with a shared factor|default	stages=1	launches=1	widest=14
+> binding a reduction of a product of 9|baseline	stages=1	launches=1	widest=10
+> binding a reduction of a product of 9|default	stages=1	launches=1	widest=10
+> binding a matmul epilogue reading 9|baseline	stages=2	launches=2	widest=10
+> binding a matmul epilogue reading 9|default	stages=1	launches=1	widest=11
+> binding a reduction epilogue reading 9|baseline	stages=2	launches=2	widest=11
+> binding a reduction epilogue reading 9|default	stages=2	launches=2	widest=16
+> binding a stored prologue under a wide epilogue|baseline	stages=2	launches=2	widest=11
+> binding a stored prologue under a wide epilogue|default	stages=2	launches=2	widest=16
+> binding a matmul read twice in its epilogue|baseline	stages=2	launches=2	widest=12
+> binding a matmul read twice in its epilogue|default	stages=1	launches=1	widest=13
+1494,1498c1494,1498
+< binding a side value read again past the split|default	stages=2	launches=2	widest=8
+< large concat of 12 x 1M|baseline	stages=2	launches=2	widest=8
+< large concat of 12 x 1M|default	stages=2	launches=2	widest=8
+< large 12 products with a shared factor x 1M|baseline	stages=3	launches=3	widest=8
+< large 12 products with a shared factor x 1M|default	stages=3	launches=3	widest=8
+---
+> binding a side value read again past the split|default	stages=1	launches=1	widest=9
+> large concat of 12 x 1M|baseline	stages=1	launches=1	widest=13
+> large concat of 12 x 1M|default	stages=1	launches=1	widest=13
+> large 12 products with a shared factor x 1M|baseline	stages=1	launches=1	widest=14
+> large 12 products with a shared factor x 1M|default	stages=1	launches=1	widest=14
