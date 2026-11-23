@@ -534,7 +534,13 @@ properties.
   stage's moves or in the second round, and no plan measured twice. A
   compiler that hangs on every module after its first must cost each trial
   only the search's `compile_timeout` (and up to a second more for a compiler
-  that catches SIGABRT), and the search must go on past it.
+  that catches SIGABRT), and the search must go on past it. A batch's plans
+  compiled on four jobs must overlap (a compiler that waits for another
+  trial's to start sees one) and on one job must not, must be rejected and
+  measured as on one job with the same reasons, and a search must measure the
+  same plans and store the same record with one job and four. A trial
+  compiler that holds 300 MB is stopped under a limit of 800 MB, a quarter
+  each, and the same plan checked alone compiles.
   The native and CUDA runs compile each move of the strict sum order, and each
   move after it from a `Baseline` plan, and compare its poisoned output with
   the requested plan's bit for bit. The bench must reject a plan that writes
@@ -674,6 +680,18 @@ properties.
   copies and validation, on C and in CUDA and WGSL source.
   `execution.program_storage`: the storage plan that gives each value a slot
   for its lifetime, and readback that rejects an overwritten value.
+  `execution.c_export`: `intellect export` writes an inference program (f16
+  and bf16 inputs, math functions, an input no stage reads, results that are
+  an input or repeat another, an empty result, swapped and unchanged state)
+  and an Adam step with dropout as C. Every GCC and clang on `PATH` builds
+  each with only the export folder on its include path, at the C export's
+  sets of flags ([C export](c-export.md#same-results-as-intellect)), and each
+  call must match the host's `jit()` or `TrainStep` bit for bit, with results
+  and workspace poisoned first. A third program, `powf(x, 0.5f)` at an input
+  where clang's square root differs from libm's `powf`, must match when built
+  with the JIT's compiler and flags. The test counts each driver's matches against the
+  references the host wrote, and fails when a driver that skips the call
+  passes or when `-ffast-math` builds the source.
   `execution.program_cuda` runs programs on a GPU, including batched uploads,
   Adam steps, and recovery from injected faults. `execution.row_cuda` runs
   CUDA row groups, such as softmax, `logsumexp`, norms and causal attention,
@@ -726,6 +744,10 @@ properties.
   host reference bit for bit.
   `cuda.nvrtc.cache` checks that every compile input changes the PTX cache
   key.
+  `cuda.driver_version` checks which driver and NVRTC versions call for the
+  load probe in `CudaJitKernel::availability` and that its message names both;
+  `cuda.hardware` checks that a driver taken as older than NVRTC, but loading
+  its PTX, stays available.
 - `webgpu.source`: WGSL source and plans without Dawn, such as output blocks,
   lanes, matmul and convolution blocks, and the fused attention stage.
   `webgpu.source` also requires an f16 or bf16 input to bind as `array<u32>`
@@ -751,7 +773,9 @@ properties.
   `-o` and fails when it wrote nothing. `webgpu.dawn_release`: intellect
   refuses a Dawn library whose `dawn-release.json` names another release.
   `webgpu.hardware` runs kernels, functions and training steps on a GPU
-  through Dawn against host references. `webgpu.smollm_cache` runs SmolLM2's
+  through Dawn against host references. On Linux it also fails when a
+  kernel's first run over 1 GiB of inputs raises the process's peak memory by
+  512 MB or more, as it did while Dawn held a staging copy of every input. `webgpu.smollm_cache` runs SmolLM2's
   cached decoding and its whole-context step on a small random model and
   compares them.
 - `webgpu.browser`: exports a kernel that runs several stages through scratch
@@ -802,7 +826,8 @@ properties.
   match a line of their output. The examples outside `examples/benchmarks/`
   run as users run them, through `intellect FILE.cpp`, with one program cache
   per build configuration.
-  `example.emit_program` also compiles and runs the C program it writes.
+  `example.emit_program` also compiles `emit_program_main.c` with the C the
+  example exports and runs it.
   `example.linear_regression`, `example.spiral` and `example.mnist` check that
   training converges; `example.mnist` uses its random-batch mode, which needs
   no dataset. `example.mnist_idx` runs the dataset mode on generated IDX files
@@ -832,8 +857,9 @@ properties.
   program to report no workload there. `example.bench_suite.cuda`,
   `example.bench_suite.nerve` and `example.bench_suite.webgpu` do the same on
   the GPU with `--device cuda`, `nerve` and `webgpu`; the WebGPU list adds the
-  Stable Diffusion step, whose first run peaks at about 10.5 GB of host memory
-  while it uploads the UNet's 3.4 GB of weights. None is registered on Windows,
+  Stable Diffusion step, whose process peaks at about 3.9 GB of host memory
+  with the UNet's 3.4 GB of random weights, so the test takes one GPU slot and
+  runs beside the others. None is registered on Windows,
   where `bench --suite` does not run.
 - `tools.runner`, `tools.cuda_runner`: test artifact ownership, compiler
   routing, CUDA prerequisite routing, and failure/skip handling.

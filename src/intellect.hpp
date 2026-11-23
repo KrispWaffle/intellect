@@ -17,6 +17,7 @@
 #include "runtime/execution.hpp"
 #include "runtime/schedule_search.hpp"
 #include "backends/webgpu/export.hpp"
+#include "runtime/c_export.hpp"
 #include "runtime/function.hpp"
 #include "frontend/autograd.hpp"
 #include "frontend/state_dict.hpp"

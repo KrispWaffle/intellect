@@ -603,6 +603,14 @@ void compile_cache(JitOptions opts, const fs::path &root, const fs::path &sleepe
   old_file(dir / "unrelated.bin", std::uintmax_t{600} << 20, 9);
   old_file(dir / ".tmp-crashed", 0, 2);
   old_file(dir / ".tmp-writing", 0, 0);
+  old_file(dir / "0123456789abcdef.ptx-cache", 64, 0);
+  old_file(dir / "notes.ptx-cache", 64, 9);
+  fs::create_directory(dir / ".tmp-1f-2b3c-4");
+  old_file(dir / ".tmp-1f-2b3c-4" / "entry", 64, 2);
+  fs::last_write_time(dir / ".tmp-1f-2b3c-4", now - std::chrono::hours(2));
+  fs::create_directory(dir / ".tmp-unrelated");
+  old_file(dir / ".tmp-unrelated" / "entry", 64, 2);
+  fs::last_write_time(dir / ".tmp-unrelated", now - std::chrono::hours(2));
   fs::copy_file(plus_record, dir / plus_record.filename());
   fs::last_write_time(dir / plus_record.filename(), now - std::chrono::hours(10));
   equal(run_poisoned(JitKernel::compile(plus, trimmed), "plus hit before trimming"), {3, 4, 5});
@@ -616,6 +624,11 @@ void compile_cache(JitOptions opts, const fs::path &root, const fs::path &sleepe
   check(fs::exists(dir / "unrelated.bin"), "trimming keeps files that are not records");
   check(!fs::exists(dir / ".tmp-crashed") && fs::exists(dir / ".tmp-writing"),
         "trimming removes only stale temporary files");
+  check(!fs::exists(dir / "0123456789abcdef.ptx-cache") && !fs::exists(dir / ".tmp-1f-2b3c-4"),
+        "trimming removes the old PTX cache's entries and stale temporary directories");
+  check(fs::exists(dir / "notes.ptx-cache"), "trimming keeps other .ptx-cache names");
+  check(fs::exists(dir / ".tmp-unrelated" / "entry"),
+        "trimming deletes an entry only from the old PTX cache's temporary directories");
   fs::remove_all(dir);
 #endif
   fs::remove_all(cache);

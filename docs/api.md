@@ -117,7 +117,7 @@ CUDA driver library; see [Nerve](nerve.md) for where it runs.
 | `native` | CPU only. The `JitOptions` compiler path, work root, 60-second compile timeout, artifact-retention, module cache and `shared_library` settings. |
 | `cuda.context` | CUDA only. An optional shared `CudaContext`; its ordinal must equal the selected device. It does not select that device. |
 | `cuda.reuse_device_buffers` | True; CUDA host execution retains allocations and skips [unchanged inputs](cuda.md#unchanged-inputs): a kernel skips a tensor input, and a `jit()` function a captured tensor, whose `version` has not moved since its last upload. |
-| `cuda.reuse_scratch` | False; CUDA scratch sharing is opt-in. |
+| `cuda.reuse_scratch` | True; a kernel's scratch bindings share memory when their lifetimes allow ([scratch sharing](cuda.md#scratch-sharing-versus-allocation-retention)). A program's stages have no scratch, so `jit()` functions and training steps ignore it. |
 | `cuda.tune` | Disabled with a 250 ms budget; CUDA tuning is opt-in. |
 | `cuda.graphs` | False; replaying each kernel's launches as a [CUDA graph](cuda.md#cuda-graph-replay) is opt-in. |
 | `cuda.stage_timing` | False; per-launch GPU times in `timings().stage_ms` are opt-in ([stage timing](cuda.md#per-stage-timing)). Cannot be combined with `cuda.graphs`. |
@@ -270,7 +270,10 @@ specialization holds the values live at once rather than every value.
   when its `version` moved since its last upload
   ([unchanged inputs](cuda.md#unchanged-inputs)), so unchanged parameters stay
   on the device without a host copy or a comparison. It then runs the program's stages on one
-  stream and downloads each output. Set `compile.cuda.graphs` to replay a
+  stream and downloads each output. The function's specializations run in one
+  context, `compile.cuda.context` or one its first trace creates, and share one
+  device copy of each captured ARRAY tensor, so another input shape adds only
+  its own values ([measurements](https://github.com/KrispWaffle/intellect/tree/main/benchmarks/2026-11-22-jit-captured-copies)). Set `compile.cuda.graphs` to replay a
   call's launches as one CUDA graph. The program needs persistent device
   buffers and does not support tuning, so the constructor rejects
   `compile.cuda.tune.enabled`,
@@ -1439,13 +1442,14 @@ intellect examples/training/mnist.cpp DIR
 - `ir.cpp` prints the internal graph and linearized IR before and after
   optimization for matmul + broadcast bias + row reduction. Its final section
   prints explicit CPU/CUDA schedules and CUDA launch metadata; it requires no GPU.
-- `emit_program.cpp` writes a complete C program (the kernel plus a `main` that
-  fills the inputs from `k.bindings`) that you can compile and run:
+- `emit_program.cpp` exports a small program as C with
+  [`export_c`](c-export.md), and `emit_program_main.c` is a C `main` that
+  loads its weights and calls it:
 
 ```sh
-intellect examples/codegen/emit_program.cpp build/program.c
-gcc -std=c11 build/program.c -o build/program
-build/program    # -2 -2 10 4 10
+intellect export examples/codegen/emit_program.cpp -o build/normalize
+cc -std=c99 -I build/normalize examples/codegen/emit_program_main.c build/normalize/normalize.c -lm -o build/normalize/program
+(cd build/normalize && ./program)    # -2 -2 10 4 10
 ```
 
 `examples/training/` trains models:
@@ -1475,7 +1479,7 @@ builds, by default when intellect is the top-level project. Turn them off with
 `-DINTELLECT_BUILD_EXAMPLES=OFF`, which also skips the example tests. CTest runs
 the `basics/`, `codegen/` and `training/` examples through the CLI, apart from
 `basics/user_kernel.cpp`, and it also
-compiles and runs the `emit_program` output. Of `examples/webgpu/`, `smollm.hpp`
+compiles and runs `emit_program_main.c` with the `emit_program` export. Of `examples/webgpu/`, `smollm.hpp`
 runs in `webgpu.smollm_cache` on a small random model, and `webgpu.pages` opens
 the three chat and image pages in headless Chromium with model loads that fail.
 

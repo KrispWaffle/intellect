@@ -71,7 +71,7 @@ int main(int argc, char **argv)
     gpt2::Tokenizer tokenizer(dir);
     auto weights = nn::load(dir / "model.safetensors", f32 ? nn::HalfFloats::Widen : nn::HalfFloats::Keep);
     const smollm::Model model(weights, smollm::read_config(dir), context);
-    if (const auto out = webgpu_export_directory(); !out.empty())
+    if (const auto out = export_directory(); !out.empty())
     {
       auto token = zeros({1}), position = zeros({1});
       const auto caches = model.caches();

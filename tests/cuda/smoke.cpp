@@ -1,4 +1,5 @@
 #include "backends/cuda/driver_compat.hpp"
+#include "backends/cuda/driver_version.hpp"
 #include <nvrtc.h>
 
 #include <bit>
@@ -110,7 +111,15 @@ extern "C" __global__ void vector_add(const float* a, const float* b, float* out
             explicit Current(CUcontext context) { check(cuCtxPushCurrent(context), "cuCtxPushCurrent"); }
             ~Current() { CUcontext context; cuCtxPopCurrent(&context); }
         } current(resources.context);
-        check(cuModuleLoadData(&resources.module, ptx.data()), "cuModuleLoadData");
+        const CUresult loaded = cuModuleLoadData(&resources.module, ptx.data());
+        if (loaded == CUDA_ERROR_UNSUPPORTED_PTX_VERSION) {
+            int driver = 0, nvrtc_major = 0, nvrtc_minor = 0;
+            check(cuDriverGetVersion(&driver), "cuDriverGetVersion");
+            check(nvrtcVersion(&nvrtc_major, &nvrtc_minor), "nvrtcVersion");
+            std::cerr << cuda_detail::driver_rejects_ptx(driver, nvrtc_major, nvrtc_minor) << '\n';
+            return required ? 1 : 77;
+        }
+        check(loaded, "cuModuleLoadData");
         CUfunction function;
         check(cuModuleGetFunction(&function, resources.module, "vector_add"), "cuModuleGetFunction");
         check(cuStreamCreate(&resources.stream, CU_STREAM_NON_BLOCKING), "cuStreamCreate");
