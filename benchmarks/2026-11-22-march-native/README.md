@@ -125,13 +125,58 @@ load instructions the CPU lacks.
 
 ## Second CPU
 
-The same passes on user1pc's Intel Core i7-12700 (8 performance and 4
-efficiency cores, AVX2 and no AVX-512, clang 18.1.3) are a handback on card
-#106. The first attempt, at `a1bd3e8`, stopped in all four runs with SIGILL
-(exit 132) at the first attention case: `v4` (`-march=x86-64-v4`) emits
-AVX-512, which that CPU lacks. Its partial rows, the matmul cases, are on the
-branch `data/handback-106-march-user1pc` and are not used here. The sweep now
-skips `v4` on such a CPU, and the rerun's results go here.
+The same passes ran on user1pc's Intel Core i7-12700 (8 performance and 4
+efficiency cores, AVX2 and no AVX-512), clang 18.1.3, 2026-11-22: the library
+at `a1bd3e8`, as on the Ryzen, with this directory's `march_sweep.cpp` and
+`run_passes.sh` from `afc4a0b` (`i7-12700/`; the Ryzen's files stay here).
+All four runs exited 0. Each log skips only `v4`, whose AVX-512 this CPU
+lacks, and every variant equalled `baseline` bit for bit, with one `hash` per
+case. Each run started below a one-minute load of 1.5 (0.45 to 1.49, after
+waits of up to 90 s, `i7-12700/passes.log`), and other processes used at most
+0.72 cores during a row, 0.06 on average.
+
+Each variant's time over `baseline`'s, mean of the two passes
+(`i7-12700/analysis.md`):
+
+| Case | Backend | native, 16 thr | native, 1 thr | v3, 16 thr | v3, 1 thr |
+|---|---|---:|---:|---:|---:|
+| matmul 256^3 | C | 0.93 | 0.69 | 0.55 | 0.49 |
+| matmul 512^3 | C | 0.83 | 0.73 | 0.58 | 0.58 |
+| matmul 1024^3 | C | 0.90 | 0.80 | 0.73 | 0.72 |
+| matmul 64x256x512 | C | 0.94 | 0.56 | 0.56 | 0.45 |
+| attention QK^T | C | 0.83 | 0.74 | 0.54 | 0.43 |
+| attention PV | C | 0.91 | 0.73 | 0.45 | 0.39 |
+| softmax(QK^T/8)V | C | 0.91 | 0.87 | 0.77 | 0.71 |
+| relu(x @ w + b) | C | 0.92 | 0.81 | 0.80 | 0.74 |
+| row dot, row sum, `x * y + z` | C | 0.98 to 1.00 | 0.98 to 1.02 | 0.98 to 1.00 | 0.98 to 1.00 |
+| transformer forward | C | 1.04 | 0.85 | 0.91 | 0.64 |
+| transformer step | C | 1.00 | 0.83 | 0.91 | 0.64 |
+| matmul 256^3, 512^3, attention PV | LLVM | 0.68 to 0.72 | 0.68 to 0.81 | 0.68 to 0.72 | 0.67 to 0.81 |
+| matmul 1024^3, 64x256x512, attention QK^T | LLVM | 1.02 to 1.05 | 0.96 to 1.03 | 1.02 to 1.05 | 0.96 to 1.02 |
+
+- **C.** `-march=native` ran every C case at 0.56 to 1.04 of baseline's time,
+  the transformer's step at 0.83 on one thread and 1.00 on 16. The one case
+  above 1 is the transformer's forward kernel at 16 threads (1.01 and 1.06 in
+  the two passes). `native256` matched `native` within 0.02 on C, as it should:
+  Alder Lake already prefers 256-bit vectors.
+- **`x86-64-v3` ran faster than `native`**, at 0.39 to 1.00 of baseline's
+  time and the step at 0.64 on one thread, though both target AVX2. The
+  difference is unrolling. On the 256^3 matmul's kernel, clang 21 with
+  `-march=alderlake` unrolls the inner K loop twice (32 vector multiplies and
+  adds where `x86-64-v3` has 16). With `-fno-unroll-loops`, the two give the
+  same instructions apart from register names. So the shipped flags,
+  `-march=native -fno-unroll-loops`, should run C on this CPU at about `v3`'s
+  times. That is inferred from the assembly, from clang 21 on the Ryzen. This
+  sweep did not run `native-nounroll` on the i7, and clang 18 was not
+  compared.
+- **LLVM** keeps the base ISA on both CPUs. Here `native` would have gained on
+  the 256^3 and 512^3 matmuls and attention PV (0.68 to 0.81) and lost up to
+  1.05 elsewhere, where on the Ryzen it lost up to 3.0, so one rule holds for
+  both.
+
+The bits match on both CPUs. C at the target flag is faster than baseline on
+both, except that one transformer forward case. That is the decision's
+evidence from the second CPU.
 
 ## Files
 
@@ -141,3 +186,4 @@ skips `v4` on such a CPU, and the rerun's results go here.
 | `cpu{16,1}-pass{1,2}.csv`, `*.log`, `passes.log` | the main passes |
 | `unroll-cpu{16,1}-pass{1,2}.csv` | `native` against `native-nounroll` |
 | `analyze.py`, `analysis.md`, `unroll-analysis.md` | ratios per case |
+| `i7-12700/` | the i7-12700's main passes, `passes.log` and `analysis.md` |
