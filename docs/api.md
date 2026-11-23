@@ -699,16 +699,31 @@ unset the default is empty. An empty directory disables the cache, so every
 build runs the compiler.
 
 A build's key is the SHA-256 of the intellect version, the process's
-architecture, on x86-64 the CPU as CPUID reports it, the compiler's path as
+architecture, on x86-64 the CPU (below), the compiler's path as
 given or found, its file's canonical path, size and modification time, the
 compiler arguments, and every source file's name and text, before any split:
 a record holds the objects of however many files the miss compiled, and a hit
-loads them without splitting the source again. The CPU part holds
-the leaves and register state that `-march=native` resolves from, so a record
-compiled for one CPU model, in a cache directory that several machines share,
-is never found by a process on a CPU that lacks its instructions. It leaves
-out the core's APIC ID, so every core of one machine, including a hybrid
-CPU's performance and efficiency cores, finds the same records. The arguments differ between objects (`-c`) and a shared
+loads them without splitting the source again.
+
+The CPU part describes what code compiled with `-march=native` may use. It
+holds exactly the CPUID and XCR0 bits that clang reads to resolve `native`
+(LLVM 18 to 22): the instruction set flags, the vendor, family and model that
+pick the CPU's tuning, and the register state the OS saves. A record compiled
+for one CPU, in a cache directory that several machines share, is then never
+found by a process on a CPU that lacks its instructions. Every other bit is
+left out, because it does not change the code and can differ between the
+cores of one CPU: the APIC ID, the stepping, the cache and topology leaves,
+the hybrid core type (leaf 0x1A), and Processor Trace's capabilities, which
+differ between an Intel Core i7-12700's performance and efficiency cores. So
+every core of a hybrid CPU finds the same records.
+
+clang resolves `native` on whichever core runs it, and the thread pool runs
+stages on every core. So the JIT reads the key on each CPU the process may
+use (its affinity on Linux and Windows) before its first compile, which takes
+about 0.5 ms on 16 CPUs. If two cores give different keys, C compiles for the
+base instruction set, without `-march=native`, so no thread can meet an
+instruction its core lacks. Intel's and AMD's hybrid CPUs report one
+instruction set on every core, so this only happens on a CPU that does not. The arguments differ between objects (`-c`) and a shared
 library (`-shared`), so each has its own records, and records written before
 in-memory loading, which hold shared libraries, still serve only
 `shared_library` builds. On a hit the JIT loads the stored objects, or copies

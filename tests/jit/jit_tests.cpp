@@ -10,6 +10,7 @@
 #include "support/sha256.hpp"
 #include "frontend/nn.hpp"
 #include <algorithm>
+#include <array>
 #include <chrono>
 #include <cmath>
 #include <cstdint>
@@ -21,6 +22,7 @@
 #include <iostream>
 #include <iterator>
 #include <limits>
+#include <map>
 #include <optional>
 #include <set>
 #include <bit>
@@ -453,10 +455,75 @@ void default_cache_directory() {
 }
 #endif
 
+// A performance core of an Intel Core i7-12700, and an efficiency core that
+// differs where that CPU's cores do: Processor Trace's ECX bit 31, the hybrid
+// core type, the APIC ID and the cache and topology leaves.
+using Leaves = std::map<std::pair<unsigned, unsigned>, std::array<unsigned, 4>>;
+const Leaves p_core{
+    {{0, 0}, {0x20, 0x756e6547, 0x6c65746e, 0x49656e69}},
+    {{1, 0}, {0x90672, 0x00800800, 0x7ffafbff, 0xbfebfbff}},
+    {{4, 0}, {0x1c004121, 0x01c0003f, 0x3f, 0}},
+    {{7, 0}, {2, 0x239c27eb, 0x98c027ac, 0xfc1cc410}},
+    {{7, 1}, {0x00400810, 0, 0, 0}},
+    {{0xB, 0}, {1, 2, 0x100, 0x08}},
+    {{0xD, 1}, {0xf, 0x670, 0x1900, 0}},
+    {{0x14, 0}, {1, 0x5f, 7, 0}},
+    {{0x19, 0}, {7, 0x14, 3, 0}},
+    {{0x1A, 0}, {0x40000001, 0, 0, 0}},
+    {{0x1F, 0}, {1, 2, 0x100, 0x08}},
+    {{0x80000000, 0}, {0x80000008, 0, 0, 0}},
+    {{0x80000001, 0}, {0, 0, 0x121, 0x2c100800}},
+    {{0x80000008, 0}, {0x3027, 0, 0, 0}},
+};
+
+jit_detail::Cpuid cpuid_of(const Leaves &leaves) {
+  return [leaves](unsigned leaf, unsigned subleaf) {
+    const auto at = leaves.find({leaf, subleaf});
+    return at == leaves.end() ? std::array<unsigned, 4>{} : at->second;
+  };
+}
+
+void cpu_key_bits() {
+  constexpr std::uint64_t avx_state = 0x207;
+  const auto key = jit_detail::cpu_key(cpuid_of(p_core), avx_state);
+  auto e_core = p_core;
+  e_core[{1, 0}][1] = 0x20800800;
+  e_core[{4, 0}] = {0x1c004121, 0x01c0003f, 0x7f, 0};
+  e_core[{0xB, 0}][3] = 0x20;
+  e_core[{0x14, 0}][2] |= 1u << 31;
+  e_core[{0x1A, 0}][0] = 0x20000001;
+  e_core[{0x1F, 0}][3] = 0x20;
+  check(jit_detail::cpu_key(cpuid_of(e_core), avx_state) == key,
+        "cores that differ outside what -march=native reads give one key");
+  auto stepping = p_core;
+  stepping[{1, 0}][0] = 0x90675;
+  check(jit_detail::cpu_key(cpuid_of(stepping), avx_state) == key, "the stepping is not in the key");
+  auto no_avx2 = p_core;
+  no_avx2[{7, 0}][1] &= ~(1u << 5);
+  check(jit_detail::cpu_key(cpuid_of(no_avx2), avx_state) != key, "a core without AVX2 gives another key");
+  auto avx512 = p_core;
+  avx512[{7, 0}][1] |= 1u << 16;
+  check(jit_detail::cpu_key(cpuid_of(avx512), avx_state | 0xe0) != jit_detail::cpu_key(cpuid_of(p_core), avx_state | 0xe0),
+        "a core with AVX-512 gives another key");
+  check(jit_detail::cpu_key(cpuid_of(p_core), 0x3) != key, "an OS that saves no AVX state gives another key");
+  auto beyond = p_core;
+  beyond[{0x24, 0}] = {0, 2, 0, 0};
+  check(jit_detail::cpu_key(cpuid_of(beyond), avx_state) == key, "a leaf above the last one is not read");
+  const auto march = [](bool agree) {
+    const auto args = jit_detail::c_target_args(agree);
+    return std::find(args.begin(), args.end(), "-march=native") != args.end();
+  };
+  check(!march(false), "C compiles for the base ISA when cores differ");
+#if defined(__x86_64__) || defined(_M_X64)
+  check(march(true), "C compiles with -march=native when every core agrees");
+#endif
+}
+
 void host_cpu_key() {
   const auto here = jit_detail::host_cpu();
+  check(here.has_value(), "every core the process may use reports one key");
 #if defined(__x86_64__) || defined(_M_X64)
-  check(!here.empty(), "the cache key records an x86-64 CPU");
+  check(here && !here->empty(), "the cache key records an x86-64 CPU");
 #endif
 #ifdef __linux__
   cpu_set_t allowed;
@@ -470,9 +537,9 @@ void host_cpu_key() {
         CPU_ZERO(&one);
         CPU_SET(cpu, &one);
         check(pthread_setaffinity_np(pthread_self(), sizeof one, &one) == 0, "pin a thread to one CPU");
-        seen = jit_detail::host_cpu();
+        seen = jit_detail::this_cpu_key();
       }).join();
-      check(seen == here, "CPU " + std::to_string(cpu) + " reports the CPU the cache key records");
+      check(here && seen == *here, "CPU " + std::to_string(cpu) + " reports the CPU the cache key records");
       ++cores;
     }
   check(cores > 0, "the process may use a CPU");
@@ -1082,6 +1149,7 @@ int main(int argc, char **argv) {
     default_cache_directory();
 #endif
     sha256_digests();
+    cpu_key_bits();
     host_cpu_key();
     split_kernel(opts);
     compile_cache(opts, root, sleeper);

@@ -115,13 +115,13 @@ without unrolling on attention QK^T and keeps it.
 
 `-march=native` resolves to the CPU that compiles. The module cache key
 already hashed every compiler argument and the process's architecture; it now
-also hashes the CPUID leaves and register state clang reads to resolve
-`native` (vendor and family, leaves 1, 7.0, 7.1, 0xD.1, 0x14, 0x19, 0x1E.1, 0x24,
-0x80000001, 0x80000008 and XCR0). Leaf 1's EBX is left out, because it holds
-the APIC ID of the core that ran it: `jit` checks that every core the process
-may use reports the same key part. A record built on one CPU model is then
-never found on another, so a cache directory shared between machines cannot
-load instructions the CPU lacks.
+also hashes the CPUID and XCR0 bits clang reads to resolve `native`, and no
+others: the i7-12700's performance and efficiency cores differ in leaf 0x14's
+ECX, which an earlier key hashed whole. A record built on one CPU model is
+then never found on another, so a cache directory shared between machines
+cannot load instructions the CPU lacks. Where the cores of one machine report
+different bits, C compiles without `-march=native`. The rule and the bits are
+in `docs/api.md` ("Module cache") and `jit.cpp` (`native_fields`).
 
 ## Second CPU
 

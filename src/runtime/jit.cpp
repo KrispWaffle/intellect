@@ -52,6 +52,8 @@
 #undef CONST // would rewrite Op::CONST
 #else
 #include <dlfcn.h>
+#include <pthread.h>
+#include <sched.h>
 #include <sys/stat.h>
 #include <unistd.h>
 #endif
@@ -637,13 +639,24 @@ private:
   std::vector<Group> groups;
 };
 
+// What every CPU this process may use reports, scanned once.
+static const std::optional<std::string> &scanned_cpu() {
+  static const auto cpu = jit_detail::host_cpu();
+  return cpu;
+}
+
 // C only: LLVM IR ran up to 3 times as long with -march=native and keeps the
-// base ISA (benchmarks/2026-11-22-march-native).
-static const std::vector<fs::path> host_tuned_c{
+// base ISA (benchmarks/2026-11-22-march-native). clang resolves native on the
+// one core it runs on, so where cores differ in what it reads, C keeps the
+// base ISA too: a pool thread on another core could lack an instruction.
+std::vector<fs::path> jit_detail::c_target_args(bool cores_agree) {
 #if defined(__x86_64__) || defined(_M_X64)
-    "-march=native",
+  if (cores_agree)
+    return {"-march=native", "-fno-unroll-loops"};
 #endif
-    "-fno-unroll-loops"};
+  (void)cores_agree;
+  return {"-fno-unroll-loops"};
+}
 
 static std::vector<fs::path> common_args(const SourceFile &source) {
   // Generated code never reads errno. Without -fno-math-errno, clang keeps
@@ -651,8 +664,10 @@ static std::vector<fs::path> common_args(const SourceFile &source) {
   std::vector<fs::path> args{"-std=c11", "-O2", "-fno-fast-math", "-ffp-contract=off",
                              "-fno-math-errno"};
   const auto extension = fs::path(source.name).extension();
-  if (extension == ".c")
-    args.insert(args.end(), host_tuned_c.begin(), host_tuned_c.end());
+  if (extension == ".c") {
+    static const auto tuned = jit_detail::c_target_args(scanned_cpu().has_value());
+    args.insert(args.end(), tuned.begin(), tuned.end());
+  }
 #ifndef _WIN32
   args.emplace_back("-fPIC");
   if (extension == ".s")
@@ -721,56 +736,130 @@ static constexpr std::string_view host_architecture =
     "unknown";
 #endif
 
-// The CPUID leaves and register state clang reads to resolve -march=native
-// (llvm::sys::getHostCPUName and getHostCPUFeatures), so a module cached on
-// one CPU loads only on a CPU that resolves it the same way. Leaf 1's EBX is
-// left out: it holds the APIC ID of whichever core ran the instruction.
-std::string jit_detail::host_cpu() {
+namespace {
+constexpr unsigned bits(std::initializer_list<int> positions) {
+  unsigned mask = 0;
+  for (int at : positions)
+    mask |= 1u << at;
+  return mask;
+}
+
+// A register's bits that clang's -march=native reads (llvm/lib/TargetParser/
+// Host.cpp, getHostCPUName and getHostCPUFeatures, LLVM 18 to 22): the
+// instruction sets, the family and model that pick the tuning, and XCR0's
+// saved register state. Other bits, such as leaf 0x14 ECX's trace payload
+// format, can differ between a hybrid CPU's core types and stay out. Bits a
+// later clang reads must be added here.
+struct CpuidField {
+  unsigned leaf, subleaf, reg, mask;
+};
+constexpr unsigned eax = 0, ebx = 1, ecx = 2, edx = 3;
+constexpr CpuidField native_fields[] = {
+    {0, 0, ebx, ~0u},
+    {0, 0, ecx, ~0u},
+    {0, 0, edx, ~0u},
+    {1, 0, eax, 0x0fff0ff0}, // family, model and their extensions; not stepping
+    {1, 0, ecx, bits({0, 1, 9, 12, 13, 19, 20, 22, 23, 25, 26, 27, 28, 29, 30})},
+    {1, 0, edx, bits({8, 15, 23, 24, 25, 26})},
+    {7, 0, ebx, bits({0, 2, 3, 5, 8, 10, 11, 16, 17, 18, 19, 21, 23, 24, 26, 27, 28, 29, 30, 31})},
+    {7, 0, ecx, bits({0, 1, 4, 5, 6, 7, 8, 9, 10, 11, 12, 14, 22, 23, 25, 27, 28, 29})},
+    {7, 0, edx, bits({2, 3, 5, 8, 14, 16, 18, 22, 23, 24, 25})},
+    {7, 1, eax, bits({0, 1, 2, 3, 4, 5, 7, 21, 22, 23, 31})},
+    {7, 1, edx, bits({4, 5, 8, 10, 14, 15, 19, 21})},
+    {0xD, 1, eax, bits({0, 1, 3})},
+    {0x14, 0, ebx, bits({4})},
+    {0x19, 0, ebx, bits({2})},
+    {0x1E, 1, eax, bits({4, 5, 6, 7, 8})},
+    {0x24, 0, ebx, 0xff | bits({18})},
+    {0x24, 1, ecx, bits({3})},
+    {0x80000001, 0, ecx, bits({0, 5, 6, 8, 11, 15, 16, 21, 29})},
+    {0x80000001, 0, edx, bits({29})},
+    {0x80000008, 0, ebx, bits({0, 4, 9})},
+    {0x80000021, 0, eax, bits({20, 23})},
+};
+constexpr std::uint64_t native_xcr0 = 0xe00e6; // SSE, AVX, AVX-512, AMX and APX state
+}
+
+std::string jit_detail::this_cpu_key() {
 #if defined(__x86_64__) || defined(_M_X64)
-  const auto cpuid = [](unsigned leaf, unsigned sub) {
+  const jit_detail::Cpuid cpuid = [](unsigned leaf, unsigned subleaf) {
     std::array<unsigned, 4> r{};
 #ifdef _MSC_VER
     int out[4];
-    __cpuidex(out, static_cast<int>(leaf), static_cast<int>(sub));
+    __cpuidex(out, static_cast<int>(leaf), static_cast<int>(subleaf));
     for (int i = 0; i < 4; i++)
       r[i] = static_cast<unsigned>(out[i]);
 #else
-    __cpuid_count(leaf, sub, r[0], r[1], r[2], r[3]);
+    __cpuid_count(leaf, subleaf, r[0], r[1], r[2], r[3]);
 #endif
     return r;
   };
-  std::string out;
-  const auto add = [&](unsigned value) { out += std::to_string(value) + ","; };
-  const auto basic = cpuid(0, 0);
-  for (unsigned v : basic)
-    add(v);
-  const auto leaf1 = cpuid(1, 0);
-  add(leaf1[0]);
-  add(leaf1[2]);
-  add(leaf1[3]);
-  const std::pair<unsigned, unsigned> leaves[] = {{7, 0}, {7, 1}, {0xD, 1}, {0x14, 0}, {0x19, 0}, {0x1E, 1}, {0x24, 0}};
-  for (const auto &[leaf, sub] : leaves)
-    if (leaf <= basic[0])
-      for (unsigned v : cpuid(leaf, sub))
-        add(v);
-  const auto extended = cpuid(0x80000000, 0);
-  add(extended[0]);
-  for (unsigned leaf : {0x80000001u, 0x80000008u})
-    if (leaf <= extended[0])
-      for (unsigned v : cpuid(leaf, 0))
-        add(v);
-  if (leaf1[2] & (1u << 27)) {
+  std::uint64_t xcr0 = 0;
+  if (cpuid(1, 0)[ecx] & (1u << 27)) {
 #ifdef _MSC_VER
-    add(static_cast<unsigned>(_xgetbv(0)));
+    xcr0 = _xgetbv(0);
 #else
     unsigned low, high;
     __asm__("xgetbv" : "=a"(low), "=d"(high) : "c"(0));
-    add(low);
+    xcr0 = (std::uint64_t(high) << 32) | low;
 #endif
   }
-  return out;
+  return cpu_key(cpuid, xcr0);
 #else
   return {};
+#endif
+}
+
+std::string jit_detail::cpu_key(const Cpuid &cpuid, std::uint64_t xcr0) {
+  const unsigned basic = cpuid(0, 0)[eax], extended = cpuid(0x80000000, 0)[eax];
+  const auto present = [&](unsigned leaf, unsigned subleaf) {
+    if (leaf >= 0x80000000)
+      return leaf <= extended;
+    // Leaves 7 and 0x24 give their last subleaf in subleaf 0's EAX.
+    const bool counted = leaf == 7 || leaf == 0x24;
+    return leaf <= basic && (!counted || subleaf == 0 || cpuid(leaf, 0)[eax] >= subleaf);
+  };
+  std::string out;
+  for (const auto &f : native_fields)
+    out += std::to_string(present(f.leaf, f.subleaf) ? cpuid(f.leaf, f.subleaf)[f.reg] & f.mask : 0) + ",";
+  const bool osxsave = basic >= 1 && (cpuid(1, 0)[ecx] & (1u << 27));
+  out += std::to_string(osxsave ? xcr0 & native_xcr0 : 0);
+  return out;
+}
+
+std::optional<std::string> jit_detail::host_cpu() {
+#if defined(__x86_64__) || defined(_M_X64)
+  std::vector<std::string> keys;
+  // One thread visits every CPU the thread pool may run on, so the calling
+  // thread keeps its affinity.
+  std::thread([&] {
+#ifdef __linux__
+    cpu_set_t allowed;
+    if (sched_getaffinity(getpid(), sizeof allowed, &allowed) == 0)
+      for (int cpu = 0; cpu < CPU_SETSIZE; ++cpu)
+        if (CPU_ISSET(cpu, &allowed)) {
+          cpu_set_t one;
+          CPU_ZERO(&one);
+          CPU_SET(cpu, &one);
+          if (pthread_setaffinity_np(pthread_self(), sizeof one, &one) == 0)
+            keys.push_back(jit_detail::this_cpu_key());
+        }
+#elif defined(_WIN32)
+    DWORD_PTR process = 0, system = 0;
+    if (GetProcessAffinityMask(GetCurrentProcess(), &process, &system))
+      for (DWORD_PTR cpu = 1; cpu && cpu <= process; cpu <<= 1)
+        if ((process & cpu) && SetThreadAffinityMask(GetCurrentThread(), cpu))
+          keys.push_back(jit_detail::this_cpu_key());
+#endif
+    if (keys.empty())
+      keys.push_back(jit_detail::this_cpu_key());
+  }).join();
+  for (const auto &key : keys)
+    if (key != keys.front())
+      return std::nullopt;
+  return keys.front();
+#else
+  return std::string{};
 #endif
 }
 
@@ -814,8 +903,7 @@ static std::optional<std::string> cache_key(const fs::path &compiler, const Modu
   text("intellect-jit-2");
   text(INTELLECT_VERSION);
   text(host_architecture);
-  static const std::string cpu = jit_detail::host_cpu();
-  text(cpu);
+  text(scanned_cpu().value_or("cores differ"));
   // Links such as clang++ or ccache's clang resolve to one file but compile differently.
   path(compiler);
   path(file);
