@@ -18,6 +18,8 @@ collapsed. -->
 
     ### Breaking changes
 
+    - `webgpu_export_directory()` is now `export_directory()`, since `intellect
+      export` also writes C. ([#288](https://github.com/KrispWaffle/intellect/pull/288))
     - With `reuse_device_buffers`, a CUDA kernel skips an input whose tensor's
       `version` has not moved since its last upload, as Nerve and WebGPU kernels do
       and CUDA `jit()` functions do for captured tensors, instead of comparing it
@@ -63,6 +65,15 @@ collapsed. -->
 
     ### Added
 
+    - **`export_c`** writes a whole program as C source, a header and a weights
+      file that any C99 compiler builds with no intellect header or library, for
+      a C or C++ application to ship: inputs and results are named pointer
+      arguments, and captured weights, state and a workspace are blocks the
+      caller owns. `nn::step_program` turns an optimizer step into such a
+      program, so a training step exports with its parameters and optimizer state
+      as state. With the same libm and without fast-math, results match the CPU
+      bit for bit; the source turns off fused multiply-adds itself. See
+      [Export a program as C](c-export.md). ([#288](https://github.com/KrispWaffle/intellect/pull/288))
     - **`intellect bench --suite`** builds and checks every program in
       `benchmarks/suite/` on the CPU, CUDA, Nerve and WebGPU, records the run per
       machine and commit, prints each change with its noise band (the largest
@@ -194,6 +205,10 @@ collapsed. -->
     - CUDA kernels check an input's `version` instead of comparing it with a host
       copy: a run over 1 GiB of float32 weights went from 38.9 to 3.0 ms on an
       RTX 5070, the time of its kernels, and holds 1 GiB less host memory. ([#270](https://github.com/KrispWaffle/intellect/pull/270))
+    - A WebGPU upload waits for the queue whenever 64 MiB of writes are in flight, so
+      Dawn no longer holds a staging copy of every input of a first run: the benchmark
+      suite's Stable Diffusion step peaks at 3.9 GB of host memory instead of 10.3 GB.
+      ([#289](https://github.com/KrispWaffle/intellect/pull/289))
     - A WebGPU page writes each tensor to its GPU buffer as the bytes arrive, so it
       loads weights larger than one `ArrayBuffer`, such as SmolLM2-1.7B's 3.4 GB.
       ([#275](https://github.com/KrispWaffle/intellect/pull/275))

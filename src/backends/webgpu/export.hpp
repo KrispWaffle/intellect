@@ -8,10 +8,6 @@
 #include <utility>
 #include <vector>
 
-// The folder `intellect export` asked this program to write, from
-// INTELLECT_EXPORT_DIR; empty when the program runs any other way.
-std::filesystem::path webgpu_export_directory();
-
 // Writes a WGSL kernel for the browser into dir, creating it if needed:
 //   <kernel_name>.json         its buffers, its stages with each stage's WGSL
 //                              module, its named inputs and its output
