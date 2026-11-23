@@ -13,15 +13,22 @@ import sys
 from pathlib import Path
 
 root = Path(sys.argv[1] if len(sys.argv) > 1 else Path(__file__).parent)
+CASES = ("matmul 256^3", "matmul 512^3", "matmul 1024^3", "relu(x @ w + b) 512x1024x1024", "transformer step")
 rows = {}
 for side in ("main", "head"):
     for threads in ("16", "1"):
         for p in ("1", "2"):
-            for r in csv.DictReader(open(root / f"{side}-cpu{threads}-pass{p}.csv")):
+            path = root / f"{side}-cpu{threads}-pass{p}.csv"
+            found = list(csv.DictReader(open(path)))
+            if sorted(r["case"] for r in found) != sorted(CASES):
+                sys.exit(f"{path}: cases {[r['case'] for r in found]}, not one row of each of {list(CASES)}")
+            for r in found:
+                if r["threads"] != threads:
+                    sys.exit(f"{path}: {r['case']} ran on {r['threads']} threads, not {threads}")
                 rows.setdefault((r["case"], threads, side), []).append(r)
 print("| case | threads | main ms (passes) | #304 ms (passes) | #304 / main | slower | bits | other cpus |")
 print("|---|---:|---:|---:|---:|---|---|---:|")
-for case in dict.fromkeys(k[0] for k in rows):
+for case in CASES:
     for threads in ("16", "1"):
         main, head = rows[(case, threads, "main")], rows[(case, threads, "head")]
         m = [float(r["median_ms"]) for r in main]

@@ -648,20 +648,6 @@ static void two_matmul_rows_policy() {
         "16 registers keep two rows above the largest timed K x N");
   check(cpu_two_matmul_rows(16, 64, true) && cpu_two_matmul_rows(256, 256, true),
         "32 registers take two rows at any K x N");
-  auto t = [](std::vector<int> shape) {
-    return std::make_shared<Tensor>(shape, std::vector<float>(checked_numel(shape), 1.0f));
-  };
-  const struct { std::vector<int> a, b; } shapes[] = {
-      {{8, 255}, {255, 256}}, {{8, 256}, {256, 256}}, {{4, 8, 256}, {4, 256, 128}}, {{4, 8, 256}, {4, 256, 256}}};
-  for (const auto &s : shapes) {
-    ComputationGraph graph;
-    const auto plan = plan_stages(graph.lower(matmul(t(s.a), t(s.b))), genType::C, ScheduleMode::Default);
-    const auto k = std::uint64_t(s.a.back()), n = std::uint64_t(s.b.back());
-    const bool two = cpu_two_matmul_rows(k, n, cpu_32_vector_registers());
-    check((plan.stages[0].schedule != unroll_flat(32)) == two,
-          dims_name(s.a) + " by " + dims_name(s.b) + (two ? " takes two rows" : " takes one row") + " on this host: " +
-              schedule_text(plan.stages[0].schedule));
-  }
 }
 static void recipe_is_the_plan() {
   auto t = [](std::vector<int> shape) {

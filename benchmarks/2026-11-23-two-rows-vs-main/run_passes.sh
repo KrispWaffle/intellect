@@ -5,8 +5,9 @@
 # a performance core on the i7-12700), so both commits time the same core
 # type. Each run holds /tmp/intellect-quiet.lock exclusively after announcing
 # itself in /tmp/intellect-quiet.wanted, first waits up to 5 minutes for the
-# one-minute load to fall below QUIET_LOAD (1.5), and passes.log records the
-# load it started at. Each commit's program compiles once, holding the lock
+# one-minute load to fall below QUIET_LOAD (1.5), failing the run (exit 75)
+# if it has not, then takes /tmp/intellect-gpu.lock, and passes.log records
+# the load it started at. Each commit's program compiles once, holding the lock
 # shared, into a cache of its own.
 #   MAIN=/path/to/main/build/release/intellect HEAD=/path/to/304/build/release/intellect ./run_passes.sh
 #   python3 compare.py
@@ -40,13 +41,17 @@ run() {
     trap 'exit 1' INT TERM
     flock -x /tmp/intellect-quiet.lock sh -c '
       waited=0
-      while [ $waited -lt 300 ] && awk -v max="$1" "{ exit !(\$1 >= max) }" /proc/loadavg; do
+      while awk -v max="$1" "{ exit !(\$1 >= max) }" /proc/loadavg; do
+        if [ $waited -ge 300 ]; then
+          echo "$2: load $(cut -d" " -f1-3 /proc/loadavg) still at or above $1 after $waited s, not measured" >> passes.log
+          exit 75
+        fi
         sleep 10
         waited=$((waited + 10))
       done
       echo "$2: start load $(cut -d" " -f1-3 /proc/loadavg) after $waited s" >> passes.log
       shift 2
-      exec "$@"' sh "$QUIET_LOAD" "$name" \
+      exec flock -x /tmp/intellect-gpu.lock "$@"' sh "$QUIET_LOAD" "$name" \
       $pin "$bin" --cache-dir "$CACHE/$side" vs_main.cpp --threads "$threads" --out "$name.csv" > "$name.log" 2>&1
   )
   status=$?

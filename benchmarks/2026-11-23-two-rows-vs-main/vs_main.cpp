@@ -4,12 +4,12 @@
 // Default plans, and nothing here overrides them. main compiles C with the gcc
 // CMake found; #304 with clang, -march=native -fno-unroll-loops.
 //
-// A sample is the wall time of `reps` calls sized to about 20 ms; a row gives
-// the median, min and max of 7 samples after one warm-up. Kernel batches
-// alternate two input sets into a NaN-poisoned output, and each must equal
-// that set's first output bit for bit; every first output must be finite. A
-// step batch runs `reps` training steps, each loss finite, and the parameters
-// must change. `hash` is FNV-1a 64 over the first output for input set 0, or
+// A sample is the time of `reps` calls sized to about 20 ms; a row gives the
+// median, min and max of 7 samples after one warm-up. Kernel samples alternate
+// two input sets. Each call writes a NaN-poisoned output, only the call is
+// timed, and it must equal that set's first output bit for bit; every first
+// output must be finite. A step sample times `reps` training steps; every loss
+// must be finite, and the parameters must change across each sample. `hash` is FNV-1a 64 over the first output for input set 0, or
 // over the parameters after the step's first 3 steps, so the two commits'
 // bits can be compared: inputs and the model come from fixed seeds.
 //   intellect vs_main.cpp --threads 1 --out main-cpu1.csv
@@ -91,20 +91,23 @@ Case kernel(std::string name, std::vector<std::vector<int>> shapes,
   auto batch = [state, name](int set, size_t reps) {
     State &k = *state;
     for (const auto &[index, tensor] : k.inputs[set]) k.kernel.bind_input(index, tensor);
-    std::fill(k.output.begin(), k.output.end(), std::numeric_limits<float>::quiet_NaN());
-    const auto start = Clock::now();
-    for (size_t r = 0; r < reps; ++r) k.kernel.run_into(k.output);
-    const double ms = ms_since(start) / double(reps);
     std::vector<float> &want = k.expected[set];
-    if (want.empty()) {
-      if (!std::all_of(k.output.begin(), k.output.end(), [](float x) { return std::isfinite(x); }))
-        throw std::runtime_error(name + ": an output is unwritten or nonfinite");
-      want = k.output;
-      if (set == 1 && want == k.expected[0]) throw std::runtime_error(name + ": both input sets give one result");
-    } else if (std::memcmp(k.output.data(), want.data(), want.size() * sizeof(float)) != 0) {
-      throw std::runtime_error(name + ": a batch differs from its first output");
+    double ms = 0;
+    for (size_t r = 0; r < reps; ++r) {
+      std::fill(k.output.begin(), k.output.end(), std::numeric_limits<float>::quiet_NaN());
+      const auto start = Clock::now();
+      k.kernel.run_into(k.output);
+      ms += ms_since(start);
+      if (want.empty()) {
+        if (!std::all_of(k.output.begin(), k.output.end(), [](float x) { return std::isfinite(x); }))
+          throw std::runtime_error(name + ": an output is unwritten or nonfinite");
+        want = k.output;
+        if (set == 1 && want == k.expected[0]) throw std::runtime_error(name + ": both input sets give one result");
+      } else if (std::memcmp(k.output.data(), want.data(), want.size() * sizeof(float)) != 0) {
+        throw std::runtime_error(name + ": a call differs from its first output");
+      }
     }
-    return ms;
+    return ms / double(reps);
   };
   return {std::move(name), plan, batch, [state] { return state->expected[0]; }};
 }
@@ -155,11 +158,14 @@ Case transformer_step() {
   state->hashed = parameters(state->m);
   if (state->hashed == state->initial) throw std::runtime_error("transformer step: no parameter changed");
   auto batch = [state](int, size_t reps) {
+    const auto before = parameters(state->m);
+    std::vector<float> losses(reps);
     const auto start = Clock::now();
-    float last = 0;
-    for (size_t r = 0; r < reps; ++r) last = state->step();
+    for (size_t r = 0; r < reps; ++r) losses[r] = state->step();
     const double ms = ms_since(start) / double(reps);
-    if (!std::isfinite(last)) throw std::runtime_error("transformer step: a loss is not finite");
+    if (!std::all_of(losses.begin(), losses.end(), [](float x) { return std::isfinite(x); }))
+      throw std::runtime_error("transformer step: a loss is not finite");
+    if (parameters(state->m) == before) throw std::runtime_error("transformer step: a batch changed no parameter");
     return ms;
   };
   return {"transformer step", "", batch, [state] { return state->hashed; }};

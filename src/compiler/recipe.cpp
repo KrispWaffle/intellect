@@ -429,7 +429,7 @@ StageSchedule cpu_matmul(const StagePlan &stage, genType backend, std::string &r
   // registers), and slower on most LLVM ones, which stay on the base ISA. With
   // AVX2's 16 registers (an i7-12700, clang 18), two rows ran 1.44 to 1.90
   // times as long where K x N is below 16,384, 0.76 to 1.48 from there to
-  // 262,143 (the same size flipping with the batch), and 0.64 and 0.73 at
+  // 262,143 (the same size flipping with the batch), and 0.73 and 0.64 at
   // 512^3 and 1024^3, the largest timed. From 65,536 they ran the 105 shapes
   // in 1.04 of the faster plan's total time, against 1.25 with one row
   // everywhere and 1.10 with two. Larger K x N keeps two rows. Where the
