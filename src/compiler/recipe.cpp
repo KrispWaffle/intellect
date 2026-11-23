@@ -425,13 +425,19 @@ StageSchedule cpu_matmul(const StagePlan &stage, genType backend, std::string &r
   StagePlan laned = stage;
   laned.schedule = unroll_flat(lanes);
   // Two rows share each load of the right operand. clang with -march=native
-  // ran them faster on every C shape measured with AVX-512, and slower on
-  // most with AVX2 and on most LLVM ones, which stay on the base ISA. Where
-  // the lanes span the whole row, two rows also ran faster alone, but they made
-  // a transformer's training step 42% more C and its cache hit 35% slower for
+  // ran them faster on every C shape measured with AVX-512 (32 vector
+  // registers), and slower on most LLVM ones, which stay on the base ISA. With
+  // AVX2's 16 registers (an i7-12700, clang 18), two rows ran 1.44 to 1.90
+  // times as long where K x N is below 16,384, 0.76 to 1.48 from there to
+  // 262,143 (the same size flipping with the batch), and 0.64 and 0.73 at
+  // 512^3 and 1024^3, the largest timed. From 65,536 they ran the 105 shapes
+  // in 1.04 of the faster plan's total time, against 1.25 with one row
+  // everywhere and 1.10 with two. Larger K x N keeps two rows. Where the
+  // lanes span the whole row, two rows also ran faster alone, but they made a
+  // transformer's training step 42% more C and its cache hit 35% slower for
   // no gain in its run time (benchmarks/2026-11-22-clang-defaults/cpu-matmul).
   if (backend == genType::C && lanes >= 8 && std::uint64_t(lanes) < mm.n && mm.m % 2 == 0 &&
-      cpu_two_matmul_rows())
+      cpu_two_matmul_rows(mm.k, mm.n, cpu_32_vector_registers()))
     return unroll_axis(laned, static_cast<int>(stage.value->shape.size()) - 2, 2);
   return laned.schedule;
 }
@@ -501,7 +507,7 @@ StageSchedule default_recipe(const StagePlan &stage, genType backend, const Stor
                                                  : "scalar elementwise or reduction stage");
 }
 
-bool cpu_two_matmul_rows() {
+bool cpu_32_vector_registers() {
 #if defined(__x86_64__) || defined(_M_X64)
 #ifdef _MSC_VER
   static const bool wide = [] {

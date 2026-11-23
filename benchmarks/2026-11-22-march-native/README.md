@@ -304,7 +304,9 @@ The one-row rule of `5bd023f` (`cpu_two_matmul_rows`, from the lanes sweep in
 and 2% on 16 here. It makes the large 2-D matmuls 1.5 to 2.2 times as slow on
 one thread. The lanes sweep agrees on those (two rows at 0.73 of one row's time
 at 512^3 and 0.64 at 1024^3) but not on the attention shapes, where it timed
-two rows slower. The rule is recorded in that directory's README.
+two rows slower. From this, `cpu_two_matmul_rows` now takes two rows on such a
+host from K x N = 65,536 (`../2026-11-22-clang-defaults`, "Second CPU", and
+`../2026-11-23-two-rows-vs-main`).
 
 ## Files
 

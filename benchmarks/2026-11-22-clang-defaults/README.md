@@ -24,7 +24,7 @@ and kept, changed or settled.
 | Default | Where | State | Evidence |
 |---|---|---|---|
 | Split sums | `cpu_split_sum_partials`, `recipe.cpp` | Changed: 8 partials from 16 terms (was 32), 16 from 128; no 32 from 1,024 | `split-sums/analysis.txt` |
-| Two rows of matmul lanes | `cpu_matmul`, `recipe.cpp` | Changed: on C where lanes are 8 or more, fewer than N, and 2 divides M, but not on x86-64 without AVX-512 (`cpu_two_matmul_rows`) | `cpu-matmul/`, `cpu-matmul/i7-12700/`, "Second CPU" |
+| Two rows of matmul lanes | `cpu_matmul`, `recipe.cpp` | Changed: on C where lanes are 8 or more, fewer than N, and 2 divides M; with 16 vector registers (x86-64 without AVX-512) only from K x N = 65,536 (`cpu_two_matmul_rows`) | `cpu-matmul/`, `cpu-matmul/i7-12700/`, "Second CPU", `../2026-11-23-two-rows-vs-main` |
 | Matmul lanes | `cpu_matmul`, `recipe.cpp` | Changed: 4 lanes from 4 outputs, without the K = 32 floor | `cpu-matmul/`, `cpu_matmul_rule.py` |
 | CPU threads cut | `min_range_work`, `cpu_pool.cpp` | Kept at 20,000 | `threads-cut/regret.txt` |
 | bf16 load | `c_widenings`, `cstyle.cpp` | Kept: clang compiles both forms to the same code | `bf16-load/compare_asm.sh` |
@@ -151,7 +151,7 @@ same way:
   with the K = 32 floor, and on 1 shape at 16 threads against 1. LLVM, which
   keeps the base ISA, came out even: 35 slower picks (by up to 1.84) against
   32 (by up to 4.00), and 5 against 3 at 16 threads.
-- **Two rows do not hold without AVX-512.** On C two rows of lanes fewer than
+- **Two rows lose on most shapes without AVX-512.** On C two rows of lanes fewer than
   N took 0.64 to 1.90 of one row's time (median 1.48, 81 of 105 shapes more
   than 3% slower), and of whole-row lanes 0.98 to 2.86 (median 1.86). No
   shape size separates the wins from the losses (256^3 1.29, 256x128x256 0.85,
@@ -162,15 +162,30 @@ same way:
   against 4 `zmm` (inferred, not counted in the assembly). On the Ryzen they
   still pay end to end: without them the two-layer transformer's forward took
   1.94 ms against 1.24 on one thread, and its step 6.07 to 6.16 ms against
-  4.26 to 4.28; at 16 threads the step took 2.17 to 2.22 against 2.08. So C
-  takes two rows only when `cpu_two_matmul_rows()` holds: everywhere but
-  x86-64 without AVX-512. The plan, not the bits, then depends on the host:
-  each lane still adds its products in ascending K.
-- **Large matmuls lose with one row on the i7.** The tuning sweep in
-  `../2026-11-22-march-native` ("Two rows on the i7-12700") timed the shipped
-  flags at both plans: one row ran the 512^3 and 1024^3 matmuls and
-  `relu(x @ w + b)` (512x1024x1024) 1.5 to 2.2 times as long as two rows on
-  one thread, while the transformer's step took 4.78 ms against 5.10. This
-  sweep agrees on those shapes (two rows at 0.73 and 0.64 of one row's time
-  at 512^3 and 1024^3); its median loss comes from the many smaller and
-  attention-shaped products.
+  4.26 to 4.28; at 16 threads the step took 2.17 to 2.22 against 2.08.
+- **The i7's rule is by K x N.** A first rule, `5bd023f`, took one row
+  everywhere on x86-64 without AVX-512, from the median. By time it was the
+  worst choice: the tuning sweep in `../2026-11-22-march-native` ("Two rows on
+  the i7-12700") ran the 512^3 and 1024^3 matmuls and `relu(x @ w + b)`
+  (512x1024x1024) 1.5 to 2.2 times as long with one row. What separates the
+  shapes here is one matrix's K x N of the right operand. Below 16,384 two
+  rows took 1.44 to 1.90 of one row's time on all 53 shapes. From 16,384 to
+  262,143 they took 0.76 to 1.48, median 1.14, and the same size ran either
+  way as the batch changed. At 512^3 and 1024^3 they took 0.73 and 0.64.
+  Summed over the 105 shapes, against the faster of the two plans per shape
+  (`two_rows_by_size.py`):
+
+  | Two rows from K x N | Total time over the faster plan's | Shapes more than 3% slower | Worst |
+  |---|---:|---:|---:|
+  | 0 (two rows everywhere) | 1.095 | 81 | 1.90 |
+  | 16,384 | 1.075 | 28 | 1.48 |
+  | 65,536 (the rule) | 1.042 | 24 | 1.32 |
+  | 262,144 | 1.040 | 20 | 1.31 |
+  | never (`5bd023f`) | 1.245 | 22 | 1.55 |
+
+  65,536 and 262,144 tie. The rule takes 65,536, which also gives 256^3 two
+  rows: in the tuning sweep two rows ran it in 0.620 ms against 0.735.
+  Above 1,048,576, the largest timed, it keeps two rows. With 32 vector
+  registers C takes two rows at any size, as on the Ryzen. The plan, not the
+  bits, then depends on the host: each lane still adds its products in
+  ascending K.

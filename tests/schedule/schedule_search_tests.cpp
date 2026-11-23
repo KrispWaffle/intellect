@@ -126,7 +126,9 @@ void moves() {
   for (auto backend : {Backend::C, Backend::LLVM})
     for (auto sums : {strict, reordered})
       same_moves(schedule_moves(c.plan, 0, backend, sums),
-                 backend == Backend::C && cpu_two_matmul_rows() ? c_matmul : cpu_matmul, "a scalar CPU matmul");
+                 backend == Backend::C && cpu_two_matmul_rows(64, 64, cpu_32_vector_registers()) ? c_matmul
+                                                                                               : cpu_matmul,
+                 "a scalar CPU matmul");
   check(schedule_moves(c.plan, 0, Backend::ASM).empty(), "an assembly matmul has no move");
   const auto wgsl = generate(matmul(a, b), options(Backend::WGSL, ScheduleMode::Default));
   check(schedule_moves(wgsl.plan, 0, Backend::WGSL, reordered).empty(), "a WGSL stage has no move");
@@ -249,11 +251,11 @@ void moves() {
   same_moves(schedule_moves(split_sum.plan, 0, Backend::C, reordered), {{}},
              "under the reordered order a split sum may go back to the scalar order");
   const auto mixed = generate(sum(matmul(a, b), {1}), options(Backend::C, ScheduleMode::Default));
-  const bool two_rows = cpu_two_matmul_rows();
+  const bool two_rows = cpu_two_matmul_rows(64, 64, cpu_32_vector_registers());
   check(mixed.plan.stages.size() == 2 &&
             mixed.plan.stages[0].schedule == (two_rows ? unroll(0, 32) + split(0, 2) + unroll(0, 2) : unroll(0, 32)) &&
             reassociates(mixed.plan.stages[1]),
-        "Default gives the matmul 32 lanes, in two rows where cpu_two_matmul_rows(), and splits the sum");
+        "Default gives the matmul 32 lanes, in two rows where cpu_two_matmul_rows, and splits the sum");
   same_moves(schedule_moves(mixed.plan, 0, Backend::C, strict),
              two_rows ? List{unroll(0, 32), {}} : List{unroll(0, 32) + split(0, 2) + unroll(0, 2), {}},
              "a matmul beside a split sum");

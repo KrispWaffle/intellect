@@ -205,8 +205,10 @@ collapsed. -->
     - Re-measured with clang, `Default` splits a C or LLVM sum or mean from 16
       terms instead of 32, into 8 partials or 16 from 128 terms; the 32 partials
       from 1,024 terms are gone. A matmul takes 4 lanes at any K from 4 outputs,
-      and a C matmul takes no second row of lanes on x86-64 without AVX-512,
-      where two rows ran a median 1.48 times as long. The threads
+      and on x86-64 without AVX-512 a C matmul takes a second row of lanes only
+      where one matrix of its right operand holds 65,536 elements or more:
+      below that two rows ran 1.44 to 1.90 times as long on an i7-12700, and
+      at 512^3 and 1024^3 in 0.73 and 0.64 of the time. The threads
       cut, the bf16 load, the store-or-recompute costs, the select arms and the
       compile memory limit stay. Sums and means of 16 to 31 terms and of 1,024 or
       more add in another order, so they can round differently; matmul lanes

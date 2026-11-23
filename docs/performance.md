@@ -1280,9 +1280,10 @@ K and N of one of its matrices ([batched CPU blocks](#batched-cpu-blocks)):
   divides N. Its lanes lie along one output row, share that row's element of
   the left operand and read neighboring elements of the right one. On C,
   where those lanes are fewer than N and 2 divides M, the block takes them in
-  two rows, unless the host is x86-64 without AVX-512
-  (`cpu_two_matmul_rows`). The two rows share each element of the right
-  operand they read
+  two rows, except on a host with 16 vector registers (x86-64 without
+  AVX-512) where one matrix of the right operand holds fewer than 65,536
+  elements (`cpu_two_matmul_rows`). The two rows share each element of the
+  right operand they read
   ([lanes in two rows](#lanes-in-two-rows)).
 - Elsewhere it has 4 lanes, from 4 outputs: a group of 4 may cross into the
   next row, where each lane reads its own operands, and a
@@ -1368,16 +1369,24 @@ transformer's training step 1.65 MB of C instead of 1.16 MB and its cache hit
 67 ms instead of 51, for no gain in its run time
 ([benchmark](https://github.com/KrispWaffle/intellect/tree/main/benchmarks/2026-11-22-clang-defaults/README.md#matmul-lanes-and-two-rows)).
 
-The same sweep on an Intel Core i7-12700, which has AVX2 and no AVX-512, with
-clang 18.1.3, timed two rows on C at 0.64 to 1.90 of one row's time where the
-lanes are fewer than N (median 1.48, 81 of 105 shapes more than 3% slower).
-What the slower runs share is 16 vector registers, where AVX-512 has 32, so C
-takes two rows only where `cpu_two_matmul_rows()` holds, everywhere but
-x86-64 without AVX-512. On the Ryzen two rows still made a two-layer
-transformer's training step run in 4.27 ms instead of 6.1 on one thread. On
-the i7 one row makes that transformer's step faster (4.78 ms against 5.10 on
-one thread) but the large 2-D matmuls 1.5 to 2.2 times as slow (1024^3 in
-101 ms against 58). The plan then depends on the host, its bits do not
+The same sweep on an Intel Core i7-12700, which has AVX2's 16 vector
+registers and no AVX-512, with clang 18.1.3, timed two rows on C where the
+lanes are fewer than N against one matrix's K x N of the right operand:
+
+| K x N | Shapes | Two rows over one row |
+|---|---:|---|
+| below 16,384 | 53 | 1.44 to 1.90 (median 1.67) |
+| 16,384 to 262,143 | 50 | 0.76 to 1.48 (median 1.14); one size runs either way as the batch changes |
+| 262,144 (512^3) and 1,048,576 (1024^3) | 2 | 0.73 and 0.64 |
+
+Taking two rows from K x N = 65,536 ran the 105 shapes in 1.04 of the faster
+plan's total time, against 1.25 with one row everywhere and 1.10 with two
+everywhere. So with 16 vector registers C takes two rows from 65,536 elements
+of the right operand per matrix, and above 1,048,576, the largest timed, it
+keeps them. With 32 (AVX-512, and every target but x86-64) it takes them at
+any size: on the Ryzen two rows made a two-layer transformer's training step
+run in 4.27 ms instead of 6.1 on one thread. The plan then depends on the
+host, its bits do not
 ([benchmark](https://github.com/KrispWaffle/intellect/tree/main/benchmarks/2026-11-22-clang-defaults/README.md#second-cpu)).
 
 ### Batched CPU blocks
