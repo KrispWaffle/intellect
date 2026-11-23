@@ -93,7 +93,7 @@ struct Manifest {
   std::string digest;
   std::string build_type;
   std::string cxx, compiler_id, compiler_frontend, compiler_version;
-  std::string vcvarsall, vcvars_arch, vswhere, jit_cc, jit_clang;
+  std::string vcvarsall, vcvars_arch, vswhere, jit_clang;
   std::vector<std::string> flags, link_flags, includes, definitions, links, libraries, runtime_dirs;
 
   bool msvc_style() const { return compiler_id == "MSVC" || compiler_frontend == "MSVC"; }
@@ -150,7 +150,6 @@ Manifest load_manifest(const fs::path &path) {
   m.vcvarsall = text("vcvarsall");
   m.vcvars_arch = text("vcvars_arch");
   m.vswhere = text("vswhere");
-  m.jit_cc = text("jit_cc");
   m.jit_clang = text("jit_clang");
   m.flags = list("flags");
   m.link_flags = list("link_flags");
@@ -914,8 +913,8 @@ int export_program(const Settings &settings, const fs::path &file, const fs::pat
   for (const auto &entry : fs::recursive_directory_iterator(staging.path))
     if (!entry.is_directory()) files.push_back(entry.path());
   if (files.empty())
-    throw std::runtime_error("the program exported nothing; it should call export_webgpu(kernel, "
-                             "webgpu_export_directory(), ...) when webgpu_export_directory() is not empty");
+    throw std::runtime_error("the program exported nothing; it should call export_c() or export_webgpu() "
+                             "with export_directory() when export_directory() is not empty");
   for (const auto &file : files) {
     const auto target = destination / fs::relative(file, staging.path);
     fs::create_directories(target.parent_path());
@@ -973,8 +972,7 @@ int doctor(const Settings &settings) {
         failures.push_back("missing include directory: " + include + "; rebuild Intellect");
     if (!m.vcvarsall.empty() && !fs::is_regular_file(m.vcvarsall))
       failures.push_back("missing vcvarsall: " + m.vcvarsall + "; reconfigure the toolchain");
-    std::cout << "Recorded native JIT: " << (m.jit_cc.empty() ? "PATH lookup" : m.jit_cc) << '\n';
-    std::cout << "Recorded LLVM JIT: " << (m.jit_clang.empty() ? "PATH lookup" : m.jit_clang) << '\n';
+    std::cout << "Recorded JIT clang: " << (m.jit_clang.empty() ? "PATH lookup" : m.jit_clang) << '\n';
     if (failures.empty()) std::cout << "Source runner: recorded tools and build files found (no compilation probe)\n";
   } catch (const std::exception &e) {
     failures.push_back(std::string("cannot load generated config: ") + e.what() + "; reconfigure Intellect");

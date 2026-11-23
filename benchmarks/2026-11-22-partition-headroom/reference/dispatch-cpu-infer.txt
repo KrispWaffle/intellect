@@ -1,0 +1,7 @@
+93 stages, us per call: 873 on the default threads, 3800 on one
+stages by speedup (one thread over threaded): count, threaded us (share), one-thread us
+  0 to 0.9: 51, 136 (16%), 63
+  0.9 to 1.2: 8, 22 (2%), 21
+  1.2 to 2: 13, 72 (8%), 111
+  2 to 4: 12, 161 (18%), 537
+  4 to inf: 9, 482 (55%), 3068

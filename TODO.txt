@@ -1,7 +1,6 @@
 Open work. docs/changelog.md records what is done.
 
 1. Schedule search
-    - Partition and fusion are fixed before the search; make them search choices.
     - WGSL stages have no moves, so WebGPU kernels are never searched.
     - Replace the first-run CUDA matmul tuner (CudaTuneOptions) with the search.
 
@@ -13,8 +12,6 @@ Open work. docs/changelog.md records what is done.
 3. CUDA codegen and launches
     - Every CUDA stage entry takes every buffer of its kernel. Pass each stage only
       the buffers it reads and writes, as C stage functions do.
-    - CudaJitOptions::reuse_scratch is off by default; measure whether reusing
-      scratch across nonoverlapping lifetimes should be the default.
     - Causal attention computes the masked half of QK^T. Skipping it needs
       where-semantics and a predicated matmul, because a NaN or +inf dot must
       still give a NaN score. Ceiling: QK^T is 0.217 of 0.451 ms in attention

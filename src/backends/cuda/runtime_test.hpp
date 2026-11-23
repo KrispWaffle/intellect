@@ -5,6 +5,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <memory>
+#include <optional>
 
 namespace cuda_detail::test {
 enum class DriverCall {
@@ -12,9 +13,10 @@ enum class DriverCall {
   ModuleLoad, ModuleUnload, Allocate, Free, HtoD, DtoH,
   Launch, StreamSync, EventSync, Compile, DtoD, GraphCapture, GraphLaunch, Count
 };
-enum class FaultPoint { Allocation, Launch, ExecutionSync, Free, Unload, ProgramDownload };
+enum class FaultPoint { Allocation, Launch, ExecutionSync, Free, Unload, ProgramDownload, Drain };
 enum class RetainedRelease { Succeed, Recoverable, Fatal };
 void poison_device_memory(bool) noexcept;
+void assume_driver_version(std::optional<int>) noexcept;
 struct PoisonedDeviceMemory {
   PoisonedDeviceMemory() noexcept { poison_device_memory(true); }
   ~PoisonedDeviceMemory() { poison_device_memory(false); }

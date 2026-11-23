@@ -3,8 +3,9 @@
 // the first waits two seconds, ends the child and exits 0 without writing a
 // module. Only the two together exceed a 256 MiB limit. When the files among
 // its arguments define a stage function (`void <name>_stage_<k>(`, renamed by
-// any #define), it answers SIGABRT as GCC's cc1 does: it prints
-// "In function '<the last one>'" and exits 4.
+// any #define) or a program's entry, into which clang inlines a stage, it
+// answers SIGABRT as clang does: it prints `Running pass "..." on function
+// "<the last one>"` and exits 1.
 #include <chrono>
 #include <cstdlib>
 #include <cstring>
@@ -34,13 +35,13 @@ char report[512];
 extern "C" void on_abort(int) {
   const auto written = write(STDERR_FILENO, report, std::strlen(report));
   static_cast<void>(written);
-  _exit(4);
+  _exit(1);
 }
 #endif
 
 std::string last_stage(int argc, char **argv) {
   const std::regex define(R"(^#define (\w+) (\w+))"), undef(R"(^#undef (\w+))"),
-      stage(R"(^void (\w+_stage_\d+)\()");
+      stage(R"(^void (\w+_stage_\d+|intellect_program_\d+_entry_\d+)\()");
   std::string last;
   for (int i = 1; i < argc; ++i) {
     std::ifstream in(argv[i]);
@@ -78,7 +79,8 @@ int main(int argc, char **argv) {
   }
 #ifndef _WIN32
   if (const auto stage = last_stage(argc, argv); !stage.empty()) {
-    std::snprintf(report, sizeof report, "In function '%s'\n", stage.c_str());
+    std::snprintf(report, sizeof report, "4.\tRunning pass \"loop-unroll<O2>\" on function \"%s\"\n",
+                  stage.c_str());
     std::signal(SIGABRT, on_abort);
   }
   const auto pid = static_cast<long>(getpid());

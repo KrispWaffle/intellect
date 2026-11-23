@@ -1,9 +1,12 @@
 #include "intellect.hpp"
+#include "backends/webgpu/device.hpp"
+#include "backends/webgpu/dispatch.hpp"
 #include "backends/webgpu/render.hpp"
 #include "support/check.hpp"
 #include "support/numeric_cases.hpp"
 #include <algorithm>
 #include <cctype>
+#include <cstring>
 #include <iostream>
 #include <limits>
 #include <optional>
@@ -18,13 +21,17 @@ static size_t count(const std::string &text, const std::string &needle) {
   return n;
 }
 
+static std::vector<std::pair<std::string, GeneratedKernel>> compiled_by_dawn;
+
 static void check_bindings(const GeneratedKernel &g, const std::string &name) {
+  compiled_by_dawn.emplace_back(name, g);
   check(g.backend == genType::WGSL, name + " backend");
-  check(g.launches.size() <= g.plan.stages.size(), name + " at most one launch per stage");
+  const auto stages = std::ranges::count_if(g.plan.stages, [](const StagePlan &s) { return checked_numel(s.value->shape) > 0; });
+  check(g.launches.size() == static_cast<size_t>(stages), name + " one launch per stage with outputs");
   for (size_t k = 0; k < g.launches.size(); ++k) {
     const auto &launch = g.launches[k];
     const std::string stage = name + " stage " + std::to_string(k);
-    check(launch.output_numel > 0, stage + " has outputs");
+    check(launch.output_numel > 0 && launch.grid_x > 0, stage + " has outputs and workgroups");
     check(launch.entry_name == stage_name(g.kernel_name, k), stage + " entry name");
     check(count(g.source, "fn " + launch.entry_name + "(") == 1, stage + " defines its entry once");
     const auto bindings = wgsl_stage_bindings(launch);
@@ -36,7 +43,9 @@ static void check_bindings(const GeneratedKernel &g, const std::string &name) {
       std::ostringstream declaration;
       declaration << "@group(0) @binding(" << b << ") var<storage, " << (written ? "read_write" : "read")
                   << prefix;
-      check(g.source.find(declaration.str()) != std::string::npos, stage + " binding " + std::to_string(b));
+      check(launch.source.find(declaration.str()) != std::string::npos &&
+                g.source.find(declaration.str()) != std::string::npos,
+            stage + " binding " + std::to_string(b));
     }
     if (launch.schedule.kind == ScheduleKind::WgslAttention) {
       size_t index = 0;
@@ -73,6 +82,14 @@ static void check_bindings(const GeneratedKernel &g, const std::string &name) {
               launch.source.find("fn " + g.kernel_name + "_stage_" + std::to_string(k + 1) + "(") == std::string::npos,
           stage + " has its own module");
   }
+}
+
+static GeneratedKernel unchecked_kernel(const TensorPtr &out, const std::string &name) {
+  auto g = generate(out, {genType::WGSL});
+  check(!g.launches.empty() && std::ranges::all_of(g.launches, [](const KernelLaunch &l) { return l.grid_x > 0; }),
+        name + " has launches with workgroups");
+  compiled_by_dawn.emplace_back(name, g);
+  return g;
 }
 
 static void numeric_corpus() {
@@ -172,6 +189,7 @@ static void reread_values() {
     options.schedule = ScheduleMode::Default;
     std::vector<Op> ops;
     const auto g = generate(out, options);
+    if (backend == genType::WGSL) check_bindings(g, "reread values");
     for (size_t k = 0; k + 1 < g.plan.stages.size(); ++k) ops.push_back(g.plan.stages[k].value->op);
     return ops;
   };
@@ -246,6 +264,7 @@ static void block_plans() {
     g.plan.stages.at(0).schedule = schedule;
     return g;
   };
+  check_bindings(fixture(), "block plan fixture");
   const StagePlan stage = fixture().plan.stages.at(0);
   struct Good {
     StageSchedule schedule;
@@ -303,6 +322,7 @@ static void block_plans() {
   auto ids = tensor({4}, {0, 1, 2, 3});
   for (const auto &out : {filled({8, 8}) * filled({8, 8}), gather(filled({8, 8}), ids, 0)}) {
     auto g = generate(out, options);
+    check_bindings(g, "an elementwise or gather stage");
     g.plan.stages.at(0).schedule.transforms = {{T::Unroll, 0, 2}};
     rejects<std::invalid_argument>([&] { validate_plan(g.plan, genType::WGSL); },
                                    "lanes on a stage without a matmul or reduction");
@@ -319,9 +339,12 @@ static void tree_plans() {
   for (int partials : {64, 128, 256}) {
     auto g = with({{T::Group, 1, partials}});
     validate_plan(g.plan, genType::WGSL);
-    const auto code = generate_wgsl(g.plan, g.kernel_name);
+    auto code = generate_wgsl(g.plan, g.kernel_name);
     check(code.launches.at(0).block_x == static_cast<std::uint32_t>(partials),
           std::to_string(partials) + " partials run as one workgroup of that size");
+    g.source = std::move(code.source);
+    g.launches = std::move(code.launches);
+    check_bindings(g, std::to_string(partials) + " partials");
   }
   for (int partials : {32, 512}) {
     const auto g = with({{T::Group, 1, partials}});
@@ -380,7 +403,7 @@ static void attention_sources() {
 static void constants() {
   auto x = tensor({3}, {1, 2, 3});
   const float inf = std::numeric_limits<float>::infinity();
-  auto g = generate(maximum(x, tensor(-inf)) + tensor(0.5f), {genType::WGSL});
+  auto g = unchecked_kernel(maximum(x, tensor(-inf)) + tensor(0.5f), "constants");
   // A constant expression may not be or compute an infinity, so every float
   // constant is a runtime value.
   check(g.source.find("f32_bits(0xff800000u)") != std::string::npos, "negative infinity is a runtime value");
@@ -389,7 +412,7 @@ static void constants() {
   rejects([&] { generate(x * tensor(2.0f), {genType::WGSL, "_"}); }, "kernel name '_'");
   // WGSL rejects a bitcast of a negative abstract integer, which a padded read
   // at a constant coordinate would make, so every bitcast<u32> takes a name.
-  auto corner = generate(slice(pad(tensor({1}, {42}), {{1, 0}}, -1.0f), 0, 0, 1), {genType::WGSL});
+  auto corner = unchecked_kernel(slice(pad(tensor({1}, {42}), {{1, 0}}, -1.0f), 0, 0, 1), "constant-coordinate pad");
   size_t bitcasts = 0;
   for (size_t at = corner.source.find("bitcast<u32>("); at != std::string::npos;
        at = corner.source.find("bitcast<u32>(", at + 1), bitcasts++) {
@@ -402,11 +425,11 @@ static void constants() {
 
 static void helpers() {
   auto x = tensor({4}, {-2, -0.5f, 0.5f, 2});
-  auto g = generate(erf(x) + sin(x) + cos(x) + tanh(x) + pow(x, tensor(3.0f)), {genType::WGSL});
+  auto g = unchecked_kernel(erf(x) + sin(x) + cos(x) + tanh(x) + pow(x, tensor(3.0f)), "helpers");
   for (const char *helper : {"fn erf_f32(", "fn trig_f32(", "fn pow_f32(",
                              "fn f32_bits("})
     check(g.source.find(helper) != std::string::npos, std::string("defines ") + helper);
-  auto plain = generate(x * tensor(2.0f), {genType::WGSL});
+  auto plain = unchecked_kernel(x * tensor(2.0f), "no helpers");
   check(plain.source.find("fn erf_f32(") == std::string::npos, "unused helpers are omitted");
 }
 
@@ -414,24 +437,24 @@ static void narrow_loads() {
   auto w = tensor({3}, StorageType::BF16, {0x3F80, 0x4000, 0xC040});
   auto h = tensor({3}, StorageType::F16, {0x3C00, 0x4000, 0xC200});
   auto x = tensor({3}, {1, 2, 3});
-  const auto both = generate(w * x + h, {genType::WGSL}).source;
+  const auto both = unchecked_kernel(w * x + h, "bf16 and f16 inputs").source;
   check(count(both, ": array<u32>;") == 2 && count(both, ": array<f32>;") == 2,
         "each narrow input binds as packed u32 words, the others as f32");
   check(count(both, "fn widen_bf16(") == 1 && count(both, "fn widen_f16(") == 1, "each widening is defined once");
-  const auto bf16 = generate(w * x, {genType::WGSL}).source;
+  const auto bf16 = unchecked_kernel(w * x, "a bf16 input").source;
   check(bf16.find("fn s0_buf0_at(i: u32) -> f32 { return widen_bf16(s0_buf0[i >> 1u], i); }") != std::string::npos,
         "a bf16 binding gets one reader:\n" + bf16);
   check(bf16.find("s0_buf0_at(u32(") != std::string::npos, "loads go through the reader");
   check(bf16.find("fn widen_f16(") == std::string::npos, "an unused widening is omitted");
-  const auto plain = generate(widen(w) * x, {genType::WGSL}).source;
+  const auto plain = unchecked_kernel(widen(w) * x, "a widened bf16 input").source;
   check(plain.find("array<u32>") == std::string::npos && plain.find("widen_") == std::string::npos &&
             plain.find("_at(") == std::string::npos,
         "a float32 kernel declares and calls no widening");
 
   const auto filters = tensor({64, 64, 3, 3}, StorageType::F16, std::vector<std::uint16_t>(64 * 64 * 9, 0x3C00));
   const auto image = tensor({1, 64, 32, 32}, std::vector<float>(64 * 32 * 32, 0.5f));
-  const auto conv = generate(nn::conv2d(image, filters, nullptr, 1, 1), {genType::WGSL});
-  const auto wide_conv = generate(nn::conv2d(image, widen(filters), nullptr, 1, 1), {genType::WGSL});
+  const auto conv = unchecked_kernel(nn::conv2d(image, filters, nullptr, 1, 1), "an f16 convolution");
+  const auto wide_conv = unchecked_kernel(nn::conv2d(image, widen(filters), nullptr, 1, 1), "a widened convolution");
   check(conv.launches.size() == wide_conv.launches.size(), "the f16 conv runs the f32 conv's stages");
   const auto &tiled = conv.launches.back().source;
   const size_t fill = tiled.find("workgroupBarrier();"), body = tiled.find("workgroupBarrier();", fill + 1);
@@ -448,7 +471,7 @@ static void narrow_loads() {
   for (int i = 0; i < 3; ++i)
     scales.push_back(tensor({4096, 1}, StorageType::F16, std::vector<std::uint16_t>(4096, 0x3C00)));
   const auto activations = zeros({4096, 64});
-  const auto scaled = generate(sum(activations * scales[0] * scales[1] * scales[2], {0}), {genType::WGSL}).source;
+  const auto scaled = unchecked_kernel(sum(activations * scales[0] * scales[1] * scales[2], {0}), "three f16 scales").source;
   size_t workgroup_bytes = 0, tiles = 0;
   std::istringstream lines(scaled);
   for (std::string line; std::getline(lines, line);)
@@ -461,8 +484,8 @@ static void narrow_loads() {
 
   const auto right = tensor({64, 256}, StorageType::F16, std::vector<std::uint16_t>(64 * 256, 0x3C00));
   const auto left = tensor({512, 64}, std::vector<float>(512 * 64, 0.5f));
-  const auto product = generate(matmul(left, right), {genType::WGSL}).source;
-  const auto wide_product = generate(matmul(left, widen(right)), {genType::WGSL}).source;
+  const auto product = unchecked_kernel(matmul(left, right), "an f16 matmul").source;
+  const auto wide_product = unchecked_kernel(matmul(left, widen(right)), "a widened matmul").source;
   const std::string reader = "s0_buf1_at(u32(";
   std::set<std::string> indices;
   for (size_t at = product.find(reader); at != std::string::npos; at = product.find(reader, at + 1))
@@ -472,7 +495,7 @@ static void narrow_loads() {
         "the f32 matmul reads its right operand more often than the f16 matmul widens it");
 
   const auto rows = tensor({64, 256}, StorageType::F16, std::vector<std::uint16_t>(64 * 256, 0x3C00));
-  const auto matvec = generate(sum(rows * tensor({256}, std::vector<float>(256, 1)), {1}), {genType::WGSL});
+  const auto matvec = unchecked_kernel(sum(rows * tensor({256}, std::vector<float>(256, 1)), {1}), "an f16 mat-vec");
   check(matvec.launches.size() == 1 && matvec.launches[0].source.find("s0_buf0_at(u32(") != std::string::npos &&
             matvec.source.find("_tile") == std::string::npos,
         "a mat-vec widens its f16 weights as it loads them:\n" + matvec.source);
@@ -485,7 +508,116 @@ static void devices() {
                                  "C on a WebGPU device");
 }
 
-int main() {
+// Dawn's Null backend validates WGSL and pipelines as a GPU adapter does, and
+// needs no GPU. A device that requests no limits gets WebGPU's defaults, which
+// every adapter supports.
+static std::shared_ptr<webgpu_detail::DeviceState> null_device() {
+  using namespace webgpu_detail;
+  const Procs &p = procs();
+  WGPURequestAdapterOptions options = WGPU_REQUEST_ADAPTER_OPTIONS_INIT;
+  options.backendType = WGPUBackendType_Null;
+  WGPUAdapter adapter = nullptr;
+  WGPURequestAdapterCallbackInfo found = WGPU_REQUEST_ADAPTER_CALLBACK_INFO_INIT;
+  found.mode = WGPUCallbackMode_WaitAnyOnly;
+  found.callback = [](WGPURequestAdapterStatus status, WGPUAdapter a, WGPUStringView, void *out, void *) {
+    if (status == WGPURequestAdapterStatus_Success) *static_cast<WGPUAdapter *>(out) = a;
+  };
+  found.userdata1 = &adapter;
+  wait(p.InstanceRequestAdapter(instance(), &options, found));
+  if (!adapter) return nullptr;
+  const Ref<WGPUAdapter> owned(adapter, p.AdapterRelease);
+  WGPUDevice device = nullptr;
+  WGPURequestDeviceCallbackInfo made = WGPU_REQUEST_DEVICE_CALLBACK_INFO_INIT;
+  made.mode = WGPUCallbackMode_WaitAnyOnly;
+  made.callback = [](WGPURequestDeviceStatus status, WGPUDevice d, WGPUStringView, void *out, void *) {
+    if (status == WGPURequestDeviceStatus_Success) *static_cast<WGPUDevice *>(out) = d;
+  };
+  made.userdata1 = &device;
+  const WGPUDeviceDescriptor descriptor = WGPU_DEVICE_DESCRIPTOR_INIT;
+  wait(p.AdapterRequestDevice(adapter, &descriptor, made));
+  if (!device) return nullptr;
+  auto state = std::make_shared<DeviceState>();
+  state->name = "Dawn's Null device";
+  state->device = Ref<WGPUDevice>(device, p.DeviceRelease);
+  return state;
+}
+
+static std::string compile_error(webgpu_detail::DeviceState &state, const GeneratedKernel &g) {
+  using namespace webgpu_detail;
+  std::lock_guard lock(state.mutex);
+  try {
+    scoped(lock, state, "compiling " + g.kernel_name, [&] {
+      std::vector<Ref<WGPUBuffer>> buffers;
+      for (const auto &b : g.bindings) buffers.push_back(create_buffer(state, b.byte_size, WGPUBufferUsage_Storage));
+      for (const auto &launch : g.launches) {
+        std::vector<WGPUBuffer> bound;
+        std::vector<size_t> bytes;
+        for (size_t b : wgsl_stage_bindings(launch)) {
+          bound.push_back(buffers.at(b).get());
+          bytes.push_back(g.bindings.at(b).byte_size);
+        }
+        create_dispatch(state, launch, bound, bytes);
+      }
+    });
+  } catch (const std::exception &e) {
+    return e.what();
+  }
+  return {};
+}
+
+static size_t front_end(webgpu_detail::DeviceState &state) {
+  size_t launches = 0;
+  for (const auto &[name, g] : compiled_by_dawn) {
+    const auto error = compile_error(state, g);
+    check(error.empty(), name + " compiles: " + error);
+    launches += g.launches.size();
+  }
+  check(launches > 1000, "the front end compiled " + std::to_string(launches) + " modules");
+
+  auto mutated = [&](GeneratedKernel g, const std::string &what, auto mutate) {
+    mutate(g.launches.at(0).source);
+    const auto error = compile_error(state, g);
+    check(!error.empty(), "the front end rejects " + what);
+    return error;
+  };
+  auto replace = [](const std::string &from, const std::string &to) {
+    return [=](std::string &source) {
+      const size_t at = source.find(from);
+      check(at != std::string::npos, "the module holds " + from);
+      source.replace(at, from.size(), to);
+    };
+  };
+  auto first_line = [](const std::string &statement) {
+    return [=](std::string &source) { source.insert(source.find("let tid"), statement + "\n  "); };
+  };
+  const auto constants = unchecked_kernel(maximum(tensor({3}, {1, 2, 3}), tensor(-std::numeric_limits<float>::infinity())) + tensor(0.5f), "rejections");
+  mutated(constants, "a constant-expression infinity",
+          replace("f32_bits(0xff800000u)", "bitcast<f32>(0xff800000u)"));
+  mutated(constants, "a written binding declared read-only", replace("read_write>", "read>"));
+  mutated(constants, "a missing semicolon", replace("return; }", "return }"));
+  mutated(constants, "a call of an undefined function", replace("f32_bits(0x3f000000u)", "f32_from(0x3f000000u)"));
+  check(compile_error(state, constants).empty(), "the unmutated kernel compiles");
+  auto with_tile = [&](int floats) {
+    return [=](std::string &source) {
+      source.insert(0, "var<workgroup> tile: array<f32, " + std::to_string(floats) + ">;\n");
+      first_line("tile[lid] = 0.0;")(source);
+    };
+  };
+  auto fits = constants;
+  with_tile(4096)(fits.launches.at(0).source);
+  check(compile_error(state, fits).empty(), "16 KiB of workgroup storage compiles");
+  mutated(constants, "4 bytes of workgroup storage past 16 KiB", with_tile(4097));
+  auto nine = constants;
+  nine.launches.at(0).read_buffers.assign(8, 0);
+  const auto error = compile_error(state, nine);
+  check(error.find("storage buffers (9) in the Compute stage exceeds") != std::string::npos,
+        "the front end rejects a ninth storage binding: " + error);
+  return launches;
+}
+
+int main(int argc, char **argv) {
+  const bool dawn = argc > 1 && std::strcmp(argv[1], "--dawn") == 0;
+  const bool require = argc > 2 && std::strcmp(argv[2], "--require") == 0;
   try {
     numeric_corpus();
     tree_schedules();
@@ -499,6 +631,15 @@ int main() {
     helpers();
     narrow_loads();
     devices();
+    if (dawn) {
+      const auto library = webgpu_library();
+      const auto device = library.loaded ? null_device() : nullptr;
+      if (!device) {
+        std::cerr << "webgpu: " << (library.loaded ? "Dawn has no Null adapter" : library.error) << '\n';
+        return require ? 1 : 77;
+      }
+      std::cout << "Dawn's WGSL front end compiled " << front_end(*device) << " modules\n";
+    }
     std::cout << "webgpu source tests passed: " << checks << " checks\n";
     return 0;
   } catch (const std::exception &e) {

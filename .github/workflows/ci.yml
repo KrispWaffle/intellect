@@ -90,9 +90,6 @@ jobs:
             -DCMAKE_CXX_COMPILER="${{ matrix.cxx }}" \
             -DCMAKE_C_COMPILER="${{ matrix.cc }}" \
             -DCMAKE_CXX_COMPILER_LAUNCHER=ccache \
-            -DINTELLECT_TEST_CC="${{ matrix.cc }}" \
-            -DINTELLECT_JIT_CC="${{ matrix.cc }}" \
-            -DINTELLECT_CLANG=/usr/bin/clang-18 \
             -DINTELLECT_JIT_CLANG=/usr/bin/clang-18 \
             -DINTELLECT_TEST_NODE="$(command -v node)" $TORCH_ARGS
           # The viewer layout test is registered only when Node.js is found.

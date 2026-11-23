@@ -699,15 +699,17 @@ static void test_stage_buffers() {
 
 // restrict lets GCC vectorize an elementwise stage at -O2. A stage that calls
 // powf omits it: GCC vectorizes powf(x, 0.5f) as a sqrt, which the c suite's
-// pow_half cases reject.
+// pow_half cases reject. The C renderer writes pow(x, 0.5f) as a square root.
 static void test_stage_restrict() {
   auto a = tensor({4}, {1, 2, 3, 4}), b = tensor({4}, {4, 3, 2, 1});
   check(contains(generate(a + b).source,
                  "void kernel_stage_0(float *restrict buf0, float *restrict buf1, "
                  "float *restrict output, int begin, int end)"),
         "stage restrict: elementwise stage pointers");
-  check(!contains(generate(pow(a, 0.5f) + b).source, "restrict"),
+  check(!contains(generate(pow(a, b) + b).source, "restrict"),
         "stage restrict: a powf stage keeps plain pointers");
+  check(contains(generate(pow(a, 0.5f) + b).source, "float *restrict buf0"),
+        "stage restrict: a square root keeps restrict pointers");
 }
 
 static void test_lane_loop_vectorizer() {
@@ -716,8 +718,10 @@ static void test_lane_loop_vectorizer() {
   auto filled = [](std::vector<int> shape) {
     return tensor(shape, std::vector<float>(static_cast<size_t>(shape[0] * shape[1]), 0.5f));
   };
-  const auto a = filled({32, 32}), b = filled({32, 32}), x = filled({4, 1024});
-  check(contains(generate(matmul(a, b), options).source,
+  // An odd row count keeps a C matmul's lanes in one row, so every lane reads
+  // the row's left operand.
+  const auto a = filled({32, 32}), b = filled({32, 32}), rows = filled({31, 32}), x = filled({4, 1024});
+  check(contains(generate(matmul(rows, b), options).source,
                  "#if defined(__GNUC__) && !defined(__clang__) && __GNUC__ < 15\n"
                  "__attribute__((optimize(\"no-tree-loop-vectorize\")))\n#endif\n"
                  "void kernel_stage_0("),
@@ -740,7 +744,8 @@ static void test_extremum_vrp() {
   GenerateOptions options{genType::C};
   options.schedule = ScheduleMode::Default;
   const auto m = tensor({32, 32}, std::vector<float>(32 * 32, 0.5f));
-  check(contains(generate(relu(matmul(m, m)), options).source,
+  const auto rows = tensor({31, 32}, std::vector<float>(31 * 32, 0.5f));
+  check(contains(generate(relu(matmul(rows, m)), options).source,
                  "#if defined(__GNUC__) && !defined(__clang__) && __GNUC__ == 13\n"
                  "__attribute__((optimize(\"no-tree-loop-vectorize\", \"no-tree-vrp\")))\n"
                  "#elif defined(__GNUC__) && !defined(__clang__) && __GNUC__ < 15\n"
@@ -828,11 +833,13 @@ static void test_kernel_names() {
     for (const char *bad : {"", "1abc", "_k1", "_", "_cdecl", "_int64", "_inline", "_asm", "__x", "_X",
                             "a-b", "a b", "a;b", "k()", "a.b",
                             "x\n", "caf\xc3\xa9", "main", "expf", "fabsf", "tanhf", "erff",
-                            "powf", "sinf", "cosf", "sincosf"}) {
+                            "powf", "sinf", "cosf", "sincosf", "intellect_expf", "intellect_bf16",
+                            "intellect_rempi_table", "intellect_inline"}) {
       expect_throw([&] { generate(a + a, options_for(backend, bad)); },
                    "names: " + backend_name(backend) + " rejects '" + bad + "'");
     }
-    for (const char *good : {"k_1", "forward_pass", "K", "output", "tmp0", "i5"}) {
+    for (const char *good : {"k_1", "forward_pass", "K", "output", "tmp0", "i5", "intellect",
+                             "intellect_stage_0", "INTELLECT_MATH"}) {
       try {
         auto k = generate(a + a, options_for(backend, good));
         check(k.kernel_name == good && contains(k.source, good),
@@ -1773,7 +1780,7 @@ static void test_numeric_ir() {
                 tag + ": value " + std::to_string(i));
       }
   }
-  const size_t expected_split = test_schedule == ScheduleMode::Default ? 32 : 0;
+  const size_t expected_split = test_schedule == ScheduleMode::Default ? 40 : 0;
   check(split == expected_split, "IR: " + std::to_string(split) +
         " plans split a sum, expected " + std::to_string(expected_split));
 }
@@ -2764,10 +2771,11 @@ static void test_cpu_schedules() {
           if (backend == genType::C) {
             size_t next = 0;
             for (const auto &stage : forced.plan.stages)
-              if (const size_t numel = checked_numel(stage.value->shape))
-                check(forced.cpu_stages.at(next++).iterations ==
-                          numel / loop_nest(stage).lanes(),
+              if (const size_t numel = checked_numel(stage.value->shape)) {
+                const size_t lanes = static_cast<size_t>(loop_nest(stage).lanes());
+                check(forced.cpu_stages.at(next++).iterations == (numel + lanes - 1) / lanes,
                       wtag + ": stage iterations");
+              }
           }
           auto src = lower_case(forced.source);
           for (const char *word : {"fma", "pragma", "vector.reduce", "fast-math", "unsafe"})

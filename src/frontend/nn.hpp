@@ -3,6 +3,7 @@
 
 #include "runtime/execution.hpp"
 #include "runtime/function.hpp"
+#include "runtime/c_export.hpp"
 #include "frontend/tensor.hpp"
 #include "frontend/state_dict.hpp"
 #include <cstdint>
@@ -276,6 +277,7 @@ struct TrainingRecipe {
   std::vector<Assignment> materialized;
   std::vector<Assignment> updates;
   std::vector<std::string> update_labels;
+  std::vector<size_t> update_parameter_indices;
   std::shared_ptr<StepState> state;
   bool owns_optimizer_state = false;
   int accumulation_steps = 1;
@@ -364,6 +366,23 @@ private:
   std::shared_ptr<void> lifetime;
   std::shared_ptr<detail::StepState> execution_state;
 };
+
+// One step of a built-in optimizer on loss, as compile() runs it, for
+// export_c(). Its result is "loss", from before the update. Its state is each
+// parameter i as param_<i> and the optimizer's own arrays for it, such as
+// Adam's moments or the gradient sum of accumulation_steps > 1, as
+// param_<i>_state_<k> in the order the step updates them. Its inputs are the
+// scalars a TrainStep sets before each call:
+//   lr, or lr_<g> for group g: the learning rate
+//   correction1, correction2 (Adam, AdamW): float(1 / (1 - pow(beta, t))) in
+//     double, for update t = 1, 2, ... and beta b1 or b2
+//   apply (accumulation_steps > 1): 1 on each call that updates the
+//     parameters, 0 on the calls that only add their gradients
+//   seed_<k>: each dropout's one-element key, a positive normal float; a new
+//     key gives a new mask
+// The caller adds its own inputs, such as the batch. Fixes accumulation_steps
+// as compile() does. A custom optimizer throws std::invalid_argument.
+CProgram step_program(Optimizer &optimizer, const TensorPtr &loss);
 
 // torch.optim.SGD without dampening: d = g + weight_decay * p, then with
 // momentum b = momentum * b + d and d = b, or d + momentum * b for Nesterov.

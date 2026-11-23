@@ -43,9 +43,9 @@ tensors match the `stable-diffusion-v1-5` safetensors header name for name.
 Stable Diffusion runs on WebGPU only. When the example last ran on CUDA
 (2026-11-11, main `3b2750c`), compiling the step held 25 GB of host memory and
 had not finished after 17 minutes on a 30 GB machine; on the CPU one step
-would take minutes. Its first WebGPU
-run peaks at about 10.5 GB of host memory while it uploads the 3.4 GB of
-weights, and holds 4.2 GB afterwards.
+would take minutes. Its process peaks
+at about 3.9 GB of host memory with the 3.4 GB of weights
+([measurement](https://github.com/KrispWaffle/intellect/blob/main/benchmarks/2026-11-22-webgpu-upload-memory/README.md)).
 
 A Kernels result times the kernel alone. On CUDA and Nerve its inputs are
 uploaded to device buffers once, and each timed call is one `run_device` into
@@ -115,8 +115,8 @@ cmake -S . -B build/comparison -DCMAKE_BUILD_TYPE=Release -DINTELLECT_ENABLE_CUD
 cmake --build build/comparison --config Release --target example_pytorch_bench --parallel 4
 ```
 
-Use a GCC-compatible compiler on PATH for the CPU C JIT, or configure
-`INTELLECT_JIT_CC` / pass `--compiler /path/to/clang`. On Windows, use the local
+Put clang on PATH for the CPU JIT, or configure `INTELLECT_JIT_CLANG` / pass
+`--compiler /path/to/clang`. On Windows, use the local
 Visual Studio generator and CUDA configuration described in [testing](testing.md#local-gpu-runner).
 The executable is `build/comparison/examples/pytorch_bench` for single-configuration
 generators, or `build/comparison/examples/Release/pytorch_bench.exe` for Visual Studio.
@@ -166,9 +166,10 @@ No changes to the library or existing benchmarks are needed.
   All arithmetic tensors are float32. Class IDs are stored as float32 by intellect
   and converted to PyTorch's required int64 outside timing. TF32 is disabled;
   PyTorch uses IEEE float32 matmul. Autocast, `torch.compile`, and CUDA graphs are off.
-- The CPU comparison is **intellect's generated C compiled with `-O2`, without
-  `-march`, versus PyTorch's MKL/oneDNN implementations** in the tested wheel.
-  Intellect also uses `-fno-fast-math -ffp-contract=off -fno-math-errno`; the Python
+- The CPU comparison is **intellect's generated C compiled by clang with `-O2
+  -march=native -fno-unroll-loops`, versus PyTorch's MKL/oneDNN
+  implementations** in the tested wheel. Intellect also uses
+  `-fno-fast-math -ffp-contract=off -fno-math-errno`; the Python
   report records PyTorch's actual build configuration because other wheels can use different
   backends. This is the current default C JIT, not a CPU kernel tuned to match MKL.
   Both engines use **one** thread. The intellect worker calls `set_cpu_threads(1)`,
@@ -270,7 +271,7 @@ single-thread measurements. Timing includes `JitKernel::run_into` overhead and
 worker scheduling; it excludes compilation and warm-up. Workers keep running
 while the main thread prints reports. The benchmark uses the C backend and the JIT's default compiler settings.
 Each worker reuses the same inputs for every call. It does not measure peak hardware throughput.
-Use `--compiler FILE` to select a GCC-compatible compiler and `--work-root DIR`
+Use `--compiler FILE` to select the clang executable and `--work-root DIR`
 to change the default artifact directory, `build/matmul-bench-jit`.
 
 `--kernel-threads N` calls `set_cpu_threads(N)`, so each call may split across
@@ -330,11 +331,13 @@ with `cmake --preset release -DINTELLECT_MATMUL_BENCH_SIZE=512`, then rebuild
 CMake's C compiler compiles the AOT kernel with `-O2 -fno-fast-math
 -ffp-contract=off -fno-math-errno`, or `/O2 /fp:strict` for MSVC (`/fp:strict`
 alone in Debug, where `/O2` conflicts with `/RTC1`). The build fails if these
-options do not reach the kernel. The JIT uses
-its configured GCC-compatible compiler. Thus the default Visual Studio build compares MSVC
-AOT code with GCC JIT code, including compiler differences. To compare using
-the same compiler, configure a separate CMake build using GCC for C and G++
-for C++, and pass that GCC executable to the JIT's `--compiler` option.
+options do not reach the kernel. The JIT uses clang with
+`-fno-unroll-loops` besides those flags, and `-march=native` on x86-64, with
+`-mtune=generic` without AVX-512. Thus the default Visual
+Studio build compares MSVC AOT code with clang JIT code, including compiler
+differences. To compare using the same compiler, configure a separate CMake
+build using clang for C and clang++ for C++; the JIT's target flags still
+differ.
 Neither benchmark includes compilation time in its throughput measurement.
 
 ## Continuous CUDA matmul
@@ -378,13 +381,13 @@ Without CUDA support or an available device, the program exits with 77;
 ## Finite CPU schedule latency benchmark
 
 `example_cpu_schedule_bench` is a finite public-API latency benchmark,
-separate from the continuous throughput examples above. It needs a native JIT
+separate from the continuous throughput examples above. It needs clang for the JIT
 compiler, but no CUDA toolkit or GPU:
 
 ```sh
 cmake --build --preset release --target example_cpu_schedule_bench --parallel 4
 build/release/examples/cpu_schedule_bench --self-test
-build/release/examples/cpu_schedule_bench --cc /usr/bin/gcc --clang /usr/bin/clang --output-dir build/cpu-schedule-results
+build/release/examples/cpu_schedule_bench --cc /usr/bin/clang --clang /usr/bin/clang --output-dir build/cpu-schedule-results
 ```
 
 On Windows, add `.exe`; multi-configuration builds also need `Release/` before
@@ -531,11 +534,26 @@ contains the complete generated source, compiler options including architecture,
 NVRTC version, and the host/toolkit build fingerprint. Entries share the CPU
 [module cache](api.md#module-cache) format: each is named by the SHA-256 of its
 key and checks a SHA-256 of its PTX. A damaged entry compiles again, and a
-failed write never fails a compile. The cache is opt-in through
+failed write never fails a compile. The trim that keeps the directory within
+512 MiB also deletes the `<16 hex digits>.ptx-cache` files and stale `.tmp-`
+directories that the PTX cache wrote before it used this format. The cache is opt-in through
 `CudaJitOptions::compile_cache_directory`, or `cuda.compile_cache_directory` in
 `CompileOptions`. Reconfigure and rebuild after a
 toolkit upgrade; replacing runtime libraries after the build is unsupported.
 `summary.csv` records `nvrtc_cache_hit`; `nvrtc_ms` is zero on a hit.
+
+A CUDA program, such as a `jit()` function's or a training step's, compiles
+its stages as one NVRTC translation unit and loads one module, so its entry
+covers the whole program and a change to any stage compiles every stage again.
+A stage with a hand-written [`cuda_op`](cuda.md#hand-written-operations) keeps
+its own module and entry. The driver's cache keys that module the same way. On an RTX 3060 Ti one
+module made a 305-stage training step compile 3.6 times faster on an empty
+driver cache and 11 times faster on a warm one
+([measurements](https://github.com/KrispWaffle/intellect/tree/main/benchmarks/2026-11-22-cuda-program-compile)).
+NVRTC 12.9 compiles a kernel it compiled before about 3 times faster when
+`CUDA_CACHE_PATH` names the same directory, in the same process or a later
+one, so time a first compile in a fresh process with an empty
+`CUDA_CACHE_PATH`.
 
 ## Resident CUDA benchmark
 

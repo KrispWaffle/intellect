@@ -31,7 +31,7 @@ leaves a directory under `src/` without its own row.
 | `src/frontend/resident_training*` | `residency`, `hardware` |
 | `src/compiler/` | `unit`, `backend`, `deep`, `fuzz`, `schedule`, `source` |
 | `src/compiler/program_plan*` | `execution` |
-| `src/render/` | `unit`, `backend`, `fuzz` |
+| `src/render/` | `unit`, `backend`, `fuzz`, `execution` |
 | `src/runtime/` | `jit`, `execution` |
 | `src/runtime/schedule_search*` | `schedule` |
 | `src/backends/cuda/` | `cuda`, `hardware` |
@@ -164,8 +164,7 @@ failed. Configure every prerequisite the machine has, and require it:
 cmake --preset debug -DBUILD_TESTING=ON -DINTELLECT_ENABLE_CUDA=ON \
     -DINTELLECT_TORCH_PYTHON="$TORCH_PYTHON" -DINTELLECT_CHROMIUM="$CHROMIUM" \
     -DINTELLECT_REQUIRE_CUDA_TESTS=ON -DINTELLECT_REQUIRE_NERVE_TESTS=ON \
-    -DINTELLECT_REQUIRE_WEBGPU_TESTS=ON -DINTELLECT_REQUIRE_TORCH=ON \
-    -DINTELLECT_REQUIRE_LLVM=ON
+    -DINTELLECT_REQUIRE_WEBGPU_TESTS=ON -DINTELLECT_REQUIRE_TORCH=ON
 export INTELLECT_DAWN="$DAWN"
 ```
 

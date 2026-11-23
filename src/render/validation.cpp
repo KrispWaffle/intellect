@@ -1,4 +1,5 @@
 #include "render/codegen.hpp"
+#include "render/math.hpp"
 #include <algorithm>
 #include <climits>
 #include <cstdlib>
@@ -45,8 +46,8 @@ void validate_kernel_name(const std::string &name) {
       name == "tanhf" || name == "erff" || name == "powf" || name == "sinf" ||
       name == "cosf" || name == "sincosf")
     fail("kernel name '" + name + "' collides with a C math function");
-  if (name == "intellect_f16" || name == "intellect_bf16")
-    fail("kernel name '" + name + "' collides with a function generated C defines");
+  if (name == "intellect_f16" || name == "intellect_bf16" || defined_by_generated_c(name))
+    fail("kernel name '" + name + "' collides with a name generated C defines");
   if (name == "main")
     fail("kernel name 'main' collides with the program entry point, which "
          "must return int");

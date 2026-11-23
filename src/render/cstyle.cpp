@@ -1,19 +1,18 @@
 #include "render/cstyle.hpp"
+#include "render/math.hpp"
 #include <algorithm>
 #include <climits>
 #include <cstdio>
 #include <map>
+#include <optional>
 #include <stdexcept>
 #include <unordered_set>
 
 static const struct {
   Op op;
   const char *name;
-  size_t arity;
-} math_functions[] = {
-    {Op::EXP, "expf", 1},  {Op::LOG, "logf", 1},   {Op::SQRT, "sqrtf", 1},
-    {Op::ABS, "fabsf", 1}, {Op::TANH, "tanhf", 1}, {Op::ERF, "erff", 1},
-    {Op::POW, "powf", 2},  {Op::SIN, "sinf", 1},   {Op::COS, "cosf", 1}};
+  const char *parameters;
+} builtin_functions[] = {{Op::SQRT, "sqrtf", "float"}, {Op::ABS, "fabsf", "float"}, {Op::POW, "powf", "float, float"}};
 
 // Built from two halves rather than shifted, bf16 kept SmolLM2-1.7B's CPU
 // decode kernels at 224 ms per token under GCC 15 -O2, against 284 ms. For an
@@ -51,6 +50,15 @@ static const struct {
      "  return o.f;\n"
      "}\n"
      "#endif\n"}};
+
+static std::optional<float> exact_exponent(const IOp &pow) {
+  if (pow.src[1]->op != Op::CONST)
+    return std::nullopt;
+  const float e = std::get<float>(pow.src[1]->arg);
+  if (e == 1.0f || e == 2.0f || e == -1.0f || e == 0.5f)
+    return e;
+  return std::nullopt;
+}
 
 std::string c_pointer_type(StorageType storage) {
   return storage == StorageType::F32 ? "float *" : "const unsigned short *";
@@ -225,14 +233,16 @@ CCode CodegenC::render(const Linearizer &lin, const KernelInfo &info,
   for (const auto &w : c_widenings)
     if (std::find(info.storage.begin(), info.storage.end(), w.storage) != info.storage.end())
       out << w.definition;
-  for (const auto &f : math_functions)
-    if (std::any_of(lin.iops.begin(), lin.iops.end(),
-                    [&](const IOpPtr &u) { return u->op == f.op; })) {
-      out << "float " << f.name << "(float";
-      for (size_t i = 1; i < f.arity; i++)
-        out << ", float";
-      out << ");\n";
-    }
+  std::vector<Op> ops;
+  for (const auto &u : lin.iops)
+    if (const auto e = u->op == Op::POW ? exact_exponent(*u) : std::nullopt; !e)
+      ops.push_back(u->op);
+    else if (*e == 0.5f)
+      ops.insert(ops.end(), {Op::SQRT, Op::ABS});
+  for (const auto &f : builtin_functions)
+    if (std::find(ops.begin(), ops.end(), f.op) != ops.end())
+      out << "float " << f.name << "(" << f.parameters << ");\n";
+  out << c_math_source(ops);
 
   std::vector<CpuStage> stages;
   for (size_t k = 0; k < lin.stage_specs.size(); k++) {
@@ -282,7 +292,10 @@ void CodegenC::emit_stage(const Linearizer &lin, const KernelInfo &info,
   // +inf, and the result can round differently from the scalar remainder's
   // powf. Any other powf stays a scalar call that keeps the loop scalar, so a
   // stage that calls powf loses nothing without restrict.
-  const bool calls_pow = stage_has([](Op op) { return op == Op::POW; });
+  const bool calls_pow = std::any_of(
+      lin.iops.begin() + static_cast<std::ptrdiff_t>(spec.instruction_begin),
+      lin.iops.begin() + static_cast<std::ptrdiff_t>(spec.instruction_end),
+      [](const IOpPtr &u) { return u->op == Op::POW && !exact_exponent(*u); });
   const bool shares_load = lanes_share_a_load(lin, spec);
   // GCC 13 at -O2 can run out of memory in VRP on a loop that takes a maximum
   // or minimum, such as relu followed by maximum (#148). GCC applies only the
@@ -310,11 +323,14 @@ void CodegenC::emit_stage(const Linearizer &lin, const KernelInfo &info,
     const IOp &u = *lin.iops[pos];
     if (declares_int(u) && !read_by_name.count(&u))
       continue;
-    for (size_t k = 0; k < u.src.size(); k++)
+    for (size_t k = 0; k < u.src.size(); k++) {
+      if (u.op == Op::POW && k == 1 && exact_exponent(u))
+        continue;
       if (u.op == Op::LOAD && k == 1 && spelled_by_load(*u.src[k]))
         read_by_name.insert({u.src[k]->src[0].get(), u.src[k]->src[1].get()});
       else
         read_by_name.insert(u.src[k].get());
+    }
   }
   for (const auto &u : spec.external_dependencies)
     emit_op(info, *u);
@@ -401,6 +417,18 @@ void CodegenC::emit_stage(const Linearizer &lin, const KernelInfo &info,
   emit("}");
 }
 
+// powf(-0, 0.5) is +0 and powf(-inf, 0.5) is +inf.
+std::string CodegenC::exact_power(const IOp &u) {
+  const auto e = exact_exponent(u);
+  if (!e)
+    return "";
+  const std::string x = val_map.at(u.src[0]->id);
+  return *e == 1.0f    ? x
+         : *e == 2.0f  ? x + " * " + x
+         : *e == -1.0f ? "1.0f / " + x
+                       : x + " < -0x1.fffffep127f ? -" + x + " : fabsf(sqrtf(" + x + "))";
+}
+
 void CodegenC::emit_op(const KernelInfo &info, const IOp &u) {
   auto val = [&](const IOpPtr &v) { return val_map.at(v->id); };
   std::string id = std::to_string(u.id);
@@ -411,6 +439,8 @@ void CodegenC::emit_op(const KernelInfo &info, const IOp &u) {
 
   case Op::CONST:
     if (u.dtype == Dtype::FLOAT) {
+      if (!read_by_name.count(&u))
+        break;
       std::string name = alloc_tmp();
       emit_float_const(name, std::get<float>(u.arg));
       val_map[u.id] = name;
@@ -546,19 +576,28 @@ void CodegenC::emit_op(const KernelInfo &info, const IOp &u) {
     break;
   }
 
+  case Op::POW:
+    if (const std::string value = exact_power(u); !value.empty()) {
+      std::string name = alloc_tmp();
+      emit("float " + name + " = " + value + ";");
+      val_map[u.id] = name;
+      break;
+    }
+    [[fallthrough]];
   case Op::EXP:
   case Op::LOG:
   case Op::SQRT:
   case Op::ABS:
   case Op::TANH:
   case Op::ERF:
-  case Op::POW:
   case Op::SIN:
   case Op::COS: {
     std::string name = alloc_tmp();
-    const char *fn = std::find_if(std::begin(math_functions), std::end(math_functions),
-                                  [&](const auto &f) { return f.op == u.op; })
-                         ->name;
+    const char *fn = math_function_name(u.op);
+    if (!fn)
+      fn = std::find_if(std::begin(builtin_functions), std::end(builtin_functions),
+                        [&](const auto &f) { return f.op == u.op; })
+               ->name;
     std::string args;
     for (const auto &s : u.src)
       args += (args.empty() ? "" : ", ") + val(s);

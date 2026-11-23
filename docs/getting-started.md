@@ -7,8 +7,10 @@ CPU. The CLI caches the program for later runs.
 
 - CMake 3.21 or newer.
 - A C++20 compiler: GCC, Clang, AppleClang, clang-cl, or MSVC.
-- GCC or clang available to the running application, for compiling generated C.
-  This is also required when you build the application with MSVC.
+- clang available to the running application, for compiling generated C. This
+  is also required when you build the application with GCC or MSVC. Install
+  the `clang` package on Linux, Xcode's command line tools on macOS (its `cc`
+  is clang), or LLVM's installer on Windows.
 
 Generating source alone does not need a runtime compiler, LLVM libraries, a
 CUDA toolkit, or a GPU. The library can also be embedded in a CMake application;
@@ -95,17 +97,17 @@ to save that run for later.
 
 ### Set the runtime compiler
 
-If GCC or clang is not found, replace the `Kernel::compile()` line with:
+If clang is not found, replace the `Kernel::compile()` line with:
 
 ```cpp
 CompileOptions options{Device::cpu()};
-options.native.compiler = "/path/to/gcc"; // One executable path.
+options.native.compiler = "/path/to/clang"; // One executable path.
 auto kernel = Kernel::compile(x * w + bias, options);
 ```
 
 Use your compiler's actual path; forward slashes also work in Windows paths
-such as `C:/toolchain/bin/gcc.exe`. You can instead select the default at CMake
-configuration time with `-DINTELLECT_JIT_CC=/path/to/gcc`.
+such as `C:/Program Files/LLVM/bin/clang.exe`. You can instead select the
+default at CMake configuration time with `-DINTELLECT_JIT_CLANG=/path/to/clang`.
 
 The JIT writes temporary files in a private directory under the system's
 temporary directory and removes them once the module is loaded, or on Windows

@@ -625,20 +625,23 @@ command line. Paths longer than 260 characters need Windows' long-path setting
 (`LongPathsEnabled`); MSVC cannot open them without it either. Without the
 setting, the CLI reports the limit instead of a missing file.
 
-## Export for the browser
+## Export a program
 
 ```sh
+intellect export examples/codegen/emit_program.cpp -o build/normalize
 intellect export examples/webgpu/gpt2_chat.cpp path/to/gpt2 -o examples/webgpu/out/gpt2-chat
 ```
 
 `export` runs a program with `main()` in a fresh folder that the program reads
-with `webgpu_export_directory()` and fills with `export_webgpu()` and any page
-files it copies. After a successful exit the CLI copies the folder's files into
-`-o DIR`, replacing files with the same names. A program that writes no files,
-or exits with an error, leaves `DIR` unchanged and fails. `-o` and `--output`
-work before the target or after the program's arguments; put `--` before
-arguments the program should receive literally. See
-[exporting for the browser](webgpu.md#export-for-the-browser).
+with `export_directory()` and fills with `export_c()`, `export_webgpu()` and
+any files it copies, so the program chooses what it writes: C source and a
+header ([C export](c-export.md)) or kernels and a page for the browser
+([WebGPU export](webgpu.md#export-for-the-browser)). After a successful exit
+the CLI copies the folder's files into `-o DIR`, replacing files with the same
+names. A program that writes no files, or exits with an error, leaves `DIR`
+unchanged and fails. `-o` and `--output` work before the target or after the
+program's arguments; put `--` before arguments the program should receive
+literally.
 
 ## Legacy kernel commands
 
@@ -657,8 +660,8 @@ intellect --example broadcast --run --work-root build/jit-work
 # 11 12 13 21 22 23
 ```
 
-Native execution needs GCC or clang. Use clang for `--emit llvm`.
-Pass `--compiler FILE` to select a compiler executable and `--work-root DIR`
+Native execution needs clang, for every backend.
+Pass `--compiler FILE` to select a clang executable and `--work-root DIR`
 to choose where the JIT creates temporary files.
 
 ### Generate source
@@ -703,7 +706,7 @@ clang tools/neuron_driver.c build/neuron.ll -o build/neuron
 | `--no-opt` | Skip graph optimization. |
 | `--abi ABI` | Select `native`, `sysv`, or `windows` for `--emit asm`. The default is `native`. |
 | `--run` | Compile the kernel and print output values instead of source. |
-| `--compiler FILE` | Select a GCC-compatible compiler executable for native `--run`. |
+| `--compiler FILE` | Select the clang executable for native `--run`. |
 | `--work-root DIR` | Set the temporary JIT directory for native `--run`. |
 | `--compile-memory-limit SIZE` | Bound the memory of the native JIT's compile, such as `512M` or `8G`. |
 | `--device INDEX` | Select a nonnegative device index for `--emit cuda --run`. The default is `0`. |

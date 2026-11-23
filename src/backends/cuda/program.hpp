@@ -6,13 +6,28 @@
 #include "runtime/program.hpp"
 #include <memory>
 #include <span>
+#include <unordered_map>
 #include <utility>
 
 namespace cuda_detail {
+struct CapturedCopy;
+
+class CapturedCopies {
+public:
+  explicit CapturedCopies(CudaContext context) : context(std::move(context)) {}
+  const CudaContext context;
+
+private:
+  friend class ProgramExecutor;
+  std::unordered_map<const Tensor *, std::weak_ptr<CapturedCopy>> copies;
+};
+
 class ProgramExecutor {
 public:
   ProgramExecutor(program_detail::ProgramPlan, CudaJitOptions,
-                  std::vector<std::pair<program_detail::ValueId, program_detail::ValueId>> swaps = {});
+                  std::vector<std::pair<program_detail::ValueId, program_detail::ValueId>> swaps = {},
+                  std::shared_ptr<CapturedCopies> captured = {},
+                  std::span<const program_detail::ValueId> captured_values = {});
   ~ProgramExecutor() noexcept;
   ProgramExecutor(ProgramExecutor &&) noexcept;
   ProgramExecutor &operator=(ProgramExecutor &&) noexcept;

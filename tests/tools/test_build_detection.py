@@ -112,11 +112,10 @@ set(CMAKE_FIND_USE_CMAKE_SYSTEM_PATH FALSE)
 set(CMAKE_FIND_USE_CMAKE_ENVIRONMENT_PATH FALSE)
 set(CMAKE_FIND_USE_CMAKE_PATH FALSE)
 include("{repo.as_posix()}/cmake/Compilers.cmake")
-file(WRITE "${{CMAKE_BINARY_DIR}}/result" "${{INTELLECT_JIT_CC}};${{INTELLECT_JIT_CLANG}}")
+file(WRITE "${{CMAKE_BINARY_DIR}}/result" "${{INTELLECT_JIT_CLANG}}")
 ''')
-        for case, extra, expected in [("auto", [], f"{clang.as_posix()};{clang.as_posix()}"),
-                                      ("override", ["-DINTELLECT_JIT_CC=OFF", "-DINTELLECT_JIT_CLANG=custom-clang"],
-                                       "OFF;custom-clang")]:
+        for case, extra, expected in [("auto", [], clang.as_posix()),
+                                      ("override", ["-DINTELLECT_JIT_CLANG=custom-clang"], "custom-clang")]:
             build = root / ("compiler-" + case)
             result = subprocess.run([args.cmake, "-S", str(source), "-B", str(build), *extra],
                                     capture_output=True, text=True)

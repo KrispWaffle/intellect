@@ -1,0 +1,34 @@
+ 11:34:14 up 12 days, 12:36,  2 users,  load average: 4.35, 2.37, 1.77
+clang exp       libm   2.105 ms  own   1.386 ms   1.52x
+clang log       libm   1.924 ms  own   2.539 ms   0.76x
+clang tanh      libm  11.127 ms  own   6.645 ms   1.67x
+clang erf       libm  11.141 ms  own  13.293 ms   0.84x
+clang sin       libm   6.586 ms  own   8.708 ms   0.76x
+clang cos       libm   6.798 ms  own   9.170 ms   0.74x
+clang sin-large libm   7.633 ms  own   8.671 ms   0.88x
+clang pow       libm   3.908 ms  own  10.668 ms   0.37x
+clang-native exp       libm   2.064 ms  own   0.815 ms   2.53x
+clang-native log       libm   1.933 ms  own   1.326 ms   1.46x
+clang-native tanh      libm  10.959 ms  own   3.410 ms   3.21x
+clang-native erf       libm  10.907 ms  own   4.994 ms   2.18x
+clang-native sin       libm   6.535 ms  own   4.553 ms   1.44x
+clang-native cos       libm   6.677 ms  own   4.532 ms   1.47x
+clang-native sin-large libm   7.578 ms  own   4.552 ms   1.66x
+clang-native pow       libm   3.730 ms  own   5.477 ms   0.68x
+gcc exp       libm   1.508 ms  own   5.410 ms   0.28x
+gcc log       libm   1.646 ms  own   8.519 ms   0.19x
+gcc tanh      libm  11.036 ms  own  31.252 ms   0.35x
+gcc erf       libm  11.080 ms  own  38.851 ms   0.29x
+gcc sin       libm   6.432 ms  own  30.597 ms   0.21x
+gcc cos       libm   6.557 ms  own  36.321 ms   0.18x
+gcc sin-large libm   7.459 ms  own  33.128 ms   0.23x
+gcc pow       libm   3.700 ms  own  43.852 ms   0.08x
+gcc-native exp       libm   1.507 ms  own   5.390 ms   0.28x
+gcc-native log       libm   1.645 ms  own   8.705 ms   0.19x
+gcc-native tanh      libm  11.094 ms  own  30.524 ms   0.36x
+gcc-native erf       libm  10.947 ms  own  38.159 ms   0.29x
+gcc-native sin       libm   6.441 ms  own  30.577 ms   0.21x
+gcc-native cos       libm   6.555 ms  own  35.764 ms   0.18x
+gcc-native sin-large libm   7.562 ms  own  32.999 ms   0.23x
+gcc-native pow       libm   3.644 ms  own  43.629 ms   0.08x
+ 11:34:33 up 12 days, 12:36,  2 users,  load average: 3.60, 2.30, 1.76

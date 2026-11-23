@@ -1,8 +1,8 @@
 # Build and test
 
 CMake 3.21+ and a C++20 compiler build the library and CLI. Tests also
-need Python 3.9+ and a GCC-compatible C compiler (`gcc` or `clang`) for the
-generated C and assembly drivers. Clang 15+ enables the LLVM execution tests.
+need Python 3.9+ and clang, which compiles the generated C, assembly and LLVM IR
+and their drivers. Clang 15+ enables the LLVM execution tests.
 The project emits LLVM text and does not link against LLVM libraries.
 
 For the CLI, a fresh checkout needs only:
@@ -12,10 +12,10 @@ cmake --preset release -DBUILD_TESTING=OFF
 cmake --build --preset release --target intellect --parallel
 ```
 
-Native kernel execution needs GCC or Clang. CMake searches PATH and standard
-Windows LLVM installations; it prints the selected JIT compiler paths during
+Native kernel execution needs clang. CMake searches PATH and standard Windows
+LLVM installations; it prints the selected JIT compiler path during
 configuration. The generated `intellect.toml`, beside the executable, records the
-C++ compiler and those paths. The CLI compiles C++ files with that compiler:
+C++ compiler and that path. The CLI compiles C++ files with that compiler:
 GCC, Clang, AppleClang, clang-cl, or MSVC.
 On Visual Studio builds, run `build/release/Release/intellect.exe`.
 CUDA support is enabled automatically when its toolkit and runtime are found.
@@ -75,22 +75,18 @@ Developer Command Prompt. CUDA libraries keep their recorded toolkit paths.
 
 ## Configure options
 
-- `-DBUILD_TESTING=OFF` disables tests and skips test compiler discovery.
-  Examples have a separate option below. Tests also need the CLI.
-- `-DINTELLECT_TEST_CC=/path/to/gcc` selects the GCC-compatible compiler for
-  generated C and assembly. It is independent of `CMAKE_CXX_COMPILER`, so the
-  generator itself can be built with MSVC while these tests use GCC or Clang.
-- `-DINTELLECT_CLANG=/path/to/clang` selects the compiler for generated LLVM IR.
-  CMake searches PATH and the usual Windows LLVM install directories.
-- `-DINTELLECT_REQUIRE_LLVM=ON` makes missing clang a configuration error.
-  Use it in CI to require LLVM execution coverage.
+- `-DBUILD_TESTING=OFF` disables tests. Examples have a separate option below.
+  Tests also need the CLI.
+- `-DINTELLECT_JIT_CLANG=/path/to/clang` selects the JIT's default compiler for
+  C, assembly and LLVM IR kernels, and the compiler the tests pass to every
+  suite. CMake searches PATH and the usual Windows LLVM install directories. It
+  is independent of `CMAKE_CXX_COMPILER`, so the library can be built with GCC
+  or MSVC while the JIT and the tests use clang. Without it, configuring tests
+  fails, so the LLVM tests always run.
 - `-DINTELLECT_TEST_NODE=/path/to/node` selects the Node.js that runs the
   viewer tests `viz.layout`, `viz.profile`, `viz.download` and `viz.stages`,
   and the browser runtime's `webgpu.loader`. CMake searches PATH for `node` or
   `nodejs`, and registers none of those tests without one.
-- `-DINTELLECT_JIT_CC=/path/to/gcc` and
-  `-DINTELLECT_JIT_CLANG=/path/to/clang` select JIT defaults independently of
-  test compiler discovery, including with `BUILD_TESTING=OFF`.
 - `-DINTELLECT_TORCH_PYTHON=/path/to/python` selects the interpreter for the
   `nn.pytorch*` tests (`nn.pytorch`, `nn.pytorch_state`, `nn.pytorch_modules`,
   `nn.pytorch_dropout`, `nn.pytorch_optimizers` and `nn.pytorch_optimizers.cuda`), which
@@ -117,15 +113,6 @@ Developer Command Prompt. CUDA libraries keep their recorded toolkit paths.
 - `-DINTELLECT_ENABLE_SANITIZERS=ON` builds with AddressSanitizer and
   UndefinedBehaviorSanitizer (GCC or Clang on Linux or macOS only). See
   [Sanitizers](testing.md#sanitizers) for what it covers.
-
-```sh
-cmake --preset debug -DINTELLECT_REQUIRE_LLVM=ON
-cmake --build --preset debug --parallel
-ctest --preset debug -R '^llvm$' --output-on-failure
-```
-
-The LLVM requirement persists in the CMake cache. To turn it off, reconfigure
-with `-DINTELLECT_REQUIRE_LLVM=OFF`.
 
 [Tests](testing.md) describes the suite's layout, labels and coverage, how to
 run part of it, and how to add a test.
@@ -155,8 +142,8 @@ On Linux x86-64, a build with CUDA also builds [Nerve](nerve.md), which runs CUD
 source through NVIDIA's kernel module without calling the CUDA driver library; CMake
 prints `Nerve support: ON`. It has no option of its own, and whether it can run
 is decided at run time by `nerve_availability()`.
-Compiler paths supplied explicitly also remain cached; `-U INTELLECT_JIT_CC`
-and `-U INTELLECT_JIT_CLANG` clear those overrides for discovery on reconfigure.
+Compiler paths supplied explicitly also remain cached; `-U INTELLECT_JIT_CLANG`
+clears that override for discovery on reconfigure.
 
 ```sh
 cmake -S . -B build/cuda -DINTELLECT_ENABLE_CUDA=ON

@@ -1,29 +1,12 @@
 find_package(Python3 3.9 REQUIRED COMPONENTS Interpreter)
 find_package(Threads REQUIRED)
 
-find_program(INTELLECT_TEST_CC NAMES gcc clang
-    HINTS ${intellect_llvm_paths}
-    DOC "GCC-compatible C compiler for generated C and assembly tests")
-if(NOT INTELLECT_TEST_CC)
+if(NOT INTELLECT_JIT_CLANG)
     message(FATAL_ERROR
-        "Tests need gcc or clang. Set INTELLECT_TEST_CC to its full path, "
+        "Tests need clang. Install it or set INTELLECT_JIT_CLANG to its full path, "
         "or configure with -DBUILD_TESTING=OFF.")
 endif()
-
-option(INTELLECT_REQUIRE_LLVM "Fail configuration if LLVM tests cannot find clang" OFF)
-find_program(INTELLECT_CLANG NAMES clang
-    HINTS ${intellect_llvm_paths}
-    DOC "Clang 15+ executable for compiling generated LLVM IR")
-if(INTELLECT_REQUIRE_LLVM AND NOT INTELLECT_CLANG)
-    message(FATAL_ERROR
-        "LLVM tests are required. Install clang or set INTELLECT_CLANG to its full path.")
-endif()
-message(STATUS "Generated C/assembly test compiler: ${INTELLECT_TEST_CC}")
-if(INTELLECT_CLANG)
-    message(STATUS "LLVM test compiler: ${INTELLECT_CLANG}")
-else()
-    message(STATUS "LLVM execution test will be skipped (clang not found)")
-endif()
+message(STATUS "Test and JIT compiler: ${INTELLECT_JIT_CLANG}")
 
 find_program(INTELLECT_TEST_NODE NAMES node nodejs
     DOC "Optional Node.js runtime for the viewer and WebGPU loader tests")
@@ -40,20 +23,7 @@ set(INTELLECT_TEST_LABELS ${INTELLECT_TEST_SUITES}
     hardware
     residency tuning nerve)
 
-set(intellect_llvm_args)
-if(INTELLECT_CLANG)
-    list(APPEND intellect_llvm_args --clang "${INTELLECT_CLANG}")
-endif()
-if(INTELLECT_REQUIRE_LLVM)
-    list(APPEND intellect_llvm_args --require-llvm)
-endif()
-set(intellect_default_compiler_args)
-if(INTELLECT_JIT_CC)
-    list(APPEND intellect_default_compiler_args --default-cc)
-endif()
-if(INTELLECT_JIT_CLANG)
-    list(APPEND intellect_default_compiler_args --default-clang)
-endif()
+set(intellect_llvm_args --clang "${INTELLECT_JIT_CLANG}")
 set(intellect_kernel_runner "${PROJECT_SOURCE_DIR}/tools/run_tests.py")
 
 function(intellect_add_kernel_tests prefix program fixture artifacts)
@@ -64,7 +34,7 @@ function(intellect_add_kernel_tests prefix program fixture artifacts)
     foreach(group c asm-windows asm-sysv llvm)
         intellect_add_test("${prefix}${group}" TIMEOUT 300 LABELS ${ARGN} backend ${group}
             COMMAND Python3::Interpreter "${intellect_kernel_runner}" ${group}
-                --artifacts "${artifacts}" --cc "${INTELLECT_TEST_CC}" ${intellect_llvm_args}
+                --artifacts "${artifacts}" --cc "${INTELLECT_JIT_CLANG}" ${intellect_llvm_args}
             PROPERTIES FIXTURES_REQUIRED ${fixture} SKIP_RETURN_CODE 77)
     endforeach()
 endfunction()

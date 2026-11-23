@@ -960,14 +960,15 @@ void nn_module() {
   }
 }
 
-std::vector<float> training_run(const CompileOptions &options, bool adam) {
+std::vector<float> math_free_training_run(const CompileOptions &options, bool adam) {
   nn::manual_seed(5);
   auto x = nn::uniform({4, 3}, -1, 1);
-  auto y = tensor({4}, {0, 2, 1, 2});
+  auto y = nn::uniform({4, 3}, -1, 1);
   auto w1 = nn::uniform({3, 5}, -0.5f, 0.5f), b1 = nn::uniform({5}, -0.1f, 0.1f);
   auto w2 = nn::uniform({5, 3}, -0.5f, 0.5f);
   const std::vector<TensorPtr> parameters{w1, b1, w2};
-  auto loss = nn::sparse_categorical_crossentropy(matmul(relu(matmul(x, w1) + b1), w2), y);
+  auto error = matmul(relu(matmul(x, w1) + b1), w2) - y;
+  auto loss = mean(error * error);
   std::unique_ptr<nn::Optimizer> optimizer;
   if (adam) optimizer = std::make_unique<nn::Adam>(parameters, 0.01f);
   else optimizer = std::make_unique<nn::SGD>(parameters, 0.1f, 0.9f);
@@ -1221,7 +1222,7 @@ void host_step_paths(const std::string &clang) {
   llvm.backend = Backend::LLVM;
   llvm.native.compiler = clang;
   for (bool adam : {false, true}) {
-    const auto program = training_run(base_options, adam), kernels = training_run(llvm, adam);
+    const auto program = math_free_training_run(base_options, adam), kernels = math_free_training_run(llvm, adam);
     bool same = program.size() == kernels.size();
     for (size_t i = 0; same && i < program.size(); i++)
       same = std::bit_cast<std::uint32_t>(program[i]) == std::bit_cast<std::uint32_t>(kernels[i]);

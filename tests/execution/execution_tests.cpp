@@ -93,7 +93,7 @@ std::string name(Backend b) {
 
 struct Config {
   fs::path root, cc, clang, sleeper;
-  bool required_llvm = false, default_cc = false, default_clang = false;
+  bool required_llvm = false;
 } config;
 
 fs::path work() { return config.root / "work"; }
@@ -155,7 +155,7 @@ void descriptors() {
   check(o.native.compiler.empty() && o.native.work_root.empty() &&
         o.native.compile_timeout == 60000ms && !o.native.keep_artifacts &&
         o.native.compile_memory_limit == default_compile_memory_limit(), "native defaults");
-  check(!o.cuda.context && o.cuda.reuse_device_buffers && !o.cuda.reuse_scratch &&
+  check(!o.cuda.context && o.cuda.reuse_device_buffers && o.cuda.reuse_scratch &&
         !o.cuda.tune.enabled && o.cuda.tune.budget == 250ms && !o.cuda.graphs &&
         !o.cuda.stage_timing, "CUDA defaults");
   CompileOptions selected = Device::cuda(2);
@@ -170,7 +170,7 @@ void defaults() {
   auto a = tensor({3}, {1, 2, 3});
   auto graph = a + tensor(2.0f);
   const auto jit_dir = fs::temp_directory_path();
-  if (config.default_cc) {
+  {
     auto expected = generate(graph);
     auto verify = [&](Kernel k, const std::string &what) {
       check(k.device() == Device::cpu() && k.backend() == Backend::C, what + " selects CPU/C");
@@ -194,7 +194,6 @@ void defaults() {
     fs::remove_all(fs::directory_iterator(jit_dir)->path());
   }
   for (auto backend : {Backend::C, Backend::ASM, Backend::LLVM}) {
-    if (!(backend == Backend::LLVM ? config.default_clang : config.default_cc)) continue;
     auto g = generate(graph, gen(backend));
     for (int form = 0; form < 2; ++form) {
       auto k = form ? Kernel::compile(g, {}) : Kernel::compile(g);
@@ -210,9 +209,10 @@ void defaults() {
 std::set<std::string> kept_sources(const fs::path &root) {
   std::set<std::string> found;
   for (const auto &e : fs::recursive_directory_iterator(root))
-    if (e.is_regular_file() && e.path().stem() == "kernel" && e.path().extension() != ".o" &&
-        e.path().extension() != ".log")
-      found.insert(e.path().filename().string());
+    if (const auto stem = e.path().stem().string();
+        e.is_regular_file() && (stem == "kernel" || stem.starts_with("kernel-")) &&
+        e.path().extension() != ".o" && e.path().extension() != ".log")
+      found.insert("kernel" + e.path().extension().string());
   return found;
 }
 
@@ -338,7 +338,7 @@ void invalid() {
   using Mutation = std::function<void(CompileOptions &)>;
   const std::pair<const char *, Mutation> inactive_cuda[] = {
     {"reuse_device_buffers", [](auto &o) { o.cuda.reuse_device_buffers = false; }},
-    {"reuse_scratch", [](auto &o) { o.cuda.reuse_scratch = true; }},
+    {"reuse_scratch", [](auto &o) { o.cuda.reuse_scratch = false; }},
     {"tune.enabled", [](auto &o) { o.cuda.tune.enabled = true; }},
     {"tune.budget 0", [](auto &o) { o.cuda.tune.budget = 0ms; }},
     {"tune.budget 251", [](auto &o) { o.cuda.tune.budget = 251ms; }},
@@ -421,7 +421,7 @@ void invalid() {
 
   auto defaults = native(Backend::C);
   defaults.cuda.reuse_device_buffers = true;
-  defaults.cuda.reuse_scratch = false;
+  defaults.cuda.reuse_scratch = true;
   defaults.cuda.tune.enabled = false;
   defaults.cuda.tune.budget = 250ms;
   defaults.cuda.graphs = false;
@@ -678,7 +678,7 @@ void cuda_source_only() {
   disabled([&] { Kernel::compile(g, Device::cuda(2)); }, "disabled CUDA artifact ordinal 2");
   CompileOptions o{Device::cuda(0)};
   o.backend = Backend::CUDA;
-  o.cuda.reuse_scratch = true;
+  o.cuda.reuse_scratch = false;
   o.cuda.tune.enabled = true;
   o.graph.emplace().schedule = ScheduleMode::Default;
   disabled([&] { Kernel::compile(graph, o); }, "disabled CUDA with advanced options");
@@ -708,8 +708,6 @@ int main(int argc, char **argv) {
     for (int i = 1; i < argc; ++i) {
       std::string a = argv[i];
       if (a == "--require-llvm") config.required_llvm = true;
-      else if (a == "--default-cc") config.default_cc = true;
-      else if (a == "--default-clang") config.default_clang = true;
       else if (i + 1 < argc && a == "--work-root") config.root = argv[++i];
       else if (i + 1 < argc && a == "--cc") config.cc = argv[++i];
       else if (i + 1 < argc && a == "--clang") config.clang = argv[++i];
@@ -745,9 +743,7 @@ int main(int argc, char **argv) {
           "final cleanup");
     fs::current_path(original);
     fs::remove_all(config.root);
-    std::cout << "Execution: " << checks << " checks passed (default C "
-              << (config.default_cc ? "on" : "off") << ", default LLVM " << (config.default_clang ? "on" : "off")
-              << ", LLVM " << (config.clang.empty() ? "absent" : "on") << ", CUDA runtime "
+    std::cout << "Execution: " << checks << " checks passed (LLVM " << (config.clang.empty() ? "absent" : "on") << ", CUDA runtime "
               << (INTELLECT_ENABLE_CUDA ? "enabled" : "disabled") << ")\n";
     return 0;
   } catch (const std::exception &e) {

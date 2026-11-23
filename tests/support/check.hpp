@@ -3,6 +3,7 @@
 
 #include <cstddef>
 #include <exception>
+#include <iostream>
 #include <stdexcept>
 #include <string>
 #include <typeinfo>
@@ -12,6 +13,16 @@ inline size_t checks = 0;
 inline void check(bool ok, const std::string &what) {
   ++checks;
   if (!ok) throw std::runtime_error(what);
+}
+
+template <class F>
+void each_case(size_t &failures, const std::string &name, F &&body) {
+  try {
+    body();
+  } catch (const std::exception &e) {
+    ++failures;
+    std::cerr << "FAIL " << name << ": " << e.what() << '\n';
+  }
 }
 
 template <class E = std::exception, class F>
