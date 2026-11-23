@@ -1,0 +1,373 @@
+Test project /home/anja/.t3/worktrees/intellect/lock-sharing/build/a
+        Start   1: unit
+        Start  54: schedule.unit
+        Start  46: viz
+        Start  98: cuda.smoke
+  1/168 Test  #98: cuda.smoke ...........................   Passed    0.28 sec
+        Start 161: example.cuda_residency_bench.clean
+  2/168 Test #161: example.cuda_residency_bench.clean ...   Passed    0.01 sec
+        Start  34: nn.optimizer_exact
+  3/168 Test  #34: nn.optimizer_exact ...................   Passed    6.15 sec
+        Start 146: example.bench_suite.webgpu
+  4/168 Test  #46: viz ..................................   Passed    8.80 sec
+        Start 145: example.bench_suite.nerve
+  5/168 Test  #54: schedule.unit ........................   Passed   50.07 sec
+        Start 144: example.bench_suite
+  6/168 Test   #1: unit .................................   Passed   52.44 sec
+        Start  97: cuda.compile
+  7/168 Test  #97: cuda.compile .........................   Passed   63.54 sec
+        Start  81: execution.source_runner
+  8/168 Test #144: example.bench_suite ..................   Passed   67.56 sec
+        Start  47: viz.relay
+  9/168 Test #145: example.bench_suite.nerve ............   Passed  127.54 sec
+        Start  99: cuda.hardware
+ 10/168 Test #146: example.bench_suite.webgpu ...........   Passed  133.11 sec
+        Start 168: example.bench_suite.cuda
+ 11/168 Test  #81: execution.source_runner ..............   Passed   50.62 sec
+        Start  52: schedule.plan
+ 12/168 Test  #47: viz.relay ............................   Passed   49.78 sec
+        Start 103: nerve.unit
+ 13/168 Test  #52: schedule.plan ........................   Passed   30.36 sec
+        Start  84: execution.cli_tools
+ 14/168 Test #103: nerve.unit ...........................   Passed   30.40 sec
+        Start 120: tools.cmake_helpers
+ 15/168 Test #120: tools.cmake_helpers ..................   Passed   22.94 sec
+        Start  59: schedule.search.plan
+ 16/168 Test  #84: execution.cli_tools ..................   Passed   23.97 sec
+        Start   2: c
+ 17/168 Test #168: example.bench_suite.cuda .............   Passed  101.21 sec
+        Start  16: codegen.fuzz.nerve
+ 18/168 Test   #2: c ....................................   Passed   21.68 sec
+        Start  55: schedule.c
+ 19/168 Test  #59: schedule.search.plan .................   Passed   22.27 sec
+        Start  18: jit
+ 20/168 Test  #99: cuda.hardware ........................   Passed  115.56 sec
+        Start  15: codegen.fuzz.cuda
+ 21/168 Test  #18: jit ..................................   Passed   19.54 sec
+        Start  71: execution.storage
+ 22/168 Test  #55: schedule.c ...........................   Passed   21.69 sec
+        Start  82: execution.bench_suite
+ 23/168 Test  #71: execution.storage ....................   Passed   18.42 sec
+        Start 118: tools.fuzz_sweep
+ 24/168 Test  #82: execution.bench_suite ................   Passed   18.18 sec
+        Start 119: tools.gpu_lock
+ 25/168 Test #118: tools.fuzz_sweep .....................   Passed   12.24 sec
+        Start  60: schedule.search.native
+ 26/168 Test #119: tools.gpu_lock .......................   Passed   12.20 sec
+        Start  53: schedule.native
+ 27/168 Test  #60: schedule.search.native ...............   Passed   10.87 sec
+        Start   5: llvm
+ 28/168 Test  #53: schedule.native ......................   Passed   10.44 sec
+        Start  58: schedule.llvm
+ 29/168 Test  #15: codegen.fuzz.cuda ....................   Passed   57.12 sec
+        Start  38: nn.pytorch_optimizers.cuda
+ 30/168 Test  #16: codegen.fuzz.nerve ...................   Passed   72.35 sec
+        Start 104: nerve.hardware
+ 31/168 Test   #5: llvm .................................   Passed   10.39 sec
+        Start  67: schedule.prologue.native
+ 32/168 Test  #58: schedule.llvm ........................   Passed    9.63 sec
+        Start  24: nn
+ 33/168 Test  #24: nn ...................................   Passed    8.13 sec
+        Start 154: example.cuda_bench_cli
+ 34/168 Test  #67: schedule.prologue.native .............   Passed    8.75 sec
+        Start  10: deep.remap_chain
+ 35/168 Test #154: example.cuda_bench_cli ...............   Passed    7.03 sec
+        Start   7: deep.array_chain
+ 36/168 Test  #10: deep.remap_chain .....................   Passed    6.71 sec
+        Start  63: schedule.compile_search.native
+ 37/168 Test  #63: schedule.compile_search.native .......   Passed    6.11 sec
+        Start   9: deep.shared_dag
+ 38/168 Test   #7: deep.array_chain .....................   Passed    6.25 sec
+        Start 150: example.cpu_schedule_bench.corpus
+ 39/168 Test #150: example.cpu_schedule_bench.corpus ....   Passed    5.73 sec
+        Start 125: tools.benchmark_validator
+ 40/168 Test   #9: deep.shared_dag ......................   Passed    5.97 sec
+        Start  75: execution.program
+ 41/168 Test  #75: execution.program ....................   Passed    4.65 sec
+        Start  29: nn.module
+ 42/168 Test #125: tools.benchmark_validator ............   Passed    5.36 sec
+        Start 112: webgpu.loader
+ 43/168 Test  #29: nn.module ............................   Passed    3.93 sec
+        Start  11: deep.shared_remap
+ 44/168 Test #112: webgpu.loader ........................   Passed    4.07 sec
+        Start  35: nn.pytorch_optimizers
+ 45/168 Test  #11: deep.shared_remap ....................   Passed    4.06 sec
+        Start  31: nn.pytorch_modules
+ 46/168 Test  #35: nn.pytorch_optimizers ................   Passed    3.94 sec
+        Start   8: deep.scalar_chain
+ 47/168 Test  #31: nn.pytorch_modules ...................   Passed    3.85 sec
+        Start 110: webgpu.export_cli
+ 48/168 Test  #38: nn.pytorch_optimizers.cuda ...........   Passed   49.51 sec
+        Start 105: nerve.storage
+ 49/168 Test   #8: deep.scalar_chain ....................   Passed    3.82 sec
+        Start  83: execution.install
+ 50/168 Test  #83: execution.install ....................   Passed    2.11 sec
+        Start  79: execution.list_files
+ 51/168 Test #110: webgpu.export_cli ....................   Passed    3.46 sec
+        Start  14: codegen.fuzz
+ 52/168 Test  #79: execution.list_files .................   Passed    2.02 sec
+        Start 113: webgpu.pages
+ 53/168 Test  #14: codegen.fuzz .........................   Passed    1.69 sec
+        Start  66: schedule.prologue.plan
+ 54/168 Test #104: nerve.hardware .......................   Passed   50.77 sec
+        Start  91: execution.row_cuda
+ 55/168 Test #113: webgpu.pages .........................   Passed    1.92 sec
+        Start  30: nn.pytorch_state
+ 56/168 Test  #66: schedule.prologue.plan ...............   Passed    1.81 sec
+        Start  57: schedule.asm-sysv
+ 57/168 Test  #30: nn.pytorch_state .....................   Passed    1.69 sec
+        Start  93: cuda.source
+ 58/168 Test  #57: schedule.asm-sysv ....................   Passed    1.66 sec
+        Start   4: asm-sysv
+ 59/168 Test  #93: cuda.source ..........................   Passed    1.69 sec
+        Start  32: nn.pytorch_dropout
+ 60/168 Test   #4: asm-sysv .............................   Passed    1.67 sec
+        Start 117: tools.cli_harness
+ 61/168 Test  #32: nn.pytorch_dropout ...................   Passed    1.58 sec
+        Start 139: example.mnist_idx
+ 62/168 Test #117: tools.cli_harness ....................   Passed    1.53 sec
+        Start 141: example.emeans
+ 63/168 Test #141: example.emeans .......................   Passed    0.62 sec
+        Start  48: viz.layout
+ 64/168 Test #139: example.mnist_idx ....................   Passed    0.88 sec
+        Start  12: deep.tensor_teardown
+ 65/168 Test  #48: viz.layout ...........................   Passed    1.09 sec
+        Start 143: example.transformer
+ 66/168 Test  #12: deep.tensor_teardown .................   Passed    1.41 sec
+        Start  19: jit.thread_limit
+ 67/168 Test #143: example.transformer ..................   Passed    0.45 sec
+        Start  94: cuda.access
+ 68/168 Test  #19: jit.thread_limit .....................   Passed    1.25 sec
+        Start  25: nn.pytorch
+ 69/168 Test  #94: cuda.access ..........................   Passed    1.21 sec
+        Start  95: cuda.tuning.source
+ 70/168 Test  #95: cuda.tuning.source ...................   Passed    1.10 sec
+        Start  96: cuda.tune.key
+ 71/168 Test  #25: nn.pytorch ...........................   Passed    1.15 sec
+        Start 147: example.matmul_bench
+ 72/168 Test  #96: cuda.tune.key ........................   Passed    1.03 sec
+        Start 148: example.matmul_bench_aot
+ 73/168 Test #147: example.matmul_bench .................   Passed    1.03 sec
+        Start 134: example.schedule_search
+ 74/168 Test #134: example.schedule_search ..............   Passed    0.05 sec
+        Start 140: example.spiral
+ 75/168 Test #140: example.spiral .......................   Passed    0.26 sec
+        Start  78: execution.commands
+ 76/168 Test #148: example.matmul_bench_aot .............   Passed    1.03 sec
+        Start 106: webgpu.source
+ 77/168 Test  #78: execution.commands ...................   Passed    0.80 sec
+        Start 142: example.viz
+ 78/168 Test #142: example.viz ..........................   Passed    0.11 sec
+        Start 138: example.mnist
+ 79/168 Test #138: example.mnist ........................   Passed    0.10 sec
+        Start  65: schedule.structure
+ 80/168 Test #106: webgpu.source ........................   Passed    0.86 sec
+        Start 136: example.function_jit
+ 81/168 Test #136: example.function_jit .................   Passed    0.05 sec
+        Start 137: example.linear_regression
+ 82/168 Test #137: example.linear_regression ............   Passed    0.05 sec
+        Start 128: example.ir
+ 83/168 Test #128: example.ir ...........................   Passed    0.04 sec
+        Start 135: example.basic_jit
+ 84/168 Test #135: example.basic_jit ....................   Passed    0.04 sec
+        Start 131: example.execution.llvm
+ 85/168 Test  #65: schedule.structure ...................   Passed    0.78 sec
+        Start 130: example.execution
+ 86/168 Test #131: example.execution.llvm ...............   Passed    0.03 sec
+        Start 133: example.simple
+ 87/168 Test #130: example.execution ....................   Passed    0.03 sec
+        Start 115: tools.runner
+ 88/168 Test #133: example.simple .......................   Passed    0.04 sec
+        Start 129: example.emit_program
+ 89/168 Test #129: example.emit_program .................   Passed    0.07 sec
+        Start 126: example.basic
+ 90/168 Test #126: example.basic ........................   Passed    0.03 sec
+        Start  23: jit.elf_loader
+ 91/168 Test #115: tools.runner .........................   Passed    0.61 sec
+        Start 127: example.backends
+ 92/168 Test  #23: jit.elf_loader .......................   Passed    0.53 sec
+        Start 152: example.pytorch_bench
+ 93/168 Test #127: example.backends .....................   Passed    0.03 sec
+        Start 121: tools.build_detection
+ 94/168 Test #152: example.pytorch_bench ................   Passed    0.48 sec
+        Start 149: example.cpu_schedule_bench
+ 95/168 Test #121: tools.build_detection ................   Passed    0.49 sec
+        Start  80: execution.list_devices
+ 96/168 Test  #80: execution.list_devices ...............   Passed    0.39 sec
+        Start  13: deep.iop_teardown
+ 97/168 Test #149: example.cpu_schedule_bench ...........   Passed    0.46 sec
+        Start   6: cli
+ 98/168 Test  #13: deep.iop_teardown ....................   Passed    0.40 sec
+        Start  69: execution
+ 99/168 Test   #6: cli ..................................   Passed    0.38 sec
+        Start  51: viz.stages
+100/168 Test  #69: execution ............................   Passed    0.32 sec
+        Start 122: tools.suite_policy
+101/168 Test  #51: viz.stages ...........................   Passed    0.33 sec
+        Start  28: nn.learning_rate
+102/168 Test  #28: nn.learning_rate .....................   Passed    0.27 sec
+        Start 123: tools.suite_policy_rules
+103/168 Test #122: tools.suite_policy ...................   Passed    0.31 sec
+        Start  62: schedule.compile_search.plan
+104/168 Test  #62: schedule.compile_search.plan .........   Passed    0.25 sec
+        Start  27: nn.optimizer_state
+105/168 Test #123: tools.suite_policy_rules .............   Passed    0.26 sec
+        Start  26: nn.detach
+106/168 Test  #26: nn.detach ............................   Passed    0.21 sec
+        Start  50: viz.download
+107/168 Test  #27: nn.optimizer_state ...................   Passed    0.25 sec
+        Start  74: execution.program_plan
+108/168 Test  #50: viz.download .........................   Passed    0.14 sec
+        Start  70: execution.function
+109/168 Test  #74: execution.program_plan ...............   Passed    0.14 sec
+        Start  22: jit.host_symbols
+110/168 Test  #70: execution.function ...................   Passed    0.13 sec
+        Start  85: execution.cli
+111/168 Test  #22: jit.host_symbols .....................   Passed    0.14 sec
+        Start  33: nn.resident_training
+112/168 Test  #85: execution.cli ........................   Passed    0.13 sec
+        Start  77: execution.program_numerical
+113/168 Test  #33: nn.resident_training .................   Passed    0.13 sec
+        Start  21: jit.fork
+114/168 Test  #77: execution.program_numerical ..........   Passed    0.13 sec
+        Start  73: execution.program_forest
+115/168 Test  #21: jit.fork .............................   Passed    0.11 sec
+        Start  49: viz.profile
+116/168 Test  #49: viz.profile ..........................   Passed    0.08 sec
+        Start 116: tools.cuda_runner
+117/168 Test  #73: execution.program_forest .............   Passed    0.09 sec
+        Start 151: example.kernel_analysis
+118/168 Test #151: example.kernel_analysis ..............   Passed    0.06 sec
+        Start 153: example.pytorch_driver
+119/168 Test #116: tools.cuda_runner ....................   Passed    0.06 sec
+        Start 132: example.execution.asm
+120/168 Test #132: example.execution.asm ................   Passed    0.03 sec
+        Start 124: tools.ci_groups
+121/168 Test #153: example.pytorch_driver ...............   Passed    0.06 sec
+        Start  20: jit.cpu_affinity
+122/168 Test #124: tools.ci_groups ......................   Passed    0.03 sec
+        Start 155: example.cuda_residency_bench_cli
+123/168 Test  #20: jit.cpu_affinity .....................   Passed    0.03 sec
+        Start  76: execution.program_storage
+124/168 Test #155: example.cuda_residency_bench_cli .....   Passed    0.03 sec
+        Start 109: webgpu.export
+125/168 Test  #76: execution.program_storage ............   Passed    0.03 sec
+        Start  92: cuda.nvrtc.cache
+126/168 Test  #92: cuda.nvrtc.cache .....................   Passed    0.00 sec
+        Start   3: asm-windows
+127/168 Test #109: webgpu.export ........................   Passed    0.02 sec
+        Start  56: schedule.asm-windows
+128/168 Test   #3: asm-windows ..........................***Skipped   0.04 sec
+129/168 Test  #56: schedule.asm-windows .................***Skipped   0.04 sec
+130/168 Test  #91: execution.row_cuda ...................   Passed   19.20 sec
+        Start  68: schedule.prologue.cuda
+131/168 Test #105: nerve.storage ........................   Passed   29.35 sec
+        Start  90: execution.storage_cuda
+132/168 Test  #68: schedule.prologue.cuda ...............   Passed   18.66 sec
+        Start  37: nn.optimizer_exact.cuda
+133/168 Test  #90: execution.storage_cuda ...............   Passed   17.55 sec
+        Start 100: cuda.residency
+134/168 Test  #37: nn.optimizer_exact.cuda ..............   Passed   13.56 sec
+        Start  40: nn.learning_rate.cuda
+135/168 Test #100: cuda.residency .......................   Passed   13.33 sec
+        Start 101: cuda.op
+136/168 Test  #40: nn.learning_rate.cuda ................   Passed   15.36 sec
+        Start  41: nn.learning_rate.graphs
+137/168 Test #101: cuda.op ..............................   Passed   15.29 sec
+        Start 107: webgpu.hardware
+138/168 Test  #41: nn.learning_rate.graphs ..............   Passed   12.75 sec
+        Start  72: execution.storage_webgpu
+139/168 Test #107: webgpu.hardware ......................   Passed   10.36 sec
+        Start 114: webgpu.browser
+140/168 Test  #72: execution.storage_webgpu .............   Passed    9.52 sec
+        Start  88: execution.program_cuda
+141/168 Test #114: webgpu.browser .......................   Passed    8.73 sec
+        Start  43: nn.resident_training.graphs
+142/168 Test  #43: nn.resident_training.graphs ..........   Passed    7.09 sec
+        Start  44: nn.resident_training.timing
+143/168 Test  #88: execution.program_cuda ...............   Passed   10.35 sec
+        Start  42: nn.resident_training.cuda
+144/168 Test  #44: nn.resident_training.timing ..........   Passed    6.85 sec
+        Start  39: nn.detach.cuda
+145/168 Test  #42: nn.resident_training.cuda ............   Passed    7.23 sec
+        Start 160: example.schedule
+146/168 Test  #39: nn.detach.cuda .......................   Passed    7.49 sec
+        Start  17: codegen.fuzz.webgpu
+147/168 Test #160: example.schedule .....................   Passed    4.42 sec
+        Start  87: execution.list_devices.cuda
+148/168 Test  #87: execution.list_devices.cuda ..........   Passed    4.50 sec
+        Start  45: nn.resident_training.nerve
+149/168 Test  #17: codegen.fuzz.webgpu ..................   Passed    5.20 sec
+        Start 158: example.cuda_op
+150/168 Test #158: example.cuda_op ......................   Passed    0.64 sec
+        Start 165: example.kernel_analysis.cuda
+151/168 Test #165: example.kernel_analysis.cuda .........   Passed    1.30 sec
+        Start 159: example.cuda_matmul_bench
+152/168 Test  #45: nn.resident_training.nerve ...........   Passed    2.54 sec
+        Start 162: example.cuda_residency_bench
+153/168 Test #159: example.cuda_matmul_bench ............   Passed    1.21 sec
+        Start 166: example.function_jit.cuda
+154/168 Test #162: example.cuda_residency_bench .........   Passed    1.05 sec
+        Start 156: example.cuda
+155/168 Test #156: example.cuda .........................   Passed    0.26 sec
+        Start 157: example.cuda_source
+156/168 Test #157: example.cuda_source ..................   Passed    0.27 sec
+        Start  36: nn.cuda
+157/168 Test #166: example.function_jit.cuda ............   Passed    1.07 sec
+        Start 111: webgpu.dawn_release
+158/168 Test  #36: nn.cuda ..............................   Passed    0.65 sec
+        Start 108: webgpu.smollm_cache
+159/168 Test #111: webgpu.dawn_release ..................   Passed    0.62 sec
+        Start 164: example.execution.cuda
+160/168 Test #108: webgpu.smollm_cache ..................   Passed    0.45 sec
+161/168 Test #164: example.execution.cuda ...............   Passed    0.30 sec
+        Start  61: schedule.search.cuda
+162/168 Test  #61: schedule.search.cuda .................   Passed  115.84 sec
+        Start 167: example.cuda_bench
+163/168 Test #167: example.cuda_bench ...................   Passed   62.18 sec
+        Start 102: cuda.tuning
+164/168 Test #102: cuda.tuning ..........................   Passed   19.60 sec
+        Start  64: schedule.compile_search.cuda
+165/168 Test  #64: schedule.compile_search.cuda .........   Passed   18.13 sec
+        Start  86: execution.source_capture_cuda
+166/168 Test  #86: execution.source_capture_cuda ........   Passed   18.33 sec
+        Start  89: execution.cuda
+167/168 Test  #89: execution.cuda .......................   Passed   17.73 sec
+        Start 163: example.cuda_tuning
+168/168 Test #163: example.cuda_tuning ..................   Passed    0.46 sec
+
+100% tests passed, 0 tests failed out of 168
+
+Label Time Summary:
+asm            =   0.03 sec*proc (1 test)
+asm-sysv       =   3.33 sec*proc (2 tests)
+asm-windows    =   0.08 sec*proc (2 tests)
+backend        =  66.80 sec*proc (8 tests)
+c              =  43.37 sec*proc (2 tests)
+cli            = 565.58 sec*proc (19 tests)
+codegen        = 251.59 sec*proc (17 tests)
+compile        =  63.54 sec*proc (1 test)
+cuda           = 1144.91 sec*proc (51 tests)
+deep           =  28.63 sec*proc (7 tests)
+examples       = 521.41 sec*proc (43 tests)
+execution      = 220.86 sec*proc (29 tests)
+fuzz           = 136.36 sec*proc (4 tests)
+hardware       = 1206.87 sec*proc (48 tests)
+jit            = 200.12 sec*proc (50 tests)
+llvm           =  20.05 sec*proc (3 tests)
+nerve          = 312.94 sec*proc (6 tests)
+nn             = 154.32 sec*proc (22 tests)
+residency      = 149.07 sec*proc (14 tests)
+schedule       = 357.49 sec*proc (24 tests)
+source         =  30.80 sec*proc (11 tests)
+tools          =  56.02 sec*proc (11 tests)
+tuning         =  19.60 sec*proc (1 test)
+unit           = 203.69 sec*proc (21 tests)
+viz            =  60.33 sec*proc (7 tests)
+webgpu         = 178.32 sec*proc (12 tests)
+
+Total Test time (real) = 737.56 sec
+
+The following tests did not run:
+	  3 - asm-windows (Skipped)
+	 56 - schedule.asm-windows (Skipped)

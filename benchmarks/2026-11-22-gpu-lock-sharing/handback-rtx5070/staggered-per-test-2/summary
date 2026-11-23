@@ -1,0 +1,4 @@
+per-test stagger 300 s, started 09:00:18, load 0.98 2.32 2.85, commit 97d27dd6 with 30 files changed or added
+B (build/b) exit 0 wall 911 s, ended 1211 s after the start
+A (build/a) exit 0 wall 1471 s, ended 1471 s after the start
+both done in 1471 s, load 0.92 1.36 2.29

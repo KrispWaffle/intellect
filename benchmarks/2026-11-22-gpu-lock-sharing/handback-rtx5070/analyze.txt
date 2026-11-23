@@ -1,0 +1,32 @@
+== staggered-per-test-2
+per-test stagger 300 s, started 09:00:18, load 0.98 2.32 2.85, commit 97d27dd6 with 30 files changed or added
+B (build/b) exit 0 wall 911 s, ended 1211 s after the start
+A (build/a) exit 0 wall 1471 s, ended 1471 s after the start
+both done in 1471 s, load 0.92 1.36 2.29
+samples 730, 2 s apart; both runs had tests going in 452; tests holding a GPU slot: {0: 4, 1: 251, 2: 475}; the GPU lock was held exclusively in 0
+A.log: CTest test time 1988 s
+B.log: CTest test time 1984 s
+== staggered-whole-1
+whole stagger 300 s, started 08:18:38, load 1.03 1.31 2.13, commit 97d27dd6 with 21 files changed or added
+A (build/a) exit 0 wall 737 s, ended 737 s after the start
+B (build/b) exit 0 wall 1174 s, ended 1474 s after the start
+both done in 1474 s, load 1.11 1.93 2.40
+samples 732, 2 s apart; both runs had tests going in 0; tests holding a GPU slot: {0: 732}; the GPU lock was held exclusively in 732
+A.log: CTest test time 1985 s
+B.log: CTest test time 1981 s
+== together-per-test-1
+per-test stagger 0 s, started 07:54:06, load 1.30 1.98 2.47, commit 97d27dd6 with 16 files changed or added
+B (build/b) exit 0 wall 1471 s, ended 1471 s after the start
+A (build/a) exit 0 wall 1471 s, ended 1471 s after the start
+both done in 1472 s, load 1.03 1.31 2.13
+samples 731, 2 s apart; both runs had tests going in 730; tests holding a GPU slot: {0: 4, 1: 257, 2: 470}; the GPU lock was held exclusively in 0
+A.log: CTest test time 1992 s
+B.log: CTest test time 2017 s
+== together-whole-1
+whole stagger 0 s, started 07:29:31, load 1.04 1.72 2.27, commit 97d27dd6 with 11 files changed or added
+A (build/a) exit 0 wall 735 s, ended 735 s after the start
+B (build/b) exit 0 wall 1473 s, ended 1473 s after the start
+both done in 1475 s, load 1.30 1.98 2.47
+samples 732, 2 s apart; both runs had tests going in 0; tests holding a GPU slot: {0: 732}; the GPU lock was held exclusively in 732
+A.log: CTest test time 1976 s
+B.log: CTest test time 1980 s
