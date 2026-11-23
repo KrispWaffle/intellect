@@ -151,6 +151,31 @@ it when a check can fail because of GPU timing, such as a tuning budget. CTest
 reads the slot count from `tests/gpu_resources.json` through the build tree, so
 a plain `ctest` honors it. `--resource-spec-file` overrides it.
 
+### The GPU lock
+
+CTest's slots order the GPU tests of one run only. A run that includes
+hardware tests holds `/tmp/intellect-gpu.lock` from start to end, after the
+quiet lock:
+
+```sh
+flock -s /tmp/intellect-quiet.lock flock /tmp/intellect-gpu.lock \
+    ctest --preset debug --parallel 4 --output-on-failure
+```
+
+Another worktree's run then waits for the whole run, CPU-only tests included.
+On both GPUs measured, an RTX 3060 Ti and an RTX 5070, that costs no time
+([`benchmarks/2026-11-22-gpu-lock-sharing`](https://github.com/KrispWaffle/intellect/tree/main/benchmarks/2026-11-22-gpu-lock-sharing)).
+A run already runs its CPU-only tests beside its GPU tests, and its GPU tests
+held both GPU slots for nearly all of it: two tests at a time, then the
+`GPU_EXCLUSIVE` tests one by one. With each GPU test taking the lock itself
+instead, two full suites started together finished in 1177 s against 1143 s
+on the RTX 3060 Ti and 1472 s against 1475 s on the RTX 5070, and the first
+of them at 943 s instead of 571 s, and at 1471 s instead of 735 s. In one sitting with four
+GPU slots on the RTX 3060 Ti, `cuda.hardware`, `nerve.hardware` and `cuda.residency` took two to
+three times as long and `example.bench_suite.cuda` ran the 8 GB card out of
+memory. A run without hardware tests (`-LE '^hardware$'`) takes only the
+quiet lock.
+
 ### Exit codes and skips
 
 A test passes with 0 and fails otherwise. Exit code 77 means *skipped* and is
