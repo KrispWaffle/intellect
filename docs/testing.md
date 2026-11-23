@@ -719,17 +719,21 @@ properties.
   `execution.program_storage`: the storage plan that gives each value a slot
   for its lifetime, and readback that rejects an overwritten value.
   `execution.c_export`: `intellect export` writes an inference program (f16
-  and bf16 inputs, math functions, an input no stage reads, results that are
-  an input or repeat another, an empty result, swapped and unchanged state)
-  and an Adam step with dropout as C. Every GCC and clang on `PATH` builds
-  each with only the export folder on its include path, at the C export's
-  sets of flags ([C export](c-export.md#same-results-as-intellect)), and each
-  call must match the host's `jit()` or `TrainStep` bit for bit, with results
-  and workspace poisoned first. A third program, `powf(x, 0.5f)` at an input
-  where clang's square root differs from libm's `powf`, must match when built
-  with the JIT's compiler and flags. The test counts each driver's matches against the
-  references the host wrote, and fails when a driver that skips the call
-  passes or when `-ffast-math` builds the source.
+  and bf16 inputs, math functions, sums split into partials and into lanes,
+  a matmul whose lanes take two rows, an input no stage reads, results that
+  are an input or repeat another, an empty result, swapped and unchanged
+  state) and an Adam step with dropout as C. Every GCC and clang on `PATH`
+  builds each with only the export folder on its include path, at the C
+  export's sets of flags ([C export](c-export.md#same-results-as-intellect)),
+  and each call must match the host's `jit()` or `TrainStep` bit for bit,
+  with results and workspace poisoned first. A third program, `pow(x, 0.5f)` and
+  `pow(x, 2.0f)` at inputs where libm's `powf` differs from a square root and
+  from `x * x`, and at -inf and -0, and a power by 1.5, must match in the same
+  builds. Linked against a `powf` of the test's own, only the power by 1.5 may
+  change, so a power written out exactly that calls libm again fails. The test
+  counts each driver's matches against the references the host wrote, and
+  fails when a driver that skips the call passes or when `-ffast-math` builds
+  the source.
   `execution.program_cuda` runs programs on a GPU, including batched uploads,
   Adam steps, and recovery from injected faults. `execution.row_cuda` runs
   CUDA row groups, such as softmax, `logsumexp`, norms and causal attention,
@@ -1021,16 +1025,21 @@ order, with -0 and +0 1 apart.
 Clang, for an LLVM kernel or a C kernel's `powf`, and NVRTC on CUDA and Nerve
 ([GPU graph fuzzing](#gpu-graph-fuzzing)), may evaluate a math library call
 whose argument it knows itself, correctly rounded
-([Math and comparisons](operations.md#math-and-comparisons)). A kernel knows a value whose only
+([Math and comparisons](operations.md#math-and-comparisons)); NVRTC's value
+is not always correctly rounded (case 3215969813
+[below](#a-seed-that-finds-a-bug)). A kernel knows a value whose only
 leaves are constants, such as a constant or a `stateless_uniform` draw from a
 constant seed, and a padding fill. On some path it also knows any of these
 that a minimum, maximum or `where` picks, or that a copy, slice, or min or max
 reduction over axes of length 1 moves. A gather or scatter reads its operands
 from buffers an earlier stage stored, so no value passes through one known.
-Where an element of a math step's argument, both arguments for `pow`, has the
+Where elements of a math step's argument, both arguments for `pow`, have the
 bits of a value the argument may be known as, and the function computed in
-double and rounded to float gives another result than the call, that element
-is a fold point. Bits alone are not enough: `(x + u) - x` often has the bits
+double and rounded to float gives another result than the call, that step and
+argument are a fold point, however many elements share them: a compiler
+evaluates a call in code, not per element. A kernel that emits the call in two
+places, such as a reduction's first term and its loop, and folds one copy but
+not the other would fail the test; none has been seen. Bits alone are not enough: `(x + u) - x` often has the bits
 of a draw `u`, though no compiler can know it. The reference is rebuilt for
 each combination of the call's result and the rounded one at every fold
 point, and the result must match one of them bit for bit. A fold changes the
@@ -1413,14 +1422,36 @@ The earlier finds show the pattern:
   as `pinned-seed-632188619`. Math results may differ from the host's by a
   few ulps ([Math and comparisons](operations.md#math-and-comparisons)), so
   this was a fuzzer bug: it expected glibc's bits where the compiler knows the
-  argument. Since then each such element is a fold point, whose reference is
-  rebuilt with the correctly rounded value too
+  argument. Since then each such call and argument is a fold point, whose
+  reference is rebuilt with the correctly rounded value too
   ([Compiler regression tests](#compiler-regression-tests)). With glibc 2.39
   the case had one fold point; its four LLVM variants gave glibc's
   `0x3ed00f17`. On CUDA and Nerve the same graph has one fold point too, and
   every variant gives the device's `tanhf`, `0x3ed00f17`. C kernels now
   compute `intellect_tanhf`, so a compiler that evaluates the call gets the
   kernel's bits, and C's reference has no fold point.
+- Sweep seed 3215969691 failed CUDA and Nerve case 3215969813 at 16 steps
+  before comparing anything: "fuzzer exceeded its 12 fold points". Its
+  `tanh(minimum(x, 0.70710677))` over a padded `[65, 4]` tensor takes the
+  constant at 27 elements, where the device's `tanhf` gives `0x3f1bde36` and
+  the correctly rounded value is `0x3f1bde35`, and the fuzzer counted each
+  element as a fold point of its own: 2^27 references, about 11 days of
+  rebuilds at 7 ms each. NVRTC 12.8, with
+  intellect's flags on the RTX 5070, gave a kernel that knows the argument
+  `0x3f1bde35`, and one that reads it `0x3f1bde36`; behind a select, a
+  branch, a padding bound or four unrolled lanes, as generated kernels
+  compute a minimum, it gave all 2,642 elements on the constant's path the
+  library's `0x3f1bde36`. So the fuzzer counts one fold point per step and
+  known argument. The case then has one, and the three CUDA and three Nerve
+  variants of its output that calls `tanh` all give the device's `tanhf`. `codegen.fuzz.cuda` and
+  `codegen.fuzz.nerve` run it as a fourth pinned case. NVRTC's value for a
+  known argument is not always the correctly rounded one: over 2,000
+  arguments, a kernel that knows them gave `tanhf` 91 results other than
+  the read argument's, 42 of them correctly rounded, and `erff` 18, 12 of
+  them correctly rounded; `expf`, `logf`, `sinf`, `cosf` and `powf(x, 3)`
+  gave none. The fuzzer still takes the correctly rounded value as the
+  folded one, so a kernel that knows an argument where NVRTC's value is
+  neither would fail it.
 
 ## Sanitizers
 

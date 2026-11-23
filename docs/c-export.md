@@ -33,7 +33,7 @@ works the same without the CLI.
 | File | Contents |
 | --- | --- |
 | `NAME.h` | Declares `void NAME(...)` and the sizes and offsets its caller needs, as macros named `NAME_...` in capitals. It compiles as C and as C++. |
-| `NAME.c` | The program's stages, called in order on one thread. It allocates nothing, includes only `NAME.h`, and calls only the libm functions its stages use, such as `expf` and `tanhf`. |
+| `NAME.c` | The program's stages, called in order on one thread, and intellect's own `expf`, `tanhf` and the other math functions they use, which derive from SLEEF under the Boost licence the file carries. It allocates nothing, includes only `NAME.h`, and calls only `sqrtf`, `fabsf` and `powf` from libm. |
 | `NAME.bin` | The weights, then each state's first values, little-endian. |
 
 A `CProgram` names every tensor the header shows, each a C identifier that
@@ -159,35 +159,26 @@ bits as the CPU's thread pool. That holds under these conditions:
   can detect it, so do not pass it to clang.
 - Float arithmetic rounds to float. On 32-bit x86, GCC's x87 code does not,
   and `NAME.c` stops the build; use `-msse2 -mfpmath=sse`.
-- The same libm. `expf`, `logf`, `tanhf`, `erff`, `powf`, `sinf` and `cosf`
-  come from the C library the program links. Another libm may round them
-  differently in the last bit; `sqrtf` and `fabsf` are exact everywhere.
-- For `pow` with a constant exponent, the same compiler and flags.
-  Compilers turn `powf(x, c)` into arithmetic for the exponents they know,
-  depending on the compiler and its flags, and either result can differ from
-  libm's `powf` in the last bit. GCC and clang at `-O1` or more compute
-  `powf(x, 2.0f)` as `x * x`, and at `-O0` call `powf`, which differs at
-  `x = 0x3e912aa3`; clang at `-O1` or more with `-fno-math-errno` computes
-  `powf(x, 0.5f)` as a square root, where GCC calls `powf`, which differs at
-  `x = 0x40462168`. So intellect's own CPU results for such a power depend
-  on its JIT compiler, and a program that has one matches them when `NAME.c`
-  is built with the compiler the compared run used (`intellect doctor` names
-  the default, which `JitOptions::compiler` overrides) and the JIT's flags,
-  `-std=c11 -O2 -fno-fast-math -ffp-contract=off -fno-math-errno`.
+- For `pow`, the same libm. A power with a constant exponent of 1, 2, -1 or
+  0.5 is written out exactly, and every other power calls the C library's
+  `powf`, which another libm may round differently in the last bit. No other
+  math function comes from libm except `sqrtf` and `fabsf`, which are exact.
 - No flushing of subnormals. A thread with flush-to-zero or
   denormals-are-zero set, as audio code often sets, gets other results for
   subnormal values, and the f16 widening of a subnormal input reads 0.
 
-Apart from `pow` with a constant exponent, the optimization level does not
-change results.
+The optimization level does not change results: GCC and clang at `-O2`
+rewrite a `powf` call only for the exponents written out exactly, and every
+other math function is the file's own.
 `execution.c_export` builds an exported inference program and an Adam step
 with every GCC and clang on the test machine, at `-O0`, at `-O2` with C99 and
 `-Wall -Wextra -Wpedantic -Wmissing-prototypes -Werror`, at `-O2
 -march=native` with the compiler's own float defaults, and with GCC also at
 `-O3 -march=native -ffp-contract=fast`, and checks each call against the host
-bit for bit. Its powers have the exponent 1.5, which GCC and clang leave a call,
-and it builds a program with `pow(x, 0.5f)` with the JIT's compiler and flags
-only ([tests](testing.md#coverage)).
+bit for bit. A third program checks `pow(x, 0.5f)` and `pow(x, 2.0f)` at
+inputs where libm's `powf` differs from a square root and from `x * x`, and a
+power by 1.5, with every compiler and set of flags; linked against another
+`powf`, only the power by 1.5 must change ([tests](testing.md#coverage)).
 
 ## Other compilers and platforms
 
@@ -197,8 +188,8 @@ for Windows on x86-64 and arm64, against both MinGW and MSVC headers, and
 freestanding for Cortex-M4, 32-bit RISC-V and wasm32; none of those builds was
 run. MSVC itself is untested: build `NAME.c` as C with `/std:c11` or later,
 which accepts `restrict`, and keep the default `/fp:precise`; the file sets
-`#pragma fp_contract(off)` for it. A target without a hosted libm needs its own
-`expf` and the other functions the stages call.
+`#pragma fp_contract(off)` for it. A target without a hosted libm needs only
+`sqrtf`, `fabsf` and, for a power other than those written out, `powf`.
 
 ## What the export leaves to the caller
 

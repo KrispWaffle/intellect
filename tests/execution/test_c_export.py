@@ -67,17 +67,26 @@ static void inference(const fs::path &out) {
   auto z = log(pow(abs(h) + tensor(1.0f), 1.5f)) + exp(tanh(a) * tensor(-1.0f));
   auto ez = ex * tensor(2.0f);
   auto spare = tensor({2}, {9, 9});
+  // A sum long enough for 16 partials, one split into lanes, and a matmul
+  // whose lanes take two rows at a time: the CPU defaults' own orders.
+  auto u = zeros({4, 200}), v = zeros({4, 20}), xm = zeros({4, 16}), wm = zeros({16, 64});
+  fill(u, 2.1f);
+  fill(v, 2.2f);
+  fill(xm, 2.3f);
+  fill(wm, 2.4f);
+  auto s_long = sum(u, {1}), s_mid = mean(v * v, {1}), rows2 = matmul(xm, wm);
   auto next_count = count + sum(x);
   export_c("infer",
            {.inputs = {{"x", x}, {"t", t}, {"ex", ex}, {"spare", spare}},
-            .results = {{"y", y}, {"h", h}, {"z", z}, {"echo", x}, {"y_again", y}, {"ez", ez}},
+            .results = {{"y", y}, {"h", h}, {"z", z}, {"echo", x}, {"y_again", y}, {"ez", ez},
+                        {"s_long", s_long}, {"s_mid", s_mid}, {"rows2", rows2}},
             .state = {{"sa", sa, sb}, {"sb", sb, sa}, {"count", count, next_count}, {"keep", keep, keep}}},
            out);
   FunctionOptions options;
   options.write_back = {sa, sb, count, keep};
-  auto f = jit([=](const TensorList &) { return TensorList{y, h, z, x, y, ez, sb, sa, next_count, keep}; },
+  auto f = jit([=](const TensorList &) { return TensorList{y, h, z, x, y, ez, s_long, s_mid, rows2, sb, sa, next_count, keep}; },
                options);
-  const char *results[] = {"y", "h", "z", "echo", "y_again", "ez"};
+  const char *results[] = {"y", "h", "z", "echo", "y_again", "ez", "s_long", "s_mid", "rows2"};
   for (int call = 0; call < 2; ++call) {
     const std::string prefix = "infer." + std::to_string(call) + ".";
     fill(x, 0.1f + static_cast<float>(call));
@@ -92,17 +101,23 @@ static void inference(const fs::path &out) {
   }
 }
 
-// Clang at -fno-math-errno and -O1 or more computes powf(p, 0.5f) as sqrtf,
-// one bit below glibc's powf at the first value, so only a build with the
-// JIT's compiler and flags matches here (docs/c-export.md).
+// Where glibc's powf differs from a square root (the first value) and from
+// x * x (the second), as a compiler rewrites a libm call by its flags, and
+// the special cases of pow(x, 0.5). Those powers are written out exactly;
+// any other power is libm's powf, as general is.
 static void power(const fs::path &out) {
-  auto p = std::make_shared<Tensor>(std::vector<int>{3},
-                                    std::vector<float>{std::bit_cast<float>(0x40462168u), 2.0f, 0.75f});
-  auto root = pow(p, 0.5f);
-  export_c("power", {.inputs = {{"p", p}}, .results = {{"root", root}}}, out);
-  auto f = jit([=](const TensorList &) { return TensorList{root}; });
+  auto p = std::make_shared<Tensor>(
+      std::vector<int>{5}, std::vector<float>{std::bit_cast<float>(0x40462168u), std::bit_cast<float>(0x3e912aa3u),
+                                              -INFINITY, -0.0f, 0.75f});
+  auto root = pow(p, 0.5f), square = pow(p, 2.0f), general = pow(abs(p), 1.5f);
+  export_c("power", {.inputs = {{"p", p}}, .results = {{"root", root}, {"square", square}, {"general", general}}},
+           out);
+  auto f = jit([=](const TensorList &) { return TensorList{root, square, general}; });
+  const auto got = f({});
   save("power.0.p", p->bytes());
-  expect("power.0.root", f({})[0]->bytes());
+  expect("power.0.root", got[0]->bytes());
+  expect("power.0.square", got[1]->bytes());
+  expect("power.0.general", got[2]->bytes());
 }
 
 static void training(const fs::path &out) {
@@ -289,7 +304,7 @@ INFER = r"""
 int main(int argc, char **argv) {
   unsigned char *file;
   void *state, *workspace;
-  float *y, *h, *z, *echo, *y_again, *ez;
+  float *y, *h, *z, *echo, *y_again, *ez, *s_long, *s_mid, *rows2;
   char id[256];
   int call;
   if (argc != 3) return 2;
@@ -304,6 +319,9 @@ int main(int argc, char **argv) {
   echo = poisoned(INFER_ECHO_ELEMENTS * 4, 0);
   y_again = poisoned(INFER_Y_AGAIN_ELEMENTS * 4, 0);
   ez = poisoned(INFER_EZ_ELEMENTS * 4, 0);
+  s_long = poisoned(INFER_S_LONG_ELEMENTS * 4, 0);
+  s_mid = poisoned(INFER_S_MID_ELEMENTS * 4, 0);
+  rows2 = poisoned(INFER_ROWS2_ELEMENTS * 4, 0);
   for (call = 0; call < 2; call++) {
     const float *x = reference(ID("x"), INFER_X_ELEMENTS * 4);
     const unsigned short *t = reference(ID("t"), INFER_T_ELEMENTS * 2);
@@ -314,9 +332,12 @@ int main(int argc, char **argv) {
     memset(z, 0xa5, INFER_Z_ELEMENTS * 4);
     memset(echo, 0xa5, INFER_ECHO_ELEMENTS * 4);
     memset(y_again, 0xa5, INFER_Y_AGAIN_ELEMENTS * 4);
+    memset(s_long, 0xa5, INFER_S_LONG_ELEMENTS * 4);
+    memset(s_mid, 0xa5, INFER_S_MID_ELEMENTS * 4);
+    memset(rows2, 0xa5, INFER_ROWS2_ELEMENTS * 4);
     memset(workspace, 0xa5, INFER_WORKSPACE_BYTES);
 #ifndef SKIP_CALL
-    infer(x, t, ex, spare, y, h, z, echo, y_again, ez, file, state, workspace);
+    infer(x, t, ex, spare, y, h, z, echo, y_again, ez, s_long, s_mid, rows2, file, state, workspace);
 #endif
     check(ID("y"), y, INFER_Y_ELEMENTS * 4);
     check(ID("h"), h, INFER_H_ELEMENTS * 4);
@@ -324,6 +345,9 @@ int main(int argc, char **argv) {
     check(ID("echo"), echo, INFER_ECHO_ELEMENTS * 4);
     check(ID("y_again"), y_again, INFER_Y_AGAIN_ELEMENTS * 4);
     check(ID("ez"), ez, INFER_EZ_ELEMENTS * 4);
+    check(ID("s_long"), s_long, INFER_S_LONG_ELEMENTS * 4);
+    check(ID("s_mid"), s_mid, INFER_S_MID_ELEMENTS * 4);
+    check(ID("rows2"), rows2, INFER_ROWS2_ELEMENTS * 4);
     check(ID("sa"), (unsigned char *)state + INFER_SA_OFFSET, INFER_SA_ELEMENTS * 4);
     check(ID("sb"), (unsigned char *)state + INFER_SB_OFFSET, INFER_SB_ELEMENTS * 4);
     check(ID("count"), (unsigned char *)state + INFER_COUNT_OFFSET, INFER_COUNT_ELEMENTS * 4);
@@ -388,20 +412,26 @@ POWER = r"""
 #include "power.h"
 
 int main(int argc, char **argv) {
-  float root[POWER_ROOT_ELEMENTS];
+  float root[POWER_ROOT_ELEMENTS], square[POWER_SQUARE_ELEMENTS], general[POWER_GENERAL_ELEMENTS];
   char id[256];
   int call = 0;
   if (argc != 3) return 2;
   refs = argv[1];
   memset(root, 0xa5, sizeof root);
-  power(reference(ID("p"), POWER_P_ELEMENTS * 4), root);
+  memset(square, 0xa5, sizeof square);
+  memset(general, 0xa5, sizeof general);
+#ifndef SKIP_CALL
+  power(reference(ID("p"), POWER_P_ELEMENTS * 4), root, square, general);
+#endif
   check(ID("root"), root, sizeof root);
+  check(ID("square"), square, sizeof square);
+  check(ID("general"), general, sizeof general);
   return failures ? 1 : 0;
 }
 """
 
-# runtime/jit.cpp's flags for the native JIT.
-JIT_FLAGS = ["-std=c11", "-O2", "-fno-fast-math", "-ffp-contract=off", "-fno-math-errno"]
+# A powf no libm has: what NAME.c gets from libm shows as a changed result.
+OTHER_POWF = "float powf(float x, float y) { return x + y; }\n"
 
 HEADERS_IN_CPP = '#include "infer.h"\n#include "train.h"\nint main() { return 0; }\n'
 
@@ -463,8 +493,8 @@ def main():
         assert sorted(p.name for p in out.iterdir()) == [
             "infer.bin", "infer.c", "infer.h", "power.bin", "power.c", "power.h", "train.bin", "train.c", "train.h"], list(out.iterdir())
         inventory = (refs / "inventory.txt").read_text(encoding="utf-8").split()
-        assert len(inventory) == 2 * 10 + 1 + 3 * 12, inventory
-        for name, text in [("driver.h", DRIVER), ("infer_main.c", INFER), ("train_main.c", TRAIN), ("power_main.c", POWER),
+        assert len(inventory) == 2 * 13 + 3 + 3 * 12, inventory
+        for name, text in [("driver.h", DRIVER), ("infer_main.c", INFER), ("train_main.c", TRAIN), ("power_main.c", POWER), ("other_powf.c", OTHER_POWF),
                            ("headers.cpp", HEADERS_IN_CPP)]:
             (root / name).write_text(text, encoding="utf-8")
         if args.cxx:
@@ -479,7 +509,7 @@ def main():
             for f, flags in enumerate(flag_sets):
                 build = root / "build" / f"{c}-{f}"
                 build.mkdir(parents=True)
-                for case in ("infer", "train"):
+                for case in ("infer", "train", "power"):
                     run([cc, *flags, "-I", out, "-c", out / f"{case}.c", "-o", build / f"{case}.o"], capped=True)
                     run([cc, *flags[:2], "-I", out, "-include", root / "driver.h", "-c", root / f"{case}_main.c",
                          "-o", build / f"{case}_main.o"])
@@ -490,8 +520,7 @@ def main():
                     expected = [entry for entry in inventory if entry.startswith(case + ".")]
                     assert result.returncode == 0 and sorted(matched) == sorted(expected), (
                         cc, flags, case, result.returncode, result.stdout[-4000:], set(expected) - set(matched))
-            matrix = [entry for entry in inventory if not entry.startswith("power.")]
-            print(f"{cc}: {len(flag_sets)} builds of each program matched all {len(matrix)} references")
+            print(f"{cc}: {len(flag_sets)} builds of each program matched all {len(inventory)} references")
 
             skipped = root / "build" / f"{c}-skip"
             skipped.mkdir()
@@ -500,18 +529,14 @@ def main():
             result = run([skipped / "infer", refs, out / "infer.bin"], code=None)
             assert result.returncode != 0 and "mismatch infer.0.y" in result.stdout, \
                 ("a driver that never calls the program passed", cc, result.stdout[-2000:])
+            run([cc, "-O2", "-I", out, "-include", root / "driver.h", root / "power_main.c", out / "power.c",
+                 root / "other_powf.c", "-lm", "-o", skipped / "power"])
+            result = run([skipped / "power", refs, out / "power.bin"], code=None)
+            assert sorted(re.findall(r"^mismatch (power\.0\.\w+)", result.stdout, re.M)) == ["power.0.general"], \
+                ("only the power by 1.5 may come from libm's powf", cc, result.stdout)
             rejected = run([cc, "-ffast-math", "-I", out, "-c", out / "infer.c", "-o", skipped / "fast.o"], code=None)
             assert rejected.returncode != 0 and "-ffast-math" in rejected.stderr, (cc, rejected.stderr[-2000:])
-        doctor = run([args.cli, "--config", args.config, "doctor"], code=None).stdout
-        jit = re.search(r"^Native C JIT: (.+)$", doctor, re.M)
-        assert jit and Path(jit.group(1)).is_file(), doctor
-        power = root / "build" / "power"
-        power.mkdir()
-        run([jit.group(1), *JIT_FLAGS, "-I", out, "-include", root / "driver.h", root / "power_main.c", out / "power.c",
-             "-lm", "-o", power / "power"], capped=True)
-        result = run([power / "power", refs, out / "power.bin"], code=None)
-        assert result.returncode == 0 and "match power.0.root" in result.stdout, (jit.group(1), result.stdout)
-        print(f"compiled with {', '.join(used)}; powf(x, 0.5f) matched with the JIT's {jit.group(1)}")
+        print(f"compiled with {', '.join(used)}")
 
 
 if __name__ == "__main__":
