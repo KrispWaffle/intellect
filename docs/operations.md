@@ -136,9 +136,8 @@ above, term `r` adds into partial sum `s[r % n]`, each partial sum adds its
 terms in ascending order from +0, and `s[j + h]` then adds into `s[j]` for
 `h = n/2, n/4, ..., 1`; for 8 partial sums that is
 `((s0 + s4) + (s2 + s6)) + ((s1 + s5) + (s3 + s7))`. Mean divides that total
-by the reduction size. A sum whose terms call `exp`, `log`, `tanh`, `erf`,
-`pow`, `sin` or `cos` keeps the sequential order, because each call would spill
-the partial sums. An explicit plan may ask for another power of two `n` of
+by the reduction size. A sum that splits and whose terms call `exp`, `log`,
+`tanh`, `erf`, `pow`, `sin` or `cos` adds into 8 partial sums. An explicit plan may ask for another power of two `n` of
 partial sums ([loop transformations](performance.md#loop-transformations)),
 added the same way. Split sums round differently from `Baseline` but give the same
 bits on every call, and a sum of `-0` terms is still +0. On CUDA `Default`
@@ -216,19 +215,75 @@ nonzero condition (including NaN), otherwise `b`. Both signed zeros are false.
 Selection preserves the chosen value without multiplying the unchosen value
 by zero. Both input expressions may still be evaluated.
 
-`sqrt` is correctly rounded and `abs` is exact on every backend. `exp`, `log`,
-`tanh`, `erf`, `pow`, `sin` and `cos` call the target's math library: `expf`,
-`logf`, `tanhf`, `erff`, `powf`, `sinf` and `cosf` in C and CUDA, and the
-`llvm.exp`, `llvm.log`, `llvm.pow`, `llvm.sin` and `llvm.cos` intrinsics and
-calls to `tanhf` and `erff` in LLVM IR, because LLVM before 19 has no
-`llvm.tanh` intrinsic and LLVM has no `erf` intrinsic. Each math library has
-its own error bound, so their results can differ by a few ulps between backends
-and from the host. The tests hold every backend within
-`1e-6 * max(1, |reference|)` of a float64 reference. The bit-for-bit guarantees
-below do not cover them. `tanh` and `erf` return `+-1` for large `|x|` without
-overflow and keep the sign of `-0`. `tanh` stays accurate near zero, including
-subnormals, and `erf` stays accurate down to `FLT_MIN`; below it, `erf(x)` is a
-subnormal that cannot hold `2/sqrt(pi) x` to full precision.
+`sqrt` is correctly rounded and `abs` is exact on every backend. In C
+kernels, `exp`, `log`, `tanh`, `erf`, `sin` and `cos` are intellect's
+own float32 functions, `intellect_expf` to `intellect_cosf`, which each
+kernel defines before its stages and the native compiler inlines. They are
+straight-line float and integer arithmetic with no library call or branch,
+so a loop around a call vectorizes. They give the same bits with any
+compiler that rounds float32 operations to nearest and does not contract
+them, which the JIT's flags ensure
+([floating-point behavior](#floating-point-behavior)), and the host's
+`intellect_math::Host` gives the same bits too. Each is within 1 ulp of the
+exact result, measured against a float64 reference:
+
+| Function | Worst error | Measured over |
+|---|---:|---|
+| `exp` | 0.952 ulp | every float32 input |
+| `log` | 0.628 ulp | every float32 input |
+| `tanh` | 0.514 ulp | every float32 input |
+| `erf` | 0.764 ulp | every float32 input |
+| `sin` | 0.904 ulp | every float32 input |
+| `cos` | 0.936 ulp | every float32 input |
+
+The functions follow SLEEF 4.0.0's float32 functions of 1-ulp accuracy
+(`xexpf`, `xlogf_u1`, `xtanhf`, `xerff_u1`, `xsinf_u1`,
+`xcosf_u1` in `src/libm/sleefsimdsp.c`, with the double-float arithmetic of
+`src/common/df.h` on its path without fused multiply-add), under the Boost
+Software License 1.0, whose text `src/render/math_functions.hpp` carries.
+They differ from SLEEF in three places. `tanh(x)` is `x` below 2^-13, where
+SLEEF's division is 1 ulp off, and 1 from `13 ln 2`, where SLEEF's 1 from
+`12.5 ln 2` is 1 ulp off. `erf(x)` is `x + 0.128379167 x` below
+`1e-4`, which rounds a subnormal result once where SLEEF's double-float
+product rounds it twice, 1.98 ulp off. And every select is a select, never a
+branch, with each float-to-int conversion of a value bounded first, because
+C leaves an out-of-range conversion undefined. tinygrad's
+`tinygrad/codegen/decomp/transcendental.py` (MIT licence) ports the same SLEEF
+code but computes `exp(x)` as `exp2(x * log2(e))`: rounding the product to
+float32 errs by up to half an ulp of it, which multiplies the result by up to
+`2^(2^-24 |x log2 e|)`, tens of ulps for results near the float32 range.
+intellect keeps SLEEF's Cody-Waite reduction.
+
+C kernels call the C library's `powf`, since SLEEF's double-float `pow`
+ported the same way ran no faster than it at `-march=native` on a Ryzen 7
+7800X3D and at 0.68 of its speed on a Core i7-12700
+([Math function measurements](performance.md#math-function-measurements)).
+
+A compiler that knows a call's argument while it builds a C kernel, such as a
+`stateless_uniform` draw from a constant seed, may evaluate the call itself,
+through the same float32 arithmetic, so the result has the kernel's bits.
+
+LLVM IR calls the target's math library: the `llvm.exp`, `llvm.log`,
+`llvm.pow`, `llvm.sin` and `llvm.cos` intrinsics, and `tanhf` and `erff`
+because LLVM before 19 has no `llvm.tanh` intrinsic and LLVM has no `erf`
+intrinsic. CUDA calls CUDA's: `expf`, `logf`, `tanhf`, `erff`, `powf`,
+`sinf` and `cosf`. Each library's error bounds differ from intellect's
+functions', so LLVM's and CUDA's results can differ from C's by a few ulps.
+intellect's functions pay only in vector lanes: LLVM IR compiles for the
+baseline x86-64 target, where SSE2's four lanes run all but `exp` slower than
+the C library, and a GPU's own functions are 3 to 11 times as fast as them
+([Math function measurements](performance.md#math-function-measurements)).
+A compiler that knows a library call's argument while it builds an LLVM
+kernel, or a C kernel's `powf`, may evaluate the call itself, correctly rounded, so the result can
+differ from the library's by the library's error: clang 18 does so for
+`tanhf` and `llvm.exp` with a constant argument. `codegen.fuzz` accepts either
+result where a call's argument equals such a value. The tests hold every
+backend within `1e-6 * max(1, |reference|)` of a float64 reference. The
+bit-for-bit guarantees below do not cover these functions across backends.
+`tanh` and `erf` return `+-1` for large `|x|` without overflow and keep the
+sign of `-0`. `tanh` stays accurate near zero, including subnormals, and
+`erf` stays accurate down to `FLT_MIN`; below it, `erf(x)` is a subnormal
+that cannot hold `2/sqrt(pi) x` to full precision.
 
 `pow` follows C's `powf` at special values, as PyTorch does. `pow(x, 0)` is 1
 even for NaN `x`, `pow(1, y)` is 1 even for NaN `y`, and `pow(-1, +-inf)` is 1.
@@ -237,32 +292,18 @@ integer exponent keeps the sign of a negative base or `-0`, through overflow
 and underflow: `pow(-0, -1)` is `-inf` and `pow(-2, -201)` is `-0`. Results
 beyond the float32 range overflow to infinity.
 
-With a constant exponent, the compiler that builds a C or LLVM IR kernel
-decides whether `pow` stays a math library call. GCC and clang compile an
-exponent of 2 as `x * x` and -1 as `1 / x` in C, and clang does the same in
-LLVM IR. Clang compiles 0.5 as a square root in LLVM IR, and in C because the
-JIT passes `-fno-math-errno`; GCC keeps the `powf` call for 0.5. Exponents 0
-and 1 become `1` and `x`, which is exactly what `powf` returns; exponents such
-as 3 and -0.5 keep the call. Each other replacement is correctly rounded, so
-it can differ from the math library's `powf` by 1 ulp, and a NaN result can
-carry the other sign bit: a finite negative base gives a square root NaN with
-the sign bit clear where glibc's `powf` sets it. This was measured over every float32 input with GCC
-15.2, clang 21.1 and glibc 2.43, and on sampled inputs with GCC 13.3, clang
-18.1 and glibc 2.39. Another compiler may replace other exponents, so
-`codegen.fuzz` compares constant-exponent `pow` within 1 ulp.
-
-A compiler that knows a math call's argument while it builds the kernel may
-also evaluate the call itself, correctly rounded, instead of calling the math
-library, so the result can differ from the library's by the library's error.
-It knows the argument where the kernel computes it from constants alone, such
-as a `stateless_uniform` draw from a constant seed, including on the side of a
-`minimum` or `maximum` that chose such a value. With GCC 13.3 and glibc 2.39,
-the C kernel of `tanh(minimum(y, u))`, with `u` a draw that the minimum chose,
-gives `0x3ed00f16` where glibc's `tanhf(u)` gives `0x3ed00f17`. GCC gave the
-path where the minimum is `u` its own copy of the call and evaluated it there.
-Clang 18 evaluates calls to `tanhf` and `llvm.exp` with a constant argument in
-LLVM IR the same way. `codegen.fuzz` accepts either result where a call's
-argument equals such a value.
+C kernels write `pow` with a constant exponent of 1 as `x`, 2 as `x * x`, -1
+as `1 / x` and 0.5 as `fabsf(sqrtf(x))`, or `+inf` for `-inf`, exactly or
+correctly rounded as a C compiler writes them from `powf`; every other
+exponent calls `powf`. In LLVM IR clang compiles an exponent of 2
+as `x * x`, -1 as `1 / x` and 0.5 as a square root, and exponents 0 and 1
+become `1` and `x`. A correctly rounded result can differ from
+the library's `powf` by 1 ulp, and the square root of a
+finite negative base gives a NaN with the sign bit clear where glibc's `powf`
+sets it. This was measured over every float32 input with clang 21.1 and
+glibc 2.43, and on sampled inputs with clang 18.1 and glibc 2.39. Another
+compiler may replace other exponents, so `codegen.fuzz` compares
+constant-exponent `pow` within 1 ulp.
 
 `sin` and `cos` stay accurate for arguments as large as `FLT_MAX` and near
 multiples of pi, and give NaN at infinities. `sin` keeps the sign of `-0` and
@@ -654,9 +695,11 @@ do not enforce stricter floating-point settings. The JIT compiles them with
 without AVX-512 (`-march=native` only when every
 core reports the same instruction sets that clang emits, see [the module cache](api.md#module-cache)),
 which give the same bits as the baseline target. Compile `intellect emit` C with the first three flags to get
-the same bits, because GCC contracts multiply-adds into FMA by default. Generated code never reads `errno`, and `-fno-math-errno` lets clang
-vectorize `sqrtf`; it also lets clang compile C's `pow` with an exponent of 0.5
-as a square root, as [described above](#math-and-comparisons).
+the same bits, because GCC contracts multiply-adds into FMA by default, which
+changes plain arithmetic and intellect's math functions alike. Generated code
+never reads `errno`, and `-fno-math-errno` lets clang vectorize `sqrtf`; it
+also lets clang compile LLVM IR's `llvm.pow` with an exponent of 0.5 as a
+square root, as [described above](#math-and-comparisons).
 The optimizer folds `+`, `-`, `*` and `/` of two constants on the host and
 makes no other rewrites.
 

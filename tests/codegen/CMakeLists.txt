@@ -19,6 +19,11 @@ foreach(case array_chain:20000 scalar_chain:20000 shared_dag:20000
         COMMAND intellect_tests --deep ${name} ${depth})
 endforeach()
 
+intellect_add_test_program(intellect_math_tests STRICT_FP SOURCES math_tests.cpp)
+intellect_test_work_dir(math_work math-work)
+intellect_add_test(codegen.math TIMEOUT 300 LABELS codegen unit
+    COMMAND intellect_math_tests --work-root "${math_work}" --cc "${INTELLECT_JIT_CLANG}")
+
 set(INTELLECT_FUZZ_CASES 16 CACHE STRING "Number of deterministic graph fuzz cases (1..128)")
 set(INTELLECT_FUZZ_STEPS 8 CACHE STRING "Graph fuzz operation steps per case (1..16)")
 foreach(option INTELLECT_FUZZ_CASES INTELLECT_FUZZ_STEPS)

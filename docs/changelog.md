@@ -28,6 +28,15 @@ collapsed. -->
       `INTELLECT_CLANG` and `INTELLECT_REQUIRE_LLVM` are gone;
       `INTELLECT_JIT_CLANG` names the compiler for the JIT and the tests.
       ([#303](https://github.com/KrispWaffle/intellect/pull/303))
+    - C kernels compute `exp`, `log`, `tanh`, `erf`, `sin` and `cos` with
+      intellect's own float32 functions instead of the C library's, so their
+      results can differ from before by 1 ulp; each is within 1 ulp of the exact
+      result over every float32 input. `pow` still calls `powf`, except that a
+      constant exponent of 1, 2, -1 or 0.5 is `x`, `x * x`, `1 / x` or a square
+      root whatever the compiler.
+      A kernel can no longer be named after a name generated C defines, such
+      as `intellect_expf`.
+      ([#305](https://github.com/KrispWaffle/intellect/pull/305))
     - With `reuse_device_buffers`, a CUDA kernel skips an input whose tensor's
       `version` has not moved since its last upload, as Nerve and WebGPU kernels do
       and CUDA `jit()` functions do for captured tensors, instead of comparing it
@@ -217,6 +226,10 @@ collapsed. -->
     - A CUDA `jit()` function's shape specializations share one context and one
       device copy of each captured tensor. GPT-2 at a second prompt length adds 294 MiB
       instead of 734 MiB, or 871 MiB without a given context (RTX 3060 Ti). ([#293](https://github.com/KrispWaffle/intellect/pull/293))
+    - C kernels' math functions vectorize, and a sum whose terms call one splits
+      into 8 partial sums: on a Ryzen 7 7800X3D, one thread, softmax ran 1.88
+      times as fast, log-softmax 1.58, gelu_tanh 1.22 and silu 3.26.
+      ([#305](https://github.com/KrispWaffle/intellect/pull/305))
     - The CPU JIT compiles a C kernel or program as several files at once, at most
       one per CPU, split between kernels and before stage functions. On a Ryzen 7
       7800X3D a two-layer transformer's training step compiles in 683 ms, against

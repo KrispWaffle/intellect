@@ -340,8 +340,9 @@ properties.
   compares every output bit-for-bit against a host reference (any NaN matches
   NaN). Cases that call `exp`, `log`, `tanh`, `erf`, `pow`,
   `sin` or `cos` match a float64 reference within `1e-6 * max(1, |reference|)`
-  instead, with NaN and infinities still exact, because each math library rounds
-  those functions its own way; the assembly groups check that the assembly backend rejects them
+  instead, with NaN and infinities still exact, because C kernels compute
+  intellect's float32 functions and LLVM kernels the C library's, each with
+  its own rounding; the assembly groups check that the assembly backend rejects them
   with an error naming the C and LLVM backends. The `c` group also calls each
   stage function over three uneven ranges of its iterations, last range first, and requires the
   same bits as the whole-kernel call (any NaN matches NaN). It checks output bounds and
@@ -350,6 +351,18 @@ properties.
   assembly. `unit` writes each driver's check count to `driver-checks.txt`,
   and the group fails unless the driver passes exactly that many, so a
   driver that skips cases fails.
+- `codegen.math`: C kernels of `exp`, `log`, `tanh`, `erf`, `sin`
+  and `cos` over every 4099th float32 bit pattern of both signs, and the
+  special values, subnormals, `FLT_MIN`, `FLT_MAX` and the inputs where a
+  function changes method (`exp`'s overflow and underflow edges, `tanh`'s
+  `2^-13` and `13 ln 2`, `erf`'s `1e-4`, `2.5` and `6`, and for `sin` and `cos`
+  `125` and the floats nearest `k pi/2`), each with its neighbors; every
+  result must lie within 1 ulp of float64 and keep the sign of a zero or
+  infinite reference. `pow` runs a grid of special values, which must give
+  the C library's `powf` bits, as C kernels call it, and the
+  constant exponents 1, 2, -1, 0.5 and 0 must give `x`, `x * x`, `1 / x`,
+  the square root rule and 1 bit for bit. The test prints each function's
+  worst error and where.
 - `cli`: option handling, exit codes, output files, and the neuron example
   compiled and run from C and assembly.
 - `jit`: native compilation and loading, compiler failures and timeouts (the
@@ -379,9 +392,10 @@ properties.
   renamed functions. Both memory limit checks run on the in-memory path and
   with `shared_library`, and on the in-memory path an entry compile over the
   limit stops while its kernel's slower compile still runs. On Linux x86-64 every math function the renderers
-  call (`expf`, `logf`, `sqrtf`, `fabsf`, `tanhf`, `erff`, `powf`, `sinf`,
-  `cosf`), in C, LLVM and, for the two it supports, assembly kernels, gives
-  the same bits loaded in memory as from a `shared_library` build. A kernel whose object carries an unknown relocation
+  use (C's `intellect_expf` to `intellect_cosf`, `sqrtf` and `fabsf`, LLVM's
+  intrinsics and calls of `tanhf` and `erff`, and the two that assembly
+  kernels support) gives the same bits loaded in memory as from a
+  `shared_library` build. A kernel whose object carries an unknown relocation
   falls back to a shared library and runs correctly. Records of objects that
   hold no objects, one object too few, or an object for another machine are
   compiled again without a fallback, and a shared library's record never loads
@@ -944,10 +958,16 @@ walks unchanged and writes its trace, sources and plans to
 
 Each graph runs through C, native assembly and LLVM, with optimization on
 and off and both Baseline and Default scheduling. Every result must match
-the independent host reference bit for bit, with any NaN matching NaN. The
-reference calls the test process's float math functions (`std::exp(float)`
-calls `expf`), which C and LLVM kernels also call, except where the compiler
-knows the argument (below). Every sum,
+the independent host reference bit for bit, with any NaN matching NaN. C and
+assembly kernels are compared with a reference that computes `exp`, `log`,
+`tanh`, `erf`, `sin` and `cos` with `intellect_math::Host`, the host
+instance of the functions C kernels define (`src/render/math_functions.hpp`),
+so it has their bits; a compiler that evaluates a call itself, where it knows
+the argument, gets the same bits through the same arithmetic. For `pow`,
+which C kernels take from the C library, and for every function in LLVM
+kernels, the reference calls the test process's float math functions
+(`std::exp(float)` calls `expf`), which the kernels also call, except where
+the compiler knows the argument (below). Every sum,
 mean and convolution in a graph is a choice point that records the id of the
 Tensor whose sum it is, which the lowered IOp keeps. Where a stage of the
 kernel's plan reassociates that reduction, the reference adds it in the
@@ -958,47 +978,45 @@ kernel that adds a split sum's terms in sequence fails
 (`sequential-split`, 27 ulps from the plan's order), and so does a plan that
 reorders a sum the graph has no choice point for. A quarter of the graphs
 start from a row of 32 to 64 elements so that split sums occur; the test
-prints how many graphs' Default plans split one, and how many runs add a sum
-in a plan's order. Inputs are
+prints how many graphs' Default plans split one, and how many sums are added
+in a plan's order, counted per run. Inputs are
 `k / 7 / 64` in float32 for integers `k` from -1000 to 1000, enough distinct
 mantissa bits that adding in another order changes the result's bits. A size
 mismatch fails. The assembly backend must reject an output that calls a math
 library function, and runs the rest, `sqrt` and `abs` included.
 
-`pow` with a constant exponent is the one result compared within 1 ulp. GCC
-and clang may compile it as `x*x`, `1/x` or a square root, each correctly
-rounded, while glibc's `powf` errs by less than 1 ulp, so the two can differ
-by 1 ulp. It is a separate output of the graph, which later steps do not
+`pow` with a constant exponent is the one result compared within 1 ulp. C
+kernels write exponents 2, -1 and 0.5 as `x*x`, `1/x` and a square root, and
+clang may compile LLVM's the same way, each correctly rounded, while the
+reference's `powf` errs by less than 1 ulp, so the
+two can differ by 1 ulp. It is a separate output of the graph, which later steps do not
 read, so every other output stays bitwise. Distances count floats apart in
 order, with -0 and +0 1 apart.
 
-A C or LLVM compiler that knows a math call's argument may evaluate the call
-itself, correctly rounded
-([Math and comparisons](operations.md#math-and-comparisons)). A kernel knows
-a value whose only leaves are constants, such as a constant or a
-`stateless_uniform` draw from a constant seed, and a padding fill. On some
-path it also knows any of these that a minimum, maximum or `where` picks, or
-that a copy, slice, or min or max reduction over axes of length 1 moves. A
-gather or scatter reads its operands from buffers an earlier stage stored,
-so no value passes through one known. Where an element of a math step's argument, both arguments
-for `pow`, has the bits of a value the argument may be known as, and the function computed in double and rounded to
-float gives another result than the call, that element is a fold point. Bits
-alone are not enough: `(x + u) - x` often has the bits of a draw `u`, though
-no compiler can know it, and counting such elements found 42 fold points in
-one of 20000 graphs of 16 steps. The reference is rebuilt for each
-combination of the call's result and the rounded one at every fold point,
-under Baseline too and with the sum orders above under Default, and the
-result must match one of them bit for bit. A fold changes the arguments of
-later calls, so each combination finds its own later fold points. A case with
-more than 12 fold points, 4096 combinations, fails as a limit of the fuzzer;
-of the same 20000 graphs, 4 had fold points and the most had 7. Softmax's
-calls take arguments computed by arithmetic, and constant-exponent `pow` is
-compared within 1 ulp, which covers a fold, so neither has fold points. A
-graph without fold points keeps its one reference; none of the 16 graphs from
-seed 20261023 has one. The test prints the fold points it found. A value
-computed from a known one, such as `u / 2` on the path where a minimum picked
-`u`, is not counted, so a compiler that evaluated a call of it would fail the
-test.
+Clang, for an LLVM kernel or a C kernel's `powf`, and NVRTC on CUDA and Nerve
+([GPU graph fuzzing](#gpu-graph-fuzzing)), may evaluate a math library call
+whose argument it knows itself, correctly rounded
+([Math and comparisons](operations.md#math-and-comparisons)). A kernel knows a value whose only
+leaves are constants, such as a constant or a `stateless_uniform` draw from a
+constant seed, and a padding fill. On some path it also knows any of these
+that a minimum, maximum or `where` picks, or that a copy, slice, or min or max
+reduction over axes of length 1 moves. A gather or scatter reads its operands
+from buffers an earlier stage stored, so no value passes through one known.
+Where an element of a math step's argument, both arguments for `pow`, has the
+bits of a value the argument may be known as, and the function computed in
+double and rounded to float gives another result than the call, that element
+is a fold point. Bits alone are not enough: `(x + u) - x` often has the bits
+of a draw `u`, though no compiler can know it. The reference is rebuilt for
+each combination of the call's result and the rounded one at every fold
+point, and the result must match one of them bit for bit. A fold changes the
+arguments of later calls, so each combination finds its own later fold
+points. A case with more than 12 fold points, 4096 combinations, fails as a
+limit of the fuzzer. Fold points are tracked for every library call: `pow`
+in C's references, every function in LLVM's, and the GPU graphs'. None of
+the 16 graphs from seed 20261023 has one on C or LLVM. The test prints the
+fold points it found in C's and LLVM's references. A value computed
+from a known one, such as `u / 2` on the path where a minimum picked `u`, is
+not counted, so a compiler that evaluated a call of it would fail the test.
 
 Before the graphs, the test runs a slightly wrong kernel for convolution,
 the math functions, softmax and constant-exponent `pow` through the same
@@ -1006,12 +1024,11 @@ generation, JIT and poisoned run under Baseline. Each must fail the
 comparison at its family's tolerance. A
 convolution summed over two halves of its channels, as a split of its sum
 would add, runs on C, assembly and LLVM. On C, `exp` and `softmax` run with
-`expf` 1 ulp high, and `pow(x, 2)` with `powf` 2 ulps high; their arguments
-are inputs, so none is a fold point. `tanh` of an input runs with `tanhf` 2
-ulps high. As at a fold point, the test compares it with two references, its
-own and one 1 ulp higher, and it must fail against the closer one. The test
-builds the second reference itself, so the case does not depend on how
-closely the math library rounds `tanhf`. LLVM is optional
+`intellect_expf` 1 ulp high, and `pow(x, 3)` with `powf` 2 ulps
+high against its 1-ulp tolerance. `tanh` of an input runs with
+`intellect_tanhf` 2 ulps high. As at a fold point, the test compares it with
+two references, its own and one 1 ulp higher, and it must fail against the
+closer one. LLVM is optional
 locally and required by the CI presets. This covers small CPU graphs; existing numeric
 cases retain coverage of empty tensors and special values.
 
@@ -1022,11 +1039,11 @@ limit, whichever it reaches first.
 
 Then `tanh` of a max over one element runs on C, where the max takes
 `minimum(relu(log_softmax(x) + u), u)` from case 632188619
-([below](#a-seed-that-finds-a-bug)). It must match its reference with or
-without the fold. Default puts the max in the call's stage as a copy, and on
-the path where the minimum is `u` GCC 13.3 evaluates `tanhf(u)` itself,
-giving `0x3ed00f16`. The case fails if the fold model stops at the
-reduction, which leaves only glibc's `0x3ed00f17`.
+([below](#a-seed-that-finds-a-bug)), and must match its reference bit for
+bit. Default puts the max in the call's stage as a copy, and on the path where
+the minimum is `u` GCC 13.3 evaluated a call of `tanhf(u)` itself, correctly
+rounded, where glibc's `tanhf` differs by 1 ulp. A compiler that evaluates
+`intellect_tanhf(u)` gets the kernel's bits.
 
 Then case 632188619 runs at 16 steps as `pinned-seed-632188619`, whatever
 `--seed` and `--steps` say, like any other graph
@@ -1374,15 +1391,11 @@ The earlier finds show the pattern:
   argument. Since then each such element is a fold point, whose reference is
   rebuilt with the correctly rounded value too
   ([Compiler regression tests](#compiler-regression-tests)). With glibc 2.39
-  the case has one fold point. Its four C variants give `0x3ed00f16` and its
-  four LLVM variants `0x3ed00f17`. On CUDA and Nerve the same graph has one
-  fold point too, and every variant gives the device's `tanhf`, `0x3ed00f17`.
-  A correctly rounded `tanhf` gives `0x3ed00f16` itself, so with one the CPU
-  case has no fold point. `codegen.fuzz` passed with such a `tanhf` loaded
-  through `LD_PRELOAD`. The 4 of
-  20000 graphs of 16 steps from seed 1202005314 that have fold points, up to
-  7, pass on C and LLVM, each variant matching the reference without folds.
-  512 fresh CPU cases at 16 steps from seed 1438318589 had none and passed.
+  the case had one fold point; its four LLVM variants gave glibc's
+  `0x3ed00f17`. On CUDA and Nerve the same graph has one fold point too, and
+  every variant gives the device's `tanhf`, `0x3ed00f17`. C kernels now
+  compute `intellect_tanhf`, so a compiler that evaluates the call gets the
+  kernel's bits, and C's reference has no fold point.
 
 ## Sanitizers
 

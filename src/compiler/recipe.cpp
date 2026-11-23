@@ -123,7 +123,7 @@ LaneFit lane_fit(const IOpPtr &operand, size_t dim, const Stored &stored) {
       continue;
     if (node->op == Op::PAD)
       return LaneFit::None;
-    math |= calls_math_library(*node);
+    math |= calls_math_function(*node);
     const bool view = !is_elementwise(*node) && node->op != Op::EXPAND;
     for (const auto &source : node->src)
       pending.push_back({source.get(), below_view || view});
@@ -364,6 +364,7 @@ StageSchedule wgsl_reduction(const StagePlan &stage, const Stored &stored, std::
 
 constexpr int cpu_split_sum_min_terms = 16;
 constexpr std::uint64_t cpu_split_sum_16_min_terms = 128;
+constexpr int cpu_math_sum_partials = 8;
 
 int cpu_split_sum_partials(std::uint64_t terms) {
   return terms >= cpu_split_sum_16_min_terms ? 16 : cpu_split_sum_lanes;
@@ -400,10 +401,9 @@ StageSchedule cpu_reduction(const StagePlan &stage, const Stored &stored, std::s
   const Reduction r(stage);
   if (r.sums && r.outputs) {
     if (r.trailing && r.terms >= cpu_split_sum_min_terms) {
-      if (calls_math_library(*r.node.src[0], stored))
-        return scalar(reason, "sequential sum of math library calls");
       reason = "split CPU sum";
-      return group_sum(stage, cpu_split_sum_partials(r.terms));
+      return group_sum(stage, calls_math_function(*r.node.src[0], stored) ? cpu_math_sum_partials
+                                                                          : cpu_split_sum_partials(r.terms));
     }
     if (!r.trailing && r.terms >= cpu_output_lanes_min_terms)
       if (auto lanes = cpu_output_lanes(stage, r, stored)) {
