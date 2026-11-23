@@ -1,0 +1,3 @@
+stage 0 -> buffer 2 GATHER %89 [1024,1024] schedule=scalar reads=[0,1] baseline scalar schedule
+stage 1 -> buffer 3 ADD %96 [1024,1024] schedule=scalar reads=[2] baseline scalar schedule
+stage 2 -> buffer 4 SCATTER_ADD %99 [1024,1024] schedule=cuda_scatter reads=[0,3] CUDA scatter by table row

@@ -45,7 +45,7 @@ program again. See the [CLI guide](docs/cli.md).
 ## Embed in your project
 
 You need CMake 3.21+ and a C++20 compiler. To run kernels with the native JIT,
-you also need GCC or Clang, even if you build your application with MSVC.
+you also need clang, even if you build your application with GCC or MSVC.
 CMake searches PATH and standard Windows LLVM installations automatically.
 Generating source alone does not need a runtime compiler or LLVM libraries.
 
@@ -108,7 +108,7 @@ shapes requires recompiling. Besides `tensor(shape, values)`, `zeros`, `ones`,
 
 ```cpp
 CompileOptions options{Device::cpu()};
-options.native.compiler = "/path/to/gcc"; // A single executable path.
+options.native.compiler = "/path/to/clang"; // A single executable path.
 auto kernel = Kernel::compile(x * w + bias, options);
 ```
 
@@ -326,8 +326,9 @@ void forward_pass(float *buf0, float *buf1, float *buf2, float *output) {
 `generated.bindings` lists the function's arguments in call order: inputs,
 any scratch buffers, then output. If you call the generated function yourself,
 allocate scratch and output buffers using those bindings. See the
-[buffer allocation rules](docs/api.md#source-generation) and
-[complete C program example](examples/codegen/emit_program.cpp).
+[buffer allocation rules](docs/api.md#source-generation). To ship a whole
+program, with its weights and any training state, as C source and a header
+that any C99 compiler builds, use [`export_c`](docs/c-export.md).
 
 ## Visualize compilation
 
@@ -414,7 +415,7 @@ cmake --build --preset debug --parallel
 ctest --preset debug --parallel 4
 ```
 
-Tests need Python 3.9+ and GCC or clang. Clang 15+ enables LLVM execution tests.
+Tests need Python 3.9+ and clang. Clang 15+ enables LLVM execution tests.
 
 ## Documentation
 

@@ -54,6 +54,15 @@ or NVCC process, no GPU compute process and a 1-minute load below 2.5 for
 three checks 30 s apart. Each chunk holds `/tmp/intellect-quiet.lock` and
 `/tmp/intellect-gpu.lock` for at most 10 minutes.
 
+`run_passes.sh` changed after these runs (#172). After 30 minutes of waiting
+for a chunk it creates `/tmp/intellect-quiet.wanted`. A run stopped by INT or
+TERM left the file behind, because dash skips the EXIT trap on a signal the
+script does not trap, and a run that found another timer's request touched it
+and then deleted it. The script now traps INT and TERM, creates the request
+only when none exists, with its PID in it, and on exit removes the file only if
+it still holds that PID. The recorded numbers came from the old script. The
+code that times a chunk is unchanged.
+
 | File | Holds |
 |---|---|
 | `walk_sweep.cpp` | the program |

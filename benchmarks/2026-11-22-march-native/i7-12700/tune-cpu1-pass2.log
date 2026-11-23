@@ -1,0 +1,144 @@
+c matmul 256^3 baseline 0.690308 ms same
+c matmul 256^3 native-nounroll 0.735516 ms same
+c matmul 256^3 native-generic 0.734888 ms same
+c matmul 256^3 v3-nounroll 0.734612 ms same
+c matmul 256^3 v3-nativetune 0.734832 ms same
+# c matmul 256^3: 0.958 s
+llvm matmul 256^3 baseline 0.685975 ms same
+llvm matmul 256^3 native-nounroll 0.71186 ms same
+llvm matmul 256^3 native-generic 0.710949 ms same
+llvm matmul 256^3 v3-nounroll 0.711067 ms same
+llvm matmul 256^3 v3-nativetune 0.710545 ms same
+# llvm matmul 256^3: 0.929 s
+c matmul 512^3 baseline 7.5093 ms same
+c matmul 512^3 native-nounroll 7.7595 ms same
+c matmul 512^3 native-generic 7.76633 ms same
+c matmul 512^3 v3-nounroll 7.74973 ms same
+c matmul 512^3 v3-nativetune 7.75384 ms same
+# c matmul 512^3: 0.929 s
+llvm matmul 512^3 baseline 7.86383 ms same
+llvm matmul 512^3 native-nounroll 6.49305 ms same
+llvm matmul 512^3 native-generic 6.48773 ms same
+llvm matmul 512^3 v3-nounroll 6.69146 ms same
+llvm matmul 512^3 v3-nativetune 6.65478 ms same
+# llvm matmul 512^3: 1.01 s
+c matmul 1024^3 baseline 115.152 ms same
+c matmul 1024^3 native-nounroll 100.816 ms same
+c matmul 1024^3 native-generic 100.92 ms same
+c matmul 1024^3 v3-nounroll 100.553 ms same
+c matmul 1024^3 v3-nativetune 100.785 ms same
+# c matmul 1024^3: 6.02 s
+llvm matmul 1024^3 baseline 104.014 ms same
+llvm matmul 1024^3 native-nounroll 101.799 ms same
+llvm matmul 1024^3 native-generic 102.109 ms same
+llvm matmul 1024^3 v3-nounroll 102.774 ms same
+llvm matmul 1024^3 v3-nativetune 102.296 ms same
+# llvm matmul 1024^3: 6.08 s
+c matmul 64x256x512 baseline 0.389595 ms same
+c matmul 64x256x512 native-nounroll 0.261858 ms same
+c matmul 64x256x512 native-generic 0.261724 ms same
+c matmul 64x256x512 v3-nounroll 0.261433 ms same
+c matmul 64x256x512 v3-nativetune 0.261112 ms same
+# c matmul 64x256x512: 1.05 s
+llvm matmul 64x256x512 baseline 0.368414 ms same
+llvm matmul 64x256x512 native-nounroll 0.253634 ms same
+llvm matmul 64x256x512 native-generic 0.253079 ms same
+llvm matmul 64x256x512 v3-nounroll 0.250372 ms same
+llvm matmul 64x256x512 v3-nativetune 0.250108 ms same
+# llvm matmul 64x256x512: 1 s
+c attention QK^T 12x512x64x512 baseline 9.32192 ms same
+c attention QK^T 12x512x64x512 native-nounroll 9.57562 ms same
+c attention QK^T 12x512x64x512 native-generic 6.56154 ms same
+c attention QK^T 12x512x64x512 v3-nounroll 9.17715 ms same
+c attention QK^T 12x512x64x512 v3-nativetune 5.96742 ms same
+# c attention QK^T 12x512x64x512: 1.67 s
+llvm attention QK^T 12x512x64x512 baseline 8.75414 ms same
+llvm attention QK^T 12x512x64x512 native-nounroll 6.19908 ms same
+llvm attention QK^T 12x512x64x512 native-generic 5.42787 ms same
+llvm attention QK^T 12x512x64x512 v3-nounroll 6.25525 ms same
+llvm attention QK^T 12x512x64x512 v3-nativetune 5.44361 ms same
+# llvm attention QK^T 12x512x64x512: 1.29 s
+c attention PV 12x512x512x64 baseline 8.08635 ms same
+c attention PV 12x512x512x64 native-nounroll 8.58749 ms same
+c attention PV 12x512x512x64 native-generic 8.57486 ms same
+c attention PV 12x512x512x64 v3-nounroll 8.57898 ms same
+c attention PV 12x512x512x64 v3-nativetune 8.59281 ms same
+# c attention PV 12x512x512x64: 1.04 s
+llvm attention PV 12x512x512x64 baseline 8.10254 ms same
+llvm attention PV 12x512x512x64 native-nounroll 8.36411 ms same
+llvm attention PV 12x512x512x64 native-generic 8.43302 ms same
+llvm attention PV 12x512x512x64 v3-nounroll 8.41209 ms same
+llvm attention PV 12x512x512x64 v3-nativetune 8.35887 ms same
+# llvm attention PV 12x512x512x64: 0.98 s
+c attention softmax(QK^T/8)V 12x512x64 baseline 31.1612 ms same
+c attention softmax(QK^T/8)V 12x512x64 native-nounroll 26.5806 ms same
+c attention softmax(QK^T/8)V 12x512x64 native-generic 29.4719 ms same
+c attention softmax(QK^T/8)V 12x512x64 v3-nounroll 26.953 ms same
+c attention softmax(QK^T/8)V 12x512x64 v3-nativetune 29.862 ms same
+# c attention softmax(QK^T/8)V 12x512x64: 2.01 s
+llvm attention softmax(QK^T/8)V 12x512x64 baseline 30.4547 ms same
+llvm attention softmax(QK^T/8)V 12x512x64 native-nounroll 29.7415 ms same
+llvm attention softmax(QK^T/8)V 12x512x64 native-generic 29.7932 ms same
+llvm attention softmax(QK^T/8)V 12x512x64 v3-nounroll 26.2307 ms same
+llvm attention softmax(QK^T/8)V 12x512x64 v3-nativetune 29.6548 ms same
+# llvm attention softmax(QK^T/8)V 12x512x64: 1.95 s
+c relu(x @ w + b) 512x1024x1024 baseline 56.105 ms same
+c relu(x @ w + b) 512x1024x1024 native-nounroll 50.3329 ms same
+c relu(x @ w + b) 512x1024x1024 native-generic 50.353 ms same
+c relu(x @ w + b) 512x1024x1024 v3-nounroll 50.3051 ms same
+c relu(x @ w + b) 512x1024x1024 v3-nativetune 50.3738 ms same
+# c relu(x @ w + b) 512x1024x1024: 2.74 s
+llvm relu(x @ w + b) 512x1024x1024 baseline 55.4501 ms same
+llvm relu(x @ w + b) 512x1024x1024 native-nounroll 49.6375 ms same
+llvm relu(x @ w + b) 512x1024x1024 native-generic 49.8421 ms same
+llvm relu(x @ w + b) 512x1024x1024 v3-nounroll 49.7124 ms same
+llvm relu(x @ w + b) 512x1024x1024 v3-nativetune 49.6393 ms same
+# llvm relu(x @ w + b) 512x1024x1024: 2.66 s
+c row dot sum(x * y, 1) 4096x4096 baseline 5.91591 ms same
+c row dot sum(x * y, 1) 4096x4096 native-nounroll 6.13084 ms same
+c row dot sum(x * y, 1) 4096x4096 native-generic 5.95991 ms same
+c row dot sum(x * y, 1) 4096x4096 v3-nounroll 5.95834 ms same
+c row dot sum(x * y, 1) 4096x4096 v3-nativetune 5.96665 ms same
+# c row dot sum(x * y, 1) 4096x4096: 1.1 s
+llvm row dot sum(x * y, 1) 4096x4096 baseline 5.9233 ms same
+llvm row dot sum(x * y, 1) 4096x4096 native-nounroll 6.02372 ms same
+llvm row dot sum(x * y, 1) 4096x4096 native-generic 5.95134 ms same
+llvm row dot sum(x * y, 1) 4096x4096 v3-nounroll 6.04181 ms same
+llvm row dot sum(x * y, 1) 4096x4096 v3-nativetune 5.91046 ms same
+# llvm row dot sum(x * y, 1) 4096x4096: 1.08 s
+c row sum sum(x, 1) 4096x4096 baseline 3.33273 ms same
+c row sum sum(x, 1) 4096x4096 native-nounroll 3.35609 ms same
+c row sum sum(x, 1) 4096x4096 native-generic 3.3605 ms same
+c row sum sum(x, 1) 4096x4096 v3-nounroll 3.31293 ms same
+c row sum sum(x, 1) 4096x4096 v3-nativetune 3.34604 ms same
+# c row sum sum(x, 1) 4096x4096: 0.911 s
+llvm row sum sum(x, 1) 4096x4096 baseline 3.34822 ms same
+llvm row sum sum(x, 1) 4096x4096 native-nounroll 3.32211 ms same
+llvm row sum sum(x, 1) 4096x4096 native-generic 3.37809 ms same
+llvm row sum sum(x, 1) 4096x4096 v3-nounroll 3.36515 ms same
+llvm row sum sum(x, 1) 4096x4096 v3-nativetune 3.3383 ms same
+# llvm row sum sum(x, 1) 4096x4096: 0.887 s
+c x * y + z 16M baseline 12.3466 ms same
+c x * y + z 16M native-nounroll 12.1959 ms same
+c x * y + z 16M native-generic 12.1878 ms same
+c x * y + z 16M v3-nounroll 12.2271 ms same
+c x * y + z 16M v3-nativetune 12.1997 ms same
+# c x * y + z 16M: 2.74 s
+llvm x * y + z 16M baseline 12.3767 ms same
+llvm x * y + z 16M native-nounroll 12.2263 ms same
+llvm x * y + z 16M native-generic 12.2236 ms same
+llvm x * y + z 16M v3-nounroll 12.1896 ms same
+llvm x * y + z 16M v3-nativetune 12.2 ms same
+# llvm x * y + z 16M: 2.73 s
+c transformer forward baseline 1.87914 ms same
+c transformer forward native-nounroll 1.64657 ms same
+c transformer forward native-generic 1.61656 ms same
+c transformer forward v3-nounroll 1.60474 ms same
+c transformer forward v3-nativetune 1.72723 ms same
+# c transformer forward: 1.64 s
+c transformer step baseline 5.87056 ms same
+c transformer step native-nounroll 4.72076 ms same
+c transformer step native-generic 4.8466 ms same
+c transformer step v3-nounroll 4.77718 ms same
+c transformer step v3-nativetune 4.95501 ms same
+# c transformer step: 3.84 s

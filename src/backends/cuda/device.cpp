@@ -87,7 +87,8 @@ void ScopedDriverProbe::fail_on(FaultPoint point, size_t occurrence) {
   if (!occurrence) throw std::invalid_argument("cuda probe: zero occurrence");
   if (point != FaultPoint::Allocation && point != FaultPoint::Launch &&
       point != FaultPoint::ExecutionSync && point != FaultPoint::Free &&
-      point != FaultPoint::Unload && point != FaultPoint::ProgramDownload)
+      point != FaultPoint::Unload && point != FaultPoint::ProgramDownload &&
+      point != FaultPoint::Drain)
     throw std::invalid_argument("cuda probe: unknown checkpoint");
   impl->point = point;
   impl->remaining = occurrence;
@@ -306,6 +307,7 @@ void fill_output_if_requested(ContextState &state, CUdeviceptr pointer, size_t b
 }
 CUresult stream_sync(CUstream stream) {
   test::record_call(test::DriverCall::StreamSync);
+  if (test::fault(test::FaultPoint::Drain)) return CUDA_ERROR_INVALID_VALUE;
   return cuStreamSynchronize(stream);
 }
 void execution_sync(ContextOperation &operation, CUevent event) {

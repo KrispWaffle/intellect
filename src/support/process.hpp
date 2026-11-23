@@ -71,7 +71,7 @@ struct Request {
   // POSIX. Before a timeout or the memory limit kills the child, the process
   // holding the most memory among the child and its descendants that catch
   // SIGABRT gets one and this long for the child to end, so a compiler such as
-  // GCC's cc1 can report the function it was compiling. A process that does
+  // clang can report the function it was compiling. A process that does
   // not catch SIGABRT never gets it, since it would dump core. 0: none.
   std::chrono::milliseconds report_grace{0};
 #ifdef _WIN32

@@ -13,6 +13,8 @@ struct LoadedStage {
 };
 
 void run(const LoadedStage &, float **arguments);
+
+unsigned available_cpus();
 }
 
 #endif

@@ -22,6 +22,7 @@ nav = [
     { "Resident training programs" = "resident-training.md" },
     { "CUDA execution" = "cuda.md" },
     { "WebGPU execution" = "webgpu.md" },
+    { "Export a program as C" = "c-export.md" },
     { "Nerve execution" = "nerve.md" },
   ] },
   { "Inspect and optimize" = [

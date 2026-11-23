@@ -10,6 +10,24 @@ namespace {
 [[noreturn]] void reject(const std::string &message) {
   throw std::invalid_argument("webgpu: " + message);
 }
+
+// Dawn holds a staging copy of each QueueWriteBuffer until the GPU has run it.
+constexpr size_t upload_budget = size_t(64) << 20;
+
+void drain_uploads(DeviceState &state) {
+  procs().QueueSubmit(state.queue.get(), 0, nullptr);
+  std::string error;
+  WGPUQueueWorkDoneCallbackInfo callback = WGPU_QUEUE_WORK_DONE_CALLBACK_INFO_INIT;
+  callback.mode = WGPUCallbackMode_WaitAnyOnly;
+  callback.callback = [](WGPUQueueWorkDoneStatus status, WGPUStringView message, void *userdata, void *) {
+    if (status != WGPUQueueWorkDoneStatus_Success)
+      *static_cast<std::string *>(userdata) = nonempty_failure(message, "queue status", status);
+  };
+  callback.userdata1 = &error;
+  wait(procs().QueueOnSubmittedWorkDone(state.queue.get(), callback));
+  if (!error.empty()) throw std::runtime_error("webgpu: uploading inputs failed: " + error);
+  state.queued_upload_bytes = 0;
+}
 }
 
 Ref<WGPUBuffer> create_buffer(DeviceState &state, size_t bytes, WGPUBufferUsage usage) {
@@ -23,7 +41,13 @@ Ref<WGPUBuffer> create_buffer(DeviceState &state, size_t bytes, WGPUBufferUsage 
 void write_buffer(DeviceState &state, WGPUBuffer buffer, std::span<const std::byte> bytes) {
   const Procs &p = procs();
   const size_t whole = bytes.size() / 4 * 4;
-  if (whole) p.QueueWriteBuffer(state.queue.get(), buffer, 0, bytes.data(), whole);
+  for (size_t at = 0; at < whole;) {
+    const size_t piece = std::min(whole - at, upload_budget);
+    if (state.queued_upload_bytes + piece > upload_budget) drain_uploads(state);
+    p.QueueWriteBuffer(state.queue.get(), buffer, at, bytes.data() + at, piece);
+    state.queued_upload_bytes += piece;
+    at += piece;
+  }
   if (whole == bytes.size()) return;
   std::byte last[4] = {};
   std::memcpy(last, bytes.data() + whole, bytes.size() - whole);

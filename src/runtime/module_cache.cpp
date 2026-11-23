@@ -20,8 +20,30 @@ constexpr std::uintmax_t limit = std::uintmax_t{512} << 20;
 constexpr auto stale_temp = std::chrono::hours(1);
 constexpr std::string_view temp_prefix = ".tmp-";
 
-bool is_key(std::string_view name) {
-  return name.size() == hex_digest && name.find_first_not_of("0123456789abcdef") == name.npos;
+bool is_hex(std::string_view name, size_t digits) {
+  return name.size() == digits && name.find_first_not_of("0123456789abcdef") == name.npos;
+}
+
+bool is_key(std::string_view name) { return is_hex(name, hex_digest); }
+
+bool is_old_ptx_temp(std::string_view name) {
+  if (!name.starts_with(temp_prefix)) return false;
+  name.remove_prefix(temp_prefix.size());
+  int groups = 0;
+  for (size_t at = 0;; ++groups) {
+    const auto end = std::min(name.find('-', at), name.size());
+    const auto group = name.substr(at, end - at);
+    if (group.empty() || group.find_first_not_of("0123456789abcdef") != group.npos) return false;
+    if (end == name.size()) return groups == 2;
+    at = end + 1;
+  }
+}
+
+// The PTX cache wrote these before it moved to these records (#193), each
+// staged in a .tmp-<hex>-<hex>-<hex> directory; nothing reads them.
+bool is_old_ptx(std::string_view name) {
+  constexpr std::string_view suffix = ".ptx-cache";
+  return name.ends_with(suffix) && is_hex(name.substr(0, name.size() - suffix.size()), 16);
 }
 
 std::optional<std::string> read_file(const fs::path &file) {
@@ -59,9 +81,14 @@ void trim(const fs::path &directory) {
     const auto used = item.last_write_time(ec);
     if (ec)
       continue;
-    if (name.starts_with(temp_prefix)) {
-      if (now - used > stale_temp)
+    if (is_old_ptx(name)) {
+      fs::remove(item.path(), ec);
+    } else if (name.starts_with(temp_prefix)) {
+      if (now - used > stale_temp) {
+        if (is_old_ptx_temp(name) && !item.is_symlink(ec) && item.is_directory(ec))
+          fs::remove(item.path() / "entry", ec);
         fs::remove(item.path(), ec);
+      }
     } else if (is_key(name) && item.is_regular_file(ec)) {
       const auto size = item.file_size(ec);
       if (ec)

@@ -1,0 +1,4 @@
+whole stagger 300 s, started 08:18:38, load 1.03 1.31 2.13, commit 97d27dd6 with 21 files changed or added
+A (build/a) exit 0 wall 737 s, ended 737 s after the start
+B (build/b) exit 0 wall 1174 s, ended 1474 s after the start
+both done in 1474 s, load 1.11 1.93 2.40

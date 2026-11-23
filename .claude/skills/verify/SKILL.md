@@ -31,7 +31,7 @@ leaves a directory under `src/` without its own row.
 | `src/frontend/resident_training*` | `residency`, `hardware` |
 | `src/compiler/` | `unit`, `backend`, `deep`, `fuzz`, `schedule`, `source` |
 | `src/compiler/program_plan*` | `execution` |
-| `src/render/` | `unit`, `backend`, `fuzz` |
+| `src/render/` | `unit`, `backend`, `fuzz`, `execution` |
 | `src/runtime/` | `jit`, `execution` |
 | `src/runtime/schedule_search*` | `schedule` |
 | `src/backends/cuda/` | `cuda`, `hardware` |
@@ -113,8 +113,11 @@ Several agents build, test and time on the same machine.
   If `find /tmp/intellect-quiet.wanted -mmin -45` prints it, another agent is
   waiting to take timings. Wait until the file is gone.
 - Hold `/tmp/intellect-quiet.lock` shared for every build and test run. When a
-  run includes `hardware` tests, take `/tmp/intellect-gpu.lock` after it. CTest's
-  GPU slots hold only within one `ctest` run.
+  run includes `hardware` tests, take `/tmp/intellect-gpu.lock` after it, for
+  the whole run. CTest's GPU slots hold only within one `ctest` run, and on
+  the RTX 3060 Ti and the RTX 5070 a run's GPU tests held the GPU for nearly
+  all of it, so taking the lock per test did not finish two runs sooner
+  (`docs/testing.md`, "The GPU lock").
 - Unless you know the machine is yours alone, build with `--parallel 3` and
   test with `--parallel 4`.
 - To time something, create `/tmp/intellect-quiet.wanted`, then take the quiet
@@ -134,6 +137,16 @@ Several agents build, test and time on the same machine.
   )
   ```
 
+  A `sh` script that traps nothing skips its EXIT trap when a signal ends it,
+  and a trapped signal runs only after the current foreground command ends, so
+  trap INT and TERM. A script that creates the file later, as the dated
+  `run_passes.sh` scripts do after 30 minutes of waiting, writes its PID to a
+  new file next to it and links that into place, then removes its own name
+  (`echo $$ > FILE.$$ && ln FILE.$$ FILE; rm -f FILE.$$`). The request then
+  appears whole, with a fresh time, or not at all, and the link fails if
+  another timer's file is there. On exit it removes the file only if it still
+  holds that PID.
+
   Wrap only a command that takes neither lock itself, or it waits on your own
   lock forever. Many dated `benchmarks/*/run_passes.sh` scripts, or the
   programs they run, take a lock themselves, so read both before you wrap one.
@@ -151,8 +164,7 @@ failed. Configure every prerequisite the machine has, and require it:
 cmake --preset debug -DBUILD_TESTING=ON -DINTELLECT_ENABLE_CUDA=ON \
     -DINTELLECT_TORCH_PYTHON="$TORCH_PYTHON" -DINTELLECT_CHROMIUM="$CHROMIUM" \
     -DINTELLECT_REQUIRE_CUDA_TESTS=ON -DINTELLECT_REQUIRE_NERVE_TESTS=ON \
-    -DINTELLECT_REQUIRE_WEBGPU_TESTS=ON -DINTELLECT_REQUIRE_TORCH=ON \
-    -DINTELLECT_REQUIRE_LLVM=ON
+    -DINTELLECT_REQUIRE_WEBGPU_TESTS=ON -DINTELLECT_REQUIRE_TORCH=ON
 export INTELLECT_DAWN="$DAWN"
 ```
 

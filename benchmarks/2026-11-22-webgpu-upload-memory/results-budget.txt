@@ -1,0 +1,17 @@
+# upload_probe.cpp on a build of this change whose budget came from a temporary EXP_BUDGET_MB
+# variable (since removed), then on main; 3 rounds under the exclusive quiet lock and the GPU lock.
+round 1 budget 16: before=1240MB after=1304MB first=353.2ms out=2.01327e+09
+round 1 budget 64: before=1240MB after=1496MB first=327.3ms out=2.01327e+09
+round 1 budget 256: before=1240MB after=1880MB first=320.1ms out=2.01327e+09
+round 1 budget 1024: before=1240MB after=3292MB first=319.5ms out=2.01327e+09
+round 1 main: before=1240MB after=3292MB first=329.0ms out=2.01327e+09
+round 2 budget 16: before=1240MB after=1303MB first=347.6ms out=2.01327e+09
+round 2 budget 64: before=1240MB after=1496MB first=322.6ms out=2.01327e+09
+round 2 budget 256: before=1240MB after=1880MB first=319.8ms out=2.01327e+09
+round 2 budget 1024: before=1240MB after=3291MB first=317.6ms out=2.01327e+09
+round 2 main: before=1240MB after=3292MB first=330.1ms out=2.01327e+09
+round 3 budget 16: before=1240MB after=1304MB first=337.3ms out=2.01327e+09
+round 3 budget 64: before=1240MB after=1495MB first=324.1ms out=2.01327e+09
+round 3 budget 256: before=1240MB after=1880MB first=321.1ms out=2.01327e+09
+round 3 budget 1024: before=1240MB after=3291MB first=320.8ms out=2.01327e+09
+round 3 main: before=1240MB after=3292MB first=327.5ms out=2.01327e+09

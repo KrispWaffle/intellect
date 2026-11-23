@@ -169,7 +169,7 @@ inline float host_split_sum(const std::vector<float> &terms, size_t partials = 8
   return host_group_sum(terms, {partials});
 }
 
-inline size_t host_split_partials(size_t n) { return n >= 1024 ? 32 : n >= 128 ? 16 : 8; }
+inline size_t host_split_partials(size_t n) { return n >= 128 ? 16 : 8; }
 
 inline HostTensor host_reduce(const HostTensor &a, ReduceKind kind,
                               const std::vector<int> &axes, bool keepdims) {
@@ -202,7 +202,7 @@ inline HostTensor host_reduce(const HostTensor &a, ReduceKind kind,
     if (seen == axes.size() && !reduced[i] && a.shape[i] != 1)
       trailing = false;
   }
-  const bool split = host_split_sums && (!host_split_groups.empty() || (r >= 32 && trailing)) &&
+  const bool split = host_split_sums && (!host_split_groups.empty() || (r >= 16 && trailing)) &&
                      (kind == ReduceKind::Sum || kind == ReduceKind::Mean);
   size_t next = 0;
   host_each(kept_shape, [&](const std::vector<int> &kept) {

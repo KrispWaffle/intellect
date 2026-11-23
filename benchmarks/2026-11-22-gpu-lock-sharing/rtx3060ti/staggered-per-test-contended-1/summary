@@ -1,0 +1,4 @@
+after stagger 300 s start 07:46:43 load 0.88 2.44 3.12 commit aa3d6619
+debug exit 0 wall 1478 s, ended 1478 s after start
+measure exit 0 wall 1420 s, ended 1720 s after start
+after both done in 1720 s, load 2.52 2.39 3.22

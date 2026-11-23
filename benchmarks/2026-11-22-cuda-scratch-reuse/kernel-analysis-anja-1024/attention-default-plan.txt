@@ -1,0 +1,3 @@
+stage 0 -> buffer 5 ADD %32 [1024,1024] schedule=split(0,1024)+local(0,16)+unroll(0,4)+local(3,16)+unroll(3,4)+share(6,16) compute=%30 reads=[0,1,2,3] strict 64x64x16 register-tiled matmul reads a transposed operand in place; fused matmul epilogue
+stage 1 -> buffer 6 DIV %38 [1024,1024] schedule=cuda_tree_row threads=256 reads=[5] row group with tree sums
+stage 2 -> buffer 7 MATMUL %39 [1024,1024] schedule=split(0,1024)+local(0,16)+unroll(0,4)+local(3,16)+unroll(3,4)+share(6,16) reads=[4,6] strict 64x64x16 register-tiled matmul

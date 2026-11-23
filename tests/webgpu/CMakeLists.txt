@@ -6,6 +6,8 @@ set(webgpu_required)
 if(INTELLECT_REQUIRE_WEBGPU_TESTS)
     set(webgpu_required --require)
 endif()
+intellect_add_test(webgpu.wgsl TIMEOUT 300 LABELS webgpu source
+    COMMAND intellect_webgpu_source_tests --dawn ${webgpu_required} PROPERTIES SKIP_RETURN_CODE 77)
 intellect_add_test_program(intellect_webgpu_tests NUMERIC_CASES SOURCES hardware_tests.cpp)
 intellect_add_test(webgpu.hardware GPU TIMEOUT 600 LABELS webgpu
     COMMAND intellect_webgpu_tests ${webgpu_required} PROPERTIES SKIP_RETURN_CODE 77)

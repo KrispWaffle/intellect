@@ -211,5 +211,56 @@ class VerifySkill(unittest.TestCase):
                          ["verify skill: no table with the header | Changed path | Labels |"])
 
 
+class LibraryTests(unittest.TestCase):
+    TESTED = {"intellect_core": {"src/a.cpp": ("CXX flag -O2", "define X=1"), "src/b.cpp": ("CXX flag -O2",)},
+              "intellect_tests": {"tests/t.cpp": ("CXX flag -O2",)}}
+
+    def built(self, **changes):
+        built = copy.deepcopy({"intellect_core": self.TESTED["intellect_core"]})
+        built["intellect_core"].update(changes)
+        return built
+
+    def test_same_flags_pass(self):
+        self.assertEqual(policy.compile_differences(self.TESTED, self.built(), "BUILD_TESTING=OFF"), [])
+
+    def test_test_only_define_fails(self):
+        self.assertEqual(policy.compile_differences(self.TESTED, self.built(**{"src/b.cpp": ()}), "users"),
+                         ["users: intellect_core compiles 1 of 2 sources differently, such as src/b.cpp: "
+                          "with tests adds ['CXX flag -O2'] and lacks []"])
+
+    def test_user_only_flag_fails(self):
+        problems = policy.compile_differences(
+            self.TESTED, self.built(**{"src/a.cpp": ("CXX flag -O2", "define X=1", "define Y")}), "users")
+        self.assertEqual(len(problems), 1)
+        self.assertIn("lacks ['define Y']", problems[0])
+
+    def test_reordered_flags_fail(self):
+        problems = policy.compile_differences(
+            self.TESTED, self.built(**{"src/a.cpp": ("define X=1", "CXX flag -O2")}), "users")
+        self.assertEqual(len(problems), 1)
+        self.assertIn("with tests orders them ['CXX flag -O2', 'define X=1']", problems[0])
+
+    def test_other_sources_fail(self):
+        problems = policy.compile_differences(self.TESTED, self.built(**{"src/c.cpp": ("CXX flag -O2",)}), "users")
+        self.assertEqual(problems, ["users: intellect_core compiles other sources than with tests: ['src/c.cpp']"])
+
+    def test_target_missing_with_tests_fails(self):
+        self.assertEqual(policy.compile_differences({}, self.built(), "users"),
+                         ["users: intellect_core is not built with tests"])
+
+    def test_configuration_without_the_library_fails(self):
+        self.assertEqual(policy.missing_library({"with tests": self.TESTED, "add_subdirectory()": {}}),
+                         ["add_subdirectory(): builds no intellect_core"])
+
+    def test_cache_options_keep_user_entries(self):
+        with tempfile.TemporaryDirectory() as directory:
+            (Path(directory) / "CMakeCache.txt").write_text(
+                "CMAKE_GENERATOR:INTERNAL=Ninja\nCMAKE_BUILD_TYPE:STRING=Debug\n"
+                "INTELLECT_ENABLE_CUDA:STRING=ON\nINTELLECT_CUDA_ENABLED:INTERNAL=ON\n"
+                "CMAKE_INSTALL_PREFIX:PATH=/usr/local\n// a comment\n")
+            self.assertEqual(policy.cache_options(Path(directory)),
+                             ["-G", "Ninja", "-DCMAKE_BUILD_TYPE:STRING=Debug", "-DINTELLECT_ENABLE_CUDA:STRING=ON"])
+
+
 if __name__ == "__main__":
     unittest.main(verbosity=1)

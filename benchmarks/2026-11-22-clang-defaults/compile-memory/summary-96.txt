@@ -1,0 +1,5 @@
+kernel  files  max_file_GiB  sum_GiB  max_concurrent_GiB  wall_s  slowest_file_s  failed
+predict  17  0.177  2.879  2.879  5.1  5.1  0
+loss  17  0.176  2.880  2.880  4.8  4.8  0
+train  16  0.306  4.849  4.849  22.0  22.0  0
+largest file 0.306 GiB is 0.02 of the 14.9806 GiB limit

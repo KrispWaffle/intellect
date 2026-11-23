@@ -32,8 +32,9 @@ std::filesystem::path default_jit_cache_directory();
 std::uint64_t default_compile_memory_limit();
 
 struct JitOptions {
-  // Executable path or name, not a shell command. Empty uses the configured
-  // INTELLECT_JIT_CLANG (LLVM) or INTELLECT_JIT_CC (C/ASM), then searches PATH.
+  // clang's executable path or name, not a shell command, for every backend.
+  // Empty uses the configured INTELLECT_JIT_CLANG, then clang on PATH. A
+  // compiler that is not clang fails the compile with an error that says so.
   std::filesystem::path compiler;
   // Empty uses temp_directory_path(). On POSIX it must belong to this user or
   // root, and must not be world-writable without the sticky bit.
@@ -41,10 +42,10 @@ struct JitOptions {
   std::chrono::milliseconds compile_timeout{60000};
   bool keep_artifacts = false;
   // Modules built before, by any process, keyed by the compiler (its path and
-  // its file's path, size and modification time), its arguments and every
-  // source byte. A hit starts no compiler. Empty disables the cache; cache
-  // errors never fail a build, and a record the loader cannot take is
-  // compiled again.
+  // its file's path, size and modification time), its arguments, on x86-64 the
+  // CPU that -march=native compiles for, and every source byte. A hit starts
+  // no compiler. Empty disables the cache; cache errors never fail a build,
+  // and a record the loader cannot take is compiled again.
   // Anyone who can write this directory can run code in this process.
   std::filesystem::path compile_cache_directory = default_jit_cache_directory();
   // On Linux x86-64 the compiler writes an object per source, which the JIT

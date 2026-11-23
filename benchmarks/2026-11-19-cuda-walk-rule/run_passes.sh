@@ -15,8 +15,9 @@ SWEEP=$PWD/walk_sweep.cpp
 cd "$1" || exit 1
 shift
 CACHE=$(mktemp -d) || exit 1
-wanted=0
-trap 'rm -rf "$CACHE"; [ $wanted -eq 0 ] || rm -f /tmp/intellect-quiet.wanted' EXIT
+REQUEST=/tmp/intellect-quiet.wanted
+trap 'rm -rf "$CACHE" "$REQUEST.$$"; [ "$(cat $REQUEST 2> /dev/null)" = $$ ] && rm -f $REQUEST' EXIT
+trap 'exit 1' INT TERM
 flock -s /tmp/intellect-quiet.lock "$INTELLECT" --cache-dir "$CACHE" "$SWEEP" --none \
   > compile.log 2>&1 || { cat compile.log; exit 1; }
 PROGRAM=$(echo "$CACHE"/*/program)
@@ -40,9 +41,9 @@ for pass in "$@"; do
     while [ $calm -lt 3 ]; do
       if quiet; then calm=$((calm + 1)); else calm=0; sleep 30; fi
       [ $calm -gt 0 ] && [ $calm -lt 3 ] && sleep 30
-      if [ $wanted -eq 0 ] && [ $(($(date +%s) - waited)) -ge 1800 ]; then
-        touch /tmp/intellect-quiet.wanted
-        wanted=1
+      if [ $(($(date +%s) - waited)) -ge 1800 ]; then
+        echo $$ > "$REQUEST.$$" && ln "$REQUEST.$$" $REQUEST 2> /dev/null
+        rm -f "$REQUEST.$$"
       fi
     done
     before=$(cut -d' ' -f1-3 /proc/loadavg)

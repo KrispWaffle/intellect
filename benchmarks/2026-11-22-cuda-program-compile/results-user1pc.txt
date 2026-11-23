@@ -1,0 +1,75 @@
+ 03:41:29 up 12 days,  4:43,  2 users,  load average: 1.74, 1.85, 1.84
+NVIDIA GeForce RTX 3060 Ti, 575.57.08
+== train-2 stages driver cache cold process 1, load 1.74 1.85 1.84
+stages modules 305 nvrtc_ms 3942.1 load_ms 1699.0 ptx_cache stored
+== train-2 stages driver cache warm process 1, load 1.68 1.83 1.84
+stages modules 305 nvrtc_ms 1541.4 load_ms 6.9 ptx_cache read_ms 3.615452
+== train-2 merged driver cache cold process 1, load 1.68 1.83 1.84
+merged modules 1 nvrtc_ms 831.8 load_ms 783.8 ptx_cache stored
+== train-2 merged driver cache warm process 1, load 1.78 1.85 1.85
+merged modules 1 nvrtc_ms 46.1 load_ms 3.1 ptx_cache read_ms 2.272371
+== forward-2 stages driver cache cold process 1, load 1.78 1.85 1.85
+stages modules 55 nvrtc_ms 882.0 load_ms 478.9 ptx_cache stored
+== forward-2 stages driver cache warm process 1, load 1.78 1.85 1.85
+stages modules 55 nvrtc_ms 291.2 load_ms 1.6 ptx_cache read_ms 1.106502
+== forward-2 merged driver cache cold process 1, load 1.72 1.84 1.84
+merged modules 1 nvrtc_ms 358.1 load_ms 329.2 ptx_cache stored
+== forward-2 merged driver cache warm process 1, load 1.72 1.84 1.84
+merged modules 1 nvrtc_ms 19.4 load_ms 0.9 ptx_cache read_ms 0.915434
+== train-4 stages driver cache cold process 1, load 1.72 1.84 1.84
+stages modules 557 nvrtc_ms 7326.8 load_ms 3248.5 ptx_cache stored
+== train-4 stages driver cache warm process 1, load 1.61 1.81 1.83
+stages modules 557 nvrtc_ms 2850.1 load_ms 13.0 ptx_cache read_ms 6.862781
+== train-4 merged driver cache cold process 1, load 1.56 1.80 1.83
+merged modules 1 nvrtc_ms 1568.4 load_ms 1423.0 ptx_cache stored
+== train-4 merged driver cache warm process 1, load 1.52 1.78 1.82
+merged modules 1 nvrtc_ms 78.9 load_ms 5.7 ptx_cache read_ms 4.196292
+== train-2 stages driver cache cold process 2, load 1.52 1.78 1.82
+stages modules 305 nvrtc_ms 3920.7 load_ms 1695.7 ptx_cache stored
+== train-2 stages driver cache warm process 2, load 1.63 1.80 1.83
+stages modules 305 nvrtc_ms 1550.2 load_ms 7.1 ptx_cache read_ms 3.703758
+== train-2 merged driver cache cold process 2, load 1.63 1.80 1.83
+merged modules 1 nvrtc_ms 835.0 load_ms 788.1 ptx_cache stored
+== train-2 merged driver cache warm process 2, load 1.58 1.79 1.82
+merged modules 1 nvrtc_ms 46.7 load_ms 3.1 ptx_cache read_ms 2.232031
+== forward-2 stages driver cache cold process 2, load 1.58 1.79 1.82
+stages modules 55 nvrtc_ms 879.6 load_ms 478.0 ptx_cache stored
+== forward-2 stages driver cache warm process 2, load 1.58 1.79 1.82
+stages modules 55 nvrtc_ms 284.7 load_ms 1.6 ptx_cache read_ms 1.141127
+== forward-2 merged driver cache cold process 2, load 1.58 1.79 1.82
+merged modules 1 nvrtc_ms 344.9 load_ms 316.6 ptx_cache stored
+== forward-2 merged driver cache warm process 2, load 1.58 1.79 1.82
+merged modules 1 nvrtc_ms 18.8 load_ms 0.9 ptx_cache read_ms 0.864047
+== train-4 stages driver cache cold process 2, load 1.58 1.79 1.82
+stages modules 557 nvrtc_ms 7221.9 load_ms 3238.3 ptx_cache stored
+== train-4 stages driver cache warm process 2, load 1.57 1.78 1.82
+stages modules 557 nvrtc_ms 2834.9 load_ms 13.2 ptx_cache read_ms 6.882834
+== train-4 merged driver cache cold process 2, load 1.52 1.77 1.81
+merged modules 1 nvrtc_ms 1557.8 load_ms 1430.7 ptx_cache stored
+== train-4 merged driver cache warm process 2, load 1.48 1.75 1.81
+merged modules 1 nvrtc_ms 78.0 load_ms 5.7 ptx_cache read_ms 4.104643
+== train-2 stages driver cache cold process 3, load 1.48 1.75 1.81
+stages modules 305 nvrtc_ms 3941.3 load_ms 1724.9 ptx_cache stored
+== train-2 stages driver cache warm process 3, load 1.44 1.74 1.80
+stages modules 305 nvrtc_ms 1577.2 load_ms 7.0 ptx_cache read_ms 3.645889
+== train-2 merged driver cache cold process 3, load 1.44 1.74 1.80
+merged modules 1 nvrtc_ms 840.4 load_ms 786.0 ptx_cache stored
+== train-2 merged driver cache warm process 3, load 1.41 1.73 1.80
+merged modules 1 nvrtc_ms 47.8 load_ms 3.2 ptx_cache read_ms 2.304614
+== forward-2 stages driver cache cold process 3, load 1.41 1.73 1.80
+stages modules 55 nvrtc_ms 887.2 load_ms 480.4 ptx_cache stored
+== forward-2 stages driver cache warm process 3, load 1.41 1.73 1.80
+stages modules 55 nvrtc_ms 284.9 load_ms 1.7 ptx_cache read_ms 1.147255
+== forward-2 merged driver cache cold process 3, load 1.41 1.73 1.80
+merged modules 1 nvrtc_ms 347.5 load_ms 316.5 ptx_cache stored
+== forward-2 merged driver cache warm process 3, load 1.41 1.73 1.80
+merged modules 1 nvrtc_ms 19.7 load_ms 1.0 ptx_cache read_ms 0.902083
+== train-4 stages driver cache cold process 3, load 1.41 1.73 1.80
+stages modules 557 nvrtc_ms 7241.4 load_ms 3313.1 ptx_cache stored
+== train-4 stages driver cache warm process 3, load 1.50 1.74 1.80
+stages modules 557 nvrtc_ms 2855.1 load_ms 13.9 ptx_cache read_ms 7.093858
+== train-4 merged driver cache cold process 3, load 1.62 1.76 1.81
+merged modules 1 nvrtc_ms 1579.6 load_ms 1440.8 ptx_cache stored
+== train-4 merged driver cache warm process 3, load 1.57 1.75 1.81
+merged modules 1 nvrtc_ms 82.8 load_ms 5.9 ptx_cache read_ms 4.186048
+ 03:43:05 up 12 days,  4:45,  2 users,  load average: 1.57, 1.75, 1.81

@@ -6,6 +6,9 @@
 #include <limits>
 #include <optional>
 #include <vector>
+#if defined(_MSC_VER) && defined(_M_X64)
+#include <intrin.h>
+#endif
 
 namespace {
 using namespace schedule_detail;
@@ -120,7 +123,7 @@ LaneFit lane_fit(const IOpPtr &operand, size_t dim, const Stored &stored) {
       continue;
     if (node->op == Op::PAD)
       return LaneFit::None;
-    math |= calls_math_library(*node);
+    math |= calls_math_function(*node);
     const bool view = !is_elementwise(*node) && node->op != Op::EXPAND;
     for (const auto &source : node->src)
       pending.push_back({source.get(), below_view || view});
@@ -359,14 +362,12 @@ StageSchedule wgsl_reduction(const StagePlan &stage, const Stored &stored, std::
   return group_sum(stage, threads);
 }
 
-constexpr int cpu_split_sum_min_terms = 32;
+constexpr int cpu_split_sum_min_terms = 16;
 constexpr std::uint64_t cpu_split_sum_16_min_terms = 128;
-constexpr std::uint64_t cpu_split_sum_32_min_terms = 1024;
+constexpr int cpu_math_sum_partials = 8;
 
 int cpu_split_sum_partials(std::uint64_t terms) {
-  return terms >= cpu_split_sum_32_min_terms   ? 32
-         : terms >= cpu_split_sum_16_min_terms ? 16
-                                               : cpu_split_sum_lanes;
+  return terms >= cpu_split_sum_16_min_terms ? 16 : cpu_split_sum_lanes;
 }
 constexpr int cpu_output_lanes_min_terms = 4;
 
@@ -400,10 +401,9 @@ StageSchedule cpu_reduction(const StagePlan &stage, const Stored &stored, std::s
   const Reduction r(stage);
   if (r.sums && r.outputs) {
     if (r.trailing && r.terms >= cpu_split_sum_min_terms) {
-      if (calls_math_library(*r.node.src[0], stored))
-        return scalar(reason, "sequential sum of math library calls");
       reason = "split CPU sum";
-      return group_sum(stage, cpu_split_sum_partials(r.terms));
+      return group_sum(stage, calls_math_function(*r.node.src[0], stored) ? cpu_math_sum_partials
+                                                                          : cpu_split_sum_partials(r.terms));
     }
     if (!r.trailing && r.terms >= cpu_output_lanes_min_terms)
       if (auto lanes = cpu_output_lanes(stage, r, stored)) {
@@ -414,21 +414,30 @@ StageSchedule cpu_reduction(const StagePlan &stage, const Stored &stored, std::s
   return scalar(reason, "scalar elementwise or reduction stage");
 }
 
-constexpr std::uint64_t cpu_narrow_lanes_min_k = 32;
-
 StageSchedule cpu_matmul(const StagePlan &stage, genType backend, std::string &reason) {
   if (const char *why = no_matmul_nest(stage))
     return scalar(reason, why);
   const Matmul mm(*stage.compute);
   const int lanes = mm.n % 32 == 0 ? 32 : mm.n % 16 == 0 ? 16 : mm.n % 8 == 0 ? 8 : 4;
-  if (lanes == 4 && (mm.k < cpu_narrow_lanes_min_k || mm.batches * mm.m * mm.n < 4))
+  if (lanes == 4 && mm.batches * mm.m * mm.n < 4)
     return scalar(reason, "matmul too small for 4 CPU lanes");
   reason = "CPU matmul output block";
   StagePlan laned = stage;
   laned.schedule = unroll_flat(lanes);
-  // Two rows share each load of the right operand. GCC ran them faster on
-  // every such C shape measured; clang lost on most LLVM ones (#95).
-  if (backend == genType::C && lanes >= 8 && std::uint64_t(lanes) < mm.n && mm.m % 2 == 0)
+  // Two rows share each load of the right operand. clang with -march=native
+  // ran them faster on every C shape measured with AVX-512 (32 vector
+  // registers), and slower on most LLVM ones, which stay on the base ISA. With
+  // AVX2's 16 registers (an i7-12700, clang 18), two rows ran 1.44 to 1.90
+  // times as long where K x N is below 16,384, 0.76 to 1.48 from there to
+  // 262,143 (the same size flipping with the batch), and 0.73 and 0.64 at
+  // 512^3 and 1024^3, the largest timed. From 65,536 they ran the 105 shapes
+  // in 1.04 of the faster plan's total time, against 1.25 with one row
+  // everywhere and 1.10 with two. Larger K x N keeps two rows. Where the
+  // lanes span the whole row, two rows also ran faster alone, but they made a
+  // transformer's training step 42% more C and its cache hit 35% slower for
+  // no gain in its run time (benchmarks/2026-11-22-clang-defaults/cpu-matmul).
+  if (backend == genType::C && lanes >= 8 && std::uint64_t(lanes) < mm.n && mm.m % 2 == 0 &&
+      cpu_two_matmul_rows(mm.k, mm.n, cpu_32_vector_registers()))
     return unroll_axis(laned, static_cast<int>(stage.value->shape.size()) - 2, 2);
   return laned.schedule;
 }
@@ -496,4 +505,24 @@ StageSchedule default_recipe(const StagePlan &stage, genType backend, const Stor
   }
   return scalar(reason, backend == genType::WGSL ? "WGSL renders other stages as scalar loops"
                                                  : "scalar elementwise or reduction stage");
+}
+
+bool cpu_32_vector_registers() {
+#if defined(__x86_64__) || defined(_M_X64)
+#ifdef _MSC_VER
+  static const bool wide = [] {
+    int regs[4];
+    __cpuidex(regs, 1, 0);
+    if (!(regs[2] & (1 << 27)))
+      return false;
+    __cpuidex(regs, 7, 0);
+    return (regs[1] & (1 << 16)) && (_xgetbv(0) & 0xE6) == 0xE6;
+  }();
+#else
+  static const bool wide = (__builtin_cpu_init(), __builtin_cpu_supports("avx512f"));
+#endif
+  return wide;
+#else
+  return true;
+#endif
 }

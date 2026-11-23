@@ -1,21 +1,20 @@
-file(MAKE_DIRECTORY "${WORK_DIR}")
-set(source "${WORK_DIR}/program.c")
+file(REMOVE_RECURSE "${WORK_DIR}")
 set(program "${WORK_DIR}/program")
 if(CMAKE_HOST_WIN32)
     string(APPEND program ".exe")
 endif()
 
-execute_process(COMMAND "${INTELLECT}" --cache-dir "${CACHE}" "${EXAMPLE}" "${source}"
+execute_process(COMMAND "${INTELLECT}" --cache-dir "${CACHE}" export "${EXAMPLE}" -o "${WORK_DIR}"
+    OUTPUT_VARIABLE log ERROR_VARIABLE log RESULT_VARIABLE result)
+if(NOT result EQUAL 0)
+    message(FATAL_ERROR "exporting ${EXAMPLE} failed: ${result}\n${log}")
+endif()
+execute_process(COMMAND "${CC}" -std=c99 -I "${WORK_DIR}" "${MAIN}" "${WORK_DIR}/normalize.c" -lm -o "${program}"
     RESULT_VARIABLE result)
 if(NOT result EQUAL 0)
-    message(FATAL_ERROR "emit_program failed: ${result}")
+    message(FATAL_ERROR "compiling ${MAIN} with the export failed: ${result}")
 endif()
-execute_process(COMMAND "${CC}" -std=c11 "${source}" -o "${program}"
-    RESULT_VARIABLE result)
-if(NOT result EQUAL 0)
-    message(FATAL_ERROR "compiling ${source} failed: ${result}")
-endif()
-execute_process(COMMAND "${program}" OUTPUT_VARIABLE output RESULT_VARIABLE result)
+execute_process(COMMAND "${program}" WORKING_DIRECTORY "${WORK_DIR}" OUTPUT_VARIABLE output RESULT_VARIABLE result)
 if(NOT result EQUAL 0)
     message(FATAL_ERROR "${program} failed: ${result}")
 endif()

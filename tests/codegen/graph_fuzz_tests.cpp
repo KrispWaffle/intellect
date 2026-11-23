@@ -1,19 +1,13 @@
 #include "codegen/graph_fuzz.hpp"
 #include "support/poison.hpp"
+#include "support/strict_sums.hpp"
 #include <chrono>
 #include <iostream>
 #include <limits>
+#include <map>
 
 namespace fs = std::filesystem;
 namespace {
-std::vector<std::vector<std::vector<float>>> split_sum_references(bool blocked, uint64_t seed, uint64_t steps,
-                                                                   const std::vector<size_t> &terms) {
-  HostSplitSums sums;
-  std::vector<std::vector<std::vector<size_t>>> choices;
-  for (size_t n : terms) choices.push_back({{host_split_partials(n)}, {}});
-  return choice_references(blocked, seed, steps, choices);
-}
-
 std::vector<float> execute(GeneratedKernel generated, const fs::path &compiler, const fs::path &directory,
                            const std::string &context) {
   JitOptions jit;
@@ -23,25 +17,29 @@ std::vector<float> execute(GeneratedKernel generated, const fs::path &compiler, 
   return run_poisoned(JitKernel::compile(std::move(generated), jit), context);
 }
 
-std::string wrong_libm(std::string source, const std::string &function, int arity, int ulps) {
-  std::string types, parameters, arguments;
+std::string wrong_calls(std::string source, const std::string &function, int arity, int ulps) {
+  std::string parameters, arguments;
   for (int i = 0; i < arity; ++i) {
     const std::string separator = i ? ", " : "", a = "a" + std::to_string(i);
-    types += separator + "float";
     parameters += separator + "float " + a;
     arguments += separator + a;
   }
   std::string result = function + "(" + arguments + ")";
   for (int i = 0; i < ulps; ++i) result = "nextafterf(" + result + ", __builtin_inff())";
   size_t calls = 0;
-  for (size_t at = source.find(function + "("); at != std::string::npos; at = source.find(function + "(", at)) {
-    source.insert(at, "wrong_");
-    at += 6 + function.size();
+  const std::string call = " = " + function + "(";
+  for (size_t at = source.find(call); at != std::string::npos; at = source.find(call, at)) {
+    source.insert(at + 3, "wrong_");
+    at += call.size() + 6;
     ++calls;
   }
   check(calls > 0, "the kernel calls " + function);
-  return "float " + function + "(" + types + ");\nfloat nextafterf(float, float);\nstatic float wrong_" + function +
-         "(" + parameters + ") { return " + result + "; }\n" + source;
+  const size_t guard = source.find("#define " + function + " ");
+  const size_t declaration = source.find("float " + function + "(float");
+  check(guard != std::string::npos || declaration != std::string::npos, "the kernel defines or declares " + function);
+  const size_t end = guard != std::string::npos ? source.find("#endif\n", guard) + 7 : source.find('\n', declaration) + 1;
+  return source.insert(end, "float nextafterf(float, float);\nstatic float wrong_" + function + "(" + parameters +
+                                ") { return " + result + "; }\n");
 }
 
 void rejection_cases(const fs::path &root, const fs::path &cc, const fs::path &clang) {
@@ -50,6 +48,7 @@ void rejection_cases(const fs::path &root, const fs::path &cc, const fs::path &c
   std::ofstream trace(directory / "graph.txt");
   trace << std::setprecision(9);
   Graph graph{HostRandom(20261115), {}, trace};
+  c_kernel_math(graph);
   graph.max_elements = 80;
   auto caught = [&](const std::string &family, const Value &kernel, genType backend, uint64_t ulps,
                     const std::string &function = {}, int arity = 0, int wrong_ulps = 0,
@@ -58,7 +57,7 @@ void rejection_cases(const fs::path &root, const fs::path &cc, const fs::path &c
     go.backend = backend;
     go.schedule = ScheduleMode::Baseline;
     auto generated = generate(kernel.tensor, go);
-    if (!function.empty()) generated.source = wrong_libm(generated.source, function, arity, wrong_ulps);
+    if (!function.empty()) generated.source = wrong_calls(generated.source, function, arity, wrong_ulps);
     const auto context = family + " rejection case";
     const auto actual = execute(std::move(generated), backend == genType::LLVM ? clang : cc, directory, context);
     references.insert(references.begin(), kernel.host.values);
@@ -78,15 +77,49 @@ void rejection_cases(const fs::path &root, const fs::path &cc, const fs::path &c
   caught("conv c", split, genType::C, 0);
   caught("conv asm", split, genType::ASM, 0);
   if (!clang.empty()) caught("conv llvm", split, genType::LLVM, 0);
-  caught("math", graph.math(math_function("exp"), graph.input({1, 32})), genType::C, 0, "expf", 1, 1);
-  caught("softmax", graph.softmax(graph.input({2, 40}), 1, false), genType::C, 0, "expf", 1, 1);
-  const auto power = graph.power(graph.input({1, 32}), 2.0f);
+  caught("math", graph.math(math_function("exp"), graph.input({1, 32})), genType::C, 0, "intellect_expf", 1, 1);
+  caught("softmax", graph.softmax(graph.input({2, 40}), 1, false), genType::C, 0, "intellect_expf", 1, 1);
+  const auto power = graph.power(graph.input({1, 32}), 3.0f);
   caught("constant-power", power.value, genType::C, power.ulps, "powf", 2, 2);
   const auto tanh_of_input = graph.math(math_function("tanh"), graph.input({1, 32}));
   auto one_ulp_up = tanh_of_input.host.values;
-  for (float &x : one_ulp_up) x = std::nextafter(x, INFINITY);
-  caught("fold", tanh_of_input, genType::C, 0, "tanhf", 1, 2, {one_ulp_up});
-  check(graph.fold_points == 0, "a math call of inputs is no fold point");
+  for (float &v : one_ulp_up) v = std::nextafter(v, INFINITY);
+  caught("closer reference", tanh_of_input, genType::C, 0, "intellect_tanhf", 1, 2, {one_ulp_up});
+  std::ostringstream discard;
+  Graph library{HostRandom(20261115), {}, discard};
+  library.math(math_function("tanh"), library.input({1, 32}));
+  check(library.fold_points == 0, "a math call of inputs is no fold point");
+}
+
+void sequential_split_case(const fs::path &root, const fs::path &cc) {
+  const auto directory = root / "sequential-split";
+  fs::create_directories(directory);
+  std::ofstream trace(directory / "graph.txt");
+  auto build = [&](std::vector<std::vector<size_t>> orders) {
+    Graph g{HostRandom(20261122), {}, trace};
+    g.max_elements = 4 * 256;
+    g.sum_orders = std::move(orders);
+    const auto x = g.input({4, 256});
+    const auto sum = g.add(::sum(x.tensor, {1}, true), g.reduce_reference(x.host, ReduceKind::Sum, 1, true),
+                           reduce_bound(x, ReduceKind::Sum, 1, true), "sum " + Graph::name(x), Kind::Sum);
+    return std::pair{std::move(g), sum};
+  };
+  const auto [graph, sum] = build({});
+  GenerateOptions go{genType::C};
+  go.schedule = ScheduleMode::Default;
+  const auto generated = generate(sum.tensor, go);
+  const auto orders = planned_sum_orders(generated.plan, graph);
+  check(orders.size() == 1 && !orders[0].empty(), "C Default splits a sum of 256 terms");
+  const auto planned = build(orders).second.host.values;
+  check(planned != sum.host.values, "the split and the sequential order round 256 terms differently");
+  compare(execute(generated, cc, directory, "split sum"), planned, 0, "a split sum in the plan's order");
+  KernelPlan scalar = generated.plan;
+  for (auto &stage : scalar.stages) stage.schedule = {};
+  const auto ignored = execute(render_like(std::move(scalar), generated), cc, directory, "sequential sum");
+  std::cout << "a split sum added in sequence: " << max_ulps(ignored, sum.host.values) << " ulps from the sequential "
+            << "order, " << max_ulps(ignored, planned) << " from the plan's" << std::endl;
+  rejects([&] { compare(ignored, planned, 0, "a kernel that ignores its split"); },
+          "a kernel that adds a split sum's terms in sequence caught");
 }
 
 // GCC 13 at -O2 ran out of memory compiling this stage (#148, seed 5020).
@@ -102,15 +135,13 @@ void relu_maximum_case(const fs::path &root, const fs::path &cc) {
   compare(execute(generate(out.tensor), cc, directory, "relu-maximum"), out.host.values, 0, "relu-maximum");
 }
 
-// GCC 13.3 evaluated tanhf(u) itself under Default, where the max over one
-// element joins the call's stage, on the path where the minimum is u.
 void singleton_max_case(const fs::path &root, const fs::path &cc) {
   const auto directory = root / "singleton-max";
   fs::create_directories(directory);
   std::ofstream trace(directory / "graph.txt");
-  auto build = [&](bool fold) {
+  const auto out = [&] {
     Graph g{HostRandom(632188619), {}, trace};
-    g.folds = {fold};
+    c_kernel_math(g);
     const auto u = g.add(stateless_uniform(tensor(100.0f), {1}, 2), host_uniform(100.0f, 2, {1}), zero_bound({1}),
                          "uniform seed=100 stream=2", Kind::Random);
     const auto s = g.binary('+', g.softmax(g.input({1}), 0, true), u);
@@ -121,18 +152,14 @@ void singleton_max_case(const fs::path &root, const fs::path &cc) {
     const auto top = g.add(reduce(m.tensor, ReduceKind::Max, std::vector<int>{0}, true),
                            host_reduce(m.host, ReduceKind::Max, {0}, true), zero_bound({1}), "max", Kind::Extremum);
     return g.math(math_function("tanh"), top);
-  };
-  const auto computed = build(false), folded = build(true);
-  const auto actual = execute(generate(computed.tensor), cc, directory, "singleton-max");
-  compare(actual,
-          max_ulps(actual, folded.host.values) < max_ulps(actual, computed.host.values) ? folded.host.values
-                                                                                        : computed.host.values,
-          0, "singleton-max");
+  }();
+  compare(execute(generate(out.tensor), cc, directory, "singleton-max"), out.host.values, 0, "singleton-max");
 }
 
 struct Totals {
   size_t family_graphs[static_cast<size_t>(Step::Count)]{};
-  size_t runs = 0, asm_rejections = 0, choice_points = 0, fold_points = 0, split_graphs = 0;
+  size_t runs = 0, asm_rejections = 0, choice_points = 0, planned_points = 0, fold_points = 0, llvm_fold_points = 0,
+         split_graphs = 0;
 };
 
 void run_case(const fs::path &root, const fs::path &cc, const fs::path &clang, const std::string &case_name,
@@ -143,13 +170,31 @@ void run_case(const fs::path &root, const fs::path &cc, const fs::path &clang, c
   std::ofstream trace(directory / "graph.txt");
   trace << std::setprecision(9) << "--seed " << case_seed << " --cases 1 --steps " << steps << '\n';
   Graph graph{HostRandom(case_seed), {}, trace};
+  c_kernel_math(graph);
   const auto outputs = build_case(graph, blocked, case_seed, steps);
   check(static_cast<bool>(trace), "could not write graph trace");
   totals.choice_points += graph.choice_terms.size();
   totals.fold_points += graph.fold_points;
   for (int f = 0; f < static_cast<int>(Step::Count); ++f) totals.family_graphs[f] += graph.families >> f & 1u;
-  const auto split = split_sum_references(blocked, case_seed, steps, graph.choice_terms);
-  const auto sequential = choice_references(blocked, case_seed, steps, {});
+  if (!clang.empty()) {
+    std::ostringstream discard;
+    Graph library{HostRandom(case_seed), {}, discard};
+    build_case(library, blocked, case_seed, steps);
+    totals.llvm_fold_points += library.fold_points;
+  }
+  std::map<std::pair<bool, std::vector<std::vector<size_t>>>, std::vector<std::vector<std::vector<float>>>> references;
+  auto planned = [&](const KernelPlan &plan, bool library_math) -> const std::vector<std::vector<std::vector<float>>> & {
+    auto orders = planned_sum_orders(plan, graph);
+    totals.planned_points += std::ranges::count_if(orders, [](const auto &groups) { return !groups.empty(); });
+    auto key = std::pair{library_math, orders};
+    auto found = references.find(key);
+    if (found == references.end())
+      found = references
+                  .emplace(key, choice_references(blocked, case_seed, steps, orders,
+                                                  library_math ? std::function<void(Graph &)>{} : c_kernel_math))
+                  .first;
+    return found->second;
+  };
   bool splits = false;
   for (auto backend : {genType::C, genType::ASM, genType::LLVM}) {
     if (backend == genType::LLVM && clang.empty()) continue;
@@ -185,9 +230,9 @@ void run_case(const fs::path &root, const fs::path &cc, const fs::path &clang, c
         }
         write(directory / (name + ".source.txt"), generated.source);
         write(directory / (name + ".plan.txt"), pretty_print_plan(generated.plan));
+        const bool library_math = backend == genType::LLVM;
+        const auto &candidates = planned(generated.plan, library_math)[k];
         const auto actual = execute(std::move(generated), backend == genType::LLVM ? clang : cc, directory, context);
-        const bool default_split_sums = schedule == ScheduleMode::Default && backend != genType::ASM;
-        const auto &candidates = default_split_sums ? split[k] : sequential[k];
         compare(actual, *std::ranges::min_element(candidates, {}, [&](const auto &e) { return max_ulps(actual, e); }),
                 output.ulps, context + " reference");
         ++totals.runs;
@@ -231,7 +276,16 @@ int main(int argc, char **argv) {
     compare({above_one}, {1}, 1, "one ulp within one ulp");
     rejects([&] { compare({std::nextafter(above_one, 2.0f)}, {1}, 1, "negative control"); },
             "two-ulp difference detected at one ulp");
+    size_t failures = 0, reached = 0;
+    for (int i = 0; i < 3; ++i)
+      each_case(failures, "negative control " + std::to_string(i), [&] {
+        check(i != 1, "a failed precondition");
+        ++reached;
+        check(i != 2, "a failed check");
+      });
+    check(failures == 2 && reached == 2, "each_case counts every failing case and ends a case at its failure");
     rejection_cases(root, cc, clang);
+    sequential_split_case(root, cc);
     relu_maximum_case(root, cc);
     singleton_max_case(root, cc);
     constexpr int kinds = static_cast<int>(Step::Count);
@@ -254,7 +308,9 @@ int main(int argc, char **argv) {
     std::cout << "Graph fuzz: " << cases << " small graphs + 1 blocked matmul + 1 pinned, " << totals.runs
               << " native executions, " << totals.asm_rejections
               << " asm variants rejected for calling the math library, " << totals.choice_points
-              << " sum choice points, " << totals.fold_points << " fold points, " << checks << " checks\n";
+              << " sum choice points (" << totals.planned_points << " in a plan's order, counted per run), "
+              << totals.fold_points << " fold points in C's references and " << totals.llvm_fold_points
+              << " in LLVM's, " << checks << " checks\n";
     return 0;
   } catch (const std::exception &e) {
     std::cerr << "Graph fuzz failure: " << e.what() << '\n';

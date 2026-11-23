@@ -592,7 +592,7 @@ public:
         }
       }
     }
-    check(splits == backends * 40, "native kernels with split sums: " + std::to_string(splits));
+    check(splits == backends * 46, "native kernels with split sums: " + std::to_string(splits));
     unstored_product_runs(cc, clang);
   }
 

@@ -36,10 +36,12 @@ inline void log_stages(GeneratedKernel &k, const std::filesystem::path &log,
   const std::string path = log.generic_string();
   if (k.backend != genType::C || path.find_first_of("\"\\") != std::string::npos)
     throw std::invalid_argument("log_stages needs C source and a plain log path");
+  const std::string one_per_process =
+      "__attribute__((weak)) unsigned long stage_log_clock;\n"
+      "__attribute__((weak)) int stage_log_threads, stage_log_lock;\n"
+      "__attribute__((weak)) _Thread_local int stage_log_thread;\n";
   std::string head =
-      "#include <stdio.h>\n#include <time.h>\n#ifndef STAGE_LOG\n#define STAGE_LOG\n"
-      "static unsigned long stage_log_clock;\nstatic int stage_log_threads, stage_log_lock;\n"
-      "static _Thread_local int stage_log_thread;\n"
+      "#include <stdio.h>\n#include <time.h>\n#ifndef STAGE_LOG\n#define STAGE_LOG\n" + one_per_process +
       "static void stage_log_wait(unsigned long long *entered, unsigned long long alone,\n"
       "                           int seconds, const char *name) {\n"
       "  struct timespec start, now;\n"

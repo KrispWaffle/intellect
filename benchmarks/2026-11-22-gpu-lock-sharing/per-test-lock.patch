@@ -1,0 +1,800 @@
+diff --git a/.claude/skills/verify/SKILL.md b/.claude/skills/verify/SKILL.md
+index a45655b3..5e43316f 100644
+--- a/.claude/skills/verify/SKILL.md
++++ b/.claude/skills/verify/SKILL.md
+@@ -65,6 +65,7 @@ leaves a directory under `src/` without its own row.
+ | `tests/tools/`, `tools/`, `scripts/`, `cmake/`, `CMakeLists.txt`, `tests/CMakeLists.txt`, `CMakePresets.json`, `.github/workflows/`, `docs/testing.md`, `.claude/skills/verify/` | `tools` |
+ | `tools/run_tests.py`, `tools/neuron_driver.c` | `unit`, `backend`, `cli` |
+ | `tools/run_cuda_test.py` | `cuda`, `hardware` |
++| `tools/gpu_lock.py` | `tools`, `hardware` |
+ | `scripts/fetch_dawn.py` | `webgpu`, `hardware` |
+ | `tools/expect_output.py` | `examples` |
+ 
+@@ -92,11 +93,12 @@ flock -s /tmp/intellect-quiet.lock ctest --preset debug --parallel 4 --output-on
+ `ctest` does not build, so build after every edit. Add `-N` to list the
+ selection without running it.
+ 
+-If the union contains `hardware`, leave `hardware` out of `-L`, drop
+-`-LE '^hardware$'`, and take the GPU lock as well:
++If the union contains `hardware`, leave `hardware` out of `-L` and drop
++`-LE '^hardware$'`. Each GPU test takes the GPU lock itself, so the command
++keeps only the quiet lock:
+ 
+ ```sh
+-flock -s /tmp/intellect-quiet.lock flock /tmp/intellect-gpu.lock \
++flock -s /tmp/intellect-quiet.lock \
+     ctest --preset debug --parallel 4 --output-on-failure -L '^(cuda|nerve)$'
+ ```
+ 
+@@ -112,9 +114,11 @@ Several agents build, test and time on the same machine.
+ - Before you start a build or a test run, look for `/tmp/intellect-quiet.wanted`.
+   If `find /tmp/intellect-quiet.wanted -mmin -45` prints it, another agent is
+   waiting to take timings. Wait until the file is gone.
+-- Hold `/tmp/intellect-quiet.lock` shared for every build and test run. When a
+-  run includes `hardware` tests, take `/tmp/intellect-gpu.lock` after it. CTest's
+-  GPU slots hold only within one `ctest` run.
++- Hold `/tmp/intellect-quiet.lock` shared for every build and test run. Don't
++  wrap `ctest` in `/tmp/intellect-gpu.lock`: each GPU test holds its share of
++  the GPU while it runs, so other worktrees' tests overlap yours everywhere
++  but on the GPU (`docs/testing.md`, "Sharing the GPU"). A wrapped run still
++  works, but keeps the GPU from everyone else until it ends.
+ - Unless you know the machine is yours alone, build with `--parallel 3` and
+   test with `--parallel 4`.
+ - To time something, create `/tmp/intellect-quiet.wanted`, then take the quiet
+@@ -134,6 +138,16 @@ Several agents build, test and time on the same machine.
+   )
+   ```
+ 
++  A `sh` script that traps nothing skips its EXIT trap when a signal ends it,
++  and a trapped signal runs only after the current foreground command ends, so
++  trap INT and TERM. A script that creates the file later, as the dated
++  `run_passes.sh` scripts do after 30 minutes of waiting, writes its PID to a
++  new file next to it and links that into place, then removes its own name
++  (`echo $$ > FILE.$$ && ln FILE.$$ FILE; rm -f FILE.$$`). The request then
++  appears whole, with a fresh time, or not at all, and the link fails if
++  another timer's file is there. On exit it removes the file only if it still
++  holds that PID.
++
+   Wrap only a command that takes neither lock itself, or it waits on your own
+   lock forever. Many dated `benchmarks/*/run_passes.sh` scripts, or the
+   programs they run, take a lock themselves, so read both before you wrap one.
+diff --git a/AGENTS.md b/AGENTS.md
+index 9e2c518b..cf7f29b2 100644
+--- a/AGENTS.md
++++ b/AGENTS.md
+@@ -98,9 +98,9 @@ ctest --preset debug --parallel 4
+   a baseline on main, for each commit, or again after a rebase or review fix
+   that the affected labels cover. In a stack, run it on the top branch only.
+ - Run `hardware` tests only when the change touches a CUDA or WebGPU path, and
+-  in the final full run. Run one GPU job at a time on a machine: the GPU lock
+-  holds within one `ctest` run, so two worktrees running these tests at once slow
+-  each other and can hit the test timeouts.
++  in the final full run. Don't wrap `ctest` in the GPU lock: each GPU test
++  takes its share of the machine's GPU itself, so two worktrees' runs overlap
++  everywhere but on the GPU ([testing](docs/testing.md#sharing-the-gpu)).
+ - Benchmark only while nothing else is building, testing, or using the GPU on
+   the machine, and fix the number of rounds before starting. If the machine
+   stays busy, report the number as unmeasured instead of adding rounds.
+diff --git a/cmake/Testing.cmake b/cmake/Testing.cmake
+index d7bb9474..73a1faa3 100644
+--- a/cmake/Testing.cmake
++++ b/cmake/Testing.cmake
+@@ -1,5 +1,8 @@
+ include_guard(GLOBAL)
+ 
++set(INTELLECT_GPU_LOCK "/tmp/intellect-gpu.lock")
++set(INTELLECT_GPU_LOCK_WAIT 3600)
++
+ function(intellect_strict_float_math target)
+     if(MSVC)
+         target_compile_options(${target} PRIVATE /fp:strict)
+@@ -70,7 +73,14 @@ function(intellect_add_test name)
+     if("EXPECT_OUTPUT" IN_LIST test_KEYWORDS_MISSING_VALUES)
+         message(FATAL_ERROR "intellect_add_test(${name}): EXPECT_OUTPUT needs a pattern")
+     endif()
+-    if(DEFINED test_EXPECT_OUTPUT)
++    if(NOT test_TIMEOUT MATCHES "^[1-9][0-9]*$")
++        message(FATAL_ERROR "intellect_add_test(${name}): TIMEOUT must be a positive number of seconds")
++    endif()
++    set(gpu_lock FALSE)
++    if((test_GPU OR test_GPU_EXCLUSIVE) AND NOT WIN32)
++        set(gpu_lock TRUE)
++    endif()
++    if(DEFINED test_EXPECT_OUTPUT OR gpu_lock)
+         # add_test() resolves a target name only in the first position. The target
+         # may be defined later (examples/ follows tests/), so resolve any bare name
+         # at generate time; one that is not a target fails generation.
+@@ -79,19 +89,26 @@ function(intellect_add_test name)
+             list(REMOVE_AT test_COMMAND 0)
+             list(PREPEND test_COMMAND "$<TARGET_FILE:${program}>")
+         endif()
++    endif()
++    if(DEFINED test_EXPECT_OUTPUT)
+         cmake_path(SET wrapper NORMALIZE "${CMAKE_CURRENT_FUNCTION_LIST_DIR}/../tools/expect_output.py")
+-        list(PREPEND test_COMMAND Python3::Interpreter "${wrapper}"
++        list(PREPEND test_COMMAND "$<TARGET_FILE:Python3::Interpreter>" "${wrapper}"
+             "${test_EXPECT_OUTPUT}" --)
+     endif()
+-    if(NOT test_TIMEOUT MATCHES "^[1-9][0-9]*$")
+-        message(FATAL_ERROR "intellect_add_test(${name}): TIMEOUT must be a positive number of seconds")
+-    endif()
+-    if(test_GPU_EXCLUSIVE)
+-        list(APPEND test_LABELS hardware)
+-        list(APPEND test_PROPERTIES RESOURCE_GROUPS gpu:2)
+-    elseif(test_GPU)
++    if(test_GPU OR test_GPU_EXCLUSIVE)
++        set(slots 1)
++        if(test_GPU_EXCLUSIVE)
++            set(slots 2)
++        endif()
+         list(APPEND test_LABELS hardware)
+-        list(APPEND test_PROPERTIES RESOURCE_GROUPS gpu:1)
++        list(APPEND test_PROPERTIES RESOURCE_GROUPS gpu:${slots})
++    endif()
++    if(gpu_lock)
++        cmake_path(SET wrapper NORMALIZE "${CMAKE_CURRENT_FUNCTION_LIST_DIR}/../tools/gpu_lock.py")
++        list(PREPEND test_COMMAND Python3::Interpreter "${wrapper}"
++            "${INTELLECT_GPU_LOCK}" ${slots} "${INTELLECT_GPU_LOCK_WAIT}" --)
++        set(held_timeout "${test_TIMEOUT}")
++        math(EXPR test_TIMEOUT "${test_TIMEOUT} + ${INTELLECT_GPU_LOCK_WAIT}")
+     endif()
+     list(REMOVE_DUPLICATES test_LABELS)
+     set(suite_found FALSE)
+@@ -114,6 +131,9 @@ function(intellect_add_test name)
+     set_tests_properties("${name}" PROPERTIES
+         TIMEOUT "${test_TIMEOUT}" LABELS "${test_LABELS}" ${test_PROPERTIES})
+     set_property(TEST "${name}" APPEND PROPERTY ENVIRONMENT PYTHONDONTWRITEBYTECODE=1)
++    if(gpu_lock)
++        set_property(TEST "${name}" PROPERTY TIMEOUT_AFTER_MATCH "${held_timeout}" "^gpu_lock: holding ")
++    endif()
+ endfunction()
+ 
+ function(intellect_add_cuda_test name target)
+diff --git a/docs/testing.md b/docs/testing.md
+index b5a68987..6b212892 100644
+--- a/docs/testing.md
++++ b/docs/testing.md
+@@ -151,6 +151,51 @@ it when a check can fail because of GPU timing, such as a tuning budget. CTest
+ reads the slot count from `tests/gpu_resources.json` through the build tree, so
+ a plain `ctest` honors it. `--resource-spec-file` overrides it.
+ 
++### Sharing the GPU
++
++CTest's slots order the tests of one `ctest` run. The two slots also hold
++across every run on the machine: each GPU test runs under
++`tools/gpu_lock.py`, which takes its slots as the flocks
++`/tmp/intellect-gpu.lock.0` and `/tmp/intellect-gpu.lock.1` and
++`/tmp/intellect-gpu.lock` shared. Two worktrees' full suites then run their
++CPU tests side by side, while their GPU tests together put no more on the GPU
++than one run does. A process that takes `/tmp/intellect-gpu.lock` exclusively,
++as a timing script or the [fuzz sweep](#fresh-seed-sweeps) does, has the GPU
++alone. It waits until no GPU test holds the lock, and `flock` lets new shared
++holders in ahead of it, so it can wait out every run's GPU tests; a timing
++script that takes the quiet lock exclusive first waits for the runs anyway.
++So a run takes the quiet lock and nothing else:
++
++```sh
++flock -s /tmp/intellect-quiet.lock ctest --preset debug --parallel 4 --output-on-failure
++```
++
++The older `flock -s /tmp/intellect-quiet.lock flock /tmp/intellect-gpu.lock ctest ...`
++still runs. A test that inherits a descriptor already holding
++`/tmp/intellect-gpu.lock` counts it as the whole GPU, so it does not wait for
++its own run, but that run keeps the GPU from every other worktree to its end,
++as before.
++
++A test waits at most `INTELLECT_GPU_LOCK_WAIT` seconds (3600, set in
++`cmake/Testing.cmake`) for its locks, then fails without running and names
++the processes that hold them. Once it holds them the wrapper prints
++`gpu_lock: holding the GPU after N s` and becomes the test. That line
++restarts the test's CTest clock with its own `TIMEOUT`
++(`TIMEOUT_AFTER_MATCH`), so the wait never counts against it and CTest still
++stops the whole test when it runs out; until then CTest allows the wait and
++the timeout together. The time CTest reports leaves the wait out. A fuzz
++sweep that replays a fuzzer's registered command holds the GPU lock itself,
++so the wrapper adds no wait and no timeout there.
++
++The run's quiet lock comes first and a test's GPU locks after it, the order a
++timing script uses, and no GPU test waits for the quiet lock, so the two never
++wait on each other in a circle. A test cannot give the quiet lock back while
++it waits, as a fuzz sweep process does, because its run holds it for the CPU
++tests too; a timing script waits for the whole run, as it does for any run.
++Fixtures are unchanged: `cuda.smoke` still runs before the tests that need it.
++On Windows, which has no `flock`, GPU tests take no lock and only CTest's
++slots hold.
++
+ ### Exit codes and skips
+ 
+ A test passes with 0 and fails otherwise. Exit code 77 means *skipped* and is
+@@ -290,7 +335,14 @@ label goes in `INTELLECT_TEST_LABELS` and the table above.
+ `tools.suite_policy_rules` checks each of those rules against a known-bad
+ inventory or table, and `tools.cmake_helpers` configures throwaway projects to
+ check that the helpers reject bad registrations and set the documented
+-properties.
++properties. It also runs two such projects at once under one lock to check
++[sharing the GPU](#sharing-the-gpu): at most two GPU tests at a time, an
++exclusive test alone, and the CPU tests of both runs side by side. It checks
++that a run under the older whole-run `flock` does not wait for itself, that
++waiting for a held lock does not use up a test's timeout while a test that
++runs past it after taking the lock still times out, that a timing script
++waiting for the quiet lock gets it once the held GPU lock goes, and that GPU
++tests on Windows take no lock.
+ 
+ ## Coverage
+ 
+@@ -809,6 +861,12 @@ properties.
+   hung process's scope, and the hang's child, in a process group of its own,
+   must be gone when the sweep returns. A GPU process waiting for the GPU lock
+   must leave the quiet lock free ([fresh-seed sweeps](#fresh-seed-sweeps)).
++  `tools.gpu_lock`, also Linux only, runs `tools/gpu_lock.py` around small
++  commands: the wrapper becomes the test and keeps the GPU lock, a held lock
++  it inherited counts as its own, it waits for an exclusive holder, two tests
++  share the GPU while a third and an exclusive one wait, and a wait past its
++  limit fails without running the test, naming every process that holds one
++  of the locks, an exclusive test that holds one slot included.
+   `tools.cli_harness` runs both CLI
+   harnesses against a fake CLI to check that a sanitizer report fails a check
+   that expects an ordinary error. `tools.suite_policy`,
+diff --git a/tests/tools/CMakeLists.txt b/tests/tools/CMakeLists.txt
+index a1496216..a72ce89f 100644
+--- a/tests/tools/CMakeLists.txt
++++ b/tests/tools/CMakeLists.txt
+@@ -1,8 +1,8 @@
+ intellect_test_work_dir(scratch tool-tests)
+ set(tool_suites runner cuda_runner cli_harness)
+-# The sweep needs systemd-run, and its test fcntl and /proc.
++# The sweep needs systemd-run, and both tests fcntl and /proc.
+ if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
+-    list(APPEND tool_suites fuzz_sweep)
++    list(APPEND tool_suites fuzz_sweep gpu_lock)
+ endif()
+ foreach(suite ${tool_suites})
+     intellect_add_test(tools.${suite} TIMEOUT 60 LABELS tools
+diff --git a/tests/tools/test_cmake_helpers.py b/tests/tools/test_cmake_helpers.py
+index 6a0a5c78..db804b16 100644
+--- a/tests/tools/test_cmake_helpers.py
++++ b/tests/tools/test_cmake_helpers.py
+@@ -8,17 +8,33 @@ CTest properties docs/testing.md promises.
+ 
+ import argparse
+ import json
++import os
+ import re
+ import shutil
+ import subprocess
+ import sys
++import time
+ import unittest
+ from pathlib import Path
+ 
++if os.name != "nt":
++    import fcntl
++
+ ROOT = Path(__file__).resolve().parents[2]
+ GPU_1 = [{"requirements": [{".type": "gpu", "slots": 1}]}]
+ GPU_2 = [{"requirements": [{".type": "gpu", "slots": 2}]}]
+ CMAKE = CTEST = SCRATCH = None
++SPAN = """import sys, time
++start = time.time()
++time.sleep(float(sys.argv[4]))
++with open(sys.argv[1], "a") as log:
++    log.write(f"{sys.argv[2]} {sys.argv[3]} {start} {time.time()}\\n")
++"""
++TIMER = """import fcntl, sys
++quiet, gpu = open(sys.argv[1], "a"), open(sys.argv[2], "a")
++fcntl.flock(quiet, fcntl.LOCK_EX)
++fcntl.flock(gpu, fcntl.LOCK_EX)
++"""
+ 
+ PROLOGUE = """cmake_minimum_required(VERSION 3.21)
+ project(helpers NONE)
+@@ -30,15 +46,16 @@ set(PY "{python}")
+ add_custom_target(check)
+ set(INTELLECT_TEST_SUITES alpha beta)
+ set(INTELLECT_TEST_LABELS ${{INTELLECT_TEST_SUITES}} unit hardware)
++set(INTELLECT_GPU_LOCK "${{CMAKE_BINARY_DIR}}/gpu.lock")
+ """
+ 
+ 
+-class Helpers(unittest.TestCase):
++class Scratch(unittest.TestCase):
+     count = 0
+ 
+     def configure(self, body, *options):
+-        Helpers.count += 1
+-        source = SCRATCH / f"case{Helpers.count}"
++        Scratch.count += 1
++        source = SCRATCH / f"case{Scratch.count}"
+         shutil.rmtree(source, ignore_errors=True)
+         source.mkdir(parents=True)
+         prologue = PROLOGUE.format(testing=(ROOT / "cmake/Testing.cmake").as_posix(),
+@@ -54,6 +71,21 @@ class Helpers(unittest.TestCase):
+         self.assertNotEqual(result.returncode, 0, result.stdout)
+         self.assertIn(" ".join(message.split()), " ".join(result.stderr.split()))
+ 
++    def gpu_locked(self, command, props, timeout, build, slots=1):
++        if os.name == "nt":
++            self.assertEqual(props["TIMEOUT"], timeout)
++            self.assertNotIn("TIMEOUT_AFTER_MATCH", props)
++            return command
++        self.assertEqual(Path(command[1]).name, "gpu_lock.py", command)
++        self.assertEqual([Path(command[2]), *command[3:6]], [build.resolve() / "gpu.lock", str(slots), "3600", "--"])
++        self.assertEqual(props["TIMEOUT"], timeout + 3600)
++        self.assertEqual(props["TIMEOUT_AFTER_MATCH"], {"regex": ["^gpu_lock: holding "], "timeout": timeout})
++        return command[6:]
++
++    def ctest(self, build, *options, **popen):
++        return subprocess.Popen([CTEST, "--test-dir", build, "-C", "Release", "--output-on-failure", *options],
++                                stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, **popen)
++
+     def inventory(self, body, *options):
+         result, build = self.configure(body, *options)
+         self.assertEqual(result.returncode, 0, result.stderr)
+@@ -62,6 +94,8 @@ class Helpers(unittest.TestCase):
+         return {t["name"]: (t["command"], {p["name"]: p["value"] for p in t["properties"]})
+                 for t in json.loads(shown.stdout)["tests"]}, build
+ 
++
++class Helpers(Scratch):
+     def test_timeout_is_required(self):
+         self.rejected('intellect_add_test(t LABELS alpha COMMAND "${PY}")', "TIMEOUT must be a positive")
+         self.rejected('intellect_add_test(t TIMEOUT 0 LABELS alpha COMMAND "${PY}")', "TIMEOUT must be a positive")
+@@ -88,11 +122,14 @@ intellect_add_test(alone GPU_EXCLUSIVE TIMEOUT 7 LABELS beta COMMAND "${PY}")
+         self.assertEqual(props["ENVIRONMENT"], ["A=1", "PYTHONDONTWRITEBYTECODE=1"])
+         self.assertEqual(Path(props["WORKING_DIRECTORY"]), build.resolve())
+         self.assertNotIn("RESOURCE_GROUPS", props)
+-        _, props = tests["gpu"]
++        command, props = tests["gpu"]
++        self.assertEqual([Path(c) for c in self.gpu_locked(command, props, 7, build)], [Path(sys.executable)])
+         self.assertEqual(props["LABELS"], ["beta", "hardware"])
+         self.assertEqual(props["RESOURCE_GROUPS"], GPU_1)
+         self.assertEqual(Path(props["WORKING_DIRECTORY"]), build.resolve() / "w")
+-        _, props = tests["alone"]
++        command, props = tests["alone"]
++        self.assertEqual([Path(c) for c in self.gpu_locked(command, props, 7, build, slots=2)],
++                         [Path(sys.executable)])
+         self.assertEqual(props["LABELS"], ["beta", "hardware"])
+         self.assertEqual(props["RESOURCE_GROUPS"], GPU_2)
+ 
+@@ -114,17 +151,21 @@ intellect_add_test(no_marker TIMEOUT 9 LABELS alpha EXPECT_OUTPUT "marker"
+     COMMAND "${PY}" "${emit}" other 0)
+ intellect_add_test(skipped TIMEOUT 9 LABELS alpha EXPECT_OUTPUT "marker"
+     COMMAND "${PY}" "${emit}" other 77 PROPERTIES SKIP_RETURN_CODE 77)
++intellect_add_test(gpu_matched GPU TIMEOUT 9 LABELS alpha EXPECT_OUTPUT "marker"
++    COMMAND prog "${emit}" marker 0)
+ """)
+         run = subprocess.run([CTEST, "--test-dir", build, "-C", "Release"], capture_output=True, text=True)
+         results = dict(re.findall(r"Test +#\d+: (\S+) \.*\s*\**(Passed|Failed|Skipped)", run.stdout))
+         self.assertEqual(results, {"matched": "Passed", "failed_after_marker": "Failed",
+-                                   "no_marker": "Failed", "skipped": "Skipped"}, run.stdout)
+-        tests, _ = self.inventory("""
++                                   "no_marker": "Failed", "skipped": "Skipped", "gpu_matched": "Passed"},
++                         run.stdout)
++        tests, build = self.inventory("""
+ add_executable(prog IMPORTED)
+ set_target_properties(prog PROPERTIES IMPORTED_LOCATION "${PY}")
+ intellect_add_cuda_test(hw prog TIMEOUT 9 LABELS alpha EXPECT_OUTPUT "marker")
+ """)
+-        command, _ = tests["hw"]
++        command, props = tests["hw"]
++        command = self.gpu_locked(command, props, 9, build)
+         self.assertEqual(Path(command[1]).name, "expect_output.py")
+         self.assertEqual(command[2:4], ["marker", "--"])
+         self.assertEqual(Path(command[5]).name, "run_cuda_test.py")
+@@ -150,6 +191,7 @@ intellect_add_cuda_test(nvrtc prog COMPILE_ONLY ARGS --compile-only TIMEOUT 9 LA
+ """
+         tests, build = self.inventory(body)
+         command, props = tests["hw"]
++        command = self.gpu_locked(command, props, 9, build)
+         self.assertEqual(props["SKIP_RETURN_CODE"], 77)
+         self.assertEqual(props["RESOURCE_GROUPS"], GPU_1)
+         self.assertIn("hardware", props["LABELS"])
+@@ -158,6 +200,7 @@ intellect_add_cuda_test(nvrtc prog COMPILE_ONLY ARGS --compile-only TIMEOUT 9 LA
+         self.assertNotIn("--require", command)
+         self.assertEqual(command[command.index("--") + 2:], ["--flag"])
+         command, props = tests["alone"]
++        command = self.gpu_locked(command, props, 9, build, slots=2)
+         self.assertEqual((props["SKIP_RETURN_CODE"], props["RESOURCE_GROUPS"]), (77, GPU_2))
+         self.assertIn("hardware", props["LABELS"])
+         self.assertIn("--hardware", command)
+@@ -170,8 +213,9 @@ add_executable(prog IMPORTED)
+ set_target_properties(prog PROPERTIES IMPORTED_LOCATION "${PY}")
+ intellect_add_cuda_test(both prog COMPILE_ONLY GPU_EXCLUSIVE TIMEOUT 9 LABELS alpha)
+ """, "COMPILE_ONLY tests do not use the GPU")
+-        tests, _ = self.inventory(body, "-DINTELLECT_REQUIRE_CUDA_TESTS=ON")
+-        command, _ = tests["hw"]
++        tests, build = self.inventory(body, "-DINTELLECT_REQUIRE_CUDA_TESTS=ON")
++        command, props = tests["hw"]
++        command = self.gpu_locked(command, props, 9, build)
+         separator = command.index("--")
+         self.assertIn("--require", command[:separator])
+         self.assertEqual(command[separator + 2:], ["--flag", "--require"])
+@@ -233,6 +277,106 @@ intellect_add_cuda_test(hw prog TIMEOUT 9 LABELS alpha)
+         self.assertEqual(Path(command[command.index('--bin-dir') + 1]), build / 'sdk/bin/x64')
+ 
+ 
++def hold(path):
++    with open(path, "a") as lock:
++        fcntl.flock(lock, fcntl.LOCK_EX)
++        return subprocess.Popen(["sleep", "60"], pass_fds=[lock.fileno()])
++
++
++@unittest.skipIf(os.name == "nt", "GPU tests take no lock on Windows")
++class GpuLock(Scratch):
++    def setUp(self):
++        self.span = SCRATCH / "span.py"
++        self.span.write_text(SPAN)
++        self.log = SCRATCH / f"{self.id().rsplit('.', 1)[-1]}.log"
++        self.log.unlink(missing_ok=True)
++
++    def gpu_build(self, timeout=30, seconds=0.5, lock=None):
++        run = f'"${{PY}}" "{self.span.as_posix()}" "{self.log.as_posix()}" "${{CMAKE_BINARY_DIR}}"'
++        _, build = self.inventory(f"""
++{f'set(INTELLECT_GPU_LOCK "{lock.as_posix()}")' if lock else ""}
++intellect_add_test(gpu GPU TIMEOUT {timeout} LABELS alpha COMMAND {run} gpu {seconds})
++intellect_add_test(gpu2 GPU TIMEOUT {timeout} LABELS alpha COMMAND {run} gpu {seconds})
++intellect_add_test(alone GPU_EXCLUSIVE TIMEOUT {timeout} LABELS alpha COMMAND {run} alone {seconds})
++intellect_add_test(cpu TIMEOUT 30 LABELS alpha COMMAND {run} cpu {seconds})
++""")
++        return build
++
++    def finished(self, run):
++        output, _ = run.communicate(timeout=60)
++        self.assertEqual(run.returncode, 0, output)
++        return output
++
++    def test_two_runs_share_the_gpu_slots_and_the_rest_overlaps(self):
++        lock = SCRATCH / "shared-gpu.lock"
++        builds = [self.gpu_build(seconds=1.5, lock=lock) for _ in range(2)]
++        for run in [self.ctest(build, "--parallel", "4") for build in builds]:
++            self.finished(run)
++        spans = [(run, kind, float(start), float(end))
++                 for run, kind, start, end in (line.rsplit(maxsplit=3) for line in self.log.read_text().splitlines())]
++        gpu = [span for span in spans if span[1] != "cpu"]
++        self.assertEqual(len(gpu), 6, spans)
++
++        def overlap(a, b):
++            return a[2] < b[3] and b[2] < a[3]
++
++        most = max(sum(other[2] <= span[2] < other[3] for other in gpu) for span in gpu)
++        self.assertEqual(most, 2, f"at most two GPU tests at once, and two runs fill both slots: {spans}")
++        for alone in (span for span in gpu if span[1] == "alone"):
++            self.assertFalse([span for span in gpu if span is not alone and overlap(span, alone)], spans)
++        cpu = [span for span in spans if span[1] == "cpu"]
++        self.assertTrue(overlap(*cpu), f"the CPU tests of the two runs should overlap: {spans}")
++
++    def test_a_run_under_the_old_whole_run_lock_still_runs(self):
++        build = self.gpu_build()
++        with open(build / "gpu.lock", "a") as lock:
++            fcntl.flock(lock, fcntl.LOCK_EX)
++            run = self.ctest(build, pass_fds=[lock.fileno()])
++        start = time.monotonic()
++        self.finished(run)
++        self.assertLess(time.monotonic() - start, 30, "the test waited for the lock its own run holds")
++
++    def test_waiting_for_the_lock_does_not_spend_the_timeout(self):
++        build = self.gpu_build(timeout=2, seconds=1.5)
++        holder = hold(build / "gpu.lock")
++        run = self.ctest(build, "-V", "-R", "^gpu$")
++        time.sleep(3)
++        holder.kill()
++        holder.wait()
++        self.assertRegex(self.finished(run), r"gpu_lock: holding the GPU after [34] s")
++
++    def test_a_test_past_its_timeout_after_the_lock_times_out(self):
++        build = self.gpu_build(timeout=2, seconds=30)
++        holder = hold(build / "gpu.lock")
++        run = self.ctest(build, "-R", "^gpu$")
++        time.sleep(3)
++        holder.kill()
++        holder.wait()
++        output, _ = run.communicate(timeout=60)
++        self.assertRegex(output, r"gpu \.+\*\*\*Timeout +2\.\d\d sec", output)
++
++    def test_a_gpu_wait_in_a_run_holding_the_quiet_lock_lets_a_timer_through(self):
++        build = self.gpu_build()
++        quiet, gpu = SCRATCH / "quiet.lock", build / "gpu.lock"
++        holder = hold(gpu)
++        with open(quiet, "a") as shared:
++            fcntl.flock(shared, fcntl.LOCK_SH)
++            run = self.ctest(build, "-R", "^gpu$", pass_fds=[shared.fileno()])
++        timer = subprocess.Popen([sys.executable, "-c", TIMER, quiet, gpu])
++        time.sleep(2)
++        self.assertEqual((run.poll(), timer.poll()), (None, None), "nothing should run while the GPU lock is held")
++        holder.kill()
++        holder.wait()
++        self.finished(run)
++        self.assertEqual(timer.wait(timeout=30), 0)
++
++    def test_windows_runs_gpu_tests_without_the_lock(self):
++        tests, _ = self.inventory('set(WIN32 TRUE)\nintellect_add_test(gpu GPU TIMEOUT 7 LABELS alpha COMMAND "${PY}")')
++        command, props = tests["gpu"]
++        self.assertEqual(command, [sys.executable])
++        self.assertEqual((props["TIMEOUT"], props["RESOURCE_GROUPS"]), (7, GPU_1))
++
++
+ def main():
+     global CMAKE, CTEST, SCRATCH
+     parser = argparse.ArgumentParser(description=__doc__,
+diff --git a/tests/tools/test_gpu_lock.py b/tests/tools/test_gpu_lock.py
+new file mode 100644
+index 00000000..bf74763e
+--- /dev/null
++++ b/tests/tools/test_gpu_lock.py
+@@ -0,0 +1,145 @@
++import fcntl
++import os
++import shutil
++import subprocess
++import sys
++import time
++import unittest
++from pathlib import Path
++
++WRAPPER = Path(__file__).resolve().parents[2] / "tools" / "gpu_lock.py"
++SCRATCH = None
++
++PROBE = """
++import fcntl, os, sys
++lock = sys.argv[1]
++try:
++    with open(lock, "a") as fresh:
++        fcntl.flock(fresh, fcntl.LOCK_EX | fcntl.LOCK_NB)
++    print("free")
++except BlockingIOError:
++    print("taken")
++target = os.stat(lock)
++for name in os.listdir("/dev/fd"):
++    try:
++        info = os.fstat(int(name))
++    except OSError:
++        continue
++    if (info.st_dev, info.st_ino) == (target.st_dev, target.st_ino):
++        fcntl.flock(int(name), fcntl.LOCK_EX | fcntl.LOCK_NB)
++        print("inherited")
++        break
++print(os.getpid())
++sys.exit(int(sys.argv[2]))
++"""
++
++
++class GpuLock(unittest.TestCase):
++    def setUp(self):
++        self.dir = SCRATCH / self.id().rsplit(".", 1)[-1]
++        shutil.rmtree(self.dir, ignore_errors=True)
++        self.dir.mkdir(parents=True)
++        self.lock = self.dir / "gpu.lock"
++        self.lock.touch()
++        self.probe = self.dir / "probe.py"
++        self.probe.write_text(PROBE)
++
++    def wrapped(self, wait, *command, slots=1):
++        return [sys.executable, WRAPPER, self.lock, str(slots), str(wait), "--", *command]
++
++    def run_wrapped(self, wait, *command, slots=1, **options):
++        start = time.monotonic()
++        result = subprocess.run(self.wrapped(wait, *command, slots=slots), capture_output=True,
++                                text=True, timeout=60, **options)
++        return result, time.monotonic() - start
++
++    def hold(self):
++        with open(self.lock, "a") as lock:
++            fcntl.flock(lock, fcntl.LOCK_EX)
++            holder = subprocess.Popen(["sleep", "60"], pass_fds=[lock.fileno()])
++        self.addCleanup(holder.wait)
++        self.addCleanup(holder.kill)
++        return holder
++
++    def locked(self):
++        lock = open(self.lock, "a")
++        self.addCleanup(lock.close)
++        fcntl.flock(lock, fcntl.LOCK_EX)
++        return lock
++
++    def test_becomes_the_test_and_keeps_the_lock(self):
++        wrapper = subprocess.Popen(self.wrapped(5, sys.executable, self.probe, self.lock, "77"),
++                                   stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
++        stdout, stderr = wrapper.communicate(timeout=60)
++        self.assertEqual(wrapper.returncode, 77, stderr)
++        self.assertEqual(stdout.split(), ["taken", "inherited", str(wrapper.pid)])
++        self.assertEqual(stderr, "gpu_lock: holding the GPU after 0 s\n")
++        with open(self.lock, "a") as after:
++            fcntl.flock(after, fcntl.LOCK_EX | fcntl.LOCK_NB)
++
++    def test_an_inherited_held_lock_counts_as_the_lock(self):
++        held = self.locked()
++        result, elapsed = self.run_wrapped(1, sys.executable, self.probe, self.lock, "0",
++                                           pass_fds=[held.fileno()])
++        self.assertEqual(result.returncode, 0, result.stderr)
++        self.assertEqual(result.stdout.split()[:2], ["taken", "inherited"])
++        self.assertLess(elapsed, 1, "the test waited for a lock its caller holds")
++
++    def test_waits_for_an_exclusive_holder(self):
++        holder = self.hold()
++        wrapper = subprocess.Popen(self.wrapped(30, "true"), stderr=subprocess.PIPE, text=True)
++        time.sleep(3)
++        self.assertIsNone(wrapper.poll(), "the test ran while another process held the lock")
++        holder.kill()
++        _, stderr = wrapper.communicate(timeout=30)
++        self.assertEqual(wrapper.returncode, 0, stderr)
++        self.assertRegex(stderr, r"^gpu_lock: holding the GPU after [34] s\n$")
++
++    def test_a_long_wait_fails_naming_the_holder(self):
++        holder = self.hold()
++        marker = self.dir / "ran"
++        result, elapsed = self.run_wrapped(1, "touch", marker)
++        self.assertEqual(result.returncode, 1)
++        self.assertIn(f"{self.lock} still taken after 1 s, held by {holder.pid} (sleep 60); the test did not run",
++                      result.stderr)
++        self.assertFalse(marker.exists())
++        self.assertLess(elapsed, 5)
++
++    def test_a_wait_names_an_exclusive_test_that_holds_one_slot(self):
++        with open(f"{self.lock}.1", "a") as slot:
++            fcntl.flock(slot, fcntl.LOCK_EX)
++            holder = subprocess.Popen(["sleep", "60"], pass_fds=[slot.fileno()])
++        self.addCleanup(holder.wait)
++        self.addCleanup(holder.kill)
++        alone = subprocess.Popen(self.wrapped(30, "true", slots=2), stderr=subprocess.DEVNULL)
++        self.addCleanup(alone.wait)
++        self.addCleanup(alone.kill)
++        time.sleep(1)
++        result, _ = self.run_wrapped(1, "true")
++        self.assertEqual(result.returncode, 1)
++        self.assertIn(f"{holder.pid} (sleep 60)", result.stderr)
++        self.assertRegex(result.stderr, rf"{alone.pid} \([^)]*gpu_lock.py")
++
++    def test_two_tests_share_the_gpu_and_the_next_waits(self):
++        running = [subprocess.Popen(self.wrapped(5, "sleep", "6"), stderr=subprocess.DEVNULL) for _ in range(2)]
++        time.sleep(1)
++        third, _ = self.run_wrapped(1, "true")
++        self.assertEqual(third.returncode, 1)
++        self.assertIn(f"{self.lock}.0 and {self.lock}.1 still taken after 1 s", third.stderr)
++        alone, _ = self.run_wrapped(1, "true", slots=2)
++        self.assertEqual(alone.returncode, 1)
++        self.assertIn("still taken after 1 s", alone.stderr)
++        self.assertEqual([test.wait(timeout=30) for test in running], [0, 0])
++        alone, _ = self.run_wrapped(1, "true", slots=2)
++        self.assertEqual(alone.returncode, 0, alone.stderr)
++
++
++def main():
++    global SCRATCH
++    SCRATCH = Path(sys.argv[1]).resolve()
++    SCRATCH.mkdir(parents=True, exist_ok=True)
++    unittest.main(argv=[sys.argv[0], *sys.argv[2:]], verbosity=1)
++
++
++if __name__ == "__main__":
++    main()
+diff --git a/tools/gpu_lock.py b/tools/gpu_lock.py
+new file mode 100644
+index 00000000..6535ab33
+--- /dev/null
++++ b/tools/gpu_lock.py
+@@ -0,0 +1,125 @@
++#!/usr/bin/env python3
++"""Run one GPU test holding its share of the machine's GPU.
++
++    python tools/gpu_lock.py LOCK SLOTS WAIT -- COMMAND [ARGS...]
++
++The machine's GPU has the two slots that tests/gpu_resources.json gives one
++ctest run, held as the flocks LOCK.0 and LOCK.1, so the GPU tests of all runs
++together never put more on it than one run does. A test takes SLOTS of them
++and LOCK shared; whoever takes LOCK exclusively has the GPU alone. After at
++most WAIT seconds it gives up; once it holds them it prints `gpu_lock:
++holding`, which restarts the test's CTest timeout (TIMEOUT_AFTER_MATCH), and
++becomes COMMAND, which keeps the locks. A descriptor this process inherited
++that already holds LOCK, as under `flock LOCK ctest`, counts as the whole GPU.
++"""
++
++import contextlib
++import fcntl
++import os
++import signal
++import sys
++import time
++from pathlib import Path
++
++SLOTS = 2
++
++
++def inherited_lock(path):
++    try:
++        target = os.stat(path)
++    except FileNotFoundError:
++        return False
++    for name in os.listdir('/dev/fd'):
++        if same(f'/dev/fd/{name}', target):
++            try:
++                fcntl.flock(int(name), fcntl.LOCK_EX | fcntl.LOCK_NB)
++                return True
++            except BlockingIOError:
++                return False
++    return False
++
++
++def same(path, target):
++    try:
++        info = os.stat(path)
++    except OSError:
++        return False
++    return (info.st_dev, info.st_ino) == (target.st_dev, target.st_ino)
++
++
++def holders(paths):
++    """Names the processes other than this one that hold a lock on one of
++    paths. A lock's holder hands it down to its children, and /proc/locks
++    names only the process that took it, which may be gone, so this reads
++    the locks each open descriptor holds."""
++    try:
++        targets = [os.stat(path) for path in paths]
++        names = []
++        for pid in sorted(int(name) for name in os.listdir('/proc') if name.isdigit()):
++            if pid == os.getpid():
++                continue
++            try:
++                held = [fd for fd in os.listdir(f'/proc/{pid}/fd')
++                        if any(same(f'/proc/{pid}/fd/{fd}', target) for target in targets)
++                        and 'lock:' in Path(f'/proc/{pid}/fdinfo/{fd}').read_text()]
++                if held:
++                    words = Path(f'/proc/{pid}/cmdline').read_bytes().replace(b'\0', b' ')
++                    names.append(f'{pid} ({words.decode(errors="replace").strip()})')
++            except OSError:
++                continue
++    except OSError:
++        return ''
++    return ', held by ' + ', '.join(names) if names else ''
++
++
++def take(path, slots, wait):
++    files = []
++
++    def lock(name, operation):
++        files.append(open(name, 'a'))
++        fcntl.flock(files[-1], operation)
++
++    def late(*_):
++        raise TimeoutError
++
++    signal.signal(signal.SIGALRM, late)
++    signal.setitimer(signal.ITIMER_REAL, wait)
++    try:
++        if slots == SLOTS:
++            for slot in range(SLOTS):
++                waiting = [f'{path}.{slot}']
++                lock(waiting[0], fcntl.LOCK_EX)
++        else:
++            waiting = [f'{path}.{slot}' for slot in range(SLOTS)]
++            while not files:
++                for slot in range(SLOTS):
++                    with contextlib.suppress(BlockingIOError):
++                        lock(f'{path}.{slot}', fcntl.LOCK_EX | fcntl.LOCK_NB)
++                        break
++                    files.pop().close()
++                else:
++                    time.sleep(0.2)
++        waiting = [path]
++        lock(path, fcntl.LOCK_SH)
++    except TimeoutError:
++        sys.exit(f'gpu_lock: {" and ".join(waiting)} still taken after {wait:g} s{holders(waiting)}; '
++                 'the test did not run')
++    finally:
++        signal.setitimer(signal.ITIMER_REAL, 0)
++    for file in files:
++        os.set_inheritable(file.fileno(), True)
++    return files
++
++
++def main(argv):
++    if len(argv) < 5 or argv[3] != '--' or argv[1] not in ('1', str(SLOTS)):
++        sys.exit(__doc__)
++    path, slots, wait, command = argv[0], int(argv[1]), float(argv[2]), argv[4:]
++    start = time.monotonic()
++    held = [] if inherited_lock(path) else take(path, slots, wait)
++    print(f'gpu_lock: holding the GPU after {time.monotonic() - start:.0f} s', file=sys.stderr, flush=True)
++    os.execvp(command[0], command)
++
++
++if __name__ == '__main__':
++    sys.exit(main(sys.argv[1:]))
