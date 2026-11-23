@@ -186,6 +186,11 @@ same way:
   65,536 and 262,144 tie. The rule takes 65,536, which also gives 256^3 two
   rows: in the tuning sweep two rows ran it in 0.620 ms against 0.735.
   Above 1,048,576, the largest timed, it keeps two rows. With 32 vector
-  registers C takes two rows at any size, as on the Ryzen. The plan, not the
+  registers C takes two rows at any size, as on the Ryzen. On the i7 the
+  two-row kernels need generic tuning, which C now gets without AVX-512
+  (`../2026-11-22-march-native`, "Tuning with two rows"). With both, the
+  256^3 to 1024^3 matmuls, `relu(x @ w + b)` and the transformer's step ran in
+  0.27 to 0.83 of main's time on the i7 at 1 and 16 threads
+  (`../2026-11-23-two-rows-vs-main`). The plan, not the
   bits, then depends on the host: each lane still adds its products in
   ascending K.

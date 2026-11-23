@@ -8,8 +8,8 @@ transformer's forward kernel and training step. It also measures whether
 (`benchmarks/2026-11-22-clang-compile-time`), costs run time.
 
 **Decision.** On x86-64 the JIT compiles C sources with `-march=native
--fno-unroll-loops`, measured on two CPUs: no other target flag ran faster on
-both ("Tuning"). LLVM IR keeps the base instruction set and the default
+-fno-unroll-loops`, and without AVX-512 with `-mtune=generic` as well,
+measured on two CPUs ("Tuning", "Tuning with two rows"). LLVM IR keeps the base instruction set and the default
 unrolling. The module cache key records the CPU (see "Cache").
 
 ## Conditions
@@ -256,12 +256,13 @@ The other C cases moved by at most 0.06 between variants on the i7
 (`relu(x @ w + b)` at 16 threads, 0.83 to 0.89) and by at most 0.05 on the
 Ryzen.
 
-- **`native-generic` does not ship.** On the Ryzen it ran the 512^3 and
+- **`native-generic` does not ship with AVX-512.** On the Ryzen it ran the 512^3 and
   1024^3 matmuls 4 to 8% slower than the shipped flags, beyond the spread
   between passes (1024^3 at 16 threads: 0.71 and 0.70 against 0.67 and 0.66),
-  and matched them elsewhere. On the i7 there is no `v3` gain left to recover.
-  At the shipped one-row plan, `v3-nounroll` ran every C case within 0.04 of
-  `native-nounroll`, and the step at 0.83 against 0.82.
+  and matched them elsewhere. On the i7 at that commit's one-row plan there
+  was no `v3` gain to recover: `v3-nounroll` ran every C case within 0.04 of
+  `native-nounroll`, and the step at 0.83 against 0.82. With two rows it
+  ships there ("Tuning with two rows").
 - **The cause on Alder Lake.** The instruction set does not matter here:
   `v3-nounroll` follows `native-nounroll`, and `v3-nativetune` follows
   `native-generic`, within 0.06. The tuning changes only the two attention kernels, and
@@ -270,14 +271,45 @@ Ryzen.
   softmax the other way round. The gap the earlier passes measured, `v3` at
   0.46 to 0.92 of the shipped flags' time, came with `a1bd3e8`'s two rows of
   lanes: generic tuning compiled two rows of 32 lanes in AVX2's 16 vector
-  registers well, and Alder Lake's tuning did not. That the tuning and the two
-  rows interact this way is inferred from the two sweeps, not counted in the
-  assembly.
-- **Why `v3` is not the default.** On the i7 it gains nothing at the plans
-  that ship. On the Ryzen it drops AVX-512 and runs the transformer's step at
+  registers well, and Alder Lake's tuning did not, as the two-row sweep below
+  measures.
+- **Why `v3` is not the default.** On the i7 `native-generic` gives its
+  gains with the native instruction set ("Tuning with two rows"). On the Ryzen it drops AVX-512 and runs the transformer's step at
   0.63 against 0.60 (one thread) and 0.89 against 0.86 (16), and most matmuls
   slower. It wins there only on the 1024^3 matmul and `relu(x @ w + b)` on one
   thread.
+
+### Tuning with two rows
+
+The rule that came of the next section gives the i7 two rows from K x N =
+65,536, and against main its 256^3 matmul then ran slower at 16 threads
+(`../2026-11-23-two-rows-vs-main`). The same four variants at `0c680ae`, whose
+plans take those two rows (`i7-12700/tune2-*`): all four runs exited 0, every
+variant kept `baseline`'s bits, and the runs started at one-minute loads of
+0.22 to 1.41. C, over `baseline`, mean of the two passes (16 threads / 1):
+
+| Case | native-nounroll | native-generic | v3-nounroll | v3-nativetune |
+|---|---:|---:|---:|---:|
+| matmul 256^3 | 0.94 / 0.68 | 0.56 / 0.50 | 0.57 / 0.47 | 0.94 / 0.68 |
+| matmul 512^3 | 0.83 / 0.73 | 0.57 / 0.60 | 0.59 / 0.59 | 0.83 / 0.72 |
+| matmul 1024^3 | 0.91 / 0.81 | 0.79 / 0.79 | 0.72 / 0.72 | 0.92 / 0.80 |
+| matmul 64x256x512 | 0.91 / 0.71 | 0.50 / 0.52 | 0.49 / 0.52 | 0.91 / 0.71 |
+| relu(x @ w + b) | 0.88 / 0.88 | 0.73 / 0.81 | 0.72 / 0.78 | 0.88 / 0.88 |
+| attention QK^T | 0.81 / 0.83 | 0.61 / 0.81 | 0.83 / 0.86 | 0.61 / 0.82 |
+| transformer forward | 1.01 / 0.82 | 0.92 / 0.72 | 0.92 / 0.73 | 1.00 / 0.84 |
+| transformer step | 0.99 / 0.84 | 0.93 / 0.77 | 0.94 / 0.80 | 0.97 / 0.83 |
+
+On the two-row matmuls the tuning decides it, not the instruction set:
+`native-generic` and `v3-nounroll`, both tuned generically, ran within 0.07 of
+each other, and `native-nounroll` and `v3-nativetune`, both tuned for Alder
+Lake, within 0.01. `native-generic` ran them in 0.55 to 0.98 of
+`native-nounroll`'s time (256^3 at 16 threads: 0.56 of `baseline` against
+0.94), and the step at 0.93 against 0.99 on 16 threads and 0.77 against 0.84
+on one. Attention QK^T, whose products take one row, follows neither, as in
+"Tuning". So without
+AVX-512 C compiles with `-march=native -mtune=generic -fno-unroll-loops`
+(`c_target_args`). With AVX-512 it keeps native tuning: on the Ryzen generic
+tuning ran 512^3 and 1024^3 4 to 8% slower ("Tuning").
 
 ### Two rows on the i7-12700
 
@@ -319,3 +351,4 @@ host from K x N = 65,536 (`../2026-11-22-clang-defaults`, "Second CPU", and
 | `i7-12700/` | the i7-12700's main passes, `passes.log` and `analysis.md` |
 | `i7-12700/nounroll-*` | the i7-12700's `native-nounroll` passes, their `passes.log` and analysis |
 | `tune-*`, `i7-12700/tune-*` | the tuning sweep on each CPU, with the i7's `tune-passes.log` |
+| `i7-12700/tune2-*` | the i7's tuning sweep with two rows, at `0c680ae` |

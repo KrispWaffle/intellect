@@ -1385,8 +1385,13 @@ everywhere. So with 16 vector registers C takes two rows from 65,536 elements
 of the right operand per matrix, and above 1,048,576, the largest timed, it
 keeps them. With 32 (AVX-512, and every target but x86-64) it takes them at
 any size: on the Ryzen two rows made a two-layer transformer's training step
-run in 4.27 ms instead of 6.1 on one thread. The plan then depends on the
-host, its bits do not
+run in 4.27 ms instead of 6.1 on one thread. With these plans, and C tuned
+generically without AVX-512, the 256^3 to 1024^3 matmuls,
+`relu(x @ w + b)` (512x1024x1024) and that step ran in 0.27 to 0.83 of main's
+time on the i7 and 0.16 to 0.83 on the Ryzen, at 1 and 16 threads, against
+main's GCC JIT
+([benchmark](https://github.com/KrispWaffle/intellect/tree/main/benchmarks/2026-11-23-two-rows-vs-main/README.md)).
+The plan then depends on the host, its bits do not
 ([benchmark](https://github.com/KrispWaffle/intellect/tree/main/benchmarks/2026-11-22-clang-defaults/README.md#second-cpu)).
 
 ### Batched CPU blocks

@@ -195,9 +195,11 @@ collapsed. -->
     - On x86-64 the CPU JIT compiles C with `-march=native -fno-unroll-loops`, and
       without AVX-512 with `-mtune=generic` as well, with the same bits. The
       transformer's training step runs in about 0.6 of the time on one thread on a
-      Ryzen 7 7800X3D (AVX-512), and 0.82 on an Intel Core i7-12700 (AVX2) with
-      clang 18. There clang's Alder Lake tuning compiled two rows of matmul lanes
-      poorly, so C is tuned generically without AVX-512. LLVM IR keeps the base instruction set, on which its matmuls run
+      Ryzen 7 7800X3D (AVX-512), and 0.77 on an Intel Core i7-12700 (AVX2) with
+      clang 18, where C is tuned generically: Alder Lake's tuning ran its
+      two-row matmuls up to 1.8 times as long. Against main's GCC JIT, the large
+      2-D matmuls and the step run in 0.16 to 0.83 of main's time on both CPUs,
+      the matmuls with main's bits. LLVM IR keeps the base instruction set, on which its matmuls run
       faster. The module cache key records the CPUID bits that change what
       `-march=native` generates, so a cache shared between machines never loads
       a module built for instructions the CPU lacks, and a hybrid CPU's core

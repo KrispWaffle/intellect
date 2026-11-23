@@ -60,7 +60,7 @@ and nothing else changed, #304's step gives main's hash (`15bdefb2540e9a9f`).
 
 user1pc's Intel Core i7-12700 (AVX2, 16 vector registers, 8 performance and 4
 efficiency cores), main's JIT on GCC 13.3.0 and #304's on clang 18.1.3,
-2026-11-23 (`i7-12700/`, `compare-i7-12700.md`). All eight runs exited 0 and
+2026-11-23 (`i7-12700/fb160e3/`). All eight runs exited 0 and
 started at one-minute loads of 0.62 to 1.49:
 
 | Case | Threads | main ms | #304 ms | #304 / main |
@@ -88,8 +88,28 @@ and 0.1012 ms against 0.0893 and 0.0892).
 - **The fix.** Without AVX-512, C now compiles with `-march=native
   -mtune=generic -fno-unroll-loops` (`c_target_args`, `jit.cpp`). With
   AVX-512 the tuning stays native, since generic tuning ran the Ryzen's 512^3
-  and 1024^3 matmuls 4 to 8% slower. Its i7 numbers are a handback on card
-  #169.
+  and 1024^3 matmuls 4 to 8% slower.
+
+## i7-12700, at `0c680ae`
+
+The same machine and compilers with that fix (`i7-12700/0c680ae/`). All eight
+runs exited 0 and started at one-minute loads of 0.47 to 0.92:
+
+| Case | Threads | main ms | #304 ms | #304 / main | Bits |
+|---|---:|---:|---:|---:|---|
+| matmul 256^3 | 16 / 1 | 0.0894 / 0.845 | 0.0586 / 0.471 | 0.66 / 0.56 | same |
+| matmul 512^3 | 16 / 1 | 0.735 / 7.23 | 0.506 / 4.47 | 0.69 / 0.62 | same |
+| matmul 1024^3 | 16 / 1 | 9.85 / 89.5 | 7.80 / 66.8 | 0.79 / 0.75 | same |
+| relu(x @ w + b) 512x1024x1024 | 16 / 1 | 13.0 / 133 | 4.28 / 36.4 | 0.33 / 0.27 | same |
+| transformer step | 16 / 1 | 2.27 / 8.39 | 1.88 / 4.43 | 0.83 / 0.53 | differ |
+
+Every case is faster than main, beyond the spread between passes, and the
+matmuls keep main's bits; the step's differ for the split sums, as on the
+Ryzen. The `-march` sweep's tuning variants at the same commit, on its two-row
+plans (`../2026-11-22-march-native`, "Tuning with two rows"), confirm the
+cause: generic tuning ran 256^3 at 16 threads at 0.56 of the base ISA's time
+with `native`'s instruction set and 0.57 with `x86-64-v3`'s, and Alder Lake's
+tuning at 0.94 with either.
 
 ## The plans
 
@@ -111,5 +131,5 @@ one row on every matmul: the `plan` column of
 |---|---|
 | `vs_main.cpp`, `run_passes.sh`, `compare.py` | the program, the passes and the comparison |
 | `{main,head}-cpu{16,1}-pass{1,2}.csv`, `*.log`, `passes.log`, `compare-ryzen.md` | the Ryzen's runs |
-| `i7-12700/`, `compare-i7-12700.md` | the i7-12700's runs at `fb160e3` |
+| `i7-12700/fb160e3/`, `i7-12700/0c680ae/` | the i7-12700's runs at each commit, with `compare.md` |
 | `dump_plans.cpp`, `plans-{16,32}-registers.txt` | `Default`'s matmul plans with 16 and 32 vector registers |
