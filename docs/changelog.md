@@ -194,8 +194,8 @@ collapsed. -->
       ([#304](https://github.com/KrispWaffle/intellect/pull/304))
     - On x86-64 the CPU JIT compiles C with `-march=native -fno-unroll-loops`, with
       the same bits. The transformer's training step runs in about 0.6 of the time on
-      one thread on a Ryzen 7 7800X3D (AVX-512), and 0.83 on an Intel Core i7-12700
-      (AVX2) with unrolling on. LLVM IR keeps the base instruction set, on which its matmuls run
+      one thread on a Ryzen 7 7800X3D (AVX-512), and 0.82 on an Intel Core i7-12700
+      (AVX2) with clang 18, where `-march=x86-64-v3` ran it in 0.63. LLVM IR keeps the base instruction set, on which its matmuls run
       faster. The module cache key records the CPUID bits that change what
       `-march=native` generates, so a cache shared between machines never loads
       a module built for instructions the CPU lacks, and a hybrid CPU's core

@@ -160,23 +160,64 @@ Each variant's time over `baseline`'s, mean of the two passes
   the two passes). `native256` matched `native` within 0.02 on C, as it should:
   Alder Lake already prefers 256-bit vectors.
 - **`x86-64-v3` ran faster than `native`**, at 0.39 to 1.00 of baseline's
-  time and the step at 0.64 on one thread, though both target AVX2. The
-  difference is unrolling. On the 256^3 matmul's kernel, clang 21 with
-  `-march=alderlake` unrolls the inner K loop twice (32 vector multiplies and
-  adds where `x86-64-v3` has 16). With `-fno-unroll-loops`, the two give the
-  same instructions apart from register names. So the shipped flags,
-  `-march=native -fno-unroll-loops`, should run C on this CPU at about `v3`'s
-  times. That is inferred from the assembly, from clang 21 on the Ryzen. This
-  sweep did not run `native-nounroll` on the i7, and clang 18 was not
-  compared.
+  time and the step at 0.64 on one thread, though both target AVX2.
+  Unrolling does not explain it (below).
 - **LLVM** keeps the base ISA on both CPUs. Here `native` would have gained on
   the 256^3 and 512^3 matmuls and attention PV (0.68 to 0.81) and lost up to
   1.05 elsewhere, where on the Ryzen it lost up to 3.0, so one rule holds for
   both.
 
+### The shipped flags on the i7-12700
+
+A third run timed `native-nounroll`, the flags the JIT ships, beside
+`native` and `v3` (`VARIANTS=baseline,native,native-nounroll,v3
+PREFIX=nounroll-`, the same library and sweep files, 2026-11-23,
+`i7-12700/nounroll-*`). All four runs exited 0, every variant kept
+`baseline`'s bits with one `hash` per case, and each run started below a
+one-minute load of 1.5 (0.50 to 1.27, one wait of 80 s,
+`i7-12700/nounroll-passes.log`). Other processes used at most 0.51 cores
+during a row, 0.04 on average. C, each variant over `baseline`, mean of the
+two passes (`i7-12700/nounroll-analysis.md`):
+
+| Case | native, 16 thr | native-nounroll, 16 thr | v3, 16 thr | native, 1 thr | native-nounroll, 1 thr | v3, 1 thr |
+|---|---:|---:|---:|---:|---:|---:|
+| matmul 256^3 | 0.92 | 0.93 | 0.56 | 0.75 | 0.75 | 0.52 |
+| matmul 512^3 | 0.83 | 0.83 | 0.58 | 0.73 | 0.73 | 0.59 |
+| matmul 1024^3 | 0.92 | 0.92 | 0.77 | 0.80 | 0.81 | 0.73 |
+| matmul 64x256x512 | 0.92 | 0.92 | 0.57 | 0.71 | 0.71 | 0.41 |
+| attention QK^T | 0.83 | 0.83 | 0.54 | 0.74 | 0.75 | 0.43 |
+| attention PV | 0.93 | 0.93 | 0.43 | 0.73 | 0.73 | 0.39 |
+| softmax(QK^T/8)V | 0.90 | 0.91 | 0.78 | 0.87 | 0.86 | 0.73 |
+| relu(x @ w + b) | 0.85 | 0.79 | 0.66 | 0.72 | 0.72 | 0.66 |
+| row dot, row sum, `x * y + z` | 0.97 to 1.01 | 0.98 to 1.01 | 0.98 to 1.01 | 0.98 to 1.01 | 0.98 to 1.02 | 0.97 to 1.01 |
+| transformer forward | 1.01 | 1.02 | 0.88 | 0.86 | 0.87 | 0.67 |
+| transformer step | 0.99 | 1.00 | 0.89 | 0.81 | 0.82 | 0.63 |
+
+- **The shipped flags run at `native`'s times, not `v3`'s.** `native-nounroll`
+  is within 0.01 of `native` on every C case but `relu(x @ w + b)` at 16
+  threads (0.79 against 0.85). The transformer's step takes 0.82 of baseline's
+  time on one thread against 0.63 for `v3`, and the 256^3 matmul 0.75 against
+  0.52. This contradicts the earlier inference, from clang 21's assembly for
+  `-march=alderlake`, that `-fno-unroll-loops` closes the gap. clang 18 on
+  this CPU behaves otherwise, and what does make `v3` faster here is not
+  measured. Its tuning is the likely difference: `-march=native` here means
+  `alderlake`'s, and `v3` generic tuning.
+- **What follows for the default.** `-march=native -fno-unroll-loops` still
+  keeps the bits and runs C at 0.71 to 1.02 of baseline's time on this CPU (the
+  1.01 and 1.02 cases are the memory-bound rows and the forward kernel at 16
+  threads), and at 0.33 to 1.00 on the Ryzen, so the decision against baseline
+  holds on both CPUs. On this CPU with clang 18 it leaves time that `v3`
+  recovers: `v3` ran the compute-bound C cases in 0.46 to 0.92 of the shipped
+  flags' time, the step in 0.77 on one thread and 0.89 on 16. Keeping `native`'s instruction set with generic
+  tuning (`-march=native -mtune=generic`) is the candidate to measure on both
+  CPUs; `v3` itself would drop AVX-512 on the Ryzen.
+- **The plan differs from what ships here.** These passes ran the library at
+  `a1bd3e8`, whose C matmuls take two rows of lanes; at `5bd023f` and later the
+  i7, without AVX-512, takes one.
+
 The bits match on both CPUs. C at the target flag is faster than baseline on
-both, except that one transformer forward case. That is the decision's
-evidence from the second CPU.
+both, except for cases within 0.02 of it. That is the decision's evidence from
+the second CPU.
 
 ## Files
 
@@ -187,3 +228,4 @@ evidence from the second CPU.
 | `unroll-cpu{16,1}-pass{1,2}.csv` | `native` against `native-nounroll` |
 | `analyze.py`, `analysis.md`, `unroll-analysis.md` | ratios per case |
 | `i7-12700/` | the i7-12700's main passes, `passes.log` and `analysis.md` |
+| `i7-12700/nounroll-*` | the i7-12700's `native-nounroll` passes, their `passes.log` and analysis |
