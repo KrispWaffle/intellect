@@ -394,7 +394,7 @@ void save(const StateDict &dict, const fs::path &path) {
     data.emplace_back(type == StorageType::F32
                           ? std::as_bytes(detail::checked_entry_values("save", key, value, value->shape))
                           : value->bytes(),
-                      storage_bytes(type));
+                      storage_bits(type) / 8);
     std::string dims;
     for (int d : value->shape)
       dims += (dims.empty() ? "" : ",") + std::to_string(d);

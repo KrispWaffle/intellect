@@ -278,18 +278,33 @@ const char *storage_name(StorageType type) {
   return "an unknown storage type";
 }
 
-std::uint32_t tensor_detail::widen_bits(std::uint16_t bits, StorageType type) {
-  if (type == StorageType::BF16)
-    return std::uint32_t(bits) << 16;
-  if (type != StorageType::F16)
-    throw std::logic_error(std::string("widen_bits of ") + storage_name(type) + " storage");
-  const std::uint32_t sign = std::uint32_t(bits & 0x8000) << 16, exponent = (bits >> 10) & 0x1F,
-                      mantissa = bits & 0x3FF;
-  if (exponent == 0)
-    return sign | std::bit_cast<std::uint32_t>(static_cast<float>(mantissa) * 0x1p-24f);
-  if (exponent == 0x1F)
-    return sign | 0x7F800000 | mantissa << 13;
-  return sign | (exponent + 112) << 23 | mantissa << 13;
+std::uint32_t tensor_detail::element_code(std::span<const std::byte> bytes, StorageType type, size_t i) {
+  if (storage_bits(type) == 16) {
+    std::uint16_t code;
+    std::memcpy(&code, bytes.data() + i * sizeof code, sizeof code);
+    return code;
+  }
+  std::uint32_t code;
+  std::memcpy(&code, bytes.data() + i * sizeof code, sizeof code);
+  return code;
+}
+
+std::uint32_t tensor_detail::widen_bits(std::uint32_t code, StorageType type) {
+  switch (type) {
+  case StorageType::F32:
+    return code;
+  case StorageType::BF16:
+    return code << 16;
+  case StorageType::F16: {
+    const std::uint32_t sign = (code & 0x8000) << 16, exponent = (code >> 10) & 0x1F, mantissa = code & 0x3FF;
+    if (exponent == 0)
+      return sign | std::bit_cast<std::uint32_t>(static_cast<float>(mantissa) * 0x1p-24f);
+    if (exponent == 0x1F)
+      return sign | 0x7F800000 | mantissa << 13;
+    return sign | (exponent + 112) << 23 | mantissa << 13;
+  }
+  }
+  throw std::logic_error(std::string("widen_bits of ") + storage_name(type) + " storage");
 }
 
 std::shared_ptr<Tensor> widen(const std::shared_ptr<Tensor> &array) {
@@ -299,11 +314,9 @@ std::shared_ptr<Tensor> widen(const std::shared_ptr<Tensor> &array) {
   if (type == StorageType::F32)
     return array;
   const auto bytes = array->bytes();
-  std::vector<float> values(bytes.size() / sizeof(std::uint16_t));
+  std::vector<float> values(static_cast<size_t>(array->numel()));
   for (size_t i = 0; i < values.size(); i++) {
-    std::uint16_t bits;
-    std::memcpy(&bits, bytes.data() + i * sizeof bits, sizeof bits);
-    const std::uint32_t wide = tensor_detail::widen_bits(bits, type);
+    const std::uint32_t wide = tensor_detail::widen_bits(tensor_detail::element_code(bytes, type, i), type);
     std::memcpy(&values[i], &wide, sizeof wide);
   }
   return tensor(array->shape, std::move(values));
@@ -380,7 +393,9 @@ Tensor::Tensor(std::vector<int> shape_, StorageType type, std::vector<std::uint1
                                 std::to_string(numel()) + " " + storage_name(type) +
                                 " values, got " + std::to_string(bits.size()));
   stored = type;
-  narrow = std::move(bits);
+  narrow.resize(bits.size() * sizeof bits[0]);
+  if (!bits.empty())
+    std::memcpy(narrow.data(), bits.data(), narrow.size());
 }
 static const std::shared_ptr<Tensor> &operand(const std::shared_ptr<Tensor> &a,
                                               const char *what) {
@@ -416,8 +431,11 @@ static std::shared_ptr<Tensor> make_binary_op(Op opcode,
 std::int64_t Tensor::numel() const { return element_count(shape); }
 
 bool Tensor::has_storage() const {
-  const size_t held = stored == StorageType::F32 ? storage.size() : narrow.size();
-  return op == Op::ARRAY && held == static_cast<size_t>(numel());
+  if (op != Op::ARRAY)
+    return false;
+  if (stored == StorageType::F32)
+    return storage.size() == static_cast<size_t>(numel());
+  return narrow.size() == storage_size(stored, static_cast<size_t>(numel()));
 }
 
 std::span<const float> Tensor::values() const {

@@ -23,7 +23,7 @@ struct BufferBinding {
   Dtype dtype; // FLOAT: what every load of the buffer yields
   std::vector<int> shape;
   size_t numel;
-  size_t byte_size; // numel * storage_bytes(storage)
+  size_t byte_size; // storage_size(storage, numel)
   std::shared_ptr<const Tensor> input; // null for scratch and output
   // input's storage type, F32 for scratch and output.
   StorageType storage = StorageType::F32;

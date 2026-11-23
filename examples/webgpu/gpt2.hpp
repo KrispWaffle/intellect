@@ -221,7 +221,7 @@ namespace gpt2
 
   inline T columns(const T &t, int rows, int begin, int width)
   {
-    const size_t cols = size_t(t->shape.back()), size = storage_bytes(t->storage_type());
+    const size_t cols = size_t(t->shape.back()), size = size_t(storage_bits(t->storage_type()) / 8);
     const auto source = t->bytes();
     std::vector<std::byte> out(size_t(rows) * width * size);
     for (int r = 0; r < rows; ++r)

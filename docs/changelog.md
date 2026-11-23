@@ -18,6 +18,9 @@ collapsed. -->
 
     ### Breaking changes
 
+    - `storage_bytes(type)` is gone, since a u4 element is half a byte:
+      `storage_size(type, count)` gives the bytes `count` elements take, and
+      `storage_bits(type)` the bits of one.
     - `webgpu_export_directory()` is now `export_directory()`, since `intellect
       export` also writes C. ([#288](https://github.com/KrispWaffle/intellect/pull/288))
     - The CPU JIT compiles C, assembly and LLVM IR kernels with clang only. GCC

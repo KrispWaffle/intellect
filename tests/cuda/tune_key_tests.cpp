@@ -66,7 +66,7 @@ static Fixture fixture(IOpPtr root, ScheduleMode mode = ScheduleMode::Baseline) 
   for (const auto &s : f.plan.buffer_specs) {
     size_t n = static_cast<size_t>(checked_numel(s.shape));
     const StorageType storage = buffer_storage(s);
-    f.bindings.push_back({f.bindings.size(),s.role,Dtype::FLOAT,s.shape,n,n*storage_bytes(storage),
+    f.bindings.push_back({f.bindings.size(),s.role,Dtype::FLOAT,s.shape,n,storage_size(storage,n),
                          s.role == BufferRole::Input ? s.source->tensor : nullptr,storage});
   }
   return f;

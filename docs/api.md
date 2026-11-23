@@ -56,7 +56,9 @@ the bytes a kernel reads. `tensor(shape, StorageType::BF16, bits)` keeps
 throws `std::invalid_argument` for `StorageType::F32` or another count.
 `storage_type()` is `F16` or `BF16` for such a tensor and `F32` for every other
 one: no operation produces 16-bit values. `bytes()` returns any ARRAY's storage
-as raw bytes in host order, `numel() * storage_bytes(storage_type())` of them.
+as raw bytes in host order, `storage_size(storage_type(), numel())` of them;
+`storage_bits(type)` is the bits of one element and `storage_size(type, n)`
+the bytes `n` elements take.
 A narrow tensor is read-only: both `values()` overloads throw
 `std::logic_error`, and its `version` stays 0. `widen(t)` returns a new
 float32 ARRAY holding each element widened exactly, subnormals, `-0`,
@@ -484,8 +486,8 @@ an f16 or bf16 input as `const unsigned short *__restrict__ bufN`.
 
 `k.bindings[i]` describes parameter `i`: `argument_index`, `role`, `dtype`,
 `shape`, `numel`, `byte_size` and `storage`. `storage` is the input Tensor's
-`storage_type()`, and `F32` for scratch and output; `byte_size` is `numel`
-times `storage_bytes(storage)`, and `dtype` stays `FLOAT`, the type each load
+`storage_type()`, and `F32` for scratch and output; `byte_size` is
+`storage_size(storage, numel)`, and `dtype` stays `FLOAT`, the type each load
 yields. Inputs used by the generated code come first, then any
 `BufferRole::Scratch` buffers, then `BufferRole::Output` last. Input entries
 retain a `std::shared_ptr<const Tensor>` in `input`; scratch/output entries

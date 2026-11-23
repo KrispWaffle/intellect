@@ -105,10 +105,10 @@ ValueId append_stage(ProgramPlan &result, const StagePlan &own,
 
 size_t value_bytes(const ProgramValue &value) {
   const auto elements = static_cast<size_t>(checked_numel(value.shape));
-  const size_t size = storage_bytes(value.input ? value.input->storage_type() : StorageType::F32);
-  if (elements > static_cast<size_t>(-1) / size)
+  const StorageType type = value.input ? value.input->storage_type() : StorageType::F32;
+  if (elements > (static_cast<size_t>(-1) - 7) / storage_bits(type))
     throw std::invalid_argument("program: value size overflows");
-  return elements * size;
+  return storage_size(type, elements);
 }
 
 std::string stage_summary(const StagePlan &stage) {

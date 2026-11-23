@@ -99,8 +99,19 @@ using genType = Backend;
 // widens it exactly to float32, so all arithmetic stays float32: no operation
 // produces F16 or BF16, only an ARRAY built from 16-bit patterns holds them.
 enum class StorageType : std::uint8_t { F32, F16, BF16 };
-constexpr std::size_t storage_bytes(StorageType type) {
-  return type == StorageType::F32 ? 4 : 2;
+constexpr int storage_bits(StorageType type) {
+  switch (type) {
+  case StorageType::F32:
+    return 32;
+  case StorageType::F16:
+  case StorageType::BF16:
+    return 16;
+  }
+  return 0;
+}
+// The bytes count elements take.
+constexpr std::size_t storage_size(StorageType type, std::size_t count) {
+  return (count * static_cast<std::size_t>(storage_bits(type)) + 7) / 8;
 }
 // "f32", "f16" or "bf16".
 const char *storage_name(StorageType type);
@@ -181,8 +192,9 @@ struct Tensor : std::enable_shared_from_this<Tensor> {
   // on a device re-uploads one only after it may have changed.
   std::span<float> values();
   std::span<const float> values() const;
-  // ARRAY storage of any type, numel() * storage_bytes(storage_type()) bytes
-  // in host order. Throws std::logic_error unless has_storage().
+  // ARRAY storage of any type, storage_size(storage_type(), numel()) bytes,
+  // 16- and 32-bit elements in host order. Throws std::logic_error unless
+  // has_storage().
   std::span<const std::byte> bytes() const;
   mutable std::uint64_t version = 0;
   // Prints generate()'s source; NOOPT=TRUE disables optimization only.
@@ -198,7 +210,7 @@ private:
   friend struct TensorAccess;
   StorageType stored = StorageType::F32;
   std::vector<float> storage;
-  std::vector<std::uint16_t> narrow;
+  std::vector<std::uint8_t> narrow;
 };
 
 // Element count of a row-major shape; throws on negative dimensions or when
@@ -258,7 +270,11 @@ std::shared_ptr<Tensor> tensor(std::vector<int> shape, StorageType type,
 // std::invalid_argument unless array is an ARRAY with storage.
 std::shared_ptr<Tensor> widen(const std::shared_ptr<Tensor> &array);
 namespace tensor_detail {
-std::uint32_t widen_bits(std::uint16_t bits, StorageType type);
+// Element i of bytes holding elements of type, in the low storage_bits(type)
+// bits of the result.
+std::uint32_t element_code(std::span<const std::byte> bytes, StorageType type, std::size_t i);
+// The float32 bits a load of that code gives.
+std::uint32_t widen_bits(std::uint32_t code, StorageType type);
 }
 std::shared_ptr<Tensor> zeros(std::vector<int> shape);
 std::shared_ptr<Tensor> ones(std::vector<int> shape);

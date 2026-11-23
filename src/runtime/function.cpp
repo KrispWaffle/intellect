@@ -22,7 +22,7 @@
 struct TensorAccess {
   static void release_storage(Tensor &t) {
     std::vector<float>().swap(t.storage);
-    std::vector<std::uint16_t>().swap(t.narrow);
+    std::vector<std::uint8_t>().swap(t.narrow);
   }
 };
 

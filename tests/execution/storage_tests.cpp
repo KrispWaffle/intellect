@@ -169,7 +169,7 @@ void backend_inventory() {
       }
       const auto k = generate(graph, {backend});
       check(k.bindings[0].input == w && k.bindings[0].storage == type &&
-                k.bindings[0].byte_size == 6 * storage_bytes(type),
+                k.bindings[0].byte_size == storage_size(type, 6),
             what + " declares its storage");
     }
   }

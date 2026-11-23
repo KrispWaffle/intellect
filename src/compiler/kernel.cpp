@@ -18,7 +18,7 @@ static BufferBinding make_binding(size_t index, const BufferDescriptor &spec,
                                   std::shared_ptr<const Tensor> input) {
   const StorageType storage = buffer_storage(spec);
   size_t numel = static_cast<size_t>(checked_numel(spec.shape));
-  return {index, spec.role, Dtype::FLOAT, spec.shape, numel, numel * storage_bytes(storage),
+  return {index, spec.role, Dtype::FLOAT, spec.shape, numel, storage_size(storage, numel),
           std::move(input), storage};
 }
 
@@ -86,11 +86,11 @@ void kernel_detail::check_binding_layout(const BufferBinding &b, const std::stri
   if (b.storage != storage)
     throw std::invalid_argument(name + " declares " + storage_name(b.storage) + " storage, expected " +
                                 storage_name(storage));
-  if (numel > static_cast<size_t>(-1) / storage_bytes(storage))
+  if (numel > (static_cast<size_t>(-1) - 7) / storage_bits(storage))
     throw std::invalid_argument(name + " byte size overflows size_t");
-  if (b.byte_size != numel * storage_bytes(storage))
+  if (b.byte_size != storage_size(storage, numel))
     throw std::invalid_argument(name + " has byte_size " + std::to_string(b.byte_size) + ", expected " +
-                                std::to_string(numel * storage_bytes(storage)));
+                                std::to_string(storage_size(storage, numel)));
 }
 
 std::span<const std::byte> kernel_detail::input_bytes(const BufferBinding &b,
