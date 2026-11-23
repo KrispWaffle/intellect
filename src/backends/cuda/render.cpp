@@ -193,16 +193,15 @@ void parameters(const KernelInfo &info, CudaText &out) {
   for (size_t i = 0; i < info.num_globals; ++i) {
     if (i) out << ", ";
     out << (info.roles[i] != BufferRole::Input ? "float *"
-                                               : std::string("const ") + c_element_type(info.storage[i]) +
+                                               : std::string("const ") + c_load_type(info.storage[i]) +
                                                      " *__restrict__ ")
         << param_name(info, i);
   }
 }
 
-// As in C, name(code) widens a narrow element's code. PTX cvt.f32.f16 would
-// widen f16 in one instruction, but it turns every NaN into 0x7fffffff, so f16
-// widens as generated C does; the multiply by 2^112 is exact because NVRTC
-// keeps subnormals (--ftz=false).
+// PTX cvt.f32.f16 would widen f16 in one instruction, but it turns every NaN
+// into 0x7fffffff, so f16 widens as generated C does; the multiply by 2^112 is
+// exact because NVRTC keeps subnormals (--ftz=false).
 const struct {
   StorageType storage;
   const char *name, *definition;

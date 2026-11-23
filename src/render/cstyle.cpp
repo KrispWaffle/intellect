@@ -14,11 +14,10 @@ static const struct {
   const char *parameters;
 } builtin_functions[] = {{Op::SQRT, "sqrtf", "float"}, {Op::ABS, "fabsf", "float"}, {Op::POW, "powf", "float, float"}};
 
-// name(code) widens a narrow element's code, with definition emitted once
-// before the stages. Built from two halves rather than shifted, bf16 kept
-// SmolLM2-1.7B's CPU decode kernels at 224 ms per token under GCC 15 -O2,
-// against 284 ms. For an f16 subnormal the f16 multiply reads a float32
-// subnormal, so it is exact only without denormals-are-zero.
+// Built from two halves rather than shifted, bf16 kept SmolLM2-1.7B's CPU
+// decode kernels at 224 ms per token under GCC 15 -O2, against 284 ms. For an
+// f16 subnormal the f16 multiply reads a float32 subnormal, so it is exact
+// only without denormals-are-zero.
 static const struct {
   StorageType storage;
   const char *name, *definition;
@@ -64,7 +63,7 @@ static std::optional<float> exact_exponent(const IOp &pow) {
 }
 
 std::string c_pointer_type(StorageType storage) {
-  return storage == StorageType::F32 ? "float *" : std::string("const ") + c_element_type(storage) + " *";
+  return storage == StorageType::F32 ? "float *" : std::string("const ") + c_load_type(storage) + " *";
 }
 
 std::string CodegenC::float_literal(float val) {

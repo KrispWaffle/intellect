@@ -28,7 +28,6 @@ STATE = [float(j - 5) for j in range(16)]
 STEP_RUNS = [[float(j % 4 + 1 + run) for j in range(16)] for run in range(2)]
 ODD_BF16 = [0x3F80, 0xC040, 0x3E20, 0x4049, 0xBF00]
 ODD_X = [1.0, 2.0, -4.0, 0.5, 3.0]
-# 17 u4 codes in 9 bytes, low nibble first: the last code sits alone in a word.
 ODD_U4 = [(5 * i + 3) % 16 for i in range(17)]
 ODD_U4_BYTES = [ODD_U4[i] | (ODD_U4[i + 1] << 4 if i + 1 < len(ODD_U4) else 0) for i in range(0, len(ODD_U4), 2)]
 

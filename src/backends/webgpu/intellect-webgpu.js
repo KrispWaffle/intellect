@@ -58,8 +58,9 @@ function widenHalf(h) {
   return halfBits[h];
 }
 
-// Each narrow storage type's safetensors dtype and bits per element.
-const NARROW = { f16: ['F16', 16], bf16: ['BF16', 16], u8: ['U8', 8], u4: ['U8', 4] };
+const NARROW = {
+  f16: { dtype: 'F16', bits: 16 }, bf16: { dtype: 'BF16', bits: 16 }, u8: { dtype: 'U8', bits: 8 }, u4: { dtype: 'U8', bits: 4 },
+};
 const DTYPE_BYTES = { F32: 4, F16: 2, BF16: 2, U8: 1 };
 const STAGING_BYTES = 1 << 23;
 // The limit of safetensors' own reader and nn::load.
@@ -184,14 +185,14 @@ async function streamWeights(url, name, device, targets, onProgress) {
         await take(end - begin, () => {});
         continue;
       }
-      if (target.storage ? info.dtype !== NARROW[target.storage]?.[0] : !['F32', 'F16'].includes(info.dtype))
+      if (target.storage ? info.dtype !== NARROW[target.storage]?.dtype : !['F32', 'F16'].includes(info.dtype))
         throw new Error(`${key} is ${info.dtype}, but its buffer holds ${target.storage ?? 'float32'}`);
       const widen = !target.storage && info.dtype === 'F16';
       // A manifest from before element counts pads a narrow tensor to a word.
       const counted = target.storage && target.elements !== undefined;
       const bytes = widen ? 2 * (end - begin) : counted || !target.storage ? end - begin
         : Math.ceil((end - begin) / 4) * 4;
-      const expected = counted ? Math.ceil(target.elements * NARROW[target.storage][1] / 8) : target.buffer.size;
+      const expected = counted ? Math.ceil(target.elements * NARROW[target.storage].bits / 8) : target.buffer.size;
       if (bytes !== expected)
         throw new Error(`${key} holds ${bytes} bytes for a buffer of ${expected}`);
       const writer = new TensorWriter(device, target.buffer, widen, errors);

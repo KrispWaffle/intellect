@@ -249,8 +249,6 @@ std::string bytes_of(const TensorPtr &t) {
 }
 
 void file_keeps_packed_integers() {
-  // Two U32 words of eight 4-bit codes each, as MLX packs them: code j of a
-  // word in bits 4 * j.
   const std::vector<std::uint32_t> words{0x76543210, 0xFEDCBA98};
   std::string data;
   for (const auto w : words) data += little_endian(w, 4);
@@ -1189,8 +1187,6 @@ void rms_norm_values() {
                                          "an input that does not end in normalized_shape", "rms_norm:");
 }
 
-// MLX's affine dequantization in float32: code times its group's scale, plus
-// its group's bias.
 std::vector<float> dequantized(const std::vector<float> &codes, const std::vector<float> &scales,
                                const std::vector<float> &biases, int group) {
   std::vector<float> out;
@@ -1214,7 +1210,6 @@ void dequantize_values() {
   same_bits(run(nn::dequantize(q, s, nullptr, 4)), dequantized(codes, scales, {}, 4), "null biases add nothing");
   check(nn::dequantize(q, s, b, 4)->shape == std::vector<int>{2, 8}, "dequantize keeps the codes' shape");
 
-  // Five rows of 16 codes in groups of 8, gathered by three ids.
   std::vector<float> table_codes;
   std::vector<std::uint8_t> table_bytes;
   for (int i = 0; i < 80; ++i) table_codes.push_back(float((i * 7 + i / 16) % 16));

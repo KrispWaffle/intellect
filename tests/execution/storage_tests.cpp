@@ -52,7 +52,6 @@ std::vector<std::uint32_t> all_codes(StorageType type) {
   return codes;
 }
 
-// Element i of a type narrower than a byte is bits i * b % 8 of byte i * b / 8.
 std::shared_ptr<Tensor> codes_tensor(std::vector<int> shape, StorageType type, const std::vector<std::uint32_t> &codes) {
   const int bits = storage_bits(type);
   if (bits == 16) return tensor(std::move(shape), type, std::vector<std::uint16_t>(codes.begin(), codes.end()));
@@ -355,8 +354,6 @@ struct ReadPath {
   std::function<bool(const KernelLaunch &, ScheduleMode, StorageType)> wgsl = {};
 };
 
-// WGSL widens an f16 or bf16 element that neighboring invocations share once
-// into workgroup memory; u8 and u4 are read where they are used.
 bool tiles(StorageType type) { return storage_bits(type) == 16; }
 
 std::vector<ReadPath> read_paths() {
@@ -422,12 +419,8 @@ void conversions() {
   }
 }
 
-// Each code feeds this many neighboring outputs, enough for a bf16 tile.
-constexpr int readers_per_code = 64;
+constexpr int readers_for_a_bf16_tile = 64;
 
-// The maximum of the lowest value and each code is the code's widened bits.
-// The reduction reads the code in its loop, which WGSL reads from a tile in
-// workgroup memory for types it tiles, and the lowest value before it.
 void shared_read(Backend backend, StorageType type, const std::vector<std::uint32_t> &codes,
                  const std::string &what) {
   const std::uint32_t lowest = type == StorageType::F16 ? 0xFC00 : type == StorageType::BF16 ? 0xFF80 : 0;
@@ -435,7 +428,7 @@ void shared_read(Backend backend, StorageType type, const std::vector<std::uint3
   for (const auto h : codes) pairs.insert(pairs.end(), {lowest, h});
   const int rows = static_cast<int>(codes.size());
   const auto input = codes_tensor({rows, 1, 2}, type, pairs);
-  const auto k = generate(max(expand(input, {rows, readers_per_code, 2}), {2}), {backend});
+  const auto k = generate(max(expand(input, {rows, readers_for_a_bf16_tile, 2}), {2}), {backend});
   if (backend == Backend::WGSL && tiles(type)) {
     const auto &source = k.launches.at(0).source;
     const size_t body = source.find("workgroupBarrier();", source.find("workgroupBarrier();") + 1);
@@ -443,7 +436,7 @@ void shared_read(Backend backend, StorageType type, const std::vector<std::uint3
           what + ": the reduction reads the codes from workgroup memory:\n" + source);
   }
   std::vector<float> want;
-  for (const auto h : codes) want.insert(want.end(), readers_per_code, std::bit_cast<float>(defined_bits(h, type)));
+  for (const auto h : codes) want.insert(want.end(), readers_for_a_bf16_tile, std::bit_cast<float>(defined_bits(h, type)));
   same_bits(run(k, what), want, what + " gives every code its defined value");
 }
 
@@ -573,8 +566,6 @@ void bindings() {
   invalid([&] { JitKernel::compile(sized, native(Backend::C)); }, "a u4 binding sized as u8");
 }
 
-// A narrow input times {1, 2, 3}, then another tensor that differs in its last
-// element, which a u4 input holds alone in its last byte.
 struct Rebinding {
   StorageType type;
   std::vector<std::uint32_t> codes, changed;
@@ -808,8 +799,6 @@ void functions() {
   invalid([&] { jit([](const TensorList &in) { return in; }, function_options(false, w)); }, "a narrow write_back tensor");
 }
 
-// A program value's bytes: 2 an element for f16, and 9 u4 codes in 5 bytes,
-// which end inside a 4-byte word.
 struct ProgramInput {
   StorageType type;
   std::vector<int> shape;

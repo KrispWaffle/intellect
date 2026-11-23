@@ -193,10 +193,6 @@ nn::StateDict smollm_weights(const smollm::Config &c, int intermediate, int voca
   return w;
 }
 
-// Every matrix of w quantized as MLX's affine mode does, to 4-bit codes in
-// groups of group along each row, each group's codes spanning its minimum to
-// its maximum in 15 steps: the packed weights, under MLX's names, and their
-// dequantized float32 values for a host reference.
 std::pair<nn::StateDict, nn::StateDict> quantize(const nn::StateDict &w, int group) {
   nn::StateDict codes, dequantized;
   for (const auto &[name, t] : w) {

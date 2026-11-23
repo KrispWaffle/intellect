@@ -299,11 +299,7 @@ private:
   bool in_tiled_loop = false;
   size_t tile_chunk = 0;
   static constexpr size_t tile_bytes = 16384;
-  // The fewest invocations sharing a narrow element at which widening it once
-  // into a tile beat widening it on every read
-  // (benchmarks/2026-11-19-wgsl-narrow-tiles), or 0 to read it directly. u8
-  // and u4 were not measured, so they stay untiled.
-  static size_t tile_group(StorageType storage) {
+  static std::optional<size_t> fewest_tile_sharers(StorageType storage) {
     switch (storage) {
     case StorageType::F16:
       return 2;
@@ -312,9 +308,9 @@ private:
     case StorageType::F32:
     case StorageType::U8:
     case StorageType::U4:
-      return 0;
+      return std::nullopt;
     }
-    return 0;
+    return std::nullopt;
   }
 
   bool whole_groups(size_t group) const {
@@ -342,7 +338,7 @@ private:
         loaded_before.emplace(global, u->src[1]->id);
       if (open.empty() || (tiled_loop && open.front() != tiled_loop))
         continue;
-      const size_t smallest = tile_group(info.storage[global]);
+      const auto smallest = fewest_tile_sharers(info.storage[global]);
       if (!smallest || loaded_before.count({global, u->src[1]->id}) ||
           std::any_of(tiles.begin(), tiles.end(),
                       [&](const Tile &t) { return t.global == global && t.index_id == u->src[1]->id; }))
@@ -354,7 +350,7 @@ private:
       for (const auto &[id, c] : at->coefficient_by_loop)
         if (c && std::any_of(spec.loops.begin(), spec.loops.end(), [&](const IOpPtr &l) { return l->id == id; }))
           group = std::min(group, digit_stride(loop_by_id.at(id)));
-      if (group < smallest || !whole_groups(group))
+      if (group < *smallest || !whole_groups(group))
         continue;
       size_t inner_steps = 1;
       for (auto l = open.begin() + 1; l != open.end(); ++l)

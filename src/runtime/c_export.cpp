@@ -326,7 +326,7 @@ void export_c(const std::string &name, const CProgram &program, const fs::path &
   for (const auto &[argument, tensor] : program.inputs) {
     const auto storage_type = tensor->storage_type();
     const int bits = storage_bits(storage_type);
-    parameter(std::string("const ") + c_element_type(storage_type) + " *", argument,
+    parameter(std::string("const ") + c_load_type(storage_type) + " *", argument,
               std::string(dtype(storage_type)) + " " + shape_text(tensor->shape) +
                   (storage_type == StorageType::F32 ? ""
                    : bits == 16 ? " as raw 16-bit patterns"

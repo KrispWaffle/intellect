@@ -103,9 +103,9 @@ std::string CodegenLLVM::render(const Linearizer &lin, const KernelInfo &info,
   return out.str();
 }
 
-// Reads the element's code into res.w, then widens it. f16 widens with integer
-// steps and one exact multiply, as in C: fpext from half could quiet a
-// signaling NaN and becomes a library call on targets without F16C.
+// f16 widens with integer steps and one exact multiply, as in C: fpext from
+// half could quiet a signaling NaN and becomes a library call on targets
+// without F16C.
 void CodegenLLVM::emit_narrow_load(const std::string &res, const std::string &ptr,
                                    const std::string &buffer, const std::string &index,
                                    StorageType storage) {

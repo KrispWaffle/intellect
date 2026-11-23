@@ -107,9 +107,7 @@ std::string escaped(std::string_view text) {
 struct Dtype {
   std::string_view name;
   int size;
-  // The storage type load() keeps the file's bits in, unless asked to widen.
   StorageType kept;
-  // Whether an IntegerStorage callback names this dtype's storage type.
   bool unsigned_integer;
   std::uint32_t (*widen)(std::uint64_t raw, std::string &bad);
 };
@@ -322,13 +320,11 @@ private:
     if (!e.dtype->unsigned_integer || !integers)
       return halves == HalfFloats::Keep ? e.dtype->kept : StorageType::F32;
     const StorageType type = integers(e.name);
-    if (type != StorageType::F32 && storage_bits(type) > 8)
+    if (type != StorageType::F32 && 8 % storage_bits(type))
       fail(asked(e, type) + "; an integer tensor's bytes are kept as codes of 8 bits or fewer");
     return type;
   }
 
-  // The shape of an integer tensor's bytes kept as codes of type. Every code
-  // type is 8 or 4 bits, so whole codes fill each element.
   std::vector<int> kept_shape(const Entry &e, StorageType type) const {
     const int bits = storage_bits(type), file_bits = 8 * e.dtype->size;
     auto shape = e.shape;

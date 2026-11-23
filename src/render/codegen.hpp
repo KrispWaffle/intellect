@@ -54,15 +54,11 @@ inline void require_float_globals(const KernelInfo &info, const std::string &ren
                              storage_name(info.storage[i]) + ", which its loads cannot read");
 }
 
-// The C and CUDA type of one element of storage, or of the byte that packs
-// several.
-inline const char *c_element_type(StorageType storage) {
+inline const char *c_load_type(StorageType storage) {
   const int bits = storage_bits(storage);
   return bits == 32 ? "float" : bits == 16 ? "unsigned short" : "unsigned char";
 }
 
-// The C and CUDA expression reading element index of array, an array of
-// c_element_type(storage): the float, or a narrow type's code as an integer.
 inline std::string c_element_code(const std::string &array, const std::string &index, StorageType storage) {
   const int bits = storage_bits(storage);
   if (bits >= 8)

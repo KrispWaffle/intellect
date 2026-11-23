@@ -166,8 +166,6 @@ void write_page(const Page &page, const fs::path &dir) {
     const StorageType storage = tensor->storage_type();
     half.push_back(storage == StorageType::F32 && exact_half(tensor->values()));
     const size_t bytes = half.back() ? static_cast<size_t>(tensor->numel()) * 2 : tensor->bytes().size();
-    // A type of 8 bits or fewer goes out as its bytes, which the page uploads
-    // as they are.
     const bool packed = storage_bits(storage) <= 8;
     const char *dtype = storage == StorageType::F16 || half.back() ? "F16"
                         : storage == StorageType::BF16          ? "BF16"

@@ -77,7 +77,7 @@ namespace smollm
     T logits(const T &tokens, const T &last) const
     {
       const int d = c.head_dim, group = c.heads / c.kv_heads;
-      auto h = matrix("model.embed_tokens.weight", tokens);
+      auto h = dequantized("model.embed_tokens.weight", tokens);
       for (int layer = 0; layer < c.layers; ++layer)
       {
         const std::string p = prefix(layer);
@@ -107,7 +107,7 @@ namespace smollm
     {
       const int d = c.head_dim, group = c.heads / c.kv_heads;
       auto cos = gather(rope_cos, position), sin = gather(rope_sin, position);
-      auto h = matrix("model.embed_tokens.weight", token);
+      auto h = dequantized("model.embed_tokens.weight", token);
       TensorList result{nullptr}, written_values;
       for (int layer = 0; layer < c.layers; ++layer)
       {
@@ -140,11 +140,7 @@ namespace smollm
 
     static std::string prefix(int layer) { return "model.layers." + std::to_string(layer) + "."; }
     T norm(const T &x, const std::string &name) const { return nn::rms_norm(x, {c.width}, weight(w, name), c.eps); }
-    // A weight MLX quantized holds codes, with one scale and bias per group of
-    // its codes beside it: name ends in weight, and those in scales and biases.
-    // With ids, the rows they name: a quantized weight gathers its codes,
-    // scales and biases and dequantizes those rows, so the table stays packed.
-    T matrix(const std::string &name, const T &ids = nullptr) const
+    T dequantized(const std::string &name, const T &ids = nullptr) const
     {
       auto pick = [&](const T &t) { return ids ? gather(t, ids) : t; };
       const auto codes = weight(w, name);
@@ -156,10 +152,10 @@ namespace smollm
       return nn::dequantize(pick(codes), pick(scales), biases, codes->shape.back() / scales->shape.back());
     }
     // Hugging Face stores a linear layer's weight as [out, in].
-    T linear(const T &x, const std::string &name) const { return matmul(x, transpose(matrix(name))); }
+    T linear(const T &x, const std::string &name) const { return matmul(x, transpose(dequantized(name))); }
     T row(const T &x, const std::string &name) const
     {
-      auto weights = matrix(name);
+      auto weights = dequantized(name);
       return reshape(sum(weights * x, {1}), {1, weights->shape[0]});
     }
     T heads(const T &x, int count) const
@@ -181,7 +177,7 @@ namespace smollm
       return h + (this->*linear)(m, p + "mlp.down_proj.weight");
     }
     // SmolLM2 ties the output projection to the token embedding.
-    T output(const T &x) const { return matmul(x, transpose(matrix("model.embed_tokens.weight"))); }
+    T output(const T &x) const { return matmul(x, transpose(dequantized("model.embed_tokens.weight"))); }
   };
 
   class Recompute

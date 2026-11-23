@@ -283,10 +283,7 @@ std::shared_ptr<Tensor> packed(std::vector<int> shape, StorageType type,
 // std::invalid_argument unless array is an ARRAY with storage.
 std::shared_ptr<Tensor> widen(const std::shared_ptr<Tensor> &array);
 namespace tensor_detail {
-// Element i of bytes holding elements of type, in the low storage_bits(type)
-// bits of the result.
 std::uint32_t element_code(std::span<const std::byte> bytes, StorageType type, std::size_t i);
-// The float32 bits a load of that code gives.
 std::uint32_t widen_bits(std::uint32_t code, StorageType type);
 }
 std::shared_ptr<Tensor> zeros(std::vector<int> shape);
