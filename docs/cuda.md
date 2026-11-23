@@ -398,6 +398,14 @@ no `extern "C"` function named `entry` (a C++ name is mangled), and when the
 launch exceeds the device's or the compiled function's limits, for example a
 block larger than `__launch_bounds__` allows. None of these poison the context.
 
+That parameter check is the `static_assert` that `compile_source` appends. A
+`GeneratedKernel` you assemble yourself, with no plan and source of your own,
+has no such check: `CudaJitKernel::compile` trusts its launches to match the
+entry's parameters. An entry that takes only `float *out` for two inputs and
+an output compiles and runs, and its writes to `out` land in the first input.
+`NerveKernel::compile` reads the compiled entry's parameters and refuses the
+mismatch. Pass hand-written source through `compile_source` instead.
+
 ## Hand-written operations
 
 `cuda_op(op, inputs, output_shape)` puts a CUDA function you wrote yourself
