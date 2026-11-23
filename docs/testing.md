@@ -513,7 +513,13 @@ properties.
   stage's moves or in the second round, and no plan measured twice. A
   compiler that hangs on every module after its first must cost each trial
   only the search's `compile_timeout` (and up to a second more for a compiler
-  that catches SIGABRT), and the search must go on past it.
+  that catches SIGABRT), and the search must go on past it. A batch's plans
+  compiled on four jobs must overlap (a compiler that waits for another
+  trial's to start sees one) and on one job must not, must be rejected and
+  measured as on one job with the same reasons, and a search must measure the
+  same plans and store the same record with one job and four. A trial
+  compiler that holds 300 MB is stopped under a limit of 800 MB, a quarter
+  each, and the same plan checked alone compiles.
   The native and CUDA runs compile each move of the strict sum order, and each
   move after it from a `Baseline` plan, and compare its poisoned output with
   the requested plan's bit for bit. The bench must reject a plan that writes

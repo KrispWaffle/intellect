@@ -188,6 +188,15 @@ collapsed. -->
 
     ### Performance
 
+    - A schedule search compiles a batch's new C, LLVM and assembly plans at once,
+      `ScheduleSearchOptions::compile_jobs` at a time (a quarter of the hardware
+      threads, 1 to 4), then checks and times them one at a time as before: a first C
+      search of the transformer example's compiles drops from 78 s to 48 to 50 s on a
+      20-thread i7-12700. Each trial's compilers hold a quarter of
+      `compile_memory_limit`, whatever the job count, and the schedule cache's key
+      changes, so selections stored before are searched again. CUDA plans still
+      compile one at a time.
+      ([#291](https://github.com/KrispWaffle/intellect/pull/291))
     - On Linux x86-64 the CPU JIT loads the compiler's objects in memory instead of
       linking a shared library, so a cache miss skips the linker: the first `jit()` call
       of a layer norm and log-softmax drops from 66.7 to 58.0 ms with GCC and from 131.7
