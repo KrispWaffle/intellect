@@ -393,13 +393,14 @@ struct Release {
 struct Format {
   unsigned words;
   std::span<const Setting> fixed;
+  std::span<const Setting> starts_next;
   Field sass_version, register_count, shared_memory_size, min_sm_config_shared_mem_size,
       target_sm_config_shared_mem_size, shader_local_memory_high_size, grid_width, grid_height, grid_depth,
       cta_thread_dimension0, cta_thread_dimension1, cta_thread_dimension2;
   Split program_address, program_prefetch_addr;
   Field program_prefetch_size;
   Split constant_buffer_addr;
-  Field constant_buffer_size, constant_buffer_valid, constant_buffer_invalidate;
+  Field constant_buffer_size, constant_buffer_valid;
   Field cwd_membar_type, dependent_qmd0_enable, dependent_qmd0_action, dependent_qmd0_prefetch, dependent_qmd0_pointer;
   Release release0, release1;
 };
@@ -450,7 +451,6 @@ inline constexpr Format version3{
     .constant_buffer_addr = {{1055, 1024, 0, 64}, {1072, 1056, 0, 64}},
     .constant_buffer_size = {1087, 1075, 4, 64},
     .constant_buffer_valid = {640, 640, 0, 1},
-    .constant_buffer_invalidate = {1074, 1074, 0, 64},
     .cwd_membar_type = {369, 368},
     .dependent_qmd0_enable = {512, 512},
     .dependent_qmd0_action = {515, 513},
@@ -461,9 +461,9 @@ inline constexpr Format version3{
 };
 
 namespace v5 {
-inline constexpr Field QMD_GROUP_ID{149, 144}, QMD_TYPE{153, 151}, API_VISIBLE_CALL_LIMIT{456, 456}, SAMPLER_INDEX{457, 457},
-    QMD_MAJOR_VERSION{471, 468}, INVALIDATE_SHADER_DATA_CACHE{475, 475}, BARRIER_COUNT{1141, 1137},
-    MAX_SM_CONFIG_SHARED_MEM_SIZE{1174, 1169};
+inline constexpr Field QMD_GROUP_ID{149, 144}, QMD_TYPE{153, 151}, CWD_MEMBAR_TASK_CHASING_ENABLE{350, 350},
+    API_VISIBLE_CALL_LIMIT{456, 456}, SAMPLER_INDEX{457, 457}, QMD_MAJOR_VERSION{471, 468},
+    INVALIDATE_SHADER_DATA_CACHE{475, 475}, BARRIER_COUNT{1141, 1137}, MAX_SM_CONFIG_SHARED_MEM_SIZE{1174, 1169};
 }
 inline constexpr Setting version5_fixed[] = {
     {v5::QMD_MAJOR_VERSION, 5},
@@ -475,9 +475,12 @@ inline constexpr Setting version5_fixed[] = {
     {v5::MAX_SM_CONFIG_SHARED_MEM_SIZE, sm_config_shared_mem_size(100)},
     {v5::INVALIDATE_SHADER_DATA_CACHE, 1},
 };
+// libcuda sets this on each link of a CUDA graph that ends with L1_MEMBAR.
+inline constexpr Setting version5_starts_next[] = {{v5::CWD_MEMBAR_TASK_CHASING_ENABLE, 1}};
 inline constexpr Format version5{
     .words = 0x60,
     .fixed = version5_fixed,
+    .starts_next = version5_starts_next,
     .sass_version = {455, 448},
     .register_count = {1136, 1128},
     .shared_memory_size = {1162, 1152, 7},
@@ -496,7 +499,6 @@ inline constexpr Format version5{
     .constant_buffer_addr = {{1375, 1344, 6, 64}, {1394, 1376, 0, 64}},
     .constant_buffer_size = {1407, 1395, 4, 64},
     .constant_buffer_valid = {1856, 1856, 0, 4},
-    .constant_buffer_invalidate = {1859, 1859, 0, 4},
     .cwd_membar_type = {625, 624},
     .dependent_qmd0_enable = {336, 336},
     .dependent_qmd0_action = {339, 337},

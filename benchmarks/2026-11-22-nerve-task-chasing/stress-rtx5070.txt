@@ -1,0 +1,6 @@
+Nerve as it is:
+10000 calls of 64 launches of 512 blocks, plain loads: 0 stale reads in 83886080000
+Nerve as it is, FREE_CTA_SLOTS_EMPTY_SM 12:
+2000 calls of 64 launches of 512 blocks, plain loads: 0 stale reads in 16777216000
+no data cache invalidate at each launch (control):
+500 calls of 64 launches of 512 blocks, plain loads: 251853946 stale reads in 4194304000

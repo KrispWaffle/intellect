@@ -10,6 +10,7 @@
 #include <array>
 #include <cstring>
 #include <cstdint>
+#include <immintrin.h>
 #include <limits>
 #include <mutex>
 #include <numeric>
@@ -19,6 +20,14 @@ namespace nerve_detail {
 namespace {
 using program_detail::ValueId;
 [[noreturn]] void reject(const std::string &what) { throw std::invalid_argument("nerve program: " + what); }
+
+constexpr size_t host_visible_bytes = 4096;
+
+struct Slot {
+  Memory memory;
+  Control control;
+  std::uint64_t address() const { return control.host ? control.address : memory.address; }
+};
 }
 
 struct ProgramExecutor::Impl {
@@ -27,7 +36,7 @@ struct ProgramExecutor::Impl {
   std::vector<NerveKernel> stages;
   std::vector<size_t> chain;
   std::vector<std::string> chain_stages;
-  std::vector<Memory> slots;
+  std::vector<Slot> slots;
   std::array<std::vector<size_t>, 2> mapping;
   std::vector<size_t> bytes;
   std::vector<bool> ready, readable, uploaded;
@@ -37,14 +46,16 @@ struct ProgramExecutor::Impl {
   NerveTimings times;
   unsigned parity = 0;
   bool has_swaps = false, committable = false;
-  bool invalidate_caches = true;
   bool timed = false;
 
   explicit Impl(program_detail::ProgramPlan plan) : plan(std::move(plan)) {}
   ~Impl() noexcept {
     if (!device) return;
     std::lock_guard lock(device->mutex);
-    for (Memory &m : slots) device->release(m);
+    for (Slot &s : slots) {
+      device->give_control(s.control);
+      device->release(s.memory);
+    }
   }
 
   size_t slot(ValueId id) const {
@@ -115,8 +126,23 @@ ProgramExecutor::ProgramExecutor(program_detail::ProgramPlan program, NerveOptio
     const auto &names = ProgramAccess::stages(kernel);
     p.chain_stages.insert(p.chain_stages.end(), names.begin(), names.end());
   }
-  p.slots.reserve(storage.slot_bytes.size());
-  for (size_t bytes : storage.slot_bytes) p.slots.push_back(bytes ? p.device->allocate(bytes) : Memory{});
+  std::vector<bool> written(storage.slot_bytes.size()), read(storage.slot_bytes.size()), swapped_slot(storage.slot_bytes.size());
+  for (ValueId id = 0; id < plan.values.size(); ++id) {
+    const size_t s = storage.value_slots[id];
+    if (swapped[id]) swapped_slot[s] = true;
+    else if (plan.values[id].input) written[s] = true;
+  }
+  for (ValueId id : plan.results) read[storage.value_slots[id]] = true;
+  p.slots.resize(storage.slot_bytes.size());
+  for (size_t s = 0; s < storage.slot_bytes.size(); ++s) {
+    const size_t bytes = storage.slot_bytes[s];
+    Slot &slot = p.slots[s];
+    if (!bytes) continue;
+    const bool small = bytes <= host_visible_bytes && !swapped_slot[s];
+    if (small && read[s]) slot.memory = p.device->allocate_pinned(bytes);
+    else if (small && written[s]) slot.control = p.device->take_control(bytes, 64);
+    else slot.memory = p.device->allocate(bytes);
+  }
 }
 
 ProgramExecutor::~ProgramExecutor() noexcept = default;
@@ -150,7 +176,16 @@ void ProgramExecutor::upload_inputs(std::span<const program_detail::ProgramUploa
     const size_t s = p.slot(id);
     if (skip_unchanged && captured && p.uploaded[id] && p.ready[s] && p.versions[id] == tensor.version) continue;
     p.uploaded[id] = p.ready[s] = false;
-    if (p.bytes[id]) p.device->upload(p.slots[s].address, input.data(), p.bytes[id]);
+    if (Slot &slot = p.slots[s]; slot.control.host) {
+      p.device->drain();
+      std::memcpy(slot.control.host, input.data(), p.bytes[id]);
+      _mm_sfence();
+    } else if (slot.memory.pinned) {
+      p.device->drain();
+      std::memcpy(slot.memory.host, input.data(), p.bytes[id]);
+    } else if (p.bytes[id]) {
+      p.device->upload(p.slots[s].address(), input.data(), p.bytes[id]);
+    }
     p.uploaded[id] = p.ready[s] = true;
     p.versions[id] = captured ? std::optional(tensor.version) : std::nullopt;
   }
@@ -170,9 +205,15 @@ void ProgramExecutor::download(std::span<const program_detail::ProgramDownload> 
   try {
     std::lock_guard lock(p.device->mutex);
     p.device->throw_if_poisoned();
-    for (size_t i = 0; i < outputs.size(); ++i)
-      if (const size_t bytes = p.bytes[outputs[i].value])
-        p.device->download(staged.data() + offsets[i], p.slots[p.slot(outputs[i].value)].address, bytes);
+    for (size_t i = 0; i < outputs.size(); ++i) {
+      const Slot &slot = p.slots[p.slot(outputs[i].value)];
+      if (const size_t bytes = p.bytes[outputs[i].value]; slot.memory.pinned) {
+        p.device->drain();
+        std::memcpy(staged.data() + offsets[i], slot.memory.host, bytes);
+      } else if (bytes) {
+        p.device->download(staged.data() + offsets[i], slot.address(), bytes);
+      }
+    }
   } catch (...) {
     p.committable = false;
     throw;
@@ -209,14 +250,12 @@ void ProgramExecutor::run() {
     const auto &stage = p.plan.stages[i];
     for (const auto &b : stage.kernel.bindings)
       if (b.role != BufferRole::Scratch)
-        p.invalidate_caches |= ProgramAccess::rewrite(p.stages[i], b.argument_index,
-                                          p.slots[p.slot(stage.binding_values[b.argument_index])].address);
+        ProgramAccess::rewrite(p.stages[i], b.argument_index, p.slots[p.slot(stage.binding_values[b.argument_index])].address());
   }
   if (p.timed)
     for (size_t i : p.chain) ProgramAccess::clear_stamps(p.stages[i]);
-  if (!p.chain.empty()) ProgramAccess::run(p.stages[p.chain.front()], p.invalidate_caches, p.what, p.chain_stages);
+  if (!p.chain.empty()) ProgramAccess::run(p.stages[p.chain.front()], p.what, p.chain_stages);
   p.device->drain();
-  p.invalidate_caches = false;
   std::vector<double> ms, stage_totals;
   if (p.timed && !p.chain.empty()) {
     std::uint64_t since = ProgramAccess::start_ns(p.stages[p.chain.front()]);

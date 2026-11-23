@@ -1,0 +1,34 @@
+Traceback (most recent call last):
+  File "<string>", line 3, in <module>
+  File "<venv>/lib/python3.12/site-packages/tinygrad/tensor.py", line 767, in _wrapper
+    ret = fn(*args, **kwargs)
+          ^^^^^^^^^^^^^^^^^^^
+  File "<python>/contextlib.py", line 81, in inner
+    return func(*args, **kwds)
+           ^^^^^^^^^^^^^^^^^^^
+  File "<venv>/lib/python3.12/site-packages/tinygrad/tensor.py", line 424, in realize
+    run_linear(*Tensor.linear_with_vars(*to_realize), update_stats=do_update_stats)
+  File "<venv>/lib/python3.12/site-packages/tinygrad/engine/realize.py", line 317, in run_linear
+    if not jit: linear = link_linear(compile_linear(linear, validate=VALIDATE_WITH_CPU, input_uops=inputs))
+                                     ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "<venv>/lib/python3.12/site-packages/tinygrad/engine/realize.py", line 308, in compile_linear
+    linear = lower_and_compile(linear)
+             ^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "<venv>/lib/python3.12/site-packages/tinygrad/engine/realize.py", line 265, in lower_and_compile
+    if not len(ar:={c: a for c in linear.toposort() if c.op is Ops.CALL and (a:=_get_call_to_compile(c)) is not None}): return linear
+                                                                                ^^^^^^^^^^^^^^^^^^^^^^^
+  File "<venv>/lib/python3.12/site-packages/tinygrad/engine/realize.py", line 260, in _get_call_to_compile
+    return ast, Device[c.device if isinstance(c.device, str) else c.device[0]].renderer
+                ~~~~~~^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "<venv>/lib/python3.12/site-packages/tinygrad/device.py", line 26, in __getitem__
+    return self.__get_canonicalized_item(ix)
+           ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "<venv>/lib/python3.12/site-packages/tinygrad/device.py", line 34, in __get_canonicalized_item
+    ret = self.get_class(ix)(ix)
+          ^^^^^^^^^^^^^^^^^^^^^^
+  File "<venv>/lib/python3.12/site-packages/tinygrad/runtime/ops_nv.py", line 621, in __init__
+    self.iface.rm_control(self.channel_group, nv_gpu.NVA06C_CTRL_CMD_GPFIFO_SCHEDULE, nv_gpu.NVA06C_CTRL_GPFIFO_SCHEDULE_PARAMS(bEnable=1))
+  File "<venv>/lib/python3.12/site-packages/tinygrad/runtime/ops_nv.py", line 427, in rm_control
+    if made.status != 0: raise RuntimeError(f"rm_control returned {get_error_str(made.status)}")
+                         ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+RuntimeError: rm_control returned 31: NV_ERR_INVALID_ARGUMENT

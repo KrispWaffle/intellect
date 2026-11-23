@@ -1,0 +1,21 @@
+Test project <checkout>/build/debug
+    Start  45: nn.resident_training.nerve
+1/4 Test  #45: nn.resident_training.nerve .......   Passed    2.49 sec
+    Start 103: nerve.unit
+2/4 Test #103: nerve.unit .......................   Passed   29.47 sec
+    Start 104: nerve.hardware
+3/4 Test #104: nerve.hardware ...................   Passed   48.81 sec
+    Start 105: nerve.storage
+4/4 Test #105: nerve.storage ....................   Passed   29.23 sec
+
+100% tests passed, 0 tests failed out of 4
+
+Label Time Summary:
+cuda         = 109.99 sec*proc (4 tests)
+hardware     =  80.53 sec*proc (3 tests)
+nerve        = 109.99 sec*proc (4 tests)
+nn           =   2.49 sec*proc (1 test)
+residency    =   2.49 sec*proc (1 test)
+unit         =  29.47 sec*proc (1 test)
+
+Total Test time (real) = 110.00 sec
