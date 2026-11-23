@@ -192,10 +192,12 @@ collapsed. -->
       kernel in 140 ms, against 821 and 648 ms. Only a kernel whose source is what
       the renderer writes for its plan splits.
       ([#304](https://github.com/KrispWaffle/intellect/pull/304))
-    - On x86-64 the CPU JIT compiles C with `-march=native -fno-unroll-loops`, with
-      the same bits. The transformer's training step runs in about 0.6 of the time on
-      one thread on a Ryzen 7 7800X3D (AVX-512), and 0.82 on an Intel Core i7-12700
-      (AVX2) with clang 18; no other target or tuning flag ran faster on both. LLVM IR keeps the base instruction set, on which its matmuls run
+    - On x86-64 the CPU JIT compiles C with `-march=native -fno-unroll-loops`, and
+      without AVX-512 with `-mtune=generic` as well, with the same bits. The
+      transformer's training step runs in about 0.6 of the time on one thread on a
+      Ryzen 7 7800X3D (AVX-512), and 0.82 on an Intel Core i7-12700 (AVX2) with
+      clang 18. There clang's Alder Lake tuning compiled two rows of matmul lanes
+      poorly, so C is tuned generically without AVX-512. LLVM IR keeps the base instruction set, on which its matmuls run
       faster. The module cache key records the CPUID bits that change what
       `-march=native` generates, so a cache shared between machines never loads
       a module built for instructions the CPU lacks, and a hybrid CPU's core

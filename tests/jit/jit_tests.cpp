@@ -511,13 +511,18 @@ void cpu_key_bits() {
   auto beyond = p_core;
   beyond[{0x24, 0}] = {0, 2, 0, 0};
   check(jit_detail::cpu_key(cpuid_of(beyond), avx_state) == key, "a leaf above the last one is not read");
-  const auto march = [](bool agree) {
-    const auto args = jit_detail::c_target_args(agree);
-    return std::find(args.begin(), args.end(), "-march=native") != args.end();
+  const auto passes = [](bool agree, bool registers_32, const char *flag) {
+    const auto args = jit_detail::c_target_args(agree, registers_32);
+    return std::find(args.begin(), args.end(), flag) != args.end();
   };
-  check(!march(false), "C compiles for the base ISA when cores differ");
+  check(!passes(false, true, "-march=native") && !passes(false, false, "-march=native") &&
+            !passes(false, false, "-mtune=generic"),
+        "C compiles for the base ISA when cores differ");
 #if defined(__x86_64__) || defined(_M_X64)
-  check(march(true), "C compiles with -march=native when every core agrees");
+  check(passes(true, true, "-march=native") && !passes(true, true, "-mtune=generic"),
+        "C compiles with -march=native and its tuning on an AVX-512 host whose cores agree");
+  check(passes(true, false, "-march=native") && passes(true, false, "-mtune=generic"),
+        "C compiles with -march=native -mtune=generic without AVX-512");
 #endif
 }
 

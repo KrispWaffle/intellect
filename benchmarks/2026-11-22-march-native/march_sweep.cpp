@@ -2,9 +2,9 @@
 // Default picks.
 //
 // One generated source per case and backend, compiled once per variant through
-// a wrapper that drops the JIT's own target flags (-march=native and
-// -fno-unroll-loops, which the JIT passes for C since 1fc63ea) and appends the
-// variant's flags after the rest:
+// a wrapper that drops the JIT's own target flags (-march=native,
+// -fno-unroll-loops, and without AVX-512 -mtune=generic, which the JIT passes
+// for C) and appends the variant's flags after the rest:
 //   baseline   the JIT's flags, so x86-64's base ISA (SSE2)
 //   native     -march=native
 //   native256  -march=native -mprefer-vector-width=256
@@ -339,7 +339,7 @@ double median(std::vector<double> v) {
 fs::path wrapper(const fs::path &dir, const Variant &v) {
   const fs::path file = dir / ("clang-" + v.name);
   std::ofstream(file) << "#!/bin/sh\n"
-                      << "for a do shift; case $a in -march=native|-fno-unroll-loops) ;; *) set -- \"$@\" \"$a\";; esac; done\n"
+                      << "for a do shift; case $a in -march=native|-mtune=generic|-fno-unroll-loops) ;; *) set -- \"$@\" \"$a\";; esac; done\n"
                       << "exec " << clang << " \"$@\" " << v.flags << "\n";
   fs::permissions(file, fs::perms::owner_all);
   return file;

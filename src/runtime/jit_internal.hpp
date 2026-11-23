@@ -22,8 +22,8 @@ std::string this_cpu_key();
 // off x86-64.
 std::optional<std::string> host_cpu();
 // The target flags for a C source: -march=native on x86-64 only when every
-// core agrees.
-std::vector<std::filesystem::path> c_target_args(bool cores_agree);
+// core agrees, tuned generically without 32 vector registers (AVX-512).
+std::vector<std::filesystem::path> c_target_args(bool cores_agree, bool vector_registers_32);
 
 class ProgramModule {
 public:

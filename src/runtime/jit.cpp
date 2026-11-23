@@ -1,5 +1,6 @@
 #include "runtime/jit.hpp"
 #include "compiler/kernel_internal.hpp"
+#include "compiler/recipe.hpp"
 #include "viz/trace.hpp"
 #include "runtime/capture_hooks.hpp"
 #include "runtime/cpu_pool.hpp"
@@ -649,12 +650,19 @@ static const std::optional<std::string> &scanned_cpu() {
 // base ISA (benchmarks/2026-11-22-march-native). clang resolves native on the
 // one core it runs on, so where cores differ in what it reads, C keeps the
 // base ISA too: a pool thread on another core could lack an instruction.
-std::vector<fs::path> jit_detail::c_target_args(bool cores_agree) {
+// Without AVX-512, C tunes generically: on an i7-12700, clang 18's Alder Lake
+// tuning ran the two-row 256^3 matmul at 0.93 of the base ISA's time on 16
+// threads, where x86-64-v3, tuned generically, ran it at 0.56. With AVX-512,
+// generic tuning ran a Ryzen 7 7800X3D's 512^3 and 1024^3 matmuls 4 to 8%
+// slower, so native tuning stays there (benchmarks/2026-11-23-two-rows-vs-main).
+std::vector<fs::path> jit_detail::c_target_args(bool cores_agree, bool vector_registers_32) {
 #if defined(__x86_64__) || defined(_M_X64)
-  if (cores_agree)
+  if (cores_agree && vector_registers_32)
     return {"-march=native", "-fno-unroll-loops"};
+  if (cores_agree)
+    return {"-march=native", "-mtune=generic", "-fno-unroll-loops"};
 #endif
-  (void)cores_agree;
+  (void)cores_agree, (void)vector_registers_32;
   return {"-fno-unroll-loops"};
 }
 
@@ -665,7 +673,7 @@ static std::vector<fs::path> common_args(const SourceFile &source) {
                              "-fno-math-errno"};
   const auto extension = fs::path(source.name).extension();
   if (extension == ".c") {
-    static const auto tuned = jit_detail::c_target_args(scanned_cpu().has_value());
+    static const auto tuned = jit_detail::c_target_args(scanned_cpu().has_value(), cpu_32_vector_registers());
     args.insert(args.end(), tuned.begin(), tuned.end());
   }
 #ifndef _WIN32
