@@ -664,13 +664,18 @@ properties.
   `execution.cuda` runs the API on a GPU, including CUDA graph capture, replay,
   in-place updates and capture failures, and the function JIT's shared CUDA
   program: transfers, outputs, graphs and eviction.
-- `execution.storage`: f16, bf16, u8 and u4 inputs. `widen()` matches the
-  formats' definitions on all 65,536 patterns of each 16-bit type and every
-  u8 and u4 code, and C and LLVM kernels copy every code to the bits `widen()`
+- `execution.storage`: f16, bf16, u8, u4, e2m1, e4m3 and e8m0 inputs.
+  `widen()` matches the formats' definitions, computed with `ldexp`, on all
+  65,536 patterns of each 16-bit type and every code of the others, and the
+  definitions give known values: e2m1's 8 is -0, e4m3's 1 is 2^-9 and its
+  0x7F and 0xFF the NaNs PyTorch widens them to, and e8m0's 0 is the float32
+  subnormal 2^-127, its 254 2^127 and its 255 the quiet NaN. C and LLVM
+  kernels copy every code to the bits `widen()`
   gives, as does the maximum that 64 neighboring outputs take of the lowest
   value and each code, also in a workgroup that runs past its outputs. A u4
-  copy of 15 codes must read the last one alone in its byte, and an empty u4
-  input must run. `packed()` must keep its bytes, read u4 codes low nibble
+  and an e2m1 copy of 15 codes must read the last one alone in its byte, and
+  empty u4 and e2m1 inputs must run. `packed()` must keep its bytes, read u4
+  and e2m1 codes low nibble
   first, and refuse a wrong byte count, a set bit past the last element and a
   16- or 32-bit type. Each read path (elementwise,
   broadcast, an odd element count, a transposed matmul operand, a row sum, a
@@ -678,20 +683,23 @@ properties.
   attention) runs under `Baseline` and `Default` on narrow inputs and on their
   `widen()`ed copies, with the same plan, and must give equal bits; the check
   itself must fail for a run compiled from widened values, for a reference
-  that reads the patterns as numbers, and for one that reads each u4 byte's
-  high nibble first. Every backend `generate()` accepts,
+  that reads the patterns as numbers, for one that reads each u4 or e2m1
+  byte's high nibble first, and for one that flushes e8m0's 2^-127 to zero.
+  Every backend `generate()` accepts,
   found by probing the `Backend` values until one is unsupported, must appear
   in the suite's table, and those that do not convert must refuse a narrow
   input with an error naming its storage. Rebinding checks the storage, and a
   narrow tensor refuses `values()`; a C kernel takes its u4 input as bytes
-  and refuses a u8 tensor and a binding sized as u8. `jit()` runs captured narrow weights in a
+  and refuses a u8 tensor, an e2m1 tensor and a binding sized as u8. C
+  declares e2m1, e4m3 and e8m0 inputs as bytes and widens them with
+  functions no kernel may be named after. `jit()` runs captured narrow weights in a
   borrowed and in a resident C program, read by several stages of one module,
   with the same plan and bits as on their widened copy, and returns them
   widened; a program sizes and uploads a narrow input by its bytes, 30 for
   f16 and 5 for 9 u4 codes, and refuses a float32 download of it. A narrow
   call input must give the bits its `widen()`ed copy gives, borrowed and
   resident, one function called with each narrow type and float32 inputs of
-  one shape must trace five plans, and the compile search must trace an
+  one shape must trace eight plans, and the compile search must trace an
   odd-length u4 call input with its values; `jit()` refuses narrow outputs
   and `write_back` tensors.
   `execution.storage_cuda` runs the same binary on
@@ -699,8 +707,8 @@ properties.
   also required to take its CUDA form under `Default` (shared tiles for the
   matmul, `CudaTreeRow` for the softmax, `CudaScatter` for the scatter) and to
   write every element past the device poison; borrowed and resident `jit()`
-  on captured narrow weights and narrow call inputs; rebinding of a bf16 and
-  a u4 input, which must upload a tensor that
+  on captured narrow weights and narrow call inputs; rebinding of a bf16, a
+  u4, an e2m1, an e4m3 and an e8m0 input, which must upload a tensor that
   differs only in its last element; the refusal of float spans and device
   buffers; tuning of a bf16 matmul, which must measure both candidates and
   keep the bits; and a schedule search of a bf16 mat-vec, whose `Baseline`

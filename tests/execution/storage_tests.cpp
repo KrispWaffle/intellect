@@ -39,11 +39,29 @@ struct Config {
   bool required = false;
 } config;
 
-constexpr StorageType narrow_types[] = {StorageType::F16, StorageType::BF16, StorageType::U8, StorageType::U4};
+constexpr StorageType narrow_types[] = {StorageType::F16,  StorageType::BF16, StorageType::U8,  StorageType::U4,
+                                        StorageType::E2M1, StorageType::E4M3, StorageType::E8M0};
 
 std::string name(StorageType type) { return storage_name(type); }
 
 bool integer(StorageType type) { return type == StorageType::U8 || type == StorageType::U4; }
+
+// E8M0, a bare exponent with no zero or subnormals, has no such fields.
+struct Minifloat {
+  int exponent_bits, mantissa_bits;
+  enum { InfinityAndNan, NanAtTopCode, Finite } top_exponent;
+  int bias() const { return (1 << (exponent_bits - 1)) - 1; }
+};
+
+Minifloat minifloat(StorageType type) {
+  switch (type) {
+  case StorageType::F16: return {5, 10, Minifloat::InfinityAndNan};
+  case StorageType::BF16: return {8, 7, Minifloat::InfinityAndNan};
+  case StorageType::E2M1: return {2, 1, Minifloat::Finite};
+  case StorageType::E4M3: return {4, 3, Minifloat::NanAtTopCode};
+  default: throw std::logic_error(name(type) + " has no sign, exponent and mantissa");
+  }
+}
 
 std::vector<std::uint32_t> all_codes(StorageType type) {
   std::vector<std::uint32_t> codes(size_t(1) << storage_bits(type));
@@ -70,13 +88,18 @@ std::uint32_t bits_of(float value) { return std::bit_cast<std::uint32_t>(value);
 
 std::vector<float> floats(const std::shared_ptr<Tensor> &t) { return {t->values().begin(), t->values().end()}; }
 
+// A NaN keeps its sign and mantissa in the top bits of float32's, as IEEE
+// widening does, except E8M0's, which has neither.
 std::uint32_t defined_bits(std::uint32_t h, StorageType type) {
   if (integer(type)) return bits_of(static_cast<float>(h));
-  const int mantissa_bits = type == StorageType::F16 ? 10 : 7;
-  const int exponent_bits = 15 - mantissa_bits, bias = (1 << (exponent_bits - 1)) - 1;
-  const std::uint32_t sign = h >> 15, exponent = (h >> mantissa_bits) & ((1u << exponent_bits) - 1),
-                      mantissa = h & ((1u << mantissa_bits) - 1);
-  if (exponent == (1u << exponent_bits) - 1)
+  if (type == StorageType::E8M0)
+    return h == 255 ? 0x7FC00000u : bits_of(static_cast<float>(std::ldexp(1.0, int(h) - 127)));
+  const auto f = minifloat(type);
+  const int mantissa_bits = f.mantissa_bits, bias = f.bias();
+  const std::uint32_t top = (1u << f.exponent_bits) - 1, sign = h >> (f.exponent_bits + mantissa_bits),
+                      exponent = (h >> mantissa_bits) & top, mantissa = h & ((1u << mantissa_bits) - 1);
+  if (exponent == top && (f.top_exponent == Minifloat::InfinityAndNan ||
+                          (f.top_exponent == Minifloat::NanAtTopCode && mantissa == (1u << mantissa_bits) - 1)))
     return sign << 31 | 0x7F800000u | mantissa << (23 - mantissa_bits);
   const double magnitude =
       exponent == 0 ? std::ldexp(double(mantissa), 1 - bias - mantissa_bits)
@@ -100,6 +123,15 @@ void widen_matches_definition() {
             defined_bits(0x8001, StorageType::BF16) == 0x80010000u &&
             defined_bits(15, StorageType::U4) == bits_of(15.0f),
         "the definition itself gives known values");
+  check(defined_bits(8, StorageType::E2M1) == 0x80000000u && defined_bits(1, StorageType::E2M1) == bits_of(0.5f) &&
+            defined_bits(7, StorageType::E2M1) == bits_of(6.0f) && defined_bits(15, StorageType::E2M1) == bits_of(-6.0f),
+        "e2m1 code 8 is -0, and its codes span 0.5 to 6");
+  check(defined_bits(1, StorageType::E4M3) == bits_of(0x1p-9f) && defined_bits(0x7E, StorageType::E4M3) == bits_of(448.0f) &&
+            defined_bits(0x7F, StorageType::E4M3) == 0x7FF00000u && defined_bits(0xFF, StorageType::E4M3) == 0xFFF00000u,
+        "e4m3 code 1 is 2^-9, 0x7E is 448, and 0x7F and 0xFF are the NaNs PyTorch widens them to");
+  check(defined_bits(0, StorageType::E8M0) == 0x00400000u && defined_bits(127, StorageType::E8M0) == bits_of(1.0f) &&
+            defined_bits(254, StorageType::E8M0) == bits_of(0x1p127f) && defined_bits(255, StorageType::E8M0) == 0x7FC00000u,
+        "e8m0 0 is the float32 subnormal 2^-127, 254 is 2^127 and 255 the quiet NaN");
 }
 
 void tensors() {
@@ -162,6 +194,14 @@ void tensors() {
   const auto empty_u4 = packed({0, 3}, StorageType::U4, {});
   check(empty_u4->has_storage() && empty_u4->bytes().empty() && widen(empty_u4)->shape == std::vector<int>{0, 3},
         "an empty u4 tensor widens to an empty float32 tensor");
+
+  check(floats(widen(packed({3}, StorageType::E2M1, {0x21, 0x0F}))) == std::vector<float>{0.5f, 1, -6},
+        "e2m1 packs two codes a byte, the low nibble first, as NVFP4 does");
+  rejects_exactly<std::invalid_argument>([] { packed({3}, StorageType::E2M1, {0x21, 0xFF}); },
+                                         "a set bit past the last e2m1 element");
+  const auto empty_e2m1 = packed({2, 0}, StorageType::E2M1, {});
+  check(empty_e2m1->has_storage() && widen(empty_e2m1)->shape == std::vector<int>{2, 0},
+        "an empty e2m1 tensor widens to an empty float32 tensor");
 }
 
 enum class Expect { Converts, Refuses };
@@ -203,13 +243,13 @@ void backend_inventory() {
         check(message.find(name(type)) != std::string::npos && message.find("[2,3]") != std::string::npos,
               what + " names the storage and shape: " + message);
         check(message.find("widen()") != std::string::npos &&
-                  (integer(type) || message.find("nn::HalfFloats::Widen") != std::string::npos),
+                  (storage_bits(type) != 16 || message.find("nn::HalfFloats::Widen") != std::string::npos),
               what + " names the ways to widen: " + message);
         continue;
       }
       const auto k = generate(graph, {backend});
       check(k.bindings[0].input == w && k.bindings[0].storage == type &&
-                k.bindings[0].byte_size == (integer(type) ? 6u * storage_bits(type) / 8 : 12u),
+                k.bindings[0].byte_size == 6u * storage_bits(type) / 8,
             what + " declares its storage and byte size");
     }
   }
@@ -283,23 +323,30 @@ std::vector<float> run(const GeneratedKernel &k, const std::string &what) {
 
 std::shared_ptr<Tensor> random_narrow(std::vector<int> shape, StorageType type, std::uint32_t seed) {
   std::mt19937 random(seed);
-  if (integer(type)) {
-    const std::uint32_t top = (1u << storage_bits(type)) - 1;
-    std::vector<std::uint32_t> codes(static_cast<size_t>(checked_numel(shape)));
+  const int bits = storage_bits(type);
+  const std::uint32_t top = (1u << bits) - 1;
+  std::vector<std::uint32_t> codes(static_cast<size_t>(checked_numel(shape)));
+  if (integer(type) || type == StorageType::E2M1) {
     for (auto &c : codes) c = random() & top;
     if (codes.size() > 1) codes.front() = top, codes.back() = top;
     return codes_tensor(std::move(shape), type, codes);
   }
-  const int mantissa_bits = type == StorageType::F16 ? 10 : 7, bias = type == StorageType::F16 ? 15 : 127;
-  std::vector<std::uint16_t> bits(static_cast<size_t>(checked_numel(shape)));
-  for (auto &h : bits) {
-    const unsigned exponent = static_cast<unsigned>(bias - 6 + int(random() % 12));
-    h = static_cast<std::uint16_t>((random() & 1) << 15 | exponent << mantissa_bits |
-                                   (random() & ((1u << mantissa_bits) - 1)));
+  // Exponents near the bias keep sums and products of these values finite.
+  std::vector<std::uint32_t> specials;
+  if (type == StorageType::E8M0) {
+    for (auto &c : codes) c = 127 - 6 + random() % 12;
+    specials = {0, 1};
+  } else {
+    const auto f = minifloat(type);
+    for (auto &h : codes) {
+      const unsigned exponent = static_cast<unsigned>(f.bias() - 6 + int(random() % 12));
+      h = (random() & 1) << (bits - 1) | exponent << f.mantissa_bits | (random() & ((1u << f.mantissa_bits) - 1));
+    }
+    const std::uint32_t sign = 1u << (bits - 1);
+    specials = {0, sign, 1, sign | 3};
   }
-  const std::uint16_t specials[] = {0x0000, 0x8000, 0x0001, 0x8003};
-  for (size_t i = 0; i < std::size(specials) && i < bits.size(); ++i) bits[i] = specials[i];
-  return tensor(std::move(shape), type, std::move(bits));
+  for (size_t i = 0; i < specials.size() && i < codes.size(); ++i) codes[i] = specials[i];
+  return codes_tensor(std::move(shape), type, codes);
 }
 
 std::shared_ptr<Tensor> random_floats(std::vector<int> shape, std::uint32_t seed) {
@@ -408,22 +455,27 @@ void conversions() {
             what + " copy reads " + std::to_string(storage_bits(type)) + "-bit elements");
       same_bits(run(k, what + " copy"), floats(widen(codes)), what + " loads every code as widen() does");
     }
-  for (const Backend backend : readers()) {
-    const std::string what = name(backend) + " u4 copy of 15 codes, the last alone in its byte";
-    const auto codes = codes_tensor({15}, StorageType::U4, {15, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14});
-    const auto k = generate(codes, {backend});
-    check(k.bindings[0].byte_size == 8, what + ": 8 bytes");
-    same_bits(run(k, what), {15, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14}, what);
-    same_bits(run(generate(codes_tensor({0}, StorageType::U4, {}) * tensor({0}, {}), {backend}), "empty u4"), {},
-              name(backend) + " empty u4 input");
-  }
+  const std::vector<std::uint32_t> odd{15, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14};
+  for (const Backend backend : readers())
+    for (const StorageType type : {StorageType::U4, StorageType::E2M1}) {
+      const std::string what = name(backend) + " " + name(type) + " copy of 15 codes, the last alone in its byte";
+      const auto k = generate(codes_tensor({15}, type, odd), {backend});
+      check(k.bindings[0].byte_size == 8, what + ": 8 bytes");
+      std::vector<float> want;
+      for (const auto c : odd) want.push_back(std::bit_cast<float>(defined_bits(c, type)));
+      same_bits(run(k, what), want, what);
+      same_bits(run(generate(codes_tensor({0}, type, {}) * tensor({0}, {}), {backend}), "empty " + name(type)), {},
+                name(backend) + " empty " + name(type) + " input");
+    }
 }
 
 constexpr int readers_for_a_bf16_tile = 64;
 
 void shared_read(Backend backend, StorageType type, const std::vector<std::uint32_t> &codes,
                  const std::string &what) {
-  const std::uint32_t lowest = type == StorageType::F16 ? 0xFC00 : type == StorageType::BF16 ? 0xFF80 : 0;
+  std::uint32_t lowest = 0;
+  for (const auto h : all_codes(type))
+    if (std::bit_cast<float>(defined_bits(h, type)) < std::bit_cast<float>(defined_bits(lowest, type))) lowest = h;
   std::vector<std::uint32_t> pairs;
   for (const auto h : codes) pairs.insert(pairs.end(), {lowest, h});
   const int rows = static_cast<int>(codes.size());
@@ -447,8 +499,8 @@ void shared_reads() {
       shared_read(backend, type, all_codes(type), what);
       // 192 invocations: the last workgroup of 128 runs past the outputs.
       const std::vector<std::uint32_t> few =
-          integer(type) ? std::vector<std::uint32_t>{1, (1u << storage_bits(type)) - 1, 0}
-                        : std::vector<std::uint32_t>{0x0001, 0x7E01, 0x8000};
+          storage_bits(type) != 16 ? std::vector<std::uint32_t>{1, (1u << storage_bits(type)) - 1, 0}
+                                   : std::vector<std::uint32_t>{0x0001, 0x7E01, 0x8000};
       shared_read(backend, type, few, what + " in a partial workgroup");
     }
 }
@@ -498,17 +550,30 @@ void checker_rejections() {
                             {Backend::C}, path.stage);
       },
       "the check rejects a reference that reads the patterns as numbers");
-  const auto q = random_narrow(path.narrow_shape, StorageType::U4, 98);
-  std::vector<float> high_first;
-  for (const std::byte b : q->bytes())
-    high_first.insert(high_first.end(), {float(std::to_integer<int>(b) >> 4), float(std::to_integer<int>(b) & 15)});
+  for (const StorageType type : {StorageType::U4, StorageType::E2M1}) {
+    const auto q = random_narrow(path.narrow_shape, type, 98);
+    std::vector<float> high_first;
+    for (const std::byte b : q->bytes())
+      for (const int nibble : {std::to_integer<int>(b) >> 4, std::to_integer<int>(b) & 15})
+        high_first.push_back(std::bit_cast<float>(defined_bits(static_cast<std::uint32_t>(nibble), type)));
+    rejects<std::runtime_error>(
+        [&] {
+          expect_widened_bits(name(type) + " nibbles high first", path.build, {q, path.others[0]},
+                              {tensor(path.narrow_shape, high_first), path.others[0]}, type, {Backend::C}, path.stage);
+        },
+        "the check rejects a reference that reads each " + name(type) + " byte's high nibble first");
+  }
+  const auto scales = random_narrow(path.narrow_shape, StorageType::E8M0, 97);
+  check(std::to_integer<int>(scales->bytes()[0]) == 0, "the e8m0 inputs start with code 0");
+  auto flushed = floats(widen(scales));
+  flushed[0] = 0;
   rejects<std::runtime_error>(
       [&] {
-        expect_widened_bits("u4 nibbles high first", path.build, {q, path.others[0]},
-                            {tensor(path.narrow_shape, high_first), path.others[0]}, StorageType::U4,
-                            {Backend::C}, path.stage);
+        expect_widened_bits("e8m0 0 flushed", path.build, {scales, path.others[0]},
+                            {tensor(path.narrow_shape, flushed), path.others[0]}, StorageType::E8M0, {Backend::C},
+                            path.stage);
       },
-      "the check rejects a reference that reads each byte's high nibble first");
+      "the check rejects a reference that flushes e8m0 code 0, 2^-127, to zero");
 }
 
 void bindings() {
@@ -564,6 +629,18 @@ void bindings() {
   auto sized = packed_kernel;
   sized.bindings[0].byte_size = 5;
   invalid([&] { JitKernel::compile(sized, native(Backend::C)); }, "a u4 binding sized as u8");
+  invalid([&] { u4.bind_input(0, packed({5}, StorageType::E2M1, {0x21, 0x43, 0x0F})); },
+          "an e2m1 tensor, packed as u4 is, for a u4 input");
+
+  for (const StorageType type : {StorageType::E2M1, StorageType::E4M3, StorageType::E8M0}) {
+    const std::string widening = "intellect_" + name(type);
+    const auto source = generate(codes_tensor({3}, type, {1, 2, 3}) * tensor({3}, {1, 2, 3})).source;
+    check(source.find("const unsigned char *restrict buf0") != std::string::npos &&
+              source.find(widening + "(") != std::string::npos,
+          "C declares the " + name(type) + " parameter as bytes and widens its loads with " + widening);
+    rejects_exactly<std::runtime_error>([&] { generate(tensor({1}, {1}), {Backend::C, widening}); },
+                                        "a kernel named " + widening, "codegen: ");
+  }
 }
 
 struct Rebinding {
@@ -574,6 +651,9 @@ struct Rebinding {
 const Rebinding rebindings[] = {
     {StorageType::BF16, {0x3F80, 0x4000, 0xC040}, {0x3F80, 0x4000, 0x4000}, {1, 4, -9}, {1, 4, 6}},
     {StorageType::U4, {1, 2, 15}, {1, 2, 3}, {1, 4, 45}, {1, 4, 9}},
+    {StorageType::E2M1, {2, 4, 13}, {2, 4, 5}, {1, 4, -9}, {1, 4, 9}},
+    {StorageType::E4M3, {0x38, 0x40, 0xC4}, {0x38, 0x40, 0x44}, {1, 4, -9}, {1, 4, 9}},
+    {StorageType::E8M0, {127, 128, 129}, {127, 128, 126}, {1, 4, 12}, {1, 4, 1.5f}},
 };
 
 std::shared_ptr<Tensor> rebinding_graph(const Rebinding &r) {

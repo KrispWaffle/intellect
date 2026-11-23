@@ -99,7 +99,15 @@ using genType = Backend;
 // type but F32, widens it exactly to float32, so all arithmetic stays float32:
 // no operation produces a narrow type, only an ARRAY built from its codes
 // holds one. U8 and U4 hold unsigned integers, which widen to their values.
-enum class StorageType : std::uint8_t { F32, F16, BF16, U8, U4 };
+// E2M1, E4M3 and E8M0 are the OCP microscaling element and scale formats that
+// NVFP4 and MXFP8 build on, and every code's value is a float32:
+// - E2M1: sign, 2 exponent bits, 1 mantissa bit; +-0, 0.5, 1, 1.5, 2, 3, 4, 6.
+// - E4M3: sign, 4 exponent bits, 3 mantissa bits, bias 7, PyTorch's
+//   float8_e4m3fn: no infinity, and NaN where the other 7 bits are all ones,
+//   which widens to the sign and 0x7FF00000, as PyTorch widens it.
+// - E8M0: 2^(code - 127), so 0 widens to the float32 subnormal 2^-127, and 255
+//   is NaN, which widens to 0x7FC00000.
+enum class StorageType : std::uint8_t { F32, F16, BF16, U8, U4, E2M1, E4M3, E8M0 };
 constexpr int storage_bits(StorageType type) {
   switch (type) {
   case StorageType::F32:
@@ -108,18 +116,21 @@ constexpr int storage_bits(StorageType type) {
   case StorageType::BF16:
     return 16;
   case StorageType::U8:
+  case StorageType::E4M3:
+  case StorageType::E8M0:
     return 8;
   case StorageType::U4:
+  case StorageType::E2M1:
     return 4;
   }
   return 0;
 }
 // The bytes count elements take. Types narrower than a byte pack low bits
-// first: element i of a U4 ARRAY is bits (i & 1) * 4 of byte i >> 1.
+// first: element i of a U4 or E2M1 ARRAY is bits (i & 1) * 4 of byte i >> 1.
 constexpr std::size_t storage_size(StorageType type, std::size_t count) {
   return (count * static_cast<std::size_t>(storage_bits(type)) + 7) / 8;
 }
-// "f32", "f16", "bf16", "u8" or "u4".
+// "f32", "f16", "bf16", "u8", "u4", "e2m1", "e4m3" or "e8m0".
 const char *storage_name(StorageType type);
 
 struct Tensor;

@@ -43,8 +43,9 @@ be the same in capitals, since each also names macros:
 
 - `inputs` are ARRAY tensors the caller passes on every call. A float32
   input is a `const float *`; an [f16 or bf16 input](operations.md#narrow-inputs)
-  is a `const unsigned short *` to its bit patterns, and a u8 or u4 input a
-  `const unsigned char *` to its bytes, which the stages widen as they load. An input no stage reads stays a parameter, which the call
+  is a `const unsigned short *` to its bit patterns, and a u8, u4, e2m1, e4m3
+  or e8m0 input a `const unsigned char *` to its bytes, which the stages widen
+  as they load. An input no stage reads stays a parameter, which the call
   ignores.
 - `results` are values each call writes in full, each a `float *`. A result
   that is an input, or another result, gets a copy stage of its own.

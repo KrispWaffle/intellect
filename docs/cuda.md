@@ -286,7 +286,7 @@ allocation, described by `shape()`, `dtype()`, `numel()` and `byte_size()`.
 
 Aliasing follows the generated signatures: inputs are `const float *__restrict__`
 (`const unsigned short *__restrict__` for f16 and bf16, `const unsigned char
-*__restrict__` for u8 and u4) and never written during
+*__restrict__` for u8, u4, e2m1, e4m3 and e8m0) and never written during
 a launch; scratch and output are plain `float *`, so scratch slot reuse stays
 unrestricted. Callers launching source directly must also keep inputs disjoint
 from writable storage.
@@ -984,17 +984,20 @@ dynamic shapes or other dtypes, apart from narrow inputs.
 ### Narrow inputs
 
 An [f16 or bf16 input](operations.md#narrow-inputs) is a
-`const unsigned short *__restrict__` parameter, and a u8 or u4 input a
-`const unsigned char *__restrict__` one, and every read of it widens the
-element exactly to float32: an IR load, a shared tile fill (so shared memory
-holds float32), a [row group](performance.md#cuda-row-groups) and a scatter.
-The source defines `intellect_bf16` or `intellect_f16` for this only when an
+`const unsigned short *__restrict__` parameter, and a u8, u4, e2m1, e4m3 or
+e8m0 input a `const unsigned char *__restrict__` one, and every read of it
+widens the element exactly to float32: an IR load, a shared tile fill (so
+shared memory holds float32), a [row group](performance.md#cuda-row-groups)
+and a scatter. The source defines `intellect_bf16`, `intellect_f16`,
+`intellect_e2m1`, `intellect_e4m3` or `intellect_e8m0` for this only when an
 input needs it, so a float32 kernel's source, and its NVRTC cache entry, do not
 change. bf16 widens with a shift. f16 widens with integer operations and one
 `__fmul_rn` by 2^112, as generated C does, not PTX `cvt.f32.f16`: on an
 RTX 5070 that instruction returned `0x7fffffff` for all 2,046 f16 NaN
 patterns, dropping their sign and payload. A u8 element converts from its
-byte, and a u4 element from its byte shifted and masked.
+byte, and a u4 element from its byte shifted and masked. e2m1, e4m3 and e8m0
+widen as generated C does, from the byte, or for e2m1 the byte shifted and
+masked.
 
 A run uploads the input's bytes. Such a tensor is immutable and its
 `version` stays 0, so with `reuse_device_buffers` it

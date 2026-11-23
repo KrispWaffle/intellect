@@ -17,7 +17,8 @@ static const struct {
 // Built from two halves rather than shifted, bf16 kept SmolLM2-1.7B's CPU
 // decode kernels at 224 ms per token under GCC 15 -O2, against 284 ms. For an
 // f16 subnormal the f16 multiply reads a float32 subnormal, so it is exact
-// only without denormals-are-zero.
+// only without denormals-are-zero. An e2m1 or e4m3 subnormal is a normal
+// float32, so its conversion and scale touch no subnormal.
 static const struct {
   StorageType storage;
   const char *name, *definition;
@@ -51,6 +52,39 @@ static const struct {
      "  o.u |= (unsigned int)(h & 0x8000u) << 16;\n"
      "  return o.f;\n"
      "}\n"
+     "#endif\n"},
+    {StorageType::E2M1, "intellect_e2m1",
+     "#ifndef intellect_e2m1\n"
+     "#define intellect_e2m1 intellect_e2m1\n"
+     "static inline float intellect_e2m1(unsigned int c) {\n"
+     "  union { unsigned int u; float f; } o;\n"
+     "  o.u = (c & 6u) ? ((c & 7u) << 22) + 0x3f000000u : (c & 1u) * 0x3f000000u;\n"
+     "  o.u |= (c & 8u) << 28;\n"
+     "  return o.f;\n"
+     "}\n"
+     "#endif\n"},
+    {StorageType::E4M3, "intellect_e4m3",
+     "#ifndef intellect_e4m3\n"
+     "#define intellect_e4m3 intellect_e4m3\n"
+     "static inline float intellect_e4m3(unsigned int c) {\n"
+     "  union { unsigned int u; float f; } o;\n"
+     "  const unsigned int n = c & 0x7fu;\n"
+     "  if (c & 0x78u)\n"
+     "    o.u = n == 0x7fu ? 0x7ff00000u : (n << 20) + 0x3c000000u;\n"
+     "  else\n"
+     "    o.f = (float)n * 0x1p-9f;\n"
+     "  o.u |= (c & 0x80u) << 24;\n"
+     "  return o.f;\n"
+     "}\n"
+     "#endif\n"},
+    {StorageType::E8M0, "intellect_e8m0",
+     "#ifndef intellect_e8m0\n"
+     "#define intellect_e8m0 intellect_e8m0\n"
+     "static inline float intellect_e8m0(unsigned int c) {\n"
+     "  union { unsigned int u; float f; } o;\n"
+     "  o.u = c << 23 | (c == 0u || c == 255u ? 0x400000u : 0u);\n"
+     "  return o.f;\n"
+     "}\n"
      "#endif\n"}};
 
 static std::optional<float> exact_exponent(const IOp &pow) {
@@ -60,6 +94,10 @@ static std::optional<float> exact_exponent(const IOp &pow) {
   if (e == 1.0f || e == 2.0f || e == -1.0f || e == 0.5f)
     return e;
   return std::nullopt;
+}
+
+bool widening_function(const std::string &name) {
+  return std::any_of(std::begin(c_widenings), std::end(c_widenings), [&](const auto &w) { return name == w.name; });
 }
 
 std::string c_pointer_type(StorageType storage) {

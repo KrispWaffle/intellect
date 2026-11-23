@@ -78,7 +78,7 @@ std::vector<size_t> cpu_stage_outputs(const std::vector<BufferBinding> &bindings
 // Parameters follow binding order: inputs, scratch, then output.
 // Pointer ABI: void kernel_name(float *buf0, ..., float *output), where a
 // narrow input is a const pointer to its bytes(): unsigned short * for F16 and
-// BF16, unsigned char * for U8 and U4.
+// BF16, unsigned char * for the types of 8 bits or fewer.
 // In C source that function calls each stage over its full range.
 // CUDA source qualifies input pointers const and __restrict__, and C stage
 // functions qualify their pointers restrict unless they call powf.

@@ -85,6 +85,12 @@ collapsed. -->
 
     ### Added
 
+    - **e2m1, e4m3 and e8m0 inputs:** `packed()` keeps the element and scale
+      formats NVFP4 and MXFP8 weights are built from: `StorageType::E2M1`, 4-bit
+      floats two to a byte in NVFP4's order, `E4M3`, PyTorch's
+      `float8_e4m3fn`, and `E8M0`, a power of two a byte. Every one of their
+      values is a float32, and C, LLVM, CUDA, Nerve and WGSL kernels widen each
+      exactly as they load it, so scales stay ordinary float32 graph math.
     - **u8 and u4 inputs:** `packed(shape, StorageType::U4, bytes)` makes an input
       that keeps 4-bit unsigned integers two to a byte, low nibble first as MLX
       packs them, and `StorageType::U8` one to a byte. C, LLVM, CUDA, Nerve and

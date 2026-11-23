@@ -210,7 +210,8 @@ static void semantics() {
                                         : packed({2,3},type,std::vector<std::uint8_t>(storage_size(type,6),0x11));
     return key(fixture(sum(w * tensor({3},{1,2,3}),{1}))).bytes;
   };
-  const StorageType types[] = {StorageType::F32,StorageType::F16,StorageType::BF16,StorageType::U8,StorageType::U4};
+  const StorageType types[] = {StorageType::F32,StorageType::F16,StorageType::BF16,StorageType::U8,StorageType::U4,
+                               StorageType::E2M1,StorageType::E4M3,StorageType::E8M0};
   for (const auto a : types)
     for (const auto b : types)
       if (a != b)

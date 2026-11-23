@@ -166,6 +166,10 @@ const char *saved_dtype(StorageType type) {
   case StorageType::U8:
   case StorageType::U4:
     return "U8";
+  case StorageType::E2M1:
+  case StorageType::E4M3:
+  case StorageType::E8M0:
+    break;
   }
   throw std::logic_error(std::string("save: no dtype for ") + storage_name(type));
 }

@@ -17,7 +17,21 @@ namespace {
 // Helper functions a stage may call. WGSL bounds the error of sin and cos only
 // absolutely and on [-pi, pi], has no erf, and leaves pow undefined for
 // negative bases, so these replace the builtins.
-enum Helper { Bits, IsNan, Erf, Pow, Trig, WidenBf16, WidenF16, WidenU8, WidenU4, HelperCount };
+enum Helper {
+  Bits,
+  IsNan,
+  Erf,
+  Pow,
+  Trig,
+  WidenBf16,
+  WidenF16,
+  WidenU8,
+  WidenU4,
+  WidenE2m1,
+  WidenE4m3,
+  WidenE8m0,
+  HelperCount
+};
 
 constexpr const char *helper_source[HelperCount] = {
     // A bit pattern as a runtime value: a constant expression may not be an
@@ -89,10 +103,28 @@ constexpr const char *helper_source[HelperCount] = {
     "}\n",
     "fn widen_u8(word: u32, i: u32) -> f32 { return f32((word >> ((i & 3u) * 8u)) & 0xffu); }\n",
     "fn widen_u4(word: u32, i: u32) -> f32 { return f32((word >> ((i & 7u) * 4u)) & 0xfu); }\n",
+    // A subnormal e2m1 or e4m3 code's value is a normal float32.
+    "fn widen_e2m1(word: u32, i: u32) -> f32 {\n"
+    "  let c = (word >> ((i & 7u) * 4u)) & 0xfu;\n"
+    "  let wide = ((c & 7u) << 22u) + (126u << 23u);\n"
+    "  return bitcast<f32>(((c & 8u) << 28u) | select(wide, (c & 1u) * 0x3f000000u, (c & 6u) == 0u));\n"
+    "}\n",
+    "fn widen_e4m3(word: u32, i: u32) -> f32 {\n"
+    "  let c = (word >> ((i & 3u) * 8u)) & 0xffu;\n"
+    "  let n = c & 0x7fu;\n"
+    "  let wide = select((n << 20u) + (120u << 23u), 0x7ff00000u, n == 0x7fu);\n"
+    "  let tiny = bitcast<u32>(f32(n) * 0x1p-9f);\n"
+    "  return bitcast<f32>(((c & 0x80u) << 24u) | select(wide, tiny, (c & 0x78u) == 0u));\n"
+    "}\n",
+    "fn widen_e8m0(word: u32, i: u32) -> f32 {\n"
+    "  let c = (word >> ((i & 3u) * 8u)) & 0xffu;\n"
+    "  return bitcast<f32>((c << 23u) | select(0u, 0x400000u, c == 0u || c == 0xffu));\n"
+    "}\n",
 };
 
-constexpr const char *helper_name[HelperCount] = {"f32_bits",   "is_nan",    "erf_f32",  "pow_f32", "trig_f32",
-                                                  "widen_bf16", "widen_f16", "widen_u8", "widen_u4"};
+constexpr const char *helper_name[HelperCount] = {"f32_bits",   "is_nan",     "erf_f32",    "pow_f32",
+                                                  "trig_f32",   "widen_bf16", "widen_f16",  "widen_u8",
+                                                  "widen_u4",   "widen_e2m1", "widen_e4m3", "widen_e8m0"};
 
 std::string call(Helper h, const std::string &args, bool (&used)[HelperCount]) {
   used[h] = true;
@@ -110,7 +142,10 @@ constexpr struct {
 } wgsl_widenings[] = {{StorageType::BF16, WidenBf16},
                       {StorageType::F16, WidenF16},
                       {StorageType::U8, WidenU8},
-                      {StorageType::U4, WidenU4}};
+                      {StorageType::U4, WidenU4},
+                      {StorageType::E2M1, WidenE2m1},
+                      {StorageType::E4M3, WidenE4m3},
+                      {StorageType::E8M0, WidenE8m0}};
 
 std::string read_element(const std::string &name, StorageType storage, const std::string &index) {
   return storage == StorageType::F32 ? name + "[" + index + "]" : name + "_at(u32(" + index + "))";
@@ -308,6 +343,9 @@ private:
     case StorageType::F32:
     case StorageType::U8:
     case StorageType::U4:
+    case StorageType::E2M1:
+    case StorageType::E4M3:
+    case StorageType::E8M0:
       return std::nullopt;
     }
     return std::nullopt;

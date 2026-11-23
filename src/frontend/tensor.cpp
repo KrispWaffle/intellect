@@ -282,6 +282,12 @@ const char *storage_name(StorageType type) {
     return "u8";
   case StorageType::U4:
     return "u4";
+  case StorageType::E2M1:
+    return "e2m1";
+  case StorageType::E4M3:
+    return "e4m3";
+  case StorageType::E8M0:
+    return "e8m0";
   }
   return "an unknown storage type";
 }
@@ -317,6 +323,22 @@ std::uint32_t tensor_detail::widen_bits(std::uint32_t code, StorageType type) {
   case StorageType::U8:
   case StorageType::U4:
     return std::bit_cast<std::uint32_t>(static_cast<float>(code));
+  // A subnormal e2m1 or e4m3 code's value is a normal float32, so the
+  // conversion and scale are exact.
+  case StorageType::E2M1: {
+    const std::uint32_t sign = (code & 8) << 28, magnitude = code & 7;
+    return sign | ((code & 6) ? (magnitude << 22) + (126u << 23) : magnitude * 0x3F000000u);
+  }
+  case StorageType::E4M3: {
+    const std::uint32_t sign = (code & 0x80) << 24, magnitude = code & 0x7F;
+    if (magnitude == 0x7F)
+      return sign | 0x7FF00000;
+    if (code & 0x78)
+      return sign | ((magnitude << 20) + (120u << 23));
+    return sign | std::bit_cast<std::uint32_t>(static_cast<float>(magnitude) * 0x1p-9f);
+  }
+  case StorageType::E8M0:
+    return code << 23 | (code == 0 || code == 255 ? 0x400000u : 0);
   }
   throw std::logic_error(std::string("widen_bits of ") + storage_name(type) + " storage");
 }

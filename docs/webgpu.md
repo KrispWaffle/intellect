@@ -245,8 +245,8 @@ Three more rules serve these stages, in every mode:
   a tile of workgroup memory, at most 16 KiB, between two barriers, and the
   terms read the tile. Groups of 2 invocations or more get a tile for f16,
   whose widening takes about a dozen operations, and of 64 or more for bf16,
-  whose widening takes three. u8 and u4 inputs get no tiles: their widening
-  is a shift, a mask and a conversion, and no tile was timed for them. A stage with tiles keeps the invocations past
+  whose widening takes three. Inputs of 8 bits or fewer get no tiles: no
+  tile was timed for them. A stage with tiles keeps the invocations past
   its outputs so that the whole workgroup reaches each barrier, and skips
   their stores; one with fewer than 2^16 invocations runs workgroups of 128,
   so that twice as many hide each other's barriers. Elements that no two
@@ -642,19 +642,20 @@ reason, and still runs it to check that every output whose reference is finite
 is written.
 
 A [narrow input](operations.md#narrow-inputs) binds as
-`array<u32>`, two f16 or bf16 elements to a word, four u8 or eight u4. A u8
-or u4 load shifts and masks its integer out of the word and converts it, which
-is exact. An f16 or bf16 load builds the float32 bits with
-integer operations and `bitcast`s them, except that an f16 subnormal, `m`
-times 2^-24, is `f32(m)` times 2^-24, exact and a normal float32, so no float
-arithmetic touches a subnormal, `-0`, infinity or NaN. The WGSL specification still lets an implementation
+`array<u32>`, two f16 or bf16 elements to a word, four u8, e4m3 or e8m0, or
+eight u4 or e2m1. A u8 or u4 load shifts and masks its integer out of the word
+and converts it, which is exact. An f16, bf16, e2m1, e4m3 or e8m0 load builds
+the float32 bits with integer operations and `bitcast`s them, except that an
+f16 subnormal, `m` times 2^-24, is `f32(m)` times 2^-24, and an e4m3 one `f32(m)`
+times 2^-9, exact and a normal float32, so no float arithmetic touches a
+subnormal, `-0`, infinity or NaN. The WGSL specification still lets an implementation
 flush a subnormal that `bitcast` produces, where a float32 load keeps the
-stored one, so a bf16 subnormal is exact only on an implementation that keeps
-it. Infinities, NaN and the sign of zero have the latitude any float32 value
+stored one, so a bf16 subnormal and e8m0's 0, 2^-127, are exact only on an
+implementation that keeps them. Infinities, NaN and the sign of zero have the latitude any float32 value
 has in WGSL. Every normal value is exact. On the adapters below, every pattern
 of both types keeps its bits. `execution.storage_webgpu` reads every pattern of each type, and
-every u8 and u4 code, bit for bit on an RTX 5070 with Vulkan on Linux, and
-`webgpu.browser` does in Chromium 141 on the same GPU, and on SwiftShader. A stage widens each element
+every u8, u4, e2m1, e4m3 and e8m0 code, bit for bit on an RTX 5070 with Vulkan on Linux, and
+`webgpu.browser` reads those of f16, bf16, u8 and u4 in Chromium 141 on the same GPU, and on SwiftShader. A stage widens each element
 once where several lanes of an output block read it, and once per workgroup
 where its invocations share it ([output blocks](#output-blocks)).
 

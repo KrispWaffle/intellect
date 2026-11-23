@@ -127,6 +127,12 @@ void CodegenLLVM::emit_narrow_load(const std::string &res, const std::string &pt
     emit(res + ".v = lshr i32 " + res + ".byte, " + res + ".sh");
     emit(res + ".w = and i32 " + res + ".v, " + std::to_string((1 << bits) - 1));
   }
+  auto with_sign = [&](int sign) {
+    emit(res + ".g = and i32 " + res + ".w, " + std::to_string(sign));
+    emit(res + ".gs = shl i32 " + res + ".g, " + std::to_string(31 - std::countr_zero(unsigned(sign))));
+    emit(res + ".z = or i32 " + res + ".y, " + res + ".gs");
+    emit(res + " = bitcast i32 " + res + ".z to float");
+  };
   switch (storage) {
   case StorageType::F32:
     break;
@@ -148,9 +154,39 @@ void CodegenLLVM::emit_narrow_load(const std::string &res, const std::string &pt
     emit(res + ".special = icmp eq i32 " + res + ".e, 31744");
     emit(res + ".o = or i32 " + res + ".xb, 2139095040");
     emit(res + ".y = select i1 " + res + ".special, i32 " + res + ".o, i32 " + res + ".xb");
-    emit(res + ".g = and i32 " + res + ".w, 32768");
-    emit(res + ".gs = shl i32 " + res + ".g, 16");
-    emit(res + ".z = or i32 " + res + ".y, " + res + ".gs");
+    with_sign(0x8000);
+    return;
+  case StorageType::E2M1:
+    emit(res + ".n = and i32 " + res + ".w, 7");
+    emit(res + ".s = shl i32 " + res + ".n, 22");
+    emit(res + ".x = add i32 " + res + ".s, 1056964608");
+    emit(res + ".t = mul i32 " + res + ".n, 1056964608");
+    emit(res + ".e = and i32 " + res + ".w, 6");
+    emit(res + ".tiny = icmp eq i32 " + res + ".e, 0");
+    emit(res + ".y = select i1 " + res + ".tiny, i32 " + res + ".t, i32 " + res + ".x");
+    with_sign(0x8);
+    return;
+  case StorageType::E4M3:
+    emit(res + ".n = and i32 " + res + ".w, 127");
+    emit(res + ".s = shl i32 " + res + ".n, 20");
+    emit(res + ".x = add i32 " + res + ".s, 1006632960");
+    emit(res + ".nan = icmp eq i32 " + res + ".n, 127");
+    emit(res + ".o = select i1 " + res + ".nan, i32 2146435072, i32 " + res + ".x");
+    emit(res + ".f = uitofp i32 " + res + ".n to float");
+    emit(res + ".tf = fmul float " + res + ".f, " + float_constant(0x1p-9f));
+    emit(res + ".t = bitcast float " + res + ".tf to i32");
+    emit(res + ".e = and i32 " + res + ".w, 120");
+    emit(res + ".tiny = icmp eq i32 " + res + ".e, 0");
+    emit(res + ".y = select i1 " + res + ".tiny, i32 " + res + ".t, i32 " + res + ".o");
+    with_sign(0x80);
+    return;
+  case StorageType::E8M0:
+    emit(res + ".x = shl i32 " + res + ".w, 23");
+    emit(res + ".lo = icmp eq i32 " + res + ".w, 0");
+    emit(res + ".hi = icmp eq i32 " + res + ".w, 255");
+    emit(res + ".edge = or i1 " + res + ".lo, " + res + ".hi");
+    emit(res + ".q = select i1 " + res + ".edge, i32 4194304, i32 0");
+    emit(res + ".z = or i32 " + res + ".x, " + res + ".q");
     emit(res + " = bitcast i32 " + res + ".z to float");
     return;
   }

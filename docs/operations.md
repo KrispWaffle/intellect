@@ -1,7 +1,8 @@
 # Operations and numerical behavior
 
-Inputs are contiguous, row-major float32 arrays, or f16, bf16, u8 or u4 arrays
-that each load widens to float32 (see [narrow inputs](#narrow-inputs)).
+Inputs are contiguous, row-major float32 arrays, or f16, bf16, u8, u4, e2m1,
+e4m3 or e8m0 arrays that each load widens to float32 (see
+[narrow inputs](#narrow-inputs)).
 Their shapes are fixed when you build the expression.
 
 ## Broadcasting
@@ -651,7 +652,19 @@ infinities and NaN payloads keep their values, and a signaling NaN stays
 signaling. `packed(shape, StorageType::U8, bytes)` keeps one unsigned integer
 per byte, and `StorageType::U4` two per byte, element `i` in bits
 `(i & 1) * 4` of byte `i >> 1`, the order in which MLX packs its 4-bit weights;
-each widens to its integer value. On WebGPU this holds within WGSL's
+each widens to its integer value. `StorageType::E2M1`, `E4M3` and `E8M0` keep
+the OCP microscaling formats that NVFP4 and MXFP8 weights are built from, and
+`packed()` takes their bytes too. E2M1 packs two 4-bit floats a byte in U4's
+order, which is NVFP4's: a sign, two exponent bits and one mantissa bit, so
+±0, ±0.5, ±1, ±1.5, ±2, ±3, ±4 and ±6, with no infinity or NaN. E4M3 is one
+8-bit float a byte, PyTorch's `float8_e4m3fn`: a sign, four exponent bits with
+bias 7 and three mantissa bits, up to ±448, with no infinity, and NaN where
+the seven bits after the sign are all ones. E8M0 is one power of two a byte,
+2^(code - 127). Every one of their values is a float32, so each widens
+exactly: an E4M3 NaN widens to its sign and `0x7FF00000`, as PyTorch widens
+it, E8M0's 0 to 2^-127, a float32 subnormal, and E8M0's 255, its NaN, to the
+quiet NaN `0x7FC00000`, where PyTorch gives the signaling `0x7F800001`.
+On WebGPU this holds within WGSL's
 [floating-point latitude](webgpu.md#numerical-behavior), which every adapter
 the tests run keeps exact. Nothing else changes. Operations compute in float32 as on any input, and the plan does not
 depend on storage, so the kernel gives the same bits as the same graph on the
@@ -659,15 +672,20 @@ depend on storage, so the kernel gives the same bits as the same graph on the
 bytes.
 Generated C, LLVM IR and CUDA widen with integer operations and one exact
 multiply by 2^112 for f16, which needs subnormals to survive (no
-flush-to-zero; NVRTC runs with `--ftz=false`), and read a u4 element as its
-byte shifted and masked; an integer converts to float32 exactly. WebGPU may
-flush subnormals and assume no infinity or NaN in float arithmetic, so WGSL
-widens bf16 with integer operations and `bitcast`, and f16 likewise, apart
-from a subnormal `m` times 2^-24, which it computes exactly as `f32(m)` times
-2^-24; it reads each narrow input as packed `u32` words of 32 / b elements of
-b bits. WGSL lets an implementation flush a subnormal that `bitcast` produces,
-so a bf16 subnormal is exact on WebGPU only where the implementation keeps it,
-as every adapter the tests run does; see
+flush-to-zero; NVRTC runs with `--ftz=false`), and read a u4 or e2m1 element
+as its byte shifted and masked; an integer converts to float32 exactly. e2m1
+and e4m3 build a normal value's bits with integer operations, and a subnormal
+one, which float32 holds as a normal number, as its mantissa converted and
+scaled exactly, so their widening never touches a float32 subnormal. e8m0
+shifts its code into float32's exponent. WebGPU may flush subnormals and
+assume no infinity or NaN in float arithmetic, so WGSL widens bf16 with
+integer operations and `bitcast`, and f16 likewise, apart from a subnormal `m`
+times 2^-24, which it computes exactly as `f32(m)` times 2^-24, and e2m1, e4m3
+and e8m0 as C does; it reads each narrow input as packed `u32` words of 32 / b
+elements of b bits. WGSL lets an implementation flush a subnormal that
+`bitcast` produces, so a bf16 subnormal and e8m0's 2^-127 are exact on WebGPU
+only where the implementation keeps them, as every adapter the tests run
+does; see
 [numerical behavior](webgpu.md#numerical-behavior). C, LLVM, CUDA and WGSL
 read narrow inputs; `generate()` refuses them for assembly, and its error names
 `widen()`, which widens on the host, and for f16 and bf16 also

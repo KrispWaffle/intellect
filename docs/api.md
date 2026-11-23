@@ -51,19 +51,24 @@ them through `TensorPtr`, the alias of `std::shared_ptr<Tensor>` that
 type.
 
 An ARRAY can hold narrow elements instead of float32 values, to cut the bytes
-a kernel reads: f16 or bf16 bit patterns, or unsigned integers of 8 or 4 bits.
+a kernel reads: f16 or bf16 bit patterns, unsigned integers of 8 or 4 bits, or
+the e2m1, e4m3 and e8m0 codes of the
+[microscaling formats](operations.md#narrow-inputs) that NVFP4 and MXFP8
+weights are built from.
 `tensor(shape, StorageType::BF16, bits)` keeps `bits`, a
 `std::vector<std::uint16_t>` of `numel()` patterns, as given, and throws
 `std::invalid_argument` for a type other than F16 and BF16 or another count.
 `packed(shape, StorageType::U4, bytes)` keeps `bytes`, a
-`std::vector<std::uint8_t>`, as given: one byte an element for U8, and for U4
-two, element `i` in bits `(i & 1) * 4` of byte `i >> 1`. It throws
+`std::vector<std::uint8_t>`, as given: one byte an element for U8, E4M3 and
+E8M0, and for U4 and E2M1 two, element `i` in bits `(i & 1) * 4` of byte
+`i >> 1`. It throws
 `std::invalid_argument` for a type wider than 8 bits, a byte count other than
 `storage_size(type, numel())`, or a set bit after the last element, so equal
 bytes mean equal tensors. `storage_bits(type)` is the bits of one element and
 `storage_size(type, n)` the bytes `n` elements take, rounded up to a whole
-byte. `storage_type()` is `F16`, `BF16`, `U8` or `U4` for such a tensor and
-`F32` for every other one: no operation produces narrow values. `bytes()`
+byte. `storage_type()` is `F16`, `BF16`, `U8`, `U4`, `E2M1`, `E4M3` or `E8M0`
+for such a tensor and `F32` for every other one: no operation produces narrow
+values. `bytes()`
 returns any ARRAY's storage as raw bytes, 16- and 32-bit elements in host
 order, `storage_size(storage_type(), numel())` of them.
 A narrow tensor is read-only: both `values()` overloads throw
@@ -455,11 +460,12 @@ For CPU backends, the callable entry has this C signature:
 void forward_pass(float *buf0, float *buf1, ..., float *output);
 ```
 
-An f16 or bf16 input is `const unsigned short *bufN` instead, and a u8 or u4
-input `const unsigned char *bufN`, in this entry and in every stage function,
-and takes the input's `bytes()`. The C source then defines `intellect_f16` or
-`intellect_bf16`, the functions that widen its loads, so those names cannot be
-kernel names. LLVM parameters are opaque
+An f16 or bf16 input is `const unsigned short *bufN` instead, and a u8, u4,
+e2m1, e4m3 or e8m0 input `const unsigned char *bufN`, in this entry and in
+every stage function, and takes the input's `bytes()`. The C source then
+defines `intellect_f16`, `intellect_bf16`, `intellect_e2m1`, `intellect_e4m3`
+or `intellect_e8m0`, the functions that widen its loads, so those names cannot
+be kernel names. LLVM parameters are opaque
 `ptr` either way. Compile such C without flush-to-zero or
 denormals-are-zero modes, which `-ffast-math` can enable: the f16 widening
 reads a float32 subnormal for an f16 subnormal.
@@ -490,8 +496,8 @@ stage's scalar instructions. LLVM IR and assembly define only the entry, and
 their `cpu_stages` is empty.
 
 CUDA emits `__global__` stage entries with the same pointer argument order,
-an f16 or bf16 input as `const unsigned short *__restrict__ bufN`, and a u8 or
-u4 input as `const unsigned char *__restrict__ bufN`.
+an f16 or bf16 input as `const unsigned short *__restrict__ bufN`, and a u8,
+u4, e2m1, e4m3 or e8m0 input as `const unsigned char *__restrict__ bufN`.
 `k.launches` lists their names and launch dimensions.
 
 `k.bindings[i]` describes parameter `i`: `argument_index`, `role`, `dtype`,

@@ -218,6 +218,22 @@ const struct {
      "__uint_as_float(0x77800000u)));\n"
      "  if ((h & 0x7c00u) == 0x7c00u) bits |= 0x7f800000u;\n"
      "  return __uint_as_float(bits | (unsigned)(h & 0x8000u) << 16);\n"
+     "}\n"},
+    {StorageType::E2M1, "intellect_e2m1",
+     "__device__ __forceinline__ float intellect_e2m1(unsigned c) {\n"
+     "  const unsigned bits = (c & 6u) ? ((c & 7u) << 22) + 0x3f000000u : (c & 1u) * 0x3f000000u;\n"
+     "  return __uint_as_float(bits | (c & 8u) << 28);\n"
+     "}\n"},
+    {StorageType::E4M3, "intellect_e4m3",
+     "__device__ __forceinline__ float intellect_e4m3(unsigned c) {\n"
+     "  const unsigned n = c & 0x7fu;\n"
+     "  const unsigned bits = (c & 0x78u) ? (n == 0x7fu ? 0x7ff00000u : (n << 20) + 0x3c000000u)\n"
+     "                                    : __float_as_uint(__fmul_rn((float)n, __uint_as_float(0x3b000000u)));\n"
+     "  return __uint_as_float(bits | (c & 0x80u) << 24);\n"
+     "}\n"},
+    {StorageType::E8M0, "intellect_e8m0",
+     "__device__ __forceinline__ float intellect_e8m0(unsigned c) {\n"
+     "  return __uint_as_float(c << 23 | (c == 0u || c == 255u ? 0x400000u : 0u));\n"
      "}\n"}};
 
 std::string global_read(const KernelInfo &info, size_t buffer, const std::string &index) {

@@ -73,6 +73,12 @@ const char *dtype(StorageType storage) {
     return "uint8";
   case StorageType::U4:
     return "uint4";
+  case StorageType::E2M1:
+    return "float4_e2m1fn";
+  case StorageType::E4M3:
+    return "float8_e4m3fn";
+  case StorageType::E8M0:
+    return "float8_e8m0fnu";
   }
   return storage_name(storage);
 }
