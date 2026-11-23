@@ -1,0 +1,5 @@
+medians over the last 350 calls of 41 launches, in us
+first launch start to last launch end: 112.6
+kernel time: 100.4
+gap between two launches of a call: 0.26
+idle GPU between calls: 19.3

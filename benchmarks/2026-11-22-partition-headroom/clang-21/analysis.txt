@@ -1,0 +1,96 @@
+
+cpu infer: Default 93 stages, passes 0.6333 / 0.6404 ms (spread 0.0070), 10 runs 0.6196-0.6803
+  slope 5.71 us per stage over 58 variants, stages 79-107
+  beat Default: 7
+  variant, stages, pass 1, pass 2, gain ms, beats
+  saving-8, 88, 0.6123, 0.6138, +0.0238, yes
+  unfuse-reduction-epilogue-43, 93, 0.6135, 0.6143, +0.0230, yes
+  saving-64, 86, 0.6195, 0.6177, +0.0183, yes
+  recompute-36, 92, 0.6211, 0.6202, +0.0162, yes
+  recompute-116, 91, 0.6272, 0.6170, +0.0147, yes
+  unfuse-prologue-251, 94, 0.6191, 0.6264, +0.0141, yes
+  recompute-248, 92, 0.6293, 0.6224, +0.0110, yes
+  saving-never, 79, 0.6196, 0.6333, +0.0104, no
+  recompute-119, 92, 0.6151, 0.6431, +0.0078, no
+  unfuse-reduction-epilogue-153, 93, 0.6327, 0.6290, +0.0060, no
+  off-reduction-epilogue, 93, 0.6452, 0.6167, +0.0059, no
+  unfuse-prologue-122, 94, 0.6372, 0.6273, +0.0046, no
+  recompute-48, 92, 0.6393, 0.6269, +0.0038, no
+  saving-1, 95, 0.6353, 0.6328, +0.0029, no
+  unfuse-matmul-epilogue-66, 93, 0.6438, 0.6262, +0.0019, no
+  unfuse-matmul-epilogue-132, 94, 0.6608, 0.6711, -0.0291, no
+  unfuse-matmul-epilogue-232, 94, 0.6563, 0.6761, -0.0293, no
+  unfuse-prologue-151, 94, 0.6905, 0.6573, -0.0370, no
+  off-matmul-epilogue, 102, 0.7782, 0.7681, -0.1363, no
+  off-all, 107, 0.7878, 0.7836, -0.1488, no
+  saving-16, 86, 0.6515, 0.6192, +0.0016, no
+  saving-2, 95, 0.6328, 0.6383, +0.0013, no
+  saving-0, 95, 0.5991, 0.6731, +0.0008, no
+  off-prologue, 98, 0.6511, 0.6359, -0.0066, no
+  beats: saving-8 unfuse-reduction-epilogue-43 saving-64 recompute-36 recompute-116 unfuse-prologue-251 recompute-248
+
+cpu train: Default 333 stages, passes 2.4133 / 2.4053 ms (spread 0.0080), 20 runs 2.3824-2.4868
+  slope 1.87 us per stage over 127 variants, stages 297-382
+  beat Default: 12
+  variant, stages, pass 1, pass 2, gain ms, beats
+  recompute-44, 332, 2.3533, 2.3819, +0.0417, yes
+  saving-2, 339, 2.3838, 2.3632, +0.0358, yes
+  recompute-153, 332, 2.3636, 2.3908, +0.0321, yes
+  unfuse-prologue-427, 334, 2.4099, 2.3570, +0.0259, no
+  unfuse-prologue-250, 334, 2.3828, 2.3851, +0.0253, yes
+  store-565, 334, 2.3906, 2.3783, +0.0248, yes
+  saving-1, 339, 2.3790, 2.3925, +0.0236, yes
+  recompute-436, 334, 2.3596, 2.4141, +0.0224, no
+  unfuse-matmul-epilogue-656, 334, 2.4041, 2.3706, +0.0219, no
+  recompute-189, 332, 2.3981, 2.3771, +0.0217, yes
+  unfuse-reduction-epilogue-52, 334, 2.3971, 2.3879, +0.0168, yes
+  unfuse-prologue-277, 334, 2.4288, 2.3565, +0.0166, no
+  saving-0, 339, 2.4142, 2.3746, +0.0149, no
+  unfuse-reduction-epilogue-223, 334, 2.3812, 2.4088, +0.0143, no
+  recompute-384, 332, 2.4131, 2.3771, +0.0142, no
+  recompute-144, 332, 2.4811, 2.4402, -0.0513, no
+  saving-never, 297, 2.5200, 2.4785, -0.0899, no
+  store-266, 334, 2.4406, 2.5909, -0.1065, no
+  off-matmul-epilogue, 346, 2.6333, 2.6005, -0.2076, no
+  off-all, 382, 2.6465, 2.6100, -0.2190, no
+  off-reduction-epilogue, 344, 2.4169, 2.4330, -0.0156, no
+  saving-8, 328, 2.4101, 2.4697, -0.0306, no
+  saving-64, 321, 2.4485, 2.4434, -0.0366, no
+  saving-16, 324, 2.4546, 2.4564, -0.0462, no
+  off-prologue, 358, 2.4407, 2.4738, -0.0479, no
+  beats: recompute-44 saving-2 recompute-153 unfuse-prologue-250 store-565 saving-1 recompute-189 unfuse-reduction-epilogue-52 unfuse-reduction-epilogue-242 unfuse-prologue-50 unfuse-prologue-683 recompute-218
+
+Confirmation: each variant alternated with Default 10 times in one hold. It is
+confirmed when it was faster in at least 9 of the 10 rounds and its median gain
+exceeds Default's two-pass spread above. A variant named twice was confirmed again.
+device, program, variant, Default median, variant median, gain %, rounds faster, confirmed
+cpu, infer, saving-8, 0.6379, 0.6184, +3.0, 10/10, yes
+cpu, infer, unfuse-reduction-epilogue-43, 0.6697, 0.6592, +1.6, 9/10, yes
+cpu, infer, saving-64, 0.6720, 0.6489, +3.4, 9/10, yes
+cpu, infer, recompute-36, 0.6345, 0.6328, +0.3, 6/10, no
+cpu, infer, recompute-116, 0.6336, 0.6346, -0.2, 5/10, no
+cpu, infer, unfuse-prologue-251, 0.6350, 0.6288, +1.0, 5/10, no
+cpu, infer, recompute-248, 0.6419, 0.6272, +2.3, 7/10, no
+cpu, train, recompute-44, 2.4221, 2.3911, +1.3, 7/10, no
+cpu, train, saving-2, 2.4421, 2.4085, +1.4, 8/10, no
+cpu, train, recompute-153, 2.4077, 2.4001, +0.3, 7/10, no
+cpu, train, unfuse-prologue-250, 2.4090, 2.4202, -0.5, 4/10, no
+cpu, train, store-565, 2.4125, 2.3962, +0.7, 8/10, no
+cpu, train, saving-1, 2.4184, 2.4140, +0.2, 6/10, no
+cpu, train, recompute-189, 2.4230, 2.4078, +0.6, 9/10, yes
+cpu, train, unfuse-reduction-epilogue-52, 2.4177, 2.4167, +0.0, 5/10, no
+cpu, train, unfuse-reduction-epilogue-242, 2.4096, 2.4159, -0.3, 2/10, no
+cpu, train, unfuse-prologue-50, 2.4346, 2.4281, +0.3, 5/10, no
+cpu, train, unfuse-prologue-683, 2.4130, 2.3923, +0.9, 8/10, no
+cpu, train, recompute-218, 2.4054, 2.4205, -0.6, 3/10, no
+cpu, infer, env:INTELLECT_RECOMPUTE=48,119,148,219,248;INTELLECT_UNFUSE=43, 0.6477, 0.6270, +3.2, 8/10, no
+cpu, infer, env:INTELLECT_RECOMPUTE=48,119,148,219,248, 0.6418, 0.6246, +2.7, 8/10, no
+cpu, infer, saving-8, 0.6375, 0.6323, +0.8, 6/10, no
+cpu, infer, saving-8, 0.6333, 0.6316, +0.3, 5/10, no
+cpu, infer, unfuse-reduction-epilogue-43, 0.6411, 0.6359, +0.8, 6/10, no
+cpu, infer, unfuse-reduction-epilogue-43, 0.6431, 0.6413, +0.3, 6/10, no
+cpu, infer, saving-64, 0.6270, 0.6221, +0.8, 6/10, no
+cpu, infer, saving-64, 0.6299, 0.6161, +2.2, 9/10, yes
+cpu, train, recompute-189, 2.4221, 2.4050, +0.7, 8/10, no
+cpu, train, recompute-189, 2.4069, 2.3875, +0.8, 8/10, no
+cpu, infer, saving-8, 0.6311, 0.6427, -1.8, 4/10, no
