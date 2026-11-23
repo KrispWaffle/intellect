@@ -1,3 +1,4 @@
+#include "runtime/cpu_pool.hpp"
 #include "runtime/elf_loader.hpp"
 #include "runtime/jit.hpp"
 #include "runtime/jit_internal.hpp"
@@ -9,6 +10,7 @@
 #include "support/sha256.hpp"
 #include "frontend/nn.hpp"
 #include <algorithm>
+#include <array>
 #include <chrono>
 #include <cmath>
 #include <cstdint>
@@ -20,6 +22,7 @@
 #include <iostream>
 #include <iterator>
 #include <limits>
+#include <map>
 #include <optional>
 #include <set>
 #include <bit>
@@ -33,6 +36,10 @@
 #include <csignal>
 #include <sys/wait.h>
 #include <unistd.h>
+#endif
+#ifdef __linux__
+#include <pthread.h>
+#include <sched.h>
 #endif
 
 namespace fs = std::filesystem;
@@ -448,6 +455,106 @@ void default_cache_directory() {
 }
 #endif
 
+// A performance core of an Intel Core i7-12700, and an efficiency core that
+// differs where hybrid CPUs' cores do: Processor Trace's ECX bit 31 (the
+// i7-12700), WBNOINVD (a Core Ultra 9 285H's low-power cores), the hybrid
+// core type, the APIC ID and the cache and topology leaves.
+using Leaves = std::map<std::pair<unsigned, unsigned>, std::array<unsigned, 4>>;
+const Leaves p_core{
+    {{0, 0}, {0x20, 0x756e6547, 0x6c65746e, 0x49656e69}},
+    {{1, 0}, {0x90672, 0x00800800, 0x7ffafbff, 0xbfebfbff}},
+    {{4, 0}, {0x1c004121, 0x01c0003f, 0x3f, 0}},
+    {{7, 0}, {2, 0x239c27eb, 0x98c027ac, 0xfc1cc410}},
+    {{7, 1}, {0x00400810, 0, 0, 0}},
+    {{0xB, 0}, {1, 2, 0x100, 0x08}},
+    {{0xD, 1}, {0xf, 0x670, 0x1900, 0}},
+    {{0x14, 0}, {1, 0x5f, 7, 0}},
+    {{0x19, 0}, {7, 0x14, 3, 0}},
+    {{0x1A, 0}, {0x40000001, 0, 0, 0}},
+    {{0x1F, 0}, {1, 2, 0x100, 0x08}},
+    {{0x80000000, 0}, {0x80000008, 0, 0, 0}},
+    {{0x80000001, 0}, {0, 0, 0x121, 0x2c100800}},
+    {{0x80000008, 0}, {0x3027, 1u << 9, 0, 0}},
+};
+
+jit_detail::Cpuid cpuid_of(const Leaves &leaves) {
+  return [leaves](unsigned leaf, unsigned subleaf) {
+    const auto at = leaves.find({leaf, subleaf});
+    return at == leaves.end() ? std::array<unsigned, 4>{} : at->second;
+  };
+}
+
+void cpu_key_bits() {
+  constexpr std::uint64_t avx_state = 0x207;
+  const auto key = jit_detail::cpu_key(cpuid_of(p_core), avx_state);
+  auto e_core = p_core;
+  e_core[{1, 0}][1] = 0x20800800;
+  e_core[{4, 0}] = {0x1c004121, 0x01c0003f, 0x7f, 0};
+  e_core[{0xB, 0}][3] = 0x20;
+  e_core[{0x14, 0}][2] |= 1u << 31;
+  e_core[{0x1A, 0}][0] = 0x20000001;
+  e_core[{0x1F, 0}][3] = 0x20;
+  e_core[{0x80000008, 0}][1] = 0;
+  check(jit_detail::cpu_key(cpuid_of(e_core), avx_state) == key,
+        "cores that differ outside what -march=native reads give one key");
+  auto stepping = p_core;
+  stepping[{1, 0}][0] = 0x90675;
+  check(jit_detail::cpu_key(cpuid_of(stepping), avx_state) == key, "the stepping is not in the key");
+  auto no_avx2 = p_core;
+  no_avx2[{7, 0}][1] &= ~(1u << 5);
+  check(jit_detail::cpu_key(cpuid_of(no_avx2), avx_state) != key, "a core without AVX2 gives another key");
+  auto avx512 = p_core;
+  avx512[{7, 0}][1] |= 1u << 16;
+  check(jit_detail::cpu_key(cpuid_of(avx512), avx_state | 0xe0) != jit_detail::cpu_key(cpuid_of(p_core), avx_state | 0xe0),
+        "a core with AVX-512 gives another key");
+  check(jit_detail::cpu_key(cpuid_of(p_core), 0x3) != key, "an OS that saves no AVX state gives another key");
+  auto beyond = p_core;
+  beyond[{0x24, 0}] = {0, 2, 0, 0};
+  check(jit_detail::cpu_key(cpuid_of(beyond), avx_state) == key, "a leaf above the last one is not read");
+  const auto passes = [](bool agree, bool registers_32, const char *flag) {
+    const auto args = jit_detail::c_target_args(agree, registers_32);
+    return std::find(args.begin(), args.end(), flag) != args.end();
+  };
+  check(!passes(false, true, "-march=native") && !passes(false, false, "-march=native") &&
+            !passes(false, false, "-mtune=generic"),
+        "C compiles for the base ISA when cores differ");
+#if defined(__x86_64__) || defined(_M_X64)
+  check(passes(true, true, "-march=native") && !passes(true, true, "-mtune=generic"),
+        "C compiles with -march=native and its tuning on an AVX-512 host whose cores agree");
+  check(passes(true, false, "-march=native") && passes(true, false, "-mtune=generic"),
+        "C compiles with -march=native -mtune=generic without AVX-512");
+#endif
+}
+
+void host_cpu_key() {
+  const auto here = jit_detail::host_cpu();
+#if defined(__x86_64__) && defined(__linux__)
+  // What every CPU reports, read here one CPU at a time, decides the answer:
+  // one key, or none where two CPUs differ.
+  cpu_set_t allowed;
+  check(sched_getaffinity(0, sizeof allowed, &allowed) == 0, "read the CPUs the process may use");
+  std::set<std::string> seen;
+  for (int cpu = 0; cpu < CPU_SETSIZE; ++cpu)
+    if (CPU_ISSET(cpu, &allowed))
+      std::thread([&] {
+        cpu_set_t one;
+        CPU_ZERO(&one);
+        CPU_SET(cpu, &one);
+        check(pthread_setaffinity_np(pthread_self(), sizeof one, &one) == 0, "pin a thread to one CPU");
+        seen.insert(jit_detail::this_cpu_key());
+      }).join();
+  check(!seen.empty(), "the process may use a CPU");
+  std::cout << "JIT: " << (here ? "one CPU key on every core" : "cores differ, C compiles without -march=native")
+            << "\n";
+  if (seen.size() == 1)
+    check(here == *seen.begin(), "every CPU reports the CPU the cache key records");
+  else
+    check(!here, "CPUs that differ in what -march=native reads give no key");
+#elif defined(__x86_64__) || defined(_M_X64)
+  check(here && !here->empty(), "the cache key records an x86-64 CPU");
+#endif
+}
+
 void sha256_digests() {
   check(sha256::text("") == "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
         "SHA-256 of nothing");
@@ -482,7 +589,9 @@ void compile_cache(JitOptions opts, const fs::path &root, const fs::path &sleepe
   fs::copy_file(minus_record, plus_record, fs::copy_options::overwrite_existing);
   equal(run_poisoned(JitKernel::compile(plus, keep), "plus from minus's record"), {-1, 0, 1});
   const auto kept = only_directory(opts.work_root);
-  check(read_bytes(kept / "kernel.c") == "#define kernel intellect_jit_kernel\n" + plus.source,
+  const auto kept_source = read_bytes(kept / "kernel.c");
+  check(kept_source.starts_with("#ifndef __clang__\n") &&
+            kept_source.ends_with("#endif\n#define kernel intellect_jit_kernel\n" + plus.source),
         "a hit writes the kernel source, which the module defines under its internal name");
   check(fs::exists(kept / "entry.c") &&
             (elf_loader::supported ? fs::exists(kept / "kernel.o") && fs::exists(kept / "entry.o")
@@ -697,8 +806,9 @@ void in_memory_loading(const JitOptions &opts, const fs::path &root) {
   auto linked = keep;
   linked.shared_library = true;
   equal(run_poisoned(JitKernel::compile(plus, linked), "a kept shared library"), {3, 4, 5});
-  check(files() == std::set<std::string>{"compiler.log", "entry.c", "kernel.c", "module.so"},
-        "shared_library links a module in the work directory");
+  check(files() == std::set<std::string>{"compiler.log", "entry.c", "entry.log", "entry.o", "kernel.c",
+                                         "kernel.log", "kernel.o", "module.so"},
+        "shared_library links the objects into a module in the work directory");
 
   const auto fallbacks = jit_detail::loader_fallbacks();
   GenerateOptions assembly;
@@ -732,8 +842,9 @@ void in_memory_loading(const JitOptions &opts, const fs::path &root) {
   equal(run_poisoned(JitKernel::compile(plus, cached), "objects stored"), {3, 4, 5});
   const auto key = records(cache).at(0).filename().string();
   const auto good = module_cache::load(cache, key).value();
-  const auto first = good.find('\n') + 1;
-  const auto one_object = good.substr(0, first + std::stoull(good.substr(0, first)));
+  const auto count = good.find('\n') + 1;
+  const auto first = good.find('\n', count) + 1;
+  const auto one_object = good.substr(0, first + std::stoull(good.substr(count, first - count)));
   auto wrong_machine = good;
   wrong_machine[first + 18] = 3;
   for (const auto &[what, damage] : {std::pair<std::string, std::string>{"a record that holds no objects", "garbage"},
@@ -749,6 +860,44 @@ void in_memory_loading(const JitOptions &opts, const fs::path &root) {
 }
 }
 
+void split_kernel(const JitOptions &opts) {
+  nn::manual_seed(29);
+  auto x = nn::uniform({16, 64}), w = nn::uniform({64, 48});
+  const auto staged = generate(nn::softmax(relu(matmul(x, w)), 1) + mean(x, {1}, true));
+  check(staged.cpu_stages.size() >= 4, "the kernel has several stages");
+  for (bool shared : {false, true}) {
+    auto kept = opts;
+    kept.keep_artifacts = true;
+    kept.shared_library = shared;
+    const std::string what = shared ? "a split kernel's shared library" : "a split kernel";
+    const auto split = run_poisoned(JitKernel::compile(staged, kept), what);
+    size_t files = 0;
+    const auto dir = only_directory(opts.work_root);
+    for (const auto &entry : fs::directory_iterator(dir))
+      files += entry.path().stem().string().starts_with("kernel-") && entry.path().extension() == ".c";
+    fs::remove_all(dir);
+    check(cpu_detail::available_cpus() == 1 ? files == 0 : files >= 2, what + " compiles as several files");
+    auto whole = staged;
+    whole.cpu_stages.clear();
+    same_bits(split, run_poisoned(JitKernel::compile(whole, opts), "the kernel compiled whole"),
+              what + " gives the bits of the kernel compiled whole");
+  }
+  for (const char *state : {"static float shared_by_stages;\n", "  static int shared_by_stages = 5;\n",
+                            "static int shared_by_stages __attribute__((used));\n"}) {
+    auto stateful = staged;
+    stateful.source = state + stateful.source;
+    auto kept = opts;
+    kept.keep_artifacts = true;
+    same_bits(run_poisoned(JitKernel::compile(stateful, kept), "a kernel with file-scope state"),
+              run_poisoned(JitKernel::compile(staged, opts), "the kernel without it"),
+              "a kernel with file-scope state runs as generated");
+    const auto dir = only_directory(opts.work_root);
+    check(fs::exists(dir / "kernel.c") && !fs::exists(dir / "kernel-0.c"),
+          std::string("a kernel with file-scope state compiles as one file: ") + state);
+    fs::remove_all(dir);
+  }
+}
+
 void memory_limit(JitOptions opts, const fs::path &hog) {
   using namespace std::chrono_literals;
   check(JitOptions{}.compile_memory_limit == default_compile_memory_limit() &&
@@ -758,8 +907,10 @@ void memory_limit(JitOptions opts, const fs::path &hog) {
   opts.compiler = hog;
   const auto staged = generate(nn::softmax(tensor({2, 3}, {1, 2, 3, 4, 5, 6}), 1));
   check(staged.cpu_stages.size() >= 2, "the kernel has several stages");
-  const auto stage = "compiling stage " + std::to_string(staged.cpu_stages.size() - 1) + " of the C kernel '" +
-                     staged.kernel_name + "' with";
+  const auto names_stage = [&](const std::string &message) {
+    return message.starts_with("jit: compiling stage ") &&
+           message.find(" of the C kernel '" + staged.kernel_name + "' with") != std::string::npos;
+  };
   auto limited = opts;
   limited.compile_memory_limit = std::uint64_t{256} << 20;
   auto message = rejects<std::runtime_error>([&] { JitKernel::compile(staged, limited); },
@@ -767,21 +918,20 @@ void memory_limit(JitOptions opts, const fs::path &hog) {
   check(message.find("used more than its 256 MiB memory limit; raise JitOptions::compile_memory_limit") !=
                 std::string::npos && message.find("timed out") == std::string::npos,
         "the error names the memory limit and the option that raises it: " + message);
-  check(message.find("In function") == std::string::npos, "a stopped compiler's report stays out: " + message);
+  check(message.find("Running pass") == std::string::npos, "a stopped compiler's report stays out: " + message);
 #ifndef _WIN32
-  check(message.find(stage) != std::string::npos, "the error names the stage the compiler reported: " + message);
+  check(names_stage(message), "the error names the stage the compiler reported: " + message);
 #endif
   message = rejects<std::runtime_error>([&] { JitKernel::compile(staged, opts); }, "the hog under the default limit");
   const bool in_memory = elf_loader::supported && !opts.shared_library;
-  check(message.find(in_memory ? "produced no kernel.o" : "produced no module") != std::string::npos,
-        "the default limit leaves 384 MiB: " + message);
+  check(message.find("produced no kernel") != std::string::npos, "the default limit leaves 384 MiB: " + message);
   auto slow = opts;
   slow.compile_timeout = 700ms;
   message = rejects<std::runtime_error>([&] { JitKernel::compile(staged, slow); }, "a compile past its timeout");
   check(message.find("timed out after 700 ms") != std::string::npos && message.find("used more than") == std::string::npos,
         "the timeout error says it timed out: " + message);
 #ifndef _WIN32
-  check(message.find(stage) != std::string::npos, "the timeout error names the stage: " + message);
+  check(names_stage(message), "the timeout error names the stage: " + message);
 #endif
   auto zero = opts;
   zero.compile_memory_limit = 0;
@@ -811,12 +961,10 @@ int main(int argc, char **argv) {
   static_assert(std::is_nothrow_move_constructible_v<JitKernel>);
   try {
     fs::path root, cc, clang, sleeper, hog;
-    bool required=false, default_cc=false, default_clang=false;
+    bool required=false;
     for (int i=1;i<argc;++i) {
       std::string a=argv[i];
       if (a=="--require-llvm") required=true;
-      else if (a=="--default-cc") default_cc=true;
-      else if (a=="--default-clang") default_clang=true;
       else if (i+1<argc && a=="--work-root") root=argv[++i];
       else if (i+1<argc && a=="--cc") cc=argv[++i];
       else if (i+1<argc && a=="--clang") clang=argv[++i];
@@ -918,8 +1066,25 @@ int main(int argc, char **argv) {
       auto other=JitKernel::compile(graph,go,opts); other=std::move(moved); equal(other.run(),{3,4,5});
     }
     check(entries(opts.work_root)==0,"move unload cleanup");
-    if (default_cc) { auto d=opts; d.compiler.clear(); auto k=JitKernel::compile(graph,go,d); equal(k.run(),{3,4,5}); }
-    if (default_clang) { auto d=opts; d.compiler.clear(); auto lg=go; lg.backend=genType::LLVM; auto k=JitKernel::compile(graph,lg,d); equal(k.run(),{3,4,5}); }
+    { auto d=opts; d.compiler.clear(); auto k=JitKernel::compile(graph,go,d); equal(k.run(),{3,4,5}); }
+#ifndef _WIN32
+    {
+      const auto not_clang=opts.work_root.parent_path()/"not clang";
+      // Like GCC, it writes no object for LLVM IR and exits 0.
+      std::ofstream(not_clang) << "#!/bin/sh\ncase \"$*\" in *.ll*) exit 0;; esac\nexec '"
+                               << fs::absolute(cc).string() << "' -U__clang__ \"$@\"\n";
+      fs::permissions(not_clang,fs::perms::owner_all);
+      auto d=opts; d.compiler=not_clang;
+      for (auto backend : {genType::C, genType::LLVM}) {
+        auto g=go; g.backend=backend;
+        const auto message=rejects<std::runtime_error>([&]{ JitKernel::compile(graph,g,d); },"a compiler that is not clang");
+        check(message.find("intellect's CPU JIT compiles with clang: install clang")!=std::string::npos,
+              "the error says to install clang: "+message);
+      }
+      fs::remove(not_clang);
+    }
+#endif
+    { auto d=opts; d.compiler.clear(); auto lg=go; lg.backend=genType::LLVM; auto k=JitKernel::compile(graph,lg,d); equal(k.run(),{3,4,5}); }
     auto generated=generate(graph);
     auto mutant=generated;
     mutant.source="void " + mutant.kernel_name + "(float *a, float *out) { for(int i=0;i<3;++i) out[i]=a[i]-2.0f; }";
@@ -1006,6 +1171,9 @@ int main(int argc, char **argv) {
     default_cache_directory();
 #endif
     sha256_digests();
+    cpu_key_bits();
+    host_cpu_key();
+    split_kernel(opts);
     compile_cache(opts, root, sleeper);
     if (elf_loader::supported) {
       loaders_agree(opts, clang);

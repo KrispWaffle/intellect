@@ -1,5 +1,6 @@
 #include "runtime/jit.hpp"
 #include "compiler/kernel_internal.hpp"
+#include "compiler/recipe.hpp"
 #include "viz/trace.hpp"
 #include "runtime/capture_hooks.hpp"
 #include "runtime/cpu_pool.hpp"
@@ -14,6 +15,7 @@
 #include "support/process.hpp"
 #include "support/sha256.hpp"
 #include <algorithm>
+#include <array>
 #include <atomic>
 #include <bit>
 #include <cctype>
@@ -33,6 +35,7 @@
 #include <sstream>
 #include <stdexcept>
 #include <string>
+#include <string_view>
 #include <system_error>
 #include <thread>
 #include <unordered_set>
@@ -50,8 +53,16 @@
 #undef CONST // would rewrite Op::CONST
 #else
 #include <dlfcn.h>
+#include <pthread.h>
+#include <sched.h>
 #include <sys/stat.h>
 #include <unistd.h>
+#endif
+
+#if defined(_MSC_VER) && defined(_M_X64)
+#include <intrin.h>
+#elif defined(__x86_64__)
+#include <cpuid.h>
 #endif
 
 namespace fs = std::filesystem;
@@ -66,6 +77,11 @@ using cpu_detail::RangeEntry;
 [[noreturn]] static void reject(const std::string &msg) {
   throw std::invalid_argument("jit: " + msg);
 }
+
+static constexpr const char *install_clang =
+    "install clang (the clang package on Linux, Xcode's command line tools on macOS, the LLVM "
+    "installer on Windows), and set JitOptions::compiler or INTELLECT_JIT_CLANG to it if it is not "
+    "on PATH";
 
 static std::string backend_name(genType backend) {
   switch (backend) {
@@ -190,35 +206,20 @@ fs::path jit_detail::compiler_path(const JitOptions &options, genType backend) {
       fail("compiler '" + p.string() + "' is not an executable file");
     return p;
   }
-  std::vector<fs::path> configured;
-  std::vector<std::string> names;
-  if (backend == genType::LLVM) {
 #ifdef INTELLECT_JIT_CLANG
-    configured.emplace_back(INTELLECT_JIT_CLANG);
-#endif
-    names = {"clang"};
-  } else {
-#ifdef INTELLECT_JIT_CC
-    configured.emplace_back(INTELLECT_JIT_CC);
-#endif
-    names = {"cc", "gcc", "clang"};
-  }
-  for (auto &p : configured) {
-    if (p.is_absolute() && process::is_program(p))
-      return fs::path(p).make_preferred();
-  }
-  for (auto &n : names) {
-    if (auto found = process::find_program(n))
+  const fs::path configured = INTELLECT_JIT_CLANG;
+  if (configured.is_absolute() && process::is_program(configured))
+    return fs::path(configured).make_preferred();
+  if (!configured.has_parent_path())
+    if (auto found = process::find_program(configured))
       return found->make_preferred();
-  }
-  std::string tried;
-  for (auto &p : configured)
-    tried += "'" + p.string() + "', ";
-  for (auto &n : names)
-    tried += "'" + n + "' on PATH, ";
-  tried.resize(tried.size() - 2);
-  fail("no compiler for the " + backend_name(backend) + " backend (tried " +
-       tried + "); set JitOptions::compiler");
+  const std::string tried = "'" + configured.string() + "', then 'clang' on PATH";
+#else
+  const std::string tried = "'clang' on PATH";
+#endif
+  if (auto found = process::find_program("clang"))
+    return found->make_preferred();
+  fail("no clang for the " + backend_name(backend) + " backend (tried " + tried + "); " + install_clang);
 }
 
 #ifndef _WIN32
@@ -419,6 +420,13 @@ static void insert_symbols(const GeneratedKernel &k, std::unordered_set<std::str
     symbols.insert(stage_name(k.kernel_name, s));
 }
 
+static std::string declaration(const GeneratedKernel &k, const StageCall &call) {
+  std::string pointers;
+  for (size_t i = 0; i < call.buffers.size(); i++)
+    pointers += std::string(i ? ", " : "") + c_pointer_type(k.bindings[call.buffers[i]].storage);
+  return "void " + call.callee + "(" + pointers + (call.ranged ? ", int, int" : "") + ");\n";
+}
+
 static std::string entry_source(const GeneratedKernel &k, const std::vector<StageCall> &calls,
                                 const std::vector<std::string> &entries) {
   std::unordered_set<std::string> defined;
@@ -432,15 +440,13 @@ static std::string entry_source(const GeneratedKernel &k, const std::vector<Stag
   std::ostringstream out;
   for (size_t s = 0; s < calls.size(); s++) {
     const auto &call = calls[s];
-    std::string pointers, arguments;
+    std::string arguments;
     for (size_t i = 0; i < call.buffers.size(); i++) {
       const StorageType storage = k.bindings[call.buffers[i]].storage;
       const std::string cast = storage == StorageType::F32 ? "" : "(" + c_pointer_type(storage) + ")";
-      pointers += std::string(i ? ", " : "") + c_pointer_type(storage);
       arguments += std::string(i ? ", " : "") + cast + args + "[" + std::to_string(call.buffers[i]) + "]";
     }
-    out << "void " << call.callee << "(" << pointers << (call.ranged ? ", int, int" : "")
-        << ");\n"
+    out << declaration(k, call)
         << "#if defined(_WIN32)\n"
            "__declspec(dllexport)\n"
            "#elif defined(__GNUC__)\n"
@@ -463,9 +469,9 @@ static std::string unique_symbol(std::string name, std::unordered_set<std::strin
   return name;
 }
 
-// GCC and clang add library calls the source never names, such as memcpy for
-// a copy loop and exp2f for powf(2, x), and those bind to a same-named
-// definition in the module.
+// clang adds library calls the source never names, such as memcpy for a copy
+// loop and exp2f for powf(2, x), and those bind to a same-named definition in
+// the module.
 static std::string module_source(const GeneratedKernel &k, const std::string &internal) {
   const std::string &name = k.kernel_name;
   if (k.backend == genType::C)
@@ -511,18 +517,169 @@ struct SourceFile {
 using ModuleSources = std::vector<SourceFile>;
 using StageNames = std::vector<std::pair<std::string, std::string>>;
 
-static std::vector<fs::path> common_args(std::span<const SourceFile> sources) {
-  // Generated code never reads errno. Without -fno-math-errno, GCC and clang
-  // keep sqrtf a call that may set it, so its loops do not vectorize.
+// clang spends a compile in -O2's passes over the whole file, so files on
+// several cores finish sooner (benchmarks/2026-11-22-clang-compile-time).
+// The text splits only when every kernel's source is what the renderer
+// writes for its plan: an edited source may declare something at file scope
+// that its own stages or another kernel read, which a split would copy into
+// every file or leave out of some.
+class SplitC {
+public:
+  // `text` holds `k`, renamed by `header`; `tail` follows its last stage,
+  // and `footer` closes it.
+  void add(std::string header, std::string text, const GeneratedKernel &k, std::vector<StageCall> calls,
+           std::string tail, std::string footer) {
+    groups.push_back(
+        {std::move(header), std::move(text), std::move(tail), std::move(footer), &k, std::move(calls)});
+  }
+
+  std::string whole() const {
+    std::string out;
+    for (const auto &g : groups)
+      out += g.header + g.text + g.tail + g.footer;
+    return out;
+  }
+
+  // At most one file per CPU, of about equal size and each at least about
+  // 2 KB, which compiles in about the 13 ms clang takes to start.
+  ModuleSources files(const std::string &stem) const {
+    constexpr size_t smallest = 2048;
+    if (!std::all_of(groups.begin(), groups.end(), [](const Group &g) { return rendered(*g.kernel); }))
+      return {{stem + ".c", whole()}};
+    std::vector<std::string> headers;
+    std::vector<std::pair<size_t, std::string>> pieces;
+    for (size_t g = 0; g < groups.size(); g++) {
+      const auto &group = groups[g];
+      auto starts = group.kernel->cpu_stages.empty() ? std::vector<size_t>{}
+                                                     : stage_definitions(group.text, group.calls);
+      if (starts.empty()) {
+        headers.push_back(group.header);
+        pieces.emplace_back(g, group.text + group.tail);
+        continue;
+      }
+      headers.push_back(group.header + group.text.substr(0, starts[0]));
+      std::string prototypes;
+      for (const auto &call : group.calls)
+        prototypes += declaration(*group.kernel, call);
+      starts.push_back(group.text.size());
+      for (size_t s = 0; s + 1 < starts.size(); s++) {
+        const bool last = s + 2 == starts.size();
+        pieces.emplace_back(g, (last ? prototypes : "") +
+                                   group.text.substr(starts[s], starts[s + 1] - starts[s]) +
+                                   (last ? group.tail : ""));
+      }
+    }
+    size_t total = 0;
+    for (const auto &piece : pieces)
+      total += piece.second.size();
+    const size_t parts = std::min({size_t{cpu_detail::available_cpus()}, pieces.size(),
+                                   std::max<size_t>(1, total / smallest)});
+    if (parts == 1)
+      return {{stem + ".c", whole()}};
+    std::vector<std::string> texts(1);
+    size_t open = groups.size(), done = 0;
+    for (const auto &[group, text] : pieces) {
+      if (group != open) {
+        if (open != groups.size())
+          texts.back() += groups[open].footer;
+        texts.back() += headers[group];
+        open = group;
+      }
+      texts.back() += text;
+      done += text.size();
+      if (texts.size() < parts && done * parts >= total * texts.size() && texts.back().size() >= smallest &&
+          total - done >= smallest) {
+        texts.back() += groups[open].footer;
+        texts.emplace_back();
+        open = groups.size();
+      }
+    }
+    if (open != groups.size())
+      texts.back() += groups[open].footer;
+    if (texts.back().empty())
+      texts.pop_back();
+    ModuleSources files;
+    for (auto &text : texts)
+      files.push_back({texts.size() == 1 ? stem + ".c" : stem + "-" + std::to_string(files.size()) + ".c",
+                       std::move(text)});
+    return files;
+  }
+
+private:
+  static bool rendered(const GeneratedKernel &k) {
+    if (k.backend != genType::C || !k.plan.root)
+      return false;
+    try {
+      return generate_c(k.plan, k.kernel_name).source == k.source;
+    } catch (const std::exception &) {
+      return false;
+    }
+  }
+
+  // Where each stage's definition starts, in stage order; empty when one is
+  // missing.
+  static std::vector<size_t> stage_definitions(const std::string &text, const std::vector<StageCall> &calls) {
+    std::vector<size_t> starts;
+    for (const auto &call : calls) {
+      const std::string definition = "void " + call.callee + "(";
+      const auto at = starts.empty() && text.starts_with(definition)
+                          ? 0
+                          : text.find("\n" + definition, starts.empty() ? 0 : starts.back());
+      if (at == std::string::npos)
+        return {};
+      starts.push_back(at ? at + 1 : 0);
+    }
+    return starts;
+  }
+
+  struct Group {
+    std::string header, text, tail, footer;
+    const GeneratedKernel *kernel;
+    std::vector<StageCall> calls;
+  };
+  std::vector<Group> groups;
+};
+
+// What every CPU this process may use reports, scanned once.
+static const std::optional<std::string> &scanned_cpu() {
+  static const auto cpu = jit_detail::host_cpu();
+  return cpu;
+}
+
+// C only: LLVM IR ran up to 3 times as long with -march=native and keeps the
+// base ISA (benchmarks/2026-11-22-march-native). clang resolves native on the
+// one core it runs on, so where cores differ in what it reads, C keeps the
+// base ISA too: a pool thread on another core could lack an instruction.
+// Without AVX-512, C tunes generically: on an i7-12700, clang 18's Alder Lake
+// tuning ran the two-row 256^3 matmul at 0.93 of the base ISA's time on 16
+// threads, where x86-64-v3, tuned generically, ran it at 0.56. With AVX-512,
+// generic tuning ran a Ryzen 7 7800X3D's 512^3 and 1024^3 matmuls 4 to 8%
+// slower, so native tuning stays there (benchmarks/2026-11-23-two-rows-vs-main).
+std::vector<fs::path> jit_detail::c_target_args(bool cores_agree, bool vector_registers_32) {
+#if defined(__x86_64__) || defined(_M_X64)
+  if (cores_agree && vector_registers_32)
+    return {"-march=native", "-fno-unroll-loops"};
+  if (cores_agree)
+    return {"-march=native", "-mtune=generic", "-fno-unroll-loops"};
+#endif
+  (void)cores_agree, (void)vector_registers_32;
+  return {"-fno-unroll-loops"};
+}
+
+static std::vector<fs::path> common_args(const SourceFile &source) {
+  // Generated code never reads errno. Without -fno-math-errno, clang keeps
+  // sqrtf a call that may set it, so its loops do not vectorize.
   std::vector<fs::path> args{"-std=c11", "-O2", "-fno-fast-math", "-ffp-contract=off",
                              "-fno-math-errno"};
+  const auto extension = fs::path(source.name).extension();
+  if (extension == ".c") {
+    static const auto tuned = jit_detail::c_target_args(scanned_cpu().has_value(), cpu_32_vector_registers());
+    args.insert(args.end(), tuned.begin(), tuned.end());
+  }
 #ifndef _WIN32
   args.emplace_back("-fPIC");
-  for (const auto &[name, text] : sources)
-    if (fs::path(name).extension() == ".s") {
-      args.emplace_back("-Wa,--noexecstack"); // else dlopen may refuse it
-      break;
-    }
+  if (extension == ".s")
+    args.emplace_back("-Wa,--noexecstack"); // else dlopen may refuse it
 #endif
   return args;
 }
@@ -538,21 +695,29 @@ static fs::path log_file(const fs::path &dir, const SourceFile &source) {
 // One compiler per source, because the driver writes several objects only
 // into its working directory.
 static std::vector<fs::path> object_args(const SourceFile &source, const fs::path &dir) {
-  auto args = common_args({&source, 1});
+  auto args = common_args(source);
   args.insert(args.end(), {"-c", dir / source.name, "-o", object_file(dir, source)});
   return args;
 }
 
-static std::vector<fs::path> compiler_args(const ModuleSources &sources, const fs::path &dir) {
-  auto args = common_args(sources);
-  args.emplace_back("-shared");
+static std::vector<fs::path> all_object_args(const ModuleSources &sources) {
+  std::vector<fs::path> all;
+  for (const auto &source : sources) {
+    const auto args = object_args(source, {});
+    all.insert(all.end(), args.begin(), args.end());
+  }
+  return all;
+}
+
+static std::vector<fs::path> link_args(const ModuleSources &sources, const fs::path &dir) {
+  std::vector<fs::path> args{"-shared"};
 #if !defined(_WIN32) && !defined(__APPLE__)
   // On ELF a host that exports a function named like the kernel or one of its
   // stages would otherwise receive the module's own calls to it.
   args.emplace_back("-Wl,-Bsymbolic");
 #endif
-  for (const auto &[name, text] : sources)
-    args.push_back(dir / name);
+  for (const auto &source : sources)
+    args.push_back(object_file(dir, source));
   args.insert(args.end(), {"-o", module_file(dir)});
 #ifndef _WIN32
   args.emplace_back("-lm");
@@ -578,6 +743,141 @@ static constexpr std::string_view host_architecture =
 #else
     "unknown";
 #endif
+
+namespace {
+constexpr unsigned bits(std::initializer_list<int> positions) {
+  unsigned mask = 0;
+  for (int at : positions)
+    mask |= 1u << at;
+  return mask;
+}
+
+// The CPUID bits that can change the code clang's -march=native generates
+// from intellect's C, which holds no intrinsics or assembly: the vendor,
+// family and model that pick the tuning, and the instruction sets clang emits
+// on its own (llvm/lib/TargetParser/Host.cpp, LLVM 18 to 22). Left out:
+// instructions only an intrinsic or assembly emits, such as WBNOINVD, which an
+// Intel Core Ultra 9 285H's low-power cores lack, PTWRITE, AES, SHA, AMX and
+// XSAVE, and data that is not a feature, such as the APIC ID or leaf 0x14
+// ECX, which differ between a hybrid CPU's cores. Instruction sets a later
+// clang reads must be added here.
+struct CpuidField {
+  unsigned leaf, subleaf, reg, mask;
+};
+constexpr unsigned eax = 0, ebx = 1, ecx = 2, edx = 3;
+constexpr CpuidField native_fields[] = {
+    {0, 0, ebx, ~0u},
+    {0, 0, ecx, ~0u},
+    {0, 0, edx, ~0u},
+    {1, 0, eax, 0x0fff0ff0}, // family, model and their extensions; not stepping
+    {1, 0, ecx, bits({0, 1, 9, 12, 13, 19, 20, 22, 23, 27, 28, 29})},
+    {1, 0, edx, bits({8, 15, 23, 25, 26})},
+    {7, 0, ebx, bits({3, 5, 8, 16, 17, 19, 21, 26, 27, 28, 30, 31})},
+    {7, 0, ecx, bits({0, 1, 6, 8, 9, 10, 11, 12, 14})},
+    {7, 0, edx, bits({2, 3, 8, 23})},
+    {7, 1, eax, bits({4, 5, 23})},
+    {7, 1, edx, bits({4, 5, 10, 19, 21})},
+    {0x24, 0, ebx, 0xff | bits({18})},
+    {0x24, 1, ecx, bits({3})},
+    {0x80000001, 0, ecx, bits({0, 5, 6, 8, 11, 16, 21})},
+    {0x80000001, 0, edx, bits({29})},
+    {0x80000021, 0, eax, bits({23})},
+};
+constexpr std::uint64_t native_xcr0 = 0x800e6; // SSE, AVX, AVX-512 and APX state
+}
+
+std::string jit_detail::this_cpu_key() {
+#if defined(__x86_64__) || defined(_M_X64)
+  const jit_detail::Cpuid cpuid = [](unsigned leaf, unsigned subleaf) {
+    std::array<unsigned, 4> r{};
+#ifdef _MSC_VER
+    int out[4];
+    __cpuidex(out, static_cast<int>(leaf), static_cast<int>(subleaf));
+    for (int i = 0; i < 4; i++)
+      r[i] = static_cast<unsigned>(out[i]);
+#else
+    __cpuid_count(leaf, subleaf, r[0], r[1], r[2], r[3]);
+#endif
+    return r;
+  };
+  std::uint64_t xcr0 = 0;
+  if (cpuid(1, 0)[ecx] & (1u << 27)) {
+#ifdef _MSC_VER
+    xcr0 = _xgetbv(0);
+#else
+    unsigned low, high;
+    __asm__("xgetbv" : "=a"(low), "=d"(high) : "c"(0));
+    xcr0 = (std::uint64_t(high) << 32) | low;
+#endif
+  }
+  return cpu_key(cpuid, xcr0);
+#else
+  return {};
+#endif
+}
+
+std::string jit_detail::cpu_key(const Cpuid &cpuid, std::uint64_t xcr0) {
+  const unsigned basic = cpuid(0, 0)[eax], extended = cpuid(0x80000000, 0)[eax];
+  const auto present = [&](unsigned leaf, unsigned subleaf) {
+    if (leaf >= 0x80000000)
+      return leaf <= extended;
+    // Leaves 7 and 0x24, the ones with a subleaf above 0, give their last
+    // subleaf in subleaf 0's EAX.
+    return leaf <= basic && (subleaf == 0 || cpuid(leaf, 0)[eax] >= subleaf);
+  };
+  std::string out;
+  for (const auto &f : native_fields)
+    out += std::to_string(present(f.leaf, f.subleaf) ? cpuid(f.leaf, f.subleaf)[f.reg] & f.mask : 0) + ",";
+  const bool osxsave = basic >= 1 && (cpuid(1, 0)[ecx] & (1u << 27));
+  out += std::to_string(osxsave ? xcr0 & native_xcr0 : 0);
+  return out;
+}
+
+std::optional<std::string> jit_detail::host_cpu() {
+#if defined(__x86_64__) || defined(_M_X64)
+  // One thread visits every CPU any thread of this process could be moved
+  // to, including the compiler's and the pool's, so the calling thread keeps
+  // its affinity. A CPU it cannot visit makes the answer unknown.
+  std::vector<std::string> keys;
+  bool covered = true;
+  std::thread([&] {
+#ifdef __linux__
+    const long configured = sysconf(_SC_NPROCESSORS_CONF);
+    for (int cpu = 0; cpu < std::min<long>(configured, CPU_SETSIZE); ++cpu) {
+      cpu_set_t one;
+      CPU_ZERO(&one);
+      CPU_SET(cpu, &one);
+      // EINVAL: the CPU is offline or outside the process's cpuset.
+      if (const int error = pthread_setaffinity_np(pthread_self(), sizeof one, &one); error == 0)
+        keys.push_back(jit_detail::this_cpu_key());
+      else if (error != EINVAL)
+        covered = false;
+    }
+#elif defined(_WIN32)
+    for (WORD group = 0; group < GetActiveProcessorGroupCount(); ++group)
+      for (DWORD cpu = 0; cpu < GetActiveProcessorCount(group); ++cpu) {
+        GROUP_AFFINITY one{};
+        one.Group = group;
+        one.Mask = KAFFINITY(1) << cpu;
+        if (SetThreadGroupAffinity(GetCurrentThread(), &one, nullptr))
+          keys.push_back(jit_detail::this_cpu_key());
+        else
+          covered = false;
+      }
+#else
+    keys.push_back(jit_detail::this_cpu_key());
+#endif
+  }).join();
+  if (!covered || keys.empty())
+    return std::nullopt;
+  for (const auto &key : keys)
+    if (key != keys.front())
+      return std::nullopt;
+  return keys.front();
+#else
+  return std::string{};
+#endif
+}
 
 static bool reads_other_files(std::string_view text) {
   auto word_char = [](char c) { return std::isalnum(static_cast<unsigned char>(c)) || c == '_'; };
@@ -616,10 +916,11 @@ static std::optional<std::string> cache_key(const fs::path &compiler, const Modu
   auto path = [&](const fs::path &p) {
     field(p.native().data(), p.native().size() * sizeof(fs::path::value_type));
   };
-  text("intellect-jit-1");
+  text("intellect-jit-2");
   text(INTELLECT_VERSION);
   text(host_architecture);
-  // Links such as clang++ or ccache's gcc resolve to one file but compile differently.
+  text(scanned_cpu().value_or("cores differ"));
+  // Links such as clang++ or ccache's clang resolve to one file but compile differently.
   path(compiler);
   path(file);
   text(std::to_string(size));
@@ -639,8 +940,7 @@ static std::string utf8(const fs::path &p) {
   return {text.begin(), text.end()};
 }
 
-// The stage whose function the log names last: a compiler that reports where
-// it was when stopped, as GCC's cc1 does on SIGABRT, names it last.
+// clang, stopped by SIGABRT, ends its log with the function it was compiling.
 static const std::string *stopped_stage(const fs::path &log, const StageNames &stages) {
   std::ifstream in(log, std::ios::binary);
   const std::string text{std::istreambuf_iterator<char>(in), std::istreambuf_iterator<char>()};
@@ -672,12 +972,6 @@ static std::unique_ptr<process::Child> start_compiler(const fs::path &compiler,
   request.memory_limit = options.compile_memory_limit;
   request.report_grace = std::chrono::seconds(1);
 #ifdef _WIN32
-  // A configured MinGW gcc finds the DLLs of its own subprograms in its directory.
-  auto environment = process::current_environment();
-  const auto path = environment.find("PATH");
-  const auto rest = path == environment.end() || path->second.empty() ? "" : ";" + path->second;
-  environment["PATH"] = utf8(compiler.parent_path()) + rest;
-  request.environment = &environment;
   request.directory = log.parent_path();
 #else
   // The driver's temporary files and clang's crash reproducer then go with
@@ -708,108 +1002,147 @@ static void finish_compiler(process::Child &child, const fs::path &output, const
   }
 }
 
-static fs::path build_module(const fs::path &compiler, const ModuleSources &sources,
-                             const fs::path &dir, const JitOptions &options,
-                             const std::string &what, const StageNames &stages) {
+// A child's wait is what enforces its timeout and memory limit.
+static void wait_all(std::vector<std::unique_ptr<process::Child>> &children) {
+  std::vector<std::future<process::Exit>> waits;
+  for (auto &child : children)
+    waits.push_back(std::async(std::launch::async, [&child] { return child->wait(); }));
+  for (auto &wait : waits)
+    wait.get();
+}
+
+// A compiler killed while it runs leaves its temporary files behind, so all
+// have ended before any failure is reported.
+static void compile_objects(const fs::path &compiler, const ModuleSources &sources, const fs::path &dir,
+                            const JitOptions &options, const std::string &what, const StageNames &stages) {
   for (const auto &[name, text] : sources)
     write_file(dir / name, text);
+  std::vector<std::unique_ptr<process::Child>> children;
+  for (const auto &source : sources)
+    children.push_back(start_compiler(compiler, object_args(source, dir), log_file(dir, source), options));
+  wait_all(children);
+  // C sources first: only they hold the clang guard, and a compiler that is
+  // not clang may write no object for the others without saying why.
+  for (bool c : {true, false})
+    for (size_t i = 0; i < sources.size(); i++)
+      if ((fs::path(sources[i].name).extension() == ".c") == c)
+        finish_compiler(*children[i], object_file(dir, sources[i]), log_file(dir, sources[i]), compiler, what,
+                        stages);
+}
+
+// The cache key names `sources`; a miss compiles `files()`, the same sources
+// as one or more files.
+using Files = std::function<ModuleSources()>;
+
+static fs::path build_module(const fs::path &compiler, const ModuleSources &sources, const Files &files,
+                             const fs::path &dir, const JitOptions &options,
+                             const std::string &what, const StageNames &stages) {
   const auto module = module_file(dir);
   const auto &cache = options.compile_cache_directory;
-  const auto key = cache.empty() ? std::nullopt : cache_key(compiler, sources, compiler_args(sources, {}));
+  auto args = all_object_args(sources);
+  const auto link = link_args(sources, {});
+  args.insert(args.end(), link.begin(), link.end());
+  const auto key = cache.empty() ? std::nullopt : cache_key(compiler, sources, args);
   if (key)
     if (const auto bytes = module_cache::load(cache, *key)) {
       write_file(module, *bytes);
+      if (options.keep_artifacts)
+        for (const auto &[name, text] : sources)
+          write_file(dir / name, text);
       return module;
     }
+  const auto compiled = files();
+  compile_objects(compiler, compiled, dir, options, what, stages);
   const auto log = dir / "compiler.log";
-  finish_compiler(*start_compiler(compiler, compiler_args(sources, dir), log, options), module, log,
-                  compiler, what, stages);
+  finish_compiler(*start_compiler(compiler, link_args(compiled, dir), log, options), module, log,
+                  compiler, what, {});
   if (key)
     module_cache::store(cache, *key, module);
   return module;
 }
 
+// The object count, then each object's size and bytes.
 static std::string pack(const std::vector<std::string> &objects) {
-  std::string record;
+  std::string record = std::to_string(objects.size()) + "\n";
   for (const auto &object : objects)
     record += std::to_string(object.size()) + "\n" + object;
   return record;
 }
 
-static std::optional<std::vector<std::string>> unpack(std::string_view record, size_t count) {
+static std::optional<std::uint64_t> number(std::string_view &record) {
+  const auto newline = record.find('\n');
+  if (newline == record.npos || newline == 0 || newline > 19 ||
+      record.substr(0, newline).find_first_not_of("0123456789") != record.npos)
+    return std::nullopt;
+  const auto value = std::stoull(std::string(record.substr(0, newline)));
+  record.remove_prefix(newline + 1);
+  return value;
+}
+
+static std::optional<std::vector<std::string>> unpack(std::string_view record) {
+  const auto count = number(record);
+  if (!count || !*count)
+    return std::nullopt;
   std::vector<std::string> objects;
-  while (objects.size() < count) {
-    const auto newline = record.find('\n');
-    if (newline == record.npos || newline == 0 || newline > 19 ||
-        record.substr(0, newline).find_first_not_of("0123456789") != record.npos)
+  while (objects.size() < *count) {
+    const auto size = number(record);
+    if (!size)
       return std::nullopt;
-    const auto size = std::stoull(std::string(record.substr(0, newline)));
-    record.remove_prefix(newline + 1);
-    if (size > record.size())
+    if (*size > record.size())
       return std::nullopt;
-    objects.emplace_back(record.substr(0, size));
-    record.remove_prefix(size);
+    objects.emplace_back(record.substr(0, *size));
+    record.remove_prefix(*size);
   }
   if (!record.empty())
     return std::nullopt;
   return objects;
 }
 
-static std::unique_ptr<elf_loader::Image> link_in_memory(const ModuleSources &sources,
+static std::unique_ptr<elf_loader::Image> link_in_memory(const std::vector<std::string> &names,
                                                          const std::vector<std::string> &objects) {
   std::vector<elf_loader::Object> named;
-  for (size_t i = 0; i < sources.size(); i++)
-    named.push_back({sources[i].name, objects[i]});
+  for (size_t i = 0; i < objects.size(); i++)
+    named.push_back({names[i], objects[i]});
   return std::make_unique<elf_loader::Image>(named);
 }
 
 static std::unique_ptr<elf_loader::Image> load_objects(const fs::path &compiler,
-                                                       const ModuleSources &sources,
+                                                       const ModuleSources &sources, const Files &files,
                                                        const fs::path &dir, const JitOptions &options,
                                                        const std::string &what, const StageNames &stages) {
-  for (const auto &[name, text] : sources)
-    write_file(dir / name, text);
-  std::vector<fs::path> all_args;
-  for (const auto &source : sources) {
-    const auto args = object_args(source, {});
-    all_args.insert(all_args.end(), args.begin(), args.end());
-  }
   const auto &cache = options.compile_cache_directory;
-  const auto key = cache.empty() ? std::nullopt : cache_key(compiler, sources, all_args);
+  const auto key = cache.empty() ? std::nullopt : cache_key(compiler, sources, all_object_args(sources));
   if (key)
     if (const auto record = module_cache::load(cache, *key))
-      if (const auto objects = unpack(*record, sources.size())) {
+      if (const auto objects = unpack(*record)) {
         try {
-          auto image = link_in_memory(sources, *objects);
-          if (options.keep_artifacts)
-            for (size_t i = 0; i < sources.size(); i++)
-              write_file(object_file(dir, sources[i]), (*objects)[i]);
+          std::vector<std::string> names;
+          for (size_t i = 0; i < objects->size(); i++)
+            names.push_back(objects->size() == sources.size() ? object_file({}, sources[i]).string()
+                                                              : "object-" + std::to_string(i) + ".o");
+          auto image = link_in_memory(names, *objects);
+          if (options.keep_artifacts) {
+            for (const auto &[name, text] : sources)
+              write_file(dir / name, text);
+            for (size_t i = 0; i < objects->size(); i++)
+              write_file(dir / names[i], (*objects)[i]);
+          }
           return image;
         } catch (const elf_loader::Rejected &) {
         }
       }
-  std::vector<std::unique_ptr<process::Child>> children;
-  for (const auto &source : sources)
-    children.push_back(start_compiler(compiler, object_args(source, dir), log_file(dir, source), options));
-  // Waiting is what samples a compiler's memory and enforces its timeout, so
-  // every compiler is waited for at once. All have ended before any failure
-  // is reported, since a compiler killed while it runs leaves its temporary
-  // files behind.
-  std::vector<std::future<process::Exit>> waits;
-  for (auto &child : children)
-    waits.push_back(std::async(std::launch::async, [&child] { return child->wait(); }));
-  for (auto &wait : waits)
-    wait.get();
-  std::vector<std::string> objects;
-  for (size_t i = 0; i < sources.size(); i++) {
-    const auto object = object_file(dir, sources[i]);
-    finish_compiler(*children[i], object, log_file(dir, sources[i]), compiler, what, stages);
+  const auto compiled = files();
+  compile_objects(compiler, compiled, dir, options, what, stages);
+  std::vector<std::string> names, objects;
+  for (const auto &source : compiled) {
+    const auto object = object_file(dir, source);
+    names.push_back(source.name);
     std::ifstream in(object, std::ios::binary);
     objects.emplace_back(std::istreambuf_iterator<char>(in), std::istreambuf_iterator<char>());
     if (!in)
       fail("cannot read '" + object.string() + "'");
   }
-  auto image = link_in_memory(sources, objects);
+  auto image = link_in_memory(names, objects);
   if (key)
     module_cache::store_bytes(cache, *key, pack(objects));
   return image;
@@ -823,10 +1156,20 @@ size_t jit_detail::loader_fallbacks() {
   return fallbacks;
 }
 
+static ModuleSources clang_only(ModuleSources sources) {
+  for (auto &[name, text] : sources)
+    if (fs::path(name).extension() == ".c")
+      text = std::string("#ifndef __clang__\n#error \"intellect's CPU JIT compiles with clang: ") +
+             install_clang + "\"\n#endif\n" + text;
+  return sources;
+}
+
 class CompiledModule {
 public:
-  CompiledModule(genType backend, const ModuleSources &sources, const JitOptions &options,
-                 const std::string &what, const StageNames &stages) {
+  CompiledModule(genType backend, const ModuleSources &unchecked, const Files &unchecked_files,
+                 const JitOptions &options, const std::string &what, const StageNames &stages) {
+    const auto sources = clang_only(unchecked);
+    const Files files = [&] { return clang_only(unchecked_files()); };
     const auto compiler = jit_detail::compiler_path(options, backend);
     viz::run_detail("compilers", backend_name(backend), compiler.string());
     auto root = fs::absolute(options.work_root.empty() ? fs::temp_directory_path() : options.work_root);
@@ -835,7 +1178,7 @@ public:
     std::string loader = "shared library";
     if (elf_loader::supported && !options.shared_library) {
       try {
-        image = load_objects(compiler, sources, dir.path, options, what, stages);
+        image = load_objects(compiler, sources, files, dir.path, options, what, stages);
         loader = "in memory";
       } catch (const elf_loader::Rejected &e) {
         std::lock_guard lock(fallback_mutex);
@@ -845,7 +1188,7 @@ public:
     }
     viz::run_detail("loaders", backend_name(backend), loader);
     if (!image)
-      module.load(build_module(compiler, sources, dir.path, options, what, stages));
+      module.load(build_module(compiler, sources, files, dir.path, options, what, stages));
 #ifndef _WIN32
     // The loaded module no longer needs its file, so a process that dies
     // before unloading it leaves nothing behind. Windows keeps a loaded DLL's
@@ -893,7 +1236,7 @@ jit_detail::ProgramModule::ProgramModule(
     insert_symbols(*kernel, symbols);
     calls.push_back(stage_calls(*kernel));
   }
-  std::string combined;
+  SplitC program;
   std::vector<std::vector<std::string>> entries;
   StageNames stages;
   for (size_t k = 0; k < kernels.size(); k++) {
@@ -904,21 +1247,30 @@ jit_detail::ProgramModule::ProgramModule(
     for (size_t s = 0; s < source_stages(kernel); s++)
       renames.emplace_back(stage_name(kernel.kernel_name, s),
                            unique_symbol(stage_name(base, s), symbols));
+    const auto described = [&](size_t s) {
+      return "stage " + std::to_string(s) + " of kernel " + std::to_string(k) + " ('" + kernel.kernel_name +
+             "') in the C program";
+    };
     for (size_t s = 0; s < source_stages(kernel); s++)
-      stages.emplace_back(renames[s + 1].second, "stage " + std::to_string(s) + " of kernel " +
-                                                     std::to_string(k) + " ('" + kernel.kernel_name +
-                                                     "') in the C program");
+      stages.emplace_back(renames[s + 1].second, described(s));
     auto &stage_entries = entries.emplace_back();
-    for (size_t s = 0; s < calls[k].size(); s++)
+    for (size_t s = 0; s < calls[k].size(); s++) {
       stage_entries.push_back(unique_symbol(base + "_entry_" + std::to_string(s), symbols));
-    for (const auto &[from, to] : renames)
-      combined += "#define " + from + " " + to + "\n";
-    combined += kernel.source + "\n" + entry_source(kernel, calls[k], stage_entries);
-    for (const auto &[from, to] : renames)
-      combined += "#undef " + from + "\n";
-    combined += "\n";
+      // clang inlines a stage into its entry, its only caller, and then names
+      // the entry when stopped.
+      if (calls[k][s].ranged)
+        stages.emplace_back(stage_entries.back(), described(s));
+    }
+    std::string defines, undefines;
+    for (const auto &[from, to] : renames) {
+      defines += "#define " + from + " " + to + "\n";
+      undefines += "#undef " + from + "\n";
+    }
+    program.add(defines, kernel.source, kernel, calls[k], "\n" + entry_source(kernel, calls[k], stage_entries),
+                undefines + "\n");
   }
-  impl->module.emplace(genType::C, ModuleSources{{"program.c", combined}}, options, "the C program", stages);
+  impl->module.emplace(genType::C, ModuleSources{{"program.c", program.whole()}},
+                       [&] { return program.files("program"); }, options, "the C program", stages);
   for (size_t k = 0; k < kernels.size(); k++) {
     auto &loaded = impl->stages.emplace_back();
     for (size_t s = 0; s < calls[k].size(); s++)
@@ -939,9 +1291,9 @@ void jit_detail::ProgramModule::run(size_t stage, float **arguments) const {
 }
 
 struct JitKernel::Impl {
-  Impl(genType backend, const ModuleSources &sources, const JitOptions &options,
+  Impl(genType backend, const ModuleSources &sources, const Files &files, const JitOptions &options,
        const std::string &what, const StageNames &stages)
-      : module(backend, sources, options, what, stages) {}
+      : module(backend, sources, files, options, what, stages) {}
 
   CompiledModule module;
   GeneratedKernel kernel;
@@ -1008,11 +1360,20 @@ JitKernel JitKernel::compile(GeneratedKernel kernel, const JitOptions &options,
   const char *extension = kernel.backend == genType::C      ? ".c"
                           : kernel.backend == genType::LLVM ? ".ll"
                                                             : ".s";
-  auto impl = std::make_unique<Impl>(
-      kernel.backend,
-      ModuleSources{{std::string("kernel") + extension, module_source(kernel, internal)},
-                    {"entry.c", entry_source(kernel, calls, entries)}},
-      options, "the " + backend_name(kernel.backend) + " kernel '" + kernel.kernel_name + "'", stages);
+  const SourceFile entry{"entry.c", entry_source(kernel, calls, entries)};
+  const ModuleSources sources{{std::string("kernel") + extension, module_source(kernel, internal)}, entry};
+  SplitC split;
+  split.add({}, sources[0].text, kernel, calls, {}, {});
+  const Files files = [&] {
+    if (kernel.backend != genType::C)
+      return sources;
+    auto parts = split.files("kernel");
+    parts.push_back(entry);
+    return parts;
+  };
+  auto impl = std::make_unique<Impl>(kernel.backend, sources, files, options,
+                                     "the " + backend_name(kernel.backend) + " kernel '" + kernel.kernel_name + "'",
+                                     stages);
   for (size_t s = 0; s < calls.size(); s++)
     impl->stages.push_back({impl->module.symbol(entries[s]), calls[s].iterations, calls[s].work});
   impl->replacements.resize(kernel.bindings.size());

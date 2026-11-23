@@ -1,0 +1,114 @@
+54 cases with two or more counted rows; 0 not counted
+
+from 32 terms: 8, 16 from 128, 32 from 1024 (today)
+  c: 27 cases; more than 3% slower than the best on 16, largest 2.74 at sum 174762x24; against today: worst 1.00 at sum_mul 4096x1024, geometric mean 1.000
+  llvm: 27 cases; more than 3% slower than the best on 13, largest 1.59 at mean 65536x64; against today: worst 1.00 at sum_mul 4096x1024, geometric mean 1.000
+
+from 16 terms: 8, 16 from 128, 32 from 1024
+  c: 27 cases; more than 3% slower than the best on 13, largest 1.23 at sum 2048x2048; against today: worst 1.00 at sum_mul 4096x1024, geometric mean 0.889
+  llvm: 27 cases; more than 3% slower than the best on 11, largest 1.59 at mean 65536x64; against today: worst 1.02 at sum 16384x16, geometric mean 0.996
+
+from 24 terms: 8, 16 from 128, 32 from 1024
+  c: 27 cases; more than 3% slower than the best on 14, largest 2.00 at sum 16384x16; against today: worst 1.00 at sum_mul 4096x1024, geometric mean 0.929
+  llvm: 27 cases; more than 3% slower than the best on 11, largest 1.59 at mean 65536x64; against today: worst 1.00 at sum_mul 4096x1024, geometric mean 0.995
+
+from 48 terms: 8, 16 from 128, 32 from 1024
+  c: 27 cases; more than 3% slower than the best on 18, largest 3.08 at sum 131072x32; against today: worst 3.08 at sum 131072x32, geometric mean 1.086
+  llvm: 27 cases; more than 3% slower than the best on 15, largest 1.59 at mean 65536x64; against today: worst 1.13 at sum 131072x32, geometric mean 1.008
+
+from 32 terms: 8 only
+  c: 27 cases; more than 3% slower than the best on 22, largest 2.74 at sum 174762x24; against today: worst 1.19 at sum 8192x512, geometric mean 1.035
+  llvm: 27 cases; more than 3% slower than the best on 18, largest 1.59 at mean 65536x64; against today: worst 1.14 at sum 8192x512, geometric mean 1.008
+
+from 32 terms: 4, 8 from 128, 16 from 1024
+  c: 27 cases; more than 3% slower than the best on 19, largest 2.74 at sum 174762x24; against today: worst 1.65 at sum 2730x96, geometric mean 1.125
+  llvm: 27 cases; more than 3% slower than the best on 13, largest 1.28 at sum 43690x96; against today: worst 1.26 at sum 43690x96, geometric mean 0.932
+
+from 32 terms: 4, 16 from 128, 32 from 1024
+  c: 27 cases; more than 3% slower than the best on 21, largest 2.74 at sum 174762x24; against today: worst 1.65 at sum 2730x96, geometric mean 1.156
+  llvm: 27 cases; more than 3% slower than the best on 14, largest 1.28 at sum 43690x96; against today: worst 1.26 at sum 43690x96, geometric mean 0.969
+
+from 32 terms: 8, 16 from 128
+  c: 27 cases; more than 3% slower than the best on 8, largest 2.74 at sum 174762x24; against today: worst 1.00 at sum 262144x16, geometric mean 0.946
+  llvm: 27 cases; more than 3% slower than the best on 6, largest 1.59 at mean 65536x64; against today: worst 1.00 at sum 262144x16, geometric mean 0.946
+
+from 32 terms: 8, 16 from 96, 32 from 1024
+  c: 27 cases; more than 3% slower than the best on 14, largest 2.74 at sum 174762x24; against today: worst 1.00 at sum_mul 4096x1024, geometric mean 0.996
+  llvm: 27 cases; more than 3% slower than the best on 13, largest 1.59 at mean 65536x64; against today: worst 1.00 at sum_mul 4096x1024, geometric mean 0.999
+
+from 32 terms: 8, 16 from 256, 32 from 1024
+  c: 27 cases; more than 3% slower than the best on 18, largest 2.74 at sum 174762x24; against today: worst 1.08 at sum 32768x128, geometric mean 1.006
+  llvm: 27 cases; more than 3% slower than the best on 15, largest 1.59 at mean 65536x64; against today: worst 1.06 at sum 2048x128, geometric mean 1.004
+
+from 32 terms: 8, 16 from 128, 32 from 512
+  c: 27 cases; more than 3% slower than the best on 18, largest 2.74 at sum 174762x24; against today: worst 1.20 at sum 8192x512, geometric mean 1.013
+  llvm: 27 cases; more than 3% slower than the best on 15, largest 1.59 at mean 65536x64; against today: worst 1.18 at sum 8192x512, geometric mean 1.013
+
+from 32 terms: 8, 32 from 128
+  c: 27 cases; more than 3% slower than the best on 22, largest 2.74 at sum 174762x24; against today: worst 1.22 at sum 32768x128, geometric mean 1.039
+  llvm: 27 cases; more than 3% slower than the best on 19, largest 1.59 at mean 65536x64; against today: worst 1.18 at sum 8192x512, geometric mean 1.034
+
+from 16 terms: 8, 16 from 128
+  c: 27 cases; more than 3% slower than the best on 5, largest 1.12 at mean 65536x64; against today: worst 1.00 at sum 131072x32, geometric mean 0.841
+  llvm: 27 cases; more than 3% slower than the best on 4, largest 1.59 at mean 65536x64; against today: worst 1.02 at sum 16384x16, geometric mean 0.943
+
+from 24 terms: 8, 16 from 128
+  c: 27 cases; more than 3% slower than the best on 6, largest 2.00 at sum 16384x16; against today: worst 1.00 at sum 262144x16, geometric mean 0.879
+  llvm: 27 cases; more than 3% slower than the best on 4, largest 1.59 at mean 65536x64; against today: worst 1.00 at sum 262144x16, geometric mean 0.941
+
+Every case (ms, median of counted rows; ratios to 8 partials; * marks today's pick):
+backend case | rows | scalar | p4 | p8 | p16 | p32 | p64
+c    sum 16384x16 | 2 | 0.05743 (2.00)* | 0.03186 (1.11) | 0.02870 (1.00) | 0.07424 (2.59) | 0.07303 (2.54) | 0.07301 (2.54)
+c    sum 262144x16 | 3 | 0.92385 (1.66)* | 0.51092 (0.92) | 0.55529 (1.00) | 1.23940 (2.23) | 1.21608 (2.19) | 1.21635 (2.19)
+c    sum 10922x24 | 3 | 0.05666 (2.64)* | 0.03015 (1.40) | 0.02148 (1.00) | 0.07280 (3.39) | 0.07349 (3.42) | 0.07359 (3.43)
+c    sum 174762x24 | 3 | 0.91467 (2.74)* | 0.48391 (1.45) | 0.33428 (1.00) | 1.22296 (3.66) | 1.23511 (3.69) | 1.23267 (3.69)
+c    sum 8192x32 | 3 | 0.06541 (3.04) | 0.03201 (1.49) | 0.02150 (1.00)* | 0.02344 (1.09) | 0.07523 (3.50) | 0.07304 (3.40)
+c    sum 131072x32 | 3 | 1.04214 (3.08) | 0.52569 (1.55) | 0.33838 (1.00)* | 0.36874 (1.09) | 1.24746 (3.69) | 1.21327 (3.59)
+c    sum 5461x48 | 2 | 0.06904 (3.45) | 0.03111 (1.55) | 0.02000 (1.00)* | 0.01973 (0.99) | 0.07345 (3.67) | 0.07367 (3.68)
+c    sum 87381x48 | 3 | 1.09954 (3.46) | 0.49051 (1.54) | 0.31798 (1.00)* | 0.31247 (0.98) | 1.21389 (3.82) | 1.22868 (3.86)
+c    sum 4096x64 | 3 | 0.08794 (4.64) | 0.03051 (1.61) | 0.01896 (1.00)* | 0.01866 (0.98) | 0.02255 (1.19) | 0.07760 (4.09)
+c    mean 65536x64 | 2 | 1.42300 (4.32) | 0.43734 (1.33) | 0.32964 (1.00)* | 0.29314 (0.89) | 0.37662 (1.14) | 1.28530 (3.90)
+c    sum 65536x64 | 3 | 1.40423 (4.64) | 0.48726 (1.61) | 0.30247 (1.00)* | 0.28810 (0.95) | 0.36201 (1.20) | 1.29598 (4.28)
+c    sum 2730x96 | 3 | 0.09057 (4.96) | 0.03007 (1.65) | 0.01827 (1.00)* | 0.01732 (0.95) | 0.02114 (1.16) | 0.07342 (4.02)
+c    sum 43690x96 | 3 | 1.44396 (4.94) | 0.47166 (1.61) | 0.29222 (1.00)* | 0.27450 (0.94) | 0.36372 (1.24) | 1.23278 (4.22)
+c    sum 2048x128 | 3 | 0.12053 (6.69) | 0.03042 (1.69) | 0.01801 (1.00) | 0.01673 (0.93)* | 0.01958 (1.09) | 0.02395 (1.33)
+c    sum 32768x128 | 3 | 1.92408 (6.97) | 0.47779 (1.73) | 0.27590 (1.00) | 0.25430 (0.92)* | 0.31049 (1.13) | 0.37127 (1.35)
+c    sum 1024x256 | 3 | 0.13696 (7.35) | 0.03088 (1.66) | 0.01863 (1.00) | 0.01624 (0.87)* | 0.01901 (1.02) | 0.02095 (1.12)
+c    sum 16384x256 | 3 | 2.19007 (7.58) | 0.48270 (1.67) | 0.28896 (1.00) | 0.25026 (0.87)* | 0.29636 (1.03) | 0.32373 (1.12)
+c    sum 512x512 | 3 | 0.14797 (7.79) | 0.03308 (1.74) | 0.01900 (1.00) | 0.01634 (0.86)* | 0.01934 (1.02) | 0.02039 (1.07)
+c    sum 8192x512 | 3 | 2.36475 (7.96) | 0.52558 (1.77) | 0.29691 (1.00) | 0.25020 (0.84)* | 0.30084 (1.01) | 0.31813 (1.07)
+c    sum 256x1024 | 2 | 0.15244 (7.89) | 0.03620 (1.87) | 0.01931 (1.00) | 0.01605 (0.83) | 0.01903 (0.99)* | 0.01979 (1.02)
+c    mean 4096x1024 | 2 | 2.43625 (7.76) | 0.57868 (1.84) | 0.31396 (1.00) | 0.24388 (0.78) | 0.28931 (0.92)* | 0.31400 (1.00)
+c    sum 4096x1024 | 2 | 2.43615 (8.03) | 0.57702 (1.90) | 0.30343 (1.00) | 0.24313 (0.80) | 0.29840 (0.98)* | 0.31000 (1.02)
+c    sum_mul 4096x1024 | 2 | 2.45935 (5.05) | 0.62024 (1.27) | 0.48664 (1.00) | 0.45369 (0.93) | 0.55212 (1.13)* | 0.49237 (1.01)
+c    sum 128x2048 | 2 | 0.15476 (7.87) | 0.03812 (1.94) | 0.01967 (1.00) | 0.01598 (0.81) | 0.01890 (0.96)* | 0.01939 (0.99)
+c    sum 2048x2048 | 2 | 2.47227 (7.98) | 0.60724 (1.96) | 0.30984 (1.00) | 0.24206 (0.78) | 0.29739 (0.96)* | 0.30536 (0.99)
+c    sum 64x4096 | 2 | 0.15585 (7.79) | 0.03882 (1.94) | 0.01999 (1.00) | 0.01592 (0.80) | 0.01890 (0.95)* | 0.01930 (0.97)
+c    sum 1024x4096 | 2 | 2.48994 (7.89) | 0.61850 (1.96) | 0.31553 (1.00) | 0.24221 (0.77) | 0.29724 (0.94)* | 0.30184 (0.96)
+llvm sum 16384x16 | 3 | 0.02818 (0.98)* | 0.02807 (0.98) | 0.02874 (1.00) | 0.03134 (1.09) | 0.03097 (1.08) | 0.03086 (1.07)
+llvm sum 262144x16 | 2 | 0.44847 (0.98)* | 0.44383 (0.97) | 0.45698 (1.00) | 0.49445 (1.08) | 0.48991 (1.07) | 0.48863 (1.07)
+llvm sum 10922x24 | 3 | 0.03006 (1.07)* | 0.02786 (0.99) | 0.02804 (1.00) | 0.03045 (1.09) | 0.03187 (1.14) | 0.03191 (1.14)
+llvm sum 174762x24 | 3 | 0.47563 (1.07)* | 0.44168 (0.99) | 0.44425 (1.00) | 0.47536 (1.07) | 0.49838 (1.12) | 0.49963 (1.12)
+llvm sum 8192x32 | 3 | 0.03096 (1.10) | 0.02805 (0.99) | 0.02822 (1.00)* | 0.02976 (1.05) | 0.03608 (1.28) | 0.03193 (1.13)
+llvm sum 131072x32 | 3 | 0.49853 (1.13) | 0.45714 (1.03) | 0.44202 (1.00)* | 0.47631 (1.08) | 0.57025 (1.29) | 0.50781 (1.15)
+llvm sum 5461x48 | 3 | 0.03351 (1.14) | 0.03037 (1.03) | 0.02950 (1.00)* | 0.03093 (1.05) | 0.03331 (1.13) | 0.03508 (1.19)
+llvm sum 87381x48 | 3 | 0.52247 (1.12) | 0.48347 (1.03) | 0.46748 (1.00)* | 0.48220 (1.03) | 0.52536 (1.12) | 0.55661 (1.19)
+llvm sum 4096x64 | 3 | 0.05878 (1.93) | 0.01954 (0.64) | 0.03053 (1.00)* | 0.03195 (1.05) | 0.03345 (1.10) | 0.04043 (1.32)
+llvm mean 65536x64 | 2 | 0.95547 (1.90) | 0.31559 (0.63) | 0.50156 (1.00)* | 0.50931 (1.02) | 0.55758 (1.11) | 0.65529 (1.31)
+llvm sum 65536x64 | 3 | 0.93863 (1.95) | 0.30332 (0.63) | 0.48077 (1.00)* | 0.50535 (1.05) | 0.54367 (1.13) | 0.63700 (1.32)
+llvm sum 2730x96 | 3 | 0.07555 (4.33) | 0.02135 (1.22) | 0.01744 (1.00)* | 0.01709 (0.98) | 0.02042 (1.17) | 0.03754 (2.15)
+llvm sum 43690x96 | 3 | 1.20642 (4.47) | 0.33880 (1.26) | 0.26963 (1.00)* | 0.26504 (0.98) | 0.32226 (1.20) | 0.61436 (2.28)
+llvm sum 2048x128 | 3 | 0.08590 (4.85) | 0.02299 (1.30) | 0.01770 (1.00) | 0.01667 (0.94)* | 0.01898 (1.07) | 0.02128 (1.20)
+llvm sum 32768x128 | 3 | 1.37122 (5.11) | 0.36184 (1.35) | 0.26828 (1.00) | 0.25443 (0.95)* | 0.29254 (1.09) | 0.33241 (1.24)
+llvm sum 1024x256 | 3 | 0.12193 (6.62) | 0.02632 (1.43) | 0.01842 (1.00) | 0.01761 (0.96)* | 0.02045 (1.11) | 0.02714 (1.47)
+llvm sum 16384x256 | 3 | 1.94779 (6.76) | 0.41270 (1.43) | 0.28813 (1.00) | 0.27252 (0.95)* | 0.31425 (1.09) | 0.42522 (1.48)
+llvm sum 512x512 | 3 | 0.13931 (7.27) | 0.03209 (1.68) | 0.01915 (1.00) | 0.01719 (0.90)* | 0.02031 (1.06) | 0.02512 (1.31)
+llvm sum 8192x512 | 3 | 2.22617 (7.36) | 0.51019 (1.69) | 0.30265 (1.00) | 0.26455 (0.87)* | 0.31334 (1.04) | 0.38888 (1.28)
+llvm sum 256x1024 | 2 | 0.14818 (7.56) | 0.03570 (1.82) | 0.01961 (1.00) | 0.01707 (0.87) | 0.02010 (1.02)* | 0.02404 (1.23)
+llvm mean 4096x1024 | 2 | 2.37038 (7.63) | 0.57034 (1.84) | 0.31080 (1.00) | 0.25572 (0.82) | 0.31957 (1.03)* | 0.41491 (1.33)
+llvm sum 4096x1024 | 2 | 2.36849 (7.60) | 0.56853 (1.82) | 0.31156 (1.00) | 0.25355 (0.81) | 0.31717 (1.02)* | 0.36976 (1.19)
+llvm sum_mul 4096x1024 | 2 | 2.40306 (5.38) | 0.61667 (1.38) | 0.44675 (1.00) | 0.46524 (1.04) | 0.51128 (1.14)* | 0.61485 (1.38)
+llvm sum 128x2048 | 2 | 0.15249 (7.71) | 0.03761 (1.90) | 0.01979 (1.00) | 0.01691 (0.85) | 0.02007 (1.01)* | 0.02343 (1.18)
+llvm sum 2048x2048 | 2 | 2.43790 (7.73) | 0.59892 (1.90) | 0.31538 (1.00) | 0.25431 (0.81) | 0.31841 (1.01)* | 0.36440 (1.16)
+llvm sum 64x4096 | 2 | 0.15475 (7.75) | 0.03860 (1.93) | 0.01997 (1.00) | 0.01691 (0.85) | 0.02014 (1.01)* | 0.02330 (1.17)
+llvm sum 1024x4096 | 2 | 2.47308 (7.82) | 0.61325 (1.94) | 0.31620 (1.00) | 0.25392 (0.80) | 0.31743 (1.00)* | 0.35752 (1.13)

@@ -154,11 +154,10 @@ a plain `ctest` honors it. `--resource-spec-file` overrides it.
 ### Exit codes and skips
 
 A test passes with 0 and fails otherwise. Exit code 77 means *skipped* and is
-reserved for missing prerequisites: an assembly target the C compiler cannot
-build, a missing optional clang, or no CUDA driver or device. Compilation and
-numerical failures always fail. `-DINTELLECT_REQUIRE_LLVM=ON` turns the missing
-clang skip into a configuration error, and `-DINTELLECT_REQUIRE_CUDA_TESTS=ON`
-turns CUDA prerequisite skips into failures. The `nn.pytorch*` tests skip when
+reserved for missing prerequisites: an assembly target clang cannot build, or
+no CUDA driver or device. Compilation and numerical failures always fail.
+Configuring tests without clang is an error, so LLVM tests never skip, and
+`-DINTELLECT_REQUIRE_CUDA_TESTS=ON` turns CUDA prerequisite skips into failures. The `nn.pytorch*` tests skip when
 the configured Python (`-DINTELLECT_TORCH_PYTHON`) cannot import PyTorch or
 safetensors or has an older torch than they need (below).
 `-DINTELLECT_REQUIRE_TORCH=ON` turns those skips into failures for all of them
@@ -237,7 +236,7 @@ gradient of 1 at a value equal to a bound, where intellect gives 0.
 intellect_add_test_program(intellect_widget_tests NUMERIC_CASES SOURCES widget_tests.cpp)
 intellect_test_work_dir(work widget-work)
 intellect_add_test(widget TIMEOUT 120 LABELS codegen unit
-    COMMAND intellect_widget_tests --work-root "${work}" --cc "${INTELLECT_TEST_CC}")
+    COMMAND intellect_widget_tests --work-root "${work}" --cc "${INTELLECT_JIT_CLANG}")
 ```
 
 `intellect_add_test_program` links `intellect::intellect`, includes from
@@ -402,8 +401,8 @@ properties.
   skips with 77 on Windows and on one CPU. `jit.host_symbols`: a host that
   exports functions named like a kernel's entry and stages does not receive
   the module's own calls, for C, staged C, LLVM and assembly kernels.
-- `jit.elf_loader`: the in-memory loader on two objects from each of GCC and
-  clang that call each other, read each other's variables and call libm
+- `jit.elf_loader`: the in-memory loader on two objects from clang that call
+  each other, read each other's variables and call libm
   through a table: results match the host's bits, code is mapped read and
   execute only, constants and the relocated table read only, and variables
   read and write, and destruction unmaps them. It refuses an undefined symbol,
@@ -1042,7 +1041,7 @@ a case with the arguments printed in `graph.txt`, for example on Linux:
 ```sh
 build/ci-debug/tests/codegen/intellect_graph_fuzz_tests \
   --work-root build/ci-debug/fuzz-work/Debug \
-  --cc gcc-13 --clang clang-18 --require-llvm \
+  --cc clang-18 --clang clang-18 --require-llvm \
   --seed 20261023 --cases 1 --steps 8
 ```
 
@@ -1194,8 +1193,8 @@ Artifacts go to
 `build/<preset>/fuzz-gpu-work/<configuration>/<backend>/seed-<seed>/`, and
 `graph.txt` starts with the arguments that rerun the case.
 
-`execution.function` replays `[8,16] * [16,N]` at N=7 and N=8 to cross the C
-boundary between a scalar matmul and one in 8 lanes, and to revisit both
+`execution.function` replays `[1,16] * [16,N]` at N=3 and N=4 to cross the C
+boundary between a scalar matmul and one in 4 lanes, and to revisit both
 cached specializations.
 `execution.program_numerical` checks both a single matmul-plus-bias root and a
 shared matmul exported as a second root. Only the unshared matmul fuses its add,
@@ -1411,8 +1410,8 @@ ctest --preset sanitize --parallel 4
 ```
 
 Not covered: kernels the JIT and the backend tests generate and compile at run
-time are built by `INTELLECT_TEST_CC`, `INTELLECT_CLANG` or the JIT default
-compiler without sanitizer flags, programs registered with `STANDALONE` (such
+time are built by `INTELLECT_JIT_CLANG` or the JIT default compiler without
+sanitizer flags, programs registered with `STANDALONE` (such
 as the sleeper) are not instrumented, and nothing on the GPU is checked. On a
 machine with Dawn and a GPU, LeakSanitizer reports allocations that the Vulkan
 driver makes through `libdbus`, so `example.bench_suite.webgpu` fails in a sanitizer build
@@ -1442,14 +1441,13 @@ the full suite on them merged together. That gate is kept by people, not by a
 tool: nothing stops a pull request that skips it, and nothing runs the suite
 on Windows, macOS, MSVC or a GPU other than the developer's two.
 
-| Configuration | Preset | C++ compiler | Generated C/asm and JIT C | LLVM IR and JIT clang |
-|---|---|---|---|---|
-| `gcc-13-debug` | `ci-debug` | `g++-13` | `gcc-13` | `clang-18` |
-| `clang-18-release` | `ci-release` | `clang++-18` | `clang-18` | `clang-18` |
-| `clang-18-asan-ubsan` | `ci-sanitize` | `clang++-18` | `clang-18` | `clang-18` |
+| Configuration | Preset | C++ compiler | JIT and test compiler |
+|---|---|---|---|
+| `gcc-13-debug` | `ci-debug` | `g++-13` | `clang-18` |
+| `clang-18-release` | `ci-release` | `clang++-18` | `clang-18` |
+| `clang-18-asan-ubsan` | `ci-sanitize` | `clang++-18` | `clang-18` |
 
-The `ci-*` presets use Ninja, set `INTELLECT_REQUIRE_LLVM=ON` so the `llvm`
-groups cannot skip, and turn examples on. Each configuration runs the whole registered
+The `ci-*` presets use Ninja and turn examples on. Each configuration runs the whole registered
 suite, including `deep.*`, the examples, the CUDA source checks and the viewer's
 Node.js tests (the job fails if Node.js is not found). CUDA hardware and NVRTC tests are not
 registered without `INTELLECT_ENABLE_CUDA`, and `asm-windows` skips on Linux;
@@ -1533,8 +1531,7 @@ the workflow:
 
 ```sh
 cmake --preset ci-debug -DCMAKE_CXX_COMPILER=g++-13 -DCMAKE_C_COMPILER=gcc-13 \
-  -DINTELLECT_TEST_CC=gcc-13 -DINTELLECT_JIT_CC=gcc-13 \
-  -DINTELLECT_CLANG=clang-18 -DINTELLECT_JIT_CLANG=clang-18
+  -DINTELLECT_JIT_CLANG=clang-18
 cmake --build --preset ci-debug --parallel
 ctest --preset ci-debug --parallel 4
 ```
@@ -1591,7 +1588,7 @@ the runner account's permissions; dispatch only code you trust.
 ### Machine prerequisites
 
 Install Git, CMake with support for your Visual Studio version, MSVC x64,
-Python 3.9+, a GCC-compatible C compiler, Clang 15+, an NVIDIA driver, and CUDA
+Python 3.9+, Clang 15+, an NVIDIA driver, and CUDA
 headers/import libraries plus NVRTC and its builtins library. A complete CUDA
 toolkit works; this project uses NVRTC and the Driver API, so `nvcc` is not
 required. The current machine uses the existing assembled CUDA 12.8.1 SDK,
@@ -1602,8 +1599,7 @@ locally generated import libraries.
 Set these environment variables before starting the runner:
 
 - `INTELLECT_GPU_CUDA_ROOT`: CUDA SDK root containing `include`, `lib` and `bin`.
-- `INTELLECT_GPU_CC`: path to gcc or clang for generated C/assembly.
-- `INTELLECT_GPU_CLANG`: path to clang for generated LLVM IR.
+- `INTELLECT_GPU_CLANG`: path to clang, for the JIT and the tests.
 - `INTELLECT_GPU_PYTHON`: path to the Python executable.
 - `INTELLECT_GPU_GENERATOR`: installed Visual Studio CMake generator, such as
   `Visual Studio 18 2026`.
@@ -1637,9 +1633,6 @@ is:
 cmake --preset ci-cuda -G "$env:INTELLECT_GPU_GENERATOR" -A x64 `
   "-DCUDAToolkit_ROOT=$env:INTELLECT_GPU_CUDA_ROOT" `
   "-DPython3_EXECUTABLE=$env:INTELLECT_GPU_PYTHON" `
-  "-DINTELLECT_TEST_CC=$env:INTELLECT_GPU_CC" `
-  "-DINTELLECT_JIT_CC=$env:INTELLECT_GPU_CC" `
-  "-DINTELLECT_CLANG=$env:INTELLECT_GPU_CLANG" `
   "-DINTELLECT_JIT_CLANG=$env:INTELLECT_GPU_CLANG"
 cmake --build --preset ci-cuda --parallel 2
 ctest --preset ci-cuda -L '^cuda$' -LE '^hardware$' --parallel 2

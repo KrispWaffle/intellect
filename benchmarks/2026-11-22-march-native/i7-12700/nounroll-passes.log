@@ -1,0 +1,8 @@
+nounroll-cpu16-pass1: start load 0.50 0.53 0.27 after 0 s
+nounroll-cpu16-pass1: exit 0 rows 97 load 3.69 1.36 0.56 2026-11-23T06:46:33Z
+nounroll-cpu1-pass1: start load 1.27 1.13 0.54 after 80 s
+nounroll-cpu1-pass1: exit 0 rows 97 load 1.21 1.13 0.57 2026-11-23T06:48:32Z
+nounroll-cpu16-pass2: start load 1.21 1.13 0.57 after 0 s
+nounroll-cpu16-pass2: exit 0 rows 97 load 1.13 1.11 0.58 2026-11-23T06:49:06Z
+nounroll-cpu1-pass2: start load 1.13 1.11 0.58 after 0 s
+nounroll-cpu1-pass2: exit 0 rows 97 load 2.51 1.40 0.70 2026-11-23T06:49:45Z

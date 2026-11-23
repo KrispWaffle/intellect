@@ -60,7 +60,9 @@ unsigned cgroup_cpu_quota() {
 }
 #endif
 
-unsigned available_cpus() {
+}
+
+unsigned cpu_detail::available_cpus() {
 #if defined(__linux__)
   if (cpu_set_t cpus; process_cpus(cpus)) {
     unsigned count = static_cast<unsigned>(CPU_COUNT(&cpus));
@@ -75,6 +77,8 @@ unsigned available_cpus() {
 #endif
   return std::max(1u, std::thread::hardware_concurrency());
 }
+
+namespace {
 
 constexpr double min_range_work = 20000;
 constexpr unsigned ranges_per_thread = 8;
@@ -210,7 +214,8 @@ Pool &pool() {
 }
 
 void set_cpu_threads(unsigned threads) {
-  requested_threads.store(threads ? std::min(threads, available_cpus()) : 0, std::memory_order_relaxed);
+  requested_threads.store(threads ? std::min(threads, cpu_detail::available_cpus()) : 0,
+                          std::memory_order_relaxed);
 }
 
 std::uint64_t default_compile_memory_limit() {
@@ -228,7 +233,7 @@ std::uint64_t default_compile_memory_limit() {
 }
 
 unsigned cpu_threads() {
-  static const unsigned available = available_cpus();
+  static const unsigned available = cpu_detail::available_cpus();
   const unsigned requested = requested_threads.load(std::memory_order_relaxed);
   return requested ? requested : available;
 }

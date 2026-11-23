@@ -125,7 +125,9 @@ void moves() {
   c_matmul.insert(c_matmul.end(), cpu_matmul.begin(), cpu_matmul.end());
   for (auto backend : {Backend::C, Backend::LLVM})
     for (auto sums : {strict, reordered})
-      same_moves(schedule_moves(c.plan, 0, backend, sums), backend == Backend::C ? c_matmul : cpu_matmul,
+      same_moves(schedule_moves(c.plan, 0, backend, sums),
+                 backend == Backend::C && cpu_two_matmul_rows(64, 64, cpu_32_vector_registers()) ? c_matmul
+                                                                                               : cpu_matmul,
                  "a scalar CPU matmul");
   check(schedule_moves(c.plan, 0, Backend::ASM).empty(), "an assembly matmul has no move");
   const auto wgsl = generate(matmul(a, b), options(Backend::WGSL, ScheduleMode::Default));
@@ -249,11 +251,13 @@ void moves() {
   same_moves(schedule_moves(split_sum.plan, 0, Backend::C, reordered), {{}},
              "under the reordered order a split sum may go back to the scalar order");
   const auto mixed = generate(sum(matmul(a, b), {1}), options(Backend::C, ScheduleMode::Default));
+  const bool two_rows = cpu_two_matmul_rows(64, 64, cpu_32_vector_registers());
   check(mixed.plan.stages.size() == 2 &&
-            mixed.plan.stages[0].schedule == unroll(0, 32) + split(0, 2) + unroll(0, 2) &&
+            mixed.plan.stages[0].schedule == (two_rows ? unroll(0, 32) + split(0, 2) + unroll(0, 2) : unroll(0, 32)) &&
             reassociates(mixed.plan.stages[1]),
-        "Default gives the matmul two rows of 32 lanes and splits the sum");
-  same_moves(schedule_moves(mixed.plan, 0, Backend::C, strict), {unroll(0, 32), {}},
+        "Default gives the matmul 32 lanes, in two rows where cpu_two_matmul_rows, and splits the sum");
+  same_moves(schedule_moves(mixed.plan, 0, Backend::C, strict),
+             two_rows ? List{unroll(0, 32), {}} : List{unroll(0, 32) + split(0, 2) + unroll(0, 2), {}},
              "a matmul beside a split sum");
   check(schedule_moves(mixed.plan, 1, Backend::C, strict).empty(), "the split sum beside it has no move");
 
@@ -414,8 +418,8 @@ void legality() {
   std::cout << "Strict moves: C " << strict_moves[Backend::C] << ", LLVM " << strict_moves[Backend::LLVM] << ", ASM "
             << strict_moves[Backend::ASM] << ", CUDA " << strict_moves[Backend::CUDA] << "; reordering: C "
             << reordering[Backend::C] << ", CUDA " << reordering[Backend::CUDA] << '\n';
-  check(strict_moves[Backend::C] == 674 && strict_moves[Backend::LLVM] == strict_moves[Backend::C],
-        "C and LLVM stages have 674 moves");
+  check(strict_moves[Backend::C] == 574 && strict_moves[Backend::LLVM] == strict_moves[Backend::C],
+        "C and LLVM stages have 574 moves");
   check(strict_moves[Backend::CUDA] == 1547, "CUDA stages have 1547 moves");
   check(strict_moves[Backend::ASM] == 2, "assembly scatters have 2 moves");
   check(strict_moves[Backend::WGSL] == 0, "WGSL has none");
@@ -439,7 +443,8 @@ void sum_orders() {
     return times;
   };
   auto never = [] { return false; };
-  auto x = random(rng, {64, 16});
+  // 15 terms, one fewer than Default needs to split a CPU sum.
+  auto x = random(rng, {64, 15});
   for (auto backend : {Backend::C, Backend::LLVM, Backend::CUDA}) {
     const std::string name = backend == Backend::C ? "C" : backend == Backend::LLVM ? "LLVM" : "CUDA";
     const auto baseline = generate(sum(x, {1}), options(backend, ScheduleMode::Baseline));
@@ -1439,7 +1444,8 @@ template <class Run>
 void sum_order_searches(Backend backend, const CompileOptions &compile, const fs::path &cache,
                         const std::string &tag, Run run) {
   HostRandom rng(20261114);
-  auto host = host_random(rng, {64, 16});
+  // 15 terms, one fewer than Default needs to split a CPU sum.
+  auto host = host_random(rng, {64, 15});
   for (float &v : host.values) v = std::fabs(v) + 0.25f;
   auto x = tensor(host.shape, host.values);
   const auto baseline = generate(sum(x, {1}), options(backend, ScheduleMode::Baseline));
@@ -1468,7 +1474,7 @@ void sum_order_searches(Backend backend, const CompileOptions &compile, const fs
         tag + ": a Default search of the same source runs, with the split sums among its moves");
   const auto result = run(found.kernel);
   for (size_t i = 0; i < reference.size(); ++i)
-    check(std::fabs(double(result[i]) - reference[i]) <= 2 * 16 * 0x1p-24 * reference[i],
+    check(std::fabs(double(result[i]) - reference[i]) <= 2 * 15 * 0x1p-24 * reference[i],
           tag + ": the Default selection stays within its reordering bound at " + std::to_string(i));
   check(records(cache).size() == 2, tag + ": each sum order has its own record");
   std::string reordered_key;

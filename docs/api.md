@@ -593,22 +593,25 @@ as the C renderer writes it, which runs each stage over its iterations. To run a
 entry you changed, clear `cpu_stages`: the JIT then calls the entry once on
 the caller's thread, as it does for LLVM and assembly.
 
-JIT needs a native GCC-compatible driver, such as GCC or clang, even when the
-library is built with MSVC. C is the default; LLVM needs clang, and assembly
-must use the native ABI. Foreign assembly ABIs are rejected. Compiler selection
-uses `JitOptions::compiler`, then the configured `INTELLECT_JIT_CC` or
-`INTELLECT_JIT_CLANG`, then PATH.
+The JIT compiles every backend's kernels with clang, even when the library is
+built with GCC or MSVC. C is the default, and assembly must use the native ABI.
+Foreign assembly ABIs are rejected. Compiler selection uses
+`JitOptions::compiler`, then the configured `INTELLECT_JIT_CLANG`, then `clang`
+on PATH. A compiler that is not clang, such as GCC, fails the compile with an
+error that says to install clang.
 
 Compilation failures throw exceptions with compiler diagnostics.
 `compile_timeout` defaults to 60 seconds. The JIT invokes the compiler directly,
 without a shell, so on Windows the compiler must be an `.exe`.
 
 `compile_memory_limit` bounds the bytes the compiler and every process it
-starts hold together. A JitKernel loaded in memory runs one compiler per
-source at once, its kernel's and its entry's, and each has the whole limit;
-the entry's needs little. It defaults to `default_compile_memory_limit()`: half the
-machine's physical memory, at most 16 GiB. With GCC 13.3, the largest kernel
-measured, a 96-layer transformer's training step, compiles in 9 GiB, while one
+starts hold together. The JIT runs one compiler per source at once (see
+[loading modules](#loading-modules)), and each has the whole limit. It defaults to `default_compile_memory_limit()`: half the
+machine's physical memory, at most 16 GiB. The largest kernel measured, a
+96-layer transformer's training step, compiles with clang 21 in 16 files of
+at most 0.31 GiB each, 4.85 GiB together
+([measurements](https://github.com/KrispWaffle/intellect/blob/main/benchmarks/2026-11-22-clang-defaults/README.md#compile-memory-limit)).
+GCC 13.3, which the JIT ran before, compiled it as one file in 9 GiB, and one
 generated kernel once grew past 50 GB, which the limit stops in under half a
 minute instead of at the timeout
 ([measurements](https://github.com/KrispWaffle/intellect/blob/main/benchmarks/2026-11-19-compiler-memory/README.md)).
@@ -623,11 +626,12 @@ systems do not enforce the limit.
 A compile that times out or exceeds the limit throws an error that says which,
 without the compiler's output. On Linux and macOS the JIT first sends SIGABRT
 to the compiler process using the most memory among those that catch it, and
-gives the compiler up to a second to end. GCC then names the function it was
-compiling, and the error names that stage:
+gives the compiler up to a second to end. clang then names the function it was
+compiling, a stage or the program entry it was inlined into, and the error names
+that stage:
 
 ```text
-jit: compiling stage 6 of the C kernel 'kernel' with '/usr/bin/gcc' used more than its 16 GiB memory limit; raise JitOptions::compile_memory_limit
+jit: compiling stage 6 of the C kernel 'kernel' with '/usr/bin/clang' used more than its 16 GiB memory limit; raise JitOptions::compile_memory_limit
 ```
 
 On POSIX the compiler runs with `TMPDIR` set to the compile's work directory,
@@ -647,9 +651,24 @@ first, so these rules hold for cached modules too.
 
 ### Loading modules
 
-On Linux x86-64 the JIT compiles each source to an object (`kernel.o`,
-`entry.o`, or `program.o`, one compiler per source, at once) and loads the
-objects in memory: no linker and no module file. Its loader maps the objects
+clang spends a compile in `-O2`'s passes over the whole file, so the JIT
+splits a large C kernel and a CPU program into several files and compiles
+them at once. A C kernel splits before its stage functions, a program between
+its kernels and before each kernel's stage functions. Each file holds about an
+equal share of the source and at least about 2 KB, and there are at most as
+many files as the process may use CPUs: `kernel-0.c` to `kernel-<n>.c` or
+`program-0.c` to `program-<n>.c`, or `kernel.c` or `program.c` when one file
+holds it all. Every file starts with the text before the kernel's first stage
+function, and the file with the kernel function also declares every stage.
+A kernel splits only when its source is what the renderer writes for its
+`plan`, checked by rendering the plan again on a cache miss; any other
+source, such as one you edited, compiles as one file, so state it keeps at
+file scope stays shared. On the Ryzen 7 7800X3D a two-layer transformer's
+training step compiles in 683 ms, against 3,532 ms in one file ([measurements](https://github.com/KrispWaffle/intellect/blob/main/benchmarks/2026-11-22-clang-compile-time/README.md)).
+
+On Linux x86-64 the JIT compiles each source to an object (`kernel.o` or
+`kernel-<i>.o`, `entry.o`, `program.o` or `program-<i>.o`, one compiler per
+source, at once) and loads the objects in memory: no linker and no module file. Its loader maps the objects
 writable, applies their relocations, then makes code read and execute only and
 constants read only, so no page is ever writable and executable. The objects'
 own global definitions bind first, as `-Wl,-Bsymbolic` binds a shared
@@ -658,15 +677,15 @@ same code as from a shared library. Destroying the kernel unmaps it. A miss
 skips the link, and a JitKernel's entry compiles beside its kernel; a hit is
 as fast as before ([JIT loading](performance.md#jit-loading)).
 
-Elsewhere, and with `JitOptions::shared_library = true`, the JIT links a
-shared library (`module.so`, `module.dylib` or `module.dll`) and loads it with
-`dlopen` or `LoadLibraryExW`. Set `shared_library` to debug or profile
+Elsewhere, and with `JitOptions::shared_library = true`, the JIT compiles the
+same objects at once, links them into a shared library (`module.so`,
+`module.dylib` or `module.dll`) and loads it with `dlopen` or `LoadLibraryExW`. Set `shared_library` to debug or profile
 generated code: gdb, perf and other profilers find a shared library's
 symbols, but code loaded in memory has no file for them to read.
 
 The in-memory loader refuses objects it does not handle and the JIT then
 builds a shared library instead: thread-local storage, a constructor, a
-relocation type other than the ones GCC and clang write for `-fPIC` code, a
+relocation type other than the ones clang writes for `-fPIC` code, a
 symbol the process does not define, or a damaged object. Each refusal counts
 in `jit_detail::loader_fallbacks()`, and a [trace](viz.md) records the count
 and the latest reason in its run's `loaders`, under `fallbacks`, beside the
@@ -683,16 +702,43 @@ unset the default is empty. An empty directory disables the cache, so every
 build runs the compiler.
 
 A build's key is the SHA-256 of the intellect version, the process's
-architecture, the compiler's path as given or found, its file's canonical path,
-size and modification time, the compiler arguments, and every source file's
-name and text. The arguments differ between objects (`-c`) and a shared
+architecture, on x86-64 the CPU (below), the compiler's path as
+given or found, its file's canonical path, size and modification time, the
+compiler arguments, and every source file's name and text, before any split:
+a record holds the objects of however many files the miss compiled, and a hit
+loads them without splitting the source again.
+
+The CPU part describes what code compiled with `-march=native` may use. It
+holds the CPUID and XCR0 bits that can change the code clang generates from
+intellect's C, which holds no intrinsics or assembly: the vendor, family and
+model that pick the CPU's tuning, the instruction sets clang emits on its own
+(SSE to AVX-512, AVX10 and APX, FMA, BMI and the like), and the vector state
+the OS saves, as clang 18 to 22 read them. A record compiled for one CPU, in a
+cache directory that several machines share, is then never found by a
+process on a CPU that lacks its instructions. Every other bit is left out,
+because it does not change the code and can differ between the cores of one
+CPU: instructions only an intrinsic or assembly emits (WBNOINVD, which an
+Intel Core Ultra 9 285H's low-power cores lack, PTWRITE, AES, SHA, AMX,
+XSAVE and others), and data that is not a feature, such as the APIC ID, the
+stepping, the cache and topology leaves, the hybrid core type (leaf 0x1A) and
+Processor Trace's capabilities, which differ between an Intel Core
+i7-12700's performance and efficiency cores. So every core of those CPUs
+finds the same records.
+
+clang resolves `native` on whichever core runs it, and the compiler, the
+calling thread and the thread pool may run on any core the process can be
+moved to. So before its first compile the JIT reads the key on every such CPU
+(each one a thread can be pinned to, on Linux and Windows), which takes about
+0.5 ms on 16 CPUs. If two cores give different keys, or a CPU cannot be
+visited, C compiles for the base instruction set, without `-march=native`,
+so no thread can meet an instruction its core lacks. The arguments differ between objects (`-c`) and a shared
 library (`-shared`), so each has its own records, and records written before
 in-memory loading, which hold shared libraries, still serve only
 `shared_library` builds. On a hit the JIT loads the stored objects, or copies
 the stored shared library into the build's work directory and loads that
-copy, instead of starting the compiler. The work directory then holds the
-sources, with `keep_artifacts` the objects or the module, and no compiler
-log; `work_root`, `keep_artifacts` and cleanup on unload work as on a miss. A
+copy, instead of starting the compiler. With `keep_artifacts` the work
+directory then holds the sources and the objects or the module, and no
+compiler log; `work_root`, `keep_artifacts` and cleanup on unload work as on a miss. A
 record of objects that the loader cannot take is compiled again and
 replaced. Failed builds are not stored. Neither is a source that contains the word
 `include`, `include_next`, `import`, `embed` or `incbin`, because the key cannot

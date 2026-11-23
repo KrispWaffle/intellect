@@ -129,9 +129,9 @@ first element, propagate NaNs, and select the right operand on ties, including
 signed zeros. Operations with zero-element outputs do not read or write any buffers.
 
 Under `Default`, the default schedule, C and LLVM kernels split a sum or
-mean of 32 or more terms over a run of trailing axes, such as a row, into `n`
-partial sums, which the native compiler can keep in vector registers: 8, 16
-from 128 terms and 32 from 1,024. Numbering the terms in the row-major order
+mean of 16 or more terms over a run of trailing axes, such as a row, into `n`
+partial sums, which the native compiler can keep in vector registers: 8, and 16
+from 128 terms. Numbering the terms in the row-major order
 above, term `r` adds into partial sum `s[r % n]`, each partial sum adds its
 terms in ascending order from +0, and `s[j + h]` then adds into `s[j]` for
 `h = n/2, n/4, ..., 1`; for 8 partial sums that is
@@ -649,9 +649,12 @@ IR are rejected.
 Kernels use float32 arithmetic. The generator assumes the default
 round-to-nearest mode and no fast-math options. Generated C and LLVM IR
 do not enforce stricter floating-point settings. The JIT compiles them with
-`-fno-fast-math -ffp-contract=off -fno-math-errno`. Compile `intellect emit` C
-the same way to get the same bits, because GCC contracts multiply-adds into FMA
-by default. Generated code never reads `errno`, and `-fno-math-errno` lets clang
+`-fno-fast-math -ffp-contract=off -fno-math-errno`, and C with
+`-march=native -fno-unroll-loops` on x86-64, and `-mtune=generic` as well
+without AVX-512 (`-march=native` only when every
+core reports the same instruction sets that clang emits, see [the module cache](api.md#module-cache)),
+which give the same bits as the baseline target. Compile `intellect emit` C with the first three flags to get
+the same bits, because GCC contracts multiply-adds into FMA by default. Generated code never reads `errno`, and `-fno-math-errno` lets clang
 vectorize `sqrtf`; it also lets clang compile C's `pow` with an exponent of 0.5
 as a square root, as [described above](#math-and-comparisons).
 The optimizer folds `+`, `-`, `*` and `/` of two constants on the host and

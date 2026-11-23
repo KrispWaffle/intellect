@@ -548,10 +548,11 @@ static constexpr CpuMatmulShape cpu_matmul_boundary_shapes[] = {
     {8, 64, 7, 4}, {8, 64, 9, 4}, {9, 65, 9, 4}, {8, 64, 15, 4}, {9, 65, 17, 4},
     {32, 256, 511, 4}, {32, 256, 513, 4}, {63, 257, 65, 4}, {31, 47, 29, 4},
     {9, 32, 13, 4}, {300, 32, 300, 4}, {512, 512, 1, 4}, {256, 256, 2, 4},
-    {9, 31, 13, 0}, {8, 8, 15, 0}, {8, 8, 17, 0}, {9, 9, 17, 0}, {9, 21, 13, 0},
-    {7, 13, 11, 0}, {12, 12, 12, 0},
-    {300, 17, 300, 0},
+    {9, 31, 13, 4}, {8, 8, 15, 4}, {8, 8, 17, 4}, {9, 9, 17, 4}, {9, 21, 13, 4},
+    {7, 13, 11, 4}, {12, 12, 12, 4},
+    {300, 17, 300, 4},
     {1, 32, 3, 0}, {3, 40, 1, 0}, {1, 64, 1, 0}, {1, 32, 4, 4}, {2, 32, 2, 4},
+    {8, 255, 256, 32}, {8, 256, 256, 32}, {8, 127, 512, 32}, {8, 128, 512, 32},
 };
 struct CpuBatchedShape { std::vector<int> a, b; int width; };
 static const CpuBatchedShape cpu_batched_matmul_shapes[] = {
@@ -561,8 +562,9 @@ static const CpuBatchedShape cpu_batched_matmul_shapes[] = {
     {{4, 32, 32}, {4, 32, 32}, 32},     {{4, 32, 31}, {4, 31, 32}, 32},
     {{1, 16, 16}, {1, 16, 16}, 16},     {{16, 16}, {3, 16, 16}, 16},
     {{2, 32, 256}, {2, 256, 512}, 32},  {{12, 64, 16}, {12, 16, 64}, 32},
-    {{4, 300, 17}, {4, 17, 300}, 0},    {{4, 7, 13}, {4, 13, 11}, 0},
+    {{4, 300, 17}, {4, 17, 300}, 4},    {{4, 7, 13}, {4, 13, 11}, 4},
     {{2, 1, 32}, {2, 32, 1}, 0},        {{4, 1, 32}, {4, 32, 1}, 4},
+    {{4, 8, 256}, {4, 256, 128}, 32},   {{4, 8, 256}, {4, 256, 256}, 32},
 };
 static std::string dims_name(const std::vector<int> &shape) {
   std::string text;
@@ -635,6 +637,18 @@ static void cpu_matmul_policy() {
               std::string(c.name) + " CPU scalar exclusion");
       }
 }
+// Two rows of C matmul lanes: always with 32 vector registers, and with 16
+// (x86-64 without AVX-512) from a right operand of 65,536 elements per matrix.
+static void two_matmul_rows_policy() {
+  check(!cpu_two_matmul_rows(255, 256, false) && cpu_two_matmul_rows(256, 256, false),
+        "16 registers take two rows from K x N = 65,536");
+  check(!cpu_two_matmul_rows(127, 512, false) && cpu_two_matmul_rows(128, 512, false),
+        "16 registers count K times N");
+  check(cpu_two_matmul_rows(1024, 1024, false) && cpu_two_matmul_rows(4096, 4096, false),
+        "16 registers keep two rows above the largest timed K x N");
+  check(cpu_two_matmul_rows(16, 64, true) && cpu_two_matmul_rows(256, 256, true),
+        "32 registers take two rows at any K x N");
+}
 static void recipe_is_the_plan() {
   auto t = [](std::vector<int> shape) {
     return std::make_shared<Tensor>(shape, std::vector<float>(checked_numel(shape), 1.0f));
@@ -642,6 +656,7 @@ static void recipe_is_the_plan() {
   const std::pair<const char *, TensorPtr> graphs[] = {
       {"tiled matmul", relu(matmul(t({512, 128}), t({128, 512})) + t({512}))},
       {"small matmul", matmul(t({9, 21}), t({21, 13}))},
+      {"three-output matmul", matmul(t({1, 21}), t({21, 3}))},
       {"transposed view", matmul(t({64, 48}), transpose(t({64, 48})))},
       {"row sums", sum(t({1024, 64}), {1})},
       {"short row sums", sum(t({1024, 16}), {1})},
@@ -696,7 +711,7 @@ static void recipe_is_the_plan() {
     check(taken.count(reason) == 1, std::string("a recipe graph takes the rule: ") + reason);
 }
 static constexpr CpuMatmulShape cpu_matmul_bias_shapes[] = {
-    {64, 256, 512, 32}, {8, 64, 8, 8}, {8, 8, 16, 16}, {9, 65, 17, 4}, {9, 21, 13, 0},
+    {64, 256, 512, 32}, {8, 64, 8, 8}, {8, 8, 16, 16}, {9, 65, 17, 4}, {9, 21, 13, 4},
 };
 static void cpu_matmul_epilogue_policy() {
   auto t = [](std::vector<int> shape) {
@@ -794,12 +809,12 @@ static void cpu_split_sum_policy() {
   };
   const std::string split = "split CPU sum", scalar = "scalar elementwise or reduction stage",
                     calls = "sequential sum of math library calls", prologue = "; fused reduction prologue";
-  auto x = t({3, 32}), shared = exp(t({3, 32}));
+  auto x = t({3, 16}), shared = exp(t({3, 16}));
   struct Case { const char *name; TensorPtr output; std::string reason; bool math = false; };
   const Case cases[] = {
-    {"sum of 32", sum(x, {1}), split},
-    {"mean of 32", mean(x, {1}), split},
-    {"sum of 31", sum(t({3, 31}), {1}), scalar},
+    {"sum of 16", sum(x, {1}), split},
+    {"mean of 16", mean(x, {1}), split},
+    {"sum of 15", sum(t({3, 15}), {1}), scalar},
     {"trailing run", sum(t({3, 4, 8}), {1, 2}), split},
     {"before unit axes", sum(t({3, 32, 1, 1}), {1}), split},
     {"prefix sum", sum(t({32, 3}), {0}), scalar},
@@ -1505,9 +1520,9 @@ static void native_cpu_matmul(const JitOptions &cc, const JitOptions &clang) {
   std::vector<CpuBatchedShape> shapes;
   for (const CpuMatmulShape &s : std::initializer_list<CpuMatmulShape>{
            {7, 64, 8, 8}, {8, 63, 8, 8}, {8, 64, 7, 4}, {8, 64, 8, 8},
-           {8, 8, 15, 0}, {8, 8, 16, 16}, {9, 65, 17, 4}, {5, 4, 8, 8}, {16, 16, 16, 16},
-           {32, 256, 512, 32}, {33, 257, 513, 4}, {9, 21, 13, 0}, {1, 512, 512, 32},
-           {300, 17, 300, 0}, {1, 32, 4, 4}, {1, 32, 3, 0}})
+           {8, 8, 15, 4}, {8, 8, 16, 16}, {9, 65, 17, 4}, {5, 4, 8, 8}, {16, 16, 16, 16},
+           {32, 256, 512, 32}, {33, 257, 513, 4}, {9, 21, 13, 4}, {1, 512, 512, 32},
+           {300, 17, 300, 4}, {1, 32, 4, 4}, {1, 32, 3, 0}})
     shapes.push_back({{s.m, s.k}, {s.k, s.n}, s.width});
   shapes.insert(shapes.end(), std::begin(cpu_batched_matmul_shapes), std::end(cpu_batched_matmul_shapes));
   size_t runs = 0;
@@ -1579,6 +1594,33 @@ static void native_cpu_matmul(const JitOptions &cc, const JitOptions &clang) {
     }
   }
   std::cout << "Native automatic matmul: " << runs << " distinct kernels plus compiled baseline oracles\n";
+}
+// Both plans of a matmul at the two-row boundary give Baseline's bits, whichever
+// one this host's Default takes.
+static void native_two_matmul_rows(const JitOptions &cc) {
+  HostRandom rng(23);
+  NumericCase c{"two_rows_8x256_by_256x256", {host_random(rng, {8, 256}), host_random(rng, {256, 256})},
+                [](const Tensors &t) { return matmul(t[0], t[1]); },
+                [](const Hosts &h) { return host_matmul(h[0], h[1]); }};
+  auto inputs = host_inputs(c);
+  auto output = c.build(inputs);
+  const auto expected = c.ref(c.inputs).values;
+  GenerateOptions options{genType::C};
+  options.schedule = ScheduleMode::Default;
+  auto generated = generate(output, options);
+  StagePlan laned = generated.plan.stages[0];
+  laned.schedule = unroll_flat(32);
+  const StageSchedule plans[] = {laned.schedule, unroll_axis(laned, 0, 2)};
+  check(generated.plan.stages[0].schedule == plans[0] || generated.plan.stages[0].schedule == plans[1],
+        "Default takes one or two rows of 32 lanes at the boundary");
+  for (const auto &schedule : plans) {
+    auto forced = generated;
+    forced.plan.stages[0].schedule = schedule;
+    render_test_plan(forced);
+    const std::string tag = c.name + " " + schedule_text(schedule);
+    auto kernel = JitKernel::compile(std::move(forced), cc);
+    equal_bits(run_poisoned(kernel, tag), expected, tag);
+  }
 }
 static void native_epilogues(const JitOptions &cc, const JitOptions &clang) {
   HostTensor input{{3, 37}, std::vector<float>(3 * 37)};
@@ -2174,13 +2216,13 @@ static void reduction_launch_policy() {
           trailing = trailing && c.axes[q] == c.axes[q - 1] + 1;
         for (size_t d = static_cast<size_t>(c.axes.back()) + 1; d < c.shape.size(); d++)
           trailing = trailing && c.shape[d] == 1;
-        const bool split = outputs && terms >= 32 && trailing;
+        const bool split = outputs && terms >= 16 && trailing;
         for (auto backend : {genType::C, genType::LLVM, genType::ASM}) {
           options.backend = backend;
           const StagePlan stage = generate(root, options).plan.stages[0];
           StagePlan scalar = stage;
           scalar.schedule = {};
-          const int partials = terms >= 1024 ? 32 : terms >= 128 ? 16 : cpu_split_sum_lanes;
+          const int partials = terms >= 128 ? 16 : cpu_split_sum_lanes;
           check(stage.schedule == (split && backend != genType::ASM ? group_sum(scalar, partials) : StageSchedule{}),
                 "CPU schedules ignore the CUDA launch and split long C and LLVM sums over "
                 "trailing axes");
@@ -3909,12 +3951,14 @@ int main(int argc, char **argv) {
       native_lanes(cc, clang);
       native_transformations(cc, clang);
       native_cpu_matmul(cc, clang);
+      native_two_matmul_rows(cc);
       native_cpu_matmul_epilogue(cc, clang);
       native_epilogues(cc, clang);
       native_matmul_views(cc, clang);
     } else {
       structure();
       cpu_matmul_policy();
+      two_matmul_rows_policy();
       recipe_is_the_plan();
       cpu_matmul_epilogue_policy();
       cpu_split_sum_policy();

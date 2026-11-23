@@ -2,7 +2,7 @@
 """Run one generated-kernel test group for CTest.
 
     python tools/run_tests.py unit --tests /path/to/intellect_tests --artifacts /path/to/artifacts
-    python tools/run_tests.py c --cc /path/to/gcc --artifacts /path/to/artifacts
+    python tools/run_tests.py c --cc /path/to/clang --artifacts /path/to/artifacts
     python tools/run_tests.py llvm --clang /path/to/clang --artifacts /path/to/artifacts
 
 The unit group creates fresh artifacts and must finish before the other groups.
@@ -566,7 +566,7 @@ def main(argv=None):
     parser.add_argument("--artifacts", required=True, help="absolute path to the generated test artifacts")
     parser.add_argument("--tests", help="intellect_tests executable, required for unit")
     parser.add_argument("--cli", help="intellect executable, required for cli")
-    parser.add_argument("--cc", help="GCC-compatible C compiler, required for c, asm, and cli")
+    parser.add_argument("--cc", help="clang for C and assembly, required for c, asm, and cli")
     parser.add_argument("--clang", help="clang for LLVM IR; omitted means unavailable or disabled")
     parser.add_argument("--require-llvm", action="store_true", help="fail if the LLVM compiler is unavailable")
     return execute(parser.parse_args(argv))

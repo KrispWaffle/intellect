@@ -716,8 +716,10 @@ static void test_lane_loop_vectorizer() {
   auto filled = [](std::vector<int> shape) {
     return tensor(shape, std::vector<float>(static_cast<size_t>(shape[0] * shape[1]), 0.5f));
   };
-  const auto a = filled({32, 32}), b = filled({32, 32}), x = filled({4, 1024});
-  check(contains(generate(matmul(a, b), options).source,
+  // An odd row count keeps a C matmul's lanes in one row, so every lane reads
+  // the row's left operand.
+  const auto a = filled({32, 32}), b = filled({32, 32}), rows = filled({31, 32}), x = filled({4, 1024});
+  check(contains(generate(matmul(rows, b), options).source,
                  "#if defined(__GNUC__) && !defined(__clang__) && __GNUC__ < 15\n"
                  "__attribute__((optimize(\"no-tree-loop-vectorize\")))\n#endif\n"
                  "void kernel_stage_0("),
@@ -740,7 +742,8 @@ static void test_extremum_vrp() {
   GenerateOptions options{genType::C};
   options.schedule = ScheduleMode::Default;
   const auto m = tensor({32, 32}, std::vector<float>(32 * 32, 0.5f));
-  check(contains(generate(relu(matmul(m, m)), options).source,
+  const auto rows = tensor({31, 32}, std::vector<float>(31 * 32, 0.5f));
+  check(contains(generate(relu(matmul(rows, m)), options).source,
                  "#if defined(__GNUC__) && !defined(__clang__) && __GNUC__ == 13\n"
                  "__attribute__((optimize(\"no-tree-loop-vectorize\", \"no-tree-vrp\")))\n"
                  "#elif defined(__GNUC__) && !defined(__clang__) && __GNUC__ < 15\n"
@@ -1773,7 +1776,7 @@ static void test_numeric_ir() {
                 tag + ": value " + std::to_string(i));
       }
   }
-  const size_t expected_split = test_schedule == ScheduleMode::Default ? 32 : 0;
+  const size_t expected_split = test_schedule == ScheduleMode::Default ? 40 : 0;
   check(split == expected_split, "IR: " + std::to_string(split) +
         " plans split a sum, expected " + std::to_string(expected_split));
 }
@@ -2764,10 +2767,11 @@ static void test_cpu_schedules() {
           if (backend == genType::C) {
             size_t next = 0;
             for (const auto &stage : forced.plan.stages)
-              if (const size_t numel = checked_numel(stage.value->shape))
-                check(forced.cpu_stages.at(next++).iterations ==
-                          numel / loop_nest(stage).lanes(),
+              if (const size_t numel = checked_numel(stage.value->shape)) {
+                const size_t lanes = static_cast<size_t>(loop_nest(stage).lanes());
+                check(forced.cpu_stages.at(next++).iterations == (numel + lanes - 1) / lanes,
                       wtag + ": stage iterations");
+              }
           }
           auto src = lower_case(forced.source);
           for (const char *word : {"fma", "pragma", "vector.reduce", "fast-math", "unsafe"})

@@ -20,6 +20,14 @@ collapsed. -->
 
     - `webgpu_export_directory()` is now `export_directory()`, since `intellect
       export` also writes C. ([#288](https://github.com/KrispWaffle/intellect/pull/288))
+    - The CPU JIT compiles C, assembly and LLVM IR kernels with clang only. GCC
+      and other compilers are refused with an error that says to install clang:
+      the `clang` package on Linux (Ubuntu's `build-essential` ships GCC only),
+      Xcode's command line tools on macOS, LLVM's installer on Windows in place
+      of MinGW GCC. The CMake settings `INTELLECT_JIT_CC`, `INTELLECT_TEST_CC`,
+      `INTELLECT_CLANG` and `INTELLECT_REQUIRE_LLVM` are gone;
+      `INTELLECT_JIT_CLANG` names the compiler for the JIT and the tests.
+      ([#303](https://github.com/KrispWaffle/intellect/pull/303))
     - With `reuse_device_buffers`, a CUDA kernel skips an input whose tensor's
       `version` has not moved since its last upload, as Nerve and WebGPU kernels do
       and CUDA `jit()` functions do for captured tensors, instead of comparing it
@@ -209,6 +217,39 @@ collapsed. -->
     - A CUDA `jit()` function's shape specializations share one context and one
       device copy of each captured tensor. GPT-2 at a second prompt length adds 294 MiB
       instead of 734 MiB, or 871 MiB without a given context (RTX 3060 Ti). ([#293](https://github.com/KrispWaffle/intellect/pull/293))
+    - The CPU JIT compiles a C kernel or program as several files at once, at most
+      one per CPU, split between kernels and before stage functions. On a Ryzen 7
+      7800X3D a two-layer transformer's training step compiles in 683 ms, against
+      3,532 ms in one file with clang and 2,315 ms with GCC, and its forward
+      kernel in 140 ms, against 821 and 648 ms. Only a kernel whose source is what
+      the renderer writes for its plan splits.
+      ([#304](https://github.com/KrispWaffle/intellect/pull/304))
+    - On x86-64 the CPU JIT compiles C with `-march=native -fno-unroll-loops`, and
+      without AVX-512 with `-mtune=generic` as well, with the same bits. The
+      transformer's training step runs in about 0.6 of the time on one thread on a
+      Ryzen 7 7800X3D (AVX-512), and 0.77 on an Intel Core i7-12700 (AVX2) with
+      clang 18, where C is tuned generically: Alder Lake's tuning ran its
+      two-row matmuls up to 1.8 times as long. Against main's GCC JIT, the large
+      2-D matmuls and the step run in 0.16 to 0.83 of main's time on both CPUs,
+      the matmuls with main's bits. LLVM IR keeps the base instruction set, on which its matmuls run
+      faster. The module cache key records the CPUID bits that change what
+      `-march=native` generates, so a cache shared between machines never loads
+      a module built for instructions the CPU lacks, and a hybrid CPU's core
+      types share records. Where cores differ in those bits, C keeps the base
+      instruction set.
+      ([#304](https://github.com/KrispWaffle/intellect/pull/304))
+    - Re-measured with clang, `Default` splits a C or LLVM sum or mean from 16
+      terms instead of 32, into 8 partials or 16 from 128 terms; the 32 partials
+      from 1,024 terms are gone. A matmul takes 4 lanes at any K from 4 outputs,
+      and on x86-64 without AVX-512 a C matmul takes a second row of lanes only
+      where one matrix of its right operand holds 65,536 elements or more:
+      below 16,384 two rows ran 1.44 to 1.90 times as long on an i7-12700, and
+      at 512^3 and 1024^3 in 0.73 and 0.64 of the time. The threads
+      cut, the bf16 load, the store-or-recompute costs, the select arms and the
+      compile memory limit stay. Sums and means of 16 to 31 terms and of 1,024 or
+      more add in another order, so they can round differently; matmul lanes
+      keep their bits.
+      ([#304](https://github.com/KrispWaffle/intellect/pull/304))
     - On Linux x86-64 the CPU JIT loads the compiler's objects in memory instead of
       linking a shared library, so a cache miss skips the linker: the first `jit()` call
       of a layer norm and log-softmax drops from 66.7 to 58.0 ms with GCC and from 131.7

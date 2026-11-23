@@ -115,8 +115,8 @@ cmake -S . -B build/comparison -DCMAKE_BUILD_TYPE=Release -DINTELLECT_ENABLE_CUD
 cmake --build build/comparison --config Release --target example_pytorch_bench --parallel 4
 ```
 
-Use a GCC-compatible compiler on PATH for the CPU C JIT, or configure
-`INTELLECT_JIT_CC` / pass `--compiler /path/to/clang`. On Windows, use the local
+Put clang on PATH for the CPU JIT, or configure `INTELLECT_JIT_CLANG` / pass
+`--compiler /path/to/clang`. On Windows, use the local
 Visual Studio generator and CUDA configuration described in [testing](testing.md#local-gpu-runner).
 The executable is `build/comparison/examples/pytorch_bench` for single-configuration
 generators, or `build/comparison/examples/Release/pytorch_bench.exe` for Visual Studio.
@@ -166,9 +166,10 @@ No changes to the library or existing benchmarks are needed.
   All arithmetic tensors are float32. Class IDs are stored as float32 by intellect
   and converted to PyTorch's required int64 outside timing. TF32 is disabled;
   PyTorch uses IEEE float32 matmul. Autocast, `torch.compile`, and CUDA graphs are off.
-- The CPU comparison is **intellect's generated C compiled with `-O2`, without
-  `-march`, versus PyTorch's MKL/oneDNN implementations** in the tested wheel.
-  Intellect also uses `-fno-fast-math -ffp-contract=off -fno-math-errno`; the Python
+- The CPU comparison is **intellect's generated C compiled by clang with `-O2
+  -march=native -fno-unroll-loops`, versus PyTorch's MKL/oneDNN
+  implementations** in the tested wheel. Intellect also uses
+  `-fno-fast-math -ffp-contract=off -fno-math-errno`; the Python
   report records PyTorch's actual build configuration because other wheels can use different
   backends. This is the current default C JIT, not a CPU kernel tuned to match MKL.
   Both engines use **one** thread. The intellect worker calls `set_cpu_threads(1)`,
@@ -270,7 +271,7 @@ single-thread measurements. Timing includes `JitKernel::run_into` overhead and
 worker scheduling; it excludes compilation and warm-up. Workers keep running
 while the main thread prints reports. The benchmark uses the C backend and the JIT's default compiler settings.
 Each worker reuses the same inputs for every call. It does not measure peak hardware throughput.
-Use `--compiler FILE` to select a GCC-compatible compiler and `--work-root DIR`
+Use `--compiler FILE` to select the clang executable and `--work-root DIR`
 to change the default artifact directory, `build/matmul-bench-jit`.
 
 `--kernel-threads N` calls `set_cpu_threads(N)`, so each call may split across
@@ -330,11 +331,13 @@ with `cmake --preset release -DINTELLECT_MATMUL_BENCH_SIZE=512`, then rebuild
 CMake's C compiler compiles the AOT kernel with `-O2 -fno-fast-math
 -ffp-contract=off -fno-math-errno`, or `/O2 /fp:strict` for MSVC (`/fp:strict`
 alone in Debug, where `/O2` conflicts with `/RTC1`). The build fails if these
-options do not reach the kernel. The JIT uses
-its configured GCC-compatible compiler. Thus the default Visual Studio build compares MSVC
-AOT code with GCC JIT code, including compiler differences. To compare using
-the same compiler, configure a separate CMake build using GCC for C and G++
-for C++, and pass that GCC executable to the JIT's `--compiler` option.
+options do not reach the kernel. The JIT uses clang with
+`-fno-unroll-loops` besides those flags, and `-march=native` on x86-64, with
+`-mtune=generic` without AVX-512. Thus the default Visual
+Studio build compares MSVC AOT code with clang JIT code, including compiler
+differences. To compare using the same compiler, configure a separate CMake
+build using clang for C and clang++ for C++; the JIT's target flags still
+differ.
 Neither benchmark includes compilation time in its throughput measurement.
 
 ## Continuous CUDA matmul
@@ -378,13 +381,13 @@ Without CUDA support or an available device, the program exits with 77;
 ## Finite CPU schedule latency benchmark
 
 `example_cpu_schedule_bench` is a finite public-API latency benchmark,
-separate from the continuous throughput examples above. It needs a native JIT
+separate from the continuous throughput examples above. It needs clang for the JIT
 compiler, but no CUDA toolkit or GPU:
 
 ```sh
 cmake --build --preset release --target example_cpu_schedule_bench --parallel 4
 build/release/examples/cpu_schedule_bench --self-test
-build/release/examples/cpu_schedule_bench --cc /usr/bin/gcc --clang /usr/bin/clang --output-dir build/cpu-schedule-results
+build/release/examples/cpu_schedule_bench --cc /usr/bin/clang --clang /usr/bin/clang --output-dir build/cpu-schedule-results
 ```
 
 On Windows, add `.exe`; multi-configuration builds also need `Release/` before
