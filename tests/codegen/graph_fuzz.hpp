@@ -15,6 +15,7 @@
 #include <fstream>
 #include <iomanip>
 #include <iterator>
+#include <map>
 #include <ostream>
 #include <set>
 #include <sstream>
@@ -504,19 +505,27 @@ struct Graph {
   }
 
   // Clang or NVRTC, when it knows a math library call's argument, may
-  // evaluate the call itself.
+  // evaluate the call itself. It does so in code, not per element, so one
+  // step and one known argument is one fold point however many elements have
+  // it. A kernel that emits the call twice, such as a reduction's first term
+  // and its loop, and folds only one copy would fail; none has been seen.
   void fold(const MathFunction &f, const Value &x, const Value &y, HostTensor &out) {
     if (!track_folds || (own_math && f.c_kernel)) return;
     const auto xs = compile_time_bits(*x.tensor), ys = compile_time_bits(*y.tensor);
+    std::map<std::pair<uint32_t, uint32_t>, size_t> points;
     host_each(out.shape, [&](const std::vector<int> &at) {
       const float a = host_at_broadcast(x.host, at), b = host_at_broadcast(y.host, at);
-      if (!xs.contains(std::bit_cast<uint32_t>(a)) || !ys.contains(std::bit_cast<uint32_t>(b))) return;
+      const std::pair key{std::bit_cast<uint32_t>(a), std::bit_cast<uint32_t>(b)};
+      if (!xs.contains(key.first) || !ys.contains(key.second)) return;
       float &value = out.values[host_offset(at, out.shape)];
       const auto folded = static_cast<float>(f.in_double(a, b));
       if (ulps_apart(folded, value) == 0) return;
-      check(fold_points < 12, "fuzzer exceeded its 12 fold points");
-      if (fold_points < folds.size() && folds[fold_points]) value = folded;
-      ++fold_points;
+      auto point = points.find(key);
+      if (point == points.end()) {
+        check(fold_points < 12, "fuzzer exceeded its 12 fold points");
+        point = points.emplace(key, fold_points++).first;
+      }
+      if (point->second < folds.size() && folds[point->second]) value = folded;
     });
   }
 

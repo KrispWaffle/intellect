@@ -504,7 +504,7 @@ int main(int argc, char **argv) {
                             ? std::vector<Pin>{{630264003, 8}, {630264921, 8}, {3576538741, 8}, {3576539150, 8},
                                                {3576539050, 8}, {4284221184, 8}, {4284221648, 8}, {4284221996, 8},
                                                {2136109619, 8}, {3553938432, 8}, {492975747, 8}}
-                            : std::vector<Pin>{{3576538422, 16}, {2136108935, 16}, {1517491126, 16}};
+                            : std::vector<Pin>{{3576538422, 16}, {2136108935, 16}, {1517491126, 16}, {3215969813, 16}};
     for (const auto &pin : pinned)
       run_case(device, root, "pinned-seed-" + std::to_string(pin.seed), false, pin.seed, pin.steps, totals);
     for (uint64_t index = 0; index <= cases; ++index) {
