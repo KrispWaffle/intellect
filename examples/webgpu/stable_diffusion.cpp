@@ -283,7 +283,7 @@ int main(int argc, char **argv)
       else
         prompt += (prompt.empty() ? "" : " ") + arg;
     }
-    if (const auto out = webgpu_export_directory(); !out.empty())
+    if (const auto out = export_directory(); !out.empty())
     {
       if (dir.empty())
         throw std::runtime_error(usage);

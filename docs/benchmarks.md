@@ -43,9 +43,9 @@ tensors match the `stable-diffusion-v1-5` safetensors header name for name.
 Stable Diffusion runs on WebGPU only. When the example last ran on CUDA
 (2026-11-11, main `3b2750c`), compiling the step held 25 GB of host memory and
 had not finished after 17 minutes on a 30 GB machine; on the CPU one step
-would take minutes. Its first WebGPU
-run peaks at about 10.5 GB of host memory while it uploads the 3.4 GB of
-weights, and holds 4.2 GB afterwards.
+would take minutes. Its process peaks
+at about 3.9 GB of host memory with the 3.4 GB of weights
+([measurement](https://github.com/KrispWaffle/intellect/blob/main/benchmarks/2026-11-22-webgpu-upload-memory/README.md)).
 
 A Kernels result times the kernel alone. On CUDA and Nerve its inputs are
 uploaded to device buffers once, and each timed call is one `run_device` into
