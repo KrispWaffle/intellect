@@ -914,8 +914,8 @@ int export_program(const Settings &settings, const fs::path &file, const fs::pat
   for (const auto &entry : fs::recursive_directory_iterator(staging.path))
     if (!entry.is_directory()) files.push_back(entry.path());
   if (files.empty())
-    throw std::runtime_error("the program exported nothing; it should call export_webgpu(kernel, "
-                             "webgpu_export_directory(), ...) when webgpu_export_directory() is not empty");
+    throw std::runtime_error("the program exported nothing; it should call export_c() or export_webgpu() "
+                             "with export_directory() when export_directory() is not empty");
   for (const auto &file : files) {
     const auto target = destination / fs::relative(file, staging.path);
     fs::create_directories(target.parent_path());

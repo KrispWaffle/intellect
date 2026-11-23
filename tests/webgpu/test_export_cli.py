@@ -23,7 +23,7 @@ PROGRAM = r"""
 int main(int argc, char **argv) {
   auto x = tensor({3}, {1, 2, 3});
   auto w = tensor({3}, {0.5f, 0.25f, 2.0f});
-  const auto out = webgpu_export_directory();
+  const auto out = export_directory();
   if (out.empty()) {
     std::cout << "not exporting\n";
     return 0;

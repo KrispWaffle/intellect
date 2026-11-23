@@ -18,6 +18,8 @@ collapsed. -->
 
     ### Breaking changes
 
+    - `webgpu_export_directory()` is now `export_directory()`, since `intellect
+      export` also writes C. ([#288](https://github.com/KrispWaffle/intellect/pull/288))
     - With `reuse_device_buffers`, a CUDA kernel skips an input whose tensor's
       `version` has not moved since its last upload, as Nerve and WebGPU kernels do
       and CUDA `jit()` functions do for captured tensors, instead of comparing it
@@ -63,6 +65,15 @@ collapsed. -->
 
     ### Added
 
+    - **`export_c`** writes a whole program as C source, a header and a weights
+      file that any C99 compiler builds with no intellect header or library, for
+      a C or C++ application to ship: inputs and results are named pointer
+      arguments, and captured weights, state and a workspace are blocks the
+      caller owns. `nn::step_program` turns an optimizer step into such a
+      program, so a training step exports with its parameters and optimizer state
+      as state. With the same libm and without fast-math, results match the CPU
+      bit for bit; the source turns off fused multiply-adds itself. See
+      [Export a program as C](c-export.md). ([#288](https://github.com/KrispWaffle/intellect/pull/288))
     - **`intellect bench --suite`** builds and checks every program in
       `benchmarks/suite/` on the CPU, CUDA, Nerve and WebGPU, records the run per
       machine and commit, prints each change with its noise band (the largest

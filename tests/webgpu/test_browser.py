@@ -55,7 +55,7 @@ PROGRAM = f"""
 #include <numeric>
 
 int main() {{
-  const auto out = webgpu_export_directory();
+  const auto out = export_directory();
   auto x = tensor({{4, 8}}, std::vector<float>(32));
   auto w = tensor({{8, 16}}, {{{floats(v for row in W for v in row)}}});
   auto b = tensor({{16}}, {{{floats(B)}}});

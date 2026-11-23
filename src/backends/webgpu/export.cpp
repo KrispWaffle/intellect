@@ -9,7 +9,6 @@
 #include <bit>
 #include <cmath>
 #include <cstdint>
-#include <cstdlib>
 #include <fstream>
 #include <span>
 #include <set>
@@ -205,11 +204,6 @@ void write_page(const Page &page, const fs::path &dir) {
   write(dir / "intellect-webgpu.js",
         std::string_view(reinterpret_cast<const char *>(intellect_webgpu_js), sizeof intellect_webgpu_js));
 }
-}
-
-fs::path webgpu_export_directory() {
-  const char *dir = std::getenv("INTELLECT_EXPORT_DIR");
-  return dir && *dir ? fs::path(dir) : fs::path();
 }
 
 void export_webgpu(const GeneratedKernel &kernel, const fs::path &dir, const RuntimeInputs &runtime_inputs) {

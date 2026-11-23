@@ -1439,13 +1439,14 @@ intellect examples/training/mnist.cpp DIR
 - `ir.cpp` prints the internal graph and linearized IR before and after
   optimization for matmul + broadcast bias + row reduction. Its final section
   prints explicit CPU/CUDA schedules and CUDA launch metadata; it requires no GPU.
-- `emit_program.cpp` writes a complete C program (the kernel plus a `main` that
-  fills the inputs from `k.bindings`) that you can compile and run:
+- `emit_program.cpp` exports a small program as C with
+  [`export_c`](c-export.md), and `emit_program_main.c` is a C `main` that
+  loads its weights and calls it:
 
 ```sh
-intellect examples/codegen/emit_program.cpp build/program.c
-gcc -std=c11 build/program.c -o build/program
-build/program    # -2 -2 10 4 10
+intellect export examples/codegen/emit_program.cpp -o build/normalize
+cc -std=c99 -I build/normalize examples/codegen/emit_program_main.c build/normalize/normalize.c -lm -o build/normalize/program
+(cd build/normalize && ./program)    # -2 -2 10 4 10
 ```
 
 `examples/training/` trains models:
@@ -1475,7 +1476,7 @@ builds, by default when intellect is the top-level project. Turn them off with
 `-DINTELLECT_BUILD_EXAMPLES=OFF`, which also skips the example tests. CTest runs
 the `basics/`, `codegen/` and `training/` examples through the CLI, apart from
 `basics/user_kernel.cpp`, and it also
-compiles and runs the `emit_program` output. Of `examples/webgpu/`, `smollm.hpp`
+compiles and runs `emit_program_main.c` with the `emit_program` export. Of `examples/webgpu/`, `smollm.hpp`
 runs in `webgpu.smollm_cache` on a small random model, and `webgpu.pages` opens
 the three chat and image pages in headless Chromium with model loads that fail.
 
