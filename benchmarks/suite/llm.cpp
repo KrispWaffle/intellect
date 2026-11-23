@@ -193,6 +193,41 @@ nn::StateDict smollm_weights(const smollm::Config &c, int intermediate, int voca
   return w;
 }
 
+// Every matrix of w quantized as MLX's affine mode does, to 4-bit codes in
+// groups of group along each row, each group's codes spanning its minimum to
+// its maximum in 15 steps: the packed weights, under MLX's names, and their
+// dequantized float32 values for a host reference.
+std::pair<nn::StateDict, nn::StateDict> quantize(const nn::StateDict &w, int group) {
+  nn::StateDict codes, dequantized;
+  for (const auto &[name, t] : w) {
+    if (t->shape.size() != 2) {
+      codes[name] = dequantized[name] = t;
+      continue;
+    }
+    const auto values = floats(t);
+    std::vector<std::uint8_t> bytes(values.size() / 2);
+    std::vector<float> scales, biases, wide(values.size());
+    for (size_t first = 0; first < values.size(); first += size_t(group)) {
+      const auto [low, high] = std::minmax_element(values.begin() + first, values.begin() + first + group);
+      const float scale = std::max((*high - *low) / 15, 1e-7f), bias = *low;
+      scales.push_back(scale);
+      biases.push_back(bias);
+      for (size_t i = first; i < first + size_t(group); ++i) {
+        const int q = std::clamp(int(std::lround((values[i] - bias) / scale)), 0, 15);
+        bytes[i / 2] = std::uint8_t(bytes[i / 2] | q << (i % 2 * 4));
+        wide[i] = float(q) * scale + bias;
+      }
+    }
+    const auto stem = name.substr(0, name.size() - std::string("weight").size());
+    const std::vector<int> grouped{t->shape[0], t->shape[1] / group};
+    codes[name] = packed(t->shape, StorageType::U4, std::move(bytes));
+    codes[stem + "scales"] = tensor(grouped, scales);
+    codes[stem + "biases"] = tensor(grouped, biases);
+    dequantized[name] = tensor(t->shape, wide);
+  }
+  return {codes, dequantized};
+}
+
 std::vector<Vector> host_smollm(const nn::StateDict &w, const smollm::Config &c, const std::vector<int> &tokens) {
   const auto embed = floats(w.at("model.embed_tokens.weight"));
   const size_t width = c.width, vocab = embed.size() / width;
@@ -254,6 +289,14 @@ double smollm_decode(bench::Run &run) {
     for (size_t n = 1; n <= ids.size(); ++n) {
       const auto got = cached.next({ids.begin(), ids.begin() + n});
       run.compare("smollm-2-layers token " + std::to_string(n), got, narrow(want[n - 1]), 1e-4f);
+    }
+    const auto [codes, dequantized] = quantize(w, 32);
+    const smollm::Model quantized(codes, config, 8);
+    const auto want_u4 = host_smollm(dequantized, config, ids);
+    smollm::Cached cached_u4(quantized, 8, run.device());
+    for (size_t n = 1; n <= ids.size(); ++n) {
+      const auto got = cached_u4.next({ids.begin(), ids.begin() + n});
+      run.compare("smollm-2-layers u4 token " + std::to_string(n), got, narrow(want_u4[n - 1]), 1e-4f);
     }
   }
   constexpr int context = 512, vocab = 49152;

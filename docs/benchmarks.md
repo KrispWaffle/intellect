@@ -24,7 +24,7 @@ The page shows one row per program, in this order:
 | Result | Unit | Workload | Checked on |
 | --- | --- | --- | --- |
 | `llm.gpt2-124m-decode` | tok/s | next-token probabilities of GPT-2 small (124M parameters, float32) over a 64-token context, recomputed for every token as `examples/webgpu/gpt2.cpp` does | 2 layers of width 128, 4 tokens, against a double host forward pass |
-| `llm.smollm2-360m-decode` | tok/s | one token through SmolLM2-360M's key-value cache (bf16 weights, context 512), as `examples/webgpu/smollm_chat.cpp` decodes | 2 layers of width 64, 3 tokens through the cache, each against a double host forward pass |
+| `llm.smollm2-360m-decode` | tok/s | one token through SmolLM2-360M's key-value cache (bf16 weights, context 512), as `examples/webgpu/smollm_chat.cpp` decodes | 2 layers of width 64, 3 tokens through the cache, each against a double host forward pass, with bf16 weights and again with u4 weights in groups of 32 against the pass on their dequantized values |
 | `diffusion.unet-step` | s | one denoising step of `examples/webgpu/stable_diffusion.cpp`: the Stable Diffusion 1.5 UNet (float32) on both contexts, guidance, and the update of a 64x64 latent; WebGPU only | the UNet with channels 32 to 64 on an 8x8 latent, against the CPU |
 | `training.mnist-step` | ms | one Adam step of `mnist::mlp()` on a batch of 128 | batch 4 |
 | `training.transformer-step` | ms | one Adam step of the example transformer's default `Config` on one window | `Config{4, 8, 2, 1}` |

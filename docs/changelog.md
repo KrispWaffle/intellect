@@ -95,7 +95,8 @@ collapsed. -->
       so MLX's U32 words load as u4 weights, and `nn::dequantize(q, scales,
       biases, group)` computes MLX's affine dequantization in float32. A decode
       step reads the codes where it uses them, so 4-bit weights stream an eighth
-      of float32's bytes plus their scales and biases.
+      of float32's bytes plus their scales and biases, and `examples/webgpu/smollm.hpp`
+      runs weights stored under MLX's names.
     - **`export_c`** writes a whole program as C source, a header and a weights
       file that any C99 compiler builds with no intellect header or library, for
       a C or C++ application to ship: inputs and results are named pointer

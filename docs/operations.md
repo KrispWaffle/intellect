@@ -694,12 +694,15 @@ decode step's `sum(dequantize(q, s, b, g) * x, {1})` is one stage over the
 codes. A [gather table](#gather) or matmul operand that is an expression takes
 a stage of its own that stores it in float32, so gather `q`, `scales` and
 `biases` with the same ids and dequantize the gathered rows, which keeps the
-table packed.
+table packed. `examples/webgpu/smollm.hpp` does both for weights stored under
+MLX's names, `NAME.weight` beside `NAME.scales` and `NAME.biases`.
 
-Kernels compute a quantized model like any float32 graph. The quantized
-model is not the float model, though: 4-bit codes move its logits far more
-than float32 rounding does, so compare a quantized model with its float one
-before relying on it.
+Kernels compute a quantized model like any float32 graph: the benchmark
+suite's SmolLM2 check decodes with u4 weights within 1e-4 of a double host
+forward pass on the same weights dequantized to float32, on the CPU, CUDA,
+Nerve and WebGPU. The quantized model is not the float model,
+though: 4-bit codes move its logits far more than float32 rounding does, so
+compare a quantized model with its float one before relying on it.
 
 ## Hand-written CUDA operations
 
