@@ -9,8 +9,8 @@ stage. A stage matches at one of three levels:
   raw      byte-identical, the kernel name included
   named    identical once the kernel name, which program stages build from
            their output shape, is replaced by one placeholder
-  numbered identical once local variables (tmp, idx, acc, start, i, lo, hi and t, each with its IOp id) are also renumbered
-           in order of first use
+  numbered identical once local variables are also renumbered in order of
+           first use
 
 A module matches when every stage and every kernel's prelude does: the cache
 keys a whole module, and a CPU program compiles as one. A stage that differs
@@ -35,7 +35,6 @@ def kernels(directory):
 
 
 def split(name, body):
-    """Prelude, stage functions in order, and the entry function."""
     starts = [m for m in STAGE.finditer(body) if m.group(1) == name]
     entry = body.find("\nvoid " + name + "(")
     if not starts or entry < 0:
@@ -61,7 +60,6 @@ def numbered(text):
 
 
 def kind(a, b):
-    """What the first differing line of two numbered stages holds."""
     la, lb = a.splitlines(), b.splitlines()
     if len(la) != len(lb):
         return "structure: different statements"

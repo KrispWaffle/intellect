@@ -1,9 +1,7 @@
 // Writes the C source of every kernel the CPU JIT compiles for each workload
 // at each size, one file per kernel, for compare.py:
 //   intellect dump_sources.cpp OUT_DIR
-// OUT_DIR/<workload>-<size>/<NNN>.c starts with "// kernel <name>". The size is
-// the batch for mlp-* and attention-forward (a causal self-attention block over
-// [batch, 16, 32]), and the rows (context or prompt length) for the others.
+// OUT_DIR/<workload>-<size>/<NNN>.c starts with "// kernel <name>".
 #include "intellect.hpp"
 #include "runtime/capture_hooks.hpp"
 #include "../../examples/training/mnist.hpp"

@@ -104,7 +104,6 @@ nn::StateDict smollm_weights(const smollm::Config &c, int intermediate, int voca
   return w;
 }
 
-// A jit() function's first call at `rows`, then its second call.
 template <class Build>
 Phases jit_call(Build build, T input, const CompileOptions &options) {
   Phases p;
@@ -131,7 +130,6 @@ Phases jit_call(Build build, T input, const CompileOptions &options) {
   return p;
 }
 
-// Adam::compile of a loss built at `rows`, its first step, then a second.
 Phases step(std::function<T()> loss_graph, std::function<std::vector<T>()> parameters,
             const CompileOptions &options) {
   Phases p;
@@ -157,8 +155,6 @@ Phases step(std::function<T()> loss_graph, std::function<std::vector<T>()> param
   return p;
 }
 
-// Kernel::compile of a whole forward pass as one kernel, its first run, then
-// a second.
 Phases one_kernel(std::function<T()> graph, const CompileOptions &options) {
   Phases p;
   auto start = Clock::now();
