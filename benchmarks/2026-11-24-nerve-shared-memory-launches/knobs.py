@@ -1,51 +1,46 @@
-"""Writes a copy of src/backends/nerve/jit.cpp or device.cpp whose launch
-layout, Ampere (QMD v3) descriptor fields and page sizes come from the
-environment, for variants.cpp and bench.cpp to link ahead of
-libintellect_core.a. Unset variables keep Nerve's; each field value given is
-libcuda's for its graph links.
+"""Writes a copy of src/backends/nerve/jit.cpp as of main b8f85e1a, or of
+device.cpp, whose launch layout, Ampere (QMD v3) descriptor fields and context
+setup come from the environment, for variants.cpp to link ahead of
+libintellect_core.a. Unset variables keep Nerve's settings; a value given
+below is libcuda's, from its traces.
 
     python3 knobs.py <jit.cpp or device.cpp> <out.cpp>
 
-NERVE_QMD_BYTES         bytes from a descriptor to its constant buffer 0 (Nerve: 256)
-NERVE_STRIDE            least bytes from one launch's descriptor to the next (Nerve: 768 here)
-NERVE_CODE_SEPARATE     1 loads the code into memory of its own, which the host does not map, through the
-                        copy engine; descriptors and constant buffers stay in control memory
-NERVE_BLOCKS_GAP        bytes left between the loaded code and the first descriptor (Nerve: 0)
+jit.cpp, each launch:
+NERVE_PREFETCH_CB_NEXT  1: a launch that starts another binds that launch's constant buffer 0 as its
+                        constant buffer 5 with CONSTANT_BUFFER_PREFETCH_POST (the fix)
 NERVE_PCAS              REQUIRE_SCHEDULING_PCAS: 1
 NERVE_TEXTURE           INVALIDATE_TEXTURE_HEADER, _SAMPLER and _DATA_CACHE: 1
-NERVE_PREFETCH_TYPE     PROGRAM_PREFETCH_TYPE: 1 is PREFTECH_POST
-NERVE_PREFETCH_EXTRA    256-byte blocks of code prefetched beyond Nerve's count, or beyond the next
-                        launch's code with NERVE_PREFETCH_NEXT
-NERVE_PREFETCH_NONE     1 prefetches no code, for diagnosis
-NERVE_LOCAL_EXTRA       bytes added to SHADER_LOCAL_MEMORY_HIGH_SIZE: 1024
+NERVE_PREFETCH_TYPE     PROGRAM_PREFETCH_TYPE: 1 (PREFTECH_POST)
+NERVE_PREFETCH_EXTRA    256-byte blocks of code prefetched beyond Nerve's count: 8
+NERVE_PREFETCH_NEXT     1: a launch that starts another prefetches that launch's code instead of its own,
+                        with PREFTECH_POST (and NERVE_PREFETCH_EXTRA more blocks)
+NERVE_PREFETCH_NONE     1: no code prefetch
 NERVE_CB0_SIZE          CONSTANT_BUFFER_SIZE of constant buffer 0 in bytes: 6400
+NERVE_EXTRA_CBUFS       1: constant buffers 1, 5 and 7 bound with libcuda's sizes (2,304, 6,400 and
+                        65,536 bytes) over the loaded code, and CONSTANT_BUFFER_PREFETCH_POST on 5
 NERVE_INTERIOR_RELEASE  the finished-stage release on interior launches: 0
-NERVE_PREFETCH_NEXT     1: a launch that starts another prefetches that launch's code after it starts
-                        (PREFTECH_POST over the next launch's code), as libcuda's graph links do
-NERVE_LINK_MEMBAR       CWD_MEMBAR_TYPE of a launch that starts the next, for diagnosis only: 0 none
-NERVE_DATA_INVALIDATE   INVALIDATE_SHADER_DATA_CACHE, for diagnosis only: 0
-NERVE_EXTRA_CBUFS       1 binds constant buffers 1, 5 and 7 with libcuda's sizes (2,304, 6,400 and 65,536
-                        bytes) over the loaded image, and CONSTANT_BUFFER_PREFETCH_POST on 5
-NERVE_SELF_COPY         SELF_COPY_ON_COMPLETION: 1
-NERVE_PREFETCH_CB_NEXT  1: a launch that starts another binds that launch's constant buffer 0 as its own
-                        constant buffer 5 with CONSTANT_BUFFER_PREFETCH_POST, as libcuda's graph links do
-NERVE_HUGE_FROM         device.cpp: GPU memory of at least this many bytes gets 2 MiB pages (Nerve: 8 MiB)
-NERVE_DEBUGGER          device.cpp: 0 attaches no GT200_DEBUGGER to the compute channel
-NERVE_SUBCONTEXT_SYNC   device.cpp: 1 makes the context share a synchronous subcontext
-NERVE_REG_419E84        device.cpp: 1 sends libcuda's firmware write of bit 0 of register 0x419e84 when
-                        the compute object is bound (SET_MME_SHADOW_SCRATCH 0..2 = 0, 1, 1, then
-                        SET_FALCON04 = 0x419e84)
-NERVE_SW_METHOD07       device.cpp: 1 sends SET_RESERVED_SW_METHOD07 = 1, as libcuda does, when the
-                        compute object is bound
-NERVE_TRAP_HANDLER      device.cpp: 1 sets SET_TRAP_HANDLER_A/B to the start of the stack memory, for
-                        diagnosis only: no exception may happen
-NERVE_PREEMPTION        device.cpp: the channel group's compute preemption mode, set as libcuda sets it
-                        (NV2080_CTRL_CMD_GR_SET_CTXSW_PREEMPTION_MODE): 0 WFI, 1 CTA, 2 CILP (libcuda's)
-NERVE_TIMESLICE         device.cpp: the channel group's timeslice in us (NVA06C_CTRL_CMD_SET_TIMESLICE): 2048
-NERVE_EXCEPTION_MASK    device.cpp: the debugger's exception mask (NV83DE_CTRL_CMD_DEBUG_SET_EXCEPTION_MASK): 0x3a
-NERVE_ADDRESS_BASE      device.cpp: the lowest GPU address Nerve gives memory, in hex (Nerve: 1000000000)
-NERVE_REG_17E2AC        device.cpp: 1 sends libcuda's write of 3 to bits 16-20 of register 0x17e2ac
-                        the same way (scratch 0, 0x30000, 0x1f0000)
+NERVE_LINK_MEMBAR       CWD_MEMBAR_TYPE of a launch that starts the next: 0 (diagnosis only)
+NERVE_DATA_INVALIDATE   INVALIDATE_SHADER_DATA_CACHE: 0 (diagnosis only; results go wrong)
+jit.cpp, layout:
+NERVE_QMD_BYTES         bytes from a descriptor to its constant buffer 0 (Nerve: 256)
+NERVE_STRIDE            least bytes from one launch's descriptor to the next (Nerve: 768 here)
+NERVE_BLOCKS_GAP        bytes between the loaded code and the first descriptor (Nerve: 0)
+NERVE_CODE_SEPARATE     1: the code goes into memory of its own, which the host does not map, through
+                        the copy engine
+device.cpp:
+NERVE_HUGE_FROM         GPU memory of at least this many bytes gets 2 MiB pages (Nerve: 8 MiB)
+NERVE_DEBUGGER          0: no GT200_DEBUGGER on the compute channel
+NERVE_SUBCONTEXT_SYNC   1: a synchronous subcontext instead of an asynchronous one
+NERVE_PREEMPTION        compute preemption mode (NV2080_CTRL_CMD_GR_SET_CTXSW_PREEMPTION_MODE): 2 (CILP)
+NERVE_TIMESLICE         channel group timeslice in us (NVA06C_CTRL_CMD_SET_TIMESLICE): 2048
+NERVE_EXCEPTION_MASK    the debugger's exception mask (NV83DE_CTRL_CMD_DEBUG_SET_EXCEPTION_MASK): 0x3a
+NERVE_REG_419E84        1: libcuda's write of bit 0 of register 0x419e84 through the context firmware
+                        (SET_MME_SHADOW_SCRATCH 0 to 2 = 0, 1, 1, then SET_FALCON04 = 0x419e84)
+NERVE_REG_17E2AC        1: libcuda's write of 3 to bits 16-20 of register 0x17e2ac the same way
+NERVE_SW_METHOD07       1: SET_RESERVED_SW_METHOD07 = 1
+NERVE_TRAP_HANDLER      1: SET_TRAP_HANDLER_A/B at the stack memory (diagnosis only: no exception may
+                        happen)
 """
 import sys
 
@@ -58,6 +53,10 @@ def env(name, default):
 
 def when(name, statement):
     return f'      if (std::getenv("{name}")) {statement}\n'
+
+
+def post(slot):
+    return f"set(q.data(), qmd::Field{{{1073 + 64 * slot}, {1073 + 64 * slot}}}, 1);"
 
 
 jit_edits = [
@@ -83,17 +82,16 @@ jit_edits = [
      f"  const std::uint32_t once_every_sm_sees_its_writes = {env('NERVE_LINK_MEMBAR', 'qmd::CWD_MEMBAR_TYPE_L1_MEMBAR')};"),
     ("      if (i + 1 < active.size()) {\n        start_next(q.data(), format, descriptor_address + stride);\n"
      "        write_when_finished(",
-     when("NERVE_PCAS", f"set(q.data(), qmd::Field{{140, 140}}, {env('NERVE_PCAS', 0)});") +
-     when("NERVE_TEXTURE", f"for (unsigned bit : {{186u, 187u, 188u}}) set(q.data(), qmd::Field{{bit, bit}}, {env('NERVE_TEXTURE', 0)});") +
-     when("NERVE_PREFETCH_TYPE", f"set(q.data(), qmd::Field{{1651, 1650}}, {env('NERVE_PREFETCH_TYPE', 0)});") +
+     when("NERVE_PCAS", "set(q.data(), qmd::Field{140, 140}, 1);") +
+     when("NERVE_TEXTURE", "for (unsigned bit : {186u, 187u, 188u}) set(q.data(), qmd::Field{bit, bit}, 1);") +
+     when("NERVE_PREFETCH_TYPE", "set(q.data(), qmd::Field{1651, 1650}, 1);") +
      when("NERVE_PREFETCH_EXTRA",
           f"set(q.data(), format.program_prefetch_size, std::min<std::uint64_t>((k.text_bytes >> 8) + {env('NERVE_PREFETCH_EXTRA', 0)}, 0x1ff));") +
      when("NERVE_PREFETCH_NONE", "set(q.data(), format.program_prefetch_size, 0);") +
-     when("NERVE_LOCAL_EXTRA", f"set(q.data(), format.shader_local_memory_high_size, state->stack_bytes + {env('NERVE_LOCAL_EXTRA', 0)});") +
      when("NERVE_EXTRA_CBUFS",
           "{ constant_buffer(1, control.address, 2304); constant_buffer(5, control.address, 6400); "
-          "constant_buffer(7, control.address, 65536); set(q.data(), qmd::Field{1073 + 5 * 64, 1073 + 5 * 64}, 1); }") +
-     when("NERVE_DATA_INVALIDATE", f"set(q.data(), qmd::Field{{189, 189}}, {env('NERVE_DATA_INVALIDATE', 1)});") +
+          f"constant_buffer(7, control.address, 65536); {post(5)} }}") +
+     when("NERVE_DATA_INVALIDATE", "set(q.data(), qmd::Field{189, 189}, 0);") +
      when("NERVE_PREFETCH_NEXT",
           "if (i + 1 < active.size()) { const CubinKernel &n = cubin.kernels.at(active[i + 1]->entry_name); "
           "set(q.data(), format.program_prefetch_addr, code_base + n.text_offset); "
@@ -101,9 +99,7 @@ jit_edits = [
           "set(q.data(), qmd::Field{1651, 1650}, 1); }") +
      when("NERVE_PREFETCH_CB_NEXT",
           "if (i + 1 < active.size()) { const CubinKernel &n = cubin.kernels.at(active[i + 1]->entry_name); "
-          "constant_buffer(5, descriptor_address + stride + qmd_bytes, n.constant0.size()); "
-          "set(q.data(), qmd::Field{1073 + 5 * 64, 1073 + 5 * 64}, 1); }") +
-     when("NERVE_SELF_COPY", f"set(q.data(), qmd::Field{{158, 158}}, {env('NERVE_SELF_COPY', 0)});") +
+          f"constant_buffer(5, descriptor_address + stride + qmd_bytes, n.constant0.size()); {post(5)} }}") +
      when("NERVE_CB0_SIZE", f"set(q.data(), format.constant_buffer_size.at(0), {env('NERVE_CB0_SIZE', 0)});") +
      "      if (i + 1 < active.size()) {\n        start_next(q.data(), format, descriptor_address + stride);\n"
      f"        if ({env('NERVE_INTERIOR_RELEASE', 1)}) write_when_finished("),
@@ -116,16 +112,13 @@ device_edits = [
     ("  const bool huge = bytes >= 4 * huge_page;\n", f"  const bool huge = bytes >= std::uint64_t{huge_from};\n"),
     ("  debugger = rm_alloc(device, GT200_DEBUGGER, &attach, \"attaching a debugger\");\n",
      f"  if ({env('NERVE_DEBUGGER', 1)}) debugger = rm_alloc(device, GT200_DEBUGGER, &attach, \"attaching a debugger\");\n"),
-    ("constexpr std::uint64_t address_base = 0x1000000000ull, address_bytes = (1ull << 40) - address_base;\n",
-     "const std::uint64_t address_base = std::getenv(\"NERVE_ADDRESS_BASE\") ? std::strtoull(std::getenv(\"NERVE_ADDRESS_BASE\"), nullptr, 16) : 0x1000000000ull,\n"
-     "                    address_bytes = (1ull << 40) - 0x1000000000ull;\n"),
     ("  compute.bound = true;\n",
      "  if (!compute.bound) {\n"
      "    Commands r;\n"
-     f"    if ({env('NERVE_REG_419E84', 0)}) r.add(SUBCHANNEL_COMPUTE, 0x3400, {{0, 1, 1}}), r.add(SUBCHANNEL_COMPUTE, 0x510, {{0x419e84}});\n"
-     f"    if ({env('NERVE_REG_17E2AC', 0)}) r.add(SUBCHANNEL_COMPUTE, 0x3400, {{0, 0x30000, 0x1f0000}}), r.add(SUBCHANNEL_COMPUTE, 0x510, {{0x17e2ac}});\n"
-     f"    if ({env('NERVE_SW_METHOD07', 0)}) r.add(SUBCHANNEL_COMPUTE, 0x23c, {{1}});\n"
-     f"    if ({env('NERVE_TRAP_HANDLER', 0)}) r.add(SUBCHANNEL_COMPUTE, 0x25f8, {{high(grown.address), low(grown.address)}});\n"
+     "    if (std::getenv(\"NERVE_REG_419E84\")) r.add(SUBCHANNEL_COMPUTE, 0x3400, {0, 1, 1}), r.add(SUBCHANNEL_COMPUTE, 0x510, {0x419e84});\n"
+     "    if (std::getenv(\"NERVE_REG_17E2AC\")) r.add(SUBCHANNEL_COMPUTE, 0x3400, {0, 0x30000, 0x1f0000}), r.add(SUBCHANNEL_COMPUTE, 0x510, {0x17e2ac});\n"
+     "    if (std::getenv(\"NERVE_SW_METHOD07\")) r.add(SUBCHANNEL_COMPUTE, 0x23c, {1});\n"
+     "    if (std::getenv(\"NERVE_TRAP_HANDLER\")) r.add(SUBCHANNEL_COMPUTE, 0x25f8, {high(grown.address), low(grown.address)});\n"
      "    if (r.count) queue(r, configuring, {}), drain();\n"
      "  }\n"
      "  compute.bound = true;\n"),
