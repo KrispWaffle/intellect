@@ -44,6 +44,7 @@ leaves a directory under `src/` without its own row.
 | `src/cli/source_runner*` | `examples` |
 | `src/viz/` | `viz` |
 | `src/support/` | `jit`, `cli` |
+| `src/support/mapped_file*`, `src/frontend/state_dict*` | `nn`, `execution`, `hardware` |
 | `tests/support/` | `unit`, `backend`, `schedule`, `fuzz`, `jit` |
 | `tests/support/cuda_*` | `cuda`, `hardware` |
 | `tests/support/gpu_*` | `fuzz`, `webgpu`, `hardware` |

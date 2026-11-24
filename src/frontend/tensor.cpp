@@ -2,6 +2,7 @@
 #include "compiler/graph.hpp"
 #include "compiler/kernel.hpp"
 #include "compiler/kernel_internal.hpp"
+#include "support/mapped_file.hpp"
 #include <algorithm>
 #include <atomic>
 #include <bit>
@@ -430,7 +431,8 @@ static std::shared_ptr<Tensor> make_binary_op(Op opcode,
 std::int64_t Tensor::numel() const { return element_count(shape); }
 
 bool Tensor::has_storage() const {
-  const size_t held = stored == StorageType::F32 ? storage.size() : narrow.size();
+  const size_t held = in_file ? in_file->bytes.size() / storage_bytes(stored)
+                              : stored == StorageType::F32 ? storage.size() : narrow.size();
   return op == Op::ARRAY && held == static_cast<size_t>(numel());
 }
 
@@ -444,6 +446,8 @@ std::span<const float> Tensor::values() const {
                            "widen() it to float32");
   if (!has_storage())
     throw std::logic_error("values() of an ARRAY placeholder without storage");
+  if (in_file)
+    return {reinterpret_cast<const float *>(in_file->bytes.data()), in_file->bytes.size() / sizeof(float)};
   return storage;
 }
 
@@ -452,14 +456,40 @@ std::span<const std::byte> Tensor::bytes() const {
     throw std::logic_error("bytes() needs an ARRAY Tensor, not " + op_to_str(op));
   if (!has_storage())
     throw std::logic_error("bytes() of an ARRAY placeholder without storage");
+  if (in_file)
+    return in_file->bytes;
   return stored == StorageType::F32 ? std::as_bytes(std::span(storage))
                                     : std::as_bytes(std::span(narrow));
 }
 
 std::span<float> Tensor::values() {
-  std::as_const(*this).values();
+  const auto held = std::as_const(*this).values();
   ++version;
-  return storage;
+  if (in_file)
+    in_file->written = true;
+  return {const_cast<float *>(held.data()), held.size()};
+}
+
+std::shared_ptr<Tensor> tensor_detail::mapped(std::vector<int> shape, StorageType type,
+                                              std::span<std::byte> bytes,
+                                              std::shared_ptr<const MappedFile> file) {
+  auto array = std::make_shared<Tensor>(Op::ARRAY, std::move(shape));
+  const size_t size = storage_bytes(type);
+  if (!file || bytes.empty() || bytes.size() != static_cast<size_t>(array->numel()) * size ||
+      reinterpret_cast<std::uintptr_t>(bytes.data()) % size)
+    throw std::logic_error("mapped() needs the aligned bytes of a nonempty tensor in a mapped file");
+  array->stored = type;
+  array->in_file = {std::move(file), bytes, false};
+  return array;
+}
+
+bool tensor_detail::drops_host_pages(const Tensor &array) {
+  return array.in_file && !array.in_file->written;
+}
+
+void tensor_detail::drop_host_pages(const Tensor &array) {
+  if (drops_host_pages(array))
+    array.in_file->file->drop(array.in_file->bytes);
 }
 
 void Tensor::render(genType type) {

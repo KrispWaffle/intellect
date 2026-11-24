@@ -11,7 +11,7 @@ change ([one model on two devices](../../docs/api.md#one-model-on-two-devices)).
 | File | What |
 |---|---|
 | `decode.cpp` | loads the bf16 checkpoint, compiles SmolLM2's cached decode step, prefills an 18-token chat prompt, decodes `--tokens` greedy tokens to warm up, then times `--rounds` rounds of `--tokens` tokens. `--gpu-layers N` puts the last N layers on the GPU and the rest on the CPU, and `BEGIN:END` a range. `--logits FILE` writes every step's logits and `--compare FILE` checks them against another run's |
-| `run.sh` | holds the machine's quiet and GPU locks, then runs each side in 3 processes, taking turns: CPU, CUDA, CUDA split, and WebGPU and WebGPU split when `INTELLECT_DAWN` is set. It samples the GPU's used memory every 0.2 s, and every process compares its logits with the first CPU process's. It ends with one profiled process each for the CPU, CUDA and the CUDA split |
+| `run.sh` | holds the machine's quiet and GPU locks, then runs each side in 3 processes, taking turns (into `$OUT` when that is set, for a later comparison): CPU, CUDA, CUDA split, and WebGPU and WebGPU split when `INTELLECT_DAWN` is set. It samples the GPU's used memory every 0.2 s, and every process compares its logits with the first CPU process's. It ends with one profiled process each for the CPU, CUDA and the CUDA split |
 | `results.txt` | its output. In the profile at the end, a `function` row times each whole call and its `program` row the call's stages alone |
 
 ```sh
@@ -39,7 +39,9 @@ GPU job ran: the script held the quiet lock exclusively.
 GPU memory is the whole card's used memory from `nvidia-smi`, which was 18 MiB
 before the run. Host memory is the process's peak from `/usr/bin/time`. The
 host keeps every weight in each row, because the checkpoint's tensors stay
-loaded after a GPU function uploads its own.
+loaded after a GPU function uploads its own. Since #189 they do not:
+[2026-11-24-mapped-weights](../2026-11-24-mapped-weights) runs this script
+before and after that change.
 
 Every process printed the same 128 tokens. At each of the 128 positions, every
 logit of the GPU and split runs was within 1.14e-6 of the position's largest

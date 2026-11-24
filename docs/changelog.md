@@ -219,6 +219,19 @@ collapsed. -->
 
     ### Performance
 
+    - `nn::load` maps the checkpoint file on Linux and macOS instead of reading
+      it, as llama.cpp does, and a CUDA, Nerve or WebGPU kernel or program that
+      keeps its copy of a mapped tensor asks the OS to take the tensor's host
+      pages back. Weights that live on a GPU no longer cost host memory: with
+      SmolLM2-1.7B on an RTX 5070, a CUDA decode's process peaks at 0.74 GiB
+      instead of 3.79 GiB, and one with 12 of 24 layers
+      [placed](api.md#one-model-on-two-devices) on the GPU at 2.49 GiB instead of
+      3.99 GiB, at the same tokens per second. A loaded tensor stays readable
+      and writable; a write changes the process's copy, never the file. A file
+      must not be truncated or overwritten in place while tensors loaded from
+      it are alive, though `save` over it is safe. See
+      [checkpoint files](api.md#checkpoint-files).
+      ([#320](https://github.com/KrispWaffle/intellect/pull/320))
     - A schedule search compiles a batch's new C, LLVM and assembly plans at once,
       `ScheduleSearchOptions::compile_jobs` at a time (a quarter of the hardware
       threads, 1 to 4), then checks and times them one at a time as before: a first C

@@ -186,6 +186,7 @@ void ProgramExecutor::upload_inputs(std::span<const program_detail::ProgramUploa
     } else if (p.bytes[id]) {
       p.device->upload(p.slots[s].address(), input.data(), p.bytes[id]);
     }
+    tensor_detail::drop_host_pages(tensor);
     p.uploaded[id] = p.ready[s] = true;
     p.versions[id] = captured ? std::optional(tensor.version) : std::nullopt;
   }

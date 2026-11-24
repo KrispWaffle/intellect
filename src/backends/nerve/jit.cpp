@@ -482,6 +482,7 @@ void NerveKernel::run_into(std::span<float> output) const {
     if (tensor && last.tensor == tensor && last.version == tensor->version) continue;
     k.uploads[i] = {};
     device.upload(k.own[i], data[i], b.byte_size);
+    if (tensor) tensor_detail::drop_host_pages(*tensor);
     k.uploads[i] = {tensor, tensor ? tensor->version : 0};
   }
   k.launch(k.own);
