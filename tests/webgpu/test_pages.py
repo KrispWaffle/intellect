@@ -70,6 +70,9 @@ window.Worker = class extends Worker {
 };
 </script>"""
 
+# The error event of a worker whose script or an import did not load.
+UNLOADED = {"type": "Event", "message": None, "filename": None, "lineno": None}
+
 YEAR = 365 * 24 * 3600
 
 
@@ -224,6 +227,14 @@ def main():
                             f"worker error events {got and got['workerErrors']}")
         elif got["enabled"]:
             failures.append(f"{case}: the form is enabled after the error")
+        elif case.endswith("without its runtime") and got["workerErrors"] != [UNLOADED]:
+            failures.append(f"{case}: worker error events {got['workerErrors']}, expected [{UNLOADED}]")
+    for page in PAGES:
+        if not any(f'"GET /{page}-no-runtime/intellect-webgpu.js HTTP/1.1" 404' in line for line in server.log):
+            failures.append(f"{page} without its runtime: the server's log has no 404 for intellect-webgpu.js")
+    netlog = netlog_events(args.scratch / "netlog.json")
+    if netlog[0].startswith("no NetLog"):
+        failures.append(netlog[0])
     assert not failures, "\n".join(failures) + evidence(server, args.scratch)
     print(f"{len(report)} page loads reported their errors with the form disabled")
 
