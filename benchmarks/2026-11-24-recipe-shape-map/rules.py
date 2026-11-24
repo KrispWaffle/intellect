@@ -1,12 +1,12 @@
 #!/usr/bin/env python3
 """Times candidate rules for the cut-offs the map called wrong.
 
-    python3 rules.py [--set first|tree|tile16|rtx5070] [--out DIR] [--gap S] [--cpus CPUS]
+    python3 rules.py [--set first|tree|tile16|rtx5070] --out DIR [--gap S] [--cpus CPUS]
 
 For every cell where the chosen set (--set) has a plan, times Default's plan
 and each of the set's plans together, with shape_map's
 `time` command, a cell per lock hold as run_map.py does. Writes rules.csv in
-DIR (default: rules/ here), resuming as run_map.py does. Each candidate is
+DIR, resuming as run_map.py does. Each candidate is
 labelled by its rule; a plan two rules share is timed once, under the first
 label.
 """
@@ -14,6 +14,7 @@ import argparse
 import csv
 import io
 import os
+import signal
 import subprocess
 import sys
 import time
@@ -75,8 +76,15 @@ def strided_plans(cell):
     return [("tree", "group(1,32)"), ("blocks32", "local(0,32)"), ("blocks16", "local(0,16)")]
 
 
+def half_cap(cell):
+    if not default_tree(cell):
+        return []
+    text = tree_text(tree_lanes(cell[1], cell[2], 16, 32768))
+    return [] if text == tree_text(tree_lanes(cell[1], cell[2], 16)) else [("half_cap", text)]
+
+
 def rtx5070(cell):
-    return strided_plans(cell) or main_plan(cell)
+    return strided_plans(cell) or main_plan(cell) or half_cap(cell)
 
 
 def candidates(cell):
@@ -88,7 +96,7 @@ def candidates(cell):
     if layout == "strided" and o in (512, 1024) and t >= 128:
         found += [("blocks32", "local(0,32)"), ("blocks16", "local(0,16)")]
     if layout == "trailing" and t == 16 and o >= 128:
-        found += [(f"tile{n}x16", f"local(0,{n})+share(2,16)") for n in (32, 64, 128) if o % n == 0]
+        found += [(f"tile{n}x16", f"local(0,{n})+share(2,16)") for n in (32, 64, 128) if o % n == 0 and o > n]
     return found
 
 
@@ -97,11 +105,13 @@ def main():
     parser.add_argument("--set", choices=("first", "tree", "tile16", "rtx5070"), default="first",
                         help="first: the first round's rules; tree: the tree's sizes; "
                              "tile16: main's plan of the cells the 16-term tile changed; "
-                             "rtx5070: tile16 and the strided plans, for the RTX 5070")
-    parser.add_argument("--out", default=str(run_map.HERE / "rules"))
+                             "rtx5070: tile16, the strided plans and the half-cap trees, for the RTX 5070")
+    parser.add_argument("--out", required=True,
+                        help="a directory for this set on this device; reuse it only to resume that run")
     parser.add_argument("--gap", type=float, default=2)
     parser.add_argument("--cpus", default="0-15")
     a = parser.parse_args()
+    signal.signal(signal.SIGTERM, lambda *_: sys.exit(143))
     out_dir = Path(a.out)
     out_dir.mkdir(parents=True, exist_ok=True)
     out = out_dir / "rules.csv"

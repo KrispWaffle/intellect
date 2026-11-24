@@ -199,16 +199,16 @@ the 1.10 line is that soft there. The regions themselves do not move.
 Card #182's second pull request. `rules.py` times candidate rules for the
 three regions the map called wrong. For each cell a rule changes, it runs
 Default's plan and the rule's plans in one checked window, a cell per lock
-hold. One pass of each set, fixed beforehand. A rule is adopted where it
-cuts the total time of the cells it changes by 5% or more and slows no cell
-by more than 5%.
+hold. One pass of each set, fixed beforehand. For the tree's sizes the bar
+was fixed before the set ran: the total time of all 244 cells whose plan is
+a tree falls by 5% or more, and no cell slows by more than 5%.
 
 | Set | Files | Outcome |
 |---|---|---|
 | `first`: trees of 1 to 8 terms per lane, 16- and 32-thread blocks for strided sums of 512 and 1,024 outputs, tiles of 16-term chunks | `rules/` | The tile of 64 outputs by 16 terms beat Default on every cell from 2,048 outputs. Every smaller terms-per-lane slowed some cell by 1.21 to 1.85 and raised the total. Blocks for strided sums ran 512 outputs of 2,048 to 16,384 terms 1.61 to 1.79 times slower |
-| `tree`: the tree's sizing with 1 to 16 terms per lane and a cap of 16,384 to 65,536 threads | `rules/tree/` | No size clears the bar. The best, half the thread cap, saves 3.0% of the 244 tree cells' total and slows none by more than 2.6%, the same as Default timed against itself in those windows. The tree's sizing stays |
+| `tree`: the tree's sizing with 1 to 16 terms per lane and a cap of 16,384 to 65,536 threads | `rules/tree/` | No size clears the bar. The best, half the thread cap (32,768), saves 3.0% of the 244 tree cells' total. Over the 48 cells whose plan it changes it saves 5.3%, 2,401 to 2,274 us, and slows none by more than 0.5% |
 | `tile16`: main's plan beside the branch's on the cells the 16-term tile changes | `rules/tile16/` | the before and after below |
-| `rtx5070`: `tile16`, and the 32-lane tree, 16- and 32-thread blocks on strided sums of 256, 512, 768 and 1,024 outputs from 128 terms | `rtx3060ti/` here; the RTX 5070's from the handback | the strided rule waits for the RTX 5070 |
+| `rtx5070`: `tile16`; the 32-lane tree, 16- and 32-thread blocks on strided sums of 256, 512, 768 and 1,024 outputs from 128 terms; the half-cap trees | `rtx3060ti/` here; the RTX 5070's from the handback | the strided rule and the half cap wait for the RTX 5070 |
 
 **Adopted: a sum or mean of 16 terms over trailing axes takes the reduction
 tile as one 16-term chunk**, `reduction_tile(stage, 64, 16)`, under the
@@ -230,10 +230,20 @@ window (`rules/tile16/`):
 | 131,072 | scalar | 25.285 | 23.849 | 0.94 |
 | 262,144 | scalar | 46.630 | 45.168 | 0.97 |
 
-**Not adopted, settled by measurement: the tree's size.** The best trees
-for few outputs vary from cell to cell without a pattern one rule follows
-(`rules/tree/`). Their region keeps 43 cells well outside, worst 1.56, all
-kernels of 2 to 7 us but `strided,128,65536` and `strided,128,32768`.
+**Not adopted, settled by measurement: fewer terms per lane in a tree.**
+The best trees for few outputs vary from cell to cell without a pattern one
+rule follows (`rules/tree/`): every terms-per-lane from 1 to 8 slows some
+cell by 1.21 to 1.86 and raises the total. Their region keeps 43 cells well
+outside, worst 1.56, all kernels of 2 to 7 us but `strided,128,65536` and
+`strided,128,32768`.
+
+**Waiting for the RTX 5070: half the tree's thread cap.** It misses the bar
+over all tree cells. Over the 48 cells it changes it saved 5.3% in
+`rules/tree/` and 4.3% in a second pass (`rtx3060ti/`, 2,386 to 2,284 us),
+with no cell more than 0.6% slower: at the line. The cap of
+65,536 threads came from RTX 5070 measurements (`docs/performance.md`), so
+it changes only if that GPU loses nothing on the same 48 cells, which the
+`rtx5070` set times.
 
 **Waiting for the RTX 5070: strided sums of 512 to 1,024 outputs.** On this
 GPU (`rtx3060ti/`) blocks beat the 32-lane tree by 1.12 to 2.02 at 128 to 512

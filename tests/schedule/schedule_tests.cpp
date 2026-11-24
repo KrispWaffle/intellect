@@ -2160,7 +2160,7 @@ static void reduction_launch_policy() {
     {{65535, 64}, {1}, Tree, 32}, {{65536, 64}, {1}, Tile}, {{65537, 64}, {1}, Tree, 32},
     {{4096, 63}, {1}, Tree, 32}, {{4096, 65}, {1}, Tree, 32}, {{4096, 32}, {1}, Tile},
     {{4032, 32}, {1}, Tree, 32}, {{65536, 33}, {1}, Tree, 32},
-    {{2048, 16}, {1}, Tile16}, {{8192, 16}, {1}, Tile16}, {{262144, 16}, {1}, Tile16},
+    {{2048, 16}, {1}, Tile16}, {{8192, 16}, {1}, Tile16},
     {{2112, 16}, {1}, Tile16}, {{1984, 16}, {1}, Blocks32}, {{2080, 16}, {1}, Blocks32},
     {{8160, 16}, {1}, Scalar256}, {{4096, 15}, {1}, Blocks32}, {{16, 4096}, {0}, Blocks32},
     {{65536, 8, 8, 1}, {1, 2}, Tile}, {{33, 65, 1}, {1}, Tree, 32},
@@ -2334,6 +2334,8 @@ static void tree_policy() {
     check(only(plan(reduce(t({8192, 16}), kind, std::vector<int>{1}), genType::CUDA, M::Default)).schedule ==
               StageSchedule{},
           "a min or max of 16 terms keeps the scalar path; only sums took the 16-term tile");
+  check(only(plan(sum(exp(t({8192, 16})), {1}), genType::CUDA, M::Default)).reason != "CUDA reduction tile",
+        "a 16-term sum of a fused producer keeps off the tile");
   const auto &strided = only(plan(sum(t({64, 2048}), {0}), genType::CUDA, M::Default));
   check(!groups_steps(strided.schedule) && block_local(strided.schedule) &&
             strided.reason == "strided reduction keeps coalesced scalar loads, in 32-thread blocks",

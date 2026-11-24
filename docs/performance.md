@@ -2420,12 +2420,12 @@ it takes no longer reassociates. Times, both passes and the analysis are in
 [benchmarks/2026-11-14-cuda-reductions](https://github.com/KrispWaffle/intellect/tree/main/benchmarks/2026-11-14-cuda-reductions).
 
 A sum or mean of 16 terms takes the tile as one chunk from 2,048 outputs, by
-the same 128 outputs per term. The
-[shape map](https://github.com/KrispWaffle/intellect/tree/main/benchmarks/2026-11-24-recipe-shape-map)
-found that tile, or one of 32 outputs, the fastest plan there on an RTX 3060
-Ti. From 2,048 to 262,144 outputs it ran in 0.57 to 0.97 of the time of the
-32-thread blocks or scalar path `Default` planned before, 6.75 against 3.88 us
-at 32,768 outputs. Only sums were timed at that length.
+the same 128 outputs per term. On an RTX 3060 Ti, timed in one window
+beside the 32-thread blocks or scalar path `Default` planned before, it ran
+in 0.57 to 0.97 of their time on all eight shapes from 2,048 to 262,144
+outputs, 3.88 against 6.75 us at 32,768
+([the shape map's recipe change](https://github.com/KrispWaffle/intellect/tree/main/benchmarks/2026-11-24-recipe-shape-map)).
+Only sums were timed at that length.
 
 ## CUDA tree reductions
 
