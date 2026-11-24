@@ -382,8 +382,8 @@ into a folder:
 `runtime_inputs` names the inputs a page sets on each run, such as token ids,
 each tensor under one name. Every other input is stored with the values it
 holds. An [f16 or bf16 input](operations.md#narrow-inputs) is stored as
-`F16` or `BF16` with its bits unchanged, and a u8 or u4 input as `U8`, a
-one-dimensional tensor of its bytes. Its buffer in `NAME.json` names its
+`F16` or `BF16` with its bits unchanged, and a u8, u4, e2m1, e4m3 or e8m0
+input as `U8`, a one-dimensional tensor of its bytes. Its buffer in `NAME.json` names its
 `storage` and its number of `elements`; the runtime checks the stored
 tensor's size against them and uploads its bytes as they are, and the kernels
 widen each element as they load it, so the page holds the weights in a half,
@@ -655,7 +655,7 @@ implementation that keeps them. Infinities, NaN and the sign of zero have the la
 has in WGSL. Every normal value is exact. On the adapters below, every pattern
 of both types keeps its bits. `execution.storage_webgpu` reads every pattern of each type, and
 every u8, u4, e2m1, e4m3 and e8m0 code, bit for bit on an RTX 5070 with Vulkan on Linux, and
-`webgpu.browser` reads those of f16, bf16, u8 and u4 in Chromium 141 on the same GPU, and on SwiftShader. A stage widens each element
+`webgpu.browser` does in Chromium 141 on the same GPU, and on SwiftShader. A stage widens each element
 once where several lanes of an output block read it, and once per workgroup
 where its invocations share it ([output blocks](#output-blocks)).
 

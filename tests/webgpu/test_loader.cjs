@@ -141,6 +141,15 @@ async function main() {
     assert.equal(scopesLeft(), 0, `${piece}-byte pieces: no error scope stays pushed`);
   }
 
+  for (const [storage, elements] of [['e2m1', 9], ['e4m3', 5], ['e8m0', 5]]) {
+    serve(file, 4093);
+    const codes = structuredClone(meta);
+    Object.assign(codes.buffers[4], { storage, elements });
+    const { device, buffers } = recordingDevice();
+    await loadKernel('k', { device, meta: codes, base: 'http://x/' });
+    assert.deepEqual(buffers[4].bytes, padded(nibbles, 8), `${elements} ${storage} codes keep their 5 bytes, padded`);
+  }
+
   const uncounted = structuredClone(meta);
   for (const b of uncounted.buffers) delete b.elements;
   serve(file, 4093);

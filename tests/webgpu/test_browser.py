@@ -30,6 +30,9 @@ ODD_BF16 = [0x3F80, 0xC040, 0x3E20, 0x4049, 0xBF00]
 ODD_X = [1.0, 2.0, -4.0, 0.5, 3.0]
 ODD_U4 = [(5 * i + 3) % 16 for i in range(17)]
 ODD_U4_BYTES = [ODD_U4[i] | (ODD_U4[i + 1] << 4 if i + 1 < len(ODD_U4) else 0) for i in range(0, len(ODD_U4), 2)]
+E2M1_BYTES = [c | (c + 1) << 4 for c in range(0, 16, 2)]
+# Exponent and mantissa bits.
+FLOAT_FORMATS = {"f16": (5, 10), "bf16": (8, 7), "e2m1": (2, 1), "e4m3": (4, 3)}
 
 
 def floats(values):
@@ -40,12 +43,16 @@ def float_bits(value):
     return struct.unpack("<I", struct.pack("<f", value))[0]
 
 
-def widened_bits(h, storage):
-    mantissa_bits = 10 if storage == "f16" else 7
-    exponent_bits = 15 - mantissa_bits
+def widened_bits(code, storage):
+    if storage == "e8m0":
+        return 0x7FC00000 if code == 255 else float_bits(math.ldexp(1, code - 127))
+    exponent_bits, mantissa_bits = FLOAT_FORMATS[storage]
     bias = (1 << (exponent_bits - 1)) - 1
-    sign, exponent, mantissa = h >> 15, (h >> mantissa_bits) & ((1 << exponent_bits) - 1), h & ((1 << mantissa_bits) - 1)
-    if exponent == (1 << exponent_bits) - 1:
+    sign, exponent = code >> (exponent_bits + mantissa_bits), (code >> mantissa_bits) & ((1 << exponent_bits) - 1)
+    mantissa = code & ((1 << mantissa_bits) - 1)
+    if storage == "e4m3" and code & 0x7F == 0x7F:
+        return sign << 31 | 0x7FF00000
+    if storage in ("f16", "bf16") and exponent == (1 << exponent_bits) - 1:
         return sign << 31 | 0x7F800000 | mantissa << (23 - mantissa_bits)
     magnitude = (math.ldexp(mantissa, 1 - bias - mantissa_bits) if exponent == 0
                  else math.ldexp(mantissa + (1 << mantissa_bits), exponent - bias - mantissa_bits))
@@ -82,6 +89,10 @@ int main() {{
   export_webgpu(generate(packed({{256}}, StorageType::U8, bytes), {{genType::WGSL, "u8_copy"}}), out);
   auto odd_u4 = packed({{{len(ODD_U4)}}}, StorageType::U4, {{{", ".join(map(str, ODD_U4_BYTES))}}});
   export_webgpu(generate(odd_u4, {{genType::WGSL, "u4_odd"}}), out);
+  auto e2m1 = packed({{16}}, StorageType::E2M1, {{{", ".join(map(str, E2M1_BYTES))}}});
+  export_webgpu(generate(e2m1, {{genType::WGSL, "e2m1_copy"}}), out);
+  export_webgpu(generate(packed({{256}}, StorageType::E4M3, bytes), {{genType::WGSL, "e4m3_copy"}}), out);
+  export_webgpu(generate(packed({{256}}, StorageType::E8M0, bytes), {{genType::WGSL, "e8m0_copy"}}), out);
 }}
 """
 
@@ -156,7 +167,10 @@ def expected():
             "f16_shared": [[widened_bits(h, "f16") for h in range(65536) for _ in range(4)]],
             "odd_bf16": [odd],
             "u8_copy": [[float_bits(c) for c in range(256)]],
-            "u4_odd": [[float_bits(c) for c in ODD_U4]]}
+            "u4_odd": [[float_bits(c) for c in ODD_U4]],
+            "e2m1_copy": [[widened_bits(c, "e2m1") for c in range(16)]],
+            "e4m3_copy": [[widened_bits(c, "e4m3") for c in range(256)]],
+            "e8m0_copy": [[widened_bits(c, "e8m0") for c in range(256)]]}
 
 
 def differences(outputs, reference):
@@ -271,7 +285,9 @@ def main():
     for name, storage, dtype, count, size in [("f16_copy", "f16", "F16", 65536, 131072),
                                               ("bf16_copy", "bf16", "BF16", 65536, 131072),
                                               ("odd_bf16", "bf16", "BF16", 5, 10), ("u8_copy", "u8", "U8", 256, 256),
-                                              ("u4_odd", "u4", "U8", len(ODD_U4), len(ODD_U4_BYTES))]:
+                                              ("u4_odd", "u4", "U8", len(ODD_U4), len(ODD_U4_BYTES)),
+                                              ("e2m1_copy", "e2m1", "U8", 16, 8), ("e4m3_copy", "e4m3", "U8", 256, 256),
+                                              ("e8m0_copy", "e8m0", "U8", 256, 256)]:
         meta = json.loads((out / f"{name}.json").read_text(encoding="utf-8"))
         narrow = [b for b in meta["buffers"] if b.get("storage")]
         assert [(b["storage"], b["bytes"], b["elements"]) for b in narrow] == [(storage, (size + 3) // 4 * 4, count)], \
@@ -287,7 +303,8 @@ def main():
     (out / "runs.json").write_text(json.dumps({"rows": [{"x": sum(x, [])} for x in X_RUNS],
                                                "counter": [{"step": step} for step in STEP_RUNS],
                                                "f16_copy": [{}], "bf16_copy": [{}], "f16_shared": [{}],
-                                               "odd_bf16": [{"x": ODD_X}], "u8_copy": [{}], "u4_odd": [{}]}),
+                                               "odd_bf16": [{"x": ODD_X}], "u8_copy": [{}], "u4_odd": [{}],
+                                               "e2m1_copy": [{}], "e4m3_copy": [{}], "e8m0_copy": [{}]}),
                                    encoding="utf-8")
     server = Server(out)
     try:
@@ -300,7 +317,8 @@ def main():
         print(f"the page matched on {report['adapter']}")
 
         for name, run, element in [("rows", 1, 3), ("f16_copy", 0, 0x7C01), ("bf16_copy", 0, 0x0001),
-                                   ("f16_shared", 0, 4 * 0x0001), ("u4_odd", 0, len(ODD_U4) - 1)]:
+                                   ("f16_shared", 0, 4 * 0x0001), ("u4_odd", 0, len(ODD_U4) - 1), ("e2m1_copy", 0, 8),
+                                   ("e4m3_copy", 0, 0xFF), ("e8m0_copy", 0, 0)]:
             wrong = copy.deepcopy(reference)
             wrong[name][run][element] += 1
             try:

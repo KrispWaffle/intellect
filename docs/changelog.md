@@ -94,7 +94,8 @@ collapsed. -->
       `nn::load` keeps F8_E4M3 tensors as e4m3, and U8 tensors as e2m1 codes or
       e8m0 scales when its `integers` callback names them, since the file does
       not say, so Inkling-2-Mini's NVFP4 and MXFP8 experts load at their own
-      size; `nn::save` writes them back as F8_E4M3 and U8.
+      size; `nn::save` writes them back as F8_E4M3 and U8, and `export_webgpu`
+      writes them for the page to upload unchanged.
     - **u8 and u4 inputs:** `packed(shape, StorageType::U4, bytes)` makes an input
       that keeps 4-bit unsigned integers two to a byte, low nibble first as MLX
       packs them, and `StorageType::U8` one to a byte. C, LLVM, CUDA, Nerve and

@@ -13,9 +13,10 @@
 //                              module, its named inputs and its output
 //   <kernel_name>.safetensors  the values of its other inputs: an f16 or bf16
 //                              input as F16 or BF16 with its bits unchanged,
-//                              and a u8 or u4 input as U8, one byte for each
-//                              of its bytes(), which the kernels widen as
-//                              they load; a float32 input as float16 when
+//                              and an input of 8 bits or fewer, such as u4
+//                              or e4m3, as U8, one byte for each of its
+//                              bytes(), which the kernels widen as they
+//                              load; a float32 input as float16 when
 //                              float16 holds each of its values bit for bit,
 //                              else as float32
 //   intellect-webgpu.js        the runtime that loads and runs them

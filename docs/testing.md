@@ -831,8 +831,8 @@ properties.
   load and fails then under `INTELLECT_REQUIRE_WEBGPU_TESTS`.
   `webgpu.export`: the files `export_webgpu` writes, its float16
   rules, f16 and bf16 inputs written with their own dtype and bits (an odd
-  element count included), u8 and u4 inputs written as their U8 bytes with
-  their element counts, narrow inputs refused as runtime inputs or state, state,
+  element count included), u8, u4, e2m1, e4m3 and e8m0 inputs written as
+  their U8 bytes with their element counts, narrow inputs refused as runtime inputs or state, state,
   runtime inputs and the cap of 8 storage buffers per stage.
   `webgpu.export_cli`: `intellect export` moves what a program wrote into
   `-o` and fails when it wrote nothing. `webgpu.dawn_release`: intellect
@@ -852,7 +852,8 @@ properties.
   copy all 65,536 f16 and all 65,536 bf16 patterns, one whose four outputs per
   f16 pattern read it from workgroup memory, one that multiplies
   an odd-length bf16 weight by a page's input, and ones that copy all 256 u8
-  codes and 17 u4 codes in 9 bytes; the page reports outputs as
+  codes, 17 u4 codes in 9 bytes, all 16 e2m1 codes, and all 256 e4m3 and
+  e8m0 codes; the page reports outputs as
   float32 bits, and each code must widen to the bits the formats'
   definitions give. The page posts its outputs and
   its device's adapter to the test's HTTP server, so the test needs only
@@ -863,13 +864,14 @@ properties.
   page also loads a kernel whose weight is missing and checks that the load
   fails and leaves no error scope on the device. The test also checks that it
   rejects an output one ulp off (in the rows, an f16 NaN pattern, a bf16
-  subnormal and the last u4 code), a page that never reports, and the same page on SwiftShader.
+  subnormal, the last u4 code, e2m1's -0, an e4m3 NaN and e8m0's 2^-127), a page that never reports, and the same page on SwiftShader.
 - `webgpu.loader`: loads a kernel's weights through `intellect-webgpu.js`
   under Node.js, with a device that records what each buffer receives and a
   fetch that delivers the file in pieces of 7 bytes to the whole file. Each
   weight must arrive with its bits: float32 tensors larger than the loader's
   staging array, a float32 weight the export stored as float16 widened, f16,
-  and an odd-length bf16 weight and 9 u4 codes padded to a whole word. Every read must find
+  and an odd-length bf16 weight and 9 u4 codes padded to a whole word, and the
+  same 5 bytes as 9 e2m1 codes or 5 e4m3 or e8m0 codes. Every read must find
   the bytes before it written to buffers already, but for one staging array
   and one piece, so a loader that holds the whole file fails. Without a
   `Content-Length`, progress must count toward the size the header gives. A

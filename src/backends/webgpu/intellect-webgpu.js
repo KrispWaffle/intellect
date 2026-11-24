@@ -60,6 +60,7 @@ function widenHalf(h) {
 
 const NARROW = {
   f16: { dtype: 'F16', bits: 16 }, bf16: { dtype: 'BF16', bits: 16 }, u8: { dtype: 'U8', bits: 8 }, u4: { dtype: 'U8', bits: 4 },
+  e2m1: { dtype: 'U8', bits: 4 }, e4m3: { dtype: 'U8', bits: 8 }, e8m0: { dtype: 'U8', bits: 8 },
 };
 const DTYPE_BYTES = { F32: 4, F16: 2, BF16: 2, U8: 1 };
 const STAGING_BYTES = 1 << 23;
