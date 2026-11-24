@@ -625,6 +625,19 @@ static void cuda_op_gradients() {
   rejects_exactly<std::invalid_argument>(
       [&] { gradients(ab([](const auto &, const auto &, const auto &) { return TensorList{tensor(1.0f), nullptr}; }).second, {x}); },
       "a gradient of another shape", "gradients: cuda_op times's gradient 0 has shape [], its input [8]");
+
+  const std::string plain = "jvp: " + refused;
+  auto by_hand = [](const auto &, const auto &, const auto &upstream) { return TensorList{cuda_ops::twice(upstream)}; };
+  const auto doubled = cuda_op(cuda_ops::elementwise("doubled", {"a"}, "__fmul_rn(a[i], 2.0f)", 8), {x}, {8}, by_hand);
+  rejects_exactly<std::invalid_argument>([&] { jvp(sum(doubled), {x}, {w}); },
+                                         "jvp through a cuda_op whose gradient has no gradient", plain);
+  rejects_exactly<std::invalid_argument>([&] { jvp(sum(custom_gradient(x * w, {x}, by_hand)), {x}, {w}); },
+                                         "jvp through a custom_gradient rule that uses a cuda_op without a gradient", plain);
+  const auto smooth = cuda_op(cuda_ops::elementwise("smooth", {"a"}, "__fmul_rn(a[i], 2.0f)", 8), {x}, {8},
+                              [](const auto &, const auto &, const auto &upstream) {
+                                return TensorList{upstream * tensor(2.0f)};
+                              });
+  check(jvp(sum(smooth), {x}, {w})->shape.empty(), "jvp through a cuda_op whose gradient has a gradient");
 }
 
 int main() {

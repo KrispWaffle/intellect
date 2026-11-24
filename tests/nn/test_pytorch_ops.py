@@ -1,8 +1,8 @@
 """Cross-check intellect ops and their gradients against PyTorch in float64.
 
-Runs intellect_pytorch_cases, which prints each case's inputs, forward values
-and input gradients, recomputes them with the PyTorch reference in OPS, and
-fails when an error exceeds that op's tolerance. Errors are
+Runs intellect_pytorch_cases, which prints each case's inputs, forward values,
+input gradients and jvp along fixed tangents, recomputes them with the PyTorch
+reference in OPS, and fails when an error exceeds that op's tolerance. Errors are
 |intellect - torch| / max(1, |torch|), the nn_tests convention. NaN must match
 NaN and infinities must match exactly, or the error is infinite. Exits 77 when
 PyTorch cannot be imported. Before torch 2.14 the clamp cases are skipped, since
@@ -239,6 +239,43 @@ def max_error(got, want):
     return ((got - want).abs()[finite] / want.abs()[finite].clamp(min=1.0)).max().item()
 
 
+# Cases whose jvp is checked against torch.func.jvp, PyTorch's forward mode,
+# instead of torch.autograd.functional.jvp, which differentiates the vjp with
+# respect to its cotangent as jvp() does, and why.
+FORWARD_MODE_JVP = {
+    # x^0 at x = 0: PyTorch's base gradient masks y == 0 after multiplying by
+    # y x^(y-1) = NaN, so differentiating it masks first and gives NaN. jvp()
+    # masks the factor too and gives forward mode's 0.
+    "pow",
+    # The mean of no elements: forward mode and jvp() give NaN, the mean of no
+    # tangents; functional.jvp gives 0.
+    "mse_loss_empty",
+}
+
+
+def jvp_tolerance(op, differentiable):
+    adding_terms = FLOAT32_ULP_AT_1 / 2 if differentiable > 1 else 0.0
+    return max(op.forward_tolerance, op.gradient_tolerance, adding_terms)
+
+
+def reference_jvp(name, reference, inputs, tangents):
+    wanted = [i for i, x in enumerate(inputs) if x.requires_grad]
+    fixed = [x.detach() for x in inputs]
+
+    def moved(*values):
+        args = list(fixed)
+        for i, value in zip(wanted, values):
+            args[i] = value
+        return reference(*args)
+
+    if not wanted:
+        return torch.zeros_like(reference(*fixed))
+    primals = tuple(fixed[i] for i in wanted)
+    if name in FORWARD_MODE_JVP:
+        return torch.func.jvp(moved, primals, tuple(tangents))[1]
+    return torch.autograd.functional.jvp(moved, primals, tuple(tangents))[1]
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--cases", required=True, help="intellect_pytorch_cases executable")
@@ -278,13 +315,20 @@ def main():
             continue
         gradient = max((max_error(g, x.grad) for g, x in zip(case["gradients"], wanted)),
                        default=0.0)
+        tangents = [torch.tensor(t, dtype=torch.float64).reshape(x.shape)
+                    for t, x in zip(case["tangents"], wanted)]
+        jvp = max_error(case["jvp"], reference_jvp(case["name"], reference, inputs, tangents)
+                        .reshape(out.shape))
+        jvp_allowed = jvp_tolerance(OPS[case["name"]], len(wanted))
         print(f"{case['name']}: forward max error {forward:.3g} (tolerance "
-              f"{forward_tolerance:g}), gradient max error {gradient:.3g} "
-              f"(tolerance {gradient_tolerance:g})")
+              f"{forward_tolerance:g}), gradient max error {gradient:.3g} (tolerance "
+              f"{gradient_tolerance:g}), jvp max error {jvp:.3g} (tolerance {jvp_allowed:g})")
         if forward > forward_tolerance:
             failures.append(f"{case['name']}: forward error {forward:.3g}")
         if gradient > gradient_tolerance:
             failures.append(f"{case['name']}: gradient error {gradient:.3g}")
+        if jvp > jvp_allowed:
+            failures.append(f"{case['name']}: jvp error {jvp:.3g}")
     for failure in failures:
         print(f"FAIL {failure}")
     return 1 if failures else 0

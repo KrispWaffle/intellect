@@ -858,6 +858,29 @@ cotangent whose shape is not the output's, where the product would broadcast.
 A cotangent built from the parameters is not differentiated, as if detached.
 The results are linear in the cotangent and differentiable with respect to it.
 
+`jvp(output, inputs, tangents)` is the Jacobian-vector product, forward-mode
+differentiation: how `output` changes, element by element, when each input moves
+along its tangent, which must have that input's shape. It differentiates
+`vjp(output, inputs, u)` with respect to the cotangent `u`, as
+`torch.autograd.functional.jvp` does, so it needs no rule of its own and keeps
+the gradients' values at the edges above: `relu` and `clamp` pass no tangent at
+their bounds, `maximum` and `minimum` average the tangents of tied operands and
+ignore the other operand's, even an infinite one, and the tangent of a `pow` base
+is 0 wherever the exponent is 0. A max or min reduction gives NaN when an
+element it did not select has an infinite tangent, as PyTorch's `amax` gradient
+does for an infinite upstream gradient. That construction is exact only because every
+gradient rule is linear in its upstream gradient. `jvp()` checks how the
+operations in each gradient use it and throws `std::invalid_argument` naming the
+node that is not linear in it or stops it with `detach`, naming the operation
+when a hand-written operation in a gradient has no gradient of its own, and when
+the result still holds it. What a `custom_gradient` rule or a hand-written
+operation's gradient returns is trusted, as `gradients()` trusts it: each tensor
+must be linear in the upstream gradient, or `nullptr` for no gradient.
+On a one-hidden-layer MLP, the `jvp` graph with respect to the first weight
+has the same three matmuls as the forward-mode expression written by hand and
+runs as fast (0.35 ms against 0.37 ms on a Ryzen 7 7800X3D), with 33 nodes
+against 23 ([measurements](https://github.com/KrispWaffle/intellect/tree/main/benchmarks/2026-11-24-jvp-cost)).
+
 Every rule builds its gradient from operations that have gradients, so a
 gradient can be differentiated again: `gradients(sum(gradients(loss, {x})[0] *
 v), {x})` is the Hessian of `loss` times `v`. A `custom_gradient` rule, such

@@ -597,6 +597,43 @@ void gradcheck(const std::string &name, const std::vector<TensorPtr> &params,
   } catch (const std::exception &e) {
     check(false, "second-order gradient " + name + ": " + e.what());
   }
+  std::vector<TensorPtr> tangents;
+  for (size_t p = 0; p < params.size(); p++)
+    tangents.push_back(distinct(params[p]->shape, static_cast<int>(p) * 7 + 3, 0.02f));
+  float along = 0;
+  for (size_t p = 0; p < params.size(); p++) {
+    auto g = run(grads[p]);
+    for (size_t i = 0; i < g.size(); i++)
+      along += g[i] * tangents[p]->values()[i];
+  }
+  float analytic;
+  try {
+    analytic = run(jvp(loss, params, tangents))[0];
+  } catch (const std::exception &e) {
+    check(false, "jvp " + name + ": " + e.what());
+    return;
+  }
+  const Kernel kernel = Kernel::compile(loss, base_options);
+  auto moved = [&](float step) {
+    std::vector<std::vector<float>> kept;
+    for (size_t p = 0; p < params.size(); p++) {
+      auto v = params[p]->values();
+      kept.emplace_back(v.begin(), v.end());
+      for (size_t i = 0; i < kept[p].size(); i++)
+        params[p]->values()[i] += step * tangents[p]->values()[i];
+    }
+    float value = kernel.run()[0];
+    for (size_t p = 0; p < params.size(); p++)
+      std::copy(kept[p].begin(), kept[p].end(), params[p]->values().begin());
+    return value;
+  };
+  const float step = 3e-3f, numeric = (moved(step) - moved(-step)) / (2 * step);
+  check(std::fabs(analytic - along) <= 1e-5f * std::max(1.0f, std::fabs(along)),
+        "jvp " + name + " is the gradient along the tangents: " + std::to_string(analytic) +
+            ", " + std::to_string(along));
+  check(std::fabs(analytic - numeric) <= 2e-3f * std::max(1.0f, std::fabs(numeric)),
+        "jvp " + name + " matches a central difference: " + std::to_string(analytic) + ", " +
+            std::to_string(numeric));
 }
 
 void autograd() {
@@ -768,6 +805,79 @@ void autograd() {
   expect_throw([&] { custom_gradient(a * b, {a}, {}); }, "custom_gradient with no rule");
   auto broken = std::make_shared<Tensor>(Op::ADD, std::vector<int>{2, 3}, std::vector<TensorPtr>{a, nullptr});
   expect_throw([&] { custom_gradient(broken, {b}, identity); }, "custom_gradient below a null source");
+
+  auto ta = distinct({2, 3}, 4, 0.03f), tb = distinct({3}, 8, 0.05f);
+  std::vector<float> want_jvp;
+  for (int i = 0; i < 6; i++) {
+    float t = std::tanh(a->values()[i]);
+    want_jvp.push_back((1 - t * t) * b->values()[i % 3] * ta->values()[i] + t * tb->values()[i % 3]);
+  }
+  auto moved_y = jvp(y, {a, b}, {ta, tb});
+  check(moved_y->shape == y->shape, "jvp has its output's shape");
+  expect("jvp is the Jacobian times the tangents", Backend::C, moved_y, want_jvp, 1e-6f);
+  auto pulled = vjp(y, {a, b}, seed);
+  float left = run(sum(moved_y * seed))[0], right = run(sum(pulled[0] * ta) + sum(pulled[1] * tb))[0];
+  check(std::fabs(left - right) <= 1e-5f * std::max(1.0f, std::fabs(right)),
+        "sum(jvp * u) is sum(vjp(u) * t): " + std::to_string(left) + ", " + std::to_string(right));
+  expect_throw([&] { jvp(y, {a, b}, {ta}); }, "jvp with fewer tangents than inputs");
+  expect_throw([&] { jvp(y, {a}, {tb}); }, "jvp with a tangent of another shape");
+  expect_throw([&] { jvp(y, {a}, {nullptr}); }, "jvp with a null tangent");
+  auto stopped = custom_gradient(a * b, {a}, [](const Grads &, const TensorPtr &, const TensorPtr &g) {
+    return Grads{detach(g) * tensor(2.0f)};
+  });
+  auto squared = custom_gradient(a * b, {a}, [](const Grads &, const TensorPtr &, const TensorPtr &g) {
+    return Grads{g * g};
+  });
+  auto overwritten = custom_gradient(a * b, {a}, [](const Grads &, const TensorPtr &, const TensorPtr &g) {
+    return Grads{scatter(expand(tensor(0.0f), {2, 3}), tensor({2}, {0, 0}), g)};
+  });
+  for (const auto &[out, through] : {std::pair{stopped, std::string("DETACH")}, {squared, "MUL"},
+                                     {overwritten, "SCATTER"}}) {
+    try {
+      jvp(out, {a}, {ta});
+      check(false, "jvp through a rule that is not linear in its upstream gradient did not throw");
+    } catch (const std::invalid_argument &e) {
+      check(std::string(e.what()).find("in " + through + " [2,3],") != std::string::npos,
+            std::string("jvp names the node that is not linear: ") + e.what());
+    }
+  }
+
+  auto leaky = [&](CustomGradient nested) {
+    return custom_gradient(a * b, {a}, [nested](const Grads &, const TensorPtr &, const TensorPtr &g) {
+      return Grads{custom_gradient(g * tensor(2.0f), {g}, nested)};
+    });
+  };
+  auto times_upstream = [](const Grads &in, const TensorPtr &, const TensorPtr &h) { return Grads{h * in[0]}; };
+  auto upstream_itself = [](const Grads &in, const TensorPtr &, const TensorPtr &) { return Grads{in[0]}; };
+  for (const auto &[nested, where_kept] : {std::pair{CustomGradient(times_upstream), std::string("in MUL [2,3],")},
+                                           {CustomGradient(upstream_itself), "as the result,"}}) {
+    try {
+      jvp(leaky(nested), {a}, {ta});
+      check(false, "jvp whose result still holds the upstream gradient did not throw");
+    } catch (const std::invalid_argument &e) {
+      check(std::string(e.what()).find("leaves the upstream gradient " + where_kept) != std::string::npos,
+            std::string("jvp says where the upstream gradient stays: ") + e.what());
+    }
+  }
+
+  auto edges = tensor({6}, {0, -1, 1, nan, 2, 0.5f}), infinite = tensor({6}, std::vector<float>(6, inf));
+  check(run(jvp(relu(edges), {edges}, {infinite})) == std::vector<float>{0, 0, inf, inf, inf, inf},
+        "relu's jvp is 0 at 0 even for an infinite tangent, and passes it through NaN");
+  check(run(jvp(clamp(edges, -1.0f, 1.0f), {edges}, {infinite})) == std::vector<float>{inf, 0, 0, 0, 0, inf},
+        "clamp's jvp is 0 at its bounds, outside them and at NaN, even for an infinite tangent");
+  auto lhs = tensor({3}, {1, 2, 3}), rhs = tensor({3}, {1, 5, 0});
+  check(run(jvp(maximum(lhs, rhs), {lhs, rhs}, {tensor({3}, {2, inf, 3}), tensor({3}, {4, 1, inf})})) ==
+            std::vector<float>{3, 1, 3},
+        "maximum's jvp averages tied tangents and ignores the other operand's, even an infinite one");
+  auto base = tensor({3}, {0, -0.0f, 2}), power = tensor({3}, {0, 0, 2});
+  check(run(jvp(pow(base, power), {base}, {tensor({3}, {inf, 1, 1})})) == std::vector<float>{0, 0, 4},
+        "pow's base jvp is 0 where the exponent is 0, for any tangent");
+  auto zero_base = tensor({2}, {0, 0}), exponents = tensor({2}, {2, -1});
+  auto through_exponent = run(jvp(pow(zero_base, exponents), {exponents}, {tensor({2}, {inf, 1})}));
+  check(std::isnan(through_exponent[0]), "pow's exponent jvp is NaN for an infinite tangent where x is 0");
+  auto row = tensor({3}, {1, 3, 2});
+  check(std::isnan(run(jvp(max(row, {0}), {row}, {tensor({3}, {inf, 1, 0})}))[0]),
+        "a max reduction's jvp is NaN for an infinite tangent where it did not select, as amax's gradient is");
 }
 
 float host_nll(const std::vector<float> &row, int label) {

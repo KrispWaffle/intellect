@@ -69,7 +69,7 @@ TensorPtr unpad(TensorPtr g, const std::vector<int> &starts, const std::vector<i
   return g;
 }
 
-std::vector<Tensor *> topological_order(const TensorPtr &root) {
+std::vector<Tensor *> topological_order(const TensorPtr &root, bool through_detach = false) {
   std::vector<Tensor *> order;
   std::unordered_set<const Tensor *> done, visiting;
   std::vector<std::pair<Tensor *, bool>> stack{{root.get(), false}};
@@ -87,7 +87,7 @@ std::vector<Tensor *> topological_order(const TensorPtr &root) {
     if (!visiting.insert(t).second)
       throw std::invalid_argument("gradients: Tensor graph has a cycle");
     stack.push_back({t, true});
-    if (t->op == Op::DETACH)
+    if (t->op == Op::DETACH && !through_detach)
       continue;
     for (auto it = t->src.rbegin(); it != t->src.rend(); ++it) {
       if (!*it)
@@ -98,6 +98,52 @@ std::vector<Tensor *> topological_order(const TensorPtr &root) {
     }
   }
   return order;
+}
+
+bool linear_in_varying_sources(const Tensor &t, const std::unordered_set<const Tensor *> &varies) {
+  auto from = [&](size_t i) { return varies.count(t.src[i].get()) > 0; };
+  switch (t.op) {
+  case Op::ADD:
+  case Op::SUB:
+  case Op::RESHAPE:
+  case Op::PERMUTE:
+  case Op::EXPAND:
+  case Op::SLICE:
+  case Op::PAD:
+  case Op::CUDA_OP:
+    return true;
+  case Op::MUL:
+  case Op::MATMUL:
+    return !(from(0) && from(1));
+  case Op::DIV:
+    return !from(1);
+  case Op::WHERE:
+    return !from(0);
+  case Op::REDUCE:
+    return t.reduction.kind == ReduceKind::Sum || t.reduction.kind == ReduceKind::Mean;
+  case Op::GATHER:
+    return !from(1);
+  case Op::SCATTER:
+    return !from(0) && !from(1);
+  case Op::SCATTER_ADD:
+    return !from(0);
+  default:
+    return false;
+  }
+}
+
+void require_linear_in(const TensorPtr &expression, const TensorPtr &u, const Tensor &output) {
+  std::unordered_set<const Tensor *> varies{u.get()};
+  for (Tensor *t : topological_order(expression, true)) {
+    if (!std::any_of(t->src.begin(), t->src.end(),
+                     [&](const TensorPtr &s) { return varies.count(s.get()) > 0; }))
+      continue;
+    if (!linear_in_varying_sources(*t, varies))
+      throw std::invalid_argument("jvp: differentiating " + describe(output) +
+                                  " uses the upstream gradient in " + describe(*t) +
+                                  ", which is not linear in it or stops its gradient");
+    varies.insert(t);
+  }
 }
 
 std::vector<TensorPtr> backward(const TensorPtr &output, const std::vector<TensorPtr> &parameters,
@@ -204,7 +250,9 @@ std::vector<TensorPtr> backward(const TensorPtr &output, const std::vector<Tenso
       // The exponent gradient is g * 0 where x == 0 and y >= 0, where
       // x^y * log(x) would be NaN or -inf; y >= 0 is false for NaN y.
       auto zero = tensor(0.0f);
-      contribute(a, where(equal(b, zero), zero, g * (b * pow(a, b - tensor(1.0f)))));
+      auto zero_exponent = equal(b, zero);
+      auto factor = where(zero_exponent, zero, b * pow(a, b - tensor(1.0f)));
+      contribute(a, where(zero_exponent, zero, g * factor));
       auto nonnegative = less(zero, b) + equal(b, zero);
       contribute(b, g * where(equal(a, zero) * nonnegative, zero, out * log(a)));
       break;
@@ -318,6 +366,43 @@ std::vector<TensorPtr> gradients(const TensorPtr &output,
     throw std::invalid_argument("gradients: output must hold one element, "
                                 "not " + shape_to_str(output->shape));
   return backward(output, parameters, fit(tensor(1.0f), output->shape));
+}
+
+TensorPtr jvp(const TensorPtr &output, const std::vector<TensorPtr> &inputs,
+              const std::vector<TensorPtr> &tangents) {
+  if (!output)
+    throw std::invalid_argument("jvp: output is null");
+  if (tangents.size() != inputs.size())
+    throw std::invalid_argument("jvp: " + std::to_string(tangents.size()) + " tangents for " +
+                                std::to_string(inputs.size()) + " inputs");
+  for (size_t i = 0; i < inputs.size(); i++) {
+    if (!inputs[i] || !tangents[i])
+      throw std::invalid_argument("jvp: input or tangent " + std::to_string(i) + " is null");
+    if (tangents[i]->shape != inputs[i]->shape)
+      throw std::invalid_argument("jvp: tangent " + std::to_string(i) + " " +
+                                  shape_to_str(tangents[i]->shape) + " must have its input's shape " +
+                                  shape_to_str(inputs[i]->shape));
+  }
+  auto u = std::make_shared<Tensor>(Op::ARRAY, output->shape);
+  auto pullback = backward(output, inputs, u);
+  auto product = tensor(0.0f);
+  for (size_t i = 0; i < inputs.size(); i++)
+    product = product + sum(pullback[i] * tangents[i]);
+  require_linear_in(product, u, *output);
+  TensorPtr result;
+  try {
+    result = backward(product, {u}, tensor(1.0f))[0];
+  } catch (const std::invalid_argument &e) {
+    throw std::invalid_argument(std::string("jvp: ") + e.what());
+  }
+  const std::string kept = "jvp: differentiating " + describe(*output) + " leaves the upstream gradient ";
+  const std::string why = ", so a gradient rule's own gradient is not constant in it";
+  if (result == u)
+    throw std::invalid_argument(kept + "as the result" + why);
+  for (Tensor *t : topological_order(result, true))
+    if (std::any_of(t->src.begin(), t->src.end(), [&](const TensorPtr &s) { return s == u; }))
+      throw std::invalid_argument(kept + "in " + describe(*t) + why);
+  return result;
 }
 
 std::vector<TensorPtr> vjp(const TensorPtr &output, const std::vector<TensorPtr> &parameters,

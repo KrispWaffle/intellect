@@ -172,6 +172,10 @@ collapsed. -->
       gradient. It rejects an input the output does not read, and `gradients()`
       rejects a rule that returns the wrong count or shapes. `relu`, `clamp`,
       `cumsum`, `nn::conv2d` and `cuda_op()` use it. ([#318](https://github.com/KrispWaffle/intellect/pull/318))
+    - `jvp(output, inputs, tangents)` is forward-mode differentiation, built by
+      differentiating the vjp with respect to its cotangent. It throws, naming
+      the node, where a gradient rule is not linear in its upstream gradient.
+      ([#319](https://github.com/KrispWaffle/intellect/pull/319))
 
     ### Changed
 
