@@ -344,9 +344,9 @@ backend do not use.
 - **The training step.** Nerve is the fastest on both GPUs: a step takes 5%
   less time than with the CUDA backend's graphs on the RTX 3060 Ti and 9% less
   on the RTX 5070, and 17% and 15% less than with its direct launches. Its
-  stages take longer on the GPU than a CUDA graph's whole run (a `run()` of
-  108.7 against 105.9 µs on the RTX 3060 Ti, and 54.7 against 52.3 µs on the
-  RTX 5070), and it makes up for that because a step makes no copy-engine
+  program's `run()`, the call that queues the stages and waits for them, takes
+  longer than a CUDA graph's (108.7 against 105.9 µs on the RTX 3060 Ti, and
+  54.7 against 52.3 µs on the RTX 5070), and it makes up for that because a step makes no copy-engine
   transfer: the host's part of a step, its uploads, the loss's download and
   checks, takes 8.8 µs with CUDA graphs and 0.5 µs on Nerve on the RTX 3060
   Ti, and 8.5 and 0.5 µs on the RTX 5070. The

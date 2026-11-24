@@ -2,8 +2,9 @@
 
 Settles #183. On the RTX 3060 Ti, 64 chained launches of the mean kernel took
 147.72 µs on Nerve against 133.43 µs in a libcuda graph of the same cubin, and
-the Adam step 118.67 µs against CUDA graphs' 115.64 µs, all of the difference
-GPU time. The cause was not shared memory. libcuda's graph links bind the next
+the Adam step 118.67 µs against CUDA graphs' 115.64 µs. In the mean chain the
+difference is between and at the start of launches on the GPU (below). The
+cause was not shared memory. libcuda's graph links bind the next
 launch's constant buffer 0 as constant buffer 5 and have the GPU prefetch it
 while the current launch runs. Nerve did not, so in a chain of distinct
 kernels with more than about 100 KiB of code, each launch waited about 0.2 µs
@@ -59,8 +60,9 @@ to their low bits:
 | launch 3 (last) | `...15a00` | | |
 | RTX 5070, launch k | its own | launch k + 1's constant buffer 0 | `CONSTANT_BUFFER_PREFETCH = PREFETCH_POST` |
 
-- Constant buffer 5 of each launch is constant buffer 0 of the next, the same
-  6,400 bytes. The last launch binds none.
+- Constant buffer 5 of each launch is constant buffer 0 of the next, with the
+  same size: 6,400 bytes on the RTX 3060 Ti and 960 on the RTX 5070. The last
+  launch binds none.
 - **How the fields are known.** NVIDIA's descriptor headers name them:
   `NVC6C0_QMDV03_00_CONSTANT_BUFFER_PREFETCH_POST(i)` is bit 1073 + 64i in
   `clc6c0qmd.h` (Ampere), and `NVCEC0_QMDV05_00_CONSTANT_BUFFER_PREFETCH(i)`
@@ -131,8 +133,10 @@ reads `clock64` after its first dependent operation. At main, 64 launches
 | `mean` | Nerve | 2,768 | | 1,008 |
 | | libcuda graph | 2,913 | | 845 |
 
-- The SM clock (cycles over time), the SMs used and the blocks per SM are the
-  same on both paths.
+- The SMs used and the blocks per SM are the same on both paths. The SM clock
+  estimated from cycles over global-timer time is 1,658 MHz on Nerve and 1,605
+  MHz on libcuda for `marks`, within what the timer's 32 ns steps allow over
+  blocks this short, and Nerve's is not the lower one.
 - In `marks`, Nerve's blocks reach their first operation about 120 cycles
   later. From there on they run cycle for cycle with libcuda's.
 - The link between launches is about 150 to 200 ns longer. The global timer
