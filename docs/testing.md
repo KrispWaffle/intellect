@@ -905,8 +905,9 @@ properties.
   304.
 
   The test failed once this way, on 2026-11-23 (#188), before it printed any
-  of this. In 284 later attempts beside the GPU fuzzers it did not fail
-  again. `benchmarks/2026-11-24-pages-worker-load` records those attempts and
+  of this. In 484 later attempts beside the GPU fuzzers it did not fail
+  again: 284 on anja with Chromium 141 and 200 on user1pc with Google Chrome
+  157. `benchmarks/2026-11-24-pages-worker-load` records those attempts and
   the server faults that do and do not reproduce the message.
 - `example.basic`, `example.backends`, `example.ir`, `example.emit_program`,
   `example.simple`, `example.basic_jit`, `example.execution`,

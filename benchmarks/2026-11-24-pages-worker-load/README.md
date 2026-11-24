@@ -89,6 +89,15 @@ lock (shared) and the GPU lock (`sittings.txt`):
 That is 284 attempts with no failure. S1 stopped after 11 attempts for another
 thread's timer.
 
+On user1pc (i7-12700, RTX 3060 Ti, driver 575.57.08, Google Chrome
+157.0.8103.38), the instrumented test at `8e8c4ece` ran 200 times in 896 s,
+each in a fresh scratch directory, with no failure. It ran under the shared
+quiet lock but not the GPU lock, beside 251 back-to-back runs of the GPU
+fuzzers from PR #324. Those fuzzers failed at their first case on that
+machine, so each lasted 3 to 4 s. The test's neighbour was therefore a stream
+of short GPU compiles and launches, lighter than full fuzz runs. On both
+machines, with two browsers, that makes 484 attempts and no failure.
+
 ```sh
 export CHROMIUM=~/.cache/ms-playwright/chromium-1194/chrome-linux/chrome
 git show b8f85e1a:tests/webgpu/test_pages.py > /tmp/test_pages_b8f85e1a.py

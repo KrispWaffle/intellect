@@ -202,3 +202,7 @@ Test project /home/anja/.t3/worktrees/intellect/test-webgpu-pages-worke-c650e0fb
         Start 117: webgpu.pages
  15/101 Test #117: webgpu.pages .........................   Passed    1.99 sec
 100% tests passed, 0 tests failed out of 101
+## user1pc: the instrumented test at 8e8c4ece with Google Chrome 157.0.8103.38, i7-12700, RTX 3060 Ti, driver 575.57.08
+# 200 attempts in 896 s (13:09:37 to 13:24:33), fresh scratch each, shared quiet lock, no GPU lock,
+# beside 251 back-to-back runs of PR #324's GPU fuzzers, which failed at their first case there (3 to 4 s each).
+pass=200 fail=0
