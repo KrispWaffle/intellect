@@ -473,6 +473,19 @@ void rejection_cases(const Target &device, const fs::path &root) {
   }
 }
 
+// The fewest ulps up that take every one-element reference off all of them,
+// whichever the kernel computes.
+int nudge_past(const std::vector<std::vector<float>> &references) {
+  for (int off = 1;; ++off) {
+    const bool clear = std::ranges::none_of(references, [&](const auto &from) {
+      float v = from[0];
+      for (int i = 0; i < off; ++i) v = std::nextafter(v, INFINITY);
+      return std::ranges::any_of(references, [&](const auto &r) { return ulps_apart(r[0], v) == 0; });
+    });
+    if (clear) return off;
+  }
+}
+
 // Measures what NVRTC computes for a call of literal arguments, which may be
 // the device's value, the correctly rounded one or neither. Where it differs
 // from the device's, a kernel of one known call and padded row sums must
@@ -488,7 +501,7 @@ void fold_cases(const Target &device) {
   std::ostringstream discard;
   for (const auto &f : math_functions) {
     const auto [x, y] = probe_arguments(f);
-    const auto read = device_math(device, f, x, y);
+    const auto read = checked_device_math(device, f, x, y).values;
     const auto literal = literal_values(literals, f, x, y, 64);
     const auto folds = measure_folds(f, x, y, literal, read);
     std::cout << prefix << f.name << " of " << x.values.size() << " literal arguments differs from the read one at "
@@ -499,8 +512,8 @@ void fold_cases(const Target &device) {
       const auto single = device.run_poisoned(generate(f.op(tensor(x.values[i]), tensor(y.values[i])),
                                                         options(genType::CUDA, ScheduleMode::Baseline)),
                                                prefix + "one literal");
-      check(ulps_apart(single[0], literal[i]) == 0, prefix + f.name + "(" + hex(x.values[i]) +
-                                                       "): the rendered call of literals gives the written one's value");
+      check(ulps_apart(single[0], literal[i]) == 0 || ulps_apart(single[0], read[i]) == 0,
+            prefix + f.name + "(" + hex(x.values[i]) + "): the rendered call of literals gives the written one's value or the read one's");
     }
     if (!folds.example || f.binary) continue;
     const float c = x.values[*folds.example];
@@ -515,8 +528,7 @@ void fold_cases(const Target &device) {
     std::cout << what << ": the kernel gives " << hex(actual[0]) << ", the read argument " << hex(references[0][0])
               << ", correctly rounded " << hex(static_cast<float>(f.in_double(c, 0))) << std::endl;
     compare_exact(actual, references, what);
-    const float up = std::nextafter(actual[0], INFINITY);
-    const int off = std::ranges::any_of(references, [&](const auto &r) { return r[0] == up; }) ? 2 : 1;
+    const int off = nudge_past(references);
     generated.source = nudge_calls_up(generated.source, cuda_call(f), off);
     const auto nudged = device.run_poisoned(generated, what + " " + std::to_string(off) + " ulps off");
     rejects([&] { compare_exact(nudged, references, what + " off"); }, what + " off the folded value caught");

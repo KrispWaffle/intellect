@@ -226,8 +226,11 @@ CpuLiterals cpu_literals(const fs::path &root, const fs::path &cc, const fs::pat
   fs::create_directories(directory);
   auto on = [directory](genType backend, fs::path compiler) {
     return LiteralCache{[=](const MathFunction &f, const HostTensor &x, const HostTensor &y) {
-                          return execute(literal_kernel(backend, f, x, y), compiler, directory,
-                                         std::string(f.name) + " of literals");
+                          auto values = execute(literal_kernel(backend, f, x, y), compiler, directory,
+                                                std::string(f.name) + " of literals");
+                          compare(values, host_map(x, y, f.host).values, f.cuda_ulps,
+                                  std::string(f.name) + " of literals within its bound of the host library's");
+                          return values;
                         },
                         {}};
   };
@@ -263,8 +266,8 @@ void fold_probe(const fs::path &root, const fs::path &cc, const fs::path &clang,
       for (size_t i : singles) {
         const auto single = execute(generate(f.op(tensor(x.values[i]), tensor(y.values[i])), go), compiler, directory,
                                     name + f.name + " of one literal");
-        check(ulps_apart(single[0], literal[i]) == 0, name + f.name + "(" + hex(x.values[i]) +
-                                                         "): the rendered call of literals gives the written one's value");
+        check(ulps_apart(single[0], literal[i]) == 0 || ulps_apart(single[0], read[i]) == 0,
+              name + f.name + "(" + hex(x.values[i]) + "): the rendered call of literals gives the written one's value or the read one's");
       }
       if (!folds.example || f.binary) continue;
       const float c = x.values[*folds.example];
@@ -323,7 +326,7 @@ void fold_model_cases() {
             std::string(graph) + ", " + measured.name + ": one fold point per way of knowing c, if it folds");
       for (const auto &kernel : behaviors) {
         if (graph != std::string("tanh(c)")) break;
-        const auto folded = choice_references(20261124, build, {}, prepare(kernel))[0].back();
+        const std::vector folded{kernel.literal(c, c)};
         const auto closest = max_ulps(folded, *std::ranges::min_element(references, {}, [&](const auto &r) {
           return max_ulps(folded, r);
         }));
@@ -403,6 +406,13 @@ void known_argument_cases(const fs::path &root, const fs::path &clang, CpuLitera
   check(references(padded_tie, folds_up).size() == 8,
         "sin(maximum(pad(x, c), c)) keeps each padding end apart from the constant: three fold points");
   runs("sin(maximum(pad(x, c), c))", padded_tie);
+  check(choice_references(20261124, padded_row_sum(math_function("log"), c, 2, 3), {},
+                          [&](Graph &g) {
+                            g.literal_call = [&](const MathFunction &f, const HostTensor &x, const HostTensor &y) {
+                              return f.name == std::string_view("log") ? folds_up(f, x, y) : host_map(x, y, f.host);
+                            };
+                          })[0].size() == 4,
+        "log of a padded row, through the abs math() takes first, has a fold point at each end of the padding");
   if (!clang.empty()) {
     const bool folds = literals.llvm(sine, host_scalar(c), host_scalar(c)).values[0] != sine.host(c, c);
     for (int n : {65, 200})

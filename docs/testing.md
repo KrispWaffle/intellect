@@ -1039,8 +1039,9 @@ never does that has none.
 
 A kernel knows a value whose only leaves are constants, such as a constant or
 a `stateless_uniform` draw from a constant seed, and a padding fill. On some
-path it also knows any of these that a minimum, maximum or `where` picks, or
-that a copy, slice, or min or max reduction over axes of length 1 moves. The
+path it also knows any of these that a minimum, maximum or `where` picks, that
+a copy, slice, or min or max reduction over axes of length 1 moves, or whose
+absolute value a `log`, `sqrt` or `pow` step takes first. The
 fuzzer follows each element through those picks with the reference's values,
 so an element that a pick takes from a buffer is not known, even where it has
 a constant's bits. A gather or scatter reads its operands from buffers an
@@ -1107,9 +1108,12 @@ library and every function an LLVM kernel calls runs over the 2,001 values
 from, made positive where the function takes the absolute value first, with
 1.5 as `pow`'s exponent: in a rendered kernel that reads them, which must
 give the host library's values, and in written kernels that have them as
-literals, 256 to a kernel. The test prints how many differ and how many of
-those are correctly rounded. Up to four arguments run again in a rendered
-kernel of one call of constants, which must give the written kernel's value.
+literals, 256 to a kernel. Each literal value must lie within the
+function's bound of the host library's (`cuda_ulps`). The test prints how
+many differ and how many of those are correctly rounded. Up to four
+arguments run again in a rendered kernel of one call of constants, which must
+give the written kernel's value or the read one's: a compiler may evaluate a
+call in one kernel and not in another.
 Where a function differs somewhere, `f(c)` of one constant, where clang's
 value is not correctly rounded if there is such an argument, must match its
 fold point's reference. A compiler that differs nowhere has nothing more to
@@ -1137,7 +1141,8 @@ folded reference must change every element but the first. In
 element must fold apart from the others, so the case has two fold points.
 In `sin(maximum(pad(x, c), c))` with every input below `c`, each end of the
 padding ties with the constant and must stay a fold point of its own: three
-in all.
+in all. `log` of a padded row must have a fold point at each end of
+the padding through the `abs` the step takes first.
 Each LLVM kernel must also match one of the references built from clang's
 measured folds. With elements keyed by bits, as before #184, the first case
 fails. Last, `sin` of 64 rows padded with `c` at both ends and summed, over
@@ -1312,12 +1317,13 @@ allow the reference summed as a tree, `2.6e-6` from the sequential one.
 Then CUDA and Nerve measure NVRTC's folds as `codegen.fuzz` measures
 clang's ([Compiler regression tests](#compiler-regression-tests)): every
 function over the generator's 2,001 values, read in a Baseline kernel and
-as literals in written kernels, 64 to a kernel, with the counts printed and
-up to four arguments checked against a rendered kernel of one call. Where a
+as literals in written kernels, 64 to a kernel, each within the function's
+bound of glibc's, with the counts printed and up to four arguments checked
+against a rendered kernel of one call. Where a
 function differs somewhere, `f(c)` of one constant, where NVRTC's value is
 not correctly rounded if there is such an argument, must match its fold
-point's reference, and the same kernel with the call 1 ulp high, or 2 where
-1 would give the other reference, must fail. Then `f` of 64 rows padded with
+point's reference, and the same kernel with the call moved up by the fewest
+ulps that take either reference off both, must fail. Then `f` of 64 rows padded with
 that constant at both ends and summed, over 67 and 202 terms, under Baseline
 and Default: each end of the padding must be a fold point of its own, and
 the kernel must match one of the four references. A function NVRTC never

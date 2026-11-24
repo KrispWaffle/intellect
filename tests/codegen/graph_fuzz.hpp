@@ -89,7 +89,8 @@ struct MathFunction {
 // c_kernel is intellect's function, which C kernels compute; they call the C
 // library for the others. in_double rounded to float is the correctly rounded
 // value.
-// cuda_ulps bounds how far CUDA's function may be from glibc's: the sum of the
+// cuda_ulps bounds how far CUDA's function, or a compiler's value of a call of
+// literals, may be from glibc's: the sum of the
 // maximum errors in NVIDIA's CUDA C++ Programming Guide (Mathematical
 // Functions, single precision) and in glibc 2.39's
 // sysdeps/x86_64/fpu/libm-test-ulps.
@@ -492,6 +493,8 @@ struct Graph {
   // iteration and not its last. Each way a copy may know a value gets its own
   // id. A minimum or maximum of equal bits known in different ways picks by
   // its kernel's comparison, which a compiler that knows an operand may rewrite.
+  // math() takes abs before log, sqrt and pow, and a compiler that knows x
+  // knows fabs(x) in the same copies.
   const HostTensor &known_elements(const Tensor &t) {
     if (const auto found = knowns.find(&t); found != knowns.end()) return found->second;
     HostTensor out{t.shape, std::vector<float>(host_count(t.shape), read)};
@@ -526,7 +529,7 @@ struct Graph {
       each([&](const std::vector<int> &at) {
         return host_at_broadcast(mask, at) != 0 ? host_at_broadcast(chosen, at) : host_at_broadcast(otherwise, at);
       });
-    } else if (t.op == Op::RESHAPE || copies_one) {
+    } else if (t.op == Op::RESHAPE || t.op == Op::ABS || copies_one) {
       out.values = source(0).values;
     } else if (t.op == Op::PERMUTE) {
       out.values = host_permute(source(0), t.permutation).values;
