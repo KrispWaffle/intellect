@@ -14,6 +14,7 @@ import subprocess
 import sys
 import threading
 import time
+import traceback
 
 if not __debug__:
     raise SystemExit("this script checks with assert; run it without python -O or PYTHONOPTIMIZE")
@@ -29,19 +30,19 @@ async function awaitError(src) {
   const frame = document.createElement('iframe');
   frame.src = src;
   document.body.append(frame);
-  let status = null;
+  let status = null, enabled = null;
   for (let waited = 0; waited < 10000; waited += 100) {
     await new Promise((resolve) => setTimeout(resolve, 100));
     const page = frame.contentDocument;
     status = page?.getElementById('status')?.textContent ?? null;
     if (status?.startsWith('Error')) {
-      const enabled = !page.querySelector('[type=submit]').disabled;
-      frame.remove();
-      return { status, enabled };
+      enabled = !page.querySelector('[type=submit]').disabled;
+      break;
     }
   }
+  const workerErrors = frame.contentWindow?.workerErrors ?? null;
   frame.remove();
-  return { status, enabled: null };
+  return { status, enabled, workerErrors };
 }
 const results = {};
 for (const page of pages) {
@@ -54,6 +55,20 @@ for (const page of pages) results[`${page} second worker`] = await awaitError(`$
 await post('/report', results);
 </script>
 """
+
+# Each copied page runs this first, so that a failure can print what its
+# worker's error event carried.
+RECORDER = """<script>
+window.workerErrors = [];
+window.Worker = class extends Worker {
+  constructor(...args) {
+    super(...args);
+    this.addEventListener('error', (event) => workerErrors.push({
+      type: event.constructor.name, message: event.message ?? null,
+      filename: event.filename ?? null, lineno: event.lineno ?? null }));
+  }
+};
+</script>"""
 
 YEAR = 365 * 24 * 3600
 
@@ -69,6 +84,8 @@ def stub_worker(path, name, age):
 class Server(http.server.ThreadingHTTPServer):
     def __init__(self, directory, swap):
         self.reports = queue.Queue()
+        self.log = []
+        self.started = time.monotonic()
         server = self
 
         class Handler(http.server.SimpleHTTPRequestHandler):
@@ -84,11 +101,57 @@ class Server(http.server.ThreadingHTTPServer):
                 self.send_response(204)
                 self.end_headers()
 
-            def log_message(self, *args):
-                pass
+            def log_message(self, format, *args):
+                server.record(self.client_address, format % args)
 
         super().__init__(("127.0.0.1", 0), Handler)
         threading.Thread(target=self.serve_forever, daemon=True).start()
+
+    def record(self, client, line):
+        self.log.append(f"{time.monotonic() - self.started:7.3f} s, port {client[1]}: {line}")
+
+    def handle_error(self, request, client_address):
+        self.record(client_address, "failed: " + traceback.format_exc().strip().splitlines()[-1])
+        super().handle_error(request, client_address)
+
+
+def netlog_events(path):
+    """The requests to the test's server that Chromium saw fail below HTTP,
+    and the network changes it saw. The NetLog holds one event per line, and
+    the kill can cut the file anywhere, so read it line by line."""
+    try:
+        lines = path.read_text(encoding="utf-8").splitlines()
+        constants = json.loads(lines[0].rstrip(",") + "}")["constants"]
+    except (OSError, IndexError, ValueError) as error:
+        return [f"no NetLog to read: {error}"]
+    names = {value: name for name, value in constants["logEventTypes"].items()}
+    errors = {value: name for name, value in constants["netError"].items()}
+    changes = {"NETWORK_CHANGED", "NETWORK_IP_ADDRESSES_CHANGED", "NETWORK_CONNECTIVITY_CHANGED"}
+    urls, found, start = {}, [], None
+    for line in lines[1:]:
+        try:
+            event = json.loads(line.rstrip(","))
+        except ValueError:
+            continue
+        if not isinstance(event, dict) or "type" not in event:
+            continue
+        name, source, params = names.get(event["type"]), event["source"]["id"], event.get("params", {})
+        start = start if start is not None else int(event["time"])
+        at = f"{int(event['time']) - start} ms"
+        if name == "URL_REQUEST_START_JOB" and params.get("url", "").startswith("http://127.0.0.1"):
+            urls[source] = params["url"]
+        elif source in urls and name == "REQUEST_ALIVE" and params.get("net_error"):
+            found.append(f"{at}: {urls[source]} {errors.get(params['net_error'], params['net_error'])}")
+        elif name in changes:
+            found.append(f"{at}: {name} {json.dumps(params)}")
+    return found or ["none"]
+
+
+def evidence(server, scratch):
+    sections = [("Requests the server answered or failed", server.log or ["none"]),
+                ("Requests Chromium saw fail, and network changes (netlog.json)", netlog_events(scratch / "netlog.json")),
+                ("chromium.log", (scratch / "chromium.log").read_text(encoding="utf-8").splitlines() or ["empty"])]
+    return "".join(f"\n{title}:\n  " + "\n  ".join(lines) for title, lines in sections)
 
 
 def expected():
@@ -123,6 +186,9 @@ def main():
                 shutil.copy(args.runtime, folder / "intellect-webgpu.js")
             if page == "smollm_chat":
                 shutil.copy(args.examples / "gpt2_chat" / "tokenizer.js", folder)
+            index = folder / "index.html"
+            index.write_text(index.read_text(encoding="utf-8").replace("<head>", "<head>\n" + RECORDER, 1),
+                             encoding="utf-8")
         stub_worker(site / f"{page}-swap" / "worker.js", "first", YEAR)
     (site / "index.html").write_text(HARNESS % json.dumps(PAGES), encoding="utf-8")
 
@@ -137,6 +203,7 @@ def main():
             # --no-sandbox: Ubuntu's AppArmor blocks the sandbox's user namespaces.
             process = subprocess.Popen([args.chromium, "--headless=new", "--no-sandbox",
                                         f"--user-data-dir={args.scratch / 'profile'}",
+                                        "--enable-logging=stderr", f"--log-net-log={args.scratch / 'netlog.json'}",
                                         f"http://127.0.0.1:{server.server_address[1]}/index.html"],
                                        stdout=subprocess.DEVNULL, stderr=stderr)
             try:
@@ -148,15 +215,16 @@ def main():
                 process.wait()
     finally:
         server.shutdown()
-    assert report is not None, f"the harness never reported; see {log}"
+    assert report is not None, "the harness never reported" + evidence(server, args.scratch)
     failures = []
     for case, status in expected().items():
         got = report.get(case)
         if not got or not (got["status"] or "").startswith(status):
-            failures.append(f"{case}: status {got and got['status']!r}, expected {status!r}...")
+            failures.append(f"{case}: status {got and got['status']!r}, expected {status!r}..., "
+                            f"worker error events {got and got['workerErrors']}")
         elif got["enabled"]:
             failures.append(f"{case}: the form is enabled after the error")
-    assert not failures, "\n".join(failures)
+    assert not failures, "\n".join(failures) + evidence(server, args.scratch)
     print(f"{len(report)} page loads reported their errors with the form disabled")
 
 
