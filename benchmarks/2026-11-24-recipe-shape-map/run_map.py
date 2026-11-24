@@ -24,6 +24,7 @@ import argparse
 import csv
 import fcntl
 import os
+import signal
 import subprocess
 import sys
 import time
@@ -34,6 +35,7 @@ ROOT = HERE.parent.parent
 INTELLECT = ROOT / "build" / "release" / "intellect"
 CACHE = ROOT / "build" / "release" / "shape-map-cache"
 WANTED = Path("/tmp/intellect-quiet.wanted")
+LOCKS = ("/tmp/intellect-quiet.lock", "/tmp/intellect-gpu.lock")
 OUT = HERE
 SEARCH_BUDGET_S = 240
 CELL_TIMEOUT_S = 540
@@ -82,8 +84,10 @@ def neighbours(cell):
 
 
 def map_candidates(cell, selected):
-    if cell not in selected:
-        raise SystemExit(f"map: {key(cell)} has no search result; run the search phase first")
+    unsearched = [c for c in [cell, *neighbours(cell)] if c[1] * c[2] <= MAX_ELEMENTS and c not in selected]
+    if unsearched:
+        raise SystemExit(f"map: {key(cell)} needs the search results of {', '.join(map(key, unsearched))}; "
+                         "run the search phase on them first")
     seen, args = set(), []
     for label, source in [("own", cell)] + [(f"from_{n[1]}x{n[2]}", n) for n in neighbours(cell)]:
         schedule = selected.get(source)
@@ -119,13 +123,22 @@ class Hold:
                 pass
             finally:
                 temp.unlink()
-        self.files = [open("/tmp/intellect-quiet.lock", "a"), open("/tmp/intellect-gpu.lock", "a")]
-        for f in self.files:
-            fcntl.flock(f, fcntl.LOCK_EX)
+        self.files = []
+        try:
+            for path in LOCKS:
+                self.files.append(open(path, "a"))
+                fcntl.flock(self.files[-1], fcntl.LOCK_EX)
+        except BaseException:
+            self.release()
+            raise
         self.waited = time.monotonic() - start
         return self
 
     def __exit__(self, *exc):
+        self.release()
+        time.sleep(self.gap)
+
+    def release(self):
         for f in reversed(self.files):
             f.close()
         try:
@@ -133,7 +146,6 @@ class Hold:
                 WANTED.unlink()
         except FileNotFoundError:
             pass
-        time.sleep(self.gap)
 
 
 def compile_program():
@@ -194,6 +206,7 @@ def main():
     parser.add_argument("--gap", type=float, default=2, help="seconds between lock holds, for another timer (default 2)")
     parser.add_argument("--cpus", default="0-15", help="run the program under taskset -c CPUS (default: the P-cores)")
     a = parser.parse_args()
+    signal.signal(signal.SIGTERM, lambda *_: sys.exit(143))
     global OUT
     if a.out:
         OUT = Path(a.out).resolve()

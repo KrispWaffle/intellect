@@ -64,8 +64,10 @@ def main():
         if c not in mapped or c not in search or not all(c in p for p in passes):
             continue
         rows = mapped[c]
-        ok = [r for r in rows if r["status"] == "ok"]
         recipe = next(r for r in rows if r["label"] == "recipe")
+        # Default's plan counts once, by its recipe row: a second timing of the
+        # same plan under another label is noise, not a better plan.
+        ok = [r for r in rows if r["status"] == "ok" and (r is recipe or r["schedule"] != recipe["schedule"])]
         own = next(r for r in rows if r["label"] == "own")
         best = min(ok, key=lambda r: float(r["us"]))
         t1, t2 = (float(p[c]["us"]) for p in passes)

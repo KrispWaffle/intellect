@@ -101,9 +101,15 @@ between lock holds for another timer.
 RTX 3060 Ti (driver 575.57.08, NVRTC 12.9), Intel Core i7-12700, Linux 6.8,
 a Release build with clang 18 at main `b8f85e1a`, on 2026-11-24.
 
+This run wrote its CSVs into this directory, and `python3 analyze.py >
+map.md` prints its map. A new run needs a Release tree with CUDA on, built
+after the change it measures, and a directory of its own, since the runner
+skips every cell its output directory already holds:
+
 ```sh
-python3 run_map.py recipe1 recipe2 search map   # stops itself after 110 min; rerun to resume
-python3 analyze.py > map.md
+cmake --build --preset release
+python3 run_map.py recipe1 recipe2 search map --out runs/DATE   # stops after 110 min; the same line resumes
+python3 analyze.py runs/DATE > runs/DATE/map.md
 ```
 
 The run stopped at its 110-minute limit with the `map` phase at 383 of 498
@@ -147,18 +153,31 @@ The map ran on the P-cores.
 `probe/transfer` (32 cells) and the full run: on a grid of powers of two a
 winner applies to its neighbour as it stands. 618 of the 632 neighbour plans
 tried were valid; the 14 others were blocks of 32 or 64 threads on a
-neighbour with fewer outputs. In 138 cells a neighbour's plan beat the cell's
+neighbour with fewer outputs. In 133 cells a neighbour's plan beat the cell's
 own search by more than the noise, so the transfer step stays: without it,
 49 cells would be well outside instead of 62. The beam stops after a round
 that gains under 2%, and a plan one step further often sits in the next cell.
 
-**The map.** Default's plan is within 2% of the best in 299 cells, within
+**The map.** Default's plan is within 2% of the best in 312 cells, within
 10% in 436, and within 25% in 478. Mean reliability, the best time over
-Default's, is 0.958. 356 cells fall short of the best by more than their
+Default's, is 0.960. 243 cells fall short of the best by more than their
 noise, mostly by a few percent at the launch floor; 62 are well outside.
+Another plan's row with Default's own schedule never counts as the best:
+that is Default timed twice.
 The worst is `strided,1024,16384`, a sum of 16,384 terms over each of 1,024
 outputs: 1,277 us as Default's 32-lane tree, 323 us in 32-thread blocks
-(3.96). Over all 498 cells Default's plans take 12,292 us, the best 10,457.
+(3.96). Over all 498 cells Default's plans take 12,292 us, the best 10,461.
+
+**A second pass and a second check** (`recheck/`). After review, every plan
+of the `map` phase was checked once more on a second input of strictly
+positive terms, so that no plan could pass by skipping a zero term or by
+reading another output whose sum happened to agree. That rerun of the `map`
+phase, on main's recipe, is also its second pass. All 1,614 timed plans
+matched on both inputs. Row times differ from the first pass by a median of
+0.01%, and 90% lie within 0.978 to 1.043. It finds 65 cells well outside
+against 62, worst 3.92, with 57 in common. The 13 that change side all lie
+between 1.05 and 1.14, all but one trees over 128 or fewer outputs (the last row below), so
+the 1.10 line is that soft there. The regions themselves do not move.
 
 **Each cut-off.**
 

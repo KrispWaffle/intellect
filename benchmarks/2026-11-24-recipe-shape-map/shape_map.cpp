@@ -17,7 +17,9 @@
 //     Does nothing; run_map.py compiles the program with it.
 //
 // Every timed batch is checked against the host's sum bit for bit, with the
-// device output poisoned first. A candidate's `us` is the median of its timed
+// device output poisoned first, and each plan once more on a second input of
+// strictly positive terms, so a plan that skips a term or reads another
+// output's terms fails even where the timed input's sums happen to agree. A candidate's `us` is the median of its timed
 // batches per run, and `spread` the slowest batch over the fastest.
 #include "intellect.hpp"
 #include "backends/cuda/render.hpp"
@@ -47,10 +49,10 @@ struct Cell {
   std::string key() const { return layout + ',' + std::to_string(outputs) + ',' + std::to_string(terms); }
 };
 
-// Inputs are integers from 0 to max_value, the top two bits of an LCG, so every
-// order of a sum of up to max_terms is exact in float32 and every plan must
-// match the host's sum.
-constexpr int max_value = 3;
+// Inputs are integers, the top two bits of an LCG plus an offset of 0 or 1, so
+// every order of a sum of up to max_terms is exact in float32 and every plan
+// must match the host's sum.
+constexpr int max_value = 4;
 constexpr int max_terms = (1 << 24) / max_value;
 
 constexpr double batch_us = 10000;
@@ -71,13 +73,13 @@ struct Data {
   std::vector<float> expected;
 };
 
-Data make_data(const Cell &c, std::uint32_t seed) {
+Data make_data(const Cell &c, std::uint32_t seed, int offset = 0) {
   const size_t n = size_t(c.outputs) * size_t(c.terms);
   std::vector<float> values(n);
   std::uint32_t state = seed;
   for (auto &v : values) {
     state = state * 1664525u + 1013904223u;
-    v = float(state >> 30);
+    v = float((state >> 30) + std::uint32_t(offset));
   }
   std::vector<double> sums(size_t(c.outputs), 0.0);
   for (size_t i = 0; i < n; ++i)
@@ -190,7 +192,12 @@ int time_cell(const Cell &c, const std::vector<std::pair<std::string, std::strin
     if (cand.kernel) valid.push_back(&cand);
   const double machine0 = machine_cpu_seconds(), own0 = double(std::clock()) / CLOCKS_PER_SEC;
   const auto start = std::chrono::steady_clock::now();
+  const Data positive = make_data(c, 183, 1);
   for (Candidate *cand : valid) {
+    cand->kernel->bind_input(0, positive.input);
+    const Batch on_positive = checked_batch(*cand->kernel, positive, 1);
+    if (!on_positive.mismatch.empty()) return fail(*cand, "on the positive input, " + on_positive.mismatch);
+    cand->kernel->bind_input(0, d.input);
     const Batch first = checked_batch(*cand->kernel, d, 1);
     if (!first.mismatch.empty()) return fail(*cand, first.mismatch);
     cand->reps = std::clamp<size_t>(size_t(batch_us / std::max(first.us_per_run, 1.0)), 1, max_reps);

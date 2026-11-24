@@ -550,11 +550,13 @@ The CUDA reduction rules also have a map that reruns as one command:
 times, for each of 498 shapes of a sum over the trailing or the leading
 axis, `Default`'s plan against the fastest plan that the
 [schedule search](#schedule-search) reaches from it or from a neighbouring
-shape. After changing `cuda_reduction`, run
-`python3 run_map.py recipe1 recipe2 search map` and
-`python3 analyze.py > map.md` in that directory. On an RTX 3060 Ti the
-cells take about 20 minutes of the machine; `--gap 0` leaves out the pauses
-kept for other timers. Its README lists the cut-offs the map can judge and
+shape. After changing `cuda_reduction`, build the Release tree with CUDA
+on and, in that directory, run
+`python3 run_map.py recipe1 recipe2 search map --out runs/DATE`, then
+`python3 analyze.py runs/DATE > runs/DATE/map.md`; a new directory per run,
+since the runner skips every cell its output directory holds. On an RTX 3060
+Ti the cells take about 20 minutes of the machine; `--gap 0` leaves out the
+pauses kept for other timers. Its README lists the cut-offs the map can judge and
 its verdict on each.
 
 The recipe needs only a stage and the stored values, so the planner asks it
