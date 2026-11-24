@@ -889,9 +889,8 @@ properties.
   - If the NetLog shows no net error and the server answered the page's
     files with 200 or 304, Chromium had the bytes, or a cached copy, and
     rejected a module. A wrong MIME type gives a `CONSOLE` line in
-    `chromium.log` that says "Failed to load module script: Expected a
-    JavaScript-or-Wasm module script". A parse or link error leaves no line
-    there.
+    `chromium.log` with "Failed to load module script" and "MIME type" in it.
+    A parse or link error leaves no line there.
   - The NetLog section lists only failures. When the worker reads a file from
     Chromium's cache without revalidating it, its load adds no line to either
     list, and only the page's earlier prefetch shows in the server's list.

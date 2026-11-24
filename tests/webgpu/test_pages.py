@@ -135,14 +135,15 @@ def read_netlog(path):
     urls, first_errors, outcomes, found, start, closed = {}, {}, {}, [], None, False
     for line in lines[1:]:
         line = line.rstrip(",")
+        end = next((end for end in ("]}", "]") if line.endswith(end)), "")
         try:
-            event = json.loads(line.removesuffix("]"))
+            event = json.loads(line.removesuffix(end))
             name, source, at = names.get(event["type"]), event["source"]["id"], int(event["time"])
             params = event.get("params") or {}
             url, net_error = str(params.get("url", "")), params.get("net_error")
         except (ValueError, KeyError, TypeError, AttributeError):
             continue
-        closed = closed or line.endswith("]")
+        closed = closed or bool(end)
         start = at if start is None else start
         if name == "URL_REQUEST_START_JOB" and url.startswith("http://127.0.0.1"):
             urls[source] = url
