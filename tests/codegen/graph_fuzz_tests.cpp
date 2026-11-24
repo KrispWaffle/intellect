@@ -157,15 +157,6 @@ void singleton_max_case(const fs::path &root, const fs::path &cc) {
   compare(execute(generate(out.tensor), cc, directory, "singleton-max"), out.host.values, 0, "singleton-max");
 }
 
-std::vector<float> generator_arguments() {
-  std::vector<float> x;
-  for (int k = -1000; k <= 1000; ++k) x.push_back(static_cast<float>(k) / 7.0f / 64.0f);
-  return x;
-}
-
-// LLVM folds a library call whose arguments it knows in double with the
-// host's libm and rounds to float, which is in_double. Checked for every
-// function LLVM kernels call and C's powf, over the generator's arguments.
 void clang_fold_case(const fs::path &root, const fs::path &cc, const fs::path &clang) {
   const auto directory = root / "clang-folds";
   fs::create_directories(directory);
@@ -175,7 +166,7 @@ void clang_fold_case(const fs::path &root, const fs::path &cc, const fs::path &c
                  {genType::LLVM, "pow", 3}, {genType::LLVM, "pow", 1.5f}, {genType::C, "pow", 1.5f}}) {
     if (c.backend == genType::LLVM && clang.empty()) continue;
     const auto &f = math_function(c.name);
-    auto x = generator_arguments();
+    auto x = input_values();
     if (f.positive) for (float &v : x) v = std::fabs(v) + 0.25f;
     std::ostringstream what_stream;
     what_stream << (c.backend == genType::C ? "c " : "llvm ") << c.name;
@@ -202,13 +193,11 @@ void clang_fold_case(const fs::path &root, const fs::path &cc, const fs::path &c
   }
 }
 
-// A fold point covers the elements a kernel may know, not every element
-// whose bits a constant shares.
 void known_argument_cases(const fs::path &root, const fs::path &clang) {
   const auto directory = root / "known-arguments";
   fs::create_directories(directory);
   const auto &sine = math_function("sin");
-  const auto arguments = generator_arguments();
+  const auto arguments = input_values();
   const auto c = *std::ranges::find_if(arguments, [&](float a) {
     return static_cast<float>(sine.in_double(a, 0)) != sine.host(a, 0);
   });

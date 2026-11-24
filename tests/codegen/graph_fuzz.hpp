@@ -334,9 +334,11 @@ struct Graph {
   // C kernels: intellect's functions, which no compiler folds, where c_kernel is set.
   bool own_math = false;
   std::function<HostTensor(const MathFunction &, const HostTensor &x, const HostTensor &y)> evaluate = {};
-  // What a kernel that has each argument as a literal computes. Empty takes
-  // in_double rounded to float, which is clang's value.
-  std::function<HostTensor(const MathFunction &, const HostTensor &x, const HostTensor &y)> folded_call = {};
+  std::function<HostTensor(const MathFunction &, const HostTensor &x, const HostTensor &y)> literal_call =
+      [](const MathFunction &f, const HostTensor &x, const HostTensor &y) {
+        return host_map(x, y, [&](float a, float b) { return static_cast<float>(f.in_double(a, b)); });
+      };
+  static constexpr float read = 0, literal_everywhere = 1;
   std::map<const Tensor *, HostTensor> knowns;
   uint32_t next_known = 2;
 
@@ -486,20 +488,14 @@ struct Graph {
     return value->host;
   }
 
-  // How a kernel may know each element's value, as an id: 0 where it reads a
-  // buffer, 1 where every copy of the code has the value as a constant, and
-  // another id for each way a copy may know it and another copy not. A
-  // padding fill is known where the code knows the index that puts the
-  // element outside the source, as a loop's peeled first iteration does and
-  // its body does not: one id per cell of the padding, the elements at the
-  // same index outside the source along every axis. A stateless_uniform draw depends on its index
-  // too: one id per element. Copies and picks keep the id they take. A
-  // minimum or maximum whose operands have the same bits, one known and one
-  // not, picks by its kernel's comparison, which a compiler that knows one
-  // operand may rewrite: one id for such elements.
+  // A compiler may know an element in one copy of the code and not in
+  // another: NVRTC folds a padded row's first term in the loop's first
+  // iteration and not its last. Each way a copy may know a value gets its own
+  // id. A minimum or maximum of equal bits, one operand known, picks by its
+  // kernel's comparison, which a compiler that knows one operand may rewrite.
   const HostTensor &known_elements(const Tensor &t) {
     if (const auto found = knowns.find(&t); found != knowns.end()) return found->second;
-    HostTensor out{t.shape, std::vector<float>(host_count(t.shape), 0.0f)};
+    HostTensor out{t.shape, std::vector<float>(host_count(t.shape), read)};
     auto fresh = [&] { return static_cast<float>(next_known++); };
     auto each = [&](auto element) {
       host_each(t.shape, [&](const std::vector<int> &at) { out.values[host_offset(at, t.shape)] = element(at); });
@@ -509,7 +505,7 @@ struct Graph {
                             (t.reduction.kind == ReduceKind::Min || t.reduction.kind == ReduceKind::Max) &&
                             std::ranges::all_of(t.reduction.axes, [&](int a) { return t.src[0]->shape[static_cast<size_t>(a)] == 1; });
     if (t.op == Op::CONST) {
-      out.values.assign(out.values.size(), 1.0f);
+      out.values.assign(out.values.size(), literal_everywhere);
     } else if (t.op == Op::RAND) {
       each([&](const std::vector<int> &) { return fresh(); });
     } else if (t.op == Op::MINIMUM || t.op == Op::MAXIMUM) {
@@ -519,7 +515,7 @@ struct Graph {
       each([&](const std::vector<int> &at) {
         const float x = host_at_broadcast(a, at), y = host_at_broadcast(b, at);
         const float kx = host_at_broadcast(ka, at), ky = host_at_broadcast(kb, at);
-        if ((kx == 0) != (ky == 0) && std::bit_cast<uint32_t>(x) == std::bit_cast<uint32_t>(y)) {
+        if ((kx == read) != (ky == read) && std::bit_cast<uint32_t>(x) == std::bit_cast<uint32_t>(y)) {
           const auto tie = ties.find({kx, ky});
           return tie != ties.end() ? tie->second : ties.emplace(std::pair{kx, ky}, fresh()).first->second;
         }
@@ -559,15 +555,15 @@ struct Graph {
       });
     } else if (known(t)) {
       const bool everywhere = std::ranges::all_of(t.src, [&](const auto &s) {
-        return std::ranges::all_of(known_elements(*s).values, [](float k) { return k == 1; });
+        return std::ranges::all_of(known_elements(*s).values, [](float k) { return k == literal_everywhere; });
       });
-      each([&](const std::vector<int> &) { return everywhere ? 1.0f : fresh(); });
+      each([&](const std::vector<int> &) { return everywhere ? literal_everywhere : fresh(); });
     }
     return knowns.emplace(&t, std::move(out)).first->second;
   }
 
   // A compiler that knows a math library call's arguments may evaluate the
-  // call itself, to folded_call's value. It does so in code, not per element,
+  // call itself, to literal_call's value. It does so in code, not per element,
   // so a step's known arguments and the ids of how the kernel knows them are
   // one fold point however many elements share them.
   void fold(const MathFunction &f, const Value &x, const Value &y, HostTensor &out) {
@@ -580,23 +576,21 @@ struct Graph {
       const float a = host_at_broadcast(x.host, at), b = host_at_broadcast(y.host, at);
       const float ka = host_at_broadcast(kx, at), kb = host_at_broadcast(ky, at);
       return std::pair{Arguments{std::bit_cast<uint32_t>(a), std::bit_cast<uint32_t>(b)},
-                       ka == 0 || kb == 0 ? std::pair{0.0f, 0.0f} : std::pair{ka, kb}};
+                       ka == read || kb == read ? std::pair{read, read} : std::pair{ka, kb}};
     };
     host_each(out.shape, [&](const std::vector<int> &at) {
       const auto [key, known_as] = arguments(at);
-      if (known_as.first == 0 || !batch.emplace(key, xs.values.size()).second) return;
+      if (known_as.first == read || !batch.emplace(key, xs.values.size()).second) return;
       xs.values.push_back(std::bit_cast<float>(key.first));
       ys.values.push_back(std::bit_cast<float>(key.second));
     });
     if (batch.empty()) return;
     xs.shape = ys.shape = {static_cast<int>(xs.values.size())};
-    const auto folded = folded_call ? folded_call(f, xs, ys) : host_map(xs, ys, [&](float a, float b) {
-      return static_cast<float>(f.in_double(a, b));
-    });
+    const auto folded = literal_call(f, xs, ys);
     std::map<std::pair<Arguments, std::pair<float, float>>, size_t> points;
     host_each(out.shape, [&](const std::vector<int> &at) {
       const auto [key, known_as] = arguments(at);
-      if (known_as.first == 0) return;
+      if (known_as.first == read) return;
       float &value = out.values[host_offset(at, out.shape)];
       const float literal = folded.values[batch.at(key)];
       if (ulps_apart(literal, value) == 0) return;
@@ -915,8 +909,6 @@ inline Build case_builder(bool blocked, uint64_t seed, uint64_t steps) {
   return [=](Graph &graph) { return build_case(graph, blocked, seed, steps); };
 }
 
-// The sum of f over each row of x padded with c on both ends: a kernel may
-// know the first padded term in one copy of its loop and the last in another.
 inline Build padded_row_sum(const MathFunction &f, float c, int rows, int n) {
   return [=, &f](Graph &g) {
     g.max_elements = static_cast<size_t>(rows * (n + 2));
@@ -931,7 +923,12 @@ inline Build padded_row_sum(const MathFunction &f, float c, int rows, int n) {
   };
 }
 
-// Element i calls f with x[i] and y[i] as literals.
+inline std::vector<float> input_values() {
+  std::vector<float> x;
+  for (int k = -1000; k <= 1000; ++k) x.push_back(static_cast<float>(k) / 7.0f / 64.0f);
+  return x;
+}
+
 inline TensorPtr literal_calls(const MathFunction &f, const HostTensor &x, const HostTensor &y) {
   const size_t n = x.values.size();
   auto at = [&](size_t i) { return f.op(tensor(x.values[i]), tensor(y.values[i])); };

@@ -248,7 +248,7 @@ void run_case(const Target &device, const fs::path &root, const std::string &cas
     g.track_folds = device.type != genType::WGSL;
     if (device.type == genType::CUDA) {
       g.evaluate = std::ref(math);
-      g.folded_call = std::ref(literals);
+      g.literal_call = std::ref(literals);
     }
   };
   Graph graph{HostRandom(case_seed), {}, trace};
@@ -475,22 +475,17 @@ void rejection_cases(const Target &device, const fs::path &root) {
   }
 }
 
-// The arguments k / 7 / 64 for k from -1000 to 1000, as the generator draws
-// its inputs: NVRTC's value for a literal argument against the device's for
-// the read one. A kernel of one known call must match a fold point's
-// reference, and the same kernel 1 ulp off must not.
 void fold_cases(const Target &device) {
   const std::string prefix = device.name + " fold case: ";
   MathCache math{device, {}};
   LiteralCache literals{device, {}};
   auto prepare = [&](Graph &g) {
     g.evaluate = std::ref(math);
-    g.folded_call = std::ref(literals);
+    g.literal_call = std::ref(literals);
   };
   for (const char *name : {"tanh", "erf"}) {
     const auto &f = math_function(name);
-    HostTensor x{{2001}, {}};
-    for (int k = -1000; k <= 1000; ++k) x.values.push_back(static_cast<float>(k) / 7.0f / 64.0f);
+    const HostTensor x{{2001}, input_values()};
     const auto read = device_math(device, f, x, x);
     std::vector<float> literal;
     for (size_t at = 0; at < x.values.size(); at += 64) {
