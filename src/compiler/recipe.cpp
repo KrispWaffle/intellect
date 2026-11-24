@@ -211,6 +211,7 @@ constexpr std::uint64_t cuda_sum_block_output_limit = 4096;
 constexpr int cuda_block_min_lanes = 4;
 constexpr std::uint64_t cuda_reduction_tile_max_terms = 256;
 constexpr std::uint64_t cuda_reduction_tile_outputs_per_term = 128;
+constexpr int cuda_reduction_tile_row_terms = 16;
 
 bool fused_producer(const StagePlan &stage, const Stored &stored) {
   const auto &operand = stage.compute->src[0];
@@ -218,19 +219,23 @@ bool fused_producer(const StagePlan &stage, const Stored &stored) {
 }
 
 // Whole blocks and whole chunks only: on an RTX 3060 Ti a padded block or a
-// short last chunk ran a sum slower than the tree.
-bool takes_reduction_tile(const StagePlan &stage, const Reduction &r, const Stored &stored) {
-  return r.trailing && stage.value == stage.compute && !fused_producer(stage, stored) && r.terms &&
-         r.terms <= cuda_reduction_tile_max_terms && r.terms % reduction_tile_steps == 0 &&
-         r.outputs % reduction_tile_outputs == 0 &&
-         r.outputs >= cuda_reduction_tile_outputs_per_term * r.terms;
+// short last chunk ran a sum slower than the tree. A sum of 16 terms takes its
+// row as one chunk; only sums were timed at that length, so min and max do
+// not.
+int reduction_tile_chunk(const StagePlan &stage, const Reduction &r, const Stored &stored) {
+  if (!r.trailing || stage.value != stage.compute || fused_producer(stage, stored) ||
+      r.outputs % reduction_tile_outputs || r.outputs < cuda_reduction_tile_outputs_per_term * r.terms)
+    return 0;
+  if (r.terms && r.terms <= cuda_reduction_tile_max_terms && r.terms % reduction_tile_steps == 0)
+    return reduction_tile_steps;
+  return r.sums && r.terms == cuda_reduction_tile_row_terms ? cuda_reduction_tile_row_terms : 0;
 }
 
 StageSchedule cuda_reduction(const StagePlan &stage, const Stored &stored, std::string &reason) {
   const Reduction r(stage);
-  if (takes_reduction_tile(stage, r, stored)) {
+  if (const int chunk = reduction_tile_chunk(stage, r, stored)) {
     reason = "CUDA reduction tile";
-    return reduction_tile(stage);
+    return reduction_tile(stage, reduction_tile_outputs, chunk);
   }
   const bool sum_blocks = r.sums && r.outputs && r.terms &&
                           r.outputs <= cuda_sum_block_output_limit &&

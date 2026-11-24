@@ -597,7 +597,7 @@ A CUDA reduction:
 
 | # | Condition | Transformations | Measured in |
 |---|---|---|---|
-| 1 | Over trailing axes, without a fused producer or epilogue: 32 to 256 terms that 32 divides, an output count that 64 divides, and at least 128 outputs per term | the [reduction tile](#explicit-cuda-reduction-schedules), `reduction_tile(stage)` | [The tile against the tree](#the-tile-against-the-tree) |
+| 1 | Over trailing axes, without a fused producer or epilogue: 32 to 256 terms that 32 divides, or a sum or mean of 16 terms; an output count that 64 divides, and at least 128 outputs per term | the [reduction tile](#explicit-cuda-reduction-schedules), `reduction_tile(stage)`; for 16 terms, `reduction_tile(stage, 64, 16)` | [The tile against the tree](#the-tile-against-the-tree) |
 | 2 | A nonempty output and 32 or more terms, over trailing axes or with at most 1,024 outputs, except a sum or mean over other axes of fewer than 128 terms that rule 3 takes | a tree: `Group`s of 32 lanes, then of warps, then of blocks, sized as [launch selection](#cuda-reduction-launch-selection) describes | [CUDA reduction launch selection](#cuda-reduction-launch-selection) |
 | 3 | A sum or mean with a nonempty output and domain, at most 4,096 outputs and an output count that 32 divides | `{Local, 0, 32}`; scalar when the stage evaluates a fused producer | [CUDA reduction launch selection](#cuda-reduction-launch-selection) |
 | 4 | A sum or mean of a product over other than trailing axes | an [output block](#cuda-output-blocks) of `Unroll`s, if it has 4 or more lanes | [CUDA output blocks](#cuda-output-blocks) |
@@ -2254,7 +2254,7 @@ in 256-thread blocks.
 
 | Reduction | Launch |
 |---|---|
-| Over trailing axes, unfused, 32 to 256 terms that 32 divides, an output count that 64 divides and at least 128 outputs per term | the [reduction tile](#explicit-cuda-reduction-schedules), `CUDA reduction tile`: 64 outputs to a block, chunks of 32 terms, each output added in the scalar order |
+| Over trailing axes, unfused, 32 to 256 terms that 32 divides or a sum or mean of 16 terms, an output count that 64 divides and at least 128 outputs per term | the [reduction tile](#explicit-cuda-reduction-schedules), `CUDA reduction tile`: 64 outputs to a block, chunks of 32 terms, or one chunk of 16, each output added in the scalar order |
 | Any other reduction with a nonempty output and 32 or more terms, over trailing axes or with at most 1,024 outputs, except a sum or mean over other axes of fewer than 128 terms that the next row takes | a [tree](#cuda-tree-reductions): `reassociated tree sum` for a sum or mean, `exact tree min/max` for a min or max |
 | Any other sum or mean with a nonempty output and domain, at most 4,096 outputs, and an output count that 32 divides | the scalar path in 32-thread blocks, `local(0,32)`; over other than trailing axes this takes sums of fewer than 128 terms from the tree, unless they evaluate a fused producer |
 | Everything else | the scalar path in 256-thread blocks |
@@ -2404,7 +2404,7 @@ tile applies, a rule's pick was more than 3% slower than the other on:
 | always the tree | 28, 1.61 | 47, 3.58 |
 | the tile for min and max only | 14, 1.50 | 35, 3.20 |
 | the tile from 4,096 outputs that 64 divides | 14, 1.48 | 21, 3.01 |
-| the tile where 64 divides the outputs, 32 divides the terms, the terms are at most 256 and the outputs at least 128 per term (`Default`) | 8, 1.24 | 15, 3.01 |
+| the tile where 64 divides the outputs, 32 divides the terms, the terms are at most 256 and the outputs at least 128 per term (`Default`, which now also tiles sums of 16 terms) | 8, 1.24 | 15, 3.01 |
 
 The last rule moves 33 reductions to the tile, which runs them in 0.62 to
 1.03 of the tree's time on the RTX 3060 Ti (median 0.86) and 0.28 to 1.00 on
@@ -2418,6 +2418,14 @@ card's 448, and the tile gains on minima and maxima (0.62 to 0.97) and on
 sums of 32 terms (0.67 to 0.91). The tile keeps `Baseline`'s bits, so a sum
 it takes no longer reassociates. Times, both passes and the analysis are in
 [benchmarks/2026-11-14-cuda-reductions](https://github.com/KrispWaffle/intellect/tree/main/benchmarks/2026-11-14-cuda-reductions).
+
+A sum or mean of 16 terms takes the tile as one chunk from 2,048 outputs, by
+the same 128 outputs per term. The
+[shape map](https://github.com/KrispWaffle/intellect/tree/main/benchmarks/2026-11-24-recipe-shape-map)
+found that tile, or one of 32 outputs, the fastest plan there on an RTX 3060
+Ti. From 2,048 to 262,144 outputs it ran in 0.57 to 0.97 of the time of the
+32-thread blocks or scalar path `Default` planned before, 6.75 against 3.88 us
+at 32,768 outputs. Only sums were timed at that length.
 
 ## CUDA tree reductions
 
