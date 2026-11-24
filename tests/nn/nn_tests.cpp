@@ -574,12 +574,28 @@ void errors() {
   check(table_grad->op == Op::SCATTER_ADD, "gather's table gradient is a scatter-add");
 }
 
+TensorPtr distinct(std::vector<int> shape, int seed, float step) {
+  std::vector<float> v(checked_numel(shape));
+  for (size_t i = 0; i < v.size(); i++)
+    v[i] = static_cast<float>((static_cast<int>(i) * 37 + seed) % 101 - 50) * step;
+  return tensor(std::move(shape), std::move(v));
+}
+
 void gradcheck(const std::string &name, const std::vector<TensorPtr> &params,
-               const TensorPtr &loss) {
+               const TensorPtr &loss, float second_step = 3e-3f) {
   try {
     nn::gradcheck(loss, params, base_options);
   } catch (const std::exception &e) {
     check(false, "gradient " + name + ": " + e.what());
+  }
+  auto grads = gradients(loss, params);
+  auto second = tensor(0.0f);
+  for (size_t p = 0; p < params.size(); p++)
+    second = second + sum(grads[p] * distinct(params[p]->shape, static_cast<int>(p) * 13 + 1, 0.02f));
+  try {
+    nn::gradcheck(second, params, base_options, second_step);
+  } catch (const std::exception &e) {
+    check(false, "second-order gradient " + name + ": " + e.what());
   }
 }
 
@@ -652,18 +668,15 @@ void autograd() {
         "scatter ids get a zero gradient");
   gradcheck("gather's table gradient", {v},
             sum(gradients(sum(gather(w, picks) * v), {w})[0] * c));
-  auto distinct = [](std::vector<int> shape, int seed, float step) {
-    std::vector<float> v(checked_numel(shape));
-    for (size_t i = 0; i < v.size(); i++)
-      v[i] = static_cast<float>((static_cast<int>(i) * 37 + seed) % 101 - 50) * step;
-    return tensor(std::move(shape), std::move(v));
-  };
   auto image = distinct({2, 4, 4, 5}, 3, 0.01f), kernel = distinct({6, 2, 3, 2}, 7, 0.01f);
   auto bias = distinct({6}, 11, 0.01f);
   auto conv = nn::conv2d(image, kernel, bias, {2, 1}, 1, {1, 2}, 2);
   gradcheck("conv2d", {image, kernel, bias}, sum(conv * conv));
+  // Each element enters the second-order loss at most quadratically, so a
+  // central difference has no truncation error, and a longer step shrinks the
+  // float32 rounding of the loss, near 96, divided by 2 * step.
   gradcheck("conv2d input gradient", {image, kernel},
-            sum(gradients(sum(conv * conv), {image})[0] * image));
+            sum(gradients(sum(conv * conv), {image})[0] * image), 1e-2f);
   image = distinct({2, 4, 4, 5}, 3, 0.05f);
   auto pooled = distinct({2, 4, 3, 3}, 5, 0.05f);
   gradcheck("max_pool2d", {image}, sum(nn::max_pool2d(image, 3, 2, 1, 1, true) * pooled));
@@ -686,6 +699,34 @@ void autograd() {
   auto z = tensor({3}, {0, 1, nan});
   check(run(gradients(sum(relu(z)), {z})[0]) == std::vector<float>{0, 1, 1},
         "relu has gradient 0 at 0 and passes it through NaN");
+
+  auto y = tanh(a) * b;
+  auto seed = tensor({2, 3}, {1, -2, 0.5f, 3, -1, 2});
+  std::vector<float> want_vjp;
+  for (int i = 0; i < 6; i++) {
+    float t = std::tanh(a->values()[i]);
+    want_vjp.push_back(seed->values()[i] * b->values()[i % 3] * (1 - t * t));
+  }
+  expect("vjp is the cotangent times the Jacobian", Backend::C, vjp(y, {a}, seed)[0], want_vjp, 1e-6f);
+  check(run(vjp(y, {a}, y)[0]) == run(gradients(sum(y * detach(y)), {a})[0]),
+        "vjp does not differentiate a cotangent built from the parameters");
+  expect_throw([&] { vjp(y, {a}, b); }, "vjp with a cotangent of another shape");
+  expect_throw([&] { vjp(y, {a}, nullptr); }, "vjp with a null cotangent");
+  gradcheck("vjp through its cotangent", {a, seed}, sum(vjp(y, {a}, seed)[0] * weights));
+
+  auto xs = distinct({3, 4}, 5, 0.03f), w4 = distinct({4, 2}, 2, 0.05f);
+  auto targets = distinct({3, 2}, 9, 0.02f);
+  auto wb = expand(reshape(w4, {1, 4, 2}), {3, 4, 2});
+  auto miss = tanh(reshape(matmul(reshape(xs, {3, 1, 4}), wb), {3, 2})) - targets;
+  auto per_example = run(gradients(sum(miss * miss), {wb})[0]);
+  std::vector<float> separate;
+  for (int e = 0; e < 3; e++) {
+    auto one = tanh(matmul(slice(xs, 0, e, e + 1), w4)) - slice(targets, 0, e, e + 1);
+    auto g = run(gradients(sum(one * one), {w4})[0]);
+    separate.insert(separate.end(), g.begin(), g.end());
+  }
+  check(close(per_example, separate, 1e-6f),
+        "the gradient for an expanded weight holds one gradient per example:" + show(per_example));
 }
 
 float host_nll(const std::vector<float> &row, int label) {

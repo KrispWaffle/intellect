@@ -822,6 +822,33 @@ auto dw = gradients(loss, {w})[0];
 Kernel::compile(dw, Device::cpu()).run(); // 2 * w * x^2 = {1, 4}
 ```
 
+`vjp(output, parameters, cotangent)` is the vector-Jacobian product for an
+output of any shape: the gradients of `sum(output * cotangent)` with
+`cotangent` as the upstream gradient. It has the values of
+`gradients(sum(output * detach(cotangent)), parameters)` without that
+expression's extra multiply, and it throws `std::invalid_argument` for a
+cotangent whose shape is not the output's, where the product would broadcast.
+A cotangent built from the parameters is not differentiated, as if detached.
+The results are linear in the cotangent and differentiable with respect to it.
+
+Every rule builds its gradient from operations that have gradients, so a
+gradient can be differentiated again: `gradients(sum(gradients(loss, {x})[0] *
+v), {x})` is the Hessian of `loss` times `v`. A
+[hand-written operation](cuda.md#hand-written-operations)'s gradient can be
+differentiated only as far as the expression you return from it can.
+
+A parameter need not be a leaf. Expanding a weight along a new batch axis and
+asking for the gradient of the expanded node gives one gradient per example,
+where the weight's own gradient is their sum:
+
+```cpp
+auto w = nn::randn({4, 2});
+auto x = nn::randn({3, 4}); // three examples
+auto wb = expand(reshape(w, {1, 4, 2}), {3, 4, 2});
+auto y = reshape(matmul(reshape(x, {3, 1, 4}), wb), {3, 2});
+auto per_example = gradients(sum(y * y), {wb})[0]; // {3, 4, 2}
+```
+
 `frontend/nn.hpp` builds on it, in `namespace nn`:
 
 - `rand(shape)`, `uniform(shape, low, high)`,

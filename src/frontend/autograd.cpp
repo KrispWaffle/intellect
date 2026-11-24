@@ -93,15 +93,9 @@ std::vector<Tensor *> topological_order(const TensorPtr &root) {
   }
   return order;
 }
-}
 
-std::vector<TensorPtr> gradients(const TensorPtr &output,
-                                 const std::vector<TensorPtr> &parameters) {
-  if (!output)
-    throw std::invalid_argument("gradients: output is null");
-  if (output->numel() != 1)
-    throw std::invalid_argument("gradients: output must hold one element, "
-                                "not " + shape_to_str(output->shape));
+std::vector<TensorPtr> backward(const TensorPtr &output, const std::vector<TensorPtr> &parameters,
+                                TensorPtr seed) {
   std::unordered_set<const Tensor *> wanted;
   for (const auto &p : parameters) {
     if (!p)
@@ -121,7 +115,7 @@ std::vector<TensorPtr> gradients(const TensorPtr &output,
   }
 
   std::unordered_map<const Tensor *, TensorPtr> grads;
-  grads[output.get()] = fit(tensor(1.0f), output->shape);
+  grads[output.get()] = std::move(seed);
   auto contribute = [&](const TensorPtr &source, const TensorPtr &g) {
     if (!needs.count(source.get()))
       return;
@@ -307,4 +301,27 @@ std::vector<TensorPtr> gradients(const TensorPtr &output,
                                           : fit(tensor(0.0f), p->shape));
   }
   return result;
+}
+}
+
+std::vector<TensorPtr> gradients(const TensorPtr &output,
+                                 const std::vector<TensorPtr> &parameters) {
+  if (!output)
+    throw std::invalid_argument("gradients: output is null");
+  if (output->numel() != 1)
+    throw std::invalid_argument("gradients: output must hold one element, "
+                                "not " + shape_to_str(output->shape));
+  return backward(output, parameters, fit(tensor(1.0f), output->shape));
+}
+
+std::vector<TensorPtr> vjp(const TensorPtr &output, const std::vector<TensorPtr> &parameters,
+                           const TensorPtr &cotangent) {
+  if (!output)
+    throw std::invalid_argument("vjp: output is null");
+  if (!cotangent)
+    throw std::invalid_argument("vjp: cotangent is null");
+  if (cotangent->shape != output->shape)
+    throw std::invalid_argument("vjp: cotangent " + shape_to_str(cotangent->shape) +
+                                " must have the output's shape " + shape_to_str(output->shape));
+  return backward(output, parameters, cotangent);
 }

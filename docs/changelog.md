@@ -162,6 +162,10 @@ collapsed. -->
       diff against the requested plan's, and says why the search rejected a plan. ([#258](https://github.com/KrispWaffle/intellect/pull/258))
     - The schedule search can move a CUDA scatter to the walk, which now takes a scatter
       along any axis. ([#280](https://github.com/KrispWaffle/intellect/pull/280), [#281](https://github.com/KrispWaffle/intellect/pull/281))
+    - `vjp(output, parameters, cotangent)` differentiates an output of any shape
+      against a cotangent of its shape. The gradients section of the API
+      reference shows Hessian-vector products and per-example gradients, and the
+      `nn` tests check every gradient rule at second order. ([#317](https://github.com/KrispWaffle/intellect/pull/317))
 
     ### Changed
 
