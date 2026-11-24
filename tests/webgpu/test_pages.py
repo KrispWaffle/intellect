@@ -56,9 +56,7 @@ await post('/report', results);
 </script>
 """
 
-# Each copied page runs this first, so that a failure can print what its
-# worker's error event carried.
-RECORDER = """<script>
+WORKER_ERROR_RECORDER = """<script>
 window.workerErrors = [];
 window.Worker = class extends Worker {
   constructor(...args) {
@@ -70,8 +68,7 @@ window.Worker = class extends Worker {
 };
 </script>"""
 
-# The error event of a worker whose script or an import did not load.
-UNLOADED = {"type": "Event", "message": None, "filename": None, "lineno": None}
+WORKER_LOAD_FAILURE_EVENT = {"type": "Event", "message": None, "filename": None, "lineno": None}
 
 YEAR = 365 * 24 * 3600
 
@@ -118,10 +115,9 @@ class Server(http.server.ThreadingHTTPServer):
         super().handle_error(request, client_address)
 
 
-def netlog_events(path):
-    """The requests to the test's server that Chromium saw fail below HTTP,
-    and the network changes it saw. The NetLog holds one event per line, and
-    the kill can cut the file anywhere, so read it line by line."""
+def failed_requests_and_network_changes(path):
+    """Chromium's NetLog holds one event per line, and the kill can cut the
+    file anywhere, so read it line by line."""
     try:
         lines = path.read_text(encoding="utf-8").splitlines()
         constants = json.loads(lines[0].rstrip(",") + "}")["constants"]
@@ -152,7 +148,8 @@ def netlog_events(path):
 
 def evidence(server, scratch):
     sections = [("Requests the server answered or failed", server.log or ["none"]),
-                ("Requests Chromium saw fail, and network changes (netlog.json)", netlog_events(scratch / "netlog.json")),
+                ("Requests Chromium saw fail, and network changes (netlog.json)",
+                 failed_requests_and_network_changes(scratch / "netlog.json")),
                 ("chromium.log", (scratch / "chromium.log").read_text(encoding="utf-8").splitlines() or ["empty"])]
     return "".join(f"\n{title}:\n  " + "\n  ".join(lines) for title, lines in sections)
 
@@ -190,7 +187,7 @@ def main():
             if page == "smollm_chat":
                 shutil.copy(args.examples / "gpt2_chat" / "tokenizer.js", folder)
             index = folder / "index.html"
-            index.write_text(index.read_text(encoding="utf-8").replace("<head>", "<head>\n" + RECORDER, 1),
+            index.write_text(index.read_text(encoding="utf-8").replace("<head>", "<head>\n" + WORKER_ERROR_RECORDER, 1),
                              encoding="utf-8")
         stub_worker(site / f"{page}-swap" / "worker.js", "first", YEAR)
     (site / "index.html").write_text(HARNESS % json.dumps(PAGES), encoding="utf-8")
@@ -227,12 +224,13 @@ def main():
                             f"worker error events {got and got['workerErrors']}")
         elif got["enabled"]:
             failures.append(f"{case}: the form is enabled after the error")
-        elif case.endswith("without its runtime") and got["workerErrors"] != [UNLOADED]:
-            failures.append(f"{case}: worker error events {got['workerErrors']}, expected [{UNLOADED}]")
+        elif case.endswith("without its runtime") and got["workerErrors"] != [WORKER_LOAD_FAILURE_EVENT]:
+            failures.append(f"{case}: worker error events {got['workerErrors']}, "
+                            f"expected [{WORKER_LOAD_FAILURE_EVENT}]")
     for page in PAGES:
         if not any(f'"GET /{page}-no-runtime/intellect-webgpu.js HTTP/1.1" 404' in line for line in server.log):
             failures.append(f"{page} without its runtime: the server's log has no 404 for intellect-webgpu.js")
-    netlog = netlog_events(args.scratch / "netlog.json")
+    netlog = failed_requests_and_network_changes(args.scratch / "netlog.json")
     if netlog[0].startswith("no NetLog"):
         failures.append(netlog[0])
     assert not failures, "\n".join(failures) + evidence(server, args.scratch)
