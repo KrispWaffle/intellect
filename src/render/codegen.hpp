@@ -72,9 +72,7 @@ inline std::string c_element_code(const std::string &array, const std::string &i
 // Throws std::runtime_error unless name is a plain C identifier usable as a
 // symbol by every backend.
 void validate_kernel_name(const std::string &name);
-// C and CUDA source define these to widen narrow loads, so no kernel may take
-// their names.
-bool widening_function(const std::string &name);
+bool is_widening_function_name(const std::string &name);
 // Throws std::runtime_error describing the first malformed or unsupported IOp.
 KernelInfo validate_kernel(const Linearizer &lin,
                            const std::string &kernel_name);

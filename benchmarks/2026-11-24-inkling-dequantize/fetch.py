@@ -45,8 +45,8 @@ def main():
             raise SystemExit(f"layer {layer} has experts 0 to {experts - 1}")
         for name in sorted(n for n in header if n.startswith(prefix)):
             dtype, shape, (begin, end) = header[name]["dtype"], header[name]["shape"], header[name]["data_offsets"]
-            # The outer scale denominator is one value for all experts.
-            if shape[0] == experts:
+            per_expert = shape[0] == experts
+            if per_expert:
                 size = (end - begin) // experts
                 begin += args.expert * size
                 end = begin + size

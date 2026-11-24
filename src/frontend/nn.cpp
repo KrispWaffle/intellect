@@ -1383,7 +1383,7 @@ Optimizer::Optimizer(std::vector<TensorPtr> parameters)
       throw std::invalid_argument(std::string("Optimizer: a parameter is stored as ") +
                                   storage_name(p->storage_type()) +
                                   "; optimizers update float32 tensors, so widen() it" +
-                                  (tensor_detail::has_float_dtype(p->storage_type())
+                                  (tensor_detail::kept_by_half_floats(p->storage_type())
                                        ? ", or load it with nn::HalfFloats::Widen"
                                        : ""));
     if (!seen.insert(p.get()).second)

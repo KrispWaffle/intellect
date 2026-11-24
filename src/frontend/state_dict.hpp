@@ -40,15 +40,15 @@ using IntegerStorage = std::function<StorageType(const std::string &name)>;
 // F16, BF16 or F8_E4M3, and U8, U4, E2M1 and E8M0 as U8 bytes, so U4 [n, k] is
 // U8 [n, k/2] in the file, which needs an even last dimension. load() reads F32
 // bit for bit, F16, BF16 and F8_E4M3 as halves says, unsigned integers as
-// integers says, and widens BOOL
-// and other 8- to 64-bit integers to float32, rejecting an integer outside
-// +-2^24 or a BOOL byte other than 0 or 1, which float32 or a mask cannot hold
-// exactly. load(path, Keep, Keep, integers) with the integers that name each
-// U8, U4, E2M1 and E8M0 tensor's type reads save()'s file back. load() also rejects any
-// other dtype, a malformed header, a name repeated in any header object, and
-// data offsets that overlap, leave a hole, disagree with the shape or run past
-// the end of the file. It ignores __metadata__. Both reject a name that is not
-// valid UTF-8, and save() replaces the file only once the new one is complete.
+// integers says, and widens BOOL and other 8- to 64-bit integers to float32,
+// rejecting an integer outside +-2^24 or a BOOL byte other than 0 or 1, which
+// float32 or a mask cannot hold exactly. load(path, Keep, Keep, integers) with
+// the integers that name each U8, U4, E2M1 and E8M0 tensor's type reads
+// save()'s file back. load() also rejects any other dtype, a malformed header,
+// a name repeated in any header object, and data offsets that overlap, leave a
+// hole, disagree with the shape or run past the end of the file. It ignores
+// __metadata__. Both reject a name that is not valid UTF-8, and save()
+// replaces the file only once the new one is complete.
 void save(const StateDict &, const std::filesystem::path &);
 StateDict load(const std::filesystem::path &, HalfFloats halves = HalfFloats::Keep,
                Float32s floats = Float32s::Keep, const IntegerStorage &integers = {});

@@ -96,7 +96,7 @@ static std::optional<float> exact_exponent(const IOp &pow) {
   return std::nullopt;
 }
 
-bool widening_function(const std::string &name) {
+bool is_widening_function_name(const std::string &name) {
   return std::any_of(std::begin(c_widenings), std::end(c_widenings), [&](const auto &w) { return name == w.name; });
 }
 

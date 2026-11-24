@@ -31,8 +31,7 @@ ODD_X = [1.0, 2.0, -4.0, 0.5, 3.0]
 ODD_U4 = [(5 * i + 3) % 16 for i in range(17)]
 ODD_U4_BYTES = [ODD_U4[i] | (ODD_U4[i + 1] << 4 if i + 1 < len(ODD_U4) else 0) for i in range(0, len(ODD_U4), 2)]
 E2M1_BYTES = [c | (c + 1) << 4 for c in range(0, 16, 2)]
-# Exponent and mantissa bits.
-FLOAT_FORMATS = {"f16": (5, 10), "bf16": (8, 7), "e2m1": (2, 1), "e4m3": (4, 3)}
+EXPONENT_MANTISSA_BITS = {"f16": (5, 10), "bf16": (8, 7), "e2m1": (2, 1), "e4m3": (4, 3)}
 
 
 def floats(values):
@@ -46,7 +45,7 @@ def float_bits(value):
 def widened_bits(code, storage):
     if storage == "e8m0":
         return 0x7FC00000 if code == 255 else float_bits(math.ldexp(1, code - 127))
-    exponent_bits, mantissa_bits = FLOAT_FORMATS[storage]
+    exponent_bits, mantissa_bits = EXPONENT_MANTISSA_BITS[storage]
     bias = (1 << (exponent_bits - 1)) - 1
     sign, exponent = code >> (exponent_bits + mantissa_bits), (code >> mantissa_bits) & ((1 << exponent_bits) - 1)
     mantissa = code & ((1 << mantissa_bits) - 1)

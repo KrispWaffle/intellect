@@ -10,9 +10,9 @@ struct Difference {
   std::uint32_t got, want;
 };
 
-// Runs result on device and counts the values whose bits differ from
-// reference's, apart from the accepted difference, which it reports.
-size_t compare(const std::string &name, const TensorPtr &result, const TensorPtr &reference, const Device &device,
+constexpr int nvfp4_block = 16, mxfp8_block = 32;
+
+size_t count_bit_differences(const std::string &name, const TensorPtr &result, const TensorPtr &reference, const Device &device,
                std::optional<Difference> accepted = std::nullopt) {
   const auto got = Kernel::compile(result, device).run();
   const auto want = reference->values();
@@ -91,18 +91,16 @@ int main(int argc, char **argv) {
         continue;
       const auto &scale = expert.at(name + "_scale");
       const auto amax = expert.find(name + "_amax");
-      // NVFP4: e2m1 codes times one e4m3 scale per 16, times the expert's
-      // amax / denominator. MXFP8: e4m3 values times one e8m0 scale per 32.
+      const bool nvfp4 = amax != expert.end();
       const auto result =
-          amax == expert.end()
-              ? nn::dequantize(weight, scale, nullptr, 32)
-              : nn::dequantize(weight, scale, nullptr, 16) *
-                    reshape(amax->second / expert.at(name + "_outer_scale_denominator"),
-                            {static_cast<int>(amax->second->numel()), 1, 1});
-      differ += compare(name, result, reference.at(name), device);
+          nvfp4 ? nn::dequantize(weight, scale, nullptr, nvfp4_block) *
+                      reshape(amax->second / expert.at(name + "_outer_scale_denominator"),
+                              {static_cast<int>(amax->second->numel()), 1, 1})
+                : nn::dequantize(weight, scale, nullptr, mxfp8_block);
+      differ += count_bit_differences(name, result, reference.at(name), device);
     }
     for (const auto &[name, code] : codes)
-      differ += compare("codes." + name, code, reference.at("codes." + name), device,
+      differ += count_bit_differences("codes." + name, code, reference.at("codes." + name), device,
                         name == "e8m0" ? std::optional<Difference>{{255, 0x7FC00000u, 0x7F800001u}} : std::nullopt);
     std::printf("%s: %zu values differ\n", flag.c_str() + 2, differ);
     return differ == 0 ? 0 : 1;

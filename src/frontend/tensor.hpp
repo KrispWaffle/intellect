@@ -296,9 +296,7 @@ std::shared_ptr<Tensor> widen(const std::shared_ptr<Tensor> &array);
 namespace tensor_detail {
 std::uint32_t element_code(std::span<const std::byte> bytes, StorageType type, std::size_t i);
 std::uint32_t widen_bits(std::uint32_t code, StorageType type);
-// Whether a safetensors float dtype, F16, BF16 or F8_E4M3, holds type, so
-// nn::load keeps such a tensor narrow unless given nn::HalfFloats::Widen.
-constexpr bool has_float_dtype(StorageType type) {
+constexpr bool kept_by_half_floats(StorageType type) {
   return type == StorageType::F16 || type == StorageType::BF16 || type == StorageType::E4M3;
 }
 }

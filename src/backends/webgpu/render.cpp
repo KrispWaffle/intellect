@@ -103,7 +103,6 @@ constexpr const char *helper_source[HelperCount] = {
     "}\n",
     "fn widen_u8(word: u32, i: u32) -> f32 { return f32((word >> ((i & 3u) * 8u)) & 0xffu); }\n",
     "fn widen_u4(word: u32, i: u32) -> f32 { return f32((word >> ((i & 7u) * 4u)) & 0xfu); }\n",
-    // A subnormal e2m1 or e4m3 code's value is a normal float32.
     "fn widen_e2m1(word: u32, i: u32) -> f32 {\n"
     "  let c = (word >> ((i & 7u) * 4u)) & 0xfu;\n"
     "  let wide = ((c & 7u) << 22u) + (126u << 23u);\n"

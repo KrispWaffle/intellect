@@ -153,7 +153,7 @@ constexpr Dtype dtypes[] = {
 };
 static_assert(std::all_of(std::begin(dtypes), std::end(dtypes),
                           [](const Dtype &d) {
-                            return (d.kept != StorageType::F32) == tensor_detail::has_float_dtype(d.kept);
+                            return (d.kept != StorageType::F32) == tensor_detail::kept_by_half_floats(d.kept);
                           }),
               "errors suggest HalfFloats::Widen for exactly the types a float dtype keeps");
 
@@ -417,7 +417,7 @@ std::span<const float> detail::checked_entry_values(const std::string &who, cons
   if (value->storage_type() != StorageType::F32)
     throw std::invalid_argument(who + ": '" + key + "' is stored as " + storage_name(value->storage_type()) +
                                 ", not float32; widen() it" +
-                                (tensor_detail::has_float_dtype(value->storage_type())
+                                (tensor_detail::kept_by_half_floats(value->storage_type())
                                      ? ", or load the file with nn::HalfFloats::Widen"
                                      : ""));
   return std::as_const(*value).values();

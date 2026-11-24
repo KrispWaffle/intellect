@@ -46,7 +46,6 @@ std::string name(StorageType type) { return storage_name(type); }
 
 bool integer(StorageType type) { return type == StorageType::U8 || type == StorageType::U4; }
 
-// E8M0, a bare exponent with no zero or subnormals, has no such fields.
 struct Minifloat {
   int exponent_bits, mantissa_bits;
   enum { InfinityAndNan, NanAtTopCode, Finite } top_exponent;
@@ -88,8 +87,6 @@ std::uint32_t bits_of(float value) { return std::bit_cast<std::uint32_t>(value);
 
 std::vector<float> floats(const std::shared_ptr<Tensor> &t) { return {t->values().begin(), t->values().end()}; }
 
-// A NaN keeps its sign and mantissa in the top bits of float32's, as IEEE
-// widening does, except E8M0's, which has neither.
 std::uint32_t defined_bits(std::uint32_t h, StorageType type) {
   if (integer(type)) return bits_of(static_cast<float>(h));
   if (type == StorageType::E8M0)
@@ -322,6 +319,8 @@ std::vector<float> run(const GeneratedKernel &k, const std::string &what) {
   return config.target == Target::Nerve ? run_nerve(k, what) : run_cuda(k, what);
 }
 
+unsigned exponent_near_bias(int bias, std::mt19937 &random) { return static_cast<unsigned>(bias - 6 + int(random() % 12)); }
+
 std::shared_ptr<Tensor> random_narrow(std::vector<int> shape, StorageType type, std::uint32_t seed) {
   std::mt19937 random(seed);
   const int bits = storage_bits(type);
@@ -332,15 +331,14 @@ std::shared_ptr<Tensor> random_narrow(std::vector<int> shape, StorageType type, 
     if (codes.size() > 1) codes.front() = top, codes.back() = top;
     return codes_tensor(std::move(shape), type, codes);
   }
-  // Exponents near the bias keep sums and products of these values finite.
   std::vector<std::uint32_t> specials;
   if (type == StorageType::E8M0) {
-    for (auto &c : codes) c = 127 - 6 + random() % 12;
+    for (auto &c : codes) c = exponent_near_bias(127, random);
     specials = {0, 1};
   } else {
     const auto f = minifloat(type);
     for (auto &h : codes) {
-      const unsigned exponent = static_cast<unsigned>(f.bias() - 6 + int(random() % 12));
+      const unsigned exponent = exponent_near_bias(f.bias(), random);
       h = (random() & 1) << (bits - 1) | exponent << f.mantissa_bits | (random() & ((1u << f.mantissa_bits) - 1));
     }
     const std::uint32_t sign = 1u << (bits - 1);

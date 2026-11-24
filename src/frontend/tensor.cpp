@@ -323,8 +323,6 @@ std::uint32_t tensor_detail::widen_bits(std::uint32_t code, StorageType type) {
   case StorageType::U8:
   case StorageType::U4:
     return std::bit_cast<std::uint32_t>(static_cast<float>(code));
-  // A subnormal e2m1 or e4m3 code's value is a normal float32, so the
-  // conversion and scale are exact.
   case StorageType::E2M1: {
     const std::uint32_t sign = (code & 8) << 28, magnitude = code & 7;
     return sign | ((code & 6) ? (magnitude << 22) + (126u << 23) : magnitude * 0x3F000000u);
