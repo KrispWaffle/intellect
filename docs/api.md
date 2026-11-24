@@ -765,9 +765,9 @@ same text. A new batch size or sequence length nearly always changes the
 text, so the first call at that size compiles. For the `jit()` functions and
 training steps
 [measured](https://github.com/KrispWaffle/intellect/tree/main/benchmarks/2026-11-24-kernel-reuse-across-shapes),
-building and loading the module was 94 to 98% of that call. A stage takes
-only its range at run time, as `begin` and `end` over its flattened
-iterations. The C renderer writes the extents, the strides and values such
+building and loading the module was 94 to 98% of that call. Besides its
+buffers, a stage takes only `begin` and `end` at run time, a range over its
+flattened iterations, and no other shape. The C renderer writes the extents, the strides and values such
 as a mean's `1/N` into the stage text as constants. Once their names are set
 aside, most stages keep their text at a new size, but the cache keys the
 whole module, so one stage that changes makes the call miss. A training

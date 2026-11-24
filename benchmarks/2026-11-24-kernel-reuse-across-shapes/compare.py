@@ -24,7 +24,7 @@ import sys
 
 STAGE = re.compile(r"^void (\w+)_stage_(\d+)\(", re.M)
 LOCAL = re.compile(r"\b(tmp|idx|acc|start|i|lo|hi|t)(\d+)(?=_|\b)")
-TOKEN = re.compile(r"0x[0-9a-fA-F.]+p[-+]?\d+f?|\d+\.?\d*(?:e[-+]?\d+)?f?|\w+|\S")
+TOKEN = re.compile(r"\w+#\d+\w*|0x[0-9a-fA-F.]+p[-+]?\d+f?|\d+\.?\d*(?:e[-+]?\d+)?f?|\w+|\S")
 NUMBER = re.compile(r"0x.*|\d.*")
 FLOAT = re.compile(r"0x.*p.*|.*[.e].*f|\d+f")
 
@@ -137,7 +137,7 @@ def main():
                 count["kernels"] += kernel_same
             module = "matches" if count["kernels"] == len(a) else "differs"
             print(f"| {workload} | {base}, {other} | {len(a)} | {count['stages']} | {count['raw']} | "
-                  f"{count['named']} | {count['numbered']} | {100 * count['same bytes'] / count['bytes']:.0f}% | {module} |")
+                  f"{count['named']} | {count['numbered']} | {f"{100 * count['same bytes'] / count['bytes']:.0f}%" if count['bytes'] else "none compared"} | {module} |")
     print()
     every = sorted({k for c in kinds.values() for k in c})
     print("What differs first in each stage that differs when numbered, at the base size and twice it:")

@@ -142,10 +142,12 @@ locals of every C kernel the renderer writes. Even then, of these six
 workloads only the two forward passes whose batch is outermost would hit,
 which would save 59 ms (MLP) and 110 ms (attention block). The disk cache
 already compiles each shape once per machine and compiler, so the saving is
-one compile for each batch size that machine has not seen before. The one
-example that calls a function at two batch sizes,
-`examples/basics/function_jit.cpp`, does it to show that a new shape traces
-again.
+one compile for each batch size that machine has not seen before. Two
+examples call one function at two batch sizes.
+`examples/basics/function_jit.cpp` does it to show that a new shape traces
+again. `examples/training/emeans.cpp` runs its step at 2,048 and 4,096 rows,
+and by its source that step scatters every row into the centroid sums, so
+the row count is an extent of that stage, as in a training step.
 
 LLVM IR gains nothing from the card's change. Its kernel is one function
 with every loop bound written in, and the JIT calls that function whole, so
