@@ -500,17 +500,23 @@ void fold_cases(const Target &device) {
       const auto values = literals(f, part, part).values;
       literal.insert(literal.end(), values.begin(), values.end());
     }
-    std::vector<float> folded, neither;
+    std::vector<float> folded;
     size_t rounded = 0;
+    float c = NAN;
+    bool c_rounded = true;
     for (size_t i = 0; i < literal.size(); ++i) {
       if (literal[i] == read[i]) continue;
       folded.push_back(x.values[i]);
-      if (literal[i] == static_cast<float>(f.in_double(x.values[i], 0))) ++rounded;
-      else if (std::nextafter(literal[i], INFINITY) != read[i]) neither.push_back(x.values[i]);
+      const bool correct = literal[i] == static_cast<float>(f.in_double(x.values[i], 0));
+      rounded += correct;
+      if (std::nextafter(literal[i], INFINITY) != read[i] && (std::isnan(c) || (c_rounded && !correct))) {
+        c = x.values[i];
+        c_rounded = correct;
+      }
     }
     std::cout << prefix << name << " of 2001 literal arguments differs from the read argument's at " << folded.size()
               << ", " << rounded << " of them correctly rounded" << std::endl;
-    check(!folded.empty(), prefix + "NVRTC evaluates " + name + " of a literal argument to another value");
+    check(!std::isnan(c), prefix + "NVRTC evaluates " + name + " of a literal argument to another value");
     for (size_t i = 0; i < std::min<size_t>(4, folded.size()); ++i) {
       const auto one = host_scalar(folded[i]);
       const auto single = device.run_poisoned(generate(f.op(tensor(folded[i]), tensor(folded[i])),
@@ -518,24 +524,38 @@ void fold_cases(const Target &device) {
                                                prefix + "one literal");
       check(single == literals(f, one, one).values, prefix + "a kernel of one literal call gives the batch's value");
     }
-    for (float c : neither.empty() ? std::vector{folded[0]} : std::vector{neither[0]}) {
-      const auto build = [&](Graph &g) { return std::vector{g.output(g.math(f, g.constant(c)), 0)}; };
-      const auto references = choice_references(20261124, build, {}, prepare)[0];
-      check(references.size() == 2, prefix + "a known call is one fold point");
-      std::ostringstream discard;
-      Graph g{HostRandom(20261124), {}, discard};
-      prepare(g);
-      const auto output = build(g)[0];
-      auto generated = generate(output.value.tensor, options(genType::CUDA, ScheduleMode::Baseline));
-      const auto what = prefix + name + "(" + hex(c) + ")";
-      const auto actual = device.run_poisoned(generated, what);
-      std::cout << what << ": the kernel gives " << hex(actual[0]) << ", the read argument " << hex(references[0][0])
-                << ", correctly rounded " << hex(static_cast<float>(f.in_double(c, 0))) << std::endl;
-      compare_exact(actual, references, what);
-      generated.source = nudge_calls_up(generated.source, std::string(name) + "f", 1);
-      const auto nudged = device.run_poisoned(generated, what + " 1 ulp off");
-      rejects([&] { compare_exact(nudged, references, what + " 1 ulp off"); }, what + " 1 ulp off caught");
-    }
+    const auto build = [&](Graph &g) { return std::vector{g.output(g.math(f, g.constant(c)), 0)}; };
+    const auto references = choice_references(20261124, build, {}, prepare)[0];
+    check(references.size() == 2, prefix + "a known call is one fold point");
+    std::ostringstream discard;
+    Graph g{HostRandom(20261124), {}, discard};
+    prepare(g);
+    const auto output = build(g)[0];
+    auto generated = generate(output.value.tensor, options(genType::CUDA, ScheduleMode::Baseline));
+    const auto what = prefix + name + "(" + hex(c) + ")";
+    const auto actual = device.run_poisoned(generated, what);
+    std::cout << what << ": the kernel gives " << hex(actual[0]) << ", the read argument " << hex(references[0][0])
+              << ", correctly rounded " << hex(static_cast<float>(f.in_double(c, 0))) << std::endl;
+    compare_exact(actual, references, what);
+    generated.source = nudge_calls_up(generated.source, std::string(name) + "f", 1);
+    const auto nudged = device.run_poisoned(generated, what + " 1 ulp off");
+    rejects([&] { compare_exact(nudged, references, what + " 1 ulp off"); }, what + " 1 ulp off caught");
+    for (int n : {65, 200})
+      for (auto schedule : {ScheduleMode::Baseline, ScheduleMode::Default}) {
+        const auto padded = padded_row_sum(f, c, 64, n);
+        Graph p{HostRandom(20261124), {}, discard};
+        prepare(p);
+        const auto padded_output = padded(p)[0];
+        const auto plan = generate(padded_output.value.tensor, options(genType::CUDA, schedule));
+        const auto sums = choice_references(20261124, padded, planned_sum_orders(plan.plan, p), prepare)[0];
+        const auto row = prefix + "sum of " + name + "(pad(x, " + hex(c) + ")) over " + std::to_string(n + 2) +
+                         " terms, " + (schedule == ScheduleMode::Baseline ? "Baseline" : "Default");
+        check(p.fold_points == 2, row + ": each end of the padding is a fold point");
+        const auto summed = device.run_poisoned(plan, row);
+        const auto &match = *std::ranges::min_element(sums, {}, [&](const auto &r) { return max_ulps(summed, r); });
+        std::cout << row << ": matches reference " << (&match - sums.data()) << " of " << sums.size() << std::endl;
+        compare_exact(summed, sums, row);
+      }
   }
 }
 }

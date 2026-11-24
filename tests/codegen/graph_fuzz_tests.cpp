@@ -255,7 +255,26 @@ void known_argument_cases(const fs::path &root, const fs::path &clang) {
   check(std::ranges::any_of(maximum, [&](const auto &r) { return r[0] == maximum[0][0] && r[1] != maximum[0][1]; }),
         "the tie is folded apart from the constant's other elements");
   runs("sin(maximum(x, c))", tied, maximum);
-  std::cout << "known arguments: sin(" << hex(c) << ") of a constant and of an input element of its bits" << std::endl;
+  if (!clang.empty())
+    for (int n : {65, 200})
+      for (auto schedule : {ScheduleMode::Baseline, ScheduleMode::Default}) {
+        const auto padded = padded_row_sum(sine, c, 64, n);
+        std::ostringstream discard;
+        Graph g{HostRandom(20261124), {}, discard};
+        const auto padded_output = padded(g)[0];
+        GenerateOptions go{genType::LLVM};
+        go.schedule = schedule;
+        const auto generated = generate(padded_output.value.tensor, go);
+        const auto sums = choice_references(20261124, padded, planned_sum_orders(generated.plan, g))[0];
+        const auto what = "sum of sin(pad(x, c)) over " + std::to_string(n + 2) + " terms, " +
+                          (schedule == ScheduleMode::Baseline ? "Baseline" : "Default");
+        check(g.fold_points == 2, what + ": each end of the padding is a fold point");
+        const auto actual = execute(generated, clang, directory, what);
+        compare(actual, *std::ranges::min_element(sums, {}, [&](const auto &r) { return max_ulps(actual, r); }), 0,
+                what + " on LLVM");
+      }
+  std::cout << "known arguments: sin(" << hex(c) << ") of a constant, of an input element of its bits and of "
+            << "a padding" << std::endl;
 }
 
 struct Totals {
