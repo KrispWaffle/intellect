@@ -4,7 +4,9 @@
       the Nth request for PATH gets its connection closed with no response
   inject.py stall N SECONDS -- TEST_ARGUMENTS
       the server accepts no connection for SECONDS before its Nth accept,
-      as a starved accept loop would"""
+      as a starved accept loop would
+  inject.py plain PATH - -- TEST_ARGUMENTS
+      the server sends PATH as text/plain"""
 import collections
 import http.server
 import socketserver
@@ -28,6 +30,12 @@ if mode == "close":
             return
         serve(self)
     http.server.SimpleHTTPRequestHandler.do_GET = do_GET
+elif mode == "plain":
+    guess = http.server.SimpleHTTPRequestHandler.guess_type
+
+    def guess_type(self, path):
+        return "text/plain" if str(path).endswith(first) else guess(self, path)
+    http.server.SimpleHTTPRequestHandler.guess_type = guess_type
 else:
     calls = 0
     accept = socketserver.TCPServer.get_request

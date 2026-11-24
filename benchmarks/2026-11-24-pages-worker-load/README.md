@@ -33,12 +33,14 @@ the same event.
 `probe.py` loads gpt2_chat alone, one Chromium at a time, while its server
 misbehaves in one way (`probes.txt`):
 
-- Of 30 faults (404, a close with no response, a reset, a body cut in half,
-  a 3 s delay; on each of the three files; on the prefetch and on the
-  worker's own request), only a 404, close, reset or truncation of the
-  worker's request for `intellect-webgpu.js` gives "the worker did not
-  load". Every fault on a prefetch is absorbed, and the worker never asks
-  again for `worker.js` or `tokenizer.js`.
+- 30 fault configurations, 3 attempts each: a 404, a close with no
+  response, a reset, a body cut in half or a 3 s delay, on each of the three
+  files, on the prefetch or on the worker's own request. Every fault on a
+  prefetch fired and was absorbed. The worker never asked again for
+  `worker.js` or `tokenizer.js`, so those faults never fired. It asked again
+  for `intellect-webgpu.js` in 12 of 15 attempts, and each 404, close, reset
+  or truncation of that request that fired (9 of 9) gave "the worker did not
+  load". A 3 s delay did not.
 - A prefetch whose body arrives over 1 s, so that the worker asks for the
   same URL while the first response is still arriving: 15 of 15 loads pass.
 - A full garbage collection every millisecond while the page loads, to drop
@@ -56,6 +58,10 @@ misbehaves in one way (`probes.txt`):
   response reproduces the failure, and the test now prints
   `gpt2_chat/intellect-webgpu.js ERR_EMPTY_RESPONSE` from the NetLog with no
   matching line in the server's log.
+- Serving that file as `text/plain` also reproduces it, with 200 and 304 in
+  the server's log and no net error. Chromium's log then names the MIME type
+  in a `CONSOLE` line. A runtime with a syntax error, or an empty one, gives
+  the same status and leaves no such line.
 
 A headless Chromium left on `about:blank` for 5 minutes with a NetLog logged
 no network change while `ip monitor` showed two IPv6 address refreshes on the

@@ -6,7 +6,8 @@ worker did not load" is the failure #188 saw once.
   probe.py CHROMIUM ATTEMPTS none
   probe.py CHROMIUM ATTEMPTS fault 404|close|reset|truncate|delay3 FILE N
       the Nth request for gpt2_chat/FILE gets the fault (N=1 is the page's
-      no-cache prefetch, N=2 the worker's own request, if it makes one)
+      no-cache prefetch, N=2 the worker's own request, if it makes one; the
+      summary says in how many attempts the fault fired)
   probe.py CHROMIUM ATTEMPTS drip FILE SECONDS
       the prefetch of FILE sends its headers at once and its body over SECONDS
   probe.py CHROMIUM ATTEMPTS gc
@@ -48,7 +49,7 @@ def attempt(chromium, scratch, mode, args):
     shutil.copytree(ROOT / "examples/webgpu/gpt2_chat", site / "gpt2_chat")
     shutil.copy(ROOT / "src/backends/webgpu/intellect-webgpu.js", site / "gpt2_chat")
     (site / "index.html").write_text(HARNESS % ("true" if mode == "gc" else "false"))
-    reports, log, seen = queue.Queue(), [], collections.Counter()
+    reports, log, seen, fired = queue.Queue(), [], collections.Counter(), []
     start = time.monotonic()
 
     class Handler(http.server.SimpleHTTPRequestHandler):
@@ -67,6 +68,7 @@ def attempt(chromium, scratch, mode, args):
             seen[self.path] += 1
             if mode == "fault" and self.path == f"/gpt2_chat/{args[1]}" and seen[self.path] == int(args[2]):
                 log.append(f"{time.monotonic() - start:.3f} {args[0]} on {self.path} request {args[2]}")
+                fired.append(self.path)
                 if args[0] == "404":
                     return self.send_error(404)
                 if args[0] in ("close", "reset"):
@@ -89,6 +91,7 @@ def attempt(chromium, scratch, mode, args):
         def copyfile(self, source, outputfile):
             if not (mode == "drip" and self.path == f"/gpt2_chat/{args[0]}" and seen[self.path] == 1):
                 return super().copyfile(source, outputfile)
+            fired.append(self.path)
             body, pieces = source.read(), 20
             for k in range(pieces):
                 outputfile.write(body[k * len(body) // pieces:(k + 1) * len(body) // pieces])
@@ -109,19 +112,21 @@ def attempt(chromium, scratch, mode, args):
     process.wait()
     server.shutdown()
     server.server_close()
-    return status, [line for line in log if ".js" in line]
+    return status, [line for line in log if ".js" in line], bool(fired)
 
 
 def main():
     chromium, attempts, mode, args = sys.argv[1], int(sys.argv[2]), sys.argv[3], sys.argv[4:]
-    counts = collections.Counter()
+    counts, fired = collections.Counter(), 0
     for i in range(attempts):
         with tempfile.TemporaryDirectory() as scratch:
-            status, log = attempt(chromium, Path(scratch), mode, args)
+            status, log, hit = attempt(chromium, Path(scratch), mode, args)
+        fired += hit
         counts[status.split(":", 2)[1].strip()[:24] if ":" in status else status] += 1
         if i == 0 or "did not load" in status:
             print(f"attempt {i + 1}: {status!r}\n  " + "\n  ".join(log))
-    print(" ".join([mode, *args]), dict(counts))
+    suffix = f", fired in {fired} of {attempts}" if mode in ("fault", "drip") else ""
+    print(f"{' '.join([mode, *args])} {dict(counts)}{suffix}")
 
 
 if __name__ == "__main__":

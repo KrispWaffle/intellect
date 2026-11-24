@@ -865,30 +865,34 @@ properties.
   A failure prints, after each failing case, the worker `error` events that
   page saw, with their type, message, file and line. Then it prints every
   request the server answered, with its time, client port and status, and a
-  `failed:` line for any request whose handler raised. Next come the requests
-  to the server that Chromium's NetLog (`netlog.json` in the test's work
-  directory) saw end in a net error, and any network change Chromium saw.
+  `failed on` line for any request whose handler raised. Next come the
+  requests to the server that Chromium's NetLog (`netlog.json` in the test's
+  work directory) saw end in a net error, and any network change Chromium saw.
   Last is `chromium.log`, which stays empty unless Chromium runs with
-  `--enable-logging=stderr`, as the test now starts it. A worker whose script
-  or an import fails to fetch, parse or link fires a plain `Event` with no
-  message, and the page then shows "the worker did not load". Every run
-  checks this evidence on the pages without their runtime. Each must record
-  one plain `Event`, the server's list must show the 404 for its
-  `intellect-webgpu.js`, and the NetLog must be readable. To read a failure:
+  `--enable-logging=stderr`, as the test now starts it. The test stops
+  Chromium with SIGTERM, so that it can finish writing its NetLog. A worker
+  whose script or an import fails to fetch, parse or link fires a plain
+  `Event` with no message, and the page then shows "the worker did not load".
+  Every run checks this evidence on the pages without their runtime. Each must
+  record one plain `Event`, the server's list must show the 404 for its
+  `intellect-webgpu.js`, and the NetLog must record that request. The patterns
+  below are clues, not proof. To read a failure:
 
-  - A file with a net error, such as `ERR_EMPTY_RESPONSE` or
-    `ERR_CONNECTION_RESET`, and no line in the server's list failed on its
-    connection before the server answered. A `NETWORK_CHANGED` or
-    `NETWORK_IP_ADDRESSES_CHANGED` line before it means Chromium dropped it
-    for a network change.
-  - A file with a net error that the server answered was cut off after the
-    server sent it.
-  - A `failed:` line is an exception in the server. The test's output has its
-    traceback.
-  - If there is no net error and the server answered every file of that page
-    with 200 or 304, Chromium had the bytes and could not parse or link a
-    module, or read a bad copy from its cache.
-  - A file in neither list was never requested.
+  - A request with a net error in the NetLog, such as `ERR_EMPTY_RESPONSE`
+    or `ERR_CONNECTION_RESET`, and no line in the server's list failed on its
+    connection before the server answered. Chromium dropped it for a network
+    change only if its error is `ERR_NETWORK_CHANGED`.
+  - A net error on a request the server answered means the response was cut
+    off after the server sent it.
+  - A `failed on` line is an exception in the server's handler, with the
+    request it was serving. The test's output has its traceback.
+  - If the NetLog shows no net error and the server answered the page's
+    files with 200 or 304, Chromium had the bytes, or a cached copy, and
+    rejected a module. A `CONSOLE` line in `chromium.log` names a wrong MIME
+    type. A parse or link error leaves no line there.
+  - The NetLog section lists only failures, so a file the worker read from
+    Chromium's cache appears in neither list. "The NetLog ends early" means
+    its last events were not written before the test read it.
 
   In a passing run, each page's prefetch asks for its worker files once. The
   worker then reads them from Chromium's cache, except `intellect-webgpu.js`

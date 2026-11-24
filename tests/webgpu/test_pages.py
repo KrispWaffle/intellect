@@ -14,7 +14,6 @@ import subprocess
 import sys
 import threading
 import time
-import traceback
 
 if not __debug__:
     raise SystemExit("this script checks with assert; run it without python -O or PYTHONOPTIMIZE")
@@ -40,7 +39,7 @@ async function awaitError(src) {
       break;
     }
   }
-  const workerErrors = frame.contentWindow?.workerErrors ?? null;
+  const workerErrors = frame.contentDocument?.defaultView?.workerErrors ?? null;
   frame.remove();
   return { status, enabled, workerErrors };
 }
@@ -104,53 +103,66 @@ class Server(http.server.ThreadingHTTPServer):
             def log_message(self, format, *args):
                 server.record(self.client_address, format % args)
 
+            def handle(self):
+                try:
+                    super().handle()
+                except Exception as error:
+                    request = getattr(self, "requestline", "") or "no request line"
+                    server.record(self.client_address, f"failed on {request!r}: {error!r}")
+                    raise
+
         super().__init__(("127.0.0.1", 0), Handler)
         threading.Thread(target=self.serve_forever, daemon=True).start()
 
     def record(self, client, line):
         self.log.append(f"{time.monotonic() - self.started:7.3f} s, port {client[1]}: {line}")
 
-    def handle_error(self, request, client_address):
-        self.record(client_address, "failed: " + traceback.format_exc().strip().splitlines()[-1])
-        super().handle_error(request, client_address)
 
 
-def failed_requests_and_network_changes(path):
-    """Chromium's NetLog holds one event per line, and the kill can cut the
-    file anywhere, so read it line by line."""
+def read_netlog(path):
+    """The URLs of the requests to the test's server that Chromium's NetLog
+    recorded, and a line for each that failed below HTTP and for each network
+    change. The NetLog holds one event per line, and a kill can cut it
+    anywhere, so read it line by line."""
     try:
-        lines = path.read_text(encoding="utf-8").splitlines()
+        lines = path.read_text(encoding="utf-8", errors="replace").splitlines()
         constants = json.loads(lines[0].rstrip(",") + "}")["constants"]
-    except (OSError, IndexError, ValueError) as error:
-        return [f"no NetLog to read: {error}"]
-    names = {value: name for name, value in constants["logEventTypes"].items()}
-    errors = {value: name for name, value in constants["netError"].items()}
+        names = {value: name for name, value in constants["logEventTypes"].items()}
+        errors = {value: name for name, value in constants["netError"].items()}
+    except (OSError, IndexError, KeyError, ValueError) as error:
+        return set(), [f"no NetLog to read: {error}"]
     changes = {"NETWORK_CHANGED", "NETWORK_IP_ADDRESSES_CHANGED", "NETWORK_CONNECTIVITY_CHANGED"}
-    urls, found, start = {}, [], None
+    urls, failed, found, start = {}, set(), [], None
     for line in lines[1:]:
         try:
-            event = json.loads(line.rstrip(","))
-        except ValueError:
+            event = json.loads(line.rstrip(",").removesuffix("]"))
+            name, source, at = names.get(event["type"]), event["source"]["id"], int(event["time"])
+            params = event.get("params") or {}
+            url, net_error = str(params.get("url", "")), params.get("net_error")
+        except (ValueError, KeyError, TypeError, AttributeError):
             continue
-        if not isinstance(event, dict) or "type" not in event:
-            continue
-        name, source, params = names.get(event["type"]), event["source"]["id"], event.get("params", {})
-        start = start if start is not None else int(event["time"])
-        at = f"{int(event['time']) - start} ms"
-        if name == "URL_REQUEST_START_JOB" and params.get("url", "").startswith("http://127.0.0.1"):
-            urls[source] = params["url"]
-        elif source in urls and name == "REQUEST_ALIVE" and params.get("net_error"):
-            found.append(f"{at}: {urls[source]} {errors.get(params['net_error'], params['net_error'])}")
+        start = at if start is None else start
+        if name == "URL_REQUEST_START_JOB" and url.startswith("http://127.0.0.1"):
+            urls[source] = url
+        elif source in urls and source not in failed and net_error and errors.get(net_error) != "ERR_IO_PENDING":
+            failed.add(source)
+            found.append(f"{at - start} ms: {urls[source]} {errors.get(net_error, net_error)}")
         elif name in changes:
-            found.append(f"{at}: {name} {json.dumps(params)}")
-    return found or ["none"]
+            found.append(f"{at - start} ms: {name} {json.dumps(params)}")
+    if not any(line.endswith("]") for line in lines[1:]):
+        found.append("the NetLog ends early, so its last events may be missing")
+    return set(urls.values()), found or ["none"]
 
 
 def evidence(server, scratch):
+    try:
+        chromium = (scratch / "chromium.log").read_text(encoding="utf-8", errors="replace").splitlines() or ["empty"]
+    except OSError as error:
+        chromium = [f"unreadable: {error}"]
     sections = [("Requests the server answered or failed", server.log or ["none"]),
                 ("Requests Chromium saw fail, and network changes (netlog.json)",
-                 failed_requests_and_network_changes(scratch / "netlog.json")),
-                ("chromium.log", (scratch / "chromium.log").read_text(encoding="utf-8").splitlines() or ["empty"])]
+                 read_netlog(scratch / "netlog.json")[1]),
+                ("chromium.log", chromium)]
     return "".join(f"\n{title}:\n  " + "\n  ".join(lines) for title, lines in sections)
 
 
@@ -211,8 +223,12 @@ def main():
             except queue.Empty:
                 report = None
             finally:
-                process.kill()
-                process.wait()
+                process.terminate()
+                try:
+                    process.wait(timeout=10)
+                except subprocess.TimeoutExpired:
+                    process.kill()
+                    process.wait()
     finally:
         server.shutdown()
     assert report is not None, "the harness never reported" + evidence(server, args.scratch)
@@ -227,12 +243,13 @@ def main():
         elif case.endswith("without its runtime") and got["workerErrors"] != [WORKER_LOAD_FAILURE_EVENT]:
             failures.append(f"{case}: worker error events {got['workerErrors']}, "
                             f"expected [{WORKER_LOAD_FAILURE_EVENT}]")
+    requested = read_netlog(args.scratch / "netlog.json")[0]
     for page in PAGES:
-        if not any(f'"GET /{page}-no-runtime/intellect-webgpu.js HTTP/1.1" 404' in line for line in server.log):
-            failures.append(f"{page} without its runtime: the server's log has no 404 for intellect-webgpu.js")
-    netlog = failed_requests_and_network_changes(args.scratch / "netlog.json")
-    if netlog[0].startswith("no NetLog"):
-        failures.append(netlog[0])
+        runtime = f"/{page}-no-runtime/intellect-webgpu.js"
+        if not any(f'"GET {runtime} HTTP/1.1" 404' in line for line in server.log):
+            failures.append(f"{page} without its runtime: the server's log has no 404 for {runtime}")
+        if not any(url.endswith(runtime) for url in requested):
+            failures.append(f"{page} without its runtime: the NetLog has no request for {runtime}")
     assert not failures, "\n".join(failures) + evidence(server, args.scratch)
     print(f"{len(report)} page loads reported their errors with the form disabled")
 
