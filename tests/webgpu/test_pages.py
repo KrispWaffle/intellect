@@ -132,26 +132,37 @@ def read_netlog(path):
     except (OSError, IndexError, KeyError, ValueError) as error:
         return set(), [f"no NetLog to read: {error}"]
     changes = {"NETWORK_CHANGED", "NETWORK_IP_ADDRESSES_CHANGED", "NETWORK_CONNECTIVITY_CHANGED"}
-    urls, failed, found, start = {}, set(), [], None
+    urls, first_errors, outcomes, found, start, closed = {}, {}, {}, [], None, False
     for line in lines[1:]:
+        line = line.rstrip(",")
         try:
-            event = json.loads(line.rstrip(",").removesuffix("]"))
+            event = json.loads(line.removesuffix("]"))
             name, source, at = names.get(event["type"]), event["source"]["id"], int(event["time"])
             params = event.get("params") or {}
             url, net_error = str(params.get("url", "")), params.get("net_error")
         except (ValueError, KeyError, TypeError, AttributeError):
             continue
+        closed = closed or line.endswith("]")
         start = at if start is None else start
         if name == "URL_REQUEST_START_JOB" and url.startswith("http://127.0.0.1"):
             urls[source] = url
-        elif source in urls and source not in failed and net_error and errors.get(net_error) != "ERR_IO_PENDING":
-            failed.add(source)
-            found.append(f"{at - start} ms: {urls[source]} {errors.get(net_error, net_error)}")
+        elif source in urls and name == "REQUEST_ALIVE" and event.get("phase") == 2:
+            outcomes[source] = (at, net_error)
+        elif source in urls and net_error and errors.get(net_error) != "ERR_IO_PENDING":
+            first_errors.setdefault(source, (at, net_error))
         elif name in changes:
-            found.append(f"{at - start} ms: {name} {json.dumps(params)}")
-    if not any(line.endswith("]") for line in lines[1:]):
-        found.append("the NetLog ends early, so its last events may be missing")
-    return set(urls.values()), found or ["none"]
+            found.append((at, f"{name} {json.dumps(params)}"))
+    for source, (at, net_error) in outcomes.items():
+        if net_error:
+            found.append((at, f"{urls[source]} {errors.get(net_error, net_error)}"))
+    for source, (at, net_error) in first_errors.items():
+        if source not in outcomes:
+            found.append((at, f"{urls[source]} {errors.get(net_error, net_error)}, and the NetLog has no end "
+                              "for this request, so Chromium may have retried it"))
+    lines = [f"{at - start} ms: {text}" for at, text in sorted(found)]
+    if not closed:
+        lines.append("the NetLog ends early, so its last events may be missing")
+    return set(urls.values()), lines or ["none"]
 
 
 def evidence(server, scratch):
@@ -239,7 +250,8 @@ def main():
             failures.append(f"{case}: status {got and got['status']!r}, expected {status!r}..., "
                             f"worker error events {got and got['workerErrors']}")
         elif got["enabled"]:
-            failures.append(f"{case}: the form is enabled after the error")
+            failures.append(f"{case}: the form is enabled after the error, "
+                            f"worker error events {got['workerErrors']}")
         elif case.endswith("without its runtime") and got["workerErrors"] != [WORKER_LOAD_FAILURE_EVENT]:
             failures.append(f"{case}: worker error events {got['workerErrors']}, "
                             f"expected [{WORKER_LOAD_FAILURE_EVENT}]")

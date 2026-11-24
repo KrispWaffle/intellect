@@ -39,7 +39,7 @@ misbehaves in one way (`probes.txt`):
   prefetch fired and was absorbed. The worker never asked again for
   `worker.js` or `tokenizer.js`, so those faults never fired. It asked again
   for `intellect-webgpu.js` in 12 of 15 attempts, and each 404, close, reset
-  or truncation of that request that fired (9 of 9) gave "the worker did not
+  or truncation of that request that fired (10 of 10) gave "the worker did not
   load". A 3 s delay did not.
 - A prefetch whose body arrives over 1 s, so that the worker asks for the
   same URL while the first response is still arriving: 15 of 15 loads pass.
