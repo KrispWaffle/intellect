@@ -1057,8 +1057,9 @@ term, in the loop's first iteration, and not of its last
 padding, those at the same index outside the source along every axis, share
 the indices that decide it, so each cell is one way of knowing. A draw depends on its
 index too, so each draw element is one. So is a minimum or maximum whose
-operands have the same bits, one known and one not: it picks by its kernel's
-comparison, which a compiler that knows one operand may rewrite. Where a
+operands have the same bits but are known in different ways, or one known and
+one not: it picks by its kernel's comparison, which a compiler that knows an
+operand may rewrite. Where a
 known element's call gives another value than the call with its arguments as
 literals, the step, the arguments, both for `pow`, and how they are known are
 a fold point, however many elements share them: a compiler evaluates a call
@@ -1292,7 +1293,7 @@ arguments run again in a rendered kernel of one call of a constant, which
 must give the written kernel's value. Then `f(c)` of one constant, where
 NVRTC's value is not correctly rounded if there is such an argument, must
 match its fold point's reference, and the same kernel with the call 1 ulp
-high, or 2 where 1 would give the device's value, must fail. Last, `f` of 64
+high, or 2 where 1 would give the other reference, must fail. Last, `f` of 64
 rows padded with that constant at both ends and summed, over 67 and 202
 terms, under Baseline and Default: each end of the padding must be a fold
 point of its own, and the kernel must match one of the four references.

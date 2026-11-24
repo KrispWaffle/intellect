@@ -552,7 +552,8 @@ void fold_cases(const Target &device) {
     std::cout << what << ": the kernel gives " << hex(actual[0]) << ", the read argument " << hex(references[0][0])
               << ", correctly rounded " << hex(static_cast<float>(f.in_double(c, 0))) << std::endl;
     compare_exact(actual, references, what);
-    const int off = std::nextafter(actual[0], INFINITY) == references[0][0] ? 2 : 1;
+    const float up = std::nextafter(actual[0], INFINITY);
+    const int off = std::ranges::any_of(references, [&](const auto &r) { return r[0] == up; }) ? 2 : 1;
     generated.source = nudge_calls_up(generated.source, std::string(name) + "f", off);
     const auto nudged = device.run_poisoned(generated, what + " " + std::to_string(off) + " ulps off");
     rejects([&] { compare_exact(nudged, references, what + " off"); }, what + " off the folded value caught");
