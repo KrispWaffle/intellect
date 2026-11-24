@@ -759,6 +759,20 @@ runs, such as `cc1`, the assembler, the linker or the compiler behind a ccache
 wrapper, without changing that file, clear the cache. Anyone who can write the
 cache directory can run code in the processes that use it.
 
+A module holds kernels compiled for one set of shapes, so a `jit()` function
+called at a new batch size or sequence length misses the cache and compiles
+again. That compile is 87 to 98% of the call
+([measurements](https://github.com/KrispWaffle/intellect/tree/main/benchmarks/2026-11-24-kernel-reuse-across-shapes)).
+The C renderer writes each extent into the stage text as a constant, which
+clang uses to vectorize the loops. In most stages the size is part of the
+computation: a training step sums its gradients over the batch, and
+attention reads the sequence length as an inner extent. A forward pass whose
+batch is only the outermost extent of every stage, such as an MLP, could
+share a module across batch sizes. That would need program stage names and
+the renderer's local names that do not depend on shape. It would save one
+compile, 60 ms for an MLP, for each batch size that a machine has not
+compiled before, so the JIT does not do it.
+
 ## Gradients and training
 
 `gradients(output, parameters)` (`frontend/autograd.hpp`) differentiates an expression
