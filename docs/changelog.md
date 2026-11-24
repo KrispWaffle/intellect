@@ -18,6 +18,8 @@ collapsed. -->
 
     ### Breaking changes
 
+    - `CudaOpGradient` is now `CustomGradient`, the rule type that
+      `custom_gradient()` takes. ([#318](https://github.com/KrispWaffle/intellect/pull/318))
     - `webgpu_export_directory()` is now `export_directory()`, since `intellect
       export` also writes C. ([#288](https://github.com/KrispWaffle/intellect/pull/288))
     - The CPU JIT compiles C, assembly and LLVM IR kernels with clang only. GCC
@@ -166,6 +168,10 @@ collapsed. -->
       against a cotangent of its shape. The gradients section of the API
       reference shows Hessian-vector products and per-example gradients, and the
       `nn` tests check every gradient rule at second order. ([#317](https://github.com/KrispWaffle/intellect/pull/317))
+    - `custom_gradient(output, inputs, rule)` gives an expression its own
+      gradient. It rejects an input the output does not read, and `gradients()`
+      rejects a rule that returns the wrong count or shapes. `relu`, `clamp`,
+      `cumsum`, `nn::conv2d` and `cuda_op()` use it. ([#318](https://github.com/KrispWaffle/intellect/pull/318))
 
     ### Changed
 

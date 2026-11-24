@@ -3038,11 +3038,9 @@ static void deep_tensor_teardown(int depth) {
     for (int i = 0; i < depth; i++) {
       y = i % 3 == 0 ? relu(y) : i % 3 == 1 ? clamp(y, -1, 1) : cumsum(y, 0);
       if (i % 7 == 0) {
-        auto custom = y + tensor(0.0f);
-        custom->gradient = [y](const TensorPtr &g) {
-          return std::vector<std::pair<TensorPtr, TensorPtr>>{{y, g}};
-        };
-        y = custom;
+        y = custom_gradient(y + tensor(0.0f), {y},
+                            [](const std::vector<TensorPtr> &, const TensorPtr &,
+                               const TensorPtr &g) { return std::vector<TensorPtr>{g}; });
       }
     }
     deep_progress("built chain of gradient rules");

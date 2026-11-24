@@ -727,6 +727,47 @@ void autograd() {
   }
   check(close(per_example, separate, 1e-6f),
         "the gradient for an expanded weight holds one gradient per example:" + show(per_example));
+
+  using Grads = std::vector<TensorPtr>;
+  auto softplus = [](const TensorPtr &x) {
+    return custom_gradient(log(exp(x) + tensor(1.0f)), {x},
+                           [](const Grads &in, const TensorPtr &, const TensorPtr &g) {
+                             return Grads{g * nn::sigmoid(in[0])};
+                           });
+  };
+  gradcheck("custom_gradient", {a, b}, sum(softplus(a * b) * weights));
+  auto twice = [&](CustomGradient rule) { return custom_gradient(a * b, {a, b}, std::move(rule)); };
+  TensorPtr seen_output;
+  auto doubled = twice([&](const Grads &, const TensorPtr &out, const TensorPtr &g) {
+    seen_output = out;
+    return Grads{g * tensor(2.0f), nullptr};
+  });
+  check(run(gradients(sum(doubled), {a, b})[0]) == std::vector<float>(6, 2.0f) &&
+            run(gradients(sum(doubled), {b})[0]) == std::vector<float>(3, 0.0f) &&
+            seen_output == doubled,
+        "custom_gradient's rule replaces the operations' gradients and gets the output");
+  std::weak_ptr<Tensor> held = doubled;
+  doubled.reset();
+  seen_output.reset();
+  check(held.expired(), "a node with a custom gradient is freed with its last reference");
+  expect_throw([&] { gradients(sum(twice([](const Grads &, const TensorPtr &, const TensorPtr &g) {
+                                 return Grads{g};
+                               })), {a}); },
+               "custom_gradient rule returning one gradient for two inputs");
+  expect_throw([&] { gradients(sum(twice([](const Grads &, const TensorPtr &, const TensorPtr &g) {
+                                 return Grads{g, g};
+                               })), {a}); },
+               "custom_gradient rule returning a gradient of its output's shape for a smaller input");
+  auto identity = [](const Grads &, const TensorPtr &, const TensorPtr &g) { return Grads{g}; };
+  expect_throw([&] { custom_gradient(a * a, {b}, identity); },
+               "custom_gradient naming an input the output does not read");
+  expect_throw([&] { custom_gradient(detach(a) * b, {a}, identity); },
+               "custom_gradient naming an input behind a detach");
+  expect_throw([&] { custom_gradient(a, {a}, identity); }, "custom_gradient of a leaf");
+  expect_throw([&] { custom_gradient(a * b, {nullptr}, identity); }, "custom_gradient with a null input");
+  expect_throw([&] { custom_gradient(a * b, {a}, {}); }, "custom_gradient with no rule");
+  auto broken = std::make_shared<Tensor>(Op::ADD, std::vector<int>{2, 3}, std::vector<TensorPtr>{a, nullptr});
+  expect_throw([&] { custom_gradient(broken, {b}, identity); }, "custom_gradient below a null source");
 }
 
 float host_nll(const std::vector<float> &row, int label) {

@@ -604,7 +604,7 @@ static void cuda_op_gradients() {
 
   std::vector<TensorPtr> seen_inputs;
   TensorPtr seen_output, seen_upstream;
-  auto ab = [&](CudaOpGradient gradient) {
+  auto ab = [&](CustomGradient gradient) {
     auto op = cuda_op(cuda_ops::elementwise("times", {"a", "b"}, "__fmul_rn(a[i], b[i])", 8), {x, w}, {8},
                       std::move(gradient));
     return std::pair{op, sum(op)};

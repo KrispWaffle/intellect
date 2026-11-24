@@ -807,6 +807,33 @@ A [hand-written operation](cuda.md#hand-written-operations) has only the
 gradient you pass to `cuda_op()`. Without one, `gradients()` throws
 `std::invalid_argument` naming the operation when a parameter lies below it.
 
+`custom_gradient(output, inputs, rule)` sets how `gradients()` differentiates
+`output` and returns `output`. Instead of differentiating the operations between
+`output` and `inputs`, `gradients()` calls `rule(inputs, output, upstream)` with
+the gradient of `output` and adds the tensors it returns to the inputs: one per
+input, of that input's shape, or `nullptr` for an input that gets none. For
+another count or shape `gradients()` throws `std::invalid_argument` naming the
+node, where it would otherwise broadcast or sum the tensor into place.
+`custom_gradient` itself throws when an input does not lie below `output`, or
+lies below it only through a `detach`, since its gradient would be dropped. The
+rule is passed `output`, so it need not capture it; a rule that captures its own
+output keeps it alive for good. `relu`, `clamp`, `cumsum`, `nn::conv2d` and
+`cuda_op()` set their gradients this way. The rule is stored in
+`Tensor::gradient`; set that field only through `custom_gradient`, which checks
+what the rule returns.
+
+```cpp
+// log(1 + exp(x)), with the gradient sigmoid(x) in place of
+// exp(x) / (exp(x) + 1), which is NaN once exp(x) overflows.
+auto softplus = [](const TensorPtr &x) {
+  return custom_gradient(log(exp(x) + tensor(1.0f)), {x},
+                         [](const std::vector<TensorPtr> &in, const TensorPtr &,
+                            const TensorPtr &g) {
+                           return std::vector<TensorPtr>{g * nn::sigmoid(in[0])};
+                         });
+};
+```
+
 `detach(x)` is a forward identity that stops gradients at
 that node (`stop_gradient`). It retains the live expression, so later input
 updates are still read; it does not copy or freeze values. No gradient propagates
@@ -833,9 +860,9 @@ The results are linear in the cotangent and differentiable with respect to it.
 
 Every rule builds its gradient from operations that have gradients, so a
 gradient can be differentiated again: `gradients(sum(gradients(loss, {x})[0] *
-v), {x})` is the Hessian of `loss` times `v`. A
-[hand-written operation](cuda.md#hand-written-operations)'s gradient can be
-differentiated only as far as the expression you return from it can.
+v), {x})` is the Hessian of `loss` times `v`. A `custom_gradient` rule, such
+as a hand-written operation's, can be differentiated only as far as the
+expressions it returns can.
 
 A parameter need not be a leaf. Expanding a weight along a new batch axis and
 asking for the gradient of the expanded node gives one gradient per example,

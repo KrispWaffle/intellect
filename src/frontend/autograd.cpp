@@ -1,6 +1,7 @@
 #include "frontend/autograd.hpp"
 #include "compiler/graph.hpp"
 #include <algorithm>
+#include <deque>
 #include <numbers>
 #include <numeric>
 #include <stdexcept>
@@ -8,6 +9,11 @@
 #include <unordered_set>
 
 namespace {
+std::string describe(const Tensor &t) {
+  return t.op == Op::CUDA_OP ? "cuda_op " + t.cuda_op->entry
+                             : op_to_str(t.op) + " " + shape_to_str(t.shape);
+}
+
 TensorPtr fit(TensorPtr g, const std::vector<int> &shape) {
   if (g->shape == shape)
     return g;
@@ -324,4 +330,58 @@ std::vector<TensorPtr> vjp(const TensorPtr &output, const std::vector<TensorPtr>
     throw std::invalid_argument("vjp: cotangent " + shape_to_str(cotangent->shape) +
                                 " must have the output's shape " + shape_to_str(output->shape));
   return backward(output, parameters, cotangent);
+}
+
+TensorPtr custom_gradient(const TensorPtr &output, std::vector<TensorPtr> inputs,
+                          CustomGradient rule) {
+  if (!output)
+    throw std::invalid_argument("custom_gradient: output is null");
+  if (!rule)
+    throw std::invalid_argument("custom_gradient: rule is empty");
+  std::unordered_set<const Tensor *> missing, seen{output.get()};
+  for (size_t i = 0; i < inputs.size(); ++i) {
+    if (!inputs[i])
+      throw std::invalid_argument("custom_gradient: input " + std::to_string(i) + " is null");
+    missing.insert(inputs[i].get());
+  }
+  std::deque<const Tensor *> queue{output.get()};
+  while (!missing.empty() && !queue.empty()) {
+    const Tensor *t = queue.front();
+    queue.pop_front();
+    if (t->op == Op::DETACH)
+      continue;
+    for (const auto &s : t->src) {
+      if (!s)
+        throw std::invalid_argument("custom_gradient: " + describe(*t) + " has a null source");
+      missing.erase(s.get());
+      if (seen.insert(s.get()).second)
+        queue.push_back(s.get());
+    }
+  }
+  for (size_t i = 0; i < inputs.size(); ++i)
+    if (missing.count(inputs[i].get()))
+      throw std::invalid_argument("custom_gradient: input " + std::to_string(i) + " " +
+                                  shape_to_str(inputs[i]->shape) + " does not lie below " +
+                                  describe(*output) + " without a detach between them");
+  output->gradient = [rule = std::move(rule), inputs = std::move(inputs),
+                      node = std::weak_ptr<Tensor>(output)](const TensorPtr &upstream) {
+    const auto self = node.lock();
+    const std::string who = "gradients: " + describe(*self) + "'s gradient ";
+    const auto grads = rule(inputs, self, upstream);
+    if (grads.size() != inputs.size())
+      throw std::invalid_argument(who + "returned " + std::to_string(grads.size()) +
+                                  " tensors for " + std::to_string(inputs.size()) + " inputs");
+    std::vector<std::pair<TensorPtr, TensorPtr>> result;
+    for (size_t i = 0; i < grads.size(); ++i) {
+      if (!grads[i])
+        continue;
+      if (grads[i]->shape != inputs[i]->shape)
+        throw std::invalid_argument(who + std::to_string(i) + " has shape " +
+                                    shape_to_str(grads[i]->shape) + ", its input " +
+                                    shape_to_str(inputs[i]->shape));
+      result.push_back({inputs[i], grads[i]});
+    }
+    return result;
+  };
+  return output;
 }

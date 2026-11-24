@@ -646,13 +646,10 @@ TensorPtr window_sum(const TensorPtr &x, const TensorPtr &taps, const WindowAxis
                   reshape(taps, grouped({1, groups, a, b, h.kernel, 1, w.kernel, 1}, groups));
   auto y = reshape(sum(products, {(transposed ? 1 : 2) + g, 3 + g, 5 + g}),
                    {n, groups * (transposed ? b : a), h.out, w.out});
-  std::weak_ptr<Tensor> weak_x = x, weak_padded = padded, weak_taps = taps;
-  y->gradient = [weak_x, weak_padded, weak_taps, h, w, groups, transposed, g, window_shape,
-                 upstream_shape](const TensorPtr &dy) {
-    const auto input = weak_x.lock(), padded_input = weak_padded.lock(), weight = weak_taps.lock();
-    if (!input || !padded_input || !weight)
-      throw std::logic_error("conv2d: gradient rule of a convolution whose operands are gone");
-    auto view = unfold(unfold(padded_input, 3, w), 2, h);
+  auto rule = [padded, h, w, groups, transposed, g, window_shape, upstream_shape](
+                  const std::vector<TensorPtr> &in, const TensorPtr &, const TensorPtr &dy) {
+    const auto &weight = in[1];
+    auto view = unfold(unfold(padded, 3, w), 2, h);
     auto d_taps = reshape(sum(reshape(view, window_shape) * reshape(dy, upstream_shape),
                               {0, 4 + g, 6 + g}),
                           weight->shape);
@@ -660,9 +657,9 @@ TensorPtr window_sum(const TensorPtr &x, const TensorPtr &taps, const WindowAxis
     auto spread = place(dilate(dy, 2, h.stride), 2, ah.size - h.size - h.padding, ah.size);
     spread = place(dilate(spread, 3, w.stride), 3, aw.size - w.size - w.padding, aw.size);
     auto d_x = window_sum(spread, flip(flip(weight, 2), 3), ah, aw, groups, !transposed);
-    return std::vector<std::pair<TensorPtr, TensorPtr>>{{input, d_x}, {weight, d_taps}};
+    return std::vector<TensorPtr>{d_x, d_taps};
   };
-  return y;
+  return custom_gradient(y, {x, taps}, rule);
 }
 }
 
