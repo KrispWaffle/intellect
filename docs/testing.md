@@ -871,8 +871,10 @@ properties.
   Last is `chromium.log`, which stays empty unless Chromium runs with
   `--enable-logging=stderr`, as the test now starts it. A worker whose script
   or an import fails to fetch, parse or link fires a plain `Event` with no
-  message, and the page then shows "the worker did not load". To read such a
-  failure:
+  message, and the page then shows "the worker did not load". Every run
+  checks this evidence on the pages without their runtime. Each must record
+  one plain `Event`, the server's list must show the 404 for its
+  `intellect-webgpu.js`, and the NetLog must be readable. To read a failure:
 
   - A file with a net error, such as `ERR_EMPTY_RESPONSE` or
     `ERR_CONNECTION_RESET`, and no line in the server's list failed on its
@@ -893,6 +895,11 @@ properties.
   (and `tokenizer.js` in `smollm_chat`). The test copies those with a new
   modification time, so the worker revalidates them and the server answers
   304.
+
+  The test failed once this way, on 2026-11-23 (#188), before it printed any
+  of this. In 284 later attempts beside the GPU fuzzers it did not fail
+  again. `benchmarks/2026-11-24-pages-worker-load` records those attempts and
+  the server faults that do and do not reproduce the message.
 - `example.basic`, `example.backends`, `example.ir`, `example.emit_program`,
   `example.simple`, `example.basic_jit`, `example.execution`,
   `example.execution.llvm`, `example.execution.asm`, `example.function_jit`,
