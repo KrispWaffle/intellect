@@ -11,7 +11,9 @@ kernels with more than about 100 KiB of code, each launch waited about 0.2 µs
 for its parameters. Nerve now binds and prefetches the next launch's constants
 the same way (`start_next` in `src/backends/nerve/jit.cpp`). The mean chain
 takes 132.40 µs, 1.2% less than the libcuda graph, and the step 110.03 µs, 5%
-less than CUDA graphs.
+less than CUDA graphs. On the RTX 5070 the mean chain went from 105.35 to
+95.17 µs, level with a libcuda graph's 94.93 within the spread between passes,
+and the step from 55.84 to 53.06 µs, 13% less than CUDA graphs.
 
 ## Result
 
@@ -42,7 +44,28 @@ of [the launch benchmark](../2026-11-22-nerve-launches-and-step/README.md)
   pass medians of each Nerve row lie within 1.1% of each other. On the mean
   chain Nerve's slowest pass here (132.78 µs) is faster than the libcuda
   graph's fastest (133.17 µs).
-- RTX 5070: the handback on #183 runs the same `passes.sh` there.
+
+RTX 5070 (Ryzen 7 7800X3D, driver 595.99.02), the same `passes.sh` at this
+branch's head `72a11319`, nothing else on the machine
+(`passes-rtx5070/summary.txt`, `passes.txt`):
+
+| Case | Nerve at main | Nerve here | libcuda graph | CUDA backend, graphs |
+|---|---:|---:|---:|---:|
+| 1 launch, waited for | 4.23 | 4.24 | 4.47 | 6.54 |
+| 64 add-one launches | 42.92 | 43.01 | 42.89 | 48.15 |
+| 64 mean launches | 105.35 | 95.17 | 94.93 | 103.61 |
+| 64 mean launches, queued | 101.93 | 91.66 | 92.21 | |
+| Adam step | 55.84 | 53.06 | | 61.26 |
+| Adam step, program `run()` | 54.49 | 51.72 | | 51.95 |
+
+- **Mean chain.** 10.18 µs less over 63 links, 0.16 µs each. Waited for, Nerve
+  is 0.24 µs behind the libcuda graph, inside the spread between passes:
+  Nerve's passes read 94.85, 95.17 and 95.20 µs, the graph's 94.62, 94.93 and
+  94.98. Queued, Nerve is 0.55 µs ahead.
+- **Add-one chain.** Unchanged (passes 42.91 to 43.05 µs over both builds).
+- **Step.** 2.78 µs less. Its `run()` is now 0.23 µs shorter than a CUDA
+  graph's, and the step 13% shorter, most of it the host part (0.5 against
+  8.4 µs).
 
 ## What libcuda's graph links do
 
@@ -232,12 +255,14 @@ kernel module, and from `code_dump.cpp`'s trace of its context setup:
 
 ## Correctness
 
-- **Stress** (`stress-rtx3060ti.txt`, `stress.sh`, the chain-barrier study's
-  program): 0 stale reads in 8.39e10 checks over 10,000 calls with Nerve's
-  settings. The control without the data cache invalidate read 97,833,855,
-  so the stress sees stale reads when they happen.
+- **Stress** (`stress-rtx3060ti.txt`, `stress-rtx5070.txt`, `stress.sh`, the
+  chain-barrier study's program): 0 stale reads in 8.39e10 checks over 10,000
+  calls with Nerve's settings on each GPU, the count at which the RTX 5070
+  showed 96 with the barrier off (#130). The control without the data cache
+  invalidate read 97,833,855 on the RTX 3060 Ti and 251,809,305 on the RTX
+  5070, so the stress sees stale reads when they happen.
 - **Tests.** `nerve.unit`, `nerve.hardware`, `nerve.storage` and
-  `nn.resident_training.nerve` pass on the RTX 3060 Ti. The hardware tests
+  `nn.resident_training.nerve` pass on both GPUs (`tests-rtx5070.txt`). The hardware tests
   chain stages, link programs and rebind inputs between runs, which
   rewrites the constants a link prefetches.
 
