@@ -199,6 +199,29 @@ extern "C" __global__ void plain(const float *in, float *out) { out[threadIdx.x]
   return own.size();
 }
 
+static void prefetch_slot_free(const Generation &g) {
+  const Cubin cubin = read_cubin(compile(R"(
+__constant__ float scale[256];
+extern "C" __global__ void mixed(const float *a, float *out, int n) {
+  unsigned t = threadIdx.x;
+  float x = a[t] * scale[t & 255];
+  switch (n & 7) {
+  case 0: x += 1.5f; break;
+  case 1: x *= 2.25f; break;
+  case 2: x = sinf(x); break;
+  case 3: x = expf(x); break;
+  case 4: x = (float)(1.0 / (double)x); break;
+  default: break;
+  }
+  out[t] = x + 3.14159265358979;
+})", g.target));
+  check(!cubin.constants.empty(), "the kernel has module constants");
+  for (const auto &list : {cubin.constants, cubin.kernels.at("mixed").constants})
+    for (const CubinConstants &c : list)
+      check(c.index != qmd::next_launch_constants, std::string(g.target) + " code uses constant buffer " + std::to_string(c.index) +
+                                                       ", which a link prefetches the next launch's parameters into");
+}
+
 static void malformed(const Generation &g) {
   const auto cubin = compile(R"(extern "C" __global__ void k(float *out) { out[threadIdx.x] = 1.0f; })", g.target);
   auto rejected = [](std::vector<std::uint8_t> bytes, const std::string &what) {
@@ -238,6 +261,7 @@ int main() {
       many_pointers(g);
       tables_and_shared(g);
       own += own_constants(g);
+      prefetch_slot_free(g);
       malformed(g);
     }
     check(own > 0, "a kernel had a constant buffer of its own");

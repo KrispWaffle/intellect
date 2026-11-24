@@ -83,6 +83,26 @@ template <int steps> std::string straight(const std::string &src, const std::str
   return index + "  float x = " + src + "[i];\n#pragma unroll\n  for (int k = 0; k < " + std::to_string(steps) +
          "; ++k) x = x * 0.999f + 0.001f;\n  " + dst + "[i] = x;\n";
 }
+// Executes one add per step and jumps over about 2 KiB of code that never
+// runs, so every step starts in code the instruction cache has not seen.
+template <int steps> std::string jumps(const std::string &src, const std::string &dst, const std::string &) {
+  return index + "  float x = " + src + "[i];\n#pragma unroll\n  for (int b = 0; b < " + std::to_string(steps) +
+         "; ++b) {\n    if (x == -12345.0f) {\n#pragma unroll\n      for (int k = 0; k < 64; ++k) x = x * 0.999f + 0.001f;\n    }\n"
+         "    x = x + 1.0f;\n  }\n  " + dst + "[i] = x;\n";
+}
+// spin<64> with clock64 read by thread 0 into the probe's words 5 to 7
+// after the first, the 64th and the last of its 128 dependent operations.
+std::string marks(const std::string &src, const std::string &dst, const std::string &) {
+  std::string body = index + "  float x = " + src + "[i];\n  unsigned long long m;\n";
+  for (int k = 0; k < 64; ++k) {
+    body += "  x = x * 0.999f;\n";
+    if (k == 0) body += "  if (threadIdx.x == 0) { asm volatile(\"mov.u64 %0, %%clock64;\" : \"=l\"(m) : \"f\"(x)); q[5] = m; }\n";
+    body += "  x = x + 0.001f;\n";
+    if (k == 31) body += "  if (threadIdx.x == 0) { asm volatile(\"mov.u64 %0, %%clock64;\" : \"=l\"(m) : \"f\"(x)); q[6] = m; }\n";
+  }
+  return body + "  if (threadIdx.x == 0) { asm volatile(\"mov.u64 %0, %%clock64;\" : \"=l\"(m) : \"f\"(x)); q[7] = m; }\n  " + dst +
+         "[i] = x;\n";
+}
 template <int steps> std::string spin(const std::string &src, const std::string &dst, const std::string &) {
   return index + "  float x = " + src + "[i];\n  for (int k = 0; k < " + std::to_string(steps) +
          "; ++k) x = x * 0.999f + 0.001f;\n  " + dst + "[i] = x;\n";
@@ -105,6 +125,9 @@ const Variant variants[] = {
     {"spin", 128, 0, spin<256>},
     {"spin_512", 128, 0, spin<512>},
     {"spin_1024", 128, 0, spin<1024>},
+    {"marks", 128, 0, marks},
+    {"jumps_8", 128, 0, jumps<8>},
+    {"jumps_32", 128, 0, jumps<32>},
     {"straight_64", 128, 0, straight<64>},
     {"straight_256", 128, 0, straight<256>},
     {"straight_1024", 128, 0, straight<1024>},
@@ -120,7 +143,12 @@ struct Chain {
 };
 constexpr size_t counter_input = 1;
 
-constexpr size_t probe_input = 3, probe_words = 5;
+constexpr size_t probe_input = 3, probe_words = 8;
+
+// VARIANTS_SAME runs one function for every launch: each reads the start
+// input and writes the output, so the chain's code is one function's, and
+// every launch adds one to the counter.
+const bool same = std::getenv("VARIANTS_SAME") != nullptr;
 
 Chain make_chain(const Variant &v, int stages, bool probe) {
   Chain c;
@@ -129,7 +157,7 @@ Chain make_chain(const Variant &v, int stages, bool probe) {
   for (int i = 0; i < elements; ++i) start[i] = float(i % 97) * 0.25f;
   for (int i = 0; i < elements; ++i) in[i] = float((i * 7) % 13) - 5.5f;
   c.inputs = {start, {0.0f}, in};
-  if (probe) c.inputs.push_back(std::vector<float>(size_t(stages) * grid * probe_words * 2));
+  if (probe) c.inputs.push_back(std::vector<float>(size_t(stages) * grid * probe_words * 2 + grid));
   GeneratedKernel &k = c.kernel;
   k.backend = genType::CUDA;
   k.kernel_name = v.name;
@@ -141,25 +169,30 @@ Chain make_chain(const Variant &v, int stages, bool probe) {
               std::to_string(at);
   };
   for (const auto &input : c.inputs) bind(BufferRole::Input, int(input.size()));
-  for (int s = 0; s + 1 < stages; ++s) bind(BufferRole::Scratch, elements);
+  for (int s = 0; s + 1 < stages && !same; ++s) bind(BufferRole::Scratch, elements);
   bind(BufferRole::Output, elements);
   const size_t first = c.inputs.size();
   for (int s = 0; s < stages; ++s) {
-    const std::string name = k.kernel_name + "_stage_" + std::to_string(s);
-    const size_t from = s == 0 ? 0 : first + s - 1, to = first + s;
+    const std::string name = k.kernel_name + "_stage_" + std::to_string(same ? stages - 1 : s);
+    const size_t from = s == 0 || same ? 0 : first + s - 1, to = same ? first : first + s;
     std::string body = v.body("p" + std::to_string(from), "p" + std::to_string(to), std::to_string(v.block));
+    // With one function for every launch, a launch finds its probe slot from
+    // a ticket each block takes; launches run one after another.
+    const std::string slot = same ? "(atomicAdd((unsigned *)(p3 + " + std::to_string(stages * grid * probe_words * 2) +
+                                        ") + blockIdx.x, 1u) % " + std::to_string(stages) + ") * " + std::to_string(grid)
+                                  : std::to_string(s * grid);
     if (probe)
-      body = "  unsigned long long *q = (unsigned long long *)p3 + (" + std::to_string(s * grid) + " + blockIdx.x) * " +
+      body = "  unsigned long long *q = (unsigned long long *)p3;\n  if (threadIdx.x == 0) q += (" + slot + " + blockIdx.x) * " +
              std::to_string(probe_words) + ";\n  unsigned long long t;\n"
              "  if (threadIdx.x == 0) { q[1] = clock64(); asm volatile(\"mov.u64 %0, %%globaltimer;\" : \"=l\"(t)); q[3] = t; }\n" +
              body +
              "  __syncthreads();\n  if (threadIdx.x == 0) { unsigned sm; asm(\"mov.u32 %0, %%smid;\" : \"=r\"(sm)); q[0] = sm;"
              " q[2] = clock64(); asm volatile(\"mov.u64 %0, %%globaltimer;\" : \"=l\"(t)); q[4] = t; }\n";
-    if (s + 1 == stages) body += "  if (blockIdx.x == 0 && threadIdx.x == 0) ((float *)p1)[0] += 1.0f;\n";
+    if (s + 1 == stages || same) body += "  if (blockIdx.x == 0 && threadIdx.x == 0) ((float *)p1)[0] += 1.0f;\n";
     // VARIANTS_REVERSE defines the stages last first, which NVRTC lays out
     // first stage lowest.
     const std::string function = "extern \"C\" __global__ void " + name + "(" + params + ") {\n" + body + "}\n";
-    k.source = std::getenv("VARIANTS_REVERSE") ? function + k.source : k.source + function;
+    if (!same || s + 1 == stages) k.source = std::getenv("VARIANTS_REVERSE") ? function + k.source : k.source + function;
     // VARIANTS_PAD puts a kernel of about 2 KiB of code, which no launch
     // runs, between each two stages in the loaded image.
     if (std::getenv("VARIANTS_PAD"))
@@ -170,7 +203,7 @@ Chain make_chain(const Variant &v, int stages, bool probe) {
     l.grid_x = grid;
     l.block_x = v.block;
     l.shared_bytes = v.dynamic_shared;
-    l.output_numel = elements;
+    l.output_numel = same && s + 1 < stages ? 0 : elements;
     l.destination_buffer = to;
     l.read_buffers = from < 2 ? std::vector<size_t>{from, 2} : std::vector<size_t>{2, from};
     k.launches.push_back(l);
@@ -383,7 +416,17 @@ void report_probes(const Variant &v, int stages, const char *name, const std::ve
     if (s) gaps += double(first) - double(last_end);
     last_end = end;
   }
+  double marked[3] = {};
+  for (int s = 0; s < stages; ++s)
+    for (int b = 0; b < grid; ++b) {
+      const std::uint64_t *w = &q[(size_t(s) * grid + b) * probe_words];
+      for (int m = 0; m < 3; ++m)
+        if (w[5 + m]) marked[m] += double(w[5 + m] - w[1]);
+    }
   const double blocks = double(stages) * grid;
+  if (marked[2])
+    std::printf("%-12s %-14s cycles from the block's start to the first, middle and last operation: %.0f, %.0f, %.0f\n", v.name,
+                name, marked[0] / blocks, marked[1] / blocks, marked[2] / blocks);
   std::printf("%-12s %-14s block %7.0f cycles %7.0f ns  %5.0f MHz  %4.1f SMs per launch, at most %.0f blocks on one  "
               "launch %6.0f ns  gap to the next %5.0f ns\n",
               v.name, name, cycles / blocks, ns / blocks, cycles / ns * 1000, sms / stages, most, spans / stages,
@@ -431,7 +474,7 @@ void alone(const Variant &v, int stages, const std::string &who) {
   if (dump) dump((who + ": " + v.name).c_str());
   const std::vector<float> out = p.output();
   if (std::any_of(out.begin(), out.end(), [](float x) { return std::isnan(x); })) fail(std::string(v.name) + ": " + who + " wrote NaN");
-  if (p.counter() != float(2 * warmup)) fail(std::string(v.name) + ": " + who + " missed calls");
+  if (p.counter() != float(2 * warmup * (same ? stages : 1))) fail(std::string(v.name) + ": " + who + " missed calls");
   report_probes(v, stages, (who + " alone").c_str(), p.probes());
 }
 
@@ -448,7 +491,7 @@ void run(const Variant &v, int stages, bool probe) {
     if (std::any_of(b.begin(), b.end(), [](float x) { return std::isnan(x); })) fail(std::string(v.name) + when + ": libcuda wrote NaN");
     if (std::memcmp(a.data(), b.data(), a.size() * 4)) fail(std::string(v.name) + when + ": Nerve's result differs from libcuda's");
     for (int i = 0; i < 2; ++i)
-      if (paths[i].counter() != float(counted))
+      if (paths[i].counter() != float(counted * (same ? stages : 1)))
         fail(std::string(v.name) + when + ": " + names[i] + " counted " + std::to_string(paths[i].counter()) + " of " +
              std::to_string(counted) + " calls");
   };
