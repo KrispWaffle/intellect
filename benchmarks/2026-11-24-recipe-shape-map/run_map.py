@@ -109,10 +109,10 @@ class Hold:
         self.files = []
         try:
             self.acquire()
+            self.waited = time.monotonic() - start
         except BaseException:
             self.release()
             raise
-        self.waited = time.monotonic() - start
         return self
 
     def acquire(self):

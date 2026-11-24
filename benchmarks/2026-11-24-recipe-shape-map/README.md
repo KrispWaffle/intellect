@@ -171,8 +171,9 @@ outputs: 1,277 us as Default's 32-lane tree, 323 us in 32-thread blocks
 
 **A second pass and a second check** (`recheck/`). After review, every plan
 of the `map` phase was checked once more on a second input of strictly
-positive terms, so that no plan could pass by skipping a zero term or by
-reading another output whose sum happened to agree. That rerun of the `map`
+positive terms, so that no plan could pass by skipping a zero term. A plan
+that reads another output's terms still passes where the two outputs' sums
+agree on both inputs. That rerun of the `map`
 phase, on main's recipe, is also its second pass. All 1,614 timed plans
 matched on both inputs. Row times differ from the first pass by a median of
 0.01%, and 90% lie within 0.978 to 1.043. It finds 65 cells well outside
