@@ -8,7 +8,8 @@ and each of the set's plans together, with shape_map's
 `time` command, a cell per lock hold as run_map.py does. Writes rules.csv in
 DIR, resuming as run_map.py does. Each candidate is
 labelled by its rule; a plan two rules share is timed once, under the first
-label.
+label. The sets compare against the recipe at 95ba06cf, before the half
+cap: on a later head the check of the copied tree rule stops them.
 """
 import argparse
 import csv

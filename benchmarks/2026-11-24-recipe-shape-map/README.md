@@ -215,8 +215,16 @@ a Release build at `95ba06cf` with nothing else on the GPU. All 252 rows
 are `ok` (`rtx5070-run.log`). The handback fixed the rule for these three:
 a rule is adopted only where both GPUs run it faster than Default by more
 than the spread, the larger of the two plans' batch spreads. Up to 2.45
-other CPUs were busy during a few RTX 5070 rows; the times are GPU events,
-and the RTX 3060 Ti agrees on the direction of each of those cells.
+other CPUs were busy during a few RTX 5070 rows. The times are GPU events,
+and on each such row of an adopted cell the RTX 3060 Ti agrees on the
+direction.
+
+The sets compare candidates with the recipe as it stood at `95ba06cf`,
+before the half cap, so replay them from that commit. On a later head the
+check that `rules.py` copies Default's tree stops `first`, `tree` and
+`rtx5070` at the first changed tree, and `tile16` times the same plan
+twice at 2,048 and 4,096 outputs. The final head is for passes like
+`after/`.
 
 **Adopted: a sum or mean of 16 terms over trailing axes from 8,192 outputs
 takes the reduction tile as one 16-term chunk**, `reduction_tile(stage, 64,
@@ -245,18 +253,19 @@ more than the spread: on the RTX 3060 Ti in 0.66 to 0.99 of Default's time,
 598.0 to 570.8 us in all (`rtx3060ti/`), and on the RTX 5070 in 0.56 to
 0.99, 320.7 to 297.3 us (`rtx5070/`). The 64-output line comes from these
 numbers, not from a bar set before them: above 64 outputs the RTX 5070 ran
-three of the 28 changed cells slower, by 1.05 to 1.09 (trailing sums of
-512 x 1,024, 128 x 4,096 and 256 x 2,048), and the grid has no cell between
-64 and 128 outputs. Min and max keep the full cap, since only sums were
+nine of the 28 changed cells slower by more than the spread, three of them
+by more than 5% (1.05 to 1.09: trailing sums of 512 x 1,024, 128 x 4,096
+and 256 x 2,048), and the grid has no cell between 64 and 128 outputs. Min and max keep the full cap, since only sums were
 timed.
 
 **The branch over the whole grid** (`after/`, a `recipe1` pass at the final
 recipe). Exactly the 26 cells above changed plan: 20 half-cap trees and 6
 tiles, each in 0.56 to 0.99 of main's `recipe1` time. The 472 cells it leaves
-alone ran in 0.968 to 1.068 of main's pass, a median of 0.996. The slower
-ones all sit at the launch floor, 1.66 to 2.1 us, where the host's launch
-rate sets the time (see Cores): this pass, hours after main's, ran on a host
-about 0.1 us slower per launch. The before and afters above are each from
+alone ran in 0.968 to 1.068 of main's pass, a median of 0.996. The ten that
+slowed by more than 5% all sit at the launch floor, 1.66 to 2.0 us, by about
+0.1 us each. There the host's launch rate sets the time (see Cores), so a
+host that launched more slowly in this pass, hours after main's, is the
+likely cause (a guess: unprofiled). The before and afters above are each from
 one window.
 
 **Not adopted, settled by measurement: fewer terms per lane in a tree.**
@@ -268,8 +277,10 @@ cell by 1.21 to 1.86 and raises the total.
 1,024 outputs.** On the RTX 3060 Ti blocks beat the 32-lane tree by up to
 3.92 at 512 and 1,024 outputs, though not at 512 outputs of 2,048 to 16,384
 terms. On the RTX 5070 they lost every one of the 27 cells at 256, 512 and
-1,024 outputs, taking 1.08 to 7.2 times the tree's time. The GPUs agree only
-at 768 outputs of 128 terms (1.52 and 1.14), one cell off the grid. Off the
+1,024 outputs, the faster block variant taking 1.08 to 7.2 times the tree's
+time. The GPUs agree only off the grid, at 768 outputs of 128 and of 256
+terms (blocks 1.52 and 1.13, and 1.56 and 1.01, times as fast as Default), and on no
+cell of the grid. Off the
 grid on this GPU (`probe/stride`), the tree's loss grows with the input's
 size, with a bump at exactly 1,024 outputs, so the 4 KiB row stride is not
 the whole cause.

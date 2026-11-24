@@ -2311,8 +2311,8 @@ RTX 3060 Ti
   the tree. The [shape map](https://github.com/KrispWaffle/intellect/tree/main/benchmarks/2026-11-24-recipe-shape-map)
   timed it again, from 128 terms at 256 to 1,024 outputs: 16- or 32-thread
   blocks won most of those sums at 512 and 1,024 outputs on the RTX 3060 Ti,
-  by up to 3.92, and lost all of them on an RTX 5070, taking 1.08 to 7.2
-  times the tree's time.
+  by up to 3.92, and lost all 27 on an RTX 5070, the faster of the two
+  block sizes taking 1.08 to 7.2 times the tree's time.
 - `cuda_few_output_tree_threads`, 32,768, for sums and means of at most
   `cuda_tree_few_outputs`, 64, outputs. In the shape map the half cap ran
   all 20 such sums it changes faster on both GPUs, in 0.66 to 0.99 of the
