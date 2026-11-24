@@ -26,13 +26,15 @@ shape. The module-cache section of `docs/api.md` says why.
   module cache and once hitting the record that the miss stored. A first
   call at the first size, untimed, warms clang and the CPU scan.
   `run_passes.sh` ran 5 rounds of every workload under the exclusive quiet
-  lock (`machine.txt` gives the commit and the load before and after: 1.4
-  and 4.8). Every timed call checks its own result:
-  - A miss must add a record to the cache directory. A hit must leave every
-    record's inode as it was, because a store renames a new file into place.
+  lock (`machine.txt` gives the commit and the one-minute load before and
+  after: 3.9, left from shared builds the lock had just stopped, and 4.9). Every timed call checks its own result:
+  - A miss must run the compiler, measured as the CPU time of the process's
+    children, and must add a record under a new key. A hit must run no child
+    process, add no key and leave every record's inode as it was, because a
+    store renames a new file into place.
   - A forward call's output must be finite and not all zero, and the second
     call must give the same bits. A training step must change a parameter,
-    and so must the second step.
+    and so must the second step. Every parameter sample must be finite.
   - A forward pass must give the same bits on the hit as on the miss.
 
   `summarize.py` writes `first_call.md` and fails unless every workload has
@@ -109,23 +111,25 @@ a different renderer, not a small change.
 
 ## What a hit would save
 
-From `first_call.md`, medians of 5 rounds in ms. Module is the build or the
-load of the native module. On a miss it includes the JIT rendering every
-kernel again, to check that it may split the source across files. Render is
-a separate rendering of every kernel the call compiled, which happens before
-the cache lookup, so a hit still pays it.
+From `first_call.md`, medians of 5 rounds in ms. The module column is the
+build or the load of the native module. On a miss it includes the JIT
+rendering every kernel again, to check that it may split the source across
+files. The call renders its kernels once before the cache lookup, so a hit
+pays that too. The render column times a second rendering after the call,
+which estimates it.
 
-| Workload | Miss | Module on a miss | Hit | A hit saves | Render |
+| Workload | Miss | Module build and load on a miss | Hit | A hit saves | Render |
 |---|---:|---:|---:|---:|---:|
-| mlp-forward | 61 | 59 (98%) | 1.9 | 59 (97%) | 1.2 |
-| attention-forward | 118 | 112 (95%) | 7.3 | 111 (94%) | 5.0 |
-| transformer-forward | 245 | 232 (94%) | 18 | 227 (93%) | 11 |
-| mlp-step | 128 | 120 (94%) | 8.0 | 120 (94%) | 4.4 |
-| transformer-step | 703 | 662 (94%) | 52 | 651 (93%) | 32 |
-| smollm2-forward | 2,698 | 2,339 (87%) | 437 | 2,261 (84%) | 312 |
+| mlp-forward | 61 | 60 (98%) | 1.8 | 59 (97%) | 1.2 |
+| attention-forward | 118 | 112 (95%) | 7.3 | 110 (94%) | 5.0 |
+| transformer-forward | 238 | 224 (94%) | 17 | 220 (93%) | 11 |
+| mlp-step | 121 | 115 (95%) | 7.9 | 113 (94%) | 4.2 |
+| transformer-step | 691 | 649 (94%) | 51 | 639 (93%) | 32 |
+| smollm2-forward | 2,728 | 2,375 (87%) | 437 | 2,291 (84%) | 311 |
 
-For `jit()` functions and training steps, the compile is 94 to 98% of the
-first call at a new size, and a hit would remove 93 to 97% of the call.
+For `jit()` functions and training steps, building and loading the module
+is 94 to 98% of the first call at a new size, and a hit would remove 93 to
+97% of the call.
 SmolLM2's forward pass goes through `Kernel::compile` as one kernel that holds
 every layer's stages, where rendering and the 57 ms run are a larger share. Graph
 construction takes under 0.4 ms everywhere.
@@ -136,10 +140,12 @@ The JIT keeps compiling per shape. A hit needs three changes, not one: leave
 out the entry, keep shapes out of program stage names, and renumber the
 locals of every C kernel the renderer writes. Even then, of these six
 workloads only the two forward passes whose batch is outermost would hit,
-which would save 59 ms (MLP) and 111 ms (attention block). The disk cache
+which would save 59 ms (MLP) and 110 ms (attention block). The disk cache
 already compiles each shape once per machine and compiler, so the saving is
-one compile for each batch size that machine has not seen before. No example
-and no `benchmarks/suite` program calls one function at two batch sizes.
+one compile for each batch size that machine has not seen before. The one
+example that calls a function at two batch sizes,
+`examples/basics/function_jit.cpp`, does it to show that a new shape traces
+again.
 
 LLVM IR gains nothing from the card's change. Its kernel is one function
 with every loop bound written in, and the JIT calls that function whole, so
