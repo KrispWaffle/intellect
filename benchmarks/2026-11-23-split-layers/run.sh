@@ -15,7 +15,7 @@ if [ -n "$INTELLECT_DAWN" ]; then
   export INTELLECT_DAWN
 fi
 cd "$(dirname "$0")"
-OUT=results.txt
+OUT=${OUT:-results.txt}
 LOGITS=cpu.logits
 trap 'rm -f $LOGITS' EXIT
 status=0

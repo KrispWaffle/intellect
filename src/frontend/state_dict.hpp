@@ -34,6 +34,15 @@ enum class Float32s { Keep, RoundToBF16 };
 // hole, disagree with the shape or run past the end of the file. It ignores
 // __metadata__. Both reject a name that is not valid UTF-8, and save()
 // replaces the file only once the new one is complete.
+//
+// On Linux and macOS load() maps the file: a tensor it returns as stored reads
+// the file's own bytes, which the OS pages in on the first read and may take
+// back until something writes them. A write changes this process's copy, never
+// the file. Each tensor keeps the file mapped while it lives, so the file must
+// not be overwritten in place meanwhile, and truncating it kills the process
+// with SIGBUS on the next read; save() over it is safe. Tensors load() widens
+// or rounds, unaligned ones, all on Windows, and all of a file the OS refuses
+// to map are read into memory.
 void save(const StateDict &, const std::filesystem::path &);
 StateDict load(const std::filesystem::path &, HalfFloats halves = HalfFloats::Keep,
                Float32s floats = Float32s::Keep);

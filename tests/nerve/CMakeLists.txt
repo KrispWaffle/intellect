@@ -18,5 +18,7 @@ intellect_add_test(nerve.hardware GPU TIMEOUT 900 LABELS cuda nerve
     PROPERTIES SKIP_RETURN_CODE 77)
 intellect_add_test(nerve.storage GPU TIMEOUT 600 LABELS cuda nerve
     COMMAND intellect_storage_tests --nerve ${nerve_required} PROPERTIES SKIP_RETURN_CODE 77)
+intellect_test_work_dir(nerve_placement_work nerve-placement-work)
 intellect_add_test(nerve.placement GPU TIMEOUT 600 LABELS cuda nerve
-    COMMAND intellect_placement_tests --nerve ${nerve_required} PROPERTIES SKIP_RETURN_CODE 77)
+    COMMAND intellect_placement_tests --nerve ${nerve_required} --work-root "${nerve_placement_work}"
+    PROPERTIES SKIP_RETURN_CODE 77)

@@ -384,7 +384,19 @@ void ProgramExecutor::upload_inputs(std::span<const program_detail::ProgramUploa
       p.ready[p.slot(id)] = false;
     }
     try {
+      // The driver may read a pageable source until the stream syncs, so host
+      // pages go back after a sync, and a sync for every 64 MiB of them keeps
+      // a model's weights from all being paged in at once.
       bool enqueued = false;
+      std::vector<const Tensor *> dropped;
+      size_t dropped_bytes = 0;
+      const auto sync = [&] {
+        check(stream_sync(p.stream), "cuStreamSynchronize program uploads", &op.state());
+        for (const Tensor *tensor : dropped) tensor_detail::drop_host_pages(*tensor);
+        dropped.clear();
+        dropped_bytes = 0;
+        enqueued = false;
+      };
       for (const auto &[id, input] : changed) {
         const size_t bytes = p.bytes[id];
         if (!bytes) continue;
@@ -394,9 +406,12 @@ void ProgramExecutor::upload_inputs(std::span<const program_detail::ProgramUploa
               "cuMemcpyHtoDAsync program", &op.state());
         enqueued = true;
         test::record_transfer(test::DriverCall::HtoD, bytes);
+        if (const Tensor *tensor = p.plan.values[id].input.get(); tensor_detail::drops_host_pages(*tensor)) {
+          dropped.push_back(tensor);
+          if ((dropped_bytes += bytes) >= (size_t(64) << 20)) sync();
+        }
       }
-      if (enqueued)
-        check(stream_sync(p.stream), "cuStreamSynchronize program uploads", &op.state());
+      if (enqueued) sync();
     } catch (...) { p.failed(op); throw; }
   }
   op.finish();

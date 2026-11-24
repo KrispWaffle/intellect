@@ -464,7 +464,11 @@ properties.
   `nn.learning_rate`: a changed learning rate reaches the next host or
   resident step without a compile, with and without groups. `nn.module`:
   modules, `state_dict` loads and saves, safetensors files (F16 and BF16
-  kept bit for bit and saved back, or widened as `widen()` does), dropout, and
+  kept bit for bit and saved back, or widened as `widen()` does; on Linux,
+  where `/proc/self/pagemap` says which pages a process holds, that a loaded
+  tensor is the file's pages, that an unwritten one gives them back and a
+  written one keeps them, and that unaligned data is copied instead),
+  dropout, and
   resuming a run bit for bit; it is also the worker the PyTorch module and
   dropout scripts drive. `nn.resident_training`: resident steps against host
   steps, checkpoints, the optimizer lease, lifetimes and rejected inputs.
@@ -680,8 +684,14 @@ properties.
   read on another device than the one that updates it must be refused, as
   must an LLVM function over a tensor placed on the GPU, and a state download
   that fails on the GPU after the CPU's must leave both host tensors as they
-  were. `execution.placement_webgpu` and `nerve.placement` run the same cases
-  through Dawn and on Nerve, without the injected fault.
+  were. Tensors loaded from a file must leave the host once the GPU holds
+  them: after a run of placed tensors in a CPU function, of a function or a
+  resident function for the GPU, and of GPU kernels, the process holds under
+  half of an unwritten tensor's pages, and all of one written before or after its
+  upload, with the written values, while CUDA kernels that upload on every
+  run keep every page. `execution.placement_webgpu` and `nerve.placement` run
+  the same cases through Dawn and on Nerve, without the injected fault and
+  the CUDA-only kernels.
   `execution.cuda` runs the API on a GPU, including CUDA graph capture, replay,
   in-place updates and capture failures, and the function JIT's shared CUDA
   program: transfers, outputs, graphs and eviction.
