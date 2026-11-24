@@ -120,9 +120,7 @@ class Server(http.server.ThreadingHTTPServer):
 
 
 def read_netlog(path):
-    """The URLs of the requests to the test's server that Chromium's NetLog
-    recorded, and a line for each that failed below HTTP and for each network
-    change. The NetLog holds one event per line, and a kill can cut it
+    """Chromium's NetLog holds one event per line, and a kill can cut it
     anywhere, so read it line by line."""
     try:
         lines = path.read_text(encoding="utf-8", errors="replace").splitlines()
@@ -171,9 +169,9 @@ def evidence(server, scratch):
         chromium = (scratch / "chromium.log").read_text(encoding="utf-8", errors="replace").splitlines() or ["empty"]
     except OSError as error:
         chromium = [f"unreadable: {error}"]
+    _, netlog = read_netlog(scratch / "netlog.json")
     sections = [("Requests the server answered or failed", server.log or ["none"]),
-                ("Requests Chromium saw fail, and network changes (netlog.json)",
-                 read_netlog(scratch / "netlog.json")[1]),
+                ("Requests Chromium saw fail, and network changes (netlog.json)", netlog),
                 ("chromium.log", chromium)]
     return "".join(f"\n{title}:\n  " + "\n  ".join(lines) for title, lines in sections)
 
@@ -256,7 +254,7 @@ def main():
         elif case.endswith("without its runtime") and got["workerErrors"] != [WORKER_LOAD_FAILURE_EVENT]:
             failures.append(f"{case}: worker error events {got['workerErrors']}, "
                             f"expected [{WORKER_LOAD_FAILURE_EVENT}]")
-    requested = read_netlog(args.scratch / "netlog.json")[0]
+    requested, _ = read_netlog(args.scratch / "netlog.json")
     for page in PAGES:
         runtime = f"/{page}-no-runtime/intellect-webgpu.js"
         if not any(f'"GET {runtime} HTTP/1.1" 404' in line for line in server.log):

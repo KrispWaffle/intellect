@@ -6,8 +6,7 @@ worker did not load" is the failure #188 saw once.
   probe.py CHROMIUM ATTEMPTS none
   probe.py CHROMIUM ATTEMPTS fault 404|close|reset|truncate|delay3 FILE N
       the Nth request for gpt2_chat/FILE gets the fault (N=1 is the page's
-      no-cache prefetch, N=2 the worker's own request, if it makes one; the
-      summary says in how many attempts the fault fired)
+      no-cache prefetch, N=2 the worker's own request, if it makes one)
   probe.py CHROMIUM ATTEMPTS drip FILE SECONDS
       the prefetch of FILE sends its headers at once and its body over SECONDS
   probe.py CHROMIUM ATTEMPTS gc
