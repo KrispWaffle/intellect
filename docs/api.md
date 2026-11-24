@@ -759,18 +759,23 @@ runs, such as `cc1`, the assembler, the linker or the compiler behind a ccache
 wrapper, without changing that file, clear the cache. Anyone who can write the
 cache directory can run code in the processes that use it.
 
-A module holds kernels compiled for one set of shapes, so a `jit()` function
-called at a new batch size or sequence length misses the cache and compiles
-again. That compile is 87 to 98% of the call
-([measurements](https://github.com/KrispWaffle/intellect/tree/main/benchmarks/2026-11-24-kernel-reuse-across-shapes)).
-The C renderer writes each extent into the stage text as a constant, which
-clang uses to vectorize the loops. In most stages the size is part of the
-computation: a training step sums its gradients over the batch, and
-attention reads the sequence length as an inner extent. A forward pass whose
-batch is only the outermost extent of every stage, such as an MLP, could
-share a module across batch sizes. That would need program stage names and
-the renderer's local names that do not depend on shape. It would save one
-compile, 60 ms for an MLP, for each batch size that a machine has not
+A `jit()` function traces, plans and renders again for each new set of input
+shapes, and the cache serves that source only if a build before produced the
+same text. A new batch size or sequence length nearly always changes the
+text, so the first call at that size compiles. For the `jit()` functions and
+training steps
+[measured](https://github.com/KrispWaffle/intellect/tree/main/benchmarks/2026-11-24-kernel-reuse-across-shapes),
+the compile was 94 to 98% of that call. Only the range of a stage's
+outermost loop arrives at run time. The C renderer writes the other extents,
+the strides and values such as a mean's `1/N` into the stage text as
+constants. Most stages keep their text at a new size, but the cache keys the
+whole module, so one stage that changes makes the call miss. A training
+step always has such a stage, because its gradients sum over the batch, and
+so does attention at a new sequence length. A forward pass whose batch is
+the outermost extent of every stage, such as an MLP, differs only in names:
+program stages carry their output shape, and the renderer numbers its
+locals by op id. Sharing that module across batch sizes would save one
+compile, 59 ms for the measured MLP, per batch size that a machine has not
 compiled before, so the JIT does not do it.
 
 ## Gradients and training
