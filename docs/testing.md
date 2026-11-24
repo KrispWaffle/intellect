@@ -1022,22 +1022,20 @@ two can differ by 1 ulp. It is a separate output of the graph, which later steps
 read, so every other output stays bitwise. Distances count floats apart in
 order, with -0 and +0 1 apart.
 
-Clang, for an LLVM kernel or a C kernel's `powf`, and NVRTC on CUDA and Nerve
-([GPU graph fuzzing](#gpu-graph-fuzzing)), may evaluate a math library call
-whose arguments a kernel knows. LLVM evaluates it in double with the host's
-libm and rounds to float, and the fuzzer takes that value for clang. Before
-the graphs, `codegen.fuzz` checks it for every function an LLVM kernel calls
-and for C's `powf`, over the 2,001 arguments `k / 7 / 64` for `k` from -1000
-to 1000, the values the generator draws its inputs from: a kernel whose
-arguments are literals must give it at every one. With clang 21 and glibc
-2.43 it differed from the call's own value at 18 arguments of `log`, 24 of
-`sin` and 30 of `cos`. NVRTC's value is neither the device's nor correctly
-rounded at some arguments (case 3215969813 [below](#a-seed-that-finds-a-bug)),
-so on CUDA and Nerve the fuzzer takes it from a kernel that has each
-argument as a literal, one kernel per math step for the arguments the case
-has not met before. The test writes that kernel's CUDA source itself, the
-call the renderer emits with the argument's bits, so a renderer bug in a call
-of constants cannot become its own reference.
+Clang, for an LLVM kernel or a C kernel's `pow`, `sqrt` or `abs`, and NVRTC
+on CUDA and Nerve ([GPU graph fuzzing](#gpu-graph-fuzzing)), may evaluate a
+math library call whose arguments a kernel knows. Which calls a compiler
+evaluates, and to what value, differs by compiler and version: the device's
+or library's own value, the correctly rounded one, or neither (case
+3215969813 [below](#a-seed-that-finds-a-bug)). So the fuzzer assumes none of
+them. On every backend it takes the value from a kernel that has each
+argument as a literal, run as the backend under test runs kernels, one
+kernel per math step for the arguments the case has not met before. The
+test writes that kernel's source itself, C, LLVM IR or CUDA, with the call
+the renderer emits and the argument's bits, so a renderer bug in a call of
+constants cannot become its own reference. A fold point is a call whose
+literal value differs from the one with its arguments read; a compiler that
+never does that has none.
 
 A kernel knows a value whose only leaves are constants, such as a constant or
 a `stateless_uniform` draw from a constant seed, and a padding fill. On some
@@ -1103,10 +1101,36 @@ the minimum is `u` GCC 13.3 evaluated a call of `tanhf(u)` itself, correctly
 rounded, where glibc's `tanhf` differs by 1 ulp. A compiler that evaluates
 `intellect_tanhf(u)` gets the kernel's bits.
 
-Then the check that clang folds to `in_double` runs
-([above](#compiler-regression-tests)), and two cases of `sin` at the first
-of the generator's arguments where `in_double` differs from glibc's `sinf`,
-`-0.828125`. In `sin(where(m, x, c))`, the mask takes the input element
+Then the fold probe measures clang. Every function a C kernel takes from the
+library and every function an LLVM kernel calls runs over the 2,001 values
+`k / 7 / 64` for `k` from -1000 to 1000 that the generator draws its inputs
+from, made positive where the function takes the absolute value first, with
+1.5 as `pow`'s exponent: in a rendered kernel that reads them, which must
+give the host library's values, and in written kernels that have them as
+literals, 256 to a kernel. The test prints how many differ and how many of
+those are correctly rounded. Up to four arguments run again in a rendered
+kernel of one call of constants, which must give the written kernel's value.
+Where a function differs somewhere, `f(c)` of one constant, where clang's
+value is not correctly rounded if there is such an argument, must match its
+fold point's reference. A compiler that differs nowhere has nothing more to
+check. Clang 21 with glibc 2.43 on anja differs only for `log` at 18
+arguments, `sin` at 24 and `cos` at 30, all correctly rounded; glibc's own
+`tanhf` and `erff` give the correctly rounded value at every argument there.
+Clang 18 on user1pc gives `tanh` the correctly rounded value at every
+argument, 482 of them other than its library's, and `erf` a value other than
+the correctly rounded one.
+
+Then the fold model is checked without a compiler. `tanh(c)` and a padded
+row sum take `literal_call` from a compiler that never folds, one that folds
+to the correctly rounded value and one that folds to a third value, with the
+device's own value 1 ulp above the correctly rounded one. A compiler that
+never folds gives one reference; the others give one fold point per way of
+knowing `c`. A kernel of `tanh(c)` that folds as measured, or not at all,
+must match a reference, and one that folds another way must not: with every
+fold taken as correctly rounded, as before #184, the case fails.
+
+Then three cases of `sin` at `-0.828125`, with folds fed as 1 ulp above the
+library's value so they always differ. In `sin(where(m, x, c))`, the mask takes the input element
 `x[0]`, which has the constant's bits, and the constant elsewhere: the
 folded reference must change every element but the first. In
 `sin(maximum(x, c))`, the input is `c - 1` except `x[0] = c`, a tie: that
@@ -1114,11 +1138,13 @@ element must fold apart from the others, so the case has two fold points.
 In `sin(maximum(pad(x, c), c))` with every input below `c`, each end of the
 padding ties with the constant and must stay a fold point of its own: three
 in all.
-Each LLVM kernel must match one of its references. With elements keyed by
-bits, as before #184, the first case fails. Last, `sin` of 64 rows padded
-with `c` at both ends and summed, over 67 and 202 terms, under Baseline and
-Default: each end of the padding must be a fold point of its own, and the
-LLVM kernel must match one of the four references. Clang folds both ends.
+Each LLVM kernel must also match one of the references built from clang's
+measured folds. With elements keyed by bits, as before #184, the first case
+fails. Last, `sin` of 64 rows padded with `c` at both ends and summed, over
+67 and 202 terms, under Baseline and Default: where clang's literal value of
+`sin(c)` differs, each end of the padding must be a fold point of its own,
+and the LLVM kernel must match one of the references. Clang 21 folds both
+ends.
 
 Then case 632188619 runs at 16 steps as `pinned-seed-632188619`, whatever
 `--seed` and `--steps` say, like any other graph
@@ -1283,22 +1309,23 @@ element whose comparison may flip an infinite bound, and `log_softmax` of the
 row `[0, -17 x 63]`, whose sequential sum rounds the small terms away, must
 allow the reference summed as a tree, `2.6e-6` from the sequential one.
 
-Then CUDA and Nerve measure NVRTC's folds. `tanh` and `erf` run over the
-generator's 2,001 arguments `k / 7 / 64` in a Baseline kernel that reads
-them and in the written kernels that have them as literals, 64 to a kernel,
-as the fuzzer computes a fold point's value, and the test prints how many
-differ and how many of those are correctly rounded. Each function must differ
-somewhere, or the fold path would go unchecked. Up to four differing
-arguments run again in a rendered kernel of one call of a constant, which
-must give the written kernel's value. Then `f(c)` of one constant, where
-NVRTC's value is not correctly rounded if there is such an argument, must
-match its fold point's reference, and the same kernel with the call 1 ulp
-high, or 2 where 1 would give the other reference, must fail. Last, `f` of 64
-rows padded with that constant at both ends and summed, over 67 and 202
-terms, under Baseline and Default: each end of the padding must be a fold
-point of its own, and the kernel must match one of the four references.
-On the RTX 5070 with NVRTC 12.8, `tanh` differs at 126 arguments, 66 of them
-correctly rounded, and `erf` at 36, 14 of them; the constants are
+Then CUDA and Nerve measure NVRTC's folds as `codegen.fuzz` measures
+clang's ([Compiler regression tests](#compiler-regression-tests)): every
+function over the generator's 2,001 values, read in a Baseline kernel and
+as literals in written kernels, 64 to a kernel, with the counts printed and
+up to four arguments checked against a rendered kernel of one call. Where a
+function differs somewhere, `f(c)` of one constant, where NVRTC's value is
+not correctly rounded if there is such an argument, must match its fold
+point's reference, and the same kernel with the call 1 ulp high, or 2 where
+1 would give the other reference, must fail. Then `f` of 64 rows padded with
+that constant at both ends and summed, over 67 and 202 terms, under Baseline
+and Default: each end of the padding must be a fold point of its own, and
+the kernel must match one of the four references. A function NVRTC never
+evaluates to another value has nothing more to check. On the RTX 5070 with
+NVRTC 12.8, `tanh` differs at 126 arguments, 66 of them correctly rounded,
+and `erf` at 36, 14 of them, and no other function differs. On the RTX 3060
+Ti with NVRTC 12.9, `tanh` differs at the same 126 and `erf` nowhere. The
+constants are
 `-964 / 7 / 64` for `tanh` and `-600 / 7 / 64` for `erf`, where NVRTC's
 value is 1 ulp above the device's, which is correctly rounded. The Baseline
 sum of `tanh` matches the reference that folds the first term of each row

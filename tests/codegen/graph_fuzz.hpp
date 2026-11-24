@@ -87,9 +87,8 @@ struct MathFunction {
 };
 
 // c_kernel is intellect's function, which C kernels compute; they call the C
-// library for the others. in_double rounded to float is what clang computes
-// when it evaluates a library call itself: LLVM folds in double with the host's
-// libm and rounds.
+// library for the others. in_double rounded to float is the correctly rounded
+// value.
 // cuda_ulps bounds how far CUDA's function may be from glibc's: the sum of the
 // maximum errors in NVIDIA's CUDA C++ Programming Guide (Mathematical
 // Functions, single precision) and in glibc 2.39's
@@ -334,10 +333,10 @@ struct Graph {
   // C kernels: intellect's functions, which no compiler folds, where c_kernel is set.
   bool own_math = false;
   std::function<HostTensor(const MathFunction &, const HostTensor &x, const HostTensor &y)> evaluate = {};
-  std::function<HostTensor(const MathFunction &, const HostTensor &x, const HostTensor &y)> literal_call =
-      [](const MathFunction &f, const HostTensor &x, const HostTensor &y) {
-        return host_map(x, y, [&](float a, float b) { return static_cast<float>(f.in_double(a, b)); });
-      };
+  // Measured on the backend under test: what a kernel computes for each call
+  // with its arguments as literals. Compilers differ in which calls they fold
+  // and to what value.
+  std::function<HostTensor(const MathFunction &, const HostTensor &x, const HostTensor &y)> literal_call = {};
   static constexpr float read = 0, literal_everywhere = 1;
   std::map<const Tensor *, HostTensor> knowns;
   uint32_t next_known = 2;
@@ -586,6 +585,7 @@ struct Graph {
     });
     if (batch.empty()) return;
     xs.shape = ys.shape = {static_cast<int>(xs.values.size())};
+    if (!literal_call) throw std::logic_error("graph fuzz: a call of known arguments needs a measured literal_call");
     const auto folded = literal_call(f, xs, ys);
     std::map<std::pair<Arguments, std::pair<float, float>>, size_t> points;
     host_each(out.shape, [&](const std::vector<int> &at) {
@@ -923,10 +923,76 @@ inline Build padded_row_sum(const MathFunction &f, float c, int rows, int n) {
   };
 }
 
+struct LiteralCache {
+  std::function<std::vector<float>(const MathFunction &, const HostTensor &x, const HostTensor &y)> run;
+  std::map<std::tuple<std::string, uint32_t, uint32_t>, float> values;
+  HostTensor operator()(const MathFunction &f, const HostTensor &x, const HostTensor &y) {
+    auto key = [&](float a, float b) { return std::tuple{std::string(f.name), std::bit_cast<uint32_t>(a), std::bit_cast<uint32_t>(b)}; };
+    HostTensor missing_x{{0}, {}}, missing_y{{0}, {}};
+    std::set<std::tuple<std::string, uint32_t, uint32_t>> asked;
+    for (size_t i = 0; i < x.values.size(); ++i) {
+      const float a = x.values[i], b = host_at_broadcast(y, {static_cast<int>(i)});
+      if (values.contains(key(a, b)) || !asked.insert(key(a, b)).second) continue;
+      missing_x.values.push_back(a);
+      missing_y.values.push_back(b);
+    }
+    if (!missing_x.values.empty()) {
+      missing_x.shape = missing_y.shape = {static_cast<int>(missing_x.values.size())};
+      const auto literal = run(f, missing_x, missing_y);
+      check(literal.size() == missing_x.values.size(), std::string(f.name) + ": one literal value per argument");
+      for (size_t i = 0; i < literal.size(); ++i) values[key(missing_x.values[i], missing_y.values[i])] = literal[i];
+    }
+    HostTensor out{x.shape, {}};
+    for (size_t i = 0; i < x.values.size(); ++i)
+      out.values.push_back(values.at(key(x.values[i], host_at_broadcast(y, {static_cast<int>(i)}))));
+    return out;
+  }
+};
+
 inline std::vector<float> input_values() {
   std::vector<float> x;
   for (int k = -1000; k <= 1000; ++k) x.push_back(static_cast<float>(k) / 7.0f / 64.0f);
   return x;
+}
+
+inline std::pair<HostTensor, HostTensor> probe_arguments(const MathFunction &f) {
+  HostTensor x{{2001}, input_values()};
+  if (f.positive) for (float &v : x.values) v = std::fabs(v) + 0.25f;
+  return {x, f.binary ? HostTensor{x.shape, std::vector<float>(x.values.size(), 1.5f)} : x};
+}
+
+struct MeasuredFolds {
+  std::vector<size_t> differ;
+  size_t rounded = 0;
+  // A differing argument, one whose literal value is not correctly rounded if there is one.
+  std::optional<size_t> example;
+};
+
+inline MeasuredFolds measure_folds(const MathFunction &f, const HostTensor &x, const HostTensor &y,
+                                   const std::vector<float> &literal, const std::vector<float> &read) {
+  MeasuredFolds m;
+  for (size_t i = 0; i < literal.size(); ++i) {
+    if (ulps_apart(literal[i], read[i]) == 0) continue;
+    m.differ.push_back(i);
+    const bool correct = literal[i] == static_cast<float>(f.in_double(x.values[i], y.values[i]));
+    m.rounded += correct;
+    if (!m.example || (!correct && literal[*m.example] == static_cast<float>(f.in_double(x.values[*m.example], y.values[*m.example]))))
+      m.example = i;
+  }
+  return m;
+}
+
+inline std::vector<float> literal_values(LiteralCache &literals, const MathFunction &f, const HostTensor &x,
+                                         const HostTensor &y, size_t chunk) {
+  std::vector<float> out;
+  for (size_t at = 0; at < x.values.size(); at += chunk) {
+    const auto end = std::min(x.values.size(), at + chunk);
+    const HostTensor px{{static_cast<int>(end - at)}, {x.values.begin() + static_cast<ptrdiff_t>(at), x.values.begin() + static_cast<ptrdiff_t>(end)}};
+    const HostTensor py{px.shape, {y.values.begin() + static_cast<ptrdiff_t>(at), y.values.begin() + static_cast<ptrdiff_t>(end)}};
+    const auto values = literals(f, px, py).values;
+    out.insert(out.end(), values.begin(), values.end());
+  }
+  return out;
 }
 
 inline std::vector<std::vector<size_t>> planned_sum_orders(const KernelPlan &plan, const Graph &graph) {

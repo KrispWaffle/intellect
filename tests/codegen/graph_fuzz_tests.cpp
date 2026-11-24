@@ -157,65 +157,197 @@ void singleton_max_case(const fs::path &root, const fs::path &cc) {
   compare(execute(generate(out.tensor), cc, directory, "singleton-max"), out.host.values, 0, "singleton-max");
 }
 
-TensorPtr literal_calls(const MathFunction &f, const HostTensor &x, const HostTensor &y) {
-  const size_t n = x.values.size();
-  auto at = [&](size_t i) { return f.op(tensor(x.values[i]), tensor(y.values[i])); };
-  TensorPtr out = at(n - 1);
-  std::vector<float> index(n);
-  for (size_t i = 0; i < n; ++i) index[i] = static_cast<float>(i);
-  const auto position = std::make_shared<Tensor>(std::vector<int>{static_cast<int>(n)}, index);
-  for (size_t i = n - 1; i-- > 0;) out = where(equal(position, tensor(static_cast<float>(i))), at(i), out);
-  return n == 1 ? reshape(out, {1}) : out;
+// The library function each backend's kernels call for f, spelled as its
+// renderer spells it; C kernels compute the others themselves.
+std::string library_call(genType backend, const MathFunction &f) {
+  static const std::map<std::string_view, std::string> llvm{
+      {"exp", "llvm.exp.f32"}, {"log", "llvm.log.f32"},   {"tanh", "tanhf"},          {"erf", "erff"},
+      {"sin", "llvm.sin.f32"}, {"cos", "llvm.cos.f32"},   {"sqrt", "llvm.sqrt.f32"}, {"abs", "llvm.fabs.f32"},
+      {"pow", "llvm.pow.f32"}};
+  static const std::map<std::string_view, std::string> c{{"sqrt", "sqrtf"}, {"abs", "fabsf"}, {"pow", "powf"}};
+  const auto &calls = backend == genType::LLVM ? llvm : c;
+  const auto found = calls.find(f.name);
+  if (found == calls.end()) throw std::logic_error(std::string("no library call for ") + f.name);
+  return found->second;
 }
 
-void clang_fold_case(const fs::path &root, const fs::path &cc, const fs::path &clang) {
-  const auto directory = root / "clang-folds";
+std::string c_literal(float v) {
+  if (std::isnan(v)) return "__builtin_nanf(\"\")";
+  if (std::isinf(v)) return v < 0 ? "-__builtin_inff()" : "__builtin_inff()";
+  char text[64];
+  std::snprintf(text, sizeof text, "%af", static_cast<double>(v));
+  return text;
+}
+
+std::string llvm_literal(float v) {
+  char text[32];
+  std::snprintf(text, sizeof text, "0x%016llX",
+                static_cast<unsigned long long>(std::bit_cast<uint64_t>(static_cast<double>(v))));
+  return text;
+}
+
+// Element i calls f with x[i] and y[i] as literals. The source is written
+// here rather than rendered, so a renderer bug in a call of constants cannot
+// become its own reference.
+GeneratedKernel literal_kernel(genType backend, const MathFunction &f, const HostTensor &x, const HostTensor &y) {
+  const int n = static_cast<int>(x.values.size());
+  GenerateOptions go{backend};
+  go.schedule = ScheduleMode::Baseline;
+  auto kernel = generate(pad(reshape(tensor(0.0f), {1}), {{0, n - 1}}, 0.0f), go);
+  kernel.cpu_stages.clear();
+  const auto call = library_call(backend, f);
+  const auto literal = backend == genType::C ? c_literal : llvm_literal;
+  std::ostringstream source;
+  if (backend == genType::C) source << "float " << call << "(float" << (f.binary ? ", float" : "") << ");\nvoid "
+                                    << kernel.kernel_name << "(float *output) {\n";
+  else source << "declare float @" << call << "(float" << (f.binary ? ", float" : "") << ")\ndefine void @"
+              << kernel.kernel_name << "(ptr %output) {\nentry:\n";
+  for (int i = 0; i < n; ++i) {
+    const auto arguments = literal(x.values[static_cast<size_t>(i)]) +
+                           (f.binary ? ", " + std::string(backend == genType::C ? "" : "float ") +
+                                           literal(y.values[static_cast<size_t>(i)])
+                                     : "");
+    if (backend == genType::C) source << "  output[" << i << "] = " << call << "(" << arguments << ");\n";
+    else source << "  %v" << i << " = call float @" << call << "(float " << arguments << ")\n  %p" << i
+                << " = getelementptr inbounds float, ptr %output, i64 " << i << "\n  store float %v" << i
+                << ", ptr %p" << i << ", align 4\n";
+  }
+  source << (backend == genType::C ? "}\n" : "  ret void\n}\n");
+  kernel.source = source.str();
+  return kernel;
+}
+
+struct CpuLiterals {
+  LiteralCache c, llvm;
+};
+
+CpuLiterals cpu_literals(const fs::path &root, const fs::path &cc, const fs::path &clang) {
+  const auto directory = root / "literals";
   fs::create_directories(directory);
-  struct Call { genType backend; const char *name; float exponent; };
-  for (Call c : {Call{genType::LLVM, "exp", 0}, {genType::LLVM, "log", 0}, {genType::LLVM, "tanh", 0},
-                 {genType::LLVM, "erf", 0}, {genType::LLVM, "sin", 0}, {genType::LLVM, "cos", 0},
-                 {genType::LLVM, "pow", 3}, {genType::LLVM, "pow", 1.5f}, {genType::C, "pow", 1.5f}}) {
-    if (c.backend == genType::LLVM && clang.empty()) continue;
-    const auto &f = math_function(c.name);
-    auto x = input_values();
-    if (f.positive) for (float &v : x) v = std::fabs(v) + 0.25f;
-    std::ostringstream what_stream;
-    what_stream << (c.backend == genType::C ? "c " : "llvm ") << c.name;
-    if (f.binary) what_stream << " ^" << c.exponent;
-    const auto what = what_stream.str();
-    size_t folded = 0;
-    for (size_t at = 0; at < x.size(); at += 256) {
-      HostTensor part{{}, {x.begin() + static_cast<ptrdiff_t>(at), x.begin() + static_cast<ptrdiff_t>(std::min(x.size(), at + 256))}};
-      part.shape = {static_cast<int>(part.values.size())};
-      const auto exponent = HostTensor{part.shape, std::vector<float>(part.values.size(), c.exponent)};
-      GenerateOptions go{c.backend};
-      go.schedule = ScheduleMode::Baseline;
-      const auto literal = execute(generate(literal_calls(f, part, exponent), go), c.backend == genType::C ? cc : clang,
-                                   directory, what + " of literals");
-      for (size_t i = 0; i < literal.size(); ++i) {
-        const float a = part.values[i], b = exponent.values[i];
-        check(std::bit_cast<uint32_t>(literal[i]) == std::bit_cast<uint32_t>(static_cast<float>(f.in_double(a, b))),
-              what + "(" + hex(a) + ") of a literal is in_double rounded to float");
-        folded += std::bit_cast<uint32_t>(literal[i]) != std::bit_cast<uint32_t>(f.host(a, b));
+  auto on = [directory](genType backend, fs::path compiler) {
+    return LiteralCache{[=](const MathFunction &f, const HostTensor &x, const HostTensor &y) {
+                          return execute(literal_kernel(backend, f, x, y), compiler, directory,
+                                         std::string(f.name) + " of literals");
+                        },
+                        {}};
+  };
+  return {on(genType::C, cc), on(genType::LLVM, clang)};
+}
+
+// Measures what clang computes for a call of literal arguments, which may be
+// the library's value, the correctly rounded one or neither. Where it differs
+// from the library's, a kernel of one known call must match its references.
+void fold_probe(const fs::path &root, const fs::path &cc, const fs::path &clang, CpuLiterals &literals) {
+  const auto directory = root / "fold-probe";
+  fs::create_directories(directory);
+  for (auto backend : {genType::C, genType::LLVM}) {
+    if (backend == genType::LLVM && clang.empty()) continue;
+    const auto &compiler = backend == genType::C ? cc : clang;
+    auto &cache = backend == genType::C ? literals.c : literals.llvm;
+    const std::string name = backend == genType::C ? "c " : "llvm ";
+    GenerateOptions go{backend};
+    go.schedule = ScheduleMode::Baseline;
+    for (const auto &f : math_functions) {
+      if (backend == genType::C && f.c_kernel) continue;
+      const auto [x, y] = probe_arguments(f);
+      const auto read = execute(generate(f.op(std::make_shared<Tensor>(x.shape, x.values),
+                                              std::make_shared<Tensor>(y.shape, y.values)), go),
+                                compiler, directory, name + f.name);
+      compare(read, host_map(x, y, f.host).values, 0, name + f.name + " of read arguments is the host library's");
+      const auto literal = literal_values(cache, f, x, y, 256);
+      const auto folds = measure_folds(f, x, y, literal, read);
+      std::cout << name << f.name << " of " << x.values.size() << " literal arguments differs from the read one at "
+                << folds.differ.size() << ", " << folds.rounded << " of them correctly rounded" << std::endl;
+      std::vector<size_t> singles(folds.differ.begin(), folds.differ.begin() + std::min<ptrdiff_t>(4, std::ssize(folds.differ)));
+      if (singles.empty()) singles = {0, 1000};
+      for (size_t i : singles) {
+        const auto single = execute(generate(f.op(tensor(x.values[i]), tensor(y.values[i])), go), compiler, directory,
+                                    name + f.name + " of one literal");
+        check(ulps_apart(single[0], literal[i]) == 0, name + f.name + "(" + hex(x.values[i]) +
+                                                         "): the rendered call of literals gives the written one's value");
       }
+      if (!folds.example || f.binary) continue;
+      const float c = x.values[*folds.example];
+      const auto build = [&](Graph &g) { return std::vector{g.output(g.math(f, g.constant(c)), 0)}; };
+      const auto prepare = [&](Graph &g) { g.literal_call = std::ref(cache); };
+      const auto references = choice_references(20261124, build, {}, prepare)[0];
+      check(references.size() == 2, name + f.name + ": a known call is one fold point");
+      std::ostringstream discard;
+      Graph g{HostRandom(20261124), {}, discard};
+      prepare(g);
+      const auto what = name + f.name + "(" + hex(c) + ")";
+      const auto actual = execute(generate(build(g)[0].value.tensor, go), compiler, directory, what);
+      std::cout << what << ": the kernel gives " << hex(actual[0]) << ", the read argument " << hex(references[0][0])
+                << ", correctly rounded " << hex(static_cast<float>(f.in_double(c, 0))) << std::endl;
+      compare(actual, *std::ranges::min_element(references, {}, [&](const auto &r) { return max_ulps(actual, r); }), 0,
+              what);
     }
-    std::cout << what << " of " << x.size() << " literal arguments: in_double at all, the library call's value at "
-              << x.size() - folded << std::endl;
   }
 }
 
-void known_argument_cases(const fs::path &root, const fs::path &clang) {
+// Each way a compiler may fold, fed as if measured: never, to the correctly
+// rounded value, and to another value. The device's own value is 1 ulp above
+// the correctly rounded one, so the three differ. A kernel that folds as
+// measured must match a reference, and one that folds another way must not;
+// in a padded row sum a term's ulp may round away, so it only counts fold points.
+void fold_model_cases() {
+  const auto &f = math_function("tanh");
+  const auto rounded = [&](float a, float b) { return static_cast<float>(f.in_double(a, b)); };
+  const auto device = [&](float a, float b) { return std::nextafter(rounded(a, b), INFINITY); };
+  struct Behavior {
+    const char *name;
+    std::function<float(float, float)> literal;
+  };
+  const Behavior behaviors[] = {{"never folds", device},
+                                {"folds to the correctly rounded value", rounded},
+                                {"folds to another value", [&](float a, float b) {
+                                   return std::nextafter(rounded(a, b), -INFINITY);
+                                 }}};
+  auto prepare = [&](const Behavior &b) {
+    return [&device, literal = b.literal](Graph &g) {
+      g.evaluate = [&](const MathFunction &, const HostTensor &x, const HostTensor &y) { return host_map(x, y, device); };
+      g.literal_call = [=](const MathFunction &, const HostTensor &x, const HostTensor &y) {
+        return host_map(x, y, literal);
+      };
+    };
+  };
+  const float c = 0.70710677f;
+  const std::pair<const char *, Build> graphs[] = {
+      {"tanh(c)", [&](Graph &g) { return std::vector{g.output(g.math(f, g.constant(c)), 0)}; }},
+      {"a padded row sum", padded_row_sum(f, c, 4, 3)}};
+  for (const auto &[graph, build] : graphs)
+    for (const auto &measured : behaviors) {
+      const auto references = choice_references(20261124, build, {}, prepare(measured))[0];
+      const bool folds = measured.literal(c, c) != device(c, c);
+      check(references.size() == (!folds ? 1u : graph == std::string("tanh(c)") ? 2u : 4u),
+            std::string(graph) + ", " + measured.name + ": one fold point per way of knowing c, if it folds");
+      for (const auto &kernel : behaviors) {
+        if (graph != std::string("tanh(c)")) break;
+        const auto folded = choice_references(20261124, build, {}, prepare(kernel))[0].back();
+        const auto closest = max_ulps(folded, *std::ranges::min_element(references, {}, [&](const auto &r) {
+          return max_ulps(folded, r);
+        }));
+        const bool same = kernel.literal(c, c) == measured.literal(c, c) || kernel.literal(c, c) == device(c, c);
+        check(same == (closest == 0), std::string(graph) + ": a compiler that " + measured.name + ", a kernel that " +
+                                          kernel.name + (same ? " matches" : " is caught"));
+      }
+    }
+  std::cout << "fold model: references follow the measured fold, for a compiler that never folds, folds to the "
+               "correctly rounded value or folds to another value" << std::endl;
+}
+
+void known_argument_cases(const fs::path &root, const fs::path &clang, CpuLiterals &literals) {
   const auto directory = root / "known-arguments";
   fs::create_directories(directory);
   const auto &sine = math_function("sin");
-  const auto arguments = input_values();
-  const auto differs = std::ranges::find_if(arguments, [&](float a) {
-    return static_cast<float>(sine.in_double(a, 0)) != sine.host(a, 0);
-  });
-  check(differs != arguments.end(), "in_double differs from the library's sin at an input value");
-  const float c = *differs;
-  auto references = [&](const std::function<Value(Graph &)> &build) {
-    return choice_references(20261124, [&](Graph &g) { return std::vector{g.output(build(g), 0)}; }, {})[0];
+  const auto folds_up = [](const MathFunction &f, const HostTensor &x, const HostTensor &y) {
+    return host_map(x, y, [&](float a, float b) { return std::nextafter(f.host(a, b), INFINITY); });
+  };
+  const float c = -0.828125f;
+  auto references = [&](const std::function<Value(Graph &)> &build,
+                        const std::function<HostTensor(const MathFunction &, const HostTensor &, const HostTensor &)> &literal) {
+    return choice_references(20261124, [&](Graph &g) { return std::vector{g.output(build(g), 0)}; }, {},
+                             [&](Graph &g) { g.literal_call = literal; })[0];
   };
   auto equal_input = [&](Graph &g) {
     auto x = g.input({1, 8});
@@ -223,11 +355,12 @@ void known_argument_cases(const fs::path &root, const fs::path &clang) {
     x.host.values[0] = c;
     return g.add(std::make_shared<Tensor>(x.host.shape, x.host.values), x.host, x.bound, "input", Kind::Copy);
   };
-  auto runs = [&](const std::string &what, const std::function<Value(Graph &)> &build,
-                  const std::vector<std::vector<float>> &candidates) {
+  auto runs = [&](const std::string &what, const std::function<Value(Graph &)> &build) {
     if (clang.empty()) return;
     std::ostringstream discard;
     Graph g{HostRandom(20261124), {}, discard};
+    g.literal_call = std::ref(literals.llvm);
+    const auto candidates = references(build, std::ref(literals.llvm));
     GenerateOptions go{genType::LLVM};
     const auto actual = execute(generate(build(g).tensor, go), clang, directory, what);
     compare(actual, *std::ranges::min_element(candidates, {}, [&](const auto &r) { return max_ulps(actual, r); }), 0,
@@ -241,22 +374,22 @@ void known_argument_cases(const fs::path &root, const fs::path &clang) {
                          Kind::Copy);
     return g.math(sine, g.select(m, x, g.constant(c)));
   };
-  const auto where = references(picked);
+  const auto where = references(picked, folds_up);
   check(where.size() == 2, "sin(where(m, x, c)) has one fold point");
   check(where[1][0] == where[0][0], "an input element equal to the constant is not folded");
   check(std::ranges::all_of(std::views::iota(size_t{1}, size_t{8}), [&](size_t i) { return where[1][i] != where[0][i]; }),
         "the constant's elements are folded");
-  runs("sin(where(m, x, c))", picked, where);
+  runs("sin(where(m, x, c))", picked);
 
   const auto tied = [&](Graph &g) {
     const auto x = equal_input(g);
     return g.math(sine, g.binary('M', x, g.constant(c)));
   };
-  const auto maximum = references(tied);
+  const auto maximum = references(tied, folds_up);
   check(maximum.size() == 4, "sin(maximum(x, c)) with x[0] == c has a fold point for the tie and one for the rest");
   check(std::ranges::any_of(maximum, [&](const auto &r) { return r[0] == maximum[0][0] && r[1] != maximum[0][1]; }),
         "the tie is folded apart from the constant's other elements");
-  runs("sin(maximum(x, c))", tied, maximum);
+  runs("sin(maximum(x, c))", tied);
 
   const auto padded_tie = [&](Graph &g) {
     auto x = g.input({1, 8});
@@ -267,27 +400,31 @@ void known_argument_cases(const fs::path &root, const fs::path &clang) {
                               "pad", Kind::Copy);
     return g.math(sine, g.binary('M', padded, g.constant(c)));
   };
-  check(references(padded_tie).size() == 8,
+  check(references(padded_tie, folds_up).size() == 8,
         "sin(maximum(pad(x, c), c)) keeps each padding end apart from the constant: three fold points");
-  runs("sin(maximum(pad(x, c), c))", padded_tie, references(padded_tie));
-  if (!clang.empty())
+  runs("sin(maximum(pad(x, c), c))", padded_tie);
+  if (!clang.empty()) {
+    const bool folds = literals.llvm(sine, host_scalar(c), host_scalar(c)).values[0] != sine.host(c, c);
     for (int n : {65, 200})
       for (auto schedule : {ScheduleMode::Baseline, ScheduleMode::Default}) {
         const auto padded = padded_row_sum(sine, c, 64, n);
+        const auto prepare = [&](Graph &g) { g.literal_call = std::ref(literals.llvm); };
         std::ostringstream discard;
         Graph g{HostRandom(20261124), {}, discard};
+        prepare(g);
         const auto padded_output = padded(g)[0];
         GenerateOptions go{genType::LLVM};
         go.schedule = schedule;
         const auto generated = generate(padded_output.value.tensor, go);
-        const auto sums = choice_references(20261124, padded, planned_sum_orders(generated.plan, g))[0];
+        const auto sums = choice_references(20261124, padded, planned_sum_orders(generated.plan, g), prepare)[0];
         const auto what = "sum of sin(pad(x, c)) over " + std::to_string(n + 2) + " terms, " +
                           (schedule == ScheduleMode::Baseline ? "Baseline" : "Default");
-        check(g.fold_points == 2, what + ": each end of the padding is a fold point");
+        check(g.fold_points == (folds ? 2u : 0u), what + ": each end of the padding is a fold point if clang folds");
         const auto actual = execute(generated, clang, directory, what);
         compare(actual, *std::ranges::min_element(sums, {}, [&](const auto &r) { return max_ulps(actual, r); }), 0,
                 what + " on LLVM");
       }
+  }
   std::cout << "known arguments: sin(" << hex(c) << ") of a constant, of an input element of its bits and of "
             << "a padding" << std::endl;
 }
@@ -298,15 +435,20 @@ struct Totals {
          split_graphs = 0;
 };
 
-void run_case(const fs::path &root, const fs::path &cc, const fs::path &clang, const std::string &case_name,
-              bool blocked, uint64_t case_seed, uint64_t steps, Totals &totals) {
+void run_case(const fs::path &root, const fs::path &cc, const fs::path &clang, CpuLiterals &literals,
+              const std::string &case_name, bool blocked, uint64_t case_seed, uint64_t steps, Totals &totals) {
   const auto directory = root / case_name;
   fs::create_directories(directory);
   std::cout << "Graph " << case_name << " steps=" << steps << " artifacts=" << directory.string() << std::endl;
   std::ofstream trace(directory / "graph.txt");
   trace << std::setprecision(9) << "--seed " << case_seed << " --cases 1 --steps " << steps << '\n';
+  const auto c_math = [&](Graph &g) {
+    c_kernel_math(g);
+    g.literal_call = std::ref(literals.c);
+  };
+  const auto library_math = [&](Graph &g) { g.literal_call = std::ref(literals.llvm); };
   Graph graph{HostRandom(case_seed), {}, trace};
-  c_kernel_math(graph);
+  c_math(graph);
   const auto outputs = build_case(graph, blocked, case_seed, steps);
   check(static_cast<bool>(trace), "could not write graph trace");
   totals.choice_points += graph.choice_terms.size();
@@ -315,19 +457,21 @@ void run_case(const fs::path &root, const fs::path &cc, const fs::path &clang, c
   if (!clang.empty()) {
     std::ostringstream discard;
     Graph library{HostRandom(case_seed), {}, discard};
+    library_math(library);
     build_case(library, blocked, case_seed, steps);
     totals.llvm_fold_points += library.fold_points;
   }
   std::map<std::pair<bool, std::vector<std::vector<size_t>>>, std::vector<std::vector<std::vector<float>>>> references;
-  auto planned = [&](const KernelPlan &plan, bool library_math) -> const std::vector<std::vector<std::vector<float>>> & {
+  auto planned = [&](const KernelPlan &plan, bool library) -> const std::vector<std::vector<std::vector<float>>> & {
     auto orders = planned_sum_orders(plan, graph);
     totals.planned_points += std::ranges::count_if(orders, [](const auto &groups) { return !groups.empty(); });
-    auto key = std::pair{library_math, orders};
+    auto key = std::pair{library, orders};
     auto found = references.find(key);
     if (found == references.end())
       found = references
                   .emplace(key, choice_references(case_seed, case_builder(blocked, case_seed, steps), orders,
-                                                  library_math ? std::function<void(Graph &)>{} : c_kernel_math))
+                                                  library ? std::function<void(Graph &)>(library_math)
+                                                          : std::function<void(Graph &)>(c_math)))
                   .first;
     return found->second;
   };
@@ -366,8 +510,8 @@ void run_case(const fs::path &root, const fs::path &cc, const fs::path &clang, c
         }
         write(directory / (name + ".source.txt"), generated.source);
         write(directory / (name + ".plan.txt"), pretty_print_plan(generated.plan));
-        const bool library_math = backend == genType::LLVM;
-        const auto &candidates = planned(generated.plan, library_math)[k];
+        const bool library = backend == genType::LLVM;
+        const auto &candidates = planned(generated.plan, library)[k];
         const auto actual = execute(std::move(generated), backend == genType::LLVM ? clang : cc, directory, context);
         compare(actual, *std::ranges::min_element(candidates, {}, [&](const auto &e) { return max_ulps(actual, e); }),
                 output.ulps, context + " reference");
@@ -424,15 +568,17 @@ int main(int argc, char **argv) {
     sequential_split_case(root, cc);
     relu_maximum_case(root, cc);
     singleton_max_case(root, cc);
-    clang_fold_case(root, cc, clang);
-    known_argument_cases(root, clang);
+    auto literals = cpu_literals(root, cc, clang);
+    fold_probe(root, cc, clang, literals);
+    fold_model_cases();
+    known_argument_cases(root, clang, literals);
     constexpr int kinds = static_cast<int>(Step::Count);
     Totals totals;
-    run_case(root, cc, clang, "pinned-seed-632188619", false, 632188619, 16, totals);
+    run_case(root, cc, clang, literals, "pinned-seed-632188619", false, 632188619, 16, totals);
     for (uint64_t index = 0; index <= cases; ++index) {
       const bool blocked = index == cases;
       const uint64_t case_seed = blocked ? seed : seed + index;
-      run_case(root, cc, clang, (blocked ? "blocked-matmul-seed-" : "seed-") + std::to_string(case_seed), blocked,
+      run_case(root, cc, clang, literals, (blocked ? "blocked-matmul-seed-" : "seed-") + std::to_string(case_seed), blocked,
                case_seed, steps, totals);
     }
     if (clang.empty()) std::cout << "LLVM variants not run: no --clang supplied\n";
