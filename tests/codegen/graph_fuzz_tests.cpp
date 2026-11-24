@@ -335,6 +335,16 @@ void fold_model_cases() {
                                           kernel.name + (same ? " matches" : " is caught"));
       }
     }
+  for (int draws : {12, 13}) {
+    std::ostringstream discard;
+    Graph g{HostRandom(20261124), {}, discard};
+    g.literal_call = [](const MathFunction &m, const HostTensor &x, const HostTensor &y) { return host_map(x, y, m.host); };
+    const auto u = g.add(stateless_uniform(tensor(1.0f), {draws}, 0), host_uniform(1.0f, 0, {draws}), zero_bound({draws}),
+                         "uniform", Kind::Random);
+    const bool kept = g.math(f, u).tensor->op == Op::TANH;
+    check(kept == (draws <= 12), "tanh of " + std::to_string(draws) + " draws, each its own way of knowing, " +
+                                     (draws <= 12 ? "fits the graph's 12" : "takes abs instead"));
+  }
   std::cout << "fold model: references follow the measured fold, for a compiler that never folds, folds to the "
                "correctly rounded value or folds to another value" << std::endl;
 }
@@ -428,6 +438,41 @@ void known_argument_cases(const fs::path &root, const fs::path &clang, CpuLitera
                           })[0].size() == 4,
         "cos(sin(pad(x, c))) has a fold point of cos at each end of the padding: sin of a known value is known");
   runs("cos(sin(pad(x, c)))", chained);
+
+  const auto &cosine = math_function("cos");
+  const auto shifted = [](float v, int ulps) {
+    for (; ulps > 0; --ulps) v = std::nextafter(v, INFINITY);
+    for (; ulps < 0; ++ulps) v = std::nextafter(v, -INFINITY);
+    return v;
+  };
+  const auto sin_read = sine.host(c, c), sin_folded = shifted(sin_read, 4);
+  const auto cos_of = [&](float v, bool folded) { return shifted(cosine.host(v, v), folded ? -1 : 0); };
+  const auto nested = choice_references(
+      20261124, [&](Graph &g) { return std::vector{g.output(g.math(cosine, g.math(sine, g.constant(c))), 0)}; }, {},
+      [&](Graph &g) {
+        g.literal_call = [&](const MathFunction &f, const HostTensor &x, const HostTensor &y) {
+          return host_map(x, y, [&](float a, float b) { return shifted(f.host(a, b), &f == &sine ? 4 : -1); });
+        };
+      })[0];
+  std::set<uint32_t> allowed, got;
+  for (float v : {cos_of(sin_read, false), cos_of(sin_folded, false), cos_of(sin_folded, true)})
+    allowed.insert(std::bit_cast<uint32_t>(v));
+  for (const auto &r : nested) got.insert(std::bit_cast<uint32_t>(r[0]));
+  check(got == allowed && !allowed.contains(std::bit_cast<uint32_t>(cos_of(sin_read, true))),
+        "cos(sin(c)) folds cos only where sin folded: cos of the read sin is not known");
+
+  const auto crossed = [&](Graph &g) {
+    auto x = g.input({2, 4});
+    const std::vector<std::pair<int, int>> widths{{1, 1}, {0, 0}};
+    const auto p = g.add(pad(x.tensor, widths, c), host_pad(x.host, widths, c), host_pad(x.bound, widths, 0.0f), "pad",
+                         Kind::Copy);
+    const auto t = g.add(permute(p.tensor, {1, 0}), host_permute(p.host, {1, 0}), host_permute(p.bound, {1, 0}),
+                         "transpose", Kind::Copy);
+    return g.math(sine, g.binary('+', p, t));
+  };
+  check(choice_references(20261124, [&](Graph &g) { return std::vector{g.output(crossed(g), 0)}; }, {},
+                          [&](Graph &g) { g.literal_call = folds_up; })[0].size() == 16,
+        "sin(p + transpose(p)) for p padded top and bottom keeps each corner's way of knowing apart: four fold points");
   if (!clang.empty()) {
     const bool folds = literals.llvm(sine, host_scalar(c), host_scalar(c)).values[0] != sine.host(c, c);
     for (int n : {65, 200})

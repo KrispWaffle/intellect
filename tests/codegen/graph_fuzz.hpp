@@ -339,7 +339,12 @@ struct Graph {
   // and to what value.
   std::function<HostTensor(const MathFunction &, const HostTensor &x, const HostTensor &y)> literal_call = {};
   static constexpr float read = 0, literal_everywhere = 1;
-  std::map<const Tensor *, HostTensor> knowns;
+  std::map<std::pair<const Tensor *, bool>, HostTensor> knowns;
+  // Ways of knowing a graph's math steps may take, so that fold points stay
+  // within the 12 a case enumerates.
+  size_t fold_budget = 12;
+  // Elements of a call left to run where the compiler would fold it differently.
+  std::map<const Tensor *, std::vector<size_t>> unfolded;
   uint32_t next_known = 2;
 
   Value add(TensorPtr tensor, HostTensor host, HostTensor bound, const std::string &operation, Kind kind) {
@@ -505,14 +510,16 @@ struct Graph {
     }
   }
 
-  const HostTensor &known_elements(const Tensor &t) {
-    if (const auto found = knowns.find(&t); found != knowns.end()) return found->second;
+  // structural ignores which fold points this build left unfolded, so it is
+  // the same in every rebuild of a case.
+  const HostTensor &known_elements(const Tensor &t, bool structural = false) {
+    if (const auto found = knowns.find({&t, structural}); found != knowns.end()) return found->second;
     HostTensor out{t.shape, std::vector<float>(host_count(t.shape), read)};
     auto fresh = [&] { return static_cast<float>(next_known++); };
     auto each = [&](auto element) {
       host_each(t.shape, [&](const std::vector<int> &at) { out.values[host_offset(at, t.shape)] = element(at); });
     };
-    auto source = [&](size_t s) -> const HostTensor & { return known_elements(*t.src[s]); };
+    auto source = [&](size_t s) -> const HostTensor & { return known_elements(*t.src[s], structural); };
     const bool copies_one = t.op == Op::REDUCE &&
                             (t.reduction.kind == ReduceKind::Min || t.reduction.kind == ReduceKind::Max) &&
                             std::ranges::all_of(t.reduction.axes, [&](int a) { return t.src[0]->shape[static_cast<size_t>(a)] == 1; });
@@ -543,17 +550,16 @@ struct Graph {
       std::map<std::vector<float>, float> combined;
       each([&](const std::vector<int> &at) {
         std::vector<float> ways;
-        for (const auto &s : t.src) {
-          const float k = host_at_broadcast(known_elements(*s), at);
-          if (k == read) return read;
-          if (k != literal_everywhere) ways.push_back(k);
-        }
-        std::ranges::sort(ways);
-        ways.erase(std::ranges::unique(ways).begin(), ways.end());
-        if (ways.size() < 2) return ways.empty() ? literal_everywhere : ways[0];
+        for (const auto &s : t.src) ways.push_back(host_at_broadcast(known_elements(*s, structural), at));
+        if (std::ranges::find(ways, read) != ways.end()) return read;
+        const auto one = std::ranges::find_if(ways, [](float k) { return k != literal_everywhere; });
+        if (std::ranges::all_of(ways, [&](float k) { return k == literal_everywhere || k == *one; }))
+          return one == ways.end() ? literal_everywhere : *one;
         const auto found = combined.find(ways);
         return found != combined.end() ? found->second : combined.emplace(ways, fresh()).first->second;
       });
+      if (const auto left = unfolded.find(&t); !structural && left != unfolded.end())
+        for (size_t i : left->second) out.values[i] = read;
     } else if (t.op == Op::RESHAPE || t.op == Op::DETACH || copies_one) {
       out.values = source(0).values;
     } else if (t.op == Op::PERMUTE) {
@@ -582,18 +588,18 @@ struct Graph {
       });
     } else if (known(t)) {
       const bool everywhere = std::ranges::all_of(t.src, [&](const auto &s) {
-        return std::ranges::all_of(known_elements(*s).values, [](float k) { return k == literal_everywhere; });
+        return std::ranges::all_of(known_elements(*s, structural).values, [](float k) { return k == literal_everywhere; });
       });
       each([&](const std::vector<int> &) { return everywhere ? literal_everywhere : fresh(); });
     }
-    return knowns.emplace(&t, std::move(out)).first->second;
+    return knowns.emplace(std::pair{&t, structural}, std::move(out)).first->second;
   }
 
   // A compiler that knows a math library call's arguments may evaluate the
   // call itself, to literal_call's value. It does so in code, not per element,
   // so a step's known arguments and the ids of how the kernel knows them are
   // one fold point however many elements share them.
-  void fold(const MathFunction &f, const Value &x, const Value &y, HostTensor &out) {
+  void fold(const MathFunction &f, const Value &x, const Value &y, HostTensor &out, const Tensor &result) {
     if (!track_folds || (own_math && f.c_kernel)) return;
     const auto &kx = known_elements(*x.tensor), &ky = known_elements(*y.tensor);
     using Arguments = std::pair<uint32_t, uint32_t>;
@@ -628,16 +634,31 @@ struct Graph {
         point = points.emplace(std::pair{key, known_as}, fold_points++).first;
       }
       if (point->second < folds.size() && folds[point->second]) value = literal;
+      else unfolded[&result].push_back(host_offset(at, out.shape));
     });
   }
 
-  Value math(const MathFunction &f, Value x) {
+  // A step that would take more ways of knowing than the budget has left
+  // takes abs instead, which every compiler evaluates exactly.
+  const MathFunction &within_fold_budget(const MathFunction &f, const Value &x) {
+    if (f.binary || f.name == std::string_view("abs")) return f;
+    std::set<float> ways;
+    for (float k : known_elements(*x.tensor, true).values)
+      if (k != read) ways.insert(k);
+    if (ways.size() > fold_budget) return math_function("abs");
+    fold_budget -= ways.size();
+    return f;
+  }
+
+  Value math(const MathFunction &drawn, Value x) {
+    const auto &f = within_fold_budget(drawn, x);
     if (f.positive) x = math(math_function("abs"), x);
     const auto y = f.binary ? input(x.host.shape) : x;
     libm = libm || f.libm;
     auto out = call(f, x.host, y.host);
-    fold(f, x, y, out);
-    return add(f.op(x.tensor, y.tensor), std::move(out), math_bound(f, x, y.host, f.positive),
+    auto result = f.op(x.tensor, y.tensor);
+    fold(f, x, y, out, *result);
+    return add(std::move(result), std::move(out), math_bound(f, x, y.host, f.positive),
                f.name + (" " + name(x)) + (f.binary ? "," + name(y) : ""), Kind::Math);
   }
 

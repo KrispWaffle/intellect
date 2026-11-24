@@ -1056,7 +1056,9 @@ term, in the loop's first iteration, and not of its last
 ([GPU graph fuzzing](#gpu-graph-fuzzing)). The elements of one cell of a
 padding, those at the same index outside the source along every axis, share
 the indices that decide it, so each cell is one way of knowing. An elementwise
-result known through two such ways is known a way of its own. A draw depends on its
+result known through two such ways, in operand order, is known a way of its
+own. A call that a combination leaves unfolded where its fold differs runs at
+run time, so nothing computed from it is known in that combination. A draw depends on its
 index too, so each draw element is one. So is a minimum or maximum whose
 operands have the same bits but are known in different ways, or one known and
 one not: it picks by its kernel's comparison, which a compiler that knows an
@@ -1069,7 +1071,13 @@ reference is rebuilt for each combination of the call's value and the
 literal one at every fold point, and the result must match one of them bit
 for bit. A fold changes the arguments of later calls, so each combination
 finds its own later fold points. A case with more than 12 fold points, 4096
-combinations, fails as a limit of the fuzzer. Fold points are tracked for
+combinations, fails as a limit of the fuzzer. So the generator gives a graph's
+math steps 12 ways of knowing in all, counted on the argument's elements
+whatever this build folded: a step whose argument would take more computes
+`abs` instead, which every compiler evaluates exactly. Of 100,000 fresh graphs
+of 16 steps it changes 159 and no registered or pinned case; with every known
+call fed to fold to another value, none exceeds 12 fold points, where 27 of
+20,000 did without it. Fold points are tracked for
 every library call: `pow` in C's references, every function in LLVM's, and
 the GPU graphs'. None of the 16 graphs from seed 20261023 has one on C or
 LLVM. The test prints the fold points it found in C's and LLVM's references.
@@ -1144,7 +1152,12 @@ In `sin(maximum(pad(x, c), c))` with every input below `c`, each end of the
 padding ties with the constant and must stay a fold point of its own: three
 in all. `log` of a padded row must have a fold point at each end of
 the padding through the `abs` the step takes first, and so must `cos` in
-`cos(sin(pad(x, c)))`.
+`cos(sin(pad(x, c)))`. `cos(sin(c))` with different folds fed for each call
+must give `cos` of the read or folded `sin` and the folded `cos` of the folded
+`sin`, never the folded `cos` of the read one. `sin(p + transpose(p))`, for
+`p` padded above and below, must keep its four corners apart: (top, bottom)
+and (bottom, top) are different ways of knowing. `tanh` of 12 draws must fit
+the graph's budget, and of 13 must take `abs`.
 Each LLVM kernel must also match one of the references built from clang's
 measured folds. With elements keyed by bits, as before #184, the first case
 fails. Last, `sin` of 64 rows padded with `c` at both ends and summed, over
