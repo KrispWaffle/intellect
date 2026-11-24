@@ -367,6 +367,8 @@ void fold_model_cases() {
     Value previous = relu_of(relu_of(g.input({1, 4})));
     Value latest = relu_of(previous);
     for (int i = 0; i < 6; ++i) previous = std::exchange(latest, g.binary('+', latest, previous));
+    check(g.math(f, g.binary('*', latest, g.input({1, 4}))).tensor->op == Op::TANH,
+          "tanh of those sums times an input, which no compiler knows, keeps tanh");
     check(g.math(f, latest).tensor->op == Op::ABS,
           "tanh of six sums of three ReLUs, whose classes multiply past the budget, takes abs");
   }

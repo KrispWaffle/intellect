@@ -672,10 +672,11 @@ struct Graph {
       });
     } else if (computes_elementwise(t.op)) {
       each([&](const std::vector<int> &at) {
+        for (size_t s = 0; s < t.src.size(); ++s)
+          if (at_source(s, at).empty()) return std::set<uint32_t>{};
         std::vector<std::vector<uint32_t>> keys{{}};
         for (size_t s = 0; s < t.src.size(); ++s) {
           const auto &ways = at_source(s, at);
-          if (ways.empty()) return std::set<uint32_t>{};
           if (keys.size() * ways.size() > fold_point_cap) return over();
           std::vector<std::vector<uint32_t>> next;
           for (const auto &key : keys)

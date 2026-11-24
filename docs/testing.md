@@ -1078,7 +1078,7 @@ any build. They are counted from the graph alone, never its values, with
 either side of a pick, so every rebuild of a case draws the same graph; only
 the tie of a minimum or maximum, which needs equal bits, goes uncounted. A
 step whose argument would take more computes `abs` instead, which every
-compiler evaluates exactly. Of 100,000 fresh graphs of 16 steps it changes 261
+compiler evaluates exactly. Of 100,000 fresh graphs of 16 steps it changes 260
 and no registered or pinned case; with every known call fed to fold to
 another value, none exceeds 12 fold points, where 27 of 20,000 did without it. Fold points are tracked for
 every library call: `pow` in C's references, every function in LLVM's, and
@@ -1163,7 +1163,7 @@ and (bottom, top) are different ways of knowing. `tanh` of 12 draws must fit
 the graph's budget, and of 13 must take `abs`, as must `tanh(where(m, c, u))`
 of 13 draws whichever side the mask picks, and `tanh` of six sums of three
 ReLUs, whose classes would multiply to hundreds of millions: an element stops
-counting at 13.
+counting at 13. The same sums times an input keep `tanh`.
 Each LLVM kernel must also match one of the references built from clang's
 measured folds. With elements keyed by bits, as before #184, the first case
 fails. Last, `sin` of 64 rows padded with `c` at both ends and summed, over
