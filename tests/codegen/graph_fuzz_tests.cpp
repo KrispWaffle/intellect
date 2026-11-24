@@ -413,6 +413,21 @@ void known_argument_cases(const fs::path &root, const fs::path &clang, CpuLitera
                             };
                           })[0].size() == 4,
         "log of a padded row, through the abs math() takes first, has a fold point at each end of the padding");
+  const auto chained = [&](Graph &g) {
+    auto x = g.input({1, 2});
+    const std::vector<std::pair<int, int>> widths{{0, 0}, {1, 1}};
+    const auto padded = g.add(pad(x.tensor, widths, c), host_pad(x.host, widths, c), host_pad(x.bound, widths, 0.0f),
+                              "pad", Kind::Copy);
+    return g.math(math_function("cos"), g.math(sine, padded));
+  };
+  check(choice_references(20261124, [&](Graph &g) { return std::vector{g.output(chained(g), 0)}; }, {},
+                          [&](Graph &g) {
+                            g.literal_call = [&](const MathFunction &f, const HostTensor &x, const HostTensor &y) {
+                              return f.name == std::string_view("cos") ? folds_up(f, x, y) : host_map(x, y, f.host);
+                            };
+                          })[0].size() == 4,
+        "cos(sin(pad(x, c))) has a fold point of cos at each end of the padding: sin of a known value is known");
+  runs("cos(sin(pad(x, c)))", chained);
   if (!clang.empty()) {
     const bool folds = literals.llvm(sine, host_scalar(c), host_scalar(c)).values[0] != sine.host(c, c);
     for (int n : {65, 200})
@@ -585,6 +600,7 @@ int main(int argc, char **argv) {
     constexpr int kinds = static_cast<int>(Step::Count);
     Totals totals;
     run_case(root, cc, clang, literals, "pinned-seed-632188619", false, 632188619, 16, totals);
+    run_case(root, cc, clang, literals, "pinned-seed-3201764462", false, 3201764462, 16, totals);
     for (uint64_t index = 0; index <= cases; ++index) {
       const bool blocked = index == cases;
       const uint64_t case_seed = blocked ? seed : seed + index;
@@ -599,7 +615,7 @@ int main(int argc, char **argv) {
     for (int f = 0; f < kinds; ++f)
       check(!require_families || totals.family_graphs[f] > 0, std::string("no graph drew ") + step_names[f]);
     check(!require_families || totals.split_graphs > 0, "no graph's Default plan split a sum");
-    std::cout << "Graph fuzz: " << cases << " small graphs + 1 blocked matmul + 1 pinned, " << totals.runs
+    std::cout << "Graph fuzz: " << cases << " small graphs + 1 blocked matmul + 2 pinned, " << totals.runs
               << " native executions, " << totals.asm_rejections
               << " asm variants rejected for calling the math library, " << totals.choice_points
               << " sum choice points (" << totals.planned_points << " in a plan's order, counted per run), "

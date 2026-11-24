@@ -493,8 +493,18 @@ struct Graph {
   // iteration and not its last. Each way a copy may know a value gets its own
   // id. A minimum or maximum of equal bits known in different ways picks by
   // its kernel's comparison, which a compiler that knows an operand may rewrite.
-  // math() takes abs before log, sqrt and pow, and a compiler that knows x
-  // knows fabs(x) in the same copies.
+  // A compiler that knows every operand of an elementwise operation knows its
+  // result in the same copies, so a call of it can fold too.
+  static bool computes_elementwise(Op op) {
+    switch (op) {
+    case Op::ADD: case Op::SUB: case Op::MUL: case Op::DIV: case Op::CMPLT: case Op::CMPEQ: case Op::EXP:
+    case Op::LOG: case Op::SQRT: case Op::ABS: case Op::TANH: case Op::ERF: case Op::POW: case Op::SIN: case Op::COS:
+      return true;
+    default:
+      return false;
+    }
+  }
+
   const HostTensor &known_elements(const Tensor &t) {
     if (const auto found = knowns.find(&t); found != knowns.end()) return found->second;
     HostTensor out{t.shape, std::vector<float>(host_count(t.shape), read)};
@@ -529,7 +539,22 @@ struct Graph {
       each([&](const std::vector<int> &at) {
         return host_at_broadcast(mask, at) != 0 ? host_at_broadcast(chosen, at) : host_at_broadcast(otherwise, at);
       });
-    } else if (t.op == Op::RESHAPE || t.op == Op::ABS || copies_one) {
+    } else if (computes_elementwise(t.op)) {
+      std::map<std::vector<float>, float> combined;
+      each([&](const std::vector<int> &at) {
+        std::vector<float> ways;
+        for (const auto &s : t.src) {
+          const float k = host_at_broadcast(known_elements(*s), at);
+          if (k == read) return read;
+          if (k != literal_everywhere) ways.push_back(k);
+        }
+        std::ranges::sort(ways);
+        ways.erase(std::ranges::unique(ways).begin(), ways.end());
+        if (ways.size() < 2) return ways.empty() ? literal_everywhere : ways[0];
+        const auto found = combined.find(ways);
+        return found != combined.end() ? found->second : combined.emplace(ways, fresh()).first->second;
+      });
+    } else if (t.op == Op::RESHAPE || t.op == Op::DETACH || copies_one) {
       out.values = source(0).values;
     } else if (t.op == Op::PERMUTE) {
       out.values = host_permute(source(0), t.permutation).values;

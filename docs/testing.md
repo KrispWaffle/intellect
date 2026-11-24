@@ -1039,9 +1039,10 @@ never does that has none.
 
 A kernel knows a value whose only leaves are constants, such as a constant or
 a `stateless_uniform` draw from a constant seed, and a padding fill. On some
-path it also knows any of these that a minimum, maximum or `where` picks, that
-a copy, slice, or min or max reduction over axes of length 1 moves, or whose
-absolute value a `log`, `sqrt` or `pow` step takes first. The
+path it also knows any of these that a minimum, maximum or `where` picks, or that
+a copy, slice, or min or max reduction over axes of length 1 moves, and the
+result of arithmetic, a comparison or a math function whose operands it all
+knows, such as `cos(sin(fill))` or `u / 2`. The
 fuzzer follows each element through those picks with the reference's values,
 so an element that a pick takes from a buffer is not known, even where it has
 a constant's bits. A gather or scatter reads its operands from buffers an
@@ -1054,7 +1055,8 @@ outside the source: NVRTC 12.8 evaluates the call of a padded row's first
 term, in the loop's first iteration, and not of its last
 ([GPU graph fuzzing](#gpu-graph-fuzzing)). The elements of one cell of a
 padding, those at the same index outside the source along every axis, share
-the indices that decide it, so each cell is one way of knowing. A draw depends on its
+the indices that decide it, so each cell is one way of knowing. An elementwise
+result known through two such ways is known a way of its own. A draw depends on its
 index too, so each draw element is one. So is a minimum or maximum whose
 operands have the same bits but are known in different ways, or one known and
 one not: it picks by its kernel's comparison, which a compiler that knows an
@@ -1071,9 +1073,8 @@ combinations, fails as a limit of the fuzzer. Fold points are tracked for
 every library call: `pow` in C's references, every function in LLVM's, and
 the GPU graphs'. None of the 16 graphs from seed 20261023 has one on C or
 LLVM. The test prints the fold points it found in C's and LLVM's references.
-A value computed from a known one, such as `u / 2` on the path where a
-minimum picked `u`, is not counted, so a compiler that evaluated a call of it
-would fail the test.
+A sum, matmul, convolution or softmax over known elements is not counted, so
+a compiler that evaluated a call of its result would fail the test.
 
 Before the graphs, the test runs a slightly wrong kernel for convolution,
 the math functions, softmax and constant-exponent `pow` through the same
@@ -1142,7 +1143,8 @@ element must fold apart from the others, so the case has two fold points.
 In `sin(maximum(pad(x, c), c))` with every input below `c`, each end of the
 padding ties with the constant and must stay a fold point of its own: three
 in all. `log` of a padded row must have a fold point at each end of
-the padding through the `abs` the step takes first.
+the padding through the `abs` the step takes first, and so must `cos` in
+`cos(sin(pad(x, c)))`.
 Each LLVM kernel must also match one of the references built from clang's
 measured folds. With elements keyed by bits, as before #184, the first case
 fails. Last, `sin` of 64 rows padded with `c` at both ends and summed, over
@@ -1151,9 +1153,9 @@ fails. Last, `sin` of 64 rows padded with `c` at both ends and summed, over
 and the LLVM kernel must match one of the references. Clang 21 folds both
 ends.
 
-Then case 632188619 runs at 16 steps as `pinned-seed-632188619`, whatever
-`--seed` and `--steps` say, like any other graph
-([below](#a-seed-that-finds-a-bug)).
+Then cases 632188619 and 3201764462 run at 16 steps as
+`pinned-seed-632188619` and `pinned-seed-3201764462`, whatever `--seed` and
+`--steps` say, like any other graph ([below](#a-seed-that-finds-a-bug)).
 
 The test prints the seed and backend variant before running it and writes
 `graph.txt`, generated sources and plans to
@@ -1554,6 +1556,20 @@ The earlier finds show the pattern:
   literals ([Compiler regression tests](#compiler-regression-tests)), and
   `codegen.fuzz.cuda` and `codegen.fuzz.nerve` measure it before their
   graphs ([GPU graph fuzzing](#gpu-graph-fuzzing)).
+- Sweep seed 3201764051 failed CPU case 3201764462 at 16 steps on LLVM, on
+  user1pc with clang 18 and on main as well as with #184's first fix. Its
+  output is `cos(sin(pad(x, -1.5)))[0]`, which lies in the padding: the
+  reference expected `0x3f0adb48`, the library's `cosf` of the library's
+  `sinf(-1.5)`, and the kernel gave `0x3f0adb49`. Clang knew the fill, so it
+  evaluated `sin(-1.5)` and then `cos` of that constant, and the fuzzer did
+  not count a value computed from a known one. It reproduces on anja with
+  clang 21: over the generator's 2,001 values, `cos(sin(c))` of a literal
+  differs from the read chain at 34. The kernel is right and the fuzzer was
+  wrong. Now the result of arithmetic, a comparison or a math function whose
+  operands a kernel knows is known too ([Compiler regression
+  tests](#compiler-regression-tests)), the case has one fold point in LLVM's
+  reference, and `codegen.fuzz` runs it at 16 steps as
+  `pinned-seed-3201764462`.
 
 ## Sanitizers
 
