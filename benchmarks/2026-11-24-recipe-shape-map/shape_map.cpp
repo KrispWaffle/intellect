@@ -1,8 +1,6 @@
 // One cell of the CUDA reduction shape map (#182). A cell is a sum of a
 // stored float32 input: `trailing` sums [outputs, terms] over axis 1,
-// `strided` sums [terms, outputs] over axis 0. run_map.py runs this program
-// once per cell and phase, holding the machine's quiet and GPU locks, and
-// appends what it prints to that phase's CSV.
+// `strided` sums [terms, outputs] over axis 0.
 //
 //   shape_map time LAYOUT OUTPUTS TERMS [LABEL=SCHEDULE ...]
 //     Times Default's plan of the cell (label `recipe`) and every candidate
@@ -18,15 +16,9 @@
 //   shape_map none
 //     Does nothing; run_map.py compiles the program with it.
 //
-// The input holds small integers, 0 to 3, so every order of a sum of up to
-// 2^22 terms is exact in float32 and every plan must match the host's sum bit
-// for bit. Each timed batch's own output is checked: the runtime fills the
-// device output with 0xde bytes before the batch's launches and the host
-// buffer holds NaN, so a plan that skips any store fails. Timing: GPU events
-// around batches of about 10 ms, one warm-up round and 7 rounds, the
-// candidates' order rotating each round; a candidate's time is the median of
-// its 7 batches per run, in microseconds, and spread is the largest over the
-// smallest of those 7.
+// Every timed batch is checked against the host's sum bit for bit, with the
+// device output poisoned first. A candidate's `us` is the median of its timed
+// batches per run, and `spread` the slowest batch over the fastest.
 #include "intellect.hpp"
 #include "backends/cuda/render.hpp"
 #include "backends/cuda/runtime_test.hpp"
@@ -42,7 +34,6 @@
 #include <optional>
 #include <stdexcept>
 #include <string>
-#include <variant>
 #include <vector>
 
 namespace {
@@ -56,14 +47,25 @@ struct Cell {
   std::string key() const { return layout + ',' + std::to_string(outputs) + ',' + std::to_string(terms); }
 };
 
+// Inputs are integers from 0 to max_value, the top two bits of an LCG, so every
+// order of a sum of up to max_terms is exact in float32 and every plan must
+// match the host's sum.
+constexpr int max_value = 3;
+constexpr int max_terms = (1 << 24) / max_value;
+
+constexpr double batch_us = 10000;
+constexpr size_t max_reps = 4000;
+constexpr int timed_rounds = 7;
+
 Cell parse_cell(char **argv) {
   Cell c{argv[0], std::stoi(argv[1]), std::stoi(argv[2])};
-  if ((c.layout != "trailing" && c.layout != "strided") || c.outputs < 1 || c.terms < 1)
-    throw std::invalid_argument("expected trailing|strided OUTPUTS TERMS");
+  if ((c.layout != "trailing" && c.layout != "strided") || c.outputs < 1 || c.terms < 1 ||
+      c.terms > max_terms)
+    throw std::invalid_argument("expected trailing|strided OUTPUTS TERMS, with at most " +
+                                std::to_string(max_terms) + " terms");
   return c;
 }
 
-// The integer input and the host's sums of it.
 struct Data {
   std::shared_ptr<Tensor> input;
   std::vector<float> expected;
@@ -147,16 +149,19 @@ struct Candidate {
   std::vector<double> us;
 };
 
-// Runs one checked batch; returns its microseconds per run, or the first
-// element that differs from the host's sum.
-std::variant<double, std::string> checked_batch(const CudaJitKernel &k, const Data &d, size_t reps) {
+struct Batch {
+  double us_per_run = 0;
+  std::string mismatch;
+};
+
+Batch checked_batch(const CudaJitKernel &k, const Data &d, size_t reps) {
   std::vector<float> out(d.expected.size(), std::numeric_limits<float>::quiet_NaN());
   k.run_batched_into(out, reps);
   for (size_t i = 0; i < out.size(); ++i)
     if (std::memcmp(&out[i], &d.expected[i], sizeof(float)) != 0)
-      return "output " + std::to_string(i) + " is " + std::to_string(out[i]) + ", expected " +
-             std::to_string(d.expected[i]);
-  return k.timings().execution_ms * 1000.0 / double(reps);
+      return {0, "output " + std::to_string(i) + " is " + std::to_string(out[i]) + ", expected " +
+                     std::to_string(d.expected[i])};
+  return {k.timings().execution_ms * 1000.0 / double(reps), {}};
 }
 
 int time_cell(const Cell &c, const std::vector<std::pair<std::string, std::string>> &requested) {
@@ -186,16 +191,17 @@ int time_cell(const Cell &c, const std::vector<std::pair<std::string, std::strin
   const double machine0 = machine_cpu_seconds(), own0 = double(std::clock()) / CLOCKS_PER_SEC;
   const auto start = std::chrono::steady_clock::now();
   for (Candidate *cand : valid) {
-    const auto first = checked_batch(*cand->kernel, d, 1);
-    if (auto *why = std::get_if<std::string>(&first)) return fail(*cand, *why);
-    cand->reps = std::clamp<size_t>(size_t(10000.0 / std::max(std::get<double>(first), 1.0)), 1, 4000);
+    const Batch first = checked_batch(*cand->kernel, d, 1);
+    if (!first.mismatch.empty()) return fail(*cand, first.mismatch);
+    cand->reps = std::clamp<size_t>(size_t(batch_us / std::max(first.us_per_run, 1.0)), 1, max_reps);
   }
-  for (int round = -1; round < 7; ++round)
+  const int warm_up = 1;
+  for (int round = 0; round < warm_up + timed_rounds; ++round)
     for (size_t p = 0; p < valid.size(); ++p) {
-      Candidate &cand = *valid[(size_t(round + 1) + p) % valid.size()];
-      const auto result = checked_batch(*cand.kernel, d, cand.reps);
-      if (auto *why = std::get_if<std::string>(&result)) return fail(cand, *why);
-      if (round >= 0) cand.us.push_back(std::get<double>(result));
+      Candidate &cand = *valid[(size_t(round) + p) % valid.size()];
+      const Batch batch = checked_batch(*cand.kernel, d, cand.reps);
+      if (!batch.mismatch.empty()) return fail(cand, batch.mismatch);
+      if (round >= warm_up) cand.us.push_back(batch.us_per_run);
     }
   const double wall = std::chrono::duration<double>(std::chrono::steady_clock::now() - start).count();
   const double other_cpus = std::max(
@@ -230,30 +236,29 @@ int search_cell(const Cell &c, int budget_s) {
   return 0;
 }
 
-// A kernel whose every thread returns before its stores, and the recipe's
-// kernel reading another input, must both fail the check.
 int selftest() {
   const Cell c{"trailing", 4096, 64};
   const Data d = make_data(c, 182), other = make_data(c, 183);
   GeneratedKernel g = recipe_kernel(d.input, c.axis());
   cuda_detail::test::PoisonedDeviceMemory poison;
-  auto good = CudaJitKernel::compile(g);
-  good.bind_input(0, d.input);
-  if (!std::holds_alternative<double>(checked_batch(good, d, 3))) {
+  auto recipe = CudaJitKernel::compile(g);
+  recipe.bind_input(0, d.input);
+  if (!checked_batch(recipe, d, 3).mismatch.empty()) {
     std::cerr << "selftest: the recipe's kernel failed the check\n";
     return 1;
   }
+  auto reads_other = CudaJitKernel::compile(g);
+  reads_other.bind_input(0, other.input);
   const size_t body = g.source.find('{', g.source.find("__global__"));
   if (body == std::string::npos) throw std::runtime_error("selftest: no kernel body in the source");
   g.source.insert(body + 1, " return;");
-  auto silent = CudaJitKernel::compile(g);
-  silent.bind_input(0, d.input);
-  good.bind_input(0, other.input);
+  auto stores_nothing = CudaJitKernel::compile(g);
+  stores_nothing.bind_input(0, d.input);
   int accepted = 0;
-  for (auto *k : {&silent, &good}) {
-    const auto result = checked_batch(*k, d, 3);
-    if (std::holds_alternative<double>(result)) ++accepted;
-    else std::cerr << "selftest: rejected as expected: " << std::get<std::string>(result) << '\n';
+  for (auto *k : {&stores_nothing, &reads_other}) {
+    const Batch batch = checked_batch(*k, d, 3);
+    if (batch.mismatch.empty()) ++accepted;
+    else std::cerr << "selftest: rejected as expected: " << batch.mismatch << '\n';
   }
   if (accepted) std::cerr << "selftest: the check accepted " << accepted << " wrong kernel(s)\n";
   return accepted ? 1 : 0;

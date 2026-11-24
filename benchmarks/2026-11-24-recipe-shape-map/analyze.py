@@ -2,13 +2,6 @@
 """Prints the shape map from the phases' CSVs, as Markdown.
 
     python3 analyze.py [DIR] > map.md
-
-Reads recipe1.csv, recipe2.csv, search.csv and map.csv in DIR (default:
-here) and checks them against run_map.py's grid: a cell missing from a phase
-is reported, never skipped silently. Verdicts are the README's: noise is the
-larger of the two recipe passes over the smaller, ratio is Default's time
-over the best time of the map phase, a cell falls short where the ratio is
-above its noise, and is well outside where the ratio is also 1.10 or more.
 """
 import csv
 import math
@@ -30,9 +23,12 @@ def read(path):
         return list(csv.DictReader(f))
 
 
-def short(schedule):
-    """A plan's family and size, for the grids: S scalar, T tree of n lanes,
-    R tile of outputs x terms, B blocks of n threads, U lanes."""
+PLAN_CODES = ("Plan codes: S scalar; Tn a tree of n lanes per output; Ro x t the reduction tile of o "
+              "outputs by chunks of t terms; Bn blocks of n threads; Ua x b lanes; a trailing + marks "
+              "further transformations.")
+
+
+def plan_code(schedule):
     if schedule == "scalar":
         return "S"
     steps = re.findall(r"(\w+)\((\d+),(\d+)\)", schedule)
@@ -82,6 +78,8 @@ def main():
             "neighbours": [r for r in rows if r["label"].startswith("from_")],
         }
 
+    if not cells:
+        raise SystemExit("no cell has all four phases: " + ", ".join(missing[:5]))
     out = print
     out("# The shape map\n")
     out(f"Printed by `analyze.py` from the four phases' CSVs. {len(grid)} cells in the grid.\n")
@@ -92,8 +90,6 @@ def main():
     out(f"- Missing: {', '.join(missing) if missing else 'none'}.\n")
 
     noises = sorted(v["noise"] for v in cells.values())
-    if not noises:
-        return 1
     out("## Noise\n")
     out(f"The two recipe passes: median {noises[len(noises) // 2]:.4f}, 90th percentile "
         f"{noises[int(len(noises) * 0.9)]:.4f}, largest {noises[-1]:.4f}.\n")
@@ -130,10 +126,11 @@ def main():
             out("")
 
         out(f"## {layout.capitalize()} sums, {shape}\n")
+        out(PLAN_CODES + "\n")
         table("ratio, Default's time over the best (blank within noise, bold 1.10 or more)",
               lambda v: (f"**{v['ratio']:.2f}**" if v["outside"] else f"{v['ratio']:.2f}") if v["short"] else "")
-        table("Default's plan", lambda v: short(v["recipe"]["schedule"]))
-        table("the best plan", lambda v: short(v["best"]["schedule"]))
+        table("Default's plan", lambda v: plan_code(v["recipe"]["schedule"]))
+        table("the best plan", lambda v: plan_code(v["best"]["schedule"]))
 
     out("## Cells that fall short\n")
     out("| cell | ratio | noise | Default | us | best | us | from |")

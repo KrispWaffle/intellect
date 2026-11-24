@@ -22,6 +22,8 @@ The two recipe passes: median 1.0006, 90th percentile 1.0031, largest 2.1997.
 
 ## Trailing sums, [outputs, terms] over axis 1
 
+Plan codes: S scalar; Tn a tree of n lanes per output; Ro x t the reduction tile of o outputs by chunks of t terms; Bn blocks of n threads; Ua x b lanes; a trailing + marks further transformations.
+
 ### trailing: ratio, Default's time over the best (blank within noise, bold 1.10 or more)
 
 | terms \ outputs | 2^0 | 2^1 | 2^2 | 2^3 | 2^4 | 2^5 | 2^6 | 2^7 | 2^8 | 2^9 | 2^10 | 2^11 | 2^12 | 2^13 | 2^14 | 2^15 | 2^16 | 2^17 | 2^18 |
@@ -86,6 +88,8 @@ The two recipe passes: median 1.0006, 90th percentile 1.0031, largest 2.1997.
 | 2^16 | T32768 | T8192 | T8192 | T4096 | T1024 | T256 | T256 | T256 | T512 |  |  |  |  |  |  |  |  |  |  |
 
 ## Strided sums, [terms, outputs] over axis 0
+
+Plan codes: S scalar; Tn a tree of n lanes per output; Ro x t the reduction tile of o outputs by chunks of t terms; Bn blocks of n threads; Ua x b lanes; a trailing + marks further transformations.
 
 ### strided: ratio, Default's time over the best (blank within noise, bold 1.10 or more)
 

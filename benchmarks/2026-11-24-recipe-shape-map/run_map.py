@@ -10,7 +10,8 @@ Phases, in the order a full map runs them:
   map               Default's plan, the cell's own search result and its
                     grid neighbours' results, timed together.
 
-Each phase appends to PHASE.csv here, a cell's rows at once, and skips the
+Each phase appends to PHASE.csv in the output directory (--out, default
+here), a cell's rows at once, and skips the
 cells that file already has, so a stopped run resumes where it stopped. Each
 cell runs in its own hold of the machine's locks: the runner waits for
 another timer's /tmp/intellect-quiet.wanted to go, writes its own, takes
@@ -38,8 +39,8 @@ SEARCH_BUDGET_S = 240
 CELL_TIMEOUT_S = 540
 
 LAYOUTS = ("trailing", "strided")
-OUTPUTS = [2**i for i in range(19)]  # 1 to 262,144
-TERMS = [2**i for i in range(1, 17)]  # 2 to 65,536
+OUTPUTS = [2**i for i in range(19)]
+TERMS = [2**i for i in range(1, 17)]
 MAX_ELEMENTS = 2**24
 
 HEADERS = {
@@ -81,15 +82,14 @@ def neighbours(cell):
 
 
 def map_candidates(cell, selected):
-    """The cell's own search result, then its neighbours', each schedule once."""
+    if cell not in selected:
+        raise SystemExit(f"map: {key(cell)} has no search result; run the search phase first")
     seen, args = set(), []
     for label, source in [("own", cell)] + [(f"from_{n[1]}x{n[2]}", n) for n in neighbours(cell)]:
         schedule = selected.get(source)
         if schedule is not None and schedule not in seen:
             seen.add(schedule)
             args.append(f"{label}={schedule}")
-    if cell not in selected:
-        raise SystemExit(f"map: {key(cell)} has no search result; run the search phase first")
     return args
 
 
@@ -133,7 +133,6 @@ class Hold:
                 WANTED.unlink()
         except FileNotFoundError:
             pass
-        # Another timer polling for the file gets the next window.
         time.sleep(self.gap)
 
 

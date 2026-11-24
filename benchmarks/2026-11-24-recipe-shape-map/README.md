@@ -111,7 +111,10 @@ cells and finished on the second start (`run1.log`, `run2.log`). The cells'
 own processes took 20 minutes: recipe passes 2.7 and 2.8, searches 8.7, the
 `map` phase 6.1. Waiting for another timer's lock windows took 27 minutes,
 and the 2 s left between holds about 66. On a machine with no other timer,
-`--gap 0` drops those gaps, so a rerun takes about 25 minutes. To get there,
+`--gap 0` drops those gaps, so a rerun takes about 25 minutes.
+After the run, review gave `shape_map.cpp` named constants and a named check
+result, without changing what it measures: its self-test passes, and 10
+cells timed again within 0.4% of the run with the same plans. To get there,
 the map gives up min, max and mean, ragged shapes and fused producers (see
 "What it cannot judge"), and a second pass of the search and `map` phases.
 
