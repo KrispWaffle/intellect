@@ -1,15 +1,16 @@
 // Chains of kernels that each differ from the add-one kernel in one way, run
-// on Nerve and as a libcuda graph of the same cubin in one process:
-//   variants <stages> [variant...]
-//   variants probe <stages> [variant...]
-//   variants latency <step bytes>
-// probe records each block's SM, clock64 and globaltimer at its start and end
-// in the last of 200 calls of each path, or of one path alone in the process
-// when VARIANTS_ALONE names it (nerve or libcuda); then, run with
-// LD_PRELOAD=trace.so from the chain-barrier study, the last call is traced, and prints where the time went instead.
-// Every round starts from a NaN output and a zero counter; after it Nerve's
+// on Nerve and as a libcuda graph of the same cubin in one process.
+//   variants <stages> [variant...]          times each chain
+//   variants probe <stages> [variant...]    where each block's time goes
+//   variants latency <step bytes>           L2 load latency by where memory is
+// A timed round starts from a NaN output and a zero counter; after it Nerve's
 // output must equal libcuda's bit for bit with no NaN, and each counter must
-// hold the round's calls.
+// hold the round's calls. probe records each block's SM, clock64 and
+// globaltimer at its start and end in the last of 200 calls of each path.
+// Environment: VARIANTS_ALONE (probe one path alone; traced when run with the
+// chain-barrier study's trace.so), VARIANTS_SAME, VARIANTS_PAD,
+// VARIANTS_REVERSE, VARIANTS_READ_GPU_MEMORY (a host thread reads GPU memory
+// while Nerve waits) and VARIANTS_BLOCKING_SYNC (libcuda's waits sleep).
 #include "intellect.hpp"
 #include "backends/nerve/device_internal.hpp"
 #include "backends/nerve/jit.hpp"
@@ -90,8 +91,8 @@ template <int steps> std::string jumps(const std::string &src, const std::string
          "; ++b) {\n    if (x == -12345.0f) {\n#pragma unroll\n      for (int k = 0; k < 64; ++k) x = x * 0.999f + 0.001f;\n    }\n"
          "    x = x + 1.0f;\n  }\n  " + dst + "[i] = x;\n";
 }
-// spin<64> with clock64 read by thread 0 into the probe's words 5 to 7
-// after the first, the 64th and the last of its 128 dependent operations.
+// spin<64>, with thread 0 reading clock64 after the first, the 64th and the
+// last of its 128 dependent operations into the probe's words 5 to 7.
 std::string marks(const std::string &src, const std::string &dst, const std::string &) {
   std::string body = index + "  float x = " + src + "[i];\n  unsigned long long m;\n";
   for (int k = 0; k < 64; ++k) {
@@ -115,21 +116,11 @@ const Variant variants[] = {
     {"add_sync", 128, 0, add_sync},
     {"add_64", 64, 0, add},
     {"add_256", 256, 0, add},
-    {"spin_4", 128, 0, spin<4>},
-    {"spin_8", 128, 0, spin<8>},
     {"spin_16", 128, 0, spin<16>},
     {"spin_24", 128, 0, spin<24>},
-    {"spin_32", 128, 0, spin<32>},
-    {"spin_64", 128, 0, spin<64>},
-    {"spin_128", 128, 0, spin<128>},
-    {"spin", 128, 0, spin<256>},
-    {"spin_512", 128, 0, spin<512>},
-    {"spin_1024", 128, 0, spin<1024>},
+    {"spin_256", 128, 0, spin<256>},
     {"marks", 128, 0, marks},
-    {"jumps_8", 128, 0, jumps<8>},
     {"jumps_32", 128, 0, jumps<32>},
-    {"straight_64", 128, 0, straight<64>},
-    {"straight_256", 128, 0, straight<256>},
     {"straight_1024", 128, 0, straight<1024>},
     {"sum", 128, 0, sum},
     {"mean", 128, 0, mean},
@@ -188,6 +179,8 @@ Chain make_chain(const Variant &v, int stages, bool probe) {
              body +
              "  __syncthreads();\n  if (threadIdx.x == 0) { unsigned sm; asm(\"mov.u32 %0, %%smid;\" : \"=r\"(sm)); q[0] = sm;"
              " q[2] = clock64(); asm volatile(\"mov.u64 %0, %%globaltimer;\" : \"=l\"(t)); q[4] = t; }\n";
+    else  // where a timed marks kernel writes its clock reads
+      body = "  unsigned long long q[" + std::to_string(probe_words) + "];\n" + body;
     if (s + 1 == stages || same) body += "  if (blockIdx.x == 0 && threadIdx.x == 0) ((float *)p1)[0] += 1.0f;\n";
     // VARIANTS_REVERSE defines the stages last first, which NVRTC lays out
     // first stage lowest.
@@ -394,9 +387,6 @@ double median(std::vector<double> v) {
   return v[v.size() / 2];
 }
 
-// Per path: the mean block's cycles and ns, the SM clock they imply, how
-// many SMs a launch used and the most blocks one SM ran, and the mean time
-// from a launch's last block ending to the next launch's first block starting.
 void report_probes(const Variant &v, int stages, const char *name, const std::vector<std::uint64_t> &q) {
   const int grid = elements / v.block;
   double cycles = 0, ns = 0, gaps = 0, spans = 0, sms = 0, most = 0;
@@ -433,8 +423,6 @@ void report_probes(const Variant &v, int stages, const char *name, const std::ve
               stages > 1 ? gaps / (stages - 1) : 0.0);
 }
 
-// With VARIANTS_READ_GPU_MEMORY set, a host thread reads a word of GPU memory
-// through Nerve's write-combined mapping for as long as the variant runs.
 struct GpuReader {
   std::atomic<bool> stop{false};
   std::thread thread;
@@ -606,7 +594,7 @@ int main(int argc, char **argv) {
   try {
     if (argc == 3 && std::string(argv[1]) == "latency") return latency(std::atoi(argv[2]));
     if (argc < 2) {
-      std::fprintf(stderr, "usage: variants <stages> [variant...]\n");
+      std::fprintf(stderr, "usage: variants [probe] <stages> [variant...] | variants latency <step bytes>\n");
       return 2;
     }
     const bool probe = std::string(argv[1]) == "probe";
@@ -619,8 +607,8 @@ int main(int argc, char **argv) {
     for (const Variant &v : variants)
       if (only.empty() || std::find(only.begin(), only.end(), v.name) != only.end()) run(v, stages, probe), ++ran;
     if (ran != int(only.empty() ? std::size(variants) : only.size())) fail("an unknown variant was named");
-    std::printf("every round of every variant matched libcuda's result bit for bit from a poisoned output, and both "
-                "counted every call\n");
+    std::printf("every variant matched libcuda's result bit for bit from a poisoned output, and both paths counted "
+                "every call\n");
     return 0;
   } catch (const std::exception &e) {
     std::fprintf(stderr, "FAILED: %s\n", e.what());

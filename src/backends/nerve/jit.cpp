@@ -92,8 +92,8 @@ void bind_constants(std::uint32_t *descriptor, const qmd::Format &format, unsign
 
 // Finishing `descriptor`'s launch starts the one at `next`, whose constant
 // buffer 0 the GPU fetches while this launch runs, as libcuda's graph links
-// do. Without that, each launch of a chain of distinct kernels too large for
-// the GPU's instruction cache waited about 0.2 us for its constants
+// do. Without that, in a chain of distinct kernels holding more than about
+// 100 KiB of code, each launch waited about 0.2 us for its constants
 // (benchmarks/2026-11-24-nerve-shared-memory-launches).
 void start_next(std::uint32_t *descriptor, const qmd::Format &format, std::uint64_t next, std::uint64_t next_constants,
                 std::uint64_t next_constant_bytes) {

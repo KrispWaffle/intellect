@@ -218,8 +218,7 @@ extern "C" __global__ void mixed(const float *a, float *out, int n) {
   check(!cubin.constants.empty(), "the kernel has module constants");
   for (const auto &list : {cubin.constants, cubin.kernels.at("mixed").constants})
     for (const CubinConstants &c : list)
-      check(c.index != qmd::next_launch_constants, std::string(g.target) + " code uses constant buffer " + std::to_string(c.index) +
-                                                       ", which a link prefetches the next launch's parameters into");
+      check(c.index != qmd::next_launch_constants, std::string(g.target) + " code leaves free the constant buffer a link prefetches into");
 }
 
 static void malformed(const Generation &g) {
