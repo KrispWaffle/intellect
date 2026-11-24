@@ -12,6 +12,7 @@ label.
 """
 import argparse
 import csv
+import io
 import os
 import subprocess
 import sys
@@ -49,7 +50,6 @@ def default_tree(cell):
 
 
 def tree_sizes(cell):
-    """Every tree of the sizing rule with k of 1 to 16 and cap of 16,384 to 65,536."""
     if not default_tree(cell):
         return []
     return [(f"tree_k{k}_cap{cap}", tree_text(tree_lanes(cell[1], cell[2], k, cap)))
@@ -57,22 +57,18 @@ def tree_sizes(cell):
 
 
 def main_plan(cell):
-    """Main's plan of a trailing sum of 16 terms from 2,048 outputs, from
-    map.csv, which main's build wrote."""
+    """Main's plan, before the 16-term tile, of a trailing sum of 16 terms from
+    2,048 outputs (map.csv of main b8f85e1a)."""
     layout, o, t = cell
     if layout != "trailing" or t != 16 or o < 2048:
         return []
-    with (run_map.HERE / "map.csv").open() as f:
-        return [("main", r["schedule"]) for r in csv.DictReader(f)
-                if r["label"] == "recipe" and (r["layout"], int(r["outputs"]), int(r["terms"])) == cell]
+    return [("main", "local(0,32)" if o <= 4096 else "scalar")]
 
 
 STRIDED_OUTPUTS = (256, 512, 768, 1024)
 
 
 def strided_plans(cell):
-    """The 32-lane tree and 16- and 32-thread blocks of a strided sum of 128 or
-    more terms over 256 to 1,024 outputs, 768 included, off the grid."""
     layout, o, t = cell
     if layout != "strided" or o not in STRIDED_OUTPUTS or t < 128:
         return []
@@ -131,6 +127,11 @@ def main():
         if result.returncode != 0 or not result.stdout.strip():
             sys.stderr.write(result.stderr)
             raise SystemExit(f"rules {run_map.key(cell)}: exit {result.returncode}")
+        recipe = next(r for r in csv.DictReader(io.StringIO(run_map.HEADERS["time"] + "\n" + result.stdout))
+                      if r["label"] == "recipe")
+        if default_tree(cell) and recipe["schedule"] != tree_text(tree_lanes(cell[1], cell[2], 16)):
+            raise SystemExit(f"rules {run_map.key(cell)}: Default plans {recipe['schedule']}, which "
+                             "default_tree and tree_lanes no longer copy")
         with out.open("a") as f:
             f.write(result.stdout)
             f.flush()

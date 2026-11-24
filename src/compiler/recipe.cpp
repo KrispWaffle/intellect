@@ -219,9 +219,8 @@ bool fused_producer(const StagePlan &stage, const Stored &stored) {
 }
 
 // Whole blocks and whole chunks only: on an RTX 3060 Ti a padded block or a
-// short last chunk ran a sum slower than the tree. A sum of 16 terms takes its
-// row as one chunk; only sums were timed at that length, so min and max do
-// not.
+// short last chunk ran a sum slower than the tree. At 16 terms only sums and
+// means take the tile: min and max were not timed there.
 int reduction_tile_chunk(const StagePlan &stage, const Reduction &r, const Stored &stored) {
   if (!r.trailing || stage.value != stage.compute || fused_producer(stage, stored) ||
       r.outputs % reduction_tile_outputs || r.outputs < cuda_reduction_tile_outputs_per_term * r.terms)

@@ -131,7 +131,7 @@ the map gives up min, max and mean, ragged shapes and fused producers (see
 | `run_map.py` | the grid, the phases and the locks; resumes from the CSVs |
 | `recipe1.csv`, `recipe2.csv`, `search.csv`, `map.csv`, `runs.log` | the run |
 | `analyze.py`, `map.md` | the map: grids of the ratio and the plans, and every cell that falls short |
-| `probe/` | the probes that fixed the plan: cost, P- and E-cores, transfer |
+| `probe/` | the probes that fixed the plan: cost, P- and E-cores, transfer; and `stride`, strided sums off the grid |
 
 ## Results
 
@@ -240,5 +240,9 @@ GPU (`rtx3060ti/`) blocks beat the 32-lane tree by 1.12 to 2.02 at 128 to 512
 terms from 512 outputs, the tree wins at 512 outputs from 2,048 to 16,384
 terms (blocks take 1.61 to 1.77 times as long), and blocks win again at 1,024 outputs from 4,096
 terms, by 2.39 to 3.92. The RTX 5070 had the tree ahead at 128 to 1,024 terms
-(`docs/performance.md`). The `rtx5070` set times the same cells there; the
+(`docs/performance.md`). Off the grid (`probe/stride`, 512 to 2,048
+outputs of 1,024, 4,096 and 8,192 terms), the tree's loss grows with the
+input's size, with a bump at exactly 1,024 outputs, so the 4 KiB row stride
+is not the whole cause: at 4,096 terms blocks lose at 768 outputs and win
+from 960, and at 8,192 terms they tie at 768 and win from 960. The `rtx5070` set times the same cells there; the
 rule follows from both.
