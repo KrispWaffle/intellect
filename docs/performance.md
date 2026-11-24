@@ -545,6 +545,18 @@ Each threshold is a named constant in `recipe.cpp`. The section linked
 beside a rule names the measurement that set it, the one or two machines it
 ran on, and the benchmark directory that holds its data.
 
+The CUDA reduction rules also have a map that reruns as one command:
+[benchmarks/2026-11-24-recipe-shape-map](https://github.com/KrispWaffle/intellect/tree/main/benchmarks/2026-11-24-recipe-shape-map)
+times, for each of 498 shapes of a sum over the trailing or the leading
+axis, `Default`'s plan against the fastest plan that the
+[schedule search](#schedule-search) reaches from it or from a neighbouring
+shape. After changing `cuda_reduction`, run
+`python3 run_map.py recipe1 recipe2 search map` and
+`python3 analyze.py > map.md` in that directory. On an RTX 3060 Ti the
+cells take about 20 minutes of the machine; `--gap 0` leaves out the pauses
+kept for other timers. Its README lists the cut-offs the map can judge and
+its verdict on each.
+
 The recipe needs only a stage and the stored values, so the planner asks it
 about stages before a plan exists, and repeats no rule's condition:
 [reduction prologues](#reduction-prologues) ask whether a CUDA reduction is a

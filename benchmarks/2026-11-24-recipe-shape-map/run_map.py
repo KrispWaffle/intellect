@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Runs the shape map's phases a cell at a time, resumably.
 
-    python3 run_map.py PHASE... [--stop-after-min M] [--cells LAYOUT:OUTPUTS:TERMS,...] [--out DIR] [--cpus CPUS]
+    python3 run_map.py PHASE... [--stop-after-min M] [--cells LAYOUT:OUTPUTS:TERMS,...] [--out DIR] [--cpus CPUS] [--gap S]
 
 Phases, in the order a full map runs them:
   recipe1, recipe2  Default's plan of every cell, timed alone: two passes
@@ -96,6 +96,9 @@ def map_candidates(cell, selected):
 class Hold:
     """The machine's timing locks, per the verify skill's convention."""
 
+    def __init__(self, gap):
+        self.gap = gap
+
     def __enter__(self):
         start = time.monotonic()
         mine = f"{os.getpid()}\n"
@@ -131,7 +134,7 @@ class Hold:
         except FileNotFoundError:
             pass
         # Another timer polling for the file gets the next window.
-        time.sleep(2)
+        time.sleep(self.gap)
 
 
 def compile_program():
@@ -145,7 +148,7 @@ def compile_program():
     return programs[-1]
 
 
-def run_phase(phase, cells, program, deadline, cpus):
+def run_phase(phase, cells, program, deadline, cpus, gap):
     kind = PHASES[phase]
     out = OUT / f"{phase}.csv"
     if not out.exists():
@@ -165,7 +168,7 @@ def run_phase(phase, cells, program, deadline, cpus):
         else:
             args = ["time", *args, *(map_candidates(cell, selected) if phase == "map" else [])]
         command = (["taskset", "-c", cpus] if cpus else []) + [str(program), *args]
-        with Hold() as hold:
+        with Hold(gap) as hold:
             started = time.monotonic()
             result = subprocess.run(command, capture_output=True, text=True, timeout=CELL_TIMEOUT_S)
             ran = time.monotonic() - started
@@ -189,6 +192,7 @@ def main():
     parser.add_argument("--stop-after-min", type=float, default=110)
     parser.add_argument("--cells", help="LAYOUT:OUTPUTS:TERMS,... instead of the grid")
     parser.add_argument("--out", help="directory for the CSVs and runs.log (default: here)")
+    parser.add_argument("--gap", type=float, default=2, help="seconds between lock holds, for another timer (default 2)")
     parser.add_argument("--cpus", default="0-15", help="run the program under taskset -c CPUS (default: the P-cores)")
     a = parser.parse_args()
     global OUT
@@ -201,7 +205,7 @@ def main():
     deadline = time.monotonic() + a.stop_after_min * 60
     program = compile_program()
     for phase in a.phases:
-        if not run_phase(phase, cells, program, deadline, a.cpus):
+        if not run_phase(phase, cells, program, deadline, a.cpus, a.gap):
             return 3
     return 0
 

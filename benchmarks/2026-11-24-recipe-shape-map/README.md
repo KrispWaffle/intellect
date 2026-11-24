@@ -95,3 +95,80 @@ skill. The program runs on the P-cores (`taskset -c 0-15`).
 probes: a search of these kernels measured 12 to 27 plans in 0.5 to 1.4 s,
 and a cell's turn costs about 2 s more in process start and the gap left
 between lock holds for another timer.
+
+## Run
+
+RTX 3060 Ti (driver 575.57.08, NVRTC 12.9), Intel Core i7-12700, Linux 6.8,
+a Release build with clang 18 at main `b8f85e1a`, on 2026-11-24.
+
+```sh
+python3 run_map.py recipe1 recipe2 search map   # stops itself after 110 min; rerun to resume
+python3 analyze.py > map.md
+```
+
+The run stopped at its 110-minute limit with the `map` phase at 383 of 498
+cells and finished on the second start (`run1.log`, `run2.log`). The cells'
+own processes took 20 minutes: recipe passes 2.7 and 2.8, searches 8.7, the
+`map` phase 6.1. Waiting for another timer's lock windows took 27 minutes,
+and the 2 s left between holds about 66. On a machine with no other timer,
+`--gap 0` drops those gaps, so a rerun takes about 25 minutes. To get there,
+the map gives up min, max and mean, ragged shapes and fused producers (see
+"What it cannot judge"), and a second pass of the search and `map` phases.
+
+| File | Holds |
+|---|---|
+| `shape_map.cpp` | the program: one cell's timing, search or self-test |
+| `run_map.py` | the grid, the phases and the locks; resumes from the CSVs |
+| `recipe1.csv`, `recipe2.csv`, `search.csv`, `map.csv`, `runs.log` | the run |
+| `analyze.py`, `map.md` | the map: grids of the ratio and the plans, and every cell that falls short |
+| `probe/` | the probes that fixed the plan: cost, P- and E-cores, transfer |
+
+## Results
+
+**Coverage.** All 498 cells. Every search ended on its own, after 10 to 48
+plans and at most 2.3 s; none rejected a plan. Every timed batch matched the
+host's sum bit for bit.
+
+**Noise.** The two recipe passes differ by a median of 0.06%, 0.31% at the
+90th percentile. Two cells differ more: `strided,64,32`, 1.81 and 3.99 us,
+whose second pass had a within-pass spread of 1.46 while another process kept
+about one CPU busy, and `strided,2048,256`, 4.57 and 3.96 us with tight
+samples in both. Both are within their noise in the map.
+
+**Cores.** On a P-core and an E-core (`probe/cores`), every cell but the
+smallest timed the same within 0.3%. One sum of 2 terms, 1.65 us, took 1.78
+to 1.84 us from the E-core: at that size the host's launches set the time.
+The map ran on the P-cores.
+
+**The open question: moving a winner to a neighbour.** Settled by
+`probe/transfer` (32 cells) and the full run: on a grid of powers of two a
+winner applies to its neighbour as it stands. 618 of the 632 neighbour plans
+tried were valid; the 14 others were blocks of 32 or 64 threads on a
+neighbour with fewer outputs. In 138 cells a neighbour's plan beat the cell's
+own search by more than the noise, so the transfer step stays: without it,
+49 cells would be well outside instead of 62. The beam stops after a round
+that gains under 2%, and a plan one step further often sits in the next cell.
+
+**The map.** Default's plan is within 2% of the best in 299 cells, within
+10% in 436, and within 25% in 478. Mean reliability, the best time over
+Default's, is 0.958. 356 cells fall short of the best by more than their
+noise, mostly by a few percent at the launch floor; 62 are well outside.
+The worst is `strided,1024,16384`, a sum of 16,384 terms over each of 1,024
+outputs: 1,277 us as Default's 32-lane tree, 323 us in 32-thread blocks
+(3.96). Over all 498 cells Default's plans take 12,292 us, the best 10,457.
+
+**Each cut-off.**
+
+| Cut-off | Verdict on this GPU | Cells well outside, worst |
+|---|---|---|
+| `cuda_tree_min_terms`, 32 | Backed: below 32 terms no tree is the best plan, and at 32 and 64 terms the tree or the tile is within 7% of the best | 0 |
+| `cuda_sum_block_output_limit`, 4,096 | Backed: past 4,096 outputs of 2 to 8 terms the best plan gains at most 8% over Default's | 0 |
+| `cuda_reduction_tile_outputs_per_term`, 128 | Backed: at 2,048 outputs of 32 terms the tile gains 4% over the tree | 0 |
+| `cuda_reduction_tile_max_terms`, 256 | At the boundary: at 32,768 outputs of 256 terms the tile took 1.10 of the tree's time; at 65,536 the two tie | 1, 1.10 |
+| The tile's 32-term chunks | Wrong at 16 terms: from 4,096 to 32,768 outputs a tile of 16-term chunks beats scalar and 32-thread blocks by 1.15 to 1.51 | 6, 1.51 |
+| `cuda_strided_narrow_tree_outputs`, 256, and `cuda_strided_tree_min_terms`, 128 | Wrong at 512 and 1,024 outputs: from 128 terms 16- or 32-thread blocks beat the 32-lane tree by 1.13 to 3.96 (11 cells; 512 outputs of 2,048 to 16,384 terms within noise, 32,768 terms 1.20). The RTX 5070 had the tree ahead there up to 1,024 terms (`docs/performance.md`), so this is a known difference between the GPUs | 12, 3.96 |
+| `cuda_strided_tree_output_limit`, 1,024 | Backed: past 1,024 outputs blocks and scalar are within 9% of the best | 0 |
+| The tree's size: 16 terms per lane, about 65,536 threads, 32 blocks | Wrong for few outputs: with 128 or fewer outputs and 128 or more terms, the best trees have about one term per lane, up to 32,768 threads, over both layouts | 43, 1.56 |
+
+A recipe change for the cut-offs called wrong here is a separate pull request
+with its own before and after numbers, timed on the RTX 5070 too.
