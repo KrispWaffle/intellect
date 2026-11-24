@@ -28,6 +28,12 @@ PLAN_CODES = ("Plan codes: S scalar; Tn a tree of n lanes per output; Ro x t the
               "further transformations.")
 
 
+def own_timing(v):
+    """The cell's own search result, timed once: by the recipe row where the
+    search kept Default's plan."""
+    return v["recipe"] if v["own"]["schedule"] == v["recipe"]["schedule"] else v["own"]
+
+
 def plan_code(schedule):
     if schedule == "scalar":
         return "S"
@@ -106,7 +112,7 @@ def main():
     out(f"- Worst: {run_map.key(worst)}, ratio {cells[worst]['ratio']:.3f}.")
     out(f"- Mean reliability, best time over Default's: {reliability:.3f}.")
     from_neighbour = [c for c, v in cells.items() if v["best"]["label"].startswith("from_")
-                      and float(v["own"]["us"]) / float(v["best"]["us"]) > v["noise"]]
+                      and float(own_timing(v)["us"]) / float(v["best"]["us"]) > v["noise"]]
     tried = sum(len(v["neighbours"]) for v in cells.values())
     valid = sum(1 for v in cells.values() for r in v["neighbours"] if r["status"] == "ok")
     out(f"- Transfer: {tried} neighbour plans tried, {valid} valid on the cell; in {len(from_neighbour)} cells "

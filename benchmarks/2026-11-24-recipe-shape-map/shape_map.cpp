@@ -18,8 +18,9 @@
 //
 // Every timed batch is checked against the host's sum bit for bit, with the
 // device output poisoned first, and each plan once more on a second input of
-// strictly positive terms, so a plan that skips a term or reads another
-// output's terms fails even where the timed input's sums happen to agree. A candidate's `us` is the median of its timed
+// strictly positive terms, so a plan that skips a term fails. One that reads
+// another output's terms fails unless the two outputs' sums agree on both
+// inputs. A candidate's `us` is the median of its timed
 // batches per run, and `spread` the slowest batch over the fastest.
 #include "intellect.hpp"
 #include "backends/cuda/render.hpp"

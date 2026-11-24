@@ -107,7 +107,8 @@ after the change it measures, and a directory of its own, since the runner
 skips every cell its output directory already holds:
 
 ```sh
-cmake --build --preset release
+cmake --build --preset release            # from the repository root
+cd benchmarks/2026-11-24-recipe-shape-map
 python3 run_map.py recipe1 recipe2 search map --out runs/DATE   # stops after 110 min; the same line resumes
 python3 analyze.py runs/DATE > runs/DATE/map.md
 ```
@@ -153,7 +154,7 @@ The map ran on the P-cores.
 `probe/transfer` (32 cells) and the full run: on a grid of powers of two a
 winner applies to its neighbour as it stands. 618 of the 632 neighbour plans
 tried were valid; the 14 others were blocks of 32 or 64 threads on a
-neighbour with fewer outputs. In 133 cells a neighbour's plan beat the cell's
+neighbour with fewer outputs. In 141 cells a neighbour's plan beat the cell's
 own search by more than the noise, so the transfer step stays: without it,
 49 cells would be well outside instead of 62. The beam stops after a round
 that gains under 2%, and a plan one step further often sits in the next cell.

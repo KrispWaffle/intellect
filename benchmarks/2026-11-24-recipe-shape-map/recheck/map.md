@@ -18,7 +18,7 @@ The two recipe passes: median 1.0006, 90th percentile 1.0031, largest 2.1997.
 - Well outside (also 1.10 or more): 65 cells.
 - Worst: strided,1024,16384, ratio 3.921.
 - Mean reliability, best time over Default's: 0.962.
-- Transfer: 632 neighbour plans tried, 618 valid on the cell; in 100 cells a neighbour's plan beat the cell's own search result by more than the noise.
+- Transfer: 632 neighbour plans tried, 618 valid on the cell; in 110 cells a neighbour's plan beat the cell's own search result by more than the noise.
 
 ## Trailing sums, [outputs, terms] over axis 1
 

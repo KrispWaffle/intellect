@@ -84,7 +84,8 @@ def neighbours(cell):
 
 
 def map_candidates(cell, selected):
-    unsearched = [c for c in [cell, *neighbours(cell)] if c[1] * c[2] <= MAX_ELEMENTS and c not in selected]
+    in_grid = [n for n in neighbours(cell) if n[1] * n[2] <= MAX_ELEMENTS]
+    unsearched = [c for c in [cell, *in_grid] if c not in selected]
     if unsearched:
         raise SystemExit(f"map: {key(cell)} needs the search results of {', '.join(map(key, unsearched))}; "
                          "run the search phase on them first")
@@ -105,6 +106,16 @@ class Hold:
 
     def __enter__(self):
         start = time.monotonic()
+        self.files = []
+        try:
+            self.acquire()
+        except BaseException:
+            self.release()
+            raise
+        self.waited = time.monotonic() - start
+        return self
+
+    def acquire(self):
         mine = f"{os.getpid()}\n"
         while True:
             try:
@@ -123,16 +134,9 @@ class Hold:
                 pass
             finally:
                 temp.unlink()
-        self.files = []
-        try:
-            for path in LOCKS:
-                self.files.append(open(path, "a"))
-                fcntl.flock(self.files[-1], fcntl.LOCK_EX)
-        except BaseException:
-            self.release()
-            raise
-        self.waited = time.monotonic() - start
-        return self
+        for path in LOCKS:
+            self.files.append(open(path, "a"))
+            fcntl.flock(self.files[-1], fcntl.LOCK_EX)
 
     def __exit__(self, *exc):
         self.release()
