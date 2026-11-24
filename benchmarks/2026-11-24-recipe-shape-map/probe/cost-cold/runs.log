@@ -1,0 +1,16 @@
+recipe1 trailing,1,32768 exit 0 wait 0.0 run 0.3 load 1.49 2.21 1.15
+recipe1 trailing,64,512 exit 0 wait 0.0 run 0.3 load 1.49 2.21 1.15
+recipe1 trailing,4096,32 exit 0 wait 0.0 run 0.4 load 1.37 2.18 1.14
+recipe1 trailing,262144,8 exit 0 wait 0.0 run 0.4 load 1.42 2.17 1.15
+recipe1 trailing,16384,128 exit 0 wait 0.0 run 0.4 load 1.42 2.17 1.15
+recipe1 strided,1024,128 exit 0 wait 0.0 run 0.3 load 1.31 2.14 1.14
+recipe1 strided,256,2048 exit 0 wait 0.0 run 0.4 load 1.20 2.10 1.14
+recipe1 strided,65536,32 exit 0 wait 0.0 run 0.4 load 1.20 2.10 1.14
+search trailing,1,32768 exit 0 wait 0.0 run 0.9 load 1.19 2.08 1.14
+search trailing,64,512 exit 0 wait 0.0 run 1.4 load 1.17 2.06 1.13
+search trailing,4096,32 exit 0 wait 0.0 run 1.2 load 1.08 2.03 1.13
+search trailing,262144,8 exit 0 wait 0.0 run 0.9 load 0.99 2.00 1.12
+search trailing,16384,128 exit 0 wait 0.0 run 1.1 load 0.91 1.96 1.12
+search strided,1024,128 exit 0 wait 0.0 run 1.4 load 0.84 1.93 1.11
+search strided,256,2048 exit 0 wait 0.0 run 0.9 load 0.84 1.93 1.11
+search strided,65536,32 exit 0 wait 0.0 run 0.7 load 0.77 1.90 1.10
