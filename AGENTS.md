@@ -106,6 +106,14 @@ ctest --preset debug --parallel 4
 - Benchmark only while nothing else is building, testing, or using the GPU on
   the machine, and fix the number of rounds before starting. If the machine
   stays busy, report the number as unmeasured instead of adding rounds.
+- After you merge to `main`, record a benchmark suite run of it on each machine
+  you can reach, so the benchmark page shows the merge: `intellect bench --suite`
+  from a clean checkout of `main` and a `release` build of it, with
+  `INTELLECT_BENCH_HISTORY=~/intellect-bench-history`
+  ([command and setup](docs/cli.md#benchmark-suite)). The run pushes itself to
+  the `bench-history` branch and rebuilds the page. Record `main` only: a run
+  names its commit but not its branch, so a branch head would sit on `main`'s
+  line. Exit 75 recorded nothing, so run it again in a quiet window.
 - Give every background test or benchmark command a `timeout`, and wait for it
   to finish instead of polling its log in a `sleep` loop. A command that runs
   well past its expected time is hung, so check it.
