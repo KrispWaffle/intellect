@@ -343,7 +343,8 @@ struct Graph {
   std::map<const Tensor *, std::vector<std::set<uint32_t>>> possible;
   // Ways of knowing a graph's math steps may take, so that fold points stay
   // within the 12 a case enumerates.
-  size_t fold_budget = 12;
+  static constexpr size_t fold_point_cap = 12;
+  size_t fold_budget = fold_point_cap;
   // Elements of a call left to run where the compiler would fold it differently.
   std::map<const Tensor *, std::vector<size_t>> unfolded;
   uint32_t next_known = 2, next_class = 0;
@@ -607,8 +608,17 @@ struct Graph {
       const auto found = classes.find(key);
       return found != classes.end() ? found->second : classes.emplace(std::move(key), next_class++).first->second;
     };
+    // More classes than any budget: kept as a fixed set so the count stays small.
+    const auto over = [] {
+      std::set<uint32_t> ways;
+      for (uint32_t i = 0; i <= fold_point_cap; ++i) ways.insert(UINT32_MAX - i);
+      return ways;
+    };
     auto each = [&](auto element) {
-      host_each(t.shape, [&](const std::vector<int> &at) { out[host_offset(at, t.shape)] = element(at); });
+      host_each(t.shape, [&](const std::vector<int> &at) {
+        auto ways = element(at);
+        out[host_offset(at, t.shape)] = ways.size() > fold_point_cap ? over() : std::move(ways);
+      });
     };
     auto at_source = [&](size_t s, const std::vector<int> &at) -> const std::set<uint32_t> & {
       const Tensor &source = *t.src[s];
@@ -666,6 +676,7 @@ struct Graph {
         for (size_t s = 0; s < t.src.size(); ++s) {
           const auto &ways = at_source(s, at);
           if (ways.empty()) return std::set<uint32_t>{};
+          if (keys.size() * ways.size() > fold_point_cap) return over();
           std::vector<std::vector<uint32_t>> next;
           for (const auto &key : keys)
             for (uint32_t w : ways) {
@@ -719,7 +730,7 @@ struct Graph {
       if (ulps_apart(literal, value) == 0) return;
       auto point = points.find({key, known_as});
       if (point == points.end()) {
-        check(fold_points < 12, "fuzzer exceeded its 12 fold points");
+        check(fold_points < fold_point_cap, "fuzzer exceeded its 12 fold points");
         point = points.emplace(std::pair{key, known_as}, fold_points++).first;
       }
       if (point->second < folds.size() && folds[point->second]) value = literal;

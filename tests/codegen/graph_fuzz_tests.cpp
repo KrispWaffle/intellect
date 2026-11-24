@@ -357,6 +357,19 @@ void fold_model_cases() {
     check(g.math(f, g.select(m, g.constant(c), u)).tensor->op == Op::ABS,
           "tanh(where(m, c, 13 draws)) takes abs whichever side the mask picks");
   }
+  {
+    std::ostringstream discard;
+    Graph g{HostRandom(20261124), {}, discard};
+    g.literal_call = [](const MathFunction &m, const HostTensor &x, const HostTensor &y) { return host_map(x, y, m.host); };
+    auto relu_of = [&](const Value &v) {
+      return g.add(relu(v.tensor), host_binary('M', v.host, host_scalar(0.0f)), v.bound, "relu", Kind::Extremum);
+    };
+    Value previous = relu_of(relu_of(g.input({1, 4})));
+    Value latest = relu_of(previous);
+    for (int i = 0; i < 6; ++i) previous = std::exchange(latest, g.binary('+', latest, previous));
+    check(g.math(f, latest).tensor->op == Op::ABS,
+          "tanh of six sums of three ReLUs, whose classes multiply past the budget, takes abs");
+  }
   std::cout << "fold model: references follow the measured fold, for a compiler that never folds, folds to the "
                "correctly rounded value or folds to another value" << std::endl;
 }
