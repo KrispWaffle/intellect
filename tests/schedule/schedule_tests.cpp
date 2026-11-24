@@ -2160,9 +2160,11 @@ static void reduction_launch_policy() {
     {{65535, 64}, {1}, Tree, 32}, {{65536, 64}, {1}, Tile}, {{65537, 64}, {1}, Tree, 32},
     {{4096, 63}, {1}, Tree, 32}, {{4096, 65}, {1}, Tree, 32}, {{4096, 32}, {1}, Tile},
     {{4032, 32}, {1}, Tree, 32}, {{65536, 33}, {1}, Tree, 32},
-    {{2048, 16}, {1}, Tile16}, {{8192, 16}, {1}, Tile16},
-    {{2112, 16}, {1}, Tile16}, {{1984, 16}, {1}, Blocks32}, {{2080, 16}, {1}, Blocks32},
-    {{8160, 16}, {1}, Scalar256}, {{4096, 15}, {1}, Blocks32}, {{16, 4096}, {0}, Blocks32},
+    {{8192, 16}, {1}, Tile16}, {{8256, 16}, {1}, Tile16}, {{8128, 16}, {1}, Scalar256},
+    {{2048, 16}, {1}, Blocks32}, {{4096, 16}, {1}, Blocks32}, {{8160, 16}, {1}, Scalar256},
+    {{4096, 15}, {1}, Blocks32}, {{16, 4096}, {0}, Blocks32},
+    {{32, 16384}, {1}, Tree, 1024}, {{64, 8192}, {1}, Tree, 512}, {{65, 8192}, {1}, Tree, 512},
+    {{16384, 32}, {0}, Tree, 1024}, {{128, 4096}, {1}, Tree, 512},
     {{65536, 8, 8, 1}, {1, 2}, Tile}, {{33, 65, 1}, {1}, Tree, 32},
     {{65}, {0}, Tree, 32}, {{1, 33}, {1}, Tree, 32}, {{4096}, {0}, Tree, 512}, {{4097}, {0}, Tree, 512},
     {{512, 512}, {0, 1}, Tree, 1024, 32}, {{3, 1, 4099}, {0, 2}, Tree, 1024},
@@ -2336,6 +2338,9 @@ static void tree_policy() {
           "a min or max of 16 terms keeps the scalar path; only sums took the 16-term tile");
   check(only(plan(sum(exp(t({8192, 16})), {1}), genType::CUDA, M::Default)).reason != "CUDA reduction tile",
         "a 16-term sum of a fused producer keeps off the tile");
+  check(only(plan(reduce(t({32, 16384}), ReduceKind::Max, std::vector<int>{1}), genType::CUDA, M::Default)).schedule ==
+            tree_reduction_schedule(1024, 2),
+        "a max over few outputs keeps the full tree; only sums took half the threads");
   const auto &strided = only(plan(sum(t({64, 2048}), {0}), genType::CUDA, M::Default));
   check(!groups_steps(strided.schedule) && block_local(strided.schedule) &&
             strided.reason == "strided reduction keeps coalesced scalar loads, in 32-thread blocks",

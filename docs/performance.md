@@ -597,7 +597,7 @@ A CUDA reduction:
 
 | # | Condition | Transformations | Measured in |
 |---|---|---|---|
-| 1 | Over trailing axes, without a fused producer or epilogue: 32 to 256 terms that 32 divides, or a sum or mean of 16 terms; an output count that 64 divides, and at least 128 outputs per term | the [reduction tile](#explicit-cuda-reduction-schedules), `reduction_tile(stage)`; for 16 terms, `reduction_tile(stage, 64, 16)` | [The tile against the tree](#the-tile-against-the-tree) |
+| 1 | Over trailing axes, without a fused producer or epilogue: 32 to 256 terms that 32 divides, or a sum or mean of 16 terms over 8,192 or more outputs; an output count that 64 divides, and at least 128 outputs per term | the [reduction tile](#explicit-cuda-reduction-schedules), `reduction_tile(stage)`; for 16 terms, `reduction_tile(stage, 64, 16)` | [The tile against the tree](#the-tile-against-the-tree) |
 | 2 | A nonempty output and 32 or more terms, over trailing axes or with at most 1,024 outputs, except a sum or mean over other axes of fewer than 128 terms that rule 3 takes | a tree: `Group`s of 32 lanes, then of warps, then of blocks, sized as [launch selection](#cuda-reduction-launch-selection) describes | [CUDA reduction launch selection](#cuda-reduction-launch-selection) |
 | 3 | A sum or mean with a nonempty output and domain, at most 4,096 outputs and an output count that 32 divides | `{Local, 0, 32}`; scalar when the stage evaluates a fused producer | [CUDA reduction launch selection](#cuda-reduction-launch-selection) |
 | 4 | A sum or mean of a product over other than trailing axes | an [output block](#cuda-output-blocks) of `Unroll`s, if it has 4 or more lanes | [CUDA output blocks](#cuda-output-blocks) |
@@ -2254,7 +2254,7 @@ in 256-thread blocks.
 
 | Reduction | Launch |
 |---|---|
-| Over trailing axes, unfused, 32 to 256 terms that 32 divides or a sum or mean of 16 terms, an output count that 64 divides and at least 128 outputs per term | the [reduction tile](#explicit-cuda-reduction-schedules), `CUDA reduction tile`: 64 outputs to a block, chunks of 32 terms, or one chunk of 16, each output added in the scalar order |
+| Over trailing axes, unfused, 32 to 256 terms that 32 divides or a sum or mean of 16 terms over 8,192 or more outputs, an output count that 64 divides and at least 128 outputs per term | the [reduction tile](#explicit-cuda-reduction-schedules), `CUDA reduction tile`: 64 outputs to a block, chunks of 32 terms, or one chunk of 16, each output added in the scalar order |
 | Any other reduction with a nonempty output and 32 or more terms, over trailing axes or with at most 1,024 outputs, except a sum or mean over other axes of fewer than 128 terms that the next row takes | a [tree](#cuda-tree-reductions): `reassociated tree sum` for a sum or mean, `exact tree min/max` for a min or max |
 | Any other sum or mean with a nonempty output and domain, at most 4,096 outputs, and an output count that 32 divides | the scalar path in 32-thread blocks, `local(0,32)`; over other than trailing axes this takes sums of fewer than 128 terms from the tree, unless they evaluate a fused producer |
 | Everything else | the scalar path in 256-thread blocks |
@@ -2264,11 +2264,12 @@ dimensions of 1. Empty outputs emit no launch, and empty domains keep the
 scalar constant lowering.
 
 A tree starts with 32 lanes per output. The lanes double while
-`outputs * lanes * 2 <= 65536` and `lanes * 16 <= terms`, up to 1024; at 1024
+`outputs * lanes * 2 <= cap` and `lanes * 16 <= terms`, up to 1024; at 1024
 lanes, the blocks double up to 32 under the same two limits with
-`lanes * blocks` in place of `lanes`. A tree over other than trailing axes
+`lanes * blocks` in place of `lanes`. The cap is 65,536, and 32,768 for a sum
+or mean of 64 or fewer outputs. A tree over other than trailing axes
 with 256 or more outputs keeps 32 lanes. The sizes aim for about 64K threads
-in flight with at least 8 terms per lane.
+in flight, 32K for a sum over few outputs, with at least 8 terms per lane.
 
 The 32-thread blocks are the [transformation](#loop-transformations)
 `{Local, 0, 32}` on the stage's nest: the same scalar code, accumulation order
@@ -2307,7 +2308,17 @@ RTX 3060 Ti
 - `cuda_strided_tree_min_terms`, 128. On the RTX 3060 Ti, 32-thread blocks
   took 0.60 to 1.00 of the 32-lane tree's time on sums over axis 0 of fewer
   than 128 terms. From 128 terms the two GPUs disagree, so those sums keep
-  the tree.
+  the tree. The [shape map](https://github.com/KrispWaffle/intellect/tree/main/benchmarks/2026-11-24-recipe-shape-map)
+  timed it again, from 128 terms at 256 to 1,024 outputs: 16- or 32-thread
+  blocks won most of those sums at 512 and 1,024 outputs on the RTX 3060 Ti,
+  by up to 3.92, and lost all of them on an RTX 5070, taking 1.08 to 7.2
+  times the tree's time.
+- `cuda_few_output_tree_threads`, 32,768, for sums and means of at most
+  `cuda_tree_few_outputs`, 64, outputs. In the shape map the half cap ran
+  all 20 such sums it changes faster on both GPUs, in 0.66 to 0.99 of the
+  time on the RTX 3060 Ti and 0.56 to 0.99 on the RTX 5070. Above 64 outputs
+  it ran an RTX 5070 sum up to 1.09 times slower, and min and max were not
+  timed.
 
 The largest difference between a tree and the strict sum was 0.205 of the
 bound `2 n u sum|x|`, and the 1,048,575-term sum differed by 1,423 ulps of
@@ -2419,11 +2430,12 @@ sums of 32 terms (0.67 to 0.91). The tile keeps `Baseline`'s bits, so a sum
 it takes no longer reassociates. Times, both passes and the analysis are in
 [benchmarks/2026-11-14-cuda-reductions](https://github.com/KrispWaffle/intellect/tree/main/benchmarks/2026-11-14-cuda-reductions).
 
-A sum or mean of 16 terms takes the tile as one chunk from 2,048 outputs, by
-the same 128 outputs per term. On an RTX 3060 Ti, timed in one window
-beside the 32-thread blocks or scalar path `Default` planned before, it ran
-in 0.57 to 0.97 of their time on all eight shapes from 2,048 to 262,144
-outputs, 3.88 against 6.75 us at 32,768
+A sum or mean of 16 terms takes the tile as one chunk from 8,192 outputs.
+Timed in one window beside the scalar path `Default` planned before, it ran
+the six shapes from 8,192 to 262,144 outputs in 0.57 to 0.97 of that time on
+an RTX 3060 Ti, 3.88 against 6.75 us at 32,768, and in 0.43 to 0.83 on an
+RTX 5070. At 2,048 and 4,096 outputs it gained 8 and 13% on the RTX 3060 Ti
+and tied on the RTX 5070, so those keep 32-thread blocks
 ([the shape map's recipe change](https://github.com/KrispWaffle/intellect/tree/main/benchmarks/2026-11-24-recipe-shape-map)).
 Only sums were timed at that length.
 

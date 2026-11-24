@@ -212,6 +212,10 @@ constexpr int cuda_block_min_lanes = 4;
 constexpr std::uint64_t cuda_reduction_tile_max_terms = 256;
 constexpr std::uint64_t cuda_reduction_tile_outputs_per_term = 128;
 constexpr int cuda_reduction_tile_row_terms = 16;
+constexpr std::uint64_t cuda_reduction_tile_row_min_outputs = 8192;
+constexpr std::uint64_t cuda_tree_threads = 65536;
+constexpr std::uint64_t cuda_few_output_tree_threads = 32768;
+constexpr std::uint64_t cuda_tree_few_outputs = 64;
 
 bool fused_producer(const StagePlan &stage, const Stored &stored) {
   const auto &operand = stage.compute->src[0];
@@ -220,14 +224,17 @@ bool fused_producer(const StagePlan &stage, const Stored &stored) {
 
 // Whole blocks and whole chunks only: on an RTX 3060 Ti a padded block or a
 // short last chunk ran a sum slower than the tree. At 16 terms only sums and
-// means take the tile: min and max were not timed there.
+// means take the tile, from 8,192 outputs: below that it tied on an RTX 5070,
+// and min and max were not timed.
 int reduction_tile_chunk(const StagePlan &stage, const Reduction &r, const Stored &stored) {
   if (!r.trailing || stage.value != stage.compute || fused_producer(stage, stored) ||
       r.outputs % reduction_tile_outputs || r.outputs < cuda_reduction_tile_outputs_per_term * r.terms)
     return 0;
   if (r.terms && r.terms <= cuda_reduction_tile_max_terms && r.terms % reduction_tile_steps == 0)
     return reduction_tile_steps;
-  return r.sums && r.terms == cuda_reduction_tile_row_terms ? cuda_reduction_tile_row_terms : 0;
+  return r.sums && r.terms == cuda_reduction_tile_row_terms && r.outputs >= cuda_reduction_tile_row_min_outputs
+             ? cuda_reduction_tile_row_terms
+             : 0;
 }
 
 StageSchedule cuda_reduction(const StagePlan &stage, const Stored &stored, std::string &reason) {
@@ -245,10 +252,14 @@ StageSchedule cuda_reduction(const StagePlan &stage, const Stored &stored, std::
   if (r.outputs && r.terms >= cuda_tree_min_terms && !strided) {
     int threads = 32, blocks = 1;
     const bool narrow = !r.trailing && r.outputs >= cuda_strided_narrow_tree_outputs;
-    while (!narrow && threads < 1024 && r.outputs * threads * 2 <= 65536 &&
+    // Sums over few outputs ran faster with half the threads on an RTX 3060 Ti
+    // and an RTX 5070; min and max were not timed.
+    const std::uint64_t cap = r.sums && r.outputs <= cuda_tree_few_outputs ? cuda_few_output_tree_threads
+                                                                            : cuda_tree_threads;
+    while (!narrow && threads < 1024 && r.outputs * threads * 2 <= cap &&
            std::uint64_t(threads) * 16 <= r.terms)
       threads *= 2;
-    while (threads == 1024 && blocks < 32 && r.outputs * threads * blocks * 2 <= 65536 &&
+    while (threads == 1024 && blocks < 32 && r.outputs * threads * blocks * 2 <= cap &&
            std::uint64_t(threads) * blocks * 16 <= r.terms)
       blocks *= 2;
     reason = r.sums ? "reassociated tree sum" : "exact tree min/max";

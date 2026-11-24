@@ -206,53 +206,70 @@ a tree falls by 5% or more, and no cell slows by more than 5%.
 | Set | Files | Outcome |
 |---|---|---|
 | `first`: trees of 1 to 8 terms per lane, 16- and 32-thread blocks for strided sums of 512 and 1,024 outputs, tiles of 16-term chunks | `rules/` | The tile of 64 outputs by 16 terms beat Default on every cell from 2,048 outputs. Every smaller terms-per-lane slowed some cell by 1.21 to 1.85 and raised the total. Blocks for strided sums ran 512 outputs of 2,048 to 16,384 terms 1.61 to 1.79 times slower |
-| `tree`: the tree's sizing with 1 to 16 terms per lane and a cap of 16,384 to 65,536 threads | `rules/tree/` | No size clears the bar. The best, half the thread cap (32,768), saves 3.0% of the 244 tree cells' total. Over the 48 cells whose plan it changes it saves 5.3%, 2,401 to 2,274 us, and slows none by more than 0.5% |
-| `tile16`: main's plan beside the branch's on the cells the 16-term tile changes | `rules/tile16/` | the before and after below |
-| `rtx5070`: `tile16`; the 32-lane tree, 16- and 32-thread blocks on strided sums of 256, 512, 768 and 1,024 outputs from 128 terms; the half-cap trees | `rtx3060ti/` here; the RTX 5070's from the handback | the strided rule and the half cap wait for the RTX 5070 |
+| `tree`: the tree's sizing with 1 to 16 terms per lane and a cap of 16,384 to 65,536 threads | `rules/tree/` | No size clears the bar. The best, half the thread cap (32,768), saves 3.0% of the 244 tree cells' total. Over the 48 cells whose plan it changes it saves 5.3%, 2,401 to 2,274 us, and slows none by more than 0.5%. With the RTX 5070's numbers it is adopted for sums of 64 or fewer outputs, below |
+| `tile16`: main's plan beside the branch's on the cells the 16-term tile changed, then from 2,048 outputs | `rules/tile16/` | the before and after below |
+| `rtx5070`: `tile16`; the 32-lane tree, 16- and 32-thread blocks on strided sums of 256, 512, 768 and 1,024 outputs from 128 terms; the half-cap trees | `rtx3060ti/`, and `rtx5070/` from the handback | the three decisions below |
 
-**Adopted: a sum or mean of 16 terms over trailing axes takes the reduction
-tile as one 16-term chunk**, `reduction_tile(stage, 64, 16)`, under the
-tile's other conditions: an output count that 64 divides, at least 128
-outputs per term (from 2,048), no fused producer. Min and max keep the
-scalar path, since only sums were timed. A `recipe1` pass over the grid on
-the branch (`after/`) changed exactly the 8 cells it should; every other
-cell's time is within 0.991 to 1.018 of main's. Before and after, in one
-window (`rules/tile16/`):
+`rtx5070/` ran on anja: Ryzen 7 7800X3D, RTX 5070 (driver 595.99), clang 21,
+a Release build at `95ba06cf` with nothing else on the GPU. All 252 rows
+are `ok` (`rtx5070-run.log`). The handback fixed the rule for these three:
+a rule is adopted only where both GPUs run it faster than Default by more
+than the spread, the larger of the two plans' batch spreads. Up to 2.45
+other CPUs were busy during a few RTX 5070 rows; the times are GPU events,
+and the RTX 3060 Ti agrees on the direction of each of those cells.
 
-| Outputs | main | us | branch us | after / before |
-|---:|---|---:|---:|---:|
-| 2,048 | `local(0,32)` | 2.135 | 1.974 | 0.92 |
-| 4,096 | `local(0,32)` | 2.462 | 2.146 | 0.87 |
-| 8,192 | scalar | 3.129 | 2.475 | 0.79 |
-| 16,384 | scalar | 4.312 | 2.828 | 0.66 |
-| 32,768 | scalar | 6.751 | 3.877 | 0.57 |
-| 65,536 | scalar | 14.267 | 13.061 | 0.92 |
-| 131,072 | scalar | 25.285 | 23.849 | 0.94 |
-| 262,144 | scalar | 46.630 | 45.168 | 0.97 |
+**Adopted: a sum or mean of 16 terms over trailing axes from 8,192 outputs
+takes the reduction tile as one 16-term chunk**, `reduction_tile(stage, 64,
+16)`. The tile's other conditions still apply: an output count that 64
+divides, and no fused producer. Min and max keep the scalar path, since
+only sums were timed. At 2,048 and 4,096 outputs the tile gained here but
+tied on the RTX 5070 (1.017 with a spread of 1.033, and 1.002), so those
+keep 32-thread blocks. Before and after, each GPU in one window
+(`rules/tile16/`, `rtx5070/`):
+
+| Outputs | main | RTX 3060 Ti us | after / before | RTX 5070 us | after / before |
+|---:|---|---:|---:|---:|---:|
+| 2,048 | `local(0,32)`, kept | 2.135 | (0.92) | 1.170 | (1.02) |
+| 4,096 | `local(0,32)`, kept | 2.462 | (0.87) | 1.306 | (1.00) |
+| 8,192 | scalar | 3.129 → 2.475 | 0.79 | 1.547 → 1.283 | 0.83 |
+| 16,384 | scalar | 4.312 → 2.828 | 0.66 | 2.272 → 1.303 | 0.57 |
+| 32,768 | scalar | 6.751 → 3.877 | 0.57 | 3.009 → 1.655 | 0.55 |
+| 65,536 | scalar | 14.267 → 13.061 | 0.92 | 5.218 → 2.436 | 0.47 |
+| 131,072 | scalar | 25.285 → 23.849 | 0.94 | 8.897 → 4.098 | 0.46 |
+| 262,144 | scalar | 46.630 → 45.168 | 0.97 | 16.956 → 7.300 | 0.43 |
+
+**Adopted: half the tree's thread cap for a sum or mean of 64 or fewer
+outputs** (`cuda_few_output_tree_threads`, 32,768 in place of 65,536). It
+changes 20 cells of the grid, and both GPUs ran every one of them faster by
+more than the spread: on the RTX 3060 Ti in 0.66 to 0.99 of Default's time,
+598.0 to 570.8 us in all (`rtx3060ti/`), and on the RTX 5070 in 0.56 to
+0.99, 320.7 to 297.3 us (`rtx5070/`). The 64-output line comes from these
+numbers, not from a bar set before them: above 64 outputs the RTX 5070 ran
+three of the 28 changed cells slower, by 1.05 to 1.09 (trailing sums of
+512 x 1,024, 128 x 4,096 and 256 x 2,048), and the grid has no cell between
+64 and 128 outputs. Min and max keep the full cap, since only sums were
+timed.
+
+**The branch over the whole grid** (`after/`, a `recipe1` pass at the final
+recipe). Exactly the 26 cells above changed plan: 20 half-cap trees and 6
+tiles, each in 0.56 to 0.99 of main's `recipe1` time. The 472 cells it leaves
+alone ran in 0.968 to 1.068 of main's pass, a median of 0.996. The slower
+ones all sit at the launch floor, 1.66 to 2.1 us, where the host's launch
+rate sets the time (see Cores): this pass, hours after main's, ran on a host
+about 0.1 us slower per launch. The before and afters above are each from
+one window.
 
 **Not adopted, settled by measurement: fewer terms per lane in a tree.**
 The best trees for few outputs vary from cell to cell without a pattern one
 rule follows (`rules/tree/`): every terms-per-lane from 1 to 8 slows some
-cell by 1.21 to 1.86 and raises the total. Their region keeps 43 cells well
-outside, worst 1.56, all kernels of 2 to 7 us but `strided,128,65536` and
-`strided,128,32768`.
+cell by 1.21 to 1.86 and raises the total.
 
-**Waiting for the RTX 5070: half the tree's thread cap.** It misses the bar
-over all tree cells. Over the 48 cells it changes it saved 5.3% in
-`rules/tree/` and 4.3% in a second pass (`rtx3060ti/`, 2,386 to 2,284 us),
-with no cell more than 0.6% slower: at the line. The cap of
-65,536 threads came from RTX 5070 measurements (`docs/performance.md`), so
-it changes only if that GPU loses nothing on the same 48 cells, which the
-`rtx5070` set times.
-
-**Waiting for the RTX 5070: strided sums of 512 to 1,024 outputs.** On this
-GPU (`rtx3060ti/`) blocks beat the 32-lane tree by 1.12 to 2.02 at 128 to 512
-terms from 512 outputs, the tree wins at 512 outputs from 2,048 to 16,384
-terms (blocks take 1.61 to 1.77 times as long), and blocks win again at 1,024 outputs from 4,096
-terms, by 2.39 to 3.92. The RTX 5070 had the tree ahead at 128 to 1,024 terms
-(`docs/performance.md`). Off the grid (`probe/stride`, 512 to 2,048
-outputs of 1,024, 4,096 and 8,192 terms), the tree's loss grows with the
-input's size, with a bump at exactly 1,024 outputs, so the 4 KiB row stride
-is not the whole cause: at 4,096 terms blocks lose at 768 outputs and win
-from 960, and at 8,192 terms they tie at 768 and win from 960. The `rtx5070` set times the same cells there; the
-rule follows from both.
+**Not adopted, settled by measurement: blocks for strided sums of 256 to
+1,024 outputs.** On the RTX 3060 Ti blocks beat the 32-lane tree by up to
+3.92 at 512 and 1,024 outputs, though not at 512 outputs of 2,048 to 16,384
+terms. On the RTX 5070 they lost every one of the 27 cells at 256, 512 and
+1,024 outputs, taking 1.08 to 7.2 times the tree's time. The GPUs agree only
+at 768 outputs of 128 terms (1.52 and 1.14), one cell off the grid. Off the
+grid on this GPU (`probe/stride`), the tree's loss grows with the input's
+size, with a bump at exactly 1,024 outputs, so the 4 KiB row stride is not
+the whole cause.
