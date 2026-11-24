@@ -345,6 +345,18 @@ void fold_model_cases() {
     check(kept == (draws <= 12), "tanh of " + std::to_string(draws) + " draws, each its own way of knowing, " +
                                      (draws <= 12 ? "fits the graph's 12" : "takes abs instead"));
   }
+  for (float pick : {0.0f, 1.0f}) {
+    std::ostringstream discard;
+    Graph g{HostRandom(20261124), {}, discard};
+    g.literal_call = [](const MathFunction &m, const HostTensor &x, const HostTensor &y) { return host_map(x, y, m.host); };
+    const auto u = g.add(stateless_uniform(tensor(1.0f), {13}, 0), host_uniform(1.0f, 0, {13}), zero_bound({13}),
+                         "uniform", Kind::Random);
+    const HostTensor mask{{13}, std::vector<float>(13, pick)};
+    const auto m = g.add(std::make_shared<Tensor>(mask.shape, mask.values), mask, zero_bound(mask.shape), "mask",
+                         Kind::Copy);
+    check(g.math(f, g.select(m, g.constant(c), u)).tensor->op == Op::ABS,
+          "tanh(where(m, c, 13 draws)) takes abs whichever side the mask picks");
+  }
   std::cout << "fold model: references follow the measured fold, for a compiler that never folds, folds to the "
                "correctly rounded value or folds to another value" << std::endl;
 }

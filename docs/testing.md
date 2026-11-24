@@ -1072,12 +1072,15 @@ literal one at every fold point, and the result must match one of them bit
 for bit. A fold changes the arguments of later calls, so each combination
 finds its own later fold points. A case with more than 12 fold points, 4096
 combinations, fails as a limit of the fuzzer. So the generator gives a graph's
-math steps 12 ways of knowing in all, counted on the argument's elements
-whatever this build folded: a step whose argument would take more computes
-`abs` instead, which every compiler evaluates exactly. Of 100,000 fresh graphs
-of 16 steps it changes 159 and no registered or pinned case; with every known
-call fed to fold to another value, none exceeds 12 fold points, where 27 of
-20,000 did without it. Fold points are tracked for
+math steps 12 classes of known value in all: a class is a constant, a padding
+cell, a draw element or an elementwise result of classes, each of one value in
+any build. They are counted from the graph alone, never its values, with
+either side of a pick, so every rebuild of a case draws the same graph; only
+the tie of a minimum or maximum, which needs equal bits, goes uncounted. A
+step whose argument would take more computes `abs` instead, which every
+compiler evaluates exactly. Of 100,000 fresh graphs of 16 steps it changes 260
+and no registered or pinned case; with every known call fed to fold to
+another value, none exceeds 12 fold points, where 27 of 20,000 did without it. Fold points are tracked for
 every library call: `pow` in C's references, every function in LLVM's, and
 the GPU graphs'. None of the 16 graphs from seed 20261023 has one on C or
 LLVM. The test prints the fold points it found in C's and LLVM's references.
@@ -1157,7 +1160,8 @@ must give `cos` of the read or folded `sin` and the folded `cos` of the folded
 `sin`, never the folded `cos` of the read one. `sin(p + transpose(p))`, for
 `p` padded above and below, must keep its four corners apart: (top, bottom)
 and (bottom, top) are different ways of knowing. `tanh` of 12 draws must fit
-the graph's budget, and of 13 must take `abs`.
+the graph's budget, and of 13 must take `abs`, as must `tanh(where(m, c, u))`
+of 13 draws whichever side the mask picks.
 Each LLVM kernel must also match one of the references built from clang's
 measured folds. With elements keyed by bits, as before #184, the first case
 fails. Last, `sin` of 64 rows padded with `c` at both ends and summed, over
