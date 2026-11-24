@@ -252,10 +252,12 @@ StageSchedule cuda_reduction(const StagePlan &stage, const Stored &stored, std::
   if (r.outputs && r.terms >= cuda_tree_min_terms && !strided) {
     int threads = 32, blocks = 1;
     const bool narrow = !r.trailing && r.outputs >= cuda_strided_narrow_tree_outputs;
-    // Sums over few outputs ran faster with half the threads on an RTX 3060 Ti
-    // and an RTX 5070; min and max were not timed.
-    const std::uint64_t cap = r.sums && r.outputs <= cuda_tree_few_outputs ? cuda_few_output_tree_threads
-                                                                            : cuda_tree_threads;
+    // Sums of a stored input over few outputs ran faster with half the threads
+    // on an RTX 3060 Ti and an RTX 5070; min, max and fused producers were not
+    // timed.
+    const std::uint64_t cap = r.sums && !fused && r.outputs <= cuda_tree_few_outputs
+                                  ? cuda_few_output_tree_threads
+                                  : cuda_tree_threads;
     while (!narrow && threads < 1024 && r.outputs * threads * 2 <= cap &&
            std::uint64_t(threads) * 16 <= r.terms)
       threads *= 2;

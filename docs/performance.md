@@ -2267,7 +2267,7 @@ A tree starts with 32 lanes per output. The lanes double while
 `outputs * lanes * 2 <= cap` and `lanes * 16 <= terms`, up to 1024; at 1024
 lanes, the blocks double up to 32 under the same two limits with
 `lanes * blocks` in place of `lanes`. The cap is 65,536, and 32,768 for a sum
-or mean of 64 or fewer outputs. A tree over other than trailing axes
+or mean of a stored input, no fused producer, over 64 or fewer outputs. A tree over other than trailing axes
 with 256 or more outputs keeps 32 lanes. The sizes aim for about 64K threads
 in flight, 32K for a sum over few outputs, with at least 8 terms per lane.
 
@@ -2313,12 +2313,12 @@ RTX 3060 Ti
   blocks won most of those sums at 512 and 1,024 outputs on the RTX 3060 Ti,
   by up to 3.92, and lost all 27 on an RTX 5070, the faster of the two
   block sizes taking 1.08 to 7.2 times the tree's time.
-- `cuda_few_output_tree_threads`, 32,768, for sums and means of at most
-  `cuda_tree_few_outputs`, 64, outputs. In the shape map the half cap ran
+- `cuda_few_output_tree_threads`, 32,768, for sums and means of a stored
+  input over at most `cuda_tree_few_outputs`, 64, outputs. In the shape map the half cap ran
   all 20 such sums it changes faster on both GPUs, in 0.66 to 0.99 of the
   time on the RTX 3060 Ti and 0.56 to 0.99 on the RTX 5070. Above 64 outputs
-  it ran an RTX 5070 sum up to 1.09 times slower, and min and max were not
-  timed.
+  it ran an RTX 5070 sum up to 1.09 times slower, and min, max and sums of
+  a fused producer were not timed.
 
 The largest difference between a tree and the strict sum was 0.205 of the
 bound `2 n u sum|x|`, and the 1,048,575-term sum differed by 1,423 ulps of

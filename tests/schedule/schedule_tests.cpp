@@ -2341,6 +2341,9 @@ static void tree_policy() {
   check(only(plan(reduce(t({32, 16384}), ReduceKind::Max, std::vector<int>{1}), genType::CUDA, M::Default)).schedule ==
             tree_reduction_schedule(1024, 2),
         "a max over few outputs keeps the full tree; only sums took half the threads");
+  check(only(plan(sum(exp(t({32, 16384})), {1}), genType::CUDA, M::Default)).schedule ==
+            tree_reduction_schedule(1024, 2),
+        "a sum of a fused producer over few outputs keeps the full tree; only stored inputs took half");
   const auto &strided = only(plan(sum(t({64, 2048}), {0}), genType::CUDA, M::Default));
   check(!groups_steps(strided.schedule) && block_local(strided.schedule) &&
             strided.reason == "strided reduction keeps coalesced scalar loads, in 32-thread blocks",

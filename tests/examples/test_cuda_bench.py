@@ -111,11 +111,12 @@ def reduction_schedule(stage, policy):
     blocks32 = summed and outputs and terms and outputs <= 4096 and outputs % 32 == 0
     strided_blocks32 = blocks32 and not stage['prologue'] and terms < 128
     if outputs and terms >= 32 and (trailing or (outputs <= 1024 and not strided_blocks32)):
+        cap = 32768 if summed and not stage['prologue'] and outputs <= 64 else 65536
         lanes = 32
-        while (trailing or outputs < 256) and lanes < 1024 and outputs * lanes * 2 <= 65536 and lanes * 16 <= terms:
+        while (trailing or outputs < 256) and lanes < 1024 and outputs * lanes * 2 <= cap and lanes * 16 <= terms:
             lanes *= 2
         blocks = 1
-        while lanes == 1024 and blocks < 32 and outputs * lanes * blocks * 2 <= 65536 and \
+        while lanes == 1024 and blocks < 32 and outputs * lanes * blocks * 2 <= cap and \
                 lanes * blocks * 16 <= terms:
             blocks *= 2
         per_block = 8 if lanes == 32 else 1

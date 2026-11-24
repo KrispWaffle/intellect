@@ -246,8 +246,8 @@ keep 32-thread blocks. Before and after, each GPU in one window
 | 131,072 | scalar | 25.285 → 23.849 | 0.94 | 8.897 → 4.098 | 0.46 |
 | 262,144 | scalar | 46.630 → 45.168 | 0.97 | 16.956 → 7.300 | 0.43 |
 
-**Adopted: half the tree's thread cap for a sum or mean of 64 or fewer
-outputs** (`cuda_few_output_tree_threads`, 32,768 in place of 65,536). It
+**Adopted: half the tree's thread cap for a sum or mean of a stored input
+over 64 or fewer outputs** (`cuda_few_output_tree_threads`, 32,768 in place of 65,536). It
 changes 20 cells of the grid, and both GPUs ran every one of them faster by
 more than the spread: on the RTX 3060 Ti in 0.66 to 0.99 of Default's time,
 598.0 to 570.8 us in all (`rtx3060ti/`), and on the RTX 5070 in 0.56 to
@@ -255,8 +255,8 @@ more than the spread: on the RTX 3060 Ti in 0.66 to 0.99 of Default's time,
 numbers, not from a bar set before them: above 64 outputs the RTX 5070 ran
 nine of the 28 changed cells slower by more than the spread, three of them
 by more than 5% (1.05 to 1.09: trailing sums of 512 x 1,024, 128 x 4,096
-and 256 x 2,048), and the grid has no cell between 64 and 128 outputs. Min and max keep the full cap, since only sums were
-timed.
+and 256 x 2,048), and the grid has no cell between 64 and 128 outputs. Min, max and sums of a fused producer keep the full
+cap, since only sums of a stored input were timed.
 
 **The branch over the whole grid** (`after/`, a `recipe1` pass at the final
 recipe). Exactly the 26 cells above changed plan: 20 half-cap trees and 6
