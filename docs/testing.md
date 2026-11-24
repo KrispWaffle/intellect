@@ -1033,9 +1033,11 @@ arguments are literals must give it at every one. With clang 21 and glibc
 2.43 it differed from the call's own value at 18 arguments of `log`, 24 of
 `sin` and 30 of `cos`. NVRTC's value is neither the device's nor correctly
 rounded at some arguments (case 3215969813 [below](#a-seed-that-finds-a-bug)),
-so on CUDA and Nerve the fuzzer takes it from a Baseline kernel that has each
+so on CUDA and Nerve the fuzzer takes it from a kernel that has each
 argument as a literal, one kernel per math step for the arguments the case
-has not met before.
+has not met before. The test writes that kernel's CUDA source itself, the
+call the renderer emits with the argument's bits, so a renderer bug in a call
+of constants cannot become its own reference.
 
 A kernel knows a value whose only leaves are constants, such as a constant or
 a `stateless_uniform` draw from a constant seed, and a padding fill. On some
@@ -1108,6 +1110,9 @@ of the generator's arguments where `in_double` differs from glibc's `sinf`,
 folded reference must change every element but the first. In
 `sin(maximum(x, c))`, the input is `c - 1` except `x[0] = c`, a tie: that
 element must fold apart from the others, so the case has two fold points.
+In `sin(maximum(pad(x, c), c))` with every input below `c`, each end of the
+padding ties with the constant and must stay a fold point of its own: three
+in all.
 Each LLVM kernel must match one of its references. With elements keyed by
 bits, as before #184, the first case fails. Last, `sin` of 64 rows padded
 with `c` at both ends and summed, over 67 and 202 terms, under Baseline and
@@ -1173,8 +1178,8 @@ different orders fail. The reference is rebuilt in those orders, reusing the
 device's math values for arguments that did not change. A kernel that adds a
 planned tree's 64 terms in sequence must fail. Each fold point ([Compiler regression tests](#compiler-regression-tests))
 doubles the combinations on CUDA and Nerve, where the call's result is the
-device's and the folded one is a Baseline kernel's with the arguments as
-literals, also within the function's bound of glibc's. WebGPU compares every output after a math function within a bound,
+device's and the folded one is a kernel's with the arguments as literals,
+also within the function's bound of glibc's. WebGPU compares every output after a math function within a bound,
 so its graphs track no fold points. The test prints the choice
 points and fold points, the references rebuilt, and the outputs whose bits
 the plan's order or a fold changed.
@@ -1279,21 +1284,22 @@ allow the reference summed as a tree, `2.6e-6` from the sequential one.
 
 Then CUDA and Nerve measure NVRTC's folds. `tanh` and `erf` run over the
 generator's 2,001 arguments `k / 7 / 64` in a Baseline kernel that reads
-them and in kernels that have them as literals, 64 to a kernel, as the
-fuzzer computes a fold point's value, and the test prints how many differ
-and how many of those are correctly rounded. Each function must differ
+them and in the written kernels that have them as literals, 64 to a kernel,
+as the fuzzer computes a fold point's value, and the test prints how many
+differ and how many of those are correctly rounded. Each function must differ
 somewhere, or the fold path would go unchecked. Up to four differing
-arguments run again in a kernel of one call, which must give the batched
-value. Then `f(c)` of one constant, where NVRTC's value is not correctly
-rounded if there is such an argument, must match its fold point's reference,
-and the same kernel with the call 1 ulp high must fail. Last, `f` of 64
+arguments run again in a rendered kernel of one call of a constant, which
+must give the written kernel's value. Then `f(c)` of one constant, where
+NVRTC's value is not correctly rounded if there is such an argument, must
+match its fold point's reference, and the same kernel with the call 1 ulp
+high, or 2 where 1 would give the device's value, must fail. Last, `f` of 64
 rows padded with that constant at both ends and summed, over 67 and 202
 terms, under Baseline and Default: each end of the padding must be a fold
 point of its own, and the kernel must match one of the four references.
 On the RTX 5070 with NVRTC 12.8, `tanh` differs at 126 arguments, 66 of them
 correctly rounded, and `erf` at 36, 14 of them; the constants are
 `-964 / 7 / 64` for `tanh` and `-600 / 7 / 64` for `erf`, where NVRTC's
-value is 1 ulp below the device's, which is correctly rounded. The Baseline
+value is 1 ulp above the device's, which is correctly rounded. The Baseline
 sum of `tanh` matches the reference that folds the first term of each row
 and not the last: the loop's first iteration knows the index that puts the
 term in the padding. With one fold point for both ends, as before #184, the

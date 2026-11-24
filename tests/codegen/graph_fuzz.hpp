@@ -491,8 +491,8 @@ struct Graph {
   // A compiler may know an element in one copy of the code and not in
   // another: NVRTC folds a padded row's first term in the loop's first
   // iteration and not its last. Each way a copy may know a value gets its own
-  // id. A minimum or maximum of equal bits, one operand known, picks by its
-  // kernel's comparison, which a compiler that knows one operand may rewrite.
+  // id. A minimum or maximum of equal bits known in different ways picks by
+  // its kernel's comparison, which a compiler that knows an operand may rewrite.
   const HostTensor &known_elements(const Tensor &t) {
     if (const auto found = knowns.find(&t); found != knowns.end()) return found->second;
     HostTensor out{t.shape, std::vector<float>(host_count(t.shape), read)};
@@ -515,7 +515,7 @@ struct Graph {
       each([&](const std::vector<int> &at) {
         const float x = host_at_broadcast(a, at), y = host_at_broadcast(b, at);
         const float kx = host_at_broadcast(ka, at), ky = host_at_broadcast(kb, at);
-        if ((kx == read) != (ky == read) && std::bit_cast<uint32_t>(x) == std::bit_cast<uint32_t>(y)) {
+        if (kx != ky && std::bit_cast<uint32_t>(x) == std::bit_cast<uint32_t>(y)) {
           const auto tie = ties.find({kx, ky});
           return tie != ties.end() ? tie->second : ties.emplace(std::pair{kx, ky}, fresh()).first->second;
         }
@@ -927,17 +927,6 @@ inline std::vector<float> input_values() {
   std::vector<float> x;
   for (int k = -1000; k <= 1000; ++k) x.push_back(static_cast<float>(k) / 7.0f / 64.0f);
   return x;
-}
-
-inline TensorPtr literal_calls(const MathFunction &f, const HostTensor &x, const HostTensor &y) {
-  const size_t n = x.values.size();
-  auto at = [&](size_t i) { return f.op(tensor(x.values[i]), tensor(y.values[i])); };
-  TensorPtr out = at(n - 1);
-  std::vector<float> index(n);
-  for (size_t i = 0; i < n; ++i) index[i] = static_cast<float>(i);
-  const auto position = std::make_shared<Tensor>(std::vector<int>{static_cast<int>(n)}, index);
-  for (size_t i = n - 1; i-- > 0;) out = where(equal(position, tensor(static_cast<float>(i))), at(i), out);
-  return n == 1 ? reshape(out, {1}) : out;
 }
 
 inline std::vector<std::vector<size_t>> planned_sum_orders(const KernelPlan &plan, const Graph &graph) {

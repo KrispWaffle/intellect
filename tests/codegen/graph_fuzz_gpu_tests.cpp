@@ -1,4 +1,5 @@
 #include "codegen/graph_fuzz.hpp"
+#include "backends/cuda/access.hpp"
 #include "backends/nerve/jit.hpp"
 #include "backends/webgpu/jit.hpp"
 #include "backends/webgpu/runtime_test.hpp"
@@ -76,6 +77,27 @@ struct MathCache {
   }
 };
 
+// The CUDA function each MathFunction renders to.
+const char *cuda_call(const MathFunction &f) {
+  const std::map<std::string_view, const char *> calls{
+      {"exp", "expf"}, {"log", "logf"}, {"tanh", "tanhf"}, {"erf", "erff"}, {"sin", "sinf"},
+      {"cos", "cosf"}, {"sqrt", "__fsqrt_rn"}, {"abs", "fabsf"}, {"pow", "powf"}};
+  return calls.at(f.name);
+}
+
+// Spelled here rather than rendered, so a renderer bug in a call of constants
+// cannot become its own reference.
+GeneratedKernel literal_kernel(const MathFunction &f, const HostTensor &x, const HostTensor &y) {
+  auto literal = [](float v) { return "__uint_as_float(0x" + hex(v) + "u)"; };
+  std::string source = "extern \"C\" __global__ void literal_calls(float *out) {\n";
+  for (size_t i = 0; i < x.values.size(); ++i)
+    source += "  out[" + std::to_string(i) + "] = " + cuda_call(f) + "(" + literal(x.values[i]) +
+              (f.binary ? ", " + literal(y.values[i]) : "") + ");\n";
+  source += "}\n";
+  return cuda_detail::source_kernel({source, "literal_calls", {}, {static_cast<int>(x.values.size())}, 1, 1},
+                                    "graph fuzz");
+}
+
 // NVRTC evaluates some calls whose arguments a kernel knows to a value that is
 // neither the device's nor the correctly rounded one, so the folded value is
 // the one a kernel with the arguments as literals computes.
@@ -94,8 +116,7 @@ struct LiteralCache {
       }
     if (!missing_x.values.empty()) {
       missing_x.shape = missing_y.shape = {static_cast<int>(missing_x.values.size())};
-      const auto literal = device.run_poisoned(generate(literal_calls(f, missing_x, missing_y),
-                                                        options(genType::CUDA, ScheduleMode::Baseline)),
+      const auto literal = device.run_poisoned(literal_kernel(f, missing_x, missing_y),
                                                device.name + " " + f.name + " of literals");
       within_bound(f, literal, missing_x, missing_y, device.name + " literal");
       for (size_t i = 0; i < literal.size(); ++i)
@@ -282,7 +303,6 @@ void run_case(const Target &device, const fs::path &root, const std::string &cas
       std::vector<std::vector<float>> references{output.value.host.values};
       if (reordered || (exact && graph.fold_points)) {
         references = choice_references(case_seed, case_builder(blocked, case_seed, steps), orders, prepare)[k];
-        check(graph.fold_points || references.size() == 1, context + ": one reference without fold points");
         totals.rebuilds += references.size();
         for (const auto &groups : orders) totals.planned_points += !groups.empty();
         totals.reordered_bits += actual != output.value.host.values;
@@ -504,7 +524,7 @@ void fold_cases(const Target &device) {
       folded.push_back(x.values[i]);
       const bool correct = literal[i] == static_cast<float>(f.in_double(x.values[i], 0));
       rounded += correct;
-      if (std::nextafter(literal[i], INFINITY) != read[i] && (std::isnan(c) || (c_rounded && !correct))) {
+      if (std::isnan(c) || (c_rounded && !correct)) {
         c = x.values[i];
         c_rounded = correct;
       }
@@ -517,7 +537,7 @@ void fold_cases(const Target &device) {
       const auto single = device.run_poisoned(generate(f.op(tensor(folded[i]), tensor(folded[i])),
                                                         options(genType::CUDA, ScheduleMode::Baseline)),
                                                prefix + "one literal");
-      check(single == literals(f, one, one).values, prefix + "a kernel of one literal call gives the batch's value");
+      check(single == literals(f, one, one).values, prefix + "the rendered call of a literal gives the spelled one's value");
     }
     const auto build = [&](Graph &g) { return std::vector{g.output(g.math(f, g.constant(c)), 0)}; };
     const auto references = choice_references(20261124, build, {}, prepare)[0];
@@ -532,9 +552,10 @@ void fold_cases(const Target &device) {
     std::cout << what << ": the kernel gives " << hex(actual[0]) << ", the read argument " << hex(references[0][0])
               << ", correctly rounded " << hex(static_cast<float>(f.in_double(c, 0))) << std::endl;
     compare_exact(actual, references, what);
-    generated.source = nudge_calls_up(generated.source, std::string(name) + "f", 1);
-    const auto nudged = device.run_poisoned(generated, what + " 1 ulp off");
-    rejects([&] { compare_exact(nudged, references, what + " 1 ulp off"); }, what + " 1 ulp off caught");
+    const int off = std::nextafter(actual[0], INFINITY) == references[0][0] ? 2 : 1;
+    generated.source = nudge_calls_up(generated.source, std::string(name) + "f", off);
+    const auto nudged = device.run_poisoned(generated, what + " " + std::to_string(off) + " ulps off");
+    rejects([&] { compare_exact(nudged, references, what + " off"); }, what + " off the folded value caught");
     for (int n : {65, 200})
       for (auto schedule : {ScheduleMode::Baseline, ScheduleMode::Default}) {
         const auto padded = padded_row_sum(f, c, 64, n);

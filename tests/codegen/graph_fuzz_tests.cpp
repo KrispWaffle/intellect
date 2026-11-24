@@ -157,6 +157,17 @@ void singleton_max_case(const fs::path &root, const fs::path &cc) {
   compare(execute(generate(out.tensor), cc, directory, "singleton-max"), out.host.values, 0, "singleton-max");
 }
 
+TensorPtr literal_calls(const MathFunction &f, const HostTensor &x, const HostTensor &y) {
+  const size_t n = x.values.size();
+  auto at = [&](size_t i) { return f.op(tensor(x.values[i]), tensor(y.values[i])); };
+  TensorPtr out = at(n - 1);
+  std::vector<float> index(n);
+  for (size_t i = 0; i < n; ++i) index[i] = static_cast<float>(i);
+  const auto position = std::make_shared<Tensor>(std::vector<int>{static_cast<int>(n)}, index);
+  for (size_t i = n - 1; i-- > 0;) out = where(equal(position, tensor(static_cast<float>(i))), at(i), out);
+  return n == 1 ? reshape(out, {1}) : out;
+}
+
 void clang_fold_case(const fs::path &root, const fs::path &cc, const fs::path &clang) {
   const auto directory = root / "clang-folds";
   fs::create_directories(directory);
@@ -198,9 +209,11 @@ void known_argument_cases(const fs::path &root, const fs::path &clang) {
   fs::create_directories(directory);
   const auto &sine = math_function("sin");
   const auto arguments = input_values();
-  const auto c = *std::ranges::find_if(arguments, [&](float a) {
+  const auto differs = std::ranges::find_if(arguments, [&](float a) {
     return static_cast<float>(sine.in_double(a, 0)) != sine.host(a, 0);
   });
+  check(differs != arguments.end(), "in_double differs from the library's sin at an input value");
+  const float c = *differs;
   auto references = [&](const std::function<Value(Graph &)> &build) {
     return choice_references(20261124, [&](Graph &g) { return std::vector{g.output(build(g), 0)}; }, {})[0];
   };
@@ -244,6 +257,19 @@ void known_argument_cases(const fs::path &root, const fs::path &clang) {
   check(std::ranges::any_of(maximum, [&](const auto &r) { return r[0] == maximum[0][0] && r[1] != maximum[0][1]; }),
         "the tie is folded apart from the constant's other elements");
   runs("sin(maximum(x, c))", tied, maximum);
+
+  const auto padded_tie = [&](Graph &g) {
+    auto x = g.input({1, 8});
+    for (float &v : x.host.values) v = c - 1;
+    x = g.add(std::make_shared<Tensor>(x.host.shape, x.host.values), x.host, x.bound, "input", Kind::Copy);
+    const std::vector<std::pair<int, int>> widths{{0, 0}, {1, 1}};
+    const auto padded = g.add(pad(x.tensor, widths, c), host_pad(x.host, widths, c), host_pad(x.bound, widths, 0.0f),
+                              "pad", Kind::Copy);
+    return g.math(sine, g.binary('M', padded, g.constant(c)));
+  };
+  check(references(padded_tie).size() == 8,
+        "sin(maximum(pad(x, c), c)) keeps each padding end apart from the constant: three fold points");
+  runs("sin(maximum(pad(x, c), c))", padded_tie, references(padded_tie));
   if (!clang.empty())
     for (int n : {65, 200})
       for (auto schedule : {ScheduleMode::Baseline, ScheduleMode::Default}) {
