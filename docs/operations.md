@@ -737,6 +737,11 @@ auto weights = nn::load(path, nn::HalfFloats::Keep, nn::Float32s::Keep, [](const
 });
 ```
 
+One expert of each kind dequantizes to the bits transformers'
+`Inkling2LoopDequantizeExperts` gives in float32, on the CPU, CUDA, Nerve and
+WebGPU
+([benchmarks/2026-11-24-inkling-dequantize](https://github.com/KrispWaffle/intellect/tree/main/benchmarks/2026-11-24-inkling-dequantize)).
+
 Kernels compute a quantized model like any float32 graph: the benchmark
 suite's SmolLM2 check decodes with u4 weights within 1e-4 of a double host
 forward pass on the same weights dequantized to float32, on the CPU, CUDA,

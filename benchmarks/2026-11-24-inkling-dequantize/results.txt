@@ -1,0 +1,93 @@
+$ intellect benchmarks/2026-11-24-inkling-dequantize/dequantize.cpp build/inkling/data --cpu
+model.llm.layers.0.mlp.experts.w13_weight: e2m1 [1,2304,2304], 2654208 bytes
+model.llm.layers.0.mlp.experts.w13_weight_amax: f32 [1], 4 bytes
+model.llm.layers.0.mlp.experts.w13_weight_outer_scale_denominator: f32 [1], 4 bytes
+model.llm.layers.0.mlp.experts.w13_weight_scale: e4m3 [1,2304,144], 331776 bytes
+model.llm.layers.0.mlp.experts.w2_weight: e2m1 [1,2304,1152], 1327104 bytes
+model.llm.layers.0.mlp.experts.w2_weight_amax: f32 [1], 4 bytes
+model.llm.layers.0.mlp.experts.w2_weight_outer_scale_denominator: f32 [1], 4 bytes
+model.llm.layers.0.mlp.experts.w2_weight_scale: e4m3 [1,2304,72], 165888 bytes
+model.llm.layers.20.mlp.experts.w13_weight: e4m3 [1,2304,2304], 5308416 bytes
+model.llm.layers.20.mlp.experts.w13_weight_scale: e8m0 [1,2304,72], 165888 bytes
+model.llm.layers.20.mlp.experts.w2_weight: e4m3 [1,2304,1152], 2654208 bytes
+model.llm.layers.20.mlp.experts.w2_weight_scale: e8m0 [1,2304,36], 82944 bytes
+loaded 12690448 bytes, 66686992 as float32
+model.llm.layers.0.mlp.experts.w13_weight [1,2304,2304]: 5308416 values, 0 differ
+model.llm.layers.0.mlp.experts.w2_weight [1,2304,1152]: 2654208 values, 0 differ
+model.llm.layers.20.mlp.experts.w13_weight [1,2304,2304]: 5308416 values, 0 differ
+model.llm.layers.20.mlp.experts.w2_weight [1,2304,1152]: 2654208 values, 0 differ
+codes.e2m1 [16]: 16 values, 0 differ
+codes.e4m3 [256]: 256 values, 0 differ
+codes.e8m0 [256]: 256 values, 0 differ; at 255 0x7fc00000 where the reference has 0x7f800001, as expected
+cpu: 0 values differ
+
+$ intellect benchmarks/2026-11-24-inkling-dequantize/dequantize.cpp build/inkling/data --cuda
+model.llm.layers.0.mlp.experts.w13_weight: e2m1 [1,2304,2304], 2654208 bytes
+model.llm.layers.0.mlp.experts.w13_weight_amax: f32 [1], 4 bytes
+model.llm.layers.0.mlp.experts.w13_weight_outer_scale_denominator: f32 [1], 4 bytes
+model.llm.layers.0.mlp.experts.w13_weight_scale: e4m3 [1,2304,144], 331776 bytes
+model.llm.layers.0.mlp.experts.w2_weight: e2m1 [1,2304,1152], 1327104 bytes
+model.llm.layers.0.mlp.experts.w2_weight_amax: f32 [1], 4 bytes
+model.llm.layers.0.mlp.experts.w2_weight_outer_scale_denominator: f32 [1], 4 bytes
+model.llm.layers.0.mlp.experts.w2_weight_scale: e4m3 [1,2304,72], 165888 bytes
+model.llm.layers.20.mlp.experts.w13_weight: e4m3 [1,2304,2304], 5308416 bytes
+model.llm.layers.20.mlp.experts.w13_weight_scale: e8m0 [1,2304,72], 165888 bytes
+model.llm.layers.20.mlp.experts.w2_weight: e4m3 [1,2304,1152], 2654208 bytes
+model.llm.layers.20.mlp.experts.w2_weight_scale: e8m0 [1,2304,36], 82944 bytes
+loaded 12690448 bytes, 66686992 as float32
+model.llm.layers.0.mlp.experts.w13_weight [1,2304,2304]: 5308416 values, 0 differ
+model.llm.layers.0.mlp.experts.w2_weight [1,2304,1152]: 2654208 values, 0 differ
+model.llm.layers.20.mlp.experts.w13_weight [1,2304,2304]: 5308416 values, 0 differ
+model.llm.layers.20.mlp.experts.w2_weight [1,2304,1152]: 2654208 values, 0 differ
+codes.e2m1 [16]: 16 values, 0 differ
+codes.e4m3 [256]: 256 values, 0 differ
+codes.e8m0 [256]: 256 values, 0 differ; at 255 0x7fc00000 where the reference has 0x7f800001, as expected
+cuda: 0 values differ
+
+$ intellect benchmarks/2026-11-24-inkling-dequantize/dequantize.cpp build/inkling/data --nerve
+model.llm.layers.0.mlp.experts.w13_weight: e2m1 [1,2304,2304], 2654208 bytes
+model.llm.layers.0.mlp.experts.w13_weight_amax: f32 [1], 4 bytes
+model.llm.layers.0.mlp.experts.w13_weight_outer_scale_denominator: f32 [1], 4 bytes
+model.llm.layers.0.mlp.experts.w13_weight_scale: e4m3 [1,2304,144], 331776 bytes
+model.llm.layers.0.mlp.experts.w2_weight: e2m1 [1,2304,1152], 1327104 bytes
+model.llm.layers.0.mlp.experts.w2_weight_amax: f32 [1], 4 bytes
+model.llm.layers.0.mlp.experts.w2_weight_outer_scale_denominator: f32 [1], 4 bytes
+model.llm.layers.0.mlp.experts.w2_weight_scale: e4m3 [1,2304,72], 165888 bytes
+model.llm.layers.20.mlp.experts.w13_weight: e4m3 [1,2304,2304], 5308416 bytes
+model.llm.layers.20.mlp.experts.w13_weight_scale: e8m0 [1,2304,72], 165888 bytes
+model.llm.layers.20.mlp.experts.w2_weight: e4m3 [1,2304,1152], 2654208 bytes
+model.llm.layers.20.mlp.experts.w2_weight_scale: e8m0 [1,2304,36], 82944 bytes
+loaded 12690448 bytes, 66686992 as float32
+model.llm.layers.0.mlp.experts.w13_weight [1,2304,2304]: 5308416 values, 0 differ
+model.llm.layers.0.mlp.experts.w2_weight [1,2304,1152]: 2654208 values, 0 differ
+model.llm.layers.20.mlp.experts.w13_weight [1,2304,2304]: 5308416 values, 0 differ
+model.llm.layers.20.mlp.experts.w2_weight [1,2304,1152]: 2654208 values, 0 differ
+codes.e2m1 [16]: 16 values, 0 differ
+codes.e4m3 [256]: 256 values, 0 differ
+codes.e8m0 [256]: 256 values, 0 differ; at 255 0x7fc00000 where the reference has 0x7f800001, as expected
+nerve: 0 values differ
+
+$ intellect benchmarks/2026-11-24-inkling-dequantize/dequantize.cpp build/inkling/data --webgpu
+WebGPU adapter: NVIDIA GeForce RTX 5070 (Vulkan, discrete GPU)
+model.llm.layers.0.mlp.experts.w13_weight: e2m1 [1,2304,2304], 2654208 bytes
+model.llm.layers.0.mlp.experts.w13_weight_amax: f32 [1], 4 bytes
+model.llm.layers.0.mlp.experts.w13_weight_outer_scale_denominator: f32 [1], 4 bytes
+model.llm.layers.0.mlp.experts.w13_weight_scale: e4m3 [1,2304,144], 331776 bytes
+model.llm.layers.0.mlp.experts.w2_weight: e2m1 [1,2304,1152], 1327104 bytes
+model.llm.layers.0.mlp.experts.w2_weight_amax: f32 [1], 4 bytes
+model.llm.layers.0.mlp.experts.w2_weight_outer_scale_denominator: f32 [1], 4 bytes
+model.llm.layers.0.mlp.experts.w2_weight_scale: e4m3 [1,2304,72], 165888 bytes
+model.llm.layers.20.mlp.experts.w13_weight: e4m3 [1,2304,2304], 5308416 bytes
+model.llm.layers.20.mlp.experts.w13_weight_scale: e8m0 [1,2304,72], 165888 bytes
+model.llm.layers.20.mlp.experts.w2_weight: e4m3 [1,2304,1152], 2654208 bytes
+model.llm.layers.20.mlp.experts.w2_weight_scale: e8m0 [1,2304,36], 82944 bytes
+loaded 12690448 bytes, 66686992 as float32
+model.llm.layers.0.mlp.experts.w13_weight [1,2304,2304]: 5308416 values, 0 differ
+model.llm.layers.0.mlp.experts.w2_weight [1,2304,1152]: 2654208 values, 0 differ
+model.llm.layers.20.mlp.experts.w13_weight [1,2304,2304]: 5308416 values, 0 differ
+model.llm.layers.20.mlp.experts.w2_weight [1,2304,1152]: 2654208 values, 0 differ
+codes.e2m1 [16]: 16 values, 0 differ
+codes.e4m3 [256]: 256 values, 0 differ
+codes.e8m0 [256]: 256 values, 0 differ; at 255 0x7fc00000 where the reference has 0x7f800001, as expected
+webgpu: 0 values differ
+
