@@ -1,0 +1,30 @@
+start pass 1 2026-11-24T01:14:45-08:00 load 3.00 2.59 1.17
+NVIDIA GeForce RTX 3060 Ti, 575.57.08
+add          block  128  nerve    59.79 us  libcuda graph    59.42 us  difference   0.37 us, 0.006 us per launch
+add_dynamic  block  128  nerve    60.21 us  libcuda graph    59.74 us  difference   0.47 us, 0.007 us per launch
+add_shared   block  128  nerve    61.93 us  libcuda graph    61.51 us  difference   0.42 us, 0.007 us per launch
+add_sync     block  128  nerve    59.71 us  libcuda graph    59.54 us  difference   0.17 us, 0.003 us per launch
+add_64       block   64  nerve    61.41 us  libcuda graph    61.31 us  difference   0.10 us, 0.002 us per launch
+add_256      block  256  nerve    59.03 us  libcuda graph    58.79 us  difference   0.24 us, 0.004 us per launch
+spin         block  128  nerve   140.17 us  libcuda graph   126.96 us  difference  13.20 us, 0.206 us per launch
+sum          block  128  nerve   130.85 us  libcuda graph   123.01 us  difference   7.83 us, 0.122 us per launch
+mean         block  128  nerve   152.58 us  libcuda graph   144.65 us  difference   7.93 us, 0.124 us per launch
+mean_64      block   64  nerve   185.00 us  libcuda graph   169.20 us  difference  15.80 us, 0.247 us per launch
+mean_256     block  256  nerve   143.00 us  libcuda graph   128.15 us  difference  14.85 us, 0.232 us per launch
+every round of every variant matched libcuda's result bit for bit from a poisoned output, and both counted every call
+end pass 1 2026-11-24T01:15:25-08:00 load 2.03 2.39 1.16
+start pass 2 2026-11-24T01:15:25-08:00 load 2.03 2.39 1.16
+NVIDIA GeForce RTX 3060 Ti, 575.57.08
+add          block  128  nerve    59.91 us  libcuda graph    59.85 us  difference   0.06 us, 0.001 us per launch
+add_dynamic  block  128  nerve    60.38 us  libcuda graph    60.15 us  difference   0.23 us, 0.004 us per launch
+add_shared   block  128  nerve    62.30 us  libcuda graph    62.08 us  difference   0.23 us, 0.004 us per launch
+add_sync     block  128  nerve    60.31 us  libcuda graph    59.96 us  difference   0.35 us, 0.005 us per launch
+add_64       block   64  nerve    62.80 us  libcuda graph    62.53 us  difference   0.27 us, 0.004 us per launch
+add_256      block  256  nerve    59.03 us  libcuda graph    59.30 us  difference  -0.27 us, -0.004 us per launch
+spin         block  128  nerve   141.24 us  libcuda graph   127.88 us  difference  13.36 us, 0.209 us per launch
+sum          block  128  nerve   131.80 us  libcuda graph   123.98 us  difference   7.82 us, 0.122 us per launch
+mean         block  128  nerve   153.79 us  libcuda graph   145.81 us  difference   7.97 us, 0.125 us per launch
+mean_64      block   64  nerve   185.32 us  libcuda graph   169.63 us  difference  15.70 us, 0.245 us per launch
+mean_256     block  256  nerve   143.16 us  libcuda graph   128.34 us  difference  14.82 us, 0.232 us per launch
+every round of every variant matched libcuda's result bit for bit from a poisoned output, and both counted every call
+end pass 2 2026-11-24T01:15:59-08:00 load 1.62 2.25 1.16
