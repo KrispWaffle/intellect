@@ -5,6 +5,7 @@
 #include <iostream>
 #include <limits>
 #include <map>
+#include <ranges>
 
 namespace fs = std::filesystem;
 namespace {
@@ -156,6 +157,107 @@ void singleton_max_case(const fs::path &root, const fs::path &cc) {
   compare(execute(generate(out.tensor), cc, directory, "singleton-max"), out.host.values, 0, "singleton-max");
 }
 
+std::vector<float> generator_arguments() {
+  std::vector<float> x;
+  for (int k = -1000; k <= 1000; ++k) x.push_back(static_cast<float>(k) / 7.0f / 64.0f);
+  return x;
+}
+
+// LLVM folds a library call whose arguments it knows in double with the
+// host's libm and rounds to float, which is in_double. Checked for every
+// function LLVM kernels call and C's powf, over the generator's arguments.
+void clang_fold_case(const fs::path &root, const fs::path &cc, const fs::path &clang) {
+  const auto directory = root / "clang-folds";
+  fs::create_directories(directory);
+  struct Call { genType backend; const char *name; float exponent; };
+  for (Call c : {Call{genType::LLVM, "exp", 0}, {genType::LLVM, "log", 0}, {genType::LLVM, "tanh", 0},
+                 {genType::LLVM, "erf", 0}, {genType::LLVM, "sin", 0}, {genType::LLVM, "cos", 0},
+                 {genType::LLVM, "pow", 3}, {genType::LLVM, "pow", 1.5f}, {genType::C, "pow", 1.5f}}) {
+    if (c.backend == genType::LLVM && clang.empty()) continue;
+    const auto &f = math_function(c.name);
+    auto x = generator_arguments();
+    if (f.positive) for (float &v : x) v = std::fabs(v) + 0.25f;
+    std::ostringstream what_stream;
+    what_stream << (c.backend == genType::C ? "c " : "llvm ") << c.name;
+    if (f.binary) what_stream << " ^" << c.exponent;
+    const auto what = what_stream.str();
+    size_t folded = 0;
+    for (size_t at = 0; at < x.size(); at += 256) {
+      HostTensor part{{}, {x.begin() + static_cast<ptrdiff_t>(at), x.begin() + static_cast<ptrdiff_t>(std::min(x.size(), at + 256))}};
+      part.shape = {static_cast<int>(part.values.size())};
+      const auto exponent = HostTensor{part.shape, std::vector<float>(part.values.size(), c.exponent)};
+      GenerateOptions go{c.backend};
+      go.schedule = ScheduleMode::Baseline;
+      const auto literal = execute(generate(literal_calls(f, part, exponent), go), c.backend == genType::C ? cc : clang,
+                                   directory, what + " of literals");
+      for (size_t i = 0; i < literal.size(); ++i) {
+        const float a = part.values[i], b = exponent.values[i];
+        check(std::bit_cast<uint32_t>(literal[i]) == std::bit_cast<uint32_t>(static_cast<float>(f.in_double(a, b))),
+              what + "(" + hex(a) + ") of a literal is in_double rounded to float");
+        folded += std::bit_cast<uint32_t>(literal[i]) != std::bit_cast<uint32_t>(f.host(a, b));
+      }
+    }
+    std::cout << what << " of " << x.size() << " literal arguments: in_double at all, the library call's value at "
+              << x.size() - folded << std::endl;
+  }
+}
+
+// A fold point covers the elements a kernel may know, not every element
+// whose bits a constant shares.
+void known_argument_cases(const fs::path &root, const fs::path &clang) {
+  const auto directory = root / "known-arguments";
+  fs::create_directories(directory);
+  const auto &sine = math_function("sin");
+  const auto arguments = generator_arguments();
+  const auto c = *std::ranges::find_if(arguments, [&](float a) {
+    return static_cast<float>(sine.in_double(a, 0)) != sine.host(a, 0);
+  });
+  auto references = [&](const std::function<Value(Graph &)> &build) {
+    return choice_references(20261124, [&](Graph &g) { return std::vector{g.output(build(g), 0)}; }, {})[0];
+  };
+  auto equal_input = [&](Graph &g) {
+    auto x = g.input({1, 8});
+    for (float &v : x.host.values) v = c - 1;
+    x.host.values[0] = c;
+    return g.add(std::make_shared<Tensor>(x.host.shape, x.host.values), x.host, x.bound, "input", Kind::Copy);
+  };
+  auto runs = [&](const std::string &what, const std::function<Value(Graph &)> &build,
+                  const std::vector<std::vector<float>> &candidates) {
+    if (clang.empty()) return;
+    std::ostringstream discard;
+    Graph g{HostRandom(20261124), {}, discard};
+    GenerateOptions go{genType::LLVM};
+    const auto actual = execute(generate(build(g).tensor, go), clang, directory, what);
+    compare(actual, *std::ranges::min_element(candidates, {}, [&](const auto &r) { return max_ulps(actual, r); }), 0,
+            what + " on LLVM");
+  };
+
+  const auto picked = [&](Graph &g) {
+    const auto x = equal_input(g);
+    HostTensor mask{{1, 8}, {1, 0, 0, 0, 0, 0, 0, 0}};
+    const auto m = g.add(std::make_shared<Tensor>(mask.shape, mask.values), mask, zero_bound(mask.shape), "mask",
+                         Kind::Copy);
+    return g.math(sine, g.select(m, x, g.constant(c)));
+  };
+  const auto where = references(picked);
+  check(where.size() == 2, "sin(where(m, x, c)) has one fold point");
+  check(where[1][0] == where[0][0], "an input element equal to the constant is not folded");
+  check(std::ranges::all_of(std::views::iota(size_t{1}, size_t{8}), [&](size_t i) { return where[1][i] != where[0][i]; }),
+        "the constant's elements are folded");
+  runs("sin(where(m, x, c))", picked, where);
+
+  const auto tied = [&](Graph &g) {
+    const auto x = equal_input(g);
+    return g.math(sine, g.binary('M', x, g.constant(c)));
+  };
+  const auto maximum = references(tied);
+  check(maximum.size() == 4, "sin(maximum(x, c)) with x[0] == c has a fold point for the tie and one for the rest");
+  check(std::ranges::any_of(maximum, [&](const auto &r) { return r[0] == maximum[0][0] && r[1] != maximum[0][1]; }),
+        "the tie is folded apart from the constant's other elements");
+  runs("sin(maximum(x, c))", tied, maximum);
+  std::cout << "known arguments: sin(" << hex(c) << ") of a constant and of an input element of its bits" << std::endl;
+}
+
 struct Totals {
   size_t family_graphs[static_cast<size_t>(Step::Count)]{};
   size_t runs = 0, asm_rejections = 0, choice_points = 0, planned_points = 0, fold_points = 0, llvm_fold_points = 0,
@@ -190,7 +292,7 @@ void run_case(const fs::path &root, const fs::path &cc, const fs::path &clang, c
     auto found = references.find(key);
     if (found == references.end())
       found = references
-                  .emplace(key, choice_references(blocked, case_seed, steps, orders,
+                  .emplace(key, choice_references(case_seed, case_builder(blocked, case_seed, steps), orders,
                                                   library_math ? std::function<void(Graph &)>{} : c_kernel_math))
                   .first;
     return found->second;
@@ -288,6 +390,8 @@ int main(int argc, char **argv) {
     sequential_split_case(root, cc);
     relu_maximum_case(root, cc);
     singleton_max_case(root, cc);
+    clang_fold_case(root, cc, clang);
+    known_argument_cases(root, clang);
     constexpr int kinds = static_cast<int>(Step::Count);
     Totals totals;
     run_case(root, cc, clang, "pinned-seed-632188619", false, 632188619, 16, totals);
