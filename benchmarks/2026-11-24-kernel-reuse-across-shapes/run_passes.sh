@@ -20,7 +20,7 @@ while ! { echo $$ > "$wanted.$$" && ln "$wanted.$$" "$wanted" 2>/dev/null; }; do
   sleep 30
 done
 rm -f "$wanted.$$"
-flock /tmp/intellect-quiet.lock sh -c '
+flock /tmp/intellect-quiet.lock sh -ec '
   {
     date -u +%Y-%m-%dT%H:%MZ
     grep -m1 "model name" /proc/cpuinfo

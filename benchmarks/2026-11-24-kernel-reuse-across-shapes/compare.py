@@ -14,7 +14,8 @@ stage. A stage matches at one of three levels:
 
 A module matches when every stage and every kernel's prelude does: the cache
 keys a whole module, and a CPU program compiles as one. A stage that differs
-even when numbered is classified by the first line that differs.
+even when numbered is classified by its first differing line, at the base
+size and twice it, and the first stage of each kind is printed as an example.
 """
 import collections
 import pathlib
@@ -22,7 +23,9 @@ import re
 import sys
 
 STAGE = re.compile(r"^void (\w+)_stage_(\d+)\(", re.M)
-LOCAL = re.compile(r"\b(tmp|idx|acc|start|i|lo|hi|t)(\d+)\b")
+LOCAL = re.compile(r"\b(tmp|idx|acc|start|i|lo|hi|t)(\d+)(?=_|\b)")
+TOKEN = re.compile(r"0x[0-9a-fA-F.]+p[-+]?\d+f?|\d+\.?\d*(?:e[-+]?\d+)?f?|\w+|\S")
+FLOAT = re.compile(r"0x.*p.*|.*[.e].*f|\d+f")
 
 
 def kernels(directory):
@@ -59,28 +62,29 @@ def numbered(text):
     return LOCAL.sub(rename, text)
 
 
-def kind(a, b):
-    la, lb = a.splitlines(), b.splitlines()
-    if len(la) != len(lb):
-        return "structure: different statements"
-    for x, y in zip(la, lb):
-        if x == y:
-            continue
-        tx, ty = re.findall(r"[\w.]+|\S", x), re.findall(r"[\w.]+|\S", y)
-        if len(tx) != len(ty):
-            return "structure: different statements"
-        if "main_end" in x or "tail_" in x:
-            return "whole: tail split constant"
-        if x.lstrip().startswith("for ("):
-            return "loop bound: extent in a for"
-        if x.lstrip().startswith("if ("):
-            return "guard: extent in a condition"
-        if any(re.fullmatch(r"[\d.]+e?[-+]?\d*f", t) for t, u in zip(tx, ty) if t != u):
-            return "folded: float constant from a size"
-        if re.match(r"\s*int ", x):
-            return "index: stride or divisor in index arithmetic"
-        return "other: " + x.strip()[:60]
-    return "identical"
+def first_difference(a, b):
+    for x, y in zip(a.splitlines(), b.splitlines()):
+        if x != y:
+            return x, y
+    return None
+
+
+def kind(x, y):
+    tx, ty = TOKEN.findall(x), TOKEN.findall(y)
+    if len(tx) != len(ty):
+        return "different statements"
+    line = x.lstrip()
+    if "main_end" in x or "tail_" in x:
+        return "the tail split constant"
+    if line.startswith("for ("):
+        return "an extent in a loop bound"
+    if line.startswith("if ("):
+        return "an extent in a condition"
+    if line.startswith("float ") and any(FLOAT.fullmatch(t) for t, u in zip(tx, ty) if t != u):
+        return "a float constant folded from a size"
+    if line.startswith("int "):
+        return "a stride or divisor in index arithmetic"
+    return "another constant"
 
 
 def main():
@@ -90,6 +94,7 @@ def main():
         workload, _, size = d.name.rpartition("-")
         runs[workload][int(size)] = kernels(d)
     kinds = collections.defaultdict(collections.Counter)
+    examples = {}
     print("| Workload | Sizes | Kernels | Stages | Raw | Named | Numbered | Stage bytes, numbered | Module, numbered |")
     print("|---|---|---:|---:|---:|---:|---:|---:|---|")
     for workload, by_size in runs.items():
@@ -106,8 +111,8 @@ def main():
                 pb, sb, _ = split(nb, bb)
                 if len(sa) != len(sb):
                     count["stages"] += max(len(sa), len(sb))
-                    if other == sizes[1]:
-                        kinds[workload]["structure: different stage count"] += 1
+                    if other == 2 * base:
+                        kinds[workload]["a different stage count"] += 1
                     continue
                 kernel_same = numbered(named(pa, na)) == numbered(named(pb, nb))
                 for x, y in zip(sa, sb):
@@ -120,19 +125,33 @@ def main():
                     count["numbered"] += mx == my
                     count["same bytes"] += len(x) if mx == my else 0
                     kernel_same &= mx == my
-                    if mx != my and other == sizes[1]:
-                        kinds[workload][kind(mx, my)] += 1
+                    if mx != my and other == 2 * base:
+                        x_line, y_line = first_difference(mx, my) or ("", "")
+                        k = kind(x_line, y_line)
+                        kinds[workload][k] += 1
+                        examples.setdefault(k, (workload, na, nb, x_line.strip(), y_line.strip()))
                 count["kernels"] += kernel_same
             module = "matches" if count["kernels"] == len(a) else "differs"
             print(f"| {workload} | {base}, {other} | {len(a)} | {count['stages']} | {count['raw']} | "
                   f"{count['named']} | {count['numbered']} | {100 * count['same bytes'] / count['bytes']:.0f}% | {module} |")
     print()
     every = sorted({k for c in kinds.values() for k in c})
-    print("What differs first in each stage that differs when numbered, at the first two sizes:")
+    print("What differs first in each stage that differs when numbered, at the base size and twice it:")
     print()
     print("| What differs | " + " | ".join(kinds) + " |")
     print("|---|" + "---:|" * len(kinds))
     for k in every:
         print(f"| {k} | " + " | ".join(str(c[k]) for c in kinds.values()) + " |")
+    print()
+    print("The first stage of each kind, numbered:")
+    for k in every:
+        workload, na, nb, x, y = examples[k]
+        print()
+        print(f"{k}, {workload}, `{na}` and `{nb}`:")
+        print()
+        print("```c")
+        print(x)
+        print(y)
+        print("```")
 
 main()

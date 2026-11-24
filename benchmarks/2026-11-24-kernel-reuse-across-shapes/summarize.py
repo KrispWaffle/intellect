@@ -1,48 +1,53 @@
 """Medians and ranges of first_call.csv, in ms.
 
-    python3 summarize.py first_call.csv > first_call.md
+    python3 summarize.py ROUNDS first_call.csv > first_call.md
 
-"other" is total minus graph, module, render and run: autograd, planning and
-the checks around them.
+Fails unless every workload has a miss and a hit row for each of ROUNDS rounds.
 """
 import collections
 import csv
 import statistics
 import sys
 
-rows = collections.defaultdict(list)
-order = []
-with open(sys.argv[1]) as f:
+WORKLOADS = ["mlp-forward", "attention-forward", "transformer-forward", "mlp-step", "transformer-step",
+             "smollm2-forward"]
+FIELDS = ["total_ms", "module_ms", "render_ms", "run_ms", "graph_ms"]
+
+rounds = int(sys.argv[1])
+rows = collections.defaultdict(dict)
+with open(sys.argv[2]) as f:
     for r in csv.DictReader(f):
         key = (r["workload"], r["cache"])
-        if r["workload"] not in order:
-            order.append(r["workload"])
-        values = {k: float(v) for k, v in r.items() if k.endswith("_ms")}
-        values["other_ms"] = values["total_ms"] - sum(
-            values[k] for k in ("graph_ms", "module_ms", "render_ms", "run_ms"))
-        rows[key].append(values)
-
-
-def cell(samples, field):
-    xs = sorted(s[field] for s in samples)
-    med = statistics.median(xs)
-    fmt = (lambda x: f"{x:.0f}") if med >= 10 else (lambda x: f"{x:.1f}")
-    return f"{fmt(med)} ({fmt(xs[0])} to {fmt(xs[-1])})"
-
-
-fields = ["total_ms", "module_ms", "render_ms", "other_ms", "run_ms", "graph_ms"]
-print("Median (range) of", len(rows[(order[0], "miss")]), "rounds, ms.")
-print()
-print("| Workload | Cache | Total | Module | Render | Autograd, plan | Run | Graph |")
-print("|---|---|---:|---:|---:|---:|---:|---:|")
-for w in order:
+        if r["round"] in rows[key]:
+            sys.exit(f"{key} round {r['round']} appears twice")
+        rows[key][r["round"]] = {k: float(r[k]) for k in FIELDS}
+for w in WORKLOADS:
     for cache in ("miss", "hit"):
-        print(f"| {w} | {cache} | " + " | ".join(cell(rows[(w, cache)], f) for f in fields) + " |")
+        if sorted(rows[(w, cache)]) != sorted(str(i) for i in range(rounds)):
+            sys.exit(f"{w} {cache} has rounds {sorted(rows[(w, cache)])}, not 0 to {rounds - 1}")
+
+
+def values(w, cache, field):
+    return sorted(s[field] for s in rows[(w, cache)].values())
+
+
+def cell(xs):
+    fmt = (lambda x: f"{x:,.0f}") if statistics.median(xs) >= 10 else (lambda x: f"{x:.1f}")
+    return f"{fmt(statistics.median(xs))} ({fmt(xs[0])} to {fmt(xs[-1])})"
+
+
+print(f"Median (range) of {rounds} rounds, ms.")
 print()
-print("| Workload | Module share of a miss | A hit's total as a share of a miss |")
+print("| Workload | Cache | First call | Module | Render, timed apart | Second call | Graph |")
+print("|---|---|---:|---:|---:|---:|---:|")
+for w in WORKLOADS:
+    for cache in ("miss", "hit"):
+        print(f"| {w} | {cache} | " + " | ".join(cell(values(w, cache, f)) for f in FIELDS) + " |")
+print()
+print("| Workload | Module share of a miss | Time a hit saves |")
 print("|---|---:|---:|")
-for w in order:
-    miss = statistics.median(s["total_ms"] for s in rows[(w, "miss")])
-    module = statistics.median(s["module_ms"] for s in rows[(w, "miss")])
-    hit = statistics.median(s["total_ms"] for s in rows[(w, "hit")])
-    print(f"| {w} | {100 * module / miss:.0f}% | {100 * hit / miss:.0f}% |")
+for w in WORKLOADS:
+    miss = statistics.median(values(w, "miss", "total_ms"))
+    module = statistics.median(values(w, "miss", "module_ms"))
+    hit = statistics.median(values(w, "hit", "total_ms"))
+    print(f"| {w} | {100 * module / miss:.0f}% | {100 * (miss - hit) / miss:.0f}% |")

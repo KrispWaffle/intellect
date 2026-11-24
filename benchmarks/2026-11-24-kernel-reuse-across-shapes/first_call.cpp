@@ -4,24 +4,32 @@
 // Each round takes a fresh cache directory, makes the first call at the
 // workload's first size (untimed, so clang and the CPU scan are warm), then
 // times the first call at its second size twice: a miss, then a hit on the
-// record the miss stored. The second call at that size, which reuses
-// everything, gives the run time. Prints one CSV row per timed call:
+// record the miss stored. A miss must add a record to the cache directory and
+// a hit must leave every record's inode as it was, since a store renames a new
+// file into place. The second call at that size, which reuses everything, gives
+// the run time. Prints one CSV row per timed call:
 //   workload,round,cache,total_ms,graph_ms,module_ms,render_ms,run_ms
-// graph is the user's graph construction (the function's trace for jit()),
-// module the build or load of the native module, render a second rendering of
-// every kernel the call compiled; the rest of total is autograd and planning.
+// total is the first call; graph is the user's graph construction (the
+// function's trace for jit()); module the build or load of the native module,
+// which on a miss includes the JIT rendering each kernel again to check that it
+// may split the source; render a separate, later rendering of every kernel the
+// call compiled; run the second call.
 #include "intellect.hpp"
 #include "render/cstyle.hpp"
 #include "runtime/capture_hooks.hpp"
 #include "../../examples/training/mnist.hpp"
 #include "../../examples/training/transformer.hpp"
 #include "../../examples/webgpu/smollm.hpp"
+#include <algorithm>
 #include <bit>
 #include <chrono>
 #include <cmath>
 #include <filesystem>
 #include <functional>
 #include <iostream>
+#include <map>
+#include <span>
+#include <sys/stat.h>
 
 namespace fs = std::filesystem;
 using Clock = std::chrono::steady_clock;
@@ -61,6 +69,23 @@ double render_again() {
     if (generate_c(k.plan, k.kernel_name).source != k.source)
       throw std::runtime_error("rendering " + k.kernel_name + " again gave other source");
   return since(start);
+}
+
+std::map<std::string, ino_t> records(const fs::path &dir) {
+  std::map<std::string, ino_t> out;
+  if (fs::exists(dir))
+    for (const auto &entry : fs::directory_iterator(dir)) {
+      struct stat st;
+      if (entry.is_regular_file() && ::stat(entry.path().c_str(), &st) == 0)
+        out[entry.path().filename().string()] = st.st_ino;
+    }
+  return out;
+}
+
+bool same_bits(std::span<const float> a, std::span<const float> b) {
+  return std::equal(a.begin(), a.end(), b.begin(), b.end(), [](float x, float y) {
+    return std::bit_cast<std::uint32_t>(x) == std::bit_cast<std::uint32_t>(y);
+  });
 }
 
 T rows(int count, int classes) {
@@ -123,10 +148,7 @@ Phases jit_call(Build build, T input, const CompileOptions &options) {
   p.run = since(start);
   const auto a = first[0]->values(), b = second[0]->values();
   p.result = checked({a.begin(), a.end()}, "the first call's output");
-  if (!std::equal(a.begin(), a.end(), b.begin(), b.end(), [](float x, float y) {
-        return std::bit_cast<std::uint32_t>(x) == std::bit_cast<std::uint32_t>(y);
-      }))
-    throw std::runtime_error("the second call gave other bits");
+  if (!same_bits(a, b)) throw std::runtime_error("the second call gave other bits");
   return p;
 }
 
@@ -137,20 +159,27 @@ Phases step(std::function<T()> loss_graph, std::function<std::vector<T>()> param
   const auto loss = loss_graph();
   p.graph = since(start);
   const auto params = parameters();
-  std::vector<float> before;
-  for (const auto &w : params) before.push_back(w->values()[0]);
+  auto snapshot = [&] {
+    std::vector<float> values;
+    for (const auto &w : params) values.push_back(w->values()[0]);
+    return values;
+  };
+  auto require_update = [&](const std::vector<float> &before, const char *which) {
+    if (snapshot() == before) throw std::runtime_error(std::string(which) + " changed no parameter");
+  };
+  const auto before = snapshot();
   nn::Adam optim{params, 0.001f};
   auto compiled = optim.compile(loss, options);
   const float first = compiled();
   p.total = since(start);
+  require_update(before, "the first step");
   p.module = module_ms;
   p.render = render_again();
+  const auto between = snapshot();
   start = Clock::now();
   compiled();
   p.run = since(start);
-  bool changed = false;
-  for (size_t i = 0; i < params.size(); ++i) changed |= params[i]->values()[0] != before[i];
-  if (!changed) throw std::runtime_error("the training step changed no parameter");
+  require_update(between, "the second step");
   p.result = checked({first}, "the first step's loss");
   return p;
 }
@@ -170,9 +199,10 @@ Phases one_kernel(std::function<T()> graph, const CompileOptions &options) {
   captured = {generated};
   p.render = render_again();
   start = Clock::now();
-  kernel.run();
+  const auto second = kernel.run();
   p.run = since(start);
   p.result = checked(first, "the kernel's output");
+  if (!same_bits(first, second)) throw std::runtime_error("the second run gave other bits");
   return p;
 }
 }
@@ -252,14 +282,24 @@ int main(int argc, char **argv) {
     CompileOptions options{Device::cpu()};
     options.native.compile_cache_directory = cache_root / (workload + "-" + std::to_string(round));
     fs::remove_all(options.native.compile_cache_directory);
-    auto timed = [&](int size) {
+    const auto &dir = options.native.compile_cache_directory;
+    auto timed = [&](int size, const char *expected) {
       captured.clear();
       module_ms = 0;
-      return call(size, options);
+      const auto before = records(dir);
+      auto p = call(size, options);
+      const auto after = records(dir);
+      const bool stored = std::any_of(after.begin(), after.end(), [&](const auto &r) {
+        const auto old = before.find(r.first);
+        return old == before.end() || old->second != r.second;
+      });
+      if (stored != (std::string_view(expected) == "miss"))
+        throw std::runtime_error(workload + " at size " + std::to_string(size) + " was not a cache " + expected);
+      return p;
     };
-    timed(sizes[0]);
-    const auto miss = timed(sizes[1]);
-    const auto hit = timed(sizes[1]);
+    timed(sizes[0], "miss");
+    const auto miss = timed(sizes[1], "miss");
+    const auto hit = timed(sizes[1], "hit");
     if (!workload.ends_with("-step") && miss.result != hit.result) throw std::runtime_error("the hit gave another result than the miss");
     for (const auto &[name, p] : {std::pair{"miss", miss}, std::pair{"hit", hit}})
       std::cout << workload << "," << round << "," << name << "," << p.total << "," << p.graph << "," << p.module
