@@ -38,16 +38,16 @@ def cell(xs):
 
 print(f"Median (range) of {rounds} rounds, ms.")
 print()
-print("| Workload | Cache | First call | Module | Render, timed apart | Second call | Graph |")
+print("| Workload | Cache | First call | Module build and load | Second rendering, after the call | Second call | Graph |")
 print("|---|---|---:|---:|---:|---:|---:|")
 for w in WORKLOADS:
     for cache in ("miss", "hit"):
         print(f"| {w} | {cache} | " + " | ".join(cell(values(w, cache, f)) for f in FIELDS) + " |")
 print()
-print("| Workload | Module share of a miss | Time a hit saves |")
+print("| Workload | Module build and load, share of a miss | Time a hit saves |")
 print("|---|---:|---:|")
 for w in WORKLOADS:
     miss = statistics.median(values(w, "miss", "total_ms"))
     module = statistics.median(values(w, "miss", "module_ms"))
     hit = statistics.median(values(w, "hit", "total_ms"))
-    print(f"| {w} | {100 * module / miss:.0f}% | {100 * (miss - hit) / miss:.0f}% |")
+    print(f"| {w} | {100 * module / miss:.0f}% | {miss - hit:,.0f} ms, {100 * (miss - hit) / miss:.0f}% |")

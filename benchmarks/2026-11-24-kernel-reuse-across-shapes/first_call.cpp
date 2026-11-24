@@ -4,10 +4,10 @@
 // Each round takes a fresh cache directory, makes the first call at the
 // workload's first size (untimed, so clang and the CPU scan are warm), then
 // times the first call at its second size twice: a miss, then a hit on the
-// record the miss stored. A miss must add a record to the cache directory and
-// a hit must leave every record's inode as it was, since a store renames a new
-// file into place. The second call at that size, which reuses everything, gives
-// the run time. Prints one CSV row per timed call:
+// record the miss stored. A miss must run the compiler and add a record under
+// a new key. A hit must run no child process and leave every record's inode as
+// it was, since a store renames a new file into place. The second call at that
+// size, which reuses everything, gives the run time. Prints one CSV row per timed call:
 //   workload,round,cache,total_ms,graph_ms,module_ms,render_ms,run_ms
 // total is the first call; graph is the user's graph construction (the
 // function's trace for jit()); module the build or load of the native module,
@@ -29,6 +29,7 @@
 #include <iostream>
 #include <map>
 #include <span>
+#include <sys/resource.h>
 #include <sys/stat.h>
 
 namespace fs = std::filesystem;
@@ -80,6 +81,13 @@ std::map<std::string, ino_t> records(const fs::path &dir) {
         out[entry.path().filename().string()] = st.st_ino;
     }
   return out;
+}
+
+double child_cpu_seconds() {
+  rusage usage{};
+  getrusage(RUSAGE_CHILDREN, &usage);
+  return double(usage.ru_utime.tv_sec + usage.ru_stime.tv_sec) +
+         1e-6 * double(usage.ru_utime.tv_usec + usage.ru_stime.tv_usec);
 }
 
 bool same_bits(std::span<const float> a, std::span<const float> b) {
@@ -162,6 +170,8 @@ Phases step(std::function<T()> loss_graph, std::function<std::vector<T>()> param
   auto snapshot = [&] {
     std::vector<float> values;
     for (const auto &w : params) values.push_back(w->values()[0]);
+    if (!std::all_of(values.begin(), values.end(), [](float v) { return std::isfinite(v); }))
+      throw std::runtime_error("a parameter is not finite");
     return values;
   };
   auto require_update = [&](const std::vector<float> &before, const char *which) {
@@ -287,20 +297,25 @@ int main(int argc, char **argv) {
       captured.clear();
       module_ms = 0;
       const auto before = records(dir);
+      const double children = child_cpu_seconds();
       auto p = call(size, options);
       const auto after = records(dir);
-      const bool stored = std::any_of(after.begin(), after.end(), [&](const auto &r) {
+      const bool compiled = child_cpu_seconds() > children;
+      const bool new_key = std::any_of(after.begin(), after.end(),
+                                       [&](const auto &r) { return !before.contains(r.first); });
+      const bool rewritten = std::any_of(after.begin(), after.end(), [&](const auto &r) {
         const auto old = before.find(r.first);
-        return old == before.end() || old->second != r.second;
+        return old != before.end() && old->second != r.second;
       });
-      if (stored != (std::string_view(expected) == "miss"))
+      const bool miss = std::string_view(expected) == "miss";
+      if (miss ? !(compiled && new_key) : (compiled || new_key || rewritten))
         throw std::runtime_error(workload + " at size " + std::to_string(size) + " was not a cache " + expected);
       return p;
     };
     timed(sizes[0], "miss");
     const auto miss = timed(sizes[1], "miss");
     const auto hit = timed(sizes[1], "hit");
-    if (!workload.ends_with("-step") && miss.result != hit.result) throw std::runtime_error("the hit gave another result than the miss");
+    if (!workload.ends_with("-step") && !same_bits(miss.result, hit.result)) throw std::runtime_error("the hit gave another result than the miss");
     for (const auto &[name, p] : {std::pair{"miss", miss}, std::pair{"hit", hit}})
       std::cout << workload << "," << round << "," << name << "," << p.total << "," << p.graph << "," << p.module
                 << "," << p.render << "," << p.run << std::endl;

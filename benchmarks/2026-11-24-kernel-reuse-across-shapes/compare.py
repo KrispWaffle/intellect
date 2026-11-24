@@ -25,6 +25,7 @@ import sys
 STAGE = re.compile(r"^void (\w+)_stage_(\d+)\(", re.M)
 LOCAL = re.compile(r"\b(tmp|idx|acc|start|i|lo|hi|t)(\d+)(?=_|\b)")
 TOKEN = re.compile(r"0x[0-9a-fA-F.]+p[-+]?\d+f?|\d+\.?\d*(?:e[-+]?\d+)?f?|\w+|\S")
+NUMBER = re.compile(r"0x.*|\d.*")
 FLOAT = re.compile(r"0x.*p.*|.*[.e].*f|\d+f")
 
 
@@ -71,7 +72,8 @@ def first_difference(a, b):
 
 def kind(x, y):
     tx, ty = TOKEN.findall(x), TOKEN.findall(y)
-    if len(tx) != len(ty):
+    changed = [(t, u) for t, u in zip(tx, ty) if t != u]
+    if len(tx) != len(ty) or not all(NUMBER.fullmatch(t) and NUMBER.fullmatch(u) for t, u in changed):
         return "different statements"
     line = x.lstrip()
     if "main_end" in x or "tail_" in x:
@@ -80,7 +82,7 @@ def kind(x, y):
         return "an extent in a loop bound"
     if line.startswith("if ("):
         return "an extent in a condition"
-    if line.startswith("float ") and any(FLOAT.fullmatch(t) for t, u in zip(tx, ty) if t != u):
+    if line.startswith("float ") and any(FLOAT.fullmatch(t) for t, _ in changed):
         return "a float constant folded from a size"
     if line.startswith("int "):
         return "a stride or divisor in index arithmetic"
@@ -113,6 +115,8 @@ def main():
                     count["stages"] += max(len(sa), len(sb))
                     if other == 2 * base:
                         kinds[workload]["a different stage count"] += 1
+                        examples.setdefault("a different stage count",
+                                            (workload, na, nb, f"{len(sa)} stages", f"{len(sb)} stages"))
                     continue
                 kernel_same = numbered(named(pa, na)) == numbered(named(pb, nb))
                 for x, y in zip(sa, sb):
