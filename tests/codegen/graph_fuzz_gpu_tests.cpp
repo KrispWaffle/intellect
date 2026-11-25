@@ -1,4 +1,5 @@
 #include "codegen/graph_fuzz.hpp"
+#include "backends/cuda/access.hpp"
 #include "backends/nerve/jit.hpp"
 #include "backends/webgpu/jit.hpp"
 #include "backends/webgpu/runtime_test.hpp"
@@ -75,6 +76,36 @@ struct MathCache {
     return found->second;
   }
 };
+
+// The CUDA function each MathFunction renders to.
+const char *cuda_call(const MathFunction &f) {
+  const std::map<std::string_view, const char *> calls{
+      {"exp", "expf"}, {"log", "logf"}, {"tanh", "tanhf"}, {"erf", "erff"}, {"sin", "sinf"},
+      {"cos", "cosf"}, {"sqrt", "__fsqrt_rn"}, {"abs", "fabsf"}, {"pow", "powf"}};
+  return calls.at(f.name);
+}
+
+// Spelled here rather than rendered, so a renderer bug in a call of constants
+// cannot become its own reference.
+GeneratedKernel literal_kernel(const MathFunction &f, const HostTensor &x, const HostTensor &y) {
+  auto literal = [](float v) { return "__uint_as_float(0x" + hex(v) + "u)"; };
+  std::string source = "extern \"C\" __global__ void literal_calls(float *out) {\n";
+  for (size_t i = 0; i < x.values.size(); ++i)
+    source += "  out[" + std::to_string(i) + "] = " + cuda_call(f) + "(" + literal(x.values[i]) +
+              (f.binary ? ", " + literal(y.values[i]) : "") + ");\n";
+  source += "}\n";
+  return cuda_detail::source_kernel({source, "literal_calls", {}, {static_cast<int>(x.values.size())}, 1, 1},
+                                    "graph fuzz");
+}
+
+LiteralCache device_literals(const Target &device) {
+  return {[&device](const MathFunction &f, const HostTensor &x, const HostTensor &y) {
+            auto values = device.run_poisoned(literal_kernel(f, x, y), device.name + " " + f.name + " of literals");
+            within_bound(f, values, x, y, device.name + " literal");
+            return values;
+          },
+          {}};
+}
 
 std::string nudge_calls_up(std::string source, const std::string &function, int ulps) {
   size_t calls = 0;
@@ -211,9 +242,13 @@ void run_case(const Target &device, const fs::path &root, const std::string &cas
   trace << std::setprecision(9) << "--backend " << device.name << " --seed " << case_seed << " --cases 1 --steps "
         << steps << '\n';
   MathCache math{device, {}};
+  auto literals = device_literals(device);
   auto prepare = [&](Graph &g) {
     g.track_folds = device.type != genType::WGSL;
-    if (device.type == genType::CUDA) g.evaluate = std::ref(math);
+    if (device.type == genType::CUDA) {
+      g.evaluate = std::ref(math);
+      g.literal_call = std::ref(literals);
+    }
   };
   Graph graph{HostRandom(case_seed), {}, trace};
   prepare(graph);
@@ -245,8 +280,7 @@ void run_case(const Target &device, const fs::path &root, const std::string &cas
       const bool reordered = std::ranges::any_of(orders, [](const auto &groups) { return !groups.empty(); });
       std::vector<std::vector<float>> references{output.value.host.values};
       if (reordered || (exact && graph.fold_points)) {
-        references = choice_references(blocked, case_seed, steps, orders, prepare)[k];
-        check(graph.fold_points || references.size() == 1, context + ": one reference without fold points");
+        references = choice_references(case_seed, case_builder(blocked, case_seed, steps), orders, prepare)[k];
         totals.rebuilds += references.size();
         for (const auto &groups : orders) totals.planned_points += !groups.empty();
         totals.reordered_bits += actual != output.value.host.values;
@@ -438,6 +472,84 @@ void rejection_cases(const Target &device, const fs::path &root) {
             prefix + "a kernel that adds a planned tree's terms in sequence caught");
   }
 }
+
+// The fewest ulps up that take every one-element reference off all of them,
+// whichever the kernel computes.
+int nudge_past(const std::vector<std::vector<float>> &references) {
+  for (int off = 1;; ++off) {
+    const bool clear = std::ranges::none_of(references, [&](const auto &from) {
+      float v = from[0];
+      for (int i = 0; i < off; ++i) v = std::nextafter(v, INFINITY);
+      return std::ranges::any_of(references, [&](const auto &r) { return ulps_apart(r[0], v) == 0; });
+    });
+    if (clear) return off;
+  }
+}
+
+// Measures what NVRTC computes for a call of literal arguments, which may be
+// the device's value, the correctly rounded one or neither. Where it differs
+// from the device's, a kernel of one known call and padded row sums must
+// match their references.
+void fold_cases(const Target &device) {
+  const std::string prefix = device.name + " fold case: ";
+  MathCache math{device, {}};
+  auto literals = device_literals(device);
+  auto prepare = [&](Graph &g) {
+    g.evaluate = std::ref(math);
+    g.literal_call = std::ref(literals);
+  };
+  std::ostringstream discard;
+  for (const auto &f : math_functions) {
+    const auto [x, y] = probe_arguments(f);
+    const auto read = checked_device_math(device, f, x, y).values;
+    const auto literal = literal_values(literals, f, x, y, 64);
+    const auto folds = measure_folds(f, x, y, literal, read);
+    std::cout << prefix << f.name << " of " << x.values.size() << " literal arguments differs from the read one at "
+              << folds.differ.size() << ", " << folds.rounded << " of them correctly rounded" << std::endl;
+    std::vector<size_t> singles(folds.differ.begin(), folds.differ.begin() + std::min<ptrdiff_t>(4, std::ssize(folds.differ)));
+    if (singles.empty()) singles = {0, 1000};
+    for (size_t i : singles) {
+      const auto single = device.run_poisoned(generate(f.op(tensor(x.values[i]), tensor(y.values[i])),
+                                                        options(genType::CUDA, ScheduleMode::Baseline)),
+                                               prefix + "one literal");
+      check(ulps_apart(single[0], literal[i]) == 0 || ulps_apart(single[0], read[i]) == 0,
+            prefix + f.name + "(" + hex(x.values[i]) + "): the rendered call of literals gives the written one's value or the read one's");
+    }
+    if (!folds.example || f.binary) continue;
+    const float c = x.values[*folds.example];
+    const auto build = [&](Graph &g) { return std::vector{g.output(g.math(f, g.constant(c)), 0)}; };
+    const auto references = choice_references(20261124, build, {}, prepare)[0];
+    check(references.size() == 2, prefix + "a known call is one fold point");
+    Graph g{HostRandom(20261124), {}, discard};
+    prepare(g);
+    auto generated = generate(build(g)[0].value.tensor, options(genType::CUDA, ScheduleMode::Baseline));
+    const auto what = prefix + f.name + "(" + hex(c) + ")";
+    const auto actual = device.run_poisoned(generated, what);
+    std::cout << what << ": the kernel gives " << hex(actual[0]) << ", the read argument " << hex(references[0][0])
+              << ", correctly rounded " << hex(static_cast<float>(f.in_double(c, 0))) << std::endl;
+    compare_exact(actual, references, what);
+    const int off = nudge_past(references);
+    generated.source = nudge_calls_up(generated.source, cuda_call(f), off);
+    const auto nudged = device.run_poisoned(generated, what + " " + std::to_string(off) + " ulps off");
+    rejects([&] { compare_exact(nudged, references, what + " off"); }, what + " off the folded value caught");
+    for (int n : {65, 200})
+      for (auto schedule : {ScheduleMode::Baseline, ScheduleMode::Default}) {
+        const auto padded = padded_row_sum(f, c, 64, n);
+        Graph p{HostRandom(20261124), {}, discard};
+        prepare(p);
+        const auto padded_output = padded(p)[0];
+        const auto plan = generate(padded_output.value.tensor, options(genType::CUDA, schedule));
+        const auto sums = choice_references(20261124, padded, planned_sum_orders(plan.plan, p), prepare)[0];
+        const auto row = prefix + "sum of " + f.name + "(pad(x, " + hex(c) + ")) over " + std::to_string(n + 2) +
+                         " terms, " + (schedule == ScheduleMode::Baseline ? "Baseline" : "Default");
+        check(p.fold_points == 2, row + ": each end of the padding is a fold point");
+        const auto summed = device.run_poisoned(plan, row);
+        const auto &match = *std::ranges::min_element(sums, {}, [&](const auto &r) { return max_ulps(summed, r); });
+        std::cout << row << ": matches reference " << (&match - sums.data()) << " of " << sums.size() << std::endl;
+        compare_exact(summed, sums, row);
+      }
+  }
+}
 }
 
 int main(int argc, char **argv) {
@@ -498,6 +610,7 @@ int main(int argc, char **argv) {
       return require ? 1 : 77;
     }
     rejection_cases(device, root);
+    if (device.type == genType::CUDA) fold_cases(device);
     Totals totals;
     struct Pin { uint64_t seed, steps; };
     const auto pinned = device.type == genType::WGSL
