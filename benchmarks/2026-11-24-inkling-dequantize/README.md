@@ -11,7 +11,7 @@ WebGPU.
 |---|---|
 | `fetch.py` | reads the checkpoint's safetensors header, then only expert 3's tensors in layers 0 and 20, 12.7 MB of the 20 GB file, with HTTP range requests, into `expert.safetensors`. It needs only Python's standard library. |
 | `reference.py` | dequantizes those tensors to float32 with transformers 5.24's `Inkling2LoopDequantizeExperts` and widens every e2m1, e4m3 and e8m0 code with PyTorch, into `reference.safetensors`. It also writes the codes as the checkpoint stores them into `codes.safetensors`. |
-| `dequantize.cpp` | loads both files with `nn::load`, keeping the codes, dequantizes with `nn::dequantize` and copies the codes on one device, and counts the values whose bits differ from the reference |
+| `dequantize.cpp` | loads both files with `nn::load`, keeping the codes, dequantizes with `nn::dequantize` and copies the codes on one device, and counts the values whose bits differ from the reference. It exits nonzero if any value differs or if it compared fewer than the four expert weights and three code tables, each with its full count. |
 | `results.txt` | its output on the four devices |
 
 From the repository root, with a debug build in `build/debug`:
@@ -53,6 +53,13 @@ Every value has the reference's bits on all four devices:
 
 `nn::load` kept the expert's 12 tensors in 12,690,448 bytes, against
 66,686,992 as float32.
+
+Given three safetensors files that hold no tensors, `dequantize.cpp` names
+the seven tensors it expected and compared none of, and exits 1; before it
+counted them, it printed `0 values differ` and exited 0. Given an empty
+directory, `nn::load` cannot open `expert.safetensors` and it exits 1.
+`results.txt` was rerun on #186's branch with that check, with the same
+values.
 
 ## Why the bar is bit equality
 

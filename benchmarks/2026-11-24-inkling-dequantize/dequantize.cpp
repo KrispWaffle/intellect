@@ -2,6 +2,7 @@
 #include <bit>
 #include <cstdio>
 #include <iostream>
+#include <map>
 #include <optional>
 #include <utility>
 #include <vector>
@@ -99,6 +100,7 @@ int main(int argc, char **argv) {
     std::printf("loaded %zu bytes, %zu as float32\n", kept, widened);
 
     size_t differ = 0;
+    std::map<std::string, std::int64_t> compared;
     for (const auto &[name, weight] : expert) {
       if (!name.ends_with("_weight"))
         continue;
@@ -109,12 +111,31 @@ int main(int argc, char **argv) {
                                       expert_factors(amax->second, expert.at(name + "_outer_scale_denominator"))
                                 : nn::dequantize(weight, scale, nullptr, mxfp8_block);
       differ += count_bit_differences(name, result, reference.at(name), device);
+      compared[name] = result->numel();
     }
-    for (const auto &[name, code] : codes)
+    for (const auto &[name, code] : codes) {
       differ += count_bit_differences("codes." + name, code, reference.at("codes." + name), device,
                         name == "e8m0" ? std::optional<Difference>{{255, 0x7FC00000u, 0x7F800001u}} : std::nullopt);
-    std::printf("%s: %zu values differ\n", flag.c_str() + 2, differ);
-    return differ == 0 ? 0 : 1;
+      compared["codes." + name] = code->numel();
+    }
+    // Files missing tensors would compare fewer values and still pass.
+    const std::pair<const char *, std::int64_t> expected[] = {
+        {"model.llm.layers.0.mlp.experts.w13_weight", 2304 * 2304},
+        {"model.llm.layers.0.mlp.experts.w2_weight", 2304 * 1152},
+        {"model.llm.layers.20.mlp.experts.w13_weight", 2304 * 2304},
+        {"model.llm.layers.20.mlp.experts.w2_weight", 2304 * 1152},
+        {"codes.e2m1", 16},
+        {"codes.e4m3", 256},
+        {"codes.e8m0", 256}};
+    size_t missing = 0;
+    for (const auto &[name, count] : expected)
+      if (const auto it = compared.find(name); it == compared.end() || it->second != count) {
+        std::printf("%s: expected %lld values, compared %lld\n", name, static_cast<long long>(count),
+                    it == compared.end() ? 0LL : static_cast<long long>(it->second));
+        ++missing;
+      }
+    std::printf("%s: %zu values differ, %zu expected tensors missing or short\n", flag.c_str() + 2, differ, missing);
+    return differ == 0 && missing == 0 ? 0 : 1;
   } catch (const std::exception &e) {
     std::cerr << "dequantize: " << e.what() << '\n';
     return 1;
