@@ -465,10 +465,23 @@ machines' runs:
 tailscale serve --bg --https=8447 ~/intellect-bench-history/index.html
 ```
 
-**When to run it.** By hand, on each machine, after each merge to `main` and
-from a clean checkout of it. No job runs it: the machines that record are
-shared with builds and tests most of the day, so a scheduled run would mostly
-find the quiet lock held or the machine busy and record nothing.
+**When to run it.** After each merge to `main`, on each machine, from a clean
+checkout of `main` and a Release build of it. Whoever merges records it, an
+agent included:
+
+```sh
+cmake --preset release -DINTELLECT_ENABLE_CUDA=ON
+cmake --build --preset release --parallel 4
+INTELLECT_BENCH_HISTORY=~/intellect-bench-history \
+  INTELLECT_DAWN=$PWD/build/dawn/libwebgpu_dawn.so \
+  flock /tmp/intellect-gpu.lock build/release/intellect bench --suite
+```
+
+Record `main` only. A run names its commit but not its branch, so a branch
+head's run would sit on `main`'s line and the next run's change would be
+measured from it. No job runs the suite: the machines that record are shared
+with builds and tests most of the day, so a scheduled run would mostly find
+the quiet lock held or the machine busy and record nothing.
 
 | Exit | Meaning |
 | --- | --- |
