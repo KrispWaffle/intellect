@@ -26,7 +26,7 @@ ctest --preset debug -R '^deep\.'            # by name
 | `tests/schedule/` | Kernel plans, loop transformations, prologue fusion, numeric cases under the default schedule, schedule moves and search | `schedule.*` |
 | `tests/execution/` | The device-first `Kernel` API, the function JIT, programs and their plans and storage, and the CLI on top of them | `execution`, `execution.*` |
 | `tests/cuda/` | CUDA source, metadata and tuning keys; NVRTC; GPU hardware | `cuda.*` |
-| `tests/nerve/` | Nerve: the device-code reader, generation selection, cubin cache keys and address ranges without a GPU; kernels, hand-written kernels, transfers, device buffers, queued runs, stage timing, the cubin cache, runs beside a CUDA context, and GPU faults that name their stage, address and access; f16 and bf16 inputs | `nerve.unit`, `nerve.hardware`, `nerve.storage` |
+| `tests/nerve/` | Nerve: the device-code reader, generation selection, cubin cache keys and address ranges without a GPU; kernels, hand-written kernels, transfers, device buffers, queued runs, stage timing, the cubin cache, runs beside a CUDA context, and GPU faults that name their stage, address and access; f16 and bf16 inputs; functions with placed tensors | `nerve.unit`, `nerve.hardware`, `nerve.storage`, `nerve.placement` |
 | `tests/webgpu/` | WGSL source, browser export and `intellect export`; Dawn and headless Chromium runs on the GPU | `webgpu.*` |
 | `tests/tools/` | `tools/` scripts, and the policy check of the suite itself | `tools.*` |
 | `tests/examples/` | The programs in `examples/`, run through the CLI, the benchmark workers, and the benchmark artifact validator | `example.*` |
@@ -192,9 +192,10 @@ but `nn.pytorch_optimizers.cuda`, which runs in the same interpreter as
 `webgpu.dawn_release` skips when `INTELLECT_DAWN` names no Dawn library,
 `execution.storage_webgpu` skips without Dawn or a WebGPU adapter,
 `webgpu.browser` skips without Chromium or when Chromium finds only a software
-adapter, `webgpu.pages` skips without Chromium, and
-`-DINTELLECT_REQUIRE_WEBGPU_TESTS=ON` makes them fail instead. `nerve.hardware`
-and `nerve.storage` skip where [Nerve does not run](nerve.md#requirements), and
+adapter, `webgpu.pages` skips without Chromium,
+`execution.placement_webgpu` skips without Dawn or a WebGPU adapter, and
+`-DINTELLECT_REQUIRE_WEBGPU_TESTS=ON` makes them fail instead. `nerve.hardware`,
+`nerve.storage` and `nerve.placement` skip where [Nerve does not run](nerve.md#requirements), and
 `-DINTELLECT_REQUIRE_NERVE_TESTS=ON` makes them fail instead; the same holds for
 `nn.resident_training.nerve`. `nerve.hardware` runs
 [hand-written operations](cuda.md#hand-written-operations) in kernels, their
@@ -465,11 +466,16 @@ properties.
   modules, `state_dict` loads and saves, safetensors files (F16, BF16 and
   F8_E4M3 kept bit for bit and saved back, or widened as `widen()` does; U32,
   U16 and U8 bytes kept as u4 or u8 codes, and U8 bytes as e2m1 or e8m0 codes,
-  when asked, each saved as U8 and read back; the refusals of both; and an
+  when asked, each saved as U8 and read back; the refusals of both; an
   optimizer's error for an e4m3 parameter, which names `nn::HalfFloats::Widen`,
-  and for an e2m1 one, which names only `widen()`), `nn::dequantize` against a float32 host
-  computation, gathered rows included, with no float32 copy of a gathered
-  table or of a summed matrix, dropout, and
+  and for an e2m1 one, which names only `widen()`; and on Linux, where
+  `/proc/self/pagemap` says which pages a process holds, that a loaded tensor
+  is the file's pages, codes included, that an unwritten one gives them back
+  and a written one keeps them, and that unaligned float data is copied
+  instead while codes map at any offset), `nn::dequantize` against a float32
+  host computation, gathered rows included, with no float32 copy of a
+  gathered table or of a summed matrix, and over codes and scales that `load`
+  mapped, dropout, and
   resuming a run bit for bit; it is also the worker the PyTorch module and
   dropout scripts drive. `nn.resident_training`: resident steps against host
   steps, checkpoints, the optimizer lease, lifetimes and rejected inputs.
@@ -663,6 +669,37 @@ properties.
   `execution.function`: the function JIT's tracing, replay,
   specialization and eviction, outputs and rejected calls on the CPU, and
   rejected CUDA function options, which need no GPU.
+  `execution.placement`: [`place()`](api.md#one-model-on-two-devices). Without
+  a GPU, it splits graphs whose tensors are placed on devices that need not
+  exist, checks which device and order each part gets (a chain, a residual
+  stream through a placed layer, a tie, a value of inputs alone, two devices
+  in one operation, a constant the function makes, linear layers that read
+  `transpose(weight)` or a scaled weight, whose weights must not cross, a
+  product of two captured tensors, which may, and views the function
+  returns, which join the part that reads their tensor), and runs every part on
+  the CPU, where the split graph must give the bits of the whole one for
+  reductions, permutes, slices, concats, scatters and matmuls past a cut.
+  `execution.placement_cuda` runs functions with placed tensors on a GPU into
+  outputs that hold NaN: a CPU function with one layer placed on the GPU, a
+  GPU function with layers placed on the CPU, resident and written-back state
+  on the GPU, a resident tensor the function leaves unchanged, a resident
+  weight the function adds a constant to, also when it is read after a
+  hand-over, a view of state the function's own program holds or a CPU part
+  replaces, two resident tensors that replace each other, and a training step
+  whose weight is placed. Each must match the unplaced function on the
+  CPU and report the expected backend for each program. A resident tensor
+  read on another device than the one that updates it must be refused, as
+  must an LLVM function over a tensor placed on the GPU, and a state download
+  that fails on the GPU after the CPU's must leave both host tensors as they
+  were. Tensors loaded from a file must leave the host once the GPU holds
+  them: after a run of placed tensors in a CPU function, of a function or a
+  resident function for the GPU, and of GPU kernels, the process holds under
+  half of an unwritten tensor's pages, u4 codes included, which must read
+  back unchanged, and all of one written before or after its
+  upload, with the written values, while CUDA kernels that upload on every
+  run keep every page. `execution.placement_webgpu` and `nerve.placement` run
+  the same cases through Dawn and on Nerve, without the injected fault and
+  the CUDA-only kernels.
   `execution.cuda` runs the API on a GPU, including CUDA graph capture, replay,
   in-place updates and capture failures, and the function JIT's shared CUDA
   program: transfers, outputs, graphs and eviction.
@@ -703,9 +740,14 @@ properties.
   resident, one function called with each narrow type and float32 inputs of
   one shape must trace eight plans, and the compile search must trace an
   odd-length u4 call input with its values; `jit()` refuses narrow outputs
-  and `write_back` tensors.
+  and `write_back` tensors. A tensor of each narrow type that `nn::load`
+  mapped must be the file's pages and must give `widen()`'s bits through
+  every kernel, as must 4,097 u4 or e2m1 codes mapped at an odd offset, while
+  a mapped u4 or e2m1 tensor with a set bit past its last code is refused.
   `execution.storage_cuda` runs the same binary on
-  a GPU: the copies of every code, and the read paths under both modes, each
+  a GPU: the copies of every code, the mapped tensors, which must also give
+  back most of their host pages and widen unchanged on the host after the
+  upload, and the read paths under both modes, each
   also required to take its CUDA form under `Default` (shared tiles for the
   matmul, `CudaTreeRow` for the softmax, `CudaScatter` for the scatter) and to
   write every element past the device poison; borrowed and resident `jit()`
@@ -717,7 +759,7 @@ properties.
   result keeps the bits. `nerve.storage` runs it on Nerve, without the
   tuning and search Nerve does not run, and requires each kernel to give the
   CUDA run's bits. `execution.storage_webgpu` runs it through Dawn: the
-  copies of every code, the read paths under both modes, borrowed and
+  copies of every code, the mapped tensors, the read paths under both modes, borrowed and
   resident `jit()` on captured narrow weights and narrow call inputs,
   rebinding, and the refusal of
   float spans, with every output written past a poisoned output buffer. Its
@@ -842,7 +884,11 @@ properties.
   kernel's first run over 1 GiB of inputs raises the process's peak memory by
   512 MB or more, as it did while Dawn held a staging copy of every input. `webgpu.smollm_cache` runs SmolLM2's
   cached decoding and its whole-context step on a small random model and
-  compares them.
+  compares them. It also places the two middle layers on the GPU, decodes
+  with a step compiled for the CPU, and compares the logits and the caches
+  with an all-CPU decode; that check fails unless the placed model compiles
+  fewer CPU kernels than the all-CPU decode. `cuda.smollm_cache` runs the same
+  program on CUDA.
 - `webgpu.browser`: exports a kernel that runs several stages through scratch
   buffers and a program with state through `intellect export`, opens a page
   that runs each twice through `intellect-webgpu.js` in headless Chromium, and
@@ -888,6 +934,54 @@ properties.
   old modification time is then replaced under the same address, and each
   page must run the new one. Every load fails before the page asks for an
   adapter, so the test needs Chromium (`-DINTELLECT_CHROMIUM`) but no GPU.
+
+  A failure prints, after each failing case, the worker `error` events that
+  page saw, with their type, message, file and line. Then it prints every
+  request the server answered, with its time, client port and status, and a
+  `failed on` line for any request whose handler raised. Next come the
+  requests to the server that Chromium's NetLog (`netlog.json` in the test's
+  work directory) saw end in a net error, and any network change Chromium saw.
+  Last is `chromium.log`, which stays empty unless Chromium runs with
+  `--enable-logging=stderr`, as the test now starts it. The test asks Chromium
+  to exit (SIGTERM on Linux) rather than killing it, so that it can write more
+  of its NetLog. A worker whose script or an import fails to fetch, parse or
+  link fires a plain `Event` with no message, and the page then shows "the
+  worker did not load". Every run checks this evidence on the pages without
+  their runtime. Each must record one plain `Event`, the server's list must
+  show the 404 for its `intellect-webgpu.js`, and the NetLog must record that
+  request. The patterns below are clues, not proof. To read a failure:
+
+  - A request with a net error in the NetLog, such as `ERR_EMPTY_RESPONSE`
+    or `ERR_CONNECTION_RESET`, and no line in the server's list failed on its
+    connection before the server answered. Chromium dropped it for a network
+    change only if its error is `ERR_NETWORK_CHANGED`.
+  - A net error on a request the server answered means the response was cut
+    off after the server sent it.
+  - A `failed on` line is an exception in the server's handler, with the
+    request it was serving. The test's output has its traceback.
+  - If the NetLog shows no net error and the server answered the page's
+    files with 200 or 304, Chromium had the bytes, or a cached copy, and
+    rejected a module. A wrong MIME type gives a `CONSOLE` line in
+    `chromium.log` with "Failed to load module script" and "MIME type" in it.
+    A parse or link error leaves no line there.
+  - The NetLog section lists only failures. When the worker reads a file from
+    Chromium's cache without revalidating it, its load adds no line to either
+    list, and only the page's earlier prefetch shows in the server's list.
+  - A request error with "no end for this request" may have been retried by
+    Chromium. "The NetLog ends early" means its last events were not written
+    before the test read it.
+
+  In a passing run, each page's prefetch asks for its worker files once. The
+  worker then reads them from Chromium's cache, except `intellect-webgpu.js`
+  (and `tokenizer.js` in `smollm_chat`). The test copies those with a new
+  modification time, so the worker revalidates them and the server answers
+  304.
+
+  The test failed once this way, on 2026-11-23 (#188), before it printed any
+  of this. In 484 later attempts beside the GPU fuzzers it did not fail
+  again: 284 on anja with Chromium 141 and 200 on user1pc with Google Chrome
+  157. `benchmarks/2026-11-24-pages-worker-load` records those attempts and
+  the server faults that do and do not reproduce the message.
 - `example.basic`, `example.backends`, `example.ir`, `example.emit_program`,
   `example.simple`, `example.basic_jit`, `example.execution`,
   `example.execution.llvm`, `example.execution.asm`, `example.function_jit`,
@@ -1049,35 +1143,70 @@ two can differ by 1 ulp. It is a separate output of the graph, which later steps
 read, so every other output stays bitwise. Distances count floats apart in
 order, with -0 and +0 1 apart.
 
-Clang, for an LLVM kernel or a C kernel's `powf`, and NVRTC on CUDA and Nerve
-([GPU graph fuzzing](#gpu-graph-fuzzing)), may evaluate a math library call
-whose argument it knows itself, correctly rounded
-([Math and comparisons](operations.md#math-and-comparisons)); NVRTC's value
-is not always correctly rounded (case 3215969813
-[below](#a-seed-that-finds-a-bug)). A kernel knows a value whose only
-leaves are constants, such as a constant or a `stateless_uniform` draw from a
-constant seed, and a padding fill. On some path it also knows any of these
-that a minimum, maximum or `where` picks, or that a copy, slice, or min or max
-reduction over axes of length 1 moves. A gather or scatter reads its operands
-from buffers an earlier stage stored, so no value passes through one known.
-Where elements of a math step's argument, both arguments for `pow`, have the
-bits of a value the argument may be known as, and the function computed in
-double and rounded to float gives another result than the call, that step and
-argument are a fold point, however many elements share them: a compiler
-evaluates a call in code, not per element. A kernel that emits the call in two
-places, such as a reduction's first term and its loop, and folds one copy but
-not the other would fail the test; none has been seen. Bits alone are not enough: `(x + u) - x` often has the bits
-of a draw `u`, though no compiler can know it. The reference is rebuilt for
-each combination of the call's result and the rounded one at every fold
-point, and the result must match one of them bit for bit. A fold changes the
-arguments of later calls, so each combination finds its own later fold
-points. A case with more than 12 fold points, 4096 combinations, fails as a
-limit of the fuzzer. Fold points are tracked for every library call: `pow`
-in C's references, every function in LLVM's, and the GPU graphs'. None of
-the 16 graphs from seed 20261023 has one on C or LLVM. The test prints the
-fold points it found in C's and LLVM's references. A value computed
-from a known one, such as `u / 2` on the path where a minimum picked `u`, is
-not counted, so a compiler that evaluated a call of it would fail the test.
+Clang, for an LLVM kernel or a C kernel's `pow`, `sqrt` or `abs`, and NVRTC
+on CUDA and Nerve ([GPU graph fuzzing](#gpu-graph-fuzzing)), may evaluate a
+math library call whose arguments a kernel knows. Which calls a compiler
+evaluates, and to what value, differs by compiler and version: the device's
+or library's own value, the correctly rounded one, or neither (case
+3215969813 [below](#a-seed-that-finds-a-bug)). So the fuzzer assumes none of
+them. On every backend it takes the value from a kernel that has each
+argument as a literal, run as the backend under test runs kernels, one
+kernel per math step for the arguments the case has not met before. The
+test writes that kernel's source itself, C, LLVM IR or CUDA, with the call
+the renderer emits and the argument's bits, so a renderer bug in a call of
+constants cannot become its own reference. A fold point is a call whose
+literal value differs from the one with its arguments read; a compiler that
+never does that has none.
+
+A kernel knows a value whose only leaves are constants, such as a constant or
+a `stateless_uniform` draw from a constant seed, and a padding fill. On some
+path it also knows any of these that a minimum, maximum or `where` picks, or that
+a copy, slice, or min or max reduction over axes of length 1 moves, and the
+result of arithmetic, a comparison or a math function whose operands it all
+knows, such as `cos(sin(fill))` or `u / 2`. The
+fuzzer follows each element through those picks with the reference's values,
+so an element that a pick takes from a buffer is not known, even where it has
+a constant's bits. A gather or scatter reads its operands from buffers an
+earlier stage stored, so no value passes through one known. Each known
+element also carries how the kernel knows it, since a compiler copies code,
+peeling a loop's first iteration or unrolling it, and one copy may know what
+another does not. A constant is the same literal in every copy. A padding
+fill is known only where the code knows the index that puts the element
+outside the source: NVRTC 12.8 evaluates the call of a padded row's first
+term, in the loop's first iteration, and not of its last
+([GPU graph fuzzing](#gpu-graph-fuzzing)). The elements of one cell of a
+padding, those at the same index outside the source along every axis, share
+the indices that decide it, so each cell is one way of knowing. An elementwise
+result known through two such ways, in operand order, is known a way of its
+own. A call that a combination leaves unfolded where its fold differs runs at
+run time, so nothing computed from it is known in that combination. A draw depends on its
+index too, so each draw element is one. So is a minimum or maximum whose
+operands have the same bits but are known in different ways, or one known and
+one not: it picks by its kernel's comparison, which a compiler that knows an
+operand may rewrite. Where a
+known element's call gives another value than the call with its arguments as
+literals, the step, the arguments, both for `pow`, and how they are known are
+a fold point, however many elements share them: a compiler evaluates a call
+in code, not per element. The
+reference is rebuilt for each combination of the call's value and the
+literal one at every fold point, and the result must match one of them bit
+for bit. A fold changes the arguments of later calls, so each combination
+finds its own later fold points. A case with more than 12 fold points, 4096
+combinations, fails as a limit of the fuzzer. So the generator gives a graph's
+math steps 12 classes of known value in all: a class is a constant, a padding
+cell, a draw element or an elementwise result of classes, each of one value in
+any build. They are counted from the graph alone, never its values, with
+either side of a pick, so every rebuild of a case draws the same graph; only
+the tie of a minimum or maximum, which needs equal bits, goes uncounted. A
+step whose argument would take more computes `abs` instead, which every
+compiler evaluates exactly. Of 100,000 fresh graphs of 16 steps it changes 260
+and no registered or pinned case; with every known call fed to fold to
+another value, none exceeds 12 fold points, where 27 of 20,000 did without it. Fold points are tracked for
+every library call: `pow` in C's references, every function in LLVM's, and
+the GPU graphs'. None of the 16 graphs from seed 20261023 has one on C or
+LLVM. The test prints the fold points it found in C's and LLVM's references.
+A sum, matmul, convolution or softmax over known elements is not counted, so
+a compiler that evaluated a call of its result would fail the test.
 
 Before the graphs, the test runs a slightly wrong kernel for convolution,
 the math functions, softmax and constant-exponent `pow` through the same
@@ -1106,9 +1235,67 @@ the minimum is `u` GCC 13.3 evaluated a call of `tanhf(u)` itself, correctly
 rounded, where glibc's `tanhf` differs by 1 ulp. A compiler that evaluates
 `intellect_tanhf(u)` gets the kernel's bits.
 
-Then case 632188619 runs at 16 steps as `pinned-seed-632188619`, whatever
-`--seed` and `--steps` say, like any other graph
-([below](#a-seed-that-finds-a-bug)).
+Then the fold probe measures clang. Every function a C kernel takes from the
+library and every function an LLVM kernel calls runs over the 2,001 values
+`k / 7 / 64` for `k` from -1000 to 1000 that the generator draws its inputs
+from, made positive where the function takes the absolute value first, with
+1.5 as `pow`'s exponent: in a rendered kernel that reads them, which must
+give the host library's values, and in written kernels that have them as
+literals, 256 to a kernel. Each literal value must lie within the
+function's bound of the host library's (`cuda_ulps`). The test prints how
+many differ and how many of those are correctly rounded. Up to four
+arguments run again in a rendered kernel of one call of constants, which must
+give the written kernel's value or the read one's: a compiler may evaluate a
+call in one kernel and not in another.
+Where a function differs somewhere, `f(c)` of one constant, where clang's
+value is not correctly rounded if there is such an argument, must match its
+fold point's reference. A compiler that differs nowhere has nothing more to
+check. Clang 21 with glibc 2.43 on anja differs only for `log` at 18
+arguments, `sin` at 24 and `cos` at 30, all correctly rounded; glibc's own
+`tanhf` and `erff` give the correctly rounded value at every argument there.
+Clang 18 on user1pc gives `tanh` the correctly rounded value at every
+argument, 482 of them other than its library's, and `erf` a value other than
+the correctly rounded one.
+
+Then the fold model is checked without a compiler. `tanh(c)` and a padded
+row sum take `literal_call` from a compiler that never folds, one that folds
+to the correctly rounded value and one that folds to a third value, with the
+device's own value 1 ulp above the correctly rounded one. A compiler that
+never folds gives one reference; the others give one fold point per way of
+knowing `c`. A kernel of `tanh(c)` that folds as measured, or not at all,
+must match a reference, and one that folds another way must not: with every
+fold taken as correctly rounded, as before #184, the case fails.
+
+Then three cases of `sin` at `-0.828125`, with folds fed as 1 ulp above the
+library's value so they always differ. In `sin(where(m, x, c))`, the mask takes the input element
+`x[0]`, which has the constant's bits, and the constant elsewhere: the
+folded reference must change every element but the first. In
+`sin(maximum(x, c))`, the input is `c - 1` except `x[0] = c`, a tie: that
+element must fold apart from the others, so the case has two fold points.
+In `sin(maximum(pad(x, c), c))` with every input below `c`, each end of the
+padding ties with the constant and must stay a fold point of its own: three
+in all. `log` of a padded row must have a fold point at each end of
+the padding through the `abs` the step takes first, and so must `cos` in
+`cos(sin(pad(x, c)))`. `cos(sin(c))` with different folds fed for each call
+must give `cos` of the read or folded `sin` and the folded `cos` of the folded
+`sin`, never the folded `cos` of the read one. `sin(p + transpose(p))`, for
+`p` padded above and below, must keep its four corners apart: (top, bottom)
+and (bottom, top) are different ways of knowing. `tanh` of 12 draws must fit
+the graph's budget, and of 13 must take `abs`, as must `tanh(where(m, c, u))`
+of 13 draws whichever side the mask picks, and `tanh` of six sums of three
+ReLUs, whose classes would multiply to hundreds of millions: an element stops
+counting at 13. The same sums times an input keep `tanh`.
+Each LLVM kernel must also match one of the references built from clang's
+measured folds. With elements keyed by bits, as before #184, the first case
+fails. Last, `sin` of 64 rows padded with `c` at both ends and summed, over
+67 and 202 terms, under Baseline and Default: where clang's literal value of
+`sin(c)` differs, each end of the padding must be a fold point of its own,
+and the LLVM kernel must match one of the references. Clang 21 folds both
+ends.
+
+Then cases 632188619 and 3201764462 run at 16 steps as
+`pinned-seed-632188619` and `pinned-seed-3201764462`, whatever `--seed` and
+`--steps` say, like any other graph ([below](#a-seed-that-finds-a-bug)).
 
 The test prints the seed and backend variant before running it and writes
 `graph.txt`, generated sources and plans to
@@ -1165,7 +1352,8 @@ different orders fail. The reference is rebuilt in those orders, reusing the
 device's math values for arguments that did not change. A kernel that adds a
 planned tree's 64 terms in sequence must fail. Each fold point ([Compiler regression tests](#compiler-regression-tests))
 doubles the combinations on CUDA and Nerve, where the call's result is the
-device's. WebGPU compares every output after a math function within a bound,
+device's and the folded one is a kernel's with the arguments as literals,
+also within the function's bound of glibc's. WebGPU compares every output after a math function within a bound,
 so its graphs track no fold points. The test prints the choice
 points and fold points, the references rebuilt, and the outputs whose bits
 the plan's order or a fold changed.
@@ -1267,6 +1455,32 @@ WebGPU checks need no device: `where` over `x < (x + y) - y` must give every
 element whose comparison may flip an infinite bound, and `log_softmax` of the
 row `[0, -17 x 63]`, whose sequential sum rounds the small terms away, must
 allow the reference summed as a tree, `2.6e-6` from the sequential one.
+
+Then CUDA and Nerve measure NVRTC's folds as `codegen.fuzz` measures
+clang's ([Compiler regression tests](#compiler-regression-tests)): every
+function over the generator's 2,001 values, read in a Baseline kernel and
+as literals in written kernels, 64 to a kernel, each within the function's
+bound of glibc's, with the counts printed and up to four arguments checked
+against a rendered kernel of one call. Where a
+function differs somewhere, `f(c)` of one constant, where NVRTC's value is
+not correctly rounded if there is such an argument, must match its fold
+point's reference, and the same kernel with the call moved up by the fewest
+ulps that take either reference off both, must fail. Then `f` of 64 rows padded with
+that constant at both ends and summed, over 67 and 202 terms, under Baseline
+and Default: each end of the padding must be a fold point of its own, and
+the kernel must match one of the four references. A function NVRTC never
+evaluates to another value has nothing more to check. On the RTX 5070 with
+NVRTC 12.8, `tanh` differs at 126 arguments, 66 of them correctly rounded,
+and `erf` at 36, 14 of them, and no other function differs. On the RTX 3060
+Ti with NVRTC 12.9, `tanh` differs at the same 126 and `erf` nowhere. The
+constants are
+`-964 / 7 / 64` for `tanh` and `-600 / 7 / 64` for `erf`, where NVRTC's
+value is 1 ulp above the device's, which is correctly rounded. The Baseline
+sum of `tanh` matches the reference that folds the first term of each row
+and not the last: the loop's first iteration knows the index that puts the
+term in the padding. With one fold point for both ends, as before #184, the
+same sums of `tanh` at another such constant, `-986 / 7 / 64`, matched
+neither reference, 4 and 2 ulps from the closer one.
 Artifacts go to
 `build/<preset>/fuzz-gpu-work/<configuration>/<backend>/seed-<seed>/`, and
 `graph.txt` starts with the arguments that rerun the case.
@@ -1476,9 +1690,26 @@ The earlier finds show the pattern:
   arguments, a kernel that knows them gave `tanhf` 91 results other than
   the read argument's, 42 of them correctly rounded, and `erff` 18, 12 of
   them correctly rounded; `expf`, `logf`, `sinf`, `cosf` and `powf(x, 3)`
-  gave none. The fuzzer still takes the correctly rounded value as the
-  folded one, so a kernel that knows an argument where NVRTC's value is
-  neither would fail it.
+  gave none. The fuzzer then took the correctly rounded value as the folded
+  one, so a kernel that knew an argument where NVRTC's value is neither
+  would have failed it. It now takes NVRTC's own value for the arguments as
+  literals ([Compiler regression tests](#compiler-regression-tests)), and
+  `codegen.fuzz.cuda` and `codegen.fuzz.nerve` measure it before their
+  graphs ([GPU graph fuzzing](#gpu-graph-fuzzing)).
+- Sweep seed 3201764051 failed CPU case 3201764462 at 16 steps on LLVM, on
+  user1pc with clang 18 and on main as well as with #184's first fix. Its
+  output is `cos(sin(pad(x, -1.5)))[0]`, which lies in the padding: the
+  reference expected `0x3f0adb48`, the library's `cosf` of the library's
+  `sinf(-1.5)`, and the kernel gave `0x3f0adb49`. Clang knew the fill, so it
+  evaluated `sin(-1.5)` and then `cos` of that constant, and the fuzzer did
+  not count a value computed from a known one. It reproduces on anja with
+  clang 21: over the generator's 2,001 values, `cos(sin(c))` of a literal
+  differs from the read chain at 34. The kernel is right and the fuzzer was
+  wrong. Now the result of arithmetic, a comparison or a math function whose
+  operands a kernel knows is known too ([Compiler regression
+  tests](#compiler-regression-tests)), the case has one fold point in LLVM's
+  reference, and `codegen.fuzz` runs it at 16 steps as
+  `pinned-seed-3201764462`.
 
 ## Sanitizers
 

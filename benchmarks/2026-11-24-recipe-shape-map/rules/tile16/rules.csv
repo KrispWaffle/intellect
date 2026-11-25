@@ -1,0 +1,17 @@
+layout,outputs,terms,label,schedule,status,us,spread,reps,other_cpus
+trailing,2048,16,recipe,"local(0,64)+share(2,16)",ok,1.9742,1.0012,1707,0.14
+trailing,2048,16,main,"local(0,32)",ok,2.1353,1.0011,2441,0.14
+trailing,4096,16,recipe,"local(0,64)+share(2,16)",ok,2.1456,1.0026,1627,0.00
+trailing,4096,16,main,"local(0,32)",ok,2.4623,1.0010,2069,0.00
+trailing,8192,16,recipe,"local(0,64)+share(2,16)",ok,2.4746,1.0009,1953,0.00
+trailing,8192,16,main,"scalar",ok,3.1286,1.0005,1953,0.00
+trailing,16384,16,recipe,"local(0,64)+share(2,16)",ok,2.8276,1.0018,1395,0.11
+trailing,16384,16,main,"scalar",ok,4.3120,1.0009,1627,0.11
+trailing,32768,16,recipe,"local(0,64)+share(2,16)",ok,3.8773,1.0013,1395,0.00
+trailing,32768,16,main,"scalar",ok,6.7508,1.0028,1085,0.00
+trailing,65536,16,recipe,"local(0,64)+share(2,16)",ok,13.0614,1.0006,610,0.00
+trailing,65536,16,main,"scalar",ok,14.2665,1.0010,651,0.00
+trailing,131072,16,recipe,"local(0,64)+share(2,16)",ok,23.8485,1.0007,373,0.00
+trailing,131072,16,main,"scalar",ok,25.2851,1.0012,361,0.00
+trailing,262144,16,recipe,"local(0,64)+share(2,16)",ok,45.1681,1.0003,207,0.00
+trailing,262144,16,main,"scalar",ok,46.6298,1.0013,203,0.00

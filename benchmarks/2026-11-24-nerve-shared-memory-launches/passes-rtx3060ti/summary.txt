@@ -1,0 +1,66 @@
+chain add 1    cuda backend, direct                   base median of passes     7.38 us  passes 7.37 7.39 7.38
+chain add 1    cuda backend, direct                   head median of passes     7.40 us  passes 7.40 7.35 7.44
+chain add 1    cuda backend, graphs                   base median of passes     7.15 us  passes 7.17 7.15 7.12
+chain add 1    cuda backend, graphs                   head median of passes     7.13 us  passes 7.11 7.13 7.14
+chain add 1    libcuda direct, queued                 base median of passes     1.81 us  passes 1.81 1.81 1.81
+chain add 1    libcuda direct, queued                 head median of passes     1.81 us  passes 1.81 1.81 1.81
+chain add 1    libcuda direct, waits                  base median of passes     4.49 us  passes 4.49 4.49 4.51
+chain add 1    libcuda direct, waits                  head median of passes     4.51 us  passes 4.50 4.52 4.51
+chain add 1    libcuda graph, queued                  base median of passes     1.63 us  passes 1.63 1.63 1.64
+chain add 1    libcuda graph, queued                  head median of passes     1.63 us  passes 1.63 1.63 1.63
+chain add 1    libcuda graph, waits                   base median of passes     4.10 us  passes 4.10 4.11 4.10
+chain add 1    libcuda graph, waits                   head median of passes     4.12 us  passes 4.07 4.12 4.12
+chain add 1    nerve, queued                          base median of passes     2.26 us  passes 2.26 2.26 2.26
+chain add 1    nerve, queued                          head median of passes     2.26 us  passes 2.26 2.26 2.27
+chain add 1    nerve, waits                           base median of passes     4.59 us  passes 4.59 4.59 4.59
+chain add 1    nerve, waits                           head median of passes     4.60 us  passes 4.62 4.60 4.60
+chain add 64   cuda backend, direct                   base median of passes   106.34 us  passes 107.30 106.33 106.34
+chain add 64   cuda backend, direct                   head median of passes   106.40 us  passes 106.68 105.72 106.40
+chain add 64   cuda backend, graphs                   base median of passes    62.73 us  passes 63.50 62.73 62.58
+chain add 64   cuda backend, graphs                   head median of passes    62.36 us  passes 62.52 61.95 62.36
+chain add 64   libcuda direct, queued                 base median of passes    97.24 us  passes 98.08 97.19 97.24
+chain add 64   libcuda direct, queued                 head median of passes    97.99 us  passes 98.08 97.16 97.99
+chain add 64   libcuda direct, waits                  base median of passes   101.19 us  passes 101.88 101.19 101.11
+chain add 64   libcuda direct, waits                  head median of passes   101.66 us  passes 102.03 100.90 101.66
+chain add 64   libcuda graph, queued                  base median of passes    54.19 us  passes 54.57 54.19 54.12
+chain add 64   libcuda graph, queued                  head median of passes    54.59 us  passes 54.73 54.19 54.59
+chain add 64   libcuda graph, waits                   base median of passes    56.72 us  passes 57.04 56.72 56.65
+chain add 64   libcuda graph, waits                   head median of passes    57.06 us  passes 57.27 56.68 57.06
+chain add 64   nerve, queued                          base median of passes    54.18 us  passes 54.72 54.18 54.17
+chain add 64   nerve, queued                          head median of passes    54.73 us  passes 54.79 54.35 54.73
+chain add 64   nerve, waits                           base median of passes    56.49 us  passes 56.94 56.49 56.43
+chain add 64   nerve, waits                           head median of passes    57.01 us  passes 57.11 56.56 57.01
+chain mean 64  cuda backend, direct                   base median of passes   196.76 us  passes 197.93 196.65 196.76
+chain mean 64  cuda backend, direct                   head median of passes   197.34 us  passes 197.71 196.13 197.34
+chain mean 64  cuda backend, graphs                   base median of passes   152.77 us  passes 153.75 152.72 152.77
+chain mean 64  cuda backend, graphs                   head median of passes   153.61 us  passes 153.95 152.66 153.61
+chain mean 64  libcuda direct, queued                 base median of passes   186.80 us  passes 188.13 186.80 186.70
+chain mean 64  libcuda direct, queued                 head median of passes   187.97 us  passes 188.44 186.71 187.97
+chain mean 64  libcuda direct, waits                  base median of passes   181.44 us  passes 182.96 181.44 181.44
+chain mean 64  libcuda direct, waits                  head median of passes   182.76 us  passes 183.09 181.54 182.76
+chain mean 64  libcuda graph, queued                  base median of passes   131.73 us  passes 132.01 130.85 131.73
+chain mean 64  libcuda graph, queued                  head median of passes   131.74 us  passes 132.04 130.85 131.74
+chain mean 64  libcuda graph, waits                   base median of passes   133.43 us  passes 134.27 133.16 133.43
+chain mean 64  libcuda graph, waits                   head median of passes   134.05 us  passes 134.39 133.17 134.05
+chain mean 64  nerve, queued                          base median of passes   145.89 us  passes 146.20 144.86 145.89
+chain mean 64  nerve, queued                          head median of passes   130.76 us  passes 131.07 129.82 130.76
+chain mean 64  nerve, waits                           base median of passes   147.72 us  passes 148.05 146.76 147.72
+chain mean 64  nerve, waits                           head median of passes   132.40 us  passes 132.78 131.44 132.40
+step           cuda backend, direct                   base median of passes   131.64 us  passes 131.99 131.53 131.64
+step           cuda backend, direct                   head median of passes   131.95 us  passes 131.95 131.73 132.05
+step           cuda backend, direct, function call    base median of passes   130.62 us  passes 130.93 130.49 130.62
+step           cuda backend, direct, function call    head median of passes   130.95 us  passes 130.95 130.67 131.02
+step           cuda backend, direct, program run()    base median of passes   121.98 us  passes 122.28 121.91 121.98
+step           cuda backend, direct, program run()    head median of passes   122.32 us  passes 122.39 122.10 122.32
+step           cuda backend, graphs                   base median of passes   115.64 us  passes 115.78 115.64 115.62
+step           cuda backend, graphs                   head median of passes   115.79 us  passes 115.79 115.70 116.06
+step           cuda backend, graphs, function call    base median of passes   114.64 us  passes 114.77 114.64 114.63
+step           cuda backend, graphs, function call    head median of passes   114.77 us  passes 114.77 114.69 115.03
+step           cuda backend, graphs, program run()    base median of passes   105.78 us  passes 105.96 105.78 105.75
+step           cuda backend, graphs, program run()    head median of passes   105.92 us  passes 105.92 105.89 106.03
+step           nerve                                  base median of passes   118.67 us  passes 118.76 118.67 118.57
+step           nerve                                  head median of passes   110.03 us  passes 109.92 110.12 110.03
+step           nerve, function call                   base median of passes   117.74 us  passes 117.87 117.74 117.70
+step           nerve, function call                   head median of passes   109.14 us  passes 109.03 109.23 109.14
+step           nerve, program run()                   base median of passes   117.25 us  passes 117.38 117.25 117.23
+step           nerve, program run()                   head median of passes   108.65 us  passes 108.56 108.77 108.65

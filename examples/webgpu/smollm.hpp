@@ -99,7 +99,11 @@ namespace smollm
     {
       TensorList result;
       for (int i = 0; i < 2 * c.layers; ++i)
+      {
         result.push_back(zeros({c.kv_heads, context, c.head_dim}));
+        if (const auto device = weight(w, prefix(i % c.layers) + "self_attn.k_proj.weight")->device)
+          place(result.back(), *device);
+      }
       return result;
     }
 
@@ -179,6 +183,34 @@ namespace smollm
     // SmolLM2 ties the output projection to the token embedding.
     T output(const T &x) const { return matmul(x, transpose(dequantized("model.embed_tokens.weight"))); }
   };
+
+  struct LayerRange
+  {
+    int begin, end;
+  };
+
+  // "N" is the last N layers, as llama.cpp's --n-gpu-layers, and "BEGIN:END"
+  // is layers BEGIN up to END - 1.
+  inline LayerRange parse_gpu_layers(const std::string &text, int layers)
+  {
+    const size_t colon = text.find(':');
+    const int first = std::stoi(text);
+    const LayerRange range = colon == std::string::npos ? LayerRange{layers - first, layers}
+                                                        : LayerRange{first, std::stoi(text.substr(colon + 1))};
+    if (range.begin < 0 || range.begin >= range.end || range.end > layers)
+      throw std::invalid_argument("smollm: GPU layers N or BEGIN:END must name layers of the model's " +
+                                  std::to_string(layers));
+    return range;
+  }
+
+  inline void place_layers(const nn::StateDict &weights, LayerRange range, Device device)
+  {
+    const std::string prefix = "model.layers.";
+    for (const auto &[name, tensor] : weights)
+      if (name.starts_with(prefix))
+        if (const int layer = std::stoi(name.substr(prefix.size())); layer >= range.begin && layer < range.end)
+          place(tensor, device);
+  }
 
   class Recompute
   {

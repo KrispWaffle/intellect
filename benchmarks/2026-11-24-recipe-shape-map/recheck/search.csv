@@ -1,0 +1,499 @@
+layout,outputs,terms,recipe,reason,selected,requested_us,selected_us,measured,rejected,rounds,complete,search_s
+trailing,1,2,"scalar","reduction below tree threshold","scalar",2.8884,2.8884,13,0,1,yes,0.678
+trailing,2,2,"scalar","reduction below tree threshold","scalar",2.9023,2.9023,14,0,1,yes,0.744
+trailing,4,2,"scalar","reduction below tree threshold","scalar",2.8981,2.8981,15,0,1,yes,0.773
+trailing,8,2,"scalar","reduction below tree threshold","scalar",2.8902,2.8902,16,0,1,yes,0.819
+trailing,16,2,"scalar","reduction below tree threshold","scalar",2.8875,2.8875,17,0,1,yes,0.846
+trailing,32,2,"local(0,32)","reduction below tree threshold, in 32-thread blocks","local(0,32)",2.9395,2.9395,20,0,1,yes,1.09
+trailing,64,2,"local(0,32)","reduction below tree threshold, in 32-thread blocks","local(0,32)",2.899,2.899,21,0,1,yes,1.08
+trailing,128,2,"local(0,32)","reduction below tree threshold, in 32-thread blocks","local(0,64)+unroll(0,2)",2.9646,2.8592,27,0,2,yes,1.43
+trailing,256,2,"local(0,32)","reduction below tree threshold, in 32-thread blocks","local(0,32)",2.9352,2.9352,30,0,2,yes,1.34
+trailing,512,2,"local(0,32)","reduction below tree threshold, in 32-thread blocks","local(0,32)",2.9256,2.9256,24,0,1,yes,0.991
+trailing,1024,2,"local(0,32)","reduction below tree threshold, in 32-thread blocks","local(0,32)",2.9974,2.9974,25,0,1,yes,0.98
+trailing,2048,2,"local(0,32)","reduction below tree threshold, in 32-thread blocks","local(0,32)",3.0814,3.0814,35,0,2,yes,1.55
+trailing,4096,2,"local(0,32)","reduction below tree threshold, in 32-thread blocks","local(0,32)",3.0739,3.0739,29,0,2,yes,1.22
+trailing,8192,2,"scalar","reduction below tree threshold","scalar",3.1104,3.1104,17,0,1,yes,0.702
+trailing,16384,2,"scalar","reduction below tree threshold","scalar",3.0883,3.0883,16,0,1,yes,0.641
+trailing,32768,2,"scalar","reduction below tree threshold","scalar",3.2759,3.2759,16,0,1,yes,0.625
+trailing,65536,2,"scalar","reduction below tree threshold","scalar",3.6252,3.6252,16,0,1,yes,0.595
+trailing,131072,2,"scalar","reduction below tree threshold","scalar",4.0248,4.0248,16,0,1,yes,0.591
+trailing,262144,2,"scalar","reduction below tree threshold","unroll(0,2)",6.1591,5.7895,19,0,2,yes,0.759
+trailing,1,4,"scalar","reduction below tree threshold","scalar",2.9022,2.9022,13,0,1,yes,0.684
+trailing,2,4,"scalar","reduction below tree threshold","scalar",2.9138,2.9138,14,0,1,yes,0.764
+trailing,4,4,"scalar","reduction below tree threshold","scalar",2.895,2.895,15,0,1,yes,0.785
+trailing,8,4,"scalar","reduction below tree threshold","scalar",2.9331,2.9331,19,0,2,yes,1.04
+trailing,16,4,"scalar","reduction below tree threshold","scalar",2.9041,2.9041,17,0,1,yes,0.879
+trailing,32,4,"local(0,32)","reduction below tree threshold, in 32-thread blocks","local(0,32)",2.9569,2.9569,21,0,2,yes,1.21
+trailing,64,4,"local(0,32)","reduction below tree threshold, in 32-thread blocks","local(0,32)",2.8982,2.8982,21,0,1,yes,1.1
+trailing,128,4,"local(0,32)","reduction below tree threshold, in 32-thread blocks","local(0,32)",2.9712,2.9712,27,0,2,yes,1.47
+trailing,256,4,"local(0,32)","reduction below tree threshold, in 32-thread blocks","local(0,32)",2.9488,2.9488,23,0,1,yes,0.967
+trailing,512,4,"local(0,32)","reduction below tree threshold, in 32-thread blocks","local(0,32)",3.0334,3.0334,24,0,1,yes,0.956
+trailing,1024,4,"local(0,32)","reduction below tree threshold, in 32-thread blocks","local(0,32)",2.9899,2.9899,25,0,1,yes,1.01
+trailing,2048,4,"local(0,32)","reduction below tree threshold, in 32-thread blocks","local(0,32)",3.0678,3.0678,48,0,3,yes,2.27
+trailing,4096,4,"local(0,32)","reduction below tree threshold, in 32-thread blocks","local(0,32)",3.0596,3.0596,35,0,2,yes,1.29
+trailing,8192,4,"scalar","reduction below tree threshold","scalar",3.2096,3.2096,17,0,1,yes,0.698
+trailing,16384,4,"scalar","reduction below tree threshold","scalar",3.343,3.343,16,0,1,yes,0.628
+trailing,32768,4,"scalar","reduction below tree threshold","scalar",3.5643,3.5643,16,0,1,yes,0.618
+trailing,65536,4,"scalar","reduction below tree threshold","scalar",4.018,4.018,16,0,1,yes,0.604
+trailing,131072,4,"scalar","reduction below tree threshold","scalar",4.9376,4.9376,16,0,1,yes,0.591
+trailing,262144,4,"scalar","reduction below tree threshold","scalar",15.495,15.495,16,0,1,yes,0.592
+trailing,1,8,"scalar","reduction below tree threshold","scalar",2.8829,2.8829,13,0,1,yes,0.68
+trailing,2,8,"scalar","reduction below tree threshold","scalar",2.8857,2.8857,14,0,1,yes,0.757
+trailing,4,8,"scalar","reduction below tree threshold","scalar",2.93,2.93,15,0,1,yes,0.801
+trailing,8,8,"scalar","reduction below tree threshold","scalar",2.8893,2.8893,16,0,1,yes,0.816
+trailing,16,8,"scalar","reduction below tree threshold","scalar",2.9066,2.9066,17,0,1,yes,0.882
+trailing,32,8,"local(0,32)","reduction below tree threshold, in 32-thread blocks","local(0,32)",2.9025,2.9025,20,0,1,yes,1.08
+trailing,64,8,"local(0,32)","reduction below tree threshold, in 32-thread blocks","local(0,32)",2.9339,2.9339,21,0,1,yes,1.05
+trailing,128,8,"local(0,32)","reduction below tree threshold, in 32-thread blocks","local(0,32)",3.0639,3.0639,22,0,1,yes,0.958
+trailing,256,8,"local(0,32)","reduction below tree threshold, in 32-thread blocks","local(0,32)",3.0823,3.0823,33,0,2,yes,1.47
+trailing,512,8,"local(0,32)","reduction below tree threshold, in 32-thread blocks","local(0,32)",3.0341,3.0341,24,0,1,yes,0.964
+trailing,1024,8,"local(0,32)","reduction below tree threshold, in 32-thread blocks","local(0,32)",3.0616,3.0616,37,0,2,yes,1.55
+trailing,2048,8,"local(0,32)","reduction below tree threshold, in 32-thread blocks","local(0,32)",3.076,3.076,25,0,1,yes,1
+trailing,4096,8,"local(0,32)","reduction below tree threshold, in 32-thread blocks","local(0,32)",3.2355,3.2355,24,0,1,yes,0.875
+trailing,8192,8,"scalar","reduction below tree threshold","scalar",3.6278,3.6278,17,0,1,yes,0.693
+trailing,16384,8,"scalar","reduction below tree threshold","local(0,64)+share(2,16)",3.8331,3.7386,29,0,2,yes,1.15
+trailing,32768,8,"scalar","reduction below tree threshold","local(0,32)",4.4322,4.2786,29,0,2,yes,1.03
+trailing,65536,8,"scalar","reduction below tree threshold","scalar",5.5523,5.5523,29,0,2,yes,1.02
+trailing,131072,8,"scalar","reduction below tree threshold","scalar",14.818,14.818,16,0,1,yes,0.582
+trailing,262144,8,"scalar","reduction below tree threshold","scalar",26.223,26.223,16,0,1,yes,0.438
+trailing,1,16,"scalar","reduction below tree threshold","scalar",2.966,2.966,13,0,1,yes,0.689
+trailing,2,16,"scalar","reduction below tree threshold","scalar",2.9488,2.9488,14,0,1,yes,0.801
+trailing,4,16,"scalar","reduction below tree threshold","scalar",2.9784,2.9784,15,0,1,yes,0.815
+trailing,8,16,"scalar","reduction below tree threshold","pad(0,64)+local(0,64)",3.0565,2.985,19,0,2,yes,1.15
+trailing,16,16,"scalar","reduction below tree threshold","scalar",3.0689,3.0689,17,0,1,yes,0.901
+trailing,32,16,"local(0,32)","reduction below tree threshold, in 32-thread blocks","local(0,32)",3.065,3.065,25,0,2,yes,1.45
+trailing,64,16,"local(0,32)","reduction below tree threshold, in 32-thread blocks","local(0,32)",3.0913,3.0913,21,0,1,yes,1.1
+trailing,128,16,"local(0,32)","reduction below tree threshold, in 32-thread blocks","local(0,32)",3.1562,3.1562,31,0,2,yes,1.54
+trailing,256,16,"local(0,32)","reduction below tree threshold, in 32-thread blocks","local(0,16)",3.2042,3.0323,33,0,2,yes,1.46
+trailing,512,16,"local(0,32)","reduction below tree threshold, in 32-thread blocks","local(0,32)",3.1227,3.1227,32,0,2,yes,1.2
+trailing,1024,16,"local(0,32)","reduction below tree threshold, in 32-thread blocks","local(0,32)",3.2339,3.2339,25,0,1,yes,0.958
+trailing,2048,16,"local(0,32)","reduction below tree threshold, in 32-thread blocks","local(0,32)+share(2,16)",3.5322,3.2581,29,0,2,yes,1.46
+trailing,4096,16,"local(0,32)","reduction below tree threshold, in 32-thread blocks","local(0,32)+share(2,16)",3.7379,3.5281,30,0,2,yes,1.23
+trailing,8192,16,"scalar","reduction below tree threshold","local(0,128)+share(2,32)",4.4064,3.8523,22,0,2,yes,1.09
+trailing,16384,16,"scalar","reduction below tree threshold","local(0,32)+share(2,32)",5.6192,4.5453,21,0,2,yes,0.839
+trailing,32768,16,"scalar","reduction below tree threshold","local(0,128)+share(2,32)",8.0779,5.8461,21,0,2,yes,0.805
+trailing,65536,16,"scalar","reduction below tree threshold","local(0,16)+share(2,16)",15.337,14.214,26,0,2,yes,0.887
+trailing,131072,16,"scalar","reduction below tree threshold","local(0,16)",26.476,24.822,27,0,2,yes,0.838
+trailing,262144,16,"scalar","reduction below tree threshold","local(0,16)",47.757,46.117,27,0,2,yes,0.852
+trailing,1,32,"group(1,32)","reassociated tree sum","group(1,32)",3.0312,3.0312,19,0,2,yes,1.1
+trailing,2,32,"group(1,32)","reassociated tree sum","group(1,32)",3.0486,3.0486,17,0,1,yes,0.913
+trailing,4,32,"group(1,32)","reassociated tree sum","group(1,32)",3.0118,3.0118,18,0,1,yes,0.986
+trailing,8,32,"group(1,32)","reassociated tree sum","group(1,32)",3.0209,3.0209,19,0,1,yes,1.02
+trailing,16,32,"group(1,32)","reassociated tree sum","group(1,32)",3.0436,3.0436,20,0,1,yes,1.08
+trailing,32,32,"group(1,32)","reassociated tree sum","group(1,32)",3.1112,3.1112,21,0,1,yes,1.08
+trailing,64,32,"group(1,32)","reassociated tree sum","group(1,32)",3.0511,3.0511,21,0,1,yes,1.01
+trailing,128,32,"group(1,32)","reassociated tree sum","group(1,32)",3.0545,3.0545,21,0,1,yes,0.9
+trailing,256,32,"group(1,32)","reassociated tree sum","group(1,32)",3.0598,3.0598,21,0,1,yes,0.843
+trailing,512,32,"group(1,32)","reassociated tree sum","group(1,32)",3.1555,3.1555,21,0,1,yes,0.835
+trailing,1024,32,"group(1,32)","reassociated tree sum","group(1,32)",3.4302,3.4302,21,0,1,yes,0.835
+trailing,2048,32,"group(1,32)","reassociated tree sum","group(1,32)",3.7086,3.7086,21,0,1,yes,0.574
+trailing,4096,32,"local(0,64)+share(2,32)","CUDA reduction tile","local(0,64)+share(2,32)",3.9831,3.9831,21,0,2,yes,0.596
+trailing,8192,32,"local(0,64)+share(2,32)","CUDA reduction tile","local(0,128)+share(2,32)",4.7105,4.4995,24,0,2,yes,0.755
+trailing,16384,32,"local(0,64)+share(2,32)","CUDA reduction tile","local(0,64)+share(2,32)+unroll(0,2)",5.9691,5.6232,20,0,2,yes,0.635
+trailing,32768,32,"local(0,64)+share(2,32)","CUDA reduction tile","local(0,128)+share(2,32)",14.541,14.16,23,0,2,yes,0.831
+trailing,65536,32,"local(0,64)+share(2,32)","CUDA reduction tile","local(0,64)+share(2,32)",24.785,24.785,18,0,1,yes,0.622
+trailing,131072,32,"local(0,64)+share(2,32)","CUDA reduction tile","local(0,64)+share(2,32)",45.46,45.46,18,0,1,yes,0.629
+trailing,262144,32,"local(0,64)+share(2,32)","CUDA reduction tile","local(0,64)+share(2,32)",86.78,86.78,18,0,1,yes,0.662
+trailing,1,64,"group(1,32)","reassociated tree sum","group(1,32)",3.0536,3.0536,16,0,1,yes,0.826
+trailing,2,64,"group(1,32)","reassociated tree sum","group(1,32)",3.0707,3.0707,17,0,1,yes,0.959
+trailing,4,64,"group(1,32)","reassociated tree sum","group(1,32)",3.0662,3.0662,18,0,1,yes,0.991
+trailing,8,64,"group(1,32)","reassociated tree sum","group(1,32)",3.0879,3.0879,19,0,1,yes,1.03
+trailing,16,64,"group(1,32)","reassociated tree sum","group(1,32)",3.0998,3.0998,20,0,1,yes,1.1
+trailing,32,64,"group(1,32)","reassociated tree sum","group(1,32)",3.2019,3.2019,21,0,1,yes,1.1
+trailing,64,64,"group(1,32)","reassociated tree sum","group(1,32)",3.2189,3.2189,21,0,1,yes,0.99
+trailing,128,64,"group(1,32)","reassociated tree sum","group(1,32)",3.2527,3.2527,21,0,1,yes,0.858
+trailing,256,64,"group(1,32)","reassociated tree sum","group(1,32)",3.2175,3.2175,21,0,1,yes,0.842
+trailing,512,64,"group(1,32)","reassociated tree sum","group(1,32)",3.3587,3.3587,21,0,1,yes,0.843
+trailing,1024,64,"group(1,32)","reassociated tree sum","group(1,32)",3.6472,3.6472,21,0,1,yes,0.813
+trailing,2048,64,"group(1,32)","reassociated tree sum","group(1,32)",4.0553,4.0553,21,0,1,yes,0.551
+trailing,4096,64,"group(1,32)","reassociated tree sum","group(1,32)",4.8772,4.8772,20,0,1,yes,0.509
+trailing,8192,64,"local(0,64)+share(2,32)","CUDA reduction tile","local(0,128)+share(2,32)",6.1175,5.9386,21,0,2,yes,0.591
+trailing,16384,64,"local(0,64)+share(2,32)","CUDA reduction tile","group(1,32)",14.262,13.838,23,0,2,yes,0.667
+trailing,32768,64,"local(0,64)+share(2,32)","CUDA reduction tile","group(1,32)",24.722,23.989,23,0,2,yes,0.818
+trailing,65536,64,"local(0,64)+share(2,32)","CUDA reduction tile","local(0,64)+share(2,32)",44.531,44.531,18,0,1,yes,0.621
+trailing,131072,64,"local(0,64)+share(2,32)","CUDA reduction tile","local(0,64)+share(2,32)",85.009,85.009,18,0,1,yes,0.634
+trailing,262144,64,"local(0,64)+share(2,32)","CUDA reduction tile","local(0,64)+share(2,32)",165.89,165.89,18,0,1,yes,0.706
+trailing,1,128,"group(1,32)","reassociated tree sum","group(1,32)",3.1263,3.1263,16,0,1,yes,0.869
+trailing,2,128,"group(1,32)","reassociated tree sum","group(1,32)",3.1094,3.1094,17,0,1,yes,0.898
+trailing,4,128,"group(1,32)","reassociated tree sum","group(1,32)",3.1556,3.1556,18,0,1,yes,0.991
+trailing,8,128,"group(1,32)","reassociated tree sum","group(1,32)",3.2384,3.2384,29,0,2,yes,1.53
+trailing,16,128,"group(1,32)","reassociated tree sum","group(1,32)",3.2483,3.2483,30,0,2,yes,1.6
+trailing,32,128,"group(1,32)","reassociated tree sum","group(1,32)",3.2701,3.2701,26,0,2,yes,1.4
+trailing,64,128,"group(1,32)","reassociated tree sum","group(1,32)",3.2352,3.2352,21,0,1,yes,0.987
+trailing,128,128,"group(1,32)","reassociated tree sum","group(1,32)",3.2234,3.2234,21,0,1,yes,0.863
+trailing,256,128,"group(1,32)","reassociated tree sum","group(1,32)",3.35,3.35,21,0,1,yes,0.83
+trailing,512,128,"group(1,32)","reassociated tree sum","group(1,32)",3.6189,3.6189,21,0,1,yes,0.819
+trailing,1024,128,"group(1,32)","reassociated tree sum","group(1,32)",4.0258,4.0258,21,0,1,yes,0.82
+trailing,2048,128,"group(1,32)","reassociated tree sum","group(1,32)",4.3006,4.3006,21,0,1,yes,0.53
+trailing,4096,128,"group(1,32)","reassociated tree sum","group(1,32)",5.3708,5.3708,20,0,1,yes,0.496
+trailing,8192,128,"group(1,32)","reassociated tree sum","group(1,32)",13.797,13.797,20,0,1,yes,0.482
+trailing,16384,128,"local(0,64)+share(2,32)","CUDA reduction tile","local(0,64)+share(2,32)",24.152,24.152,18,0,1,yes,0.432
+trailing,32768,128,"local(0,64)+share(2,32)","CUDA reduction tile","group(1,32)",45.142,43.756,23,0,2,yes,0.883
+trailing,65536,128,"local(0,64)+share(2,32)","CUDA reduction tile","local(0,64)+share(2,32)",83.95,83.95,18,0,1,yes,0.62
+trailing,131072,128,"local(0,64)+share(2,32)","CUDA reduction tile","local(0,64)+share(2,32)",164.02,164.02,18,0,1,yes,0.658
+trailing,1,256,"group(1,32)","reassociated tree sum","group(1,32)+group(1,8)",3.2686,3.1222,26,0,2,yes,1.41
+trailing,2,256,"group(1,32)","reassociated tree sum","group(1,32)+group(1,16)",3.2994,3.1753,27,0,2,yes,1.53
+trailing,4,256,"group(1,32)","reassociated tree sum","group(1,32)+group(1,16)",3.3144,3.1757,28,0,2,yes,1.56
+trailing,8,256,"group(1,32)","reassociated tree sum","group(1,32)+group(1,16)",3.4011,3.2382,27,0,2,yes,1.49
+trailing,16,256,"group(1,32)","reassociated tree sum","group(1,32)+group(1,16)",3.5736,3.1871,28,0,2,yes,1.52
+trailing,32,256,"group(1,32)","reassociated tree sum","group(1,32)+group(1,16)",3.6259,3.2022,31,0,2,yes,1.64
+trailing,64,256,"group(1,32)","reassociated tree sum","group(1,32)+group(1,8)",3.597,3.2404,31,0,2,yes,1.57
+trailing,128,256,"group(1,32)","reassociated tree sum","group(1,32)",3.5012,3.5012,21,0,1,yes,0.851
+trailing,256,256,"group(1,32)","reassociated tree sum","group(1,32)",3.579,3.579,21,0,1,yes,0.806
+trailing,512,256,"group(1,32)","reassociated tree sum","group(1,32)",3.6698,3.6698,21,0,1,yes,0.796
+trailing,1024,256,"group(1,32)","reassociated tree sum","group(1,32)",4.2166,4.2166,21,0,1,yes,0.78
+trailing,2048,256,"group(1,32)","reassociated tree sum","group(1,32)",5.257,5.257,21,0,1,yes,0.524
+trailing,4096,256,"group(1,32)","reassociated tree sum","group(1,32)",13.694,13.694,20,0,1,yes,0.48
+trailing,8192,256,"group(1,32)","reassociated tree sum","group(1,32)",23.633,23.633,20,0,1,yes,0.464
+trailing,16384,256,"group(1,32)","reassociated tree sum","group(1,32)",43.533,43.533,19,0,1,yes,0.431
+trailing,32768,256,"local(0,64)+share(2,32)","CUDA reduction tile","group(1,32)+group(1,2)",91.59,83.26,24,0,2,yes,1.11
+trailing,65536,256,"local(0,64)+share(2,32)","CUDA reduction tile","local(0,64)+share(2,32)",163.36,163.36,18,0,1,yes,0.652
+trailing,1,512,"group(1,32)+group(1,2)","reassociated tree sum","group(1,32)+group(1,32)",3.3883,3.1505,27,0,2,yes,1.43
+trailing,2,512,"group(1,32)+group(1,2)","reassociated tree sum","group(1,32)+group(1,32)",3.5191,3.1904,28,0,2,yes,1.5
+trailing,4,512,"group(1,32)+group(1,2)","reassociated tree sum","group(1,32)+group(1,32)",3.4149,3.2698,29,0,2,yes,1.51
+trailing,8,512,"group(1,32)+group(1,2)","reassociated tree sum","group(1,32)+group(1,32)",3.5963,3.3009,30,0,2,yes,1.58
+trailing,16,512,"group(1,32)+group(1,2)","reassociated tree sum","group(1,32)+group(1,32)",3.5723,3.3057,31,0,2,yes,1.6
+trailing,32,512,"group(1,32)+group(1,2)","reassociated tree sum","group(1,32)+group(1,2)",3.5605,3.5605,32,0,2,yes,1.63
+trailing,64,512,"group(1,32)+group(1,2)","reassociated tree sum","group(1,32)+group(1,2)",3.6003,3.6003,24,0,1,yes,0.614
+trailing,128,512,"group(1,32)+group(1,2)","reassociated tree sum","group(1,32)+group(1,2)",3.7211,3.7211,29,0,2,yes,1.38
+trailing,256,512,"group(1,32)+group(1,2)","reassociated tree sum","group(1,32)+group(1,2)",3.8875,3.8875,24,0,1,yes,0.946
+trailing,512,512,"group(1,32)+group(1,2)","reassociated tree sum","group(1,32)",4.4102,4.2387,26,0,2,yes,1.05
+trailing,1024,512,"group(1,32)+group(1,2)","reassociated tree sum","group(1,32)",5.536,5.1879,26,0,2,yes,1.04
+trailing,2048,512,"group(1,32)","reassociated tree sum","group(1,32)",14.004,14.004,21,0,1,yes,0.779
+trailing,4096,512,"group(1,32)","reassociated tree sum","group(1,32)",23.548,23.548,20,0,1,yes,0.691
+trailing,8192,512,"group(1,32)","reassociated tree sum","group(1,32)",43.386,43.386,20,0,1,yes,0.704
+trailing,16384,512,"group(1,32)","reassociated tree sum","group(1,32)",83.017,83.017,19,0,1,yes,0.661
+trailing,32768,512,"group(1,32)","reassociated tree sum","group(1,32)",162.27,162.27,19,0,1,yes,0.69
+trailing,1,1024,"group(1,32)+group(1,4)","reassociated tree sum","group(1,32)+group(1,32)",3.5612,3.3804,27,0,2,yes,1.52
+trailing,2,1024,"group(1,32)+group(1,4)","reassociated tree sum","group(1,32)+group(1,32)",3.6025,3.3531,28,0,2,yes,1.5
+trailing,4,1024,"group(1,32)+group(1,4)","reassociated tree sum","group(1,32)+group(1,32)",3.514,3.359,24,0,2,yes,1.25
+trailing,8,1024,"group(1,32)+group(1,4)","reassociated tree sum","group(1,32)+group(1,32)",3.6401,3.3704,30,0,2,yes,1.59
+trailing,16,1024,"group(1,32)+group(1,4)","reassociated tree sum","group(1,32)+group(1,4)",3.521,3.521,31,0,2,yes,1.65
+trailing,32,1024,"group(1,32)+group(1,4)","reassociated tree sum","group(1,32)+group(1,4)",3.6363,3.6363,24,0,1,yes,1.19
+trailing,64,1024,"group(1,32)+group(1,4)","reassociated tree sum","group(1,32)+group(1,8)",3.6975,3.6204,29,0,2,yes,1.46
+trailing,128,1024,"group(1,32)+group(1,4)","reassociated tree sum","group(1,32)+group(1,4)",3.8814,3.8814,24,0,1,yes,1.09
+trailing,256,1024,"group(1,32)+group(1,4)","reassociated tree sum","group(1,32)+group(1,4)",4.3014,4.3014,24,0,1,yes,0.942
+trailing,512,1024,"group(1,32)+group(1,4)","reassociated tree sum","group(1,32)+group(1,4)",5.3075,5.3075,24,0,1,yes,0.897
+trailing,1024,1024,"group(1,32)+group(1,2)","reassociated tree sum","group(1,32)+group(1,2)",13.632,13.632,24,0,1,yes,0.874
+trailing,2048,1024,"group(1,32)","reassociated tree sum","group(1,32)",23.635,23.635,21,0,1,yes,0.77
+trailing,4096,1024,"group(1,32)","reassociated tree sum","group(1,32)",43.612,43.612,20,0,1,yes,0.724
+trailing,8192,1024,"group(1,32)","reassociated tree sum","group(1,32)",83.013,83.013,20,0,1,yes,0.749
+trailing,16384,1024,"group(1,32)","reassociated tree sum","group(1,32)",162.39,162.39,19,0,1,yes,0.73
+trailing,1,2048,"group(1,32)+group(1,8)","reassociated tree sum","group(1,32)+group(1,8)",3.5904,3.5904,18,0,1,yes,0.898
+trailing,2,2048,"group(1,32)+group(1,8)","reassociated tree sum","group(1,32)+group(1,8)",3.5927,3.5927,19,0,1,yes,0.963
+trailing,4,2048,"group(1,32)+group(1,8)","reassociated tree sum","group(1,32)+group(1,8)",3.603,3.603,20,0,1,yes,0.997
+trailing,8,2048,"group(1,32)+group(1,8)","reassociated tree sum","group(1,32)+group(1,8)",3.6042,3.6042,21,0,1,yes,1.02
+trailing,16,2048,"group(1,32)+group(1,8)","reassociated tree sum","group(1,32)+group(1,8)",3.5961,3.5961,22,0,1,yes,1.1
+trailing,32,2048,"group(1,32)+group(1,8)","reassociated tree sum","group(1,32)+group(1,8)",3.7337,3.7337,23,0,1,yes,1.13
+trailing,64,2048,"group(1,32)+group(1,8)","reassociated tree sum","group(1,32)+group(1,8)",3.8645,3.8645,23,0,1,yes,1.1
+trailing,128,2048,"group(1,32)+group(1,8)","reassociated tree sum","group(1,32)+group(1,8)",4.3659,4.3659,23,0,1,yes,1.04
+trailing,256,2048,"group(1,32)+group(1,8)","reassociated tree sum","group(1,32)+group(1,4)",5.4642,5.2575,26,0,2,yes,1.07
+trailing,512,2048,"group(1,32)+group(1,4)","reassociated tree sum","group(1,32)",14.062,13.634,31,0,2,yes,1.24
+trailing,1024,2048,"group(1,32)+group(1,2)","reassociated tree sum","group(1,32)+group(1,2)",23.64,23.64,24,0,1,yes,0.892
+trailing,2048,2048,"group(1,32)","reassociated tree sum","group(1,32)",43.245,43.245,21,0,1,yes,0.756
+trailing,4096,2048,"group(1,32)","reassociated tree sum","group(1,32)",82.955,82.955,20,0,1,yes,0.784
+trailing,8192,2048,"group(1,32)","reassociated tree sum","group(1,32)",161.82,161.82,20,0,1,yes,0.831
+trailing,1,4096,"group(1,32)+group(1,16)","reassociated tree sum","group(1,32)+group(1,16)",3.7115,3.7115,19,0,1,yes,0.919
+trailing,2,4096,"group(1,32)+group(1,16)","reassociated tree sum","group(1,32)+group(1,16)",3.6899,3.6899,20,0,1,yes,1
+trailing,4,4096,"group(1,32)+group(1,16)","reassociated tree sum","group(1,32)+group(1,16)",3.7132,3.7132,21,0,1,yes,1.02
+trailing,8,4096,"group(1,32)+group(1,16)","reassociated tree sum","group(1,32)+group(1,16)",3.7273,3.7273,22,0,1,yes,1.09
+trailing,16,4096,"group(1,32)+group(1,16)","reassociated tree sum","group(1,32)+group(1,16)",3.7805,3.7805,23,0,1,yes,1.15
+trailing,32,4096,"group(1,32)+group(1,16)","reassociated tree sum","group(1,32)+group(1,16)",3.9104,3.9104,24,0,1,yes,1.17
+trailing,64,4096,"group(1,32)+group(1,16)","reassociated tree sum","group(1,32)+group(1,16)",4.4216,4.4216,24,0,1,yes,1.14
+trailing,128,4096,"group(1,32)+group(1,16)","reassociated tree sum","group(1,32)+group(1,8)",5.5843,5.2646,29,0,2,yes,1.32
+trailing,256,4096,"group(1,32)+group(1,8)","reassociated tree sum","group(1,32)",14.235,13.603,26,0,2,yes,1.05
+trailing,512,4096,"group(1,32)+group(1,4)","reassociated tree sum","group(1,32)+group(1,4)",23.808,23.808,24,0,1,yes,0.878
+trailing,1024,4096,"group(1,32)+group(1,2)","reassociated tree sum","group(1,32)+group(1,2)",43.316,43.316,24,0,1,yes,0.91
+trailing,2048,4096,"group(1,32)","reassociated tree sum","group(1,32)",83.037,83.037,21,0,1,yes,0.855
+trailing,4096,4096,"group(1,32)","reassociated tree sum","group(1,32)",162.21,162.21,20,0,1,yes,0.912
+trailing,1,8192,"group(1,32)+group(1,32)","reassociated tree sum","group(1,32)+group(1,32)",4.1387,4.1387,16,0,1,yes,0.799
+trailing,2,8192,"group(1,32)+group(1,32)","reassociated tree sum","group(1,32)+group(1,32)",4.0553,4.0553,17,0,1,yes,0.865
+trailing,4,8192,"group(1,32)+group(1,32)","reassociated tree sum","group(1,32)+group(1,32)",4.0874,4.0874,18,0,1,yes,0.969
+trailing,8,8192,"group(1,32)+group(1,32)","reassociated tree sum","group(1,32)+group(1,32)",4.1049,4.1049,19,0,1,yes,0.956
+trailing,16,8192,"group(1,32)+group(1,32)","reassociated tree sum","group(1,32)+group(1,32)",4.1658,4.1658,20,0,1,yes,0.991
+trailing,32,8192,"group(1,32)+group(1,32)","reassociated tree sum","group(1,32)+group(1,32)",4.4875,4.4875,21,0,1,yes,1.03
+trailing,64,8192,"group(1,32)+group(1,32)","reassociated tree sum","group(1,32)+group(1,8)",6.1985,5.25,26,0,2,yes,1.27
+trailing,128,8192,"group(1,32)+group(1,16)","reassociated tree sum","group(1,32)+group(1,2)",14.165,13.651,31,0,2,yes,1.42
+trailing,256,8192,"group(1,32)+group(1,8)","reassociated tree sum","group(1,32)+group(1,8)",23.83,23.83,23,0,1,yes,0.894
+trailing,512,8192,"group(1,32)+group(1,4)","reassociated tree sum","group(1,32)+group(1,4)",43.531,43.531,24,0,1,yes,0.944
+trailing,1024,8192,"group(1,32)+group(1,2)","reassociated tree sum","group(1,32)+group(1,2)",82.839,82.839,24,0,1,yes,1.01
+trailing,2048,8192,"group(1,32)","reassociated tree sum","group(1,32)",162.79,162.79,21,0,1,yes,1
+trailing,1,16384,"group(1,32)+group(1,32)+group(1,2)","reassociated tree sum","group(1,32)+group(1,32)+group(1,32)",4.8638,4.2419,14,0,1,yes,0.789
+trailing,2,16384,"group(1,32)+group(1,32)+group(1,2)","reassociated tree sum","group(1,32)+group(1,32)+group(1,16)",4.8944,4.2804,17,0,2,yes,0.967
+trailing,4,16384,"group(1,32)+group(1,32)+group(1,2)","reassociated tree sum","group(1,32)+group(1,32)+group(1,8)",4.8643,4.4953,18,0,2,yes,1
+trailing,8,16384,"group(1,32)+group(1,32)+group(1,2)","reassociated tree sum","group(1,32)+group(1,8)+group(1,16)",4.8637,4.622,24,0,2,yes,1.26
+trailing,16,16384,"group(1,32)+group(1,32)+group(1,2)","reassociated tree sum","group(1,32)+group(1,32)",5.0645,4.7785,25,0,2,yes,1.32
+trailing,32,16384,"group(1,32)+group(1,32)+group(1,2)","reassociated tree sum","group(1,32)+group(1,32)",7.4675,5.3482,26,0,2,yes,1.36
+trailing,64,16384,"group(1,32)+group(1,32)","reassociated tree sum","group(1,32)+group(1,8)",14.527,13.73,26,0,2,yes,1.32
+trailing,128,16384,"group(1,32)+group(1,16)","reassociated tree sum","group(1,32)+group(1,16)",23.884,23.884,24,0,1,yes,1.11
+trailing,256,16384,"group(1,32)+group(1,8)","reassociated tree sum","group(1,32)+group(1,8)",43.546,43.546,23,0,1,yes,0.991
+trailing,512,16384,"group(1,32)+group(1,4)","reassociated tree sum","group(1,32)+group(1,4)",83.739,83.739,24,0,1,yes,1.12
+trailing,1024,16384,"group(1,32)+group(1,2)","reassociated tree sum","group(1,32)+group(1,2)",161.47,161.47,24,0,1,yes,1.22
+trailing,1,32768,"group(1,32)+group(1,32)+group(1,4)","reassociated tree sum","group(1,32)+group(1,32)+group(1,32)",5.0454,4.2773,14,0,1,yes,0.467
+trailing,2,32768,"group(1,32)+group(1,32)+group(1,4)","reassociated tree sum","group(1,32)+group(1,32)+group(1,8)",4.9039,4.6011,15,0,1,yes,0.831
+trailing,4,32768,"group(1,32)+group(1,32)+group(1,4)","reassociated tree sum","group(1,32)+group(1,32)+group(1,8)",4.8667,4.7234,16,0,1,yes,0.863
+trailing,8,32768,"group(1,32)+group(1,32)+group(1,4)","reassociated tree sum","group(1,32)+group(1,32)+group(1,4)",5.0997,5.0997,17,0,1,yes,0.846
+trailing,16,32768,"group(1,32)+group(1,32)+group(1,4)","reassociated tree sum","group(1,32)+group(1,32)+group(1,2)",7.2909,5.978,25,0,2,yes,1.33
+trailing,32,32768,"group(1,32)+group(1,32)+group(1,2)","reassociated tree sum","group(1,32)+group(1,32)",15.658,14.011,26,0,2,yes,1.46
+trailing,64,32768,"group(1,32)+group(1,32)","reassociated tree sum","group(1,32)+group(1,8)",24.13,23.612,26,0,2,yes,1.38
+trailing,128,32768,"group(1,32)+group(1,16)","reassociated tree sum","group(1,32)+group(1,16)",43.713,43.713,24,0,1,yes,1.23
+trailing,256,32768,"group(1,32)+group(1,8)","reassociated tree sum","group(1,32)+group(1,8)",83.154,83.154,23,0,1,yes,1.18
+trailing,512,32768,"group(1,32)+group(1,4)","reassociated tree sum","group(1,32)+group(1,4)",163.25,163.25,24,0,1,yes,1.4
+trailing,1,65536,"group(1,32)+group(1,32)+group(1,8)","reassociated tree sum","group(1,32)+group(1,32)+group(1,32)",5.0082,4.5384,13,0,1,yes,0.691
+trailing,2,65536,"group(1,32)+group(1,32)+group(1,8)","reassociated tree sum","group(1,32)+group(1,32)+group(1,8)",4.8722,4.8722,14,0,1,yes,0.759
+trailing,4,65536,"group(1,32)+group(1,32)+group(1,8)","reassociated tree sum","group(1,32)+group(1,32)+group(1,8)",5.1463,5.1463,15,0,1,yes,0.787
+trailing,8,65536,"group(1,32)+group(1,32)+group(1,8)","reassociated tree sum","group(1,32)+group(1,32)+group(1,8)",7.3015,7.3015,16,0,1,yes,0.822
+trailing,16,65536,"group(1,32)+group(1,32)+group(1,4)","reassociated tree sum","group(1,32)+group(1,32)",15.622,14.177,25,0,2,yes,1.47
+trailing,32,65536,"group(1,32)+group(1,32)+group(1,2)","reassociated tree sum","group(1,32)+group(1,8)",25.904,23.879,26,0,2,yes,1.63
+trailing,64,65536,"group(1,32)+group(1,32)","reassociated tree sum","group(1,32)+group(1,32)",44.087,44.087,21,0,1,yes,1.38
+trailing,128,65536,"group(1,32)+group(1,16)","reassociated tree sum","group(1,32)+group(1,16)",82.888,82.888,24,0,1,yes,1.53
+trailing,256,65536,"group(1,32)+group(1,8)","reassociated tree sum","group(1,32)+group(1,8)",162.01,162.01,23,0,1,yes,1.6
+strided,1,2,"scalar","reduction below tree threshold","scalar",2.8898,2.8898,13,0,1,yes,0.451
+strided,2,2,"scalar","reduction below tree threshold","scalar",2.8991,2.8991,10,0,1,yes,0.524
+strided,4,2,"scalar","reduction below tree threshold","scalar",2.9058,2.9058,11,0,1,yes,0.525
+strided,8,2,"scalar","reduction below tree threshold","scalar",2.893,2.893,12,0,1,yes,0.551
+strided,16,2,"scalar","reduction below tree threshold","local(0,16)",2.9124,2.8384,13,0,1,yes,0.653
+strided,32,2,"local(0,32)","strided reduction keeps coalesced scalar loads, in 32-thread blocks","local(0,32)",2.9398,2.9398,14,0,1,yes,0.774
+strided,64,2,"local(0,32)","strided reduction keeps coalesced scalar loads, in 32-thread blocks","local(0,64)",2.9012,2.815,17,0,2,yes,0.877
+strided,128,2,"local(0,32)","strided reduction keeps coalesced scalar loads, in 32-thread blocks","local(0,64)",2.9237,2.8534,17,0,2,yes,0.914
+strided,256,2,"local(0,32)","strided reduction keeps coalesced scalar loads, in 32-thread blocks","local(0,32)",2.9287,2.9287,17,0,1,yes,0.817
+strided,512,2,"local(0,32)","strided reduction keeps coalesced scalar loads, in 32-thread blocks","local(0,32)",2.9048,2.9048,18,0,1,yes,0.831
+strided,1024,2,"local(0,32)","strided reduction keeps coalesced scalar loads, in 32-thread blocks","local(0,32)",2.9546,2.9546,19,0,1,yes,0.869
+strided,2048,2,"local(0,32)","strided reduction keeps coalesced scalar loads, in 32-thread blocks","local(0,32)",3.0444,3.0444,20,0,2,yes,1.07
+strided,4096,2,"local(0,32)","strided reduction keeps coalesced scalar loads, in 32-thread blocks","unroll(0,2)",3.083,3,23,0,2,yes,1.17
+strided,8192,2,"scalar","strided reduction keeps coalesced scalar loads","scalar",3.0778,3.0778,13,0,1,yes,0.591
+strided,16384,2,"scalar","strided reduction keeps coalesced scalar loads","scalar",3.0781,3.0781,12,0,1,yes,0.544
+strided,32768,2,"scalar","strided reduction keeps coalesced scalar loads","scalar",3.4036,3.4036,12,0,1,yes,0.556
+strided,65536,2,"scalar","strided reduction keeps coalesced scalar loads","scalar",3.6063,3.6063,12,0,1,yes,0.54
+strided,131072,2,"scalar","strided reduction keeps coalesced scalar loads","scalar",4.1098,4.1098,12,0,1,yes,0.531
+strided,262144,2,"scalar","strided reduction keeps coalesced scalar loads","unroll(0,4)+local(0,64)",6.3542,5.7087,22,0,3,yes,1.02
+strided,1,4,"scalar","reduction below tree threshold","scalar",2.9028,2.9028,13,0,1,yes,0.452
+strided,2,4,"scalar","reduction below tree threshold","scalar",2.9011,2.9011,10,0,1,yes,0.498
+strided,4,4,"scalar","reduction below tree threshold","scalar",2.9219,2.9219,11,0,1,yes,0.537
+strided,8,4,"scalar","reduction below tree threshold","scalar",2.9005,2.9005,12,0,1,yes,0.549
+strided,16,4,"scalar","reduction below tree threshold","scalar",2.9227,2.9227,13,0,1,yes,0.608
+strided,32,4,"local(0,32)","strided reduction keeps coalesced scalar loads, in 32-thread blocks","local(0,32)",2.8969,2.8969,14,0,1,yes,0.703
+strided,64,4,"local(0,32)","strided reduction keeps coalesced scalar loads, in 32-thread blocks","local(0,32)",2.8848,2.8848,15,0,1,yes,0.75
+strided,128,4,"local(0,32)","strided reduction keeps coalesced scalar loads, in 32-thread blocks","local(0,32)",3.0233,3.0233,17,0,2,yes,0.947
+strided,256,4,"local(0,32)","strided reduction keeps coalesced scalar loads, in 32-thread blocks","local(0,32)",2.9273,2.9273,17,0,1,yes,0.79
+strided,512,4,"local(0,32)","strided reduction keeps coalesced scalar loads, in 32-thread blocks","local(0,32)",2.9058,2.9058,18,0,1,yes,0.844
+strided,1024,4,"local(0,32)","strided reduction keeps coalesced scalar loads, in 32-thread blocks","local(0,32)",2.9872,2.9872,19,0,1,yes,0.9
+strided,2048,4,"local(0,32)","strided reduction keeps coalesced scalar loads, in 32-thread blocks","local(0,32)",3.0838,3.0838,26,0,2,yes,1.28
+strided,4096,4,"local(0,32)","strided reduction keeps coalesced scalar loads, in 32-thread blocks","local(0,32)",3.0643,3.0643,18,0,1,yes,0.878
+strided,8192,4,"scalar","strided reduction keeps coalesced scalar loads","scalar",3.1219,3.1219,13,0,1,yes,0.603
+strided,16384,4,"scalar","strided reduction keeps coalesced scalar loads","scalar",3.2515,3.2515,12,0,1,yes,0.565
+strided,32768,4,"scalar","strided reduction keeps coalesced scalar loads","scalar",3.6196,3.6196,12,0,1,yes,0.549
+strided,65536,4,"scalar","strided reduction keeps coalesced scalar loads","local(0,64)+unroll(0,2)+local(0,16)",4.0875,3.9086,26,0,3,yes,1.25
+strided,131072,4,"scalar","strided reduction keeps coalesced scalar loads","unroll(0,2)+local(0,64)",5.0234,4.8223,20,0,2,yes,0.95
+strided,262144,4,"scalar","strided reduction keeps coalesced scalar loads","unroll(0,4)+local(0,64)",15.755,15.303,18,0,2,yes,0.79
+strided,1,8,"scalar","reduction below tree threshold","scalar",2.8911,2.8911,13,0,1,yes,0.456
+strided,2,8,"scalar","reduction below tree threshold","scalar",2.9502,2.9502,10,0,1,yes,0.491
+strided,4,8,"scalar","reduction below tree threshold","scalar",2.9212,2.9212,11,0,1,yes,0.523
+strided,8,8,"scalar","reduction below tree threshold","scalar",2.9664,2.9664,12,0,1,yes,0.57
+strided,16,8,"scalar","reduction below tree threshold","scalar",2.9027,2.9027,13,0,1,yes,0.625
+strided,32,8,"local(0,32)","strided reduction keeps coalesced scalar loads, in 32-thread blocks","local(0,32)",2.9303,2.9303,14,0,1,yes,0.702
+strided,64,8,"local(0,32)","strided reduction keeps coalesced scalar loads, in 32-thread blocks","local(0,32)",2.8953,2.8953,15,0,1,yes,0.717
+strided,128,8,"local(0,32)","strided reduction keeps coalesced scalar loads, in 32-thread blocks","local(0,32)",3.1151,3.1151,16,0,1,yes,0.783
+strided,256,8,"local(0,32)","strided reduction keeps coalesced scalar loads, in 32-thread blocks","local(0,32)",2.9952,2.9952,17,0,1,yes,0.799
+strided,512,8,"local(0,32)","strided reduction keeps coalesced scalar loads, in 32-thread blocks","local(0,32)",2.9843,2.9843,18,0,1,yes,0.852
+strided,1024,8,"local(0,32)","strided reduction keeps coalesced scalar loads, in 32-thread blocks","local(0,32)",3.0052,3.0052,19,0,1,yes,0.898
+strided,2048,8,"local(0,32)","strided reduction keeps coalesced scalar loads, in 32-thread blocks","local(0,32)",3.0698,3.0698,19,0,1,yes,0.892
+strided,4096,8,"local(0,32)","strided reduction keeps coalesced scalar loads, in 32-thread blocks","local(0,32)",3.1869,3.1869,25,0,2,yes,1.31
+strided,8192,8,"scalar","strided reduction keeps coalesced scalar loads","scalar",3.2537,3.2537,13,0,1,yes,0.603
+strided,16384,8,"scalar","strided reduction keeps coalesced scalar loads","local(0,64)",3.656,3.4837,20,0,2,yes,0.987
+strided,32768,8,"scalar","strided reduction keeps coalesced scalar loads","scalar",4.0679,4.0679,12,0,1,yes,0.547
+strided,65536,8,"scalar","strided reduction keeps coalesced scalar loads","local(0,64)",5.0059,4.7754,20,0,2,yes,0.928
+strided,131072,8,"scalar","strided reduction keeps coalesced scalar loads","scalar",14.807,14.807,12,0,1,yes,0.543
+strided,262144,8,"scalar","strided reduction keeps coalesced scalar loads","scalar",26.123,26.123,12,0,1,yes,0.537
+strided,1,16,"scalar","reduction below tree threshold","scalar",2.9219,2.9219,13,0,1,yes,0.473
+strided,2,16,"scalar","reduction below tree threshold","scalar",2.9956,2.9956,10,0,1,yes,0.506
+strided,4,16,"scalar","reduction below tree threshold","scalar",3.0193,3.0193,11,0,1,yes,0.53
+strided,8,16,"scalar","reduction below tree threshold","scalar",2.9974,2.9974,12,0,1,yes,0.599
+strided,16,16,"scalar","reduction below tree threshold","scalar",2.9843,2.9843,13,0,1,yes,0.69
+strided,32,16,"local(0,32)","strided reduction keeps coalesced scalar loads, in 32-thread blocks","local(0,32)",2.9148,2.9148,14,0,1,yes,0.722
+strided,64,16,"local(0,32)","strided reduction keeps coalesced scalar loads, in 32-thread blocks","local(0,32)",2.9296,2.9296,15,0,1,yes,0.74
+strided,128,16,"local(0,32)","strided reduction keeps coalesced scalar loads, in 32-thread blocks","local(0,32)",3.0782,3.0782,20,0,2,yes,1.07
+strided,256,16,"local(0,32)","strided reduction keeps coalesced scalar loads, in 32-thread blocks","local(0,32)",3.0823,3.0823,17,0,1,yes,0.811
+strided,512,16,"local(0,32)","strided reduction keeps coalesced scalar loads, in 32-thread blocks","local(0,32)",3.0741,3.0741,23,0,2,yes,1.12
+strided,1024,16,"local(0,32)","strided reduction keeps coalesced scalar loads, in 32-thread blocks","local(0,32)",3.0525,3.0525,19,0,1,yes,0.923
+strided,2048,16,"local(0,32)","strided reduction keeps coalesced scalar loads, in 32-thread blocks","local(0,32)",3.1698,3.1698,19,0,1,yes,0.894
+strided,4096,16,"local(0,32)","strided reduction keeps coalesced scalar loads, in 32-thread blocks","local(0,32)",3.2987,3.2987,18,0,1,yes,0.871
+strided,8192,16,"scalar","strided reduction keeps coalesced scalar loads","scalar",3.5319,3.5319,13,0,1,yes,0.604
+strided,16384,16,"scalar","strided reduction keeps coalesced scalar loads","scalar",4.0867,4.0867,12,0,1,yes,0.559
+strided,32768,16,"scalar","strided reduction keeps coalesced scalar loads","unroll(0,2)",5.1661,4.893,20,0,2,yes,0.939
+strided,65536,16,"scalar","strided reduction keeps coalesced scalar loads","scalar",14.073,14.073,12,0,1,yes,0.534
+strided,131072,16,"scalar","strided reduction keeps coalesced scalar loads","scalar",24.925,24.925,12,0,1,yes,0.528
+strided,262144,16,"scalar","strided reduction keeps coalesced scalar loads","scalar",46.212,46.212,12,0,1,yes,0.558
+strided,1,32,"group(1,32)","reassociated tree sum","group(1,32)",3.0521,3.0521,16,0,1,yes,0.547
+strided,2,32,"group(1,32)","reassociated tree sum","group(1,32)",3.0224,3.0224,13,0,1,yes,0.653
+strided,4,32,"group(1,32)","reassociated tree sum","group(1,32)",3.0612,3.0612,14,0,1,yes,0.692
+strided,8,32,"group(1,32)","reassociated tree sum","group(1,32)",3.0803,3.0803,15,0,1,yes,0.722
+strided,16,32,"group(1,32)","reassociated tree sum","local(0,16)",3.0936,2.9786,16,0,1,yes,0.836
+strided,32,32,"local(0,32)","strided reduction keeps coalesced scalar loads, in 32-thread blocks","local(0,32)",3.0774,3.0774,14,0,1,yes,0.722
+strided,64,32,"local(0,32)","strided reduction keeps coalesced scalar loads, in 32-thread blocks","local(0,32)",3.0784,3.0784,15,0,1,yes,0.765
+strided,128,32,"local(0,32)","strided reduction keeps coalesced scalar loads, in 32-thread blocks","local(0,32)",3.0903,3.0903,16,0,1,yes,0.785
+strided,256,32,"local(0,32)","strided reduction keeps coalesced scalar loads, in 32-thread blocks","local(0,32)",3.115,3.115,17,0,1,yes,0.842
+strided,512,32,"local(0,32)","strided reduction keeps coalesced scalar loads, in 32-thread blocks","local(0,32)",3.11,3.11,18,0,1,yes,0.886
+strided,1024,32,"local(0,32)","strided reduction keeps coalesced scalar loads, in 32-thread blocks","local(0,32)",3.1742,3.1742,19,0,1,yes,0.933
+strided,2048,32,"local(0,32)","strided reduction keeps coalesced scalar loads, in 32-thread blocks","local(0,32)",3.364,3.364,19,0,1,yes,0.923
+strided,4096,32,"local(0,32)","strided reduction keeps coalesced scalar loads, in 32-thread blocks","local(0,32)",3.6362,3.6362,18,0,1,yes,0.861
+strided,8192,32,"scalar","strided reduction keeps coalesced scalar loads","scalar",3.9262,3.9262,13,0,1,yes,0.613
+strided,16384,32,"scalar","strided reduction keeps coalesced scalar loads","scalar",4.9189,4.9189,12,0,1,yes,0.568
+strided,32768,32,"scalar","strided reduction keeps coalesced scalar loads","scalar",13.769,13.769,12,0,1,yes,0.549
+strided,65536,32,"scalar","strided reduction keeps coalesced scalar loads","scalar",24.142,24.142,12,0,1,yes,0.323
+strided,131072,32,"scalar","strided reduction keeps coalesced scalar loads","scalar",44.87,44.87,12,0,1,yes,0.54
+strided,262144,32,"scalar","strided reduction keeps coalesced scalar loads","scalar",86.243,86.243,12,0,1,yes,0.562
+strided,1,64,"group(1,32)","reassociated tree sum","group(1,32)",3.0824,3.0824,16,0,1,yes,0.517
+strided,2,64,"group(1,32)","reassociated tree sum","group(1,32)",3.0845,3.0845,13,0,1,yes,0.643
+strided,4,64,"group(1,32)","reassociated tree sum","group(1,32)",3.1156,3.1156,14,0,1,yes,0.687
+strided,8,64,"group(1,32)","reassociated tree sum","group(1,32)",3.2137,3.2137,15,0,1,yes,0.722
+strided,16,64,"group(1,32)","reassociated tree sum","group(1,32)",3.2523,3.2523,16,0,1,yes,0.824
+strided,32,64,"local(0,32)","strided reduction keeps coalesced scalar loads, in 32-thread blocks","local(0,32)",3.3077,3.3077,14,0,1,yes,0.742
+strided,64,64,"local(0,32)","strided reduction keeps coalesced scalar loads, in 32-thread blocks","local(0,32)",3.3471,3.3471,15,0,1,yes,0.774
+strided,128,64,"local(0,32)","strided reduction keeps coalesced scalar loads, in 32-thread blocks","local(0,32)",3.3715,3.3715,16,0,1,yes,0.82
+strided,256,64,"local(0,32)","strided reduction keeps coalesced scalar loads, in 32-thread blocks","local(0,32)",3.6106,3.6106,17,0,1,yes,0.506
+strided,512,64,"local(0,32)","strided reduction keeps coalesced scalar loads, in 32-thread blocks","local(0,32)",3.5525,3.5525,18,0,1,yes,0.525
+strided,1024,64,"local(0,32)","strided reduction keeps coalesced scalar loads, in 32-thread blocks","local(0,32)",3.4492,3.4492,19,0,1,yes,0.538
+strided,2048,64,"local(0,32)","strided reduction keeps coalesced scalar loads, in 32-thread blocks","local(0,32)",3.7334,3.7334,29,0,2,yes,1.07
+strided,4096,64,"local(0,32)","strided reduction keeps coalesced scalar loads, in 32-thread blocks","local(0,16)",4.2345,4.0546,28,0,2,yes,1.41
+strided,8192,64,"scalar","strided reduction keeps coalesced scalar loads","scalar",4.9647,4.9647,13,0,1,yes,0.614
+strided,16384,64,"scalar","strided reduction keeps coalesced scalar loads","scalar",13.539,13.539,12,0,1,yes,0.551
+strided,32768,64,"scalar","strided reduction keeps coalesced scalar loads","scalar",23.842,23.842,12,0,1,yes,0.556
+strided,65536,64,"scalar","strided reduction keeps coalesced scalar loads","scalar",44.021,44.021,12,0,1,yes,0.546
+strided,131072,64,"scalar","strided reduction keeps coalesced scalar loads","scalar",84.804,84.804,12,0,1,yes,0.558
+strided,262144,64,"scalar","strided reduction keeps coalesced scalar loads","scalar",166.41,166.41,12,0,1,yes,0.593
+strided,1,128,"group(1,32)","reassociated tree sum","group(1,32)",3.121,3.121,21,0,2,yes,0.757
+strided,2,128,"group(1,32)","reassociated tree sum","group(1,32)",3.1097,3.1097,13,0,1,yes,0.605
+strided,4,128,"group(1,32)","reassociated tree sum","group(1,32)",3.1851,3.1851,14,0,1,yes,0.66
+strided,8,128,"group(1,32)","reassociated tree sum","group(1,32)",3.2995,3.2995,15,0,1,yes,0.732
+strided,16,128,"group(1,32)","reassociated tree sum","group(1,32)+group(1,4)",3.4189,3.3037,26,0,2,yes,1.34
+strided,32,128,"group(1,32)","reassociated tree sum","group(1,32)+group(1,32)",3.8911,3.4147,25,0,2,yes,1.27
+strided,64,128,"group(1,32)","reassociated tree sum","group(1,32)+group(1,8)",3.8849,3.5881,27,0,2,yes,1.4
+strided,128,128,"group(1,32)","reassociated tree sum","group(1,32)+group(1,4)",3.8615,3.6666,27,0,2,yes,1.34
+strided,256,128,"group(1,32)","reassociated tree sum","group(1,32)",3.8622,3.8622,17,0,1,yes,0.47
+strided,512,128,"group(1,32)","reassociated tree sum","local(0,32)",4.5476,3.779,26,0,2,yes,0.751
+strided,1024,128,"group(1,32)","reassociated tree sum","local(0,32)",5.9812,3.9296,27,0,2,yes,0.76
+strided,2048,128,"local(0,32)","strided reduction keeps coalesced scalar loads, in 32-thread blocks","local(0,32)",4.3434,4.3434,19,0,1,yes,0.501
+strided,4096,128,"local(0,32)","strided reduction keeps coalesced scalar loads, in 32-thread blocks","local(0,32)",5.1007,5.1007,18,0,1,yes,0.814
+strided,8192,128,"scalar","strided reduction keeps coalesced scalar loads","scalar",13.527,13.527,13,0,1,yes,0.586
+strided,16384,128,"scalar","strided reduction keeps coalesced scalar loads","scalar",23.382,23.382,12,0,1,yes,0.533
+strided,32768,128,"scalar","strided reduction keeps coalesced scalar loads","scalar",43.797,43.797,12,0,1,yes,0.53
+strided,65536,128,"scalar","strided reduction keeps coalesced scalar loads","scalar",83.897,83.897,12,0,1,yes,0.535
+strided,131072,128,"scalar","strided reduction keeps coalesced scalar loads","scalar",164.71,164.71,12,0,1,yes,0.556
+strided,1,256,"group(1,32)","reassociated tree sum","group(1,32)+group(1,8)",3.2746,3.1128,26,0,2,yes,0.906
+strided,2,256,"group(1,32)","reassociated tree sum","group(1,32)",3.2402,3.2402,13,0,1,yes,0.618
+strided,4,256,"group(1,32)","reassociated tree sum","group(1,32)+group(1,8)",3.4236,3.2404,24,0,2,yes,1.27
+strided,8,256,"group(1,32)","reassociated tree sum","group(1,32)+group(1,16)",3.6118,3.4884,25,0,2,yes,1.29
+strided,16,256,"group(1,32)","reassociated tree sum","group(1,32)+group(1,16)",3.8908,3.5568,26,0,2,yes,1.31
+strided,32,256,"group(1,32)","reassociated tree sum","group(1,32)+group(1,4)",4.5262,3.6144,25,0,2,yes,1.23
+strided,64,256,"group(1,32)","reassociated tree sum","group(1,32)+group(1,16)",4.5493,3.7855,27,0,2,yes,1.32
+strided,128,256,"group(1,32)","reassociated tree sum","group(1,32)+group(1,8)",4.5096,4.0741,27,0,2,yes,1.33
+strided,256,256,"group(1,32)","reassociated tree sum","group(1,32)",4.51,4.51,17,0,1,yes,0.466
+strided,512,256,"group(1,32)","reassociated tree sum","local(0,32)",5.7926,4.998,26,0,2,yes,0.715
+strided,1024,256,"group(1,32)","reassociated tree sum","local(0,32)",8.463,5.1512,27,0,2,yes,0.724
+strided,2048,256,"local(0,32)","strided reduction keeps coalesced scalar loads, in 32-thread blocks","local(0,16)",5.8736,5.7175,29,0,2,yes,0.953
+strided,4096,256,"local(0,32)","strided reduction keeps coalesced scalar loads, in 32-thread blocks","local(0,32)",13.664,13.664,18,0,1,yes,0.766
+strided,8192,256,"scalar","strided reduction keeps coalesced scalar loads","scalar",23.526,23.526,13,0,1,yes,0.573
+strided,16384,256,"scalar","strided reduction keeps coalesced scalar loads","scalar",43.255,43.255,12,0,1,yes,0.522
+strided,32768,256,"scalar","strided reduction keeps coalesced scalar loads","scalar",83.712,83.712,12,0,1,yes,0.547
+strided,65536,256,"scalar","strided reduction keeps coalesced scalar loads","scalar",163.8,163.8,12,0,1,yes,0.55
+strided,1,512,"group(1,32)+group(1,2)","reassociated tree sum","group(1,32)+group(1,32)",3.5219,3.1496,27,0,2,yes,0.867
+strided,2,512,"group(1,32)+group(1,2)","reassociated tree sum","group(1,32)+group(1,32)",3.563,3.2497,24,0,2,yes,1.23
+strided,4,512,"group(1,32)+group(1,2)","reassociated tree sum","group(1,32)+group(1,32)",3.5904,3.4052,20,0,2,yes,0.973
+strided,8,512,"group(1,32)+group(1,2)","reassociated tree sum","group(1,32)+group(1,8)",3.7245,3.613,26,0,2,yes,1.28
+strided,16,512,"group(1,32)+group(1,2)","reassociated tree sum","group(1,32)+group(1,32)",3.8743,3.6148,27,0,2,yes,1.31
+strided,32,512,"group(1,32)+group(1,2)","reassociated tree sum","group(1,32)+group(1,32)",4.1387,3.8794,28,0,2,yes,1.34
+strided,64,512,"group(1,32)+group(1,2)","reassociated tree sum","group(1,32)+group(1,8)",4.4537,4.3053,25,0,2,yes,1.18
+strided,128,512,"group(1,32)+group(1,2)","reassociated tree sum","group(1,32)+group(1,2)",5.0788,5.0788,20,0,1,yes,0.886
+strided,256,512,"group(1,32)","reassociated tree sum","group(1,32)",5.8011,5.8011,17,0,1,yes,0.438
+strided,512,512,"group(1,32)","reassociated tree sum","local(0,16)",8.3512,7.0457,26,0,2,yes,0.653
+strided,1024,512,"group(1,32)","reassociated tree sum","local(0,32)",13.481,7.2765,27,0,2,yes,0.66
+strided,2048,512,"local(0,32)","strided reduction keeps coalesced scalar loads, in 32-thread blocks","local(0,32)",14.923,14.923,19,0,1,yes,0.458
+strided,4096,512,"local(0,32)","strided reduction keeps coalesced scalar loads, in 32-thread blocks","local(0,32)",23.633,23.633,18,0,1,yes,0.774
+strided,8192,512,"scalar","strided reduction keeps coalesced scalar loads","scalar",43.263,43.263,13,0,1,yes,0.581
+strided,16384,512,"scalar","strided reduction keeps coalesced scalar loads","scalar",82.727,82.727,12,0,1,yes,0.547
+strided,32768,512,"scalar","strided reduction keeps coalesced scalar loads","scalar",163.37,163.37,12,0,1,yes,0.551
+strided,1,1024,"group(1,32)+group(1,4)","reassociated tree sum","group(1,32)+group(1,4)",3.376,3.376,22,0,2,yes,0.635
+strided,2,1024,"group(1,32)+group(1,4)","reassociated tree sum","group(1,32)+group(1,32)",3.5237,3.4083,24,0,2,yes,1.2
+strided,4,1024,"group(1,32)+group(1,4)","reassociated tree sum","group(1,32)+group(1,4)",3.6878,3.6878,25,0,2,yes,1.22
+strided,8,1024,"group(1,32)+group(1,4)","reassociated tree sum","group(1,32)+group(1,32)",4.0487,3.8625,26,0,2,yes,1.25
+strided,16,1024,"group(1,32)+group(1,4)","reassociated tree sum","group(1,32)+group(1,32)",4.138,3.9524,27,0,2,yes,1.3
+strided,32,1024,"group(1,32)+group(1,4)","reassociated tree sum","group(1,32)+group(1,32)",4.4717,4.2996,28,0,2,yes,1.31
+strided,64,1024,"group(1,32)+group(1,4)","reassociated tree sum","group(1,32)+group(1,4)",5.5142,5.5142,20,0,1,yes,0.873
+strided,128,1024,"group(1,32)+group(1,4)","reassociated tree sum","group(1,32)+group(1,4)",6.8608,6.8608,20,0,1,yes,0.857
+strided,256,1024,"group(1,32)","reassociated tree sum","group(1,32)",8.4597,8.4597,17,0,1,yes,0.715
+strided,512,1024,"group(1,32)","reassociated tree sum","local(0,16)",13.521,12.08,26,0,2,yes,1.11
+strided,1024,1024,"group(1,32)","reassociated tree sum","local(0,32)",25.223,23.902,27,0,2,yes,1.14
+strided,2048,1024,"local(0,32)","strided reduction keeps coalesced scalar loads, in 32-thread blocks","local(0,32)",27.724,27.724,19,0,1,yes,0.809
+strided,4096,1024,"local(0,32)","strided reduction keeps coalesced scalar loads, in 32-thread blocks","local(0,32)",44.546,44.546,18,0,1,yes,0.774
+strided,8192,1024,"scalar","strided reduction keeps coalesced scalar loads","scalar",83.247,83.247,13,0,1,yes,0.599
+strided,16384,1024,"scalar","strided reduction keeps coalesced scalar loads","scalar",161.8,161.8,12,0,1,yes,0.558
+strided,1,2048,"group(1,32)+group(1,8)","reassociated tree sum","group(1,32)+group(1,8)",3.5325,3.5325,18,0,1,yes,0.517
+strided,2,2048,"group(1,32)+group(1,8)","reassociated tree sum","group(1,32)+group(1,8)",3.6801,3.6801,15,0,1,yes,0.695
+strided,4,2048,"group(1,32)+group(1,8)","reassociated tree sum","group(1,32)+group(1,8)",4.0304,4.0304,16,0,1,yes,0.724
+strided,8,2048,"group(1,32)+group(1,8)","reassociated tree sum","group(1,32)+group(1,8)+group(1,4)",4.7151,4.545,17,0,1,yes,0.829
+strided,16,2048,"group(1,32)+group(1,8)","reassociated tree sum","group(1,32)+group(1,8)",4.7093,4.7093,18,0,1,yes,0.795
+strided,32,2048,"group(1,32)+group(1,8)","reassociated tree sum","group(1,32)+group(1,8)",5.4222,5.4222,19,0,1,yes,0.843
+strided,64,2048,"group(1,32)+group(1,8)","reassociated tree sum","group(1,32)+group(1,8)",7.3204,7.3204,19,0,1,yes,0.833
+strided,128,2048,"group(1,32)+group(1,8)","reassociated tree sum","group(1,32)+group(1,8)",11.021,11.021,19,0,1,yes,0.813
+strided,256,2048,"group(1,32)","reassociated tree sum","group(1,32)",13.773,13.773,17,0,1,yes,0.414
+strided,512,2048,"group(1,32)","reassociated tree sum","group(1,32)",24.326,24.326,17,0,1,yes,0.721
+strided,1024,2048,"group(1,32)","reassociated tree sum","local(0,32)",50.451,43.96,27,0,2,yes,1.17
+strided,2048,2048,"local(0,32)","strided reduction keeps coalesced scalar loads, in 32-thread blocks","local(0,32)",51.394,51.394,19,0,1,yes,0.842
+strided,4096,2048,"local(0,32)","strided reduction keeps coalesced scalar loads, in 32-thread blocks","local(0,32)",84.424,84.424,18,0,1,yes,0.82
+strided,8192,2048,"scalar","strided reduction keeps coalesced scalar loads","scalar",162.61,162.61,13,0,1,yes,0.64
+strided,1,4096,"group(1,32)+group(1,16)","reassociated tree sum","group(1,32)+group(1,16)",3.7494,3.7494,19,0,1,yes,0.534
+strided,2,4096,"group(1,32)+group(1,16)","reassociated tree sum","group(1,32)+group(1,16)",3.9358,3.9358,16,0,1,yes,0.726
+strided,4,4096,"group(1,32)+group(1,16)","reassociated tree sum","group(1,32)+group(1,32)+group(1,8)",4.6021,4.304,17,0,1,yes,0.836
+strided,8,4096,"group(1,32)+group(1,16)","reassociated tree sum","group(1,32)+group(1,16)+group(1,8)",5.9241,4.9441,18,0,1,yes,0.883
+strided,16,4096,"group(1,32)+group(1,16)","reassociated tree sum","group(1,32)+group(1,16)+group(1,4)",6.0094,5.7688,24,0,2,yes,1.15
+strided,32,4096,"group(1,32)+group(1,16)","reassociated tree sum","group(1,32)+group(1,8)",7.5047,7.2856,25,0,2,yes,1.12
+strided,64,4096,"group(1,32)+group(1,16)","reassociated tree sum","group(1,32)+group(1,16)",11.103,11.103,20,0,1,yes,0.861
+strided,128,4096,"group(1,32)+group(1,16)","reassociated tree sum","group(1,32)+group(1,8)",19.576,18.261,25,0,2,yes,1.07
+strided,256,4096,"group(1,32)","reassociated tree sum","group(1,32)",25.016,25.016,17,0,1,yes,0.753
+strided,512,4096,"group(1,32)","reassociated tree sum","group(1,32)",44.822,44.822,17,0,1,yes,0.745
+strided,1024,4096,"group(1,32)","reassociated tree sum","local(0,32)",177.07,74.975,27,0,2,yes,1.28
+strided,2048,4096,"local(0,32)","strided reduction keeps coalesced scalar loads, in 32-thread blocks","local(0,32)",89.914,89.914,19,0,1,yes,0.899
+strided,4096,4096,"local(0,32)","strided reduction keeps coalesced scalar loads, in 32-thread blocks","local(0,32)",162.7,162.7,18,0,1,yes,0.898
+strided,1,8192,"group(1,32)+group(1,32)","reassociated tree sum","group(1,32)+group(1,32)",4.1052,4.1052,16,0,1,yes,0.448
+strided,2,8192,"group(1,32)+group(1,32)","reassociated tree sum","group(1,32)+group(1,32)+group(1,8)",4.615,4.2605,13,0,1,yes,0.655
+strided,4,8192,"group(1,32)+group(1,32)","reassociated tree sum","group(1,32)+group(1,32)+group(1,8)",5.9327,4.5638,14,0,1,yes,0.698
+strided,8,8192,"group(1,32)+group(1,32)","reassociated tree sum","group(1,32)+group(1,32)+group(1,4)",8.4009,5.9562,15,0,1,yes,0.716
+strided,16,8192,"group(1,32)+group(1,32)","reassociated tree sum","group(1,32)+group(1,8)+group(1,4)",8.5004,7.6321,21,0,2,yes,0.988
+strided,32,8192,"group(1,32)+group(1,32)","reassociated tree sum","group(1,32)+group(1,32)",11.366,11.366,17,0,1,yes,0.747
+strided,64,8192,"group(1,32)+group(1,32)","reassociated tree sum","group(1,32)+group(1,8)",19.852,18.906,22,0,2,yes,0.993
+strided,128,8192,"group(1,32)+group(1,16)","reassociated tree sum","group(1,32)+group(1,8)+group(1,8)",35.884,34.206,25,0,2,yes,1.18
+strided,256,8192,"group(1,32)","reassociated tree sum","group(1,32)",45.876,45.876,17,0,1,yes,0.794
+strided,512,8192,"group(1,32)","reassociated tree sum","group(1,32)",85.575,85.575,17,0,1,yes,0.802
+strided,1024,8192,"group(1,32)","reassociated tree sum","local(0,32)",510.49,144.03,27,0,2,yes,1.47
+strided,2048,8192,"local(0,32)","strided reduction keeps coalesced scalar loads, in 32-thread blocks","local(0,32)",174.59,174.59,19,0,1,yes,1.05
+strided,1,16384,"group(1,32)+group(1,32)+group(1,2)","reassociated tree sum","group(1,32)+group(1,32)+group(1,32)",4.8697,4.2506,14,0,1,yes,0.472
+strided,2,16384,"group(1,32)+group(1,32)+group(1,2)","reassociated tree sum","group(1,32)+group(1,32)+group(1,8)",5.3541,4.518,11,0,1,yes,0.558
+strided,4,16384,"group(1,32)+group(1,32)+group(1,2)","reassociated tree sum","group(1,32)+group(1,32)+group(1,8)",6.5809,5.0779,12,0,1,yes,0.564
+strided,8,16384,"group(1,32)+group(1,32)+group(1,2)","reassociated tree sum","group(1,32)+group(1,32)+group(1,2)",9.1793,9.1793,13,0,1,yes,0.541
+strided,16,16384,"group(1,32)+group(1,32)+group(1,2)","reassociated tree sum","group(1,32)+group(1,32)+group(1,2)",11.54,11.54,14,0,1,yes,0.618
+strided,32,16384,"group(1,32)+group(1,32)+group(1,2)","reassociated tree sum","group(1,32)+group(1,32)",20.431,19.21,22,0,2,yes,1.08
+strided,64,16384,"group(1,32)+group(1,32)","reassociated tree sum","group(1,32)+group(1,8)+group(1,16)",35.621,34.217,22,0,2,yes,1.14
+strided,128,16384,"group(1,32)+group(1,16)","reassociated tree sum","group(1,32)+group(1,16)+group(1,8)",68.015,63.573,20,0,1,yes,1.06
+strided,256,16384,"group(1,32)","reassociated tree sum","group(1,32)",88.288,88.288,17,0,1,yes,0.908
+strided,512,16384,"group(1,32)","reassociated tree sum","group(1,32)",185.61,185.61,17,0,1,yes,0.917
+strided,1024,16384,"group(1,32)","reassociated tree sum","local(0,32)",1245.2,322.97,27,0,2,yes,1.84
+strided,1,32768,"group(1,32)+group(1,32)+group(1,4)","reassociated tree sum","group(1,32)+group(1,32)+group(1,32)",5.0233,4.2458,14,0,1,yes,0.465
+strided,2,32768,"group(1,32)+group(1,32)+group(1,4)","reassociated tree sum","group(1,32)+group(1,32)+group(1,8)",5.3431,4.7616,11,0,1,yes,0.539
+strided,4,32768,"group(1,32)+group(1,32)+group(1,4)","reassociated tree sum","group(1,32)+group(1,32)+group(1,8)",6.7197,6.1359,12,0,1,yes,0.562
+strided,8,32768,"group(1,32)+group(1,32)+group(1,4)","reassociated tree sum","group(1,32)+group(1,32)+group(1,4)",11.827,11.827,13,0,1,yes,0.537
+strided,16,32768,"group(1,32)+group(1,32)+group(1,4)","reassociated tree sum","group(1,32)+group(1,32)+group(1,4)",21.081,21.081,14,0,1,yes,0.634
+strided,32,32768,"group(1,32)+group(1,32)+group(1,2)","reassociated tree sum","group(1,32)+group(1,8)+group(1,2)",35.74,34.239,22,0,2,yes,1.36
+strided,64,32768,"group(1,32)+group(1,32)","reassociated tree sum","group(1,32)+group(1,8)",66.73,65.37,22,0,2,yes,1.39
+strided,128,32768,"group(1,32)+group(1,16)","reassociated tree sum","group(1,32)+group(1,32)+group(1,2)",161.53,126.98,28,0,2,yes,1.62
+strided,256,32768,"group(1,32)","reassociated tree sum","group(1,32)",172.6,172.6,17,0,1,yes,1.12
+strided,512,32768,"group(1,32)","reassociated tree sum","group(1,32)+group(1,32)",627.9,547.91,24,0,2,yes,1.64
+strided,1,65536,"group(1,32)+group(1,32)+group(1,8)","reassociated tree sum","group(1,32)+group(1,32)+group(1,32)",5.0834,4.596,13,0,1,yes,0.401
+strided,2,65536,"group(1,32)+group(1,32)+group(1,8)","reassociated tree sum","group(1,32)+group(1,32)+group(1,8)",5.3784,5.3784,10,0,1,yes,0.458
+strided,4,65536,"group(1,32)+group(1,32)+group(1,8)","reassociated tree sum","group(1,32)+group(1,32)+group(1,8)",7.9836,7.9836,11,0,1,yes,0.476
+strided,8,65536,"group(1,32)+group(1,32)+group(1,8)","reassociated tree sum","group(1,32)+group(1,32)+group(1,8)",21.047,21.047,12,0,1,yes,0.525
+strided,16,65536,"group(1,32)+group(1,32)+group(1,4)","reassociated tree sum","group(1,32)+group(1,32)+group(1,4)",39.077,39.077,14,0,1,yes,0.815
+strided,32,65536,"group(1,32)+group(1,32)+group(1,2)","reassociated tree sum","group(1,32)+group(1,8)",66.387,64.834,22,0,2,yes,1.73
+strided,64,65536,"group(1,32)+group(1,32)","reassociated tree sum","group(1,32)+group(1,32)",117.99,117.99,17,0,1,yes,1.48
+strided,128,65536,"group(1,32)+group(1,16)","reassociated tree sum","group(1,32)+group(1,32)+group(1,2)",377.97,243.93,28,0,2,yes,2.02
+strided,256,65536,"group(1,32)","reassociated tree sum","group(1,32)",334.98,334.98,17,0,1,yes,1.58

@@ -1,5 +1,6 @@
 #include "frontend/state_dict.hpp"
 #include "support/json.hpp"
+#include "support/mapped_file.hpp"
 #include "compiler/graph.hpp"
 #include <algorithm>
 #include <bit>
@@ -189,9 +190,10 @@ struct Entry {
 
 class Reader {
 public:
-  Reader(const fs::path &path, std::ifstream &in, std::uint64_t size, HalfFloats halves, Float32s floats,
-         const IntegerStorage &integers)
-      : path(path), in(in), size(size), halves(halves), floats(floats), integers(integers) {}
+  // Reads file's size bytes, or with no file, in's.
+  Reader(const fs::path &path, std::shared_ptr<MappedFile> file, std::ifstream &in, std::uint64_t size,
+         HalfFloats halves, Float32s floats, const IntegerStorage &integers)
+      : path(path), in(in), size(size), halves(halves), floats(floats), integers(integers), file(std::move(file)) {}
 
   StateDict read() {
     if (size < 8)
@@ -238,6 +240,14 @@ public:
     StateDict dict;
     for (const auto &e : entries) {
       const StorageType kept = kept_type(e);
+      const std::uint64_t at_byte = 8 + length + e.begin;
+      if (kept != StorageType::F32 || (floats == Float32s::Keep && !e.dtype->widen))
+        if (auto mapped = try_map(e, kept, at_byte)) {
+          dict.emplace(e.name, std::move(mapped));
+          continue;
+        }
+      seek(at_byte);
+      const Copied copied{file.get(), at_byte, e.end - e.begin};
       if (storage_bits(kept) == 16) {
         std::vector<std::uint16_t> bits((e.end - e.begin) / 2);
         auto *bytes = reinterpret_cast<char *>(bits.data());
@@ -279,10 +289,45 @@ private:
   const HalfFloats halves;
   const Float32s floats;
   const IntegerStorage &integers;
+  std::shared_ptr<MappedFile> file;
+  std::uint64_t at = 0;
+
+  // An entry copied out of the mapped file leaves its pages there with no
+  // tensor to read them.
+  struct Copied {
+    const MappedFile *file;
+    std::uint64_t begin, size;
+    ~Copied() {
+      if (file)
+        file->drop(file->bytes().subspan(begin, size));
+    }
+  };
+
+  // Elements wider than a byte need their own alignment; codes of a byte or
+  // less map at any offset.
+  std::shared_ptr<Tensor> try_map(const Entry &e, StorageType type, std::uint64_t at_byte) const {
+    if (!file || e.begin == e.end || std::endian::native != std::endian::little)
+      return nullptr;
+    const auto bytes = file->bytes().subspan(at_byte, e.end - e.begin);
+    if (reinterpret_cast<std::uintptr_t>(bytes.data()) % storage_size(type, 1))
+      return nullptr;
+    return tensor_detail::mapped(kept_shape(e, type), type, bytes, file);
+  }
+
+  void seek(std::uint64_t to) {
+    at = to;
+    if (!file && !in.seekg(static_cast<std::streamoff>(to)))
+      throw std::runtime_error("load: cannot read " + path.string());
+  }
 
   void take(char *out, std::uint64_t count) {
-    if (count && !in.read(out, static_cast<std::streamsize>(count)))
+    if (!count)
+      return;
+    if (file)
+      std::memcpy(out, file->bytes().data() + at, count);
+    else if (count && !in.read(out, static_cast<std::streamsize>(count)))
       throw std::runtime_error("load: cannot read " + path.string());
+    at += count;
   }
 
   std::vector<std::uint16_t> read_rounded(const Entry &e) {
@@ -472,7 +517,7 @@ void save(const StateDict &dict, const fs::path &path) {
     offset = end;
   }
   header += '}';
-  // Padding to 8 bytes keeps every tensor aligned for readers that map the file.
+  // Padding to 8 bytes aligns the start of the data for readers that map the file.
   header.append((8 - header.size() % 8) % 8, ' ');
   char prefix[8];
   put_le(prefix, header.size(), 8);
@@ -509,10 +554,18 @@ void save(const StateDict &dict, const fs::path &path) {
 }
 
 StateDict load(const fs::path &path, HalfFloats halves, Float32s floats, const IntegerStorage &integers) {
-  std::ifstream in(path, std::ios::binary | std::ios::ate);
-  const auto size = in ? static_cast<std::streamoff>(in.tellg()) : -1;
-  if (size < 0 || !in.seekg(0))
-    throw std::runtime_error("load: cannot open " + path.string());
-  return Reader(path, in, static_cast<std::uint64_t>(size), halves, floats, integers).read();
+  // One open file serves the header and every tensor, so a save() that
+  // replaces path meanwhile cannot mix two checkpoints.
+  std::ifstream in;
+  auto file = MappedFile::open(path);
+  std::uint64_t size = file ? file->bytes().size() : 0;
+  if (!file) {
+    in.open(path, std::ios::binary | std::ios::ate);
+    const auto end = in ? static_cast<std::streamoff>(in.tellg()) : -1;
+    if (end < 0 || !in.seekg(0))
+      throw std::runtime_error("load: cannot open " + path.string());
+    size = static_cast<std::uint64_t>(end);
+  }
+  return Reader(path, std::move(file), in, size, halves, floats, integers).read();
 }
 }

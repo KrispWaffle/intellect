@@ -16,6 +16,7 @@
 #include <iomanip>
 #include <iterator>
 #include <map>
+#include <optional>
 #include <ostream>
 #include <set>
 #include <sstream>
@@ -86,9 +87,10 @@ struct MathFunction {
 };
 
 // c_kernel is intellect's function, which C kernels compute; they call the C
-// library for the others. in_double rounded to float is what clang or NVRTC
-// computes when it evaluates a library call itself.
-// cuda_ulps bounds how far CUDA's function may be from glibc's: the sum of the
+// library for the others. in_double rounded to float is the correctly rounded
+// value.
+// cuda_ulps bounds how far CUDA's function, or a compiler's value of a call of
+// literals, may be from glibc's: the sum of the
 // maximum errors in NVIDIA's CUDA C++ Programming Guide (Mathematical
 // Functions, single precision) and in glibc 2.39's
 // sysdeps/x86_64/fpu/libm-test-ulps.
@@ -332,6 +334,20 @@ struct Graph {
   // C kernels: intellect's functions, which no compiler folds, where c_kernel is set.
   bool own_math = false;
   std::function<HostTensor(const MathFunction &, const HostTensor &x, const HostTensor &y)> evaluate = {};
+  // Measured on the backend under test: what a kernel computes for each call
+  // with its arguments as literals. Compilers differ in which calls they fold
+  // and to what value.
+  std::function<HostTensor(const MathFunction &, const HostTensor &x, const HostTensor &y)> literal_call = {};
+  static constexpr float read = 0, literal_everywhere = 1;
+  std::map<const Tensor *, HostTensor> knowns;
+  std::map<const Tensor *, std::vector<std::set<uint32_t>>> possible;
+  // Ways of knowing a graph's math steps may take, so that fold points stay
+  // within the 12 a case enumerates.
+  static constexpr size_t fold_point_cap = 12;
+  size_t fold_budget = fold_point_cap;
+  // Elements of a call left to run where the compiler would fold it differently.
+  std::map<const Tensor *, std::vector<size_t>> unfolded;
+  uint32_t next_known = 2, next_class = 0;
 
   Value add(TensorPtr tensor, HostTensor host, HostTensor bound, const std::string &operation, Kind kind) {
     check(host.values.size() <= max_elements, "fuzzer exceeded its element budget");
@@ -472,70 +488,277 @@ struct Graph {
     return evaluate ? evaluate(f, x, y) : host_map(x, y, f.host);
   }
 
-  std::set<uint32_t> compile_time_bits(const Tensor &root) const {
-    std::set<uint32_t> bits;
-    std::set<const Tensor *> seen;
-    std::vector<const Tensor *> stack{&root};
-    while (!stack.empty()) {
-      const Tensor *t = stack.back();
-      stack.pop_back();
-      if (!seen.insert(t).second) continue;
-      const auto value = std::ranges::find_if(values, [&](const Value &v) { return v.tensor.get() == t; });
-      if (value != values.end() && known(*t)) {
-        for (float x : value->host.values) bits.insert(std::bit_cast<uint32_t>(x));
-        continue;
-      }
-      if (t->op == Op::CONST || t->op == Op::PAD) bits.insert(std::bit_cast<uint32_t>(t->const_value));
-      auto picks = [&](std::initializer_list<size_t> sources) {
-        for (size_t s : sources) stack.push_back(t->src[s].get());
-      };
-      switch (t->op) {
-      case Op::MINIMUM: case Op::MAXIMUM: picks({0, 1}); break;
-      case Op::WHERE: picks({1, 2}); break;
-      case Op::RESHAPE: case Op::PERMUTE: case Op::EXPAND: case Op::SLICE: case Op::PAD: picks({0}); break;
-      case Op::REDUCE:
-        if ((t->reduction.kind == ReduceKind::Min || t->reduction.kind == ReduceKind::Max) &&
-            std::ranges::all_of(t->reduction.axes, [&](int a) { return t->src[0]->shape[static_cast<size_t>(a)] == 1; }))
-          picks({0});
-        break;
-      default: break;
-      }
-    }
-    return bits;
+  HostTensor reference_of(const Tensor &t) const {
+    if (t.op == Op::CONST) return host_scalar(t.const_value);
+    const auto value = std::ranges::find_if(values, [&](const Value &v) { return v.tensor.get() == &t; });
+    if (value == values.end()) throw std::logic_error("graph fuzz: a picked operand has no reference");
+    return value->host;
   }
 
-  // Clang or NVRTC, when it knows a math library call's argument, may
-  // evaluate the call itself. It does so in code, not per element, so one
-  // step and one known argument is one fold point however many elements have
-  // it. A kernel that emits the call twice, such as a reduction's first term
-  // and its loop, and folds only one copy would fail; none has been seen.
-  void fold(const MathFunction &f, const Value &x, const Value &y, HostTensor &out) {
-    if (!track_folds || (own_math && f.c_kernel)) return;
-    const auto xs = compile_time_bits(*x.tensor), ys = compile_time_bits(*y.tensor);
-    std::map<std::pair<uint32_t, uint32_t>, size_t> points;
-    host_each(out.shape, [&](const std::vector<int> &at) {
-      const float a = host_at_broadcast(x.host, at), b = host_at_broadcast(y.host, at);
-      const std::pair key{std::bit_cast<uint32_t>(a), std::bit_cast<uint32_t>(b)};
-      if (!xs.contains(key.first) || !ys.contains(key.second)) return;
-      float &value = out.values[host_offset(at, out.shape)];
-      const auto folded = static_cast<float>(f.in_double(a, b));
-      if (ulps_apart(folded, value) == 0) return;
-      auto point = points.find(key);
-      if (point == points.end()) {
-        check(fold_points < 12, "fuzzer exceeded its 12 fold points");
-        point = points.emplace(key, fold_points++).first;
+  // A compiler may know an element in one copy of the code and not in
+  // another: NVRTC folds a padded row's first term in the loop's first
+  // iteration and not its last. Each way a copy may know a value gets its own
+  // id. A minimum or maximum of equal bits known in different ways picks by
+  // its kernel's comparison, which a compiler that knows an operand may rewrite.
+  // A compiler that knows every operand of an elementwise operation knows its
+  // result in the same copies, so a call of it can fold too.
+  static bool computes_elementwise(Op op) {
+    switch (op) {
+    case Op::ADD: case Op::SUB: case Op::MUL: case Op::DIV: case Op::CMPLT: case Op::CMPEQ: case Op::EXP:
+    case Op::LOG: case Op::SQRT: case Op::ABS: case Op::TANH: case Op::ERF: case Op::POW: case Op::SIN: case Op::COS:
+      return true;
+    default:
+      return false;
+    }
+  }
+
+  const HostTensor &known_elements(const Tensor &t) {
+    if (const auto found = knowns.find(&t); found != knowns.end()) return found->second;
+    HostTensor out{t.shape, std::vector<float>(host_count(t.shape), read)};
+    auto fresh = [&] { return static_cast<float>(next_known++); };
+    auto each = [&](auto element) {
+      host_each(t.shape, [&](const std::vector<int> &at) { out.values[host_offset(at, t.shape)] = element(at); });
+    };
+    auto source = [&](size_t s) -> const HostTensor & { return known_elements(*t.src[s]); };
+    const bool copies_one = t.op == Op::REDUCE &&
+                            (t.reduction.kind == ReduceKind::Min || t.reduction.kind == ReduceKind::Max) &&
+                            std::ranges::all_of(t.reduction.axes, [&](int a) { return t.src[0]->shape[static_cast<size_t>(a)] == 1; });
+    if (t.op == Op::CONST) {
+      out.values.assign(out.values.size(), literal_everywhere);
+    } else if (t.op == Op::RAND) {
+      each([&](const std::vector<int> &) { return fresh(); });
+    } else if (t.op == Op::MINIMUM || t.op == Op::MAXIMUM) {
+      const auto a = reference_of(*t.src[0]), b = reference_of(*t.src[1]);
+      const auto &ka = source(0), &kb = source(1);
+      std::map<std::pair<float, float>, float> ties;
+      each([&](const std::vector<int> &at) {
+        const float x = host_at_broadcast(a, at), y = host_at_broadcast(b, at);
+        const float kx = host_at_broadcast(ka, at), ky = host_at_broadcast(kb, at);
+        if (kx != ky && std::bit_cast<uint32_t>(x) == std::bit_cast<uint32_t>(y)) {
+          const auto tie = ties.find({kx, ky});
+          return tie != ties.end() ? tie->second : ties.emplace(std::pair{kx, ky}, fresh()).first->second;
+        }
+        return (t.op == Op::MINIMUM ? x < y : x > y) || x != x ? kx : ky;
+      });
+    } else if (t.op == Op::WHERE) {
+      const auto mask = reference_of(*t.src[0]);
+      const auto &chosen = source(1), &otherwise = source(2);
+      each([&](const std::vector<int> &at) {
+        return host_at_broadcast(mask, at) != 0 ? host_at_broadcast(chosen, at) : host_at_broadcast(otherwise, at);
+      });
+    } else if (computes_elementwise(t.op)) {
+      std::map<std::vector<float>, float> combined;
+      each([&](const std::vector<int> &at) {
+        std::vector<float> ways;
+        for (const auto &s : t.src) ways.push_back(host_at_broadcast(known_elements(*s), at));
+        if (std::ranges::find(ways, read) != ways.end()) return read;
+        const auto one = std::ranges::find_if(ways, [](float k) { return k != literal_everywhere; });
+        if (std::ranges::all_of(ways, [&](float k) { return k == literal_everywhere || k == *one; }))
+          return one == ways.end() ? literal_everywhere : *one;
+        const auto found = combined.find(ways);
+        return found != combined.end() ? found->second : combined.emplace(ways, fresh()).first->second;
+      });
+      if (const auto left = unfolded.find(&t); left != unfolded.end())
+        for (size_t i : left->second) out.values[i] = read;
+    } else if (t.op == Op::RESHAPE || t.op == Op::DETACH || copies_one) {
+      out.values = source(0).values;
+    } else if (t.op == Op::PERMUTE) {
+      out.values = host_permute(source(0), t.permutation).values;
+    } else if (t.op == Op::EXPAND) {
+      const auto &k = source(0);
+      each([&](const std::vector<int> &at) { return host_at_broadcast(k, at); });
+    } else if (t.op == Op::SLICE) {
+      const auto &k = source(0);
+      each([&](std::vector<int> at) {
+        for (size_t d = 0; d < at.size(); ++d) at[d] = t.starts[d] + t.steps[d] * at[d];
+        return host_at_broadcast(k, at);
+      });
+    } else if (t.op == Op::PAD) {
+      const auto &k = source(0);
+      std::map<std::vector<int>, float> cells;
+      each([&](std::vector<int> at) {
+        std::vector<int> cell(at.size());
+        for (size_t d = 0; d < at.size(); ++d) {
+          at[d] -= t.starts[d];
+          cell[d] = at[d] < 0 ? at[d] : std::max(at[d] - t.src[0]->shape[d] + 1, 0);
+        }
+        if (std::ranges::all_of(cell, [](int side) { return side == 0; })) return host_at_broadcast(k, at);
+        const auto found = cells.find(cell);
+        return found != cells.end() ? found->second : cells.emplace(cell, fresh()).first->second;
+      });
+    } else if (known(t)) {
+      const bool everywhere = std::ranges::all_of(t.src, [&](const auto &s) {
+        return std::ranges::all_of(known_elements(*s).values, [](float k) { return k == literal_everywhere; });
+      });
+      each([&](const std::vector<int> &) { return everywhere ? literal_everywhere : fresh(); });
+    }
+    return knowns.emplace(&t, std::move(out)).first->second;
+  }
+
+  // Per element, the classes of value it may be known as, from the graph alone
+  // and never its values, so every rebuild of a case finds the same: a pick
+  // may take either side. Within one build each class has one value and one
+  // way of knowing, so a step's fold points are at most the classes of its
+  // argument, and a tie of a minimum or maximum, which needs equal bits.
+  const std::vector<std::set<uint32_t>> &possible_ways(const Tensor &t) {
+    if (const auto found = possible.find(&t); found != possible.end()) return found->second;
+    std::vector<std::set<uint32_t>> out(host_count(t.shape));
+    std::map<std::vector<uint32_t>, uint32_t> classes;
+    auto named = [&](std::vector<uint32_t> key) {
+      const auto found = classes.find(key);
+      return found != classes.end() ? found->second : classes.emplace(std::move(key), next_class++).first->second;
+    };
+    // More classes than any budget: kept as a fixed set so the count stays small.
+    const auto over = [] {
+      std::set<uint32_t> ways;
+      for (uint32_t i = 0; i <= fold_point_cap; ++i) ways.insert(UINT32_MAX - i);
+      return ways;
+    };
+    auto each = [&](auto element) {
+      host_each(t.shape, [&](const std::vector<int> &at) {
+        auto ways = element(at);
+        out[host_offset(at, t.shape)] = ways.size() > fold_point_cap ? over() : std::move(ways);
+      });
+    };
+    auto at_source = [&](size_t s, const std::vector<int> &at) -> const std::set<uint32_t> & {
+      const Tensor &source = *t.src[s];
+      std::vector<int> coordinate(source.shape.size());
+      for (size_t d = 0; d < coordinate.size(); ++d) {
+        const size_t from = at.size() - coordinate.size() + d;
+        coordinate[d] = source.shape[d] == 1 ? 0 : at[from];
       }
-      if (point->second < folds.size() && folds[point->second]) value = folded;
+      return possible_ways(source)[host_offset(coordinate, source.shape)];
+    };
+    const bool copies_one = t.op == Op::REDUCE &&
+                            (t.reduction.kind == ReduceKind::Min || t.reduction.kind == ReduceKind::Max) &&
+                            std::ranges::all_of(t.reduction.axes, [&](int a) { return t.src[0]->shape[static_cast<size_t>(a)] == 1; });
+    if (t.op == Op::CONST) {
+      const uint32_t c = named({});
+      for (auto &e : out) e = {c};
+    } else if (t.op == Op::RAND) {
+      for (size_t i = 0; i < out.size(); ++i) out[i] = {named({static_cast<uint32_t>(i)})};
+    } else if (t.op == Op::MINIMUM || t.op == Op::MAXIMUM || t.op == Op::WHERE) {
+      const size_t first = t.op == Op::WHERE ? 1 : 0;
+      each([&](const std::vector<int> &at) {
+        const auto &a = at_source(first, at), &b = at_source(first + 1, at);
+        std::set<uint32_t> ways = a;
+        ways.insert(b.begin(), b.end());
+        return ways;
+      });
+    } else if (t.op == Op::RESHAPE || t.op == Op::DETACH || copies_one) {
+      out = possible_ways(*t.src[0]);
+    } else if (t.op == Op::PERMUTE) {
+      const auto &k = possible_ways(*t.src[0]);
+      const auto &shape = t.src[0]->shape;
+      host_each(shape, [&](const std::vector<int> &at) {
+        std::vector<int> to(at.size());
+        for (size_t d = 0; d < at.size(); ++d) to[d] = at[static_cast<size_t>(t.permutation[d])];
+        out[host_offset(to, t.shape)] = k[host_offset(at, shape)];
+      });
+    } else if (t.op == Op::EXPAND) {
+      each([&](const std::vector<int> &at) { return at_source(0, at); });
+    } else if (t.op == Op::SLICE || t.op == Op::PAD) {
+      const auto &k = possible_ways(*t.src[0]);
+      each([&](std::vector<int> at) -> std::set<uint32_t> {
+        std::vector<uint32_t> cell(at.size());
+        bool outside = false;
+        for (size_t d = 0; d < at.size(); ++d) {
+          at[d] = t.op == Op::SLICE ? t.starts[d] + t.steps[d] * at[d] : at[d] - t.starts[d];
+          const int beyond = at[d] < 0 ? at[d] : std::max(at[d] - t.src[0]->shape[d] + 1, 0);
+          cell[d] = static_cast<uint32_t>(beyond);
+          outside = outside || beyond != 0;
+        }
+        return outside ? std::set{named(cell)} : k[host_offset(at, t.src[0]->shape)];
+      });
+    } else if (computes_elementwise(t.op)) {
+      each([&](const std::vector<int> &at) {
+        for (size_t s = 0; s < t.src.size(); ++s)
+          if (at_source(s, at).empty()) return std::set<uint32_t>{};
+        std::vector<std::vector<uint32_t>> keys{{}};
+        for (size_t s = 0; s < t.src.size(); ++s) {
+          const auto &ways = at_source(s, at);
+          if (keys.size() * ways.size() > fold_point_cap) return over();
+          std::vector<std::vector<uint32_t>> next;
+          for (const auto &key : keys)
+            for (uint32_t w : ways) {
+              next.push_back(key);
+              next.back().push_back(w);
+            }
+          keys = std::move(next);
+        }
+        std::set<uint32_t> ways;
+        for (auto &key : keys) ways.insert(named(std::move(key)));
+        return ways;
+      });
+    } else if (known(t)) {
+      for (size_t i = 0; i < out.size(); ++i) out[i] = {named({static_cast<uint32_t>(i)})};
+    }
+    return possible.emplace(&t, std::move(out)).first->second;
+  }
+
+  // A compiler that knows a math library call's arguments may evaluate the
+  // call itself, to literal_call's value. It does so in code, not per element,
+  // so a step's known arguments and the ids of how the kernel knows them are
+  // one fold point however many elements share them.
+  void fold(const MathFunction &f, const Value &x, const Value &y, HostTensor &out, const Tensor &result) {
+    if (!track_folds || (own_math && f.c_kernel)) return;
+    const auto &kx = known_elements(*x.tensor), &ky = known_elements(*y.tensor);
+    using Arguments = std::pair<uint32_t, uint32_t>;
+    std::map<Arguments, size_t> batch;
+    HostTensor xs{{0}, {}}, ys{{0}, {}};
+    auto arguments = [&](const std::vector<int> &at) {
+      const float a = host_at_broadcast(x.host, at), b = host_at_broadcast(y.host, at);
+      const float ka = host_at_broadcast(kx, at), kb = host_at_broadcast(ky, at);
+      return std::pair{Arguments{std::bit_cast<uint32_t>(a), std::bit_cast<uint32_t>(b)},
+                       ka == read || kb == read ? std::pair{read, read} : std::pair{ka, kb}};
+    };
+    host_each(out.shape, [&](const std::vector<int> &at) {
+      const auto [key, known_as] = arguments(at);
+      if (known_as.first == read || !batch.emplace(key, xs.values.size()).second) return;
+      xs.values.push_back(std::bit_cast<float>(key.first));
+      ys.values.push_back(std::bit_cast<float>(key.second));
+    });
+    if (batch.empty()) return;
+    xs.shape = ys.shape = {static_cast<int>(xs.values.size())};
+    if (!literal_call) throw std::logic_error("graph fuzz: a call of known arguments needs a measured literal_call");
+    const auto folded = literal_call(f, xs, ys);
+    std::map<std::pair<Arguments, std::pair<float, float>>, size_t> points;
+    host_each(out.shape, [&](const std::vector<int> &at) {
+      const auto [key, known_as] = arguments(at);
+      if (known_as.first == read) return;
+      float &value = out.values[host_offset(at, out.shape)];
+      const float literal = folded.values[batch.at(key)];
+      if (ulps_apart(literal, value) == 0) return;
+      auto point = points.find({key, known_as});
+      if (point == points.end()) {
+        check(fold_points < fold_point_cap, "fuzzer exceeded its 12 fold points");
+        point = points.emplace(std::pair{key, known_as}, fold_points++).first;
+      }
+      if (point->second < folds.size() && folds[point->second]) value = literal;
+      else unfolded[&result].push_back(host_offset(at, out.shape));
     });
   }
 
-  Value math(const MathFunction &f, Value x) {
+  // A step that would take more ways of knowing than the budget has left
+  // takes abs instead, which every compiler evaluates exactly.
+  const MathFunction &within_fold_budget(const MathFunction &f, const Value &x) {
+    if (f.binary || f.name == std::string_view("abs")) return f;
+    std::set<uint32_t> ways;
+    for (const auto &element : possible_ways(*x.tensor)) ways.insert(element.begin(), element.end());
+    if (ways.size() > fold_budget) return math_function("abs");
+    fold_budget -= ways.size();
+    return f;
+  }
+
+  Value math(const MathFunction &drawn, Value x) {
+    const auto &f = within_fold_budget(drawn, x);
     if (f.positive) x = math(math_function("abs"), x);
     const auto y = f.binary ? input(x.host.shape) : x;
     libm = libm || f.libm;
     auto out = call(f, x.host, y.host);
-    fold(f, x, y, out);
-    return add(f.op(x.tensor, y.tensor), std::move(out), math_bound(f, x, y.host, f.positive),
+    auto result = f.op(x.tensor, y.tensor);
+    fold(f, x, y, out, *result);
+    return add(std::move(result), std::move(out), math_bound(f, x, y.host, f.positive),
                f.name + (" " + name(x)) + (f.binary ? "," + name(y) : ""), Kind::Math);
   }
 
@@ -809,8 +1032,10 @@ inline std::vector<Checked> build_case(Graph &graph, bool blocked, uint64_t seed
 
 inline void c_kernel_math(Graph &g) { g.own_math = true; }
 
+using Build = std::function<std::vector<Checked>(Graph &)>;
+
 inline std::vector<std::vector<std::vector<float>>> choice_references(
-    bool blocked, uint64_t seed, uint64_t steps, const std::vector<std::vector<size_t>> &orders,
+    uint64_t seed, const Build &build, const std::vector<std::vector<size_t>> &orders,
     const std::function<void(Graph &)> &prepare = {}) {
   std::vector<std::vector<std::vector<float>>> references;
   for (std::vector<bool> folds;;) {
@@ -819,7 +1044,7 @@ inline std::vector<std::vector<std::vector<float>>> choice_references(
     if (prepare) prepare(graph);
     graph.sum_orders = orders;
     graph.folds = folds;
-    const auto outputs = build_case(graph, blocked, seed, steps);
+    const auto outputs = build(graph);
     references.resize(outputs.size());
     for (size_t k = 0; k < outputs.size(); ++k) references[k].push_back(outputs[k].value.host.values);
     folds.resize(graph.fold_points);
@@ -827,6 +1052,96 @@ inline std::vector<std::vector<std::vector<float>>> choice_references(
     if (folds.empty()) return references;
     folds.back() = true;
   }
+}
+
+inline Build case_builder(bool blocked, uint64_t seed, uint64_t steps) {
+  return [=](Graph &graph) { return build_case(graph, blocked, seed, steps); };
+}
+
+inline Build padded_row_sum(const MathFunction &f, float c, int rows, int n) {
+  return [=, &f](Graph &g) {
+    g.max_elements = static_cast<size_t>(rows * (n + 2));
+    const auto x = g.input({rows, n});
+    const std::vector<std::pair<int, int>> widths{{0, 0}, {1, 1}};
+    const auto padded = g.add(pad(x.tensor, widths, c), host_pad(x.host, widths, c), host_pad(x.bound, widths, 0.0f),
+                              "pad " + Graph::name(x), Kind::Copy);
+    const auto terms = g.math(f, padded);
+    return std::vector{g.output(g.add(sum(terms.tensor, {1}, true), g.reduce_reference(terms.host, ReduceKind::Sum, 1, true),
+                                      reduce_bound(terms, ReduceKind::Sum, 1, true), "sum " + Graph::name(terms), Kind::Sum),
+                                0)};
+  };
+}
+
+struct LiteralCache {
+  std::function<std::vector<float>(const MathFunction &, const HostTensor &x, const HostTensor &y)> run;
+  std::map<std::tuple<std::string, uint32_t, uint32_t>, float> values;
+  HostTensor operator()(const MathFunction &f, const HostTensor &x, const HostTensor &y) {
+    auto key = [&](float a, float b) { return std::tuple{std::string(f.name), std::bit_cast<uint32_t>(a), std::bit_cast<uint32_t>(b)}; };
+    HostTensor missing_x{{0}, {}}, missing_y{{0}, {}};
+    std::set<std::tuple<std::string, uint32_t, uint32_t>> asked;
+    for (size_t i = 0; i < x.values.size(); ++i) {
+      const float a = x.values[i], b = host_at_broadcast(y, {static_cast<int>(i)});
+      if (values.contains(key(a, b)) || !asked.insert(key(a, b)).second) continue;
+      missing_x.values.push_back(a);
+      missing_y.values.push_back(b);
+    }
+    if (!missing_x.values.empty()) {
+      missing_x.shape = missing_y.shape = {static_cast<int>(missing_x.values.size())};
+      const auto literal = run(f, missing_x, missing_y);
+      check(literal.size() == missing_x.values.size(), std::string(f.name) + ": one literal value per argument");
+      for (size_t i = 0; i < literal.size(); ++i) values[key(missing_x.values[i], missing_y.values[i])] = literal[i];
+    }
+    HostTensor out{x.shape, {}};
+    for (size_t i = 0; i < x.values.size(); ++i)
+      out.values.push_back(values.at(key(x.values[i], host_at_broadcast(y, {static_cast<int>(i)}))));
+    return out;
+  }
+};
+
+inline std::vector<float> input_values() {
+  std::vector<float> x;
+  for (int k = -1000; k <= 1000; ++k) x.push_back(static_cast<float>(k) / 7.0f / 64.0f);
+  return x;
+}
+
+inline std::pair<HostTensor, HostTensor> probe_arguments(const MathFunction &f) {
+  HostTensor x{{2001}, input_values()};
+  if (f.positive) for (float &v : x.values) v = std::fabs(v) + 0.25f;
+  return {x, f.binary ? HostTensor{x.shape, std::vector<float>(x.values.size(), 1.5f)} : x};
+}
+
+struct MeasuredFolds {
+  std::vector<size_t> differ;
+  size_t rounded = 0;
+  // A differing argument, one whose literal value is not correctly rounded if there is one.
+  std::optional<size_t> example;
+};
+
+inline MeasuredFolds measure_folds(const MathFunction &f, const HostTensor &x, const HostTensor &y,
+                                   const std::vector<float> &literal, const std::vector<float> &read) {
+  MeasuredFolds m;
+  for (size_t i = 0; i < literal.size(); ++i) {
+    if (ulps_apart(literal[i], read[i]) == 0) continue;
+    m.differ.push_back(i);
+    const bool correct = literal[i] == static_cast<float>(f.in_double(x.values[i], y.values[i]));
+    m.rounded += correct;
+    if (!m.example || (!correct && literal[*m.example] == static_cast<float>(f.in_double(x.values[*m.example], y.values[*m.example]))))
+      m.example = i;
+  }
+  return m;
+}
+
+inline std::vector<float> literal_values(LiteralCache &literals, const MathFunction &f, const HostTensor &x,
+                                         const HostTensor &y, size_t chunk) {
+  std::vector<float> out;
+  for (size_t at = 0; at < x.values.size(); at += chunk) {
+    const auto end = std::min(x.values.size(), at + chunk);
+    const HostTensor px{{static_cast<int>(end - at)}, {x.values.begin() + static_cast<ptrdiff_t>(at), x.values.begin() + static_cast<ptrdiff_t>(end)}};
+    const HostTensor py{px.shape, {y.values.begin() + static_cast<ptrdiff_t>(at), y.values.begin() + static_cast<ptrdiff_t>(end)}};
+    const auto values = literals(f, px, py).values;
+    out.insert(out.end(), values.begin(), values.end());
+  }
+  return out;
 }
 
 inline std::vector<std::vector<size_t>> planned_sum_orders(const KernelPlan &plan, const Graph &graph) {

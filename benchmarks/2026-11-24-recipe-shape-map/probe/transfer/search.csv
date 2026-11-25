@@ -1,0 +1,33 @@
+layout,outputs,terms,recipe,reason,selected,requested_us,selected_us,measured,rejected,rounds,complete,search_s
+trailing,2048,32,"group(1,32)","reassociated tree sum","group(1,32)",3.7026,3.7026,21,0,1,yes,0.85
+trailing,2048,64,"group(1,32)","reassociated tree sum","group(1,32)",4.1172,4.1172,21,0,1,yes,1.05
+trailing,2048,128,"group(1,32)","reassociated tree sum","group(1,32)",4.3169,4.3169,21,0,1,yes,1.51
+trailing,2048,256,"group(1,32)","reassociated tree sum","group(1,32)",5.2647,5.2647,21,0,1,yes,1.04
+trailing,4096,32,"local(0,64)+share(2,32)","CUDA reduction tile","local(0,64)+share(2,32)",3.985,3.985,19,0,1,yes,0.546
+trailing,4096,64,"group(1,32)","reassociated tree sum","group(1,32)",4.8755,4.8755,20,0,1,yes,0.741
+trailing,4096,128,"group(1,32)","reassociated tree sum","group(1,32)",5.3646,5.3646,20,0,1,yes,0.754
+trailing,4096,256,"group(1,32)","reassociated tree sum","group(1,32)",13.644,13.644,20,0,1,yes,0.724
+trailing,8192,32,"local(0,64)+share(2,32)","CUDA reduction tile","local(0,128)+share(2,32)",4.6955,4.5115,24,0,2,yes,1.2
+trailing,8192,64,"local(0,64)+share(2,32)","CUDA reduction tile","local(0,64)+share(2,32)",6.1572,6.1572,19,0,1,yes,0.802
+trailing,8192,128,"group(1,32)","reassociated tree sum","group(1,32)",13.746,13.746,20,0,1,yes,0.743
+trailing,8192,256,"group(1,32)","reassociated tree sum","group(1,32)",23.586,23.586,20,0,1,yes,0.716
+trailing,16384,32,"local(0,64)+share(2,32)","CUDA reduction tile","local(0,64)+share(2,32)+unroll(0,2)",5.9617,5.6386,20,0,2,yes,0.812
+trailing,16384,64,"local(0,64)+share(2,32)","CUDA reduction tile","group(1,32)",14.274,13.813,23,0,2,yes,0.974
+trailing,16384,128,"local(0,64)+share(2,32)","CUDA reduction tile","local(0,64)+share(2,32)",24.121,24.121,18,0,1,yes,0.431
+trailing,16384,256,"group(1,32)","reassociated tree sum","group(1,32)",43.57,43.57,19,0,1,yes,0.665
+strided,256,64,"local(0,32)","strided reduction keeps coalesced scalar loads, in 32-thread blocks","local(0,32)",3.5407,3.5407,17,0,1,yes,0.856
+strided,256,128,"group(1,32)","reassociated tree sum","group(1,32)",3.8463,3.8463,24,0,2,yes,1.12
+strided,256,256,"group(1,32)","reassociated tree sum","group(1,32)",4.5289,4.5289,17,0,1,yes,0.775
+strided,256,512,"group(1,32)","reassociated tree sum","group(1,32)",5.8307,5.8307,17,0,1,yes,0.763
+strided,512,64,"local(0,32)","strided reduction keeps coalesced scalar loads, in 32-thread blocks","local(0,32)",3.5618,3.5618,18,0,1,yes,0.915
+strided,512,128,"group(1,32)","reassociated tree sum","local(0,32)",4.5792,3.783,26,0,2,yes,1.26
+strided,512,256,"group(1,32)","reassociated tree sum","local(0,16)",5.8208,5.0133,26,0,2,yes,1.23
+strided,512,512,"group(1,32)","reassociated tree sum","local(0,16)",8.3302,7.034,26,0,2,yes,1.17
+strided,1024,64,"local(0,32)","strided reduction keeps coalesced scalar loads, in 32-thread blocks","local(0,32)",3.465,3.465,19,0,1,yes,0.943
+strided,1024,128,"group(1,32)","reassociated tree sum","local(0,16)",5.9859,3.9315,27,0,2,yes,0.753
+strided,1024,256,"group(1,32)","reassociated tree sum","local(0,32)",8.5024,5.1627,27,0,2,yes,1.24
+strided,1024,512,"group(1,32)","reassociated tree sum","local(0,16)",13.491,7.2728,27,0,2,yes,1.23
+strided,2048,64,"local(0,32)","strided reduction keeps coalesced scalar loads, in 32-thread blocks","local(0,32)",3.7298,3.7298,19,0,1,yes,0.93
+strided,2048,128,"local(0,32)","strided reduction keeps coalesced scalar loads, in 32-thread blocks","local(0,32)",4.3525,4.3525,19,0,1,yes,0.888
+strided,2048,256,"local(0,32)","strided reduction keeps coalesced scalar loads, in 32-thread blocks","local(0,32)",5.8511,5.8511,19,0,1,yes,0.84
+strided,2048,512,"local(0,32)","strided reduction keeps coalesced scalar loads, in 32-thread blocks","local(0,32)",14.803,14.803,19,0,1,yes,0.833

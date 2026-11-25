@@ -73,7 +73,7 @@ void set(std::uint32_t *descriptor, qmd::Split split, std::uint64_t value) {
 }
 
 void write_driver_parameters(std::uint8_t *constants, const DriverParameters &layout, const KernelLaunch &launch) {
-  const std::uint64_t windows[] = {Device::shared_window, Device::stack_window};
+  const std::uint64_t windows[] = {Gpu::shared_window, Gpu::stack_window};
   const std::uint32_t block_dim[] = {launch.block_x, 1, 1}, grid_dim[] = {launch.grid_x, 1, 1};
   std::memcpy(constants + layout.windows_word * 4, windows, sizeof windows);
   std::memcpy(constants + layout.block_dim_word * 4, block_dim, sizeof block_dim);
@@ -81,8 +81,22 @@ void write_driver_parameters(std::uint8_t *constants, const DriverParameters &la
   std::memcpy(constants + layout.stack_top_word * 4, &libcuda_stack_top, 4);
 }
 
-// Finishing `descriptor`'s launch starts the one at `next`.
-void start_next(std::uint32_t *descriptor, const qmd::Format &format, std::uint64_t next) {
+std::uint64_t descriptor_bytes(const qmd::Format &format) { return round_up(format.words * 4, 256); }
+
+void bind_constants(std::uint32_t *descriptor, const qmd::Format &format, unsigned index, std::uint64_t address,
+                    std::uint64_t bytes) {
+  set(descriptor, format.constant_buffer_addr.at(index), address);
+  set(descriptor, format.constant_buffer_size.at(index), round_up(bytes, 16));
+  set(descriptor, format.constant_buffer_valid.at(index), 1);
+}
+
+// Finishing `descriptor`'s launch starts the one at `next`, whose constant
+// buffer 0 the GPU fetches while this launch runs, as libcuda's graph links
+// do. Without that, in a chain of distinct kernels holding more than about
+// 100 KiB of code, each launch waited about 0.2 us for its constants
+// (benchmarks/2026-11-24-nerve-shared-memory-launches).
+void start_next(std::uint32_t *descriptor, const qmd::Format &format, std::uint64_t next, std::uint64_t next_constants,
+                std::uint64_t next_constant_bytes) {
   const std::uint32_t once_every_sm_sees_its_writes = qmd::CWD_MEMBAR_TYPE_L1_MEMBAR;
   set(descriptor, format.cwd_membar_type, once_every_sm_sees_its_writes);
   for (const qmd::Setting &s : format.starts_next) set(descriptor, s.field, s.value);
@@ -90,6 +104,9 @@ void start_next(std::uint32_t *descriptor, const qmd::Format &format, std::uint6
   set(descriptor, format.dependent_qmd0_action, qmd::DEPENDENT_QMD_ACTION_QMD_SCHEDULE);
   set(descriptor, format.dependent_qmd0_prefetch, 1);
   set(descriptor, format.dependent_qmd0_enable, 1);
+  bind_constants(descriptor, format, qmd::next_launch_constants, next_constants, next_constant_bytes);
+  const qmd::Setting &prefetch = format.constant_buffer_prefetch_post;
+  set(descriptor, prefetch.field.at(qmd::next_launch_constants), prefetch.value);
 }
 
 void write_when_finished(std::uint32_t *descriptor, const qmd::Release &release, std::uint64_t address, std::uint32_t value,
@@ -105,7 +122,7 @@ struct Stamp {
   std::uint64_t ns;
 };
 static_assert(sizeof(Stamp) == 16);
-constexpr std::uint32_t end_payload(size_t launch) { return Device::start_stamp_payload + 1 + static_cast<std::uint32_t>(launch); }
+constexpr std::uint32_t end_payload(size_t launch) { return Gpu::start_stamp_payload + 1 + static_cast<std::uint32_t>(launch); }
 
 void rtc(nvrtcResult result, const char *call) {
   if (result != NVRTC_SUCCESS) fail(std::string(call) + ": " + nvrtcGetErrorString(result));
@@ -161,7 +178,7 @@ std::string nerve_detail::cubin_cache_key(std::string_view source, std::string_v
 
 struct NerveKernel::Impl {
   GeneratedKernel kernel;
-  std::shared_ptr<Device> state;
+  std::shared_ptr<Gpu> state;
   std::string what;
   std::vector<std::string> stages;
   std::vector<Memory> owned;
@@ -174,6 +191,7 @@ struct NerveKernel::Impl {
   struct Arguments {
     std::uint64_t at;
     std::vector<std::uint32_t> offsets;
+    std::uint64_t constant_bytes;
   };
   std::vector<Arguments> launches;
   std::vector<std::uint64_t> bound;
@@ -245,7 +263,7 @@ struct NerveKernel::Impl {
     const auto &bindings = kernel.bindings;
     const Generation &generation = *state->generation;
     const qmd::Format &format = *generation.descriptor;
-    const std::uint64_t qmd_bytes = round_up(format.words * 4, 256);
+    const std::uint64_t qmd_bytes = descriptor_bytes(format);
     const std::uint32_t driver_parameter_bytes = generation.parameters.words * 4;
     std::vector<const KernelLaunch *> active;
     std::uint32_t stack = 0;
@@ -296,7 +314,7 @@ struct NerveKernel::Impl {
       write_driver_parameters(constants, generation.parameters, launch);
       for (size_t a = 0; a < bindings.size(); ++a)
         std::memcpy(constants + k.argument_base + k.argument_offsets[a], &bound[a], 8);
-      launches.push_back({qmd_bytes + k.argument_base, k.argument_offsets});
+      launches.push_back({qmd_bytes + k.argument_base, k.argument_offsets, k.constant0.size()});
 
       const std::uint64_t shared = round_up(std::uint64_t(shared_reserved_bytes) + k.static_shared_bytes + launch.shared_bytes, 128);
       std::uint64_t shared_config = 0;
@@ -322,16 +340,16 @@ struct NerveKernel::Impl {
       set(q.data(), format.program_prefetch_addr, code);
       set(q.data(), format.program_prefetch_size, std::min<std::uint64_t>(k.text_bytes >> 8, 0x1ff));
       auto constant_buffer = [&](unsigned index, std::uint64_t address, std::uint64_t bytes) {
-        if (index >= qmd::constant_buffers) fail(launch.entry_name + " uses constant buffer " + std::to_string(index));
-        set(q.data(), format.constant_buffer_addr.at(index), address);
-        set(q.data(), format.constant_buffer_size.at(index), round_up(bytes, 16));
-        set(q.data(), format.constant_buffer_valid.at(index), 1);
+        if (index >= qmd::constant_buffers || index == qmd::next_launch_constants)
+          fail(launch.entry_name + " uses constant buffer " + std::to_string(index));
+        bind_constants(q.data(), format, index, address, bytes);
       };
       constant_buffer(0, constants_address, k.constant0.size());
       for (const auto *list : {&cubin.constants, &k.constants})
         for (const CubinConstants &c : *list) constant_buffer(c.index, control.address + c.offset, c.bytes);
       if (i + 1 < active.size()) {
-        start_next(q.data(), format, descriptor_address + stride);
+        start_next(q.data(), format, descriptor_address + stride, descriptor_address + stride + qmd_bytes,
+                   cubin.kernels.at(active[i + 1]->entry_name).constant0.size());
         write_when_finished(q.data(), format.release0, state->finished_stages_signal(), static_cast<std::uint32_t>(i + 1),
                             qmd::RELEASE_STRUCTURE_SIZE_SEMAPHORE_ONE_WORD);
       } else {
@@ -371,7 +389,7 @@ struct NerveKernel::Impl {
   }
   const volatile Stamp &stamp(size_t slot) const { return reinterpret_cast<const volatile Stamp *>(stamps.host)[slot]; }
   std::uint64_t start_ns() const {
-    if (stamp(0).payload != Device::start_stamp_payload) fail("the timestamp of the run's start did not land while " + what);
+    if (stamp(0).payload != Gpu::start_stamp_payload) fail("the timestamp of the run's start did not land while " + what);
     return stamp(0).ns;
   }
   std::uint64_t append_times(std::uint64_t since, std::vector<double> &ms) const {
@@ -470,7 +488,7 @@ void NerveKernel::run_into(std::span<float> output) const {
   std::vector<const std::byte *> data(bindings.size(), nullptr);
   for (const auto &b : bindings)
     if (b.role == BufferRole::Input && b.numel) data[b.argument_index] = k.input_data(b.argument_index);
-  Device &device = *k.state;
+  Gpu &device = *k.state;
   std::lock_guard lock(device.mutex);
   device.throw_if_poisoned();
   k.allocate_inputs_and_output();
@@ -482,6 +500,7 @@ void NerveKernel::run_into(std::span<float> output) const {
     if (tensor && last.tensor == tensor && last.version == tensor->version) continue;
     k.uploads[i] = {};
     device.upload(k.own[i], data[i], b.byte_size);
+    if (tensor) tensor_detail::drop_host_pages(*tensor);
     k.uploads[i] = {tensor, tensor ? tensor->version : 0};
   }
   k.launch(k.own);
@@ -528,7 +547,7 @@ void NerveKernel::run_device(std::span<const NerveDeviceInput> inputs, NerveDevi
     addresses[b.argument_index] = buffer->memory.address;
   }
   addresses.back() = out.memory.address;
-  Device &device = *k.state;
+  Gpu &device = *k.state;
   std::lock_guard lock(device.mutex);
   device.throw_if_poisoned();
   out.ready = false;
@@ -541,7 +560,7 @@ void NerveKernel::run_device(std::span<const NerveDeviceInput> inputs, NerveDevi
 }
 
 namespace nerve_detail {
-std::shared_ptr<Device> ProgramAccess::state(const NerveContext &context) { return context.checked(); }
+std::shared_ptr<Gpu> ProgramAccess::state(const NerveContext &context) { return context.checked(); }
 bool ProgramAccess::has_launches(const NerveKernel &kernel) { return !kernel.impl->launches.empty(); }
 
 const std::vector<std::string> &ProgramAccess::stages(const NerveKernel &kernel) { return kernel.impl->stages; }
@@ -554,7 +573,11 @@ void ProgramAccess::link(NerveKernel &kernel, std::uint32_t offset, const NerveK
   for (size_t i = 0; i < count; ++i) {
     std::uint8_t *descriptor = k.control.host + k.blocks_at + i * k.stride;
     std::memcpy(q.data(), descriptor, q.size() * 4);
-    if (i + 1 == k.launches.size()) start_next(q.data(), format, next->impl->control.address + next->impl->blocks_at);
+    if (i + 1 == k.launches.size()) {
+      const NerveKernel::Impl &n = *next->impl;
+      const std::uint64_t first = n.control.address + n.blocks_at;
+      start_next(q.data(), format, first, first + descriptor_bytes(format), n.launches.front().constant_bytes);
+    }
     write_when_finished(q.data(), format.release0, k.state->finished_stages_signal(), static_cast<std::uint32_t>(offset + i + 1),
                         qmd::RELEASE_STRUCTURE_SIZE_SEMAPHORE_ONE_WORD);
     std::memcpy(descriptor, q.data(), q.size() * 4);
