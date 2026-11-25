@@ -303,8 +303,8 @@ private:
     }
   };
 
-  // Elements wider than a byte need their own alignment; codes of a byte or
-  // less map at any offset.
+  // An element's alignment is the bytes one takes, storage_size(type, 1), so
+  // codes of a byte or less map at any offset.
   std::shared_ptr<Tensor> try_map(const Entry &e, StorageType type, std::uint64_t at_byte) const {
     if (!file || e.begin == e.end || std::endian::native != std::endian::little)
       return nullptr;
