@@ -61,6 +61,14 @@ class Relay:
         self.port = int(match.group(1))
         self.url = f"http://127.0.0.1:{self.port}"
 
+    def logged(self, pattern):
+        """The log once pattern matches it, or after 10 s. The relay writes a line
+        before it answers, but this script's thread reads it from the pipe later."""
+        deadline = time.monotonic() + 10
+        while not re.search(pattern, "".join(self.log)) and time.monotonic() < deadline:
+            time.sleep(0.01)
+        return "".join(self.log)
+
     def stop(self):
         self.proc.kill()
         self.proc.wait()
@@ -659,7 +667,7 @@ def check_restart(cli, exe):
             file.write(str(len(body)).encode() + b"\n" + body[:len(body) // 2])
 
         with Relay(cli, directory=directory) as relay:
-            check("2 runs in " in "".join(relay.log), f"a relay says how many runs it found: {relay.log}")
+            check("2 runs in " in relay.logged("2 runs in "), f"a relay says how many runs it found: {relay.log}")
             page = get(relay.url + "/")[2]
             check(f'href="{code}"' in page and f'href="{code}#k=1"' in page and "1 kernel &middot; " in page,
                   "a new relay on the same directory lists the run with its summary")
@@ -798,7 +806,7 @@ def check_key(cli, exe):
     """A relay with a key takes uploads that carry it and shows pages to browsers that logged in with it."""
     first = {"version": 1, "kernels": [{"id": 1, "name": "a"}], "events": []}
     with Relay(cli, key=KEY) as relay:
-        log = "".join(relay.log)
+        log = relay.logged("can be read on the network")
         check("asks for its key" in log and "VIZ_RELAY_KEY" in log and "can be read on the network" in log,
               f"a relay with a key says so, and that plain HTTP shows the key: {log!r}")
 
@@ -889,7 +897,7 @@ def check_key(cli, exe):
                 check(said.startswith("2 ") and "at least 16 characters" in said,
                       f"a key under 16 characters does not start a relay: {said!r}")
     with Relay(cli) as relay:
-        check("open to anyone who can reach it" in "".join(relay.log), "a relay without a key says it is open")
+        check("open to anyone who can reach it" in relay.logged("open to anyone"), "a relay without a key says it is open")
 
 
 class Proxy:
@@ -963,7 +971,8 @@ def check_requests(cli):
         check(status == 415, f"an upload is JSON, which a form on another site cannot send: {status}")
         with Proxy(relay.port) as proxy:
             post(proxy.url + "/traces", b"{}")
-        check(re.search(r"relay: stored \S+ \(1 KiB\) from 203\.0\.113\.7\n", "".join(relay.log)),
+        sender = r"relay: stored \S+ \(1 KiB\) from 203\.0\.113\.7\n"
+        check(re.search(sender, relay.logged(sender)),
               f"behind a proxy on the relay's machine, the log names the sender: {relay.log[-1:]}")
         with socket.create_connection(("127.0.0.1", relay.port)) as slow:
             slow.sendall(b"POST /traces HTTP/1.0\r\nContent-Type: application/json\r\n"
@@ -985,7 +994,7 @@ def check_requests(cli):
                   f"a refused upload that trickles in is cut off: {answer[:12]!r} after {took:.1f} s")
     with Relay(cli, key=KEY) as relay, Proxy(relay.port) as proxy:
         post(proxy.url + "/traces", b"{}", {"X-Viz-Key": "not the key"})
-        check("relay: wrong key from 203.0.113.7\n" in "".join(relay.log),
+        check("relay: wrong key from 203.0.113.7\n" in relay.logged("wrong key from 203"),
               f"a wrong key through the proxy names the sender: {relay.log[-1:]}")
 
 
