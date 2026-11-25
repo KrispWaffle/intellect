@@ -9,7 +9,7 @@
 
 class NerveDeviceBuffer;
 class NerveKernel;
-namespace nerve_detail { struct Device; struct ProgramAccess; }
+namespace nerve_detail { struct Gpu; struct ProgramAccess; }
 
 struct NerveAvailability {
   bool available;
@@ -39,9 +39,9 @@ public:
   NerveDeviceBuffer allocate(std::vector<int> shape) const;
 
 private:
-  std::shared_ptr<nerve_detail::Device> state;
-  explicit NerveContext(std::shared_ptr<nerve_detail::Device>);
-  const std::shared_ptr<nerve_detail::Device> &checked() const;
+  std::shared_ptr<nerve_detail::Gpu> state;
+  explicit NerveContext(std::shared_ptr<nerve_detail::Gpu>);
+  const std::shared_ptr<nerve_detail::Gpu> &checked() const;
   friend class NerveKernel;
   friend struct nerve_detail::ProgramAccess;
 };

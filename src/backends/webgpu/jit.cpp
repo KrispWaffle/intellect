@@ -202,6 +202,7 @@ void WebGpuKernel::run_into(std::span<float> output) const {
       const auto &last = k.uploads[i];
       if (tensor && last.tensor == tensor && last.version == tensor->version) continue;
       write_buffer(state, k.binding_buffers[i], data);
+      if (tensor) tensor_detail::drop_host_pages(*tensor);
       k.uploads[i] = {tensor, tensor ? tensor->version : 0};
     }
     if (upload_output && out.byte_size)

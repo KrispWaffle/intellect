@@ -1337,6 +1337,7 @@ void CudaJitKernel::run_into_impl(std::span<float> output, size_t repetitions) c
             (p.options.reuse_device_buffers && tensor && uploaded == tensor->version)) continue;
         uploaded.reset();
         copy_htod(op, admitted[i], inputs[i], p.bindings[i].byte_size);
+        if (p.options.reuse_device_buffers && tensor) tensor_detail::drop_host_pages(*tensor);
         changed.push_back(i);
       }
       // Pageable HtoD can return before default-stream DMA completes.

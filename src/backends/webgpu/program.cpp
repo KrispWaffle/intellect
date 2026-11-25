@@ -200,6 +200,7 @@ void ProgramExecutor::upload_inputs(std::span<const program_detail::ProgramUploa
       if (skip_unchanged && captured && self.uploaded[id] && self.versions[id] == tensor.version) continue;
       self.uploaded[id] = false;
       write_buffer(*self.state, self.buffer(id), data);
+      tensor_detail::drop_host_pages(tensor);
       self.versions[id] = captured ? std::optional(tensor.version) : std::nullopt;
     }
   });

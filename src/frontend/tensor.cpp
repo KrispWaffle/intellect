@@ -2,6 +2,7 @@
 #include "compiler/graph.hpp"
 #include "compiler/kernel.hpp"
 #include "compiler/kernel_internal.hpp"
+#include "support/mapped_file.hpp"
 #include <algorithm>
 #include <atomic>
 #include <bit>
@@ -343,6 +344,20 @@ std::shared_ptr<Tensor> full(std::vector<int> shape, float value) {
 std::shared_ptr<Tensor> zeros(std::vector<int> shape) {
   return full(std::move(shape), 0.0f);
 }
+std::shared_ptr<Tensor> tensor_detail::with_sources(const Tensor &node,
+                                                    std::vector<std::shared_ptr<Tensor>> src) {
+  std::shared_ptr<Tensor> copy(new Tensor(node));
+  copy->id = ids++;
+  copy->src = std::move(src);
+  return copy;
+}
+int tensor_detail::next_id() { return ids; }
+std::shared_ptr<Tensor> place(const std::shared_ptr<Tensor> &array, Device device) {
+  if (!array || array->op != Op::ARRAY)
+    throw std::invalid_argument("place: only an ARRAY tensor has a device");
+  array->device = device;
+  return array;
+}
 std::shared_ptr<Tensor> ones(std::vector<int> shape) {
   return full(std::move(shape), 1.0f);
 }
@@ -465,9 +480,10 @@ std::int64_t Tensor::numel() const { return element_count(shape); }
 bool Tensor::has_storage() const {
   if (op != Op::ARRAY)
     return false;
-  if (stored == StorageType::F32)
-    return storage.size() == static_cast<size_t>(numel());
-  return narrow.size() == storage_size(stored, static_cast<size_t>(numel()));
+  const size_t held = in_file                      ? in_file->bytes.size()
+                      : stored == StorageType::F32 ? storage.size() * sizeof(float)
+                                                   : narrow.size();
+  return held == storage_size(stored, static_cast<size_t>(numel()));
 }
 
 std::span<const float> Tensor::values() const {
@@ -480,6 +496,8 @@ std::span<const float> Tensor::values() const {
                            "widen() it to float32");
   if (!has_storage())
     throw std::logic_error("values() of an ARRAY placeholder without storage");
+  if (in_file)
+    return {reinterpret_cast<const float *>(in_file->bytes.data()), in_file->bytes.size() / sizeof(float)};
   return storage;
 }
 
@@ -488,14 +506,42 @@ std::span<const std::byte> Tensor::bytes() const {
     throw std::logic_error("bytes() needs an ARRAY Tensor, not " + op_to_str(op));
   if (!has_storage())
     throw std::logic_error("bytes() of an ARRAY placeholder without storage");
+  if (in_file)
+    return in_file->bytes;
   return stored == StorageType::F32 ? std::as_bytes(std::span(storage))
                                     : std::as_bytes(std::span(narrow));
 }
 
 std::span<float> Tensor::values() {
-  std::as_const(*this).values();
+  const auto held = std::as_const(*this).values();
   ++version;
-  return storage;
+  if (in_file)
+    in_file->written = true;
+  return {const_cast<float *>(held.data()), held.size()};
+}
+
+std::shared_ptr<Tensor> tensor_detail::mapped(std::vector<int> shape, StorageType type,
+                                              std::span<std::byte> bytes,
+                                              std::shared_ptr<const MappedFile> file) {
+  auto array = std::make_shared<Tensor>(Op::ARRAY, std::move(shape));
+  const size_t count = static_cast<size_t>(array->numel()), used = count * storage_bits(type) % 8;
+  if (!file || bytes.empty() || bytes.size() != storage_size(type, count) ||
+      reinterpret_cast<std::uintptr_t>(bytes.data()) % storage_size(type, 1) ||
+      (used && std::to_integer<unsigned>(bytes.back()) >> used))
+    throw std::logic_error("mapped() needs the aligned bytes of a nonempty tensor in a mapped file, "
+                           "zero past its last element");
+  array->stored = type;
+  array->in_file = {std::move(file), bytes, false};
+  return array;
+}
+
+bool tensor_detail::drops_host_pages(const Tensor &array) {
+  return array.in_file && !array.in_file->written;
+}
+
+void tensor_detail::drop_host_pages(const Tensor &array) {
+  if (drops_host_pages(array))
+    array.in_file->file->drop(array.in_file->bytes);
 }
 
 void Tensor::render(genType type) {

@@ -60,7 +60,8 @@ developer's explicit instructions and preferences take precedence over them.
   CUDA driver library (`abi.hpp` is the module's interface); `src/backends/webgpu/`:
   WGSL rendering, the Dawn runtime, and browser export.
 - `src/runtime/`: native JIT, device-first execution, traced function replay,
-  multi-output program execution, a whole program's export as C source
+  the split of a function by the devices its tensors are placed on
+  (`placement`), multi-output program execution, a whole program's export as C source
   (`c_export`), and the measured schedule search (`schedule_search`). `capture_hooks.hpp` declares the hooks the library
   calls on each compile and run.
 - `src/cli/`: the `intellect` command. `main.cpp` dispatches commands;

@@ -61,5 +61,7 @@ class CompiledFunction;
 struct FunctionAccess {
   static const program_detail::ProgramPlan *plan(const CompiledFunction &,
                                                  const std::vector<std::vector<int>> &shapes);
+  static std::vector<const program_detail::ProgramPlan *>
+  parts(const CompiledFunction &, const std::vector<std::vector<int>> &shapes);
 };
 #endif

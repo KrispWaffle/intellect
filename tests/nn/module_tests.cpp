@@ -2,6 +2,7 @@
 #include "support/check.hpp"
 #include "support/poison.hpp"
 #include "support/reference.hpp"
+#include "support/resident_pages.hpp"
 #include <bit>
 #include <cfloat>
 #include <cmath>
@@ -538,14 +539,117 @@ void files_stream_their_data() {
   before = memory("VmRSS");
   const auto loaded = nn::load(path);
   const long long loading = memory("VmHWM") - before;
-  check(loading < bytes + bytes / 4, "loading " + std::to_string(bytes >> 20) + " MiB raised peak memory by " +
-                                         std::to_string(loading >> 20) + " MiB");
+  const long long copied = std::endian::native == std::endian::little ? 0 : bytes;
+  check(loading < copied + bytes / 4, "loading " + std::to_string(bytes >> 20) + " MiB raised peak memory by " +
+                                          std::to_string(loading >> 20) + " MiB");
   check(loaded.size() == dict.size(), "a streamed file round trip keeps every tensor");
   for (const auto &[key, value] : dict)
     check(loaded.at(key)->shape == value->shape &&
               std::memcmp(loaded.at(key)->values().data(), value->values().data(), 4LL * floats) == 0,
           "a streamed file round trip keeps " + key);
 #endif
+}
+
+void loaded_tensors_read_the_file() {
+  const int count = 1 << 18;
+  std::vector<float> floats(count);
+  std::vector<std::uint16_t> halves(count);
+  for (int i = 0; i < count; ++i) {
+    floats[i] = static_cast<float>(i) * 0.5f - 7;
+    halves[i] = static_cast<std::uint16_t>(0x3F80 + i % 64);
+  }
+  const nn::StateDict dict{{"edge", tensor({count}, floats)},
+                           {"fresh", tensor({count}, floats)},
+                           {"half", tensor({count}, StorageType::BF16, halves)},
+                           {"written", tensor({count}, floats)}};
+  const auto path = files / "mapped.safetensors";
+  nn::save(dict, path);
+  const auto loaded = nn::load(path);
+  const auto edge = loaded.at("edge"), fresh = loaded.at("fresh"), half = loaded.at("half"),
+             written = loaded.at("written");
+  const auto read = [](const TensorPtr &t) { return std::as_const(*t).values(); };
+  const auto pages = [](const TensorPtr &t) { return *pages_in_memory(t->bytes()); };
+  const bool paged = std::endian::native == std::endian::little && pages_in_memory(fresh->bytes()).has_value();
+  if (!paged)
+    std::cout << "file page checks skipped (they need Linux's page map and a host that maps files)\n";
+  same_bits(read(fresh), floats, "a loaded float32 tensor");
+  check(patterns(half) == halves, "a loaded bf16 tensor");
+  if (paged)
+    check(pages(fresh).whole >= 4 && pages(fresh).resident == pages(fresh).whole && pages(half).whole >= 4 &&
+              pages(half).resident == pages(half).whole,
+          "reading a loaded tensor pages it in");
+
+  const auto rounded = nn::load(path, nn::HalfFloats::Keep, nn::Float32s::RoundToBF16);
+  check(rounded.at("fresh")->storage_type() == StorageType::BF16 &&
+            nn::load(path, nn::HalfFloats::Widen).at("half")->storage_type() == StorageType::F32,
+        "a tensor load() rounds or widens is not the file's bytes");
+  if (paged) {
+    const size_t bytes = 4 * static_cast<size_t>(count);
+    const auto in_file = *pages_in_memory({rounded.at("half")->bytes().data() - bytes, bytes});
+    check(in_file.whole >= 4 && 2 * in_file.resident < in_file.whole,
+          "load() gives back the file's pages of a tensor it rounds, beside one it keeps");
+  }
+
+  fresh->shape = {count + 1};
+  check(!fresh->has_storage(), "a loaded tensor given a larger shape has no storage");
+  fresh->shape = {count};
+
+  edge->values()[count - 1] = -1;
+  written->values()[0] = 42;
+  written->values()[count / 2] = 43;
+  written->version = 0;
+  tensor_detail::drop_host_pages(*fresh);
+  tensor_detail::drop_host_pages(*half);
+  if (paged)
+    check(pages(fresh).resident == 0 && pages(half).resident == 0,
+          "an unwritten loaded tensor gives its pages back");
+  same_bits(read(fresh), floats, "a float32 tensor read after its pages were given back");
+  check(patterns(half) == halves, "a bf16 tensor read after its pages were given back");
+  check(read(edge)[count - 1] == -1 && read(written)[0] == 42,
+        "a tensor that gives its pages back keeps the pages it shares with the tensors beside it");
+
+  auto changed = floats;
+  changed[0] = 42;
+  changed[count / 2] = 43;
+  tensor_detail::drop_host_pages(*written);
+  same_bits(read(written), changed, "a written loaded tensor keeps what was written");
+  same_bits(read(nn::load(path).at("written")), floats, "a write to a loaded tensor never reaches the file");
+
+  const auto owned = dict.at("fresh");
+  tensor_detail::drop_host_pages(*owned);
+  if (paged)
+    check(pages(owned).resident == pages(owned).whole, "a tensor that owns its storage keeps its pages");
+  same_bits(read(owned), floats, "a tensor that owns its storage keeps its values");
+
+  nn::save({{"fresh", zeros({count})}}, path);
+  tensor_detail::drop_host_pages(*fresh);
+  same_bits(read(fresh), floats, "a loaded tensor reads the file it came from after save() replaces it");
+
+  const int rows = 1 << 18;
+  const std::string shape = "[" + std::to_string(rows) + "]";
+  std::string data;
+  for (int i = 0; i < rows; ++i) data += little_endian(halves[i], 2);
+  for (int i = 0; i < rows; ++i) data += little_endian(std::bit_cast<std::uint32_t>(floats[i]), 4);
+  std::string header = "{\"h\":" + info("BF16", shape, 0, 2 * rows) + ",\"f\":" +
+                       info("F32", shape, 2 * rows, 6 * rows) + "}";
+  header.append((4 - (8 + header.size()) % 4) % 4, ' ');
+  for (const int shift : {0, 1, 2}) {
+    const std::string what = "data " + std::to_string(shift) + " bytes past a multiple of 4";
+    const auto shifted = nn::load(raw_bytes("shift" + std::to_string(shift) + ".safetensors",
+                                            header + std::string(shift, ' '), data));
+    const auto f = shifted.at("f"), h = shifted.at("h");
+    same_bits(read(f), std::vector<float>(floats.begin(), floats.begin() + rows), what + ", float32");
+    check(patterns(h) == std::vector<std::uint16_t>(halves.begin(), halves.begin() + rows), what + ", bf16");
+    tensor_detail::drop_host_pages(*f);
+    tensor_detail::drop_host_pages(*h);
+    if (paged) {
+      check(pages(f).whole >= 4 && pages(h).whole >= 4, what + ": both tensors span whole pages");
+      check(pages(f).resident == (shift == 0 ? 0 : pages(f).whole),
+            what + ": float32 is the file's pages where its elements are aligned, and a copy elsewhere");
+      check(pages(h).resident == (shift != 1 ? 0 : pages(h).whole),
+            what + ": bf16 is the file's pages where its elements are aligned, and a copy elsewhere");
+    }
+  }
 }
 
 void failed_save_keeps_the_old_file() {
@@ -2454,6 +2558,7 @@ int main(int argc, char **argv) {
     file_keeps_packed_integers();
     file_rejections();
     files_stream_their_data();
+    loaded_tensors_read_the_file();
     failed_save_keeps_the_old_file();
     key_names_and_order();
     sequential_callables();
