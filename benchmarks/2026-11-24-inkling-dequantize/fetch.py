@@ -5,7 +5,7 @@ the bytes of the chosen expert's tensors, with HTTP range requests: about
 12 MB for the default expert 3 of layers 0 (NVFP4) and 20 (MXFP8). Each
 tensor keeps its name and dtype, with its expert axis cut to 1.
 
-usage: fetch.py OUT_DIR [--expert E] [--layers L ...]
+usage: fetch.py OUT_DIR [--expert E]
 """
 import argparse
 import json
@@ -32,13 +32,12 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("out", type=Path)
     parser.add_argument("--expert", type=int, default=3)
-    parser.add_argument("--layers", type=int, nargs="+", default=[0, 20])
     args = parser.parse_args()
 
     (length,) = struct.unpack("<Q", fetch(0, 8))
     header = json.loads(fetch(8, 8 + length))
     tensors = {}
-    for layer in args.layers:
+    for layer in (0, 20):
         prefix = f"model.llm.layers.{layer}.mlp.experts."
         experts = header[prefix + "w13_weight"]["shape"][0]
         if not 0 <= args.expert < experts:
