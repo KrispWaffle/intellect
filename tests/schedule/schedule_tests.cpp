@@ -2146,7 +2146,7 @@ static void reordered_term_counts() {
 }
 
 static void reduction_launch_policy() {
-  enum Layout { Scalar256, Blocks32, Tree, Tile };
+  enum Layout { Scalar256, Blocks32, Tree, Tile, Tile16 };
   struct Case {
     std::vector<int> shape, axes;
     Layout layout;
@@ -2160,6 +2160,11 @@ static void reduction_launch_policy() {
     {{65535, 64}, {1}, Tree, 32}, {{65536, 64}, {1}, Tile}, {{65537, 64}, {1}, Tree, 32},
     {{4096, 63}, {1}, Tree, 32}, {{4096, 65}, {1}, Tree, 32}, {{4096, 32}, {1}, Tile},
     {{4032, 32}, {1}, Tree, 32}, {{65536, 33}, {1}, Tree, 32},
+    {{8192, 16}, {1}, Tile16}, {{8256, 16}, {1}, Tile16}, {{8128, 16}, {1}, Scalar256},
+    {{2048, 16}, {1}, Blocks32}, {{4096, 16}, {1}, Blocks32}, {{8160, 16}, {1}, Scalar256},
+    {{4096, 15}, {1}, Blocks32}, {{16, 4096}, {0}, Blocks32},
+    {{32, 16384}, {1}, Tree, 1024}, {{64, 8192}, {1}, Tree, 512}, {{65, 8192}, {1}, Tree, 512},
+    {{16384, 32}, {0}, Tree, 1024}, {{128, 4096}, {1}, Tree, 512},
     {{65536, 8, 8, 1}, {1, 2}, Tile}, {{33, 65, 1}, {1}, Tree, 32},
     {{65}, {0}, Tree, 32}, {{1, 33}, {1}, Tree, 32}, {{4096}, {0}, Tree, 512}, {{4097}, {0}, Tree, 512},
     {{512, 512}, {0, 1}, Tree, 1024, 32}, {{3, 1, 4099}, {0, 2}, Tree, 1024},
@@ -2192,14 +2197,16 @@ static void reduction_launch_policy() {
         check(generated.plan.stages.size() == 1, "shape-selected reduction has one stage");
         const auto &stage = generated.plan.stages[0];
         const std::string name = shape_to_str(c.shape) + " over " + shape_to_str(c.axes);
+        const bool tile = c.layout == Tile || c.layout == Tile16;
         check(stage.schedule == (c.layout == Tree       ? tree_reduction_schedule(c.threads, c.blocks)
                                  : c.layout == Blocks32 ? blocks32
                                  : c.layout == Tile     ? reduction_tile(stage)
+                                 : c.layout == Tile16   ? reduction_tile(stage, reduction_tile_outputs, 16)
                                                         : StageSchedule{}),
               name + " selects " + schedule_text(stage.schedule));
         check(reassociates(stage) == (c.layout == Tree), name + ": only a tree reorders the sum");
         check((stage.reason == "reassociated tree sum") == (c.layout == Tree) &&
-                  (stage.reason == "CUDA reduction tile") == (c.layout == Tile) &&
+                  (stage.reason == "CUDA reduction tile") == tile &&
                   stage.reason.ends_with(", in 32-thread blocks") == (c.layout == Blocks32),
               name + " reason: " + stage.reason);
         const auto outputs = checked_numel(root->shape);
@@ -2207,14 +2214,14 @@ static void reduction_launch_policy() {
         if (outputs) {
           const auto &launch = generated.launches[0];
           const unsigned threads = c.layout == Blocks32                    ? 32
-                                   : c.layout == Tile                    ? reduction_tile_outputs
+                                   : tile                                ? reduction_tile_outputs
                                    : c.layout == Tree && c.threads != 32 ? c.threads
                                                                          : 256;
           const size_t grid = c.layout != Tree     ? (outputs + threads - 1) / threads
                               : c.threads == 32    ? (outputs + 7) / 8
                                                    : outputs * c.blocks;
           check(launch.block_x == threads && launch.grid_x == grid &&
-                    (launch.shared_bytes != 0) == (c.layout == Tile),
+                    (launch.shared_bytes != 0) == tile,
                 name + " launch geometry");
         }
         options.schedule = ScheduleMode::Baseline;
@@ -2325,6 +2332,18 @@ static void tree_policy() {
               launch.shared_bytes == 0,
           "below 32 terms a sum or mean runs in 32-thread blocks and min/max in 256-thread ones");
   }
+  for (auto kind : {ReduceKind::Min, ReduceKind::Max})
+    check(only(plan(reduce(t({8192, 16}), kind, std::vector<int>{1}), genType::CUDA, M::Default)).schedule ==
+              StageSchedule{},
+          "a min or max of 16 terms keeps the scalar path; only sums took the 16-term tile");
+  check(only(plan(sum(exp(t({8192, 16})), {1}), genType::CUDA, M::Default)).reason != "CUDA reduction tile",
+        "a 16-term sum of a fused producer keeps off the tile");
+  check(only(plan(reduce(t({32, 16384}), ReduceKind::Max, std::vector<int>{1}), genType::CUDA, M::Default)).schedule ==
+            tree_reduction_schedule(1024, 2),
+        "a max over few outputs keeps the full tree; only sums took half the threads");
+  check(only(plan(sum(exp(t({32, 16384})), {1}), genType::CUDA, M::Default)).schedule ==
+            tree_reduction_schedule(1024, 2),
+        "a sum of a fused producer over few outputs keeps the full tree; only stored inputs took half");
   const auto &strided = only(plan(sum(t({64, 2048}), {0}), genType::CUDA, M::Default));
   check(!groups_steps(strided.schedule) && block_local(strided.schedule) &&
             strided.reason == "strided reduction keeps coalesced scalar loads, in 32-thread blocks",

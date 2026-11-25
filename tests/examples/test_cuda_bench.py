@@ -111,11 +111,12 @@ def reduction_schedule(stage, policy):
     blocks32 = summed and outputs and terms and outputs <= 4096 and outputs % 32 == 0
     strided_blocks32 = blocks32 and not stage['prologue'] and terms < 128
     if outputs and terms >= 32 and (trailing or (outputs <= 1024 and not strided_blocks32)):
+        cap = 32768 if summed and not stage['prologue'] and outputs <= 64 else 65536
         lanes = 32
-        while (trailing or outputs < 256) and lanes < 1024 and outputs * lanes * 2 <= 65536 and lanes * 16 <= terms:
+        while (trailing or outputs < 256) and lanes < 1024 and outputs * lanes * 2 <= cap and lanes * 16 <= terms:
             lanes *= 2
         blocks = 1
-        while lanes == 1024 and blocks < 32 and outputs * lanes * blocks * 2 <= 65536 and \
+        while lanes == 1024 and blocks < 32 and outputs * lanes * blocks * 2 <= cap and \
                 lanes * blocks * 16 <= terms:
             blocks *= 2
         per_block = 8 if lanes == 32 else 1
@@ -1210,7 +1211,8 @@ class ArtifactTests(unittest.TestCase):
                 ([257, 513], [1], {}, (tree, 1, 64, 1), (64, 257, 0)),
                 ([1024, 1024], [1], {'kind': 1}, (tree, 1, 64, 1), (64, 1024, 0)),
                 ([1024, 1024], [1], {'kind': 3}, (tree, 1, 64, 1), (64, 1024, 0)),
-                ([64, 8192], [1], {}, (tree, 1, 1024, 1), (1024, 64, 0)),
+                ([64, 8192], [1], {}, (tree, 1, 512, 1), (512, 64, 0)),
+                ([64, 8192], [1], {'kind': 3}, (tree, 1, 1024, 1), (1024, 64, 0)),
                 ([64, 65536], [1], {'prologue': True}, (tree, 1, 1024, 1), (1024, 64, 0)),
                 ([4194304], [0], {'kind': 1, 'prologue': True}, (tree, 1, 1024, 32), (1024, 32, 0)),
                 ([1023, 1025], [0, 1], {}, (tree, 1, 1024, 32), (1024, 32, 0)),
@@ -1308,7 +1310,7 @@ class ArtifactTests(unittest.TestCase):
     def test_reduction_layouts(self):
         """A tree has the lanes and blocks the rules give its shape."""
         for shape, block, lanes, blocks in (([33, 70], 1, 64, 1), ([33, 70], 8, 32, 2), ([33, 70], 1, 32, 1),
-                                            ([33, 70], 8, 16, 1), ([64, 8192], 1, 512, 1), ([64, 8192], 1, 1024, 2),
+                                            ([33, 70], 8, 16, 1), ([64, 8192], 1, 1024, 1), ([64, 8192], 1, 1024, 2),
                                             ([64, 8192], 8, 1024, 1), ([1, 65536], 1, 1024, 4),
                                             ([1, 65536], 1, 1024, 16), ([1, 65536], 1, 1024, 3),
                                             ([1, 65536], 1, 2048, 2)):
