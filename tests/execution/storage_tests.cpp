@@ -6,7 +6,9 @@
 #include "runtime/program.hpp"
 #include "support/check.hpp"
 #include "support/cuda_poison.hpp"
+#include "support/mapped_file.hpp"
 #include "support/poison.hpp"
+#include "support/resident_pages.hpp"
 #include <algorithm>
 #include <bit>
 #include <chrono>
@@ -416,6 +418,69 @@ void conversions() {
     same_bits(run(k, what), {15, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14}, what);
     same_bits(run(generate(codes_tensor({0}, StorageType::U4, {}) * tensor({0}, {}), {backend}), "empty u4"), {},
               name(backend) + " empty u4 input");
+  }
+}
+
+void mapped_codes() {
+  const int count = 1 << 18;
+  nn::StateDict dict;
+  for (const StorageType type : narrow_types) {
+    std::mt19937 random(storage_bits(type));
+    auto codes = all_codes(type);
+    while (codes.size() < size_t(count)) codes.push_back(random() & ((1u << storage_bits(type)) - 1));
+    dict.emplace(name(type), codes_tensor({count}, type, codes));
+  }
+  fs::create_directories(config.root);
+  const auto path = config.root / "codes.safetensors";
+  nn::save(dict, path);
+  const auto loaded = nn::load(path, nn::HalfFloats::Keep, nn::Float32s::Keep, [](const std::string &key) {
+    for (const StorageType type : narrow_types)
+      if (name(type) == key) return type;
+    return StorageType::F32;
+  });
+  for (const StorageType type : narrow_types) {
+    const std::string what = "a " + name(type) + " tensor load() mapped";
+    const auto &file = loaded.at(name(type));
+    const auto want = floats(widen(dict.at(name(type))));
+    const auto pages = [&] { return pages_in_memory(file->bytes()); };
+    const bool paged = std::endian::native == std::endian::little && pages();
+    check(file->storage_type() == type && file->shape == std::vector<int>{count} &&
+              std::ranges::equal(file->bytes(), dict.at(name(type))->bytes()),
+          what + " holds the saved codes");
+    if (paged) check(tensor_detail::drops_host_pages(*file), what + " is the file's pages");
+    for (const Backend backend : readers())
+      same_bits(run(generate(file, {backend}), name(backend) + " " + what), want,
+                name(backend) + " reads " + what + " as widen() does");
+    if (paged && config.target != Target::Native)
+      check(pages()->whole >= 4 && 2 * pages()->resident < pages()->whole,
+            "a GPU kernel that keeps its copy gives back the host pages of " + what);
+    same_bits(floats(widen(file)), want, what + ", widened on the host after the kernels ran");
+  }
+
+  for (const StorageType type : narrow_types) {
+    if (storage_bits(type) != 4) continue;
+    std::vector<std::uint32_t> codes(4097);
+    for (size_t i = 0; i < codes.size(); ++i) codes[i] = (i * 5 + 3) & 15;
+    const auto owned = codes_tensor({4097}, type, codes);
+    const auto bytes = owned->bytes();
+    const auto odd = config.root / ("odd-" + name(type));
+    std::ofstream(odd, std::ios::binary)
+        .write("pad", 3)
+        .write(reinterpret_cast<const char *>(bytes.data()), std::streamsize(bytes.size()));
+    const auto file = MappedFile::open(odd), garbage = MappedFile::open(odd);
+    if (!file || !garbage) {
+      std::cout << "mapped odd-count " << name(type) << " skipped: this host maps no files\n";
+      continue;
+    }
+    const auto mapped = tensor_detail::mapped({4097}, type, file->bytes().subspan(3, bytes.size()), file);
+    for (const Backend backend : readers()) {
+      const std::string what = name(backend) + " " + name(type) + " of 4097 codes in a mapped file";
+      same_bits(run(generate(mapped, {backend}), what), floats(widen(owned)), what);
+    }
+    garbage->bytes()[2 + bytes.size()] |= std::byte{0x50};
+    rejects<std::logic_error>(
+        [&] { tensor_detail::mapped({4097}, type, garbage->bytes().subspan(3, bytes.size()), garbage); },
+        "a mapped " + name(type) + " tensor with a set bit past its last code");
   }
 }
 
@@ -912,6 +977,7 @@ int main(int argc, char **argv) {
       }
       webgpu_detail::test::upload_output_before_run(true);
       conversions();
+      mapped_codes();
       shared_reads();
       read_path_battery();
       device_bindings();
@@ -931,6 +997,7 @@ int main(int argc, char **argv) {
         return config.required ? 1 : 77;
       }
       conversions();
+      mapped_codes();
       shared_reads();
       read_path_battery();
       device_bindings();
@@ -950,6 +1017,7 @@ int main(int argc, char **argv) {
     tensors();
     backend_inventory();
     conversions();
+    mapped_codes();
     shared_reads();
     read_path_battery();
     checker_rejections();

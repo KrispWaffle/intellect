@@ -689,7 +689,8 @@ an add each rounded to float32, and null `biases` add nothing. MLX's
 round once more.
 `nn::load` keeps the U32 words of an MLX checkpoint as u4 codes when asked (see
 [checkpoint files](api.md#checkpoint-files)), so its weights stay packed in
-memory and on the device. A reduction reads dequantized codes as it goes: a
+memory and on the device. On Linux and macOS the codes are the file's own
+pages, which the OS gives back once a GPU holds its copy. A reduction reads dequantized codes as it goes: a
 decode step's `sum(dequantize(q, s, b, g) * x, {1})` is one stage over the
 codes. A [gather table](#gather) or matmul operand that is an expression takes
 a stage of its own that stores it in float32, so gather `q`, `scales` and

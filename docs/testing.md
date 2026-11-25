@@ -691,7 +691,8 @@ properties.
   were. Tensors loaded from a file must leave the host once the GPU holds
   them: after a run of placed tensors in a CPU function, of a function or a
   resident function for the GPU, and of GPU kernels, the process holds under
-  half of an unwritten tensor's pages, and all of one written before or after its
+  half of an unwritten tensor's pages, u4 codes included, which must read
+  back unchanged, and all of one written before or after its
   upload, with the written values, while CUDA kernels that upload on every
   run keep every page. `execution.placement_webgpu` and `nerve.placement` run
   the same cases through Dawn and on Nerve, without the injected fault and
@@ -728,9 +729,14 @@ properties.
   resident, one function called with each narrow type and float32 inputs of
   one shape must trace five plans, and the compile search must trace an
   odd-length u4 call input with its values; `jit()` refuses narrow outputs
-  and `write_back` tensors.
+  and `write_back` tensors. A tensor of each narrow type that `nn::load`
+  mapped must be the file's pages and must give `widen()`'s bits through
+  every kernel, as must 4,097 u4 codes mapped at an odd offset, while a
+  mapped u4 tensor with a set bit past its last code is refused.
   `execution.storage_cuda` runs the same binary on
-  a GPU: the copies of every code, and the read paths under both modes, each
+  a GPU: the copies of every code, the mapped tensors, which must also give
+  back most of their host pages and widen unchanged on the host after the
+  upload, and the read paths under both modes, each
   also required to take its CUDA form under `Default` (shared tiles for the
   matmul, `CudaTreeRow` for the softmax, `CudaScatter` for the scatter) and to
   write every element past the device poison; borrowed and resident `jit()`
@@ -742,7 +748,7 @@ properties.
   result keeps the bits. `nerve.storage` runs it on Nerve, without the
   tuning and search Nerve does not run, and requires each kernel to give the
   CUDA run's bits. `execution.storage_webgpu` runs it through Dawn: the
-  copies of every code, the read paths under both modes, borrowed and
+  copies of every code, the mapped tensors, the read paths under both modes, borrowed and
   resident `jit()` on captured narrow weights and narrow call inputs,
   rebinding, and the refusal of
   float spans, with every output written past a poisoned output buffer. Its

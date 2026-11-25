@@ -652,6 +652,57 @@ void loaded_tensors_read_the_file() {
   }
 }
 
+void loaded_codes_read_the_file() {
+  struct Codes {
+    std::string name, dtype;
+    int file_bytes;
+    StorageType kept;
+  };
+  const std::vector<Codes> entries{{"q", "U32", 4, StorageType::U4}, {"c", "U8", 1, StorageType::U8}};
+  const int size = 1 << 16;
+  std::string header, data;
+  std::vector<TensorPtr> expected;
+  for (size_t e = 0; e < entries.size(); ++e) {
+    std::vector<std::uint8_t> bytes(size);
+    for (int i = 0; i < size; ++i) bytes[i] = static_cast<std::uint8_t>(i * 37 + e * 11 + i / 256);
+    data.append(bytes.begin(), bytes.end());
+    const int begin = static_cast<int>(e) * size;
+    header += (e ? ",\"" : "{\"") + entries[e].name + "\":" +
+              info(entries[e].dtype, "[" + std::to_string(size / entries[e].file_bytes) + "]", begin, begin + size);
+    expected.push_back(packed({size * 8 / storage_bits(entries[e].kept)}, entries[e].kept, std::move(bytes)));
+  }
+  header += "}";
+  header.append((4 - (8 + header.size()) % 4) % 4, ' ');
+  const auto integers = [&](const std::string &name) {
+    for (const auto &entry : entries)
+      if (entry.name == name) return entry.kept;
+    return StorageType::F32;
+  };
+  for (const int shift : {0, 1, 2, 3}) {
+    const auto loaded = nn::load(raw_bytes("codes" + std::to_string(shift) + ".safetensors",
+                                           header + std::string(shift, ' '), data),
+                                 nn::HalfFloats::Keep, nn::Float32s::Keep, integers);
+    for (size_t e = 0; e < entries.size(); ++e) {
+      const std::string what = entries[e].dtype + " kept as " + storage_name(entries[e].kept) + ", data " +
+                               std::to_string(shift) + " bytes past a multiple of 4";
+      const auto codes = loaded.at(entries[e].name);
+      check(codes->storage_type() == entries[e].kept && codes->shape == expected[e]->shape &&
+                bytes_of(codes) == bytes_of(expected[e]),
+            what + ": the file's bytes as codes");
+      const auto pages = pages_in_memory(codes->bytes());
+      const bool paged = pages && std::endian::native == std::endian::little;
+      if (paged)
+        check(tensor_detail::drops_host_pages(*codes), what + ": the codes are the file's pages at any offset");
+      rejects<std::logic_error>([&] { codes->values(); }, what + ": writable values()");
+      tensor_detail::drop_host_pages(*codes);
+      if (paged)
+        check(pages->whole >= 4 && pages_in_memory(codes->bytes())->resident == 0,
+              what + ": refusing a write leaves the pages to give back");
+      same_bits(widen(codes)->values(), widen(expected[e])->values(), what + ": read after their pages went back");
+    }
+  }
+}
+
 void failed_save_keeps_the_old_file() {
 #if defined(__unix__) || defined(__APPLE__)
   struct FileSizeLimit {
@@ -1352,6 +1403,36 @@ void dequantize_values() {
   rejects_exactly<std::invalid_argument>([&] { nn::dequantize(q, s, tensor({2}, {0, 0}), 4); },
                                          "biases of another shape", "dequantize: ");
   rejects_exactly<std::invalid_argument>([&] { nn::dequantize(q, nullptr, b, 4); }, "null scales", "dequantize: ");
+}
+
+void dequantize_reads_loaded_codes() {
+  const int rows = 32, columns = 1024, group = 64, groups = rows * columns / group;
+  std::vector<std::uint8_t> codes(rows * columns / 2);
+  for (size_t i = 0; i < codes.size(); ++i) codes[i] = static_cast<std::uint8_t>(i * 73 + i / 512);
+  std::vector<std::uint16_t> scales(groups), biases(groups);
+  for (int i = 0; i < groups; ++i) {
+    scales[i] = static_cast<std::uint16_t>(0x3C00 + (i * 29) % 0x600);
+    biases[i] = static_cast<std::uint16_t>(0xBC00 + (i * 13) % 0x700);
+  }
+  const nn::StateDict dict{{"q", packed({rows, columns}, StorageType::U4, codes)},
+                           {"s", tensor({rows, columns / group}, StorageType::BF16, scales)},
+                           {"b", tensor({rows, columns / group}, StorageType::BF16, biases)}};
+  const auto path = files / "quantized.safetensors";
+  nn::save(dict, path);
+  const auto loaded = nn::load(path, nn::HalfFloats::Keep, nn::Float32s::Keep,
+                               [](const std::string &) { return StorageType::U4; });
+  if (std::endian::native == std::endian::little && pages_in_memory(loaded.at("q")->bytes()))
+    for (const auto &[key, t] : loaded)
+      check(tensor_detail::drops_host_pages(*t), "dequantize's operand " + key + " is the file's bytes");
+  const auto from_file = nn::dequantize(loaded.at("q"), loaded.at("s"), loaded.at("b"), group);
+  const auto wide = [&](const std::string &key) {
+    const auto widened = widen(dict.at(key));
+    return std::vector<float>(widened->values().begin(), widened->values().end());
+  };
+  const auto want = dequantized(wide("q"), wide("s"), wide("b"), group);
+  same_bits(run(from_file), want, "dequantize over codes, scales and biases that load() mapped");
+  for (const auto &[key, t] : loaded) tensor_detail::drop_host_pages(*t);
+  same_bits(run(from_file), want, "dequantize over mapped operands whose pages went back");
 }
 
 TensorPtr rows_of(const TensorPtr &x, int begin, int end) {
@@ -2559,6 +2640,7 @@ int main(int argc, char **argv) {
     file_rejections();
     files_stream_their_data();
     loaded_tensors_read_the_file();
+    loaded_codes_read_the_file();
     failed_save_keeps_the_old_file();
     key_names_and_order();
     sequential_callables();
@@ -2573,6 +2655,7 @@ int main(int argc, char **argv) {
     layer_norm_values();
     rms_norm_values();
     dequantize_values();
+    dequantize_reads_loaded_codes();
     attention_values();
     module_round_trip();
     load_is_in_place();

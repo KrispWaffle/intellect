@@ -94,7 +94,8 @@ collapsed. -->
       writes them as U8 bytes, and `export_webgpu` writes them for the page to
       upload unchanged. `nn::load(path, halves, floats, integers)` keeps an
       unsigned-integer tensor's bytes as u8 or u4 codes when `integers` asks,
-      so MLX's U32 words load as u4 weights, and `nn::dequantize(q, scales,
+      so MLX's U32 words load as u4 weights, mapped from the file like F16 and
+      BF16 and given back to the OS once a GPU holds them, and `nn::dequantize(q, scales,
       biases, group)` computes MLX's affine dequantization in float32. A decode
       step reads the codes where it uses them, so 4-bit weights stream an eighth
       of float32's bytes plus their scales and biases, and `examples/webgpu/smollm.hpp`

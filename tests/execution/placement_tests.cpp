@@ -566,29 +566,34 @@ void loaded_weights_leave_the_host(Device gpu) {
   const int count = 1 << 18;
   std::vector<float> fresh_values(count), written_values(count);
   std::vector<std::uint16_t> half_bits(count);
-  std::vector<float> sums(3, 0.0f);
+  std::vector<std::uint8_t> code_bytes(count / 2);
+  std::vector<float> sums(4, 0.0f);
   for (int i = 0; i < count; ++i) {
     sums[0] += fresh_values[i] = static_cast<float>(i % 4);
     sums[1] += written_values[i] = static_cast<float>(i % 3);
     half_bits[i] = i % 2 ? 0x3F80 : 0;
     sums[2] += static_cast<float>(i % 2);
+    code_bytes[i / 2] = static_cast<std::uint8_t>(code_bytes[i / 2] | (i % 5) << (i % 2 * 4));
+    sums[3] += static_cast<float>(i % 5);
   }
   fs::create_directories(config.root);
   const auto path = config.root / "loaded.safetensors";
   nn::save({{"fresh", tensor({count}, fresh_values)},
             {"written", tensor({count}, written_values)},
-            {"half", tensor({count}, StorageType::BF16, half_bits)}},
+            {"half", tensor({count}, StorageType::BF16, half_bits)},
+            {"codes", packed({count}, StorageType::U4, code_bytes)}},
            path);
 
   const auto function = [](const TensorList &weights, const FunctionOptions &options) -> ScaledSums {
     auto f = std::make_shared<CompiledFunction>(jit(
         [weights](const TensorList &in) {
-          return TensorList{sum(weights[0]) * in[0], sum(weights[1]) * in[0], sum(weights[2]) * in[0]};
+          return TensorList{sum(weights[0]) * in[0], sum(weights[1]) * in[0], sum(weights[2]) * in[0],
+                            sum(weights[3]) * in[0]};
         },
         options));
     return [f](float x) {
-      const auto computed = call_poisoned(*f, {tensor({}, {x})}, {{}, {}, {}});
-      return std::vector<float>{computed[0][0], computed[1][0], computed[2][0]};
+      const auto computed = call_poisoned(*f, {tensor({}, {x})}, {{}, {}, {}, {}});
+      return std::vector<float>{computed[0][0], computed[1][0], computed[2][0], computed[3][0]};
     };
   };
   const auto kernels = [](const TensorList &weights, const CompileOptions &options) -> ScaledSums {
@@ -629,8 +634,10 @@ void loaded_weights_leave_the_host(Device gpu) {
     return values;
   };
   for (const auto &runner : runners) {
-    const auto loaded = nn::load(path);
-    const T fresh = loaded.at("fresh"), written = loaded.at("written"), half = loaded.at("half");
+    const auto loaded =
+        nn::load(path, nn::HalfFloats::Keep, nn::Float32s::Keep, [](const std::string &) { return StorageType::U4; });
+    const T fresh = loaded.at("fresh"), written = loaded.at("written"), half = loaded.at("half"),
+            codes = loaded.at("codes");
     const bool paged = std::endian::native == std::endian::little && pages_in_memory(fresh->bytes()).has_value();
     if (!paged) std::cout << "host page checks skipped (they need Linux's page map and a host that maps files)\n";
     const int middle = count / 2;
@@ -638,25 +645,30 @@ void loaded_weights_leave_the_host(Device gpu) {
     auto expected = sums, changed = written_values;
     expected[1] += 5 - changed[middle];
     changed[middle] = 5;
+    const auto same_codes = [&] { return std::ranges::equal(codes->bytes(), std::as_bytes(std::span(code_bytes))); };
     check(values(fresh) == fresh_values && half->bytes().size() == 2 * size_t(count) &&
-              std::memcmp(half->bytes().data(), half_bits.data(), half->bytes().size()) == 0,
+              std::memcmp(half->bytes().data(), half_bits.data(), half->bytes().size()) == 0 &&
+              codes->storage_type() == StorageType::U4 && same_codes(),
           runner.name + ": the loaded tensors hold the file's values");
     if (paged)
-      check(pages(fresh).whole >= 4 && in_memory(fresh) && pages(half).whole >= 4 && in_memory(half),
+      check(pages(fresh).whole >= 4 && in_memory(fresh) && pages(half).whole >= 4 && in_memory(half) &&
+                pages(codes).whole >= 4 && in_memory(codes),
             runner.name + ": reading the loaded tensors pages them in");
 
-    const auto run = runner.make({fresh, written, half});
+    const auto run = runner.make({fresh, written, half, codes});
     check(run(2) == times(expected, 2), runner.name + ": the first run");
     if (paged) {
-      check(runner.keeps_its_copy ? mostly_gone(fresh) && mostly_gone(half) : in_memory(fresh) && in_memory(half),
+      const bool gone = mostly_gone(fresh) && mostly_gone(half) && mostly_gone(codes);
+      check(runner.keeps_its_copy ? gone : in_memory(fresh) && in_memory(half) && in_memory(codes),
             runner.name + ": unwritten loaded tensors give their host pages back only to a GPU that keeps its copy");
       check(in_memory(written), runner.name + ": a tensor written before its upload keeps its pages");
     }
     check(values(written) == changed, runner.name + ": a tensor written before its upload keeps what was written");
     check(run(-3) == times(expected, -3), runner.name + ": a second run");
     if (paged && runner.keeps_its_copy)
-      check(mostly_gone(fresh) && mostly_gone(half),
+      check(mostly_gone(fresh) && mostly_gone(half) && mostly_gone(codes),
             runner.name + ": a later run does not read an uploaded tensor from the host");
+    check(same_codes(), runner.name + ": u4 codes read on the host after their upload");
 
     fresh->values()[middle] = 9;
     expected[0] += 9 - fresh_values[middle];
