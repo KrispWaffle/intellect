@@ -244,6 +244,18 @@ int main(int argc, char **argv) {
         mapped += tensor_detail::drops_host_pages(*t);
       }
     std::printf("loaded %zu u4 tensors, %zu bytes; %zu of them are the file's own bytes\n", codes, code_bytes, mapped);
+    size_t inventory = 0, kept = 0;
+    for (const auto &[name, t] : nn::load(model_dir / "model.safetensors", nn::HalfFloats::Keep))
+      if (quantized(name, t)) {
+        ++inventory;
+        const auto it = w.find(name);
+        kept += it != w.end() && it->second->storage_type() == StorageType::U4 &&
+                tensor_detail::drops_host_pages(*it->second);
+      }
+    std::printf("%zu of the %zu weights the quantizer quantizes load as u4 codes mapped from the file\n", kept,
+                inventory);
+    if (!inventory || kept != inventory)
+      throw std::runtime_error("every quantized weight must load as u4 codes mapped from the file");
     print_code_pages(w, "after load");
 
     const auto config = smollm::read_config(model_dir);
@@ -281,7 +293,7 @@ int main(int argc, char **argv) {
     }
     std::printf("%s: worst diff / largest logit %.3g, top token agrees at %d of %d\n", flag.c_str() + 2, worst, agree,
                 decoded);
-    return worst <= 1e-4 && agree == decoded && mapped == codes ? 0 : 1;
+    return worst <= 1e-4 && agree == decoded ? 0 : 1;
   } catch (const std::exception &e) {
     std::cerr << "decode: " << e.what() << '\n';
     return 1;

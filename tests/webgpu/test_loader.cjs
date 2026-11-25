@@ -151,11 +151,11 @@ async function main() {
   }
 
   const uncounted = structuredClone(meta);
-  for (const b of uncounted.buffers) delete b.elements;
+  for (const b of uncounted.buffers) if (b.storage !== 'u4') delete b.elements;
   serve(file, 4093);
   const { device: older, buffers: olderBuffers } = recordingDevice();
   await loadKernel('k', { device: older, meta: uncounted, base: 'http://x/' });
-  assert.deepEqual(olderBuffers[1].bytes, padded(bf16, 12), 'a manifest without element counts still loads');
+  assert.deepEqual(olderBuffers[1].bytes, padded(bf16, 12), 'f16 and bf16 weights without element counts still load');
 
   serve(file, file.length, null);
   const unsized = [];
@@ -180,6 +180,8 @@ async function main() {
     ['a bf16 weight short of a manifest without counts', file, { 1: { elements: undefined, bytes: 16 } },
      'odd holds 12 bytes for a buffer of 16'],
     ['a u4 weight two codes short', file, { 4: { elements: 11 } }, 'nibbles holds 5 bytes for a buffer of 6'],
+    ['a u4 weight without an element count', file, { 4: { elements: undefined } },
+     'nibbles holds u4 codes, but the manifest gives no element count'],
     ['a U8 weight for a float32 buffer', file, { 4: { storage: undefined } }, 'nibbles is U8, but its buffer holds float32'],
     ['a truncated file', file.slice(0, file.length - 3), {}, 'k.safetensors ends early'],
     ['a reversed byte range', reversed, {}, 'not whole elements'],

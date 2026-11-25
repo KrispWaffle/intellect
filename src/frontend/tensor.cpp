@@ -442,9 +442,7 @@ Tensor::Tensor(std::vector<int> shape_, StorageType type, std::vector<std::uint1
                                 std::to_string(numel()) + " " + storage_name(type) +
                                 " values, got " + std::to_string(bits.size()));
   stored = type;
-  narrow.resize(bits.size() * sizeof bits[0]);
-  if (!bits.empty())
-    std::memcpy(narrow.data(), bits.data(), narrow.size());
+  narrow = std::move(bits);
 }
 
 Tensor::Tensor(std::vector<int> shape_, StorageType type, std::vector<std::uint8_t> bytes)
@@ -502,7 +500,7 @@ bool Tensor::has_storage() const {
     return false;
   const size_t held = in_file                      ? in_file->bytes.size()
                       : stored == StorageType::F32 ? storage.size() * sizeof(float)
-                                                   : narrow.size();
+                                                   : narrow_bytes().size();
   return held == storage_size(stored, static_cast<size_t>(numel()));
 }
 
@@ -528,8 +526,11 @@ std::span<const std::byte> Tensor::bytes() const {
     throw std::logic_error("bytes() of an ARRAY placeholder without storage");
   if (in_file)
     return in_file->bytes;
-  return stored == StorageType::F32 ? std::as_bytes(std::span(storage))
-                                    : std::as_bytes(std::span(narrow));
+  return stored == StorageType::F32 ? std::as_bytes(std::span(storage)) : narrow_bytes();
+}
+
+std::span<const std::byte> Tensor::narrow_bytes() const {
+  return std::visit([](const auto &codes) { return std::as_bytes(std::span(codes)); }, narrow);
 }
 
 std::span<float> Tensor::values() {

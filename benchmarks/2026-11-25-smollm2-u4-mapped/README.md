@@ -9,8 +9,8 @@ which reads them in place, and none after a CUDA or WebGPU decode.
 
 | File | What |
 |---|---|
-| `decode.cpp` | `--quantize` quantizes `MODEL_DIR/model.safetensors` to 4 bits as MLX does and saves `WORK_DIR/smollm2-360m-u4.safetensors`. `--cpu`, `--cuda` or `--webgpu` loads that file with `nn::load`, keeping every U8 tensor as u4 codes, greedily decodes 12 tokens after "The capital of France is" with `examples/webgpu/smollm.hpp`, and compares each step's logits with a double-precision host forward pass over the same dequantized weights. It exits nonzero unless every code tensor is the file's bytes, the worst difference is within 1e-4 of the largest logit, and every chosen token is the reference's top token. |
-| `run.sh` | quantizes, then runs the three devices into `results.txt` |
+| `decode.cpp` | `--quantize` quantizes `MODEL_DIR/model.safetensors` to 4 bits as MLX does and saves `WORK_DIR/smollm2-360m-u4.safetensors`. `--cpu`, `--cuda` or `--webgpu` loads that file with `nn::load`, keeping every U8 tensor as u4 codes, greedily decodes 12 tokens after "The capital of France is" with `examples/webgpu/smollm.hpp`, and compares each step's logits with a double-precision host forward pass over the same dequantized weights. It exits nonzero unless every weight the quantizer quantizes in `model.safetensors` loads as u4 codes that are the file's bytes, the worst difference is within 1e-4 of the largest logit, and every chosen token is the reference's top token. |
+| `run.sh` | quantizes, then runs the three devices into `results.txt`, and exits nonzero if any step failed |
 | `results.txt` | its output |
 | `suite-llm.txt` | `benchmarks/suite/llm.cpp` on each device, whose `smollm2-360m-decode` workload checks the `smollm-2-layers u4` case against its host reference before it times anything |
 
@@ -44,6 +44,9 @@ Run on anja on 2026-11-25 on #186's branch at `61f20654`, which holds #175's
 branch and main with #320 merged: Ryzen 7 7800X3D, GCC 15.2.0 building the
 program, clang 21.1.8 compiling CPU kernels, an RTX 5070 (driver 595.99.02)
 through CUDA 12.8 and through Dawn on Vulkan, a debug build of the library.
+`results.txt` is a rerun on #175's branch in the commit that made `decode.cpp`
+check the quantizer's inventory and `run.sh` exit nonzero on a failed step,
+with the same numbers.
 
 | | CPU | CUDA | WebGPU |
 |---|---|---|---|
