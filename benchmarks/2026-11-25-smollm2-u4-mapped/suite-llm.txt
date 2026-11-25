@@ -1,0 +1,16 @@
+== cpu
+result llm.gpt2-124m-decode tok/s 16.9494 higher
+result llm.smollm2-360m-decode tok/s 48.5075 higher
+exit 0 after 33 s
+== cuda
+result llm.gpt2-124m-decode tok/s 170.98 higher
+result llm.smollm2-360m-decode tok/s 311.51 higher
+exit 0 after 39 s
+== nerve
+result llm.gpt2-124m-decode tok/s 172.197 higher
+result llm.smollm2-360m-decode tok/s 297.332 higher
+exit 0 after 61 s
+== webgpu
+result llm.gpt2-124m-decode tok/s 123.609 higher
+result llm.smollm2-360m-decode tok/s 189.942 higher
+exit 0 after 29 s
