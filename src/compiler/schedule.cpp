@@ -530,6 +530,31 @@ void end_epilogues_at_stored(std::span<const IOpPtr> roots, const std::vector<IO
 void store_epilogue_reads(std::span<const IOpPtr> roots, const std::vector<IOpPtr> &order,
                           const Fusions &fusions, std::unordered_set<const IOp *> &stored);
 
+// The gathers a fused reduction operand reads once. The reduction's loop looks
+// each row up in the table itself, so no stage stores the gathered rows. A
+// stage that evaluates a CUDA row reduction reads stored gathers only, and so
+// does another stage's value the operand reads, such as a matmul's epilogue.
+std::vector<const IOp *> gather_loads(const IOp &reduce,
+                                      const std::unordered_map<const IOp *, size_t> &consumers,
+                                      const std::unordered_set<const IOp *> &stored,
+                                      const Fusions &fusions, const RowReductions &rows) {
+  std::vector<const IOp *> result, pending{reduce.src[0].get()};
+  while (!pending.empty()) {
+    const IOp *node = pending.back();
+    pending.pop_back();
+    if (rows.count(node))
+      return {};
+    if (is_leaf(*node) || stored.count(node) || fusions.count(node) || consumers.at(node) != 1)
+      continue;
+    if (node->op == Op::GATHER)
+      result.push_back(node);
+    else if (!needs_stage(*node))
+      for (const auto &source : node->src)
+        pending.push_back(source.get());
+  }
+  return result;
+}
+
 Partition partition_once(std::span<const IOpPtr> roots,
                          const std::vector<IOpPtr> &order,
                          Fusions fusions,
@@ -564,8 +589,10 @@ Partition partition_once(std::span<const IOpPtr> roots,
   auto fused_owner = epilogue_regions(order, fusions);
   for (const auto *reduce : prologues) {
     auto epilogue = fused_owner.find(reduce);
-    fused_owner[reduce->src[0].get()] =
-        epilogue == fused_owner.end() ? reduce : epilogue->second;
+    const IOp *stage = epilogue == fused_owner.end() ? reduce : epilogue->second;
+    fused_owner[reduce->src[0].get()] = stage;
+    for (const auto *gather : gather_loads(*reduce, consumers, stored, fusions, rows))
+      fused_owner[gather] = stage;
   }
   for (const auto &[operand, matmul] : views) {
     auto epilogue = fused_owner.find(matmul.get());
@@ -1015,7 +1042,7 @@ class ReductionPrologue {
     if (node.op != Op::REDUCE || node.reduction.axes.empty())
       return false;
     const auto &source = node.src[0];
-    return !is_leaf(*source) && !needs_stage(*source) &&
+    return !is_leaf(*source) && (!needs_stage(*source) || source->op == Op::GATHER) &&
            graph.consumers.at(source.get()) == 1;
   }
 

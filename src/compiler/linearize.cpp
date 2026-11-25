@@ -511,6 +511,10 @@ IOpPtr Linearizer::emit_expr(IOpPtr root) {
         }
         result = pad_value(*node, valid, read(source, lower(index)));
       }
+    } else if (node->op == Op::GATHER) {
+      enter(node->shape, broadcast_index(node->shape));
+      result = emit_gather(node);
+      leave();
     } else if (is_binary_op(node->op) || is_unary_op(node->op) ||
                node->op == Op::WHERE || node->op == Op::RAND ||
                is_identity_reduce(*node) || is_expand(*node)) {

@@ -69,6 +69,12 @@ result is stored for its consumers. A gather or scatter reads a broadcast
 constant, such as `expand(tensor(0.0f), shape)`, as the constant, with no stage
 or buffer.
 
+One reader takes the rows without a stored copy: a reduction whose fused
+operand reads the gather once, such as `sum(gather(table, ids) * x, {2})`,
+looks each row up in the table inside its own loop
+([gathered rows](performance.md#gathered-rows)). The values, the NaN of an id
+that names no row included, are the ones a stored gather gives.
+
 ## Scatter
 
 `scatter(table, ids, values, axis = 0)` and `scatter_add(table, ids, values,
@@ -715,7 +721,10 @@ codes. A [gather table](#gather) or matmul operand that is an expression takes
 a stage of its own that stores it in float32, so gather `q`, `scales` and
 `biases` with the same ids and dequantize the gathered rows, which keeps the
 table packed. `examples/webgpu/smollm.hpp` does both for weights stored under
-MLX's names, `NAME.weight` beside `NAME.scales` and `NAME.biases`.
+MLX's names, `NAME.weight` beside `NAME.scales` and `NAME.biases`. A reduction
+over the dequantized rows reads their codes from the table as well: in
+`sum(dequantize(gather(q, ids), gather(scales, ids), nullptr, 16) * x, {2})`,
+a mixture of experts' mat-vec, no stage stores the picked rows as float32.
 
 NVFP4 and MXFP8 weights, as Inkling-2-Mini's experts ship, scale blocks of
 the last axis, and `nn::dequantize` without biases computes them. An NVFP4

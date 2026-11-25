@@ -405,6 +405,7 @@ struct ReadPath {
   Build build;
   std::function<bool(const KernelLaunch &, ScheduleMode)> cuda = {};
   std::function<bool(const KernelLaunch &, ScheduleMode, StorageType)> wgsl = {};
+  size_t stages = 0;
 };
 
 bool tiles(StorageType type) { return storage_bits(type) == 16; }
@@ -436,6 +437,8 @@ std::vector<ReadPath> read_paths() {
          return !tiles(type) || l.source.find("var<workgroup>") != std::string::npos;
        }},
       {"gather table", "gather", {100, 16}, {ids}, [](const Tensors &t) { return gather(t[0], t[1]); }},
+      {"gathered rows in a row sum, an expert's mat-vec", "reduce_sum", {100, 64}, {ids, random_floats({64}, 9)},
+       [](const Tensors &t) { return sum(gather(t[0], t[1]) * t[2], {1}); }, {}, {}, 1},
       {"scatter table", "scatter", {100, 16}, {ids, random_floats({6, 16}, 5)},
        [](const Tensors &t) { return scatter(t[0], t[1], t[2]); },
        [](const KernelLaunch &l, ScheduleMode) { return l.schedule.kind == ScheduleKind::CudaScatter; }},
@@ -592,6 +595,9 @@ void read_path_battery() {
           if (backend == Backend::WGSL && path.wgsl)
             launch = [&](const KernelLaunch &l) { return path.wgsl(l, mode, type); };
           expect_widened_bits(what, path.build, inputs, references, type, options, path.stage, launch);
+          if (path.stages)
+            check(generate(path.build(inputs), options).plan.stages.size() == path.stages,
+                  what + ": the plan has " + std::to_string(path.stages) + " stage, which reads the codes");
         }
 }
 

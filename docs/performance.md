@@ -62,7 +62,8 @@ modes are:
   scalar except [CPU](#cpu-scatters) and most [CUDA](#cuda-scatters) scatters,
   whose results match the scalar form bit for bit. Its only fusion is the
   [reduction prologue](#reduction-prologues): a
-  reduction evaluates its single-consumer elementwise input in its own loop.
+  reduction evaluates its single-consumer elementwise input in its own loop,
+  and reads the [rows a gather picks](#gathered-rows) from the table there.
   It is the reference `Default` is compared with.
 - `Default`, the default: fuses [matmul epilogues](#matmul-epilogues) such as
   `relu(matmul + bias)`, single-consumer elementwise reduction inputs, and
@@ -906,6 +907,31 @@ stores the permute: at `x` [1,64,8,8] and `w` [64,64,3,3] that is 4,096 floats
 instead of 2,359,296 products, and at `x` [8,256,64,64] and `w` [256,256,3,3],
 whose 18,138,267,648 products no buffer holds, planning no longer throws. A
 reduction these rules accept keeps its plan.
+
+### Gathered rows
+
+A gather that a fused producer reads once is not stored either. The
+reduction's loop reads the id, checks it as the gather does and loads the
+table element, so `sum(gather(table, ids) * x, {2})` is one stage that reads
+`table`, `ids` and `x`, and a table of narrow codes is decoded where it is
+read. The rule, in every mode and on every backend:
+
+- the gather has one reader, and every value between it and the reduction has
+  one reader too, so the rows are read by this loop alone. `reshape`, `expand`
+  and the other movements may sit in between, as in
+  [`dequantize`](operations.md#quantized-weights) of gathered codes and
+  scales, which is two such gathers;
+- the gather may also be the reduction's operand itself, as in
+  `sum(gather(table, ids), {1})`;
+- its table and ids stay what a stored gather reads: inputs, or values with
+  stages of their own;
+- a stage that evaluates a [CUDA row group](#cuda-row-groups) reads stored
+  gathers only, so cross entropy's label check keeps its stage there.
+
+A gather with two readers, one read by an elementwise stage, a matmul, another
+gather or a scatter, and a returned one are stored as before. The stage's
+results have the stored plan's bits when the sum's order is the same; fusing
+changes no order by itself.
 
 ## Reduction epilogues
 

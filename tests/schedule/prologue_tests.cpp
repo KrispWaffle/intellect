@@ -151,6 +151,123 @@ class PrologueTests {
     return result;
   }
 
+  struct GatherLoad {
+    std::string name;
+    TensorPtr root;
+    HostTensor expected;
+    size_t loads;
+    std::optional<size_t> default_loads = std::nullopt;
+  };
+
+  static TensorPtr leaf(const HostTensor &h) { return tensor(h.shape, h.values); }
+
+  // Reductions over gathered rows, with strict sums from the host, and how
+  // many of each graph's gathers no stage stores, under Default when that
+  // differs.
+  static std::vector<GatherLoad> gather_loads() {
+    HostRandom rng(20261125);
+    const auto table = host_random(rng, {9, 5, 40}), scales = host_random(rng, {9, 5, 8});
+    const auto x = host_random(rng, {40});
+    const HostTensor ids{{4}, {3, 0, 8, 3}}, strays{{4}, {3, -1, 9, 2.5f}}, none{{0}, {}};
+    const HostTensor columns{{3}, {4, 0, 2}}, no_rows{{0, 5, 40}, {}}, one{{}, {1.0f}};
+    const auto t = leaf(table), s = leaf(scales), v = leaf(x), i = leaf(ids);
+    const auto total = [](const HostTensor &h, std::vector<int> axes) {
+      return host_reduce(h, ReduceKind::Sum, axes, false);
+    };
+    const auto rows = host_gather(table, ids, 0);
+    const auto g = gather(t, i);
+    const auto product = g * v;
+    auto grouped = host_binary('*', HostTensor{{4, 5, 8, 5}, rows.values},
+                               HostTensor{{4, 5, 8, 1}, host_gather(scales, ids, 0).values});
+    grouped.shape = {4, 5, 40};
+    const auto host_product = host_binary('*', rows, x);
+    const auto row_sums = total(host_product, {2});
+    // Default ends the matmul's epilogue at the sum with the gathered bias,
+    // whose stage then reads a stored gather. Baseline has no such stage.
+    const auto a = host_random(rng, {4, 3}), b = host_random(rng, {3, 5}), z = host_random(rng, {10});
+    const auto biases = host_random(rng, {9, 5});
+    auto biased = host_binary('+', host_matmul(a, b), host_gather(biases, ids, 0));
+    biased.shape = {2, 10};
+    return {
+        {"product", sum(product, {2}), row_sums, 1},
+        {"operand", sum(g, {2}), total(rows, {2}), 1},
+        {"max", (max)(g, {2}), host_reduce(rows, ReduceKind::Max, {2}, false), 1},
+        {"strays", sum(gather(t, leaf(strays)) * v, {2}),
+         total(host_binary('*', host_gather(table, strays, 0), x), {2}), 1},
+        {"computed_ids", sum(gather(t, i * leaf(one)) * v, {2}), row_sums, 1},
+        {"over_ids", sum(product, {0}), total(host_product, {0}), 1},
+        {"axis", sum(gather(t, leaf(columns), 1) * v, {2}),
+         total(host_binary('*', host_gather(table, columns, 1), x), {2}), 1},
+        {"grouped_scales",
+         sum(reshape(reshape(g, {4, 5, 8, 5}) * reshape(gather(s, i), {4, 5, 8, 1}), {4, 5, 40}) * v, {2}),
+         total(host_binary('*', grouped, x), {2}), 2},
+        {"no_ids", sum(gather(t, leaf(none)) * v, {2}), HostTensor{{0, 5}, {}}, 1},
+        {"no_rows", sum(gather(leaf(no_rows), i) * v, {2}),
+         total(host_binary('*', host_gather(no_rows, ids, 0), x), {2}), 1},
+        {"two_readers", sum(product, {2}) + sum(g, {2}), host_binary('+', row_sums, total(rows, {2})), 0},
+        {"reader_of_two_stages", sum(shared_by_two_stages(reshape(product, {20, 40})), {1}),
+         [&] {
+           HostTensor m{{20, 40}, host_product.values};
+           return total(host_binary('-', m, host_reduce(host_binary('*', m, m), ReduceKind::Sum, {1}, true)), {1});
+         }(), 0},
+        {"elementwise_reader", product, host_product, 0},
+        {"matmul_epilogue_reader",
+         sum(reshape(matmul(leaf(a), leaf(b)) + gather(leaf(biases), i), {2, 10}) * leaf(z), {1}),
+         total(host_binary('*', biased, z), {1}), 1, 0},
+    };
+  }
+
+  static size_t stored_gathers(const KernelPlan &plan) {
+    return static_cast<size_t>(std::count_if(plan.stages.begin(), plan.stages.end(), [](const StagePlan &stage) {
+      return stage.value->op == Op::GATHER;
+    }));
+  }
+
+  static size_t gathers(const IOpPtr &root) {
+    std::set<const IOp *> seen;
+    std::vector<const IOp *> pending{root.get()};
+    size_t count = 0;
+    while (!pending.empty()) {
+      const IOp *node = pending.back();
+      pending.pop_back();
+      if (!seen.insert(node).second) continue;
+      count += node->op == Op::GATHER;
+      for (const auto &source : node->src) pending.push_back(source.get());
+    }
+    return count;
+  }
+
+  static void gather_load_plans() {
+    for (const auto &c : gather_loads())
+      for (auto backend : {genType::C, genType::LLVM, genType::ASM, genType::CUDA, genType::WGSL})
+        for (bool optimize : {false, true})
+          for (auto mode : {ScheduleMode::Baseline, ScheduleMode::Default}) {
+            const auto p = plan(c.root, backend, mode, optimize);
+            const auto name = c.name + ", backend " + std::to_string(static_cast<int>(backend)) + ", schedule " +
+                              std::to_string(static_cast<int>(mode)) + (optimize ? ", optimized" : "");
+            const size_t loads = mode == ScheduleMode::Default ? c.default_loads.value_or(c.loads) : c.loads;
+            check(gathers(p.root) - stored_gathers(p) == loads,
+                  name + ": " + std::to_string(loads) + " gathers are loads of the reduction");
+          }
+  }
+
+  static void gather_load_runs(const JitOptions &cc, const JitOptions &clang) {
+    for (const auto &c : gather_loads())
+      for (auto backend : {genType::C, genType::LLVM}) {
+        const auto &compiler = backend == genType::C ? cc : clang;
+        if (compiler.compiler.empty()) continue;
+        for (bool optimize : {false, true})
+          for (auto mode : {ScheduleMode::Baseline, ScheduleMode::Default}) {
+            const auto name = "gather load " + c.name + " native backend=" + std::to_string(static_cast<int>(backend)) +
+                              " mode=" + std::to_string(static_cast<int>(mode)) + (optimize ? " optimized" : "");
+            auto kernel = JitKernel::compile(c.root, options(backend, mode, optimize), compiler);
+            same(run_poisoned(JitKernel::compile(strict_sums(kernel.generated()), compiler), name + " strict sums"),
+                 c.expected.values, name + " strict sums");
+            same(run_poisoned(kernel, name), c.expected.values, name, false);
+          }
+      }
+  }
+
   static TensorPtr window_sum(const TensorPtr &x, const TensorPtr &w) {
     auto unfold = [](TensorPtr t, int a) {
       const int length = t->shape[a];
@@ -277,6 +394,7 @@ public:
             forest.stages[1].binding_values[0] == forest.results[1],
             "forest reduction reads the exposed producer");
     }
+    gather_load_plans();
     cost_policy();
     permute_policy();
     nested_ownership();
@@ -594,6 +712,7 @@ public:
     }
     check(splits == backends * 46, "native kernels with split sums: " + std::to_string(splits));
     unstored_product_runs(cc, clang);
+    gather_load_runs(cc, clang);
   }
 
   static int cuda(bool required) {
@@ -673,6 +792,21 @@ public:
                reference, name + " strict sums", true, c.nan_bits);
       }
     }
+    for (const auto &c : gather_loads())
+      for (bool optimize : {false, true})
+        for (auto mode : {ScheduleMode::Baseline, ScheduleMode::Default}) {
+          const auto name = "gather load " + c.name + " CUDA mode=" + std::to_string(static_cast<int>(mode)) +
+                            (optimize ? " optimized" : "");
+          auto kernel = CudaJitKernel::compile(c.root, options(genType::CUDA, mode, optimize), jit());
+          const auto &stages = kernel.generated().plan.stages;
+          if (std::none_of(stages.begin(), stages.end(), [](const StagePlan &stage) {
+                return stage.schedule.kind == ScheduleKind::CudaTreeRow;
+              }))
+            same(run_cuda_poisoned(CudaJitKernel::compile(strict_sums(kernel.generated()), jit()),
+                                   name + " strict sums"),
+                 c.expected.values, name + " strict sums");
+          same(run_cuda_poisoned(kernel, name), c.expected.values, name, false);
+        }
     const std::set<std::string> unforced{"empty_output", "empty_sum", "empty_mean"};
     for (const auto &c : edge_cases()) {
       if (c.root->op != Op::REDUCE || c.name == "sum_nan") continue;

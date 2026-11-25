@@ -4,6 +4,7 @@
 #include "numeric_cases.hpp"
 #include "poison.hpp"
 #include "compiler/recipe.hpp"
+#include "compiler/schedule_internal.hpp"
 #include "render/cstyle.hpp"
 #include "backends/cuda/render.hpp"
 #include "render/llvm.hpp"
@@ -13,6 +14,7 @@
 #include <set>
 #include <span>
 #include <stdexcept>
+#include <unordered_set>
 
 struct ScheduleCase {
   NumericCase numeric;
@@ -392,30 +394,59 @@ inline std::vector<size_t> test_stage_reads(const KernelPlan &plan, const StageP
   return {reads.begin(), reads.end()};
 }
 
+// The gathers a reduction's operand reads through, which a plan that stores
+// the operand stores too.
+inline std::vector<IOpPtr> test_gather_loads(const KernelPlan &plan, const IOpPtr &operand) {
+  std::vector<IOpPtr> result, pending{operand};
+  std::unordered_set<const IOp *> seen;
+  while (!pending.empty()) {
+    const auto node = pending.back();
+    pending.pop_back();
+    if (node->op == Op::ARRAY || node->op == Op::CONST || !seen.insert(node.get()).second ||
+        std::any_of(plan.buffer_specs.begin(), plan.buffer_specs.end(),
+                    [&](const auto &b) { return b.source == node; }))
+      continue;
+    if (node->op == Op::GATHER)
+      result.push_back(node);
+    else if (node->op != Op::MATMUL && (node->op != Op::REDUCE || node->reduction.axes.empty()))
+      pending.insert(pending.end(), node->src.begin(), node->src.end());
+  }
+  return result;
+}
+
 inline KernelPlan unfused(KernelPlan plan, genType backend) {
   size_t inputs = 0;
   for (const auto &b : plan.buffer_specs)
     inputs += b.role == BufferRole::Input;
+  const auto order = schedule_detail::validate_forest({&plan.root, 1});
+  const auto position = [&](const IOpPtr &node) { return std::find(order.begin(), order.end(), node) - order.begin(); };
+  const auto store = [&](const IOpPtr &value) {
+    size_t i = 0;
+    while (position(plan.stages[i].value) < position(value))
+      ++i;
+    const size_t at = inputs + i;
+    for (auto &s : plan.stages)
+      s.destination_buffer += s.destination_buffer >= at;
+    plan.buffer_specs.insert(plan.buffer_specs.begin() + static_cast<std::ptrdiff_t>(at),
+                             {BufferRole::Scratch, value->shape, value});
+    plan.stages.insert(plan.stages.begin() + static_cast<std::ptrdiff_t>(i),
+                       {value, value->op == Op::GATHER ? value : nullptr, at, {}, {}, "test-stored prologue operand"});
+  };
   for (size_t i = 0; i < plan.stages.size(); ++i) {
     const auto compute = plan.stages[i].compute;
     if (!compute || compute->op != Op::REDUCE || compute->src[0]->op == Op::CONST ||
         std::any_of(plan.buffer_specs.begin(), plan.buffer_specs.end(),
                     [&](const auto &b) { return b.source == compute->src[0]; }))
       continue;
-    const size_t at = inputs + i;
-    for (auto &s : plan.stages) {
-      s.destination_buffer += s.destination_buffer >= at;
-      for (auto &r : s.read_buffers)
-        r += r >= at;
-    }
-    plan.buffer_specs.insert(plan.buffer_specs.begin() + static_cast<std::ptrdiff_t>(at),
-                             {BufferRole::Scratch, compute->src[0]->shape, compute->src[0]});
-    plan.stages.insert(plan.stages.begin() + static_cast<std::ptrdiff_t>(i),
-                       {compute->src[0], nullptr, at, {}, {}, "test-stored prologue operand"});
-    for (size_t s : {i, i + 1})
-      plan.stages[s].read_buffers = test_stage_reads(plan, plan.stages[s]);
-    ++i;
+    auto values = test_gather_loads(plan, compute->src[0]);
+    if (compute->src[0]->op != Op::GATHER)
+      values.push_back(compute->src[0]);
+    for (const auto &value : values)
+      store(value);
+    i += values.size();
   }
+  for (auto &stage : plan.stages)
+    stage.read_buffers = test_stage_reads(plan, stage);
   validate_plan(plan, backend);
   return plan;
 }
