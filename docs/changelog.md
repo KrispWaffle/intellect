@@ -260,6 +260,13 @@ collapsed. -->
 
     ### Performance
 
+    - A reduction reads the rows a gather picks straight from the table when it
+      is the gather's only reader, as in `sum(gather(table, ids) * x, {2})`,
+      instead of a stage storing the rows as float32 first. A mixture of
+      experts' mat-vec over 8 of 128 NVFP4 matrices of `[2304, 2304]` takes
+      0.91 ms on a Ryzen 7 7800X3D against 5.71 ms, and 0.159 ms on an RTX 5070
+      against 0.733 ms; a stored gather, such as one with two readers, is
+      unchanged. See [gathered rows](performance.md#gathered-rows).
     - C split sums vectorize at the full register width. clang's SLP vectorizer
       started at the pairwise additions that combine a sum's partial sums and
       ran the whole loop two floats wide; the JIT now compiles C with

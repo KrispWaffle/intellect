@@ -926,12 +926,34 @@ read. The rule, in every mode and on every backend:
 - its table and ids stay what a stored gather reads: inputs, or values with
   stages of their own;
 - a stage that evaluates a [CUDA row group](#cuda-row-groups) reads stored
-  gathers only, so cross entropy's label check keeps its stage there.
+  gathers only, so cross entropy's label check keeps its stage there;
+- a value the operand reads that is another stage's, such as a matmul's
+  epilogue, reads stored gathers too.
 
 A gather with two readers, one read by an elementwise stage, a matmul, another
-gather or a scatter, and a returned one are stored as before. The stage's
-results have the stored plan's bits when the sum's order is the same; fusing
-changes no order by itself.
+gather or a scatter, and a returned one are stored as before. Fusing changes
+no sum's order, so the stage gives the bits of the stored plan under the same
+schedule.
+
+A mixture of experts' mat-vec,
+`sum(dequantize(gather(q, ids), gather(scales, ids), nullptr, 16) * x, {2})`
+for 8 of 128 experts of `[2304, 2304]`, wrote the picked rows as 170 MB of
+float32 and read them back; fused, it reads 21 MB of NVFP4 codes. On a Ryzen 7
+7800X3D with 16 threads and an RTX 5070, release builds, three processes a
+side taking turns, a call took:
+
+| Table | CPU, stored | CPU, fused | CUDA, stored | CUDA, fused |
+|---|---|---|---|---|
+| NVFP4 (e2m1 codes, e4m3 scales) | 5.71 ms | 0.91 ms | 0.733 ms | 0.159 ms |
+| MXFP8 (e4m3 values, e8m0 scales) | 5.77 ms | 0.77 ms | 0.725 ms | 0.115 ms |
+| bf16 | 6.30 ms | 1.38 ms | 0.735 ms | 0.162 ms |
+| float32 | 8.00 ms | 2.74 ms | 0.836 ms | 0.294 ms |
+
+The CPU's gain depends on the split sum taking
+[a whole register](#the-vectorizer-and-the-partial-sums): before that, the
+fused NVFP4 loop decoded one code at a time and ran no faster than the copy
+it replaced
+([benchmark](https://github.com/KrispWaffle/intellect/tree/main/benchmarks/2026-11-25-gather-load)).
 
 ## Reduction epilogues
 
