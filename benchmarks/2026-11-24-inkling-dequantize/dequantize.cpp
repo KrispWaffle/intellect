@@ -3,6 +3,8 @@
 #include <cstdio>
 #include <iostream>
 #include <optional>
+#include <utility>
+#include <vector>
 
 namespace {
 struct Difference {
@@ -11,6 +13,17 @@ struct Difference {
 };
 
 constexpr int nvfp4_block = 16, mxfp8_block = 32;
+
+// transformers divides amax by the denominator on the host in float32. WGSL
+// allows a division 2.5 ulp of error, so dividing here keeps every kernel
+// operation a correctly rounded multiply on any conforming device.
+TensorPtr expert_factors(const TensorPtr &amax, const TensorPtr &denominator) {
+  const auto a = std::as_const(*amax).values(), d = std::as_const(*denominator).values();
+  std::vector<float> factors(a.size());
+  for (size_t i = 0; i < a.size(); ++i)
+    factors[i] = a[i] / d[i];
+  return tensor({static_cast<int>(a.size()), 1, 1}, factors);
+}
 
 size_t count_bit_differences(const std::string &name, const TensorPtr &result, const TensorPtr &reference, const Device &device,
                std::optional<Difference> accepted = std::nullopt) {
@@ -92,11 +105,9 @@ int main(int argc, char **argv) {
       const auto &scale = expert.at(name + "_scale");
       const auto amax = expert.find(name + "_amax");
       const bool nvfp4 = amax != expert.end();
-      const auto result =
-          nvfp4 ? nn::dequantize(weight, scale, nullptr, nvfp4_block) *
-                      reshape(amax->second / expert.at(name + "_outer_scale_denominator"),
-                              {static_cast<int>(amax->second->numel()), 1, 1})
-                : nn::dequantize(weight, scale, nullptr, mxfp8_block);
+      const auto result = nvfp4 ? nn::dequantize(weight, scale, nullptr, nvfp4_block) *
+                                      expert_factors(amax->second, expert.at(name + "_outer_scale_denominator"))
+                                : nn::dequantize(weight, scale, nullptr, mxfp8_block);
       differ += count_bit_differences(name, result, reference.at(name), device);
     }
     for (const auto &[name, code] : codes)

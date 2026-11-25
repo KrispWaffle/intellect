@@ -33,7 +33,9 @@ done
 imports for e2m1, need it. The checkpoint is not gated. `fetch.py` pins its
 revision, `7a67ae2314b44ef05c87fd1d4d311c58aaeb18f6`.
 
-Run on anja on 2026-11-24 at `a27e82b0`, the commit before this folder:
+Run on anja on 2026-11-24 at `a27e82b0`, the commit before this folder, and
+again on 2026-11-25 on #186's branch with the mapped loads of #189 merged,
+after the host division below, with the same output:
 Ryzen 7 7800X3D, GCC 15.2.0 building the program, clang 21.1.8 compiling CPU
 kernels, RTX 5070 (driver 595.99.02) for CUDA and Nerve and through Dawn
 v20261016.190333 on Vulkan for WebGPU, a debug build of the library, PyTorch
@@ -59,8 +61,15 @@ same ones in the same order as transformers. An e2m1 code times its e4m3
 scale is exact in float32, since their significands have 2 and 4 bits. NVFP4
 then multiplies by the expert's factor, `amax / denominator`, rounded once
 when it is divided and once in the product. transformers computes
-`(e2m1 * scale) * (amax / denominator)` too, and `nn::dequantize` without
-biases adds nothing that could turn a -0 into +0. An e4m3 value times an e8m0
+`(e2m1 * scale) * (amax / denominator)` too, dividing on the host in float32,
+and `dequantize.cpp` divides there as well, so the kernels only multiply, and
+`nn::dequantize` without biases adds nothing that could turn a -0 into +0.
+IEEE 754, CUDA and WGSL all round a float32 product correctly, so every value
+must match on any conforming device. An earlier version divided in the graph:
+WGSL allows a division 2.5 ulp of error, so its WebGPU equality held on the
+RTX 5070 only because that device happened to round the division correctly.
+The smallest product here is far above float32's subnormals, so a device that
+flushes them changes nothing. An e4m3 value times an e8m0
 power of two is exact unless it overflows, and this expert's MXFP8 scales run
 from 2^-14 to 2^-10. No sum is involved, so no order of additions can differ,
 and every value must match.
