@@ -15,6 +15,10 @@ intellect_add_test_program(intellect_smollm_cache_tests SOURCES smollm_cache_tes
 target_include_directories(intellect_smollm_cache_tests PRIVATE "${PROJECT_SOURCE_DIR}/examples/webgpu")
 intellect_add_test(webgpu.smollm_cache GPU TIMEOUT 300 LABELS webgpu
     COMMAND intellect_smollm_cache_tests ${webgpu_required} PROPERTIES SKIP_RETURN_CODE 77)
+if(INTELLECT_ENABLE_CUDA)
+    intellect_add_cuda_test(cuda.smollm_cache intellect_smollm_cache_tests ARGS --cuda
+        TIMEOUT 300 LABELS cuda webgpu PROPERTIES FIXTURES_REQUIRED cuda_driver)
+endif()
 intellect_add_test_program(intellect_webgpu_export_tests SOURCES export_tests.cpp)
 intellect_test_work_dir(webgpu_export_tests_work webgpu-export-tests)
 intellect_add_test(webgpu.export TIMEOUT 120 LABELS webgpu source unit

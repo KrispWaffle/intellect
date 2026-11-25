@@ -71,6 +71,7 @@ add_library(intellect_core STATIC
     src/runtime/elf_loader.cpp
     src/runtime/execution.cpp
     src/runtime/function.cpp
+    src/runtime/placement.cpp
     src/runtime/program.cpp
     src/runtime/c_export.cpp
     src/runtime/schedule_search.cpp
@@ -97,6 +98,7 @@ add_library(intellect_core STATIC
     src/viz/system.cpp
     src/support/cache_directory.cpp
     src/support/json.cpp
+    src/support/mapped_file.cpp
     src/support/private_directory.cpp
     src/support/process.cpp
     src/support/sha256.cpp

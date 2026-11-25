@@ -10,7 +10,7 @@
 
 namespace nerve_detail {
 struct ProgramAccess {
-  static std::shared_ptr<Device> state(const NerveContext &);
+  static std::shared_ptr<Gpu> state(const NerveContext &);
   static bool has_launches(const NerveKernel &);
   static const std::vector<std::string> &stages(const NerveKernel &);
   static void link(NerveKernel &, std::uint32_t offset, const NerveKernel *next);

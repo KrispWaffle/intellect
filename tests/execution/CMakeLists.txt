@@ -30,6 +30,15 @@ endif()
 intellect_add_test(execution.storage_webgpu GPU TIMEOUT 600 LABELS execution webgpu
     COMMAND intellect_storage_tests --webgpu ${storage_webgpu_required} PROPERTIES SKIP_RETURN_CODE 77)
 
+intellect_add_test_program(intellect_placement_tests STRICT_FP SOURCES placement_tests.cpp)
+intellect_test_work_dir(placement_work placement-work)
+intellect_add_test(execution.placement TIMEOUT 300 LABELS execution jit
+    COMMAND intellect_placement_tests --work-root "${placement_work}" --cc "${INTELLECT_JIT_CLANG}")
+intellect_test_work_dir(placement_webgpu_work placement-webgpu-work)
+intellect_add_test(execution.placement_webgpu GPU TIMEOUT 600 LABELS execution webgpu
+    COMMAND intellect_placement_tests --webgpu ${storage_webgpu_required} --work-root "${placement_webgpu_work}"
+    PROPERTIES SKIP_RETURN_CODE 77)
+
 intellect_add_test_program(intellect_program_forest_tests STRICT_FP SOURCES program_forest_tests.cpp)
 intellect_add_test(execution.program_forest TIMEOUT 120 LABELS execution
     COMMAND intellect_program_forest_tests)
@@ -123,6 +132,10 @@ if(INTELLECT_ENABLE_CUDA)
         ARGS --work-root "${execution_cuda_work}"
         TIMEOUT 600 LABELS execution cuda PROPERTIES FIXTURES_REQUIRED cuda_driver)
     intellect_add_cuda_test(execution.storage_cuda intellect_storage_tests ARGS --cuda
+        TIMEOUT 600 LABELS execution cuda PROPERTIES FIXTURES_REQUIRED cuda_driver)
+    intellect_test_work_dir(placement_cuda_work placement-cuda-work)
+    intellect_add_cuda_test(execution.placement_cuda intellect_placement_tests
+        ARGS --cuda --work-root "${placement_cuda_work}"
         TIMEOUT 600 LABELS execution cuda PROPERTIES FIXTURES_REQUIRED cuda_driver)
     intellect_add_test_program(intellect_row_cuda_tests STRICT_FP SOURCES row_cuda_tests.cpp)
     intellect_add_cuda_test(execution.row_cuda intellect_row_cuda_tests

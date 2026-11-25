@@ -102,6 +102,15 @@ collapsed. -->
       compile, on seeded random weights in the real shapes. A history in a git
       work tree is pulled, committed and pushed by each run, and `bench --page`
       rewrites the page alone. ([#247](https://github.com/KrispWaffle/intellect/pull/247), [#265](https://github.com/KrispWaffle/intellect/pull/265))
+    - **`place(tensor, device)`:** a `jit()` function runs each operation on
+      the device of the tensors it reads, as llama.cpp's `--n-gpu-layers` does,
+      so a model whose weights do not all fit in a GPU's memory runs some
+      layers there and the rest on the CPU, with no change to the model's code.
+      The function compiles one program for each run of operations on a device
+      and hands values between them; resident state stays on the device that
+      updates it. `smollm_chat.cpp --gpu-layers N` places SmolLM2's last N
+      layers on the GPU, and `BEGIN:END` a range. See
+      [one model on two devices](api.md#one-model-on-two-devices). ([#315](https://github.com/KrispWaffle/intellect/pull/315))
     - **Compile memory limit:** every native JIT compile, schedule search trials
       included, runs under `JitOptions::compile_memory_limit`, half the machine's
       memory and at most 16 GiB by default, counted over all the compiler's processes
@@ -224,6 +233,20 @@ collapsed. -->
 
     ### Performance
 
+    - `nn::load` maps the checkpoint file on Linux and macOS instead of reading
+      it, as llama.cpp does, and a CUDA, Nerve or WebGPU kernel or program that
+      keeps its copy of a mapped tensor asks the OS to take the tensor's host
+      pages back, unless the tensor was ever written. With SmolLM2-1.7B's bf16
+      weights on an RTX 5070, a CUDA decode's process peaks at 0.74 GiB of host
+      memory instead of 3.79 GiB, and one with 12 of 24 layers
+      [placed](api.md#one-model-on-two-devices) on the GPU at 2.49 GiB instead of
+      3.99 GiB, with tokens per second in the same range. A loaded tensor stays
+      readable, and a float32 one writable: a write changes the process's copy,
+      never the file. A file
+      must not be truncated or overwritten in place while tensors loaded from
+      it are alive, though `save` over it is safe. See
+      [checkpoint files](api.md#checkpoint-files).
+      ([#320](https://github.com/KrispWaffle/intellect/pull/320))
     - A schedule search compiles a batch's new C, LLVM and assembly plans at once,
       `ScheduleSearchOptions::compile_jobs` at a time (a quarter of the hardware
       threads, 1 to 4), then checks and times them one at a time as before: a first C

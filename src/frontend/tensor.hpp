@@ -1,6 +1,7 @@
 #ifndef Tensor_HPP
 #define Tensor_HPP
 
+#include "runtime/device.hpp"
 #include <cstddef>
 #include <cstdint>
 #include <functional>
@@ -106,6 +107,26 @@ constexpr std::size_t storage_bytes(StorageType type) {
 const char *storage_name(StorageType type);
 
 struct Tensor;
+class MappedFile;
+namespace tensor_detail {
+// A copy of an op node that reads other sources.
+std::shared_ptr<Tensor> with_sources(const Tensor &node, std::vector<std::shared_ptr<Tensor>> src);
+// An ARRAY of type whose storage is bytes of file, which it keeps mapped:
+// its elements in host order, aligned for the type, and at least one. Throws
+// std::logic_error for other bytes.
+std::shared_ptr<Tensor> mapped(std::vector<int> shape, StorageType type, std::span<std::byte> bytes,
+                               std::shared_ptr<const MappedFile> file);
+// For a device that keeps the copy it just made of array's storage: asks the
+// OS to take back the whole pages of a mapped ARRAY, which it pages in from
+// the file when something reads them again. Leaves an ARRAY that owns its
+// storage alone, and one whose writable values() were ever handed out, since
+// the file does not hold what was written.
+void drop_host_pages(const Tensor &array);
+// Whether drop_host_pages(array) asks for anything.
+bool drops_host_pages(const Tensor &array);
+// The id the next tensor gets. Ids rise in the order tensors are made.
+int next_id();
+}
 using TensorPtr = std::shared_ptr<Tensor>;
 
 // A hand-written CUDA operation. source defines
@@ -152,6 +173,9 @@ struct Tensor : std::enable_shared_from_this<Tensor> {
   // custom_gradient(), which checks the sources and the gradients' shapes.
   // Lowering and plans never read it.
   GradientRule gradient;
+  // ARRAY only, set by place(): the device a jit() function keeps this tensor
+  // on, and runs the operations that read it on.
+  std::optional<Device> device;
   // An ARRAY holding values, which must have checked_numel(shape_) elements.
   Tensor(std::vector<int> shape_, std::vector<float> values);
   // An ARRAY holding checked_numel(shape_) F16 or BF16 bit patterns, kept as
@@ -187,7 +211,6 @@ struct Tensor : std::enable_shared_from_this<Tensor> {
   mutable std::uint64_t version = 0;
   // Prints generate()'s source; NOOPT=TRUE disables optimization only.
   void render(genType type = genType::C);
-  Tensor(const Tensor &other) = delete;
   Tensor &operator=(const Tensor &other) = delete;
 
   // Releases sole-owned sources iteratively so deep chains cannot overflow
@@ -196,9 +219,22 @@ struct Tensor : std::enable_shared_from_this<Tensor> {
 
 private:
   friend struct TensorAccess;
+  friend std::shared_ptr<Tensor> tensor_detail::with_sources(const Tensor &,
+                                                             std::vector<std::shared_ptr<Tensor>>);
+  friend std::shared_ptr<Tensor> tensor_detail::mapped(std::vector<int>, StorageType, std::span<std::byte>,
+                                                       std::shared_ptr<const MappedFile>);
+  friend void tensor_detail::drop_host_pages(const Tensor &);
+  friend bool tensor_detail::drops_host_pages(const Tensor &);
+  Tensor(const Tensor &) = default;
   StorageType stored = StorageType::F32;
   std::vector<float> storage;
   std::vector<std::uint16_t> narrow;
+  struct InFile {
+    std::shared_ptr<const MappedFile> file;
+    std::span<std::byte> bytes;
+    bool written = false;
+  };
+  std::optional<InFile> in_file;
 };
 
 // Element count of a row-major shape; throws on negative dimensions or when
@@ -260,6 +296,13 @@ std::shared_ptr<Tensor> widen(const std::shared_ptr<Tensor> &array);
 namespace tensor_detail {
 std::uint32_t widen_bits(std::uint16_t bits, StorageType type);
 }
+// Says where a jit() function keeps an ARRAY tensor, such as a model's weight:
+// the function runs each operation that reads it on that device, and a model
+// whose weights are placed on two devices runs on both. The tensor keeps its
+// host storage, whose memory the OS can take back once a GPU holds an
+// unwritten tensor that nn::load() mapped from a file. Returns array. Throws
+// std::invalid_argument unless array is an ARRAY.
+std::shared_ptr<Tensor> place(const std::shared_ptr<Tensor> &array, Device device);
 std::shared_ptr<Tensor> zeros(std::vector<int> shape);
 std::shared_ptr<Tensor> ones(std::vector<int> shape);
 std::shared_ptr<Tensor> full(std::vector<int> shape, float value);

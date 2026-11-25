@@ -517,6 +517,32 @@ tokens its caches lack, as the terminal program does.
 logits at every position, including after a dropped turn and at a full
 context.
 
+`--gpu-layers N` runs the last N layers on the GPU and the rest of the model
+on the CPU, as llama.cpp's `--n-gpu-layers` does, for a model whose weights
+do not all fit in the GPU's memory. `--gpu-layers BEGIN:END` runs layers
+BEGIN up to END - 1 there instead. The embedding, which also projects the
+logits, stays on the CPU. The option needs the cache, and `intellect export`
+refuses it. It [places](api.md#one-model-on-two-devices) those layers'
+weights and caches on the GPU and compiles the step for the CPU, and the
+step splits itself where the devices change. With layers 6
+to 17 of SmolLM2-1.7B's 24 on an RTX 5070 and the other 12 on a Ryzen 7
+7800X3D, greedy decoding ran at 22.9 tokens/s through CUDA and 22.4
+through WebGPU, against 13.3 on the CPU alone and 126 and 106
+on the GPU alone. Through CUDA the GPU held 1.9 GiB instead of 3.8 GiB, and every
+logit at 128 positions stayed within 1.2e-6 of the position's largest logit
+in the all-CPU run
+([benchmarks/2026-11-23-split-layers](https://github.com/KrispWaffle/intellect/tree/main/benchmarks/2026-11-23-split-layers)).
+`nn::load` [maps the checkpoint](api.md#checkpoint-files), so the host can
+give back the bf16 weights of the layers on the GPU: that split's process
+peaked at 2.49 GiB of host memory through CUDA, where it held 3.99 GiB while
+the host kept every weight
+([benchmarks/2026-11-24-mapped-weights](https://github.com/KrispWaffle/intellect/tree/main/benchmarks/2026-11-24-mapped-weights)).
+The split's CPU programs take 38.6 of its 43.6 ms per token, going by their
+fastest calls, so it gains what the GPU's layers stop costing the CPU and no
+more. `webgpu.smollm_cache` and
+`cuda.smollm_cache` decode a small random model split this way and compare
+with an all-CPU decode.
+
 On an RTX 5070 with Vulkan on Linux, context 512, `--temperature 0` and
 float32 weights on the GPU, as `--f32` gives, the same four-message
 conversation gave the same replies token for token both ways. Each later

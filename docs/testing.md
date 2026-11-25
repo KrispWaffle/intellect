@@ -26,7 +26,7 @@ ctest --preset debug -R '^deep\.'            # by name
 | `tests/schedule/` | Kernel plans, loop transformations, prologue fusion, numeric cases under the default schedule, schedule moves and search | `schedule.*` |
 | `tests/execution/` | The device-first `Kernel` API, the function JIT, programs and their plans and storage, and the CLI on top of them | `execution`, `execution.*` |
 | `tests/cuda/` | CUDA source, metadata and tuning keys; NVRTC; GPU hardware | `cuda.*` |
-| `tests/nerve/` | Nerve: the device-code reader, generation selection, cubin cache keys and address ranges without a GPU; kernels, hand-written kernels, transfers, device buffers, queued runs, stage timing, the cubin cache, runs beside a CUDA context, and GPU faults that name their stage, address and access; f16 and bf16 inputs | `nerve.unit`, `nerve.hardware`, `nerve.storage` |
+| `tests/nerve/` | Nerve: the device-code reader, generation selection, cubin cache keys and address ranges without a GPU; kernels, hand-written kernels, transfers, device buffers, queued runs, stage timing, the cubin cache, runs beside a CUDA context, and GPU faults that name their stage, address and access; f16 and bf16 inputs; functions with placed tensors | `nerve.unit`, `nerve.hardware`, `nerve.storage`, `nerve.placement` |
 | `tests/webgpu/` | WGSL source, browser export and `intellect export`; Dawn and headless Chromium runs on the GPU | `webgpu.*` |
 | `tests/tools/` | `tools/` scripts, and the policy check of the suite itself | `tools.*` |
 | `tests/examples/` | The programs in `examples/`, run through the CLI, the benchmark workers, and the benchmark artifact validator | `example.*` |
@@ -192,9 +192,10 @@ but `nn.pytorch_optimizers.cuda`, which runs in the same interpreter as
 `webgpu.dawn_release` skips when `INTELLECT_DAWN` names no Dawn library,
 `execution.storage_webgpu` skips without Dawn or a WebGPU adapter,
 `webgpu.browser` skips without Chromium or when Chromium finds only a software
-adapter, `webgpu.pages` skips without Chromium, and
-`-DINTELLECT_REQUIRE_WEBGPU_TESTS=ON` makes them fail instead. `nerve.hardware`
-and `nerve.storage` skip where [Nerve does not run](nerve.md#requirements), and
+adapter, `webgpu.pages` skips without Chromium,
+`execution.placement_webgpu` skips without Dawn or a WebGPU adapter, and
+`-DINTELLECT_REQUIRE_WEBGPU_TESTS=ON` makes them fail instead. `nerve.hardware`,
+`nerve.storage` and `nerve.placement` skip where [Nerve does not run](nerve.md#requirements), and
 `-DINTELLECT_REQUIRE_NERVE_TESTS=ON` makes them fail instead; the same holds for
 `nn.resident_training.nerve`. `nerve.hardware` runs
 [hand-written operations](cuda.md#hand-written-operations) in kernels, their
@@ -463,7 +464,11 @@ properties.
   `nn.learning_rate`: a changed learning rate reaches the next host or
   resident step without a compile, with and without groups. `nn.module`:
   modules, `state_dict` loads and saves, safetensors files (F16 and BF16
-  kept bit for bit and saved back, or widened as `widen()` does), dropout, and
+  kept bit for bit and saved back, or widened as `widen()` does; on Linux,
+  where `/proc/self/pagemap` says which pages a process holds, that a loaded
+  tensor is the file's pages, that an unwritten one gives them back and a
+  written one keeps them, and that unaligned data is copied instead),
+  dropout, and
   resuming a run bit for bit; it is also the worker the PyTorch module and
   dropout scripts drive. `nn.resident_training`: resident steps against host
   steps, checkpoints, the optimizer lease, lifetimes and rejected inputs.
@@ -657,6 +662,36 @@ properties.
   `execution.function`: the function JIT's tracing, replay,
   specialization and eviction, outputs and rejected calls on the CPU, and
   rejected CUDA function options, which need no GPU.
+  `execution.placement`: [`place()`](api.md#one-model-on-two-devices). Without
+  a GPU, it splits graphs whose tensors are placed on devices that need not
+  exist, checks which device and order each part gets (a chain, a residual
+  stream through a placed layer, a tie, a value of inputs alone, two devices
+  in one operation, a constant the function makes, linear layers that read
+  `transpose(weight)` or a scaled weight, whose weights must not cross, a
+  product of two captured tensors, which may, and views the function
+  returns, which join the part that reads their tensor), and runs every part on
+  the CPU, where the split graph must give the bits of the whole one for
+  reductions, permutes, slices, concats, scatters and matmuls past a cut.
+  `execution.placement_cuda` runs functions with placed tensors on a GPU into
+  outputs that hold NaN: a CPU function with one layer placed on the GPU, a
+  GPU function with layers placed on the CPU, resident and written-back state
+  on the GPU, a resident tensor the function leaves unchanged, a resident
+  weight the function adds a constant to, also when it is read after a
+  hand-over, a view of state the function's own program holds or a CPU part
+  replaces, two resident tensors that replace each other, and a training step
+  whose weight is placed. Each must match the unplaced function on the
+  CPU and report the expected backend for each program. A resident tensor
+  read on another device than the one that updates it must be refused, as
+  must an LLVM function over a tensor placed on the GPU, and a state download
+  that fails on the GPU after the CPU's must leave both host tensors as they
+  were. Tensors loaded from a file must leave the host once the GPU holds
+  them: after a run of placed tensors in a CPU function, of a function or a
+  resident function for the GPU, and of GPU kernels, the process holds under
+  half of an unwritten tensor's pages, and all of one written before or after its
+  upload, with the written values, while CUDA kernels that upload on every
+  run keep every page. `execution.placement_webgpu` and `nerve.placement` run
+  the same cases through Dawn and on Nerve, without the injected fault and
+  the CUDA-only kernels.
   `execution.cuda` runs the API on a GPU, including CUDA graph capture, replay,
   in-place updates and capture failures, and the function JIT's shared CUDA
   program: transfers, outputs, graphs and eviction.
@@ -819,7 +854,11 @@ properties.
   kernel's first run over 1 GiB of inputs raises the process's peak memory by
   512 MB or more, as it did while Dawn held a staging copy of every input. `webgpu.smollm_cache` runs SmolLM2's
   cached decoding and its whole-context step on a small random model and
-  compares them.
+  compares them. It also places the two middle layers on the GPU, decodes
+  with a step compiled for the CPU, and compares the logits and the caches
+  with an all-CPU decode; that check fails unless the placed model compiles
+  fewer CPU kernels than the all-CPU decode. `cuda.smollm_cache` runs the same
+  program on CUDA.
 - `webgpu.browser`: exports a kernel that runs several stages through scratch
   buffers and a program with state through `intellect export`, opens a page
   that runs each twice through `intellect-webgpu.js` in headless Chromium, and

@@ -73,7 +73,7 @@ void set(std::uint32_t *descriptor, qmd::Split split, std::uint64_t value) {
 }
 
 void write_driver_parameters(std::uint8_t *constants, const DriverParameters &layout, const KernelLaunch &launch) {
-  const std::uint64_t windows[] = {Device::shared_window, Device::stack_window};
+  const std::uint64_t windows[] = {Gpu::shared_window, Gpu::stack_window};
   const std::uint32_t block_dim[] = {launch.block_x, 1, 1}, grid_dim[] = {launch.grid_x, 1, 1};
   std::memcpy(constants + layout.windows_word * 4, windows, sizeof windows);
   std::memcpy(constants + layout.block_dim_word * 4, block_dim, sizeof block_dim);
@@ -122,7 +122,7 @@ struct Stamp {
   std::uint64_t ns;
 };
 static_assert(sizeof(Stamp) == 16);
-constexpr std::uint32_t end_payload(size_t launch) { return Device::start_stamp_payload + 1 + static_cast<std::uint32_t>(launch); }
+constexpr std::uint32_t end_payload(size_t launch) { return Gpu::start_stamp_payload + 1 + static_cast<std::uint32_t>(launch); }
 
 void rtc(nvrtcResult result, const char *call) {
   if (result != NVRTC_SUCCESS) fail(std::string(call) + ": " + nvrtcGetErrorString(result));
@@ -178,7 +178,7 @@ std::string nerve_detail::cubin_cache_key(std::string_view source, std::string_v
 
 struct NerveKernel::Impl {
   GeneratedKernel kernel;
-  std::shared_ptr<Device> state;
+  std::shared_ptr<Gpu> state;
   std::string what;
   std::vector<std::string> stages;
   std::vector<Memory> owned;
@@ -389,7 +389,7 @@ struct NerveKernel::Impl {
   }
   const volatile Stamp &stamp(size_t slot) const { return reinterpret_cast<const volatile Stamp *>(stamps.host)[slot]; }
   std::uint64_t start_ns() const {
-    if (stamp(0).payload != Device::start_stamp_payload) fail("the timestamp of the run's start did not land while " + what);
+    if (stamp(0).payload != Gpu::start_stamp_payload) fail("the timestamp of the run's start did not land while " + what);
     return stamp(0).ns;
   }
   std::uint64_t append_times(std::uint64_t since, std::vector<double> &ms) const {
@@ -488,7 +488,7 @@ void NerveKernel::run_into(std::span<float> output) const {
   std::vector<const std::byte *> data(bindings.size(), nullptr);
   for (const auto &b : bindings)
     if (b.role == BufferRole::Input && b.numel) data[b.argument_index] = k.input_data(b.argument_index);
-  Device &device = *k.state;
+  Gpu &device = *k.state;
   std::lock_guard lock(device.mutex);
   device.throw_if_poisoned();
   k.allocate_inputs_and_output();
@@ -500,6 +500,7 @@ void NerveKernel::run_into(std::span<float> output) const {
     if (tensor && last.tensor == tensor && last.version == tensor->version) continue;
     k.uploads[i] = {};
     device.upload(k.own[i], data[i], b.byte_size);
+    if (tensor) tensor_detail::drop_host_pages(*tensor);
     k.uploads[i] = {tensor, tensor ? tensor->version : 0};
   }
   k.launch(k.own);
@@ -546,7 +547,7 @@ void NerveKernel::run_device(std::span<const NerveDeviceInput> inputs, NerveDevi
     addresses[b.argument_index] = buffer->memory.address;
   }
   addresses.back() = out.memory.address;
-  Device &device = *k.state;
+  Gpu &device = *k.state;
   std::lock_guard lock(device.mutex);
   device.throw_if_poisoned();
   out.ready = false;
@@ -559,7 +560,7 @@ void NerveKernel::run_device(std::span<const NerveDeviceInput> inputs, NerveDevi
 }
 
 namespace nerve_detail {
-std::shared_ptr<Device> ProgramAccess::state(const NerveContext &context) { return context.checked(); }
+std::shared_ptr<Gpu> ProgramAccess::state(const NerveContext &context) { return context.checked(); }
 bool ProgramAccess::has_launches(const NerveKernel &kernel) { return !kernel.impl->launches.empty(); }
 
 const std::vector<std::string> &ProgramAccess::stages(const NerveKernel &kernel) { return kernel.impl->stages; }
