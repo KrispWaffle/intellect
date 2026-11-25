@@ -1771,6 +1771,48 @@ cc -std=c99 -I build/normalize examples/codegen/emit_program_main.c build/normal
   dataset.
 
 `examples/webgpu/` runs GPT-2, SmolLM2 and Stable Diffusion; see [WebGPU](webgpu.md).
+
+`examples/inkling/` chats with
+[Inkling-2-Mini](https://huggingface.co/thinkingmachines/Inkling-2-Mini), a
+26B-parameter mixture of experts:
+
+```sh
+intellect examples/inkling/inkling_chat.cpp MODEL_DIR --cuda --gpu-layers 4:18 --gpu-head
+```
+
+`MODEL_DIR` holds the checkpoint's `config.json`, `tokenizer.json` and
+`model-00001-of-00001.safetensors`. `inkling.hpp` is the model: the tokenizer,
+and one decode step as a resident `jit()` function that keeps each layer's
+keys, values and convolution inputs as state. Its experts stay as the file
+stores them, [NVFP4 and MXFP8 codes](operations.md#quantized-weights) that
+`nn::load` maps, 20 GB where bf16 would be 53 GB, and each token's step reads
+the 8 experts of 128 it routes to
+[straight from those codes](performance.md#gathered-rows). `--gpu-layers`
+[places](#one-model-on-two-devices) a range of layers and their caches on the
+GPU, the looped layers 6 to 17 first since they run three times a token, and
+the rest run on the CPU from the mapped file. `--gpu-head` places the final
+norm and the unembedding there as well, 0.9 GB that the CPU otherwise reads
+for every token. `--cpu` runs everything on the CPU.
+`--effort` sets the reasoning effort the chat template names (`none` by
+default), and `--context` the positions kept, 2048 by default: a layer with a
+sliding window keeps 1,024 of them whatever the context.
+`examples/inkling/chat/server.py MODEL_DIR` serves a chat page around the same
+program.
+
+On a Ryzen 7 7800X3D with an RTX 5070 (12 GB), context 4096, over the 153
+positions after the first of a 26-token prompt and 128 generated tokens:
+
+| On CUDA | Positions per second | Peak GPU memory |
+|---|---|---|
+| Nothing | 4.4 | none |
+| Layers 6 to 17 | 10.4 | 8.5 GB |
+| Layers 6 to 17 and the head | 12.6 | 9.4 GB |
+| Layers 4 to 17 and the head | 14.3 | 10.6 GB |
+
+The first call also uploads the placed weights, which takes 1 to 4 seconds
+from the page cache or the disk. On a 25-token prompt its logits match
+transformers 5.24's in float32 within 6e-6 of each position's largest logit
+([benchmark](https://github.com/KrispWaffle/intellect/tree/main/benchmarks/2026-11-25-inkling-logits)).
 `examples/benchmarks/` holds the benchmark workers and their Python drivers;
 see [Benchmarks](benchmarks.md). The workers are the only examples CMake
 builds, by default when intellect is the top-level project. Turn them off with
@@ -1779,7 +1821,8 @@ the `basics/`, `codegen/` and `training/` examples through the CLI, apart from
 `basics/user_kernel.cpp`, and it also
 compiles and runs `emit_program_main.c` with the `emit_program` export. Of `examples/webgpu/`, `smollm.hpp`
 runs in `webgpu.smollm_cache` and `cuda.smollm_cache` on a small random model, and `webgpu.pages` opens
-the three chat and image pages in headless Chromium with model loads that fail.
+the three chat and image pages in headless Chromium with model loads that fail. `examples/inkling/inkling.hpp`
+runs in `example.inkling` on a miniature checkpoint, against transformers' logits for it.
 
 ## Source printing shortcut
 

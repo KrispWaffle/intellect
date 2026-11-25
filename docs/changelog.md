@@ -87,6 +87,15 @@ collapsed. -->
 
     ### Added
 
+    - **Inkling-2-Mini example:** `examples/inkling/inkling_chat.cpp` chats
+      with Thinking Machines' 26B-parameter mixture of experts in the terminal,
+      and `examples/inkling/chat/server.py` serves a chat page around it. The
+      model's 20 GB of NVFP4 and MXFP8 experts run from the mapped file, and
+      `--gpu-layers BEGIN:END` places a range of layers on a GPU. On a Ryzen 7
+      7800X3D it decodes 4.4 positions per second on the CPU alone and 14.3
+      with layers 4 to 17 and the output head on an RTX 5070, at context 4096.
+      Its logits match transformers 5.24's within 6e-6 of the largest logit on
+      a 25-token prompt. See [examples](api.md#examples).
     - **e2m1, e4m3 and e8m0 inputs:** `packed()` keeps the element and scale
       formats NVFP4 and MXFP8 weights are built from: `StorageType::E2M1`, 4-bit
       floats two to a byte in NVFP4's order, `E4M3`, PyTorch's

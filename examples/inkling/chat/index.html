@@ -1,0 +1,170 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Inkling-2-Mini Chat</title>
+<style>
+  :root {
+    --bg: #f6f6f3; --panel: #ffffff; --text: #1d1d1b; --muted: #6b6b66; --line: #e3e2dc;
+    --user: #1d4ed8; --user-text: #ffffff; --accent: #1d4ed8; --thinking: #f0efe9;
+  }
+  @media (prefers-color-scheme: dark) {
+    :root { --bg: #151514; --panel: #1f1f1d; --text: #ecece8; --muted: #9a9a93; --line: #33332f;
+            --user: #3b6ef0; --user-text: #ffffff; --accent: #6d97ff; --thinking: #262624; }
+  }
+  * { box-sizing: border-box; }
+  body { margin: 0; background: var(--bg); color: var(--text);
+         font: 15px/1.5 system-ui, -apple-system, "Segoe UI", sans-serif; }
+  main { max-width: 760px; margin: 0 auto; min-height: 100vh; display: flex; flex-direction: column;
+         padding: 0 16px; }
+  header { padding: 20px 0 12px; border-bottom: 1px solid var(--line); display: flex;
+           align-items: baseline; gap: 12px; flex-wrap: wrap; }
+  h1 { font-size: 18px; margin: 0; }
+  #status { color: var(--muted); font-size: 13px; flex: 1; min-width: 200px; }
+  button, select { font: inherit; border: 1px solid var(--line); background: var(--panel); color: var(--text);
+           border-radius: 8px; padding: 6px 12px; cursor: pointer; }
+  button:disabled { opacity: 0.5; cursor: default; }
+  #messages { flex: 1; padding: 16px 0; display: flex; flex-direction: column; gap: 10px; }
+  .message { max-width: 85%; padding: 8px 12px; border-radius: 14px; white-space: pre-wrap;
+             overflow-wrap: anywhere; }
+  .user { align-self: flex-end; background: var(--user); color: var(--user-text); }
+  .model { align-self: flex-start; background: var(--panel); border: 1px solid var(--line); }
+  details { margin: -2px 0 6px; background: var(--thinking); border-radius: 8px; padding: 4px 10px;
+            color: var(--muted); font-size: 13px; }
+  details[hidden] { display: none; }
+  summary { cursor: pointer; }
+  .answer:empty::before { content: "..."; color: var(--muted); }
+  .meta { align-self: flex-start; color: var(--muted); font-size: 12px; margin-top: -6px; }
+  .hint { color: var(--muted); font-size: 13px; text-align: center; margin: auto 0; }
+  form { display: flex; gap: 8px; padding: 12px 0 20px; position: sticky; bottom: 0; background: var(--bg); }
+  textarea { flex: 1; resize: none; font: inherit; color: var(--text); background: var(--panel);
+             border: 1px solid var(--line); border-radius: 10px; padding: 8px 12px; min-height: 42px; }
+  textarea:focus { outline: 2px solid var(--accent); outline-offset: -1px; }
+  #send { background: var(--accent); border-color: var(--accent); color: #fff; }
+</style>
+</head>
+<body>
+<main>
+  <header>
+    <h1>Inkling-2-Mini Chat</h1>
+    <span id="status">Connecting to the server...</span>
+    <button id="reset" type="button" disabled>New chat</button>
+  </header>
+  <section id="messages" aria-live="polite">
+    <p class="hint">Inkling-2-Mini, a 26B-parameter mixture of experts, runs on the server through
+      intellect, with its looped layers on the GPU and the rest on the CPU. It reasons briefly
+      before it answers; open "Reasoning" to read it.</p>
+  </section>
+  <form id="composer">
+    <textarea id="input" rows="1" placeholder="Type a message" disabled></textarea>
+    <button id="send" type="submit" disabled>Send</button>
+  </form>
+</main>
+<script type="module">
+  const $ = (id) => document.getElementById(id);
+  const messages = $('messages'), input = $('input'), send = $('send'), reset = $('reset');
+  let busy = true;
+
+  function add(kind, text = '') {
+    messages.querySelector('.hint')?.remove();
+    const element = document.createElement('div');
+    element.className = kind;
+    element.textContent = text;
+    messages.append(element);
+    element.scrollIntoView({ block: 'end' });
+    return element;
+  }
+  function setBusy(value) {
+    busy = value;
+    input.disabled = send.disabled = reset.disabled = value;
+    if (!value) input.focus();
+  }
+
+  async function connect() {
+    try {
+      const response = await fetch('reset', { method: 'POST', body: '{}' });
+      const data = await response.json();
+      if (!response.ok) throw new Error(data.error);
+      $('status').textContent = `Ready on ${data.ready}`;
+      setBusy(false);
+    } catch (error) {
+      $('status').textContent = `Error: ${error.message}`;
+    }
+  }
+
+  async function reply(text) {
+    const bubble = add('message model');
+    const details = document.createElement('details');
+    details.hidden = true;
+    details.innerHTML = '<summary>Reasoning</summary>';
+    const thinking = document.createElement('div');
+    details.append(thinking);
+    const answer = document.createElement('div');
+    answer.className = 'answer';
+    bubble.append(details, answer);
+    const started = performance.now();
+    $('status').textContent = 'Thinking...';
+    const response = await fetch('chat', { method: 'POST', body: JSON.stringify({ message: text }) });
+    if (!response.ok) throw new Error(`The server answered HTTP ${response.status}`);
+    const reader = response.body.pipeThrough(new TextDecoderStream()).getReader();
+    let buffered = '';
+    for (;;) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      buffered += value;
+      const lines = buffered.split('\n');
+      buffered = lines.pop();
+      for (const line of lines) {
+        const data = JSON.parse(line);
+        if (data.error) throw new Error(data.error);
+        if (data.thinking) {
+          details.hidden = false;
+          thinking.textContent += data.thinking;
+        }
+        if (data.token) {
+          answer.textContent += data.token;
+          $('status').textContent = 'Answering...';
+        }
+        if (data.done) {
+          answer.textContent = answer.textContent.trim();
+          const { tokens, seconds } = data.done;
+          add('meta', `${tokens} tokens in ${((performance.now() - started) / 1000).toFixed(1)} s, ` +
+                      `${(tokens / seconds).toFixed(2)} tokens/s`);
+        }
+        bubble.scrollIntoView({ block: 'end' });
+      }
+    }
+  }
+
+  $('composer').addEventListener('submit', async (event) => {
+    event.preventDefault();
+    const text = input.value.trim();
+    if (!text || busy) return;
+    input.value = '';
+    add('message user', text);
+    setBusy(true);
+    try {
+      await reply(text);
+      $('status').textContent = 'Ready';
+    } catch (error) {
+      $('status').textContent = `Error: ${error.message}`;
+    }
+    setBusy(false);
+  });
+  input.addEventListener('keydown', (event) => {
+    if (event.key === 'Enter' && !event.shiftKey) {
+      event.preventDefault();
+      $('composer').requestSubmit();
+    }
+  });
+  reset.addEventListener('click', async () => {
+    setBusy(true);
+    messages.replaceChildren();
+    $('status').textContent = 'Starting a new chat...';
+    await connect();
+  });
+  connect();
+</script>
+</body>
+</html>

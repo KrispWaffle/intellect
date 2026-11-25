@@ -369,6 +369,9 @@ topic:
   regression to MNIST and a small transformer.
 - `examples/webgpu/`: GPT-2, SmolLM2 and Stable Diffusion, natively or exported to the
   browser; see [WebGPU](docs/webgpu.md).
+- `examples/inkling/`: a chat with Inkling-2-Mini, a 26B-parameter mixture of
+  experts whose 20 GB of NVFP4 and MXFP8 weights run from the file, some
+  layers on a GPU and the rest on the CPU.
 - `examples/benchmarks/`: benchmark workers and their Python drivers.
 
 ```sh

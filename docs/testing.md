@@ -190,7 +190,8 @@ but `nn.pytorch_optimizers.cuda`, which runs in the same interpreter as
 `nn.pytorch_optimizers`. `webgpu.hardware` and
 `webgpu.smollm_cache` skip without Dawn or a WebGPU adapter,
 `webgpu.dawn_release` skips when `INTELLECT_DAWN` names no Dawn library,
-`execution.storage_webgpu` skips without Dawn or a WebGPU adapter,
+`execution.storage_webgpu` and `example.inkling.webgpu` skip without Dawn or a
+WebGPU adapter,
 `webgpu.browser` skips without Chromium or when Chromium finds only a software
 adapter, `webgpu.pages` skips without Chromium,
 `execution.placement_webgpu` skips without Dawn or a WebGPU adapter, and
@@ -1004,6 +1005,28 @@ properties.
   `example.kernel_analysis` run their workers small and require verified
   results. `example.pytorch_bench` runs the native comparison worker, and
   `example.pytorch_driver` the comparison script without torch.
+- `example.inkling` runs `examples/inkling` on a miniature Inkling-2-Mini,
+  without the 20 GB checkpoint. `example.inkling.checkpoint` writes it first
+  (and `example.inkling.checkpoint.gpu` a copy for the GPU tests, since a
+  fixture may not cross CI groups)
+  with `tests/examples/inkling_tiny.py`, which needs only Python's standard
+  library: a random checkpoint with the real one's tensor names, dtypes and
+  packing (NVFP4 experts in four layers, MXFP8 in two) at 6 layers of 64
+  dimensions, two of them looped three times, with a sliding window of 6
+  positions, and a byte-level BPE tokenizer with the real split pattern.
+  `inkling_tiny_reference.txt` holds what transformers 5.24 and tokenizers
+  gave for those files, and the test compares the port's logits at 14
+  positions, more than two windows, within 1e-4 of each position's largest
+  logit, and its token ids of 8 texts exactly. It then decodes another
+  transcript and the first one again, whose logits must have their first bits,
+  since a restart reads caches that still hold the last transcript.
+  `example.inkling.cuda` and `example.inkling.webgpu` decode with layers 2 to
+  4 [placed](api.md#one-model-on-two-devices) on the GPU, and with every layer
+  there. Regenerate the reference with
+  `inkling_tiny.py OUT_DIR --reference tests/examples/inkling_tiny_reference.txt`
+  in an environment with torch and transformers, such as the one
+  `benchmarks/2026-11-25-inkling-logits` sets up, only when the generator's
+  files change.
 - The CUDA examples run on a GPU: `example.cuda`, `example.cuda_source`, `example.cuda_op`,
   `example.schedule`, `example.cuda_tuning`, `example.execution.cuda`, `example.function_jit.cuda`
   and `example.kernel_analysis.cuda` run their programs, and
