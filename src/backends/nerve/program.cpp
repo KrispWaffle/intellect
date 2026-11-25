@@ -230,8 +230,9 @@ void ProgramExecutor::run() {
   p.times.stage_ms.clear();
   const auto &values = p.plan.values;
   p.committable = false;
-  for (ValueId id = 0; id < values.size(); ++id)
-    if (!values[id].input) p.ready[p.slot(id)] = false;
+  // An in-place stage's output shares the slot of the state it updates, which stays ready.
+  for (const auto &stage : p.plan.stages)
+    if (stage.updates == program_detail::no_value) p.ready[p.slot(program_detail::stage_output(stage))] = false;
   for (ValueId id = 0; id < values.size(); ++id)
     if (values[id].input && !p.ready[p.slot(id)])
       throw std::logic_error("nerve program: external input is uninitialized");

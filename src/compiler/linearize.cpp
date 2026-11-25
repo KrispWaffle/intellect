@@ -1162,23 +1162,35 @@ void Linearizer::emit_scatter_stage(const StagePlan &plan, const IOpPtr &global)
   for (int d = 0; d < axis; d++)
     outer *= node->shape[d];
   const int slice = numel / outer, inner = slice / rows;
+  const bool in_place = plan.schedule.kind == ScheduleKind::ScatterInPlace;
+  // In place, a C iteration owns a slice, as a CPU scatter's does, and a GPU
+  // thread one column of a slice's rows, so it visits each id position once.
+  const bool columns = in_place && backend != genType::C;
   const auto walk = plan.schedule.kind == ScheduleKind::CudaWalk
                         ? std::optional<CudaWalkColumns>(cuda_walk_columns(*node))
                         : std::nullopt;
   const int iterations = walk ? walk->threads() : outer, owned = numel / iterations;
   const int apart = walk ? walk->threads() : 1;
   size_t begin = iops.size();
-  const int o = open_nest(iterations);
-  const IOpPtr loop = vars[o].nest[0];
-  while (iops[begin] != loop)
+  const int o = !columns || outer > 1 ? open_nest(iterations) : -1;
+  const int c = columns ? open_nest(inner) : -1;
+  std::vector<IOpPtr> loops;
+  for (int var : {o, c})
+    if (var >= 0)
+      loops.push_back(vars[static_cast<size_t>(var)].nest[0]);
+  while (iops[begin] != loops[0])
     begin++;
-  const Index first = walk ? digit(o, 1, iterations) : times(digit(o, 1, outer), slice);
-  const int t = open_nest(owned);
-  const IOpPtr copy_at = lower(add(first, times(digit(t, 1, owned), apart)));
-  const IOpPtr element = read(table, copy_at);
-  auto copy = emit(Op::STORE, Dtype::FLOAT);
-  copy->src = {global, copy_at, element};
-  close_nest(t);
+  const Index first = walk ? digit(o, 1, iterations)
+                      : columns ? add(o < 0 ? Index{} : times(digit(o, 1, outer), slice), digit(c, 1, inner))
+                                : times(digit(o, 1, outer), slice);
+  if (!in_place) {
+    const int t = open_nest(owned);
+    const IOpPtr copy_at = lower(add(first, times(digit(t, 1, owned), apart)));
+    const IOpPtr element = read(table, copy_at);
+    auto copy = emit(Op::STORE, Dtype::FLOAT);
+    copy->src = {global, copy_at, element};
+    close_nest(t);
+  }
   if (count > 0) {
     const int p = open_nest(count);
     const Index position = digit(p, 1, count);
@@ -1231,17 +1243,32 @@ void Linearizer::emit_scatter_stage(const StagePlan &plan, const IOpPtr &global)
       const IOpPtr valid = names(row);
       const Index row_start = add(first, times(opaque(row, rows), inner));
       const Index value_start =
-          add(times(digit(o, 1, outer), static_cast<long long>(count) * inner),
+          add(o < 0 ? Index{} : times(digit(o, 1, outer), static_cast<long long>(count) * inner),
               times(position, inner));
-      const int i = open_nest(inner);
-      const Index step = digit(i, 1, inner);
-      apply(valid, lower(add(row_start, step)), add(value_start, step));
-      close_nest(i);
+      if (columns) {
+        apply(valid, lower(row_start), add(value_start, digit(c, 1, inner)));
+      } else {
+        const int i = open_nest(inner);
+        const Index step = digit(i, 1, inner);
+        apply(valid, lower(add(row_start, step)), add(value_start, step));
+        close_nest(i);
+      }
     }
     close_nest(p);
   }
-  close_nest(o);
-  finish_stage({loop}, {}, global, numel, begin);
+  if (c >= 0)
+    close_nest(c);
+  if (o >= 0)
+    close_nest(o);
+  finish_stage(loops, {}, global, numel, begin);
+  if (in_place) {
+    auto &owns = stage_specs.back().owned;
+    if (o >= 0)
+      owns.push_back(static_cast<size_t>(slice));
+    if (columns)
+      owns.push_back(1);
+    owns.push_back(static_cast<size_t>(columns ? inner : 1));
+  }
 }
 
 void Linearizer::emit_stage(const StagePlan &plan, const IOpPtr &global,
@@ -1253,7 +1280,8 @@ void Linearizer::emit_stage(const StagePlan &plan, const IOpPtr &global,
   vars.clear();
   next_ordinal = 0;
   const auto &schedule = plan.schedule;
-  if (schedule.kind == ScheduleKind::CpuScatter || schedule.kind == ScheduleKind::CudaWalk)
+  if (schedule.kind == ScheduleKind::CpuScatter || schedule.kind == ScheduleKind::CudaWalk ||
+      schedule.kind == ScheduleKind::ScatterInPlace)
     return emit_scatter_stage(plan, global);
   if (schedule.kind == ScheduleKind::CudaOp) {
     StageDescriptor stage{};
@@ -1701,7 +1729,8 @@ std::vector<const StagePlan *> lowered_stages(const KernelPlan &plan,
       throw std::logic_error("scalar lowering lost a stage");
     const auto &scalar = lin.stage_specs[result.size()];
     if (scalar.destination_buffer != stage.destination_buffer ||
-        scalar.output_numel != count || scalar.read_buffers != stage.read_buffers)
+        scalar.output_numel != count || scalar.read_buffers != stage.read_buffers ||
+        scalar.owned.empty() != (stage.schedule.kind != ScheduleKind::ScatterInPlace))
       throw std::logic_error("scalar lowering disagrees with stage plan");
     result.push_back(&stage);
   }

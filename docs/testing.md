@@ -639,6 +639,9 @@ properties.
   another result, must leave the program's selection without one and its
   output unchanged; one that breaks only the kernel of the moved stages of
   several, exactly once, must leave the requested kernel.
+  A resident decode step with `in_place_states`, whose scatters are searched
+  as stages that copy their tables, must still update both caches
+  [in place](performance.md#in-place-scatters) with the copy's bits.
   A searched kernel keeps its `generate()` trace, and `compile(shapes)` of a
   WebGPU function traces at once.
 - `schedule.plan`, `schedule.native`: kernel plans, and forced CPU blocks and
@@ -668,7 +671,18 @@ properties.
   checks that an explicit CUDA request fails instead of running on the CPU.
   `execution.function`: the function JIT's tracing, replay,
   specialization and eviction, outputs and rejected calls on the CPU, and
-  rejected CUDA function options, which need no GPU.
+  rejected CUDA function options, which need no GPU. It also runs the state
+  scatter cases (`tests/support/state_scatter_cases.hpp`): resident tensors
+  whose new value is a scatter, each as a resident function and as one that
+  writes its states back on the host, which always copies. Both must give the
+  same bits for every output and state of every call, with repeated ids, ids
+  that name no row, `scatter_add`, each axis, and the steps that must keep
+  the copy. Each case counts, from the kernels' bindings, the scatter stages
+  that [update a state in place](api.md#states-updated-in-place) and the ones
+  that bind a state as their table; without the in-place rewrite every case
+  that expects one fails. With `in_place_states` off every one of them must
+  copy. A resident scatter into a 64 MiB table must hold that table once, by
+  the allocator's count.
   `execution.placement`: [`place()`](api.md#one-model-on-two-devices). Without
   a GPU, it splits graphs whose tensors are placed on devices that need not
   exist, checks which device and order each part gets (a chain, a residual
@@ -685,8 +699,13 @@ properties.
   on the GPU, a resident tensor the function leaves unchanged, a resident
   weight the function adds a constant to, also when it is read after a
   hand-over, a view of state the function's own program holds or a CPU part
-  replaces, two resident tensors that replace each other, and a training step
-  whose weight is placed. Each must match the unplaced function on the
+  replaces, two resident tensors that replace each other, a training step
+  whose weight is placed, and the state scatter cases of `execution.function`
+  with the function on the GPU and with the states placed on it, under the
+  backend's default (in place on WebGPU, the copy on CUDA and Nerve) and with
+  `in_place_states` set. On CUDA two more caches must take four more device
+  allocations by default and two when a step updates them in place, and the
+  in-place cases also run with CUDA graph replay. Each must match the unplaced function on the
   CPU and report the expected backend for each program. A resident tensor
   read on another device than the one that updates it must be refused, as
   must an LLVM function over a tensor placed on the GPU, and a state download
@@ -778,9 +797,14 @@ properties.
   261. The comparison must reject a stage whose schedule, reason or source
   differs from its cut graph's. `execution.program_plan`: program plans from a forest, their
   stages, which keep the compute and schedule the forest's partition chose,
-  copies and validation, on C and in CUDA and WGSL source.
+  copies and validation, on C and in CUDA and WGSL source, and the rewrite of
+  a state's scatter to an [in-place stage](performance.md#in-place-scatters):
+  what the stage binds, each condition that keeps the copy, and the programs
+  `validate_program` refuses.
   `execution.program_storage`: the storage plan that gives each value a slot
-  for its lifetime, and readback that rejects an overwritten value.
+  for its lifetime, readback that rejects an overwritten value, and the one
+  slot a state updated in place shares with its new value, which needs the
+  two to be a state swap.
   `execution.c_export`: `intellect export` writes an inference program (f16,
   bf16 and u4 inputs, a u4 weight, math functions, sums split into partials
   and into lanes, a matmul whose lanes take two rows, an input no stage
@@ -887,8 +911,11 @@ properties.
   compares them. It also places the two middle layers on the GPU, decodes
   with a step compiled for the CPU, and compares the logits and the caches
   with an all-CPU decode; that check fails unless the placed model compiles
-  fewer CPU kernels than the all-CPU decode. `cuda.smollm_cache` runs the same
-  program on CUDA.
+  fewer CPU kernels than the all-CPU decode. Every key and value cache a
+  CPU step writes must be an
+  [in-place scatter](performance.md#in-place-scatters), counted from the
+  kernels it compiles, with none that copies its table. `cuda.smollm_cache`
+  runs the same program on CUDA, whose steps must copy each cache.
 - `webgpu.browser`: exports a kernel that runs several stages through scratch
   buffers and a program with state through `intellect export`, opens a page
   that runs each twice through `intellect-webgpu.js` in headless Chromium, and

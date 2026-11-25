@@ -355,7 +355,9 @@ private:
   }
 
   void plan_tiles() {
-    if (!spec.iterations)
+    // A tile holds what a buffer held when the workgroup began, and an
+    // in-place stage reads back the elements it has rewritten.
+    if (!spec.iterations || !spec.owned.empty())
       return;
     std::vector<IOpPtr> open;
     std::set<std::pair<size_t, int>> loaded_before;
@@ -927,7 +929,8 @@ WgslCode generate_wgsl(const KernelPlan &plan, const std::string &kernel_name) {
     const StagePlan &stage = *stages[k];
     const StageDescriptor &spec = lin.stage_specs[k];
     const bool attention = stage.schedule.kind == ScheduleKind::WgslAttention;
-    if (stage.schedule.kind != ScheduleKind::Scalar && !attention)
+    if (stage.schedule.kind != ScheduleKind::Scalar && stage.schedule.kind != ScheduleKind::ScatterInPlace &&
+        !attention)
       throw std::invalid_argument("WGSL: unsupported stage schedule " +
                                   schedule_name(stage.schedule.kind));
     const Attention *a = attention ? &fused[static_cast<size_t>(&stage - plan.stages.data())].value() : nullptr;

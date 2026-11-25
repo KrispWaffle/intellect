@@ -201,6 +201,14 @@ bool validate_metadata(const GeneratedKernel &k) {
           (static_cast<uint64_t>(cuda_walk_columns(*planned[i]->compute).threads()) + 255) / 256 !=
               l.grid_x)
         reject("invalid CUDA walk schedule or grid");
+    } else if (s.kind == ScheduleKind::ScatterInPlace) {
+      if (!has_plan)
+        reject("in-place scatter schedule requires its stage plan");
+      // One thread for each column of each slice's rows.
+      const IOp &scatter = *planned[i]->compute;
+      if (l.shared_bytes || l.block_x != 256 ||
+          (l.output_numel / static_cast<uint64_t>(scatter.shape[scatter.axis]) + 255) / 256 != l.grid_x)
+        reject("invalid in-place scatter schedule or grid");
     } else if (s.kind == ScheduleKind::CudaOp) {
       if (!has_plan)
         reject("CUDA operation schedule requires its stage plan");

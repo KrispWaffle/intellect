@@ -401,10 +401,68 @@ the state stays on the device:
 | Operation | Behavior |
 |---|---|
 | First call, or `compile(input_shapes)` | Traces, compiles and uploads the tensors' host values. With the [compile search](performance.md#searching-every-compile) on, `compile(input_shapes)` of a function with inputs leaves this to the first call, except on WebGPU. |
-| A call | Runs on the program's copy and keeps every new value only if the whole call succeeds. |
+| A call | Runs on the program's copy and keeps every new value only if the whole call succeeds, except a state it [updates in place](#states-updated-in-place). |
 | `download_state()` | Copies the program's values into the host tensors, all or nothing. |
 | `upload_state()` | Replaces the program's values with the host tensors', discarding updates not yet downloaded. After a failed upload, calls and downloads throw `std::logic_error` until an upload succeeds. |
 | `clear()` or destruction | Discards updates not yet downloaded. |
+
+#### States updated in place
+
+When a listed tensor's new value is a `scatter` or `scatter_add` into that
+tensor, as a decode step's `scatter(cache, position, row, 1)` is, a resident
+function can give the tensor and its new value one buffer. The scatter then
+binds no table and copies nothing: it reads and rewrites only the rows its
+ids name, in the state's own buffer. A step costs what it writes instead of
+a copy of the table, and the program holds the table once instead of twice.
+The results keep the copy's bits: the positions apply in order, repeated ids
+included, and an id that names no row writes nothing
+([in-place scatters](performance.md#in-place-scatters)).
+
+`FunctionOptions::in_place_states` says which programs do this, also for a
+tensor [placed](#one-model-on-two-devices) on another device than the
+function's:
+
+| `in_place_states` | Programs that update in place |
+|---|---|
+| unset | C on the CPU and WebGPU |
+| `true` | those, CUDA and Nerve |
+| `false` | none |
+
+CUDA and Nerve keep the copy unless asked, because there the copy costs a
+step almost nothing and its absence costs time. On an RTX 5070 a decode of
+SmolLM2-360M's shape at context 512 ran at 347 tokens per second with the
+copy and 312 in place: each copy takes about as long as its launch, and it
+leaves the cache in the GPU's own cache for the attention that reads it
+next, which otherwise fetches it from memory
+([measurements](performance.md#in-place-scatters)). Set it to `true` there
+when the second buffers' memory matters more, as with caches of a long
+context on a GPU that the model nearly fills. The option needs `resident`.
+
+In such a program a state is updated in place when all of these hold:
+
+- Nothing that runs after the scatter reads the old value. An output computed
+  from the old tensor and the new value together, an output that is the
+  tensor itself, and another listed tensor whose new value is the old one each
+  keep the copy. A value computed before the scatter may read the old tensor,
+  such as the `gather` in `scatter(cache, ids, gather(cache, other))`.
+- The new value is the scatter itself: not also an output, and not computed
+  further, as `scatter(cache, ids, rows) * scale` is.
+- The scatter's values are not the tensor itself, as in
+  `scatter(cache, ids, cache)`.
+- The ids name at least one position and at most as many as the table has
+  rows along the axis, so the scatter writes no more than the copy would.
+
+Any other step keeps the copy and two buffers for the state, and gives the
+same results. Exported programs ([C](c-export.md), [browser](webgpu.md#export-for-the-browser))
+always copy.
+
+An in-place state is written when its scatter runs, not when the call
+succeeds. A call that fails later, in another stage, in a download or in a
+later program of a placed function, has already written those rows, while
+every other listed tensor keeps its old value. Repeating a failed call
+writes the same rows again for `scatter` and adds twice for `scatter_add`,
+so after a failed call of a step that adds in place, restore the state with
+`upload_state()`.
 
 The state lives in one plan, so a call with input shapes or storage types other
 than the first call's throws; `compile(input_shapes)` traces that plan for
@@ -421,7 +479,8 @@ inputs, outputs and new state share buffers whose lifetimes do not overlap. A
 call uploads its inputs, uploads a captured tensor only when its `version`
 changed since its last upload (as a WebGPU `Kernel` does), submits every stage
 in one compute pass, reads back the outputs, and then copies each new value
-over its state on the device.
+over its state on the device, except a state it
+[updates in place](#states-updated-in-place), which has one buffer.
 [smollm_chat.cpp](https://github.com/KrispWaffle/intellect/blob/main/examples/webgpu/smollm_chat.cpp)
 keeps a language model's keys and values this way.
 

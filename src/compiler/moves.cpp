@@ -171,7 +171,8 @@ std::vector<StageSchedule> schedule_moves(const KernelPlan &plan, size_t index, 
   const StagePlan &stage = plan.stages[index];
   const StageSchedule &own = stage.schedule;
   const bool strict = sums == SumOrder::Strict;
-  if ((strict && reassociates(stage)) || backend == genType::WGSL)
+  if ((strict && reassociates(stage)) || backend == genType::WGSL ||
+      own.kind == ScheduleKind::ScatterInPlace)
     return {};
   std::vector<StageSchedule> menu;
   if (own.kind == ScheduleKind::CudaTreeRow) {

@@ -70,13 +70,24 @@ SumOrder sum_order(ScheduleMode mode, genType backend);
 // CudaOp is exactly the schedule of an unfused CUDA_OP stage, on CUDA only: one
 // launch of the operation's grid and block that calls its hand-written
 // function on the stage's sources and destination. It has no linearized IR.
+// ScatterInPlace is a C, CUDA or WGSL scatter whose destination already holds
+// its table, as the buffer of a resident state does (see
+// program_detail::scatter_states_in_place). The table is an ARRAY that the
+// plan binds no buffer for, and the stage is its plan's only one. It copies
+// nothing: each iteration applies every id position in ascending order to the
+// elements it owns, reading and rewriting only the rows the ids name. On C an
+// iteration owns one slice of the table, as in CpuScatter; on CUDA and WGSL a
+// thread owns one column of one slice's rows. Each element sees the scalar
+// schedule's updates in its order, so the bits match; see
+// Linearizer::emit_scatter_stage.
 enum class ScheduleKind {
-  Scalar, CudaTreeRow, CpuScatter, CudaScatter, CudaWalk, WgslAttention, CudaOp
+  Scalar, CudaTreeRow, CpuScatter, CudaScatter, CudaWalk, WgslAttention, CudaOp, ScatterInPlace
 };
 inline constexpr ScheduleKind schedule_kinds[] = {ScheduleKind::Scalar, ScheduleKind::CudaTreeRow,
                                                    ScheduleKind::CpuScatter, ScheduleKind::CudaScatter,
                                                    ScheduleKind::CudaWalk,
-                                                   ScheduleKind::WgslAttention, ScheduleKind::CudaOp};
+                                                   ScheduleKind::WgslAttention, ScheduleKind::CudaOp,
+                                                   ScheduleKind::ScatterInPlace};
 inline constexpr int cpu_split_sum_lanes = 8;
 inline constexpr int max_cpu_partial_sums = 64;
 

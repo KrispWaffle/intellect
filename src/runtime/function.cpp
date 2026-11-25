@@ -437,6 +437,9 @@ struct CompiledFunction::Impl {
         stage.kernel.viz_id = viz::reserve_kernel_id();
       schedule_search_detail::search_program(planned, compile, *search);
     }
+    // After the search, which runs each stage as a kernel with an output of its own.
+    if (options.in_place_states.value_or(generate.backend != genType::CUDA))
+      program_detail::scatter_states_in_place(planned, swaps);
     std::vector<bool> is_state(planned.values.size(), false);
     for (ValueId id : state)
       if (id != no_value)
@@ -770,6 +773,8 @@ CompiledFunction::CompiledFunction(Function fn, FunctionOptions options)
   }
   if (options.resident && !impl->program)
     reject("a resident function needs C on the CPU, CUDA, Nerve or WebGPU");
+  if (options.in_place_states && !options.resident)
+    reject("in_place_states needs a resident function, which keeps its state in the program");
   impl->fn = std::move(fn);
   impl->options = std::move(options);
 }

@@ -122,6 +122,7 @@ void schedule(Writer &out, const StageSchedule &s) {
   case ScheduleKind::CudaTreeRow: out.u8(7); break;
   case ScheduleKind::CudaScatter: out.u8(8); break;
   case ScheduleKind::CudaWalk: out.u8(9); break;
+  case ScheduleKind::ScatterInPlace: out.u8(10); break;
   default: reject("unknown schedule kind");
   }
   if (s.row_threads < 0) reject("negative schedule field");

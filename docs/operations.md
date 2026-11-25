@@ -110,6 +110,13 @@ order, so they agree bit for bit. A scatter reads its
 table, ids and values as a gather reads its operands, so the +0 values of
 `scatter`'s table gradient take no buffer.
 
+A scatter into a [resident](api.md#updating-captured-tensors) `jit()` tensor
+that is the tensor's new value need copy no table at all: a C or WebGPU
+program, and a CUDA or Nerve one when asked,
+[updates the tensor in place](api.md#states-updated-in-place), and the stage
+is an [in-place scatter](performance.md#in-place-scatters), with the same
+bits.
+
 ## Reductions
 
 `sum`, `mean`, `min`, `max` and `reduce(a, ReduceKind, axes, keepdims)` build

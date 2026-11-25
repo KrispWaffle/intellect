@@ -41,6 +41,7 @@ void valid_storage(const ProgramPlan &program,
     last[id] = program.stages.size();
     check(storage.readable[id], "externally visible and state values survive readback");
   }
+  const auto shares = states_updated_in_place(program, swaps);
   std::set<size_t> used;
   for (ValueId id = 0; id < program.values.size(); ++id) {
     const auto slot = storage.value_slots[id];
@@ -52,6 +53,7 @@ void valid_storage(const ProgramPlan &program,
     bool final_occupant = true;
     for (ValueId other = 0; other < program.values.size(); ++other) {
       if (id == other || slot != storage.value_slots[other]) continue;
+      if (shares[id] == other || shares[other] == id) continue;
       check(last[id] < first[other] || last[other] < first[id],
             "shared slot has disjoint closed lifetimes");
       if (first[other] > first[id]) final_occupant = false;
@@ -136,6 +138,31 @@ void rejects_live_slot_reuse() {
         "the checker names the overlapping lifetimes");
 }
 
+void in_place_state() {
+  auto cache = zeros({64, 8}), at = zeros({1}), row = zeros({1, 8});
+  auto next = scatter(cache, at, row);
+  auto program = plan_program({next + next, next});
+  ValueId state = no_value;
+  for (ValueId id = 0; id < program.values.size(); ++id)
+    if (program.values[id].input == cache) state = id;
+  const ValueId written = program.results[1];
+  program.results.resize(1);
+  const Swaps swaps{{state, written}};
+  const auto copying = plan_program_storage(program, swaps);
+  valid_storage(program, copying, swaps);
+  check(copying.value_slots[state] != copying.value_slots[written], "a copying scatter keeps two buffers");
+  scatter_states_in_place(program, swaps);
+  const auto storage = plan_program_storage(program, swaps);
+  valid_storage(program, storage, swaps);
+  check(storage.value_slots[state] == storage.value_slots[written], "the state and its new value share one slot");
+  check(storage.slot_bytes.size() + 1 == copying.slot_bytes.size() &&
+            total_bytes(storage) + 64 * 8 * sizeof(float) == total_bytes(copying),
+        "in place, the program holds one table less");
+  rejects<std::invalid_argument>([&] { plan_program_storage(program); }, "an in-place stage without swaps");
+  rejects<std::invalid_argument>([&] { plan_program_storage(program, Swaps{{state, program.results[0]}}); },
+                                 "an in-place stage whose state swaps with another value");
+}
+
 void empty_values() {
   auto x = zeros({0, 4});
   auto value = exp(transpose(x));
@@ -154,6 +181,7 @@ int main() {
     long_chain();
     branches_and_sizes();
     rejects_live_slot_reuse();
+    in_place_state();
     empty_values();
     std::cout << "Program storage: " << checks << " checks passed\n";
     return 0;

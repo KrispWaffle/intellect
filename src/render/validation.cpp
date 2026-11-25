@@ -344,8 +344,12 @@ static std::optional<size_t> lane_positions(const std::vector<const IOp *> &stor
   return static_cast<size_t>(*written);
 }
 
+// The elements one iteration of a stage's loops may read and rewrite: the
+// sum of each loop's index times its stride, plus k * element_stride for k
+// below count.
 struct OwnedElements {
-  long long iteration_stride, element_stride, count;
+  std::vector<long long> iteration_strides;
+  long long element_stride, count;
 };
 
 static std::optional<OwnedElements> owned_elements(const IOp &index,
@@ -361,7 +365,7 @@ static std::optional<OwnedElements> owned_elements(const IOp &index,
   if (mixed_radix(digits, static_cast<long long>(count)) != static_cast<long long>(count))
     return std::nullopt;
   const int extent = std::get<int>(loops[1]->src[0]->arg);
-  return OwnedElements{(*form)[0], extent == 1 ? 1 : (*form)[1], extent};
+  return OwnedElements{{(*form)[0]}, extent == 1 ? 1 : (*form)[1], extent};
 }
 
 struct IndexProgram {
@@ -460,6 +464,10 @@ private:
   int stage_dest = -1;
   std::vector<const IOp *> stage_nest, stage_stores;
   std::optional<OwnedElements> owned;
+  // The stage being checked, when its destination held values before it ran,
+  // and whether it has rewritten any of them yet.
+  const StageDescriptor *in_place = nullptr;
+  bool rewrote = false;
   size_t stages = 0;
   std::vector<size_t> covered;
   int pending = -1;
@@ -473,11 +481,14 @@ private:
   void check_loop(const IOp &u);
   void check_endloop(const IOp &u);
   void check_access(const IOp &u);
+  // An index as the sum of each owning loop's index times its coefficient,
+  // plus a rest that is a multiple of rest_divisor.
   struct Outer {
-    long long loop_coefficient;
+    std::vector<long long> loop_coefficients;
     Range rest;
     long long rest_divisor;
   };
+  void begin_in_place(const IOp &loop);
   using OuterSplit = std::optional<Outer>;
   using OuterMemo = std::unordered_map<const IOp *, OuterSplit>;
   OuterSplit split_outer_node(const IOp &index, OuterMemo &memo) const;
@@ -636,6 +647,9 @@ void Verifier::check_loop(const IOp &u) {
     stage_dest = -1;
     stage_stores.clear();
     owned.reset();
+    in_place = nullptr;
+    rewrote = false;
+    begin_in_place(u);
   }
   bool dead = false;
   for (const IOp *l : loops)
@@ -654,7 +668,12 @@ void Verifier::check_endloop(const IOp &u) {
   if (u.src[0].get() != loops.back())
     fail(where(u) + " names %" + std::to_string(u.src[0]->id) +
          " but the innermost open loop is %" + std::to_string(loops.back()->id));
-  if (loops.size() == 1) {
+  if (loops.size() == 1 && in_place) {
+    if (!rewrote)
+      fail(where(*loops.back()) + " in-place stage has no STORE");
+    covered[stage_dest] = info.capacity[stage_dest];
+    complete[stage_dest] = true;
+  } else if (loops.size() == 1) {
     if (stage_stores.empty())
       fail(where(*loops.back()) + " stage has no STORE");
     const size_t capacity = info.capacity[stage_dest], from = covered[stage_dest];
@@ -684,32 +703,82 @@ int Verifier::buffer_of(const IOp &u) {
   return std::get<int>(buf.arg);
 }
 
+void Verifier::begin_in_place(const IOp &loop) {
+  for (const StageDescriptor &stage : lin.stage_specs)
+    if (!stage.owned.empty() && !stage.loops.empty() && stage.loops[0].get() == &loop)
+      in_place = &stage;
+  if (!in_place)
+    return;
+  const size_t b = in_place->destination_buffer;
+  if (b >= info.num_globals || info.roles[b] == BufferRole::Input || covered[b] || pending >= 0)
+    fail(where(loop) + " in-place stage must rewrite a scratch or output buffer that no other stage writes");
+  if (in_place->owned.size() != in_place->loops.size() + 1)
+    fail(where(loop) + " in-place stage needs one stride per loop and one between an iteration's elements");
+  const long long capacity = static_cast<long long>(info.capacity[b]);
+  OwnedElements elements{{}, static_cast<long long>(in_place->owned.back()), capacity};
+  std::vector<std::pair<long long, long long>> digits;
+  for (size_t l = 0; l < in_place->loops.size(); l++) {
+    const IOpPtr &nested = in_place->loops[l];
+    if (!nested || nested->op != Op::LOOP || nested->src.size() != 1 || nested->src[0]->op != Op::CONST ||
+        !std::holds_alternative<int>(nested->src[0]->arg))
+      fail(where(loop) + " in-place stage lists a loop that is not a LOOP");
+    const long long extent = std::get<int>(nested->src[0]->arg);
+    if (extent < 1 || elements.count % extent)
+      fail(where(loop) + " in-place stage's loops do not divide its destination");
+    elements.count /= extent;
+    elements.iteration_strides.push_back(static_cast<long long>(in_place->owned[l]));
+    if (extent > 1)
+      digits.push_back({elements.iteration_strides.back(), extent});
+  }
+  if (elements.count > 1)
+    digits.push_back({elements.element_stride, elements.count});
+  if (capacity == 0 || mixed_radix(digits, capacity) != capacity)
+    fail(where(loop) + " in-place stage's iterations do not own each element of " +
+         describe(static_cast<int>(b)) + " once");
+  stage_dest = static_cast<int>(b);
+  owned = std::move(elements);
+}
+
 Verifier::OuterSplit Verifier::split_outer_node(const IOp &index, OuterMemo &memo) const {
-  if (&index == loops.front())
-    return Outer{1, {0, 0}, 0};
+  const size_t owners = owned->iteration_strides.size();
+  const std::vector<long long> none(owners, 0);
+  for (size_t l = 0; l < owners; l++)
+    if (&index == loops[l]) {
+      Outer own{none, {0, 0}, 0};
+      own.loop_coefficients[l] = 1;
+      return own;
+    }
   if ((index.op == Op::IADD || index.op == Op::IMUL) && index.src.size() == 2) {
     const OuterSplit &a = split_outer(*index.src[0], memo);
     const OuterSplit &b = split_outer(*index.src[1], memo);
     if (!a || !b)
       return std::nullopt;
-    if (index.op == Op::IADD)
-      return Outer{a->loop_coefficient + b->loop_coefficient,
-                   {a->rest.lo + b->rest.lo, a->rest.hi + b->rest.hi},
-                   std::gcd(a->rest_divisor, b->rest_divisor)};
+    Outer result{none, {}, 0};
+    if (index.op == Op::IADD) {
+      for (size_t l = 0; l < owners; l++)
+        result.loop_coefficients[l] = a->loop_coefficients[l] + b->loop_coefficients[l];
+      result.rest = {a->rest.lo + b->rest.lo, a->rest.hi + b->rest.hi};
+      result.rest_divisor = std::gcd(a->rest_divisor, b->rest_divisor);
+      return result;
+    }
     const IOp &lhs = *index.src[0], &rhs = *index.src[1];
     if (rhs.op != Op::CONST && lhs.op != Op::CONST)
-      return a->loop_coefficient || b->loop_coefficient ? std::nullopt
-                                                         : OuterSplit{Outer{0, ranges.at(&index), 1}};
+      return a->loop_coefficients != none || b->loop_coefficients != none
+                 ? std::nullopt
+                 : OuterSplit{Outer{none, ranges.at(&index), 1}};
     const auto &x = rhs.op == Op::CONST ? *a : *b;
     const long long factor = std::get<int>((rhs.op == Op::CONST ? rhs : lhs).arg);
-    return Outer{x.loop_coefficient * factor, {x.rest.lo * factor, x.rest.hi * factor},
-                 x.rest_divisor * factor};
+    for (size_t l = 0; l < owners; l++)
+      result.loop_coefficients[l] = x.loop_coefficients[l] * factor;
+    result.rest = {x.rest.lo * factor, x.rest.hi * factor};
+    result.rest_divisor = x.rest_divisor * factor;
+    return result;
   }
   if (index.op == Op::CONST)
-    return Outer{0, ranges.at(&index), std::abs(static_cast<long long>(std::get<int>(index.arg)))};
+    return Outer{none, ranges.at(&index), std::abs(static_cast<long long>(std::get<int>(index.arg)))};
   if (index.op == Op::IDIV || index.op == Op::IREM || index.op == Op::INDEX ||
       index.op == Op::LOOP)
-    return Outer{0, ranges.at(&index), 1};
+    return Outer{none, ranges.at(&index), 1};
   return std::nullopt;
 }
 
@@ -717,22 +786,30 @@ const Verifier::OuterSplit &Verifier::split_outer(const IOp &index, OuterMemo &m
   if (auto known = memo.find(&index); known != memo.end())
     return known->second;
   OuterSplit split = split_outer_node(index, memo);
-  if (split && (outside_int(split->loop_coefficient) || outside_int(split->rest.lo) ||
-                outside_int(split->rest.hi) || outside_int(split->rest_divisor)))
+  if (split && (std::any_of(split->loop_coefficients.begin(), split->loop_coefficients.end(), outside_int) ||
+                outside_int(split->rest.lo) || outside_int(split->rest.hi) ||
+                outside_int(split->rest_divisor)))
     split.reset();
   return memo[&index] = std::move(split);
 }
 
 void Verifier::check_owned(const IOp &u, int buffer) {
-  const long long bound = std::get<int>(loops.front()->src[0]->arg);
+  const size_t owners = owned->iteration_strides.size();
+  bool inside = loops.size() >= owners;
+  for (size_t l = 0; inside && in_place && l < owners; l++)
+    inside = loops[l] == in_place->loops[l].get();
   OuterMemo memo;
-  const OuterSplit &split = split_outer(*u.src[1], memo);
-  if (!split || (bound > 1 && split->loop_coefficient != owned->iteration_stride) ||
-      split->rest.lo < 0 || split->rest.hi > (owned->count - 1) * owned->element_stride ||
-      split->rest_divisor % owned->element_stride)
+  const OuterSplit split = inside ? split_outer(*u.src[1], memo) : std::nullopt;
+  inside = split && split->rest.lo >= 0 && split->rest.hi <= (owned->count - 1) * owned->element_stride &&
+           split->rest_divisor % owned->element_stride == 0;
+  for (size_t l = 0; inside && l < owners; l++)
+    inside = std::get<int>(loops[l]->src[0]->arg) == 1 ||
+             split->loop_coefficients[l] == owned->iteration_strides[l];
+  if (!inside)
     fail(where(u) + " accesses " + describe(buffer) + " outside the " +
          std::to_string(owned->count) + " elements, " + std::to_string(owned->element_stride) +
-         " apart, that its stage's iteration wrote");
+         " apart, that its stage's iteration " + (in_place ? "owns" : "wrote"));
+  rewrote = rewrote || u.op == Op::STORE;
 }
 
 void Verifier::check_access(const IOp &u) {
@@ -780,6 +857,9 @@ void Verifier::check_access(const IOp &u) {
     if (role == BufferRole::Input)
       fail(where(u) + " must write a scratch or output buffer, not " +
            describe(b));
+    if (in_place)
+      fail(where(u) + " writes " + describe(b) + ", but an in-place stage rewrites only " +
+           describe(stage_dest));
     expect_float(u, *u.src[2]);
     if (stage_stores.empty()) {
       if (complete[b] || (covered[b] && b != pending))
@@ -1301,7 +1381,11 @@ KernelInfo validate_stages(const Linearizer &lin,
       fail("stage_specs runs a stage that writes from an inner loop on a block's threads");
     reads.erase(destination);
     const size_t whole = stage.output_numel - tail_stores.size() * tail_count;
-    if (((rewrites || store_nest != nest) &&
+    if (!stage.owned.empty()) {
+      if (stage.local || !stage.tail.empty() || stores.empty() || store_nest.size() <= nest.size() ||
+          !std::equal(nest.begin(), nest.end(), store_nest.begin()))
+        fail("stage_specs in-place stage must rewrite its destination from loops inside its nest");
+    } else if (((rewrites || store_nest != nest) &&
          (nest.size() != 1 || store_nest.empty() || store_nest[0] != nest[0] ||
           !owned_elements(*stores[0]->src[1], store_nest, whole))) ||
         tail_stores.size() * tail_count > stage.output_numel ||

@@ -891,6 +891,7 @@ struct KernelRecord {
                                         !(threads && groups_steps(s.schedule))) ||
                                        s.schedule.kind == ScheduleKind::CpuScatter ||
                                        s.schedule.kind == ScheduleKind::CudaWalk ||
+                                       s.schedule.kind == ScheduleKind::ScatterInPlace ||
                                        s.schedule.kind == ScheduleKind::CudaOp;
                               });
     std::string note;

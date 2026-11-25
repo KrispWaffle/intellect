@@ -260,6 +260,20 @@ collapsed. -->
 
     ### Performance
 
+    - A resident `jit()` function updates a tensor in place when its new value
+      is a `scatter` or `scatter_add` into it, as a decode step's key and value
+      caches are: the tensor has one buffer instead of two, and the scatter
+      writes only the rows its ids name. On a Ryzen 7 7800X3D a step that
+      writes one row into each of 16 caches of `[8, 4096, 128]` takes 0.013 ms
+      instead of 12.4 ms and holds 256 MiB less, and a decode of
+      SmolLM2-360M's shape at context 512 runs at 59.9 tokens per second
+      instead of 52.5. C and WebGPU programs do this by default. CUDA and
+      Nerve programs do it when `FunctionOptions::in_place_states` asks: they
+      then hold 256 MiB less of an RTX 5070's memory for those caches, but
+      there a copy costs about a launch and leaves the cache where the
+      attention reads it fastest, and the same decode ran at 312 tokens per
+      second in place against 347. Results keep their bits. See
+      [states updated in place](api.md#states-updated-in-place). ([#332](https://github.com/KrispWaffle/intellect/pull/332))
     - `nn::load` maps the checkpoint file on Linux and macOS instead of reading
       it, as llama.cpp does, and a CUDA, Nerve or WebGPU kernel or program that
       keeps its copy of a mapped tensor asks the OS to take the tensor's host

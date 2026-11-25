@@ -462,6 +462,111 @@ void metadata_only_materializations() {
   }
 }
 
+void in_place_states() {
+  using States = std::vector<std::pair<ValueId, ValueId>>;
+  auto cache = tensor({4, 3}, std::vector<float>(12, 1.0f)), ids = tensor({2}, {3, 1}),
+       rows = tensor({2, 3}, std::vector<float>(6, 2.0f));
+  auto value_of = [](const ProgramPlan &plan, const std::shared_ptr<Tensor> &input) {
+    for (ValueId id = 0; id < plan.values.size(); ++id)
+      if (plan.values[id].input == input) return id;
+    throw std::logic_error("missing program input");
+  };
+  auto updating = [](const ProgramPlan &plan) {
+    return std::count_if(plan.stages.begin(), plan.stages.end(),
+                         [](const ProgramStage &stage) { return stage.updates != no_value; });
+  };
+  // The plan of a resident step: its outputs are results, and the state's new value is not.
+  auto step = [&](const TensorList &outputs, const std::shared_ptr<Tensor> &next) {
+    TensorList roots = outputs;
+    roots.push_back(next);
+    auto plan = plan_program(roots);
+    const ValueId written = plan.results.back();
+    plan.results.pop_back();
+    return std::pair(std::move(plan), written);
+  };
+  auto next = scatter(cache, ids, rows);
+  auto [copying, written] = step({next + next}, next);
+  const ValueId state = value_of(copying, cache);
+  auto plan = copying;
+  scatter_states_in_place(plan, States{{state, written}});
+  validate_program(plan);
+  check(updating(plan) == 1, "a scatter into a state updates it in place");
+  size_t at = 0;
+  while (plan.stages[at].updates == no_value) ++at;
+  const auto &stage = plan.stages[at];
+  check(stage.updates == state && stage.kernel.bindings.size() == 3 &&
+            stage.kernel.plan.stages[0].schedule.kind == ScheduleKind::ScatterInPlace &&
+            stage.binding_values == std::vector<ValueId>{value_of(plan, ids), value_of(plan, rows), written} &&
+            stage.kernel.kernel_name == copying.stages[at].kernel.kernel_name,
+        "the stage binds its ids, its values and the state's storage under its own name");
+  check(copying.stages[at].kernel.bindings.size() == 4, "the copying stage binds the table too");
+  scatter_states_in_place(plan, States{{state, written}});
+  check(updating(plan) == 1, "a stage already in place stays as it is");
+
+  auto bad = plan;
+  bad.stages[at].updates = no_value;
+  rejects<std::invalid_argument>([&] { validate_program(bad); }, "an in-place stage that updates no value");
+  bad = copying;
+  bad.stages[at].updates = state;
+  rejects<std::invalid_argument>([&] { validate_program(bad); }, "a copying stage that updates a value");
+  bad = plan;
+  bad.stages[at].updates = value_of(plan, rows);
+  rejects<std::invalid_argument>([&] { validate_program(bad); }, "an in-place stage that updates another value");
+  bad = plan;
+  bad.results.push_back(state);
+  rejects<std::invalid_argument>([&] { validate_program(bad); }, "the updated state as a result");
+  bad = plan;
+  bad.results.push_back(written);
+  rejects<std::invalid_argument>([&] { validate_program(bad); }, "the in-place value as a result");
+  bad = plan;
+  for (size_t later = at + 1; later < bad.stages.size(); ++later)
+    for (const auto &binding : bad.stages[later].kernel.bindings)
+      if (binding.role == BufferRole::Input) bad.stages[later].binding_values[binding.argument_index] = state;
+  rejects<std::invalid_argument>([&] { validate_program(bad); }, "a later stage that reads the updated state");
+
+  auto unchanged = [&](ProgramPlan plan, const States &states, const std::string &what) {
+    scatter_states_in_place(plan, states);
+    check(updating(plan) == 0, what + " keeps the copy");
+    validate_program(plan);
+  };
+  {
+    auto [read_later, value] = step({next - cache}, next);
+    unchanged(read_later, {{value_of(read_later, cache), value}}, "a state that a later stage reads");
+  }
+  auto kept = copying;
+  kept.results.push_back(written);
+  unchanged(kept, {{state, written}}, "a new value that is a result");
+  kept = copying;
+  kept.results.push_back(state);
+  unchanged(kept, {{state, written}}, "a state that is a result");
+  unchanged(copying, {{value_of(copying, rows), written}}, "a scatter into another value than the state");
+  unchanged(copying, {{state, copying.results[0]}}, "a new value that is not the scatter");
+  unchanged(copying, {{no_value, written}, {state, no_value}}, "an absent value");
+  {
+    auto many = tensor({5}, {0, 1, 2, 3, 0});
+    auto [wide, value] = step({}, scatter(cache, many, tensor({5, 3}, std::vector<float>(15, 2.0f))));
+    unchanged(wide, {{value_of(wide, cache), value}}, "more ids than rows");
+  }
+  {
+    auto [scaled, value] = step({}, scatter(cache, ids, rows) * tensor(2.0f));
+    unchanged(scaled, {{value_of(scaled, cache), value}}, "a value computed from the scatter");
+  }
+  {
+    auto [reversed, value] = step({}, scatter(cache, tensor({4}, {3, 2, 1, 0}), cache));
+    unchanged(reversed, {{value_of(reversed, cache), value}}, "values that are the state");
+  }
+  {
+    auto [none, value] = step({}, scatter(cache, tensor({0}, std::vector<float>{}), tensor({0, 3}, std::vector<float>{})));
+    unchanged(none, {{value_of(none, cache), value}}, "a scatter of no ids");
+  }
+  for (const auto &values : {slice(cache, 0, 0, 2), gather(cache, ids)}) {
+    auto [earlier, value] = step({}, scatter(cache, ids, values));
+    scatter_states_in_place(earlier, States{{value_of(earlier, cache), value}});
+    validate_program(earlier);
+    check(updating(earlier) == 1, "an earlier stage may read the state");
+  }
+}
+
 void validation() {
   auto x = tensor({2}, {1, 2});
   auto y = x + tensor(1.0f);
@@ -534,6 +639,7 @@ int main(int argc, char **argv) {
     copy_results();
     forest_validation();
     metadata_only_materializations();
+    in_place_states();
     validation();
     std::cout << "Program plan: " << checks << " checks passed\n";
     return 0;

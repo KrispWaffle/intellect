@@ -845,7 +845,8 @@ std::vector<KernelLaunch> stage_launches(const KernelPlan &plan, const Linearize
       grid = op.grid;
       launch.block_x = op.block;
       launch.shared_bytes = op.shared_bytes;
-    } else if (s.kind != ScheduleKind::Scalar && s.kind != ScheduleKind::CudaWalk) {
+    } else if (s.kind != ScheduleKind::Scalar && s.kind != ScheduleKind::CudaWalk &&
+               s.kind != ScheduleKind::ScatterInPlace) {
       throw std::invalid_argument("CUDA: unsupported stage schedule");
     }
     if (grid > std::numeric_limits<uint32_t>::max())

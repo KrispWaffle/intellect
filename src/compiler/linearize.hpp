@@ -71,6 +71,14 @@ struct StageDescriptor {
   std::vector<IOpPtr> dealt;
   std::vector<IOpPtr> shared_steps;
   size_t shared_floats = 0;
+  // A ScatterInPlace stage, whose destination holds values before the stage
+  // runs, has no STORE in the body of its loop nest. Iteration (i_0, i_1, ...)
+  // of `loops` reads and rewrites, from inner loops, only the elements
+  // sum(i_l * owned[l]) + k * owned.back() for k below output_numel /
+  // iterations: one slice of the table (one loop), or one column of one
+  // slice's rows (a loop over slices, when there are several, and one over
+  // columns). Empty for any other stage.
+  std::vector<size_t> owned;
   // A CudaOp stage, which runs hand-written source and has no IR: no loops,
   // no iterations, no dependencies and an empty instruction range at the
   // point in the program where it runs. read_buffers are its plan's.
