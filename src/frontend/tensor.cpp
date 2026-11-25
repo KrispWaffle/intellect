@@ -644,12 +644,10 @@ static std::shared_ptr<Tensor> scan(const std::shared_ptr<Tensor> &a, int axis, 
     auto kept = reverse ? slice(y, axis, step, n) : slice(y, axis, 0, n - step);
     y = y + pad(kept, widths, -0.0f);
   }
-  auto result = y + tensor(0.0f);
-  result->gradient = [a, axis, reverse, n](const std::shared_ptr<Tensor> &g) {
-    return std::vector<std::pair<std::shared_ptr<Tensor>, std::shared_ptr<Tensor>>>{
-        {a, n == 1 ? g : scan(g, axis, !reverse)}};
-  };
-  return result;
+  return custom_gradient(y + tensor(0.0f), {a},
+                         [axis, reverse, n](const std::vector<TensorPtr> &, const TensorPtr &, const TensorPtr &g) {
+                           return std::vector<TensorPtr>{n == 1 ? g : scan(g, axis, !reverse)};
+                         });
 }
 std::shared_ptr<Tensor> cumsum(const std::shared_ptr<Tensor> &a, int axis) {
   if (!a)
@@ -705,7 +703,7 @@ std::shared_ptr<Tensor> stateless_uniform(const std::shared_ptr<Tensor> &seed,
   return res;
 }
 TensorPtr cuda_op(CudaOp op, std::vector<TensorPtr> inputs, std::vector<int> output_shape,
-                  CudaOpGradient gradient) {
+                  CustomGradient gradient) {
   kernel_detail::check_cuda_launch("cuda_op", op.source, op.entry, op.grid, op.block, op.shared_bytes);
   const std::string who = "cuda_op " + op.entry + ": ";
   for (size_t i = 0; i < inputs.size(); ++i) {
@@ -721,48 +719,23 @@ TensorPtr cuda_op(CudaOp op, std::vector<TensorPtr> inputs, std::vector<int> out
   checked_numel(output_shape);
   auto res = make_node(Op::CUDA_OP, std::move(inputs), std::move(output_shape));
   res->cuda_op = std::make_shared<const CudaOp>(std::move(op));
-  if (gradient)
-    res->gradient = [gradient = std::move(gradient),
-                     node = std::weak_ptr<Tensor>(res)](const TensorPtr &upstream) {
-      const auto self = node.lock();
-      const auto &inputs = self->src;
-      const std::string who = "gradients: cuda_op " + self->cuda_op->entry + "'s gradient ";
-      const auto grads = gradient(inputs, self, upstream);
-      if (grads.size() != inputs.size())
-        throw std::invalid_argument(who + "returned " + std::to_string(grads.size()) +
-                                    " tensors for " + std::to_string(inputs.size()) + " inputs");
-      std::vector<std::pair<TensorPtr, TensorPtr>> result;
-      for (size_t i = 0; i < grads.size(); ++i) {
-        if (!grads[i])
-          continue;
-        if (grads[i]->shape != inputs[i]->shape)
-          throw std::invalid_argument(who + std::to_string(i) + " has shape " +
-                                      shape_to_str(grads[i]->shape) + ", its input " +
-                                      shape_to_str(inputs[i]->shape));
-        result.push_back({inputs[i], grads[i]});
-      }
-      return result;
-    };
-  return res;
+  return gradient ? custom_gradient(res, res->src, std::move(gradient)) : res;
 }
 std::shared_ptr<Tensor> relu(const std::shared_ptr<Tensor> &a) {
-  auto y = make_binary_op(Op::MAXIMUM, a, tensor(0.0f));
-  y->gradient = [a](const std::shared_ptr<Tensor> &g) {
-    auto at_most_zero = less(a, tensor(0.0f)) + equal(a, tensor(0.0f));
-    return std::vector<std::pair<std::shared_ptr<Tensor>, std::shared_ptr<Tensor>>>{
-        {a, where(at_most_zero, tensor(0.0f), g)}};
-  };
-  return y;
+  return custom_gradient(make_binary_op(Op::MAXIMUM, a, tensor(0.0f)), {a},
+                         [](const std::vector<TensorPtr> &in, const TensorPtr &, const TensorPtr &g) {
+                           auto at_most_zero = less(in[0], tensor(0.0f)) + equal(in[0], tensor(0.0f));
+                           return std::vector<TensorPtr>{where(at_most_zero, tensor(0.0f), g)};
+                         });
 }
 std::shared_ptr<Tensor> clamp(const std::shared_ptr<Tensor> &a, float lo, float hi) {
   auto y = make_binary_op(Op::MINIMUM, make_binary_op(Op::MAXIMUM, a, tensor(lo)),
                           tensor(hi));
-  y->gradient = [a, lo, hi](const std::shared_ptr<Tensor> &g) {
-    auto inside = less(tensor(lo), a) * less(a, tensor(hi));
-    return std::vector<std::pair<std::shared_ptr<Tensor>, std::shared_ptr<Tensor>>>{
-        {a, where(inside, g, tensor(0.0f))}};
-  };
-  return y;
+  return custom_gradient(y, {a},
+                         [lo, hi](const std::vector<TensorPtr> &in, const TensorPtr &, const TensorPtr &g) {
+                           auto inside = less(tensor(lo), in[0]) * less(in[0], tensor(hi));
+                           return std::vector<TensorPtr>{where(inside, g, tensor(0.0f))};
+                         });
 }
 
 std::shared_ptr<Tensor> reshape(const std::shared_ptr<Tensor> &a,

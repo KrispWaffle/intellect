@@ -807,6 +807,33 @@ A [hand-written operation](cuda.md#hand-written-operations) has only the
 gradient you pass to `cuda_op()`. Without one, `gradients()` throws
 `std::invalid_argument` naming the operation when a parameter lies below it.
 
+`custom_gradient(output, inputs, rule)` sets how `gradients()` differentiates
+`output` and returns `output`. Instead of differentiating the operations between
+`output` and `inputs`, `gradients()` calls `rule(inputs, output, upstream)` with
+the gradient of `output` and adds the tensors it returns to the inputs: one per
+input, of that input's shape, or `nullptr` for an input that gets none. For
+another count or shape `gradients()` throws `std::invalid_argument` naming the
+node, where it would otherwise broadcast or sum the tensor into place.
+`custom_gradient` itself throws when an input does not lie below `output`, or
+lies below it only through a `detach`, since its gradient would be dropped. The
+rule is passed `output`, so it need not capture it; a rule that captures its own
+output keeps it alive for good. `relu`, `clamp`, `cumsum`, `nn::conv2d` and
+`cuda_op()` set their gradients this way. The rule is stored in
+`Tensor::gradient`; set that field only through `custom_gradient`, which checks
+what the rule returns.
+
+```cpp
+// log(1 + exp(x)), with the gradient sigmoid(x) in place of
+// exp(x) / (exp(x) + 1), which is NaN once exp(x) overflows.
+auto softplus = [](const TensorPtr &x) {
+  return custom_gradient(log(exp(x) + tensor(1.0f)), {x},
+                         [](const std::vector<TensorPtr> &in, const TensorPtr &,
+                            const TensorPtr &g) {
+                           return std::vector<TensorPtr>{g * nn::sigmoid(in[0])};
+                         });
+};
+```
+
 `detach(x)` is a forward identity that stops gradients at
 that node (`stop_gradient`). It retains the live expression, so later input
 updates are still read; it does not copy or freeze values. No gradient propagates
@@ -820,6 +847,56 @@ auto x = tensor({2}, {1.0f, 2.0f});
 auto loss = sum((w * x) * (w * x));
 auto dw = gradients(loss, {w})[0];
 Kernel::compile(dw, Device::cpu()).run(); // 2 * w * x^2 = {1, 4}
+```
+
+`vjp(output, parameters, cotangent)` is the vector-Jacobian product for an
+output of any shape: the gradients of `sum(output * cotangent)` with
+`cotangent` as the upstream gradient. It has the values of
+`gradients(sum(output * detach(cotangent)), parameters)` without that
+expression's extra multiply, and it throws `std::invalid_argument` for a
+cotangent whose shape is not the output's, where the product would broadcast.
+A cotangent built from the parameters is not differentiated, as if detached.
+The results are linear in the cotangent and differentiable with respect to it.
+
+`jvp(output, inputs, tangents)` is the Jacobian-vector product, forward-mode
+differentiation: how `output` changes, element by element, when each input moves
+along its tangent, which must have that input's shape. It differentiates
+`vjp(output, inputs, u)` with respect to the cotangent `u`, as
+`torch.autograd.functional.jvp` does, so it needs no rule of its own and keeps
+the gradients' values at the edges above: `relu` and `clamp` pass no tangent at
+their bounds, `maximum` and `minimum` average the tangents of tied operands and
+ignore the other operand's, even an infinite one, and the tangent of a `pow` base
+is 0 wherever the exponent is 0. A max or min reduction gives NaN when an
+element it did not select has an infinite tangent, as PyTorch's `amax` gradient
+does for an infinite upstream gradient. That construction is exact only because every
+gradient rule is linear in its upstream gradient. `jvp()` checks how the
+operations in each gradient use it and throws `std::invalid_argument` naming the
+node that is not linear in it or stops it with `detach`, naming the operation
+when a hand-written operation in a gradient has no gradient of its own, and when
+the result still holds it. What a `custom_gradient` rule or a hand-written
+operation's gradient returns is trusted, as `gradients()` trusts it: each tensor
+must be linear in the upstream gradient, or `nullptr` for no gradient.
+On a one-hidden-layer MLP, the `jvp` graph with respect to the first weight
+has the same three matmuls as the forward-mode expression written by hand and
+runs as fast (0.35 ms against 0.37 ms on a Ryzen 7 7800X3D), with 33 nodes
+against 23 ([measurements](https://github.com/KrispWaffle/intellect/tree/main/benchmarks/2026-11-24-jvp-cost)).
+
+Every rule builds its gradient from operations that have gradients, so a
+gradient can be differentiated again: `gradients(sum(gradients(loss, {x})[0] *
+v), {x})` is the Hessian of `loss` times `v`. A `custom_gradient` rule, such
+as a hand-written operation's, can be differentiated only as far as the
+expressions it returns can.
+
+A parameter need not be a leaf. Expanding a weight along a new batch axis and
+asking for the gradient of the expanded node gives one gradient per example,
+where the weight's own gradient is their sum:
+
+```cpp
+auto w = nn::randn({4, 2});
+auto x = nn::randn({3, 4}); // three examples
+auto wb = expand(reshape(w, {1, 4, 2}), {3, 4, 2});
+auto y = reshape(matmul(reshape(x, {3, 1, 4}), wb), {3, 2});
+auto per_example = gradients(sum(y * y), {wb})[0]; // {3, 4, 2}
 ```
 
 `frontend/nn.hpp` builds on it, in `namespace nn`:

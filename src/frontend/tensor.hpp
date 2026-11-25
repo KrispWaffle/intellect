@@ -118,9 +118,8 @@ struct CudaOp {
   std::uint32_t grid = 0, block = 0, shared_bytes = 0;
 };
 
-// A composite operation's own adjoint: given the upstream gradient of the node
-// that holds it, the {source, gradient} pairs to add, each source reachable
-// from that node through src.
+// A node's own adjoint, which custom_gradient() installs: given the upstream
+// gradient of the node that holds it, the {source, gradient} pairs to add.
 using GradientRule = std::function<
     std::vector<std::pair<std::shared_ptr<Tensor>, std::shared_ptr<Tensor>>>(
         const std::shared_ptr<Tensor> &)>;
@@ -149,8 +148,9 @@ struct Tensor : std::enable_shared_from_this<Tensor> {
   // step while that call's loss and gradients share one draw.
   std::function<void(std::span<float>)> resample;
   // gradients() calls it instead of this node's op rule and differentiates
-  // nothing between this node and the sources it names. Lowering and plans
-  // never read it.
+  // nothing between this node and the sources it names. Set it only through
+  // custom_gradient(), which checks the sources and the gradients' shapes.
+  // Lowering and plans never read it.
   GradientRule gradient;
   // An ARRAY holding values, which must have checked_numel(shape_) elements.
   Tensor(std::vector<int> shape_, std::vector<float> values);
@@ -363,17 +363,24 @@ std::shared_ptr<Tensor> sqrt(const std::shared_ptr<Tensor> &a);
 // at both zeros and at NaN.
 std::shared_ptr<Tensor> abs(const std::shared_ptr<Tensor> &a);
 // One gradient per input, each of its input's shape or nullptr for an input
-// that gets none, given the operation's inputs, its output and the gradient of
-// its output. It must not capture that output, which is passed in.
-using CudaOpGradient = std::function<std::vector<TensorPtr>(
+// that gets none, given the inputs, the output and the gradient of the output.
+// It must not capture that output, which is passed in.
+using CustomGradient = std::function<std::vector<TensorPtr>(
     const std::vector<TensorPtr> &inputs, const TensorPtr &output, const TensorPtr &upstream)>;
+// Makes gradients() differentiate output through rule instead of through the
+// operations between output and inputs, and returns output. Each input must
+// lie below output through src without a detach between them. gradients()
+// throws std::invalid_argument when rule returns another count or a gradient
+// of another shape.
+TensorPtr custom_gradient(const TensorPtr &output, std::vector<TensorPtr> inputs,
+                          CustomGradient rule);
 // op over inputs as one stage of output_shape that only CUDA and Nerve run;
 // other backends refuse it at generate(). Every input must hold at least one
 // element and be computed or a float32 ARRAY (not a CONST, nor f16 or bf16),
 // and every output dimension must be at least 1. gradients() through it calls
 // gradient, and without one throws when a requested parameter lies below it.
 TensorPtr cuda_op(CudaOp op, std::vector<TensorPtr> inputs, std::vector<int> output_shape,
-                  CudaOpGradient gradient = {});
+                  CustomGradient gradient = {});
 // Forward identity (stop_gradient); retains a live expression, not a copy.
 std::shared_ptr<Tensor> detach(const std::shared_ptr<Tensor> &a);
 // Uniform floats in [0, 1), each a multiple of 2^-24, that the kernel hashes
