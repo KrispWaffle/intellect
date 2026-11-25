@@ -1,7 +1,8 @@
 # Operations and numerical behavior
 
-Inputs are contiguous, row-major float32 arrays, or f16 or bf16 arrays that
-each load widens to float32 (see [f16 and bf16 inputs](#f16-and-bf16-inputs)).
+Inputs are contiguous, row-major float32 arrays, or f16, bf16, u8, u4, e2m1,
+e4m3 or e8m0 arrays that each load widens to float32 (see
+[narrow inputs](#narrow-inputs)).
 Their shapes are fixed when you build the expression.
 
 ## Broadcasting
@@ -634,42 +635,120 @@ ids and the indices `argmax` and `argmin` return are float32 integers, exact up
 to 2^24 in magnitude. Comparisons return `1.0f` or `0.0f`, and `where` treats
 any nonzero condition as true, so a mask is a float32 tensor of zeros and
 ones. There is no integer or boolean dtype and no integer arithmetic: `/`
-divides in float32 and does not truncate. `nn::load` widens integer and BOOL
-safetensors to float32, keeps F16 and BF16 as
-[narrow inputs](#f16-and-bf16-inputs) unless asked to widen them, and rejects
+divides in float32 and does not truncate. u8 and u4 inputs hold unsigned
+integers, but each load widens them to float32 as well. `nn::load` widens
+integer and BOOL safetensors to float32 unless asked to keep an unsigned
+integer's bytes as u8, u4, e2m1, e4m3 or e8m0 codes, keeps F16, BF16 and
+F8_E4M3 as
+[narrow inputs](#narrow-inputs) unless asked to widen them, and rejects
 values float32 cannot hold exactly (see [checkpoint files](api.md#checkpoint-files)). Computing in float16 or
 bfloat16 is future work.
 
-## f16 and bf16 inputs
+## Narrow inputs
 
-An input built with `tensor(shape, StorageType::F16, bits)` or
-`StorageType::BF16` keeps its 16-bit patterns, and every kernel load of an
-element widens it exactly to float32: subnormals, `-0`, infinities and NaN
-payloads keep their values, and a signaling NaN stays signaling. On WebGPU
-this holds within WGSL's
+An input can keep its elements in a narrow storage type, and every kernel load
+of an element widens it exactly to float32. `tensor(shape, StorageType::F16,
+bits)` or `StorageType::BF16` keeps 16-bit float patterns: subnormals, `-0`,
+infinities and NaN payloads keep their values, and a signaling NaN stays
+signaling. `packed(shape, StorageType::U8, bytes)` keeps one unsigned integer
+per byte, and `StorageType::U4` two per byte, element `i` in bits
+`(i & 1) * 4` of byte `i >> 1`, the order in which MLX packs its 4-bit weights;
+each widens to its integer value. `StorageType::E2M1`, `E4M3` and `E8M0` keep
+the OCP microscaling formats that NVFP4 and MXFP8 weights are built from, and
+`packed()` takes their bytes too. E2M1 packs two 4-bit floats a byte in U4's
+order, which is NVFP4's: a sign, two exponent bits and one mantissa bit, so
+±0, ±0.5, ±1, ±1.5, ±2, ±3, ±4 and ±6, with no infinity or NaN. E4M3 is one
+8-bit float a byte, PyTorch's `float8_e4m3fn`: a sign, four exponent bits with
+bias 7 and three mantissa bits, up to ±448, with no infinity, and NaN where
+the seven bits after the sign are all ones. E8M0 is one power of two a byte,
+2^(code - 127). Every one of their values is a float32, so each widens
+exactly: an E4M3 NaN widens to its sign and `0x7FF00000`, as PyTorch widens
+it, E8M0's 0 to 2^-127, a float32 subnormal, and E8M0's 255, its NaN, to the
+quiet NaN `0x7FC00000`, where PyTorch gives the signaling `0x7F800001`.
+On WebGPU this holds within WGSL's
 [floating-point latitude](webgpu.md#numerical-behavior), which every adapter
 the tests run keeps exact. Nothing else changes. Operations compute in float32 as on any input, and the plan does not
 depend on storage, so the kernel gives the same bits as the same graph on the
-`widen()`ed tensors, while reading half the input bytes.
+`widen()`ed tensors, while reading a half, a quarter or an eighth of the input
+bytes.
 Generated C, LLVM IR and CUDA widen with integer operations and one exact
 multiply by 2^112 for f16, which needs subnormals to survive (no
-flush-to-zero; NVRTC runs with `--ftz=false`). WebGPU may flush subnormals
-and assume no infinity or NaN in float arithmetic, so WGSL widens bf16 with
-integer operations and `bitcast`, and f16 likewise, apart from a subnormal
-`m` times 2^-24, which it computes exactly as `f32(m)` times 2^-24; it
-reads each narrow input as packed `u32` words, two elements to a word. WGSL
-lets an implementation flush a subnormal that `bitcast` produces, so a bf16
-subnormal is exact on WebGPU only where the implementation keeps it, as every
-adapter the tests run does; see
+flush-to-zero; NVRTC runs with `--ftz=false`), and read a u4 or e2m1 element
+as its byte shifted and masked; an integer converts to float32 exactly. e2m1
+and e4m3 build a normal value's bits with integer operations, and a subnormal
+one, which float32 holds as a normal number, as its mantissa converted and
+scaled exactly, so their widening never touches a float32 subnormal. e8m0
+shifts its code into float32's exponent. WebGPU may flush subnormals and
+assume no infinity or NaN in float arithmetic, so WGSL widens bf16 with
+integer operations and `bitcast`, and f16 likewise, apart from a subnormal `m`
+times 2^-24, which it computes exactly as `f32(m)` times 2^-24, and e2m1, e4m3
+and e8m0 as C does; it reads each narrow input as packed `u32` words of 32 / b
+elements of b bits. WGSL lets an implementation flush a subnormal that
+`bitcast` produces, so a bf16 subnormal and e8m0's 2^-127 are exact on WebGPU
+only where the implementation keeps them, as every adapter the tests run
+does; see
 [numerical behavior](webgpu.md#numerical-behavior). C, LLVM, CUDA and WGSL
 read narrow inputs; `generate()` refuses them for assembly, and its error names
-`widen()` and `nn::load(path, nn::HalfFloats::Widen)`, which widen on the host.
+`widen()`, which widens on the host, and for f16, bf16 and e4m3 also
+`nn::load(path, nn::HalfFloats::Widen)`.
 
 SmolLM2-1.7B with its bf16 weights kept decodes within 1e-4 of the largest
 logit of PyTorch's float32 run on the same weights, on the CPU, CUDA and
 WebGPU, and no farther from PyTorch's bf16 run than that run is from float32;
 [benchmarks/2026-11-18-smollm2-bf16-pytorch](https://github.com/KrispWaffle/intellect/tree/main/benchmarks/2026-11-18-smollm2-bf16-pytorch)
 has the comparison and its tolerances.
+
+## Quantized weights
+
+`nn::dequantize(q, scales, biases, group)` is MLX's affine dequantization in
+float32: element `j` of the last axis of `q`, codes such as a u4 input, gives
+`q[..., j] * scales[..., j / group] + biases[..., j / group]`, a multiply and
+an add each rounded to float32, and null `biases` add nothing. MLX's
+`mx.dequantize` returns its scales' dtype, so with bf16 scales its values
+round once more.
+`nn::load` keeps the U32 words of an MLX checkpoint as u4 codes when asked (see
+[checkpoint files](api.md#checkpoint-files)), so its weights stay packed in
+memory and on the device. On Linux and macOS the codes are the file's own
+pages, which the OS gives back once a GPU holds its copy. A reduction reads dequantized codes as it goes: a
+decode step's `sum(dequantize(q, s, b, g) * x, {1})` is one stage over the
+codes. A [gather table](#gather) or matmul operand that is an expression takes
+a stage of its own that stores it in float32, so gather `q`, `scales` and
+`biases` with the same ids and dequantize the gathered rows, which keeps the
+table packed. `examples/webgpu/smollm.hpp` does both for weights stored under
+MLX's names, `NAME.weight` beside `NAME.scales` and `NAME.biases`.
+
+NVFP4 and MXFP8 weights, as Inkling-2-Mini's experts ship, scale blocks of
+the last axis, and `nn::dequantize` without biases computes them. An NVFP4
+weight is `dequantize(q, scales, nullptr, 16) * factor`: e2m1 codes
+`q [..., k]`, one e4m3 scale per 16 of them, `[..., k / 16]`, and one float32
+factor per expert, which Inkling stores as `amax / denominator`. An MXFP8
+weight is `dequantize(values, scales, nullptr, 32)`: e4m3 values and one e8m0
+power of two per 32 of them. Each e2m1 code times its e4m3 scale, and each
+e4m3 value times a power of two that does not overflow, is exact in float32,
+so only NVFP4's factor rounds. The safetensors file stores e2m1 codes, two a
+byte, and e8m0 scales as U8, so `nn::load` keeps them only when its
+`integers` callback names their types, while F8_E4M3 tensors load as e4m3
+unless `HalfFloats::Widen` widens them:
+
+```cpp
+auto weights = nn::load(path, nn::HalfFloats::Keep, nn::Float32s::Keep, [](const std::string &name) {
+  if (name.ends_with("_weight")) return StorageType::E2M1;        // NVFP4 codes, U8 [..., k / 2]
+  if (name.ends_with("_weight_scale")) return StorageType::E8M0;  // MXFP8 scales, U8 [..., k / 32]
+  return StorageType::F32;
+});
+```
+
+One expert of each kind dequantizes to the bits transformers'
+`Inkling2LoopDequantizeExperts` gives in float32, on the CPU, CUDA, Nerve and
+WebGPU
+([benchmarks/2026-11-24-inkling-dequantize](https://github.com/KrispWaffle/intellect/tree/main/benchmarks/2026-11-24-inkling-dequantize)).
+
+Kernels compute a quantized model like any float32 graph: the benchmark
+suite's SmolLM2 check decodes with u4 weights within 1e-4 of a double host
+forward pass on the same weights dequantized to float32, on the CPU, CUDA,
+Nerve and WebGPU. The quantized model is not the float model,
+though: 4-bit codes move its logits far more than float32 rounding does, so
+compare a quantized model with its float one before relying on it.
 
 ## Hand-written CUDA operations
 

@@ -245,6 +245,160 @@ void file_keeps_half_floats() {
         "a float32-only entry names its key, its storage and how to widen at load: " + entry);
 }
 
+std::string bytes_of(const TensorPtr &t) {
+  return {reinterpret_cast<const char *>(t->bytes().data()), t->bytes().size()};
+}
+
+void file_keeps_packed_integers() {
+  const std::vector<std::uint32_t> words{0x76543210, 0xFEDCBA98};
+  std::string data;
+  for (const auto w : words) data += little_endian(w, 4);
+  data += little_endian(0x0201, 2) + std::string{'\x07', '\x00', '\xff'} + little_endian(9, 4) +
+          little_endian(std::bit_cast<std::uint32_t>(1.5f), 4);
+  const auto path = raw_bytes("packed.safetensors",
+                              "{\"w\":" + info("U32", "[2,1]", 0, 8) + ",\"h\":" + info("U16", "[1]", 8, 10) +
+                                  ",\"c\":" + info("U8", "[3]", 10, 13) + ",\"n\":" + info("U32", "[1]", 13, 17) +
+                                  ",\"f\":" + info("F32", "[1]", 17, 21) + "}",
+                              data);
+  std::vector<std::string> asked;
+  const auto loaded = nn::load(path, nn::HalfFloats::Keep, nn::Float32s::Keep, [&](const std::string &name) {
+    asked.push_back(name);
+    return name == "w" || name == "h" ? StorageType::U4 : name == "c" ? StorageType::U8 : StorageType::F32;
+  });
+  std::sort(asked.begin(), asked.end());
+  check(asked == std::vector<std::string>{"c", "h", "n", "w"}, "load asks only about unsigned-integer tensors");
+  const auto &w = loaded.at("w");
+  check(w->storage_type() == StorageType::U4 && w->shape == std::vector<int>{2, 8} && bytes_of(w) == data.substr(0, 8),
+        "U32 [2, 1] kept as u4 is [2, 8] holding the file's bytes");
+  same_bits(widen(w)->values(), std::vector<float>{0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15},
+            "each U32 word's codes widen low bits first");
+  check(loaded.at("h")->shape == std::vector<int>{4}, "U16 [1] kept as u4 is [4]");
+  same_bits(widen(loaded.at("h"))->values(), std::vector<float>{1, 0, 2, 0}, "U16 codes widen low bits first");
+  check(loaded.at("c")->storage_type() == StorageType::U8 && loaded.at("c")->shape == std::vector<int>{3} &&
+            bytes_of(loaded.at("c")) == std::string{'\x07', '\x00', '\xff'},
+        "U8 kept as u8 keeps its shape and bytes");
+  check(loaded.at("n")->storage_type() == StorageType::F32 && loaded.at("n")->values()[0] == 9.0f &&
+            loaded.at("f")->storage_type() == StorageType::F32,
+        "an integer the callback answers F32 for widens as before");
+
+  auto rejected = [&](const std::string &name, const std::string &header, const std::string &bytes,
+                      StorageType type, const std::string &what, std::uintmax_t sparse_data = 0) {
+    const auto file = raw_bytes(name, header, bytes);
+    fs::resize_file(file, fs::file_size(file) + sparse_data);
+    const auto message = rejects_exactly<std::invalid_argument>(
+        [&] { nn::load(file, nn::HalfFloats::Keep, nn::Float32s::Keep, [&](const std::string &) { return type; }); },
+        what, "load: ");
+    check(message.find("'t'") != std::string::npos && message.find(storage_name(type)) != std::string::npos,
+          what + " names the tensor and the type asked for: " + message);
+  };
+  rejected("wide.safetensors", "{\"t\":" + info("U32", "[1]", 0, 4) + "}", little_endian(1, 4), StorageType::BF16,
+           "an integer kept as bf16");
+  rejected("scalar.safetensors", "{\"t\":" + info("U32", "[]", 0, 4) + "}", little_endian(1, 4), StorageType::U4,
+           "a scalar U32 kept as u4");
+  rejected("long.safetensors", "{\"t\":" + info("U32", "[0,268435456]", 0, 0) + "}", "", StorageType::U4,
+           "a U32 row whose u4 length passes INT_MAX");
+  rejected("many.safetensors", "{\"t\":" + info("U32", "[2,134217728]", 0, 1 << 30) + "}", "", StorageType::U4,
+           "U32 whose u4 element count passes INT_MAX", 1ull << 30);
+
+  const nn::StateDict dict{{"q", packed({2, 4}, StorageType::U4, {0x21, 0x43, 0x65, 0x87})},
+                           {"c", packed({3}, StorageType::U8, {7, 0, 255})},
+                           {"none", packed({0, 6}, StorageType::U4, {})},
+                           {"s", tensor({2}, {0.5f, -2})}};
+  const auto saved = files / "packed_saved.safetensors";
+  nn::save(dict, saved);
+  const auto plain = nn::load(saved);
+  check(plain.at("q")->storage_type() == StorageType::F32 && plain.at("q")->shape == std::vector<int>{2, 2},
+        "save writes u4 [2, 4] as U8 bytes [2, 2]");
+  same_bits(plain.at("q")->values(), std::vector<float>{0x21, 0x43, 0x65, 0x87}, "save writes u4 codes as their bytes");
+  same_bits(plain.at("c")->values(), std::vector<float>{7, 0, 255}, "save writes u8 codes as U8");
+  const auto again = nn::load(saved, nn::HalfFloats::Keep, nn::Float32s::Keep, [](const std::string &name) {
+    return name == "c" ? StorageType::U8 : StorageType::U4;
+  });
+  for (const auto &key : {"q", "c", "none"})
+    check(again.at(key)->storage_type() == dict.at(key)->storage_type() && again.at(key)->shape == dict.at(key)->shape &&
+              bytes_of(again.at(key)) == bytes_of(dict.at(key)),
+          std::string("load with the same storage reads back ") + key);
+  same_bits(again.at("s")->values(), dict.at("s")->values(), "float32 entries round-trip beside them");
+  for (const auto &[what, t] : std::vector<std::pair<std::string, TensorPtr>>{
+           {"an odd u4 row", packed({2, 3}, StorageType::U4, {0x21, 0x43, 0x65})},
+           {"a u4 scalar", packed({}, StorageType::U4, {0x05})}}) {
+    const auto message = rejects_exactly<std::invalid_argument>([&] { nn::save({{"t", t}}, saved); }, what, "save: ");
+    check(message.find("'t'") != std::string::npos && message.find("u4") != std::string::npos,
+          what + " names the tensor and its storage: " + message);
+  }
+}
+
+void file_keeps_microscaling_codes() {
+  const std::string e4m3{'\x38', '\x01', '\x7F', '\xFF', '\x80', '\x7E'}, e2m1{'\x21', '\xF8', '\x07', '\x90'},
+      e8m0{'\x00', '\x7F', '\xFF'};
+  const auto path = raw_bytes("microscaling.safetensors",
+                              "{\"v\":" + info("F8_E4M3", "[2,3]", 0, 6) + ",\"q\":" + info("U8", "[2,2]", 6, 10) +
+                                  ",\"s\":" + info("U8", "[3]", 10, 13) + "}",
+                              e4m3 + e2m1 + e8m0);
+  std::vector<std::string> asked;
+  const nn::IntegerStorage codes = [&](const std::string &name) {
+    asked.push_back(name);
+    return name == "q" ? StorageType::E2M1 : StorageType::E8M0;
+  };
+  const auto kept = nn::load(path, nn::HalfFloats::Keep, nn::Float32s::Keep, codes);
+  std::sort(asked.begin(), asked.end());
+  check(asked == std::vector<std::string>{"q", "s"}, "load asks about the U8 tensors, not the F8_E4M3 one");
+  const std::vector<std::uint32_t> e4m3_bits{0x3F800000, 0x3B000000, 0x7FF00000, 0xFFF00000, 0x80000000, 0x43E00000};
+  check(kept.at("v")->storage_type() == StorageType::E4M3 && kept.at("v")->shape == std::vector<int>{2, 3} &&
+            bytes_of(kept.at("v")) == e4m3,
+        "F8_E4M3 is kept as e4m3 holding the file's bytes");
+  same_bits(widen(kept.at("v"))->values(), from_bits(e4m3_bits),
+            "e4m3 widens 1, 2^-9, the NaNs as PyTorch does, -0 and 448");
+  same_bits(nn::load(path, nn::HalfFloats::Widen, nn::Float32s::Keep, codes).at("v")->values(), from_bits(e4m3_bits),
+            "HalfFloats::Widen widens F8_E4M3 as widen() does");
+  check(kept.at("q")->storage_type() == StorageType::E2M1 && kept.at("q")->shape == std::vector<int>{2, 4} &&
+            bytes_of(kept.at("q")) == e2m1,
+        "U8 [2, 2] kept as e2m1 is [2, 4] holding the file's bytes");
+  same_bits(widen(kept.at("q"))->values(), std::vector<float>{0.5f, 1, -0.0f, -6, 6, 0, 0, -0.5f},
+            "each byte holds two e2m1 codes, the low nibble first");
+  check(kept.at("s")->storage_type() == StorageType::E8M0 && kept.at("s")->shape == std::vector<int>{3},
+        "U8 kept as e8m0 keeps its shape");
+  same_bits(widen(kept.at("s"))->values(), from_bits({0x00400000, 0x3F800000, 0x7FC00000}),
+            "e8m0 codes widen to 2^-127, 1 and the quiet NaN");
+
+  const auto saved = files / "microscaling_saved.safetensors";
+  nn::save(kept, saved);
+  const auto plain = nn::load(saved, nn::HalfFloats::Widen);
+  check(plain.at("q")->shape == std::vector<int>{2, 2} && plain.at("s")->shape == std::vector<int>{3},
+        "save writes e2m1 [2, 4] as U8 [2, 2] and e8m0 as U8");
+  same_bits(plain.at("s")->values(), std::vector<float>{0, 127, 255}, "save writes e8m0 codes as their bytes");
+  same_bits(plain.at("v")->values(), from_bits(e4m3_bits), "save writes e4m3 as F8_E4M3");
+  const auto again = nn::load(saved, nn::HalfFloats::Keep, nn::Float32s::Keep, codes);
+  for (const auto &key : {"v", "q", "s"})
+    check(again.at(key)->storage_type() == kept.at(key)->storage_type() && again.at(key)->shape == kept.at(key)->shape &&
+              bytes_of(again.at(key)) == bytes_of(kept.at(key)),
+          std::string("load with the same storage reads back ") + key);
+  const auto message = rejects_exactly<std::invalid_argument>(
+      [&] { nn::save({{"t", packed({1, 3}, StorageType::E2M1, {0x21, 0x03})}}, saved); }, "an odd e2m1 row", "save: ");
+  check(message.find("'t'") != std::string::npos && message.find("e2m1") != std::string::npos,
+        "an odd e2m1 row names the tensor and its storage: " + message);
+  const auto scalar_path = raw_bytes("scalar_codes.safetensors", "{\"t\":" + info("U8", "[]", 0, 1) + "}", "\x21");
+  const auto scalar = rejects_exactly<std::invalid_argument>(
+      [&] {
+        nn::load(scalar_path, nn::HalfFloats::Keep, nn::Float32s::Keep,
+                 [](const std::string &) { return StorageType::E2M1; });
+      },
+      "a U8 scalar kept as e2m1", "load: ");
+  check(scalar.find("'t'") != std::string::npos && scalar.find("e2m1") != std::string::npos,
+        "a U8 scalar kept as e2m1 names the tensor and the type: " + scalar);
+
+  const auto e4m3_parameter = rejects_exactly<std::invalid_argument>(
+      [&] { nn::SGD optimizer({kept.at("v")}, 0.1f); }, "an optimizer of an e4m3 parameter", "Optimizer: ");
+  check(e4m3_parameter.find("e4m3") != std::string::npos &&
+            e4m3_parameter.find("nn::HalfFloats::Widen") != std::string::npos,
+        "an e4m3 parameter names how to widen at load: " + e4m3_parameter);
+  const auto e2m1_parameter = rejects_exactly<std::invalid_argument>(
+      [&] { nn::SGD optimizer({kept.at("q")}, 0.1f); }, "an optimizer of an e2m1 parameter", "Optimizer: ");
+  check(e2m1_parameter.find("widen()") != std::string::npos &&
+            e2m1_parameter.find("HalfFloats") == std::string::npos,
+        "an e2m1 parameter, which no float dtype loads as, names only widen(): " + e2m1_parameter);
+}
+
 void file_rounds_float32_to_bf16() {
   const std::vector<std::uint32_t> floats{0x3F800000, 0x3F808000, 0x3F818000, 0x3F807FFF, 0x3F808001, 0x7F7FFFFF,
                                           0xFF800000, 0x7F800001, 0xFFC12345, 0x80000000, 0x00008000, 0x00018000};
@@ -568,6 +722,61 @@ void loaded_tensors_read_the_file() {
             what + ": float32 is the file's pages where its elements are aligned, and a copy elsewhere");
       check(pages(h).resident == (shift != 1 ? 0 : pages(h).whole),
             what + ": bf16 is the file's pages where its elements are aligned, and a copy elsewhere");
+    }
+  }
+}
+
+void loaded_codes_read_the_file() {
+  struct Codes {
+    std::string name, dtype;
+    int file_bytes;
+    StorageType kept;
+  };
+  const std::vector<Codes> entries{{"q", "U32", 4, StorageType::U4},
+                                   {"c", "U8", 1, StorageType::U8},
+                                   {"nvfp4", "U8", 1, StorageType::E2M1},
+                                   {"fp8", "F8_E4M3", 1, StorageType::E4M3},
+                                   {"scale", "U8", 1, StorageType::E8M0}};
+  const int size = 1 << 16;
+  std::string header, data;
+  std::vector<TensorPtr> expected;
+  for (size_t e = 0; e < entries.size(); ++e) {
+    std::vector<std::uint8_t> bytes(size);
+    for (int i = 0; i < size; ++i) bytes[i] = static_cast<std::uint8_t>(i * 37 + e * 11 + i / 256);
+    data.append(bytes.begin(), bytes.end());
+    const int begin = static_cast<int>(e) * size;
+    header += (e ? ",\"" : "{\"") + entries[e].name + "\":" +
+              info(entries[e].dtype, "[" + std::to_string(size / entries[e].file_bytes) + "]", begin, begin + size);
+    expected.push_back(packed({size * 8 / storage_bits(entries[e].kept)}, entries[e].kept, std::move(bytes)));
+  }
+  header += "}";
+  header.append((4 - (8 + header.size()) % 4) % 4, ' ');
+  const auto integers = [&](const std::string &name) {
+    for (const auto &entry : entries)
+      if (entry.name == name) return entry.kept;
+    return StorageType::F32;
+  };
+  for (const int shift : {0, 1, 2, 3}) {
+    const auto loaded = nn::load(raw_bytes("codes" + std::to_string(shift) + ".safetensors",
+                                           header + std::string(shift, ' '), data),
+                                 nn::HalfFloats::Keep, nn::Float32s::Keep, integers);
+    for (size_t e = 0; e < entries.size(); ++e) {
+      const std::string what = entries[e].dtype + " kept as " + storage_name(entries[e].kept) + ", data " +
+                               std::to_string(shift) + " bytes past a multiple of 4";
+      const auto codes = loaded.at(entries[e].name);
+      check(codes->storage_type() == entries[e].kept && codes->shape == expected[e]->shape &&
+                bytes_of(codes) == bytes_of(expected[e]),
+            what + ": the file's bytes as codes");
+      const auto pages = pages_in_memory(codes->bytes());
+      const bool paged = pages && std::endian::native == std::endian::little;
+      if (paged)
+        check(tensor_detail::drops_host_pages(*codes), what + ": the codes are the file's pages at any offset");
+      rejects<std::logic_error>([&] { codes->values(); }, what + ": writable values()");
+      tensor_detail::drop_host_pages(*codes);
+      if (paged)
+        check(pages->whole >= 4 && pages_in_memory(codes->bytes())->resident == 0,
+              what + ": refusing a write leaves the pages to give back");
+      same_bits(widen(codes)->values(), widen(expected[e])->values(), what + ": read after their pages went back");
     }
   }
 }
@@ -1209,6 +1418,99 @@ void rms_norm_values() {
             "RMSNorm passes its eps");
   rejects_exactly<std::invalid_argument>([] { nn::RMSNorm(4).forward(zeros({4, 2})); },
                                          "an input that does not end in normalized_shape", "rms_norm:");
+}
+
+std::vector<float> dequantized(const std::vector<float> &codes, const std::vector<float> &scales,
+                               const std::vector<float> &biases, int group) {
+  std::vector<float> out;
+  for (size_t i = 0; i < codes.size(); ++i) {
+    const float scaled = codes[i] * scales[i / group];
+    out.push_back(biases.empty() ? scaled : scaled + biases[i / group]);
+  }
+  return out;
+}
+
+void dequantize_values() {
+  const std::vector<float> codes{0, 1, 2, 15, 7, 8, 9, 3, 14, 13, 12, 11, 4, 5, 6, 10};
+  std::vector<std::uint8_t> bytes;
+  for (size_t i = 0; i < codes.size(); i += 2)
+    bytes.push_back(static_cast<std::uint8_t>(int(codes[i]) | int(codes[i + 1]) << 4));
+  const auto q = packed({2, 8}, StorageType::U4, bytes);
+  const std::vector<float> scales{0.1f, -3e-3f, 1.0f / 3, 2.5f}, biases{-0.7f, 1e-3f, 0.25f, -8.0f};
+  const auto s = tensor({2, 2}, scales), b = tensor({2, 2}, biases);
+  same_bits(run(nn::dequantize(q, s, b, 4)), dequantized(codes, scales, biases, 4),
+            "dequantize multiplies each code by its group's scale, then adds its bias");
+  same_bits(run(nn::dequantize(q, s, nullptr, 4)), dequantized(codes, scales, {}, 4), "null biases add nothing");
+  check(nn::dequantize(q, s, b, 4)->shape == std::vector<int>{2, 8}, "dequantize keeps the codes' shape");
+
+  std::vector<float> table_codes;
+  std::vector<std::uint8_t> table_bytes;
+  for (int i = 0; i < 80; ++i) table_codes.push_back(float((i * 7 + i / 16) % 16));
+  for (int i = 0; i < 80; i += 2)
+    table_bytes.push_back(static_cast<std::uint8_t>(int(table_codes[i]) | int(table_codes[i + 1]) << 4));
+  std::vector<float> table_scales, table_biases;
+  for (int i = 0; i < 10; ++i) table_scales.push_back(0.01f * float(i + 1)), table_biases.push_back(-0.03f * float(i));
+  const auto table = packed({5, 16}, StorageType::U4, table_bytes);
+  const auto ts = tensor({5, 2}, table_scales), tb = tensor({5, 2}, table_biases), ids = tensor({3}, {4, 0, 2});
+  std::vector<float> want;
+  for (const int row : {4, 0, 2}) {
+    const auto rows = dequantized({table_codes.begin() + row * 16, table_codes.begin() + row * 16 + 16},
+                                  {table_scales.begin() + row * 2, table_scales.begin() + row * 2 + 2},
+                                  {table_biases.begin() + row * 2, table_biases.begin() + row * 2 + 2}, 8);
+    want.insert(want.end(), rows.begin(), rows.end());
+  }
+  const auto gathered = nn::dequantize(gather(table, ids), gather(ts, ids), gather(tb, ids), 8);
+  same_bits(run(gathered), want, "dequantizing gathered rows gives the dequantized table's rows");
+  same_bits(run(gather(nn::dequantize(table, ts, tb, 8), ids)), want, "gathering the dequantized table agrees");
+  auto largest_scratch = [](const TensorPtr &e) {
+    size_t largest = 0;
+    for (const auto &binding : generate(e, {genType::C}).bindings)
+      if (binding.role == BufferRole::Scratch) largest = std::max(largest, binding.numel);
+    return largest;
+  };
+  check(largest_scratch(gathered) < 80, "gathering codes first stores no float32 table");
+  check(largest_scratch(sum(nn::dequantize(table, ts, tb, 8) * tensor({16}, std::vector<float>(16, 0.5f)), {1})) == 0,
+        "a sum over dequantized codes reads them as it goes");
+  check(largest_scratch(gather(nn::dequantize(table, ts, tb, 8), ids)) >= 80,
+        "a dequantized gather table takes a stage that stores it in float32");
+
+  rejects_exactly<std::invalid_argument>([&] { nn::dequantize(q, s, b, 3); }, "a group that does not divide a row",
+                                         "dequantize: ");
+  rejects_exactly<std::invalid_argument>([&] { nn::dequantize(q, tensor({2, 4}, std::vector<float>(8)), b, 4); },
+                                         "scales of another shape", "dequantize: ");
+  rejects_exactly<std::invalid_argument>([&] { nn::dequantize(q, s, tensor({2}, {0, 0}), 4); },
+                                         "biases of another shape", "dequantize: ");
+  rejects_exactly<std::invalid_argument>([&] { nn::dequantize(q, nullptr, b, 4); }, "null scales", "dequantize: ");
+}
+
+void dequantize_reads_loaded_codes() {
+  const int rows = 32, columns = 1024, group = 64, groups = rows * columns / group;
+  std::vector<std::uint8_t> codes(rows * columns / 2);
+  for (size_t i = 0; i < codes.size(); ++i) codes[i] = static_cast<std::uint8_t>(i * 73 + i / 512);
+  std::vector<std::uint16_t> scales(groups), biases(groups);
+  for (int i = 0; i < groups; ++i) {
+    scales[i] = static_cast<std::uint16_t>(0x3C00 + (i * 29) % 0x600);
+    biases[i] = static_cast<std::uint16_t>(0xBC00 + (i * 13) % 0x700);
+  }
+  const nn::StateDict dict{{"q", packed({rows, columns}, StorageType::U4, codes)},
+                           {"s", tensor({rows, columns / group}, StorageType::BF16, scales)},
+                           {"b", tensor({rows, columns / group}, StorageType::BF16, biases)}};
+  const auto path = files / "quantized.safetensors";
+  nn::save(dict, path);
+  const auto loaded = nn::load(path, nn::HalfFloats::Keep, nn::Float32s::Keep,
+                               [](const std::string &) { return StorageType::U4; });
+  if (std::endian::native == std::endian::little && pages_in_memory(loaded.at("q")->bytes()))
+    for (const auto &[key, t] : loaded)
+      check(tensor_detail::drops_host_pages(*t), "dequantize's operand " + key + " is the file's bytes");
+  const auto from_file = nn::dequantize(loaded.at("q"), loaded.at("s"), loaded.at("b"), group);
+  const auto wide = [&](const std::string &key) {
+    const auto widened = widen(dict.at(key));
+    return std::vector<float>(widened->values().begin(), widened->values().end());
+  };
+  const auto want = dequantized(wide("q"), wide("s"), wide("b"), group);
+  same_bits(run(from_file), want, "dequantize over codes, scales and biases that load() mapped");
+  for (const auto &[key, t] : loaded) tensor_detail::drop_host_pages(*t);
+  same_bits(run(from_file), want, "dequantize over mapped operands whose pages went back");
 }
 
 TensorPtr rows_of(const TensorPtr &x, int begin, int end) {
@@ -2412,9 +2714,12 @@ int main(int argc, char **argv) {
     file_widens_other_dtypes();
     file_keeps_half_floats();
     file_rounds_float32_to_bf16();
+    file_keeps_packed_integers();
+    file_keeps_microscaling_codes();
     file_rejections();
     files_stream_their_data();
     loaded_tensors_read_the_file();
+    loaded_codes_read_the_file();
     failed_save_keeps_the_old_file();
     key_names_and_order();
     sequential_callables();
@@ -2428,6 +2733,8 @@ int main(int argc, char **argv) {
     embedding_values();
     layer_norm_values();
     rms_norm_values();
+    dequantize_values();
+    dequantize_reads_loaded_codes();
     attention_values();
     module_round_trip();
     load_is_in_place();

@@ -62,7 +62,25 @@ void check_identifier(const std::string &name, const std::string &what) {
 }
 
 const char *dtype(StorageType storage) {
-  return storage == StorageType::F32 ? "float32" : storage == StorageType::F16 ? "float16" : "bfloat16";
+  switch (storage) {
+  case StorageType::F32:
+    return "float32";
+  case StorageType::F16:
+    return "float16";
+  case StorageType::BF16:
+    return "bfloat16";
+  case StorageType::U8:
+    return "uint8";
+  case StorageType::U4:
+    return "uint4";
+  case StorageType::E2M1:
+    return "float4_e2m1fn";
+  case StorageType::E4M3:
+    return "float8_e4m3fn";
+  case StorageType::E8M0:
+    return "float8_e8m0fnu";
+  }
+  return storage_name(storage);
 }
 
 std::string shape_text(const std::vector<int> &shape) {
@@ -313,9 +331,14 @@ void export_c(const std::string &name, const CProgram &program, const fs::path &
   std::string sizes;
   for (const auto &[argument, tensor] : program.inputs) {
     const auto storage_type = tensor->storage_type();
-    parameter(storage_type == StorageType::F32 ? "const float *" : "const unsigned short *", argument,
+    const int bits = storage_bits(storage_type);
+    parameter(std::string("const ") + c_load_type(storage_type) + " *", argument,
               std::string(dtype(storage_type)) + " " + shape_text(tensor->shape) +
-                  (storage_type == StorageType::F32 ? "" : " as raw 16-bit patterns") + ", read");
+                  (storage_type == StorageType::F32 ? ""
+                   : bits == 16 ? " as raw 16-bit patterns"
+                                : " as " + std::to_string(bits) + "-bit codes" +
+                                      (bits < 8 ? ", low bits of each byte first" : "")) +
+                  ", read");
     sizes += "#define " + macro + "_" + upper(argument) + "_ELEMENTS " + std::to_string(tensor->numel()) + "\n";
   }
   for (size_t j = 0; j < results.size(); ++j) {

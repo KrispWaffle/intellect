@@ -263,13 +263,9 @@ std::string preview(const Tensor *t) {
   const StorageType type = t->storage_type();
   const auto bytes = t->bytes();
   auto element = [&](size_t i) {
-    if (type == StorageType::F32)
-      return t->values()[i];
-    std::uint16_t bits;
-    std::memcpy(&bits, bytes.data() + i * sizeof bits, sizeof bits);
-    return std::bit_cast<float>(tensor_detail::widen_bits(bits, type));
+    return std::bit_cast<float>(tensor_detail::widen_bits(tensor_detail::element_code(bytes, type, i), type));
   };
-  const size_t count = bytes.size() / storage_bytes(type);
+  const auto count = static_cast<size_t>(t->numel());
   const int shown = static_cast<int>(std::min<size_t>(count, 8));
   std::string out = type == StorageType::F32 ? "values [" : std::string(storage_name(type)) + " values [";
   for (int i = 0; i < shown; i++)
@@ -738,8 +734,7 @@ struct KernelRecord {
       put_key(out, "shape");
       put_ints(out, b.shape);
       put_key(out, "bytes");
-      out += std::to_string(static_cast<std::uint64_t>(checked_numel(b.shape)) *
-                            storage_bytes(buffer_storage(b)));
+      out += std::to_string(storage_size(buffer_storage(b), static_cast<size_t>(checked_numel(b.shape))));
       put_key(out, "source");
       out += std::to_string(b.source ? node_of(b.source) : -1);
       out += '}';

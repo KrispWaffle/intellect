@@ -53,9 +53,9 @@ publish this site with Zensical.
 
 ## Scope and defaults
 
-Inputs are contiguous float32 arrays, or f16 or bf16 arrays that kernels widen
-to float32 as they load them, with shapes fixed when you construct the
-graph. Dynamic shapes, arbitrary strides, and multi-output kernels are not
+Inputs are contiguous float32 arrays, or f16, bf16, u8, u4, e2m1, e4m3 or e8m0
+arrays that kernels widen to float32 as they load them, with shapes fixed when
+you construct the graph. Dynamic shapes, arbitrary strides, and multi-output kernels are not
 supported. CPU execution, the C backend, and `ScheduleMode::Default` are the
 defaults. CUDA and WebGPU execution are explicit. CUDA needs an enabled
 runtime, and WebGPU needs a Dawn library. CUDA and WGSL source generation work

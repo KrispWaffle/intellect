@@ -165,13 +165,15 @@ void write_page(const Page &page, const fs::path &dir) {
   for (const auto &[name, tensor] : page.weights) {
     const StorageType storage = tensor->storage_type();
     half.push_back(storage == StorageType::F32 && exact_half(tensor->values()));
+    const size_t bytes = half.back() ? static_cast<size_t>(tensor->numel()) * 2 : tensor->bytes().size();
+    const bool packed = storage_bits(storage) <= 8;
     const char *dtype = storage == StorageType::F16 || half.back() ? "F16"
                         : storage == StorageType::BF16          ? "BF16"
+                        : packed                                ? "U8"
                                                                 : "F32";
-    const size_t bytes = half.back() ? static_cast<size_t>(tensor->numel()) * 2 : tensor->bytes().size();
-    header += (header.size() > 1 ? "," : "") + json::quote(name) + ":{\"dtype\":\"" + dtype +
-              "\",\"shape\":" + shape_json(tensor->shape) + ",\"data_offsets\":[" + std::to_string(offset) + "," +
-              std::to_string(offset + bytes) + "]}";
+    header += (header.size() > 1 ? "," : "") + json::quote(name) + ":{\"dtype\":\"" + dtype + "\",\"shape\":" +
+              (packed ? "[" + std::to_string(bytes) + "]" : shape_json(tensor->shape)) + ",\"data_offsets\":[" +
+              std::to_string(offset) + "," + std::to_string(offset + bytes) + "]}";
     offset += bytes;
   }
   header += "}";

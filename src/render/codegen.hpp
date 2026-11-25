@@ -54,9 +54,25 @@ inline void require_float_globals(const KernelInfo &info, const std::string &ren
                              storage_name(info.storage[i]) + ", which its loads cannot read");
 }
 
+inline const char *c_load_type(StorageType storage) {
+  const int bits = storage_bits(storage);
+  return bits == 32 ? "float" : bits == 16 ? "unsigned short" : "unsigned char";
+}
+
+inline std::string c_element_code(const std::string &array, const std::string &index, StorageType storage) {
+  const int bits = storage_bits(storage);
+  if (bits >= 8)
+    return array + "[" + index + "]";
+  const int per_byte = 8 / bits;
+  return "(" + array + "[(" + index + ") >> " + std::to_string(std::countr_zero(unsigned(per_byte))) + "] >> (((" +
+         index + ") & " + std::to_string(per_byte - 1) + ") * " + std::to_string(bits) + ") & " +
+         std::to_string((1 << bits) - 1) + ")";
+}
+
 // Throws std::runtime_error unless name is a plain C identifier usable as a
 // symbol by every backend.
 void validate_kernel_name(const std::string &name);
+bool is_widening_function_name(const std::string &name);
 // Throws std::runtime_error describing the first malformed or unsupported IOp.
 KernelInfo validate_kernel(const Linearizer &lin,
                            const std::string &kernel_name);

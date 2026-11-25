@@ -463,12 +463,19 @@ properties.
   hooks, steps that share a recipe, and resident checkpoints.
   `nn.learning_rate`: a changed learning rate reaches the next host or
   resident step without a compile, with and without groups. `nn.module`:
-  modules, `state_dict` loads and saves, safetensors files (F16 and BF16
-  kept bit for bit and saved back, or widened as `widen()` does; on Linux,
-  where `/proc/self/pagemap` says which pages a process holds, that a loaded
-  tensor is the file's pages, that an unwritten one gives them back and a
-  written one keeps them, and that unaligned data is copied instead),
-  dropout, and
+  modules, `state_dict` loads and saves, safetensors files (F16, BF16 and
+  F8_E4M3 kept bit for bit and saved back, or widened as `widen()` does; U32,
+  U16 and U8 bytes kept as u4 or u8 codes, and U8 bytes as e2m1 or e8m0 codes,
+  when asked, each saved as U8 and read back; the refusals of both; an
+  optimizer's error for an e4m3 parameter, which names `nn::HalfFloats::Widen`,
+  and for an e2m1 one, which names only `widen()`; and on Linux, where
+  `/proc/self/pagemap` says which pages a process holds, that a loaded tensor
+  is the file's pages, codes included, that an unwritten one gives them back
+  and a written one keeps them, and that unaligned float data is copied
+  instead while codes map at any offset), `nn::dequantize` against a float32
+  host computation, gathered rows included, with no float32 copy of a
+  gathered table or of a summed matrix, and over codes and scales that `load`
+  mapped, dropout, and
   resuming a run bit for bit; it is also the worker the PyTorch module and
   dropout scripts drive. `nn.resident_training`: resident steps against host
   steps, checkpoints, the optimizer lease, lifetimes and rejected inputs.
@@ -687,7 +694,8 @@ properties.
   were. Tensors loaded from a file must leave the host once the GPU holds
   them: after a run of placed tensors in a CPU function, of a function or a
   resident function for the GPU, and of GPU kernels, the process holds under
-  half of an unwritten tensor's pages, and all of one written before or after its
+  half of an unwritten tensor's pages, u4 codes included, which must read
+  back unchanged, and all of one written before or after its
   upload, with the written values, while CUDA kernels that upload on every
   run keep every page. `execution.placement_webgpu` and `nerve.placement` run
   the same cases through Dawn and on Nerve, without the injected fault and
@@ -695,51 +703,71 @@ properties.
   `execution.cuda` runs the API on a GPU, including CUDA graph capture, replay,
   in-place updates and capture failures, and the function JIT's shared CUDA
   program: transfers, outputs, graphs and eviction.
-- `execution.storage`: f16 and bf16 inputs. `widen()` matches the formats'
-  definitions on all 65,536 patterns of each, and C and LLVM kernels copy
-  every pattern to the bits `widen()` gives, as does the maximum that 64
-  neighboring outputs take of -infinity and each pattern, also in a workgroup
-  that runs past its outputs. Each read path (elementwise,
+- `execution.storage`: f16, bf16, u8, u4, e2m1, e4m3 and e8m0 inputs.
+  `widen()` matches the formats' definitions, computed with `ldexp`, on all
+  65,536 patterns of each 16-bit type and every code of the others, and the
+  definitions give known values: e2m1's 8 is -0, e4m3's 1 is 2^-9 and its
+  0x7F and 0xFF the NaNs PyTorch widens them to, and e8m0's 0 is the float32
+  subnormal 2^-127, its 254 2^127 and its 255 the quiet NaN. C and LLVM
+  kernels copy every code to the bits `widen()`
+  gives, as does the maximum that 64 neighboring outputs take of the lowest
+  value and each code, also in a workgroup that runs past its outputs. A u4
+  and an e2m1 copy of 15 codes must read the last one alone in its byte, and
+  empty u4 and e2m1 inputs must run. `packed()` must keep its bytes, read u4
+  and e2m1 codes low nibble
+  first, and refuse a wrong byte count, a set bit past the last element and a
+  16- or 32-bit type. Each read path (elementwise,
   broadcast, an odd element count, a transposed matmul operand, a row sum, a
   row softmax, a convolution filter, a gather, a scatter table and an
   attention) runs under `Baseline` and `Default` on narrow inputs and on their
   `widen()`ed copies, with the same plan, and must give equal bits; the check
-  itself must fail for a run compiled from widened values and for a reference
-  that reads the patterns as numbers. Every backend `generate()` accepts,
+  itself must fail for a run compiled from widened values, for a reference
+  that reads the patterns as numbers, for one that reads each u4 or e2m1
+  byte's high nibble first, and for one that flushes e8m0's 2^-127 to zero.
+  Every backend `generate()` accepts,
   found by probing the `Backend` values until one is unsupported, must appear
   in the suite's table, and those that do not convert must refuse a narrow
   input with an error naming its storage. Rebinding checks the storage, and a
-  narrow tensor refuses `values()`. `jit()` runs captured narrow weights in a
+  narrow tensor refuses `values()`; a C kernel takes its u4 input as bytes
+  and refuses a u8 tensor, an e2m1 tensor and a binding sized as u8. C
+  declares e2m1, e4m3 and e8m0 inputs as bytes and widens them with
+  functions no kernel may be named after. `jit()` runs captured narrow weights in a
   borrowed and in a resident C program, read by several stages of one module,
   with the same plan and bits as on their widened copy, and returns them
-  widened; a program sizes and uploads a narrow input by its bytes and
-  refuses a float32 download of it. A narrow call input must give the bits
-  its `widen()`ed copy gives, borrowed and resident, and one function called
-  with f16, bf16 and float32 inputs of one shape must trace three plans;
-  `jit()` refuses narrow outputs and `write_back` tensors.
+  widened; a program sizes and uploads a narrow input by its bytes, 30 for
+  f16 and 5 for 9 u4 codes, and refuses a float32 download of it. A narrow
+  call input must give the bits its `widen()`ed copy gives, borrowed and
+  resident, one function called with each narrow type and float32 inputs of
+  one shape must trace eight plans, and the compile search must trace an
+  odd-length u4 call input with its values; `jit()` refuses narrow outputs
+  and `write_back` tensors. A tensor of each narrow type that `nn::load`
+  mapped must be the file's pages and must give `widen()`'s bits through
+  every kernel, as must 4,097 u4 or e2m1 codes mapped at an odd offset, while
+  a mapped u4 or e2m1 tensor with a set bit past its last code is refused.
   `execution.storage_cuda` runs the same binary on
-  a GPU: the 65,536-pattern copies, and the read paths under both modes, each
+  a GPU: the copies of every code, the mapped tensors, which must also give
+  back most of their host pages and widen unchanged on the host after the
+  upload, and the read paths under both modes, each
   also required to take its CUDA form under `Default` (shared tiles for the
   matmul, `CudaTreeRow` for the softmax, `CudaScatter` for the scatter) and to
   write every element past the device poison; borrowed and resident `jit()`
-  on captured narrow weights and narrow call inputs; rebinding, which must
-  upload a tensor that
+  on captured narrow weights and narrow call inputs; rebinding of a bf16, a
+  u4, an e2m1, an e4m3 and an e8m0 input, which must upload a tensor that
   differs only in its last element; the refusal of float spans and device
   buffers; tuning of a bf16 matmul, which must measure both candidates and
   keep the bits; and a schedule search of a bf16 mat-vec, whose `Baseline`
   result keeps the bits. `nerve.storage` runs it on Nerve, without the
   tuning and search Nerve does not run, and requires each kernel to give the
   CUDA run's bits. `execution.storage_webgpu` runs it through Dawn: the
-  65,536-pattern copies, the read paths under both modes, borrowed and
+  copies of every code, the mapped tensors, the read paths under both modes, borrowed and
   resident `jit()` on captured narrow weights and narrow call inputs,
   rebinding, and the refusal of
   float spans, with every output written past a poisoned output buffer. Its
   read paths add a fused attention whose queries, keys and values are one
   bf16 or f16 tensor, which must run as a `WgslAttention` stage under
-  `Default`, and a convolution, which must widen its filter into workgroup
-  memory in both modes, and a WebGPU program must read a 30-byte f16 upload
-  and refuse a
-  float32 download of it.
+  `Default`, and a convolution, which must widen an f16 or bf16 filter into
+  workgroup memory in both modes, and a WebGPU program must read a 30-byte f16
+  upload and a 5-byte u4 one and refuse a float32 download of either.
 - `execution.program_forest`: optimizing a forest of roots, with shared and
   duplicate roots, deep chains without recursion, and the caller's graph left
   unchanged. It also draws 400 random forests from seed 20261122 (`--seed`
@@ -753,10 +781,11 @@ properties.
   copies and validation, on C and in CUDA and WGSL source.
   `execution.program_storage`: the storage plan that gives each value a slot
   for its lifetime, and readback that rejects an overwritten value.
-  `execution.c_export`: `intellect export` writes an inference program (f16
-  and bf16 inputs, math functions, sums split into partials and into lanes,
-  a matmul whose lanes take two rows, an input no stage reads, results that
-  are an input or repeat another, an empty result, swapped and unchanged
+  `execution.c_export`: `intellect export` writes an inference program (f16,
+  bf16 and u4 inputs, a u4 weight, math functions, sums split into partials
+  and into lanes, a matmul whose lanes take two rows, an input no stage
+  reads, results that are an input or repeat another, an empty result,
+  swapped and unchanged
   state) and an Adam step with dropout as C. Every GCC and clang on `PATH`
   builds each with only the export folder on its include path, at the C
   export's sets of flags ([C export](c-export.md#same-results-as-intellect)),
@@ -844,7 +873,8 @@ properties.
   load and fails then under `INTELLECT_REQUIRE_WEBGPU_TESTS`.
   `webgpu.export`: the files `export_webgpu` writes, its float16
   rules, f16 and bf16 inputs written with their own dtype and bits (an odd
-  element count included) and refused as runtime inputs or state, state,
+  element count included), u8, u4, e2m1, e4m3 and e8m0 inputs written as
+  their U8 bytes with their element counts, narrow inputs refused as runtime inputs or state, state,
   runtime inputs and the cap of 8 storage buffers per stage.
   `webgpu.export_cli`: `intellect export` moves what a program wrote into
   `-o` and fails when it wrote nothing. `webgpu.dawn_release`: intellect
@@ -866,9 +896,11 @@ properties.
   `tests/webgpu/test_browser.py` computes. Its values make every float32 sum
   exact, so the comparison needs no tolerance. It also exports kernels that
   copy all 65,536 f16 and all 65,536 bf16 patterns, one whose four outputs per
-  f16 pattern read it from workgroup memory, and one that multiplies
-  an odd-length bf16 weight by a page's input; the page reports outputs as
-  float32 bits, and each pattern must widen to the bits the formats'
+  f16 pattern read it from workgroup memory, one that multiplies
+  an odd-length bf16 weight by a page's input, and ones that copy all 256 u8
+  codes, 17 u4 codes in 9 bytes, all 16 e2m1 codes, and all 256 e4m3 and
+  e8m0 codes; the page reports outputs as
+  float32 bits, and each code must widen to the bits the formats'
   definitions give. The page posts its outputs and
   its device's adapter to the test's HTTP server, so the test needs only
   Python's standard library. Set the browser with
@@ -877,19 +909,21 @@ properties.
   passes only when the page reports an adapter that is not a fallback. The
   page also loads a kernel whose weight is missing and checks that the load
   fails and leaves no error scope on the device. The test also checks that it
-  rejects an output one ulp off (in the rows, an f16 NaN pattern and a bf16
-  subnormal), a page that never reports, and the same page on SwiftShader.
+  rejects an output one ulp off (in the rows, an f16 NaN pattern, a bf16
+  subnormal, the last u4 code, e2m1's -0, an e4m3 NaN and e8m0's 2^-127), a page that never reports, and the same page on SwiftShader.
 - `webgpu.loader`: loads a kernel's weights through `intellect-webgpu.js`
   under Node.js, with a device that records what each buffer receives and a
   fetch that delivers the file in pieces of 7 bytes to the whole file. Each
   weight must arrive with its bits: float32 tensors larger than the loader's
-  staging array, a float32 weight the export stored as float16 widened, f16
-  and an odd-length bf16 weight padded to a whole word. Every read must find
+  staging array, a float32 weight the export stored as float16 widened, f16,
+  and an odd-length bf16 weight and 9 u4 codes padded to a whole word, and the
+  same 5 bytes as 9 e2m1 codes or 5 e4m3 or e8m0 codes. Every read must find
   the bytes before it written to buffers already, but for one staging array
   and one piece, so a loader that holds the whole file fails. Without a
   `Content-Length`, progress must count toward the size the header gives. A
   missing weight, a weight of another storage, one larger or smaller than its
-  buffer, a bf16 weight an element short of its buffer's count, a truncated file, an unsupported dtype, a reversed or partial byte
+  buffer, a bf16 weight an element short of its buffer's count, a u4 weight two
+  codes short, a U8 weight for a float32 buffer, a truncated file, an unsupported dtype, a reversed or partial byte
   range, a write the device reports failing and a write that throws must each
   be refused by name, with no error scope left pushed. A manifest from before
   element counts must still load.

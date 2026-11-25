@@ -149,6 +149,17 @@ TensorPtr layer_norm(const TensorPtr &x, const std::vector<int> &normalized_shap
 // trailing axes that normalized_shape names. eps nullopt is float32's epsilon.
 TensorPtr rms_norm(const TensorPtr &x, const std::vector<int> &normalized_shape,
                    const TensorPtr &weight = nullptr, std::optional<float> eps = std::nullopt);
+// MLX's affine dequantization: element j of q [..., n] times scales[..., j /
+// group] plus biases[..., j / group], in float32, where q holds codes such as a
+// U4 ARRAY and scales and biases [..., n / group] one value per group of group
+// consecutive elements. Null biases add nothing, which makes it NVFP4's and
+// MXFP8's block scaling: E2M1 codes with E4M3 scales in groups of 16, and E4M3
+// values with E8M0 scales in groups of 32. A gather table or matmul
+// operand that is an expression takes a stage of its own that stores float32,
+// so gather q, scales and biases and dequantize the gathered rows, which keeps
+// the table packed; a reduction such as sum(dequantize(...) * x, {1}) reads
+// the codes as it goes.
+TensorPtr dequantize(const TensorPtr &q, const TensorPtr &scales, const TensorPtr &biases, int group);
 // torch.nn.functional.dropout. In training with 0 < p < 1 it is x * mask,
 // where mask is 0 where stateless_uniform(seed, x's shape) < p and 1 / (1 - p)
 // elsewhere. The kernel computes it. seed is a new one-element ARRAY that

@@ -20,6 +20,9 @@ collapsed. -->
 
     - `CudaOpGradient` is now `CustomGradient`, the rule type that
       `custom_gradient()` takes. ([#318](https://github.com/KrispWaffle/intellect/pull/318))
+    - `storage_bytes(type)` is gone, since a u4 element is half a byte:
+      `storage_size(type, count)` gives the bytes `count` elements take, and
+      `storage_bits(type)` the bits of one.
     - `webgpu_export_directory()` is now `export_directory()`, since `intellect
       export` also writes C. ([#288](https://github.com/KrispWaffle/intellect/pull/288))
     - The CPU JIT compiles C, assembly and LLVM IR kernels with clang only. GCC
@@ -84,6 +87,30 @@ collapsed. -->
 
     ### Added
 
+    - **e2m1, e4m3 and e8m0 inputs:** `packed()` keeps the element and scale
+      formats NVFP4 and MXFP8 weights are built from: `StorageType::E2M1`, 4-bit
+      floats two to a byte in NVFP4's order, `E4M3`, PyTorch's
+      `float8_e4m3fn`, and `E8M0`, a power of two a byte. Every one of their
+      values is a float32, and C, LLVM, CUDA, Nerve and WGSL kernels widen each
+      exactly as they load it, so scales stay ordinary float32 graph math.
+      `nn::load` keeps F8_E4M3 tensors as e4m3, and U8 tensors as e2m1 codes or
+      e8m0 scales when its `integers` callback names them, since the file does
+      not say, so Inkling-2-Mini's NVFP4 and MXFP8 experts load at their own
+      size, mapped from the file like the u4 codes; `nn::save` writes them back as F8_E4M3 and U8, and `export_webgpu`
+      writes them for the page to upload unchanged.
+    - **u8 and u4 inputs:** `packed(shape, StorageType::U4, bytes)` makes an input
+      that keeps 4-bit unsigned integers two to a byte, low nibble first as MLX
+      packs them, and `StorageType::U8` one to a byte. C, LLVM, CUDA, Nerve and
+      WGSL kernels widen each to its integer value as they load it, `nn::save`
+      writes them as U8 bytes, and `export_webgpu` writes them for the page to
+      upload unchanged. `nn::load(path, halves, floats, integers)` keeps an
+      unsigned-integer tensor's bytes as u8 or u4 codes when `integers` asks,
+      so MLX's U32 words load as u4 weights, mapped from the file like F16 and
+      BF16 and given back to the OS once a GPU holds them, and `nn::dequantize(q, scales,
+      biases, group)` computes MLX's affine dequantization in float32. A decode
+      step reads the codes where it uses them, so 4-bit weights stream an eighth
+      of float32's bytes plus their scales and biases, and `examples/webgpu/smollm.hpp`
+      runs weights stored under MLX's names.
     - **`export_c`** writes a whole program as C source, a header and a weights
       file that any C99 compiler builds with no intellect header or library, for
       a C or C++ application to ship: inputs and results are named pointer

@@ -284,6 +284,33 @@ int main(int argc, char **argv) {
       check(message.find("bf16") != std::string::npos, what + " names the storage: " + message);
     };
     refused([&] { export_webgpu(narrow_kernel, dir, {{"w", bf}}); }, "a bf16 runtime input");
+
+    const std::vector<std::uint8_t> u4_bytes{0x21, 0x43, 0x05}, u8_bytes{7, 0, 255}, e2m1_bytes{0x8F, 0x19, 0x07},
+        e4m3_bytes{0x7F, 0x80, 0x01}, e8m0_bytes{0, 127, 255};
+    auto q4 = packed({5}, StorageType::U4, u4_bytes), q8 = packed({3}, StorageType::U8, u8_bytes);
+    auto e2m1 = packed({5}, StorageType::E2M1, e2m1_bytes), e4m3 = packed({3}, StorageType::E4M3, e4m3_bytes),
+         e8m0 = packed({3}, StorageType::E8M0, e8m0_bytes);
+    export_webgpu(generate((q4 + e2m1) * nx + sum(q8) + sum(e4m3) + sum(e8m0), {genType::WGSL, "packed"}), dir,
+                  {{"x", nx}});
+    const auto packed_meta = json::parse(read(dir / "packed.json"));
+    const auto packed_tensors = parse_safetensors(read(dir / "packed.safetensors"));
+    std::map<std::string, const json::Value *> packed_by_storage;
+    for (const auto &b : member(packed_meta, "buffers").items)
+      if (const auto *storage = b.find("storage")) packed_by_storage[storage->text] = &b;
+    check(packed_by_storage.size() == 5, "the u4, u8, e2m1, e4m3 and e8m0 inputs name their storage");
+    auto kept_bytes = [&](const std::string &key, const std::vector<std::uint8_t> &bytes, size_t elements) {
+      const auto &b = *packed_by_storage.at(key);
+      check(member(b, "bytes").number == 4 && member(b, "elements").number == elements,
+            key + " buffer holds its bytes padded to a word and names its element count");
+      const auto &weight = member(b, "weight").text;
+      check(member(member(packed_tensors.header, weight), "dtype").text == "U8", key + " is stored as U8 bytes");
+      check(packed_tensors.bytes(weight) == std::string(bytes.begin(), bytes.end()), key + " keeps its bytes");
+    };
+    kept_bytes("u4", u4_bytes, 5);
+    kept_bytes("u8", u8_bytes, 3);
+    kept_bytes("e2m1", e2m1_bytes, 5);
+    kept_bytes("e4m3", e4m3_bytes, 3);
+    kept_bytes("e8m0", e8m0_bytes, 3);
     refused([&] { export_webgpu("bad", sum(bf), {{bf, bf + tensor(1.0f)}}, dir); }, "a bf16 state");
 
     auto step = tensor({1}, {0});

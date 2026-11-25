@@ -10,6 +10,7 @@
 #include <span>
 #include <string>
 #include <utility>
+#include <variant>
 #include <vector>
 
 enum class Op {
@@ -96,14 +97,42 @@ enum class Backend {
 };
 using genType = Backend;
 
-// How an ARRAY holds its elements. Every kernel load of an F16 or BF16 element
-// widens it exactly to float32, so all arithmetic stays float32: no operation
-// produces F16 or BF16, only an ARRAY built from 16-bit patterns holds them.
-enum class StorageType : std::uint8_t { F32, F16, BF16 };
-constexpr std::size_t storage_bytes(StorageType type) {
-  return type == StorageType::F32 ? 4 : 2;
+// How an ARRAY holds its elements. Every kernel load of a narrow element, any
+// type but F32, widens it exactly to float32, so all arithmetic stays float32:
+// no operation produces a narrow type, only an ARRAY built from its codes
+// holds one. U8 and U4 hold unsigned integers, which widen to their values.
+// E2M1, E4M3 and E8M0 are the OCP microscaling element and scale formats that
+// NVFP4 and MXFP8 build on, and every code's value is a float32:
+// - E2M1: sign, 2 exponent bits, 1 mantissa bit; +-0, 0.5, 1, 1.5, 2, 3, 4, 6.
+// - E4M3: sign, 4 exponent bits, 3 mantissa bits, bias 7, PyTorch's
+//   float8_e4m3fn: no infinity, and NaN where the other 7 bits are all ones,
+//   which widens to the sign and 0x7FF00000, as PyTorch widens it.
+// - E8M0: 2^(code - 127), so 0 widens to the float32 subnormal 2^-127, and 255
+//   is NaN, which widens to 0x7FC00000.
+enum class StorageType : std::uint8_t { F32, F16, BF16, U8, U4, E2M1, E4M3, E8M0 };
+constexpr int storage_bits(StorageType type) {
+  switch (type) {
+  case StorageType::F32:
+    return 32;
+  case StorageType::F16:
+  case StorageType::BF16:
+    return 16;
+  case StorageType::U8:
+  case StorageType::E4M3:
+  case StorageType::E8M0:
+    return 8;
+  case StorageType::U4:
+  case StorageType::E2M1:
+    return 4;
+  }
+  return 0;
 }
-// "f32", "f16" or "bf16".
+// The bytes count elements take. Types narrower than a byte pack low bits
+// first: element i of a U4 or E2M1 ARRAY is bits (i & 1) * 4 of byte i >> 1.
+constexpr std::size_t storage_size(StorageType type, std::size_t count) {
+  return (count * static_cast<std::size_t>(storage_bits(type)) + 7) / 8;
+}
+// "f32", "f16", "bf16", "u8", "u4", "e2m1", "e4m3" or "e8m0".
 const char *storage_name(StorageType type);
 
 struct Tensor;
@@ -112,8 +141,8 @@ namespace tensor_detail {
 // A copy of an op node that reads other sources.
 std::shared_ptr<Tensor> with_sources(const Tensor &node, std::vector<std::shared_ptr<Tensor>> src);
 // An ARRAY of type whose storage is bytes of file, which it keeps mapped:
-// its elements in host order, aligned for the type, and at least one. Throws
-// std::logic_error for other bytes.
+// its elements in host order, aligned for the type, at least one, and packed
+// as packed() requires. Throws std::logic_error for other bytes.
 std::shared_ptr<Tensor> mapped(std::vector<int> shape, StorageType type, std::span<std::byte> bytes,
                                std::shared_ptr<const MappedFile> file);
 // For a device that keeps the copy it just made of array's storage: asks the
@@ -179,8 +208,10 @@ struct Tensor : std::enable_shared_from_this<Tensor> {
   // An ARRAY holding values, which must have checked_numel(shape_) elements.
   Tensor(std::vector<int> shape_, std::vector<float> values);
   // An ARRAY holding checked_numel(shape_) F16 or BF16 bit patterns, kept as
-  // given. Throws std::invalid_argument for StorageType::F32 or another count.
+  // given. Throws std::invalid_argument for another type or count.
   Tensor(std::vector<int> shape_, StorageType type, std::vector<std::uint16_t> bits);
+  // packed()'s ARRAY, which throws as packed() documents.
+  Tensor(std::vector<int> shape_, StorageType type, std::vector<std::uint8_t> bytes);
   // A CONST scalar.
   Tensor(float value);
   // An op node over src with no storage; the caller sets any op metadata.
@@ -190,23 +221,23 @@ struct Tensor : std::enable_shared_from_this<Tensor> {
   // element_count(shape), which may exceed INT_MAX for a node nothing stores.
   // It throws only after shape is set to an invalid one.
   std::int64_t numel() const;
-  // F32, except for an ARRAY built from 16-bit patterns. Fixed at
-  // construction.
+  // F32, except for an ARRAY built from narrow codes. Fixed at construction.
   StorageType storage_type() const { return stored; }
   // An ARRAY holding numel() elements of its storage type. False for other
   // ops and for an ARRAY placeholder, Tensor(Op::ARRAY, shape), which
   // allocates nothing; a zero-element placeholder is an empty array.
   bool has_storage() const;
   // float32 ARRAY storage, read by kernels on every run; both throw
-  // std::logic_error unless has_storage(), and for an F16 or BF16 ARRAY,
-  // which is immutable: read its bytes() or widen() it. The writable overload
+  // std::logic_error unless has_storage(), and for a narrow ARRAY, which is
+  // immutable: read its bytes() or widen() it. The writable overload
   // increments version, as does every other way intellect hands out writable
   // storage (an optimizer's in-place update), so an executor that keeps inputs
   // on a device re-uploads one only after it may have changed.
   std::span<float> values();
   std::span<const float> values() const;
-  // ARRAY storage of any type, numel() * storage_bytes(storage_type()) bytes
-  // in host order. Throws std::logic_error unless has_storage().
+  // ARRAY storage of any type, storage_size(storage_type(), numel()) bytes,
+  // 16- and 32-bit elements in host order. Throws std::logic_error unless
+  // has_storage().
   std::span<const std::byte> bytes() const;
   mutable std::uint64_t version = 0;
   // Prints generate()'s source; NOOPT=TRUE disables optimization only.
@@ -228,7 +259,9 @@ private:
   Tensor(const Tensor &) = default;
   StorageType stored = StorageType::F32;
   std::vector<float> storage;
-  std::vector<std::uint16_t> narrow;
+  // 16-bit patterns stay in the vector they were moved in with.
+  std::variant<std::vector<std::uint8_t>, std::vector<std::uint16_t>> narrow;
+  std::span<const std::byte> narrow_bytes() const;
   struct InFile {
     std::shared_ptr<const MappedFile> file;
     std::span<std::byte> bytes;
@@ -288,13 +321,23 @@ std::shared_ptr<Tensor> tensor(float value);
 std::shared_ptr<Tensor> tensor(std::vector<int> shape, std::vector<float> values);
 std::shared_ptr<Tensor> tensor(std::vector<int> shape, StorageType type,
                                std::vector<std::uint16_t> bits);
+// An ARRAY of a type of 8 bits or fewer, such as U8 or U4, holding bytes as
+// given: storage_size(type, numel) of them, packed as storage_size() says.
+// Throws std::invalid_argument for a wider type, another byte count, or a set
+// bit past the last element, so equal bytes mean equal tensors.
+std::shared_ptr<Tensor> packed(std::vector<int> shape, StorageType type,
+                               std::vector<std::uint8_t> bytes);
 // A new float32 ARRAY holding each element of array widened exactly, as every
 // kernel load of it does: subnormals, -0, infinities and NaN payloads keep
 // their values. Returns array itself when it holds float32. Throws
 // std::invalid_argument unless array is an ARRAY with storage.
 std::shared_ptr<Tensor> widen(const std::shared_ptr<Tensor> &array);
 namespace tensor_detail {
-std::uint32_t widen_bits(std::uint16_t bits, StorageType type);
+std::uint32_t element_code(std::span<const std::byte> bytes, StorageType type, std::size_t i);
+std::uint32_t widen_bits(std::uint32_t code, StorageType type);
+constexpr bool kept_by_half_floats(StorageType type) {
+  return type == StorageType::F16 || type == StorageType::BF16 || type == StorageType::E4M3;
+}
 }
 // Says where a jit() function keeps an ARRAY tensor, such as a model's weight:
 // the function runs each operation that reads it on that device, and a model
@@ -419,7 +462,7 @@ TensorPtr custom_gradient(const TensorPtr &output, std::vector<TensorPtr> inputs
                           CustomGradient rule);
 // op over inputs as one stage of output_shape that only CUDA and Nerve run;
 // other backends refuse it at generate(). Every input must hold at least one
-// element and be computed or a float32 ARRAY (not a CONST, nor f16 or bf16),
+// element and be computed or a float32 ARRAY (not a CONST, nor narrow),
 // and every output dimension must be at least 1. gradients() through it calls
 // gradient, and without one throws when a requested parameter lies below it.
 TensorPtr cuda_op(CudaOp op, std::vector<TensorPtr> inputs, std::vector<int> output_shape,

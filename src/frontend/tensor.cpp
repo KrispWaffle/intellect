@@ -266,6 +266,10 @@ std::shared_ptr<Tensor> tensor(std::vector<int> shape, StorageType type,
                                std::vector<std::uint16_t> bits) {
   return std::make_shared<Tensor>(std::move(shape), type, std::move(bits));
 }
+std::shared_ptr<Tensor> packed(std::vector<int> shape, StorageType type,
+                               std::vector<std::uint8_t> bytes) {
+  return std::make_shared<Tensor>(std::move(shape), type, std::move(bytes));
+}
 
 const char *storage_name(StorageType type) {
   switch (type) {
@@ -275,22 +279,67 @@ const char *storage_name(StorageType type) {
     return "f16";
   case StorageType::BF16:
     return "bf16";
+  case StorageType::U8:
+    return "u8";
+  case StorageType::U4:
+    return "u4";
+  case StorageType::E2M1:
+    return "e2m1";
+  case StorageType::E4M3:
+    return "e4m3";
+  case StorageType::E8M0:
+    return "e8m0";
   }
   return "an unknown storage type";
 }
 
-std::uint32_t tensor_detail::widen_bits(std::uint16_t bits, StorageType type) {
-  if (type == StorageType::BF16)
-    return std::uint32_t(bits) << 16;
-  if (type != StorageType::F16)
-    throw std::logic_error(std::string("widen_bits of ") + storage_name(type) + " storage");
-  const std::uint32_t sign = std::uint32_t(bits & 0x8000) << 16, exponent = (bits >> 10) & 0x1F,
-                      mantissa = bits & 0x3FF;
-  if (exponent == 0)
-    return sign | std::bit_cast<std::uint32_t>(static_cast<float>(mantissa) * 0x1p-24f);
-  if (exponent == 0x1F)
-    return sign | 0x7F800000 | mantissa << 13;
-  return sign | (exponent + 112) << 23 | mantissa << 13;
+std::uint32_t tensor_detail::element_code(std::span<const std::byte> bytes, StorageType type, size_t i) {
+  const int bits = storage_bits(type);
+  if (bits <= 8)
+    return std::to_integer<std::uint32_t>(bytes[i * bits / 8]) >> (i * bits % 8) & (0xFFu >> (8 - bits));
+  if (bits == 16) {
+    std::uint16_t code;
+    std::memcpy(&code, bytes.data() + i * sizeof code, sizeof code);
+    return code;
+  }
+  std::uint32_t code;
+  std::memcpy(&code, bytes.data() + i * sizeof code, sizeof code);
+  return code;
+}
+
+std::uint32_t tensor_detail::widen_bits(std::uint32_t code, StorageType type) {
+  switch (type) {
+  case StorageType::F32:
+    return code;
+  case StorageType::BF16:
+    return code << 16;
+  case StorageType::F16: {
+    const std::uint32_t sign = (code & 0x8000) << 16, exponent = (code >> 10) & 0x1F, mantissa = code & 0x3FF;
+    if (exponent == 0)
+      return sign | std::bit_cast<std::uint32_t>(static_cast<float>(mantissa) * 0x1p-24f);
+    if (exponent == 0x1F)
+      return sign | 0x7F800000 | mantissa << 13;
+    return sign | (exponent + 112) << 23 | mantissa << 13;
+  }
+  case StorageType::U8:
+  case StorageType::U4:
+    return std::bit_cast<std::uint32_t>(static_cast<float>(code));
+  case StorageType::E2M1: {
+    const std::uint32_t sign = (code & 8) << 28, magnitude = code & 7;
+    return sign | ((code & 6) ? (magnitude << 22) + (126u << 23) : magnitude * 0x3F000000u);
+  }
+  case StorageType::E4M3: {
+    const std::uint32_t sign = (code & 0x80) << 24, magnitude = code & 0x7F;
+    if (magnitude == 0x7F)
+      return sign | 0x7FF00000;
+    if (code & 0x78)
+      return sign | ((magnitude << 20) + (120u << 23));
+    return sign | std::bit_cast<std::uint32_t>(static_cast<float>(magnitude) * 0x1p-9f);
+  }
+  case StorageType::E8M0:
+    return code << 23 | (code == 0 || code == 255 ? 0x400000u : 0);
+  }
+  throw std::logic_error(std::string("widen_bits of ") + storage_name(type) + " storage");
 }
 
 std::shared_ptr<Tensor> widen(const std::shared_ptr<Tensor> &array) {
@@ -300,11 +349,9 @@ std::shared_ptr<Tensor> widen(const std::shared_ptr<Tensor> &array) {
   if (type == StorageType::F32)
     return array;
   const auto bytes = array->bytes();
-  std::vector<float> values(bytes.size() / sizeof(std::uint16_t));
+  std::vector<float> values(static_cast<size_t>(array->numel()));
   for (size_t i = 0; i < values.size(); i++) {
-    std::uint16_t bits;
-    std::memcpy(&bits, bytes.data() + i * sizeof bits, sizeof bits);
-    const std::uint32_t wide = tensor_detail::widen_bits(bits, type);
+    const std::uint32_t wide = tensor_detail::widen_bits(tensor_detail::element_code(bytes, type, i), type);
     std::memcpy(&values[i], &wide, sizeof wide);
   }
   return tensor(array->shape, std::move(values));
@@ -387,7 +434,7 @@ Tensor::Tensor(std::vector<int> shape_, std::vector<float> values)
 Tensor::Tensor(std::vector<int> shape_, StorageType type, std::vector<std::uint16_t> bits)
     : Tensor(Op::ARRAY, std::move(shape_)) {
   checked_numel(shape);
-  if (type != StorageType::F16 && type != StorageType::BF16)
+  if (storage_bits(type) != 16)
     throw std::invalid_argument(std::string("a tensor of 16-bit patterns needs f16 or bf16 "
                                             "storage, not ") + storage_name(type));
   if (bits.size() != static_cast<size_t>(numel()))
@@ -396,6 +443,24 @@ Tensor::Tensor(std::vector<int> shape_, StorageType type, std::vector<std::uint1
                                 " values, got " + std::to_string(bits.size()));
   stored = type;
   narrow = std::move(bits);
+}
+
+Tensor::Tensor(std::vector<int> shape_, StorageType type, std::vector<std::uint8_t> bytes)
+    : Tensor(Op::ARRAY, std::move(shape_)) {
+  const auto count = static_cast<size_t>(checked_numel(shape));
+  const int bits = storage_bits(type);
+  if (bits > 8)
+    throw std::invalid_argument(std::string("packed() needs a storage type of 8 bits or fewer, not ") +
+                                storage_name(type));
+  if (bytes.size() != storage_size(type, count))
+    throw std::invalid_argument("packed() of shape " + shape_to_str(shape) + " needs " +
+                                std::to_string(storage_size(type, count)) + " bytes of " + storage_name(type) +
+                                ", got " + std::to_string(bytes.size()));
+  if (const size_t used = count * bits % 8; used && bytes.back() >> used)
+    throw std::invalid_argument(std::string("packed(): the bits past the last ") + storage_name(type) +
+                                " element of the last byte must be zero");
+  stored = type;
+  narrow = std::move(bytes);
 }
 static const std::shared_ptr<Tensor> &operand(const std::shared_ptr<Tensor> &a,
                                               const char *what) {
@@ -431,9 +496,12 @@ static std::shared_ptr<Tensor> make_binary_op(Op opcode,
 std::int64_t Tensor::numel() const { return element_count(shape); }
 
 bool Tensor::has_storage() const {
-  const size_t held = in_file ? in_file->bytes.size() / storage_bytes(stored)
-                              : stored == StorageType::F32 ? storage.size() : narrow.size();
-  return op == Op::ARRAY && held == static_cast<size_t>(numel());
+  if (op != Op::ARRAY)
+    return false;
+  const size_t held = in_file                      ? in_file->bytes.size()
+                      : stored == StorageType::F32 ? storage.size() * sizeof(float)
+                                                   : narrow_bytes().size();
+  return held == storage_size(stored, static_cast<size_t>(numel()));
 }
 
 std::span<const float> Tensor::values() const {
@@ -442,7 +510,7 @@ std::span<const float> Tensor::values() const {
                            op_to_str(op));
   if (stored != StorageType::F32)
     throw std::logic_error(std::string("values() of a ") + storage_name(stored) +
-                           " ARRAY, which holds 16-bit patterns: read bytes(), or "
+                           " ARRAY, which holds no float32 values: read bytes(), or "
                            "widen() it to float32");
   if (!has_storage())
     throw std::logic_error("values() of an ARRAY placeholder without storage");
@@ -458,8 +526,11 @@ std::span<const std::byte> Tensor::bytes() const {
     throw std::logic_error("bytes() of an ARRAY placeholder without storage");
   if (in_file)
     return in_file->bytes;
-  return stored == StorageType::F32 ? std::as_bytes(std::span(storage))
-                                    : std::as_bytes(std::span(narrow));
+  return stored == StorageType::F32 ? std::as_bytes(std::span(storage)) : narrow_bytes();
+}
+
+std::span<const std::byte> Tensor::narrow_bytes() const {
+  return std::visit([](const auto &codes) { return std::as_bytes(std::span(codes)); }, narrow);
 }
 
 std::span<float> Tensor::values() {
@@ -474,10 +545,12 @@ std::shared_ptr<Tensor> tensor_detail::mapped(std::vector<int> shape, StorageTyp
                                               std::span<std::byte> bytes,
                                               std::shared_ptr<const MappedFile> file) {
   auto array = std::make_shared<Tensor>(Op::ARRAY, std::move(shape));
-  const size_t size = storage_bytes(type);
-  if (!file || bytes.empty() || bytes.size() != static_cast<size_t>(array->numel()) * size ||
-      reinterpret_cast<std::uintptr_t>(bytes.data()) % size)
-    throw std::logic_error("mapped() needs the aligned bytes of a nonempty tensor in a mapped file");
+  const size_t count = static_cast<size_t>(array->numel()), used = count * storage_bits(type) % 8;
+  if (!file || bytes.empty() || bytes.size() != storage_size(type, count) ||
+      reinterpret_cast<std::uintptr_t>(bytes.data()) % storage_size(type, 1) ||
+      (used && std::to_integer<unsigned>(bytes.back()) >> used))
+    throw std::logic_error("mapped() needs the aligned bytes of a nonempty tensor in a mapped file, "
+                           "zero past its last element");
   array->stored = type;
   array->in_file = {std::move(file), bytes, false};
   return array;

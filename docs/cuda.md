@@ -285,7 +285,8 @@ allocation, described by `shape()`, `dtype()`, `numel()` and `byte_size()`.
   scratch.
 
 Aliasing follows the generated signatures: inputs are `const float *__restrict__`
-(`const unsigned short *__restrict__` for f16 and bf16) and never written during
+(`const unsigned short *__restrict__` for f16 and bf16, `const unsigned char
+*__restrict__` for u8, u4, e2m1, e4m3 and e8m0) and never written during
 a launch; scratch and output are plain `float *`, so scratch slot reuse stays
 unrestricted. Callers launching source directly must also keep inputs disjoint
 from writable storage.
@@ -294,11 +295,11 @@ There are no views, imported pointers, external streams or device-backed Tensors
 Shape specialization still uses a host tensor, like `shape_input` above, unless
 the kernel is [hand-written](#hand-written-kernels).
 
-Device buffers hold float32, so a kernel with an f16 or bf16 input refuses
+Device buffers hold float32, so a kernel with a narrow input refuses
 `run_device` with `std::invalid_argument` naming the input's storage; run it on
 its host tensor, or `widen()` the tensor before compiling. Narrow device buffers
 would hold nothing a run does not keep already: every kernel writes float32, and
-an f16 or bf16 tensor never changes, so with `reuse_device_buffers`, the
+a narrow tensor never changes, so with `reuse_device_buffers`, the
 default, a run uploads it once and then [skips it](#unchanged-inputs).
 
 ### Synchronization
@@ -978,27 +979,32 @@ complete example, legality rules and measurements.
 
 Empty-domain sum/mean keep their scalar lowering. There is no tensor-core path.
 CUDA follows the CPU contract: contiguous, shape-specialized float32, with no
-dynamic shapes or other dtypes, apart from f16 and bf16 inputs.
+dynamic shapes or other dtypes, apart from narrow inputs.
 
-### f16 and bf16 inputs
+### Narrow inputs
 
-An [f16 or bf16 input](operations.md#f16-and-bf16-inputs) is a
-`const unsigned short *__restrict__` parameter, and every read of it widens the
-element exactly to float32: an IR load, a shared tile fill (so shared memory
-holds float32), a [row group](performance.md#cuda-row-groups) and a scatter.
-The source defines `intellect_bf16` or `intellect_f16` for this only when an
+An [f16 or bf16 input](operations.md#narrow-inputs) is a
+`const unsigned short *__restrict__` parameter, and a u8, u4, e2m1, e4m3 or
+e8m0 input a `const unsigned char *__restrict__` one, and every read of it
+widens the element exactly to float32: an IR load, a shared tile fill (so
+shared memory holds float32), a [row group](performance.md#cuda-row-groups)
+and a scatter. The source defines `intellect_bf16`, `intellect_f16`,
+`intellect_e2m1`, `intellect_e4m3` or `intellect_e8m0` for this only when an
 input needs it, so a float32 kernel's source, and its NVRTC cache entry, do not
 change. bf16 widens with a shift. f16 widens with integer operations and one
 `__fmul_rn` by 2^112, as generated C does, not PTX `cvt.f32.f16`: on an
 RTX 5070 that instruction returned `0x7fffffff` for all 2,046 f16 NaN
-patterns, dropping their sign and payload.
+patterns, dropping their sign and payload. A u8 element converts from its
+byte, and a u4 element from its byte shifted and masked. e2m1, e4m3 and e8m0
+widen as generated C does, from the byte, or for e2m1 the byte shifted and
+masked.
 
-A run uploads the input's 2-byte elements. Such a tensor is immutable and its
+A run uploads the input's bytes. Such a tensor is immutable and its
 `version` stays 0, so with `reuse_device_buffers` it
 [uploads once](#unchanged-inputs) per binding. `bind_input` takes a Tensor of the same
 storage type, not a float span, and `run_device` refuses the kernel. In a
-program, such as a `jit()` function's, the input's value takes 2 bytes an
-element; a float32 download of it is refused, and a function that returns it
+program, such as a `jit()` function's, the input's value takes its bytes, 2 an
+element for f16 and bf16; a float32 download of it is refused, and a function that returns it
 gets a copy stage that widens it. The [tuning](#optional-autotuning) key
 records each buffer's storage type, so a decision for float32 inputs never
 answers a kernel of narrow ones. The

@@ -66,7 +66,7 @@ static Fixture fixture(IOpPtr root, ScheduleMode mode = ScheduleMode::Baseline) 
   for (const auto &s : f.plan.buffer_specs) {
     size_t n = static_cast<size_t>(checked_numel(s.shape));
     const StorageType storage = buffer_storage(s);
-    f.bindings.push_back({f.bindings.size(),s.role,Dtype::FLOAT,s.shape,n,n*storage_bytes(storage),
+    f.bindings.push_back({f.bindings.size(),s.role,Dtype::FLOAT,s.shape,n,storage_size(storage,n),
                          s.role == BufferRole::Input ? s.source->tensor : nullptr,storage});
   }
   return f;
@@ -206,13 +206,17 @@ static void semantics() {
         "a schedule's transformations change the key");
   auto stored = [](StorageType type) {
     auto w = type == StorageType::F32 ? tensor({2,3},std::vector<float>(6,1))
-                                      : tensor({2,3},type,std::vector<std::uint16_t>(6,0x3c00));
+             : storage_bits(type) == 16 ? tensor({2,3},type,std::vector<std::uint16_t>(6,0x3c00))
+                                        : packed({2,3},type,std::vector<std::uint8_t>(storage_size(type,6),0x11));
     return key(fixture(sum(w * tensor({3},{1,2,3}),{1}))).bytes;
   };
-  check(stored(StorageType::F32) != stored(StorageType::F16) &&
-        stored(StorageType::F32) != stored(StorageType::BF16) &&
-        stored(StorageType::F16) != stored(StorageType::BF16),
-        "an input's storage type, so a float32 decision never answers an f16 or bf16 kernel");
+  const StorageType types[] = {StorageType::F32,StorageType::F16,StorageType::BF16,StorageType::U8,StorageType::U4,
+                               StorageType::E2M1,StorageType::E4M3,StorageType::E8M0};
+  for (const auto a : types)
+    for (const auto b : types)
+      if (a != b)
+        check(stored(a) != stored(b),std::string("an input's storage type, so a ") + storage_name(a) +
+              " decision never answers a " + storage_name(b) + " kernel");
   auto empty = fixture(tensor({0},{}));
   check(!key(empty).bytes.empty(),"zero output semantics");
   auto ka = key(baseline);

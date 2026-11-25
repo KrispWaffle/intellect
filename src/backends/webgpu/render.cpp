@@ -17,7 +17,21 @@ namespace {
 // Helper functions a stage may call. WGSL bounds the error of sin and cos only
 // absolutely and on [-pi, pi], has no erf, and leaves pow undefined for
 // negative bases, so these replace the builtins.
-enum Helper { Bits, IsNan, Erf, Pow, Trig, WidenBf16, WidenF16, HelperCount };
+enum Helper {
+  Bits,
+  IsNan,
+  Erf,
+  Pow,
+  Trig,
+  WidenBf16,
+  WidenF16,
+  WidenU8,
+  WidenU4,
+  WidenE2m1,
+  WidenE4m3,
+  WidenE8m0,
+  HelperCount
+};
 
 constexpr const char *helper_source[HelperCount] = {
     // A bit pattern as a runtime value: a constant expression may not be an
@@ -87,10 +101,29 @@ constexpr const char *helper_source[HelperCount] = {
     "  let tiny = bitcast<u32>(f32(n >> 13u) * 0x1p-24f);\n"
     "  return bitcast<f32>(((h & 0x8000u) << 16u) | select(wide, tiny, e == 0u));\n"
     "}\n",
+    "fn widen_u8(word: u32, i: u32) -> f32 { return f32((word >> ((i & 3u) * 8u)) & 0xffu); }\n",
+    "fn widen_u4(word: u32, i: u32) -> f32 { return f32((word >> ((i & 7u) * 4u)) & 0xfu); }\n",
+    "fn widen_e2m1(word: u32, i: u32) -> f32 {\n"
+    "  let c = (word >> ((i & 7u) * 4u)) & 0xfu;\n"
+    "  let wide = ((c & 7u) << 22u) + (126u << 23u);\n"
+    "  return bitcast<f32>(((c & 8u) << 28u) | select(wide, (c & 1u) * 0x3f000000u, (c & 6u) == 0u));\n"
+    "}\n",
+    "fn widen_e4m3(word: u32, i: u32) -> f32 {\n"
+    "  let c = (word >> ((i & 3u) * 8u)) & 0xffu;\n"
+    "  let n = c & 0x7fu;\n"
+    "  let wide = select((n << 20u) + (120u << 23u), 0x7ff00000u, n == 0x7fu);\n"
+    "  let tiny = bitcast<u32>(f32(n) * 0x1p-9f);\n"
+    "  return bitcast<f32>(((c & 0x80u) << 24u) | select(wide, tiny, (c & 0x78u) == 0u));\n"
+    "}\n",
+    "fn widen_e8m0(word: u32, i: u32) -> f32 {\n"
+    "  let c = (word >> ((i & 3u) * 8u)) & 0xffu;\n"
+    "  return bitcast<f32>((c << 23u) | select(0u, 0x400000u, c == 0u || c == 0xffu));\n"
+    "}\n",
 };
 
-constexpr const char *helper_name[HelperCount] = {"f32_bits", "is_nan",     "erf_f32", "pow_f32",
-                                                  "trig_f32", "widen_bf16", "widen_f16"};
+constexpr const char *helper_name[HelperCount] = {"f32_bits",   "is_nan",     "erf_f32",    "pow_f32",
+                                                  "trig_f32",   "widen_bf16", "widen_f16",  "widen_u8",
+                                                  "widen_u4",   "widen_e2m1", "widen_e4m3", "widen_e8m0"};
 
 std::string call(Helper h, const std::string &args, bool (&used)[HelperCount]) {
   used[h] = true;
@@ -98,13 +131,20 @@ std::string call(Helper h, const std::string &args, bool (&used)[HelperCount]) {
   return std::string(helper_name[h]) + "(" + args + ")";
 }
 
-// A narrow input binding is an array<u32> holding two 16-bit elements per
-// word, element i in bits (i & 1) * 16 of word i >> 1: the tensor's bytes on a
-// little-endian WebGPU buffer, so hosts upload them unchanged.
+// A narrow input binding is an array<u32> holding 32 / b elements of b bits
+// per word, element i in bits (i % (32 / b)) * b of word i / (32 / b): the
+// tensor's bytes on a little-endian WebGPU buffer, so hosts upload them
+// unchanged.
 constexpr struct {
   StorageType storage;
   Helper widen;
-} wgsl_widenings[] = {{StorageType::BF16, WidenBf16}, {StorageType::F16, WidenF16}};
+} wgsl_widenings[] = {{StorageType::BF16, WidenBf16},
+                      {StorageType::F16, WidenF16},
+                      {StorageType::U8, WidenU8},
+                      {StorageType::U4, WidenU4},
+                      {StorageType::E2M1, WidenE2m1},
+                      {StorageType::E4M3, WidenE4m3},
+                      {StorageType::E8M0, WidenE8m0}};
 
 std::string read_element(const std::string &name, StorageType storage, const std::string &index) {
   return storage == StorageType::F32 ? name + "[" + index + "]" : name + "_at(u32(" + index + "))";
@@ -128,10 +168,11 @@ std::unordered_map<size_t, std::string> declare_bindings(const KernelInfo &info,
     const StorageType storage = info.storage[global];
     out << "@group(0) @binding(" << b << ") var<storage, " << (written ? "read_write" : "read") << "> " << name
         << (storage == StorageType::F32 ? ": array<f32>;\n" : ": array<u32>;\n");
+    const int per_word_shift = std::countr_zero(unsigned(32 / storage_bits(storage)));
     for (const auto &w : wgsl_widenings)
       if (w.storage == storage)
-        out << "fn " << name << "_at(i: u32) -> f32 { return " << call(w.widen, name + "[i >> 1u], i", used)
-            << "; }\n";
+        out << "fn " << name << "_at(i: u32) -> f32 { return "
+            << call(w.widen, name + "[i >> " + std::to_string(per_word_shift) + "u], i", used) << "; }\n";
     names[global] = name;
   }
   return names;
@@ -292,7 +333,22 @@ private:
   bool in_tiled_loop = false;
   size_t tile_chunk = 0;
   static constexpr size_t tile_bytes = 16384;
-  static constexpr size_t f16_tile_group = 2, bf16_tile_group = 64;
+  static std::optional<size_t> fewest_tile_sharers(StorageType storage) {
+    switch (storage) {
+    case StorageType::F16:
+      return 2;
+    case StorageType::BF16:
+      return 64;
+    case StorageType::F32:
+    case StorageType::U8:
+    case StorageType::U4:
+    case StorageType::E2M1:
+    case StorageType::E4M3:
+    case StorageType::E8M0:
+      return std::nullopt;
+    }
+    return std::nullopt;
+  }
 
   bool whole_groups(size_t group) const {
     return group < launch.block_x ? launch.block_x % group == 0 : group == SIZE_MAX || group % launch.block_x == 0;
@@ -319,7 +375,8 @@ private:
         loaded_before.emplace(global, u->src[1]->id);
       if (open.empty() || (tiled_loop && open.front() != tiled_loop))
         continue;
-      if (info.storage[global] == StorageType::F32 || loaded_before.count({global, u->src[1]->id}) ||
+      const auto smallest = fewest_tile_sharers(info.storage[global]);
+      if (!smallest || loaded_before.count({global, u->src[1]->id}) ||
           std::any_of(tiles.begin(), tiles.end(),
                       [&](const Tile &t) { return t.global == global && t.index_id == u->src[1]->id; }))
         continue;
@@ -330,8 +387,7 @@ private:
       for (const auto &[id, c] : at->coefficient_by_loop)
         if (c && std::any_of(spec.loops.begin(), spec.loops.end(), [&](const IOpPtr &l) { return l->id == id; }))
           group = std::min(group, digit_stride(loop_by_id.at(id)));
-      const size_t smallest = info.storage[global] == StorageType::BF16 ? bf16_tile_group : f16_tile_group;
-      if (group < smallest || !whole_groups(group))
+      if (group < *smallest || !whole_groups(group))
         continue;
       size_t inner_steps = 1;
       for (auto l = open.begin() + 1; l != open.end(); ++l)

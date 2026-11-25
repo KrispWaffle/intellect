@@ -23,7 +23,7 @@ struct BufferBinding {
   Dtype dtype; // FLOAT: what every load of the buffer yields
   std::vector<int> shape;
   size_t numel;
-  size_t byte_size; // numel * storage_bytes(storage)
+  size_t byte_size; // storage_size(storage, numel)
   std::shared_ptr<const Tensor> input; // null for scratch and output
   // input's storage type, F32 for scratch and output.
   StorageType storage = StorageType::F32;
@@ -76,8 +76,9 @@ struct CpuStage {
 std::vector<size_t> cpu_stage_outputs(const std::vector<BufferBinding> &bindings);
 
 // Parameters follow binding order: inputs, scratch, then output.
-// Pointer ABI: void kernel_name(float *buf0, ..., float *output), where an F16
-// or BF16 input is a const unsigned short * to its bytes().
+// Pointer ABI: void kernel_name(float *buf0, ..., float *output), where a
+// narrow input is a const pointer to its bytes(): unsigned short * for F16 and
+// BF16, unsigned char * for the types of 8 bits or fewer.
 // In C source that function calls each stage over its full range.
 // CUDA source qualifies input pointers const and __restrict__, and C stage
 // functions qualify their pointers restrict unless they call powf.
