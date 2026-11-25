@@ -114,6 +114,11 @@ void tensors() {
   std::memcpy(back.data(), bytes.data(), bytes.size());
   check(back == std::vector<std::uint16_t>{0x3F80, 0x4000, 0xBF80, 0x7FC1},
         "bytes() returns the patterns as given");
+  std::vector<std::uint16_t> moved(1024, 0x3F80);
+  const auto *given = moved.data();
+  check(tensor({32, 32}, StorageType::BF16, std::move(moved))->bytes().data() ==
+            reinterpret_cast<const std::byte *>(given),
+        "a bf16 tensor keeps the vector moved into it, not a copy");
   const auto f = tensor({3}, {1, 2, 3});
   check(f->storage_type() == StorageType::F32 && f->bytes().size() == 12 &&
             f->bytes().data() == reinterpret_cast<const std::byte *>(f->values().data()),

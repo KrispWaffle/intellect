@@ -24,7 +24,7 @@
 struct TensorAccess {
   static void release_storage(Tensor &t) {
     std::vector<float>().swap(t.storage);
-    std::vector<std::uint8_t>().swap(t.narrow);
+    t.narrow = {};
   }
 };
 
@@ -175,17 +175,15 @@ struct CompiledFunction::Impl {
     for (size_t i = 0; i < shapes.size(); ++i) {
       if (storage[i] != StorageType::F32) {
         const auto count = static_cast<size_t>(checked_numel(shapes[i]));
-        std::vector<std::uint8_t> bytes(storage_size(storage[i], count));
-        if (call_values && !bytes.empty())
-          std::memcpy(bytes.data(), (*call)[i]->bytes().data(), bytes.size());
-        if (storage_bits(storage[i]) <= 8) {
-          placeholders.push_back(packed(shapes[i], storage[i], std::move(bytes)));
-        } else {
-          std::vector<std::uint16_t> bits(count);
-          if (count)
-            std::memcpy(bits.data(), bytes.data(), bytes.size());
-          placeholders.push_back(tensor(shapes[i], storage[i], std::move(bits)));
-        }
+        auto filled = [&](auto codes) {
+          if (call_values && !codes.empty())
+            std::memcpy(codes.data(), (*call)[i]->bytes().data(), codes.size() * sizeof codes[0]);
+          return codes;
+        };
+        placeholders.push_back(
+            storage_bits(storage[i]) <= 8
+                ? packed(shapes[i], storage[i], filled(std::vector<std::uint8_t>(storage_size(storage[i], count))))
+                : tensor(shapes[i], storage[i], filled(std::vector<std::uint16_t>(count))));
         continue;
       }
       const auto values =

@@ -10,6 +10,7 @@
 #include <span>
 #include <string>
 #include <utility>
+#include <variant>
 #include <vector>
 
 enum class Op {
@@ -247,7 +248,9 @@ private:
   Tensor(const Tensor &) = default;
   StorageType stored = StorageType::F32;
   std::vector<float> storage;
-  std::vector<std::uint8_t> narrow;
+  // 16-bit patterns stay in the vector they were moved in with.
+  std::variant<std::vector<std::uint8_t>, std::vector<std::uint16_t>> narrow;
+  std::span<const std::byte> narrow_bytes() const;
   struct InFile {
     std::shared_ptr<const MappedFile> file;
     std::span<std::byte> bytes;
