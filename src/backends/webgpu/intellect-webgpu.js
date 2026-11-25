@@ -188,7 +188,10 @@ async function streamWeights(url, name, device, targets, onProgress) {
       if (target.storage ? info.dtype !== NARROW[target.storage]?.dtype : !['F32', 'F16'].includes(info.dtype))
         throw new Error(`${key} is ${info.dtype}, but its buffer holds ${target.storage ?? 'float32'}`);
       const widen = !target.storage && info.dtype === 'F16';
-      // A manifest from before element counts pads a narrow tensor to a word.
+      // A manifest from before element counts pads an f16 or bf16 tensor to a
+      // word; it holds no u8 or u4, whose length the byte count cannot give.
+      if (target.storage && target.elements === undefined && NARROW[target.storage].bits < 16)
+        throw new Error(`${key} holds ${target.storage} codes, but the manifest gives no element count`);
       const counted = target.storage && target.elements !== undefined;
       const bytes = widen ? 2 * (end - begin) : counted || !target.storage ? end - begin
         : Math.ceil((end - begin) / 4) * 4;
