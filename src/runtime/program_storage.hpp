@@ -19,6 +19,27 @@ struct ProgramStoragePlan {
   std::vector<bool> readable;
 };
 
+// The output value of the stage's kernel.
+inline ValueId stage_output(const ProgramStage &stage) {
+  return stage.binding_values[stage.kernel.bindings.back().argument_index];
+}
+
+// For the output of each in-place stage, the state whose storage holds it;
+// no_value for every other value. Throws unless the two are a swap pair: a
+// run then replaces the state with the value that already has its storage.
+inline std::vector<ValueId> states_updated_in_place(const ProgramPlan &program,
+                                                    std::span<const std::pair<ValueId, ValueId>> swaps) {
+  std::vector<ValueId> states(program.values.size(), no_value);
+  for (const auto &stage : program.stages) {
+    if (stage.updates == no_value) continue;
+    const ValueId output = stage_output(stage);
+    if (std::find(swaps.begin(), swaps.end(), std::pair(stage.updates, output)) == swaps.end())
+      throw std::invalid_argument("program: an in-place stage needs the state swap of its values");
+    states[output] = stage.updates;
+  }
+  return states;
+}
+
 inline ProgramStoragePlan plan_program_storage(
     const ProgramPlan &program,
     std::span<const std::pair<ValueId, ValueId>> swaps = {}) {
@@ -34,6 +55,7 @@ inline ProgramStoragePlan plan_program_storage(
   }
   for (ValueId id : program.results) retained[id] = true;
   for (auto [before, after] : swaps) retained[before] = retained[after] = true;
+  const auto shares = states_updated_in_place(program, swaps);
   for (size_t index = 0; index < program.stages.size(); ++index) {
     const auto &stage = program.stages[index];
     for (const auto &binding : stage.kernel.bindings)
@@ -50,7 +72,10 @@ inline ProgramStoragePlan plan_program_storage(
     return slot;
   };
   for (ValueId id = 0; id < count; ++id)
-    if (retained[id]) allocate(id);
+    if (retained[id] && shares[id] == no_value) allocate(id);
+  // An in-place stage's output lives in the slot of the state it updates.
+  for (ValueId id = 0; id < count; ++id)
+    if (shares[id] != no_value) result.value_slots[id] = result.value_slots[shares[id]];
 
   using Expiration = std::pair<size_t, size_t>;
   std::priority_queue<Expiration, std::vector<Expiration>,

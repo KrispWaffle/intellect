@@ -53,9 +53,18 @@ void same_logits(const std::vector<float> &cached, const std::vector<float> &ful
   if (sorted[0] - sorted[1] > 1e-2f) check(argmax(cached) == argmax(full), what + ": greedy token");
 }
 
-int cpu_kernels = 0;
+// The kernels compiled since the last reset: those for the CPU, and the
+// scatter stages that rewrite a cache in place or copy their table.
+struct Compiled {
+  int cpu = 0, in_place = 0, copying = 0;
+} compiled;
 
-std::uint64_t count_cpu_kernel(const GeneratedKernel &kernel) { return cpu_kernels += kernel.backend == genType::C; }
+std::uint64_t count_kernel(const GeneratedKernel &kernel) {
+  for (const auto &stage : kernel.plan.stages)
+    if (stage.compute && (stage.compute->op == Op::SCATTER || stage.compute->op == Op::SCATTER_ADD))
+      ++(stage.schedule.kind == ScheduleKind::ScatterInPlace ? compiled.in_place : compiled.copying);
+  return compiled.cpu += kernel.backend == genType::C;
+}
 
 bool row_is_zero(const Tensor &cache, int position) {
   const auto values = cache.values();
@@ -95,18 +104,33 @@ int main(int argc, char **argv) {
     const smollm::Model model(weights, config, context);
     CompileOptions options{cuda ? Device::cuda() : Device::webgpu()};
     smollm::Recompute full(model, context, options);
+    source_capture::on_compile = count_kernel;
     smollm::Cached cached(model, context, options);
-    source_capture::on_compile = count_cpu_kernel;
+    const Compiled on_device = std::exchange(compiled, {});
     smollm::Cached host(model, context, CompileOptions{Device::cpu()});
-    const int host_kernels = std::exchange(cpu_kernels, 0);
+    const Compiled on_host = std::exchange(compiled, {});
     const auto placed = random_weights();
     smollm::place_layers(placed, smollm::parse_gpu_layers("1:3", config.layers), *options.device);
     const smollm::Model placed_model(placed, config, context);
     smollm::Cached split(placed_model, context, CompileOptions{Device::cpu()});
     source_capture::on_compile = nullptr;
-    check(0 < cpu_kernels && cpu_kernels < host_kernels,
-          "the split compiles some layers for the CPU and not all: " + std::to_string(cpu_kernels) + " of " +
-              std::to_string(host_kernels) + " kernels");
+    check(0 < compiled.cpu && compiled.cpu < on_host.cpu,
+          "the split compiles some layers for the CPU and not all: " + std::to_string(compiled.cpu) + " of " +
+              std::to_string(on_host.cpu) + " kernels");
+    // A CPU program writes each cache's row in place, and a CUDA program
+    // keeps the copy unless asked. A WebGPU program's stages do not reach the
+    // compile hook, so the split counts the four caches of the two layers it
+    // leaves on the CPU, and on CUDA the other four as copies.
+    const int caches = 2 * config.layers;
+    auto in_place = [](const Compiled &c) {
+      return std::to_string(c.in_place) + " scatters in place and " + std::to_string(c.copying) + " that copy";
+    };
+    check(on_host.in_place == caches && on_host.copying == 0,
+          "the CPU's step writes every cache's row in place: " + in_place(on_host));
+    check(!cuda || (on_device.in_place == 0 && on_device.copying == caches),
+          "CUDA's step copies each cache by default: " + in_place(on_device));
+    check(compiled.in_place >= caches / 2 && compiled.copying == (cuda ? caches / 2 : 0),
+          "the split step writes the CPU's caches in place: " + in_place(compiled));
 
     auto same_next = [&](const std::vector<int> &ids, const std::string &what) {
       const auto logits = cached.next(ids);

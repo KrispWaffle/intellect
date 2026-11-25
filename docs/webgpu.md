@@ -405,7 +405,9 @@ page keeps on the GPU with its new value, as a
 [resident](api.md#updating-captured-tensors) `jit()` function's `write_back`
 does. The output and the new values compile together into one program of
 WGSL stages, and each run computes them all from the old state, reads the
-output back, then copies each new value over its state on the GPU. A state
+output back, then copies each new value over its state on the GPU. An
+exported program copies also where a resident function would
+[update a state in place](api.md#states-updated-in-place). A state
 must be float32, since each run writes float32 values over it, and starts
 with its tensor's current values, also when `runtime_inputs` names it:
 a run that passes it overwrites it, and a run that does not keeps it.

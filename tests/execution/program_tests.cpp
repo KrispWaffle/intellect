@@ -265,6 +265,31 @@ void borrowed_state() {
   rejects<std::invalid_argument>([&] { program.upload_inputs(mixed); }, "a batch with a borrowed input");
   same(read(program, p_id), {9, 40}, "a rejected batch copies nothing");
 }
+void in_place_state() {
+  auto cache = tensor({4, 2}, {1, 2, 3, 4, 5, 6, 7, 8}), at = tensor({1}, {2}), row = tensor({1, 2}, {-1, -2});
+  auto next = scatter(cache, at, row);
+  auto plan = plan_program({next + next, next}, generate_options(options));
+  const auto state = input_id(plan, cache), at_id = input_id(plan, at), doubled = plan.results[0],
+             written = plan.results[1];
+  plan.results.resize(1);
+  const std::vector<std::pair<ValueId, ValueId>> swap{{state, written}};
+  scatter_states_in_place(plan, swap);
+  size_t updating = 0;
+  for (const auto &stage : plan.stages) updating += stage.updates == state;
+  check(updating == 1, "one stage updates the state in place");
+  rejects<std::invalid_argument>([&] { ProgramExecutor bad(plan, options); },
+                                 "an in-place stage without its state swap");
+  ProgramExecutor program(std::move(plan), options, swap);
+  upload_inputs(program);
+  program.run();
+  same(read(program, doubled), {2, 4, 6, 8, -2, -4, 14, 16}, "a later stage reads the state the stage rewrote");
+  program.commit();
+  same(read(program, state), {1, 2, 3, 4, -1, -2, 7, 8}, "the state holds the written row");
+  upload(program, at_id, std::vector<float>{0});
+  program.run(); program.commit();
+  same(read(program, state), {-1, -2, 3, 4, -1, -2, 7, 8}, "the next run rewrites the same storage");
+  same({cache->values().begin(), cache->values().end()}, {1, 2, 3, 4, 5, 6, 7, 8}, "host state untouched");
+}
 void borrowed_results() {
   auto p = tensor({2}, {1, 2}), q = tensor({2}, {10, 20});
   auto y = p * q;
@@ -698,7 +723,7 @@ int main(int argc, char **argv) {
     check(!options.native.work_root.empty() && !options.native.compiler.empty() && !hog.empty(), "test arguments");
     fs::remove_all(options.native.work_root);
     fs::create_directories(options.native.work_root);
-    differential(); transaction(); edges(); borrowed_inputs(); borrowed_state(); borrowed_results(); recycled_storage(); traced_placeholders(); stage_names(); split_program(); combined_module();
+    differential(); transaction(); edges(); borrowed_inputs(); borrowed_state(); in_place_state(); borrowed_results(); recycled_storage(); traced_placeholders(); stage_names(); split_program(); combined_module();
     memory_limit(hog, false);
     memory_limit(hog, true);
     cached_module(); parallel_stages();

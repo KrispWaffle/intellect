@@ -7,6 +7,7 @@
 #include "support/equal_bits.hpp"
 #include "support/poison.hpp"
 #include "support/reference.hpp"
+#include "support/state_scatter_cases.hpp"
 #include <algorithm>
 #include <bit>
 #include <cmath>
@@ -643,6 +644,36 @@ std::optional<size_t> allocated_bytes() {
 #endif
 }
 
+// A resident function holds each state once, so a step that scatters one row
+// into a table allocates the table's size, not twice that.
+void resident_scatter_storage() {
+  auto unkept = cpu();
+  unkept.in_place_states = true;
+  invalid([&] { jit([](const TensorList &in) { return in; }, unkept); }, "in_place_states without resident");
+  constexpr size_t megabytes = 64, table = megabytes << 20;
+  constexpr int rows = static_cast<int>(table / (64 * sizeof(float)));
+  const auto empty = allocated_bytes();
+  auto cache = zeros({rows, 64});
+  // An allocator that does not report the table, as a sanitizer's does not, cannot count its copies.
+  if (!empty || *allocated_bytes() - *empty < table)
+    return;
+  auto options = cpu();
+  options.write_back = {cache};
+  options.resident = true;
+  auto step = jit([&](const TensorList &in) -> TensorList {
+    return {in.at(1) + in.at(1), scatter(cache, in.at(0), in.at(1))};
+  }, options);
+  const TensorList call{tensor({1}, {3}), tensor({1, 64}, std::vector<float>(64, 2.0f))};
+  const auto before = *allocated_bytes();
+  step(call);
+  const size_t held = *allocated_bytes() - before;
+  check(held >= table && held < table + table / 2,
+        "a resident scatter holds its " + std::to_string(megabytes) + " MiB table once, not " +
+            std::to_string(held >> 20) + " MiB");
+  step.download_state();
+  check(cache->values()[3 * 64] == 2.0f && cache->values()[4 * 64] == 0.0f, "the row was written");
+}
+
 void resident_captured() {
   constexpr int n = 1 << 22;
   auto p = tensor({n}, std::vector<float>(n, 0.25f)), count = tensor({1}, {0}), fixed = tensor({1}, {2});
@@ -763,6 +794,11 @@ int main(int argc, char **argv) {
     write_back_rejected();
     resident_function();
     resident_captured();
+    state_scatter::run_all(cpu(), true);
+    auto copying = cpu();
+    copying.in_place_states = false;
+    state_scatter::run_all(copying, false);
+    resident_scatter_storage();
     write_back_kernels();
     program_numerics();
     check(fs::is_empty(config.root), "kernels clean up their artifacts");

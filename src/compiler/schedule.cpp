@@ -869,6 +869,21 @@ void store_epilogue_reads(std::span<const IOpPtr> roots, const std::vector<IOpPt
   }
 }
 
+// The table of an in-place scatter stage, or null for any other stage. The
+// stage's destination holds it, so its plan binds no buffer for it.
+const IOp *held_table(const StagePlan &stage) {
+  return stage.schedule.kind == ScheduleKind::ScatterInPlace && is_scatter_stage(stage)
+             ? stage.compute->src[2].get()
+             : nullptr;
+}
+
+// The ARRAYs a plan of these stages binds, in first-use order.
+std::vector<IOpPtr> bound_inputs(std::vector<IOpPtr> inputs, std::span<const StagePlan> stages) {
+  for (const auto &stage : stages)
+    std::erase_if(inputs, [&](const IOpPtr &input) { return input.get() == held_table(stage); });
+  return inputs;
+}
+
 using BufferMap = std::unordered_map<const IOp *, size_t>;
 
 BufferMap buffer_map(const KernelPlan &plan) {
@@ -907,6 +922,10 @@ std::vector<size_t> stage_reads(const StagePlan &stage,
     if ((node->op == Op::SCATTER || node->op == Op::SCATTER_ADD) &&
         element_count(node->src[0]->shape) == 0) {
       stack.push_back(node->src[2]);
+      continue;
+    }
+    if (node == stage.compute && held_table(stage)) {
+      stack.insert(stack.end(), {node->src[0], node->src[1]});
       continue;
     }
     for (const auto &s : node->src)
@@ -1272,6 +1291,19 @@ void validate_schedule(const StagePlan &stage, genType backend) {
       throw std::invalid_argument("CUDA scatter schedule must have zero row threads");
     if (!is_scatter_stage(stage))
       throw std::invalid_argument("CUDA scatter schedule needs a nonempty unfused scatter stage");
+    return;
+  }
+  if (stage.schedule.kind == ScheduleKind::ScatterInPlace) {
+    if (backend != genType::C && backend != genType::CUDA && backend != genType::WGSL)
+      throw std::invalid_argument("in-place scatter needs the C, CUDA or WGSL backend");
+    if (stage.schedule.row_threads)
+      throw std::invalid_argument("in-place scatter schedule must have zero row threads");
+    const IOp *table = held_table(stage);
+    if (!table || element_count(stage.compute->src[0]->shape) == 0 || table->op != Op::ARRAY ||
+        (table->tensor && table->tensor->storage_type() != StorageType::F32))
+      throw std::invalid_argument(
+          "in-place scatter schedule needs a nonempty unfused scatter of at least one id into a "
+          "float32 ARRAY");
     return;
   }
   if (stage.schedule.kind == ScheduleKind::CudaWalk) {
@@ -2062,7 +2094,7 @@ KernelPlan plan_stages(const IOpPtr &root, genType backend, ScheduleMode mode,
 KernelPlan schedule_detail::one_stage_plan(StagePlan stage, genType backend, SumOrder order) {
   KernelPlan plan;
   plan.root = stage.value;
-  for (const auto &input : validate_graph({&plan.root, 1}).inputs)
+  for (const auto &input : bound_inputs(validate_graph({&plan.root, 1}).inputs, {&stage, 1}))
     plan.buffer_specs.push_back({BufferRole::Input, input->shape, input});
   stage.destination_buffer = plan.buffer_specs.size();
   plan.buffer_specs.push_back({BufferRole::Output, stage.value->shape, stage.value});
@@ -2165,19 +2197,20 @@ void validate_plan(const KernelPlan &plan, genType backend, SumOrder order) {
   if (backend == genType::WGSL)
     cap_wgsl_reads(expected, {&plan.root, 1}, graph.order, reread, rereadable);
   const auto &expected_stages = expected.stages;
+  const auto inputs = bound_inputs(graph.inputs, plan.stages);
   if (plan.stages.size() != expected_stages.size() ||
-      plan.buffer_specs.size() != graph.inputs.size() + expected_stages.size() ||
+      plan.buffer_specs.size() != inputs.size() + expected_stages.size() ||
       plan.buffer_specs.size() > size_t(std::numeric_limits<int>::max()))
     throw std::invalid_argument("plan has incorrect stage or buffer coverage");
-  for (size_t i = 0; i < graph.inputs.size(); i++) {
+  for (size_t i = 0; i < inputs.size(); i++) {
     const auto &buffer = plan.buffer_specs[i];
-    if (buffer.role != BufferRole::Input || buffer.source != graph.inputs[i] ||
-        buffer.shape != graph.inputs[i]->shape)
+    if (buffer.role != BufferRole::Input || buffer.source != inputs[i] ||
+        buffer.shape != inputs[i]->shape)
       throw std::invalid_argument("plan inputs are not exact and first-use ordered");
   }
   for (size_t i = 0; i < plan.stages.size(); i++) {
     const auto &stage = plan.stages[i];
-    size_t destination = graph.inputs.size() + i;
+    size_t destination = inputs.size() + i;
     const auto &buffer = plan.buffer_specs[destination];
     BufferRole role = i + 1 == plan.stages.size() ? BufferRole::Output
                                                  : BufferRole::Scratch;
@@ -2186,6 +2219,8 @@ void validate_plan(const KernelPlan &plan, genType backend, SumOrder order) {
         buffer.source != stage.value || buffer.shape != stage.value->shape)
       throw std::invalid_argument("plan stage destination, order or buffer is incorrect");
     validate_schedule(stage, backend);
+    if (stage.schedule.kind == ScheduleKind::ScatterInPlace && plan.stages.size() != 1)
+      throw std::invalid_argument("an in-place scatter is its plan's only stage");
     if (order == SumOrder::Strict && reassociates(stage))
       throw std::invalid_argument("stage " + std::to_string(i) +
                                   " reorders a sum, which the strict sum order forbids");
@@ -2334,6 +2369,8 @@ std::string schedule_name(ScheduleKind kind) {
     return "wgsl_attention";
   case ScheduleKind::CudaOp:
     return "cuda_op";
+  case ScheduleKind::ScatterInPlace:
+    return "scatter_in_place";
   default:
     throw std::invalid_argument("unknown stage schedule kind");
   }

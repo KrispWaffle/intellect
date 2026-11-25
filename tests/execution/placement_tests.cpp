@@ -5,6 +5,7 @@
 #include "support/check.hpp"
 #include "support/poison.hpp"
 #include "support/resident_pages.hpp"
+#include "support/state_scatter_cases.hpp"
 #include <algorithm>
 #include <bit>
 #include <cmath>
@@ -555,6 +556,47 @@ void failed_state_download(Device gpu) {
   close(values(far), {0.5f, 1.5f, 3.0f, 5.0f}, "the GPU's state after a download that succeeds");
 }
 
+// Each cache a step updates in place takes one device allocation; with the
+// copy, its new value takes a second.
+void allocations_per_cache(const FunctionOptions &base, unsigned long expected) {
+  auto allocations = [&](int caches) {
+    TensorList states;
+    for (int i = 0; i < caches; ++i) states.push_back(ramp({3, 8, 4}, static_cast<float>(i), 1));
+    FunctionOptions options = base;
+    options.write_back = states;
+    options.resident = true;
+    auto step = jit([states](const TensorList &in) -> TensorList {
+      TensorList result{in[1] + in[1]};
+      for (const T &state : states) result.push_back(scatter(state, in[0], in[1], 1));
+      return result;
+    }, options);
+    cuda_detail::test::ScopedDriverProbe probe;
+    step({ramp({1}, 5, 0), ramp({3, 1, 4}, 1, 1)});
+    return probe.counters().calls[static_cast<size_t>(cuda_detail::test::DriverCall::Allocate)];
+  };
+  const auto two = allocations(2), four = allocations(4);
+  check(four == two + 2 * expected, "two more caches take " + std::to_string(2 * expected) +
+                                        " more device allocations, not " + std::to_string(four - two));
+}
+
+// The state scatter cases with the function on the GPU and with a CPU
+// function's states placed on it: under the backend's default, which keeps
+// the copy on CUDA and Nerve, and with in-place states asked for.
+void state_scatters(Device gpu) {
+  const bool by_default = gpu.kind() == Device::Kind::WebGPU;
+  FunctionOptions asked = gpu, placed_asked = on_cpu();
+  asked.in_place_states = placed_asked.in_place_states = true;
+  state_scatter::run_all(FunctionOptions(gpu), by_default);
+  state_scatter::run_all(asked, true);
+  state_scatter::run_all(on_cpu(), by_default, gpu);
+  state_scatter::run_all(placed_asked, true, gpu);
+  if (gpu.kind() != Device::Kind::CUDA) return;
+  allocations_per_cache(gpu, 2);
+  allocations_per_cache(asked, 1);
+  asked.compile.cuda.graphs = true;
+  state_scatter::run_all(asked, true);
+}
+
 using ScaledSums = std::function<std::vector<float>(float)>;
 struct Runner {
   std::string name;
@@ -746,6 +788,7 @@ int main(int argc, char **argv) {
     unchanged_state(gpu, far);
     updated_weight(gpu, far);
     state_views(gpu, far);
+    state_scatters(gpu);
     if (gpu.kind() == Device::Kind::CUDA) failed_state_download(gpu);
     llvm_function_is_refused(gpu);
     loaded_weights_leave_the_host(gpu);
