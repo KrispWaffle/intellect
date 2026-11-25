@@ -282,8 +282,9 @@ void file_keeps_packed_integers() {
         "an integer the callback answers F32 for widens as before");
 
   auto rejected = [&](const std::string &name, const std::string &header, const std::string &bytes,
-                      StorageType type, const std::string &what) {
+                      StorageType type, const std::string &what, std::uintmax_t sparse_data = 0) {
     const auto file = raw_bytes(name, header, bytes);
+    fs::resize_file(file, fs::file_size(file) + sparse_data);
     const auto message = rejects_exactly<std::invalid_argument>(
         [&] { nn::load(file, nn::HalfFloats::Keep, nn::Float32s::Keep, [&](const std::string &) { return type; }); },
         what, "load: ");
@@ -296,6 +297,8 @@ void file_keeps_packed_integers() {
            "a scalar U32 kept as u4");
   rejected("long.safetensors", "{\"t\":" + info("U32", "[0,268435456]", 0, 0) + "}", "", StorageType::U4,
            "a U32 row whose u4 length passes INT_MAX");
+  rejected("many.safetensors", "{\"t\":" + info("U32", "[2,134217728]", 0, 1 << 30) + "}", "", StorageType::U4,
+           "U32 whose u4 element count passes INT_MAX", 1ull << 30);
 
   const nn::StateDict dict{{"q", packed({2, 4}, StorageType::U4, {0x21, 0x43, 0x65, 0x87})},
                            {"c", packed({3}, StorageType::U8, {7, 0, 255})},

@@ -380,6 +380,11 @@ private:
       fail(asked(e, type) + ", which needs a last dimension of at most INT_MAX / " +
            std::to_string(file_bits / bits));
     shape.back() = static_cast<int>(last);
+    try {
+      checked_numel(shape);
+    } catch (const std::exception &error) {
+      fail(asked(e, type) + ": " + error.what());
+    }
     return shape;
   }
 
