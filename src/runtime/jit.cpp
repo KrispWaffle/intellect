@@ -655,15 +655,22 @@ static const std::optional<std::string> &scanned_cpu() {
 // threads, where x86-64-v3, tuned generically, ran it at 0.56. With AVX-512,
 // generic tuning ran a Ryzen 7 7800X3D's 512^3 and 1024^3 matmuls 4 to 8%
 // slower, so native tuning stays there (benchmarks/2026-11-23-two-rows-vs-main).
+//
+// With its horizontal reductions on, clang's SLP vectorizer starts at the
+// pairwise additions that combine a split sum's partial sums and vectorizes
+// the whole loop two floats wide. Off, it starts at the partial sums and
+// takes them all in one register (benchmarks/2026-11-25-split-sum-width).
 std::vector<fs::path> jit_detail::c_target_args(bool cores_agree, bool vector_registers_32) {
+  std::vector<fs::path> args;
 #if defined(__x86_64__) || defined(_M_X64)
-  if (cores_agree && vector_registers_32)
-    return {"-march=native", "-fno-unroll-loops"};
   if (cores_agree)
-    return {"-march=native", "-mtune=generic", "-fno-unroll-loops"};
+    args.emplace_back("-march=native");
+  if (cores_agree && !vector_registers_32)
+    args.emplace_back("-mtune=generic");
 #endif
   (void)cores_agree, (void)vector_registers_32;
-  return {"-fno-unroll-loops"};
+  args.insert(args.end(), {"-fno-unroll-loops", "-mllvm", "-slp-vectorize-hor=false"});
+  return args;
 }
 
 static std::vector<fs::path> common_args(const SourceFile &source) {

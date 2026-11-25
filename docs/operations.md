@@ -770,7 +770,9 @@ Kernels use float32 arithmetic. The generator assumes the default
 round-to-nearest mode and no fast-math options. Generated C and LLVM IR
 do not enforce stricter floating-point settings. The JIT compiles them with
 `-fno-fast-math -ffp-contract=off -fno-math-errno`, and C with
-`-march=native -fno-unroll-loops` on x86-64, and `-mtune=generic` as well
+`-fno-unroll-loops -mllvm -slp-vectorize-hor=false`
+([why](performance.md#the-vectorizer-and-the-partial-sums)) and, on x86-64,
+`-march=native`, with `-mtune=generic` as well
 without AVX-512 (`-march=native` only when every
 core reports the same instruction sets that clang emits, see [the module cache](api.md#module-cache)),
 which give the same bits as the baseline target. Compile `intellect emit` C with the first three flags to get

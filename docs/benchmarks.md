@@ -332,8 +332,8 @@ CMake's C compiler compiles the AOT kernel with `-O2 -fno-fast-math
 -ffp-contract=off -fno-math-errno`, or `/O2 /fp:strict` for MSVC (`/fp:strict`
 alone in Debug, where `/O2` conflicts with `/RTC1`). The build fails if these
 options do not reach the kernel. The JIT uses clang with
-`-fno-unroll-loops` besides those flags, and `-march=native` on x86-64, with
-`-mtune=generic` without AVX-512. Thus the default Visual
+`-fno-unroll-loops -mllvm -slp-vectorize-hor=false` besides those flags, and
+`-march=native` on x86-64, with `-mtune=generic` without AVX-512. Thus the default Visual
 Studio build compares MSVC AOT code with clang JIT code, including compiler
 differences. To compare using the same compiler, configure a separate CMake
 build using clang for C and clang++ for C++; the JIT's target flags still

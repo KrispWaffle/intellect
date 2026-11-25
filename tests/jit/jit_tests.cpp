@@ -518,6 +518,11 @@ void cpu_key_bits() {
   check(!passes(false, true, "-march=native") && !passes(false, false, "-march=native") &&
             !passes(false, false, "-mtune=generic"),
         "C compiles for the base ISA when cores differ");
+  for (const bool agree : {false, true})
+    for (const bool registers_32 : {false, true})
+      check(passes(agree, registers_32, "-fno-unroll-loops") && passes(agree, registers_32, "-mllvm") &&
+                passes(agree, registers_32, "-slp-vectorize-hor=false"),
+            "C compiles without loop unrolling and without SLP horizontal reductions");
 #if defined(__x86_64__) || defined(_M_X64)
   check(passes(true, true, "-march=native") && !passes(true, true, "-mtune=generic"),
         "C compiles with -march=native and its tuning on an AVX-512 host whose cores agree");
