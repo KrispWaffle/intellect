@@ -4,6 +4,7 @@ exit 0
 
 $ intellect benchmarks/2026-11-25-smollm2-u4-mapped/decode.cpp MODEL_DIR WORK_DIR --cpu
 loaded 225 u4 tensors, 180879360 bytes; 225 of them are the file's own bytes
+225 of the 225 weights the quantizer quantizes load as u4 codes mapped from the file
 u4 code pages this process holds after load: 0 of 43935
 cpu decoded: The capital of France is Paris, a city known for its iconic landmarks, charming neighborhoods
 u4 code pages this process holds after decoding: 43935 of 43935
@@ -24,6 +25,7 @@ exit 0
 
 $ intellect benchmarks/2026-11-25-smollm2-u4-mapped/decode.cpp MODEL_DIR WORK_DIR --cuda
 loaded 225 u4 tensors, 180879360 bytes; 225 of them are the file's own bytes
+225 of the 225 weights the quantizer quantizes load as u4 codes mapped from the file
 u4 code pages this process holds after load: 0 of 43935
 cuda decoded: The capital of France is Paris, a city known for its iconic landmarks, charming neighborhoods
 u4 code pages this process holds after decoding: 0 of 43935
@@ -44,6 +46,7 @@ exit 0
 
 $ intellect benchmarks/2026-11-25-smollm2-u4-mapped/decode.cpp MODEL_DIR WORK_DIR --webgpu
 loaded 225 u4 tensors, 180879360 bytes; 225 of them are the file's own bytes
+225 of the 225 weights the quantizer quantizes load as u4 codes mapped from the file
 u4 code pages this process holds after load: 0 of 43935
 webgpu decoded: The capital of France is Paris, a city known for its iconic landmarks, charming neighborhoods
 u4 code pages this process holds after decoding: 0 of 43935
