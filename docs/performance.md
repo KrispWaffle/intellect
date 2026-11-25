@@ -1668,6 +1668,41 @@ the former rule is LLVM's 16-term sum, 2% slower, which had run within 2% of 8
 partials sequentially
 ([benchmark](https://github.com/KrispWaffle/intellect/tree/main/benchmarks/2026-11-22-clang-defaults/split-sums)).
 
+### The vectorizer and the partial sums
+
+A split sum's partial sums are scalars in the generated C, and clang's SLP
+vectorizer packs them into vector registers. Where it starts decides how wide.
+With its horizontal reductions on, it started at the pairwise additions that
+combine the partial sums after the loop, paired the last two, and followed
+them back into the loop: the whole loop ran two floats wide, 16 partial sums
+in eight registers. The JIT therefore compiles C with
+`-mllvm -slp-vectorize-hor=false`, and the vectorizer starts at the partial
+sums and takes all of them in one register, 8 in a `ymm` and 16 in a `zmm`.
+Each lane still adds the terms it added before, so the bits are the same.
+
+A term that decodes a narrow code must stay free of branches for this:
+`intellect_e4m3`'s `if` for subnormals, inlined once per partial sum, cut the
+loop body into blocks the vectorizer does not cross, and it picks with a
+select now.
+
+On a Ryzen 7 7800X3D, one thread, clang 21.1.8, three passes of the sweep
+above before and after, row sums took 0.69 to 0.88 of their time in 8 partial
+sums (16 to 96 terms) and 0.57 to 0.78 in 16 (128 to 4,096 terms). LLVM IR
+kernels, which keep the baseline ISA and take no such flag, took 0.98 to 1.03
+of theirs. On 16 threads SmolLM2-360M's decode went from 52.0 and 51.0 to 54.5
+tokens per second in both runs, and an 8192-term row sum, which runs at memory
+speed, did not change. One generated NVFP4 kernel, e2m1 codes times e4m3
+scales times `x` over `[8, 2304, 2304]` on one core, took 51.6 ms before,
+30.5 ms with the select alone, 51.3 ms with the flag alone and 6.8 ms with
+both. With every partial sum in one register, 32 partial sums became the
+fastest count from 64 terms on this CPU, where 16 were; the rule above is
+unchanged until the i7-12700, which has no 512-bit registers, is swept again
+([benchmark](https://github.com/KrispWaffle/intellect/tree/main/benchmarks/2026-11-25-split-sum-width)).
+
+C that `intellect emit` or `intellect export` writes gets these registers only
+from a compiler given the same flag; clang without it, and GCC, compile the
+same results more slowly.
+
 ## CPU output lanes
 
 A sum of products often has a factor that is the same for every output along

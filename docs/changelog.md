@@ -260,6 +260,15 @@ collapsed. -->
 
     ### Performance
 
+    - C split sums vectorize at the full register width. clang's SLP vectorizer
+      started at the pairwise additions that combine a sum's partial sums and
+      ran the whole loop two floats wide; the JIT now compiles C with
+      `-mllvm -slp-vectorize-hor=false`, and `intellect_e4m3` decodes without a
+      branch, so 8 partial sums take a `ymm` and 16 a `zmm`. On a Ryzen 7
+      7800X3D, one thread, row sums of 16 to 4,096 terms took 0.57 to 0.88 of
+      their time, and SmolLM2-360M's CPU decode went from 52 to 54.5 tokens per
+      second. Results keep their bits. See
+      [the vectorizer and the partial sums](performance.md#the-vectorizer-and-the-partial-sums).
     - `nn::load` maps the checkpoint file on Linux and macOS instead of reading
       it, as llama.cpp does, and a CUDA, Nerve or WebGPU kernel or program that
       keeps its copy of a mapped tensor asks the OS to take the tensor's host
