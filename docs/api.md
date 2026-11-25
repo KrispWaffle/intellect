@@ -461,8 +461,8 @@ program. A call runs the programs in order and hands each value that another
 program reads through host memory: one download and one upload. A device
 holds only the tensors its own programs read. A GPU that holds an unwritten
 tensor `nn::load` [mapped from a file](#checkpoint-files) asks the OS to take
-the tensor's whole host pages back, so the layers placed there leave the
-host. A tensor built in memory keeps its host values. A program on the function's own device takes the
+the tensor's whole host pages back. A tensor built in memory keeps its host
+values. A program on the function's own device takes the
 function's device options; a program on another device takes that device's
 defaults and the function's graph options. `intellect profile` prints a
 `function` row for each program, while `cuda_graphs()`, `cuda_timings()` and
@@ -1500,7 +1500,7 @@ upload page it in from the file again. With SmolLM2-1.7B's 3.19 GiB of bf16
 weights on an RTX 5070, a process that decodes on CUDA peaked at 0.74 GiB of
 host memory instead of 3.79 GiB, and one with 12 of the 24 layers
 [placed there](#one-model-on-two-devices) at 2.49 GiB instead of 3.99 GiB,
-those layers' 1.50 GiB less, at the same tokens per second. The first call
+those layers' 1.50 GiB less, with tokens per second in the same range. The first call
 pays the page-ins that `load` used to: its time rose from 0.29 s to 0.48 s on
 CUDA
 ([benchmarks/2026-11-24-mapped-weights](https://github.com/KrispWaffle/intellect/tree/main/benchmarks/2026-11-24-mapped-weights)).

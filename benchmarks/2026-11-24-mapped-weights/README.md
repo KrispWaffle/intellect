@@ -27,8 +27,9 @@ GCC 15.2.0 for the library and clang 21.1.8 for the JIT, release builds,
 context 512, default schedule, bf16 weights, 2026-11-24. Before is `cda96bb0`,
 the head of #187's pull request; after is this change. Each side ran 9
 rounds of 32 tokens in 3 processes, and the CPU 12 rounds in 4. Each of the
-two runs held the quiet lock exclusively and the GPU lock, and the checkpoint
-was in the page cache for both.
+two runs held the quiet lock exclusively and the GPU lock. Earlier runs that
+day had read the checkpoint, so it should have been in the page cache for
+both; the logs do not record that.
 
 | Layers | Peak host memory, before | After | Tokens/s, median, before | After |
 |---|---|---|---|---|
@@ -40,18 +41,22 @@ was in the page cache for both.
 
 Host memory is the largest of each side's processes' peaks from
 `/usr/bin/time`, which counts the pages of a mapped file that the process
-holds. The checkpoint's tensors are 3.19 GiB, all bf16, and layers 6 to 17
-are 1.50 GiB of them. The CUDA split's peak fell by 1.50 GiB, those layers'
-bytes, and the WebGPU split's by 1.69 GiB. With every layer on CUDA the peak
-fell by 3.05 GiB: the uploads sync every 64 MiB, and the peak holds what is
-in flight then. The CPU row reads every weight on every token, so it holds
-them all, as before.
+holds. The checkpoint's safetensors header lists 3,422,752,768 bytes of
+tensors (3.19 GiB), all bf16, of which layers 6 to 17 are 1,610,711,040 bytes
+(1.50 GiB). The CUDA split's peak fell by 1.50 GiB, those layers' bytes, and
+the WebGPU split's by 1.68 GiB. With every layer on CUDA the peak fell by
+3.05 GiB, short of the 3.19 GiB of tensors. A CUDA program syncs its uploads
+after every 64 MiB and gives pages back at each sync, so some weights are in
+memory at any moment of the upload; what the remaining 0.74 GiB holds was not
+broken down. The CPU row reads every weight on every token, so it holds them
+all, as before.
 
 Peak GPU memory is the same before and after in every row (3,844 and 1,928 MiB
-through CUDA, 3,713 and 1,797 MiB through WebGPU), and so are the logits:
-every process printed the same 128 tokens, and at each of the 128 positions
-every logit of the GPU and split runs was within 1.14e-6 of the position's
-largest logit in the first CPU run.
+through CUDA, 3,713 and 1,797 MiB through WebGPU). Every process of both
+builds printed the same 128 tokens. Logits were compared within a build, not
+across the two: in each, every logit of the GPU and split runs at each of the
+128 positions was within 1.14e-6 of the position's largest logit in that
+build's first CPU run.
 
 Tokens/s ranges, before and after: CPU 12.80 to 13.34 and 13.15 to 13.31,
 CUDA 123.37 to 126.46 and 123.45 to 126.59, CUDA split 22.40 to 23.00 and
