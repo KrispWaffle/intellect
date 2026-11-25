@@ -1,4 +1,5 @@
 #include "intellect.hpp"
+#include "support/poison.hpp"
 #include <cfloat>
 #include <cmath>
 #include <cstdint>
@@ -383,6 +384,10 @@ int main(int argc, char **argv) try {
     auto out = k.build(inputs);
     auto upstream = inexact_values(static_cast<size_t>(out->numel()), name_seed(k.name));
     auto grads = gradients(sum(out * tensor(out->shape, upstream)), wanted);
+    std::vector<TensorPtr> tangents;
+    for (const auto &w : wanted)
+      tangents.push_back(tensor(w->shape, inexact_values(static_cast<size_t>(w->numel()),
+                                                         name_seed(k.name) + 1 + tangents.size())));
     std::printf("%s\n{\"name\": \"%s\", \"inputs\": [", c ? "," : "", k.name.c_str());
     for (size_t i = 0; i < k.inputs.size(); i++) {
       std::printf("%s{\"shape\": ", i ? ", " : "");
@@ -400,7 +405,15 @@ int main(int argc, char **argv) try {
       std::printf("%s", g ? ", " : "");
       print(run(grads[g]));
     }
-    std::printf("]}");
+    std::printf("],\n \"tangents\": [");
+    for (size_t g = 0; g < tangents.size(); g++) {
+      std::printf("%s", g ? ", " : "");
+      auto v = tangents[g]->values();
+      print(std::vector<float>(v.begin(), v.end()));
+    }
+    std::printf("],\n \"jvp\": ");
+    print(run_poisoned(Kernel::compile(jvp(out, wanted, tangents), options), k.name + " jvp"));
+    std::printf("}");
   }
   std::printf("]}\n");
   return 0;

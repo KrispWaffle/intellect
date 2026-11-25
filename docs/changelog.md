@@ -18,6 +18,8 @@ collapsed. -->
 
     ### Breaking changes
 
+    - `CudaOpGradient` is now `CustomGradient`, the rule type that
+      `custom_gradient()` takes. ([#318](https://github.com/KrispWaffle/intellect/pull/318))
     - `storage_bytes(type)` is gone, since a u4 element is half a byte:
       `storage_size(type, count)` gives the bytes `count` elements take, and
       `storage_bits(type)` the bits of one.
@@ -177,6 +179,18 @@ collapsed. -->
       diff against the requested plan's, and says why the search rejected a plan. ([#258](https://github.com/KrispWaffle/intellect/pull/258))
     - The schedule search can move a CUDA scatter to the walk, which now takes a scatter
       along any axis. ([#280](https://github.com/KrispWaffle/intellect/pull/280), [#281](https://github.com/KrispWaffle/intellect/pull/281))
+    - `vjp(output, parameters, cotangent)` differentiates an output of any shape
+      against a cotangent of its shape. The gradients section of the API
+      reference shows Hessian-vector products and per-example gradients, and the
+      `nn` tests check every gradient rule at second order. ([#317](https://github.com/KrispWaffle/intellect/pull/317))
+    - `custom_gradient(output, inputs, rule)` gives an expression its own
+      gradient. It rejects an input the output does not read, and `gradients()`
+      rejects a rule that returns the wrong count or shapes. `relu`, `clamp`,
+      `cumsum`, `nn::conv2d` and `cuda_op()` use it. ([#318](https://github.com/KrispWaffle/intellect/pull/318))
+    - `jvp(output, inputs, tangents)` is forward-mode differentiation, built by
+      differentiating the vjp with respect to its cotangent. It throws, naming
+      the node, where a gradient rule is not linear in its upstream gradient.
+      ([#319](https://github.com/KrispWaffle/intellect/pull/319))
 
     ### Changed
 

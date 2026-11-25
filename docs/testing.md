@@ -876,6 +876,54 @@ properties.
   old modification time is then replaced under the same address, and each
   page must run the new one. Every load fails before the page asks for an
   adapter, so the test needs Chromium (`-DINTELLECT_CHROMIUM`) but no GPU.
+
+  A failure prints, after each failing case, the worker `error` events that
+  page saw, with their type, message, file and line. Then it prints every
+  request the server answered, with its time, client port and status, and a
+  `failed on` line for any request whose handler raised. Next come the
+  requests to the server that Chromium's NetLog (`netlog.json` in the test's
+  work directory) saw end in a net error, and any network change Chromium saw.
+  Last is `chromium.log`, which stays empty unless Chromium runs with
+  `--enable-logging=stderr`, as the test now starts it. The test asks Chromium
+  to exit (SIGTERM on Linux) rather than killing it, so that it can write more
+  of its NetLog. A worker whose script or an import fails to fetch, parse or
+  link fires a plain `Event` with no message, and the page then shows "the
+  worker did not load". Every run checks this evidence on the pages without
+  their runtime. Each must record one plain `Event`, the server's list must
+  show the 404 for its `intellect-webgpu.js`, and the NetLog must record that
+  request. The patterns below are clues, not proof. To read a failure:
+
+  - A request with a net error in the NetLog, such as `ERR_EMPTY_RESPONSE`
+    or `ERR_CONNECTION_RESET`, and no line in the server's list failed on its
+    connection before the server answered. Chromium dropped it for a network
+    change only if its error is `ERR_NETWORK_CHANGED`.
+  - A net error on a request the server answered means the response was cut
+    off after the server sent it.
+  - A `failed on` line is an exception in the server's handler, with the
+    request it was serving. The test's output has its traceback.
+  - If the NetLog shows no net error and the server answered the page's
+    files with 200 or 304, Chromium had the bytes, or a cached copy, and
+    rejected a module. A wrong MIME type gives a `CONSOLE` line in
+    `chromium.log` with "Failed to load module script" and "MIME type" in it.
+    A parse or link error leaves no line there.
+  - The NetLog section lists only failures. When the worker reads a file from
+    Chromium's cache without revalidating it, its load adds no line to either
+    list, and only the page's earlier prefetch shows in the server's list.
+  - A request error with "no end for this request" may have been retried by
+    Chromium. "The NetLog ends early" means its last events were not written
+    before the test read it.
+
+  In a passing run, each page's prefetch asks for its worker files once. The
+  worker then reads them from Chromium's cache, except `intellect-webgpu.js`
+  (and `tokenizer.js` in `smollm_chat`). The test copies those with a new
+  modification time, so the worker revalidates them and the server answers
+  304.
+
+  The test failed once this way, on 2026-11-23 (#188), before it printed any
+  of this. In 484 later attempts beside the GPU fuzzers it did not fail
+  again: 284 on anja with Chromium 141 and 200 on user1pc with Google Chrome
+  157. `benchmarks/2026-11-24-pages-worker-load` records those attempts and
+  the server faults that do and do not reproduce the message.
 - `example.basic`, `example.backends`, `example.ir`, `example.emit_program`,
   `example.simple`, `example.basic_jit`, `example.execution`,
   `example.execution.llvm`, `example.execution.asm`, `example.function_jit`,
@@ -1037,35 +1085,70 @@ two can differ by 1 ulp. It is a separate output of the graph, which later steps
 read, so every other output stays bitwise. Distances count floats apart in
 order, with -0 and +0 1 apart.
 
-Clang, for an LLVM kernel or a C kernel's `powf`, and NVRTC on CUDA and Nerve
-([GPU graph fuzzing](#gpu-graph-fuzzing)), may evaluate a math library call
-whose argument it knows itself, correctly rounded
-([Math and comparisons](operations.md#math-and-comparisons)); NVRTC's value
-is not always correctly rounded (case 3215969813
-[below](#a-seed-that-finds-a-bug)). A kernel knows a value whose only
-leaves are constants, such as a constant or a `stateless_uniform` draw from a
-constant seed, and a padding fill. On some path it also knows any of these
-that a minimum, maximum or `where` picks, or that a copy, slice, or min or max
-reduction over axes of length 1 moves. A gather or scatter reads its operands
-from buffers an earlier stage stored, so no value passes through one known.
-Where elements of a math step's argument, both arguments for `pow`, have the
-bits of a value the argument may be known as, and the function computed in
-double and rounded to float gives another result than the call, that step and
-argument are a fold point, however many elements share them: a compiler
-evaluates a call in code, not per element. A kernel that emits the call in two
-places, such as a reduction's first term and its loop, and folds one copy but
-not the other would fail the test; none has been seen. Bits alone are not enough: `(x + u) - x` often has the bits
-of a draw `u`, though no compiler can know it. The reference is rebuilt for
-each combination of the call's result and the rounded one at every fold
-point, and the result must match one of them bit for bit. A fold changes the
-arguments of later calls, so each combination finds its own later fold
-points. A case with more than 12 fold points, 4096 combinations, fails as a
-limit of the fuzzer. Fold points are tracked for every library call: `pow`
-in C's references, every function in LLVM's, and the GPU graphs'. None of
-the 16 graphs from seed 20261023 has one on C or LLVM. The test prints the
-fold points it found in C's and LLVM's references. A value computed
-from a known one, such as `u / 2` on the path where a minimum picked `u`, is
-not counted, so a compiler that evaluated a call of it would fail the test.
+Clang, for an LLVM kernel or a C kernel's `pow`, `sqrt` or `abs`, and NVRTC
+on CUDA and Nerve ([GPU graph fuzzing](#gpu-graph-fuzzing)), may evaluate a
+math library call whose arguments a kernel knows. Which calls a compiler
+evaluates, and to what value, differs by compiler and version: the device's
+or library's own value, the correctly rounded one, or neither (case
+3215969813 [below](#a-seed-that-finds-a-bug)). So the fuzzer assumes none of
+them. On every backend it takes the value from a kernel that has each
+argument as a literal, run as the backend under test runs kernels, one
+kernel per math step for the arguments the case has not met before. The
+test writes that kernel's source itself, C, LLVM IR or CUDA, with the call
+the renderer emits and the argument's bits, so a renderer bug in a call of
+constants cannot become its own reference. A fold point is a call whose
+literal value differs from the one with its arguments read; a compiler that
+never does that has none.
+
+A kernel knows a value whose only leaves are constants, such as a constant or
+a `stateless_uniform` draw from a constant seed, and a padding fill. On some
+path it also knows any of these that a minimum, maximum or `where` picks, or that
+a copy, slice, or min or max reduction over axes of length 1 moves, and the
+result of arithmetic, a comparison or a math function whose operands it all
+knows, such as `cos(sin(fill))` or `u / 2`. The
+fuzzer follows each element through those picks with the reference's values,
+so an element that a pick takes from a buffer is not known, even where it has
+a constant's bits. A gather or scatter reads its operands from buffers an
+earlier stage stored, so no value passes through one known. Each known
+element also carries how the kernel knows it, since a compiler copies code,
+peeling a loop's first iteration or unrolling it, and one copy may know what
+another does not. A constant is the same literal in every copy. A padding
+fill is known only where the code knows the index that puts the element
+outside the source: NVRTC 12.8 evaluates the call of a padded row's first
+term, in the loop's first iteration, and not of its last
+([GPU graph fuzzing](#gpu-graph-fuzzing)). The elements of one cell of a
+padding, those at the same index outside the source along every axis, share
+the indices that decide it, so each cell is one way of knowing. An elementwise
+result known through two such ways, in operand order, is known a way of its
+own. A call that a combination leaves unfolded where its fold differs runs at
+run time, so nothing computed from it is known in that combination. A draw depends on its
+index too, so each draw element is one. So is a minimum or maximum whose
+operands have the same bits but are known in different ways, or one known and
+one not: it picks by its kernel's comparison, which a compiler that knows an
+operand may rewrite. Where a
+known element's call gives another value than the call with its arguments as
+literals, the step, the arguments, both for `pow`, and how they are known are
+a fold point, however many elements share them: a compiler evaluates a call
+in code, not per element. The
+reference is rebuilt for each combination of the call's value and the
+literal one at every fold point, and the result must match one of them bit
+for bit. A fold changes the arguments of later calls, so each combination
+finds its own later fold points. A case with more than 12 fold points, 4096
+combinations, fails as a limit of the fuzzer. So the generator gives a graph's
+math steps 12 classes of known value in all: a class is a constant, a padding
+cell, a draw element or an elementwise result of classes, each of one value in
+any build. They are counted from the graph alone, never its values, with
+either side of a pick, so every rebuild of a case draws the same graph; only
+the tie of a minimum or maximum, which needs equal bits, goes uncounted. A
+step whose argument would take more computes `abs` instead, which every
+compiler evaluates exactly. Of 100,000 fresh graphs of 16 steps it changes 260
+and no registered or pinned case; with every known call fed to fold to
+another value, none exceeds 12 fold points, where 27 of 20,000 did without it. Fold points are tracked for
+every library call: `pow` in C's references, every function in LLVM's, and
+the GPU graphs'. None of the 16 graphs from seed 20261023 has one on C or
+LLVM. The test prints the fold points it found in C's and LLVM's references.
+A sum, matmul, convolution or softmax over known elements is not counted, so
+a compiler that evaluated a call of its result would fail the test.
 
 Before the graphs, the test runs a slightly wrong kernel for convolution,
 the math functions, softmax and constant-exponent `pow` through the same
@@ -1094,9 +1177,67 @@ the minimum is `u` GCC 13.3 evaluated a call of `tanhf(u)` itself, correctly
 rounded, where glibc's `tanhf` differs by 1 ulp. A compiler that evaluates
 `intellect_tanhf(u)` gets the kernel's bits.
 
-Then case 632188619 runs at 16 steps as `pinned-seed-632188619`, whatever
-`--seed` and `--steps` say, like any other graph
-([below](#a-seed-that-finds-a-bug)).
+Then the fold probe measures clang. Every function a C kernel takes from the
+library and every function an LLVM kernel calls runs over the 2,001 values
+`k / 7 / 64` for `k` from -1000 to 1000 that the generator draws its inputs
+from, made positive where the function takes the absolute value first, with
+1.5 as `pow`'s exponent: in a rendered kernel that reads them, which must
+give the host library's values, and in written kernels that have them as
+literals, 256 to a kernel. Each literal value must lie within the
+function's bound of the host library's (`cuda_ulps`). The test prints how
+many differ and how many of those are correctly rounded. Up to four
+arguments run again in a rendered kernel of one call of constants, which must
+give the written kernel's value or the read one's: a compiler may evaluate a
+call in one kernel and not in another.
+Where a function differs somewhere, `f(c)` of one constant, where clang's
+value is not correctly rounded if there is such an argument, must match its
+fold point's reference. A compiler that differs nowhere has nothing more to
+check. Clang 21 with glibc 2.43 on anja differs only for `log` at 18
+arguments, `sin` at 24 and `cos` at 30, all correctly rounded; glibc's own
+`tanhf` and `erff` give the correctly rounded value at every argument there.
+Clang 18 on user1pc gives `tanh` the correctly rounded value at every
+argument, 482 of them other than its library's, and `erf` a value other than
+the correctly rounded one.
+
+Then the fold model is checked without a compiler. `tanh(c)` and a padded
+row sum take `literal_call` from a compiler that never folds, one that folds
+to the correctly rounded value and one that folds to a third value, with the
+device's own value 1 ulp above the correctly rounded one. A compiler that
+never folds gives one reference; the others give one fold point per way of
+knowing `c`. A kernel of `tanh(c)` that folds as measured, or not at all,
+must match a reference, and one that folds another way must not: with every
+fold taken as correctly rounded, as before #184, the case fails.
+
+Then three cases of `sin` at `-0.828125`, with folds fed as 1 ulp above the
+library's value so they always differ. In `sin(where(m, x, c))`, the mask takes the input element
+`x[0]`, which has the constant's bits, and the constant elsewhere: the
+folded reference must change every element but the first. In
+`sin(maximum(x, c))`, the input is `c - 1` except `x[0] = c`, a tie: that
+element must fold apart from the others, so the case has two fold points.
+In `sin(maximum(pad(x, c), c))` with every input below `c`, each end of the
+padding ties with the constant and must stay a fold point of its own: three
+in all. `log` of a padded row must have a fold point at each end of
+the padding through the `abs` the step takes first, and so must `cos` in
+`cos(sin(pad(x, c)))`. `cos(sin(c))` with different folds fed for each call
+must give `cos` of the read or folded `sin` and the folded `cos` of the folded
+`sin`, never the folded `cos` of the read one. `sin(p + transpose(p))`, for
+`p` padded above and below, must keep its four corners apart: (top, bottom)
+and (bottom, top) are different ways of knowing. `tanh` of 12 draws must fit
+the graph's budget, and of 13 must take `abs`, as must `tanh(where(m, c, u))`
+of 13 draws whichever side the mask picks, and `tanh` of six sums of three
+ReLUs, whose classes would multiply to hundreds of millions: an element stops
+counting at 13. The same sums times an input keep `tanh`.
+Each LLVM kernel must also match one of the references built from clang's
+measured folds. With elements keyed by bits, as before #184, the first case
+fails. Last, `sin` of 64 rows padded with `c` at both ends and summed, over
+67 and 202 terms, under Baseline and Default: where clang's literal value of
+`sin(c)` differs, each end of the padding must be a fold point of its own,
+and the LLVM kernel must match one of the references. Clang 21 folds both
+ends.
+
+Then cases 632188619 and 3201764462 run at 16 steps as
+`pinned-seed-632188619` and `pinned-seed-3201764462`, whatever `--seed` and
+`--steps` say, like any other graph ([below](#a-seed-that-finds-a-bug)).
 
 The test prints the seed and backend variant before running it and writes
 `graph.txt`, generated sources and plans to
@@ -1153,7 +1294,8 @@ different orders fail. The reference is rebuilt in those orders, reusing the
 device's math values for arguments that did not change. A kernel that adds a
 planned tree's 64 terms in sequence must fail. Each fold point ([Compiler regression tests](#compiler-regression-tests))
 doubles the combinations on CUDA and Nerve, where the call's result is the
-device's. WebGPU compares every output after a math function within a bound,
+device's and the folded one is a kernel's with the arguments as literals,
+also within the function's bound of glibc's. WebGPU compares every output after a math function within a bound,
 so its graphs track no fold points. The test prints the choice
 points and fold points, the references rebuilt, and the outputs whose bits
 the plan's order or a fold changed.
@@ -1255,6 +1397,32 @@ WebGPU checks need no device: `where` over `x < (x + y) - y` must give every
 element whose comparison may flip an infinite bound, and `log_softmax` of the
 row `[0, -17 x 63]`, whose sequential sum rounds the small terms away, must
 allow the reference summed as a tree, `2.6e-6` from the sequential one.
+
+Then CUDA and Nerve measure NVRTC's folds as `codegen.fuzz` measures
+clang's ([Compiler regression tests](#compiler-regression-tests)): every
+function over the generator's 2,001 values, read in a Baseline kernel and
+as literals in written kernels, 64 to a kernel, each within the function's
+bound of glibc's, with the counts printed and up to four arguments checked
+against a rendered kernel of one call. Where a
+function differs somewhere, `f(c)` of one constant, where NVRTC's value is
+not correctly rounded if there is such an argument, must match its fold
+point's reference, and the same kernel with the call moved up by the fewest
+ulps that take either reference off both, must fail. Then `f` of 64 rows padded with
+that constant at both ends and summed, over 67 and 202 terms, under Baseline
+and Default: each end of the padding must be a fold point of its own, and
+the kernel must match one of the four references. A function NVRTC never
+evaluates to another value has nothing more to check. On the RTX 5070 with
+NVRTC 12.8, `tanh` differs at 126 arguments, 66 of them correctly rounded,
+and `erf` at 36, 14 of them, and no other function differs. On the RTX 3060
+Ti with NVRTC 12.9, `tanh` differs at the same 126 and `erf` nowhere. The
+constants are
+`-964 / 7 / 64` for `tanh` and `-600 / 7 / 64` for `erf`, where NVRTC's
+value is 1 ulp above the device's, which is correctly rounded. The Baseline
+sum of `tanh` matches the reference that folds the first term of each row
+and not the last: the loop's first iteration knows the index that puts the
+term in the padding. With one fold point for both ends, as before #184, the
+same sums of `tanh` at another such constant, `-986 / 7 / 64`, matched
+neither reference, 4 and 2 ulps from the closer one.
 Artifacts go to
 `build/<preset>/fuzz-gpu-work/<configuration>/<backend>/seed-<seed>/`, and
 `graph.txt` starts with the arguments that rerun the case.
@@ -1464,9 +1632,26 @@ The earlier finds show the pattern:
   arguments, a kernel that knows them gave `tanhf` 91 results other than
   the read argument's, 42 of them correctly rounded, and `erff` 18, 12 of
   them correctly rounded; `expf`, `logf`, `sinf`, `cosf` and `powf(x, 3)`
-  gave none. The fuzzer still takes the correctly rounded value as the
-  folded one, so a kernel that knows an argument where NVRTC's value is
-  neither would fail it.
+  gave none. The fuzzer then took the correctly rounded value as the folded
+  one, so a kernel that knew an argument where NVRTC's value is neither
+  would have failed it. It now takes NVRTC's own value for the arguments as
+  literals ([Compiler regression tests](#compiler-regression-tests)), and
+  `codegen.fuzz.cuda` and `codegen.fuzz.nerve` measure it before their
+  graphs ([GPU graph fuzzing](#gpu-graph-fuzzing)).
+- Sweep seed 3201764051 failed CPU case 3201764462 at 16 steps on LLVM, on
+  user1pc with clang 18 and on main as well as with #184's first fix. Its
+  output is `cos(sin(pad(x, -1.5)))[0]`, which lies in the padding: the
+  reference expected `0x3f0adb48`, the library's `cosf` of the library's
+  `sinf(-1.5)`, and the kernel gave `0x3f0adb49`. Clang knew the fill, so it
+  evaluated `sin(-1.5)` and then `cos` of that constant, and the fuzzer did
+  not count a value computed from a known one. It reproduces on anja with
+  clang 21: over the generator's 2,001 values, `cos(sin(c))` of a literal
+  differs from the read chain at 34. The kernel is right and the fuzzer was
+  wrong. Now the result of arithmetic, a comparison or a math function whose
+  operands a kernel knows is known too ([Compiler regression
+  tests](#compiler-regression-tests)), the case has one fold point in LLVM's
+  reference, and `codegen.fuzz` runs it at 16 steps as
+  `pinned-seed-3201764462`.
 
 ## Sanitizers
 

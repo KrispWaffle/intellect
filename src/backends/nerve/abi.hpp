@@ -401,10 +401,15 @@ struct Format {
   Field program_prefetch_size;
   Split constant_buffer_addr;
   Field constant_buffer_size, constant_buffer_valid;
+  // Fetches a constant buffer once the launch has started.
+  Setting constant_buffer_prefetch_post;
   Field cwd_membar_type, dependent_qmd0_enable, dependent_qmd0_action, dependent_qmd0_prefetch, dependent_qmd0_pointer;
   Release release0, release1;
 };
 inline constexpr unsigned constant_buffers = 8;
+// libcuda's graph links bind the next launch's constant buffer 0 here and
+// prefetch it. NVRTC's cubins use buffers 0 and 2 to 4.
+inline constexpr unsigned next_launch_constants = 5;
 inline constexpr std::uint32_t CWD_MEMBAR_TYPE_L1_SYSMEMBAR = 1, CWD_MEMBAR_TYPE_L1_MEMBAR = 3,
                                DEPENDENT_QMD_ACTION_QMD_SCHEDULE = 1, RELEASE_STRUCTURE_SIZE_SEMAPHORE_FOUR_WORDS = 0,
                                RELEASE_STRUCTURE_SIZE_SEMAPHORE_ONE_WORD = 1;
@@ -451,6 +456,7 @@ inline constexpr Format version3{
     .constant_buffer_addr = {{1055, 1024, 0, 64}, {1072, 1056, 0, 64}},
     .constant_buffer_size = {1087, 1075, 4, 64},
     .constant_buffer_valid = {640, 640, 0, 1},
+    .constant_buffer_prefetch_post = {{1073, 1073, 0, 64}, 1},
     .cwd_membar_type = {369, 368},
     .dependent_qmd0_enable = {512, 512},
     .dependent_qmd0_action = {515, 513},
@@ -499,6 +505,7 @@ inline constexpr Format version5{
     .constant_buffer_addr = {{1375, 1344, 6, 64}, {1394, 1376, 0, 64}},
     .constant_buffer_size = {1407, 1395, 4, 64},
     .constant_buffer_valid = {1856, 1856, 0, 4},
+    .constant_buffer_prefetch_post = {{1858, 1857, 0, 4}, 2}, // CONSTANT_BUFFER_PREFETCH: PREFETCH_POST
     .cwd_membar_type = {625, 624},
     .dependent_qmd0_enable = {336, 336},
     .dependent_qmd0_action = {339, 337},
