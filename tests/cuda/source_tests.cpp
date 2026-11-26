@@ -504,7 +504,7 @@ static void cuda_op_sources() {
     rejects_exactly<std::invalid_argument>([&] { generate(cuda_op(scale, {x}, {8}) + y, {backend}); },
                                            std::string("generate() on ") + name,
                                            refused + name + " cannot run hand-written CUDA source");
-  for (auto [backend, name] : {std::pair{genType::C, "C"}, {genType::WGSL, "WGSL"}})
+  for (auto [backend, name] : {std::pair{genType::C, "C"}, {genType::LLVM, "LLVM"}, {genType::WGSL, "WGSL"}})
     rejects_exactly<std::invalid_argument>(
         [&] { program_detail::plan_program({cuda_op(scale, {x}, {8}) + y}, {backend}); },
         std::string("a program on ") + name, refused + name + " cannot run hand-written CUDA source");

@@ -228,8 +228,8 @@ struct CompiledFunction::Impl {
     const TensorList outputs(split.results.begin(), split.results.begin() + count),
         next(split.results.begin() + count, split.results.end());
     if (split.placed_elsewhere && !program && options.compile.device.value_or(Device::cpu()) == Device::cpu())
-      reject("tensors placed on another device need C on the CPU: their CPU programs cannot run as LLVM "
-             "or assembly kernels");
+      reject("tensors placed on another device need C or LLVM on the CPU: their CPU programs cannot run as "
+             "assembly kernels");
     const auto owners = state_owners(split.parts, outputs, next);
     TensorList own_next;
     std::vector<size_t> own_targets;
@@ -380,7 +380,8 @@ struct CompiledFunction::Impl {
     TensorList targets;
     for (size_t j : updated)
       targets.push_back(options.write_back[j]);
-    const bool cpu = generate.backend == genType::C, resident = options.resident;
+    const bool cpu = generate.backend == genType::C || generate.backend == genType::LLVM,
+               resident = options.resident;
     const auto captured = captured_for(where);
     auto copy = [&](ValueId id) {
       return program_detail::append_program_copy(planned, id, generate);
@@ -769,7 +770,8 @@ CompiledFunction::CompiledFunction(Function fn, FunctionOptions options)
   if (device.kind() == Device::Kind::CUDA || device.kind() == Device::Kind::Nerve ||
       (device.kind() == Device::Kind::WebGPU && options.resident) ||
       (device.kind() == Device::Kind::CPU &&
-       options.compile.backend.value_or(default_backend(device)) == Backend::C)) {
+       (options.compile.backend.value_or(default_backend(device)) == Backend::C ||
+        options.compile.backend.value_or(default_backend(device)) == Backend::LLVM))) {
     try {
       impl->program = program_detail::generate_options(options.compile);
     } catch (const std::invalid_argument &e) {
@@ -777,7 +779,7 @@ CompiledFunction::CompiledFunction(Function fn, FunctionOptions options)
     }
   }
   if (options.resident && !impl->program)
-    reject("a resident function needs C on the CPU, CUDA, Nerve or WebGPU");
+    reject("a resident function needs C or LLVM on the CPU, CUDA, Nerve or WebGPU");
   if (options.in_place_states && !options.resident)
     reject("in_place_states needs a resident function, which keeps its state in the program");
   impl->fn = std::move(fn);

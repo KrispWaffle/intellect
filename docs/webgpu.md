@@ -97,7 +97,7 @@ A WebGPU `jit()` function compiles a `Kernel` per output. With
 [`resident`](api.md#updating-captured-tensors) set, it compiles one program for
 every output and keeps its `write_back` tensors on the device between calls.
 `Optimizer::compile` on a WebGPU device compiles the loss and each update as
-separate kernels, as with LLVM. `nn::compile_resident` supports the CPU and
+separate kernels, as with assembly. `nn::compile_resident` supports the CPU and
 CUDA only and rejects a WebGPU device.
 
 ### What a run does

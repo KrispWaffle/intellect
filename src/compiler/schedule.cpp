@@ -1299,8 +1299,8 @@ void validate_schedule(const StagePlan &stage, genType backend) {
     return;
   }
   if (stage.schedule.kind == ScheduleKind::ScatterInPlace) {
-    if (backend != genType::C && backend != genType::CUDA && backend != genType::WGSL)
-      throw std::invalid_argument("in-place scatter needs the C, CUDA or WGSL backend");
+    if (backend != genType::C && backend != genType::LLVM && backend != genType::CUDA && backend != genType::WGSL)
+      throw std::invalid_argument("in-place scatter needs the C, LLVM, CUDA or WGSL backend");
     if (stage.schedule.row_threads)
       throw std::invalid_argument("in-place scatter schedule must have zero row threads");
     const IOp *table = held_table(stage);

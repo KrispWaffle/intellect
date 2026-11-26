@@ -157,7 +157,7 @@ void edges() {
   const std::array<ProgramDownload, 2> spans{{{results[0], nothing}, {results[1], total}}};
   empty.run(inputs, spans);
   same(total, {0}, "empty reduction");
-  auto bad = options; bad.backend = Backend::LLVM;
+  auto bad = options; bad.backend = Backend::ASM;
   rejects<std::invalid_argument>([&] { generate_options(bad); }, "unsupported program backend");
   bad = options; bad.cuda.stage_timing = true;
   rejects<std::invalid_argument>([&] { generate_options(bad); }, "CPU rejects CUDA controls");

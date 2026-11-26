@@ -239,8 +239,8 @@ kernels it searched and how many came from the cache; see
 `jit(fn, options)` wraps a function from input tensors to output tensors, like
 `jax.jit` or tinygrad's `TinyJit`. On the first call with a given list of input
 shapes, it traces `fn`, compiles the outputs and caches the plan: one program
-for all outputs with the C backend on the CPU, the default, or on CUDA or Nerve, and one
-`Kernel` per output with LLVM, assembly or WebGPU. Later calls with the same
+for all outputs with the C backend on the CPU, the default, with LLVM, or on CUDA or
+Nerve, and one `Kernel` per output with assembly or WebGPU. Later calls with the same
 shapes bind the new inputs and replay the plan. They do not call `fn`, rebuild
 the graph or recompile:
 
@@ -322,15 +322,15 @@ The function sees placeholder inputs while it is traced:
   compute, and a narrow one throws `std::invalid_argument` naming its storage.
 - Tensors the function creates, and host values such as `tensor(scale)`, become
   constants of the trace.
-- With LLVM, assembly and WebGPU, outputs compile as separate kernels, so a
+- With assembly and WebGPU, outputs compile as separate kernels, so a
   subexpression shared by two outputs runs once per output, the same tradeoff
-  as `Optimizer::compile` with the LLVM, assembly or WebGPU backend.
+  as `Optimizer::compile` with the assembly or WebGPU backend.
 - Gradients built inside the function with `gradients()` compile like any other
   output.
 
-For LLVM, assembly and WebGPU functions, `f.kernels(input_shapes)` returns the
+For assembly and WebGPU functions, `f.kernels(input_shapes)` returns the
 cached plan's kernels in output order, or null. A program has no per-output
-kernels, so `kernels()` throws `std::logic_error` for C and CUDA functions;
+kernels, so `kernels()` throws `std::logic_error` for C, LLVM and CUDA functions;
 `intellect inspect` lists a program's stages. For a CUDA function,
 `f.cuda_graphs(input_shapes)` and `f.cuda_timings(input_shapes)` return the
 program's graph counters and timings, or null when those shapes have no plan;
@@ -382,7 +382,7 @@ float loss = step({})[0]->values()[0]; // w now holds the updated weights
   function was traced, and not be passed as outputs. A new value
   may be the tensor itself, which writes nothing, an output, another tensor's
   new value or another captured tensor.
-- With LLVM, assembly and WebGPU, each new value compiles as one more kernel.
+- With assembly and WebGPU, each new value compiles as one more kernel.
   Every kernel runs before any tensor is written, and `kernels()` lists them
   after the outputs. A resident WebGPU function runs as one program instead.
 - On CUDA, a call downloads the new values into the host tensors, and the next
@@ -390,7 +390,7 @@ float loss = step({})[0]->values()[0]; // w now holds the updated weights
   rewrites them.
 
 Set `FunctionOptions::resident` to keep the listed tensors in the program
-between calls instead. It needs C on the CPU, CUDA, Nerve or WebGPU. Calls
+between calls instead. It needs C or LLVM on the CPU, CUDA, Nerve or WebGPU. Calls
 neither read nor write the tensors' host storage, so on CUDA, Nerve and WebGPU
 the state stays on the device:
 
@@ -420,7 +420,7 @@ function's:
 
 | `in_place_states` | Programs that update in place |
 |---|---|
-| unset | C on the CPU and WebGPU |
+| unset | C and LLVM on the CPU, and WebGPU |
 | `true` | those, CUDA and Nerve |
 | `false` | none |
 
@@ -527,8 +527,8 @@ function's device options; a program on another device takes that device's
 defaults and the function's graph options. `intellect profile` prints a
 `function` row for each program, while `cuda_graphs()`, `cuda_timings()` and
 `nerve_timings()` describe the function's own program alone. The programs on
-the CPU are C, so a function compiled with LLVM or assembly refuses tensors
-placed on another device. With the
+the CPU are C, apart from an LLVM function's own program, and a function
+compiled with assembly refuses tensors placed on another device. With the
 [compile search](performance.md#searching-every-compile) on, a program is
 searched before the programs ahead of it have run, on zeros for the values
 they hand it.
@@ -1310,12 +1310,12 @@ of a resident session, which uploads the new values. After a call the array
 holds the values that call used. Neither a kernel from `Kernel::compile` nor
 a `jit` replay calls `resample`.
 
-On the CPU with the C backend, the default, and on CUDA, the step is a
+On the CPU with the C backend, the default, or LLVM, and on CUDA, the step is a
 [`jit()` function](#updating-captured-tensors) that returns the loss and every
 update, written back to the optimizer's targets. It compiles as one program, so
 the loss, the gradients and the updates share one forward pass.
 On the CPU, each call runs the program on the host arrays in place, without
-copying them. With the LLVM or assembly backend, the step is a set of
+copying them. With the assembly backend, the step is a set of
 single-output kernels instead: one for the loss, one per gradient, one for the
 clipping scale when clipping is on, and one per updated buffer (Adam has three
 per parameter, SGD with momentum two, and accumulation adds one gradient sum per

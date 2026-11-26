@@ -2758,8 +2758,11 @@ static void test_scatter_in_place() {
         "scatter in place: one WGSL dispatch that binds no table and tiles no load");
 
   const auto plan = in_place_plan(out, genType::C);
-  for (auto backend : {genType::LLVM, genType::ASM})
-    expect_throw([&] { validate_plan(plan, backend); }, "scatter in place: rejected on LLVM and assembly");
+  validate_plan(in_place_plan(out, genType::LLVM), genType::LLVM);
+  const auto llvm = generate_llvm(in_place_plan(out, genType::LLVM), "k");
+  check(llvm.starts_with("define void @k(ptr %buf0, ptr %buf1, ptr %output) {\n"),
+        "scatter in place: the LLVM kernel takes the ids, the values and its destination, no table");
+  expect_throw([&] { validate_plan(plan, genType::ASM); }, "scatter in place: rejected on assembly");
   ComputationGraph cg;
   auto copying = plan_stages(cg.lower(out), genType::C);
   copying.stages[0].schedule = {ScheduleKind::ScatterInPlace};

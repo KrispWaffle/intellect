@@ -114,9 +114,9 @@ bit for bit. Use `Baseline` for the unreassociated order. Requested outputs
 and values shared by several outputs remain materialized, so scheduling does
 not duplicate the shared forward computation.
 
-Custom optimizer subclasses and LLVM/assembly program execution are rejected
+Custom optimizer subclasses and the assembly backend are rejected
 explicitly. `Optimizer::compile` accepts custom
-subclasses and the LLVM and assembly backends.
+subclasses and the assembly backend.
 
 CUDA resident execution requires persistent buffers. Set `options.cuda.graphs`
 to capture the complete stage sequence; the two buffer parities have separate
@@ -194,8 +194,8 @@ Clipping follows PyTorch's formula choices. The epsilon 1e-6 is added to the
 norm, not to its square, and the coefficient is clamped to at most 1 and then
 always applied. intellect sums every squared gradient element and takes one
 square root; PyTorch takes the norm of the per-parameter norms, which is equal
-in exact arithmetic. Resident steps and CPU/C and CUDA host steps compute the
-norm inside the program. LLVM and assembly host steps compute it in one kernel
+in exact arithmetic. Resident steps and C, LLVM and CUDA host steps compute the
+norm inside the program. Assembly host steps compute it in one kernel
 after the gradient kernels, so the update kernels share it.
 
 AdamW places the decay as PyTorch does: `p *= 1 - lr * weight_decay` before the

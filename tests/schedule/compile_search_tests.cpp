@@ -208,21 +208,14 @@ void compiled_expression(CompileOptions options, int n, const fs::path &cache, c
   set_compile_search(std::nullopt);
 }
 
-// A jit() function: a program on C and CUDA, a kernel per output on LLVM.
+// A jit() function, which runs as a program on C, LLVM and CUDA.
 void jit_function(CompileOptions options, int n, const fs::path &cache, const std::string &tag) {
   nn::manual_seed(13);
   auto x = uniform({n, n}), w = uniform({n, n}), b = uniform({n});
   options = baseline(options);
-  const bool program = options.backend.value_or(Backend::C) != Backend::LLVM;
   const std::vector<std::vector<int>> shapes{{n, n}};
   auto fn = [w, b](const TensorList &in) { return layer(in, w, b); };
-  auto selected = [&](const CompiledFunction &f) {
-    if (program)
-      return searched(*FunctionAccess::plan(f, shapes));
-    const auto *kernels = f.kernels(shapes);
-    return std::any_of(kernels->begin(), kernels->end(),
-                       [](const Kernel &k) { return searched(k.generated().plan); });
-  };
+  auto selected = [&](const CompiledFunction &f) { return searched(*FunctionAccess::plan(f, shapes)); };
 
   set_compile_search(std::nullopt);
   const Searches off;

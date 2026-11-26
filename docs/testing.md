@@ -852,7 +852,7 @@ properties.
   each invalid `cuda_op()` call; checks the module text (each distinct source
   once in its own namespace, the call's buffers in the operation's input order
   with repeats, a grid, block or shared size that changes the text); requires
-  C, LLVM, assembly and WGSL kernels and C and WGSL programs to refuse the
+  C, LLVM, assembly and WGSL kernels and C, LLVM and WGSL programs to refuse the
   operation, and constant and f16 inputs, also behind const folding, a reshape
   or `detach`, to be refused; rejects launches that disagree with the
   operation; requires the scratch plan to keep

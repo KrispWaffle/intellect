@@ -277,7 +277,7 @@ has a new shape, so the function traces and compiles again.
 Parameters the function closes over, like `w`, are read on every call, and
 `options.write_back` lets the function update them, as a training step does.
 Values the function computes on the host are frozen at trace time. On CUDA,
-and with C on the CPU, each signature runs as one program, so work shared by
+and with C or LLVM on the CPU, each signature runs as one program, so work shared by
 several outputs runs once per call. Pass `FunctionOptions` as the second
 argument to pick a device; on CUDA, `options.compile.cuda.graphs = true` replays
 each call's launches as one CUDA graph. See

@@ -1167,9 +1167,9 @@ void Linearizer::emit_scatter_stage(const StagePlan &plan, const IOpPtr &global)
     outer *= node->shape[d];
   const int slice = numel / outer, inner = slice / rows;
   const bool in_place = plan.schedule.kind == ScheduleKind::ScatterInPlace;
-  // In place, a C iteration owns a slice, as a CPU scatter's does, and a GPU
+  // In place, a CPU iteration owns a slice, as a CPU scatter's does, and a GPU
   // thread one column of a slice's rows, so it visits each id position once.
-  const bool columns = in_place && backend != genType::C;
+  const bool columns = in_place && backend != genType::C && backend != genType::LLVM;
   const auto walk = plan.schedule.kind == ScheduleKind::CudaWalk
                         ? std::optional<CudaWalkColumns>(cuda_walk_columns(*node))
                         : std::nullopt;

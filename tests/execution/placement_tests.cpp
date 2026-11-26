@@ -326,7 +326,8 @@ struct Layers {
   }
 };
 
-void forward(Device gpu, genType far, const FunctionOptions &own, const std::string &what) {
+void forward(Device gpu, genType far, const FunctionOptions &own, const std::string &what,
+             genType near = genType::C) {
   const Layers whole, placed;
   place(placed.w1, gpu);
   auto reference = jit([&](const TensorList &in) { return whole.forward(in[0]); }, on_cpu());
@@ -338,7 +339,7 @@ void forward(Device gpu, genType far, const FunctionOptions &own, const std::str
     close(computed[0], values(expected[0]), what + ", the stream");
     close(computed[1], values(expected[1]), what + ", the sum");
   }
-  check(backends(f, {{2, 3}}) == std::vector<genType>{genType::C, far, genType::C},
+  check(backends(f, {{2, 3}}) == std::vector<genType>{near, far, near},
         what + ": the middle layer's program runs on the GPU between two CPU programs");
   check(f.traces() == 1 && f.specializations() == 1, what + ": later calls replay one plan");
 }
@@ -748,17 +749,18 @@ void loaded_weights_leave_the_host(Device gpu) {
   }
 }
 
-void llvm_function_is_refused(Device gpu) {
+void assembly_function_is_refused(Device gpu) {
   const Layers placed;
   place(placed.w1, gpu);
-  CompileOptions llvm = on_cpu();
-  llvm.backend = Backend::LLVM;
-  auto f = jit([&](const TensorList &in) { return placed.forward(in[0]); }, llvm);
+  CompileOptions assembly = on_cpu();
+  assembly.backend = Backend::ASM;
+  auto f = jit([&](const TensorList &in) { return placed.forward(in[0]); }, assembly);
   const auto message = rejects<std::invalid_argument>([&] { f({ramp({2, 3}, 1, 0.75f)}); },
-                                                      "an LLVM function over tensors placed on a GPU");
-  check(message.find("C on the CPU") != std::string::npos, "the error names what the CPU programs need: " + message);
-  auto returned = jit([&](const TensorList &) -> TensorList { return {placed.w1}; }, llvm);
-  rejects<std::invalid_argument>([&] { returned({}); }, "an LLVM function that returns a tensor placed on a GPU");
+                                                      "an assembly function over tensors placed on a GPU");
+  check(message.find("C or LLVM on the CPU") != std::string::npos,
+        "the error names what the CPU programs need: " + message);
+  auto returned = jit([&](const TensorList &) -> TensorList { return {placed.w1}; }, assembly);
+  rejects<std::invalid_argument>([&] { returned({}); }, "an assembly function that returns a tensor placed on a GPU");
 }
 }
 
@@ -803,6 +805,9 @@ int main(int argc, char **argv) {
     }
     const genType far = default_backend(gpu);
     forward(gpu, far, on_cpu(), "CPU function");
+    CompileOptions llvm = on_cpu();
+    llvm.backend = Backend::LLVM;
+    forward(gpu, far, llvm, "LLVM function", genType::LLVM);
     function_on_the_gpu(gpu, far);
     state(gpu, far, true);
     state(gpu, far, false);
@@ -814,7 +819,7 @@ int main(int argc, char **argv) {
     state_scatters(gpu);
     rejected_call_writes_no_state(gpu);
     if (gpu.kind() == Device::Kind::CUDA) failed_state_download(gpu);
-    llvm_function_is_refused(gpu);
+    assembly_function_is_refused(gpu);
     loaded_weights_leave_the_host(gpu);
     std::cout << "Placement on " << (gpu.kind() == Device::Kind::WebGPU ? "WebGPU" : gpu.kind() == Device::Kind::Nerve ? "Nerve" : "CUDA")
               << ": " << checks << " checks passed\n";
