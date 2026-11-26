@@ -104,6 +104,8 @@ struct Gpu {
   static constexpr std::uint32_t start_stamp_payload = 1;
   void launch(std::uint64_t descriptor, const std::shared_ptr<const Work> &work, std::uint64_t start_stamp = 0);
   void drain();
+  // Probe only, never merged.
+  void probe_trap_handler(std::uint64_t address);
   // What the SMs' error state says about the last error, as a GPU error's
   // message names it; empty when no SM holds one. nerve.hardware also reads it
   // after a run that reported nothing.
