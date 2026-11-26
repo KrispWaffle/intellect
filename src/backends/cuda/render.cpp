@@ -11,9 +11,6 @@
 #include <unordered_map>
 #include <unordered_set>
 
-cuda_detail::CudaSourceLimit::CudaSourceLimit()
-    : std::length_error("CUDA candidate source limit exceeded") {}
-
 namespace {
 using cuda_detail::CudaText;
 
@@ -313,8 +310,6 @@ void scalar_stage(const Linearizer &lin, const KernelInfo &info,
                    const StageSchedule &schedule = {}) {
   size_t indent_level = 1;
   auto emit = [&](const auto &...parts) {
-    if (indent_level > std::numeric_limits<size_t>::max() / 2)
-      throw cuda_detail::CudaSourceLimit();
     out.spaces(indent_level * 2);
     (out << ... << parts);
     out << "\n";
@@ -859,11 +854,6 @@ std::vector<KernelLaunch> stage_launches(const KernelPlan &plan, const Linearize
 }
 
 CudaCode generate_cuda(const KernelPlan &plan, const std::string &kernel_name) {
-  return generate_cuda(plan, kernel_name, std::numeric_limits<size_t>::max());
-}
-
-CudaCode generate_cuda(const KernelPlan &plan, const std::string &kernel_name,
-                       size_t max_source_bytes) {
   validate_kernel_name(kernel_name);
   Linearizer lin;
   lin.linearize(plan, genType::CUDA);
@@ -874,7 +864,7 @@ CudaCode generate_cuda(const KernelPlan &plan, const std::string &kernel_name,
   std::unordered_set<const IOp *> materialized;
   for (const auto &stage : plan.stages)
     materialized.insert(stage.value.get());
-  CudaText text(max_source_bytes);
+  CudaText text;
   for (const auto &w : cuda_widenings)
     if (std::find(info.storage.begin(), info.storage.end(), w.storage) != info.storage.end())
       text << w.definition;
