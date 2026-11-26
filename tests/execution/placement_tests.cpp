@@ -597,6 +597,29 @@ void state_scatters(Device gpu) {
   state_scatter::run_all(asked, true);
 }
 
+// A call rejected for its outputs runs no program, so a state that the GPU's
+// program would update in place keeps its rows. The captured tensor the
+// function returns is read by its last program, after the GPU's.
+void rejected_call_writes_no_state(Device gpu) {
+  auto cache = place(ramp({4, 3}, 1, 1), gpu), captured = ramp({1, 3}, 2, 0.5f);
+  FunctionOptions options = on_cpu();
+  options.write_back = {cache};
+  options.resident = true;
+  options.in_place_states = true;
+  auto step = jit([&](const TensorList &in) -> TensorList {
+    return {captured, scatter(cache, in[0], in[1], 0)};
+  }, options);
+  const auto row = ramp({1}, 2, 0);
+  step.call_into({row, ramp({1, 3}, 100, 1)}, {zeros({1, 3})});
+  step.download_state();
+  const auto written = values(cache);
+  check(written[6] == 100.0f, "the step wrote row 2");
+  rejects<std::invalid_argument>([&] { step.call_into({row, ramp({1, 3}, 20, 1)}, {captured}); },
+                                 "an output that is the tensor the function returns");
+  step.download_state();
+  check(values(cache) == written, "the rejected call left the GPU's state as it was");
+}
+
 using ScaledSums = std::function<std::vector<float>(float)>;
 struct Runner {
   std::string name;
@@ -789,6 +812,7 @@ int main(int argc, char **argv) {
     updated_weight(gpu, far);
     state_views(gpu, far);
     state_scatters(gpu);
+    rejected_call_writes_no_state(gpu);
     if (gpu.kind() == Device::Kind::CUDA) failed_state_download(gpu);
     llvm_function_is_refused(gpu);
     loaded_weights_leave_the_host(gpu);
