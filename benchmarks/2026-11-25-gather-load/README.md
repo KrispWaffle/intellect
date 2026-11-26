@@ -58,16 +58,18 @@ On CUDA under `Default`, a sum over stored rows can take a
 [reduction tile](../../docs/performance.md#the-tile-against-the-tree), which
 adds each row in the sequential order. A fused producer never takes the tile,
 so a sum that reads its gather takes a
-[tree](../../docs/performance.md#cuda-tree-reductions), which reassociates,
-as `Default` may. `row_sums.txt`, the same machine, 2026-11-26: base is main
+[tree](../../docs/performance.md#cuda-tree-reductions) from 32 terms, which
+reassociates, as `Default` may, and the scalar loop below that, which keeps
+the order. `row_sums.txt`, the same machine, 2026-11-26: base is main
 (7fb5f744), fused is 95a5bd02, the four pull requests of this change's wave
 merged. `sum(gather(table, ids), {1})` over a table of 50,000 rows,
-microseconds per call, the median of the three processes' medians:
+microseconds per call, the median of the three processes' medians, and each
+side's plan:
 
-| Gathered rows | Base | | Fused | |
-|---|---|---|---|---|
-| 4,096 of 32 | 21.1 | gather, tile | 20.1 | 0.95 |
-| 65,536 of 32 | 85.6 | gather, tile | 79.7 | 0.93 |
-| 8,192 of 16 | 26.3 | gather, tile | 24.4 | 0.93 |
-| 16,384 of 64 | 41.9 | gather, tile | 36.5 | 0.87 |
-| 4,096 of 256 | 31.2 | gather, tree | 24.9 | 0.80 |
+| Gathered rows | Base | | Fused | | |
+|---|---|---|---|---|---|
+| 4,096 of 32 | 21.1 | gather, tile | 20.0 | tree | 0.95 |
+| 65,536 of 32 | 85.0 | gather, tile | 79.5 | tree | 0.94 |
+| 8,192 of 16 | 24.8 | gather, tile | 23.7 | scalar | 0.96 |
+| 16,384 of 64 | 41.9 | gather, tile | 36.7 | tree | 0.88 |
+| 4,096 of 256 | 31.2 | gather, tree | 25.1 | tree | 0.80 |

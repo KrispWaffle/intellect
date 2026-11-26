@@ -938,10 +938,10 @@ changes no sum's order: under one schedule the stage gives the stored plan's
 bits. The schedule can differ on CUDA under `Default`, as for any fused
 producer. A sum over stored rows may take a
 [reduction tile](#the-tile-against-the-tree), which adds in the sequential
-order, and a sum that reads its gather takes a
-[tree](#cuda-tree-reductions), so `sum(gather(table, ids), {1})` of 4,096 rows
-of 32 may round differently than it did as two stages. It ran in 0.80 to 0.95
-of their time at five shapes on an RTX 5070
+order. A sum that reads its gather takes a [tree](#cuda-tree-reductions) from
+32 terms and the scalar loop below that, so `sum(gather(table, ids), {1})` of
+4,096 rows of 32 may round differently than it did as two stages. It ran in
+0.80 to 0.96 of their time at five shapes on an RTX 5070
 ([measurements](https://github.com/KrispWaffle/intellect/tree/main/benchmarks/2026-11-25-gather-load)).
 
 A mixture of experts' mat-vec,

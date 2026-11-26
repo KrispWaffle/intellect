@@ -12,8 +12,10 @@ cd "$(dirname "$0")" || exit 1
     "$BASE" row_sums.cpp $shape > /dev/null || exit 1
     "$NEW" row_sums.cpp $shape > /dev/null || exit 1
     for round in 1 2 3; do
-      echo "base  $("$BASE" row_sums.cpp $shape)" || exit 1
-      echo "fused $("$NEW" row_sums.cpp $shape)" || exit 1
+      line=$("$BASE" row_sums.cpp $shape) || exit 1
+      echo "base  $line"
+      line=$("$NEW" row_sums.cpp $shape) || exit 1
+      echo "fused $line"
     done
   done
 } > row_sums.txt
