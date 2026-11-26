@@ -229,9 +229,7 @@ GenerateOptions generate_options(const CompileOptions &options) {
     const CudaExecutionOptions defaults;
     const auto &cuda = options.cuda;
     if (cuda.context || cuda.reuse_device_buffers != defaults.reuse_device_buffers ||
-        cuda.reuse_scratch != defaults.reuse_scratch ||
-        cuda.tune.enabled != defaults.tune.enabled ||
-        cuda.tune.budget != defaults.tune.budget || cuda.graphs || cuda.stage_timing ||
+        cuda.reuse_scratch != defaults.reuse_scratch || cuda.graphs || cuda.stage_timing ||
         !cuda.compile_cache_directory.empty())
       reject("CUDA options require a CUDA device");
   }
@@ -258,8 +256,6 @@ GenerateOptions generate_options(const CompileOptions &options) {
       reject("CUDA context belongs to another device");
     if (!options.cuda.reuse_device_buffers)
       reject("shared programs require persistent CUDA buffers");
-    if (options.cuda.tune.enabled)
-      reject("shared programs do not yet support CUDA tuning");
     if (options.cuda.graphs && options.cuda.stage_timing)
       reject("CUDA stage timing cannot be combined with graphs");
   }
@@ -321,7 +317,6 @@ ProgramExecutor::ProgramExecutor(ProgramPlan plan, const CompileOptions &options
     cuda.device = options.device.value_or(Device::cpu()).ordinal();
     cuda.context = options.cuda.context;
     cuda.reuse_device_buffers = options.cuda.reuse_device_buffers;
-    cuda.tune = options.cuda.tune;
     cuda.graphs = options.cuda.graphs;
     cuda.stage_timing = options.cuda.stage_timing;
     cuda.compile_cache_directory = options.cuda.compile_cache_directory;

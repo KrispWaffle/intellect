@@ -114,8 +114,8 @@ bit for bit. Use `Baseline` for the unreassociated order. Requested outputs
 and values shared by several outputs remain materialized, so scheduling does
 not duplicate the shared forward computation.
 
-Custom optimizer subclasses, LLVM/assembly program execution and CUDA
-autotuning are rejected explicitly. `Optimizer::compile` accepts custom
+Custom optimizer subclasses and LLVM/assembly program execution are rejected
+explicitly. `Optimizer::compile` accepts custom
 subclasses and the LLVM and assembly backends.
 
 CUDA resident execution requires persistent buffers. Set `options.cuda.graphs`

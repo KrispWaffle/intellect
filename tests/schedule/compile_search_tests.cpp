@@ -522,22 +522,6 @@ void native(const JitOptions &cc, const JitOptions &clang) {
   training(llvm, cc.work_root / "training-llvm", "LLVM", false, true);
 }
 
-// The first-run tuner, requested beside the switch, tunes the kernel the
-// search selected.
-void tuned_expression(const fs::path &cache) {
-  nn::manual_seed(11);
-  auto a = uniform({512, 512}), b = uniform({512, 512});
-  CompileOptions options = baseline(Device::cuda(0));
-  set_compile_search(std::nullopt);
-  const auto reference = run_poisoned(Kernel::compile(matmul(a, b), options), "CUDA");
-  search_with(cache);
-  options.cuda.tune.enabled = true;
-  const Kernel tuned = Kernel::compile(matmul(a, b), options);
-  check(searched(tuned.generated().plan) && same_bits(run_poisoned(tuned, "CUDA tuned"), reference),
-        "CUDA: with tuning requested, the search's selection compiles, tunes and keeps every bit");
-  set_compile_search(std::nullopt);
-}
-
 int cuda(bool required, const fs::path &work_root) {
   const auto available = CudaJitKernel::availability();
   if (!available.available) {
@@ -550,7 +534,6 @@ int cuda(bool required, const fs::path &work_root) {
   jit_function(options, 512, work_root / "jit", "CUDA");
   training(options, work_root / "training", "CUDA", true, false);
   state_scatter_after_search(options, work_root / "scatter", "CUDA");
-  tuned_expression(work_root / "tuned");
   return 0;
 }
 }

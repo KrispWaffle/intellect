@@ -81,7 +81,7 @@ struct ScheduleSearch {
 //
 // CPU plans are timed by the clock around run_into, CUDA plans by the GPU time
 // of their launches. A WGSL kernel comes back unchanged, having no moves.
-// options.graph and options.cuda.tune.enabled are rejected.
+// options.graph is rejected.
 //
 // A cached selection is applied without compiling or running anything, if
 // the moves it records lead from requested's schedules to each of its own. Its

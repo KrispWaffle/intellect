@@ -33,7 +33,7 @@ jobs:
         run: |
           $inventory = ctest --preset ci-cuda --show-only=json-v1 | ConvertFrom-Json
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          foreach ($required in @('cuda.compile', 'cuda.smoke', 'cuda.hardware', 'cuda.residency', 'cuda.tuning', 'execution.cuda', 'example.cuda', 'example.cuda_bench')) {
+          foreach ($required in @('cuda.compile', 'cuda.smoke', 'cuda.hardware', 'cuda.residency', 'execution.cuda', 'example.cuda', 'example.cuda_bench')) {
             if ($required -notin $inventory.tests.name) { throw "Missing CUDA test: $required" }
           }
 
@@ -50,7 +50,7 @@ jobs:
           Copy-Item build/ci-cuda/Testing/Temporary/LastTest.log build/ci-cuda/ctest-compile.log
           exit $result
 
-      - name: Test GPU execution, scheduling, residency and tuning
+      - name: Test GPU execution, scheduling and residency
         if: ${{ !cancelled() && steps.build.outcome == 'success' }}
         run: |
           ctest --preset ci-cuda --parallel 2 -L '^hardware$' `

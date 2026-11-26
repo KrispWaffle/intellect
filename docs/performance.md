@@ -4,8 +4,7 @@ This guide covers how a kernel's stages run: stage plans, the
 [loop transformations](#loop-transformations) a stage's schedule is a list
 of, [the default recipe](#the-default-recipe) that picks them, matmul and
 reduction epilogue fusion, CUDA row groups and scatters, device residency and
-verified scratch sharing,
-bounded opt-in tuning, and [schedule search](#schedule-search). Everything
+verified scratch sharing, and [schedule search](#schedule-search). Everything
 except the sums and means that `Default`
 [reorders](#graph-optimization-versus-schedules) keeps the strict float32
 contract described in [CUDA execution](cuda.md#stages-and-numerical-behavior).
@@ -22,8 +21,7 @@ and the fold of a tree reduction's partials. Every schedule splits large C
 stages across [CPU threads](#cpu-threads), and the lanes of a CPU block run
 fused matmul epilogues.
 
-Tuning stays disabled by default and is separate from source generation and
-schedule policy. Host CUDA calls upload only
+Host CUDA calls upload only
 [changed inputs](cuda.md#unchanged-inputs) and download their output on every
 run. The explicit synchronous resident API does
 not change that host behavior.
@@ -228,7 +226,6 @@ why a stage has its schedule:
 | `scalar reduction of a fused producer` | a CUDA sum or mean that would take 32-thread blocks but evaluates a fused producer |
 | `row group with tree sums` | a [CUDA row group](#cuda-row-groups) |
 | `attention with an online softmax over N keys` | a WebGPU [fused attention](webgpu.md#attention), N the key count; `masked attention ...` when a mask adds to its scores |
-| `tuning candidate scalar`, `tuning candidate tile16` | a matmul stage whose schedule [opt-in tuning](cuda.md#optional-autotuning) changed |
 
 A `; fused matmul epilogue`, `; fused reduction epilogue`, or `; fused reduction prologue`
 suffix marks a fused stage.
@@ -2716,16 +2713,6 @@ generated.source = std::move(code.source);
 generated.launches = std::move(code.launches);
 ```
 
-## Bounded opt-in tuning
-
-`CudaJitOptions::tune.enabled` makes a CUDA kernel's first run compare two
-strict schedules of its matmul stages, the scalar stage and a shared-memory
-tile, and keep the faster for that kernel. It is off by default, changes no
-plan that `generate` returns, and keeps its decisions in memory.
-[Optional autotuning](cuda.md#optional-autotuning) has the API, the
-measurement, the decision cache and the bounds.
-[Schedule search](#schedule-search) is the general tool.
-
 ## Schedule search
 
 `search_schedule` measures a kernel's plan against other schedules for its
@@ -2756,7 +2743,7 @@ Kernel kernel = Kernel::compile(found.kernel);
 
 The second argument is a `CompileOptions`: its device, native compiler and
 CUDA context are the ones the trials use, so pass what the final
-`Kernel::compile` gets. `options.graph` and `options.cuda.tune.enabled` are
+`Kernel::compile` gets. `options.graph` is
 rejected. [examples/basics/schedule_search.cpp](https://github.com/KrispWaffle/intellect/blob/main/examples/basics/schedule_search.cpp)
 runs a search on the CPU and needs no GPU:
 
@@ -3097,8 +3084,7 @@ compile throw `std::invalid_argument`. A call to `set_compile_search` takes prec
   kernel, or the requested kernel is compiled. The [cache](#cached-selections)
   keeps the outcome of that check, so a later compile runs neither kernel. The
   budget bounds the check too: a budget that ends it compiles the requested
-  kernel. A requested `options.cuda.tune` then tunes the selected kernel as
-  before.
+  kernel.
 - A `jit()` function searches when it traces for a call, with the placeholders
   of the trace holding that call's inputs, so the search checks and times its
   plans on real values, and `fn` sees those values instead of zeros. A
@@ -3233,13 +3219,6 @@ in the benchmark).
 kernels with moves that it searched, how many of those the cache answered,
 and how many plans the searches measured.
 
-The [CUDA first-run tuner](#bounded-opt-in-tuning) stays as it is. Its two
-candidates, the scalar matmul and the 16x16 tile, are among the search's
-moves, but it is an opt-in option of single kernels with its own contract (a
-budget at the first run, decisions in memory), and removing a public option
-is a change of its own. With both on, the tuner works on the kernel the
-search selected; programs reject tuning, with the switch on or off.
-
 ### Limits
 
 - Programs are searched a stage at a time. The search does not change how a
@@ -3278,8 +3257,5 @@ search selected; programs reject tuning, with the switch on or off.
 - Times come from the input values present at the search. A kernel whose cost
   depends on its values, such as a scatter, may be measured on unrepresentative
   ones.
-- The older [bounded opt-in tuning](#bounded-opt-in-tuning) is separate: it
-  compares two matmul schedules inside a CUDA kernel's first run and keeps its
-  decisions in memory.
 
 [Documentation home](index.md)

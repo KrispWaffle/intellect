@@ -100,11 +100,10 @@ static void batched_host_launches() {
   rejects<std::runtime_error>([&] { kernel.run_batched_into(output,3); },"failure inside later batch repetition");
   kernel.run_batched_into(output,3);
   equal_bits(output,expected,"batch recovers after a launch submission failure");
-  for (int mode = 0; mode < 3; ++mode) {
+  for (int mode = 0; mode < 2; ++mode) {
     CudaJitOptions options;
     options.graphs = mode == 0;
     options.stage_timing = mode == 1;
-    options.tune.enabled = mode == 2;
     auto unsupported = CudaJitKernel::compile(generated,options);
     auto before_invalid = probe.counters();
     rejects<std::invalid_argument>([&] { unsupported.run_batched_into(output,1); },
@@ -464,11 +463,6 @@ static void source_kernels() {
   auto hit = CudaJitKernel::compile_source(axpy,cached);
   check(hit.timings().nvrtc_cache_hit,"second compile loads cached PTX");
   equal_bits(device_run(hit,"cached PTX"),expected,"cached PTX runs the hand-written kernel");
-
-  auto tuned = o; tuned.tune.enabled = true;
-  auto skipped = CudaJitKernel::compile_source(axpy,tuned);
-  check(skipped.tuning().state == CudaTuneState::Skipped,"tuning skips a hand-written kernel");
-  equal_bits(device_run(skipped,"tuning skipped"),expected,"skipped tuning still runs");
 }
 static void cross_product(bool retain, bool sharing) {
   auto g = chain(); auto c = CudaContext::create();
@@ -846,8 +840,6 @@ static void host_train_step() {
     check(message.find("cannot run on") != std::string::npos,"LLVM on CUDA rejects with Kernel::compile's message: " + message);
   }
   nn::SGD other({zeros({4})});
-  CompileOptions tuning{Device::cuda()}; tuning.cuda.tune.enabled = true;
-  rejects<std::invalid_argument>([&] { other.compile(sum(other.parameters()[0]),tuning); },"host step rejects CUDA tuning");
   CompileOptions transient{Device::cuda()}; transient.cuda.reuse_device_buffers = false;
   rejects<std::invalid_argument>([&] { other.compile(sum(other.parameters()[0]),transient); },
                                 "host step rejects non-persistent CUDA buffers");

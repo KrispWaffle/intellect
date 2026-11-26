@@ -32,10 +32,6 @@ struct ContextState {
   CUcontext context = nullptr;
   std::vector<CUdeviceptr> unreleased_memory;
   std::vector<CUmodule> unreleased_modules;
-  size_t deferred_modules = 0;
-  bool unresolved() const noexcept {
-    return deferred_modules || !unreleased_memory.empty() || !unreleased_modules.empty();
-  }
 #endif
   explicit ContextState(int);
   ~ContextState() noexcept;
@@ -103,7 +99,6 @@ void record_transfer(DriverCall, size_t) noexcept;
 void record_release() noexcept;
 bool fault(FaultPoint) noexcept;
 RetainedRelease release_fault(FaultPoint, uint64_t) noexcept;
-void record_module_unload() noexcept;
 }
 
 std::vector<std::string> nvrtc_options(int compute_target);

@@ -2,14 +2,10 @@
 #include "backends/cuda/render.hpp"
 #include "compiler/kernel_internal.hpp"
 #include <algorithm>
-#include <bit>
 #include <cstdint>
 #include <limits>
 #include <optional>
 #include <stdexcept>
-#include <unordered_map>
-#include <unordered_set>
-#include <string_view>
 
 namespace cuda_detail {
 namespace {
@@ -232,127 +228,6 @@ bool validate_metadata(const GeneratedKernel &k) {
   return has_plan;
 }
 
-KernelPlan snapshot_plan(const KernelPlan &plan) {
-  std::unordered_map<const IOp *, IOpPtr> copies;
-  std::vector<const IOp *> pending;
-  auto clone = [&](const IOpPtr &node) -> IOpPtr {
-    if (!node) return nullptr;
-    auto it = copies.find(node.get());
-    if (it != copies.end()) return it->second;
-    auto copy = std::make_shared<IOp>();
-    copy->op = node->op;
-    copy->dtype = node->dtype;
-    copy->arg = node->arg;
-    if (auto value = std::get_if<float>(&node->arg))
-      copy->arg = std::bit_cast<float>(std::bit_cast<uint32_t>(*value));
-    copy->id = node->id;
-    copy->shape = node->shape;
-    copy->reduction = node->reduction;
-    copy->permutation = node->permutation;
-    copy->axis = node->axis;
-    copy->starts = node->starts;
-    copy->steps = node->steps;
-    copy->tensor = node->op == Op::ARRAY ? node->tensor : nullptr;
-    copies.emplace(node.get(), copy);
-    pending.push_back(node.get());
-    return copy;
-  };
-  KernelPlan snapshot;
-  snapshot.root = clone(plan.root);
-  for (const auto &b : plan.buffer_specs)
-    snapshot.buffer_specs.push_back({b.role, b.shape, clone(b.source)});
-  for (const auto &stage : plan.stages) {
-    auto copy = stage;
-    copy.value = clone(stage.value);
-    copy.compute = clone(stage.compute);
-    snapshot.stages.push_back(std::move(copy));
-  }
-  for (size_t i = 0; i < pending.size(); ++i) {
-    const auto *node = pending[i];
-    auto copy = copies.at(node);
-    copy->src.reserve(node->src.size());
-    for (const auto &source : node->src)
-      copy->src.push_back(clone(source));
-  }
-  return snapshot;
-}
-
-constexpr size_t candidate_source_limit = 2 * 1024 * 1024;
-constexpr size_t candidate_launch_limit = 64;
-constexpr size_t workspace_limit = 64 * 1024 * 1024;
-
-std::optional<StageSchedule> tile16(const StagePlan &stage) {
-  StagePlan scalar = stage;
-  scalar.schedule = {};
-  try {
-    return shared_tile(scalar, 1);
-  } catch (const std::invalid_argument &) {
-    return std::nullopt;
-  }
-}
-bool tile_eligible(const StagePlan &stage) { return tile16(stage).has_value(); }
-
-bool tuning_admitted(const GeneratedKernel &k) {
-  if (std::any_of(k.plan.stages.begin(), k.plan.stages.end(), [](const StagePlan &stage) {
-        return stage.schedule.kind == ScheduleKind::CudaOp;
-      }))
-    return false;
-  if (k.launches.empty() || k.launches.size() > candidate_launch_limit ||
-      k.source.size() > candidate_source_limit ||
-      k.kernel_name.size() > candidate_source_limit || k.bindings.size() > 256 ||
-      k.plan.stages.size() > 256)
-    return false;
-  if (std::none_of(k.plan.stages.begin(), k.plan.stages.end(), tile_eligible))
-    return false;
-  size_t diagnostics = 0;
-  for (const auto &stage : k.plan.stages) {
-    if (stage.reason.size() > 65536 - diagnostics) return false;
-    diagnostics += stage.reason.size();
-  }
-  size_t bytes = 0;
-  for (const auto &b : k.bindings) {
-    size_t copies = b.role == BufferRole::Input ? 2 : 4;
-    if (b.byte_size > (workspace_limit - bytes) / copies) return false;
-    bytes += b.byte_size * copies;
-    if (copies * 256 > workspace_limit - bytes) return false;
-    bytes += copies * 256;
-  }
-  std::unordered_set<const IOp *> seen;
-  std::vector<const IOp *> pending{k.plan.root.get()};
-  size_t words = 0, args = 0;
-  while (!pending.empty()) {
-    const auto *node = pending.back(); pending.pop_back();
-    if (!seen.insert(node).second) continue;
-    if (seen.size() > 4096) return false;
-    size_t n = node->shape.size() + node->src.size() + node->reduction.axes.size();
-    if (n > 16384 - words) return false;
-    words += n;
-    if (const auto *text = std::get_if<std::string>(&node->arg)) {
-      if (text->size() > 65536 - args) return false;
-      args += text->size();
-    }
-    for (const auto &child : node->src) pending.push_back(child.get());
-  }
-  CudaTuneIdentity identity{1,1,0,1,1,1,1,{},{},false};
-  return make_cuda_semantic_key(k.plan, k.bindings, identity).has_value();
-}
-
-bool same_source(const std::string &a, const std::vector<KernelLaunch> &al,
-                 const std::string &b, const std::vector<KernelLaunch> &bl) {
-  if (al.size() != bl.size()) return false;
-  size_t ap = 0, bp = 0;
-  for (size_t i = 0; i < al.size(); ++i) {
-    auto an = a.find(al[i].entry_name, ap), bn = b.find(bl[i].entry_name, bp);
-    if (an == std::string::npos || bn == std::string::npos ||
-        std::string_view(a).substr(ap, an - ap) !=
-        std::string_view(b).substr(bp, bn - bp)) return false;
-    ap = an + al[i].entry_name.size(); bp = bn + bl[i].entry_name.size();
-    auto ac = al[i], bc = bl[i]; ac.entry_name.clear(); bc.entry_name.clear();
-    if (!same_launch(ac, bc)) return false;
-  }
-  return std::string_view(a).substr(ap) == std::string_view(b).substr(bp);
-}
-
 size_t add_bytes(size_t total, size_t bytes) {
   if (bytes > std::numeric_limits<size_t>::max() - total)
     reject("scratch byte total overflows size_t");
@@ -375,18 +250,6 @@ struct CudaAccessPlan::Impl {
             return result;
           }()) {}
   };
-  struct FrozenCudaSemantics {
-    const KernelPlan plan;
-    const std::vector<BufferBinding> bindings;
-    const std::string source;
-    const std::vector<KernelLaunch> launches;
-    const X86ABI x86_abi;
-    const ScheduleMode schedule;
-    FrozenCudaSemantics(KernelPlan plan, const GeneratedKernel &k)
-        : plan(std::move(plan)), bindings(k.bindings), source(k.source),
-          launches(k.launches), x86_abi(k.x86_abi), schedule(k.schedule) {}
-  };
-  std::unique_ptr<const FrozenCudaSemantics> frozen;
   std::unique_ptr<const VerifiedCudaAccess> verified;
   ScratchAllocationPlan allocation;
   size_t logical_bytes = 0;
@@ -419,45 +282,6 @@ size_t CudaAccessPlan::logical_bytes() const noexcept { return impl->logical_byt
 size_t CudaAccessPlan::physical_bytes() const noexcept { return impl->physical_bytes; }
 const ScratchAllocationPlan &CudaAccessPlan::allocation() const noexcept {
   return impl->allocation;
-}
-
-bool CudaAccessPlan::tuning_eligible() const noexcept { return bool(impl->frozen); }
-std::optional<CudaSemanticKey>
-CudaAccessPlan::tuning_key(const CudaTuneIdentity &identity) const {
-  if (!impl->frozen) return std::nullopt;
-  return make_cuda_semantic_key(impl->frozen->plan, impl->frozen->bindings, identity);
-}
-
-CudaCandidateCode CudaAccessPlan::candidate(CudaTuneCandidate choice,
-    const std::string &name, bool reuse_scratch) const {
-  if (!impl->frozen) reject("no admitted tuning semantics");
-  if (choice != CudaTuneCandidate::Scalar && choice != CudaTuneCandidate::Tiled)
-    reject("unknown tuning candidate");
-  const auto &f = *impl->frozen;
-  auto plan = snapshot_plan(f.plan);
-  bool schedules_match = true;
-  for (auto &stage : plan.stages) if (tile_eligible(stage)) {
-    auto schedule = choice == CudaTuneCandidate::Scalar ? StageSchedule{} :
-                    block_local(stage.schedule) ? stage.schedule : *tile16(stage);
-    if (stage.schedule != schedule) {
-      schedules_match = false;
-      stage.reason = choice == CudaTuneCandidate::Scalar ? "tuning candidate scalar"
-                                                         : "tuning candidate tile16";
-      if (stage.compute != stage.value) stage.reason += "; fused matmul epilogue";
-    }
-    stage.schedule = schedule;
-  }
-  validate_plan(plan, genType::CUDA);
-  auto code = generate_cuda(plan, name, candidate_source_limit);
-  if (code.launches.size() > candidate_launch_limit)
-    throw CudaSourceLimit();
-  bool matches = schedules_match && same_source(f.source, f.launches, code.source, code.launches);
-  auto p = std::make_unique<Impl>();
-  p->allocate(f.bindings, &code.launches, reuse_scratch);
-  GeneratedKernel generated{std::move(code.source), name, genType::CUDA, f.x86_abi,
-                            f.bindings, std::move(code.launches), {}, std::move(plan), f.schedule};
-  auto access = std::shared_ptr<const CudaAccessPlan>(new CudaAccessPlan(std::move(p)));
-  return {std::move(generated), std::move(access), matches};
 }
 
 namespace {
@@ -518,22 +342,15 @@ prepare_cuda_access(const GeneratedKernel &k, CudaAccessRequest request) {
   bool has_plan = validate_metadata(k);
   auto p = std::make_unique<CudaAccessPlan::Impl>();
   bool verified = false;
-  KernelPlan snapshot;
-  bool admitted = has_plan && request.tuning && tuning_admitted(k);
   if (has_plan) {
-    if (admitted) snapshot = snapshot_plan(k.plan);
-    const auto &plan = admitted ? snapshot : k.plan;
-    if (request.reuse_scratch || request.tuning) {
-      auto expected = generate_cuda(plan, k.kernel_name);
+    if (request.reuse_scratch) {
+      auto expected = generate_cuda(k.plan, k.kernel_name);
       validate_launches(k, expected.launches);
       verified = k.source == expected.source;
     } else {
-      validate_launches(k, cuda_launches(plan, k.kernel_name));
+      validate_launches(k, cuda_launches(k.plan, k.kernel_name));
     }
   }
-  if (admitted && verified)
-    p->frozen = std::make_unique<const CudaAccessPlan::Impl::FrozenCudaSemantics>(
-        std::move(snapshot), k);
   p->allocate(k.bindings, verified ? &k.launches : nullptr, request.reuse_scratch);
   return std::shared_ptr<const CudaAccessPlan>(new CudaAccessPlan(std::move(p)));
 }

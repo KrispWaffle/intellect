@@ -21,7 +21,7 @@ set(INTELLECT_TEST_LABELS ${INTELLECT_TEST_SUITES}
     source
     compile
     hardware
-    residency tuning nerve)
+    residency nerve)
 
 set(intellect_llvm_args --clang "${INTELLECT_JIT_CLANG}")
 set(intellect_kernel_runner "${PROJECT_SOURCE_DIR}/tools/run_tests.py")

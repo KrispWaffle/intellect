@@ -663,8 +663,9 @@ Do not add component medians and call the sum a measured wall time.
 See [device-resident execution](cuda.md#device-resident-execution) for the complete
 API example, owner identity, readiness, moves and synchronous boundaries, and
 [scratch sharing](cuda.md#scratch-sharing-versus-allocation-retention) for source
-verification and manual-source fallback. This resident benchmark does not enable
-tuning; the separate [finite tuning example](cuda.md#optional-autotuning) does.
+verification and manual-source fallback. This resident benchmark times the
+plans `generate` gives; the [schedule search](performance.md#schedule-search)
+measures other schedules.
 
 ## Artifacts and validation
 

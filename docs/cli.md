@@ -177,9 +177,9 @@ files have no source location; their tables omit the column and their CSV
 leaves it empty.
 
 The benchmark table shows warmup and sample counts with median, minimum, and
-maximum times in milliseconds. A profile's first call can include setup and
-tuning, while the benchmark measures repeated calls after warmup. Both include
-synchronous CUDA transfers. Setup and tuning can cause the reported times
+maximum times in milliseconds. A profile's first call can include setup,
+while the benchmark measures repeated calls after warmup. Both include
+synchronous CUDA transfers. Setup can cause the reported times
 to differ.
 
 `bench` samples each compiled `JitKernel`, `CudaJitKernel`, or `Kernel` on its
@@ -264,7 +264,7 @@ Program stdout goes to stderr. The report is published only after a successful e
 
 Profile times are host wall-clock durations in milliseconds, except the GPU
 stage rows described below. Compilation is outside execution timing. Calls that
-perform first-run tuning or synchronous transfers include those costs. These
+perform synchronous transfers include those costs. These
 are observations of the current run, not controlled benchmark samples.
 `--warmups`, `--samples`, and `--kernel` do not apply to `profile`.
 
@@ -332,7 +332,7 @@ unsupported; the command reports an error after
 the program exits without publishing partial results. A program that captures
 no kernels causes an error. Comments separate emitted kernels, which may reuse
 symbol names. Treat each as a separate source unit. CUDA capture records the
-artifact at compilation, before any first-run autotuning changes. Ordinary `run` does not enable capture.
+artifact at compilation. Ordinary `run` does not enable capture.
 With `bench --kernel ID`, unrelated unsupported paths run normally. The selected
 ID still needs a successful supported host call. Kernels compiled on worker
 threads have no capture ID, even if later called on the main thread.

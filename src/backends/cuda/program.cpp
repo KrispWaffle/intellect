@@ -205,9 +205,6 @@ ProgramExecutor::ProgramExecutor(program_detail::ProgramPlan plan, CudaJitOption
     reject("captured copies belong to another context");
   if (captured && captured->context.device() != options.device)
     reject("captured copies belong to another device");
-  if (options.tune.enabled) reject("program tuning is not supported");
-  if (options.tune.budget.count() < 0 || options.tune.budget.count() > 5000)
-    reject("tuning budget must be between 0 and 5000 milliseconds");
   if (options.graphs && options.stage_timing)
     reject("stage timing requires direct launches; disable graphs");
   std::vector<bool> produced(plan.values.size(), false), swapped(plan.values.size(), false);

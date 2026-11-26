@@ -172,8 +172,8 @@ bit for bit; see the
 
 For explicit LLVM or assembly execution, use `CompileOptions` with
 `options.backend = Backend::LLVM` or `Backend::ASM`. Native compiler settings go
-in `options.native`. C, `ScheduleMode::Default`, strict float32 behavior, and
-disabled CUDA tuning remain the defaults. Source-only `generate()` is separate
+in `options.native`. C, `ScheduleMode::Default` and strict float32 behavior
+remain the defaults. Source-only `generate()` is separate
 and needs no runtime compiler, CUDA toolkit, or GPU.
 
 [examples/basics/execution.cpp](examples/basics/execution.cpp) compiles once, rebinds inputs,

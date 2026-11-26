@@ -348,7 +348,7 @@ static void narrow_sources() {
         check(narrow_inputs == (name == "two narrow inputs" ? 2u : 1u), what + ": narrow bindings");
         check(count(g.source, "float " + widen + "(") == 1 && g.source.find(other) == std::string::npos,
               what + ": defines the one widening it calls");
-        check(cuda_detail::prepare_cuda_access(g, {.reuse_scratch = true, .tuning = true})->verified_access(),
+        check(cuda_detail::prepare_cuda_access(g, {.reuse_scratch = true})->verified_access(),
               what + ": the runtime verifies its access plan");
       }
   }
@@ -544,15 +544,10 @@ static void cuda_op_protections() {
   std::vector<float> values(64 * 64);
   for (size_t i = 0; i < values.size(); ++i) values[i] = static_cast<float>(i % 17) - 8.0f;
   auto m = tensor({64, 64}, values), w = tensor({64, 64}, values);
-  const auto ordinary = cuda_detail::prepare_cuda_access(generate(matmul(m * tensor(2.0f), w), cuda), {false, true});
-  const auto op = cuda_detail::prepare_cuda_access(generate(matmul(cuda_ops::twice(m), w), cuda), {false, true});
-  check(ordinary->tuning_eligible() && !op->tuning_eligible(),
-        "tuning admits a matmul over ordinary ops but not one beside a hand-written stage");
-
   auto e = exp(tensor({64}, std::vector<float>(values.begin(), values.begin() + 64)));
   const auto chain = generate(
       (cuda_ops::sequential_reverse(cuda_ops::sequential_reverse(e)) + tensor(1.0f)) * tensor(2.0f), cuda);
-  const auto shared = cuda_detail::prepare_cuda_access(chain, {true, false});
+  const auto shared = cuda_detail::prepare_cuda_access(chain, {true});
   check(shared->verified_access() && shared->physical_bytes() < shared->logical_bytes(),
         "a kernel with hand-written stages shares scratch");
   const auto &slots = shared->allocation().binding_slots;

@@ -783,20 +783,6 @@ void device_bindings() {
   }
 }
 
-void cuda_tuning() {
-  const auto w = random_narrow({64, 256}, StorageType::BF16, 43), x = random_floats({32, 256}, 44);
-  CudaJitOptions options;
-  options.context = cuda_context();
-  options.tune.enabled = true;
-  options.tune.budget = std::chrono::milliseconds(5000);
-  const auto kernel = CudaJitKernel::compile(generate(matmul(x, transpose(w)), {Backend::CUDA}), options);
-  const auto got = kernel.run();
-  check(kernel.tuning().state == CudaTuneState::Measured,
-        "tuning measures both candidates of a bf16 matmul: " + kernel.tuning().reason);
-  same_bits(got, run(generate(matmul(x, transpose(widen(w))), {Backend::CUDA}), "matmul on widened weights"),
-            "the tuned bf16 matmul");
-}
-
 void cuda_search() {
   const auto w = random_narrow({64, 256}, StorageType::BF16, 41), x = random_floats({256}, 42);
   GenerateOptions generate_options{Backend::CUDA};
@@ -1093,7 +1079,6 @@ int main(int argc, char **argv) {
       device_bindings();
       functions();
       if (config.target == Target::Cuda) {
-        cuda_tuning();
         cuda_search();
       }
       std::cout << "Storage on " << name(Backend::CUDA) << ": " << checks << " checks passed\n";

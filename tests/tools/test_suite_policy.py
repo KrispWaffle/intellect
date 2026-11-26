@@ -33,7 +33,7 @@ def sound():
              RESOURCE_GROUPS=GPU_1, SKIP_RETURN_CODE=77, FIXTURES_SETUP=["cuda_driver"]),
         test("cuda.hardware", ["cuda", "hardware"], ["python", SCRIPT, "--cache", "/build/cuda-cache/Debug"],
              RESOURCE_GROUPS=GPU_1, SKIP_RETURN_CODE=77, FIXTURES_REQUIRED=["cuda_driver"]),
-        test("cuda.tuning", ["cuda", "hardware"], ["python", SCRIPT, "--cache", "/build/cuda-cache/Debug"],
+        test("cuda.op", ["cuda", "hardware"], ["python", SCRIPT, "--cache", "/build/cuda-cache/Debug"],
              RESOURCE_GROUPS=GPU_2, SKIP_RETURN_CODE=77, FIXTURES_REQUIRED=["cuda_driver"]),
         test("jit", ["tools"], ["prog", "--work-root", "/build/jit-work/Debug"]),
         test("emit", ["tools"], ["cmake", "-DWORK_DIR=/build/emit/Debug/x", "-P", SCRIPT]),

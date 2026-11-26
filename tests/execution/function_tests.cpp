@@ -298,9 +298,6 @@ void rejected() {
 
 void cuda_construction() {
   auto identity = [](const TensorList &in) { return in; };
-  FunctionOptions tuned{Device::cuda(0)};
-  tuned.compile.cuda.tune.enabled = true;
-  invalid([&] { jit(identity, tuned); }, "CUDA function tuning");
   FunctionOptions copies{Device::cuda(0)};
   copies.compile.cuda.reuse_device_buffers = false;
   invalid([&] { jit(identity, copies); }, "CUDA function without persistent buffers");
