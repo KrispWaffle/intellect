@@ -18,3 +18,5 @@ rtx3060ti-146-beyond-pass2: exit 0 rows 146 load 1.64 1.78 2.22
 rtx3060ti-146-wide1-pass2: exit 0 rows 126 load 3.38 2.40 2.38
 rtx3060ti-146-wide2-pass2: exit 0 rows 125 load 2.77 2.82 2.56
 rtx3060ti-146-transposed-pass2: exit 0 rows 212 load 3.87 3.69 2.99
+rtx3060ti-146-wideviews-pass1: exit 0 rows 152 load 1.55 1.86 2.70
+rtx3060ti-146-wideviews-pass2: exit 0 rows 152 load 1.24 1.71 2.45

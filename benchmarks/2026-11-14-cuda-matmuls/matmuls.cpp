@@ -58,11 +58,11 @@
 //   intellect matmuls.cpp --set smoke --out smoke
 //   intellect matmuls.cpp --set all --list          # the shapes, nothing run
 //   intellect matmuls.cpp --set below --part 1/3 --out below-p1
-// --set is all, plain, transposed, below, beyond, wide, smoke or none; --part
+// --set is all, plain, transposed, below, beyond, wide, wideviews, smoke or none; --part
 // P/N runs rows P, P + N, P + 2N, ... of the set (1-based), so a set splits
 // into N parts that each run alone; --samples (7), --target-ms (3).
 // all is plain and transposed, the sets of cards #95 and #107; below, beyond
-// and wide are card #146's (README.md, "Card #146").
+// wide and wideviews are card #146's (README.md, "Card #146").
 #include "intellect.hpp"
 #include "backends/cuda/render.hpp"
 #include "backends/cuda/runtime_test.hpp"
@@ -138,7 +138,16 @@ private:
 
 enum class View { None, Right, Left, Both };
 // views: a row of the views CSV (card #146), else of the plain or transposed CSV.
-struct Shape { std::string family; int b, m, k, n; View view = View::None; bool views = false; };
+// heads: attention's products over head views of [T, H * D] inputs, b = H:
+// family qk is heads(q) @ transpose(heads(k)) (M = N = T, K = D) and pv is
+// P @ heads(v) (M = K = T, N = D), heads(x) = permute(reshape(x, {T, H, D}),
+// {1, 0, 2}), as nn::MultiheadAttention builds them.
+struct Shape {
+  std::string family;
+  int b, m, k, n;
+  View view = View::None;
+  bool views = false, heads = false;
+};
 
 std::string name(const Shape &s) {
   return s.family + " b" + std::to_string(s.b) + " " + std::to_string(s.m) + "x" + std::to_string(s.k) + "x" +
@@ -310,6 +319,32 @@ std::vector<Shape> wide_shapes() {
   return r;
 }
 
+// Rule 3 of card #146 (the 32x32 tile over views read in place) applies
+// where no other set reads views in place on that tile's blocks: 2D and
+// batched right views, and attention's head views. Shapes where cuda_matmul
+// would take the 32x32 tile over them: 17 to 96 of its blocks, fewer than 24
+// of the 64x64 tile's.
+std::vector<Shape> wideviews_shapes() {
+  std::vector<Shape> r;
+  auto wide = [](std::int64_t b, std::int64_t m, std::int64_t n) {
+    const std::int64_t blocks = b * ((m + 31) / 32) * ((n + 31) / 32);
+    return blocks >= 17 && blocks <= 96 && b * ((m + 63) / 64) * ((n + 63) / 64) < 24;
+  };
+  for (int b : {1, 2, 4})
+    for (int m : {32, 64, 96, 128, 160, 192})
+      for (int n : {96, 160, 256, 384, 512, 768, 1024})
+        for (int k : {256, 1024, 4096})
+          if (wide(b, m, n) && std::int64_t(b) * m * n * k <= max_products)
+            r.push_back({b == 1 ? "right-2d" : "right", b, m, k, n, View::Right, true});
+  for (int h : {2, 4, 8})
+    for (int t : {64, 128, 256, 512})
+      for (int d : {32, 64, 128}) {
+        if (wide(h, t, t)) r.push_back({"qk", h, t, d, t, View::Both, true, true});
+        if (wide(h, t, d)) r.push_back({"pv", h, t, t, d, View::Right, true, true});
+      }
+  return r;
+}
+
 std::vector<Shape> shapes(const std::string &set) {
   std::vector<Shape> r;
   if (set == "plain" || set == "all") r = plain_shapes();
@@ -328,6 +363,7 @@ std::vector<Shape> shapes(const std::string &set) {
   if (set == "below") r = below_shapes();
   if (set == "beyond") r = beyond_shapes();
   if (set == "wide") r = wide_shapes();
+  if (set == "wideviews") r = wideviews_shapes();
   if (r.empty() && set != "none") throw std::invalid_argument("unknown --set " + set);
   return r;
 }
@@ -450,6 +486,23 @@ struct Settings {
 // keeps. A transposed operand is stored as its transpose.
 std::vector<float> host_matmul(const Operands &x, int set, const Shape &s) {
   const auto a = x.sets[set][0]->values(), b = x.sets[set][1]->values();
+  if (s.heads) {
+    // qk: a and b are q and k, [T, H * D]; pv: a is P [H, T, T], b is v.
+    const size_t h = size_t(s.b), m = size_t(s.m), k = size_t(s.k), n = size_t(s.n);
+    const bool qk = s.family == "qk";
+    const size_t d = qk ? k : n, width = h * d;
+    std::vector<float> out(h * m * n, 0.0f);
+    for (size_t head = 0; head < h; ++head)
+      for (size_t i = 0; i < m; ++i)
+        for (size_t t = 0; t < k; ++t) {
+          const float av = qk ? a[i * width + head * d + t] : a[(head * m + i) * k + t];
+          for (size_t j = 0; j < n; ++j) {
+            const float product = av * (qk ? b[j * width + head * d + t] : b[t * width + head * d + j]);
+            out[(head * m + i) * n + j] += product;
+          }
+        }
+    return out;
+  }
   const bool left = s.view == View::Left || s.view == View::Both;
   const bool right = s.view == View::Right || s.view == View::Both;
   const size_t m = size_t(s.m), k = size_t(s.k), n = size_t(s.n);
@@ -658,8 +711,11 @@ GeneratedKernel without_copies(const GeneratedKernel &g, bool left, bool right, 
     const StagePlan copied = plan.stages[copy_stage];
     const size_t copy = copied.destination_buffer;
     size_t source = plan.buffer_specs.size();
-    for (size_t b = 0; b < plan.buffer_specs.size(); ++b)
-      if (plan.buffer_specs[b].source == copied.value->src[0]) source = b;
+    // A head view permutes a reshape of its input.
+    for (IOpPtr node = copied.value->src[0]; node && source == plan.buffer_specs.size();
+         node = node->op == Op::RESHAPE || node->op == Op::PERMUTE ? node->src[0] : nullptr)
+      for (size_t b = 0; b < plan.buffer_specs.size(); ++b)
+        if (plan.buffer_specs[b].source == node) source = b;
     if (source == plan.buffer_specs.size()) throw std::runtime_error("the view's source is not an input");
     plan.stages.erase(plan.stages.begin() + std::ptrdiff_t(copy_stage));
     for (auto &stage : plan.stages) {
@@ -695,9 +751,18 @@ void view_row(const Shape &s, const Settings &settings, Sink &sink) {
     auto dims = [&](int rows, int columns) {
       return flat ? std::vector<int>{rows, columns} : std::vector<int>{s.b, rows, columns};
     };
-    // A transposed operand is stored as its transpose.
-    x = operands(left ? dims(s.k, s.m) : dims(s.m, s.k), right ? dims(s.n, s.k) : dims(s.k, s.n));
-    const auto product = matmul(left ? transpose(x.a) : x.a, right ? transpose(x.b) : x.b);
+    std::shared_ptr<Tensor> product;
+    if (s.heads) {
+      const bool qk = s.family == "qk";
+      const int t = s.m, d = qk ? s.k : s.n;
+      x = operands(qk ? std::vector<int>{t, s.b * d} : std::vector<int>{s.b, t, t}, {t, s.b * d});
+      auto heads = [&](const std::shared_ptr<Tensor> &v) { return permute(reshape(v, {t, s.b, d}), {1, 0, 2}); };
+      product = qk ? matmul(heads(x.a), transpose(heads(x.b))) : matmul(x.a, heads(x.b));
+    } else {
+      // A transposed operand is stored as its transpose.
+      x = operands(left ? dims(s.k, s.m) : dims(s.m, s.k), right ? dims(s.n, s.k) : dims(s.k, s.n));
+      product = matmul(left ? transpose(x.a) : x.a, right ? transpose(x.b) : x.b);
+    }
     GenerateOptions options{genType::CUDA};
     options.schedule = ScheduleMode::Baseline;
     GeneratedKernel copy = generate(product, options);
@@ -729,7 +794,8 @@ void view_row(const Shape &s, const Settings &settings, Sink &sink) {
   const double compile_s = seconds_since(t0);
   const Timed t = time_row(candidates, x, size_t(s.b) * s.m * s.n, s, settings);
   std::ostream &csv = sink.out();
-  csv << (s.view == View::Left ? "left" : s.view == View::Right ? "right" : "both") << ',' << s.b << ',' << s.m
+  csv << (s.heads ? s.family : s.view == View::Left ? "left" : s.view == View::Right ? "right" : "both") << ','
+      << s.b << ',' << s.m
       << ',' << s.k << ',' << s.n << ',' << t.reps << std::fixed << std::setprecision(5);
   std::cout << name(s) << std::setprecision(4);
   for (const char *column : view_variants) {

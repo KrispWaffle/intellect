@@ -4,6 +4,7 @@
 #   below1 below2 below3  --set below in three parts
 #   beyond                --set beyond
 #   wide1 wide2           --set wide in two parts
+#   wideviews             --set wideviews
 #   transposed            --set transposed (card #107's set)
 #   selftest              --self-test, written to <gpu>-146-selftest.log
 # Each part runs alone and replaces its own files. While it runs it holds
@@ -17,6 +18,7 @@ case $part in
   below[123]) args="--set below --part ${part#below}/3" ;;
   beyond) args="--set beyond" ;;
   wide[12]) args="--set wide --part ${part#wide}/2" ;;
+  wideviews) args="--set wideviews" ;;
   transposed) args="--set transposed" ;;
   selftest) args="--self-test" ;;
   *) echo "unknown part $part"; exit 2 ;;
