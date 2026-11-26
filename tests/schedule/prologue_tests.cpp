@@ -249,6 +249,11 @@ class PrologueTests {
             check(gathers(p.root) - stored_gathers(p) == loads,
                   name + ": " + std::to_string(loads) + " gathers are loads of the reduction");
           }
+    // A square reads its operand twice. A walk that follows both reads visits the first of 40 squares 2^40 times.
+    auto squares = leaf(HostTensor{{4, 8}, std::vector<float>(32, 1.0f)});
+    for (int i = 0; i < 40; ++i) squares = squares * squares;
+    check(stored_gathers(plan(sum(squares, {1}), genType::C, ScheduleMode::Default, false)) == 0,
+          "a sum of 40 squares is planned");
   }
 
   static void gather_load_runs(const JitOptions &cc, const JitOptions &clang) {

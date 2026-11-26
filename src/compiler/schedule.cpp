@@ -538,19 +538,23 @@ std::vector<const IOp *> gather_loads(const IOp &reduce,
                                       const std::unordered_map<const IOp *, size_t> &consumers,
                                       const std::unordered_set<const IOp *> &stored,
                                       const Fusions &fusions, const RowReductions &rows) {
-  std::vector<const IOp *> result, pending{reduce.src[0].get()};
+  std::vector<const IOp *> result;
+  std::unordered_set<const IOp *> seen;
+  std::vector<std::pair<const IOp *, bool>> pending{{reduce.src[0].get(), true}};
   while (!pending.empty()) {
-    const IOp *node = pending.back();
+    auto [node, read_once] = pending.back();
     pending.pop_back();
     if (rows.count(node))
       return {};
-    if (is_leaf(*node) || stored.count(node) || fusions.count(node) || consumers.at(node) != 1)
+    if (is_leaf(*node) || stored.count(node) || fusions.count(node) || !seen.insert(node).second)
       continue;
-    if (node->op == Op::GATHER)
-      result.push_back(node);
-    else if (!needs_stage(*node))
+    read_once = read_once && consumers.at(node) == 1;
+    if (node->op == Op::GATHER) {
+      if (read_once)
+        result.push_back(node);
+    } else if (!needs_stage(*node))
       for (const auto &source : node->src)
-        pending.push_back(source.get());
+        pending.push_back({source.get(), read_once});
   }
   return result;
 }
