@@ -1,0 +1,96 @@
+diff --git a/src/backends/nerve/device.cpp b/src/backends/nerve/device.cpp
+index 9cb88456..43300c98 100644
+--- a/src/backends/nerve/device.cpp
++++ b/src/backends/nerve/device.cpp
+@@ -698,7 +698,7 @@ void Gpu::wait(unsigned slot, std::uint32_t sequence) {
+   }
+ }
+ 
+-void Gpu::queue(const Commands &body, std::shared_ptr<const Work> work) {
++void Gpu::queue(const Commands &body, const std::shared_ptr<const Work> &work) {
+   const std::uint32_t sequence = submitted + 1;
+   finish(sequence - command_slots);
+   const std::uint64_t stages_word = finished_stages_signal(), sequence_word = signal.address + compute_slot * 4;
+@@ -712,13 +712,14 @@ void Gpu::queue(const Commands &body, std::shared_ptr<const Work> work) {
+         {low(sequence_word), high(sequence_word), sequence, 0, NVC56F_SEM_EXECUTE_RELEASE_WFI});
+   const std::uint64_t at = (sequence % command_slots) * command_slot_bytes;
+   std::memcpy(compute.commands.host + at, c.words, c.count * 4);
+-  submissions[sequence % command_slots] = std::move(work);
+   submit(compute, compute.commands.address + at, c.count);
++  // A kernel run again finds its own Work in the slot.
++  if (std::shared_ptr<const Work> &slot = submissions[sequence % command_slots]; slot != work) slot = work;
+   submitted = sequence;
+   ++compute_submissions;
+ }
+ 
+-void Gpu::launch(std::uint64_t descriptor, std::shared_ptr<const Work> work, std::uint64_t start_stamp) {
++void Gpu::launch(std::uint64_t descriptor, const std::shared_ptr<const Work> &work, std::uint64_t start_stamp) {
+   Commands c;
+   if (caches_stale)
+     c.add(SUBCHANNEL_COMPUTE, NVC6C0_INVALIDATE_SHADER_CACHES_NO_WFI,
+@@ -730,7 +731,7 @@ void Gpu::launch(std::uint64_t descriptor, std::shared_ptr<const Work> work, std
+            NVC56F_SEM_EXECUTE_RELEASE_WFI | NVC56F_SEM_EXECUTE_PAYLOAD_SIZE_64BIT | NVC56F_SEM_EXECUTE_RELEASE_TIMESTAMP});
+   c.add(SUBCHANNEL_COMPUTE, NVC6C0_SEND_PCAS_A, {static_cast<std::uint32_t>(descriptor >> 8)});
+   c.add(SUBCHANNEL_COMPUTE, NVC6C0_SEND_SIGNALING_PCAS2_B, {NVC6C0_SEND_SIGNALING_PCAS2_B_PCAS_ACTION_PREFETCH_SCHEDULE});
+-  queue(c, std::move(work));
++  queue(c, work);
+   caches_stale = false;
+ }
+ 
+diff --git a/src/backends/nerve/device_internal.hpp b/src/backends/nerve/device_internal.hpp
+index a74fd55f..c5f0378c 100644
+--- a/src/backends/nerve/device_internal.hpp
++++ b/src/backends/nerve/device_internal.hpp
+@@ -97,7 +97,7 @@ struct Gpu {
+   void download(void *data, std::uint64_t address, std::uint64_t bytes);
+   void need_stack(std::uint32_t bytes_per_thread);
+   static constexpr std::uint32_t start_stamp_payload = 1;
+-  void launch(std::uint64_t descriptor, std::shared_ptr<const Work> work, std::uint64_t start_stamp = 0);
++  void launch(std::uint64_t descriptor, const std::shared_ptr<const Work> &work, std::uint64_t start_stamp = 0);
+   void drain();
+   std::uint64_t finished_stages_signal() const;
+   static constexpr std::uint64_t shared_window = 0x729400000000ull, stack_window = 0x729300000000ull;
+@@ -146,7 +146,7 @@ private:
+   void unmap_gpu(std::uint64_t address, std::uint64_t bytes) noexcept;
+   void open_channel(Channel &, std::uint32_t engine_class);
+   void submit(Channel &, std::uint64_t address, std::uint32_t words);
+-  void queue(const Commands &, std::shared_ptr<const Work>);
++  void queue(const Commands &, const std::shared_ptr<const Work> &);
+   void finish(std::uint32_t sequence);
+   void drain_before_free() noexcept;
+   void wait(unsigned slot, std::uint32_t sequence);
+diff --git a/src/backends/nerve/jit.cpp b/src/backends/nerve/jit.cpp
+index 5ad6ce16..7cd9710c 100644
+--- a/src/backends/nerve/jit.cpp
++++ b/src/backends/nerve/jit.cpp
+@@ -376,7 +376,7 @@ struct NerveKernel::Impl {
+     bound[a] = address;
+     state->caches_stale = true;
+   }
+-  void start(std::shared_ptr<const Work> runs) const { state->launch(control.address + blocks_at, std::move(runs), stamps.address); }
++  void start(const std::shared_ptr<const Work> &runs) const { state->launch(control.address + blocks_at, runs, stamps.address); }
+   void clear_stamps() const {
+     if (stamps.host) std::memset(stamps.host, 0, sizeof(Stamp) * (launches.size() + 1));
+   }
+@@ -588,7 +588,7 @@ void ProgramAccess::rewrite(NerveKernel &kernel, size_t argument, std::uint64_t
+   kernel.impl->rewrite(argument, address);
+ }
+ 
+-void ProgramAccess::run(const NerveKernel &first, std::shared_ptr<const Work> work) { first.impl->start(std::move(work)); }
++void ProgramAccess::run(const NerveKernel &first, const std::shared_ptr<const Work> &work) { first.impl->start(work); }
+ 
+ void ProgramAccess::clear_stamps(const NerveKernel &kernel) { kernel.impl->clear_stamps(); }
+ 
+diff --git a/src/backends/nerve/program_internal.hpp b/src/backends/nerve/program_internal.hpp
+index 491d29ef..349f50ee 100644
+--- a/src/backends/nerve/program_internal.hpp
++++ b/src/backends/nerve/program_internal.hpp
+@@ -17,7 +17,7 @@ struct ProgramAccess {
+   static void link(NerveKernel &, std::uint32_t offset, const NerveKernel *next);
+   static void rewrite(NerveKernel &, size_t argument, std::uint64_t address);
+   // Starts the program's chain at its first kernel; `work` names all its launches.
+-  static void run(const NerveKernel &first, std::shared_ptr<const Work> work);
++  static void run(const NerveKernel &first, const std::shared_ptr<const Work> &work);
+   static void clear_stamps(const NerveKernel &);
+   static std::uint64_t start_ns(const NerveKernel &);
+   // Returns the last launch's end.

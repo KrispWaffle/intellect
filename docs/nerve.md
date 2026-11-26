@@ -149,8 +149,12 @@ int main() {
   after another, in the order they were queued. `upload` and `download` of a
   nonempty buffer, `run`, a program call, freeing a buffer or kernel, and a
   `run_device` that changes a kernel's buffers first wait for every queued
-  launch. Operations on one
-  context serialize.
+  launch, as a synchronous copy does on a CUDA stream. Waiting only for the
+  launches that use a buffer would save little: the copy engine runs a
+  context's copies once its compute work is done, so a 4-byte download right
+  after queuing 315 µs of launches took 313.7 µs without the wait and 315.0
+  µs with it on the RTX 3060 Ti ([measurements](https://github.com/KrispWaffle/intellect/tree/main/benchmarks/2026-11-26-nerve-leftovers)).
+  Operations on one context serialize.
 
 ## Run a hand-written kernel
 
@@ -238,6 +242,11 @@ int main() {
   such as one whose batch stays the same, is then one compute submission and
   nothing else. State a resident program swaps stays in GPU
   memory at any size.
+- A call returns once its launches finish. Every call reads results on the
+  host right after, a step its loss and a function its outputs, so a call
+  that returned once queued would wait in that read instead: an Adam step
+  took 109.6 µs either way on the RTX 3060 Ti
+  ([measurements](https://github.com/KrispWaffle/intellect/tree/main/benchmarks/2026-11-26-nerve-leftovers)).
 - A GPU error names the stage that faulted, counted across the whole program,
   and the page and access, as [for a kernel](#errors).
 - `cuda_timings()` and `cuda_graphs()` throw on Nerve, as they do on the CPU.
