@@ -145,7 +145,15 @@ static void structure() {
             "split(0,256)+pad(0,64)+local(0,16)+unroll(0,4)+local(3,16)+unroll(3,4)+share(6,16)"},
            {520, 500, 517, false, 64,
             "split(0,517)+pad(1,64)+pad(0,64)+local(0,16)+unroll(0,4)+local(3,16)+unroll(3,4)+share(6,16)"},
-           {100, 64, 100, true, 16, "split(0,100)+pad(1,16)+pad(0,16)+local(0,16)+local(2,16)+share(4,16)"}}) {
+           {100, 64, 100, true, 16, "split(0,100)+pad(1,16)+pad(0,16)+local(0,16)+local(2,16)+share(4,16)"},
+           // Under the size threshold: 16 divides M, N and K, K is 128 or more
+           // and M * N is 16,384 or more.
+           {256, 128, 128, false, 32, "split(0,128)+local(0,16)+unroll(0,2)+local(3,16)+unroll(3,2)+share(6,16)"},
+           {128, 128, 128, false, 16, "split(0,128)+local(0,16)+local(2,16)+share(4,16)"},
+           {16, 128, 1024, false, 16, "split(0,1024)+local(0,16)+local(1,16)+share(3,16)"},
+           {128, 128, 112, false, 0, "scalar"}, {64, 128, 64, false, 0, "scalar"},
+           {128, 112, 128, false, 0, "scalar"}, {128, 129, 128, false, 0, "scalar"},
+           {65, 1024, 64, false, 0, "scalar"}, {16, 1024, 65, true, 0, "scalar"}}) {
     auto x = std::make_shared<Tensor>(std::vector<int>{m, k}, std::vector<float>(size_t(m) * k));
     auto y = std::make_shared<Tensor>(transposed ? std::vector<int>{n, k} : std::vector<int>{k, n},
                                       std::vector<float>(size_t(k) * n));
@@ -164,6 +172,9 @@ static void structure() {
                : plan.stages.back().reason == "matmul below measured tile threshold",
           name + " tile reason");
     check(plan.stages.size() == (transposed && !tile ? 2u : 1u), name + " stage count");
+    if (!transposed && m * k * n < (1 << 24) && tile == 16)
+      check(plan.stages.back().reason == "strict 16x16x16 matmul under the size threshold, 16 dividing M, N and K",
+            name + " names the aligned rule: " + plan.stages.back().reason);
   }
   struct Batched { std::vector<int> a, b; int tile; const char *schedule = "scalar"; };
   const char *batched64 =
@@ -741,7 +752,12 @@ static void cpu_matmul_epilogue_policy() {
               const auto &mm = plan.stages.front();
               check(mm.compute && mm.compute->op == Op::MATMUL &&
                     (mm.compute == mm.value) == separate, tag + " matmul fusion choice");
-              check(mm.schedule == cpu_matmul_lanes(mm, backend, width), tag + " matmul width");
+              // CUDA tiles a matmul under its size threshold that 16 divides.
+              const bool cuda_tile = backend == genType::CUDA && mode == ScheduleMode::Default &&
+                                     s.m % 16 == 0 && s.n % 16 == 0 && s.k % 16 == 0 && s.k >= 128 &&
+                                     s.m * s.n >= 16384;
+              check(cuda_tile ? cuda_tile_of(mm) != 0 : mm.schedule == cpu_matmul_lanes(mm, backend, width),
+                    tag + " matmul width");
               if (separate)
                 check(plan.stages.back().value->op == Op::ADD && !plan.stages.back().compute &&
                       plan.stages.back().schedule == StageSchedule{}, tag + " separate add");

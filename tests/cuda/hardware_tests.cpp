@@ -1383,6 +1383,30 @@ static void automatic_tile(bool reuse) {
   auto kernel = CudaJitKernel::compile(std::move(generated), options);
   equal_bits(kernel.run(), std::vector<float>(512 * 512, expected), "automatic tiled fused values");
 }
+// Below the size threshold, a 2D matmul tiles where 16 divides M, N and K,
+// K is 128 or more and M * N is 16,384 or more, and stays scalar on either
+// side of that. A view is copied first.
+static void automatic_aligned_tiles(bool reuse) {
+  HostRandom rng(31);
+  for (auto [rows, inner, columns, right, tile] :
+       {std::tuple{128, 128, 128, false, 16}, {256, 128, 128, false, 32}, {16, 128, 1024, false, 16},
+        {16, 128, 1024, true, 16}, {128, 128, 112, false, 0}, {128, 112, 128, false, 0}, {65, 1024, 64, false, 0},
+        {128, 129, 128, false, 0}}) {
+    const auto lhs = host_random(rng, {rows, inner}), rhs = host_random(rng, {inner, columns});
+    const auto stored_rhs = right ? host_permute(rhs, {1, 0}) : rhs;
+    auto x = std::make_shared<Tensor>(lhs.shape, lhs.values);
+    auto y = std::make_shared<Tensor>(stored_rhs.shape, stored_rhs.values);
+    GenerateOptions go{genType::CUDA}; go.schedule = ScheduleMode::Default;
+    auto generated = generate(matmul(x, right ? transpose(y) : y), go);
+    const std::string tag = "automatic tile under the size threshold " + std::to_string(rows) + "x" +
+                            std::to_string(inner) + "x" + std::to_string(columns) + (right ? " right view" : "");
+    check(cuda_tile_of(generated.plan.stages.back()) == tile &&
+              generated.launches.size() == (right ? 2u : 1u),
+          tag + (tile ? " takes the " + std::to_string(tile) + " tile" : " stays scalar"));
+    auto kernel = CudaJitKernel::compile(std::move(generated), shared_options(reuse));
+    equal_bits(run_poisoned(kernel, tag), host_matmul(lhs, rhs).values, tag);
+  }
+}
 static void automatic_view_tiles(bool reuse) {
   HostRandom rng(29);
   const int m = 520, k = 500, n = 517;
@@ -1915,6 +1939,7 @@ int main(int argc,char **argv) {
         runs += walked;
       }
       automatic_tile(reuse);
+      automatic_aligned_tiles(reuse);
       tiled_epilogue_oracle(reuse);
       for (int tile : {16, 64}) view_tiles(reuse, tile);
       automatic_view_tiles(reuse);

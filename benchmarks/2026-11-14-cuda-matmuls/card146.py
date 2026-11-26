@@ -142,7 +142,8 @@ def cuda_matmul(b, m, k, n, left_view, right_view, rule={}, left_copied=False):
     wide_blocks = b * ((m + 31) // 32) * ((n + 31) // 32)
     register = blocks >= 24
     ok = sized(b, m, k, n)
-    if "aligned" in rule and aligned(b, m, k, n) and m * n >= rule.get("aligned_min_outputs", 0):
+    if "aligned" in rule and aligned(b, m, k, n) and m * n >= rule.get("aligned_min_outputs", 0) and \
+            not ("aligned_min_outputs" in rule and (left_view or right_view)):
         ok = True
     # Rule 2's shapes: a 2D left view is copied, and its copy tiled, from the
     # size threshold with M of 64 or less, or from K of 1,024 with N of M or

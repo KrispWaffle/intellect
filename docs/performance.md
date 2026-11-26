@@ -611,7 +611,7 @@ A CUDA matmul:
 |---|---|---|---|
 | 1 | Both operands 2D, only the left read in place through a transposed view, M of 64 or less, N of 1,024 or less, K of 16,384 or less, and rule 3's size threshold met | scalar, so view selection copies the operand and rule 3 tiles the copy | [Strict tiled matmul](#strict-tiled-matmul) |
 | 2 | Both operands 2D, one read in place through a transposed view, and M and N of 32 or more | a tile | [Strict tiled matmul](#strict-tiled-matmul) |
-| 3 | M and N of 16 or more, and batches x M x N x K of 2^24 or more or 24 or more blocks of the 64x64 tile | a tile | [Strict tiled matmul](#strict-tiled-matmul) |
+| 3 | M and N of 16 or more, and batches x M x N x K of 2^24 or more or 24 or more blocks of the 64x64 tile; or, below that, both operands 2D and none read in place through a view, 16 dividing M, N and K, K of 128 or more and M x N of 16,384 or more | a tile | [Strict tiled matmul](#strict-tiled-matmul) |
 
 A tile is `shared_tile(stage, 4)`, the 64x64 register tile, where the output
 has 24 or more of its blocks, `batches * ceil(M / 64) * ceil(N / 64)`, and its
@@ -1197,6 +1197,10 @@ instead. `matmul_sweep.cpp` in the same cuda-lanes directory ran it.
   See
   [the tile size threshold](#the-tile-size-threshold) and
   [batched matmuls](#batched-matmuls).
+- Below that, both operands are 2D and none is read in place through a view,
+  16 divides M, N and K, K >= 128 (`cuda_aligned_tile_min_k`) and M*N >=
+  16,384 (`cuda_aligned_tile_min_outputs`), 64 blocks of the 16x16 tile. A view
+  that would be read in place is copied, and the copy follows this rule.
 
 Other matmuls stay scalar with a reason. Only
 the tile reads a transposed operand in place, such as `k` in
@@ -1344,8 +1348,17 @@ each, score a rule by the shapes where its pick is not the fastest:
   173. The GPUs disagree from 17 to 31 blocks, and every other minimum or
   padding bound tried was slower on some shape on one of them, so the minimum
   stays 17 (the benchmark's README, "The 32x32 tile from 17 blocks").
+- `cuda_aligned_tile_min_k` and `cuda_aligned_tile_min_outputs`, 128 and
+  16,384. Below the size threshold, a 2D matmul of stored operands that the
+  16x16 tile divides with no padded row, column or step ran faster tiled than
+  scalar on both GPUs where its output has 64 or more of that tile's blocks:
+  0.39 to 0.87 of the scalar stage's time on the 38 such shapes of card #146's
+  `below` and `aligned` sets on the RTX 3060 Ti, 0.62 to 0.90 on the RTX 5070.
+  With fewer blocks the tile took up to 1.02 times the scalar stage's time on
+  the RTX 5070, and where 16 does not divide M, N or K it was slower on more
+  than half the ragged shapes on both GPUs, by up to 1.66.
 
-The last three sweeps are in
+These sweeps are in
 [benchmarks/2026-11-14-cuda-matmuls](https://github.com/KrispWaffle/intellect/tree/main/benchmarks/2026-11-14-cuda-matmuls).
 
 ## CPU matmul selection
